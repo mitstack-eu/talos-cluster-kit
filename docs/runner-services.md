@@ -198,8 +198,9 @@ shared pool. On a node of N cores, N minus one cores can therefore go to jobs.
 A cpx32 shows the arithmetic. It has 4 cores, so the kubelet keeps one in the
 shared pool and three can go to job runners. The scheduler, which places pods
 on nodes, offers pods the node's 4000m less Talos's 50m, so 3950m. Whole cores
-it places there therefore never pass three either. One small job's two cores
-fit there, and a second does not, and so do a medium job's three.
+it places there therefore never pass three either. So one small job's two
+cores fit there but a second small job does not, and one medium job's three
+cores fit there too.
 
 A cx23 has 2 cores, so only one whole core can go to a job there. That is short
 of a small job's two, so a Cloud pool that lists a cx23 reads unhealthy, as
@@ -215,8 +216,9 @@ for. The kit adds that up from the runner inputs' `Room`, which
   type last reported, or its published size less what Talos keeps before any
   node of it has reported. A type that Hetzner sells in none of the pool's
   locations adds no room, and the room keeps its name for the health detail.
-- Each dedicated server offers what its node, `robot-<server number>`, last
-  reported. A dedicated server no node report names yet adds no room.
+- Each dedicated server, a machine rented whole from Hetzner's Robot service,
+  offers what its node, `robot-<server number>`, last reported. A dedicated
+  server no node report names yet adds no room.
 - From each, the kit takes away what the DaemonSets that run on it ask for,
   and counts its whole cores, its allocatable CPU rounded down.
 

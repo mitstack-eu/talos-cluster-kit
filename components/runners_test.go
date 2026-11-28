@@ -123,10 +123,11 @@ func TestWithRunners_RunsEachJobInADindPodWithNoServiceAccountTokenAndOnlyEmptyD
 	assert.Equal(t, false, account["automountServiceAccountToken"], "a job reaches no cluster token")
 }
 
-func TestWithRunners_RunsEachJobInItsOwnUserNamespaceWithAnUnprivilegedDaemonWhileTheSwitchIsOnAndAsBeforeOnceItIsOff(t *testing.T) {
+func TestWithRunners_RunsEachJobInItsOwnUserNamespaceWhileTheSwitchIsOnAndItsPrivilegedDaemonUnderItsOwnCgroupOnceItIsOff(t *testing.T) {
 	isolated := testutil.Manifest(t, "mitstack-runner-scale-set", runnerSet(t, func(in *components.RunnerInputs) { in.IsolateJobs = true }).Inline)
 
 	testutil.Golden(t, "testdata/golden/isolated-runner-scale-set.yaml", isolated.Bytes)
+	testutil.Golden(t, "testdata/golden/runner-scale-set.yaml", testutil.Manifest(t, "mitstack-runner-scale-set", runnerSet(t).Inline).Bytes)
 	testutil.Golden(t, "testdata/golden/runner-manifests.txt", manifestSums(runnerSet(t)))
 }
 

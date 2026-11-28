@@ -230,7 +230,10 @@ the pool may order, and `cloudPoolMax` is the most Cloud servers the pool runs
 at once.
 
 `pools.RunnerRoom` works out the room and hands it to the runner inputs as
-their `Room`. It reads each server's figures from the newest node report:
+their `Room`. The robot cluster module calls it on every subscribe, upgrade
+and observe. It passes the Cloud workers the cluster runs and the newest node
+report that read everything, and every plane of that request takes the one
+room. It reads each server's figures from that report:
 
 - Each type `cloudPoolServerTypes` lists offers what a serving node of that
   type last reported. Before any node of the type has reported, it offers the
@@ -913,7 +916,7 @@ its cluster down to absent.
 | `ScaleSet` | The small scale set's name, which is also the label a job's `runs-on` names; the medium and large ones add `-medium` and `-large` | A value that, with either ending, is no DNS label |
 | `RunnerImage` | The image each job runs, which `components.RunnerImage` names for the kit's own, as [The kit's runner image](#the-kits-runner-image) explains | An image without its digest |
 | `DindImage` | The Docker daemon image each job's sidecar runs | An image without its digest |
-| `Room` | What each Cloud pool type and each reported dedicated node offers jobs, and the Cloud pool's maximum, from which each scale set's maximum follows | A Cloud pool maximum below 0 |
+| `Room` | What each Cloud pool type and each reported dedicated node offers jobs, and the Cloud pool's maximum, from which each scale set's maximum follows. The robot cluster module fills it from the request's Cloud pool and replaces any room the block sets | A Cloud pool maximum below 0 |
 | `LeaseResource` | The resource type whose GitHub token the lease job asks the platform for | An empty value |
 | `IsolateJobs` | Whether each job's pod runs in its own user namespace, as [How a runner group isolates its jobs](#how-a-runner-group-isolates-its-jobs) explains. Off by default, which runs the Docker daemon privileged | Nothing |
 
@@ -1249,6 +1252,9 @@ never changes once it runs. A new runner image, a new dind image or a new ARC
 release therefore changes the gateways' list digest, and the upgrade replaces
 each gateway before the release reaches the cluster. A change to `Room`,
 `Group` or the organisation names no image, so it leaves the gateways alone.
+The one exception is a room that starts or stops holding any job. While it
+holds none, no scale set renders and the mirror leaves out the runner and dind
+images, so that change replaces each gateway as well.
 
 ```mermaid
 sequenceDiagram
@@ -1277,6 +1283,7 @@ controller starts each later job on the new image.
 | `components/runners.go` | `RunnerImage`, `RunnerInputs`, its checks, `Set.WithRunnerServices` and `Set.WithRunners`, which renders one scale set for each size the room holds, and `dockerBridges`, the interfaces Istio reroutes out of a job's pod |
 | `components/runner_sizes.go` | The three `RunnerSize`s, with the CPU and memory each container of a job's pod asks for and is limited to, and `RunnerRoom` with its `MaxRunners` and `Shortfalls` |
 | `pools/runners.go` | `pools.RunnerRoom`, which reads each server's room from the pools and the newest node report |
+| `operator/robotcluster/runnerroom.go` | `fillRunnerRoom`, which puts that room on the runner inputs every plane of a subscribe or an observe renders |
 | `runner/Dockerfile` and `runner/tools.txt` | The kit's runner image and the list of the tools it adds |
 | `runnerimage_test.go` and `dind_test.go` | The checks of the built runner image and of the rendered dind container's daemon under Docker |
 | `components/runners/runners.yaml` | The namespace and its Cilium policy |

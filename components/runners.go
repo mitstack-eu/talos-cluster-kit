@@ -126,8 +126,12 @@ func (in RunnerInputs) ScaleSetOf(size RunnerSize) string {
 	return in.ScaleSet + "-" + size.Name
 }
 
-// Images are the runner and dind images each job's pod starts, which the gateway's mirror holds.
+// Images are the runner and dind images each job's pod starts, which the gateway's mirror holds, and none while the
+// room holds no job, since no scale set then renders and the cluster pulls neither.
 func (in RunnerInputs) Images() ([]Image, error) {
+	if len(in.scaleSets()) == 0 {
+		return nil, nil
+	}
 	var images []Image
 	for _, ref := range []string{in.RunnerImage, in.DindImage} {
 		image, err := ParseImage(ref)

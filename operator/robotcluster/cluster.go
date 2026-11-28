@@ -38,7 +38,8 @@ type Config struct {
 	DedicatedServerOptional bool
 	// ClusterType is the name and type the manifest declares the cluster under; empty takes ResourceCluster.
 	ClusterType string
-	// Runners names the runner services a request's cluster runs, its error refusing the request; nil runs none.
+	// Runners names the runner services a request's cluster runs, its error refusing the request; nil runs none. The
+	// module replaces the Room it returns with the room of the request's Cloud pool.
 	Runners func(d contract.Desired) (*components.RunnerInputs, error)
 	// GatewayEgressPorts are the TCP ports the gateway forwards to any outside address beside 443; nil forwards 443 alone.
 	GatewayEgressPorts []int

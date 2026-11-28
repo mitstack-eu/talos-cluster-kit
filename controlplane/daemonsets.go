@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"sync"
 
 	"go.yaml.in/yaml/v4"
 
@@ -25,12 +26,29 @@ func (p Plane) DaemonSetPods() ([]report.WaitingPod, error) {
 	}
 	var pods []report.WaitingPod
 	for _, m := range slices.Concat(set.Served, set.Inline, telemetry) {
-		found, err := daemonSetPods(m)
+		found, err := daemonSetPodsOf(m)
 		if err != nil {
 			return nil, err
 		}
 		pods = append(pods, found...)
 	}
+	return pods, nil
+}
+
+// manifestDaemonSetPods keeps each manifest's DaemonSet pods by its digest, since decoding every manifest takes the
+// better part of a second and each request of a plane with runners reads them for its room.
+var manifestDaemonSetPods sync.Map
+
+func daemonSetPodsOf(m components.Manifest) ([]report.WaitingPod, error) {
+	key := m.SHA256()
+	if pods, ok := manifestDaemonSetPods.Load(key); ok {
+		return pods.([]report.WaitingPod), nil
+	}
+	pods, err := daemonSetPods(m)
+	if err != nil {
+		return nil, err
+	}
+	manifestDaemonSetPods.Store(key, pods)
 	return pods, nil
 }
 

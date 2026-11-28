@@ -10,6 +10,7 @@ import (
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot"
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/operator"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/clusterrepo"
@@ -306,6 +307,9 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 	if p.Runners, err = k.runnersFor(d); err != nil {
 		return operator.Unknown("the cluster's runner services cannot be named: " + operator.RefusalDetail(err)), nil
 	}
+	if err := fillRunnerRoom(ctx, p, d, st, reports); err != nil {
+		return roomUnread(err)
+	}
 	problems := p.Problems(ctx, st)
 	if pools.ChangeUnderWay(st) {
 		if pool, err := readCloudPool(d); err != nil {
@@ -353,7 +357,7 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 			problems = append(problems, problem)
 		}
 	}
-	left, refuses, err := k.stepLeft(ctx, d, st, installing, repo)
+	left, refuses, err := k.stepLeft(ctx, d, st, installing, repo, p.Runners)
 	if errors.Is(err, robot.ErrRateLimited) {
 		problems = append(problems, robotLimitDetail)
 	} else if err != nil {
@@ -396,6 +400,16 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 		obs.Unhealthy = &contract.Unhealthy{Cause: cause, Detail: why}
 	}
 	return obs, nil
+}
+
+// roomUnread reads the cluster unknown when the request's Cloud pool is refused, and fails the observe on any other
+// read the room needs.
+func roomUnread(err error) (contract.Observation, error) {
+	var refused *handler.Refused
+	if !errors.As(err, &refused) {
+		return contract.Observation{}, err
+	}
+	return operator.Unknown("the runners' room cannot be read: " + operator.RefusalDetail(err)), nil
 }
 
 func workerDetail(network controlplane.Network) string {
@@ -448,14 +462,14 @@ func readRelease(ctx context.Context, d contract.Desired, p controlplane.Plane, 
 // stepLeft names the step a subscribe sent now would take, or the refusal it would answer and whether it is one, read
 // from what Hetzner, Robot and GitHub hold, and is empty when none is left, so the engine re-drives subscribe once the
 // step in flight has finished and never while it runs.
-func (k *Cluster) stepLeft(ctx context.Context, d contract.Desired, st controlplane.State, installing bool, repo repoObservation) (string, bool, error) {
+func (k *Cluster) stepLeft(ctx context.Context, d contract.Desired, st controlplane.State, installing bool, repo repoObservation, runners *components.RunnerInputs) (string, bool, error) {
 	req, err := k.readEnsureRequest(d)
 	if err != nil || repo.State == clusterrepo.Unknown {
 		// A request the subscribe refuses before reading the cluster asks for none, since its subscribe was refused already.
 		return "", false, nil
 	}
-	// The observe's own access holds the listing of main the read-back took.
-	req.gh = repo.gh
+	// The observe's own access holds the listing of main the read-back took, and its runners the room it read.
+	req.gh, req.runners = repo.gh, runners
 	c := convergence{plane: req.plane(ctx, k.cfg.CloudAPI(req.token)), state: st, installing: installing, req: req, repo: clusterrepo.Read{Exists: repo.State != clusterrepo.Gone, Marked: repo.State == clusterrepo.Present}}
 	network, ok := st.Network()
 	var refused *handler.Refused

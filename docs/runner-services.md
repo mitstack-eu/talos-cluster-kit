@@ -224,8 +224,8 @@ removes as load changes. The dedicated pool is its dedicated servers, each a
 machine rented whole from Hetzner's Robot service.
 
 Two inputs bound the Cloud pool. They are parameters of the cluster's block,
-the operator built on this kit that runs the cluster, and whoever subscribes
-to that block sets them. `pools.Parse` reads them. `cloudPoolServerTypes` lists the server types
+whose operator is built on this kit. The person or org that subscribes to the
+block sets them, and `pools.Parse` reads them. `cloudPoolServerTypes` lists the server types
 the pool may order, and `cloudPoolMax` is the most Cloud servers the pool runs
 at once.
 
@@ -260,8 +260,10 @@ a maximum of 0. A pool of cpx32s alone renders no large scale set, and a
 workflow that names the large label waits for a runner that never starts.
 
 The cluster reads unhealthy in two cases. One is a listed type that holds no
-small job. The other is a room that adds up to no small job at all. The health
-detail names each such type with what it offers and what a small job asks.
+small job. The other is a room that adds up to no small job at all. In both,
+the cause is `CauseRunnerRoomShort`, the text the runner cluster type in the
+platform catalogue lists as permanent. The health detail names each such type
+with what it offers and what a small job asks.
 The fix is in the cluster block's inputs: list a larger type in
 `cloudPoolServerTypes`, or raise `cloudPoolMax`.
 

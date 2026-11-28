@@ -1,9 +1,11 @@
 // Package tools holds the talosctl and kubectl pins that the tools image carries and the gateway copies out of it, the
-// jq pin the tools image alone installs, and the tools image a release of this kit published.
+// Talos installer each node platform upgrades with, the jq pin the tools image alone installs, and the tools image a
+// release of this kit published.
 package tools
 
 import (
 	_ "embed"
+	"fmt"
 	"strings"
 )
 
@@ -31,6 +33,31 @@ func ManifestPath(path string) string { return ScriptDir + "/" + path }
 
 // Image is the tools image this release published and signed, which the release job writes into the commit it tags.
 const Image = "ghcr.io/mitstack-eu/talos-cluster-kit-tools:v0.88.0@sha256:1fe1a6b7fc4d6a666557390c0571ac6491179f1639756fb52a25464e176d5dbf"
+
+// installerPins names, for each platform Talos reports for a node, the tools.env line pinning its Image Factory
+// installer, which writes Talos to the node's disk on an upgrade.
+var installerPins = []struct{ platform, pin string }{
+	{platform: "hcloud", pin: "TALOS_HCLOUD_INSTALLER"},
+	{platform: "metal", pin: "TALOS_METAL_INSTALLER"},
+}
+
+// Installer returns the installer tools.env pins for platform, the name Talos reports for a node's platform, and
+// refuses a platform it pins none for.
+func Installer(platform string) (string, error) {
+	var platforms []string
+	for _, p := range installerPins {
+		platforms = append(platforms, p.platform)
+		if p.platform != platform {
+			continue
+		}
+		ref := Pin(p.pin)
+		if ref == "" {
+			return "", fmt.Errorf("tools.env names no %s, the installer of platform %q", p.pin, platform)
+		}
+		return ref, nil
+	}
+	return "", fmt.Errorf("the kit pins no installer for platform %q, only for %s", platform, strings.Join(platforms, " and "))
+}
 
 // Pin returns the value tools.env, jq.env or scan.env gives name, or "" when none names it.
 func Pin(name string) string {

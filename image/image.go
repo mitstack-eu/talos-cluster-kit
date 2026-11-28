@@ -14,8 +14,8 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 )
 
-// PinnedImager is the imager release that builds Talos v1.14.4, by digest.
-const PinnedImager = "ghcr.io/siderolabs/imager:v1.14.4@sha256:91d453a7cf57d499fe7fe7923e1e381b6e1535136367246d190e38486c11651d"
+// PinnedImager is the imager release that builds the pinned Talos release, by digest.
+const PinnedImager = "ghcr.io/siderolabs/imager:v1.14.7@sha256:e95c8bdb8e581fd56fb78284dc44f0bf477329980626ac444d12eb43bedc7bc7"
 
 // Arch is the CPU architecture of every image the kit builds, so of every node it boots.
 const Arch = "amd64"

@@ -239,7 +239,9 @@ gateways mirror an image no pod template names.
 
 The Talos images, such as the kubelet and the API server, are not in any
 manifest. `pinnedTalosImages` in `components/image.go` lists them with the
-digests their registries served for Talos v1.14.4 and Kubernetes 1.37.1.
+digests their registries served for the Talos release `tools/tools.env` pins
+and Kubernetes 1.37.1. The list also keeps the etcd of the Talos release
+before it, because a node runs that etcd until its zone's upgrade reaches it.
 
 ## Where the scripts live
 

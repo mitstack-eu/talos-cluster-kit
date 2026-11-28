@@ -41,14 +41,17 @@ func ParseImage(ref string) (Image, error) {
 // MirroredRegistries are the public registries a node's configuration sends to the private mirror.
 var MirroredRegistries = []string{"docker.io", "ghcr.io", "public.ecr.aws", "quay.io", "registry.k8s.io"}
 
-// coreDNSImage is the CoreDNS image Talos v1.14.4 deploys, which the kit's own CoreDNS Deployment names by digest.
+// coreDNSImage is the CoreDNS image the pinned Talos release deploys, which the kit's own CoreDNS Deployment names by
+// digest.
 var coreDNSImage = Image{Name: "registry.k8s.io/coredns/coredns", Tag: "v1.14.7", Digest: "sha256:7efd3c635b03efd68c4e8398fc45f0d993d0e9ab016f72c1cefb0fd6d01aa286"}
 
-// pinnedTalosImages are the images Talos v1.14.4 pulls for Kubernetes 1.37.1, by digest.
+// pinnedTalosImages are the images the pinned Talos release pulls for Kubernetes 1.37.1, by digest, with the etcd of
+// the release before it, which a node keeps running until its zone's upgrade reaches it.
 var pinnedTalosImages = []Image{
 	{Name: "ghcr.io/siderolabs/kubelet", Tag: "v1.37.1", Digest: "sha256:3777bdaaa352e1f425dff9d8868a970923c66d0629bad16f935c41018a83d9d8"},
 	coreDNSImage,
 	{Name: "registry.k8s.io/etcd", Tag: "v3.7.2", Digest: "sha256:7c6c239825d00e3f6328a69caafd54be92063acf0c2ce78b8394699f52b75dc3"},
+	{Name: "registry.k8s.io/etcd", Tag: "v3.7.4", Digest: "sha256:47d217be8ec4ca943954b5f4bf8029ee9bc0ffb05fbe2a44d579a1f640e03ed4"},
 	{Name: "registry.k8s.io/kube-apiserver", Tag: "v1.37.1", Digest: "sha256:e190f914a6cc21cab9268485d1ae7282fdeab1315ac64b668aa42d732fd1061d"},
 	{Name: "registry.k8s.io/kube-controller-manager", Tag: "v1.37.1", Digest: "sha256:d470c1b85aebb466e971c06239cc6a31a4ac337a78600cef80375a79a1be1641"},
 	{Name: "registry.k8s.io/kube-scheduler", Tag: "v1.37.1", Digest: "sha256:b6e2474a6c20309f0df1e7337364281fda95c6a0722259ba7f032a1e177d3f29"},

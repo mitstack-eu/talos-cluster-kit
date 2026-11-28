@@ -27,7 +27,7 @@ const (
 // runnerInputs is valid inputs, changed by each option.
 func runnerInputs(options ...func(*components.RunnerInputs)) components.RunnerInputs {
 	in := components.RunnerInputs{Organization: "acme-org", Group: "mitstack-shared", ScaleSet: "mitstack-ci",
-		RunnerImage: runnerImage, DindImage: dindImage, MaxRunners: 4, LeaseResource: "runner-token"}
+		RunnerImage: runnerImage, DindImage: dindImage, Room: testutil.RunnerRoom(4), LeaseResource: "runner-token"}
 	for _, option := range options {
 		option(&in)
 	}
@@ -365,8 +365,8 @@ func TestRunnerInputs_ValidateRefusesWhatTheScaleSetCannotRunWith(t *testing.T) 
 		{"the placeholder runner image an unreleased kit carries", func(in *components.RunnerInputs) {
 			in.RunnerImage = "ghcr.io/mitstack-eu/talos-cluster-kit-runner:unreleased@sha256:" + strings.Repeat("0", 64)
 		}, "RunnerImage"},
-		{"no runner allowed", func(in *components.RunnerInputs) { in.MaxRunners = 0 }, "MaxRunners"},
-		{"a negative runner count", func(in *components.RunnerInputs) { in.MaxRunners = -3 }, "MaxRunners"},
+		{"a negative Cloud pool maximum", func(in *components.RunnerInputs) { in.Room.CloudPoolMax = -3 }, "CloudPoolMax"},
+		{"a scale set name too long for its medium size's label", func(in *components.RunnerInputs) { in.ScaleSet = strings.Repeat("a", 60) }, "medium"},
 		{"a scale set name that is not a DNS label", func(in *components.RunnerInputs) { in.ScaleSet = "Mitstack_CI" }, "ScaleSet"},
 		{"a runner group that is not a DNS label", func(in *components.RunnerInputs) { in.Group = "shared runners" }, "Group"},
 	} {

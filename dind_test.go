@@ -50,7 +50,7 @@ func renderedDind(t *testing.T) map[string]any {
 	in := components.RunnerInputs{Organization: "acme-org", Group: "mitstack-shared", ScaleSet: "mitstack-ci",
 		RunnerImage: "ghcr.io/actions/actions-runner:2.338.2@sha256:6d0b2d80d80f143f77dcb676e50920100bbb547e39e883454d57f45ab8c31300",
 		DindImage:   "docker.io/library/docker:29.10.0-dind@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c",
-		MaxRunners:  1, LeaseResource: "runner-token"}
+		Room:        testutil.RunnerRoom(1), LeaseResource: "runner-token"}
 	set, err := components.Default().WithRunners(in, testutil.ToolsImage)
 	require.NoError(t, err)
 	scaleSet := testutil.Named(t, testutil.Documents(t, testutil.Manifest(t, "mitstack-runner-scale-set", set.Inline).Bytes), "AutoscalingRunnerSet", "mitstack-ci")

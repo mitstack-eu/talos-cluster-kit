@@ -59,6 +59,22 @@ func LogExport(t *testing.T) components.LogExport {
 	return components.LogExport{Endpoint: "otlp.mitstack.dev:4317", CA: ReadTestdata(t, "logs-ca.pem")}
 }
 
+// CPX32Room is what a cpx32 offers job pods beside the kit's DaemonSets, its allocatable as a node report read it on
+// 28 November 2026 less their 400m and 622Mi, which holds one small and one medium job and no large one.
+var CPX32Room = components.ServerRoom{Name: "cpx32", MilliCPU: 3550, Memory: (7243 - 622) << 20, WholeCores: 3}
+
+// CX43Room is what a cx43 offers job pods beside the kit's DaemonSets, its published size less Talos's reservations
+// and the measured shortfall a cpx32 shows, which holds three small, two medium and one large job.
+var CX43Room = components.ServerRoom{Name: "cx43", MilliCPU: 7550, Memory: (16384 - 384 - 100 - 465 - 622) << 20, WholeCores: 7}
+
+// RunnerRoom is a Cloud pool of at most cloudPoolMax servers of the types rooms lists, CPX32Room when it lists none.
+func RunnerRoom(cloudPoolMax int, rooms ...components.ServerRoom) components.RunnerRoom {
+	if len(rooms) == 0 {
+		rooms = []components.ServerRoom{CPX32Room}
+	}
+	return components.RunnerRoom{CloudPoolMax: cloudPoolMax, CloudPoolTypes: rooms}
+}
+
 // TelemetryExport is what a block hands the kit for a required Scaleway Cockpit, as that resource's outputs name it.
 func TelemetryExport() components.TelemetryExport {
 	return components.TelemetryExport{

@@ -6,7 +6,6 @@ import (
 	"encoding/pem"
 	"fmt"
 	"maps"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -274,8 +273,8 @@ func TestManifests_TheRunnerServicesKeepARCsControllerAndTheListenerOffBurstMemb
 	}
 
 	require.NotEmpty(t, controller, "the controller's pods")
-	require.Len(t, listeners, 1, "the listener's pod template")
-	require.Len(t, runners, 1, "the runner's pod template")
+	require.Len(t, listeners, len(components.RunnerSizes), "the listener's pod template of each size's scale set")
+	require.Len(t, runners, len(components.RunnerSizes), "the runner's pod template of each size's scale set")
 	for _, pod := range append(controller, listeners...) {
 		assert.True(t, refusesBurstNodes(pod.spec), "%s has no required node affinity %s DoesNotExist, and a burst member goes with the idle window", pod.where, components.BurstLabel)
 	}
@@ -382,8 +381,10 @@ func grantsSecretRead(rules []any, secret string) bool {
 }
 
 func TestManifests_NoRoleBindingLetsARunnerJobsServiceAccountReadTheRunnerTokenOrTheSweepsCopyOfIt(t *testing.T) {
-	job := runnerPod(t)
-	account := components.RunnersNamespace + "/" + testutil.Field(t, job.spec, "serviceAccountName").(string)
+	var accounts []string
+	for _, scaleSet := range slices.Sorted(maps.Keys(smallestServerOf)) {
+		accounts = append(accounts, components.RunnersNamespace+"/"+testutil.Field(t, runnerPod(t, scaleSet).spec, "serviceAccountName").(string))
+	}
 	cases := map[string]struct{ namespace, secret, witness string }{
 		"the token ARC registers the scale set with, which ARC's controller reads": {components.RunnersNamespace, components.RunnerTokenSecret,
 			components.RunnersNamespace + "/arc-gha-rs-controller"},
@@ -395,9 +396,11 @@ func TestManifests_NoRoleBindingLetsARunnerJobsServiceAccountReadTheRunnerTokenO
 			readers := secretReaders(t, tc.namespace, tc.secret)
 
 			assert.Contains(t, readers, tc.witness, "a reader the cluster needs, which shows the search finds one")
-			assert.NotContains(t, readers, account, "the account %s each job runs as", account)
+			for _, account := range accounts {
+				assert.NotContains(t, readers, account, "the account %s a size's jobs run as", account)
+			}
 			for _, group := range []string{"group:system:serviceaccounts", "group:system:serviceaccounts:" + components.RunnersNamespace, "group:system:authenticated"} {
-				assert.NotContains(t, readers, group, "a group that holds the account %s each job runs as", account)
+				assert.NotContains(t, readers, group, "a group that holds the accounts %v the jobs run as", accounts)
 			}
 		})
 	}
@@ -516,39 +519,30 @@ var serverSizes = map[string]podRequest{
 	"cx43": {8000, 16 << 30}, "cpx52": {12000, 24 << 30}, "cx53": {16000, 32 << 30}, "cpx62": {16000, 32 << 30},
 }
 
-// smallestPoolServer is the smallest size among controlplane.ServerTypes, failing on a type serverSizes does not hold.
-func smallestPoolServer(t *testing.T) podRequest {
-	t.Helper()
-	require.NotEmpty(t, controlplane.ServerTypes)
-	smallest := podRequest{milliCPU: math.MaxInt64, memory: math.MaxInt64}
-	for _, name := range controlplane.ServerTypes {
-		size, ok := serverSizes[name]
-		require.True(t, ok, "controlplane.ServerTypes lists %s, whose size the fit test does not know", name)
-		smallest = podRequest{min(size.milliCPU, smallest.milliCPU), min(size.memory, smallest.memory)}
-	}
-	return smallest
-}
-
 // workerAllocatable is what a Talos worker of size server offers its pods, after the system reservation and the hard eviction threshold.
 func workerAllocatable(server podRequest) podRequest {
 	cpu, memory := resource.MustParse(constants.KubeletSystemReservedCPU), resource.MustParse(constants.KubeletSystemReservedMemoryWorker)
 	return podRequest{milliCPU: server.milliCPU - cpu.MilliValue(), memory: server.memory - memory.Value() - controlplane.KubeletHardEvictionMemory}
 }
 
-func runnerPod(t *testing.T) renderedPod {
+// runnerPod is the job pod template of the scale set named scaleSet.
+func runnerPod(t *testing.T, scaleSet string) renderedPod {
 	t.Helper()
 	var runners []renderedPod
 	for _, pod := range renderedPods(t) {
-		if runsAJob(pod) {
+		if runsAJob(pod) && pod.workload == scaleSet {
 			runners = append(runners, pod)
 		}
 	}
-	require.Len(t, runners, 1, "the runner's pod template")
+	require.Len(t, runners, 1, "the runner's pod template of %s", scaleSet)
 	return runners[0]
 }
 
+// smallestServerOf is the published size of each scale set's smallest server type that holds one of its jobs.
+var smallestServerOf = map[string]string{"mitstack-ci": "cpx32", "mitstack-ci-medium": "cpx32", "mitstack-ci-large": "cx43"}
+
 func TestManifests_TheRunnerPodRequestsCPUAndMemoryOnItsRunnerAndItsDockerDaemonSoAQueuedJobWaitsForRoom(t *testing.T) {
-	pod := runnerPod(t)
+	pod := runnerPod(t, "mitstack-ci")
 
 	containers := podContainers(t, pod)
 
@@ -561,7 +555,7 @@ func TestManifests_TheRunnerPodRequestsCPUAndMemoryOnItsRunnerAndItsDockerDaemon
 	}
 }
 
-func TestManifests_OneRunnerJobFitsOnTheSmallestPoolServerBesideEveryDaemonSetThatRunsOnABurstMember(t *testing.T) {
+func TestManifests_EachSizesRunnerJobFitsOnItsSmallestServerTypeBesideEveryDaemonSetThatRunsOnABurstMember(t *testing.T) {
 	daemons := map[string]podRequest{}
 	for _, pod := range renderedPods(t) {
 		selector, _ := pod.spec["nodeSelector"].(map[string]any)
@@ -573,22 +567,25 @@ func TestManifests_OneRunnerJobFitsOnTheSmallestPoolServerBesideEveryDaemonSetTh
 		}
 	}
 	require.Contains(t, daemons, "istio-system/ztunnel", "the per-node pods the fit sums, %v", slices.Sorted(maps.Keys(daemons)))
-	job := scheduledRequest(t, runnerPod(t).spec)
-	require.Positive(t, job.milliCPU, "the runner pod requests %s, and a pod that reserves nothing fits anywhere", job)
-	require.Positive(t, job.memory, "the runner pod requests %s, and a pod that reserves nothing fits anywhere", job)
-
 	var sum podRequest
 	var each []string
 	for _, key := range slices.Sorted(maps.Keys(daemons)) {
 		sum = sum.plus(daemons[key])
 		each = append(each, fmt.Sprintf("%s %s", key, daemons[key]))
 	}
-	need := job.plus(sum)
-	room := workerAllocatable(smallestPoolServer(t))
-	t.Logf("the runner pod asks %s, the DaemonSets %v ask %s, together %s, and the smallest pool server offers %s", job, each, sum, need, room)
 
-	assert.LessOrEqual(t, need.milliCPU, room.milliCPU, "the runner pod's %s with the DaemonSets' %v needs %s, and the smallest pool server offers %s", job, each, need, room)
-	assert.LessOrEqual(t, need.memory, room.memory, "the runner pod's %s with the DaemonSets' %v needs %s, and the smallest pool server offers %s", job, each, need, room)
+	for _, scaleSet := range slices.Sorted(maps.Keys(smallestServerOf)) {
+		server := smallestServerOf[scaleSet]
+		job := scheduledRequest(t, runnerPod(t, scaleSet).spec)
+		require.Positive(t, job.milliCPU, "the %s runner pod requests %s, and a pod that reserves nothing fits anywhere", scaleSet, job)
+		require.Positive(t, job.memory, "the %s runner pod requests %s, and a pod that reserves nothing fits anywhere", scaleSet, job)
+		need := job.plus(sum)
+		room := workerAllocatable(serverSizes[server])
+		t.Logf("the %s runner pod asks %s, the DaemonSets %v ask %s, together %s, and a %s offers %s", scaleSet, job, each, sum, need, server, room)
+
+		assert.LessOrEqual(t, need.milliCPU, room.milliCPU, "the %s runner pod's %s with the DaemonSets' %v needs %s, and a %s offers %s", scaleSet, job, each, need, server, room)
+		assert.LessOrEqual(t, need.memory, room.memory, "the %s runner pod's %s with the DaemonSets' %v needs %s, and a %s offers %s", scaleSet, job, each, need, server, room)
+	}
 }
 
 func TestManifests_TheRolloutRendersAHandoverPerComponentAndOpenBaosMemberMoveOnlyWhereItCarriesOpenBaoEachKeptOffBurstMembers(t *testing.T) {

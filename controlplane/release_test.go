@@ -570,7 +570,7 @@ const (
 
 func runnerInputs(options ...func(*components.RunnerInputs)) *components.RunnerInputs {
 	in := components.RunnerInputs{Organization: "acme-org", Group: "mitstack-shared", ScaleSet: "mitstack-ci",
-		RunnerImage: runnerImage, DindImage: dindImage, MaxRunners: 4, LeaseResource: "github-runner-token"}
+		RunnerImage: runnerImage, DindImage: dindImage, Room: testutil.RunnerRoom(4), LeaseResource: "github-runner-token"}
 	for _, option := range options {
 		option(&in)
 	}
@@ -695,7 +695,7 @@ func TestPlane_TheGatewayListChangesWithTheRunnerImagesAndNotWithoutRunners(t *t
 	assert.NotEqual(t, digest(plain), digest(with()), "the runner services add images to mirror")
 	assert.Equal(t, digest(with()), digest(with()), "the same runner images list the same")
 	assert.NotEqual(t, digest(with()), digest(with(later)), "a new runner image replaces the gateway")
-	assert.Equal(t, digest(with()), digest(with(func(in *components.RunnerInputs) { in.MaxRunners = 9 })), "a setting no image names leaves the list alone")
+	assert.Equal(t, digest(with()), digest(with(func(in *components.RunnerInputs) { in.Room.CloudPoolMax = 9 })), "a setting no image names leaves the list alone")
 }
 
 func TestPlane_AnUpgradeThatAddsRunnerServicesReplacesEachGatewayAndTheReplacementsMirrorTheControllerRunnerAndDindImages(t *testing.T) {

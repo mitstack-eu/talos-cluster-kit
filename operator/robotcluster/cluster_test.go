@@ -229,7 +229,7 @@ const (
 
 func sharedPool(contract.Desired) (*components.RunnerInputs, error) {
 	return &components.RunnerInputs{Organization: robotclustertest.Owner, Group: "mitstack-shared", ScaleSet: "mitstack-ci",
-		RunnerImage: runnerImage, DindImage: dindImage, MaxRunners: 4, LeaseResource: "github.runner-cluster"}, nil
+		RunnerImage: runnerImage, DindImage: dindImage, Room: testutil.RunnerRoom(4), LeaseResource: "github.runner-cluster"}, nil
 }
 
 func withRunners(runners func(contract.Desired) (*components.RunnerInputs, error)) robotclustertest.Option {

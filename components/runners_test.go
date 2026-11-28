@@ -388,19 +388,6 @@ func TestRunnerInputs_ValidateAcceptsInputsEachFieldOfWhichIsSet(t *testing.T) {
 	assert.NoError(t, in.Validate(), "Validate(%+v)", in)
 }
 
-func TestRunnerInputs_ImagesNamesTheRunnerAndDindImagesForTheMirror(t *testing.T) {
-	in := runnerInputs()
-
-	images, err := in.Images()
-
-	require.NoError(t, err)
-	var refs []string
-	for _, image := range images {
-		refs = append(refs, image.Ref())
-	}
-	assert.ElementsMatch(t, []string{runnerImage, dindImage}, refs, "the images a runner pod starts")
-}
-
 func TestRunnerInputs_ImagesNamesTheRunnerAndDindImagesTheRunnerSetPullsAndNoneWhileTheRoomHoldsNoJob(t *testing.T) {
 	for _, tc := range []struct {
 		name string

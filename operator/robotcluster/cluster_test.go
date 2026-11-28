@@ -2,8 +2,9 @@ package robotcluster_test
 
 // A cluster needs its operator's id, boundary and worker install, names to replace only the nodes and Cloud workers a
 // request names that the cluster runs, refuses a control-plane size its block declares no servers for or the running
-// cluster was not subscribed with, rolls out the runner services its operator's Config asks for and the signature
-// policy of the signer list a request names, and builds its gateway forwarding the ports its operator's Config names.
+// cluster was not subscribed with, rolls out the runner services its operator's Config asks for with each scale set's
+// maximum from its servers' room, and the signature policy of the signer list a request names, and builds its gateway
+// forwarding the ports its operator's Config names.
 
 import (
 	"context"
@@ -227,6 +228,7 @@ const (
 	dindImage   = "docker.io/library/docker:29.10.0-dind@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c"
 )
 
+// sharedPool is the runners of a block that sets a room of its own, which the module replaces with its servers' room.
 func sharedPool(contract.Desired) (*components.RunnerInputs, error) {
 	return &components.RunnerInputs{Organization: robotclustertest.Owner, Group: "mitstack-shared", ScaleSet: "mitstack-ci",
 		RunnerImage: runnerImage, DindImage: dindImage, Room: testutil.RunnerRoom(4), LeaseResource: "github.runner-cluster"}, nil
@@ -273,6 +275,117 @@ func TestConfig_RunnersPutsTheRunnerServicesInTheReleaseTheClusterRollsOutAndACo
 			for _, object := range runnerObjects {
 				assert.Equal(t, tc.carried, slices.Contains(rolledOut, object), "whether the cluster repository holds %s", object)
 			}
+		})
+	}
+}
+
+// cloudPoolOf has the cluster's Cloud pool order at most most servers of the types it lists.
+func cloudPoolOf(types string, most int) robotclustertest.Option {
+	return func(e *robotclustertest.Env) {
+		e.Params["cloudPoolServerTypes"], e.Params["cloudPoolMax"] = types, fmt.Sprint(most)
+	}
+}
+
+// scaleSetMaxima is the most runners each scale set the cluster repository holds may run, by the scale set's name.
+func scaleSetMaxima(t *testing.T, e *robotclustertest.Env) map[string]int {
+	t.Helper()
+	maxima := map[string]int{}
+	for file, content := range e.GitHub.RepoFiles(e.Repo()) {
+		if !strings.HasSuffix(file, ".yaml") {
+			continue
+		}
+		for _, doc := range testutil.Documents(t, []byte(content)) {
+			if doc["kind"] != "AutoscalingRunnerSet" {
+				continue
+			}
+			name := fmt.Sprint(testutil.Field(t, doc, "metadata", "name"))
+			most, ok := testutil.Field(t, doc, "spec", "maxRunners").(int)
+			require.True(t, ok, "the scale set %s's maxRunners is a whole number", name)
+			maxima[name] = most
+		}
+	}
+	return maxima
+}
+
+// settledRunners is a cloud-only cluster running the shared pool's runners, settled and carrying its release.
+func settledRunners(t *testing.T, opts ...robotclustertest.Option) *robotclustertest.Env {
+	t.Helper()
+	e := robotclustertest.New(t, cloudOnlySub, append([]robotclustertest.Option{cloudOnly, withRunners(sharedPool)}, opts...)...)
+	obs, err := e.Settle()
+	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	e.EnsureOrWait("the subscribe that carries the release")
+	return e
+}
+
+func TestConfig_RunnersScaleSetsTakeTheirMaximaFromThePublishedRoomOfThePoolsTypesBeforeAReportMeasuresThem(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		pool robotclustertest.Option
+		want map[string]int
+	}{
+		{"a pool of at most 20 cx43s, each holding three small jobs, two medium or one large", cloudPoolOf("cx43", 20),
+			map[string]int{"mitstack-ci": 60, "mitstack-ci-medium": 40, "mitstack-ci-large": 20}},
+		{"a pool of at most 6 cpx32s, each holding one small job or one medium and no large", cloudPoolOf("cpx32", 6),
+			map[string]int{"mitstack-ci": 6, "mitstack-ci-medium": 6}},
+		{"a pool of cpx22s, whose one whole core for jobs holds no job, so no scale set renders", cloudPoolOf("cpx22", 20), map[string]int{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := settledRunners(t, tc.pool)
+
+			maxima := scaleSetMaxima(t, e)
+
+			assert.Equal(t, tc.want, maxima, "the most runners each scale set runs, with %s", tc.name)
+		})
+	}
+}
+
+func TestConfig_RunnersScaleSetsTakeTheRoomANodeReportMeasuresOfAPoolMemberAndTheObserveReadsThatRoomRolledOut(t *testing.T) {
+	e := settledRunners(t, cloudPoolOf("cx43", 20))
+	members := e.ByRole(pools.RoleCloudWorker)
+	require.Len(t, members, 1, "the Cloud pool's one steady member")
+	report := e.Report()
+	for _, node := range report["nodes"].([]map[string]any) {
+		if node["name"] == members[0].Name {
+			node["allocatable"] = map[string]any{"cpu": "3950m", "memory": "7712Mi", "pods": "110"}
+		}
+	}
+	e.SendReport(report)
+
+	e.EnsureOrWait("the subscribe after the report measures the cx43")
+	e.ReportNodes()
+	obs := e.Observe()
+
+	assert.Equal(t, map[string]int{"mitstack-ci": 20, "mitstack-ci-medium": 20}, scaleSetMaxima(t, e),
+		"20 servers, each a cx43 the report measures offering a cpx32's 3950m and 7712Mi")
+	assert.Equal(t, contract.Present, obs.State, "the observe reads the room the subscribe rolled out: %s", obs.StatusDetail)
+}
+
+func TestConfig_RunnersObserveReadsTheClusterUnhealthyNamingAPoolTypeThatHoldsNoSmallJobAndNoRoomCauseForOneThatHolds(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		pool      robotclustertest.Option
+		shortType string
+	}{
+		{"a pool listing cx43s and cpx22s, whose cpx22s' one whole core for jobs holds no small job", cloudPoolOf("cx43,cpx22", 20), "cpx22"},
+		{"a pool listing only cpx22s, whose room adds up to no job", cloudPoolOf("cpx22", 20), "cpx22"},
+		{"a pool of cx43s, which hold three small jobs each", cloudPoolOf("cx43", 20), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := settledRunners(t, tc.pool)
+			e.ReportNodes()
+
+			obs := e.Observe()
+
+			require.Equal(t, contract.Present, obs.State, "the observe: %s", obs.StatusDetail)
+			if tc.shortType == "" {
+				if obs.Unhealthy != nil {
+					assert.NotEqual(t, controlplane.CauseRunnerRoomShort, obs.Unhealthy.Cause, "the health with %s: %s", tc.name, obs.Unhealthy.Detail)
+				}
+				return
+			}
+			require.NotNil(t, obs.Unhealthy, "the health with %s", tc.name)
+			assert.Equal(t, controlplane.CauseRunnerRoomShort, obs.Unhealthy.Cause)
+			assert.Contains(t, obs.Unhealthy.Detail, "the Cloud pool's type "+tc.shortType, "the detail names the type and its figures")
 		})
 	}
 }

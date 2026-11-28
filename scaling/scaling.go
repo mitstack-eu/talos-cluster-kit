@@ -86,7 +86,12 @@ func grow(pool pools.CloudPool, members []controlplane.Server, newest report.Rea
 		return Decision{Want: pool.Max, AtMaximum: true, Detail: fmt.Sprintf("%d pods wait for a node, and the Cloud pool holds its maximum of %d: %s",
 			len(fits), pool.Max, named(fits))}, nil
 	}
-	if arriving(newest.At, fits) {
+	// Only a running watcher is sure to send the report that ends the hold.
+	watched, err := newest.WatcherReady()
+	if err != nil {
+		return Decision{}, err
+	}
+	if watched && arriving(newest.At, fits) {
 		return held, nil
 	}
 	measured, err := pools.MeasuredBy(members, newest)

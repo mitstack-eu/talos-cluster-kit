@@ -627,6 +627,7 @@ body() {
     --slurpfile runners "$work/runners.json" \
     --arg report_namespace "${POD_NAMESPACE:-mitstack-node}" \
     --arg watcher_deployment "$watcher_deployment" \
+    --argjson runs_watcher "$([ -n "${RUNNERS_NAMESPACE:-}" ] && echo true || echo false)" \
     --from-file /dev/stdin <<'JQ'
     def talos_version: (.status.nodeInfo.osImage // "") | (try capture("^Talos \\((?<v>[^)]+)\\)").v catch null);
     def ready: [.status.conditions[]? | select(.type == "Ready") | .status == "True"] | any;
@@ -738,10 +739,12 @@ body() {
       containers: [(.status.initContainerStatuses // []) + (.status.containerStatuses // []) | .[] | container + if $carries then failed_message else {} end]
     } | if .unschedulable then . + {placement: $placement, requests: $requests}
         + if $waits.lastTransitionTime then {waitingSince: $waits.lastTransitionTime} else {} end else . end;
-    # watcher is whether the report's watcher has a ready pod, carried only while its Deployment exists and was read.
+    # watcher is whether the report's watcher has a ready pod, none on a cluster that runs one and lacks its Deployment,
+    # and carried only once the workloads were read.
     def watcher: if $workloads_status != 0 then {} else
       try ([$workloads | fromjson | .items[] | select(.kind == "Deployment" and .metadata.namespace == $report_namespace
-        and .metadata.name == $watcher_deployment) | {watcher: {ready: ((.status.readyReplicas // 0) > 0)}}] | .[0] // {})
+        and .metadata.name == $watcher_deployment) | {watcher: {ready: ((.status.readyReplicas // 0) > 0)}}]
+        | .[0] // if $runs_watcher then {watcher: {ready: false}} else {} end)
       catch {} end;
     def etcd_status_rows: [$etcd_status | split("\n") | .[1:][] | sub("\\s+$"; "") | select(test("\\S"))
       | [splits("\\s{2,}")] | {member: .[1], leader: .[4], errors: (.[11] // "")}];
@@ -1116,7 +1119,8 @@ next_wait() {
   done
 }
 
-# report_once runs one report in a subshell with its own work directory, so a failed report leaves the watch running.
+# report_once runs one report in a subshell with its own work directory, and exits the watcher when it fails, since
+# the waits it carried are marked seen and only a new watcher lists them again.
 report_once() {
   local status=0
   (
@@ -1125,16 +1129,30 @@ report_once() {
     main
   ) &
   wait $! || status=$?
-  [ "$status" -eq 0 ] || echo "report: the report the waiting pods started exited $status, and the watch goes on" >&2
+  if [ "$status" -ne 0 ]; then
+    echo "report: the report the waiting pods started exited $status, so the watcher exits for its Deployment to start it again" >&2
+    exit "$status"
+  fi
 }
 
-# watch starts a report for the pods in RUNNERS_NAMESPACE that no node can take, each wait once, and exits as the pod
-# watch does, so its Deployment starts it again.
+# watch starts a report for the pods in RUNNERS_NAMESPACE that no node can take, each wait once, opening the pod
+# watch again when the API server ends it, and exits as a failed pod watch does, so its Deployment starts it again.
 watch() {
   : "${RUNNERS_NAMESPACE:?names the namespace whose pods the watcher reads}"
+  local watch_status=0
+  local -A seen=()
+  while [ "$watch_status" -eq 0 ]; do
+    watch_once
+  done
+  echo "report: the pod watch ended with status $watch_status" >&2
+  exit "$watch_status"
+}
+
+# watch_once reads one pod watch to its end and sets watch_status to its status, which it does not return, since a
+# caller testing it would turn off errexit in each report it starts.
+watch_once() {
   local quiet=$((gather_quiet_seconds * 1000000)) most=$((gather_most_seconds * 1000000))
   local stream watching first last status ended=0
-  local -A seen=()
   exec {stream}< <(kubectl get pods -n "$RUNNERS_NAMESPACE" --watch --output-watch-events -o json | jq --unbuffered -r '
     select(.type != "DELETED") | .object | select(.status.phase != "Succeeded" and .status.phase != "Failed")
     | (.status.conditions[]? | select(.type == "PodScheduled" and .status == "False" and .reason == "Unschedulable")) as $waits
@@ -1158,10 +1176,9 @@ watch() {
     done
     report_once
   done
-  status=0
-  wait "$watching" || status=$?
-  echo "report: the pod watch ended with status $status" >&2
-  exit "$status"
+  exec {stream}<&-
+  watch_status=0
+  wait "$watching" || watch_status=$?
 }
 
 case ${1:-} in

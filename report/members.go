@@ -162,6 +162,15 @@ func (r Read) WatcherStopped() (bool, error) {
 	return m.Watcher != nil && !m.Watcher.Ready, nil
 }
 
+// WatcherReady is whether the report reads the watcher's Deployment with a ready pod.
+func (r Read) WatcherReady() (bool, error) {
+	m, err := r.members()
+	if err != nil {
+		return false, err
+	}
+	return m.Watcher != nil && m.Watcher.Ready, nil
+}
+
 // Allocatable is what each serving, uncordoned node offers pods by its name, of the nodes that report both CPU and
 // memory, failing on a figure that is no quantity.
 func (r Read) Allocatable() (map[string]Request, error) {

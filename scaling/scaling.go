@@ -46,8 +46,8 @@ type Decision struct {
 // once every member has been read Ready since its creation and, while the newest report reads a ready watcher, no
 // such pod still arrives. It counts only the pods whose placement a burst member meets and that holds reports a
 // listed type holds, by the room the newest report's nodes of each type offer. With no pod waiting and every member
-// Ready, one burst member that ran no pod but the cluster's own for the pool's idle window goes. The pool holds while its own removal of a member is under way, and a pool of a set size neither grows
-// nor shrinks here.
+// Ready, one burst member that ran no pod but the cluster's own for the pool's idle window goes. The pool holds while
+// its own removal of a member is under way, and a pool of a set size neither grows nor shrinks here.
 func Decide(pool pools.CloudPool, members []controlplane.Server, reads []report.Read,
 	holds func(report.WaitingPod, pools.Measured) (bool, error)) (Decision, error) {
 	burst := len(slices.DeleteFunc(slices.Clone(members), func(m controlplane.Server) bool { return !pools.IsBurst(m) }))
@@ -125,8 +125,8 @@ func grow(pool pools.CloudPool, members []controlplane.Server, newest report.Rea
 		Detail: fmt.Sprintf("%d pods wait for a node, so the Cloud pool grows from %d to %d of at most %d", len(holding), len(members), want, pool.Max)}, nil
 }
 
-// arriving is whether pods still arrive at at, false when a pod's report does not say when it began waiting, so such
-// a report grows the pool at once.
+// arriving is whether pods still arrive at the report's time, false when a pod's report does not say when it began
+// waiting, so such a report grows the pool at once.
 func arriving(at time.Time, waiting []report.WaitingPod) bool {
 	var oldest, newest time.Time
 	for _, w := range waiting {

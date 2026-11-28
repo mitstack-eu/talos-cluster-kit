@@ -26,7 +26,8 @@ var (
 // RunnerSizes are the sizes in the order their scale sets render, the small one first.
 var RunnerSizes = []RunnerSize{SmallRunner, MediumRunner, LargeRunner}
 
-const milliPerCore = 1000
+// MilliPerCore is the millicores of one core, the unit the static CPU manager gives a container cores of its own in.
+const MilliPerCore = 1000
 
 // ServerRoom is what one server offers job pods once its DaemonSets have theirs, and the whole cores the static CPU
 // manager can give containers of their own there, which is its allocatable CPU rounded down to whole cores.
@@ -60,7 +61,7 @@ func (s RunnerSize) jobPod() (milliCPU, memory int64) {
 	return max(runner.milliCPU+dind.milliCPU, init.milliCPU), max(runner.memory+dind.memory, init.memory)
 }
 
-func (s RunnerSize) wholeCores() int64 { return quantities(s.runner).milliCPU / milliPerCore }
+func (s RunnerSize) wholeCores() int64 { return quantities(s.runner).milliCPU / MilliPerCore }
 
 func (s RunnerSize) String() string {
 	cpu, memory := s.jobPod()

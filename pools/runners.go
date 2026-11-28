@@ -20,6 +20,7 @@ func RunnerRoom(ctx context.Context, plane controlplane.Plane, p Pools, members 
 	if err != nil {
 		return components.RunnerRoom{}, err
 	}
+	// The disk figure only narrows the choice of a type to order, which the room never makes.
 	sizer := newSizing(plane, 0)
 	for _, name := range p.Cloud.ServerTypes {
 		t, loc, ok, err := sizer.offeredType(ctx, p.Cloud.Locations, name)
@@ -88,10 +89,8 @@ func (s *sizing) serverRoom(name string, offered report.Request, labels map[stri
 		return components.ServerRoom{}, err
 	}
 	left := offered.Minus(taken)
-	return components.ServerRoom{Name: name, MilliCPU: left.MilliCPU, Memory: left.Memory, WholeCores: offered.MilliCPU / milliPerCore}, nil
+	return components.ServerRoom{Name: name, MilliCPU: left.MilliCPU, Memory: left.Memory, WholeCores: offered.MilliCPU / components.MilliPerCore}, nil
 }
-
-const milliPerCore = 1000
 
 // dedicatedNodeLabels are the labels a DaemonSet's placement reads of a dedicated node, which is in no Cloud location.
 func dedicatedNodeLabels() map[string]string {

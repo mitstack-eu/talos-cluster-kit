@@ -14,9 +14,7 @@ type RunnerSize struct {
 	runner containerSize
 }
 
-// The runner container of each size asks for whole cores, so the static CPU manager keeps them for it alone, since a
-// node keeps one core shared for the Docker daemon and the DaemonSets. The medium size takes a 4-core server's three
-// whole cores and the memory it has left beside them, and the large one an 8-core server's seven.
+// The runner container of each size asks for whole cores, so the static CPU manager keeps them for it alone.
 var (
 	SmallRunner  = RunnerSize{Name: "small", runner: containerSize{CPU: "2000m", Memory: "1536Mi"}}
 	MediumRunner = RunnerSize{Name: "medium", runner: containerSize{CPU: "3000m", Memory: "5120Mi"}}

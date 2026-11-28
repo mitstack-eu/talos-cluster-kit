@@ -557,7 +557,9 @@ func TestManifests_TheRunnerPodRequestsCPUAndMemoryOnItsRunnerAndItsDockerDaemon
 	}
 }
 
-func TestManifests_EachSizesRunnerJobFitsOnItsSmallestServerTypeBesideEveryDaemonSetThatRunsOnABurstMember(t *testing.T) {
+// burstDaemonSets is what every DaemonSet that runs on a burst member requests together, and each one's request.
+func burstDaemonSets(t *testing.T) (sum podRequest, each []string) {
+	t.Helper()
 	daemons := map[string]podRequest{}
 	for _, pod := range renderedPods(t) {
 		selector, _ := pod.spec["nodeSelector"].(map[string]any)
@@ -569,12 +571,15 @@ func TestManifests_EachSizesRunnerJobFitsOnItsSmallestServerTypeBesideEveryDaemo
 		}
 	}
 	require.Contains(t, daemons, "istio-system/ztunnel", "the per-node pods the fit sums, %v", slices.Sorted(maps.Keys(daemons)))
-	var sum podRequest
-	var each []string
 	for _, key := range slices.Sorted(maps.Keys(daemons)) {
 		sum = sum.plus(daemons[key])
 		each = append(each, fmt.Sprintf("%s %s", key, daemons[key]))
 	}
+	return sum, each
+}
+
+func TestManifests_EachSizesRunnerJobFitsOnItsSmallestServerTypeBesideEveryDaemonSetThatRunsOnABurstMember(t *testing.T) {
+	sum, each := burstDaemonSets(t)
 
 	for _, scaleSet := range slices.Sorted(maps.Keys(smallestServerOf)) {
 		server := smallestServerOf[scaleSet]
@@ -587,6 +592,26 @@ func TestManifests_EachSizesRunnerJobFitsOnItsSmallestServerTypeBesideEveryDaemo
 
 		assert.LessOrEqual(t, need.milliCPU, room.milliCPU, "the %s runner pod's %s with the DaemonSets' %v needs %s, and a %s offers %s", scaleSet, job, each, need, server, room)
 		assert.LessOrEqual(t, need.memory, room.memory, "the %s runner pod's %s with the DaemonSets' %v needs %s, and a %s offers %s", scaleSet, job, each, need, server, room)
+	}
+}
+
+func TestManifests_EachServerTypeThePoolMayOrderHoldsASmallRunnerJobBesideItsDaemonSetsOrTheRunnerRoomNamesItShort(t *testing.T) {
+	sum, each := burstDaemonSets(t)
+	job := scheduledRequest(t, runnerPod(t, "mitstack-ci").spec)
+	require.NotEmpty(t, controlplane.ServerTypes)
+
+	for _, name := range controlplane.ServerTypes {
+		size, ok := serverSizes[name]
+		require.True(t, ok, "controlplane.ServerTypes lists %s, whose size the fit test does not know", name)
+		offered := workerAllocatable(size)
+		need := job.plus(sum)
+		if need.milliCPU <= offered.milliCPU && need.memory <= offered.memory {
+			continue
+		}
+		room := components.ServerRoom{Name: name, MilliCPU: offered.milliCPU - sum.milliCPU, Memory: offered.memory - sum.memory, WholeCores: offered.milliCPU / components.MilliPerCore}
+		short := strings.Join(components.RunnerRoom{CloudPoolMax: 1, CloudPoolTypes: []components.ServerRoom{room}}.Shortfalls(), "; ")
+
+		assert.Contains(t, short, "the Cloud pool's type "+name, "a %s offers %s, short of the small runner pod's %s beside the DaemonSets' %v, so its room must read short", name, offered, job, each)
 	}
 }
 

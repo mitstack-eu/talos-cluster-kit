@@ -117,7 +117,7 @@ func TestWithRunners_GivesEachSizesRunnerWholeCoresAndTheMemoryItsJobsNeed(t *te
 }
 
 func TestWithRunners_GivesTheMediumRunnerRoomForOpenTofuVerifysPeakAboveTheRunnersBaseline(t *testing.T) {
-	// opentofu-operator's verify step peaked at 2500MiB of anonymous memory on a 205MiB baseline.
+	// The medium size must hold a tofu verify step, whose anonymous memory peaks at 2500MiB.
 	const verifyPeak = 2500 << 20
 
 	_, memory := runnerResources(t, scaleSets(t, runnerSet(t))["mitstack-ci-medium"])

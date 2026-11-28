@@ -1,6 +1,7 @@
 //go:build runnerimage
 
-// The runner image the runner image CI job builds runs every check its tool list names, as the user a job runs as.
+// The runner image the runner image CI job builds runs every check its tool list names, as the user a job runs as, and
+// the kit's constant names its published package.
 package talosclusterkit
 
 import (
@@ -11,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 )
 
 // runnerToolList holds one tool per line: its pinned package, a command that succeeds once it is installed, and the
@@ -45,4 +48,8 @@ func TestRunnerImage_RunsTheCheckOfEachToolOnItsListAsTheRunnerUser(t *testing.T
 	require.NoError(t, userErr, "docker run %s id -un: %s", built, user)
 	assert.Equal(t, "runner", strings.TrimSpace(string(user)), "the user the image runs a job as")
 	assert.Empty(t, results, "the checks that failed in %s, each with its output", built)
+}
+
+func TestRunnerImage_TheKitsConstantNamesItsPackageByTagAndDigest(t *testing.T) {
+	assert.Regexp(t, `^ghcr\.io/mitstack-eu/talos-cluster-kit-runner:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$`, components.RunnerImage)
 }

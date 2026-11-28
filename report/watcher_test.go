@@ -5,6 +5,7 @@ package report_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -47,21 +48,34 @@ func pause(d time.Duration) string { return fmt.Sprintf("sleep %.3f", d.Seconds(
 // stamp appends the time in nanoseconds to the file at path, so a test reads when the stream or a report got there.
 func stamp(path string) string { return "date +%s%N >> " + path }
 
+// playedOut is the status the fake pod watch fails with once it has played every watch it was given, which ends the
+// watcher and reads as no error.
+const playedOut = 99
+
 // watching runs the watcher against a pod watch that plays steps, recording when each report it starts reads the nodes.
 func watching(t *testing.T, dir string, steps []string, env ...string) (*postedReport, []time.Time, error) {
 	t.Helper()
-	return watchingWith(t, dir, nil, steps, env...)
+	return watchingWith(t, dir, nil, [][]string{steps}, env...)
 }
 
-// watchingWith is watching with answers in place of the fake kubectl's for the reads they name.
-func watchingWith(t *testing.T, dir string, answers map[string]string, steps []string, env ...string) (*postedReport, []time.Time, error) {
+// watchingWith is watching with answers in place of the fake kubectl's for the reads they name, playing each of
+// watches in turn as the watcher opens the pod watch again.
+func watchingWith(t *testing.T, dir string, answers map[string]string, watches [][]string, env ...string) (*postedReport, []time.Time, error) {
 	t.Helper()
-	started := filepath.Join(dir, "started")
-	all := map[string]string{podWatch: strings.Join(steps, "\n"), nodesRead: stamp(started) + "\ncat testdata/nodes.json"}
+	started, opened := filepath.Join(dir, "started"), filepath.Join(dir, "opened")
+	play := "echo >> " + opened + "\ncase $(wc -l < " + opened + ") in\n"
+	for i, steps := range watches {
+		play += fmt.Sprintf("%d)\n%s\n;;\n", i+1, strings.Join(steps, "\n"))
+	}
+	play += fmt.Sprintf("*) exit %d ;;\nesac", playedOut)
+	all := map[string]string{podWatch: play, nodesRead: stamp(started) + "\ncat testdata/nodes.json"}
 	maps.Copy(all, answers)
 	_, posted, out, err := runScript(t, map[string]string{"kubectl": kubectlAnswering(all)}, []string{"watch"},
 		append([]string{"RUNNERS_NAMESPACE=" + components.RunnersNamespace}, env...)...)
 	t.Log(out)
+	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && exit.ExitCode() == playedOut {
+		err = nil
+	}
 	return posted, stamps(t, started), err
 }
 
@@ -176,29 +190,21 @@ func TestWatch_PostsThePodsItGatheredWhenThePodWatchFailsAndExitsWithTheWatchsSt
 }
 
 func TestWatch_OpensThePodWatchAgainWhenItEndsCleanlyAndReportsNoWaitItReportedBefore(t *testing.T) {
-	dir := t.TempDir()
-	watches := filepath.Join(dir, "watches")
-	posted, started, err := watching(t, dir, []string{
-		stamp(watches),
-		"if [ $(wc -l < " + watches + ") -eq 1 ]; then",
-		podEvent(t, "ADDED", "runner-a", "Pending", true), pause(1500 * time.Millisecond),
-		"else",
-		podEvent(t, "ADDED", "runner-a", "Pending", true), podEvent(t, "ADDED", "runner-b", "Pending", true),
-		pause(1500 * time.Millisecond), "exit 3",
-		"fi",
+	posted, started, err := watchingWith(t, t.TempDir(), nil, [][]string{
+		{podEvent(t, "ADDED", "runner-a", "Pending", true), pause(1500 * time.Millisecond)},
+		{podEvent(t, "ADDED", "runner-a", "Pending", true), podEvent(t, "ADDED", "runner-b", "Pending", true), pause(1500 * time.Millisecond)},
 	})
 
-	assert.Equal(t, 3, exitStatus(t, err), "the watcher exits only once a pod watch fails")
-	assert.Len(t, stamps(t, watches), 2, "the pod watches it opened")
+	require.NoError(t, err, "the watcher exits only once a pod watch fails")
 	assert.Equal(t, 2, posted.posts, "one report for runner-a from the first watch, and one for runner-b alone from the second")
 	assert.Len(t, started, 2, "the reports started")
 }
 
 func TestWatch_ExitsWithTheStatusOfAReportThatFailsSoItsDeploymentStartsItAgainAndListsThePodsAnew(t *testing.T) {
-	posted, started, err := watchingWith(t, t.TempDir(), map[string]string{applicationsRead: failedRead}, []string{
+	posted, started, err := watchingWith(t, t.TempDir(), map[string]string{applicationsRead: failedRead}, [][]string{{
 		podEvent(t, "ADDED", "runner-a", "Pending", true), pause(2500 * time.Millisecond),
 		podEvent(t, "ADDED", "runner-b", "Pending", true), pause(2500 * time.Millisecond),
-	})
+	}})
 
 	assert.NotZero(t, exitStatus(t, err), "the watcher exits once a report it started fails")
 	assert.Equal(t, 1, posted.posts, "the error report the failed report posts, and no report after it")

@@ -27,10 +27,11 @@ const (
 	RunnerSweepTokenSecret = "mitstack-runner-sweep-token"
 	// RunnerTokenName names the control plane's manifest of the runner token's Secret and the CronJob that leases it.
 	RunnerTokenName = "mitstack-runner-token"
+	// RunnerScaleSetName names the manifest of the org's one runner scale set and its accounts.
+	RunnerScaleSetName = "mitstack-runner-scale-set"
 
 	runnersName          = "mitstack-runners"
 	runnerControllerName = "gha-runner-scale-set-controller"
-	runnerScaleSetName   = "mitstack-runner-scale-set"
 	runnerControllerPath = "gha-runner-scale-set-controller/gha-runner-scale-set-controller.yaml"
 	runnerPoliciesDir    = "runners/policies"
 	githubURL            = "https://github.com/"
@@ -204,7 +205,7 @@ func (s Set) WithRunners(in RunnerInputs, cacheImage string) (Set, error) {
 		return Set{}, err
 	}
 	s = s.WithRunnerServices()
-	s.Inline = append(slices.Clone(s.Inline), Manifest{Name: runnerScaleSetName, Path: "components/runners/scale-set.yaml", Bytes: out}, caches)
+	s.Inline = append(slices.Clone(s.Inline), Manifest{Name: RunnerScaleSetName, Path: "components/runners/scale-set.yaml", Bytes: out}, caches)
 	return s, nil
 }
 

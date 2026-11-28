@@ -122,7 +122,7 @@ type Inputs struct {
 	Gateways []netip.Addr
 	// GatewayCA is the PEM certificate of the CA that signs every gateway's certificate, without its key.
 	GatewayCA []byte
-	// Runners, when set, has the report remove each runner of the scale set that GitHub lists offline with no pod.
+	// Runners, when set, has the report remove each runner of each size's scale set that GitHub lists offline with no pod.
 	Runners *components.RunnerInputs
 }
 
@@ -194,6 +194,9 @@ func Manifests(in Inputs) ([]byte, error) {
 		"GitHubAPI":          sweepAPI,
 		"GatherQuiet":        int(GatherQuiet / time.Second),
 		"GatherMost":         int(GatherMost / time.Second),
+	}
+	if in.Runners != nil {
+		data["RunnerScaleSets"] = strings.Join(in.Runners.ScaleSetNames(), " ")
 	}
 	if data["Pod"], err = reportPod(data, "Never", false); err != nil {
 		return nil, err

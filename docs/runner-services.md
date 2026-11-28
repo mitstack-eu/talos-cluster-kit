@@ -31,7 +31,7 @@ Back to [the README](../README.md).
 | EphemeralRunner | The object ARC keeps for each runner under the runner's name, which it creates before it registers the runner |
 | Offline | GitHub's status for a registered runner that no longer reports in to GitHub |
 | Dead runner | A runner GitHub still lists offline after ARC has let it go, which no job can ever run on |
-| Runner sweep | The node report's removal of each dead runner of the cluster's scale set |
+| Runner sweep | The node report's removal of each dead runner of the cluster's scale sets, one for each runner size |
 | Redundancy guard | block-kit's check that refuses to remove a node or gateway until enough of the others read serving in a node report |
 | Right | A permission Kubernetes grants an account through a Role or ClusterRole, such as `list` on one kind of object |
 | Capability | A service a block offers the apps subscribed to it, here CI runners, which the block reads as healthy or unhealthy |
@@ -1014,8 +1014,11 @@ GitHub then lists the runner offline, and the runner group fills with dead
 entries.
 
 The node report is a CronJob that starts a Job every 5 minutes, and each of
-those Jobs runs the runner sweep, so the sweep adds no job of its own. A
-report whose plane names runner inputs takes these steps:
+those Jobs runs the runner sweep, so the sweep adds no job of its own. The
+report is given the scale set of each size, small, medium and large, as
+`RunnerInputs.ScaleSetNames` names them. It is given all three whether or not
+the room renders each, so the dead runners of a size the room stopped holding
+are still removed. A report whose plane names runner inputs takes these steps:
 
 1. It finds the id of the runner group the runner inputs name, as
    `GET /orgs/<Organization>/actions/runner-groups`, one page of 100.
@@ -1026,7 +1029,8 @@ report whose plane names runner inputs takes these steps:
    creates a runner's EphemeralRunner before it registers the runner, so a
    runner ARC still holds has one of the two by the time of this read.
 4. It picks each listed runner that GitHub reads offline, whose name no pod
-   or EphemeralRunner holds, and whose name is ARC's for the scale set. ARC
+   or EphemeralRunner holds, and whose name is ARC's for one of the scale
+   sets. The one list of the group serves all three. ARC
    0.15, the release the kit pins, names a runner `<scale set>-runner-`
    followed by five characters Kubernetes generates, as in
    `mitstack-ci-runner-tlmgf`. Kubernetes draws the five from
@@ -1036,8 +1040,9 @@ report whose plane names runner inputs takes these steps:
 5. It leaves a picked runner that GitHub still reads busy for a later run,
    since GitHub refuses to remove a runner while it holds a job.
 6. It asks GitHub to remove the other picked runners one at a time, at most
-   10 a run, as `DELETE /orgs/<Organization>/actions/runners/<id>`, and
-   leaves the rest for the next run.
+   10 a run across all three scale sets, as
+   `DELETE /orgs/<Organization>/actions/runners/<id>`, and leaves the rest
+   for the next run.
 7. It stops asking once GitHub answers a removal with a rate limit, which is
    a 429, or a 403 with a `Retry-After` header or no requests left. GitHub
    asks a client it limits to stop calling for a while, so the rest wait for
@@ -1093,23 +1098,30 @@ answers 404 to a token that lacks the right to remove a runner is not yet
 proven. A later sweep that removes the same runner again shows that GitHub
 still lists it, so the block's check, described below, names that runner.
 
-The report's `runners` member says what the sweep did. This run listed three
-runners, removed one and left one busy runner for later. GitHub refused the
-third with status 403, which means the token lacks the right to remove it:
+The report's `runners` member says what the sweep did, in one entry for each
+scale set, in the order small, medium and large. In this run the small scale
+set listed three runners. The sweep removed one and left one busy runner for
+later. GitHub refused the third with status 403, which means the token lacks
+the right to remove it. The medium scale set's one dead runner was removed,
+and the large scale set listed none:
 
 ```json
-{
-  "scaleSet": "mitstack-ci",
-  "listed": 3,
-  "removed": ["mitstack-ci-runner-tlmgf"],
-  "unremoved": [{"id": 22, "name": "mitstack-ci-runner-m4n5b", "status": 403, "message": "the message GitHub answered with"}],
-  "busy": ["mitstack-ci-runner-h5j6k"],
-  "deferred": 1,
-  "unlisted": 0
-}
+[
+  {
+    "scaleSet": "mitstack-ci",
+    "listed": 3,
+    "removed": ["mitstack-ci-runner-tlmgf"],
+    "unremoved": [{"id": 22, "name": "mitstack-ci-runner-m4n5b", "status": 403, "message": "the message GitHub answered with"}],
+    "busy": ["mitstack-ci-runner-h5j6k"],
+    "deferred": 1,
+    "unlisted": 0
+  },
+  {"scaleSet": "mitstack-ci-medium", "listed": 1, "removed": ["mitstack-ci-medium-runner-wrzwk"], "unremoved": [], "busy": [], "deferred": 0, "unlisted": 0},
+  {"scaleSet": "mitstack-ci-large", "listed": 0, "removed": [], "unremoved": [], "busy": [], "deferred": 0, "unlisted": 0}
+]
 ```
 
-The fields mean this:
+The fields of each entry mean this:
 
 - `scaleSet` is the scale set's name.
 - `listed` counts the runners of the group that carry ARC's name for the scale
@@ -1125,13 +1137,15 @@ The fields mean this:
   `deferred` count, so a backlog reads no problem however many runs it takes
   to drain.
 - `unlisted` counts the runners GitHub lists in the group past the third page,
-  which the sweep did not read.
+  which the sweep did not read. The group is one for all three scale sets, so
+  every entry carries the same count.
 
-A run whose sweep picked its runners carries the fields above, even when it
-removed none. A run whose sweep could not tell which runners to remove, or
-stopped before it finished, carries `scaleSet` and `unread` in place of the
-other fields, naming why. Before the lease job has written its first token, a
-run carries `scaleSet` and `skipped` in their place.
+A run whose sweep picked its runners carries the fields above in each entry,
+even when it removed none. A run whose sweep could not tell which runners to
+remove, or stopped before it finished, carries `scaleSet` and `unread` in each
+entry in place of the other fields, naming why. Before the lease job has
+written its first token, each entry carries `scaleSet` and `skipped` in their
+place.
 
 The node report holds no right on any Secret. The lease job therefore writes
 the token into `mitstack-runner-sweep-token` in `mitstack-node`, which the
@@ -1165,23 +1179,27 @@ checks a GitHub address against a list of allowed hosts.
 A block built on the robot cluster module reads the member through
 `Cluster.RunnersProblem`. It reads the newest report that names no failed
 read, since a report whose other read failed carries no sweep. The text it
-returns names each way that report shows the sweep failed, stopped or was
-blocked, in these cases:
+returns names each way that report shows the sweep of any scale set failed,
+stopped or was blocked. It judges each entry on its own, and names once a
+reading every entry carries alike, such as `unread`. A report from a kit
+release before 0.149.0 carries one object for the small scale set, and the
+check reads that object as the small scale set's entry. It names these cases:
 
 - the block cannot read the cluster's runner services or its node reports
 - no report that names no failed read has reached the platform
 - the newest such report is more than 15 minutes old, which is three report
   runs, so the sweep has stopped
 - the report carries no `runners` member, as from a kit release without the
-  sweep
-- the sweep carries `unread` or `skipped`
-- the sweep read another scale set than the one the cluster runs
-- the sweep says neither how many runners it listed nor why it listed none
+  sweep, or one with no entry
+- an entry carries `unread` or `skipped`
+- an entry names a scale set that is none of the cluster's three
+- an entry says neither how many runners it listed nor why it listed none
 - `unlisted` is above zero, since a dead runner past the third page stays
   listed
-- a runner reads busy in two sweeps 30 minutes or more apart
-- a runner the newest sweep counts removed was counted removed by an older
-  sweep too, so GitHub still lists it
+- a runner reads busy in its scale set's entry of two sweeps 30 minutes or
+  more apart
+- a runner the newest sweep counts removed was counted removed in its scale
+  set's entry of an older sweep too, so GitHub still lists it
 
 The text is empty when that report shows none of these, and for a cluster
 that runs no scale set. The block reads its runner capability as unhealthy

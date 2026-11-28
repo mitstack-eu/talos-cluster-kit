@@ -990,8 +990,13 @@ func manyHosts(hosts int) map[string]string {
 }
 
 func TestReport_CallsAtMost16EntriesAtOnceAndNoneOnceTheCallsHaveRunOneLimit(t *testing.T) {
-	tools, posted, out, err := runReport(t, map[string]string{"kubectl": kubectlAnswering(manyHosts(20)),
-		"curl": answeringTraefik(t, map[string]string{`*"--resolve "*`: "sleep 3"})}, "REPORT_READ_SECONDS=1")
+	clock := filepath.Join(t.TempDir(), "clock")
+	require.NoError(t, os.WriteFile(clock, []byte("1000"), 0o600))
+	runsUntilTheLimitCutsIt := "echo 1001 > '" + clock + "'; exit 124"
+	readsTheClock := `if [ "$*" = +%s ]; then cat '` + clock + `'; else PATH=${PATH#*:} exec date "$@"; fi`
+
+	tools, posted, out, err := runReport(t, map[string]string{"kubectl": kubectlAnswering(manyHosts(20)), "date": readsTheClock,
+		"curl": answeringTraefik(t, map[string]string{`*"--resolve "*`: runsUntilTheLimitCutsIt})}, "REPORT_READ_SECONDS=1")
 
 	require.NoError(t, err, out)
 	require.Len(t, posted.body["ingressAnswers"], 60, "three Traefik nodes and 20 hosts")

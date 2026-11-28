@@ -393,8 +393,9 @@ instance_status() {
 # gave it. It leaves its status file 0 only once the pods and Ingresses were read and parsed and each entry kept both
 # answers. A host that is not a plain DNS name, such as a wildcard, is not called.
 read_traefik_answers() {
-  local i=0 kept running=0 started=$SECONDS entry node_target node_reason pod_target pod_reason dir=$work/traefik
+  local i=0 kept running=0 started ran_out='' entry node_target node_reason pod_target pod_reason dir=$work/traefik
   local late="the report's time for these calls ran out"
+  started=$(date +%s)
   mkdir "$dir"
   : > "$work/traefik-answers.json"
   printf 1 > "$work/traefik-answers.status"
@@ -419,12 +420,15 @@ read_traefik_answers() {
       + call($host; $pod.port; $pod.address; "the pod has no address to call"; "the pod names no websecure port to call")
     | join("\u001f")' > "$dir/entries" 2> "$dir/entries.err" \
     || { echo "report: no Traefik call was made: $(head -c 512 "$dir/entries.err")" >&2; return 0; }
+  # Entries up to the cap start with no wait between them, so the time is read before the first and after each wait.
+  traefik_time_left "$started" || ran_out=1
   while IFS=$'\x1f' read -r entry node_target node_reason pod_target pod_reason; do
-    if [ "$running" -eq "$traefik_entries_at_once" ]; then
+    if [ -z "$ran_out" ] && [ "$running" -eq "$traefik_entries_at_once" ]; then
       wait -n || true
       running=$((running - 1))
+      traefik_time_left "$started" || ran_out=1
     fi
-    if [ $((SECONDS - started)) -lt "$limit" ]; then
+    if [ -z "$ran_out" ]; then
       traefik_entry "$dir/$i" "$entry" "$node_target" "$node_reason" "$pod_target" "$pod_reason" &
       running=$((running + 1))
     else
@@ -438,6 +442,11 @@ read_traefik_answers() {
     cat "$dir/$kept.json"
   done >> "$work/traefik-answers.json"
   printf 0 > "$work/traefik-answers.status"
+}
+
+# traefik_time_left STARTED succeeds while less than one limit has passed since the epoch second STARTED.
+traefik_time_left() {
+  [ $(($(date +%s) - $1)) -lt "$limit" ]
 }
 
 # traefik_entry OUT ENTRY NODE_TARGET NODE_REASON POD_TARGET POD_REASON

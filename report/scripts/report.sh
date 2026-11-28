@@ -36,8 +36,9 @@ set -euo pipefail
 # leaves 16 seconds of the Job's activeDeadlineSeconds of 280 for the tools to start. The workload, Argo CD,
 # default-deny, credential, ObjectStore, scan, OpenBao, etcd status and egress reads run beside them, each within one limit,
 # and the mesh probe's call and the read of its outside result, which holds each gateway's reading, the admission
-# fixtures' read and their dry runs, and the pod and Ingress reads with the instance managers' and Traefik's calls,
-# each within two, and the runner sweep within five, all after the node read.
+# fixtures' read and their dry runs, and the pod and Ingress reads with the instance managers' calls, each within two,
+# the pod and Ingress reads with Traefik's calls within two and 5 seconds, and the runner sweep within five, all after
+# the node read.
 limit=${REPORT_READ_SECONDS:-21}
 # The sweep's fourteen GitHub calls at most, one list of groups, three pages and ten removals, of five seconds each fit its five limits.
 runners_per_page=100
@@ -62,11 +63,13 @@ cnpg_namespace=cnpg-system
 # An instance manager's status answer carries its whole pod, so a bound well above one pod's size caps what is read.
 instance_status_max_bytes=1048576
 # The report calls Traefik's DaemonSet at the NodePort the ingress load balancer sends HTTPS to, which ADR 0076 fixes, with
-# the PROXY header the load balancer sends, within the gateway probe's 5 seconds.
+# the PROXY header the load balancer sends, within the gateway probe's 5 seconds. The control plane package, which sets
+# that NodePort, imports this one, so the port is typed here rather than read from it.
 traefik_daemonset=traefik/traefik
 traefik_node_port=30081
 traefik_call_seconds=5
-# At most this many hosts on one node are called at a time, and none is called once the calls have run one limit.
+# At most this many entries, each a node and a host, are called at a time, and none is called once the calls have run
+# one limit.
 traefik_entries_at_once=16
 # The containers of these DaemonSets' pods carry their restarts and newest start, which tell whether a node's mesh
 # started before its Traefik.
@@ -131,10 +134,8 @@ read_egress() {
   read_beside egress curl -q -sS --proto '=https' --max-time 5 -o /dev/null "$EGRESS_URL"
 }
 
-# read_cluster reads every pod, every Ingress, which argocd.ingresses and ingresses share, every workload with a pod
-# template, each default-deny NetworkPolicy and each ObjectStore of the Barman Cloud plugin, whose kind a cluster without
-# the plugin does not serve, asks each OpenBao member for its seal state and whether it is the active one, which OpenBao
-# answers without a token, calls each node's Traefik, and sweeps the scale set's dead runners.
+# read_cluster makes the one Ingress read that argocd.ingresses, ingresses and the Traefik calls share. A cluster without
+# the Barman Cloud plugin does not serve the ObjectStore kind, and OpenBao answers its seal-state calls without a token.
 read_cluster() {
   local member
   sweep_runners &
@@ -388,61 +389,66 @@ instance_status() {
 }
 
 # read_traefik_answers calls each Ingress host on each node that runs a pod of Traefik's DaemonSet, through the node's
-# NodePort and at the pod's own address, so each answer names the Traefik that gave it. It leaves its status file 0 only
-# once the pods and Ingresses were read and parsed and each entry was kept. A host that is not a plain DNS name, such as
-# a wildcard, is not called.
+# NodePort and at the address of the node's running Traefik pod before any other, so each answer names the Traefik that
+# gave it. It leaves its status file 0 only once the pods and Ingresses were read and parsed and each entry kept both
+# answers. A host that is not a plain DNS name, such as a wildcard, is not called.
 read_traefik_answers() {
-  local i=0 kept running=0 started=$SECONDS entry node_target pod_target dir=$work/traefik
+  local i=0 kept running=0 started=$SECONDS entry node_target node_reason pod_target pod_reason dir=$work/traefik
+  local late="the report's time for these calls ran out"
   mkdir "$dir"
   : > "$work/traefik-answers.json"
   printf 1 > "$work/traefik-answers.status"
   [ "$(cat "$work/pods.status")" = 0 ] && [ "$(cat "$work/ingresses.status")" = 0 ] || return 0
+  # The fields are split on the unit separator, which, unlike a tab, keeps an empty field in its place.
   jq -r -n --arg daemonset "$traefik_daemonset" --argjson node_port "$traefik_node_port" --slurpfile nodes "$work/nodes.json" \
     --slurpfile pods "$work/pods.out" --slurpfile ingresses "$work/ingresses.out" '
-    def target($host; $port; $address):
-      if $address and $port then "\($host):\($port):\(if $address | contains(":") then "[\($address)]" else $address end)" else "" end;
+    def call($host; $port; $address; $no_address; $no_port):
+      if $address == null then ["", $no_address] elif $port == null then ["", $no_port]
+      else ["\($host):\($port):\(if $address | contains(":") then "[\($address)]" else $address end)", ""] end;
     ($daemonset | split("/")) as [$namespace, $name]
     | ([$nodes[0].items[] | {key: .metadata.name, value: [.status.addresses[]? | select(.type == "InternalIP") | .address][0]}]
       | from_entries) as $internal
     | ([$ingresses[0].items[].spec.rules[]?.host // empty | select(test("^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"))] | unique) as $hosts
     | [$pods[0].items[] | select(.metadata.namespace == $namespace and .spec.nodeName != null
         and any(.metadata.ownerReferences[]?; .controller == true and .kind == "DaemonSet" and .name == $name))
-      | {node: .spec.nodeName, name: .metadata.name, address: (.status.podIP // null),
+      | {node: .spec.nodeName, name: .metadata.name, address: (.status.podIP // null), running: (.status.phase == "Running"),
         port: [.spec.containers[]?.ports[]? | select(.name == "websecure") | .containerPort][0]}]
-    | group_by(.node)[] | sort_by([.address == null, .name])[0] as $pod | $hosts[] as $host
-    | [({node: $pod.node, address: $internal[$pod.node], host: $host, pod: {name: $pod.name, address: $pod.address}} | tojson),
-      target($host; $node_port; $internal[$pod.node]), target($host; $pod.port; $pod.address)] | @tsv' \
-    > "$dir/entries" 2> /dev/null || return 0
-  while IFS=$'\t' read -r entry node_target pod_target; do
+    | group_by(.node)[] | sort_by([(.running | not), .address == null, .name])[0] as $pod | $hosts[] as $host
+    | [({node: $pod.node, address: $internal[$pod.node], host: $host, pod: {name: $pod.name, address: $pod.address}} | tojson)]
+      + call($host; $node_port; $internal[$pod.node]; "the node has no InternalIP to call"; null)
+      + call($host; $pod.port; $pod.address; "the pod has no address to call"; "the pod names no websecure port to call")
+    | join("\u001f")' > "$dir/entries" 2> "$dir/entries.err" \
+    || { echo "report: no Traefik call was made: $(head -c 512 "$dir/entries.err")" >&2; return 0; }
+  while IFS=$'\x1f' read -r entry node_target node_reason pod_target pod_reason; do
     if [ "$running" -eq "$traefik_entries_at_once" ]; then
       wait -n || true
       running=$((running - 1))
     fi
     if [ $((SECONDS - started)) -lt "$limit" ]; then
-      traefik_entry "$dir/$i" "$entry" "$node_target" "$pod_target" &
+      traefik_entry "$dir/$i" "$entry" "$node_target" "$node_reason" "$pod_target" "$pod_reason" &
       running=$((running + 1))
     else
-      traefik_entry "$dir/$i" "$entry" "" "" "the report's time for these calls ran out" &
+      traefik_entry "$dir/$i" "$entry" "" "$late" "" "$late" &
     fi
     i=$((i + 1))
   done < "$dir/entries"
   wait
   for ((kept = 0; kept < i; kept++)); do
-    [ -s "$dir/$kept.json" ] || return 0
+    [ -s "$dir/$kept.json" ] || { echo "report: Traefik call entry $kept kept no answer, so ingressAnswers is null" >&2; return 0; }
     cat "$dir/$kept.json"
   done >> "$work/traefik-answers.json"
   printf 0 > "$work/traefik-answers.status"
 }
 
-# traefik_entry OUT ENTRY NODE_TARGET POD_TARGET [REASON] makes the entry's two calls at once, and keeps the entry with
-# both answers.
+# traefik_entry OUT ENTRY NODE_TARGET NODE_REASON POD_TARGET POD_REASON
 traefik_entry() {
   local out=$1
-  traefik_call "$out.node-port" "$3" "${5:-the node has no InternalIP to call}" &
-  traefik_call "$out.pod-address" "$4" "${5:-the pod has no address to call}" &
+  traefik_call "$out.node-port" "$3" "$4" &
+  traefik_call "$out.pod-address" "$5" "$6" &
   wait
-  jq -c -n --argjson entry "$2" --slurpfile node_port "$out.node-port" --slurpfile pod_address "$out.pod-address" \
-    '$entry + {nodePort: $node_port[0], podAddress: $pod_address[0]}' > "$out.json"
+  jq -c -n --argjson entry "$2" --slurpfile node_port "$out.node-port" --slurpfile pod_address "$out.pod-address" '
+    $entry + {nodePort: ($node_port[0] // error("the node port call kept no answer")),
+      podAddress: ($pod_address[0] // error("the pod address call kept no answer"))}' > "$out.json"
 }
 
 # traefik_call OUT TARGET REASON calls https://<host>:<port>/ at the address TARGET's --resolve form names, keeping its
@@ -460,7 +466,8 @@ traefik_call() {
   code=$(limited "$limit" curl -q -sS --proto '=https' --haproxy-protocol --resolve "$target" \
     --max-time "$traefik_call_seconds" -o /dev/null -w '%{http_code}' "https://$host:$port/" 2> "$out.err") || ended=$?
   jq -c -n --argjson ended "$ended" --arg code "${code:-}" --rawfile stderr "$out.err" '
-    if $ended == 0 then {status: ($code | tonumber? // 0)}
+    if $ended == 0 and ($code | test("^[1-5][0-9][0-9]$")) then {status: ($code | tonumber)}
+    elif $ended == 0 then {error: {exitStatus: 0, message: "curl exited 0 with no HTTP status"}}
     else {error: {exitStatus: $ended, message: ($stderr | rtrimstr("\n") | .[0:256])}} end' > "$out"
 }
 
@@ -501,7 +508,6 @@ read_etcd_status() {
   read_beside etcd-status talosctl -n "$nodes" etcd status
 }
 
-# read_argocd asks each of Argo CD's routes once, all at the same time.
 read_argocd() {
   local i
   mkdir "$work/routes"
@@ -1160,6 +1166,10 @@ body() {
       else (try ($pods | fromjson | [.items[] | select(restarts_watched) | {key: qualified_name, value: true}] | from_entries)
           catch {}) as $watched
         | .pods |= map(if $watched["\(.namespace)/\(.name)"] then . else del(.startedAt, .meshRedirection) end) end
+    # A body past the limit even then leaves curl's message out of each Traefik answer and keeps its exit status, which
+    # still names the kind of failure. A reason the report gives itself has a null exit status and stays.
+    | if (tojson | utf8bytelength) < 256 * 1024 or (.ingressAnswers | type) != "array" then .
+      else .ingressAnswers |= map((.nodePort, .podAddress) |= if .error.exitStatus != null then del(.error.message) else . end) end
 JQ
 }
 

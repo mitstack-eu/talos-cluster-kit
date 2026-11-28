@@ -6,6 +6,8 @@
     "phase": "Running",
     "ownerKind": "ReplicaSet",
     "unschedulable": false,
+    "startedAt": null,
+    "meshRedirection": null,
     "containers": [
       {
         "name": "server",
@@ -20,6 +22,8 @@
     "phase": "Running",
     "ownerKind": null,
     "unschedulable": false,
+    "startedAt": null,
+    "meshRedirection": null,
     "containers": [
       {
         "name": "bootstrap-controller",
@@ -39,6 +43,8 @@
     "phase": "Pending",
     "ownerKind": "Cluster",
     "unschedulable": true,
+    "startedAt": null,
+    "meshRedirection": null,
     "containers": [],
     "placement": {
       "nodeSelector": {
@@ -74,6 +80,8 @@
     "phase": "Running",
     "ownerKind": "StatefulSet",
     "unschedulable": false,
+    "startedAt": null,
+    "meshRedirection": null,
     "containers": [
       {
         "name": "openbao",
@@ -88,6 +96,8 @@
     "phase": "Pending",
     "ownerKind": null,
     "unschedulable": false,
+    "startedAt": null,
+    "meshRedirection": null,
     "containers": [
       {
         "name": "shop",

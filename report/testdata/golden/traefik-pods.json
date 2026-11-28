@@ -1,0 +1,38 @@
+[
+  {
+    "namespace": "traefik", "name": "traefik-7xk2p", "node": "poc-talos4-cp1", "phase": "Running", "ownerKind": "DaemonSet",
+    "unschedulable": false, "startedAt": "2026-11-28T10:00:00Z", "meshRedirection": "enabled",
+    "containers": [{"name": "traefik", "state": "running", "restartCount": 3, "startedAt": "2026-11-28T10:04:00Z"}]
+  },
+  {
+    "namespace": "traefik", "name": "traefik-9mq4z", "node": "poc-talos4-cp2", "phase": "Running", "ownerKind": "DaemonSet",
+    "unschedulable": false, "startedAt": "2026-11-28T09:00:00Z", "meshRedirection": "enabled",
+    "containers": [{"name": "traefik", "state": "running", "restartCount": 0, "startedAt": "2026-11-28T09:00:05Z"}]
+  },
+  {
+    "namespace": "traefik", "name": "traefik-b2r8w", "node": "poc-talos4-cp3", "phase": "Pending", "ownerKind": "DaemonSet",
+    "unschedulable": false, "startedAt": null, "meshRedirection": null,
+    "containers": [{"name": "traefik", "state": "waiting", "reason": "ContainerCreating", "message": null, "restartCount": 0, "startedAt": null}]
+  },
+  {
+    "namespace": "istio-system", "name": "istio-cni-node-q5d7h", "node": "poc-talos4-cp1", "phase": "Running", "ownerKind": "DaemonSet",
+    "unschedulable": false, "startedAt": "2026-11-28T09:59:00Z", "meshRedirection": null,
+    "containers": [{"name": "install-cni", "state": "terminated", "reason": "Error", "restartCount": 1, "startedAt": "2026-11-28T10:01:00Z"}]
+  },
+  {
+    "namespace": "istio-system", "name": "ztunnel-h3j6k", "node": "poc-talos4-cp1", "phase": "Running", "ownerKind": "DaemonSet",
+    "unschedulable": false, "startedAt": "2026-11-28T09:59:00Z", "meshRedirection": null,
+    "containers": [{"name": "istio-proxy", "state": "waiting", "reason": "CrashLoopBackOff", "message": "back-off 40s restarting failed container",
+      "restartCount": 4, "startedAt": null}]
+  },
+  {
+    "namespace": "app-shop", "name": "traefik-lookalike-5c8f9", "node": "poc-talos4-cp1", "phase": "Running", "ownerKind": "DaemonSet",
+    "unschedulable": false, "startedAt": "2026-11-28T08:00:00Z", "meshRedirection": "enabled",
+    "containers": [{"name": "traefik", "state": "running"}]
+  },
+  {
+    "namespace": "traefik", "name": "traefik-dashboard-6d9b4-x7v2c", "node": "poc-talos4-cp2", "phase": "Running", "ownerKind": "ReplicaSet",
+    "unschedulable": false, "startedAt": "2026-11-28T08:00:00Z", "meshRedirection": null,
+    "containers": [{"name": "dashboard", "state": "running"}]
+  }
+]

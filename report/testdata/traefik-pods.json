@@ -1,0 +1,59 @@
+{
+  "apiVersion": "v1",
+  "kind": "List",
+  "items": [
+    {
+      "metadata": {"name": "traefik-7xk2p", "namespace": "traefik", "annotations": {"ambient.istio.io/redirection": "enabled"},
+        "ownerReferences": [{"apiVersion": "apps/v1", "kind": "DaemonSet", "name": "traefik", "controller": true}]},
+      "spec": {"nodeName": "poc-talos4-cp1", "containers": [{"name": "traefik", "image": "docker.io/library/traefik:v3.7.13",
+        "ports": [{"name": "web", "containerPort": 8000}, {"name": "websecure", "containerPort": 8443}]}]},
+      "status": {"phase": "Running", "podIP": "10.244.1.4", "startTime": "2026-11-28T10:00:00Z",
+        "containerStatuses": [{"name": "traefik", "restartCount": 3, "state": {"running": {"startedAt": "2026-11-28T10:04:00Z"}}}]}
+    },
+    {
+      "metadata": {"name": "traefik-9mq4z", "namespace": "traefik", "annotations": {"ambient.istio.io/redirection": "enabled"},
+        "ownerReferences": [{"apiVersion": "apps/v1", "kind": "DaemonSet", "name": "traefik", "controller": true}]},
+      "spec": {"nodeName": "poc-talos4-cp2", "containers": [{"name": "traefik", "image": "docker.io/library/traefik:v3.7.13",
+        "ports": [{"name": "web", "containerPort": 8000}, {"name": "websecure", "containerPort": 8443}]}]},
+      "status": {"phase": "Running", "podIP": "10.244.2.4", "startTime": "2026-11-28T09:00:00Z",
+        "containerStatuses": [{"name": "traefik", "restartCount": 0, "state": {"running": {"startedAt": "2026-11-28T09:00:05Z"}}}]}
+    },
+    {
+      "metadata": {"name": "traefik-b2r8w", "namespace": "traefik",
+        "ownerReferences": [{"apiVersion": "apps/v1", "kind": "DaemonSet", "name": "traefik", "controller": true}]},
+      "spec": {"nodeName": "poc-talos4-cp3", "containers": [{"name": "traefik", "image": "docker.io/library/traefik:v3.7.13",
+        "ports": [{"name": "web", "containerPort": 8000}, {"name": "websecure", "containerPort": 8443}]}]},
+      "status": {"phase": "Pending", "containerStatuses": [{"name": "traefik", "restartCount": 0, "state": {"waiting": {"reason": "ContainerCreating"}}}]}
+    },
+    {
+      "metadata": {"name": "istio-cni-node-q5d7h", "namespace": "istio-system",
+        "ownerReferences": [{"apiVersion": "apps/v1", "kind": "DaemonSet", "name": "istio-cni-node", "controller": true}]},
+      "spec": {"nodeName": "poc-talos4-cp1", "containers": [{"name": "install-cni", "image": "docker.io/istio/install-cni:1.30.7"}]},
+      "status": {"phase": "Running", "podIP": "10.0.0.5", "startTime": "2026-11-28T09:59:00Z",
+        "containerStatuses": [{"name": "install-cni", "restartCount": 1,
+          "state": {"terminated": {"exitCode": 1, "reason": "Error", "startedAt": "2026-11-28T10:01:00Z", "finishedAt": "2026-11-28T10:01:30Z"}}}]}
+    },
+    {
+      "metadata": {"name": "ztunnel-h3j6k", "namespace": "istio-system",
+        "ownerReferences": [{"apiVersion": "apps/v1", "kind": "DaemonSet", "name": "ztunnel", "controller": true}]},
+      "spec": {"nodeName": "poc-talos4-cp1", "containers": [{"name": "istio-proxy", "image": "docker.io/istio/ztunnel:1.30.7"}]},
+      "status": {"phase": "Running", "podIP": "10.244.1.2", "startTime": "2026-11-28T09:59:00Z",
+        "containerStatuses": [{"name": "istio-proxy", "restartCount": 4, "state": {"waiting": {"reason": "CrashLoopBackOff", "message": "back-off 40s restarting failed container"}}}]}
+    },
+    {
+      "metadata": {"name": "traefik-lookalike-5c8f9", "namespace": "app-shop", "annotations": {"ambient.istio.io/redirection": "enabled"},
+        "ownerReferences": [{"apiVersion": "apps/v1", "kind": "DaemonSet", "name": "traefik", "controller": true}]},
+      "spec": {"nodeName": "poc-talos4-cp1", "containers": [{"name": "traefik", "image": "docker.io/library/traefik:v3.7.13",
+        "ports": [{"name": "web", "containerPort": 8000}, {"name": "websecure", "containerPort": 8443}]}]},
+      "status": {"phase": "Running", "podIP": "10.244.1.9", "startTime": "2026-11-28T08:00:00Z",
+        "containerStatuses": [{"name": "traefik", "restartCount": 2, "state": {"running": {"startedAt": "2026-11-28T08:30:00Z"}}}]}
+    },
+    {
+      "metadata": {"name": "traefik-dashboard-6d9b4-x7v2c", "namespace": "traefik",
+        "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "traefik-dashboard-6d9b4", "controller": true}]},
+      "spec": {"nodeName": "poc-talos4-cp2", "containers": [{"name": "dashboard", "image": "docker.io/library/traefik:v3.7.13"}]},
+      "status": {"phase": "Running", "podIP": "10.244.2.7", "startTime": "2026-11-28T08:00:00Z",
+        "containerStatuses": [{"name": "dashboard", "restartCount": 5, "state": {"running": {"startedAt": "2026-11-28T08:10:00Z"}}}]}
+    }
+  ]
+}

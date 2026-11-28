@@ -584,17 +584,41 @@ func TestReport_LeavesOutEveryApplicationsAppliedObjectsWhenCarryingThemWouldPas
 			subscriptionRead("namespace"): `jq -n '{items: [range(1000) | {metadata: {name: "app-\(.)", labels: {"mitstack.dev/subscription": "sub_slice0123456"}}}]}'`,
 		}, without("deployment.apps", "appproject.argoproj.io", "externalsecret.external-secrets.io"), 1000},
 	}
+	failingLong := `printf 'curl: (28) %s\n' "$(head -c 300 /dev/zero | tr '\0' x)" >&2; exit 28`
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			_, posted, out, err := runReport(t, map[string]string{"kubectl": kubectlAnswering(tc.answers)})
+			tc.answers[podsRead] = "cat testdata/traefik-pods.json"
+			tc.answers[ingressesRead] = `jq -n '{items: [{spec: {rules: [range(50) | {host: "app-\(.).apps.example"}]}}]}'`
+
+			_, posted, out, err := runReport(t, map[string]string{"kubectl": kubectlAnswering(tc.answers),
+				"curl": answeringTraefik(t, map[string]string{`*"--resolve "*`: failingLong})})
 
 			require.NoError(t, err, out)
 			assert.LessOrEqual(t, len(posted.raw), 256<<10, "the body fits the platform's limit")
+			assert.Len(t, posted.body["ingressAnswers"], 150, "every Traefik node's answers for 50 hosts, each message cut to 256 characters, count against the limit")
 			assert.Equal(t, readJSON(t, "testdata", "golden", "argocd-without-applied.json"), posted.body["argocd"], "each Application keeps its revision and carries no list, so no observer reads a left-out object absent")
 			assert.Len(t, posted.body["nodes"], 3, "the rest of the report stays whole")
 			assert.ElementsMatch(t, tc.kinds, posted.body["subscriptionResourceKinds"], "a kind whose objects would pass 1000 is left out whole")
 			assert.Len(t, posted.body["subscriptionResources"], tc.objects, "each kind listed is listed whole")
 		})
+	}
+}
+
+func TestReport_LeavesOutTheStartAndMeshRedirectionOfEveryPodButTraefiksIstioCNIsAndZtunnelsWhenTheBodyWouldStillPassThePlatformsLimit(t *testing.T) {
+	crowded, _ := crowdedPods(t)
+	started := `.status.startTime = "2026-11-28T08:00:00Z" | .metadata.annotations = {"ambient.istio.io/redirection": "enabled"}`
+
+	_, posted, out, err := runReport(t, kubectlWith(podsRead, `jq -s '{items: ((.[0].items | map(`+started+`)) + .[1].items)}' `+crowded+" testdata/traefik-pods.json"))
+
+	require.NoError(t, err, out)
+	assert.LessOrEqual(t, len(posted.raw), 256<<10, "the body fits the platform's limit")
+	pods := posted.body["pods"].([]any)
+	require.Len(t, pods, 1007, "every pod stays listed")
+	assert.Equal(t, readJSON(t, "testdata", "golden", "traefik-pods.json").([]any)[:5], pods[1000:1005],
+		"Traefik's, istio-cni's and ztunnel's pods keep their start and mesh redirection")
+	for _, pod := range append(pods[:1000:1000], pods[1005:]...) {
+		assert.NotContains(t, pod, "startedAt", "a left-out start is absent, never null")
+		assert.NotContains(t, pod, "meshRedirection", "a left-out mesh redirection is absent, never null")
 	}
 }
 
@@ -838,6 +862,81 @@ func TestReport_CarriesOneMessageOfAtMost256BytesForEachOf40FailedKitJobsInsideT
 		}
 	}
 	assert.Equal(t, 40, carried, "one message for each Job, from its newest failed pod")
+}
+
+// answeringTraefik answers each curl call whose arguments match a pattern as its body says, and passes every other call on.
+func answeringTraefik(t *testing.T, answers map[string]string) string {
+	t.Helper()
+	curl, err := exec.LookPath("curl")
+	require.NoError(t, err)
+	script := "case \"$*\" in\n"
+	for pattern, answer := range answers {
+		script += pattern + ")\n" + answer + "\n;;\n"
+	}
+	return script + "*) exec '" + curl + "' \"$@\" ;;\nesac\n"
+}
+
+const timedOut = "echo 'curl: (28) Connection timed out after 5002 milliseconds' >&2; exit 28"
+
+func TestReport_CarriesEachTraefiksAnswerForEachIngressHostEachPodsStartAndMeshRedirectionAndTheRestartsOfTraefikIstioCNIAndZtunnel(t *testing.T) {
+	fakes := map[string]string{
+		"kubectl": kubectlAnswering(map[string]string{podsRead: "cat testdata/traefik-pods.json", ingressesRead: "cat testdata/traefik-ingresses.json"}),
+		"curl": answeringTraefik(t, map[string]string{
+			`*"--resolve shop.example:30081:10.0.0.5 "*`:   "printf 502",
+			`*"--resolve shop.example:8443:10.244.1.4 "*`:  "printf 200",
+			`*"--resolve shop.example:30081:10.0.0.6 "*`:   timedOut,
+			`*"--resolve shop.example:8443:10.244.2.4 "*`:  "echo 'curl: (7) Failed to connect to shop.example port 8443 after 3 ms' >&2; exit 7",
+			`*"--resolve shop.example:30081:10.0.0.7 "*`:   "printf 404",
+		}),
+	}
+
+	tools, posted, out, err := runReport(t, fakes)
+
+	require.NoError(t, err, out)
+	assert.Equal(t, readJSON(t, "testdata", "golden", "traefik-pods.json"), posted.body["pods"],
+		"every pod's start and mesh redirection or null, and each container's restarts and newest start for the pods of Traefik's, istio-cni's and ztunnel's DaemonSets alone")
+	answer := func(node, address, pod string, podAddress, nodePort, onPod any) any {
+		return map[string]any{"node": node, "address": address, "host": "shop.example",
+			"pod": map[string]any{"name": pod, "address": podAddress}, "nodePort": nodePort, "podAddress": onPod}
+	}
+	failed := func(status any, message string) any {
+		return map[string]any{"error": map[string]any{"exitStatus": status, "message": message}}
+	}
+	assert.Equal(t, []any{
+		answer("poc-talos4-cp1", "10.0.0.5", "traefik-7xk2p", "10.244.1.4", map[string]any{"status": float64(502)}, map[string]any{"status": float64(200)}),
+		answer("poc-talos4-cp2", "10.0.0.6", "traefik-9mq4z", "10.244.2.4", failed(float64(28), "curl: (28) Connection timed out after 5002 milliseconds"),
+			failed(float64(7), "curl: (7) Failed to connect to shop.example port 8443 after 3 ms")),
+		answer("poc-talos4-cp3", "10.0.0.7", "traefik-b2r8w", nil, map[string]any{"status": float64(404)}, failed(nil, "the pod has no address to call")),
+	}, posted.body["ingressAnswers"], "one entry per Traefik node and Ingress host, in node order, and none for a wildcard host, a lookalike in another namespace or another controller's pod")
+	var asked []string
+	for _, call := range tools.Calls(t) {
+		args := strings.Fields(call)
+		if target := flagValue(args, "--resolve"); args[0] == "curl" && target != "" {
+			assert.Equal(t, "5", flagValue(args, "--max-time"), "a call to Traefik ends within the gateway probe's 5 seconds: %q", args)
+			assert.Contains(t, args, "--haproxy-protocol", "a call to Traefik sends the PROXY header the load balancer sends: %q", args)
+			assert.False(t, slices.ContainsFunc(args, skipsVerification), "a call to Traefik that accepts any certificate: %q", args)
+			asked = append(asked, target+" "+args[len(args)-1])
+		}
+	}
+	assert.ElementsMatch(t, []string{"shop.example:30081:10.0.0.5 https://shop.example:30081/", "shop.example:8443:10.244.1.4 https://shop.example:8443/",
+		"shop.example:30081:10.0.0.6 https://shop.example:30081/", "shop.example:8443:10.244.2.4 https://shop.example:8443/",
+		"shop.example:30081:10.0.0.7 https://shop.example:30081/"}, asked, "each node's NodePort and each Traefik pod's address, at the host the Ingresses name")
+}
+
+func TestManifests_LetsTheReportReachTraefiksWebsecurePortInsideAndOutsideTheMesh(t *testing.T) {
+	set, err := components.Hosting(testutil.HostingInputs(t))
+	require.NoError(t, err)
+	_, labels, _ := cronJob(t, manifests(t, reportURL), "mitstack-node-report")
+	endpoints := map[string]testutil.CiliumEndpoint{
+		"Traefik":    testutil.Endpoint("traefik", nil, map[string]string{"app.kubernetes.io/name": "traefik"}),
+		"the report": testutil.Endpoint("mitstack-node", nil, labels),
+	}
+	policies := testutil.Kind(testutil.Documents(t, testutil.Manifest(t, "mitstack-hosting-flows", set.Served).Bytes), "CiliumClusterwideNetworkPolicy")
+	require.Len(t, policies, 1)
+
+	grants := testutil.Grants(t, policies[0], endpoints, "Traefik")
+
+	assert.Contains(t, grants, "ingress with the report on 8443/TCP 15008/TCP", "a call through the NodePort arrives on 8443, and one inside the mesh on 15008")
 }
 
 func TestReport_AsksEachArgoCDRouteWithoutASessionAndKeepsItsStatusItsSizeAndOneBooleanOfUserinfoAndOfSettings(t *testing.T) {

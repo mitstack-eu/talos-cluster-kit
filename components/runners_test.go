@@ -398,6 +398,10 @@ func TestRunnerInputs_ImagesNamesTheRunnerAndDindImagesForTheMirror(t *testing.T
 	assert.ElementsMatch(t, []string{runnerImage, dindImage}, refs, "the images a runner pod starts")
 }
 
+func TestRunnerImage_NamesTheKitsRunnerPackageByTagAndDigest(t *testing.T) {
+	assert.Regexp(t, `^ghcr\.io/mitstack-eu/talos-cluster-kit-runner:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$`, components.RunnerImage)
+}
+
 func TestWithRunners_MirrorsTheControllerTheRunnerAndTheDindImage(t *testing.T) {
 	services, err := mirror.List(components.Default().WithRunnerServices())
 	require.NoError(t, err)

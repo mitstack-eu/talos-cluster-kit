@@ -43,10 +43,10 @@ type Decision struct {
 
 // Decide judges pool against its members and the node reports reads holds, in any order. The pool holds its burst
 // members and at least its minimum of steady ones. Pods no node can take add a burst member each, up to the maximum,
-// once every member has been read Ready since its creation and no such pod still arrives, counting only the pods whose placement a burst member
-// meets and that holds reports a listed type holds, by the room the newest report's nodes of each type offer. With no
-// pod waiting and every member Ready, one burst member that ran no pod but the cluster's own for the pool's idle
-// window goes. The pool holds while its own removal of a member is under way, and a pool of a set size neither grows
+// once every member has been read Ready since its creation and, while the newest report reads a ready watcher, no
+// such pod still arrives. It counts only the pods whose placement a burst member meets and that holds reports a
+// listed type holds, by the room the newest report's nodes of each type offer. With no pod waiting and every member
+// Ready, one burst member that ran no pod but the cluster's own for the pool's idle window goes. The pool holds while its own removal of a member is under way, and a pool of a set size neither grows
 // nor shrinks here.
 func Decide(pool pools.CloudPool, members []controlplane.Server, reads []report.Read,
 	holds func(report.WaitingPod, pools.Measured) (bool, error)) (Decision, error) {
@@ -125,9 +125,8 @@ func grow(pool pools.CloudPool, members []controlplane.Server, newest report.Rea
 		Detail: fmt.Sprintf("%d pods wait for a node, so the Cloud pool grows from %d to %d of at most %d", len(holding), len(members), want, pool.Max)}, nil
 }
 
-// arriving is whether pods still arrive at at: the newest began waiting less than report.GatherQuiet before, and the
-// oldest less than report.GatherMost. It is false when a pod's report does not say when it began waiting, so such a
-// report grows the pool at once.
+// arriving is whether pods still arrive at at, false when a pod's report does not say when it began waiting, so such
+// a report grows the pool at once.
 func arriving(at time.Time, waiting []report.WaitingPod) bool {
 	var oldest, newest time.Time
 	for _, w := range waiting {

@@ -2307,7 +2307,7 @@ describes. This section is for you if you read a report's body or change
 | `admission` | Each fixture in the `admission-fixtures` ConfigMap of `mitstack-admission-probe` whose key names a rule, with the `rule`, the `fixture` up to 4 KiB, the dry run's `exitStatus` and the API server's `message` up to 2 KiB | `kubectl create --dry-run=server` in the probe namespace, [described below](#how-the-report-tries-each-admission-rule) |
 | `securityScans` | The scan CronJob's last start and success as `runner`, with that CronJob's newest Job as `runner.job` (its counts and conditions) and the newest 20 events of that Job and its pods as `runner.events`, so a scan that never succeeds names its cause, the scan's outcome as `lastRun`, and the summaries it kept as `kubeBench` and `kubescape`. A summary that is not one JSON object within 16 KiB reads `unreadable` | The `mitstack-security-scans` ConfigMap and the `mitstack-security-scan` CronJob in `kube-system`, [described below](#how-the-security-scan-runs) |
 | `runners` | Only on a plane with runner inputs: what the runner sweep did, which removes each dead runner, one GitHub still lists offline after ARC has let it go. `scaleSet` names the scale set, the runners ARC registers for the cluster, `listed` counts the runner group's runners that carry ARC's name for it, `removed` names each runner GitHub removed or answered 404 for, `unremoved` holds each refusal with GitHub's status and message, `busy` names each dead runner GitHub still reads busy, which the sweep leaves for a later run, `deferred` counts the runners left for a later run, and `unlisted` counts the runners past the third page. A run whose sweep could not tell which runners to remove, or stopped before it finished, carries `unread` in place of the counts, and a run with no leased token yet carries `skipped`, each naming why. [The runner doc's field list](docs/runner-services.md#how-a-dead-runner-is-removed) gives each in full, and [its terms](docs/runner-services.md#the-terms-this-page-uses) gloss the runner group and the lease | GitHub's list of runner groups and of the group's runners, with the leased token, and `kubectl get pods,ephemeralrunners.actions.github.com -n mitstack-runners` |
-| `watcher` | Only while the watcher's Deployment exists and the workload read succeeded: `ready`, whether that Deployment has a ready pod, as [the section on the watcher](#how-the-watcher-reports-a-pod-no-node-can-take) describes | The Deployment `mitstack-node-report-watch` in `mitstack-node`, from the workload read |
+| `watcher` | Only on a plane with runner inputs, once the workload read succeeded: `ready`, whether the watcher's Deployment has a ready pod, false while that Deployment is missing, as [the section on the watcher](#how-the-watcher-reports-a-pod-no-node-can-take) describes | The Deployment `mitstack-node-report-watch` in `mitstack-node`, from the workload read |
 | `checks` | Contract `node-report/v1` and the nine checks the report declares | Fixed text in `report.sh` |
 
 The nine checks are `routes`, `exposure`, `credentials`, `version`,
@@ -2334,23 +2334,27 @@ The watcher watches the pods in `mitstack-runners`. Once a pod reads its
 `PodScheduled` condition false with reason `Unschedulable`, the watcher waits
 for a quiet second, one in which no further such pod arrives, and then posts
 one report. It waits no longer than ten seconds after the first pod, so a
-steady stream of pods still gets reported. Each pod's wait starts at most one
-report, and a pod that is scheduled, finished or deleted starts none.
-The pod's `REPORT_GATHER_QUIET_SECONDS` and `REPORT_GATHER_MOST_SECONDS` set
-the two waits from `report.GatherQuiet` and `report.GatherMost`, which the
-pool's decision holds for too.
+steady stream of pods still gets reported. The watcher reports each wait once,
+so a pod read again while it still waits starts no second report, and a pod
+that is scheduled, finished or deleted starts none. The watcher's pod sets
+`REPORT_GATHER_QUIET_SECONDS` and `REPORT_GATHER_MOST_SECONDS` from
+`report.GatherQuiet` and `report.GatherMost`, the two spans the pool's
+decision holds for too.
 
 A report the watcher posts is a whole report, read the way the CronJob reads
-it, with the runner sweep included. A report that fails leaves the watch
-running. When the pod watch ends, the watcher posts any pod it has gathered
-and exits with the watch's status. The Deployment then starts it again, and the
-new watch reads each pod that still waits once more.
+it, with the runner sweep included. When the API server ends the pod watch,
+as it does every 30 to 60 minutes by default, the watcher opens it again and reports only
+the waits it has not reported. A pod watch or a report that fails makes the
+watcher exit with its status, once it has posted any pod it gathered. The
+Deployment then starts it again, and the new watcher reports each pod that
+still waits.
 
-While that Deployment exists, each report carries the `watcher` member, which
-says whether the Deployment has a ready pod. While it has none, the robot cluster module shows
-`robotcluster.CauseWatcherStopped` in the cluster resource's health. The
-scheduled report still grows the pool then, so a waiting pod waits up to five
-minutes for it.
+On a plane with runner inputs, each report carries the `watcher` member, which
+says whether the watcher's Deployment has a ready pod, and reads a missing
+Deployment as one with none. While it has none, the robot cluster module
+shows `robotcluster.CauseWatcherStopped` in the cluster resource's health. The
+scheduled report then grows the pool at once, so a waiting pod waits up to
+five minutes for it.
 
 ### How two reports show whether a node rebooted
 
@@ -5001,14 +5005,16 @@ decision answers a `Decision`:
    creation, the pool holds its size, so a burst creates no second wave while
    the first joins. It also holds while `PlanCloud` removes a member for a
    lowered maximum or a dropped type or location, which
-   `pools.RemovalUnderWay` reads. It holds as well while pods still arrive:
-   the newest pod a burst member meets began waiting less than
+   `pools.RemovalUnderWay` reads. It holds as well while pods still arrive
+   and the newest report reads the watcher with a ready pod, since that
+   watcher is sure to send the report that ends the hold. Pods still arrive
+   while the newest pod a burst member meets began waiting less than
    `report.GatherQuiet`, one second, before the report was made, and the
-   oldest less than `report.GatherMost`, ten seconds. The report's watcher
-   waits for the same two spans. Pods that arrive
-   together therefore lead to one decision, which the report a quiet second
-   later takes. A report that does not say when a pod began waiting, as one
-   from an older kit release sends, grows the pool at once.
+   oldest less than `report.GatherMost`, ten seconds. The watcher waits for
+   the same two spans, so pods that arrive together lead to one decision,
+   which its report a quiet second later takes. A report that reads no ready
+   watcher, or does not say when a pod began waiting, as one from an older
+   kit release sends, grows the pool at once.
 3. Each pod the newest report reads `unschedulable`, and whose placement a
    burst member meets, adds one member to the pool. The pool grows to whichever
    is larger, its members plus one for each such pod, or its burst members

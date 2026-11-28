@@ -164,8 +164,7 @@ func reportPod(data map[string]any, restart string, watch bool) (string, error) 
 	return string(out), err
 }
 
-// Manifests renders the report's namespace, identities, CronJob and, with runner inputs, the watcher that reports a
-// runner pod no node can take within seconds, and the outside probe whose result the report carries.
+// Manifests renders the node report and its probes as one manifest stream, with the watcher only given runner inputs.
 func Manifests(in Inputs) ([]byte, error) {
 	if err := in.validate(); err != nil {
 		return nil, err

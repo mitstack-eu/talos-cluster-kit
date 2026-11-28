@@ -23,7 +23,7 @@
 # watcher's Deployment has a ready pod.
 # With the argument watch, it watches the pods in RUNNERS_NAMESPACE and posts one report a quiet
 # REPORT_GATHER_QUIET_SECONDS after a pod no node can take, gathering those that arrive together for at most
-# REPORT_GATHER_MOST_SECONDS, and exits with the watch's status once the watch ends.
+# REPORT_GATHER_MOST_SECONDS, opens the watch again when it ends cleanly, and exits when the watch or a report fails.
 # When a read, the body or the token request fails or times out, it posts an unsigned report whose error names it
 # instead, then exits non-zero.
 # Usage: REPORT_URL=<https url> SUBSCRIPTION_ID=<id> HOST_IP=<this pod's node> REPORT_PROOF_SCRIPT=<script> MESH_PROBE_URL=<target's url> MESH_PROBE_ANSWER=<its answer> MESH_PROBE_IDENTITY=<its SPIFFE id> MESH_PROBE_CONFIGMAP=<namespace/name> OPENBAO_MEMBERS="<name>=<https url> ..." OPENBAO_CA_FILE=<pem> [DATABASE_CA_FILE=<pem>] ARGOCD_URL=<https url> GATEWAYS="<address> ..." EGRESS_URL=<https url> [POD_NAMESPACE=mitstack-node] [REPORT_TOKEN_FILE=/var/run/mitstack/token] [REPORT_READ_SECONDS=21] [RUNNERS_ORGANIZATION=<org> RUNNER_GROUP=<name> RUNNER_SCALE_SET=<name> RUNNERS_NAMESPACE=<namespace> RUNNER_TOKEN_FILE=<file> GITHUB_API_URL=<https url>] [REPORT_GATHER_QUIET_SECONDS=1] [REPORT_GATHER_MOST_SECONDS=10] report.sh [watch]
@@ -71,8 +71,7 @@ argocd_routes=(/api/v1/session/userinfo /api/v1/account /api/v1/applications /ap
   /api/v1/settings/plugins /api/v1/write-repocreds /api/v1/write-repositories)
 # The watcher's Deployment, which the report reads to say whether a pod no node can take is reported within seconds.
 watcher_deployment=mitstack-node-report-watch
-# A report the watcher starts carries the pods that arrive together. The pod's manifest sets both spans from the ones
-# the operator's scaling holds for, and these defaults serve a run outside that pod.
+# The watcher's pod sets both spans from the ones the operator's scaling holds for; these defaults serve any other run.
 gather_quiet_seconds=${REPORT_GATHER_QUIET_SECONDS:-1}
 gather_most_seconds=${REPORT_GATHER_MOST_SECONDS:-10}
 work=$(mktemp -d)

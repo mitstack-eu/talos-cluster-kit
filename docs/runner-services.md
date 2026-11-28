@@ -1067,9 +1067,9 @@ own is a list of EphemeralRunners, which hold no Secret data. The Role
 `mitstack-node-report-runners` grants it in `mitstack-runners` alone, together
 with a watch of the pods there for the report's watcher, which
 [the README](../README.md#how-the-watcher-reports-a-pod-no-node-can-take)
-describes. Only a report with runner inputs holds the two. Kubernetes creates a Role only in a
-namespace that exists. The lease job's Role already lives in
-`mitstack-runners`. `Plane.ownComponents` in `controlplane/manifests.go`
+describes. Only a report with runner inputs holds the two. Kubernetes
+creates a Role only in a namespace that exists. The lease job's Role already
+lives in `mitstack-runners`. `Plane.ownComponents` in `controlplane/manifests.go`
 returns the node report's manifests and the lease job's in one list, so this
 Role reaches the cluster with the lease job's and needs no new step to create
 the namespace first.

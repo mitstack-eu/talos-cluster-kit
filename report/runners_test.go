@@ -148,7 +148,7 @@ func sweeping(t *testing.T, api *runnerAPI) []string {
 	t.Helper()
 	token := filepath.Join(t.TempDir(), "github_token")
 	require.NoError(t, os.WriteFile(token, []byte(runnerToken), 0o600))
-	return []string{"RUNNERS_ORGANIZATION=" + runnerOrg, "RUNNER_GROUP=" + runnerGroup, "RUNNER_SCALE_SET=" + runnerScaleSet,
+	return []string{"RUNNERS_ORGANIZATION=" + runnerOrg, "RUNNER_GROUP=" + runnerGroup, "RUNNER_SCALE_SETS=" + runnerScaleSet,
 		"RUNNERS_NAMESPACE=" + components.RunnersNamespace, "RUNNER_TOKEN_FILE=" + token, "GITHUB_API_URL=" + api.url}
 }
 
@@ -177,11 +177,25 @@ func withRunnerHolds(pods, ephemeral []string) map[string]string {
 	return map[string]string{"kubectl": kubectlAnswering(map[string]string{runnerHoldsRead: "echo '" + string(list) + "'"})}
 }
 
+// sweptMember is the one scale set's entry in the runners member of a report that swept one scale set.
 func sweptMember(t *testing.T, posted *postedReport) map[string]any {
 	t.Helper()
-	member, ok := posted.body["runners"].(map[string]any)
-	require.True(t, ok, "the report carries no runners member: %v", posted.body["runners"])
-	return member
+	entries := sweptEntries(t, posted)
+	require.Len(t, entries, 1, "a sweep of one scale set writes one entry")
+	return entries[0]
+}
+
+// sweptEntries is each scale set's entry in the report's runners member, in the order the sweep was given them.
+func sweptEntries(t *testing.T, posted *postedReport) []map[string]any {
+	t.Helper()
+	member, ok := posted.body["runners"].([]any)
+	require.True(t, ok, "the report carries no runners list: %v", posted.body["runners"])
+	entries := make([]map[string]any, len(member))
+	for i, entry := range member {
+		entries[i], ok = entry.(map[string]any)
+		require.True(t, ok, "the runners member's entry %d is no object: %v", i, entry)
+	}
+	return entries
 }
 
 func TestReport_RemovesARunnerOfItsScaleSetThatGitHubListsOfflineWithNoPodBehindItAndKeepsEveryOtherRunner(t *testing.T) {
@@ -223,7 +237,7 @@ func TestReport_RemovesARunnerOfItsScaleSetThatGitHubListsOfflineWithNoPodBehind
 			api := gitHubRunners(t, tc.runner)
 			scaleSet := cmp.Or(tc.scaleSet, runnerScaleSet)
 
-			_, posted, out, err := runReport(t, withRunnerHolds(tc.pods, tc.ephemeral), append(sweeping(t, api), "RUNNER_SCALE_SET="+scaleSet)...)
+			_, posted, out, err := runReport(t, withRunnerHolds(tc.pods, tc.ephemeral), append(sweeping(t, api), "RUNNER_SCALE_SETS="+scaleSet)...)
 
 			require.NoError(t, err, out)
 			assert.Equal(t, []string{"GET " + runnerGroupsPath + "?per_page=100", "GET " + groupRunnersPath + "?per_page=100&page=1"}, api.callsTo(http.MethodGet),
@@ -247,6 +261,30 @@ func TestReport_RemovesARunnerOfItsScaleSetThatGitHubListsOfflineWithNoPodBehind
 			assert.NotContains(t, string(posted.raw)+out, runnerToken, "the leased token reaches neither the platform nor the log")
 		})
 	}
+}
+
+func TestReport_SweepsEachScaleSetItIsGivenFromOneListOfTheRunnerGroupAndWritesOneEntryForEach(t *testing.T) {
+	medium, large := "mitstack-ci-medium-runner-tlmgf", "mitstack-ci-large-runner-wrzwk"
+	api := gitHubRunners(t, gitHubRunner{ID: 61, Name: startingRunner, Status: "online", Busy: true},
+		gitHubRunner{ID: 62, Name: medium, Status: "offline"}, gitHubRunner{ID: 63, Name: large, Status: "offline", Busy: true},
+		gitHubRunner{ID: 64, Name: "mitstack-ci-kata-runner-tlmgf", Status: "offline"})
+
+	_, posted, out, err := runReport(t, withRunnerPods(startingRunner),
+		append(sweeping(t, api), "RUNNER_SCALE_SETS=mitstack-ci mitstack-ci-medium mitstack-ci-large")...)
+
+	require.NoError(t, err, out)
+	assert.Equal(t, []string{"GET " + runnerGroupsPath + "?per_page=100", "GET " + groupRunnersPath + "?per_page=100&page=1"}, api.callsTo(http.MethodGet),
+		"one list of the runner group serves every scale set")
+	assert.Equal(t, []string{"DELETE " + runnersPath + "/62"}, api.removals(), "only the medium runner is offline, idle and held by no pod")
+	entry := func(scaleSet string, listed int, removed, busy []any) map[string]any {
+		return map[string]any{"scaleSet": scaleSet, "listed": float64(listed), "removed": removed, "unremoved": []any{},
+			"busy": busy, "deferred": float64(len(busy)), "unlisted": float64(0)}
+	}
+	assert.Equal(t, []map[string]any{
+		entry("mitstack-ci", 1, []any{}, []any{}),
+		entry("mitstack-ci-medium", 1, []any{medium}, []any{}),
+		entry("mitstack-ci-large", 1, []any{}, []any{large}),
+	}, sweptEntries(t, posted), "the large runner GitHub reads busy is reported and waits, and the kata runner belongs to none of them")
 }
 
 func TestReport_ARemovalGitHubRefusesLeavesTheRunnerListedAndUnremovedWithGitHubsStatusAndMessageUntilARunGitHubAcceptsItAndTheRestAndEach404AreRemoved(t *testing.T) {
@@ -302,7 +340,7 @@ func TestReport_RemovesNoRunnerAndNamesTheReadThatFailedWhenGitHubsListOrTheRunn
 			fakes: map[string]string{"kubectl": kubectlAnswering(map[string]string{runnerHoldsRead: "echo 'not json'"})}},
 		"the read of the runner pods and EphemeralRunners exits 0 and prints nothing": {
 			fakes: map[string]string{"kubectl": kubectlAnswering(map[string]string{runnerHoldsRead: "true"})}, named: []string{"pods", "EphemeralRunners"}},
-		"jq cannot pick the runners to remove": {env: []string{"RUNNER_SCALE_SET=mitstack-ci("}, fakes: withRunnerPods(), named: []string{"jq could not pick"}},
+		"jq cannot pick the runners to remove": {env: []string{"RUNNER_SCALE_SETS=mitstack-ci("}, fakes: withRunnerPods(), named: []string{"jq could not pick"}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -464,7 +502,8 @@ func TestManifests_GivesTheReportTheRunnerSweepsSettingsAndItsTokenAsAnOptionalM
 	env := testutil.ContainerEnv(t, container)
 	assert.Equal(t, runnerOrg, env["RUNNERS_ORGANIZATION"])
 	assert.Equal(t, runnerGroup, env["RUNNER_GROUP"])
-	assert.Equal(t, runnerScaleSet, env["RUNNER_SCALE_SET"])
+	assert.Equal(t, "mitstack-ci mitstack-ci-medium mitstack-ci-large", env["RUNNER_SCALE_SETS"],
+		"every size's scale set, as the runner inputs name each, whether or not the room renders it")
 	assert.Equal(t, components.RunnersNamespace, env["RUNNERS_NAMESPACE"], "the namespace ARC runs in, from its one owner")
 	assert.Equal(t, "https://api.github.com", env["GITHUB_API_URL"])
 	assert.Equal(t, "/var/run/mitstack-runner/github_token", env["RUNNER_TOKEN_FILE"])
@@ -473,7 +512,7 @@ func TestManifests_GivesTheReportTheRunnerSweepsSettingsAndItsTokenAsAnOptionalM
 	assert.Contains(t, testutil.Field(t, pod, "volumes"), map[string]any{"name": "runner-token", "secret": map[string]any{
 		"secretName": components.RunnerSweepTokenSecret, "optional": true, "defaultMode": 0o440}},
 		"the Secret the lease job fills, optional so the report runs before the first lease")
-	for _, name := range []string{"RUNNERS_ORGANIZATION", "RUNNER_GROUP", "RUNNER_SCALE_SET", "RUNNERS_NAMESPACE", "GITHUB_API_URL", "RUNNER_TOKEN_FILE"} {
+	for _, name := range []string{"RUNNERS_ORGANIZATION", "RUNNER_GROUP", "RUNNER_SCALE_SETS", "RUNNERS_NAMESPACE", "GITHUB_API_URL", "RUNNER_TOKEN_FILE"} {
 		assert.NotContains(t, testutil.ContainerEnv(t, without), name, "a report without runner inputs sweeps nothing")
 	}
 	assert.NotContains(t, fmt.Sprint(testutil.Field(t, without, "volumeMounts")), "runner-token")

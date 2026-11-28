@@ -2272,8 +2272,11 @@ plane, signed that certificate.
 The node report is a CronJob in `mitstack-node`. Each run reads the cluster
 through the API server and the Talos API and posts one body to the platform.
 The platform judges that body on nine named checks, and the result is the
-cluster's verdict. This section is for you if you read a report's body or
-change `report/scripts/report.sh`.
+cluster's verdict. On a plane with runner inputs, a watcher also posts a
+report within seconds of a runner pod that no node can take, as
+[the section on the watcher](#how-the-watcher-reports-a-pod-no-node-can-take)
+describes. This section is for you if you read a report's body or change
+`report/scripts/report.sh`.
 
 ### The members of a report
 
@@ -2284,7 +2287,7 @@ change `report/scripts/report.sh`.
 | `systemVolumes` | How each node's `STATE` and `EPHEMERAL` volumes are encrypted | `talosctl get volumestatus` |
 | `argocd` | Each Application's health, sync, `revision`, the `operation` of its last sync and its applied objects, each object with Argo CD's health of it, as [the section on the revision](#how-the-report-names-the-revision-each-application-was-compared-against) and [the section on object health](#how-the-report-shows-each-objects-health-and-each-containers-state) describe, under `routes` the answer each of 17 routes gives a caller with no session, and the `argocd` namespace's Services and Ingresses. The settings route's entry also says [whether any account can sign in with a password](#how-the-report-shows-whether-a-password-signs-in-to-argo-cd) | The Applications, `ARGOCD_URL` and the Ingress read |
 | `kubernetes.argocdPods` | Each pod in `argocd` with its containers' images | The pod read |
-| `pods` | Every pod's namespace, name, node or `null`, phase, `ownerKind`, the kind of its controller or `null`, `unschedulable`, whether the scheduler found no node to take it, and `containers`, each init and app container with its state and reason. An unschedulable pod also gives its `placement`: its `nodeSelector` and the `nodeSelectorTerms` of its required node affinity, each `null` when it sets none. It gives its `requests` too: each init container with its `restartPolicy` or `null`, and each app container, each with the `cpu` and `memory` its `resources.requests` name. The newest failed pod of each Job the kit renders also gives each container that exited non-zero its `message`, as [the section on a failed kit Job](#how-the-report-carries-the-reason-a-kit-job-failed) describes | `kubectl get pods -A`, and the Jobs of the workload read |
+| `pods` | Every pod's namespace, name, node or `null`, phase, `ownerKind`, the kind of its controller or `null`, `unschedulable`, whether the scheduler found no node to take it, and `containers`, each init and app container with its state and reason. An unschedulable pod also gives its `placement`: its `nodeSelector` and the `nodeSelectorTerms` of its required node affinity, each `null` when it sets none. It gives its `requests` too: each init container with its `restartPolicy` or `null`, and each app container, each with the `cpu` and `memory` its `resources.requests` name. It gives `waitingSince` as well, the time the scheduler first found no node for it, which is the `lastTransitionTime` of its `PodScheduled` condition, left out when that condition names none. The newest failed pod of each Job the kit renders also gives each container that exited non-zero its `message`, as [the section on a failed kit Job](#how-the-report-carries-the-reason-a-kit-job-failed) describes | `kubectl get pods -A`, and the Jobs of the workload read |
 | `images` | Each image reference a pod or the pod template of a Deployment, StatefulSet, DaemonSet, Job or CronJob names, once, as `image` with the `digest` it names or that a pod's status reports it runs by, and otherwise `null`. A failed read leaves `{exitStatus, stderr}` with `read` naming `pods` or `workloads`, in place of a partial list | The pod read and `kubectl get deployments,statefulsets,daemonsets,jobs,cronjobs -A` |
 | `cloudNativePG` | Each Cluster with its phase, instance counts and `currentPrimary`, and each Database and DatabaseRole with whether it applied. A Cluster also carries `continuousArchiving` and `lastBackup`, its conditions `ContinuousArchiving` and `LastBackupSucceeded`, each as `{status, reason, message}` with the message cut to 256 characters, or `null` while the Cluster holds no such condition. A Cluster's `instanceStatus` lists each of its instance pods by `name`, with `isPrimary` and `isWalReceiverActive` as the pod's instance manager, the CloudNativePG process inside each Postgres pod, answers them on its route `/pg/status`, on the status port the pod names. A standby whose `isWalReceiverActive` is `false` has no WAL receiver running, the Postgres process that streams the primary's write-ahead log. The block postgres-db-kube runs a Postgres server for each app, and the database CA is the authority that signs that server's certificate. The hosting set, the manifests a cluster that hosts the platform adds, creates the database CA, as [the section on the two authorities](#how-the-two-authorities-reach-every-namespace) explains. The report reads that route only over TLS, and trusts the answer only when the certificate is one the database CA signed for the Cluster's read-write Service, `<cluster>-rw.<namespace>.svc`. The report checks the certificate against the `mitstack-database-ca` ConfigMap, the copy of the database CA that trust-manager, cert-manager's companion, writes in every namespace. An instance the report could not read carries `unreadable` in place of the two flags, with the reason, such as `the call timed out`, `curl exit 7` or `HTTP 500`. Three reasons come from that check: `the certificate is not one the database CA signed for <cluster>-rw.<namespace>.svc`, `the instance manager serves its status without TLS`, and, on a cluster without the hosting set, `the report holds no database CA to check the certificate with`. A Cluster whose certificate comes from CloudNativePG's own CA, rather than the database CA that postgres-db-kube asks for, therefore reads each instance `unreadable`. `instanceStatus` is `null` when the report could not read the pods through `kubectl get pods -A`, or could not keep one instance's answer. The report cuts no entry from this list: it holds every object the read returned, or the read's failure in the list's place | CloudNativePG's objects, and each instance manager's status route |
 | `cloudNativePGPlugins` | The name of each plugin CloudNativePG can find, sorted: the `cnpg.io/pluginName` label of each Service in `cnpg-system`. A cluster with no plugin carries an empty list | The read of claims, StorageClasses and Services |
@@ -2304,6 +2307,7 @@ change `report/scripts/report.sh`.
 | `admission` | Each fixture in the `admission-fixtures` ConfigMap of `mitstack-admission-probe` whose key names a rule, with the `rule`, the `fixture` up to 4 KiB, the dry run's `exitStatus` and the API server's `message` up to 2 KiB | `kubectl create --dry-run=server` in the probe namespace, [described below](#how-the-report-tries-each-admission-rule) |
 | `securityScans` | The scan CronJob's last start and success as `runner`, with that CronJob's newest Job as `runner.job` (its counts and conditions) and the newest 20 events of that Job and its pods as `runner.events`, so a scan that never succeeds names its cause, the scan's outcome as `lastRun`, and the summaries it kept as `kubeBench` and `kubescape`. A summary that is not one JSON object within 16 KiB reads `unreadable` | The `mitstack-security-scans` ConfigMap and the `mitstack-security-scan` CronJob in `kube-system`, [described below](#how-the-security-scan-runs) |
 | `runners` | Only on a plane with runner inputs: what the runner sweep did, which removes each dead runner, one GitHub still lists offline after ARC has let it go. `scaleSet` names the scale set, the runners ARC registers for the cluster, `listed` counts the runner group's runners that carry ARC's name for it, `removed` names each runner GitHub removed or answered 404 for, `unremoved` holds each refusal with GitHub's status and message, `busy` names each dead runner GitHub still reads busy, which the sweep leaves for a later run, `deferred` counts the runners left for a later run, and `unlisted` counts the runners past the third page. A run whose sweep could not tell which runners to remove, or stopped before it finished, carries `unread` in place of the counts, and a run with no leased token yet carries `skipped`, each naming why. [The runner doc's field list](docs/runner-services.md#how-a-dead-runner-is-removed) gives each in full, and [its terms](docs/runner-services.md#the-terms-this-page-uses) gloss the runner group and the lease | GitHub's list of runner groups and of the group's runners, with the leased token, and `kubectl get pods,ephemeralrunners.actions.github.com -n mitstack-runners` |
+| `watcher` | Only while the watcher's Deployment exists and the workload read succeeded: `ready`, whether that Deployment has a ready pod, as [the section on the watcher](#how-the-watcher-reports-a-pod-no-node-can-take) describes | The Deployment `mitstack-node-report-watch` in `mitstack-node`, from the workload read |
 | `checks` | Contract `node-report/v1` and the nine checks the report declares | Fixed text in `report.sh` |
 
 The nine checks are `routes`, `exposure`, `credentials`, `version`,
@@ -2318,6 +2322,35 @@ in `bytes`. Argo CD answers two of the routes for such a caller, userinfo and
 settings, and the report keeps one boolean of each:
 [the section on the local login](#how-the-report-shows-whether-a-password-signs-in-to-argo-cd)
 describes both.
+
+### How the watcher reports a pod no node can take
+
+On a plane with runner inputs, the Deployment `mitstack-node-report-watch` in
+`mitstack-node` runs the report's own pod with the argument `watch`. It exists
+so that a CI job's pod no node can take reaches the Cloud pool's decision
+within seconds, rather than at the next run of the five-minute CronJob.
+
+The watcher watches the pods in `mitstack-runners`. Once a pod reads its
+`PodScheduled` condition false with reason `Unschedulable`, the watcher waits
+for a quiet second, one in which no further such pod arrives, and then posts
+one report. It waits no longer than ten seconds after the first pod, so a
+steady stream of pods still gets reported. Each pod's wait starts at most one
+report, and a pod that is scheduled, finished or deleted starts none.
+The pod's `REPORT_GATHER_QUIET_SECONDS` and `REPORT_GATHER_MOST_SECONDS` set
+the two waits from `report.GatherQuiet` and `report.GatherMost`, which the
+pool's decision holds for too.
+
+A report the watcher posts is a whole report, read the way the CronJob reads
+it, with the runner sweep included. A report that fails leaves the watch
+running. When the pod watch ends, the watcher posts any pod it has gathered
+and exits with the watch's status. The Deployment then starts it again, and the
+new watch reads each pod that still waits once more.
+
+While that Deployment exists, each report carries the `watcher` member, which
+says whether the Deployment has a ready pod. While it has none, the robot cluster module shows
+`robotcluster.CauseWatcherStopped` in the cluster resource's health. The
+scheduled report still grows the pool then, so a waiting pod waits up to five
+minutes for it.
 
 ### How two reports show whether a node rebooted
 
@@ -4968,7 +5001,14 @@ decision answers a `Decision`:
    creation, the pool holds its size, so a burst creates no second wave while
    the first joins. It also holds while `PlanCloud` removes a member for a
    lowered maximum or a dropped type or location, which
-   `pools.RemovalUnderWay` reads.
+   `pools.RemovalUnderWay` reads. It holds as well while pods still arrive:
+   the newest pod a burst member meets began waiting less than
+   `report.GatherQuiet`, one second, before the report was made, and the
+   oldest less than `report.GatherMost`, ten seconds. The report's watcher
+   waits for the same two spans. Pods that arrive
+   together therefore lead to one decision, which the report a quiet second
+   later takes. A report that does not say when a pod began waiting, as one
+   from an older kit release sends, grows the pool at once.
 3. Each pod the newest report reads `unschedulable`, and whose placement a
    burst member meets, adds one member to the pool. The pool grows to whichever
    is larger, its members plus one for each such pod, or its burst members

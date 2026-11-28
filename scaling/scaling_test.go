@@ -313,40 +313,27 @@ func arriving(oldest, newest time.Time) []pod {
 	return pods
 }
 
-// watched is r with the watcher member that ready gives.
-func watched(t *testing.T, r report.Read, ready bool) report.Read {
-	t.Helper()
-	var body map[string]any
-	require.NoError(t, json.Unmarshal(r.Body, &body))
-	body["watcher"] = map[string]any{"ready": ready}
-	var err error
-	r.Body, err = json.Marshal(body)
-	require.NoError(t, err)
-	return r
-}
-
 func TestDecide_HoldsWhilePodsStillArriveForAReadyWatcherAndGrowsForAllOfThemOnceAQuietSecondPassesOrTheOldestHasWaitedTenSeconds(t *testing.T) {
 	joined, at := member(1, "fsn1-1", start), start.Add(5*time.Minute)
 	grows := scaling.Decision{Want: 21, Detail: "20 pods wait for a node, so the Cloud pool grows from 1 to 21 of at most 24"}
+	ready, stopped := `,"watcher":{"ready":true}`, `,"watcher":{"ready":false}`
 	cases := map[string]struct {
 		pods    []pod
-		watcher *bool
+		watcher string
 		want    scaling.Decision
 	}{
-		"a report made in the second the twentieth pod began waiting holds":                     {arriving(at.Add(-5*time.Second), at), new(true), scaling.Decision{Want: 1}},
-		"a report made a quiet second after the twentieth grows for all twenty":                 {arriving(at.Add(-6*time.Second), at.Add(-time.Second)), new(true), grows},
-		"a report made once the oldest has waited ten seconds grows though pods still arrive":   {arriving(at.Add(-10*time.Second), at), new(true), grows},
-		"a report that names no time a pod began waiting grows as before":                       {arriving(time.Time{}, time.Time{}), new(true), grows},
-		"a report reading the watcher with no ready pod grows, since no watcher report follows": {arriving(at.Add(-5*time.Second), at), new(false), grows},
-		"a report from a cluster with no watcher grows, since no watcher report follows":        {arriving(at.Add(-5*time.Second), at), nil, grows},
+		"a report made in the second the twentieth pod began waiting holds":                     {arriving(at.Add(-5*time.Second), at), ready, scaling.Decision{Want: 1}},
+		"a report made a quiet second after the twentieth grows for all twenty":                 {arriving(at.Add(-6*time.Second), at.Add(-time.Second)), ready, grows},
+		"a report made once the oldest has waited ten seconds grows though pods still arrive":   {arriving(at.Add(-10*time.Second), at), ready, grows},
+		"a report that names no time a pod began waiting grows as before":                       {arriving(time.Time{}, time.Time{}), ready, grows},
+		"a report reading the watcher with no ready pod grows, since no watcher report follows": {arriving(at.Add(-5*time.Second), at), stopped, grows},
+		"a report from a cluster with no watcher grows, since no watcher report follows":        {arriving(at.Add(-5*time.Second), at), "", grows},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			var asked []string
 			r := read(t, at, []controlplane.Server{joined}, append(tc.pods, job("busy", joined))...)
-			if tc.watcher != nil {
-				r = watched(t, r, *tc.watcher)
-			}
+			r.Body = append(r.Body[:len(r.Body)-1], tc.watcher+"}"...)
 			got, err := scaling.Decide(scaled(0, 24), []controlplane.Server{joined}, []report.Read{r}, asking(&asked))
 
 			require.NoError(t, err)

@@ -48,19 +48,12 @@ func pause(d time.Duration) string { return fmt.Sprintf("sleep %.3f", d.Seconds(
 // stamp appends the time in nanoseconds to the file at path, so a test reads when the stream or a report got there.
 func stamp(path string) string { return "date +%s%N >> " + path }
 
-// playedOut is the status the fake pod watch fails with once it has played every watch it was given, which ends the
-// watcher and reads as no error.
+// playedOut is the status the fake pod watch fails with once every watch is played, which ends the watcher as no error.
 const playedOut = 99
 
-// watching runs the watcher against a pod watch that plays steps, recording when each report it starts reads the nodes.
-func watching(t *testing.T, dir string, steps []string, env ...string) (*postedReport, []time.Time, error) {
-	t.Helper()
-	return watchingWith(t, dir, nil, [][]string{steps}, env...)
-}
-
-// watchingWith is watching with answers in place of the fake kubectl's for the reads they name, playing each of
-// watches in turn as the watcher opens the pod watch again.
-func watchingWith(t *testing.T, dir string, answers map[string]string, watches [][]string, env ...string) (*postedReport, []time.Time, error) {
+// watching runs the watcher, with answers in place of the fake kubectl's for the reads they name, against a pod watch
+// that plays each of watches as the watcher opens it again, recording when each report it starts reads the nodes.
+func watching(t *testing.T, dir string, answers map[string]string, watches [][]string, env ...string) (*postedReport, []time.Time, error) {
 	t.Helper()
 	started, opened := filepath.Join(dir, "started"), filepath.Join(dir, "opened")
 	play := "echo >> " + opened + "\ncase $(wc -l < " + opened + ") in\n"
@@ -79,15 +72,12 @@ func watchingWith(t *testing.T, dir string, answers map[string]string, watches [
 	return posted, stamps(t, started), err
 }
 
-// exitStatus is the status the watcher exited with, 0 when it ran without error.
+// exitStatus is the status the watcher exited with, failing the test when it exited without error.
 func exitStatus(t *testing.T, err error) int {
 	t.Helper()
 	var exit *exec.ExitError
-	if err != nil {
-		require.ErrorAs(t, err, &exit)
-		return exit.ExitCode()
-	}
-	return 0
+	require.ErrorAs(t, err, &exit, "the watcher exits with an error")
+	return exit.ExitCode()
 }
 
 func stamps(t *testing.T, path string) []time.Time {
@@ -117,10 +107,10 @@ func TestWatch_StartsOneReportAQuietSecondAfterAPodNoNodeCanTakeAndNoneForTheSam
 	dir := t.TempDir()
 	last := filepath.Join(dir, "last")
 
-	posted, started, err := watching(t, dir, []string{
+	posted, started, err := watching(t, dir, nil, [][]string{{
 		podEvent(t, "ADDED", "runner-a", "Pending", true), stamp(last), pause(2500 * time.Millisecond),
 		podEvent(t, "MODIFIED", "runner-a", "Pending", true), pause(1500 * time.Millisecond),
-	})
+	}})
 
 	require.NoError(t, err)
 	assert.Equal(t, 1, posted.posts, "one report for the pod, and none when the same wait is read again")
@@ -134,14 +124,10 @@ func TestWatch_StartsOneReportForTwentyPodsArrivingATenthOfASecondApartAQuietSec
 	last := filepath.Join(dir, "last")
 	var steps []string
 	for i := range 20 {
-		steps = append(steps, podEvent(t, "ADDED", fmt.Sprintf("runner-%d", i), "Pending", true))
-		if i == 19 {
-			steps = append(steps, stamp(last))
-		}
-		steps = append(steps, pause(100*time.Millisecond))
+		steps = append(steps, pause(100*time.Millisecond), podEvent(t, "ADDED", fmt.Sprintf("runner-%d", i), "Pending", true))
 	}
 
-	posted, started, err := watching(t, dir, append(steps, pause(2500*time.Millisecond)))
+	posted, started, err := watching(t, dir, nil, [][]string{append(steps, stamp(last), pause(2500*time.Millisecond))})
 
 	require.NoError(t, err)
 	assert.Equal(t, 1, posted.posts, "one report for the twenty pods")
@@ -158,7 +144,7 @@ func TestWatch_StartsAReportOnceTheFirstPodHasWaitedTheGatherLimitThoughPodsStil
 		steps = append(steps, podEvent(t, "ADDED", fmt.Sprintf("runner-%d", i), "Pending", true), pause(500*time.Millisecond))
 	}
 
-	posted, started, err := watching(t, dir, append(steps, stamp(last), pause(2500*time.Millisecond)), "REPORT_GATHER_MOST_SECONDS=2")
+	posted, started, err := watching(t, dir, nil, [][]string{append(steps, stamp(last), pause(2500*time.Millisecond))}, "REPORT_GATHER_MOST_SECONDS=2")
 
 	require.NoError(t, err)
 	require.NotEmpty(t, started, "the reports started")
@@ -169,12 +155,12 @@ func TestWatch_StartsAReportOnceTheFirstPodHasWaitedTheGatherLimitThoughPodsStil
 }
 
 func TestWatch_StartsNoReportForAPodThatIsScheduledFinishedOrDeleted(t *testing.T) {
-	posted, started, err := watching(t, t.TempDir(), []string{
+	posted, started, err := watching(t, t.TempDir(), nil, [][]string{{
 		podEvent(t, "ADDED", "runner-a", "Running", false),
 		podEvent(t, "MODIFIED", "runner-b", "Succeeded", true),
 		podEvent(t, "DELETED", "runner-c", "Pending", true),
 		pause(2 * time.Second),
-	})
+	}})
 
 	require.NoError(t, err)
 	assert.Zero(t, posted.posts, "the reports posted")
@@ -182,7 +168,7 @@ func TestWatch_StartsNoReportForAPodThatIsScheduledFinishedOrDeleted(t *testing.
 }
 
 func TestWatch_PostsThePodsItGatheredWhenThePodWatchFailsAndExitsWithTheWatchsStatus(t *testing.T) {
-	posted, started, err := watching(t, t.TempDir(), []string{podEvent(t, "ADDED", "runner-a", "Pending", true), "exit 3"})
+	posted, started, err := watching(t, t.TempDir(), nil, [][]string{{podEvent(t, "ADDED", "runner-a", "Pending", true), "exit 3"}})
 
 	assert.Equal(t, 3, exitStatus(t, err), "the watcher exits as the pod watch did, so its Deployment starts it again")
 	assert.Equal(t, 1, posted.posts, "the pod gathered before the watch ended is reported")
@@ -190,7 +176,7 @@ func TestWatch_PostsThePodsItGatheredWhenThePodWatchFailsAndExitsWithTheWatchsSt
 }
 
 func TestWatch_OpensThePodWatchAgainWhenItEndsCleanlyAndReportsNoWaitItReportedBefore(t *testing.T) {
-	posted, started, err := watchingWith(t, t.TempDir(), nil, [][]string{
+	posted, started, err := watching(t, t.TempDir(), nil, [][]string{
 		{podEvent(t, "ADDED", "runner-a", "Pending", true), pause(1500 * time.Millisecond)},
 		{podEvent(t, "ADDED", "runner-a", "Pending", true), podEvent(t, "ADDED", "runner-b", "Pending", true), pause(1500 * time.Millisecond)},
 	})
@@ -201,7 +187,7 @@ func TestWatch_OpensThePodWatchAgainWhenItEndsCleanlyAndReportsNoWaitItReportedB
 }
 
 func TestWatch_ExitsWithTheStatusOfAReportThatFailsSoItsDeploymentStartsItAgainAndListsThePodsAnew(t *testing.T) {
-	posted, started, err := watchingWith(t, t.TempDir(), map[string]string{applicationsRead: failedRead}, [][]string{{
+	posted, started, err := watching(t, t.TempDir(), map[string]string{applicationsRead: failedRead}, [][]string{{
 		podEvent(t, "ADDED", "runner-a", "Pending", true), pause(2500 * time.Millisecond),
 		podEvent(t, "ADDED", "runner-b", "Pending", true), pause(2500 * time.Millisecond),
 	}})

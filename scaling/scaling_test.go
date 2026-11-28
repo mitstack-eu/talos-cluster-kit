@@ -37,19 +37,27 @@ func burst(id int64, key string, created time.Time) controlplane.Server {
 }
 
 type pod struct {
-	Namespace     string  `json:"namespace"`
-	Name          string  `json:"name"`
-	Node          *string `json:"node"`
-	Phase         string  `json:"phase"`
-	OwnerKind     *string `json:"ownerKind"`
-	Unschedulable bool    `json:"unschedulable"`
-	Placement     any     `json:"placement,omitempty"`
+	Namespace     string     `json:"namespace"`
+	Name          string     `json:"name"`
+	Node          *string    `json:"node"`
+	Phase         string     `json:"phase"`
+	OwnerKind     *string    `json:"ownerKind"`
+	Unschedulable bool       `json:"unschedulable"`
+	WaitingSince  *time.Time `json:"waitingSince,omitempty"`
+	Placement     any        `json:"placement,omitempty"`
 }
 
 func ptr(s string) *string { return &s }
 
 func waiting(name string) pod {
 	return pod{Namespace: "ci", Name: name, Phase: "Pending", OwnerKind: ptr("Job"), Unschedulable: true}
+}
+
+// waitingFrom is a builder's pod the scheduler has found no node for since since.
+func waitingFrom(name string, since time.Time) pod {
+	p := waiting(name)
+	p.WaitingSince = &since
+	return p
 }
 
 // component is a kit component waiting for room, whose placement refuses every burst member.
@@ -297,4 +305,46 @@ func TestDecide_FailsOnAReportThatIsNotTheNodeReportsJSON(t *testing.T) {
 
 	require.Error(t, err)
 	assert.ErrorContains(t, err, start.Format(time.RFC3339), "the error names the report it could not read")
+}
+
+// arriving is twenty builder's pods whose waits began evenly spread from oldest to newest.
+func arriving(oldest, newest time.Time) []pod {
+	pods := make([]pod, 0, 20)
+	for i := range 20 {
+		pods = append(pods, waitingFrom("runner-"+strconv.Itoa(i), oldest.Add(newest.Sub(oldest)*time.Duration(i)/19)))
+	}
+	return pods
+}
+
+func TestDecide_HoldsWhilePodsStillArriveAndGrowsForAllOfThemOnceAQuietSecondPassesOrTheOldestHasWaitedTenSeconds(t *testing.T) {
+	joined := member(1, "fsn1-1", start)
+	at := start.Add(5 * time.Minute)
+	grows := scaling.Decision{Want: 21, Detail: "20 pods wait for a node, so the Cloud pool grows from 1 to 21 of at most 24"}
+	untimed := make([]pod, 0, 20)
+	for i := range 20 {
+		untimed = append(untimed, waiting("runner-"+strconv.Itoa(i)))
+	}
+	cases := []struct {
+		name string
+		pods []pod
+		want scaling.Decision
+	}{
+		{"a report made in the second the twentieth pod began waiting holds", arriving(at.Add(-5*time.Second), at), scaling.Decision{Want: 1}},
+		{"a report made a quiet second after the twentieth grows for all twenty", arriving(at.Add(-6*time.Second), at.Add(-time.Second)), grows},
+		{"a report made once the oldest has waited ten seconds grows though pods still arrive", arriving(at.Add(-10*time.Second), at), grows},
+		{"a report that names no time a pod began waiting grows as before", untimed, grows},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var asked []string
+			got, err := scaling.Decide(scaled(0, 24), []controlplane.Server{joined},
+				[]report.Read{read(t, at, []controlplane.Server{joined}, append(tc.pods, job("busy", joined))...)}, asking(&asked))
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, judged(got), "the pool's decision")
+			if tc.want.Detail == "" {
+				assert.Empty(t, asked, "a held decision asks Hetzner for no server type")
+			}
+		})
+	}
 }

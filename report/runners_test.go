@@ -479,7 +479,7 @@ func TestManifests_GivesTheReportTheRunnerSweepsSettingsAndItsTokenAsAnOptionalM
 	assert.NotContains(t, fmt.Sprint(testutil.Field(t, without, "volumeMounts")), "runner-token")
 }
 
-func TestManifests_GrantsTheReportOnlyAListOfARCsEphemeralRunnersInTheRunnerNamespaceBeyondItsRightsWithoutRunnerInputs(t *testing.T) {
+func TestManifests_GrantsTheReportOnlyAListOfARCsEphemeralRunnersAndAWatchOfPodsInTheRunnerNamespaceBeyondItsRightsWithoutRunnerInputs(t *testing.T) {
 	rendered, err := report.Manifests(runnerReportInputs())
 	require.NoError(t, err)
 	with, without := testutil.Documents(t, rendered), testutil.Documents(t, manifests(t, reportURL))
@@ -491,12 +491,14 @@ func TestManifests_GrantsTheReportOnlyAListOfARCsEphemeralRunnersInTheRunnerName
 		return slices.ContainsFunc(rbac(without), func(other map[string]any) bool { return reflect.DeepEqual(doc, other) })
 	})
 
-	assert.Len(t, rbac(with), len(rbac(without))+2, "the sweep adds one Role and its binding, and changes no other right")
+	assert.Len(t, rbac(with), len(rbac(without))+2, "the sweep and the watcher add one Role and its binding, and change no other right")
 	assert.Len(t, added, 2, "the ClusterRole and every other right render as they do without runner inputs")
 	role := testutil.Named(t, testutil.Kind(added, "Role"), "Role", "mitstack-node-report-runners")
 	assert.Equal(t, components.RunnersNamespace, testutil.Field(t, role, "metadata", "namespace"), "the one namespace the sweep reads")
-	assert.Equal(t, []any{map[string]any{"apiGroups": []any{"actions.github.com"}, "resources": []any{"ephemeralrunners"}, "verbs": []any{"list"}}},
-		testutil.Field(t, role, "rules"), "the objects ARC holds for each runner, which carry no Secret data")
+	assert.Equal(t, []any{
+		map[string]any{"apiGroups": []any{"actions.github.com"}, "resources": []any{"ephemeralrunners"}, "verbs": []any{"list"}},
+		map[string]any{"apiGroups": []any{""}, "resources": []any{"pods"}, "verbs": []any{"watch"}},
+	}, testutil.Field(t, role, "rules"), "the objects ARC holds for each runner, which carry no Secret data, and the watch of the pods the ClusterRole lists")
 	binding := testutil.Named(t, testutil.Kind(added, "RoleBinding"), "RoleBinding", "mitstack-node-report-runners")
 	assert.Equal(t, components.RunnersNamespace, testutil.Field(t, binding, "metadata", "namespace"))
 	assert.Equal(t, map[string]any{"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "mitstack-node-report-runners"},

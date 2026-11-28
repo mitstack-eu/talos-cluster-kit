@@ -24,7 +24,7 @@
           "nodeSelectorTerms": [{"matchExpressions": [{"key": "mitstack.dev/burst", "operator": "DoesNotExist"}]}]}}},
         "containers": [{"name": "postgres", "image": "ghcr.io/cloudnative-pg/postgresql:16.15"}]},
       "status": {"phase": "Pending", "conditions": [{"type": "PodScheduled", "status": "False", "reason": "Unschedulable",
-        "message": "0/4 nodes are available: 4 Insufficient memory. preemption: 0/4 nodes are available: 4 No preemption victims found for incoming pod."}]}
+        "lastTransitionTime": "2026-10-23T09:05:00Z", "message": "0/4 nodes are available: 4 Insufficient memory. preemption: 0/4 nodes are available: 4 No preemption victims found for incoming pod."}]}
     },
     {
       "metadata": {"name": "openbao-0", "namespace": "openbao",

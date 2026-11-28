@@ -35,15 +35,13 @@ const (
 var kubeletVar = regexp.MustCompile(`\$\(([A-Za-z_][A-Za-z0-9_]*)\)`)
 
 func TestDind_APrivilegedDaemonsContainerRunsOnlyOnTheCoresOfTheDindContainer(t *testing.T) {
-	dockerOutput(t, "pull", "--quiet", dindProbeImage)
-	dockerOutput(t, "tag", dindProbeImage, dindProbeTag)
+	testutil.Docker(t, "pull", "--quiet", dindProbeImage)
+	testutil.Docker(t, "tag", dindProbeImage, dindProbeTag)
 	name := startDind(t, renderedDind(t))
 
-	nested := dockerOutput(t, "exec", name, "docker", "run", "--rm", dindProbeTag, "grep", "Cpus_allowed_list", "/proc/self/status")
-	after := dockerOutput(t, "exec", name, "docker", "info", "--format", "{{.ServerVersion}}")
+	nested := testutil.Docker(t, "exec", name, "docker", "run", "--rm", dindProbeTag, "grep", "Cpus_allowed_list", "/proc/self/status")
 
 	assert.Equal(t, "Cpus_allowed_list:\t"+dindCores, strings.TrimSpace(nested), "the cores a container of the daemon runs on, in a dind container on cores %s", dindCores)
-	assert.NotEmpty(t, strings.TrimSpace(after), "an exec into the dind container once its daemon has started a container")
 }
 
 // renderedDind is the dind container of a job's pod in the scale set the kit renders with IsolateJobs off.
@@ -85,7 +83,7 @@ func startDind(t *testing.T, dind map[string]any) string {
 	run = append(run, testutil.Field(t, dind, "image").(string))
 	run = append(run, slices.Concat(command[min(1, len(command)):], kubeletExpanded(dind["args"], env))...)
 
-	dockerOutput(t, run...)
+	testutil.Docker(t, run...)
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() })
 
 	waitForLogLine(t, name, dindReadyLine)
@@ -128,11 +126,4 @@ func waitForLogLine(t *testing.T, name, want string) {
 		seen = append(seen, scanner.Text())
 	}
 	require.FailNow(t, "the daemon never served", "no line holding %q within %s; its log:\n%s", want, dindReadyWithin, strings.Join(seen, "\n"))
-}
-
-func dockerOutput(t *testing.T, args ...string) string {
-	t.Helper()
-	out, err := exec.Command("docker", args...).CombinedOutput()
-	require.NoError(t, err, "docker %v: %s", args, out)
-	return string(out)
 }

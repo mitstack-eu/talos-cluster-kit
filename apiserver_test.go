@@ -197,10 +197,10 @@ func startAPIServer(t *testing.T) *apiServer {
 	apiServer := s.etcd + "-apiserver"
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", apiServer, s.etcd).Run() })
 
-	docker(t, "run", "-d", "--rm", "--name", s.etcd, "--tmpfs", "/var/lib/etcd", talosImage(t, "registry.k8s.io/etcd"),
+	testutil.Docker(t, "run", "-d", "--rm", "--name", s.etcd, "--tmpfs", "/var/lib/etcd", talosImage(t, "registry.k8s.io/etcd"),
 		"/usr/local/bin/etcd", "--data-dir", "/var/lib/etcd",
 		"--listen-client-urls", "http://127.0.0.1:2379", "--advertise-client-urls", "http://127.0.0.1:2379")
-	docker(t, "run", "-d", "--rm", "--name", apiServer, "--network", "container:"+s.etcd, "-v", s.keys+":/keys:ro",
+	testutil.Docker(t, "run", "-d", "--rm", "--name", apiServer, "--network", "container:"+s.etcd, "-v", s.keys+":/keys:ro",
 		"--entrypoint", "/usr/local/bin/kube-apiserver", talosImage(t, "registry.k8s.io/kube-apiserver"),
 		"--etcd-servers", "http://127.0.0.1:2379", "--secure-port", apiServerPort, "--authorization-mode", "RBAC",
 		"--allow-privileged=true", // as Talos runs it, so the API server admits a component that ships a privileged container
@@ -435,12 +435,6 @@ func talosImage(t *testing.T, name string) string {
 	i := slices.IndexFunc(images, func(image components.Image) bool { return image.Name == name })
 	require.GreaterOrEqual(t, i, 0, "the kit pins no %s", name)
 	return images[i].Ref()
-}
-
-func docker(t *testing.T, args ...string) {
-	t.Helper()
-	out, err := exec.Command("docker", args...).CombinedOutput()
-	require.NoError(t, err, "docker %v: %s", args, out)
 }
 
 // sharedDir is a directory that every container can read, whatever user it runs as.

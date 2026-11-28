@@ -17,7 +17,7 @@ import (
 )
 
 // runnerToolList holds one tool per line: its pinned package, a command that succeeds once it is installed, and the
-// job that needs it, separated by a bar.
+// job that needs it, separated by a bar, so a check may hold a pipe of its own.
 const runnerToolList = "runner/tools.txt"
 
 func TestRunnerImage_RunsTheCheckOfEachToolOnItsListAsTheRunnerUser(t *testing.T) {
@@ -30,9 +30,10 @@ func TestRunnerImage_RunsTheCheckOfEachToolOnItsListAsTheRunnerUser(t *testing.T
 		if line = strings.TrimSpace(line); line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		fields := strings.Split(line, "|")
-		require.Len(t, fields, 3, "the tool list's line %q holds a package, a check and the job that needs it", line)
-		checks = append(checks, strings.TrimSpace(fields[1]))
+		_, rest, _ := strings.Cut(line, "|")
+		end := strings.LastIndex(rest, "|")
+		require.Positive(t, end, "the tool list's line %q holds a package, a check and the job that needs it", line)
+		checks = append(checks, strings.TrimSpace(rest[:end]))
 	}
 	require.Contains(t, checks, "python3 -c 'import yaml'", "the tool list holds PyYAML's check")
 

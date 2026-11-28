@@ -494,7 +494,7 @@ func startOpenBaoMember(t *testing.T, port string) (string, *http.Client) {
 	require.NotEmpty(t, configDir, "OpenBao mounts no configuration")
 	args = append(args, "--entrypoint", "bao", testutil.Field(t, container, "image").(string), "server", "-config="+configDir)
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() })
-	docker(t, args...)
+	testutil.Docker(t, args...)
 	followLogs(t, name).await(t, time.Minute, "OpenBao server started")
 
 	out, err := exec.Command("docker", "port", name, port+"/tcp").CombinedOutput()
@@ -669,7 +669,7 @@ func startCollector(t *testing.T, server *apiServer, docs []map[string]any, whic
 		args = append(args, arg.(string))
 	}
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() })
-	docker(t, args...)
+	testutil.Docker(t, args...)
 	return followLogs(t, name)
 }
 

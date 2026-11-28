@@ -362,6 +362,9 @@ func TestRunnerInputs_ValidateRefusesWhatTheScaleSetCannotRunWith(t *testing.T) 
 		{"an empty lease resource", func(in *components.RunnerInputs) { in.LeaseResource = "" }, "LeaseResource"},
 		{"a runner image with no digest", func(in *components.RunnerInputs) { in.RunnerImage = "ghcr.io/actions/actions-runner:2.338.2" }, "RunnerImage"},
 		{"a dind image with no digest", func(in *components.RunnerInputs) { in.DindImage = "docker.io/library/docker:29.10.0-dind" }, "DindImage"},
+		{"the placeholder runner image an unreleased kit carries", func(in *components.RunnerInputs) {
+			in.RunnerImage = "ghcr.io/mitstack-eu/talos-cluster-kit-runner:unreleased@sha256:" + strings.Repeat("0", 64)
+		}, "RunnerImage"},
 		{"no runner allowed", func(in *components.RunnerInputs) { in.MaxRunners = 0 }, "MaxRunners"},
 		{"a negative runner count", func(in *components.RunnerInputs) { in.MaxRunners = -3 }, "MaxRunners"},
 		{"a scale set name that is not a DNS label", func(in *components.RunnerInputs) { in.ScaleSet = "Mitstack_CI" }, "ScaleSet"},

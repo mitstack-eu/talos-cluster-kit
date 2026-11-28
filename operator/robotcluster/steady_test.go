@@ -1,7 +1,7 @@
 package robotcluster_test
 
 // A Cloud pool keeps its minimum of steady members, which carry no burst label, marks each member above it burst, and
-// holds rather than grows for pods whose placement refuses every burst member or that no listed type holds. It reads a
+// holds rather than grows for pods whose placement refuses every burst member or that no listed type holds, and reads a
 // stopped report watcher unhealthy while the scheduled report still grows the pool.
 
 import (

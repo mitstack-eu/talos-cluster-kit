@@ -218,7 +218,6 @@ func (s Set) WithRunners(in RunnerInputs, cacheImage string) (Set, error) {
 	return s, nil
 }
 
-// renderedScaleSet is one size's scale set as the template renders it.
 type renderedScaleSet struct {
 	Name       string
 	MaxRunners int

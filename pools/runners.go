@@ -10,10 +10,8 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 )
 
-// RunnerRoom is the room the plane's runner scale sets take their maxima from. Each type the Cloud pool lists offers
-// what a serving node of it among members reports, or else its published size, and each dedicated server offers what
-// read reports of its node, which adds nothing until read names it. Each is less what the release's DaemonSets
-// reserve on it; a nil read measures no type and reads no dedicated node.
+// RunnerRoom is the room the plane's runner scale sets take their maxima from: each Cloud pool type by what read
+// measures of members or else its published size, and each dedicated server read names, less the DaemonSets on it.
 func RunnerRoom(ctx context.Context, plane controlplane.Plane, p Pools, members []controlplane.Server, read *report.Read) (components.RunnerRoom, error) {
 	room := components.RunnerRoom{CloudPoolMax: p.Cloud.Max}
 	measured, offers, err := reportedRoom(members, read)
@@ -28,6 +26,7 @@ func RunnerRoom(ctx context.Context, plane controlplane.Plane, p Pools, members 
 			return components.RunnerRoom{}, err
 		}
 		if !ok {
+			room.NotOffered = append(room.NotOffered, name)
 			continue
 		}
 		offered, ok := measured[name]

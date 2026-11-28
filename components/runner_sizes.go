@@ -52,6 +52,8 @@ type RunnerRoom struct {
 	// DedicatedNodes is what each dedicated node offers job pods by its newest node report; a dedicated server no
 	// report has read yet is absent, so it adds no room.
 	DedicatedNodes []ServerRoom
+	// NotOffered names each type the Cloud pool lists that no location of it sells now, which adds no room.
+	NotOffered []string
 }
 
 // jobPod is what the scheduler reserves for a job pod of the size: its runner beside the dind sidecar, or an init
@@ -89,9 +91,8 @@ func (r RunnerRoom) MaxRunners(size RunnerSize) int {
 	return total
 }
 
-// Shortfalls names, with its figures, each Cloud pool type that holds no job of the smallest size, and the room as a
-// whole when it adds up to none; a room with neither is empty. A larger size no server holds is no shortfall, since
-// its scale set does not render and no label of it is published.
+// Shortfalls names, with its figures, each Cloud pool type that holds no small job and the room as a whole when it adds
+// up to none, leaving out a larger size no server holds, since its scale set does not render.
 func (r RunnerRoom) Shortfalls() []string {
 	var short []string
 	for _, t := range r.CloudPoolTypes {
@@ -99,22 +100,25 @@ func (r RunnerRoom) Shortfalls() []string {
 			short = append(short, fmt.Sprintf("the Cloud pool's type %s, and %s, so it holds no job", t, SmallRunner))
 		}
 	}
-	if r.MaxRunners(SmallRunner) == 0 {
+	if r.MaxRunners(SmallRunner) <= 0 {
 		short = append(short, fmt.Sprintf("no server has room for a job, so no scale set renders, since %s, and %s", SmallRunner, r.describe()))
 	}
 	return short
 }
 
 func (r RunnerRoom) describe() string {
-	if len(r.CloudPoolTypes) == 0 && len(r.DedicatedNodes) == 0 {
-		return fmt.Sprintf("the Cloud pool of at most %d servers lists no type and no dedicated node has reported", r.CloudPoolMax)
-	}
-	servers := make([]string, 0, len(r.CloudPoolTypes)+len(r.DedicatedNodes))
+	servers := make([]string, 0, len(r.CloudPoolTypes)+len(r.DedicatedNodes)+len(r.NotOffered))
 	for _, t := range r.CloudPoolTypes {
 		servers = append(servers, t.String())
 	}
 	for _, node := range r.DedicatedNodes {
 		servers = append(servers, node.String())
+	}
+	for _, name := range r.NotOffered {
+		servers = append(servers, name+" is on sale in none of the pool's locations")
+	}
+	if len(servers) == 0 {
+		return fmt.Sprintf("the Cloud pool of at most %d servers lists no type and no dedicated node has reported", r.CloudPoolMax)
 	}
 	return fmt.Sprintf("of the Cloud pool of at most %d servers and the reported dedicated nodes, %s", r.CloudPoolMax, strings.Join(servers, "; "))
 }

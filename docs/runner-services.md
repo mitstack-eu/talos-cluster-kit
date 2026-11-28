@@ -213,7 +213,8 @@ for. The kit adds that up from the runner inputs' `Room`, which
 
 - Each server type the Cloud pool lists offers what a serving node of that
   type last reported, or its published size less what Talos keeps before any
-  node of it has reported.
+  node of it has reported. A type that Hetzner sells in none of the pool's
+  locations adds no room, and the room keeps its name for the health detail.
 - Each dedicated server offers what its node, `robot-<server number>`, last
   reported. A dedicated server no node report names yet adds no room.
 - From each, the kit takes away what the DaemonSets that run on it ask for,

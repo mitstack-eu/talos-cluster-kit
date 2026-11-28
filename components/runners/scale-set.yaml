@@ -203,6 +203,11 @@ spec:
               mountPath: {{ $npmrcDir }}
         - name: dind
           image: {{ .DindImage }}
+{{- if not .IsolateJobs }}
+          # containerd gives a privileged container its node's cgroup namespace, so the daemon mounts its own cgroup as
+          # the root it nests its containers under, keeping them on this container's cores and memory.
+          command: ["sh", "-c", "cgroup=$(sed -n 's/^0:://p' /proc/self/cgroup); if [ \"$cgroup\" != / ]; then mount --bind \"/sys/fs/cgroup$cgroup\" /sys/fs/cgroup; fi; exec dockerd-entrypoint.sh \"$@\"", "sh"]
+{{- end }}
           args:
             - dockerd
             - --host=unix:///var/run/docker.sock

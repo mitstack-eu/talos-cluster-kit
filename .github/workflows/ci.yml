@@ -1,4 +1,5 @@
-# Every event runs the Go suites, a copy through the gateway's own skopeo
+# Every event runs the Go suites, the rendered dind container's daemon under
+# Docker, a copy through the gateway's own skopeo
 # into its own registry, the check that each vendored component matches a
 # fresh render of its pinned chart, the Kyverno policy tests, shellcheck over
 # every script, and a build of the tools image, whose outside probe and security
@@ -84,6 +85,11 @@ jobs:
       - name: mirror check
         if: ${{ !cancelled() }}
         run: go test -tags mirror -count=1 -run '^TestPrepareScript_Mirrors' ./gateway/
+
+      # It starts the rendered dind container privileged in the runner's own cgroup namespace, so it runs here alone.
+      - name: dind check
+        if: ${{ !cancelled() }}
+        run: go test -tags dind -count=1 -run '^TestDind_' .
 
   components:
     name: components

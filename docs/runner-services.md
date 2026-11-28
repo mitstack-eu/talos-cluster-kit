@@ -158,8 +158,21 @@ the daemon's own container. That work therefore never gets the runner
 container's whole core. It shares the daemon container's CPU and memory
 limits, which `jobDindSize` in `components/runners.go` sets with a request
 equal to its limit. Those limits are the most that all of it may use together.
-A workstation run under Docker showed a build counting against the daemon
-container's limits, and the same has not yet been read on a pool pod.
+
+A Docker daemon puts each container it starts under the root of the cgroup
+namespace it sees, the kernel's view of the resource groups that hold those
+limits. containerd gives a privileged container its node's namespace. While
+`IsolateJobs` is off the dind container is privileged, so it starts the daemon
+through a short wrapper in `components/runners/scale-set.yaml`. The wrapper
+first mounts the container's own cgroup as the root the daemon sees. Without
+it the daemon would put its containers at the node's root, on every core and
+outside every pod's limits. While `IsolateJobs` is on, the daemon is
+unprivileged and containerd gives it a namespace of its own, so it needs no
+wrapper.
+
+`TestDind_` in `dind_test.go` starts the rendered dind container under Docker
+as containerd starts it, in its host's cgroup namespace on one core. It then
+reads that a container the daemon starts runs on that one core alone.
 
 The kubelet refuses the static policy unless some CPU is kept for the system,
 so the shared pool never empties. Talos keeps 50m of CPU for the system on

@@ -370,7 +370,7 @@ jobs:
           sed -i "s|^const RunnerImage = \".*\"$|const RunnerImage = \"$RUNNER_REF\"|" components/runners.go
           grep -qxF "const RunnerImage = \"$RUNNER_REF\"" components/runners.go
           go test ./tools
-          go test -run '^TestRunnerImage_' ./components
+          go test -tags runnerimage -run '^TestRunnerImage_TheKitsConstant' .
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             commit -q -m "$TAG: pin the tools image $REF and the runner image $RUNNER_REF" tools/tools.go components/runners.go
           git tag "$TAG"

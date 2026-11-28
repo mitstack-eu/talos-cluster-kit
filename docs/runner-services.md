@@ -1132,9 +1132,10 @@ python3-yaml=6.0.1-2build2 | python3 -c 'import yaml' | cluster-bases boot-chart
 
 `runner/Dockerfile` installs each package as root and hands the image back to
 actions-runner's own user, `runner`, whom every job runs as. The `runner image`
-job of the kit's CI builds it and runs `TestRunnerImage_` in
-`runnerimage_test.go`. That test runs each line's check in the built image and
-reads that the image runs as `runner`.
+job of the kit's CI builds it and runs the `TestRunnerImage_` tests in
+`runnerimage_test.go`. One runs each line's check in the built image and reads
+that the image runs as `runner`. The other reads that `components.RunnerImage`
+names the package by its tag and digest.
 
 A release pushes the image to the public package
 `ghcr.io/mitstack-eu/talos-cluster-kit-runner` and signs its digest keyless,

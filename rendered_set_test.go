@@ -301,14 +301,16 @@ func TestManifests_TheRunnerServicesRunEveryPodThatHoldsTheRunnerTokenOnTheContr
 		}
 	}
 
-	require.Len(t, holders, 3, "the pods of ARC's controller, the listener and the lease job")
-	require.Len(t, jobs, 1, "the runner's pod template")
+	require.Len(t, holders, 2+len(components.RunnerSizes), "the pods of ARC's controller, the lease job and each size's listener")
+	require.Len(t, jobs, len(components.RunnerSizes), "the runner's pod template of each size's scale set")
 	for _, pod := range holders {
 		assert.True(t, runsOnTheControlPlane(pod.spec), "%s holds the runner token, so it selects %s and tolerates its NoSchedule taint, where no job runs",
 			pod.where, controlPlaneRole)
 	}
-	assert.True(t, refusesNodesLabelled(jobs[0].spec, controlPlaneRole), "%s has no required node affinity %s DoesNotExist, so a job may run beside the runner token",
-		jobs[0].where, controlPlaneRole)
+	for _, job := range jobs {
+		assert.True(t, refusesNodesLabelled(job.spec, controlPlaneRole), "%s has no required node affinity %s DoesNotExist, so a job may run beside the runner token",
+			job.where, controlPlaneRole)
+	}
 }
 
 // secretReaders are the subjects, as namespace/name for a service account, group:name for a group and user:name for a

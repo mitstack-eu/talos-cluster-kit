@@ -2,7 +2,6 @@ package pools
 
 import (
 	"context"
-	"slices"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
@@ -74,8 +73,8 @@ func (s *sizing) offeredType(ctx context.Context, locations []string, name strin
 		if err != nil {
 			return controlplane.ServerType{}, "", false, err
 		}
-		if i := slices.IndexFunc(offered, func(t controlplane.ServerType) bool { return t.Name == name }); i >= 0 {
-			return offered[i], loc, true, nil
+		if t, ok := controlplane.TypeNamed(offered, name); ok {
+			return t, loc, true, nil
 		}
 	}
 	return controlplane.ServerType{}, "", false, nil

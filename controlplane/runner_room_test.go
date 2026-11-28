@@ -13,16 +13,14 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
-var cx23Room = components.ServerRoom{Name: "cx23", MilliCPU: 1550, Memory: 2700 << 20, WholeCores: 1}
-
 func TestPlane_ReadsTheClusterUnhealthyNamingEachTypeThatHoldsNoRunnerJobAndARoomThatAddsUpToNone(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		room components.RunnerRoom
 		want []string
 	}{
-		{"a pool listing a type too small for one job beside one that holds them", testutil.RunnerRoom(20, cx23Room, testutil.CPX32Room), []string{"cx23", "1550m", "2700Mi"}},
-		{"a pool listing only a type too small for one job", testutil.RunnerRoom(20, cx23Room), []string{"cx23", "no server has room"}},
+		{"a pool listing a type too small for one job beside one that holds them", testutil.RunnerRoom(20, testutil.CX23Room, testutil.CPX32Room), []string{"cx23", "1550m", "2700Mi"}},
+		{"a pool listing only a type too small for one job", testutil.RunnerRoom(20, testutil.CX23Room), []string{"cx23", "no server has room"}},
 		{"a pool of at most no servers and no dedicated node that has reported", testutil.RunnerRoom(0), []string{"no server has room", "at most 0 servers"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

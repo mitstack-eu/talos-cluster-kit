@@ -59,6 +59,9 @@ func LogExport(t *testing.T) components.LogExport {
 	return components.LogExport{Endpoint: "otlp.mitstack.dev:4317", CA: ReadTestdata(t, "logs-ca.pem")}
 }
 
+// CX23Room is what a cx23 offers job pods beside the kit's DaemonSets, whose one whole core is short of a small job's two.
+var CX23Room = components.ServerRoom{Name: "cx23", MilliCPU: 1550, Memory: 2700 << 20, WholeCores: 1}
+
 // CPX32Room is what a cpx32 offers job pods beside the kit's DaemonSets, its allocatable as a node report reads it
 // less their 400m and 622Mi, which holds one small and one medium job and no large one.
 var CPX32Room = components.ServerRoom{Name: "cpx32", MilliCPU: 3550, Memory: (7243 - 622) << 20, WholeCores: 3}

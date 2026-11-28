@@ -22,9 +22,6 @@ var twoSmallJobs = components.ServerRoom{Name: "cx33", MilliCPU: 5000, Memory: 6
 // tenSmallJobs is a dedicated node that holds ten small job pods, its CPU the tightest of the three.
 var tenSmallJobs = components.ServerRoom{Name: "robot-3041839", MilliCPU: 25000, Memory: 30000 << 20, WholeCores: 23}
 
-// tooSmall is a cx23 beside the kit's DaemonSets, whose one whole core is short of a small runner's two.
-var tooSmall = components.ServerRoom{Name: "cx23", MilliCPU: 1550, Memory: 2700 << 20, WholeCores: 1}
-
 func withRoom(room components.RunnerRoom) func(*components.RunnerInputs) {
 	return func(in *components.RunnerInputs) { in.Room = room }
 }
@@ -58,7 +55,7 @@ func TestRunnerRoom_MaxRunnersIsTheCloudPoolsMaximumTimesItsTypesRoomPlusEachRep
 		{"the same pool and a dedicated node that holds ten", components.RunnerRoom{CloudPoolMax: 20, CloudPoolTypes: []components.ServerRoom{twoSmallJobs}, DedicatedNodes: []components.ServerRoom{tenSmallJobs}}, 50},
 		{"a dedicated node alone, with no Cloud pool", components.RunnerRoom{DedicatedNodes: []components.ServerRoom{tenSmallJobs}}, 10},
 		{"a Cloud pool listing a type that holds one job beside one that holds three, which it may order instead", testutil.RunnerRoom(20, testutil.CPX32Room, testutil.CX43Room), 60},
-		{"a Cloud pool listing only a type too small for one job", testutil.RunnerRoom(20, tooSmall), 0},
+		{"a Cloud pool listing only a type too small for one job", testutil.RunnerRoom(20, testutil.CX23Room), 0},
 		{"a Cloud pool of at most no servers", testutil.RunnerRoom(0, twoSmallJobs), 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -132,7 +129,7 @@ func TestWithRunners_RendersNoScaleSetForASizeNoServerHasRoomFor(t *testing.T) {
 		want []string
 	}{
 		{"a Cloud pool of cpx32s, which hold no large job", testutil.RunnerRoom(20), []string{"mitstack-ci", "mitstack-ci-medium"}},
-		{"a Cloud pool listing only a type too small for one job", testutil.RunnerRoom(20, tooSmall), nil},
+		{"a Cloud pool listing only a type too small for one job", testutil.RunnerRoom(20, testutil.CX23Room), nil},
 		{"a Cloud pool of at most no servers and no dedicated node", testutil.RunnerRoom(0), nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -151,8 +148,8 @@ func TestRunnerRoom_ShortfallsNameEachTypeThatHoldsNoJobAndARoomThatAddsUpToNone
 		room components.RunnerRoom
 		want []string
 	}{
-		{"a type too small for one job beside one that holds them", testutil.RunnerRoom(20, tooSmall, testutil.CPX32Room), []string{"cx23", "1550m", "2700Mi", "2450m", "2560Mi"}},
-		{"a pool listing only a type too small for one job", testutil.RunnerRoom(20, tooSmall), []string{"cx23", "1550m", "no server has room", "at most 20 servers"}},
+		{"a type too small for one job beside one that holds them", testutil.RunnerRoom(20, testutil.CX23Room, testutil.CPX32Room), []string{"cx23", "1550m", "2700Mi", "2450m", "2560Mi"}},
+		{"a pool listing only a type too small for one job", testutil.RunnerRoom(20, testutil.CX23Room), []string{"cx23", "1550m", "no server has room", "at most 20 servers"}},
 		{"a pool of at most no servers and no dedicated node that has reported", testutil.RunnerRoom(0, twoSmallJobs), []string{"no server has room", "at most 0 servers", "cx33 offers 5000m"}},
 		{"a pool whose only type no location sells", components.RunnerRoom{CloudPoolMax: 20, NotOffered: []string{"cx999"}}, []string{"no server has room", "cx999 is on sale in none of the pool's locations"}},
 		{"a pool of a negative maximum", testutil.RunnerRoom(-1, twoSmallJobs), []string{"no server has room", "at most -1 servers"}},

@@ -401,6 +401,36 @@ func TestRunnerInputs_ImagesNamesTheRunnerAndDindImagesForTheMirror(t *testing.T
 	assert.ElementsMatch(t, []string{runnerImage, dindImage}, refs, "the images a runner pod starts")
 }
 
+func TestRunnerInputs_ImagesNamesTheRunnerAndDindImagesTheRunnerSetPullsAndNoneWhileTheRoomHoldsNoJob(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		room components.RunnerRoom
+		want []string
+	}{
+		{"a room of cpx32s, which hold one small job each", testutil.RunnerRoom(4), []string{runnerImage, dindImage}},
+		{"a room of cx23s, which hold no job, so no scale set renders", testutil.RunnerRoom(4, testutil.CX23Room), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			set := runnerSet(t, func(in *components.RunnerInputs) { in.Room = tc.room })
+
+			images, err := runnerInputs(func(in *components.RunnerInputs) { in.Room = tc.room }).Images()
+			pulled, setErr := set.Images()
+
+			require.NoError(t, err)
+			require.NoError(t, setErr)
+			var refs []string
+			for _, image := range images {
+				refs = append(refs, image.Ref())
+			}
+			assert.ElementsMatch(t, tc.want, refs, "the images the gateway's mirror holds for the runner pods, with %s", tc.name)
+			for _, ref := range []string{runnerImage, dindImage} {
+				assert.Equal(t, slices.ContainsFunc(pulled, func(i components.Image) bool { return i.Ref() == ref }), slices.Contains(refs, ref),
+					"whether the mirror holds %s matches whether the rendered set pulls it, with %s", ref, tc.name)
+			}
+		})
+	}
+}
+
 func TestWithRunners_MirrorsTheControllerTheRunnerAndTheDindImage(t *testing.T) {
 	services, err := mirror.List(components.Default().WithRunnerServices())
 	require.NoError(t, err)

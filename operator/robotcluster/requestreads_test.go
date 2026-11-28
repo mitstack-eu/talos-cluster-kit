@@ -1,8 +1,8 @@
 package robotcluster_test
 
 // Within one request the cluster lists each kind of Cloud resource once, and the server types once however many pods
-// wait, pods arriving together send one decision's calls and a quiet pool none, and its worker install reads the Cloud
-// afresh.
+// wait or for its runners' room, pods arriving together send one decision's calls and a quiet pool none, and its worker
+// install reads the Cloud afresh.
 
 import (
 	"context"
@@ -92,6 +92,29 @@ func assertEachKindListedOnce(t *testing.T, call string, made cloudtest.Reads) {
 	t.Helper()
 	for _, list := range []string{"ListServers", "ListLoadBalancers", "ListNetworks", "ListFirewalls", "ListSnapshots"} {
 		assert.Equal(t, 1, made[list], "the %s calls of %s, among its reads %v", list, call, made)
+	}
+}
+
+func TestPool_ARunnerClusterListsTheServerTypesOnceInASubscribeThatChangesNothingAndOnceInAnObserveForItsRoom(t *testing.T) {
+	e := settledRunners(t)
+	for _, tc := range []struct {
+		name string
+		call func(t *testing.T, ctx context.Context)
+	}{
+		{"a subscribe that changes nothing", func(t *testing.T, ctx context.Context) {
+			_, _, err := e.Cluster.EnsureResourcesOwning(ctx, e.Desired())
+			require.NoError(t, err, "the subscribe of a cluster that is already present")
+		}},
+		{"an observe of every resource", func(t *testing.T, ctx context.Context) { observeEach(t, ctx, e, e.Desired()) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writes := e.Cloud.Writes()
+
+			made := listsOfOneRequest(e, func(ctx context.Context) { tc.call(t, ctx) })
+
+			assert.Equal(t, writes, e.Cloud.Writes(), "the Cloud writes of %s", tc.name)
+			assert.Equal(t, 1, made["AvailableServerTypes"], "the server-type listings of %s in the pool's one location, among its reads %v", tc.name, made)
+		})
 	}
 }
 

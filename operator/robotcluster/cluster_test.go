@@ -339,20 +339,51 @@ func TestConfig_RunnersScaleSetsTakeTheirMaximaFromThePublishedRoomOfThePoolsTyp
 	}
 }
 
+// roomless is the shared pool's runners of a block that sets no room of its own.
+func roomless(d contract.Desired) (*components.RunnerInputs, error) {
+	in, err := sharedPool(d)
+	if err != nil {
+		return nil, err
+	}
+	in.Room = components.RunnerRoom{}
+	return in, nil
+}
+
+func TestConfig_RunnersThatSetNoRoomRenderTheSmallScaleSetFromTheCloudPoolsRoomWhileNoNodeReportHasArrived(t *testing.T) {
+	e := robotclustertest.New(t, cloudOnlySub, cloudOnly, cloudPoolOf("cx43", 20), withRunners(roomless))
+	obs, err := e.Settle()
+	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	e.Reports = nil
+
+	e.EnsureOrWait("the subscribe while no node report has arrived")
+	maxima := scaleSetMaxima(t, e)
+
+	assert.Equal(t, 60, maxima["mitstack-ci"], "the small scale set's maximum, 20 cx43s of three small jobs each, among %v", maxima)
+}
+
+// reportMeasuring sends, a minute on, the node report that reads member's node offering pods allocatable.
+func reportMeasuring(e *robotclustertest.Env, member string, allocatable map[string]any) {
+	e.T.Helper()
+	report := e.Report()
+	for _, node := range report["nodes"].([]map[string]any) {
+		if node["name"] == member {
+			node["allocatable"] = allocatable
+		}
+	}
+	e.Now = e.Now.Add(time.Minute)
+	e.SendReport(report)
+}
+
 func TestConfig_RunnersScaleSetsTakeTheRoomANodeReportMeasuresOfAPoolMemberAndTheObserveReadsThatRoomRolledOut(t *testing.T) {
 	e := settledRunners(t, cloudPoolOf("cx43", 20))
 	members := e.ByRole(pools.RoleCloudWorker)
 	require.Len(t, members, 1, "the Cloud pool's one steady member")
-	report := e.Report()
-	for _, node := range report["nodes"].([]map[string]any) {
-		if node["name"] == members[0].Name {
-			node["allocatable"] = map[string]any{"cpu": "3950m", "memory": "7712Mi", "pods": "110"}
-		}
-	}
-	e.SendReport(report)
+	cpx32Offers := map[string]any{"cpu": "3950m", "memory": "7712Mi", "pods": "110"}
+	reportMeasuring(e, members[0].Name, cpx32Offers)
 
 	e.EnsureOrWait("the subscribe after the report measures the cx43")
-	e.ReportNodes()
+	e.Progress()
+	reportMeasuring(e, members[0].Name, cpx32Offers)
 	obs := e.Observe()
 
 	assert.Equal(t, map[string]int{"mitstack-ci": 20, "mitstack-ci-medium": 20}, scaleSetMaxima(t, e),

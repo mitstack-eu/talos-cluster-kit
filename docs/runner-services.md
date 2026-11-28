@@ -210,7 +210,9 @@ the next section explains.
 
 Each size's scale set starts at most as many runners as its servers have room
 for. The kit adds that up from the runner inputs' `Room`, which
-`pools.RunnerRoom` reads from the pools and the newest node report:
+`pools.RunnerRoom` reads from the cluster's two pools and the newest node
+report. The Cloud pool is the Hetzner Cloud servers the cluster orders and
+removes as load changes, and the dedicated pool is its dedicated servers:
 
 - Each server type the Cloud pool lists offers what a serving node of that
   type last reported, or its published size less what Talos keeps before any
@@ -235,8 +237,12 @@ workflow that names the large label waits for a runner that never starts.
 
 The cluster reads unhealthy when a type the Cloud pool lists holds no small
 job, or when the whole room holds none. The detail names each type with what
-it offers and what a small job asks, so the fix is to list a larger type or
-raise `cloudPoolMax`.
+it offers and what a small job asks. The fix is in the cluster block's inputs:
+list a larger type in `cloudPoolServerTypes`, or raise `cloudPoolMax`, the
+most Cloud servers the pool runs at once.
+
+A size no server holds still reads healthy. Its jobs wait at GitHub, with no
+pod in the cluster, so no health line names them.
 
 The control-plane nodes keep the kubelet's default policy, `none`, under which
 every container shares every core. No job runs there.

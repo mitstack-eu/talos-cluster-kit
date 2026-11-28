@@ -1,9 +1,11 @@
-# Every event runs the Go suites, a copy through the gateway's own skopeo
+# Every event runs the Go suites, the rendered dind container's daemon under
+# Docker, a copy through the gateway's own skopeo
 # into its own registry, the check that each vendored component matches a
 # fresh render of its pinned chart, the Kyverno policy tests, shellcheck over
-# every script, and a build of the tools image, whose outside probe and security
+# every script, a build of the tools image, whose outside probe and security
 # scan then write their ConfigMaps through a real API server, and out of which
-# a gateway's preparation copies its tools and served manifests.
+# a gateway's preparation copies its tools and served manifests, and a build of
+# the runner image, which then runs the check of each tool on its list.
 # Once all of them pass on a push to main, the release job releases the
 # version .github/version names, unless that tag exists already, tags the
 # operator module under operator/ at the same commit as operator/<version>
@@ -12,10 +14,11 @@
 # and the record delivery job records the push's board keys on Plain. A block
 # takes a change only by requiring a newer tag in its go.mod.
 # A release pushes the tools image to the public package
-# ghcr.io/mitstack-eu/talos-cluster-kit-tools and signs its digest keyless.
+# ghcr.io/mitstack-eu/talos-cluster-kit-tools and the runner image to
+# ghcr.io/mitstack-eu/talos-cluster-kit-runner, and signs each digest keyless.
 # A digest cannot sit in the commit its image is built from, so the job tags
-# a commit on top of main's that writes the reference into tools.Image, and
-# main's tools.Image names no published image.
+# a commit on top of main's that writes the references into tools.Image and
+# components.RunnerImage, and main's values name no published image.
 name: Module CI
 
 on:
@@ -84,6 +87,11 @@ jobs:
       - name: mirror check
         if: ${{ !cancelled() }}
         run: go test -tags mirror -count=1 -run '^TestPrepareScript_Mirrors' ./gateway/
+
+      # It starts the rendered dind container privileged in the runner's own cgroup namespace, so it runs here alone.
+      - name: dind check
+        if: ${{ !cancelled() }}
+        run: go test -tags dind -count=1 -run '^TestDind_' .
 
   components:
     name: components
@@ -203,6 +211,24 @@ jobs:
         if: ${{ !cancelled() }}
         run: TOOLS_IMAGE=talos-tools:ci go test -tags toolsimage -count=1 -run '^TestToolsImage_' .
 
+  runner-image:
+    name: runner image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the runner image
+        run: docker build -t talos-runner:ci runner
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26.10'
+
+      - name: Run the check of each tool on its list as a job's user
+        run: RUNNER_IMAGE=talos-runner:ci go test -tags runnerimage -count=1 -run '^TestRunnerImage_' .
+
   pr-key-gate:
     name: pr key gate
     if: github.event_name == 'pull_request'
@@ -227,7 +253,7 @@ jobs:
 
   release:
     name: release
-    needs: [test, components, tools-image]
+    needs: [test, components, tools-image, runner-image]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
@@ -239,6 +265,7 @@ jobs:
       cancel-in-progress: false
     env:
       TOOLS_PACKAGE: ghcr.io/mitstack-eu/talos-cluster-kit-tools
+      RUNNER_PACKAGE: ghcr.io/mitstack-eu/talos-cluster-kit-runner
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -293,33 +320,59 @@ jobs:
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
           echo "pushed and signed $ref"
 
-      # The gateway copies the image into a cluster's mirror with no credential, so a release needs a public package.
-      - name: Verify the signature and pull the image with no login
+      - name: Push the runner image and sign its digest
+        id: runner-image
+        if: steps.version.outputs.release == 'true'
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx build --push --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            -t "$RUNNER_PACKAGE:$TAG" --metadata-file "$RUNNER_TEMP/runner-build.json" runner
+          ref="$RUNNER_PACKAGE:$TAG@$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/runner-build.json")"
+          cosign sign --yes "$ref"
+          docker logout ghcr.io
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "pushed and signed $ref"
+
+      # The gateway copies each image into a cluster's mirror with no credential, so a release needs public packages.
+      # The package's visibility prints before its pull, so a new package's log shows it exists while it is private.
+      - name: Verify the signatures and pull the images with no login
         if: steps.version.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          REF: ${{ steps.image.outputs.ref }}
+          TOOLS_REF: ${{ steps.image.outputs.ref }}
+          RUNNER_REF: ${{ steps.runner-image.outputs.ref }}
         run: |
           set -euo pipefail
-          cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-            --certificate-identity https://github.com/mitstack-eu/talos-cluster-kit/.github/workflows/ci.yml@refs/heads/main \
-            "$REF" > /dev/null
-          docker image rm "${REF%@*}" # the push left a local copy, which the pull must not read
-          docker pull "$REF"
-          gh api "orgs/mitstack-eu/packages/container/${TOOLS_PACKAGE##*/}" --jq '{name, visibility, created_at}'
+          for ref in "$TOOLS_REF" "$RUNNER_REF"; do
+            cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              --certificate-identity https://github.com/mitstack-eu/talos-cluster-kit/.github/workflows/ci.yml@refs/heads/main \
+              "$ref" > /dev/null
+            package="${ref%%:*}"
+            gh api "orgs/mitstack-eu/packages/container/${package##*/}" --jq '{name, visibility, created_at}'
+            docker image rm "${ref%@*}" # the push left a local copy, which the pull must not read
+            docker pull "$ref"
+          done
 
-      - name: Tag a commit on top of this one that pins the image in tools.Image
+      - name: Tag a commit on top of this one that pins the images in tools.Image and components.RunnerImage
         if: steps.version.outputs.release == 'true'
         env:
           TAG: ${{ steps.version.outputs.tag }}
           REF: ${{ steps.image.outputs.ref }}
+          RUNNER_REF: ${{ steps.runner-image.outputs.ref }}
         run: |
           set -euo pipefail
           sed -i "s|^const Image = \".*\"$|const Image = \"$REF\"|" tools/tools.go
           grep -qxF "const Image = \"$REF\"" tools/tools.go
+          sed -i "s|^const RunnerImage = \".*\"$|const RunnerImage = \"$RUNNER_REF\"|" components/runners.go
+          grep -qxF "const RunnerImage = \"$RUNNER_REF\"" components/runners.go
           go test ./tools
+          go test -tags runnerimage -run '^TestRunnerImage_TheKitsConstant' .
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            commit -q -m "$TAG: pin the tools image $REF" tools/tools.go
+            commit -q -m "$TAG: pin the tools image $REF and the runner image $RUNNER_REF" tools/tools.go components/runners.go
           git tag "$TAG"
           git tag "operator/$TAG"
           git tag "operator/robotcluster/$TAG"

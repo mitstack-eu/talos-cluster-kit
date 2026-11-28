@@ -71,7 +71,7 @@ holds the following parts, beside every component a cluster runs anyway:
 - The scale set's listener, a pod ARC's controller starts on the control
   plane, which holds a long poll open to GitHub and asks the controller for a
   runner pod when a job waits.
-- A runner pod for each job. It runs the actions-runner image beside a Docker
+- A runner pod for each job. It runs the runner image its block names beside a Docker
   daemon as a sidecar, so a job can build and run containers. Every volume it
   mounts is an emptyDir, it mounts no service account token, and it may run on
   a burst member. It never runs on a control-plane node. With the runner
@@ -158,8 +158,31 @@ the daemon's own container. That work therefore never gets the runner
 container's whole core. It shares the daemon container's CPU and memory
 limits, which `jobDindSize` in `components/runners.go` sets with a request
 equal to its limit. Those limits are the most that all of it may use together.
-A workstation run under Docker showed a build counting against the daemon
-container's limits, and the same has not yet been read on a pool pod.
+
+A Docker daemon puts each container it starts under the root of the cgroup
+namespace it sees, the kernel's view of the resource groups that hold those
+limits. The dind container is the one in each job's pod that runs that daemon.
+containerd, the container runtime on every node, gives a privileged container
+its node's namespace, and it gives an unprivileged one a namespace of its own,
+as `internal/cri/server/container_create.go` in containerd v2.1.4 decides.
+
+While `IsolateJobs`, the switch that runs each job in a user namespace of its
+own, is off, the dind container is privileged. It therefore starts the daemon
+through a short wrapper in `components/runners/scale-set.yaml`. The wrapper
+first mounts the container's own cgroup as the root the daemon sees. Without
+it the daemon would put its containers at the node's root, on every core and
+outside every pod's limits. If that mount fails, the wrapper stops the
+container rather than start the daemon at the node's root. While `IsolateJobs`
+is on, the daemon is unprivileged and gets a namespace of its own, so it needs
+no wrapper.
+
+`TestDind_` in `dind_test.go` proves the wrapper on a Docker host. It starts
+the dind container exactly as the scale set renders it, privileged and in the
+host's cgroup namespace, as containerd would start it, and holds it to one
+core. The test passes when a container that daemon starts can run on that one
+core alone. A job on a pool's node has not yet run with the wrapper, and no
+test has run a pool's daemon with `IsolateJobs` on. Both stay unproven until a
+pool runs this release.
 
 The kubelet refuses the static policy unless some CPU is kept for the system,
 so the shared pool never empties. Talos keeps 50m of CPU for the system on
@@ -815,7 +838,7 @@ its cluster down to absent.
 | `Organization` | The GitHub organisation login, which gives the scale set its URL `https://github.com/<Organization>` | A value that is no GitHub login |
 | `Group` | The runner group the scale set registers into | A value that is no DNS label |
 | `ScaleSet` | The scale set's name, which is also the label a job's `runs-on` names | A value that is no DNS label |
-| `RunnerImage` | The actions-runner image each job runs | An image without its digest |
+| `RunnerImage` | The image each job runs, which `components.RunnerImage` names for the kit's own, as [The kit's runner image](#the-kits-runner-image) explains | An image without its digest |
 | `DindImage` | The Docker daemon image each job's sidecar runs | An image without its digest |
 | `MaxRunners` | The most jobs that run at once | A value below 1 |
 | `LeaseResource` | The resource type whose GitHub token the lease job asks the platform for | An empty value |
@@ -1102,6 +1125,48 @@ read unhealthy for a backlog that drains as designed at ten a run, and a group
 that outgrows the drain already reads unhealthy through `unlisted` once it
 passes the 300 runners the sweep reads.
 
+## The kit's runner image
+
+The kit releases one runner image, the image each job's steps run in. Every
+runner pool, a cluster of runners that a block built on the kit serves, then
+finds the same tools in each job. A job finds each tool the image's list names
+on every runner, with no step of its own that installs it.
+
+The image is GitHub's actions-runner image, pinned by its digest, plus each
+package `runner/tools.txt` lists. Each line of that list names one apt package
+at its pinned version, a command that succeeds once it is installed, and the
+job that needs it, separated by a bar. The check is all that lies between the
+first bar and the last, so it may hold a pipe of its own. The first line is for
+the `boot-charts` job of the `cluster-bases` repository, which reads YAML with
+Python:
+
+```text
+python3-yaml=6.0.1-2build2 | python3 -c 'import yaml' | cluster-bases boot-charts
+```
+
+`runner/Dockerfile` installs each package as root and hands the image back to
+actions-runner's own user, `runner`, whom every job runs as. The `runner image`
+job of the kit's CI builds it and runs the `TestRunnerImage_` tests in
+`runnerimage_test.go`. One runs each line's check in the built image and reads
+that the image runs as `runner`. The other reads that `components.RunnerImage`
+names the package by its tag and digest.
+
+A release pushes the image to the public package
+`ghcr.io/mitstack-eu/talos-cluster-kit-runner` and signs its digest with
+cosign, keyless, so the signature names the release job and no key is stored.
+The kit's tools image is pushed and signed the same way in the same job. The
+release then writes the published reference into `components.RunnerImage` in
+the commit it tags. A block, the operator that builds a cluster on the kit,
+passes that constant as `RunnerInputs.RunnerImage`, so each kit release it
+requires brings the image that release published. On `main` the constant holds
+a placeholder tagged `unreleased`, which `RunnerInputs.Validate` refuses, so a
+block built against an untagged kit fails before it renders a scale set. To add
+a tool, add its line to the list, and the next kit release carries it.
+
+GitHub creates a new package private. The first release that pushes this image
+therefore fails at its pull with no login, until the package is set public and
+the release job is run again.
+
 ## How a runner release reaches the cluster
 
 Every image a node pulls comes through the gateways' mirror, and a gateway
@@ -1134,7 +1199,9 @@ controller starts each later job on the new image.
 
 | File | What it holds |
 |---|---|
-| `components/runners.go` | `RunnerInputs`, its checks, `Set.WithRunnerServices` and `Set.WithRunners`, the CPU and memory each container of a job's pod asks for and is limited to, and `dockerBridges`, the interfaces Istio reroutes out of a job's pod |
+| `components/runners.go` | `RunnerImage`, `RunnerInputs`, its checks, `Set.WithRunnerServices` and `Set.WithRunners`, the CPU and memory each container of a job's pod asks for and is limited to, and `dockerBridges`, the interfaces Istio reroutes out of a job's pod |
+| `runner/Dockerfile` and `runner/tools.txt` | The kit's runner image and the list of the tools it adds |
+| `runnerimage_test.go` and `dind_test.go` | The checks of the built runner image and of the rendered dind container's daemon under Docker |
 | `components/runners/runners.yaml` | The namespace and its Cilium policy |
 | `components/runners/scale-set.yaml` | The template of the scale set, its runner pod with each cache's address, and the Role and RoleBinding that let ARC's controller create each listener's Role |
 | `components/runner_caches.go` and `components/runners/caches.yaml` | Each cache's sizes, upstreams and address, and the template of the caches, the registry's configuration and their Cilium policy |

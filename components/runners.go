@@ -13,6 +13,10 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/internal/tmpl"
 )
 
+// RunnerImage is the runner image a release published and signed for RunnerInputs.RunnerImage, which the release job
+// writes into the commit it tags, so main's value names no published image.
+const RunnerImage = "ghcr.io/mitstack-eu/talos-cluster-kit-runner:unreleased@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
 const (
 	// RunnersNamespace holds ARC's controller, the scale set's listener and every job's pod.
 	RunnersNamespace = "mitstack-runners"
@@ -23,10 +27,11 @@ const (
 	RunnerSweepTokenSecret = "mitstack-runner-sweep-token"
 	// RunnerTokenName names the control plane's manifest of the runner token's Secret and the CronJob that leases it.
 	RunnerTokenName = "mitstack-runner-token"
+	// RunnerScaleSetName names the manifest of the org's one runner scale set and its accounts.
+	RunnerScaleSetName = "mitstack-runner-scale-set"
 
 	runnersName          = "mitstack-runners"
 	runnerControllerName = "gha-runner-scale-set-controller"
-	runnerScaleSetName   = "mitstack-runner-scale-set"
 	runnerControllerPath = "gha-runner-scale-set-controller/gha-runner-scale-set-controller.yaml"
 	runnerPoliciesDir    = "runners/policies"
 	githubURL            = "https://github.com/"
@@ -67,7 +72,8 @@ type RunnerInputs struct {
 	Group string
 	// ScaleSet names the scale set, which is also the label a job runs on.
 	ScaleSet string
-	// RunnerImage and DindImage are the digest-pinned actions-runner and Docker daemon images each job's pod runs.
+	// RunnerImage and DindImage are the digest-pinned images each job's pod runs its steps and its Docker daemon in;
+	// the kit's own runner image is RunnerImage, the constant.
 	RunnerImage, DindImage string
 	// MaxRunners is the most jobs that run at once, at least one.
 	MaxRunners int
@@ -96,6 +102,9 @@ func (in RunnerInputs) Validate() error {
 		if _, err := ParseImage(image.ref); err != nil {
 			errs = append(errs, fmt.Errorf("the runner inputs' %s: %w", image.field, err))
 		}
+	}
+	if strings.Contains(in.RunnerImage, ":unreleased@") {
+		errs = append(errs, fmt.Errorf("the runner inputs' RunnerImage %s is the placeholder an unreleased kit carries; build against a released kit", in.RunnerImage))
 	}
 	if in.MaxRunners < 1 {
 		errs = append(errs, fmt.Errorf("the runner inputs' MaxRunners is %d, want at least 1", in.MaxRunners))
@@ -196,7 +205,7 @@ func (s Set) WithRunners(in RunnerInputs, cacheImage string) (Set, error) {
 		return Set{}, err
 	}
 	s = s.WithRunnerServices()
-	s.Inline = append(slices.Clone(s.Inline), Manifest{Name: runnerScaleSetName, Path: "components/runners/scale-set.yaml", Bytes: out}, caches)
+	s.Inline = append(slices.Clone(s.Inline), Manifest{Name: RunnerScaleSetName, Path: "components/runners/scale-set.yaml", Bytes: out}, caches)
 	return s, nil
 }
 

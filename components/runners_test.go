@@ -123,10 +123,11 @@ func TestWithRunners_RunsEachJobInADindPodWithNoServiceAccountTokenAndOnlyEmptyD
 	assert.Equal(t, false, account["automountServiceAccountToken"], "a job reaches no cluster token")
 }
 
-func TestWithRunners_RunsEachJobInItsOwnUserNamespaceWithAnUnprivilegedDaemonWhileTheSwitchIsOnAndAsBeforeOnceItIsOff(t *testing.T) {
+func TestWithRunners_RunsEachJobInItsOwnUserNamespaceWhileTheSwitchIsOnAndItsPrivilegedDaemonUnderItsOwnCgroupOnceItIsOff(t *testing.T) {
 	isolated := testutil.Manifest(t, "mitstack-runner-scale-set", runnerSet(t, func(in *components.RunnerInputs) { in.IsolateJobs = true }).Inline)
 
 	testutil.Golden(t, "testdata/golden/isolated-runner-scale-set.yaml", isolated.Bytes)
+	testutil.Golden(t, "testdata/golden/runner-scale-set.yaml", testutil.Manifest(t, "mitstack-runner-scale-set", runnerSet(t).Inline).Bytes)
 	testutil.Golden(t, "testdata/golden/runner-manifests.txt", manifestSums(runnerSet(t)))
 }
 
@@ -361,6 +362,9 @@ func TestRunnerInputs_ValidateRefusesWhatTheScaleSetCannotRunWith(t *testing.T) 
 		{"an empty lease resource", func(in *components.RunnerInputs) { in.LeaseResource = "" }, "LeaseResource"},
 		{"a runner image with no digest", func(in *components.RunnerInputs) { in.RunnerImage = "ghcr.io/actions/actions-runner:2.338.2" }, "RunnerImage"},
 		{"a dind image with no digest", func(in *components.RunnerInputs) { in.DindImage = "docker.io/library/docker:29.10.0-dind" }, "DindImage"},
+		{"the placeholder runner image an unreleased kit carries", func(in *components.RunnerInputs) {
+			in.RunnerImage = "ghcr.io/mitstack-eu/talos-cluster-kit-runner:unreleased@sha256:" + strings.Repeat("0", 64)
+		}, "RunnerImage"},
 		{"no runner allowed", func(in *components.RunnerInputs) { in.MaxRunners = 0 }, "MaxRunners"},
 		{"a negative runner count", func(in *components.RunnerInputs) { in.MaxRunners = -3 }, "MaxRunners"},
 		{"a scale set name that is not a DNS label", func(in *components.RunnerInputs) { in.ScaleSet = "Mitstack_CI" }, "ScaleSet"},

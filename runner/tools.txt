@@ -1,0 +1,4 @@
+# Each tool the runner image adds to actions-runner, one per line: its apt package pinned to a version, a command that
+# succeeds once it is installed, and the job that needs it, separated by a bar. The check is all that lies between the
+# first bar and the last, so it may hold a pipe of its own.
+python3-yaml=6.0.1-2build2 | python3 -c 'import yaml' | cluster-bases boot-charts

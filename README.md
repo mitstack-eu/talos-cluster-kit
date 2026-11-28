@@ -5204,6 +5204,13 @@ names no published image, with the tag `unreleased` and a digest of zeros. A
 block reads it from the tag its `go.mod` requires, so a `go.mod` bump alone
 moves its tools image.
 
+The same job publishes the runner image, the image each runner job's steps run
+in, to `ghcr.io/mitstack-eu/talos-cluster-kit-runner` in the same way. The
+commit it tags also sets `components.RunnerImage` in `components/runners.go`
+to that image's pushed reference, as
+[the runner services doc](docs/runner-services.md#the-kits-runner-image)
+describes.
+
 The tools image also carries every manifest a gateway serves, at the path
 `tools.ManifestPath` gives for its repository path. Each gateway's mirror
 copies the tools image by digest like any other image, and the gateway then

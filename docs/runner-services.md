@@ -161,18 +161,28 @@ equal to its limit. Those limits are the most that all of it may use together.
 
 A Docker daemon puts each container it starts under the root of the cgroup
 namespace it sees, the kernel's view of the resource groups that hold those
-limits. containerd gives a privileged container its node's namespace. While
-`IsolateJobs` is off the dind container is privileged, so it starts the daemon
+limits. The dind container is the one in each job's pod that runs that daemon.
+containerd, the container runtime on every node, gives a privileged container
+its node's namespace, and it gives an unprivileged one a namespace of its own,
+as `internal/cri/server/container_create.go` in containerd v2.1.4 decides.
+
+While `IsolateJobs`, the switch that runs each job in a user namespace of its
+own, is off, the dind container is privileged. It therefore starts the daemon
 through a short wrapper in `components/runners/scale-set.yaml`. The wrapper
 first mounts the container's own cgroup as the root the daemon sees. Without
 it the daemon would put its containers at the node's root, on every core and
-outside every pod's limits. While `IsolateJobs` is on, the daemon is
-unprivileged and containerd gives it a namespace of its own, so it needs no
-wrapper.
+outside every pod's limits. If that mount fails, the wrapper stops the
+container rather than start the daemon at the node's root. While `IsolateJobs`
+is on, the daemon is unprivileged and gets a namespace of its own, so it needs
+no wrapper.
 
-`TestDind_` in `dind_test.go` starts the rendered dind container under Docker
-as containerd starts it, in its host's cgroup namespace on one core. It then
-reads that a container the daemon starts runs on that one core alone.
+`TestDind_` in `dind_test.go` proves the wrapper on a Docker host. It starts
+the dind container exactly as the scale set renders it, privileged and in the
+host's cgroup namespace, as containerd would start it, and holds it to one
+core. The test passes when a container that daemon starts can run on that one
+core alone. A job on a pool's node has not yet run with the wrapper, and no
+test has run a pool's daemon with `IsolateJobs` on. Both stay unproven until a
+pool runs this release.
 
 The kubelet refuses the static policy unless some CPU is kept for the system,
 so the shared pool never empties. Talos keeps 50m of CPU for the system on
@@ -1117,14 +1127,18 @@ passes the 300 runners the sweep reads.
 
 ## The kit's runner image
 
-The kit releases one runner image, so every runner pool built on it finds the
-same tools in each job. A job then finds each tool the image's list names on
-every runner, with no step of its own that installs it.
+The kit releases one runner image, the image each job's steps run in. Every
+runner pool, a cluster of runners that a block built on the kit serves, then
+finds the same tools in each job. A job finds each tool the image's list names
+on every runner, with no step of its own that installs it.
 
 The image is GitHub's actions-runner image, pinned by its digest, plus each
 package `runner/tools.txt` lists. Each line of that list names one apt package
 at its pinned version, a command that succeeds once it is installed, and the
-job that needs it, separated by a bar:
+job that needs it, separated by a bar. The check is all that lies between the
+first bar and the last, so it may hold a pipe of its own. The first line is for
+the `boot-charts` job of the `cluster-bases` repository, which reads YAML with
+Python:
 
 ```text
 python3-yaml=6.0.1-2build2 | python3 -c 'import yaml' | cluster-bases boot-charts
@@ -1138,12 +1152,20 @@ that the image runs as `runner`. The other reads that `components.RunnerImage`
 names the package by its tag and digest.
 
 A release pushes the image to the public package
-`ghcr.io/mitstack-eu/talos-cluster-kit-runner` and signs its digest keyless,
-as it does the tools image. It then writes the published reference into
-`components.RunnerImage` in the commit it tags. A block passes that constant as
-`RunnerInputs.RunnerImage`, so each kit release it requires brings the image
-that release published. To add a tool, add its line to the list, and the next
-kit release carries it.
+`ghcr.io/mitstack-eu/talos-cluster-kit-runner` and signs its digest with
+cosign, keyless, so the signature names the release job and no key is stored.
+The kit's tools image is pushed and signed the same way in the same job. The
+release then writes the published reference into `components.RunnerImage` in
+the commit it tags. A block, the operator that builds a cluster on the kit,
+passes that constant as `RunnerInputs.RunnerImage`, so each kit release it
+requires brings the image that release published. On `main` the constant holds
+a placeholder tagged `unreleased`, which `RunnerInputs.Validate` refuses, so a
+block built against an untagged kit fails before it renders a scale set. To add
+a tool, add its line to the list, and the next kit release carries it.
+
+GitHub creates a new package private. The first release that pushes this image
+therefore fails at its pull with no login, until the package is set public and
+the release job is run again.
 
 ## How a runner release reaches the cluster
 

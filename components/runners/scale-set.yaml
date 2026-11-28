@@ -205,8 +205,9 @@ spec:
           image: {{ .DindImage }}
 {{- if not .IsolateJobs }}
           # containerd gives a privileged container its node's cgroup namespace, so the daemon mounts its own cgroup as
-          # the root it nests its containers under, keeping them on this container's cores and memory.
-          command: ["sh", "-c", "cgroup=$(sed -n 's/^0:://p' /proc/self/cgroup); if [ \"$cgroup\" != / ]; then mount --bind \"/sys/fs/cgroup$cgroup\" /sys/fs/cgroup; fi; exec dockerd-entrypoint.sh \"$@\"", "sh"]
+          # the root it nests its containers under, keeping them on this container's cores and memory. A failed mount
+          # stops the container, since the daemon would otherwise nest its containers under the node's own root.
+          command: ["sh", "-c", "set -e; cgroup=$(sed -n 's/^0:://p' /proc/self/cgroup); if [ \"$cgroup\" != / ]; then mount --bind \"/sys/fs/cgroup$cgroup\" /sys/fs/cgroup; fi; exec dockerd-entrypoint.sh \"$@\"", "sh"]
 {{- end }}
           args:
             - dockerd

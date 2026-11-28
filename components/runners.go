@@ -71,7 +71,8 @@ type RunnerInputs struct {
 	Group string
 	// ScaleSet names the scale set, which is also the label a job runs on.
 	ScaleSet string
-	// RunnerImage and DindImage are the digest-pinned actions-runner and Docker daemon images each job's pod runs.
+	// RunnerImage and DindImage are the digest-pinned images each job's pod runs its steps and its Docker daemon in;
+	// the kit's own runner image is RunnerImage, the constant.
 	RunnerImage, DindImage string
 	// MaxRunners is the most jobs that run at once, at least one.
 	MaxRunners int
@@ -100,6 +101,9 @@ func (in RunnerInputs) Validate() error {
 		if _, err := ParseImage(image.ref); err != nil {
 			errs = append(errs, fmt.Errorf("the runner inputs' %s: %w", image.field, err))
 		}
+	}
+	if strings.Contains(in.RunnerImage, ":unreleased@") {
+		errs = append(errs, fmt.Errorf("the runner inputs' RunnerImage %s is the placeholder an unreleased kit carries; build against a released kit", in.RunnerImage))
 	}
 	if in.MaxRunners < 1 {
 		errs = append(errs, fmt.Errorf("the runner inputs' MaxRunners is %d, want at least 1", in.MaxRunners))

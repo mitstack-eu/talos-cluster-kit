@@ -7,6 +7,6 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 USER root
 COPY tools.txt /tmp/tools.txt
 RUN apt-get update \
- && grep -v -e '^#' -e '^[[:space:]]*$' /tmp/tools.txt | cut -d '|' -f 1 | xargs apt-get install -y --no-install-recommends \
+ && grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' /tmp/tools.txt | cut -d '|' -f 1 | xargs apt-get install -y --no-install-recommends \
  && rm -rf /var/lib/apt/lists/* /tmp/tools.txt
 USER runner

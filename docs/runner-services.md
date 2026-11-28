@@ -64,11 +64,15 @@ holds the following parts, beside every component a cluster runs anyway:
 - ARC's controller, which watches that namespace alone and runs on the
   control plane. The kit renders it from the gha-runner-scale-set-controller
   0.15.1 chart.
-- One scale set, an AutoscalingRunnerSet named for the label a workflow's
-  `runs-on` names. It registers in the organisation's runner group, starts no
-  runner while no job waits, and starts at most the number of runners the
-  operator sets.
-- The scale set's listener, a pod ARC's controller starts on the control
+- A scale set for each size of job, small, medium and large, each an
+  AutoscalingRunnerSet named for the label a workflow's `runs-on` names. The
+  small one takes the runner inputs' `ScaleSet` as its name, and the others
+  add `-medium` or `-large` to it. Each registers in the organisation's runner
+  group, starts no runner while no job waits, and starts at most as many
+  runners as its servers have room for, as
+  [How many jobs each scale set runs](#how-many-jobs-each-scale-set-runs)
+  explains.
+- Each scale set's listener, a pod ARC's controller starts on the control
   plane, which holds a long poll open to GitHub and asks the controller for a
   runner pod when a job waits.
 - A runner pod for each job. It runs the runner image its block names beside a Docker
@@ -82,16 +86,17 @@ holds the following parts, beside every component a cluster runs anyway:
   same for every block, with a limit equal to each request. Kubernetes then
   gives the pod its `Guaranteed` class, the class whose containers keep what
   they asked for. The runner container asks for whole cores, so a job's steps
-  get cores of their own, as the next section explains. The figures live only
-  in `components/runners.go`, so read them there. By the sizes Hetzner
-  publishes, one job then fits on a cx23, Hetzner's 2 vCPU and 4 GB server and
-  the smallest a Cloud pool may list. It fits beside every DaemonSet, the pods
-  the kit runs once on each node, such as the mesh and network agents. A job
-  that finds no room on any node waits, so a Cloud pool that scales adds a
-  burst member for it, as
+  get cores of their own, as the next section explains. The figures of each
+  size live only in `components/runner_sizes.go`, so read them there.
+
+  By the sizes Hetzner publishes, a small or a medium job fits on a cpx32,
+  Hetzner's 4 vCPU and 8 GB server, and a large one on a cx43 of 8 vCPU and
+  16 GB. Each fits beside every DaemonSet, the pods the kit runs once on each
+  node, such as the mesh and network agents. A job that finds no room on any
+  node waits, so a Cloud pool that scales adds a burst member for it, as
   [the README](../README.md#how-a-cloud-pool-scales-with-the-load) explains. A
   test in `rendered_set_test.go` at the kit's root sums those DaemonSets'
-  requests against the published sizes and fails once the job no longer fits.
+  requests against the published sizes and fails once a size no longer fits.
 - The CronJob `mitstack-runner-lease` in `mitstack-node`, which runs on the
   control plane and keeps the GitHub token ARC reads from the Secret
   `mitstack-runner-token` fresh. It writes the same token into the Secret
@@ -146,7 +151,8 @@ explains. The policy is a kubelet setting that splits the node's cores in two:
    the shared pool.
 
 `nproc` in a step then prints the number of whole cores the runner container
-asks for, which is 1 at the request `components/runners.go` sets. The Docker daemon asks
+asks for: 2 for a small job, 3 for a medium one and 7 for a large one, at the
+requests `components/runner_sizes.go` sets. The Docker daemon asks
 for a fraction of a core, and so do the two init containers that run before
 the others start. One copies files from the runner image into a shared volume,
 and `npmrc` writes the npm configuration that names the npm cache. All three
@@ -155,7 +161,7 @@ therefore run in the shared pool, beside the node's other pods.
 Everything a job asks the Docker daemon to run, such as the instructions of a
 `docker build`, a `docker run` container or a service container, runs inside
 the daemon's own container. That work therefore never gets the runner
-container's whole core. It shares the daemon container's CPU and memory
+container's whole cores. It shares the daemon container's CPU and memory
 limits, which `jobDindSize` in `components/runners.go` sets with a request
 equal to its limit. Those limits are the most that all of it may use together.
 
@@ -189,10 +195,45 @@ so the shared pool never empties. Talos keeps 50m of CPU for the system on
 every node, and the kubelet rounds that up to one whole core it keeps in the
 shared pool. On a node of N cores, N minus one cores can therefore go to jobs.
 
-A cx23 shows the arithmetic. It has 2 cores, so the kubelet keeps one in the
-shared pool and one can go to a job's runner. The scheduler, which places
-pods on nodes, offers pods the node's 2000m less Talos's 50m, so 1950m. Whole
-cores it places there therefore never pass one either.
+A cpx32 shows the arithmetic. It has 4 cores, so the kubelet keeps one in the
+shared pool and three can go to job runners. The scheduler, which places pods
+on nodes, offers pods the node's 4000m less Talos's 50m, so 3950m. Whole cores
+it places there therefore never pass three either. One small job's two cores
+fit there, and a second does not, and so do a medium job's three.
+
+A cx23 has 2 cores, so only one whole core can go to a job there. That is short
+of a small job's two, so a Cloud pool that lists a cx23 reads unhealthy, as
+the next section explains.
+
+## How many jobs each scale set runs
+
+Each size's scale set starts at most as many runners as its servers have room
+for. The kit adds that up from the runner inputs' `Room`, which
+`pools.RunnerRoom` reads from the pools and the newest node report:
+
+- Each server type the Cloud pool lists offers what a serving node of that
+  type last reported, or its published size less what Talos keeps before any
+  node of it has reported.
+- Each dedicated server offers what its node, `robot-<server number>`, last
+  reported. A dedicated server no node report names yet adds no room.
+- From each, the kit takes away what the DaemonSets that run on it ask for,
+  and counts its whole cores, its allocatable CPU rounded down.
+
+A server holds as many jobs of a size as its CPU, its memory and its whole
+cores each hold. The scale set's maximum is the Cloud pool's maximum times
+the most jobs a server of any type it lists holds, since the pool may order
+any of them, plus each dedicated node's. A Cloud pool of at most 20 servers
+whose type holds two jobs therefore allows 40, and a dedicated node that holds
+ten more makes 50.
+
+A size no server holds renders no scale set, so no scale set ever renders with
+a maximum of 0. A pool of cpx32s alone renders no large scale set, and a
+workflow that names the large label waits for a runner that never starts.
+
+The cluster reads unhealthy when a type the Cloud pool lists holds no small
+job, or when the whole room holds none. The detail names each type with what
+it offers and what a small job asks, so the fix is to list a larger type or
+raise `cloudPoolMax`.
 
 The control-plane nodes keep the kubelet's default policy, `none`, under which
 every container shares every core. No job runs there.
@@ -837,10 +878,10 @@ its cluster down to absent.
 |---|---|---|
 | `Organization` | The GitHub organisation login, which gives the scale set its URL `https://github.com/<Organization>` | A value that is no GitHub login |
 | `Group` | The runner group the scale set registers into | A value that is no DNS label |
-| `ScaleSet` | The scale set's name, which is also the label a job's `runs-on` names | A value that is no DNS label |
+| `ScaleSet` | The small scale set's name, which is also the label a job's `runs-on` names; the medium and large ones add `-medium` and `-large` | A value that, with either ending, is no DNS label |
 | `RunnerImage` | The image each job runs, which `components.RunnerImage` names for the kit's own, as [The kit's runner image](#the-kits-runner-image) explains | An image without its digest |
 | `DindImage` | The Docker daemon image each job's sidecar runs | An image without its digest |
-| `MaxRunners` | The most jobs that run at once | A value below 1 |
+| `Room` | What each Cloud pool type and each reported dedicated node offers jobs, and the Cloud pool's maximum, from which each scale set's maximum follows | A Cloud pool maximum below 0 |
 | `LeaseResource` | The resource type whose GitHub token the lease job asks the platform for | An empty value |
 | `IsolateJobs` | Whether each job's pod runs in its own user namespace, as [How a runner group isolates its jobs](#how-a-runner-group-isolates-its-jobs) explains. Off by default, which runs the Docker daemon privileged | Nothing |
 
@@ -1174,7 +1215,7 @@ the release job is run again.
 Every image a node pulls comes through the gateways' mirror, and a gateway
 never changes once it runs. A new runner image, a new dind image or a new ARC
 release therefore changes the gateways' list digest, and the upgrade replaces
-each gateway before the release reaches the cluster. A change to `MaxRunners`,
+each gateway before the release reaches the cluster. A change to `Room`,
 `Group` or the organisation names no image, so it leaves the gateways alone.
 
 ```mermaid

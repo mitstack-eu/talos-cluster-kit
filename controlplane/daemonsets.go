@@ -15,12 +15,10 @@ import (
 )
 
 // DaemonSetPods is the pod of each DaemonSet the plane's release renders, with its placement and what the scheduler
-// reserves for it, so the room a new node offers a waiting pod leaves out what the DaemonSets it admits take.
+// reserves for it, so the room a new node offers a waiting pod leaves out what the DaemonSets it admits take. It reads
+// the served set, since the runner scale sets and caches hold no DaemonSet and their maxima are what this room sets.
 func (p Plane) DaemonSetPods() ([]report.WaitingPod, error) {
-	set, err := p.withRunners(p.servedSet())
-	if err != nil {
-		return nil, err
-	}
+	set := p.servedSet()
 	telemetry, err := set.TelemetryCollector(p.Telemetry, p.Subscription)
 	if err != nil {
 		return nil, err

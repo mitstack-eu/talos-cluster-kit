@@ -951,6 +951,9 @@ func (p Plane) Unhealthy(ctx context.Context, st State) (cause, detail string, e
 			return cause, detail, nil
 		}
 	}
+	if cause, detail := p.runnerRoomShort(); cause != "" {
+		return cause, detail, nil
+	}
 	return p.runnerCacheDown(ctx)
 }
 

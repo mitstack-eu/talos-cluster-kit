@@ -1,13 +1,17 @@
-# The org's one runner scale set in ARC's dind mode, as the gha-runner-scale-set chart renders it for containerMode
-# dind. Each job's pod mounts emptyDir volumes alone and reaches no cluster token. ARC's controller refuses a scale set
-# whose version label differs from its own release.
+# The org's runner scale sets, one for each size of job, in ARC's dind mode, as the gha-runner-scale-set chart renders
+# each for containerMode dind. Each job's pod mounts emptyDir volumes alone and reaches no cluster token. ARC's
+# controller refuses a scale set whose version label differs from its own release.
 {{- $npmrcDir := "/home/runner/npmrc" }}
 {{- $npmrc := printf "%s/npmrc" $npmrcDir }}
+{{- range $i, $set := .ScaleSets }}
+{{- if $i }}
+---
+{{- end }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: {{ .Name }}-runner
-  namespace: {{ .Namespace }}
+  namespace: {{ $.Namespace }}
   finalizers:
     - actions.github.com/cleanup-protection
 automountServiceAccountToken: false
@@ -18,15 +22,15 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: {{ .Name }}-gha-rs-manager
-  namespace: {{ .Namespace }}
+  namespace: {{ $.Namespace }}
   labels:
     app.kubernetes.io/name: {{ .Name }}
     app.kubernetes.io/instance: {{ .Name }}
-    app.kubernetes.io/version: {{ printf "%q" .ControllerVersion }}
+    app.kubernetes.io/version: {{ printf "%q" $.ControllerVersion }}
     app.kubernetes.io/part-of: gha-rs
     app.kubernetes.io/component: manager-role
     actions.github.com/scale-set-name: {{ .Name }}
-    actions.github.com/scale-set-namespace: {{ .Namespace }}
+    actions.github.com/scale-set-namespace: {{ $.Namespace }}
   finalizers:
     - actions.github.com/cleanup-protection
 rules:
@@ -53,15 +57,15 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: {{ .Name }}-gha-rs-manager
-  namespace: {{ .Namespace }}
+  namespace: {{ $.Namespace }}
   labels:
     app.kubernetes.io/name: {{ .Name }}
     app.kubernetes.io/instance: {{ .Name }}
-    app.kubernetes.io/version: {{ printf "%q" .ControllerVersion }}
+    app.kubernetes.io/version: {{ printf "%q" $.ControllerVersion }}
     app.kubernetes.io/part-of: gha-rs
     app.kubernetes.io/component: manager-role-binding
     actions.github.com/scale-set-name: {{ .Name }}
-    actions.github.com/scale-set-namespace: {{ .Namespace }}
+    actions.github.com/scale-set-namespace: {{ $.Namespace }}
   finalizers:
     - actions.github.com/cleanup-protection
 roleRef:
@@ -70,43 +74,43 @@ roleRef:
   name: {{ .Name }}-gha-rs-manager
 subjects:
   - kind: ServiceAccount
-    name: {{ .ControllerAccount }}
-    namespace: {{ .Namespace }}
+    name: {{ $.ControllerAccount }}
+    namespace: {{ $.Namespace }}
 ---
 apiVersion: actions.github.com/v1alpha1
 kind: AutoscalingRunnerSet
 metadata:
   name: {{ .Name }}
-  namespace: {{ .Namespace }}
+  namespace: {{ $.Namespace }}
   labels:
     app.kubernetes.io/component: autoscaling-runner-set
     app.kubernetes.io/name: {{ .Name }}
     app.kubernetes.io/instance: {{ .Name }}
-    app.kubernetes.io/version: {{ printf "%q" .ControllerVersion }}
+    app.kubernetes.io/version: {{ printf "%q" $.ControllerVersion }}
     app.kubernetes.io/part-of: gha-rs
     actions.github.com/scale-set-name: {{ .Name }}
-    actions.github.com/scale-set-namespace: {{ .Namespace }}
+    actions.github.com/scale-set-namespace: {{ $.Namespace }}
   annotations:
     actions.github.com/cleanup-manager-role-name: {{ .Name }}-gha-rs-manager
     actions.github.com/cleanup-manager-role-binding: {{ .Name }}-gha-rs-manager
     actions.github.com/cleanup-no-permission-service-account-name: {{ .Name }}-runner
 spec:
-  githubConfigUrl: {{ printf "%q" .ConfigURL }}
-  githubConfigSecret: {{ .TokenSecret }}
-  runnerGroup: {{ .Group }}
+  githubConfigUrl: {{ printf "%q" $.ConfigURL }}
+  githubConfigSecret: {{ $.TokenSecret }}
+  runnerGroup: {{ $.Group }}
   runnerScaleSetName: {{ .Name }}
   minRunners: 0
   maxRunners: {{ .MaxRunners }}
   listenerTemplate:
     metadata:
       labels:
-        mitstack.dev/app: {{ .Namespace }}
+        mitstack.dev/app: {{ $.Namespace }}
     # The listener holds the runner token, so it runs on the control plane, where no job's pod runs.
     spec:
       nodeSelector:
-        {{ .ControlPlaneLabel }}: ""
+        {{ $.ControlPlaneLabel }}: ""
       tolerations:
-        - key: {{ .ControlPlaneLabel }}
+        - key: {{ $.ControlPlaneLabel }}
           operator: Exists
           effect: NoSchedule
       affinity:
@@ -114,7 +118,7 @@ spec:
           requiredDuringSchedulingIgnoredDuringExecution:
             nodeSelectorTerms:
               - matchExpressions:
-                  - key: {{ .BurstLabel }}
+                  - key: {{ $.BurstLabel }}
                     operator: DoesNotExist
       securityContext:
         runAsNonRoot: true
@@ -124,7 +128,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: listener
-          image: {{ .ControllerImage }}
+          image: {{ $.ControllerImage }}
           resources:
             requests:
               cpu: 20m
@@ -146,9 +150,9 @@ spec:
   template:
     metadata:
       labels:
-        mitstack.dev/app: {{ .Namespace }}
+        mitstack.dev/app: {{ $.Namespace }}
       annotations:
-        istio.io/reroute-virtual-interfaces: {{ printf "%q" .DockerBridges }}
+        istio.io/reroute-virtual-interfaces: {{ printf "%q" $.DockerBridges }}
     # A job that escapes its pod reaches its node, so a job never runs on the control plane beside the runner token.
     spec:
       affinity:
@@ -156,54 +160,54 @@ spec:
           requiredDuringSchedulingIgnoredDuringExecution:
             nodeSelectorTerms:
               - matchExpressions:
-                  - key: {{ .ControlPlaneLabel }}
+                  - key: {{ $.ControlPlaneLabel }}
                     operator: DoesNotExist
       restartPolicy: Never
       serviceAccountName: {{ .Name }}-runner
       automountServiceAccountToken: false
-{{- if .IsolateJobs }}
+{{- if $.IsolateJobs }}
       # Each job's pod runs in its own user namespace, so root inside it is an unprivileged user on its node.
       hostUsers: false
 {{- end }}
       # Each container's requests make a job that finds no room wait, so a Cloud pool that scales grows for it.
       initContainers:
         - name: init-dind-externals
-          image: {{ .RunnerImage }}
+          image: {{ $.RunnerImage }}
           command: ["cp"]
           args: ["-r", "/home/runner/externals/.", "/home/runner/tmpDir/"]
           resources:
             requests:
-              cpu: {{ .InitSize.CPU }}
-              memory: {{ .InitSize.Memory }}
+              cpu: {{ $.InitSize.CPU }}
+              memory: {{ $.InitSize.Memory }}
             limits:
-              cpu: {{ .InitSize.CPU }}
-              memory: {{ .InitSize.Memory }}
+              cpu: {{ $.InitSize.CPU }}
+              memory: {{ $.InitSize.Memory }}
           volumeMounts:
             - name: dind-externals
               mountPath: /home/runner/tmpDir
         # npm reads a project's .npmrc and the user npmrc setup-node writes before this global one, so a job that names
         # its own registry keeps it.
         - name: npmrc
-          image: {{ .RunnerImage }}
+          image: {{ $.RunnerImage }}
           command: ["sh", "-c", "printf 'registry=%s\\n' \"$NPM_REGISTRY\" > \"$npm_config_globalconfig\""]
           env:
             - name: NPM_REGISTRY
-              value: {{ printf "%q" .Caches.NPMRegistry }}
+              value: {{ printf "%q" $.Caches.NPMRegistry }}
             - name: npm_config_globalconfig
               value: {{ $npmrc }}
           resources:
             requests:
-              cpu: {{ .InitSize.CPU }}
-              memory: {{ .InitSize.Memory }}
+              cpu: {{ $.InitSize.CPU }}
+              memory: {{ $.InitSize.Memory }}
             limits:
-              cpu: {{ .InitSize.CPU }}
-              memory: {{ .InitSize.Memory }}
+              cpu: {{ $.InitSize.CPU }}
+              memory: {{ $.InitSize.Memory }}
           volumeMounts:
             - name: npmrc
               mountPath: {{ $npmrcDir }}
         - name: dind
-          image: {{ .DindImage }}
-{{- if not .IsolateJobs }}
+          image: {{ $.DindImage }}
+{{- if not $.IsolateJobs }}
           # containerd gives a privileged container its node's cgroup namespace, so the daemon mounts its own cgroup as
           # the root it nests its containers under, keeping them on this container's cores and memory. A failed mount
           # stops the container, since the daemon would otherwise nest its containers under the node's own root.
@@ -213,19 +217,19 @@ spec:
             - dockerd
             - --host=unix:///var/run/docker.sock
             - --group=$(DOCKER_GROUP_GID)
-            - {{ printf "--registry-mirror=%s" .Caches.RegistryMirror | printf "%q" }}
+            - {{ printf "--registry-mirror=%s" $.Caches.RegistryMirror | printf "%q" }}
           env:
             - name: DOCKER_GROUP_GID
               value: "123"
           resources:
             requests:
-              cpu: {{ .DindSize.CPU }}
-              memory: {{ .DindSize.Memory }}
+              cpu: {{ $.DindSize.CPU }}
+              memory: {{ $.DindSize.Memory }}
             limits:
-              cpu: {{ .DindSize.CPU }}
-              memory: {{ .DindSize.Memory }}
+              cpu: {{ $.DindSize.CPU }}
+              memory: {{ $.DindSize.Memory }}
           securityContext:
-{{- if .IsolateJobs }}
+{{- if $.IsolateJobs }}
             # The unprivileged daemon's settings in a user namespace; docs/runner-services.md gives each one's reason and which are unproven on Talos.
             privileged: false
             procMount: Unmasked
@@ -256,7 +260,7 @@ spec:
               mountPath: /home/runner/externals
       containers:
         - name: runner
-          image: {{ .RunnerImage }}
+          image: {{ $.RunnerImage }}
           command:
             - /home/runner/run.sh
           env:
@@ -266,7 +270,7 @@ spec:
               value: "120"
             # The go command turns to the internet on any error of the Go cache, and npm has no such fallback.
             - name: GOPROXY
-              value: {{ printf "%q" .Caches.GoProxy }}
+              value: {{ printf "%q" $.Caches.GoProxy }}
             - name: npm_config_globalconfig
               value: {{ $npmrc }}
           resources:
@@ -293,3 +297,4 @@ spec:
           emptyDir: {}
         - name: work
           emptyDir: {}
+{{- end }}

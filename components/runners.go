@@ -27,7 +27,7 @@ const (
 	RunnerSweepTokenSecret = "mitstack-runner-sweep-token"
 	// RunnerTokenName names the control plane's manifest of the runner token's Secret and the CronJob that leases it.
 	RunnerTokenName = "mitstack-runner-token"
-	// RunnerScaleSetName names the manifest of the org's one runner scale set and its accounts.
+	// RunnerScaleSetName names the manifest of the org's runner scale sets, one for each RunnerSize, and their accounts.
 	RunnerScaleSetName = "mitstack-runner-scale-set"
 
 	runnersName          = "mitstack-runners"
@@ -49,12 +49,10 @@ var scaleSet = tmpl.Must("the runner scale set", scaleSetTemplate)
 // containerSize is the CPU and memory a container requests and is limited to, equal so its pod is Guaranteed.
 type containerSize struct{ CPU, Memory string }
 
-// The sizes of a job pod's containers, the same for every block, give the runner a whole core the static CPU manager
-// keeps for it alone and fit one job on a cx23, the smallest server a Cloud pool may list.
+// The sizes of a job pod's Docker daemon and init containers, the same for every block and every RunnerSize.
 var (
-	jobRunnerSize = containerSize{CPU: "1000m", Memory: "1536Mi"}
-	jobDindSize   = containerSize{CPU: "450m", Memory: "1024Mi"}
-	jobInitSize   = containerSize{CPU: "100m", Memory: "128Mi"}
+	jobDindSize = containerSize{CPU: "450m", Memory: "1024Mi"}
+	jobInitSize = containerSize{CPU: "100m", Memory: "128Mi"}
 )
 
 // dockerBridges are the interfaces Istio reroutes out of a job's pod, since its ambient redirect would otherwise catch
@@ -64,19 +62,19 @@ var dockerBridges = []string{"docker0", "br-+"}
 // controllerAccountRe matches a pod's serviceAccountName with its value, which a CRD schema's bare key never has.
 var controllerAccountRe = regexp.MustCompile(`(?m)^[ \t]+serviceAccountName:[ \t]+(\S+)[ \t]*$`)
 
-// RunnerInputs are what the org's one runner scale set takes from the operator that runs it.
+// RunnerInputs are what the org's runner scale sets, one for each RunnerSize, take from the operator that runs them.
 type RunnerInputs struct {
 	// Organization is the GitHub organisation login whose repositories the runners serve.
 	Organization string
-	// Group is the runner group the scale set registers into.
+	// Group is the runner group every scale set registers into.
 	Group string
-	// ScaleSet names the scale set, which is also the label a job runs on.
+	// ScaleSet names the small size's scale set, which is also the label its jobs run on; ScaleSetOf names the others.
 	ScaleSet string
 	// RunnerImage and DindImage are the digest-pinned images each job's pod runs its steps and its Docker daemon in;
 	// the kit's own runner image is RunnerImage, the constant.
 	RunnerImage, DindImage string
-	// MaxRunners is the most jobs that run at once, at least one.
-	MaxRunners int
+	// Room is the servers whose room sets each scale set's maximum; a size it holds no job of renders no scale set.
+	Room RunnerRoom
 	// LeaseResource is the resource type whose GitHub token the lease job asks the platform for.
 	LeaseResource string
 	// IsolateJobs runs each job's pod in its own user namespace with an unprivileged Docker daemon; false runs the
@@ -93,7 +91,11 @@ func (in RunnerInputs) Validate() error {
 	if !githubLogin.MatchString(in.Organization) {
 		errs = append(errs, fmt.Errorf("the runner inputs' Organization %q is no GitHub organisation login", in.Organization))
 	}
-	for _, label := range []struct{ field, value string }{{"Group", in.Group}, {"ScaleSet", in.ScaleSet}} {
+	labels := []struct{ field, value string }{{"Group", in.Group}}
+	for _, size := range RunnerSizes {
+		labels = append(labels, struct{ field, value string }{"ScaleSet of the " + size.Name + " size", in.ScaleSetOf(size)})
+	}
+	for _, label := range labels {
 		if err := check.DNS1123Label(label.value); err != nil {
 			errs = append(errs, fmt.Errorf("the runner inputs' %s: %w", label.field, err))
 		}
@@ -106,13 +108,22 @@ func (in RunnerInputs) Validate() error {
 	if strings.Contains(in.RunnerImage, ":unreleased@") {
 		errs = append(errs, fmt.Errorf("the runner inputs' RunnerImage %s is the placeholder an unreleased kit carries; build against a released kit", in.RunnerImage))
 	}
-	if in.MaxRunners < 1 {
-		errs = append(errs, fmt.Errorf("the runner inputs' MaxRunners is %d, want at least 1", in.MaxRunners))
+	if in.Room.CloudPoolMax < 0 {
+		errs = append(errs, fmt.Errorf("the runner inputs' Room has a CloudPoolMax of %d, want 0 or more", in.Room.CloudPoolMax))
 	}
 	if in.LeaseResource == "" {
 		errs = append(errs, errors.New("the runner inputs' LeaseResource names no resource to lease the GitHub token of"))
 	}
 	return errors.Join(errs...)
+}
+
+// ScaleSetOf names the scale set of size, which is also the label its jobs run on: ScaleSet for the small size, and
+// ScaleSet followed by the size's name for each other.
+func (in RunnerInputs) ScaleSetOf(size RunnerSize) string {
+	if size == SmallRunner {
+		return in.ScaleSet
+	}
+	return in.ScaleSet + "-" + size.Name
 }
 
 // Images are the runner and dind images each job's pod starts, which the gateway's mirror holds.
@@ -181,12 +192,11 @@ func (s Set) WithRunners(in RunnerInputs, cacheImage string) (Set, error) {
 		return Set{}, err
 	}
 	out, err := tmpl.Execute(scaleSet, map[string]any{
-		"Name":              in.ScaleSet,
+		"ScaleSets":         in.scaleSets(),
 		"Namespace":         RunnersNamespace,
 		"ConfigURL":         githubURL + in.Organization,
 		"TokenSecret":       RunnerTokenSecret,
 		"Group":             in.Group,
-		"MaxRunners":        in.MaxRunners,
 		"RunnerImage":       in.RunnerImage,
 		"DindImage":         in.DindImage,
 		"ControllerImage":   controller.Ref(),
@@ -194,7 +204,6 @@ func (s Set) WithRunners(in RunnerInputs, cacheImage string) (Set, error) {
 		"ControllerAccount": account,
 		"BurstLabel":        BurstLabel,
 		"ControlPlaneLabel": ControlPlaneLabel,
-		"RunnerSize":        jobRunnerSize,
 		"DindSize":          jobDindSize,
 		"InitSize":          jobInitSize,
 		"IsolateJobs":       in.IsolateJobs,
@@ -207,6 +216,24 @@ func (s Set) WithRunners(in RunnerInputs, cacheImage string) (Set, error) {
 	s = s.WithRunnerServices()
 	s.Inline = append(slices.Clone(s.Inline), Manifest{Name: RunnerScaleSetName, Path: "components/runners/scale-set.yaml", Bytes: out}, caches)
 	return s, nil
+}
+
+// renderedScaleSet is one size's scale set as the template renders it.
+type renderedScaleSet struct {
+	Name       string
+	MaxRunners int
+	RunnerSize containerSize
+}
+
+// scaleSets are the scale sets of each size the room holds a job of, so none renders with a maximum of 0.
+func (in RunnerInputs) scaleSets() []renderedScaleSet {
+	var sets []renderedScaleSet
+	for _, size := range RunnerSizes {
+		if most := in.Room.MaxRunners(size); most > 0 {
+			sets = append(sets, renderedScaleSet{Name: in.ScaleSetOf(size), MaxRunners: most, RunnerSize: size.runner})
+		}
+	}
+	return sets
 }
 
 // runnerControllerImage is the one image the rendered controller runs, which its listener runs too and whose tag is

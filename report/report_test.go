@@ -883,7 +883,7 @@ var shopAnswers = map[string]string{
 	`*"--resolve shop.example:8443:10.244.1.4 "*`: "printf 200",
 	`*"--resolve shop.example:30081:10.0.0.6 "*`:  timedOut,
 	`*"--resolve shop.example:8443:10.244.2.4 "*`: "echo 'curl: (7) Failed to connect to shop.example port 8443 after 3 ms' >&2; exit 7",
-	`*"--resolve shop.example:30081:10.0.0.7 "*`:  "printf 404",
+	`*"--resolve shop.example:30081:10.0.0.7 "*`:  "true",
 }
 
 func shopAnswer(node string, address any, pod string, podAddress, nodePort, onPod any) any {
@@ -912,7 +912,7 @@ func TestReport_CarriesEachTraefiksAnswerForEachIngressHostEachPodsStartAndMeshR
 		shopAnswer("poc-talos4-cp1", "10.0.0.5", "traefik-7xk2p", "10.244.1.4", answered502, answered200),
 		shopAnswer("poc-talos4-cp2", "10.0.0.6", "traefik-9mq4z", "10.244.2.4", callFailed(float64(28), "curl: (28) Connection timed out after 5002 milliseconds"),
 			callFailed(float64(7), "curl: (7) Failed to connect to shop.example port 8443 after 3 ms")),
-		shopAnswer("poc-talos4-cp3", "10.0.0.7", "traefik-b2r8w", nil, map[string]any{"status": float64(404)}, callFailed(nil, "the pod has no address to call")),
+		shopAnswer("poc-talos4-cp3", "10.0.0.7", "traefik-b2r8w", nil, callFailed(float64(0), "curl exited 0 with no HTTP status"), callFailed(nil, "the pod has no address to call")),
 	}, posted.body["ingressAnswers"], "one entry per Traefik node and Ingress host, in node order, and none for a wildcard host, a lookalike in another namespace or another controller's pod")
 	var asked []string
 	for _, call := range tools.Calls(t) {
@@ -957,10 +957,12 @@ func TestReport_NamesWhyItMakesNoCallForANodeWithoutAnInternalIPOrAPodWithoutAWe
 	}
 }
 
-func TestReport_NamesNoIngressAnswersWhenItCannotReadThePodsOrTheIngresses(t *testing.T) {
-	for _, read := range []string{podsRead, ingressesRead} {
-		t.Run(read, func(t *testing.T) {
-			_, posted, out, err := runReport(t, kubectlWith(read, "exit 1"))
+func TestReport_NamesNoIngressAnswersWhenItCannotReadThePodsOrTheIngressesOrKeepACallsAnswer(t *testing.T) {
+	failsOnACallsAnswer := `case "$*" in *'--arg code'*'--rawfile stderr'*) exit 5 ;; esac` + "\nexec '" + imageJq(t) + `' "$@"`
+	for name, fakes := range map[string]map[string]string{"pods": kubectlWith(podsRead, "exit 1"), "ingresses": kubectlWith(ingressesRead, "exit 1"),
+		"a call's answer": {"kubectl": kubectlAnswering(manyHosts(1)), "curl": answeringTraefik(t, map[string]string{`*"--resolve "*`: "printf 200"}), "jq": failsOnACallsAnswer}} {
+		t.Run(name, func(t *testing.T) {
+			_, posted, out, err := runReport(t, fakes)
 
 			require.NoError(t, err, out)
 			assert.Contains(t, posted.body, "ingressAnswers")
@@ -969,7 +971,6 @@ func TestReport_NamesNoIngressAnswersWhenItCannotReadThePodsOrTheIngresses(t *te
 	}
 }
 
-// answersSeen counts each distinct nodePort and podAddress answer the report posted, by its JSON.
 func answersSeen(t *testing.T, posted *postedReport) map[string]int {
 	t.Helper()
 	seen := map[string]int{}

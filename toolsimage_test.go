@@ -82,8 +82,8 @@ func pushedToGatewayRegistry(t *testing.T, built string, files map[string]string
 	t.Helper()
 	testutil.StartGatewayRegistry(t, files["/etc/systemd/system/mitstack-registry.service"], "mitstack-tools-image-check")
 	tag := toolsRepository + ":check"
-	testutil.Docker(t,"tag", built, tag)
-	testutil.Docker(t,"push", "--quiet", tag)
+	testutil.Docker(t, "tag", built, tag)
+	testutil.Docker(t, "push", "--quiet", tag)
 	digests, err := exec.Command("docker", "image", "inspect", "--format", "{{range .RepoDigests}}{{println .}}{{end}}", tag).Output()
 	require.NoError(t, err)
 	var pushed string
@@ -93,9 +93,9 @@ func pushedToGatewayRegistry(t *testing.T, built string, files map[string]string
 		}
 	}
 	require.NotEmpty(t, pushed, "the push names no digest under %s: %s", toolsRepository, digests)
-	testutil.Docker(t,"rmi", tag)
+	testutil.Docker(t, "rmi", tag)
 	if exec.Command("docker", "image", "inspect", pushed).Run() == nil {
-		testutil.Docker(t,"rmi", pushed)
+		testutil.Docker(t, "rmi", pushed)
 	}
 	image, err := components.ParseImage("ghcr.io/mitstack-eu/talos-cluster-kit-tools:check@" + strings.TrimPrefix(pushed, toolsRepository+"@"))
 	require.NoError(t, err)

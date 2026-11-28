@@ -59,7 +59,7 @@ func TestRunnerRoom_TakesAMeasuredTypesRoomAndEachReportedDedicatedNodeAndNoneOf
 	assert.Greater(t, room.CloudPoolTypes[0].Memory, int64(7243-1024)<<20, "the cx33's measured memory beside its DaemonSets")
 }
 
-func TestRunnerRoom_LeavesOutATypeNoLocationOfThePoolSells(t *testing.T) {
+func TestRunnerRoom_LeavesOutATypeNoLocationOfThePoolSellsAndNamesIt(t *testing.T) {
 	s := newSite(t)
 	pool := pools.Pools{Cloud: pools.CloudPool{ServerTypes: []string{"cx33", "cx999"}, Locations: []string{"fsn1"}, Max: 2}}
 
@@ -67,6 +67,7 @@ func TestRunnerRoom_LeavesOutATypeNoLocationOfThePoolSells(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"cx33"}, roomNames(room.CloudPoolTypes), "the types Hetzner sells where the pool orders")
+	assert.Equal(t, []string{"cx999"}, room.NotOffered, "the listed types no location of the pool sells")
 }
 
 func TestRunnerRoom_IsADedicatedNodesAloneWithNoCloudPool(t *testing.T) {

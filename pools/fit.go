@@ -107,16 +107,16 @@ func (s *sizing) smallest(ctx context.Context, pool CloudPool, loc string, w rep
 	}
 	var holding []controlplane.ServerType
 	for _, name := range pool.ServerTypes {
-		i := slices.IndexFunc(offered, func(t controlplane.ServerType) bool { return t.Name == name })
-		if i < 0 || offered[i].DiskGB < s.diskGB {
+		t, ok := controlplane.TypeNamed(offered, name)
+		if !ok || t.DiskGB < s.diskGB {
 			continue
 		}
 		room, ok := measured[name]
 		if !ok {
-			room = offered[i].Offers()
+			room = t.Offers()
 		}
 		if room.Minus(taken).Holds(w.Request()) {
-			holding = append(holding, offered[i])
+			holding = append(holding, t)
 		}
 	}
 	if len(holding) == 0 {

@@ -1,0 +1,170 @@
+// Each runner size renders its own scale set, whose maximum is the room its servers have for its job pods.
+package components_test
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/api/resource"
+
+	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/testutil"
+)
+
+// twoSmallJobs holds two small job pods of 2450m and 2560Mi each by its CPU, its memory and its whole cores.
+var twoSmallJobs = components.ServerRoom{Name: "cx33", MilliCPU: 5000, Memory: 6000 << 20, WholeCores: 4}
+
+// tenSmallJobs is a dedicated node that holds ten small job pods, its CPU the tightest of the three.
+var tenSmallJobs = components.ServerRoom{Name: "robot-3041839", MilliCPU: 25000, Memory: 30000 << 20, WholeCores: 23}
+
+func withRoom(room components.RunnerRoom) func(*components.RunnerInputs) {
+	return func(in *components.RunnerInputs) { in.Room = room }
+}
+
+// scaleSets is each AutoscalingRunnerSet the set renders, by its name.
+func scaleSets(t *testing.T, set components.Set) map[string]map[string]any {
+	t.Helper()
+	sets := map[string]map[string]any{}
+	for _, doc := range testutil.Documents(t, testutil.Manifest(t, components.RunnerScaleSetName, set.Inline).Bytes) {
+		if doc["kind"] == "AutoscalingRunnerSet" {
+			sets[testutil.Field(t, doc, "metadata", "name").(string)] = doc
+		}
+	}
+	return sets
+}
+
+func runnerResources(t *testing.T, scaleSet map[string]any) (cpu, memory resource.Quantity) {
+	t.Helper()
+	resources := testutil.Field(t, jobContainers(t, testutil.Field(t, scaleSet, "spec", "template", "spec"))["runner"], "resources")
+	assert.Equal(t, testutil.Field(t, resources, "requests"), testutil.Field(t, resources, "limits"), "the runner's limits; a pod is Guaranteed only when each limit equals its request")
+	return resource.MustParse(fmt.Sprint(testutil.Field(t, resources, "requests", "cpu"))), resource.MustParse(fmt.Sprint(testutil.Field(t, resources, "requests", "memory")))
+}
+
+func TestRunnerRoom_MaxRunnersIsTheCloudPoolsMaximumTimesItsTypesRoomPlusEachReportedDedicatedNodesRoom(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		room components.RunnerRoom
+		want int
+	}{
+		{"a Cloud pool of at most 20 servers whose type holds two jobs", testutil.RunnerRoom(20, twoSmallJobs), 40},
+		{"the same pool and a dedicated node that holds ten", components.RunnerRoom{CloudPoolMax: 20, CloudPoolTypes: []components.ServerRoom{twoSmallJobs}, DedicatedNodes: []components.ServerRoom{tenSmallJobs}}, 50},
+		{"a dedicated node alone, with no Cloud pool", components.RunnerRoom{DedicatedNodes: []components.ServerRoom{tenSmallJobs}}, 10},
+		{"a Cloud pool listing a type that holds one job beside one that holds three, which it may order instead", testutil.RunnerRoom(20, testutil.CPX32Room, testutil.CX43Room), 60},
+		{"a Cloud pool listing only a type too small for one job", testutil.RunnerRoom(20, testutil.CX23Room), 0},
+		{"a Cloud pool of at most no servers", testutil.RunnerRoom(0, twoSmallJobs), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, tc.room.MaxRunners(components.SmallRunner), "the most small jobs at once in %+v", tc.room)
+		})
+	}
+}
+
+func TestRunnerSize_JobPodsCountsOnlyWhatTheServersCPUItsMemoryAndItsWholeCoresAllHold(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		size components.RunnerSize
+		room components.ServerRoom
+		want int
+	}{
+		{"small jobs on a cpx32, its three whole cores holding one two-core runner", components.SmallRunner, testutil.CPX32Room, 1},
+		{"medium jobs on a cpx32", components.MediumRunner, testutil.CPX32Room, 1},
+		{"large jobs on a cpx32, short of seven whole cores", components.LargeRunner, testutil.CPX32Room, 0},
+		{"small jobs on a cx43", components.SmallRunner, testutil.CX43Room, 3},
+		{"medium jobs on a cx43", components.MediumRunner, testutil.CX43Room, 2},
+		{"large jobs on a cx43", components.LargeRunner, testutil.CX43Room, 1},
+		{"small jobs on a server short of memory alone", components.SmallRunner, components.ServerRoom{Name: "lean", MilliCPU: 20000, Memory: 2000 << 20, WholeCores: 19}, 0},
+		{"small jobs on a server whose DaemonSets take more than it offers", components.SmallRunner, components.ServerRoom{Name: "full", MilliCPU: -50, Memory: -1, WholeCores: 3}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, tc.size.JobPods(tc.room), "%s on %s", tc.size, tc.room)
+		})
+	}
+}
+
+func TestWithRunners_RendersASmallAMediumAndALargeScaleSetEachLabelledByItsSizeWithItsOwnMaximum(t *testing.T) {
+	sets := scaleSets(t, runnerSet(t, withRoom(testutil.RunnerRoom(4, testutil.CX43Room))))
+
+	require.ElementsMatch(t, []string{"mitstack-ci", "mitstack-ci-medium", "mitstack-ci-large"}, slices.Collect(maps.Keys(sets)), "the scale sets, each the label a job of its size runs on")
+	for name, want := range map[string]int{"mitstack-ci": 12, "mitstack-ci-medium": 8, "mitstack-ci-large": 4} {
+		assert.Equal(t, name, testutil.Field(t, sets[name], "spec", "runnerScaleSetName"), "the label of %s", name)
+		assert.EqualValues(t, want, testutil.Field(t, sets[name], "spec", "maxRunners"), "the most %s runners in a pool of four cx43s", name)
+		assert.Equal(t, name+"-runner", testutil.Field(t, sets[name], "spec", "template", "spec", "serviceAccountName"), "the job pods' account of %s", name)
+		assert.Equal(t, name+"-gha-rs-manager", testutil.Field(t, sets[name], "metadata", "annotations", "actions.github.com/cleanup-manager-role-name"), "the manager Role of %s", name)
+	}
+}
+
+func TestWithRunners_GivesEachSizesRunnerWholeCoresAndTheMemoryItsJobsNeed(t *testing.T) {
+	sets := scaleSets(t, runnerSet(t, withRoom(testutil.RunnerRoom(4, testutil.CX43Room))))
+
+	for name, want := range map[string]struct{ cpu, memory string }{
+		"mitstack-ci":        {"2000m", "1536Mi"},
+		"mitstack-ci-medium": {"3000m", "5120Mi"},
+		"mitstack-ci-large":  {"7000m", "12288Mi"},
+	} {
+		cpu, memory := runnerResources(t, sets[name])
+		assert.Zero(t, cpu.Cmp(resource.MustParse(want.cpu)), "the %s runner's CPU %s", name, &cpu)
+		assert.Zero(t, memory.Cmp(resource.MustParse(want.memory)), "the %s runner's memory %s", name, &memory)
+		assert.Zero(t, cpu.MilliValue()%1000, "the %s runner's CPU %s; the static CPU manager gives a container cores of its own only for whole cores", name, &cpu)
+	}
+}
+
+func TestWithRunners_GivesTheMediumRunnerRoomForOpenTofuVerifysPeakAboveTheRunnersBaseline(t *testing.T) {
+	// The medium size must hold a tofu verify step, whose anonymous memory peaks at 2500MiB.
+	const verifyPeak = 2500 << 20
+
+	_, memory := runnerResources(t, scaleSets(t, runnerSet(t))["mitstack-ci-medium"])
+
+	assert.Greater(t, memory.Value(), int64(verifyPeak), "the medium runner's memory %s beside verify's peak", &memory)
+}
+
+func TestWithRunners_RendersNoScaleSetForASizeNoServerHasRoomFor(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		room components.RunnerRoom
+		want []string
+	}{
+		{"a Cloud pool of cpx32s, which hold no large job", testutil.RunnerRoom(20), []string{"mitstack-ci", "mitstack-ci-medium"}},
+		{"a Cloud pool listing only a type too small for one job", testutil.RunnerRoom(20, testutil.CX23Room), nil},
+		{"a Cloud pool of at most no servers and no dedicated node", testutil.RunnerRoom(0), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			set := runnerSet(t, withRoom(tc.room))
+			sets := scaleSets(t, set)
+
+			assert.ElementsMatch(t, tc.want, slices.Collect(maps.Keys(sets)), "the scale sets of %+v", tc.room)
+			assert.NotContains(t, string(testutil.Manifest(t, components.RunnerScaleSetName, set.Inline).Bytes), "maxRunners: 0", "a scale set that runs no job")
+		})
+	}
+}
+
+func TestRunnerRoom_ShortfallsNameEachTypeThatHoldsNoJobAndARoomThatAddsUpToNoneWithTheirFigures(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		room components.RunnerRoom
+		want []string
+	}{
+		{"a type too small for one job beside one that holds them", testutil.RunnerRoom(20, testutil.CX23Room, testutil.CPX32Room), []string{"cx23", "1550m", "2700Mi", "2450m", "2560Mi"}},
+		{"a pool listing only a type too small for one job", testutil.RunnerRoom(20, testutil.CX23Room), []string{"cx23", "1550m", "no server has room", "at most 20 servers"}},
+		{"a pool of at most no servers and no dedicated node that has reported", testutil.RunnerRoom(0, twoSmallJobs), []string{"no server has room", "at most 0 servers", "cx33 offers 5000m"}},
+		{"a pool whose only type no location sells", components.RunnerRoom{CloudPoolMax: 20, NotOffered: []string{"cx999"}}, []string{"no server has room", "cx999 is on sale in none of the pool's locations"}},
+		{"a pool of a negative maximum", testutil.RunnerRoom(-1, twoSmallJobs), []string{"no server has room", "at most -1 servers"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			short := strings.Join(tc.room.Shortfalls(), "; ")
+
+			for _, want := range tc.want {
+				assert.Contains(t, short, want, "the shortfalls name the type and its figures")
+			}
+		})
+	}
+}
+
+func TestRunnerRoom_ShortfallsAreNoneForARoomEveryTypeOfWhichHoldsASmallJobThoughNoneHoldsALargeOne(t *testing.T) {
+	assert.Empty(t, testutil.RunnerRoom(20).Shortfalls(), "the shortfalls of a pool of cpx32s")
+	assert.Empty(t, components.RunnerRoom{DedicatedNodes: []components.ServerRoom{tenSmallJobs}}.Shortfalls(), "the shortfalls of a dedicated node alone")
+}

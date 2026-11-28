@@ -450,7 +450,7 @@ func runnerReportInputs() report.Inputs {
 	in.Runners = &components.RunnerInputs{Organization: runnerOrg, Group: runnerGroup, ScaleSet: runnerScaleSet,
 		RunnerImage: "ghcr.io/actions/actions-runner:2.338.2@sha256:6d0b2d80d80f143f77dcb676e50920100bbb547e39e883454d57f45ab8c31300",
 		DindImage:   "docker.io/library/docker:29.10.0-dind@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c",
-		MaxRunners:  4, LeaseResource: "github-runner-token"}
+		Room:        testutil.RunnerRoom(4), LeaseResource: "github-runner-token"}
 	return in
 }
 

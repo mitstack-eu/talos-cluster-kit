@@ -1,0 +1,82 @@
+package pools_test
+
+// The runners' room is what each type the Cloud pool lists and each reported dedicated node offers beside its DaemonSets.
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
+	"github.com/mitstack-eu/talos-cluster-kit/pools"
+)
+
+func roomNames(rooms []components.ServerRoom) []string {
+	names := make([]string, 0, len(rooms))
+	for _, r := range rooms {
+		names = append(names, r.Name)
+	}
+	return names
+}
+
+func TestRunnerRoom_TakesEachListedTypesPublishedSizeLessItsDaemonSetsBeforeAnyReport(t *testing.T) {
+	s := newSite(t)
+	pool := pools.Pools{Cloud: pools.CloudPool{ServerTypes: []string{"cx33", "cx43"}, Locations: []string{"fsn1"}, Max: 20}}
+
+	room, err := pools.RunnerRoom(context.Background(), s.plane, pool, nil, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, 20, room.CloudPoolMax)
+	require.Equal(t, []string{"cx33", "cx43"}, roomNames(room.CloudPoolTypes), "the types the pool lists")
+	cx33, cx43 := room.CloudPoolTypes[0], room.CloudPoolTypes[1]
+	assert.Equal(t, int64(3), cx33.WholeCores, "a cx33's 3950m allocatable leaves three whole cores")
+	assert.Equal(t, int64(7), cx43.WholeCores, "a cx43's 7950m allocatable leaves seven whole cores")
+	assert.Less(t, cx33.MilliCPU, int64(3950), "a cx33's CPU beside the DaemonSets that run on a burst member")
+	assert.Less(t, cx33.Memory, int64(8192-384-100)<<20, "a cx33's memory beside the DaemonSets that run on a burst member")
+	assert.Equal(t, 60, room.MaxRunners(components.SmallRunner), "20 servers, each a cx43 that holds three small jobs")
+	assert.Empty(t, room.DedicatedNodes, "a pool with no dedicated server")
+}
+
+func TestRunnerRoom_TakesAMeasuredTypesRoomAndEachReportedDedicatedNodeAndNoneOfADedicatedServerNoReportNames(t *testing.T) {
+	s := newSite(t)
+	pool := pools.Pools{
+		Dedicated: []pools.Dedicated{{ServerNumber: 3041839, RobotAccount: "robot"}, {ServerNumber: 2999999, RobotAccount: "robot"}},
+		Cloud:     pools.CloudPool{ServerTypes: []string{"cx33"}, Locations: []string{"fsn1"}, Max: 4},
+	}
+	read := reported(t, offering("w1", "3950m", "7243Mi"), offering("robot-3041839", "23950m", "60Gi"))
+
+	room, err := pools.RunnerRoom(context.Background(), s.plane, pool, []controlplane.Server{poolMember("w1", "cx33")}, &read)
+
+	require.NoError(t, err)
+	require.Equal(t, []string{"robot-3041839"}, roomNames(room.DedicatedNodes), "the dedicated nodes a report names, and none of a server that has not joined")
+	assert.Equal(t, int64(23), room.DedicatedNodes[0].WholeCores, "the dedicated node's whole cores")
+	assert.Less(t, room.DedicatedNodes[0].MilliCPU, int64(23950), "the dedicated node's CPU beside the DaemonSets that run on it")
+	require.Len(t, room.CloudPoolTypes, 1)
+	assert.Less(t, room.CloudPoolTypes[0].Memory, int64(7243)<<20, "the cx33's measured memory beside its DaemonSets, not its published size")
+	assert.Greater(t, room.CloudPoolTypes[0].Memory, int64(7243-1024)<<20, "the cx33's measured memory beside its DaemonSets")
+}
+
+func TestRunnerRoom_LeavesOutATypeNoLocationOfThePoolSellsAndNamesIt(t *testing.T) {
+	s := newSite(t)
+	pool := pools.Pools{Cloud: pools.CloudPool{ServerTypes: []string{"cx33", "cx999"}, Locations: []string{"fsn1"}, Max: 2}}
+
+	room, err := pools.RunnerRoom(context.Background(), s.plane, pool, nil, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"cx33"}, roomNames(room.CloudPoolTypes), "the types Hetzner sells where the pool orders")
+	assert.Equal(t, []string{"cx999"}, room.NotOffered, "the listed types no location of the pool sells")
+}
+
+func TestRunnerRoom_IsADedicatedNodesAloneWithNoCloudPool(t *testing.T) {
+	s := newSite(t)
+	read := reported(t, offering("robot-3041839", "23950m", "60Gi"))
+
+	room, err := pools.RunnerRoom(context.Background(), s.plane, pools.Pools{Dedicated: []pools.Dedicated{{ServerNumber: 3041839}}}, nil, &read)
+
+	require.NoError(t, err)
+	assert.Zero(t, room.CloudPoolMax, "the Cloud pool's maximum of a cluster without one")
+	assert.Equal(t, []string{"robot-3041839"}, roomNames(room.DedicatedNodes))
+}

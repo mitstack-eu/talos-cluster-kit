@@ -22,6 +22,22 @@ var runnerToken = template.Must(template.New("runner-token").Parse(runnerTokenTe
 // other than healthy, word for word as the catalogue type lists it under failures.
 const CauseRunnerCacheDown = "a runner package cache does not serve, so its jobs fetch past it from the internet, and each npm install fails while it is the npm cache; the detail names the cache, so read its pod's log"
 
+// CauseRunnerRoomShort is the cause a plane with runners reads unhealthy with while a type its Cloud pool lists holds
+// no runner job, or its servers' room adds up to none, word for word as the catalogue type lists it under failures.
+const CauseRunnerRoomShort = "a server type the Cloud pool lists has no room for one runner job, or the room of the Cloud pool and the reported dedicated servers adds up to none, so jobs wait for a runner that never starts; the detail names each type and its figures, so list a larger type or raise cloudPoolMax"
+
+// runnerRoomShort names each shortfall of the runners' room with its figures, and nothing for a plane without runners.
+func (p Plane) runnerRoomShort() (cause, detail string) {
+	if p.Runners == nil {
+		return "", ""
+	}
+	short := p.Runners.Room.Shortfalls()
+	if len(short) == 0 {
+		return "", ""
+	}
+	return CauseRunnerRoomShort, strings.Join(short, "; ")
+}
+
 // withRunners adds the runner services, the scale set and its package caches to the set of a plane that asks for
 // runners, so the build and every release render the same runner manifests.
 func (p Plane) withRunners(set components.Set) (components.Set, error) {

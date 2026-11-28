@@ -3381,7 +3381,7 @@ serving server too, whose file holds that policy alone.
 
 The file carries the runner services' package caches too, which
 [the runner services' page](docs/runner-services.md#how-the-jobs-share-package-caches)
-describes. Beside the runner scale set the caches leave the builder no room,
+describes. Beside the runner scale sets the caches leave the builder no room,
 so a cluster with runner services orders a serving server as well.
 
 The `serve` package holds the server's key, its files and its command, and a

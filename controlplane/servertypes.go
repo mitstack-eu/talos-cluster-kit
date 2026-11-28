@@ -85,7 +85,7 @@ func (o *OrderableTypes) Offered(ctx context.Context, loc string) ([]ServerType,
 // disk, and empty when none is.
 func FirstFitting(offered []ServerType, types []string, diskGB float64) string {
 	for _, name := range types {
-		if t, ok := typeNamed(offered, name); ok && t.DiskGB >= diskGB {
+		if t, ok := TypeNamed(offered, name); ok && t.DiskGB >= diskGB {
 			return name
 		}
 	}
@@ -96,7 +96,7 @@ func FirstFitting(offered []ServerType, types []string, diskGB float64) string {
 func DescribeOffer(offered []ServerType, types []string) string {
 	described := make([]string, 0, len(types))
 	for _, name := range types {
-		if t, ok := typeNamed(offered, name); ok {
+		if t, ok := TypeNamed(offered, name); ok {
 			described = append(described, fmt.Sprintf("%s has %g GB", name, t.DiskGB))
 		} else {
 			described = append(described, name+" is not on sale")
@@ -105,7 +105,8 @@ func DescribeOffer(offered []ServerType, types []string) string {
 	return strings.Join(described, ", ")
 }
 
-func typeNamed(offered []ServerType, name string) (ServerType, bool) {
+// TypeNamed is the type of offered named name, and false when offered holds none.
+func TypeNamed(offered []ServerType, name string) (ServerType, bool) {
 	i := slices.IndexFunc(offered, func(t ServerType) bool { return t.Name == name })
 	if i < 0 {
 		return ServerType{}, false

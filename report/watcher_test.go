@@ -6,7 +6,9 @@ package report_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -48,13 +50,30 @@ func stamp(path string) string { return "date +%s%N >> " + path }
 // watching runs the watcher against a pod watch that plays steps, recording when each report it starts reads the nodes.
 func watching(t *testing.T, dir string, steps []string, env ...string) (*postedReport, []time.Time, error) {
 	t.Helper()
+	return watchingWith(t, dir, nil, steps, env...)
+}
+
+// watchingWith is watching with answers in place of the fake kubectl's for the reads they name.
+func watchingWith(t *testing.T, dir string, answers map[string]string, steps []string, env ...string) (*postedReport, []time.Time, error) {
+	t.Helper()
 	started := filepath.Join(dir, "started")
-	kubectl := kubectlAnswering(map[string]string{podWatch: strings.Join(steps, "\n"),
-		nodesRead: stamp(started) + "\ncat testdata/nodes.json"})
-	_, posted, out, err := runScript(t, map[string]string{"kubectl": kubectl}, []string{"watch"},
+	all := map[string]string{podWatch: strings.Join(steps, "\n"), nodesRead: stamp(started) + "\ncat testdata/nodes.json"}
+	maps.Copy(all, answers)
+	_, posted, out, err := runScript(t, map[string]string{"kubectl": kubectlAnswering(all)}, []string{"watch"},
 		append([]string{"RUNNERS_NAMESPACE=" + components.RunnersNamespace}, env...)...)
 	t.Log(out)
 	return posted, stamps(t, started), err
+}
+
+// exitStatus is the status the watcher exited with, 0 when it ran without error.
+func exitStatus(t *testing.T, err error) int {
+	t.Helper()
+	var exit *exec.ExitError
+	if err != nil {
+		require.ErrorAs(t, err, &exit)
+		return exit.ExitCode()
+	}
+	return 0
 }
 
 func stamps(t *testing.T, path string) []time.Time {
@@ -148,11 +167,41 @@ func TestWatch_StartsNoReportForAPodThatIsScheduledFinishedOrDeleted(t *testing.
 	assert.Empty(t, started, "the reports started")
 }
 
-func TestWatch_PostsThePodsItGatheredWhenThePodWatchEndsAndExitsWithTheWatchsStatus(t *testing.T) {
+func TestWatch_PostsThePodsItGatheredWhenThePodWatchFailsAndExitsWithTheWatchsStatus(t *testing.T) {
 	posted, started, err := watching(t, t.TempDir(), []string{podEvent(t, "ADDED", "runner-a", "Pending", true), "exit 3"})
 
-	require.Error(t, err, "the watcher exits as the pod watch did, so its Deployment starts it again")
+	assert.Equal(t, 3, exitStatus(t, err), "the watcher exits as the pod watch did, so its Deployment starts it again")
 	assert.Equal(t, 1, posted.posts, "the pod gathered before the watch ended is reported")
+	assert.Len(t, started, 1, "the reports started")
+}
+
+func TestWatch_OpensThePodWatchAgainWhenItEndsCleanlyAndReportsNoWaitItReportedBefore(t *testing.T) {
+	dir := t.TempDir()
+	watches := filepath.Join(dir, "watches")
+	posted, started, err := watching(t, dir, []string{
+		stamp(watches),
+		"if [ $(wc -l < " + watches + ") -eq 1 ]; then",
+		podEvent(t, "ADDED", "runner-a", "Pending", true), pause(1500 * time.Millisecond),
+		"else",
+		podEvent(t, "ADDED", "runner-a", "Pending", true), podEvent(t, "ADDED", "runner-b", "Pending", true),
+		pause(1500 * time.Millisecond), "exit 3",
+		"fi",
+	})
+
+	assert.Equal(t, 3, exitStatus(t, err), "the watcher exits only once a pod watch fails")
+	assert.Len(t, stamps(t, watches), 2, "the pod watches it opened")
+	assert.Equal(t, 2, posted.posts, "one report for runner-a from the first watch, and one for runner-b alone from the second")
+	assert.Len(t, started, 2, "the reports started")
+}
+
+func TestWatch_ExitsWithTheStatusOfAReportThatFailsSoItsDeploymentStartsItAgainAndListsThePodsAnew(t *testing.T) {
+	posted, started, err := watchingWith(t, t.TempDir(), map[string]string{applicationsRead: failedRead}, []string{
+		podEvent(t, "ADDED", "runner-a", "Pending", true), pause(2500 * time.Millisecond),
+		podEvent(t, "ADDED", "runner-b", "Pending", true), pause(2500 * time.Millisecond),
+	})
+
+	assert.NotZero(t, exitStatus(t, err), "the watcher exits once a report it started fails")
+	assert.Equal(t, 1, posted.posts, "the error report the failed report posts, and no report after it")
 	assert.Len(t, started, 1, "the reports started")
 }
 
@@ -191,18 +240,21 @@ func watcherDeployment(ready int) map[string]string {
 	return kubectlWith(workloadsRead, "echo '"+string(list)+"'")
 }
 
-func TestReport_CarriesWhetherTheWatcherHasAReadyPodWhileItsDeploymentExists(t *testing.T) {
+func TestReport_CarriesWhetherTheWatcherHasAReadyPodAndReadsAMissingDeploymentAsNoneOnAClusterThatRunsOne(t *testing.T) {
+	runs := "RUNNERS_NAMESPACE=" + components.RunnersNamespace
 	cases := map[string]struct {
 		fakes map[string]string
+		env   []string
 		want  any
 	}{
-		"a watcher with its pod ready":  {watcherDeployment(1), map[string]any{"ready": true}},
-		"a watcher with no pod ready":   {watcherDeployment(0), map[string]any{"ready": false}},
-		"a cluster that has no watcher": {nil, nil},
+		"a watcher with its pod ready":                           {watcherDeployment(1), []string{runs}, map[string]any{"ready": true}},
+		"a watcher with no pod ready":                            {watcherDeployment(0), []string{runs}, map[string]any{"ready": false}},
+		"a cluster that runs a watcher whose Deployment is gone": {nil, []string{runs}, map[string]any{"ready": false}},
+		"a cluster that has no watcher":                          {nil, nil, nil},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			_, posted, out, err := runReport(t, tc.fakes)
+			_, posted, out, err := runReport(t, tc.fakes, tc.env...)
 
 			require.NoError(t, err, out)
 			assert.Equal(t, tc.want, posted.body["watcher"], "the report's watcher member")

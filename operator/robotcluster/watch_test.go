@@ -18,18 +18,33 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
 )
 
-// twentyWaiting is twenty runner pods that each began waiting at since, or carry no such time when since is zero, as
-// a report from before the watcher reads.
+// twentyWaiting is twenty runner pods that each began waiting at since.
 func twentyWaiting(since time.Time) []map[string]any {
 	pods := make([]map[string]any, 0, 20)
 	for i := range 20 {
 		pod := runnerAsking(fmt.Sprintf("runner-%d", i), "250m", "512Mi")
-		if !since.IsZero() {
-			pod["waitingSince"] = since.UTC().Format(time.RFC3339)
-		}
+		pod["waitingSince"] = since.UTC().Format(time.RFC3339)
 		pods = append(pods, pod)
 	}
 	return pods
+}
+
+// reportWatched sends the report now with the watcher member watcher, or with none when watcher is nil.
+func reportWatched(e *robotclustertest.Env, watcher map[string]any) {
+	r := e.Report()
+	if watcher != nil {
+		r["watcher"] = watcher
+	}
+	e.SendReport(r)
+}
+
+// twentyArrive brings e's settled pool a minute on to a report made in the second twenty runner pods began waiting.
+func twentyArrive(e *robotclustertest.Env, watcher map[string]any) {
+	settleWith(e, "1", "24")
+	e.Now = e.Now.Add(time.Minute)
+	e.Progress()
+	e.WaitingPods = twentyWaiting(e.Now)
+	reportWatched(e, watcher)
 }
 
 // subscribeCalls is the Cloud reads and writes of one subscribe and its observe, and the members it created.
@@ -45,27 +60,22 @@ func subscribeCalls(t *testing.T, e *robotclustertest.Env) (reads cloudtest.Read
 }
 
 func TestPool_TwentyPodsArrivingTogetherHoldUntilAQuietSecondAndThenSendTheCloudCallsOfTheOneDecisionTheySentBefore(t *testing.T) {
+	ready := map[string]any{"ready": true}
 	before := robotclustertest.New(t, cloudOnlySub, cloudOnly)
-	settleWith(before, "1", "24")
-	before.WaitingPods = twentyWaiting(time.Time{})
-	before.Now = before.Now.Add(time.Minute)
-	before.Progress()
+	twentyArrive(before, nil)
 	wantReads, wantWrites, wantCreated := subscribeCalls(t, before)
-	require.Equal(t, 20, wantCreated, "a report from before the watcher grows the pool for all twenty in one decision")
+	require.Equal(t, 20, wantCreated, "a report from a cluster with no watcher grows the pool for all twenty in one decision, as before")
 
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
-	settleWith(e, "1", "24")
-	e.Now = e.Now.Add(time.Minute)
-	e.WaitingPods = twentyWaiting(e.Now)
-	e.Progress()
+	twentyArrive(e, ready)
 	reads, writes, created := subscribeCalls(t, e)
 
-	assert.Zero(t, created, "a report made in the second the twentieth pod began waiting creates no member")
+	assert.Zero(t, created, "a report made in the second the twentieth pod began waiting, while the watcher runs, creates no member")
 	assert.Zero(t, writes, "and sends Hetzner no write")
 	assert.Zero(t, reads["AvailableServerTypes"], "and lists no server type")
 
 	e.Now = e.Now.Add(2 * time.Second)
-	e.Progress()
+	reportWatched(e, ready)
 	reads, writes, created = subscribeCalls(t, e)
 
 	assert.Equal(t, wantCreated, created, "the report a quiet second later grows the pool for all twenty")
@@ -95,14 +105,12 @@ func TestPool_GrowsOnTheScheduledReportWhileTheReportWatcherHasNoReadyPodAndRead
 
 	stoppedReport := func() {
 		e.Now = e.Now.Add(time.Second)
-		stopped := e.Report()
-		stopped["watcher"] = map[string]any{"ready": false}
-		e.SendReport(stopped)
+		reportWatched(e, map[string]any{"ready": false})
 	}
 
-	e.WaitingPods = []map[string]any{runnerAsking("runner-a", "250m", "512Mi")}
 	e.Now = e.Now.Add(time.Minute)
 	e.Progress()
+	e.WaitingPods = twentyWaiting(e.Now.Add(time.Second))[:1]
 	stoppedReport()
 	e.EnsureOrWait("the subscribe the scheduled report starts")
 	grown := len(e.ByRole(controlplane.RoleCloudWorker))

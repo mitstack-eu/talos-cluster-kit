@@ -3,12 +3,15 @@ package report
 import (
 	"slices"
 	"strconv"
+	"time"
 )
 
 // WaitingPod is a pod the scheduler found no node for, named as namespace/name, with the placement it asks of a node
 // and what the scheduler reserves for it there.
 type WaitingPod struct {
-	Name      string
+	Name string
+	// Since is when the scheduler first found no node for it, zero from a report that does not say.
+	Since     time.Time
 	placement *placement
 	request   Request
 }

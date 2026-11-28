@@ -226,6 +226,12 @@ func meshTarget(t *testing.T) string {
 
 func runReport(t *testing.T, fakes map[string]string, env ...string) (*testutil.Tools, *postedReport, string, error) {
 	t.Helper()
+	return runScript(t, fakes, nil, env...)
+}
+
+// runScript runs the report's script with args as its CronJob's container would, against the fakes and a fake platform.
+func runScript(t *testing.T, fakes map[string]string, args []string, env ...string) (*testutil.Tools, *postedReport, string, error) {
+	t.Helper()
 	server, posted := fakePlatform(t)
 	all := map[string]string{"talosctl": fakeTalosctl, "kubectl": fakeKubectl}
 	maps.Copy(all, fakes)
@@ -245,7 +251,7 @@ func runReport(t *testing.T, fakes map[string]string, env ...string) (*testutil.
 		"REPORT_TOKEN_FILE=" + token, "CURL_CA_BUNDLE=" + ca, "MESH_PROBE_URL=" + meshTarget(t),
 		"MESH_PROBE_ANSWER=" + rendered["MESH_PROBE_ANSWER"], "MESH_PROBE_IDENTITY=" + rendered["MESH_PROBE_IDENTITY"],
 		"MESH_PROBE_CONFIGMAP=" + rendered["MESH_PROBE_CONFIGMAP"], "OPENBAO_MEMBERS=" + openBao(t, healthyOpenBao...),
-		"OPENBAO_CA_FILE=" + ca, "ARGOCD_URL=" + argoCD(t, signedOut, http.StatusOK, loginsOff)}, env...)...))
+		"OPENBAO_CA_FILE=" + ca, "ARGOCD_URL=" + argoCD(t, signedOut, http.StatusOK, loginsOff)}, env...)...), args...)
 	posted.mu.Lock()
 	defer posted.mu.Unlock()
 	return tools, posted, out, err
@@ -652,7 +658,7 @@ func TestReport_PostsEachMemberItReadsFromAHealthyCluster(t *testing.T) {
 		member, msg string
 		want        any
 	}{
-		"every pod with its namespace, node, phase, controller kind, whether no node can take it, its placement when none can, and containers": {"pods", "", readJSON(t, "testdata", "golden", "pods.json")},
+		"every pod with its namespace, node, phase, controller kind, whether no node can take it, its placement and since when when none can, and containers": {"pods", "", readJSON(t, "testdata", "golden", "pods.json")},
 		"each node's state and ephemeral volume with its encryption": {"systemVolumes", "",
 			readJSON(t, "testdata", "golden", "system-volumes.json")},
 		"the key set the API server signs service account tokens with, under jwks": {"jwks",

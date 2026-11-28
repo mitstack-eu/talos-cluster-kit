@@ -43,11 +43,11 @@ type Decision struct {
 
 // Decide judges pool against its members and the node reports reads holds, in any order. The pool holds its burst
 // members and at least its minimum of steady ones. Pods no node can take add a burst member each, up to the maximum,
-// once every member has been read Ready since its creation, counting only the pods whose placement a burst member
-// meets and that holds reports a listed type holds, by the room the newest report's nodes of each type offer. With no
-// pod waiting and every member Ready, one burst member that ran no pod but the cluster's own for the pool's idle
-// window goes. The pool holds while its own removal of a member is under way, and a pool of a set size neither grows
-// nor shrinks here.
+// once every member has been read Ready since its creation and, while the newest report reads a ready watcher, no
+// such pod still arrives. It counts only the pods whose placement a burst member meets and that holds reports a
+// listed type holds, by the room the newest report's nodes of each type offer. With no pod waiting and every member
+// Ready, one burst member that ran no pod but the cluster's own for the pool's idle window goes. The pool holds while
+// its own removal of a member is under way, and a pool of a set size neither grows nor shrinks here.
 func Decide(pool pools.CloudPool, members []controlplane.Server, reads []report.Read,
 	holds func(report.WaitingPod, pools.Measured) (bool, error)) (Decision, error) {
 	burst := len(slices.DeleteFunc(slices.Clone(members), func(m controlplane.Server) bool { return !pools.IsBurst(m) }))
@@ -86,6 +86,14 @@ func grow(pool pools.CloudPool, members []controlplane.Server, newest report.Rea
 		return Decision{Want: pool.Max, AtMaximum: true, Detail: fmt.Sprintf("%d pods wait for a node, and the Cloud pool holds its maximum of %d: %s",
 			len(fits), pool.Max, named(fits))}, nil
 	}
+	// Only a running watcher is sure to send the report that ends the hold.
+	watched, err := newest.WatcherReady()
+	if err != nil {
+		return Decision{}, err
+	}
+	if watched && arriving(newest.At, fits) {
+		return held, nil
+	}
 	measured, err := pools.MeasuredBy(members, newest)
 	if err != nil {
 		return Decision{}, err
@@ -115,6 +123,24 @@ func grow(pool pools.CloudPool, members []controlplane.Server, newest report.Rea
 	want := min(max(len(members)+len(holding), held.Want), pool.Max)
 	return Decision{Want: want, Waiting: holding, Measured: measured, Unheld: unheldDetail,
 		Detail: fmt.Sprintf("%d pods wait for a node, so the Cloud pool grows from %d to %d of at most %d", len(holding), len(members), want, pool.Max)}, nil
+}
+
+// arriving is whether pods still arrive at the report's time, false when a pod's report does not say when it began
+// waiting, so such a report grows the pool at once.
+func arriving(at time.Time, waiting []report.WaitingPod) bool {
+	var oldest, newest time.Time
+	for _, w := range waiting {
+		if w.Since.IsZero() {
+			return false
+		}
+		if oldest.IsZero() || w.Since.Before(oldest) {
+			oldest = w.Since
+		}
+		if w.Since.After(newest) {
+			newest = w.Since
+		}
+	}
+	return at.Sub(newest) < report.GatherQuiet && at.Sub(oldest) < report.GatherMost
 }
 
 // fitsABurstMember is whether a burst member created in any of the pool's locations could take w, by the labels its

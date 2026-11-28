@@ -80,6 +80,9 @@ type members struct {
 		} `json:"members"`
 	} `json:"etcd"`
 	Pods    []reportedPod `json:"pods"`
+	Watcher *struct {
+		Ready bool `json:"ready"`
+	} `json:"watcher"`
 	OpenBao struct {
 		Members []struct {
 			Name        string `json:"name"`
@@ -90,12 +93,13 @@ type members struct {
 }
 
 type reportedPod struct {
-	Namespace     string  `json:"namespace"`
-	Name          string  `json:"name"`
-	Node          *string `json:"node"`
-	Phase         string  `json:"phase"`
-	OwnerKind     *string `json:"ownerKind"`
-	Unschedulable bool    `json:"unschedulable"`
+	Namespace     string     `json:"namespace"`
+	Name          string     `json:"name"`
+	Node          *string    `json:"node"`
+	Phase         string     `json:"phase"`
+	OwnerKind     *string    `json:"ownerKind"`
+	Unschedulable bool       `json:"unschedulable"`
+	WaitingSince  *time.Time `json:"waitingSince"`
 	Containers    []struct {
 		Message string `json:"message"`
 	} `json:"containers"`
@@ -138,10 +142,33 @@ func (r Read) Unschedulable() ([]WaitingPod, error) {
 	var out []WaitingPod
 	for _, p := range m.Pods {
 		if p.Unschedulable && !p.finished() {
-			out = append(out, WaitingPod{Name: p.qualifiedName(), placement: p.Placement, request: p.Requests.reserved()})
+			w := WaitingPod{Name: p.qualifiedName(), placement: p.Placement, request: p.Requests.reserved()}
+			if p.WaitingSince != nil {
+				w.Since = p.WaitingSince.UTC()
+			}
+			out = append(out, w)
 		}
 	}
 	return out, nil
+}
+
+// WatcherStopped is whether the report reads the watcher's Deployment with no ready pod, false from a report that
+// carries no watcher, as a cluster without one sends.
+func (r Read) WatcherStopped() (bool, error) {
+	m, err := r.members()
+	if err != nil {
+		return false, err
+	}
+	return m.Watcher != nil && !m.Watcher.Ready, nil
+}
+
+// WatcherReady is whether the report reads the watcher's Deployment with a ready pod.
+func (r Read) WatcherReady() (bool, error) {
+	m, err := r.members()
+	if err != nil {
+		return false, err
+	}
+	return m.Watcher != nil && m.Watcher.Ready, nil
 }
 
 // Allocatable is what each serving, uncordoned node offers pods by its name, of the nodes that report both CPU and

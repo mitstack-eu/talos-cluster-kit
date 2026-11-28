@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"net/url"
 	"regexp"
@@ -86,6 +87,13 @@ func fixtures() ([]fixture, error) {
 // Interval is how often the node report and the outside probe whose result it carries run, as their CronJobs schedule them.
 const Interval = 5 * time.Minute
 
+// A report the watcher starts carries the pods that arrive together: it waits GatherQuiet after the newest, and no
+// longer than GatherMost after the first, and a Cloud pool's scaling holds for the same spans.
+const (
+	GatherQuiet = time.Second
+	GatherMost  = 10 * time.Second
+)
+
 // TokenSecret is the Secret the block writes into the report's namespace, holding the bearer token under the key token.
 const TokenSecret = "mitstack-report-token"
 
@@ -147,7 +155,16 @@ func openBaoMembers() string {
 	return strings.Join(members, " ")
 }
 
-// Manifests renders the report's namespace, identities and CronJob, and the outside probe whose result it carries.
+// reportPod renders the report's pod spec from data, so the CronJob's run and the watcher's differ only in how the
+// pod restarts and whether it watches.
+func reportPod(data map[string]any, restart string, watch bool) (string, error) {
+	pod := maps.Clone(data)
+	pod["RestartPolicy"], pod["Watch"] = restart, watch
+	out, err := tmpl.Execute(manifests.Lookup("pod"), pod)
+	return string(out), err
+}
+
+// Manifests renders the node report and its probes as one manifest stream, with the watcher only given runner inputs.
 func Manifests(in Inputs) ([]byte, error) {
 	if err := in.validate(); err != nil {
 		return nil, err
@@ -156,7 +173,7 @@ func Manifests(in Inputs) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the report's runner sweep: %w", err)
 	}
-	report, err := tmpl.Execute(manifests, map[string]any{
+	data := map[string]any{
 		"Namespace":          nodeconfig.TalosAPINamespace,
 		"Image":              in.ToolsImage,
 		"ReportURL":          in.URL,
@@ -175,7 +192,16 @@ func Manifests(in Inputs) ([]byte, error) {
 		"RunnersNamespace":   components.RunnersNamespace,
 		"SweepTokenSecret":   components.RunnerSweepTokenSecret,
 		"GitHubAPI":          sweepAPI,
-	})
+		"GatherQuiet":        int(GatherQuiet / time.Second),
+		"GatherMost":         int(GatherMost / time.Second),
+	}
+	if data["Pod"], err = reportPod(data, "Never", false); err != nil {
+		return nil, err
+	}
+	if data["WatcherPod"], err = reportPod(data, "Always", true); err != nil {
+		return nil, err
+	}
+	report, err := tmpl.Execute(manifests, data)
 	if err != nil {
 		return nil, err
 	}

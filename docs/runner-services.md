@@ -223,8 +223,9 @@ servers. The Cloud pool is the Hetzner Cloud servers the cluster orders and
 removes as load changes. The dedicated pool is its dedicated servers, each a
 machine rented whole from Hetzner's Robot service.
 
-Two inputs of the cluster block bound the Cloud pool, and whoever runs the
-cluster sets them on that block. `cloudPoolServerTypes` lists the server types
+Two inputs bound the Cloud pool. They are parameters of the cluster's block,
+the operator built on this kit that runs the cluster, and whoever subscribes
+to that block sets them. `pools.Parse` reads them. `cloudPoolServerTypes` lists the server types
 the pool may order, and `cloudPoolMax` is the most Cloud servers the pool runs
 at once.
 
@@ -1271,14 +1272,16 @@ controller starts each later job on the new image.
 
 | File | What it holds |
 |---|---|
-| `components/runners.go` | `RunnerImage`, `RunnerInputs`, its checks, `Set.WithRunnerServices` and `Set.WithRunners`, the CPU and memory each container of a job's pod asks for and is limited to, and `dockerBridges`, the interfaces Istio reroutes out of a job's pod |
+| `components/runners.go` | `RunnerImage`, `RunnerInputs`, its checks, `Set.WithRunnerServices` and `Set.WithRunners`, which renders one scale set for each size the room holds, and `dockerBridges`, the interfaces Istio reroutes out of a job's pod |
+| `components/runner_sizes.go` | The three `RunnerSize`s, with the CPU and memory each container of a job's pod asks for and is limited to, and `RunnerRoom` with its `MaxRunners` and `Shortfalls` |
+| `pools/runners.go` | `pools.RunnerRoom`, which reads each server's room from the pools and the newest node report |
 | `runner/Dockerfile` and `runner/tools.txt` | The kit's runner image and the list of the tools it adds |
 | `runnerimage_test.go` and `dind_test.go` | The checks of the built runner image and of the rendered dind container's daemon under Docker |
 | `components/runners/runners.yaml` | The namespace and its Cilium policy |
-| `components/runners/scale-set.yaml` | The template of the scale set, its runner pod with each cache's address, and the Role and RoleBinding that let ARC's controller create each listener's Role |
+| `components/runners/scale-set.yaml` | The template of each size's scale set and listener, its runner pod with each cache's address, and the Role and RoleBinding that let ARC's controller create each listener's Role |
 | `components/runner_caches.go` and `components/runners/caches.yaml` | Each cache's sizes, upstreams and address, and the template of the caches, the registry's configuration and their Cilium policy |
 | `packagecache/` and `cmd/package-cache/` | The Go and npm caches' server, its digest checks and the sweep |
-| `controlplane/runners.go` | `CauseRunnerCacheDown` and the reading of each cache's health |
+| `controlplane/runners.go` | `CauseRunnerCacheDown` and the reading of each cache's health, and `CauseRunnerRoomShort` with the reading of the runner room's shortfalls |
 | `components/runners/policies/` | The three pod policies that skip `mitstack-runners`, which `scripts/render-components.sh` writes |
 | `components/gha-runner-scale-set-controller/gha-runner-scale-set-controller.yaml` | ARC's controller and its CRDs, which `scripts/render-components.sh` renders |
 | `controlplane/runners.go` and `controlplane/manifests/runner-token.yaml` | The runner token's Secret, the sweep's Secret and the lease CronJob |

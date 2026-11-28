@@ -35,6 +35,8 @@ Back to [the README](../README.md).
 | Redundancy guard | block-kit's check that refuses to remove a node or gateway until enough of the others read serving in a node report |
 | Right | A permission Kubernetes grants an account through a Role or ClusterRole, such as `list` on one kind of object |
 | Capability | A service a block offers the apps subscribed to it, here CI runners, which the block reads as healthy or unhealthy |
+| Allocatable | The CPU and memory a node offers pods, which is its size less what Talos and the kubelet keep for the system |
+| Room | What a server has left for job pods: its allocatable CPU and memory less what the kit's DaemonSets ask for, and its count of whole cores |
 | Burst member | A Cloud worker added for a burst of load, labelled `mitstack.dev/burst` |
 | Worker | A node outside the control plane, either a Cloud pool server or a dedicated server |
 | Worker image | The disk snapshot an install builds, which every Cloud worker boots from |
@@ -64,7 +66,8 @@ holds the following parts, beside every component a cluster runs anyway:
 - ARC's controller, which watches that namespace alone and runs on the
   control plane. The kit renders it from the gha-runner-scale-set-controller
   0.15.1 chart.
-- A scale set for each size of job, small, medium and large, each an
+- Up to three scale sets, one for each size of job, small, medium and large,
+  that some server of the cluster has room for. Each is an
   AutoscalingRunnerSet named for the label a workflow's `runs-on` names. The
   small one takes the runner inputs' `ScaleSet` as its name, and the others
   add `-medium` or `-large` to it. Each registers in the organisation's runner
@@ -195,57 +198,74 @@ so the shared pool never empties. Talos keeps 50m of CPU for the system on
 every node, and the kubelet rounds that up to one whole core it keeps in the
 shared pool. On a node of N cores, N minus one cores can therefore go to jobs.
 
+The control-plane nodes keep the kubelet's default policy, `none`, under which
+every container shares every core. No job runs there.
+
 A cpx32 shows the arithmetic. It has 4 cores, so the kubelet keeps one in the
 shared pool and three can go to job runners. The scheduler, which places pods
-on nodes, offers pods the node's 4000m less Talos's 50m, so 3950m. Whole cores
-it places there therefore never pass three either. So one small job's two
-cores fit there but a second small job does not, and one medium job's three
-cores fit there too.
+on nodes, offers pods the node's 4000m less Talos's 50m, so 3950m. That is
+short of a fourth whole core, so the scheduler too places at most three whole
+cores there. A small job's runner asks for two whole cores, so one small job
+fits there and a second does not. On its own, a medium job's three whole cores
+fit there as well.
 
 A cx23 has 2 cores, so only one whole core can go to a job there. That is short
-of a small job's two, so a Cloud pool that lists a cx23 reads unhealthy, as
-the next section explains.
+of a small job's two, whatever its 4 GB of memory would hold. The kit's health
+check of the cluster therefore reads it unhealthy when its Cloud pool lists a
+cx23, as the next section explains.
 
 ## How many jobs each scale set runs
 
 Each size's scale set starts at most as many runners as its servers have room
-for. The kit adds that up from the runner inputs' `Room`, which
-`pools.RunnerRoom` reads from the cluster's two pools and the newest node
-report. The Cloud pool is the Hetzner Cloud servers the cluster orders and
-removes as load changes, and the dedicated pool is its dedicated servers:
+for. Room, as the terms table says, is what a server has left for job pods
+once the kit's DaemonSets have what they ask for. The cluster has two pools of
+servers. The Cloud pool is the Hetzner Cloud servers the cluster orders and
+removes as load changes. The dedicated pool is its dedicated servers, each a
+machine rented whole from Hetzner's Robot service.
 
-- Each server type the Cloud pool lists offers what a serving node of that
-  type last reported, or its published size less what Talos keeps before any
-  node of it has reported. A type that Hetzner sells in none of the pool's
-  locations adds no room, and the room keeps its name for the health detail.
-- Each dedicated server, a machine rented whole from Hetzner's Robot service,
-  offers what its node, `robot-<server number>`, last reported. A dedicated
-  server no node report names yet adds no room.
-- From each, the kit takes away what the DaemonSets that run on it ask for,
-  and counts its whole cores, its allocatable CPU rounded down.
+Two inputs of the cluster block bound the Cloud pool, and whoever runs the
+cluster sets them on that block. `cloudPoolServerTypes` lists the server types
+the pool may order, and `cloudPoolMax` is the most Cloud servers the pool runs
+at once.
 
-A server holds as many jobs of a size as its CPU, its memory and its whole
-cores each hold. The scale set's maximum is the Cloud pool's maximum times
-the most jobs a server of any type it lists holds, since the pool may order
-any of them, plus each dedicated node's. A Cloud pool of at most 20 servers
-whose type holds two jobs therefore allows 40, and a dedicated node that holds
-ten more makes 50.
+`pools.RunnerRoom` works out the room and hands it to the runner inputs as
+their `Room`. It reads each server's figures from the newest node report:
+
+- Each type `cloudPoolServerTypes` lists offers what a serving node of that
+  type last reported. Before any node of the type has reported, it offers the
+  type's published size less what Talos keeps.
+- A listed type that Hetzner sells in none of the pool's locations, the
+  Hetzner sites the pool orders servers in, adds no room. The health detail
+  still names it.
+- Each dedicated server offers what its node, `robot-<server number>`, last
+  reported. A dedicated server no node report names yet adds no room.
+- From each server's allocatable CPU and memory, the kit takes away what the
+  DaemonSets that run there ask for. Its whole cores are its allocatable CPU
+  rounded down to whole cores, so a cpx32's 3950m gives three, the N minus one
+  of the section before.
+
+A server holds as many jobs of a size as the smallest of three counts: the
+jobs its CPU holds, the jobs its memory holds, and the jobs its whole cores
+hold. The pool may order any type it lists, so each scale set's maximum is
+`cloudPoolMax` times the most jobs a server of any listed type holds. Each
+dedicated node's jobs add to that.
+
+A cx43 shows the sum. Its room holds three small jobs, so a Cloud pool of at
+most 20 cx43s allows 60 small runners. A dedicated node whose room holds ten
+small jobs makes it 70.
 
 A size no server holds renders no scale set, so no scale set ever renders with
 a maximum of 0. A pool of cpx32s alone renders no large scale set, and a
 workflow that names the large label waits for a runner that never starts.
 
-The cluster reads unhealthy when a type the Cloud pool lists holds no small
-job, or when the whole room holds none. The detail names each type with what
-it offers and what a small job asks. The fix is in the cluster block's inputs:
-list a larger type in `cloudPoolServerTypes`, or raise `cloudPoolMax`, the
-most Cloud servers the pool runs at once.
+The cluster reads unhealthy in two cases. One is a listed type that holds no
+small job. The other is a room that adds up to no small job at all. The health
+detail names each such type with what it offers and what a small job asks.
+The fix is in the cluster block's inputs: list a larger type in
+`cloudPoolServerTypes`, or raise `cloudPoolMax`.
 
 A size no server holds still reads healthy. Its jobs wait at GitHub, with no
 pod in the cluster, so no health line names them.
-
-The control-plane nodes keep the kubelet's default policy, `none`, under which
-every container shares every core. No job runs there.
 
 ## How each node comes to run the kubelet settings
 

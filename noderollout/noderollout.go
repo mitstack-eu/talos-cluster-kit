@@ -1,12 +1,15 @@
-// Package noderollout renders the Job that gives every running node of a cluster the machine configuration a kit
-// release renders for it, without a reboot, from inside the cluster, so no configuration and no key leaves it.
+// Package noderollout renders the Job that gives each running node of one zone the machine configuration a kit release
+// renders for it, without a reboot, and the Talos release the kit pins, from inside the cluster, so no configuration
+// and no key leaves it.
 package noderollout
 
 import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,6 +19,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/redundant"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
+	"github.com/mitstack-eu/talos-cluster-kit/tools"
 )
 
 var (
@@ -27,14 +31,23 @@ var (
 
 var job = tmpl.Must("the machine configuration rollout Job", jobTemplate)
 
-// jobNamePrefix opens the name of every rollout Job, which shortDigestLen hex digits of its release close.
+// jobNamePrefix opens the name of every rollout Job, which shortDigestLen hex digits of its release and its zone close.
 const (
 	jobNamePrefix  = "mitstack-machine-config-"
 	shortDigestLen = 12
 	digestPrefix   = "sha256:"
 )
 
-var shortDigestRe = regexp.MustCompile(`^[0-9a-f]{12}$`)
+// The annotations on a rollout's Job that name, comma-separated, what read serving as its zone started.
+const (
+	HealthyAnnotation  = "mitstack.dev/healthy-applications"
+	UnsealedAnnotation = "mitstack.dev/unsealed-openbao-members"
+	EtcdAnnotation     = "mitstack.dev/serving-etcd-members"
+)
+
+// rolloutNameRe matches what a rollout Job's name holds past its prefix: the short digest, then the zone, which a
+// rollout an earlier release committed for every zone at once leaves out.
+var rolloutNameRe = regexp.MustCompile(`^[0-9a-f]{12}(-[a-z0-9]([-a-z0-9]*[a-z0-9])?)?$`)
 
 // Release is what a node's nodeconfig.MachineConfigAnnotation names once it runs the configuration of the kit release
 // whose tools image is toolsImage: that image's digest, since the image carries the machine-config that renders it.
@@ -46,29 +59,34 @@ func Release(toolsImage string) (string, error) {
 	return digest, nil
 }
 
-// JobName is the name of the Job that gives each node release, by which Argo CD lists it.
-func JobName(release string) string {
+// JobName is the name of the Job that gives zone's nodes release, by which Argo CD lists it.
+func JobName(release, zone string) string {
 	hex := strings.TrimPrefix(release, digestPrefix)
-	return jobNamePrefix + hex[:min(shortDigestLen, len(hex))]
+	return jobNamePrefix + hex[:min(shortDigestLen, len(hex))] + "-" + zone
 }
 
-// Path is where the cluster repository holds release's rollout, so the cluster's own Application applies it while main
-// holds the file and prunes its Job once main does not.
-func Path(release string) string { return etcd.RemovalDir + JobName(release) + ".yaml" }
+// Path is where the cluster repository holds release's rollout of zone, so the cluster's own Application applies it
+// while main holds the file and prunes its Job once main does not.
+func Path(release, zone string) string { return etcd.RemovalDir + JobName(release, zone) + ".yaml" }
 
-// IsPath reports whether path is one Path gives, by which a block lists the rollouts main holds.
+// IsPath reports whether path is one Path gives, or one an earlier release gave a rollout of every zone at once, by
+// which a block lists the rollouts main holds.
 func IsPath(path string) bool {
 	name, inDir := strings.CutPrefix(path, etcd.RemovalDir+jobNamePrefix)
 	short, isYAML := strings.CutSuffix(name, ".yaml")
-	return inDir && isYAML && shortDigestRe.MatchString(short)
+	return inDir && isYAML && rolloutNameRe.MatchString(short)
 }
 
-// Rollout names the release every node takes and the node report that must show etcd able to lose any one member.
+// Rollout names the release and the zone whose nodes take it, and the node report that must show etcd able to lose
+// any one member.
 type Rollout struct {
 	// ToolsImage is the image built from tools/Dockerfile, by digest, which carries talosctl, kubectl, jq and the
 	// machine-config of the release it names.
 	ToolsImage string
-	// Report is the newest node report, whose etcd members must each read serving.
+	// Zone is the zone whose nodes the Job changes, by their topology.kubernetes.io/zone label.
+	Zone string
+	// Report is the newest node report, whose etcd members must each read serving, and whose serving members and
+	// Healthy Applications the Job records for the gate after its zone.
 	Report report.Read
 	// StepStart is when the Update began, so a report read before then proves nothing.
 	StepStart time.Time
@@ -76,13 +94,24 @@ type Rollout struct {
 	Guard redundant.Guard
 }
 
-// Job renders the objects that give each node r's release, in the namespace the node report creates, once r.Guard finds
-// that etcd keeps every member but any one serving, since the Job changes a control-plane node at a time, and on a
-// plane of one member once that member reads serving since r.StepStart.
+// Job renders the objects that give each node of r.Zone r's release and the kit's Talos release, in the namespace the
+// node report creates, once r.Guard finds that etcd keeps every member but any one serving, since the Job changes a
+// control-plane node at a time, and on a plane of one member once that member reads serving since r.StepStart.
 func Job(r Rollout) ([]byte, error) {
 	release, err := Release(r.ToolsImage)
 	if err != nil {
 		return nil, err
+	}
+	if err := check.DNS1123Label(r.Zone); err != nil {
+		return nil, fmt.Errorf("the rollout's zone %q: %w", r.Zone, err)
+	}
+	installers, err := installerTable()
+	if err != nil {
+		return nil, err
+	}
+	talos := tools.Pin("TALOS_VERSION")
+	if talos == "" {
+		return nil, errors.New("tools.env pins no TALOS_VERSION, so no node's Talos can change")
 	}
 	members, err := r.Report.EtcdMembers()
 	if err != nil {
@@ -94,13 +123,36 @@ func Job(r Rollout) ([]byte, error) {
 	if err := allowChanges(r, members); err != nil {
 		return nil, err
 	}
+	start, err := ReadBaseline(r.Report)
+	if err != nil {
+		return nil, err
+	}
 	return tmpl.Execute(job, map[string]string{
-		"Name":      JobName(release),
-		"Namespace": nodeconfig.TalosAPINamespace,
-		"Release":   release,
-		"Image":     r.ToolsImage,
-		"Script":    script,
+		"Name":       JobName(release, r.Zone),
+		"Namespace":  nodeconfig.TalosAPINamespace,
+		"Release":    release,
+		"Zone":       r.Zone,
+		"Healthy":    strings.Join(start.Healthy, ","),
+		"Unsealed":   strings.Join(start.Unsealed, ","),
+		"Etcd":       strings.Join(start.Etcd, ","),
+		"Talos":      talos,
+		"Installers": installers,
+		"Image":      r.ToolsImage,
+		"Script":     script,
 	})
+}
+
+// installerTable is each platform's installer as the Job's script reads them, "<platform>=<image>" apart by spaces.
+func installerTable() (string, error) {
+	installers, err := tools.Installers()
+	if err != nil {
+		return "", err
+	}
+	pairs := make([]string, 0, len(installers))
+	for _, platform := range slices.Sorted(maps.Keys(installers)) {
+		pairs = append(pairs, platform+"="+installers[platform])
+	}
+	return strings.Join(pairs, " "), nil
 }
 
 const etcdMembers = "etcd members"

@@ -1,6 +1,7 @@
-# Gives each node the machine configuration release {{ .Release }} renders for
-# it, without a reboot. The Talos identity holds os:admin, the only role Talos
-# answers a node's configuration to and applies one for, and the Kubernetes
+# Gives each node of zone {{ .Zone }} the machine configuration release
+# {{ .Release }} renders for it, without a reboot, and Talos {{ .Talos }}. The
+# Talos identity holds os:admin, the only role Talos answers a node's
+# configuration to and applies one or an upgrade for, and the Kubernetes
 # identity may only read the Node objects.
 apiVersion: talos.dev/v1alpha1
 kind: ServiceAccount
@@ -46,6 +47,10 @@ metadata:
   namespace: {{ .Namespace }}
   labels:
     mitstack.dev/rendered-by: talos-cluster-kit
+  annotations:
+    mitstack.dev/healthy-applications: {{ printf "%q" .Healthy }}
+    mitstack.dev/unsealed-openbao-members: {{ printf "%q" .Unsealed }}
+    mitstack.dev/serving-etcd-members: {{ printf "%q" .Etcd }}
 spec:
   backoffLimit: 3
   ttlSecondsAfterFinished: 86400
@@ -56,6 +61,11 @@ spec:
           containerName: apply-machine-config
           operator: In
           values: [3]
+      # The node a pod runs on may be one the Job upgrades, and a pod its
+      # reboot evicts counts against no retry.
+      - action: Ignore
+        onPodConditions:
+          - type: DisruptionTarget
   template:
     spec:
       serviceAccountName: {{ .Name }}
@@ -66,6 +76,15 @@ spec:
         - key: node-role.kubernetes.io/control-plane
           operator: Exists
           effect: NoSchedule
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: topology.kubernetes.io/zone
+                    operator: NotIn
+                    values: [{{ printf "%q" .Zone }}]
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -83,6 +102,12 @@ spec:
           env:
             - name: RELEASE
               value: {{ printf "%q" .Release }}
+            - name: ZONE
+              value: {{ printf "%q" .Zone }}
+            - name: TALOS_VERSION
+              value: {{ printf "%q" .Talos }}
+            - name: INSTALLERS
+              value: {{ printf "%q" .Installers }}
             - name: HOME
               value: /tmp
           securityContext:

@@ -64,6 +64,22 @@ func (r Read) AppliedResources(application, kind string) (map[string]Applied, bo
 	return nil, false, nil
 }
 
+// Application is Argo CD's health and sync of one Application, as a node report reads them.
+type Application struct{ Name, Health, Sync string }
+
+// Applications reads each Argo CD Application the report lists, in the report's order.
+func (r Read) Applications() ([]Application, error) {
+	var body struct {
+		ArgoCD struct {
+			Applications []Application `json:"applications"`
+		} `json:"argocd"`
+	}
+	if err := json.Unmarshal(r.Body, &body); err != nil {
+		return nil, fmt.Errorf("the node report read at %s cannot be read: %w", stamp(r.At), err)
+	}
+	return body.ArgoCD.Applications, nil
+}
+
 // UnreadJobs says that r carries no health of what application applied, for a wait or a refusal to name.
 func (r Read) UnreadJobs(application string) string {
 	return fmt.Sprintf("the node report read at %s carries no health of what the Application %s applied", stamp(r.At), application)

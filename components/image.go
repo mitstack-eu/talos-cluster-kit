@@ -2,8 +2,12 @@ package components
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
+
+	"github.com/mitstack-eu/talos-cluster-kit/tools"
 )
 
 // Image is a container image named by registry, repository, tag and digest.
@@ -38,8 +42,27 @@ func ParseImage(ref string) (Image, error) {
 	return Image{Name: m[1], Tag: m[2], Digest: m[3]}, nil
 }
 
-// MirroredRegistries are the public registries a node's configuration sends to the private mirror.
-var MirroredRegistries = []string{"docker.io", "ghcr.io", "public.ecr.aws", "quay.io", "registry.k8s.io"}
+// MirroredRegistries are the public registries a node's configuration sends to the private mirror, the Image Factory
+// among them, since a node's Talos pulls its upgrade's installer from there.
+var MirroredRegistries = []string{"docker.io", "factory.talos.dev", "ghcr.io", "public.ecr.aws", "quay.io", "registry.k8s.io"}
+
+// talosInstallers are the Image Factory installers tools.env pins for each node platform, which the mirror holds so a
+// node upgrades its Talos with no registry beyond the gateways; Default panics on a pin that is no image reference.
+func talosInstallers() []Image {
+	refs, err := tools.Installers()
+	if err != nil {
+		panic(err)
+	}
+	images := make([]Image, 0, len(refs))
+	for _, platform := range slices.Sorted(maps.Keys(refs)) {
+		image, err := ParseImage(refs[platform])
+		if err != nil {
+			panic(fmt.Errorf("the %s installer tools.env pins: %w", platform, err))
+		}
+		images = append(images, image)
+	}
+	return images
+}
 
 // coreDNSImage is the CoreDNS image the pinned Talos release deploys, which the kit's own CoreDNS Deployment names by
 // digest.

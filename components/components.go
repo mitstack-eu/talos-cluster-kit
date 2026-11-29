@@ -93,7 +93,7 @@ func Default() Set {
 			defaultManifest("mitstack-restrict-image-registries", "admission/policies/mitstack-restrict-image-registries.yaml"),
 			defaultManifest("mitstack-require-image-digest", "admission/policies/mitstack-require-image-digest.yaml"),
 		},
-		TalosImages: pinnedTalosImages,
+		TalosImages: slices.Concat(pinnedTalosImages, talosInstallers()),
 		UserVolumes: []string{LocalPathVolume},
 	}
 }

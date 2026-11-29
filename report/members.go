@@ -54,12 +54,15 @@ const openBaoNamespace = "openbao"
 const diskPressureTaint = "node.kubernetes.io/disk-pressure"
 
 type node struct {
-	Name          string            `json:"name"`
-	Ready         bool              `json:"ready"`
-	MachineConfig string            `json:"machineConfig"`
-	Taints        []taint           `json:"taints"`
-	Allocatable   map[string]string `json:"allocatable"`
-	Unschedulable bool              `json:"unschedulable"`
+	Name           string            `json:"name"`
+	Ready          bool              `json:"ready"`
+	MachineConfig  string            `json:"machineConfig"`
+	TalosVersion   string            `json:"talosVersion"`
+	KubeletVersion string            `json:"kubeletVersion"`
+	Zone           string            `json:"zone"`
+	Taints         []taint           `json:"taints"`
+	Allocatable    map[string]string `json:"allocatable"`
+	Unschedulable  bool              `json:"unschedulable"`
 }
 
 type taint struct {
@@ -241,6 +244,27 @@ func (r Read) Nodes(names []string) ([]Member, error) {
 			member.Reading = r.reading(isReady)
 		}
 		out = append(out, member)
+	}
+	return out, nil
+}
+
+// NodeVersion is what a node report read of one node: its zone, the Talos and kubelet versions it runs, the release its
+// machine configuration names, and whether it serves; a field the report leaves out reads empty.
+type NodeVersion struct {
+	Name, Zone, TalosVersion, KubeletVersion, MachineConfig string
+	Serving                                                 bool
+}
+
+// NodeVersions reads each node the report lists, in the report's order.
+func (r Read) NodeVersions() ([]NodeVersion, error) {
+	m, err := r.members()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]NodeVersion, 0, len(m.Nodes))
+	for _, n := range m.Nodes {
+		out = append(out, NodeVersion{Name: n.Name, Zone: n.Zone, TalosVersion: n.TalosVersion, KubeletVersion: n.KubeletVersion,
+			MachineConfig: n.MachineConfig, Serving: n.serving()})
 	}
 	return out, nil
 }

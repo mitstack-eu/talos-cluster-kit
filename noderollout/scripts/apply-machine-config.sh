@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
-# Gives each node the machine configuration this release renders for it, without a reboot, one node at a time and the
-# control-plane nodes first, and leaves each node whose machine-config annotation names the release as it is.
-# Usage: RELEASE=<the release's digest> [NODE_WAIT_SECONDS=300] apply-machine-config.sh
-# It exists because a node keeps the configuration it was installed with until something applies a new one, and a
-# release that changes a setting a node takes only at reboot must stop before any node changes.
+# Gives each node of one zone the machine configuration this release renders for it, without a reboot, then the Talos
+# release the kit pins, through the installer its platform takes, one node at a time and the control-plane nodes first.
+# Usage: RELEASE=<the release's digest> ZONE=<zone> TALOS_VERSION=<vX.Y.Z> INSTALLERS="<platform>=<image> ..." \
+#        [NODE_WAIT_SECONDS=300] [UPGRADE_WAIT_SECONDS=900] apply-machine-config.sh
+# It exists because a node keeps the configuration and the Talos it was installed with until something changes them,
+# and a release that changes a setting a node takes only at reboot, or a node no installer is pinned for, must stop the
+# zone before any node changes.
 set -euo pipefail
 shopt -s inherit_errexit
 
 annotation=mitstack.dev/machine-config
+zone_label=topology.kubernetes.io/zone
 node_wait=${NODE_WAIT_SECONDS:-300}
+upgrade_wait=${UPGRADE_WAIT_SECONDS:-900}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -23,18 +27,22 @@ refuse() {
   exit 3
 }
 
-# pending prints "<name> <address> <control|worker>" for each node not at the release, the control-plane nodes first,
-# with "-" for a node that lists no address, since read would take an empty field from the next one.
+# pending prints "<name> <address> <control|worker> <config> <talos>" for each node of the zone not at the release or
+# not at the Talos release, the control-plane nodes first, where config and talos read "behind" or "current", with "-"
+# for a node that lists no address, since read would take an empty field from the next one.
 pending() {
   timeout "$node_wait" kubectl get nodes -o json >"$work/nodes.json" ||
     fail "listing the nodes failed or did not answer within ${node_wait}s"
-  jq -r --arg annotation "$annotation" --arg release "$RELEASE" '
-    [.items[] | {
+  jq -r --arg annotation "$annotation" --arg release "$RELEASE" --arg zone_label "$zone_label" --arg zone "$ZONE" \
+    --arg os "Talos ($TALOS_VERSION)" '
+    [.items[] | select((.metadata.labels[$zone_label] // "") == $zone) | {
       name: .metadata.name,
       address: ([.status.addresses[]? | select(.type == "InternalIP") | .address | select(. != "")] | first // "-"),
       role: (if .metadata.labels | has("node-role.kubernetes.io/control-plane") then "control" else "worker" end),
-      release: (.metadata.annotations[$annotation] // "")
-    }] | sort_by(.role != "control", .name)[] | select(.release != $release) | "\(.name) \(.address) \(.role)"
+      config: (if (.metadata.annotations[$annotation] // "") == $release then "current" else "behind" end),
+      talos: (if (.status.nodeInfo.osImage // "") == $os then "current" else "behind" end)
+    }] | sort_by(.role != "control", .name)[] | select(.config == "behind" or .talos == "behind")
+    | "\(.name) \(.address) \(.role) \(.config) \(.talos)"
   ' "$work/nodes.json"
 }
 
@@ -60,6 +68,21 @@ render() {
   rm -f "$work/$name.running"
 }
 
+# choose_installer writes the installer of the platform the node's Talos reports to $work/<name>.installer, and refuses
+# a platform INSTALLERS names no installer for, naming the node and the platform.
+choose_installer() {
+  local name=$1 address=$2 platform pair
+  platform=$(timeout "$node_wait" talosctl -n "$address" get platformmetadata -o 'jsonpath={.spec.platform}') ||
+    fail "reading the platform of $name failed or did not answer within ${node_wait}s"
+  for pair in $INSTALLERS; do
+    if [ "${pair%%=*}" = "$platform" ]; then
+      printf '%s\n' "${pair#*=}" >"$work/$name.installer"
+      return
+    fi
+  done
+  refuse "$name at $address runs on the platform \"$platform\", for which the kit pins no installer, so no node changes"
+}
+
 # etcd_healthy counts each control-plane node unhealthy until Talos's watch, which prints each field of an event on a
 # line of its own, reads its etcd healthy, so a node the watch never names stops the Job after NODE_WAIT_SECONDS.
 etcd_healthy() {
@@ -79,31 +102,55 @@ etcd_healthy() {
   [ "${#unhealthy[@]}" -eq 0 ]
 }
 
+apply_config() {
+  local name=$1 address=$2
+  timeout "$node_wait" talosctl -n "$address" apply-config --mode no-reboot --file "$work/$name.yaml" ||
+    fail "applying the configuration to $name failed or did not answer within ${node_wait}s"
+  rm -f "$work/$name.yaml"
+  kubectl wait --for="jsonpath={.metadata.annotations.mitstack\.dev/machine-config}=$RELEASE" --timeout="${node_wait}s" \
+    "node/$name" >/dev/null || fail "$name does not name $RELEASE within ${node_wait}s of taking the configuration"
+}
+
+# upgrade_talos waits for the node to serve first, since a Job a reboot restarted finds its node mid-upgrade, and leaves
+# a node that then reads the Talos release as it is.
+upgrade_talos() {
+  local name=$1 address=$2 os="Talos ($TALOS_VERSION)" installer
+  installer=$(cat "$work/$name.installer")
+  kubectl wait --for=condition=Ready --timeout="${upgrade_wait}s" "node/$name" >/dev/null ||
+    fail "$name does not read Ready within ${upgrade_wait}s, so its Talos stays as it is"
+  [ "$(kubectl get "node/$name" -o 'jsonpath={.status.nodeInfo.osImage}')" != "$os" ] || return 0
+  timeout "$node_wait" talosctl -n "$address" upgrade --image "$installer" --wait=false >/dev/null ||
+    fail "upgrading the Talos of $name to $installer failed or did not answer within ${node_wait}s, so it keeps its running release"
+  kubectl wait --for="jsonpath={.status.nodeInfo.osImage}=$os" --timeout="${upgrade_wait}s" "node/$name" >/dev/null ||
+    fail "$name does not run $TALOS_VERSION within ${upgrade_wait}s of its upgrade"
+}
+
 main() {
   : "${RELEASE:?names the release each node takes}"
-  local nodes name address role control_planes
+  : "${ZONE:?names the zone whose nodes change}"
+  : "${TALOS_VERSION:?names the Talos release each node takes}"
+  : "${INSTALLERS:?names the installer of each platform}"
+  local nodes name address role config talos control_planes
   nodes=$(pending)
   if [ -z "$nodes" ]; then
-    echo "apply-machine-config: every node runs $RELEASE"
+    echo "apply-machine-config: every node of $ZONE runs $RELEASE on Talos $TALOS_VERSION"
     return
   fi
   control_planes=$(control_plane_addresses) || fail "no node changes"
   [ -n "$control_planes" ] || fail "the cluster lists no control-plane node to read etcd from"
-  while read -r -u 3 name address role; do
+  while read -r -u 3 name address role config talos; do
     [ "$address" != - ] || fail "$name lists no internal address to reach its Talos API at"
-    render "$name" "$address"
+    [ "$config" = current ] || render "$name" "$address"
+    [ "$talos" = current ] || choose_installer "$name" "$address"
   done 3<<<"$nodes"
-  while read -r -u 3 name address role; do
+  while read -r -u 3 name address role config talos; do
     etcd_healthy "$control_planes" ||
-      fail "etcd does not read healthy on $(sort "$work/unhealthy.txt" | paste -sd,), so $name keeps its configuration"
-    timeout "$node_wait" talosctl -n "$address" apply-config --mode no-reboot --file "$work/$name.yaml" ||
-      fail "applying the configuration to $name failed or did not answer within ${node_wait}s"
-    rm -f "$work/$name.yaml"
-    kubectl wait --for="jsonpath={.metadata.annotations.mitstack\.dev/machine-config}=$RELEASE" --timeout="${node_wait}s" \
-      "node/$name" >/dev/null || fail "$name does not name $RELEASE within ${node_wait}s of taking the configuration"
+      fail "etcd does not read healthy on $(sort "$work/unhealthy.txt" | paste -sd,), so $name keeps its configuration and its Talos"
+    [ "$config" = current ] || apply_config "$name" "$address"
+    [ "$talos" = current ] || upgrade_talos "$name" "$address"
     kubectl wait --for=condition=Ready --timeout="${node_wait}s" "node/$name" >/dev/null ||
-      fail "$name does not read Ready within ${node_wait}s of naming $RELEASE"
-    echo "apply-machine-config: the $role node $name runs $RELEASE"
+      fail "$name does not read Ready within ${node_wait}s of naming $RELEASE on Talos $TALOS_VERSION"
+    echo "apply-machine-config: the $role node $name runs $RELEASE on Talos $TALOS_VERSION"
   done 3<<<"$nodes"
 }
 

@@ -281,11 +281,11 @@ Once each of them runs all three, it reads the gate after the zone. When the gat
 passes, it takes the zone's file out in the commit that adds the next zone's,
 and after the last zone it takes the file out and adds none. When the gate
 fails, the status the block reports for the cluster, which the platform shows,
-names the zone and the failed check. While the newest report also fails to read
-the release's component set back, as an Application out of sync does, that
-status names the zone's reading first and the read-back problem after it. No
-other zone changes, and each later call
-of the block reads the gate again until it passes. Holding one file keeps two
+names the zone and the failed check. A kit component's Argo CD Application can
+read out of sync while a zone's file stays. The status then opens with that
+zone and what it waits on, its Job or its gate, and names the out-of-sync
+Application after it. No other zone changes, and each later call of the block
+reads the gate again until it passes. Holding one file keeps two
 zones from changing at once. A finished Job is deleted after a day. While its
 file stays, the cluster's Application, which recreates what it is missing,
 creates the Job again, and that Job finds every node of its zone on the release

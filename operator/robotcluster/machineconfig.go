@@ -33,9 +33,9 @@ type nodeRollout struct {
 }
 
 // heldWith leads why the release does not read back with the rollout's reading while main keeps a zone's rollout, since
-// only that reading names the zone the next one waits on and the check it waits for.
+// only that reading names the zone the next one waits on, by its Job or by its gate.
 func (r nodeRollout) heldWith(problem string) string {
-	if r.held == "" || r.problem == "" {
+	if r.held == "" {
 		return problem
 	}
 	return r.problem + "; " + problem

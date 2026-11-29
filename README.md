@@ -399,24 +399,28 @@ this order:
    without a retry, since a retry renders the same refusal.
 3. It changes one node at a time, the control-plane nodes first. Before each
    node it waits on the disruption budgets. A disruption budget caps how many
-   of an app's pods may be down at once. OpenBao's lets one of its three
-   members be down. Talos's drain before an upgrade honours a budget for only
-   five minutes and then reboots anyway, so the Job waits until the previous
-   node's pods serve again.
+   of an app's pods may be down at once. OpenBao's budget lets one of its
+   three members be down. Talos's drain before an upgrade honours a budget for
+   only five minutes and then reboots anyway, so the Job waits until the
+   previous node's pods serve again.
    - A budget that Kubernetes has not yet worked out since it changed is
      waited on until Kubernetes has, and is then judged as below.
    - A budget that allows no disruption now but can once its pods serve is
      waited on until it allows one.
    - A budget that can never allow a disruption, such as one that keeps every
-     pod of a one-pod app, is not waited on, since the drain goes past it
-     anyway. The Job's log names it at each node.
+     pod of a one-pod app, is not waited on. Waiting would gain nothing, since
+     the drain evicts past it once its five minutes pass. The Job's log names
+     it at each node.
+   - A budget that covers no pod is not waited on, since a drain evicts
+     nothing it keeps.
    - A budget deleted while the Job waits on it is taken as keeping nothing.
 
-   All the budgets together get `UPGRADE_WAIT_SECONDS`, and once that time is
-   spent each remaining budget is still checked once. A budget that does not
-   allow a disruption in time stops the Job before that node. The stop names
-   the budget and the node, and quotes what `kubectl` answered. Next
-   it follows Talos's watch of the etcd service until etcd reads healthy on
+   At each node, all the budgets together get `UPGRADE_WAIT_SECONDS`, and once
+   that time is spent each remaining budget is still checked once. A budget
+   that does not allow a disruption in time stops the Job before that node.
+   The stop names the budget and the node, and quotes what `kubectl` answered.
+
+   Next it follows Talos's watch of the etcd service until etcd reads healthy on
    every control-plane node. It applies the node's configuration with
    `talosctl apply-config --mode no-reboot` and follows `kubectl wait` until
    the node names the release and its kubelet runs the pinned Kubernetes. It

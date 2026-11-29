@@ -207,10 +207,15 @@ func rolloutReport(ctx context.Context, p controlplane.Plane, since time.Time, n
 		case n.Reading == nil:
 			return nil, "the newest node report does not name node " + n.Name + ", so whether it runs the release's machine configuration is unknown", nil
 		case !n.Reading.Serving:
-			return nil, "the newest node report reads node " + n.Name + " not Ready, so no node takes the release's machine configuration", nil
+			return nil, notReady(n.Name), nil
 		}
 	}
 	return read, "", nil
+}
+
+// notReady names a node the newest report reads not Ready, which holds every zone's rollout.
+func notReady(name string) string {
+	return "the newest node report reads node " + name + " not Ready, so no node takes the release's machine configuration"
 }
 
 // clusterNodes names every node the cluster runs, the Robot worker included when it has one.

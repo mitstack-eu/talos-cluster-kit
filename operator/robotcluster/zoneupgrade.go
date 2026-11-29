@@ -65,7 +65,7 @@ func readZones(read report.Read, names []string, release string) (rolloutZones, 
 			continue
 		}
 		if !n.Serving {
-			return z, "the newest node report reads node " + n.Name + " not Ready, so no node takes the release's machine configuration", nil
+			return z, notReady(n.Name), nil
 		}
 		judged = append(judged, n.Name)
 	}

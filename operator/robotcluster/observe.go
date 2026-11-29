@@ -441,10 +441,18 @@ func readRelease(ctx context.Context, d contract.Desired, p controlplane.Plane, 
 		return "", "", err
 	}
 	if len(due.changes) == 0 {
-		if applied, problem, err = repo.gh.readBack(ctx, d, release); err != nil || problem != "" {
-			return "", problem, err
+		if applied, problem, err = repo.gh.readBack(ctx, d, release); err != nil {
+			return "", "", err
 		}
 		r, err := readRollout(ctx, p, st, repo.gh, release, worker)
+		if problem != "" {
+			if err != nil {
+				// stepLeft reads the same rollout and answers its refusal or failure, so the read-back problem stands
+				// alone here.
+				return "", problem, nil
+			}
+			return "", r.heldWith(problem), nil
+		}
 		var refused *handler.Refused
 		if err = refusal(err); errors.As(err, &refused) {
 			return "", "the release's machine configuration rollout is refused with " + refused.Class + ": " + refused.Detail, nil

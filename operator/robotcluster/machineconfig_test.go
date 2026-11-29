@@ -448,6 +448,72 @@ func TestUpdate_HoldsTheNextZoneAndNamesTheZoneAndTheDeadlineWhileTheZonesJobFai
 	}
 }
 
+func TestUpdate_HoldsTheNextZoneAndNamesTheZoneAndTheApplicationWhileAKitComponentReadsOutOfSyncOnceTheZoneRan(t *testing.T) {
+	e := standingCluster(t)
+	release := e.Release()
+	zones := nodesIn(e)
+	behind(e)
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+	e.EnsureOrWait("the subscribe that writes the rollout of " + first)
+	e.Now = e.Now.Add(time.Minute)
+	e.Progress()
+	require.Equal(t, []string{noderollout.Path(release, first)}, rollouts(e), "main holds the rollout of %s alone", first)
+	e.Argo.Drift("component-cilium")
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+
+	obs := e.Observe()
+	e.EnsureOrWait("the subscribe while component-cilium reads OutOfSync once " + first + " ran")
+
+	assert.Equal(t, contract.Unknown, obs.State, "the observe while a kit component reads OutOfSync")
+	assert.Contains(t, obs.StatusDetail, "zone "+first, "the observe names the zone")
+	assert.Contains(t, obs.StatusDetail, "component-cilium", "the observe names the Application")
+	assert.Contains(t, obs.StatusDetail, "OutOfSync", "the observe names the check")
+	assert.Less(t, strings.Index(obs.StatusDetail, "zone "+first), strings.Index(obs.StatusDetail, "does not read the release back"),
+		"the zone's gate leads the read-back problem in %q", obs.StatusDetail)
+	assert.False(t, obs.Redrive, "no subscribe is asked for while the gate fails")
+	assert.Equal(t, []string{noderollout.Path(release, first)}, rollouts(e), "main keeps the rollout of %s and holds none of the next zone", first)
+	for _, zone := range controlplane.Locations[1:] {
+		for _, name := range zones[zone] {
+			assert.Equal(t, earlierTalos, e.EarlierTalos[name], "%s in %s keeps its Talos", name, zone)
+		}
+	}
+}
+
+func TestUpdate_NamesTheReadBackProblemAloneWhileAKitComponentReadsOutOfSyncBeforeAnyZonesRolloutIsCommitted(t *testing.T) {
+	e := standingCluster(t)
+	behind(e)
+	e.Argo.Drift("component-cilium")
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+
+	obs := e.Observe()
+
+	assert.Equal(t, contract.Unknown, obs.State, "the observe while a kit component reads OutOfSync and no zone is held")
+	assert.True(t, strings.HasPrefix(obs.StatusDetail, "the newest node report does not read the release back: Argo CD's Application component-cilium reads sync \"OutOfSync\""),
+		"the read-back problem leads in %q", obs.StatusDetail)
+	assert.NotContains(t, obs.StatusDetail, "on a machine configuration other than the release's", "no zone is held, so no zone's wait is named")
+	assert.Empty(t, rollouts(e), "the observe commits no rollout")
+}
+
+func TestUpdate_NamesTheReadBackProblemBesideTheRefusalOfARolloutAcrossAKubernetesMinorRelease(t *testing.T) {
+	e := standingCluster(t)
+	jumped := nodeNames(e)[0]
+	e.Kubelets = map[string]string{jumped: otherMinor(t)}
+	e.Argo.Drift("component-cilium")
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+
+	obs := e.Observe()
+
+	assert.Equal(t, contract.Unknown, obs.State, "the observe while the rollout refuses and a kit component reads OutOfSync")
+	assert.Contains(t, obs.StatusDetail, "refuses with "+robotcluster.ClassKubernetesMinorJump, "the observe names the refusal")
+	assert.Contains(t, obs.StatusDetail, "does not read the release back: Argo CD's Application component-cilium reads sync \"OutOfSync\"",
+		"the observe names the read-back problem")
+	assert.Empty(t, rollouts(e), "no zone starts while the rollout refuses")
+}
+
 func TestUpdate_RunsTheRolloutAgainForAPoolWorkerThatJoinsAfterItRanAndReadsPresentOnceTheWorkerRunsTheRelease(t *testing.T) {
 	e := standingCluster(t, robotclustertest.WithParams(map[string]string{
 		"cloudPoolServerTypes": "cpx32", "cloudPoolLocations": first, "cloudPoolMin": "1", "cloudPoolMax": "1",

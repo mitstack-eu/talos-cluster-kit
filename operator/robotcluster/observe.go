@@ -446,16 +446,21 @@ func readRelease(ctx context.Context, d contract.Desired, p controlplane.Plane, 
 		}
 		r, err := readRollout(ctx, p, st, repo.gh, release, worker)
 		var refused *handler.Refused
-		if err = refusal(err); errors.As(err, &refused) {
-			return "", "the release's machine configuration rollout is refused with " + refused.Class + ": " + refused.Detail, nil
-		}
-		if err != nil {
-			return "", "", err
-		}
-		if problem != "" {
+		err = refusal(err)
+		switch {
+		case problem != "" && errors.As(err, &refused):
+			return "", rolloutRefused(refused) + "; " + problem, nil
+		case problem != "" && err != nil:
+			// The read-back problem alone reads the cluster unknown, so a rollout that cannot be read joins it rather
+			// than failing the observe.
+			return "", problem + "; and the machine configuration rollout cannot be read: " + err.Error(), nil
+		case problem != "":
 			return "", r.heldWith(problem), nil
-		}
-		if r.problem != "" {
+		case errors.As(err, &refused):
+			return "", rolloutRefused(refused), nil
+		case err != nil:
+			return "", "", err
+		case r.problem != "":
 			return "", r.problem, nil
 		}
 		return "every node runs the release's machine configuration, and " + applied, "", nil
@@ -465,6 +470,10 @@ func readRelease(ctx context.Context, d contract.Desired, p controlplane.Plane, 
 		return "", "", err
 	}
 	return "", repo.gh.Repo.FullName() + "'s main does not hold the release's component set as stated, and the carriage waits until every gateway serves this release", nil
+}
+
+func rolloutRefused(r *handler.Refused) string {
+	return "the release's machine configuration rollout is refused with " + r.Class + ": " + r.Detail
 }
 
 // stepLeft names the step a subscribe sent now would take, or the refusal it would answer and whether it is one, read

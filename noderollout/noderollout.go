@@ -31,7 +31,7 @@ var (
 
 var job = tmpl.Must("the machine configuration rollout Job", jobTemplate)
 
-// jobNamePrefix opens the name of every rollout Job, which shortDigestLen hex digits of its release and its zone close.
+// rolloutNameRe and IsPath depend on this prefix and the shortDigestLen hex digits that follow it.
 const (
 	jobNamePrefix  = "mitstack-machine-config-"
 	shortDigestLen = 12

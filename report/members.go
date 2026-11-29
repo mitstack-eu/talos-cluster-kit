@@ -16,8 +16,8 @@ import (
 // Member is one member of a redundant set with what a node report read of it, as the redundancy guard judges it.
 type Member = redundant.Member
 
-// Read is the node report a removal judges the rest of a set by: its body, and when its node began the read, which is
-// the body's madeAt, else when the platform received it.
+// Read is a node report: its body, and when its node began the read, which is the body's madeAt, else when the platform
+// received it.
 type Read struct {
 	Body []byte
 	At   time.Time

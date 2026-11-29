@@ -33,6 +33,8 @@ refuse() {
 pending() {
   timeout "$node_wait" kubectl get nodes -o json >"$work/nodes.json" ||
     fail "listing the nodes failed or did not answer within ${node_wait}s"
+  jq -e --arg zone_label "$zone_label" --arg zone "$ZONE" \
+    'any(.items[]; (.metadata.labels[$zone_label] // "") == $zone)' "$work/nodes.json" >/dev/null || fail "no node carries $zone_label=$ZONE, so no node of the zone is given $RELEASE"
   jq -r --arg annotation "$annotation" --arg release "$RELEASE" --arg zone_label "$zone_label" --arg zone "$ZONE" \
     --arg os "Talos ($TALOS_VERSION)" '
     [.items[] | select((.metadata.labels[$zone_label] // "") == $zone) | {
@@ -68,8 +70,8 @@ render() {
   rm -f "$work/$name.running"
 }
 
-# choose_installer writes the installer of the platform the node's Talos reports to $work/<name>.installer, and refuses
-# a platform INSTALLERS names no installer for, naming the node and the platform.
+# choose_installer leaves the node's installer in a file for upgrade_talos, since every node's platform is judged before
+# any node of the zone changes.
 choose_installer() {
   local name=$1 address=$2 platform pair
   platform=$(timeout "$node_wait" talosctl -n "$address" get platformmetadata -o 'jsonpath={.spec.platform}') ||
@@ -114,11 +116,13 @@ apply_config() {
 # upgrade_talos waits for the node to serve first, since a Job a reboot restarted finds its node mid-upgrade, and leaves
 # a node that then reads the Talos release as it is.
 upgrade_talos() {
-  local name=$1 address=$2 os="Talos ($TALOS_VERSION)" installer
+  local name=$1 address=$2 os="Talos ($TALOS_VERSION)" installer running
   installer=$(cat "$work/$name.installer")
   kubectl wait --for=condition=Ready --timeout="${upgrade_wait}s" "node/$name" >/dev/null ||
     fail "$name does not read Ready within ${upgrade_wait}s, so its Talos stays as it is"
-  [ "$(kubectl get "node/$name" -o 'jsonpath={.status.nodeInfo.osImage}')" != "$os" ] || return 0
+  running=$(timeout "$node_wait" kubectl get "node/$name" -o 'jsonpath={.status.nodeInfo.osImage}') ||
+    fail "reading the Talos release of $name failed or did not answer within ${node_wait}s, so its Talos stays as it is"
+  [ "$running" != "$os" ] || return 0
   timeout "$node_wait" talosctl -n "$address" upgrade --image "$installer" --wait=false >/dev/null ||
     fail "upgrading the Talos of $name to $installer failed or did not answer within ${node_wait}s, so it keeps its running release"
   kubectl wait --for="jsonpath={.status.nodeInfo.osImage}=$os" --timeout="${upgrade_wait}s" "node/$name" >/dev/null ||

@@ -23,7 +23,8 @@ const (
 	jobKind      = "Job"
 )
 
-// AppliedJobs reads Argo CD's health of each Job application applied, and false when r lacks any object's health.
+// AppliedJobs reads Argo CD's health of each Job application applied, and false when r lacks the application or any
+// object's health.
 func (r Read) AppliedJobs(application string) (map[string]AppliedJob, bool, error) {
 	return r.AppliedResources(application, jobKind)
 }

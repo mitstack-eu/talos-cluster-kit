@@ -112,12 +112,13 @@ read_into() {
 
 collect() {
   local mesh_reads cluster_reads argocd_reads etcd_reads egress_reads
+  # The Applications are read before the nodes, so a Job Argo CD reads completed finished before the nodes are read.
+  read_into "kubectl get applications" "$work/applications.json" "$limit" kubectl get applications.argoproj.io -n argocd -o json
   read_into "kubectl get nodes" "$work/nodes.json" "$limit" kubectl get nodes -o json --show-managed-fields
   read_mesh & mesh_reads=$!
   read_egress & egress_reads=$!
   read_cluster & cluster_reads=$!
   read_argocd & argocd_reads=$!
-  read_into "kubectl get applications" "$work/applications.json" "$limit" kubectl get applications.argoproj.io -n argocd -o json
   read_into "kubectl get --raw /openid/v1/jwks" "$work/jwks.json" "$limit" kubectl get --raw /openid/v1/jwks
   read_into "talosctl etcd members" "$work/members.txt" "$limit" talosctl -n "$HOST_IP" etcd members
   read_etcd_status & etcd_reads=$!

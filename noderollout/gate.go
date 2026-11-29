@@ -28,7 +28,7 @@ type Baseline struct {
 	Healthy, Unsealed, Etcd []string
 }
 
-// ReadBaseline is the baseline read reads.
+// ReadBaseline records what read finds serving as a zone starts, so the gate after the zone tells what it took down.
 func ReadBaseline(read report.Read) (Baseline, error) {
 	apps, err := read.Applications()
 	if err != nil {

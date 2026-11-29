@@ -68,8 +68,8 @@ func talosInstallers() []Image {
 // digest.
 var coreDNSImage = Image{Name: "registry.k8s.io/coredns/coredns", Tag: "v1.14.7", Digest: "sha256:7efd3c635b03efd68c4e8398fc45f0d993d0e9ab016f72c1cefb0fd6d01aa286"}
 
-// pinnedTalosImages are the images the pinned Talos release pulls for Kubernetes 1.37.1, by digest, with the etcd of
-// the release before it, which a node keeps running until its zone's upgrade reaches it.
+// pinnedTalosImages are the images the pinned Talos release pulls for the Kubernetes release tools.env pins, by digest,
+// with the etcd of the Talos release before it, which a node keeps running until its zone's upgrade reaches it.
 var pinnedTalosImages = []Image{
 	{Name: "ghcr.io/siderolabs/kubelet", Tag: "v1.37.1", Digest: "sha256:3777bdaaa352e1f425dff9d8868a970923c66d0629bad16f935c41018a83d9d8"},
 	coreDNSImage,

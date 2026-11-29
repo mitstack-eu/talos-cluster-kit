@@ -1,0 +1,4 @@
+2026-11-28T09:59:30.502909Z	info	cni-agent	CNI version: 1.30.7-7209fe474ce6229c303170be35e76d21619e302a-Clean
+2026-11-28T09:59:30.503016Z	info	cni-agent	CNI logging level: info
+2026-11-28T09:59:31.000000Z	info	cni-agent	CNI ambient server starting
+2026-11-28T10:00:00.240000Z	info	cni-agent	new ztunnel connected, total connected: 1

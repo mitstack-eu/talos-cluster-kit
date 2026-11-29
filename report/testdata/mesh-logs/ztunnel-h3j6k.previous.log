@@ -1,0 +1,3 @@
+2026-11-28T09:59:00.185785Z	info	ztunnel	version: version.BuildInfo{Version:"05d04ac15310bcb2a4fddfa1fe980a81d59137ca", GitRevision:"05d04ac15310bcb2a4fddfa1fe980a81d59137ca", RustVersion:"1.94.0", BuildProfile:"release", BuildStatus:"Clean", IstioVersion:"1.30.7", CryptoProvider:"tls-aws-lc"}
+2026-11-28T09:59:58.000000Z	error	inpod::workloadmanager	node agent announcement failed (connection refused), retrying in 1s
+Error: failed to start workload proxy manager failed to set netns: Os { code: 1, kind: PermissionDenied, message: "Operation not permitted" }

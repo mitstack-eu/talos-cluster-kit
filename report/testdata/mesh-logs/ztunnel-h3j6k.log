@@ -1,0 +1,21 @@
+2026-11-28T10:00:00.185785Z	info	ztunnel	version: version.BuildInfo{Version:"05d04ac15310bcb2a4fddfa1fe980a81d59137ca", GitRevision:"05d04ac15310bcb2a4fddfa1fe980a81d59137ca", RustVersion:"1.94.0", BuildProfile:"release", BuildStatus:"Clean", IstioVersion:"1.30.7", CryptoProvider:"tls-aws-lc"}
+2026-11-28T10:00:00.185927Z	info	ztunnel	running with config: proxy: true
+dnsProxy: true
+windowSize: 4194304
+
+2026-11-28T10:00:00.186487Z	info	readiness	Task 'state manager' complete (1.242143ms), marking server ready
+2026-11-28T10:00:00.250000Z	info	inpod::workloadmanager	handling new stream
+2026-11-28T10:00:00.260000Z	info	inpod::statemanager	pod received, starting proxy	uid="5b8f0c2e-traefik" name="traefik-7xk2p" namespace="traefik"
+2026-11-28T10:00:00.270000Z	info	inpod::statemanager	pod received, starting proxy	uid="9d1a7e44-shop-old" name="shop-web-old" namespace="app-shop"
+2026-11-28T10:00:00.280000Z	info	inpod::statemanager	pod received, starting proxy	uid="2c6b9f10-shop-2" name="shop-web-2" namespace="app-shop"
+2026-11-28T10:00:00.290000Z	info	inpod::statemanager	received snapshot sent
+2026-11-28T10:00:05.000000Z	info	inpod::statemanager	pod received, starting proxy	uid="7e3d5a91-postgres" name="postgres-1" namespace="app-pg"
+2026-11-28T10:00:05.010000Z	error	inpod::workloadmanager	failed to start proxy: Io(Os { code: 2, kind: NotFound, message: "No such file or directory" })	uid=7e3d5a91-postgres
+2026-11-28T10:00:05.010100Z	info	inpod::workloadmanager	scheduling retry	uids=["7e3d5a91-postgres"]
+2026-11-28T10:01:00.000000Z	info	inpod::statemanager	pod delete request, shutting down proxy	uid="9d1a7e44-shop-old"
+2026-11-28T10:02:00.000000Z	warn	inpod::workloadmanager	process stream ended: ReceiveMessageError("unexpected eof")
+2026-11-28T10:02:01.000000Z	info	inpod::workloadmanager	handling new stream
+2026-11-28T10:02:01.010000Z	info	inpod::statemanager	pod received, starting proxy	uid="5b8f0c2e-traefik" name="traefik-7xk2p" namespace="traefik"
+2026-11-28T10:02:01.020000Z	info	inpod::statemanager	received snapshot sent
+2026-11-28T10:02:05.000000Z	info	inpod::statemanager	retrying workload	uid="7e3d5a91-postgres"
+2026-11-28T10:02:05.010000Z	info	inpod::statemanager	retrying workload failed: io error: No such file or directory (os error 2)	uid="7e3d5a91-postgres"

@@ -1034,6 +1034,108 @@ func TestManifests_LetsTheReportReachTraefiksWebsecurePortInsideAndOutsideTheMes
 	assert.Contains(t, grants, "ingress with the report on 8443/TCP 15008/TCP", "a call through the NodePort arrives on 8443, and one inside the mesh on 15008")
 }
 
+func meshLogRead(pod, query string) string {
+	return "get --raw /api/v1/namespaces/istio-system/pods/" + pod + "/log?" + query
+}
+
+// meshAnswers serve ztunnel's lines with the tab it writes after a message that has no fields, which the fixture files lack.
+var meshAnswers = map[string]string{
+	podsRead: "cat testdata/mesh-pods.json",
+	meshLogRead("ztunnel-h3j6k", "container=istio-proxy"):               `awk -F'\t' 'NF == 4 && $3 ~ /^inpod::/ {$0 = $0 "\t"} 1' testdata/mesh-logs/ztunnel-h3j6k.log`,
+	meshLogRead("ztunnel-h3j6k", "previous=true&container=istio-proxy"): "cat testdata/mesh-logs/ztunnel-h3j6k.previous.log",
+	meshLogRead("istio-cni-node-q5d7h", "container=install-cni"):        "cat testdata/mesh-logs/istio-cni-node-q5d7h.log",
+	meshLogRead("ztunnel-9b2kd", "container=istio-proxy"):               `echo 'Error from server (Forbidden): pods "ztunnel-9b2kd" is forbidden: User "system:serviceaccount:mitstack-node:mitstack-node-report" cannot get resource "pods/log" in API group "" in the namespace "istio-system"' >&2; exit 1`,
+}
+
+func TestReport_NamesEachRunningPodOnANodeThatItsZtunnelsLinesDoNotHoldBesideTheLinesOfEachMeshContainersCurrentAndPreviousRun(t *testing.T) {
+	_, posted, out, err := runReport(t, map[string]string{"kubectl": kubectlAnswering(meshAnswers)})
+
+	require.NoError(t, err, out)
+	assert.Equal(t, readJSON(t, "testdata", "golden", "node-mesh.json"), posted.body["nodeMesh"],
+		"each node's running ztunnel with the pods its lines hold and each running pod off the host network they do not, and each run's lines or failed read")
+}
+
+func TestReport_NamesNoNodeMeshWhenItCannotReadThePods(t *testing.T) {
+	_, posted, out, err := runReport(t, kubectlWith(podsRead, "exit 1"))
+
+	require.NoError(t, err, out)
+	assert.Contains(t, posted.body, "nodeMesh")
+	assert.Nil(t, posted.body["nodeMesh"], "no list reads as every node's mesh holding nothing")
+}
+
+func TestReport_LeavesOutTheOldestMeshLinesOfEachRunFirstAndCountsThemWhenTheBodyWouldPassThePlatformsLimit(t *testing.T) {
+	fixture, err := os.ReadFile(filepath.Join("testdata", "mesh-logs", "ztunnel-h3j6k.log"))
+	require.NoError(t, err)
+	ztunnel, cni := strings.Split(strings.TrimSuffix(string(fixture), "\n"), "\n"), []string{}
+	for i := range 4000 {
+		ztunnel = append(ztunnel, fmt.Sprintf("2026-11-28T11:00:00.%06dZ\tinfo\taccess\tconnection complete\tsrc.addr=10.244.1.4:%d %s", i, i, strings.Repeat("x", 160)))
+		cni = append(cni, fmt.Sprintf("2026-11-28T11:00:00.%06dZ\tinfo\tcni-agent\tline %d", i, i))
+	}
+	answers := maps.Clone(meshAnswers)
+	for read, lines := range map[string][]string{meshLogRead("ztunnel-h3j6k", "container=istio-proxy"): ztunnel,
+		meshLogRead("istio-cni-node-q5d7h", "container=install-cni"): cni} {
+		file := filepath.Join(t.TempDir(), "log")
+		require.NoError(t, os.WriteFile(file, []byte(strings.Join(lines, "\n")+"\n"), 0o600))
+		answers[read] = "cat " + file
+	}
+
+	_, posted, out, err := runReport(t, map[string]string{"kubectl": kubectlAnswering(answers), "date": reportAt})
+
+	require.NoError(t, err, out)
+	assert.LessOrEqual(t, len(posted.raw), 256<<10, "the body fits the platform's limit")
+	assert.Equal(t, readJSON(t, "testdata", "golden", "argocd.json"), posted.body["argocd"], "the lines go before any Application's applied objects")
+	require.Len(t, posted.body["nodeMesh"], 3, "one entry for each node")
+	node := posted.body["nodeMesh"].([]any)[0].(map[string]any)
+	assert.Equal(t, readJSON(t, "testdata", "golden", "node-mesh.json").([]any)[0].(map[string]any)["ztunnel"], node["ztunnel"],
+		"the pods ztunnel holds are read from every line, the left-out ones too")
+	for i, source := range map[int][]string{0: cni, 3: ztunnel} {
+		run := node["logs"].([]any)[i].(map[string]any)
+		left := int(run["linesLeftOut"].(float64))
+		require.Positive(t, left, "a run too long for the body leaves lines out: %v", run["pod"])
+		var newest []any
+		for _, line := range source[left:] {
+			newest = append(newest, line)
+		}
+		assert.Equal(t, newest, run["lines"], "%v keeps its newest lines, and linesLeftOut counts the older ones", run["pod"])
+	}
+}
+
+func TestReport_ReadsAtMost8MeshLogsAtOnceAndNoneOnceTheReadsHaveRunOneLimit(t *testing.T) {
+	ended := filepath.Join(t.TempDir(), "a read ended")
+	readsTheClock := `if [ "$*" != +%s ]; then PATH=${PATH#*:} exec date "$@"; elif [ -e '` + ended + `' ]; then echo 1060; else echo 1000; fi`
+	tenZtunnels := `jq '.items = [range(10) as $i | .items[0] | .metadata.name = "ztunnel-\($i)"]' testdata/mesh-pods.json`
+	answers := map[string]string{podsRead: tenZtunnels, "get --raw /api/v1/namespaces/istio-system/pods/": "touch '" + ended + "'; exit 124"}
+
+	tools, posted, out, err := runReport(t, map[string]string{"kubectl": kubectlAnswering(answers), "date": readsTheClock}, "REPORT_READ_SECONDS=60")
+
+	require.NoError(t, err, out)
+	require.Len(t, posted.body["nodeMesh"], 3, "one entry for each node")
+	seen := map[string]int{}
+	for _, run := range posted.body["nodeMesh"].([]any)[0].(map[string]any)["logs"].([]any) {
+		answer, err := json.Marshal(run.(map[string]any)["error"])
+		require.NoError(t, err)
+		seen[string(answer)]++
+	}
+	assert.Equal(t, map[string]int{`{"exitStatus":124,"message":""}`: 8, `{"exitStatus":null,"message":"the report's time for these reads ran out"}`: 12}, seen,
+		"the first 8 of the 20 runs are cut at the limit, and every later one says the time ran out")
+	assert.Equal(t, 8, strings.Count(strings.Join(tools.Calls(t), "\n"), "/log?"), "no read for a run the time ran out on")
+}
+
+func TestManifests_LetsTheReportReadTheLogsOfIstioSystemsPodsAndNothingElseThere(t *testing.T) {
+	docs := testutil.Documents(t, manifests(t, reportURL))
+
+	roles, bindings := inNamespace(t, testutil.Kind(docs, "Role"), "istio-system"), inNamespace(t, testutil.Kind(docs, "RoleBinding"), "istio-system")
+
+	require.Len(t, roles, 1)
+	require.Len(t, bindings, 1)
+	assert.Equal(t, "mitstack-node-report-mesh-logs", testutil.Field(t, roles[0], "metadata", "name"))
+	assert.Equal(t, []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"pods/log"}, "verbs": []any{"get"}}}, testutil.Field(t, roles[0], "rules"))
+	assert.Equal(t, map[string]any{"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "mitstack-node-report-mesh-logs"},
+		testutil.Field(t, bindings[0], "roleRef"))
+	assert.Equal(t, []any{map[string]any{"kind": "ServiceAccount", "name": "mitstack-node-report", "namespace": "mitstack-node"}},
+		testutil.Field(t, bindings[0], "subjects"))
+}
+
 func TestReport_AsksEachArgoCDRouteWithoutASessionAndKeepsItsStatusItsSizeAndOneBooleanOfUserinfoAndOfSettings(t *testing.T) {
 	signedIn, noJSON := `{"loggedIn":true,"username":"admin","iss":"argocd"}`, "signed out at https://argocd.example"
 	cases := map[string]struct {

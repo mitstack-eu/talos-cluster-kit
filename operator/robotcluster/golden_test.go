@@ -1,8 +1,8 @@
 package robotcluster_test
 
 // A cluster on a dedicated server, shaped as production's, takes the same steps and Robot calls and reads the same
-// from subscribe to unsubscribe, and a Cloud-only cluster whose operator names no gateway ports builds a gateway with
-// the same firewall and list label.
+// from subscribe to unsubscribe, its ingress load balancer targets its Cloud pool's workers beside the Robot worker, and
+// a Cloud-only cluster whose operator names no gateway ports builds a gateway with the same firewall and list label.
 
 import (
 	"fmt"
@@ -18,6 +18,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -93,6 +94,37 @@ func TestDedicatedServerCluster_WithProductionsSetSizeCloudPoolKeepsItsMemberSte
 	section(&golden, "observed", []string{string(e.Observe().State) + ": " + e.Observe().StatusDetail})
 
 	testutil.Golden(t, "testdata/production-cloud-pool.golden", []byte(golden.String()))
+}
+
+func TestDedicatedServerClusterWithACloudPool_TargetsTheRobotWorkerAndThePoolsWorkersFromItsIngressLoadBalancer(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		min, max, idle string
+		wantMembers    int
+	}{
+		{name: "a Cloud pool of one worker", min: "1", max: "1", wantMembers: 1},
+		{name: "a Cloud pool scaled to no member reads no load balancer problem", min: "0", max: "1", idle: "15"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := robotclustertest.New(t, productionSub, robotclustertest.WithParams(map[string]string{
+				robotcluster.ParamRobotServer: fmt.Sprint(productionServer), "serverType": "cx23,cpx22,cpx32",
+				"cloudPoolServerTypes": "cpx32", "cloudPoolLocations": "fsn1",
+				"cloudPoolMin": tc.min, "cloudPoolMax": tc.max, "cloudPoolIdleMinutes": tc.idle,
+			}))
+			e.Robot.AddServer(robottest.Server{Number: productionServer, IP: "203.0.113.50", DC: "FSN1-DC14"})
+
+			obs, err := e.Settle()
+
+			require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+			require.Len(t, e.ByRole(controlplane.RoleCloudWorker), tc.wantMembers, "the Cloud pool's members")
+			ingress := e.Cloud.OnlyLoadBalancer(t, e.Plane().RoleSelector(controlplane.RoleIngress))
+			assert.Equal(t, []string{e.Plane().RoleSelector(controlplane.RoleCloudWorker)}, ingress.TargetSelectors,
+				"the ingress load balancer's label targets")
+			assert.Equal(t, []string{"10.0.1.2"}, ingress.TargetIPs, "the ingress load balancer's address targets")
+			health := e.Observe()
+			assert.Equal(t, contract.Present, health.State, "the cluster's health: %s", health.StatusDetail)
+		})
+	}
 }
 
 func TestCloudOnlyCluster_WithNoGatewayEgressPortsBuildsTheGatewayFirewallAndListLabelItsGoldenRecords(t *testing.T) {

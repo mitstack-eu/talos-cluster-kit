@@ -51,3 +51,18 @@ func TestList_HoldsEveryImageTheHostingSetPullsByDigest(t *testing.T) {
 		assert.Contains(t, string(mirror.Render(images)), ref+"\n")
 	}
 }
+
+func TestList_OfAClusterPartWayThroughItsTalosUpgradeHoldsBothEtcdReleasesByDigestAndNoFactoryImage(t *testing.T) {
+	images, err := mirror.List(components.Default())
+
+	require.NoError(t, err)
+	lines := strings.Split(string(mirror.Render(images)), "\n")
+	for _, ref := range []string{
+		"registry.k8s.io/etcd:v3.7.2@sha256:7c6c239825d00e3f6328a69caafd54be92063acf0c2ce78b8394699f52b75dc3",
+		"registry.k8s.io/etcd:v3.7.4@sha256:47d217be8ec4ca943954b5f4bf8029ee9bc0ffb05fbe2a44d579a1f640e03ed4",
+	} {
+		assert.Contains(t, lines, ref, "the mirror list")
+	}
+	assert.False(t, slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "factory.talos.dev/") }),
+		"the mirror list holds a factory.talos.dev image: %q", lines)
+}

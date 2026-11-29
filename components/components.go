@@ -31,7 +31,7 @@ type Versions struct {
 }
 
 // PinnedVersions are the releases this kit's image digests belong to.
-var PinnedVersions = Versions{Talos: "v1.14.4", Kubernetes: "1.37.1"}
+var PinnedVersions = Versions{Talos: "v1.14.7", Kubernetes: "1.37.1"}
 
 type Manifest struct {
 	Name  string

@@ -178,11 +178,23 @@ func (k *Cluster) cloudOnly(d contract.Desired) bool {
 	return k.cfg.DedicatedServerOptional && d.Params[ParamRobotServer] == ""
 }
 
+// placeApps has the ingress load balancer target every worker the cluster runs apps on, so one stopped worker leaves
+// another to take the traffic.
 func (k *Cluster) placeApps(p controlplane.Plane, d contract.Desired) controlplane.Plane {
-	if k.cloudOnly(d) {
+	switch {
+	case k.cloudOnly(d):
 		p.WorkerAddresses, p.IngressTargetsCloudPool = nil, true
+	case asksForCloudWorkers(d):
+		p.IngressTargetsCloudPool = true
 	}
 	return p
+}
+
+// asksForCloudWorkers is whether d names a Cloud pool that may hold a worker; a pool whose inputs break a rule is
+// refused where the request is read, so it places nothing here.
+func asksForCloudWorkers(d contract.Desired) bool {
+	pool, err := readCloudPool(d)
+	return err == nil && pool.Max > 0
 }
 
 func (k *Cluster) refuseUndeclaredSize(size int) error {

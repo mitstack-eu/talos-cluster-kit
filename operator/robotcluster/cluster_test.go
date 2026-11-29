@@ -358,6 +358,16 @@ func TestConfig_RunnersThatSetNoRoomRenderTheSmallScaleSetFromTheCloudPoolsRoomW
 	assert.Equal(t, 60, maxima["mitstack-ci"], "the small scale set's maximum, 20 cx43s of three small jobs each, among %v", maxima)
 }
 
+func TestConfig_RunnersABlockReturnsAsOneSharedValueKeepTheRoomTheBlockSetWhileTheClusterRendersItsServersRoom(t *testing.T) {
+	shared, err := sharedPool(contract.Desired{})
+	require.NoError(t, err)
+
+	e := settledRunners(t, cloudPoolOf("cx43", 20), withRunners(func(contract.Desired) (*components.RunnerInputs, error) { return shared, nil }))
+
+	assert.Equal(t, testutil.RunnerRoom(4), shared.Room, "a block's shared runners carry no request's room into the next")
+	assert.Equal(t, 60, scaleSetMaxima(t, e)["mitstack-ci"], "the small scale set's maximum from the cluster's 20 cx43s")
+}
+
 func reportMeasuring(e *robotclustertest.Env, member string, allocatable map[string]any) {
 	e.T.Helper()
 	report := e.Report()

@@ -418,23 +418,21 @@ func TestReport_StopsRemovingOnceGitHubAnswersARemovalWithARateLimitAndLeavesThe
 	}
 }
 
-func TestReport_AsksAtMostTenRemovalsARunStartingWhereTheRunBeforeStoppedSoRunnersGitHubKeepsRefusingCannotStarveTheRest(t *testing.T) {
-	var runners []gitHubRunner
+func TestReport_AsksAtMostTenRemovalsARunAcrossItsScaleSetsStartingWhereTheRunBeforeStoppedSoRunnersGitHubKeepsRefusingCannotStarveTheRest(t *testing.T) {
+	runners, calls := []gitHubRunner{}, []string{}
 	for i := range 12 {
-		runners = append(runners, gitHubRunner{ID: int64(500 + i), Name: fmt.Sprintf("mitstack-ci-runner-zzzz%c", "bcdfghjklmnp"[i]), Status: "offline"})
+		name := fmt.Sprintf("mitstack-ci%s-runner-zzzz%c", []string{"", "-medium"}[i/6], "bcdfghjklmnp"[i])
+		runners, calls = append(runners, gitHubRunner{ID: int64(500 + i), Name: name, Status: "offline"}), append(calls, fmt.Sprintf("DELETE %s/%d", runnersPath, 500+i))
 	}
-	removal := func(id int) string { return fmt.Sprintf("DELETE %s/%d", runnersPath, id) }
 	cases := map[string]struct {
-		run      int
-		removals []string
-		removed  []any
+		run       int
+		removals  []string
+		removed   []any
+		unremoved []int
 	}{
-		"the first run tries the first ten, which GitHub all refuses": {run: 0,
-			removals: []string{removal(500), removal(501), removal(502), removal(503), removal(504), removal(505), removal(506),
-				removal(507), removal(508), removal(509)}, removed: []any{}},
-		"the next run starts at the eleventh and wraps round, so the two left are removed": {run: 1,
-			removals: []string{removal(510), removal(511), removal(500), removal(501), removal(502), removal(503), removal(504),
-				removal(505), removal(506), removal(507)}, removed: []any{"mitstack-ci-runner-zzzzn", "mitstack-ci-runner-zzzzp"}},
+		"the first run tries the first ten, which GitHub all refuses": {run: 0, removals: calls[:10], removed: []any{}, unremoved: []int{6, 4}},
+		"the next run starts at the eleventh and wraps round, so the two left are removed": {run: 1, removals: slices.Concat(calls[10:], calls[:8]),
+			removed: []any{"mitstack-ci-medium-runner-zzzzn", "mitstack-ci-medium-runner-zzzzp"}, unremoved: []int{6, 2}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -443,13 +441,15 @@ func TestReport_AsksAtMostTenRemovalsARunStartingWhereTheRunBeforeStoppedSoRunne
 				api.refusals[int64(500+id)] = http.StatusForbidden
 			}
 
-			_, posted, out, err := runReport(t, atRun(withRunnerPods(), tc.run), sweeping(t, api)...)
+			_, posted, out, err := runReport(t, atRun(withRunnerPods(), tc.run), append(sweeping(t, api), "RUNNER_SCALE_SETS=mitstack-ci mitstack-ci-medium")...)
 
 			require.NoError(t, err, out)
-			assert.Equal(t, tc.removals, api.removals(), "the removals in the order the sweep asked them")
-			member := sweptMember(t, posted)
-			assert.Equal(t, tc.removed, member["removed"])
-			assert.Equal(t, float64(2), member["deferred"], "two idle runners wait for a later run")
+			assert.Equal(t, tc.removals, api.removals(), "the removals in the order the sweep asked them, under one cap across both scale sets")
+			entries := sweptEntries(t, posted)
+			require.Len(t, entries, 2, "one entry for each scale set")
+			assert.Equal(t, []any{[]any{}, tc.removed}, []any{entries[0]["removed"], entries[1]["removed"]})
+			assert.Equal(t, tc.unremoved, []int{len(entries[0]["unremoved"].([]any)), len(entries[1]["unremoved"].([]any))}, "each refusal in its own scale set's entry")
+			assert.Equal(t, []any{float64(0), float64(2)}, []any{entries[0]["deferred"], entries[1]["deferred"]}, "two idle medium runners wait for a later run")
 		})
 	}
 }

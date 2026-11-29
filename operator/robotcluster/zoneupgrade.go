@@ -21,6 +21,10 @@ import (
 // runs, since the zone-by-zone upgrade moves a Kubernetes patch release only.
 const ClassKubernetesMinorJump = "kubernetes-minor-jump"
 
+// ClassTalosMinorJump refuses a release whose pinned Talos is neither the minor release a node runs nor the one after
+// it, since Talos tests an upgrade only from the minor release before.
+const ClassTalosMinorJump = "talos-minor-jump"
+
 // rolloutZones is each zone the cluster's nodes run in, in the order the rollout takes them, with the nodes of each
 // that are behind the release's machine configuration, the pinned Kubernetes patch release or the pinned Talos.
 type rolloutZones struct {
@@ -30,13 +34,17 @@ type rolloutZones struct {
 	kubernetes string
 }
 
-// readZones reads each node of names from read, refusing a Kubernetes minor jump, and names a node the report gives
-// no zone, Talos or kubelet release, or names given none, since the rollout could not place or judge it.
+// readZones reads each node of names from read, refusing a Kubernetes minor jump or a Talos one, and names a node the
+// report gives no zone, Talos or kubelet release, or names given none, since the rollout could not place or judge it.
 func readZones(read report.Read, names []string, release string) (rolloutZones, string, error) {
 	z := rolloutZones{behind: map[string][]string{}, talos: tools.Pin("TALOS_VERSION"), kubernetes: tools.Pin("KUBERNETES_VERSION")}
 	kubernetes := z.kubernetes
 	if z.talos == "" || kubernetes == "" {
 		return z, "", errors.New("tools.env pins no TALOS_VERSION or KUBERNETES_VERSION, so no node's release can be judged")
+	}
+	pinnedMajor, pinnedMinor, ok := talosMinor(z.talos)
+	if !ok {
+		return z, "", fmt.Errorf("tools.env pins Talos %q, which names no release, so no node's release can be judged", z.talos)
 	}
 	if len(names) == 0 {
 		return z, "the cluster lists no node to judge, so whether its nodes run the release is unknown", nil
@@ -69,6 +77,15 @@ func readZones(read report.Read, names []string, release string) (rolloutZones, 
 				"the release pins Kubernetes %s, and node %s runs Kubernetes %s, another minor release, which the zone-by-zone upgrade does not move, so no node changes",
 				kubernetes, name, n.KubeletVersion)}
 		}
+		runMajor, runMinor, ok := talosMinor(n.TalosVersion)
+		if !ok {
+			return z, fmt.Sprintf("the newest node report gives node %s the Talos release %q, which names no release, so whether it runs the release is unknown", name, n.TalosVersion), nil
+		}
+		if runMajor != pinnedMajor || runMinor > pinnedMinor || runMinor < pinnedMinor-1 {
+			return z, "", &controlplane.Refusal{Class: ClassTalosMinorJump, Message: fmt.Sprintf(
+				"the release pins Talos %s, and node %s runs Talos %s, neither its minor release nor the one before, and Talos upgrades a node only from the minor release before, so no node changes",
+				z.talos, name, n.TalosVersion)}
+		}
 		zones[n.Zone] = true
 		if n.MachineConfig != release || n.TalosVersion != z.talos || n.KubeletVersion != kubernetes {
 			z.behind[n.Zone] = append(z.behind[n.Zone], name)
@@ -82,6 +99,12 @@ func readZones(read report.Read, names []string, release string) (rolloutZones, 
 	}
 	z.order = append(z.order, slices.Sorted(maps.Keys(zones))...)
 	return z, "", nil
+}
+
+// talosMinor is a Talos release's major and minor numbers, such as 1 and 14 of v1.14.7, and false for no release.
+func talosMinor(version string) (major, minor int, ok bool) {
+	_, err := fmt.Sscanf(version, "v%d.%d.", &major, &minor)
+	return major, minor, err == nil
 }
 
 // minor is a Kubernetes release's major and minor version, such as v1.37 of v1.37.1.

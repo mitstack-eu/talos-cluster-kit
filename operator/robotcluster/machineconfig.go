@@ -6,6 +6,7 @@ package robotcluster
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -141,6 +142,15 @@ func readRollout(ctx context.Context, p controlplane.Plane, st controlplane.Stat
 	ran, applied := jobs[name]
 	switch {
 	case holds && readable && applied && ran.Health == report.JobCompleted:
+		// A rerun records what serves as it starts, so what the first run took down would drop out of the gate.
+		failed, err := zoneGate(ctx, gh, *read, path)
+		if err != nil {
+			return nodeRollout{}, err
+		}
+		if failed != "" {
+			r.problem += ", and its Job completed without reaching them, and runs again once the gate against what it recorded passes: " + failed
+			return r, nil
+		}
 		r.changes[path], r.rerun = nil, true
 		r.problem += ", and its Job completed without reaching them, so it is taken out to run again"
 		return r, nil
@@ -161,6 +171,10 @@ func readRollout(ctx context.Context, p controlplane.Plane, st controlplane.Stat
 		return r, nil
 	}
 	job, err := noderollout.Job(noderollout.Rollout{ToolsImage: toolsImage, Zone: zone, Nodes: len(zones.behind[zone]), Report: *read, StepStart: since, Guard: p.Guard})
+	if errors.Is(err, noderollout.ErrGateCannotPass) {
+		r.problem += ", and " + err.Error()
+		return r, nil
+	}
 	if err != nil {
 		return nodeRollout{}, controlplane.BelowMinimum(err)
 	}

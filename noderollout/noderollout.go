@@ -1,6 +1,6 @@
 // Package noderollout renders the Job that gives each running node of one zone the machine configuration a kit release
-// renders for it, without a reboot, and the Talos release the kit pins, from inside the cluster, so no configuration
-// and no key leaves it.
+// renders for it, without a reboot, and the Talos release the kit pins, whose upgrade reboots each node in turn, from
+// inside the cluster, so no configuration and no key leaves it.
 package noderollout
 
 import (
@@ -44,21 +44,31 @@ const (
 	backoffLimit       = 3
 	nodeWaitSeconds    = 300
 	upgradeWaitSeconds = 900
-	// An attempt lists the nodes in one node wait, then each node takes nine node waits and two upgrade waits: its
-	// configuration and platform read, its etcd watch, apply, annotation, kubelet, Talos read and upgrade call and its
-	// last Ready wait, and its Ready and Talos waits around the upgrade.
-	nodeWaitsPerNode    = 9
-	upgradeWaitsPerNode = 2
 	// attemptStartSeconds covers a pod's scheduling and image pull and the delay before a retry, which Kubernetes
 	// counts against the deadline too.
 	attemptStartSeconds = 600
 )
 
-// deadline is the seconds past which Kubernetes fails a Job changing nodes nodes, longer than every wait of every
-// attempt.
+// maxNameLength is the longest name Kubernetes takes as a label value, which the Job's job-name label is.
+const maxNameLength = 63
+
+// nodeCalls and upgradeCalls are how many of the script's calls each wait bounds, read from the script itself so a call
+// it gains raises the deadline.
+var nodeCalls, upgradeCalls = boundedCalls("node_wait"), boundedCalls("upgrade_wait")
+
+// boundedCalls counts the script's calls wait bounds: each timeout, kubectl wait and the etcd watch's own deadline.
+func boundedCalls(wait string) int {
+	n := len(regexp.MustCompile(`timeout "\$`+wait+`"|--timeout="\$\{`+wait+`\}s"|SECONDS \+ `+wait).FindAllString(script, -1))
+	if n == 0 {
+		panic("the machine configuration rollout script bounds no call by " + wait)
+	}
+	return n
+}
+
+// deadline is the seconds past which Kubernetes fails a Job changing nodes nodes, longer than every attempt making each
+// of the script's bounded calls at each node.
 func deadline(nodes int) int {
-	attempt := attemptStartSeconds + nodeWaitSeconds + nodes*(nodeWaitsPerNode*nodeWaitSeconds+upgradeWaitsPerNode*upgradeWaitSeconds)
-	return (backoffLimit + 1) * attempt
+	return (backoffLimit + 1) * (attemptStartSeconds + nodes*(nodeCalls*nodeWaitSeconds+upgradeCalls*upgradeWaitSeconds))
 }
 
 // The annotations on a rollout's Job that name, comma-separated, what read serving as its zone started.
@@ -71,6 +81,10 @@ const (
 // rolloutNameRe matches what a rollout Job's name holds past its prefix: the short digest, then the zone, which a
 // rollout an earlier release committed for every zone at once leaves out.
 var rolloutNameRe = regexp.MustCompile(`^[0-9a-f]{12}(-[a-z0-9]([-a-z0-9]*[a-z0-9])?)?$`)
+
+// ErrGateCannotPass refuses a zone whose gate fails on the node report it starts from, since the zone's nodes would
+// change and the next zone wait on a gate nothing the rollout does makes pass.
+var ErrGateCannotPass = errors.New("the gate after the zone cannot pass")
 
 // Release is what a node's nodeconfig.MachineConfigAnnotation names once it runs the configuration of the kit release
 // whose tools image is toolsImage: that image's digest, since the image carries the machine-config that renders it.
@@ -121,7 +135,8 @@ type Rollout struct {
 
 // Job renders the objects that give each node of r.Zone r's release and the kit's Talos release, in the namespace the
 // node report creates, once r.Guard finds that etcd keeps every member but any one serving, since the Job changes a
-// control-plane node at a time, and on a plane of one member once that member reads serving since r.StepStart.
+// control-plane node at a time, and on a plane of one member once that member reads serving since r.StepStart. It
+// refuses with ErrGateCannotPass a report the gate after the zone would already fail on.
 func Job(r Rollout) ([]byte, error) {
 	release, err := Release(r.ToolsImage)
 	if err != nil {
@@ -129,6 +144,9 @@ func Job(r Rollout) ([]byte, error) {
 	}
 	if err := check.DNS1123Label(r.Zone); err != nil {
 		return nil, fmt.Errorf("the rollout's zone %q: %w", r.Zone, err)
+	}
+	if name := JobName(release, r.Zone); len(name) > maxNameLength {
+		return nil, fmt.Errorf("the rollout's zone %q names its Job %s, longer than the %d characters Kubernetes takes", r.Zone, name, maxNameLength)
 	}
 	installers, err := installerTable()
 	if err != nil {
@@ -153,7 +171,14 @@ func Job(r Rollout) ([]byte, error) {
 		return nil, err
 	}
 	if unread := start.unread(); unread != "" {
-		return nil, fmt.Errorf("the node report reads no %s, so the gate after zone %s would judge it by none, and no node changes", unread, r.Zone)
+		return nil, fmt.Errorf("%w: the node report reads no %s, so it would judge zone %s by none, and no node changes", ErrGateCannotPass, unread, r.Zone)
+	}
+	failed, err := start.Gate(r.Report)
+	if err != nil {
+		return nil, err
+	}
+	if failed != "" {
+		return nil, fmt.Errorf("%w: %s before any node of zone %s changes, so no node changes", ErrGateCannotPass, failed, r.Zone)
 	}
 	if r.Nodes < 1 {
 		return nil, fmt.Errorf("the rollout of zone %s names no node behind, so no deadline bounds its Job", r.Zone)

@@ -213,14 +213,17 @@ func (r *reader) read(doc config.Document) error {
 	return nil
 }
 
-// complete refuses a configuration missing a document that names the cluster, the node or the gateways' CA, and takes
-// as gateways the registries that trust that CA, leaving any other for keepsEveryDocument to name.
+// complete refuses a configuration missing a document that names the cluster, the node, the kubelet's release or the
+// gateways' CA, and takes as gateways the registries that trust that CA, leaving any other for keepsEveryDocument to
+// name.
 func (r *reader) complete() error {
 	switch {
 	case !r.clusterSeen:
 		return errors.New("it holds no KubeClusterConfig document naming the cluster")
 	case !r.nodeSeen:
 		return errors.New("it holds no KubeNodeConfig document naming the node's subscription")
+	case r.Components.Versions.Kubernetes == "":
+		return errors.New("it holds no KubeletConfig document naming the kubelet's image, so the node's Kubernetes release is unread")
 	case len(r.GatewayCA) == 0:
 		return fmt.Errorf("it holds no %s TrustedRootsConfig document naming the gateways' CA", gatewayRoots)
 	}

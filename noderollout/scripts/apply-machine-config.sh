@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Gives each node of one zone the machine configuration this release renders for it, without a reboot, which moves its
 # kubelet to the Kubernetes patch release the kit pins, then the Talos release the kit pins, through the installer its
-# platform takes, one node at a time and the control-plane nodes first.
+# platform takes, whose upgrade reboots the node, one node at a time and the control-plane nodes first.
 # Usage: RELEASE=<the release's digest> ZONE=<zone> TALOS_VERSION=<vX.Y.Z> KUBERNETES_VERSION=<vX.Y.Z> \
 #        INSTALLERS="<platform>=<image> ..." NODE_WAIT_SECONDS=<s> UPGRADE_WAIT_SECONDS=<s> apply-machine-config.sh
 # It exists because a node keeps the configuration and the Talos it was installed with until something changes them,
@@ -65,7 +65,7 @@ render() {
   local name=$1 address=$2 status=0
   timeout "$node_wait" talosctl -n "$address" get machineconfig v1alpha1 -o 'jsonpath={.spec}' >"$work/$name.running" ||
     fail "reading the configuration $name runs failed or did not answer within ${node_wait}s"
-  machine-config --release "$RELEASE" <"$work/$name.running" >"$work/$name.yaml" 2>"$work/$name.err" || status=$?
+  timeout "$node_wait" machine-config --release "$RELEASE" <"$work/$name.running" >"$work/$name.yaml" 2>"$work/$name.err" || status=$?
   case $status in
     0) ;;
     3) refuse "$name at $address: $(cat "$work/$name.err"), so no node changes" ;;
@@ -91,7 +91,7 @@ choose_installer() {
 
 # etcd_healthy counts each control-plane node unhealthy until Talos's watch, which prints each field of an event on a
 # line of its own, reads its etcd healthy, so a node the watch never names stops the Job after NODE_WAIT_SECONDS, and
-# leaves why it does not in a file, the watch's own error when the watch fails.
+# leaves why it does not in a file, quoting what the watch wrote to stderr.
 etcd_healthy() {
   local fd pid node event healthy left read_status=0 watch_status=0
   local -A unhealthy=()
@@ -118,7 +118,10 @@ etcd_healthy() {
     return 1
   fi
   [ "${#unhealthy[@]}" -eq 0 ] && return
-  printf 'etcd does not read healthy on %s\n' "$(printf '%s\n' "${!unhealthy[@]}" | sort | paste -sd,)" >"$work/etcd.reason"
+  local said
+  said=$(cat "$work/etcd-watch.err")
+  printf 'etcd does not read healthy on %s%s\n' "$(printf '%s\n' "${!unhealthy[@]}" | sort | paste -sd,)" \
+    "${said:+, and the watch reports: $said}" >"$work/etcd.reason"
   return 1
 }
 

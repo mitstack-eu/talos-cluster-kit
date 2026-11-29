@@ -1,6 +1,7 @@
 # Gives each node of zone {{ .Zone }} the machine configuration release
 # {{ .Release }} renders for it, without a reboot, with Kubernetes
-# {{ .Kubernetes }}, and Talos {{ .Talos }}. The Talos identity holds os:admin,
+# {{ .Kubernetes }}, then Talos {{ .Talos }}, whose upgrade reboots each node in
+# turn. The Talos identity holds os:admin,
 # the only role Talos answers a node's configuration to and applies one or an
 # upgrade for, and the Kubernetes identity may only read the Node objects.
 apiVersion: talos.dev/v1alpha1

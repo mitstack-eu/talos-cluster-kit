@@ -312,6 +312,21 @@ etcd or OpenBao member, and a baseline that recorded no etcd member, no OpenBao
 member or no Healthy Application. `Job` refuses to render from such a report,
 so no zone starts without a baseline to judge it by.
 
+`Job` also reads the gate against the report it renders from, and refuses with
+`noderollout.ErrGateCannotPass` when the gate already fails there, such as with
+an OpenBao member sealed or a kit component out of sync. A zone started from
+such a report would change its nodes and then hold the next zone on a check the
+rollout cannot make pass. The block reads that refusal as a wait. The cluster's
+status names the zone and the failed check, no Job is written, and each later
+call reads the gate again.
+
+A zone's Job can complete with a node of the zone still behind, for example when
+a node came back on its old release. The block then runs the zone again, and
+the new Job records what serves as it starts. So before the rerun the block
+reads the gate against what the first Job recorded. While that gate fails, the
+block keeps the first Job's file and names the failed check, so a member the
+first run took down never drops out of the gate.
+
 A block refuses a release whose Kubernetes, the `KUBERNETES_VERSION` that
 `tools/tools.env` pins, is another minor release than a node's kubelet runs,
 such as v1.38 against v1.37, before it commits any Job. The refusal's class is
@@ -323,7 +338,19 @@ node's configuration on the pinned release, whose images alone the cluster's
 mirror serves, and Talos applies the new kubelet and control-plane images
 without a reboot. `Rerender` refuses a node on another minor with
 `nodeconfig.ErrKubernetesMinorJump`, and `machine-config` exits 3 on it, as on
-a setting a node takes only at reboot.
+a setting a node takes only at reboot. A running configuration that holds no
+KubeletConfig document is refused with a plain error naming the kubelet, since
+its Kubernetes release is unread rather than another minor.
+
+A block likewise refuses a release whose Talos, the `TALOS_VERSION` that
+`tools/tools.env` pins, is neither a node's minor release nor the one after it,
+such as v1.16 against a node on v1.14, or v1.14 against a node on v1.15. Talos
+tests an upgrade only from the minor release before, and the rollout never
+moves a node back a minor release. The refusal's class is `talos-minor-jump`,
+and its reason names the pin, the node and the release it runs. A node on a
+later patch release of the pinned minor counts as behind and moves to the pin,
+as a node's kubelet does, which is how a release that pins an earlier kit's
+patch rolls it back.
 
 A node that takes a replaced node's place boots from the snapshot an install
 built, so it runs that install's release until the rollout reaches it. A block
@@ -374,19 +401,27 @@ this order:
    pinned Talos within `UPGRADE_WAIT_SECONDS`, stops the Job before the next
    node. So does any call to Kubernetes or the Talos API that does not answer
    within `NODE_WAIT_SECONDS`, a watch that reads the etcd service destroyed,
-   and a watch that fails, whose error the Job's message quotes.
+   and a watch that fails. The Job's message quotes what the watch wrote to
+   its error stream, both when the watch fails and when etcd never reads
+   healthy in time.
 
 The Job prefers a control-plane node outside its own zone, since an upgrade
 reboots the node it runs on. A pod that a reboot evicts counts against no
 retry, and the next pod leaves alone each node that already runs the release
 and the pinned Talos. Any other failure retries up to three times.
 
-The Job gives its script both waits, 300 and 900 seconds, from constants in
-`noderollout`, and sets `activeDeadlineSeconds` from them. The deadline covers
-every wait of every attempt at the zone's nodes behind, plus ten minutes an
-attempt for its pod's start and the delay before a retry. Past it Kubernetes
-fails the Job, so a rollout that hangs ends rather than holding its zone
-forever.
+The Job gives its script both waits from constants in `noderollout`: 300
+seconds as `NODE_WAIT_SECONDS` and 900 seconds as `UPGRADE_WAIT_SECONDS`. It
+sets `activeDeadlineSeconds` from them too. `noderollout` counts, in the script
+itself, the calls each wait bounds, so a call the script gains raises the
+deadline. The deadline covers each of those calls at each of the zone's nodes
+behind, in every attempt, plus ten minutes an attempt for its pod's start and
+the delay before a retry. Past it Kubernetes fails the Job, so a rollout that
+hangs ends rather than holding its zone forever.
+
+A zone's Job is named `mitstack-machine-config-`, the first twelve characters
+of the release's digest, and the zone. `Job` refuses a zone whose Job name
+would be longer than the 63 characters Kubernetes takes, naming the zone.
 
 The Job fails when it refuses the release with exit 3, uses up its retries or
 runs past its deadline.

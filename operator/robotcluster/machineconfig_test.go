@@ -481,6 +481,22 @@ func TestUpdate_HoldsTheNextZoneAndNamesTheZoneAndTheApplicationWhileAKitCompone
 	}
 }
 
+func TestUpdate_NamesTheReadBackProblemAloneWhileAKitComponentReadsOutOfSyncBeforeAnyZonesRolloutIsCommitted(t *testing.T) {
+	e := standingCluster(t)
+	behind(e)
+	e.Argo.Drift("component-cilium")
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+
+	obs := e.Observe()
+
+	assert.Equal(t, contract.Unknown, obs.State, "the observe while a kit component reads OutOfSync and no zone is held")
+	assert.True(t, strings.HasPrefix(obs.StatusDetail, "the newest node report does not read the release back: Argo CD's Application component-cilium reads sync \"OutOfSync\""),
+		"the read-back problem leads in %q", obs.StatusDetail)
+	assert.NotContains(t, obs.StatusDetail, "on a machine configuration other than the release's", "no zone is held, so no zone's wait is named")
+	assert.Empty(t, rollouts(e), "the observe commits no rollout")
+}
+
 func TestUpdate_NamesTheReadBackProblemBesideTheRefusalOfARolloutAcrossAKubernetesMinorRelease(t *testing.T) {
 	e := standingCluster(t)
 	jumped := nodeNames(e)[0]

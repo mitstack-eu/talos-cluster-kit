@@ -1031,7 +1031,7 @@ func TestManifests_LetsTheReportReachTraefiksWebsecurePortInsideAndOutsideTheMes
 
 	grants := testutil.Grants(t, policies[0], endpoints, "Traefik")
 
-	assert.Contains(t, grants, "ingress with the report on 8443/TCP 15008/TCP", "a call through the NodePort arrives on 8443, and one inside the mesh on 15008")
+	assert.Equal(t, []string{"egress to entity kube-apiserver", "ingress from entity world on 8000/TCP 8443/TCP", "ingress from nodes map[node-role.kubernetes.io/control-plane:] on 8443/TCP", "ingress with the report on 8443/TCP 15008/TCP"}, grants, "a call to another node's NodePort arrives on 8443 from the control-plane node the report runs on, and one inside the mesh on 15008")
 }
 
 func meshLogRead(pod, query string) string {

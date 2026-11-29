@@ -975,6 +975,23 @@ func TestRerender_RefusesANodeWhoseKubeletRunsAnotherMinorThanThePinnedKubernete
 	}
 }
 
+func TestRerender_RefusesARunningConfigurationHoldingNoKubeletDocumentAsUnreadRatherThanAMinorJump(t *testing.T) {
+	config, err := nodeconfig.Render(testutil.NewCluster(t), nodeconfig.Node{})
+	require.NoError(t, err)
+	config = editDocuments(t, config, func(doc map[string]any) {
+		if doc["kind"] == "KubeletConfig" {
+			clear(doc)
+		}
+	})
+
+	got, err := nodeconfig.Rerender(config, release)
+
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, nodeconfig.ErrKubernetesMinorJump, "a node whose Kubernetes release is unread runs no other minor")
+	assert.Contains(t, err.Error(), "kubelet")
+	assert.Nil(t, got)
+}
+
 func TestRerender_RefusesWhatIsNoRunningNodesConfigurationOrNamesNoRelease(t *testing.T) {
 	current, err := nodeconfig.Render(testutil.NewCluster(t), nodeconfig.Node{})
 	require.NoError(t, err)

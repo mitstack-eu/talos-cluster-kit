@@ -102,7 +102,9 @@ type Env struct {
 	// RolloutPastDeadline fails each rollout Job as Kubernetes fails one active past its deadline, which leaves no
 	// failed pod's message and changes no node.
 	RolloutPastDeadline bool
-	Created             []contract.CreatedResource
+	// Sealed names the OpenBao member, of openbao-0 to openbao-2, each later report reads sealed.
+	Sealed  string
+	Created []contract.CreatedResource
 
 	mu       sync.Mutex
 	queued   []func()
@@ -490,7 +492,8 @@ func (e *Env) Report() map[string]any {
 	}
 	var openBao []map[string]any
 	for i := range 3 {
-		openBao = append(openBao, map[string]any{"name": fmt.Sprintf("openbao-%d", i), "initialized": true, "sealed": false})
+		name := fmt.Sprintf("openbao-%d", i)
+		openBao = append(openBao, map[string]any{"name": name, "initialized": true, "sealed": name == e.Sealed})
 	}
 	report := map[string]any{"subscriptionId": e.Sub, "nodes": nodes, "etcd": map[string]any{"members": members},
 		"openbao": map[string]any{"members": openBao}, "gateways": gateways, "images": []any{}}

@@ -61,8 +61,8 @@ esac
 
 // fakeTalosctl answers a node's configuration as text and its platform from FAKE_NODES, hcloud unless one is given,
 // watches etcd a line per field as Talos prints it, unhealthy on FAKE_UNHEALTHY or, after an apply,
-// FAKE_UNHEALTHY_AFTER_APPLY, recovering on FAKE_RECOVERING and destroyed on FAKE_GONE, or fails the watch on
-// FAKE_WATCH_FAILS, records an apply's release as the annotation unless FAKE_APPLY_IGNORED names it and moves its kubelet
+// FAKE_UNHEALTHY_AFTER_APPLY, recovering on FAKE_RECOVERING, destroyed on FAKE_GONE and an error on stderr in place of
+// FAKE_WATCH_ERRS_ON, or fails the watch on FAKE_WATCH_FAILS, records an apply's release as the annotation unless FAKE_APPLY_IGNORED names it and moves its kubelet
 // to KUBERNETES_VERSION unless FAKE_KUBELET_STUCK names it, records an upgrade as TALOS_VERSION unless
 // FAKE_UPGRADE_IGNORED names it, fails the upgrade of a node FAKE_UNPULLABLE names as one whose installer it cannot pull,
 // and never answers a FAKE_HANG call.
@@ -79,6 +79,8 @@ case "$3 $4" in
   "get service")
     [ -z "${FAKE_WATCH_FAILS:-}" ] || { echo "rpc error: code = PermissionDenied desc = not authorized" >&2; exit 1; }
     for address in ${2//,/ }; do
+      [[ " ${FAKE_WATCH_ERRS_ON:-} " != *" $address "* ]] ||
+        { echo "rpc error: code = Unavailable desc = dial tcp $address:50000: connect: connection refused" >&2; continue; }
       [[ " ${FAKE_RECOVERING:-} " != *" $address "* ]] || printf '%s\n' "$address" updated false
       event=created healthy=true
       [[ " ${FAKE_GONE:-} " != *" $address "* ]] || event=destroyed
@@ -283,6 +285,8 @@ func TestJob_ChangesNoNodeAfterARefusalOrANodeThatDoesNotComeUpAtTheRelease(t *t
 		{"an etcd watch that never answers", threeNodes, "FAKE_HANG=get service", 1, []string{}, []string{"10.0.0.4,10.0.0.5"}},
 		{"an etcd watch that fails", threeNodes, "FAKE_WATCH_FAILS=1", 1, []string{}, []string{
 			"watching etcd on 10.0.0.4,10.0.0.5 failed with status 1", "rpc error: code = PermissionDenied desc = not authorized", "poc-cp1 keeps its configuration"}},
+		{"an etcd watch that errors on one node", threeNodes, "FAKE_WATCH_ERRS_ON=10.0.0.5", 1, []string{}, []string{
+			"etcd does not read healthy on 10.0.0.5", "dial tcp 10.0.0.5:50000: connect: connection refused", "poc-cp1 keeps its configuration"}},
 		{"a node list the API server does not answer", threeNodes, "FAKE_FAIL=get nodes -o json", 1, []string{}, []string{"listing the nodes"}},
 		{"an apply that never answers", threeNodes, "FAKE_HANG=apply-config", 1, []string{"talosctl -n 10.0.0.4 apply-config --mode no-reboot --file <rendered>"}, []string{"applying the configuration to poc-cp1"}},
 		{"an etcd member that turns unhealthy after the first node", threeNodes, "FAKE_UNHEALTHY_AFTER_APPLY=10.0.0.5", 1, []string{"talosctl -n 10.0.0.4 apply-config --mode no-reboot --file <rendered>"}, []string{"10.0.0.5", "poc-cp2 keeps its configuration"}},
@@ -380,6 +384,77 @@ func TestJob_EndsByADeadlineThatOutlastsEveryWaitOfEachAttemptAtTheZonesNodesAnd
 	_, err := noderollout.Job(r)
 	require.Error(t, err, "a rollout naming no node of its zone")
 	assert.Contains(t, err.Error(), zone)
+}
+
+func TestJob_EndsByADeadlineThatOutlastsEveryBoundedCallTheScriptMakesAtEachNodeOfEachAttempt(t *testing.T) {
+	script, err := os.ReadFile("scripts/apply-machine-config.sh")
+	require.NoError(t, err)
+	bounded := func(wait string) int {
+		return len(regexp.MustCompile(`timeout "\$`+wait+`"|--timeout="\$\{`+wait+`\}s"|SECONDS \+ `+wait).FindAll(script, -1))
+	}
+	nodeCalls, upgradeCalls := bounded("node_wait"), bounded("upgrade_wait")
+	require.Positive(t, nodeCalls, "the script's calls bounded by NODE_WAIT_SECONDS")
+	require.Positive(t, upgradeCalls, "the script's calls bounded by UPGRADE_WAIT_SECONDS")
+	assert.NotRegexp(t, `(?m)^\s*machine-config `, string(script), "the script renders a configuration only under a timeout")
+	const nodes = 10
+	r := rollout(etcdReport())
+	r.Nodes = nodes
+
+	rendered, err := noderollout.Job(r)
+
+	require.NoError(t, err)
+	job := testutil.Kind(testutil.Documents(t, rendered), "Job")[0]
+	env := testutil.ContainerEnv(t, testutil.Field(t, job, "spec", "template", "spec", "containers", "0").(map[string]any))
+	seconds := func(v any) int {
+		n, err := strconv.Atoi(fmt.Sprint(v))
+		require.NoError(t, err, "a whole number of seconds or attempts, read %v", v)
+		return n
+	}
+	node, upgrade := seconds(env["NODE_WAIT_SECONDS"]), seconds(env["UPGRADE_WAIT_SECONDS"])
+	attempts := seconds(testutil.Field(t, job, "spec", "backoffLimit")) + 1
+	assert.Greater(t, seconds(testutil.Field(t, job, "spec", "activeDeadlineSeconds")), attempts*nodes*(nodeCalls*node+upgradeCalls*upgrade),
+		"a deadline every bounded call of the script, counted at each node, fits within, so a call the script gains raises it")
+}
+
+func TestJob_RendersNoRolloutWhoseGateAfterTheZoneAlreadyFailsAsItStarts(t *testing.T) {
+	etcd := `"etcd":{"members":[{"hostname":"poc-cp1","healthy":true},{"hostname":"poc-cp2","healthy":true},{"hostname":"poc-cp3","healthy":true}]}`
+	unsealed := `"openbao":{"members":[{"name":"openbao-0","initialized":true,"sealed":false}]}`
+	for _, tc := range []struct{ name, body, want string }{
+		{"a kit component Application out of sync", `{` + etcd + `,` + unsealed + `,"argocd":{"applications":[` +
+			`{"name":"component-argocd","health":"Healthy","sync":"OutOfSync"},{"name":"shop","health":"Healthy","sync":"Synced"}]}}`,
+			"component-argocd"},
+		{"no kit component Application", `{` + etcd + `,` + unsealed + `,"argocd":{"applications":[{"name":"shop","health":"Healthy","sync":"Synced"}]}}`,
+			"no kit component Application"},
+		{"an OpenBao member sealed beside one unsealed", `{` + etcd + `,"openbao":{"members":[` +
+			`{"name":"openbao-0","initialized":true,"sealed":false},{"name":"openbao-1","initialized":true,"sealed":true}]},` +
+			`"argocd":{"applications":[{"name":"component-argocd","health":"Healthy","sync":"Synced"}]}}`, "openbao-1"},
+		{"no OpenBao member", `{` + etcd + `,"argocd":{"applications":[{"name":"component-argocd","health":"Healthy","sync":"Synced"}]}}`,
+			"no OpenBao member"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rendered, err := noderollout.Job(rollout(report.Read{Body: []byte(tc.body), At: rolloutBegan.Add(time.Minute)}))
+
+			require.ErrorIs(t, err, noderollout.ErrGateCannotPass, "a zone whose gate fails before any node changes")
+			assert.Empty(t, rendered, "the rollout Job rendered")
+			assert.Contains(t, err.Error(), tc.want, "the refusal names the check")
+			assert.Contains(t, err.Error(), zone, "the refusal names the zone")
+		})
+	}
+}
+
+func TestJob_RendersNoRolloutOfAZoneWhoseJobNameIsLongerThanKubernetesTakes(t *testing.T) {
+	longest := strings.Repeat("z", 26)
+	r := rollout(etcdReport())
+	r.Zone = longest
+	_, err := noderollout.Job(r)
+	require.NoError(t, err, "a zone whose Job name is 63 characters")
+
+	r.Zone = longest + "z"
+	rendered, err := noderollout.Job(r)
+
+	require.Error(t, err, "a zone whose Job name is longer than a label value")
+	assert.Empty(t, rendered)
+	assert.Contains(t, err.Error(), r.Zone, "the refusal names the zone")
 }
 
 func TestJob_GivesANodeWhoseKubeletRunsAnotherPatchReleaseThePinnedKubernetesThroughItsConfigurationAndWaitsForIt(t *testing.T) {
@@ -501,7 +576,7 @@ func TestRelease_IsTheToolsImagesDigestAndNamesItsRolloutInTheClustersOwnDirecto
 func TestJob_RendersARolloutOfOneZoneThatRecordsWhatServesAsItStartsAndRunsAwayFromThatZone(t *testing.T) {
 	r := rollout(report.Read{At: rolloutBegan.Add(time.Minute), Body: []byte(`{
 		"etcd":{"members":[{"hostname":"poc-cp1","healthy":true},{"hostname":"poc-cp2","healthy":true},{"hostname":"poc-cp3","healthy":true}]},
-		"openbao":{"members":[{"name":"openbao-0","initialized":true,"sealed":false},{"name":"openbao-1","initialized":true,"sealed":true}]},
+		"openbao":{"members":[{"name":"openbao-0","initialized":true,"sealed":false},{"name":"openbao-1","initialized":true,"sealed":false}]},
 		"argocd":{"applications":[{"name":"component-cilium","health":"Healthy","sync":"Synced"},{"name":"shop","health":"Degraded","sync":"Synced"},
 			{"name":"component-argocd","health":"Healthy","sync":"Synced"}]}}`)})
 	r.Zone = "nbg1"
@@ -516,7 +591,7 @@ func TestJob_RendersARolloutOfOneZoneThatRecordsWhatServesAsItStartsAndRunsAwayF
 	require.NoError(t, err)
 	assert.Equal(t, "mitstack-machine-config-0123456789ab-nbg1", testutil.Field(t, job, "metadata", "name"))
 	assert.Equal(t, "nbg1", testutil.ContainerEnv(t, container)["ZONE"])
-	assert.Equal(t, noderollout.Baseline{Healthy: []string{"component-argocd", "component-cilium"}, Unsealed: []string{"openbao-0"},
+	assert.Equal(t, noderollout.Baseline{Healthy: []string{"component-argocd", "component-cilium"}, Unsealed: []string{"openbao-0", "openbao-1"},
 		Etcd: []string{"poc-cp1", "poc-cp2", "poc-cp3"}}, recorded, "what the gate after the zone reads again")
 	assert.Equal(t, []any{map[string]any{"weight": 100, "preference": map[string]any{"matchExpressions": []any{map[string]any{
 		"key": "topology.kubernetes.io/zone", "operator": "NotIn", "values": []any{"nbg1"}}}}}},

@@ -102,7 +102,8 @@ type Env struct {
 	// RolloutPastDeadline fails each rollout Job as Kubernetes fails one active past its deadline, which leaves no
 	// failed pod's message and changes no node.
 	RolloutPastDeadline bool
-	// Sealed names the OpenBao member, of openbao-0 to openbao-2, each later report reads sealed.
+	// Sealed names the OpenBao member, of openbao-0 to openbao-2, each later report of a cluster that hosts the platform
+	// reads sealed; the report of any other cluster lists no OpenBao member, since it runs none.
 	Sealed  string
 	Created []contract.CreatedResource
 
@@ -260,6 +261,9 @@ func (e *Env) Progress() {
 		for _, run := range queued {
 			run()
 		}
+	}
+	if _, held := e.GitHub.RepoFiles(e.Repo())[robotcluster.OpenBaoInitFile]; e.Params[robotcluster.ParamHostsPlatform] == "true" && e.GitHub.Exists(e.Repo()) && !held {
+		e.GitHub.Plant(e.Repo(), robotcluster.OpenBaoInitFile, "-----BEGIN PGP MESSAGE-----\n\n-----END PGP MESSAGE-----\n")
 	}
 	e.syncArgo()
 	if len(e.ByRole(controlplane.RoleNode)) == len(e.Plane().NodeLocations()) {
@@ -491,10 +495,12 @@ func (e *Env) Report() map[string]any {
 		})
 		gateways = append(gateways, map[string]any{"address": addr, "passed": up, "reason": "no answer within 5s"})
 	}
-	var openBao []map[string]any
-	for i := range 3 {
-		name := fmt.Sprintf("openbao-%d", i)
-		openBao = append(openBao, map[string]any{"name": name, "initialized": true, "sealed": name == e.Sealed})
+	openBao := []map[string]any{}
+	if e.Params[robotcluster.ParamHostsPlatform] == "true" {
+		for i := range 3 {
+			name := fmt.Sprintf("openbao-%d", i)
+			openBao = append(openBao, map[string]any{"name": name, "initialized": true, "sealed": name == e.Sealed})
+		}
 	}
 	report := map[string]any{"subscriptionId": e.Sub, "nodes": nodes, "etcd": map[string]any{"members": members},
 		"openbao": map[string]any{"members": openBao}, "gateways": gateways, "images": []any{}}

@@ -1,6 +1,7 @@
 package noderollout_test
 
 import (
+	_ "embed"
 	"fmt"
 	"os"
 	"os/exec"
@@ -368,6 +369,7 @@ func TestJob_RendersNoRolloutFromAReportThatReadsNoOpenBaoMemberUnsealedOrNoAppl
 			"no OpenBao member"},
 		{"no Application Healthy", `{` + etcd + `,"openbao":{"members":[{"name":"openbao-0","initialized":true,"sealed":false}]},` +
 			`"argocd":{"applications":[{"name":"component-argocd","health":"Progressing","sync":"Synced"}]}}`, "no Application"},
+		{"the runner pool's report, for a cluster that runs OpenBao", string(runnerClusterReport), "no OpenBao member unsealed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rendered, err := noderollout.Job(rollout(report.Read{Body: []byte(tc.body), At: rolloutBegan.Add(time.Minute)}))
@@ -512,6 +514,24 @@ func TestJob_StopsTheZoneAtANodeWhoseKubeletDoesNotRunThePinnedKubernetesAfterIt
 	assert.Equal(t, []string{"talosctl -n 10.0.0.4 apply-config --mode no-reboot --file <rendered>"}, applies(c.calls(t)),
 		"the zone's next node took the configuration after the first one's kubelet stayed on its release")
 	assert.Contains(t, out, "poc-cp1 does not run Kubernetes "+pinned+" within 5s of taking the configuration")
+}
+
+//go:embed testdata/runner-cluster-report.json
+var runnerClusterReport []byte
+
+func TestJob_RendersTheRolloutOfAClusterThatRunsNoOpenBaoFromItsRunnerPoolsReportWhoseGateAfterTheZoneJudgesNoOpenBaoMember(t *testing.T) {
+	r := rollout(report.Read{Body: runnerClusterReport, At: rolloutBegan.Add(time.Minute)})
+	r.WithoutOpenBao = true
+
+	rendered, err := noderollout.Job(r)
+
+	require.NoError(t, err, "Job(the runner pool's report, for a cluster that runs no OpenBao)")
+	recorded, err := noderollout.RecordedBaseline(rendered)
+	require.NoError(t, err)
+	recorded.WithoutOpenBao = true
+	failed, err := recorded.Gate(r.Report)
+	require.NoError(t, err)
+	assert.Empty(t, failed, "the gate after the zone, on the same report of a cluster that runs no OpenBao")
 }
 
 func TestJob_RendersTheRolloutOnAOneNodePlaneWhoseOnlyEtcdMemberReadsServingSinceTheUpdateBegan(t *testing.T) {

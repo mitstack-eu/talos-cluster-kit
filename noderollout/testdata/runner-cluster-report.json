@@ -1,0 +1,26 @@
+{
+  "nodes": [
+    {"name": "ci-sub-db87-cloud-worker-fsn1-1", "ready": true, "zone": "fsn1", "machineConfig": "sha256:f85e46bb9cf7a50b7fe1ce594da624258fa3866ae874cfeeb98956a81f93fc18", "talosVersion": "v1.14.4", "kubeletVersion": "v1.37.1"},
+    {"name": "ci-sub-db87-cloud-worker-nbg1-1", "ready": true, "zone": "nbg1", "machineConfig": "sha256:f85e46bb9cf7a50b7fe1ce594da624258fa3866ae874cfeeb98956a81f93fc18", "talosVersion": "v1.14.4", "kubeletVersion": "v1.37.1"},
+    {"name": "ci-sub-db87-node-fsn1", "ready": true, "zone": "fsn1", "machineConfig": "sha256:f85e46bb9cf7a50b7fe1ce594da624258fa3866ae874cfeeb98956a81f93fc18", "talosVersion": "v1.14.4", "kubeletVersion": "v1.37.1"}
+  ],
+  "etcd": {"members": [{"hostname": "ci-sub-db87-node-fsn1", "healthy": true}]},
+  "openbao": {
+    "leader": null,
+    "members": [
+      {"name": "openbao-0", "error": {"read": "sys/seal-status", "stderr": "curl: (6) Could not resolve host: openbao-0.openbao-internal.openbao.svc\n", "exitStatus": 6}, "active": null, "sealed": null, "initialized": null},
+      {"name": "openbao-1", "error": {"read": "sys/seal-status", "stderr": "curl: (6) Could not resolve host: openbao-1.openbao-internal.openbao.svc\n", "exitStatus": 6}, "active": null, "sealed": null, "initialized": null},
+      {"name": "openbao-2", "error": {"read": "sys/seal-status", "stderr": "curl: (6) Could not resolve host: openbao-2.openbao-internal.openbao.svc\n", "exitStatus": 6}, "active": null, "sealed": null, "initialized": null}
+    ]
+  },
+  "argocd": {
+    "applications": [
+      {"name": "cluster", "health": "Healthy", "sync": "Synced"},
+      {"name": "component-argocd", "health": "Healthy", "sync": "Synced"},
+      {"name": "component-cilium", "health": "Healthy", "sync": "Synced"},
+      {"name": "component-mitstack-node-report", "health": "Healthy", "sync": "Synced"},
+      {"name": "component-mitstack-runner-scale-set", "health": "Healthy", "sync": "Synced"},
+      {"name": "repository-credentials", "health": "Healthy", "sync": "Synced"}
+    ]
+  }
+}

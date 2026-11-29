@@ -389,6 +389,34 @@ func TestRelease_TheCollectorOfAClusterThatHostsThePlatformScrapesEachOpenBaoMem
 	}
 }
 
+func TestRelease_RunsOpenBaoOnlyOnAClusterThatHostsThePlatformWhoseReportAloneReadsEachOpenBaoMember(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		options     []func(*harness)
+		runsOpenBao bool
+		members     int
+	}{
+		{"a cluster that hosts the platform", []func(*harness){hosting}, true, components.OpenBaoMembers},
+		{"a cluster that hosts none", nil, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, tc.options...)
+			h.withLoadBalancers()
+			plane, err := h.plane.WithGatewayCA()
+			require.NoError(t, err)
+
+			release, err := plane.Release(h.read())
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.runsOpenBao, release.RunsOpenBao(), "whether the release runs OpenBao")
+			cron := testutil.Named(t, testutil.Documents(t, testutil.Manifest(t, "mitstack-node-report", release.Components).Bytes), "CronJob", "mitstack-node-report")
+			env := testutil.ContainerEnv(t, testutil.Field(t, cron, "spec", "jobTemplate", "spec", "template", "spec", "containers", "0"))
+			require.Contains(t, env, "OPENBAO_MEMBERS", "the report's container names the set its script reads")
+			assert.Len(t, strings.Fields(env["OPENBAO_MEMBERS"]), tc.members, "the OpenBao members the report reads: %q", env["OPENBAO_MEMBERS"])
+		})
+	}
+}
+
 func TestRelease_AClusterRequiringNoOTLPBackendCarriesNoTelemetryCollectorAndNoExportEndpoint(t *testing.T) {
 	h := newHarness(t, hosting)
 	h.withLoadBalancers()

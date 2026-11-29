@@ -786,7 +786,7 @@ func TestReadOncePerRequest_ListsEachLocationsServerTypesOnceARequest(t *testing
 
 var planeReads = []string{
 	"ListServers", "AvailableServerTypes", "ServerStarted", "ListNetworks", "LastPowerAction", "ListFirewalls",
-	"ListLoadBalancers", "ListSnapshots", "ServerMetrics", "RunningAction", "GetServer",
+	"ListLoadBalancers", "ListSnapshots", "ServerMetrics", "RunningAction", "GetServer", "ServerTypes",
 }
 
 func TestReadOncePerRequest_SortsEachAPIMethodIntoAReadOrAWrite(t *testing.T) {

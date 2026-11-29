@@ -59,15 +59,19 @@ func TestRunnerRoom_TakesAMeasuredTypesRoomAndEachReportedDedicatedNodeAndNoneOf
 	assert.Greater(t, room.CloudPoolTypes[0].Memory, int64(7243-1024)<<20, "the cx33's measured memory beside its DaemonSets")
 }
 
-func TestRunnerRoom_LeavesOutATypeNoLocationOfThePoolSellsAndNamesIt(t *testing.T) {
+func TestRunnerRoom_CountsATypeNoLocationOfThePoolSellsNowByItsPublishedSizeLeavesOutOneHetznerDoesNotPublishAndNamesBoth(t *testing.T) {
 	s := newSite(t)
-	pool := pools.Pools{Cloud: pools.CloudPool{ServerTypes: []string{"cx33", "cx999"}, Locations: []string{"fsn1"}, Max: 2}}
+	pool := pools.Pools{Cloud: pools.CloudPool{ServerTypes: []string{"cx33", "cx43", "cx999"}, Locations: []string{"fsn1", "nbg1"}, Max: 2}}
+	sold, err := pools.RunnerRoom(context.Background(), s.plane, pool, nil, nil)
+	require.NoError(t, err)
+	s.cloud.SoldOut = []string{"cx43"}
 
 	room, err := pools.RunnerRoom(context.Background(), s.plane, pool, nil, nil)
 
 	require.NoError(t, err)
-	assert.Equal(t, []string{"cx33"}, roomNames(room.CloudPoolTypes), "the types Hetzner sells where the pool orders")
-	assert.Equal(t, []string{"cx999"}, room.NotOffered, "the listed types no location of the pool sells")
+	assert.Equal(t, sold.CloudPoolTypes, room.CloudPoolTypes, "each published type's room, the same while Hetzner sells cx43 nowhere")
+	assert.Equal(t, []string{"cx33", "cx43"}, roomNames(room.CloudPoolTypes), "the types Hetzner publishes")
+	assert.Equal(t, []string{"cx43", "cx999"}, room.NotOffered, "the listed types no location of the pool sells now")
 }
 
 func TestRunnerRoom_IsADedicatedNodesAloneWithNoCloudPool(t *testing.T) {

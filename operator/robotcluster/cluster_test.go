@@ -368,6 +368,25 @@ func TestConfig_RunnersABlockReturnsAsOneSharedValueKeepTheRoomTheBlockSetWhileT
 	assert.Equal(t, 60, scaleSetMaxima(t, e)["mitstack-ci"], "the small scale set's maximum from the cluster's 20 cx43s")
 }
 
+func TestConfig_RunnersReleaseKeepsEachScaleSetsMaximumWhileHetznerSellsNoListedTypeAndTheObserveNamesEachTypeOffSale(t *testing.T) {
+	e := settledRunners(t, cloudPoolOf("cx43,cx53", 20))
+	sold := scaleSetMaxima(t, e)
+	e.Cloud.SoldOut = []string{"cx43", "cx53"}
+
+	e.EnsureOrWait("the subscribe while Hetzner sells neither type")
+	obs := e.Observe()
+
+	assert.Equal(t, map[string]int{"mitstack-ci": 120, "mitstack-ci-medium": 80, "mitstack-ci-large": 40}, sold, "the maxima while Hetzner sells both")
+	assert.Equal(t, sold, scaleSetMaxima(t, e), "a stock blip lowers no scale set's maximum below its busy runners")
+	assert.Contains(t, obs.StatusDetail, "Argo CD's component Applications hold each of the release's",
+		"the release the cluster renders while Hetzner sells neither type is the one main holds")
+	require.NotNil(t, obs.Unhealthy, "the health while Hetzner sells no listed type: %s", obs.StatusDetail)
+	assert.Equal(t, controlplane.CauseRunnerRoomShort, obs.Unhealthy.Cause, "the health's cause: %s", obs.Unhealthy.Detail)
+	for _, name := range e.Cloud.SoldOut {
+		assert.Contains(t, obs.Unhealthy.Detail, name+" is on sale in none of the pool's locations", "the detail names each type off sale")
+	}
+}
+
 func reportMeasuring(e *robotclustertest.Env, member string, allocatable map[string]any) {
 	e.T.Helper()
 	report := e.Report()

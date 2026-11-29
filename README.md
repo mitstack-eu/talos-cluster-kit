@@ -354,10 +354,12 @@ release of the pinned minor counts as behind and moves to the pin, as a node's
 kubelet does. So a kit release that pins an earlier patch moves every node back
 to that patch.
 
-The block judges every node the newest report lists, not only the nodes its own
-state names, since a zone's Job changes every node that carries the zone's
-label. A node the block did not create is refused or counted behind like any
-other.
+The block judges every node in a zone that the newest report lists, as well as
+the servers it created, since a zone's Job changes every node that carries the
+zone's label. Such a node is refused or counted behind like any other, and
+while the report reads it not Ready no zone starts, since the Job could not
+change it. A node that carries no zone label is left out, since no zone's Job
+changes it.
 
 A node that takes a replaced node's place boots from the snapshot an install
 built, so it runs that install's release until the rollout reaches it. A block
@@ -396,14 +398,24 @@ this order:
    before any node changes. Its pod failure policy fails the Job on that code
    without a retry, since a retry renders the same refusal.
 3. It changes one node at a time, the control-plane nodes first. Before each
-   node it waits for every disruption budget to allow a disruption, within
-   `UPGRADE_WAIT_SECONDS` in all. A disruption budget caps how many of an
-   app's pods may be down at once, such as OpenBao's one of three. Talos's
-   drain before an upgrade honours a budget for only five minutes and then
-   reboots anyway, so the Job waits until the previous node's pods serve again.
-   It skips a budget that can never allow a disruption, since no drain keeps
-   it, and waits on one whose controller has not yet read it. A budget that
-   does not allow one in time stops the Job before that node, naming it. Next
+   node it waits on the disruption budgets. A disruption budget caps how many
+   of an app's pods may be down at once. OpenBao's lets one of its three
+   members be down. Talos's drain before an upgrade honours a budget for only
+   five minutes and then reboots anyway, so the Job waits until the previous
+   node's pods serve again.
+   - A budget that Kubernetes has not yet worked out since it changed is
+     waited on until Kubernetes has, and is then judged as below.
+   - A budget that allows no disruption now but can once its pods serve is
+     waited on until it allows one.
+   - A budget that can never allow a disruption, such as one that keeps every
+     pod of a one-pod app, is not waited on, since the drain goes past it
+     anyway. The Job's log names it at each node.
+   - A budget deleted while the Job waits on it is taken as keeping nothing.
+
+   All the budgets together get `UPGRADE_WAIT_SECONDS`, and once that time is
+   spent each remaining budget is still checked once. A budget that does not
+   allow a disruption in time stops the Job before that node. The stop names
+   the budget and the node, and quotes what `kubectl` answered. Next
    it follows Talos's watch of the etcd service until etcd reads healthy on
    every control-plane node. It applies the node's configuration with
    `talosctl apply-config --mode no-reboot` and follows `kubectl wait` until

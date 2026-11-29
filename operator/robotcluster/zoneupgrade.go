@@ -21,8 +21,8 @@ import (
 // runs, since the zone-by-zone upgrade moves a Kubernetes patch release only.
 const ClassKubernetesMinorJump = "kubernetes-minor-jump"
 
-// ClassTalosMinorJump refuses a release whose pinned Talos is neither the minor release a node runs nor the one after
-// it, since Talos tests an upgrade only from the minor release before.
+// ClassTalosMinorJump refuses a release whose pinned Talos is another minor release than a node runs, since the
+// configuration the zone-by-zone upgrade gives is written for the pinned minor release.
 const ClassTalosMinorJump = "talos-minor-jump"
 
 // rolloutZones is each zone the cluster's nodes run in, in the order the rollout takes them, with the nodes of each
@@ -34,9 +34,10 @@ type rolloutZones struct {
 	kubernetes string
 }
 
-// readZones reads each node of names and every other node read lists, since a zone's Job changes each node of its zone,
-// refusing a node on another Kubernetes or Talos minor release, and names a node the report gives no zone, Talos or
-// kubelet release, or names given none, since the rollout could not place or judge it.
+// readZones reads each node of names and every other node read lists in a zone, since a zone's Job changes each node
+// of its zone, refusing a node on another Kubernetes or Talos minor release, and names such another node read not
+// Ready, a node the report gives no zone, Talos or kubelet release, or names given none, since the rollout could not
+// change, place or judge it.
 func readZones(read report.Read, names []string, release string) (rolloutZones, string, error) {
 	z := rolloutZones{behind: map[string][]string{}, talos: tools.Pin("TALOS_VERSION"), kubernetes: tools.Pin("KUBERNETES_VERSION")}
 	kubernetes := z.kubernetes
@@ -60,9 +61,13 @@ func readZones(read report.Read, names []string, release string) (rolloutZones, 
 	}
 	judged := slices.Clone(names)
 	for _, n := range versions {
-		if !slices.Contains(judged, n.Name) {
-			judged = append(judged, n.Name)
+		if n.Zone == "" || slices.Contains(judged, n.Name) {
+			continue
 		}
+		if !n.Serving {
+			return z, "the newest node report reads node " + n.Name + " not Ready, so no node takes the release's machine configuration", nil
+		}
+		judged = append(judged, n.Name)
 	}
 	zones := map[string]bool{}
 	for _, name := range judged {

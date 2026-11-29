@@ -125,21 +125,44 @@ etcd_healthy() {
   return 1
 }
 
-# budgets_back waits, within UPGRADE_WAIT_SECONDS all told, for each disruption budget its controller has not yet read
-# or that can allow a disruption to allow one, since Talos's drain evicts past a budget once five minutes pass.
+# budgets_back waits, within UPGRADE_WAIT_SECONDS all told, for the controller to read each disruption budget it has
+# not yet read, then for each that can allow a disruption to allow one, since Talos's drain evicts past a budget once
+# five minutes pass, and names each that never allows one, which the drain evicts past.
 budgets_back() {
-  local name=$1 deadline=$((SECONDS + upgrade_wait)) left budget
+  local name=$1 deadline=$((SECONDS + upgrade_wait)) budget generation
   timeout "$node_wait" kubectl get poddisruptionbudgets -A -o json >"$work/budgets.json" ||
     fail "listing the disruption budgets failed or did not answer within ${node_wait}s, so $name keeps its configuration and its Talos"
+  jq -r '.items[] | select((.status.observedGeneration // 0) < .metadata.generation)
+    | "\(.metadata.namespace)/\(.metadata.name) \(.metadata.generation)"' "$work/budgets.json" >"$work/unread"
+  while read -r -u 4 budget generation; do
+    budget_wait "$budget" "jsonpath={.status.observedGeneration}=$generation" "$deadline" "$name" \
+      "the disruption budget $budget is not read by its controller within the ${upgrade_wait}s given to the budgets"
+  done 4<"$work/unread"
+  if [ -s "$work/unread" ]; then
+    timeout "$node_wait" kubectl get poddisruptionbudgets -A -o json >"$work/budgets.json" ||
+      fail "listing the disruption budgets again failed or did not answer within ${node_wait}s, so $name keeps its configuration and its Talos"
+  fi
+  jq -r --arg name "$name" '.items[] | select((.status.observedGeneration // 0) >= .metadata.generation
+      and (.status.expectedPods // 0) > 0 and (.status.desiredHealthy // 0) >= .status.expectedPods)
+    | "the disruption budget \(.metadata.namespace)/\(.metadata.name) never allows a disruption, so the drain before \($name) upgrades evicts past it once five minutes pass"' \
+    "$work/budgets.json" >&2
   jq -r '.items[] | select((.status.observedGeneration // 0) < .metadata.generation
       or (.status.desiredHealthy // 0) < (.status.expectedPods // 0))
     | "\(.metadata.namespace)/\(.metadata.name)"' "$work/budgets.json" >"$work/budgets"
   while read -r -u 4 budget; do
-    left=$((deadline - SECONDS))
-    { [ "$left" -gt 0 ] &&
-      kubectl wait --for=condition=DisruptionAllowed --timeout="${left}s" -n "${budget%%/*}" "pdb/${budget#*/}" >/dev/null; } ||
-      fail "the disruption budget $budget allows no disruption within ${upgrade_wait}s, so $name keeps its configuration and its Talos"
+    budget_wait "$budget" condition=DisruptionAllowed "$deadline" "$name" \
+      "the disruption budget $budget allows no disruption within the ${upgrade_wait}s given to the budgets"
   done 4<"$work/budgets"
+}
+
+# budget_wait waits until the deadline, or checks once when it has passed, for the disruption budget to meet the
+# condition, taking a budget deleted meanwhile as guarding nothing, and otherwise stops the Job quoting kubectl.
+budget_wait() {
+  local budget=$1 condition=$2 left=$(($3 - SECONDS)) name=$4 stop=$5
+  [ "$left" -gt 0 ] || left=0
+  kubectl wait --for="$condition" --timeout="${left}s" -n "${budget%%/*}" "pdb/${budget#*/}" >/dev/null 2>"$work/budget.err" && return
+  ! grep -q '(NotFound)' "$work/budget.err" || return 0
+  fail "$stop: $(<"$work/budget.err"), so $name keeps its configuration and its Talos"
 }
 
 apply_config() {

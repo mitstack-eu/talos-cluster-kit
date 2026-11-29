@@ -28,6 +28,17 @@ type nodeRollout struct {
 	// rerun takes out a Job that completed without reaching a node behind the release, since Argo CD runs a Job only
 	// as it creates it.
 	rerun bool
+	// held is the zone whose rollout main keeps, so the next zone waits on it, and empty while main keeps none.
+	held string
+}
+
+// heldWith leads why the release does not read back with the rollout's reading while main keeps a zone's rollout, since
+// only that reading names the zone the next one waits on and the check it waits for.
+func (r nodeRollout) heldWith(problem string) string {
+	if r.held == "" || r.problem == "" {
+		return problem
+	}
+	return r.problem + "; " + problem
 }
 
 // rollNodes commits the rollout once main holds the release's component set and the cluster otherwise stands, since
@@ -107,7 +118,7 @@ func readRollout(ctx context.Context, p controlplane.Plane, st controlplane.Stat
 		return nodeRollout{}, err
 	}
 	zone := zones.held(release, held)
-	r := nodeRollout{head: head, changes: map[string]*string{}}
+	r := nodeRollout{head: head, changes: map[string]*string{}, held: zone}
 	for other := range held {
 		if noderollout.IsPath(other) && (zone == "" || other != noderollout.Path(release, zone)) {
 			r.changes[other] = nil
@@ -119,11 +130,11 @@ func readRollout(ctx context.Context, p controlplane.Plane, st controlplane.Stat
 			return nodeRollout{}, err
 		}
 		if failed != "" {
-			return nodeRollout{problem: fmt.Sprintf("every node of zone %s runs the release's machine configuration, Kubernetes %s and Talos %s, and the next zone waits for the gate after it: %s",
+			return nodeRollout{held: zone, problem: fmt.Sprintf("every node of zone %s runs the release's machine configuration, Kubernetes %s and Talos %s, and the next zone waits for the gate after it: %s",
 				zone, zones.kubernetes, zones.talos, failed)}, nil
 		}
 		r.changes[noderollout.Path(release, zone)] = nil
-		zone = ""
+		zone, r.held = "", ""
 	}
 	if zone == "" {
 		zone = zones.next()

@@ -441,16 +441,22 @@ func readRelease(ctx context.Context, d contract.Desired, p controlplane.Plane, 
 		return "", "", err
 	}
 	if len(due.changes) == 0 {
-		if applied, problem, err = repo.gh.readBack(ctx, d, release); err != nil || problem != "" {
-			return "", problem, err
+		if applied, problem, err = repo.gh.readBack(ctx, d, release); err != nil {
+			return "", "", err
 		}
 		r, err := readRollout(ctx, p, st, repo.gh, release, worker)
 		var refused *handler.Refused
 		if err = refusal(err); errors.As(err, &refused) {
 			return "", "the release's machine configuration rollout is refused with " + refused.Class + ": " + refused.Detail, nil
 		}
-		if err != nil || r.problem != "" {
-			return "", r.problem, err
+		if err != nil {
+			return "", "", err
+		}
+		if problem != "" {
+			return "", r.heldWith(problem), nil
+		}
+		if r.problem != "" {
+			return "", r.problem, nil
 		}
 		return "every node runs the release's machine configuration, and " + applied, "", nil
 	}

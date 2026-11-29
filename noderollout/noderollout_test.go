@@ -27,7 +27,8 @@ const release = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef01234567
 
 // fakeKubectl lists FAKE_NODES, each "<name>:<address>:<control|worker>[:<zone>[:<platform>]]" in zone fsn1 unless one is
 // given, annotated with FAKE_STATE/<name>'s release and running FAKE_STATE/<name>.talos's Talos or else TALOS_VERSION, its
-// wait answers at once whether the node reads what it waits for, and it fails the call FAKE_FAIL names.
+// wait answers at once whether the node reads what it waits for, a node FAKE_DOWN_AFTER_UPGRADE names never reading Ready
+// once it runs TALOS_VERSION, and it fails the call FAKE_FAIL names.
 const fakeKubectl = `
 [ "$*" != "${FAKE_FAIL:-}" ] || { echo "error: the server is currently unable to handle the request" >&2; exit 1; }
 os_image() { echo "Talos ($(cat "$FAKE_STATE/$1.talos" 2>/dev/null || echo "$TALOS_VERSION"))"; }
@@ -46,6 +47,9 @@ case "$*" in
     for n in $FAKE_NODES; do IFS=: read -r name address role zone _ <<<"$n"; printf '%s' "$sep"; node_json "$name" "$address" "$role" "$zone"; sep=,; done
     printf ']}\n' ;;
   "get node/"*" -o jsonpath={.status.nodeInfo.osImage}") os_image "${2#node/}" ;;
+  "wait --for=condition=Ready "*)
+    [[ " ${FAKE_DOWN_AFTER_UPGRADE:-} " != *" ${4#node/} "* || "$(os_image "${4#node/}")" != "Talos ($TALOS_VERSION)" ]] ||
+      timed_out "${4#node/}" ;;
   "wait --for=jsonpath={.status.nodeInfo.osImage}="*) [ "$(os_image "${4#node/}")" = "${2##*=}" ] || timed_out "${4#node/}" ;;
   "wait --for=jsonpath="*) [ "$(cat "$FAKE_STATE/${4#node/}" 2>/dev/null)" = "${2##*=}" ] || timed_out "${4#node/}" ;;
 esac
@@ -533,4 +537,17 @@ func TestJob_StopsTheZoneAtANodeWhoseTalosReleaseCannotBeReadAndUpgradesNoNode(t
 	assert.Equal(t, 1, exit.ExitCode())
 	assert.Empty(t, upgrades(c.calls(t)), "a node whose Talos release could not be read was upgraded")
 	assert.Contains(t, out, "reading the Talos release of poc-cp1 failed")
+}
+
+func TestJob_StopsTheZoneAtANodeThatDoesNotReadReadyAfterItsUpgradeAndUpgradesNoOtherNode(t *testing.T) {
+	c := newCluster(t, "poc-cp1:10.0.0.4:control:fsn1 poc-cp2:10.0.0.5:control:fsn1", "poc-cp1", "poc-cp2")
+	c.runningTalos(t, "v1.13.4", "poc-cp1", "poc-cp2")
+
+	out, err := c.run(t, "FAKE_DOWN_AFTER_UPGRADE=poc-cp1")
+
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit, out)
+	assert.Equal(t, 1, exit.ExitCode())
+	assert.Len(t, upgrades(c.calls(t)), 1, "the zone's second node upgraded after the first did not read Ready")
+	assert.Contains(t, out, "poc-cp1 does not read Ready within 5s of naming "+release+" on Talos "+tools.Pin("TALOS_VERSION"))
 }

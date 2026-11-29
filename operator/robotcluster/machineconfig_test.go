@@ -155,6 +155,19 @@ func TestUpdate_GivesEachZoneInTurnTheReleasesConfigurationAndThePinnedTalosThro
 	assert.Contains(t, obs.StatusDetail, "every node runs the release's machine configuration")
 }
 
+func TestUpdate_CommitsNoRolloutToAClusterWhoseNodesAllRunTheReleaseAndThePinnedTalosAndKubernetes(t *testing.T) {
+	e := standingCluster(t)
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+
+	obs := e.Observe()
+	e.EnsureOrWait("the subscribe on the release every node already runs")
+
+	assert.Equal(t, contract.Present, obs.State, "the observe of a cluster every node of which runs the release: %s", obs.StatusDetail)
+	assert.False(t, obs.Redrive, "no subscribe is asked for")
+	assert.Empty(t, rollouts(e), "no rollout Job is committed, so no node reboots")
+}
+
 func TestUpdate_HoldsTheNextZoneAndNamesTheZoneAndTheCheckWhileTheGateAfterAZoneFails(t *testing.T) {
 	e := standingCluster(t)
 	release := e.Release()

@@ -590,7 +590,7 @@ func TestReport_LeavesOutEveryApplicationsAppliedObjectsWhenCarryingThemWouldPas
 			tc.answers[podsRead] = "cat testdata/traefik-pods.json"
 			tc.answers[ingressesRead] = `jq -n '{items: [{spec: {rules: [range(50) | {host: "app-\(.).apps.example"}]}}]}'`
 
-			_, posted, out, err := runReport(t, map[string]string{"kubectl": kubectlAnswering(tc.answers),
+			_, posted, out, err := runReport(t, map[string]string{"kubectl": kubectlAnswering(tc.answers), "date": reportAt,
 				"curl": answeringTraefik(t, map[string]string{`*"--resolve "*`: failingLong})})
 
 			require.NoError(t, err, out)
@@ -1009,7 +1009,7 @@ func TestReport_CallsAtMost16EntriesAtOnceAndNoneOnceTheCallsHaveRunOneLimit(t *
 func TestReport_LeavesOutCurlsMessageFromEveryIngressAnswerWhenTheBodyWouldStillPassThePlatformsLimit(t *testing.T) {
 	failingLong := `printf 'curl: (28) %s\n' "$(head -c 300 /dev/zero | tr '\0' x)" >&2; exit 28`
 
-	_, posted, out, err := runReport(t, map[string]string{"kubectl": kubectlAnswering(manyHosts(250)),
+	_, posted, out, err := runReport(t, map[string]string{"kubectl": kubectlAnswering(manyHosts(250)), "date": reportAt,
 		"curl": answeringTraefik(t, map[string]string{`*"--resolve "*`: failingLong})})
 
 	require.NoError(t, err, out)

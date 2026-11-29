@@ -353,7 +353,7 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 			problems = append(problems, problem)
 		}
 	}
-	left, err := k.stepLeft(ctx, d, st, installing, repo)
+	left, refuses, err := k.stepLeft(ctx, d, st, installing, repo)
 	if errors.Is(err, robot.ErrRateLimited) {
 		problems = append(problems, robotLimitDetail)
 	} else if err != nil {
@@ -364,7 +364,10 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 		if gap != "" {
 			problems = append(problems, gap)
 		}
-		if len(problems) == 0 {
+		// A refusal leads, since the subscribe that would clear the drift read beside it is refused.
+		if refuses {
+			problems = append([]string{left}, problems...)
+		} else if len(problems) == 0 {
 			problems = append(problems, left)
 		}
 		obs := operator.Unknown(strings.Join(problems, "; "))
@@ -442,14 +445,14 @@ func readRelease(ctx context.Context, d contract.Desired, p controlplane.Plane, 
 	return "", repo.gh.Repo.FullName() + "'s main does not hold the release's component set as stated, and the carriage waits until every gateway serves this release", nil
 }
 
-// stepLeft names the step a subscribe sent now would take, or the refusal it would answer, read from what Hetzner, Robot
-// and GitHub hold, and is empty when none is left, so the engine re-drives subscribe once the step in flight has
-// finished and never while it runs.
-func (k *Cluster) stepLeft(ctx context.Context, d contract.Desired, st controlplane.State, installing bool, repo repoObservation) (string, error) {
+// stepLeft names the step a subscribe sent now would take, or the refusal it would answer and whether it is one, read
+// from what Hetzner, Robot and GitHub hold, and is empty when none is left, so the engine re-drives subscribe once the
+// step in flight has finished and never while it runs.
+func (k *Cluster) stepLeft(ctx context.Context, d contract.Desired, st controlplane.State, installing bool, repo repoObservation) (string, bool, error) {
 	req, err := k.readEnsureRequest(d)
 	if err != nil || repo.State == clusterrepo.Unknown {
 		// A request the subscribe refuses before reading the cluster asks for none, since its subscribe was refused already.
-		return "", nil
+		return "", false, nil
 	}
 	// The observe's own access holds the listing of main the read-back took.
 	req.gh = repo.gh
@@ -457,50 +460,50 @@ func (k *Cluster) stepLeft(ctx context.Context, d contract.Desired, st controlpl
 	network, ok := st.Network()
 	var refused *handler.Refused
 	if err := c.refusal(ctx); errors.Is(err, robot.ErrRateLimited) {
-		return "", err
+		return "", false, err
 	} else if errors.As(err, &refused) {
-		return refusalLeft(refused), nil
+		return refusalLeft(refused), true, nil
 	} else if !ok || !c.repo.Exists {
-		return "the next subscribe creates the cluster's missing network or repository", nil
+		return "the next subscribe creates the cluster's missing network or repository", false, nil
 	} else if err != nil {
-		return "", err
+		return "", false, err
 	}
 	due, left, err := c.carriageLeft(ctx)
 	if err != nil || left != "" {
-		return left, err
+		return left, false, err
 	}
 	s, ok, err := c.nextStep(ctx, network)
 	switch {
 	case errors.As(err, &refused):
-		return refusalLeft(refused), nil
+		return refusalLeft(refused), true, nil
 	case err != nil:
-		return "", err
+		return "", false, err
 	case !ok:
 		return c.rolloutLeft(ctx, due, network)
 	}
-	return "the next subscribe takes the step to " + s.What, nil
+	return "the next subscribe takes the step to " + s.What, false, nil
 }
 
-func (c convergence) rolloutLeft(ctx context.Context, due carriage, network controlplane.Network) (string, error) {
+func (c convergence) rolloutLeft(ctx context.Context, due carriage, network controlplane.Network) (string, bool, error) {
 	r, err := c.rolloutDue(ctx, due, network)
 	var refused *handler.Refused
 	if err = refusal(err); errors.As(err, &refused) {
-		return refusalLeft(refused), nil
+		return refusalLeft(refused), true, nil
 	} else if err != nil {
-		return "", err
+		return "", false, err
 	}
 	for _, content := range r.changes {
 		if content != nil {
-			return "the next subscribe commits the release's machine configuration rollout to " + c.req.gh.Repo.FullName(), nil
+			return "the next subscribe commits the release's machine configuration rollout to " + c.req.gh.Repo.FullName(), false, nil
 		}
 	}
 	if r.rerun {
-		return "the next subscribe takes out of " + c.req.gh.Repo.FullName() + " a machine configuration rollout whose Job completed without reaching a node, so it runs again", nil
+		return "the next subscribe takes out of " + c.req.gh.Repo.FullName() + " a machine configuration rollout whose Job completed without reaching a node, so it runs again", false, nil
 	}
 	if len(r.changes) > 0 {
-		return "the next subscribe takes out of " + c.req.gh.Repo.FullName() + " a machine configuration rollout no node waits on", nil
+		return "the next subscribe takes out of " + c.req.gh.Repo.FullName() + " a machine configuration rollout no node waits on", false, nil
 	}
-	return "", nil
+	return "", false, nil
 }
 
 func refusalLeft(r *handler.Refused) string {

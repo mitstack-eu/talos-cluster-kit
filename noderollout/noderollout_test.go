@@ -398,12 +398,12 @@ func TestJob_EndsByADeadlineThatOutlastsEveryWaitOfEachAttemptAtTheZonesNodesAnd
 			}
 			node, upgrade := seconds(env["NODE_WAIT_SECONDS"]), seconds(env["UPGRADE_WAIT_SECONDS"])
 			attempts := seconds(testutil.Field(t, job, "spec", "backoffLimit")) + 1
-			// An attempt lists the nodes, then reads each node's configuration and platform, then for each lists the
-			// disruption budgets, waits for them, lists them again, watches etcd, applies, waits for the annotation and the
-			// kubelet, waits Ready, reads and upgrades Talos, waits for it, and waits Ready again: one node wait, then
-			// eleven node waits and three upgrade waits per node.
+			// An attempt lists the nodes, then reads each node's configuration, renders the next and reads the platform,
+			// then for each lists the disruption budgets, waits for them, lists them again, watches etcd, applies, waits
+			// for the annotation and the kubelet, waits Ready, reads and upgrades Talos, waits for it, and waits Ready
+			// again: one node wait, then twelve node waits and three upgrade waits per node.
 			// Kubernetes counts each pod's start and the delay before each retry against the deadline too.
-			assert.Greater(t, seconds(testutil.Field(t, job, "spec", "activeDeadlineSeconds")), attempts*(node+nodes*(11*node+3*upgrade)),
+			assert.Greater(t, seconds(testutil.Field(t, job, "spec", "activeDeadlineSeconds")), attempts*(node+nodes*(12*node+3*upgrade)),
 				"the Job's deadline, past which Kubernetes fails it and the zone's rollout stops")
 		})
 	}

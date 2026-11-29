@@ -406,6 +406,7 @@ the root's `./...` does not reach a nested module.
 | `TestJob_LeavesANodeOfItsZoneAlreadyAtTheReleaseAndThePinnedTalosAsItIs` | A zone whose nodes all run the release and the pinned Talos changes no node | The same |
 | `TestJob_StopsAZoneNoNodeCarriesNamingTheZoneAndChangesNoNode` | A zone no node carries the label of stops the Job, naming the zone, rather than reading it done | The same |
 | `TestJob_StopsTheZoneAtANodeWhoseTalosReleaseCannotBeReadAndUpgradesNoNode` | A failed read of a node's Talos release stops the Job, naming the node, and upgrades no node | The same |
+| `TestJob_StopsTheZoneAtANodeThatDoesNotReadReadyAfterItsUpgradeAndUpgradesNoOtherNode` | A node that does not read Ready after its upgrade stops the Job, naming the node, before the zone's next node is upgraded | The same, with the Ready wait of the named node timing out once it runs the pinned Talos |
 | `TestGate_PassesOnceEverythingThatServedAsTheZoneStartedServesAgainAndAnAppAlreadyDegradedStaysSo` | The gate passes once what served as the zone started serves again, and an Application already Degraded then holds no zone | Report bodies |
 | `TestGate_NamesTheCheckAReportAfterTheZoneFails` | The gate names the check that fails: an etcd or OpenBao member that does not serve or is gone, a kit component Application not Healthy and Synced or none listed, or an Application that read Healthy as the zone started and no longer does | The same |
 | `TestGate_FailsOnAReportItCannotRead` | A report the gate cannot read fails it with an error | The same |

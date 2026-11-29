@@ -161,6 +161,7 @@ func (e *Env) faked(cfg robotcluster.Config) robotcluster.Config {
 	cfg.NodeReports = e.nodeReports
 	cfg.StartJob = func(run func()) { with(&e.mu, func() { e.queued = append(e.queued, run) }) }
 	cfg.ImageServerPoll = func() time.Duration { return time.Millisecond }
+	cfg.MintSecrets = testutil.SharedSecrets
 	cfg.EmitProgress = func(_ context.Context, detail string) error {
 		with(&e.mu, func() { e.events = append(e.events, detail) })
 		return nil

@@ -241,9 +241,11 @@ room. It reads each server's figures from that report:
 - The pool's locations are the Hetzner sites it orders servers in. A listed
   type that Hetzner sells in none of them for now still offers its room as
   above, because running out of stock must never remove a scale set or lower
-  a maximum below the runners already running. The cluster reads unhealthy
-  while it lasts, and the health detail names the type. A listed type that
-  Hetzner does not publish at all adds no room, and the detail names it too.
+  a maximum below the runners already running. The cluster's status detail,
+  the sentence the observe gives about the whole cluster, notes the type while
+  it lasts. The health fails only as the end of this section says. A listed
+  type that Hetzner does not publish at all adds no room, and the status
+  detail notes it too.
 - Each dedicated server offers what its node, `robot-<server number>`, last
   reported. A dedicated server no node report names yet adds no room. The
   robot cluster module passes no dedicated server, so a robot cluster's
@@ -267,16 +269,42 @@ A size no server holds renders no scale set, so no scale set ever renders with
 a maximum of 0. A pool of cpx32s alone renders no large scale set, and a
 workflow that names the large label waits for a runner that never starts.
 
-The cluster reads unhealthy in two cases. One is a listed type that holds no
-small job. The other is a room that adds up to no small job at all. In both,
-the cause is `CauseRunnerRoomShort`, the text the runner cluster type in the
-platform catalogue lists as permanent. The health detail names each such type
-with what it offers and what a small job asks.
-The fix is in the cluster block's inputs: list a larger type in
-`cloudPoolServerTypes`, or raise `cloudPoolMax`.
+The cluster reads unhealthy in three cases, all under the cause
+`CauseRunnerRoomShort`, the text the runner cluster type in the platform
+catalogue lists for this failure:
 
-A size no server holds still reads healthy. Its jobs wait at GitHub, with no
-pod in the cluster, so no health line names them.
+1. A size whose scale set renders has no server on sale that holds one of its
+   jobs. A server on sale is a listed type some location of the pool sells
+   now, or a dedicated node that has reported. Its jobs wait, because the pool
+   cannot order a server for them.
+2. A type the pool lists is too small for one small job, such as a cx23.
+3. No server adds room for a small job at all, as when the pool lists only a
+   type Hetzner does not publish.
+
+The health's detail, the text beside its cause, names what a job of the size
+asks and what each server offers. A line about a size starts with the size's
+name, such as `large jobs wait`. The platform stores the cause, a colon and
+the detail cut to 300 bytes in all, and the cause alone takes 281. So the
+first size's name is what the platform's stored copy still shows. When the
+medium and large sizes both fail, that copy names the medium size only, and
+the full detail in the operator's reply names both.
+
+The fix for the second and third cases is in the cluster block's inputs: list
+a larger type in `cloudPoolServerTypes`, or raise `cloudPoolMax`. The first
+case also clears on its own once Hetzner sells a type that holds the size.
+
+Take a pool of at most 20 servers listing cpx32, cx43 and cx53, where a cx43
+holds one large job and a cx53 two. Both keep offering their room while Hetzner is out of stock of
+them, so the large scale set keeps rendering with its maximum of 40. While
+Hetzner sells no cx53, a cx43 on sale still holds a large job, so the cluster
+reads healthy and its status detail notes the cx53. Once Hetzner sells neither
+the cx43 nor the cx53, no server on sale holds a large job. The health then
+fails with a detail that starts `large jobs wait`, while the cpx32 still
+serves the small and medium jobs.
+
+A size no server holds at all renders no scale set, so it still reads
+healthy. Its jobs wait at GitHub, with no pod in the cluster, so no health line
+names them.
 
 ## How each node comes to run the kubelet settings
 
@@ -1303,7 +1331,7 @@ controller starts each later job on the new image.
 | File | What it holds |
 |---|---|
 | `components/runners.go` | `RunnerImage`, `RunnerInputs`, its checks, `Set.WithRunnerServices` and `Set.WithRunners`, which renders one scale set for each size the room holds, and `dockerBridges`, the interfaces Istio reroutes out of a job's pod |
-| `components/runner_sizes.go` | The three `RunnerSize`s, with the CPU and memory each container of a job's pod asks for and is limited to, and `RunnerRoom` with its `MaxRunners` and `Shortfalls` |
+| `components/runner_sizes.go` | The three `RunnerSize`s, with the CPU and memory each container of a job's pod asks for and is limited to, and `RunnerRoom` with its `MaxRunners`, `Shortfalls` and `Notes` |
 | `pools/runners.go` | `pools.RunnerRoom`, which reads each server's room from the pools and the newest node report |
 | `operator/robotcluster/runnerroom.go` | `fillRunnerRoom`, which puts that room on the runner inputs every plane of a subscribe or an observe renders |
 | `runner/Dockerfile` and `runner/tools.txt` | The kit's runner image and the list of the tools it adds |

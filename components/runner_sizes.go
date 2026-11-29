@@ -91,27 +91,72 @@ func (r RunnerRoom) MaxRunners(size RunnerSize) int {
 	return total
 }
 
-// Shortfalls names, with its figures, each Cloud pool type that holds no small job, each one no location of the pool
-// sells now and the room as a whole when it adds up to none, leaving out a larger size no server holds, since its scale
-// set does not render.
+// Shortfalls names, with its figures, each size whose scale set renders while no server on sale holds a job of it, then
+// each Cloud pool type that holds no small job and the room as a whole when it adds up to none; each line about a size
+// starts with its name, since the engine keeps only the first few bytes of a detail.
 func (r RunnerRoom) Shortfalls() []string {
 	var short []string
+	onSale := r.onSale()
+	for _, size := range RunnerSizes {
+		if r.MaxRunners(size) <= 0 || slices.ContainsFunc(onSale, func(s ServerRoom) bool { return size.JobPods(s) > 0 }) {
+			continue
+		}
+		short = append(short, fmt.Sprintf("%s jobs wait: no server on sale holds one, since %s, %s", size.Name, size, r.describeOnSale(onSale)))
+	}
 	for _, t := range r.CloudPoolTypes {
 		if SmallRunner.JobPods(t) == 0 {
 			short = append(short, fmt.Sprintf("the Cloud pool's type %s, and %s, so it holds no job", t, SmallRunner))
-		}
-	}
-	for _, name := range r.NotOffered {
-		if slices.ContainsFunc(r.CloudPoolTypes, func(t ServerRoom) bool { return t.Name == name }) {
-			short = append(short, fmt.Sprintf("the Cloud pool's type %s is on sale in none of the pool's locations, so the pool orders none until Hetzner sells it again, while each scale set's maximum still counts its room", name))
-		} else {
-			short = append(short, fmt.Sprintf("the Cloud pool's type %s is on sale in none of the pool's locations, and Hetzner publishes no such type, so it adds no room", name))
 		}
 	}
 	if r.MaxRunners(SmallRunner) <= 0 {
 		short = append(short, fmt.Sprintf("no server has room for a job, so no scale set renders, since %s, and %s", SmallRunner, r.describe()))
 	}
 	return short
+}
+
+// Notes names each listed type no location of the Cloud pool sells now, which fails no health while a server on sale
+// still holds each rendered size.
+func (r RunnerRoom) Notes() []string {
+	notes := make([]string, 0, len(r.NotOffered))
+	for _, name := range r.NotOffered {
+		if r.offeredType(name) {
+			notes = append(notes, fmt.Sprintf("the Cloud pool's type %s is on sale in none of the pool's locations, so the pool orders none until Hetzner sells it again, while each scale set's maximum still counts its room", name))
+		} else {
+			notes = append(notes, fmt.Sprintf("the Cloud pool's type %s is on sale in none of the pool's locations, and Hetzner publishes no such type, so it adds no room", name))
+		}
+	}
+	return notes
+}
+
+func (r RunnerRoom) offeredType(name string) bool {
+	return slices.ContainsFunc(r.CloudPoolTypes, func(t ServerRoom) bool { return t.Name == name })
+}
+
+// onSale is each Cloud pool type some location of the pool sells now, and each dedicated node, which is never sold out.
+func (r RunnerRoom) onSale() []ServerRoom {
+	servers := make([]ServerRoom, 0, len(r.CloudPoolTypes)+len(r.DedicatedNodes))
+	for _, t := range r.CloudPoolTypes {
+		if !slices.Contains(r.NotOffered, t.Name) {
+			servers = append(servers, t)
+		}
+	}
+	return append(servers, r.DedicatedNodes...)
+}
+
+func (r RunnerRoom) describeOnSale(onSale []ServerRoom) string {
+	described := "and no Cloud pool type is on sale and no dedicated node has reported"
+	if len(onSale) > 0 {
+		each := make([]string, 0, len(onSale))
+		for _, s := range onSale {
+			each = append(each, s.String())
+		}
+		described = "while of the servers on sale " + strings.Join(each, "; ")
+	}
+	unsold := slices.DeleteFunc(slices.Clone(r.NotOffered), func(name string) bool { return !r.offeredType(name) })
+	if len(unsold) == 0 {
+		return described
+	}
+	return fmt.Sprintf("%s, and the pool's locations sell none of %s now", described, strings.Join(unsold, ", "))
 }
 
 func (r RunnerRoom) describe() string {

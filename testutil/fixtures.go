@@ -70,6 +70,10 @@ var CPX32Room = components.ServerRoom{Name: "cpx32", MilliCPU: 3550, Memory: (72
 // shows Talos keeps, which holds three small, two medium and one large job.
 var CX43Room = components.ServerRoom{Name: "cx43", MilliCPU: 7550, Memory: (16384 - 384 - 100 - 465 - 622) << 20, WholeCores: 7}
 
+// CX53Room is what a cx53 offers job pods by the same reckoning as CX43Room, which holds six small, four medium and
+// two large jobs.
+var CX53Room = components.ServerRoom{Name: "cx53", MilliCPU: 15550, Memory: (32768 - 384 - 100 - 465 - 622) << 20, WholeCores: 15}
+
 // RunnerRoom is a Cloud pool of at most cloudPoolMax servers of the types rooms lists, CPX32Room when it lists none.
 func RunnerRoom(cloudPoolMax int, rooms ...components.ServerRoom) components.RunnerRoom {
 	if len(rooms) == 0 {

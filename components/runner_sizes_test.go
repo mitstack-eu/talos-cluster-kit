@@ -151,10 +151,7 @@ func TestRunnerRoom_ShortfallsNameEachTypeThatHoldsNoJobAndARoomThatAddsUpToNone
 		{"a type too small for one job beside one that holds them", testutil.RunnerRoom(20, testutil.CX23Room, testutil.CPX32Room), []string{"cx23", "1550m", "2700Mi", "2450m", "2560Mi"}},
 		{"a pool listing only a type too small for one job", testutil.RunnerRoom(20, testutil.CX23Room), []string{"cx23", "1550m", "no server has room", "at most 20 servers"}},
 		{"a pool of at most no servers and no dedicated node that has reported", testutil.RunnerRoom(0, twoSmallJobs), []string{"no server has room", "at most 0 servers", "cx33 offers 5000m"}},
-		{"a pool whose only type no location sells", components.RunnerRoom{CloudPoolMax: 20, NotOffered: []string{"cx999"}}, []string{"no server has room", "cx999 is on sale in none of the pool's locations"}},
-		{"a pool whose type holds jobs by its published size though no location sells it now",
-			components.RunnerRoom{CloudPoolMax: 20, CloudPoolTypes: []components.ServerRoom{testutil.CX43Room}, NotOffered: []string{"cx43"}},
-			[]string{"cx43 is on sale in none of the pool's locations", "until Hetzner sells it again"}},
+		{"a pool whose only type Hetzner does not publish", components.RunnerRoom{CloudPoolMax: 20, NotOffered: []string{"cx999"}}, []string{"no server has room"}},
 		{"a pool of a negative maximum", testutil.RunnerRoom(-1, twoSmallJobs), []string{"no server has room", "at most -1 servers"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -170,4 +167,62 @@ func TestRunnerRoom_ShortfallsNameEachTypeThatHoldsNoJobAndARoomThatAddsUpToNone
 func TestRunnerRoom_ShortfallsAreNoneForARoomEveryTypeOfWhichHoldsASmallJobThoughNoneHoldsALargeOne(t *testing.T) {
 	assert.Empty(t, testutil.RunnerRoom(20).Shortfalls(), "the shortfalls of a pool of cpx32s")
 	assert.Empty(t, components.RunnerRoom{DedicatedNodes: []components.ServerRoom{tenSmallJobs}}.Shortfalls(), "the shortfalls of a dedicated node alone")
+}
+
+// largeJobNode is a dedicated node that holds one large job.
+var largeJobNode = components.ServerRoom{Name: "robot-1", MilliCPU: 8000, Memory: 14 << 30, WholeCores: 8}
+
+func TestRunnerRoom_ShortfallsLeadWithEachSizeThatRendersAndNoServerOnSaleHoldsAndNameEveryOtherStockGapOnlyAsANote(t *testing.T) {
+	pool := func(notOffered ...string) components.RunnerRoom {
+		room := testutil.RunnerRoom(20, testutil.CX43Room, testutil.CX53Room, testutil.CPX32Room)
+		room.NotOffered = notOffered
+		return room
+	}
+	withNode := pool("cx43", "cx53")
+	withNode.DedicatedNodes = []components.ServerRoom{largeJobNode}
+	onlyCX43 := components.RunnerRoom{CloudPoolMax: 20, CloudPoolTypes: []components.ServerRoom{testutil.CX43Room}, NotOffered: []string{"cx43"}}
+	for _, tc := range []struct {
+		name       string
+		room       components.RunnerRoom
+		leads      string
+		wantShort  []string
+		otherSizes []string
+		wantNotes  []string
+	}{
+		{"cpx32 measured beside a published cx43 and a cx53 Hetzner sells nowhere", pool("cx53"), "", nil, nil,
+			[]string{"cx53 is on sale in none of the pool's locations"}},
+		{"cpx32 measured beside a cx43 Hetzner sells nowhere and a published cx53", pool("cx43"), "", nil, nil,
+			[]string{"cx43 is on sale in none of the pool's locations"}},
+		{"cpx32 measured beside a cx43 and a cx53 Hetzner sells nowhere, so no server on sale holds a large job", pool("cx43", "cx53"),
+			"large jobs wait", []string{"7450m", "13312Mi", "7 whole cores", "cpx32 offers 3550m", "cx43", "cx53"},
+			[]string{"small jobs wait", "medium jobs wait"},
+			[]string{"cx43 is on sale in none of the pool's locations", "cx53 is on sale in none of the pool's locations"}},
+		{"a cx43 and a cx53 Hetzner sells nowhere beside a dedicated node that holds a large job", withNode, "", nil, nil,
+			[]string{"cx43 is on sale in none", "cx53 is on sale in none"}},
+		{"a pool whose one type holds jobs by its published size though no location sells it now", onlyCX43,
+			"small jobs wait", []string{"medium jobs wait", "large jobs wait", "2450m", "cx43"}, nil,
+			[]string{"cx43 is on sale in none of the pool's locations", "until Hetzner sells it again"}},
+		{"a pool of cpx32s beside a type Hetzner does not publish", components.RunnerRoom{CloudPoolMax: 20, CloudPoolTypes: []components.ServerRoom{testutil.CPX32Room}, NotOffered: []string{"cx999"}},
+			"", nil, nil, []string{"cx999 is on sale in none of the pool's locations, and Hetzner publishes no such type"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			short, notes := strings.Join(tc.room.Shortfalls(), "; "), strings.Join(tc.room.Notes(), "; ")
+
+			if tc.leads == "" {
+				assert.Empty(t, short, "a stock gap that leaves every rendered size a server on sale holds no failure")
+			} else {
+				assert.True(t, strings.HasPrefix(short, tc.leads), "the shortfalls lead with the size, so a cut copy names it: %s", short)
+			}
+			for _, want := range tc.wantShort {
+				assert.Contains(t, short, want, "the shortfall names the size's figures and the servers'")
+			}
+			for _, other := range tc.otherSizes {
+				assert.NotContains(t, short, other, "a size a server on sale holds")
+			}
+			for _, want := range tc.wantNotes {
+				assert.Contains(t, notes, want, "the notes name each stock gap")
+			}
+			assert.NotContains(t, short, "is on sale in none", "a stock gap is a note, not a shortfall")
+		})
+	}
 }

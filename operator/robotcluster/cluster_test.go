@@ -21,6 +21,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane/cloudtest"
+	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
 	"github.com/mitstack-eu/talos-cluster-kit/pools"
@@ -42,6 +43,20 @@ func TestNew_PanicsOnAConfigWithoutItsBlockItsBoundaryOrItsWorkerInstall(t *test
 	for name, cfg := range map[string]robotcluster.Config{"block": noBlock, "boundary": noBoundary, "worker install": noInstall} {
 		assert.Panics(t, func() { robotcluster.New(cfg) }, "a Config without its %s", name)
 	}
+}
+
+func TestNewPlane_MintsWithTheConfigsMinterAndLeavesMintingToTheControlPlaneWhenTheConfigSetsNone(t *testing.T) {
+	install := func(context.Context, robotcluster.WorkerInstall) error { return nil }
+	cfg := robotcluster.Config{Block: "test-block", Boundary: "test-boundary", InstallWorker: install}
+	assert.Nil(t, robotcluster.New(cfg).NewPlane(nil, "sub_0a1b2c3d4e5f", "app").MintSecrets, "a Config without a minter leaves the plane minting new keys")
+
+	keys := &nodeconfig.Secrets{}
+	cfg.MintSecrets = func(time.Time) (*nodeconfig.Secrets, error) { return keys, nil }
+	mint := robotcluster.New(cfg).NewPlane(nil, "sub_0a1b2c3d4e5f", "app").MintSecrets
+	require.NotNil(t, mint, "the plane takes the Config's minter")
+	got, err := mint(time.Time{})
+	require.NoError(t, err)
+	assert.Same(t, keys, got)
 }
 
 func TestRobotName_KeepsTheWholeSubscriptionIdSoNoOtherSubscriptionsNameMatches(t *testing.T) {
@@ -384,23 +399,33 @@ func TestConfig_RunnersABlockReturnsAsOneSharedValueKeepTheRoomTheBlockSetWhileT
 	assert.Equal(t, 60, scaleSetMaxima(t, e)["mitstack-ci"], "the small scale set's maximum from the cluster's 20 cx43s")
 }
 
-func TestConfig_RunnersReleaseKeepsEachScaleSetsMaximumWhileHetznerSellsNoListedTypeAndTheObserveNamesEachTypeOffSale(t *testing.T) {
-	e := settledRunners(t, cloudPoolOf("cx43,cx53", 20))
+func TestConfig_RunnersKeepEachMaximumWhileHetznerSellsAListedTypeNowhereAndTheObserveFailsOnlyForASizeNoTypeOnSaleHolds(t *testing.T) {
+	e := settledRunners(t, cloudPoolOf("cpx32,cx43,cx53", 20))
+	members := e.ByRole(pools.RoleCloudWorker)
+	require.Len(t, members, 1, "the Cloud pool's one steady member")
+	require.Equal(t, "cpx32", members[0].ServerType, "the steady member, whose room the report measures")
 	sold := scaleSetMaxima(t, e)
+
+	e.Cloud.SoldOut = []string{"cx53"}
+	e.ReportNodes()
+	oneOff := e.Observe()
+
 	e.Cloud.SoldOut = []string{"cx43", "cx53"}
+	e.EnsureOrWait("the subscribe while Hetzner sells only the cpx32")
+	e.ReportNodes()
+	bothOff := e.Observe()
 
-	e.EnsureOrWait("the subscribe while Hetzner sells neither type")
-	obs := e.Observe()
-
-	assert.Equal(t, map[string]int{"mitstack-ci": 120, "mitstack-ci-medium": 80, "mitstack-ci-large": 40}, sold, "the maxima while Hetzner sells both")
+	assert.Equal(t, map[string]int{"mitstack-ci": 120, "mitstack-ci-medium": 80, "mitstack-ci-large": 40}, sold, "the maxima while Hetzner sells every type")
 	assert.Equal(t, sold, scaleSetMaxima(t, e), "a stock blip lowers no scale set's maximum below its busy runners")
-	assert.Contains(t, obs.StatusDetail, "Argo CD's component Applications hold each of the release's",
-		"the release the cluster renders while Hetzner sells neither type is the one main holds")
-	require.NotNil(t, obs.Unhealthy, "the health while Hetzner sells no listed type: %s", obs.StatusDetail)
-	assert.Equal(t, controlplane.CauseRunnerRoomShort, obs.Unhealthy.Cause, "the health's cause: %s", obs.Unhealthy.Detail)
-	for _, name := range e.Cloud.SoldOut {
-		assert.Contains(t, obs.Unhealthy.Detail, name+" is on sale in none of the pool's locations", "the detail names each type off sale")
-	}
+	require.Equal(t, contract.Present, oneOff.State, "the observe while Hetzner sells no cx53: %s", oneOff.StatusDetail)
+	assert.Nil(t, oneOff.Unhealthy, "the health while a cx43 on sale holds a large job")
+	assert.Contains(t, oneOff.StatusDetail, "cx53 is on sale in none of the pool's locations", "the observe notes the type off sale")
+	require.Equal(t, contract.Present, bothOff.State, "the observe while Hetzner sells only the cpx32: %s", bothOff.StatusDetail)
+	require.NotNil(t, bothOff.Unhealthy, "the health while no type on sale holds a large job: %s", bothOff.StatusDetail)
+	assert.Equal(t, controlplane.CauseRunnerRoomShort, bothOff.Unhealthy.Cause, "the health's cause: %s", bothOff.Unhealthy.Detail)
+	assert.True(t, strings.HasPrefix(bothOff.Unhealthy.Detail, "large jobs wait"), "the detail leads with the large size: %s", bothOff.Unhealthy.Detail)
+	assert.NotContains(t, bothOff.Unhealthy.Detail, "small jobs wait", "a cpx32 on sale holds a small job")
+	assert.NotContains(t, bothOff.Unhealthy.Detail, "medium jobs wait", "a cpx32 on sale holds a medium job")
 }
 
 func reportMeasuring(e *robotclustertest.Env, member string, allocatable map[string]any) {

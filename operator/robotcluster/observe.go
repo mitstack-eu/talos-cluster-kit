@@ -388,6 +388,9 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 	if hosting != "" {
 		detail += ", and " + hosting
 	}
+	if notes := p.RunnerRoomNotes(); notes != "" {
+		detail += "; " + notes
+	}
 	obs := contract.Observation{State: contract.Present, Outputs: outputs, StatusDetail: detail}
 	cause, why, err := p.Unhealthy(ctx, st)
 	if err == nil && cause == "" {

@@ -287,7 +287,7 @@ func TestHetznerAdapter_ReadsTheServersCPUAndDiskMetricsAMinuteAPoint(t *testing
 	}, m.Series["disk.0.bandwidth.write"])
 }
 
-func TestHetznerAdapter_ReadsWhichServerTypesTheLocationCanOrder(t *testing.T) {
+func TestHetznerAdapter_ReadsWhichServerTypesTheLocationCanOrderAndEveryTypeHetznerPublishes(t *testing.T) {
 	api, _ := recordHetzner(t, map[string]string{
 		"GET /server_types": `{"server_types": [
 			{"id": 1, "name": "cx23", "disk": 40, "locations": [{"id": 2, "name": "nbg1", "available": false}, {"id": 3, "name": "hel1", "available": true}]},
@@ -299,6 +299,10 @@ func TestHetznerAdapter_ReadsWhichServerTypesTheLocationCanOrder(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, []controlplane.ServerType{{Name: "cpx22", DiskGB: 80, Cores: 2, MemoryGB: 4}}, types, "the types nbg1 can order with their size")
+	published, err := api.ServerTypes(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, []controlplane.ServerType{{Name: "cx23", DiskGB: 40}, {Name: "cpx22", DiskGB: 80, Cores: 2, MemoryGB: 4}, {Name: "cpx52", DiskGB: 480}},
+		published, "every type Hetzner publishes with its size, whether or not nbg1 sells it")
 }
 
 func TestHetznerAdapter_ReadsTheDiskOfEachSnapshot(t *testing.T) {

@@ -284,8 +284,8 @@ containers:
         value: {{ printf "%q" .Runners.Organization }}
       - name: RUNNER_GROUP
         value: {{ printf "%q" .Runners.Group }}
-      - name: RUNNER_SCALE_SET
-        value: {{ printf "%q" .Runners.ScaleSet }}
+      - name: RUNNER_SCALE_SETS
+        value: {{ printf "%q" .RunnerScaleSets }}
       - name: RUNNERS_NAMESPACE
         value: {{ printf "%q" .RunnersNamespace }}
       - name: RUNNER_TOKEN_FILE

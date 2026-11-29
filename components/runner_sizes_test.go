@@ -152,6 +152,9 @@ func TestRunnerRoom_ShortfallsNameEachTypeThatHoldsNoJobAndARoomThatAddsUpToNone
 		{"a pool listing only a type too small for one job", testutil.RunnerRoom(20, testutil.CX23Room), []string{"cx23", "1550m", "no server has room", "at most 20 servers"}},
 		{"a pool of at most no servers and no dedicated node that has reported", testutil.RunnerRoom(0, twoSmallJobs), []string{"no server has room", "at most 0 servers", "cx33 offers 5000m"}},
 		{"a pool whose only type no location sells", components.RunnerRoom{CloudPoolMax: 20, NotOffered: []string{"cx999"}}, []string{"no server has room", "cx999 is on sale in none of the pool's locations"}},
+		{"a pool whose type holds jobs by its published size though no location sells it now",
+			components.RunnerRoom{CloudPoolMax: 20, CloudPoolTypes: []components.ServerRoom{testutil.CX43Room}, NotOffered: []string{"cx43"}},
+			[]string{"cx43 is on sale in none of the pool's locations", "until Hetzner sells it again"}},
 		{"a pool of a negative maximum", testutil.RunnerRoom(-1, twoSmallJobs), []string{"no server has room", "at most -1 servers"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

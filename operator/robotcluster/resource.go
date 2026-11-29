@@ -312,6 +312,9 @@ func readConvergence(ctx context.Context, plane controlplane.Plane, req ensureRe
 	if err != nil {
 		return convergence{}, err
 	}
+	if err := fillRunnerRoom(ctx, plane, req.d, st, req.reports); err != nil {
+		return convergence{}, err
+	}
 	repo, err := req.gh.Read(ctx)
 	if err != nil {
 		return convergence{}, err

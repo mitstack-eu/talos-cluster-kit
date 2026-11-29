@@ -2,8 +2,9 @@ package robotcluster_test
 
 // A cluster needs its operator's id, boundary and worker install, names to replace only the nodes and Cloud workers a
 // request names that the cluster runs, refuses a control-plane size its block declares no servers for or the running
-// cluster was not subscribed with, rolls out the runner services its operator's Config asks for and the signature
-// policy of the signer list a request names, and builds its gateway forwarding the ports its operator's Config names.
+// cluster was not subscribed with, rolls out the runner services its operator's Config asks for with each scale set's
+// maximum from its servers' room, and the signature policy of the signer list a request names, and builds its gateway
+// forwarding the ports its operator's Config names.
 
 import (
 	"context"
@@ -227,6 +228,7 @@ const (
 	dindImage   = "docker.io/library/docker:29.10.0-dind@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c"
 )
 
+// sharedPool is the runners of a block that sets a room of its own, which the module replaces with its servers' room.
 func sharedPool(contract.Desired) (*components.RunnerInputs, error) {
 	return &components.RunnerInputs{Organization: robotclustertest.Owner, Group: "mitstack-shared", ScaleSet: "mitstack-ci",
 		RunnerImage: runnerImage, DindImage: dindImage, Room: testutil.RunnerRoom(4), LeaseResource: "github.runner-cluster"}, nil
@@ -275,6 +277,159 @@ func TestConfig_RunnersPutsTheRunnerServicesInTheReleaseTheClusterRollsOutAndACo
 			}
 		})
 	}
+}
+
+func cloudPoolOf(types string, most int) robotclustertest.Option {
+	return func(e *robotclustertest.Env) {
+		e.Params["cloudPoolServerTypes"], e.Params["cloudPoolMax"] = types, fmt.Sprint(most)
+	}
+}
+
+func scaleSetMaxima(t *testing.T, e *robotclustertest.Env) map[string]int {
+	t.Helper()
+	maxima := map[string]int{}
+	for file, content := range e.GitHub.RepoFiles(e.Repo()) {
+		if !strings.HasSuffix(file, ".yaml") {
+			continue
+		}
+		for _, doc := range testutil.Documents(t, []byte(content)) {
+			if doc["kind"] != "AutoscalingRunnerSet" {
+				continue
+			}
+			name := fmt.Sprint(testutil.Field(t, doc, "metadata", "name"))
+			most, ok := testutil.Field(t, doc, "spec", "maxRunners").(int)
+			require.True(t, ok, "the scale set %s's maxRunners is a whole number", name)
+			maxima[name] = most
+		}
+	}
+	return maxima
+}
+
+func settledRunners(t *testing.T, opts ...robotclustertest.Option) *robotclustertest.Env {
+	t.Helper()
+	e := robotclustertest.New(t, cloudOnlySub, append([]robotclustertest.Option{cloudOnly, withRunners(sharedPool)}, opts...)...)
+	obs, err := e.Settle()
+	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	e.EnsureOrWait("the subscribe that carries the release")
+	return e
+}
+
+func TestConfig_RunnersScaleSetsTakeTheirMaximaFromThePublishedRoomOfThePoolsTypesAndTheObserveNamesATypeThatHoldsNoSmallJob(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		pool      robotclustertest.Option
+		want      map[string]int
+		shortType string
+	}{
+		{"a pool of at most 20 cx43s, each holding three small jobs, two medium or one large", cloudPoolOf("cx43", 20),
+			map[string]int{"mitstack-ci": 60, "mitstack-ci-medium": 40, "mitstack-ci-large": 20}, ""},
+		{"a pool of at most 6 cpx32s, each holding one small job or one medium and no large", cloudPoolOf("cpx32", 6),
+			map[string]int{"mitstack-ci": 6, "mitstack-ci-medium": 6}, ""},
+		{"a pool of cpx22s, whose one whole core for jobs holds no job, so no scale set renders and its room adds up to none",
+			cloudPoolOf("cpx22", 20), map[string]int{}, "cpx22"},
+		{"a pool listing cx43s and cpx22s, whose cpx22s' one whole core for jobs holds no small job", cloudPoolOf("cx43,cpx22", 20),
+			map[string]int{"mitstack-ci": 60, "mitstack-ci-medium": 40, "mitstack-ci-large": 20}, "cpx22"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := settledRunners(t, tc.pool)
+
+			maxima := scaleSetMaxima(t, e)
+			e.ReportNodes()
+			obs := e.Observe()
+
+			assert.Equal(t, tc.want, maxima, "the most runners each scale set runs, with %s", tc.name)
+			require.Equal(t, contract.Present, obs.State, "the observe: %s", obs.StatusDetail)
+			if tc.shortType == "" {
+				if obs.Unhealthy != nil {
+					assert.NotEqual(t, controlplane.CauseRunnerRoomShort, obs.Unhealthy.Cause, "the health with %s: %s", tc.name, obs.Unhealthy.Detail)
+				}
+				return
+			}
+			require.NotNil(t, obs.Unhealthy, "the health with %s", tc.name)
+			assert.Equal(t, controlplane.CauseRunnerRoomShort, obs.Unhealthy.Cause)
+			assert.Contains(t, obs.Unhealthy.Detail, "the Cloud pool's type "+tc.shortType, "the detail names the type and its figures")
+		})
+	}
+}
+
+// roomless is the shared pool's runners of a block that sets no room of its own.
+func roomless(d contract.Desired) (*components.RunnerInputs, error) {
+	in, err := sharedPool(d)
+	if err != nil {
+		return nil, err
+	}
+	in.Room = components.RunnerRoom{}
+	return in, nil
+}
+
+func TestConfig_RunnersThatSetNoRoomRenderTheSmallScaleSetFromTheCloudPoolsRoomWhileNoNodeReportHasArrived(t *testing.T) {
+	e := robotclustertest.New(t, cloudOnlySub, cloudOnly, cloudPoolOf("cx43", 20), withRunners(roomless))
+	obs, err := e.Settle()
+	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	e.Reports = nil
+
+	e.EnsureOrWait("the subscribe while no node report has arrived")
+	maxima := scaleSetMaxima(t, e)
+
+	assert.Equal(t, 60, maxima["mitstack-ci"], "the small scale set's maximum, 20 cx43s of three small jobs each, among %v", maxima)
+}
+
+func TestConfig_RunnersABlockReturnsAsOneSharedValueKeepTheRoomTheBlockSetWhileTheClusterRendersItsServersRoom(t *testing.T) {
+	shared, err := sharedPool(contract.Desired{})
+	require.NoError(t, err)
+
+	e := settledRunners(t, cloudPoolOf("cx43", 20), withRunners(func(contract.Desired) (*components.RunnerInputs, error) { return shared, nil }))
+
+	assert.Equal(t, testutil.RunnerRoom(4), shared.Room, "a block's shared runners carry no request's room into the next")
+	assert.Equal(t, 60, scaleSetMaxima(t, e)["mitstack-ci"], "the small scale set's maximum from the cluster's 20 cx43s")
+}
+
+func TestConfig_RunnersReleaseKeepsEachScaleSetsMaximumWhileHetznerSellsNoListedTypeAndTheObserveNamesEachTypeOffSale(t *testing.T) {
+	e := settledRunners(t, cloudPoolOf("cx43,cx53", 20))
+	sold := scaleSetMaxima(t, e)
+	e.Cloud.SoldOut = []string{"cx43", "cx53"}
+
+	e.EnsureOrWait("the subscribe while Hetzner sells neither type")
+	obs := e.Observe()
+
+	assert.Equal(t, map[string]int{"mitstack-ci": 120, "mitstack-ci-medium": 80, "mitstack-ci-large": 40}, sold, "the maxima while Hetzner sells both")
+	assert.Equal(t, sold, scaleSetMaxima(t, e), "a stock blip lowers no scale set's maximum below its busy runners")
+	assert.Contains(t, obs.StatusDetail, "Argo CD's component Applications hold each of the release's",
+		"the release the cluster renders while Hetzner sells neither type is the one main holds")
+	require.NotNil(t, obs.Unhealthy, "the health while Hetzner sells no listed type: %s", obs.StatusDetail)
+	assert.Equal(t, controlplane.CauseRunnerRoomShort, obs.Unhealthy.Cause, "the health's cause: %s", obs.Unhealthy.Detail)
+	for _, name := range e.Cloud.SoldOut {
+		assert.Contains(t, obs.Unhealthy.Detail, name+" is on sale in none of the pool's locations", "the detail names each type off sale")
+	}
+}
+
+func reportMeasuring(e *robotclustertest.Env, member string, allocatable map[string]any) {
+	e.T.Helper()
+	report := e.Report()
+	for _, node := range report["nodes"].([]map[string]any) {
+		if node["name"] == member {
+			node["allocatable"] = allocatable
+		}
+	}
+	e.Now = e.Now.Add(time.Minute)
+	e.SendReport(report)
+}
+
+func TestConfig_RunnersScaleSetsTakeTheRoomANodeReportMeasuresOfAPoolMemberAndTheObserveReadsThatRoomRolledOut(t *testing.T) {
+	e := settledRunners(t, cloudPoolOf("cx43", 20))
+	members := e.ByRole(pools.RoleCloudWorker)
+	require.Len(t, members, 1, "the Cloud pool's one steady member")
+	cpx32Offers := map[string]any{"cpu": "3950m", "memory": "7712Mi", "pods": "110"}
+	reportMeasuring(e, members[0].Name, cpx32Offers)
+
+	e.EnsureOrWait("the subscribe after the report measures the cx43")
+	e.Progress()
+	reportMeasuring(e, members[0].Name, cpx32Offers)
+	obs := e.Observe()
+
+	assert.Equal(t, map[string]int{"mitstack-ci": 20, "mitstack-ci-medium": 20}, scaleSetMaxima(t, e),
+		"20 servers, each a cx43 the report measures offering a cpx32's 3950m and 7712Mi")
+	assert.Equal(t, contract.Present, obs.State, "the observe reads the room the subscribe rolled out: %s", obs.StatusDetail)
 }
 
 func withGatewayEgressPorts(ports []int) robotclustertest.Option {

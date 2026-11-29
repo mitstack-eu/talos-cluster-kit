@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,8 +22,18 @@ const runnersSubscription = "sub_runners0001"
 
 var sweptAt = time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC)
 
-// sweepReport is a node report received at, carrying runners as its runners member, or none when runners is nil.
-func sweepReport(t *testing.T, at time.Time, runners map[string]any) observe.NodeReport {
+// sweepReport is a node report received at, whose runners member lists one entry for each scale set, or which carries
+// none when no entry is given.
+func sweepReport(t *testing.T, at time.Time, scaleSets ...map[string]any) observe.NodeReport {
+	t.Helper()
+	if scaleSets == nil {
+		return reportOfRunners(t, at, nil)
+	}
+	return reportOfRunners(t, at, scaleSets)
+}
+
+// reportOfRunners is a node report received at carrying runners as its runners member, or none when runners is nil.
+func reportOfRunners(t *testing.T, at time.Time, runners any) observe.NodeReport {
 	t.Helper()
 	body := map[string]any{"subscriptionId": runnersSubscription, "nodes": []any{}}
 	if runners != nil {
@@ -55,6 +67,17 @@ func refused(name string, id, status int, message string) map[string]any {
 	return map[string]any{"name": name, "id": id, "status": status, "message": message}
 }
 
+// mediumSweep and largeSweep are entry as the sweep writes it for the medium and the large size's scale set.
+func mediumSweep(entry map[string]any) map[string]any { return ofScaleSet(entry, "mitstack-ci-medium") }
+
+func largeSweep(entry map[string]any) map[string]any { return ofScaleSet(entry, "mitstack-ci-large") }
+
+func ofScaleSet(entry map[string]any, scaleSet string) map[string]any {
+	entry = maps.Clone(entry)
+	entry["scaleSet"] = scaleSet
+	return entry
+}
+
 func TestCluster_RunnersProblemNamesEachRunnerTheNewestReportsSweepCouldNotRemoveOrWhyItReadNone(t *testing.T) {
 	cleanSweep := map[string]any{"scaleSet": "mitstack-ci", "listed": 3, "removed": []any{"mitstack-ci-runner-tlmgf"}, "unremoved": []any{},
 		"busy": []any{}, "deferred": 0, "unlisted": 0}
@@ -67,6 +90,10 @@ func TestCluster_RunnersProblemNamesEachRunnerTheNewestReportsSweepCouldNotRemov
 		"busy": []any{}, "deferred": 0, "unlisted": 0}
 	emptySweep := map[string]any{"scaleSet": "mitstack-ci", "listed": 2, "removed": []any{}, "unremoved": []any{}, "busy": []any{}, "deferred": 0, "unlisted": 0}
 	pastPagesSweep := map[string]any{"scaleSet": "mitstack-ci", "listed": 0, "removed": []any{}, "unremoved": []any{}, "busy": []any{}, "deferred": 0, "unlisted": 5}
+	mediumRemoved := map[string]any{"scaleSet": "mitstack-ci", "listed": 1, "removed": []any{"mitstack-ci-medium-runner-tlmgf"}, "unremoved": []any{},
+		"busy": []any{}, "deferred": 0, "unlisted": 0}
+	largeBusy := map[string]any{"scaleSet": "mitstack-ci", "listed": 1, "removed": []any{}, "unremoved": []any{},
+		"busy": []any{"mitstack-ci-large-runner-tlmgf"}, "deferred": 1, "unlisted": 0}
 	cases := map[string]struct {
 		runsNone   bool
 		runnersErr error
@@ -98,7 +125,7 @@ func TestCluster_RunnersProblemNamesEachRunnerTheNewestReportsSweepCouldNotRemov
 			reports: []observe.NodeReport{sweepReport(t, sweptAt, map[string]any{"scaleSet": "mitstack-ci", "unread": "GitHub answered 401 to the runner list: Bad credentials"})},
 			named:   []string{"GitHub answered 401 to the runner list: Bad credentials"}},
 		"a sweep that read three pages while GitHub lists more runners reads unhealthy naming how many it left unread": {
-			reports: []observe.NodeReport{sweepReport(t, sweptAt, pastPagesSweep)}, named: []string{"5 more runners", "mitstack-ci"}},
+			reports: []observe.NodeReport{sweepReport(t, sweptAt, pastPagesSweep)}, named: []string{"5 more runners", "acme-ci-runners"}},
 		"a sweep with a refusal and runners past its pages names only the runners past its pages, since a refusal leaves health unchanged": {
 			reports: []observe.NodeReport{sweepReport(t, sweptAt, map[string]any{"scaleSet": "mitstack-ci", "listed": 2, "removed": []any{}, "busy": []any{},
 				"deferred": 0, "unlisted": 7, "unremoved": []any{refused("mitstack-ci-runner-tlmgf", 21, 403, "Resource not accessible by integration")}})},
@@ -113,7 +140,24 @@ func TestCluster_RunnersProblemNamesEachRunnerTheNewestReportsSweepCouldNotRemov
 		"a sweep that names neither how many runners it listed nor why it listed none reads unhealthy": {
 			reports: []observe.NodeReport{sweepReport(t, sweptAt, map[string]any{"scaleSet": "mitstack-ci"})}, named: []string{"how many runners it listed"}},
 		"a report from a kit that sweeps nothing reads unhealthy, since the cluster runs a scale set": {
-			reports: []observe.NodeReport{sweepReport(t, sweptAt, nil)}, named: []string{"carries no runner sweep"}},
+			reports: []observe.NodeReport{sweepReport(t, sweptAt)}, named: []string{"carries no runner sweep"}},
+		"a sweep that read each size's scale set and removed every offline runner reads no problem": {
+			reports: []observe.NodeReport{sweepReport(t, sweptAt, cleanSweep, mediumSweep(emptySweep), largeSweep(emptySweep))}},
+		"a medium runner the newest sweep and an older sweep both removed reads unhealthy naming it and its scale set": {
+			reports: []observe.NodeReport{sweepReport(t, sweptAt.Add(-5*time.Minute), emptySweep, mediumSweep(mediumRemoved)),
+				sweepReport(t, sweptAt, emptySweep, mediumSweep(mediumRemoved))},
+			named: []string{"mitstack-ci-medium-runner-tlmgf", "mitstack-ci-medium", "removal"}},
+		"a large runner the sweeps half an hour apart both read busy with no pod reads unhealthy naming it and its scale set": {
+			reports: []observe.NodeReport{sweepReport(t, sweptAt.Add(-30*time.Minute), emptySweep, largeSweep(largeBusy)),
+				sweepReport(t, sweptAt, emptySweep, largeSweep(largeBusy))},
+			named: []string{"mitstack-ci-large-runner-tlmgf", "mitstack-ci-large", "busy", "30 minutes"}},
+		"a sweep of each size's scale set and of one the cluster does not run reads unhealthy naming that one": {
+			reports: []observe.NodeReport{sweepReport(t, sweptAt, cleanSweep, mediumSweep(emptySweep),
+				map[string]any{"scaleSet": "mitstack-ci-huge", "listed": 0, "removed": []any{}, "unremoved": []any{}, "busy": []any{}, "deferred": 0, "unlisted": 0})},
+			named: []string{`"mitstack-ci-huge"`, `"mitstack-ci-large"`}},
+		"a report from a kit whose runners member is the small scale set's one object reads as that scale set's sweep": {
+			reports: []observe.NodeReport{reportOfRunners(t, sweptAt.Add(-5*time.Minute), cleanSweep), reportOfRunners(t, sweptAt, cleanSweep)},
+			named:   []string{"mitstack-ci-runner-tlmgf", "removal"}},
 		"a cluster that has sent no report yet reads unhealthy": {named: []string{"no node report"}},
 		"a newest full report older than three report intervals reads unhealthy naming when it was received": {
 			reports: []observe.NodeReport{sweepReport(t, sweptAt.Add(-10*time.Minute), cleanSweep), failedReport(t, sweptAt.Add(5*time.Minute))},
@@ -151,6 +195,16 @@ func TestCluster_RunnersProblemNamesEachRunnerTheNewestReportsSweepCouldNotRemov
 			}
 		})
 	}
+}
+
+func TestCluster_RunnersProblemNamesWhyTheSweepReadNoneOnceThoughEachScaleSetsEntryCarriesIt(t *testing.T) {
+	unread := map[string]any{"scaleSet": "mitstack-ci", "unread": "GitHub answered 401 to the runner list: Bad credentials"}
+	cluster := sweepingCluster(&components.RunnerInputs{Group: "acme-ci-runners", ScaleSet: "mitstack-ci"}, nil,
+		[]observe.NodeReport{sweepReport(t, sweptAt, unread, mediumSweep(unread), largeSweep(unread))}, nil)
+
+	problem := cluster.RunnersProblem(context.Background(), contract.Desired{Identity: contract.Identity{SubscriptionID: runnersSubscription}})
+
+	assert.Equal(t, 1, strings.Count(problem, "Bad credentials"), problem)
 }
 
 func TestCluster_RunnersProblemNamesANewestReportThatIsNotTheNodeReportsJSON(t *testing.T) {

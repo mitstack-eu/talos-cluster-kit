@@ -23,6 +23,8 @@ type API interface {
 	CreateServers(ctx context.Context, specs ...ServerSpec) ([]Server, error)
 	// AvailableServerTypes lists the server types Hetzner reads as orderable in location now, each with its disk.
 	AvailableServerTypes(ctx context.Context, location string) ([]ServerType, error)
+	// ServerTypes lists every server type Hetzner publishes, whether or not any location sells it now.
+	ServerTypes(ctx context.Context) ([]ServerType, error)
 	// ServerStarted reports whether Hetzner has finished powering the server on at least once.
 	ServerStarted(ctx context.Context, id int64) (bool, error)
 	// RunningAction names the command of the action Hetzner still runs on the server, empty when it runs none.
@@ -340,10 +342,26 @@ func (a *hcloudAPI) AvailableServerTypes(ctx context.Context, location string) (
 		if slices.ContainsFunc(t.Locations, func(l hcloud.ServerTypeLocation) bool {
 			return l.Available && l.Location != nil && l.Location.Name == location
 		}) {
-			orderable = append(orderable, ServerType{Name: t.Name, DiskGB: float64(t.Disk), Cores: t.Cores, MemoryGB: float64(t.Memory)})
+			orderable = append(orderable, serverTypeOf(t))
 		}
 	}
 	return orderable, nil
+}
+
+func (a *hcloudAPI) ServerTypes(ctx context.Context) ([]ServerType, error) {
+	types, err := a.client.ServerType.All(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("listing server types: %w", err)
+	}
+	published := make([]ServerType, 0, len(types))
+	for _, t := range types {
+		published = append(published, serverTypeOf(t))
+	}
+	return published, nil
+}
+
+func serverTypeOf(t *hcloud.ServerType) ServerType {
+	return ServerType{Name: t.Name, DiskGB: float64(t.Disk), Cores: t.Cores, MemoryGB: float64(t.Memory)}
 }
 
 func (a *hcloudAPI) ServerStarted(ctx context.Context, id int64) (bool, error) {

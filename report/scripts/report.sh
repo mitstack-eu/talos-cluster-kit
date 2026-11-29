@@ -19,16 +19,17 @@
 # last runs, newest Job with its events and kept summaries, and a checks member naming each check of the platform's
 # verdict, signed with a token the API server mints for the body through block-kit's token-request.sh in
 # REPORT_PROOF_SCRIPT.
-# With RUNNERS_ORGANIZATION set, it also removes each idle runner of RUNNER_SCALE_SET in the runner group RUNNER_GROUP
-# that GitHub lists offline with no pod or EphemeralRunner behind it in RUNNERS_NAMESPACE, with the leased token in
-# RUNNER_TOKEN_FILE, and its runners member names each removal and each refusal. Its watcher member says whether the
-# watcher's Deployment has a ready pod.
+# With RUNNERS_ORGANIZATION set, it also removes each idle runner of each scale set RUNNER_SCALE_SETS names in the runner
+# group RUNNER_GROUP that GitHub lists offline with no pod or EphemeralRunner behind it in RUNNERS_NAMESPACE, with the
+# leased token in RUNNER_TOKEN_FILE, and its runners member names each removal and each refusal in one entry for each
+# scale set.
+# Its watcher member says whether the watcher's Deployment has a ready pod.
 # With the argument watch, it watches the pods in RUNNERS_NAMESPACE and posts one report a quiet
 # REPORT_GATHER_QUIET_SECONDS after a pod no node can take, gathering those that arrive together for at most
 # REPORT_GATHER_MOST_SECONDS, opens the watch again when it ends cleanly, and exits when the watch or a report fails.
 # When a read, the body or the token request fails or times out, it posts an unsigned report whose error names it
 # instead, then exits non-zero.
-# Usage: REPORT_URL=<https url> SUBSCRIPTION_ID=<id> HOST_IP=<this pod's node> REPORT_PROOF_SCRIPT=<script> MESH_PROBE_URL=<target's url> MESH_PROBE_ANSWER=<its answer> MESH_PROBE_IDENTITY=<its SPIFFE id> MESH_PROBE_CONFIGMAP=<namespace/name> OPENBAO_MEMBERS="<name>=<https url> ..." OPENBAO_CA_FILE=<pem> [DATABASE_CA_FILE=<pem>] ARGOCD_URL=<https url> GATEWAYS="<address> ..." EGRESS_URL=<https url> [POD_NAMESPACE=mitstack-node] [REPORT_TOKEN_FILE=/var/run/mitstack/token] [REPORT_READ_SECONDS=21] [RUNNERS_ORGANIZATION=<org> RUNNER_GROUP=<name> RUNNER_SCALE_SET=<name> RUNNERS_NAMESPACE=<namespace> RUNNER_TOKEN_FILE=<file> GITHUB_API_URL=<https url>] [REPORT_GATHER_QUIET_SECONDS=1] [REPORT_GATHER_MOST_SECONDS=10] report.sh [watch]
+# Usage: REPORT_URL=<https url> SUBSCRIPTION_ID=<id> HOST_IP=<this pod's node> REPORT_PROOF_SCRIPT=<script> MESH_PROBE_URL=<target's url> MESH_PROBE_ANSWER=<its answer> MESH_PROBE_IDENTITY=<its SPIFFE id> MESH_PROBE_CONFIGMAP=<namespace/name> OPENBAO_MEMBERS="<name>=<https url> ..." OPENBAO_CA_FILE=<pem> [DATABASE_CA_FILE=<pem>] ARGOCD_URL=<https url> GATEWAYS="<address> ..." EGRESS_URL=<https url> [POD_NAMESPACE=mitstack-node] [REPORT_TOKEN_FILE=/var/run/mitstack/token] [REPORT_READ_SECONDS=21] [RUNNERS_ORGANIZATION=<org> RUNNER_GROUP=<name> RUNNER_SCALE_SETS="<name> ..." RUNNERS_NAMESPACE=<namespace> RUNNER_TOKEN_FILE=<file> GITHUB_API_URL=<https url>] [REPORT_GATHER_QUIET_SECONDS=1] [REPORT_GATHER_MOST_SECONDS=10] report.sh [watch]
 # It exists so the platform sees a cluster it never dials into, as ADR 0072 requires, with os:reader and no Secret right.
 set -euo pipefail
 
@@ -171,7 +172,7 @@ sweep_runners() {
   : > "$work/runners.json"
   [ -n "${RUNNERS_ORGANIZATION:-}" ] || return 0
   sweep_reading unread "the runner sweep ended before it finished, and the report log holds why"
-  : "${RUNNER_SCALE_SET:?names the runner scale set the sweep removes runners of}" "${RUNNER_TOKEN_FILE:?names the file of the leased GitHub token}"
+  : "${RUNNER_SCALE_SETS:?names the runner scale sets the sweep removes runners of}" "${RUNNER_TOKEN_FILE:?names the file of the leased GitHub token}"
   : "${RUNNER_GROUP:?names the runner group the scale set registers in}" "${RUNNERS_NAMESPACE:?names the namespace ARC runs the runners in}"
   : "${GITHUB_API_URL:?names the GitHub API}"
   if [ ! -s "$RUNNER_TOKEN_FILE" ]; then
@@ -187,9 +188,11 @@ sweep_runners() {
   remove_stale_runners
 }
 
-# sweep_reading KEY TEXT writes a runners member holding the scale set and, under KEY, why the sweep removed nothing.
+# sweep_reading KEY TEXT writes a runners member holding, for each scale set, its name and, under KEY, why the sweep
+# removed nothing.
 sweep_reading() {
-  jq -c -n --arg scale_set "${RUNNER_SCALE_SET:-}" --arg key "$1" --arg text "$2" '{scaleSet: $scale_set, ($key): $text}' \
+  jq -c -n --arg scale_sets "${RUNNER_SCALE_SETS:-}" --arg key "$1" --arg text "$2" \
+    '[$scale_sets | splits(" +") | select(. != "") | {scaleSet: ., ($key): $text}]' \
     > "$work/runners.next" && mv "$work/runners.next" "$work/runners.json"
 }
 
@@ -276,21 +279,27 @@ read_runner_holds() {
 # remove_stale_runners skips a busy runner, removes one at a time and stops at a rate limit, since GitHub refuses a
 # runner holding a job and asks clients to call one at a time and to stop calling once limited.
 remove_stale_runners() {
-  local runner picked=() prefix=$RUNNER_SCALE_SET-runner- pattern
-  pattern="^${prefix:0:generated_name_prefix_max}[$generated_name_chars]{$generated_name_suffix_length}\$"
-  # The first line counts what the sweep read, and each line after it is a runner to remove. The start moves on by the
-  # removal cap every five minutes, so runners GitHub keeps refusing cannot starve the rest.
-  if ! jq -c -n --arg pattern "$pattern" --rawfile held "$work/runner-holds.names" \
-      --argjson most "$runner_removals_max" --argjson run "$(($(date +%s) / 300))" '
+  local runner picked=() scale_set prefix patterns=()
+  for scale_set in $RUNNER_SCALE_SETS; do
+    prefix=$scale_set-runner-
+    patterns+=("$scale_set" "^${prefix:0:generated_name_prefix_max}[$generated_name_chars]{$generated_name_suffix_length}\$")
+  done
+  # The first line counts what the sweep read of each scale set, and each line after it is a runner to remove. The
+  # removal cap holds across every scale set, and its start moves on by the cap every five minutes, so runners GitHub
+  # keeps refusing cannot starve the rest.
+  if ! jq -c -n --rawfile held "$work/runner-holds.names" --argjson most "$runner_removals_max" \
+      --argjson run "$(($(date +%s) / 300))" --args '
       ($held | split("\n")) as $names
       | [inputs] as $all
-      | [$all[] | select((.name | type) == "string" and (.name | test($pattern)))] as $listed
-      | [$listed[] | select(.status == "offline" and (.id | type) == "number" and (.name | IN($names[]) | not))
-        | if (.busy | type) == "boolean" then . else error("GitHub lists the offline runner \(.name) with a busy that is neither true nor false") end] as $stale
-      | [$stale[] | select(.busy | not) | {id, name}] as $idle | ($idle | length) as $n
-      | {read: ($all | length), listed: ($listed | length), idle: $n, busy: [$stale[] | select(.busy) | .name]},
+      | [range(0; $ARGS.positional | length; 2) as $i | {scaleSet: $ARGS.positional[$i], pattern: $ARGS.positional[$i + 1]}
+        | .pattern as $pattern | .listed = [$all[] | select((.name | type) == "string" and (.name | test($pattern)))]] as $sets
+      | [$sets[] | .scaleSet as $set | .listed[] | select(.status == "offline" and (.id | type) == "number" and (.name | IN($names[]) | not))
+        | if (.busy | type) == "boolean" then . + {scaleSet: $set} else error("GitHub lists the offline runner \(.name) with a busy that is neither true nor false") end] as $stale
+      | [$stale[] | select(.busy | not) | {id, name, scaleSet}] as $idle | ($idle | length) as $n
+      | {read: ($all | length), sets: [$sets[] | .scaleSet as $set | {scaleSet: $set, listed: (.listed | length),
+          idle: ([$idle[] | select(.scaleSet == $set)] | length), busy: [$stale[] | select(.scaleSet == $set and .busy) | .name]}]},
         if $n == 0 then empty else (($run * $most) % $n) as $start | ($idle[$start:] + $idle[:$start])[:$most][] end' \
-      "$work/github-runners.jsonl" > "$work/sweep.jsonl" 2> "$work/sweep.err"; then
+      "${patterns[@]}" < "$work/github-runners.jsonl" > "$work/sweep.jsonl" 2> "$work/sweep.err"; then
     sweep_reading unread "jq could not pick the runners to remove: $(tail -c 256 "$work/sweep.err")"
     return 0
   fi
@@ -301,18 +310,18 @@ remove_stale_runners() {
     if rate_limited "$work/removal.answer"; then break; fi
   done
   # GitHub answers 404 for a runner it no longer lists, as when ARC removed it after the list.
-  jq -c -n --arg scale_set "$RUNNER_SCALE_SET" --argjson sweep "${picked[0]}" --slurpfile removals "$work/removals.jsonl" \
+  jq -c -n --argjson sweep "${picked[0]}" --slurpfile removals "$work/removals.jsonl" \
     --slurpfile page "$work/runners-page.json" '
     def gone: .status == 204 or .status == 404;
-    {
-      scaleSet: $scale_set,
-      listed: $sweep.listed,
-      removed: [$removals[] | select(gone) | .name],
-      unremoved: [$removals[] | select(gone | not)],
-      busy: $sweep.busy,
-      deferred: (($sweep.busy | length) + $sweep.idle - ($removals | length)),
+    [$sweep.sets[] | .scaleSet as $set | [$removals[] | select(.scaleSet == $set) | del(.scaleSet)] as $asked | {
+      scaleSet: $set,
+      listed: .listed,
+      removed: [$asked[] | select(gone) | .name],
+      unremoved: [$asked[] | select(gone | not)],
+      busy: .busy,
+      deferred: ((.busy | length) + .idle - ($asked | length)),
       unlisted: ([$page[0].total_count - $sweep.read, 0] | max)
-    }' > "$work/runners.next" && mv "$work/runners.next" "$work/runners.json"
+    }]' > "$work/runners.next" && mv "$work/runners.next" "$work/runners.json"
 }
 
 # remove_runner RUNNER asks GitHub to remove one runner and prints it with GitHub's status and message.

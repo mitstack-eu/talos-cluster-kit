@@ -619,7 +619,7 @@ func TestRelease_APlaneWithRunnersCarriesTheRunnerTokenSecretTheLeaseCronJobOffB
 	reportEnv := testutil.ContainerEnv(t, testutil.Field(t, testutil.Named(t, testutil.Documents(t, testutil.Manifest(t, "mitstack-node-report", release.Components).Bytes),
 		"CronJob", "mitstack-node-report"), "spec", "jobTemplate", "spec", "template", "spec", "containers", "0"))
 	assert.Equal(t, "acme-org", reportEnv["RUNNERS_ORGANIZATION"], "the report sweeps the runners of the plane's organisation")
-	assert.Equal(t, "mitstack-ci", reportEnv["RUNNER_SCALE_SET"], "and of its scale set")
+	assert.Equal(t, "mitstack-ci mitstack-ci-medium mitstack-ci-large", reportEnv["RUNNER_SCALE_SETS"], "and of each size's scale set")
 	lease := testutil.Named(t, docs, "CronJob", "mitstack-runner-lease")
 	assert.Equal(t, "mitstack-node", testutil.Field(t, lease, "metadata", "namespace"))
 	assert.Equal(t, "*/30 * * * *", testutil.Field(t, lease, "spec", "schedule"), "twice in the hour a token lives")

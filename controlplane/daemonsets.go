@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"sync"
 
 	"go.yaml.in/yaml/v4"
 
@@ -25,12 +26,37 @@ func (p Plane) DaemonSetPods() ([]report.WaitingPod, error) {
 	}
 	var pods []report.WaitingPod
 	for _, m := range slices.Concat(set.Served, set.Inline, telemetry) {
-		found, err := daemonSetPods(m)
+		found, err := daemonSetPodsOf(m)
 		if err != nil {
 			return nil, err
 		}
 		pods = append(pods, found...)
 	}
+	return pods, nil
+}
+
+// manifestDaemonSetPods keeps each manifest's decoded DaemonSet pods keyed by its bytes across requests, since a plane
+// with runners would otherwise decode every manifest on each request, and hashing a map key costs far less than a
+// digest of the release's megabytes on every request.
+var manifestDaemonSetPods = struct {
+	sync.RWMutex
+	pods map[string][]report.WaitingPod
+}{pods: map[string][]report.WaitingPod{}}
+
+func daemonSetPodsOf(m components.Manifest) ([]report.WaitingPod, error) {
+	manifestDaemonSetPods.RLock()
+	pods, ok := manifestDaemonSetPods.pods[string(m.Bytes)]
+	manifestDaemonSetPods.RUnlock()
+	if ok {
+		return pods, nil
+	}
+	pods, err := daemonSetPods(m)
+	if err != nil {
+		return nil, err
+	}
+	manifestDaemonSetPods.Lock()
+	defer manifestDaemonSetPods.Unlock()
+	manifestDaemonSetPods.pods[string(m.Bytes)] = pods
 	return pods, nil
 }
 

@@ -3853,7 +3853,7 @@ hosting set carries that label. The Cilium policy `mitstack-hosting-flows` in
 | OpenBao | Calls between members on 8200 and 8201, to the API server and to cluster DNS, the calls of External Secrets and the init Job on 8200, and the telemetry Collector's cluster copy's calls on 9101 |
 | OpenBao's init Job | Lookups through Cilium's DNS proxy, calls to OpenBao on 8200, and SSH to `ssh.github.com` on 443, which the gateway forwards |
 | OpenBao's rollout Job | Calls to the API server alone. The API server serves its reads and evictions and runs its reads inside a member, so the Job needs no flow to OpenBao |
-| Traefik | Web traffic from outside the cluster on its NodePorts 30080 and 30081, calls to the API server, and calls to the app slices. It also admits the node report's calls on Traefik's HTTPS port 8443, and on 15008, the port on which Istio's mesh delivers a call from one pod in it to another |
+| Traefik | Web traffic from outside the cluster on its NodePorts 30080 and 30081, calls to the API server, and calls to the app slices. It also admits the node report's calls on Traefik's HTTPS port 8443, and on 15008, the port on which Istio's mesh delivers a call from one pod in it to another. The control-plane nodes reach 8443 too, since the report runs on one and its call to another node's NodePort 30081 arrives from that control-plane node's address |
 
 External Secrets' `ECRAuthorizationToken` generator trades a service
 account's token for AWS credentials at STS, then asks ECR's API for a pull
@@ -3872,6 +3872,18 @@ Cilium gives a node an identity by that label because
 `components/render/cilium-values.yaml` sets `nodeSelectorLabels` and
 `nodeLabels`. A worker's host and every other node stay off the webhook ports,
 so the Robot worker that runs apps cannot call a webhook.
+
+The [node report](#what-the-node-report-carries) is a CronJob pinned to the
+control-plane nodes, and it calls NodePort 30081 on each node that runs
+Traefik, the port the ingress load balancer sends HTTPS to. A node's address
+lies outside the pod network, so that call leaves through the network
+interface of the control-plane node the report runs on. There Cilium rewrites
+the call's source to that node's own address, a step called masquerading,
+because `components/cilium/cilium.yaml` sends pod traffic between nodes through
+a tunnel and masquerades the rest with iptables. Traefik's pod therefore sees
+a call from a control-plane node. Traefik's policy admits the nodes labelled
+`node-role.kubernetes.io/control-plane` on 8443 alone, the port behind NodePort
+30081, by the same label the webhook rule above uses.
 
 Each flow between two pods on a named port also admits port 15008, where the
 call arrives inside the mesh. The AuthorizationPolicy `mitstack-openbao-ports`

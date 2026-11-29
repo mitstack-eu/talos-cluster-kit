@@ -169,7 +169,7 @@ specs:
       k8s:app.kubernetes.io/name: mitstack-openbao-rollout
   egress:
   - toEntities: [kube-apiserver]
-- description: "Traefik takes web traffic from the load balancers on its NodePorts and the node report's calls on its HTTPS port, reaches the API server, and reaches the app slices."
+- description: "Traefik takes web traffic from the load balancers on its NodePorts and the node report's calls on its HTTPS port, reaches the API server, and reaches the app slices. The report runs on a control-plane node, and its call to another node's NodePort arrives from that node's address, so the control-plane nodes reach that port too."
   endpointSelector:
     matchLabels:
       k8s:io.kubernetes.pod.namespace: traefik
@@ -177,6 +177,11 @@ specs:
   - fromEntities: [world]
     toPorts:
     - ports: [{port: "8000", protocol: TCP}, {port: "8443", protocol: TCP}]
+  - fromNodes:
+    - matchLabels:
+        node-role.kubernetes.io/control-plane: ""
+    toPorts:
+    - ports: [{port: "8443", protocol: TCP}]
   - fromEndpoints:
     - matchLabels:
         k8s:io.kubernetes.pod.namespace: mitstack-node

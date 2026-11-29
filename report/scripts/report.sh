@@ -22,8 +22,8 @@
 # With RUNNERS_ORGANIZATION set, it also removes each idle runner of each scale set RUNNER_SCALE_SETS names in the runner
 # group RUNNER_GROUP that GitHub lists offline with no pod or EphemeralRunner behind it in RUNNERS_NAMESPACE, with the
 # leased token in RUNNER_TOKEN_FILE, and its runners member names each removal and each refusal in one entry for each
-# scale set. Its watcher member says whether the
-# watcher's Deployment has a ready pod.
+# scale set.
+# Its watcher member says whether the watcher's Deployment has a ready pod.
 # With the argument watch, it watches the pods in RUNNERS_NAMESPACE and posts one report a quiet
 # REPORT_GATHER_QUIET_SECONDS after a pod no node can take, gathering those that arrive together for at most
 # REPORT_GATHER_MOST_SECONDS, opens the watch again when it ends cleanly, and exits when the watch or a report fails.

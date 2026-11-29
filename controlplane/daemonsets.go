@@ -35,9 +35,8 @@ func (p Plane) DaemonSetPods() ([]report.WaitingPod, error) {
 	return pods, nil
 }
 
-// manifestDaemonSetPods outlives the request because decoding every manifest takes the better part of a second on each
-// request of a plane with runners. A digest key never goes stale, and only the per-subscription telemetry manifests
-// add entries beyond the release's own.
+// manifestDaemonSetPods keeps each manifest's decoded DaemonSet pods by digest across requests, since a plane with
+// runners would otherwise decode every manifest on each request, and a digest key never goes stale.
 var manifestDaemonSetPods sync.Map
 
 func daemonSetPodsOf(m components.Manifest) ([]report.WaitingPod, error) {

@@ -38,8 +38,8 @@ type Config struct {
 	DedicatedServerOptional bool
 	// ClusterType is the name and type the manifest declares the cluster under; empty takes ResourceCluster.
 	ClusterType string
-	// Runners names the runner services a request's cluster runs, its error refusing the request; nil runs none. The
-	// module replaces the Room it returns with the room of the request's Cloud pool.
+	// Runners names the runner services a request's cluster runs, its error refusing the request and nil running none,
+	// and the module renders a copy whose Room is the room of the request's Cloud pool.
 	Runners func(d contract.Desired) (*components.RunnerInputs, error)
 	// GatewayEgressPorts are the TCP ports the gateway forwards to any outside address beside 443; nil forwards 443 alone.
 	GatewayEgressPorts []int
@@ -168,11 +168,17 @@ func (k *Cluster) readPlane(api controlplane.API, d contract.Desired) controlpla
 	return p
 }
 
+// runnersFor copies what Config.Runners returns, since the module fills the copy's room and a block may share its value.
 func (k *Cluster) runnersFor(d contract.Desired) (*components.RunnerInputs, error) {
 	if k.cfg.Runners == nil {
 		return nil, nil
 	}
-	return k.cfg.Runners(d)
+	in, err := k.cfg.Runners(d)
+	if in == nil || err != nil {
+		return in, err
+	}
+	copied := *in
+	return &copied, nil
 }
 
 func (k *Cluster) cloudOnly(d contract.Desired) bool {

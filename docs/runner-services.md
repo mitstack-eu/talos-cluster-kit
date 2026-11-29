@@ -242,7 +242,9 @@ room. It reads each server's figures from that report:
   Hetzner sites the pool orders servers in, adds no room. The health detail
   still names it.
 - Each dedicated server offers what its node, `robot-<server number>`, last
-  reported. A dedicated server no node report names yet adds no room.
+  reported. A dedicated server no node report names yet adds no room. The
+  robot cluster module passes no dedicated server, so a robot cluster's
+  Robot worker adds no room to its scale sets.
 - From each server's allocatable CPU and memory, the kit takes away what the
   DaemonSets that run there ask for. Its whole cores are its allocatable CPU
   rounded down to whole cores, so a cpx32's 3950m gives three, the N minus one
@@ -1030,13 +1032,12 @@ are still removed. A report whose plane names runner inputs takes these steps:
    runner ARC still holds has one of the two by the time of this read.
 4. It picks each listed runner that GitHub reads offline, whose name no pod
    or EphemeralRunner holds, and whose name is ARC's for one of the scale
-   sets. The one list of the group serves all three. ARC
-   0.15, the release the kit pins, names a runner `<scale set>-runner-`
-   followed by five characters Kubernetes generates, as in
-   `mitstack-ci-runner-tlmgf`. Kubernetes draws the five from
+   sets. ARC 0.15, the release the kit pins, names a runner
+   `<scale set>-runner-` followed by five characters Kubernetes generates,
+   as in `mitstack-ci-runner-tlmgf`. Kubernetes draws the five from
    `bcdfghjklmnpqrstvwxz2456789`, and first cuts the prefix
    `<scale set>-runner-` to 58 characters, so the sweep matches that exact
-   shape.
+   shape. The one list of the group serves all three scale sets.
 5. It leaves a picked runner that GitHub still reads busy for a later run,
    since GitHub refuses to remove a runner while it holds a job.
 6. It asks GitHub to remove the other picked runners one at a time, at most

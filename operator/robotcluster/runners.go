@@ -79,7 +79,7 @@ func (k *Cluster) RunnersProblem(ctx context.Context, d contract.Desired) string
 }
 
 // sweepProblems names each way one scale set's entry in the sweep of the report received at shows the sweep failed,
-// stopped or blocked. A reading the sweep writes into every entry names no scale set, so it reads the same for each.
+// stopped or blocked, naming no scale set for a reading the sweep writes into every entry.
 func sweepProblems(sweep runnerSweep, runners components.RunnerInputs, full []observe.NodeReport, at time.Time) []string {
 	switch names := runners.ScaleSetNames(); {
 	case sweep.Unread != "":

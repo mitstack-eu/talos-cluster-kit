@@ -105,11 +105,21 @@ func (g *GatewayReports) loaded(ctx context.Context) {
 // ReadReport answers with the newest report received after since, read at its madeAt, else when mitstack received it.
 // A failed read of the reports fails the call, since no report would read as the cluster sending none.
 func (g *GatewayReports) ReadReport(ctx context.Context, since time.Time) (*report.Read, error) {
+	return g.newest(ctx, false, since)
+}
+
+// newest is the newest report received after since, or with fullOnly the newest that read everything, read at its
+// madeAt, and nil while none has arrived.
+func (g *GatewayReports) newest(ctx context.Context, fullOnly bool, since time.Time) (*report.Read, error) {
 	g.loaded(ctx)
 	if g.err != nil {
 		return nil, fmt.Errorf("the node reports cannot be read: %w", g.err)
 	}
-	newest := operator.NewestReport(g.reports, since)
+	reports := g.reports
+	if fullOnly {
+		reports = fullReports(reports)
+	}
+	newest := operator.NewestReport(reports, since)
 	if newest == nil {
 		return nil, nil
 	}

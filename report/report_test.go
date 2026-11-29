@@ -1055,6 +1055,22 @@ func TestReport_NamesEachRunningPodOnANodeThatItsZtunnelsLinesDoNotHoldBesideThe
 		"each node's running ztunnel with the pods its lines hold and each running pod off the host network they do not, and each run's lines or failed read")
 }
 
+func TestReport_SaysItsZtunnelsLinesBeginAfterItsRunStartedAndHoldsAPodWhoseRetrySucceeded(t *testing.T) {
+	rotated := `printf '%s\t%s\t%s\t%s\t%s\n' ` +
+		`2026-11-28T12:00:00Z info inpod::statemanager 'pod received, starting proxy' 'uid="7e3d5a91-postgres" name="postgres-1" namespace="app-pg"' ` +
+		`2026-11-28T12:00:01Z error inpod::workloadmanager 'failed to start proxy: Io(Os { code: 2 })' uid=7e3d5a91-postgres ` +
+		`2026-11-28T12:00:31Z info inpod::statemanager 'retrying workload' 'uid="7e3d5a91-postgres"'`
+	answers := maps.Clone(meshAnswers)
+	answers[meshLogRead("ztunnel-h3j6k", "container=istio-proxy")] = rotated
+
+	_, posted, out, err := runReport(t, map[string]string{"kubectl": kubectlAnswering(answers)})
+
+	require.NoError(t, err, out)
+	ztunnel := posted.body["nodeMesh"].([]any)[0].(map[string]any)["ztunnel"].(map[string]any)
+	assert.Equal(t, false, ztunnel["holdsFromRunStart"], "no version line, so the lines start after the run did")
+	assert.Equal(t, []any{map[string]any{"namespace": "app-pg", "name": "postgres-1"}}, ztunnel["holds"], "a retry with no failure after it holds the pod again")
+}
+
 func TestReport_NamesNoNodeMeshWhenItCannotReadThePods(t *testing.T) {
 	_, posted, out, err := runReport(t, kubectlWith(podsRead, "exit 1"))
 

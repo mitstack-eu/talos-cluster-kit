@@ -16,6 +16,7 @@ windowSize: 4194304
 2026-11-28T10:02:00.000000Z	warn	inpod::workloadmanager	process stream ended: ReceiveMessageError("unexpected eof")
 2026-11-28T10:02:01.000000Z	info	inpod::workloadmanager	handling new stream
 2026-11-28T10:02:01.010000Z	info	inpod::statemanager	pod received, starting proxy	uid="5b8f0c2e-traefik" name="traefik-7xk2p" namespace="traefik"
+2026-11-28T10:02:01.015000Z	info	inpod::statemanager	pod keep received. will not delete it when snapshot is sent	uid="2c6b9f10-shop-2"
 2026-11-28T10:02:01.020000Z	info	inpod::statemanager	received snapshot sent
 2026-11-28T10:02:05.000000Z	info	inpod::statemanager	retrying workload	uid="7e3d5a91-postgres"
 2026-11-28T10:02:05.010000Z	info	inpod::statemanager	retrying workload failed: io error: No such file or directory (os error 2)	uid="7e3d5a91-postgres"

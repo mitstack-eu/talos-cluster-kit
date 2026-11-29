@@ -5,11 +5,11 @@
       "pod": "ztunnel-h3j6k",
       "holdsFromRunStart": true,
       "holds": [
+        {"namespace": "app-shop", "name": "shop-web-2"},
         {"namespace": "traefik", "name": "traefik-7xk2p"}
       ],
       "notHeld": [
         {"namespace": "app-pg", "name": "postgres-1", "meshRedirection": "enabled"},
-        {"namespace": "app-shop", "name": "shop-web-2", "meshRedirection": "enabled"},
         {"namespace": "istio-system", "name": "ztunnel-h3j6k", "meshRedirection": null},
         {"namespace": "kube-system", "name": "coredns-6f9c8-p2x4v", "meshRedirection": null}
       ]
@@ -67,6 +67,7 @@
           "2026-11-28T10:02:00.000000Z\twarn\tinpod::workloadmanager\tprocess stream ended: ReceiveMessageError(\"unexpected eof\")\t",
           "2026-11-28T10:02:01.000000Z\tinfo\tinpod::workloadmanager\thandling new stream\t",
           "2026-11-28T10:02:01.010000Z\tinfo\tinpod::statemanager\tpod received, starting proxy\tuid=\"5b8f0c2e-traefik\" name=\"traefik-7xk2p\" namespace=\"traefik\"",
+          "2026-11-28T10:02:01.015000Z\tinfo\tinpod::statemanager\tpod keep received. will not delete it when snapshot is sent\tuid=\"2c6b9f10-shop-2\"",
           "2026-11-28T10:02:01.020000Z\tinfo\tinpod::statemanager\treceived snapshot sent\t",
           "2026-11-28T10:02:05.000000Z\tinfo\tinpod::statemanager\tretrying workload\tuid=\"7e3d5a91-postgres\"",
           "2026-11-28T10:02:05.010000Z\tinfo\tinpod::statemanager\tretrying workload failed: io error: No such file or directory (os error 2)\tuid=\"7e3d5a91-postgres\""

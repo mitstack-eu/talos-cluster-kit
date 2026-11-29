@@ -77,8 +77,8 @@ traefik_entries_at_once=16
 # The containers of these DaemonSets' pods carry their restarts and newest start, which tell whether a node's mesh
 # started before its Traefik.
 restart_watched_daemonsets="traefik/traefik istio-system/istio-cni-node istio-system/ztunnel"
-# The report reads the log of each container of these DaemonSets' pods, and of its previous run after a restart, and
-# names the pods each node's ztunnel holds by what its current run's lines say it added and removed.
+# ztunnel's own lines are its only record of the pods it holds, since istio-cni sets a pod's redirection annotation
+# once.
 ztunnel_daemonset=istio-system/ztunnel
 mesh_log_daemonsets="istio-system/istio-cni-node $ztunnel_daemonset"
 # The kubelet rotates a container's log at 10 MiB by default and serves only the newest file, so this bound reads it whole.
@@ -504,8 +504,8 @@ traefik_call() {
 }
 
 # read_mesh_logs reads the log of each container of each pod of the mesh's DaemonSets, and its previous run's after a
-# restart, through pods/log, the one right the report holds in their namespace. It leaves its status file 0 only once
-# the pods were read and parsed and each run kept its lines or how its read ended.
+# restart, through pods/log, which the Role mitstack-node-report-mesh-logs grants in istio-system. It leaves its status
+# file 0 only once the pods were read and parsed and each run kept its lines or how its read ended.
 read_mesh_logs() {
   local i=0 kept running=0 started left node namespace pod container run holds dir=$work/mesh-logs
   started=$(date +%s)
@@ -543,7 +543,10 @@ read_mesh_logs() {
   done < "$dir/reads"
   wait
   for ((kept = 0; kept < i; kept++)); do
-    [ -s "$dir/$kept.json" ] || { echo "report: mesh log read $kept kept nothing, so nodeMesh is null" >&2; return 0; }
+    [ -s "$dir/$kept.json" ] || {
+      echo "report: the mesh log read $(sed -n "$((kept + 1))p" "$dir/reads" | tr '\037' ' ') kept nothing, so nodeMesh is null" >&2
+      return 0
+    }
     cat "$dir/$kept.json"
   done >> "$work/mesh-logs.json"
   printf 0 > "$work/mesh-logs.status"
@@ -553,7 +556,7 @@ read_mesh_logs() {
 # older ones it left out, or how its read ended, and with HOLDS set the pods its ztunnel's lines hold, read from every
 # line. With no SECONDS it reads nothing, since the reads have run one limit.
 mesh_log() {
-  local out=$1 seconds=$8 ended=0 query kept=$1.log total
+  local out=$1 seconds=$8 ended=0 query kept=$1.log total size
   local names=(--arg node "$2" --arg pod "$4" --arg container "$5" --arg run "$6")
   if [ -z "$seconds" ]; then
     jq -c -n "${names[@]}" --arg message "the report's time for these reads ran out" \
@@ -569,8 +572,9 @@ mesh_log() {
     return 0
   fi
   total=$(grep -a -c '' "$out.log") || [ "$?" -eq 1 ]
+  size=$(wc -c < "$out.log")
   # A cut inside a line leaves its tail, which is dropped.
-  if [ "$(wc -c < "$out.log")" -gt "$mesh_lines_max_bytes" ]; then
+  if [ "$size" -gt "$mesh_lines_max_bytes" ]; then
     tail -c "$mesh_lines_max_bytes" "$out.log" | tail -n +2 > "$out.kept"
     kept=$out.kept
   fi
@@ -990,8 +994,9 @@ body() {
         | container + (if $carries then failed_message else {} end) + if $restarts then restarts else {} end]
     } | if .unschedulable then . + {placement: $placement, requests: $requests}
         + if $waits.lastTransitionTime then {waitingSince: $waits.lastTransitionTime} else {} end else . end;
-    # node_mesh is, for each node, its newest running ztunnel with the pods that ztunnel's lines hold and each running pod
-    # off the host network they do not, null where its lines were not read, beside each mesh run's lines or failed read.
+    # node_mesh is, for each node, its newest ztunnel, a running one before any other, with the pods its lines hold and
+    # each running pod off the host network they do not, null where its lines were not read, beside each mesh run's
+    # lines or failed read.
     def node_mesh: if $pods_status != 0 or $mesh_logs_status != 0 then null else
       ($ztunnel_daemonset | split("/")) as [$namespace, $name]
       | try (($pods | fromjson | .items) as $items

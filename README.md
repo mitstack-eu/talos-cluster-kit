@@ -5466,6 +5466,12 @@ any other size, as the upgrade itself would. It takes that network, and the
 nodes and Cloud workers it names, from `Plane.Read`, so the plan shares the
 five lists the validate makes.
 
+When the next subscribe would be refused, the cluster's observe opens with
+that refusal, as `the next subscribe refuses with` and the class and detail.
+It then names any drift it also reads, such as a load balancer still targeting
+the servers the refused change would move it off. The refusal comes first
+because the subscribe that would clear that drift is the one refused.
+
 The worker install, the background job that writes the worker's disk image
 onto the Robot server, runs under `controlplane.WithoutRequestReads`. Before
 the install creates its image server, the short-lived Cloud server that builds

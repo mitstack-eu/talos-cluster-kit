@@ -35,20 +35,28 @@ func (p Plane) DaemonSetPods() ([]report.WaitingPod, error) {
 	return pods, nil
 }
 
-// manifestDaemonSetPods keeps each manifest's decoded DaemonSet pods by digest across requests, since a plane with
-// runners would otherwise decode every manifest on each request, and a digest key never goes stale.
-var manifestDaemonSetPods sync.Map
+// manifestDaemonSetPods keeps each manifest's decoded DaemonSet pods keyed by its bytes across requests, since a plane
+// with runners would otherwise decode every manifest on each request, and hashing a map key costs far less than a
+// digest of the release's megabytes on every request.
+var manifestDaemonSetPods = struct {
+	sync.RWMutex
+	pods map[string][]report.WaitingPod
+}{pods: map[string][]report.WaitingPod{}}
 
 func daemonSetPodsOf(m components.Manifest) ([]report.WaitingPod, error) {
-	key := m.SHA256()
-	if pods, ok := manifestDaemonSetPods.Load(key); ok {
-		return pods.([]report.WaitingPod), nil
+	manifestDaemonSetPods.RLock()
+	pods, ok := manifestDaemonSetPods.pods[string(m.Bytes)]
+	manifestDaemonSetPods.RUnlock()
+	if ok {
+		return pods, nil
 	}
 	pods, err := daemonSetPods(m)
 	if err != nil {
 		return nil, err
 	}
-	manifestDaemonSetPods.Store(key, pods)
+	manifestDaemonSetPods.Lock()
+	defer manifestDaemonSetPods.Unlock()
+	manifestDaemonSetPods.pods[string(m.Bytes)] = pods
 	return pods, nil
 }
 

@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/mitstack-eu/talos-cluster-kit/internal/check"
 	"github.com/mitstack-eu/talos-cluster-kit/internal/tmpl"
@@ -196,11 +197,11 @@ func (s Set) WithRunners(in RunnerInputs, cacheImage string) (Set, error) {
 	if err != nil {
 		return Set{}, err
 	}
-	controller, err := runnerControllerImage()
+	controller, err := controllerImage()
 	if err != nil {
 		return Set{}, err
 	}
-	account, err := runnerControllerAccount()
+	account, err := controllerAccount()
 	if err != nil {
 		return Set{}, err
 	}
@@ -247,6 +248,10 @@ func (in RunnerInputs) scaleSets() []renderedScaleSet {
 	}
 	return sets
 }
+
+// controllerImage and controllerAccount scan the embedded controller manifest once, since it never changes within a
+// build and every render with runners needs both.
+var controllerImage, controllerAccount = sync.OnceValues(runnerControllerImage), sync.OnceValues(runnerControllerAccount)
 
 // runnerControllerImage is the one image the rendered controller runs, which its listener runs too and whose tag is
 // the release a scale set's version label must name.

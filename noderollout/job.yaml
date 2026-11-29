@@ -1,8 +1,8 @@
 # Gives each node of zone {{ .Zone }} the machine configuration release
-# {{ .Release }} renders for it, without a reboot, and Talos {{ .Talos }}. The
-# Talos identity holds os:admin, the only role Talos answers a node's
-# configuration to and applies one or an upgrade for, and the Kubernetes
-# identity may only read the Node objects.
+# {{ .Release }} renders for it, without a reboot, with Kubernetes
+# {{ .Kubernetes }}, and Talos {{ .Talos }}. The Talos identity holds os:admin,
+# the only role Talos answers a node's configuration to and applies one or an
+# upgrade for, and the Kubernetes identity may only read the Node objects.
 apiVersion: talos.dev/v1alpha1
 kind: ServiceAccount
 metadata:
@@ -52,7 +52,9 @@ metadata:
     mitstack.dev/unsealed-openbao-members: {{ printf "%q" .Unsealed }}
     mitstack.dev/serving-etcd-members: {{ printf "%q" .Etcd }}
 spec:
-  backoffLimit: 3
+  backoffLimit: {{ .BackoffLimit }}
+  # Past the deadline Kubernetes fails the Job, which holds the next zone.
+  activeDeadlineSeconds: {{ .Deadline }}
   ttlSecondsAfterFinished: 86400
   podFailurePolicy:
     rules:
@@ -106,8 +108,14 @@ spec:
               value: {{ printf "%q" .Zone }}
             - name: TALOS_VERSION
               value: {{ printf "%q" .Talos }}
+            - name: KUBERNETES_VERSION
+              value: {{ printf "%q" .Kubernetes }}
             - name: INSTALLERS
               value: {{ printf "%q" .Installers }}
+            - name: NODE_WAIT_SECONDS
+              value: {{ printf "%q" .NodeWait }}
+            - name: UPGRADE_WAIT_SECONDS
+              value: {{ printf "%q" .UpgradeWait }}
             - name: HOME
               value: /tmp
           securityContext:

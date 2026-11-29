@@ -52,6 +52,19 @@ func ReadBaseline(read report.Read) (Baseline, error) {
 	return b, nil
 }
 
+// unread names the first set b holds no member of, and is empty once each holds one.
+func (b Baseline) unread() string {
+	switch {
+	case len(b.Etcd) == 0:
+		return "etcd member healthy"
+	case len(b.Unsealed) == 0:
+		return "OpenBao member unsealed"
+	case len(b.Healthy) == 0:
+		return "Application Healthy"
+	}
+	return ""
+}
+
 func serving(members []report.Member) []string {
 	out := []string{}
 	for _, m := range members {
@@ -100,7 +113,7 @@ func RecordedBaseline(rendered []byte) (Baseline, error) {
 
 // Gate names the first check read fails after the zone b was recorded for, and is empty once every etcd member and
 // every OpenBao member read serving, none of those b names gone, every kit component Application reads Healthy and
-// Synced, and every Application b names still reads Healthy.
+// Synced, and every Application b names still reads Healthy; a set read or b lists none of fails it.
 func (b Baseline) Gate(read report.Read) (string, error) {
 	etcd, err := read.EtcdMembers()
 	if err != nil {
@@ -123,8 +136,15 @@ func (b Baseline) Gate(read report.Read) (string, error) {
 	return applicationsBack(b.Healthy, apps), nil
 }
 
-// membersBack names each member read lists not serving, or each of was it no longer lists.
+// membersBack names each member read lists not serving, or each of was it no longer lists, and fails a set read lists
+// none of or was names none of, since a set judged by no member reads serving whatever runs.
 func membersBack(set string, was []string, members []report.Member, state string) string {
+	switch {
+	case len(members) == 0:
+		return "the node report lists no " + set + " member"
+	case len(was) == 0:
+		return fmt.Sprintf("the zone's rollout recorded no %s member %s as it started", set, state)
+	}
 	var down []string
 	listed := map[string]bool{}
 	for _, m := range members {
@@ -168,6 +188,8 @@ func applicationsBack(healthyAtStart []string, apps []report.Application) string
 		return "the node report lists no kit component Application"
 	case len(off) > 0:
 		return "the kit component Application " + strings.Join(off, ", ") + " does not read Healthy and Synced"
+	case len(healthyAtStart) == 0:
+		return "the zone's rollout recorded no Application Healthy as it started"
 	}
 	var sick []string
 	for _, name := range healthyAtStart {

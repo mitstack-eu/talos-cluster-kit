@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Gives each node of one zone the machine configuration this release renders for it, without a reboot, then the Talos
-# release the kit pins, through the installer its platform takes, one node at a time and the control-plane nodes first.
-# Usage: RELEASE=<the release's digest> ZONE=<zone> TALOS_VERSION=<vX.Y.Z> INSTALLERS="<platform>=<image> ..." \
-#        [NODE_WAIT_SECONDS=300] [UPGRADE_WAIT_SECONDS=900] apply-machine-config.sh
+# Gives each node of one zone the machine configuration this release renders for it, without a reboot, which moves its
+# kubelet to the Kubernetes patch release the kit pins, then the Talos release the kit pins, through the installer its
+# platform takes, one node at a time and the control-plane nodes first.
+# Usage: RELEASE=<the release's digest> ZONE=<zone> TALOS_VERSION=<vX.Y.Z> KUBERNETES_VERSION=<vX.Y.Z> \
+#        INSTALLERS="<platform>=<image> ..." NODE_WAIT_SECONDS=<s> UPGRADE_WAIT_SECONDS=<s> apply-machine-config.sh
 # It exists because a node keeps the configuration and the Talos it was installed with until something changes them,
 # and a release that changes a setting a node takes only at reboot, or a node no installer is pinned for, must stop the
 # zone before any node changes.
@@ -11,8 +12,9 @@ shopt -s inherit_errexit
 
 annotation=mitstack.dev/machine-config
 zone_label=topology.kubernetes.io/zone
-node_wait=${NODE_WAIT_SECONDS:-300}
-upgrade_wait=${UPGRADE_WAIT_SECONDS:-900}
+# The Job's deadline is reckoned from these waits, so the Job gives both.
+node_wait=${NODE_WAIT_SECONDS:?bounds each call to a node or the API server}
+upgrade_wait=${UPGRADE_WAIT_SECONDS:?bounds each wait for a node to come back from its Talos upgrade}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -27,21 +29,23 @@ refuse() {
   exit 3
 }
 
-# pending prints "<name> <address> <control|worker> <config> <talos>" for each node of the zone not at the release or
-# not at the Talos release, the control-plane nodes first, where config and talos read "behind" or "current", with "-"
-# for a node that lists no address, since read would take an empty field from the next one.
+# pending prints "<name> <address> <control|worker> <config> <talos>" for each node of the zone not at the release, the
+# Kubernetes release or the Talos release, the control-plane nodes first, where config and talos read "behind" or
+# "current", config behind for a kubelet on another Kubernetes release since the configuration names the kubelet's, with
+# "-" for a node that lists no address, since read would take an empty field from the next one.
 pending() {
   timeout "$node_wait" kubectl get nodes -o json >"$work/nodes.json" ||
     fail "listing the nodes failed or did not answer within ${node_wait}s"
   jq -e --arg zone_label "$zone_label" --arg zone "$ZONE" \
     'any(.items[]; (.metadata.labels[$zone_label] // "") == $zone)' "$work/nodes.json" >/dev/null || fail "no node carries $zone_label=$ZONE, so no node of the zone is given $RELEASE"
   jq -r --arg annotation "$annotation" --arg release "$RELEASE" --arg zone_label "$zone_label" --arg zone "$ZONE" \
-    --arg os "Talos ($TALOS_VERSION)" '
+    --arg os "Talos ($TALOS_VERSION)" --arg kubernetes "$KUBERNETES_VERSION" '
     [.items[] | select((.metadata.labels[$zone_label] // "") == $zone) | {
       name: .metadata.name,
       address: ([.status.addresses[]? | select(.type == "InternalIP") | .address | select(. != "")] | first // "-"),
       role: (if .metadata.labels | has("node-role.kubernetes.io/control-plane") then "control" else "worker" end),
-      config: (if (.metadata.annotations[$annotation] // "") == $release then "current" else "behind" end),
+      config: (if (.metadata.annotations[$annotation] // "") == $release and (.status.nodeInfo.kubeletVersion // "") == $kubernetes
+        then "current" else "behind" end),
       talos: (if (.status.nodeInfo.osImage // "") == $os then "current" else "behind" end)
     }] | sort_by(.role != "control", .name)[] | select(.config == "behind" or .talos == "behind")
     | "\(.name) \(.address) \(.role) \(.config) \(.talos)"
@@ -86,22 +90,36 @@ choose_installer() {
 }
 
 # etcd_healthy counts each control-plane node unhealthy until Talos's watch, which prints each field of an event on a
-# line of its own, reads its etcd healthy, so a node the watch never names stops the Job after NODE_WAIT_SECONDS.
+# line of its own, reads its etcd healthy, so a node the watch never names stops the Job after NODE_WAIT_SECONDS, and
+# leaves why it does not in a file, the watch's own error when the watch fails.
 etcd_healthy() {
-  local fd pid node event healthy left
+  local fd pid node event healthy left read_status=0 watch_status=0
   local -A unhealthy=()
   for node in ${1//,/ }; do unhealthy[$node]=1; done
-  exec {fd}< <(exec talosctl -n "$1" get service etcd --watch -o 'jsonpath={.node}{.event}{.spec.healthy}')
+  exec {fd}< <(exec talosctl -n "$1" get service etcd --watch -o 'jsonpath={.node}{.event}{.spec.healthy}' 2>"$work/etcd-watch.err")
   pid=$!
   local deadline=$((SECONDS + node_wait))
-  while [ "${#unhealthy[@]}" -gt 0 ] && left=$((deadline - SECONDS)) && [ "$left" -gt 0 ] &&
-    read -r -t "$left" -u "$fd" node && read -r -t "$left" -u "$fd" event && read -r -t "$left" -u "$fd" healthy; do
+  while [ "${#unhealthy[@]}" -gt 0 ]; do
+    left=$((deadline - SECONDS))
+    [ "$left" -gt 0 ] || break
+    { read -r -t "$left" -u "$fd" node && read -r -t "$left" -u "$fd" event && read -r -t "$left" -u "$fd" healthy; } ||
+      { read_status=$?; break; }
     if [ "$event" != destroyed ] && [ "$healthy" = true ]; then unset "unhealthy[$node]"; else unhealthy[$node]=1; fi
   done
-  kill "$pid" 2>/dev/null || true
+  # A read past its timeout returns above 128; at or below it the watch ended, and its own status says whether it failed.
+  if [ "$read_status" -gt 0 ] && [ "$read_status" -le 128 ]; then
+    wait "$pid" || watch_status=$?
+  else
+    kill "$pid" 2>/dev/null || true
+  fi
   exec {fd}<&-
-  printf '%s\n' "${!unhealthy[@]}" >"$work/unhealthy.txt"
-  [ "${#unhealthy[@]}" -eq 0 ]
+  if [ "$watch_status" -ne 0 ]; then
+    printf 'watching etcd on %s failed with status %s: %s\n' "$1" "$watch_status" "$(cat "$work/etcd-watch.err")" >"$work/etcd.reason"
+    return 1
+  fi
+  [ "${#unhealthy[@]}" -eq 0 ] && return
+  printf 'etcd does not read healthy on %s\n' "$(printf '%s\n' "${!unhealthy[@]}" | sort | paste -sd,)" >"$work/etcd.reason"
+  return 1
 }
 
 apply_config() {
@@ -111,6 +129,8 @@ apply_config() {
   rm -f "$work/$name.yaml"
   kubectl wait --for="jsonpath={.metadata.annotations.mitstack\.dev/machine-config}=$RELEASE" --timeout="${node_wait}s" \
     "node/$name" >/dev/null || fail "$name does not name $RELEASE within ${node_wait}s of taking the configuration"
+  kubectl wait --for="jsonpath={.status.nodeInfo.kubeletVersion}=$KUBERNETES_VERSION" --timeout="${node_wait}s" \
+    "node/$name" >/dev/null || fail "$name does not run Kubernetes $KUBERNETES_VERSION within ${node_wait}s of taking the configuration"
 }
 
 # upgrade_talos waits for the node to serve first, since a Job a reboot restarted finds its node mid-upgrade, and leaves
@@ -133,11 +153,12 @@ main() {
   : "${RELEASE:?names the release each node takes}"
   : "${ZONE:?names the zone whose nodes change}"
   : "${TALOS_VERSION:?names the Talos release each node takes}"
+  : "${KUBERNETES_VERSION:?names the Kubernetes release the kubelet of each node runs once it takes the configuration}"
   : "${INSTALLERS:?names the installer of each platform}"
   local nodes name address role config talos control_planes
   nodes=$(pending)
   if [ -z "$nodes" ]; then
-    echo "apply-machine-config: every node of $ZONE runs $RELEASE on Talos $TALOS_VERSION"
+    echo "apply-machine-config: every node of $ZONE runs $RELEASE on Talos $TALOS_VERSION and Kubernetes $KUBERNETES_VERSION"
     return
   fi
   control_planes=$(control_plane_addresses) || fail "no node changes"
@@ -149,7 +170,7 @@ main() {
   done 3<<<"$nodes"
   while read -r -u 3 name address role config talos; do
     etcd_healthy "$control_planes" ||
-      fail "etcd does not read healthy on $(sort "$work/unhealthy.txt" | paste -sd,), so $name keeps its configuration and its Talos"
+      fail "$(cat "$work/etcd.reason"), so $name keeps its configuration and its Talos"
     [ "$config" = current ] || apply_config "$name" "$address"
     [ "$talos" = current ] || upgrade_talos "$name" "$address"
     kubectl wait --for=condition=Ready --timeout="${node_wait}s" "node/$name" >/dev/null ||

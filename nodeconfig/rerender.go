@@ -27,6 +27,8 @@ import (
 	"github.com/siderolabs/talos/pkg/machinery/config/types/security"
 	"github.com/siderolabs/talos/pkg/machinery/constants"
 	"go.yaml.in/yaml/v4"
+
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 )
 
 // MachineConfigAnnotation names, on each node, the release its machine configuration was rendered from.
@@ -35,8 +37,13 @@ const MachineConfigAnnotation = "mitstack.dev/machine-config"
 // ErrRebootOnly refuses a configuration that changes a setting a running node takes only when it reboots.
 var ErrRebootOnly = errors.New("a node takes this setting only when it reboots")
 
+// ErrKubernetesMinorJump refuses a node whose kubelet runs another minor release than the kit pins, which Kubernetes
+// moves one control-plane component at a time across the cluster and no node's configuration alone does.
+var ErrKubernetesMinorJump = errors.New("the kit moves a node's Kubernetes within its minor release only")
+
 // Rerender renders the configuration this kit release gives the running node from its own keys, cluster, addresses
-// and name, keeping the manifests it applied at install since Argo CD carries each later change of a component.
+// and name, on the Kubernetes patch release the kit pins, whose images alone the cluster's mirror serves, keeping the
+// manifests it applied at install since Argo CD carries each later change of a component.
 func Rerender(running []byte, release string) ([]byte, error) {
 	if release == "" {
 		return nil, errors.New("rerender names no release for the node's annotation")
@@ -49,6 +56,11 @@ func Rerender(running []byte, release string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	pinned := components.PinnedVersions.Kubernetes
+	if running := cluster.Components.Versions.Kubernetes; kubernetesMinor(running) != kubernetesMinor(pinned) {
+		return nil, fmt.Errorf("the node's kubelet runs Kubernetes v%s and the kit pins v%s: %w", running, pinned, ErrKubernetesMinorJump)
+	}
+	cluster.Components.Versions.Kubernetes = pinned
 	cluster.Release = release
 	rendered, err := cluster.render(role, node)
 	if err != nil {
@@ -221,6 +233,11 @@ func (r *reader) complete() error {
 }
 
 var kubernetesVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+
+// kubernetesMinor is a Kubernetes release's major and minor version, such as 1.37 of 1.37.1.
+func kubernetesMinor(version string) string {
+	return version[:strings.LastIndex(version, ".")+1]
+}
 
 // otherAPIAddresses are the API addresses the node's certificate names beside the endpoint, in the order they were given.
 func otherAPIAddresses(sans []string, endpoint []netip.Addr) []netip.Addr {

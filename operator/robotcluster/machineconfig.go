@@ -76,8 +76,8 @@ func (c convergence) robotWorker() string {
 }
 
 // readRollout hands the release to one zone at a time: it keeps the rollout of the zone main holds until each node of
-// that zone runs the release's configuration and the pinned Talos, then commits the next zone's once the gate after
-// the zone passes.
+// that zone runs the release's configuration, the pinned Kubernetes and the pinned Talos, then commits the next zone's
+// once the gate after the zone passes.
 func readRollout(ctx context.Context, p controlplane.Plane, st controlplane.State, gh *githubAccess, toolsImage, worker string) (nodeRollout, error) {
 	release, err := noderollout.Release(toolsImage)
 	if err != nil {
@@ -117,8 +117,8 @@ func readRollout(ctx context.Context, p controlplane.Plane, st controlplane.Stat
 			return nodeRollout{}, err
 		}
 		if failed != "" {
-			return nodeRollout{problem: fmt.Sprintf("every node of zone %s runs the release's machine configuration and Talos %s, and the next zone waits for the gate after it: %s",
-				zone, zones.talos, failed)}, nil
+			return nodeRollout{problem: fmt.Sprintf("every node of zone %s runs the release's machine configuration, Kubernetes %s and Talos %s, and the next zone waits for the gate after it: %s",
+				zone, zones.kubernetes, zones.talos, failed)}, nil
 		}
 		r.changes[noderollout.Path(release, zone)] = nil
 		zone = ""
@@ -131,8 +131,8 @@ func readRollout(ctx context.Context, p controlplane.Plane, st controlplane.Stat
 	}
 	path, name := noderollout.Path(release, zone), noderollout.JobName(release, zone)
 	_, holds := held[path]
-	r.problem = fmt.Sprintf("the newest node report reads %s on a machine configuration other than the release's or a Talos release other than %s, which %s gives each node of zone %s before the next zone",
-		strings.Join(zones.allBehind(), ", "), zones.talos, name, zone)
+	r.problem = fmt.Sprintf("the newest node report reads %s on a machine configuration other than the release's, a Kubernetes release other than %s or a Talos release other than %s, which %s gives each node of zone %s before the next zone",
+		strings.Join(zones.allBehind(), ", "), zones.kubernetes, zones.talos, name, zone)
 	jobs, readable, err := read.AppliedJobs(controlplane.RemovalApplication)
 	if err != nil {
 		return nodeRollout{}, err
@@ -160,7 +160,7 @@ func readRollout(ctx context.Context, p controlplane.Plane, st controlplane.Stat
 		r.problem += ", and the rollout is committed again once Argo CD prunes the release's earlier Job"
 		return r, nil
 	}
-	job, err := noderollout.Job(noderollout.Rollout{ToolsImage: toolsImage, Zone: zone, Report: *read, StepStart: since, Guard: p.Guard})
+	job, err := noderollout.Job(noderollout.Rollout{ToolsImage: toolsImage, Zone: zone, Nodes: len(zones.behind[zone]), Report: *read, StepStart: since, Guard: p.Guard})
 	if err != nil {
 		return nodeRollout{}, controlplane.BelowMinimum(err)
 	}

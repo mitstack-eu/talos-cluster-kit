@@ -10,6 +10,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -37,6 +38,28 @@ const (
 	shortDigestLen = 12
 	digestPrefix   = "sha256:"
 )
+
+// The waits of the Job's script and its retries, from which the Job's deadline is reckoned.
+const (
+	backoffLimit       = 3
+	nodeWaitSeconds    = 300
+	upgradeWaitSeconds = 900
+	// An attempt lists the nodes in one node wait, then each node takes nine node waits and two upgrade waits: its
+	// configuration and platform read, its etcd watch, apply, annotation, kubelet, Talos read and upgrade call and its
+	// last Ready wait, and its Ready and Talos waits around the upgrade.
+	nodeWaitsPerNode    = 9
+	upgradeWaitsPerNode = 2
+	// attemptStartSeconds covers a pod's scheduling and image pull and the delay before a retry, which Kubernetes
+	// counts against the deadline too.
+	attemptStartSeconds = 600
+)
+
+// deadline is the seconds past which Kubernetes fails a Job changing nodes nodes, longer than every wait of every
+// attempt.
+func deadline(nodes int) int {
+	attempt := attemptStartSeconds + nodeWaitSeconds + nodes*(nodeWaitsPerNode*nodeWaitSeconds+upgradeWaitsPerNode*upgradeWaitSeconds)
+	return (backoffLimit + 1) * attempt
+}
 
 // The annotations on a rollout's Job that name, comma-separated, what read serving as its zone started.
 const (
@@ -85,6 +108,8 @@ type Rollout struct {
 	ToolsImage string
 	// Zone is the zone whose nodes the Job changes, by their topology.kubernetes.io/zone label.
 	Zone string
+	// Nodes is how many of the zone's nodes are behind, by which the Job's deadline is reckoned.
+	Nodes int
 	// Report is the newest node report, whose etcd members must each read serving, and whose serving members and
 	// Healthy Applications the Job records for the gate after its zone.
 	Report report.Read
@@ -109,9 +134,9 @@ func Job(r Rollout) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	talos := tools.Pin("TALOS_VERSION")
-	if talos == "" {
-		return nil, errors.New("tools.env pins no TALOS_VERSION, so no node's Talos can change")
+	talos, kubernetes := tools.Pin("TALOS_VERSION"), tools.Pin("KUBERNETES_VERSION")
+	if talos == "" || kubernetes == "" {
+		return nil, errors.New("tools.env pins no TALOS_VERSION or KUBERNETES_VERSION, so no node's release can change")
 	}
 	members, err := r.Report.EtcdMembers()
 	if err != nil {
@@ -127,18 +152,29 @@ func Job(r Rollout) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if unread := start.unread(); unread != "" {
+		return nil, fmt.Errorf("the node report reads no %s, so the gate after zone %s would judge it by none, and no node changes", unread, r.Zone)
+	}
+	if r.Nodes < 1 {
+		return nil, fmt.Errorf("the rollout of zone %s names no node behind, so no deadline bounds its Job", r.Zone)
+	}
 	return tmpl.Execute(job, map[string]string{
-		"Name":       JobName(release, r.Zone),
-		"Namespace":  nodeconfig.TalosAPINamespace,
-		"Release":    release,
-		"Zone":       r.Zone,
-		"Healthy":    strings.Join(start.Healthy, ","),
-		"Unsealed":   strings.Join(start.Unsealed, ","),
-		"Etcd":       strings.Join(start.Etcd, ","),
-		"Talos":      talos,
-		"Installers": installers,
-		"Image":      r.ToolsImage,
-		"Script":     script,
+		"Name":         JobName(release, r.Zone),
+		"Namespace":    nodeconfig.TalosAPINamespace,
+		"Release":      release,
+		"Zone":         r.Zone,
+		"Healthy":      strings.Join(start.Healthy, ","),
+		"Unsealed":     strings.Join(start.Unsealed, ","),
+		"Etcd":         strings.Join(start.Etcd, ","),
+		"Talos":        talos,
+		"Kubernetes":   kubernetes,
+		"Installers":   installers,
+		"Image":        r.ToolsImage,
+		"Script":       script,
+		"BackoffLimit": strconv.Itoa(backoffLimit),
+		"Deadline":     strconv.Itoa(deadline(r.Nodes)),
+		"NodeWait":     strconv.Itoa(nodeWaitSeconds),
+		"UpgradeWait":  strconv.Itoa(upgradeWaitSeconds),
 	})
 }
 

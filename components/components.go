@@ -12,6 +12,8 @@ import (
 	"sync"
 
 	"github.com/siderolabs/talos/pkg/machinery/constants"
+
+	"github.com/mitstack-eu/talos-cluster-kit/tools"
 )
 
 // BurstLabel is the node label each burst member of a Cloud pool carries, which every pod the set renders refuses but
@@ -30,8 +32,9 @@ type Versions struct {
 	Kubernetes string
 }
 
-// PinnedVersions are the releases this kit's image digests belong to.
-var PinnedVersions = Versions{Talos: "v1.14.7", Kubernetes: "1.37.1"}
+// PinnedVersions are the releases this kit's image digests belong to, as tools.env pins them, Kubernetes without its
+// leading "v" as Talos takes it.
+var PinnedVersions = Versions{Talos: tools.Pin("TALOS_VERSION"), Kubernetes: strings.TrimPrefix(tools.Pin("KUBERNETES_VERSION"), "v")}
 
 type Manifest struct {
 	Name  string

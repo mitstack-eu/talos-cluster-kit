@@ -22,20 +22,24 @@ import (
 const ClassKubernetesMinorJump = "kubernetes-minor-jump"
 
 // rolloutZones is each zone the cluster's nodes run in, in the order the rollout takes them, with the nodes of each
-// that are behind the release's machine configuration or the pinned Talos.
+// that are behind the release's machine configuration, the pinned Kubernetes patch release or the pinned Talos.
 type rolloutZones struct {
-	order  []string
-	behind map[string][]string
-	talos  string
+	order      []string
+	behind     map[string][]string
+	talos      string
+	kubernetes string
 }
 
 // readZones reads each node of names from read, refusing a Kubernetes minor jump, and names a node the report gives
-// no zone, Talos or kubelet release, since the rollout could not place or judge it.
+// no zone, Talos or kubelet release, or names given none, since the rollout could not place or judge it.
 func readZones(read report.Read, names []string, release string) (rolloutZones, string, error) {
-	z := rolloutZones{behind: map[string][]string{}, talos: tools.Pin("TALOS_VERSION")}
-	kubernetes := tools.Pin("KUBERNETES_VERSION")
+	z := rolloutZones{behind: map[string][]string{}, talos: tools.Pin("TALOS_VERSION"), kubernetes: tools.Pin("KUBERNETES_VERSION")}
+	kubernetes := z.kubernetes
 	if z.talos == "" || kubernetes == "" {
 		return z, "", errors.New("tools.env pins no TALOS_VERSION or KUBERNETES_VERSION, so no node's release can be judged")
+	}
+	if len(names) == 0 {
+		return z, "the cluster lists no node to judge, so whether its nodes run the release is unknown", nil
 	}
 	versions, err := read.NodeVersions()
 	if err != nil {
@@ -66,7 +70,7 @@ func readZones(read report.Read, names []string, release string) (rolloutZones, 
 				kubernetes, name, n.KubeletVersion)}
 		}
 		zones[n.Zone] = true
-		if n.MachineConfig != release || n.TalosVersion != z.talos {
+		if n.MachineConfig != release || n.TalosVersion != z.talos || n.KubeletVersion != kubernetes {
 			z.behind[n.Zone] = append(z.behind[n.Zone], name)
 		}
 	}

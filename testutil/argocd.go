@@ -104,7 +104,7 @@ func (c *Cluster) Sync() {
 	}
 }
 
-// Drift changes the labels of the first object Application app applied, as an edit outside Argo CD does, so app reads
+// Drift adds a label to the first object Application app applied, as an edit outside Argo CD does, so app reads
 // OutOfSync until its next sync applies the object again.
 func (c *Cluster) Drift(app string) {
 	c.t.Helper()
@@ -113,8 +113,18 @@ func (c *Cluster) Drift(app string) {
 	served := maps.Clone(c.objects[refs[0]])
 	metadata, _ := served["metadata"].(map[string]any)
 	metadata = maps.Clone(metadata)
-	metadata["labels"] = map[string]any{"edited-outside-argocd": "true"}
+	if metadata == nil {
+		metadata = map[string]any{}
+	}
+	labels, _ := metadata["labels"].(map[string]any)
+	labels = maps.Clone(labels)
+	if labels == nil {
+		labels = map[string]any{}
+	}
+	labels["edited-outside-argocd"] = "true"
+	metadata["labels"] = labels
 	served["metadata"] = metadata
+	require.False(c.t, reflect.DeepEqual(served, c.applied[app][refs[0]]), "the edit of %s leaves it as Argo CD's Application %s applied it", refs[0], app)
 	c.objects[refs[0]] = served
 }
 

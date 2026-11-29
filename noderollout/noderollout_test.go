@@ -30,9 +30,22 @@ const release = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef01234567
 // given, annotated with FAKE_STATE/<name>'s release and running FAKE_STATE/<name>.talos's Talos or else TALOS_VERSION and
 // FAKE_STATE/<name>.kubelet's kubelet or else KUBERNETES_VERSION, its wait answers at once whether the node reads what it
 // waits for, a node FAKE_DOWN_AFTER_UPGRADE names never reading Ready once it runs TALOS_VERSION, and it fails the call
-// FAKE_FAIL names.
+// FAKE_FAIL names. It lists FAKE_BUDGETS, each "<namespace>/<name>:<expected pods>:<desired healthy>[:<observed
+// generation>]" of generation 1, observed unless given, each allowing a disruption but one FAKE_BUDGET_HELD names once a
+// node has changed.
 const fakeKubectl = `
 [ "$*" != "${FAKE_FAIL:-}" ] || { echo "error: the server is currently unable to handle the request" >&2; exit 1; }
+budgets_json() {
+  local sep= id expected desired observed
+  printf '{"items":['
+  for b in ${FAKE_BUDGETS:-}; do
+    IFS=: read -r id expected desired observed <<<"$b"
+    printf '%s{"metadata":{"namespace":"%s","name":"%s","generation":1},"status":{"observedGeneration":%s,"expectedPods":%s,"desiredHealthy":%s}}' \
+      "$sep" "${id%%/*}" "${id#*/}" "${observed:-1}" "$expected" "$desired"
+    sep=,
+  done
+  printf ']}\n'
+}
 os_image() { echo "Talos ($(cat "$FAKE_STATE/$1.talos" 2>/dev/null || echo "$TALOS_VERSION"))"; }
 kubelet() { cat "$FAKE_STATE/$1.kubelet" 2>/dev/null || echo "$KUBERNETES_VERSION"; }
 node_json() {
@@ -50,6 +63,10 @@ case "$*" in
     for n in $FAKE_NODES; do IFS=: read -r name address role zone _ <<<"$n"; printf '%s' "$sep"; node_json "$name" "$address" "$role" "$zone"; sep=,; done
     printf ']}\n' ;;
   "get node/"*" -o jsonpath={.status.nodeInfo.osImage}") os_image "${2#node/}" ;;
+  "get poddisruptionbudgets -A -o json") budgets_json ;;
+  "wait --for=condition=DisruptionAllowed "*)
+    [[ " ${FAKE_BUDGET_HELD:-} " != *" $5/${6#pdb/} "* || ! -f "$FAKE_STATE/.changed" ]] ||
+      { echo "error: timed out waiting for the condition on poddisruptionbudgets/${6#pdb/}" >&2; exit 1; } ;;
   "wait --for=condition=Ready "*)
     [[ " ${FAKE_DOWN_AFTER_UPGRADE:-} " != *" ${4#node/} "* || "$(os_image "${4#node/}")" != "Talos ($TALOS_VERSION)" ]] ||
       timed_out "${4#node/}" ;;
@@ -65,7 +82,7 @@ esac
 // FAKE_WATCH_ERRS_ON, or fails the watch on FAKE_WATCH_FAILS, records an apply's release as the annotation unless FAKE_APPLY_IGNORED names it and moves its kubelet
 // to KUBERNETES_VERSION unless FAKE_KUBELET_STUCK names it, records an upgrade as TALOS_VERSION unless
 // FAKE_UPGRADE_IGNORED names it, fails the upgrade of a node FAKE_UNPULLABLE names as one whose installer it cannot pull,
-// and never answers a FAKE_HANG call.
+// marks FAKE_STATE/.changed once it applies or upgrades, and never answers a FAKE_HANG call.
 const fakeTalosctl = `
 [[ -z "${FAKE_HANG:-}" || "$*" != *"$FAKE_HANG"* ]] || exec timeout 10 tail -f /dev/null
 node_named() { for n in $FAKE_NODES; do IFS=: read -r name address role zone platform <<<"$n"; [ "$address" != "$1" ] || return 0; done; return 1; }
@@ -74,6 +91,7 @@ case "$3 $4" in
   "get platformmetadata") node_named "$2"; printf '%s' "${platform:-hcloud}" ;;
   "upgrade --image")
     [[ " ${FAKE_UNPULLABLE:-} " != *" $2 "* ]] || { echo "error: failed to pull image $5: dial tcp: i/o timeout" >&2; exit 1; }
+    : >"$FAKE_STATE/.changed"
     [[ " ${FAKE_UPGRADE_IGNORED:-} " != *" $2 "* ]] || exit 0
     node_named "$2" && echo "$TALOS_VERSION" >"$FAKE_STATE/$name.talos" ;;
   "get service")
@@ -88,6 +106,7 @@ case "$3 $4" in
       printf '%s\n' "$address" "$event" "$healthy"
     done ;;
   "apply-config --mode")
+    : >"$FAKE_STATE/.changed"
     [[ " ${FAKE_APPLY_IGNORED:-} " != *" $2 "* ]] || exit 0
     for n in $FAKE_NODES; do
       IFS=: read -r name address role <<<"$n"
@@ -235,7 +254,8 @@ func TestJob_GivesEachNodeTheReleasesConfigurationOneAtATimeTheControlPlaneFirst
 
 	require.NoError(t, err, out)
 	change := func(address, name string) []string {
-		return []string{"talosctl -n 10.0.0.4,10.0.0.5 get service etcd --watch -o jsonpath={.node}{.event}{.spec.healthy}",
+		return []string{"kubectl get poddisruptionbudgets -A -o json",
+			"talosctl -n 10.0.0.4,10.0.0.5 get service etcd --watch -o jsonpath={.node}{.event}{.spec.healthy}",
 			"talosctl -n " + address + " apply-config --mode no-reboot --file <rendered>",
 			`kubectl wait --for=jsonpath={.metadata.annotations.mitstack\.dev/machine-config}=` + release + " --timeout=5s node/" + name,
 			"kubectl wait --for=jsonpath={.status.nodeInfo.kubeletVersion}=" + tools.Pin("KUBERNETES_VERSION") + " --timeout=5s node/" + name,
@@ -542,7 +562,10 @@ func TestJob_RunsTheToolsImageWithTheLeastRightsAndNoRetryOnARefusal(t *testing.
 	assert.Equal(t, []any{"os:admin"}, talosRoles, "Talos applies a configuration and answers one for os:admin alone")
 	roles := testutil.Kind(docs, "ClusterRole")
 	require.Len(t, roles, 1)
-	assert.Equal(t, []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"nodes"}, "verbs": []any{"get", "list", "watch"}}}, roles[0]["rules"])
+	assert.Equal(t, []any{
+		map[string]any{"apiGroups": []any{""}, "resources": []any{"nodes"}, "verbs": []any{"get", "list", "watch"}},
+		map[string]any{"apiGroups": []any{"policy"}, "resources": []any{"poddisruptionbudgets"}, "verbs": []any{"get", "list", "watch"}},
+	}, roles[0]["rules"], "the Kubernetes identity reads the nodes and the disruption budgets, and changes nothing")
 	for _, doc := range docs {
 		if doc["kind"] != "ClusterRole" && doc["kind"] != "ClusterRoleBinding" {
 			assert.Equal(t, "mitstack-node", testutil.Field(t, doc, "metadata", "namespace"), "the namespace of the %s", doc["kind"])
@@ -637,6 +660,7 @@ func TestJob_UpgradesEachNodeOfItsZoneThroughItsPlatformsInstallerOnceItsConfigu
 		"talosctl -n 10.0.0.4 get machineconfig v1alpha1 -o jsonpath={.spec}", "machine-config --release " + release,
 		"talosctl -n 10.0.0.4 get platformmetadata -o jsonpath={.spec.platform}",
 		"talosctl -n 10.0.1.4 get platformmetadata -o jsonpath={.spec.platform}",
+		"kubectl get poddisruptionbudgets -A -o json",
 		"talosctl -n 10.0.0.4,10.0.0.5 get service etcd --watch -o jsonpath={.node}{.event}{.spec.healthy}",
 		"talosctl -n 10.0.0.4 apply-config --mode no-reboot --file <rendered>",
 		`kubectl wait --for=jsonpath={.metadata.annotations.mitstack\.dev/machine-config}=` + release + " --timeout=5s node/poc-cp1",
@@ -646,6 +670,7 @@ func TestJob_UpgradesEachNodeOfItsZoneThroughItsPlatformsInstallerOnceItsConfigu
 		"talosctl -n 10.0.0.4 upgrade --image " + installers["hcloud"] + " --wait=false",
 		osWait + "poc-cp1",
 		"kubectl wait --for=condition=Ready --timeout=5s node/poc-cp1",
+		"kubectl get poddisruptionbudgets -A -o json",
 		"talosctl -n 10.0.0.4,10.0.0.5 get service etcd --watch -o jsonpath={.node}{.event}{.spec.healthy}",
 		"kubectl wait --for=condition=Ready --timeout=900s node/poc-worker1",
 		"kubectl get node/poc-worker1 -o jsonpath={.status.nodeInfo.osImage}",
@@ -738,4 +763,58 @@ func TestJob_StopsTheZoneAtANodeThatDoesNotReadReadyAfterItsUpgradeAndUpgradesNo
 	assert.Equal(t, 1, exit.ExitCode())
 	assert.Len(t, upgrades(c.calls(t)), 1, "the zone's second node upgraded after the first did not read Ready")
 	assert.Contains(t, out, "poc-cp1 does not read Ready within 5s of naming "+release+" on Talos "+tools.Pin("TALOS_VERSION"))
+}
+
+// budgets are OpenBao's budget, which allows a disruption while its three members serve, one its controller has not
+// yet observed, and one that never allows a disruption, which no drain can keep.
+const budgets = "FAKE_BUDGETS=openbao/openbao:3:2 argocd/fresh:0:0:0 kube-system/single:1:1"
+
+func TestJob_WaitsBeforeEachNodeForEveryDisruptionBudgetThatCanAllowADisruptionToAllowOne(t *testing.T) {
+	c := newCluster(t, threeNodes)
+
+	out, err := c.run(t, budgets)
+
+	require.NoError(t, err, out)
+	calls := c.calls(t)
+	waited, changed := map[string]bool{}, 0
+	for _, call := range calls {
+		for _, budget := range []string{"pdb/openbao", "pdb/fresh"} {
+			if strings.Contains(call, "wait --for=condition=DisruptionAllowed") && strings.Contains(call, budget) {
+				waited[budget] = true
+			}
+		}
+		if strings.Contains(call, "apply-config") {
+			changed++
+			assert.Equal(t, map[string]bool{"pdb/openbao": true, "pdb/fresh": true}, waited, "the budgets read before the node of %s changes", call)
+			waited = map[string]bool{}
+		}
+	}
+	assert.Equal(t, 3, changed, "every node of the zone takes the release")
+	assert.NotContains(t, strings.Join(calls, "\n"), "pdb/single", "a budget that never allows a disruption is not waited on")
+}
+
+func TestJob_StopsTheZoneAtADisruptionBudgetThatAllowsNoDisruptionAgainOrBudgetsThatCannotBeListedAndChangesNoOtherNode(t *testing.T) {
+	t.Run("held", func(t *testing.T) {
+		c := newCluster(t, threeNodes)
+
+		out, err := c.run(t, budgets, "FAKE_BUDGET_HELD=openbao/openbao")
+
+		var exit *exec.ExitError
+		require.ErrorAs(t, err, &exit, out)
+		assert.Equal(t, 1, exit.ExitCode())
+		assert.Contains(t, out, "the disruption budget openbao/openbao allows no disruption within ")
+		assert.Contains(t, out, "so poc-cp2 keeps its configuration and its Talos")
+		changed := applies(c.calls(t))
+		require.Len(t, changed, 1, "only the zone's first node changes")
+		assert.Contains(t, changed[0], "10.0.0.4", "the first control-plane node changes before the budget holds")
+	})
+	t.Run("unlisted", func(t *testing.T) {
+		c := newCluster(t, threeNodes)
+
+		out, err := c.run(t, budgets, "FAKE_FAIL=get poddisruptionbudgets -A -o json")
+
+		require.Error(t, err, out)
+		assert.Contains(t, out, "listing the disruption budgets failed or did not answer within 5s, so poc-cp1 keeps its configuration and its Talos")
+		assert.Empty(t, applies(c.calls(t)), "no node changes")
+	})
 }

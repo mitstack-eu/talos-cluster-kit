@@ -30,8 +30,20 @@ import (
 const (
 	rolloutSub     = "sub_0e1f2a3b4c5d"
 	earlierRelease = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
-	earlierTalos   = "v1.13.2"
 )
+
+// earlierTalos is a patch release of the Talos minor release the kit pins other than the pinned one.
+var earlierTalos = func() string {
+	var major, minor, patch int
+	if _, err := fmt.Sscanf(tools.Pin("TALOS_VERSION"), "v%d.%d.%d", &major, &minor, &patch); err != nil {
+		panic("the pinned Talos release names no release: " + err.Error())
+	}
+	other := 0
+	if patch == 0 {
+		other = 1
+	}
+	return fmt.Sprintf("v%d.%d.%d", major, minor, other)
+}()
 
 // first is the zone the rollout takes first, where the dedicated server of standingCluster runs too.
 var first = controlplane.Locations[0]
@@ -204,9 +216,9 @@ func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndThe
 		assert.Empty(t, rollouts(e), "no rollout is written")
 	})
 
-	for _, minors := range []int{-2, 1} {
+	for _, minors := range []int{-2, -1, 1} {
 		running := talosMinors(t, minors)
-		t.Run("RefusesAReleaseThatSkipsATalosMinorReleaseOrMovesANodeBackNamingBothAndWritesNoRollout/"+running, func(t *testing.T) {
+		t.Run("RefusesANodeOnAnotherTalosMinorReleaseThanThePinnedNamingBothAndWritesNoRollout/"+running, func(t *testing.T) {
 			reads(func() {
 				behind(e)
 				e.EarlierTalos[nodeNames(e)[0]] = running
@@ -217,7 +229,7 @@ func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndThe
 
 			assert.Contains(t, obs.StatusDetail, robotcluster.ClassTalosMinorJump, "the observe names the refusal")
 			var refused *handler.Refused
-			require.ErrorAs(t, err, &refused, "the subscribe on a Talos release Talos upgrades from in no one step")
+			require.ErrorAs(t, err, &refused, "the subscribe on a node on another Talos minor release, which the zone upgrade does not move")
 			assert.Equal(t, robotcluster.ClassTalosMinorJump, refused.Class)
 			assert.Contains(t, refused.Detail, tools.Pin("TALOS_VERSION"), "the refusal names the release the kit pins")
 			assert.Contains(t, refused.Detail, running, "the refusal names the release the node runs")
@@ -225,6 +237,20 @@ func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndThe
 			assert.Empty(t, rollouts(e), "no rollout is written")
 		})
 	}
+
+	t.Run("WritesNoRolloutAndNamesTheNodeWhoseTalosReleaseTheReportGivesAsNoRelease", func(t *testing.T) {
+		reads(func() {
+			behind(e)
+			e.EarlierTalos[nodeNames(e)[0]] = "unknown"
+		})
+
+		obs := e.Observe()
+		e.EnsureOrWait("the subscribe on a node whose Talos release names no release")
+
+		assert.Equal(t, contract.Unknown, obs.State, "the observe on a node whose Talos release names no release")
+		assert.Contains(t, obs.StatusDetail, "gives node "+nodeNames(e)[0]+` the Talos release "unknown"`, "the observe names the node")
+		assert.Empty(t, rollouts(e), "no rollout is written")
+	})
 
 	t.Run("WritesNoRolloutAndNamesTheCheckWhileTheGateAfterTheZoneWouldFailBeforeAnyNodeChanges", func(t *testing.T) {
 		reads(func() {
@@ -239,6 +265,43 @@ func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndThe
 		assert.Contains(t, obs.StatusDetail, "openbao-1", "the observe names the sealed member")
 		assert.Contains(t, obs.StatusDetail, "zone "+first, "the observe names the zone")
 		assert.Empty(t, rollouts(e), "no zone starts while its gate would fail before any node changes")
+	})
+
+	// stray is a node the report lists in the first zone that the cluster does not name, which the zone's Job changes too.
+	stray := func(machineConfig, talos string) {
+		e.Earlier, e.EarlierTalos, e.Kubelets, e.Sealed = nil, nil, nil, ""
+		body := e.Report()
+		body["nodes"] = append(body["nodes"].([]map[string]any), map[string]any{"name": "stray-node", "ready": true,
+			"machineConfig": machineConfig, "zone": first, "talosVersion": talos, "kubeletVersion": tools.Pin("KUBERNETES_VERSION")})
+		e.Now = e.Now.Add(time.Minute)
+		e.SendReport(body)
+	}
+
+	t.Run("RefusesANodeTheReportListsButTheClusterDoesNotNameOnAnotherTalosMinorReleaseAndWritesNoRollout", func(t *testing.T) {
+		stray(e.Release(), talosMinors(t, -1))
+
+		err := e.Ensure()
+
+		var refused *handler.Refused
+		require.ErrorAs(t, err, &refused, "the subscribe on a node the cluster does not name on another Talos minor release")
+		assert.Equal(t, robotcluster.ClassTalosMinorJump, refused.Class)
+		assert.Contains(t, refused.Detail, "stray-node", "the refusal names the node")
+		assert.Empty(t, rollouts(e), "no rollout is written")
+	})
+
+	t.Run("GivesTheZoneOfANodeTheReportListsButTheClusterDoesNotNameItsRolloutUntilThatNodeRunsTheRelease", func(t *testing.T) {
+		stray(earlierRelease, tools.Pin("TALOS_VERSION"))
+
+		obs := e.Observe()
+		e.EnsureOrWait("the subscribe on a cluster whose unnamed node runs an earlier release")
+
+		assert.NotEqual(t, contract.Present, obs.State, "the observe while a node of the cluster runs an earlier release")
+		require.Equal(t, []string{noderollout.Path(e.Release(), first)}, rollouts(e), "the first zone's rollout reaches the node")
+
+		stray(e.Release(), tools.Pin("TALOS_VERSION"))
+		e.EnsureOrWait("the subscribe once the unnamed node runs the release")
+
+		assert.Empty(t, rollouts(e), "the zone's rollout is taken out once its gate passes")
 	})
 
 	t.Run("GivesTheFirstZoneItsRolloutWhileItsKubeletsRunAnotherPatchReleaseOfThePinnedMinor", func(t *testing.T) {

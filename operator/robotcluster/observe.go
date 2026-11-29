@@ -402,8 +402,7 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 	return obs, nil
 }
 
-// roomUnread reads the cluster unknown when the request's Cloud pool is refused, and fails the observe on any other
-// read the room needs.
+// roomUnread reads the cluster unknown on a refused Cloud pool, and fails the observe on any other error.
 func roomUnread(err error) (contract.Observation, error) {
 	var refused *handler.Refused
 	if !errors.As(err, &refused) {

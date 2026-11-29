@@ -1,12 +1,15 @@
 package robotcluster_test
 
-// An Update gives every node the release's machine configuration through one rollout Job in the cluster repository,
-// judged by a node report made since the cluster's newest server and naming every node the cluster runs.
+// An Update gives each zone in turn the release's machine configuration and the kit's Talos through that zone's rollout
+// Job in the cluster repository, judged by a node report made since the cluster's newest server and naming every node.
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +22,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
 	"github.com/mitstack-eu/talos-cluster-kit/redundant"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
+	"github.com/mitstack-eu/talos-cluster-kit/tools"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -26,7 +30,11 @@ import (
 const (
 	rolloutSub     = "sub_0e1f2a3b4c5d"
 	earlierRelease = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	earlierTalos   = "v1.13.2"
 )
+
+// first is the zone the rollout takes first, where the dedicated server of standingCluster runs too.
+var first = controlplane.Locations[0]
 
 // standingCluster is a dedicated-server cluster that reads present with main holding the release's component set.
 func standingCluster(t *testing.T, opts ...robotclustertest.Option) *robotclustertest.Env {
@@ -42,11 +50,30 @@ func standingCluster(t *testing.T, opts ...robotclustertest.Option) *robotcluste
 
 // nodeNames is every node the cluster runs, the Robot worker included.
 func nodeNames(e *robotclustertest.Env) []string {
+	zones := nodesIn(e)
 	var names []string
-	for _, s := range append(e.ByRole(controlplane.RoleNode), e.ByRole(controlplane.RoleCloudWorker)...) {
-		names = append(names, s.Name)
+	for _, zone := range controlplane.Locations {
+		names = append(names, zones[zone]...)
 	}
-	return append(names, e.Plane().Name("worker"))
+	return names
+}
+
+// nodesIn is the nodes the cluster runs in each zone, the Robot worker in the zone of its dedicated server.
+func nodesIn(e *robotclustertest.Env) map[string][]string {
+	zones := map[string][]string{}
+	for _, s := range append(e.ByRole(controlplane.RoleNode), e.ByRole(controlplane.RoleCloudWorker)...) {
+		zones[s.Location] = append(zones[s.Location], s.Name)
+	}
+	zones[first] = append(zones[first], e.Plane().Name("worker"))
+	return zones
+}
+
+// behind sets every node the cluster runs on an earlier release's machine configuration and an earlier Talos.
+func behind(e *robotclustertest.Env) {
+	e.Earlier, e.EarlierTalos = map[string]string{}, map[string]string{}
+	for _, name := range nodeNames(e) {
+		e.Earlier[name], e.EarlierTalos[name] = earlierRelease, earlierTalos
+	}
 }
 
 func holds(e *robotclustertest.Env, path string) bool {
@@ -54,52 +81,173 @@ func holds(e *robotclustertest.Env, path string) bool {
 	return held
 }
 
+// rollouts is every rollout main holds.
+func rollouts(e *robotclustertest.Env) []string {
+	var paths []string
+	for path := range e.GitHub.RepoFiles(e.Repo()) {
+		if noderollout.IsPath(path) {
+			paths = append(paths, path)
+		}
+	}
+	slices.Sort(paths)
+	return paths
+}
+
 func plant(e *robotclustertest.Env, path string) {
 	e.GitHub.Plant(e.Repo(), path, "kind: Job\n")
 }
 
-func TestUpdate_GivesEveryNodeOnAnEarlierMachineConfigurationTheReleasesThroughOneRolloutJobAndTakesItOutOnceEachRunsIt(t *testing.T) {
+// otherMinor is a Kubernetes release one minor release before the kit's pin.
+func otherMinor(t *testing.T) string {
+	t.Helper()
+	parts := strings.Split(tools.Pin("KUBERNETES_VERSION"), ".")
+	require.Len(t, parts, 3, "the pinned Kubernetes release")
+	minor, err := strconv.Atoi(parts[1])
+	require.NoError(t, err, "the pinned Kubernetes minor release")
+	return fmt.Sprintf("%s.%d.%s", parts[0], minor-1, parts[2])
+}
+
+func TestUpdate_GivesEachZoneInTurnTheReleasesConfigurationAndThePinnedTalosThroughItsOwnRolloutJobAndTakesEachOutOnceTheGateAfterItPasses(t *testing.T) {
 	e := standingCluster(t)
 	release := e.Release()
-	e.Earlier = map[string]string{}
-	for _, name := range nodeNames(e) {
-		e.Earlier[name] = earlierRelease
-	}
-	plant(e, noderollout.Path(earlierRelease))
+	zones := nodesIn(e)
+	require.Len(t, zones, len(controlplane.Locations), "a node in each zone")
+	behind(e)
+	plant(e, noderollout.Path(earlierRelease, controlplane.Locations[1]))
+	plant(e, "cluster/mitstack-machine-config-eeeeeeeeeeee.yaml")
 	e.Now = e.Now.Add(time.Minute)
 	e.ReportNodes()
 
-	behind := e.Observe()
-	require.Equal(t, contract.Unknown, behind.State, "the observe while every node runs an earlier configuration")
+	before := e.Observe()
+	require.Equal(t, contract.Unknown, before.State, "the observe while every node runs an earlier release")
 	for _, name := range nodeNames(e) {
-		assert.Contains(t, behind.StatusDetail, name, "the observe names each node behind")
+		assert.Contains(t, before.StatusDetail, name, "the observe names each node behind")
 	}
-	assert.True(t, behind.Redrive, "the observe asks for the subscribe that writes the rollout")
+	assert.True(t, before.Redrive, "the observe asks for the subscribe that writes the first zone's rollout")
 
-	e.EnsureOrWait("the subscribe that writes the rollout")
-	job := e.GitHub.RepoFiles(e.Repo())[noderollout.Path(release)]
-	assert.Contains(t, job, "name: "+noderollout.JobName(release), "main holds the release's rollout Job")
-	assert.False(t, holds(e, noderollout.Path(earlierRelease)), "the earlier release's rollout is taken out")
-	running := e.Observe()
-	assert.Equal(t, contract.Unknown, running.State, "the observe while the rollout Job runs")
-	assert.False(t, running.Redrive, "no subscribe is asked for while the Job runs")
+	for i, zone := range controlplane.Locations {
+		e.EnsureOrWait("the subscribe that writes the rollout of " + zone)
+		assert.Equal(t, []string{noderollout.Path(release, zone)}, rollouts(e), "main holds the rollout of %s alone", zone)
+		job := e.GitHub.RepoFiles(e.Repo())[noderollout.Path(release, zone)]
+		assert.Contains(t, job, "name: "+noderollout.JobName(release, zone), "the rollout of %s holds its zone's Job", zone)
+		running := e.Observe()
+		assert.False(t, running.Redrive, "no subscribe is asked for while the Job of %s runs", zone)
 
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
-	ran := e.Observe()
-	assert.Equal(t, contract.Unknown, ran.State, "the observe once every node runs the release's configuration and main still holds the rollout")
-	assert.True(t, ran.Redrive, "the observe asks for the subscribe that takes the rollout out")
-	e.EnsureOrWait("the subscribe that takes the rollout out")
-	assert.False(t, holds(e, noderollout.Path(release)), "the rollout is taken out once every node runs the release's configuration")
+		e.Now = e.Now.Add(time.Minute)
+		e.Progress()
+		for _, later := range controlplane.Locations[i+1:] {
+			for _, name := range zones[later] {
+				assert.Equal(t, earlierTalos, e.EarlierTalos[name], "%s in %s keeps its Talos while the rollout of %s runs", name, later, zone)
+				assert.Equal(t, earlierRelease, e.Earlier[name], "%s in %s keeps its configuration while the rollout of %s runs", name, later, zone)
+			}
+		}
+		for _, name := range zones[zone] {
+			assert.NotContains(t, e.EarlierTalos, name, "%s takes the pinned Talos from the rollout of %s", name, zone)
+		}
+		ran := e.Observe()
+		assert.True(t, ran.Redrive, "the observe once %s runs the release asks for the subscribe that moves on", zone)
+	}
+	e.EnsureOrWait("the subscribe that takes the last zone's rollout out")
+	assert.Empty(t, rollouts(e), "main holds no rollout once every zone runs the release")
 
 	obs, err := e.Settle()
 	require.NoError(t, err)
 	assert.Contains(t, obs.StatusDetail, "every node runs the release's machine configuration")
 }
 
+func TestUpdate_HoldsTheNextZoneAndNamesTheZoneAndTheCheckWhileTheGateAfterAZoneFails(t *testing.T) {
+	e := standingCluster(t)
+	release := e.Release()
+	zones := nodesIn(e)
+	behind(e)
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+	e.EnsureOrWait("the subscribe that writes the rollout of " + first)
+	e.Now = e.Now.Add(time.Minute)
+	e.Progress()
+	down := zones[controlplane.Locations[1]][0]
+	e.EtcdDown = down
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+
+	obs := e.Observe()
+	e.EnsureOrWait("the subscribe while the gate after " + first + " fails")
+
+	assert.Equal(t, contract.Unknown, obs.State, "the observe while the gate fails")
+	assert.Contains(t, obs.StatusDetail, "zone "+first, "the observe names the zone")
+	assert.Contains(t, obs.StatusDetail, "etcd reads "+down+" not healthy", "the observe names the check")
+	assert.False(t, obs.Redrive, "no subscribe is asked for while the gate fails")
+	assert.Equal(t, []string{noderollout.Path(release, first)}, rollouts(e), "main keeps the rollout of %s and holds none of the next zone", first)
+	for _, zone := range controlplane.Locations[1:] {
+		for _, name := range zones[zone] {
+			assert.Equal(t, earlierTalos, e.EarlierTalos[name], "%s in %s keeps its Talos", name, zone)
+		}
+	}
+}
+
+func TestUpdate_RefusesAReleaseThatJumpsAKubernetesMinorReleaseNamingBothAndWritesNoRollout(t *testing.T) {
+	e := standingCluster(t)
+	running := otherMinor(t)
+	behind(e)
+	e.Kubelets = map[string]string{}
+	for _, name := range nodeNames(e) {
+		e.Kubelets[name] = running
+	}
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+
+	obs := e.Observe()
+	err := e.Ensure()
+
+	assert.Equal(t, contract.Unknown, obs.State, "the observe on a minor jump")
+	assert.Contains(t, obs.StatusDetail, robotcluster.ClassKubernetesMinorJump, "the observe names the refusal")
+	var refused *handler.Refused
+	require.ErrorAs(t, err, &refused, "the subscribe on a minor jump")
+	assert.Equal(t, robotcluster.ClassKubernetesMinorJump, refused.Class)
+	assert.Contains(t, refused.Detail, tools.Pin("KUBERNETES_VERSION"), "the refusal names the release the kit pins")
+	assert.Contains(t, refused.Detail, running, "the refusal names the release the nodes run")
+	assert.Empty(t, rollouts(e), "no rollout is written")
+}
+
+func TestUpdate_GivesTheFirstZoneItsRolloutWhileItsKubeletsRunAnotherPatchReleaseOfThePinnedMinor(t *testing.T) {
+	e := standingCluster(t)
+	pinned := tools.Pin("KUBERNETES_VERSION")
+	patch := pinned[:strings.LastIndex(pinned, ".")] + ".99"
+	behind(e)
+	e.Kubelets = map[string]string{}
+	for _, name := range nodeNames(e) {
+		e.Kubelets[name] = patch
+	}
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+
+	e.EnsureOrWait("the subscribe that writes the rollout of " + first)
+
+	assert.Equal(t, []string{noderollout.Path(e.Release(), first)}, rollouts(e), "main holds the rollout of %s", first)
+}
+
+func TestUpdate_NamesTheNodeTheNewestReportGivesNoZoneAndKeepsTheRollout(t *testing.T) {
+	e := standingCluster(t)
+	path := noderollout.Path(e.Release(), first)
+	plant(e, path)
+	body := e.Report()
+	nodes := body["nodes"].([]map[string]any)
+	unplaced := nodes[0]["name"].(string)
+	delete(nodes[0], "zone")
+	e.Now = e.Now.Add(time.Minute)
+	e.SendReport(body)
+
+	obs := e.Observe()
+	e.EnsureOrWait("the subscribe on a report that gives a node no zone")
+
+	assert.Equal(t, contract.Unknown, obs.State, "the observe on a report that gives a node no zone")
+	assert.Contains(t, obs.StatusDetail, "gives no zone of node "+unplaced, "the observe names the node")
+	assert.True(t, holds(e, path), "the rollout stays while the report gives a node no zone")
+}
+
 func TestUpdate_RunsTheRolloutAgainForAPoolWorkerThatJoinsAfterItRanAndReadsPresentOnceTheWorkerRunsTheRelease(t *testing.T) {
 	e := standingCluster(t, robotclustertest.WithParams(map[string]string{
-		"cloudPoolServerTypes": "cpx32", "cloudPoolLocations": "fsn1", "cloudPoolMin": "1", "cloudPoolMax": "1",
+		"cloudPoolServerTypes": "cpx32", "cloudPoolLocations": first, "cloudPoolMin": "1", "cloudPoolMax": "1",
 	}))
 	e.Earlier = map[string]string{}
 	for _, name := range nodeNames(e) {
@@ -110,7 +258,7 @@ func TestUpdate_RunsTheRolloutAgainForAPoolWorkerThatJoinsAfterItRanAndReadsPres
 	e.EnsureOrWait("the subscribe that writes the rollout")
 	e.Now = e.Now.Add(time.Minute)
 	e.Progress()
-	require.True(t, holds(e, noderollout.Path(e.Release())), "main holds the rollout the Job ran from")
+	require.True(t, holds(e, noderollout.Path(e.Release(), first)), "main holds the rollout the Job ran from")
 	gone := e.ByRole(controlplane.RoleCloudWorker)
 	require.Len(t, gone, 1)
 
@@ -123,10 +271,11 @@ func TestUpdate_RunsTheRolloutAgainForAPoolWorkerThatJoinsAfterItRanAndReadsPres
 	require.Len(t, back, 1, "the pool's workers back at its minimum")
 	assert.NotEqual(t, gone[0].ID, back[0].ID, "the worker is a new server")
 	assert.Contains(t, obs.StatusDetail, "every node runs the release's machine configuration")
-	assert.False(t, holds(e, noderollout.Path(e.Release())), "the rollout is taken out once the new worker runs the release's configuration")
+	assert.Empty(t, rollouts(e), "the rollout is taken out once the new worker runs the release's configuration")
 }
 
-// rolledOut is a standing cluster whose rollout Job ran, with missed, a control-plane node, read behind the release.
+// rolledOut is a standing cluster whose first zone's rollout Job ran, with missed, a control-plane node of that zone,
+// read behind the release.
 func rolledOut(t *testing.T) (e *robotclustertest.Env, missed string) {
 	t.Helper()
 	e = standingCluster(t)
@@ -139,15 +288,15 @@ func rolledOut(t *testing.T) (e *robotclustertest.Env, missed string) {
 	e.EnsureOrWait("the subscribe that writes the rollout")
 	e.Now = e.Now.Add(time.Minute)
 	e.Progress()
-	require.True(t, holds(e, noderollout.Path(e.Release())), "main holds the rollout the Job ran from")
-	missed = e.ByRole(controlplane.RoleNode)[0].Name
+	require.True(t, holds(e, noderollout.Path(e.Release(), first)), "main holds the rollout the Job ran from")
+	missed = controlplane.ServersIn(e.ByRole(controlplane.RoleNode), first)[0].Name
 	e.Earlier = map[string]string{missed: earlierRelease}
 	return e, missed
 }
 
 func TestUpdate_TakesOutARolloutWhoseJobCompletedWithANodeBehindAndCommitsItAgainOnlyOnceArgoCDPrunesTheJob(t *testing.T) {
 	e, missed := rolledOut(t)
-	path := noderollout.Path(e.Release())
+	path := noderollout.Path(e.Release(), first)
 	e.Now = e.Now.Add(time.Minute)
 	e.ReportNodes()
 
@@ -182,7 +331,7 @@ func TestUpdate_KeepsTheRolloutAndNamesTheReportWhileTheNewestReportCarriesNoHea
 	assert.Contains(t, obs.StatusDetail, "reads "+missed+" on a machine configuration other than the release's", "the observe names the node behind")
 	assert.Contains(t, obs.StatusDetail, "carries no health of what the Application "+controlplane.RemovalApplication+" applied", "the observe names the report that carries no Job health")
 	assert.False(t, obs.Redrive, "no subscribe is asked for while the report carries no Job health")
-	assert.True(t, holds(e, noderollout.Path(e.Release())), "the rollout stays while the report carries no Job health")
+	assert.True(t, holds(e, noderollout.Path(e.Release(), first)), "the rollout stays while the report carries no Job health")
 }
 
 func TestPlane_ReadsANodeAReportNamesOnAnEarlierMachineConfigurationBehindTheReleaseSoAReplacementWaitsForIt(t *testing.T) {
@@ -216,7 +365,7 @@ func TestUpdate_RefusesTheRolloutNamingTheEtcdMemberTheNewestReportReadsUnhealth
 	require.ErrorAs(t, err, &refused, "the subscribe while an etcd member is unhealthy")
 	assert.Equal(t, redundant.ClassBelowMinimum, refused.Class)
 	assert.Contains(t, refused.Detail, nodes[1].Name, "the refusal names the unhealthy member")
-	assert.False(t, holds(e, noderollout.Path(e.Release())), "no rollout Job is written")
+	assert.Empty(t, rollouts(e), "no rollout Job is written")
 }
 
 func TestUpdate_NamesTheSettingARolloutJobRefusesAsANodeTakesItOnlyAtRebootAndChangesNoNode(t *testing.T) {
@@ -241,13 +390,13 @@ func TestUpdate_NamesTheSettingARolloutJobRefusesAsANodeTakesItOnlyAtRebootAndCh
 	for _, name := range nodeNames(e) {
 		assert.Equal(t, earlierRelease, e.Earlier[name], "%s keeps its configuration after the refusal", name)
 	}
-	assert.True(t, holds(e, noderollout.Path(e.Release())), "the refused rollout stays on main")
+	assert.True(t, holds(e, noderollout.Path(e.Release(), first)), "the refused rollout stays on main")
 	assert.False(t, obs.Redrive, "no subscribe is asked for, since a retry renders the same refusal")
 }
 
 func TestUpdate_ReadsNoNodeOnTheReleaseFromAReportThatOmitsANodeTheClusterRunsAndKeepsTheRollout(t *testing.T) {
 	e := standingCluster(t)
-	plant(e, noderollout.Path(e.Release()))
+	plant(e, noderollout.Path(e.Release(), first))
 	report := e.Report()
 	nodes := report["nodes"].([]map[string]any)
 	omitted := nodes[0]["name"].(string)
@@ -260,12 +409,12 @@ func TestUpdate_ReadsNoNodeOnTheReleaseFromAReportThatOmitsANodeTheClusterRunsAn
 
 	assert.Equal(t, contract.Unknown, obs.State, "the observe on a report that omits a node")
 	assert.Contains(t, obs.StatusDetail, omitted, "the observe names the node the report omits")
-	assert.True(t, holds(e, noderollout.Path(e.Release())), "the rollout stays while the report omits a node")
+	assert.True(t, holds(e, noderollout.Path(e.Release(), first)), "the rollout stays while the report omits a node")
 }
 
 func TestUpdate_ReadsNoNodeOnTheReleaseFromAReportMadeBeforeTheClustersNewestServerAndKeepsTheRollout(t *testing.T) {
 	e := standingCluster(t)
-	plant(e, noderollout.Path(e.Release()))
+	plant(e, noderollout.Path(e.Release(), first))
 	var newest time.Time
 	for _, r := range []controlplane.Role{controlplane.RoleGateway, controlplane.RoleNode, controlplane.RoleCloudWorker} {
 		for _, s := range e.ByRole(r) {
@@ -288,6 +437,6 @@ func TestUpdate_ReadsNoNodeOnTheReleaseFromAReportMadeBeforeTheClustersNewestSer
 
 	assert.Equal(t, contract.Unknown, obs.State, "the observe on a report made before the newest server")
 	assert.Contains(t, obs.StatusDetail, madeAt.UTC().Format(time.RFC3339), "the observe names when the report was made")
-	assert.True(t, holds(e, noderollout.Path(e.Release())), "the rollout stays while the newest report predates the newest server")
+	assert.True(t, holds(e, noderollout.Path(e.Release(), first)), "the rollout stays while the newest report predates the newest server")
 	assert.NotContains(t, obs.StatusDetail, "every node runs", "no node is read on the release")
 }

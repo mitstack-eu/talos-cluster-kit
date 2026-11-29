@@ -20,39 +20,53 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/redundant"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
+	"github.com/mitstack-eu/talos-cluster-kit/tools"
 )
 
 const release = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-// fakeKubectl lists FAKE_NODES, each "<name>:<address>:<control|worker>", annotated with FAKE_STATE/<name>'s release, its
-// wait answers at once whether that annotation is the release waited for, and it fails the call FAKE_FAIL names.
+// fakeKubectl lists FAKE_NODES, each "<name>:<address>:<control|worker>[:<zone>[:<platform>]]" in zone fsn1 unless one is
+// given, annotated with FAKE_STATE/<name>'s release and running FAKE_STATE/<name>.talos's Talos or else TALOS_VERSION, its
+// wait answers at once whether the node reads what it waits for, and it fails the call FAKE_FAIL names.
 const fakeKubectl = `
 [ "$*" != "${FAKE_FAIL:-}" ] || { echo "error: the server is currently unable to handle the request" >&2; exit 1; }
+os_image() { echo "Talos ($(cat "$FAKE_STATE/$1.talos" 2>/dev/null || echo "$TALOS_VERSION"))"; }
 node_json() {
-  local labels='{}' annotations='{}'
-  [ "$3" = control ] && labels='{"node-role.kubernetes.io/control-plane":""}'
+  local labels="{\"topology.kubernetes.io/zone\":\"${4:-fsn1}\"}" annotations='{}'
+  [ "$3" = control ] && labels="{\"topology.kubernetes.io/zone\":\"${4:-fsn1}\",\"node-role.kubernetes.io/control-plane\":\"\"}"
   [ -f "$FAKE_STATE/$1" ] && annotations="{\"mitstack.dev/machine-config\":\"$(cat "$FAKE_STATE/$1")\"}"
-  printf '{"metadata":{"name":"%s","labels":%s,"annotations":%s},"status":{"addresses":[{"type":"InternalIP","address":"%s"}],"conditions":[{"type":"Ready","status":"True"}]}}' \
-    "$1" "$labels" "$annotations" "$2"
+  printf '{"metadata":{"name":"%s","labels":%s,"annotations":%s},"status":{"addresses":[{"type":"InternalIP","address":"%s"}],"conditions":[{"type":"Ready","status":"True"}],"nodeInfo":{"osImage":"%s"}}}' \
+    "$1" "$labels" "$annotations" "$2" "$(os_image "$1")"
 }
+timed_out() { echo "error: timed out waiting for the condition on nodes/$1" >&2; exit 1; }
 case "$*" in
   "get nodes -o json")
     printf '{"items":['
     sep=
-    for n in $FAKE_NODES; do IFS=: read -r name address role <<<"$n"; printf '%s' "$sep"; node_json "$name" "$address" "$role"; sep=,; done
+    for n in $FAKE_NODES; do IFS=: read -r name address role zone _ <<<"$n"; printf '%s' "$sep"; node_json "$name" "$address" "$role" "$zone"; sep=,; done
     printf ']}\n' ;;
-  "wait --for=jsonpath="*)
-    [ "$(cat "$FAKE_STATE/${4#node/}" 2>/dev/null)" = "${2##*=}" ] || { echo "error: timed out waiting for the condition on nodes/${4#node/}" >&2; exit 1; } ;;
+  "get node/"*" -o jsonpath={.status.nodeInfo.osImage}") os_image "${2#node/}" ;;
+  "wait --for=jsonpath={.status.nodeInfo.osImage}="*) [ "$(os_image "${4#node/}")" = "${2##*=}" ] || timed_out "${4#node/}" ;;
+  "wait --for=jsonpath="*) [ "$(cat "$FAKE_STATE/${4#node/}" 2>/dev/null)" = "${2##*=}" ] || timed_out "${4#node/}" ;;
 esac
 `
 
-// fakeTalosctl answers a node's configuration as text, watches etcd a line per field as Talos prints it, unhealthy on
-// FAKE_UNHEALTHY or, after an apply, FAKE_UNHEALTHY_AFTER_APPLY, recovering on FAKE_RECOVERING and destroyed on FAKE_GONE,
-// records an apply's release as the annotation unless FAKE_APPLY_IGNORED names it, and never answers a FAKE_HANG call.
+// fakeTalosctl answers a node's configuration as text and its platform from FAKE_NODES, hcloud unless one is given,
+// watches etcd a line per field as Talos prints it, unhealthy on FAKE_UNHEALTHY or, after an apply,
+// FAKE_UNHEALTHY_AFTER_APPLY, recovering on FAKE_RECOVERING and destroyed on FAKE_GONE, records an apply's release as the
+// annotation unless FAKE_APPLY_IGNORED names it and an upgrade as TALOS_VERSION unless FAKE_UPGRADE_IGNORED names it,
+// fails the upgrade of a node FAKE_UNPULLABLE names as one whose installer it cannot pull, and never answers a FAKE_HANG
+// call.
 const fakeTalosctl = `
 [[ -z "${FAKE_HANG:-}" || "$*" != *"$FAKE_HANG"* ]] || exec timeout 10 tail -f /dev/null
+node_named() { for n in $FAKE_NODES; do IFS=: read -r name address role zone platform <<<"$n"; [ "$address" != "$1" ] || return 0; done; return 1; }
 case "$3 $4" in
   "get machineconfig") echo "the running configuration of $2" ;;
+  "get platformmetadata") node_named "$2"; printf '%s' "${platform:-hcloud}" ;;
+  "upgrade --image")
+    [[ " ${FAKE_UNPULLABLE:-} " != *" $2 "* ]] || { echo "error: failed to pull image $5: dial tcp: i/o timeout" >&2; exit 1; }
+    [[ " ${FAKE_UPGRADE_IGNORED:-} " != *" $2 "* ]] || exit 0
+    node_named "$2" && echo "$TALOS_VERSION" >"$FAKE_STATE/$name.talos" ;;
   "get service")
     for address in ${2//,/ }; do
       [[ " ${FAKE_RECOVERING:-} " != *" $address "* ]] || printf '%s\n' "$address" updated false
@@ -100,13 +114,22 @@ func oneMemberReport(healthy bool, at time.Time) report.Read {
 	return report.Read{Body: fmt.Appendf(nil, `{"etcd":{"members":[{"hostname":"poc-cp1","healthy":%t}]}}`, healthy), At: at}
 }
 
+const zone = "fsn1"
+
 func rollout(read report.Read) noderollout.Rollout {
-	return noderollout.Rollout{ToolsImage: testutil.ToolsImage, Report: read, StepStart: rolloutBegan, Guard: redundanttest.Guard}
+	return noderollout.Rollout{ToolsImage: testutil.ToolsImage, Zone: zone, Report: read, StepStart: rolloutBegan, Guard: redundanttest.Guard}
 }
 
 func renderJob(t *testing.T) ([]map[string]any, map[string]any) {
 	t.Helper()
-	rendered, err := noderollout.Job(rollout(etcdReport()))
+	return renderZone(t, zone)
+}
+
+func renderZone(t *testing.T, zone string) ([]map[string]any, map[string]any) {
+	t.Helper()
+	r := rollout(etcdReport())
+	r.Zone = zone
+	rendered, err := noderollout.Job(r)
 	require.NoError(t, err)
 	docs := testutil.Documents(t, rendered)
 	jobs := testutil.Kind(docs, "Job")
@@ -131,11 +154,35 @@ func newCluster(t *testing.T, nodes string, atRelease ...string) cluster {
 	return c
 }
 
+// runningTalos has each named node run Talos version until an upgrade changes it.
+func (c cluster) runningTalos(t *testing.T, version string, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		require.NoError(t, os.WriteFile(filepath.Join(c.state, name+".talos"), []byte(version+"\n"), 0o600))
+	}
+}
+
 func (c cluster) run(t *testing.T, extra ...string) (string, error) {
 	t.Helper()
-	_, container := renderJob(t)
-	env := slices.Concat(c.env, []string{"RELEASE=" + testutil.ContainerEnv(t, container)["RELEASE"]}, extra)
+	return c.runZone(t, zone, extra...)
+}
+
+// runZone runs the script of the rollout of zone with the environment its Job gives it.
+func (c cluster) runZone(t *testing.T, zone string, extra ...string) (string, error) {
+	t.Helper()
+	_, container := renderZone(t, zone)
+	jobEnv := testutil.ContainerEnv(t, container)
+	var given []string
+	for _, name := range []string{"RELEASE", "ZONE", "TALOS_VERSION", "INSTALLERS"} {
+		given = append(given, name+"="+jobEnv[name])
+	}
+	env := slices.Concat(c.env, given, extra)
 	return testutil.RunBash(t, testutil.Field(t, container, "command", "2").(string), c.tools.Env(env...))
+}
+
+// upgrades are the calls that start a node's Talos upgrade.
+func upgrades(calls []string) []string {
+	return slices.DeleteFunc(slices.Clone(calls), func(call string) bool { return !strings.Contains(call, " upgrade ") })
 }
 
 // calls are the tools' calls, an applied file's path read as <rendered>, since the script picks its own directory.
@@ -256,7 +303,7 @@ func TestJob_RendersTheRolloutOnAOneNodePlaneWhoseOnlyEtcdMemberReadsServingSinc
 	require.NoError(t, err, "Job(a one-member report read serving since the Update began)")
 	jobs := testutil.Kind(testutil.Documents(t, rendered), "Job")
 	require.Len(t, jobs, 1)
-	assert.Equal(t, noderollout.JobName(release), testutil.Field(t, jobs[0], "metadata", "name"))
+	assert.Equal(t, noderollout.JobName(release, zone), testutil.Field(t, jobs[0], "metadata", "name"))
 }
 
 func TestJob_RendersNoRolloutOnAOneNodePlaneUnlessItsOnlyEtcdMemberReadsServingSinceTheUpdateBegan(t *testing.T) {
@@ -268,7 +315,7 @@ func TestJob_RendersNoRolloutOnAOneNodePlaneUnlessItsOnlyEtcdMemberReadsServingS
 	}{
 		{"a member read not serving", rollout(oneMemberReport(false, rolloutBegan.Add(time.Minute))), true, `"poc-cp1" read not serving at 2026-11-19T09:01:00Z`},
 		{"a report read before the Update began", rollout(oneMemberReport(true, rolloutBegan.Add(-time.Minute))), true, `"poc-cp1" read at 2026-11-19T08:59:00Z, before the step began`},
-		{"a block that passes no guard", noderollout.Rollout{ToolsImage: testutil.ToolsImage, Report: oneMemberReport(true, rolloutBegan.Add(time.Minute)), StepStart: rolloutBegan}, false, "passes no redundancy guard"},
+		{"a block that passes no guard", noderollout.Rollout{ToolsImage: testutil.ToolsImage, Zone: zone, Report: oneMemberReport(true, rolloutBegan.Add(time.Minute)), StepStart: rolloutBegan}, false, "passes no redundancy guard"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rendered, err := noderollout.Job(tc.r)
@@ -290,7 +337,10 @@ func TestJob_RunsTheToolsImageWithTheLeastRightsAndNoRetryOnARefusal(t *testing.
 	assert.Equal(t, []any{map[string]any{
 		"action":      "FailJob",
 		"onExitCodes": map[string]any{"containerName": "apply-machine-config", "operator": "In", "values": []any{3}},
-	}}, testutil.Field(t, job, "spec", "podFailurePolicy", "rules"))
+	}, map[string]any{
+		"action":          "Ignore",
+		"onPodConditions": []any{map[string]any{"type": "DisruptionTarget"}},
+	}}, testutil.Field(t, job, "spec", "podFailurePolicy", "rules"), "a pod the upgrade of its own node evicts is no failed attempt")
 	assert.Equal(t, 3, testutil.Field(t, job, "spec", "backoffLimit"), "the retries of any other failure")
 	var talosRoles []any
 	for _, account := range testutil.Kind(docs, "ServiceAccount") {
@@ -309,13 +359,142 @@ func TestRelease_IsTheToolsImagesDigestAndNamesItsRolloutInTheClustersOwnDirecto
 	require.NoError(t, err)
 	_, err = noderollout.Release("ghcr.io/mitstack-eu/talos-tools:v0.1.0")
 	require.Error(t, err, "a tools image named by its tag alone")
-	path := noderollout.Path(release)
+	path := noderollout.Path(release, "nbg1")
 
 	assert.Equal(t, release, got)
-	assert.Equal(t, "cluster/mitstack-machine-config-0123456789ab.yaml", path)
-	assert.Equal(t, "mitstack-machine-config-0123456789ab", noderollout.JobName(release))
+	assert.Equal(t, "cluster/mitstack-machine-config-0123456789ab-nbg1.yaml", path)
+	assert.Equal(t, "mitstack-machine-config-0123456789ab-nbg1", noderollout.JobName(release, "nbg1"))
 	assert.True(t, noderollout.IsPath(path))
-	for _, other := range []string{etcd.RemovalPath("poc-cp1"), "cluster/component-argocd.yaml", "components/mitstack-machine-config-0123456789ab.yaml", "cluster/mitstack-machine-config-.yaml"} {
+	assert.True(t, noderollout.IsPath("cluster/mitstack-machine-config-0123456789ab.yaml"), "a rollout of every zone at once, which an earlier release committed")
+	for _, other := range []string{etcd.RemovalPath("poc-cp1"), "cluster/component-argocd.yaml", "components/mitstack-machine-config-0123456789ab-nbg1.yaml",
+		"cluster/mitstack-machine-config-.yaml", "cluster/mitstack-machine-config-0123456789ab-.yaml", "cluster/mitstack-machine-config-0123456789ab-NBG1.yaml"} {
 		assert.False(t, noderollout.IsPath(other), other)
 	}
+}
+
+func TestJob_RendersARolloutOfOneZoneThatRecordsWhatServesAsItStartsAndRunsAwayFromThatZone(t *testing.T) {
+	r := rollout(report.Read{At: rolloutBegan.Add(time.Minute), Body: []byte(`{
+		"etcd":{"members":[{"hostname":"poc-cp1","healthy":true},{"hostname":"poc-cp2","healthy":true},{"hostname":"poc-cp3","healthy":true}]},
+		"openbao":{"members":[{"name":"openbao-0","initialized":true,"sealed":false},{"name":"openbao-1","initialized":true,"sealed":true}]},
+		"argocd":{"applications":[{"name":"component-cilium","health":"Healthy","sync":"Synced"},{"name":"shop","health":"Degraded","sync":"Synced"},
+			{"name":"component-argocd","health":"Healthy","sync":"Synced"}]}}`)})
+	r.Zone = "nbg1"
+
+	rendered, err := noderollout.Job(r)
+
+	require.NoError(t, err)
+	docs := testutil.Documents(t, rendered)
+	job := testutil.Kind(docs, "Job")[0]
+	container := testutil.Field(t, job, "spec", "template", "spec", "containers", "0")
+	recorded, err := noderollout.RecordedBaseline(rendered)
+	require.NoError(t, err)
+	assert.Equal(t, "mitstack-machine-config-0123456789ab-nbg1", testutil.Field(t, job, "metadata", "name"))
+	assert.Equal(t, "nbg1", testutil.ContainerEnv(t, container)["ZONE"])
+	assert.Equal(t, noderollout.Baseline{Healthy: []string{"component-argocd", "component-cilium"}, Unsealed: []string{"openbao-0"},
+		Etcd: []string{"poc-cp1", "poc-cp2", "poc-cp3"}}, recorded, "what the gate after the zone reads again")
+	assert.Equal(t, []any{map[string]any{"weight": 100, "preference": map[string]any{"matchExpressions": []any{map[string]any{
+		"key": "topology.kubernetes.io/zone", "operator": "NotIn", "values": []any{"nbg1"}}}}}},
+		testutil.Field(t, job, "spec", "template", "spec", "affinity", "nodeAffinity", "preferredDuringSchedulingIgnoredDuringExecution"),
+		"the Job prefers a node its own upgrades leave running")
+}
+
+func TestJob_GivesTheScriptThePinnedTalosReleaseAndTheInstallerOfEachPlatform(t *testing.T) {
+	installers, err := tools.Installers()
+	require.NoError(t, err)
+
+	_, container := renderJob(t)
+
+	env := testutil.ContainerEnv(t, container)
+	assert.Equal(t, tools.Pin("TALOS_VERSION"), env["TALOS_VERSION"])
+	assert.Equal(t, "hcloud="+installers["hcloud"]+" metal="+installers["metal"], env["INSTALLERS"])
+}
+
+func TestJob_RendersNoRolloutOfAZoneThatIsNoLabelValue(t *testing.T) {
+	for _, bad := range []string{"", "FSN1", "fsn1 nbg1", "fsn1\n"} {
+		r := rollout(etcdReport())
+		r.Zone = bad
+
+		rendered, err := noderollout.Job(r)
+
+		require.Error(t, err, "Job(zone %q)", bad)
+		assert.Empty(t, rendered, "Job(zone %q) rendered", bad)
+	}
+}
+
+func TestJob_UpgradesEachNodeOfItsZoneThroughItsPlatformsInstallerOnceItsConfigurationIsApplied(t *testing.T) {
+	installers, err := tools.Installers()
+	require.NoError(t, err)
+	c := newCluster(t, "poc-worker1:10.0.1.4:worker:fsn1:metal poc-cp2:10.0.0.5:control:nbg1 poc-cp1:10.0.0.4:control:fsn1", "poc-worker1")
+	c.runningTalos(t, "v1.13.4", "poc-cp1", "poc-cp2", "poc-worker1")
+	talos := tools.Pin("TALOS_VERSION")
+
+	out, err := c.run(t)
+
+	require.NoError(t, err, out)
+	osWait := "kubectl wait --for=jsonpath={.status.nodeInfo.osImage}=Talos (" + talos + ") --timeout=900s node/"
+	assert.Equal(t, []string{"kubectl get nodes -o json",
+		"talosctl -n 10.0.0.4 get machineconfig v1alpha1 -o jsonpath={.spec}", "machine-config --release " + release,
+		"talosctl -n 10.0.0.4 get platformmetadata -o jsonpath={.spec.platform}",
+		"talosctl -n 10.0.1.4 get platformmetadata -o jsonpath={.spec.platform}",
+		"talosctl -n 10.0.0.4,10.0.0.5 get service etcd --watch -o jsonpath={.node}{.event}{.spec.healthy}",
+		"talosctl -n 10.0.0.4 apply-config --mode no-reboot --file <rendered>",
+		`kubectl wait --for=jsonpath={.metadata.annotations.mitstack\.dev/machine-config}=` + release + " --timeout=5s node/poc-cp1",
+		"kubectl wait --for=condition=Ready --timeout=900s node/poc-cp1",
+		"kubectl get node/poc-cp1 -o jsonpath={.status.nodeInfo.osImage}",
+		"talosctl -n 10.0.0.4 upgrade --image " + installers["hcloud"] + " --wait=false",
+		osWait + "poc-cp1",
+		"kubectl wait --for=condition=Ready --timeout=5s node/poc-cp1",
+		"talosctl -n 10.0.0.4,10.0.0.5 get service etcd --watch -o jsonpath={.node}{.event}{.spec.healthy}",
+		"kubectl wait --for=condition=Ready --timeout=900s node/poc-worker1",
+		"kubectl get node/poc-worker1 -o jsonpath={.status.nodeInfo.osImage}",
+		"talosctl -n 10.0.1.4 upgrade --image " + installers["metal"] + " --wait=false",
+		osWait + "poc-worker1",
+		"kubectl wait --for=condition=Ready --timeout=5s node/poc-worker1",
+	}, c.calls(t), "the zone's platforms are read and its configurations rendered before any node changes, each node takes its configuration before its upgrade, and the node of the other zone is left alone")
+}
+
+func TestJob_ChangesNoNodeOfAZoneHoldingANodeOnAPlatformNoInstallerIsPinnedFor(t *testing.T) {
+	c := newCluster(t, "poc-cp1:10.0.0.4:control:fsn1 poc-worker1:10.0.1.4:worker:fsn1:aws")
+	c.runningTalos(t, "v1.13.4", "poc-cp1", "poc-worker1")
+
+	out, err := c.run(t)
+
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit)
+	assert.Equal(t, 3, exit.ExitCode(), "a refusal the Job's pod failure policy fails the Job on without a retry")
+	assert.Empty(t, applies(c.calls(t)), "a node's configuration changed")
+	assert.Empty(t, upgrades(c.calls(t)), "a node's Talos changed")
+	assert.Contains(t, out, `poc-worker1 at 10.0.1.4 runs on the platform "aws", for which the kit pins no installer`)
+}
+
+func TestJob_StopsTheZoneAtANodeThatCannotPullItsInstallerOrDoesNotComeUpAtThePinnedTalosRelease(t *testing.T) {
+	installer, err := tools.Installer("hcloud")
+	require.NoError(t, err)
+	for _, tc := range []struct{ name, env, want string }{
+		{"an installer the node cannot pull", "FAKE_UNPULLABLE=10.0.0.4", "upgrading the Talos of poc-cp1 to " + installer + " failed"},
+		{"a node that does not come up at the release", "FAKE_UPGRADE_IGNORED=10.0.0.4", "poc-cp1 does not run " + tools.Pin("TALOS_VERSION")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCluster(t, "poc-cp1:10.0.0.4:control:fsn1 poc-cp2:10.0.0.5:control:fsn1", "poc-cp1", "poc-cp2")
+			c.runningTalos(t, "v1.13.4", "poc-cp1", "poc-cp2")
+
+			out, err := c.run(t, tc.env, "UPGRADE_WAIT_SECONDS=1")
+
+			var exit *exec.ExitError
+			require.ErrorAs(t, err, &exit)
+			assert.Equal(t, 1, exit.ExitCode())
+			assert.Len(t, upgrades(c.calls(t)), 1, "the zone's second node upgraded after the first failed")
+			assert.Contains(t, out, tc.want)
+		})
+	}
+}
+
+func TestJob_LeavesANodeOfItsZoneAlreadyAtTheReleaseAndThePinnedTalosAsItIs(t *testing.T) {
+	c := newCluster(t, "poc-cp1:10.0.0.4:control:fsn1 poc-cp2:10.0.0.5:control:nbg1", "poc-cp1")
+	c.runningTalos(t, "v1.13.4", "poc-cp2")
+
+	out, err := c.run(t)
+
+	require.NoError(t, err, out)
+	assert.Equal(t, []string{"kubectl get nodes -o json"}, c.calls(t), "the zone's one node runs both, and the behind node is of another zone")
 }

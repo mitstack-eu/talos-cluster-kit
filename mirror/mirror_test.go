@@ -11,6 +11,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/mirror"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
+	kittools "github.com/mitstack-eu/talos-cluster-kit/tools"
 )
 
 func TestList_AddsTheExtraImagesOnceInOrder(t *testing.T) {
@@ -52,7 +53,7 @@ func TestList_HoldsEveryImageTheHostingSetPullsByDigest(t *testing.T) {
 	}
 }
 
-func TestList_OfAClusterPartWayThroughItsTalosUpgradeHoldsBothEtcdReleasesByDigestAndNoFactoryImage(t *testing.T) {
+func TestList_OfAClusterPartWayThroughItsTalosUpgradeHoldsBothEtcdReleasesAndEveryPinnedInstallerByDigest(t *testing.T) {
 	images, err := mirror.List(components.Default())
 
 	require.NoError(t, err)
@@ -60,9 +61,11 @@ func TestList_OfAClusterPartWayThroughItsTalosUpgradeHoldsBothEtcdReleasesByDige
 	for _, ref := range []string{
 		"registry.k8s.io/etcd:v3.7.2@sha256:7c6c239825d00e3f6328a69caafd54be92063acf0c2ce78b8394699f52b75dc3",
 		"registry.k8s.io/etcd:v3.7.4@sha256:47d217be8ec4ca943954b5f4bf8029ee9bc0ffb05fbe2a44d579a1f640e03ed4",
+		kittools.Pin("TALOS_HCLOUD_INSTALLER"),
+		kittools.Pin("TALOS_METAL_INSTALLER"),
 	} {
 		assert.Contains(t, lines, ref, "the mirror list")
 	}
-	assert.False(t, slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "factory.talos.dev/") }),
-		"the mirror list holds a factory.talos.dev image: %q", lines)
+	assert.Equal(t, 2, len(slices.DeleteFunc(slices.Clone(lines), func(l string) bool { return !strings.HasPrefix(l, "factory.talos.dev/") })),
+		"the mirror list holds an Image Factory image the kit pins no installer as: %q", lines)
 }

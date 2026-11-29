@@ -352,6 +352,16 @@ func TestJob_RunsTheToolsImageWithTheLeastRightsAndNoRetryOnARefusal(t *testing.
 	roles := testutil.Kind(docs, "ClusterRole")
 	require.Len(t, roles, 1)
 	assert.Equal(t, []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"nodes"}, "verbs": []any{"get", "list", "watch"}}}, roles[0]["rules"])
+	for _, doc := range docs {
+		if doc["kind"] != "ClusterRole" && doc["kind"] != "ClusterRoleBinding" {
+			assert.Equal(t, "mitstack-node", testutil.Field(t, doc, "metadata", "namespace"), "the namespace of the %s", doc["kind"])
+		}
+	}
+	assert.Contains(t, container["volumeMounts"], map[string]any{"name": "talos-secrets", "mountPath": "/var/run/secrets/talos.dev", "readOnly": true},
+		"the Talos identity's Secret sits where talosctl reads it")
+	assert.Contains(t, testutil.Field(t, job, "spec", "template", "spec", "volumes"),
+		map[string]any{"name": "talos-secrets", "secret": map[string]any{"secretName": testutil.Field(t, job, "metadata", "name")}},
+		"the Secret Talos issues for the Job's Talos identity, which shares the Job's name")
 }
 
 func TestRelease_IsTheToolsImagesDigestAndNamesItsRolloutInTheClustersOwnDirectory(t *testing.T) {

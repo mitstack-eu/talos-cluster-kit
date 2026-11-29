@@ -544,8 +544,8 @@ func (e *Env) nodeReports(context.Context, contract.Desired, string) ([]observe.
 	return out, nil
 }
 
-// argoCD is Argo CD's state with the health it keeps of each object an Application applied, each Job completed, since
-// the harness runs a Job as Argo CD creates it.
+// argoCD is Argo CD's state with the health it keeps of each object an Application applied, a Job completed, since the
+// harness runs a Job as Argo CD creates it, unless RolloutRefuses fails it or NoJobHealth leaves its health out.
 func (e *Env) argoCD() (json.RawMessage, error) {
 	var state struct {
 		ArgoCD struct {

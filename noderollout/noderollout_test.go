@@ -498,3 +498,29 @@ func TestJob_LeavesANodeOfItsZoneAlreadyAtTheReleaseAndThePinnedTalosAsItIs(t *t
 	require.NoError(t, err, out)
 	assert.Equal(t, []string{"kubectl get nodes -o json"}, c.calls(t), "the zone's one node runs both, and the behind node is of another zone")
 }
+
+func TestJob_StopsAZoneNoNodeCarriesNamingTheZoneAndChangesNoNode(t *testing.T) {
+	c := newCluster(t, "poc-cp1:10.0.0.4:control:nbg1 poc-cp2:10.0.0.5:control:hel1")
+	c.runningTalos(t, "v1.13.4", "poc-cp1", "poc-cp2")
+
+	out, err := c.run(t)
+
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit, out)
+	assert.Equal(t, 1, exit.ExitCode())
+	assert.Equal(t, []string{"kubectl get nodes -o json"}, c.calls(t), "a node changed although none carries the zone")
+	assert.Contains(t, out, "no node carries topology.kubernetes.io/zone=fsn1")
+}
+
+func TestJob_StopsTheZoneAtANodeWhoseTalosReleaseCannotBeReadAndUpgradesNoNode(t *testing.T) {
+	c := newCluster(t, "poc-cp1:10.0.0.4:control:fsn1 poc-cp2:10.0.0.5:control:fsn1", "poc-cp1", "poc-cp2")
+	c.runningTalos(t, "v1.13.4", "poc-cp1", "poc-cp2")
+
+	out, err := c.run(t, "FAKE_FAIL=get node/poc-cp1 -o jsonpath={.status.nodeInfo.osImage}")
+
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit, out)
+	assert.Equal(t, 1, exit.ExitCode())
+	assert.Empty(t, upgrades(c.calls(t)), "a node whose Talos release could not be read was upgraded")
+	assert.Contains(t, out, "reading the Talos release of poc-cp1 failed")
+}

@@ -268,14 +268,37 @@ func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndThe
 	})
 
 	// stray is a node the report lists in the first zone that the cluster does not name, which the zone's Job changes too.
-	stray := func(machineConfig, talos string) {
+	strayIn := func(zone string, ready bool, machineConfig, talos string) {
 		e.Earlier, e.EarlierTalos, e.Kubelets, e.Sealed = nil, nil, nil, ""
 		body := e.Report()
-		body["nodes"] = append(body["nodes"].([]map[string]any), map[string]any{"name": "stray-node", "ready": true,
-			"machineConfig": machineConfig, "zone": first, "talosVersion": talos, "kubeletVersion": tools.Pin("KUBERNETES_VERSION")})
+		body["nodes"] = append(body["nodes"].([]map[string]any), map[string]any{"name": "stray-node", "ready": ready,
+			"machineConfig": machineConfig, "zone": zone, "talosVersion": talos, "kubeletVersion": tools.Pin("KUBERNETES_VERSION")})
 		e.Now = e.Now.Add(time.Minute)
 		e.SendReport(body)
 	}
+	stray := func(machineConfig, talos string) { strayIn(first, true, machineConfig, talos) }
+
+	t.Run("WritesNoRolloutAndNamesANodeTheReportListsButTheClusterDoesNotNameThatReadsNotReady", func(t *testing.T) {
+		strayIn(first, false, earlierRelease, tools.Pin("TALOS_VERSION"))
+
+		obs := e.Observe()
+		e.EnsureOrWait("the subscribe while an unnamed node of a zone reads not Ready")
+
+		assert.Equal(t, contract.Unknown, obs.State, "the observe while a node the zone's Job would change does not serve")
+		assert.Contains(t, obs.StatusDetail, "stray-node", "the observe names the node")
+		assert.Contains(t, obs.StatusDetail, "not Ready", "the observe names why no zone starts")
+		assert.Empty(t, rollouts(e), "no zone starts a Job that could not change the node")
+	})
+
+	t.Run("JudgesNoNodeTheReportListsInNoZoneThatTheClusterDoesNotName", func(t *testing.T) {
+		strayIn("", true, earlierRelease, talosMinors(t, -1))
+
+		obs := e.Observe()
+		e.EnsureOrWait("the subscribe while an unnamed node carries no zone")
+
+		assert.Equal(t, contract.Present, obs.State, "the observe while the only node behind is one no zone's Job changes")
+		assert.Empty(t, rollouts(e), "no zone's Job changes a node in no zone")
+	})
 
 	t.Run("RefusesANodeTheReportListsButTheClusterDoesNotNameOnAnotherTalosMinorReleaseAndWritesNoRollout", func(t *testing.T) {
 		stray(e.Release(), talosMinors(t, -1))

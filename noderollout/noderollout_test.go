@@ -35,11 +35,14 @@ const release = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef01234567
 // node has changed.
 const fakeKubectl = `
 [ "$*" != "${FAKE_FAIL:-}" ] || { echo "error: the server is currently unable to handle the request" >&2; exit 1; }
+[[ -z "${FAKE_BUDGET_GONE:-}" || "$1 ${5:-} ${6:-}" != "wait ${FAKE_BUDGET_GONE%%/*} pdb/${FAKE_BUDGET_GONE#*/}" ]] ||
+  { echo "Error from server (NotFound): poddisruptionbudgets.policy \"${6#pdb/}\" not found" >&2; exit 1; }
 budgets_json() {
   local sep= id expected desired observed
   printf '{"items":['
   for b in ${FAKE_BUDGETS:-}; do
     IFS=: read -r id expected desired observed <<<"$b"
+    [ ! -f "$FAKE_STATE/observed.${id#*/}" ] || observed=1
     printf '%s{"metadata":{"namespace":"%s","name":"%s","generation":1},"status":{"observedGeneration":%s,"expectedPods":%s,"desiredHealthy":%s}}' \
       "$sep" "${id%%/*}" "${id#*/}" "${observed:-1}" "$expected" "$desired"
     sep=,
@@ -67,6 +70,10 @@ case "$*" in
   "wait --for=condition=DisruptionAllowed "*)
     [[ " ${FAKE_BUDGET_HELD:-} " != *" $5/${6#pdb/} "* || ! -f "$FAKE_STATE/.changed" ]] ||
       { echo "error: timed out waiting for the condition on poddisruptionbudgets/${6#pdb/}" >&2; exit 1; } ;;
+  "wait --for=jsonpath={.status.observedGeneration}="*)
+    [[ " ${FAKE_BUDGET_UNREAD:-} " != *" $5/${6#pdb/} "* ]] ||
+      { echo "error: timed out waiting for the condition on poddisruptionbudgets/${6#pdb/}" >&2; exit 1; }
+    : >"$FAKE_STATE/observed.${6#pdb/}" ;;
   "wait --for=condition=Ready "*)
     [[ " ${FAKE_DOWN_AFTER_UPGRADE:-} " != *" ${4#node/} "* || "$(os_image "${4#node/}")" != "Talos ($TALOS_VERSION)" ]] ||
       timed_out "${4#node/}" ;;
@@ -391,11 +398,12 @@ func TestJob_EndsByADeadlineThatOutlastsEveryWaitOfEachAttemptAtTheZonesNodesAnd
 			}
 			node, upgrade := seconds(env["NODE_WAIT_SECONDS"]), seconds(env["UPGRADE_WAIT_SECONDS"])
 			attempts := seconds(testutil.Field(t, job, "spec", "backoffLimit")) + 1
-			// An attempt lists the nodes, then reads each node's configuration and platform, then for each watches etcd,
-			// applies, waits for the annotation and the kubelet, waits Ready, reads and upgrades Talos, waits for it, and
-			// waits Ready again: one node wait, then nine node waits and two upgrade waits per node.
+			// An attempt lists the nodes, then reads each node's configuration and platform, then for each lists the
+			// disruption budgets, waits for them, lists them again, watches etcd, applies, waits for the annotation and the
+			// kubelet, waits Ready, reads and upgrades Talos, waits for it, and waits Ready again: one node wait, then
+			// eleven node waits and three upgrade waits per node.
 			// Kubernetes counts each pod's start and the delay before each retry against the deadline too.
-			assert.Greater(t, seconds(testutil.Field(t, job, "spec", "activeDeadlineSeconds")), attempts*(node+nodes*(9*node+2*upgrade)),
+			assert.Greater(t, seconds(testutil.Field(t, job, "spec", "activeDeadlineSeconds")), attempts*(node+nodes*(11*node+3*upgrade)),
 				"the Job's deadline, past which Kubernetes fails it and the zone's rollout stops")
 		})
 	}
@@ -765,9 +773,10 @@ func TestJob_StopsTheZoneAtANodeThatDoesNotReadReadyAfterItsUpgradeAndUpgradesNo
 	assert.Contains(t, out, "poc-cp1 does not read Ready within 5s of naming "+release+" on Talos "+tools.Pin("TALOS_VERSION"))
 }
 
-// budgets are OpenBao's budget, which allows a disruption while its three members serve, one its controller has not
-// yet observed, and one that never allows a disruption, which no drain can keep.
-const budgets = "FAKE_BUDGETS=openbao/openbao:3:2 argocd/fresh:0:0:0 kube-system/single:1:1"
+// budgets are OpenBao's budget, which allows a disruption while its three members serve, two its controller has not
+// yet observed, of which strict never allows a disruption once read, one that never allows a disruption, which no
+// drain can keep, and one that covers no pod.
+const budgets = "FAKE_BUDGETS=openbao/openbao:3:2 argocd/fresh:2:1:0 argocd/strict:1:1:0 kube-system/single:1:1 default/empty:0:0"
 
 func TestJob_WaitsBeforeEachNodeForEveryDisruptionBudgetThatCanAllowADisruptionToAllowOne(t *testing.T) {
 	c := newCluster(t, threeNodes)
@@ -776,6 +785,16 @@ func TestJob_WaitsBeforeEachNodeForEveryDisruptionBudgetThatCanAllowADisruptionT
 
 	require.NoError(t, err, out)
 	calls := c.calls(t)
+	all := strings.Join(calls, "\n")
+	first := slices.IndexFunc(calls, func(call string) bool { return strings.Contains(call, "apply-config") })
+	require.Positive(t, first, "a node changes")
+	for _, budget := range []string{"pdb/fresh", "pdb/strict"} {
+		assert.True(t, slices.ContainsFunc(calls[:first], func(call string) bool {
+			return strings.Contains(call, "wait --for=jsonpath={.status.observedGeneration}=1 ") && strings.Contains(call, budget)
+		}), "the first node waits for the controller to read %s", budget)
+	}
+	assert.NotContains(t, all, "DisruptionAllowed --timeout=0s", "each wait is given the time left")
+	assert.NotRegexp(t, `DisruptionAllowed .*pdb/strict`, all, "a budget read as never allowing a disruption is not waited on to allow one")
 	waited, changed := map[string]bool{}, 0
 	for _, call := range calls {
 		for _, budget := range []string{"pdb/openbao", "pdb/fresh"} {
@@ -790,7 +809,33 @@ func TestJob_WaitsBeforeEachNodeForEveryDisruptionBudgetThatCanAllowADisruptionT
 		}
 	}
 	assert.Equal(t, 3, changed, "every node of the zone takes the release")
-	assert.NotContains(t, strings.Join(calls, "\n"), "pdb/single", "a budget that never allows a disruption is not waited on")
+	assert.NotContains(t, all, "pdb/single", "a budget that never allows a disruption is not waited on")
+	assert.NotContains(t, all, "pdb/empty", "a budget that covers no pod is not waited on")
+	for _, budget := range []string{"kube-system/single", "argocd/strict"} {
+		assert.Equal(t, 3, strings.Count(out, "the disruption budget "+budget+" never allows a disruption, so the drain before poc-"),
+			"each node's log names %s, which the drain evicts past", budget)
+	}
+	assert.NotContains(t, out, "default/empty", "a budget that covers no pod keeps no pod a drain evicts")
+}
+
+func TestJob_ChecksEachDisruptionBudgetOnceWhenTheTimeForTheBudgetsIsSpentAndTakesADeletedBudgetAsGuardingNothing(t *testing.T) {
+	t.Run("spent", func(t *testing.T) {
+		c := newCluster(t, threeNodes)
+
+		out, err := c.run(t, budgets, "UPGRADE_WAIT_SECONDS=0")
+
+		require.NoError(t, err, out)
+		assert.Len(t, applies(c.calls(t)), 3, "budgets that allow a disruption pass a check made once the time is spent")
+		assert.Contains(t, strings.Join(c.calls(t), "\n"), "DisruptionAllowed --timeout=0s -n openbao pdb/openbao")
+	})
+	t.Run("deleted", func(t *testing.T) {
+		c := newCluster(t, threeNodes)
+
+		out, err := c.run(t, budgets, "FAKE_BUDGET_HELD=openbao/openbao", "FAKE_BUDGET_GONE=openbao/openbao")
+
+		require.NoError(t, err, out)
+		assert.Len(t, applies(c.calls(t)), 3, "a budget deleted before its wait holds no node")
+	})
 }
 
 func TestJob_StopsTheZoneAtADisruptionBudgetThatAllowsNoDisruptionAgainOrBudgetsThatCannotBeListedAndChangesNoOtherNode(t *testing.T) {
@@ -803,7 +848,8 @@ func TestJob_StopsTheZoneAtADisruptionBudgetThatAllowsNoDisruptionAgainOrBudgets
 		require.ErrorAs(t, err, &exit, out)
 		assert.Equal(t, 1, exit.ExitCode())
 		assert.Contains(t, out, "the disruption budget openbao/openbao allows no disruption within ")
-		assert.Contains(t, out, "so poc-cp2 keeps its configuration and its Talos")
+		assert.Contains(t, out, "error: timed out waiting for the condition on poddisruptionbudgets/openbao, so poc-cp2 keeps its configuration and its Talos",
+			"the stop quotes what kubectl answered")
 		changed := applies(c.calls(t))
 		require.Len(t, changed, 1, "only the zone's first node changes")
 		assert.Contains(t, changed[0], "10.0.0.4", "the first control-plane node changes before the budget holds")
@@ -815,6 +861,16 @@ func TestJob_StopsTheZoneAtADisruptionBudgetThatAllowsNoDisruptionAgainOrBudgets
 
 		require.Error(t, err, out)
 		assert.Contains(t, out, "listing the disruption budgets failed or did not answer within 5s, so poc-cp1 keeps its configuration and its Talos")
+		assert.Empty(t, applies(c.calls(t)), "no node changes")
+	})
+	t.Run("unread", func(t *testing.T) {
+		c := newCluster(t, threeNodes)
+
+		out, err := c.run(t, budgets, "FAKE_BUDGET_UNREAD=argocd/fresh")
+
+		require.Error(t, err, out)
+		assert.Contains(t, out, "the disruption budget argocd/fresh is not read by its controller within ")
+		assert.Contains(t, out, "so poc-cp1 keeps its configuration and its Talos")
 		assert.Empty(t, applies(c.calls(t)), "no node changes")
 	})
 }

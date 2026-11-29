@@ -13,6 +13,8 @@
 # to every service account by default. A Role lets the report mint a token for
 # its own service account alone, which signs each report it posts. Another lets it list Argo CD's SealedSecrets, whose
 # templates name each repository credential the cluster declares and whose data is ciphertext sealed to the cluster.
+# A third lets it read the logs of istio-system's pods, whose ztunnel lines tell which pods each node's mesh holds;
+# get on pods/log reads a log through the API server's raw path with no right on the pods themselves.
 # With runner inputs, the same pod also runs as a Deployment that watches the runner pods.
 apiVersion: v1
 kind: Namespace
@@ -139,6 +141,30 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: mitstack-node-report-credentials
+subjects:
+  - kind: ServiceAccount
+    name: mitstack-node-report
+    namespace: {{ .Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mitstack-node-report-mesh-logs
+  namespace: istio-system
+rules:
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mitstack-node-report-mesh-logs
+  namespace: istio-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mitstack-node-report-mesh-logs
 subjects:
   - kind: ServiceAccount
     name: mitstack-node-report

@@ -1,0 +1,95 @@
+[
+  {
+    "node": "poc-talos4-cp1",
+    "ztunnel": {
+      "pod": "ztunnel-h3j6k",
+      "holdsFromRunStart": true,
+      "holds": [
+        {"namespace": "app-shop", "name": "shop-web-2"},
+        {"namespace": "traefik", "name": "traefik-7xk2p"}
+      ],
+      "notHeld": [
+        {"namespace": "app-pg", "name": "postgres-1", "meshRedirection": "enabled"},
+        {"namespace": "istio-system", "name": "ztunnel-h3j6k", "meshRedirection": null},
+        {"namespace": "kube-system", "name": "coredns-6f9c8-p2x4v", "meshRedirection": null}
+      ]
+    },
+    "logs": [
+      {
+        "pod": "istio-cni-node-q5d7h",
+        "container": "install-cni",
+        "run": "current",
+        "lines": [
+          "2026-11-28T09:59:30.502909Z\tinfo\tcni-agent\tCNI version: 1.30.7-7209fe474ce6229c303170be35e76d21619e302a-Clean",
+          "2026-11-28T09:59:30.503016Z\tinfo\tcni-agent\tCNI logging level: info",
+          "2026-11-28T09:59:31.000000Z\tinfo\tcni-agent\tCNI ambient server starting",
+          "2026-11-28T10:00:00.240000Z\tinfo\tcni-agent\tnew ztunnel connected, total connected: 1"
+        ],
+        "linesLeftOut": 0
+      },
+      {
+        "pod": "ztunnel-0old0",
+        "container": "istio-proxy",
+        "run": "current",
+        "error": {"exitStatus": 1, "message": ""}
+      },
+      {
+        "pod": "ztunnel-h3j6k",
+        "container": "istio-proxy",
+        "run": "previous",
+        "lines": [
+          "2026-11-28T09:59:00.185785Z\tinfo\tztunnel\tversion: version.BuildInfo{Version:\"05d04ac15310bcb2a4fddfa1fe980a81d59137ca\", GitRevision:\"05d04ac15310bcb2a4fddfa1fe980a81d59137ca\", RustVersion:\"1.94.0\", BuildProfile:\"release\", BuildStatus:\"Clean\", IstioVersion:\"1.30.7\", CryptoProvider:\"tls-aws-lc\"}",
+          "2026-11-28T09:59:58.000000Z\terror\tinpod::workloadmanager\tnode agent announcement failed (connection refused), retrying in 1s",
+          "Error: failed to start workload proxy manager failed to set netns: Os { code: 1, kind: PermissionDenied, message: \"Operation not permitted\" }"
+        ],
+        "linesLeftOut": 0
+      },
+      {
+        "pod": "ztunnel-h3j6k",
+        "container": "istio-proxy",
+        "run": "current",
+        "lines": [
+          "2026-11-28T10:00:00.185785Z\tinfo\tztunnel\tversion: version.BuildInfo{Version:\"05d04ac15310bcb2a4fddfa1fe980a81d59137ca\", GitRevision:\"05d04ac15310bcb2a4fddfa1fe980a81d59137ca\", RustVersion:\"1.94.0\", BuildProfile:\"release\", BuildStatus:\"Clean\", IstioVersion:\"1.30.7\", CryptoProvider:\"tls-aws-lc\"}",
+          "2026-11-28T10:00:00.185927Z\tinfo\tztunnel\trunning with config: proxy: true",
+          "dnsProxy: true",
+          "windowSize: 4194304",
+          "",
+          "2026-11-28T10:00:00.186487Z\tinfo\treadiness\tTask 'state manager' complete (1.242143ms), marking server ready",
+          "2026-11-28T10:00:00.250000Z\tinfo\tinpod::workloadmanager\thandling new stream\t",
+          "2026-11-28T10:00:00.260000Z\tinfo\tinpod::statemanager\tpod received, starting proxy\tuid=\"5b8f0c2e-traefik\" name=\"traefik-7xk2p\" namespace=\"traefik\"",
+          "2026-11-28T10:00:00.270000Z\tinfo\tinpod::statemanager\tpod received, starting proxy\tuid=\"9d1a7e44-shop-old\" name=\"shop-web-old\" namespace=\"app-shop\"",
+          "2026-11-28T10:00:00.280000Z\tinfo\tinpod::statemanager\tpod received, starting proxy\tuid=\"2c6b9f10-shop-2\" name=\"shop-web-2\" namespace=\"app-shop\"",
+          "2026-11-28T10:00:00.290000Z\tinfo\tinpod::statemanager\treceived snapshot sent\t",
+          "2026-11-28T10:00:05.000000Z\tinfo\tinpod::statemanager\tpod received, starting proxy\tuid=\"7e3d5a91-postgres\" name=\"postgres-1\" namespace=\"app-pg\"",
+          "2026-11-28T10:00:05.010000Z\terror\tinpod::workloadmanager\tfailed to start proxy: Io(Os { code: 2, kind: NotFound, message: \"No such file or directory\" })\tuid=7e3d5a91-postgres",
+          "2026-11-28T10:00:05.010100Z\tinfo\tinpod::workloadmanager\tscheduling retry\tuids=[\"7e3d5a91-postgres\"]",
+          "2026-11-28T10:01:00.000000Z\tinfo\tinpod::statemanager\tpod delete request, shutting down proxy\tuid=\"9d1a7e44-shop-old\"",
+          "2026-11-28T10:02:00.000000Z\twarn\tinpod::workloadmanager\tprocess stream ended: ReceiveMessageError(\"unexpected eof\")\t",
+          "2026-11-28T10:02:01.000000Z\tinfo\tinpod::workloadmanager\thandling new stream\t",
+          "2026-11-28T10:02:01.010000Z\tinfo\tinpod::statemanager\tpod received, starting proxy\tuid=\"5b8f0c2e-traefik\" name=\"traefik-7xk2p\" namespace=\"traefik\"",
+          "2026-11-28T10:02:01.015000Z\tinfo\tinpod::statemanager\tpod keep received. will not delete it when snapshot is sent\tuid=\"2c6b9f10-shop-2\"",
+          "2026-11-28T10:02:01.020000Z\tinfo\tinpod::statemanager\treceived snapshot sent\t",
+          "2026-11-28T10:02:05.000000Z\tinfo\tinpod::statemanager\tretrying workload\tuid=\"7e3d5a91-postgres\"",
+          "2026-11-28T10:02:05.010000Z\tinfo\tinpod::statemanager\tretrying workload failed: io error: No such file or directory (os error 2)\tuid=\"7e3d5a91-postgres\""
+        ],
+        "linesLeftOut": 0
+      }
+    ]
+  },
+  {
+    "node": "poc-talos4-cp2",
+    "ztunnel": {"pod": "ztunnel-9b2kd", "holdsFromRunStart": null, "holds": null, "notHeld": null},
+    "logs": [
+      {
+        "pod": "ztunnel-9b2kd",
+        "container": "istio-proxy",
+        "run": "current",
+        "error": {
+          "exitStatus": 1,
+          "message": "Error from server (Forbidden): pods \"ztunnel-9b2kd\" is forbidden: User \"system:serviceaccount:mitstack-node:mitstack-node-report\" cannot get resource \"pods/log\" in API group \"\" in the namespace \"istio-system\""
+        }
+      }
+    ]
+  },
+  {"node": "poc-talos4-cp3", "ztunnel": null, "logs": []}
+]

@@ -9,7 +9,9 @@
 # controller's kind, whether no node can take it and since when, its start and mesh redirection, and container states
 # with the message of each failed container in the newest failed pod of each Job the kit renders and the restarts and
 # newest start of each container of Traefik, istio-cni and ztunnel, what each node's Traefik answers each Ingress host
-# through its NodePort and at its pod's address, each
+# through its NodePort and at its pod's address, the pods each node's ztunnel holds by its current run's lines and each
+# running pod off the host network they do not, with the lines of each istio-cni and ztunnel container's current and
+# previous run, each
 # image reference the pods and the workloads' pod templates name, each OpenBao member's seal state and the active one,
 # each claim with its size and the default storage classes, every Service's type, each default-deny NetworkPolicy,
 # the objects labelled mitstack.dev/subscription, the API server's key set, the mesh probe's
@@ -38,8 +40,8 @@ set -euo pipefail
 # default-deny, credential, ObjectStore, scan, OpenBao, etcd status and egress reads run beside them, each within one limit,
 # and the mesh probe's call and the read of its outside result, which holds each gateway's reading, the admission
 # fixtures' read and their dry runs, and the pod and Ingress reads with the instance managers' calls, each within two,
-# the pod and Ingress reads with Traefik's calls within two and 5 seconds, and the runner sweep within five, all after
-# the node read.
+# the pod and Ingress reads with Traefik's calls within two and 5 seconds, the pod and Ingress reads with the mesh log
+# reads within two, and the runner sweep within five, all after the node read.
 limit=${REPORT_READ_SECONDS:-21}
 # The sweep's fourteen GitHub calls at most, one list of groups, three pages and ten removals, of five seconds each fit its five limits.
 runners_per_page=100
@@ -75,6 +77,16 @@ traefik_entries_at_once=16
 # The containers of these DaemonSets' pods carry their restarts and newest start, which tell whether a node's mesh
 # started before its Traefik.
 restart_watched_daemonsets="traefik/traefik istio-system/istio-cni-node istio-system/ztunnel"
+# ztunnel's own lines are its only record of the pods it holds, since istio-cni sets a pod's redirection annotation
+# once.
+ztunnel_daemonset=istio-system/ztunnel
+mesh_log_daemonsets="istio-system/istio-cni-node $ztunnel_daemonset"
+# The kubelet rotates a container's log at 10 MiB by default and serves only the newest file, so this bound reads it whole.
+mesh_log_max_bytes=16777216
+# No body holds more than 256 KiB, so only the newest 256 KiB of a run's lines are kept.
+mesh_lines_max_bytes=262144
+# At most this many logs are read at a time, and none once the reads have run one limit.
+mesh_reads_at_once=8
 # Kinds as kubectl --show-kind names them, as blocks name their objects; never secret, as the report holds no Secret right.
 subscription_kinds=(namespace serviceaccount service resourcequota limitrange deployment.apps
   ingress.networking.k8s.io networkpolicy.networking.k8s.io role.rbac.authorization.k8s.io
@@ -147,6 +159,7 @@ read_cluster() {
     wait
     read_instance_status &
     read_traefik_answers &
+    read_mesh_logs &
     wait
   } &
   read_beside workloads kubectl get deployments.apps,statefulsets.apps,daemonsets.apps,jobs.batch,cronjobs.batch -A -o json &
@@ -490,6 +503,116 @@ traefik_call() {
     else {error: {exitStatus: $ended, message: ($stderr | rtrimstr("\n") | .[0:256])}} end' > "$out"
 }
 
+# read_mesh_logs reads each mesh DaemonSet container's current run, and its previous one after a restart, through the
+# pods/log right in istio-system, and writes status 0 only once every run kept its lines or how its read ended.
+read_mesh_logs() {
+  local i=0 kept running=0 started left node namespace pod container run holds dir=$work/mesh-logs
+  started=$(date +%s)
+  mkdir "$dir"
+  : > "$work/mesh-logs.json"
+  printf 1 > "$work/mesh-logs.status"
+  [ "$(cat "$work/pods.status")" = 0 ] || return 0
+  jq -r --arg daemonsets "$mesh_log_daemonsets" --arg ztunnel "$ztunnel_daemonset" '
+    .items[] | select(.spec.nodeName != null) | . as $pod
+    | [.metadata.ownerReferences[]? | select(.controller == true and .kind == "DaemonSet")
+      | "\($pod.metadata.namespace)/\(.name)"][0] as $daemonset
+    | select(any($daemonsets | split(" ")[]; . == $daemonset))
+    | .spec.containers[]?.name as $container
+    | ([$pod.status.containerStatuses[]? | select(.name == $container) | .restartCount // 0][0] // 0) as $restarts
+    | ("current", if $restarts > 0 then "previous" else empty end) as $run
+    | [$pod.spec.nodeName, $pod.metadata.namespace, $pod.metadata.name, $container, $run,
+      if $daemonset == $ztunnel and $run == "current" then "holds" else "" end]
+    | join("\u001f")' "$work/pods.out" > "$dir/reads" 2> "$dir/reads.err" \
+    || { echo "report: no mesh log was read: $(head -c 512 "$dir/reads.err")" >&2; return 0; }
+  # Reads up to the cap start with no wait between them, so the time is read before the first and after each wait.
+  left=$((limit - $(date +%s) + started))
+  while IFS=$'\x1f' read -r node namespace pod container run holds; do
+    if [ "$left" -gt 0 ] && [ "$running" -eq "$mesh_reads_at_once" ]; then
+      wait -n || true
+      running=$((running - 1))
+      left=$((limit - $(date +%s) + started))
+    fi
+    if [ "$left" -gt 0 ]; then
+      mesh_log "$dir/$i" "$node" "$namespace" "$pod" "$container" "$run" "$holds" "$left" &
+      running=$((running + 1))
+    else
+      mesh_log "$dir/$i" "$node" "$namespace" "$pod" "$container" "$run" "" ""
+    fi
+    i=$((i + 1))
+  done < "$dir/reads"
+  wait
+  for ((kept = 0; kept < i; kept++)); do
+    [ -s "$dir/$kept.json" ] || {
+      echo "report: the mesh log read $(sed -n "$((kept + 1))p" "$dir/reads" | tr '\037' ' ') kept nothing, so nodeMesh is null" >&2
+      return 0
+    }
+    cat "$dir/$kept.json"
+  done >> "$work/mesh-logs.json"
+  printf 0 > "$work/mesh-logs.status"
+}
+
+# mesh_log OUT NODE NAMESPACE POD CONTAINER RUN HOLDS SECONDS writes one run's newest 256 KiB of lines and the count left
+# out, or how its read ended or that no SECONDS were left, and with HOLDS the pods all its lines say ztunnel holds.
+mesh_log() {
+  local out=$1 seconds=$8 ended=0 query kept=$1.log total size
+  local names=(--arg node "$2" --arg pod "$4" --arg container "$5" --arg run "$6")
+  if [ -z "$seconds" ]; then
+    jq -c -n "${names[@]}" --arg message "the report's time for these reads ran out" \
+      '{$node, $pod, $container, $run, error: {exitStatus: null, $message}}' > "$out.json"
+    return 0
+  fi
+  query="container=$5&limitBytes=$mesh_log_max_bytes"
+  [ "$6" = current ] || query="previous=true&$query"
+  limited "$seconds" kubectl get --raw "/api/v1/namespaces/$3/pods/$4/log?$query" > "$out.log" 2> "$out.err" || ended=$?
+  if [ "$ended" -ne 0 ]; then
+    jq -c -n "${names[@]}" --argjson ended "$ended" --rawfile stderr "$out.err" \
+      '{$node, $pod, $container, $run, error: {exitStatus: $ended, message: ($stderr | rtrimstr("\n") | .[0:256])}}' > "$out.json"
+    return 0
+  fi
+  total=$(grep -a -c '' "$out.log") || [ "$?" -eq 1 ]
+  size=$(wc -c < "$out.log")
+  # The byte before the kept ones is dropped with the first line, which is whole only when that byte ends a line.
+  if [ "$size" -gt "$mesh_lines_max_bytes" ]; then
+    tail -c "$((mesh_lines_max_bytes + 1))" "$out.log" | tail -n +2 > "$out.kept"
+    kept=$out.kept
+  fi
+  : > "$out.holds"
+  if [ -n "$7" ]; then
+    { grep -a -E $'\tinpod::|\tztunnel\tversion: ' "$out.log" || [ "$?" -eq 1 ]; } | mesh_holds > "$out.holds"
+  fi
+  jq -c -n "${names[@]}" --rawfile lines "$kept" --argjson total "$total" --slurpfile holds "$out.holds" '
+    ($lines | rtrimstr("\n") | split("\n")) as $kept
+    | {$node, $pod, $container, $run, lines: $kept, linesLeftOut: ($total - ($kept | length))}
+      + if $holds == [] then {} else {holds: $holds[0]} end' > "$out.json"
+  # A full log can take 16 MiB of the pod's scratch volume, and every run is read before the body is built.
+  rm -f "$out.log" "$out.kept"
+}
+
+# mesh_holds prints whether ztunnel's lines on stdin start at its run's start, and by uid each pod received and not since
+# deleted, failing to start with no unfailed retry since, or left out of a new stream's snapshot.
+mesh_holds() {
+  jq -R -s -c '
+    def field($key): (.[4] // "" | capture("(^| )\($key)=(\"(?<q>[^\"]*)\"|(?<b>[^ \"]+))")? | .q // .b) // null;
+    [split("\n")[] | select(. != "") | split("\t")] as $lines
+    | {fromRunStart: any($lines[]; .[2] == "ztunnel" and (.[3] // "" | startswith("version: "))),
+      held: (reduce ($lines[] | select(.[2] // "" | startswith("inpod::"))) as $line ({held: {}, pending: {}, snapshot: null};
+        ($line | field("uid")) as $uid | ($line[3] // "") as $message
+        | if $message == "handling new stream" then .snapshot = {}
+          elif $message == "received snapshot sent" then
+            if .snapshot == null then . else .snapshot as $kept | .held |= with_entries(select($kept[.key])) | .snapshot = null end
+          elif $uid == null then .
+          elif $message == "pod received, starting proxy" then
+            .held[$uid] = {namespace: ($line | field("namespace")), name: ($line | field("name"))}
+            | if .snapshot == null then . else .snapshot[$uid] = true end
+          elif $message | startswith("pod keep received") then if .snapshot == null then . else .snapshot[$uid] = true end
+          elif $message == "pod delete request, shutting down proxy" then
+            del(.held[$uid], .pending[$uid]) | if .snapshot == null then . else del(.snapshot[$uid]) end
+          elif ($message | startswith("failed to start proxy")) or ($message | startswith("retrying workload failed")) then
+            if .held[$uid] == null then . else .pending[$uid] = .held[$uid] | del(.held[$uid]) end
+          elif $message == "retrying workload" and .pending[$uid] != null then .held[$uid] = .pending[$uid] | del(.pending[$uid])
+          else . end) | .held)}'
+}
+
 # read_admission reads the probe namespace's fixtures and has the API server dry-run each one named for a rule, all at
 # the same time, so each answer is the admission chain's verdict on that fixture and nothing is created.
 read_admission() {
@@ -698,6 +821,9 @@ body() {
     --argjson instance_status_status "$(cat "$work/instance-status.status")" \
     --slurpfile traefik_answers "$work/traefik-answers.json" \
     --argjson traefik_answers_status "$(cat "$work/traefik-answers.status")" \
+    --slurpfile mesh_logs "$work/mesh-logs.json" \
+    --argjson mesh_logs_status "$(cat "$work/mesh-logs.status")" \
+    --arg ztunnel_daemonset "$ztunnel_daemonset" \
     --arg restart_watched "$restart_watched_daemonsets" \
     --rawfile object_stores "$work/object-stores.out" \
     --rawfile object_stores_err "$work/object-stores.err" \
@@ -867,6 +993,49 @@ body() {
         | container + (if $carries then failed_message else {} end) + if $restarts then restarts else {} end]
     } | if .unschedulable then . + {placement: $placement, requests: $requests}
         + if $waits.lastTransitionTime then {waitingSince: $waits.lastTransitionTime} else {} end else . end;
+    # node_mesh is, for each node, its newest ztunnel, a running one before any other, with the pods its lines hold and
+    # each running pod off the host network they do not, null where its lines were not read, beside each mesh run's
+    # lines or failed read.
+    def node_mesh: if $pods_status != 0 or $mesh_logs_status != 0 then null else
+      ($ztunnel_daemonset | split("/")) as [$namespace, $name]
+      | try (($pods | fromjson | .items) as $items
+      | [$nodes[0].items[].metadata.name as $node
+        | [$items[] | select(.spec.nodeName == $node)] as $on
+        | [$mesh_logs[] | select(.node == $node)] as $runs
+        | ([$on[] | select(.metadata.namespace == $namespace
+            and any(.metadata.ownerReferences[]?; .controller == true and .kind == "DaemonSet" and .name == $name))]
+          | sort_by([.status.phase == "Running", .status.startTime // ""]) | last) as $ztunnel
+        | ([$runs[] | select(.pod == $ztunnel.metadata.name and .holds != null) | .holds][0]) as $holds
+        | {node: $node,
+          ztunnel: (if $ztunnel == null then null
+            elif $holds == null then {pod: $ztunnel.metadata.name, holdsFromRunStart: null, holds: null, notHeld: null}
+            else {pod: $ztunnel.metadata.name, holdsFromRunStart: $holds.fromRunStart,
+              holds: ([$holds.held[]] | sort_by([.namespace, .name])),
+              notHeld: ([$on[] | select(.status.phase == "Running" and .spec.hostNetwork != true and $holds.held[.metadata.uid // ""] == null)
+                | {namespace: .metadata.namespace, name: .metadata.name,
+                  meshRedirection: (.metadata.annotations["ambient.istio.io/redirection"] // null)}] | sort_by([.namespace, .name]))} end),
+          logs: ($runs | sort_by([.pod, .container, .run == "current"]) | map(del(.node, .holds)))}])
+      catch null end;
+    # newest_within($bytes) keeps the newest lines whose JSON, each with its comma, fits in $bytes.
+    def newest_within($bytes): . as $lines
+      | (reduce range(length - 1; -1; -1) as $i ({left: $bytes, from: length};
+          if .from == $i + 1 and ($lines[$i] | tojson | utf8bytelength + 1) <= .left
+          then .left -= ($lines[$i] | tojson | utf8bytelength + 1) | .from = $i else . end)) as $kept
+      | $lines[$kept.from:];
+    # mesh_lines_within_limit shares the room the body leaves below 256 KiB among the runs, a smaller run keeping all its
+    # lines and the rest an equal share, each the newest lines its share holds, and counts those left out.
+    def mesh_lines_within_limit: . as $body | [.nodeMesh | paths(type == "object" and has("lines")) | ["nodeMesh"] + .] as $runs
+      | (reduce $runs[] as $run (.; setpath($run + ["lines"]; [])) | tojson | utf8bytelength) as $bare
+      | [$runs[] as $run | {run: $run, size: (getpath($run).lines | map(tojson | utf8bytelength + 1) | add // 0)}]
+      | sort_by(.size) | to_entries
+      # A count of left-out lines grows by at most eight digits.
+      | reduce .[] as {key: $k, value: $r} ({body: $body, left: (256 * 1024 - 1 - $bare - 8 * ($runs | length))};
+          ((.left / (($runs | length) - $k)) | floor | if . < 0 then 0 else . end) as $share
+          | (if $r.size < $share then $r.size else $share end) as $given
+          | .body |= setpath($r.run; getpath($r.run) | (.lines | newest_within($given)) as $kept
+              | .linesLeftOut += ((.lines | length) - ($kept | length)) | .lines = $kept)
+          | .left -= $given)
+      | .body;
     # watcher is whether the report's watcher has a ready pod, none on a cluster that runs one and lacks its Deployment,
     # and carried only once the workloads were read.
     def watcher: if $workloads_status != 0 then {} else
@@ -1150,6 +1319,7 @@ body() {
         $pods | fromjson | newest_failed(kit_jobs) as $carried | [.items[] | pod($carried)]),
       # ingressAnswers is null when the pods or Ingresses could not be read, or an entry could not be kept.
       ingressAnswers: (if $traefik_answers_status != 0 then null else $traefik_answers end),
+      nodeMesh: node_mesh,
       images: image_list,
       openbao: {members: $openbao, leader: ([$openbao[] | select(.active == true) | .name] | .[0])},
       storage: beside($storage_status; $storage_err;
@@ -1178,6 +1348,8 @@ body() {
       checks: {contract: "node-report/v1", names: ["routes", "exposure", "credentials", "version", "advisories", "admission",
         "default-deny", "cis-benchmark", "nsa-scan"]}
     } + (if $runners == [] then {} else {runners: $runners[0]} end) + watcher
+    # The mesh's oldest lines go first, before any reading the platform judges.
+    | if (tojson | utf8bytelength) < 256 * 1024 or (.nodeMesh | type) != "array" then . else mesh_lines_within_limit end
     | if tojson | utf8bytelength < 256 * 1024 then . else del(.argocd.applications[].resources) end
     # A body still past the limit keeps the start and mesh redirection of the watched DaemonSets' pods alone, and every
     # other pod leaves both keys out, so no observer reads a left-out value as null.

@@ -104,6 +104,20 @@ func (c *Cluster) Sync() {
 	}
 }
 
+// Drift changes the labels of the first object Application app applied, as an edit outside Argo CD does, so app reads
+// OutOfSync until its next sync applies the object again.
+func (c *Cluster) Drift(app string) {
+	c.t.Helper()
+	refs := sortedRefs(c.applied[app])
+	require.NotEmpty(c.t, refs, "Argo CD's Application %s applied no object to change", app)
+	served := maps.Clone(c.objects[refs[0]])
+	metadata, _ := served["metadata"].(map[string]any)
+	metadata = maps.Clone(metadata)
+	metadata["labels"] = map[string]any{"edited-outside-argocd": "true"}
+	served["metadata"] = metadata
+	c.objects[refs[0]] = served
+}
+
 // readable is whether the cluster's repository credential opens app's address: any address on a cluster built without
 // the root Application, and otherwise the root Application's alone.
 func (c *Cluster) readable(app map[string]any) bool {

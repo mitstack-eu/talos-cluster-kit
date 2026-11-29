@@ -448,6 +448,37 @@ func TestUpdate_HoldsTheNextZoneAndNamesTheZoneAndTheDeadlineWhileTheZonesJobFai
 	}
 }
 
+func TestUpdate_HoldsTheNextZoneAndNamesTheZoneAndTheApplicationWhileAKitComponentReadsOutOfSyncOnceTheZoneRan(t *testing.T) {
+	e := standingCluster(t)
+	release := e.Release()
+	zones := nodesIn(e)
+	behind(e)
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+	e.EnsureOrWait("the subscribe that writes the rollout of " + first)
+	e.Now = e.Now.Add(time.Minute)
+	e.Progress()
+	require.Equal(t, []string{noderollout.Path(release, first)}, rollouts(e), "main holds the rollout of %s alone", first)
+	e.Argo.Drift("component-cilium")
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+
+	obs := e.Observe()
+	e.EnsureOrWait("the subscribe while component-cilium reads OutOfSync once " + first + " ran")
+
+	assert.Equal(t, contract.Unknown, obs.State, "the observe while a kit component reads OutOfSync")
+	assert.Contains(t, obs.StatusDetail, "zone "+first, "the observe names the zone")
+	assert.Contains(t, obs.StatusDetail, "component-cilium", "the observe names the Application")
+	assert.Contains(t, obs.StatusDetail, "OutOfSync", "the observe names the check")
+	assert.False(t, obs.Redrive, "no subscribe is asked for while the gate fails")
+	assert.Equal(t, []string{noderollout.Path(release, first)}, rollouts(e), "main keeps the rollout of %s and holds none of the next zone", first)
+	for _, zone := range controlplane.Locations[1:] {
+		for _, name := range zones[zone] {
+			assert.Equal(t, earlierTalos, e.EarlierTalos[name], "%s in %s keeps its Talos", name, zone)
+		}
+	}
+}
+
 func TestUpdate_RunsTheRolloutAgainForAPoolWorkerThatJoinsAfterItRanAndReadsPresentOnceTheWorkerRunsTheRelease(t *testing.T) {
 	e := standingCluster(t, robotclustertest.WithParams(map[string]string{
 		"cloudPoolServerTypes": "cpx32", "cloudPoolLocations": first, "cloudPoolMin": "1", "cloudPoolMax": "1",

@@ -5,6 +5,7 @@ package noderollout_test
 import (
 	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -75,6 +76,45 @@ func TestGate_NamesTheCheckAReportAfterTheZoneFails(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			failed, err := started.Gate(afterZone(tc.overrides))
+
+			require.NoError(t, err)
+			assert.Contains(t, failed, tc.want)
+		})
+	}
+}
+
+func TestGate_FailsNamingTheCheckOnAReportListingNoneOfASetOrABaselineThatRecordedNone(t *testing.T) {
+	recordedNone := func(edit func(*noderollout.Baseline)) noderollout.Baseline {
+		b := noderollout.Baseline{Healthy: slices.Clone(started.Healthy), Unsealed: slices.Clone(started.Unsealed), Etcd: slices.Clone(started.Etcd)}
+		edit(&b)
+		return b
+	}
+	gone := func(names []string) map[string]string {
+		overrides := map[string]string{}
+		for _, name := range names {
+			overrides[name] = "gone"
+		}
+		return overrides
+	}
+	for _, tc := range []struct {
+		name     string
+		baseline noderollout.Baseline
+		read     report.Read
+		want     string
+	}{
+		{"a baseline with no etcd member", recordedNone(func(b *noderollout.Baseline) { b.Etcd = []string{} }), afterZone(nil),
+			"the zone's rollout recorded no etcd member healthy as it started"},
+		{"a baseline with no OpenBao member", recordedNone(func(b *noderollout.Baseline) { b.Unsealed = []string{} }), afterZone(nil),
+			"the zone's rollout recorded no OpenBao member unsealed as it started"},
+		{"a baseline with no Application", recordedNone(func(b *noderollout.Baseline) { b.Healthy = []string{} }), afterZone(nil),
+			"the zone's rollout recorded no Application Healthy as it started"},
+		{"a report with no etcd member", started, afterZone(gone(started.Etcd)), "the node report lists no etcd member"},
+		{"a report with no OpenBao member", started, afterZone(gone(started.Unsealed)), "the node report lists no OpenBao member"},
+		{"a report with neither, after a baseline with neither", recordedNone(func(b *noderollout.Baseline) { b.Etcd, b.Unsealed = []string{}, []string{} }),
+			afterZone(gone(slices.Concat(started.Etcd, started.Unsealed))), "the node report lists no etcd member"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			failed, err := tc.baseline.Gate(tc.read)
 
 			require.NoError(t, err)
 			assert.Contains(t, failed, tc.want)

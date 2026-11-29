@@ -99,7 +99,10 @@ type Env struct {
 	// RolloutRefuses is the message the rollout Job's failed pod leaves as the Job refuses the release and changes no
 	// node, as it does for a setting a node takes only at reboot.
 	RolloutRefuses string
-	Created        []contract.CreatedResource
+	// RolloutPastDeadline fails each rollout Job as Kubernetes fails one active past its deadline, which leaves no
+	// failed pod's message and changes no node.
+	RolloutPastDeadline bool
+	Created             []contract.CreatedResource
 
 	mu       sync.Mutex
 	queued   []func()
@@ -319,12 +322,13 @@ func (e *Env) syncArgo() {
 			continue
 		}
 		held[name] = true
-		if e.jobsHeld[name] || e.RolloutRefuses != "" {
+		if e.jobsHeld[name] || e.RolloutRefuses != "" || e.RolloutPastDeadline {
 			continue
 		}
 		for _, node := range nodes {
 			delete(e.Earlier, node)
 			delete(e.EarlierTalos, node)
+			delete(e.Kubelets, node)
 		}
 	}
 	e.jobsHeld = held
@@ -484,7 +488,12 @@ func (e *Env) Report() map[string]any {
 		})
 		gateways = append(gateways, map[string]any{"address": addr, "passed": up, "reason": "no answer within 5s"})
 	}
-	report := map[string]any{"subscriptionId": e.Sub, "nodes": nodes, "etcd": map[string]any{"members": members}, "gateways": gateways, "images": []any{}}
+	var openBao []map[string]any
+	for i := range 3 {
+		openBao = append(openBao, map[string]any{"name": fmt.Sprintf("openbao-%d", i), "initialized": true, "sealed": false})
+	}
+	report := map[string]any{"subscriptionId": e.Sub, "nodes": nodes, "etcd": map[string]any{"members": members},
+		"openbao": map[string]any{"members": openBao}, "gateways": gateways, "images": []any{}}
 	pods := e.WaitingPods
 	if e.RolloutRefuses != "" && len(e.jobsHeld) > 0 {
 		node := e.ByRole(controlplane.RoleNode)[0].Name
@@ -566,6 +575,10 @@ func (e *Env) argoCD() (json.RawMessage, error) {
 			if name, _ := object["name"].(string); object["kind"] == "Job" && e.RolloutRefuses != "" && e.jobsHeld[name] {
 				object["health"] = report.JobFailed
 				object["message"] = "Job has reached the specified backoff limit"
+			}
+			if name, _ := object["name"].(string); object["kind"] == "Job" && e.RolloutPastDeadline && e.jobsHeld[name] {
+				object["health"] = report.JobFailed
+				object["message"] = "Job was active longer than specified deadline"
 			}
 			if e.NoJobHealth {
 				delete(object, "health")

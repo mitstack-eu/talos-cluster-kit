@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -26,18 +27,20 @@ import (
 const release = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 // fakeKubectl lists FAKE_NODES, each "<name>:<address>:<control|worker>[:<zone>[:<platform>]]" in zone fsn1 unless one is
-// given, annotated with FAKE_STATE/<name>'s release and running FAKE_STATE/<name>.talos's Talos or else TALOS_VERSION, its
-// wait answers at once whether the node reads what it waits for, a node FAKE_DOWN_AFTER_UPGRADE names never reading Ready
-// once it runs TALOS_VERSION, and it fails the call FAKE_FAIL names.
+// given, annotated with FAKE_STATE/<name>'s release and running FAKE_STATE/<name>.talos's Talos or else TALOS_VERSION and
+// FAKE_STATE/<name>.kubelet's kubelet or else KUBERNETES_VERSION, its wait answers at once whether the node reads what it
+// waits for, a node FAKE_DOWN_AFTER_UPGRADE names never reading Ready once it runs TALOS_VERSION, and it fails the call
+// FAKE_FAIL names.
 const fakeKubectl = `
 [ "$*" != "${FAKE_FAIL:-}" ] || { echo "error: the server is currently unable to handle the request" >&2; exit 1; }
 os_image() { echo "Talos ($(cat "$FAKE_STATE/$1.talos" 2>/dev/null || echo "$TALOS_VERSION"))"; }
+kubelet() { cat "$FAKE_STATE/$1.kubelet" 2>/dev/null || echo "$KUBERNETES_VERSION"; }
 node_json() {
   local labels="{\"topology.kubernetes.io/zone\":\"${4:-fsn1}\"}" annotations='{}'
   [ "$3" = control ] && labels="{\"topology.kubernetes.io/zone\":\"${4:-fsn1}\",\"node-role.kubernetes.io/control-plane\":\"\"}"
   [ -f "$FAKE_STATE/$1" ] && annotations="{\"mitstack.dev/machine-config\":\"$(cat "$FAKE_STATE/$1")\"}"
-  printf '{"metadata":{"name":"%s","labels":%s,"annotations":%s},"status":{"addresses":[{"type":"InternalIP","address":"%s"}],"conditions":[{"type":"Ready","status":"True"}],"nodeInfo":{"osImage":"%s"}}}' \
-    "$1" "$labels" "$annotations" "$2" "$(os_image "$1")"
+  printf '{"metadata":{"name":"%s","labels":%s,"annotations":%s},"status":{"addresses":[{"type":"InternalIP","address":"%s"}],"conditions":[{"type":"Ready","status":"True"}],"nodeInfo":{"osImage":"%s","kubeletVersion":"%s"}}}' \
+    "$1" "$labels" "$annotations" "$2" "$(os_image "$1")" "$(kubelet "$1")"
 }
 timed_out() { echo "error: timed out waiting for the condition on nodes/$1" >&2; exit 1; }
 case "$*" in
@@ -51,16 +54,18 @@ case "$*" in
     [[ " ${FAKE_DOWN_AFTER_UPGRADE:-} " != *" ${4#node/} "* || "$(os_image "${4#node/}")" != "Talos ($TALOS_VERSION)" ]] ||
       timed_out "${4#node/}" ;;
   "wait --for=jsonpath={.status.nodeInfo.osImage}="*) [ "$(os_image "${4#node/}")" = "${2##*=}" ] || timed_out "${4#node/}" ;;
+  "wait --for=jsonpath={.status.nodeInfo.kubeletVersion}="*) [ "$(kubelet "${4#node/}")" = "${2##*=}" ] || timed_out "${4#node/}" ;;
   "wait --for=jsonpath="*) [ "$(cat "$FAKE_STATE/${4#node/}" 2>/dev/null)" = "${2##*=}" ] || timed_out "${4#node/}" ;;
 esac
 `
 
 // fakeTalosctl answers a node's configuration as text and its platform from FAKE_NODES, hcloud unless one is given,
 // watches etcd a line per field as Talos prints it, unhealthy on FAKE_UNHEALTHY or, after an apply,
-// FAKE_UNHEALTHY_AFTER_APPLY, recovering on FAKE_RECOVERING and destroyed on FAKE_GONE, records an apply's release as the
-// annotation unless FAKE_APPLY_IGNORED names it and an upgrade as TALOS_VERSION unless FAKE_UPGRADE_IGNORED names it,
-// fails the upgrade of a node FAKE_UNPULLABLE names as one whose installer it cannot pull, and never answers a FAKE_HANG
-// call.
+// FAKE_UNHEALTHY_AFTER_APPLY, recovering on FAKE_RECOVERING and destroyed on FAKE_GONE, or fails the watch on
+// FAKE_WATCH_FAILS, records an apply's release as the annotation unless FAKE_APPLY_IGNORED names it and moves its kubelet
+// to KUBERNETES_VERSION unless FAKE_KUBELET_STUCK names it, records an upgrade as TALOS_VERSION unless
+// FAKE_UPGRADE_IGNORED names it, fails the upgrade of a node FAKE_UNPULLABLE names as one whose installer it cannot pull,
+// and never answers a FAKE_HANG call.
 const fakeTalosctl = `
 [[ -z "${FAKE_HANG:-}" || "$*" != *"$FAKE_HANG"* ]] || exec timeout 10 tail -f /dev/null
 node_named() { for n in $FAKE_NODES; do IFS=: read -r name address role zone platform <<<"$n"; [ "$address" != "$1" ] || return 0; done; return 1; }
@@ -72,6 +77,7 @@ case "$3 $4" in
     [[ " ${FAKE_UPGRADE_IGNORED:-} " != *" $2 "* ]] || exit 0
     node_named "$2" && echo "$TALOS_VERSION" >"$FAKE_STATE/$name.talos" ;;
   "get service")
+    [ -z "${FAKE_WATCH_FAILS:-}" ] || { echo "rpc error: code = PermissionDenied desc = not authorized" >&2; exit 1; }
     for address in ${2//,/ }; do
       [[ " ${FAKE_RECOVERING:-} " != *" $address "* ]] || printf '%s\n' "$address" updated false
       event=created healthy=true
@@ -81,7 +87,12 @@ case "$3 $4" in
     done ;;
   "apply-config --mode")
     [[ " ${FAKE_APPLY_IGNORED:-} " != *" $2 "* ]] || exit 0
-    for n in $FAKE_NODES; do IFS=: read -r name address role <<<"$n"; [ "$address" != "$2" ] || sed -n 's/^release: //p' "$7" > "$FAKE_STATE/$name"; done
+    for n in $FAKE_NODES; do
+      IFS=: read -r name address role <<<"$n"
+      [ "$address" = "$2" ] || continue
+      sed -n 's/^release: //p' "$7" > "$FAKE_STATE/$name"
+      [[ " ${FAKE_KUBELET_STUCK:-} " == *" $2 "* ]] || rm -f "$FAKE_STATE/$name.kubelet"
+    done
     echo "${FAKE_UNHEALTHY_AFTER_APPLY:-}" >"$FAKE_STATE/.unhealthy" ;;
 esac
 `
@@ -104,24 +115,29 @@ const threeNodes = "poc-worker1:10.0.1.4:worker poc-cp2:10.0.0.5:control poc-cp1
 
 var rolloutBegan = time.Date(2026, 11, 19, 9, 0, 0, 0, time.UTC)
 
+// serving is what a node report reads serving beside etcd, which a rollout records as its zone starts: an unsealed
+// OpenBao member and a kit component Application Healthy and Synced.
+const serving = `"openbao":{"members":[{"name":"openbao-0","initialized":true,"sealed":false}]},` +
+	`"argocd":{"applications":[{"name":"component-argocd","health":"Healthy","sync":"Synced"}]}`
+
 // etcdReport is a node report read a minute after the Update began, its three members healthy but those unhealthy names.
 func etcdReport(unhealthy ...string) report.Read {
 	var members []string
 	for _, hostname := range []string{"poc-cp1", "poc-cp2", "poc-cp3"} {
 		members = append(members, fmt.Sprintf(`{"hostname":%q,"healthy":%t}`, hostname, !slices.Contains(unhealthy, hostname)))
 	}
-	return report.Read{Body: []byte(`{"etcd":{"members":[` + strings.Join(members, ",") + `]}}`), At: rolloutBegan.Add(time.Minute)}
+	return report.Read{Body: []byte(`{"etcd":{"members":[` + strings.Join(members, ",") + `]},` + serving + `}`), At: rolloutBegan.Add(time.Minute)}
 }
 
 // oneMemberReport is a node report read at at, listing poc-cp1 as the only etcd member, healthy as given.
 func oneMemberReport(healthy bool, at time.Time) report.Read {
-	return report.Read{Body: fmt.Appendf(nil, `{"etcd":{"members":[{"hostname":"poc-cp1","healthy":%t}]}}`, healthy), At: at}
+	return report.Read{Body: fmt.Appendf(nil, `{"etcd":{"members":[{"hostname":"poc-cp1","healthy":%t}]},%s}`, healthy, serving), At: at}
 }
 
 const zone = "fsn1"
 
 func rollout(read report.Read) noderollout.Rollout {
-	return noderollout.Rollout{ToolsImage: testutil.ToolsImage, Zone: zone, Report: read, StepStart: rolloutBegan, Guard: redundanttest.Guard}
+	return noderollout.Rollout{ToolsImage: testutil.ToolsImage, Zone: zone, Nodes: 3, Report: read, StepStart: rolloutBegan, Guard: redundanttest.Guard}
 }
 
 func renderJob(t *testing.T) ([]map[string]any, map[string]any) {
@@ -166,21 +182,31 @@ func (c cluster) runningTalos(t *testing.T, version string, names ...string) {
 	}
 }
 
+// runningKubelet has each named node's kubelet run Kubernetes version until an apply moves it.
+func (c cluster) runningKubelet(t *testing.T, version string, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		require.NoError(t, os.WriteFile(filepath.Join(c.state, name+".kubelet"), []byte(version+"\n"), 0o600))
+	}
+}
+
 func (c cluster) run(t *testing.T, extra ...string) (string, error) {
 	t.Helper()
 	return c.runZone(t, zone, extra...)
 }
 
-// runZone runs the script of the rollout of zone with the environment its Job gives it.
+// runZone runs the script of the rollout of zone with the environment its Job gives it, but the shorter
+// NODE_WAIT_SECONDS of the cluster's.
 func (c cluster) runZone(t *testing.T, zone string, extra ...string) (string, error) {
 	t.Helper()
 	_, container := renderZone(t, zone)
 	jobEnv := testutil.ContainerEnv(t, container)
 	var given []string
-	for _, name := range []string{"RELEASE", "ZONE", "TALOS_VERSION", "INSTALLERS"} {
+	for _, name := range []string{"RELEASE", "ZONE", "TALOS_VERSION", "KUBERNETES_VERSION", "INSTALLERS", "NODE_WAIT_SECONDS", "UPGRADE_WAIT_SECONDS"} {
+		require.Contains(t, jobEnv, name, "the Job's environment")
 		given = append(given, name+"="+jobEnv[name])
 	}
-	env := slices.Concat(c.env, given, extra)
+	env := slices.Concat(given, c.env, extra)
 	return testutil.RunBash(t, testutil.Field(t, container, "command", "2").(string), c.tools.Env(env...))
 }
 
@@ -210,6 +236,7 @@ func TestJob_GivesEachNodeTheReleasesConfigurationOneAtATimeTheControlPlaneFirst
 		return []string{"talosctl -n 10.0.0.4,10.0.0.5 get service etcd --watch -o jsonpath={.node}{.event}{.spec.healthy}",
 			"talosctl -n " + address + " apply-config --mode no-reboot --file <rendered>",
 			`kubectl wait --for=jsonpath={.metadata.annotations.mitstack\.dev/machine-config}=` + release + " --timeout=5s node/" + name,
+			"kubectl wait --for=jsonpath={.status.nodeInfo.kubeletVersion}=" + tools.Pin("KUBERNETES_VERSION") + " --timeout=5s node/" + name,
 			"kubectl wait --for=condition=Ready --timeout=5s node/" + name}
 	}
 	assert.Equal(t, slices.Concat([]string{"kubectl get nodes -o json",
@@ -254,6 +281,8 @@ func TestJob_ChangesNoNodeAfterARefusalOrANodeThatDoesNotComeUpAtTheRelease(t *t
 		{"an unhealthy etcd member", threeNodes, "FAKE_UNHEALTHY=10.0.0.5", 1, []string{}, []string{"10.0.0.5"}},
 		{"an etcd service that is gone", threeNodes, "FAKE_GONE=10.0.0.5", 1, []string{}, []string{"etcd does not read healthy on 10.0.0.5,"}},
 		{"an etcd watch that never answers", threeNodes, "FAKE_HANG=get service", 1, []string{}, []string{"10.0.0.4,10.0.0.5"}},
+		{"an etcd watch that fails", threeNodes, "FAKE_WATCH_FAILS=1", 1, []string{}, []string{
+			"watching etcd on 10.0.0.4,10.0.0.5 failed with status 1", "rpc error: code = PermissionDenied desc = not authorized", "poc-cp1 keeps its configuration"}},
 		{"a node list the API server does not answer", threeNodes, "FAKE_FAIL=get nodes -o json", 1, []string{}, []string{"listing the nodes"}},
 		{"an apply that never answers", threeNodes, "FAKE_HANG=apply-config", 1, []string{"talosctl -n 10.0.0.4 apply-config --mode no-reboot --file <rendered>"}, []string{"applying the configuration to poc-cp1"}},
 		{"an etcd member that turns unhealthy after the first node", threeNodes, "FAKE_UNHEALTHY_AFTER_APPLY=10.0.0.5", 1, []string{"talosctl -n 10.0.0.4 apply-config --mode no-reboot --file <rendered>"}, []string{"10.0.0.5", "poc-cp2 keeps its configuration"}},
@@ -297,6 +326,89 @@ func TestJob_RendersNoRolloutUnlessTheReportReadsEveryEtcdMemberServingSinceTheU
 			}
 		})
 	}
+}
+
+func TestJob_RendersNoRolloutFromAReportThatReadsNoOpenBaoMemberUnsealedOrNoApplicationHealthy(t *testing.T) {
+	etcd := `"etcd":{"members":[{"hostname":"poc-cp1","healthy":true},{"hostname":"poc-cp2","healthy":true},{"hostname":"poc-cp3","healthy":true}]}`
+	apps := `"argocd":{"applications":[{"name":"component-argocd","health":"Healthy","sync":"Synced"}]}`
+	for _, tc := range []struct{ name, body, want string }{
+		{"no OpenBao member", `{` + etcd + `,` + apps + `}`, "no OpenBao member"},
+		{"every OpenBao member sealed", `{` + etcd + `,"openbao":{"members":[{"name":"openbao-0","initialized":true,"sealed":true}]},` + apps + `}`,
+			"no OpenBao member"},
+		{"no Application Healthy", `{` + etcd + `,"openbao":{"members":[{"name":"openbao-0","initialized":true,"sealed":false}]},` +
+			`"argocd":{"applications":[{"name":"component-argocd","health":"Progressing","sync":"Synced"}]}}`, "no Application"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rendered, err := noderollout.Job(rollout(report.Read{Body: []byte(tc.body), At: rolloutBegan.Add(time.Minute)}))
+
+			require.Error(t, err, "a rollout whose gate would judge the zone against nothing")
+			assert.Empty(t, rendered, "the rollout Job rendered")
+			assert.Contains(t, err.Error(), tc.want)
+			assert.Contains(t, err.Error(), zone, "the refusal names the zone")
+		})
+	}
+}
+
+func TestJob_EndsByADeadlineThatOutlastsEveryWaitOfEachAttemptAtTheZonesNodesAndFailsTheJobPastIt(t *testing.T) {
+	for _, nodes := range []int{1, 4} {
+		t.Run(fmt.Sprint(nodes, " nodes"), func(t *testing.T) {
+			r := rollout(etcdReport())
+			r.Nodes = nodes
+
+			rendered, err := noderollout.Job(r)
+
+			require.NoError(t, err)
+			job := testutil.Kind(testutil.Documents(t, rendered), "Job")[0]
+			env := testutil.ContainerEnv(t, testutil.Field(t, job, "spec", "template", "spec", "containers", "0").(map[string]any))
+			seconds := func(v any) int {
+				n, err := strconv.Atoi(fmt.Sprint(v))
+				require.NoError(t, err, "a whole number of seconds or attempts, read %v", v)
+				return n
+			}
+			node, upgrade := seconds(env["NODE_WAIT_SECONDS"]), seconds(env["UPGRADE_WAIT_SECONDS"])
+			attempts := seconds(testutil.Field(t, job, "spec", "backoffLimit")) + 1
+			// An attempt lists the nodes, then reads each node's configuration and platform, then for each watches etcd,
+			// applies, waits for the annotation and the kubelet, waits Ready, reads and upgrades Talos, waits for it, and
+			// waits Ready again: one node wait, then nine node waits and two upgrade waits per node.
+			// Kubernetes counts each pod's start and the delay before each retry against the deadline too.
+			assert.Greater(t, seconds(testutil.Field(t, job, "spec", "activeDeadlineSeconds")), attempts*(node+nodes*(9*node+2*upgrade)),
+				"the Job's deadline, past which Kubernetes fails it and the zone's rollout stops")
+		})
+	}
+	r := rollout(etcdReport())
+	r.Nodes = 0
+	_, err := noderollout.Job(r)
+	require.Error(t, err, "a rollout naming no node of its zone")
+	assert.Contains(t, err.Error(), zone)
+}
+
+func TestJob_GivesANodeWhoseKubeletRunsAnotherPatchReleaseThePinnedKubernetesThroughItsConfigurationAndWaitsForIt(t *testing.T) {
+	pinned := tools.Pin("KUBERNETES_VERSION")
+	c := newCluster(t, threeNodes, "poc-cp1", "poc-cp2", "poc-worker1")
+	c.runningKubelet(t, pinned[:strings.LastIndex(pinned, ".")]+".99", "poc-cp2")
+
+	out, err := c.run(t)
+
+	require.NoError(t, err, out)
+	assert.Equal(t, []string{"talosctl -n 10.0.0.5 apply-config --mode no-reboot --file <rendered>"}, applies(c.calls(t)),
+		"only the node whose kubelet runs another release than the kit pins takes the release's configuration again")
+	assert.Contains(t, c.calls(t), "kubectl wait --for=jsonpath={.status.nodeInfo.kubeletVersion}="+pinned+" --timeout=5s node/poc-cp2",
+		"the Job waits for the node's kubelet to run the pinned release")
+}
+
+func TestJob_StopsTheZoneAtANodeWhoseKubeletDoesNotRunThePinnedKubernetesAfterItsConfigurationAndChangesNoOtherNode(t *testing.T) {
+	pinned := tools.Pin("KUBERNETES_VERSION")
+	c := newCluster(t, threeNodes, "poc-cp1", "poc-cp2", "poc-worker1")
+	c.runningKubelet(t, pinned[:strings.LastIndex(pinned, ".")]+".99", "poc-cp1", "poc-cp2")
+
+	out, err := c.run(t, "FAKE_KUBELET_STUCK=10.0.0.4")
+
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit, out)
+	assert.Equal(t, 1, exit.ExitCode())
+	assert.Equal(t, []string{"talosctl -n 10.0.0.4 apply-config --mode no-reboot --file <rendered>"}, applies(c.calls(t)),
+		"the zone's next node took the configuration after the first one's kubelet stayed on its release")
+	assert.Contains(t, out, "poc-cp1 does not run Kubernetes "+pinned+" within 5s of taking the configuration")
 }
 
 func TestJob_RendersTheRolloutOnAOneNodePlaneWhoseOnlyEtcdMemberReadsServingSinceTheUpdateBegan(t *testing.T) {
@@ -453,6 +565,7 @@ func TestJob_UpgradesEachNodeOfItsZoneThroughItsPlatformsInstallerOnceItsConfigu
 		"talosctl -n 10.0.0.4,10.0.0.5 get service etcd --watch -o jsonpath={.node}{.event}{.spec.healthy}",
 		"talosctl -n 10.0.0.4 apply-config --mode no-reboot --file <rendered>",
 		`kubectl wait --for=jsonpath={.metadata.annotations.mitstack\.dev/machine-config}=` + release + " --timeout=5s node/poc-cp1",
+		"kubectl wait --for=jsonpath={.status.nodeInfo.kubeletVersion}=" + tools.Pin("KUBERNETES_VERSION") + " --timeout=5s node/poc-cp1",
 		"kubectl wait --for=condition=Ready --timeout=900s node/poc-cp1",
 		"kubectl get node/poc-cp1 -o jsonpath={.status.nodeInfo.osImage}",
 		"talosctl -n 10.0.0.4 upgrade --image " + installers["hcloud"] + " --wait=false",

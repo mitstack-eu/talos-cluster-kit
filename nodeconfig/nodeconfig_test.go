@@ -918,6 +918,63 @@ func TestRerender_RefusesARunningNodeWhoseSettingItTakesOnlyAtRebootTheReleaseCh
 	}
 }
 
+// pinnedKubernetesOn is the pinned Kubernetes release with its minor moved by minors and its patch set to patch.
+func pinnedKubernetesOn(t *testing.T, minors, patch int) string {
+	t.Helper()
+	var major, minor, pinnedPatch int
+	_, err := fmt.Sscanf(components.PinnedVersions.Kubernetes, "%d.%d.%d", &major, &minor, &pinnedPatch)
+	require.NoError(t, err, "the pinned Kubernetes release %q", components.PinnedVersions.Kubernetes)
+	return fmt.Sprintf("%d.%d.%d", major, minor+minors, patch)
+}
+
+func TestRerender_GivesANodeWhoseKubeletRunsAnotherPatchOfThePinnedMinorThePinnedKubernetes(t *testing.T) {
+	for _, render := range []struct {
+		name   string
+		render func(nodeconfig.Cluster, nodeconfig.Node) ([]byte, error)
+	}{{"a control-plane node", nodeconfig.Render}, {"a worker", nodeconfig.RenderWorker}} {
+		t.Run(render.name, func(t *testing.T) {
+			cluster := testutil.NewCluster(t)
+			cluster.Components.Versions.Kubernetes = pinnedKubernetesOn(t, 0, 0)
+			require.NotEqual(t, components.PinnedVersions.Kubernetes, cluster.Components.Versions.Kubernetes, "the running node's patch release")
+			running, err := render.render(cluster, nodeconfig.Node{})
+			require.NoError(t, err)
+			cluster.Components.Versions.Kubernetes = components.PinnedVersions.Kubernetes
+			cluster.Release = release
+			want, err := render.render(cluster, nodeconfig.Node{})
+			require.NoError(t, err)
+
+			got, err := nodeconfig.Rerender(running, release)
+
+			require.NoError(t, err)
+			assert.Equal(t, testutil.Documents(t, want), testutil.Documents(t, got),
+				"the node runs the Kubernetes release whose images the cluster's mirror serves")
+		})
+	}
+}
+
+func TestRerender_RefusesANodeWhoseKubeletRunsAnotherMinorThanThePinnedKubernetesNamingBoth(t *testing.T) {
+	for _, minors := range []int{-1, 1} {
+		running := pinnedKubernetesOn(t, minors, 3)
+		t.Run(running, func(t *testing.T) {
+			cluster := testutil.NewCluster(t)
+			config, err := nodeconfig.Render(cluster, nodeconfig.Node{})
+			require.NoError(t, err)
+			config = editDocuments(t, config, func(doc map[string]any) {
+				if doc["kind"] == "KubeletConfig" {
+					doc["image"] = "ghcr.io/siderolabs/kubelet:v" + running
+				}
+			})
+
+			got, err := nodeconfig.Rerender(config, release)
+
+			require.ErrorIs(t, err, nodeconfig.ErrKubernetesMinorJump, "a minor move Kubernetes takes one control-plane component at a time, which no node's configuration alone does")
+			assert.Contains(t, err.Error(), running)
+			assert.Contains(t, err.Error(), components.PinnedVersions.Kubernetes)
+			assert.Nil(t, got)
+		})
+	}
+}
+
 func TestRerender_RefusesWhatIsNoRunningNodesConfigurationOrNamesNoRelease(t *testing.T) {
 	current, err := nodeconfig.Render(testutil.NewCluster(t), nodeconfig.Node{})
 	require.NoError(t, err)

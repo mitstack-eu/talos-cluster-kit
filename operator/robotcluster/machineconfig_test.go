@@ -239,6 +239,67 @@ func TestUpdate_GivesTheFirstZoneItsRolloutWhileItsKubeletsRunAnotherPatchReleas
 	assert.Equal(t, []string{noderollout.Path(e.Release(), first)}, rollouts(e), "main holds the rollout of %s", first)
 }
 
+func TestUpdate_MovesEachZoneInTurnToThePinnedKubernetesPatchReleaseItsKubeletsRunBehindAndReadsPresentOnceEveryNodeRunsIt(t *testing.T) {
+	e := standingCluster(t)
+	release := e.Release()
+	pinned := tools.Pin("KUBERNETES_VERSION")
+	var major, minor, patch int
+	_, err := fmt.Sscanf(pinned, "v%d.%d.%d", &major, &minor, &patch)
+	require.NoError(t, err, "the pinned Kubernetes release %q", pinned)
+	earlierPatch := fmt.Sprintf("v%d.%d.%d", major, minor, max(patch, 1)-1)
+	require.NotEqual(t, pinned, earlierPatch)
+	e.Kubelets = map[string]string{}
+	for _, name := range nodeNames(e) {
+		e.Kubelets[name] = earlierPatch
+	}
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+
+	before := e.Observe()
+	require.Equal(t, contract.Unknown, before.State, "the observe while every kubelet runs an earlier patch release")
+	assert.Contains(t, before.StatusDetail, pinned, "the observe names the Kubernetes release the nodes move to")
+	for _, zone := range controlplane.Locations {
+		e.EnsureOrWait("the subscribe that writes the rollout of " + zone)
+		assert.Equal(t, []string{noderollout.Path(release, zone)}, rollouts(e), "main holds the rollout of %s alone", zone)
+		e.Now = e.Now.Add(time.Minute)
+		e.Progress()
+	}
+	e.EnsureOrWait("the subscribe that takes the last zone's rollout out")
+
+	assert.Empty(t, e.Kubelets, "every kubelet runs the pinned Kubernetes release")
+	assert.Empty(t, rollouts(e), "main holds no rollout once every zone runs the pinned Kubernetes")
+	obs, err := e.Settle()
+	require.NoError(t, err)
+	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
+}
+
+func TestUpdate_HoldsTheNextZoneAndNamesTheZoneAndTheDeadlineWhileTheZonesJobFailedPastIt(t *testing.T) {
+	e := standingCluster(t)
+	release := e.Release()
+	zones := nodesIn(e)
+	behind(e)
+	e.RolloutPastDeadline = true
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+	e.EnsureOrWait("the subscribe that writes the rollout of " + first)
+	e.Now = e.Now.Add(time.Minute)
+	e.Progress()
+
+	obs := e.Observe()
+	e.EnsureOrWait("the subscribe while the rollout of " + first + " failed past its deadline")
+
+	assert.Equal(t, contract.Unknown, obs.State, "the observe once the zone's Job failed")
+	assert.Contains(t, obs.StatusDetail, "zone "+first, "the observe names the zone")
+	assert.Contains(t, obs.StatusDetail, "its Job failed: Job was active longer than specified deadline", "the observe names why")
+	assert.False(t, obs.Redrive, "no subscribe is asked for while the zone's Job failed")
+	assert.Equal(t, []string{noderollout.Path(release, first)}, rollouts(e), "main keeps the rollout of %s and holds none of the next zone", first)
+	for _, zone := range controlplane.Locations[1:] {
+		for _, name := range zones[zone] {
+			assert.Equal(t, earlierTalos, e.EarlierTalos[name], "%s in %s keeps its Talos", name, zone)
+		}
+	}
+}
+
 func TestUpdate_NamesTheNodeTheNewestReportGivesNoZoneAndKeepsTheRollout(t *testing.T) {
 	e := standingCluster(t)
 	path := noderollout.Path(e.Release(), first)

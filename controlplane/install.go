@@ -151,7 +151,11 @@ var mintSecrets = nodeconfig.NewSecrets
 
 // render mints the cluster's keys, gateway CA, enrolment token and issuer bucket, and renders every server's user data.
 func (p Plane) render(ctx context.Context, apiAddr, ingressAddr netip.Addr, now time.Time) (installation, error) {
-	secrets, err := mintSecrets(now)
+	mint := mintSecrets
+	if p.MintSecrets != nil {
+		mint = p.MintSecrets
+	}
+	secrets, err := mint(now)
 	if err != nil {
 		return installation{}, err
 	}

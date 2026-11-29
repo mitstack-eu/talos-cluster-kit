@@ -39,6 +39,8 @@ type Plane struct {
 	RepoURL string
 	// Now is the clock the builder's deadline is judged against; nil reads time.Now.
 	Now func() time.Time
+	// MintSecrets mints the cluster's keys at its install; nil mints new ones with nodeconfig.NewSecrets.
+	MintSecrets func(now time.Time) (*nodeconfig.Secrets, error)
 	// Installed receives the cluster the install rendered, its keys included, and the gateway CA, in the one call they
 	// exist, so the block can install its workers and keep the CA as its own secret. An error rolls the install back.
 	Installed func(ctx context.Context, network Network, cluster nodeconfig.Cluster, ca gateway.CA) error

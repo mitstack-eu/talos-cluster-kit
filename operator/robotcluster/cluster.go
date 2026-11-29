@@ -18,6 +18,7 @@ import (
 	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
+	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/operator"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/clusterrepo"
 	"github.com/mitstack-eu/talos-cluster-kit/tools"
@@ -44,7 +45,9 @@ type Config struct {
 	// GatewayEgressPorts are the TCP ports the gateway forwards to any outside address beside 443; nil forwards 443 alone.
 	GatewayEgressPorts []int
 
-	Now             func() time.Time
+	Now func() time.Time
+	// MintSecrets mints each install's cluster keys; nil leaves the control plane minting new ones.
+	MintSecrets     func(now time.Time) (*nodeconfig.Secrets, error)
 	CloudAPI        func(token string) controlplane.API
 	RobotClient     func(user, password string) *robot.Client
 	GitHubClient    func(base, token string) *ghapi.Client
@@ -127,6 +130,7 @@ func (k *Cluster) NewPlane(api controlplane.API, subID, appName string) controlp
 		PlatformURL:        PlatformURL,
 		ReportProofScript:  reportproof.TokenRequestScript,
 		Now:                k.cfg.Now,
+		MintSecrets:        k.cfg.MintSecrets,
 		AppsOnWorkers:      true,
 		WorkerAddresses:    []string{workerAddress.Addr().String()},
 		GatewayEgressPorts: k.cfg.GatewayEgressPorts,

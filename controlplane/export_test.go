@@ -79,6 +79,17 @@ func SwapMintedSecrets(t testing.TB, s *nodeconfig.Secrets) {
 	t.Cleanup(func() { mintSecrets = old })
 }
 
+// declaredMintSecrets is the minter the package declares, read before TestMain shares one bundle.
+var declaredMintSecrets = mintSecrets
+
+// MintDeclaredSecrets makes every install in t mint with the minter the package declares.
+func MintDeclaredSecrets(t testing.TB) {
+	t.Helper()
+	old := mintSecrets
+	mintSecrets = declaredMintSecrets
+	t.Cleanup(func() { mintSecrets = old })
+}
+
 // ShareMintedSecrets makes every install in the test binary read one bundle per start time, minted on first use and
 // never written, since minting a bundle's RSA keys dominates a render under the race detector.
 func ShareMintedSecrets() {

@@ -161,11 +161,32 @@ func (e *Env) faked(cfg robotcluster.Config) robotcluster.Config {
 	cfg.NodeReports = e.nodeReports
 	cfg.StartJob = func(run func()) { with(&e.mu, func() { e.queued = append(e.queued, run) }) }
 	cfg.ImageServerPoll = func() time.Duration { return time.Millisecond }
+	cfg.MintSecrets = sharedSecrets
 	cfg.EmitProgress = func(_ context.Context, detail string) error {
 		with(&e.mu, func() { e.events = append(e.events, detail) })
 		return nil
 	}
 	return cfg
+}
+
+var (
+	mintedMu sync.Mutex
+	minted   = map[time.Time]*nodeconfig.Secrets{}
+)
+
+// sharedSecrets hands every cluster the test binary installs one bundle per start time, minted on first use and never
+// written, since minting a bundle's RSA keys dominates a settle under the race detector.
+func sharedSecrets(now time.Time) (*nodeconfig.Secrets, error) {
+	mintedMu.Lock()
+	defer mintedMu.Unlock()
+	if s, ok := minted[now]; ok {
+		return s, nil
+	}
+	s, err := nodeconfig.NewSecrets(now)
+	if err == nil {
+		minted[now] = s
+	}
+	return s, err
 }
 
 func with(mu *sync.Mutex, f func()) {

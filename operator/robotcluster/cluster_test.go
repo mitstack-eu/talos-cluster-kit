@@ -21,6 +21,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane/cloudtest"
+	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
 	"github.com/mitstack-eu/talos-cluster-kit/pools"
@@ -42,6 +43,20 @@ func TestNew_PanicsOnAConfigWithoutItsBlockItsBoundaryOrItsWorkerInstall(t *test
 	for name, cfg := range map[string]robotcluster.Config{"block": noBlock, "boundary": noBoundary, "worker install": noInstall} {
 		assert.Panics(t, func() { robotcluster.New(cfg) }, "a Config without its %s", name)
 	}
+}
+
+func TestNewPlane_MintsWithTheConfigsMinterAndLeavesMintingToTheControlPlaneWhenTheConfigSetsNone(t *testing.T) {
+	install := func(context.Context, robotcluster.WorkerInstall) error { return nil }
+	cfg := robotcluster.Config{Block: "test-block", Boundary: "test-boundary", InstallWorker: install}
+	assert.Nil(t, robotcluster.New(cfg).NewPlane(nil, "sub_0a1b2c3d4e5f", "app").MintSecrets, "a Config without a minter leaves the plane minting new keys")
+
+	keys := &nodeconfig.Secrets{}
+	cfg.MintSecrets = func(time.Time) (*nodeconfig.Secrets, error) { return keys, nil }
+	mint := robotcluster.New(cfg).NewPlane(nil, "sub_0a1b2c3d4e5f", "app").MintSecrets
+	require.NotNil(t, mint, "the plane takes the Config's minter")
+	got, err := mint(time.Time{})
+	require.NoError(t, err)
+	assert.Same(t, keys, got)
 }
 
 func TestRobotName_KeepsTheWholeSubscriptionIdSoNoOtherSubscriptionsNameMatches(t *testing.T) {

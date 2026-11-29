@@ -939,3 +939,33 @@ func TestBuilder_TheNodeFetchesEachServedManifestUnderItsNameWhereTheGatewayServ
 		assert.Contains(t, served, name+".yaml", "the file the gateway serves %s from", name)
 	}
 }
+
+func TestPlane_InstallsWithTheKeysItsMintSecretsReturnsMintedOnce(t *testing.T) {
+	keys, err := nodeconfig.NewSecrets(testStart)
+	require.NoError(t, err)
+	var mints int
+	h := newHarness(t, func(h *harness) {
+		h.plane.MintSecrets = func(time.Time) (*nodeconfig.Secrets, error) { mints++; return keys, nil }
+	})
+
+	require.NoError(t, h.converge())
+
+	require.Len(t, h.installed, 1)
+	assert.Same(t, keys, h.installed[0].Secrets, "the cluster's keys are the ones the plane's minter returned")
+	assert.Equal(t, 1, mints, "the install mints its keys once")
+}
+
+func TestPlane_ThatSetsNoMintSecretsMintsNewKeysForEachInstall(t *testing.T) {
+	controlplane.MintDeclaredSecrets(t)
+	var keys [][]byte
+	for range 2 {
+		h := newHarness(t, sequential)
+		require.NoError(t, h.converge())
+		require.Len(t, h.installed, 1)
+		b, err := h.installed[0].Secrets.Bytes()
+		require.NoError(t, err)
+		keys = append(keys, b)
+	}
+
+	assert.NotEqual(t, keys[0], keys[1], "two installs of a plane that sets no minter hold different keys")
+}

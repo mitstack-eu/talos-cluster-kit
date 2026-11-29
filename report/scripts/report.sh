@@ -503,9 +503,8 @@ traefik_call() {
     else {error: {exitStatus: $ended, message: ($stderr | rtrimstr("\n") | .[0:256])}} end' > "$out"
 }
 
-# read_mesh_logs reads the log of each container of each pod of the mesh's DaemonSets, and its previous run's after a
-# restart, through pods/log, which the Role mitstack-node-report-mesh-logs grants in istio-system. It leaves its status
-# file 0 only once the pods were read and parsed and each run kept its lines or how its read ended.
+# read_mesh_logs reads each mesh DaemonSet container's current run, and its previous one after a restart, through the
+# pods/log right in istio-system, and writes status 0 only once every run kept its lines or how its read ended.
 read_mesh_logs() {
   local i=0 kept running=0 started left node namespace pod container run holds dir=$work/mesh-logs
   started=$(date +%s)
@@ -552,9 +551,8 @@ read_mesh_logs() {
   printf 0 > "$work/mesh-logs.status"
 }
 
-# mesh_log OUT NODE NAMESPACE POD CONTAINER RUN HOLDS SECONDS keeps the newest 256 KiB of one run's lines with how many
-# older ones it left out, or how its read ended, and with HOLDS set the pods its ztunnel's lines hold, read from every
-# line. With no SECONDS it reads nothing, since the reads have run one limit.
+# mesh_log OUT NODE NAMESPACE POD CONTAINER RUN HOLDS SECONDS writes one run's newest 256 KiB of lines and the count left
+# out, or how its read ended or that no SECONDS were left, and with HOLDS the pods all its lines say ztunnel holds.
 mesh_log() {
   local out=$1 seconds=$8 ended=0 query kept=$1.log total size
   local names=(--arg node "$2" --arg pod "$4" --arg container "$5" --arg run "$6")
@@ -573,9 +571,9 @@ mesh_log() {
   fi
   total=$(grep -a -c '' "$out.log") || [ "$?" -eq 1 ]
   size=$(wc -c < "$out.log")
-  # A cut inside a line leaves its tail, which is dropped.
+  # The byte before the kept ones is dropped with the first line, which is whole only when that byte ends a line.
   if [ "$size" -gt "$mesh_lines_max_bytes" ]; then
-    tail -c "$mesh_lines_max_bytes" "$out.log" | tail -n +2 > "$out.kept"
+    tail -c "$((mesh_lines_max_bytes + 1))" "$out.log" | tail -n +2 > "$out.kept"
     kept=$out.kept
   fi
   : > "$out.holds"
@@ -586,11 +584,12 @@ mesh_log() {
     ($lines | rtrimstr("\n") | split("\n")) as $kept
     | {$node, $pod, $container, $run, lines: $kept, linesLeftOut: ($total - ($kept | length))}
       + if $holds == [] then {} else {holds: $holds[0]} end' > "$out.json"
+  # A full log can take 16 MiB of the pod's scratch volume, and every run is read before the body is built.
+  rm -f "$out.log" "$out.kept"
 }
 
-# mesh_holds prints, from ztunnel's lines on stdin, whether they start at its run's start and the pods it holds by uid. A
-# pod it received stays held until it deletes it, fails to start its proxy with no retry since, or a new stream's
-# snapshot leaves it out.
+# mesh_holds prints whether ztunnel's lines on stdin start at its run's start, and by uid each pod received and not since
+# deleted, failing to start with no unfailed retry since, or left out of a new stream's snapshot.
 mesh_holds() {
   jq -R -s -c '
     def field($key): (.[4] // "" | capture("(^| )\($key)=(\"(?<q>[^\"]*)\"|(?<b>[^ \"]+))")? | .q // .b) // null;
@@ -1031,7 +1030,7 @@ body() {
       | sort_by(.size) | to_entries
       # A count of left-out lines grows by at most eight digits.
       | reduce .[] as {key: $k, value: $r} ({body: $body, left: (256 * 1024 - 1 - $bare - 8 * ($runs | length))};
-          ((.left / (($runs | length) - $k)) | floor) as $share
+          ((.left / (($runs | length) - $k)) | floor | if . < 0 then 0 else . end) as $share
           | (if $r.size < $share then $r.size else $share end) as $given
           | .body |= setpath($r.run; getpath($r.run) | (.lines | newest_within($given)) as $kept
               | .linesLeftOut += ((.lines | length) - ($kept | length)) | .lines = $kept)

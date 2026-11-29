@@ -2437,7 +2437,7 @@ describes. This section is for you if you read a report's body or change
 | `kubernetes.argocdPods` | Each pod in `argocd` with its containers' images | The pod read |
 | `pods` | Every pod's namespace, name, node or `null`, phase, `ownerKind`, the kind of its controller or `null`, `unschedulable`, whether the scheduler found no node to take it, `startedAt`, its `status.startTime` or `null`, `meshRedirection`, its `ambient.istio.io/redirection` annotation, which Istio's node agent `istio-cni` sets once it sends the pod's traffic through the mesh, or `null`, and `containers`, each init and app container with its state and reason. Each container of a pod of the DaemonSets `traefik/traefik`, `istio-system/istio-cni-node` and `istio-system/ztunnel` also gives its `restartCount` and `startedAt`, the time its newest run started, from `state.running.startedAt` or `state.terminated.startedAt`, or `null` while it waits. Compared with the same fields of the Traefik pod on the same node, these tell whether that node's mesh agents, `istio-cni` and `ztunnel`, started before its Traefik. An unschedulable pod also gives its `placement`: its `nodeSelector` and the `nodeSelectorTerms` of its required node affinity, each `null` when it sets none. It gives its `requests` too: each init container with its `restartPolicy` or `null`, and each app container, each with the `cpu` and `memory` its `resources.requests` name. It gives `waitingSince` as well, the time the scheduler first found no node for it, which is the `lastTransitionTime` of its `PodScheduled` condition, left out when that condition names none. The newest failed pod of each Job the kit renders also gives each container that exited non-zero its `message`, as [the section on a failed kit Job](#how-the-report-carries-the-reason-a-kit-job-failed) describes | `kubectl get pods -A`, and the Jobs of the workload read |
 | `ingressAnswers` | One entry for each pair of a node that runs a pod of the DaemonSet `traefik/traefik` and a host the Ingresses name, sorted by node and then host. Each entry has its `node`, the node's `InternalIP` as `address`, the `host`, and the node's Traefik pod as `pod`, its `name` and `address`. A running pod is chosen before any other on the same node. `nodePort` is the answer to `https://<host>:30081/` at the node's address, 30081 being the NodePort the ingress load balancer sends HTTPS to. `podAddress` is the answer to `https://<host>:<port>/` at the pod's address, where the port is the one the pod's container names `websecure`, Traefik's HTTPS port. Each call starts with the PROXY header, the line naming the original caller that the load balancer sends before the TLS handshake, and ends within 5 seconds. Since each call goes to one address, each answer comes from the one Traefik at that address. Each answer holds either `status`, the HTTP status, or `error`, curl's `exitStatus` and its `message` cut to 256 characters. When the report makes no call, `error` has `exitStatus` `null` and a `message` naming why: the node has no InternalIP, the pod has no address, the pod names no `websecure` port, or the report ran out of time for the calls. A host that is not a plain DNS name, such as a wildcard, gets no entry. The member is `null` when the pods or Ingresses could not be read, which the `pods` and `ingresses` members then show. It is also `null` when the report could not write down the answer of some call, which a line of the report pod's log names | `kubectl get pods -A`, `kubectl get ingresses -A`, `kubectl get nodes`, and one curl call for each answer |
-| `nodeMesh` | One entry for each node, in the order of the node read, with its `node`, `ztunnel` and `logs`. ztunnel is Istio's proxy on each node, which carries the traffic of each pod that `istio-cni` hands it. The `ztunnel` object names the node's ztunnel pod as `pod`, a running one before any other and then the newest. Its `holds` lists each pod, by `namespace` and `name`, that the current run's log says the ztunnel received and still keeps. A pod leaves that list when the log says it was deleted, when its proxy failed to start with no successful retry since, or when a new connection from `istio-cni` sends a snapshot of the node's pods that leaves it out. `notHeld` lists each running pod on the node, off the host network, that `holds` does not name, with its `meshRedirection` as the `pods` member gives it. `holdsFromRunStart` is true when the log holds the line ztunnel writes as it starts, and false when it does not, as when the kubelet has rotated the log since then, so `holds` may miss a pod received earlier. All three are `null` when the ztunnel's log could not be read, and `ztunnel` is `null` on a node with no ztunnel pod. `logs` holds one entry for each container of each pod of the DaemonSets `istio-system/istio-cni-node` and `istio-system/ztunnel` on the node, and one more for the container's previous run once it has restarted. Each entry has its `pod`, `container` and `run`, `current` or `previous`, and holds either its `lines` with `linesLeftOut`, how many older lines it left out, or an `error` with the read's `exitStatus` and its `message` cut to 256 characters. The `exitStatus` is `null` when the report ran out of time for the reads. A run keeps at most its newest 256 KiB of lines. When a body would pass 256 KiB, the oldest lines go before anything else: each run keeps the newest lines that fit an equal share of the room left, and a run smaller than its share keeps all of them. The member is `null` when the pods could not be read, or when the report could not write down some read, which a line of the report pod's log names | `kubectl get pods -A`, and `kubectl get --raw` of each container's log in `istio-system`, which the Role `mitstack-node-report-mesh-logs` allows with `get` on `pods/log` alone |
+| `nodeMesh` | One entry for each node, with the pods its mesh proxy holds, each running pod it does not hold, and the log lines of each mesh container on the node, as [the section on the mesh's pods](#how-the-report-shows-which-pods-each-nodes-mesh-holds) sets out. The member is `null` when the pods could not be read, or when the report could not write down a log read, which a line of the report pod's log names | `kubectl get pods -A`, and `kubectl get --raw` of each container's log in `istio-system`, which the Role `mitstack-node-report-mesh-logs` allows with `get` on `pods/log` alone |
 | `images` | Each image reference a pod or the pod template of a Deployment, StatefulSet, DaemonSet, Job or CronJob names, once, as `image` with the `digest` it names or that a pod's status reports it runs by, and otherwise `null`. A failed read leaves `{exitStatus, stderr}` with `read` naming `pods` or `workloads`, in place of a partial list | The pod read and `kubectl get deployments,statefulsets,daemonsets,jobs,cronjobs -A` |
 | `cloudNativePG` | Each Cluster with its phase, instance counts and `currentPrimary`, and each Database and DatabaseRole with whether it applied. A Cluster also carries `continuousArchiving` and `lastBackup`, its conditions `ContinuousArchiving` and `LastBackupSucceeded`, each as `{status, reason, message}` with the message cut to 256 characters, or `null` while the Cluster holds no such condition. A Cluster's `instanceStatus` lists each of its instance pods by `name`, with `isPrimary` and `isWalReceiverActive` as the pod's instance manager, the CloudNativePG process inside each Postgres pod, answers them on its route `/pg/status`, on the status port the pod names. A standby whose `isWalReceiverActive` is `false` has no WAL receiver running, the Postgres process that streams the primary's write-ahead log. The block postgres-db-kube runs a Postgres server for each app, and the database CA is the authority that signs that server's certificate. The hosting set, the manifests a cluster that hosts the platform adds, creates the database CA, as [the section on the two authorities](#how-the-two-authorities-reach-every-namespace) explains. The report reads that route only over TLS, and trusts the answer only when the certificate is one the database CA signed for the Cluster's read-write Service, `<cluster>-rw.<namespace>.svc`. The report checks the certificate against the `mitstack-database-ca` ConfigMap, the copy of the database CA that trust-manager, cert-manager's companion, writes in every namespace. An instance the report could not read carries `unreadable` in place of the two flags, with the reason, such as `the call timed out`, `curl exit 7` or `HTTP 500`. Three reasons come from that check: `the certificate is not one the database CA signed for <cluster>-rw.<namespace>.svc`, `the instance manager serves its status without TLS`, and, on a cluster without the hosting set, `the report holds no database CA to check the certificate with`. A Cluster whose certificate comes from CloudNativePG's own CA, rather than the database CA that postgres-db-kube asks for, therefore reads each instance `unreadable`. `instanceStatus` is `null` when the report could not read the pods through `kubectl get pods -A`, or could not keep one instance's answer. The report cuts no entry from this list: it holds every object the read returned, or the read's failure in the list's place | CloudNativePG's objects, and each instance manager's status route |
 | `cloudNativePGPlugins` | The name of each plugin CloudNativePG can find, sorted: the `cnpg.io/pluginName` label of each Service in `cnpg-system`. A cluster with no plugin carries an empty list | The read of claims, StorageClasses and Services |
@@ -2631,6 +2631,58 @@ log. One Application and one pod read like this:
 `applied` and `container` in `report/scripts/report.sh` build these entries.
 The report's ClusterRole grants no new right for them, since both come from the
 Application and pod reads the report already makes.
+
+### How the report shows which pods each node's mesh holds
+
+ztunnel is Istio's proxy on each node. It carries the traffic of each pod that
+`istio-cni`, the mesh's agent on the node, hands it. After a node reboots, a pod
+can run again while ztunnel no longer carries it. The `nodeMesh` member names
+such a pod for each node, read from the lines ztunnel writes to its log.
+
+Each entry of `nodeMesh` has the node's name as `node`, its `ztunnel` and its
+`logs`, in the order of the `nodes` member.
+
+`ztunnel` is `null` on a node with no ztunnel pod. Otherwise it names the
+node's ztunnel pod as `pod`, a running one before any other and then the
+newest. It also holds three readings from that pod's current run:
+
+- `holds` lists each pod, by `namespace` and `name`, that the log says ztunnel
+  received and still keeps. A pod leaves the list when the log says it was
+  deleted, or that its proxy failed to start with no retry since. It also
+  leaves when `istio-cni` connects again and sends a list of the node's pods
+  that leaves it out.
+- `notHeld` lists each running pod on the node, off the host network, that
+  `holds` does not name, with its `meshRedirection` from the `pods` member. A
+  pod the mesh lost reads `"enabled"` there. A pod the mesh never carries, such
+  as CoreDNS or ztunnel itself, reads `null`.
+- `holdsFromRunStart` is true when the log still holds the line ztunnel writes
+  as it starts. It is false once the kubelet has rotated that line away. `holds`
+  can then miss a pod ztunnel received earlier, so `notHeld` can name a pod
+  ztunnel does carry.
+
+All three readings are `null` when the ztunnel's log could not be read.
+
+`logs` holds one entry for each container of each pod of the DaemonSets
+`istio-system/istio-cni-node` and `istio-system/ztunnel` on the node. A
+container that has restarted has a second entry, for its previous run. Each
+entry has its `pod`, its `container`, and its `run`, which reads `current` or
+`previous`. It then holds either `lines`, with `linesLeftOut` counting the
+older lines it left out, or an `error` with the read's `exitStatus` and its
+`message` cut to 256 characters. The `exitStatus` is `null` when the report ran
+out of time for the reads.
+
+An entry keeps at most the newest 256 KiB of its lines. When the body would
+still reach the platform's 256 KiB limit, the report cuts log lines before
+anything else. It measures the body with every entry's lines taken out, and
+shares the room left below the limit among the entries. An entry whose lines
+fit in an equal share keeps them all, and the room it does not use goes to the
+entries after it. Each other entry keeps the newest lines its share holds, and
+its `linesLeftOut` counts the lines it lost.
+
+`read_mesh_logs`, `mesh_log`, `mesh_holds` and `node_mesh` in
+`report/scripts/report.sh` build the member. A Role in `istio-system`,
+`mitstack-node-report-mesh-logs`, lets the report read these logs with `get` on
+`pods/log` alone, through `kubectl get --raw`.
 
 ### How the report carries the reason a kit Job failed
 

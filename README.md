@@ -62,7 +62,7 @@ the order a block uses them.
 | `openbaoinit` | Renders OpenBao's init Job, which the hosting set carries. On a hosting cluster, a cluster that runs mitstack's own control plane, it initialises OpenBao once, commits the root token and recovery key to the cluster repository as PGP messages, then writes the policy that External Secrets reads with in each slice, the namespace a block gives one app | `Manifests`, `Inputs`, `InitFile` |
 | `rollout` | Gives a running cluster a release's component set, the manifests one kit release carries; [How a running cluster takes a release's components](#how-a-running-cluster-takes-a-releases-components) defines each term. A block commits the set's files to the cluster repository, where Argo CD applies each component through an Application of its own, which is Argo CD's record of one repository directory it keeps applied to the cluster. Files that an earlier release committed and this release no longer states are retired, which means deleted. Each component's sync runs a handover Job, which has Talos give up the fields it set when it created the component's objects, so they hold only what the release states. After OpenBao's sync, OpenBao's rollout Job moves each member onto the StatefulSet's new revision, as [How OpenBao's members take a new revision](#how-openbaos-members-take-a-new-revision) explains, which also says what a member, a StatefulSet and a revision are. Every Application reads the cluster repository at `Release.RepoURL`, the one address the cluster holds a credential for. The read-back then checks from the node report that the cluster runs each component as the release states it | `Release.Files`, `Release.Retired`, `Release.ReadBack`, `Release.ToolsImage`, `Release.RepoURL`, `LegacyFiles` |
 | `controlplane` | Builds and deletes a Talos control plane on Hetzner Cloud: a network, a firewall, a builder that makes the cluster's own snapshot, one or three nodes with a gateway beside each, and an API and an ingress load balancer. Three nodes run in `fsn1`, `nbg1` and `hel1`, and one node runs in `fsn1`. Each call reads the resources by their labels and takes the one change still missing, and [How a request reads the Cloud once](#how-a-request-reads-the-cloud-once) says how one request lists each kind once. A refusal is a `*Refusal` with a `Class` and a `Message`, which the block answers as its own framework's refusal | `Plane`, `Plane.NodeLocations`, `DefaultSize`, `KeySize`, `Plane.Read`, `ReadOncePerRequest`, `RequestReads`, `NewRequestReads`, `WithoutRequestReads`, `Plane.EnsureNetwork`, `Plane.SizeRefusal`, `Plane.NextStep`, `Plane.Problems`, `Plane.Unhealthy`, `Plane.Outputs`, `Plane.CopyIdentityStep`, `State.IngressAddresses`, `Plane.Release`, `ErrNoIngressAddress`, `Plane.GatewaysAwaitRelease`, `Plane.GatewaysServeRelease`, `Plane.Delete`, `Plane.Busy`, `Plane.Unsettled`, `NewAPI`, `Calls`, `Refusal`, `TopologyLabels`, `GatewayUpgradeBound`, `GatewayCertRenewBefore`, `KeyGatewayCertExpires` |
-| `tools` | Holds `tools/tools.env`, which pins the talosctl and kubectl that the tools image carries and the gateway copies out of it, and, by tag and digest, the installer a Talos upgrade writes to a node's disk. Sidero Labs' Image Factory builds one for each kind of machine Talos runs on, `hcloud` for a Hetzner Cloud server and `metal` for a dedicated server, and the kit pins the plain build, with no Talos add-on. `Installer` takes the machine kind Talos reports for a node, `hcloud` or `metal`, returns its installer, and refuses any other. `Installers` lists the installer of every kind, which the rollout Job and the gateways' mirror take. Beside them the package holds `tools/jq.env`, which pins the tools image's jq, and `tools/kube-bench-talos.yaml`, the settings kube-bench reads over its own on Talos. Its Dockerfile builds `cmd/machine-config`, `cmd/package-cache` and `cmd/process-list` into the tools image. `cmd/process-list` asks a node's Talos API for its process list and writes each control-plane component's command line into a file, which the security scan's kube-bench reads in place of the node's processes. It names the tools image a release published and the directory in that image that holds the node report's, its outside probe's, the labeller's, the cluster tokens', the handover's and OpenBao's rollout's scripts, and where in that image each served manifest sits | `Env`, `Pin`, `Installer`, `Installers`, `Image`, `ScriptDir`, `ManifestPath` |
+| `tools` | Holds `tools/tools.env`, which pins the talosctl and kubectl that the tools image carries and the gateway copies out of it, and, by tag and digest, each installer, the image a Talos upgrade writes to a node's disk to boot the new release. Sidero Labs' Image Factory builds one for each platform Talos runs on, `hcloud` for a Hetzner Cloud server and `metal` for a dedicated server, and the kit pins the plain build, with no Talos add-on. `Installer` takes the platform Talos reports for a node, `hcloud` or `metal`, returns its installer, and refuses any other. `Installers` lists the installer of every platform, which the rollout Job and the gateways' mirror take. Beside them the package holds `tools/jq.env`, which pins the tools image's jq, and `tools/kube-bench-talos.yaml`, the settings kube-bench reads over its own on Talos. Its Dockerfile builds `cmd/machine-config`, `cmd/package-cache` and `cmd/process-list` into the tools image. `cmd/process-list` asks a node's Talos API for its process list and writes each control-plane component's command line into a file, which the security scan's kube-bench reads in place of the node's processes. It names the tools image a release published and the directory in that image that holds the node report's, its outside probe's, the labeller's, the cluster tokens', the handover's and OpenBao's rollout's scripts, and where in that image each served manifest sits | `Env`, `Pin`, `Installer`, `Installers`, `Image`, `ScriptDir`, `ManifestPath` |
 | `redundant` | Carries a removal's redundant set, each member with its reading, to the guard the block passes, block-kit's `redundancy.Set.AllowRemoval`, which this module does not import. A set's `Minimum` is how many members it keeps serving: `Majority`, `AllButOne`, or `NoRedundancy`, which lets the one member of a set of one go | `Set`, `Guard`, `Held`, `Minimum` |
 | `scaling` | Decides from the node reports alone how a Cloud pool whose minimum is below its maximum follows its cluster's load, so only the block's operator, which holds the Hetzner token, changes the pool. [How a Cloud pool scales with the load](#how-a-cloud-pool-scales-with-the-load) gives the rules | `Decide`, `Decision`, `CauseAtMaximum`, `CauseNoTypeHolds` |
 | `testutil` | Holds the fixtures, fakes and decoders this module's tests and a block's tests share | `NewCluster`, `NewTools`, `Golden` |
@@ -260,12 +260,13 @@ A zone is the Hetzner location a node runs in, such as `fsn1`, which its
 `topology.kubernetes.io/zone` label names. For each node of the zone the Job
 reads, renders and applies its configuration, then upgrades the node to the
 Talos release `tools/tools.env` pins. A block commits the Job to the cluster
-repository at `noderollout.Path`, in the `cluster/` directory the cluster's own
-Argo CD Application applies, beside the member removals of
-[the etcd package](#what-a-cluster-is-built-from). The Job runs the tools image
-in `mitstack-node` with a Talos identity that holds `os:admin`, the only role
-Talos gives a node's configuration to and applies one or an upgrade from. Its
-Kubernetes identity may only read the Node objects. A release here is the tools
+repository at `noderollout.Path`, in the `cluster/` directory, beside the member
+removals of [the etcd package](#what-a-cluster-is-built-from). Argo CD, the tool
+in the cluster that keeps a repository's files applied to it, applies that
+directory through the cluster's own Application. The Job runs the tools image
+in `mitstack-node` with a Talos identity that holds `os:admin`. That is the only
+Talos role allowed to read a node's configuration, apply a new one and start an
+upgrade. The Job's Kubernetes identity may only read the Node objects. A release here is the tools
 image's digest, which `noderollout.Release` reads. Each node's configuration
 sets the `mitstack.dev/machine-config` annotation on its Node object to the
 release it was rendered from, so the annotation tells which release a node
@@ -275,32 +276,41 @@ A block holds one rollout file at a time, for one zone. It takes the zones in
 the order fsn1, nbg1, hel1, then any other zone by name. While a zone's nodes
 run an earlier configuration or an earlier Talos, it keeps that zone's file.
 Once each of them runs both, it reads the gate after the zone. When the gate
-passes, it takes the zone's file out in the commit that adds the next zone's.
-When it fails, the cluster's status names the zone and the check, and no other
-zone changes. Two files would apply two releases against each other, or change
-two zones at once. A finished Job is deleted after a day, and while its file
-stays, the cluster's Application, which heals what it is missing, creates it
-again.
+passes, it takes the zone's file out in the commit that adds the next zone's,
+and after the last zone it takes the file out and adds none. When the gate
+fails, the status the block reports for the cluster, which the platform shows,
+names the zone and the failed check. No other zone changes, and each later call
+of the block reads the gate again until it passes. Holding one file keeps two
+zones from changing at once. A finished Job is deleted after a day. While its
+file stays, the cluster's Application, which recreates what it is missing,
+creates the Job again, and that Job finds every node of its zone on the release
+and changes none.
 
-The gate compares the newest node report with what served as the zone started,
-which the Job records in three annotations of its own. `noderollout.ReadBaseline`
-reads that record from the report a block renders the Job from, and
-`noderollout.RecordedBaseline` reads it back from the committed file. The gate,
-`Baseline.Gate`, passes once each of these holds:
+The gate compares the newest node report with what served as the zone started:
+the Applications that read Healthy, the OpenBao members that read unsealed and
+the etcd members that read healthy. The Job records those three lists in its
+annotations `mitstack.dev/healthy-applications`,
+`mitstack.dev/unsealed-openbao-members` and `mitstack.dev/serving-etcd-members`.
+`noderollout.ReadBaseline` reads them from the report a block renders the Job
+from, and `noderollout.RecordedBaseline` reads them back from the committed
+file. The gate, `Baseline.Gate`, passes once each of these holds:
 
 - Every etcd member reads healthy, and every member that did as the zone
   started is still listed.
-- Every OpenBao member reads unsealed, and every member that did as the zone
-  started is still listed.
-- Every kit component Application, one whose name starts `component-`, reads
-  Healthy and Synced, and the report lists at least one.
+- Every member of OpenBao, the cluster's secret store, reads unsealed, and
+  every member that did as the zone started is still listed.
+- Every kit component Application, the one the `rollout` package gives each
+  component, whose name starts `component-`, reads Healthy and Synced, and the
+  report lists at least one.
 - Every Application that read Healthy as the zone started still reads Healthy.
   One that was already Degraded holds no zone.
 
-A block refuses a release whose pinned Kubernetes is another minor release than
-a node's kubelet runs, such as v1.38 against v1.37, before it commits any Job.
-The refusal's class is `kubernetes-minor-jump`, and its reason names both
-releases, since a minor jump needs a control-plane pass before the kubelets.
+A block refuses a release whose Kubernetes, the `KUBERNETES_VERSION` that
+`tools/tools.env` pins, is another minor release than a node's kubelet runs,
+such as v1.38 against v1.37, before it commits any Job. The refusal's class is
+`kubernetes-minor-jump`, and its reason names both releases. A minor release
+moves every control-plane node before any kubelet, which a rollout of one zone
+at a time does not do.
 
 A node that takes a replaced node's place boots from the snapshot an install
 built, so it runs that install's release until the rollout reaches it. A block
@@ -838,8 +848,12 @@ list of its own.
 
 Such a gateway mirrors the release's pinned list and each image the `images`
 member of the newest node report names, which `ReadReport` gives the plane.
-It mirrors each one under its name and digest. It leaves out a tag that no
-pod's status resolves to a digest, and an image on a registry the nodes reach
+It mirrors each one under its name and digest. The pinned list holds each
+platform's Talos installer, so a node's upgrade pulls its installer through the
+mirror. An installer a node cannot pull stops its zone's Job at that node,
+naming the node and the image, and the node keeps its running Talos. The
+gateway leaves out a tag that no pod's status resolves to a digest, and an
+image on a registry the nodes reach
 directly, outside `components.MirroredRegistries`. `Notify` receives an event
 naming the report it read, each image it keeps beyond the release's list, and
 each it leaves out with the reason. A running gateway never changes, so an

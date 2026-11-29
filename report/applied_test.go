@@ -52,6 +52,24 @@ func TestRead_AppliedResourcesCannotJudgeAnApplicationTheReportLacksOrWhoseHealt
 	}
 }
 
+func TestRead_AppliedResourcesFailsNamingTheApplicationWhoseObjectsNameHealthOrMessageIsNotText(t *testing.T) {
+	for _, tc := range []struct{ name, resource string }{
+		{"a health that is an object", `{"kind": "Job", "name": "rollout", "health": {"status": "Degraded"}}`},
+		{"a name that is a number", `{"kind": "Job", "name": 7, "health": "Degraded"}`},
+		{"a message that is a list", `{"kind": "Job", "name": "rollout", "health": "Degraded", "message": ["Job failed"]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"argocd": {"applications": [{"name": "cluster", "resources": [` + tc.resource + `]}]}}`
+
+			applied, _, err := report.Read{Body: []byte(body)}.AppliedResources("cluster", "Job")
+
+			require.Error(t, err, "a reading that would let a failed Job read as one with no health")
+			assert.Nil(t, applied)
+			assert.Contains(t, err.Error(), "cluster")
+		})
+	}
+}
+
 func TestRead_AppliedResourcesFailsOnAReportItCannotRead(t *testing.T) {
 	_, _, err := report.Read{Body: []byte(`{"argocd": {"applications": {}}}`)}.AppliedResources("component-mitstack-runner-caches", "Deployment")
 

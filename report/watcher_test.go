@@ -52,7 +52,8 @@ func stamp(path string) string { return "date +%s%N >> " + path }
 const playedOut = 99
 
 // watching runs the watcher, with answers in place of the fake kubectl's for the reads they name, against a pod watch
-// that plays each of watches as the watcher opens it again, recording when each report it starts reads the nodes.
+// that plays each of watches as the watcher opens it again, recording when each report it starts makes its first read,
+// of Argo CD's Applications.
 func watching(t *testing.T, dir string, answers map[string]string, watches [][]string, env ...string) (*postedReport, []time.Time, error) {
 	t.Helper()
 	started, opened := filepath.Join(dir, "started"), filepath.Join(dir, "opened")
@@ -61,7 +62,7 @@ func watching(t *testing.T, dir string, answers map[string]string, watches [][]s
 		play += fmt.Sprintf("%d)\n%s\n;;\n", i+1, strings.Join(steps, "\n"))
 	}
 	play += fmt.Sprintf("*) exit %d ;;\nesac", playedOut)
-	all := map[string]string{podWatch: play, nodesRead: stamp(started) + "\ncat testdata/nodes.json"}
+	all := map[string]string{podWatch: play, applicationsRead: stamp(started) + "\ncat testdata/applications.json"}
 	maps.Copy(all, answers)
 	_, posted, out, err := runScript(t, map[string]string{"kubectl": kubectlAnswering(all)}, []string{"watch"},
 		append([]string{"RUNNERS_NAMESPACE=" + components.RunnersNamespace}, env...)...)
@@ -187,7 +188,7 @@ func TestWatch_OpensThePodWatchAgainWhenItEndsCleanlyAndReportsNoWaitItReportedB
 }
 
 func TestWatch_ExitsWithTheStatusOfAReportThatFailsSoItsDeploymentStartsItAgainAndListsThePodsAnew(t *testing.T) {
-	posted, started, err := watching(t, t.TempDir(), map[string]string{applicationsRead: failedRead}, [][]string{{
+	posted, started, err := watching(t, t.TempDir(), map[string]string{nodesRead: failedRead}, [][]string{{
 		podEvent(t, "ADDED", "runner-a", "Pending", true), pause(2500 * time.Millisecond),
 		podEvent(t, "ADDED", "runner-b", "Pending", true), pause(2500 * time.Millisecond),
 	}})

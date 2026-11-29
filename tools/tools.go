@@ -59,6 +59,19 @@ func Installer(platform string) (string, error) {
 	return "", fmt.Errorf("the kit pins no installer for platform %q, only for %s", platform, strings.Join(platforms, " and "))
 }
 
+// Installers returns, through Installer, the installer of each platform the kit pins one for, by that platform's name.
+func Installers() (map[string]string, error) {
+	out := make(map[string]string, len(installerPins))
+	for _, p := range installerPins {
+		ref, err := Installer(p.platform)
+		if err != nil {
+			return nil, err
+		}
+		out[p.platform] = ref
+	}
+	return out, nil
+}
+
 // Pin returns the value tools.env, jq.env or scan.env gives name, or "" when none names it.
 func Pin(name string) string {
 	for _, line := range strings.Split(Env+jqEnv+scanEnv, "\n") {

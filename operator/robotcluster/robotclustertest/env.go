@@ -3,6 +3,7 @@ package robotclustertest
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"encoding/base64"
@@ -81,8 +82,13 @@ type Env struct {
 	Reports          []observe.NodeReport
 	// WaitingPods is what each later node report says of the cluster's pods, as the report serves them.
 	WaitingPods []map[string]any
-	// Earlier names the nodes that run an earlier release's machine configuration until the release's rollout Job runs.
+	// Earlier names the nodes that run an earlier release's machine configuration until their zone's rollout Job runs.
 	Earlier map[string]string
+	// EarlierTalos names the nodes that run an earlier Talos release than the kit pins until their zone's rollout Job
+	// runs.
+	EarlierTalos map[string]string
+	// Kubelets names the nodes whose kubelet runs another Kubernetes release than the kit pins.
+	Kubelets map[string]string
 	// Boots is the machine configuration each server created after it is set runs until the next rollout Job, as a server
 	// booted from an image an earlier release built does.
 	Boots string
@@ -93,16 +99,23 @@ type Env struct {
 	// RolloutRefuses is the message the rollout Job's failed pod leaves as the Job refuses the release and changes no
 	// node, as it does for a setting a node takes only at reboot.
 	RolloutRefuses string
-	Created        []contract.CreatedResource
+	// RolloutPastDeadline fails each rollout Job as Kubernetes fails one active past its deadline, which leaves no
+	// failed pod's message and changes no node.
+	RolloutPastDeadline bool
+	// Sealed names the OpenBao member, of openbao-0 to openbao-2, each later report reads sealed.
+	Sealed  string
+	Created []contract.CreatedResource
 
 	mu       sync.Mutex
 	queued   []func()
 	installs int
 	events   []string
-	// booted holds each Cloud server the harness has seen, and jobHeld whether Argo CD holds the rollout Job, which runs
-	// once, as Argo CD creates it.
-	booted  map[int64]bool
-	jobHeld bool
+	// booted holds each Cloud server the harness has seen, and jobsHeld each rollout Job Argo CD holds, which runs once,
+	// as Argo CD creates it.
+	booted   map[int64]bool
+	jobsHeld map[string]bool
+	// workerZone is the location of the dedicated server the install adopted.
+	workerZone string
 	// rootAddress is the address the cluster's own Applications read the cluster repository at, empty until the harness
 	// hands Argo CD the manifest that holds them, once, as Talos applies it at the cluster's first boot.
 	rootAddress string
@@ -266,6 +279,7 @@ func (e *Env) install(ctx context.Context, in robotcluster.WorkerInstall) error 
 	if err != nil {
 		return err
 	}
+	with(&e.mu, func() { e.workerZone = server.Location() })
 	if _, err := in.Robot.Couple(ctx, w.VSwitch, w.Server); err != nil {
 		return err
 	}
@@ -303,18 +317,37 @@ func (e *Env) syncArgo() {
 	e.Argo.Commit(files)
 	e.Argo.Sync()
 	e.boot()
-	held := e.Argo.Object(testutil.ObjectRef{Group: "batch", Kind: "Job", Namespace: nodeconfig.TalosAPINamespace, Name: noderollout.JobName(e.Release())}) != nil
-	if held && !e.jobHeld && e.RolloutRefuses == "" {
-		for _, s := range append(e.ByRole(controlplane.RoleNode), e.ByRole(controlplane.RoleCloudWorker)...) {
-			if s.Status == controlplane.ServerRunning {
-				delete(e.Earlier, s.Name)
-			}
+	held := map[string]bool{}
+	for zone, nodes := range e.zones() {
+		name := noderollout.JobName(e.Release(), zone)
+		if e.Argo.Object(testutil.ObjectRef{Group: "batch", Kind: "Job", Namespace: nodeconfig.TalosAPINamespace, Name: name}) == nil {
+			continue
 		}
-		if e.Installed() > 0 {
-			delete(e.Earlier, e.Plane().Name("worker"))
+		held[name] = true
+		if e.jobsHeld[name] || e.RolloutRefuses != "" || e.RolloutPastDeadline {
+			continue
+		}
+		for _, node := range nodes {
+			delete(e.Earlier, node)
+			delete(e.EarlierTalos, node)
+			delete(e.Kubelets, node)
 		}
 	}
-	e.jobHeld = held
+	e.jobsHeld = held
+}
+
+// zones is the running nodes of each zone, by the location of the server each runs on, the Robot worker once installed.
+func (e *Env) zones() map[string][]string {
+	zones := map[string][]string{}
+	for _, s := range append(e.ByRole(controlplane.RoleNode), e.ByRole(controlplane.RoleCloudWorker)...) {
+		if s.Status == controlplane.ServerRunning {
+			zones[s.Location] = append(zones[s.Location], s.Name)
+		}
+	}
+	if e.Installed() > 0 {
+		zones[e.workerZone] = append(zones[e.workerZone], e.Plane().Name("worker"))
+	}
+	return zones
 }
 
 // rootArgo builds Argo CD again from the hosting policies and the manifest of the cluster's own Applications the builder's
@@ -434,18 +467,19 @@ func (e *Env) Report() map[string]any {
 	e.T.Helper()
 	e.boot()
 	var nodes, members []map[string]any
-	add := func(name string, ready bool) {
-		nodes = append(nodes, map[string]any{"name": name, "ready": ready, "machineConfig": e.machineConfigOf(name)})
+	add := func(name, zone string, ready bool) {
+		nodes = append(nodes, map[string]any{"name": name, "ready": ready, "machineConfig": e.machineConfigOf(name), "zone": zone,
+			"talosVersion": cmp.Or(e.EarlierTalos[name], tools.Pin("TALOS_VERSION")), "kubeletVersion": cmp.Or(e.Kubelets[name], tools.Pin("KUBERNETES_VERSION"))})
 	}
 	for _, s := range e.ByRole(controlplane.RoleNode) {
-		add(s.Name, s.Status == controlplane.ServerRunning)
+		add(s.Name, s.Location, s.Status == controlplane.ServerRunning)
 		members = append(members, map[string]any{"hostname": s.Name, "healthy": s.Status == controlplane.ServerRunning && s.Name != e.EtcdDown})
 	}
 	for _, s := range e.ByRole(controlplane.RoleCloudWorker) {
-		add(s.Name, s.Status == controlplane.ServerRunning)
+		add(s.Name, s.Location, s.Status == controlplane.ServerRunning)
 	}
 	if e.Installed() > 0 {
-		add(e.Plane().Name("worker"), true)
+		add(e.Plane().Name("worker"), e.workerZone, true)
 	}
 	network := e.Cloud.OnlyNetwork(e.T, e.Plane().Selector())
 	var gateways []map[string]any
@@ -456,14 +490,23 @@ func (e *Env) Report() map[string]any {
 		})
 		gateways = append(gateways, map[string]any{"address": addr, "passed": up, "reason": "no answer within 5s"})
 	}
-	report := map[string]any{"subscriptionId": e.Sub, "nodes": nodes, "etcd": map[string]any{"members": members}, "gateways": gateways, "images": []any{}}
+	var openBao []map[string]any
+	for i := range 3 {
+		name := fmt.Sprintf("openbao-%d", i)
+		openBao = append(openBao, map[string]any{"name": name, "initialized": true, "sealed": name == e.Sealed})
+	}
+	report := map[string]any{"subscriptionId": e.Sub, "nodes": nodes, "etcd": map[string]any{"members": members},
+		"openbao": map[string]any{"members": openBao}, "gateways": gateways, "images": []any{}}
 	pods := e.WaitingPods
-	if e.RolloutRefuses != "" && e.jobHeld {
+	if e.RolloutRefuses != "" && len(e.jobsHeld) > 0 {
 		node := e.ByRole(controlplane.RoleNode)[0].Name
-		pods = append(slices.Clone(pods), map[string]any{
-			"namespace": nodeconfig.TalosAPINamespace, "name": noderollout.JobName(e.Release()) + "-r7k2q", "node": node,
-			"phase": "Failed", "containers": []map[string]any{{"message": e.RolloutRefuses}},
-		})
+		pods = slices.Clone(pods)
+		for _, job := range slices.Sorted(maps.Keys(e.jobsHeld)) {
+			pods = append(pods, map[string]any{
+				"namespace": nodeconfig.TalosAPINamespace, "name": job + "-r7k2q", "node": node,
+				"phase": "Failed", "containers": []map[string]any{{"message": e.RolloutRefuses}},
+			})
+		}
 	}
 	if pods != nil {
 		report["pods"] = pods
@@ -513,8 +556,8 @@ func (e *Env) nodeReports(context.Context, contract.Desired, string) ([]observe.
 	return out, nil
 }
 
-// argoCD is Argo CD's state with the health it keeps of each object an Application applied, each Job completed, since
-// the harness runs a Job as Argo CD creates it.
+// argoCD is Argo CD's state with the health it keeps of each object an Application applied, a Job completed, since the
+// harness runs a Job as Argo CD creates it, unless RolloutRefuses fails it or NoJobHealth leaves its health out.
 func (e *Env) argoCD() (json.RawMessage, error) {
 	var state struct {
 		ArgoCD struct {
@@ -532,9 +575,13 @@ func (e *Env) argoCD() (json.RawMessage, error) {
 			if object["kind"] == "Job" {
 				object["health"] = report.JobCompleted
 			}
-			if object["kind"] == "Job" && e.RolloutRefuses != "" && object["name"] == noderollout.JobName(e.Release()) {
+			if name, _ := object["name"].(string); object["kind"] == "Job" && e.RolloutRefuses != "" && e.jobsHeld[name] {
 				object["health"] = report.JobFailed
 				object["message"] = "Job has reached the specified backoff limit"
+			}
+			if name, _ := object["name"].(string); object["kind"] == "Job" && e.RolloutPastDeadline && e.jobsHeld[name] {
+				object["health"] = report.JobFailed
+				object["message"] = "Job was active longer than specified deadline"
 			}
 			if e.NoJobHealth {
 				delete(object, "health")

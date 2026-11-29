@@ -23,13 +23,15 @@ const (
 	jobKind      = "Job"
 )
 
-// AppliedJobs reads Argo CD's health of each Job application applied, and false when r lacks any object's health.
+// AppliedJobs reads Argo CD's health of each Job application applied, and false when r lacks the application or any
+// object's health.
 func (r Read) AppliedJobs(application string) (map[string]AppliedJob, bool, error) {
 	return r.AppliedResources(application, jobKind)
 }
 
 // AppliedResources reads Argo CD's health of each object of kind that application applied, and false when r lacks the
-// application or any object's health.
+// application or any object's health, failing on one whose name, health or message is not text, which no reading of a
+// failed Job may pass for one with no health.
 func (r Read) AppliedResources(application, kind string) (map[string]Applied, bool, error) {
 	var body struct {
 		ArgoCD struct {
@@ -52,16 +54,37 @@ func (r Read) AppliedResources(application, kind string) (map[string]Applied, bo
 			if !kept {
 				return nil, false, nil
 			}
-			if res["kind"] == kind {
-				name, _ := res["name"].(string)
-				status, _ := health.(string)
-				message, _ := res["message"].(string)
-				applied[name] = Applied{Health: status, Message: message}
+			if res["kind"] != kind {
+				continue
 			}
+			name, nameIsText := res["name"].(string)
+			status, healthIsText := health.(string)
+			message, messageIsText := res["message"].(string)
+			if !nameIsText || (health != nil && !healthIsText) || (res["message"] != nil && !messageIsText) {
+				return nil, false, fmt.Errorf("the node report read at %s gives the %s %v the Application %s applied a name, health or message that is not text",
+					stamp(r.At), kind, res["name"], application)
+			}
+			applied[name] = Applied{Health: status, Message: message}
 		}
 		return applied, true, nil
 	}
 	return nil, false, nil
+}
+
+// Application is Argo CD's health and sync of one Application, as a node report reads them.
+type Application struct{ Name, Health, Sync string }
+
+// Applications reads each Argo CD Application the report lists, in the report's order.
+func (r Read) Applications() ([]Application, error) {
+	var body struct {
+		ArgoCD struct {
+			Applications []Application `json:"applications"`
+		} `json:"argocd"`
+	}
+	if err := json.Unmarshal(r.Body, &body); err != nil {
+		return nil, fmt.Errorf("the node report read at %s cannot be read: %w", stamp(r.At), err)
+	}
+	return body.ArgoCD.Applications, nil
 }
 
 // UnreadJobs says that r carries no health of what application applied, for a wait or a refusal to name.

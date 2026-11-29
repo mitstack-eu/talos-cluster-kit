@@ -1,11 +1,12 @@
 package robotcluster
 
-// A release's machine configuration reaches each running node through one rollout Job main holds, since the platform
-// never dials into a cluster.
+// A release's machine configuration and the kit's Talos reach each running node through one zone's rollout Job at a
+// time, which main holds, since the platform never dials into a cluster.
 
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -75,19 +76,23 @@ func (c convergence) robotWorker() string {
 	return c.plane.Name("worker")
 }
 
+// readRollout hands the release to one zone at a time: it keeps the rollout of the zone main holds until each node of
+// that zone runs the release's configuration, the pinned Kubernetes and the pinned Talos, then commits the next zone's
+// once the gate after the zone passes.
 func readRollout(ctx context.Context, p controlplane.Plane, st controlplane.State, gh *githubAccess, toolsImage, worker string) (nodeRollout, error) {
 	release, err := noderollout.Release(toolsImage)
 	if err != nil {
 		return nodeRollout{}, err
 	}
 	since := newestServer(st)
-	read, problem, err := rolloutReport(ctx, p, st, since, worker)
+	names := clusterNodes(st, worker)
+	read, problem, err := rolloutReport(ctx, p, since, names)
 	if err != nil || problem != "" {
 		return nodeRollout{problem: problem}, err
 	}
-	behind, err := read.NodesBehind(release)
-	if err != nil {
-		return nodeRollout{}, err
+	zones, problem, err := readZones(*read, names, release)
+	if err != nil || problem != "" {
+		return nodeRollout{problem: problem}, err
 	}
 	head, err := gh.Client.HeadCommit(ctx, gh.Repo.FullName())
 	if err != nil {
@@ -100,27 +105,52 @@ func readRollout(ctx context.Context, p controlplane.Plane, st controlplane.Stat
 	if err != nil {
 		return nodeRollout{}, err
 	}
-	path := noderollout.Path(release)
-	_, holds := held[path]
+	zone := zones.held(release, held)
 	r := nodeRollout{head: head, changes: map[string]*string{}}
 	for other := range held {
-		if noderollout.IsPath(other) && (other != path || len(behind) == 0) {
+		if noderollout.IsPath(other) && (zone == "" || other != noderollout.Path(release, zone)) {
 			r.changes[other] = nil
 		}
 	}
-	if len(behind) == 0 {
+	if zone != "" && len(zones.behind[zone]) == 0 {
+		failed, err := zoneGate(ctx, gh, *read, noderollout.Path(release, zone))
+		if err != nil {
+			return nodeRollout{}, err
+		}
+		if failed != "" {
+			return nodeRollout{problem: fmt.Sprintf("every node of zone %s runs the release's machine configuration, Kubernetes %s and Talos %s, and the next zone waits for the gate after it: %s",
+				zone, zones.kubernetes, zones.talos, failed)}, nil
+		}
+		r.changes[noderollout.Path(release, zone)] = nil
+		zone = ""
+	}
+	if zone == "" {
+		zone = zones.next()
+	}
+	if zone == "" {
 		return r, nil
 	}
-	r.problem = fmt.Sprintf("the newest node report reads %s on a machine configuration other than the release's, which %s gives each node",
-		strings.Join(behind, ", "), noderollout.JobName(release))
+	path, name := noderollout.Path(release, zone), noderollout.JobName(release, zone)
+	_, holds := held[path]
+	r.problem = fmt.Sprintf("the newest node report reads %s on a machine configuration other than the release's, a Kubernetes release other than %s or a Talos release other than %s, which %s gives each node of zone %s before the next zone",
+		strings.Join(zones.allBehind(), ", "), zones.kubernetes, zones.talos, name, zone)
 	jobs, readable, err := read.AppliedJobs(controlplane.RemovalApplication)
 	if err != nil {
 		return nodeRollout{}, err
 	}
-	// The Job lists the nodes once, as it starts, so one that completed has given its configuration to every node then.
-	ran, applied := jobs[noderollout.JobName(release)]
+	// The Job lists its zone's nodes once, as it starts, so one that completed has given its release to every one then.
+	ran, applied := jobs[name]
 	switch {
 	case holds && readable && applied && ran.Health == report.JobCompleted:
+		// A rerun records what serves as it starts, so what the first run took down would drop out of the gate.
+		failed, err := zoneGate(ctx, gh, *read, path)
+		if err != nil {
+			return nodeRollout{}, err
+		}
+		if failed != "" {
+			r.problem += ", and its Job completed without reaching them, and runs again once the gate against what it recorded passes: " + failed
+			return r, nil
+		}
 		r.changes[path], r.rerun = nil, true
 		r.problem += ", and its Job completed without reaching them, so it is taken out to run again"
 		return r, nil
@@ -128,7 +158,7 @@ func readRollout(ctx context.Context, p controlplane.Plane, st controlplane.Stat
 		r.problem += ", and " + read.UnreadJobs(controlplane.RemovalApplication)
 		return r, nil
 	case holds && applied && ran.Health == report.JobFailed:
-		failure, err := read.JobFailure(nodeconfig.TalosAPINamespace, noderollout.JobName(release))
+		failure, err := read.JobFailure(nodeconfig.TalosAPINamespace, name)
 		if err != nil {
 			return nodeRollout{}, err
 		}
@@ -140,7 +170,11 @@ func readRollout(ctx context.Context, p controlplane.Plane, st controlplane.Stat
 		r.problem += ", and the rollout is committed again once Argo CD prunes the release's earlier Job"
 		return r, nil
 	}
-	job, err := noderollout.Job(noderollout.Rollout{ToolsImage: toolsImage, Report: *read, StepStart: since, Guard: p.Guard})
+	job, err := noderollout.Job(noderollout.Rollout{ToolsImage: toolsImage, Zone: zone, Nodes: len(zones.behind[zone]), Report: *read, StepStart: since, Guard: p.Guard})
+	if errors.Is(err, noderollout.ErrGateCannotPass) {
+		r.problem += ", and " + err.Error()
+		return r, nil
+	}
 	if err != nil {
 		return nodeRollout{}, controlplane.BelowMinimum(err)
 	}
@@ -151,7 +185,7 @@ func readRollout(ctx context.Context, p controlplane.Plane, st controlplane.Stat
 
 // rolloutReport is the newest report made since since, which must read Ready every node the cluster runs, since a
 // report that predates a server or omits a node would read a node it never saw as none behind.
-func rolloutReport(ctx context.Context, p controlplane.Plane, st controlplane.State, since time.Time, worker string) (*report.Read, string, error) {
+func rolloutReport(ctx context.Context, p controlplane.Plane, since time.Time, names []string) (*report.Read, string, error) {
 	created := since.UTC().Format(time.RFC3339)
 	read, err := p.ReadReport(ctx, since)
 	if err != nil {
@@ -164,13 +198,6 @@ func rolloutReport(ctx context.Context, p controlplane.Plane, st controlplane.St
 		return nil, fmt.Sprintf("the newest node report was made at %s, before the cluster's newest server was created at %s, so which nodes run the release's machine configuration is unknown",
 			read.At.UTC().Format(time.RFC3339), created), nil
 	}
-	var names []string
-	for _, s := range append(st.Servers[controlplane.RoleNode], st.Servers[pools.RoleCloudWorker]...) {
-		names = append(names, s.Name)
-	}
-	if worker != "" {
-		names = append(names, worker)
-	}
 	nodes, err := read.Nodes(names)
 	if err != nil {
 		return nil, "", err
@@ -180,10 +207,27 @@ func rolloutReport(ctx context.Context, p controlplane.Plane, st controlplane.St
 		case n.Reading == nil:
 			return nil, "the newest node report does not name node " + n.Name + ", so whether it runs the release's machine configuration is unknown", nil
 		case !n.Reading.Serving:
-			return nil, "the newest node report reads node " + n.Name + " not Ready, so no node takes the release's machine configuration", nil
+			return nil, notReady(n.Name), nil
 		}
 	}
 	return read, "", nil
+}
+
+// notReady names a node the newest report reads not Ready, which holds every zone's rollout.
+func notReady(name string) string {
+	return "the newest node report reads node " + name + " not Ready, so no node takes the release's machine configuration"
+}
+
+// clusterNodes names every node the cluster runs, the Robot worker included when it has one.
+func clusterNodes(st controlplane.State, worker string) []string {
+	var names []string
+	for _, s := range append(st.Servers[controlplane.RoleNode], st.Servers[pools.RoleCloudWorker]...) {
+		names = append(names, s.Name)
+	}
+	if worker != "" {
+		names = append(names, worker)
+	}
+	return names
 }
 
 // newestServer stands in for the Update's start, which the platform does not pass a block: the last server an Update

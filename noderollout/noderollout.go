@@ -1,12 +1,16 @@
-// Package noderollout renders the Job that gives every running node of a cluster the machine configuration a kit
-// release renders for it, without a reboot, from inside the cluster, so no configuration and no key leaves it.
+// Package noderollout renders the Job that gives each running node of one zone the machine configuration a kit release
+// renders for it, without a reboot, and the Talos release the kit pins, whose upgrade reboots each node in turn, from
+// inside the cluster, so no configuration and no key leaves it.
 package noderollout
 
 import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +20,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/redundant"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
+	"github.com/mitstack-eu/talos-cluster-kit/tools"
 )
 
 var (
@@ -27,14 +32,59 @@ var (
 
 var job = tmpl.Must("the machine configuration rollout Job", jobTemplate)
 
-// jobNamePrefix opens the name of every rollout Job, which shortDigestLen hex digits of its release close.
+// rolloutNameRe and IsPath depend on this prefix and the shortDigestLen hex digits that follow it.
 const (
 	jobNamePrefix  = "mitstack-machine-config-"
 	shortDigestLen = 12
 	digestPrefix   = "sha256:"
 )
 
-var shortDigestRe = regexp.MustCompile(`^[0-9a-f]{12}$`)
+// The waits of the Job's script and its retries, from which the Job's deadline is reckoned.
+const (
+	backoffLimit       = 3
+	nodeWaitSeconds    = 300
+	upgradeWaitSeconds = 900
+	// attemptStartSeconds covers a pod's scheduling and image pull and the delay before a retry, which Kubernetes
+	// counts against the deadline too.
+	attemptStartSeconds = 600
+)
+
+// maxNameLength is the longest name Kubernetes takes as a label value, which the Job's job-name label is.
+const maxNameLength = 63
+
+// nodeCalls and upgradeCalls are how many of the script's calls each wait bounds, read from the script itself so a call
+// it gains raises the deadline.
+var nodeCalls, upgradeCalls = boundedCalls("node_wait"), boundedCalls("upgrade_wait")
+
+// boundedCalls counts the script's calls wait bounds: each timeout, kubectl wait and the etcd watch's own deadline.
+func boundedCalls(wait string) int {
+	n := len(regexp.MustCompile(`timeout "\$`+wait+`"|--timeout="\$\{`+wait+`\}s"|SECONDS \+ `+wait).FindAllString(script, -1))
+	if n == 0 {
+		panic("the machine configuration rollout script bounds no call by " + wait)
+	}
+	return n
+}
+
+// deadline is the seconds past which Kubernetes fails a Job changing nodes nodes, longer than every attempt making each
+// of the script's bounded calls at each node.
+func deadline(nodes int) int {
+	return (backoffLimit + 1) * (attemptStartSeconds + nodes*(nodeCalls*nodeWaitSeconds+upgradeCalls*upgradeWaitSeconds))
+}
+
+// The annotations on a rollout's Job that name, comma-separated, what read serving as its zone started.
+const (
+	HealthyAnnotation  = "mitstack.dev/healthy-applications"
+	UnsealedAnnotation = "mitstack.dev/unsealed-openbao-members"
+	EtcdAnnotation     = "mitstack.dev/serving-etcd-members"
+)
+
+// rolloutNameRe matches what a rollout Job's name holds past its prefix: the short digest, then the zone, which a
+// rollout an earlier release committed for every zone at once leaves out.
+var rolloutNameRe = regexp.MustCompile(`^[0-9a-f]{12}(-[a-z0-9]([-a-z0-9]*[a-z0-9])?)?$`)
+
+// ErrGateCannotPass refuses a zone whose gate fails on the node report it starts from, since the zone's nodes would
+// change and the next zone wait on a gate nothing the rollout does makes pass.
+var ErrGateCannotPass = errors.New("the gate after the zone cannot pass")
 
 // Release is what a node's nodeconfig.MachineConfigAnnotation names once it runs the configuration of the kit release
 // whose tools image is toolsImage: that image's digest, since the image carries the machine-config that renders it.
@@ -46,29 +96,36 @@ func Release(toolsImage string) (string, error) {
 	return digest, nil
 }
 
-// JobName is the name of the Job that gives each node release, by which Argo CD lists it.
-func JobName(release string) string {
+// JobName is the name of the Job that gives zone's nodes release, by which Argo CD lists it.
+func JobName(release, zone string) string {
 	hex := strings.TrimPrefix(release, digestPrefix)
-	return jobNamePrefix + hex[:min(shortDigestLen, len(hex))]
+	return jobNamePrefix + hex[:min(shortDigestLen, len(hex))] + "-" + zone
 }
 
-// Path is where the cluster repository holds release's rollout, so the cluster's own Application applies it while main
-// holds the file and prunes its Job once main does not.
-func Path(release string) string { return etcd.RemovalDir + JobName(release) + ".yaml" }
+// Path is where the cluster repository holds release's rollout of zone, so the cluster's own Application applies it
+// while main holds the file and prunes its Job once main does not.
+func Path(release, zone string) string { return etcd.RemovalDir + JobName(release, zone) + ".yaml" }
 
-// IsPath reports whether path is one Path gives, by which a block lists the rollouts main holds.
+// IsPath reports whether path is one Path gives, or one an earlier release gave a rollout of every zone at once, by
+// which a block lists the rollouts main holds.
 func IsPath(path string) bool {
 	name, inDir := strings.CutPrefix(path, etcd.RemovalDir+jobNamePrefix)
 	short, isYAML := strings.CutSuffix(name, ".yaml")
-	return inDir && isYAML && shortDigestRe.MatchString(short)
+	return inDir && isYAML && rolloutNameRe.MatchString(short)
 }
 
-// Rollout names the release every node takes and the node report that must show etcd able to lose any one member.
+// Rollout names the release and the zone whose nodes take it, and the node report that must show etcd able to lose
+// any one member.
 type Rollout struct {
 	// ToolsImage is the image built from tools/Dockerfile, by digest, which carries talosctl, kubectl, jq and the
 	// machine-config of the release it names.
 	ToolsImage string
-	// Report is the newest node report, whose etcd members must each read serving.
+	// Zone is the zone whose nodes the Job changes, by their topology.kubernetes.io/zone label.
+	Zone string
+	// Nodes is how many of the zone's nodes are behind, by which the Job's deadline is reckoned.
+	Nodes int
+	// Report is the newest node report, whose etcd members must each read serving, and whose serving members and
+	// Healthy Applications the Job records for the gate after its zone.
 	Report report.Read
 	// StepStart is when the Update began, so a report read before then proves nothing.
 	StepStart time.Time
@@ -76,13 +133,28 @@ type Rollout struct {
 	Guard redundant.Guard
 }
 
-// Job renders the objects that give each node r's release, in the namespace the node report creates, once r.Guard finds
-// that etcd keeps every member but any one serving, since the Job changes a control-plane node at a time, and on a
-// plane of one member once that member reads serving since r.StepStart.
+// Job renders the objects that give each node of r.Zone r's release and the kit's Talos release, in the namespace the
+// node report creates, once r.Guard finds that etcd keeps every member but any one serving, since the Job changes a
+// control-plane node at a time, and on a plane of one member once that member reads serving since r.StepStart. It
+// refuses with ErrGateCannotPass a report the gate after the zone would already fail on.
 func Job(r Rollout) ([]byte, error) {
 	release, err := Release(r.ToolsImage)
 	if err != nil {
 		return nil, err
+	}
+	if err := check.DNS1123Label(r.Zone); err != nil {
+		return nil, fmt.Errorf("the rollout's zone %q: %w", r.Zone, err)
+	}
+	if name := JobName(release, r.Zone); len(name) > maxNameLength {
+		return nil, fmt.Errorf("the rollout's zone %q names its Job %s, longer than the %d characters Kubernetes takes", r.Zone, name, maxNameLength)
+	}
+	installers, err := installerTable()
+	if err != nil {
+		return nil, err
+	}
+	talos, kubernetes := tools.Pin("TALOS_VERSION"), tools.Pin("KUBERNETES_VERSION")
+	if talos == "" || kubernetes == "" {
+		return nil, errors.New("tools.env pins no TALOS_VERSION or KUBERNETES_VERSION, so no node's release can change")
 	}
 	members, err := r.Report.EtcdMembers()
 	if err != nil {
@@ -94,13 +166,54 @@ func Job(r Rollout) ([]byte, error) {
 	if err := allowChanges(r, members); err != nil {
 		return nil, err
 	}
+	start, err := ReadBaseline(r.Report)
+	if err != nil {
+		return nil, err
+	}
+	if unread := start.unread(); unread != "" {
+		return nil, fmt.Errorf("%w: the node report reads no %s, so it would judge zone %s by none, and no node changes", ErrGateCannotPass, unread, r.Zone)
+	}
+	failed, err := start.Gate(r.Report)
+	if err != nil {
+		return nil, err
+	}
+	if failed != "" {
+		return nil, fmt.Errorf("%w: %s before any node of zone %s changes, so no node changes", ErrGateCannotPass, failed, r.Zone)
+	}
+	if r.Nodes < 1 {
+		return nil, fmt.Errorf("the rollout of zone %s names no node behind, so no deadline bounds its Job", r.Zone)
+	}
 	return tmpl.Execute(job, map[string]string{
-		"Name":      JobName(release),
-		"Namespace": nodeconfig.TalosAPINamespace,
-		"Release":   release,
-		"Image":     r.ToolsImage,
-		"Script":    script,
+		"Name":         JobName(release, r.Zone),
+		"Namespace":    nodeconfig.TalosAPINamespace,
+		"Release":      release,
+		"Zone":         r.Zone,
+		"Healthy":      strings.Join(start.Healthy, ","),
+		"Unsealed":     strings.Join(start.Unsealed, ","),
+		"Etcd":         strings.Join(start.Etcd, ","),
+		"Talos":        talos,
+		"Kubernetes":   kubernetes,
+		"Installers":   installers,
+		"Image":        r.ToolsImage,
+		"Script":       script,
+		"BackoffLimit": strconv.Itoa(backoffLimit),
+		"Deadline":     strconv.Itoa(deadline(r.Nodes)),
+		"NodeWait":     strconv.Itoa(nodeWaitSeconds),
+		"UpgradeWait":  strconv.Itoa(upgradeWaitSeconds),
 	})
+}
+
+// installerTable is each platform's installer as the Job's script reads them, "<platform>=<image>" apart by spaces.
+func installerTable() (string, error) {
+	installers, err := tools.Installers()
+	if err != nil {
+		return "", err
+	}
+	pairs := make([]string, 0, len(installers))
+	for _, platform := range slices.Sorted(maps.Keys(installers)) {
+		pairs = append(pairs, platform+"="+installers[platform])
+	}
+	return strings.Join(pairs, " "), nil
 }
 
 const etcdMembers = "etcd members"

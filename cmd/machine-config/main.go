@@ -4,8 +4,9 @@
 //
 // It reads the node's current machine configuration on stdin and writes the configuration the release renders for
 // that node on stdout, through nodeconfig.Rerender. It exits 3, printing nothing, when the release changes a setting
-// the node takes only at reboot, so the caller leaves that node as it runs; 2 on a wrong argument; 1 on any other
-// failure. It exists because the cluster's keys live only on its nodes, so the rendering runs inside the cluster.
+// the node takes only at reboot or the node's kubelet runs another Kubernetes minor release than the kit pins, so the
+// caller leaves that node as it runs; 2 on a wrong argument; 1 on any other failure. It exists because the cluster's
+// keys live only on its nodes, so the rendering runs inside the cluster.
 package main
 
 import (
@@ -19,9 +20,9 @@ import (
 )
 
 const (
-	exitFailed     = 1
-	exitUsage      = 2
-	exitRebootOnly = 3
+	exitFailed  = 1
+	exitUsage   = 2
+	exitRefused = 3
 )
 
 func main() {
@@ -50,9 +51,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	next, err := nodeconfig.Rerender(running, *release)
 	switch {
-	case errors.Is(err, nodeconfig.ErrRebootOnly):
+	case errors.Is(err, nodeconfig.ErrRebootOnly), errors.Is(err, nodeconfig.ErrKubernetesMinorJump):
 		fmt.Fprintf(stderr, "machine-config: %v\n", err)
-		return exitRebootOnly
+		return exitRefused
 	case err != nil:
 		fmt.Fprintf(stderr, "machine-config: render the running configuration: %v\n", err)
 		return exitFailed

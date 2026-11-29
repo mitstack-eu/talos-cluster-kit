@@ -80,6 +80,36 @@ func TestRead_AReadyNodeCarryingTheDiskPressureTaintIsNotServingAndOneWithoutItI
 		"a node the kubelet reports Ready and has tainted for disk pressure is full, and a removal must not count it as a member that serves")
 }
 
+func TestRead_NodeVersionsReadsEachNodesZoneTalosAndKubeletVersionsAndReleaseAndEmptyForWhatTheReportLeavesOut(t *testing.T) {
+	got, err := healthyRead(t).NodeVersions()
+
+	require.NoError(t, err)
+	assert.Equal(t, []report.NodeVersion{
+		{Name: "poc-talos4-cp1", Zone: "fsn1", TalosVersion: "v1.14.4", KubeletVersion: "v1.37.1",
+			MachineConfig: "sha256:5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c", Serving: true},
+		{Name: "poc-talos4-cp2", Zone: "nbg1", TalosVersion: "v1.14.4", KubeletVersion: "v1.37.1",
+			MachineConfig: "sha256:9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e", Serving: true},
+		{Name: "poc-talos4-cp3", TalosVersion: "v1.14.3", KubeletVersion: "v1.37.1"},
+	}, got)
+}
+
+func TestRead_NodeVersionsFailsOnAReportItCannotRead(t *testing.T) {
+	_, err := report.Read{Body: []byte("not json"), At: time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)}.NodeVersions()
+
+	assert.ErrorContains(t, err, "2026-11-29T09:00:00Z")
+}
+
+func TestRead_ApplicationsReadsEachArgoCDApplicationsHealthAndSync(t *testing.T) {
+	got, err := healthyRead(t).Applications()
+
+	require.NoError(t, err)
+	assert.Equal(t, []report.Application{
+		{Name: "cluster-root", Health: "Degraded", Sync: "Synced"},
+		{Name: "repository-credentials", Health: "Healthy", Sync: "OutOfSync"},
+		{Name: "shop", Health: "Degraded", Sync: "OutOfSync"},
+	}, got)
+}
+
 func TestRead_NodesBehindNamesEachNodeWhoseMachineConfigurationIsNotTheRelease(t *testing.T) {
 	behind, err := healthyRead(t).NodesBehind("sha256:5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c")
 

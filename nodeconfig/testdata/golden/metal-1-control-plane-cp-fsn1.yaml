@@ -318,6 +318,14 @@ skipFallback: true
 ---
 apiVersion: v1alpha1
 kind: RegistryMirrorConfig
+name: factory.talos.dev
+endpoints:
+    - url: https://10.0.0.2/v2/factory.talos.dev
+      overridePath: true
+skipFallback: true
+---
+apiVersion: v1alpha1
+kind: RegistryMirrorConfig
 name: ghcr.io
 endpoints:
     - url: https://10.0.0.2/v2/ghcr.io

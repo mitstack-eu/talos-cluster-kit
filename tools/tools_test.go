@@ -85,3 +85,10 @@ func TestInstaller_RefusesAPlatformTheKitPinsNoInstallerForNamingThePlatformsItP
 		assert.ErrorContains(t, err, want)
 	}
 }
+
+func TestInstallers_ListsTheInstallerOfEveryPlatformTheKitPinsOne(t *testing.T) {
+	got, err := tools.Installers()
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"hcloud": tools.Pin("TALOS_HCLOUD_INSTALLER"), "metal": tools.Pin("TALOS_METAL_INSTALLER")}, got)
+}

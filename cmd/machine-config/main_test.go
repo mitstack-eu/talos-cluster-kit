@@ -3,12 +3,14 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
@@ -41,9 +43,29 @@ func TestRun_ExitsWithRebootOnlyAndPrintsNothingWhenTheReleaseChangesASettingThe
 
 	code := run([]string{"--release", release}, strings.NewReader(running), &stdout, &stderr)
 
-	assert.Equal(t, exitRebootOnly, code)
+	assert.Equal(t, exitRefused, code)
 	assert.Empty(t, stdout.String())
 	assert.Contains(t, stderr.String(), "cluster.etcd")
+}
+
+func TestRun_ExitsRefusedAndPrintsNothingForANodeWhoseKubeletRunsAnotherMinorThanTheKitPins(t *testing.T) {
+	cluster := testutil.NewCluster(t)
+	current, err := nodeconfig.Render(cluster, nodeconfig.Node{})
+	require.NoError(t, err)
+	var major, minor int
+	_, err = fmt.Sscanf(components.PinnedVersions.Kubernetes, "%d.%d.", &major, &minor)
+	require.NoError(t, err)
+	other := fmt.Sprintf("v%d.%d.0", major, minor-1)
+	pinned := "kubelet:v" + components.PinnedVersions.Kubernetes
+	running := strings.Replace(string(current), pinned, "kubelet:"+other, 1)
+	require.NotEqual(t, string(current), running, "the running kubelet runs %s", other)
+	var stdout, stderr bytes.Buffer
+
+	code := run([]string{"--release", release}, strings.NewReader(running), &stdout, &stderr)
+
+	assert.Equal(t, exitRefused, code, "a refusal a retry of the rollout renders again")
+	assert.Empty(t, stdout.String())
+	assert.Contains(t, stderr.String(), other)
 }
 
 func TestRun_RefusesNamingWhatIsWrongWhenItCannotRenderTheNode(t *testing.T) {

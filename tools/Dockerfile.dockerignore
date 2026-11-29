@@ -1,4 +1,5 @@
 *
+!tools/tools.go
 !tools/tools.env
 !tools/jq.env
 !tools/scan.env

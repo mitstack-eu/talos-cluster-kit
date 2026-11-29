@@ -154,6 +154,10 @@ func (w *readOncePerRequest) AvailableServerTypes(ctx context.Context, location 
 	return reads.serverTypes(ctx, w.api, location)
 }
 
+func (w *readOncePerRequest) ServerTypes(ctx context.Context) ([]ServerType, error) {
+	return w.api.ServerTypes(ctx)
+}
+
 func (w *readOncePerRequest) ServerStarted(ctx context.Context, id int64) (bool, error) {
 	return w.api.ServerStarted(ctx, id)
 }

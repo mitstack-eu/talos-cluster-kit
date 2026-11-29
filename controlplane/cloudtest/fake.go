@@ -338,6 +338,13 @@ func (f *Fake) AvailableServerTypes(_ context.Context, location string) ([]contr
 	}), nil
 }
 
+func (f *Fake) ServerTypes(context.Context) ([]controlplane.ServerType, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.read("ServerTypes")
+	return slices.Clone(serverTypes), nil
+}
+
 // serverTypes is each server type the project sells with its disk, vCPUs and memory, as Hetzner's server types
 // reference lists them.
 var serverTypes = []controlplane.ServerType{

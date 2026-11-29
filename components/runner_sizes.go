@@ -2,6 +2,7 @@ package components
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -50,7 +51,8 @@ type RunnerRoom struct {
 	// DedicatedNodes is what each dedicated node offers job pods by its newest node report; a dedicated server no
 	// report has read yet is absent, so it adds no room.
 	DedicatedNodes []ServerRoom
-	// NotOffered names each type the Cloud pool lists that no location of it sells now, which adds no room.
+	// NotOffered names each type the Cloud pool lists that no location of it sells now; one Hetzner publishes keeps its
+	// room in CloudPoolTypes, so a stock blip lowers no maximum, and one it does not publish adds none.
 	NotOffered []string
 }
 
@@ -89,13 +91,21 @@ func (r RunnerRoom) MaxRunners(size RunnerSize) int {
 	return total
 }
 
-// Shortfalls names, with its figures, each Cloud pool type that holds no small job and the room as a whole when it adds
-// up to none, leaving out a larger size no server holds, since its scale set does not render.
+// Shortfalls names, with its figures, each Cloud pool type that holds no small job, each one no location of the pool
+// sells now and the room as a whole when it adds up to none, leaving out a larger size no server holds, since its scale
+// set does not render.
 func (r RunnerRoom) Shortfalls() []string {
 	var short []string
 	for _, t := range r.CloudPoolTypes {
 		if SmallRunner.JobPods(t) == 0 {
 			short = append(short, fmt.Sprintf("the Cloud pool's type %s, and %s, so it holds no job", t, SmallRunner))
+		}
+	}
+	for _, name := range r.NotOffered {
+		if slices.ContainsFunc(r.CloudPoolTypes, func(t ServerRoom) bool { return t.Name == name }) {
+			short = append(short, fmt.Sprintf("the Cloud pool's type %s is on sale in none of the pool's locations, so the pool orders none until Hetzner sells it again, while each scale set's maximum still counts its room", name))
+		} else {
+			short = append(short, fmt.Sprintf("the Cloud pool's type %s is on sale in none of the pool's locations, and Hetzner publishes no such type, so it adds no room", name))
 		}
 	}
 	if r.MaxRunners(SmallRunner) <= 0 {
@@ -105,18 +115,15 @@ func (r RunnerRoom) Shortfalls() []string {
 }
 
 func (r RunnerRoom) describe() string {
-	servers := make([]string, 0, len(r.CloudPoolTypes)+len(r.DedicatedNodes)+len(r.NotOffered))
+	servers := make([]string, 0, len(r.CloudPoolTypes)+len(r.DedicatedNodes))
 	for _, t := range r.CloudPoolTypes {
 		servers = append(servers, t.String())
 	}
 	for _, node := range r.DedicatedNodes {
 		servers = append(servers, node.String())
 	}
-	for _, name := range r.NotOffered {
-		servers = append(servers, name+" is on sale in none of the pool's locations")
-	}
 	if len(servers) == 0 {
-		return fmt.Sprintf("the Cloud pool of at most %d servers lists no type and no dedicated node has reported", r.CloudPoolMax)
+		return fmt.Sprintf("the Cloud pool of at most %d servers lists no type Hetzner publishes and no dedicated node has reported", r.CloudPoolMax)
 	}
 	return fmt.Sprintf("of the Cloud pool of at most %d servers and the reported dedicated nodes, %s", r.CloudPoolMax, strings.Join(servers, "; "))
 }

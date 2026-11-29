@@ -238,9 +238,13 @@ room. It reads each server's figures from that report:
 - Each type `cloudPoolServerTypes` lists offers what a serving node of that
   type last reported. Before any node of the type has reported, it offers the
   type's published size less what Talos keeps.
-- A listed type that Hetzner sells in none of the pool's locations, the
-  Hetzner sites the pool orders servers in, adds no room. The health detail
-  still names it.
+- A listed type that Hetzner sells in none of the pool's locations for now,
+  the Hetzner sites the pool orders servers in, keeps offering its room as
+  above. Running out of stock for a while must never remove a scale set or
+  lower a maximum below the runners already running, so the cluster reads
+  unhealthy instead, and the health detail names the type. A listed type
+  that Hetzner does not publish at all adds no room, and the detail names it
+  too.
 - Each dedicated server offers what its node, `robot-<server number>`, last
   reported. A dedicated server no node report names yet adds no room. The
   robot cluster module passes no dedicated server, so a robot cluster's

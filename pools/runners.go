@@ -2,6 +2,7 @@ package pools
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
@@ -9,8 +10,9 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 )
 
-// RunnerRoom is the room the plane's runner scale sets take their maxima from: each Cloud pool type by what read
-// measures of members or else its published size, and each dedicated server read names, less the DaemonSets on it.
+// RunnerRoom is the room the plane's runner scale sets take their maxima from: each Cloud pool type Hetzner publishes,
+// whether or not it sells it now, by what read measures of members or else its published size, and each dedicated
+// server read names, less the DaemonSets on it.
 func RunnerRoom(ctx context.Context, plane controlplane.Plane, p Pools, members []controlplane.Server, read *report.Read) (components.RunnerRoom, error) {
 	room := components.RunnerRoom{CloudPoolMax: p.Cloud.Max}
 	measured, offers, err := reportedRoom(members, read)
@@ -19,6 +21,7 @@ func RunnerRoom(ctx context.Context, plane controlplane.Plane, p Pools, members 
 	}
 	// The disk figure only narrows the choice of a type to order, which the room never makes.
 	sizer := newSizing(plane, 0)
+	var published []controlplane.ServerType
 	for _, name := range p.Cloud.ServerTypes {
 		t, loc, ok, err := sizer.offeredType(ctx, p.Cloud.Locations, name)
 		if err != nil {
@@ -26,7 +29,18 @@ func RunnerRoom(ctx context.Context, plane controlplane.Plane, p Pools, members 
 		}
 		if !ok {
 			room.NotOffered = append(room.NotOffered, name)
-			continue
+			// A type out of stock keeps its room, so a stock blip lowers no maximum below the runners running.
+			if published == nil {
+				if published, err = plane.API.ServerTypes(ctx); err != nil {
+					return components.RunnerRoom{}, fmt.Errorf("reading the server types Hetzner publishes: %w", err)
+				}
+			}
+			if t, ok = controlplane.TypeNamed(published, name); !ok {
+				continue
+			}
+			if len(p.Cloud.Locations) > 0 {
+				loc = p.Cloud.Locations[0]
+			}
 		}
 		offered, ok := measured[name]
 		if !ok {

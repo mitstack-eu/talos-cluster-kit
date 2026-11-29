@@ -14,6 +14,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/noderollout"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
+	"github.com/mitstack-eu/talos-cluster-kit/rollout"
 	"github.com/mitstack-eu/talos-cluster-kit/tools"
 )
 
@@ -154,18 +155,20 @@ func (z rolloutZones) allBehind() []string {
 	return names
 }
 
-// zoneGate names the check read fails against what the rollout at path recorded as serving when its zone started.
-func zoneGate(ctx context.Context, gh *githubAccess, read report.Read, path string) (string, error) {
-	content, found, err := gh.readFile(ctx, path)
+// zoneGate names the check read fails against what the rollout at path recorded as serving when its zone started,
+// judging OpenBao only on a cluster whose carried release runs it.
+func (g *githubAccess) zoneGate(ctx context.Context, read report.Read, carried rollout.Release, path string) (string, error) {
+	content, found, err := g.readFile(ctx, path)
 	if err != nil {
 		return "", err
 	}
 	if !found {
-		return "", fmt.Errorf("%s in %s is listed on main and cannot be read", path, gh.Repo.FullName())
+		return "", fmt.Errorf("%s in %s is listed on main and cannot be read", path, g.Repo.FullName())
 	}
 	baseline, err := noderollout.RecordedBaseline([]byte(content))
 	if err != nil {
-		return "", fmt.Errorf("%s in %s: %w", path, gh.Repo.FullName(), err)
+		return "", fmt.Errorf("%s in %s: %w", path, g.Repo.FullName(), err)
 	}
+	baseline.WithoutOpenBao = !carried.RunsOpenBao()
 	return baseline.Gate(read)
 }

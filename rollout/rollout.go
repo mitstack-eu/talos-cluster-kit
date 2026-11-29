@@ -55,6 +55,12 @@ type Release struct {
 	RepoURL string
 }
 
+// RunsOpenBao is whether the release carries OpenBao, whose members the cluster's node report and the gate after each
+// zone then read.
+func (r Release) RunsOpenBao() bool {
+	return slices.ContainsFunc(r.Components, func(m components.Manifest) bool { return m.Name == components.OpenBaoName })
+}
+
 // File is one file of the release at its path in the cluster repository.
 type File struct {
 	Path  string

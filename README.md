@@ -299,8 +299,10 @@ file. The gate, `Baseline.Gate`, passes once each of these holds:
 
 - Every etcd member reads healthy, and every member that did as the zone
   started is still listed.
-- Every member of OpenBao, the cluster's secret store, reads unsealed, and
-  every member that did as the zone started is still listed.
+- On a cluster that runs OpenBao, every OpenBao member reads unsealed, and
+  every member that did as the zone started is still listed. OpenBao is the
+  secret store mitstack's own platform keeps, so only a cluster that hosts the
+  platform runs it, one whose request sets the `hostsPlatform` param to `true`.
 - Every kit component Application, the one the `rollout` package gives each
   component, whose name starts `component-`, reads Healthy and Synced, and the
   report lists at least one.
@@ -309,9 +311,26 @@ file. The gate, `Baseline.Gate`, passes once each of these holds:
 
 A reading that lists none of a set fails the gate, naming the set, since a set
 judged by no member would pass whatever runs. So does a report that lists no
-etcd or OpenBao member, and a baseline that recorded no etcd member, no OpenBao
-member or no Healthy Application. `Job` refuses to render from such a report,
-so no zone starts without a baseline to judge it by.
+etcd member, or on a cluster that runs OpenBao no OpenBao member, and a
+baseline that recorded no etcd member, no Healthy Application, or on such a
+cluster no OpenBao member. `Job` refuses to render from such a report, so no
+zone starts without a baseline to judge it by.
+
+A cluster whose release carries no OpenBao component has no OpenBao member to
+judge. A block reads that from the release it carries, through
+`rollout.Release.RunsOpenBao`, and never from the report. The node report of
+such a cluster lists no OpenBao member, since the kit sets
+`report.Inputs.OpenBao` only on a cluster that hosts the platform. A report
+from kit 0.152.0 or older may still list members it could not reach. The block
+then sets the `WithoutOpenBao` field in two places:
+
+- On the `noderollout.Rollout` it renders the zone's Job from, so the Job
+  records an empty list of OpenBao members.
+- On the `noderollout.Baseline` it reads back from the committed Job before the
+  gate after the zone, since the recorded file does not carry the field.
+
+The gate then judges etcd and the Applications alone. A cluster that runs
+OpenBao and reads no member unsealed is still refused.
 
 `Job` also reads the gate against the report it renders from, and refuses with
 `noderollout.ErrGateCannotPass` when the gate already fails there, such as with
@@ -2443,7 +2462,7 @@ describes. This section is for you if you read a report's body or change
 | `cloudNativePGPlugins` | The name of each plugin CloudNativePG can find, sorted: the `cnpg.io/pluginName` label of each Service in `cnpg-system`. A cluster with no plugin carries an empty list | The read of claims, StorageClasses and Services |
 | `cloudNativePGObjectStores` | Each ObjectStore of the Barman Cloud plugin with its `namespace`, `name` and `subscription` label, and under `recoveryWindows` one entry per server that writes to it, holding `firstRecoverabilityPoint`, `lastSuccessfulBackupTime` and `lastFailedBackupTime`, each a time or `null`. A cluster without the plugin serves no ObjectStore, so the member holds that read's failure | `kubectl get objectstores.barmancloud.cnpg.io -A` |
 | `scheduledJobs` | Each CronJob a block labels `mitstack.dev/subscription`, in one list sorted by namespace and name, with its `namespace`, `name`, `subscription`, `schedule`, whether it is `suspended`, when it last started (`lastScheduleTime`) and when it last succeeded (`lastSuccessfulTime`), each a time or `null`. A CronJob whose Job failed after its last success, or has failed while it has no success yet, also carries `failedSinceSuccess`: that newest failed Job's `job` name, the time `at` it failed, its `reason` and its `message` cut to 256 bytes without splitting a character. Of two failures at one time the greater Job name is named, and a Job whose `Failed` condition is not true, or that only counts failures, names nothing. A CronJob with no such failure has no `failedSinceSuccess`, and a Job that is still running does not hide an older failure. Argo CD gives a CronJob no health, so this member is where a failed scheduled run shows; a Job runs once and is judged by Argo CD. The list holds at most 100 CronJobs: `cut` is true when more were read, and `found` counts the CronJobs read. A failed read leaves `{exitStatus, stderr}` in place of the member | The report's workload read, `kubectl get deployments,statefulsets,daemonsets,jobs,cronjobs -A` |
-| `openbao` | Each member's `initialized`, `sealed` and `active`, and the active member's name as `leader` | `sys/seal-status` and `sys/leader` on each member in `OPENBAO_MEMBERS`, verified against `OPENBAO_CA_FILE` |
+| `openbao` | Each member's `initialized`, `sealed` and `active`, and the active member's name as `leader` | `sys/seal-status` and `sys/leader` on each member in `OPENBAO_MEMBERS`, verified against `OPENBAO_CA_FILE`. On a cluster that runs no OpenBao, `OPENBAO_MEMBERS` names no member and the list is empty |
 | `storage` and `services` | Each claim with its storage class, phase, `requestedSize` (what it asks for) and `capacity` (what is bound, `null` while it is Pending), the default storage classes, and every Service with its type | One read of claims, StorageClasses and Services |
 | `ingresses` | Every Ingress in every namespace with its `namespace`, `name` and `class`, and under `status.loadBalancer.ingress` each address its controller wrote, as an `ip` or a `hostname`. The class is the Ingress's `ingressClassName`, or else its `kubernetes.io/ingress.class` annotation cut to 256 characters, or `null`. An Ingress no controller serves carries an empty list, which is how Argo CD reads it as still starting | `kubectl get ingresses -A`, the read `argocd` takes its own Ingresses from |
 | `defaultDenyPolicies` | Each NetworkPolicy named `mitstack-default-deny`, with its pod selector, policy types, rule counts and `managedBy` label | The NetworkPolicy read |

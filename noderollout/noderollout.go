@@ -131,6 +131,9 @@ type Rollout struct {
 	StepStart time.Time
 	// Guard is block-kit's redundancy guard, which the block passes.
 	Guard redundant.Guard
+	// WithoutOpenBao is whether the cluster runs no OpenBao, so the Job records no OpenBao member and its gate judges
+	// none; the zero value judges OpenBao.
+	WithoutOpenBao bool
 }
 
 // Job renders the objects that give each node of r.Zone r's release and the kit's Talos release, in the namespace the
@@ -169,6 +172,9 @@ func Job(r Rollout) ([]byte, error) {
 	start, err := ReadBaseline(r.Report)
 	if err != nil {
 		return nil, err
+	}
+	if r.WithoutOpenBao {
+		start.Unsealed, start.WithoutOpenBao = []string{}, true
 	}
 	if unread := start.unread(); unread != "" {
 		return nil, fmt.Errorf("%w: the node report reads no %s, so it would judge zone %s by none, and no node changes", ErrGateCannotPass, unread, r.Zone)

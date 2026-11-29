@@ -124,6 +124,8 @@ type Inputs struct {
 	GatewayCA []byte
 	// Runners, when set, has the report remove each runner of each size's scale set that GitHub lists offline with no pod.
 	Runners *components.RunnerInputs
+	// OpenBao is whether the cluster runs OpenBao, whose members the report reads only then.
+	OpenBao bool
 }
 
 // githubAPI is where the runner sweep lists and removes the org's runners.
@@ -145,8 +147,12 @@ func (in Inputs) gateways() string {
 
 var subscriptionIDRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,63}$`)
 
-// openBaoMembers names each OpenBao member as name=URL, at the name its certificate holds on the headless Service.
-func openBaoMembers() string {
+// openBaoMembers names each OpenBao member as name=URL, at the name its certificate holds on the headless Service, and
+// none on a cluster that runs no OpenBao.
+func (in Inputs) openBaoMembers() string {
+	if !in.OpenBao {
+		return ""
+	}
 	members := make([]string, components.OpenBaoMembers)
 	for i := range members {
 		pod, host := components.OpenBaoMember(i)
@@ -185,7 +191,7 @@ func Manifests(in Inputs) ([]byte, error) {
 		"MeshProbeAnswer":    components.MeshProbeAnswer,
 		"MeshProbeIdentity":  components.MeshProbeIdentity,
 		"MeshProbeConfigMap": outsideProbeNamespace + "/" + outsideProbeConfigMap,
-		"OpenBaoMembers":     openBaoMembers(),
+		"OpenBaoMembers":     in.openBaoMembers(),
 		"Gateways":           in.gateways(),
 		"EgressURL":          egressURL,
 		"Runners":            in.Runners,

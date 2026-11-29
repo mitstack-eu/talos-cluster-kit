@@ -26,6 +26,9 @@ const (
 // that read Healthy, the OpenBao members that read unsealed, and the etcd members that read healthy.
 type Baseline struct {
 	Healthy, Unsealed, Etcd []string
+	// WithoutOpenBao is whether the cluster runs no OpenBao, whose members the gate then judges none of, since a report
+	// of such a cluster may list members it cannot reach.
+	WithoutOpenBao bool
 }
 
 // ReadBaseline records what read finds serving as a zone starts, so the gate after the zone tells what it took down.
@@ -57,7 +60,7 @@ func (b Baseline) unread() string {
 	switch {
 	case len(b.Etcd) == 0:
 		return "etcd member healthy"
-	case len(b.Unsealed) == 0:
+	case len(b.Unsealed) == 0 && !b.WithoutOpenBao:
 		return "OpenBao member unsealed"
 	case len(b.Healthy) == 0:
 		return "Application Healthy"
@@ -113,7 +116,8 @@ func RecordedBaseline(rendered []byte) (Baseline, error) {
 
 // Gate names the first check read fails after the zone b was recorded for, and is empty once every etcd member and
 // every OpenBao member read serving, none of those b names gone, every kit component Application reads Healthy and
-// Synced, and every Application b names still reads Healthy; a set read or b lists none of fails it.
+// Synced, and every Application b names still reads Healthy; a set read or b lists none of fails it. It judges no
+// OpenBao member of a cluster b records running none.
 func (b Baseline) Gate(read report.Read) (string, error) {
 	etcd, err := read.EtcdMembers()
 	if err != nil {
@@ -122,12 +126,14 @@ func (b Baseline) Gate(read report.Read) (string, error) {
 	if failed := membersBack("etcd", b.Etcd, etcd, "healthy"); failed != "" {
 		return failed, nil
 	}
-	openBao, _, err := read.OpenBaoMembers()
-	if err != nil {
-		return "", err
-	}
-	if failed := membersBack("OpenBao", b.Unsealed, openBao, "unsealed"); failed != "" {
-		return failed, nil
+	if !b.WithoutOpenBao {
+		openBao, _, err := read.OpenBaoMembers()
+		if err != nil {
+			return "", err
+		}
+		if failed := membersBack("OpenBao", b.Unsealed, openBao, "unsealed"); failed != "" {
+			return failed, nil
+		}
 	}
 	apps, err := read.Applications()
 	if err != nil {

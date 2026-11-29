@@ -314,24 +314,40 @@ func settledRunners(t *testing.T, opts ...robotclustertest.Option) *robotcluster
 	return e
 }
 
-func TestConfig_RunnersScaleSetsTakeTheirMaximaFromThePublishedRoomOfThePoolsTypesBeforeAReportMeasuresThem(t *testing.T) {
+func TestConfig_RunnersScaleSetsTakeTheirMaximaFromThePublishedRoomOfThePoolsTypesAndTheObserveNamesATypeThatHoldsNoSmallJob(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		pool robotclustertest.Option
-		want map[string]int
+		name      string
+		pool      robotclustertest.Option
+		want      map[string]int
+		shortType string
 	}{
 		{"a pool of at most 20 cx43s, each holding three small jobs, two medium or one large", cloudPoolOf("cx43", 20),
-			map[string]int{"mitstack-ci": 60, "mitstack-ci-medium": 40, "mitstack-ci-large": 20}},
+			map[string]int{"mitstack-ci": 60, "mitstack-ci-medium": 40, "mitstack-ci-large": 20}, ""},
 		{"a pool of at most 6 cpx32s, each holding one small job or one medium and no large", cloudPoolOf("cpx32", 6),
-			map[string]int{"mitstack-ci": 6, "mitstack-ci-medium": 6}},
-		{"a pool of cpx22s, whose one whole core for jobs holds no job, so no scale set renders", cloudPoolOf("cpx22", 20), map[string]int{}},
+			map[string]int{"mitstack-ci": 6, "mitstack-ci-medium": 6}, ""},
+		{"a pool of cpx22s, whose one whole core for jobs holds no job, so no scale set renders and its room adds up to none",
+			cloudPoolOf("cpx22", 20), map[string]int{}, "cpx22"},
+		{"a pool listing cx43s and cpx22s, whose cpx22s' one whole core for jobs holds no small job", cloudPoolOf("cx43,cpx22", 20),
+			map[string]int{"mitstack-ci": 60, "mitstack-ci-medium": 40, "mitstack-ci-large": 20}, "cpx22"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := settledRunners(t, tc.pool)
 
 			maxima := scaleSetMaxima(t, e)
+			e.ReportNodes()
+			obs := e.Observe()
 
 			assert.Equal(t, tc.want, maxima, "the most runners each scale set runs, with %s", tc.name)
+			require.Equal(t, contract.Present, obs.State, "the observe: %s", obs.StatusDetail)
+			if tc.shortType == "" {
+				if obs.Unhealthy != nil {
+					assert.NotEqual(t, controlplane.CauseRunnerRoomShort, obs.Unhealthy.Cause, "the health with %s: %s", tc.name, obs.Unhealthy.Detail)
+				}
+				return
+			}
+			require.NotNil(t, obs.Unhealthy, "the health with %s", tc.name)
+			assert.Equal(t, controlplane.CauseRunnerRoomShort, obs.Unhealthy.Cause)
+			assert.Contains(t, obs.Unhealthy.Detail, "the Cloud pool's type "+tc.shortType, "the detail names the type and its figures")
 		})
 	}
 }
@@ -414,36 +430,6 @@ func TestConfig_RunnersScaleSetsTakeTheRoomANodeReportMeasuresOfAPoolMemberAndTh
 	assert.Equal(t, map[string]int{"mitstack-ci": 20, "mitstack-ci-medium": 20}, scaleSetMaxima(t, e),
 		"20 servers, each a cx43 the report measures offering a cpx32's 3950m and 7712Mi")
 	assert.Equal(t, contract.Present, obs.State, "the observe reads the room the subscribe rolled out: %s", obs.StatusDetail)
-}
-
-func TestConfig_RunnersObserveReadsTheClusterUnhealthyNamingAPoolTypeThatHoldsNoSmallJobAndNoRoomCauseForOneThatHolds(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		pool      robotclustertest.Option
-		shortType string
-	}{
-		{"a pool listing cx43s and cpx22s, whose cpx22s' one whole core for jobs holds no small job", cloudPoolOf("cx43,cpx22", 20), "cpx22"},
-		{"a pool listing only cpx22s, whose room adds up to no job", cloudPoolOf("cpx22", 20), "cpx22"},
-		{"a pool of cx43s, which hold three small jobs each", cloudPoolOf("cx43", 20), ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			e := settledRunners(t, tc.pool)
-			e.ReportNodes()
-
-			obs := e.Observe()
-
-			require.Equal(t, contract.Present, obs.State, "the observe: %s", obs.StatusDetail)
-			if tc.shortType == "" {
-				if obs.Unhealthy != nil {
-					assert.NotEqual(t, controlplane.CauseRunnerRoomShort, obs.Unhealthy.Cause, "the health with %s: %s", tc.name, obs.Unhealthy.Detail)
-				}
-				return
-			}
-			require.NotNil(t, obs.Unhealthy, "the health with %s", tc.name)
-			assert.Equal(t, controlplane.CauseRunnerRoomShort, obs.Unhealthy.Cause)
-			assert.Contains(t, obs.Unhealthy.Detail, "the Cloud pool's type "+tc.shortType, "the detail names the type and its figures")
-		})
-	}
 }
 
 func withGatewayEgressPorts(ports []int) robotclustertest.Option {

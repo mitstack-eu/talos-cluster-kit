@@ -6,8 +6,10 @@
 # objects with each cluster's primary, archiving and last backup, whether each instance is the primary and whether its
 # WAL receiver streams as its instance manager answers, the plugins it finds and each ObjectStore's recovery windows,
 # each CronJob a block labels with its last success and newest failure since, every pod's node, phase,
-# controller's kind, whether no node can take it and since when, and container states with the message of each failed
-# container in the newest failed pod of each Job the kit renders, each
+# controller's kind, whether no node can take it and since when, its start and mesh redirection, and container states
+# with the message of each failed container in the newest failed pod of each Job the kit renders and the restarts and
+# newest start of each container of Traefik, istio-cni and ztunnel, what each node's Traefik answers each Ingress host
+# through its NodePort and at its pod's address, each
 # image reference the pods and the workloads' pod templates name, each OpenBao member's seal state and the active one,
 # each claim with its size and the default storage classes, every Service's type, each default-deny NetworkPolicy,
 # the objects labelled mitstack.dev/subscription, the API server's key set, the mesh probe's
@@ -34,8 +36,9 @@ set -euo pipefail
 # leaves 16 seconds of the Job's activeDeadlineSeconds of 280 for the tools to start. The workload, Argo CD,
 # default-deny, credential, ObjectStore, scan, OpenBao, etcd status and egress reads run beside them, each within one limit,
 # and the mesh probe's call and the read of its outside result, which holds each gateway's reading, the admission
-# fixtures' read and their dry runs, and the pod read and the instance managers' calls, each within two, and the
-# runner sweep within five.
+# fixtures' read and their dry runs, and the pod and Ingress reads with the instance managers' calls, each within two,
+# the pod and Ingress reads with Traefik's calls within two and 5 seconds, and the runner sweep within five, all after
+# the node read.
 limit=${REPORT_READ_SECONDS:-21}
 # The sweep's fourteen GitHub calls at most, one list of groups, three pages and ten removals, of five seconds each fit its five limits.
 runners_per_page=100
@@ -59,6 +62,18 @@ scan_events_kept=20
 cnpg_namespace=cnpg-system
 # An instance manager's status answer carries its whole pod, so a bound well above one pod's size caps what is read.
 instance_status_max_bytes=1048576
+# The report calls Traefik's DaemonSet at the NodePort the ingress load balancer sends HTTPS to, which ADR 0076 fixes, with
+# the PROXY header the load balancer sends, within the gateway probe's 5 seconds. The control plane package, which sets
+# that NodePort, imports this one, so the port is typed here rather than read from it.
+traefik_daemonset=traefik/traefik
+traefik_node_port=30081
+traefik_call_seconds=5
+# At most this many entries, each a node and a host, are called at a time, and none is called once the calls have run
+# one limit.
+traefik_entries_at_once=16
+# The containers of these DaemonSets' pods carry their restarts and newest start, which tell whether a node's mesh
+# started before its Traefik.
+restart_watched_daemonsets="traefik/traefik istio-system/istio-cni-node istio-system/ztunnel"
 # Kinds as kubectl --show-kind names them, as blocks name their objects; never secret, as the report holds no Secret right.
 subscription_kinds=(namespace serviceaccount service resourcequota limitrange deployment.apps
   ingress.networking.k8s.io networkpolicy.networking.k8s.io role.rbac.authorization.k8s.io
@@ -96,11 +111,11 @@ read_into() {
 
 collect() {
   local mesh_reads cluster_reads argocd_reads etcd_reads egress_reads
+  read_into "kubectl get nodes" "$work/nodes.json" "$limit" kubectl get nodes -o json --show-managed-fields
   read_mesh & mesh_reads=$!
   read_egress & egress_reads=$!
   read_cluster & cluster_reads=$!
   read_argocd & argocd_reads=$!
-  read_into "kubectl get nodes" "$work/nodes.json" "$limit" kubectl get nodes -o json --show-managed-fields
   read_into "kubectl get applications" "$work/applications.json" "$limit" kubectl get applications.argoproj.io -n argocd -o json
   read_into "kubectl get --raw /openid/v1/jwks" "$work/jwks.json" "$limit" kubectl get --raw /openid/v1/jwks
   read_into "talosctl etcd members" "$work/members.txt" "$limit" talosctl -n "$HOST_IP" etcd members
@@ -119,14 +134,19 @@ read_egress() {
   read_beside egress curl -q -sS --proto '=https' --max-time 5 -o /dev/null "$EGRESS_URL"
 }
 
-# read_cluster reads every pod, every workload with a pod template, each default-deny NetworkPolicy and each ObjectStore
-# of the Barman Cloud plugin, whose kind a cluster without the plugin does not serve, asks each
-# OpenBao member for its seal state and whether it is the active one, which OpenBao answers without a token, and sweeps
-# the scale set's dead runners.
+# read_cluster makes the one Ingress read that argocd.ingresses, ingresses and the Traefik calls share. A cluster without
+# the Barman Cloud plugin does not serve the ObjectStore kind, and OpenBao answers its seal-state calls without a token.
 read_cluster() {
   local member
   sweep_runners &
-  { read_beside pods kubectl get pods -A -o json; read_instance_status; } &
+  {
+    read_beside pods kubectl get pods -A -o json &
+    read_beside ingresses kubectl get ingresses.networking.k8s.io -A -o json &
+    wait
+    read_instance_status &
+    read_traefik_answers &
+    wait
+  } &
   read_beside workloads kubectl get deployments.apps,statefulsets.apps,daemonsets.apps,jobs.batch,cronjobs.batch -A -o json &
   read_beside default-deny kubectl get networkpolicies.networking.k8s.io -A --field-selector metadata.name=mitstack-default-deny -o json &
   read_beside sealed-secrets kubectl get sealedsecrets.bitnami.com -n argocd -o json &
@@ -368,6 +388,98 @@ instance_status() {
       else {isPrimary: $a.isPrimary, isWalReceiverActive: $a.isWalReceiverActive} end' > "$out.json"
 }
 
+# read_traefik_answers calls each Ingress host on each node that runs a pod of Traefik's DaemonSet, through the node's
+# NodePort and at the address of the node's running Traefik pod before any other, so each answer names the Traefik that
+# gave it. It leaves its status file 0 only once the pods and Ingresses were read and parsed and each entry kept both
+# answers. A host that is not a plain DNS name, such as a wildcard, is not called.
+read_traefik_answers() {
+  local i=0 kept running=0 started ran_out='' entry node_target node_reason pod_target pod_reason dir=$work/traefik
+  local late="the report's time for these calls ran out"
+  started=$(date +%s)
+  mkdir "$dir"
+  : > "$work/traefik-answers.json"
+  printf 1 > "$work/traefik-answers.status"
+  [ "$(cat "$work/pods.status")" = 0 ] && [ "$(cat "$work/ingresses.status")" = 0 ] || return 0
+  # The fields are split on the unit separator, which, unlike a tab, keeps an empty field in its place.
+  jq -r -n --arg daemonset "$traefik_daemonset" --argjson node_port "$traefik_node_port" --slurpfile nodes "$work/nodes.json" \
+    --slurpfile pods "$work/pods.out" --slurpfile ingresses "$work/ingresses.out" '
+    def call($host; $port; $address; $no_address; $no_port):
+      if $address == null then ["", $no_address] elif $port == null then ["", $no_port]
+      else ["\($host):\($port):\(if $address | contains(":") then "[\($address)]" else $address end)", ""] end;
+    ($daemonset | split("/")) as [$namespace, $name]
+    | ([$nodes[0].items[] | {key: .metadata.name, value: [.status.addresses[]? | select(.type == "InternalIP") | .address][0]}]
+      | from_entries) as $internal
+    | ([$ingresses[0].items[].spec.rules[]?.host // empty | select(test("^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"))] | unique) as $hosts
+    | [$pods[0].items[] | select(.metadata.namespace == $namespace and .spec.nodeName != null
+        and any(.metadata.ownerReferences[]?; .controller == true and .kind == "DaemonSet" and .name == $name))
+      | {node: .spec.nodeName, name: .metadata.name, address: (.status.podIP // null), running: (.status.phase == "Running"),
+        port: [.spec.containers[]?.ports[]? | select(.name == "websecure") | .containerPort][0]}]
+    | group_by(.node)[] | sort_by([(.running | not), .address == null, .name])[0] as $pod | $hosts[] as $host
+    | [({node: $pod.node, address: $internal[$pod.node], host: $host, pod: {name: $pod.name, address: $pod.address}} | tojson)]
+      + call($host; $node_port; $internal[$pod.node]; "the node has no InternalIP to call"; null)
+      + call($host; $pod.port; $pod.address; "the pod has no address to call"; "the pod names no websecure port to call")
+    | join("\u001f")' > "$dir/entries" 2> "$dir/entries.err" \
+    || { echo "report: no Traefik call was made: $(head -c 512 "$dir/entries.err")" >&2; return 0; }
+  # Entries up to the cap start with no wait between them, so the time is read before the first and after each wait.
+  traefik_time_left "$started" || ran_out=1
+  while IFS=$'\x1f' read -r entry node_target node_reason pod_target pod_reason; do
+    if [ -z "$ran_out" ] && [ "$running" -eq "$traefik_entries_at_once" ]; then
+      wait -n || true
+      running=$((running - 1))
+      traefik_time_left "$started" || ran_out=1
+    fi
+    if [ -z "$ran_out" ]; then
+      traefik_entry "$dir/$i" "$entry" "$node_target" "$node_reason" "$pod_target" "$pod_reason" &
+      running=$((running + 1))
+    else
+      traefik_entry "$dir/$i" "$entry" "" "$late" "" "$late" &
+    fi
+    i=$((i + 1))
+  done < "$dir/entries"
+  wait
+  for ((kept = 0; kept < i; kept++)); do
+    [ -s "$dir/$kept.json" ] || { echo "report: Traefik call entry $kept kept no answer, so ingressAnswers is null" >&2; return 0; }
+    cat "$dir/$kept.json"
+  done >> "$work/traefik-answers.json"
+  printf 0 > "$work/traefik-answers.status"
+}
+
+# traefik_time_left STARTED succeeds while less than one limit has passed since the epoch second STARTED.
+traefik_time_left() {
+  [ $(($(date +%s) - $1)) -lt "$limit" ]
+}
+
+# traefik_entry OUT ENTRY NODE_TARGET NODE_REASON POD_TARGET POD_REASON
+traefik_entry() {
+  local out=$1
+  traefik_call "$out.node-port" "$3" "$4" &
+  traefik_call "$out.pod-address" "$5" "$6" &
+  wait
+  jq -c -n --argjson entry "$2" --slurpfile node_port "$out.node-port" --slurpfile pod_address "$out.pod-address" '
+    $entry + {nodePort: ($node_port[0] // error("the node port call kept no answer")),
+      podAddress: ($pod_address[0] // error("the pod address call kept no answer"))}' > "$out.json"
+}
+
+# traefik_call OUT TARGET REASON calls https://<host>:<port>/ at the address TARGET's --resolve form names, keeping its
+# HTTP status or curl's exit status and message, or REASON when TARGET is empty, so no call ever looks the host up. -q
+# reads no ~/.curlrc, and the certificate is checked, so a status is Traefik's answer over a verified connection.
+traefik_call() {
+  local out=$1 target=$2 host port code ended=0
+  if [ -z "$target" ]; then
+    jq -c -n --arg message "$3" '{error: {exitStatus: null, message: $message}}' > "$out"
+    return 0
+  fi
+  host=${target%%:*}
+  port=${target#*:}
+  port=${port%%:*}
+  code=$(limited "$limit" curl -q -sS --proto '=https' --haproxy-protocol --resolve "$target" \
+    --max-time "$traefik_call_seconds" -o /dev/null -w '%{http_code}' "https://$host:$port/" 2> "$out.err") || ended=$?
+  jq -c -n --argjson ended "$ended" --arg code "${code:-}" --rawfile stderr "$out.err" '
+    if $ended == 0 and ($code | test("^[1-5][0-9][0-9]$")) then {status: ($code | tonumber)}
+    elif $ended == 0 then {error: {exitStatus: 0, message: "curl exited 0 with no HTTP status"}}
+    else {error: {exitStatus: $ended, message: ($stderr | rtrimstr("\n") | .[0:256])}} end' > "$out"
+}
+
 # read_admission reads the probe namespace's fixtures and has the API server dry-run each one named for a rule, all at
 # the same time, so each answer is the admission chain's verdict on that fixture and nothing is created.
 read_admission() {
@@ -405,11 +517,8 @@ read_etcd_status() {
   read_beside etcd-status talosctl -n "$nodes" etcd status
 }
 
-# read_argocd makes the one Ingress read that argocd.ingresses and ingresses share, and asks each of Argo CD's routes
-# once, all at the same time.
 read_argocd() {
   local i
-  read_beside ingresses kubectl get ingresses.networking.k8s.io -A -o json &
   mkdir "$work/routes"
   for i in "${!argocd_routes[@]}"; do
     argocd_route "$i" &
@@ -577,6 +686,9 @@ body() {
     --arg cnpg_namespace "$cnpg_namespace" \
     --slurpfile instance_status "$work/instance-status.json" \
     --argjson instance_status_status "$(cat "$work/instance-status.status")" \
+    --slurpfile traefik_answers "$work/traefik-answers.json" \
+    --argjson traefik_answers_status "$(cat "$work/traefik-answers.status")" \
+    --arg restart_watched "$restart_watched_daemonsets" \
     --rawfile object_stores "$work/object-stores.out" \
     --rawfile object_stores_err "$work/object-stores.err" \
     --argjson object_stores_status "$(cat "$work/object-stores.status")" \
@@ -711,6 +823,11 @@ body() {
     def failed_message: .state.terminated as $t
       | if $t != null and ($t.exitCode // 0) != 0 then {message: ($t.message // null | last_256_bytes)} else {} end;
     def qualified_name: "\(.metadata.namespace)/\(.metadata.name)";
+    def restarts: {restartCount: (.restartCount // null), startedAt: (.state.running.startedAt // .state.terminated.startedAt // null)};
+    # restarts_watched is whether the pod's controller is a DaemonSet whose containers carry their restarts.
+    def restarts_watched: .metadata.namespace as $ns
+      | [.metadata.ownerReferences[]? | select(.controller == true and .kind == "DaemonSet") | "\($ns)/\(.name)"][0] as $daemonset
+      | $daemonset != null and any($restart_watched | split(" ")[]; . == $daemonset);
     # kit_jobs names each Job the kit labels as its own, and none when the workload read failed.
     def kit_jobs: if $workloads_status != 0 then {} else
       try ([$workloads | fromjson | .items[]
@@ -730,12 +847,14 @@ body() {
     def unschedulable_condition: [.status.conditions[]?
       | select(.type == "PodScheduled" and .status == "False" and .reason == "Unschedulable")] | .[0];
     # waitingSince is when the scheduler first found no node for the pod, so the operator can tell pods still arriving.
-    def pod($carried): $carried[qualified_name] as $carries | placement as $placement | requests as $requests
-      | unschedulable_condition as $waits | {
+    def pod($carried): $carried[qualified_name] as $carries | restarts_watched as $restarts | placement as $placement
+      | requests as $requests | unschedulable_condition as $waits | {
       namespace: .metadata.namespace, name: .metadata.name, node: (.spec.nodeName // null), phase: (.status.phase // null),
       ownerKind: ([.metadata.ownerReferences[]? | select(.controller == true) | .kind] | .[0]),
-      unschedulable: ($waits != null),
-      containers: [(.status.initContainerStatuses // []) + (.status.containerStatuses // []) | .[] | container + if $carries then failed_message else {} end]
+      unschedulable: ($waits != null), startedAt: (.status.startTime // null),
+      meshRedirection: (.metadata.annotations["ambient.istio.io/redirection"] // null),
+      containers: [(.status.initContainerStatuses // []) + (.status.containerStatuses // []) | .[]
+        | container + (if $carries then failed_message else {} end) + if $restarts then restarts else {} end]
     } | if .unschedulable then . + {placement: $placement, requests: $requests}
         + if $waits.lastTransitionTime then {waitingSince: $waits.lastTransitionTime} else {} end else . end;
     # watcher is whether the report's watcher has a ready pod, none on a cluster that runs one and lacks its Deployment,
@@ -1019,6 +1138,8 @@ body() {
         $workloads | fromjson | scheduled_jobs),
       pods: beside($pods_status; $pods_err; "kubectl exited 0, and its output is not the pods this report reads";
         $pods | fromjson | newest_failed(kit_jobs) as $carried | [.items[] | pod($carried)]),
+      # ingressAnswers is null when the pods or Ingresses could not be read, or an entry could not be kept.
+      ingressAnswers: (if $traefik_answers_status != 0 then null else $traefik_answers end),
       images: image_list,
       openbao: {members: $openbao, leader: ([$openbao[] | select(.active == true) | .name] | .[0])},
       storage: beside($storage_status; $storage_err;
@@ -1048,6 +1169,16 @@ body() {
         "default-deny", "cis-benchmark", "nsa-scan"]}
     } + (if $runners == [] then {} else {runners: $runners[0]} end) + watcher
     | if tojson | utf8bytelength < 256 * 1024 then . else del(.argocd.applications[].resources) end
+    # A body still past the limit keeps the start and mesh redirection of the watched DaemonSets' pods alone, and every
+    # other pod leaves both keys out, so no observer reads a left-out value as null.
+    | if (tojson | utf8bytelength) < 256 * 1024 or (.pods | type) != "array" then .
+      else (try ($pods | fromjson | [.items[] | select(restarts_watched) | {key: qualified_name, value: true}] | from_entries)
+          catch {}) as $watched
+        | .pods |= map(if $watched["\(.namespace)/\(.name)"] then . else del(.startedAt, .meshRedirection) end) end
+    # A body past the limit even then leaves curl's message out of each Traefik answer and keeps its exit status, which
+    # still names the kind of failure. A reason the report gives itself has a null exit status and stays.
+    | if (tojson | utf8bytelength) < 256 * 1024 or (.ingressAnswers | type) != "array" then .
+      else .ingressAnswers |= map((.nodePort, .podAddress) |= if .error.exitStatus != null then del(.error.message) else . end) end
 JQ
 }
 

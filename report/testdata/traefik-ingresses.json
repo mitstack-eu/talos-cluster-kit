@@ -1,0 +1,16 @@
+{
+  "apiVersion": "v1",
+  "kind": "List",
+  "items": [
+    {
+      "metadata": {"name": "shop", "namespace": "app-shop"},
+      "spec": {"ingressClassName": "traefik", "rules": [{"host": "shop.example"}, {"host": "*.apps.example"}, {"http": {"paths": []}}]},
+      "status": {"loadBalancer": {"ingress": [{"ip": "198.51.100.7"}]}}
+    },
+    {
+      "metadata": {"name": "shop-www", "namespace": "app-shop"},
+      "spec": {"ingressClassName": "traefik", "rules": [{"host": "shop.example"}]},
+      "status": {"loadBalancer": {}}
+    }
+  ]
+}

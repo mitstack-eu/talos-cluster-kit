@@ -17,7 +17,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
-const reportAt = "echo 2026-10-23T15:45:00Z"
+const reportAt = `if [ "$*" = +%s ]; then echo 1792770300; else echo 2026-10-23T15:45:00Z; fi`
 
 func inNamespace(t *testing.T, docs []map[string]any, namespace string) []map[string]any {
 	t.Helper()

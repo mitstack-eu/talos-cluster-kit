@@ -34,8 +34,9 @@ type rolloutZones struct {
 	kubernetes string
 }
 
-// readZones reads each node of names from read, refusing a Kubernetes minor jump or a Talos one, and names a node the
-// report gives no zone, Talos or kubelet release, or names given none, since the rollout could not place or judge it.
+// readZones reads each node of names and every other node read lists, since a zone's Job changes each node of its zone,
+// refusing a node on another Kubernetes or Talos minor release, and names a node the report gives no zone, Talos or
+// kubelet release, or names given none, since the rollout could not place or judge it.
 func readZones(read report.Read, names []string, release string) (rolloutZones, string, error) {
 	z := rolloutZones{behind: map[string][]string{}, talos: tools.Pin("TALOS_VERSION"), kubernetes: tools.Pin("KUBERNETES_VERSION")}
 	kubernetes := z.kubernetes
@@ -57,8 +58,14 @@ func readZones(read report.Read, names []string, release string) (rolloutZones, 
 	for _, n := range versions {
 		byName[n.Name] = n
 	}
+	judged := slices.Clone(names)
+	for _, n := range versions {
+		if !slices.Contains(judged, n.Name) {
+			judged = append(judged, n.Name)
+		}
+	}
 	zones := map[string]bool{}
-	for _, name := range names {
+	for _, name := range judged {
 		n := byName[name]
 		var unread string
 		switch {
@@ -81,9 +88,9 @@ func readZones(read report.Read, names []string, release string) (rolloutZones, 
 		if !ok {
 			return z, fmt.Sprintf("the newest node report gives node %s the Talos release %q, which names no release, so whether it runs the release is unknown", name, n.TalosVersion), nil
 		}
-		if runMajor != pinnedMajor || runMinor > pinnedMinor || runMinor < pinnedMinor-1 {
+		if runMajor != pinnedMajor || runMinor != pinnedMinor {
 			return z, "", &controlplane.Refusal{Class: ClassTalosMinorJump, Message: fmt.Sprintf(
-				"the release pins Talos %s, and node %s runs Talos %s, neither its minor release nor the one before, and Talos upgrades a node only from the minor release before, so no node changes",
+				"the release pins Talos %s, and node %s runs Talos %s, another minor release, which the zone-by-zone upgrade does not move, since the configuration it gives is written for the pinned minor release, so no node changes",
 				z.talos, name, n.TalosVersion)}
 		}
 		zones[n.Zone] = true

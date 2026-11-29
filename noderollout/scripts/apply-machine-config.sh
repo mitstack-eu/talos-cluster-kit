@@ -125,6 +125,23 @@ etcd_healthy() {
   return 1
 }
 
+# budgets_back waits, within UPGRADE_WAIT_SECONDS all told, for each disruption budget its controller has not yet read
+# or that can allow a disruption to allow one, since Talos's drain evicts past a budget once five minutes pass.
+budgets_back() {
+  local name=$1 deadline=$((SECONDS + upgrade_wait)) left budget
+  timeout "$node_wait" kubectl get poddisruptionbudgets -A -o json >"$work/budgets.json" ||
+    fail "listing the disruption budgets failed or did not answer within ${node_wait}s, so $name keeps its configuration and its Talos"
+  jq -r '.items[] | select((.status.observedGeneration // 0) < .metadata.generation
+      or (.status.desiredHealthy // 0) < (.status.expectedPods // 0))
+    | "\(.metadata.namespace)/\(.metadata.name)"' "$work/budgets.json" >"$work/budgets"
+  while read -r -u 4 budget; do
+    left=$((deadline - SECONDS))
+    { [ "$left" -gt 0 ] &&
+      kubectl wait --for=condition=DisruptionAllowed --timeout="${left}s" -n "${budget%%/*}" "pdb/${budget#*/}" >/dev/null; } ||
+      fail "the disruption budget $budget allows no disruption within ${upgrade_wait}s, so $name keeps its configuration and its Talos"
+  done 4<"$work/budgets"
+}
+
 apply_config() {
   local name=$1 address=$2
   timeout "$node_wait" talosctl -n "$address" apply-config --mode no-reboot --file "$work/$name.yaml" ||
@@ -172,6 +189,7 @@ main() {
     [ "$talos" = current ] || choose_installer "$name" "$address"
   done 3<<<"$nodes"
   while read -r -u 3 name address role config talos; do
+    budgets_back "$name"
     etcd_healthy "$control_planes" ||
       fail "$(cat "$work/etcd.reason"), so $name keeps its configuration and its Talos"
     [ "$config" = current ] || apply_config "$name" "$address"

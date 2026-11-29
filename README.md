@@ -266,7 +266,8 @@ in the cluster that keeps a repository's files applied to it, applies that
 directory through the cluster's own Application. The Job runs the tools image
 in `mitstack-node` with a Talos identity that holds `os:admin`. That is the only
 Talos role allowed to read a node's configuration, apply a new one and start an
-upgrade. The Job's Kubernetes identity may only read the Node objects. A release here is the tools
+upgrade. The Job's Kubernetes identity may only read the Node objects and the
+disruption budgets. A release here is the tools
 image's digest, which `noderollout.Release` reads. Each node's configuration
 sets the `mitstack.dev/machine-config` annotation on its Node object to the
 release it was rendered from, so the annotation tells which release a node
@@ -343,14 +344,20 @@ KubeletConfig document is refused with a plain error naming the kubelet, since
 its Kubernetes release is unread rather than another minor.
 
 A block likewise refuses a release whose Talos, the `TALOS_VERSION` that
-`tools/tools.env` pins, is neither a node's minor release nor the one after it,
-such as v1.16 against a node on v1.14, or v1.14 against a node on v1.15. Talos
-tests an upgrade only from the minor release before, and the rollout never
-moves a node back a minor release. The refusal's class is `talos-minor-jump`,
-and its reason names the pin, the node and the release it runs. A node on a
-later patch release of the pinned minor counts as behind and moves to the pin,
-as a node's kubelet does, which is how a release that pins an earlier kit's
-patch rolls it back.
+`tools/tools.env` pins, is another minor release than a node runs, such as
+v1.15 against a node on v1.14. The zone rollout moves patch releases only. The
+configuration it applies is written for the pinned minor's Talos contract, the
+set of settings and documents that release reads, and a node on another minor
+does not read them all. The refusal's class is `talos-minor-jump`, and its
+reason names the pin, the node and the release it runs. A node on a later patch
+release of the pinned minor counts as behind and moves to the pin, as a node's
+kubelet does. So a kit release that pins an earlier patch moves every node back
+to that patch.
+
+The block judges every node the newest report lists, not only the nodes its own
+state names, since a zone's Job changes every node that carries the zone's
+label. A node the block did not create is refused or counted behind like any
+other.
 
 A node that takes a replaced node's place boots from the snapshot an install
 built, so it runs that install's release until the rollout reaches it. A block
@@ -389,8 +396,16 @@ this order:
    before any node changes. Its pod failure policy fails the Job on that code
    without a retry, since a retry renders the same refusal.
 3. It changes one node at a time, the control-plane nodes first. Before each
-   node it follows Talos's watch of the etcd service until etcd reads healthy
-   on every control-plane node. It applies the node's configuration with
+   node it waits for every disruption budget to allow a disruption, within
+   `UPGRADE_WAIT_SECONDS` in all. A disruption budget caps how many of an
+   app's pods may be down at once, such as OpenBao's one of three. Talos's
+   drain before an upgrade honours a budget for only five minutes and then
+   reboots anyway, so the Job waits until the previous node's pods serve again.
+   It skips a budget that can never allow a disruption, since no drain keeps
+   it, and waits on one whose controller has not yet read it. A budget that
+   does not allow one in time stops the Job before that node, naming it. Next
+   it follows Talos's watch of the etcd service until etcd reads healthy on
+   every control-plane node. It applies the node's configuration with
    `talosctl apply-config --mode no-reboot` and follows `kubectl wait` until
    the node names the release and its kubelet runs the pinned Kubernetes. It
    then runs `talosctl upgrade` with the node's installer and follows

@@ -279,14 +279,12 @@ func TestConfig_RunnersPutsTheRunnerServicesInTheReleaseTheClusterRollsOutAndACo
 	}
 }
 
-// cloudPoolOf has the cluster's Cloud pool order at most most servers of the types it lists.
 func cloudPoolOf(types string, most int) robotclustertest.Option {
 	return func(e *robotclustertest.Env) {
 		e.Params["cloudPoolServerTypes"], e.Params["cloudPoolMax"] = types, fmt.Sprint(most)
 	}
 }
 
-// scaleSetMaxima is the most runners each scale set the cluster repository holds may run, by the scale set's name.
 func scaleSetMaxima(t *testing.T, e *robotclustertest.Env) map[string]int {
 	t.Helper()
 	maxima := map[string]int{}
@@ -307,7 +305,6 @@ func scaleSetMaxima(t *testing.T, e *robotclustertest.Env) map[string]int {
 	return maxima
 }
 
-// settledRunners is a cloud-only cluster running the shared pool's runners, settled and carrying its release.
 func settledRunners(t *testing.T, opts ...robotclustertest.Option) *robotclustertest.Env {
 	t.Helper()
 	e := robotclustertest.New(t, cloudOnlySub, append([]robotclustertest.Option{cloudOnly, withRunners(sharedPool)}, opts...)...)
@@ -361,7 +358,6 @@ func TestConfig_RunnersThatSetNoRoomRenderTheSmallScaleSetFromTheCloudPoolsRoomW
 	assert.Equal(t, 60, maxima["mitstack-ci"], "the small scale set's maximum, 20 cx43s of three small jobs each, among %v", maxima)
 }
 
-// reportMeasuring sends, a minute on, the node report that reads member's node offering pods allocatable.
 func reportMeasuring(e *robotclustertest.Env, member string, allocatable map[string]any) {
 	e.T.Helper()
 	report := e.Report()

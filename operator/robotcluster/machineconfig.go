@@ -17,6 +17,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/noderollout"
 	"github.com/mitstack-eu/talos-cluster-kit/pools"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
+	"github.com/mitstack-eu/talos-cluster-kit/rollout"
 )
 
 type nodeRollout struct {
@@ -66,7 +67,7 @@ func (c convergence) rolloutDue(ctx context.Context, due carriage, network contr
 	if len(c.plane.RolloutBlockers(ctx, c.state)) > 0 {
 		return nodeRollout{}, nil
 	}
-	return readRollout(ctx, c.plane, c.state, c.req.gh, due.release.ToolsImage, c.robotWorker())
+	return readRollout(ctx, c.plane, c.state, c.req.gh, due.release, c.robotWorker())
 }
 
 func (c convergence) robotWorker() string {
@@ -78,9 +79,9 @@ func (c convergence) robotWorker() string {
 
 // readRollout hands the release to one zone at a time: it keeps the rollout of the zone main holds until each node of
 // that zone runs the release's configuration, the pinned Kubernetes and the pinned Talos, then commits the next zone's
-// once the gate after the zone passes.
-func readRollout(ctx context.Context, p controlplane.Plane, st controlplane.State, gh *githubAccess, toolsImage, worker string) (nodeRollout, error) {
-	release, err := noderollout.Release(toolsImage)
+// once the gate after the zone passes. It judges OpenBao only on a cluster whose carried release runs it.
+func readRollout(ctx context.Context, p controlplane.Plane, st controlplane.State, gh *githubAccess, carried rollout.Release, worker string) (nodeRollout, error) {
+	release, err := noderollout.Release(carried.ToolsImage)
 	if err != nil {
 		return nodeRollout{}, err
 	}
@@ -113,7 +114,7 @@ func readRollout(ctx context.Context, p controlplane.Plane, st controlplane.Stat
 		}
 	}
 	if zone != "" && len(zones.behind[zone]) == 0 {
-		failed, err := zoneGate(ctx, gh, *read, noderollout.Path(release, zone))
+		failed, err := gh.zoneGate(ctx, *read, carried, noderollout.Path(release, zone))
 		if err != nil {
 			return nodeRollout{}, err
 		}
@@ -143,7 +144,7 @@ func readRollout(ctx context.Context, p controlplane.Plane, st controlplane.Stat
 	switch {
 	case holds && readable && applied && ran.Health == report.JobCompleted:
 		// A rerun records what serves as it starts, so what the first run took down would drop out of the gate.
-		failed, err := zoneGate(ctx, gh, *read, path)
+		failed, err := gh.zoneGate(ctx, *read, carried, path)
 		if err != nil {
 			return nodeRollout{}, err
 		}
@@ -170,7 +171,8 @@ func readRollout(ctx context.Context, p controlplane.Plane, st controlplane.Stat
 		r.problem += ", and the rollout is committed again once Argo CD prunes the release's earlier Job"
 		return r, nil
 	}
-	job, err := noderollout.Job(noderollout.Rollout{ToolsImage: toolsImage, Zone: zone, Nodes: len(zones.behind[zone]), Report: *read, StepStart: since, Guard: p.Guard})
+	job, err := noderollout.Job(noderollout.Rollout{ToolsImage: carried.ToolsImage, Zone: zone, Nodes: len(zones.behind[zone]), Report: *read,
+		StepStart: since, Guard: p.Guard, WithoutOpenBao: !carried.RunsOpenBao()})
 	if errors.Is(err, noderollout.ErrGateCannotPass) {
 		r.problem += ", and " + err.Error()
 		return r, nil

@@ -22,6 +22,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
 	"github.com/mitstack-eu/talos-cluster-kit/redundant"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
+	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 	"github.com/mitstack-eu/talos-cluster-kit/tools"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -176,7 +177,7 @@ func TestUpdate_GivesEachZoneInTurnTheReleasesConfigurationAndThePinnedTalosThro
 func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndTheFirstZonesForAKubernetesPatchBehind(t *testing.T) {
 	e := standingCluster(t)
 	reads := func(set func()) {
-		e.Earlier, e.EarlierTalos, e.Kubelets, e.Sealed = nil, nil, nil, ""
+		e.Earlier, e.EarlierTalos, e.Kubelets = nil, nil, nil
 		set()
 		e.Now = e.Now.Add(time.Minute)
 		e.ReportNodes()
@@ -252,24 +253,9 @@ func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndThe
 		assert.Empty(t, rollouts(e), "no rollout is written")
 	})
 
-	t.Run("WritesNoRolloutAndNamesTheCheckWhileTheGateAfterTheZoneWouldFailBeforeAnyNodeChanges", func(t *testing.T) {
-		reads(func() {
-			behind(e)
-			e.Sealed = "openbao-1"
-		})
-
-		obs := e.Observe()
-		e.EnsureOrWait("the subscribe while an OpenBao member reads sealed")
-
-		assert.Equal(t, contract.Unknown, obs.State, "the observe while the gate cannot pass")
-		assert.Contains(t, obs.StatusDetail, "openbao-1", "the observe names the sealed member")
-		assert.Contains(t, obs.StatusDetail, "zone "+first, "the observe names the zone")
-		assert.Empty(t, rollouts(e), "no zone starts while its gate would fail before any node changes")
-	})
-
 	// stray is a node the report lists in the first zone that the cluster does not name, which the zone's Job changes too.
 	strayIn := func(zone string, ready bool, machineConfig, talos string) {
-		e.Earlier, e.EarlierTalos, e.Kubelets, e.Sealed = nil, nil, nil, ""
+		e.Earlier, e.EarlierTalos, e.Kubelets = nil, nil, nil
 		body := e.Report()
 		body["nodes"] = append(body["nodes"].([]map[string]any), map[string]any{"name": "stray-node", "ready": ready,
 			"machineConfig": machineConfig, "zone": zone, "talosVersion": talos, "kubeletVersion": tools.Pin("KUBERNETES_VERSION")})
@@ -344,7 +330,7 @@ func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndThe
 	})
 
 	t.Run("NamesTheNodeTheNewestReportGivesNoZoneAndKeepsTheRollout", func(t *testing.T) {
-		e.Earlier, e.EarlierTalos, e.Kubelets, e.Sealed = nil, nil, nil, ""
+		e.Earlier, e.EarlierTalos, e.Kubelets = nil, nil, nil
 		path := noderollout.Path(e.Release(), first)
 		plant(e, path)
 		body := e.Report()
@@ -538,17 +524,96 @@ func TestUpdate_TakesOutARolloutWhoseJobCompletedWithANodeBehindAndCommitsItAgai
 
 func TestUpdate_KeepsARolloutWhoseJobCompletedWithANodeBehindAndNamesTheCheckWhileTheGateAgainstItsRecordFails(t *testing.T) {
 	e, missed := rolledOut(t)
-	e.Sealed = "openbao-1"
+	down := controlplane.ServersIn(e.ByRole(controlplane.RoleNode), controlplane.Locations[1])[0].Name
+	e.EtcdDown = down
 	e.Now = e.Now.Add(time.Minute)
 	e.ReportNodes()
 
 	obs := e.Observe()
-	e.EnsureOrWait("the subscribe while the rollout's first run left an OpenBao member sealed")
+	e.EnsureOrWait("the subscribe while the rollout's first run left an etcd member unhealthy")
 
 	assert.Contains(t, obs.StatusDetail, missed, "the observe names the node behind")
-	assert.Contains(t, obs.StatusDetail, "openbao-1", "the observe names what the first run left down")
+	assert.Contains(t, obs.StatusDetail, "etcd reads "+down+" not healthy", "the observe names what the first run left down")
 	assert.True(t, holds(e, noderollout.Path(e.Release(), first)),
 		"the rollout stays, so a rerun records no baseline without what the first run took down")
+}
+
+// unresolvedOpenBao is the OpenBao part of a runner pool's node report: the cluster runs no OpenBao, and its report
+// lists each member as a read that could not resolve the member's host.
+const unresolvedOpenBao = `{"leader":null,"members":[
+	{"name":"openbao-0","error":{"read":"sys/seal-status","stderr":"curl: (6) Could not resolve host: openbao-0.openbao-internal.openbao.svc\n","exitStatus":6},"active":null,"sealed":null,"initialized":null},
+	{"name":"openbao-1","error":{"read":"sys/seal-status","stderr":"curl: (6) Could not resolve host: openbao-1.openbao-internal.openbao.svc\n","exitStatus":6},"active":null,"sealed":null,"initialized":null},
+	{"name":"openbao-2","error":{"read":"sys/seal-status","stderr":"curl: (6) Could not resolve host: openbao-2.openbao-internal.openbao.svc\n","exitStatus":6},"active":null,"sealed":null,"initialized":null}]}`
+
+func TestUpdate_CommitsEachZonesRolloutInTurnToAClusterThatRunsNoOpenBaoWhoseReportListsEachOpenBaoMemberUnresolved(t *testing.T) {
+	e := standingCluster(t)
+	behind(e)
+	body := e.Report()
+	body["openbao"] = json.RawMessage(unresolvedOpenBao)
+	e.Now = e.Now.Add(time.Minute)
+	e.SendReport(body)
+
+	obs := e.Observe()
+	e.EnsureOrWait("the subscribe that writes the rollout of " + first)
+
+	assert.True(t, obs.Redrive, "the observe asks for the subscribe that writes the first zone's rollout: %s", obs.StatusDetail)
+	assert.NotContains(t, obs.StatusDetail, "OpenBao", "the observe of a cluster that runs no OpenBao judges none")
+	assert.Equal(t, []string{noderollout.Path(e.Release(), first)}, rollouts(e), "main holds the rollout of %s", first)
+	job := e.GitHub.RepoFiles(e.Repo())[noderollout.Path(e.Release(), first)]
+	assert.Contains(t, job, "name: "+noderollout.JobName(e.Release(), first), "the rollout of %s holds its zone's Job", first)
+
+	e.Now = e.Now.Add(time.Minute)
+	e.Progress()
+	body = e.Report()
+	body["openbao"] = json.RawMessage(unresolvedOpenBao)
+	e.Now = e.Now.Add(time.Minute)
+	e.SendReport(body)
+	e.EnsureOrWait("the subscribe that writes the rollout of " + controlplane.Locations[1])
+	assert.Equal(t, []string{noderollout.Path(e.Release(), controlplane.Locations[1])}, rollouts(e),
+		"the gate after %s judges no OpenBao member, so the next zone starts", first)
+}
+
+// hostingCluster is standingCluster on a cluster that hosts the platform.
+func hostingCluster(t *testing.T) *robotclustertest.Env {
+	t.Helper()
+	_, recipient := testutil.Recipient(t)
+	return standingCluster(t, robotclustertest.WithParams(map[string]string{
+		robotcluster.ParamHostsPlatform: "true", robotcluster.ParamRecipient: string(recipient),
+	}))
+}
+
+func TestUpdate_OfAClusterThatHostsThePlatformStartsNoZoneWhileAnOpenBaoMemberReadsSealedAndHoldsTheNextZoneWhileOneDoesAfterIt(t *testing.T) {
+	e := hostingCluster(t)
+	release := e.Release()
+	behind(e)
+	e.Sealed = "openbao-1"
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+
+	before := e.Observe()
+	e.EnsureOrWait("the subscribe while an OpenBao member reads sealed before any node changes")
+
+	assert.Contains(t, before.StatusDetail, "OpenBao reads openbao-1 not unsealed", "the observe names the sealed member")
+	assert.Contains(t, before.StatusDetail, "zone "+first, "the observe names the zone")
+	assert.Empty(t, rollouts(e), "no zone starts while an OpenBao member reads sealed")
+
+	e.Sealed = ""
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+	e.EnsureOrWait("the subscribe that writes the rollout of " + first)
+	require.Equal(t, []string{noderollout.Path(release, first)}, rollouts(e), "main holds the rollout of %s once OpenBao reads unsealed", first)
+	e.Now = e.Now.Add(time.Minute)
+	e.Progress()
+	e.Sealed = "openbao-1"
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+
+	after := e.Observe()
+	e.EnsureOrWait("the subscribe while the gate after " + first + " fails")
+
+	assert.Contains(t, after.StatusDetail, "the next zone waits for the gate after it: OpenBao reads openbao-1 not unsealed",
+		"the observe names the check the gate after the zone fails")
+	assert.Equal(t, []string{noderollout.Path(release, first)}, rollouts(e), "main keeps the rollout of %s and holds none of the next zone", first)
 }
 
 func TestUpdate_KeepsTheRolloutAndNamesTheReportWhileTheNewestReportCarriesNoHealthOfWhatArgoCDApplied(t *testing.T) {

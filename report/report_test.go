@@ -490,6 +490,7 @@ func TestReport_NamesEachOpenBaoMembersSealStateTheActiveOneAndEachReadThatFaile
 			[]any{member("openbao-0", false, true), unread("openbao-1", 124)}, "openbao-0"},
 		"one member answers JSON that is not an object": {[]openBaoMember{{active: true}, {seal: "[1]"}},
 			[]any{member("openbao-0", false, true), unread("openbao-1", 0)}, "openbao-0"},
+		"the cluster runs no OpenBao": {nil, []any{}, nil},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -514,7 +515,11 @@ func TestManifests_PointsTheReportAtEachOpenBaoPodByANameItsCertificateHoldsTrus
 	require.NoError(t, err)
 	tls := testutil.Documents(t, testutil.Manifest(t, "mitstack-hosting-tls", set.Served).Bytes)
 	statefulSet := testutil.Kind(testutil.Documents(t, testutil.Manifest(t, "openbao", set.Served).Bytes), "StatefulSet")[0]
-	job, labels, container := cronJob(t, manifests(t, reportURL), "mitstack-node-report")
+	in := inputs(reportURL)
+	in.OpenBao = true
+	rendered, err := report.Manifests(in)
+	require.NoError(t, err)
+	job, labels, container := cronJob(t, rendered, "mitstack-node-report")
 	env := testutil.ContainerEnv(t, container)
 	endpoints := map[string]testutil.CiliumEndpoint{
 		"OpenBao":    testutil.Endpoint("openbao", nil, map[string]string{"app.kubernetes.io/name": "openbao", "component": "server"}),

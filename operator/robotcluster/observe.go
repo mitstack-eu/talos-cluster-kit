@@ -444,7 +444,7 @@ func readRelease(ctx context.Context, d contract.Desired, p controlplane.Plane, 
 		if applied, problem, err = repo.gh.readBack(ctx, d, release); err != nil || problem != "" {
 			return "", problem, err
 		}
-		r, err := readRollout(ctx, p, st, repo.gh, release.ToolsImage, worker)
+		r, err := readRollout(ctx, p, st, repo.gh, release, worker)
 		var refused *handler.Refused
 		if err = refusal(err); errors.As(err, &refused) {
 			return "", "the release's machine configuration rollout is refused with " + refused.Class + ": " + refused.Detail, nil

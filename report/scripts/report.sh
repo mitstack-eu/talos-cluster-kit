@@ -1388,7 +1388,7 @@ main() {
   : "${REPORT_URL:?names the report endpoint of the platform}" "${SUBSCRIPTION_ID:?names the subscription}" "${HOST_IP:?names the node this pod runs on}"
   : "${MESH_PROBE_URL:?names the target of the mesh probe}" "${MESH_PROBE_ANSWER:?names what the target answers}"
   : "${MESH_PROBE_IDENTITY:?names the SPIFFE identity of the target}" "${MESH_PROBE_CONFIGMAP:?names the ConfigMap of the outside probe}"
-  : "${OPENBAO_MEMBERS:?names each OpenBao member and its URL}" "${OPENBAO_CA_FILE:?names the authority that signs the OpenBao certificate}"
+  : "${OPENBAO_MEMBERS?names each OpenBao member and its URL, or none on a cluster that runs no OpenBao}" "${OPENBAO_CA_FILE:?names the authority that signs the OpenBao certificate}"
   : "${ARGOCD_URL:?names the URL of the Argo CD server}" "${EGRESS_URL:?names where the egress reading opens a TLS connection}"
   : "${GATEWAYS?names the address of each gateway}"
   local token_file=${REPORT_TOKEN_FILE:-/var/run/mitstack/token} status=0

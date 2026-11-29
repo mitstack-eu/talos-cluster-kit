@@ -5,13 +5,11 @@ package controlplane
 import (
 	"context"
 	"net/netip"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/gateway"
-	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 )
 
 const (
@@ -69,44 +67,6 @@ func (p Plane) ClusterComponents(enrolmentToken string) (components.Set, error) 
 func (p Plane) BuildSet(ctx context.Context, now time.Time, enrolmentToken string) (components.Set, error) {
 	set, _, err := p.buildSet(ctx, now, enrolmentToken)
 	return set, err
-}
-
-// SwapMintedSecrets makes every install mint s, so a test holds the cluster's keys at one draw.
-func SwapMintedSecrets(t testing.TB, s *nodeconfig.Secrets) {
-	t.Helper()
-	old := mintSecrets
-	mintSecrets = func(time.Time) (*nodeconfig.Secrets, error) { return s, nil }
-	t.Cleanup(func() { mintSecrets = old })
-}
-
-// declaredMintSecrets is the minter the package declares, read before TestMain shares one bundle.
-var declaredMintSecrets = mintSecrets
-
-// MintDeclaredSecrets makes every install in t mint with the minter the package declares.
-func MintDeclaredSecrets(t testing.TB) {
-	t.Helper()
-	old := mintSecrets
-	mintSecrets = declaredMintSecrets
-	t.Cleanup(func() { mintSecrets = old })
-}
-
-// ShareMintedSecrets makes every install in the test binary read one bundle per start time, minted on first use and
-// never written, since minting a bundle's RSA keys dominates a render under the race detector.
-func ShareMintedSecrets() {
-	var mu sync.Mutex
-	minted := map[time.Time]*nodeconfig.Secrets{}
-	mintSecrets = func(now time.Time) (*nodeconfig.Secrets, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		if s, ok := minted[now]; ok {
-			return s, nil
-		}
-		s, err := nodeconfig.NewSecrets(now)
-		if err == nil {
-			minted[now] = s
-		}
-		return s, err
-	}
 }
 
 // GatewayListDigest is the digest of the list every gateway of the plane mirrors, which a gateway carries as its label.

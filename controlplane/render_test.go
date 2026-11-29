@@ -699,7 +699,9 @@ func TestPlane_EveryServerOfAnInstallKeepsTheUserDataReserveWithTheLongestProofS
 	cryptotest.SetGlobalRandom(t, heldKeySeed)
 	keys, err := nodeconfig.NewSecrets(testStart)
 	require.NoError(t, err)
-	controlplane.SwapMintedSecrets(t, keys)
+	heldKeys := func(h *harness) {
+		h.plane.MintSecrets = func(time.Time) (*nodeconfig.Secrets, error) { return keys, nil }
+	}
 	// The hosting fixtures mint their keys on first use in the binary, which would shift the first hosting install's draws.
 	testutil.Recipient(t)
 	testutil.WriteKey(t)
@@ -720,7 +722,7 @@ func TestPlane_EveryServerOfAnInstallKeepsTheUserDataReserveWithTheLongestProofS
 		t.Run(tc.name, func(t *testing.T) {
 			cryptotest.SetGlobalRandom(t, heldDrawSeed)
 			opts := append([]func(*harness){sequential}, tc.opts...)
-			h := newHarness(t, append(opts, longestProofScript, longestSignerList)...)
+			h := newHarness(t, append(opts, heldKeys, longestProofScript, longestSignerList)...)
 
 			require.NoError(t, h.converge())
 
@@ -956,10 +958,9 @@ func TestPlane_InstallsWithTheKeysItsMintSecretsReturnsMintedOnce(t *testing.T) 
 }
 
 func TestPlane_ThatSetsNoMintSecretsMintsNewKeysForEachInstall(t *testing.T) {
-	controlplane.MintDeclaredSecrets(t)
 	var keys [][]byte
 	for range 2 {
-		h := newHarness(t, sequential)
+		h := newHarness(t, sequential, func(h *harness) { h.plane.MintSecrets = nil })
 		require.NoError(t, h.converge())
 		require.Len(t, h.installed, 1)
 		b, err := h.installed[0].Secrets.Bytes()

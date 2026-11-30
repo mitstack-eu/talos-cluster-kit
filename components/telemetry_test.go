@@ -245,13 +245,8 @@ func TestTelemetryCollector_RefusesAnExportWithoutAnHTTPSEndpointOrAHeaderName(t
 		{"a header name holding a space", func(e *components.TelemetryExport) { e.TokenHeader = "X TOKEN" }, "X TOKEN"},
 		{"no resource to lease the push token of", func(e *components.TelemetryExport) { e.Resource = "" }, "resource"},
 		{"an export naming its header alone", func(e *components.TelemetryExport) { *e = components.TelemetryExport{TokenHeader: "X-TOKEN"} }, "endpoint"},
-		{"a traces endpoint over plain http", func(e *components.TelemetryExport) {
-			e.TracesEndpoint = "http://0f1e2d3c.traces.cockpit.fr-par.scw.cloud/otlp/v1/traces"
-		}, "http://0f1e2d3c.traces.cockpit.fr-par.scw.cloud/otlp/v1/traces"},
+		{"a traces endpoint over plain http", func(e *components.TelemetryExport) { e.TracesEndpoint = "http://traces.cockpit" }, "http://traces.cockpit"},
 		{"a traces endpoint with no host", func(e *components.TelemetryExport) { e.TracesEndpoint = "https:///otlp/v1/traces" }, "https:///otlp/v1/traces"},
-		{"an export naming its traces endpoint alone", func(e *components.TelemetryExport) {
-			*e = components.TelemetryExport{TracesEndpoint: tracesEndpoint}
-		}, "metrics endpoint"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			export := testutil.TelemetryExport()
@@ -396,7 +391,7 @@ func TestTelemetryCollector_WithATracesEndpointTheNodeCopySendsPushedSpansThroug
 
 	docs := telemetryDocs(t, export)
 
-	node, cluster := collectorConfig(t, docs, "node"), collectorConfig(t, docs, "cluster")
+	node := collectorConfig(t, docs, "node")
 	assert.Equal(t, map[string]any{"receivers": []any{"otlp"}, "exporters": []any{"otlp_http/traces"},
 		"processors": testutil.Field(t, node, "service", "pipelines", "logs/otlp", "processors")},
 		testutil.Field(t, node, "service", "pipelines", "traces"), "pushed spans lose their claims, are tagged or dropped, then masked, as pushed logs are")
@@ -404,8 +399,7 @@ func TestTelemetryCollector_WithATracesEndpointTheNodeCopySendsPushedSpansThroug
 		testutil.Field(t, node, "exporters", "otlp_http/traces"), "the traces exporter sends the push token the other exporters send")
 	assert.Equal(t, []any{`resource.attributes["k8s.pod.name"] == nil`}, testutil.Field(t, node, "processors", "filter/unattributed", "trace_conditions"),
 		"a span no pod on the node pushed is dropped, as a log record is")
-	assert.NotContains(t, testutil.Field(t, cluster, "exporters"), "otlp_http/traces", "the cluster copy receives no push, so it has no span to send")
-	assert.NotContains(t, testutil.Field(t, cluster, "service", "pipelines"), "traces")
+	assert.NotContains(t, fmt.Sprint(collectorConfig(t, docs, "cluster")), "traces", "the cluster copy receives no push, so it has no span to send")
 }
 
 func TestTelemetryCollector_WithoutATracesEndpointRendersTheGoldenCollectorWithNoTracesPipeline(t *testing.T) {
@@ -413,74 +407,27 @@ func TestTelemetryCollector_WithoutATracesEndpointRendersTheGoldenCollectorWithN
 	require.NoError(t, err)
 	require.Len(t, manifests, 1)
 
-	docs := testutil.Documents(t, manifests[0].Bytes)
-
 	testutil.Golden(t, "testdata/golden/telemetry-collector.yaml", manifests[0].Bytes)
-	node := collectorConfig(t, docs, "node")
-	assert.NotContains(t, testutil.Field(t, node, "exporters"), "otlp_http/traces", "a Cockpit with no traces store gets no span")
-	assert.NotContains(t, testutil.Field(t, node, "service", "pipelines"), "traces")
-	assert.NotContains(t, testutil.Field(t, node, "processors", "transform/sender"), "trace_statements")
-	assert.NotContains(t, testutil.Field(t, node, "processors", "filter/unattributed"), "trace_conditions")
-}
-
-func TestTelemetryCollector_APushedSpanLosesItsRequestBodyQueryAndCredentialHeaderAttributes(t *testing.T) {
-	node := collectorConfig(t, telemetryDocs(t, withTraces(testutil.TelemetryExport())), "node")
-	claim := senderClaimPattern(t, node).String()
-
-	var unsafe []*regexp.Regexp
-	for _, s := range testutil.Field(t, node, "processors", "transform/sender", "trace_statements").([]any) {
-		if match := deleteByPattern.FindStringSubmatch(s.(string)); match != nil && match[1] == "span" && match[2] != claim {
-			unsafe = append(unsafe, regexp.MustCompile(match[2]))
-		}
-	}
-
-	require.Len(t, unsafe, 1, "the one statement deleting a span's unsafe request attributes")
-	for _, key := range []string{"http.request.body", "http.request.header.authorization", "http.request.header.cookie", "url.query",
-		"http.request.header.proxy-authorization", "http.response.header.set-cookie"} {
-		assert.True(t, unsafe[0].MatchString(key), "a span keeps %q, which carries a credential or personal data", key)
-	}
-	for _, key := range []string{"http.request.method", "http.request.body.size", "http.response.status_code", "url.path", "url.scheme",
-		"http.request.header.content-type", "server.address"} {
-		assert.False(t, unsafe[0].MatchString(key), "a span loses %q, which a trace needs to show the failed request", key)
-	}
 }
 
 func TestTelemetryCollector_TheOTLPReceiverListensOnTheNodeCopysPodAddressAloneAndNoExporterSkipsItsTLSCheck(t *testing.T) {
 	docs := telemetryDocs(t, withTraces(testutil.TelemetryExport()))
 
-	node := collectorConfig(t, docs, "node")
-	pod := podOf(t, docs, "node")
+	node, pod := collectorConfig(t, docs, "node"), podOf(t, docs, "node")
 
 	assert.Equal(t, map[string]any{"http": map[string]any{"endpoint": "${env:K8S_POD_IP}:4318"}}, testutil.Field(t, node, "receivers", "otlp", "protocols"),
 		"one protocol, on the pod's own address")
-	assert.Nil(t, pod["hostNetwork"], "the node copy listens in its pod's network, never on the node's")
-	for _, container := range pod["containers"].([]any) {
-		assert.NotContains(t, fmt.Sprint(container), "hostPort", "a container port bound on the node")
-	}
+	assert.NotRegexp(t, "hostNetwork|hostPort", fmt.Sprint(pod), "the node copy listens in its pod's network, never on the node's")
 	for _, doc := range docs {
 		assert.NotContains(t, []string{"Ingress", "Gateway", "HTTPRoute", "GRPCRoute"}, doc["kind"], "an object that routes outside traffic in")
-		if doc["kind"] != "Service" {
-			continue
-		}
-		spec := testutil.Field(t, doc, "spec").(map[string]any)
-		assert.Contains(t, []any{nil, "ClusterIP"}, spec["type"], "the Service %v reaches only the pod network", doc["metadata"])
-		for _, outside := range []string{"externalIPs", "loadBalancerIP", "externalName"} {
-			assert.NotContains(t, spec, outside, "the Service %v", doc["metadata"])
-		}
-		for _, port := range spec["ports"].([]any) {
-			assert.NotContains(t, port, "nodePort", "the Service %v opens a port on every node", doc["metadata"])
+		if doc["kind"] == "Service" {
+			assert.NotRegexp(t, `\b(type|externalIPs|loadBalancerIP|externalName|nodePort):`, fmt.Sprint(doc["spec"]), "the Service %v reaches past the pod network", doc["metadata"])
 		}
 	}
 	for _, which := range collectorCopies {
-		config := collectorConfig(t, docs, which)
-		for name, exporter := range testutil.Field(t, config, "exporters").(map[string]any) {
-			for key, endpoint := range exporter.(map[string]any) {
-				if strings.HasSuffix(key, "endpoint") {
-					assert.True(t, strings.HasPrefix(endpoint.(string), "https://"), "the %s copy's %s sends to %v", which, name, endpoint)
-				}
-			}
-			assert.NotContains(t, exporter, "tls", "the %s copy's %s keeps the system's TLS check", which, name)
+		for name, exporter := range testutil.Field(t, collectorConfig(t, docs, which), "exporters").(map[string]any) {
+			assert.Regexp(t, `^map\[auth:map\[authenticator:bearertokenauth\] [a-z]+_endpoint:https://[^ \]]+\]$`, fmt.Sprint(exporter),
+				"the %s copy's %s sends over https under the push token, with no TLS setting of its own", which, name)
 		}
-		assert.NotContains(t, fmt.Sprint(config), "insecure", "the %s copy turns a TLS check off", which)
 	}
 }

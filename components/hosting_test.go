@@ -245,6 +245,48 @@ func TestHosting_LetsTheCollectorsClusterCopyAloneReachOpenBaosMetricsListenerAn
 	}
 }
 
+func TestHosting_LetsEveryPodInAnAppsNamespacePushToTheCollectorsNodeCopyOnItsOTLPPortAlone(t *testing.T) {
+	set := hostingSet(t, testutil.HostingInputs(t))
+	collector := collectorDocs(t, set, testutil.TelemetryExport())
+	port := testutil.Field(t, testutil.Named(t, collector, "Service", "mitstack-telemetry-otlp"), "spec", "ports", "0", "targetPort")
+	pods := map[string]testutil.CiliumEndpoint{"an app pod": sliceEndpoints["app"], "a database slice's pod": sliceEndpoints["instance"],
+		"kube-dns": testutil.Endpoint("kube-system", nil, map[string]string{"k8s-app": "kube-dns"}), "a cert-manager pod": testutil.Endpoint("cert-manager", nil, nil)}
+	for _, which := range collectorCopies {
+		pods["the Collector's "+which+" copy"] = testutil.Endpoint("kube-system", nil, testutil.Labels(t, podTemplate(t, collector, which), "metadata", "labels"))
+	}
+	flows := namedDocument(t, testutil.Manifest(t, "mitstack-hosting-flows", set.Served), "CiliumClusterwideNetworkPolicy", "mitstack-hosting-flows")
+	push := fmt.Sprintf("egress with the Collector's node copy on %v/TCP", port)
+
+	for _, pod := range []string{"an app pod", "a database slice's pod"} {
+		assert.Equal(t, []string{push}, testutil.Grants(t, flows, pods, pod), "what the hosting flows add to the slice's own policies for %s", pod)
+	}
+	assert.NotContains(t, testutil.Grants(t, flows, pods, "a cert-manager pod"), push, "a system namespace has no app to trace")
+	assert.Contains(t, string(manifest(t, "mitstack-generate-default-deny").Bytes), "'kube-system'", "kube-system gets no mitstack-default-deny")
+	for _, m := range append(slices.Clone(set.Served), set.Inline...) {
+		for _, policy := range testutil.Documents(t, m.Bytes) {
+			if !strings.HasPrefix(fmt.Sprint(policy["kind"]), "Cilium") {
+				continue
+			}
+			for _, spec := range append(listed(policy["specs"]), policy["spec"]) {
+				s, _ := spec.(map[string]any)
+				if denies, set := listedMap(s["enableDefaultDeny"])["ingress"].(bool); s != nil && (denies || !set) {
+					assert.False(t, pods["the Collector's node copy"].SelectedBy(t, s["endpointSelector"]), "%s selects the Collector, which would refuse every caller it does not name", testutil.Field(t, policy, "metadata", "name"))
+				}
+			}
+		}
+	}
+}
+
+func listed(v any) []any {
+	l, _ := v.([]any)
+	return l
+}
+
+func listedMap(v any) map[string]any {
+	m, _ := v.(map[string]any)
+	return m
+}
+
 func secretForms(value []byte) []string {
 	forms := []string{string(value), base64.StdEncoding.EncodeToString(value), hex.EncodeToString(value)}
 	for _, line := range strings.Split(string(value), "\n") {

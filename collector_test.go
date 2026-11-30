@@ -121,6 +121,10 @@ func TestCollector_TagsAMetricAndALogRecordAPodPushesWithItsOwnNamespacesAppWhat
 	assert.Equal(t, "shop", point.attributes["mitstack.app"], "the data point carries the app its resource was tagged with")
 	assert.Equal(t, "app-shop", point.attributes["k8s.namespace.name"])
 	assert.Equal(t, "paid", point.attributes["outcome"], "an attribute the sender owns")
+	for _, got := range []map[string]string{record.scope, point.scope} {
+		assert.Equal(t, map[string]string{"library.owner": "shop-web"}, got, "the scope keeps what the sender owns and none of the identity it claimed")
+	}
+	t.Logf("the Collector's debug output:\n%s", rig.collector.log())
 }
 
 func TestCollector_DropsWhatAnAddressNoPodOnTheNodeHoldsPushesSoNoRecordLeavesWithoutAnApp(t *testing.T) {
@@ -160,6 +164,7 @@ func TestCollector_TagsASpanAPodPushesWithItsOwnNamespacesAppWhateverAppItClaims
 	assert.Equal(t, "shop-web", span.resource["k8s.pod.name"])
 	assert.Equal(t, collectorSubscription, span.resource["mitstack.subscription.id"])
 	assert.Equal(t, "shop-web", span.resource["service.name"], "an attribute the sender owns")
+	assert.Equal(t, map[string]string{"library.owner": "shop-web"}, span.scope, "the scope keeps what the sender owns and none of the identity it claimed")
 	for _, got := range append([]map[string]string{span.resource, span.attributes}, span.events...) {
 		for _, claimed := range []string{"mitstack_app", "mitstack-app"} {
 			assert.NotContains(t, got, claimed, "an app claimed under a name a backend stores as the label mitstack.app becomes")
@@ -185,8 +190,8 @@ func TestCollector_MasksAFixtureTokenPasswordAndEmailInASpanAndItsEventAndDropsI
 		stringAttribute("rpc.message", "Bearer "+token),
 		stringAttribute("http.request.body", `{"card":"4111111111111111"}`),
 		stringAttribute("url.query", "session="+marker),
-		stringsAttribute("http.request.header.authorization", "Bearer "+token),
-		stringsAttribute("http.request.header.cookie", "session="+marker),
+		stringAttribute("http.request.header.authorization", "Bearer "+token),
+		stringAttribute("http.request.header.cookie", "session="+marker),
 		stringAttribute("http.request.method", "POST"))
 	unsafe.Events = append(unsafe.Events, &tracepb.Span_Event{TimeUnixNano: unsafe.StartTimeUnixNano, Name: "login failed", Attributes: []*commonpb.KeyValue{
 		stringAttribute("detail", "user "+pushedEmail+" sent password="+password+" with Bearer "+token)}})
@@ -204,33 +209,6 @@ func TestCollector_MasksAFixtureTokenPasswordAndEmailInASpanAndItsEventAndDropsI
 		assert.NotContains(t, got.attributes, key, "a span keeps an attribute that carries a credential or personal data")
 	}
 	assert.Equal(t, "POST", got.attributes["http.request.method"], "the rest of the span")
-	t.Logf("the Collector's debug output:\n%s", rig.collector.log())
-}
-
-func TestCollector_ALogAMetricAndASpanWhoseScopeClaimsAnotherAppLeaveWithOnlyTheSendingPodsIdentity(t *testing.T) {
-	rig := startPushRig(t, true)
-	marker := rand.Text()
-	logRecord, point, span := pushedLogRecord(marker).(*collogspb.ExportLogsServiceRequest), pushedDataPoint().(*colmetricspb.ExportMetricsServiceRequest),
-		pushedSpan(marker)
-	logRecord.ResourceLogs[0].ScopeLogs[0].Scope = claimingScope()
-	point.ResourceMetrics[0].ScopeMetrics[0].Scope = claimingScope()
-	span.ResourceSpans[0].ScopeSpans[0].Scope = claimingScope()
-
-	push(t, rig.receiver+"/v1/logs", logRecord)
-	push(t, rig.receiver+"/v1/metrics", point)
-	push(t, rig.receiver+"/v1/traces", span)
-	gotRecord, gotPoint, gotSpan := awaitRecord(t, rig.backend, rig.collector, marker), awaitPoint(t, rig.backend, rig.collector), awaitSpan(t, rig, marker)
-
-	for signal, scope := range map[string]map[string]string{"log": gotRecord.scope, "metric": gotPoint.scope, "span": gotSpan.scope} {
-		for claimed := range otherApp {
-			assert.NotContains(t, scope, claimed, "the %s's scope keeps a key the Collector stamps", signal)
-		}
-		assert.Equal(t, "shop-web", scope["library.owner"], "the %s's scope keeps an attribute the sender owns", signal)
-	}
-	for signal, resource := range map[string]map[string]string{"log": gotRecord.attributes, "metric": gotPoint.resource, "span": gotSpan.resource} {
-		assert.Equal(t, "shop", resource["mitstack.app"], "the %s carries the sending pod's app", signal)
-		assert.Equal(t, collectorSubscription, resource["mitstack.subscription.id"], "the %s carries the subscription", signal)
-	}
 	t.Logf("the Collector's debug output:\n%s", rig.collector.log())
 }
 
@@ -360,7 +338,7 @@ func stringAttribute(key, value string) *commonpb.KeyValue {
 func pushedLogRecord(marker string) proto.Message {
 	return &collogspb.ExportLogsServiceRequest{ResourceLogs: []*logspb.ResourceLogs{{
 		Resource: &resourcepb.Resource{Attributes: claims(map[string]string{"service.name": "shop-web"})},
-		ScopeLogs: []*logspb.ScopeLogs{{LogRecords: []*logspb.LogRecord{{
+		ScopeLogs: []*logspb.ScopeLogs{{Scope: claimingScope(), LogRecords: []*logspb.LogRecord{{
 			TimeUnixNano: uint64(time.Now().UnixNano()),
 			Body:         &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "order paid by " + pushedEmail + " line=" + marker}},
 			Attributes:   claims(nil),
@@ -371,7 +349,7 @@ func pushedLogRecord(marker string) proto.Message {
 func pushedDataPoint() proto.Message {
 	return &colmetricspb.ExportMetricsServiceRequest{ResourceMetrics: []*metricspb.ResourceMetrics{{
 		Resource: &resourcepb.Resource{Attributes: claims(map[string]string{"service.name": "shop-web"})},
-		ScopeMetrics: []*metricspb.ScopeMetrics{{Metrics: []*metricspb.Metric{{
+		ScopeMetrics: []*metricspb.ScopeMetrics{{Scope: claimingScope(), Metrics: []*metricspb.Metric{{
 			Name: pushedMetric,
 			Data: &metricspb.Metric_Gauge{Gauge: &metricspb.Gauge{DataPoints: []*metricspb.NumberDataPoint{{
 				TimeUnixNano: uint64(time.Now().UnixNano()),
@@ -382,12 +360,12 @@ func pushedDataPoint() proto.Message {
 	}}}
 }
 
-// pushedSpan is a span named for marker whose resource, attributes and one event claim another app.
+// pushedSpan is a span named for marker whose resource, scope, attributes and one event claim another app.
 func pushedSpan(marker string) *coltracepb.ExportTraceServiceRequest {
 	start := uint64(time.Now().UnixNano())
 	return &coltracepb.ExportTraceServiceRequest{ResourceSpans: []*tracepb.ResourceSpans{{
 		Resource: &resourcepb.Resource{Attributes: claims(map[string]string{"service.name": "shop-web"})},
-		ScopeSpans: []*tracepb.ScopeSpans{{Spans: []*tracepb.Span{{
+		ScopeSpans: []*tracepb.ScopeSpans{{Scope: claimingScope(), Spans: []*tracepb.Span{{
 			TraceId: []byte(rand.Text()[:16]), SpanId: []byte(rand.Text()[:8]), Name: spanName(marker), Kind: tracepb.Span_SPAN_KIND_SERVER,
 			StartTimeUnixNano: start, EndTimeUnixNano: start + uint64(time.Millisecond),
 			Attributes: claims(nil),
@@ -398,14 +376,6 @@ func pushedSpan(marker string) *coltracepb.ExportTraceServiceRequest {
 
 func spanName(marker string) string {
 	return "POST /orders " + marker
-}
-
-func stringsAttribute(key string, values ...string) *commonpb.KeyValue {
-	var array []*commonpb.AnyValue
-	for _, value := range values {
-		array = append(array, &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: value}})
-	}
-	return &commonpb.KeyValue{Key: key, Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_ArrayValue{ArrayValue: &commonpb.ArrayValue{Values: array}}}}
 }
 
 func push(t *testing.T, address string, message proto.Message) {

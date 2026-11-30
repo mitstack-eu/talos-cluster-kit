@@ -59,6 +59,10 @@ spec:
         - key: node-role.kubernetes.io/control-plane
           operator: Exists
           effect: NoSchedule
+        # A rollout may leave every remaining control-plane node cordoned until it finishes.
+        - key: node.kubernetes.io/unschedulable
+          operator: Exists
+          effect: NoSchedule
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532

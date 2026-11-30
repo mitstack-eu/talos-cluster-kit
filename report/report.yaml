@@ -256,6 +256,13 @@ tolerations:
   - key: node-role.kubernetes.io/control-plane
     operator: Exists
     effect: NoSchedule
+{{- /* A sole control-plane node stays cordoned until a rollout uncordons it, which the operator commits only on a
+fresh report. The watcher runs on, so it waits out a cordon, and a drain moves it off the node Talos reboots. */}}
+{{- if not .Watch }}
+  - key: node.kubernetes.io/unschedulable
+    operator: Exists
+    effect: NoSchedule
+{{- end }}
 securityContext:
   runAsNonRoot: true
   runAsUser: 65532

@@ -98,6 +98,10 @@ spec:
             - key: {{ .ControlPlaneLabel }}
               operator: Exists
               effect: NoSchedule
+            # A sole control-plane node stays cordoned until its rollout uncordons it, and the runners need a token meanwhile.
+            - key: node.kubernetes.io/unschedulable
+              operator: Exists
+              effect: NoSchedule
           affinity:
             nodeAffinity:
               requiredDuringSchedulingIgnoredDuringExecution:

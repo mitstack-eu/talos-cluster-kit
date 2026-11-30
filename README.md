@@ -1160,6 +1160,23 @@ only on control-plane nodes, since each reads etcd through the Talos API of
 the node it runs on. Every other pod, Argo CD and the registration Job among
 them, waits Pending until a worker joins.
 
+A cordoned node carries a second taint, `node.kubernetes.io/unschedulable`,
+which a drain sets before it evicts the node's pods. Every Job and CronJob
+the kit runs on control-plane nodes tolerates it: the node report, the
+security scan, the topology labeller, the runner token lease, the etcd member
+removal Job, a Cloud worker's replacement Jobs and the rollout Job. The
+reason is a cluster with one control-plane node. Its node stays cordoned until
+the rollout Job uncordons it, and the plane commits that Job only after a
+fresh report reads every node. A report that could not run there would hold
+the cluster cordoned for good.
+
+The report's watcher and the cluster's telemetry collector are Deployments,
+which run on, and they wait for the cordon to lift. A drain then moves them to
+another control-plane node, never back onto the node Talos is about to
+reboot, and on a sole control-plane node they wait Pending until the uncordon.
+A scheduled run that lands on a node the drain has just emptied is ended by
+the reboot, and the CronJob's next run follows.
+
 A cluster that hosts the platform keeps its stores on the control plane and
 its web traffic on the workers. OpenBao's three members tolerate the taint,
 and the local volumes the hosting set pins to the control-plane nodes keep one

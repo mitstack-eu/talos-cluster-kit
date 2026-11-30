@@ -3336,17 +3336,21 @@ that a record passes through between the receiver and the exporter. Pushed
 records run through pipelines of their own, `logs/otlp` and `metrics/otlp`, in
 four steps:
 
-1. `transform/sender` deletes each attribute the Collector stamps itself from
-   the sending pod and the subscription. Those are every attribute whose name
-   is `k8s` followed by any character but a letter or a digit, and
-   `mitstack.app` and `mitstack.subscription.id` under any such separator, as
-   `mitstack_app` or `mitstack-subscription-id`. It does so on the resource,
-   on each log record and on each data point. The next step keeps any value it
-   finds, so a claim left in place would stand. A classic Prometheus label
-   name holds only letters, digits and underscores, so a backend may turn each
-   spelling into the label `mitstack_app`, and a claim under any of them would
-   reach the same label. Every other attribute passes untouched, so an app's
-   own `mitstack.lifecycle.operation` reaches the backend as the app sent it.
+1. `transform/sender` deletes each attribute the Collector stamps itself, on
+   the resource, on each log record and on each data point. A record's
+   identity comes from the pod that sent it, never from what the record
+   claims. The next step keeps any value it finds, so a claim left in place
+   would stand. The deleted attributes are:
+   - every attribute whose name is `k8s` followed by any character but a
+     letter or a digit, such as `k8s.namespace.name`;
+   - `mitstack.app` and `mitstack.subscription.id`, under any such character
+     between their words, such as `mitstack_app` or `mitstack-subscription-id`.
+
+   A classic Prometheus label name holds only letters, digits and
+   underscores, so a backend may turn each spelling into the same label,
+   such as `mitstack_app`. Every other attribute passes untouched, so an
+   app's own `mitstack.lifecycle.operation` reaches the backend as the app
+   sent it.
 2. `k8s_attributes/otlp`, the tagger, finds the sending pod by the address its
    connection comes from. It tags the record with that pod's name, its
    namespace and `mitstack.app`. It runs before the `batch` processor groups

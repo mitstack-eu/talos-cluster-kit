@@ -761,23 +761,30 @@ func TestHosting_ServesTraefikOnNodePorts30080And30081OnEveryNode(t *testing.T) 
 	namedDocument(t, traefik, "DaemonSet", "traefik")
 }
 
-func TestHosting_TraefikTrustsTheLoadBalancersProxyProtocolOnWebAndWebsecureFromTheClusterNetworkAlone(t *testing.T) {
-	set := hostingSet(t, testutil.HostingInputs(t))
-	daemonSet := namedDocument(t, testutil.Manifest(t, "traefik", set.Served), "DaemonSet", "traefik")
+func TestHosting_TraefikTrustsTheLoadBalancersProxyProtocolOnWebAndWebsecureFromTheIngressLoadBalancerAlone(t *testing.T) {
+	committed, err := components.HostingServed().PublishingIngress([]netip.Addr{netip.MustParseAddr("198.51.100.7")})
+	require.NoError(t, err)
+	trusted := components.IngressLoadBalancerAddress + "/32"
 
-	var proxyArgs []string
-	for _, container := range testutil.Field(t, daemonSet, "spec", "template", "spec", "containers").([]any) {
-		for _, arg := range listOf(container.(map[string]any)["args"]) {
-			if strings.Contains(arg.(string), "proxyProtocol") {
-				proxyArgs = append(proxyArgs, arg.(string))
+	for name, served := range map[string][]components.Manifest{
+		"the set every gateway serves": hostingSet(t, testutil.HostingInputs(t)).Served,
+		"the set a block commits":      committed.Served,
+	} {
+		daemonSet := namedDocument(t, testutil.Manifest(t, "traefik", served), "DaemonSet", "traefik")
+		var proxyArgs []string
+		for _, container := range testutil.Field(t, daemonSet, "spec", "template", "spec", "containers").([]any) {
+			for _, arg := range listOf(container.(map[string]any)["args"]) {
+				if strings.Contains(arg.(string), "proxyProtocol") {
+					proxyArgs = append(proxyArgs, arg.(string))
+				}
 			}
 		}
-	}
 
-	assert.ElementsMatch(t, []string{
-		"--entryPoints.web.proxyProtocol.trustedIPs=10.0.0.0/16",
-		"--entryPoints.websecure.proxyProtocol.trustedIPs=10.0.0.0/16",
-	}, proxyArgs)
+		assert.ElementsMatch(t, []string{
+			"--entryPoints.web.proxyProtocol.trustedIPs=" + trusted,
+			"--entryPoints.websecure.proxyProtocol.trustedIPs=" + trusted,
+		}, proxyArgs, "the PROXY protocol arguments of Traefik in %s", name)
+	}
 }
 
 const publishedServiceArg = "--providers.kubernetesingress.ingressendpoint.publishedservice=traefik/traefik"

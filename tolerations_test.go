@@ -1,7 +1,6 @@
 package talosclusterkit
 
-// Every pod the kit renders that selects control-plane nodes tolerates their NoSchedule taint, which they keep when a
-// cluster runs its apps on workers alone.
+// Every pod the kit renders that selects control-plane nodes tolerates their NoSchedule taint, and a Job's the cordon too.
 
 import (
 	"bytes"
@@ -30,6 +29,12 @@ import (
 
 // controlPlaneRole is Talos's own label, so a chart value that types it out fails these tests once Talos changes it.
 const controlPlaneRole = constants.LabelNodeRoleControlPlane
+
+// cordonTaint is the taint Kubernetes gives a cordoned node, which a drain cordons first.
+const cordonTaint = "node.kubernetes.io/unschedulable"
+
+// runnerReportSource names what a runner cluster's node report adds to any other's, its watcher among it.
+const runnerReportSource = "report with runners"
 
 // renderedManifests is every manifest the kit renders, by the name of what renders it.
 func renderedManifests(t *testing.T) map[string][]byte {
@@ -62,6 +67,11 @@ func renderedManifests(t *testing.T) map[string][]byte {
 		ToolsImage: testutil.ToolsImage, ProofScript: "echo report-proof\n"})
 	require.NoError(t, err)
 	out["report"] = reportManifests
+	reportRunners := runnerInputs()
+	runnerReport, err := report.Manifests(report.Inputs{URL: "https://api.mitstack.dev/v1/cluster-reports", SubscriptionID: "sub_0123456789ab",
+		ToolsImage: testutil.ToolsImage, ProofScript: "echo report-proof\n", Runners: &reportRunners})
+	require.NoError(t, err)
+	out[runnerReportSource] = documentsBeyond(t, testutil.Documents(t, reportManifests), runnerReport)
 	began := time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)
 	healthy := report.Read{At: began, Body: []byte(`{"etcd":{"members":[{"hostname":"shop-node-fsn1","healthy":true},{"hostname":"shop-node-nbg1","healthy":false},{"hostname":"shop-node-hel1","healthy":true}]}}`)}
 	removeMember, err := etcd.RemoveMemberJob(etcd.RemoveMember{Hostname: "shop-node-nbg1", ToolsImage: testutil.ToolsImage, Report: healthy, StepStart: began, Guard: redundanttest.Guard})
@@ -161,18 +171,24 @@ func addRollout(t *testing.T, out map[string][]byte, name string, release rollou
 	require.NoError(t, err)
 
 	for _, f := range files {
-		var added bytes.Buffer
-		for _, doc := range testutil.Documents(t, f.Bytes) {
-			if slices.ContainsFunc(stated[f.Path], func(own map[string]any) bool { return reflect.DeepEqual(own, doc) }) {
-				continue
-			}
-			data, err := yaml.Marshal(doc)
-			require.NoError(t, err)
-			added.WriteString("---\n")
-			added.Write(data)
-		}
-		out[name+"/"+f.Path] = added.Bytes()
+		out[name+"/"+f.Path] = documentsBeyond(t, stated[f.Path], f.Bytes)
 	}
+}
+
+// documentsBeyond is each document of manifest that stated does not hold, as one manifest stream.
+func documentsBeyond(t *testing.T, stated []map[string]any, manifest []byte) []byte {
+	t.Helper()
+	var added bytes.Buffer
+	for _, doc := range testutil.Documents(t, manifest) {
+		if slices.ContainsFunc(stated, func(own map[string]any) bool { return reflect.DeepEqual(own, doc) }) {
+			continue
+		}
+		data, err := yaml.Marshal(doc)
+		require.NoError(t, err)
+		added.WriteString("---\n")
+		added.Write(data)
+	}
+	return added.Bytes()
 }
 
 // podSpecs finds every pod spec in a document, as the map that holds its containers, by its path.
@@ -232,4 +248,71 @@ func TestManifests_EveryPodThatSelectsControlPlaneNodesToleratesTheirNoScheduleT
 	assert.Contains(t, selecting, "report: CronJob mitstack-node-report.spec.jobTemplate.spec.template.spec", "the pods that select control-plane nodes")
 	assert.Contains(t, selecting, "etcd remove-member: Job mitstack-etcd-remove-shop-node-nbg1.spec.template.spec", "the pods that select control-plane nodes")
 	assert.Contains(t, selecting, "telemetry/mitstack-telemetry: Deployment mitstack-telemetry-cluster.spec.template.spec", "the pods that select control-plane nodes")
+}
+
+// toleratesCordon is whether spec lets the scheduler place its pod on a cordoned node.
+func toleratesCordon(spec map[string]any) bool {
+	tolerations, _ := spec["tolerations"].([]any)
+	for _, raw := range tolerations {
+		tol, _ := raw.(map[string]any)
+		key, _ := tol["key"].(string)
+		operator, _ := tol["operator"].(string)
+		effect, _ := tol["effect"].(string)
+		if (key == cordonTaint || key == "") && operator == "Exists" && (effect == "" || effect == "NoSchedule") {
+			return true
+		}
+	}
+	return false
+}
+
+// controlPlanePods is each rendered pod that selects control-plane nodes, by where it is rendered.
+func controlPlanePods(t *testing.T) map[string]renderedPod {
+	t.Helper()
+	pods := map[string]renderedPod{}
+	for _, pod := range renderedPods(t) {
+		selector, _ := pod.spec["nodeSelector"].(map[string]any)
+		if _, ok := selector[controlPlaneRole]; ok {
+			pods[pod.where] = pod
+		}
+	}
+	return pods
+}
+
+func TestManifests_EveryJobThatSelectsControlPlaneNodesRunsOnACordonedOneSoASoleControlPlaneNodeARolloutLeftCordonedStillReports(t *testing.T) {
+	var batch []string
+
+	for where, pod := range controlPlanePods(t) {
+		if pod.kind != "Job" && pod.kind != "CronJob" {
+			continue
+		}
+		batch = append(batch, where)
+		assert.True(t, toleratesCordon(pod.spec),
+			"%s selects control-plane nodes but tolerates no %s:NoSchedule, so nothing runs it while a sole control-plane node stays cordoned, as one does until a rollout that waits on the node report uncordons it", where, cordonTaint)
+	}
+
+	for _, want := range []string{
+		"report: CronJob mitstack-node-report.spec.jobTemplate.spec.template.spec",
+		"report: CronJob mitstack-security-scan.spec.jobTemplate.spec.template.spec",
+		"control plane/mitstack-node-topology: CronJob mitstack-node-topology.spec.jobTemplate.spec.template.spec",
+		"etcd remove-member: Job mitstack-etcd-remove-shop-node-nbg1.spec.template.spec",
+		runnerCredentials + ": CronJob mitstack-runner-lease.spec.jobTemplate.spec.template.spec",
+	} {
+		assert.Contains(t, batch, want, "the Jobs and CronJobs that select control-plane nodes")
+	}
+}
+
+func TestManifests_ALongRunningPodThatSelectsControlPlaneNodesWaitsForTheCordonToLiftSoADrainMovesItOffTheNodeTalosReboots(t *testing.T) {
+	var longRunning []string
+
+	for where, pod := range controlPlanePods(t) {
+		if pod.kind == "Job" || pod.kind == "CronJob" || pod.kind == "DaemonSet" {
+			continue
+		}
+		longRunning = append(longRunning, where)
+		assert.False(t, toleratesCordon(pod.spec),
+			"%s tolerates %s:NoSchedule, so the pod a drain evicts may be placed back on the node it empties, which Talos then reboots", where, cordonTaint)
+	}
+
+	assert.Contains(t, longRunning, runnerReportSource+": Deployment mitstack-node-report-watch.spec.template.spec", "the long-running pods that select control-plane nodes")
+	assert.Contains(t, longRunning, "telemetry/mitstack-telemetry: Deployment mitstack-telemetry-cluster.spec.template.spec", "the long-running pods that select control-plane nodes")
 }

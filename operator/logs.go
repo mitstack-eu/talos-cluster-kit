@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
@@ -27,6 +28,11 @@ const LogStoreRequirement = "scaleway.cockpit"
 // DefaultLogsQueryTimeout leaves the reader time to answer inside the engine's 10-second deadline for a logs request.
 const DefaultLogsQueryTimeout = 8 * time.Second
 
+// CutLineMark ends a line cut to fit what the engine reads of an answer.
+const CutLineMark = " [cut to fit the answer]"
+
+var errReadTimedOut = errors.New("the logs read's own timeout passed")
+
 const (
 	// maxLogsAnswerBytes is what the engine reads of a block's logs answer.
 	maxLogsAnswerBytes = 1 << 20
@@ -35,6 +41,7 @@ const (
 	// maxStoreAnswerBytes bounds the memory one read takes, so a store answering more is refused, naming the bound.
 	maxStoreAnswerBytes = 16 << 20
 	maxRefusalTextBytes = 200
+	maxStoreValueBytes  = 64
 	leaseSecretPrefix   = "lease:"
 
 	namespaceLabel    = "k8s_namespace_name"
@@ -82,7 +89,6 @@ type LogsReader struct {
 	Timeout time.Duration
 }
 
-// storeLease is the read token's credential: the store's query address, and the header its token goes in.
 type storeLease struct {
 	queryURL *url.URL
 	header   string
@@ -111,22 +117,27 @@ func (r LogsReader) Read(ctx context.Context, d contract.Desired) ([]string, err
 	if err != nil {
 		return nil, err
 	}
+	secrets := d.SecretValues().All()
+
+	ctx, cancel := context.WithTimeoutCause(ctx, r.timeout(), errReadTimedOut)
+	defer cancel()
 	visible, err := r.visibleNamespaces(ctx, d)
 	if err != nil {
 		return nil, err
 	}
 	namespaces, readable := narrowTo(visible, d.LogsFilters.Namespace)
 	if !readable {
+		// The answer matches an empty namespace's, so it reveals nothing of another org's namespaces.
 		return []string{}, nil
 	}
 
-	entries, err := r.query(ctx, lease, d, namespaces, now)
+	entries, err := r.query(ctx, lease, d, namespaces, now, secrets)
 	if err != nil {
 		return nil, err
 	}
 	kept := keepVisible(entries, namespaces, d.SubscriptionID)
 	slices.SortStableFunc(kept, func(a, b logEntry) int { return b.at.Compare(a.at) })
-	return answerLines(kept, d.LogsFilters.Lines(), lease.token), nil
+	return answerLines(kept, d.LogsFilters.Lines(), secrets), nil
 }
 
 func (r LogsReader) now() time.Time {
@@ -174,7 +185,8 @@ func unusableLease(format string, args ...any) error {
 	return handler.Refuse("logs-read-lease-unusable", format, args...)
 }
 
-// visibleNamespaces are the system namespaces and those the block's records tie to the org the request names.
+// visibleNamespaces skips a record with no org or a malformed namespace, so a bad record hides an app rather than
+// showing it to every org.
 func (r LogsReader) visibleNamespaces(ctx context.Context, d contract.Desired) ([]string, error) {
 	namespaces := slices.Clone(SystemNamespaces)
 	if r.HostedApps == nil {
@@ -193,7 +205,6 @@ func (r LogsReader) visibleNamespaces(ctx context.Context, d contract.Desired) (
 	return namespaces, nil
 }
 
-// narrowTo is the one namespace a request asks for, and false when the requesting org may not read it.
 func narrowTo(visible []string, asked string) ([]string, bool) {
 	if asked == "" {
 		return visible, true
@@ -225,11 +236,7 @@ func logQuery(namespaces []string, subscriptionID string, f contract.LogsFilters
 	return q.String()
 }
 
-func (r LogsReader) query(ctx context.Context, lease storeLease, d contract.Desired, namespaces []string, now time.Time) ([]logEntry, error) {
-	timeout := r.timeout()
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
+func (r LogsReader) query(ctx context.Context, lease storeLease, d contract.Desired, namespaces []string, now time.Time, secrets []string) ([]logEntry, error) {
 	since, until := d.LogsFilters.Window(now)
 	target := *lease.queryURL
 	target.RawQuery = url.Values{
@@ -247,8 +254,11 @@ func (r LogsReader) query(ctx context.Context, lease storeLease, d contract.Desi
 
 	resp, err := r.client().Do(req)
 	if err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return nil, fmt.Errorf("the Cockpit logs store did not answer within %s; narrow the window or the filters and retry", timeout)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			if errors.Is(context.Cause(ctx), errReadTimedOut) {
+				return nil, fmt.Errorf("the Cockpit logs store did not answer within %s; narrow the window or the filters and retry: %w", r.timeout(), ctxErr)
+			}
+			return nil, fmt.Errorf("the logs request ended before the Cockpit logs store answered: %w", ctxErr)
 		}
 		return nil, fmt.Errorf("querying the Cockpit logs store: %w", withoutURL(err))
 	}
@@ -257,7 +267,7 @@ func (r LogsReader) query(ctx context.Context, lease storeLease, d contract.Desi
 	if err != nil {
 		return nil, err
 	}
-	if err := storeRefusal(resp.StatusCode, raw, lease.token); err != nil {
+	if err := storeRefusal(resp.StatusCode, raw, secrets); err != nil {
 		return nil, err
 	}
 	return parseStoreAnswer(raw)
@@ -272,15 +282,12 @@ func withoutURL(err error) error {
 	return err
 }
 
-func storeRefusal(status int, body []byte, token string) error {
+func storeRefusal(status int, body []byte, secrets []string) error {
 	if status >= http.StatusOK && status < http.StatusMultipleChoices {
 		return nil
 	}
-	text := string(body)
-	if len(text) > maxRefusalTextBytes {
-		text = text[:maxRefusalTextBytes]
-	}
-	text = safe.LogValue(safe.Scrub(strings.TrimSpace(text), token))
+	// Scrubbing before the cut, since a secret the cut splits leaves a part Scrub no longer recognises.
+	text := cutText(safe.LogSafe(strings.TrimSpace(string(body)), secrets...), maxRefusalTextBytes)
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
 		return handler.Refuse("logs-read-refused", "the Cockpit logs store refused the read token with status %d: %s", status, text)
 	}
@@ -293,7 +300,8 @@ type storeAnswer struct {
 		ResultType string `json:"resultType"`
 		Result     []struct {
 			Stream map[string]string `json:"stream"`
-			Values [][2]string       `json:"values"`
+			// Values rows are a timestamp and a line, and a third element of structured metadata the reader skips.
+			Values [][]json.RawMessage `json:"values"`
 		} `json:"result"`
 	} `json:"data"`
 }
@@ -304,25 +312,61 @@ func parseStoreAnswer(raw []byte) ([]logEntry, error) {
 		return nil, fmt.Errorf("the Cockpit logs store's answer is not a query_range answer: %w", err)
 	}
 	if answer.Data.ResultType != "streams" {
-		return nil, fmt.Errorf("the Cockpit logs store answered a %q result, want streams", answer.Data.ResultType)
+		return nil, fmt.Errorf("the Cockpit logs store answered a %s result, want streams", storeValue(answer.Data.ResultType))
 	}
 	var entries []logEntry
 	for _, stream := range answer.Data.Result {
-		for _, value := range stream.Values {
-			nanos, err := strconv.ParseInt(value[0], 10, 64)
+		if len(stream.Values) == 0 {
+			continue
+		}
+		for _, label := range []string{subscriptionLabel, namespaceLabel} {
+			if stream.Stream[label] == "" {
+				return nil, fmt.Errorf("the Cockpit logs store answered lines without their %s label, so mitstack cannot tell whose lines they are", label)
+			}
+		}
+		for _, row := range stream.Values {
+			at, text, err := parseStoreRow(row)
 			if err != nil {
-				return nil, fmt.Errorf("the Cockpit logs store answered the timestamp %q, want nanoseconds since the epoch", value[0])
+				return nil, err
 			}
 			entries = append(entries, logEntry{
-				at:           time.Unix(0, nanos).UTC(),
+				at:           at,
 				subscription: stream.Stream[subscriptionLabel],
 				namespace:    stream.Stream[namespaceLabel],
 				pod:          stream.Stream[podLabel],
-				text:         value[1],
+				text:         text,
 			})
 		}
 	}
 	return entries, nil
+}
+
+func parseStoreRow(row []json.RawMessage) (time.Time, string, error) {
+	var stamp, text string
+	if len(row) < 2 || json.Unmarshal(row[0], &stamp) != nil || json.Unmarshal(row[1], &text) != nil {
+		return time.Time{}, "", errors.New("the Cockpit logs store answered a row of values that is not a timestamp and a line")
+	}
+	nanos, err := strconv.ParseInt(stamp, 10, 64)
+	if err != nil {
+		return time.Time{}, "", fmt.Errorf("the Cockpit logs store answered the timestamp %s, want nanoseconds since the epoch: %w", storeValue(stamp), errors.Unwrap(err))
+	}
+	return time.Unix(0, nanos).UTC(), text, nil
+}
+
+// storeValue quotes a value the store chose, cut so a broken store cannot fill an error with it.
+func storeValue(s string) string {
+	return strconv.Quote(cutText(s, maxStoreValueBytes))
+}
+
+// cutText cuts s to at most n bytes, between characters.
+func cutText(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 // keepVisible drops a line of another subscription or namespace, should the store answer one the query did not ask for.
@@ -336,25 +380,52 @@ func keepVisible(entries []logEntry, namespaces []string, subscriptionID string)
 	return kept
 }
 
-// answerLines writes the newest lines up to limit that fit in what the engine reads, each with the token masked.
-func answerLines(entries []logEntry, limit int, token string) []string {
+// answerLines writes the newest lines up to limit that fit in what the engine reads, each with every request secret
+// masked before it is measured, since masking changes a line's size.
+func answerLines(entries []logEntry, limit int, secrets []string) []string {
 	lines := []string{}
 	used := answerEnvelopeBytes
 	for _, e := range entries {
 		if len(lines) == limit {
 			break
 		}
-		line := fmt.Sprintf("%s %s/%s %s", e.at.Format(time.RFC3339Nano), e.namespace, e.pod, safe.Scrub(e.text, token))
-		encoded, _ := json.Marshal(line)
-		size := len(encoded)
+		line := fmt.Sprintf("%s %s/%s %s", e.at.Format(time.RFC3339Nano), e.namespace, e.pod, safe.Scrub(e.text, secrets...))
+		size := encodedLen(line)
 		if len(lines) > 0 {
 			size++
 		}
 		if used+size > maxLogsAnswerBytes {
+			// Only the newest line is cut to fit, so the answer stays a run of the newest lines with no gap.
+			if cut, fits := cutToFit(line, maxLogsAnswerBytes-used); len(lines) == 0 && fits {
+				lines = append(lines, cut)
+			}
 			break
 		}
 		lines = append(lines, line)
 		used += size
 	}
 	return lines
+}
+
+// cutToFit cuts line between characters until it, ending in CutLineMark, encodes within room bytes.
+func cutToFit(line string, room int) (string, bool) {
+	kept := len(line)
+	for kept > 0 {
+		candidate := line[:kept] + CutLineMark
+		over := encodedLen(candidate) - room
+		if over <= 0 {
+			return candidate, true
+		}
+		if kept <= over {
+			break
+		}
+		kept = len(cutText(line, kept-over))
+	}
+	return "", false
+}
+
+func encodedLen(s string) int {
+	// A string always encodes, so Marshal returns no error here.
+	encoded, _ := json.Marshal(s)
+	return len(encoded)
 }

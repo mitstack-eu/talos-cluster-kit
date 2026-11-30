@@ -1160,27 +1160,45 @@ only on control-plane nodes, since each reads etcd through the Talos API of
 the node it runs on. Every other pod, Argo CD and the registration Job among
 them, waits Pending until a worker joins.
 
-A cordoned node carries a second taint, `node.kubernetes.io/unschedulable`,
-which a drain sets before it evicts the node's pods. Every Job and CronJob
-the kit runs on control-plane nodes tolerates it: the node report, the
-security scan, the topology labeller, the runner token lease, the etcd member
-removal Job, a Cloud worker's replacement Jobs and the rollout Job. The
-reason is a cluster with one control-plane node. Its node stays cordoned until
-the rollout Job uncordons it, and the operator commits that Job only after a
-fresh node report reads every node. A report that could not run there would
-hold the cluster cordoned for good.
+A cordon marks a node so that Kubernetes places no new pod on it, and
+uncordoning the node lifts the mark. Before Talos reboots a node, the rollout
+Job drains it: it cordons the node, then evicts the node's pods, which stops
+each one so that its controller starts it again on another node. Once the
+node is back, the Job uncordons it, as
+[How the rollout Job gives each node the release](#how-the-rollout-job-gives-each-node-the-release)
+describes. A cordoned node carries a second taint,
+`node.kubernetes.io/unschedulable`.
+
+Every Job and CronJob the kit runs on control-plane nodes tolerates that
+taint:
+
+- The node report, which reads the cluster and posts what it read to the
+  platform.
+- The security scan.
+- The topology labeller, which labels each node with its zone.
+- The runner token lease, which renews the token the CI runners use.
+- The etcd member removal Job.
+- A Cloud worker's replacement Jobs.
+- The rollout Job.
+
+The reason is a cluster with one control-plane node. Its node stays cordoned
+until the rollout Job uncordons it. The block's operator adds that Job to the
+cluster repository, from which Argo CD applies it, only after a node report
+newer than the cluster's newest server. A report that could not run on the
+cordoned node would therefore hold the cluster cordoned for good.
 
 The report's watcher and the cluster's telemetry collector also run on
-control-plane nodes, but as Deployments, which keep running, so they do not
-tolerate the cordon. A drain therefore moves them to another control-plane
-node, never back onto the node Talos is about to reboot. On a sole
-control-plane node they wait Pending until the uncordon.
+control-plane nodes. They run as Deployments, whose pods keep running rather
+than finish, so they do not tolerate the cordon. A drain therefore moves them
+to another control-plane node, never back onto the node Talos is about to
+reboot. On a sole control-plane node they wait Pending until the uncordon.
 
 On a cluster with several control-plane nodes, a Job's pod may land on a node
-a drain has just emptied, and the reboot ends it. A CronJob's next run
+a drain has just emptied, and the reboot stops it. A CronJob's next run
 follows. The etcd member removal Job and a Cloud worker's replacement Jobs
-ignore a pod that a disruption ended, as the rollout Job does, so the reboot
-uses up none of their retries. A cordon set for any other reason no longer
+count no retry for a pod that Kubernetes marks as stopped by such a
+disruption, as the rollout Job does, so the reboot uses up none of their
+retries. A cordon set for any other reason no longer
 keeps these Jobs off the node either. Each reads the cluster or the node it
 runs on, and a cordon changes neither.
 

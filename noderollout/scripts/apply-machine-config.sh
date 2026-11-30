@@ -11,6 +11,12 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 annotation=mitstack.dev/machine-config
+# A node carrying the mark has been asked to upgrade to the Talos release it names and waits for a pod of the Job to
+# uncordon it once it runs that release, since the reboot may end the pod that drained it.
+mark=mitstack.dev/upgrading-talos
+# The Job gives its pod this label, and the drain spares the pods carrying it, so a pod draining its own node lives on
+# until Talos reboots the node.
+rollout_label=mitstack.dev/rollout
 zone_label=topology.kubernetes.io/zone
 # The Job's deadline is reckoned from these waits, so the Job gives both.
 node_wait=${NODE_WAIT_SECONDS:?bounds each call to a node or the API server}
@@ -45,26 +51,39 @@ refuse() {
   exit 3
 }
 
-# pending prints "<name> <address> <control|worker> <config> <talos>" for each node of the zone not at the release, the
-# Kubernetes release or the Talos release, the control-plane nodes first, where config and talos read "behind" or
-# "current", config behind for a kubelet on another Kubernetes release since the configuration names the kubelet's, with
-# "-" for a node that lists no address, since read would take an empty field from the next one.
+# pending prints "<name> <address> <control|worker> <config> <talos> <held>" for each node of the zone not at the
+# release, the Kubernetes release or the Talos release, the control-plane nodes first, where config and talos read
+# "behind" or "current", config behind for a kubelet on another Kubernetes release since the configuration names the
+# kubelet's, with "-" for a node that lists no address, since read would take an empty field from the next one. held
+# reads "upgrading" for a node marked as upgrading to the Talos release, "cordoned" for another unschedulable node and
+# "free" otherwise.
 pending() {
   timeout "$node_wait" kubectl get nodes -o json >"$work/nodes.json" 2>"$work/call.err" ||
     failed_call $? kubectl "listing the nodes"
   jq -e --arg zone_label "$zone_label" --arg zone "$ZONE" \
     'any(.items[]; (.metadata.labels[$zone_label] // "") == $zone)' "$work/nodes.json" >/dev/null || fail "no node carries $zone_label=$ZONE, so no node of the zone is given $RELEASE"
   jq -r --arg annotation "$annotation" --arg release "$RELEASE" --arg zone_label "$zone_label" --arg zone "$ZONE" \
-    --arg os "Talos ($TALOS_VERSION)" --arg kubernetes "$KUBERNETES_VERSION" '
+    --arg os "Talos ($TALOS_VERSION)" --arg kubernetes "$KUBERNETES_VERSION" --arg mark "$mark" --arg talos "$TALOS_VERSION" '
     [.items[] | select((.metadata.labels[$zone_label] // "") == $zone) | {
       name: .metadata.name,
       address: ([.status.addresses[]? | select(.type == "InternalIP") | .address | select(. != "")] | first // "-"),
       role: (if .metadata.labels | has("node-role.kubernetes.io/control-plane") then "control" else "worker" end),
       config: (if (.metadata.annotations[$annotation] // "") == $release and (.status.nodeInfo.kubeletVersion // "") == $kubernetes
         then "current" else "behind" end),
-      talos: (if (.status.nodeInfo.osImage // "") == $os then "current" else "behind" end)
+      talos: (if (.status.nodeInfo.osImage // "") == $os then "current" else "behind" end),
+      held: (if (.metadata.annotations[$mark] // "") == $talos then "upgrading"
+        elif (.spec.unschedulable // false) then "cordoned" else "free" end)
     }] | sort_by(.role != "control", .name)[] | select(.config == "behind" or .talos == "behind")
-    | "\(.name) \(.address) \(.role) \(.config) \(.talos)"
+    | "\(.name) \(.address) \(.role) \(.config) \(.talos) \(.held)"
+  ' "$work/nodes.json"
+}
+
+# finished prints each node of the zone that carries the mark and runs the Talos release, whose upgrade an earlier pod
+# of the Job started and could not see through.
+finished() {
+  jq -r --arg zone_label "$zone_label" --arg zone "$ZONE" --arg mark "$mark" --arg os "Talos ($TALOS_VERSION)" '
+    .items[] | select((.metadata.labels[$zone_label] // "") == $zone and (.metadata.annotations | has($mark))
+      and (.status.nodeInfo.osImage // "") == $os) | .metadata.name
   ' "$work/nodes.json"
 }
 
@@ -75,6 +94,17 @@ control_plane_addresses() {
     | ([.status.addresses[]? | select(.type == "InternalIP") | .address | select(. != "")] | first) as $address
     | $address // error("the control-plane node \(.metadata.name) lists no internal address to read etcd at")]
     | join(",")' "$work/nodes.json"
+}
+
+# reach_talos points a writable copy of the mounted talosconfig at the control-plane addresses the talos.default Service
+# routes to, since a pod resolves that name through CoreDNS, which a drain of a sole control-plane node leaves waiting.
+reach_talos() {
+  local addresses
+  IFS=, read -ra addresses <<<"$1"
+  cat "${TALOSCONFIG:-/var/run/secrets/talos.dev/config}" >"$work/talosconfig" || fail "the Job's talosconfig cannot be read"
+  export TALOSCONFIG=$work/talosconfig
+  timeout "$node_wait" talosctl config endpoint "${addresses[@]}" >/dev/null 2>"$work/call.err" ||
+    failed_call $? talosctl "pointing the talosconfig at $1"
 }
 
 render() {
@@ -142,8 +172,8 @@ etcd_healthy() {
 }
 
 # budgets_back waits, within UPGRADE_WAIT_SECONDS all told, for the controller to read each disruption budget it has
-# not yet read, then for each that can allow a disruption to allow one, since Talos's drain evicts past a budget once
-# five minutes pass, and names each that never allows one, which the drain evicts past.
+# not yet read, then for each that can allow a disruption to allow one, so the previous node's pods serve again before
+# the next drain, and names each that never allows one, which stops the drain of a node it keeps a pod on.
 budgets_back() {
   local name=$1 deadline=$((SECONDS + upgrade_wait)) budget generation
   timeout "$node_wait" kubectl get poddisruptionbudgets -A -o json >"$work/budgets.json" 2>"$work/call.err" ||
@@ -160,7 +190,7 @@ budgets_back() {
   fi
   jq -r --arg name "$name" '.items[] | select((.status.observedGeneration // 0) >= .metadata.generation
       and (.status.expectedPods // 0) > 0 and (.status.desiredHealthy // 0) >= .status.expectedPods)
-    | "the disruption budget \(.metadata.namespace)/\(.metadata.name) never allows a disruption, so the drain before \($name) upgrades evicts past it once five minutes pass"' \
+    | "the disruption budget \(.metadata.namespace)/\(.metadata.name) never allows a disruption, so the drain before \($name) upgrades stops the Job if it keeps a pod there"' \
     "$work/budgets.json" >&2
   jq -r '.items[] | select((.status.observedGeneration // 0) < .metadata.generation
       or (.status.desiredHealthy // 0) < (.status.expectedPods // 0))
@@ -192,11 +222,64 @@ apply_config() {
     "node/$name" >/dev/null || fail "$name does not run Kubernetes $KUBERNETES_VERSION within ${node_wait}s of taking the configuration"
 }
 
-# upgrade_talos waits for the node to serve first, since a Job a reboot restarted finds its node mid-upgrade, and leaves
-# a node that then reads the Talos release as it is.
+# admin_kubeconfig fetches, once, the admin kubeconfig a control-plane node's Talos answers the Job's os:admin identity,
+# the credential talosctl drains with, since the Job's Kubernetes identity may only read.
+admin_kubeconfig() {
+  local address
+  [ ! -s "$work/admin.kubeconfig" ] || return 0
+  address=$(control_plane_addresses)
+  address=${address%%,*}
+  timeout "$node_wait" talosctl -n "$address" kubeconfig --force "$work/admin.kubeconfig" >/dev/null 2>"$work/call.err" ||
+    failed_call $? talosctl "fetching the admin kubeconfig from $address"
+}
+
+# drain cordons the node and evicts its pods but the Job's own, honouring every disruption budget, and when that fails
+# leaves the node as schedulable as it was found, since nothing else uncordons it.
+drain() {
+  local name=$1 held=$2 status
+  admin_kubeconfig
+  kubectl --kubeconfig "$work/admin.kubeconfig" drain "$name" --ignore-daemonsets --delete-emptydir-data --force \
+    --pod-selector="$rollout_label!=machine-config" --timeout="${node_wait}s" >/dev/null 2>"$work/call.err" ||
+    { status=$?; restore "$name" "$held"; failed_call "$status" kubectl "draining $name" ", so its Talos stays as it is"; }
+}
+
+# restore undoes the drain and the mark of a node whose upgrade did not start, leaving a cordon a person set, and only
+# reports a failure, since the stop that follows quotes the call that failed first.
+restore() {
+  local name=$1 held=$2
+  if [ "$held" != cordoned ]; then
+    timeout "$node_wait" kubectl --kubeconfig "$work/admin.kubeconfig" uncordon "$name" >/dev/null 2>&1 ||
+      echo "apply-machine-config: $name stays cordoned, since uncordoning it failed" >&2
+  fi
+  timeout "$node_wait" kubectl --kubeconfig "$work/admin.kubeconfig" annotate "node/$name" "$mark-" >/dev/null 2>&1 ||
+    echo "apply-machine-config: $name keeps the mark $mark, since removing it failed" >&2
+}
+
+# release uncordons a node that runs the Talos release and then removes its mark, so a pod ended between the two
+# uncordons it again.
+release() {
+  local name=$1
+  admin_kubeconfig
+  timeout "$node_wait" kubectl --kubeconfig "$work/admin.kubeconfig" uncordon "$name" >/dev/null 2>"$work/call.err" ||
+    failed_call $? kubectl "uncordoning $name"
+  timeout "$node_wait" kubectl --kubeconfig "$work/admin.kubeconfig" annotate "node/$name" "$mark-" >/dev/null 2>"$work/call.err" ||
+    failed_call $? kubectl "removing the mark $mark from $name"
+}
+
+# upgrade_talos waits on a marked node instead of upgrading it again, and frees it when the wait ends behind, since
+# then its upgrade never started or Talos rolled it back.
 upgrade_talos() {
-  local name=$1 address=$2 os="Talos ($TALOS_VERSION)" installer image running
+  local name=$1 address=$2 held=$3 os="Talos ($TALOS_VERSION)" installer image running status=0
   installer=$(cat "$work/$name.installer")
+  if [ "$held" = upgrading ]; then
+    if ! kubectl wait --for="jsonpath={.status.nodeInfo.osImage}=$os" --timeout="${upgrade_wait}s" "node/$name" >/dev/null; then
+      admin_kubeconfig
+      restore "$name" "$held"
+      fail "$name does not run $TALOS_VERSION within ${upgrade_wait}s of the upgrade an earlier pod of the Job started, so the Job uncordons it for its next attempt"
+    fi
+    release "$name"
+    return
+  fi
   kubectl wait --for=condition=Ready --timeout="${upgrade_wait}s" "node/$name" >/dev/null ||
     fail "$name does not read Ready within ${upgrade_wait}s, so its Talos stays as it is"
   running=$(timeout "$node_wait" kubectl get "node/$name" -o 'jsonpath={.status.nodeInfo.osImage}' 2>"$work/call.err") ||
@@ -210,10 +293,17 @@ upgrade_talos() {
     [[ ${image##*/} != *:* ]] || image=${image%:*}
     image=$image@${installer##*@}
   fi
-  timeout "$node_wait" talosctl -n "$address" upgrade --image "$image" --wait=false >/dev/null 2>"$work/call.err" ||
-    failed_call $? talosctl "upgrading the Talos of $name to $installer" ", so it keeps its running release"
+  drain "$name" "$held"
+  timeout "$node_wait" kubectl --kubeconfig "$work/admin.kubeconfig" annotate --overwrite "node/$name" "$mark=$TALOS_VERSION" \
+    >/dev/null 2>"$work/call.err" ||
+    { status=$?; restore "$name" "$held"; failed_call "$status" kubectl "marking $name as upgrading" ", so its Talos stays as it is"; }
+  # The Job drains the node itself, since talosctl's own drain evicts this pod when it runs on the node and leaves the
+  # node cordoned, and talosctl waits through the reboot only while it drains.
+  timeout "$node_wait" talosctl -n "$address" upgrade --image "$image" --drain=false --wait=false >/dev/null 2>"$work/call.err" ||
+    { status=$?; restore "$name" "$held"; failed_call "$status" talosctl "upgrading the Talos of $name to $installer" ", so it keeps its running release"; }
   kubectl wait --for="jsonpath={.status.nodeInfo.osImage}=$os" --timeout="${upgrade_wait}s" "node/$name" >/dev/null ||
     fail "$name does not run $TALOS_VERSION within ${upgrade_wait}s of its upgrade"
+  release "$name"
 }
 
 main() {
@@ -222,25 +312,37 @@ main() {
   : "${TALOS_VERSION:?names the Talos release each node takes}"
   : "${KUBERNETES_VERSION:?names the Kubernetes release the kubelet of each node runs once it takes the configuration}"
   : "${INSTALLERS:?names the installer of each platform}"
-  local nodes name address role config talos control_planes
+  local nodes name address role config talos held control_planes
   nodes=$(pending)
-  if [ -z "$nodes" ]; then
+  finished >"$work/finished"
+  if [ -z "$nodes" ] && [ ! -s "$work/finished" ]; then
     echo "apply-machine-config: every node of $ZONE runs $RELEASE on Talos $TALOS_VERSION and Kubernetes $KUBERNETES_VERSION"
     return
   fi
   control_planes=$(control_plane_addresses) || fail "no node changes"
   [ -n "$control_planes" ] || fail "the cluster lists no control-plane node to read etcd from"
-  while read -r -u 3 name address role config talos; do
+  reach_talos "$control_planes"
+  # A node an earlier pod's upgrade left cordoned is uncordoned first, since on a sole control-plane node the pods its
+  # drain evicted wait for it, disruption budgets among them.
+  while read -r -u 3 name; do
+    release "$name"
+    echo "apply-machine-config: $name runs Talos $TALOS_VERSION, so the Job uncordons it"
+  done 3<"$work/finished"
+  if [ -z "$nodes" ]; then
+    echo "apply-machine-config: every node of $ZONE runs $RELEASE on Talos $TALOS_VERSION and Kubernetes $KUBERNETES_VERSION"
+    return
+  fi
+  while read -r -u 3 name address role config talos held; do
     [ "$address" != - ] || fail "$name lists no internal address to reach its Talos API at"
     [ "$config" = current ] || render "$name" "$address"
     [ "$talos" = current ] || choose_installer "$name" "$address"
   done 3<<<"$nodes"
-  while read -r -u 3 name address role config talos; do
+  while read -r -u 3 name address role config talos held; do
     budgets_back "$name"
     etcd_healthy "$control_planes" ||
       fail "$(cat "$work/etcd.reason"), so $name keeps its configuration and its Talos"
     [ "$config" = current ] || apply_config "$name" "$address"
-    [ "$talos" = current ] || upgrade_talos "$name" "$address"
+    [ "$talos" = current ] || upgrade_talos "$name" "$address" "$held"
     kubectl wait --for=condition=Ready --timeout="${node_wait}s" "node/$name" >/dev/null ||
       fail "$name does not read Ready within ${node_wait}s of naming $RELEASE on Talos $TALOS_VERSION"
     echo "apply-machine-config: the $role node $name runs $RELEASE on Talos $TALOS_VERSION"

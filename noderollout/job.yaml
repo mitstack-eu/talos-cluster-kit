@@ -3,7 +3,9 @@
 # {{ .Kubernetes }}, then Talos {{ .Talos }}, whose upgrade reboots each node in
 # turn. The Talos identity holds os:admin, the only role Talos answers a node's
 # configuration to and applies one or an upgrade for, and the Kubernetes
-# identity may only read the Node objects and the disruption budgets.
+# identity may only read the Node objects and the disruption budgets. The
+# drain, the uncordon and the mark go through the admin kubeconfig Talos
+# answers os:admin, the credential talosctl drains with.
 apiVersion: talos.dev/v1alpha1
 kind: ServiceAccount
 metadata:
@@ -73,6 +75,11 @@ spec:
         onPodConditions:
           - type: DisruptionTarget
   template:
+    metadata:
+      # The drain spares a pod carrying this label, so a pod on the node it
+      # drains lives until Talos reboots that node.
+      labels:
+        mitstack.dev/rollout: machine-config
     spec:
       serviceAccountName: {{ .Name }}
       restartPolicy: Never
@@ -80,6 +87,11 @@ spec:
         node-role.kubernetes.io/control-plane: ""
       tolerations:
         - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+        # A sole control-plane node stays cordoned after its reboot until a pod
+        # of the Job runs on it and uncordons it.
+        - key: node.kubernetes.io/unschedulable
           operator: Exists
           effect: NoSchedule
       affinity:

@@ -147,9 +147,21 @@ esac
 // As talosctl does, an upgrade without --drain=false installs, then cordons and drains the node on the client side,
 // which kills its caller when the caller's pod runs on the node, FAKE_RUNS_ON, and otherwise reboots the node into
 // TALOS_VERSION and uncordons it, while one with --drain=false reboots the node at once, killing a caller on it. Its
-// kubeconfig writes the admin kubeconfig a control-plane node answers.
+// kubeconfig writes the admin kubeconfig a control-plane node answers. It reads its endpoints from TALOSCONFIG, whose
+// config endpoint rewrites them, and reaches Talos through the talos.default Service only while the cluster's DNS
+// runs, which is while a node is schedulable, as a drain evicts CoreDNS from a cordoned node.
 const fakeTalosctl = `
 [[ -z "${FAKE_HANG:-}" || "$*" != *"$FAKE_HANG"* ]] || exec timeout 10 tail -f /dev/null
+if [ "$1 $2" = "config endpoint" ]; then
+  shift 2
+  echo "endpoints: $*" >"$TALOSCONFIG"
+  exit 0
+fi
+dns_serving() { for n in $FAKE_NODES; do [ -f "$FAKE_STATE/${n%%:*}.cordoned" ] || return 0; done; return 1; }
+! grep -q talos.default "$TALOSCONFIG" || dns_serving || {
+  echo "$2: error getting server version: rpc error: code = Unavailable desc = dns: A record lookup error: lookup talos.default on 10.96.0.10:53: read: connection refused" >&2
+  exit 1
+}
 node_named() { for n in $FAKE_NODES; do IFS=: read -r name address role zone platform <<<"$n"; [ "$address" != "$1" ] || return 0; done; return 1; }
 case "$3 $4" in
   "get machineconfig") echo "the running configuration of $2" ;;
@@ -288,8 +300,28 @@ func newCluster(t *testing.T, nodes string, atRelease ...string) cluster {
 	for _, name := range atRelease {
 		require.NoError(t, os.WriteFile(filepath.Join(c.state, name), []byte(release+"\n"), 0o600))
 	}
-	c.env = []string{"FAKE_NODES=" + nodes, "FAKE_STATE=" + c.state, "NODE_WAIT_SECONDS=5"}
+	mounted := filepath.Join(t.TempDir(), "config")
+	require.NoError(t, os.WriteFile(mounted, []byte(mountedTalosconfig), 0o400))
+	c.env = []string{"FAKE_NODES=" + nodes, "FAKE_STATE=" + c.state, "NODE_WAIT_SECONDS=5", "TALOSCONFIG=" + mounted}
 	return c
+}
+
+// mountedTalosconfig is what the Secret Talos issues the Job holds, read-only, whose endpoint is the talos.default
+// Service.
+const mountedTalosconfig = "endpoints: talos.default\n"
+
+// mounted reads the talosconfig the Job's Secret holds once the pods end.
+func (c cluster) mounted(t *testing.T) string {
+	t.Helper()
+	for _, kv := range c.env {
+		if path, ok := strings.CutPrefix(kv, "TALOSCONFIG="); ok {
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			return string(data)
+		}
+	}
+	t.Fatal("the cluster mounts no talosconfig")
+	return ""
 }
 
 // runningTalos has each named node run Talos version until an upgrade changes it.
@@ -476,7 +508,7 @@ func TestJob_GivesEachNodeTheReleasesConfigurationOneAtATimeTheControlPlaneFirst
 			"kubectl wait --for=jsonpath={.status.nodeInfo.kubeletVersion}=" + tools.Pin("KUBERNETES_VERSION") + " --timeout=5s node/" + name,
 			"kubectl wait --for=condition=Ready --timeout=5s node/" + name}
 	}
-	assert.Equal(t, slices.Concat([]string{"kubectl get nodes -o json",
+	assert.Equal(t, slices.Concat([]string{"kubectl get nodes -o json", "talosctl config endpoint 10.0.0.4 10.0.0.5",
 		"talosctl -n 10.0.0.4 get machineconfig v1alpha1 -o jsonpath={.spec}", "machine-config --release " + release,
 		"talosctl -n 10.0.0.5 get machineconfig v1alpha1 -o jsonpath={.spec}", "machine-config --release " + release,
 		"talosctl -n 10.0.1.4 get machineconfig v1alpha1 -o jsonpath={.spec}", "machine-config --release " + release,
@@ -901,7 +933,7 @@ func TestJob_UpgradesEachNodeOfItsZoneThroughItsPlatformsInstallerOnceItsConfigu
 	uncordon := func(name string) []string {
 		return []string{"kubectl --kubeconfig <admin> uncordon " + name, "kubectl --kubeconfig <admin> annotate node/" + name + " mitstack.dev/upgrading-talos-"}
 	}
-	assert.Equal(t, slices.Concat([]string{"kubectl get nodes -o json",
+	assert.Equal(t, slices.Concat([]string{"kubectl get nodes -o json", "talosctl config endpoint 10.0.0.4 10.0.0.5",
 		"talosctl -n 10.0.0.4 get machineconfig v1alpha1 -o jsonpath={.spec}", "machine-config --release " + release,
 		"talosctl -n 10.0.0.4 get platformmetadata -o jsonpath={.spec.platform}",
 		"talosctl -n 10.0.1.4 get platformmetadata -o jsonpath={.spec.platform}",
@@ -1002,6 +1034,7 @@ func TestJob_FinishesTheTalosUpgradeOfASoleControlPlaneNodeItsOwnPodRunsOnAndLea
 				"the node runs the pinned Talos, schedulable and unmarked, after one drain")
 			assert.Len(t, upgrades(c.calls(t)), 1, "the node's Talos is installed once")
 			assert.Len(t, pods, 2, "the pod the node's reboot ends, then the replacement that uncordons the node")
+			assert.Equal(t, mountedTalosconfig, c.mounted(t), "the Job's Secret, which Kubernetes mounts read-only, is changed")
 		})
 	}
 }

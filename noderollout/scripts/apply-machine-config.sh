@@ -266,9 +266,8 @@ release() {
     failed_call $? kubectl "removing the mark $mark from $name"
 }
 
-# upgrade_talos lets a node serve before its Talos release is read, since a Job a reboot restarted finds its node
-# mid-upgrade. A marked node is waited for, not upgraded again, and freed for the next attempt when the wait ends behind,
-# since then its upgrade never started or Talos rolled it back.
+# upgrade_talos waits on a marked node instead of upgrading it again, and frees it when the wait ends behind, since
+# then its upgrade never started or Talos rolled it back.
 upgrade_talos() {
   local name=$1 address=$2 held=$3 os="Talos ($TALOS_VERSION)" installer image running status=0
   installer=$(cat "$work/$name.installer")

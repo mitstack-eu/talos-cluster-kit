@@ -1203,8 +1203,20 @@ The load balancer forwards ports 80 and 443 to Traefik's NodePorts 30080 and
 30081, where Traefik's two entry points listen: `web` for HTTP and `websecure`
 for HTTPS. On both ports it sends a PROXY protocol header, which carries the
 client's address. Traefik sees the load balancer's private address as the
-sender, so each entry point reads that header from the cluster network,
-`10.0.0.0/16`, and from no other address.
+sender, and each entry point believes the header from that one address alone.
+
+That private address is written once, as the trusted sender in
+`components/render/traefik-values.yaml`. The gateway serves the rendered file's
+bytes as they are, so the address lives in the render rather than in Go.
+`IngressLoadBalancerAddress` in `components` reads it from the render, refusing
+a render that trusts more than one host, and `controlplane` attaches the
+ingress load balancer to the network there.
+
+Traefik reads a PROXY header from any other sender, drops it and keeps the
+sender's own address as the client's. A gateway, a builder or a node on the
+network therefore cannot pass itself off as a visitor. The node report's calls
+to each Traefik come from such a sender, and they still read each app's
+answer.
 
 Traefik writes the ingress load balancer's public address into the status of
 every Ingress it serves. Argo CD v3.5.5 reads an Ingress whose status holds no

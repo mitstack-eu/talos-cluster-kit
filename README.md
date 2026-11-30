@@ -3336,14 +3336,24 @@ that a record passes through between the receiver and the exporter. Pushed
 records run through pipelines of their own, `logs/otlp` and `metrics/otlp`, in
 four steps:
 
-1. `transform/sender` deletes every attribute whose name is `k8s` or
-   `mitstack` followed by any character but a letter or a digit, such as
-   `mitstack.app`, `mitstack_app` or `mitstack-app`. It does so on the
-   resource, on each log record and on each data point. The next step keeps
-   any value it finds, so a claim left in place would stand. A classic Prometheus
-   label name holds only letters, digits and underscores, so a backend may
-   turn each of those names into the label `mitstack_app`, and a claim under
-   any of them would reach the same label.
+1. `transform/sender` deletes each attribute the Collector stamps itself, on
+   the resource, on each log record and on each data point. A record's
+   identity comes from the pod that sent it, never from what the record
+   claims. The next step keeps any value it finds, so a claim left in place
+   would stand. The deleted attributes are:
+   - every attribute whose name is `k8s` followed by any character but a
+     letter or a digit, such as `k8s.namespace.name`;
+   - `mitstack.app` and `mitstack.subscription.id`, with one or more such
+     characters between their words and any number after them, such as
+     `mitstack_app`, `mitstack..app.` or `mitstack-subscription-id`.
+
+   A classic Prometheus label name holds only letters, digits and
+   underscores, so a backend may turn a spelling with separators between the
+   words into the same label, such as `mitstack_app`. A spelling with
+   separators after the last word is deleted too, so that no near copy of a
+   stamped key reaches the backend. This step leaves every other attribute
+   alone, so an app's own `mitstack.lifecycle.operation` goes on to the
+   masking in step 4 like any other attribute.
 2. `k8s_attributes/otlp`, the tagger, finds the sending pod by the address its
    connection comes from. It tags the record with that pod's name, its
    namespace and `mitstack.app`. It runs before the `batch` processor groups
@@ -3364,6 +3374,12 @@ fixture pod in `app-shop` pushes a metric and a log record that claim
 `mitstack.app=shop` and `app-shop`, with the e-mail address in the log record
 masked. A metric and a log record pushed while no pod holds the sender's
 address never arrive.
+
+`components/telemetry_test.go` proves the first step's list. It renders the
+node copy's configuration file as the kit writes it into the cluster, and reads
+from it each key the tagger, the subscription tag and the data point copy set.
+It then checks that `transform/sender` deletes every one of those keys under
+each spelling above, and keeps every other `mitstack` attribute.
 
 The test pushes to the node copy's own address, not through the Service. It
 does not show that a push through the Service, or from a pod in Istio ambient

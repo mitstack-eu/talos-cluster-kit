@@ -172,8 +172,8 @@ type parsedQuery struct {
 const quoted = `"(?:[^"\\]|\\.)*"`
 
 var (
-	queryForm   = regexp.MustCompile(`^\{k8s_namespace_name(?:=~|=)(` + quoted + `)\}((?: \| [a-z_]+=` + quoted + `)*)(?: \|= (` + quoted + `))?$`)
-	labelFilter = regexp.MustCompile(` \| ([a-z_]+)=(` + quoted + `)`)
+	queryForm   = regexp.MustCompile(`^\{k8s_namespace_name(?:=~|=)(` + quoted + `)\}((?: \| [a-z0-9_]+=` + quoted + `)*)(?: \|= (` + quoted + `))?$`)
+	labelFilter = regexp.MustCompile(` \| ([a-z0-9_]+)=(` + quoted + `)`)
 )
 
 func parseQuery(t *testing.T, query string) parsedQuery {

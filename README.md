@@ -6063,14 +6063,39 @@ e := robotclustertest.New(t, "sub_0c10d0a1b2c3", robotclustertest.WithOperator(c
 obs, err := e.Settle()
 ```
 
-`Env.Block` hands `kittest.AssertBlock` the operator's own handler config, so
-its `TestDeclaredResources` needs no provider of its own. Each subscribe
-settles on the fakes until the cluster reads present, and each observer reads
-with the own secrets every answer minted, as the platform sends them:
+`kittest.AssertBlock` is block-kit's check that a block builds, reads and
+deletes each resource its manifest declares. `Env.Block` wraps the operator's
+handler config, the `handler.Config` holding its Resource, manifest and
+observers, for that check. The operator's `TestDeclaredResources` therefore
+needs no fake provider of its own.
+
+Each subscribe in `kittest.AssertBlock`, the platform's call to build or
+upgrade the cluster, runs in rounds on the fakes until the cluster reads
+present, every resource its manifest declares built. A round stands for one
+call the platform makes, a minute after the last. It sends the subscribe's
+request and then reads the cluster back with that same request. The read therefore carries the request's bindings,
+which are the outputs of the resources the block requires. It also carries the
+own secrets, the values the operator kept from its earlier answers. Each
+observer, the code that reads one declared resource, reads with those own
+secrets too, as the platform sends them.
+
+`kittest` binds each requirement the manifest declares to the outputs a test
+puts in the block's `Requirements`. The map is keyed first by the
+requirement's reference and then by the type that meets it, and a Cockpit's
+requirement and type share the name `scaleway.cockpit`. A test of a cluster
+bound to a Scaleway Cockpit, the store the cluster's telemetry goes to, sets
+the Cockpit's outputs there. Here `handlerConfig` is the operator test's own
+helper that builds its handler config:
 
 ```go
-cfg := handlerConfig("https://api.mitstack.test/.well-known/jwks.json", nil)
-kittest.AssertBlock(t, e.Block(cfg))
+b := e.Block(handlerConfig("https://api.mitstack.test/.well-known/jwks.json", nil))
+b.Requirements = map[string]map[string]map[string]string{
+	"scaleway.cockpit": {"scaleway.cockpit": {
+		"otlpLogsEndpoint": "https://0f1e2d3c.logs.cockpit.fr-par.scw.cloud/otlp/v1/logs",
+		"otlpTokenHeader":  "X-TOKEN",
+	}},
+}
+kittest.AssertBlock(t, b)
 ```
 
 The rounds of one settling subscribe read with

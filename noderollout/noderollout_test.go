@@ -2,6 +2,7 @@ package noderollout_test
 
 import (
 	_ "embed"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -33,8 +34,23 @@ const release = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef01234567
 // waits for, a node FAKE_DOWN_AFTER_UPGRADE names never reading Ready once it runs TALOS_VERSION, and it fails the call
 // FAKE_FAIL names. It lists FAKE_BUDGETS, each "<namespace>/<name>:<expected pods>:<desired healthy>[:<observed
 // generation>]" of generation 1, observed unless given, each allowing a disruption but one FAKE_BUDGET_HELD names once a
-// node has changed.
+// node has changed. A node FAKE_REBOOTING names comes up on TALOS_VERSION while a wait for it runs. A node of
+// FAKE_STATE/<name>.cordoned reads unschedulable, and FAKE_STATE/<name>.annotations holds
+// its other annotations a line each. It changes a node only under the admin kubeconfig talosctl writes, as the Job's
+// own identity may only read, and its drain cordons the node, counts the drain and, unless the pod selector spares the
+// pod's FAKE_POD_LABELS, kills its caller when the caller's pod runs on the node, FAKE_RUNS_ON, or fails the drain of a
+// node FAKE_DRAIN_FAILS names as a disruption budget would.
 const fakeKubectl = `
+admin=
+if [ "${1:-}" = --kubeconfig ]; then
+  [ "$(cat "$2" 2>/dev/null)" = "admin kubeconfig" ] || { echo "error: $2 is no kubeconfig" >&2; exit 1; }
+  admin=1
+  shift 2
+fi
+case "${1:-}" in
+  drain|cordon|uncordon|annotate) [ -n "$admin" ] || {
+    echo "Error from server (Forbidden): nodes is forbidden: User \"system:serviceaccount:mitstack-node:rollout\" cannot patch resource \"nodes\"" >&2; exit 1; } ;;
+esac
 [ "$*" != "${FAKE_FAIL:-}" ] || { echo "error: the server is currently unable to handle the request" >&2; exit 1; }
 [[ -z "${FAKE_BUDGET_GONE:-}" || "$1 ${5:-} ${6:-}" != "wait ${FAKE_BUDGET_GONE%%/*} pdb/${FAKE_BUDGET_GONE#*/}" ]] ||
   { echo "Error from server (NotFound): poddisruptionbudgets.policy \"${6#pdb/}\" not found" >&2; exit 1; }
@@ -53,13 +69,48 @@ budgets_json() {
 os_image() { echo "Talos ($(cat "$FAKE_STATE/$1.talos" 2>/dev/null || echo "$TALOS_VERSION"))"; }
 kubelet() { cat "$FAKE_STATE/$1.kubelet" 2>/dev/null || echo "$KUBERNETES_VERSION"; }
 node_json() {
-  local labels="{\"topology.kubernetes.io/zone\":\"${4:-fsn1}\"}" annotations='{}'
+  local labels="{\"topology.kubernetes.io/zone\":\"${4:-fsn1}\"}" annotations= spec='{}' line
   [ "$3" = control ] && labels="{\"topology.kubernetes.io/zone\":\"${4:-fsn1}\",\"node-role.kubernetes.io/control-plane\":\"\"}"
-  [ -f "$FAKE_STATE/$1" ] && annotations="{\"mitstack.dev/machine-config\":\"$(cat "$FAKE_STATE/$1")\"}"
-  printf '{"metadata":{"name":"%s","labels":%s,"annotations":%s},"status":{"addresses":[{"type":"InternalIP","address":"%s"}],"conditions":[{"type":"Ready","status":"True"}],"nodeInfo":{"osImage":"%s","kubeletVersion":"%s"}}}' \
-    "$1" "$labels" "$annotations" "$2" "$(os_image "$1")" "$(kubelet "$1")"
+  [ -f "$FAKE_STATE/$1" ] && annotations="\"mitstack.dev/machine-config\":\"$(cat "$FAKE_STATE/$1")\""
+  while IFS= read -r line; do
+    annotations="${annotations:+$annotations,}\"${line%%=*}\":\"${line#*=}\""
+  done < <(cat "$FAKE_STATE/$1.annotations" 2>/dev/null)
+  [ ! -f "$FAKE_STATE/$1.cordoned" ] || spec='{"unschedulable":true}'
+  printf '{"metadata":{"name":"%s","labels":%s,"annotations":{%s}},"spec":%s,"status":{"addresses":[{"type":"InternalIP","address":"%s"}],"conditions":[{"type":"Ready","status":"True"}],"nodeInfo":{"osImage":"%s","kubeletVersion":"%s"}}}' \
+    "$1" "$labels" "$annotations" "$spec" "$2" "$(os_image "$1")" "$(kubelet "$1")"
 }
 timed_out() { echo "error: timed out waiting for the condition on nodes/$1" >&2; exit 1; }
+spared() {
+  local label
+  for label in ${FAKE_POD_LABELS:-}; do
+    [ "$1" != "${label%%=*}!=${label#*=}" ] && [ "$1" != "!${label%%=*}" ] || return 0
+  done
+  return 1
+}
+annotate() {
+  local node= change=${*: -1} arg key file
+  for arg; do [[ $arg != node/* ]] || node=${arg#node/}; done
+  key=${change%%=*}
+  [[ $change == *=* ]] || key=${change%-}
+  file=$FAKE_STATE/$node.annotations
+  { grep -v "^$key=" "$file" 2>/dev/null || true; } >"$file.next"
+  [[ $change != *=* ]] || echo "$change" >>"$file.next"
+  mv "$file.next" "$file"
+}
+case "${1:-}" in
+  drain)
+    [[ " ${FAKE_DRAIN_FAILS:-} " != *" $2 "* ]] ||
+      { : >"$FAKE_STATE/$2.cordoned"; echo "error: Cannot evict pod as it would violate the pod's disruption budget." >&2; exit 1; }
+    : >"$FAKE_STATE/$2.cordoned"
+    echo drained >>"$FAKE_STATE/$2.drains"
+    selector=
+    for arg; do [[ $arg != --pod-selector=* ]] || selector=${arg#*=}; done
+    [ "${FAKE_RUNS_ON:-}" != "$2" ] || spared "$selector" || kill_caller
+    exit 0 ;;
+  cordon) : >"$FAKE_STATE/$2.cordoned"; exit 0 ;;
+  uncordon) rm -f "$FAKE_STATE/$2.cordoned"; exit 0 ;;
+  annotate) annotate "$@"; exit 0 ;;
+esac
 case "$*" in
   "get nodes -o json")
     printf '{"items":['
@@ -78,7 +129,9 @@ case "$*" in
   "wait --for=condition=Ready "*)
     [[ " ${FAKE_DOWN_AFTER_UPGRADE:-} " != *" ${4#node/} "* || "$(os_image "${4#node/}")" != "Talos ($TALOS_VERSION)" ]] ||
       timed_out "${4#node/}" ;;
-  "wait --for=jsonpath={.status.nodeInfo.osImage}="*) [ "$(os_image "${4#node/}")" = "${2##*=}" ] || timed_out "${4#node/}" ;;
+  "wait --for=jsonpath={.status.nodeInfo.osImage}="*)
+    [[ " ${FAKE_REBOOTING:-} " != *" ${4#node/} "* ]] || echo "$TALOS_VERSION" >"$FAKE_STATE/${4#node/}.talos"
+    [ "$(os_image "${4#node/}")" = "${2##*=}" ] || timed_out "${4#node/}" ;;
   "wait --for=jsonpath={.status.nodeInfo.kubeletVersion}="*) [ "$(kubelet "${4#node/}")" = "${2##*=}" ] || timed_out "${4#node/}" ;;
   "wait --for=jsonpath="*) [ "$(cat "$FAKE_STATE/${4#node/}" 2>/dev/null)" = "${2##*=}" ] || timed_out "${4#node/}" ;;
 esac
@@ -91,18 +144,36 @@ esac
 // to KUBERNETES_VERSION unless FAKE_KUBELET_STUCK names it, records an upgrade as TALOS_VERSION unless
 // FAKE_UPGRADE_IGNORED names it, fails the upgrade of a node FAKE_UNPULLABLE names as one whose installer it cannot pull
 // and, as Talos does, of an installer named by tag and digest, marks FAKE_STATE/.changed once it applies or upgrades, and never answers a FAKE_HANG call.
+// As talosctl does, an upgrade without --drain=false installs, then cordons and drains the node on the client side,
+// which kills its caller when the caller's pod runs on the node, FAKE_RUNS_ON, and otherwise reboots the node into
+// TALOS_VERSION and uncordons it, while one with --drain=false reboots the node at once, killing a caller on it. Its
+// kubeconfig writes the admin kubeconfig a control-plane node answers.
 const fakeTalosctl = `
 [[ -z "${FAKE_HANG:-}" || "$*" != *"$FAKE_HANG"* ]] || exec timeout 10 tail -f /dev/null
 node_named() { for n in $FAKE_NODES; do IFS=: read -r name address role zone platform <<<"$n"; [ "$address" != "$1" ] || return 0; done; return 1; }
 case "$3 $4" in
   "get machineconfig") echo "the running configuration of $2" ;;
   "get platformmetadata") node_named "$2"; printf '%s' "${platform:-hcloud}" ;;
+  "kubeconfig --force")
+    node_named "$2" && [ "$role" = control ] ||
+      { echo "rpc error: code = NotFound desc = kubeconfig is served by a control-plane node alone" >&2; exit 1; }
+    echo "admin kubeconfig" >"$5" ;;
   "upgrade --image")
     [[ " ${FAKE_UNPULLABLE:-} " != *" $2 "* ]] || { echo "error: failed to pull image $5: dial tcp: i/o timeout" >&2; exit 1; }
     [[ ! "$5" =~ :[^/]*@ ]] || { echo "error: installer image \"$5\" not found in containerd store: image \"$5\": not found" >&2; exit 1; }
     : >"$FAKE_STATE/.changed"
     [[ " ${FAKE_UPGRADE_IGNORED:-} " != *" $2 "* ]] || exit 0
-    node_named "$2" && echo "$TALOS_VERSION" >"$FAKE_STATE/$name.talos" ;;
+    node_named "$2"
+    if [[ " $* " != *" --drain=false "* ]]; then
+      : >"$FAKE_STATE/$name.cordoned"
+      echo drained >>"$FAKE_STATE/$name.drains"
+      [ "${FAKE_RUNS_ON:-}" != "$name" ] || kill_caller
+      echo "$TALOS_VERSION" >"$FAKE_STATE/$name.talos"
+      rm -f "$FAKE_STATE/$name.cordoned"
+      exit 0
+    fi
+    echo "$TALOS_VERSION" >"$FAKE_STATE/$name.talos"
+    [ "${FAKE_RUNS_ON:-}" != "$name" ] || kill_caller ;;
   "get service")
     [ -z "${FAKE_WATCH_FAILS:-}" ] || { echo "rpc error: code = PermissionDenied desc = not authorized" >&2; exit 1; }
     for address in ${2//,/ }; do
@@ -138,6 +209,21 @@ for address in ${FAKE_REBOOT_ONLY:-}; do
   fi
 done
 printf 'release: %s\n' "$2"
+`
+
+// killCaller kills the Job's script and each subshell of it, as a node's drain or reboot ends the pod the script runs
+// in, by its command line, bash -c with the name testutil.RunBash gives it.
+const killCaller = `
+kill_caller() {
+  local pid=$$ parent argv
+  while [ "$pid" -gt 1 ]; do
+    read -r _ _ _ parent _ <"/proc/$pid/stat"
+    mapfile -d '' -t argv <"/proc/$pid/cmdline"
+    [ "${argv[0]:-} ${argv[1]:-} ${argv[3]:-}" != "bash -c script" ] || kill -KILL "$pid"
+    pid=$parent
+  done
+  exit 137
+}
 `
 
 // threeNodes lists a worker first, so the order the Job takes nodes in is its own.
@@ -190,12 +276,14 @@ func renderZone(t *testing.T, zone string) ([]map[string]any, map[string]any) {
 type cluster struct {
 	tools *testutil.Tools
 	state string
+	nodes string
 	env   []string
 }
 
 func newCluster(t *testing.T, nodes string, atRelease ...string) cluster {
 	t.Helper()
-	c := cluster{state: t.TempDir(), tools: testutil.NewTools(t, map[string]string{"kubectl": fakeKubectl, "talosctl": fakeTalosctl, "machine-config": fakeMachineConfig})}
+	c := cluster{state: t.TempDir(), nodes: nodes, tools: testutil.NewTools(t, map[string]string{
+		"kubectl": killCaller + fakeKubectl, "talosctl": killCaller + fakeTalosctl, "machine-config": fakeMachineConfig})}
 	c.tools.AddImageJq(t)
 	for _, name := range atRelease {
 		require.NoError(t, os.WriteFile(filepath.Join(c.state, name), []byte(release+"\n"), 0o600))
@@ -245,10 +333,128 @@ func upgrades(calls []string) []string {
 	return slices.DeleteFunc(slices.Clone(calls), func(call string) bool { return !strings.Contains(call, " upgrade ") })
 }
 
-// calls are the tools' calls, an applied file's path read as <rendered>, since the script picks its own directory.
+// cordoned has each named node read unschedulable until an uncordon or an upgrade's own drain clears it.
+func (c cluster) cordoned(t *testing.T, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		require.NoError(t, os.WriteFile(filepath.Join(c.state, name+".cordoned"), nil, 0o600))
+	}
+}
+
+// calls are the tools' calls, an applied file's path read as <rendered> and the admin kubeconfig's as <admin>, since
+// the script picks its own directory.
 func (c cluster) calls(t *testing.T) []string {
 	t.Helper()
-	return strings.Split(regexp.MustCompile(`--file \S+`).ReplaceAllString(strings.Join(c.tools.Calls(t), "\n"), "--file <rendered>"), "\n")
+	calls := regexp.MustCompile(`--file \S+`).ReplaceAllString(strings.Join(c.tools.Calls(t), "\n"), "--file <rendered>")
+	calls = regexp.MustCompile(`kubeconfig (--force )?/\S+`).ReplaceAllString(calls, "kubeconfig ${1}<admin>")
+	return strings.Split(calls, "\n")
+}
+
+// nodeState is what a node runs and holds once the Job's pods end: its Talos, whether it reads unschedulable, its
+// annotations beside the release, and how many drains it took.
+type nodeState struct {
+	Talos       string
+	Cordoned    bool
+	Annotations string
+	Drains      int
+}
+
+func (c cluster) node(t *testing.T, name string) nodeState {
+	t.Helper()
+	read := func(suffix string) string {
+		data, err := os.ReadFile(filepath.Join(c.state, name+suffix))
+		if errors.Is(err, os.ErrNotExist) {
+			return ""
+		}
+		require.NoError(t, err)
+		return strings.TrimSpace(string(data))
+	}
+	talos := read(".talos")
+	if talos == "" {
+		talos = tools.Pin("TALOS_VERSION")
+	}
+	_, err := os.Stat(filepath.Join(c.state, name+".cordoned"))
+	return nodeState{Talos: talos, Cordoned: err == nil, Annotations: read(".annotations"), Drains: strings.Count(read(".drains"), "drained")}
+}
+
+// pod is one pod of the Job: the node it ran on, its log, and whether its node's drain or reboot killed it.
+type pod struct {
+	node, out string
+	killed    bool
+}
+
+// errPending is the scheduler leaving the Job's next pod Pending, since no control-plane node it tolerates is schedulable.
+var errPending = errors.New("the Job's next pod stays Pending: no control-plane node it tolerates is schedulable")
+
+// maxPods bounds the pods a test runs, past any rollout of three nodes that each kill the pod once.
+const maxPods = 6
+
+// runPods runs the Job's pods as Kubernetes does: the first on the node on, and after a pod its node's drain or reboot
+// kills, a replacement on a control-plane node outside the zone, else on one of the zone that is schedulable, else on
+// a cordoned one when the rendered Job tolerates a cordon, until a pod ends or none can be placed.
+func (c cluster) runPods(t *testing.T, on string, extra ...string) ([]pod, error) {
+	t.Helper()
+	docs, _ := renderJob(t)
+	template := testutil.Field(t, testutil.Kind(docs, "Job")[0], "spec", "template").(map[string]any)
+	tolerates := slices.ContainsFunc(testutil.Field(t, template, "spec", "tolerations").([]any), func(toleration any) bool {
+		return toleration.(map[string]any)["key"] == "node.kubernetes.io/unschedulable"
+	})
+	var labels []string
+	if metadata, ok := template["metadata"].(map[string]any); ok {
+		podLabels, _ := metadata["labels"].(map[string]any)
+		for key, value := range podLabels {
+			labels = append(labels, key+"="+fmt.Sprint(value))
+		}
+	}
+	slices.Sort(labels)
+	tmp := t.TempDir()
+	var pods []pod
+	node, placed := c.place(t, on, tolerates)
+	for range maxPods {
+		if !placed {
+			return pods, errPending
+		}
+		out, err := c.run(t, slices.Concat(extra, []string{"FAKE_RUNS_ON=" + node, "FAKE_POD_LABELS=" + strings.Join(labels, " "), "TMPDIR=" + tmp})...)
+		var exit *exec.ExitError
+		killed := errors.As(err, &exit) && exit.ExitCode() == -1
+		pods = append(pods, pod{node: node, out: out, killed: killed})
+		if !killed {
+			return pods, err
+		}
+		node, placed = c.place(t, "", tolerates)
+	}
+	return pods, fmt.Errorf("the Job's pods were killed %d times", maxPods)
+}
+
+// place picks the control-plane node the scheduler puts the Job's pod on: preferred if it can take the pod, else the
+// first that can outside the zone, else in it, where a cordoned node takes it only when the Job tolerates a cordon.
+func (c cluster) place(t *testing.T, preferred string, tolerates bool) (string, bool) {
+	t.Helper()
+	var outside, inside, cordoned []string
+	for _, n := range strings.Fields(c.nodes) {
+		parts := strings.Split(n, ":")
+		if parts[2] != "control" {
+			continue
+		}
+		switch {
+		case c.node(t, parts[0]).Cordoned:
+			if tolerates {
+				cordoned = append(cordoned, parts[0])
+			}
+		case len(parts) > 3 && parts[3] != zone:
+			outside = append(outside, parts[0])
+		default:
+			inside = append(inside, parts[0])
+		}
+	}
+	candidates := slices.Concat(outside, inside, cordoned)
+	if preferred != "" {
+		return preferred, slices.Contains(candidates, preferred)
+	}
+	if len(candidates) == 0 {
+		return "", false
+	}
+	return candidates[0], true
 }
 
 func applies(calls []string) []string {
@@ -685,7 +891,17 @@ func TestJob_UpgradesEachNodeOfItsZoneThroughItsPlatformsInstallerOnceItsConfigu
 
 	require.NoError(t, err, out)
 	osWait := "kubectl wait --for=jsonpath={.status.nodeInfo.osImage}=Talos (" + talos + ") --timeout=900s node/"
-	assert.Equal(t, []string{"kubectl get nodes -o json",
+	drain := func(name string) string {
+		return "kubectl --kubeconfig <admin> drain " + name +
+			" --ignore-daemonsets --delete-emptydir-data --force --pod-selector=mitstack.dev/rollout!=machine-config --timeout=5s"
+	}
+	mark := func(name string) string {
+		return "kubectl --kubeconfig <admin> annotate --overwrite node/" + name + " mitstack.dev/upgrading-talos=" + talos
+	}
+	uncordon := func(name string) []string {
+		return []string{"kubectl --kubeconfig <admin> uncordon " + name, "kubectl --kubeconfig <admin> annotate node/" + name + " mitstack.dev/upgrading-talos-"}
+	}
+	assert.Equal(t, slices.Concat([]string{"kubectl get nodes -o json",
 		"talosctl -n 10.0.0.4 get machineconfig v1alpha1 -o jsonpath={.spec}", "machine-config --release " + release,
 		"talosctl -n 10.0.0.4 get platformmetadata -o jsonpath={.spec.platform}",
 		"talosctl -n 10.0.1.4 get platformmetadata -o jsonpath={.spec.platform}",
@@ -696,17 +912,22 @@ func TestJob_UpgradesEachNodeOfItsZoneThroughItsPlatformsInstallerOnceItsConfigu
 		"kubectl wait --for=jsonpath={.status.nodeInfo.kubeletVersion}=" + tools.Pin("KUBERNETES_VERSION") + " --timeout=5s node/poc-cp1",
 		"kubectl wait --for=condition=Ready --timeout=900s node/poc-cp1",
 		"kubectl get node/poc-cp1 -o jsonpath={.status.nodeInfo.osImage}",
-		"talosctl -n 10.0.0.4 upgrade --image " + strings.Replace(installers["hcloud"], ":"+talos+"@", "@", 1) + " --wait=false",
-		osWait + "poc-cp1",
+		"talosctl -n 10.0.0.4 kubeconfig --force <admin>",
+		drain("poc-cp1"), mark("poc-cp1"),
+		"talosctl -n 10.0.0.4 upgrade --image " + strings.Replace(installers["hcloud"], ":"+talos+"@", "@", 1) + " --drain=false --wait=false",
+		osWait + "poc-cp1"}, uncordon("poc-cp1"), []string{
 		"kubectl wait --for=condition=Ready --timeout=5s node/poc-cp1",
 		"kubectl get poddisruptionbudgets -A -o json",
 		"talosctl -n 10.0.0.4,10.0.0.5 get service etcd --watch -o jsonpath={.node}{.event}{.spec.healthy}",
 		"kubectl wait --for=condition=Ready --timeout=900s node/poc-worker1",
 		"kubectl get node/poc-worker1 -o jsonpath={.status.nodeInfo.osImage}",
-		"talosctl -n 10.0.1.4 upgrade --image " + strings.Replace(installers["metal"], ":"+talos+"@", "@", 1) + " --wait=false",
-		osWait + "poc-worker1",
+		drain("poc-worker1"), mark("poc-worker1"),
+		"talosctl -n 10.0.1.4 upgrade --image " + strings.Replace(installers["metal"], ":"+talos+"@", "@", 1) + " --drain=false --wait=false",
+		osWait + "poc-worker1"}, uncordon("poc-worker1"), []string{
 		"kubectl wait --for=condition=Ready --timeout=5s node/poc-worker1",
-	}, c.calls(t), "the zone's platforms are read and its configurations rendered before any node changes, each node takes its configuration before its upgrade, and the node of the other zone is left alone")
+	}), c.calls(t), "the zone's platforms are read and its configurations rendered before any node changes, each node takes its "+
+		"configuration before its upgrade, is drained through the admin kubeconfig Talos answers, fetched once, sparing the Job's "+
+		"own pod, and is marked before Talos reboots it and uncordoned once it runs the release, and the node of the other zone is left alone")
 }
 
 func TestJob_ChangesNoNodeOfAZoneHoldingANodeOnAPlatformNoInstallerIsPinnedFor(t *testing.T) {
@@ -755,8 +976,128 @@ func TestJob_UpgradesThroughAnInstallerOnARegistryWithAPortByItsDigestAloneAndTh
 	out, err := c.run(t, "INSTALLERS=hcloud=registry.local:5000/installer:v1.14.7@sha256:"+strings.Repeat("5", 64)+" metal=registry.local:5000/installer:v1.14.7")
 
 	require.NoError(t, err, out)
-	assert.Equal(t, []string{"talosctl -n 10.0.0.4 upgrade --image registry.local:5000/installer@sha256:" + strings.Repeat("5", 64) + " --wait=false",
-		"talosctl -n 10.0.1.4 upgrade --image registry.local:5000/installer:v1.14.7 --wait=false"}, upgrades(c.calls(t)))
+	assert.Equal(t, []string{"talosctl -n 10.0.0.4 upgrade --image registry.local:5000/installer@sha256:" + strings.Repeat("5", 64) + " --drain=false --wait=false",
+		"talosctl -n 10.0.1.4 upgrade --image registry.local:5000/installer:v1.14.7 --drain=false --wait=false"}, upgrades(c.calls(t)))
+}
+
+func TestJob_FinishesTheTalosUpgradeOfASoleControlPlaneNodeItsOwnPodRunsOnAndLeavesItSchedulable(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		cordoned bool
+	}{
+		{"a schedulable node on an earlier Talos", false},
+		{"a node an earlier drain left cordoned on an earlier Talos with no mark", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCluster(t, "poc-cp1:10.0.0.4:control", "poc-cp1")
+			c.runningTalos(t, "v1.13.4", "poc-cp1")
+			if tc.cordoned {
+				c.cordoned(t, "poc-cp1")
+			}
+
+			pods, err := c.runPods(t, "poc-cp1")
+
+			require.NoError(t, err, "pods %+v", pods)
+			assert.Equal(t, nodeState{Talos: tools.Pin("TALOS_VERSION"), Drains: 1}, c.node(t, "poc-cp1"),
+				"the node runs the pinned Talos, schedulable and unmarked, after one drain")
+			assert.Len(t, upgrades(c.calls(t)), 1, "the node's Talos is installed once")
+			assert.Len(t, pods, 2, "the pod the node's reboot ends, then the replacement that uncordons the node")
+		})
+	}
+}
+
+func TestJob_DrainsAndUpgradesEachNodeOfItsZoneOnceWhetherItsPodRunsOnANodeItUpgradesOrOnAnother(t *testing.T) {
+	for _, tc := range []struct {
+		name, nodes, on string
+		zone, outside   []string
+	}{
+		{"a pod on its own target in a zone of three nodes", "poc-cp1:10.0.0.4:control poc-cp2:10.0.0.5:control poc-worker1:10.0.1.4:worker",
+			"poc-cp1", []string{"poc-cp1", "poc-cp2", "poc-worker1"}, nil},
+		{"a pod on a control-plane node of another zone", "poc-cp9:10.0.9.4:control:nbg1 poc-cp1:10.0.0.4:control poc-worker1:10.0.1.4:worker",
+			"poc-cp9", []string{"poc-cp1", "poc-worker1"}, []string{"poc-cp9"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCluster(t, tc.nodes, slices.Concat(tc.zone, tc.outside)...)
+			c.runningTalos(t, "v1.13.4", tc.zone...)
+
+			pods, err := c.runPods(t, tc.on)
+
+			require.NoError(t, err, "pods %+v", pods)
+			for _, name := range tc.zone {
+				assert.Equal(t, nodeState{Talos: tools.Pin("TALOS_VERSION"), Drains: 1}, c.node(t, name),
+					"%s runs the pinned Talos, schedulable and unmarked, after one drain", name)
+			}
+			for _, name := range tc.outside {
+				assert.Equal(t, nodeState{Talos: tools.Pin("TALOS_VERSION")}, c.node(t, name), "%s of another zone is left alone", name)
+			}
+			assert.Len(t, upgrades(c.calls(t)), len(tc.zone), "each node's Talos is installed once: %v", upgrades(c.calls(t)))
+		})
+	}
+}
+
+func TestJob_WaitsForANodeAnEarlierPodLeftRebootingIntoThePinnedTalosAndUncordonsItWithoutAnotherDrain(t *testing.T) {
+	c := newCluster(t, "poc-cp9:10.0.9.4:control:nbg1 poc-cp1:10.0.0.4:control", "poc-cp9", "poc-cp1")
+	c.runningTalos(t, "v1.13.4", "poc-cp1")
+	c.cordoned(t, "poc-cp1")
+	require.NoError(t, os.WriteFile(filepath.Join(c.state, "poc-cp1.annotations"),
+		[]byte("mitstack.dev/upgrading-talos="+tools.Pin("TALOS_VERSION")+"\n"), 0o600))
+
+	out, err := c.run(t, "FAKE_REBOOTING=poc-cp1")
+
+	require.NoError(t, err, out)
+	assert.Equal(t, nodeState{Talos: tools.Pin("TALOS_VERSION")}, c.node(t, "poc-cp1"), "the node runs the pinned Talos, schedulable and unmarked")
+	assert.Empty(t, upgrades(c.calls(t)), "a node its earlier pod upgraded is installed again")
+}
+
+func TestJob_StopsTheZoneAtANodeItsDrainCannotEmptyAndLeavesItAsSchedulableAsItFoundItOnItsTalos(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		cordoned bool
+	}{
+		{"a schedulable node", false},
+		{"a node a person cordoned", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCluster(t, "poc-cp1:10.0.0.4:control poc-cp2:10.0.0.5:control", "poc-cp1", "poc-cp2")
+			c.runningTalos(t, "v1.13.4", "poc-cp1", "poc-cp2")
+			if tc.cordoned {
+				c.cordoned(t, "poc-cp1")
+			}
+
+			out, err := c.run(t, "FAKE_DRAIN_FAILS=poc-cp1")
+
+			var exit *exec.ExitError
+			require.ErrorAs(t, err, &exit, out)
+			assert.Equal(t, 1, exit.ExitCode())
+			assert.Equal(t, nodeState{Talos: "v1.13.4", Cordoned: tc.cordoned}, c.node(t, "poc-cp1"), "the node a failed drain leaves")
+			assert.Empty(t, upgrades(c.calls(t)), "a node whose drain failed, or the next one, was upgraded")
+			assert.Contains(t, out, "draining poc-cp1 failed with exit status 1, so its Talos stays as it is")
+		})
+	}
+}
+
+func TestJob_DrainsNoNodeAlreadyOnThePinnedTalosAndKeepsTheCordonAPersonSetOnIt(t *testing.T) {
+	c := newCluster(t, "poc-cp1:10.0.0.4:control poc-cp2:10.0.0.5:control")
+	c.cordoned(t, "poc-cp1")
+
+	out, err := c.run(t)
+
+	require.NoError(t, err, out)
+	assert.Len(t, applies(c.calls(t)), 2, "both nodes take the release's configuration")
+	assert.Equal(t, nodeState{Talos: tools.Pin("TALOS_VERSION"), Cordoned: true}, c.node(t, "poc-cp1"), "the cordoned node")
+	assert.Equal(t, nodeState{Talos: tools.Pin("TALOS_VERSION")}, c.node(t, "poc-cp2"), "the schedulable node")
+	assert.NotRegexp(t, `drain|cordon|annotate|kubeconfig`, strings.Join(c.calls(t), "\n"), "a node already on the pinned Talos is changed beyond its configuration")
+}
+
+func TestJob_SparesItsOwnPodFromTheDrainAndToleratesTheCordonSoItsNextPodFinishesTheNode(t *testing.T) {
+	docs, _ := renderJob(t)
+
+	job := testutil.Kind(docs, "Job")[0]
+	assert.Contains(t, testutil.Field(t, job, "spec", "template", "spec", "tolerations"),
+		map[string]any{"key": "node.kubernetes.io/unschedulable", "operator": "Exists", "effect": "NoSchedule"},
+		"a sole control-plane node stays cordoned until a pod of the Job runs on it")
+	assert.Equal(t, map[string]any{"mitstack.dev/rollout": "machine-config"}, testutil.Field(t, job, "spec", "template", "metadata", "labels"),
+		"the label the drain's pod selector spares the Job's pod by")
 }
 
 func TestJob_LeavesANodeOfItsZoneAlreadyAtTheReleaseAndThePinnedTalosAsItIs(t *testing.T) {

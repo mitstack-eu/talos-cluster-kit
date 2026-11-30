@@ -3348,10 +3348,12 @@ four steps:
      `mitstack_app`, `mitstack..app.` or `mitstack-subscription-id`.
 
    A classic Prometheus label name holds only letters, digits and
-   underscores, so a backend may turn each spelling into the same label,
-   such as `mitstack_app`. Every other attribute passes untouched, so an
-   app's own `mitstack.lifecycle.operation` reaches the backend as the app
-   sent it.
+   underscores, so a backend may turn a spelling with separators between the
+   words into the same label, such as `mitstack_app`. A spelling with
+   separators after the last word is deleted too, so that no near copy of a
+   stamped key reaches the backend. This step leaves every other attribute
+   alone, so an app's own `mitstack.lifecycle.operation` goes on to the
+   masking in step 4 like any other attribute.
 2. `k8s_attributes/otlp`, the tagger, finds the sending pod by the address its
    connection comes from. It tags the record with that pod's name, its
    namespace and `mitstack.app`. It runs before the `batch` processor groups

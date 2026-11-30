@@ -311,8 +311,8 @@ func TestTelemetryCollector_APushedRecordLosesEachKeyTheNodeCopyStampsUnderAnySe
 	}
 }
 
-// separatorSpellings returns names a sender may claim key under, which a backend folding each run of separators into
-// one underscore stores under key's own label.
+// separatorSpellings returns names a sender may claim key under: those a backend folding each run of separators into one
+// underscore stores under key's own label, and those that only add separators after key.
 func separatorSpellings(key string) []string {
 	return []string{key, strings.ReplaceAll(key, ".", "_"), strings.ReplaceAll(key, ".", "-"), strings.Replace(key, ".", "_", 1),
 		strings.ReplaceAll(key, ".", ".."), strings.ReplaceAll(key, ".", "\n"), key + ".", key + "\n", key + "_"}

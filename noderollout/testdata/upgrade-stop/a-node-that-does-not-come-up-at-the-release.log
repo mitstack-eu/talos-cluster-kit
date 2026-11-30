@@ -1,0 +1,2 @@
+error: timed out waiting for the condition on nodes/poc-cp1
+apply-machine-config: poc-cp1 does not run v1.14.7 within 1s of its upgrade

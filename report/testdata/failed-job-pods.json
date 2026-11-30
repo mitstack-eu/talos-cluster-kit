@@ -236,7 +236,40 @@
               "terminated": {
                 "exitCode": 1,
                 "reason": "Error",
-                "message": "cluster-tokens: the platform answered 503 to the enrolment xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n"
+                "message": "cluster-tokens: the platform answered 503 to the enrolment xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "metadata": {
+        "namespace": "mitstack-node",
+        "name": "mitstack-machine-config-4dc373e2f4e1-fsn1-x7q2p",
+        "creationTimestamp": "2026-11-13T09:03:59Z",
+        "ownerReferences": [
+          {
+            "apiVersion": "batch/v1",
+            "kind": "Job",
+            "name": "mitstack-machine-config-4dc373e2f4e1-fsn1",
+            "controller": true
+          }
+        ]
+      },
+      "spec": {
+        "nodeName": "poc-talos4-cp2"
+      },
+      "status": {
+        "phase": "Failed",
+        "containerStatuses": [
+          {
+            "name": "apply-machine-config",
+            "state": {
+              "terminated": {
+                "exitCode": 1,
+                "reason": "Error",
+                "message": "the test reads the rollout script's own stop in place of this message"
               }
             }
           }

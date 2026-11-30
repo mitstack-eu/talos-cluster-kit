@@ -827,10 +827,10 @@ func TestReport_NamesEachAppliedObjectsArgoCDHealthAndEachContainersStateButNoTe
 }
 
 func TestReport_CarriesEachFailedContainersMessageCutTo256BytesFromTheNewestFailedPodOfEachJobTheKitRendersAndNoneOfAnAppsJob(t *testing.T) {
-	_, posted, out, err := runReport(t, map[string]string{"kubectl": kubectlAnswering(map[string]string{podsRead: "cat testdata/failed-job-pods.json", workloadsRead: "cat testdata/failed-jobs.json"})})
+	_, posted, out, err := runReport(t, map[string]string{"kubectl": kubectlAnswering(map[string]string{podsRead: `jq --rawfile stop ../noderollout/testdata/upgrade-stop/an-installer-the-node-cannot-pull.log '(.items[].status.containerStatuses[] | select(.name == "apply-machine-config") | .state.terminated.message) = $stop' testdata/failed-job-pods.json`, workloadsRead: "cat testdata/failed-jobs.json"})})
 
 	require.NoError(t, err, out)
-	assert.Equal(t, readJSON(t, "testdata", "golden", "failed-job-pods.json"), posted.body["pods"], "the newest failed pod of a kit Job carries the message of each container that exited non-zero, cut to 256 bytes, or null for one killed before it printed, while its older pod, a container that exited 0 and an app's own Job carry none")
+	assert.Equal(t, readJSON(t, "testdata", "golden", "failed-job-pods.json"), posted.body["pods"], "the newest failed pod of a kit Job carries the message of each container that exited non-zero, cut to 256 bytes, which for the node rollout ends with its stop's quote of the tool's error, or null for one killed before it printed, while its older pod, a container that exited 0 and an app's own Job carry none")
 	assert.NotContains(t, string(posted.raw), "app-job-message-fixture", "an app's own Job's message is whatever the app wrote")
 }
 

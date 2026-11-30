@@ -21,6 +21,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/mitstack-eu/block-kit/contract"
+	"github.com/mitstack-eu/block-kit/helpers/events"
+	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -598,4 +600,38 @@ func TestLogsReader_ANewestLineLargerThanTheEngineReadsAnswersCutAndMarked(t *te
 	encoded, err := json.Marshal(map[string][]string{"lines": lines})
 	require.NoError(t, err)
 	assert.LessOrEqual(t, len(encoded)+1, 1<<20, fmt.Sprintf("the answer is %d bytes", len(encoded)+1))
+}
+
+type fakeReports map[string][]observe.NodeReport
+
+func (f fakeReports) NewestNodeReports(_ context.Context, _ contract.Desired, subscriptionID string, _ int) ([]observe.NodeReport, error) {
+	return f[subscriptionID], nil
+}
+
+var clusterRequest = contract.Desired{Identity: contract.Identity{SubscriptionID: clusterSub, OrgID: ownOrg}}
+
+func TestReportedHostedApps_AreTheNamespacesTheClustersNewestReportLabelsWithASubscriptionAndNoneBeforeItReports(t *testing.T) {
+	labelled := `{"subscriptionResources":[{"kind":"namespace","name":"app-shop","subscription":"sub_slice"},{"kind":"namespace","name":"app-bare","subscription":null},` +
+		`{"kind":"namespace","name":"app-blank","subscription":""},{"namespace":"app-shop","kind":"serviceaccount","name":"app-worker","subscription":"sub_slice"}]}`
+	retired := receivedAt(1, `{"subscriptionResources":[{"kind":"namespace","name":"app-retired","subscription":"sub_gone"}]}`)
+
+	apps, err := operator.ReportedHostedApps(fakeReports{clusterSub: {receivedAt(2, labelled), retired}})(context.Background(), clusterRequest)
+	require.NoError(t, err)
+	assert.Equal(t, []operator.HostedApp{ownShop}, apps, "the requesting org's, from the newest report alone")
+	none, err := operator.ReportedHostedApps(fakeReports{"sub_other": {receivedAt(3, labelled)}})(context.Background(), clusterRequest)
+	require.NoError(t, err)
+	assert.Nil(t, none, "a cluster that sent no report hosts no app, whatever another cluster reports")
+}
+
+func TestReportedHostedApps_AReportItCannotReadIsAnErrorWithNoTokenInIt(t *testing.T) {
+	platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, fixtureReadToken, http.StatusInternalServerError)
+	}))
+	t.Cleanup(platform.Close)
+	ctx := events.WithEnvelope(context.Background(), events.Envelope{Callback: &events.Callback{URL: platform.URL + "/v1/webhooks/operator-events", Token: fixtureReadToken}})
+	for _, reports := range []observe.NewestNodeReportsAPI{observe.NodeReportsClient{HTTPClient: platform.Client()}, fakeReports{clusterSub: {receivedAt(1, "not json")}}} {
+		_, err := operator.ReportedHostedApps(reports)(ctx, clusterRequest)
+		require.Error(t, err, "%T", reports)
+		assert.NotContains(t, err.Error(), fixtureReadToken)
+	}
 }

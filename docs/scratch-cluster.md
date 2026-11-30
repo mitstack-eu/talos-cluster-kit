@@ -1,15 +1,16 @@
 # Proving a node rollout on a scratch Hetzner project
 
-This page is for anyone changing the kit's node rollout, the Kubernetes Job
-that moves each node to the kit's Talos release when a block's subscription
-takes an Update, a move onto a newer release of the block. It walks a loop of
+This page is for anyone changing the node rollout of this kit,
+talos-cluster-kit. The rollout is the Kubernetes Job that moves each node to
+the kit's Talos release when a block's subscription takes an Update, a move
+onto a newer release of the block. It walks a loop of
 seven steps that proves a kit release's rollout on a one-node scratch cluster
 in a Hetzner Cloud project of your own, before any block's cluster takes it.
 The loop builds a control-plane node on the Talos release a running cluster
 has today, applies the release's rollout Job, and reads the node's release
 afterwards. It needs no block, no block release and no Update.
 
-Back to [the README](../README.md). A block, a subscription, an Update and the
+Back to [the README](../README.md). A block, a kit, a subscription and the
 other workspace terms this page uses are defined in
 [the workspace glossary](https://github.com/mitstack-eu/mitstack-workspace/blob/main/docs/glossary.md).
 
@@ -21,7 +22,8 @@ rollout Job on a node you own within minutes. The Job is rendered by
 `cmd/scratch-rollout`, which builds the node report and the redundancy guard a
 block would pass from the kit's own types, as
 [the README](../README.md#how-to-run-the-rollout-on-a-scratch-cluster)
-explains. The Job runs the tools image of the kit release you check out, the
+explains. The redundancy guard is block-kit's check that allows taking an etcd
+member out of service only while enough others serve. The Job runs the tools image of the kit release you check out, the
 container image a release publishes with `talosctl` and the rollout script. So
 the loop proves a release, and the kit's own tests prove a change before it is
 released.
@@ -41,10 +43,11 @@ name, so the project's own listing shows what to remove.
 You need Go, `kubectl`, `jq`, `curl`, and `talosctl` at the `FROM` release
 below, which Sidero Labs publishes on
 [the Talos releases page](https://github.com/siderolabs/talos/releases). Clone
-this repository and check out the tag of the kit release to prove. Its tree
-must hold `cmd/scratch-rollout`, which `git ls-tree --name-only <tag> cmd/`
-lists, since releases before the command lack it. Run every step in bash from
-the checkout's root, in one shell. Step 1 sets four values, with examples you
+this repository, `https://github.com/mitstack-eu/talos-cluster-kit`, and
+check out the tag of the kit release to prove. Its tree must hold
+`cmd/scratch-rollout`, which `git ls-tree --name-only <tag> cmd/` lists, since
+releases before the command lack it. Run every step in bash from the
+checkout's root, in one shell. Step 1 sets four values, with examples you
 replace:
 
 - `loop` is a short name you choose for this loop, such as `mit-test`, which
@@ -63,8 +66,11 @@ replace:
 1. Create a Hetzner Cloud project for the loop alone, and in it an API token
    with read and write access, under Security and then API tokens. The first
    line prints `Hetzner token:` and waits. Paste the token there and press
-   Enter; the shell does not echo it. The next lines set the values the later
-   steps read:
+   Enter; the shell does not echo it. The second line defines `hcloud`, a shell
+   function and not Hetzner's own CLI, which takes an HTTP method, an API path
+   and an optional file holding the request body. The next lines set the
+   values the later steps read. `schematic` is read from the kit's pinned
+   installer, as the paragraph after the block explains:
 
    ```bash
    read -rsp 'Hetzner token: ' HCLOUD_SCRATCH_TOKEN; echo
@@ -127,7 +133,7 @@ replace:
    the `created=` line and the two after it again a minute later.
 
    Repeat the last line a minute apart until it prints `off`, which takes
-   about five minutes. Then snapshot the server:
+   two to five minutes. Then snapshot the server:
 
    ```bash
    jq -n --argjson l "$label" '{type:"snapshot", labels:$l}' >snapshot.json
@@ -238,9 +244,9 @@ replace:
    names, with nothing in its `STATUS` column after `Ready`, so new pods may
    run on it.
 
-   To start again from a node on `FROM`, delete the server, then create it
-   again from step 5 in the shell that ran steps 2 and 3, which still holds
-   the snapshot, the address and the firewall:
+   To start again from a node on `FROM`, delete the server, then run step 5
+   again from its `jq -n` line, in the shell that ran steps 2 and 3, which
+   still holds the snapshot, the address and the firewall:
 
    ```bash
    hcloud DELETE "/servers/$(hcloud GET "/servers?name=$loop-cp-1" | jq -r '.servers[0].id')"

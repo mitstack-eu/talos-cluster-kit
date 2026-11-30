@@ -241,15 +241,15 @@ func TestCI_ReleaseTagsTheRobotClusterModuleInTheSamePushAsTheKit(t *testing.T) 
 		"one atomic push carries all three tags, so a rerun finds none when the push failed")
 }
 
-// hcloud-talos-cluster builds on block-kit v0.40.0, so a higher floor here would move its block-kit with no change of its own.
-func TestOperatorModule_RequiresBlockKitAtTheOldestReleaseATalosClusterOperatorBuildsOnAndNotTheKitItself(t *testing.T) {
+// The logs reader needs the first block-kit release whose logs request carries its filters, so every block on the operator module moves to it.
+func TestOperatorModule_RequiresBlockKitAtTheFirstReleaseWhoseLogsRequestCarriesFiltersAndNotTheKitItself(t *testing.T) {
 	mod, err := os.ReadFile("operator/go.mod")
 	require.NoError(t, err, "the operator module has its own go.mod")
 
 	required := regexp.MustCompile(`(?m)^\s*(?:require\s+)?github\.com/mitstack-eu/block-kit (v\S+)`).FindSubmatch(mod)
 
 	require.NotNil(t, required, "operator/go.mod requires github.com/mitstack-eu/block-kit")
-	assert.Equal(t, "v0.40.0", string(required[1]), "the block-kit release operator/go.mod requires")
+	assert.Equal(t, "v0.88.0", string(required[1]), "the block-kit release operator/go.mod requires")
 	assert.NotRegexp(t, `github\.com/mitstack-eu/talos-cluster-kit\s+v`, string(mod),
 		"the operator module requires no release of the kit, so requiring it moves no block's kit")
 }

@@ -267,24 +267,16 @@ func TestHosting_LetsEveryPodInAnAppsNamespacePushToTheCollectorsNodeCopyOnItsOT
 			if !strings.HasPrefix(fmt.Sprint(policy["kind"]), "Cilium") {
 				continue
 			}
-			for _, spec := range append(listed(policy["specs"]), policy["spec"]) {
+			specs, _ := policy["specs"].([]any)
+			for _, spec := range append(specs, policy["spec"]) {
 				s, _ := spec.(map[string]any)
-				if denies, set := listedMap(s["enableDefaultDeny"])["ingress"].(bool); s != nil && (denies || !set) {
+				defaults, _ := s["enableDefaultDeny"].(map[string]any)
+				if denies, present := defaults["ingress"].(bool); s != nil && (denies || !present) {
 					assert.False(t, pods["the Collector's node copy"].SelectedBy(t, s["endpointSelector"]), "%s selects the Collector, which would refuse every caller it does not name", testutil.Field(t, policy, "metadata", "name"))
 				}
 			}
 		}
 	}
-}
-
-func listed(v any) []any {
-	l, _ := v.([]any)
-	return l
-}
-
-func listedMap(v any) map[string]any {
-	m, _ := v.(map[string]any)
-	return m
 }
 
 func secretForms(value []byte) []string {

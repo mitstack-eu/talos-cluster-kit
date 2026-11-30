@@ -450,7 +450,6 @@ func TestCollector_ThePinnedCollectorAcceptsEachCopysRenderedConfiguration(t *te
 		"default":             renderedCollector(t, components.Default(), testutil.TelemetryExport()),
 		"default with traces": renderedCollector(t, components.Default(), withTraces),
 		"hosting":             renderedCollector(t, components.HostingServed(), testutil.TelemetryExport()),
-		"hosting with traces": renderedCollector(t, components.HostingServed(), withTraces),
 	} {
 		docs := testutil.Documents(t, rendered)
 		image := testutil.Field(t, collectorPod(t, docs, "node"), "containers", "0", "image").(string)

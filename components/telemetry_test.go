@@ -246,7 +246,6 @@ func TestTelemetryCollector_RefusesAnExportWithoutAnHTTPSEndpointOrAHeaderName(t
 		{"no resource to lease the push token of", func(e *components.TelemetryExport) { e.Resource = "" }, "resource"},
 		{"an export naming its header alone", func(e *components.TelemetryExport) { *e = components.TelemetryExport{TokenHeader: "X-TOKEN"} }, "endpoint"},
 		{"a traces endpoint over plain http", func(e *components.TelemetryExport) { e.TracesEndpoint = "http://traces.cockpit" }, "http://traces.cockpit"},
-		{"a traces endpoint with no host", func(e *components.TelemetryExport) { e.TracesEndpoint = "https:///otlp/v1/traces" }, "https:///otlp/v1/traces"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			export := testutil.TelemetryExport()

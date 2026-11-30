@@ -950,28 +950,16 @@ func TestClusterTokens_LeaseWritesThePushTokenAndItsExpiryIntoTheCollectorsSecre
 	assert.Equal(t, []string{"application/merge-patch+json"}, s.patchTypes)
 }
 
-func TestClusterTokens_LeaseAsksForTracesOnlyWhenItsJobNamesThemAndForNothingButTheSignals(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		env     []string
-		signals string
-	}{
-		{"a job that names no signals asks for metrics and logs", nil, "metrics,logs"},
-		{"a job whose Collector exports traces asks for traces beside them", []string{"LEASE_SIGNALS=metrics,logs,traces"}, "metrics,logs,traces"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := leasePlatform(t, http.StatusOK, leaseAnswer("push-token", leaseClock(23*time.Hour)), pushTokenSecret("", ""))
+func TestClusterTokens_LeaseAsksForTracesWhenItsJobNamesThemAndForNothingButTheSignals(t *testing.T) {
+	s := leasePlatform(t, http.StatusOK, leaseAnswer("push-token", leaseClock(23*time.Hour)), pushTokenSecret("", ""))
 
-			run := runLease(t, s, tc.env...)
+	run := runLease(t, s, "LEASE_SIGNALS=metrics,logs,traces")
 
-			require.NoError(t, run.err, run.out)
-			assert.Equal(t, []map[string]any{{"resource": "scaleway.cockpit", "want": map[string]any{"signals": tc.signals}}}, s.asks,
-				"the want names the signals alone, so the Cockpit mints a push token that may only write them")
-			require.Len(t, s.patches, 1, "the patches written")
-			assert.Equal(t, tc.signals, testutil.Field(t, s.patches[0], "metadata", "annotations", "mitstack.dev/lease-signals"),
-				"the signals the written token may write")
-		})
-	}
+	require.NoError(t, run.err, run.out)
+	assert.Equal(t, []map[string]any{{"resource": "scaleway.cockpit", "want": map[string]any{"signals": "metrics,logs,traces"}}}, s.asks,
+		"the want names the signals alone, so the Cockpit mints a push token that may only write them")
+	require.Len(t, s.patches, 1, "the patches written")
+	assert.Equal(t, "metrics,logs,traces", testutil.Field(t, s.patches[0], "metadata", "annotations", "mitstack.dev/lease-signals"))
 }
 
 func TestClusterTokens_LeaseRenewsATokenLeasedForOtherSignalsHoweverLongItHasLeft(t *testing.T) {

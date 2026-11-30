@@ -311,15 +311,15 @@ func TestTelemetryCollector_APushedRecordLosesEachKeyTheNodeCopyStampsUnderAnySe
 	}
 }
 
-// separatorSpellings are the names a sender may give key that a backend turning each run of characters other than a
-// letter or a digit into an underscore stores under the same label as key.
+// separatorSpellings returns names a sender may claim key under, which a backend folding each run of separators into
+// one underscore stores under key's own label.
 func separatorSpellings(key string) []string {
 	return []string{key, strings.ReplaceAll(key, ".", "_"), strings.ReplaceAll(key, ".", "-"), strings.Replace(key, ".", "_", 1),
 		strings.ReplaceAll(key, ".", ".."), strings.ReplaceAll(key, ".", "\n"), key + ".", key + "\n", key + "_"}
 }
 
-// stampedMitstackKeys lists each mitstack attribute the node copy sets from the sending pod or the subscription, as its
-// tagger's labels, its subscription tag and its data point copy name them.
+// stampedMitstackKeys returns the mitstack keys the node copy stamps onto a record, which transform/sender must delete
+// from a pushed one.
 func stampedMitstackKeys(t *testing.T, node map[string]any) []string {
 	t.Helper()
 	keys := map[string]bool{}

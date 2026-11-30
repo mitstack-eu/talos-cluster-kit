@@ -231,9 +231,10 @@ root, in one shell. Step 1 sets four values, with examples you replace:
    the node reboots, so if the wait ends with a connection error, run the wait
    line again. The wait ends with the Job complete within about five minutes.
    When the Job fails or the wait times out, `kubectl -n mitstack-node logs
-   "$job"` prints the log of the Job's pod. The last line shows the node `Ready` on the Talos release that
-   `TALOS_VERSION` in `tools/tools.env` names, with nothing in its `STATUS`
-   column after `Ready`, so new pods may run on it.
+   "$job"` prints the log of the Job's pod. The last line shows the node
+   `Ready` on the Talos release that `TALOS_VERSION` in `tools/tools.env`
+   names, with nothing in its `STATUS` column after `Ready`, so new pods may
+   run on it.
 
    To start again from a node on `FROM`, delete the server, then create it
    again from step 5 in the shell that ran steps 2 and 3, which still holds
@@ -261,8 +262,8 @@ root, in one shell. Step 1 sets four values, with examples you replace:
 
    Hetzner refuses to delete the address and the firewall while the server
    still holds them, so those two lines can print `must_be_unassigned` and
-   `resource_in_use`. Run the loop again a minute later. It is done when a further run prints nothing, since
-   the labels then find no resource.
+   `resource_in_use`. Run the loop again a minute later. It is done when a
+   further run prints nothing, since the labels then find no resource.
 
 ## Adding a worker node
 

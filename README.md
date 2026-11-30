@@ -564,19 +564,46 @@ Application, `component-argocd` as `rollout.ApplicationPrefix` names it, as
 Healthy and Synced. The stand-in guard is a `redundant.Guard` that allows the
 only member of a set whose `Minimum` is `NoRedundancy` and holds any other set.
 The command passes both, with `tools.Image` and `WithoutOpenBao` set, to
-`noderollout.Job` in a `noderollout.Rollout`.
+`noderollout.Job` in a `noderollout.Rollout`. `rollout.ApplicationPrefix` is
+the `component-` prefix every Application the kit applies carries.
 
-The person proving the rollout runs it on their own machine with `go run` and
-saves standard output as the Job's manifest:
+The scratch node needs two settings in its machine configuration before the
+Job can run there. Its `topology.kubernetes.io/zone` label names its zone,
+such as `fsn1`, and a `KubeTalosAPIAccessConfig` document lets pods in
+`mitstack-node` reach the Talos API as `os:admin`.
+
+The person proving the rollout runs these commands on their own machine, with
+`KUBECONFIG` pointing at the scratch cluster:
 
 ```bash
-go run github.com/mitstack-eu/talos-cluster-kit/cmd/scratch-rollout@<release> -etcd-member <node> >job.yaml
+go run github.com/mitstack-eu/talos-cluster-kit/cmd/scratch-rollout@<release> -etcd-member loop-cp-1 >job.yaml
+kubectl create namespace mitstack-node --dry-run=client -o yaml | kubectl apply -f -
+job=$(kubectl apply -f job.yaml -o name | grep '^job')
+kubectl -n mitstack-node wait --for=condition=complete --timeout=30m "$job"
+kubectl get nodes -o wide
 ```
 
-`-zone` defaults to `fsn1` and `-nodes`, the number of the zone's nodes behind,
-to `1`. The Job runs the tools image `tools.Image` names, and only a release
-tag sets that to the image the release published. Run the command at a
-release tag rather than at a branch. It is not built into the tools image.
+Replace `<release>` with the kit release to prove, a tag of the form
+`v0.157.0` from
+[the kit's releases page](https://github.com/mitstack-eu/talos-cluster-kit/releases),
+whose tree holds `cmd/scratch-rollout`.
+The command writes the Job's manifest to standard output, and `job.yaml` saves
+it. Replace `loop-cp-1` with the node's hostname, which is also its name in
+`kubectl get nodes`. On a one-node cluster that node is the only etcd member.
+
+The wait ends once the Job has upgraded the node, and the last line shows the
+node `Ready` on the Talos release `tools/tools.env` pins. The Kubernetes API is
+down while the node reboots, so if the wait ends with a connection error, run
+the wait line again.
+
+`-zone` is the zone whose nodes the Job changes, and must match the node's zone
+label. It defaults to `fsn1`. `-nodes` is how many of that zone's nodes do not
+yet run the release, which sets the Job's deadline, and defaults to `1`.
+
+Run the command at a release tag rather than at a branch. The Job runs the
+tools image that `tools.Image` names, and a release tag is the only commit
+where that constant holds the image the release published. The command itself
+runs on your machine, and the tools image does not carry it.
 
 ## How a block drives the Cloud control plane
 

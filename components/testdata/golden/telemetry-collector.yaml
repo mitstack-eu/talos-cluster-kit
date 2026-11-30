@@ -1,0 +1,444 @@
+# The cluster's telemetry Collector. The node copy reads each node's container
+# logs and its kubelet's metrics, and the one cluster copy reads the API
+# server's events and the cluster's metrics, and scrapes Argo CD's application
+# controller and, on a cluster that runs OpenBao, each of its members on its
+# own, so a sample names the member it came from. The node copy also receives
+# the OTLP each pod on its node pushes, and tags it by the pod its connection
+# comes from, so no sender can write as another app. Each tags a record with its
+# namespace's app and the subscription, masks secrets and personal data, and
+# pushes to the backend the block requires, under the token the lease job writes.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mitstack-telemetry
+  namespace: kube-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: mitstack-telemetry
+rules:
+  - apiGroups: [""]
+    resources: [events, namespaces, nodes, persistentvolumeclaims, persistentvolumes, pods, replicationcontrollers, resourcequotas, services]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [nodes/stats, nodes/pods]
+    verbs: [get]
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: [list, watch]
+  - apiGroups: [apps]
+    resources: [daemonsets, deployments, replicasets, statefulsets]
+    verbs: [get, list, watch]
+  - apiGroups: [batch]
+    resources: [cronjobs, jobs]
+    verbs: [get, list, watch]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: mitstack-telemetry
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: mitstack-telemetry
+subjects:
+  - kind: ServiceAccount
+    name: mitstack-telemetry
+    namespace: kube-system
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mitstack-telemetry-node
+  namespace: kube-system
+data:
+  config.yaml: |
+    receivers:
+      file_log:
+        include: [/var/log/pods/*/*/*.log]
+        exclude: [/var/log/pods/kube-system_mitstack-telemetry-*/*/*.log]
+        include_file_path: true
+        operators:
+          - type: container
+      kubelet_stats:
+        auth_type: serviceAccount
+        endpoint: https://${env:K8S_NODE_IP}:10250
+        metric_groups: [node, pod, container, volume]
+        extra_metadata_labels: [k8s.volume.type]
+        metrics:
+          k8s.pod.volume.usage:
+            enabled: true
+      otlp:
+        protocols:
+          http:
+            endpoint: ${env:K8S_POD_IP}:4318
+    processors:
+      k8s_attributes:
+        auth_type: serviceAccount
+        wait_for_metadata: true
+        filter:
+          node_from_env_var: K8S_NODE_NAME
+        extract:
+          labels:
+            - {tag_name: mitstack.app, key: mitstack.dev/app, from: namespace}
+      # The tagger never overwrites a value it finds, and falls back to the
+      # namespace a record names, so a pushed record first loses every key this
+      # copy stamps from the sending pod and the subscription, and keeps the rest.
+      # A backend may turn any run of separators into the underscore a label name holds.
+      transform/sender:
+        log_statements:
+          - delete_matching_keys(resource.attributes, "^(k8s[^A-Za-z0-9]|mitstack[^A-Za-z0-9]+(app|subscription[^A-Za-z0-9]+id)[^A-Za-z0-9]*$)")
+          - delete_matching_keys(scope.attributes, "^(k8s[^A-Za-z0-9]|mitstack[^A-Za-z0-9]+(app|subscription[^A-Za-z0-9]+id)[^A-Za-z0-9]*$)")
+          - delete_matching_keys(log.attributes, "^(k8s[^A-Za-z0-9]|mitstack[^A-Za-z0-9]+(app|subscription[^A-Za-z0-9]+id)[^A-Za-z0-9]*$)")
+        metric_statements:
+          - delete_matching_keys(resource.attributes, "^(k8s[^A-Za-z0-9]|mitstack[^A-Za-z0-9]+(app|subscription[^A-Za-z0-9]+id)[^A-Za-z0-9]*$)")
+          - delete_matching_keys(scope.attributes, "^(k8s[^A-Za-z0-9]|mitstack[^A-Za-z0-9]+(app|subscription[^A-Za-z0-9]+id)[^A-Za-z0-9]*$)")
+          - delete_matching_keys(datapoint.attributes, "^(k8s[^A-Za-z0-9]|mitstack[^A-Za-z0-9]+(app|subscription[^A-Za-z0-9]+id)[^A-Za-z0-9]*$)")
+      k8s_attributes/otlp:
+        auth_type: serviceAccount
+        wait_for_metadata: true
+        filter:
+          node_from_env_var: K8S_NODE_NAME
+        extract:
+          labels:
+            - {tag_name: mitstack.app, key: mitstack.dev/app, from: namespace}
+        pod_association:
+          - sources:
+              - from: connection
+      # transform/sender leaves no pod name, so a record without one came from
+      # an address no pod on this node holds, and would pass for the cluster's own.
+      filter/unattributed:
+        log_conditions:
+          - resource.attributes["k8s.pod.name"] == nil
+        metric_conditions:
+          - resource.attributes["k8s.pod.name"] == nil
+      memory_limiter:
+        check_interval: 1s
+        limit_percentage: 80
+        spike_limit_percentage: 20
+      redaction:
+        allow_all_keys: true
+        redact_all_types: true
+        summary: info
+        ignored_keys: [mitstack.app, mitstack.subscription.id, k8s.namespace.name, k8s.pod.name, k8s.pod.uid, k8s.container.name, k8s.node.name, k8s.persistentvolumeclaim.name, k8s.volume.name, k8s.volume.type]
+        blocked_key_patterns: ['(?i)(token|secret|password|apikey|credential|private_key|authorization|cookie)']
+        blocked_values:
+          - '(?i)(token|secret|password|passwd|apikey|api_key|credential|private_key|privatekey)[a-z0-9_.-]*["'']?\s*[:=]\s*["'']?[^\s"'',}]+'
+          - '(?i)bearer\s+[A-Za-z0-9._~+/-]+=*'
+          - 'eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*'
+          - '-----BEGIN [A-Z ]*PRIVATE KEY-----'
+          - '^[A-Za-z0-9+/]{64}$'
+          - '(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]+'
+          - 'github_pat_[A-Za-z0-9_]+'
+          - '(AKIA|ASIA)[A-Z0-9]{12,}'
+          - '://[^/\s:@]+:[^/\s@]+@'
+          - '[a-zA-Z0-9.!#$%&''*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+'
+          - '(?:[0-9]{1,3}\.){3}[0-9]{1,3}'
+          - '(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}'
+          - '4[0-9]{12}(?:[0-9]{3})?'
+          - '5[1-5][0-9]{14}'
+      resource/subscription:
+        attributes:
+          - {key: mitstack.subscription.id, value: "sub_0123456789ab", action: upsert}
+      transform/datapoints:
+        metric_statements:
+          - set(datapoint.attributes["mitstack.app"], resource.attributes["mitstack.app"]) where resource.attributes["mitstack.app"] != nil
+          - set(datapoint.attributes["k8s.node.name"], resource.attributes["k8s.node.name"]) where resource.attributes["k8s.node.name"] != nil
+          - set(datapoint.attributes["k8s.namespace.name"], resource.attributes["k8s.namespace.name"]) where resource.attributes["k8s.namespace.name"] != nil
+          - set(datapoint.attributes["k8s.persistentvolumeclaim.name"], resource.attributes["k8s.persistentvolumeclaim.name"]) where resource.attributes["k8s.persistentvolumeclaim.name"] != nil
+          - set(datapoint.attributes["k8s.pod.name"], resource.attributes["k8s.pod.name"]) where resource.attributes["k8s.pod.name"] != nil
+          - set(datapoint.attributes["mitstack.subscription.id"], resource.attributes["mitstack.subscription.id"])
+      batch: {}
+    extensions:
+      bearertokenauth:
+        header: "X-TOKEN"
+        scheme: ""
+        filename: /var/run/mitstack-telemetry/token
+    exporters:
+      otlp_http/metrics:
+        metrics_endpoint: "https://0f1e2d3c.metrics.cockpit.fr-par.scw.cloud/otlp/v1/metrics"
+        auth: {authenticator: bearertokenauth}
+      otlp_http/logs:
+        logs_endpoint: "https://0f1e2d3c.logs.cockpit.fr-par.scw.cloud/otlp/v1/logs"
+        auth: {authenticator: bearertokenauth}
+    service:
+      extensions: [bearertokenauth]
+      pipelines:
+        logs:
+          receivers: [file_log]
+          processors: [memory_limiter, k8s_attributes, redaction, resource/subscription, batch]
+          exporters: [otlp_http/logs]
+        metrics:
+          receivers: [kubelet_stats]
+          processors: [memory_limiter, k8s_attributes, redaction, resource/subscription, transform/datapoints, batch]
+          exporters: [otlp_http/metrics]
+        # The connection's address is gone once a batch forms, so the tagger runs before it.
+        logs/otlp:
+          receivers: [otlp]
+          processors: [memory_limiter, transform/sender, k8s_attributes/otlp, filter/unattributed, redaction, resource/subscription, batch]
+          exporters: [otlp_http/logs]
+        metrics/otlp:
+          receivers: [otlp]
+          processors: [memory_limiter, transform/sender, k8s_attributes/otlp, filter/unattributed, redaction, resource/subscription, transform/datapoints, batch]
+          exporters: [otlp_http/metrics]
+# Talos trims each document before it decodes it, so this line keeps the value above whole.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mitstack-telemetry-cluster
+  namespace: kube-system
+data:
+  config.yaml: |
+    receivers:
+      k8s_objects:
+        auth_type: serviceAccount
+        objects:
+          - {name: events, group: events.k8s.io, mode: watch}
+      k8s_cluster:
+        auth_type: serviceAccount
+      prometheus:
+        config:
+          scrape_configs:
+            - job_name: argocd
+              static_configs:
+                - targets: [argocd-application-controller-metrics.argocd.svc:8082]
+              metric_relabel_configs:
+                - {source_labels: [__name__], regex: argocd_app_info, action: keep}
+    processors:
+      k8s_attributes:
+        auth_type: serviceAccount
+        wait_for_metadata: true
+        extract:
+          labels:
+            - {tag_name: mitstack.app, key: mitstack.dev/app, from: namespace}
+      memory_limiter:
+        check_interval: 1s
+        limit_percentage: 80
+        spike_limit_percentage: 20
+      redaction:
+        allow_all_keys: true
+        redact_all_types: true
+        summary: info
+        ignored_keys: [mitstack.app, mitstack.subscription.id, k8s.namespace.name, k8s.pod.name, k8s.pod.uid, k8s.container.name, k8s.node.name, k8s.persistentvolumeclaim.name, k8s.volume.name, k8s.volume.type]
+        blocked_key_patterns: ['(?i)(token|secret|password|apikey|credential|private_key|authorization|cookie)']
+        blocked_values:
+          - '(?i)(token|secret|password|passwd|apikey|api_key|credential|private_key|privatekey)[a-z0-9_.-]*["'']?\s*[:=]\s*["'']?[^\s"'',}]+'
+          - '(?i)bearer\s+[A-Za-z0-9._~+/-]+=*'
+          - 'eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*'
+          - '-----BEGIN [A-Z ]*PRIVATE KEY-----'
+          - '^[A-Za-z0-9+/]{64}$'
+          - '(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]+'
+          - 'github_pat_[A-Za-z0-9_]+'
+          - '(AKIA|ASIA)[A-Z0-9]{12,}'
+          - '://[^/\s:@]+:[^/\s@]+@'
+          - '[a-zA-Z0-9.!#$%&''*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+'
+          - '(?:[0-9]{1,3}\.){3}[0-9]{1,3}'
+          - '(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}'
+          - '4[0-9]{12}(?:[0-9]{3})?'
+          - '5[1-5][0-9]{14}'
+      resource/subscription:
+        attributes:
+          - {key: mitstack.subscription.id, value: "sub_0123456789ab", action: upsert}
+      transform/datapoints:
+        metric_statements:
+          - set(datapoint.attributes["mitstack.app"], resource.attributes["mitstack.app"]) where resource.attributes["mitstack.app"] != nil
+          - set(datapoint.attributes["k8s.node.name"], resource.attributes["k8s.node.name"]) where resource.attributes["k8s.node.name"] != nil
+          - set(datapoint.attributes["k8s.namespace.name"], resource.attributes["k8s.namespace.name"]) where resource.attributes["k8s.namespace.name"] != nil
+          - set(datapoint.attributes["k8s.persistentvolumeclaim.name"], resource.attributes["k8s.persistentvolumeclaim.name"]) where resource.attributes["k8s.persistentvolumeclaim.name"] != nil
+          - set(datapoint.attributes["k8s.pod.name"], resource.attributes["k8s.pod.name"]) where resource.attributes["k8s.pod.name"] != nil
+          - set(datapoint.attributes["mitstack.subscription.id"], resource.attributes["mitstack.subscription.id"])
+      batch: {}
+    extensions:
+      bearertokenauth:
+        header: "X-TOKEN"
+        scheme: ""
+        filename: /var/run/mitstack-telemetry/token
+    exporters:
+      otlp_http/metrics:
+        metrics_endpoint: "https://0f1e2d3c.metrics.cockpit.fr-par.scw.cloud/otlp/v1/metrics"
+        auth: {authenticator: bearertokenauth}
+      otlp_http/logs:
+        logs_endpoint: "https://0f1e2d3c.logs.cockpit.fr-par.scw.cloud/otlp/v1/logs"
+        auth: {authenticator: bearertokenauth}
+    service:
+      extensions: [bearertokenauth]
+      pipelines:
+        logs:
+          receivers: [k8s_objects]
+          processors: [memory_limiter, k8s_attributes, redaction, resource/subscription, batch]
+          exporters: [otlp_http/logs]
+        metrics:
+          receivers: [k8s_cluster, prometheus]
+          processors: [memory_limiter, k8s_attributes, redaction, resource/subscription, transform/datapoints, batch]
+          exporters: [otlp_http/metrics]
+# Talos trims each document before it decodes it, so this line keeps the value above whole.
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: mitstack-telemetry-node
+  namespace: kube-system
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mitstack-telemetry-node
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mitstack-telemetry-node
+      annotations:
+        # The Collector reads its configuration only when it starts, so this hash of it restarts the copy on a new one.
+        mitstack.dev/config-sha256: "a549390984ecdd2f39730d9062ebaeae4f2fa1949a04dafe54d10d0b90f028b2"
+    spec:
+      priorityClassName: system-node-critical
+      tolerations:
+        - operator: Exists
+      securityContext:
+        supplementalGroups: [0]
+      serviceAccountName: mitstack-telemetry
+      containers:
+        - name: collector
+          image: docker.io/otel/opentelemetry-collector-contrib:0.163.1@sha256:1175b03003053962012f5a231f5567f66a3e8fdb960c7835c0e48f7aa1555806
+          args: [--config=/etc/mitstack-telemetry/config.yaml]
+          env:
+            - name: K8S_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: K8S_NODE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+            - name: K8S_POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 512Mi}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/mitstack-telemetry
+              readOnly: true
+            - name: token
+              mountPath: /var/run/mitstack-telemetry
+              readOnly: true
+            - name: pods
+              mountPath: /var/log/pods
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: mitstack-telemetry-node
+        - name: token
+          secret:
+            secretName: mitstack-telemetry-token
+            items:
+              - key: token
+                path: token
+        - name: pods
+          hostPath:
+            path: /var/log/pods
+            type: Directory
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mitstack-telemetry-otlp
+  namespace: kube-system
+spec:
+  selector:
+    app.kubernetes.io/name: mitstack-telemetry-node
+  # A pod's push reaches the node copy on its own node, which knows the pod.
+  internalTrafficPolicy: Local
+  ports:
+    - name: otlp-http
+      port: 4318
+      targetPort: 4318
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mitstack-telemetry-cluster
+  namespace: kube-system
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mitstack-telemetry-cluster
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mitstack-telemetry-cluster
+      annotations:
+        mitstack.dev/config-sha256: "ddb93bb0a120f1b384423bfdee84988eb98e1cee787deafb21b6c5d61706a647"
+    spec:
+      priorityClassName: system-cluster-critical
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: ""
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+      serviceAccountName: mitstack-telemetry
+      containers:
+        - name: collector
+          image: docker.io/otel/opentelemetry-collector-contrib:0.163.1@sha256:1175b03003053962012f5a231f5567f66a3e8fdb960c7835c0e48f7aa1555806
+          args: [--config=/etc/mitstack-telemetry/config.yaml]
+          env:
+            - name: K8S_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: K8S_NODE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+            - name: K8S_POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 512Mi}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/mitstack-telemetry
+              readOnly: true
+            - name: token
+              mountPath: /var/run/mitstack-telemetry
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: mitstack-telemetry-cluster
+        - name: token
+          secret:
+            secretName: mitstack-telemetry-token
+            items:
+              - key: token
+                path: token

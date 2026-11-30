@@ -174,6 +174,36 @@ func TestRelease_AClusterThatHostsNoPlatformCarriesNoTraefikAndNeedsNoIngressAdd
 
 func telemetry(h *harness) { h.plane.Telemetry = testutil.TelemetryExport() }
 
+func TestRelease_TheTelemetryLeaseJobAsksForTracesOnlyWhenTheCollectorExportsThem(t *testing.T) {
+	for _, tc := range []struct {
+		name, tracesEndpoint string
+		want                 map[string]string
+	}{
+		{"a Cockpit that outputs a traces address", "https://0f1e2d3c.traces.cockpit.fr-par.scw.cloud/otlp/v1/traces",
+			map[string]string{"LEASE_SIGNALS": "metrics,logs,traces"}},
+		{"a Cockpit with no traces address leaves the job's default of metrics and logs", "", map[string]string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, telemetry)
+			h.plane.Telemetry.TracesEndpoint = tc.tracesEndpoint
+			plane, err := h.plane.WithGatewayCA()
+			require.NoError(t, err)
+
+			release, err := plane.Release(h.read())
+
+			require.NoError(t, err)
+			tokens := testutil.Documents(t, testutil.Manifest(t, "mitstack-cluster-tokens", release.Components).Bytes)
+			lease := testutil.Named(t, tokens, "CronJob", "mitstack-telemetry-lease")
+			env := testutil.ContainerEnv(t, testutil.Field(t, lease, "spec", "jobTemplate", "spec", "template", "spec", "containers", "0"))
+			got := map[string]string{}
+			if signals, ok := env["LEASE_SIGNALS"]; ok {
+				got["LEASE_SIGNALS"] = signals
+			}
+			assert.Equal(t, tc.want, got, "the signals the lease job names")
+		})
+	}
+}
+
 func TestRelease_CarriesWhatTheBuildAppliedButTheHostingKeysTheEnrolmentTokenAndTheClustersOwnApplication(t *testing.T) {
 	for _, tc := range []struct {
 		name string

@@ -300,7 +300,7 @@ func TestTelemetryCollector_APushedRecordLosesEachKeyTheNodeCopyStampsUnderAnySe
 	claim := senderClaimPattern(t, node)
 
 	for _, key := range append(stamped, "k8s.namespace.name", "k8s.pod.name", "k8s.pod.uid", "k8s.node.name", "k8s.deployment.name") {
-		for _, spelling := range []string{key, strings.ReplaceAll(key, ".", "_"), strings.ReplaceAll(key, ".", "-"), strings.Replace(key, ".", "_", 1)} {
+		for _, spelling := range separatorSpellings(key) {
 			assert.True(t, claim.MatchString(spelling), "transform/sender keeps %q, a claim on the stamped key %q that a backend may store under the same label", spelling, key)
 		}
 	}
@@ -309,6 +309,13 @@ func TestTelemetryCollector_APushedRecordLosesEachKeyTheNodeCopyStampsUnderAnySe
 		"service.name", "outcome", "k8saas.region"} {
 		assert.False(t, claim.MatchString(key), "transform/sender deletes %q, an attribute no processor of the node copy stamps", key)
 	}
+}
+
+// separatorSpellings are the names a sender may give key that a backend turning each run of characters other than a
+// letter or a digit into an underscore stores under the same label as key.
+func separatorSpellings(key string) []string {
+	return []string{key, strings.ReplaceAll(key, ".", "_"), strings.ReplaceAll(key, ".", "-"), strings.Replace(key, ".", "_", 1),
+		strings.ReplaceAll(key, ".", ".."), strings.ReplaceAll(key, ".", "\n"), key + ".", key + "\n", key + "_"}
 }
 
 // stampedMitstackKeys lists each mitstack attribute the node copy sets from the sending pod or the subscription, as its

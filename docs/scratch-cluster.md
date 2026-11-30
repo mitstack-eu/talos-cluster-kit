@@ -41,9 +41,11 @@ name, so the project's own listing shows what to remove.
 You need Go, `kubectl`, `jq`, `curl`, and `talosctl` at the `FROM` release
 below, which Sidero Labs publishes on
 [the Talos releases page](https://github.com/siderolabs/talos/releases). Clone
-this repository, check out the kit release to prove, a tag such as `v0.157.0`
-whose tree holds `cmd/scratch-rollout`, and run every step in bash from its
-root, in one shell. Step 1 sets four values, with examples you replace:
+this repository and check out the tag of the kit release to prove. Its tree
+must hold `cmd/scratch-rollout`, which `git ls-tree --name-only <tag> cmd/`
+lists, since releases before the command lack it. Run every step in bash from
+the checkout's root, in one shell. Step 1 sets four values, with examples you
+replace:
 
 - `loop` is a short name you choose for this loop, such as `mit-test`, which
   names and labels everything it creates.

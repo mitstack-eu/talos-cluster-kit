@@ -15,8 +15,9 @@
 # Usage: PLATFORM_URL=<https origin> SUBSCRIPTION_ID=<id> REPO_URL=<url>
 #   REPOSITORY_CREDENTIAL=platform-token|deploy-key cluster-tokens.sh enrol|renew
 #   PLATFORM_URL=<https origin> LEASE_RESOURCE=<resource type> cluster-tokens.sh lease|runner-lease
-#   LEASE_SIGNALS names what the push token may write, metrics,logs by
-#   default or metrics,logs,traces. TOKEN_FILE names the bearer token's file, /var/run/mitstack/token by
+#   LEASE_SIGNALS names what the push token may write: metrics,logs by
+#   default, or metrics,logs,traces.
+#   TOKEN_FILE names the bearer token's file, /var/run/mitstack/token by
 #   default, and CALL_ATTEMPTS how often enrol and renew retry a 429, a 503 or
 #   no answer, 20.
 # It exists because nothing may dial into the cluster, so the cluster asks for

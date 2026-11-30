@@ -3189,7 +3189,9 @@ Secrets.
 
 This section is for a block author whose cluster requires an OTLP backend, such
 as Scaleway Cockpit, and for an engineer who changes the telemetry Collector.
-OTLP is OpenTelemetry's protocol for sending logs and metrics. The section says
+OTLP is OpenTelemetry's protocol for sending logs, metrics and traces. A trace
+follows one request through the services it touches, and is made of spans, one
+for each step, such as a single HTTP call or database query. The section says
 what the Collector reads, including the Argo CD and OpenBao metrics it
 scrapes and what the apps on the cluster push to it, how it tags and masks
 each record, and how its push token stays fresh.
@@ -3204,16 +3206,24 @@ plane.Telemetry = components.TelemetryExport{
 	Resource:        "scaleway.cockpit", // the required resource's type, whose push token the lease job leases
 	MetricsEndpoint: "https://0f1e2d3c.metrics.cockpit.fr-par.scw.cloud/otlp/v1/metrics",
 	LogsEndpoint:    "https://0f1e2d3c.logs.cockpit.fr-par.scw.cloud/otlp/v1/logs",
+	TracesEndpoint:  "https://0f1e2d3c.traces.cockpit.fr-par.scw.cloud/otlp/v1/traces", // optional
 	TokenHeader:     "X-TOKEN", // the header that carries the bare push token
 }
 ```
+
+`TracesEndpoint` is optional. A block that sets it has the node copy send the
+spans its pods push, as
+[How an app on the cluster pushes its own telemetry](#how-an-app-on-the-cluster-pushes-its-own-telemetry)
+describes. `operator/robotcluster` fills it from the bound Cockpit's
+`otlpTracesEndpoint` output and leaves it empty when the Cockpit outputs none.
 
 `Plane.Release` then carries the Collector, and the build renders the lease
 job, the CronJob that leases the Collector's push token as
 [How the push token stays fresh](#how-the-push-token-stays-fresh) describes,
 and its empty Secret into the cluster tokens. `Set.TelemetryCollector`
-refuses an export whose endpoint is not an https address with a host, whose
-header is no header name, or that names no resource. A plane that leaves
+refuses an export whose metrics or logs endpoint, or whose traces endpoint
+when it sets one, is not an https address with a host, whose header is no
+header name, or that names no resource. A plane that leaves
 `Telemetry` at zero runs no Collector, no lease job and no Secret, because a
 Collector with no exporter cannot start.
 
@@ -3302,13 +3312,13 @@ e-mail addresses, IP addresses and card numbers. Masking runs after the app
 tag and before the subscription tag and the data-point copies. It leaves the
 tags and the Kubernetes names untouched, so no pattern masks a name an alert
 rule groups by. `collector_test.go` proves both
-on the pinned Collector: a containerd log line from a pod in `app-shop`
+by running the Collector image the kit pins, in Docker: a containerd log line from a pod in `app-shop`
 arrives at a stand-in backend tagged `mitstack.app=shop`, with its token,
 password and e-mail address masked.
 
 ### How an app on the cluster pushes its own telemetry
 
-An app on the cluster can send its own metrics and logs to the cluster's OTLP
+An app on the cluster can send its own metrics, logs and traces to the cluster's OTLP
 backend, such as Scaleway Cockpit, whose push address and token the block
 hands the kit as [What the block hands the kit](#what-the-block-hands-the-kit)
 describes. The app holds no push token of its own. The node copy, the
@@ -3325,19 +3335,23 @@ resource output `otlpEndpoint`, which the block's resource type declares:
 http://mitstack-telemetry-otlp.kube-system.svc.cluster.local:4318
 ```
 
-A sender appends `/v1/metrics` or `/v1/logs`, as an OpenTelemetry SDK does
-with the base URL in `OTEL_EXPORTER_OTLP_ENDPOINT`. A block that leaves
-`Plane.Telemetry` at zero outputs no `otlpEndpoint`, and its cluster runs no
-receiver and no Service.
+A sender appends `/v1/metrics`, `/v1/logs` or `/v1/traces`, as an
+OpenTelemetry SDK does with the base URL in `OTEL_EXPORTER_OTLP_ENDPOINT`. A
+block that leaves `Plane.Telemetry` at zero outputs no `otlpEndpoint`, and its
+cluster runs no receiver and no Service. Spans reach the backend only when the
+export sets `TracesEndpoint`; otherwise the node copy has no traces pipeline
+and no traces exporter, so no span leaves the node.
 
 The Collector decides which app a pushed record belongs to, whatever the
 sender wrote. A pipeline is the chain of processing steps, called processors,
 that a record passes through between the receiver and the exporter. Pushed
-records run through pipelines of their own, `logs/otlp` and `metrics/otlp`, in
-four steps:
+records run through pipelines of their own, `logs/otlp`, `metrics/otlp` and,
+with a traces endpoint, `traces`, which all run the same steps in the same
+order:
 
 1. `transform/sender` deletes each attribute the Collector stamps itself, on
-   the resource, on each log record and on each data point. A record's
+   the resource, on the instrumentation scope, the library that made the
+   record, and on each log record, data point, span and span event. A record's
    identity comes from the pod that sent it, never from what the record
    claims. The next step keeps any value it finds, so a claim left in place
    would stand. The deleted attributes are:
@@ -3354,6 +3368,12 @@ four steps:
    stamped key reaches the backend. This step leaves every other attribute
    alone, so an app's own `mitstack.lifecycle.operation` goes on to the
    masking in step 4 like any other attribute.
+
+   On a span it also deletes `http.request.body`, `url.query`, and the
+   `authorization`, `proxy-authorization`, `cookie` and `set-cookie` request
+   and response headers. Such a value can hold a credential or personal data
+   in a shape no masking pattern is sure to catch, so the step drops the whole
+   attribute rather than trust the mask.
 2. `k8s_attributes/otlp`, the tagger, finds the sending pod by the address its
    connection comes from. It tags the record with that pod's name, its
    namespace and `mitstack.app`. It runs before the `batch` processor groups
@@ -3373,7 +3393,12 @@ fixture pod in `app-shop` pushes a metric and a log record that claim
 `mitstack.app=other` and the namespace `app-other`. Both arrive tagged
 `mitstack.app=shop` and `app-shop`, with the e-mail address in the log record
 masked. A metric and a log record pushed while no pod holds the sender's
-address never arrive.
+address never arrive. A span arrives the same way, tagged `shop` and sent
+under the push token. The token, password and e-mail address in its attributes
+and in its event are masked, and its body, query and credential headers are
+gone. A log record, a metric and a span whose scope claims another app arrive
+with only the sending pod's identity. Each of these tests prints the
+Collector's debug output, which shows each record as the exporter sends it.
 
 `components/telemetry_test.go` proves the first step's list. It renders the
 node copy's configuration file as the kit writes it into the cluster, and reads
@@ -3392,12 +3417,26 @@ sent a record from the connection's address rather than from anything the
 sender presents. That choice rests on the Service keeping a push on the
 sender's own node, as Kubernetes documents for `internalTrafficPolicy: Local`,
 so the push never crosses the network between nodes. No test here proves that
-routing.
+routing. A rendered-manifest test in `components/telemetry_test.go` checks
+what the kit itself exposes. The receiver binds only the pod's address, the
+node copy uses neither the host network nor a host port, and the one Service
+is a `ClusterIP` with no node port or external address. No Ingress or route
+renders, and no exporter turns off its TLS check.
 
 Kyverno gives every app namespace the NetworkPolicy `mitstack-default-deny`,
-which blocks each connection its pods make until a policy of the app's own
-allows it. A sender there therefore needs its own NetworkPolicy that allows
-egress to `kube-system` on port 4318.
+which blocks each connection its pods make until some policy allows it. Cilium
+admits a connection that any policy selecting the pod allows, so the kit's
+Cilium policy `mitstack-hosting-flows` opens the push for every app at once. It
+picks each pod whose namespace carries `mitstack.dev/subscription` and allows
+its calls to the Collector's node copy on port 4318 alone. That opens no other
+port and no other pod in `kube-system`, and an app's block needs no policy of
+its own for it. The Collector runs outside Istio's mesh, so a push from a pod
+in the mesh arrives on 4318 itself rather than on the mesh's port 15008. No
+Cilium policy selects the Collector with its default deny left on, and
+`kube-system` gets no `mitstack-default-deny`, so the Collector takes the push.
+`TestHosting_LetsEveryPodInAnAppsNamespacePushToTheCollectorsNodeCopyOnItsOTLPPortAlone`
+in `components/hosting_test.go` checks each of these against the rendered
+policies. No test here sends a push across a live cluster's policies.
 
 ### How the push token stays fresh
 
@@ -3405,13 +3444,21 @@ The CronJob `mitstack-telemetry-lease` in `mitstack-node` runs
 `cluster-tokens.sh lease` every 15 minutes, with the report token as its bearer:
 
 1. It reads the Secret `mitstack-telemetry-token` in `kube-system` and its
-   annotation `mitstack.dev/lease-expires-at`. When the Secret holds a token
-   with more than 11 hours left, the run ends there.
+   annotations `mitstack.dev/lease-expires-at` and
+   `mitstack.dev/lease-signals`. When the Secret holds a token with more than
+   11 hours left, leased for the signals the job names, the run ends there. A
+   token with no signals annotation counts as leased for `metrics,logs`.
 2. Otherwise it makes one call to `POST /v1/cluster-leases`, with the body
    `{"resource": "scaleway.cockpit", "want": {"signals": "metrics,logs"}}`.
+   The job sets `LEASE_SIGNALS=metrics,logs,traces` when the export has a
+   traces endpoint, and the body then asks for traces too. The want names
+   signals alone, so the Cockpit mints a token that may only write them. The
+   script refuses any other `LEASE_SIGNALS` before it calls.
 3. On a 200 answer it checks that the answer holds `credential.token` and an
-   `expiresAt` less than 24 hours ahead. It then writes both into the Secret in
-   one merge patch.
+   `expiresAt` less than 24 hours ahead. It then writes both, with the signals
+   it asked for, into the Secret in one merge patch. A Collector that starts
+   or stops exporting traces therefore gets a token for its signals on the
+   job's next run, however long the old token had left.
 4. Any other answer fails the run with the status and the platform's message,
    and the run writes nothing. The next run, 15 minutes later, is the retry.
 
@@ -4034,6 +4081,7 @@ hosting set carries that label. The Cilium policy `mitstack-hosting-flows` in
 | OpenBao | Calls between members on 8200 and 8201, to the API server and to cluster DNS, the calls of External Secrets and the init Job on 8200, and the telemetry Collector's cluster copy's calls on 9101 |
 | OpenBao's init Job | Lookups through Cilium's DNS proxy, calls to OpenBao on 8200, and SSH to `ssh.github.com` on 443, which the gateway forwards |
 | OpenBao's rollout Job | Calls to the API server alone. The API server serves its reads and evictions and runs its reads inside a member, so the Job needs no flow to OpenBao |
+| Every pod in a namespace labelled `mitstack.dev/subscription`, which marks each slice, the namespace a block gives one app | Calls to the telemetry Collector's node copy in `kube-system` on 4318 alone, the port on which it takes OTLP over HTTP |
 | Traefik | Web traffic from outside the cluster on its NodePorts 30080 and 30081, calls to the API server, and calls to the app slices. It also admits the node report's calls on Traefik's HTTPS port 8443, and on 15008, the port on which Istio's mesh delivers a call from one pod in it to another. The control-plane nodes reach 8443 too, since the report runs on one and its call to another node's NodePort 30081 arrives from that control-plane node's address |
 
 External Secrets' `ECRAuthorizationToken` generator trades a service

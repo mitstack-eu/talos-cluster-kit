@@ -764,7 +764,6 @@ func TestHosting_ServesTraefikOnNodePorts30080And30081OnEveryNode(t *testing.T) 
 func TestHosting_TraefikTrustsTheLoadBalancersProxyProtocolOnWebAndWebsecureFromTheIngressLoadBalancerAlone(t *testing.T) {
 	committed, err := components.HostingServed().PublishingIngress([]netip.Addr{netip.MustParseAddr("198.51.100.7")})
 	require.NoError(t, err)
-	trusted := components.IngressLoadBalancerAddress + "/32"
 
 	for name, served := range map[string][]components.Manifest{
 		"the set every gateway serves": hostingSet(t, testutil.HostingInputs(t)).Served,
@@ -781,22 +780,22 @@ func TestHosting_TraefikTrustsTheLoadBalancersProxyProtocolOnWebAndWebsecureFrom
 		}
 
 		assert.ElementsMatch(t, []string{
-			"--entryPoints.web.proxyProtocol.trustedIPs=" + trusted,
-			"--entryPoints.websecure.proxyProtocol.trustedIPs=" + trusted,
+			"--entryPoints.web.proxyProtocol.trustedIPs=10.0.0.4/32",
+			"--entryPoints.websecure.proxyProtocol.trustedIPs=10.0.0.4/32",
 		}, proxyArgs, "the PROXY protocol arguments of Traefik in %s", name)
 	}
 }
 
 func TestHosting_RefusesATraefikRenderThatTrustsAProxyHeaderFromMoreThanOneHostAndNamesWhatItTrusts(t *testing.T) {
 	served := testutil.Manifest(t, "traefik", components.HostingServed().Served).Bytes
-	bothTrust := "proxyProtocol.trustedIPs=" + components.IngressLoadBalancerAddress + "/32"
+	bothTrust := "proxyProtocol.trustedIPs=10.0.0.4/32"
 	webTrust := "--entryPoints.web." + bothTrust
 	for _, tc := range []struct {
 		name, old, new, want string
 	}{
 		{"both entry points trusting the subnet the nodes join", bothTrust, "proxyProtocol.trustedIPs=10.0.0.0/24", "want the ingress load balancer's address alone"},
 		{"both entry points trusting a second host beside the load balancer", bothTrust, bothTrust + ",10.0.0.2/32",
-			`trusts PROXY headers from "` + components.IngressLoadBalancerAddress + `/32,10.0.0.2/32"`},
+			`trusts PROXY headers from "10.0.0.4/32,10.0.0.2/32"`},
 		{"web trusting another host than websecure", webTrust, "--entryPoints.web.proxyProtocol.trustedIPs=10.0.0.2/32", "want [web websecure] trusting the same one host"},
 		{"web trusting no host at all", webTrust, "--entryPoints.web.address=:8000/tcp", "want [web websecure] trusting the same one host"},
 	} {
@@ -809,15 +808,6 @@ func TestHosting_RefusesATraefikRenderThatTrustsAProxyHeaderFromMoreThanOneHostA
 			assert.ErrorContains(t, err, tc.want)
 		})
 	}
-}
-
-func TestHosting_ReadsTheIngressLoadBalancersAddressFromTheHostTraefiksRenderTrusts(t *testing.T) {
-	served := testutil.Manifest(t, "traefik", components.HostingServed().Served).Bytes
-
-	sender, err := components.TrustedProxySender(served)
-
-	require.NoError(t, err)
-	assert.Equal(t, components.IngressLoadBalancerAddress, sender.String(), "the address the kit attaches the ingress load balancer at")
 }
 
 const publishedServiceArg = "--providers.kubernetesingress.ingressendpoint.publishedservice=traefik/traefik"

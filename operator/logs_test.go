@@ -4,6 +4,7 @@ package operator_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -58,7 +59,6 @@ type fakeStore struct {
 	body     string
 	hangs    bool
 	redirect string
-	// raw, when set, is the whole 200 answer in place of one built from streams.
 	raw      string
 	released chan struct{}
 }
@@ -247,41 +247,16 @@ func TestLogsReader_EachFilterBecomesPartOfTheQuery(t *testing.T) {
 		wantEnd        time.Time
 		wantLimit      string
 	}{
-		{
-			name:      "a request naming no filter reads the last 15 minutes, up to 1,000 lines, of every namespace it may see",
-			wantStart: lastQuarterHour, wantEnd: logsNow, wantLimit: "1000",
-		},
-		{
-			name:           "a namespace of the org's own app narrows the selector to that namespace",
-			filters:        contract.LogsFilters{Namespace: "app-shop"},
-			wantNamespaces: []string{"app-shop"},
-			wantStart:      lastQuarterHour, wantEnd: logsNow, wantLimit: "1000",
-		},
-		{
-			name:      "a pod becomes an exact match on the pod label",
-			filters:   contract.LogsFilters{Pod: "web-7d9.part"},
-			wantPod:   "web-7d9.part",
-			wantStart: lastQuarterHour, wantEnd: logsNow, wantLimit: "1000",
-		},
-		{
-			name:         "contains becomes a line filter",
-			filters:      contract.LogsFilters{Contains: `timeout "db"`},
-			wantContains: ptr(`timeout "db"`),
-			wantStart:    lastQuarterHour, wantEnd: logsNow, wantLimit: "1000",
-		},
-		{
-			name:      "since and until become the window's start and end",
-			filters:   contract.LogsFilters{Since: since, Until: until},
-			wantStart: since, wantEnd: until, wantLimit: "1000",
-		},
-		{
-			name:      "a limit becomes the query's limit",
-			filters:   contract.LogsFilters{Limit: 25},
-			wantStart: lastQuarterHour, wantEnd: logsNow, wantLimit: "25",
-		},
+		{name: "a request naming no filter reads the last 15 minutes, up to 1,000 lines, of every namespace it may see"},
+		{name: "a namespace of the org's own app narrows the selector to that namespace", filters: contract.LogsFilters{Namespace: "app-shop"}, wantNamespaces: []string{"app-shop"}},
+		{name: "a pod becomes an exact match on the pod label", filters: contract.LogsFilters{Pod: "web-7d9.part"}, wantPod: "web-7d9.part"},
+		{name: "contains becomes a line filter", filters: contract.LogsFilters{Contains: `timeout "db"`}, wantContains: ptr(`timeout "db"`)},
+		{name: "since and until become the window's start and end", filters: contract.LogsFilters{Since: since, Until: until}, wantStart: since, wantEnd: until},
+		{name: "a limit becomes the query's limit", filters: contract.LogsFilters{Limit: 25}, wantLimit: "25"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			tc.wantStart, tc.wantEnd, tc.wantLimit = cmp.Or(tc.wantStart, lastQuarterHour), cmp.Or(tc.wantEnd, logsNow), cmp.Or(tc.wantLimit, "1000")
 			store := newFakeStore(t)
 
 			_, err := readerFor(store, ownShop).Read(context.Background(), logsRequest(store, tc.filters))
@@ -398,60 +373,26 @@ func TestLogsReader_ARequestEndingBeforeTheStoreAnswersIsNotBlamedOnTheStore(t *
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
-func TestLogsReader_AStoreRefusalLongerThanItsCutCarriesNoPartOfTheToken(t *testing.T) {
-	for _, status := range []int{http.StatusUnauthorized, http.StatusInternalServerError} {
-		t.Run(strconv.Itoa(status), func(t *testing.T) {
-			store := newFakeStore(t)
-			store.status = status
-			store.body = strings.Repeat("x", 190) + fixtureReadToken + " echoed back"
-
-			_, err := readerFor(store, ownShop).Read(context.Background(), logsRequest(store, contract.LogsFilters{}))
-
-			require.Error(t, err)
-			assert.NotContains(t, err.Error(), fixtureReadToken[:10], "a token straddling the cut leaves no prefix behind")
-		})
+func TestLogsReader_AStoreAnswerTheReaderCannotUseIsAnErrorNamingWhatIsWrong(t *testing.T) {
+	answer := func(resultType, labels, row string) string {
+		return `{"data":{"resultType":"` + resultType + `","result":[{"stream":{` + labels + `},"values":[` + row + `]}]}}`
 	}
-}
-
-func TestLogsReader_AStoreAnsweringLinesWithoutTheirLabelsIsAnErrorNamingTheLabel(t *testing.T) {
-	cases := []struct {
-		name   string
-		stream storeStream
-		label  string
-	}{
-		{"a stream with no subscription label", storeStream{namespace: "app-shop", pod: "web-1"}, "mitstack_subscription_id"},
-		{"a stream with no namespace label", storeStream{pod: "web-1", subscription: clusterSub}, "k8s_namespace_name"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			tc.stream.lines = []storeLine{{logsNow.Add(-time.Minute), "a line the store holds"}}
-			store := newFakeStore(t, tc.stream)
-
-			lines, err := readerFor(store, ownShop).Read(context.Background(), logsRequest(store, contract.LogsFilters{}))
-
-			assert.Nil(t, lines, "an answer that cannot say whose lines it holds is no empty answer")
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), tc.label)
-		})
-	}
-}
-
-func TestLogsReader_AStoreAnswerOfAnUnexpectedShapeIsAnErrorOfBoundedSize(t *testing.T) {
-	labels := `{"k8s_namespace_name":"app-shop","k8s_pod_name":"web-1","mitstack_subscription_id":"sub_9"}`
-	cases := []struct {
-		name, raw, want string
-	}{
-		{"a line with no text", `{"data":{"resultType":"streams","result":[{"stream":` + labels + `,"values":[["1700000000000000000"]]}]}}`, "values"},
-		{"a result type of ten thousand bytes", `{"data":{"resultType":"` + strings.Repeat("m", 10000) + `","result":[]}}`, "streams"},
-		{"a timestamp of ten thousand bytes", `{"data":{"resultType":"streams","result":[{"stream":` + labels + `,"values":[["` + strings.Repeat("9", 10000) + `","a line"]]}]}}`, "nanoseconds"},
+	const labels, row = `"k8s_namespace_name":"app-shop","mitstack_subscription_id":"sub_9"`, `["1700000000000000000","a line"]`
+	cases := []struct{ name, raw, want string }{
+		{"a stream with no subscription label", answer("streams", `"k8s_namespace_name":"app-shop"`, row), "mitstack_subscription_id"},
+		{"a stream with no namespace label", answer("streams", `"mitstack_subscription_id":"sub_9"`, row), "k8s_namespace_name"},
+		{"a line with no text", answer("streams", labels, `["1700000000000000000"]`), "values"},
+		{"a result type of ten thousand bytes", answer(strings.Repeat("m", 10000), labels, row), "streams"},
+		{"a timestamp of ten thousand bytes", answer("streams", labels, `["`+strings.Repeat("9", 10000)+`","a line"]`), "nanoseconds"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			store := newFakeStore(t)
 			store.raw = tc.raw
 
-			_, err := readerFor(store, ownShop).Read(context.Background(), logsRequest(store, contract.LogsFilters{}))
+			lines, err := readerFor(store, ownShop).Read(context.Background(), logsRequest(store, contract.LogsFilters{}))
 
+			assert.Nil(t, lines, "an answer the reader cannot use is no empty answer")
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.want)
 			assert.Less(t, len(err.Error()), 1000, "the store's own text is cut before it reaches an error")
@@ -470,50 +411,51 @@ func TestLogsReader_ALineCarryingStructuredMetadataAnswersItsText(t *testing.T) 
 	assert.Equal(t, []string{"2026-11-30T11:59:00Z app-shop/web-1 order placed"}, lines)
 }
 
-func TestLogsReader_ALineHoldingAnotherRequestSecretAnswersWithThatSecretMasked(t *testing.T) {
-	const otherSecret = "hcloud-api-token-81c3e0d2"
-	store := newFakeStore(t, storeStream{namespace: "app-shop", pod: "web-1", subscription: clusterSub, lines: []storeLine{
-		{logsNow.Add(-time.Minute), "connecting with " + otherSecret},
-	}})
-	request := logsRequest(store, contract.LogsFilters{})
-	request.Secrets["hetzner"] = map[string]string{"token": otherSecret}
-
-	lines, err := readerFor(store, ownShop).Read(context.Background(), request)
-
-	require.NoError(t, err)
-	require.Len(t, lines, 1)
-	assert.NotContains(t, lines[0], otherSecret, "the reader masks every request secret before it measures the answer")
-}
-
 func TestLogsReader_ACockpitThatRefusesTheReadTokenAnswersNamingTheRefusalWithNoTokenInIt(t *testing.T) {
 	var logged bytes.Buffer
 	previous := log.Writer()
 	log.SetOutput(&logged)
 	t.Cleanup(func() { log.SetOutput(previous) })
-	store := newFakeStore(t)
-	store.status = http.StatusUnauthorized
-	store.body = "invalid token " + fixtureReadToken
+	straddlingTheCut := strings.Repeat("x", 190) + fixtureReadToken + " echoed back"
+	cases := []struct {
+		status int
+		body   string
+	}{{http.StatusUnauthorized, "invalid token " + fixtureReadToken}, {http.StatusUnauthorized, straddlingTheCut}, {http.StatusInternalServerError, straddlingTheCut}}
+	for _, tc := range cases {
+		store := newFakeStore(t)
+		store.status, store.body = tc.status, tc.body
 
-	lines, err := readerFor(store, ownShop).Read(context.Background(), logsRequest(store, contract.LogsFilters{}))
+		lines, err := readerFor(store, ownShop).Read(context.Background(), logsRequest(store, contract.LogsFilters{}))
 
-	assert.Nil(t, lines)
-	assert.Equal(t, "logs-read-refused", refusalClass(t, err))
-	assert.Contains(t, err.Error(), "401")
-	assert.NotContains(t, err.Error(), fixtureReadToken, "the refusal carries no token")
-	assert.NotContains(t, logged.String(), fixtureReadToken, "no log line carries the token")
+		assert.Nil(t, lines)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), strconv.Itoa(tc.status))
+		assert.NotContains(t, err.Error(), fixtureReadToken[:10], "the refusal carries no part of the token, even one its cut splits, given %q", tc.body)
+		if tc.status == http.StatusUnauthorized {
+			assert.Equal(t, "logs-read-refused", refusalClass(t, err))
+		}
+	}
+	assert.NotContains(t, logged.String(), fixtureReadToken[:10], "no log line carries the token")
 }
 
 func TestLogsReader_ALineHoldingTheReadTokenAnswersWithTheTokenMasked(t *testing.T) {
-	store := newFakeStore(t, storeStream{namespace: "app-shop", pod: "web-7d9", subscription: clusterSub, lines: []storeLine{
-		{logsNow.Add(-time.Minute), "auth header token=" + fixtureReadToken},
-	}})
+	const otherSecret = "hcloud-api-token-81c3e0d2"
+	for name, secret := range map[string]string{"the read token": fixtureReadToken, "another request secret": otherSecret} {
+		t.Run(name, func(t *testing.T) {
+			store := newFakeStore(t, storeStream{namespace: "app-shop", pod: "web-7d9", subscription: clusterSub, lines: []storeLine{
+				{logsNow.Add(-time.Minute), "auth header token=" + secret},
+			}})
+			request := logsRequest(store, contract.LogsFilters{})
+			request.Secrets["hetzner"] = map[string]string{"token": otherSecret}
 
-	lines, err := readerFor(store, ownShop).Read(context.Background(), logsRequest(store, contract.LogsFilters{}))
+			lines, err := readerFor(store, ownShop).Read(context.Background(), request)
 
-	require.NoError(t, err)
-	require.Len(t, lines, 1)
-	assert.NotContains(t, lines[0], fixtureReadToken)
-	assert.Contains(t, lines[0], "auth header token=", "the rest of the line stays")
+			require.NoError(t, err)
+			require.Len(t, lines, 1)
+			assert.NotContains(t, lines[0], secret, "the reader masks every request secret before it measures the answer")
+			assert.Contains(t, lines[0], "auth header token=", "the rest of the line stays")
+		})
+	}
 }
 
 func TestLogsReader_ASharedClusterAnswersNoLineOfASecondOrgsApp(t *testing.T) {

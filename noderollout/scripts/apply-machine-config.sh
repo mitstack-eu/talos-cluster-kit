@@ -266,15 +266,18 @@ release() {
     failed_call $? kubectl "removing the mark $mark from $name"
 }
 
-# upgrade_talos waits for the node to serve first, since a Job a reboot restarted finds its node mid-upgrade, and leaves
-# a node that then reads the Talos release as it is. A node an earlier pod marked is only waited for and uncordoned,
-# since its upgrade is already under way.
+# upgrade_talos lets a node serve before its Talos release is read, since a Job a reboot restarted finds its node
+# mid-upgrade. A marked node is waited for, not upgraded again, and freed for the next attempt when the wait ends behind,
+# since then its upgrade never started or Talos rolled it back.
 upgrade_talos() {
   local name=$1 address=$2 held=$3 os="Talos ($TALOS_VERSION)" installer image running status=0
   installer=$(cat "$work/$name.installer")
   if [ "$held" = upgrading ]; then
-    kubectl wait --for="jsonpath={.status.nodeInfo.osImage}=$os" --timeout="${upgrade_wait}s" "node/$name" >/dev/null ||
-      fail "$name does not run $TALOS_VERSION within ${upgrade_wait}s of the upgrade an earlier pod of the Job started"
+    if ! kubectl wait --for="jsonpath={.status.nodeInfo.osImage}=$os" --timeout="${upgrade_wait}s" "node/$name" >/dev/null; then
+      admin_kubeconfig
+      restore "$name" "$held"
+      fail "$name does not run $TALOS_VERSION within ${upgrade_wait}s of the upgrade an earlier pod of the Job started, so the Job uncordons it for its next attempt"
+    fi
     release "$name"
     return
   fi
@@ -312,8 +315,6 @@ main() {
   : "${INSTALLERS:?names the installer of each platform}"
   local nodes name address role config talos held control_planes
   nodes=$(pending)
-  # A node an earlier pod's upgrade left cordoned is uncordoned first, since on a sole control-plane node the pods its
-  # drain evicted wait for it, disruption budgets among them.
   finished >"$work/finished"
   if [ -z "$nodes" ] && [ ! -s "$work/finished" ]; then
     echo "apply-machine-config: every node of $ZONE runs $RELEASE on Talos $TALOS_VERSION and Kubernetes $KUBERNETES_VERSION"
@@ -322,6 +323,8 @@ main() {
   control_planes=$(control_plane_addresses) || fail "no node changes"
   [ -n "$control_planes" ] || fail "the cluster lists no control-plane node to read etcd from"
   reach_talos "$control_planes"
+  # A node an earlier pod's upgrade left cordoned is uncordoned first, since on a sole control-plane node the pods its
+  # drain evicted wait for it, disruption budgets among them.
   while read -r -u 3 name; do
     release "$name"
     echo "apply-machine-config: $name runs Talos $TALOS_VERSION, so the Job uncordons it"

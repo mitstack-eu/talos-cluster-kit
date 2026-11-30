@@ -488,7 +488,10 @@ this order:
      uncordoned, and the annotation is taken off, before anything else.
    - A node that carries the annotation and still runs an earlier Talos is
      waited on until it runs the pinned one, then released the same way,
-     without a second drain or upgrade.
+     without a second drain or upgrade. When it still runs the earlier Talos
+     after `UPGRADE_WAIT_SECONDS`, its upgrade never started or Talos rolled it
+     back. The pod then uncordons it, takes the annotation off and stops, so
+     the Job's next attempt drains and upgrades it afresh.
    - A node on the pinned Talos without the annotation is never drained, and a
      cordon a person set on it stays.
    - A node on an earlier Talos that a person cordoned is drained, upgraded

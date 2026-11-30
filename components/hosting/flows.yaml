@@ -193,6 +193,17 @@ specs:
   - toEndpoints:
     - matchExpressions:
       - {key: k8s:io.cilium.k8s.namespace.labels.mitstack.dev/subscription, operator: Exists}
+- description: "Every pod in an app's namespace pushes OTLP over HTTP to the telemetry Collector's node copy on 4318, which the otlp Service keeps on the pod's own node. The Collector sits outside the mesh, so the push arrives on 4318 alone."
+  endpointSelector:
+    matchExpressions:
+    - {key: k8s:io.cilium.k8s.namespace.labels.mitstack.dev/subscription, operator: Exists}
+  egress:
+  - toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: kube-system
+        k8s:app.kubernetes.io/name: mitstack-telemetry-node
+    toPorts:
+    - ports: [{port: "4318", protocol: TCP}]
 ---
 # External Secrets reads SSM parameters through this policy alone, so deleting it takes that reach back whole.
 apiVersion: cilium.io/v2

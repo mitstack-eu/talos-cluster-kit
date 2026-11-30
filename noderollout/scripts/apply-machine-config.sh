@@ -23,6 +23,22 @@ fail() {
   exit 1
 }
 
+# The quote ends the stop, which must keep it within the last 256 bytes of the log, all the node report carries.
+one_line() {
+  local LC_ALL=C text
+  text=$(tr -s '\r\n\t ' ' ' <"$1" | sed 's/^ //; s/ $//')
+  [ "${#text}" -le 200 ] || text="${text:0:96} ... ${text: -96}"
+  printf '%s' "$text"
+}
+
+# The tool's error goes to the log whole first, since $work is removed on exit and the stop keeps only a quote.
+failed_call() {
+  local status=$1 tool=$2 what=$3 after=${4:-}
+  cat "$work/call.err" >&2
+  [ "$status" -ne 124 ] || fail "$what did not answer within ${node_wait}s$after"
+  fail "$what failed with exit status $status$after. $tool said: \"$(one_line "$work/call.err")\""
+}
+
 # refuse exits with the code the Job's pod failure policy fails the Job on, since a retry renders the same refusal.
 refuse() {
   echo "apply-machine-config: $*" >&2
@@ -34,8 +50,8 @@ refuse() {
 # "current", config behind for a kubelet on another Kubernetes release since the configuration names the kubelet's, with
 # "-" for a node that lists no address, since read would take an empty field from the next one.
 pending() {
-  timeout "$node_wait" kubectl get nodes -o json >"$work/nodes.json" ||
-    fail "listing the nodes failed or did not answer within ${node_wait}s"
+  timeout "$node_wait" kubectl get nodes -o json >"$work/nodes.json" 2>"$work/call.err" ||
+    failed_call $? kubectl "listing the nodes"
   jq -e --arg zone_label "$zone_label" --arg zone "$ZONE" \
     'any(.items[]; (.metadata.labels[$zone_label] // "") == $zone)' "$work/nodes.json" >/dev/null || fail "no node carries $zone_label=$ZONE, so no node of the zone is given $RELEASE"
   jq -r --arg annotation "$annotation" --arg release "$RELEASE" --arg zone_label "$zone_label" --arg zone "$ZONE" \
@@ -63,8 +79,8 @@ control_plane_addresses() {
 
 render() {
   local name=$1 address=$2 status=0
-  timeout "$node_wait" talosctl -n "$address" get machineconfig v1alpha1 -o 'jsonpath={.spec}' >"$work/$name.running" ||
-    fail "reading the configuration $name runs failed or did not answer within ${node_wait}s"
+  timeout "$node_wait" talosctl -n "$address" get machineconfig v1alpha1 -o 'jsonpath={.spec}' >"$work/$name.running" \
+    2>"$work/call.err" || failed_call $? talosctl "reading the configuration $name runs"
   timeout "$node_wait" machine-config --release "$RELEASE" <"$work/$name.running" >"$work/$name.yaml" 2>"$work/$name.err" || status=$?
   case $status in
     0) ;;
@@ -78,8 +94,8 @@ render() {
 # any node of the zone changes.
 choose_installer() {
   local name=$1 address=$2 platform pair
-  platform=$(timeout "$node_wait" talosctl -n "$address" get platformmetadata -o 'jsonpath={.spec.platform}') ||
-    fail "reading the platform of $name failed or did not answer within ${node_wait}s"
+  platform=$(timeout "$node_wait" talosctl -n "$address" get platformmetadata -o 'jsonpath={.spec.platform}' 2>"$work/call.err") ||
+    failed_call $? talosctl "reading the platform of $name"
   for pair in $INSTALLERS; do
     if [ "${pair%%=*}" = "$platform" ]; then
       printf '%s\n' "${pair#*=}" >"$work/$name.installer"
@@ -130,8 +146,8 @@ etcd_healthy() {
 # five minutes pass, and names each that never allows one, which the drain evicts past.
 budgets_back() {
   local name=$1 deadline=$((SECONDS + upgrade_wait)) budget generation
-  timeout "$node_wait" kubectl get poddisruptionbudgets -A -o json >"$work/budgets.json" ||
-    fail "listing the disruption budgets failed or did not answer within ${node_wait}s, so $name keeps its configuration and its Talos"
+  timeout "$node_wait" kubectl get poddisruptionbudgets -A -o json >"$work/budgets.json" 2>"$work/call.err" ||
+    failed_call $? kubectl "listing the disruption budgets" ", so $name keeps its configuration and its Talos"
   jq -r '.items[] | select((.status.observedGeneration // 0) < .metadata.generation)
     | "\(.metadata.namespace)/\(.metadata.name) \(.metadata.generation)"' "$work/budgets.json" >"$work/unread"
   while read -r -u 4 budget generation; do
@@ -139,8 +155,8 @@ budgets_back() {
       "the disruption budget $budget is not read by its controller within the ${upgrade_wait}s given to the budgets"
   done 4<"$work/unread"
   if [ -s "$work/unread" ]; then
-    timeout "$node_wait" kubectl get poddisruptionbudgets -A -o json >"$work/budgets.json" ||
-      fail "listing the disruption budgets again failed or did not answer within ${node_wait}s, so $name keeps its configuration and its Talos"
+    timeout "$node_wait" kubectl get poddisruptionbudgets -A -o json >"$work/budgets.json" 2>"$work/call.err" ||
+      failed_call $? kubectl "listing the disruption budgets again" ", so $name keeps its configuration and its Talos"
   fi
   jq -r --arg name "$name" '.items[] | select((.status.observedGeneration // 0) >= .metadata.generation
       and (.status.expectedPods // 0) > 0 and (.status.desiredHealthy // 0) >= .status.expectedPods)
@@ -167,8 +183,8 @@ budget_wait() {
 
 apply_config() {
   local name=$1 address=$2
-  timeout "$node_wait" talosctl -n "$address" apply-config --mode no-reboot --file "$work/$name.yaml" ||
-    fail "applying the configuration to $name failed or did not answer within ${node_wait}s"
+  timeout "$node_wait" talosctl -n "$address" apply-config --mode no-reboot --file "$work/$name.yaml" 2>"$work/call.err" ||
+    failed_call $? talosctl "applying the configuration to $name"
   rm -f "$work/$name.yaml"
   kubectl wait --for="jsonpath={.metadata.annotations.mitstack\.dev/machine-config}=$RELEASE" --timeout="${node_wait}s" \
     "node/$name" >/dev/null || fail "$name does not name $RELEASE within ${node_wait}s of taking the configuration"
@@ -183,11 +199,11 @@ upgrade_talos() {
   installer=$(cat "$work/$name.installer")
   kubectl wait --for=condition=Ready --timeout="${upgrade_wait}s" "node/$name" >/dev/null ||
     fail "$name does not read Ready within ${upgrade_wait}s, so its Talos stays as it is"
-  running=$(timeout "$node_wait" kubectl get "node/$name" -o 'jsonpath={.status.nodeInfo.osImage}') ||
-    fail "reading the Talos release of $name failed or did not answer within ${node_wait}s, so its Talos stays as it is"
+  running=$(timeout "$node_wait" kubectl get "node/$name" -o 'jsonpath={.status.nodeInfo.osImage}' 2>"$work/call.err") ||
+    failed_call $? kubectl "reading the Talos release of $name" ", so its Talos stays as it is"
   [ "$running" != "$os" ] || return 0
-  timeout "$node_wait" talosctl -n "$address" upgrade --image "$installer" --wait=false >/dev/null ||
-    fail "upgrading the Talos of $name to $installer failed or did not answer within ${node_wait}s, so it keeps its running release"
+  timeout "$node_wait" talosctl -n "$address" upgrade --image "$installer" --wait=false >/dev/null 2>"$work/call.err" ||
+    failed_call $? talosctl "upgrading the Talos of $name to $installer" ", so it keeps its running release"
   kubectl wait --for="jsonpath={.status.nodeInfo.osImage}=$os" --timeout="${upgrade_wait}s" "node/$name" >/dev/null ||
     fail "$name does not run $TALOS_VERSION within ${upgrade_wait}s of its upgrade"
 }

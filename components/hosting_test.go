@@ -787,6 +787,39 @@ func TestHosting_TraefikTrustsTheLoadBalancersProxyProtocolOnWebAndWebsecureFrom
 	}
 }
 
+func TestHosting_RefusesATraefikRenderThatTrustsAProxyHeaderFromMoreThanOneHostAndNamesWhatItTrusts(t *testing.T) {
+	served := testutil.Manifest(t, "traefik", components.HostingServed().Served).Bytes
+	bothTrust := "proxyProtocol.trustedIPs=" + components.IngressLoadBalancerAddress + "/32"
+	webTrust := "--entryPoints.web." + bothTrust
+	for _, tc := range []struct {
+		name, old, new, want string
+	}{
+		{"both entry points trusting the subnet the nodes join", bothTrust, "proxyProtocol.trustedIPs=10.0.0.0/24", "want the ingress load balancer's address alone"},
+		{"both entry points trusting a second host beside the load balancer", bothTrust, bothTrust + ",10.0.0.2/32",
+			`trusts PROXY headers from "` + components.IngressLoadBalancerAddress + `/32,10.0.0.2/32"`},
+		{"web trusting another host than websecure", webTrust, "--entryPoints.web.proxyProtocol.trustedIPs=10.0.0.2/32", "want [web websecure] trusting the same one host"},
+		{"web trusting no host at all", webTrust, "--entryPoints.web.address=:8000/tcp", "want [web websecure] trusting the same one host"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			render := bytes.ReplaceAll(served, []byte(tc.old), []byte(tc.new))
+			require.NotEqual(t, served, render, "the render with %s", tc.name)
+
+			_, err := components.TrustedProxySender(render)
+
+			assert.ErrorContains(t, err, tc.want)
+		})
+	}
+}
+
+func TestHosting_ReadsTheIngressLoadBalancersAddressFromTheHostTraefiksRenderTrusts(t *testing.T) {
+	served := testutil.Manifest(t, "traefik", components.HostingServed().Served).Bytes
+
+	sender, err := components.TrustedProxySender(served)
+
+	require.NoError(t, err)
+	assert.Equal(t, components.IngressLoadBalancerAddress, sender.String(), "the address the kit attaches the ingress load balancer at")
+}
+
 const publishedServiceArg = "--providers.kubernetesingress.ingressendpoint.publishedservice=traefik/traefik"
 
 func withoutIngressEndpoint(t *testing.T, traefik components.Manifest) []map[string]any {

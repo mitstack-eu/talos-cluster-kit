@@ -549,9 +549,11 @@ printed.
 ### How to run the rollout on a scratch cluster
 
 A scratch cluster is one control-plane node a person builds by hand in a Hetzner
-project of their own, to watch the rollout Job upgrade a node before any block
-runs it on a customer's cluster. It runs no block, no node report, no Argo CD
-and no OpenBao. `noderollout.Job` still needs two things a block normally
+project of their own, to watch the rollout Job upgrade a node before any block,
+the mitstack service that runs this kit on a customer's cluster, runs it
+there. It runs no block, no node report, which is the CronJob
+[What the node report carries](#what-the-node-report-carries) describes, no
+Argo CD and no OpenBao. `noderollout.Job` still needs two things a block normally
 passes: a node report it reads before the zone starts, and block-kit's
 redundancy guard, which allows taking an etcd member out of service only while
 enough others serve.

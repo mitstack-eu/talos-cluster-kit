@@ -113,9 +113,16 @@ root, in one shell. Step 1 sets four values, with examples you replace:
    label="{\"mitstack.dev/loop\":\"$loop\"}"
    jq -n --rawfile ud builder.yaml --arg n "$loop-builder" --argjson l "$label" \
      '{name:$n, server_type:"cx23", image:"debian-12", location:"fsn1", user_data:$ud, labels:$l}' >builder.json
-   builder=$(hcloud POST /servers builder.json | jq -r .server.id)
+   created=$(hcloud POST /servers builder.json)
+   jq -r '.error.code // .server.id' <<<"$created"
+   builder=$(jq -r .server.id <<<"$created")
    hcloud GET "/servers/$builder" | jq -r .server.status
    ```
+
+   The `jq -r '.error.code // .server.id'` line prints the new server's id, or
+   the error code when Hetzner refused the create. A code of
+   `resource_unavailable` means `fsn1` has no free `cx23` at that moment, so run
+   the `created=` line and the two after it again a minute later.
 
    Repeat the last line a minute apart until it prints `off`, which takes
    about five minutes. Then snapshot the server:
@@ -180,11 +187,13 @@ root, in one shell. Step 1 sets four values, with examples you replace:
      --argjson ip "$ipid" --argjson fw "$firewall" --argjson l "$label" \
      '{name:$n, server_type:"cx23", image:$img, location:"fsn1", user_data:$ud, labels:$l,
        public_net:{ipv4:$ip, enable_ipv4:true, enable_ipv6:false}, firewalls:[{firewall:$fw}]}' >server.json
-   hcloud POST /servers server.json | jq -r .server.id
+   hcloud POST /servers server.json | jq -r '.error.code // .server.id'
    talosctl version
    ```
 
-   Repeat `talosctl version` until it prints the server's `Tag: $FROM`, about
+   The `hcloud POST` line prints the node's server id, or an error code such as
+   `resource_unavailable`, after which you run it again a minute later. Repeat
+   `talosctl version` until it prints the server's `Tag: $FROM`, about
    a minute. Then:
 
    ```bash
@@ -221,7 +230,8 @@ root, in one shell. Step 1 sets four values, with examples you replace:
    ends, and the next one finishes the node. The Kubernetes API is down while
    the node reboots, so if the wait ends with a connection error, run the wait
    line again. The wait ends with the Job complete within about five minutes.
-   The last line shows the node `Ready` on the Talos release that
+   When the Job fails or the wait times out, `kubectl -n mitstack-node logs
+   "$job"` prints the log of the Job's pod. The last line shows the node `Ready` on the Talos release that
    `TALOS_VERSION` in `tools/tools.env` names, with nothing in its `STATUS`
    column after `Ready`, so new pods may run on it.
 
@@ -250,8 +260,8 @@ root, in one shell. Step 1 sets four values, with examples you replace:
    ```
 
    Hetzner refuses to delete the address and the firewall while the server
-   still holds them, so those two lines can print an error code. Run the loop
-   again a minute later. It is done when a further run prints nothing, since
+   still holds them, so those two lines can print `must_be_unassigned` and
+   `resource_in_use`. Run the loop again a minute later. It is done when a further run prints nothing, since
    the labels then find no resource.
 
 ## Adding a worker node

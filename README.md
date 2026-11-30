@@ -460,6 +460,12 @@ this order:
    its error stream, both when the watch fails and when etcd never reads
    healthy in time.
 
+   The Job hands `talosctl upgrade` the installer by its digest alone, without
+   the tag the kit pins beside it. Talos stores the image it pulls under that
+   name and looks the installer up by the exact name it is given, so a name
+   that also carries the tag reads as not found. Everywhere else, the kit
+   names the installer by tag and digest.
+
    A call to Kubernetes or the Talos API that fails within its
    `NODE_WAIT_SECONDS` stops the Job too. The pod's log then holds the tool's
    whole error, and last the stop, which names the tool's exit status and ends

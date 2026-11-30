@@ -195,14 +195,22 @@ apply_config() {
 # upgrade_talos waits for the node to serve first, since a Job a reboot restarted finds its node mid-upgrade, and leaves
 # a node that then reads the Talos release as it is.
 upgrade_talos() {
-  local name=$1 address=$2 os="Talos ($TALOS_VERSION)" installer running
+  local name=$1 address=$2 os="Talos ($TALOS_VERSION)" installer image running
   installer=$(cat "$work/$name.installer")
   kubectl wait --for=condition=Ready --timeout="${upgrade_wait}s" "node/$name" >/dev/null ||
     fail "$name does not read Ready within ${upgrade_wait}s, so its Talos stays as it is"
   running=$(timeout "$node_wait" kubectl get "node/$name" -o 'jsonpath={.status.nodeInfo.osImage}' 2>"$work/call.err") ||
     failed_call $? kubectl "reading the Talos release of $name" ", so its Talos stays as it is"
   [ "$running" != "$os" ] || return 0
-  timeout "$node_wait" talosctl -n "$address" upgrade --image "$installer" --wait=false >/dev/null 2>"$work/call.err" ||
+  # Talos stores a pulled image under its name and digest alone and looks the installer up by the exact name it is given,
+  # so a tag beside the digest goes, and a registry's port, which precedes the last slash, stays.
+  image=$installer
+  if [[ $installer == *@* ]]; then
+    image=${installer%@*}
+    [[ ${image##*/} != *:* ]] || image=${image%:*}
+    image=$image@${installer##*@}
+  fi
+  timeout "$node_wait" talosctl -n "$address" upgrade --image "$image" --wait=false >/dev/null 2>"$work/call.err" ||
     failed_call $? talosctl "upgrading the Talos of $name to $installer" ", so it keeps its running release"
   kubectl wait --for="jsonpath={.status.nodeInfo.osImage}=$os" --timeout="${upgrade_wait}s" "node/$name" >/dev/null ||
     fail "$name does not run $TALOS_VERSION within ${upgrade_wait}s of its upgrade"

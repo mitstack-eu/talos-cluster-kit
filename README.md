@@ -56,7 +56,7 @@ the order a block uses them.
 | `mirror` | Lists every image the nodes pull, each by digest | `List`, `Render` |
 | `gateway` | Renders the cloud-config of the gateway in each location, and mints the cluster's gateway CA and each gateway's certificate | `Render`, `Inputs`, `Deadline`, `NewCA`, `CA.Issue` |
 | `etcd` | Renders the Job that removes a lost node's etcd member and then its Node object, and holds the gateway's script that bootstraps etcd empty or from a snapshot | `RemoveMemberJob`, `BootstrapScript`, `Bootstrap.Args` |
-| `noderollout` | Renders the Job that gives each running node of one zone the machine configuration a release renders for it, without a reboot, and the Talos release the kit pins, one node at a time. It also holds the gate a zone must pass before the next zone starts, as [How the rollout Job gives each node the release](#how-the-rollout-job-gives-each-node-the-release) explains. A scratch cluster runs no node report and no block, so `cmd/scratch-rollout` writes its Job for one etcd member, from a report and a redundancy guard the command builds with the kit's own types | `Job`, `Rollout`, `Release`, `Path`, `IsPath`, `JobName`, `Baseline`, `ReadBaseline`, `RecordedBaseline` |
+| `noderollout` | Renders the Job that gives each running node of one zone the machine configuration a release renders for it, without a reboot, and the Talos release the kit pins, one node at a time. It also holds the gate a zone must pass before the next zone starts, as [How the rollout Job gives each node the release](#how-the-rollout-job-gives-each-node-the-release) explains. [How to run the rollout on a scratch cluster](#how-to-run-the-rollout-on-a-scratch-cluster) says how `cmd/scratch-rollout` renders the Job without a block | `Job`, `Rollout`, `Release`, `Path`, `IsPath`, `JobName`, `Baseline`, `ReadBaseline`, `RecordedBaseline` |
 | `report` | Renders the node report, a CronJob that reads the cluster and posts what it read to the platform, signed for its exact body. [What the node report carries](#what-the-node-report-carries) lists its members, the nine checks it names and what happens when a read fails. It also renders the outside probe, a CronJob in `kube-system` that calls the mesh probe's target with no workload identity and reads each gateway's mirror from outside the mesh, the admission probe namespace and the daily security scan. The report holds no right on Secrets | `Manifests`, `Interval` |
 | `topology` | Renders the topology labeller, a CronJob that labels each Cloud node with its zone and region, labels each burst member of a Cloud pool, a member above the pool's minimum, `mitstack.dev/burst=true`, and holds the zone and region label names | `Manifests`, `Labels`, `ZoneLabel`, `RegionLabel`, `FieldManager` |
 | `openbaoinit` | Renders OpenBao's init Job, which the hosting set carries. On a hosting cluster, a cluster that runs mitstack's own control plane, it initialises OpenBao once, commits the root token and recovery key to the cluster repository as PGP messages, then writes the policy that External Secrets reads with in each slice, the namespace a block gives one app | `Manifests`, `Inputs`, `InitFile` |
@@ -545,6 +545,38 @@ pod left, such as the setting a node takes only at reboot.
 The configurations the Job writes hold the cluster's keys, so they sit in a
 memory-backed volume, are deleted as soon as they are applied, and are never
 printed.
+
+### How to run the rollout on a scratch cluster
+
+A scratch cluster is one control-plane node a person builds by hand in a Hetzner
+project of their own, to watch the rollout Job upgrade a node before any block
+runs it on a customer's cluster. It runs no block, no node report, no Argo CD
+and no OpenBao. `noderollout.Job` still needs two things a block normally
+passes: a node report it reads before the zone starts, and block-kit's
+redundancy guard, which allows taking an etcd member out of service only while
+enough others serve.
+
+`cmd/scratch-rollout` builds both with the kit's own types, so a change to the
+report's shape or the guard's signature fails the command's tests rather than
+the scratch run. The stand-in report is a `report.Read` whose body lists the
+node named by `-etcd-member` as the one healthy etcd member, and Argo CD's own
+Application, `component-argocd` as `rollout.ApplicationPrefix` names it, as
+Healthy and Synced. The stand-in guard is a `redundant.Guard` that allows the
+only member of a set whose `Minimum` is `NoRedundancy` and holds any other set.
+The command passes both, with `tools.Image` and `WithoutOpenBao` set, to
+`noderollout.Job` in a `noderollout.Rollout`.
+
+The person proving the rollout runs it on their own machine with `go run` and
+saves standard output as the Job's manifest:
+
+```bash
+go run github.com/mitstack-eu/talos-cluster-kit/cmd/scratch-rollout@<release> -etcd-member <node> >job.yaml
+```
+
+`-zone` defaults to `fsn1` and `-nodes`, the number of the zone's nodes behind,
+to `1`. The Job runs the tools image `tools.Image` names, and only a release
+tag sets that to the image the release published. Run the command at a
+release tag rather than at a branch. It is not built into the tools image.
 
 ## How a block drives the Cloud control plane
 

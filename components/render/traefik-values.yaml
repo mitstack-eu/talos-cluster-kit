@@ -11,9 +11,8 @@ updateStrategy:
   rollingUpdate:
     maxSurge: 0
     maxUnavailable: 1
-# Each entry point believes a PROXY header from the ingress load balancer alone. This is the one place its private
-# address is written: the components package reads it from the render, and the control plane attaches the load balancer
-# there.
+# The one place the ingress load balancer's private address is written, the only sender each entry point believes a
+# PROXY header from.
 ports:
   web:
     nodePort: 30080

@@ -1206,17 +1206,22 @@ client's address. Traefik sees the load balancer's private address as the
 sender, and each entry point believes the header from that one address alone.
 
 That private address is written once, as the trusted sender in
-`components/render/traefik-values.yaml`. The gateway serves the rendered file's
-bytes as they are, so the address lives in the render rather than in Go.
-`IngressLoadBalancerAddress` in `components` reads it from the render, refusing
-a render that trusts more than one host, and `controlplane` attaches the
-ingress load balancer to the network there.
+`components/render/traefik-values.yaml`. Helm renders that file into
+`components/traefik/traefik.yaml`, and each gateway hands the nodes that
+rendered file exactly as the repository holds it. The address therefore lives
+in the values file, where both the rendered file and the Go code can read it.
+`IngressLoadBalancerAddress` in `components/hosting.go` reads it from the
+rendered file and refuses one that trusts more than one host. `ingressAddress`
+in `controlplane/plane.go`, the address the ingress load balancer joins the
+cluster's private network at, takes its value from there.
 
 Traefik reads a PROXY header from any other sender, drops it and keeps the
-sender's own address as the client's. A gateway, a builder or a node on the
-network therefore cannot pass itself off as a visitor. The node report's calls
-to each Traefik come from such a sender, and they still read each app's
-answer.
+sender's own address as the client's. Any other machine on the private network,
+such as a gateway, a builder or a node, therefore cannot pass itself off as a
+visitor. The node report, the health reading each node sends the platform,
+checks each Traefik with a PROXY header of its own. Those checks come from an
+untrusted sender, so Traefik drops their header and still serves each request,
+and the report still reads each app's answer.
 
 Traefik writes the ingress load balancer's public address into the status of
 every Ingress it serves. Argo CD v3.5.5 reads an Ingress whose status holds no

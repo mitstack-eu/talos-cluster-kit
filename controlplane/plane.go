@@ -174,8 +174,7 @@ func (p Plane) notify(ctx context.Context, format string, args ...any) {
 	}
 }
 
-// The load balancers join the network at fixed addresses before the gateway, so neither takes the gateway's. The ingress
-// load balancer's is the one sender Traefik trusts a PROXY header from.
+// The load balancers join the network at fixed addresses before the gateway, so neither takes the gateway's.
 const apiAddress = "10.0.0.3"
 
 var ingressAddress = components.IngressLoadBalancerAddress

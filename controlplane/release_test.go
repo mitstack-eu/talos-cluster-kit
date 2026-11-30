@@ -72,6 +72,34 @@ func traefikArgs(t *testing.T, release rollout.Release) []string {
 	return args
 }
 
+func TestRelease_TraefikTrustsAProxyHeaderOnlyFromTheAddressTheIngressLoadBalancerJoinedTheNetworkAt(t *testing.T) {
+	h := newHarness(t, hosting)
+	h.withLoadBalancers()
+	for range 20 {
+		if h.loadBalancer(controlplane.RoleIngress).PrivateIPs[h.network().ID] != "" {
+			break
+		}
+		require.NoError(t, h.ensure())
+	}
+	joined := h.loadBalancer(controlplane.RoleIngress).PrivateIPs[h.network().ID]
+	require.NotEmpty(t, joined, "the ingress load balancer's address on the cluster's network")
+	plane, err := h.plane.WithGatewayCA()
+	require.NoError(t, err)
+
+	release := h.releaseOf(plane)
+
+	var proxyArgs []string
+	for _, arg := range traefikArgs(t, release) {
+		if strings.Contains(arg, "proxyProtocol") {
+			proxyArgs = append(proxyArgs, arg)
+		}
+	}
+	assert.ElementsMatch(t, []string{
+		"--entryPoints.web.proxyProtocol.trustedIPs=" + joined + "/32",
+		"--entryPoints.websecure.proxyProtocol.trustedIPs=" + joined + "/32",
+	}, proxyArgs, "the PROXY protocol arguments of the Traefik a block commits, with the ingress load balancer at %s", joined)
+}
+
 // A fresh cluster's first release and a replaced load balancer's next one name the address for an Ingress in any namespace.
 func TestRelease_TraefikPublishesTheAddressThePlaneOutputsOnEveryIngressAndTheNewOneOnceTheLoadBalancerIsReplaced(t *testing.T) {
 	const replacement = "192.0.2.77"

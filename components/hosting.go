@@ -178,6 +178,46 @@ const (
 	publishedAddressArg = "--providers.kubernetesingress.ingressendpoint.ip="
 )
 
+// IngressLoadBalancerAddress is the private address the ingress load balancer joins the cluster's network at, read from
+// Traefik's render, since the gateway serves that file's bytes and the address is written there once.
+var IngressLoadBalancerAddress = mustTrustedProxySender(traefikManifest)
+
+var (
+	proxyTrustArg = regexp.MustCompile(`--entryPoints\.(\w+)\.proxyProtocol\.trustedIPs=(\S*)`)
+	// proxyEntryPoints are the entry points the ingress load balancer sends a PROXY header to.
+	proxyEntryPoints = []string{"web", "websecure"}
+)
+
+func mustTrustedProxySender(manifest []byte) string {
+	sender, err := trustedProxySender(manifest)
+	if err != nil {
+		panic(err)
+	}
+	return sender.String()
+}
+
+// trustedProxySender is the one host both entry points believe a PROXY header from, and refuses a render trusting any
+// other, since another host on the network could then pass itself off as a visitor.
+func trustedProxySender(manifest []byte) (netip.Addr, error) {
+	byEntryPoint := map[string]string{}
+	matches := proxyTrustArg.FindAllSubmatch(manifest, -1)
+	for _, m := range matches {
+		byEntryPoint[string(m[1])] = string(m[2])
+	}
+	trusted := byEntryPoint[proxyEntryPoints[0]]
+	if len(matches) != len(proxyEntryPoints) || slices.ContainsFunc(proxyEntryPoints, func(e string) bool { return byEntryPoint[e] != trusted }) {
+		return netip.Addr{}, fmt.Errorf("Traefik's render trusts PROXY headers as %v, want %v trusting the same one host", byEntryPoint, proxyEntryPoints)
+	}
+	prefix, err := netip.ParsePrefix(trusted)
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("Traefik's render trusts PROXY headers from %q: %w", trusted, err)
+	}
+	if !prefix.IsSingleIP() {
+		return netip.Addr{}, fmt.Errorf("Traefik's render trusts PROXY headers from %s, want the ingress load balancer's address alone", prefix)
+	}
+	return prefix.Addr(), nil
+}
+
 // PublishingIngress is the set whose Traefik, where it holds one, writes the cluster's ingress address into the status
 // of every Ingress it serves, since Argo CD reads an Ingress with no address as still starting.
 func (s Set) PublishingIngress(addresses []netip.Addr) (Set, error) {

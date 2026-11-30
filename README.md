@@ -1203,8 +1203,26 @@ The load balancer forwards ports 80 and 443 to Traefik's NodePorts 30080 and
 30081, where Traefik's two entry points listen: `web` for HTTP and `websecure`
 for HTTPS. On both ports it sends a PROXY protocol header, which carries the
 client's address. Traefik sees the load balancer's private address as the
-sender, so each entry point reads that header from the cluster network,
-`10.0.0.0/16`, and from no other address.
+sender, and each entry point believes the header from that one address alone.
+
+`components/render/traefik-values.yaml` is the one place that private address
+is written, as the sender each entry point trusts. Helm renders the values file
+into `components/traefik/traefik.yaml`, and each gateway hands the nodes that
+rendered file exactly as the repository holds it. The Go code reads the address
+from the rendered file. `IngressLoadBalancerAddress` in `components/hosting.go`
+reads the one trusted sender there and refuses a render that trusts more than
+one host. `ingressAddress` in `controlplane/plane.go` is set to
+`IngressLoadBalancerAddress`, and the ingress load balancer joins the cluster's
+private network at that address.
+
+Traefik reads a PROXY header from any other sender, drops it and keeps the
+sender's own address as the client's. A gateway, a builder, a node or any other
+machine on the private network cannot pass itself off as a visitor this way.
+The node report, the health reading each node sends the platform, checks each
+Traefik too. It sends a PROXY header of its own so that each check reaches
+Traefik in the same form a visitor's request arrives in from the load balancer.
+Those checks come from an untrusted sender, so Traefik drops their header and
+still serves each request, and the report still reads each app's answer.
 
 Traefik writes the ingress load balancer's public address into the status of
 every Ingress it serves. Argo CD v3.5.5 reads an Ingress whose status holds no
@@ -6024,3 +6042,252 @@ go vet ./...
 go test -race ./...
 go test ./nodeconfig/ ./gateway/ -update
 ```
+
+### How you prove Traefik's PROXY trust on real Hetzner resources
+
+A test's fake load balancer shows only what we believe Hetzner's does. This
+run puts the Traefik image and trust flags of `components/traefik/traefik.yaml`
+behind a real load balancer in the Hetzner scratch account, the account kept
+for testing apart from mitstack's own. It shows two things. A visitor through
+the load balancer is recorded at their own public address. A forged PROXY
+header sent from the gateway's private address is ignored.
+
+The run starts Traefik on a plain server, with Traefik's file provider in place
+of Kubernetes, and builds no cluster. A gateway copies each manifest it serves
+out of a released tools image and refuses one whose bytes differ, so a render
+no release carries yet cannot reach a real cluster. A second Traefik on the same
+server trusts the whole private network. It shows the same forged header taking
+effect where the trust is that wide, so you can tell the check can fail. The
+load balancer sends ports 80 and 443 to Traefik's own ports 8000 and 8443 here,
+where on a cluster it sends them to NodePorts 30080 and 30081.
+
+Run this proof before a kit release that changes Traefik's PROXY trust or the
+ingress load balancer's address. Every resource carries the label
+`mitstack.dev/loop` with the name you give the run. The run costs a few cents
+and takes about ten minutes, and its last step deletes everything it made and
+lists the label empty.
+
+Run each step from the kit's root, in one bash shell that has `curl`, `jq` and
+`sed`. Before step 1, export two values in that shell. `WORKSPACE` is any
+mitstack workspace checkout whose `.env` holds `HCLOUD_SCRATCH_TOKEN`, the API
+token of the owner's scratch Hetzner project. `loop` is the run's name, which
+no other scratch run is using:
+
+```bash
+export WORKSPACE="$HOME/AppsMitstack/mitstack-workspace"
+export loop=traefik-trust
+```
+
+1. Name the run, read the token without printing it, and read every address
+   and the Traefik image from the files that set them. `hcloud` and `act` are
+   shell functions this step defines, and the later steps call them. `hcloud`
+   calls the Hetzner Cloud API with the token, and in this shell its name
+   shadows Hetzner's own `hcloud` command-line tool. `act` waits for the
+   Hetzner action whose JSON it reads to finish, and fails when the action
+   fails.
+
+   ```bash
+   loop=${loop:?name the run, such as the ticket it proves}
+   . "$WORKSPACE/scripts/lib-dotenv.sh" && dotenv_load HCLOUD_SCRATCH_TOKEN > /dev/null
+   auth=$(mktemp -p /dev/shm) && chmod 600 "$auth"
+   printf 'header = "Authorization: Bearer %s"\n' "$HCLOUD_SCRATCH_TOKEN" > "$auth"
+   hcloud() { curl -sS -K "$auth" -X "$1" -H 'Content-Type: application/json' ${3:+--data "$3"} "https://api.hetzner.cloud/v1$2"; }
+   act() {
+     local id s
+     id=$(jq -er .action.id) || return 1
+     while s=$(hcloud GET "/actions/$id" | jq -r .action.status); [ "$s" = running ]; do sleep 3; done
+     [ "$s" = success ]
+   }
+   label=$(jq -nc --arg l "$loop" '{"mitstack.dev/loop": $l}')
+   image=$(grep -o -m1 'docker.io/library/traefik:[^ ]*' components/traefik/traefik.yaml)
+   trust=$(grep -o -m1 -- '--entryPoints\.web\.proxyProtocol\.trustedIPs=[^ ]*' components/traefik/traefik.yaml | cut -d= -f2)
+   network=$(sed -n 's/^\tNetworkIPRange = "\(.*\)"$/\1/p' controlplane/plane.go)
+   subnet=$(sed -n 's/^\tsubnetIPRange  *= "\(.*\)"$/\1/p' controlplane/plane.go)
+   gateway=$(sed -n 's/^\tGatewayAddress = "\(.*\)"$/\1/p' controlplane/plane.go)
+   traefik_ip=${subnet%.0/24}.10
+   echo "image $image, trusted $trust, network $network, gateway $gateway, Traefik host $traefik_ip"
+   ```
+
+2. Write the two servers' start-up scripts. The Traefik host runs a small
+   backend that records the client address Traefik hands on in `X-Real-Ip`,
+   and serves that record at `/seen`. The forger, at the gateway's address,
+   sends each Traefik a PROXY header claiming to come from `203.0.113.7`.
+
+   ```bash
+   dir=$(mktemp -d)
+   { printf '#!/bin/bash\nimage=%s trust=%s wide=%s\n' "$image" "$trust" "$network"; cat <<'EOF'
+   mkdir -p /opt/scratch
+   cat > /opt/scratch/echo.py <<'PY'
+   import http.server, json, os
+   SEEN = "/opt/scratch/seen.log"
+   class H(http.server.BaseHTTPRequestHandler):
+       def do_GET(self):
+           if self.path == "/seen":
+               body = open(SEEN, "rb").read() if os.path.exists(SEEN) else b""
+           else:
+               row = {"path": self.path, "x_real_ip": self.headers.get("X-Real-Ip"), "x_forwarded_for": self.headers.get("X-Forwarded-For")}
+               body = (json.dumps(row) + "\n").encode()
+               with open(SEEN, "ab") as f:
+                   f.write(body)
+           self.send_response(200)
+           self.end_headers()
+           self.wfile.write(body)
+   http.server.ThreadingHTTPServer(("127.0.0.1", 9000), H).serve_forever()
+   PY
+   cat > /opt/scratch/dynamic.yaml <<'YAML'
+   http:
+     routers:
+       all: {rule: "PathPrefix(`/`)", service: echo, entryPoints: [web, websecure]}
+     services:
+       echo: {loadBalancer: {servers: [{url: "http://127.0.0.1:9000"}]}}
+   YAML
+   systemd-run --unit=scratch-echo python3 /opt/scratch/echo.py
+   run() {
+     docker run -d --name "$1" --network host -v /opt/scratch/dynamic.yaml:/etc/traefik/dynamic.yaml:ro "$image" \
+       --entryPoints.traefik.address=:"$2"/tcp --entryPoints.web.address=:"$3"/tcp --entryPoints.websecure.address=:"$4"/tcp \
+       --ping=true --providers.file.filename=/etc/traefik/dynamic.yaml --entryPoints.websecure.http.tls=true \
+       --entryPoints.web.proxyProtocol.trustedIPs="$5" --entryPoints.websecure.proxyProtocol.trustedIPs="$5"
+   }
+   run traefik-kit 8080 8000 8443 "$trust"
+   run traefik-wide 8081 8100 8543 "$wide"
+   EOF
+   } > "$dir/host.sh"
+   { printf '#!/bin/bash\ntarget=%s\n' "$traefik_ip"; cat <<'EOF'
+   cat > /opt/forge.py <<'PY'
+   import socket, ssl, sys, time, urllib.parse, urllib.request
+   target = sys.argv[1]
+   def ready():
+       for _ in range(120):
+           try:
+               for port in (8080, 8081):
+                   urllib.request.urlopen(f"http://{target}:{port}/ping", timeout=3).read()
+               return "ready"
+           except Exception:
+               time.sleep(5)
+       return "never ready"
+   def send(port, path, forged, tls):
+       s = socket.create_connection((target, port), timeout=10)
+       if forged:
+           s.sendall(f"PROXY TCP4 203.0.113.7 {target} 40000 {port}\r\n".encode())
+       if tls:
+           ctx = ssl.create_default_context()
+           ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+           s = ctx.wrap_socket(s)
+       s.sendall(f"GET {path} HTTP/1.1\r\nHost: scratch\r\nConnection: close\r\n\r\n".encode())
+       data = b""
+       while chunk := s.recv(4096):
+           data += chunk
+       return data.split(b"\r\n", 1)[0].decode()
+   out = [ready()]
+   for port, path, forged, tls in [(8000, "/forged-web-kit", True, False), (8443, "/forged-websecure-kit", True, True),
+                                   (8100, "/forged-web-wide", True, False), (8543, "/forged-websecure-wide", True, True),
+                                   (8000, "/plain-web-kit", False, False)]:
+       try:
+           out.append(f"{path}={send(port, path, forged, tls)}")
+       except Exception as e:
+           out.append(f"{path}=error {e!r}")
+   send(8000, "/forger-report?" + urllib.parse.quote("; ".join(out)), False, False)
+   PY
+   python3 /opt/forge.py "$target"
+   EOF
+   } > "$dir/forger.sh"
+   ```
+
+3. Create the network, a firewall that takes nothing on the servers' public
+   addresses, the load balancer at the trusted address, the Traefik host as its
+   private target, and the forger.
+
+   ```bash
+   net=$(hcloud POST /networks "$(jq -nc --argjson l "$label" --arg n "$loop-net" --arg r "$network" --arg s "$subnet" \
+     '{name:$n,ip_range:$r,labels:$l,subnets:[{type:"cloud",network_zone:"eu-central",ip_range:$s}]}')" | jq -er .network.id)
+   fw=$(hcloud POST /firewalls "$(jq -nc --argjson l "$label" --arg n "$loop-fw" '{name:$n,labels:$l,rules:[]}')" | jq -er .firewall.id)
+   lb_json=$(hcloud POST /load_balancers "$(jq -nc --argjson l "$label" --arg n "$loop-ingress" \
+     '{name:$n,load_balancer_type:"lb11",location:"fsn1",labels:$l,services:[
+       {protocol:"tcp",listen_port:80,destination_port:8000,proxyprotocol:true},
+       {protocol:"tcp",listen_port:443,destination_port:8443,proxyprotocol:true}]}')")
+   lb=$(jq -er .load_balancer.id <<< "$lb_json") && lb_public=$(jq -er .load_balancer.public_net.ipv4.ip <<< "$lb_json")
+   act <<< "$lb_json"
+   hcloud POST "/load_balancers/$lb/actions/attach_to_network" "$(jq -nc --argjson n "$net" --arg ip "${trust%/32}" '{network:$n,ip:$ip}')" | act
+   server() {
+     local json id
+     json=$(hcloud POST /servers "$(jq -nc --argjson l "$label" --arg n "$loop-$1" --arg i "$2" --rawfile u "$4" --argjson fw "$fw" \
+       '{name:$n,server_type:"cx23",location:"fsn1",image:$i,labels:$l,user_data:$u,start_after_create:false,firewalls:[{firewall:$fw}]}')")
+     id=$(jq -er .server.id <<< "$json") && act <<< "$json" &&
+       hcloud POST "/servers/$id/actions/attach_to_network" "$(jq -nc --argjson n "$net" --arg ip "$3" '{network:$n,ip:$ip}')" | act &&
+       hcloud POST "/servers/$id/actions/poweron" | act && echo "$id"
+   }
+   host=$(server traefik docker-ce "$traefik_ip" "$dir/host.sh")
+   hcloud POST "/load_balancers/$lb/actions/add_target" "$(jq -nc --argjson s "$host" '{type:"server",server:{id:$s},use_private_ip:true}')" | act
+   server forger debian-12 "$gateway" "$dir/forger.sh"
+   ```
+
+4. Wait until the load balancer reads the host healthy and the forger has
+   reported, then send a visitor's request on each port and read what Traefik
+   handed on. A visitor's rows name your public address. The `-kit` rows name
+   the gateway's address, and the `-wide` rows name `203.0.113.7`.
+
+   The wait gives up after five minutes. It then names what to read next, and
+   you run step 5 to delete what the run made.
+
+   ```bash
+   ready=
+   for round in $(seq 30); do
+     health=$(hcloud GET "/load_balancers/$lb" | jq -r '[.load_balancer.targets[].health_status[].status] | unique | join(",")')
+     echo "round $round: target health $health"
+     if [ "$health" = healthy ] && curl -sf -m 5 "http://$lb_public/seen" | grep -q forger-report; then ready=1; break; fi
+     sleep 10
+   done
+   [ -n "$ready" ] || echo "not ready after 5 minutes: read hcloud GET /load_balancers/$lb for its targets and http://$lb_public/seen, then run step 5"
+   echo "your public address: $(curl -4 -s https://api.ipify.org)"
+   curl -4 -sS -w 'status %{http_code}\n' "http://$lb_public/visitor-web"
+   curl -4 -sSk -w 'status %{http_code}\n' "https://$lb_public/visitor-websecure"
+   curl -4 -sS "http://$lb_public/seen"
+   ```
+
+   The rows `/seen` returns look like these, with your own public address in
+   place of `198.51.100.23`. The forger's report row names the status line each
+   forged request got.
+
+   ```text
+   {"path": "/forged-web-kit", "x_real_ip": "10.0.0.2", "x_forwarded_for": "10.0.0.2"}
+   {"path": "/forged-websecure-kit", "x_real_ip": "10.0.0.2", "x_forwarded_for": "10.0.0.2"}
+   {"path": "/forged-web-wide", "x_real_ip": "203.0.113.7", "x_forwarded_for": "203.0.113.7"}
+   {"path": "/forged-websecure-wide", "x_real_ip": "203.0.113.7", "x_forwarded_for": "203.0.113.7"}
+   {"path": "/plain-web-kit", "x_real_ip": "10.0.0.2", "x_forwarded_for": "10.0.0.2"}
+   {"path": "/forger-report?ready%3B%20/forged-web-kit%3DHTTP/1.1%20200%20OK%3B%20/forged-websecure-kit%3DHTTP/1.1%20200%20OK%3B%20/forged-web-wide%3DHTTP/1.1%20200%20OK%3B%20/forged-websecure-wide%3DHTTP/1.1%20200%20OK%3B%20/plain-web-kit%3DHTTP/1.1%20200%20OK", "x_real_ip": "10.0.0.2", "x_forwarded_for": "10.0.0.2"}
+   {"path": "/visitor-web", "x_real_ip": "198.51.100.23", "x_forwarded_for": "198.51.100.23"}
+   {"path": "/visitor-websecure", "x_real_ip": "198.51.100.23", "x_forwarded_for": "198.51.100.23"}
+   ```
+
+   A `-kit` row naming `203.0.113.7` means the render trusts more than the
+   ingress load balancer. The release must not go out until a fix makes that
+   row name the gateway's address. A visitor's row naming a private address
+   means the load balancer's header was not believed, and the release waits
+   on that too.
+
+5. Delete everything the run made, and list each kind by its label, which
+   comes back empty. This step needs the shell that ran steps 1 to 4, since it
+   calls `hcloud` and `act` and reads `loop` and the token file. In a new
+   shell, export the two values and run step 1 again first. When a list is not
+   empty, a deletion has not finished yet or was refused. Run this block
+   again, which deletes by the label, until every list is empty.
+
+   Each server's public address is a primary IP that Hetzner creates with the
+   server, unlabelled and marked to be deleted with it, so no line deletes one.
+
+   ```bash
+   sel="label_selector=mitstack.dev%2Floop%3D$loop"
+   for id in $(hcloud GET "/servers?$sel" | jq -r '.servers[].id'); do echo "deleting server $id"; hcloud DELETE "/servers/$id" | act; done
+   for kind in load_balancers firewalls networks; do
+     for id in $(hcloud GET "/$kind?$sel" | jq -r --arg k "$kind" '.[$k][].id'); do echo "deleting $kind $id"; hcloud DELETE "/$kind/$id" > /dev/null; done
+   done
+   for kind in servers load_balancers firewalls networks; do
+     echo "$kind: $(hcloud GET "/$kind?$sel" | jq -c --arg k "$kind" '[.[$k][].id]')"
+   done
+   ```
+
+   Once every list is empty, remove the file that holds the token.
+
+   ```bash
+   rm -f "$auth"
+   ```

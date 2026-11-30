@@ -761,23 +761,53 @@ func TestHosting_ServesTraefikOnNodePorts30080And30081OnEveryNode(t *testing.T) 
 	namedDocument(t, traefik, "DaemonSet", "traefik")
 }
 
-func TestHosting_TraefikTrustsTheLoadBalancersProxyProtocolOnWebAndWebsecureFromTheClusterNetworkAlone(t *testing.T) {
-	set := hostingSet(t, testutil.HostingInputs(t))
-	daemonSet := namedDocument(t, testutil.Manifest(t, "traefik", set.Served), "DaemonSet", "traefik")
+func TestHosting_TraefikTrustsTheLoadBalancersProxyProtocolOnWebAndWebsecureFromTheIngressLoadBalancerAlone(t *testing.T) {
+	committed, err := components.HostingServed().PublishingIngress([]netip.Addr{netip.MustParseAddr("198.51.100.7")})
+	require.NoError(t, err)
 
-	var proxyArgs []string
-	for _, container := range testutil.Field(t, daemonSet, "spec", "template", "spec", "containers").([]any) {
-		for _, arg := range listOf(container.(map[string]any)["args"]) {
-			if strings.Contains(arg.(string), "proxyProtocol") {
-				proxyArgs = append(proxyArgs, arg.(string))
+	for name, served := range map[string][]components.Manifest{
+		"the set every gateway serves": hostingSet(t, testutil.HostingInputs(t)).Served,
+		"the set a block commits":      committed.Served,
+	} {
+		daemonSet := namedDocument(t, testutil.Manifest(t, "traefik", served), "DaemonSet", "traefik")
+		var proxyArgs []string
+		for _, container := range testutil.Field(t, daemonSet, "spec", "template", "spec", "containers").([]any) {
+			for _, arg := range listOf(container.(map[string]any)["args"]) {
+				if strings.Contains(arg.(string), "proxyProtocol") {
+					proxyArgs = append(proxyArgs, arg.(string))
+				}
 			}
 		}
-	}
 
-	assert.ElementsMatch(t, []string{
-		"--entryPoints.web.proxyProtocol.trustedIPs=10.0.0.0/16",
-		"--entryPoints.websecure.proxyProtocol.trustedIPs=10.0.0.0/16",
-	}, proxyArgs)
+		assert.ElementsMatch(t, []string{
+			"--entryPoints.web.proxyProtocol.trustedIPs=10.0.0.4/32",
+			"--entryPoints.websecure.proxyProtocol.trustedIPs=10.0.0.4/32",
+		}, proxyArgs, "the PROXY protocol arguments of Traefik in %s", name)
+	}
+}
+
+func TestHosting_RefusesATraefikRenderThatTrustsAProxyHeaderFromMoreThanOneHostAndNamesWhatItTrusts(t *testing.T) {
+	served := testutil.Manifest(t, "traefik", components.HostingServed().Served).Bytes
+	bothTrust := "proxyProtocol.trustedIPs=10.0.0.4/32"
+	webTrust := "--entryPoints.web." + bothTrust
+	for _, tc := range []struct {
+		name, old, new, want string
+	}{
+		{"both entry points trusting the subnet the nodes join", bothTrust, "proxyProtocol.trustedIPs=10.0.0.0/24", "want the ingress load balancer's address alone"},
+		{"both entry points trusting a second host beside the load balancer", bothTrust, bothTrust + ",10.0.0.2/32",
+			`trusts PROXY headers from "10.0.0.4/32,10.0.0.2/32"`},
+		{"web trusting another host than websecure", webTrust, "--entryPoints.web.proxyProtocol.trustedIPs=10.0.0.2/32", "want [web websecure] trusting the same one host"},
+		{"web trusting no host at all", webTrust, "--entryPoints.web.address=:8000/tcp", "want [web websecure] trusting the same one host"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			render := bytes.ReplaceAll(served, []byte(tc.old), []byte(tc.new))
+			require.NotEqual(t, served, render, "the render with %s", tc.name)
+
+			_, err := components.TrustedProxySender(render)
+
+			assert.ErrorContains(t, err, tc.want)
+		})
+	}
 }
 
 const publishedServiceArg = "--providers.kubernetesingress.ingressendpoint.publishedservice=traefik/traefik"

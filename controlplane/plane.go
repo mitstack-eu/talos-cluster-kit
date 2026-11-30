@@ -175,10 +175,9 @@ func (p Plane) notify(ctx context.Context, format string, args ...any) {
 }
 
 // The load balancers join the network at fixed addresses before the gateway, so neither takes the gateway's.
-const (
-	apiAddress     = "10.0.0.3"
-	ingressAddress = "10.0.0.4"
-)
+const apiAddress = "10.0.0.3"
+
+var ingressAddress = components.IngressLoadBalancerAddress
 
 // The builders and the serving server join at fixed addresses high in the subnet, so the serving server knows the
 // one client it serves, and none takes another's address or a node's, whatever order they attach in.

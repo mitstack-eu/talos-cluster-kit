@@ -11,15 +11,17 @@ updateStrategy:
   rollingUpdate:
     maxSurge: 0
     maxUnavailable: 1
+# The one place the ingress load balancer's private address is written, the only sender each entry point believes a
+# PROXY header from.
 ports:
   web:
     nodePort: 30080
     proxyProtocol:
-      trustedIPs: [10.0.0.0/16]
+      trustedIPs: [10.0.0.4/32]
   websecure:
     nodePort: 30081
     proxyProtocol:
-      trustedIPs: [10.0.0.0/16]
+      trustedIPs: [10.0.0.4/32]
   metrics: null
 metrics:
   prometheus: null

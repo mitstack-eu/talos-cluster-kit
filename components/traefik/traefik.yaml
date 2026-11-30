@@ -8933,9 +8933,9 @@ spec:
         - --providers.kubernetesingress
         - --providers.kubernetesingress.allowEmptyServices=true
         - --providers.kubernetesingress.ingressendpoint.publishedservice=traefik/traefik
-        - --entryPoints.web.proxyProtocol.trustedIPs=10.0.0.0/16
+        - --entryPoints.web.proxyProtocol.trustedIPs=10.0.0.4/32
         - --entryPoints.websecure.http.tls=true
-        - --entryPoints.websecure.proxyProtocol.trustedIPs=10.0.0.0/16
+        - --entryPoints.websecure.proxyProtocol.trustedIPs=10.0.0.4/32
         - --log.level=INFO
         env:
         - name: POD_NAME

@@ -3371,9 +3371,13 @@ fixture pod in `app-shop` pushes a metric and a log record that claim
 `mitstack.app=other` and the namespace `app-other`. Both arrive tagged
 `mitstack.app=shop` and `app-shop`, with the e-mail address in the log record
 masked. A metric and a log record pushed while no pod holds the sender's
-address never arrive. `components/telemetry_test.go` reads the keys the node
-copy stamps from its rendered configuration, and proves the first step deletes
-each of them under any separator and keeps every other `mitstack` attribute.
+address never arrive.
+
+`components/telemetry_test.go` proves the first step's list. It renders the
+node copy's configuration file as the kit writes it into the cluster, and reads
+from it each key the tagger, the subscription tag and the data point copy set.
+It then checks that `transform/sender` deletes every one of those keys under
+each spelling above, and keeps every other `mitstack` attribute.
 
 The test pushes to the node copy's own address, not through the Service. It
 does not show that a push through the Service, or from a pod in Istio ambient

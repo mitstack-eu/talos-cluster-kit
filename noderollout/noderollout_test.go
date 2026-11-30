@@ -89,8 +89,8 @@ esac
 // FAKE_UNHEALTHY_AFTER_APPLY, recovering on FAKE_RECOVERING, destroyed on FAKE_GONE and an error on stderr in place of
 // FAKE_WATCH_ERRS_ON, or fails the watch on FAKE_WATCH_FAILS, records an apply's release as the annotation unless FAKE_APPLY_IGNORED names it and moves its kubelet
 // to KUBERNETES_VERSION unless FAKE_KUBELET_STUCK names it, records an upgrade as TALOS_VERSION unless
-// FAKE_UPGRADE_IGNORED names it, fails the upgrade of a node FAKE_UNPULLABLE names as one whose installer it cannot pull,
-// marks FAKE_STATE/.changed once it applies or upgrades, and never answers a FAKE_HANG call.
+// FAKE_UPGRADE_IGNORED names it, fails the upgrade of a node FAKE_UNPULLABLE names as one whose installer it cannot pull
+// and, as Talos does, of an installer named by tag and digest, marks FAKE_STATE/.changed once it applies or upgrades, and never answers a FAKE_HANG call.
 const fakeTalosctl = `
 [[ -z "${FAKE_HANG:-}" || "$*" != *"$FAKE_HANG"* ]] || exec timeout 10 tail -f /dev/null
 node_named() { for n in $FAKE_NODES; do IFS=: read -r name address role zone platform <<<"$n"; [ "$address" != "$1" ] || return 0; done; return 1; }
@@ -99,6 +99,7 @@ case "$3 $4" in
   "get platformmetadata") node_named "$2"; printf '%s' "${platform:-hcloud}" ;;
   "upgrade --image")
     [[ " ${FAKE_UNPULLABLE:-} " != *" $2 "* ]] || { echo "error: failed to pull image $5: dial tcp: i/o timeout" >&2; exit 1; }
+    [[ ! "$5" =~ :[^/]*@ ]] || { echo "error: installer image \"$5\" not found in containerd store: image \"$5\": not found" >&2; exit 1; }
     : >"$FAKE_STATE/.changed"
     [[ " ${FAKE_UPGRADE_IGNORED:-} " != *" $2 "* ]] || exit 0
     node_named "$2" && echo "$TALOS_VERSION" >"$FAKE_STATE/$name.talos" ;;
@@ -695,14 +696,14 @@ func TestJob_UpgradesEachNodeOfItsZoneThroughItsPlatformsInstallerOnceItsConfigu
 		"kubectl wait --for=jsonpath={.status.nodeInfo.kubeletVersion}=" + tools.Pin("KUBERNETES_VERSION") + " --timeout=5s node/poc-cp1",
 		"kubectl wait --for=condition=Ready --timeout=900s node/poc-cp1",
 		"kubectl get node/poc-cp1 -o jsonpath={.status.nodeInfo.osImage}",
-		"talosctl -n 10.0.0.4 upgrade --image " + installers["hcloud"] + " --wait=false",
+		"talosctl -n 10.0.0.4 upgrade --image " + strings.Replace(installers["hcloud"], ":"+talos+"@", "@", 1) + " --wait=false",
 		osWait + "poc-cp1",
 		"kubectl wait --for=condition=Ready --timeout=5s node/poc-cp1",
 		"kubectl get poddisruptionbudgets -A -o json",
 		"talosctl -n 10.0.0.4,10.0.0.5 get service etcd --watch -o jsonpath={.node}{.event}{.spec.healthy}",
 		"kubectl wait --for=condition=Ready --timeout=900s node/poc-worker1",
 		"kubectl get node/poc-worker1 -o jsonpath={.status.nodeInfo.osImage}",
-		"talosctl -n 10.0.1.4 upgrade --image " + installers["metal"] + " --wait=false",
+		"talosctl -n 10.0.1.4 upgrade --image " + strings.Replace(installers["metal"], ":"+talos+"@", "@", 1) + " --wait=false",
 		osWait + "poc-worker1",
 		"kubectl wait --for=condition=Ready --timeout=5s node/poc-worker1",
 	}, c.calls(t), "the zone's platforms are read and its configurations rendered before any node changes, each node takes its configuration before its upgrade, and the node of the other zone is left alone")
@@ -724,7 +725,7 @@ func TestJob_ChangesNoNodeOfAZoneHoldingANodeOnAPlatformNoInstallerIsPinnedFor(t
 
 func TestJob_StopsTheZoneAtANodeThatCannotPullItsInstallerOrDoesNotComeUpAtThePinnedTalosRelease(t *testing.T) {
 	installer := "factory.talos.dev/hcloud-installer/" + strings.Repeat("3", 64) + ":v1.14.7@sha256:" + strings.Repeat("5", 64)
-	pull := "error: failed to pull image " + installer + ": dial tcp: i/o timeout"
+	pull := "error: failed to pull image " + strings.Replace(installer, ":v1.14.7@", "@", 1) + ": dial tcp: i/o timeout"
 	said := pull[:96] + " ... " + pull[len(pull)-96:]
 	for _, tc := range []struct{ name, env, want string }{
 		{"an installer the node cannot pull", "FAKE_UNPULLABLE=10.0.0.4", pull + "\napply-machine-config: upgrading the Talos of poc-cp1 to " + installer +
@@ -745,6 +746,17 @@ func TestJob_StopsTheZoneAtANodeThatCannotPullItsInstallerOrDoesNotComeUpAtThePi
 			testutil.Golden(t, filepath.Join("testdata", "upgrade-stop", strings.ReplaceAll(tc.name, " ", "-")+".log"), []byte(out))
 		})
 	}
+}
+
+func TestJob_UpgradesThroughAnInstallerOnARegistryWithAPortByItsDigestAloneAndThroughOneWithNoDigestAsPinned(t *testing.T) {
+	c := newCluster(t, "poc-cp1:10.0.0.4:control:fsn1 poc-worker1:10.0.1.4:worker:fsn1:metal", "poc-cp1", "poc-worker1")
+	c.runningTalos(t, "v1.13.4", "poc-cp1", "poc-worker1")
+
+	out, err := c.run(t, "INSTALLERS=hcloud=registry.local:5000/installer:v1.14.7@sha256:"+strings.Repeat("5", 64)+" metal=registry.local:5000/installer:v1.14.7")
+
+	require.NoError(t, err, out)
+	assert.Equal(t, []string{"talosctl -n 10.0.0.4 upgrade --image registry.local:5000/installer@sha256:" + strings.Repeat("5", 64) + " --wait=false",
+		"talosctl -n 10.0.1.4 upgrade --image registry.local:5000/installer:v1.14.7 --wait=false"}, upgrades(c.calls(t)))
 }
 
 func TestJob_LeavesANodeOfItsZoneAlreadyAtTheReleaseAndThePinnedTalosAsItIs(t *testing.T) {

@@ -142,7 +142,7 @@
         "name": "apply-machine-config",
         "state": "terminated",
         "reason": "Error",
-        "message": "atus 1, so it keeps its running release. talosctl said: \"error: failed to pull image factory.talos.dev/hcloud-installer/333333333333333333333333333333333 ... 7@sha256:5555555555555555555555555555555555555555555555555555555555555555: dial tcp: i/o timeout\"\n"
+        "message": "atus 1, so it keeps its running release. talosctl said: \"error: failed to pull image factory.talos.dev/hcloud-installer/333333333333333333333333333333333 ... 3@sha256:5555555555555555555555555555555555555555555555555555555555555555: dial tcp: i/o timeout\"\n"
       }
     ]
   }

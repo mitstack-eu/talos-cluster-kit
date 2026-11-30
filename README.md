@@ -267,7 +267,9 @@ directory through the cluster's own Application. The Job runs the tools image
 in `mitstack-node` with a Talos identity that holds `os:admin`. That is the only
 Talos role allowed to read a node's configuration, apply a new one and start an
 upgrade. The Job's Kubernetes identity may only read the Node objects and the
-disruption budgets. A release here is the tools
+disruption budgets. It drains, uncordons and marks a node through the admin
+kubeconfig that Talos hands the `os:admin` identity, the same credential
+`talosctl upgrade` drains with. A release here is the tools
 image's digest, which `noderollout.Release` reads. Each node's configuration
 sets the `mitstack.dev/machine-config` annotation on its Node object to the
 release it was rendered from, so the annotation tells which release a node
@@ -424,17 +426,17 @@ this order:
 3. It changes one node at a time, the control-plane nodes first. Before each
    node it waits on the disruption budgets. A disruption budget caps how many
    of an app's pods may be down at once. OpenBao's budget lets one of its
-   three members be down. Talos's drain before an upgrade honours a budget for
-   only five minutes and then reboots anyway, so the Job waits until the
-   previous node's pods serve again.
+   three members be down. The drain before an upgrade evicts through the
+   budgets and stops the Job when a pod stays past `NODE_WAIT_SECONDS`, so the
+   Job first waits until the previous node's pods serve again.
    - A budget that Kubernetes has not yet worked out since it changed is
      waited on until Kubernetes has, and is then judged as below.
    - A budget that allows no disruption now but can once its pods serve is
      waited on until it allows one.
    - A budget that can never allow a disruption, such as one that keeps every
-     pod of a one-pod app, is not waited on. Waiting would gain nothing, since
-     the drain evicts past it once its five minutes pass. The Job's log names
-     it at each node.
+     pod of a one-pod app, is not waited on, since waiting would gain nothing.
+     The drain then stops the Job at a node that holds such a pod. The Job's
+     log names the budget at each node.
    - A budget that covers no pod is not waited on, since a drain evicts
      nothing it keeps.
    - A budget deleted while the Job waits on it is taken as keeping nothing.
@@ -447,10 +449,20 @@ this order:
    Next it follows Talos's watch of the etcd service until etcd reads healthy on
    every control-plane node. It applies the node's configuration with
    `talosctl apply-config --mode no-reboot` and follows `kubectl wait` until
-   the node names the release and its kubelet runs the pinned Kubernetes. It
-   then runs `talosctl upgrade` with the node's installer and follows
-   `kubectl wait` until the node's `osImage` reads the pinned Talos, and last
-   until the node reads Ready. It goes on as soon as each change lands rather
+   the node names the release and its kubelet runs the pinned Kubernetes. A
+   node on an earlier Talos is then upgraded in five steps:
+   1. `kubectl drain` cordons the node and evicts its pods through their
+      budgets, all but the Job's own pod, which carries the label
+      `mitstack.dev/rollout=machine-config`.
+   2. The annotation `mitstack.dev/upgrading-talos` on the Node object is set
+      to the pinned Talos release.
+   3. `talosctl upgrade --drain=false --wait=false` installs the node's
+      installer and starts the reboot.
+   4. `kubectl wait` follows the node until its `osImage` reads the pinned
+      Talos.
+   5. The node is uncordoned, and the annotation is taken off.
+
+   Last, the Job waits until the node reads Ready. It goes on as soon as each change lands rather
    than on a timer. A node that does not name the release, run the pinned
    Kubernetes or read Ready within `NODE_WAIT_SECONDS`, or does not run the
    pinned Talos within `UPGRADE_WAIT_SECONDS`, stops the Job before the next
@@ -465,6 +477,32 @@ this order:
    name and looks the installer up by the exact name it is given, so a name
    that also carries the tag reads as not found. Everywhere else, the kit
    names the installer by tag and digest.
+
+   The Job's pod may run on the node it upgrades, and on a cluster with one
+   control-plane node it always does. The drain leaves that pod running, and
+   the node's reboot ends it. The pod has no other node to move to, so
+   everything else on that node, CoreDNS among it, waits for the node to come
+   back. The Job's pod tolerates the cordon, so the Job's next pod runs on the
+   cordoned node and finishes it:
+   - A node that carries the annotation and runs the pinned Talos is
+     uncordoned, and the annotation is taken off, before anything else.
+   - A node that carries the annotation and still runs an earlier Talos is
+     waited on until it runs the pinned one, then released the same way,
+     without a second drain or upgrade.
+   - A node on the pinned Talos without the annotation is never drained, and a
+     cordon a person set on it stays.
+   - A node on an earlier Talos that a person cordoned is drained, upgraded
+     and uncordoned, as `talosctl upgrade` does.
+
+   When the drain, the annotation or the upgrade call fails, the Job
+   uncordons the node unless it was cordoned before, takes the annotation
+   off, and stops.
+
+   The Talos identity's Secret names the `talos.default` Service as its
+   endpoint, which a pod finds through CoreDNS. CoreDNS is not running while
+   the only node is cordoned, so the Job copies that talosconfig into its
+   memory-only folder and points it at the control-plane nodes' addresses,
+   which are where the Service leads.
 
    A call to Kubernetes or the Talos API that fails within its
    `NODE_WAIT_SECONDS` stops the Job too. The pod's log then holds the tool's

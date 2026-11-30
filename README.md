@@ -6057,15 +6057,21 @@ of Kubernetes, and builds no cluster. A gateway copies each manifest it serves
 out of a released tools image and refuses one whose bytes differ, so a render
 no release carries yet cannot reach a real cluster. A second Traefik on the same
 server trusts the whole private network. It shows the same forged header taking
-effect where the trust is that wide, so you can tell the check can fail.
+effect where the trust is that wide, so you can tell the check can fail. The
+load balancer sends ports 80 and 443 to Traefik's own ports 8000 and 8443 here,
+where on a cluster it sends them to NodePorts 30080 and 30081.
 
-Every resource carries the label `mitstack.dev/loop` with the name you give
-the run. The run costs a few cents and takes about ten minutes, and its last
-step deletes everything it made and lists the label empty. Run each step from
-the kit's root, in one shell. Before step 1, export two values in that shell.
-`WORKSPACE` is any mitstack workspace checkout whose `.env` holds
-`HCLOUD_SCRATCH_TOKEN`, and `loop` is the run's name, which no other scratch
-run is using:
+Run this proof before a kit release that changes Traefik's PROXY trust or the
+ingress load balancer's address. Every resource carries the label
+`mitstack.dev/loop` with the name you give the run. The run costs a few cents
+and takes about ten minutes, and its last step deletes everything it made and
+lists the label empty.
+
+Run each step from the kit's root, in one bash shell that has `curl`, `jq` and
+`sed`. Before step 1, export two values in that shell. `WORKSPACE` is any
+mitstack workspace checkout whose `.env` holds `HCLOUD_SCRATCH_TOKEN`, the API
+token of the owner's scratch Hetzner project. `loop` is the run's name, which
+no other scratch run is using:
 
 ```bash
 export WORKSPACE="$HOME/AppsMitstack/mitstack-workspace"
@@ -6220,9 +6226,18 @@ export loop=traefik-trust
    handed on. A visitor's rows name your public address. The `-kit` rows name
    the gateway's address, and the `-wide` rows name `203.0.113.7`.
 
+   The wait gives up after five minutes. It then names what to read next, and
+   you run step 5 to delete what the run made.
+
    ```bash
-   until [ "$(hcloud GET "/load_balancers/$lb" | jq -r '[.load_balancer.targets[].health_status[].status] | unique | join(",")')" = healthy ] &&
-     curl -sf -m 5 "http://$lb_public/seen" | grep -q forger-report; do sleep 10; done
+   ready=
+   for round in $(seq 30); do
+     health=$(hcloud GET "/load_balancers/$lb" | jq -r '[.load_balancer.targets[].health_status[].status] | unique | join(",")')
+     echo "round $round: target health $health"
+     if [ "$health" = healthy ] && curl -sf -m 5 "http://$lb_public/seen" | grep -q forger-report; then ready=1; break; fi
+     sleep 10
+   done
+   [ -n "$ready" ] || echo "not ready after 5 minutes: read hcloud GET /load_balancers/$lb for its targets and http://$lb_public/seen, then run step 5"
    echo "your public address: $(curl -4 -s https://api.ipify.org)"
    curl -4 -sS -w 'status %{http_code}\n' "http://$lb_public/visitor-web"
    curl -4 -sSk -w 'status %{http_code}\n' "https://$lb_public/visitor-websecure"
@@ -6230,8 +6245,8 @@ export loop=traefik-trust
    ```
 
    The rows `/seen` returns look like these, with your own public address in
-   place of `198.51.100.23`. The forger's report row follows them, naming the
-   status line each forged request got.
+   place of `198.51.100.23`. The forger's report row names the status line each
+   forged request got.
 
    ```text
    {"path": "/forged-web-kit", "x_real_ip": "10.0.0.2", "x_forwarded_for": "10.0.0.2"}
@@ -6239,6 +6254,7 @@ export loop=traefik-trust
    {"path": "/forged-web-wide", "x_real_ip": "203.0.113.7", "x_forwarded_for": "203.0.113.7"}
    {"path": "/forged-websecure-wide", "x_real_ip": "203.0.113.7", "x_forwarded_for": "203.0.113.7"}
    {"path": "/plain-web-kit", "x_real_ip": "10.0.0.2", "x_forwarded_for": "10.0.0.2"}
+   {"path": "/forger-report?ready%3B%20/forged-web-kit%3DHTTP/1.1%20200%20OK%3B%20/forged-websecure-kit%3DHTTP/1.1%20200%20OK%3B%20/forged-web-wide%3DHTTP/1.1%20200%20OK%3B%20/forged-websecure-wide%3DHTTP/1.1%20200%20OK%3B%20/plain-web-kit%3DHTTP/1.1%20200%20OK", "x_real_ip": "10.0.0.2", "x_forwarded_for": "10.0.0.2"}
    {"path": "/visitor-web", "x_real_ip": "198.51.100.23", "x_forwarded_for": "198.51.100.23"}
    {"path": "/visitor-websecure", "x_real_ip": "198.51.100.23", "x_forwarded_for": "198.51.100.23"}
    ```
@@ -6253,19 +6269,25 @@ export loop=traefik-trust
    comes back empty. This step needs the shell that ran steps 1 to 4, since it
    calls `hcloud` and `act` and reads `loop` and the token file. In a new
    shell, export the two values and run step 1 again first. When a list is not
-   empty, a deletion has not finished yet or was refused. Run the deleting
-   lines again, which delete by the label, and list again until every list is
-   empty.
+   empty, a deletion has not finished yet or was refused. Run this block
+   again, which deletes by the label, until every list is empty.
+
+   Each server's public address is a primary IP that Hetzner creates with the
+   server, unlabelled and marked to be deleted with it, so no line deletes one.
 
    ```bash
    sel="label_selector=mitstack.dev%2Floop%3D$loop"
-   for id in $(hcloud GET "/servers?$sel" | jq -r '.servers[].id'); do hcloud DELETE "/servers/$id" | act; done
-   for id in $(hcloud GET "/load_balancers?$sel" | jq -r '.load_balancers[].id'); do hcloud DELETE "/load_balancers/$id"; done
-   for kind in firewalls networks; do
-     for id in $(hcloud GET "/$kind?$sel" | jq -r --arg k "$kind" '.[$k][].id'); do hcloud DELETE "/$kind/$id"; done
+   for id in $(hcloud GET "/servers?$sel" | jq -r '.servers[].id'); do echo "deleting server $id"; hcloud DELETE "/servers/$id" | act; done
+   for kind in load_balancers firewalls networks; do
+     for id in $(hcloud GET "/$kind?$sel" | jq -r --arg k "$kind" '.[$k][].id'); do echo "deleting $kind $id"; hcloud DELETE "/$kind/$id" > /dev/null; done
    done
-   for kind in servers load_balancers firewalls networks primary_ips; do
+   for kind in servers load_balancers firewalls networks; do
      echo "$kind: $(hcloud GET "/$kind?$sel" | jq -c --arg k "$kind" '[.[$k][].id]')"
    done
+   ```
+
+   Once every list is empty, remove the file that holds the token.
+
+   ```bash
    rm -f "$auth"
    ```

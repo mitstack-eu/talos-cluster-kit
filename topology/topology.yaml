@@ -67,7 +67,7 @@ spec:
             - key: node-role.kubernetes.io/control-plane
               operator: Exists
               effect: NoSchedule
-            # A sole control-plane node stays cordoned until its rollout uncordons it, which waits on each node's zone.
+            {{- /* A sole control-plane node stays cordoned until its rollout uncordons it, which waits on each node's zone. */}}
             - key: node.kubernetes.io/unschedulable
               operator: Exists
               effect: NoSchedule

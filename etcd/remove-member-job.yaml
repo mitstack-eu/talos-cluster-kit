@@ -49,6 +49,12 @@ metadata:
 spec:
   backoffLimit: 3
   ttlSecondsAfterFinished: 86400
+  podFailurePolicy:
+    rules:
+      # The pod may land on a control-plane node a rollout drained, and a pod its reboot ends counts against no retry.
+      - action: Ignore
+        onPodConditions:
+          - type: DisruptionTarget
   template:
     spec:
       serviceAccountName: {{ .Name }}
@@ -59,7 +65,7 @@ spec:
         - key: node-role.kubernetes.io/control-plane
           operator: Exists
           effect: NoSchedule
-        # A rollout may leave every remaining control-plane node cordoned until it finishes.
+        # A rollout may leave a control-plane node cordoned, and the member removal must still run on the nodes that remain.
         - key: node.kubernetes.io/unschedulable
           operator: Exists
           effect: NoSchedule

@@ -1166,16 +1166,23 @@ the kit runs on control-plane nodes tolerates it: the node report, the
 security scan, the topology labeller, the runner token lease, the etcd member
 removal Job, a Cloud worker's replacement Jobs and the rollout Job. The
 reason is a cluster with one control-plane node. Its node stays cordoned until
-the rollout Job uncordons it, and the plane commits that Job only after a
-fresh report reads every node. A report that could not run there would hold
-the cluster cordoned for good.
+the rollout Job uncordons it, and the operator commits that Job only after a
+fresh node report reads every node. A report that could not run there would
+hold the cluster cordoned for good.
 
-The report's watcher and the cluster's telemetry collector are Deployments,
-which run on, and they wait for the cordon to lift. A drain then moves them to
-another control-plane node, never back onto the node Talos is about to
-reboot, and on a sole control-plane node they wait Pending until the uncordon.
-A scheduled run that lands on a node the drain has just emptied is ended by
-the reboot, and the CronJob's next run follows.
+The report's watcher and the cluster's telemetry collector also run on
+control-plane nodes, but as Deployments, which keep running, so they do not
+tolerate the cordon. A drain therefore moves them to another control-plane
+node, never back onto the node Talos is about to reboot. On a sole
+control-plane node they wait Pending until the uncordon.
+
+On a cluster with several control-plane nodes, a Job's pod may land on a node
+a drain has just emptied, and the reboot ends it. A CronJob's next run
+follows. The etcd member removal Job and a Cloud worker's replacement Jobs
+ignore a pod that a disruption ended, as the rollout Job does, so the reboot
+uses up none of their retries. A cordon set for any other reason no longer
+keeps these Jobs off the node either. Each reads the cluster or the node it
+runs on, and a cordon changes neither.
 
 A cluster that hosts the platform keeps its stores on the control plane and
 its web traffic on the workers. OpenBao's three members tolerate the taint,

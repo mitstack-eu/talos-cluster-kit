@@ -463,8 +463,9 @@ this order:
    5. The node is uncordoned, and the annotation is taken off.
 
    Last, the Job waits until the node reads Ready. It goes on as soon as each
-   change lands rather than on a timer. A node that does not name the release, run the pinned
-   Kubernetes or read Ready within `NODE_WAIT_SECONDS`, or does not run the
+   change lands rather than on a timer. A node that does not name the
+   release, run the pinned Kubernetes or read Ready within
+   `NODE_WAIT_SECONDS`, or does not run the
    pinned Talos within `UPGRADE_WAIT_SECONDS`, stops the Job before the next
    node. So does any call to Kubernetes or the Talos API that does not answer
    within `NODE_WAIT_SECONDS`, a watch that reads the etcd service destroyed,

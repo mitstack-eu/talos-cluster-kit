@@ -4,6 +4,10 @@ package components_test
 
 import (
 	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -286,4 +290,70 @@ func TestTelemetryCollector_TheNodeCopyReceivesOTLPBehindANodeLocalServiceAndTag
 			"transform/sender", "k8s_attributes/otlp", "filter/unattributed", "redaction", "resource/subscription"}, last...)},
 			testutil.Field(t, node, "service", "pipelines", signal+"/otlp"), "pushed %s lose their claims, are tagged or dropped, then masked", signal)
 	}
+}
+
+func TestTelemetryCollector_APushedRecordLosesEachKeyTheNodeCopyStampsUnderAnySeparatorAndKeepsEveryOtherMitstackAttribute(t *testing.T) {
+	node := collectorConfig(t, telemetryDocs(t, testutil.TelemetryExport()), "node")
+	stamped := stampedMitstackKeys(t, node)
+	require.NotEmpty(t, stamped, "the mitstack keys the node copy's tagger, subscription tag and data point copy set")
+
+	claim := senderClaimPattern(t, node)
+
+	for _, key := range append(stamped, "k8s.namespace.name", "k8s.pod.name", "k8s.pod.uid", "k8s.node.name", "k8s.deployment.name") {
+		for _, spelling := range []string{key, strings.ReplaceAll(key, ".", "_"), strings.ReplaceAll(key, ".", "-"), strings.Replace(key, ".", "_", 1)} {
+			assert.True(t, claim.MatchString(spelling), "transform/sender keeps %q, a claim on the stamped key %q that a backend may store under the same label", spelling, key)
+		}
+	}
+	for _, key := range []string{"mitstack.lifecycle.operation", "mitstack.lifecycle.outcome", "mitstack.lifecycle.step", "mitstack.block",
+		"mitstack.application", "mitstack.app.version", "mitstack.subscription", "mitstack.subscription.ids", "mitstack_lifecycle_operation",
+		"service.name", "outcome", "k8saas.region"} {
+		assert.False(t, claim.MatchString(key), "transform/sender deletes %q, an attribute no processor of the node copy stamps", key)
+	}
+}
+
+// stampedMitstackKeys lists each mitstack attribute the node copy sets from the sending pod or the subscription, as its
+// tagger's labels, its subscription tag and its data point copy name them.
+func stampedMitstackKeys(t *testing.T, node map[string]any) []string {
+	t.Helper()
+	keys := map[string]bool{}
+	for _, label := range testutil.Field(t, node, "processors", "k8s_attributes/otlp", "extract", "labels").([]any) {
+		keys[testutil.Field(t, label, "tag_name").(string)] = true
+	}
+	for _, attribute := range testutil.Field(t, node, "processors", "resource/subscription", "attributes").([]any) {
+		keys[testutil.Field(t, attribute, "key").(string)] = true
+	}
+	target := regexp.MustCompile(`^set\(datapoint\.attributes\["([^"]+)"\]`)
+	for _, statement := range testutil.Field(t, node, "processors", "transform/datapoints", "metric_statements").([]any) {
+		match := target.FindStringSubmatch(statement.(string))
+		require.NotNil(t, match, "a data point statement that sets no attribute: %s", statement)
+		keys[match[1]] = true
+	}
+	var mitstack []string
+	for _, key := range slices.Sorted(maps.Keys(keys)) {
+		if strings.HasPrefix(key, "mitstack.") {
+			mitstack = append(mitstack, key)
+		}
+	}
+	return mitstack
+}
+
+// senderClaimPattern is the one pattern transform/sender deletes keys by, on the resource and on each log record and
+// data point, compiled with Go's regexp as the Collector's OTTL compiles it.
+func senderClaimPattern(t *testing.T, node map[string]any) *regexp.Regexp {
+	t.Helper()
+	statement := regexp.MustCompile(`^delete_matching_keys\(([a-z]+)\.attributes, "([^"]+)"\)$`)
+	sender := testutil.Field(t, node, "processors", "transform/sender").(map[string]any)
+	patterns := map[string]bool{}
+	for signal, want := range map[string][]string{"log_statements": {"resource", "log"}, "metric_statements": {"resource", "datapoint"}} {
+		var scopes []string
+		for _, s := range sender[signal].([]any) {
+			match := statement.FindStringSubmatch(s.(string))
+			require.NotNil(t, match, "a %s statement of transform/sender that deletes no keys by pattern: %s", signal, s)
+			scopes = append(scopes, match[1])
+			patterns[match[2]] = true
+		}
+		require.Equal(t, want, scopes, "transform/sender's %s clear the resource and each record", signal)
+	}
+	require.Len(t, patterns, 1, "transform/sender deletes by one pattern everywhere: %v", patterns)
+	return regexp.MustCompile(slices.Collect(maps.Keys(patterns))[0])
 }

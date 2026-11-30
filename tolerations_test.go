@@ -1,6 +1,6 @@
 package talosclusterkit
 
-// Every pod the kit renders that selects control-plane nodes tolerates their NoSchedule taint, and a Job's the cordon too.
+// Each pod the kit puts on control-plane nodes tolerates their NoSchedule taint, and each Job and CronJob the cordon too.
 
 import (
 	"bytes"
@@ -30,7 +30,7 @@ import (
 // controlPlaneRole is Talos's own label, so a chart value that types it out fails these tests once Talos changes it.
 const controlPlaneRole = constants.LabelNodeRoleControlPlane
 
-// cordonTaint is the taint Kubernetes gives a cordoned node, which a drain cordons first.
+// cordonTaint is the taint Kubernetes puts on a cordoned node.
 const cordonTaint = "node.kubernetes.io/unschedulable"
 
 // runnerReportSource names what a runner cluster's node report adds to any other's, its watcher among it.

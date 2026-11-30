@@ -28,18 +28,8 @@ import (
 
 const release = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-// fakeKubectl lists FAKE_NODES, each "<name>:<address>:<control|worker>[:<zone>[:<platform>]]" in zone fsn1 unless one is
-// given, annotated with FAKE_STATE/<name>'s release and running FAKE_STATE/<name>.talos's Talos or else TALOS_VERSION and
-// FAKE_STATE/<name>.kubelet's kubelet or else KUBERNETES_VERSION, its wait answers at once whether the node reads what it
-// waits for, a node FAKE_DOWN_AFTER_UPGRADE names never reading Ready once it runs TALOS_VERSION, and it fails the call
-// FAKE_FAIL names. It lists FAKE_BUDGETS, each "<namespace>/<name>:<expected pods>:<desired healthy>[:<observed
-// generation>]" of generation 1, observed unless given, each allowing a disruption but one FAKE_BUDGET_HELD names once a
-// node has changed. A node FAKE_REBOOTING names comes up on TALOS_VERSION while a wait for it runs. A node of
-// FAKE_STATE/<name>.cordoned reads unschedulable, and FAKE_STATE/<name>.annotations holds
-// its other annotations a line each. It changes a node only under the admin kubeconfig talosctl writes, as the Job's
-// own identity may only read, and its drain cordons the node, counts the drain and, unless the pod selector spares the
-// pod's FAKE_POD_LABELS, kills its caller when the caller's pod runs on the node, FAKE_RUNS_ON, or fails the drain of a
-// node FAKE_DRAIN_FAILS names as a disruption budget would.
+// fakeKubectl answers from FAKE_NODES, FAKE_BUDGETS and FAKE_STATE, and changes a node only under the admin kubeconfig
+// talosctl writes, since the Job's own identity may only read.
 const fakeKubectl = `
 admin=
 if [ "${1:-}" = --kubeconfig ]; then
@@ -137,19 +127,8 @@ case "$*" in
 esac
 `
 
-// fakeTalosctl answers a node's configuration as text and its platform from FAKE_NODES, hcloud unless one is given,
-// watches etcd a line per field as Talos prints it, unhealthy on FAKE_UNHEALTHY or, after an apply,
-// FAKE_UNHEALTHY_AFTER_APPLY, recovering on FAKE_RECOVERING, destroyed on FAKE_GONE and an error on stderr in place of
-// FAKE_WATCH_ERRS_ON, or fails the watch on FAKE_WATCH_FAILS, records an apply's release as the annotation unless FAKE_APPLY_IGNORED names it and moves its kubelet
-// to KUBERNETES_VERSION unless FAKE_KUBELET_STUCK names it, records an upgrade as TALOS_VERSION unless
-// FAKE_UPGRADE_IGNORED names it, fails the upgrade of a node FAKE_UNPULLABLE names as one whose installer it cannot pull
-// and, as Talos does, of an installer named by tag and digest, marks FAKE_STATE/.changed once it applies or upgrades, and never answers a FAKE_HANG call.
-// As talosctl does, an upgrade without --drain=false installs, then cordons and drains the node on the client side,
-// which kills its caller when the caller's pod runs on the node, FAKE_RUNS_ON, and otherwise reboots the node into
-// TALOS_VERSION and uncordons it, while one with --drain=false reboots the node at once, killing a caller on it. Its
-// kubeconfig writes the admin kubeconfig a control-plane node answers. It reads its endpoints from TALOSCONFIG, whose
-// config endpoint rewrites them, and reaches Talos through the talos.default Service only while the cluster's DNS
-// runs, which is while a node is schedulable, as a drain evicts CoreDNS from a cordoned node.
+// fakeTalosctl answers as talosctl and Talos do, an upgrade without --drain=false draining on the client side and killing
+// a caller on the node, and talos.default answering only while a node is schedulable, since a drain evicts CoreDNS.
 const fakeTalosctl = `
 [[ -z "${FAKE_HANG:-}" || "$*" != *"$FAKE_HANG"* ]] || exec timeout 10 tail -f /dev/null
 if [ "$1 $2" = "config endpoint" ]; then
@@ -365,11 +344,20 @@ func upgrades(calls []string) []string {
 	return slices.DeleteFunc(slices.Clone(calls), func(call string) bool { return !strings.Contains(call, " upgrade ") })
 }
 
-// cordoned has each named node read unschedulable until an uncordon or an upgrade's own drain clears it.
+// cordoned has each named node read unschedulable until an uncordon or a Talos upgrade's reboot clears it.
 func (c cluster) cordoned(t *testing.T, names ...string) {
 	t.Helper()
 	for _, name := range names {
 		require.NoError(t, os.WriteFile(filepath.Join(c.state, name+".cordoned"), nil, 0o600))
+	}
+}
+
+// marked leaves each named node cordoned and marked as an earlier pod leaves a node whose upgrade it started.
+func (c cluster) marked(t *testing.T, names ...string) {
+	t.Helper()
+	c.cordoned(t, names...)
+	for _, name := range names {
+		require.NoError(t, os.WriteFile(filepath.Join(c.state, name+".annotations"), []byte("mitstack.dev/upgrading-talos="+tools.Pin("TALOS_VERSION")+"\n"), 0o600))
 	}
 }
 
@@ -980,10 +968,15 @@ func TestJob_StopsTheZoneAtANodeThatCannotPullItsInstallerOrDoesNotComeUpAtThePi
 	installer := "factory.talos.dev/hcloud-installer/" + strings.Repeat("3", 64) + ":v1.14.7@sha256:" + strings.Repeat("5", 64)
 	pull := "error: failed to pull image " + strings.Replace(installer, ":v1.14.7@", "@", 1) + ": dial tcp: i/o timeout"
 	said := pull[:96] + " ... " + pull[len(pull)-96:]
-	for _, tc := range []struct{ name, env, want string }{
+	for _, tc := range []struct {
+		name, env, want string
+		left            nodeState
+	}{
 		{"an installer the node cannot pull", "FAKE_UNPULLABLE=10.0.0.4", pull + "\napply-machine-config: upgrading the Talos of poc-cp1 to " + installer +
-			` failed with exit status 1, so it keeps its running release. talosctl said: "` + said + `"`},
-		{"a node that does not come up at the release", "FAKE_UPGRADE_IGNORED=10.0.0.4", "poc-cp1 does not run " + tools.Pin("TALOS_VERSION")},
+			` failed with exit status 1, so it keeps its running release. talosctl said: "` + said + `"`,
+			nodeState{Talos: "v1.13.4", Drains: 1}},
+		{"a node that does not come up at the release", "FAKE_UPGRADE_IGNORED=10.0.0.4", "poc-cp1 does not run " + tools.Pin("TALOS_VERSION"),
+			nodeState{Talos: "v1.13.4", Cordoned: true, Annotations: "mitstack.dev/upgrading-talos=" + tools.Pin("TALOS_VERSION"), Drains: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newCluster(t, "poc-cp1:10.0.0.4:control:fsn1 poc-cp2:10.0.0.5:control:fsn1", "poc-cp1", "poc-cp2")
@@ -996,6 +989,7 @@ func TestJob_StopsTheZoneAtANodeThatCannotPullItsInstallerOrDoesNotComeUpAtThePi
 			assert.Equal(t, 1, exit.ExitCode())
 			assert.Len(t, upgrades(c.calls(t)), 1, "the zone's second node upgraded after the first failed")
 			assert.Contains(t, out, tc.want)
+			assert.Equal(t, tc.left, c.node(t, "poc-cp1"), "the node is schedulable and unmarked unless its upgrade started")
 			testutil.Golden(t, filepath.Join("testdata", "upgrade-stop", strings.ReplaceAll(tc.name, " ", "-")+".log"), []byte(out))
 		})
 	}
@@ -1071,15 +1065,31 @@ func TestJob_DrainsAndUpgradesEachNodeOfItsZoneOnceWhetherItsPodRunsOnANodeItUpg
 func TestJob_WaitsForANodeAnEarlierPodLeftRebootingIntoThePinnedTalosAndUncordonsItWithoutAnotherDrain(t *testing.T) {
 	c := newCluster(t, "poc-cp9:10.0.9.4:control:nbg1 poc-cp1:10.0.0.4:control", "poc-cp9", "poc-cp1")
 	c.runningTalos(t, "v1.13.4", "poc-cp1")
-	c.cordoned(t, "poc-cp1")
-	require.NoError(t, os.WriteFile(filepath.Join(c.state, "poc-cp1.annotations"),
-		[]byte("mitstack.dev/upgrading-talos="+tools.Pin("TALOS_VERSION")+"\n"), 0o600))
+	c.marked(t, "poc-cp1")
 
 	out, err := c.run(t, "FAKE_REBOOTING=poc-cp1")
 
 	require.NoError(t, err, out)
 	assert.Equal(t, nodeState{Talos: tools.Pin("TALOS_VERSION")}, c.node(t, "poc-cp1"), "the node runs the pinned Talos, schedulable and unmarked")
 	assert.Empty(t, upgrades(c.calls(t)), "a node its earlier pod upgraded is installed again")
+}
+
+func TestJob_UncordonsAndUnmarksANodeWhoseUpgradeAnEarlierPodNeverStartedSoTheNextAttemptUpgradesItAfresh(t *testing.T) {
+	c := newCluster(t, "poc-cp1:10.0.0.4:control", "poc-cp1")
+	c.runningTalos(t, "v1.13.4", "poc-cp1")
+	c.marked(t, "poc-cp1")
+
+	out, err := c.run(t, "UPGRADE_WAIT_SECONDS=1")
+
+	require.Error(t, err, out)
+	assert.Contains(t, out, "poc-cp1 does not run "+tools.Pin("TALOS_VERSION"))
+	assert.Equal(t, nodeState{Talos: "v1.13.4"}, c.node(t, "poc-cp1"), "the attempt leaves the node schedulable and unmarked on its Talos")
+
+	pods, err := c.runPods(t, "poc-cp1")
+
+	require.NoError(t, err, "pods %+v", pods)
+	assert.Equal(t, nodeState{Talos: tools.Pin("TALOS_VERSION"), Drains: 1}, c.node(t, "poc-cp1"), "the next attempt drains and upgrades it")
+	assert.Len(t, upgrades(c.calls(t)), 1)
 }
 
 func TestJob_StopsTheZoneAtANodeItsDrainCannotEmptyAndLeavesItAsSchedulableAsItFoundItOnItsTalos(t *testing.T) {

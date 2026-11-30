@@ -505,7 +505,7 @@ func TestLogsReader_ACockpitThatRefusesTheReadTokenAnswersNamingTheRefusalWithNo
 
 func TestLogsReader_ALineHoldingTheReadTokenAnswersWithTheTokenMasked(t *testing.T) {
 	store := newFakeStore(t, storeStream{namespace: "app-shop", pod: "web-7d9", subscription: clusterSub, lines: []storeLine{
-		{logsNow.Add(-time.Minute), "auth header X-TOKEN=" + fixtureReadToken},
+		{logsNow.Add(-time.Minute), "auth header token=" + fixtureReadToken},
 	}})
 
 	lines, err := readerFor(store, ownShop).Read(context.Background(), logsRequest(store, contract.LogsFilters{}))
@@ -513,7 +513,7 @@ func TestLogsReader_ALineHoldingTheReadTokenAnswersWithTheTokenMasked(t *testing
 	require.NoError(t, err)
 	require.Len(t, lines, 1)
 	assert.NotContains(t, lines[0], fixtureReadToken)
-	assert.Contains(t, lines[0], "auth header X-TOKEN=", "the rest of the line stays")
+	assert.Contains(t, lines[0], "auth header token=", "the rest of the line stays")
 }
 
 func TestLogsReader_ASharedClusterAnswersNoLineOfASecondOrgsApp(t *testing.T) {

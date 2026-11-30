@@ -460,6 +460,15 @@ this order:
    its error stream, both when the watch fails and when etcd never reads
    healthy in time.
 
+   A call to Kubernetes or the Talos API that fails within its
+   `NODE_WAIT_SECONDS` stops the Job too. The pod's log then holds the tool's
+   whole error, and last the stop, which names the tool's exit status and ends
+   with a one-line quote of that error. A quote longer than 200 bytes keeps its
+   first and last 96, joined by ` ... `. A failed kit Job's message is the end
+   of its pod's log, and the node report keeps the last 256 bytes of it, so the
+   quote survives that cut. Only a call that runs out its `NODE_WAIT_SECONDS`
+   says it did not answer.
+
 The Job prefers a control-plane node outside its own zone, since an upgrade
 reboots the node it runs on. A pod that a reboot evicts counts against no
 retry, and the next pod leaves alone each node that already runs the release
@@ -964,7 +973,9 @@ member of the newest node report names, which `ReadReport` gives the plane.
 It mirrors each one under its name and digest. The pinned list holds each
 platform's Talos installer, so a node's upgrade pulls its installer through the
 mirror. An installer a node cannot pull stops its zone's Job at that node,
-naming the node and the image, and the node keeps its running Talos. The
+naming the node, the image and `talosctl`'s exit status and quoting
+`talosctl`'s own error as the rollout section above describes, and the node
+keeps its running Talos. The
 gateway leaves out a tag that no pod's status resolves to a digest, and an
 image on a registry the nodes reach
 directly, outside `components.MirroredRegistries`. `Notify` receives an event

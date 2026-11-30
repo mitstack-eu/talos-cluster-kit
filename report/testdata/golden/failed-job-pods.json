@@ -124,7 +124,25 @@
         "name": "enrol",
         "state": "terminated",
         "reason": "Error",
-        "message": "cluster-tokens: the platform answered 503 to the enrolment xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n"
+        "message": "cluster-tokens: the platform answered 503 to the enrolment xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n"
+      }
+    ]
+  },
+  {
+    "namespace": "mitstack-node",
+    "name": "mitstack-machine-config-4dc373e2f4e1-fsn1-x7q2p",
+    "node": "poc-talos4-cp2",
+    "phase": "Failed",
+    "ownerKind": "Job",
+    "unschedulable": false,
+    "startedAt": null,
+    "meshRedirection": null,
+    "containers": [
+      {
+        "name": "apply-machine-config",
+        "state": "terminated",
+        "reason": "Error",
+        "message": "atus 1, so it keeps its running release. talosctl said: \"error: failed to pull image factory.talos.dev/hcloud-installer/333333333333333333333333333333333 ... 7@sha256:5555555555555555555555555555555555555555555555555555555555555555: dial tcp: i/o timeout\"\n"
       }
     ]
   }

@@ -315,8 +315,8 @@ func TestJob_ChangesNoNodeAfterARefusalOrANodeThatDoesNotComeUpAtTheRelease(t *t
 			"watching etcd on 10.0.0.4,10.0.0.5 failed with status 1", "rpc error: code = PermissionDenied desc = not authorized", "poc-cp1 keeps its configuration"}},
 		{"an etcd watch that errors on one node", threeNodes, "FAKE_WATCH_ERRS_ON=10.0.0.5", 1, []string{}, []string{
 			"etcd does not read healthy on 10.0.0.5", "dial tcp 10.0.0.5:50000: connect: connection refused", "poc-cp1 keeps its configuration"}},
-		{"a node list the API server does not answer", threeNodes, "FAKE_FAIL=get nodes -o json", 1, []string{}, []string{"listing the nodes"}},
-		{"an apply that never answers", threeNodes, "FAKE_HANG=apply-config", 1, []string{"talosctl -n 10.0.0.4 apply-config --mode no-reboot --file <rendered>"}, []string{"applying the configuration to poc-cp1"}},
+		{"a node list the API server does not answer", threeNodes, "FAKE_FAIL=get nodes -o json", 1, []string{}, []string{`listing the nodes failed with exit status 1. kubectl said: "error: the server is currently unable to handle the request"`}},
+		{"an apply that never answers", threeNodes, "FAKE_HANG=apply-config", 1, []string{"talosctl -n 10.0.0.4 apply-config --mode no-reboot --file <rendered>"}, []string{"applying the configuration to poc-cp1 did not answer within 5s"}},
 		{"an etcd member that turns unhealthy after the first node", threeNodes, "FAKE_UNHEALTHY_AFTER_APPLY=10.0.0.5", 1, []string{"talosctl -n 10.0.0.4 apply-config --mode no-reboot --file <rendered>"}, []string{"10.0.0.5", "poc-cp2 keeps its configuration"}},
 		{"a control-plane node listing no address", "poc-cp2:10.0.0.5:control poc-cp1::control", "NODE_WAIT_SECONDS=0", 1, []string{}, []string{"poc-cp1 lists no internal address to read etcd at"}},
 		{"a worker listing no address", "poc-cp1:10.0.0.4:control poc-worker1::worker", "NODE_WAIT_SECONDS=0", 1, []string{}, []string{"poc-worker1 lists no internal address to reach its Talos API at"}},
@@ -723,23 +723,26 @@ func TestJob_ChangesNoNodeOfAZoneHoldingANodeOnAPlatformNoInstallerIsPinnedFor(t
 }
 
 func TestJob_StopsTheZoneAtANodeThatCannotPullItsInstallerOrDoesNotComeUpAtThePinnedTalosRelease(t *testing.T) {
-	installer, err := tools.Installer("hcloud")
-	require.NoError(t, err)
+	installer := "factory.talos.dev/hcloud-installer/" + strings.Repeat("3", 64) + ":v1.14.7@sha256:" + strings.Repeat("5", 64)
+	pull := "error: failed to pull image " + installer + ": dial tcp: i/o timeout"
+	said := pull[:96] + " ... " + pull[len(pull)-96:]
 	for _, tc := range []struct{ name, env, want string }{
-		{"an installer the node cannot pull", "FAKE_UNPULLABLE=10.0.0.4", "upgrading the Talos of poc-cp1 to " + installer + " failed"},
+		{"an installer the node cannot pull", "FAKE_UNPULLABLE=10.0.0.4", pull + "\napply-machine-config: upgrading the Talos of poc-cp1 to " + installer +
+			` failed with exit status 1, so it keeps its running release. talosctl said: "` + said + `"`},
 		{"a node that does not come up at the release", "FAKE_UPGRADE_IGNORED=10.0.0.4", "poc-cp1 does not run " + tools.Pin("TALOS_VERSION")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newCluster(t, "poc-cp1:10.0.0.4:control:fsn1 poc-cp2:10.0.0.5:control:fsn1", "poc-cp1", "poc-cp2")
 			c.runningTalos(t, "v1.13.4", "poc-cp1", "poc-cp2")
 
-			out, err := c.run(t, tc.env, "UPGRADE_WAIT_SECONDS=1")
+			out, err := c.run(t, tc.env, "UPGRADE_WAIT_SECONDS=1", "INSTALLERS=hcloud="+installer)
 
 			var exit *exec.ExitError
 			require.ErrorAs(t, err, &exit)
 			assert.Equal(t, 1, exit.ExitCode())
 			assert.Len(t, upgrades(c.calls(t)), 1, "the zone's second node upgraded after the first failed")
 			assert.Contains(t, out, tc.want)
+			testutil.Golden(t, filepath.Join("testdata", "upgrade-stop", strings.ReplaceAll(tc.name, " ", "-")+".log"), []byte(out))
 		})
 	}
 }
@@ -777,7 +780,7 @@ func TestJob_StopsTheZoneAtANodeWhoseTalosReleaseCannotBeReadAndUpgradesNoNode(t
 	require.ErrorAs(t, err, &exit, out)
 	assert.Equal(t, 1, exit.ExitCode())
 	assert.Empty(t, upgrades(c.calls(t)), "a node whose Talos release could not be read was upgraded")
-	assert.Contains(t, out, "reading the Talos release of poc-cp1 failed")
+	assert.Contains(t, out, `reading the Talos release of poc-cp1 failed with exit status 1, so its Talos stays as it is. kubectl said: "error: the server is currently unable to handle the request"`)
 }
 
 func TestJob_StopsTheZoneAtANodeThatDoesNotReadReadyAfterItsUpgradeAndUpgradesNoOtherNode(t *testing.T) {
@@ -880,7 +883,7 @@ func TestJob_StopsTheZoneAtADisruptionBudgetThatAllowsNoDisruptionAgainOrBudgets
 		out, err := c.run(t, budgets, "FAKE_FAIL=get poddisruptionbudgets -A -o json")
 
 		require.Error(t, err, out)
-		assert.Contains(t, out, "listing the disruption budgets failed or did not answer within 5s, so poc-cp1 keeps its configuration and its Talos")
+		assert.Contains(t, out, `listing the disruption budgets failed with exit status 1, so poc-cp1 keeps its configuration and its Talos. kubectl said: "error: the server is currently unable to handle the request"`)
 		assert.Empty(t, applies(c.calls(t)), "no node changes")
 	})
 	t.Run("unread", func(t *testing.T) {

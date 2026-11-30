@@ -3343,8 +3343,9 @@ four steps:
    would stand. The deleted attributes are:
    - every attribute whose name is `k8s` followed by any character but a
      letter or a digit, such as `k8s.namespace.name`;
-   - `mitstack.app` and `mitstack.subscription.id`, under any such character
-     between their words, such as `mitstack_app` or `mitstack-subscription-id`.
+   - `mitstack.app` and `mitstack.subscription.id`, with one or more such
+     characters between their words and any number after them, such as
+     `mitstack_app`, `mitstack..app.` or `mitstack-subscription-id`.
 
    A classic Prometheus label name holds only letters, digits and
    underscores, so a backend may turn each spelling into the same label,

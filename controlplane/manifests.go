@@ -100,6 +100,7 @@ func (p Plane) ownComponents(enrolmentToken string, poolWorkers []Server) ([]com
 		"EnrolmentToken":       enrolmentToken,
 		"RepositoryCredential": credential,
 		"LeaseResource":        p.Telemetry.Resource,
+		"LeaseTraces":          p.Telemetry.TracesEndpoint != "",
 		"BurstLabel":           components.BurstLabel,
 	}
 	tokens, err := execute(clusterTokens, data)

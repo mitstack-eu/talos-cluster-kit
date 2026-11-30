@@ -28,6 +28,8 @@ type TelemetryExport struct {
 	Resource        string
 	MetricsEndpoint string
 	LogsEndpoint    string
+	// TracesEndpoint is empty for a backend that keeps no traces, whose Collector then exports none.
+	TracesEndpoint string
 	// TokenHeader is the header that carries the bare push token.
 	TokenHeader string
 }
@@ -40,7 +42,11 @@ var headerFieldName = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 
 func (e TelemetryExport) validate() error {
 	var errs []error
-	for _, endpoint := range []struct{ signal, address string }{{"metrics", e.MetricsEndpoint}, {"logs", e.LogsEndpoint}} {
+	endpoints := []struct{ signal, address string }{{"metrics", e.MetricsEndpoint}, {"logs", e.LogsEndpoint}}
+	if e.TracesEndpoint != "" {
+		endpoints = append(endpoints, struct{ signal, address string }{"traces", e.TracesEndpoint})
+	}
+	for _, endpoint := range endpoints {
 		if u, err := url.Parse(endpoint.address); err != nil || u.Scheme != "https" || u.Hostname() == "" {
 			errs = append(errs, fmt.Errorf("the telemetry export's %s endpoint %q is no https address", endpoint.signal, endpoint.address))
 		}
@@ -61,9 +67,9 @@ var telemetryTemplate string
 
 var telemetryCollector = tmpl.Must("the telemetry Collector", telemetryTemplate)
 
-// TelemetryCollector renders the Collector that pushes the cluster's events, metrics and pod logs, and what its pods
-// push to it, to e, tagged with subscription, and scrapes Argo CD's application controller and each OpenBao member the
-// set runs.
+// TelemetryCollector renders the Collector that pushes the cluster's events, metrics and pod logs, and the metrics, logs
+// and, when e keeps traces, the spans its pods push to it, to e, tagged with subscription, and scrapes Argo CD's
+// application controller and each OpenBao member the set runs.
 func (s Set) TelemetryCollector(e TelemetryExport, subscription string) ([]Manifest, error) {
 	if e.IsZero() {
 		return nil, nil
@@ -76,6 +82,7 @@ func (s Set) TelemetryCollector(e TelemetryExport, subscription string) ([]Manif
 		"SubscriptionID":  subscription,
 		"MetricsEndpoint": e.MetricsEndpoint,
 		"LogsEndpoint":    e.LogsEndpoint,
+		"TracesEndpoint":  e.TracesEndpoint,
 		"TokenHeader":     e.TokenHeader,
 		"OpenBaoMembers":  s.openBaoMembers(),
 		"OTLPService":     telemetryOTLPService,

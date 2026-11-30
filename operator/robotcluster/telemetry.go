@@ -18,6 +18,7 @@ func withTelemetry(p controlplane.Plane, d contract.Desired) controlplane.Plane 
 		Resource:        cockpitRequirement,
 		MetricsEndpoint: outputs["otlpMetricsEndpoint"],
 		LogsEndpoint:    outputs["otlpLogsEndpoint"],
+		TracesEndpoint:  outputs["otlpTracesEndpoint"],
 		TokenHeader:     outputs["otlpTokenHeader"],
 	}
 	return p

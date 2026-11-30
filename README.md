@@ -6062,11 +6062,23 @@ effect where the trust is that wide, so you can tell the check can fail.
 Every resource carries the label `mitstack.dev/loop` with the name you give
 the run. The run costs a few cents and takes about ten minutes, and its last
 step deletes everything it made and lists the label empty. Run each step from
-the kit's root, in one shell, with `WORKSPACE` set to the mitstack workspace
-checkout that holds the scratch token in its `.env`.
+the kit's root, in one shell. Before step 1, export two values in that shell.
+`WORKSPACE` is any mitstack workspace checkout whose `.env` holds
+`HCLOUD_SCRATCH_TOKEN`, and `loop` is the run's name, which no other scratch
+run is using:
+
+```bash
+export WORKSPACE="$HOME/AppsMitstack/mitstack-workspace"
+export loop=traefik-trust
+```
 
 1. Name the run, read the token without printing it, and read every address
-   and the Traefik image from the files that set them.
+   and the Traefik image from the files that set them. `hcloud` and `act` are
+   shell functions this step defines, and the later steps call them. `hcloud`
+   calls the Hetzner Cloud API with the token, and in this shell its name
+   shadows Hetzner's own `hcloud` command-line tool. `act` waits for the
+   Hetzner action whose JSON it reads to finish, and fails when the action
+   fails.
 
    ```bash
    loop=${loop:?name the run, such as the ticket it proves}
@@ -6217,8 +6229,33 @@ checkout that holds the scratch token in its `.env`.
    curl -4 -sS "http://$lb_public/seen"
    ```
 
+   The rows `/seen` returns look like these, with your own public address in
+   place of `198.51.100.23`. The forger's report row follows them, naming the
+   status line each forged request got.
+
+   ```text
+   {"path": "/forged-web-kit", "x_real_ip": "10.0.0.2", "x_forwarded_for": "10.0.0.2"}
+   {"path": "/forged-websecure-kit", "x_real_ip": "10.0.0.2", "x_forwarded_for": "10.0.0.2"}
+   {"path": "/forged-web-wide", "x_real_ip": "203.0.113.7", "x_forwarded_for": "203.0.113.7"}
+   {"path": "/forged-websecure-wide", "x_real_ip": "203.0.113.7", "x_forwarded_for": "203.0.113.7"}
+   {"path": "/plain-web-kit", "x_real_ip": "10.0.0.2", "x_forwarded_for": "10.0.0.2"}
+   {"path": "/visitor-web", "x_real_ip": "198.51.100.23", "x_forwarded_for": "198.51.100.23"}
+   {"path": "/visitor-websecure", "x_real_ip": "198.51.100.23", "x_forwarded_for": "198.51.100.23"}
+   ```
+
+   A `-kit` row naming `203.0.113.7` means the render trusts more than the
+   ingress load balancer. The release must not go out until a fix makes that
+   row name the gateway's address. A visitor's row naming a private address
+   means the load balancer's header was not believed, and the release waits
+   on that too.
+
 5. Delete everything the run made, and list each kind by its label, which
-   comes back empty.
+   comes back empty. This step needs the shell that ran steps 1 to 4, since it
+   calls `hcloud` and `act` and reads `loop` and the token file. In a new
+   shell, export the two values and run step 1 again first. When a list is not
+   empty, a deletion has not finished yet or was refused. Run the deleting
+   lines again, which delete by the label, and list again until every list is
+   empty.
 
    ```bash
    sel="label_selector=mitstack.dev%2Floop%3D$loop"

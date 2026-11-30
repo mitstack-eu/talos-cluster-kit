@@ -76,7 +76,8 @@ type LogsReader struct {
 	// HostedApps lists the apps the cluster hosts from the block's own records; nil answers the system namespaces alone.
 	HostedApps func(ctx context.Context, d contract.Desired) ([]HostedApp, error)
 	// Client is nil for one that verifies the store's certificate against the system's roots.
-	Client  *http.Client
+	Client *http.Client
+	// Now is nil for the system clock, and Timeout zero for DefaultLogsQueryTimeout.
 	Now     func() time.Time
 	Timeout time.Duration
 }
@@ -110,15 +111,13 @@ func (r LogsReader) Read(ctx context.Context, d contract.Desired) ([]string, err
 	if err != nil {
 		return nil, err
 	}
-	namespaces, err := r.visibleNamespaces(ctx, d)
+	visible, err := r.visibleNamespaces(ctx, d)
 	if err != nil {
 		return nil, err
 	}
-	if asked := d.LogsFilters.Namespace; asked != "" {
-		if !slices.Contains(namespaces, asked) {
-			return []string{}, nil
-		}
-		namespaces = []string{asked}
+	namespaces, readable := narrowTo(visible, d.LogsFilters.Namespace)
+	if !readable {
+		return []string{}, nil
 	}
 
 	entries, err := r.query(ctx, lease, d, namespaces, now)
@@ -192,6 +191,14 @@ func (r LogsReader) visibleNamespaces(ctx context.Context, d contract.Desired) (
 		namespaces = append(namespaces, app.Namespace)
 	}
 	return namespaces, nil
+}
+
+// narrowTo is the one namespace a request asks for, and false when the requesting org may not read it.
+func narrowTo(visible []string, asked string) ([]string, bool) {
+	if asked == "" {
+		return visible, true
+	}
+	return []string{asked}, slices.Contains(visible, asked)
 }
 
 // isNamespaceName holds a record's namespace to the shape block-kit checks a namespace filter against.

@@ -256,6 +256,12 @@ tolerations:
   - key: node-role.kubernetes.io/control-plane
     operator: Exists
     effect: NoSchedule
+{{- /* A sole control-plane node stays cordoned until a fresh report lets its rollout run; the watcher waits it out. */}}
+{{- if not .Watch }}
+  - key: node.kubernetes.io/unschedulable
+    operator: Exists
+    effect: NoSchedule
+{{- end }}
 securityContext:
   runAsNonRoot: true
   runAsUser: 65532

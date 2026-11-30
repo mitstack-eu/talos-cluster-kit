@@ -190,3 +190,30 @@ func TestWorkerJob_GrantsEachStepOnlyItsOneNodeAndCountsTheAttemptsItsJobGets(t 
 		assert.Equal(t, fmt.Sprint(testutil.Field(t, jobs[0], "spec", "backoffLimit").(int)+1), env["ATTEMPTS"], "the attempts the %s Job's script counts", step)
 	}
 }
+
+func TestWorkerJob_EachStepRunsOnASoleControlPlaneNodeARolloutLeftCordonedSinceTheRolloutWaitsOnTheReplacement(t *testing.T) {
+	for _, step := range []string{pools.DrainStep, pools.RemoveNodeStep} {
+		rendered, err := pools.RenderWorkerJob(step, "fsn1-1", worker)
+		require.NoError(t, err)
+
+		jobs := testutil.Kind(testutil.Documents(t, rendered), "Job")
+
+		require.Len(t, jobs, 1)
+		assert.Contains(t, testutil.Field(t, jobs[0], "spec", "template", "spec", "tolerations"),
+			map[string]any{"key": "node.kubernetes.io/unschedulable", "operator": "Exists", "effect": "NoSchedule"}, "the %s Job's tolerations", step)
+	}
+}
+
+func TestWorkerJob_EachStepCountsNoRetryForAPodTheRebootOfADrainedControlPlaneNodeEnds(t *testing.T) {
+	for _, step := range []string{pools.DrainStep, pools.RemoveNodeStep} {
+		rendered, err := pools.RenderWorkerJob(step, "fsn1-1", worker)
+		require.NoError(t, err)
+
+		jobs := testutil.Kind(testutil.Documents(t, rendered), "Job")
+
+		require.Len(t, jobs, 1)
+		assert.Contains(t, testutil.Field(t, jobs[0], "spec", "podFailurePolicy", "rules"),
+			map[string]any{"action": "Ignore", "onPodConditions": []any{map[string]any{"type": "DisruptionTarget"}}},
+			"the %s Job's pod failure rules, since its pod may land on a control-plane node a rollout drained and reboots", step)
+	}
+}

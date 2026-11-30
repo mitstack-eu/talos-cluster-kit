@@ -162,6 +162,10 @@ spec:
             - key: node-role.kubernetes.io/control-plane
               operator: Exists
               effect: NoSchedule
+            {{- /* A sole control-plane node stays cordoned until its rollout uncordons it. */}}
+            - key: node.kubernetes.io/unschedulable
+              operator: Exists
+              effect: NoSchedule
           initContainers:
             - name: processes
               image: {{ .Image }}

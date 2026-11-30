@@ -1160,6 +1160,69 @@ only on control-plane nodes, since each reads etcd through the Talos API of
 the node it runs on. Every other pod, Argo CD and the registration Job among
 them, waits Pending until a worker joins.
 
+A cordon marks a node so that Kubernetes places no new pod on it, and
+uncordoning the node lifts the mark. Before Talos reboots a node, the rollout
+Job drains it: it cordons the node, then evicts the node's pods, which stops
+each one so that its controller starts it again on another node. Once the
+node is back, the Job uncordons it, as
+[How the rollout Job gives each node the release](#how-the-rollout-job-gives-each-node-the-release)
+describes. A cordoned node carries a second taint,
+`node.kubernetes.io/unschedulable`.
+
+Every Job and CronJob the kit runs on control-plane nodes tolerates that
+taint:
+
+- The node report, which reads the cluster and posts what it read to the
+  platform.
+- The security scan.
+- The topology labeller, which labels each node with its zone.
+- The runner token lease, a CronJob on a cluster that runs GitHub Actions
+  runners, which fetches a fresh GitHub token for them every half hour.
+- The etcd member removal Job.
+- A Cloud worker's replacement Jobs.
+- The rollout Job.
+
+The reason is a cluster with one control-plane node, where a report that did
+not tolerate the cordon would leave the node cordoned for good:
+
+1. A rollout drains the sole control-plane node, so the node is cordoned.
+2. The node stays cordoned until a rollout Job uncordons it.
+3. The block's operator adds that Job to the cluster repository, from which
+   Argo CD applies it, only once a node report newer than the cluster's newest
+   server has arrived.
+4. The node report runs only on control-plane nodes, since it reads etcd
+   through the Talos API of the node it runs on. With the one control-plane
+   node cordoned, a report pod that did not tolerate the cordon would have
+   nowhere to run.
+5. No report would arrive, so no rollout Job would come to uncordon the node.
+
+Two Deployments also run on control-plane nodes and do not tolerate the
+cordon:
+
+- The report's watcher, which on a cluster with runners reports each runner
+  pod that no node can take, as
+  [How the watcher reports a pod no node can take](#how-the-watcher-reports-a-pod-no-node-can-take)
+  describes.
+- `mitstack-telemetry-cluster`, the Collector's cluster copy, which
+  [What the Collector reads](#what-the-collector-reads) describes.
+
+A Job's pod finishes and leaves the node, but a Deployment's pod keeps
+running. If one of these tolerated the cordon, the scheduler could place it
+straight back on the node a drain had just emptied, which Talos then reboots.
+Without the toleration, a drain moves them to another control-plane node. On a
+sole control-plane node they wait Pending until the uncordon.
+
+On a cluster with several control-plane nodes, a Job's pod may land on a node
+a drain has just emptied, and the reboot stops it. A CronJob's next run
+follows. The etcd member removal Job and a Cloud worker's replacement Jobs
+count no retry for a pod that Kubernetes marks as stopped by such a
+disruption, as the rollout Job does, so the reboot uses up none of their
+retries.
+
+A cordon that a person sets on a control-plane node does not keep these Jobs
+off it either. Each reads the cluster or the node it runs on, and a cordon
+changes neither.
+
 A cluster that hosts the platform keeps its stores on the control plane and
 its web traffic on the workers. OpenBao's three members tolerate the taint,
 and the local volumes the hosting set pins to the control-plane nodes keep one

@@ -217,8 +217,9 @@ func TestManifests_RunsTheReportWatcherOnlyWithRunnerInputsAsTheReportsOwnPodWit
 	want := testutil.Field(t, cron, "spec", "jobTemplate", "spec", "template", "spec").(map[string]any)
 	want["restartPolicy"] = "Always"
 	want["containers"].([]any)[0].(map[string]any)["command"] = []any{"bash", tools.ScriptDir + "/report.sh", "watch"}
+	want["tolerations"] = []any{map[string]any{"key": "node-role.kubernetes.io/control-plane", "operator": "Exists", "effect": "NoSchedule"}}
 	assert.Equal(t, want, testutil.Field(t, watcher, "spec", "template", "spec"),
-		"the CronJob's pod, which a Deployment starts again whenever it exits, running the watch")
+		"the CronJob's pod, which a Deployment starts again whenever it exits, running the watch and waiting out a cordon")
 
 	assert.Empty(t, testutil.Kind(testutil.Documents(t, manifests(t, reportURL)), "Deployment"), "a cluster that runs no scale set has no watcher")
 }

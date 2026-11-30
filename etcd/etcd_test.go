@@ -163,6 +163,14 @@ func TestRemoveMemberJob_RefusesToRemoveTheNodeItRunsOn(t *testing.T) {
 	assert.Empty(t, tools.Calls(t))
 }
 
+func TestRemoveMemberJob_CountsNoRetryForAPodTheRebootOfADrainedControlPlaneNodeEnds(t *testing.T) {
+	docs, _ := renderRemoveMember(t, "poc-talos4-cp3")
+
+	assert.Contains(t, testutil.Field(t, testutil.Kind(docs, "Job")[0], "spec", "podFailurePolicy", "rules"),
+		map[string]any{"action": "Ignore", "onPodConditions": []any{map[string]any{"type": "DisruptionTarget"}}},
+		"the Job's pod failure rules, since its pod may land on a control-plane node a rollout drained and reboots")
+}
+
 func TestRemoveMemberJob_GrantsTheAdminRoleAloneAndOnlyThatNodesDeletion(t *testing.T) {
 	docs, _ := renderRemoveMember(t, "poc-talos4-cp3")
 

@@ -56,6 +56,7 @@ type fakeStore struct {
 	status   int
 	body     string
 	hangs    bool
+	redirect string
 	released chan struct{}
 }
 
@@ -74,11 +75,15 @@ func (s *fakeStore) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.queries = append(s.queries, r.URL.Query())
 	s.headers = append(s.headers, r.Header.Clone())
-	status, body, hangs := s.status, s.body, s.hangs
+	status, body, hangs, redirect := s.status, s.body, s.hangs, s.redirect
 	s.mu.Unlock()
 
 	if r.Method != http.MethodGet || r.URL.Path != queryPath {
 		http.Error(w, "not the query_range API", http.StatusNotFound)
+		return
+	}
+	if redirect != "" {
+		http.Redirect(w, r, redirect+queryPath, http.StatusTemporaryRedirect)
 		return
 	}
 	if hangs {
@@ -470,6 +475,18 @@ func TestLogsReader_AStoreWithAnUntrustedCertificateIsRefused(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "certificate", "the default client verifies the store's certificate")
 	assert.Empty(t, store.received(), "no query reaches a store whose certificate is not trusted")
+}
+
+func TestLogsReader_AStoreRedirectingTheReadIsNotFollowedSoTheTokenReachesNoOtherHost(t *testing.T) {
+	elsewhere := newFakeStore(t)
+	store := newFakeStore(t)
+	store.redirect = elsewhere.URL
+
+	_, err := readerFor(store, ownShop).Read(context.Background(), logsRequest(store, contract.LogsFilters{}))
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "307")
+	assert.Empty(t, elsewhere.received(), "the redirect target got no request, so no token")
 }
 
 func TestLogsReader_AnAnswerLargerThanTheEngineReadsKeepsTheNewestLinesThatFit(t *testing.T) {

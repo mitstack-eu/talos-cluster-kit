@@ -79,6 +79,82 @@
     },
     {
       "metadata": {
+        "namespace": "mitstack-runners",
+        "name": "mitstack-ci-runner-h4k2p",
+        "creationTimestamp": "2026-11-30T22:27:00Z",
+        "ownerReferences": [{"apiVersion": "actions.github.com/v1alpha1", "kind": "EphemeralRunner", "name": "mitstack-ci-runner-h4k2p", "controller": true}]
+      },
+      "spec": {"nodeName": "runners-cloud-worker-nbg1-2"},
+      "status": {
+        "phase": "Pending",
+        "startTime": "2026-11-30T22:27:01Z",
+        "initContainerStatuses": [
+          {"name": "init-dind-externals", "restartCount": 0, "state": {"terminated": {"exitCode": 0, "reason": "Completed"}}},
+          {"name": "npmrc", "restartCount": 0, "state": {"terminated": {"exitCode": 0, "reason": "Completed"}}},
+          {
+            "name": "dind",
+            "restartCount": 1,
+            "state": {"running": {"startedAt": "2026-11-30T22:27:40Z"}},
+            "lastState": {"terminated": {"exitCode": 1, "reason": "Error", "finishedAt": "2026-11-30T22:27:30Z", "message": "failed to start daemon: dind-restarted-fixture\n"}}
+          }
+        ],
+        "containerStatuses": [
+          {"name": "runner", "restartCount": 0, "state": {"waiting": {"reason": "PodInitializing"}}}
+        ]
+      }
+    },
+    {
+      "metadata": {
+        "namespace": "mitstack-runners",
+        "name": "mitstack-ci-runner-r7xbw",
+        "creationTimestamp": "2026-11-30T22:28:00Z",
+        "ownerReferences": [{"apiVersion": "actions.github.com/v1alpha1", "kind": "EphemeralRunner", "name": "mitstack-ci-runner-r7xbw", "controller": true}]
+      },
+      "spec": {"nodeName": "runners-cloud-worker-hel1-1"},
+      "status": {
+        "phase": "Succeeded",
+        "startTime": "2026-11-30T22:28:01Z",
+        "initContainerStatuses": [
+          {"name": "init-dind-externals", "restartCount": 0, "state": {"terminated": {"exitCode": 0, "reason": "Completed"}}},
+          {"name": "npmrc", "restartCount": 0, "state": {"terminated": {"exitCode": 0, "reason": "Completed"}}},
+          {
+            "name": "dind",
+            "restartCount": 1,
+            "state": {"terminated": {"exitCode": 0, "reason": "Completed", "finishedAt": "2026-11-30T22:35:00Z"}},
+            "lastState": {"terminated": {"exitCode": 1, "reason": "Error", "finishedAt": "2026-11-30T22:28:30Z", "message": "dind-recovered-fixture"}}
+          }
+        ],
+        "containerStatuses": [
+          {"name": "runner", "restartCount": 0, "state": {"terminated": {"exitCode": 0, "reason": "Completed", "finishedAt": "2026-11-30T22:34:59Z"}}}
+        ]
+      }
+    },
+    {
+      "metadata": {
+        "namespace": "app-ci",
+        "name": "app-ci-runner-x2b9q",
+        "creationTimestamp": "2026-11-30T22:29:00Z",
+        "ownerReferences": [{"apiVersion": "actions.github.com/v1alpha1", "kind": "EphemeralRunner", "name": "app-ci-runner-x2b9q", "controller": true}]
+      },
+      "spec": {"nodeName": "runners-cloud-worker-nbg1-1"},
+      "status": {
+        "phase": "Pending",
+        "startTime": "2026-11-30T22:29:01Z",
+        "initContainerStatuses": [
+          {
+            "name": "dind",
+            "restartCount": 2,
+            "state": {"waiting": {"reason": "CrashLoopBackOff", "message": "back-off 20s restarting failed container=dind pod=app-ci-runner-x2b9q"}},
+            "lastState": {"terminated": {"exitCode": 1, "reason": "Error", "finishedAt": "2026-11-30T22:29:30Z", "message": "foreign-runner-message-fixture"}}
+          }
+        ],
+        "containerStatuses": [
+          {"name": "runner", "restartCount": 0, "state": {"waiting": {"reason": "PodInitializing"}}}
+        ]
+      }
+    },
+    {
+      "metadata": {
         "namespace": "app-shop",
         "name": "shop-7d9f8-x2k4q",
         "creationTimestamp": "2026-11-30T21:00:00Z",

@@ -47,7 +47,6 @@ send() {
   fi
 }
 
-# bao prints the body of a 2xx answer.
 bao() {
   local method=$1 path=$2 data=${3-} answer code
   if ! answer=$(send "$data" -sS --proto '=https' --tlsv1.2 --cacert "$MITSTACK_OPENBAO_CA" --connect-timeout 5 --max-time 30 \
@@ -69,7 +68,7 @@ bao() {
 # a key file others may read, so the key is copied to a file of this user's own.
 use_deploy_key() {
   install -m 0600 "$MITSTACK_DEPLOY_KEY_FILE" "$work/deploy-key"
-  export GIT_SSH_COMMAND="ssh -i $work/deploy-key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$MITSTACK_KNOWN_HOSTS_FILE -o BatchMode=yes -o ConnectTimeout=10"
+  export GIT_SSH_COMMAND="ssh -i $work/deploy-key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$MITSTACK_KNOWN_HOSTS_FILE -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
   export GIT_TERMINAL_PROMPT=0
 }
 
@@ -82,12 +81,10 @@ fetch() {
   fi
 }
 
-# init_file_holds succeeds when the clone's init file holds content, each compared without its trailing newlines.
 init_file_holds() {
   [ -e "$work/repository/$INIT_FILE" ] && [ "$(cat "$work/repository/$INIT_FILE")" = "$(printf '%s' "$1")" ]
 }
 
-# push commits each change git add or git rm staged with message, then pushes it.
 push() {
   local repository=$1 message=$2
   git -C "$repository" -c user.name="mitstack OpenBao $WHO" -c user.email="$WHO@mitstack.dev" commit --quiet -m "$message" &&
@@ -112,7 +109,6 @@ kubernetes_accessor() {
     jq -er '(.data // .)["kubernetes/"].accessor // empty | select(test("^[A-Za-z0-9_-]+$"))' || return 1
 }
 
-# declared prints each entry of the declaration's list named by its path, as ".policies", one compact line each.
 declared() {
   printf '%s' "$MITSTACK_OPENBAO_DECLARED" | jq -c "$1[]"
 }
@@ -125,29 +121,41 @@ check_declaration() {
     fail "MITSTACK_OPENBAO_DECLARED is no declaration of policies and roles this Job can write"
 }
 
-# policy_request prints the request that writes a declared policy, its paths in HCL with the accessor that the
-# signed-in service account's metadata is read through.
+# policy_request names the accessor in each path, since a policy reads a service account's metadata through it.
 policy_request() {
   printf '%s' "$1" | jq -c --arg accessor "$2" '
     .paths | map("path \"\(.path | gsub("KUBERNETES_ACCESSOR"; $accessor))\" {\n  capabilities = [\(.capabilities | map("\"\(.)\"") | join(", "))]\n}\n")
     | {policy: join("")}'
 }
 
+# listed prints the declaration's list named by its path, or ends the run, since a loop reading a failed list would
+# write or delete nothing and still report it did.
+listed() {
+  local entries
+  entries=$(declared "$1") || fail "reading $1 from the declaration failed"
+  printf '%s' "$entries"
+}
+
 # write_declared writes every declared policy, then every declared role, with the token held, so no role names a
 # policy OpenBao does not hold yet.
 write_declared() {
-  local accessor=$1 entry name
+  local accessor=$1 entries entry name request
+  entries=$(listed .policies)
   while IFS= read -r entry; do
-    name=$(printf '%s' "$entry" | jq -r .name)
-    step "writing the policy $name" bao POST "sys/policies/acl/$name" "$(policy_request "$entry" "$accessor")" > /dev/null
-  done < <(declared .policies)
+    [ -n "$entry" ] || continue
+    name=$(printf '%s' "$entry" | jq -r .name) || fail "reading a declared policy's name failed"
+    request=$(policy_request "$entry" "$accessor") || fail "building the policy $name failed"
+    step "writing the policy $name" bao POST "sys/policies/acl/$name" "$request" > /dev/null
+  done <<< "$entries"
+  entries=$(listed .roles)
   while IFS= read -r entry; do
-    name=$(printf '%s' "$entry" | jq -r .name)
-    step "writing the role $name" bao POST "auth/kubernetes/role/$name" "$(printf '%s' "$entry" | jq -c .role)" > /dev/null
-  done < <(declared .roles)
+    [ -n "$entry" ] || continue
+    name=$(printf '%s' "$entry" | jq -r .name) || fail "reading a declared role's name failed"
+    request=$(printf '%s' "$entry" | jq -c .role) || fail "building the role $name failed"
+    step "writing the role $name" bao POST "auth/kubernetes/role/$name" "$request" > /dev/null
+  done <<< "$entries"
 }
 
-# delete_absent deletes path, and succeeds when OpenBao holds nothing there already.
 delete_absent() {
   local refused=0
   bao DELETE "$1" > /dev/null || refused=$?
@@ -156,11 +164,15 @@ delete_absent() {
 
 # delete_retired deletes each retired role, then each retired policy, so no role is left naming a deleted policy.
 delete_retired() {
-  local name
+  local names name
+  names=$(listed .retired.roles | jq -r .) || fail "reading the retired roles failed"
   while IFS= read -r name; do
+    [ -n "$name" ] || continue
     step "deleting the retired role $name" delete_absent "auth/kubernetes/role/$name"
-  done < <(declared .retired.roles | jq -r .)
+  done <<< "$names"
+  names=$(listed .retired.policies | jq -r .) || fail "reading the retired policies failed"
   while IFS= read -r name; do
+    [ -n "$name" ] || continue
     step "deleting the retired policy $name" delete_absent "sys/policies/acl/$name"
-  done < <(declared .retired.policies | jq -r .)
+  done <<< "$names"
 }

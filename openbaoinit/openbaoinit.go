@@ -1,4 +1,4 @@
-// Package openbaoinit renders the Job that initialises a hosting cluster's OpenBao once.
+// Package openbaoinit holds OpenBao's init Job and the script and declaration its setup Job runs.
 package openbaoinit
 
 import (
@@ -82,7 +82,7 @@ func SetupScript() string {
 }
 
 // withoutCommentLines drops every comment-only line after the first, since the init Job's script travels in the serving
-// server's user data, which Hetzner caps; it would drop a heredoc's line too, and neither script holds a heredoc.
+// server's user data, which Hetzner caps; it would drop a heredoc's line too, and none of the three scripts holds one.
 func withoutCommentLines(script string) string {
 	lines := strings.SplitAfter(script, "\n")
 	kept := []string{lines[0]}

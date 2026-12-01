@@ -10,6 +10,10 @@ set -euo pipefail
 WHO=openbao-setup
 # A push a concurrent commit refused succeeds from a fresh clone, so a push is tried again at once.
 readonly PUSH_TRIES=3
+# fresh_pending is set while the token held is a root token this run minted that no commit is known to record, and
+# replacement is the init file that would record it once this run has built it.
+fresh_pending=""
+replacement=""
 
 # step makes one try, since the CronJob's next run is this Job's retry.
 step() {
@@ -18,35 +22,42 @@ step() {
   "$@" || fail "$what failed, so this run ends and the next one tries again"
 }
 
-# is_root succeeds when the answer to a token's lookup lists the root policy.
 is_root() {
   printf '%s' "$1" | jq -e '.data.policies | index("root") != null' > /dev/null
 }
 
-# is_lasting_root succeeds when the lookup lists the root policy on a token with no parent and no expiry, which the
-# revocation of the token that minted it leaves valid.
+# is_lasting_root succeeds when the lookup lists the root policy on a token with no parent and no expiry.
 is_lasting_root() {
   printf '%s' "$1" | jq -e '.data | (.policies | index("root") != null) and .orphan == true and (.ttl // 0) == 0 and .expire_time == null' > /dev/null
 }
 
-# sealed_to_this_cluster succeeds when the sealed file names the SHA-256 of the repository's Sealed Secrets certificate.
-sealed_to_this_cluster() {
-  local named have
+sealed_to() {
+  local named
   named=$(grep -F "$MITSTACK_SEALED_TO_ANNOTATION:" "$work/repository/$MITSTACK_ROOT_TOKEN_PATH" | grep -oE '[0-9a-f]{64}') || named=""
-  have=$(openssl x509 -in "$work/repository/$MITSTACK_CERTIFICATE_PATH" -outform DER 2> /dev/null | sha256sum) || return 1
-  [ -n "$named" ] && [ "$named" = "${have%% *}" ]
+  [ -n "$named" ] && [ "$named" = "$1" ]
+}
+
+# replaced_since_sealed succeeds when a commit after the sealed file's last one changed the init file, as a setup run
+# does once it committed the sealed root token's successor.
+replaced_since_sealed() {
+  local repository=$work/repository sealed_at changed
+  sealed_at=$(git -C "$repository" log -1 --format=%H -- "$MITSTACK_ROOT_TOKEN_PATH") && [ -n "$sealed_at" ] || return 1
+  changed=$(git -C "$repository" log --format=%H "$sealed_at..HEAD" -- "$INIT_FILE") || return 1
+  [ -n "$changed" ]
 }
 
 # write_setup_access writes the setup Job's own policy and role with the root token held, the one write that needs it.
 write_setup_access() {
-  local policy role
-  policy=$(declared .policies | jq -c --arg name "$MITSTACK_OPENBAO_SETUP_ROLE" 'select(.name == $name)')
-  role=$(declared .roles | jq -c --arg name "$MITSTACK_OPENBAO_SETUP_ROLE" 'select(.name == $name) | .role')
+  local policy role request
+  policy=$(declared .policies | jq -c --arg name "$MITSTACK_OPENBAO_SETUP_ROLE" 'select(.name == $name)') ||
+    fail "reading the declared policy $MITSTACK_OPENBAO_SETUP_ROLE failed, so this Job wrote nothing"
+  role=$(declared .roles | jq -c --arg name "$MITSTACK_OPENBAO_SETUP_ROLE" 'select(.name == $name) | .role') ||
+    fail "reading the declared role $MITSTACK_OPENBAO_SETUP_ROLE failed, so this Job wrote nothing"
   [ -n "$policy" ] && [ -n "$role" ] ||
     fail "the declaration holds no policy and role $MITSTACK_OPENBAO_SETUP_ROLE, so this Job wrote nothing"
   # The setup policy names no accessor, and the declared run that follows the login writes it again with one.
-  step "writing the policy $MITSTACK_OPENBAO_SETUP_ROLE" bao POST "sys/policies/acl/$MITSTACK_OPENBAO_SETUP_ROLE" \
-    "$(policy_request "$policy" "")" > /dev/null
+  request=$(policy_request "$policy" "") || fail "building the policy $MITSTACK_OPENBAO_SETUP_ROLE failed, so this Job wrote nothing"
+  step "writing the policy $MITSTACK_OPENBAO_SETUP_ROLE" bao POST "sys/policies/acl/$MITSTACK_OPENBAO_SETUP_ROLE" "$request" > /dev/null
   step "writing the role $MITSTACK_OPENBAO_SETUP_ROLE" bao POST "auth/kubernetes/role/$MITSTACK_OPENBAO_SETUP_ROLE" "$role" > /dev/null
 }
 
@@ -56,7 +67,7 @@ mint_root() {
   printf '%s' "$answer" | jq -er '.auth.client_token | select(test("^[A-Za-z0-9._-]+$"))'
 }
 
-# new_init_file prints the init file that opens the token held, with the recovery part of earlier copied byte for byte.
+# new_init_file copies the recovery part of earlier byte for byte, since only the owner's key could encrypt it again.
 new_init_file() {
   local message
   message=$(printf '%s' "$token" | encrypt) || return 1
@@ -64,9 +75,9 @@ new_init_file() {
   printf '%s\n' "$1" | sed -n '/^OpenBao recovery key:/,$p'
 }
 
-# push_root_part commits replacement over the init file this run read, and refuses to replace any other.
+# push_root_part refuses to replace an init file other than the one this run read, which may open another root token.
 push_root_part() {
-  local earlier=$1 replacement=$2 repository=$work/repository
+  local earlier=$1 repository=$work/repository
   fetch || return 1
   init_file_holds "$replacement" && return 0
   if ! init_file_holds "$earlier"; then
@@ -80,21 +91,46 @@ push_root_part() {
   fi
 }
 
-# replace_root_part commits an init file opening the token held, and otherwise revokes that token, which nothing else
-# records, unless this Job cannot read what the repository holds.
 replace_root_part() {
-  local earlier=$1 replacement try refused
-  replacement=$(new_init_file "$earlier") || fail "encrypting the new root token failed"
+  local earlier=$1 built try refused
+  built=$(new_init_file "$earlier") || fail "encrypting the new root token failed, so $INIT_FILE still opens the one in $MITSTACK_ROOT_TOKEN_PATH"
+  replacement=$built
   for ((try = 1; try <= PUSH_TRIES; try++)); do
     refused=0
-    push_root_part "$earlier" "$replacement" || refused=$?
-    [ "$refused" -ne 0 ] || return 0
+    push_root_part "$earlier" || refused=$?
+    if [ "$refused" -eq 0 ]; then
+      fresh_pending=""
+      return 0
+    fi
     [ "$refused" -ne "$FINAL" ] || break
   done
-  fetch || fail "this Job cannot read the cluster repository to tell which root token $INIT_FILE opens, so it revoked neither"
-  ! init_file_holds "$replacement" || return 0
-  bao POST auth/token/revoke-self > /dev/null || say "revoking the new root token failed too"
-  fail "$INIT_FILE does not open the new root token, so this Job revoked it, and the sealed root token, which $INIT_FILE opens, stays valid"
+  fail "committing $INIT_FILE with the new root token failed, so the root token in $MITSTACK_ROOT_TOKEN_PATH stays valid"
+}
+
+# settle_fresh revokes a root token this run minted that no committed init file opens, and keeps one when this run
+# cannot read back whether its commit landed, since revoking a recorded token would leave the init file opening none.
+settle_fresh() {
+  [ -n "$fresh_pending" ] || return 0
+  fresh_pending=""
+  if [ -n "$replacement" ]; then
+    if ! fetch; then
+      say "this Job cannot read the cluster repository to tell which root token $INIT_FILE opens, so it revoked neither"
+      return 0
+    fi
+    ! init_file_holds "$replacement" || return 0
+  fi
+  if bao POST auth/token/revoke-self > /dev/null; then
+    say "revoked the new root token, which $INIT_FILE does not open"
+  else
+    say "revoking the new root token, which $INIT_FILE does not open, failed too"
+  fi
+}
+
+revoke_sealed() {
+  local revoke
+  revoke=$(jq -cn --rawfile sealed "$MITSTACK_ROOT_TOKEN_FILE" '{token: ($sealed | rtrimstr("\n"))}') ||
+    fail "reading the root token in $MITSTACK_ROOT_TOKEN_PATH failed"
+  step "revoking the root token in $MITSTACK_ROOT_TOKEN_PATH" bao POST auth/token/revoke-orphan "$revoke" > /dev/null
 }
 
 remove_sealed() {
@@ -116,24 +152,36 @@ remove_sealed_file() {
   fail "removing $MITSTACK_ROOT_TOKEN_PATH failed, and the next run removes it"
 }
 
-# adopt checks the sealed root token, writes the setup role with it, commits a fresh root token in its place before it
-# revokes it, and removes the sealed file, so a failure at any step leaves the init file opening a valid root token.
+# adopt commits a fresh root token in the init file before it revokes the sealed one, so a failure before that
+# revocation leaves the init file opening a root token OpenBao accepted.
 adopt() {
-  local answer refused=0 earlier revoke
-  sealed_to_this_cluster ||
+  local answer refused=0 earlier certificate
+  certificate=$(openssl x509 -in "$work/repository/$MITSTACK_CERTIFICATE_PATH" -outform DER 2> /dev/null | sha256sum) ||
+    fail "this Job cannot read the repository's $MITSTACK_CERTIFICATE_PATH as a certificate, so it cannot tell whether Sealed Secrets opens $MITSTACK_ROOT_TOKEN_PATH, and it wrote nothing"
+  sealed_to "${certificate%% *}" ||
     fail "$MITSTACK_ROOT_TOKEN_PATH is sealed to another certificate than the repository's $MITSTACK_CERTIFICATE_PATH, so Sealed Secrets cannot open it and this Job wrote nothing; seal the root token again to $MITSTACK_CERTIFICATE_PATH"
   [ -s "$MITSTACK_ROOT_TOKEN_FILE" ] ||
     fail "Sealed Secrets has not opened $MITSTACK_ROOT_TOKEN_PATH into this Job's Secret yet, so this Job wrote nothing, and its next run tries again"
   token=$(cat "$MITSTACK_ROOT_TOKEN_FILE")
   answer=$(bao GET auth/token/lookup-self) || refused=$?
   if [ "$refused" -eq "$DENIED" ]; then
-    say "OpenBao refuses the root token in $MITSTACK_ROOT_TOKEN_PATH, which a run revoked once it committed the one replacing it"
     token=""
+    replaced_since_sealed ||
+      fail "OpenBao refuses the root token in $MITSTACK_ROOT_TOKEN_PATH, and no commit replaced $INIT_FILE since it, so this Job keeps it and wrote nothing; seal a root token OpenBao accepts"
+    say "OpenBao refuses the root token in $MITSTACK_ROOT_TOKEN_PATH, and $INIT_FILE was replaced after it was committed"
     remove_sealed_file
     return 0
   fi
   [ "$refused" -eq 0 ] || fail "checking the root token in $MITSTACK_ROOT_TOKEN_PATH failed, so this Job wrote nothing"
   is_root "$answer" || fail "the token in $MITSTACK_ROOT_TOKEN_PATH is no root token, so this Job wrote nothing"
+  if replaced_since_sealed; then
+    say "$INIT_FILE was replaced after $MITSTACK_ROOT_TOKEN_PATH was committed, so this Job revokes that root token without minting another"
+    revoke_sealed
+    token=""
+    remove_sealed_file
+    say "revoked the root token in $MITSTACK_ROOT_TOKEN_PATH and removed it"
+    return 0
+  fi
   grep -q '^OpenBao recovery key:' "$work/repository/$INIT_FILE" 2> /dev/null ||
     fail "the cluster repository holds no $INIT_FILE with a recovery key, so this Job keeps the root token in $MITSTACK_ROOT_TOKEN_PATH"
   earlier=$(cat "$work/repository/$INIT_FILE")
@@ -141,20 +189,23 @@ adopt() {
 
   write_setup_access
   token=$(mint_root) || fail "minting a root token to replace the one in $MITSTACK_ROOT_TOKEN_PATH failed, so $INIT_FILE still opens that one"
+  fresh_pending=1
   if ! answer=$(bao GET auth/token/lookup-self) || ! is_lasting_root "$answer"; then
-    bao POST auth/token/revoke-self > /dev/null || say "revoking the new root token failed too"
-    fail "the root token OpenBao minted is not a lasting root token with no parent, so this Job revoked it and $INIT_FILE still opens the one in $MITSTACK_ROOT_TOKEN_PATH"
+    fail "the root token OpenBao minted is not a lasting root token with no parent, so $INIT_FILE still opens the one in $MITSTACK_ROOT_TOKEN_PATH"
   fi
   replace_root_part "$earlier"
   say "committed $INIT_FILE opening a new root token"
 
-  revoke=$(jq -cn --rawfile sealed "$MITSTACK_ROOT_TOKEN_FILE" '{token: ($sealed | rtrimstr("\n"))}')
-  step "revoking the root token in $MITSTACK_ROOT_TOKEN_PATH" bao POST auth/token/revoke-orphan "$revoke" > /dev/null
-  if ! answer=$(bao GET auth/token/lookup-self) || ! is_root "$answer"; then
+  revoke_sealed
+  refused=0
+  answer=$(bao GET auth/token/lookup-self) || refused=$?
+  if [ "$refused" -eq "$DENIED" ] || { [ "$refused" -eq 0 ] && ! is_root "$answer"; }; then
     fail "the root token $INIT_FILE opens stopped working once the one it replaced was revoked, so a new root token takes the recovery key"
   fi
   token=""
   remove_sealed_file
+  [ "$refused" -eq 0 ] ||
+    fail "checking the new root token once the one in $MITSTACK_ROOT_TOKEN_PATH was revoked failed, so whether $INIT_FILE opens a working root token is unknown"
   say "revoked the root token in $MITSTACK_ROOT_TOKEN_PATH and removed it"
 }
 
@@ -179,7 +230,9 @@ main() {
   mkdir -p "$GNUPGHOME"
   chmod 0700 "$GNUPGHOME"
   work=$(mktemp -d)
-  trap 'rm -rf "$work"' EXIT
+  trap 'settle_fresh; rm -rf "$work"' EXIT
+  # The Job's deadline ends the pod with SIGTERM, which then runs the EXIT trap.
+  trap 'exit 1' TERM
   use_deploy_key
 
   step "cloning the cluster repository" fetch

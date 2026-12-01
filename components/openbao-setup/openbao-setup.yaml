@@ -24,8 +24,7 @@ spec:
       toPorts:
         - ports: [{port: "8200", protocol: TCP}, {port: "15008", protocol: TCP}]
 ---
-# The setup Job looks names up through Cilium's DNS proxy, reaches OpenBao, and reaches GitHub's SSH endpoint on 443,
-# which the gateway forwards.
+# GitHub's SSH endpoint is reached on 443, the port the gateway forwards.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:

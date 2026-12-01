@@ -58,6 +58,8 @@ type fakeToken struct {
 	name            string
 	policies        []string
 	orphan, revoked bool
+	// ttl is the seconds the token lives, or 0 for a token that never expires.
+	ttl int
 }
 
 type fakes struct {
@@ -72,6 +74,9 @@ type fakes struct {
 	// tokens holds each token OpenBao issued by its value, and minted the values of the root tokens it created.
 	tokens map[string]*fakeToken
 	minted []string
+	// mintsChild and mintsTTL give each token create-orphan mints a parent or an expiry, as OpenBao is not proven not to.
+	mintsChild bool
+	mintsTTL   int
 	// loginRefusal is the status OpenBao answers a login it cannot serve with.
 	loginRefusal int
 	bao          *httptest.Server
@@ -242,7 +247,11 @@ func (f *fakes) serveAuthorised(w http.ResponseWriter, c call, token *fakeToken)
 		f.enabled[c.path] = true
 		w.WriteHeader(http.StatusNoContent)
 	case c.method == http.MethodGet && path == "auth/token/lookup-self":
-		data, _ := json.Marshal(map[string]any{"data": map[string]any{"policies": token.policies, "orphan": token.orphan}})
+		var expires any
+		if token.ttl > 0 {
+			expires = "2026-12-01T13:00:00Z"
+		}
+		data, _ := json.Marshal(map[string]any{"data": map[string]any{"policies": token.policies, "orphan": token.orphan, "ttl": token.ttl, "expire_time": expires}})
 		reply(w, http.StatusOK, string(data))
 	case c.method == http.MethodPost && path == "auth/token/create-orphan":
 		f.mint(w, c)
@@ -305,8 +314,8 @@ func (f *fakes) mint(w http.ResponseWriter, c call) {
 	require.NoError(f.t, json.Unmarshal([]byte(c.body), &req), "the body of %s %s", c.method, c.path)
 	value := fmt.Sprintf("s.fake-fresh-root-token-%d", len(f.minted)+1)
 	f.minted = append(f.minted, value)
-	f.tokens[value] = &fakeToken{name: "fresh", policies: req.Policies, orphan: true}
-	data, _ := json.Marshal(map[string]any{"auth": map[string]any{"client_token": value, "policies": req.Policies, "orphan": true}})
+	f.tokens[value] = &fakeToken{name: "fresh", policies: req.Policies, orphan: !f.mintsChild, ttl: f.mintsTTL}
+	data, _ := json.Marshal(map[string]any{"auth": map[string]any{"client_token": value, "policies": req.Policies, "orphan": !f.mintsChild}})
 	reply(w, http.StatusOK, string(data))
 }
 

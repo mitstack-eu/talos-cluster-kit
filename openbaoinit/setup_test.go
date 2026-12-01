@@ -376,6 +376,35 @@ func TestSetup_AJobThatCannotCommitTheNewRootPartLeavesTheOldTokenUnrevokedUntil
 	assert.Equal(t, []string{minted[1], fakeRecoveryKey}, testutil.RecipientDecryptions(t, file), "the init file the next run committed")
 }
 
+func TestSetup_AMintedRootTokenWithAParentOrAnExpiryIsRevokedAndTheInitFileStillOpensTheSealedOne(t *testing.T) {
+	_, recipient := testutil.Recipient(t)
+	for name, mint := range map[string]func(*fakes){
+		"a child of the sealed root token": func(f *fakes) { f.mintsChild = true },
+		"a token that expires":             func(f *fakes) { f.mintsTTL = 3600 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := adoptingStore(t)
+			mint(f)
+			earlier, _ := f.file()
+
+			out, err := f.runSetup(t, recipient)
+
+			require.Error(t, err, "the setup Job exited 0 holding a root token the old one's revocation may end:\n%s", out)
+			minted := f.mintedSoFar()
+			require.Len(t, minted, 1, "the root tokens the setup Job minted")
+			assert.False(t, f.revoked(fakeRootToken), "the old root token was revoked")
+			assert.True(t, f.revoked(minted[0]), "the fresh root token, which nothing records, is still valid")
+			assert.Equal(t, []string{"GET auth/token/lookup-self", "POST auth/token/revoke-self"}, held(f.callsSoFar(), "fresh"),
+				"the fresh root token checked itself, then revoked itself alone")
+			file, _ := f.file()
+			assert.Equal(t, earlier, file, "the init file changed")
+			_, sealed := f.show(openbaoinit.RootTokenFile)
+			assert.True(t, sealed, "the sealed root token was removed while it opens the one valid root token")
+			assert.Contains(t, out, openbaoinit.RootTokenFile, "the failure names the file whose root token stays valid")
+		})
+	}
+}
+
 func TestSetup_ASealedFileTheJobCannotUseFailsNamingItAndWritesNothing(t *testing.T) {
 	_, recipient := testutil.Recipient(t)
 	cases := map[string]struct {

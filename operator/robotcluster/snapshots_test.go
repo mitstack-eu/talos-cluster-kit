@@ -3,6 +3,7 @@ package robotcluster_test
 // A cluster bound to a backup bucket commits the hourly snapshot Jobs with the bucket's key sealed to its Sealed Secrets.
 
 import (
+	"regexp"
 	"testing"
 
 	"github.com/mitstack-eu/block-kit/handler"
@@ -87,34 +88,61 @@ func TestSnapshots_AClusterHostingThePlatformThatBindsABackupBucketCommitsBothJo
 	assert.Equal(t, bucketSecondAccessKey, access)
 }
 
+func TestSnapshots_AHeldSealedKeyMissingAnItemOrHoldingAMalformedOneIsSealedAgain(t *testing.T) {
+	e := hostingCluster(t)
+	bindBucket(e, bucketAccessKey)
+	e.EnsureOrWait("the subscribe that binds a backup bucket")
+
+	for name, damage := range map[string]func(string) string{
+		"a held key missing its access key": func(m string) string {
+			return regexp.MustCompile(`(?m)^ +accessKey: .*\n`).ReplaceAllString(m, "")
+		},
+		"a held key whose secret key is no sealed value": func(m string) string {
+			return regexp.MustCompile(`(?m)^( +secretKey: ).*$`).ReplaceAllString(m, `${1}"not base64!"`)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			damaged := damage(e.GitHub.RepoFiles(e.Repo())[snapshotsFile])
+			require.NotEqual(t, e.GitHub.RepoFiles(e.Repo())[snapshotsFile], damaged, "the damage changes the held key")
+			e.GitHub.Plant(e.Repo(), snapshotsFile, damaged)
+
+			e.EnsureOrWait("the subscribe over the damaged key")
+
+			access, secret := openedBucketKey(t, e.GitHub.RepoFiles(e.Repo()))
+			assert.Equal(t, bucketAccessKey, access)
+			assert.Equal(t, bucketSecretKey, secret)
+		})
+	}
+}
+
 func TestSnapshots_RefusesABackupBucketTheClusterCannotUse(t *testing.T) {
+	// The rows share one standing cluster, which holds the Sealed Secrets certificate a binding let through would seal to.
+	e := hostingCluster(t)
 	for name, tc := range map[string]struct {
-		hosting bool
-		change  func(e *robotclustertest.Env)
-		says    string
+		notHosting bool
+		change     func(e *robotclustertest.Env)
+		says       string
 	}{
-		"a bucket bound to a cluster that hosts no platform, whose key no Sealed Secrets could open": {
+		"a bucket bound by a request that hosts no platform, whose key no Sealed Secrets could open": {notHosting: true,
 			says: "only a cluster that hosts the platform"},
-		"a bucket whose key the request does not hand over": {hosting: true,
+		"a bucket whose key the request does not hand over": {
 			change: func(e *robotclustertest.Env) { delete(e.BoundSecrets[backupBucket], "secretKey") }, says: "secretKey"},
-		"a bucket whose key holds a character the snapshot Job cannot sign with": {hosting: true,
+		"a bucket whose key holds a character the snapshot Job cannot sign with": {
 			change: func(e *robotclustertest.Env) { e.BoundSecrets[backupBucket]["accessKey"] = `SCW"KEY` }, says: "accessKey"},
-		"a bucket whose endpoint is no HTTPS address": {hosting: true,
+		"a bucket whose endpoint is no HTTPS address": {
 			change: func(e *robotclustertest.Env) {
 				e.Bindings[backupBucket]["bucketEndpoint"] = "http://s3.fr-par.scw.cloud"
 			}, says: "bucketEndpoint"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			// The refusal comes from the request alone, so a cluster no subscribe has stood up shows it changes nothing.
-			var opts []robotclustertest.Option
-			if tc.hosting {
-				opts = append(opts, hostsPlatform(t))
-			}
-			e := newCluster(t, opts...)
-			writes := e.Cloud.Writes()
+			writes, landed := e.Cloud.Writes(), len(e.GitHub.Landed(e.Repo()))
 			bindBucket(e, bucketAccessKey)
 			if tc.change != nil {
 				tc.change(e)
+			}
+			if tc.notHosting {
+				e.Params[robotcluster.ParamHostsPlatform] = "false"
+				t.Cleanup(func() { e.Params[robotcluster.ParamHostsPlatform] = "true" })
 			}
 
 			err := e.Ensure()
@@ -127,6 +155,7 @@ func TestSnapshots_RefusesABackupBucketTheClusterCannotUse(t *testing.T) {
 			assert.NotContains(t, err.Error(), bucketSecretKey)
 			assert.Equal(t, writes, e.Cloud.Writes(), "a refused subscribe changes nothing in Hetzner Cloud")
 			assert.NotContains(t, e.GitHub.RepoFiles(e.Repo()), snapshotsFile, "a refused subscribe commits no snapshot Job")
+			assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "a refused subscribe commits nothing")
 		})
 	}
 }

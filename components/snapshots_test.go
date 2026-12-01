@@ -150,6 +150,9 @@ func TestSnapshots_RefusesATargetTheJobsCannotRunWith(t *testing.T) {
 		"a fingerprint that is no SHA-256 in hex":   {change: func(s *components.SnapshotTarget) { s.Fingerprint = "abc" }, says: "fingerprint"},
 		"a subscription no prefix can hold":         {subscription: "sub/../other", says: "subscription"},
 		"a tools image that is not named by digest": {image: "ghcr.io/mitstack-eu/talos-tools:v0.1.0", says: "tools image"},
+		"a sealed key and nothing else": {change: func(s *components.SnapshotTarget) {
+			*s = components.SnapshotTarget{EncryptedData: s.EncryptedData}
+		}, says: "bucket"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			target := snapshotTarget(t)

@@ -14,7 +14,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
-// patchesJobs reports whether doc is a Role granting a patch on Jobs by name, as the kit's own accounts hold it.
+// patchesJobs reports whether doc is a Role granting the patch verb on Jobs.
 func patchesJobs(t *testing.T, doc map[string]any) bool {
 	t.Helper()
 	if doc["kind"] != "Role" {

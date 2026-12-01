@@ -384,9 +384,9 @@ func TestDefault_ServesEachManifestWhoseAbsenceFailsClosedUnderItsTalosNameAndKe
 	for name, talosName := range map[string]string{
 		"mitstack-ambient-probes":          "16-mitstack-ambient-probes",
 		"mitstack-mesh-argocd":             "25-mitstack-mesh-argocd",
-		"mitstack-mesh-cloudnative-pg":     "26-mitstack-mesh-cloudnative-pg",
 		"mitstack-generate-database-peers": "57-mitstack-generate-database-peers",
 		"mitstack-report-finished-jobs":    "58-mitstack-report-finished-jobs",
+		"mitstack-database-peers-access":   "60-mitstack-database-peers-access",
 	} {
 		assert.Equal(t, talosName, testutil.Manifest(t, name, set.Served).TalosName(), "the name and place a node applies %s under", name)
 	}
@@ -397,7 +397,7 @@ func TestDefault_ServesEachManifestWhoseAbsenceFailsClosedUnderItsTalosNameAndKe
 	assert.ElementsMatch(t, []string{
 		"mitstack-metadata-block", "mitstack-require-app-label", "mitstack-generate-default-deny", "cloudnative-pg-namespace",
 		"mitstack-database-slices", "local-path-provisioner-namespace", "mitstack-local-path-flows", "mitstack-strict-mtls",
-		"mitstack-require-mesh", "mitstack-require-strict-mtls", "mitstack-disallow-host-path",
+		"mitstack-mesh-cloudnative-pg", "mitstack-require-mesh", "mitstack-require-strict-mtls", "mitstack-disallow-host-path",
 		"mitstack-require-resource-limits", "mitstack-restrict-image-registries", "mitstack-require-image-digest",
 	}, inline, "the default manifests each node carries inline")
 }

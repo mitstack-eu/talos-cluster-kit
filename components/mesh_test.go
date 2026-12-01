@@ -66,7 +66,7 @@ func TestMesh_AdmitsADatabasesOwnInstancesTheOperatorAndTheNodeReportAloneOnAnIn
 }
 
 func TestMesh_LetsKyvernoWriteEachDatabasesPeerPolicyAndReadTheClustersItIsWrittenFor(t *testing.T) {
-	role := namedDocument(t, manifest(t, "mitstack-mesh-cloudnative-pg"), "ClusterRole", "mitstack-kyverno-database-peers")
+	role := namedDocument(t, manifest(t, "mitstack-database-peers-access"), "ClusterRole", "mitstack-kyverno-database-peers")
 
 	assert.Equal(t, "true", testutil.Field(t, role, "metadata", "labels", "rbac.kyverno.io/aggregate-to-background-controller"),
 		"the role joins the background controller's, which writes what a GeneratingPolicy generates")
@@ -78,7 +78,7 @@ func TestMesh_LetsKyvernoWriteEachDatabasesPeerPolicyAndReadTheClustersItIsWritt
 	assert.Equal(t, "GeneratingPolicy", testutil.Field(t, testutil.Documents(t, manifest(t, "mitstack-generate-database-peers").Bytes)[0], "kind"),
 		"the default set carries the generator")
 
-	reports := namedDocument(t, manifest(t, "mitstack-mesh-cloudnative-pg"), "ClusterRole", "mitstack-kyverno-database-reports")
+	reports := namedDocument(t, manifest(t, "mitstack-database-peers-access"), "ClusterRole", "mitstack-kyverno-database-reports")
 	assert.Equal(t, "true", testutil.Field(t, reports, "metadata", "labels", "rbac.kyverno.io/aggregate-to-reports-controller"),
 		"Kyverno reads a GeneratingPolicy ready only once its reports controller may read what the policy matches")
 	assert.Equal(t, []any{

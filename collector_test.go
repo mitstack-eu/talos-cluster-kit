@@ -615,7 +615,7 @@ func shipContainerLogLine(t *testing.T, message string) shipped {
 	return shipContainerLogLines(t, shopPodLogs, message)[0]
 }
 
-// shipContainerLogLines writes each of messages as a containerd log line under the pod log directory podLogs, behind
+// shipContainerLogLines writes each of messages as a containerd log line under the pod log directory podLogsDir, behind
 // the node copy as shipContainerLogLine runs it, and returns the record the backend received for each, in their order.
 func shipContainerLogLines(t *testing.T, podLogsDir string, messages ...string) []shipped {
 	t.Helper()

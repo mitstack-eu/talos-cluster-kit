@@ -48,7 +48,7 @@ func openedBucketKey(t *testing.T, files map[string]string) (string, string) {
 	return opened[0], opened[1]
 }
 
-func TestSnapshots_AClusterHostingThePlatformThatBindsABackupBucketCommitsBothSnapshotJobsWithTheKeySealedToItsSealedSecrets(t *testing.T) {
+func TestSnapshots_AClusterHostingThePlatformThatBindsABackupBucketCommitsBothJobsWithTheKeySealedKeepsItForTheSameKeyAndSealsANewKeyAgain(t *testing.T) {
 	e := hostingCluster(t)
 	bindBucket(e, bucketAccessKey)
 
@@ -72,14 +72,7 @@ func TestSnapshots_AClusterHostingThePlatformThatBindsABackupBucketCommitsBothSn
 	for path, content := range files {
 		assert.NotContains(t, content, bucketSecretKey, "the cluster repository's %s holds the bucket's plain secret key", path)
 	}
-}
-
-func TestSnapshots_ASubscribeAgainWithTheSameKeyCommitsNoChangeAndANewKeySealsItAgain(t *testing.T) {
-	e := hostingCluster(t)
-	bindBucket(e, bucketAccessKey)
-	e.EnsureOrWait("the subscribe that binds a backup bucket")
-	committed := e.GitHub.RepoFiles(e.Repo())[snapshotsFile]
-	require.NotEmpty(t, committed, "the release carries the snapshots component")
+	committed := files[snapshotsFile]
 	landed := len(e.GitHub.Landed(e.Repo()))
 
 	e.EnsureOrWait("the subscribe again with the same key")
@@ -88,9 +81,9 @@ func TestSnapshots_ASubscribeAgainWithTheSameKeyCommitsNoChangeAndANewKeySealsIt
 	assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "a subscribe that changes nothing commits nothing")
 	bindBucket(e, bucketSecondAccessKey)
 	e.EnsureOrWait("the subscribe with the bucket's new key")
-	files := e.GitHub.RepoFiles(e.Repo())
+	files = e.GitHub.RepoFiles(e.Repo())
 	assert.NotEqual(t, committed, files[snapshotsFile], "a new key is sealed again")
-	access, _ := openedBucketKey(t, files)
+	access, _ = openedBucketKey(t, files)
 	assert.Equal(t, bucketSecondAccessKey, access)
 }
 
@@ -112,12 +105,12 @@ func TestSnapshots_RefusesABackupBucketTheClusterCannotUse(t *testing.T) {
 			}, says: "bucketEndpoint"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			var e *robotclustertest.Env
+			// The refusal comes from the request alone, so a cluster no subscribe has stood up shows it changes nothing.
+			var opts []robotclustertest.Option
 			if tc.hosting {
-				e = hostingCluster(t)
-			} else {
-				e = standingCluster(t)
+				opts = append(opts, hostsPlatform(t))
 			}
+			e := newCluster(t, opts...)
 			writes := e.Cloud.Writes()
 			bindBucket(e, bucketAccessKey)
 			if tc.change != nil {

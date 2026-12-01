@@ -68,6 +68,7 @@ type clusterParams struct {
 	hosting   bool
 	recipient []byte
 	signers   []components.Signer
+	bucket    backupBucket
 }
 
 // HostsPlatform is whether the request asks for a cluster that hosts the platform.
@@ -92,6 +93,9 @@ func (k *Cluster) readParams(d contract.Desired) (clusterParams, error) {
 		if p.recipient, err = readRecipient(d.Params[ParamRecipient]); err != nil {
 			return p, err
 		}
+	}
+	if p.bucket, err = readBackupBucket(d, p.hosting); err != nil {
+		return p, err
 	}
 	if !p.cloudOnly {
 		number, err := robotServerNumber(d)

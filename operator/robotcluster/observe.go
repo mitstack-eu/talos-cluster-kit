@@ -432,6 +432,13 @@ func readRelease(ctx context.Context, d contract.Desired, p controlplane.Plane, 
 		// A plane without the kept gateway CA renders no node report, and so has carried no release.
 		return "", "", nil
 	}
+	bucket, err := readBackupBucket(d, HostsPlatform(d))
+	if err != nil {
+		return "", "", err
+	}
+	if p, err = repo.gh.withSnapshots(ctx, p, bucket); err != nil {
+		return "", "", err
+	}
 	release, err := ReleaseFor(p, st, HostsPlatform(d), repo.gh.Repo)
 	if err != nil {
 		return "", "", err

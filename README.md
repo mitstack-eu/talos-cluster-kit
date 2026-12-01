@@ -50,7 +50,7 @@ the order a block uses them.
 
 | Package | What it does | Main entry points |
 |---|---|---|
-| `components` | Holds the pinned component set: Cilium, the custom resource definition (CRD) of Cilium's cluster-wide policy, Argo CD, the policy that keeps pods from Hetzner's metadata service at `169.254.169.254`, Istio's ambient mesh with its mesh-wide mutual TLS policy and the mesh probe's target, Kyverno with the admission policies [How a cluster isolates each app](#how-a-cluster-isolates-each-app) lists, the CloudNativePG operator with the database-slice policy, the local path provisioner behind the default StorageClass, and the node-local OpenTelemetry Collector. It also holds the boot set of a cluster that hosts the platform, and the telemetry Collector of a cluster that requires an OTLP backend, which [ships its events, metrics and app logs](#how-a-cluster-ships-its-events-metrics-and-app-logs). It renders the CoreDNS Deployment that [keeps a replica in each location](#how-coredns-keeps-a-replica-in-each-location) | `Default`, `Hosting`, `HostingServed`, `Set.PublishingIngress`, `Manifest` (whose `Name` is a component's name), `Set.Images`, `LogCollector`, `Set.TelemetryCollector`, `TelemetryExport`, `CoreDNS`, `TalosSecrets`, `ParseImage` |
+| `components` | Holds the pinned component set: Cilium, the custom resource definition (CRD) of Cilium's cluster-wide policy, Argo CD, the policy that keeps pods from Hetzner's metadata service at `169.254.169.254`, Istio's ambient mesh with its mesh-wide mutual TLS policy and the mesh probe's target, Kyverno with the admission policies [How a cluster isolates each app](#how-a-cluster-isolates-each-app) lists, the CloudNativePG operator with the database-slice policy, the local path provisioner behind the default StorageClass, and the node-local OpenTelemetry Collector. It also holds the boot set of a cluster that hosts the platform, and the telemetry Collector of a cluster that requires an OTLP backend, which [ships its events, metrics and app logs](#how-a-cluster-ships-its-events-metrics-and-app-logs). It renders the CoreDNS Deployment that [keeps a replica in each location](#how-coredns-keeps-a-replica-in-each-location), and the Jobs that [save the cluster's etcd and OpenBao snapshots](#how-a-cluster-saves-its-etcd-and-openbao-snapshots) to a backup bucket | `Default`, `Hosting`, `HostingServed`, `Set.PublishingIngress`, `Manifest` (whose `Name` is a component's name), `Set.Images`, `LogCollector`, `Set.TelemetryCollector`, `TelemetryExport`, `CoreDNS`, `TalosSecrets`, `ParseImage`, `Set.Snapshots`, `SnapshotTarget`, `HeldSnapshotKey`, `CheckBucket` |
 | `nodeconfig` | Renders a control-plane node's or a worker node's machine configuration with Talos's own `machinery` module and validates it against Talos's schema | `Render`, `RenderWorker`, `Rerender`, `Cluster`, `Node`, `NewSecrets`, `ParseSecrets`, `Secrets.AdminTalosconfig` |
 | `image` | Runs imager, Sidero Labs' open-source image builder, with the `hcloud` or the `metal` profile, and discards its output | `Run`, `Build` |
 | `mirror` | Lists every image the nodes pull, each by digest | `List`, `Render` |
@@ -3527,6 +3527,74 @@ Collector starts once the lease job's first run writes the token.
 A cluster with runner services leases its runner GitHub token the same
 way, through `cluster-tokens.sh runner-lease` every 30 minutes, as
 [the runner services page](docs/runner-services.md) explains.
+
+## How a cluster saves its etcd and OpenBao snapshots
+
+This section is for a block author whose clusters must survive the loss of
+every control-plane node, and for an engineer who changes the snapshot Jobs.
+etcd holds every Kubernetes object of the cluster, and OpenBao, on a cluster
+that hosts the platform, holds its secrets. A snapshot of each, at most an
+hour old, lets you rebuild a lost cluster from a backup bucket.
+
+### What the block hands the kit
+
+The block sets `Plane.Snapshots` to a `components.SnapshotTarget`, which
+names the bucket and holds its key sealed to the cluster's Sealed Secrets.
+Sealed Secrets is the controller that turns a sealed value into a Secret
+inside the cluster alone. `operator/robotcluster` fills the target from a
+request that binds the `scaleway.backup-bucket` requirement:
+
+```go
+plane.Snapshots = components.SnapshotTarget{
+	Bucket:          "mitstack-backups",            // the binding's bucket output
+	Region:          "fr-par",                      // its bucketRegion output
+	Endpoint:        "https://s3.fr-par.scw.cloud", // its bucketEndpoint output
+	SealedAccessKey: sealedAccessKey,               // the accessKey secret, sealed
+	SealedSecretKey: sealedSecretKey,               // the secretKey secret, sealed
+	Fingerprint:     fingerprint,                   // names the key the sealed values hold
+}
+```
+
+Sealing draws new random values on every call, so `operator/robotcluster`
+keeps the sealed key the cluster repository already holds while the
+fingerprint matches. The fingerprint is an HMAC of the access key, the
+Sealed Secrets certificate and the subscription, keyed by the secret key, so
+it names the key without revealing it. A new key, certificate or
+subscription seals the key again and carries a new release.
+
+The block refuses a request that binds a bucket on a cluster that hosts no
+platform, since only a hosting cluster runs Sealed Secrets. It also refuses a
+binding missing an output or a key, or whose endpoint is no https address. A
+plane that leaves `Snapshots` at zero saves no snapshot.
+
+### What the Jobs do
+
+`Plane.Release` carries the component `cluster-snapshots` into the
+`mitstack-node` namespace, rendered by `components/snapshots.go`. Each Job
+runs `components/snapshots/scripts/snapshot.sh` once an hour, at a minute
+drawn from the subscription so clusters sharing a bucket write at different
+times.
+
+| Job | How it takes the snapshot | Prefix in the bucket |
+|---|---|---|
+| `mitstack-etcd-snapshot` | Runs on a control-plane node and asks its etcd member through Talos, with a Talos identity that holds `os:etcd:backup` alone | `etcd/<subscription>/` |
+| `mitstack-openbao-snapshot` | Logs in to OpenBao with its own service account through the `cluster-snapshot` role and reads a raft snapshot, the copy of OpenBao's storage. Only a cluster that runs OpenBao renders it | `openbao/<subscription>/` |
+
+Each Job writes its snapshot as `<prefix><time>.snapshot`, such as
+`etcd/sub_0466391a571e/20261201T150500Z.snapshot`, signed with the bucket's
+key. Once the write succeeds, it deletes its own snapshots older than 90 days
+and leaves every other object alone. The bucket's versioning keeps a deleted
+snapshot as a hidden version.
+
+A write the bucket refuses fails the Job. The last line of its log names the
+bucket's status and error code, such as
+`the bucket answered 403 to PUT etcd/sub_0466391a571e/20261201T150500Z.snapshot: AccessDenied`,
+and the node report carries that line as the CronJob's newest failure.
+
+OpenBao's init Job writes the `cluster-snapshot` policy and role when it
+first initialises OpenBao. A cluster whose OpenBao was initialised before the
+kit wrote that role has none, and its OpenBao Job fails at its login until
+the role is written.
 
 ## Where a claim keeps its data
 

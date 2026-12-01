@@ -1,0 +1,241 @@
+{{- define "bucketEnv" }}
+                - name: MITSTACK_BUCKET
+                  value: {{ printf "%q" .Target.Bucket }}
+                - name: MITSTACK_BUCKET_REGION
+                  value: {{ printf "%q" .Target.Region }}
+                - name: MITSTACK_BUCKET_ENDPOINT
+                  value: {{ printf "%q" .Target.Endpoint }}
+                - name: MITSTACK_BUCKET_KEY_DIR
+                  value: /var/run/mitstack-backup-bucket
+                - name: MITSTACK_SNAPSHOT_KEEP_DAYS
+                  value: "{{ .KeepDays }}"
+                - name: HOME
+                  value: /tmp
+{{- end }}
+{{- define "container" }}
+              image: {{ .Image }}
+              terminationMessagePolicy: FallbackToLogsOnError
+              command:
+                - bash
+                - -c
+                - |
+{{ indent 20 .Script }}
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                # The snapshot sits in the memory-backed /tmp, whose pages count against this limit.
+                limits:
+                  cpu: 500m
+                  memory: 1280Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+{{- end }}
+{{- define "podSecurity" }}
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            seccompProfile:
+              type: RuntimeDefault
+{{- end }}
+{{- define "bucketVolumes" }}
+            - name: tmp
+              emptyDir:
+                medium: Memory
+                sizeLimit: 1Gi
+            - name: bucket-key
+              secret:
+                secretName: {{ .Secret }}
+{{- end }}
+{{- define "bucketMounts" }}
+                - name: tmp
+                  mountPath: /tmp
+                - name: bucket-key
+                  mountPath: /var/run/mitstack-backup-bucket
+                  readOnly: true
+{{- end }}
+# The hourly snapshots of the cluster's etcd and, where it runs one, of OpenBao's raft storage, each written to the
+# backup bucket under its own prefix with the bucket's key, which only the cluster's Sealed Secrets opens.
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: {{ .Secret }}
+  namespace: {{ .Namespace }}
+  annotations:
+    {{ .FingerprintName }}: {{ printf "%q" .Target.Fingerprint }}
+spec:
+  encryptedData:
+    accessKey: {{ printf "%q" .Target.SealedAccessKey }}
+    secretKey: {{ printf "%q" .Target.SealedSecretKey }}
+---
+# The etcd Job's Talos identity may take an etcd snapshot and nothing more.
+apiVersion: talos.dev/v1alpha1
+kind: ServiceAccount
+metadata:
+  name: {{ .EtcdJob }}
+  namespace: {{ .Namespace }}
+spec:
+  roles:
+    - os:etcd:backup
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .EtcdJob }}
+  namespace: {{ .Namespace }}
+automountServiceAccountToken: false
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ .EtcdJob }}
+  namespace: {{ .Namespace }}
+  labels:
+    mitstack.dev/subscription: {{ .Subscription }}
+spec:
+  schedule: "{{ .Minute }} * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        mitstack.dev/rendered-by: talos-cluster-kit
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: {{ .EtcdJob }}
+        spec:
+          serviceAccountName: {{ .EtcdJob }}
+{{- template "podSecurity" . }}
+          # talosctl asks the etcd member of the node the pod runs on, which only a control-plane node holds.
+          nodeSelector:
+            node-role.kubernetes.io/control-plane: ""
+          tolerations:
+            - key: node-role.kubernetes.io/control-plane
+              operator: Exists
+              effect: NoSchedule
+            - key: node.kubernetes.io/unschedulable
+              operator: Exists
+              effect: NoSchedule
+          containers:
+            - name: snapshot
+{{- template "container" . }}
+              env:
+                - name: MITSTACK_SNAPSHOT_OF
+                  value: etcd
+                - name: MITSTACK_SNAPSHOT_PREFIX
+                  value: etcd/{{ .Subscription }}/
+                - name: HOST_IP
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: status.hostIP
+{{- template "bucketEnv" . }}
+              volumeMounts:
+{{- template "bucketMounts" . }}
+                - name: talos-secrets
+                  mountPath: /var/run/secrets/talos.dev
+                  readOnly: true
+          volumes:
+{{- template "bucketVolumes" . }}
+            - name: talos-secrets
+              secret:
+                secretName: {{ .EtcdJob }}
+{{- if .RunsOpenBao }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .OpenBaoJob }}
+  namespace: {{ .Namespace }}
+automountServiceAccountToken: false
+---
+# OpenBao takes the snapshot Job's calls on its API port and the mesh's port, beside the flows the hosting set allows it.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ .OpenBaoJob }}
+  namespace: openbao
+spec:
+  endpointSelector:
+    matchLabels:
+      k8s:app.kubernetes.io/name: openbao
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ .Namespace }}
+            k8s:app.kubernetes.io/name: {{ .OpenBaoJob }}
+      toPorts:
+        - ports: [{port: "8200", protocol: TCP}, {port: "15008", protocol: TCP}]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ .OpenBaoJob }}
+  namespace: {{ .Namespace }}
+  labels:
+    mitstack.dev/subscription: {{ .Subscription }}
+spec:
+  schedule: "{{ .Minute }} * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        mitstack.dev/rendered-by: talos-cluster-kit
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: {{ .OpenBaoJob }}
+        spec:
+          serviceAccountName: {{ .OpenBaoJob }}
+{{- template "podSecurity" . }}
+          containers:
+            - name: snapshot
+{{- template "container" . }}
+              env:
+                - name: MITSTACK_SNAPSHOT_OF
+                  value: openbao
+                - name: MITSTACK_SNAPSHOT_PREFIX
+                  value: openbao/{{ .Subscription }}/
+                - name: MITSTACK_OPENBAO_ADDR
+                  value: https://openbao-active.openbao.svc:8200
+                - name: MITSTACK_OPENBAO_ROLE
+                  value: {{ .OpenBaoRole }}
+                - name: MITSTACK_OPENBAO_CA
+                  value: /var/run/openbao-ca/ca.crt
+                - name: MITSTACK_OPENBAO_JWT_FILE
+                  value: /var/run/secrets/openbao/token
+{{- template "bucketEnv" . }}
+              volumeMounts:
+{{- template "bucketMounts" . }}
+                - name: openbao-login
+                  mountPath: /var/run/secrets/openbao
+                  readOnly: true
+                - name: openbao-ca
+                  mountPath: /var/run/openbao-ca
+                  readOnly: true
+          volumes:
+{{- template "bucketVolumes" . }}
+            - name: openbao-login
+              projected:
+                sources:
+                  - serviceAccountToken:
+                      path: token
+                      expirationSeconds: 600
+            - name: openbao-ca
+              configMap:
+                name: openbao-ca
+{{- end }}

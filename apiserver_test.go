@@ -220,6 +220,7 @@ func TestAPIServer_TheApproverApprovesANodesOwnServingRequestAndLeavesOneNamingA
 		{"a node asking under the name of another node is left unapproved", nodeFsn1, "system:node:shop-node-nbg1", "shop-node-nbg1", "10.0.0.5", false},
 		{"an app's service account asking under a node's name is left unapproved", appPod, "system:node:shop-node-fsn1", "shop-node-fsn1", "10.0.0.4", false},
 		{"a node asking under its own name for another node's address is approved, the gap the approver leaves", nodeFsn1, "system:node:shop-node-fsn1", "shop-node-fsn1", "10.0.0.5", true},
+		{"a node asking under its own name for another node's host name is approved, the same gap", nodeFsn1, "system:node:shop-node-fsn1", "shop-node-nbg1", "10.0.0.4", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			name := "shop-node-serving-" + strings.ToLower(rand.Text()[:8])

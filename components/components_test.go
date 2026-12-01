@@ -52,7 +52,7 @@ func TestDefault_RunsKyvernoWithBothPoliciesAndCloudNativePGWithTheDatabaseSlice
 	}
 }
 
-// approverImage is the approver's 0.12.1 release by the digest its keyless signature from the project's publish workflow covers.
+// approverImage is the approver's release by the digest its keyless signature from the project's publish workflow covers.
 const approverImage = "ghcr.io/alex1989hu/kubelet-serving-cert-approver:0.12.1@sha256:445a8e5584f659701092d2ec8b625da8929dc75fe4d45274333bd9fe6db8fb75"
 
 func TestDefault_RunsTheKubeletServingCertificateApproverInKubeSystemFromItsSignedReleaseThroughTheGatewaysMirror(t *testing.T) {

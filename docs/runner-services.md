@@ -473,7 +473,9 @@ node's users, as the sections above describe.
 ### What a job's pod runs with the switch on
 
 The pod sets `hostUsers: false`, which gives it its own user namespace, and
-`runtimeClassName: crun`, which runs its containers under crun, as
+`runtimeClassName: crun`, which runs its containers under crun. crun and runc
+are two programs that start a container, and Talos starts each container with
+runc unless a pod asks otherwise. The pod asks for crun, as
 [What a job's pod does on Talos](#what-a-jobs-pod-does-on-talos) explains.
 The scale set's manifest carries that `crun` RuntimeClass, the Kubernetes
 object that names the runtime a pod runs under. Its Docker daemon runs with `privileged: false` and the settings in the table
@@ -518,7 +520,10 @@ control-plane nodes carry neither, since no job runs there.
 
 Containerd is the runtime that starts every pod's containers on a node. runc
 and crun are the programs it can start each container with, and a job's pod
-picks crun. The second document changes how containerd runs crun.
+picks crun. The second document changes how containerd runs crun. A
+`CRICustomizationConfig` adds lines to containerd's own configuration file,
+and `cgroup_writable` is containerd's option that lets a container write its
+own cgroup.
 
 | Document | What it sets | Why a job's pod needs it |
 |---|---|---|
@@ -533,7 +538,9 @@ The section
 how.
 
 Talos restarts containerd whenever a `CRICustomizationConfig` is applied,
-changed or removed, as its reference for that document says.
+changed or removed, as its reference for that document says. Whether that
+restart stops a job running on the worker is an open question, which the end
+of [What a job's pod does on Talos](#what-a-jobs-pod-does-on-talos) names.
 
 These pages of Talos v1.14, the release the kit pins, describe both
 documents and the limit:
@@ -576,12 +583,13 @@ describes.
 
 ### How a worker comes to carry crun
 
-`tools/crun.env` pins the crun extension by digest, and the hcloud installer
-of the Image Factory schematic that adds it. A schematic is the Image
-Factory's list of the extensions an image carries. An installer is the image
-a Talos node upgrades itself from, and the hcloud one serves Hetzner Cloud
-servers. The file stays apart from `tools/tools.env`, which each gateway
-copies whole, so no gateway changes.
+`tools/crun.env` pins two images by digest. The first is the crun extension
+itself. The second is an installer, the image a Talos node upgrades itself
+from, for Hetzner Cloud servers. Sidero Labs' Image Factory, its service that
+builds Talos images with chosen extensions, builds that installer from a
+schematic. A schematic is the Image Factory's list of the extensions an image
+carries, and this one lists crun alone. The file stays apart from
+`tools/tools.env`, which each gateway copies whole, so no gateway changes.
 
 - With the switch on, the install hands the worker builder the extension. A
   builder is the short-lived server that writes a node image to its disk. The
@@ -591,27 +599,32 @@ copies whole, so no gateway changes.
 - With the switch on, the cluster's mirror holds the crun installer beside the
   plain ones.
 - The node rollout reads each node's extensions. A node carrying crun upgrades
-  through the crun installer of its platform, which is Hetzner Cloud or a
-  dedicated server. Every other node upgrades through the plain one. A node
-  carrying crun on a platform the kit pins no crun installer for stops its
-  zone's rollout before any node changes. A zone is the group of nodes in one
-  Hetzner location, which the rollout upgrades together.
+  through the crun installer of its kind of server, Hetzner Cloud or
+  dedicated, which Talos calls the node's platform. Every other node upgrades
+  through the plain one. A node carrying crun on a kind of server the kit
+  pins no crun installer for stops its zone's rollout before any node changes.
+  A zone is the group of nodes in one Hetzner location, which the rollout
+  upgrades together.
 
-Three limits apply:
+Four limits apply:
 
 - The kit pins a crun installer only for Hetzner Cloud. A dedicated worker of
   an isolating cluster gets no crun, so its job pods cannot start. Its
-  containerd still starts, because containerd 2.3.7 accepts a runtime whose
-  type is unset and fails only a pod that asks for it. That reading comes
-  from `ValidateRuntimeConfig` in containerd's `internal/cri/config/config.go`
-  and has not been run on a dedicated worker.
+  containerd configuration still names a `crun` runtime, with no
+  `runtime_type` saying which program runs it. Talos v1.14.7 ships containerd
+  2.3.7, whose `ValidateRuntimeConfig` in `internal/cri/config/config.go`
+  accepts such a runtime and fails only a pod that asks for it. So the
+  worker's containerd should still start, but no dedicated worker has run it.
 - A cluster that sets the switch off after its workers carry crun keeps crun
   on those workers, while its mirror stops holding the crun installer. Such a
   worker's next upgrade still names the crun installer. Whether the worker
   can pull it then is untested, and the rollout stops at a node that cannot
   pull its installer.
 - A running pool's workers keep the extensions they booted with, so an
-  existing isolating pool takes crun only when it is created again.
+  existing isolating pool takes crun only when it is created again. Until
+  then its job pods ask for crun on workers without it, so the pool runs no
+  job. Under runc those pods ran no job either, since their daemon could not
+  start.
 - Sidero Labs lists `siderolabs/crun` in the extra tier of its extensions,
   which a community maintainer keeps rather than Sidero Labs itself.
 
@@ -668,11 +681,19 @@ crun:
 
 - `docker build`, and a `services:` Postgres container that a query reached
 - `docker exec` into a running container
-- a Testcontainers Postgres test under Node 22
-- a Playwright test inside a `container:` job
+- a Testcontainers Postgres test under Node 22, where Testcontainers is a
+  library that starts a throwaway container for a test
+- a Playwright test inside a `container:` job, where Playwright drives a web
+  browser
 
-Each job's containers read a `uid_map` of their own 65,536 users, which no
-other job shared.
+Each job's containers read a `uid_map`, the file that shows which node users
+a user namespace maps onto. Each job's map held 65,536 users of its own,
+which no other job shared.
+
+The scratch cluster never ran the node rollout. The rollout's reading of a
+node's extensions, an upgrade through the crun installer, and the mirror
+holding that installer are proven only by tests against a stand-in for
+`talosctl`, Talos's command-line client.
 
 ### What a privileged container reaches under crun
 
@@ -681,7 +702,10 @@ namespace, so its root is an unprivileged user on the node. It holds the
 capabilities the `dind` container holds and no more: Docker's default set with
 `SYS_ADMIN`, `NET_ADMIN` and `SYS_PTRACE`. The scratch cluster's jobs tried
 each of the following from such a container, with `--pid=host` and
-`--net=host`:
+`--net=host`, which ask Docker to share the pod's process list and network.
+In the table, `/dev/mem` is the node's physical memory, `nsenter` enters
+another process's namespaces, and `kernel.core_pattern` is the kernel setting
+that names the program it runs when a process crashes.
 
 | What the container tried | What happened |
 |---|---|
@@ -691,7 +715,8 @@ each of the following from such a container, with `--pid=host` and
 | List the node's processes | `--pid=host` shows the job's own daemon, 7 processes, and neither the kubelet nor containerd |
 | Read another job's planted fake credential | Nothing of the other job showed, in the workspace or on the disk |
 | Write `/proc/sysrq-trigger`, `kernel.core_pattern`, `kernel.sysrq`, `vm.drop_caches` or a sysfs file | Refused with "Permission denied" |
-| Load a kernel module, or mount a cgroup v1 hierarchy | Refused |
+| Load a kernel module | `modprobe` found no such module under the node's `/lib/modules`, so loading was not tried |
+| Mount a cgroup v1 hierarchy | The mount failed with "Invalid argument" |
 | Call the kubelet on port 10250 at the node's address | HTTP 401 |
 | Call the Talos API on port 50000 at the node's address | The TLS handshake ends in "certificate required", and the job holds no client certificate |
 | Read a service account token, or list the API server's secrets | No token is mounted, and the API server answers 401 |
@@ -700,11 +725,14 @@ The container could change only what its own namespaces hold: a network
 setting and a network link in the pod's own network, a `tmpfs` mount, a
 cgroup under its own cgroup, and a user namespace nested inside its own.
 
-Two limits apply to that run. The scratch cluster ran flannel with no network
-policy, so the network rows show what an unfiltered pod reaches; the kit's
-Cilium policy in `components/runners/runners.yaml` narrows it further. Hetzner's
-metadata service answered a job there with the server's id, name, location,
-network configuration and public keys, as it does under runc too.
+That run used flannel with no network policy, so its network rows show what
+an unfiltered pod reaches. There, Hetzner's metadata service at
+169.254.169.254 answered a job with the server's id, name, location, network
+configuration and public keys. A second run used Cilium with the kit's
+policies in `components/runners/runners.yaml` and
+`components/metadata/metadata-block.yaml`. In it, the runner container, a
+plain container, a privileged container and a job container each failed to
+reach the metadata service, and each still reached GitHub.
 
 The kernel stays the one boundary between a job and its node. A flaw in the
 kernel's user namespaces would cross it, which a virtual machine per job
@@ -722,9 +750,13 @@ message, as
 explains.
 
 `docker exec` worked in that job with `SYS_PTRACE`, though Talos's hardening
-sets `kernel.yama.ptrace_scope` to 2. One question stays open: whether the
-pod needs the `appArmorProfile` of type `Unconfined` on Talos, since the
-test's nodes had no AppArmor.
+sets `kernel.yama.ptrace_scope` to 2. Two questions stay open:
+
+1. Whether containerd's restart stops a job running on a worker. The restart
+   happens when a running worker takes a changed `CRICustomizationConfig`,
+   as the node rollout's configuration step can bring.
+2. Whether the pod needs the `appArmorProfile` of type `Unconfined` on
+   Talos, since the test's nodes had no AppArmor.
 
 ## How a job's containers reach the network
 

@@ -3546,12 +3546,14 @@ request that binds the `scaleway.backup-bucket` requirement:
 
 ```go
 plane.Snapshots = components.SnapshotTarget{
-	Bucket:          "mitstack-backups",            // the binding's bucket output
-	Region:          "fr-par",                      // its bucketRegion output
-	Endpoint:        "https://s3.fr-par.scw.cloud", // its bucketEndpoint output
-	SealedAccessKey: sealedAccessKey,               // the accessKey secret, sealed
-	SealedSecretKey: sealedSecretKey,               // the secretKey secret, sealed
-	Fingerprint:     fingerprint,                   // names the key the sealed values hold
+	Bucket:   "mitstack-backups",            // the binding's bucket output
+	Region:   "fr-par",                      // its bucketRegion output
+	Endpoint: "https://s3.fr-par.scw.cloud", // its bucketEndpoint output
+	EncryptedData: map[string]string{        // the binding's two secrets, each sealed
+		components.SnapshotAccessKeyItem: sealedAccessKey,
+		components.SnapshotSecretKeyItem: sealedSecretKey,
+	},
+	Fingerprint: fingerprint, // names the key the sealed values hold
 }
 ```
 

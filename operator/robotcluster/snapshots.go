@@ -107,16 +107,16 @@ func (g *githubAccess) withSnapshots(ctx context.Context, p controlplane.Plane, 
 			return p, fmt.Errorf("reading the sealed backup bucket key in %s: %w", g.Repo.FullName(), err)
 		}
 		if kept.Fingerprint == target.Fingerprint {
-			target.SealedAccessKey, target.SealedSecretKey = kept.SealedAccessKey, kept.SealedSecretKey
+			target.EncryptedData = kept.EncryptedData
 			p.Snapshots = target
 			return p, nil
 		}
 	}
-	if target.SealedAccessKey, err = components.SealValue([]byte(cert), components.SnapshotNamespace, components.SnapshotSecret, []byte(b.accessKey)); err != nil {
-		return p, fmt.Errorf("sealing the backup bucket's access key: %w", err)
-	}
-	if target.SealedSecretKey, err = components.SealValue([]byte(cert), components.SnapshotNamespace, components.SnapshotSecret, []byte(b.secretKey)); err != nil {
-		return p, fmt.Errorf("sealing the backup bucket's secret key: %w", err)
+	target.EncryptedData = map[string]string{}
+	for item, value := range map[string]string{components.SnapshotAccessKeyItem: b.accessKey, components.SnapshotSecretKeyItem: b.secretKey} {
+		if target.EncryptedData[item], err = components.SealValue([]byte(cert), components.SnapshotNamespace, components.SnapshotSecret, []byte(value)); err != nil {
+			return p, fmt.Errorf("sealing the backup bucket's %s: %w", item, err)
+		}
 	}
 	p.Snapshots = target
 	return p, nil

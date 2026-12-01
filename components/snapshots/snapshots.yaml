@@ -69,8 +69,9 @@ metadata:
     {{ .FingerprintName }}: {{ printf "%q" .Target.Fingerprint }}
 spec:
   encryptedData:
-    accessKey: {{ printf "%q" .Target.SealedAccessKey }}
-    secretKey: {{ printf "%q" .Target.SealedSecretKey }}
+{{- range .KeyItems }}
+    {{ . }}: {{ printf "%q" (index $.Target.EncryptedData .) }}
+{{- end }}
 ---
 # The etcd Job's Talos identity may take an etcd snapshot and nothing more.
 apiVersion: talos.dev/v1alpha1

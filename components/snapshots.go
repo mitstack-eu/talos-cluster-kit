@@ -39,14 +39,22 @@ const (
 // the zero target saves no snapshot.
 type SnapshotTarget struct {
 	Bucket, Region, Endpoint string
-	SealedAccessKey          string
-	SealedSecretKey          string
+	// EncryptedData is the SealedSecret's encrypted data, each of SnapshotAccessKeyItem and SnapshotSecretKeyItem sealed.
+	EncryptedData map[string]string
 	// Fingerprint is a SHA-256 in hex naming the key the sealed values hold.
 	Fingerprint string
 }
 
+const (
+	// SnapshotAccessKeyItem and SnapshotSecretKeyItem are SnapshotSecret's items, the files the Jobs read the key from.
+	SnapshotAccessKeyItem = "accessKey"
+	SnapshotSecretKeyItem = "secretKey"
+)
+
+var snapshotKeyItems = []string{SnapshotAccessKeyItem, SnapshotSecretKeyItem}
+
 func (s SnapshotTarget) IsZero() bool {
-	return s == SnapshotTarget{}
+	return s.Bucket == "" && s.Region == "" && s.Endpoint == "" && len(s.EncryptedData) == 0 && s.Fingerprint == ""
 }
 
 var (
@@ -85,9 +93,10 @@ func CheckBucketKey(key string) error {
 func (s SnapshotTarget) validate(subscription, toolsImage string) error {
 	bucketErr, regionErr, endpointErr := CheckBucket(s.Bucket, s.Region, s.Endpoint)
 	errs := []error{bucketErr, regionErr, endpointErr}
-	for name, sealed := range map[string]string{"access key": s.SealedAccessKey, "secret key": s.SealedSecretKey} {
+	for _, item := range snapshotKeyItems {
+		sealed := s.EncryptedData[item]
 		if _, err := base64.StdEncoding.DecodeString(sealed); err != nil || sealed == "" {
-			errs = append(errs, fmt.Errorf("the backup bucket's sealed %s is no sealed value", name))
+			errs = append(errs, fmt.Errorf("the backup bucket's sealed %s is no sealed value", item))
 		}
 	}
 	if !fingerprint.MatchString(s.Fingerprint) {
@@ -130,6 +139,7 @@ func (s Set) Snapshots(t SnapshotTarget, subscription, toolsImage string) ([]Man
 		"Script":          snapshotScript,
 		"KeepDays":        snapshotKeepDays,
 		"Target":          t,
+		"KeyItems":        snapshotKeyItems,
 		"Secret":          SnapshotSecret,
 		"FingerprintName": SnapshotFingerprintAnnotation,
 		"EtcdJob":         EtcdSnapshotJob,
@@ -167,8 +177,7 @@ func HeldSnapshotKey(manifest []byte) (SnapshotTarget, error) {
 			return SnapshotTarget{}, fmt.Errorf("the held snapshots are not YAML: %w", err)
 		}
 		if doc.Kind == "SealedSecret" && doc.Metadata.Name == SnapshotSecret && doc.Metadata.Namespace == SnapshotNamespace {
-			return SnapshotTarget{SealedAccessKey: doc.Spec.EncryptedData["accessKey"], SealedSecretKey: doc.Spec.EncryptedData["secretKey"],
-				Fingerprint: doc.Metadata.Annotations[SnapshotFingerprintAnnotation]}, nil
+			return SnapshotTarget{EncryptedData: doc.Spec.EncryptedData, Fingerprint: doc.Metadata.Annotations[SnapshotFingerprintAnnotation]}, nil
 		}
 	}
 }

@@ -3602,7 +3602,7 @@ bucket's status and error code, such as
 and the node report carries that line as the CronJob's newest failure.
 
 OpenBao's init Job writes the `cluster-snapshot` policy and role when it first
-initialises OpenBao. On a cluster whose OpenBao a kit release before 0.171.0
+initialises OpenBao. On a cluster whose OpenBao a kit release before 0.172.0
 initialised, OpenBao's setup Job writes them once its owner has handed it the
 root token, as [How OpenBao's policies and roles are kept](#how-openbaos-policies-and-roles-are-kept)
 explains. Until then the OpenBao snapshot Job fails at its login every hour,
@@ -4887,7 +4887,7 @@ hour. A store here means one cluster's OpenBao and everything it holds. The
 Job logs in with its Kubernetes service account's token, so it holds no root
 token, OpenBao's token with every right, between runs. Its own role is still
 root in effect, as the policy below explains. It holds a root token only once,
-on a store a kit release before 0.171.0 initialised, as [How an earlier store gets the setup role](#how-an-earlier-store-gets-the-setup-role)
+on a store a kit release before 0.172.0 initialised, as [How an earlier store gets the setup role](#how-an-earlier-store-gets-the-setup-role)
 explains. From the owner's step until the Job removes the sealed file, the
 Secret `mitstack-openbao-root-token` holds that token in the cluster.
 
@@ -4947,7 +4947,7 @@ can mount any Secret in the namespace.
 
 #### How an earlier store gets the setup role
 
-A store that a kit release before 0.171.0 initialised holds no `cluster-setup`
+A store that a kit release before 0.172.0 initialised holds no `cluster-setup`
 role. The Job's login fails there, so it reads and writes nothing, and it ends
 naming OpenBao's answer and the owner's step. The CronJob carries the label
 `mitstack.dev/subscription`, which the node report reads, so its failed run

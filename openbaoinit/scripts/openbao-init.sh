@@ -239,6 +239,10 @@ set_up() {
     "$(namespace_policy "$accessor" '"create", "read", "update"' '"create", "read", "update"')" > /dev/null
   retry unless_final "writing the role app-secrets-reader" bao POST auth/kubernetes/role/app-secrets-reader "$(slice_role app-secrets-reader 15m)" > /dev/null
   retry unless_final "writing the role app-secrets-writer" bao POST auth/kubernetes/role/app-secrets-writer "$(slice_role app-secrets-writer 5m)" > /dev/null
+  retry unless_final "writing the policy cluster-snapshot" bao POST sys/policies/acl/cluster-snapshot \
+    "$(jq -cn '{policy: "path \"sys/storage/raft/snapshot\" {\n  capabilities = [\"read\"]\n}\n"}')" > /dev/null
+  retry unless_final "writing the role cluster-snapshot" bao POST auth/kubernetes/role/cluster-snapshot \
+    '{"bound_service_account_names":["mitstack-openbao-snapshot"],"bound_service_account_namespaces":["mitstack-node"],"token_policies":["cluster-snapshot"],"token_ttl":"5m"}' > /dev/null
 }
 
 main() {
@@ -269,7 +273,7 @@ main() {
   retry forever "committing $INIT_FILE" commit "$messages"
   say "committed $INIT_FILE to the cluster repository"
   set_up
-  say "enabled kv and Kubernetes auth, and wrote the policies and roles app-secrets-reader and app-secrets-writer"
+  say "enabled kv and Kubernetes auth, and wrote the policies and roles app-secrets-reader, app-secrets-writer and cluster-snapshot"
   [ -z "$recovery_lost" ] ||
     fail "the answer to the init holds no readable recovery key, so $INIT_FILE holds the root token alone and the recovery key is lost"
 }

@@ -52,12 +52,19 @@ var first = controlplane.Locations[0]
 // standingCluster is a dedicated-server cluster that reads present with main holding the release's component set.
 func standingCluster(t *testing.T, opts ...robotclustertest.Option) *robotclustertest.Env {
 	t.Helper()
+	e := newCluster(t, opts...)
+	obs, err := e.Settle()
+	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	return e
+}
+
+// newCluster is the cluster standingCluster stands up, before its first subscribe.
+func newCluster(t *testing.T, opts ...robotclustertest.Option) *robotclustertest.Env {
+	t.Helper()
 	e := robotclustertest.New(t, rolloutSub, append([]robotclustertest.Option{robotclustertest.WithParams(map[string]string{
 		robotcluster.ParamRobotServer: fmt.Sprint(productionServer), "serverType": "cx23,cpx22,cpx32",
 	})}, opts...)...)
 	e.Robot.AddServer(robottest.Server{Number: productionServer, IP: "203.0.113.50", DC: "FSN1-DC14"})
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
 	return e
 }
 
@@ -642,10 +649,16 @@ func TestUpdate_CommitsEachZonesRolloutInTurnToAClusterThatRunsNoOpenBaoWhoseRep
 // hostingCluster is standingCluster on a cluster that hosts the platform.
 func hostingCluster(t *testing.T) *robotclustertest.Env {
 	t.Helper()
+	return standingCluster(t, hostsPlatform(t))
+}
+
+// hostsPlatform has the cluster host the platform.
+func hostsPlatform(t *testing.T) robotclustertest.Option {
+	t.Helper()
 	_, recipient := testutil.Recipient(t)
-	return standingCluster(t, robotclustertest.WithParams(map[string]string{
+	return robotclustertest.WithParams(map[string]string{
 		robotcluster.ParamHostsPlatform: "true", robotcluster.ParamRecipient: string(recipient),
-	}))
+	})
 }
 
 func TestUpdate_OfAClusterThatHostsThePlatformStartsNoZoneWhileAnOpenBaoMemberReadsSealedAndHoldsTheNextZoneWhileOneDoesAfterIt(t *testing.T) {

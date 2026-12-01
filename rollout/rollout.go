@@ -78,6 +78,9 @@ type carried struct {
 	objects []object
 }
 
+// ComponentFile is the path the cluster repository holds the component named name at.
+func ComponentFile(name string) string { return carried{name: name}.file() }
+
 func (c carried) dir() string  { return ComponentsDir + "/" + c.name }
 func (c carried) file() string { return c.dir() + "/" + manifestFile }
 

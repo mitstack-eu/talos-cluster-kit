@@ -24,6 +24,7 @@ import (
 	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
+	"github.com/mitstack-eu/talos-cluster-kit/talossecrets"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -31,11 +32,12 @@ const (
 	// ParamRecipient names the OpenPGP public key a hosting install encrypts the cluster's recovery files to.
 	ParamRecipient = "openbaoSealKeyRecipient"
 
-	// The files a hosting install commits at the top of the cluster repository, which Argo CD syncs none of.
+	// The recovery files at the top of the cluster repository, which Argo CD syncs none of.
 	SealKeyFile           = "openbao-seal-key.asc"
 	SealedSecretsKeyFile  = "sealed-secrets-key.asc"
 	SealedSecretsCertFile = "sealed-secrets.crt"
 	OpenBaoInitFile       = "openbao-init.asc"
+	TalosSecretsFile      = talossecrets.File
 
 	// The titles of the two deploy keys a hosting install creates on the cluster repository.
 	WriteKeyTitle = "mitstack OpenBao init"
@@ -291,7 +293,7 @@ func (g *githubAccess) hostingOutputs(ctx context.Context) (map[string]string, s
 	outputs := map[string]string{}
 	for output, path := range map[string]string{
 		"openbaoSealKey": SealKeyFile, "sealedSecretsKey": SealedSecretsKeyFile,
-		"sealedSecretsCertificate": SealedSecretsCertFile, "openbaoInit": OpenBaoInitFile,
+		"sealedSecretsCertificate": SealedSecretsCertFile, "openbaoInit": OpenBaoInitFile, "talosSecrets": TalosSecretsFile,
 	} {
 		content, found, err := g.readFile(ctx, path)
 		if err != nil {

@@ -338,23 +338,23 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 		}
 	}
 	var recovery map[string]string
+	var recoveryGap, hosting string
 	if len(problems) == 0 && HostsPlatform(d) {
-		var gap string
-		if recovery, gap, err = repo.gh.hostingOutputs(ctx); err != nil {
+		if recovery, recoveryGap, err = repo.gh.hostingOutputs(ctx); err != nil {
 			return contract.Observation{}, err
 		}
-		if gap != "" {
-			problems = append(problems, gap)
-		}
 	}
-	var hosting string
 	if len(problems) == 0 {
+		// The release still reads back beside a gap, since the release carries the CronJobs that commit a file the gap
+		// can name.
 		var problem string
 		if hosting, problem, err = readRelease(ctx, d, p, st, repo, worker); err != nil {
 			return contract.Observation{}, err
 		}
-		if problem != "" {
-			problems = append(problems, problem)
+		for _, found := range []string{recoveryGap, problem} {
+			if found != "" {
+				problems = append(problems, found)
+			}
 		}
 	}
 	left, refuses, err := k.stepLeft(ctx, d, st, installing, repo, p.Runners)

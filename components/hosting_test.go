@@ -680,6 +680,39 @@ func TestHosting_LetsTheInitJobReachOnlyClusterDNSOpenBaoAndGitHubsSSHOn443AndOp
 	assert.Contains(t, openBaoFlows, "ingress with the init Job on 8200/TCP 15008/TCP", "OpenBao refuses the init Job's calls")
 }
 
+func TestHosting_LetsTheTalosSecretsSealReachItsNodesTalosAPIAndTheAPIServerAloneAndThePushGitHubsSSHOn443Alone(t *testing.T) {
+	escrow, err := components.TalosSecrets(testutil.ToolsImage, testutil.InitRepository)
+	require.NoError(t, err)
+	endpoint := func(name string) testutil.CiliumEndpoint {
+		pod := testutil.Field(t, namedDocument(t, escrow, "CronJob", name), "spec", "jobTemplate", "spec", "template")
+		return testutil.Endpoint("mitstack-node", nil, testutil.Labels(t, pod, "metadata", "labels"))
+	}
+	seal, push := endpoint("mitstack-talos-secrets-seal"), endpoint("mitstack-talos-secrets-push")
+	served := hostingSet(t, testutil.HostingInputs(t)).Served
+	policy := namedDocument(t, testutil.Manifest(t, "mitstack-hosting-flows", served), "CiliumClusterwideNetworkPolicy", "mitstack-hosting-flows")
+
+	sealFlows, pushFlows := hostingEgress(t, seal), hostingEgress(t, push)
+
+	assert.Equal(t, []string{"egress to entity host", "egress to entity kube-apiserver"}, sealFlows, "the seal's flows")
+	assert.Equal(t, []string{
+		"egress to ssh.github.com on 443/TCP",
+		"egress with cluster DNS on 53/UDP 53/TCP through the DNS proxy",
+	}, pushFlows, "the push's flows")
+	var hostPorts []any
+	for _, spec := range ciliumSpecs(policy) {
+		if !seal.SelectedBy(t, testutil.Field(t, spec, "endpointSelector")) {
+			continue
+		}
+		for _, rule := range listOf(spec.(map[string]any)["egress"]) {
+			if admitsEntity(map[string]any{"fromEntities": rule.(map[string]any)["toEntities"]}, "host") {
+				hostPorts = append(hostPorts, rule.(map[string]any)["toPorts"])
+			}
+		}
+	}
+	assert.Equal(t, []any{[]any{map[string]any{"ports": []any{map[string]any{"port": "50000", "protocol": "TCP"}}}}}, hostPorts,
+		"the seal reaches its node on a port beside the Talos API's")
+}
+
 func TestHosting_IssuesAppCertificatesFromLetsEncryptProductionThroughTraefikAfterCertManagersWebhook(t *testing.T) {
 	set := hostingSet(t, testutil.HostingInputs(t))
 	issuers := map[string]map[string]any{}

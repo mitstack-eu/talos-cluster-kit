@@ -50,7 +50,7 @@ the order a block uses them.
 
 | Package | What it does | Main entry points |
 |---|---|---|
-| `components` | Holds the pinned component set: Cilium, the custom resource definition (CRD) of Cilium's cluster-wide policy, Argo CD, the policy that keeps pods from Hetzner's metadata service at `169.254.169.254`, Istio's ambient mesh with its mesh-wide mutual TLS policy and the mesh probe's target, Kyverno with the admission policies [How a cluster isolates each app](#how-a-cluster-isolates-each-app) lists, the CloudNativePG operator with the database-slice policy, the local path provisioner behind the default StorageClass, and the node-local OpenTelemetry Collector. It also holds the boot set of a cluster that hosts the platform, and the telemetry Collector of a cluster that requires an OTLP backend, which [ships its events, metrics and app logs](#how-a-cluster-ships-its-events-metrics-and-app-logs). It renders the CoreDNS Deployment that [keeps a replica in each location](#how-coredns-keeps-a-replica-in-each-location) | `Default`, `Hosting`, `HostingServed`, `Set.PublishingIngress`, `Manifest` (whose `Name` is a component's name), `Set.Images`, `LogCollector`, `Set.TelemetryCollector`, `TelemetryExport`, `CoreDNS`, `ParseImage` |
+| `components` | Holds the pinned component set: Cilium, the custom resource definition (CRD) of Cilium's cluster-wide policy, Argo CD, the policy that keeps pods from Hetzner's metadata service at `169.254.169.254`, Istio's ambient mesh with its mesh-wide mutual TLS policy and the mesh probe's target, Kyverno with the admission policies [How a cluster isolates each app](#how-a-cluster-isolates-each-app) lists, the CloudNativePG operator with the database-slice policy, the local path provisioner behind the default StorageClass, and the node-local OpenTelemetry Collector. It also holds the boot set of a cluster that hosts the platform, and the telemetry Collector of a cluster that requires an OTLP backend, which [ships its events, metrics and app logs](#how-a-cluster-ships-its-events-metrics-and-app-logs). It renders the CoreDNS Deployment that [keeps a replica in each location](#how-coredns-keeps-a-replica-in-each-location) | `Default`, `Hosting`, `HostingServed`, `Set.PublishingIngress`, `Manifest` (whose `Name` is a component's name), `Set.Images`, `LogCollector`, `Set.TelemetryCollector`, `TelemetryExport`, `CoreDNS`, `TalosSecrets`, `ParseImage` |
 | `nodeconfig` | Renders a control-plane node's or a worker node's machine configuration with Talos's own `machinery` module and validates it against Talos's schema | `Render`, `RenderWorker`, `Rerender`, `Cluster`, `Node`, `NewSecrets`, `ParseSecrets`, `Secrets.AdminTalosconfig` |
 | `image` | Runs imager, Sidero Labs' open-source image builder, with the `hcloud` or the `metal` profile, and discards its output | `Run`, `Build` |
 | `mirror` | Lists every image the nodes pull, each by digest | `List`, `Render` |
@@ -60,6 +60,7 @@ the order a block uses them.
 | `report` | Renders the node report, a CronJob that reads the cluster and posts what it read to the platform, signed for its exact body. [What the node report carries](#what-the-node-report-carries) lists its members, the nine checks it names and what happens when a read fails. It also renders the outside probe, a CronJob in `kube-system` that calls the mesh probe's target with no workload identity and reads each gateway's mirror from outside the mesh, the admission probe namespace and the daily security scan. The report holds no right on Secrets | `Manifests`, `Interval` |
 | `topology` | Renders the topology labeller, a CronJob that labels each Cloud node with its zone and region, labels each burst member of a Cloud pool, a member above the pool's minimum, `mitstack.dev/burst=true`, and holds the zone and region label names | `Manifests`, `Labels`, `ZoneLabel`, `RegionLabel`, `FieldManager` |
 | `openbaoinit` | Renders OpenBao's init Job, which the hosting set carries. On a hosting cluster, a cluster that runs mitstack's own control plane, it initialises OpenBao once, commits the root token and recovery key to the cluster repository as PGP messages, then writes the policy that External Secrets reads with in each slice, the namespace a block gives one app | `Manifests`, `Inputs`, `InitFile` |
+| `talossecrets` | Renders the two CronJobs that commit a hosting cluster's Talos secrets bundle to the cluster repository as a PGP message to the recipient key, which only a release carries, as [How the Talos secrets bundle reaches the owner](#how-the-talos-secrets-bundle-reaches-the-owner) explains | `Manifests`, `Inputs`, `File` |
 | `rollout` | Gives a running cluster a release's component set, the manifests one kit release carries; [How a running cluster takes a release's components](#how-a-running-cluster-takes-a-releases-components) defines each term. A block commits the set's files to the cluster repository, where Argo CD applies each component through an Application of its own, which is Argo CD's record of one repository directory it keeps applied to the cluster. Files that an earlier release committed and this release no longer states are retired, which means deleted. Each component's sync runs a handover Job, which has Talos give up the fields it set when it created the component's objects, so they hold only what the release states. After OpenBao's sync, OpenBao's rollout Job moves each member onto the StatefulSet's new revision, as [How OpenBao's members take a new revision](#how-openbaos-members-take-a-new-revision) explains, which also says what a member, a StatefulSet and a revision are. Every Application reads the cluster repository at `Release.RepoURL`, the one address the cluster holds a credential for. The read-back then checks from the node report that the cluster runs each component as the release states it | `Release.Files`, `Release.Retired`, `Release.ReadBack`, `Release.ToolsImage`, `Release.RepoURL`, `LegacyFiles` |
 | `controlplane` | Builds and deletes a Talos control plane on Hetzner Cloud: a network, a firewall, a builder that makes the cluster's own snapshot, one or three nodes with a gateway beside each, and an API and an ingress load balancer. Three nodes run in `fsn1`, `nbg1` and `hel1`, and one node runs in `fsn1`. Each call reads the resources by their labels and takes the one change still missing, and [How a request reads the Cloud once](#how-a-request-reads-the-cloud-once) says how one request lists each kind once. A refusal is a `*Refusal` with a `Class` and a `Message`, which the block answers as its own framework's refusal | `Plane`, `Plane.NodeLocations`, `DefaultSize`, `KeySize`, `Plane.Read`, `ReadOncePerRequest`, `RequestReads`, `NewRequestReads`, `WithoutRequestReads`, `Plane.EnsureNetwork`, `Plane.SizeRefusal`, `Plane.NextStep`, `Plane.Problems`, `Plane.Unhealthy`, `Plane.Outputs`, `Plane.CopyIdentityStep`, `State.IngressAddresses`, `Plane.Release`, `ErrNoIngressAddress`, `Plane.GatewaysAwaitRelease`, `Plane.GatewaysServeRelease`, `Plane.Delete`, `Plane.Busy`, `Plane.Unsettled`, `NewAPI`, `Calls`, `Refusal`, `TopologyLabels`, `GatewayUpgradeBound`, `GatewayCertRenewBefore`, `KeyGatewayCertExpires` |
 | `tools` | Holds `tools/tools.env`, which pins the talosctl and kubectl that the tools image carries and the gateway copies out of it, and, by tag and digest, each installer, the image a Talos upgrade writes to a node's disk to boot the new release. Sidero Labs' Image Factory builds one for each platform Talos runs on, `hcloud` for a Hetzner Cloud server and `metal` for a dedicated server, and the kit pins the plain build, with no Talos add-on. `Installer` takes the platform Talos reports for a node, `hcloud` or `metal`, returns its installer, and refuses any other. `Installers` lists the installer of every platform, which the rollout Job and the gateways' mirror take. Beside them the package holds `tools/jq.env`, which pins the tools image's jq, and `tools/kube-bench-talos.yaml`, the settings kube-bench reads over its own on Talos. Its Dockerfile builds `cmd/machine-config`, `cmd/package-cache` and `cmd/process-list` into the tools image. `cmd/process-list` asks a node's Talos API for its process list and writes each control-plane component's command line into a file, which the security scan's kube-bench reads in place of the node's processes. It names the tools image a release published and the directory in that image that holds the node report's, its outside probe's, the labeller's, the cluster tokens', the handover's and OpenBao's rollout's scripts, and where in that image each served manifest sits | `Env`, `Pin`, `Installer`, `Installers`, `Image`, `ScriptDir`, `ManifestPath` |
@@ -3903,6 +3904,7 @@ everything a control-plane node boots with.
 | Each served manifest | From the gateway, which copies it out of the tools image |
 | The hosting set's inline manifests, the runner services' package caches, and the signature policy of a cluster that has a signer list | From the serving server, where the builder fetches them |
 | The telemetry Collector of a cluster that requires an OTLP backend | From the cluster repository, since only a release carries it |
+| The Talos secrets CronJobs of a cluster that hosts the platform | From the cluster repository, since only a release carries them |
 | The CoreDNS Deployment of a cluster in more than one location | From the cluster repository, since Talos creates its own CoreDNS first at the build |
 
 A script in the tools image costs no server any user data, because the
@@ -4135,6 +4137,8 @@ hosting set carries that label. The Cilium policy `mitstack-hosting-flows` in
 | External Secrets | Calls to the API server and to OpenBao on 8200, lookups through Cilium's DNS proxy, calls to `sts.amazonaws.com`, `sts.*.amazonaws.com` and `api.ecr.*.amazonaws.com` on 443, and the API server's calls to its webhook. The policy `mitstack-external-secrets-ssm` of its own adds calls to `ssm.*.amazonaws.com` on 443 |
 | OpenBao | Calls between members on 8200 and 8201, to the API server and to cluster DNS, the calls of External Secrets and the init Job on 8200, and the telemetry Collector's cluster copy's calls on 9101 |
 | OpenBao's init Job | Lookups through Cilium's DNS proxy, calls to OpenBao on 8200, and SSH to `ssh.github.com` on 443, which the gateway forwards |
+| The Talos secrets seal Job | Calls to its own node's Talos API on 50000 and to the API server, and nothing beyond the cluster |
+| The Talos secrets push Job | Lookups through Cilium's DNS proxy, and SSH to `ssh.github.com` on 443 alone |
 | OpenBao's rollout Job | Calls to the API server alone. The API server serves its reads and evictions and runs its reads inside a member, so the Job needs no flow to OpenBao |
 | Every pod in a namespace labelled `mitstack.dev/subscription`, which marks each slice, the namespace a block gives one app | Calls to the telemetry Collector's node copy in `kube-system` on 4318 alone, the port on which it takes OTLP over HTTP |
 | Traefik | Web traffic from outside the cluster on its NodePorts 30080 and 30081, calls to the API server, and calls to the app slices. It also admits the node report's calls on Traefik's HTTPS port 8443, and on 15008, the port on which Istio's mesh delivers a call from one pod in it to another. The control-plane nodes reach 8443 too, since the report runs on one and its call to another node's NodePort 30081 arrives from that control-plane node's address |
@@ -4239,11 +4243,16 @@ returns. It holds every manifest the build
 applies, with two exceptions. It leaves out the hosting set's inline
 manifests, since only an install's keys render them, and it leaves out the
 `cluster` Application, since the carriage runs through that Application. It
-also holds two manifests the build never applies. One is the telemetry
+also holds three manifests the build never applies. One is the telemetry
 Collector, `mitstack-telemetry`, of a plane whose `Telemetry` names an OTLP
 backend. A builder's user data has no room for it, so a new cluster runs it
-from its first release. The other is `coredns`, the CoreDNS Deployment that
+from its first release. The second is `coredns`, the CoreDNS Deployment that
 [keeps a replica in each location](#how-coredns-keeps-a-replica-in-each-location).
+The third is `mitstack-talos-secrets`, the CronJobs of a plane whose `Hosting`
+is set, which
+[send the Talos secrets bundle to the owner](#how-the-talos-secrets-bundle-reaches-the-owner).
+The served set cannot carry them, since it holds the same bytes for every
+cluster, and the serving server's user data has no room for them.
 The block then commits the files
 `Release.Files` returns in one commit, and reads the result back with
 `Release.ReadBack`:
@@ -4753,6 +4762,59 @@ finished when a pod was lost on the way. A Job that ends on a 400, 403, 404 or
 405 after the commit leaves the same steps unwritten. In both cases the owner
 decrypts the root token from `openbao-init.asc` and writes whichever is
 missing.
+
+### How the Talos secrets bundle reaches the owner
+
+The Talos secrets bundle holds the cluster's certificate authorities, its
+tokens and its encryption keys. A rebuild of the cluster in a new account
+reads it back, so it must outlive the cluster. A cluster that hosts the
+platform therefore sends it to the owner
+through Git, the same way OpenBao's init Job does. It commits the bundle to
+the cluster repository as `talos-secrets.asc`, a PGP message to the recipient
+key that the ConfigMap `mitstack-openbao-init` carries.
+
+Two CronJobs in `mitstack-node`, set out in `talossecrets/talos-secrets.yaml`,
+split the work so that no pod holds both powers.
+
+| CronJob | What it holds | What it does |
+|---|---|---|
+| `mitstack-talos-secrets-seal` | A Talos identity with the `os:admin` role alone, and a Kubernetes account that may patch the ConfigMap `mitstack-talos-secrets` and nothing else | Reads its own control-plane node's configuration, derives the bundle from it with `talosctl gen secrets --from-controlplane-config`, encrypts it to the recipient, and writes only the PGP message to the ConfigMap |
+| `mitstack-talos-secrets-push` | The Secret `github-deploy-key`, and a Kubernetes account that carries no token | Reads the message through the ConfigMap's volume, and commits and pushes it unless the repository holds `talos-secrets.asc` already |
+
+`os:admin` is the only Talos role that reads a node's configuration, and the
+configuration holds every key the bundle holds. Neither Kubernetes account may
+read a Secret. The node's configuration lands only in the seal pod's memory
+volume, and the script removes it before it exits. The bundle passes straight
+from `talosctl` into gpg and never lands at all. Neither script prints a line
+of the bundle, so no log, event or termination message carries one. The push
+commits nothing but one armored PGP message, which gpg must read as opening
+with a session key encrypted to a public key.
+
+Both CronJobs run every 15 minutes, the push five minutes after the seal. A
+seal that finds the message in the ConfigMap already reads nothing from its
+node, and a push that finds the file committed already makes no commit. A push
+GitHub refuses fails naming GitHub's answer, and the next run pushes the same
+message. The [flows table](#which-flows-the-hosting-namespaces-allow) lists
+what each pod may reach.
+
+Only a release carries them. The served set holds the same bytes for every
+cluster, but the CronJobs name this cluster's tools image and repository. The
+user data of the
+[serving server](#how-the-hosting-set-reaches-the-builder), which carries the
+hosting set's inline manifests, has no room for them. They are CronJobs
+because a component's Job stays with the build and never reaches the
+repository, as
+[How a running cluster takes a release's components](#how-a-running-cluster-takes-a-releases-components)
+explains,
+while a CronJob reaches it like any other workload. A new cluster therefore
+runs them from its first release, as it does the telemetry Collector.
+
+Until the file lands, the block reads a running cluster that hosts the platform
+as not yet present, and names the missing `talos-secrets.asc` as the reason.
+It names beside it any component the release has not applied, such as the
+CronJobs' own. Once the file lands, the block returns its content as the
+output `talosSecrets`. A failed seal or push leaves its failed pod, which the
+node report carries as it carries the failed pod of every kit Job.
 
 ### How OpenBao's members take a new revision
 

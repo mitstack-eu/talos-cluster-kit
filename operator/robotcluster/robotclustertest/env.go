@@ -57,6 +57,10 @@ const (
 	egress       = "198.51.100.7"
 	// rounds bounds the subscribes a cluster gets to read present, each a minute after the last.
 	rounds = 240
+	// TalosSecretsFile is the file the Talos secrets CronJobs of a cluster that hosts the platform commit, and
+	// TalosSecretsMessage what Progress commits as it.
+	TalosSecretsFile    = robotcluster.TalosSecretsFile
+	TalosSecretsMessage = "-----BEGIN PGP MESSAGE-----\n\ntalos secrets\n-----END PGP MESSAGE-----\n"
 )
 
 // Start is the fake clock's time when a test begins.
@@ -102,6 +106,8 @@ type Env struct {
 	// RolloutPastDeadline fails each rollout Job as Kubernetes fails one active past its deadline, which leaves no
 	// failed pod's message and changes no node.
 	RolloutPastDeadline bool
+	// NoTalosSecrets keeps the Talos secrets CronJobs of a cluster that hosts the platform from committing their file.
+	NoTalosSecrets bool
 	// Sealed names the OpenBao member, of openbao-0 to openbao-2, each later report of a cluster that hosts the platform
 	// reads sealed; the report of any other cluster lists no OpenBao member, since it runs none.
 	Sealed  string
@@ -264,6 +270,9 @@ func (e *Env) Progress() {
 	}
 	if _, held := e.GitHub.RepoFiles(e.Repo())[robotcluster.OpenBaoInitFile]; e.Params[robotcluster.ParamHostsPlatform] == "true" && e.GitHub.Exists(e.Repo()) && !held {
 		e.GitHub.Plant(e.Repo(), robotcluster.OpenBaoInitFile, "-----BEGIN PGP MESSAGE-----\n\n-----END PGP MESSAGE-----\n")
+	}
+	if _, held := e.GitHub.RepoFiles(e.Repo())[TalosSecretsFile]; e.Params[robotcluster.ParamHostsPlatform] == "true" && e.GitHub.Exists(e.Repo()) && !held && !e.NoTalosSecrets {
+		e.GitHub.Plant(e.Repo(), TalosSecretsFile, TalosSecretsMessage)
 	}
 	e.syncArgo()
 	if len(e.ByRole(controlplane.RoleNode)) == len(e.Plane().NodeLocations()) {

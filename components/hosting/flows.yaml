@@ -162,6 +162,35 @@ specs:
     - matchName: ssh.github.com
     toPorts:
     - ports: [{port: "443", protocol: TCP}]
+- description: "The Talos secrets seal Job reaches its own node's Talos API on 50000 and the API server, which takes its write to the one ConfigMap it may change, and nothing beyond the cluster."
+  endpointSelector:
+    matchLabels:
+      k8s:io.kubernetes.pod.namespace: mitstack-node
+      k8s:app.kubernetes.io/name: mitstack-talos-secrets-seal
+  egress:
+  - toEntities: [host]
+    toPorts:
+    - ports: [{port: "50000", protocol: TCP}]
+  - toEntities: [kube-apiserver]
+- description: "The Talos secrets push Job looks names up through Cilium's DNS proxy and reaches GitHub's SSH endpoint on 443 alone, which the gateway forwards."
+  endpointSelector:
+    matchLabels:
+      k8s:io.kubernetes.pod.namespace: mitstack-node
+      k8s:app.kubernetes.io/name: mitstack-talos-secrets-push
+  egress:
+  - toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: kube-system
+        k8s:k8s-app: kube-dns
+    toPorts:
+    - ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]
+      rules:
+        dns:
+        - matchPattern: "*"
+  - toFQDNs:
+    - matchName: ssh.github.com
+    toPorts:
+    - ports: [{port: "443", protocol: TCP}]
 - description: "OpenBao's rollout Job reaches the API server alone, which serves its reads and evictions and runs its reads inside a member, so it needs no flow to OpenBao."
   endpointSelector:
     matchLabels:

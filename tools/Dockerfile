@@ -28,6 +28,7 @@ COPY components/ components/
 COPY internal/ internal/
 COPY nodeconfig/ nodeconfig/
 COPY openbaoinit/ openbaoinit/
+COPY talossecrets/ talossecrets/
 COPY tools/tools.go tools/tools.env tools/jq.env tools/scan.env tools/crun.env tools/
 RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -ldflags="-s -w" -o /machine-config ./cmd/machine-config
 COPY cmd/package-cache/ cmd/package-cache/

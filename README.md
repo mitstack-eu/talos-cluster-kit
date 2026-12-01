@@ -50,7 +50,7 @@ the order a block uses them.
 
 | Package | What it does | Main entry points |
 |---|---|---|
-| `components` | Holds the pinned component set: Cilium, the custom resource definition (CRD) of Cilium's cluster-wide policy, Argo CD, the policy that keeps pods from Hetzner's metadata service at `169.254.169.254`, Istio's ambient mesh with its mesh-wide mutual TLS policy and the mesh probe's target, Kyverno with the admission policies [How a cluster isolates each app](#how-a-cluster-isolates-each-app) lists, the CloudNativePG operator with the database-slice policy, the local path provisioner behind the default StorageClass, and the node-local OpenTelemetry Collector. It also holds the boot set of a cluster that hosts the platform, and the telemetry Collector of a cluster that requires an OTLP backend, which [ships its events, metrics and app logs](#how-a-cluster-ships-its-events-metrics-and-app-logs). It renders the CoreDNS Deployment that [keeps a replica in each location](#how-coredns-keeps-a-replica-in-each-location), and the Jobs that [save the cluster's etcd and OpenBao snapshots](#how-a-cluster-saves-its-etcd-and-openbao-snapshots) to a backup bucket. It renders OpenBao's setup Job, an hourly CronJob that [keeps OpenBao's policies and roles](#how-openbaos-policies-and-roles-are-kept) at the declared set. It also seals the root token an owner hands that Job once, OpenBao's token that holds every right, to the cluster's Sealed Secrets certificate, so only the cluster can open it | `Default`, `Hosting`, `HostingServed`, `Set.PublishingIngress`, `Manifest` (whose `Name` is a component's name), `Set.Images`, `LogCollector`, `Set.TelemetryCollector`, `TelemetryExport`, `CoreDNS`, `TalosSecrets`, `ParseImage`, `Set.Snapshots`, `SnapshotTarget`, `HeldSnapshotKey`, `CheckBucket`, `Set.OpenBaoSetup`, `SealRootToken` |
+| `components` | Holds the pinned component set: Cilium, the custom resource definition (CRD) of Cilium's cluster-wide policy, Argo CD, the policy that keeps pods from Hetzner's metadata service at `169.254.169.254`, Istio's ambient mesh with its mesh-wide mutual TLS policy and the mesh probe's target, Kyverno with the admission policies [How a cluster isolates each app](#how-a-cluster-isolates-each-app) lists, the CloudNativePG operator with the database-slice policy, the local path provisioner behind the default StorageClass, the approver of each kubelet's serving certificate, and the node-local OpenTelemetry Collector. It also holds the boot set of a cluster that hosts the platform, and the telemetry Collector of a cluster that requires an OTLP backend, which [ships its events, metrics and app logs](#how-a-cluster-ships-its-events-metrics-and-app-logs). It renders the CoreDNS Deployment that [keeps a replica in each location](#how-coredns-keeps-a-replica-in-each-location), and the Jobs that [save the cluster's etcd and OpenBao snapshots](#how-a-cluster-saves-its-etcd-and-openbao-snapshots) to a backup bucket. It renders OpenBao's setup Job, an hourly CronJob that [keeps OpenBao's policies and roles](#how-openbaos-policies-and-roles-are-kept) at the declared set. It also seals the root token an owner hands that Job once, OpenBao's token that holds every right, to the cluster's Sealed Secrets certificate, so only the cluster can open it | `Default`, `Hosting`, `HostingServed`, `Set.PublishingIngress`, `Manifest` (whose `Name` is a component's name), `Set.Images`, `LogCollector`, `Set.TelemetryCollector`, `TelemetryExport`, `CoreDNS`, `TalosSecrets`, `ParseImage`, `Set.Snapshots`, `SnapshotTarget`, `HeldSnapshotKey`, `CheckBucket`, `Set.OpenBaoSetup`, `SealRootToken` |
 | `nodeconfig` | Renders a control-plane node's or a worker node's machine configuration with Talos's own `machinery` module and validates it against Talos's schema | `Render`, `RenderWorker`, `Rerender`, `Cluster`, `Node`, `NewSecrets`, `ParseSecrets`, `Secrets.AdminTalosconfig` |
 | `image` | Runs imager, Sidero Labs' open-source image builder, with the `hcloud` or the `metal` profile, and discards its output | `Run`, `Build` |
 | `mirror` | Lists every image the nodes pull, each by digest | `List`, `Render` |
@@ -1441,9 +1441,10 @@ where the last row says.
 |---|---|---|
 | DNS and time | Every node asks Hetzner's resolvers `185.12.64.1` and `185.12.64.2` and syncs from `ntp1.hetzner.de`, `ntp2.hetzner.com` and `ntp3.hetzner.net`, and Sidero's discovery service is off | `resolverDocument`, `timeSyncDocument` in `nodeconfig/documents.go` |
 | Images | `docker.io`, `factory.talos.dev`, `ghcr.io`, `public.ecr.aws`, `quay.io` and `registry.k8s.io` go to every gateway's mirror in turn, with no fallback to the public registry. `factory.talos.dev` serves the installer of each platform `tools.Installers` pins, which a Talos upgrade pulls | `mirrorDocuments` |
-| Components | Cilium, its policy CRD, Argo CD, Kyverno, the CloudNativePG operator, the local path provisioner and Istio's four charts come from the first gateway over TLS. The metadata policy, the four admission policies, the `cnpg-system` and `local-path-storage` namespaces, the database-slice policy, the provisioner's flow policy, the mesh's policies and the Collector sit in the configuration | `manifestDocuments` |
+| Components | Cilium, its policy CRD, Argo CD, Kyverno, the CloudNativePG operator, the local path provisioner, Istio's four charts, the mesh probe's target and the kubelet serving certificate approver come from the first gateway over TLS. The metadata policy, the four admission policies, the `cnpg-system` and `local-path-storage` namespaces, the database-slice policy, the provisioner's flow policy, the mesh's policies and the Collector sit in the configuration | `manifestDocuments` |
 | Logs | Talos sends service and kernel logs to the node-local Collector on `127.0.0.1`, which exports them over OTLP with TLS verified. A cluster whose `Logs` is the zero `LogExport` runs no Collector and keeps its logs on the node | `adaptV1Alpha1`, `kernelLogDocument`, `components.LogCollector` |
 | Networking | Flannel and kube-proxy are off, since Cilium replaces both, and etcd and the kubelet bind to the private network | `adapt` |
+| Kubelet serving certificate | Every kubelet sets `serverTLSBootstrap: true`, so it asks the cluster to sign the certificate it serves on port 10250 rather than signing one itself. [How the Collector verifies each kubelet](#how-the-collector-verifies-each-kubelet) says why | `kubeletSettings` in `nodeconfig/documents.go` |
 | Default route | A Cloud node keeps DHCP on `eth0` and routes everything outside the network through Hetzner's router at the network's first address. The block's network route of `0.0.0.0/0` then carries that traffic to the gateway. Hetzner's DHCP gives the node no default route, and Talos runs no default DHCP on a link that has a `LinkConfig`. A dedicated node with a vSwitch routes through the vSwitch gateway instead | `routeDocuments`, `vswitchDocuments` |
 | Talos API from pods | Only pods in `mitstack-node` may hold a Talos identity, with `os:admin`, `os:etcd:backup` or `os:reader` | `talosAPIAccessDocument` |
 | Disk encryption | `STATE` and `EPHEMERAL` are LUKS2 volumes, each under a key Talos derives from the node's UUID and the volume's name. `EPHEMERAL`'s key also takes the random salt its node's `STATE` holds. Talos 1.14's disk image holds neither volume, so every node formats and encrypts both on its first boot, under its own UUID and its own salt. The keys protect a disk that leaves its server, and not against whoever holds the Hetzner project's token | `systemVolumeDocuments` |
@@ -1476,7 +1477,7 @@ The order runs in five groups.
 | Cluster reporting | The node report, the cluster tokens and the Collector | A component that never starts still leaves the platform its report |
 | Components and policies | Every other component, policy, key and volume | No object here waits on a webhook but Istio's, whose pod runs outside the mesh |
 | What a webhook validates | external-secrets and trust-manager, whose charts hold cert-manager objects, then `mitstack-hosting-tls` and the Barman Cloud plugin, which holds two Certificates and their Issuer | cert-manager's and trust-manager's webhooks answer only once their pods run |
-| Later manifests | The topology labeller, `mitstack-require-image-digest`, the signature policy, the telemetry Collector, the runner pool's manifests, `mitstack-generate-database-peers`, the report's and lease job's rights over their finished Jobs and Kyverno's access for the database peers, in the order they joined | At the end a new manifest changes no other manifest's `TalosName`, so no gateway's list changes for it |
+| Later manifests | The topology labeller, `mitstack-require-image-digest`, the signature policy, the telemetry Collector, the runner pool's manifests, `mitstack-generate-database-peers`, the report's and lease job's rights over their finished Jobs, Kyverno's access for the database peers and the kubelet serving certificate approver, in the order they joined | At the end a new manifest changes no other manifest's `TalosName`, so no gateway's list changes for it |
 
 A new manifest takes a place in `applyOrder`, since `TalosName` panics on one
 it leaves out. `TestBuilder_TalosAppliesEveryObjectAWebhookInterceptsAfterTheWebhookTheMeshAndTheNodeReport`
@@ -3375,6 +3376,45 @@ The Collector reads its configuration only when it starts. Each copy's pod
 template therefore carries the sha256 of that copy's configuration in the
 annotation `mitstack.dev/config-sha256`, so a release that changes a copy's
 configuration restarts that copy, and a release that leaves it alone does not.
+
+### How the Collector verifies each kubelet
+
+The node copy reads its kubelet's metrics over HTTPS and checks the kubelet's
+certificate against the cluster's own certificate authority, the one its
+service-account token comes with. It never skips that check and trusts no
+other authority. A kubelet left alone signs its own certificate, under an
+authority only it knows and naming its host name alone, so the node copy
+refuses every scrape with a certificate error and sends none of the node's
+metrics.
+
+Each kubelet therefore asks the cluster to sign its certificate instead:
+
+1. Its `KubeletConfig` sets `serverTLSBootstrap: true`, which the
+   [configuration table](#what-the-configuration-holds) lists.
+2. The kubelet sends a certificate signing request for its host name and
+   addresses under the `kubernetes.io/kubelet-serving` signer. Kubernetes
+   itself approves no such request.
+3. The approver, `kubelet-serving-cert-approver` in `kube-system`, approves a
+   request whose subject is the node that sent it. It leaves unapproved one
+   that names another node, or one sent by anything other than a node.
+4. The controller manager signs the approved request with the cluster's
+   authority, and the kubelet serves the signed certificate from then on.
+
+The approver is the alex1989hu/kubelet-serving-cert-approver release 0.12.1,
+pinned to the image digest its release workflow's keyless signature covers.
+It runs on the control plane and comes from the gateway like the other
+served components, so a cluster runs it whether or not it requires an OTLP
+backend. It checks that a request asks for at least one host name or address,
+but not that each address belongs to the node. A node can therefore ask for,
+and get, a certificate naming another node's address.
+
+`TestCollector_RefusesAKubeletServingTheCertificateItSignedItselfWithACertificateErrorAndSendsNoneOfItsMetrics`
+and
+`TestCollector_SendsTheNodesKubeletMetricsFromAKubeletServingACertificateTheClustersAuthoritySigned`
+in `collector_test.go` run the pinned Collector against a stand-in kubelet
+with each kind of certificate.
+`TestAPIServer_TheApproverApprovesANodesOwnServingRequestAndLeavesOneNamingAnotherNodeOrFromNoNodeUnapproved`
+in `apiserver_test.go` runs the approver's image against a real API server.
 
 ### What the cluster copy scrapes
 

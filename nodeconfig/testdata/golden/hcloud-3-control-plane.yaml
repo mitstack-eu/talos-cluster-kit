@@ -521,6 +521,16 @@ name: 27-mitstack-mesh-probe
 url: https://10.0.0.2/manifests/27-mitstack-mesh-probe.yaml
 ---
 apiVersion: v1alpha1
+kind: KubeExternalManifestConfig
+name: 16-mitstack-ambient-probes
+url: https://10.0.0.2/manifests/16-mitstack-ambient-probes.yaml
+---
+apiVersion: v1alpha1
+kind: KubeExternalManifestConfig
+name: 25-mitstack-mesh-argocd
+url: https://10.0.0.2/manifests/25-mitstack-mesh-argocd.yaml
+---
+apiVersion: v1alpha1
 kind: KubeInlineManifestConfig
 name: 28-mitstack-metadata-block
 manifest: |
@@ -736,25 +746,6 @@ manifest: |
 ---
 apiVersion: v1alpha1
 kind: KubeInlineManifestConfig
-name: 16-mitstack-ambient-probes
-manifest: |
-    # Istio's CNI agent rewrites the source of the kubelet's health probes to 169.254.7.127, which Cilium does not read as
-    # the node, so a default-deny namespace would drop them. Default deny stays off, so this opens that one source alone.
-    apiVersion: cilium.io/v2
-    kind: CiliumClusterwideNetworkPolicy
-    metadata:
-      name: mitstack-ambient-probes
-    spec:
-      endpointSelector: {}
-      enableDefaultDeny:
-        egress: false
-        ingress: false
-      ingress:
-      - fromCIDR:
-        - 169.254.7.127/32
----
-apiVersion: v1alpha1
-kind: KubeInlineManifestConfig
 name: 26-mitstack-mesh-cloudnative-pg
 manifest: |
     # The API server holds no workload identity, so the operator's webhook port alone takes its calls without one.
@@ -801,91 +792,6 @@ manifest: |
         to:
         - operation:
             notPorts: ["8000"]
----
-apiVersion: v1alpha1
-kind: KubeInlineManifestConfig
-name: 25-mitstack-mesh-argocd
-manifest: |
-    # Argo CD's chart admits each call to the repo server and Redis on its own port, and in the mesh that call arrives on
-    # ztunnel's port 15008, so these admit 15008 from the same pods.
-    apiVersion: networking.k8s.io/v1
-    kind: NetworkPolicy
-    metadata:
-      name: mitstack-argocd-repo-server-mesh
-      namespace: argocd
-    spec:
-      podSelector:
-        matchLabels:
-          app.kubernetes.io/instance: argocd
-          app.kubernetes.io/name: argocd-repo-server
-      policyTypes: [Ingress]
-      ingress:
-      - from:
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/instance: argocd
-              app.kubernetes.io/name: argocd-server
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/instance: argocd
-              app.kubernetes.io/name: argocd-application-controller
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/instance: argocd
-              app.kubernetes.io/name: argocd-notifications-controller
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/instance: argocd
-              app.kubernetes.io/name: argocd-applicationset-controller
-        ports:
-        - port: 15008
-          protocol: TCP
-    ---
-    apiVersion: networking.k8s.io/v1
-    kind: NetworkPolicy
-    metadata:
-      name: mitstack-argocd-redis-mesh
-      namespace: argocd
-    spec:
-      podSelector:
-        matchLabels:
-          app.kubernetes.io/instance: argocd
-          app.kubernetes.io/name: argocd-redis
-      policyTypes: [Ingress]
-      ingress:
-      - from:
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/instance: argocd
-              app.kubernetes.io/name: argocd-server
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/instance: argocd
-              app.kubernetes.io/name: argocd-repo-server
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/instance: argocd
-              app.kubernetes.io/name: argocd-application-controller
-        ports:
-        - port: 15008
-          protocol: TCP
-    ---
-    # The telemetry Collector in kube-system holds no workload identity, so the application controller's metrics port alone
-    # takes a call without one.
-    apiVersion: security.istio.io/v1
-    kind: PeerAuthentication
-    metadata:
-      name: mitstack-argocd-controller-metrics
-      namespace: argocd
-    spec:
-      selector:
-        matchLabels:
-          app.kubernetes.io/name: argocd-application-controller
-      mtls:
-        mode: STRICT
-      portLevelMtls:
-        8082:
-          mode: PERMISSIVE
 ---
 apiVersion: v1alpha1
 kind: KubeInlineManifestConfig

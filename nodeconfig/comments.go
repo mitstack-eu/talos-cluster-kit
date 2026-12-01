@@ -1,13 +1,62 @@
 package nodeconfig
 
-import "strings"
+import (
+	"bufio"
+	"bytes"
+	"errors"
+	"io"
+	"slices"
+	"strings"
+
+	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
+)
+
+// carried is manifest as a node configuration carries it: stripped when every document Talos applies decodes to the
+// same value stripped, and whole otherwise, since a comment costs a node only bytes.
+func carried(manifest string, strip func(string) string) string {
+	stripped := strip(manifest)
+	want, err := applied(manifest)
+	if err != nil {
+		return manifest
+	}
+	got, err := applied(stripped)
+	if err != nil || !slices.EqualFunc(want, got, bytes.Equal) {
+		return manifest
+	}
+	return stripped
+}
+
+// applied is each document of manifest Talos applies, as JSON, read the way Talos v1.14.4's SetYAML reads it.
+func applied(manifest string) ([][]byte, error) {
+	reader := k8syaml.NewYAMLReader(bufio.NewReader(strings.NewReader(manifest)))
+	var docs [][]byte
+	for {
+		doc, err := reader.Read()
+		if errors.Is(err, io.EOF) {
+			return docs, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if doc = bytes.TrimSpace(doc); len(doc) == 0 {
+			continue
+		}
+		data, err := k8syaml.ToJSON(doc)
+		if err != nil {
+			return nil, err
+		}
+		if string(data) != "null" && string(data) != "{}" {
+			docs = append(docs, data)
+		}
+	}
+}
 
 // withoutComments is manifest without its YAML comments, every other byte as it was. A document whose block scalar a
 // dropped comment kept whole ends with the document end marker instead, since Talos trims each document before it
 // decodes it.
 func withoutComments(manifest string) string {
 	var out strings.Builder
-	var s commentScanner
+	s := commentScanner{prev: -1}
 	for line := range strings.Lines(manifest) {
 		s.line(&out, line)
 	}
@@ -18,18 +67,25 @@ func withoutComments(manifest string) string {
 type commentScanner struct {
 	quote   byte // the quote an unclosed quoted scalar opened, or 0
 	flow    int  // how many flow collections are open
+	plain   bool // whether the last line kept ended inside a plain scalar
+	prev    int  // the indentation the next line exceeds when it holds a block scalar's header alone or plain text
 	block   bool // whether the lines that follow may belong to a block scalar
 	parent  int  // the indentation a block scalar's lines exceed
+	content int  // the indentation of a block scalar's lines, or -1 until its first line that is not blank
+	keep    bool // whether that block scalar keeps its trailing line breaks
 	inBlock bool // whether the last line kept that is not blank belongs to a block scalar
 	dropped bool // whether a comment line was dropped after that line
 }
 
 func (s *commentScanner) line(out *strings.Builder, line string) {
-	body := strings.TrimRight(line, "\n")
+	body := strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
 	text := strings.TrimLeft(body, " ")
 	indent := len(body) - len(text)
 	marker := isMarker(body)
-	if s.block && !marker && (text == "" || indent > s.parent) {
+	if s.block && !marker && text != "" && s.content < 0 && indent > s.parent {
+		s.content = indent
+	}
+	if s.block && !marker && (text == "" || s.content >= 0 && indent >= s.content) {
 		out.WriteString(line)
 		if text != "" {
 			s.inBlock, s.dropped = true, false
@@ -40,26 +96,33 @@ func (s *commentScanner) line(out *strings.Builder, line string) {
 	if s.quote == 0 {
 		switch {
 		case text == "":
-			out.WriteString(line)
+			// A blank line after a comment that ended a kept block scalar is no part of its value.
+			if !s.inBlock || !s.dropped || !s.keep {
+				out.WriteString(line)
+			}
 			return
 		case text[0] == '#':
-			s.dropped = true
+			s.dropped, s.plain = true, false
 			return
 		case marker && strings.HasPrefix(body, "---"):
 			s.end(out)
 		}
 	}
-	from, parent := indent, indent
-	if marker {
-		from, parent = 3, -1
+	var cut int
+	switch {
+	case s.plain && s.quote == 0 && s.flow == 0 && indent > s.prev:
+		cut = commentAt(body, indent)
+		s.plain = cut == len(body)
+	case marker:
+		cut = s.scan(body, 3, -1)
+	default:
+		cut = s.scan(body, indent, indent)
 	}
-	cut, header, parent := s.scan(body, from, parent)
 	if cut < len(body) {
 		line = strings.TrimRight(body[:cut], " \t") + line[len(body):]
 	}
 	out.WriteString(line)
 	s.inBlock, s.dropped = false, false
-	s.block, s.parent = header, parent
 }
 
 // end closes a document, with the end marker where a dropped comment kept its last block scalar whole.
@@ -67,13 +130,28 @@ func (s *commentScanner) end(out *strings.Builder) {
 	if s.inBlock && s.dropped {
 		out.WriteString("...\n")
 	}
-	*s = commentScanner{}
+	*s = commentScanner{prev: -1}
 }
 
-// scan reads body from from on, parent being the indentation of the node a block scalar opened there belongs to. It
-// returns where a comment begins, or len(body), whether the line opens a block scalar and that scalar's parent.
-func (s *commentScanner) scan(body string, from, parent int) (cut int, header bool, blockParent int) {
-	token := s.quote == 0
+// scan reads body from from on, parent being the indentation of the line's first node, and returns where a comment
+// begins, or len(body).
+func (s *commentScanner) scan(body string, from, parent int) int {
+	token := s.quote == 0 // whether the next character starts a token
+	set := false          // whether a node on this line set parent
+	value := false        // whether a mapping's value indicator came before the next token
+	props := -1           // where the next node's tag or anchor began
+	closed := -1          // where a ':' may follow a quoted scalar or a flow collection with no space between
+	owner := parent       // the indentation a plain scalar's next lines exceed
+	s.plain = false
+	start := func(i int) {
+		if s.flow == 0 && !value {
+			parent, set = i, true
+			if props >= 0 {
+				parent = props
+			}
+		}
+		props = -1
+	}
 	for i := from; i < len(body); i++ {
 		c := body[i]
 		switch {
@@ -81,54 +159,82 @@ func (s *commentScanner) scan(body string, from, parent int) (cut int, header bo
 			if c == '\\' {
 				i++
 			} else if c == '"' {
-				s.quote = 0
+				s.quote, closed = 0, i+1
 			}
 		case s.quote == '\'':
 			if c == '\'' && i+1 < len(body) && body[i+1] == '\'' {
 				i++
 			} else if c == '\'' {
-				s.quote = 0
+				s.quote, closed = 0, i+1
 			}
 		case c == '#' && (i == 0 || body[i-1] == ' ' || body[i-1] == '\t'):
-			return i, false, parent
+			s.prev, s.plain = parent, false
+			return i
 		case c == ' ' || c == '\t':
 		case token && (c == '|' || c == '>'):
-			rest := strings.TrimLeft(body[i+1:], "+-123456789")
+			indicators := body[i+1:]
+			rest := strings.TrimLeft(indicators, "+-123456789")
 			trimmed := strings.TrimLeft(rest, " \t")
 			if trimmed == "" || trimmed[0] == '#' && len(trimmed) < len(rest) {
-				return len(body) - len(trimmed), true, parent
+				if !set {
+					parent = s.prev
+				}
+				s.open(parent, indicators[:len(indicators)-len(rest)])
+				return len(body) - len(trimmed)
 			}
 			token = false
 		case token && (c == '"' || c == '\''):
+			start(i)
 			s.quote, token = c, false
-			if s.flow == 0 {
-				parent = i
-			}
 		case token && (c == '[' || c == '{'):
 			s.flow++
-		case token && (c == '-' || c == '?' || c == ':') && separated(body, i+1):
-			if c == '-' {
-				parent = i
+		case token && (c == '-' || c == '?' || c == ':' && !set) && separated(body, i+1):
+			if s.flow == 0 {
+				parent, set, value = i, true, false
 			}
 		case token && (c == '&' || c == '!'):
+			if props < 0 {
+				props = i
+			}
 			for i+1 < len(body) && body[i+1] != ' ' && body[i+1] != '\t' {
 				i++
 			}
 		case s.flow > 0 && (c == ']' || c == '}'):
 			s.flow--
-			token = false
+			token, closed = false, i+1
 		case s.flow > 0 && c == ',':
 			token = true
 		case token:
-			token = false
-			if s.flow == 0 {
-				parent = i
-			}
-		case c == ':' && (separated(body, i+1) || s.flow > 0 && strings.IndexByte(",]}", body[i+1]) >= 0):
-			token = true
+			owner = parent
+			start(i)
+			token, s.plain = false, s.flow == 0
+		case c == ':' && (separated(body, i+1) || i == closed || s.flow > 0 && strings.IndexByte(",]}", body[i+1]) >= 0):
+			token, value, s.plain = true, s.flow == 0, false
 		}
 	}
-	return len(body), false, parent
+	s.prev = parent
+	if s.plain {
+		s.prev = owner
+	}
+	return len(body)
+}
+
+// open starts a block scalar whose lines exceed parent, under the indicators that follow its '|' or '>'.
+func (s *commentScanner) open(parent int, indicators string) {
+	s.block, s.parent, s.content, s.keep = true, parent, -1, strings.Contains(indicators, "+")
+	if digits := strings.Trim(indicators, "+-"); digits != "" {
+		s.content = parent + int(digits[0]-'0')
+	}
+}
+
+// commentAt is where a comment begins in body after from, or len(body).
+func commentAt(body string, from int) int {
+	for i := from + 1; i < len(body); i++ {
+		if body[i] == '#' && (body[i-1] == ' ' || body[i-1] == '\t') {
+			return i
+		}
+	}
+	return len(body)
 }
 
 // separated reports whether body ends at i or holds a space or tab there, which ends an indicator.

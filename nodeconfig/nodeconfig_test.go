@@ -223,6 +223,34 @@ func TestInlineManifests_CarriesAManifestWithoutItsYAMLCommentsAndKeepsEveryValu
 	assert.Empty(t, testutil.InlineFaults(t, manifest.Bytes, []byte(carried)), "the manifest a node carries")
 }
 
+func TestInlineManifests_CarriesEachYAMLFormWithoutItsCommentsAndWithTheSameValues(t *testing.T) {
+	for name, form := range map[string]string{
+		"a block scalar on the line after its key":              "key:\n  |\n  # c\n  text\nz: 1\n",
+		"a tag before a key":                                    "!!str t2: |+2 # header\n  # c\n  text\nz: 1\n",
+		"a kept block scalar with a blank line after a comment": "a: |+\n  x\n# c\n\nb: 1\n",
+		"CRLF line endings":                                     "a: 1 # c\r\nb: |\r\n  x\r\n# c\r\n",
+		"a JSON-style flow mapping":                             "a: {\"k\":\"v # c\"}\nb: 1\n",
+		"a plain scalar whose next line opens with a quote":     "a: foo\n  'til end\nb: 'x # y'\n",
+		"a comment between a block scalar's key and its text":   "a:\n  b: |\n      x\n    # c\n  z: 1\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			manifest := components.Manifest{Name: "mitstack-metadata-block", Path: "form.yaml", Bytes: []byte(form)}
+			config, err := nodeconfig.InlineManifests([]components.Manifest{manifest})
+			require.NoError(t, err)
+			carried := testutil.Kind(testutil.Documents(t, config), "KubeInlineManifestConfig")[0]["manifest"].(string)
+			assert.Empty(t, testutil.InlineFaults(t, manifest.Bytes, []byte(carried)))
+		})
+	}
+}
+
+func TestCarried_CarriesTheManifestWholeWhenItsStrippedTextDecodesToAnythingElse(t *testing.T) {
+	manifest, right := "a: 1 # c\n---\nb: |\n  # kept\n", "a: 1\n---\nb: |\n  # kept\n"
+	for name, stripped := range map[string]string{"another value": "a: 1\n---\nb: |\n", "one document fewer": "a: 1\n", "text that is no YAML": "a: [1\n"} {
+		assert.Equal(t, manifest, nodeconfig.Carried(manifest, func(string) string { return stripped }), name)
+	}
+	assert.Equal(t, right, nodeconfig.Carried(manifest, func(string) string { return right }), "a strip that keeps every value")
+}
+
 func TestRender_CarriesEachInlineManifestAndTheLogCollectorWithoutYAMLCommentsAsTalosReadsTheirFiles(t *testing.T) {
 	cluster := testutil.NewCluster(t)
 	collector, err := components.LogCollector(cluster.Logs)

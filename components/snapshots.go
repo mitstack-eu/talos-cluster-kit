@@ -90,15 +90,22 @@ func CheckBucketKey(key string) error {
 	return nil
 }
 
-func (s SnapshotTarget) validate(subscription, toolsImage string) error {
-	bucketErr, regionErr, endpointErr := CheckBucket(s.Bucket, s.Region, s.Endpoint)
-	errs := []error{bucketErr, regionErr, endpointErr}
+// CheckSealedKey names each of SnapshotSecret's items that encrypted lacks or holds as no sealed value, or nil when
+// every item is there.
+func CheckSealedKey(encrypted map[string]string) error {
+	var errs []error
 	for _, item := range snapshotKeyItems {
-		sealed := s.EncryptedData[item]
+		sealed := encrypted[item]
 		if _, err := base64.StdEncoding.DecodeString(sealed); err != nil || sealed == "" {
 			errs = append(errs, fmt.Errorf("the backup bucket's sealed %s is no sealed value", item))
 		}
 	}
+	return errors.Join(errs...)
+}
+
+func (s SnapshotTarget) validate(subscription, toolsImage string) error {
+	bucketErr, regionErr, endpointErr := CheckBucket(s.Bucket, s.Region, s.Endpoint)
+	errs := []error{bucketErr, regionErr, endpointErr, CheckSealedKey(s.EncryptedData)}
 	if !fingerprint.MatchString(s.Fingerprint) {
 		errs = append(errs, fmt.Errorf("the backup bucket's key fingerprint %q is no SHA-256 in hex", s.Fingerprint))
 	}

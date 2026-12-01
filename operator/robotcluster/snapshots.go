@@ -106,16 +106,20 @@ func (g *githubAccess) withSnapshots(ctx context.Context, p controlplane.Plane, 
 		if err != nil {
 			return p, fmt.Errorf("reading the sealed backup bucket key in %s: %w", g.Repo.FullName(), err)
 		}
-		if kept.Fingerprint == target.Fingerprint {
+		// A held key missing an item or holding a malformed one is sealed again, since keeping it would refuse every
+		// later rendering.
+		if kept.Fingerprint == target.Fingerprint && components.CheckSealedKey(kept.EncryptedData) == nil {
 			target.EncryptedData = kept.EncryptedData
 			p.Snapshots = target
 			return p, nil
 		}
 	}
 	target.EncryptedData = map[string]string{}
-	for item, value := range map[string]string{components.SnapshotAccessKeyItem: b.accessKey, components.SnapshotSecretKeyItem: b.secretKey} {
-		if target.EncryptedData[item], err = components.SealValue([]byte(cert), components.SnapshotNamespace, components.SnapshotSecret, []byte(value)); err != nil {
-			return p, fmt.Errorf("sealing the backup bucket's %s: %w", item, err)
+	for _, key := range []struct{ item, value string }{
+		{components.SnapshotAccessKeyItem, b.accessKey}, {components.SnapshotSecretKeyItem, b.secretKey},
+	} {
+		if target.EncryptedData[key.item], err = components.SealValue([]byte(cert), components.SnapshotNamespace, components.SnapshotSecret, []byte(key.value)); err != nil {
+			return p, fmt.Errorf("sealing the backup bucket's %s: %w", key.item, err)
 		}
 	}
 	p.Snapshots = target

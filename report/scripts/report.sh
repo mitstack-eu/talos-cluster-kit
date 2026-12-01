@@ -876,6 +876,7 @@ body() {
     --arg report_namespace "${POD_NAMESPACE:-mitstack-node}" \
     --arg watcher_deployment "$watcher_deployment" \
     --argjson runs_watcher "$([ -n "${RUNNERS_NAMESPACE:-}" ] && echo true || echo false)" \
+    --arg runners_namespace "${RUNNERS_NAMESPACE:-}" \
     --from-file /dev/stdin <<'JQ'
     def talos_version: (.status.nodeInfo.osImage // "") | (try capture("^Talos \\((?<v>[^)]+)\\)").v catch null);
     def ready: [.status.conditions[]? | select(.type == "Ready") | .status == "True"] | any;
@@ -959,14 +960,16 @@ body() {
     def last_256_bytes: if type == "string" and utf8bytelength > 256 then .[-256:] | until(utf8bytelength <= 256; .[1:]) else . end;
     def failed_message: .state.terminated as $t
       | if $t != null and ($t.exitCode // 0) != 0 then {message: ($t.message // null | last_256_bytes)} else {} end;
-    # A runner pod's container that exited non-zero, in its current or its previous run, carries that exit. Its message
+    # A runner pod's container whose current run, or else its previous one, exited non-zero carries that exit. Its message
     # rides along only for a container the kit wrote, an init container, since the job writes the runner container's.
-    def failed_exit: [.state.terminated, .lastState.terminated | select(. != null and (.exitCode // 0) != 0)] | .[0];
+    def failed_exit: [.state.terminated // .lastState.terminated | select(. != null and (.exitCode // 0) != 0)] | .[0];
     def job_container_failure: failed_exit as $t
       | if $t == null then {} else {lastFailure: {exitCode: $t.exitCode, reason: ($t.reason // null), finishedAt: ($t.finishedAt // null)}} end;
     def kit_container_failure: failed_exit as $t | job_container_failure
       | if $t == null then . else .lastFailure.message = ($t.message // null | last_256_bytes) end;
-    def runs_a_job: any(.metadata.ownerReferences[]?; .controller == true and .kind == "EphemeralRunner");
+    # An app may run ARC in its own namespace, so only the kit's runners namespace holds the kit's runner pods.
+    def runs_a_job: .metadata.namespace == $runners_namespace
+      and any(.metadata.ownerReferences[]?; .controller == true and .kind == "EphemeralRunner");
     def qualified_name: "\(.metadata.namespace)/\(.metadata.name)";
     def restarts: {restartCount: (.restartCount // null), startedAt: (.state.running.startedAt // .state.terminated.startedAt // null)};
     # restarts_watched is whether the pod's controller is a DaemonSet whose containers carry their restarts.

@@ -2975,8 +2975,10 @@ the pod never takes its job, and the reason sits only in the daemon's log.
 The report therefore gives each container of a runner pod that exited with a
 code other than 0 a `lastFailure` member. It reads the exit from the
 container's current run when that run ended, and otherwise from its previous
-run. The `dind` container restarts in place after each failure, since it runs
-as a sidecar, so its failure usually sits in its previous run.
+run, so a container whose current run ended with 0 carries none. The `dind`
+container restarts in place after each failure, since it runs as a sidecar,
+so its failure usually sits in its previous run. A container that failed once
+and now runs again therefore still carries that failure.
 
 | Member of `lastFailure` | What it holds |
 |---|---|
@@ -2985,17 +2987,24 @@ as a sidecar, so its failure usually sits in its previous run.
 | `finishedAt` | When that run ended, or `null` |
 | `message` | For an init container alone, the last 256 bytes of the message Kubernetes kept, cut by `last_256_bytes`, or `null` when it kept none |
 
-An init container is one the kit writes, so its message is the kit's or the
-daemon's. The `runner` container prints whatever the job's steps print, so
-the report leaves its message out, as it leaves out an app's. With the runner
-inputs' switch `IsolateJobs` on, the `dind` container runs with
-`terminationMessagePolicy: FallbackToLogsOnError`. Kubernetes then keeps the
-tail of the daemon's log as its message.
+An init container is one the kit writes, so its message comes from the kit's
+command or the Docker daemon. The `runner` container prints whatever the
+job's steps print, so the report leaves its message out, as it leaves out an
+app's. The daemon's log can still name what a job asked of it, such as an
+image, and a job's container that mounts the daemon's termination file can
+write that file. No test checks that a daemon's message holds no secret.
+
+With the runner inputs' switch `IsolateJobs` on, the `dind` container runs
+with `terminationMessagePolicy: FallbackToLogsOnError`. Kubernetes then keeps
+the tail of the daemon's log as its message. With the switch off, the
+privileged daemon keeps the default policy, so its `message` reads `null`.
 
 A pod counts as a runner pod when its controller is an `EphemeralRunner`, the
-object ARC, GitHub's Actions Runner Controller, makes for each job. A running
-container that never failed, and every container of any other pod, carries no
-`lastFailure`. The daemon below, from the test's data, failed and waits to
+object ARC, GitHub's Actions Runner Controller, makes for each job, and its
+namespace is the one the report's `RUNNERS_NAMESPACE` names. An app may run
+ARC in a namespace of its own, and its pods carry no `lastFailure`. A running
+container that never failed, and every container of any other pod, carries
+none either. The daemon below, from the test's data, failed and waits to
 restart, and `...` marks where this example shortens its message:
 
 ```json
@@ -3007,7 +3016,7 @@ restart, and `...` marks where this example shortens its message:
 
 `failed_exit`, `job_container_failure`, `kit_container_failure` and
 `runs_a_job` in `report/scripts/report.sh` build the member.
-`TestReport_CarriesTheExitCodeReasonAndTimeOfEachFailedContainerOfARunnerPodNowOrOnItsLastRunWithTheKitContainersMessageAndNoneOfTheJobsOwn`
+`TestReport_CarriesTheExitCodeReasonAndTimeOfEachFailedContainerOfARunnerPodInTheRunnersNamespaceNowOrOnItsLastRunWithTheKitContainersMessageAndNoneOfTheJobsOwn`
 in `report/report_test.go` checks each case.
 
 ### How the report shows whether a password signs in to Argo CD

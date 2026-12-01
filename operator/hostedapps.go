@@ -11,7 +11,6 @@ import (
 	"github.com/mitstack-eu/block-kit/observe"
 )
 
-// reportedNamespaceKind is the kind the node report gives a Namespace among its subscriptionResources.
 const reportedNamespaceKind = "namespace"
 
 // ReportedHostedApps is a LogsReader's HostedApps that reads the cluster's newest node report and lists each

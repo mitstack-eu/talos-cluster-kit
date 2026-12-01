@@ -2111,7 +2111,7 @@ explains. The policies judge each of them.
 
 | Namespace | What runs there | Why the pod policies skip it |
 |---|---|---|
-| `kube-system` | Kubernetes' own components, Cilium (the network plugin), CoreDNS, Sealed Secrets, the CronJob that calls the mesh probe from outside the mesh and the daily security scan | Their images come from upstream registries and the scan reads node directories |
+| `kube-system` | Kubernetes' own components, Cilium (the network plugin), CoreDNS, Sealed Secrets, the CronJob that calls the mesh probe from outside the mesh, the daily security scan and the kubelet serving certificate approver | Their images come from upstream registries and the scan reads node directories |
 | `kube-public` | Nothing; Kubernetes creates the namespace | Every cluster has it, and the other policies skip it too |
 | `kube-node-lease` | Nothing; Kubernetes keeps node leases in it | Every cluster has it, and the other policies skip it too |
 | `argocd` | Argo CD | Its images come from `quay.io`, and a refusal would stop it applying the cluster |
@@ -3405,8 +3405,9 @@ pinned to the image digest its release workflow's keyless signature covers.
 It runs on the control plane and comes from the gateway like the other
 served components, so a cluster runs it whether or not it requires an OTLP
 backend. It checks that a request asks for at least one host name or address,
-but not that each address belongs to the node. A node can therefore ask for,
-and get, a certificate naming another node's address.
+but not that each host name or address belongs to the node. A node can
+therefore ask for, and get, a certificate naming another node's address or
+host name.
 
 `TestCollector_RefusesAKubeletServingTheCertificateItSignedItselfWithACertificateErrorAndSendsNoneOfItsMetrics`
 and

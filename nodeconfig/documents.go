@@ -88,9 +88,8 @@ const (
 // systemReserved unset so that Talos fills in the CPU reservation the kubelet needs before it takes this policy.
 const staticCPUManagerPolicy = "static"
 
-// kubeletSettings are the KubeletConfiguration keys every node sets, with those of a cluster that runs CI jobs. Each
-// kubelet asks the cluster to sign its serving certificate rather than signing one itself, so a client holding the
-// cluster's authority verifies it.
+// kubeletSettings have each kubelet ask the cluster to sign its serving certificate, so a client holding the cluster's
+// authority verifies it, beside the settings of a cluster that runs CI jobs.
 func (c Cluster) kubeletSettings(role machine.Type) map[string]any {
 	settings := map[string]any{"serverTLSBootstrap": true}
 	if c.RunsCIJobs {

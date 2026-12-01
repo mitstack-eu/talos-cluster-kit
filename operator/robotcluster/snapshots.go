@@ -82,8 +82,8 @@ func (b backupBucket) fingerprint(certPEM, subscription string) string {
 }
 
 // withSnapshots has the plane save its snapshots to b, with b's key sealed to the Sealed Secrets certificate the cluster
-// repository holds, and keeps the sealed key the repository's snapshots hold while the fingerprint matches, since
-// sealing draws new values each time and would change the release on every call.
+// repository holds, and keeps the sealed key the repository's snapshots hold while the fingerprint matches and every
+// item is a sealed value, since sealing draws new values each time and would change the release on every call.
 func (g *githubAccess) withSnapshots(ctx context.Context, p controlplane.Plane, b backupBucket) (controlplane.Plane, error) {
 	if !b.bound() {
 		return p, nil

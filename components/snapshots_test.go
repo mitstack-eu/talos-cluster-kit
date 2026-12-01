@@ -49,7 +49,7 @@ func snapshotTarget(t *testing.T) components.SnapshotTarget {
 	secret, err := components.SealValue(certPEM, components.SnapshotNamespace, components.SnapshotSecret, []byte(snapshotSecretKey))
 	require.NoError(t, err)
 	return components.SnapshotTarget{Bucket: snapshotBucket, Region: snapshotRegion, Endpoint: snapshotEndpoint,
-		SealedAccessKey: access, SealedSecretKey: secret, Fingerprint: strings.Repeat("ab", 32)}
+		EncryptedData: map[string]string{"accessKey": access, "secretKey": secret}, Fingerprint: strings.Repeat("ab", 32)}
 }
 
 func snapshotDocs(t *testing.T, set components.Set, target components.SnapshotTarget) []map[string]any {
@@ -111,7 +111,7 @@ func TestSnapshots_ASetRunningOpenBaoRendersAnHourlyEtcdAndOpenBaoJobEachUnderIt
 	}
 	sealed := testutil.Named(t, docs, "SealedSecret", components.SnapshotSecret)
 	assert.Equal(t, components.SnapshotNamespace, testutil.Field(t, sealed, "metadata", "namespace"))
-	assert.Equal(t, map[string]any{"accessKey": target.SealedAccessKey, "secretKey": target.SealedSecretKey},
+	assert.Equal(t, map[string]any{"accessKey": target.EncryptedData["accessKey"], "secretKey": target.EncryptedData["secretKey"]},
 		testutil.Field(t, sealed, "spec", "encryptedData"), "the bucket's key, sealed to the cluster")
 	assert.Equal(t, target.Fingerprint, testutil.Field(t, sealed, "metadata", "annotations", components.SnapshotFingerprintAnnotation),
 		"the fingerprint a later rendering keeps the sealed key by")
@@ -145,8 +145,8 @@ func TestSnapshots_RefusesATargetTheJobsCannotRunWith(t *testing.T) {
 		"an endpoint with a path":                   {change: func(s *components.SnapshotTarget) { s.Endpoint = "https://s3.fr-par.scw.cloud/other" }, says: "endpoint"},
 		"an endpoint with a fragment":               {change: func(s *components.SnapshotTarget) { s.Endpoint = "https://s3.fr-par.scw.cloud#other" }, says: "endpoint"},
 		"a region that is no region name":           {change: func(s *components.SnapshotTarget) { s.Region = "fr par" }, says: "region"},
-		"no sealed access key":                      {change: func(s *components.SnapshotTarget) { s.SealedAccessKey = "" }, says: "access key"},
-		"a sealed secret key that is no base64":     {change: func(s *components.SnapshotTarget) { s.SealedSecretKey = "not base64!" }, says: "secret key"},
+		"no sealed access key":                      {change: func(s *components.SnapshotTarget) { delete(s.EncryptedData, "accessKey") }, says: "accessKey"},
+		"a sealed secret key that is no base64":     {change: func(s *components.SnapshotTarget) { s.EncryptedData["secretKey"] = "not base64!" }, says: "secretKey"},
 		"a fingerprint that is no SHA-256 in hex":   {change: func(s *components.SnapshotTarget) { s.Fingerprint = "abc" }, says: "fingerprint"},
 		"a subscription no prefix can hold":         {subscription: "sub/../other", says: "subscription"},
 		"a tools image that is not named by digest": {image: "ghcr.io/mitstack-eu/talos-tools:v0.1.0", says: "tools image"},

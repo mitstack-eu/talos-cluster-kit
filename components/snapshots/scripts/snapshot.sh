@@ -6,6 +6,7 @@
 #   MITSTACK_BUCKET_KEY_DIR=<dir holding accessKey and secretKey> snapshot.sh
 # It exists so a lost cluster's etcd and OpenBao can be restored from a copy no older than an hour.
 set -euo pipefail
+shopt -s inherit_errexit
 
 say() { printf '%s\n' "$*"; }
 
@@ -33,59 +34,66 @@ credentials() {
 
 uri() { jq -rn --arg v "$1" '$v | @uri'; }
 
-# s3 sends method to path in the bucket, signed with the bucket's key, and prints the answer's body, failing with the
-# bucket's status and error code on any answer but a success.
+# A refusal fails with the bucket's status and error code, since that last log line is what the node report shows.
 s3() {
-  local method=$1 path=$2 answer code body reason
+  local method=$1 path=$2 config answer code body reason='no error code' re='<Code>([^<]*)</Code>'
   shift 2
-  answer=$(credentials | curl -sS --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 900 -K - \
+  config=$(credentials)
+  answer=$(curl -sS --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 900 -K - \
     --aws-sigv4 "aws:amz:$MITSTACK_BUCKET_REGION:s3" -X "$method" -w '\n%{http_code}' "$@" \
-    "${MITSTACK_BUCKET_ENDPOINT%/}/$MITSTACK_BUCKET/$path") || fail "the bucket did not answer $method $path"
+    "${MITSTACK_BUCKET_ENDPOINT%/}/$MITSTACK_BUCKET/$path" <<<"$config") ||
+    fail "the bucket did not answer $method $path (curl exit $?)"
   code=${answer##*$'\n'}
   body=${answer%$'\n'*}
   if [[ $code != 2[0-9][0-9] ]]; then
-    reason=$(sed -n 's:.*<Code>\([^<]*\)</Code>.*:\1:p' <<<"$body" | head -n 1)
-    fail "the bucket answered $code to $method $path: ${reason:-no error code}"
+    [[ $body =~ $re ]] && reason=${BASH_REMATCH[1]}
+    fail "the bucket answered $code to $method $path: $reason"
   fi
   printf '%s' "$body"
 }
 
+# openbao_errors prints the errors of OpenBao's answer, which name a missing role or policy.
+openbao_errors() { jq -r '(.errors // []) | join("; ")' "$@" 2> /dev/null || true; }
+
 take_etcd() {
   [ -n "${HOST_IP:-}" ] || fail "HOST_IP is not set"
-  talosctl -n "$HOST_IP" etcd snapshot "$1" > /dev/null || fail "Talos took no etcd snapshot on $HOST_IP"
+  timeout 600 talosctl -n "$HOST_IP" etcd snapshot "$1" > /dev/null ||
+    fail "Talos took no etcd snapshot on $HOST_IP within 600 seconds (exit $?)"
 }
 
 take_openbao() {
-  local login token code
+  local body login token code
   for name in MITSTACK_OPENBAO_ADDR MITSTACK_OPENBAO_ROLE MITSTACK_OPENBAO_CA MITSTACK_OPENBAO_JWT_FILE; do
     [ -n "${!name:-}" ] || fail "$name is not set"
   done
-  login=$(jq -cn --arg role "$MITSTACK_OPENBAO_ROLE" --rawfile jwt "$MITSTACK_OPENBAO_JWT_FILE" \
-    '{role: $role, jwt: ($jwt | rtrimstr("\n"))}' |
-    curl -sS --proto '=https' --tlsv1.2 --cacert "$MITSTACK_OPENBAO_CA" --connect-timeout 10 --max-time 60 \
-      -w '\n%{http_code}' -X POST --data-binary @- "$MITSTACK_OPENBAO_ADDR/v1/auth/kubernetes/login") ||
-    fail "OpenBao did not answer the login of the role $MITSTACK_OPENBAO_ROLE"
+  body=$(jq -cn --arg role "$MITSTACK_OPENBAO_ROLE" --rawfile jwt "$MITSTACK_OPENBAO_JWT_FILE" \
+    '{role: $role, jwt: ($jwt | rtrimstr("\n"))}') || fail "the service account token $MITSTACK_OPENBAO_JWT_FILE cannot be read"
+  login=$(curl -sS --proto '=https' --tlsv1.2 --cacert "$MITSTACK_OPENBAO_CA" --connect-timeout 10 --max-time 60 \
+    -w '\n%{http_code}' -X POST --data-binary @- "$MITSTACK_OPENBAO_ADDR/v1/auth/kubernetes/login" <<<"$body") ||
+    fail "OpenBao did not answer the login of the role $MITSTACK_OPENBAO_ROLE (curl exit $?)"
   code=${login##*$'\n'}
-  [ "$code" = 200 ] || fail "OpenBao answered $code to the login of the role $MITSTACK_OPENBAO_ROLE"
+  [ "$code" = 200 ] ||
+    fail "OpenBao answered $code to the login of the role $MITSTACK_OPENBAO_ROLE: $(openbao_errors <<<"${login%$'\n'*}")"
   token=$(jq -er '.auth.client_token' <<<"${login%$'\n'*}") || fail "OpenBao's login answer holds no token"
-  code=$(printf 'X-Vault-Token: %s\n' "$token" |
-    curl -sS --proto '=https' --tlsv1.2 --cacert "$MITSTACK_OPENBAO_CA" --connect-timeout 10 --max-time 900 \
-      -H @- -o "$1" -w '%{http_code}' "$MITSTACK_OPENBAO_ADDR/v1/sys/storage/raft/snapshot") ||
-    fail "OpenBao did not answer the snapshot request"
-  [ "$code" = 200 ] || fail "OpenBao answered $code to the snapshot request"
+  code=$(curl -sS --proto '=https' --tlsv1.2 --cacert "$MITSTACK_OPENBAO_CA" --connect-timeout 10 --max-time 900 \
+    -H @- -o "$1" -w '%{http_code}' "$MITSTACK_OPENBAO_ADDR/v1/sys/storage/raft/snapshot" <<<"X-Vault-Token: $token") ||
+    fail "OpenBao did not answer the snapshot request (curl exit $?)"
+  [ "$code" = 200 ] || fail "OpenBao answered $code to the snapshot request: $(openbao_errors "$1")"
 }
 
-# prune deletes each snapshot under the prefix named for a time older than the kept days, leaving any object the Job
-# did not name.
+# Only objects this Job named by their time are deleted, so anything else under the prefix stays.
 prune() {
-  local cutoff query token page key name
-  cutoff=$(date -u -d "@$(($(date -u +%s) - MITSTACK_SNAPSHOT_KEEP_DAYS * 86400))" +%Y%m%dT%H%M%SZ)
+  local now cutoff query token page key name
+  now=$(date -u +%s)
+  cutoff=$(date -u -d "@$((now - MITSTACK_SNAPSHOT_KEEP_DAYS * 86400))" +%Y%m%dT%H%M%SZ)
   local -a expired=()
   token=
   while :; do
     query="list-type=2&prefix=$(uri "$MITSTACK_SNAPSHOT_PREFIX")"
     [ -z "$token" ] || query+="&continuation-token=$(uri "$token")"
     page=$(s3 GET "?$query")
+    [[ $page == *'<ListBucketResult'* && $page == *'<IsTruncated>'* ]] ||
+      fail "the bucket's answer to the listing of $MITSTACK_SNAPSHOT_PREFIX is no S3 listing"
     while IFS= read -r key; do
       name=${key#"$MITSTACK_SNAPSHOT_PREFIX"}
       if [[ $name =~ ^[0-9]{8}T[0-9]{6}Z\.snapshot$ && ${name%.snapshot} < "$cutoff" ]]; then

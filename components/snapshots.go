@@ -54,6 +54,8 @@ var (
 	regionName      = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*[a-z0-9]$`)
 	fingerprint     = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	subscriptionKey = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	// The characters a curl config line carries inside its quotes unescaped, as the snapshot script hands the key.
+	bucketKey = regexp.MustCompile(`^[A-Za-z0-9._~+/=-]+$`)
 )
 
 // CheckBucket names what the snapshot Jobs could not use of the bucket's name, its region and its endpoint, each nil
@@ -66,10 +68,18 @@ func CheckBucket(bucket, region, endpoint string) (bucketErr, regionErr, endpoin
 		regionErr = fmt.Errorf("the backup bucket's region %q is no region name", region)
 	}
 	if u, err := url.Parse(endpoint); err != nil || u.Scheme != "https" || u.Hostname() == "" || (u.Path != "" && u.Path != "/") ||
-		u.RawQuery != "" || u.User != nil {
+		u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || u.User != nil {
 		endpointErr = fmt.Errorf("the backup bucket's endpoint %q is no https address of a host alone", endpoint)
 	}
 	return bucketErr, regionErr, endpointErr
+}
+
+// CheckBucketKey says why the snapshot Jobs could not sign with key, one half of the bucket's key, or nil when they can.
+func CheckBucketKey(key string) error {
+	if !bucketKey.MatchString(key) {
+		return errors.New("it is empty or holds a character the snapshot Jobs cannot sign with")
+	}
+	return nil
 }
 
 func (s SnapshotTarget) validate(subscription, toolsImage string) error {

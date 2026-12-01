@@ -59,6 +59,8 @@ func readBackupBucket(d contract.Desired, hosting bool) (backupBucket, error) {
 	for _, key := range []struct{ name, value string }{{"accessKey", b.accessKey}, {"secretKey", b.secretKey}} {
 		if key.value == "" {
 			errs = append(errs, fmt.Errorf("it hands over no %s", key.name))
+		} else if err := components.CheckBucketKey(key.value); err != nil {
+			errs = append(errs, fmt.Errorf("its %s: %w", key.name, err))
 		}
 	}
 	if err := errors.Join(errs...); err != nil {

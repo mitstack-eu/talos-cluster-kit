@@ -59,8 +59,7 @@
                   mountPath: /var/run/mitstack-backup-bucket
                   readOnly: true
 {{- end }}
-# The hourly snapshots of the cluster's etcd and, where it runs one, of OpenBao's raft storage, each written to the
-# backup bucket under its own prefix with the bucket's key, which only the cluster's Sealed Secrets opens.
+# The bucket's key is sealed, so only the cluster's Sealed Secrets can open it.
 apiVersion: bitnami.com/v1alpha1
 kind: SealedSecret
 metadata:

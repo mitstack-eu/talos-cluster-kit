@@ -3564,7 +3564,8 @@ subscription seals the key again and carries a new release.
 
 The block refuses a request that binds a bucket on a cluster that hosts no
 platform, since only a hosting cluster runs Sealed Secrets. It also refuses a
-binding missing an output or a key, or whose endpoint is no https address. A
+binding missing an output or a key, a key holding a character the Jobs cannot
+sign with, or an endpoint that is no https address of a host alone. A
 plane that leaves `Snapshots` at zero saves no snapshot.
 
 ### What the Jobs do

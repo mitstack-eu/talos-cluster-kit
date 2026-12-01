@@ -15,8 +15,10 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane/cloudtest"
+	"github.com/mitstack-eu/talos-cluster-kit/image"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
+	"github.com/mitstack-eu/talos-cluster-kit/tools"
 )
 
 func (h *harness) workerImages() []controlplane.Snapshot {
@@ -98,6 +100,46 @@ func TestPlane_AnInstallGivesTheWorkerImageEveryPoolMemberBootsTheJobIsolationDo
 			assert.Empty(t, isolationKinds(builderConfiguration(t, h)), "the control plane's isolation documents")
 			require.NotEmpty(t, h.installed, "the clusters the plane installed")
 			assert.Equal(t, tc.want != nil, h.installed[0].IsolatesJobs, "the cluster the install rendered")
+		})
+	}
+}
+
+// extensionImages are the system extension images a build command hands imager, each after the flag naming one.
+func extensionImages(command []string) []string {
+	var images []string
+	for i, arg := range command {
+		if arg == "--system-extension-image" && i+1 < len(command) {
+			images = append(images, command[i+1])
+		}
+	}
+	return images
+}
+
+func TestPlane_AnInstallBuildsTheCrunExtensionIntoTheWorkerImageOnlyWhenItsRunnersIsolateJobsAndNeverIntoTheControlPlanes(t *testing.T) {
+	isolating := func(h *harness) {
+		h.plane.Runners = runnerInputs(func(in *components.RunnerInputs) { in.IsolateJobs = true })
+	}
+	for _, tc := range []struct {
+		name string
+		opts []func(*harness)
+		want []string
+	}{
+		{"runners that isolate each job", []func(*harness){isolating}, []string{tools.Pin("TALOS_CRUN_EXTENSION")}},
+		{"runners with the switch unset", []func(*harness){runners}, nil},
+		{"no runners", nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, tc.opts...)
+
+			require.NoError(t, h.converge())
+
+			worker := decodeCloudConfig(t, h.cloud.SpecFor(t, controlplane.RoleWorkerBuilder).UserData)
+			controlPlane := decodeCloudConfig(t, h.cloud.SpecFor(t, controlplane.RoleBuilder).UserData)
+			require.Len(t, worker.RunCmd, 1, "the worker builder's commands")
+			require.Len(t, controlPlane.RunCmd, 1, "the builder's commands")
+			assert.Equal(t, tc.want, extensionImages(worker.RunCmd[0]), "the extensions the worker image carries")
+			assert.Empty(t, extensionImages(controlPlane.RunCmd[0]), "the extensions the control plane's image carries")
+			assert.Equal(t, []string{controlplane.BuilderScriptPath, image.PinnedImager}, worker.RunCmd[0][:2], "the worker builder's script and imager")
 		})
 	}
 }

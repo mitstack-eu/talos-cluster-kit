@@ -3,6 +3,15 @@
 # controller refuses a scale set whose version label differs from its own release.
 {{- $npmrcDir := "/home/runner/npmrc" }}
 {{- $npmrc := printf "%s/npmrc" $npmrcDir }}
+{{- if and .IsolateJobs .ScaleSets }}
+# The runtime of each isolated job's pod, which the worker image's crun extension adds to containerd.
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: crun
+handler: crun
+---
+{{- end }}
 {{- range $i, $set := .ScaleSets }}
 {{- if $i }}
 ---
@@ -168,6 +177,8 @@ spec:
 {{- if $.IsolateJobs }}
       # Each job's pod runs in its own user namespace, so root inside it is an unprivileged user on its node.
       hostUsers: false
+      # crun gives the pod's root the cgroup the Docker daemon nests its containers under.
+      runtimeClassName: crun
 {{- end }}
       # Each container's requests make a job that finds no room wait, so a Cloud pool that scales grows for it.
       initContainers:

@@ -1193,7 +1193,7 @@ func TestRerender_GivesARunningNodeRenderedBeforeTheStaticCPUManagerPolicyThisRe
 var isolationDocuments = []map[string]any{
 	{"apiVersion": "v1alpha1", "kind": "SysctlConfig", "params": map[string]any{"user.max_user_namespaces": "11255"}},
 	{"apiVersion": "v1alpha1", "kind": "CRICustomizationConfig", "name": "mitstack-job-isolation",
-		"content": "[plugins.\"io.containerd.cri.v1.runtime\".containerd.runtimes.runc]\n  cgroup_writable = true\n"},
+		"content": "[plugins.\"io.containerd.cri.v1.runtime\".containerd.runtimes.crun]\n  cgroup_writable = true\n"},
 }
 
 func isolationDocumentsIn(t *testing.T, config []byte) []map[string]any {
@@ -1202,7 +1202,7 @@ func isolationDocumentsIn(t *testing.T, config []byte) []map[string]any {
 	return slices.Concat(testutil.Kind(docs, "SysctlConfig"), testutil.Kind(docs, "CRICustomizationConfig"))
 }
 
-func TestRender_GivesEachWorkerOfAClusterThatIsolatesJobsTheUserNamespacesAndCgroupsItsJobsNeedAndNoOtherNode(t *testing.T) {
+func TestRender_GivesEachWorkerOfAClusterThatIsolatesJobsTheUserNamespacesAndTheWritableCgroupsOfCrunItsJobsNeedAndNoOtherNode(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		isolates bool

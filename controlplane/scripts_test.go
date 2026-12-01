@@ -289,6 +289,24 @@ func TestBuildImage_RoutesThroughTheGatewayBuildsWritesTheDiskAndPowersOff(t *te
 	assert.NotContains(t, run.out, "every key of the cluster", "imager's output reached the log")
 }
 
+func TestBuildImage_HandsImagerEachSystemExtensionImageItIsGivenAfterThePositionalArguments(t *testing.T) {
+	const extension = "ghcr.io/siderolabs/crun:1.29.1@sha256:7806402f908d9dea16e22b55be1ae60d3147853b1a2658bc89804df7d3da1096"
+
+	run := runBuildOf(t, 0, "machine: {token: secret}", []string{"--system-extension-image", extension})
+
+	require.NoError(t, run.err, run.out)
+	assert.Contains(t, run.tools.Calls(t), "docker run --rm --privileged -v /dev:/dev -v "+filepath.Join(run.dir, "work")+"/in:/in:ro -v "+
+		filepath.Join(run.dir, "out")+":/out "+testImager+" hcloud --arch amd64 --embedded-config-path /in/config.yaml --system-extension-image "+extension)
+}
+
+func TestBuildImage_RefusesAnExtensionFlagWithNoImageBeforeRouting(t *testing.T) {
+	run := runBuildOf(t, 0, "machine: {token: secret}", []string{"--system-extension-image"})
+
+	require.Error(t, run.err)
+	assert.Contains(t, run.out, "--system-extension-image names no image")
+	assert.NotContains(t, run.tools.Calls(t), "ip route replace default via "+controlplane.RouterAddress, "the build routed through the gateway")
+}
+
 func TestBuildImage_WritesTheDiskOnlyOnceTheGatewaysMirrorAnswersAndBuildsWhileItFills(t *testing.T) {
 	mirror := newGatewayMirror(t, 2)
 

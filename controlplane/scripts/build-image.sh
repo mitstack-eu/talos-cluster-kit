@@ -11,7 +11,8 @@
 # set to the configuration in the tmpfs, so the hosting keys never reach the disk.
 # It writes the disk only once the gateway's mirror answers under the gateway's
 # CA, so the snapshot, and every node booted from it, follows a complete mirror.
-# Usage: build-image.sh <imager image by digest> <machine configuration> <network router> <mirror URL> <gateway CA> [<hosting set URL> <key pin>]
+# Usage: build-image.sh <imager image by digest> <machine configuration> <network router> <mirror URL> <gateway CA> [<hosting set URL> <key pin>] [--system-extension-image <image by digest>]...
+# Each --system-extension-image adds that Talos system extension to the image.
 #   BUILD_WORK_DIR, BUILD_OUT_DIR, BUILD_DISK, BUILD_PULL_ATTEMPTS,
 #   BUILD_RESOLV_CONF, BUILD_PROC, BUILD_NET_CLASS, BUILD_ADDRESS_WAIT,
 #   BUILD_FETCH_ATTEMPTS, BUILD_FETCH_DELAY, BUILD_MIRROR_ATTEMPTS and
@@ -110,6 +111,7 @@ await_mirror() {
 }
 
 # build runs imager with the kit's arguments and discards its output, since it prints every key of the configuration.
+# It reads extensions, the --system-extension-image flags main collects, through bash's dynamic scope.
 build() {
   local imager=$1 config=$2
   mkdir -p "$work"
@@ -121,7 +123,7 @@ build() {
     fetch_hosting "$3" "$4"
   fi
   if ! docker run --rm --privileged -v /dev:/dev -v "$work/in:/in:ro" -v "$out:/out" \
-    "$imager" hcloud --arch amd64 --embedded-config-path /in/config.yaml > /dev/null 2>&1; then
+    "$imager" hcloud --arch amd64 --embedded-config-path /in/config.yaml "${extensions[@]}" > /dev/null 2>&1; then
     rm -f "$work/in/config.yaml"
     fail "imager failed; its output is discarded because it holds every cluster key"
   fi
@@ -175,6 +177,12 @@ write_disk() {
 }
 
 main() {
+  local extensions=()
+  while [ "${*: -2:1}" = --system-extension-image ]; do
+    extensions+=("${@: -2}")
+    set -- "${@:1:$#-2}"
+  done
+  [ "${*: -1}" != --system-extension-image ] || fail "${*: -1} names no image"
   [ "$#" -eq 5 ] || [ "$#" -eq 7 ] ||
     fail "usage: build-image.sh <imager image> <machine configuration> <network router> <mirror URL> <gateway CA> [<hosting set URL> <key pin>]"
   await_lease "$3"

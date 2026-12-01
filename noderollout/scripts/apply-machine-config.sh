@@ -121,18 +121,25 @@ render() {
 }
 
 # choose_installer leaves the node's installer in a file for upgrade_talos, since every node's platform is judged before
-# any node of the zone changes.
+# any node of the zone changes. A node carrying the crun extension takes its platform's crun installer, so the upgrade
+# keeps the runtime its job pods run under.
 choose_installer() {
-  local name=$1 address=$2 platform pair
+  local name=$1 address=$2 platform extensions key pair carrying=""
   platform=$(timeout "$node_wait" talosctl -n "$address" get platformmetadata -o 'jsonpath={.spec.platform}' 2>"$work/call.err") ||
     failed_call $? talosctl "reading the platform of $name"
+  extensions=$(timeout "$node_wait" talosctl -n "$address" get extensions -o 'jsonpath={.spec.metadata.name}' 2>"$work/call.err") ||
+    failed_call $? talosctl "reading the extensions of $name"
+  key=$platform
+  if grep -qx crun <<<"$extensions"; then
+    key=$platform+crun carrying=" with the crun extension"
+  fi
   for pair in $INSTALLERS; do
-    if [ "${pair%%=*}" = "$platform" ]; then
+    if [ "${pair%%=*}" = "$key" ]; then
       printf '%s\n' "${pair#*=}" >"$work/$name.installer"
       return
     fi
   done
-  refuse "$name at $address runs on the platform \"$platform\", for which the kit pins no installer, so no node changes"
+  refuse "$name at $address runs on the platform \"$platform\"$carrying, for which the kit pins no installer, so no node changes"
 }
 
 # etcd_healthy counts each control-plane node unhealthy until Talos's watch, which prints each field of an event on a

@@ -209,11 +209,19 @@ func Job(r Rollout) ([]byte, error) {
 	})
 }
 
-// installerTable is each platform's installer as the Job's script reads them, "<platform>=<image>" apart by spaces.
+// installerTable is each platform's installer as the Job's script reads them, "<platform>=<image>" apart by spaces,
+// with the installer of a node carrying the crun extension under "<platform>+crun".
 func installerTable() (string, error) {
 	installers, err := tools.Installers()
 	if err != nil {
 		return "", err
+	}
+	crun, err := tools.CrunInstallers()
+	if err != nil {
+		return "", err
+	}
+	for platform, ref := range crun {
+		installers[platform+"+crun"] = ref
 	}
 	pairs := make([]string, 0, len(installers))
 	for _, platform := range slices.Sorted(maps.Keys(installers)) {

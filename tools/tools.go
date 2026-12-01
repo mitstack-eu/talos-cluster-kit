@@ -24,6 +24,12 @@ var jqEnv string
 //go:embed scan.env
 var scanEnv string
 
+// crunEnv is crun.env, which pins the crun extension and its installers, kept out of Env because the gateway copies
+// Env and needs neither.
+//
+//go:embed crun.env
+var crunEnv string
+
 // ScriptDir is where the tools image carries the scripts the kit's Jobs and CronJobs run, so a node's machine
 // configuration, which the builder's user data caps, carries none of them.
 const ScriptDir = "/usr/local/lib/mitstack"
@@ -72,9 +78,28 @@ func Installers() (map[string]string, error) {
 	return out, nil
 }
 
-// Pin returns the value tools.env, jq.env or scan.env gives name, or "" when none names it.
+// crunInstallerPins names, for each platform a runner worker runs on, the crun.env line pinning the installer of the
+// Image Factory schematic that adds the crun extension, so an upgrade keeps crun on a node that carries it.
+var crunInstallerPins = []struct{ platform, pin string }{
+	{platform: "hcloud", pin: "TALOS_HCLOUD_CRUN_INSTALLER"},
+}
+
+// CrunInstallers returns the crun installer of each platform the kit pins one for, by that platform's name.
+func CrunInstallers() (map[string]string, error) {
+	out := make(map[string]string, len(crunInstallerPins))
+	for _, p := range crunInstallerPins {
+		ref := Pin(p.pin)
+		if ref == "" {
+			return nil, fmt.Errorf("crun.env names no %s, the crun installer of platform %q", p.pin, p.platform)
+		}
+		out[p.platform] = ref
+	}
+	return out, nil
+}
+
+// Pin returns the value tools.env, jq.env, scan.env or crun.env gives name, or "" when none names it.
 func Pin(name string) string {
-	for _, line := range strings.Split(Env+jqEnv+scanEnv, "\n") {
+	for _, line := range strings.Split(Env+jqEnv+scanEnv+crunEnv, "\n") {
 		key, value, ok := strings.Cut(line, "=")
 		if ok && key == name {
 			return value

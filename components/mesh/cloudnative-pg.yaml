@@ -15,7 +15,7 @@ spec:
       mode: PERMISSIVE
 ---
 # Cilium sees a mesh call only on ztunnel's port 15008, so the ports it names for an instance are kept here: Postgres on
-# 5432, and the instance manager on 8000 for the operator and the node report alone, which reaches no other port.
+# 5432, and the instance manager on 8000, beside which the node report reaches no other port.
 apiVersion: security.istio.io/v1
 kind: AuthorizationPolicy
 metadata:
@@ -32,13 +32,57 @@ spec:
         notPorts: ["5432", "8000"]
   - from:
     - source:
-        notPrincipals: ["cluster.local/ns/cnpg-system/sa/cloudnative-pg", "cluster.local/ns/mitstack-node/sa/mitstack-node-report"]
-    to:
-    - operation:
-        ports: ["8000"]
-  - from:
-    - source:
         principals: ["cluster.local/ns/mitstack-node/sa/mitstack-node-report"]
     to:
     - operation:
         notPorts: ["8000"]
+---
+# Istio admits a call that any ALLOW policy of the instance matches, so the instance manager takes the operator and the
+# node report here, and its own database's instances through the policy mitstack-generate-database-peers writes for them.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: mitstack-database-instance-callers
+  namespace: istio-system
+spec:
+  selector:
+    matchLabels:
+      cnpg.io/podRole: instance
+  action: ALLOW
+  rules:
+  - to:
+    - operation:
+        ports: ["5432"]
+  - from:
+    - source:
+        principals: ["cluster.local/ns/cnpg-system/sa/cloudnative-pg", "cluster.local/ns/mitstack-node/sa/mitstack-node-report"]
+    to:
+    - operation:
+        ports: ["8000"]
+---
+# Kyverno's background controller writes and removes each database's peer policy for mitstack-generate-database-peers.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: mitstack-kyverno-database-peers
+  labels:
+    rbac.kyverno.io/aggregate-to-background-controller: "true"
+rules:
+- apiGroups: ["security.istio.io"]
+  resources: ["authorizationpolicies"]
+  verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
+- apiGroups: ["postgresql.cnpg.io"]
+  resources: ["clusters"]
+  verbs: ["get", "list", "watch"]
+---
+# Kyverno reads mitstack-generate-database-peers ready only once its reports controller may read the clusters it matches.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: mitstack-kyverno-database-reports
+  labels:
+    rbac.kyverno.io/aggregate-to-reports-controller: "true"
+rules:
+- apiGroups: ["postgresql.cnpg.io"]
+  resources: ["clusters"]
+  verbs: ["get", "list", "watch"]

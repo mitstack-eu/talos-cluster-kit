@@ -1217,8 +1217,10 @@ selected by their label, and no runner pod.
 
 A run fails, and writes nothing, in each of these cases:
 
-- The platform answers anything but 200. The run names the status and the
-  resource, and the next run is the retry.
+- The platform answers anything but 200. A call that met no answer, or a
+  408, 429 or 5xx, is asked again every 15 seconds for the first ten minutes
+  of the run. The run then names the last status and the resource, and the
+  next run is the retry.
 - The answer holds no token, or an expiry that is not after now and within 65
   minutes of now.
 - The Secret refuses the patch. The run names the Secret and the status and

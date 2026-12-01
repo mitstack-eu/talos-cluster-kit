@@ -126,19 +126,24 @@ func (op databaseOperator) spread(manifest []byte) ([]byte, error) {
 }
 
 func (op databaseOperator) deployment(manifest []byte) (deployment, error) {
+	return deploymentNamed(manifest, op.name)
+}
+
+// deploymentNamed is the Deployment name in manifest, which must select its pods.
+func deploymentNamed(manifest []byte, name string) (deployment, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(manifest))
 	for {
 		var d deployment
 		err := dec.Decode(&d)
 		if errors.Is(err, io.EOF) {
-			return deployment{}, fmt.Errorf("the manifest holds no Deployment %s", op.name)
+			return deployment{}, fmt.Errorf("the manifest holds no Deployment %s", name)
 		}
 		if err != nil {
-			return deployment{}, fmt.Errorf("decoding the manifest for the Deployment %s: %w", op.name, err)
+			return deployment{}, fmt.Errorf("decoding the manifest for the Deployment %s: %w", name, err)
 		}
-		if d.Kind == "Deployment" && d.Metadata.Name == op.name {
+		if d.Kind == "Deployment" && d.Metadata.Name == name {
 			if len(d.Spec.Selector) == 0 {
-				return deployment{}, fmt.Errorf("the Deployment %s selects no pods", op.name)
+				return deployment{}, fmt.Errorf("the Deployment %s selects no pods", name)
 			}
 			return d, nil
 		}

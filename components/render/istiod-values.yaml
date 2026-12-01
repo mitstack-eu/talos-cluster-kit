@@ -6,6 +6,17 @@ base:
 # No cluster the kit builds serves the metrics API an autoscaler reads.
 autoscaleEnabled: false
 replicaCount: 1
+# The release runs a second copy where a second node may take one, and spreads the copies one to a node. A node the
+# copy cannot run on, such as a control-plane node tainted against apps or a lost node, counts as no place.
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: kubernetes.io/hostname
+    whenUnsatisfiable: DoNotSchedule
+    nodeTaintsPolicy: Honor
+    matchLabelKeys: [pod-template-hash]
+    labelSelector:
+      matchLabels:
+        istio: pilot
 global:
   # Without the injector's templates istiod injects no sidecar, so every pod's identity comes from ztunnel alone.
   omitSidecarInjectorConfigMap: true

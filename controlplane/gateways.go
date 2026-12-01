@@ -105,7 +105,7 @@ func (p Plane) gatewayList() (gateway.List, error) {
 	if err != nil {
 		return gateway.List{}, err
 	}
-	key := fmt.Sprint(p.Hosting != nil, p.Runners != nil, extra)
+	key := fmt.Sprint(p.Hosting != nil, p.Runners != nil, p.Telemetry.Resource != "", extra)
 	if list, ok := gatewayLists.Load(key); ok {
 		return list.(gateway.List), nil
 	}

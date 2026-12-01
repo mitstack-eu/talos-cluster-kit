@@ -94,16 +94,26 @@ func (p Plane) runnerCacheDown(ctx context.Context) (cause, detail string, err e
 }
 
 // servedSet is the default set, or a hosting cluster's without its keys, which a plane that asks for runners serves
-// with the runner services.
+// with the runner services and one that leases its push token with the lease job's right over its finished Jobs.
 func (p Plane) servedSet() components.Set {
 	set := components.Default()
 	if p.Hosting != nil {
 		set = components.HostingServed()
 	}
+	set = p.withLeaseFinishedJobs(set)
 	if p.Runners != nil {
 		set = set.WithRunnerServices()
 	}
 	return set
+}
+
+// withLeaseFinishedJobs adds the lease job's right over its finished Jobs to set when the plane runs the lease job, as
+// cluster-tokens.yaml renders it.
+func (p Plane) withLeaseFinishedJobs(set components.Set) components.Set {
+	if p.Telemetry.Resource == "" {
+		return set
+	}
+	return set.WithLeaseFinishedJobs()
 }
 
 func (p Plane) runnerTokenManifests() ([]components.Manifest, error) {

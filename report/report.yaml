@@ -216,6 +216,8 @@ spec:
     spec:
       backoffLimit: 0
       activeDeadlineSeconds: 280
+      # A failed run's pod goes a day on, once its lines and its Job's failure event sit in the logs.
+      ttlSecondsAfterFinished: 86400
       template:
         metadata:
           labels:

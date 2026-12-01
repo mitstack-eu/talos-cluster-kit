@@ -1,0 +1,40 @@
+apiVersion: policies.kyverno.io/v1
+kind: GeneratingPolicy
+metadata:
+  name: mitstack-generate-database-peers
+spec:
+  evaluation:
+    synchronize:
+      enabled: true
+    generateExisting:
+      enabled: true
+  matchConstraints:
+    resourceRules:
+    - apiGroups: ["postgresql.cnpg.io"]
+      apiVersions: ["v1"]
+      operations: ["CREATE", "UPDATE"]
+      resources: ["clusters"]
+  variables:
+  - name: namespace
+    expression: "string(object.metadata.namespace)"
+  - name: cluster
+    expression: "string(object.metadata.name)"
+  # CloudNativePG runs each instance under a ServiceAccount named after its Cluster, and a policy in Istio's root
+  # namespace cannot name the caller's own namespace, so each Cluster's instances are admitted to each other here.
+  - name: peers
+    expression: >-
+      [{
+        "apiVersion": dyn("security.istio.io/v1"),
+        "kind": dyn("AuthorizationPolicy"),
+        "metadata": dyn({"name": "mitstack-database-peers-" + variables.cluster, "namespace": variables.namespace}),
+        "spec": dyn({
+          "selector": {"matchLabels": {"cnpg.io/cluster": variables.cluster, "cnpg.io/podRole": "instance"}},
+          "action": "ALLOW",
+          "rules": [{
+            "from": [{"source": {"principals": ["cluster.local/ns/" + variables.namespace + "/sa/" + variables.cluster]}}],
+            "to": [{"operation": {"ports": ["8000"]}}]
+          }]
+        })
+      }]
+  generate:
+  - expression: generator.Apply(variables.namespace, variables.peers)

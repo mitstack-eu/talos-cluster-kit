@@ -154,6 +154,17 @@ subjects:
         include_file_path: true
         operators:
           - type: container
+          # A Kubernetes component's klog line opens with its level's letter, which the log store reads from the
+          # record's severity, so the line itself stays whole and every other line keeps none.
+          - type: regex_parser
+            if: 'body matches "^[IWEF][0-9]{4} "'
+            regex: '^(?P<klog_level>[IWEF])[0-9]{4} '
+            severity:
+              parse_from: attributes.klog_level
+              mapping: {info: I, warn: W, error: E, fatal: F}
+          - type: remove
+            if: 'attributes.klog_level != nil'
+            field: attributes.klog_level
       kubelet_stats:
         auth_type: serviceAccount
         endpoint: https://${env:K8S_NODE_IP}:10250
@@ -289,13 +300,21 @@ subjects:
         extract:
           labels:
             - {tag_name: mitstack.app, key: mitstack.dev/app, from: namespace}
+      # The events receiver sets no service name or severity, so the log store would file every event unnamed and unlevelled.
+      transform/events:
+        log_statements:
+          - set(resource.attributes["service.name"], "kubernetes-events")
+          - set(log.severity_number, SEVERITY_NUMBER_WARN) where log.body["object"]["type"] == "Warning"
+          - set(log.severity_text, "WARN") where log.body["object"]["type"] == "Warning"
+          - set(log.severity_number, SEVERITY_NUMBER_INFO) where log.body["object"]["type"] == "Normal"
+          - set(log.severity_text, "INFO") where log.body["object"]["type"] == "Normal"
 {{- template "shared" . }}
     service:
       extensions: [bearertokenauth]
       pipelines:
         logs:
           receivers: [k8s_objects]
-          processors: [memory_limiter, k8s_attributes, redaction, resource/subscription, batch]
+          processors: [memory_limiter, transform/events, k8s_attributes, redaction, resource/subscription, batch]
           exporters: [otlp_http/logs]
         metrics:
           receivers: [k8s_cluster, prometheus]

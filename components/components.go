@@ -57,7 +57,7 @@ type Set struct {
 	UserVolumes []string
 }
 
-//go:embed admission/policies argocd cilium cloudnative-pg istio kyverno local-path-provisioner mesh metadata network-policies
+//go:embed admission/policies argocd cilium cloudnative-pg finished-jobs istio kyverno local-path-provisioner mesh metadata network-policies
 var defaultFiles embed.FS
 
 const LocalPathVolume = "local-path-provisioner"
@@ -79,6 +79,9 @@ func Default() Set {
 			defaultManifest("mitstack-mesh-probe", "mesh/probe.yaml"),
 			defaultManifest("mitstack-ambient-probes", "mesh/probes.yaml"),
 			defaultManifest("mitstack-mesh-argocd", "mesh/argocd.yaml"),
+			defaultManifest("mitstack-mesh-cloudnative-pg", "mesh/cloudnative-pg.yaml"),
+			defaultManifest("mitstack-generate-database-peers", "admission/policies/mitstack-generate-database-peers.yaml"),
+			defaultManifest(reportFinishedJobsName, "finished-jobs/report.yaml"),
 		},
 		Inline: []Manifest{
 			defaultManifest("mitstack-metadata-block", "metadata/metadata-block.yaml"),
@@ -89,7 +92,6 @@ func Default() Set {
 			defaultManifest("local-path-provisioner-namespace", "local-path-provisioner/namespace.yaml"),
 			defaultManifest("mitstack-local-path-flows", "local-path-provisioner/flows.yaml"),
 			defaultManifest("mitstack-strict-mtls", "mesh/strict-mtls.yaml"),
-			defaultManifest("mitstack-mesh-cloudnative-pg", "mesh/cloudnative-pg.yaml"),
 			defaultManifest("mitstack-require-mesh", "admission/policies/mitstack-require-mesh.yaml"),
 			defaultManifest("mitstack-require-strict-mtls", "admission/policies/mitstack-require-strict-mtls.yaml"),
 			defaultManifest("mitstack-disallow-host-path", "admission/policies/mitstack-disallow-host-path.yaml"),

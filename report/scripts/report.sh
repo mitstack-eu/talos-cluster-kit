@@ -31,7 +31,8 @@
 # REPORT_GATHER_QUIET_SECONDS after a pod no node can take, gathering those that arrive together for at most
 # REPORT_GATHER_MOST_SECONDS, opens the watch again when it ends cleanly, and exits when the watch or a report fails.
 # When a read, the body or the token request fails or times out, it posts an unsigned report whose error names it
-# instead, then exits non-zero.
+# instead, then exits non-zero. Once a report is posted, it gives its own CronJob's finished Jobs without a TTL the
+# one-day TTL, and exits non-zero when it cannot.
 # Usage: REPORT_URL=<https url> SUBSCRIPTION_ID=<id> HOST_IP=<this pod's node> REPORT_PROOF_SCRIPT=<script> MESH_PROBE_URL=<target's url> MESH_PROBE_ANSWER=<its answer> MESH_PROBE_IDENTITY=<its SPIFFE id> MESH_PROBE_CONFIGMAP=<namespace/name> OPENBAO_MEMBERS="<name>=<https url> ..." OPENBAO_CA_FILE=<pem> [DATABASE_CA_FILE=<pem>] ARGOCD_URL=<https url> GATEWAYS="<address> ..." EGRESS_URL=<https url> [POD_NAMESPACE=mitstack-node] [REPORT_TOKEN_FILE=/var/run/mitstack/token] [REPORT_READ_SECONDS=21] [RUNNERS_ORGANIZATION=<org> RUNNER_GROUP=<name> RUNNER_SCALE_SETS="<name> ..." RUNNERS_NAMESPACE=<namespace> RUNNER_TOKEN_FILE=<file> GITHUB_API_URL=<https url>] [REPORT_GATHER_QUIET_SECONDS=1] [REPORT_GATHER_MOST_SECONDS=10] report.sh [watch]
 # It exists so the platform sees a cluster it never dials into, as ADR 0072 requires, with os:reader and no Secret right.
 set -euo pipefail
@@ -44,6 +45,14 @@ set -euo pipefail
 # the pod and Ingress reads with Traefik's calls within two and 5 seconds, the pod and Ingress reads with the mesh log
 # reads within two, and the runner sweep within five, all after the node read.
 limit=${REPORT_READ_SECONDS:-21}
+post_seconds=20
+# The run's budget, the sum above, of which the post may spend what the reads leave by posting again every post_pause
+# seconds after no answer or a passing refusal, starting no attempt that could end past it.
+budget=$((9 * (limit + 5) + 5 + 5 + post_seconds))
+post_pause=5
+# The TTL step after the post starts only while its call and the kill grace fit what is left of the budget.
+ttl_seconds=5
+readonly report_cronjob=mitstack-node-report day_long_ttl='{"spec":{"ttlSecondsAfterFinished":86400}}'
 # The sweep's fourteen GitHub calls at most, one list of groups, three pages and ten removals, of five seconds each fit its five limits.
 runners_per_page=100
 runner_pages_max=3
@@ -1384,10 +1393,12 @@ sign() {
 }
 
 post() {
-  local status
+  local status retry=(--retry 0) window=$((budget - post_seconds - post_pause - (SECONDS - report_started)))
+  [ "$window" -lt 1 ] ||
+    retry=(--retry "$((window / post_pause + 1))" --retry-all-errors --retry-delay "$post_pause" --retry-max-time "$window")
   printf 'Authorization: Bearer %s\n' "$token" > "$work/headers"
   [ ! -s "$work/proof" ] || printf 'Mitstack-Report-Proof: %s\n' "$(cat "$work/proof")" >> "$work/headers"
-  status=$(curl -sS --proto '=https' --tlsv1.2 --connect-timeout 5 --max-time 20 \
+  status=$(curl -sS --proto '=https' --tlsv1.2 --connect-timeout 5 --max-time "$post_seconds" "${retry[@]}" \
     -X POST -H @"$work/headers" -H 'Content-Type: application/json' \
     --data-binary @"$work/body.json" -o /dev/null -w '%{http_code}' \
     "$REPORT_URL") || status=000
@@ -1398,6 +1409,7 @@ post() {
 }
 
 main() {
+  report_started=$SECONDS
   : "${REPORT_URL:?names the report endpoint of the platform}" "${SUBSCRIPTION_ID:?names the subscription}" "${HOST_IP:?names the node this pod runs on}"
   : "${MESH_PROBE_URL:?names the target of the mesh probe}" "${MESH_PROBE_ANSWER:?names what the target answers}"
   : "${MESH_PROBE_IDENTITY:?names the SPIFFE identity of the target}" "${MESH_PROBE_CONFIGMAP:?names the ConfigMap of the outside probe}"
@@ -1413,6 +1425,54 @@ main() {
   [ "$status" -eq 0 ] || report_failure body "$status"
   sign
   post
+  set_day_long_ttl
+}
+
+# set_day_long_ttl gives each finished Job of the report's own CronJob without a TTL the one-day TTL its template now
+# sets, found in the workload read the report already made, so a run an older release left goes a day after it
+# finished, as a new run does.
+set_day_long_ttl() {
+  local namespace=${POD_NAMESPACE:-mitstack-node} names status=0
+  [ "$(cat "$work/workloads.status")" = 0 ] ||
+    fail "could not read the Jobs of $report_cronjob in $namespace, so none gained the one-day TTL: $(scrubbed "$work/workloads.err" | tail -c 512)"
+  names=$(jq -r --arg namespace "$namespace" --arg owner "$report_cronjob" '.items[]
+    | select(.kind == "Job" and .metadata.namespace == $namespace
+      and any(.metadata.ownerReferences[]?; .kind == "CronJob" and .name == $owner and .controller == true)
+      and .spec.ttlSecondsAfterFinished == null
+      and any(.status.conditions[]?; (.type == "Complete" or .type == "Failed") and .status == "True"))
+    | .metadata.name' "$work/workloads.out") ||
+    fail "could not read the Jobs of $report_cronjob in $namespace, so none gained the one-day TTL: the workload read holds no list of them"
+  [ -n "$names" ] || return 0
+  names=${names//$'\n'/ }
+  if [ $((budget - (SECONDS - report_started))) -lt $((2 * (ttl_seconds + 5))) ]; then
+    echo "report: too little of the run's budget is left to give $names the one-day TTL, so a later run does"
+    return 0
+  fi
+  # The right to patch arrives in its own manifest, which can land after this script's update, so a run asks first.
+  limited "$ttl_seconds" kubectl auth can-i patch jobs.batch --namespace "$namespace" \
+    > "$work/ttl-right.out" 2> "$work/ttl-right.err" || status=$?
+  local answer cannot_ask="could not ask whether this run may patch the Jobs in $namespace, so none gained the one-day TTL"
+  answer=$(cat "$work/ttl-right.out")
+  case $status:$answer in
+    0:yes) ;;
+    124:* | 137:*) fail "$cannot_ask: the call ran out of its $ttl_seconds seconds" ;;
+    1:no | "1:no "*)
+      echo "report: this run may not yet patch the Jobs in $namespace, so $names gain the one-day TTL on a later run"
+      return 0
+      ;;
+    *)
+      [ -s "$work/ttl-right.err" ] || cp "$work/ttl-right.out" "$work/ttl-right.err"
+      fail "$cannot_ask: $(scrubbed "$work/ttl-right.err" | tail -c 512)"
+      ;;
+  esac
+  # shellcheck disable=SC2086 # each name is one word
+  limited "$ttl_seconds" kubectl patch jobs.batch --namespace "$namespace" --type merge --patch "$day_long_ttl" $names \
+    > /dev/null 2> "$work/ttl.err" || status=$?
+  case $status in
+    0) echo "report: gave $names the one-day TTL" ;;
+    124 | 137) fail "could not set the one-day TTL on $names in $namespace: the call ran out of its $ttl_seconds seconds" ;;
+    *) fail "could not set the one-day TTL on $names in $namespace: $(scrubbed "$work/ttl.err" | tail -c 512)" ;;
+  esac
 }
 
 now_us() {

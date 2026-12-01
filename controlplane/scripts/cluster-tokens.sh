@@ -5,7 +5,7 @@
 # tokens for the cluster repository and each app slice's repository; lease
 # trades it, in one call, for the telemetry Collector's push token whenever
 # the one its Secret holds has 11 hours or fewer left or was leased for other
-# signals than LEASE_SIGNALS; runner-lease trades it
+# signals than LEASE_SIGNALS, then gives its own CronJob's finished Jobs without a TTL the one-day TTL; runner-lease trades it
 # for the runner scale set's GitHub token on every run, since each lives an
 # hour, restarts the scale set's listener so it registers with the new one,
 # and writes the same token for the node report's runner sweep. Each token
@@ -19,13 +19,16 @@
 #   default, or metrics,logs,traces.
 #   TOKEN_FILE names the bearer token's file, /var/run/mitstack/token by
 #   default, and CALL_ATTEMPTS how often enrol and renew retry a 429, a 503 or
-#   no answer, 20.
+#   no answer, 20. LEASE_RETRY_SECONDS is how far into its run lease and
+#   runner-lease still start a call again after no answer or a passing
+#   refusal, 600.
 # It exists because nothing may dial into the cluster, so the cluster asks for
 # what it needs.
 set -euo pipefail
 
 readonly token_file=${TOKEN_FILE:-/var/run/mitstack/token}
 readonly attempts=${CALL_ATTEMPTS:-20}
+readonly retry_within=${LEASE_RETRY_SECONDS:-600} retry_pause=15
 readonly node_namespace=mitstack-node report_secret=mitstack-report-token
 readonly argocd_namespace=argocd repository_secret=cluster-repository notifications_secret=argocd-notifications-secret
 readonly kube_api=${KUBE_API:-https://kubernetes.default.svc}
@@ -36,6 +39,7 @@ readonly renew_within=$((11 * 3600)) longest_lease=$((24 * 3600))
 readonly runners_namespace=mitstack-runners runner_secret=mitstack-runner-token longest_runner_lease=$((65 * 60))
 readonly sweep_secret=mitstack-runner-sweep-token
 readonly listener_selector=app.kubernetes.io%2Fcomponent%3Drunner-scale-set-listener
+readonly lease_cronjob=mitstack-telemetry-lease day_long_ttl='{"spec":{"ttlSecondsAfterFinished":86400}}'
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -59,22 +63,36 @@ post() {
   echo "$status"
 }
 
-# post_once <path> <body file> prints the platform's status for one call, 000 for no answer, and writes its answer to $work/answer.
+# post_once <path> <body file> [curl option...] prints the platform's status for one call, 000 for no answer, and writes
+# its answer to $work/answer.
 post_once() {
   [ -s "$token_file" ] || fail "no bearer token at $token_file"
   printf 'Authorization: Bearer %s\n' "$(cat "$token_file")" > "$work/headers"
-  curl -sS --proto '=https' --tlsv1.2 --connect-timeout 5 --max-time 30 -X POST \
+  curl -sS --proto '=https' --tlsv1.2 --connect-timeout 5 --max-time 30 -X POST "${@:3}" \
     -H @"$work/headers" -H 'Content-Type: application/json' --data-binary @"$2" \
     -o "$work/answer" -w '%{http_code}' "$PLATFORM_URL$1" || true
 }
 
-# kube_call <method> <API path> [patch file] prints the Kubernetes API's status for one call under the job's own
-# account, and writes its answer to $work/kube-answer.
+# retry_options fills the array named $1 with curl's options to start a call again every $retry_pause seconds after no
+# answer or a passing refusal, a 408, a 429 or a 5xx, and to start none past $retry_within seconds into the run.
+retry_options() {
+  local -n options=$1
+  local window=$((retry_within - SECONDS - retry_pause))
+  options=(--retry 0)
+  # shellcheck disable=SC2034 # the caller reads the array it names
+  [ "$window" -lt 1 ] ||
+    options=(--retry "$((window / retry_pause + 1))" --retry-all-errors --retry-delay "$retry_pause" --retry-max-time "$window")
+}
+
+# kube_call <method> <API path> [body file [content type]] prints the Kubernetes API's status under the job's own
+# account, asking again as retry_options sets out, and writes its answer to $work/kube-answer. A body is a merge patch
+# unless a content type is named.
 kube_call() {
-  local body=()
-  [ -z "${3:-}" ] || body=(-H 'Content-Type: application/merge-patch+json' --data-binary @"$3")
+  local body=() retry
+  [ -z "${3:-}" ] || body=(-H "Content-Type: ${4:-application/merge-patch+json}" --data-binary @"$3")
+  retry_options retry
   printf 'Authorization: Bearer %s\n' "$(cat "$kube_account/token")" > "$work/kube-headers"
-  curl -sS --proto '=https' --cacert "$kube_account/ca.crt" --max-time 10 -X "$1" -H @"$work/kube-headers" "${body[@]}" \
+  curl -sS --proto '=https' --cacert "$kube_account/ca.crt" --max-time 10 "${retry[@]}" -X "$1" -H @"$work/kube-headers" "${body[@]}" \
     -o "$work/kube-answer" -w '%{http_code}' "$kube_api$2" || true
 }
 
@@ -209,12 +227,13 @@ require_lease() {
     fail "the platform answered the lease of $LEASE_RESOURCE with an expiresAt not within the next $3: $(jq -c .expiresAt "$work/answer")"
 }
 
-# ask_lease <want JSON> asks the platform once for a lease of $LEASE_RESOURCE, failing on any refusal, since the next
-# run is the retry.
+# ask_lease <want JSON> asks the platform for a lease of $LEASE_RESOURCE, asking again as retry_options sets out, and
+# fails on any other refusal or on the last attempt's.
 ask_lease() {
-  local status
+  local status retry
   jq -n --arg resource "$LEASE_RESOURCE" --argjson want "$1" '{resource: $resource, want: $want}' > "$work/body"
-  status=$(post_once /v1/cluster-leases "$work/body")
+  retry_options retry
+  status=$(post_once /v1/cluster-leases "$work/body" "${retry[@]}")
   [ "$status" = 200 ] ||
     fail "the platform answered $status to the lease of $LEASE_RESOURCE: $(jq -r '.error // empty' "$work/answer" 2> /dev/null)"
 }
@@ -244,6 +263,42 @@ lease() {
   require_lease "$now" "$longest_lease" "24 hours"
   write_leased_token "$push_namespace" "$push_secret" token "$lease_signals"
   echo "cluster-tokens: leased a push token for $LEASE_RESOURCE until $(jq -r .expiresAt "$work/answer")"
+}
+
+# set_day_long_ttl <CronJob> gives each finished Job of the CronJob in mitstack-node without a TTL the one-day TTL its
+# template now sets, so a run an older release left goes a day after it finished, as a new run does.
+set_day_long_ttl() {
+  local status names name verb allowed refused=""
+  # The right to list and patch arrives in its own manifest, which can land after this script's update, so a run asks first.
+  for verb in list patch; do
+    jq -n --arg namespace "$node_namespace" --arg verb "$verb" '{apiVersion: "authorization.k8s.io/v1",
+      kind: "SelfSubjectAccessReview", spec: {resourceAttributes: {group: "batch", resource: "jobs", namespace: $namespace, verb: $verb}}}' \
+      > "$work/access-review"
+    status=$(kube_call POST /apis/authorization.k8s.io/v1/selfsubjectaccessreviews "$work/access-review" application/json)
+    allowed=$(jq -r '.status.allowed' "$work/kube-answer" 2> /dev/null) || allowed=""
+    case $status:$allowed in
+      201:true) ;;
+      201:false) refused=yes ;;
+      *) fail "could not ask whether this job may list and patch the Jobs in $node_namespace, so none gained the one-day TTL: HTTP $status" ;;
+    esac
+  done
+  if [ -n "$refused" ]; then
+    echo "cluster-tokens: this job may not yet list and patch the Jobs in $node_namespace, so its finished Jobs gain the one-day TTL on a later run"
+    return 0
+  fi
+  status=$(kube_call GET "/apis/batch/v1/namespaces/$node_namespace/jobs")
+  [ "$status" = 200 ] || fail "could not list the Jobs in $node_namespace, so none gained the one-day TTL: HTTP $status"
+  names=$(jq -r --arg owner "$1" '.items[]
+    | select(any(.metadata.ownerReferences[]?; .kind == "CronJob" and .name == $owner and .controller == true)
+      and .spec.ttlSecondsAfterFinished == null
+      and any(.status.conditions[]?; (.type == "Complete" or .type == "Failed") and .status == "True"))
+    | .metadata.name' "$work/kube-answer") ||
+    fail "could not read the Jobs in $node_namespace, so none gained the one-day TTL"
+  printf '%s' "$day_long_ttl" > "$work/ttl-patch"
+  for name in $names; do
+    status=$(kube_call PATCH "/apis/batch/v1/namespaces/$node_namespace/jobs/$name" "$work/ttl-patch")
+    [ "$status" = 200 ] || fail "could not set the one-day TTL on $name in $node_namespace: HTTP $status"
+  done
 }
 
 # runner_lease writes a new GitHub token into the scale set's Secret and deletes the listener's pods, which ARC's
@@ -279,6 +334,7 @@ main() {
         *) fail "LEASE_SIGNALS is $(printf %q "$lease_signals"), want metrics,logs or metrics,logs,traces" ;;
       esac
       lease
+      set_day_long_ttl "$lease_cronjob"
       ;;
     runner-lease)
       : "${LEASE_RESOURCE:?}"

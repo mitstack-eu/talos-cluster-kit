@@ -263,7 +263,10 @@ spec:
       labels:
         mitstack.dev/rendered-by: talos-cluster-kit
     spec:
+      # The run asks again within itself, so a failed run starts no second pod.
       backoffLimit: 0
+      # A failed run's pod goes a day on, once its lines and its Job's failure event sit in the logs.
+      ttlSecondsAfterFinished: 86400
       template:
         spec:
           affinity:

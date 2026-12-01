@@ -20,7 +20,8 @@ var ErrNoIngressAddress = errors.New("the release's Traefik has no ingress addre
 // publishing the address st holds for the ingress load balancer and the labeller naming each Cloud pool worker st
 // holds, plus what the build cannot apply: the telemetry Collector of a plane that names a backend, Talos's CoreDNS
 // spread over the plane's node locations, the database operators spread over the zones their pods may run in, the
-// Talos secrets CronJobs of a plane that hosts the platform, and the snapshot Jobs of a plane that names a backup bucket.
+// Talos secrets CronJobs of a plane that hosts the platform, the snapshot Jobs of a plane that names a backup bucket, and
+// the Job keeping a hosting plane's OpenBao at its declared policies and roles.
 func (p Plane) Release(st State) (rollout.Release, error) {
 	address, _ := p.repositoryAccess()
 	if address == "" {
@@ -64,8 +65,14 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 	if err != nil {
 		return rollout.Release{}, err
 	}
+	var openBaoSetup []components.Manifest
+	if p.Hosting != nil {
+		if openBaoSetup, err = set.OpenBaoSetup(p.Subscription, p.Hosting.Repository, toolsImage()); err != nil {
+			return rollout.Release{}, err
+		}
+	}
 	return rollout.Release{
-		Components: slices.Concat(set.Served, set.Inline, own, signatures, telemetry, coreDNS, escrow, snapshots),
+		Components: slices.Concat(set.Served, set.Inline, own, signatures, telemetry, coreDNS, escrow, snapshots, openBaoSetup),
 		ToolsImage: toolsImage(),
 		RepoURL:    address,
 	}, nil

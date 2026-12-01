@@ -88,6 +88,8 @@ spec:
               value: /tmp/gnupg
             - name: HOME
               value: /tmp
+            - name: MITSTACK_OPENBAO_DECLARED
+              value: {{ printf "%q" .Declared }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

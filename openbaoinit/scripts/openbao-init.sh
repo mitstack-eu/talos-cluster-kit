@@ -1,28 +1,16 @@
 #!/usr/bin/env bash
 # Initialises a hosting cluster's OpenBao once, commits its root token and recovery key to the cluster repository
-# as openbao-init.asc, each a PGP message to the recipient key, then sets up kv, Kubernetes auth and each slice's
-# policies and roles.
-# Usage: openbao-init.sh, with the variables main names set as the Job mitstack-openbao-init sets them.
-# It exists so OpenBao's keys leave the cluster only as PGP messages through Git, as ADR 0089 requires, while the root
-# token stays in this process's memory.
+# as openbao-init.asc, each a PGP message to the recipient key, then sets up kv, Kubernetes auth and every declared
+# policy and role.
+# Usage: openbao-init.sh after openbao-lib.sh, with the variables main names set as the Job mitstack-openbao-init sets them.
+# It exists so the root token stays in this process's memory. OpenBao's keys leave the cluster only as PGP messages
+# through Git, as ADR 0135 requires.
 set -euo pipefail
 
-readonly INIT_FILE=openbao-init.asc
-# FINAL is what bao returns for a status OpenBao's documentation calls a fault in the request, which no wait changes.
-readonly FINAL=120
+# shellcheck disable=SC2034 # openbao-lib.sh, rendered in front of this script, reads it
+WHO=openbao-init
 WAIT=${MITSTACK_RETRY_SECONDS:-10}
-root=""
 recovery_lost=""
-work=""
-
-say() {
-  echo "openbao-init: $*" >&2
-}
-
-fail() {
-  say "$*"
-  exit 1
-}
 
 # forever keeps a step waiting whatever it returns, since this pod may hold the one copy of the root token.
 forever() {
@@ -30,7 +18,7 @@ forever() {
 }
 
 unless_final() {
-  [ "$1" -ne "$FINAL" ]
+  [ "$1" -ne "$FINAL" ] && [ "$1" -ne "$DENIED" ] && [ "$1" -ne "$MISSING" ]
 }
 
 retry() {
@@ -43,55 +31,9 @@ retry() {
   done
 }
 
-status() {
-  printf '%s' "${1##*$'\n'}"
-}
-
-body() {
-  printf '%s' "${1%$'\n'*}"
-}
-
-token_header() {
-  if [ -n "$root" ]; then
-    printf 'X-Vault-Token: %s\n' "$root"
-  fi
-}
-
-# bao hands curl the root token, once there is one, as a header on stdin, and prints the body of a 2xx answer.
-bao() {
-  local method=$1 path=$2 data=${3-} answer code
-  local args=(-sS --proto '=https' --tlsv1.2 --cacert "$MITSTACK_OPENBAO_CA" --connect-timeout 5 --max-time 30
-    -X "$method" -H @- -w '\n%{http_code}')
-  if [ -n "$data" ]; then
-    args+=(-H 'Content-Type: application/json' --data-binary "$data")
-  fi
-  if ! answer=$(token_header | curl "${args[@]}" "$MITSTACK_OPENBAO_ADDR/v1/$path"); then
-    say "OpenBao did not answer $method $path"
-    return 1
-  fi
-  code=$(status "$answer")
-  case $code in
-    2??) body "$answer" ;;
-    400 | 403 | 404 | 405) say "OpenBao answered $code to $method $path"; return "$FINAL" ;;
-    *) say "OpenBao answered $code to $method $path"; return 1 ;;
-  esac
-}
-
-# use_deploy_key has Git reach GitHub only with the write deploy key and only a host key it already knows. ssh refuses
-# a key file others may read, so the key is copied to a file of this user's own.
-use_deploy_key() {
-  install -m 0600 "$MITSTACK_DEPLOY_KEY_FILE" "$work/deploy-key"
-  export GIT_SSH_COMMAND="ssh -i $work/deploy-key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$MITSTACK_KNOWN_HOSTS_FILE -o BatchMode=yes -o ConnectTimeout=10"
-  export GIT_TERMINAL_PROMPT=0
-}
-
-# fetch clones the repository afresh, so each try reads what its default branch holds now.
-fetch() {
-  rm -rf "$work/repository"
-  if ! git clone --quiet "$MITSTACK_REPOSITORY_URL" "$work/repository" 2> "$work/git.log"; then
-    say "cloning the cluster repository failed: $(tail -n 3 "$work/git.log")"
-    return 1
-  fi
+# step waits out a failed request, since a later Job has no root token to finish what this one leaves undone.
+step() {
+  retry unless_final "$@"
 }
 
 init_file_state() {
@@ -109,18 +51,7 @@ init_state() {
   printf '%s' "$answer" | jq -er '.initialized | tostring' || return 1
 }
 
-encrypt() {
-  gpg --batch --quiet --armor --recipient-file "$MITSTACK_RECIPIENT_FILE" --encrypt
-}
-
-# armor wraps the binary PGP message on stdin in ASCII armor without the CRC24 footer RFC 9580 section 6.1 says not to add.
-armor() {
-  printf -- '-----BEGIN PGP MESSAGE-----\n\n'
-  openssl base64
-  printf -- '-----END PGP MESSAGE-----\n'
-}
-
-# initialise sets root and messages; it stops if a failed init left OpenBao initialised, since that root token is lost.
+# initialise sets token and messages; it stops if a failed init left OpenBao initialised, since that root token is lost.
 initialise() {
   local recipient request answer refused initialised token_message recovery_message
   recipient=$(gpg --batch --quiet --dearmor < "$MITSTACK_RECIPIENT_FILE" | openssl base64 -A) ||
@@ -136,7 +67,7 @@ initialise() {
     say "retrying the init in ${WAIT}s"
     sleep "$WAIT"
   done
-  root=$(printf '%s' "$answer" | jq -er .root_token) ||
+  token=$(printf '%s' "$answer" | jq -er .root_token) ||
     fail "the answer to the init holds no root token, so the root token and recovery key are lost"
   token_message=$(retry forever "encrypting the root token" seal_root)
   messages="OpenBao root token:"$'\n'"$token_message"$'\n'
@@ -159,7 +90,7 @@ recovery_message() {
 }
 
 seal_root() {
-  printf '%s' "$root" | encrypt
+  printf '%s' "$token" | encrypt
 }
 
 # push_init_file stops at its first failing step, since bash ignores set -e in a function a loop tests.
@@ -177,7 +108,7 @@ commit() {
   local messages=$1 repository=$work/repository
   fetch || return 1
   if [ -e "$repository/$INIT_FILE" ]; then
-    [ "$(cat "$repository/$INIT_FILE")" = "$(printf '%s' "$messages")" ] && return 0
+    init_file_holds "$messages" && return 0
     say "the cluster repository holds another $INIT_FILE, which this Job does not replace"
     return 1
   fi
@@ -202,28 +133,6 @@ lists() {
   printf '%s' "$1" | jq -e --arg path "$2/" '(.data // .) | has($path)' > /dev/null
 }
 
-kubernetes_accessor() {
-  local listed
-  listed=$(bao GET sys/auth) || return
-  printf '%s' "$listed" |
-    jq -er '(.data // .)["kubernetes/"].accessor // empty | select(test("^[A-Za-z0-9_-]+$"))' || return 1
-}
-
-# namespace_policy prints a policy granting its two capability lists on the data and the metadata of the apps path
-# named for the signed-in service account's namespace alone.
-namespace_policy() {
-  local namespace="{{identity.entity.aliases.$1.metadata.service_account_namespace}}" policy
-  printf -v policy 'path "kv/data/apps/%s/*" {\n  capabilities = [%s]\n}\npath "kv/metadata/apps/%s/*" {\n  capabilities = [%s]\n}\n' \
-    "$namespace" "$2" "$namespace" "$3"
-  jq -cn --arg policy "$policy" '{policy: $policy}'
-}
-
-# slice_role prints a role that lets the service account named like its policy log in from any slice namespace.
-slice_role() {
-  jq -cn --arg name "$1" --arg ttl "$2" \
-    '{bound_service_account_names: [$name], bound_service_account_namespaces: ["app-*"], token_policies: [$name], token_ttl: $ttl}'
-}
-
 set_up() {
   local host=$KUBERNETES_SERVICE_HOST accessor
   case $host in *:*) host="[$host]" ;; esac
@@ -232,17 +141,7 @@ set_up() {
   retry unless_final "configuring Kubernetes auth" bao POST auth/kubernetes/config \
     "$(jq -cn --arg host "https://$host:${KUBERNETES_SERVICE_PORT:-443}" '{kubernetes_host: $host}')" > /dev/null
   accessor=$(retry unless_final "reading the Kubernetes auth accessor" kubernetes_accessor) || exit 1
-  retry unless_final "writing the policy app-secrets-reader" bao POST sys/policies/acl/app-secrets-reader \
-    "$(namespace_policy "$accessor" '"read"' '"read", "list"')" > /dev/null
-  # External Secrets' PushSecret reads a path and its metadata before it writes them.
-  retry unless_final "writing the policy app-secrets-writer" bao POST sys/policies/acl/app-secrets-writer \
-    "$(namespace_policy "$accessor" '"create", "read", "update"' '"create", "read", "update"')" > /dev/null
-  retry unless_final "writing the role app-secrets-reader" bao POST auth/kubernetes/role/app-secrets-reader "$(slice_role app-secrets-reader 15m)" > /dev/null
-  retry unless_final "writing the role app-secrets-writer" bao POST auth/kubernetes/role/app-secrets-writer "$(slice_role app-secrets-writer 5m)" > /dev/null
-  retry unless_final "writing the policy cluster-snapshot" bao POST sys/policies/acl/cluster-snapshot \
-    "$(jq -cn '{policy: "path \"sys/storage/raft/snapshot\" {\n  capabilities = [\"read\"]\n}\n"}')" > /dev/null
-  retry unless_final "writing the role cluster-snapshot" bao POST auth/kubernetes/role/cluster-snapshot \
-    '{"bound_service_account_names":["mitstack-openbao-snapshot"],"bound_service_account_namespaces":["mitstack-node"],"token_policies":["cluster-snapshot"],"token_ttl":"5m"}' > /dev/null
+  write_declared "$accessor"
 }
 
 main() {
@@ -251,6 +150,7 @@ main() {
     MITSTACK_KNOWN_HOSTS_FILE MITSTACK_DEPLOY_KEY_FILE GNUPGHOME KUBERNETES_SERVICE_HOST; do
     [ -n "${!name:-}" ] || fail "$name is not set"
   done
+  check_declaration
   mkdir -p "$GNUPGHOME"
   chmod 0700 "$GNUPGHOME"
   printf probe | encrypt > /dev/null || fail "gpg cannot encrypt to the recipient key, so OpenBao was left uninitialised"
@@ -273,7 +173,7 @@ main() {
   retry forever "committing $INIT_FILE" commit "$messages"
   say "committed $INIT_FILE to the cluster repository"
   set_up
-  say "enabled kv and Kubernetes auth, and wrote the policies and roles app-secrets-reader, app-secrets-writer and cluster-snapshot"
+  say "enabled kv and Kubernetes auth, and wrote every declared policy and role"
   [ -z "$recovery_lost" ] ||
     fail "the answer to the init holds no readable recovery key, so $INIT_FILE holds the root token alone and the recovery key is lost"
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/mitstack-eu/talos-cluster-kit/internal/check"
 	"github.com/mitstack-eu/talos-cluster-kit/internal/tmpl"
+	"github.com/mitstack-eu/talos-cluster-kit/tools"
 )
 
 // RunnerImage is the runner image a release published and signed for RunnerInputs.RunnerImage, which the release job
@@ -229,7 +231,31 @@ func (s Set) WithRunners(in RunnerInputs, cacheImage string) (Set, error) {
 	}
 	s = s.WithRunnerServices()
 	s.Inline = append(slices.Clone(s.Inline), Manifest{Name: RunnerScaleSetName, Path: "components/runners/scale-set.yaml", Bytes: out}, caches)
+	if in.IsolateJobs {
+		installers, err := CrunInstallers()
+		if err != nil {
+			return Set{}, err
+		}
+		s.TalosImages = slices.Concat(s.TalosImages, installers)
+	}
 	return s, nil
+}
+
+// CrunInstallers are the installers that keep the crun extension on a worker an upgrade reaches, by platform.
+func CrunInstallers() ([]Image, error) {
+	refs, err := tools.CrunInstallers()
+	if err != nil {
+		return nil, err
+	}
+	images := make([]Image, 0, len(refs))
+	for _, platform := range slices.Sorted(maps.Keys(refs)) {
+		image, err := ParseImage(refs[platform])
+		if err != nil {
+			return nil, fmt.Errorf("the %s crun installer crun.env pins: %w", platform, err)
+		}
+		images = append(images, image)
+	}
+	return images, nil
 }
 
 type renderedScaleSet struct {

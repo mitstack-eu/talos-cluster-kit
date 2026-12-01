@@ -14,6 +14,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/gateway"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/noderollout"
+	"github.com/mitstack-eu/talos-cluster-kit/tools"
 )
 
 const (
@@ -246,7 +247,11 @@ func (p Plane) renderNodes(ctx context.Context, apiAddr netip.Addr, now time.Tim
 	if err != nil {
 		return installation{}, components.Set{}, err
 	}
-	if inst.workerBuilderUserData, err = builderUserData("worker builder", workerConfig, p.GatewayCA.Cert, nil); err != nil {
+	var workerExtensions []string
+	if cluster.IsolatesJobs {
+		workerExtensions = append(workerExtensions, tools.Pin("TALOS_CRUN_EXTENSION"))
+	}
+	if inst.workerBuilderUserData, err = builderUserData("worker builder", workerConfig, p.GatewayCA.Cert, nil, workerExtensions...); err != nil {
 		return installation{}, components.Set{}, err
 	}
 	return inst, set, nil

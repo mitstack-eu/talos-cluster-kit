@@ -86,6 +86,13 @@ func (p Plane) gatewayExtraImages() ([]components.Image, error) {
 		}
 		extra = append(extra, append(runnerImages, registry)...)
 	}
+	if p.Runners != nil && p.Runners.IsolateJobs {
+		installers, err := components.CrunInstallers()
+		if err != nil {
+			return nil, err
+		}
+		extra = append(extra, installers...)
+	}
 	return extra, nil
 }
 

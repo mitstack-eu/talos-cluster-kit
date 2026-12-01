@@ -3,6 +3,7 @@
 !tools/tools.env
 !tools/jq.env
 !tools/scan.env
+!tools/crun.env
 !tools/kube-bench-talos.yaml
 !report/scripts/report.sh
 !report/scripts/mesh-probe.sh

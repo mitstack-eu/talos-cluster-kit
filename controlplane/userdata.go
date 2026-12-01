@@ -72,7 +72,8 @@ type servingFetch struct {
 }
 
 // builderUserData carries the configuration and the script gzipped, since as text they pass Hetzner's limit, and refuses a result still over it.
-func builderUserData(what string, machineConfig, gatewayCA []byte, fetch *servingFetch) (string, error) {
+// The image the builder writes carries each system extension image extensions names.
+func builderUserData(what string, machineConfig, gatewayCA []byte, fetch *servingFetch, extensions ...string) (string, error) {
 	config, err := serve.Gzipped(machineConfig)
 	if err != nil {
 		return "", err
@@ -84,6 +85,9 @@ func builderUserData(what string, machineConfig, gatewayCA []byte, fetch *servin
 	run := []string{builderScriptPath, image.PinnedImager, builderConfigPath, routerAddress, gatewayMirrorURL, builderGatewayCAPath}
 	if fetch != nil {
 		run = append(run, fetch.url, fetch.pin)
+	}
+	for _, extension := range extensions {
+		run = append(run, "--system-extension-image", extension)
 	}
 	out, err := cloudConfig{
 		WriteFiles: []cloudFile{

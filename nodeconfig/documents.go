@@ -150,15 +150,16 @@ func (c Cluster) documents(role machine.Type, n Node) ([]config.Document, error)
 	return append(docs, manifests...), nil
 }
 
-// jobIsolation names the containerd customization that lets runc give a container a cgroup it may write, which a
-// Docker daemon needs to start a container from inside a pod with its own user namespace.
+// jobIsolation names the containerd customization that lets crun, which the worker image's extension adds, give a
+// container a cgroup it may write, which a Docker daemon needs to start a container from inside a pod with its own user
+// namespace; runc leaves that cgroup to the overflow uid.
 const jobIsolation = "mitstack-job-isolation"
 
 // userNamespaces is how many user namespaces the kernel allows, which Talos's hardening sets to none; the value is the
 // one Talos's user-namespace guide sets.
 const userNamespaces = "11255"
 
-const writableCgroups = "[plugins.\"io.containerd.cri.v1.runtime\".containerd.runtimes.runc]\n  cgroup_writable = true\n"
+const writableCgroups = "[plugins.\"io.containerd.cri.v1.runtime\".containerd.runtimes.crun]\n  cgroup_writable = true\n"
 
 func (c Cluster) jobIsolationDocuments() []config.Document {
 	if !c.IsolatesJobs {
@@ -166,9 +167,9 @@ func (c Cluster) jobIsolationDocuments() []config.Document {
 	}
 	sysctls := runtime.NewSysctlConfigV1Alpha1()
 	sysctls.Params = map[string]string{"user.max_user_namespaces": userNamespaces}
-	runc := cri.NewCRICustomizationConfigV1Alpha1(jobIsolation)
-	runc.CustomizationContent = writableCgroups
-	return []config.Document{sysctls, runc}
+	crun := cri.NewCRICustomizationConfigV1Alpha1(jobIsolation)
+	crun.CustomizationContent = writableCgroups
+	return []config.Document{sysctls, crun}
 }
 
 // systemVolumeDocuments encrypt STATE and EPHEMERAL with LUKS2 when a node first formats them, each under a key derived

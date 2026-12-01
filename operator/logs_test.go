@@ -615,7 +615,7 @@ func TestReportedHostedApps_AreTheNamespacesTheClustersNewestReportLabelsWithASu
 		`{"kind":"namespace","name":"app-blank","subscription":""},{"namespace":"app-shop","kind":"serviceaccount","name":"app-worker","subscription":"sub_slice"}]}`
 	retired := receivedAt(1, `{"subscriptionResources":[{"kind":"namespace","name":"app-retired","subscription":"sub_gone"}]}`)
 
-	apps, err := operator.ReportedHostedApps(fakeReports{clusterSub: {receivedAt(2, labelled), retired}})(context.Background(), clusterRequest)
+	apps, err := operator.ReportedHostedApps(fakeReports{clusterSub: {retired, receivedAt(2, labelled)}})(context.Background(), clusterRequest)
 	require.NoError(t, err)
 	assert.Equal(t, []operator.HostedApp{ownShop}, apps, "the requesting org's, from the newest report alone")
 	none, err := operator.ReportedHostedApps(fakeReports{"sub_other": {receivedAt(3, labelled)}})(context.Background(), clusterRequest)

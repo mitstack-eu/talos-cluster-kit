@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Saves one etcd or OpenBao snapshot to the cluster's backup bucket under the Job's prefix, then deletes the Job's
-# snapshots older than the days it keeps, which the bucket's versioning keeps as hidden versions.
+# snapshots older than the days it keeps, which a versioned bucket keeps as hidden versions.
 # Usage: MITSTACK_SNAPSHOT_OF=etcd|openbao MITSTACK_SNAPSHOT_PREFIX=<prefix> MITSTACK_SNAPSHOT_KEEP_DAYS=<days>
 #   MITSTACK_BUCKET=<name> MITSTACK_BUCKET_REGION=<region> MITSTACK_BUCKET_ENDPOINT=<https URL>
 #   MITSTACK_BUCKET_KEY_DIR=<dir holding accessKey and secretKey> snapshot.sh

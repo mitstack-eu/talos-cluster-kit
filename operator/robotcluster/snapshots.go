@@ -70,11 +70,11 @@ func readBackupBucket(d contract.Desired, hosting bool) (backupBucket, error) {
 	return b, nil
 }
 
-// fingerprint names b's key, the certificate it is sealed to and the subscription without showing the key, so a
+// fingerprint names b's key, the certificate, subscription and Secret it is sealed to without showing the key, so a
 // rendering knows the sealed key the cluster repository holds for the same inputs.
 func (b backupBucket) fingerprint(certPEM, subscription string) string {
 	mac := hmac.New(sha256.New, []byte(b.secretKey))
-	for _, part := range []string{b.accessKey, certPEM, subscription} {
+	for _, part := range []string{b.accessKey, certPEM, subscription, components.SnapshotNamespace, components.SnapshotSecret} {
 		mac.Write([]byte(part))
 		mac.Write([]byte{0})
 	}

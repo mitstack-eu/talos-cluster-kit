@@ -3584,18 +3584,26 @@ times.
 Each Job writes its snapshot as `<prefix><time>.snapshot`, such as
 `etcd/sub_0466391a571e/20261201T150500Z.snapshot`, signed with the bucket's
 key. Once the write succeeds, it deletes its own snapshots older than 90 days
-and leaves every other object alone. The bucket's versioning keeps a deleted
-snapshot as a hidden version.
+and leaves every other object alone. The kit does not check the bucket's
+versioning. A `scaleway.backup-bucket` turns it on, so a deleted snapshot stays
+as a hidden version until the bucket's own lifecycle rule removes it. On a
+bucket without versioning, the deletion is final.
+
+The gateway's bootstrap script restores an etcd snapshot through
+`Bootstrap.Args`, as the `etcd` row of the package table says. A new OpenBao
+opens a raft snapshot only with the original seal key, which a hosting install
+commits as `openbao-seal-key.asc`.
 
 A write the bucket refuses fails the Job. The last line of its log names the
 bucket's status and error code, such as
 `the bucket answered 403 to PUT etcd/sub_0466391a571e/20261201T150500Z.snapshot: AccessDenied`,
 and the node report carries that line as the CronJob's newest failure.
 
-OpenBao's init Job writes the `cluster-snapshot` policy and role when it
-first initialises OpenBao. A cluster whose OpenBao was initialised before the
-kit wrote that role has none, and its OpenBao Job fails at its login until
-the role is written.
+OpenBao's init Job writes the `cluster-snapshot` policy and role only when it
+first initialises OpenBao, since it holds no root token afterwards. A cluster
+whose OpenBao was initialised before kit 0.167.0 therefore has no such role.
+Its OpenBao Job fails at its login every hour, naming OpenBao's error, and
+the kit has no way yet to write the role there.
 
 ## Where a claim keeps its data
 

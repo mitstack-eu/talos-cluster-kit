@@ -232,6 +232,8 @@ func TestInlineManifests_CarriesEachYAMLFormWithoutItsCommentsAndWithTheSameValu
 		"a JSON-style flow mapping":                             "a: {\"k\":\"v # c\"}\nb: 1\n",
 		"a plain scalar whose next line opens with a quote":     "a: foo\n  'til end\nb: 'x # y'\n",
 		"a comment between a block scalar's key and its text":   "a:\n  b: |\n      x\n    # c\n  z: 1\n",
+		"a kept block scalar with no text before a comment":     "a: |+\n# c\n\nb: 1\n",
+		"a kept sequence entry with no text before a comment":   "b:\n  - |+2\n   # c\n\n  - m: 1\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			manifest := components.Manifest{Name: "mitstack-metadata-block", Path: "form.yaml", Bytes: []byte(form)}

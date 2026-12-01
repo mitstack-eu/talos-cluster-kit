@@ -1,4 +1,4 @@
 package nodeconfig
 
-// Carried is carried, for a test that strips a manifest wrongly.
+// Carried lets a test hand carried a strip that withoutComments never produces.
 var Carried = carried

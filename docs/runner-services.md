@@ -189,9 +189,10 @@ no wrapper.
 the dind container exactly as the scale set renders it, privileged and in the
 host's cgroup namespace, as containerd would start it, and holds it to one
 core. The test passes when a container that daemon starts can run on that one
-core alone. A job on a pool's node has not yet run with the wrapper, and no
-test has run a pool's daemon with `IsolateJobs` on. Both stay unproven until a
-pool runs this release.
+core alone. A job on a pool's node has not yet run with the wrapper, which
+stays unproven until a pool runs this release. With `IsolateJobs` on, the
+daemon does not start on Talos, as
+[What a job's pod does on Talos](#what-a-jobs-pod-does-on-talos) explains.
 
 The kubelet refuses the static policy unless some CPU is kept for the system,
 so the shared pool never empties. Talos keeps 50m of CPU for the system on
@@ -559,19 +560,51 @@ only from a new install. You delete the cluster and create it again, as
 [How each node comes to run the kubelet settings](#how-each-node-comes-to-run-the-kubelet-settings)
 describes.
 
-### What is unproven on Talos
+### What a job's pod does on Talos
 
-The local test ran on kind with containerd 2.3.4 and runc 1.4.3, so every
-finding above is unproven on Talos until a job runs there. Four questions are
-open:
+On Talos v1.14.7, a job's pod with the switch on runs no job, because its
+Docker daemon cannot start. A two-node cluster of that release ran the pod
+with both documents applied, and the daemon stopped each time:
 
-1. Whether Talos runs a job's pod with these settings as the local test's
-   cluster did.
-2. Whether containerd's restart, when a running worker takes the
+1. The image's start script makes a cgroup named `init` under
+   `/sys/fs/cgroup`, to move its own processes into, and the kernel refuses it
+   with "Permission denied".
+2. containerd mounts the container's cgroup writable, as `cgroup_writable`
+   asks. The cgroup's directory and files still belong to the node's root,
+   which shows as `nobody` inside the pod, so root in the pod may not write
+   them.
+3. runc hands a container's cgroup to the user its root maps to, which is
+   what would let the daemon write it. In runc 1.5, only its systemd cgroup
+   driver does that. Talos runs no systemd, so containerd drives runc's
+   cgroupfs driver, which hands over nothing.
+4. The cgroupfs driver gains that handover in the `opencontainers/cgroups`
+   library v0.1.1, and runc v1.6.0 is the first release built on it. The
+   node's `/bin/runc` is built on v0.1.0, as `go version -m` reads, and Talos
+   v1.15.0-beta.1 ships runc 1.5.3, built on v0.1.0 too.
+
+The daemon started without the script fails the same way at its first
+container, with "unable to apply cgroup configuration: mkdir
+/sys/fs/cgroup/docker: permission denied". The fix therefore needs a Talos
+whose runc hands the cgroup over, and no setting of the pod or the worker
+supplies it.
+
+The local test passed on kind with containerd 2.3.4 and runc 1.4.3. Whether
+its containerd drove runc's systemd driver there is not established.
+
+Kubernetes keeps the tail of the daemon's log as the message of each failed
+run, since the `dind` container sets `terminationMessagePolicy:
+FallbackToLogsOnError` with the switch on. The node report carries that
+message, as
+[the README's section on runner pods](../README.md#how-the-report-carries-why-a-runner-pods-container-failed)
+explains.
+
+Three questions stay open until a job runs on Talos:
+
+1. Whether containerd's restart, when a running worker takes the
    `CRICustomizationConfig`, stops a job running there.
-3. Whether the pod needs the `appArmorProfile` of type `Unconfined` on
+2. Whether the pod needs the `appArmorProfile` of type `Unconfined` on
    Talos, since the test's nodes had no AppArmor.
-4. Whether `SYS_PTRACE` is enough for `docker exec` there. Talos's hardening
+3. Whether `SYS_PTRACE` is enough for `docker exec` there. Talos's hardening
    sets `kernel.yama.ptrace_scope` to 2, which lets only a process holding
    that capability trace another, and the workstation the test ran on reads 1.
 

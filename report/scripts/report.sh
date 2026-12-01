@@ -7,7 +7,8 @@
 # WAL receiver streams as its instance manager answers, the plugins it finds and each ObjectStore's recovery windows,
 # each CronJob a block labels with its last success and newest failure since, every pod's node, phase,
 # controller's kind, whether no node can take it and since when, its start and mesh redirection, and container states
-# with the message of each failed container in the newest failed pod of each Job the kit renders and the restarts and
+# with the message of each failed container in the newest failed pod of each Job the kit renders, the last failed exit
+# of each runner pod's containers with an init container's message, and the restarts and
 # newest start of each container of Traefik, istio-cni and ztunnel, what each node's Traefik answers each Ingress host
 # through its NodePort and at its pod's address, the pods each node's ztunnel holds by its current run's lines and each
 # running pod off the host network they do not, with the lines of each istio-cni and ztunnel container's current and
@@ -958,6 +959,14 @@ body() {
     def last_256_bytes: if type == "string" and utf8bytelength > 256 then .[-256:] | until(utf8bytelength <= 256; .[1:]) else . end;
     def failed_message: .state.terminated as $t
       | if $t != null and ($t.exitCode // 0) != 0 then {message: ($t.message // null | last_256_bytes)} else {} end;
+    # A runner pod's container that exited non-zero, in its current or its previous run, carries that exit. Its message
+    # rides along only for a container the kit wrote, an init container, since the job writes the runner container's.
+    def failed_exit: [.state.terminated, .lastState.terminated | select(. != null and (.exitCode // 0) != 0)] | .[0];
+    def job_container_failure: failed_exit as $t
+      | if $t == null then {} else {lastFailure: {exitCode: $t.exitCode, reason: ($t.reason // null), finishedAt: ($t.finishedAt // null)}} end;
+    def kit_container_failure: failed_exit as $t | job_container_failure
+      | if $t == null then . else .lastFailure.message = ($t.message // null | last_256_bytes) end;
+    def runs_a_job: any(.metadata.ownerReferences[]?; .controller == true and .kind == "EphemeralRunner");
     def qualified_name: "\(.metadata.namespace)/\(.metadata.name)";
     def restarts: {restartCount: (.restartCount // null), startedAt: (.state.running.startedAt // .state.terminated.startedAt // null)};
     # restarts_watched is whether the pod's controller is a DaemonSet whose containers carry their restarts.
@@ -984,13 +993,14 @@ body() {
       | select(.type == "PodScheduled" and .status == "False" and .reason == "Unschedulable")] | .[0];
     # waitingSince is when the scheduler first found no node for the pod, so the operator can tell pods still arriving.
     def pod($carried): $carried[qualified_name] as $carries | restarts_watched as $restarts | placement as $placement
-      | requests as $requests | unschedulable_condition as $waits | {
+      | requests as $requests | unschedulable_condition as $waits | runs_a_job as $runner
+      | def entry: container + (if $carries then failed_message else {} end) + if $restarts then restarts else {} end; {
       namespace: .metadata.namespace, name: .metadata.name, node: (.spec.nodeName // null), phase: (.status.phase // null),
       ownerKind: ([.metadata.ownerReferences[]? | select(.controller == true) | .kind] | .[0]),
       unschedulable: ($waits != null), startedAt: (.status.startTime // null),
       meshRedirection: (.metadata.annotations["ambient.istio.io/redirection"] // null),
-      containers: [(.status.initContainerStatuses // []) + (.status.containerStatuses // []) | .[]
-        | container + (if $carries then failed_message else {} end) + if $restarts then restarts else {} end]
+      containers: [((.status.initContainerStatuses // [])[] | entry + if $runner then kit_container_failure else {} end),
+        ((.status.containerStatuses // [])[] | entry + if $runner then job_container_failure else {} end)]
     } | if .unschedulable then . + {placement: $placement, requests: $requests}
         + if $waits.lastTransitionTime then {waitingSince: $waits.lastTransitionTime} else {} end else . end;
     # node_mesh is, for each node, its newest ztunnel, a running one before any other, with the pods its lines hold and

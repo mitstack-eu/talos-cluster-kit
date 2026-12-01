@@ -2600,7 +2600,7 @@ describes. This section is for you if you read a report's body or change
 | `systemVolumes` | How each node's `STATE` and `EPHEMERAL` volumes are encrypted | `talosctl get volumestatus` |
 | `argocd` | Each Application's health, sync, `revision`, the `operation` of its last sync and its applied objects, each object with Argo CD's health of it, as [the section on the revision](#how-the-report-names-the-revision-each-application-was-compared-against) and [the section on object health](#how-the-report-shows-each-objects-health-and-each-containers-state) describe, under `routes` the answer each of 17 routes gives a caller with no session, and the `argocd` namespace's Services and Ingresses. The settings route's entry also says [whether any account can sign in with a password](#how-the-report-shows-whether-a-password-signs-in-to-argo-cd) | The Applications, `ARGOCD_URL` and the Ingress read |
 | `kubernetes.argocdPods` | Each pod in `argocd` with its containers' images | The pod read |
-| `pods` | Every pod's namespace, name, node or `null`, phase, `ownerKind`, the kind of its controller or `null`, `unschedulable`, whether the scheduler found no node to take it, `startedAt`, its `status.startTime` or `null`, `meshRedirection`, its `ambient.istio.io/redirection` annotation, which Istio's node agent `istio-cni` sets once it sends the pod's traffic through the mesh, or `null`, and `containers`, each init and app container with its state and reason. Each container of a pod of the DaemonSets `traefik/traefik`, `istio-system/istio-cni-node` and `istio-system/ztunnel` also gives its `restartCount` and `startedAt`, the time its newest run started, from `state.running.startedAt` or `state.terminated.startedAt`, or `null` while it waits. Compared with the same fields of the Traefik pod on the same node, these tell whether that node's mesh agents, `istio-cni` and `ztunnel`, started before its Traefik. An unschedulable pod also gives its `placement`: its `nodeSelector` and the `nodeSelectorTerms` of its required node affinity, each `null` when it sets none. It gives its `requests` too: each init container with its `restartPolicy` or `null`, and each app container, each with the `cpu` and `memory` its `resources.requests` name. It gives `waitingSince` as well, the time the scheduler first found no node for it, which is the `lastTransitionTime` of its `PodScheduled` condition, left out when that condition names none. The newest failed pod of each Job the kit renders also gives each container that exited non-zero its `message`, as [the section on a failed kit Job](#how-the-report-carries-the-reason-a-kit-job-failed) describes | `kubectl get pods -A`, and the Jobs of the workload read |
+| `pods` | Every pod's namespace, name, node or `null`, phase, `ownerKind`, the kind of its controller or `null`, `unschedulable`, whether the scheduler found no node to take it, `startedAt`, its `status.startTime` or `null`, `meshRedirection`, its `ambient.istio.io/redirection` annotation, which Istio's node agent `istio-cni` sets once it sends the pod's traffic through the mesh, or `null`, and `containers`, each init and app container with its state and reason. Each container of a pod of the DaemonSets `traefik/traefik`, `istio-system/istio-cni-node` and `istio-system/ztunnel` also gives its `restartCount` and `startedAt`, the time its newest run started, from `state.running.startedAt` or `state.terminated.startedAt`, or `null` while it waits. Compared with the same fields of the Traefik pod on the same node, these tell whether that node's mesh agents, `istio-cni` and `ztunnel`, started before its Traefik. An unschedulable pod also gives its `placement`: its `nodeSelector` and the `nodeSelectorTerms` of its required node affinity, each `null` when it sets none. It gives its `requests` too: each init container with its `restartPolicy` or `null`, and each app container, each with the `cpu` and `memory` its `resources.requests` name. It gives `waitingSince` as well, the time the scheduler first found no node for it, which is the `lastTransitionTime` of its `PodScheduled` condition, left out when that condition names none. The newest failed pod of each Job the kit renders also gives each container that exited non-zero its `message`, as [the section on a failed kit Job](#how-the-report-carries-the-reason-a-kit-job-failed) describes. Each container of a runner pod that exited non-zero, now or in its previous run, gives its `lastFailure`, as [the section on a runner pod](#how-the-report-carries-why-a-runner-pods-container-failed) describes | `kubectl get pods -A`, and the Jobs of the workload read |
 | `ingressAnswers` | One entry for each pair of a node that runs a pod of the DaemonSet `traefik/traefik` and a host the Ingresses name, sorted by node and then host. Each entry has its `node`, the node's `InternalIP` as `address`, the `host`, and the node's Traefik pod as `pod`, its `name` and `address`. A running pod is chosen before any other on the same node. `nodePort` is the answer to `https://<host>:30081/` at the node's address, 30081 being the NodePort the ingress load balancer sends HTTPS to. `podAddress` is the answer to `https://<host>:<port>/` at the pod's address, where the port is the one the pod's container names `websecure`, Traefik's HTTPS port. Each call starts with the PROXY header, the line naming the original caller that the load balancer sends before the TLS handshake, and ends within 5 seconds. Since each call goes to one address, each answer comes from the one Traefik at that address. Each answer holds either `status`, the HTTP status, or `error`, curl's `exitStatus` and its `message` cut to 256 characters. When the report makes no call, `error` has `exitStatus` `null` and a `message` naming why: the node has no InternalIP, the pod has no address, the pod names no `websecure` port, or the report ran out of time for the calls. A host that is not a plain DNS name, such as a wildcard, gets no entry. The member is `null` when the pods or Ingresses could not be read, which the `pods` and `ingresses` members then show. It is also `null` when the report could not write down the answer of some call, which a line of the report pod's log names | `kubectl get pods -A`, `kubectl get ingresses -A`, `kubectl get nodes`, and one curl call for each answer |
 | `nodeMesh` | One entry for each node, with the pods its mesh proxy holds, each running pod it does not hold, and the log lines of each mesh container on the node, as [the section on the mesh's pods](#how-the-report-shows-which-pods-each-nodes-mesh-holds) sets out. The member is `null` when the pods could not be read, or when the report could not write down a log read, which a line of the report pod's log names | `kubectl get pods -A`, and `kubectl get --raw` of each container's log in `istio-system`, which the Role `mitstack-node-report-mesh-logs` allows with `get` on `pods/log` alone |
 | `images` | Each image reference a pod or the pod template of a Deployment, StatefulSet, DaemonSet, Job or CronJob names, once, as `image` with the `digest` it names or that a pod's status reports it runs by, and otherwise `null`. A failed read leaves `{exitStatus, stderr}` with `read` naming `pods` or `workloads`, in place of a partial list | The pod read and `kubectl get deployments,statefulsets,daemonsets,jobs,cronjobs -A` |
@@ -2963,6 +2963,52 @@ and fails one without the policy or the label. It skips a Job an upstream chart
 writes, which carries a `helm.sh/chart` label.
 `TestReport_CarriesEachFailedContainersMessageCutTo256BytesFromTheNewestFailedPodOfEachJobTheKitRendersAndNoneOfAnAppsJob`
 in `report/report_test.go` checks each of the three ways a container reads.
+
+### How the report carries why a runner pod's container failed
+
+A runner pod is the pod that runs one GitHub Actions job on a cluster with
+runner services, as [docs/runner-services.md](docs/runner-services.md)
+describes. Its `dind` container runs the Docker daemon the job builds with,
+and its `runner` container runs the job's steps. When the daemon cannot start,
+the pod never takes its job, and the reason sits only in the daemon's log.
+
+The report therefore gives each container of a runner pod that exited with a
+code other than 0 a `lastFailure` member. It reads the exit from the
+container's current run when that run ended, and otherwise from its previous
+run. The `dind` container restarts in place after each failure, since it runs
+as a sidecar, so its failure usually sits in its previous run.
+
+| Member of `lastFailure` | What it holds |
+|---|---|
+| `exitCode` | The code the container exited with |
+| `reason` | The reason Kubernetes gives, such as `Error` or `OOMKilled`, or `null` |
+| `finishedAt` | When that run ended, or `null` |
+| `message` | For an init container alone, the last 256 bytes of the message Kubernetes kept, cut by `last_256_bytes`, or `null` when it kept none |
+
+An init container is one the kit writes, so its message is the kit's or the
+daemon's. The `runner` container prints whatever the job's steps print, so
+the report leaves its message out, as it leaves out an app's. With the runner
+inputs' switch `IsolateJobs` on, the `dind` container runs with
+`terminationMessagePolicy: FallbackToLogsOnError`. Kubernetes then keeps the
+tail of the daemon's log as its message.
+
+A pod counts as a runner pod when its controller is an `EphemeralRunner`, the
+object ARC, GitHub's Actions Runner Controller, makes for each job. A running
+container that never failed, and every container of any other pod, carries no
+`lastFailure`. The daemon below, from the test's data, failed and waits to
+restart, and `...` marks where this example shortens its message:
+
+```json
+{"name": "dind", "state": "waiting", "reason": "CrashLoopBackOff",
+  "message": "back-off 40s restarting failed container=dind pod=mitstack-ci-runner-57tns",
+  "lastFailure": {"exitCode": 1, "reason": "Error", "finishedAt": "2026-11-30T22:24:19Z",
+    "message": "... failed to start daemon: Error initializing network controller: ..."}}
+```
+
+`failed_exit`, `job_container_failure`, `kit_container_failure` and
+`runs_a_job` in `report/scripts/report.sh` build the member.
+`TestReport_CarriesTheExitCodeReasonAndTimeOfEachFailedContainerOfARunnerPodNowOrOnItsLastRunWithTheKitContainersMessageAndNoneOfTheJobsOwn`
+in `report/report_test.go` checks each case.
 
 ### How the report shows whether a password signs in to Argo CD
 

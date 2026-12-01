@@ -3603,7 +3603,7 @@ and the node report carries that line as the CronJob's newest failure.
 
 OpenBao's init Job writes the `cluster-snapshot` policy and role only when it
 first initialises OpenBao, since it holds no root token afterwards. A cluster
-whose OpenBao was initialised before kit 0.167.0 therefore has no such role.
+whose OpenBao was initialised before kit 0.170.0 therefore has no such role.
 Its OpenBao Job fails at its login every hour, naming OpenBao's error, and
 the kit has no way yet to write the role there.
 

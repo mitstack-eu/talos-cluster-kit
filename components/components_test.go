@@ -323,3 +323,40 @@ func TestSets_RenderEveryManifestOfTheDefaultAndHostingServedSetsByteForByteAsBe
 		})
 	}
 }
+
+func TestDefault_ServesEachManifestWhoseAbsenceFailsClosedUnderItsTalosNameAndKeepsEveryOtherInline(t *testing.T) {
+	set := components.Default()
+
+	for name, talosName := range map[string]string{
+		"mitstack-ambient-probes": "16-mitstack-ambient-probes",
+		"mitstack-mesh-argocd":    "25-mitstack-mesh-argocd",
+	} {
+		assert.Equal(t, talosName, testutil.Manifest(t, name, set.Served).TalosName(), "the name and place a node applies %s under", name)
+	}
+	var inline []string
+	for _, m := range set.Inline {
+		inline = append(inline, m.Name)
+	}
+	assert.ElementsMatch(t, []string{
+		"mitstack-metadata-block", "mitstack-require-app-label", "mitstack-generate-default-deny", "cloudnative-pg-namespace",
+		"mitstack-database-slices", "local-path-provisioner-namespace", "mitstack-local-path-flows", "mitstack-strict-mtls",
+		"mitstack-mesh-cloudnative-pg", "mitstack-require-mesh", "mitstack-require-strict-mtls", "mitstack-disallow-host-path",
+		"mitstack-require-resource-limits", "mitstack-restrict-image-registries", "mitstack-require-image-digest",
+	}, inline, "the default manifests each node carries inline")
+}
+
+func TestSets_ServeNoSecretValueFromTheGateway(t *testing.T) {
+	runners, err := components.Default().WithRunners(runnerInputs(), testutil.ToolsImage)
+	require.NoError(t, err)
+
+	for name, set := range map[string]components.Set{
+		"the default set": components.Default(), "the hosting set": components.HostingServed(), "the default set with runners": runners,
+	} {
+		for _, m := range set.Served {
+			for _, secret := range testutil.Kind(testutil.Documents(t, m.Bytes), "Secret") {
+				assert.NotContains(t, secret, "data", "a Secret value %s serves in %s", name, m.Name)
+				assert.NotContains(t, secret, "stringData", "a Secret value %s serves in %s", name, m.Name)
+			}
+		}
+	}
+}

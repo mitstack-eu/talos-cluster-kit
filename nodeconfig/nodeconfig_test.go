@@ -328,9 +328,10 @@ func TestRender_RunsTheMeshAndItsAdmissionPoliciesOnEveryProfileAndSize(t *testi
 				require.NoError(t, err)
 				docs := testutil.Documents(t, got)
 				assert.Subset(t, documentNames(testutil.Kind(docs, "KubeExternalManifestConfig")),
-					[]any{"istio-base", "istiod", "istio-cni", "ztunnel", "mitstack-mesh-probe"}, "no node fetches the mesh or its probe target")
+					[]any{"istio-base", "istiod", "istio-cni", "ztunnel", "mitstack-mesh-probe", "mitstack-ambient-probes"},
+					"no node fetches the mesh, its probe target or the probes' way in")
 				assert.Subset(t, documentNames(testutil.Kind(docs, "KubeInlineManifestConfig")),
-					[]any{"mitstack-strict-mtls", "mitstack-ambient-probes", "mitstack-require-mesh", "mitstack-require-strict-mtls"},
+					[]any{"mitstack-strict-mtls", "mitstack-require-mesh", "mitstack-require-strict-mtls"},
 					"the configuration carries no mesh-wide STRICT policy or no admission policy for it")
 			})
 		}

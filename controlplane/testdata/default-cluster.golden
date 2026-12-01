@@ -10,6 +10,8 @@ served istiod components/istio/istiod.yaml 5485076e6ecb885bf68478c11ac790ec591e5
 served istio-cni components/istio/istio-cni.yaml 4e468eb1ce1722df46f859dd8318c28507127a0a129e0cb51ab8cc8060372526
 served ztunnel components/istio/ztunnel.yaml 666fce1650fdae7947acd43cfac46aa42066f174e71e8193cd0508d04aa4ff4b
 served mitstack-mesh-probe components/mesh/probe.yaml 9197acf654b2d7360ff143ad38a70a63e66dc7e298195d26a7465007c376c3d7
+served mitstack-ambient-probes components/mesh/probes.yaml 66cad5a1d1d427ad2502179044dfe53275843e9a578063a288c01fd25a7d88e8
+served mitstack-mesh-argocd components/mesh/argocd.yaml 37ed63ae6c73f72ed7e5f73094c5b54d61973522483e26e7f5745b877c831a8e
 inline mitstack-metadata-block components/metadata/metadata-block.yaml b7920f3958734e0a1b5ec2b83640825533e5ed30cb4e032311178d1026c05e10
 inline mitstack-require-app-label components/admission/policies/mitstack-require-app-label.yaml 29449fcf19586e7bedaaf16fef6f95e5593a2178d6bc05a6e3177324b73ee68e
 inline mitstack-generate-default-deny components/admission/policies/mitstack-generate-default-deny.yaml 12088fc23e8dfe06279ef52d6449e4f59bb68d91dbaca6e30febfc1880a667f7
@@ -18,9 +20,7 @@ inline mitstack-database-slices components/network-policies/mitstack-database-sl
 inline local-path-provisioner-namespace components/local-path-provisioner/namespace.yaml 329def3abe576c04ee7c24c12217c7666ffc6c236cc8027a104409f91d980a85
 inline mitstack-local-path-flows components/local-path-provisioner/flows.yaml 7421ec1b8ac51c817d0a961551e337261468dfff4d7f587367ccf4fb0ba97763
 inline mitstack-strict-mtls components/mesh/strict-mtls.yaml d4e8159551c826c52ca773dedd1df09b7f840c9029c7a1f2741ee670a1ed211d
-inline mitstack-ambient-probes components/mesh/probes.yaml 66cad5a1d1d427ad2502179044dfe53275843e9a578063a288c01fd25a7d88e8
 inline mitstack-mesh-cloudnative-pg components/mesh/cloudnative-pg.yaml f14253ef2aa78f41ebc82d23dc7643c3e6ad02469b07249029d2d120586af2a7
-inline mitstack-mesh-argocd components/mesh/argocd.yaml 37ed63ae6c73f72ed7e5f73094c5b54d61973522483e26e7f5745b877c831a8e
 inline mitstack-require-mesh components/admission/policies/mitstack-require-mesh.yaml 16664dd61ba89aedaf6b64c82f14d2391f072c7dc1ca0ee24bb1444ff336673a
 inline mitstack-require-strict-mtls components/admission/policies/mitstack-require-strict-mtls.yaml c7e68d0b50ef7a6e55a7ab59e7ee4caa688cfcf951ce41fb9ea0d7c9a1e558c4
 inline mitstack-disallow-host-path components/admission/policies/mitstack-disallow-host-path.yaml 165079f67b9216f0f0d42c1b1f737605bfb24c7e93778f5e2677c754a698a943
@@ -118,6 +118,8 @@ document KubeExternalManifestConfig 03-istiod
 document KubeExternalManifestConfig 04-istio-cni
 document KubeExternalManifestConfig 05-ztunnel
 document KubeExternalManifestConfig 27-mitstack-mesh-probe
+document KubeExternalManifestConfig 16-mitstack-ambient-probes
+document KubeExternalManifestConfig 25-mitstack-mesh-argocd
 document KubeInlineManifestConfig 28-mitstack-metadata-block
 document KubeInlineManifestConfig 33-mitstack-require-app-label
 document KubeInlineManifestConfig 21-mitstack-generate-default-deny
@@ -126,9 +128,7 @@ document KubeInlineManifestConfig 19-mitstack-database-slices
 document KubeInlineManifestConfig 15-local-path-provisioner-namespace
 document KubeInlineManifestConfig 24-mitstack-local-path-flows
 document KubeInlineManifestConfig 39-mitstack-strict-mtls
-document KubeInlineManifestConfig 16-mitstack-ambient-probes
 document KubeInlineManifestConfig 26-mitstack-mesh-cloudnative-pg
-document KubeInlineManifestConfig 25-mitstack-mesh-argocd
 document KubeInlineManifestConfig 34-mitstack-require-mesh
 document KubeInlineManifestConfig 36-mitstack-require-strict-mtls
 document KubeInlineManifestConfig 20-mitstack-disallow-host-path

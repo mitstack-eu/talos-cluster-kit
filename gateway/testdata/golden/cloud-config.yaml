@@ -155,6 +155,8 @@ write_files:
       04-istio-cni.yaml 4e468eb1ce1722df46f859dd8318c28507127a0a129e0cb51ab8cc8060372526 /usr/local/lib/mitstack/components/istio/istio-cni.yaml
       05-ztunnel.yaml 666fce1650fdae7947acd43cfac46aa42066f174e71e8193cd0508d04aa4ff4b /usr/local/lib/mitstack/components/istio/ztunnel.yaml
       27-mitstack-mesh-probe.yaml 9197acf654b2d7360ff143ad38a70a63e66dc7e298195d26a7465007c376c3d7 /usr/local/lib/mitstack/components/mesh/probe.yaml
+      16-mitstack-ambient-probes.yaml 66cad5a1d1d427ad2502179044dfe53275843e9a578063a288c01fd25a7d88e8 /usr/local/lib/mitstack/components/mesh/probes.yaml
+      25-mitstack-mesh-argocd.yaml 37ed63ae6c73f72ed7e5f73094c5b54d61973522483e26e7f5745b877c831a8e /usr/local/lib/mitstack/components/mesh/argocd.yaml
   - path: /usr/local/bin/mitstack-gateway-prepare
     permissions: "0755"
     content: |

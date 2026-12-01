@@ -1087,9 +1087,9 @@ cloud-init decompresses before it reads the part. The install's first gateway
 adds the etcd bootstrap as a second, plain part. The plane refuses user data
 over the limit. `gateway.Render` refuses a cloud-config over the limit too,
 unless `Inputs.Gzipped` says its caller sends it gzipped and judges its size
-once compressed. Its tests log about 18,000 bytes for the install's first
-gateway and about 30,000 for a gateway keeping 300 images, or about 19,500 and
-31,500 on a cluster that hosts the platform. Each figure moves by up to about
+once compressed. Its tests log about 18,400 bytes for the install's first
+gateway and about 30,400 for a gateway keeping 300 images, or about 20,000 and
+31,900 on a cluster that hosts the platform. Each figure moves by up to about
 150 bytes from one run of the tests to the next.
 
 A gateway bounds its own build. Each image copy into its mirror must finish
@@ -3906,10 +3906,10 @@ psql "host=postgres-rw.app-postgres.svc.cluster.local dbname=orders user=orders 
 ### Where each secret lives
 
 The gateway serves every served manifest to every node over the private
-network. A served manifest therefore holds no Secret and no private key, and
-each secret the block passes in sits in an inline manifest. An inline manifest
-travels inside the machine configuration, which already holds every key of
-the cluster.
+network. A served manifest therefore holds no Secret value and no private
+key, and each secret the block passes in sits in an inline manifest. An inline
+manifest travels inside the machine configuration, which already holds every
+key of the cluster.
 
 | Inline manifest | What it holds | Template |
 |---|---|---|
@@ -3993,6 +3993,28 @@ its sha256 and its path, about 75 bytes once gzipped.
 [How the gateways are kept](#how-the-gateways-are-kept) gives the gateway's
 measured size.
 
+A served manifest can reach a node later than the inline ones, because Talos
+applies it only once the node has fetched it from the gateway. A default
+manifest therefore moves from `Inline` to `Served` only when the cluster stays
+closed while it is missing. One such manifest only lets in traffic that
+`mitstack-default-deny`, the NetworkPolicy every namespace gets, blocks until
+it arrives. Another holds only a probe's own objects, which nothing else needs.
+
+Two kinds of default manifest stay inline. The first is a namespace that
+another inline manifest puts objects into, such as `cloudnative-pg-namespace`.
+Talos stops its apply pass at the first object whose namespace is missing, so
+a late namespace would hold back every guard applied after it. The second is a
+Cilium policy that restricts its pods on its own before `mitstack-default-deny`
+exists. A policy that selects a pod puts that pod into Cilium's default deny,
+as [How the node report shows the mesh refusing a call](#how-the-node-report-shows-the-mesh-refusing-a-call)
+explains, so such a policy arriving late would leave its pods open meanwhile.
+
+`TestDefault_ServesEachManifestWhoseAbsenceFailsClosedUnderItsTalosNameAndKeepsEveryOtherInline`
+holds which default manifests are served and which stay inline.
+`TestSets_ServeNoSecretValueFromTheGateway` holds that no Secret in the
+default, hosting or runner services' served manifests has a `data` or
+`stringData` field.
+
 `TestPlane_EveryServerOfAnInstallKeepsTheUserDataReserveWithTheLongestProofScriptUnderEachOptionOfThePlane`
 in `controlplane/render_test.go` keeps room free. It installs a cluster eight
 ways: with and without the platform, with apps on the control plane or on
@@ -4023,18 +4045,20 @@ of the reserve, 1,024 less 544, and a set that gzip shortens less than the
 held one takes from those.
 
 With that proof script, that signer list and the seeds' keys, the builder
-takes 30,388 bytes, 30,408 when its apps run on workers, 30,452 on a cluster
-that hosts the platform and 30,468 when it does both. The lease job and its
-empty Secret add about 185 bytes, or about 245 on a cluster that hosts the
-platform, so the largest builder, on a cluster that does both, takes 30,712.
+takes 30,828 bytes, 30,844 when its apps run on workers, 30,924 on a cluster
+that hosts the platform and 30,944 when it does both. The lease job and its
+empty Secret add about 190 bytes, or about 250 on a cluster that hosts the
+platform, so the largest builder, on a cluster that does both, takes 31,192.
 The signer list costs the builder only the address and key of the serving
 server. The
 serving server carries the policy, and takes about 10,900 bytes, or about
-31,300 on a cluster that hosts the platform. Test processes have read that
-second size at 31,283 and 31,287 bytes, so it leaves at least 1,481 bytes
+31,400 on a cluster that hosts the platform. Test processes have read that
+second size at 31,363 and 31,367 bytes, so it leaves at least 1,401 bytes
 free. With a one-line proof script and no signer list, as the tests in
 `controlplane/render_test.go` and `controlplane/hosting_test.go` log it, the
-builder takes about 27,400 and 27,500 bytes.
+builder takes about 28,000 and 28,200 bytes. Those two sizes move by up to
+about 200 bytes from one run to the next, since those tests mint new keys on
+each run instead of taking the seeds.
 
 ### How Argo CD reads the cluster repository
 

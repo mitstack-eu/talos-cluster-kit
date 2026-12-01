@@ -4880,16 +4880,18 @@ cluster whose OpenBao an earlier kit release initialised. A kit release
 changes OpenBao's policies and roles on a running cluster through the CronJob
 `mitstack-openbao-setup`, OpenBao's setup Job, which Kubernetes starts every
 hour. A store here means one cluster's OpenBao and everything it holds. The
-Job logs in with its Kubernetes service account's token, so no root token,
-OpenBao's token with every right, stays in the cluster. Its own role is still
+Job logs in with its Kubernetes service account's token, so it holds no root
+token, OpenBao's token with every right, between runs. Its own role is still
 root in effect, as the policy below explains. It holds a root token only once,
 on a store a kit release before 0.171.0 initialised, as [How an earlier store gets the setup role](#how-an-earlier-store-gets-the-setup-role)
-explains.
+explains. Until then the Secret `mitstack-openbao-root-token` holds that
+token in the cluster.
 
 The kit's file `openbaoinit/declared.json` declares each policy, by its paths
 and capabilities, and each role. Its `retired` lists name the policies and
 roles a later release removes. `openbaoinit.Declared` hands the file to the
-init Job and the setup Job alike.
+setup Job and to OpenBao's init Job, which [How OpenBao is initialised](#how-openbao-is-initialised)
+describes.
 `Plane.Release` carries the setup Job on a cluster that hosts the platform,
 and `components.Set.OpenBaoSetup` renders it in `mitstack-node`.
 
@@ -4975,8 +4977,8 @@ of the certificate it was sealed to. On its next run the Job adopts the token
 in this order:
 
 1. It checks that the annotation names the repository's certificate, that
-   Sealed Secrets has opened the Secret, and that OpenBao takes the token as a
-   root token.
+   Sealed Secrets has opened the Secret, and that OpenBao accepts the token and
+   reports it holds the root policy.
 2. With that token it writes the `cluster-setup` policy and role. It then asks
    OpenBao's `auth/token/create-orphan` for a fresh root token, an orphan,
    which is a token minted with no parent token.
@@ -4989,8 +4991,6 @@ in this order:
    `auth/token/revoke-orphan`, then checks the fresh token still works.
 6. It removes `cluster/openbao-root-token.yaml`, logs in through its role and
    writes the declared set.
-
-The steps below refer to the adoption's numbered list just above.
 
 The fresh token goes into `openbao-init.asc` before the old one is revoked. A
 run that fails in steps 2 to 4 leaves the file opening the old token, which
@@ -5006,14 +5006,17 @@ same run, so one run mints at most one fresh token.
 A run that fails in step 5 or 6 leaves the sealed file in the repository. The
 next run sees that `openbao-init.asc` changed in a commit after the sealed
 file's. It then revokes the old token, if OpenBao still takes it, and removes
-the sealed file, without minting another token. The Job takes any such commit
-as its own, so a person who re-encrypts `openbao-init.asc` by hand after
-sealing the token has the next run revoke that token too.
+the sealed file, without minting another token. Only a commit the Job made
+counts, one whose author is `openbao-setup@mitstack.dev`. A person who
+re-encrypts `openbao-init.asc` by hand after sealing the token leaves the next
+run adopting the token as in step 1.
 
 Whether OpenBao 2.7.1 keeps an orphan valid once the token that minted it is
 revoked is unproven. If the check in step 5 finds the fresh token stopped
 working, `openbao-init.asc` opens a token OpenBao no longer takes. The Job
-then stops and says that a new root token needs the recovery key.
+then stops and says that a new root token needs the recovery key. The owner
+then mints one with `bao operator generate-root`, which asks for the recovery
+key in `openbao-init.asc`.
 
 | What the Job meets | What it does |
 |---|---|

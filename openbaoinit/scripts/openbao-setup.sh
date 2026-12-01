@@ -37,12 +37,12 @@ sealed_to() {
   [ -n "$named" ] && [ "$named" = "$1" ]
 }
 
-# replaced_since_sealed succeeds when a commit after the sealed file's last one changed the init file, as a setup run
-# does once it committed the sealed root token's successor.
+# replaced_since_sealed succeeds when a setup run's commit after the sealed file's last one changed the init file, as a
+# run does once it committed the sealed root token's successor; a person's commit there leaves that token unreplaced.
 replaced_since_sealed() {
   local repository=$work/repository sealed_at changed
   sealed_at=$(git -C "$repository" log -1 --format=%H -- "$MITSTACK_ROOT_TOKEN_PATH") && [ -n "$sealed_at" ] || return 1
-  changed=$(git -C "$repository" log --format=%H "$sealed_at..HEAD" -- "$INIT_FILE") || return 1
+  changed=$(git -C "$repository" log -F --author="<$WHO@mitstack.dev>" --format=%H "$sealed_at..HEAD" -- "$INIT_FILE") || return 1
   [ -n "$changed" ]
 }
 

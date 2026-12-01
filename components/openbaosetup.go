@@ -1,7 +1,6 @@
 package components
 
 import (
-	"bytes"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
@@ -9,8 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-
-	"go.yaml.in/yaml/v4"
 
 	"github.com/mitstack-eu/talos-cluster-kit/internal/check"
 	"github.com/mitstack-eu/talos-cluster-kit/internal/tmpl"
@@ -83,36 +80,11 @@ func SealRootToken(certPEM, token []byte) ([]byte, error) {
 	if !rootTokenRe.Match(token) {
 		return nil, errors.New("the root token holds a character no OpenBao token holds, such as a space or a second line")
 	}
-	sealed, err := SealValue(certPEM, openbaoinit.DeployKeyNamespace, openbaoinit.RootTokenSecret, token)
-	if err != nil {
-		return nil, err
-	}
-	// SealValue parsed the certificate, so it is PEM.
 	block, _ := pem.Decode(certPEM)
+	if block == nil {
+		return nil, errors.New("the Sealed Secrets certificate is not PEM")
+	}
 	sum := sha256.Sum256(block.Bytes)
-	var s struct {
-		APIVersion string `yaml:"apiVersion"`
-		Kind       string `yaml:"kind"`
-		Metadata   struct {
-			Name        string            `yaml:"name"`
-			Namespace   string            `yaml:"namespace"`
-			Annotations map[string]string `yaml:"annotations"`
-		} `yaml:"metadata"`
-		Spec struct {
-			EncryptedData map[string]string `yaml:"encryptedData"`
-		} `yaml:"spec"`
-	}
-	s.APIVersion, s.Kind = "bitnami.com/v1alpha1", "SealedSecret"
-	s.Metadata.Name, s.Metadata.Namespace = openbaoinit.RootTokenSecret, openbaoinit.DeployKeyNamespace
-	s.Metadata.Annotations = map[string]string{openbaoinit.SealedToAnnotation: hex.EncodeToString(sum[:])}
-	s.Spec.EncryptedData = map[string]string{openbaoinit.RootTokenItem: sealed}
-	var out bytes.Buffer
-	enc := yaml.NewEncoder(&out)
-	if err := enc.Encode(s); err != nil {
-		return nil, fmt.Errorf("encoding the sealed root token: %w", err)
-	}
-	if err := enc.Close(); err != nil {
-		return nil, fmt.Errorf("encoding the sealed root token: %w", err)
-	}
-	return out.Bytes(), nil
+	return sealAnnotated(certPEM, openbaoinit.DeployKeyNamespace, openbaoinit.RootTokenSecret, openbaoinit.RootTokenItem, token,
+		map[string]string{openbaoinit.SealedToAnnotation: hex.EncodeToString(sum[:])})
 }

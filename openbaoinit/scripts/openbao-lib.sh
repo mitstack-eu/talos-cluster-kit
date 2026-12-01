@@ -85,6 +85,7 @@ init_file_holds() {
   [ -e "$work/repository/$INIT_FILE" ] && [ "$(cat "$work/repository/$INIT_FILE")" = "$(printf '%s' "$1")" ]
 }
 
+# push commits as $WHO@mitstack.dev, the author by which the setup Job tells its own commits apart.
 push() {
   local repository=$1 message=$2
   git -C "$repository" -c user.name="mitstack OpenBao $WHO" -c user.email="$WHO@mitstack.dev" commit --quiet -m "$message" &&

@@ -345,7 +345,7 @@ func (c Cluster) manifestDocuments() ([]config.Document, error) {
 func inlineDocument(m components.Manifest) config.Document {
 	doc := k8s.NewKubeInlineManifestConfigV1Alpha1()
 	doc.MetaName = m.TalosName()
-	doc.ManifestSpec = string(m.Bytes)
+	doc.ManifestSpec = withoutComments(string(m.Bytes))
 	return doc
 }
 

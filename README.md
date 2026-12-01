@@ -2976,8 +2976,9 @@ The report therefore gives each container of a runner pod that exited with a
 code other than 0 a `lastFailure` member. It reads the exit from the
 container's current run when that run ended, and otherwise from its previous
 run, so a container whose current run ended with 0 carries none. The `dind`
-container restarts in place after each failure, since it runs as a sidecar,
-so its failure usually sits in its previous run. A container that failed once
+container is an init container that keeps running beside the job, a sidecar,
+so it restarts in place after each failure and its failure usually sits in its
+previous run. A container that failed once
 and now runs again therefore still carries that failure.
 
 | Member of `lastFailure` | What it holds |
@@ -2987,12 +2988,11 @@ and now runs again therefore still carries that failure.
 | `finishedAt` | When that run ended, or `null` |
 | `message` | For an init container alone, the last 256 bytes of the message Kubernetes kept, cut by `last_256_bytes`, or `null` when it kept none |
 
-An init container is one the kit writes, so its message comes from the kit's
-command or the Docker daemon. The `runner` container prints whatever the
-job's steps print, so the report leaves its message out, as it leaves out an
-app's. The daemon's log can still name what a job asked of it, such as an
-image, and a job's container that mounts the daemon's termination file can
-write that file. No test checks that a daemon's message holds no secret.
+An init container, `dind` among them, is one the kit writes, so its message
+comes from the kit's command or the Docker daemon. The `runner` container
+prints whatever the job's steps print, so the report leaves its message out,
+as it leaves out an app's. The daemon's log can still name what a job asked of
+it, such as an image. No test checks that a daemon's message holds no secret.
 
 With the runner inputs' switch `IsolateJobs` on, the `dind` container runs
 with `terminationMessagePolicy: FallbackToLogsOnError`. Kubernetes then keeps

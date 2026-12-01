@@ -562,50 +562,64 @@ describes.
 
 ### What a job's pod does on Talos
 
-On Talos v1.14.7, a job's pod with the switch on runs no job, because its
-Docker daemon cannot start. A two-node cluster of that release ran the pod
-with both documents applied, and the daemon stopped each time:
+On Talos v1.14.7, a job's pod with the switch `IsolateJobs` on runs no job,
+because its Docker daemon cannot start. A two-node cluster of that release ran
+one such pod, its worker carrying the `SysctlConfig` and the
+`CRICustomizationConfig` above. The daemon stopped on each of its restarts:
 
-1. The image's start script makes a cgroup named `init` under
+1. The start script of the `docker:dind` image makes a cgroup named `init` under
    `/sys/fs/cgroup`, to move its own processes into, and the kernel refuses it
    with "Permission denied".
 2. containerd mounts the container's cgroup writable, as `cgroup_writable`
    asks. The cgroup's directory and files still belong to a user outside the
    pod's user namespace, which `ls -ln` inside the pod reads as 65534, so root
    in the pod may not write them.
-3. runc hands a container's cgroup to the user its root maps to, which is
-   what would let the daemon write it. In runc 1.5, only its systemd cgroup
-   driver does that. containerd's runc runtime on the node sets no
-   `SystemdCgroup`, so runc uses its cgroupfs driver, which hands over
-   nothing.
-4. The cgroupfs driver gains that handover in the `opencontainers/cgroups`
-   library v0.1.1, whose `fs2` driver then changes the cgroup's owner. runc
-   v1.6.0 is the first release whose `go.mod` names a library that new. The
-   node's `/bin/runc` is built on v0.1.0, as `go version -m /bin/runc` reads
-   on the node, and the release notes of Talos v1.15.0-beta.1 list runc 1.5.3,
-   whose `go.mod` names v0.1.0 too.
 
 The daemon started without the script fails the same way at its first
 container, with "unable to apply cgroup configuration: mkdir
-/sys/fs/cgroup/docker: permission denied". No setting of the pod, or of
-containerd's runc runtime, made the daemon start on that cluster.
+/sys/fs/cgroup/docker: permission denied".
 
-The crun runtime hands the cgroup over under its cgroupfs manager: in a pod
-run under crun, `ls -ln` reads the cgroup's directory as owned by 0, and
-`mkdir` in it succeeds. On the same cluster, the worker took Talos's `siderolabs/crun` system extension, and
-containerd's `crun` runtime took `cgroup_writable` as well. A job's pod run
-under a `crun` RuntimeClass, with every other setting this section lists,
-started its daemon. It then ran a GitHub Actions job that built an image,
-reached a service container and ran `docker exec`. The kit ships neither the
-extension nor the RuntimeClass, since the extension changes the Talos image of
-every cluster the kit builds.
+The steps below explain why runc does not give the cgroup to the pod's root.
+They are read from runc's source code and not tested, so they are the
+likeliest cause and not a proven one:
 
-Under crun, `docker run --privileged` in a job starts. Its container stays in
-the pod's user namespace, may not create a device node, and mounts no disk of
-the node.
+1. runc asks for the cgroup to be handed to the user the pod's root maps to,
+   when a container has its own view of the cgroups, a writable cgroup mount
+   and a user mapping. runc's `specconv` package makes that request.
+2. runc can manage cgroups through systemd or by writing the cgroup files
+   itself, which it calls the cgroupfs driver. containerd's runc settings on
+   the node do not turn on `SystemdCgroup`, so runc uses the cgroupfs driver.
+3. runc takes its cgroup code from the library `opencontainers/cgroups`. Its
+   cgroupfs driver hands the cgroup over from library version v0.1.1 on, in
+   [the commit "fs2: support OwnerUID"](https://github.com/opencontainers/cgroups/commit/a10cc08db8a6).
+   The node's `/bin/runc` is built on v0.1.0, as `go version -m` reads it.
+4. runc v1.6.0 is the first runc release whose list of libraries, its
+   `go.mod`, names a version that new. Talos v1.15.0-beta.1 still ships runc
+   1.5.3, which names v0.1.0.
 
-The local test passed on kind with containerd 2.3.4 and runc 1.4.3. Whether
-its containerd drove runc's systemd driver there is not established.
+If that reading holds, the isolated daemon starts under runc on a Talos that
+ships runc v1.6.0 or later, unless another route hands the cgroup over.
+
+crun, a second container runtime that Talos offers as an add-on to its image,
+runs the same pod differently. On the same cluster, the worker took Talos's
+`siderolabs/crun` system extension, and containerd's `crun` runtime took
+`cgroup_writable` as well. A pod picks crun through a RuntimeClass, the
+Kubernetes object that names the runtime a pod runs under. In a pod run under crun,
+`ls -ln` reads the cgroup's directory as owned by 0, and `mkdir` in it
+succeeds. A job's pod run under a `crun` RuntimeClass, with the settings of
+[the table above](#what-a-jobs-pod-runs-with-the-switch-on), started its
+daemon. It then ran a GitHub Actions job that built an image, reached a
+service container and ran `docker exec`. The kit ships neither the extension
+nor the RuntimeClass, since the extension changes the Talos image of every
+cluster the kit builds. Whether to adopt crun, or to wait for a Talos with a
+newer runc, is an open decision.
+
+Under crun, `docker run --privileged` in that job started. What such a
+container can reach on the node is not established.
+
+The local kind test described above passed with containerd 2.3.4 and runc
+1.4.3. Whether its containerd drove runc's systemd driver there is not
+established.
 
 Kubernetes keeps the tail of the daemon's log as the message of each failed
 run, since the `dind` container sets `terminationMessagePolicy:

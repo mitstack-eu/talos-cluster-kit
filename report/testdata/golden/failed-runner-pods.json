@@ -1,0 +1,144 @@
+[
+  {
+    "namespace": "mitstack-runners",
+    "name": "mitstack-ci-runner-57tns",
+    "node": "runners-cloud-worker-nbg1-2",
+    "phase": "Pending",
+    "ownerKind": "EphemeralRunner",
+    "unschedulable": false,
+    "startedAt": "2026-11-30T22:23:41Z",
+    "meshRedirection": null,
+    "containers": [
+      {"name": "init-dind-externals", "state": "terminated", "reason": "Completed"},
+      {"name": "npmrc", "state": "terminated", "reason": "Completed"},
+      {
+        "name": "dind",
+        "state": "waiting",
+        "reason": "CrashLoopBackOff",
+        "message": "back-off 40s restarting failed container=dind pod=mitstack-ci-runner-57tns",
+        "lastFailure": {
+          "exitCode": 1,
+          "reason": "Error",
+          "finishedAt": "2026-11-30T22:24:19Z",
+          "message": "containerd\"\ntime=\"2026-11-30T22:24:18Z\" level=info msg=\"started new containerd process\" address=/var/run/docker/containerd/containerd.sock module=libcontainerd pid=61\nfailed to start daemon: Error initializing network controller: dind-daemon-error-fixture\n"
+        }
+      },
+      {"name": "runner", "state": "waiting", "reason": "PodInitializing", "message": null}
+    ]
+  },
+  {
+    "namespace": "mitstack-runners",
+    "name": "mitstack-ci-runner-zq8gq",
+    "node": "runners-cloud-worker-nbg1-1",
+    "phase": "Failed",
+    "ownerKind": "EphemeralRunner",
+    "unschedulable": false,
+    "startedAt": "2026-11-30T22:24:31Z",
+    "meshRedirection": null,
+    "containers": [
+      {"name": "init-dind-externals", "state": "terminated", "reason": "Completed"},
+      {"name": "npmrc", "state": "terminated", "reason": "Completed"},
+      {
+        "name": "dind",
+        "state": "terminated",
+        "reason": "Error",
+        "lastFailure": {
+          "exitCode": 1,
+          "reason": "Error",
+          "finishedAt": "2026-11-30T22:25:04Z",
+          "message": "failed to start daemon: mkdir /sys/fs/cgroup/docker: read-only file system\n"
+        }
+      },
+      {
+        "name": "runner",
+        "state": "terminated",
+        "reason": "Error",
+        "lastFailure": {"exitCode": 2, "reason": "Error", "finishedAt": "2026-11-30T22:25:05Z"}
+      }
+    ]
+  },
+  {
+    "namespace": "mitstack-runners",
+    "name": "mitstack-ci-runner-gmjpl",
+    "node": "runners-cloud-worker-hel1-1",
+    "phase": "Running",
+    "ownerKind": "EphemeralRunner",
+    "unschedulable": false,
+    "startedAt": "2026-11-30T22:26:01Z",
+    "meshRedirection": null,
+    "containers": [
+      {"name": "init-dind-externals", "state": "terminated", "reason": "Completed"},
+      {"name": "npmrc", "state": "terminated", "reason": "Completed"},
+      {"name": "dind", "state": "running"},
+      {"name": "runner", "state": "running"}
+    ]
+  },
+  {
+    "namespace": "mitstack-runners",
+    "name": "mitstack-ci-runner-h4k2p",
+    "node": "runners-cloud-worker-nbg1-2",
+    "phase": "Pending",
+    "ownerKind": "EphemeralRunner",
+    "unschedulable": false,
+    "startedAt": "2026-11-30T22:27:01Z",
+    "meshRedirection": null,
+    "containers": [
+      {"name": "init-dind-externals", "state": "terminated", "reason": "Completed"},
+      {"name": "npmrc", "state": "terminated", "reason": "Completed"},
+      {
+        "name": "dind",
+        "state": "running",
+        "lastFailure": {
+          "exitCode": 1,
+          "reason": "Error",
+          "finishedAt": "2026-11-30T22:27:30Z",
+          "message": "failed to start daemon: dind-restarted-fixture\n"
+        }
+      },
+      {"name": "runner", "state": "waiting", "reason": "PodInitializing", "message": null}
+    ]
+  },
+  {
+    "namespace": "mitstack-runners",
+    "name": "mitstack-ci-runner-r7xbw",
+    "node": "runners-cloud-worker-hel1-1",
+    "phase": "Succeeded",
+    "ownerKind": "EphemeralRunner",
+    "unschedulable": false,
+    "startedAt": "2026-11-30T22:28:01Z",
+    "meshRedirection": null,
+    "containers": [
+      {"name": "init-dind-externals", "state": "terminated", "reason": "Completed"},
+      {"name": "npmrc", "state": "terminated", "reason": "Completed"},
+      {"name": "dind", "state": "terminated", "reason": "Completed"},
+      {"name": "runner", "state": "terminated", "reason": "Completed"}
+    ]
+  },
+  {
+    "namespace": "app-ci",
+    "name": "app-ci-runner-x2b9q",
+    "node": "runners-cloud-worker-nbg1-1",
+    "phase": "Pending",
+    "ownerKind": "EphemeralRunner",
+    "unschedulable": false,
+    "startedAt": "2026-11-30T22:29:01Z",
+    "meshRedirection": null,
+    "containers": [
+      {"name": "dind", "state": "waiting", "reason": "CrashLoopBackOff", "message": "back-off 20s restarting failed container=dind pod=app-ci-runner-x2b9q"},
+      {"name": "runner", "state": "waiting", "reason": "PodInitializing", "message": null}
+    ]
+  },
+  {
+    "namespace": "app-shop",
+    "name": "shop-7d9f8-x2k4q",
+    "node": "runners-cloud-worker-nbg1-1",
+    "phase": "Running",
+    "ownerKind": "ReplicaSet",
+    "unschedulable": false,
+    "startedAt": "2026-11-30T21:00:01Z",
+    "meshRedirection": null,
+    "containers": [
+      {"name": "shop", "state": "running"}
+    ]
+  }
+]

@@ -834,6 +834,16 @@ func TestReport_CarriesEachFailedContainersMessageCutTo256BytesFromTheNewestFail
 	assert.NotContains(t, string(posted.raw), "app-job-message-fixture", "an app's own Job's message is whatever the app wrote")
 }
 
+func TestReport_CarriesTheExitCodeReasonAndTimeOfEachFailedContainerOfARunnerPodInTheRunnersNamespaceNowOrOnItsLastRunWithTheKitContainersMessageAndNoneOfTheJobsOwn(t *testing.T) {
+	_, posted, out, err := runReport(t, kubectlWith(podsRead, "cat testdata/failed-runner-pods.json"), "RUNNERS_NAMESPACE="+components.RunnersNamespace)
+
+	require.NoError(t, err, out)
+	assert.Equal(t, readJSON(t, "testdata", "golden", "failed-runner-pods.json"), posted.body["pods"], "a runner pod's dind that failed and now waits, runs again or has stopped carries its exit code, reason, time and the last 256 bytes of its message; the runner container, where the job runs, carries its exit code, reason and time alone; a container whose current run ended cleanly, a running runner pod, a runner pod outside the runners namespace and an app's restarted pod carry no failure")
+	assert.NotContains(t, string(posted.raw), "runner-job-message-fixture", "the runner container's message is whatever the job wrote")
+	assert.NotContains(t, string(posted.raw), "foreign-runner-message-fixture", "a runner pod outside the kit's namespace belongs to an app")
+	assert.NotContains(t, string(posted.raw), "app-restart-message-fixture", "an app container's message is whatever the app wrote")
+}
+
 func TestReport_CarriesWhatTheSchedulerReservesForEachWaitingPodInitSidecarsIncludedAndNothingForAScheduledOne(t *testing.T) {
 	_, posted, out, err := runReport(t, kubectlWith(podsRead, "cat testdata/runner-pods.json"))
 	require.NoError(t, err, out)

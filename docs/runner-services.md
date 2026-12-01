@@ -189,9 +189,10 @@ no wrapper.
 the dind container exactly as the scale set renders it, privileged and in the
 host's cgroup namespace, as containerd would start it, and holds it to one
 core. The test passes when a container that daemon starts can run on that one
-core alone. A job on a pool's node has not yet run with the wrapper, and no
-test has run a pool's daemon with `IsolateJobs` on. Both stay unproven until a
-pool runs this release.
+core alone. A job on a pool's node has not yet run with the wrapper, which
+stays unproven until a pool runs this release. With `IsolateJobs` on, the
+daemon does not start on Talos, as
+[What a job's pod does on Talos](#what-a-jobs-pod-does-on-talos) explains.
 
 The kubelet refuses the static policy unless some CPU is kept for the system,
 so the shared pool never empties. Talos keeps 50m of CPU for the system on
@@ -559,21 +560,81 @@ only from a new install. You delete the cluster and create it again, as
 [How each node comes to run the kubelet settings](#how-each-node-comes-to-run-the-kubelet-settings)
 describes.
 
-### What is unproven on Talos
+### What a job's pod does on Talos
 
-The local test ran on kind with containerd 2.3.4 and runc 1.4.3, so every
-finding above is unproven on Talos until a job runs there. Four questions are
-open:
+On Talos v1.14.7, a job's pod with the switch `IsolateJobs` on runs no job,
+because its Docker daemon cannot start. A two-node cluster of that release ran
+one such pod, its worker carrying the `SysctlConfig` and the
+`CRICustomizationConfig` above. The daemon stopped on each of its restarts:
 
-1. Whether Talos runs a job's pod with these settings as the local test's
-   cluster did.
-2. Whether containerd's restart, when a running worker takes the
+1. The start script of the `docker:dind` image makes a cgroup named `init` under
+   `/sys/fs/cgroup`, to move its own processes into, and the kernel refuses it
+   with "Permission denied".
+2. containerd mounts the container's cgroup writable, as `cgroup_writable`
+   asks. The cgroup's directory and files still belong to a user outside the
+   pod's user namespace, which `ls -ln` inside the pod reads as 65534, so root
+   in the pod may not write them.
+
+The daemon started without the script fails the same way at its first
+container, with "unable to apply cgroup configuration: mkdir
+/sys/fs/cgroup/docker: permission denied".
+
+The steps below explain why runc does not give the cgroup to the pod's root.
+They are read from runc's source code and not tested, so they are the
+likeliest cause and not a proven one:
+
+1. runc asks for the cgroup to be handed to the user the pod's root maps to,
+   when a container has its own view of the cgroups, a writable cgroup mount
+   and a user mapping. runc's `specconv` package makes that request.
+2. runc can manage cgroups through systemd or by writing the cgroup files
+   itself, which it calls the cgroupfs driver. containerd's runc settings on
+   the node do not turn on `SystemdCgroup`, so runc uses the cgroupfs driver.
+3. runc takes its cgroup code from the library `opencontainers/cgroups`. Its
+   cgroupfs driver hands the cgroup over from library version v0.1.1 on, in
+   [the commit "fs2: support OwnerUID"](https://github.com/opencontainers/cgroups/commit/a10cc08db8a6).
+   The node's `/bin/runc` is built on v0.1.0, as `go version -m` reads it.
+4. runc v1.6.0 is the first runc release whose list of libraries, its
+   `go.mod`, names a version that new. Talos v1.15.0-beta.1 still ships runc
+   1.5.3, which names v0.1.0.
+
+If that reading holds, the isolated daemon starts under runc on a Talos that
+ships runc v1.6.0 or later, unless another route hands the cgroup over.
+
+crun, a second container runtime that Talos offers as an add-on to its image,
+runs the same pod differently. On the same cluster, the worker took Talos's
+`siderolabs/crun` system extension, and containerd's `crun` runtime took
+`cgroup_writable` as well. A pod picks crun through a RuntimeClass, the
+Kubernetes object that names the runtime a pod runs under. In a pod run under crun,
+`ls -ln` reads the cgroup's directory as owned by 0, and `mkdir` in it
+succeeds. A job's pod run under a `crun` RuntimeClass, with the settings of
+[the table above](#what-a-jobs-pod-runs-with-the-switch-on), started its
+daemon. It then ran a GitHub Actions job that built an image, reached a
+service container and ran `docker exec`. The kit ships neither the extension
+nor the RuntimeClass, since the extension changes the Talos image of every
+cluster the kit builds. Whether to adopt crun, or to wait for a Talos with a
+newer runc, is an open decision.
+
+Under crun, `docker run --privileged` in that job started. What such a
+container can reach on the node is not established.
+
+The local kind test described above passed with containerd 2.3.4 and runc
+1.4.3. Whether its containerd drove runc's systemd driver there is not
+established.
+
+Kubernetes keeps the tail of the daemon's log as the message of each failed
+run, since the `dind` container sets `terminationMessagePolicy:
+FallbackToLogsOnError` with the switch on. The node report carries that
+message, as
+[the README's section on runner pods](../README.md#how-the-report-carries-why-a-runner-pods-container-failed)
+explains.
+
+`docker exec` worked in that job with `SYS_PTRACE`, though Talos's hardening
+sets `kernel.yama.ptrace_scope` to 2. Two questions stay open:
+
+1. Whether containerd's restart, when a running worker takes the
    `CRICustomizationConfig`, stops a job running there.
-3. Whether the pod needs the `appArmorProfile` of type `Unconfined` on
+2. Whether the pod needs the `appArmorProfile` of type `Unconfined` on
    Talos, since the test's nodes had no AppArmor.
-4. Whether `SYS_PTRACE` is enough for `docker exec` there. Talos's hardening
-   sets `kernel.yama.ptrace_scope` to 2, which lets only a process holding
-   that capability trace another, and the workstation the test ran on reads 1.
 
 ## How a job's containers reach the network
 

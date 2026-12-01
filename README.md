@@ -4776,7 +4776,7 @@ auth, and points that auth method at the API server. It then reads the method's
 accessor from `GET /v1/sys/auth`, because the accessor exists only once the
 method is enabled. It then writes every policy and role that
 `openbaoinit/declared.json` declares, the same file the setup Job keeps OpenBao
-at. The read-only policy `app-secrets-reader` holds that accessor in place. In
+at. The read-only policy `app-secrets-reader` names that accessor in its paths. In
 this example `auth_kubernetes_f1e2d3c4` stands for the accessor OpenBao
 generates:
 
@@ -4792,7 +4792,8 @@ path "kv/metadata/apps/{{identity.entity.aliases.auth_kubernetes_f1e2d3c4.metada
 A token that logged in with a service account in namespace `app-shop` can then
 read only `kv/data/apps/app-shop/*`. The policy `app-secrets-writer` follows
 the same template, and may create, read and update that one path and its
-metadata. External Secrets' PushSecret reads both before it writes them.
+metadata. External Secrets' PushSecret reads a secret and its metadata before
+it writes them.
 Neither policy may delete, and neither reaches another namespace's path.
 
 The script writes every policy before any role, so no role names a policy
@@ -4869,7 +4870,10 @@ file, changes nothing and exits 0, so a complete Job does not prove the setup
 finished when a pod was lost on the way. A Job that ends on a 400, 403, 404 or
 405 after the commit leaves the same steps unwritten. The setup Job then writes
 a missing policy or role within the hour, once the `cluster-setup` role it
-logs in through is written. A missing mount, auth method or configuration
+logs in through is written. When the init stopped before writing that role,
+the setup Job cannot log in, and the owner hands it the root token once, as
+[How an earlier store gets the setup role](#how-an-earlier-store-gets-the-setup-role)
+explains. A missing mount, auth method or configuration
 stays with the owner, who decrypts the root token from `openbao-init.asc` and
 writes it.
 
@@ -4884,8 +4888,8 @@ Job logs in with its Kubernetes service account's token, so it holds no root
 token, OpenBao's token with every right, between runs. Its own role is still
 root in effect, as the policy below explains. It holds a root token only once,
 on a store a kit release before 0.171.0 initialised, as [How an earlier store gets the setup role](#how-an-earlier-store-gets-the-setup-role)
-explains. Until then the Secret `mitstack-openbao-root-token` holds that
-token in the cluster.
+explains. From the owner's step until the Job removes the sealed file, the
+Secret `mitstack-openbao-root-token` holds that token in the cluster.
 
 The kit's file `openbaoinit/declared.json` declares each policy, by its paths
 and capabilities, and each role. Its `retired` lists name the policies and
@@ -4909,8 +4913,8 @@ image, after the steps it shares with the init Job in `openbao-lib.sh`:
 
 The Job tries each request once. A failure ends the run with exit 1, and the
 CronJob's next hourly run starts over, so the Job waits on no timer. The one
-exception is a commit to the cluster repository, which the adoption below
-makes: a push that fails is tried again at once from a fresh clone, up to
+exception is a commit to the cluster repository, which the Job makes only
+while it takes over a root token, as the next sections describe: a push that fails is tried again at once from a fresh clone, up to
 three tries in all.
 
 The `cluster-setup` policy holds exactly these paths:
@@ -4930,7 +4934,8 @@ path "sys/auth" {
 The first two paths let the Job write and delete policies and Kubernetes auth
 roles. It cannot read a policy, read or write a secret, enable a mount, or
 mint a token. The `read` on `sys/auth` lets it read the accessor the slice
-policies name. It needs no `sudo` there. OpenBao 2.7.1 lists `auth/*` among
+policies name. It needs no `sudo` there, the capability OpenBao asks for on
+the paths it guards most. OpenBao 2.7.1 lists `auth/*` among
 its system backend's root paths, which need `sudo`, in
 `internal/vault/logical_system.go`. That prefix covers each path below
 `sys/auth/` and leaves out the listing at `sys/auth` itself. A policy
@@ -4968,6 +4973,10 @@ that opens one.
      go run -C ~/talos-cluster-kit ./cmd/openbao-seal-root --certificate "$PWD/sealed-secrets.crt" > cluster/openbao-root-token.yaml
    ```
 
+   When gpg or the command fails, the shell has still created
+   `cluster/openbao-root-token.yaml`, empty. The owner deletes it and commits
+   nothing.
+
 2. The owner commits and pushes `cluster/openbao-root-token.yaml`. Argo CD
    applies it, and Sealed Secrets opens it into the Secret
    `mitstack-openbao-root-token`, which only the setup Job mounts.
@@ -4989,8 +4998,8 @@ in this order:
    for byte.
 5. With the fresh token it revokes the old one through
    `auth/token/revoke-orphan`, then checks the fresh token still works.
-6. It removes `cluster/openbao-root-token.yaml`, logs in through its role and
-   writes the declared set.
+6. It removes `cluster/openbao-root-token.yaml` by a commit, which Argo CD
+   then applies, logs in through its role and writes the declared set.
 
 The fresh token goes into `openbao-init.asc` before the old one is revoked. A
 run that fails in steps 2 to 4 leaves the file opening the old token, which
@@ -4999,7 +5008,9 @@ fresh one. When a run stops after step 2 and its commit has not landed, the
 Job revokes the fresh token on its way out, since no file records it. When it
 cannot read the cluster repository to tell whether the commit landed, it
 keeps the fresh token and says so. A pod that is killed outright, with no
-chance to run that last step, leaves the fresh token valid with no record.
+chance to run that last step, leaves the fresh token valid with no record. So
+does a mint whose answer never arrives, since the Job then never learns the
+token.
 The Job's `backoffLimit` of 0 means Kubernetes starts no second pod in the
 same run, so one run mints at most one fresh token.
 
@@ -5016,7 +5027,9 @@ revoked is unproven. If the check in step 5 finds the fresh token stopped
 working, `openbao-init.asc` opens a token OpenBao no longer takes. The Job
 then stops and says that a new root token needs the recovery key. The owner
 then mints one with `bao operator generate-root`, which asks for the recovery
-key in `openbao-init.asc`.
+key in `openbao-init.asc`. Only that one run fails. The next run finds the
+sealed token refused after the Job's own commit, removes the sealed file and
+ends green, so the failed run is the only warning.
 
 | What the Job meets | What it does |
 |---|---|

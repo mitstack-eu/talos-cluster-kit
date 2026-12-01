@@ -578,23 +578,38 @@ describes.
 
 `tools/crun.env` pins the crun extension by digest, and the hcloud installer
 of the Image Factory schematic that adds it. A schematic is the Image
-Factory's list of the extensions an image carries. The file stays apart from
-`tools/tools.env`, which each gateway copies whole, so no gateway changes.
+Factory's list of the extensions an image carries. An installer is the image
+a Talos node upgrades itself from, and the hcloud one serves Hetzner Cloud
+servers. The file stays apart from `tools/tools.env`, which each gateway
+copies whole, so no gateway changes.
 
-- With the switch on, the install hands the worker builder the extension, and
-  its `build-image.sh` passes it to Talos's image builder. The control-plane
-  builder gets none, so the control-plane image stays the plain one.
+- With the switch on, the install hands the worker builder the extension. A
+  builder is the short-lived server that writes a node image to its disk. The
+  worker builder's `build-image.sh` passes the extension to Talos's image
+  builder. The control-plane builder gets none, so the control-plane image
+  stays the plain one.
 - With the switch on, the cluster's mirror holds the crun installer beside the
   plain ones.
 - The node rollout reads each node's extensions. A node carrying crun upgrades
-  through its platform's crun installer, and every other node through the
-  plain one. A node carrying crun on a platform the kit pins no crun
-  installer for stops the zone's rollout before any node changes.
+  through the crun installer of its platform, which is Hetzner Cloud or a
+  dedicated server. Every other node upgrades through the plain one. A node
+  carrying crun on a platform the kit pins no crun installer for stops its
+  zone's rollout before any node changes. A zone is the group of nodes in one
+  Hetzner location, which the rollout upgrades together.
 
 Three limits apply:
 
 - The kit pins a crun installer only for Hetzner Cloud. A dedicated worker of
-  an isolating cluster gets no crun, so its job pods cannot start.
+  an isolating cluster gets no crun, so its job pods cannot start. Its
+  containerd still starts, because containerd 2.3.7 accepts a runtime whose
+  type is unset and fails only a pod that asks for it. That reading comes
+  from `ValidateRuntimeConfig` in containerd's `internal/cri/config/config.go`
+  and has not been run on a dedicated worker.
+- A cluster that sets the switch off after its workers carry crun keeps crun
+  on those workers, while its mirror stops holding the crun installer. Such a
+  worker's next upgrade still names the crun installer. Whether the worker
+  can pull it then is untested, and the rollout stops at a node that cannot
+  pull its installer.
 - A running pool's workers keep the extensions they booted with, so an
   existing isolating pool takes crun only when it is created again.
 - Sidero Labs lists `siderolabs/crun` in the extra tier of its extensions,
@@ -707,12 +722,9 @@ message, as
 explains.
 
 `docker exec` worked in that job with `SYS_PTRACE`, though Talos's hardening
-sets `kernel.yama.ptrace_scope` to 2. Two questions stay open:
-
-1. Whether containerd's restart, when a running worker takes the
-   `CRICustomizationConfig`, stops a job running there.
-2. Whether the pod needs the `appArmorProfile` of type `Unconfined` on
-   Talos, since the test's nodes had no AppArmor.
+sets `kernel.yama.ptrace_scope` to 2. One question stays open: whether the
+pod needs the `appArmorProfile` of type `Unconfined` on Talos, since the
+test's nodes had no AppArmor.
 
 ## How a job's containers reach the network
 

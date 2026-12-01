@@ -151,12 +151,15 @@ write_files:
       11-cloudnative-pg.yaml d63b3695aa3f71ceb92d1b9a1d9f6ff1414e9837c03d9ae2d7f44dd33f52ecfd /usr/local/lib/mitstack/components/cloudnative-pg/cloudnative-pg.yaml
       14-local-path-provisioner.yaml d6fd12c9fe5b7363992d9a151504fdeeec64496685ec162d09f3538d3f2e997d /usr/local/lib/mitstack/components/local-path-provisioner/local-path-provisioner.yaml
       02-istio-base.yaml 76c03823c82d034f24c6ba614586cc83fc105bb5a685714c0e103c0a48ab5a11 /usr/local/lib/mitstack/components/istio/istio-base.yaml
-      03-istiod.yaml 5485076e6ecb885bf68478c11ac790ec591e5111d2e5c7ce5fe52902ae6696e1 /usr/local/lib/mitstack/components/istio/istiod.yaml
+      03-istiod.yaml 624f10f0415ebd4de37eeb112c7f4c9805d454cd19b1e2431f1798fe76a7ad41 /usr/local/lib/mitstack/components/istio/istiod.yaml
       04-istio-cni.yaml 4e468eb1ce1722df46f859dd8318c28507127a0a129e0cb51ab8cc8060372526 /usr/local/lib/mitstack/components/istio/istio-cni.yaml
       05-ztunnel.yaml 666fce1650fdae7947acd43cfac46aa42066f174e71e8193cd0508d04aa4ff4b /usr/local/lib/mitstack/components/istio/ztunnel.yaml
       27-mitstack-mesh-probe.yaml 9197acf654b2d7360ff143ad38a70a63e66dc7e298195d26a7465007c376c3d7 /usr/local/lib/mitstack/components/mesh/probe.yaml
       16-mitstack-ambient-probes.yaml 66cad5a1d1d427ad2502179044dfe53275843e9a578063a288c01fd25a7d88e8 /usr/local/lib/mitstack/components/mesh/probes.yaml
       25-mitstack-mesh-argocd.yaml 37ed63ae6c73f72ed7e5f73094c5b54d61973522483e26e7f5745b877c831a8e /usr/local/lib/mitstack/components/mesh/argocd.yaml
+      26-mitstack-mesh-cloudnative-pg.yaml 5e4b7d00a730e6d54b7e6efd5eab846e2d382bb98ee0cf08cbe343713782ce6b /usr/local/lib/mitstack/components/mesh/cloudnative-pg.yaml
+      57-mitstack-generate-database-peers.yaml 0baeb7c5306eecad3c99b0b2c5be66c7e96ed9bebac1f83588317598e25ffc7a /usr/local/lib/mitstack/components/admission/policies/mitstack-generate-database-peers.yaml
+      58-mitstack-report-finished-jobs.yaml 3be36649e2d712341320b463460a0bab2c0232a3cea366037fd8d06478d0e136 /usr/local/lib/mitstack/components/finished-jobs/report.yaml
   - path: /usr/local/bin/mitstack-gateway-prepare
     permissions: "0755"
     content: |

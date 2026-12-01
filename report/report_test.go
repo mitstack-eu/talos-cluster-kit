@@ -63,6 +63,7 @@ const (
 	scansRead         = "get configmap mitstack-security-scans -n kube-system -o json"
 	scanCronJobRead   = "get cronjob.batch mitstack-security-scan -n kube-system -o json"
 	scanEventsRead    = "get events -n kube-system -o json"
+	selfCheck         = "auth can-i patch jobs.batch --namespace mitstack-node"
 	// dryRunAnswer refuses the app-label and Pod Security fixtures as Kyverno and the API server word it, and admits the rest.
 	dryRunAnswer = `case "$(cat "${@: -1}")" in
 *refused-require-app-label*)
@@ -119,7 +120,7 @@ func kubectlAnswering(overrides map[string]string) string {
 		ingressesRead: `echo '{"apiVersion": "v1", "kind": "List", "items": []}'`, defaultDenyRead: "cat testdata/default-deny.json",
 		sealedSecretsRead: "cat testdata/sealed-secrets.json", appProjectsRead: "cat testdata/app-projects.json", objectStoresRead: "cat testdata/object-stores.json",
 		fixturesRead: "cat testdata/admission-fixtures.json", dryRun: dryRunAnswer, scansRead: "cat testdata/security-scans.json",
-		scanCronJobRead: "cat testdata/security-scan-cronjob.json", scanEventsRead: `echo '{"items": []}'`}
+		scanCronJobRead: "cat testdata/security-scan-cronjob.json", scanEventsRead: `echo '{"items": []}'`, selfCheck: "echo yes"}
 	for _, kind := range subscriptionKinds {
 		answers[subscriptionRead(kind)] = "cat testdata/subscription-resources/" + kind + ".json"
 	}
@@ -139,14 +140,24 @@ type postedReport struct {
 	origin        string
 	raw           []byte
 	body          map[string]any
+	// unanswered is how many posts the platform closes unanswered before it takes one, and closed how many it closed.
+	unanswered, closed int
 }
 
-func fakePlatform(t *testing.T) (*httptest.Server, *postedReport) {
+func fakePlatform(t *testing.T, unanswered int) (*httptest.Server, *postedReport) {
 	t.Helper()
-	posted := &postedReport{}
+	posted := &postedReport{unanswered: unanswered}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		posted.mu.Lock()
 		defer posted.mu.Unlock()
+		if posted.closed < posted.unanswered {
+			posted.closed++
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if assert.NoError(t, err) {
+				_ = conn.Close()
+			}
+			return
+		}
 		posted.posts++
 		posted.authorization = r.Header.Get("Authorization")
 		posted.proof = r.Header.Get("Mitstack-Report-Proof")
@@ -232,7 +243,13 @@ func runReport(t *testing.T, fakes map[string]string, env ...string) (*testutil.
 // runScript runs the report's script with args as its CronJob's container would, against the fakes and a fake platform.
 func runScript(t *testing.T, fakes map[string]string, args []string, env ...string) (*testutil.Tools, *postedReport, string, error) {
 	t.Helper()
-	server, posted := fakePlatform(t)
+	return runScriptClosing(t, 0, fakes, args, env...)
+}
+
+// runScriptClosing is runScript against a platform that closes its first unanswered posts without an answer.
+func runScriptClosing(t *testing.T, unanswered int, fakes map[string]string, args []string, env ...string) (*testutil.Tools, *postedReport, string, error) {
+	t.Helper()
+	server, posted := fakePlatform(t, unanswered)
 	all := map[string]string{"talosctl": fakeTalosctl, "kubectl": fakeKubectl}
 	maps.Copy(all, fakes)
 	tools := testutil.NewTools(t, all)
@@ -1266,7 +1283,7 @@ func TestReport_NamesAFailedVolumeCloudNativePGStorageOrServiceReadInlineWithIts
 		t.Run(name, func(t *testing.T) {
 			_, posted, out, err := runReport(t, tc.fakes, "REPORT_READ_SECONDS=1")
 
-			require.NoError(t, err, out)
+			requireRunEnd(t, tc.want["scheduledJobs"] != nil, out, err)
 			assert.Len(t, posted.body["nodes"], 3)
 			assert.Len(t, testutil.Field(t, posted.body, "argocd", "applications"), 3)
 			assert.Equal(t, everyCheck, posted.body["checks"])
@@ -1380,6 +1397,14 @@ func TestManifests_LetsTheReportListPodsEachKindItReadsAndCloudNativePGsObjectsA
 		assert.NotContains(t, resources, "secrets", "rule %v grants a verb on secrets", rule)
 		assert.NotContains(t, resources, "*", "rule %v grants a verb on every resource, secrets among them", rule)
 	}
+}
+
+func TestManifests_RemovesAFinishedReportRunADayLaterSoNoFailedPodLingersPastTheDayItIsReadIn(t *testing.T) {
+	job, _, _ := cronJob(t, manifests(t, reportURL), "mitstack-node-report")
+
+	assert.EqualValues(t, 86400, testutil.Field(t, job, "spec", "jobTemplate", "spec", "ttlSecondsAfterFinished"))
+	assert.EqualValues(t, 280, testutil.Field(t, job, "spec", "jobTemplate", "spec", "activeDeadlineSeconds"),
+		"the deadline the run's reads and its post retries share")
 }
 
 func TestManifests_RefusesAReportURLThatIsNotHTTPS(t *testing.T) {
@@ -1693,4 +1718,29 @@ func imageJq(t *testing.T) string {
 	path, err := os.Readlink(filepath.Join(tools.Dir, "jq"))
 	require.NoError(t, err)
 	return path
+}
+
+func TestReport_PostsAgainWhenThePlatformClosesTheConnectionUnansweredAndThePlatformTakesTheReport(t *testing.T) {
+	_, posted, out, err := runScriptClosing(t, 1, nil, nil, "REPORT_READ_SECONDS=1")
+
+	require.NoError(t, err, "a report whose first post met no answer:\n%s", out)
+	assert.Equal(t, 1, posted.closed, "the posts closed unanswered")
+	assert.Equal(t, 1, posted.posts, "the posts the platform took")
+	assert.Contains(t, out, "report: the platform took the report")
+}
+
+func TestReport_StopsPostingOnceWhatTheReadsLeftOfTheRunsBudgetIsSpentAndFailsNamingNoAnswer(t *testing.T) {
+	// With reads limited to a second each, the run's budget is nine limits, the token request's, their kill graces and
+	// one post: 9*(1+5) + 5+5 + 20 = 84 seconds.
+	const budget = 84 * time.Second
+	start := time.Now()
+
+	_, posted, out, err := runScriptClosing(t, 1000, nil, nil, "REPORT_READ_SECONDS=1")
+
+	took := time.Since(start)
+	require.Error(t, err, "a report the platform never answered passed:\n%s", out)
+	assert.Contains(t, out, "the platform did not take the report: HTTP 000")
+	assert.Greater(t, posted.closed, 1, "the posts that met no answer, past the first")
+	assert.Zero(t, posted.posts, "the posts the platform took")
+	assert.Less(t, took, budget, "the run's time, which ends within the budget its reads and its post are given")
 }

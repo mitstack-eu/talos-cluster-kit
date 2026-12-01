@@ -70,7 +70,7 @@ func TestReport_NamesTheFailedReadInPlaceOfAnImageListAPodOrAWorkloadReadLeavesP
 	for read, name := range map[string]string{podsRead: "pods", workloadsRead: "workloads"} {
 		t.Run(name, func(t *testing.T) {
 			_, posted, out, err := runReport(t, kubectlWith(read, `echo 'error: forbidden' >&2; exit 1`))
-			require.NoError(t, err, out)
+			requireRunEnd(t, read == workloadsRead, out, err)
 
 			_, err = report.Images(posted.raw)
 

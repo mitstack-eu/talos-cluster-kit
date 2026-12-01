@@ -112,6 +112,9 @@ func TestTelemetryCollector_TagsEveryPipelineWithTheNamespacesAppAndMasksBeforeE
 			"the %s copy's tags on each data point, by which the cluster's alert rules group and name what they report", which)
 		for _, signal := range []string{"logs", "metrics"} {
 			want := []any{"memory_limiter", "k8s_attributes", "redaction", "resource/subscription", "batch"}
+			if signal == "logs" && which == "cluster" {
+				want = []any{"memory_limiter", "transform/events", "k8s_attributes", "redaction", "resource/subscription", "batch"}
+			}
 			if signal == "metrics" {
 				want = []any{"memory_limiter", "k8s_attributes", "redaction", "resource/subscription", "transform/datapoints", "batch"}
 			}

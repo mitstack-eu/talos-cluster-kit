@@ -188,7 +188,8 @@ type apiServer struct {
 	keys       string
 }
 
-func startAPIServer(t *testing.T) *apiServer {
+// startAPIServer runs etcd and the API server, with flags added to those every check runs it with.
+func startAPIServer(t *testing.T, flags ...string) *apiServer {
 	t.Helper()
 	toolsImage := os.Getenv("TOOLS_IMAGE")
 	require.NotEmpty(t, toolsImage, "TOOLS_IMAGE names the tools image to run, as the tools image CI job builds it")
@@ -200,13 +201,13 @@ func startAPIServer(t *testing.T) *apiServer {
 	testutil.Docker(t, "run", "-d", "--rm", "--name", s.etcd, "--tmpfs", "/var/lib/etcd", talosImage(t, "registry.k8s.io/etcd"),
 		"/usr/local/bin/etcd", "--data-dir", "/var/lib/etcd",
 		"--listen-client-urls", "http://127.0.0.1:2379", "--advertise-client-urls", "http://127.0.0.1:2379")
-	testutil.Docker(t, "run", "-d", "--rm", "--name", apiServer, "--network", "container:"+s.etcd, "-v", s.keys+":/keys:ro",
+	testutil.Docker(t, append([]string{"run", "-d", "--rm", "--name", apiServer, "--network", "container:" + s.etcd, "-v", s.keys + ":/keys:ro",
 		"--entrypoint", "/usr/local/bin/kube-apiserver", talosImage(t, "registry.k8s.io/kube-apiserver"),
 		"--etcd-servers", "http://127.0.0.1:2379", "--secure-port", apiServerPort, "--authorization-mode", "RBAC",
 		"--allow-privileged=true", // as Talos runs it, so the API server admits a component that ships a privileged container
 		"--token-auth-file", "/keys/tokens.csv", "--tls-cert-file", "/keys/serving.crt", "--tls-private-key-file", "/keys/serving.key",
 		"--service-account-issuer", "https://kubernetes.default.svc", "--service-account-key-file", "/keys/serving.key",
-		"--service-account-signing-key-file", "/keys/serving.key", "--service-cluster-ip-range", "10.96.0.0/16")
+		"--service-account-signing-key-file", "/keys/serving.key", "--service-cluster-ip-range", "10.96.0.0/16"}, flags...)...)
 	ready := func() bool { return s.adminCommand(nil, "get", "--raw", "/readyz").Run() == nil }
 	if !assert.Eventually(t, ready, 2*time.Minute, 2*time.Second) {
 		logs, _ := exec.Command("docker", "logs", apiServer).CombinedOutput()

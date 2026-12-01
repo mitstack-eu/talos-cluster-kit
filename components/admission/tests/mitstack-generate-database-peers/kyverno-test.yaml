@@ -1,0 +1,23 @@
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: mitstack-generate-database-peers
+policies:
+- ../../policies/mitstack-generate-database-peers.yaml
+resources:
+- clusters.yaml
+results:
+- isGeneratingPolicy: true
+  policy: mitstack-generate-database-peers
+  kind: Cluster
+  resources:
+  - app-shop/postgres
+  result: pass
+  generatedResource: generated-app-shop.yaml
+- isGeneratingPolicy: true
+  policy: mitstack-generate-database-peers
+  kind: Cluster
+  resources:
+  - app-blog/orders
+  result: pass
+  generatedResource: generated-app-blog.yaml

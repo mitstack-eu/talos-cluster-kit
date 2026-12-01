@@ -64,6 +64,17 @@ data:
         include_file_path: true
         operators:
           - type: container
+          # A Kubernetes component's klog line opens with its level's letter, which the log store reads from the
+          # record's severity, so the line itself stays whole and every other line keeps none.
+          - type: regex_parser
+            if: 'body matches "^[IWEF][0-9]{4} "'
+            regex: '^(?P<klog_level>[IWEF])[0-9]{4} '
+            severity:
+              parse_from: attributes.klog_level
+              mapping: {info: I, warn: W, error: E, fatal: F}
+          - type: remove
+            if: 'attributes.klog_level != nil'
+            field: attributes.klog_level
       kubelet_stats:
         auth_type: serviceAccount
         endpoint: https://${env:K8S_NODE_IP}:10250
@@ -216,6 +227,14 @@ data:
         extract:
           labels:
             - {tag_name: mitstack.app, key: mitstack.dev/app, from: namespace}
+      # The events receiver sets no service name or severity, so the log store would file every event unnamed and unlevelled.
+      transform/events:
+        log_statements:
+          - set(resource.attributes["service.name"], "kubernetes-events")
+          - set(log.severity_number, SEVERITY_NUMBER_WARN) where log.body["object"]["type"] == "Warning"
+          - set(log.severity_text, "WARN") where log.body["object"]["type"] == "Warning"
+          - set(log.severity_number, SEVERITY_NUMBER_INFO) where log.body["object"]["type"] == "Normal"
+          - set(log.severity_text, "INFO") where log.body["object"]["type"] == "Normal"
       memory_limiter:
         check_interval: 1s
         limit_percentage: 80
@@ -270,7 +289,7 @@ data:
       pipelines:
         logs:
           receivers: [k8s_objects]
-          processors: [memory_limiter, k8s_attributes, redaction, resource/subscription, batch]
+          processors: [memory_limiter, transform/events, k8s_attributes, redaction, resource/subscription, batch]
           exporters: [otlp_http/logs]
         metrics:
           receivers: [k8s_cluster, prometheus]
@@ -293,7 +312,7 @@ spec:
         app.kubernetes.io/name: mitstack-telemetry-node
       annotations:
         # The Collector reads its configuration only when it starts, so this hash of it restarts the copy on a new one.
-        mitstack.dev/config-sha256: "a549390984ecdd2f39730d9062ebaeae4f2fa1949a04dafe54d10d0b90f028b2"
+        mitstack.dev/config-sha256: "aea17f9a34bb8d0f34065647ae655aa263afdec2a92ee3a806fce78f3cca6b20"
     spec:
       priorityClassName: system-node-critical
       tolerations:
@@ -387,7 +406,7 @@ spec:
       labels:
         app.kubernetes.io/name: mitstack-telemetry-cluster
       annotations:
-        mitstack.dev/config-sha256: "ddb93bb0a120f1b384423bfdee84988eb98e1cee787deafb21b6c5d61706a647"
+        mitstack.dev/config-sha256: "2e75d137b0fe7a41c41143c076bfeabcfefe80dffcae14900ed93b4a704340b7"
     spec:
       priorityClassName: system-cluster-critical
       nodeSelector:

@@ -287,6 +287,60 @@ func TestDatabaseOperatorsAcrossZones_RefusesASetThatLacksAnOperatorItMustSpread
 	}
 }
 
+func TestIstiodAcrossNodes_RunsTwoCopiesUnderADisruptionBudgetOfOneWhereTwoNodesMayTakeThemAndOneCopyElse(t *testing.T) {
+	built := components.HostingServed()
+	for _, tc := range []struct {
+		name    string
+		nodes   int
+		spreads bool
+	}{
+		{"a cluster that counts no node keeps the set as built", 0, false},
+		{"one node that may take istiod keeps one copy and no budget, since a second on that node outlives no loss of it", 1, false},
+		{"two nodes that may take istiod run two copies under a budget letting one go at a time", 2, true},
+		{"three nodes that may take istiod run the same two copies under the same budget", 3, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			set, err := built.IstiodAcrossNodes(tc.nodes)
+
+			require.NoError(t, err)
+			if !tc.spreads {
+				assert.Equal(t, built, set, "the set of a cluster where %d nodes may take istiod", tc.nodes)
+				return
+			}
+			builtDocs := testutil.Documents(t, testutil.Manifest(t, "istiod", built.Served).Bytes)
+			docs := testutil.Documents(t, testutil.Manifest(t, "istiod", set.Served).Bytes)
+			before := testutil.Named(t, builtDocs, "Deployment", "istiod")
+			after := testutil.Named(t, docs, "Deployment", "istiod")
+			selector := testutil.Field(t, before, "spec", "selector")
+			assert.Equal(t, 2, testutil.Field(t, after, "spec", "replicas"), "istiod's copies over %d nodes", tc.nodes)
+			assert.Equal(t, map[string]any{"rollingUpdate": map[string]any{"maxSurge": 0, "maxUnavailable": 1}}, testutil.Field(t, after, "spec", "strategy"),
+				"a rollout that replaces one copy at a time, so a node needs room for one copy and never for a surge beside it")
+			spec := testutil.Field(t, before, "spec").(map[string]any)
+			spec["replicas"], spec["strategy"] = 2, testutil.Field(t, after, "spec", "strategy")
+			assert.Equal(t, before, after, "istiod's Deployment as built but for its copies and its rollout")
+			budget := testutil.Named(t, docs, "PodDisruptionBudget", "istiod")
+			assert.Equal(t, "istio-system", testutil.Field(t, budget, "metadata", "namespace"), "the namespace of istiod's disruption budget")
+			assert.Equal(t, map[string]any{"maxUnavailable": 1, "selector": selector}, budget["spec"], "istiod's disruption budget over %d nodes", tc.nodes)
+			assert.Equal(t, withoutDeployment(builtDocs, "istiod"), withoutDeployment(withoutKind(docs, "PodDisruptionBudget"), "istiod"),
+				"every other document of istiod as built")
+			for _, m := range built.Served {
+				if m.Name != "istiod" {
+					assert.Equal(t, m, testutil.Manifest(t, m.Name, set.Served), "the %s manifest as built", m.Name)
+				}
+			}
+		})
+	}
+}
+
+func TestIstiodAcrossNodes_RefusesASetWithoutIstiod(t *testing.T) {
+	set := components.Default()
+	set.Served = slices.DeleteFunc(slices.Clone(set.Served), func(m components.Manifest) bool { return m.Name == "istiod" })
+
+	_, err := set.IstiodAcrossNodes(2)
+
+	assert.ErrorContains(t, err, "istiod", "the budget of a set that serves no istiod")
+}
+
 func withoutKind(docs []map[string]any, kind string) []map[string]any {
 	return slices.DeleteFunc(slices.Clone(docs), func(doc map[string]any) bool { return doc["kind"] == kind })
 }
@@ -328,8 +382,11 @@ func TestDefault_ServesEachManifestWhoseAbsenceFailsClosedUnderItsTalosNameAndKe
 	set := components.Default()
 
 	for name, talosName := range map[string]string{
-		"mitstack-ambient-probes": "16-mitstack-ambient-probes",
-		"mitstack-mesh-argocd":    "25-mitstack-mesh-argocd",
+		"mitstack-ambient-probes":          "16-mitstack-ambient-probes",
+		"mitstack-mesh-argocd":             "25-mitstack-mesh-argocd",
+		"mitstack-mesh-cloudnative-pg":     "26-mitstack-mesh-cloudnative-pg",
+		"mitstack-generate-database-peers": "57-mitstack-generate-database-peers",
+		"mitstack-report-finished-jobs":    "58-mitstack-report-finished-jobs",
 	} {
 		assert.Equal(t, talosName, testutil.Manifest(t, name, set.Served).TalosName(), "the name and place a node applies %s under", name)
 	}
@@ -340,7 +397,7 @@ func TestDefault_ServesEachManifestWhoseAbsenceFailsClosedUnderItsTalosNameAndKe
 	assert.ElementsMatch(t, []string{
 		"mitstack-metadata-block", "mitstack-require-app-label", "mitstack-generate-default-deny", "cloudnative-pg-namespace",
 		"mitstack-database-slices", "local-path-provisioner-namespace", "mitstack-local-path-flows", "mitstack-strict-mtls",
-		"mitstack-mesh-cloudnative-pg", "mitstack-require-mesh", "mitstack-require-strict-mtls", "mitstack-disallow-host-path",
+		"mitstack-require-mesh", "mitstack-require-strict-mtls", "mitstack-disallow-host-path",
 		"mitstack-require-resource-limits", "mitstack-restrict-image-registries", "mitstack-require-image-digest",
 	}, inline, "the default manifests each node carries inline")
 }

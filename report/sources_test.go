@@ -219,7 +219,7 @@ func TestReport_NamesTheScanCronJobsNewestJobAndTheTwentyNewestEventsOfThatJobAn
 		t.Run(name, func(t *testing.T) {
 			_, posted, out, err := runReport(t, map[string]string{"kubectl": tc.kubectl})
 
-			require.NoError(t, err, out)
+			requireRunEnd(t, name == "the Jobs read fails", out, err)
 			runner := testutil.Field(t, posted.body, "securityScans", "runner")
 			assert.Equal(t, tc.job, testutil.Field(t, runner, "job"))
 			assert.Equal(t, tc.events, testutil.Field(t, runner, "events"))

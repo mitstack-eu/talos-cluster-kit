@@ -71,6 +71,8 @@ type scraped struct {
 
 type shipped struct {
 	body             string
+	severity         logspb.SeverityNumber
+	severityText     string
 	attributes       map[string]string
 	scope            map[string]string
 	recordAttributes map[string]string
@@ -439,6 +441,88 @@ func TestCollector_TagsAContainerLogLineWithItsNamespacesAppAndSendsThePushToken
 	assert.Empty(t, got.header.Get("Authorization"))
 }
 
+func TestCollector_ReadsTheLevelAKlogLineOpensWithAndLeavesEachLineWholeAndEveryOtherLineAsItWasWritten(t *testing.T) {
+	lines := []string{
+		"E1201 17:12:49.842123       1 status.go:71] \"Unhandled Error\" err=\"apiserver received an error that is not an metav1.Status\"",
+		"W1201 17:12:49.842456       1 dispatcher.go:217] Failed calling webhook, failing open validate.kyverno.svc-fail",
+		"I1201 17:12:49.842789       1 controller.go:667] quota admission added evaluator for: leases.coordination.k8s.io",
+		"F1201 17:12:49.843012       1 server.go:212] the API server could not start",
+		"GET /healthz 200 with E1201 17:12:49.843345 later in the line",
+	}
+	want := []logspb.SeverityNumber{logspb.SeverityNumber_SEVERITY_NUMBER_ERROR, logspb.SeverityNumber_SEVERITY_NUMBER_WARN,
+		logspb.SeverityNumber_SEVERITY_NUMBER_INFO, logspb.SeverityNumber_SEVERITY_NUMBER_FATAL, logspb.SeverityNumber_SEVERITY_NUMBER_UNSPECIFIED}
+
+	got := shipContainerLogLines(t, kubeAPIServerPodLogs, lines...)
+
+	for i, line := range lines {
+		assert.Equal(t, want[i], got[i].severity, "the level of %q", line)
+		assert.True(t, strings.HasPrefix(got[i].body, line+" line="), "the line, whole: %q", got[i].body)
+		assert.Equal(t, slices.Sorted(maps.Keys(got[len(lines)-1].recordAttributes)), slices.Sorted(maps.Keys(got[i].recordAttributes)),
+			"the record attributes of %q, the same as a line no level opens", line)
+		assert.Equal(t, "kube-apiserver-shop-node-fsn1", got[i].attributes["k8s.pod.name"], "the pod its log path names")
+		assert.Equal(t, "kube-apiserver", got[i].attributes["k8s.container.name"])
+	}
+}
+
+func TestCollector_TheClusterCopyShipsEachEventOnceUnderTheEventsServiceNameAtTheLevelItsTypeNames(t *testing.T) {
+	server := startAPIServer(t)
+	backend := startOTLPBackend(t, bridgeGateway(t, server.etcd))
+	export := testutil.TelemetryExport()
+	export.MetricsEndpoint, export.LogsEndpoint = backend.url+"/otlp/v1/metrics", backend.url+"/otlp/v1/logs"
+	rendered := renderedCollector(t, components.Default(), export)
+	server.admin(t, builtInObjects(t, rendered), "apply", "-f", "-")
+	server.admin(t, []byte(appShopNamespace), "apply", "-f", "-")
+	collector := startCollector(t, server, testutil.Documents(t, rendered), "cluster", map[string]string{}, backend.caDir, rand.Text())
+	collector.await(t, time.Minute, "Everything is ready")
+	markers := map[string]string{"Warning": rand.Text(), "Normal": rand.Text()}
+
+	for kind, marker := range markers {
+		server.admin(t, []byte(shopEvent(kind, marker)), "create", "-f", "-")
+	}
+
+	got := map[string]shipped{}
+	deadline := time.NewTimer(time.Minute)
+	defer deadline.Stop()
+	for len(got) < len(markers) {
+		select {
+		case record := <-backend.records:
+			for kind, marker := range markers {
+				if strings.Contains(record.body, marker) {
+					_, again := got[kind]
+					require.False(t, again, "a second record of the %s event: %+v", kind, record)
+					got[kind] = record
+				}
+			}
+		case <-deadline.C:
+			require.FailNow(t, "the backend received no record of each event in a minute", "it received %+v, and the Collector printed:\n%s", got, collector.log())
+		}
+	}
+	for kind, level := range map[string]struct {
+		number logspb.SeverityNumber
+		text   string
+	}{"Warning": {logspb.SeverityNumber_SEVERITY_NUMBER_WARN, "WARN"}, "Normal": {logspb.SeverityNumber_SEVERITY_NUMBER_INFO, "INFO"}} {
+		record := got[kind]
+		assert.Equal(t, "kubernetes-events", record.attributes["service.name"], "the service name of the %s event", kind)
+		assert.Equal(t, level.number, record.severity, "the level of the %s event", kind)
+		assert.Equal(t, level.text, record.severityText, "the level of the %s event, as text", kind)
+		assert.Equal(t, collectorSubscription, record.attributes["mitstack.subscription.id"])
+		for _, field := range []string{"BackOff", "managedFields", "shop-web"} {
+			assert.Contains(t, record.body, field, "the %s event, whole", kind)
+		}
+	}
+}
+
+// kubeAPIServerPodLogs is the log directory of the API server's static pod on the node the node copy serves.
+const kubeAPIServerPodLogs = "kube-system_kube-apiserver-shop-node-fsn1_5c1e0b7a2f3d4e6a8b9c0d1e2f3a4b5c/kube-apiserver"
+
+// shopEvent is an Event of type kind about the pod shop-web in app-shop, its note holding marker.
+func shopEvent(kind, marker string) string {
+	return fmt.Sprintf(`{apiVersion: events.k8s.io/v1, kind: Event, metadata: {name: shop-web.%s, namespace: app-shop},
+  eventTime: %q, reportingController: mitstack.dev/collector-check, reportingInstance: check, action: Check,
+  reason: BackOff, type: %s, note: "Back-off restarting failed container web %s", regarding: {kind: Pod, namespace: app-shop, name: shop-web}}`,
+		strings.ToLower(kind), time.Now().UTC().Format("2006-01-02T15:04:05.000000Z"), kind, marker)
+}
+
 func TestCollector_ThePinnedCollectorAcceptsEachCopysRenderedConfiguration(t *testing.T) {
 	ca, err := gateway.NewCA(time.Now(), time.Hour, []netip.Addr{netip.MustParseAddr("10.0.0.4")})
 	require.NoError(t, err)
@@ -528,6 +612,13 @@ func TestCollector_TheClusterCopySendsUpAtZeroForEachTargetItCannotScrapeThoughI
 // app-shop, and returns the record the stand-in backend received for it.
 func shipContainerLogLine(t *testing.T, message string) shipped {
 	t.Helper()
+	return shipContainerLogLines(t, shopPodLogs, message)[0]
+}
+
+// shipContainerLogLines writes each of messages as a containerd log line under the pod log directory podLogs, behind
+// the node copy as shipContainerLogLine runs it, and returns the record the backend received for each, in their order.
+func shipContainerLogLines(t *testing.T, podLogsDir string, messages ...string) []shipped {
+	t.Helper()
 	server := startAPIServer(t)
 	backend := startOTLPBackend(t, bridgeGateway(t, server.etcd))
 	export := testutil.TelemetryExport()
@@ -537,33 +628,43 @@ func shipContainerLogLine(t *testing.T, message string) shipped {
 	server.admin(t, []byte(appShopNamespace), "apply", "-f", "-")
 
 	logs := sharedDir(t)
-	podLogs := filepath.Join(logs, shopPodLogs)
+	podLogs := filepath.Join(logs, podLogsDir)
 	require.NoError(t, os.MkdirAll(podLogs, 0o755))
 	logFile := filepath.Join(podLogs, "0.log")
 	require.NoError(t, os.WriteFile(logFile, []byte(containerdLine("a line the Collector finds when it starts")), 0o644))
 	pushToken := rand.Text()
 	collector := startCollector(t, server, testutil.Documents(t, rendered), "node", map[string]string{"pods": logs}, backend.caDir, pushToken)
-	collector.await(t, time.Minute, "Started watching file", "/var/log/pods/"+shopPodLogs+"/0.log")
+	collector.await(t, time.Minute, "Started watching file", "/var/log/pods/"+podLogsDir+"/0.log")
 
-	marker := rand.Text()
+	markers := make([]string, len(messages))
+	var lines strings.Builder
+	for i, message := range messages {
+		markers[i] = rand.Text()
+		lines.WriteString(containerdLine(message + " line=" + markers[i]))
+	}
 	file, err := os.OpenFile(logFile, os.O_APPEND|os.O_WRONLY, 0)
 	require.NoError(t, err)
-	_, err = file.WriteString(containerdLine(message + " line=" + marker))
+	_, err = file.WriteString(lines.String())
 	require.NoError(t, errors.Join(err, file.Close()))
 
+	got := make([]shipped, len(messages))
+	left := len(messages)
 	deadline := time.NewTimer(time.Minute)
 	defer deadline.Stop()
-	for {
+	for left > 0 {
 		select {
-		case got := <-backend.records:
-			if strings.Contains(got.body, marker) {
-				got.pushToken = pushToken
-				return got
+		case record := <-backend.records:
+			if i := slices.IndexFunc(markers, func(marker string) bool { return strings.Contains(record.body, marker) }); i >= 0 {
+				require.Empty(t, got[i].body, "a second record of the line %q", messages[i])
+				record.pushToken = pushToken
+				got[i] = record
+				left--
 			}
 		case <-deadline.C:
-			require.FailNow(t, "the backend received no record of the line in a minute", "the Collector printed:\n%s", collector.log())
+			require.FailNow(t, "the backend received no record of each line in a minute", "it received %+v, and the Collector printed:\n%s", got, collector.log())
 		}
 	}
+	return got
 }
 
 func containerdLine(text string) string {
@@ -797,13 +898,22 @@ func sendRecords(t *testing.T, r *http.Request, received chan<- shipped) {
 		for _, scopeLogs := range resourceLogs.GetScopeLogs() {
 			for _, record := range scopeLogs.GetLogRecords() {
 				select {
-				case received <- shipped{body: record.GetBody().GetStringValue(), attributes: attributes, scope: attributesOf(scopeLogs.GetScope().GetAttributes()),
+				case received <- shipped{body: bodyText(record.GetBody()), severity: record.GetSeverityNumber(), severityText: record.GetSeverityText(),
+					attributes: attributes, scope: attributesOf(scopeLogs.GetScope().GetAttributes()),
 					recordAttributes: attributesOf(record.GetAttributes()), header: r.Header.Clone()}:
 				default:
 				}
 			}
 		}
 	}
+}
+
+// bodyText is a record's body as a string, or the text of a body that holds an object, such as a watched Event.
+func bodyText(body *commonpb.AnyValue) string {
+	if _, isString := body.GetValue().(*commonpb.AnyValue_StringValue); isString {
+		return body.GetStringValue()
+	}
+	return body.String()
 }
 
 // followedContainer holds each line a running container prints.

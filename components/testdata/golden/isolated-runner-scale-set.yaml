@@ -1,6 +1,13 @@
 # The org's runner scale sets, one for each size of job, in ARC's dind mode, as the gha-runner-scale-set chart renders
 # each for containerMode dind. Each job's pod mounts emptyDir volumes alone and reaches no cluster token. ARC's
 # controller refuses a scale set whose version label differs from its own release.
+# The runtime of each isolated job's pod, which the worker image's crun extension adds to containerd.
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: crun
+handler: crun
+---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -161,6 +168,8 @@ spec:
       automountServiceAccountToken: false
       # Each job's pod runs in its own user namespace, so root inside it is an unprivileged user on its node.
       hostUsers: false
+      # crun gives the pod's root the cgroup the Docker daemon nests its containers under.
+      runtimeClassName: crun
       # Each container's requests make a job that finds no room wait, so a Cloud pool that scales grows for it.
       initContainers:
         - name: init-dind-externals
@@ -442,6 +451,8 @@ spec:
       automountServiceAccountToken: false
       # Each job's pod runs in its own user namespace, so root inside it is an unprivileged user on its node.
       hostUsers: false
+      # crun gives the pod's root the cgroup the Docker daemon nests its containers under.
+      runtimeClassName: crun
       # Each container's requests make a job that finds no room wait, so a Cloud pool that scales grows for it.
       initContainers:
         - name: init-dind-externals

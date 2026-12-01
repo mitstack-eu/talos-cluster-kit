@@ -141,10 +141,11 @@ dns_serving() { for n in $FAKE_NODES; do [ -f "$FAKE_STATE/${n%%:*}.cordoned" ] 
   echo "$2: error getting server version: rpc error: code = Unavailable desc = dns: A record lookup error: lookup talos.default on 10.96.0.10:53: read: connection refused" >&2
   exit 1
 }
-node_named() { for n in $FAKE_NODES; do IFS=: read -r name address role zone platform <<<"$n"; [ "$address" != "$1" ] || return 0; done; return 1; }
+node_named() { for n in $FAKE_NODES; do IFS=: read -r name address role zone platform extensions <<<"$n"; [ "$address" != "$1" ] || return 0; done; return 1; }
 case "$3 $4" in
   "get machineconfig") echo "the running configuration of $2" ;;
   "get platformmetadata") node_named "$2"; printf '%s' "${platform:-hcloud}" ;;
+  "get extensions") node_named "$2"; printf '%s\n' ${extensions//,/ } schematic ;;
   "kubeconfig --force")
     node_named "$2" && [ "$role" = control ] ||
       { echo "rpc error: code = NotFound desc = kubeconfig is served by a control-plane node alone" >&2; exit 1; }
@@ -877,15 +878,49 @@ func TestJob_RendersARolloutOfOneZoneThatRecordsWhatServesAsItStartsAndRunsAwayF
 		"the Job prefers a node its own upgrades leave running")
 }
 
-func TestJob_GivesTheScriptThePinnedTalosReleaseAndTheInstallerOfEachPlatform(t *testing.T) {
+func TestJob_GivesTheScriptThePinnedTalosReleaseAndTheInstallerOfEachPlatformWithAndWithoutCrun(t *testing.T) {
 	installers, err := tools.Installers()
+	require.NoError(t, err)
+	crun, err := tools.CrunInstallers()
 	require.NoError(t, err)
 
 	_, container := renderJob(t)
 
 	env := testutil.ContainerEnv(t, container)
 	assert.Equal(t, tools.Pin("TALOS_VERSION"), env["TALOS_VERSION"])
-	assert.Equal(t, "hcloud="+installers["hcloud"]+" metal="+installers["metal"], env["INSTALLERS"])
+	assert.Equal(t, "hcloud="+installers["hcloud"]+" hcloud+crun="+crun["hcloud"]+" metal="+installers["metal"], env["INSTALLERS"])
+}
+
+func TestJob_UpgradesANodeCarryingCrunThroughItsPlatformsCrunInstallerAndAPlainNodeThroughThePlainOne(t *testing.T) {
+	installers, err := tools.Installers()
+	require.NoError(t, err)
+	crun, err := tools.CrunInstallers()
+	require.NoError(t, err)
+	talos := tools.Pin("TALOS_VERSION")
+	c := newCluster(t, "poc-cp1:10.0.0.4:control:fsn1 poc-worker1:10.0.1.4:worker:fsn1:hcloud:crun", "poc-cp1", "poc-worker1")
+	c.runningTalos(t, "v1.13.4", "poc-cp1", "poc-worker1")
+
+	out, err := c.run(t)
+
+	require.NoError(t, err, out)
+	assert.Equal(t, []string{
+		"talosctl -n 10.0.0.4 upgrade --image " + strings.Replace(installers["hcloud"], ":"+talos+"@", "@", 1) + " --drain=false --wait=false",
+		"talosctl -n 10.0.1.4 upgrade --image " + strings.Replace(crun["hcloud"], ":"+talos+"@", "@", 1) + " --drain=false --wait=false",
+	}, upgrades(c.calls(t)), "each node keeps the extensions it runs")
+}
+
+func TestJob_ChangesNoNodeOfAZoneHoldingANodeCarryingCrunOnAPlatformNoCrunInstallerIsPinnedFor(t *testing.T) {
+	c := newCluster(t, "poc-cp1:10.0.0.4:control:fsn1 poc-worker1:10.0.1.4:worker:fsn1:metal:crun")
+	c.runningTalos(t, "v1.13.4", "poc-cp1", "poc-worker1")
+
+	out, err := c.run(t)
+
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit)
+	assert.Equal(t, 3, exit.ExitCode(), "a refusal the Job's pod failure policy fails the Job on without a retry")
+	assert.Empty(t, applies(c.calls(t)), "a node's configuration changed")
+	assert.Empty(t, upgrades(c.calls(t)), "a node's Talos changed")
+	assert.Contains(t, out, `poc-worker1 at 10.0.1.4 runs on the platform "metal" with the crun extension, for which the kit pins no installer`)
 }
 
 func TestJob_RendersNoRolloutOfAZoneThatIsNoLabelValue(t *testing.T) {
@@ -924,7 +959,9 @@ func TestJob_UpgradesEachNodeOfItsZoneThroughItsPlatformsInstallerOnceItsConfigu
 	assert.Equal(t, slices.Concat([]string{"kubectl get nodes -o json", "talosctl config endpoint 10.0.0.4 10.0.0.5",
 		"talosctl -n 10.0.0.4 get machineconfig v1alpha1 -o jsonpath={.spec}", "machine-config --release " + release,
 		"talosctl -n 10.0.0.4 get platformmetadata -o jsonpath={.spec.platform}",
+		"talosctl -n 10.0.0.4 get extensions -o jsonpath={.spec.metadata.name}",
 		"talosctl -n 10.0.1.4 get platformmetadata -o jsonpath={.spec.platform}",
+		"talosctl -n 10.0.1.4 get extensions -o jsonpath={.spec.metadata.name}",
 		"kubectl get poddisruptionbudgets -A -o json",
 		"talosctl -n 10.0.0.4,10.0.0.5 get service etcd --watch -o jsonpath={.node}{.event}{.spec.healthy}",
 		"talosctl -n 10.0.0.4 apply-config --mode no-reboot --file <rendered>",

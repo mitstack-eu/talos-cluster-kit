@@ -16,6 +16,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/mirror"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
+	kittools "github.com/mitstack-eu/talos-cluster-kit/tools"
 )
 
 const (
@@ -434,4 +435,57 @@ func TestWithRunners_MirrorsTheControllerTheRunnerAndTheDindImage(t *testing.T) 
 
 	assert.Contains(t, withServices, controllerImage, "the mirror holds the controller image")
 	assert.Subset(t, withScaleSet, []string{controllerImage, runnerImage, dindImage}, "the mirror holds each image of the runner services")
+}
+
+func TestWithRunners_RunsEachJobPodUnderTheCrunRuntimeClassOnlyWhileTheSwitchIsOn(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		isolate bool
+		class   any
+		classes []map[string]any
+	}{
+		{"jobs isolated in their own user namespaces", true, "crun", []map[string]any{
+			{"apiVersion": "node.k8s.io/v1", "kind": "RuntimeClass", "metadata": map[string]any{"name": "crun"}, "handler": "crun"},
+		}},
+		{"jobs sharing their node's users", false, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			docs := testutil.Documents(t, testutil.Manifest(t, "mitstack-runner-scale-set", runnerSet(t, func(in *components.RunnerInputs) { in.IsolateJobs = tc.isolate }).Inline).Bytes)
+
+			sets := testutil.Kind(docs, "AutoscalingRunnerSet")
+			classes := testutil.Kind(docs, "RuntimeClass")
+
+			require.NotEmpty(t, sets, "the scale sets")
+			for _, set := range sets {
+				pod := testutil.Field(t, set, "spec", "template", "spec").(map[string]any)
+				assert.Equal(t, tc.class, pod["runtimeClassName"], "the runtime class of %s's job pod", testutil.Field(t, set, "metadata", "name"))
+			}
+			assert.Equal(t, tc.classes, classes, "the RuntimeClasses the scale set's manifest carries")
+		})
+	}
+}
+
+func TestWithRunners_MirrorsTheCrunInstallerOfEachPlatformOnlyWhileTheSwitchIsOn(t *testing.T) {
+	crun, err := kittools.CrunInstallers()
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name    string
+		isolate bool
+	}{
+		{"jobs isolated in their own user namespaces", true},
+		{"jobs sharing their node's users", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			images, err := mirror.List(runnerSet(t, func(in *components.RunnerInputs) { in.IsolateJobs = tc.isolate }))
+
+			require.NoError(t, err)
+			var refs []string
+			for _, image := range images {
+				refs = append(refs, image.Ref())
+			}
+			for _, platform := range slices.Sorted(maps.Keys(crun)) {
+				assert.Equal(t, tc.isolate, slices.Contains(refs, crun[platform]), "whether the mirror holds the %s crun installer %s", platform, crun[platform])
+			}
+		})
+	}
 }

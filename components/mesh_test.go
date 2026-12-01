@@ -2,6 +2,7 @@ package components_test
 
 import (
 	"os"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -63,6 +64,24 @@ func TestMesh_AdmitsADatabasesOwnInstancesTheOperatorAndTheNodeReportAloneOnAnIn
 	} {
 		assert.Equal(t, c.admitted, testutil.MeshAdmits(t, policies, c.pod, c.principal, c.port), c.why)
 	}
+}
+
+// Argo CD v3.5.5 applies the objects of one kind in one wave at the same time, so name order puts no policy first.
+func TestMesh_SyncsTheInstanceCallersAWaveBeforeTheInstancePortsDenyWhoseRulesNoLongerNameThem(t *testing.T) {
+	docs := testutil.Documents(t, manifest(t, "mitstack-mesh-cloudnative-pg").Bytes)
+	wave := func(name string) int {
+		doc := testutil.Named(t, docs, "AuthorizationPolicy", name)
+		annotations, _ := testutil.Field(t, doc, "metadata").(map[string]any)["annotations"].(map[string]any)
+		value, ok := annotations["argocd.argoproj.io/sync-wave"].(string)
+		if !ok {
+			return 0
+		}
+		n, err := strconv.Atoi(value)
+		require.NoError(t, err)
+		return n
+	}
+	assert.Less(t, wave("mitstack-database-instance-callers"), wave("mitstack-database-instance-ports"),
+		"the deny drops its 8000 rule only once the ALLOW naming 8000's callers exists")
 }
 
 func TestMesh_LetsKyvernoWriteEachDatabasesPeerPolicyAndReadTheClustersItIsWrittenFor(t *testing.T) {

@@ -794,11 +794,14 @@ manifest: |
     ---
     # Istio admits a call that any ALLOW policy of the instance matches, so the instance manager takes the operator and the
     # node report here, and its own database's instances through the policy mitstack-generate-database-peers writes for them.
+    # It syncs a wave before the DENY, which no longer names who may call 8000.
     apiVersion: security.istio.io/v1
     kind: AuthorizationPolicy
     metadata:
       name: mitstack-database-instance-callers
       namespace: istio-system
+      annotations:
+        argocd.argoproj.io/sync-wave: "-1"
     spec:
       selector:
         matchLabels:

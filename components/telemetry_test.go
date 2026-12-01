@@ -245,6 +245,7 @@ func TestTelemetryCollector_RefusesAnExportWithoutAnHTTPSEndpointOrAHeaderName(t
 		{"a header name holding a space", func(e *components.TelemetryExport) { e.TokenHeader = "X TOKEN" }, "X TOKEN"},
 		{"no resource to lease the push token of", func(e *components.TelemetryExport) { e.Resource = "" }, "resource"},
 		{"an export naming its header alone", func(e *components.TelemetryExport) { *e = components.TelemetryExport{TokenHeader: "X-TOKEN"} }, "endpoint"},
+		{"a traces endpoint over plain http", func(e *components.TelemetryExport) { e.TracesEndpoint = "http://traces.cockpit" }, "http://traces.cockpit"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			export := testutil.TelemetryExport()
@@ -293,7 +294,7 @@ func TestTelemetryCollector_TheNodeCopyReceivesOTLPBehindANodeLocalServiceAndTag
 }
 
 func TestTelemetryCollector_APushedRecordLosesEachKeyTheNodeCopyStampsUnderAnySeparatorAndKeepsEveryOtherMitstackAttribute(t *testing.T) {
-	node := collectorConfig(t, telemetryDocs(t, testutil.TelemetryExport()), "node")
+	node := collectorConfig(t, telemetryDocs(t, withTraces(testutil.TelemetryExport())), "node")
 	stamped := stampedMitstackKeys(t, node)
 	require.NotEmpty(t, stamped, "the mitstack keys the node copy's tagger, subscription tag and data point copy set")
 
@@ -344,23 +345,88 @@ func stampedMitstackKeys(t *testing.T, node map[string]any) []string {
 	return mitstack
 }
 
-// senderClaimPattern is the one pattern transform/sender deletes keys by, on the resource and on each log record and
-// data point, compiled with Go's regexp as the Collector's OTTL compiles it.
+// claimTargets are the attributes transform/sender clears of every claimed key, in the order its statements for each
+// signal name them, ahead of any other statement.
+var claimTargets = map[string][]string{
+	"log_statements":    {"resource", "scope", "log"},
+	"metric_statements": {"resource", "scope", "datapoint"},
+	"trace_statements":  {"resource", "scope", "span", "spanevent"},
+}
+
+var deleteByPattern = regexp.MustCompile(`^delete_matching_keys\(([a-z]+)\.attributes, "([^"]+)"\)$`)
+
+// senderClaimPattern is the one pattern transform/sender deletes keys by, on the resource, the instrumentation scope and
+// each log record, data point, span and span event, compiled with Go's regexp as the Collector's OTTL compiles it.
 func senderClaimPattern(t *testing.T, node map[string]any) *regexp.Regexp {
 	t.Helper()
-	statement := regexp.MustCompile(`^delete_matching_keys\(([a-z]+)\.attributes, "([^"]+)"\)$`)
 	sender := testutil.Field(t, node, "processors", "transform/sender").(map[string]any)
 	patterns := map[string]bool{}
-	for signal, want := range map[string][]string{"log_statements": {"resource", "log"}, "metric_statements": {"resource", "datapoint"}} {
-		var scopes []string
-		for _, s := range sender[signal].([]any) {
-			match := statement.FindStringSubmatch(s.(string))
+	for signal, want := range claimTargets {
+		statements, _ := sender[signal].([]any)
+		require.GreaterOrEqual(t, len(statements), len(want), "transform/sender's %s: %v", signal, statements)
+		var targets []string
+		for _, s := range statements[:len(want)] {
+			match := deleteByPattern.FindStringSubmatch(s.(string))
 			require.NotNil(t, match, "a %s statement of transform/sender that deletes no keys by pattern: %s", signal, s)
-			scopes = append(scopes, match[1])
+			targets = append(targets, match[1])
 			patterns[match[2]] = true
 		}
-		require.Equal(t, want, scopes, "transform/sender's %s clear the resource and each record", signal)
+		require.Equal(t, want, targets, "transform/sender's %s clear the resource, the instrumentation scope and each record first", signal)
 	}
 	require.Len(t, patterns, 1, "transform/sender deletes by one pattern everywhere: %v", patterns)
 	return regexp.MustCompile(slices.Collect(maps.Keys(patterns))[0])
+}
+
+const tracesEndpoint = "https://0f1e2d3c.traces.cockpit.fr-par.scw.cloud/otlp/v1/traces"
+
+// withTraces is export with the traces address a Cockpit that keeps traces outputs.
+func withTraces(export components.TelemetryExport) components.TelemetryExport {
+	export.TracesEndpoint = tracesEndpoint
+	return export
+}
+
+func TestTelemetryCollector_WithATracesEndpointTheNodeCopySendsPushedSpansThroughThePushedLogsProcessorsToTheTracesExporter(t *testing.T) {
+	export := withTraces(testutil.TelemetryExport())
+
+	docs := telemetryDocs(t, export)
+
+	node := collectorConfig(t, docs, "node")
+	assert.Equal(t, map[string]any{"receivers": []any{"otlp"}, "exporters": []any{"otlp_http/traces"},
+		"processors": testutil.Field(t, node, "service", "pipelines", "logs/otlp", "processors")},
+		testutil.Field(t, node, "service", "pipelines", "traces"), "pushed spans lose their claims, are tagged or dropped, then masked, as pushed logs are")
+	assert.Equal(t, map[string]any{"traces_endpoint": export.TracesEndpoint, "auth": map[string]any{"authenticator": "bearertokenauth"}},
+		testutil.Field(t, node, "exporters", "otlp_http/traces"), "the traces exporter sends the push token the other exporters send")
+	assert.Equal(t, []any{`resource.attributes["k8s.pod.name"] == nil`}, testutil.Field(t, node, "processors", "filter/unattributed", "trace_conditions"),
+		"a span no pod on the node pushed is dropped, as a log record is")
+	assert.NotContains(t, fmt.Sprint(collectorConfig(t, docs, "cluster")), "traces", "the cluster copy receives no push, so it has no span to send")
+}
+
+func TestTelemetryCollector_WithoutATracesEndpointRendersTheGoldenCollectorWithNoTracesPipeline(t *testing.T) {
+	manifests, err := components.Default().TelemetryCollector(testutil.TelemetryExport(), telemetrySubscription)
+	require.NoError(t, err)
+	require.Len(t, manifests, 1)
+
+	testutil.Golden(t, "testdata/golden/telemetry-collector.yaml", manifests[0].Bytes)
+}
+
+func TestTelemetryCollector_TheOTLPReceiverListensOnTheNodeCopysPodAddressAloneAndNoExporterSkipsItsTLSCheck(t *testing.T) {
+	docs := telemetryDocs(t, withTraces(testutil.TelemetryExport()))
+
+	node, pod := collectorConfig(t, docs, "node"), podOf(t, docs, "node")
+
+	assert.Equal(t, map[string]any{"http": map[string]any{"endpoint": "${env:K8S_POD_IP}:4318"}}, testutil.Field(t, node, "receivers", "otlp", "protocols"),
+		"one protocol, on the pod's own address")
+	assert.NotRegexp(t, "hostNetwork|hostPort", fmt.Sprint(pod), "the node copy listens in its pod's network, never on the node's")
+	for _, doc := range docs {
+		assert.NotContains(t, []string{"Ingress", "Gateway", "HTTPRoute", "GRPCRoute"}, doc["kind"], "an object that routes outside traffic in")
+		if doc["kind"] == "Service" {
+			assert.NotRegexp(t, `\b(type|externalIPs|loadBalancerIP|externalName|nodePort):`, fmt.Sprint(doc["spec"]), "the Service %v reaches past the pod network", doc["metadata"])
+		}
+	}
+	for _, which := range collectorCopies {
+		for name, exporter := range testutil.Field(t, collectorConfig(t, docs, which), "exporters").(map[string]any) {
+			assert.Regexp(t, `^map\[auth:map\[authenticator:bearertokenauth\] [a-z]+_endpoint:https://[^ \]]+\]$`, fmt.Sprint(exporter),
+				"the %s copy's %s sends over https under the push token, with no TLS setting of its own", which, name)
+		}
+	}
 }

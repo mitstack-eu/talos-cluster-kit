@@ -910,14 +910,15 @@ func leaseClock(ahead time.Duration) string {
 	return leaseNow.Add(ahead).Format(time.RFC3339)
 }
 
-// runLease runs the lease as its job does, with the platform and the resource set and every enrolment setting blank.
-func runLease(t *testing.T, s *leaseStandIn) scriptRun {
+// runLease runs the lease as its job does, with the platform and the resource set, every enrolment setting blank and env
+// added.
+func runLease(t *testing.T, s *leaseStandIn, env ...string) scriptRun {
 	t.Helper()
 	account := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(account, "token"), []byte(accountBearer), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(account, "ca.crt"), certPEM(s.srv), 0o644))
-	return runClusterTokens(t, s.srv, "lease", reportBearer, "LEASE_RESOURCE="+testutil.TelemetryExport().Resource,
-		"KUBE_ACCOUNT_DIR="+account, "SUBSCRIPTION_ID=", "REPO_URL=", "REPOSITORY_CREDENTIAL=", "CALL_ATTEMPTS=")
+	return runClusterTokens(t, s.srv, "lease", reportBearer, append([]string{"LEASE_RESOURCE=" + testutil.TelemetryExport().Resource,
+		"KUBE_ACCOUNT_DIR=" + account, "SUBSCRIPTION_ID=", "REPO_URL=", "REPOSITORY_CREDENTIAL=", "CALL_ATTEMPTS="}, env...)...)
 }
 
 func commandsRun(t *testing.T, run scriptRun) []string {
@@ -942,10 +943,61 @@ func TestClusterTokens_LeaseWritesThePushTokenAndItsExpiryIntoTheCollectorsSecre
 	}, *s.seen, "the report token goes to the platform alone and the job's own account to the Kubernetes API")
 	assert.Equal(t, []map[string]any{{"resource": "scaleway.cockpit", "want": map[string]any{"signals": "metrics,logs"}}}, s.asks)
 	assert.Equal(t, []map[string]any{{
-		"metadata":   map[string]any{"annotations": map[string]any{"mitstack.dev/lease-expires-at": leaseClock(23 * time.Hour)}},
+		"metadata": map[string]any{"annotations": map[string]any{"mitstack.dev/lease-expires-at": leaseClock(23 * time.Hour),
+			"mitstack.dev/lease-signals": "metrics,logs"}},
 		"stringData": map[string]any{"token": "push-token"},
-	}}, s.patches, "one merge patch carrying the token and its expiry")
+	}}, s.patches, "one merge patch carrying the token, its expiry and the signals it may write")
 	assert.Equal(t, []string{"application/merge-patch+json"}, s.patchTypes)
+}
+
+func TestClusterTokens_LeaseAsksForTracesWhenItsJobNamesThemAndForNothingButTheSignals(t *testing.T) {
+	s := leasePlatform(t, http.StatusOK, leaseAnswer("push-token", leaseClock(23*time.Hour)), pushTokenSecret("", ""))
+
+	run := runLease(t, s, "LEASE_SIGNALS=metrics,logs,traces")
+
+	require.NoError(t, run.err, run.out)
+	assert.Equal(t, []map[string]any{{"resource": "scaleway.cockpit", "want": map[string]any{"signals": "metrics,logs,traces"}}}, s.asks,
+		"the want names the signals alone, so the Cockpit mints a push token that may only write them")
+	require.Len(t, s.patches, 1, "the patches written")
+	assert.Equal(t, "metrics,logs,traces", testutil.Field(t, s.patches[0], "metadata", "annotations", "mitstack.dev/lease-signals"))
+}
+
+func TestClusterTokens_LeaseRenewsATokenLeasedForOtherSignalsHoweverLongItHasLeft(t *testing.T) {
+	for _, tc := range []struct{ name, held, env, signals string }{
+		{"a token leased before signals were recorded, now that the Collector exports traces", "", "LEASE_SIGNALS=metrics,logs,traces", "metrics,logs,traces"},
+		{"a token for traces, now that the Collector exports none", "metrics,logs,traces", "LEASE_SIGNALS=metrics,logs", "metrics,logs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			secret := pushTokenSecret("push-token", leaseClock(20*time.Hour))
+			if tc.held != "" {
+				testutil.Field(t, secret, "metadata", "annotations").(map[string]any)["mitstack.dev/lease-signals"] = tc.held
+			}
+			s := leasePlatform(t, http.StatusOK, leaseAnswer("fresh-push-token", leaseClock(23*time.Hour)), secret)
+
+			run := runLease(t, s, tc.env)
+
+			require.NoError(t, run.err, run.out)
+			assert.Equal(t, []map[string]any{{"resource": "scaleway.cockpit", "want": map[string]any{"signals": tc.signals}}}, s.asks,
+				"a token that may write other signals than the Collector sends is leased again")
+			require.Len(t, s.patches, 1, "the patches written")
+			assert.Equal(t, tc.signals, testutil.Field(t, s.patches[0], "metadata", "annotations", "mitstack.dev/lease-signals"))
+		})
+	}
+}
+
+func TestClusterTokens_LeaseRefusesSignalsOutsideTheTwoSetsItKnowsAndAsksForNoLease(t *testing.T) {
+	for _, signals := range []string{"traces", "metrics,logs,read", "metrics,logs,traces,profiles", "metrics,logs;id", "metrics,logs,traces\n"} {
+		t.Run(strconv.Quote(signals), func(t *testing.T) {
+			s := leasePlatform(t, http.StatusOK, leaseAnswer("push-token", leaseClock(23*time.Hour)), pushTokenSecret("", ""))
+
+			run := runLease(t, s, "LEASE_SIGNALS="+signals)
+
+			require.Error(t, run.err, "LEASE_SIGNALS=%q passed: %s", signals, run.out)
+			assert.Contains(t, run.out, "LEASE_SIGNALS", "the failure names the setting")
+			assert.Empty(t, s.asks, "a lease asked for signals the job does not know")
+			assert.Empty(t, s.patches)
+		})
+	}
 }
 
 func TestClusterTokens_LeaseLeavesATokenWithMoreThanElevenHoursLeftAlone(t *testing.T) {

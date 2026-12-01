@@ -13,6 +13,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net"
@@ -34,10 +35,13 @@ import (
 	"github.com/stretchr/testify/require"
 	collogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	colmetricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
+	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
 	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
 	resourcepb "go.opentelemetry.io/proto/otlp/resource/v1"
+	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
+	"go.yaml.in/yaml/v4"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
@@ -68,14 +72,24 @@ type scraped struct {
 type shipped struct {
 	body             string
 	attributes       map[string]string
+	scope            map[string]string
 	recordAttributes map[string]string
 	header           http.Header
 	pushToken        string
 }
 
-// pushedPoint is one data point of pushedMetric the backend received, with its resource and its own attributes.
+// pushedPoint is one data point of pushedMetric the backend received, with its resource, its scope's and its own attributes.
 type pushedPoint struct {
-	resource, attributes map[string]string
+	resource, scope, attributes map[string]string
+}
+
+// shippedSpan is one span the backend received, with its resource's, its scope's, its own and each event's attributes,
+// each attribute's value as the backend would print it.
+type shippedSpan struct {
+	name                        string
+	resource, scope, attributes map[string]string
+	events                      []map[string]string
+	header                      http.Header
 }
 
 // otherApp is what a sender writes to pass its records off as another app's, on the resource and on each record.
@@ -107,6 +121,10 @@ func TestCollector_TagsAMetricAndALogRecordAPodPushesWithItsOwnNamespacesAppWhat
 	assert.Equal(t, "shop", point.attributes["mitstack.app"], "the data point carries the app its resource was tagged with")
 	assert.Equal(t, "app-shop", point.attributes["k8s.namespace.name"])
 	assert.Equal(t, "paid", point.attributes["outcome"], "an attribute the sender owns")
+	for _, got := range []map[string]string{record.scope, point.scope} {
+		assert.Equal(t, map[string]string{"library.owner": "shop-web"}, got, "the scope keeps what the sender owns and none of the identity it claimed")
+	}
+	t.Logf("the Collector's debug output:\n%s", rig.collector.log())
 }
 
 func TestCollector_DropsWhatAnAddressNoPodOnTheNodeHoldsPushesSoNoRecordLeavesWithoutAnApp(t *testing.T) {
@@ -115,10 +133,13 @@ func TestCollector_DropsWhatAnAddressNoPodOnTheNodeHoldsPushesSoNoRecordLeavesWi
 
 	push(t, rig.receiver+"/v1/logs", pushedLogRecord(rand.Text()))
 	push(t, rig.receiver+"/v1/metrics", pushedDataPoint())
+	push(t, rig.receiver+"/v1/traces", pushedSpan(rand.Text()))
 	rig.pushFromTheNode(t, "/v1/logs", pushedLogRecord(marker))
 	rig.pushFromTheNode(t, "/v1/metrics", pushedDataPoint())
+	rig.pushFromTheNode(t, "/v1/traces", pushedSpan(marker))
 	records := receivedUntil(t, rig.backend.records, rig.collector, func(got shipped) bool { return strings.Contains(got.body, marker) })
 	points := receivedUntil(t, rig.backend.points, rig.collector, func(got pushedPoint) bool { return got.resource["mitstack.app"] == "shop" })
+	spans := receivedUntil(t, rig.backend.spans, rig.collector, func(got shippedSpan) bool { return got.name == spanName(marker) })
 
 	for _, got := range records {
 		assert.Equal(t, "shop", got.attributes["mitstack.app"], "every log record the backend received, of %q", got.body)
@@ -126,6 +147,80 @@ func TestCollector_DropsWhatAnAddressNoPodOnTheNodeHoldsPushesSoNoRecordLeavesWi
 	for _, got := range points {
 		assert.Equal(t, "shop", got.resource["mitstack.app"], "every point the backend received")
 	}
+	for _, got := range spans {
+		assert.Equal(t, "shop", got.resource["mitstack.app"], "every span the backend received, of %q", got.name)
+	}
+}
+
+func TestCollector_TagsASpanAPodPushesWithItsOwnNamespacesAppWhateverAppItClaimsAndSendsItUnderThePushToken(t *testing.T) {
+	rig := startPushRig(t, true)
+	marker := rand.Text()
+
+	push(t, rig.receiver+"/v1/traces", pushedSpan(marker))
+	span := awaitSpan(t, rig, marker)
+
+	assert.Equal(t, "shop", span.resource["mitstack.app"], "the app of the namespace the pushing pod runs in")
+	assert.Equal(t, "app-shop", span.resource["k8s.namespace.name"])
+	assert.Equal(t, "shop-web", span.resource["k8s.pod.name"])
+	assert.Equal(t, collectorSubscription, span.resource["mitstack.subscription.id"])
+	assert.Equal(t, "shop-web", span.resource["service.name"], "an attribute the sender owns")
+	assert.Equal(t, map[string]string{"library.owner": "shop-web"}, span.scope, "the scope keeps what the sender owns and none of the identity it claimed")
+	for _, got := range append([]map[string]string{span.resource, span.attributes}, span.events...) {
+		for _, claimed := range []string{"mitstack_app", "mitstack-app"} {
+			assert.NotContains(t, got, claimed, "an app claimed under a name a backend stores as the label mitstack.app becomes")
+		}
+	}
+	for _, got := range append([]map[string]string{span.attributes}, span.events...) {
+		assert.NotContains(t, got, "mitstack.app", "a span or its event keeps an app it claimed")
+		assert.NotContains(t, got, "k8s.namespace.name")
+	}
+	assert.Equal(t, rig.pushToken, span.header.Get(testutil.TelemetryExport().TokenHeader), "the push token, bare, under the resource's header")
+	assert.Empty(t, span.header.Get("Authorization"))
+	t.Logf("the Collector's debug output:\n%s", rig.collector.log())
+}
+
+func TestCollector_MasksAFixtureTokenPasswordAndEmailInASpanAndItsEventAndDropsItsRequestBodyQueryAndCredentialHeaders(t *testing.T) {
+	rig := startPushRig(t, true)
+	marker := rand.Text()
+	token, password := "ghp_"+rand.Text(), rand.Text()
+	span := pushedSpan(marker)
+	unsafe := span.ResourceSpans[0].ScopeSpans[0].Spans[0]
+	unsafe.Attributes = append(unsafe.Attributes, stringAttribute("enduser.note", "paid by "+pushedEmail),
+		stringAttribute("db.statement", "UPDATE users SET password="+password),
+		stringAttribute("rpc.message", "Bearer "+token),
+		stringAttribute("http.request.body", `{"card":"4111111111111111"}`),
+		stringAttribute("url.query", "session="+marker),
+		stringAttribute("http.request.header.authorization", "Bearer "+token),
+		stringAttribute("http.request.header.cookie", "session="+marker),
+		stringAttribute("http.request.method", "POST"))
+	unsafe.Events = append(unsafe.Events, &tracepb.Span_Event{TimeUnixNano: unsafe.StartTimeUnixNano, Name: "login failed", Attributes: []*commonpb.KeyValue{
+		stringAttribute("detail", "user "+pushedEmail+" sent password="+password+" with Bearer "+token)}})
+
+	push(t, rig.receiver+"/v1/traces", span)
+	got := awaitSpan(t, rig, marker)
+
+	for _, attributes := range append([]map[string]string{got.attributes}, got.events...) {
+		for _, secret := range []string{token, password, pushedEmail} {
+			assert.NotContains(t, fmt.Sprint(attributes), secret, "the exporter sent a value the redaction masks")
+		}
+	}
+	assert.Contains(t, got.events[len(got.events)-1]["detail"], "****", "the mask in the event")
+	for _, key := range []string{"http.request.body", "http.request.header.authorization", "http.request.header.cookie", "url.query"} {
+		assert.NotContains(t, got.attributes, key, "a span keeps an attribute that carries a credential or personal data")
+	}
+	assert.Equal(t, "POST", got.attributes["http.request.method"], "the rest of the span")
+	t.Logf("the Collector's debug output:\n%s", rig.collector.log())
+}
+
+// claimingScope is an instrumentation scope that claims another app's identity beside an attribute of its own.
+func claimingScope() *commonpb.InstrumentationScope {
+	return &commonpb.InstrumentationScope{Name: "shop/checkout", Attributes: claims(map[string]string{"library.owner": "shop-web"})}
+}
+
+func awaitSpan(t *testing.T, rig pushRig, marker string) shippedSpan {
+	t.Helper()
+	spans := receivedUntil(t, rig.backend.spans, rig.collector, func(got shippedSpan) bool { return got.name == spanName(marker) })
+	return spans[len(spans)-1]
 }
 
 type pushRig struct {
@@ -133,18 +228,21 @@ type pushRig struct {
 	backend   otlpBackend
 	collector *followedContainer
 	receiver  string
+	pushToken string
 }
 
-// startPushRig starts a node copy and its backend, with shop-web at this host's address when shopIsTheHost, and
-// otherwise at the node copy's own address, which only a push from inside its network comes from.
+// startPushRig starts a node copy exporting traces and its backend, with shop-web at this host's address when
+// shopIsTheHost, and otherwise at the node copy's own address, which only a push from inside its network comes from.
+// The node copy also prints each pushed record it exports through the Collector's debug exporter.
 func startPushRig(t *testing.T, shopIsTheHost bool) pushRig {
 	t.Helper()
 	server := startAPIServer(t)
-	rig := pushRig{server: server}
+	rig := pushRig{server: server, pushToken: rand.Text()}
 	host, node := bridgeGateway(t, server.etcd), containerAddress(t, server.etcd)
 	rig.backend = startOTLPBackend(t, host)
 	export := testutil.TelemetryExport()
 	export.MetricsEndpoint, export.LogsEndpoint = rig.backend.url+"/otlp/v1/metrics", rig.backend.url+"/otlp/v1/logs"
+	export.TracesEndpoint = rig.backend.url + "/otlp/v1/traces"
 	rendered := renderedCollector(t, components.Default(), export)
 	server.admin(t, builtInObjects(t, rendered), "apply", "-f", "-")
 	server.admin(t, []byte(appShopNamespace+"\n---\n"+appOtherNamespace), "apply", "-f", "-")
@@ -156,10 +254,30 @@ func startPushRig(t *testing.T, shopIsTheHost bool) pushRig {
 	}
 	server.admin(t, nil, "patch", "pod", "shop-web", "-n", "app-shop", "--subresource=status", "--type=merge",
 		"-p", `{"status":{"phase":"Running","podIP":"`+shop.String()+`","podIPs":[{"ip":"`+shop.String()+`"}]}}`)
-	rig.collector = startCollector(t, server, testutil.Documents(t, rendered), "node", map[string]string{"pods": sharedDir(t)}, rig.backend.caDir, rand.Text())
+	docs := withDebugExporter(t, testutil.Documents(t, rendered))
+	rig.collector = startCollector(t, server, docs, "node", map[string]string{"pods": sharedDir(t)}, rig.backend.caDir, rig.pushToken)
 	rig.collector.await(t, time.Minute, "Everything is ready")
 	rig.receiver = "http://" + node.String() + ":4318"
 	return rig
+}
+
+// withDebugExporter has every pipeline of the node copy that receives a push also print what it exports, in detail.
+func withDebugExporter(t *testing.T, docs []map[string]any) []map[string]any {
+	t.Helper()
+	configMap := testutil.Named(t, docs, "ConfigMap", "mitstack-telemetry-node")
+	var config map[string]any
+	require.NoError(t, yaml.Unmarshal([]byte(collectorConfig(t, docs, "node")), &config))
+	testutil.Field(t, config, "exporters").(map[string]any)["debug"] = map[string]any{"verbosity": "detailed"}
+	for _, pipeline := range testutil.Field(t, config, "service", "pipelines").(map[string]any) {
+		pipeline := pipeline.(map[string]any)
+		if slices.Contains(pipeline["receivers"].([]any), any("otlp")) {
+			pipeline["exporters"] = append(pipeline["exporters"].([]any), "debug")
+		}
+	}
+	text, err := yaml.Marshal(config)
+	require.NoError(t, err)
+	configMap["data"].(map[string]any)["config.yaml"] = string(text)
+	return docs
 }
 
 // pushFromTheNode pushes message to the receiver from a container sharing the node copy's network, so from its address.
@@ -220,7 +338,7 @@ func stringAttribute(key, value string) *commonpb.KeyValue {
 func pushedLogRecord(marker string) proto.Message {
 	return &collogspb.ExportLogsServiceRequest{ResourceLogs: []*logspb.ResourceLogs{{
 		Resource: &resourcepb.Resource{Attributes: claims(map[string]string{"service.name": "shop-web"})},
-		ScopeLogs: []*logspb.ScopeLogs{{LogRecords: []*logspb.LogRecord{{
+		ScopeLogs: []*logspb.ScopeLogs{{Scope: claimingScope(), LogRecords: []*logspb.LogRecord{{
 			TimeUnixNano: uint64(time.Now().UnixNano()),
 			Body:         &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "order paid by " + pushedEmail + " line=" + marker}},
 			Attributes:   claims(nil),
@@ -231,7 +349,7 @@ func pushedLogRecord(marker string) proto.Message {
 func pushedDataPoint() proto.Message {
 	return &colmetricspb.ExportMetricsServiceRequest{ResourceMetrics: []*metricspb.ResourceMetrics{{
 		Resource: &resourcepb.Resource{Attributes: claims(map[string]string{"service.name": "shop-web"})},
-		ScopeMetrics: []*metricspb.ScopeMetrics{{Metrics: []*metricspb.Metric{{
+		ScopeMetrics: []*metricspb.ScopeMetrics{{Scope: claimingScope(), Metrics: []*metricspb.Metric{{
 			Name: pushedMetric,
 			Data: &metricspb.Metric_Gauge{Gauge: &metricspb.Gauge{DataPoints: []*metricspb.NumberDataPoint{{
 				TimeUnixNano: uint64(time.Now().UnixNano()),
@@ -240,6 +358,24 @@ func pushedDataPoint() proto.Message {
 			}}}},
 		}}}},
 	}}}
+}
+
+// pushedSpan is a span named for marker whose resource, scope, attributes and one event claim another app.
+func pushedSpan(marker string) *coltracepb.ExportTraceServiceRequest {
+	start := uint64(time.Now().UnixNano())
+	return &coltracepb.ExportTraceServiceRequest{ResourceSpans: []*tracepb.ResourceSpans{{
+		Resource: &resourcepb.Resource{Attributes: claims(map[string]string{"service.name": "shop-web"})},
+		ScopeSpans: []*tracepb.ScopeSpans{{Scope: claimingScope(), Spans: []*tracepb.Span{{
+			TraceId: []byte(rand.Text()[:16]), SpanId: []byte(rand.Text()[:8]), Name: spanName(marker), Kind: tracepb.Span_SPAN_KIND_SERVER,
+			StartTimeUnixNano: start, EndTimeUnixNano: start + uint64(time.Millisecond),
+			Attributes: claims(nil),
+			Events:     []*tracepb.Span_Event{{TimeUnixNano: start, Name: "order checked", Attributes: claims(nil)}},
+		}}}},
+	}}}
+}
+
+func spanName(marker string) string {
+	return "POST /orders " + marker
 }
 
 func push(t *testing.T, address string, message proto.Message) {
@@ -308,8 +444,14 @@ func TestCollector_ThePinnedCollectorAcceptsEachCopysRenderedConfiguration(t *te
 	require.NoError(t, err)
 	account := sharedDir(t)
 	writeFiles(t, account, map[string][]byte{"ca.crt": ca.Cert, "token": []byte(rand.Text()), "namespace": []byte("kube-system")})
-	for name, set := range map[string]components.Set{"default": components.Default(), "hosting": components.HostingServed()} {
-		docs := testutil.Documents(t, renderedCollector(t, set, testutil.TelemetryExport()))
+	withTraces := testutil.TelemetryExport()
+	withTraces.TracesEndpoint = "https://0f1e2d3c.traces.cockpit.fr-par.scw.cloud/otlp/v1/traces"
+	for name, rendered := range map[string][]byte{
+		"default":             renderedCollector(t, components.Default(), testutil.TelemetryExport()),
+		"default with traces": renderedCollector(t, components.Default(), withTraces),
+		"hosting":             renderedCollector(t, components.HostingServed(), testutil.TelemetryExport()),
+	} {
+		docs := testutil.Documents(t, rendered)
 		image := testutil.Field(t, collectorPod(t, docs, "node"), "containers", "0", "image").(string)
 		for _, which := range []string{"node", "cluster"} {
 			t.Run(name+"/"+which, func(t *testing.T) {
@@ -530,10 +672,11 @@ type otlpBackend struct {
 	records    <-chan shipped
 	ups        <-chan scraped
 	points     <-chan pushedPoint
+	spans      <-chan shippedSpan
 }
 
-// startOTLPBackend serves OTLP over HTTPS at address and hands on each log record, each sample of up and each point
-// of pushedMetric it gets.
+// startOTLPBackend serves OTLP over HTTPS at address and hands on each log record, each sample of up, each point of
+// pushedMetric and each span it gets.
 func startOTLPBackend(t *testing.T, address netip.Addr) otlpBackend {
 	t.Helper()
 	ca, err := gateway.NewCA(time.Now(), time.Hour, []netip.Addr{address})
@@ -544,13 +687,15 @@ func startOTLPBackend(t *testing.T, address netip.Addr) otlpBackend {
 	require.NoError(t, err)
 	listener, err := net.Listen("tcp", netip.AddrPortFrom(address, 0).String())
 	require.NoError(t, err)
-	received, ups, points := make(chan shipped, 256), make(chan scraped, 256), make(chan pushedPoint, 256)
+	received, ups, points, spans := make(chan shipped, 256), make(chan scraped, 256), make(chan pushedPoint, 256), make(chan shippedSpan, 256)
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/otlp/v1/logs":
 			sendRecords(t, r, received)
 		case "/otlp/v1/metrics":
 			sendMetrics(t, r, ups, points)
+		case "/otlp/v1/traces":
+			sendSpans(t, r, spans)
 		}
 		w.Header().Set("Content-Type", "application/x-protobuf")
 		w.WriteHeader(http.StatusOK)
@@ -561,7 +706,7 @@ func startOTLPBackend(t *testing.T, address netip.Addr) otlpBackend {
 	t.Cleanup(srv.Close)
 	caDir := sharedDir(t)
 	writeFiles(t, caDir, map[string][]byte{"ca.crt": ca.Cert})
-	return otlpBackend{url: srv.URL, caDir: caDir, records: received, ups: ups, points: points}
+	return otlpBackend{url: srv.URL, caDir: caDir, records: received, ups: ups, points: points, spans: spans}
 }
 
 // decode reads the OTLP request r carries into message, and reports whether it could.
@@ -578,12 +723,40 @@ func decode(t *testing.T, r *http.Request, message proto.Message) bool {
 	return assert.NoError(t, err) && assert.NoError(t, proto.Unmarshal(data, message))
 }
 
+// attributesOf maps each key to its string value, or to the text of any other value.
 func attributesOf(kvs []*commonpb.KeyValue) map[string]string {
 	attributes := map[string]string{}
 	for _, kv := range kvs {
-		attributes[kv.GetKey()] = kv.GetValue().GetStringValue()
+		if _, isString := kv.GetValue().GetValue().(*commonpb.AnyValue_StringValue); isString {
+			attributes[kv.GetKey()] = kv.GetValue().GetStringValue()
+			continue
+		}
+		attributes[kv.GetKey()] = kv.GetValue().String()
 	}
 	return attributes
+}
+
+func sendSpans(t *testing.T, r *http.Request, spans chan<- shippedSpan) {
+	var request coltracepb.ExportTraceServiceRequest
+	if !decode(t, r, &request) {
+		return
+	}
+	for _, resourceSpans := range request.GetResourceSpans() {
+		resource := attributesOf(resourceSpans.GetResource().GetAttributes())
+		for _, scopeSpans := range resourceSpans.GetScopeSpans() {
+			for _, span := range scopeSpans.GetSpans() {
+				var events []map[string]string
+				for _, event := range span.GetEvents() {
+					events = append(events, attributesOf(event.GetAttributes()))
+				}
+				select {
+				case spans <- shippedSpan{name: span.GetName(), resource: resource, scope: attributesOf(scopeSpans.GetScope().GetAttributes()),
+					attributes: attributesOf(span.GetAttributes()), events: events, header: r.Header.Clone()}:
+				default:
+				}
+			}
+		}
+	}
 }
 
 func sendMetrics(t *testing.T, r *http.Request, ups chan<- scraped, points chan<- pushedPoint) {
@@ -604,7 +777,7 @@ func sendMetrics(t *testing.T, r *http.Request, ups chan<- scraped, points chan<
 						}
 					case pushedMetric:
 						select {
-						case points <- pushedPoint{resource: resource, attributes: attributesOf(point.GetAttributes())}:
+						case points <- pushedPoint{resource: resource, scope: attributesOf(scopeMetrics.GetScope().GetAttributes()), attributes: attributesOf(point.GetAttributes())}:
 						default:
 						}
 					}
@@ -624,7 +797,7 @@ func sendRecords(t *testing.T, r *http.Request, received chan<- shipped) {
 		for _, scopeLogs := range resourceLogs.GetScopeLogs() {
 			for _, record := range scopeLogs.GetLogRecords() {
 				select {
-				case received <- shipped{body: record.GetBody().GetStringValue(), attributes: attributes,
+				case received <- shipped{body: record.GetBody().GetStringValue(), attributes: attributes, scope: attributesOf(scopeLogs.GetScope().GetAttributes()),
 					recordAttributes: attributesOf(record.GetAttributes()), header: r.Header.Clone()}:
 				default:
 				}

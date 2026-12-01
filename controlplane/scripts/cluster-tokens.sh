@@ -4,7 +4,8 @@
 # and the cluster repository's token; renew trades the report token for fresh
 # tokens for the cluster repository and each app slice's repository; lease
 # trades it, in one call, for the telemetry Collector's push token whenever
-# the one its Secret holds has 11 hours or fewer left; runner-lease trades it
+# the one its Secret holds has 11 hours or fewer left or was leased for other
+# signals than LEASE_SIGNALS; runner-lease trades it
 # for the runner scale set's GitHub token on every run, since each lives an
 # hour, restarts the scale set's listener so it registers with the new one,
 # and writes the same token for the node report's runner sweep. Each token
@@ -14,6 +15,8 @@
 # Usage: PLATFORM_URL=<https origin> SUBSCRIPTION_ID=<id> REPO_URL=<url>
 #   REPOSITORY_CREDENTIAL=platform-token|deploy-key cluster-tokens.sh enrol|renew
 #   PLATFORM_URL=<https origin> LEASE_RESOURCE=<resource type> cluster-tokens.sh lease|runner-lease
+#   LEASE_SIGNALS names what the push token may write: metrics,logs by
+#   default, or metrics,logs,traces.
 #   TOKEN_FILE names the bearer token's file, /var/run/mitstack/token by
 #   default, and CALL_ATTEMPTS how often enrol and renew retry a 429, a 503 or
 #   no answer, 20.
@@ -28,6 +31,7 @@ readonly argocd_namespace=argocd repository_secret=cluster-repository notificati
 readonly kube_api=${KUBE_API:-https://kubernetes.default.svc}
 readonly kube_account=${KUBE_ACCOUNT_DIR:-/var/run/secrets/kubernetes.io/serviceaccount}
 readonly push_namespace=kube-system push_secret=mitstack-telemetry-token lease_expiry=mitstack.dev/lease-expires-at
+readonly lease_signals_key=mitstack.dev/lease-signals lease_signals=${LEASE_SIGNALS:-metrics,logs}
 readonly renew_within=$((11 * 3600)) longest_lease=$((24 * 3600))
 readonly runners_namespace=mitstack-runners runner_secret=mitstack-runner-token longest_runner_lease=$((65 * 60))
 readonly sweep_secret=mitstack-runner-sweep-token
@@ -184,10 +188,13 @@ renew() {
   echo "cluster-tokens: renewed the repository tokens"
 }
 
-# token_lasts <now> succeeds when the Secret holds a token whose recorded expiry is more than 11 hours after now.
+# token_lasts <now> succeeds when the Secret holds a token for the signals the job names whose recorded expiry is more
+# than 11 hours after now. A token leased before its signals were recorded was leased for metrics and logs.
 token_lasts() {
   jq -e --argjson now "$1" --argjson within "$renew_within" --arg key "$lease_expiry" \
-    '(.data.token // "") != "" and ((.metadata.annotations[$key] // "") | try fromdateiso8601 catch 0) > $now + $within' \
+    --arg signals_key "$lease_signals_key" --arg signals "$lease_signals" \
+    '(.data.token // "") != "" and (.metadata.annotations[$signals_key] // "metrics,logs") == $signals
+      and ((.metadata.annotations[$key] // "") | try fromdateiso8601 catch 0) > $now + $within' \
     "$work/kube-answer" > /dev/null
 }
 
@@ -212,11 +219,13 @@ ask_lease() {
     fail "the platform answered $status to the lease of $LEASE_RESOURCE: $(jq -r '.error // empty' "$work/answer" 2> /dev/null)"
 }
 
-# write_leased_token <namespace> <Secret> <key> merge-patches the answer's token under key into the Secret, with its expiry.
+# write_leased_token <namespace> <Secret> <key> [signals] merge-patches the answer's token under key into the Secret,
+# with its expiry and the signals it was leased for.
 write_leased_token() {
   local status
-  jq --arg key "$lease_expiry" --arg field "$3" \
-    '{metadata: {annotations: {($key): .expiresAt}}, stringData: {($field): .credential.token}}' \
+  jq --arg key "$lease_expiry" --arg field "$3" --arg signals_key "$lease_signals_key" --arg signals "${4:-}" \
+    '{metadata: {annotations: ({($key): .expiresAt} + if $signals == "" then {} else {($signals_key): $signals} end)},
+      stringData: {($field): .credential.token}}' \
     "$work/answer" > "$work/patch"
   status=$(kube_call PATCH "$(secret_path "$1" "$2")" "$work/patch")
   [ "$status" = 200 ] || fail "could not write the leased token into the Secret $2 in $1: HTTP $status"
@@ -231,9 +240,9 @@ lease() {
     echo "cluster-tokens: the push token for $LEASE_RESOURCE has more than 11 hours left"
     return 0
   fi
-  ask_lease '{"signals": "metrics,logs"}'
+  ask_lease "$(jq -cn --arg signals "$lease_signals" '{signals: $signals}')"
   require_lease "$now" "$longest_lease" "24 hours"
-  write_leased_token "$push_namespace" "$push_secret" token
+  write_leased_token "$push_namespace" "$push_secret" token "$lease_signals"
   echo "cluster-tokens: leased a push token for $LEASE_RESOURCE until $(jq -r .expiresAt "$work/answer")"
 }
 
@@ -265,6 +274,10 @@ main() {
       ;;
     lease)
       : "${LEASE_RESOURCE:?}"
+      case $lease_signals in
+        metrics,logs | metrics,logs,traces) ;;
+        *) fail "LEASE_SIGNALS is $(printf %q "$lease_signals"), want metrics,logs or metrics,logs,traces" ;;
+      esac
       lease
       ;;
     runner-lease)

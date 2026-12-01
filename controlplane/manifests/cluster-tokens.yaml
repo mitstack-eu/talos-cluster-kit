@@ -291,6 +291,10 @@ spec:
                   value: {{ printf "%q" .PlatformURL }}
                 - name: LEASE_RESOURCE
                   value: {{ printf "%q" .LeaseResource }}
+{{- if .LeaseTraces }}
+                - name: LEASE_SIGNALS
+                  value: "metrics,logs,traces"
+{{- end }}
                 - name: HOME
                   value: /tmp
               securityContext:

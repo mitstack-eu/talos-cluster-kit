@@ -177,10 +177,21 @@ subjects:
       transform/sender:
         log_statements:
           - delete_matching_keys(resource.attributes, "{{ $claim }}")
+          - delete_matching_keys(scope.attributes, "{{ $claim }}")
           - delete_matching_keys(log.attributes, "{{ $claim }}")
         metric_statements:
           - delete_matching_keys(resource.attributes, "{{ $claim }}")
+          - delete_matching_keys(scope.attributes, "{{ $claim }}")
           - delete_matching_keys(datapoint.attributes, "{{ $claim }}")
+{{- if .TracesEndpoint }}
+        trace_statements:
+          - delete_matching_keys(resource.attributes, "{{ $claim }}")
+          - delete_matching_keys(scope.attributes, "{{ $claim }}")
+          - delete_matching_keys(span.attributes, "{{ $claim }}")
+          - delete_matching_keys(spanevent.attributes, "{{ $claim }}")
+{{- /* A request's body, query and credential headers carry what no mask can be trusted to find. */}}
+          - delete_matching_keys(span.attributes, "^(http[.]request[.]body|http[.](request|response)[.]header[.](authorization|proxy-authorization|cookie|set-cookie)|url[.]query)$")
+{{- end }}
       k8s_attributes/otlp:
 {{- template "nodeTagger" }}
         pod_association:
@@ -193,7 +204,16 @@ subjects:
           - resource.attributes["k8s.pod.name"] == nil
         metric_conditions:
           - resource.attributes["k8s.pod.name"] == nil
+{{- if .TracesEndpoint }}
+        trace_conditions:
+          - resource.attributes["k8s.pod.name"] == nil
+{{- end }}
 {{- template "shared" . }}
+{{- with .TracesEndpoint }}
+      otlp_http/traces:
+        traces_endpoint: {{ printf "%q" . }}
+        auth: {authenticator: bearertokenauth}
+{{- end }}
     service:
       extensions: [bearertokenauth]
       pipelines:
@@ -214,6 +234,12 @@ subjects:
           receivers: [otlp]
           processors: [memory_limiter, transform/sender, k8s_attributes/otlp, filter/unattributed, redaction, resource/subscription, transform/datapoints, batch]
           exporters: [otlp_http/metrics]
+{{- if .TracesEndpoint }}
+        traces:
+          receivers: [otlp]
+          processors: [memory_limiter, transform/sender, k8s_attributes/otlp, filter/unattributed, redaction, resource/subscription, batch]
+          exporters: [otlp_http/traces]
+{{- end }}
 {{- end }}
 {{- define "nodeTagger" }}
         auth_type: serviceAccount

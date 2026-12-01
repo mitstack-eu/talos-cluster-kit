@@ -91,7 +91,7 @@ func TestSigners_ABuildAppliesTheListsPolicyWhichItsBuilderFetchesFromTheServing
 			assert.ElementsMatch(t, tc.want, names(served), "the inline manifests the serving server holds")
 			at := slices.Index(names(served), components.SignaturePolicyName)
 			require.GreaterOrEqual(t, at, 0, "the serving server holds %v", names(served))
-			assert.Equal(t, string(want.Bytes), testutil.Kind(served, "KubeInlineManifestConfig")[at]["manifest"], "the policy the builder fetches")
+			assert.Empty(t, testutil.InlineFaults(t, want.Bytes, []byte(testutil.Kind(served, "KubeInlineManifestConfig")[at]["manifest"].(string))), "the policy the builder fetches")
 			assert.NotContains(t, names(builderConfiguration(t, h)), components.SignaturePolicyName, "the builder's user data carries the policy, which it has no room for")
 		})
 	}

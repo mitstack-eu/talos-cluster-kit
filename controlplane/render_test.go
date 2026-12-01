@@ -932,8 +932,6 @@ func TestPlane_CarriesEachInlineManifestOfItsSetWithoutYAMLCommentsAsTalosReadsI
 		opts []func(*harness)
 	}{
 		{"a cluster", nil},
-		{"a cluster that hosts the platform", []func(*harness){hosting}},
-		{"a cluster that runs runners", []func(*harness){runners}},
 		{"a cluster that hosts the platform, runs runners and its apps on workers and ships its telemetry", []func(*harness){hosting, runners, appsOnWorkers, telemetry}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

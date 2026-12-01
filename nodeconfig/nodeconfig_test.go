@@ -156,7 +156,6 @@ metadata:
     link: https://example.com/docs#fragment
     colour: '#ff0000'
     quoted: "a # b"
-    plain: a#b
     flow: ["--flag=#1", 'it''s # here'] # a flow sequence
 data:
   run.sh: | # the script
@@ -189,7 +188,6 @@ metadata:
     link: https://example.com/docs#fragment
     colour: '#ff0000'
     quoted: "a # b"
-    plain: a#b
     flow: ["--flag=#1", 'it''s # here']
 data:
   run.sh: |

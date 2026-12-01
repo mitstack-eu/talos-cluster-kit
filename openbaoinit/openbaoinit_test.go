@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -36,13 +37,27 @@ const (
 	fakeRootToken   = "s.fake-root-token-0123456789"
 	fakeRecoveryKey = "6b1e0c3a5d7f9b2e4c6a8d0f1b3e5c7a9d2f4b6e8c0a1d3f5b7e9c2a4d6f8b0e"
 	fakeAccessor    = "auth_kubernetes_f1e2d3c4"
+	fakeSetupJWT    = "eyJhbGciOiJSUzI1NiJ9.setup-login.signature"
+	fakeSetupToken  = "s.fake-setup-token-0123456789"
 	defaultBranch   = "main"
+	loginPath       = "/v1/auth/kubernetes/login"
 )
 
-// call is one request OpenBao received, with whether the repository held the init file when it arrived.
+// call is one request OpenBao received, with which token it carried and what the repository's init file held when it
+// arrived.
 type call struct {
 	method, path, body, log string
-	root, committed         bool
+	// holder names the token the call carried: root, fresh, setup, or empty for none OpenBao issued.
+	holder          string
+	root, committed bool
+	initFile        string
+}
+
+// fakeToken is a token OpenBao issued, named for the test's reading.
+type fakeToken struct {
+	name            string
+	policies        []string
+	orphan, revoked bool
 }
 
 type fakes struct {
@@ -52,6 +67,13 @@ type fakes struct {
 	initialised  bool
 	recoveryKeys *string
 	enabled      map[string]bool
+	// policies and roles hold each ACL policy's text and each Kubernetes-auth role's body by name, as last written.
+	policies, roles map[string]string
+	// tokens holds each token OpenBao issued by its value, and minted the values of the root tokens it created.
+	tokens map[string]*fakeToken
+	minted []string
+	// loginRefusal is the status OpenBao answers a login it cannot serve with.
+	loginRefusal int
 	bao          *httptest.Server
 	// repo is the bare repository the fake ssh serves as the cluster repository.
 	repo string
@@ -61,13 +83,18 @@ type fakes struct {
 	// tools maps a command, as "curl", to the body of a fake that stands in front of the real one.
 	tools    map[string]string
 	patience time.Duration
+	// opened is the root token Sealed Secrets opened into the setup Job's Secret, and declared the declaration the Job
+	// reads in place of the kit's own; each is unset when empty.
+	opened, declared string
 }
 
 func newFakes(t *testing.T) *fakes {
 	t.Helper()
-	f := &fakes{t: t, enabled: map[string]bool{}, repo: filepath.Join(t.TempDir(), "shop-cluster.git"), patience: time.Minute}
+	f := &fakes{t: t, enabled: map[string]bool{}, policies: map[string]string{}, roles: map[string]string{}, tokens: map[string]*fakeToken{},
+		loginRefusal: http.StatusBadRequest, repo: filepath.Join(t.TempDir(), "shop-cluster.git"), patience: time.Minute}
 	git(t, "", "init", "--quiet", "--bare", "--initial-branch="+defaultBranch, f.repo)
 	f.commit("README.md", "# shop-cluster\n")
+	f.tokens[fakeRootToken] = &fakeToken{name: "root", policies: []string{"root"}}
 	f.bao = httptest.NewTLSServer(http.HandlerFunc(f.serveOpenBao))
 	t.Cleanup(f.bao.Close)
 	return f
@@ -107,11 +134,14 @@ func (f *fakes) record(r *http.Request) call {
 	raw, _ := io.ReadAll(r.Body)
 	headers := r.Header.Clone()
 	headers.Del("X-Vault-Token")
-	_, committed := f.file()
+	initFile, committed := f.file()
 	c := call{method: r.Method, path: r.URL.Path, body: string(raw), root: r.Header.Get("X-Vault-Token") == fakeRootToken, committed: committed,
-		log: fmt.Sprintf("%s %s %v %s", r.Method, r.URL.RequestURI(), headers, raw)}
+		initFile: initFile, log: fmt.Sprintf("%s %s %v %s", r.Method, r.URL.RequestURI(), headers, raw)}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if held, ok := f.tokens[r.Header.Get("X-Vault-Token")]; ok {
+		c.holder = held.name
+	}
 	f.calls = append(f.calls, c)
 	return c
 }
@@ -125,6 +155,7 @@ func (f *fakes) serveOpenBao(w http.ResponseWriter, r *http.Request) {
 	c := f.record(r)
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	token := f.tokens[r.Header.Get("X-Vault-Token")]
 	switch {
 	case f.refuse == c.method+" "+strings.TrimPrefix(c.path, "/v1/"):
 		reply(w, f.status, `{"errors":["refused"]}`)
@@ -135,9 +166,63 @@ func (f *fakes) serveOpenBao(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusOK, fmt.Sprintf(`{"initialized":%t}`, f.initialised))
 	case c.path == "/v1/sys/init":
 		f.initialise(w, c)
-	case !c.root:
+	case c.path == loginPath && c.method == http.MethodPost:
+		f.login(w, c)
+	case token == nil || token.revoked || !f.allows(token, c):
 		reply(w, http.StatusForbidden, `{"errors":["permission denied"]}`)
-	case c.method == http.MethodGet && (c.path == "/v1/sys/mounts" || c.path == "/v1/sys/auth"):
+	default:
+		f.serveAuthorised(w, c, token)
+	}
+}
+
+// policyRule is one path block of an ACL policy as the scripts write it.
+var policyRule = regexp.MustCompile(`path "([^"]+)" \{\n  capabilities = \[([^\]]*)\]\n\}\n`)
+
+// allows judges c as OpenBao's ACL does: a root token reaches everything, and any other only a path its policies grant
+// the capability the method needs, a write needing create on a missing entry and update on an existing one.
+func (f *fakes) allows(token *fakeToken, c call) bool {
+	if slices.Contains(token.policies, "root") {
+		return true
+	}
+	path := strings.TrimPrefix(c.path, "/v1/")
+	need := map[string]string{http.MethodGet: "read", http.MethodDelete: "delete"}[c.method]
+	if need == "" {
+		need = "create"
+		if f.exists(path) {
+			need = "update"
+		}
+	}
+	for _, name := range token.policies {
+		for _, rule := range policyRule.FindAllStringSubmatch(f.policies[name], -1) {
+			glob, capabilities := rule[1], strings.Split(strings.ReplaceAll(rule[2], `"`, ""), ", ")
+			prefix, isPrefix := strings.CutSuffix(glob, "*")
+			if (path == glob || isPrefix && strings.HasPrefix(path, prefix)) && slices.Contains(capabilities, need) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (f *fakes) exists(path string) bool {
+	if name, ok := strings.CutPrefix(path, "sys/policies/acl/"); ok {
+		_, found := f.policies[name]
+		return found
+	}
+	if name, ok := strings.CutPrefix(path, "auth/kubernetes/role/"); ok {
+		_, found := f.roles[name]
+		return found
+	}
+	return true
+}
+
+func (f *fakes) serveAuthorised(w http.ResponseWriter, c call, token *fakeToken) {
+	path := strings.TrimPrefix(c.path, "/v1/")
+	enabling := strings.HasPrefix(path, "sys/mounts/") || strings.HasPrefix(path, "sys/auth/")
+	policy, isPolicy := strings.CutPrefix(path, "sys/policies/acl/")
+	role, isRole := strings.CutPrefix(path, "auth/kubernetes/role/")
+	switch {
+	case c.method == http.MethodGet && (path == "sys/mounts" || path == "sys/auth"):
 		listed := map[string]map[string]string{"sys/": {}}
 		for name, entry := range map[string]map[string]string{"kv": {}, "kubernetes": {"accessor": fakeAccessor}} {
 			if f.enabled[c.path+"/"+name] {
@@ -146,14 +231,78 @@ func (f *fakes) serveOpenBao(w http.ResponseWriter, r *http.Request) {
 		}
 		data, _ := json.Marshal(map[string]any{"data": listed})
 		reply(w, http.StatusOK, string(data))
-	case c.method == http.MethodPost && f.enabled[c.path] && (strings.HasPrefix(c.path, "/v1/sys/mounts/") || strings.HasPrefix(c.path, "/v1/sys/auth/")):
+	case c.method == http.MethodPost && enabling && f.enabled[c.path]:
 		reply(w, http.StatusBadRequest, `{"errors":["path is already in use"]}`)
-	case c.method == http.MethodPost:
+	case c.method == http.MethodPost && enabling:
 		f.enabled[c.path] = true
+		w.WriteHeader(http.StatusNoContent)
+	case c.method == http.MethodGet && path == "auth/token/lookup-self":
+		data, _ := json.Marshal(map[string]any{"data": map[string]any{"policies": token.policies, "orphan": token.orphan}})
+		reply(w, http.StatusOK, string(data))
+	case c.method == http.MethodPost && path == "auth/token/create-orphan":
+		f.mint(w, c)
+	case c.method == http.MethodPost && path == "auth/token/revoke-orphan":
+		var req struct{ Token string }
+		require.NoError(f.t, json.Unmarshal([]byte(c.body), &req), "the body of %s %s", c.method, c.path)
+		if revoked, ok := f.tokens[req.Token]; ok {
+			revoked.revoked = true
+		}
+		w.WriteHeader(http.StatusNoContent)
+	case c.method == http.MethodPost && path == "auth/token/revoke-self":
+		token.revoked = true
+		w.WriteHeader(http.StatusNoContent)
+	case isPolicy && c.method == http.MethodDelete:
+		delete(f.policies, policy)
+		w.WriteHeader(http.StatusNoContent)
+	case isPolicy:
+		var req struct{ Policy string }
+		require.NoError(f.t, json.Unmarshal([]byte(c.body), &req), "the body of %s %s", c.method, c.path)
+		f.policies[policy] = req.Policy
+		w.WriteHeader(http.StatusNoContent)
+	case isRole && c.method == http.MethodDelete:
+		delete(f.roles, role)
+		w.WriteHeader(http.StatusNoContent)
+	case isRole:
+		f.roles[role] = c.body
+		w.WriteHeader(http.StatusNoContent)
+	case c.method == http.MethodPost:
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		reply(w, http.StatusNotFound, `{"errors":[]}`)
 	}
+}
+
+// login issues the setup token to the setup Job's service account token alone, through a role that binds that
+// account in its namespace.
+func (f *fakes) login(w http.ResponseWriter, c call) {
+	var req struct{ Role, JWT string }
+	_ = json.Unmarshal([]byte(c.body), &req)
+	var role struct {
+		Names      []string `json:"bound_service_account_names"`
+		Namespaces []string `json:"bound_service_account_namespaces"`
+		Policies   []string `json:"token_policies"`
+	}
+	body, found := f.roles[req.Role]
+	_ = json.Unmarshal([]byte(body), &role)
+	if !found || req.JWT != fakeSetupJWT || !slices.Contains(role.Names, openbaoinit.SetupServiceAccount) ||
+		!slices.Contains(role.Namespaces, openbaoinit.DeployKeyNamespace) {
+		reply(w, f.loginRefusal, `{"errors":["invalid role name"]}`)
+		return
+	}
+	f.tokens[fakeSetupToken] = &fakeToken{name: "setup", policies: role.Policies}
+	data, _ := json.Marshal(map[string]any{"auth": map[string]any{"client_token": fakeSetupToken, "policies": role.Policies}})
+	reply(w, http.StatusOK, string(data))
+}
+
+// mint creates an orphan token with the policies asked for, named fresh.
+func (f *fakes) mint(w http.ResponseWriter, c call) {
+	var req struct{ Policies []string }
+	require.NoError(f.t, json.Unmarshal([]byte(c.body), &req), "the body of %s %s", c.method, c.path)
+	value := fmt.Sprintf("s.fake-fresh-root-token-%d", len(f.minted)+1)
+	f.minted = append(f.minted, value)
+	f.tokens[value] = &fakeToken{name: "fresh", policies: req.Policies, orphan: true}
+	data, _ := json.Marshal(map[string]any{"auth": map[string]any{"client_token": value, "policies": req.Policies, "orphan": true}})
+	reply(w, http.StatusOK, string(data))
 }
 
 func (f *fakes) initialise(w http.ResponseWriter, c call) {
@@ -184,6 +333,26 @@ func (f *fakes) callsSoFar() []call {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.calls)
+}
+
+// state is a copy of the policies and roles OpenBao holds.
+func (f *fakes) state() (policies, roles map[string]string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return maps.Clone(f.policies), maps.Clone(f.roles)
+}
+
+// mintedSoFar is the values of the root tokens OpenBao created, in order.
+func (f *fakes) mintedSoFar() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.minted)
+}
+
+func (f *fakes) revoked(token string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.tokens[token].revoked
 }
 
 func writeFile(t *testing.T, dir, name string, data []byte) string {
@@ -225,12 +394,21 @@ exec "$(PATH=${PATH#*:} command -v git)" "$@"`
 func (f *fakes) run(t *testing.T, recipient []byte) (string, error) {
 	t.Helper()
 	_, pod := rendered(t)
-	container := testutil.Field(t, pod, "spec", "containers", "0")
+	return f.runContainer(t, testutil.Field(t, pod, "spec", "containers", "0"), "openbao-init", recipient, nil)
+}
+
+// runContainer runs container's script against the fakes, with the files and addresses it names set to theirs and each
+// variable of set, which the container must name, set as given.
+func (f *fakes) runContainer(t *testing.T, container any, name string, recipient []byte, set map[string]string) (string, error) {
+	t.Helper()
 	commands := map[string]string{"ssh": fakeSSH}
 	maps.Copy(commands, f.tools)
 	tools := testutil.NewTools(t, commands)
 	dir := t.TempDir()
 	env := testutil.ContainerEnv(t, container)
+	for variable := range set {
+		require.Contains(t, env, variable, "the container names no %s for the test to set", variable)
+	}
 	maps.Copy(env, map[string]string{
 		"PATH": tools.Dir + ":" + os.Getenv("PATH"), "HOME": tools.Dir, "GNUPGHOME": filepath.Join(dir, "gnupg"), "FAKE_REPO": f.repo,
 		"MITSTACK_OPENBAO_ADDR":     f.bao.URL,
@@ -240,15 +418,16 @@ func (f *fakes) run(t *testing.T, recipient []byte) (string, error) {
 		"MITSTACK_KNOWN_HOSTS_FILE": writeFile(t, dir, "known_hosts", []byte(testutil.GitHubKnownHosts)),
 		"MITSTACK_RETRY_SECONDS":    "0.05", "KUBERNETES_SERVICE_HOST": "10.96.0.1", "KUBERNETES_SERVICE_PORT": "443",
 	})
+	maps.Copy(env, set)
 	ctx, cancel := context.WithTimeout(context.Background(), f.patience)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "bash", "-c", testutil.Field(t, container, "command", "2").(string), "openbao-init")
+	cmd := exec.CommandContext(ctx, "bash", "-c", testutil.Field(t, container, "command", "2").(string), name)
 	cmd.WaitDelay = time.Second // a subshell that outlives the script killed at the deadline holds its output open
 	for k, v := range env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
 	out, err := cmd.CombinedOutput()
-	require.NoError(t, ctx.Err(), "the init script ran past %s:\n%s", f.patience, out)
+	require.NoError(t, ctx.Err(), "the %s script ran past %s:\n%s", name, f.patience, out)
 	return string(out) + strings.Join(tools.Calls(t), "\n"), err
 }
 
@@ -300,13 +479,25 @@ func TestInit_CommitsTheKeysAsPGPMessagesBeforeAnyRequestCarriesTheRootTokenThen
 		"GET /v1/sys/auth ",
 		"POST /v1/sys/policies/acl/app-secrets-reader " + string(reader),
 		"POST /v1/sys/policies/acl/app-secrets-writer " + string(writer),
+		"POST /v1/sys/policies/acl/" + components.OpenBaoSnapshotRole + ` {"policy":"path \"sys/storage/raft/snapshot\" {\n  capabilities = [\"read\"]\n}\n"}`,
+		"POST /v1/sys/policies/acl/" + openbaoinit.SetupRole + " " + setupPolicyBody,
 		`POST /v1/auth/kubernetes/role/app-secrets-reader {"bound_service_account_names":["app-secrets-reader"],"bound_service_account_namespaces":["app-*"],"token_policies":["app-secrets-reader"],"token_ttl":"15m"}`,
 		`POST /v1/auth/kubernetes/role/app-secrets-writer {"bound_service_account_names":["app-secrets-writer"],"bound_service_account_namespaces":["app-*"],"token_policies":["app-secrets-writer"],"token_ttl":"5m"}`,
-		"POST /v1/sys/policies/acl/" + components.OpenBaoSnapshotRole + ` {"policy":"path \"sys/storage/raft/snapshot\" {\n  capabilities = [\"read\"]\n}\n"}`,
 		"POST /v1/auth/kubernetes/role/" + components.OpenBaoSnapshotRole + ` {"bound_service_account_names":["` + components.OpenBaoSnapshotJob +
 			`"],"bound_service_account_namespaces":["` + components.SnapshotNamespace + `"],"token_policies":["cluster-snapshot"],"token_ttl":"5m"}`,
-	}, setUp, "the setup sent these requests with the root token, the last two letting the snapshot Job read a raft snapshot alone")
+		"POST /v1/auth/kubernetes/role/" + openbaoinit.SetupRole + " " + setupRoleBody,
+	}, setUp, "the init wrote every declared policy, then every declared role, with the root token at first init")
 }
+
+// setupPolicyBody grants the setup Job's token the writes of policies and roles and the read of the auth methods'
+// list, whose Kubernetes entry carries the accessor that the app policies name, and nothing else.
+const setupPolicyBody = `{"policy":"path \"sys/policies/acl/*\" {\n  capabilities = [\"create\", \"update\", \"delete\"]\n}\n` +
+	`path \"auth/kubernetes/role/*\" {\n  capabilities = [\"create\", \"update\", \"delete\"]\n}\n` +
+	`path \"sys/auth\" {\n  capabilities = [\"read\"]\n}\n"}`
+
+// setupRoleBody binds the setup Job's service account in its namespace to the setup policy.
+const setupRoleBody = `{"bound_service_account_names":["mitstack-openbao-setup"],"bound_service_account_namespaces":["mitstack-node"],` +
+	`"token_policies":["cluster-setup"],"token_ttl":"5m"}`
 
 func TestInit_ReachesTheRepositoryOverSSHOn443WithTheDeployKeyAndGitHubsPinnedHostKeysAlone(t *testing.T) {
 	_, recipient := testutil.Recipient(t)

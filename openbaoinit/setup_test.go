@@ -1,0 +1,470 @@
+package openbaoinit_test
+
+// The setup Job runs with bash against the same fake OpenBao and repository as the init, logging in as its service
+// account, so each test reads which token every call carried and what the Job committed.
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/ProtonMail/go-crypto/openpgp"
+	"github.com/ProtonMail/go-crypto/openpgp/armor"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/openbaoinit"
+	"github.com/mitstack-eu/talos-cluster-kit/testutil"
+)
+
+const (
+	setupSubscription = "sub_0466391a571e"
+	recoveryHeading   = "OpenBao recovery key:"
+)
+
+func setupContainer(t *testing.T) any {
+	t.Helper()
+	manifests, err := components.HostingServed().OpenBaoSetup(setupSubscription, testutil.InitRepository, testutil.ToolsImage)
+	require.NoError(t, err)
+	require.Len(t, manifests, 1, "the manifests the setup renders")
+	cronJob := testutil.Named(t, testutil.Documents(t, manifests[0].Bytes), "CronJob", components.OpenBaoSetupName)
+	return testutil.Field(t, cronJob, "spec", "jobTemplate", "spec", "template", "spec", "containers", "0")
+}
+
+// runSetup runs the setup CronJob's script as its service account, with the root token Sealed Secrets opened when
+// f.opened holds one.
+func (f *fakes) runSetup(t *testing.T, recipient []byte) (string, error) {
+	t.Helper()
+	dir := t.TempDir()
+	set := map[string]string{
+		"MITSTACK_OPENBAO_JWT_FILE": writeFile(t, dir, "jwt", []byte(fakeSetupJWT)),
+		"MITSTACK_ROOT_TOKEN_FILE":  filepath.Join(dir, "unopened", openbaoinit.RootTokenItem),
+	}
+	if f.opened != "" {
+		set["MITSTACK_ROOT_TOKEN_FILE"] = writeFile(t, dir, openbaoinit.RootTokenItem, []byte(f.opened))
+	}
+	if f.declared != "" {
+		set["MITSTACK_OPENBAO_DECLARED"] = f.declared
+	}
+	return f.runContainer(t, setupContainer(t), "openbao-setup", recipient, set)
+}
+
+var firstInit struct {
+	sync.Once
+	policies, roles map[string]string
+}
+
+// declaredState is the policies and roles the first init writes, the set the setup Job keeps OpenBao at.
+func declaredState(t *testing.T) (policies, roles map[string]string) {
+	t.Helper()
+	firstInit.Do(func() {
+		_, recipient := testutil.Recipient(t)
+		f := newFakes(t)
+		out, err := f.run(t, recipient)
+		require.NoError(t, err, out)
+		firstInit.policies, firstInit.roles = f.state()
+	})
+	require.NotEmpty(t, firstInit.roles, "the first init wrote no role")
+	return maps.Clone(firstInit.policies), maps.Clone(firstInit.roles)
+}
+
+func pgpMessage(t *testing.T, text string) string {
+	t.Helper()
+	owner, _ := testutil.Recipient(t)
+	var out bytes.Buffer
+	armored, err := armor.Encode(&out, "PGP MESSAGE", nil)
+	require.NoError(t, err)
+	plain, err := openpgp.Encrypt(armored, []*openpgp.Entity{owner}, nil, nil, nil)
+	require.NoError(t, err)
+	_, err = io.WriteString(plain, text)
+	require.NoError(t, err)
+	require.NoError(t, plain.Close())
+	require.NoError(t, armored.Close())
+	return out.String() + "\n"
+}
+
+// earlierStore is a store an earlier kit release initialised: kv and Kubernetes auth enabled, every declared policy
+// and role written but the setup's, and its init file committed.
+func earlierStore(t *testing.T) *fakes {
+	t.Helper()
+	policies, roles := declaredState(t)
+	delete(policies, openbaoinit.SetupRole)
+	delete(roles, openbaoinit.SetupRole)
+	f := newFakes(t)
+	f.initialised, f.policies, f.roles = true, policies, roles
+	f.enabled["/v1/sys/mounts/kv"], f.enabled["/v1/sys/auth/kubernetes"] = true, true
+	f.commit(openbaoinit.InitFile, "OpenBao root token:\n"+pgpMessage(t, fakeRootToken)+recoveryHeading+"\n"+pgpMessage(t, fakeRecoveryKey))
+	return f
+}
+
+// withSealedRootToken commits the repository's Sealed Secrets certificate and the root token sealed to sealedTo under
+// cluster/, as the owner's step does.
+func (f *fakes) withSealedRootToken(t *testing.T, certificate, sealedTo []byte) {
+	t.Helper()
+	sealed, err := components.SealRootToken(sealedTo, []byte(fakeRootToken))
+	require.NoError(t, err)
+	f.commit(openbaoinit.CertificateFile, string(certificate))
+	f.commit(openbaoinit.RootTokenFile, string(sealed))
+}
+
+// adoptingStore is an earlier store whose repository holds the root token sealed to its certificate, which Sealed
+// Secrets has opened into the setup Job's Secret.
+func adoptingStore(t *testing.T) *fakes {
+	t.Helper()
+	f := earlierStore(t)
+	_, _, certificate := testutil.SealedSecretsKeyPair(t)
+	f.withSealedRootToken(t, certificate, certificate)
+	f.opened = fakeRootToken
+	return f
+}
+
+func recoveryPart(t *testing.T, file string) string {
+	t.Helper()
+	at := strings.Index(file, recoveryHeading)
+	require.GreaterOrEqual(t, at, 0, "the init file holds no recovery key:\n%s", file)
+	return file[at:]
+}
+
+// held lists the method and path of each call the token named holder carried.
+func held(calls []call, holder string) []string {
+	var out []string
+	for _, c := range calls {
+		if c.holder == holder {
+			out = append(out, c.method+" "+strings.TrimPrefix(c.path, "/v1/"))
+		}
+	}
+	return out
+}
+
+// assertSetUpWithTheSetupTokenAlone checks every call but the login carried the setup token, which the fake refuses
+// on any path but the three its policy grants.
+func assertSetUpWithTheSetupTokenAlone(t *testing.T, calls []call) {
+	t.Helper()
+	require.NotEmpty(t, calls, "the setup Job reached no OpenBao")
+	assert.Equal(t, http.MethodPost+" "+loginPath, calls[0].method+" "+calls[0].path, "the setup Job's first call")
+	var login struct{ Role, JWT string }
+	require.NoError(t, json.Unmarshal([]byte(calls[0].body), &login))
+	assert.Equal(t, openbaoinit.SetupRole, login.Role, "the role the setup Job logs in through")
+	for _, c := range calls[1:] {
+		assert.Equal(t, "setup", c.holder, "%s %s carried a token other than the setup token", c.method, c.path)
+	}
+}
+
+// declaration is the kit's declaration retiring the policies and roles named.
+func declaration(t *testing.T, retiredPolicies, retiredRoles []string) string {
+	t.Helper()
+	var d map[string]any
+	require.NoError(t, json.Unmarshal([]byte(openbaoinit.Declared()), &d))
+	d["retired"] = map[string]any{"policies": retiredPolicies, "roles": retiredRoles}
+	out, err := json.Marshal(d)
+	require.NoError(t, err)
+	return string(out)
+}
+
+func TestSetup_AfterTheFirstInitTheJobLogsInAsItsServiceAccountAndWritesTheDeclaredSetWithTheSetupTokenAlone(t *testing.T) {
+	_, recipient := testutil.Recipient(t)
+	f := newFakes(t)
+	out, err := f.run(t, recipient)
+	require.NoError(t, err, out)
+	initialised := len(f.callsSoFar())
+	policies, roles := f.state()
+
+	out, err = f.runSetup(t, recipient)
+
+	require.NoError(t, err, out)
+	calls := f.callsSoFar()[initialised:]
+	assertSetUpWithTheSetupTokenAlone(t, calls)
+	assert.Equal(t, []string{
+		"GET sys/auth",
+		"POST sys/policies/acl/app-secrets-reader",
+		"POST sys/policies/acl/app-secrets-writer",
+		"POST sys/policies/acl/" + components.OpenBaoSnapshotRole,
+		"POST sys/policies/acl/" + openbaoinit.SetupRole,
+		"POST auth/kubernetes/role/app-secrets-reader",
+		"POST auth/kubernetes/role/app-secrets-writer",
+		"POST auth/kubernetes/role/" + components.OpenBaoSnapshotRole,
+		"POST auth/kubernetes/role/" + openbaoinit.SetupRole,
+	}, held(calls, "setup"), "the setup Job read the accessor, then wrote every declared policy and role")
+	gotPolicies, gotRoles := f.state()
+	assert.Equal(t, policies, gotPolicies, "the policies the setup Job left, against those the first init wrote")
+	assert.Equal(t, roles, gotRoles, "the roles the setup Job left, against those the first init wrote")
+	for _, secret := range []string{fakeSetupJWT, fakeSetupToken, fakeRootToken} {
+		assert.NotContains(t, out, secret, "the setup Job or a fake logged a token")
+	}
+}
+
+func TestSetup_KeepsOpenBaoAtTheDeclaredSetAndLeavesEveryRoleTheKitNeverDeclared(t *testing.T) {
+	_, recipient := testutil.Recipient(t)
+	declaredPolicies, declaredRoles := declaredState(t)
+	const legacy, undeclared = "app-secrets-legacy", "shop-reports"
+	cases := []struct {
+		name         string
+		change       func(policies, roles map[string]string)
+		declared     string
+		wantPolicies func(map[string]string)
+		wantRoles    func(map[string]string)
+		deleted      []string
+	}{
+		{name: "a store already holding every declared policy and role, and a role the kit never declared, stays unchanged",
+			change: func(policies, roles map[string]string) {
+				policies[undeclared], roles[undeclared] = "its own", `{"its":"own"}`
+			},
+			wantPolicies: func(p map[string]string) { p[undeclared] = "its own" }, wantRoles: func(r map[string]string) { r[undeclared] = `{"its":"own"}` }},
+		{name: "a store missing a declared policy and role reaches the declared set",
+			change: func(policies, roles map[string]string) {
+				delete(policies, "app-secrets-writer")
+				delete(roles, "app-secrets-writer")
+			}},
+		{name: "a release that retires a role and its policy by name deletes both, and a role the kit never declared stays",
+			change: func(policies, roles map[string]string) {
+				policies[legacy], roles[legacy], roles[undeclared] = "retired", `{"retired":true}`, `{"its":"own"}`
+			},
+			declared:  declaration(t, []string{legacy}, []string{legacy}),
+			wantRoles: func(r map[string]string) { r[undeclared] = `{"its":"own"}` },
+			deleted:   []string{"DELETE sys/policies/acl/" + legacy, "DELETE auth/kubernetes/role/" + legacy}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakes(t)
+			f.initialised, f.policies, f.roles, f.declared = true, maps.Clone(declaredPolicies), maps.Clone(declaredRoles), tc.declared
+			f.enabled["/v1/sys/mounts/kv"], f.enabled["/v1/sys/auth/kubernetes"] = true, true
+			tc.change(f.policies, f.roles)
+			wantPolicies, wantRoles := maps.Clone(declaredPolicies), maps.Clone(declaredRoles)
+			if tc.wantPolicies != nil {
+				tc.wantPolicies(wantPolicies)
+			}
+			if tc.wantRoles != nil {
+				tc.wantRoles(wantRoles)
+			}
+
+			out, err := f.runSetup(t, recipient)
+
+			require.NoError(t, err, out)
+			calls := f.callsSoFar()
+			assertSetUpWithTheSetupTokenAlone(t, calls)
+			gotPolicies, gotRoles := f.state()
+			assert.Equal(t, wantPolicies, gotPolicies, "the policies OpenBao holds after the setup Job")
+			assert.Equal(t, wantRoles, gotRoles, "the roles OpenBao holds after the setup Job")
+			deletes := slices.DeleteFunc(held(calls, "setup"), func(c string) bool { return !strings.HasPrefix(c, http.MethodDelete) })
+			assert.ElementsMatch(t, tc.deleted, deletes, "the policies and roles the setup Job deleted")
+		})
+	}
+}
+
+func TestSetup_OnAStoreAnEarlierReleaseInitialisedWithNeitherTheRoleNorASealedFileTheJobOnlyReadsAndFailsNamingTheOwnersStep(t *testing.T) {
+	_, recipient := testutil.Recipient(t)
+	// What OpenBao answers a login through a missing role is unestablished, so the Job must read each the same way.
+	for _, refusal := range []int{http.StatusBadRequest, http.StatusForbidden, http.StatusInternalServerError} {
+		t.Run(fmt.Sprintf("a login answered %d", refusal), func(t *testing.T) {
+			f := earlierStore(t)
+			f.loginRefusal = refusal
+			policies, roles := f.state()
+			before := f.head()
+
+			out, err := f.runSetup(t, recipient)
+
+			require.Error(t, err, "the setup Job exited 0 on a store it cannot log in to:\n%s", out)
+			assert.Contains(t, out, fmt.Sprintf("OpenBao answered %d to POST auth/kubernetes/login", refusal))
+			assert.Contains(t, out, "openbao-seal-root", "the failure names the owner's step")
+			assert.Contains(t, out, openbaoinit.RootTokenFile, "the failure names the file the owner's step commits")
+			for _, c := range f.callsSoFar() {
+				assert.True(t, c.method == http.MethodGet || c.path == loginPath, "the setup Job sent %s %s", c.method, c.path)
+			}
+			assert.Equal(t, before, f.head(), "the setup Job committed to the repository")
+			gotPolicies, gotRoles := f.state()
+			assert.Equal(t, policies, gotPolicies, "the policies OpenBao holds")
+			assert.Equal(t, roles, gotRoles, "the roles OpenBao holds")
+		})
+	}
+}
+
+func TestSetup_WithTheSealedRootTokenWritesTheRoleReplacesTheRootPartKeepsTheRecoveryPartRevokesTheOldTokenAndRemovesTheSealedFile(t *testing.T) {
+	_, recipient := testutil.Recipient(t)
+	f := adoptingStore(t)
+	earlier, _ := f.file()
+
+	out, err := f.runSetup(t, recipient)
+
+	require.NoError(t, err, out)
+	calls := f.callsSoFar()
+	minted := f.mintedSoFar()
+	require.Len(t, minted, 1, "the root tokens the setup Job minted")
+	fresh := minted[0]
+	assert.Equal(t, []string{
+		"GET auth/token/lookup-self",
+		"POST sys/policies/acl/" + openbaoinit.SetupRole,
+		"POST auth/kubernetes/role/" + openbaoinit.SetupRole,
+		"POST auth/token/create-orphan",
+	}, held(calls, "root"), "the old root token checked itself, wrote the setup policy and role, and minted its successor alone")
+	assert.Equal(t, []string{"GET auth/token/lookup-self", "POST auth/token/revoke-orphan"}, held(calls, "fresh"),
+		"the fresh root token checked itself, then revoked the old one")
+	for _, c := range calls {
+		switch {
+		case c.holder == "root" && c.path == "/v1/sys/policies/acl/"+openbaoinit.SetupRole:
+			assert.JSONEq(t, setupPolicyBody, c.body, "the setup policy the old root token wrote")
+		case c.holder == "root" && c.path == "/v1/auth/kubernetes/role/"+openbaoinit.SetupRole:
+			assert.JSONEq(t, setupRoleBody, c.body, "the setup role the old root token wrote")
+		case c.holder == "root" && c.path == "/v1/auth/token/create-orphan":
+			assert.JSONEq(t, `{"policies":["root"]}`, c.body, "the token the old root token minted")
+		case c.holder == "fresh" && c.path == "/v1/auth/token/revoke-orphan":
+			assert.JSONEq(t, fmt.Sprintf(`{"token":%q}`, fakeRootToken), c.body, "the token the fresh one revoked")
+			assert.Equal(t, []string{fresh, fakeRecoveryKey}, testutil.RecipientDecryptions(t, c.initFile),
+				"the old root token was revoked before the init file opening the fresh one was committed")
+		}
+	}
+	file, ok := f.file()
+	require.True(t, ok, "the setup Job removed %s", openbaoinit.InitFile)
+	assert.Equal(t, []string{fresh, fakeRecoveryKey}, testutil.RecipientDecryptions(t, file), "the init file opens the fresh root token and the recovery key")
+	assert.Equal(t, recoveryPart(t, earlier), recoveryPart(t, file), "the recovery part, byte for byte")
+	assert.True(t, f.revoked(fakeRootToken), "the old root token is still valid")
+	assert.False(t, f.revoked(fresh), "the fresh root token was revoked")
+	_, sealed := f.show(openbaoinit.RootTokenFile)
+	assert.False(t, sealed, "the sealed root token is still committed")
+	assertSetUpWithTheSetupTokenAlone(t, slices.DeleteFunc(slices.Clone(calls), func(c call) bool { return c.holder == "root" || c.holder == "fresh" }))
+	policies, roles := declaredState(t)
+	gotPolicies, gotRoles := f.state()
+	assert.Equal(t, policies, gotPolicies, "the policies OpenBao holds after the setup Job")
+	assert.Equal(t, roles, gotRoles, "the roles OpenBao holds after the setup Job")
+	history := git(t, "", "--git-dir", f.repo, "log", "--format=%B", defaultBranch)
+	for _, secret := range []string{fakeRootToken, fresh, fakeSetupToken, fakeRecoveryKey} {
+		assert.NotContains(t, out, secret, "the setup Job or a fake logged a key")
+		assert.NotContains(t, history, secret, "a commit message holds a key")
+	}
+}
+
+// failsPush is a fake git whose every push fails.
+const failsPush = `case " $* " in *" push "*) echo 'remote: rejected' >&2; exit 1 ;; esac
+exec "$(PATH=${PATH#*:} command -v git)" "$@"`
+
+func TestSetup_AJobThatCannotCommitTheNewRootPartLeavesTheOldTokenUnrevokedUntilANextRunCommitsOne(t *testing.T) {
+	_, recipient := testutil.Recipient(t)
+	f := adoptingStore(t)
+	earlier, _ := f.file()
+	f.tools = map[string]string{"git": failsPush}
+
+	out, err := f.runSetup(t, recipient)
+
+	require.Error(t, err, "the setup Job exited 0 without committing the new root part:\n%s", out)
+	minted := f.mintedSoFar()
+	require.Len(t, minted, 1, "the root tokens the setup Job minted")
+	assert.False(t, f.revoked(fakeRootToken), "the old root token was revoked while the init file opens it alone")
+	assert.True(t, f.revoked(minted[0]), "the fresh root token, which nothing records, is still valid")
+	assert.Equal(t, []string{"GET auth/token/lookup-self", "POST auth/token/revoke-self"}, held(f.callsSoFar(), "fresh"),
+		"the fresh root token checked itself, then revoked itself alone")
+	file, _ := f.file()
+	assert.Equal(t, earlier, file, "the init file changed")
+	_, sealed := f.show(openbaoinit.RootTokenFile)
+	assert.True(t, sealed, "the sealed root token was removed while it opens the one valid root token")
+
+	f.tools = nil
+	out, err = f.runSetup(t, recipient)
+
+	require.NoError(t, err, out)
+	minted = f.mintedSoFar()
+	require.Len(t, minted, 2, "the root tokens the setup Jobs minted")
+	assert.True(t, f.revoked(fakeRootToken), "the next run left the old root token valid")
+	file, _ = f.file()
+	assert.Equal(t, []string{minted[1], fakeRecoveryKey}, testutil.RecipientDecryptions(t, file), "the init file the next run committed")
+}
+
+func TestSetup_ASealedFileTheJobCannotUseFailsNamingItAndWritesNothing(t *testing.T) {
+	_, recipient := testutil.Recipient(t)
+	cases := map[string]struct {
+		sealedToAnother bool
+		want            string
+	}{
+		"a sealed file sealed to another cluster's certificate": {sealedToAnother: true, want: openbaoinit.CertificateFile},
+		"a sealed file Sealed Secrets has not opened yet":       {want: "Sealed Secrets"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := earlierStore(t)
+			_, _, certificate := testutil.SealedSecretsKeyPair(t)
+			sealedTo := certificate
+			if tc.sealedToAnother {
+				_, _, sealedTo = testutil.SealedSecretsKeyPair(t)
+			}
+			f.withSealedRootToken(t, certificate, sealedTo)
+			policies, roles := f.state()
+			before := f.head()
+
+			out, err := f.runSetup(t, recipient)
+
+			require.Error(t, err, "the setup Job exited 0 with %s:\n%s", name, out)
+			assert.Contains(t, out, openbaoinit.RootTokenFile, "the failure names the sealed file")
+			assert.Contains(t, out, tc.want)
+			for _, c := range f.callsSoFar() {
+				assert.Equal(t, http.MethodGet, c.method, "the setup Job sent %s %s", c.method, c.path)
+			}
+			assert.Equal(t, before, f.head(), "the setup Job committed to the repository")
+			gotPolicies, gotRoles := f.state()
+			assert.Equal(t, policies, gotPolicies, "the policies OpenBao holds")
+			assert.Equal(t, roles, gotRoles, "the roles OpenBao holds")
+			assert.Empty(t, f.mintedSoFar(), "the setup Job minted a root token")
+		})
+	}
+}
+
+func TestSetup_ASealedTokenAnEarlierRunRevokedHasTheSealedFileRemovedAndTheDeclaredSetWritten(t *testing.T) {
+	_, recipient := testutil.Recipient(t)
+	f := adoptingStore(t)
+	policies, roles := declaredState(t)
+	f.policies[openbaoinit.SetupRole], f.roles[openbaoinit.SetupRole] = policies[openbaoinit.SetupRole], roles[openbaoinit.SetupRole]
+	f.tokens[fakeRootToken].revoked = true
+	earlier, _ := f.file()
+
+	out, err := f.runSetup(t, recipient)
+
+	require.NoError(t, err, out)
+	assert.Equal(t, []string{"GET auth/token/lookup-self"}, held(f.callsSoFar(), "root"), "the calls the revoked root token carried")
+	assert.Empty(t, f.mintedSoFar(), "the setup Job minted a root token")
+	_, sealed := f.show(openbaoinit.RootTokenFile)
+	assert.False(t, sealed, "the sealed root token is still committed")
+	file, _ := f.file()
+	assert.Equal(t, earlier, file, "the init file changed")
+	gotPolicies, gotRoles := f.state()
+	assert.Equal(t, policies, gotPolicies, "the policies OpenBao holds after the setup Job")
+	assert.Equal(t, roles, gotRoles, "the roles OpenBao holds after the setup Job")
+}
+
+func TestDeclared_EachRoleNamesADeclaredPolicyAndNoRetiredNameIsDeclared(t *testing.T) {
+	var d struct {
+		Policies []struct{ Name string }
+		Roles    []struct {
+			Name string
+			Role struct {
+				Policies []string `json:"token_policies"`
+			}
+		}
+		Retired struct{ Policies, Roles []string }
+	}
+
+	require.NoError(t, json.Unmarshal([]byte(openbaoinit.Declared()), &d))
+
+	var policies, roles []string
+	for _, p := range d.Policies {
+		policies = append(policies, p.Name)
+	}
+	for _, r := range d.Roles {
+		roles = append(roles, r.Name)
+		for _, p := range r.Role.Policies {
+			assert.Contains(t, policies, p, "the role %s names an undeclared policy", r.Name)
+		}
+	}
+	assert.Contains(t, roles, openbaoinit.SetupRole, "the declaration keeps the setup Job's own role")
+	for _, name := range d.Retired.Policies {
+		assert.NotContains(t, policies, name, "a retired policy is declared")
+	}
+	for _, name := range d.Retired.Roles {
+		assert.NotContains(t, roles, name, "a retired role is declared")
+	}
+}

@@ -212,9 +212,9 @@ func TestRelease_CarriesWhatTheBuildAppliedButTheHostingKeysTheEnrolmentTokenAnd
 		releaseOnly []string
 	}{
 		{"a cluster that hosts no platform", nil, []string{"coredns"}},
-		{"a cluster that hosts the platform", []func(*harness){hosting}, []string{"coredns", "mitstack-talos-secrets"}},
+		{"a cluster that hosts the platform", []func(*harness){hosting}, []string{"coredns", "mitstack-talos-secrets", "mitstack-openbao-setup"}},
 		{"a cluster that hosts the platform and ships its telemetry", []func(*harness){hosting, telemetry},
-			[]string{"mitstack-telemetry", "coredns", "mitstack-talos-secrets"}},
+			[]string{"mitstack-telemetry", "coredns", "mitstack-talos-secrets", "mitstack-openbao-setup"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, tc.opts...)

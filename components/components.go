@@ -49,7 +49,8 @@ func (m Manifest) SHA256() string {
 
 type Set struct {
 	Versions Versions
-	// Served are the manifests too large for the machine configuration, which the gateway serves and each node fetches.
+	// Served are the manifests each node fetches from the gateway, which serves them to every node and can deliver them
+	// after the inline ones, so none carries a Secret value.
 	Served      []Manifest
 	Inline      []Manifest
 	TalosImages []Image
@@ -76,6 +77,8 @@ func Default() Set {
 			defaultManifest("istio-cni", "istio/istio-cni.yaml"),
 			defaultManifest("ztunnel", "istio/ztunnel.yaml"),
 			defaultManifest("mitstack-mesh-probe", "mesh/probe.yaml"),
+			defaultManifest("mitstack-ambient-probes", "mesh/probes.yaml"),
+			defaultManifest("mitstack-mesh-argocd", "mesh/argocd.yaml"),
 		},
 		Inline: []Manifest{
 			defaultManifest("mitstack-metadata-block", "metadata/metadata-block.yaml"),
@@ -86,9 +89,7 @@ func Default() Set {
 			defaultManifest("local-path-provisioner-namespace", "local-path-provisioner/namespace.yaml"),
 			defaultManifest("mitstack-local-path-flows", "local-path-provisioner/flows.yaml"),
 			defaultManifest("mitstack-strict-mtls", "mesh/strict-mtls.yaml"),
-			defaultManifest("mitstack-ambient-probes", "mesh/probes.yaml"),
 			defaultManifest("mitstack-mesh-cloudnative-pg", "mesh/cloudnative-pg.yaml"),
-			defaultManifest("mitstack-mesh-argocd", "mesh/argocd.yaml"),
 			defaultManifest("mitstack-require-mesh", "admission/policies/mitstack-require-mesh.yaml"),
 			defaultManifest("mitstack-require-strict-mtls", "admission/policies/mitstack-require-strict-mtls.yaml"),
 			defaultManifest("mitstack-disallow-host-path", "admission/policies/mitstack-disallow-host-path.yaml"),

@@ -24,7 +24,7 @@ const (
 	bucketSecondAccessKey = "SCWACCESSKEY6543210"
 )
 
-var snapshotsFile = rollout.ComponentsDir + "/" + components.SnapshotsName + "/manifest.yaml"
+var snapshotsFile = rollout.ComponentFile(components.SnapshotsName)
 
 func bindBucket(e *robotclustertest.Env, accessKey string) {
 	e.Bindings = map[string]map[string]string{backupBucket: {
@@ -108,9 +108,16 @@ func TestSnapshots_AHeldSealedKeyMissingAnItemOrHoldingAMalformedOneIsSealedAgai
 
 			e.EnsureOrWait("the subscribe over the damaged key")
 
-			access, secret := openedBucketKey(t, e.GitHub.RepoFiles(e.Repo()))
+			files := e.GitHub.RepoFiles(e.Repo())
+			access, secret := openedBucketKey(t, files)
 			assert.Equal(t, bucketAccessKey, access)
 			assert.Equal(t, bucketSecretKey, secret)
+			landed := len(e.GitHub.Landed(e.Repo()))
+
+			e.EnsureOrWait("the subscribe after the key is sealed again")
+
+			assert.Equal(t, files[snapshotsFile], e.GitHub.RepoFiles(e.Repo())[snapshotsFile], "the key sealed again stays")
+			assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "a subscribe after the reseal commits nothing")
 		})
 	}
 }

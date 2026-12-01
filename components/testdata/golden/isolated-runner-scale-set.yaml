@@ -224,6 +224,8 @@ spec:
               type: Unconfined
             appArmorProfile:
               type: Unconfined
+          # Kubernetes keeps the tail of the daemon's log as the message of a failed run, which the node report carries.
+          terminationMessagePolicy: FallbackToLogsOnError
           restartPolicy: Always
           startupProbe:
             exec:
@@ -503,6 +505,8 @@ spec:
               type: Unconfined
             appArmorProfile:
               type: Unconfined
+          # Kubernetes keeps the tail of the daemon's log as the message of a failed run, which the node report carries.
+          terminationMessagePolicy: FallbackToLogsOnError
           restartPolicy: Always
           startupProbe:
             exec:

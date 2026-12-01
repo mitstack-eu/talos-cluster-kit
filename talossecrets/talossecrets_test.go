@@ -1,7 +1,6 @@
 package talossecrets_test
 
-// The seal and push scripts run with bash against a fake Talos API, a fake kubectl that keeps the ConfigMap as JSON, and
-// a bare Git repository that a fake ssh reaches, so each test reads what the cluster repository and the ConfigMap hold.
+// The seal and push CronJobs commit the Talos secrets bundle to the cluster repository only as a PGP message to the recipient.
 
 import (
 	"context"
@@ -207,7 +206,6 @@ func (c *cluster) run(cronJob string) (string, error) {
 	return string(out) + strings.Join(tools.Calls(t), "\n"), err
 }
 
-// sealAndPush runs the seal CronJob, mounts what it wrote as the kubelet would, then runs the push CronJob.
 func (c *cluster) sealAndPush() (sealed, pushed string) {
 	c.t.Helper()
 	sealed, err := c.run(talossecrets.SealName)
@@ -218,7 +216,6 @@ func (c *cluster) sealAndPush() (sealed, pushed string) {
 	return sealed, pushed
 }
 
-// recipients names the key IDs a PGP message is encrypted to, and whether a passphrase could open it too.
 func recipients(t *testing.T, message string) (keyIDs []uint64, passphrase bool) {
 	t.Helper()
 	block, err := armor.Decode(strings.NewReader(message))
@@ -369,6 +366,8 @@ func TestTalosSecrets_APushCommitsNothingButOneArmoredPGPMessage(t *testing.T) {
 	}{
 		"an empty ConfigMap": {"", "holds no sealed bundle yet, so there is nothing to commit"},
 		"a plain bundle":     {string(testutil.ReadTestdata(t, "secrets.yaml")), "holds something other than one armored PGP message"},
+		"a plain bundle inside the armor lines": {"-----BEGIN PGP MESSAGE-----\n" + string(testutil.ReadTestdata(t, "secrets.yaml")) + "-----END PGP MESSAGE-----\n",
+			"holds something other than one armored PGP message"},
 		"a message followed by a key": {"-----BEGIN PGP MESSAGE-----\nx\n-----END PGP MESSAGE-----\n-----BEGIN PGP PRIVATE KEY BLOCK-----\ny\n-----END PGP MESSAGE-----\n",
 			"holds something other than one armored PGP message"},
 	}

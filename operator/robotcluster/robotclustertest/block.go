@@ -59,7 +59,8 @@ func (s settling) EnsureResourcesOwning(ctx context.Context, d contract.Desired)
 		}
 		s.e.Now = s.e.Now.Add(time.Minute)
 		s.e.Progress()
-		obs, oerr := s.e.Cluster.Observe(ctx, s.e.Desired())
+		d.OwnSecrets = maps.Clone(s.e.Own)
+		obs, oerr := s.e.Cluster.Observe(ctx, d)
 		if err == nil && oerr == nil && obs.State == contract.Present {
 			return created, s.e.Own, nil
 		}

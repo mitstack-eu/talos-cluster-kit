@@ -3840,6 +3840,7 @@ the cluster.
 | `mitstack-cluster-repository` | The `SealedSecret` that opens to Argo CD's credential for the cluster repository, holding its read-only deploy key | `components/hosting/cluster-repository.yaml` |
 | `mitstack-openbao-storage` | OpenBao's StorageClass and the local volume of each member | `components/hosting/storage.yaml` |
 | `mitstack-openbao-init` | OpenBao's init Job, and the ConfigMap with the recipient's public key. It holds no secret, and sits inline because it names this cluster's repository | `openbaoinit/openbao-init.yaml` |
+
 Talos creates each object of a manifest once and never edits it afterwards. A
 new seal key or key pair therefore reaches a running cluster only through
 OpenBao's and Sealed Secrets' own rotation, and never through a new render.
@@ -4250,7 +4251,8 @@ from its first release. The second is `coredns`, the CoreDNS Deployment that
 The third is `mitstack-talos-secrets`, the CronJobs of a plane whose `Hosting`
 is set, which
 [send the Talos secrets bundle to the owner](#how-the-talos-secrets-bundle-reaches-the-owner).
-The serving server's user data has no room for them either.
+The served set cannot carry them, since it holds the same bytes for every
+cluster, and the serving server's user data has no room for them.
 The block then commits the files
 `Release.Files` returns in one commit, and reads the result back with
 `Release.ReadBack`:
@@ -4781,10 +4783,12 @@ split the work so that no pod holds both powers.
 
 `os:admin` is the only Talos role that reads a node's configuration, and the
 configuration holds every key the bundle holds. Neither Kubernetes account may
-read a Secret. The node's configuration and the bundle exist only in the seal
-pod's memory volume, and the script removes them before it exits. Neither
-script prints a line of the bundle, so no log, event or termination message
-carries one.
+read a Secret. The node's configuration lands only in the seal pod's memory
+volume, and the script removes it before it exits. The bundle passes straight
+from `talosctl` into gpg and never lands at all. Neither script prints a line
+of the bundle, so no log, event or termination message carries one. The push
+commits nothing but one armored PGP message to a public key, which it checks
+with gpg before it commits.
 
 Both CronJobs run every 15 minutes, the push five minutes after the seal. A
 seal that finds the message in the ConfigMap already reads nothing from its
@@ -4793,13 +4797,24 @@ GitHub refuses fails naming GitHub's answer, and the next run pushes the same
 message. The [flows table](#which-flows-the-hosting-namespaces-allow) lists
 what each pod may reach.
 
-Only a release carries them, because the serving server's user data, which
-carries the hosting set's inline manifests, has no room for them. They are
-CronJobs rather than Jobs because a release carries no Job. A new cluster
-therefore runs them from its first release, as it does the telemetry
-Collector. Until the file lands, a running cluster that hosts the platform names
-the missing `talos-secrets.asc` as the gap that keeps it from reading present.
-Once it lands, the block returns its content as the output `talosSecrets`.
+Only a release carries them. The served set holds the same bytes for every
+cluster, but the CronJobs name this cluster's tools image and repository. The
+user data of the
+[serving server](#how-the-hosting-set-reaches-the-builder), which carries the
+hosting set's inline manifests, has no room for them. They are CronJobs
+because a component's Job stays with the build and never reaches the
+repository, as
+[How a running cluster takes a release's components](#how-a-running-cluster-takes-a-releases-components)
+explains,
+while a CronJob reaches it like any other workload. A new cluster therefore
+runs them from its first release, as it does the telemetry Collector.
+
+Until the file lands, the block reads a running cluster that hosts the platform
+as not yet present, and names the missing `talos-secrets.asc` as the reason.
+It names beside it any component the release has not applied, such as the
+CronJobs' own. Once the file lands, the block returns its content as the
+output `talosSecrets`. A failed seal or push leaves its failed pod, which the
+node report carries as it carries the failed pod of every kit Job.
 
 ### How OpenBao's members take a new revision
 

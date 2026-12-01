@@ -59,7 +59,7 @@ const (
 	rounds = 240
 	// TalosSecretsFile is the file the Talos secrets CronJobs of a cluster that hosts the platform commit, and
 	// TalosSecretsMessage what Progress commits as it.
-	TalosSecretsFile    = "talos-secrets.asc"
+	TalosSecretsFile    = robotcluster.TalosSecretsFile
 	TalosSecretsMessage = "-----BEGIN PGP MESSAGE-----\n\ntalos secrets\n-----END PGP MESSAGE-----\n"
 )
 

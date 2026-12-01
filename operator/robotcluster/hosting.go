@@ -32,7 +32,7 @@ const (
 	// ParamRecipient names the OpenPGP public key a hosting install encrypts the cluster's recovery files to.
 	ParamRecipient = "openbaoSealKeyRecipient"
 
-	// The files a hosting install commits at the top of the cluster repository, which Argo CD syncs none of.
+	// The recovery files at the top of the cluster repository, which Argo CD syncs none of.
 	SealKeyFile           = "openbao-seal-key.asc"
 	SealedSecretsKeyFile  = "sealed-secrets-key.asc"
 	SealedSecretsCertFile = "sealed-secrets.crt"

@@ -39,14 +39,24 @@ fetch() {
     fail "cloning the cluster repository failed: $(answer)"
 }
 
-# check_message refuses anything but one armored PGP message, so the ConfigMap can carry nothing else into Git.
+# encrypted is whether the file's packets are a message to a public key, read without decrypting; gpg's stderr is
+# dropped since it quotes the lines it cannot read.
+encrypted() {
+  local packets
+  mkdir -m 0700 "$work/gnupg"
+  packets=$(GNUPGHOME="$work/gnupg" gpg --batch --list-only --list-packets "$1" 2> /dev/null) || return 1
+  grep -q '^:pubkey enc packet:' <<< "$packets" && ! grep -q '^:\(literal data\|compressed\) packet:' <<< "$packets"
+}
+
+# check_message refuses anything but one armored PGP message to a public key, so the ConfigMap can carry nothing else
+# into Git.
 check_message() {
   local file=$MITSTACK_SEALED_FILE
   if [ ! -s "$file" ]; then
     fail "the ConfigMap $MITSTACK_CONFIGMAP holds no sealed bundle yet, so there is nothing to commit"
   fi
   if [ "$(head -n 1 "$file")" != "-----BEGIN PGP MESSAGE-----" ] || [ "$(tail -n 1 "$file")" != "-----END PGP MESSAGE-----" ] ||
-    [ "$(grep -c -- '-----BEGIN ' "$file")" -ne 1 ]; then
+    [ "$(grep -c -- '-----BEGIN ' "$file")" -ne 1 ] || ! encrypted "$file"; then
     fail "the ConfigMap $MITSTACK_CONFIGMAP holds something other than one armored PGP message, which this Job does not commit"
   fi
 }

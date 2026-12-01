@@ -212,8 +212,9 @@ func TestRelease_CarriesWhatTheBuildAppliedButTheHostingKeysTheEnrolmentTokenAnd
 		releaseOnly []string
 	}{
 		{"a cluster that hosts no platform", nil, []string{"coredns"}},
-		{"a cluster that hosts the platform", []func(*harness){hosting}, []string{"coredns"}},
-		{"a cluster that hosts the platform and ships its telemetry", []func(*harness){hosting, telemetry}, []string{"mitstack-telemetry", "coredns"}},
+		{"a cluster that hosts the platform", []func(*harness){hosting}, []string{"coredns", "mitstack-talos-secrets"}},
+		{"a cluster that hosts the platform and ships its telemetry", []func(*harness){hosting, telemetry},
+			[]string{"mitstack-telemetry", "coredns", "mitstack-talos-secrets"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, tc.opts...)
@@ -263,6 +264,40 @@ func TestRelease_CarriesWhatTheBuildAppliedButTheHostingKeysTheEnrolmentTokenAnd
 					}
 				}
 			}
+		})
+	}
+}
+
+func TestRelease_CommitsTheTalosSecretsCronJobsToARunningClusterThatHostsThePlatformAndNoneToOneThatHostsNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts []func(*harness)
+		want []string
+	}{
+		{"a cluster that hosts no platform", nil, nil},
+		{"a cluster that hosts the platform", []func(*harness){hosting}, []string{"mitstack-talos-secrets-push", "mitstack-talos-secrets-seal"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, tc.opts...)
+			h.withLoadBalancers()
+			plane, err := h.plane.WithGatewayCA()
+			require.NoError(t, err)
+			release, err := plane.Release(h.read())
+			require.NoError(t, err)
+
+			files, err := release.Files(testutil.InitRepository)
+
+			require.NoError(t, err)
+			var cronJobs []string
+			for _, f := range files {
+				for _, doc := range testutil.Kind(testutil.Documents(t, f.Bytes), "CronJob") {
+					if name := testutil.Field(t, doc, "metadata", "name").(string); strings.HasPrefix(name, "mitstack-talos-secrets") {
+						cronJobs = append(cronJobs, name)
+					}
+				}
+			}
+			slices.Sort(cronJobs)
+			assert.Equal(t, tc.want, cronJobs, "the Talos secrets CronJobs the release commits")
 		})
 	}
 }

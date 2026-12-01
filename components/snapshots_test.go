@@ -143,6 +143,7 @@ func TestSnapshots_RefusesATargetTheJobsCannotRunWith(t *testing.T) {
 		"a bucket name S3 does not take":            {change: func(s *components.SnapshotTarget) { s.Bucket = "Backups_Of\nmitstack" }, says: "bucket"},
 		"an endpoint over plain HTTP":               {change: func(s *components.SnapshotTarget) { s.Endpoint = "http://s3.fr-par.scw.cloud" }, says: "endpoint"},
 		"an endpoint with a path":                   {change: func(s *components.SnapshotTarget) { s.Endpoint = "https://s3.fr-par.scw.cloud/other" }, says: "endpoint"},
+		"an endpoint with a fragment":               {change: func(s *components.SnapshotTarget) { s.Endpoint = "https://s3.fr-par.scw.cloud#other" }, says: "endpoint"},
 		"a region that is no region name":           {change: func(s *components.SnapshotTarget) { s.Region = "fr par" }, says: "region"},
 		"no sealed access key":                      {change: func(s *components.SnapshotTarget) { s.SealedAccessKey = "" }, says: "access key"},
 		"a sealed secret key that is no base64":     {change: func(s *components.SnapshotTarget) { s.SealedSecretKey = "not base64!" }, says: "secret key"},

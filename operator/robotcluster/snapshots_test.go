@@ -104,6 +104,8 @@ func TestSnapshots_RefusesABackupBucketTheClusterCannotUse(t *testing.T) {
 			says: "only a cluster that hosts the platform"},
 		"a bucket whose key the request does not hand over": {hosting: true,
 			change: func(e *robotclustertest.Env) { delete(e.BoundSecrets[backupBucket], "secretKey") }, says: "secretKey"},
+		"a bucket whose key holds a character the snapshot Job cannot sign with": {hosting: true,
+			change: func(e *robotclustertest.Env) { e.BoundSecrets[backupBucket]["accessKey"] = `SCW"KEY` }, says: "accessKey"},
 		"a bucket whose endpoint is no HTTPS address": {hosting: true,
 			change: func(e *robotclustertest.Env) {
 				e.Bindings[backupBucket]["bucketEndpoint"] = "http://s3.fr-par.scw.cloud"

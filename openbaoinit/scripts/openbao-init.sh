@@ -98,9 +98,7 @@ push_init_file() {
   local messages=$1 repository=$2
   printf '%s' "$messages" > "$repository/$INIT_FILE" &&
     git -C "$repository" add "$INIT_FILE" &&
-    git -C "$repository" -c user.name="mitstack OpenBao init" -c user.email=openbao-init@mitstack.dev commit --quiet \
-      -m "Record OpenBao's root token and recovery key, each a PGP message to the cluster's recipient key" &&
-    git -C "$repository" push --quiet origin HEAD
+    push "$repository" "Record OpenBao's root token and recovery key, each a PGP message to the cluster's recipient key"
 }
 
 # commit pushes openbao-init.asc holding messages, and succeeds too when a lost answer hid that an earlier push landed.

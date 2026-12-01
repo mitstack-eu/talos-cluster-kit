@@ -23,5 +23,6 @@
 !internal/tmpl/
 !nodeconfig/
 !openbaoinit/
+!talossecrets/
 **/*_test.go
 **/testdata/

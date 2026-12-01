@@ -2,12 +2,12 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: mitstack-openbao-init
+  name: {{ .ConfigMap }}
   namespace: {{ .Namespace }}
 data:
-  recipient.asc: |
+  {{ .RecipientItem }}: |
 {{ indent 4 .Recipient }}
-  known_hosts: |
+  {{ .KnownHostsItem }}: |
 {{ indent 4 .KnownHosts }}
 # Talos trims each document before it decodes it, so this line keeps the value above whole.
 ---
@@ -79,9 +79,9 @@ spec:
             - name: MITSTACK_REPOSITORY_URL
               value: {{ printf "%q" .RepositoryURL }}
             - name: MITSTACK_RECIPIENT_FILE
-              value: /etc/mitstack/init/recipient.asc
+              value: /etc/mitstack/init/{{ .RecipientItem }}
             - name: MITSTACK_KNOWN_HOSTS_FILE
-              value: /etc/mitstack/init/known_hosts
+              value: /etc/mitstack/init/{{ .KnownHostsItem }}
             - name: MITSTACK_DEPLOY_KEY_FILE
               value: /etc/mitstack/deploy-key/{{ .DeployKeyItem }}
             - name: GNUPGHOME
@@ -112,7 +112,7 @@ spec:
             sizeLimit: 16Mi
         - name: init
           configMap:
-            name: mitstack-openbao-init
+            name: {{ .ConfigMap }}
         - name: openbao-ca
           configMap:
             name: openbao-ca

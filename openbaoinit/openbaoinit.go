@@ -28,6 +28,13 @@ var job = tmpl.Must("OpenBao's init Job", jobTemplate)
 
 const InitFile = "openbao-init.asc"
 
+// The ConfigMap that carries the recipient key and GitHub's host keys, which the Talos secrets CronJobs mount too.
+const (
+	ConfigMap      = "mitstack-openbao-init"
+	RecipientItem  = "recipient.asc"
+	KnownHostsItem = "known_hosts"
+)
+
 // The write deploy key the Job pushes InitFile with, sealed into the namespace the Job runs in.
 const (
 	DeployKeyNamespace = "mitstack-node"
@@ -66,6 +73,9 @@ func Manifests(in Inputs) ([]byte, error) {
 	}
 	return tmpl.Execute(job, map[string]string{
 		"Namespace":       DeployKeyNamespace,
+		"ConfigMap":       ConfigMap,
+		"RecipientItem":   RecipientItem,
+		"KnownHostsItem":  KnownHostsItem,
 		"DeployKeySecret": DeployKeySecret,
 		"DeployKeyItem":   DeployKeyItem,
 		"Image":           in.ToolsImage,

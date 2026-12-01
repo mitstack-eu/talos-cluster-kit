@@ -51,8 +51,16 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 	if err != nil {
 		return rollout.Release{}, err
 	}
+	var escrow []components.Manifest
+	if p.Hosting != nil {
+		talosSecrets, err := components.TalosSecrets(toolsImage(), p.Hosting.Repository)
+		if err != nil {
+			return rollout.Release{}, err
+		}
+		escrow = append(escrow, talosSecrets)
+	}
 	return rollout.Release{
-		Components: slices.Concat(set.Served, set.Inline, own, signatures, telemetry, coreDNS),
+		Components: slices.Concat(set.Served, set.Inline, own, signatures, telemetry, coreDNS, escrow),
 		ToolsImage: toolsImage(),
 		RepoURL:    address,
 	}, nil

@@ -3976,15 +3976,26 @@ everything a control-plane node boots with.
 | Part | How it reaches a node |
 |---|---|
 | The machine configuration with the cluster's keys | In the builder's user data, gzipped |
-| The default set's inline manifests | Inside the machine configuration |
+| The default set's inline manifests, without their YAML comments | Inside the machine configuration |
 | The node report, the topology labeller, the cluster tokens and the cluster's Application, each rendered for one cluster | Inside the machine configuration |
 | `controlplane/scripts/build-image.sh` without its comment lines, and the gateway CA's certificate | In the builder's user data |
 | The node report's, its outside probe's, the security scan's, the labeller's and the cluster tokens' scripts | In the tools image at `tools.ScriptDir`, where each command names its script's path |
 | Each served manifest | From the gateway, which copies it out of the tools image |
-| The hosting set's inline manifests, the runner services' package caches, and the signature policy of a cluster that has a signer list | From the serving server, where the builder fetches them |
+| The hosting set's inline manifests, the runner services' package caches, and the signature policy of a cluster that has a signer list, each without its YAML comments | From the serving server, where the builder fetches them |
 | The telemetry Collector of a cluster that requires an OTLP backend | From the cluster repository, since only a release carries it |
 | The Talos secrets CronJobs of a cluster that hosts the platform | From the cluster repository, since only a release carries them |
 | The CoreDNS Deployment of a cluster in more than one location | From the cluster repository, since Talos creates its own CoreDNS first at the build |
+
+A node configuration carries each inline manifest without its YAML comments,
+because no node and no API server reads a comment. The manifest files keep
+every comment, and so do the served manifests and the release. The text inside
+a block scalar stays byte for byte the same, a script line that opens with `#`
+included. Talos trims each document before it decodes it, so a dropped comment
+that followed a block scalar gives way to `...`, YAML's document end marker,
+which keeps that scalar's last line break. `withoutComments` in
+`nodeconfig/comments.go` does this, and
+`TestPlane_CarriesEachInlineManifestOfItsSetWithoutYAMLCommentsAsTalosReadsItsFile`
+holds that each manifest decodes to the same objects without its comments.
 
 A script in the tools image costs no server any user data, because the
 gateway mirrors that image whole. A served manifest does cost some. The
@@ -4029,7 +4040,7 @@ their limit too. Every install in
 the test takes one set of the cluster's keys and one draw of every other value
 an install mints, each from a fixed seed, so the builder logs the same size on
 every run. The serving server of a cluster that hosts the platform keeps one
-size within a test process, but moved by 4 bytes between the processes
+size within a test process, but moved by 68 bytes between the processes
 measured. The test fails when any server's user data leaves less than 1,024
 bytes of the limit, and it logs each size.
 
@@ -4045,18 +4056,18 @@ of the reserve, 1,024 less 544, and a set that gzip shortens less than the
 held one takes from those.
 
 With that proof script, that signer list and the seeds' keys, the builder
-takes 30,828 bytes, 30,844 when its apps run on workers, 30,924 on a cluster
-that hosts the platform and 30,944 when it does both. The lease job and its
-empty Secret add about 190 bytes, or about 250 on a cluster that hosts the
-platform, so the largest builder, on a cluster that does both, takes 31,192.
+takes 29,080 bytes, 29,100 when its apps run on workers, 29,172 on a cluster
+that hosts the platform and 29,192 when it does both. The lease job and its
+empty Secret add about 200 bytes, or about 240 on a cluster that hosts the
+platform, so the largest builder, on a cluster that does both, takes 29,436.
 The signer list costs the builder only the address and key of the serving
 server. The
-serving server carries the policy, and takes about 10,900 bytes, or about
-31,400 on a cluster that hosts the platform. Test processes have read that
-second size at 31,363 and 31,367 bytes, so it leaves at least 1,401 bytes
+serving server carries the policy, and takes about 10,400 bytes, or about
+30,200 on a cluster that hosts the platform. Test processes have read that
+second size at 30,143 to 30,211 bytes, so it leaves at least 2,557 bytes
 free. With a one-line proof script and no signer list, as the tests in
 `controlplane/render_test.go` and `controlplane/hosting_test.go` log it, the
-builder takes about 28,000 and 28,200 bytes. Those two sizes move by up to
+builder takes about 26,200 and 26,400 bytes. Those two sizes move by up to
 about 200 bytes from one run to the next, since those tests mint new keys on
 each run instead of taking the seeds.
 

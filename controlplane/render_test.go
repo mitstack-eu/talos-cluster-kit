@@ -926,6 +926,39 @@ func TestBuilder_EveryManifestTheNodeAppliesDecodesToTheSameObjectsOnceTalosTrim
 	}
 }
 
+func TestPlane_CarriesEachInlineManifestOfItsSetWithoutYAMLCommentsAsTalosReadsItsFile(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts []func(*harness)
+	}{
+		{"a cluster", nil},
+		{"a cluster that hosts the platform", []func(*harness){hosting}},
+		{"a cluster that runs runners", []func(*harness){runners}},
+		{"a cluster that hosts the platform, runs runners and its apps on workers and ships its telemetry", []func(*harness){hosting, runners, appsOnWorkers, telemetry}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, tc.opts...)
+			h.withLoadBalancers()
+			plane, err := h.plane.WithGatewayCA()
+			require.NoError(t, err)
+			set, err := plane.BuildSet(t.Context(), testStart, "enrolment-token")
+			require.NoError(t, err)
+
+			config, err := nodeconfig.InlineManifests(set.Inline)
+
+			require.NoError(t, err)
+			carried := map[string]string{}
+			for _, doc := range testutil.Kind(testutil.Documents(t, config), "KubeInlineManifestConfig") {
+				carried[doc["name"].(string)] = doc["manifest"].(string)
+			}
+			require.Len(t, carried, len(set.Inline), "the inline manifest documents")
+			for _, m := range set.Inline {
+				assert.Empty(t, testutil.InlineFaults(t, m.Bytes, []byte(carried[m.TalosName()])), "the inline manifest %s", m.Name)
+			}
+		})
+	}
+}
+
 func TestBuilder_TheNodeFetchesEachServedManifestUnderItsNameWhereTheGatewayServesIt(t *testing.T) {
 	h := installedOnce(t)
 

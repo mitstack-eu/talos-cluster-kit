@@ -48,8 +48,8 @@ encrypted() {
   grep -q '^:pubkey enc packet:' <<< "$packets"
 }
 
-# check_message refuses anything but one armored PGP message to a public key, so the ConfigMap can carry nothing else
-# into Git.
+# check_message refuses anything but one armored PGP message opening with a session key to a public key, so a plain
+# bundle in the ConfigMap never reaches Git.
 check_message() {
   local file=$MITSTACK_SEALED_FILE
   if [ ! -s "$file" ]; then

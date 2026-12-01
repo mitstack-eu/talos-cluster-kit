@@ -39,13 +39,13 @@ fetch() {
     fail "cloning the cluster repository failed: $(answer)"
 }
 
-# encrypted is whether the file's packets are a message to a public key, read without decrypting; gpg's stderr is
-# dropped since it quotes the lines it cannot read.
+# encrypted is whether the file opens as a message to a public key, read without decrypting; gpg's stderr is dropped
+# since it quotes the lines it cannot read.
 encrypted() {
   local packets
   mkdir -m 0700 "$work/gnupg"
   packets=$(GNUPGHOME="$work/gnupg" gpg --batch --list-only --list-packets "$1" 2> /dev/null) || return 1
-  grep -q '^:pubkey enc packet:' <<< "$packets" && ! grep -q '^:\(literal data\|compressed\) packet:' <<< "$packets"
+  grep -q '^:pubkey enc packet:' <<< "$packets"
 }
 
 # check_message refuses anything but one armored PGP message to a public key, so the ConfigMap can carry nothing else

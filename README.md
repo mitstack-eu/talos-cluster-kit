@@ -4787,8 +4787,8 @@ read a Secret. The node's configuration lands only in the seal pod's memory
 volume, and the script removes it before it exits. The bundle passes straight
 from `talosctl` into gpg and never lands at all. Neither script prints a line
 of the bundle, so no log, event or termination message carries one. The push
-commits nothing but one armored PGP message to a public key, which it checks
-with gpg before it commits.
+commits nothing but one armored PGP message, which gpg must read as opening
+with a session key encrypted to a public key.
 
 Both CronJobs run every 15 minutes, the push five minutes after the seal. A
 seal that finds the message in the ConfigMap already reads nothing from its

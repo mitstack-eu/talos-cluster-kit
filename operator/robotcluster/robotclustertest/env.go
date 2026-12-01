@@ -79,6 +79,9 @@ type Env struct {
 	Sub     string
 	Params  map[string]string
 	Own     map[string]string
+	// Bindings are the outputs of each requirement the request binds, by its reference, and BoundSecrets the secrets
+	// each one hands over.
+	Bindings, BoundSecrets map[string]map[string]string
 	// NoRobotLogin sends the Hetzner connection with its Cloud token alone.
 	NoRobotLogin bool
 	// WorkerBuildHangs keeps the worker image's builder running, as a build that failed leaves it.
@@ -188,12 +191,23 @@ func (e *Env) Desired() contract.Desired {
 	if e.NoRobotLogin {
 		hetzner = map[string]string{"api_token": hetznerToken}
 	}
-	return contract.Desired{
+	secrets := map[string]map[string]string{"hetzner": hetzner, "github": {"token": githubToken, "owner": Owner}}
+	for reference, bound := range e.BoundSecrets {
+		secrets[reference] = maps.Clone(bound)
+	}
+	d := contract.Desired{
 		Identity:   contract.Identity{SubscriptionID: e.Sub},
 		Params:     maps.Clone(e.Params),
-		Secrets:    map[string]map[string]string{"hetzner": hetzner, "github": {"token": githubToken, "owner": Owner}},
+		Secrets:    secrets,
 		OwnSecrets: maps.Clone(e.Own),
 	}
+	for reference, outputs := range e.Bindings {
+		if d.Bindings == nil {
+			d.Bindings = map[string]map[string]string{}
+		}
+		d.Bindings[reference] = maps.Clone(outputs)
+	}
+	return d
 }
 
 // Plane is the control plane of the subscription, read through no API.

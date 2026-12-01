@@ -265,7 +265,9 @@ func (s *apiServer) startApprover(t *testing.T, rendered []byte) *followedContai
 	container := testutil.Field(t, pod, "containers", "0")
 	name := s.etcd + "-approver"
 	args := []string{"run", "-d", "--name", name, "--network", "container:" + s.etcd, "--read-only", "--cap-drop", "ALL",
-		"--security-opt", "no-new-privileges", "--user", fmt.Sprint(testutil.Field(t, pod, "securityContext", "runAsUser")),
+		"--security-opt", "no-new-privileges",
+		"--user", fmt.Sprint(testutil.Field(t, pod, "securityContext", "runAsUser"), ":", testutil.Field(t, pod, "securityContext", "runAsGroup")),
+		"--group-add", fmt.Sprint(testutil.Field(t, pod, "securityContext", "fsGroup")),
 		"-v", s.serviceAccount(t, namespace, testutil.Field(t, pod, "serviceAccountName").(string)) + ":" + serviceAccountDir + ":ro",
 		"-e", "KUBERNETES_SERVICE_HOST=127.0.0.1", "-e", "KUBERNETES_SERVICE_PORT=" + apiServerPort}
 	for _, env := range testutil.Field(t, container, "env").([]any) {

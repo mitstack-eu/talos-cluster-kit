@@ -122,7 +122,12 @@ func (f *fakes) commit(name, content string) {
 }
 
 func (f *fakes) file() (string, bool) {
-	out, err := exec.Command("git", "--git-dir", f.repo, "show", defaultBranch+":"+openbaoinit.InitFile).Output()
+	return f.show(openbaoinit.InitFile)
+}
+
+// show is the content of the default branch's file name, and whether the branch holds it.
+func (f *fakes) show(name string) (string, bool) {
+	out, err := exec.Command("git", "--git-dir", f.repo, "show", defaultBranch+":"+name).Output()
 	return string(out), err == nil
 }
 

@@ -3,6 +3,7 @@ package components_test
 // The hourly etcd and OpenBao snapshots a cluster bound to a backup bucket saves there, and the script each Job runs.
 
 import (
+	"cmp"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -102,10 +103,8 @@ func TestSnapshots_ASetRunningOpenBaoRendersAnHourlyEtcdAndOpenBaoJobEachUnderIt
 		env := testutil.ContainerEnv(t, container)
 		assert.Equal(t, prefix, env["MITSTACK_SNAPSHOT_PREFIX"], "%s writes under its own prefix", job)
 		assert.Equal(t, "90", env["MITSTACK_SNAPSHOT_KEEP_DAYS"], "%s deletes its snapshots older than 90 days", job)
-		assert.Equal(t, snapshotBucket, env["MITSTACK_BUCKET"], job)
-		assert.Equal(t, snapshotRegion, env["MITSTACK_BUCKET_REGION"], job)
-		assert.Equal(t, snapshotEndpoint, env["MITSTACK_BUCKET_ENDPOINT"], job)
-		assert.Equal(t, snapshotKeyDir, env["MITSTACK_BUCKET_KEY_DIR"], job)
+		assert.Equal(t, []string{snapshotBucket, snapshotRegion, snapshotEndpoint, snapshotKeyDir},
+			[]string{env["MITSTACK_BUCKET"], env["MITSTACK_BUCKET_REGION"], env["MITSTACK_BUCKET_ENDPOINT"], env["MITSTACK_BUCKET_KEY_DIR"]}, "%s reaches the bound bucket", job)
 		keyVolume := testutil.Item(t, snapshotPod(t, docs, job), "bucket-key", "volumes")
 		assert.Equal(t, components.SnapshotSecret, testutil.Field(t, keyVolume, "secret", "secretName"), "%s reads the bucket's key from the sealed Secret", job)
 		assert.Equal(t, snapshotKeyDir, testutil.Field(t, testutil.Item(t, container, "bucket-key", "volumeMounts"), "mountPath"), job)
@@ -156,15 +155,8 @@ func TestSnapshots_RefusesATargetTheJobsCannotRunWith(t *testing.T) {
 			if tc.change != nil {
 				tc.change(&target)
 			}
-			subscription, image := snapshotSubscription, testutil.ToolsImage
-			if tc.subscription != "" {
-				subscription = tc.subscription
-			}
-			if tc.image != "" {
-				image = tc.image
-			}
 
-			_, err := components.HostingServed().Snapshots(target, subscription, image)
+			_, err := components.HostingServed().Snapshots(target, cmp.Or(tc.subscription, snapshotSubscription), cmp.Or(tc.image, testutil.ToolsImage))
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.says)
@@ -177,12 +169,7 @@ func TestSnapshots_TheEtcdJobHoldsTheTalosEtcdBackupRoleAloneAndRunsOnAControlPl
 
 	pod := snapshotPod(t, docs, components.EtcdSnapshotJob)
 
-	var talos []map[string]any
-	for _, account := range testutil.Kind(docs, "ServiceAccount") {
-		if account["apiVersion"] == "talos.dev/v1alpha1" {
-			talos = append(talos, account)
-		}
-	}
+	talos := slices.DeleteFunc(testutil.Kind(docs, "ServiceAccount"), func(a map[string]any) bool { return a["apiVersion"] != "talos.dev/v1alpha1" })
 	require.Len(t, talos, 1, "the one Talos identity, the etcd Job's")
 	assert.Equal(t, components.EtcdSnapshotJob, testutil.Field(t, talos[0], "metadata", "name"))
 	assert.Equal(t, []any{"os:etcd:backup"}, testutil.Field(t, talos[0], "spec", "roles"), "the Talos identity may take a snapshot and nothing more")
@@ -220,7 +207,6 @@ func TestSnapshots_TheOpenBaoJobLogsInThroughItsOwnRoleAndOpenBaoTakesItsCallsOn
 	assert.Empty(t, testutil.Grants(t, policy, pods, "the OpenBao snapshot Job"), "the policy limits no flow of the Job itself")
 }
 
-// s3Call is one request the fake bucket received.
 type s3Call struct {
 	Method, Key, Query, Authorization, ContentSHA256 string
 }
@@ -261,20 +247,14 @@ func (b *fakeBucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		delete(b.objects, key)
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodGet && key == "" && r.URL.Query().Get("list-type") == "2":
-		b.list(w, r.URL.Query().Get("prefix"))
+		_, _ = io.WriteString(w, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ListBucketResult><Name>"+snapshotBucket+"</Name><IsTruncated>false</IsTruncated>")
+		for _, k := range b.keysLocked(r.URL.Query().Get("prefix")) {
+			_, _ = fmt.Fprintf(w, "<Contents><Key>%s</Key><Size>%d</Size></Contents>", k, len(b.objects[k]))
+		}
+		_, _ = io.WriteString(w, "</ListBucketResult>")
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
-}
-
-func (b *fakeBucket) list(w io.Writer, prefix string) {
-	var out strings.Builder
-	out.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ListBucketResult><Name>" + snapshotBucket + "</Name><IsTruncated>false</IsTruncated>")
-	for _, k := range b.keysLocked(prefix) {
-		fmt.Fprintf(&out, "<Contents><Key>%s</Key><Size>%d</Size></Contents>", k, len(b.objects[k]))
-	}
-	out.WriteString("</ListBucketResult>")
-	_, _ = io.WriteString(w, out.String())
 }
 
 func (b *fakeBucket) keys(prefix string) []string {
@@ -314,15 +294,9 @@ func fakeOpenBao(t *testing.T) *httptest.Server {
 	}))
 }
 
-type snapshotRun struct {
-	tools *testutil.Tools
-	out   string
-	err   error
-}
-
 // runSnapshot runs the script of cronJob's container with the container's own variables, but the bucket, OpenBao and
 // the mounted files pointed at fakes, and talosctl writing etcd's snapshot to the path it is given.
-func runSnapshot(t *testing.T, cronJob string, bucket *fakeBucket) snapshotRun {
+func runSnapshot(t *testing.T, cronJob string, bucket *fakeBucket) (*testutil.Tools, string, error) {
 	t.Helper()
 	container := snapshotContainer(t, snapshotDocs(t, components.HostingServed(), snapshotTarget(t)), cronJob)
 	s3 := httptest.NewTLSServer(bucket)
@@ -330,14 +304,12 @@ func runSnapshot(t *testing.T, cronJob string, bucket *fakeBucket) snapshotRun {
 	bao := fakeOpenBao(t)
 	t.Cleanup(bao.Close)
 	dir := t.TempDir()
-	ca := filepath.Join(dir, "ca.crt")
-	require.NoError(t, os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s3.Certificate().Raw}), 0o600))
-	keys := filepath.Join(dir, "bucket-key")
+	ca, keys, jwt := filepath.Join(dir, "ca.crt"), filepath.Join(dir, "bucket-key"), filepath.Join(dir, "token")
 	require.NoError(t, os.Mkdir(keys, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(keys, "accessKey"), []byte(snapshotAccessKey), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(keys, "secretKey"), []byte(snapshotSecretKey), 0o600))
-	jwt := filepath.Join(dir, "token")
-	require.NoError(t, os.WriteFile(jwt, []byte(snapshotJWT), 0o600))
+	for path, content := range map[string]string{ca: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s3.Certificate().Raw})),
+		filepath.Join(keys, "accessKey"): snapshotAccessKey, filepath.Join(keys, "secretKey"): snapshotSecretKey, jwt: snapshotJWT} {
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	}
 	tools := testutil.NewTools(t, map[string]string{"talosctl": `printf '%s' '` + etcdSnapshotBytes + `' > "${@: -1}"`})
 	var env []string
 	for name, value := range testutil.ContainerEnv(t, container) {
@@ -348,7 +320,7 @@ func runSnapshot(t *testing.T, cronJob string, bucket *fakeBucket) snapshotRun {
 	script := testutil.Field(t, container, "command", "2").(string)
 
 	out, err := testutil.RunBash(t, script, tools.Env(env...))
-	return snapshotRun{tools: tools, out: out, err: err}
+	return tools, out, err
 }
 
 func stampedKey(prefix string, at time.Time) string {
@@ -362,10 +334,10 @@ func TestSnapshotScript_SavesAnEtcdSnapshotUnderItsPrefixSignedWithTheBucketsKey
 	notOurs, otherCluster := prefix+"restore-before-upgrade.db", stampedKey("etcd/sub_0b10c4d1e2f3/", now.Add(-200*day))
 	bucket := newBucket(expired, kept, notOurs, otherCluster)
 
-	run := runSnapshot(t, components.EtcdSnapshotJob, bucket)
+	tools, out, err := runSnapshot(t, components.EtcdSnapshotJob, bucket)
 
-	require.NoError(t, run.err, run.out)
-	calls := run.tools.Calls(t)
+	require.NoError(t, err, out)
+	calls := tools.Calls(t)
 	require.Len(t, calls, 1, "talosctl is called once: %v", calls)
 	assert.Regexp(t, `^talosctl -n 10\.0\.0\.2 etcd snapshot /\S+$`, calls[0], "talosctl asks the etcd member of the node the pod runs on")
 	held := bucket.keys(prefix)
@@ -386,23 +358,23 @@ func TestSnapshotScript_SavesAnEtcdSnapshotUnderItsPrefixSignedWithTheBucketsKey
 	require.Len(t, deletes, 1, "only the expired snapshot is deleted")
 	assert.Equal(t, expired, deletes[0].Key)
 	assert.Empty(t, deletes[0].Query, "a plain delete, which the bucket's versioning keeps as a hidden version")
-	assert.NotContains(t, run.out, snapshotSecretKey, "the script logged the bucket's secret key")
+	assert.NotContains(t, out, snapshotSecretKey, "the script logged the bucket's secret key")
 }
 
 func TestSnapshotScript_SavesAnOpenBaoRaftSnapshotThroughItsKubernetesLoginAndLogsNoKeyOrToken(t *testing.T) {
 	prefix := "openbao/" + snapshotSubscription + "/"
 	bucket := newBucket()
 
-	run := runSnapshot(t, components.OpenBaoSnapshotJob, bucket)
+	tools, out, err := runSnapshot(t, components.OpenBaoSnapshotJob, bucket)
 
-	require.NoError(t, run.err, run.out)
+	require.NoError(t, err, out)
 	held := bucket.keys(prefix)
 	require.Len(t, held, 1, "the one snapshot saved")
 	assert.Regexp(t, `^`+prefix+`[0-9]{8}T[0-9]{6}Z\.snapshot$`, held[0])
 	assert.Equal(t, openBaoSnapshotBytes, bucket.objects[held[0]], "the raft snapshot OpenBao answered to its login's token")
-	assert.Empty(t, run.tools.Calls(t), "the OpenBao Job asks Talos nothing")
+	assert.Empty(t, tools.Calls(t), "the OpenBao Job asks Talos nothing")
 	for _, secret := range []string{snapshotSecretKey, snapshotJWT, snapshotToken} {
-		assert.NotContains(t, run.out, secret, "the script logged a secret")
+		assert.NotContains(t, out, secret, "the script logged a secret")
 	}
 }
 
@@ -412,11 +384,11 @@ func TestSnapshotScript_FailsNamingTheBucketsAnswerWhenTheBucketRefusesTheWriteA
 	bucket := newBucket(expired)
 	bucket.refuse = true
 
-	run := runSnapshot(t, components.EtcdSnapshotJob, bucket)
+	_, out, err := runSnapshot(t, components.EtcdSnapshotJob, bucket)
 
-	require.Error(t, run.err, "a refused write fails the Job, which the node report then names")
-	assert.Regexp(t, `the bucket answered 403 to PUT `+prefix+`[0-9]{8}T[0-9]{6}Z\.snapshot: AccessDenied`, run.out,
+	require.Error(t, err, "a refused write fails the Job, which the node report then names")
+	assert.Regexp(t, `the bucket answered 403 to PUT `+prefix+`[0-9]{8}T[0-9]{6}Z\.snapshot: AccessDenied`, out,
 		"the end of the log, which is the failed pod's message, names the bucket's answer")
 	assert.Equal(t, []string{expired}, bucket.keys(prefix), "no snapshot is deleted while none could be saved")
-	assert.NotContains(t, run.out, snapshotSecretKey)
+	assert.NotContains(t, out, snapshotSecretKey)
 }

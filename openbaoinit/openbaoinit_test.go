@@ -291,11 +291,6 @@ func TestInit_CommitsTheKeysAsPGPMessagesBeforeAnyRequestCarriesTheRootTokenThen
 	writer, err := json.Marshal(map[string]string{"policy": "path \"kv/data/apps/" + namespace + "/*\" {\n  capabilities = [\"create\", \"read\", \"update\"]\n}\n" +
 		"path \"kv/metadata/apps/" + namespace + "/*\" {\n  capabilities = [\"create\", \"read\", \"update\"]\n}\n"})
 	require.NoError(t, err)
-	snapshot, err := json.Marshal(map[string]string{"policy": "path \"sys/storage/raft/snapshot\" {\n  capabilities = [\"read\"]\n}\n"})
-	require.NoError(t, err)
-	snapshotRole, err := json.Marshal(map[string]any{"bound_service_account_names": []string{components.OpenBaoSnapshotJob},
-		"bound_service_account_namespaces": []string{components.SnapshotNamespace}, "token_policies": []string{components.OpenBaoSnapshotRole}, "token_ttl": "5m"})
-	require.NoError(t, err)
 	assert.Equal(t, []string{
 		"GET /v1/sys/mounts ",
 		`POST /v1/sys/mounts/kv {"type":"kv","options":{"version":"2"}}`,
@@ -307,8 +302,9 @@ func TestInit_CommitsTheKeysAsPGPMessagesBeforeAnyRequestCarriesTheRootTokenThen
 		"POST /v1/sys/policies/acl/app-secrets-writer " + string(writer),
 		`POST /v1/auth/kubernetes/role/app-secrets-reader {"bound_service_account_names":["app-secrets-reader"],"bound_service_account_namespaces":["app-*"],"token_policies":["app-secrets-reader"],"token_ttl":"15m"}`,
 		`POST /v1/auth/kubernetes/role/app-secrets-writer {"bound_service_account_names":["app-secrets-writer"],"bound_service_account_namespaces":["app-*"],"token_policies":["app-secrets-writer"],"token_ttl":"5m"}`,
-		"POST /v1/sys/policies/acl/" + components.OpenBaoSnapshotRole + " " + string(snapshot),
-		"POST /v1/auth/kubernetes/role/" + components.OpenBaoSnapshotRole + " " + string(snapshotRole),
+		"POST /v1/sys/policies/acl/" + components.OpenBaoSnapshotRole + ` {"policy":"path \"sys/storage/raft/snapshot\" {\n  capabilities = [\"read\"]\n}\n"}`,
+		"POST /v1/auth/kubernetes/role/" + components.OpenBaoSnapshotRole + ` {"bound_service_account_names":["` + components.OpenBaoSnapshotJob +
+			`"],"bound_service_account_namespaces":["` + components.SnapshotNamespace + `"],"token_policies":["cluster-snapshot"],"token_ttl":"5m"}`,
 	}, setUp, "the setup sent these requests with the root token, the last two letting the snapshot Job read a raft snapshot alone")
 }
 

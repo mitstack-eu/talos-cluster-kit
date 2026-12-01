@@ -73,7 +73,7 @@ type commentScanner struct {
 	parent  int  // the indentation a block scalar's lines exceed
 	content int  // the indentation of a block scalar's lines, or -1 until its first line that is not blank
 	keep    bool // whether that block scalar keeps its trailing line breaks
-	inBlock bool // whether the last line kept that is not blank belongs to a block scalar
+	inBlock bool // whether the last line kept that is not blank belongs to a block scalar or opens one
 	dropped bool // whether a comment line was dropped after that line
 }
 
@@ -122,7 +122,7 @@ func (s *commentScanner) line(out *strings.Builder, line string) {
 		line = strings.TrimRight(body[:cut], " \t") + line[len(body):]
 	}
 	out.WriteString(line)
-	s.inBlock, s.dropped = false, false
+	s.inBlock, s.dropped = s.block, false
 }
 
 // end closes a document, with the end marker where a dropped comment kept its last block scalar whole.

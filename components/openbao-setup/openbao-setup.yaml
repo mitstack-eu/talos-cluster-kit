@@ -122,9 +122,9 @@ spec:
                 - name: MITSTACK_REPOSITORY_URL
                   value: {{ printf "%q" .RepositoryURL }}
                 - name: MITSTACK_RECIPIENT_FILE
-                  value: /etc/mitstack/init/recipient.asc
+                  value: /etc/mitstack/init/{{ .RecipientItem }}
                 - name: MITSTACK_KNOWN_HOSTS_FILE
-                  value: /etc/mitstack/init/known_hosts
+                  value: /etc/mitstack/init/{{ .KnownHostsItem }}
                 - name: MITSTACK_DEPLOY_KEY_FILE
                   value: /etc/mitstack/deploy-key/{{ .DeployKeyItem }}
                 - name: MITSTACK_ROOT_TOKEN_PATH
@@ -176,7 +176,7 @@ spec:
                 sizeLimit: 16Mi
             - name: init
               configMap:
-                name: mitstack-openbao-init
+                name: {{ .InitConfigMap }}
             - name: openbao-ca
               configMap:
                 name: openbao-ca

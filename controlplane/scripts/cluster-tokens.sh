@@ -74,7 +74,8 @@ post_once() {
 }
 
 # retry_options fills the array named $1 with curl's options to start a call again every $retry_pause seconds after no
-# answer or a passing refusal, a 408, a 429 or a 5xx, and to start none past $retry_within seconds into the run.
+# answer or a passing refusal, a 408, 429, 500, 502, 503 or 504, and to start none past $retry_within seconds
+# into the run.
 retry_options() {
   local -n options=$1
   local window=$((retry_within - SECONDS - retry_pause))
@@ -266,7 +267,7 @@ lease() {
 }
 
 # set_day_long_ttl <CronJob> gives each finished Job of the CronJob in mitstack-node without a TTL the one-day TTL its
-# template now sets, so a run an older release left goes a day after it finished, as a new run does.
+# template sets, so a run an older release left goes a day after it finished, as a new run does.
 set_day_long_ttl() {
   local status names name verb allowed refused=""
   # The right to list and patch arrives in its own manifest, which can land after this script's update, so a run asks first.

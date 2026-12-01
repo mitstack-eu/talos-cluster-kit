@@ -62,6 +62,10 @@ var defaultFiles embed.FS
 
 const LocalPathVolume = "local-path-provisioner"
 
+// databasePeersAccessName is served apart from the inline mesh policies, since without it no peer policy is written
+// and a database's own instances stay refused on 8000.
+const databasePeersAccessName = "mitstack-database-peers-access"
+
 func Default() Set {
 	return Set{
 		Versions: PinnedVersions,
@@ -79,8 +83,8 @@ func Default() Set {
 			defaultManifest("mitstack-mesh-probe", "mesh/probe.yaml"),
 			defaultManifest("mitstack-ambient-probes", "mesh/probes.yaml"),
 			defaultManifest("mitstack-mesh-argocd", "mesh/argocd.yaml"),
-			defaultManifest("mitstack-mesh-cloudnative-pg", "mesh/cloudnative-pg.yaml"),
 			defaultManifest("mitstack-generate-database-peers", "admission/policies/mitstack-generate-database-peers.yaml"),
+			defaultManifest(databasePeersAccessName, "mesh/database-peers-access.yaml"),
 			defaultManifest(reportFinishedJobsName, "finished-jobs/report.yaml"),
 		},
 		Inline: []Manifest{
@@ -92,6 +96,7 @@ func Default() Set {
 			defaultManifest("local-path-provisioner-namespace", "local-path-provisioner/namespace.yaml"),
 			defaultManifest("mitstack-local-path-flows", "local-path-provisioner/flows.yaml"),
 			defaultManifest("mitstack-strict-mtls", "mesh/strict-mtls.yaml"),
+			defaultManifest("mitstack-mesh-cloudnative-pg", "mesh/cloudnative-pg.yaml"),
 			defaultManifest("mitstack-require-mesh", "admission/policies/mitstack-require-mesh.yaml"),
 			defaultManifest("mitstack-require-strict-mtls", "admission/policies/mitstack-require-strict-mtls.yaml"),
 			defaultManifest("mitstack-disallow-host-path", "admission/policies/mitstack-disallow-host-path.yaml"),

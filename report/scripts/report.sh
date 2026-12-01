@@ -50,7 +50,8 @@ post_seconds=20
 # seconds after no answer or a passing refusal, starting no attempt that could end past it.
 budget=$((9 * (limit + 5) + 5 + 5 + post_seconds))
 post_pause=5
-# The TTL step after the post starts only while its call and the kill grace fit what is left of the budget.
+# The TTL step after the post starts only while its question and its patch, each with its kill grace, fit what is left of
+# the budget.
 ttl_seconds=5
 readonly report_cronjob=mitstack-node-report day_long_ttl='{"spec":{"ttlSecondsAfterFinished":86400}}'
 # The sweep's fourteen GitHub calls at most, one list of groups, three pages and ten removals, of five seconds each fit its five limits.
@@ -1428,7 +1429,7 @@ main() {
   set_day_long_ttl
 }
 
-# set_day_long_ttl gives each finished Job of the report's own CronJob without a TTL the one-day TTL its template now
+# set_day_long_ttl gives each finished Job of the report's own CronJob without a TTL the one-day TTL its template
 # sets, found in the workload read the report already made, so a run an older release left goes a day after it
 # finished, as a new run does.
 set_day_long_ttl() {

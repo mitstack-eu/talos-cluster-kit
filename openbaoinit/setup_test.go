@@ -305,8 +305,8 @@ func TestSetup_WithTheSealedRootTokenWritesTheRoleReplacesTheRootPartKeepsTheRec
 		"POST auth/kubernetes/role/" + openbaoinit.SetupRole,
 		"POST auth/token/create-orphan",
 	}, held(calls, "root"), "the old root token checked itself, wrote the setup policy and role, and minted its successor alone")
-	assert.Equal(t, []string{"GET auth/token/lookup-self", "POST auth/token/revoke-orphan"}, held(calls, "fresh"),
-		"the fresh root token checked itself, then revoked the old one")
+	assert.Equal(t, []string{"GET auth/token/lookup-self", "POST auth/token/revoke-orphan", "GET auth/token/lookup-self"}, held(calls, "fresh"),
+		"the fresh root token checked itself, revoked the old one, then checked it outlived the old one")
 	for _, c := range calls {
 		switch {
 		case c.holder == "root" && c.path == "/v1/sys/policies/acl/"+openbaoinit.SetupRole:

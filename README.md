@@ -2416,7 +2416,7 @@ which only Kubernetes' most permissive Pod Security level, privileged, allows.
 | `default` in `istio-system` | The mesh-wide PeerAuthentication in `STRICT` mode, so a pod refuses any call that presents no workload certificate | `components/mesh/strict-mtls.yaml` |
 | `mitstack-ambient-probes` | A Cilium policy that admits the kubelet's health probes into every pod. The CNI agent rewrites their source to `169.254.7.127`, so ztunnel can let them past, and Cilium would otherwise drop that address in a default-deny namespace | `components/mesh/probes.yaml` |
 | `mitstack-database-instance-ports` | An Istio AuthorizationPolicy that keeps everyone off the ports of a Postgres instance other than 5432 and 8000, and the node report off every port but 8000. Port 8000 is where the instance manager, the CloudNativePG process inside each Postgres pod, answers | `components/mesh/cloudnative-pg.yaml` |
-| `mitstack-database-instance-callers` | An Istio AuthorizationPolicy that admits any caller to 5432 of a Postgres instance and only the CloudNativePG operator and the node report to 8000. Istio admits a call that one ALLOW policy of the pod matches, so the policy below adds an instance's own siblings | `components/mesh/cloudnative-pg.yaml` |
+| `mitstack-database-instance-callers` | An Istio AuthorizationPolicy that admits any caller to 5432 of a Postgres instance and only the CloudNativePG operator and the node report to 8000. Istio admits a call that one ALLOW policy of the pod matches, so the policy below adds an instance's own siblings. It syncs in Argo CD wave -1, one wave before `mitstack-database-instance-ports`, because that DENY no longer names who may call 8000 and Argo CD v3.5.5 applies the objects of one kind in one wave at the same time. Argo CD starts the next wave without waiting for istiod to push this policy to ztunnel. A window therefore remains only if that push takes longer than the 2 seconds Argo CD waits between waves, which is the v3.5.5 default and which the kit does not change. That window is unmeasured. A stated limit: an app whose own repository runs a CloudNativePG Cluster in its own namespace can admit callers to that Cluster's port 8000, though to no other database's | `components/mesh/cloudnative-pg.yaml` |
 | `mitstack-database-peers-<cluster>` | The AuthorizationPolicy the Kyverno policy `mitstack-generate-database-peers` writes in each database's namespace for its CloudNativePG Cluster. It admits that Cluster's own instances, which run under the service account named after the Cluster, to 8000 of each other, since an instance calls its siblings' instance managers there. The instances of another database stay refused | `components/admission/policies/mitstack-generate-database-peers.yaml` |
 | `mitstack-kyverno-database-peers` | A ClusterRole that joins Kyverno's background controller, the part of Kyverno that writes what a generating policy generates, and lets it write those AuthorizationPolicies and read CloudNativePG Clusters | `components/mesh/database-peers-access.yaml` |
 | `mitstack-kyverno-database-reports` | A ClusterRole that joins Kyverno's reports controller and lets it read CloudNativePG Clusters. Kyverno marks a generating policy ready only once that controller may read what the policy matches | `components/mesh/database-peers-access.yaml` |
@@ -4710,8 +4710,11 @@ Argo CD applies. It runs once per sync of a component:
    component's last document. A later wave would start only once every object
    reads Healthy, so an object that a dropped field keeps unhealthy, such as a
    DaemonSet whose pods are refused, would never be handed over. An object of
-   an earlier wave still has to read Healthy before the Job's wave starts, and
-   no component of either set names a wave. The sync succeeds only once the Job
+   an earlier wave still has to read Healthy before the Job's wave starts. Only
+   the two finished-jobs manifests and `mitstack-mesh-cloudnative-pg` name a
+   wave. The latter names one for its AuthorizationPolicy
+   `mitstack-database-instance-callers`, which has no health check in Argo CD
+   v3.5.5, so Argo CD counts it as done once it is applied. The sync succeeds only once the Job
    succeeded.
 3. The Job runs `rollout/scripts/handover.sh` from the release's tools image,
    under the service account of Argo CD's application controller. That account

@@ -3995,7 +3995,19 @@ that followed a block scalar gives way to `...`, YAML's document end marker,
 which keeps that scalar's last line break. `withoutComments` in
 `nodeconfig/comments.go` does this, and
 `TestPlane_CarriesEachInlineManifestOfItsSetWithoutYAMLCommentsAsTalosReadsItsFile`
-holds that each manifest decodes to the same objects without its comments.
+holds that each manifest the kit carries inline loses every comment and decodes
+to the same objects.
+
+The render checks each stripped manifest before a node configuration carries
+it, because the stripper reads YAML line by line rather than parsing it.
+`carried` decodes the original and the stripped text document by document, the
+way Talos's `SetYAML` reads them, and compares the JSON each document becomes.
+When any document differs, or the stripped text does not parse, the node
+configuration carries the original whole, comments included. A stripper defect
+then costs room in the user data and never changes a value. A render error
+would instead give a running cluster's Update a new way to fail over a comment.
+The check adds about 12 milliseconds to a render of the largest set, 28
+manifests of about 143,000 bytes.
 
 A script in the tools image costs no server any user data, because the
 gateway mirrors that image whole. A served manifest does cost some. The

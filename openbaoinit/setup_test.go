@@ -472,6 +472,38 @@ func TestSetup_ASealedTokenOpenBaoRefusesWhileNoRunReplacedTheInitFileFailsAndKe
 	assert.Empty(t, f.mintedSoFar(), "the setup Job minted a root token")
 }
 
+// setupJobEmail is the author the setup Job commits as.
+const setupJobEmail = "openbao-setup@mitstack.dev"
+
+func TestSetup_AnInitFileAPersonReplacedAfterTheSealedFileHasTheJobAdoptTheSealedTokenAsOnAnyRun(t *testing.T) {
+	_, recipient := testutil.Recipient(t)
+	f := adoptingStore(t)
+	f.commit(openbaoinit.InitFile, "OpenBao root token:\n"+pgpMessage(t, fakeRootToken)+recoveryHeading+"\n"+pgpMessage(t, fakeRecoveryKey))
+
+	out, err := f.runSetup(t, recipient)
+
+	require.NoError(t, err, out)
+	minted := f.mintedSoFar()
+	require.Len(t, minted, 1, "the root tokens the setup Job minted")
+	assert.False(t, f.revoked(minted[0]), "the fresh root token the init file opens was revoked")
+	assert.True(t, f.revoked(fakeRootToken), "the sealed root token is still valid")
+	file, _ := f.file()
+	assert.Equal(t, []string{minted[0], fakeRecoveryKey}, testutil.RecipientDecryptions(t, file), "the init file the setup Job left")
+}
+
+func TestSetup_AFreshRootTokenThatFallsWithTheSealedOneFailsSayingTheRecoveryKeyMintsTheNext(t *testing.T) {
+	_, recipient := testutil.Recipient(t)
+	f := adoptingStore(t)
+	f.revokeCascades = true
+
+	out, err := f.runSetup(t, recipient)
+
+	require.Error(t, err, "the setup Job exited 0 with no working root token:\n%s", out)
+	assert.Contains(t, out, "recovery key", "the failure says what mints the next root token")
+	_, sealed := f.show(openbaoinit.RootTokenFile)
+	assert.True(t, sealed, "the sealed file was removed")
+}
+
 func TestSetup_ASealedFileTheJobCannotUseFailsNamingItAndWritesNothing(t *testing.T) {
 	_, recipient := testutil.Recipient(t)
 	cases := map[string]struct {
@@ -520,7 +552,7 @@ func TestSetup_ASealedTokenAnEarlierRunRevokedHasTheSealedFileRemovedAndTheDecla
 	policies, roles := declaredState(t)
 	f.policies[openbaoinit.SetupRole], f.roles[openbaoinit.SetupRole] = policies[openbaoinit.SetupRole], roles[openbaoinit.SetupRole]
 	f.tokens[fakeRootToken].revoked = true
-	f.commit(openbaoinit.InitFile, "OpenBao root token:\n"+pgpMessage(t, "s.fresh-root-token-0123456789")+recoveryHeading+"\n"+pgpMessage(t, fakeRecoveryKey))
+	f.commitBy(setupJobEmail, openbaoinit.InitFile, "OpenBao root token:\n"+pgpMessage(t, "s.fresh-root-token-0123456789")+recoveryHeading+"\n"+pgpMessage(t, fakeRecoveryKey))
 	earlier, _ := f.file()
 
 	out, err := f.runSetup(t, recipient)

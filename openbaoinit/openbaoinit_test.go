@@ -77,6 +77,8 @@ type fakes struct {
 	// mintsChild and mintsTTL give each token create-orphan mints a parent or an expiry, as OpenBao is not proven not to.
 	mintsChild bool
 	mintsTTL   int
+	// revokeCascades has revoke-orphan revoke each minted token with the one it names, as OpenBao is not proven not to.
+	revokeCascades bool
 	// loginRefusal is the status OpenBao answers a login it cannot serve with.
 	loginRefusal int
 	bao          *httptest.Server
@@ -117,12 +119,17 @@ func git(t *testing.T, dir string, args ...string) string {
 // commit puts a file on the repository's default branch as another writer would.
 func (f *fakes) commit(name, content string) {
 	f.t.Helper()
+	f.commitBy("test@example.com", name, content)
+}
+
+func (f *fakes) commitBy(email, name, content string) {
+	f.t.Helper()
 	work := f.t.TempDir()
 	git(f.t, work, "clone", "--quiet", f.repo, ".")
 	require.NoError(f.t, os.MkdirAll(filepath.Dir(filepath.Join(work, name)), 0o755))
 	require.NoError(f.t, os.WriteFile(filepath.Join(work, name), []byte(content), 0o644))
 	git(f.t, work, "add", name)
-	git(f.t, work, "commit", "--quiet", "-m", "Add "+name)
+	git(f.t, work, "-c", "user.email="+email, "commit", "--quiet", "-m", "Add "+name)
 	git(f.t, work, "push", "--quiet", "origin", "HEAD:"+defaultBranch)
 }
 
@@ -260,6 +267,9 @@ func (f *fakes) serveAuthorised(w http.ResponseWriter, c call, token *fakeToken)
 		require.NoError(f.t, json.Unmarshal([]byte(c.body), &req), "the body of %s %s", c.method, c.path)
 		if revoked, ok := f.tokens[req.Token]; ok {
 			revoked.revoked = true
+		}
+		for _, minted := range f.minted {
+			f.tokens[minted].revoked = f.tokens[minted].revoked || f.revokeCascades
 		}
 		w.WriteHeader(http.StatusNoContent)
 	case c.method == http.MethodPost && path == "auth/token/revoke-self":

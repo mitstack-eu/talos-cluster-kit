@@ -4878,10 +4878,12 @@ writes it.
 This section is for you if you change a policy or role OpenBao holds, or run a
 cluster whose OpenBao an earlier kit release initialised. A kit release
 changes OpenBao's policies and roles on a running cluster through the CronJob
-`mitstack-openbao-setup`, OpenBao's setup Job. It logs in as its own service
-account, so no token that holds every right in the store stays in the cluster.
-It holds a root token only once, on a store a kit release before 0.171.0
-initialised, as [How an earlier store gets the setup role](#how-an-earlier-store-gets-the-setup-role)
+`mitstack-openbao-setup`, OpenBao's setup Job, which Kubernetes starts every
+hour. A store here means one cluster's OpenBao and everything it holds. The
+Job logs in with its Kubernetes service account's token, so no root token,
+OpenBao's token with every right, stays in the cluster. Its own role is still
+root in effect, as the policy below explains. It holds a root token only once,
+on a store a kit release before 0.171.0 initialised, as [How an earlier store gets the setup role](#how-an-earlier-store-gets-the-setup-role)
 explains.
 
 The kit's file `openbaoinit/declared.json` declares each policy, by its paths
@@ -4938,8 +4940,9 @@ Only the kit's own Jobs run in that namespace.
 
 A store that a kit release before 0.171.0 initialised holds no `cluster-setup`
 role. The Job's login fails there, so it reads and writes nothing, and it ends
-naming OpenBao's answer and the owner's step. The CronJob carries the
-subscription's label, so its failed run shows in the node report's
+naming OpenBao's answer and the owner's step. The CronJob carries the label
+`mitstack.dev/subscription`, which the node report reads, so its failed run
+shows in the node report's
 `scheduledJobs` member, which [What the node report carries](#what-the-node-report-carries)
 describes.
 
@@ -4952,8 +4955,9 @@ that opens one.
 1. In the clone of the cluster repository, the owner decrypts the root token
    from `openbao-init.asc` and seals it to the cluster's Sealed Secrets
    certificate, which the repository holds as `sealed-secrets.crt`. The awk
-   step keeps the file's first PGP message, the root token's, and drops the
-   recovery key's. The token passes from gpg to `cmd/openbao-seal-root`
+   step skips the file's first line, the heading `OpenBao root token:`, and
+   stops at the heading `OpenBao recovery key:`, so gpg reads only the root
+   token's PGP message. The token passes from gpg to `cmd/openbao-seal-root`
    through a pipe, so it never reaches a file, the shell's history or the
    process list. With the kit cloned at `~/talos-cluster-kit`, the command is:
 
@@ -4986,24 +4990,30 @@ in this order:
 6. It removes `cluster/openbao-root-token.yaml`, logs in through its role and
    writes the declared set.
 
-The fresh token goes into `openbao-init.asc` before the old one is revoked.
-So a failure before step 5 leaves the file opening a token OpenBao took: the
-old one until the commit in step 4 lands, and the fresh one after. When a run
-stops after step 2 and its commit has not landed, the Job
-revokes the fresh token on its way out, since no file records it. When it
+The steps below refer to the adoption's numbered list just above.
+
+The fresh token goes into `openbao-init.asc` before the old one is revoked. A
+run that fails in steps 2 to 4 leaves the file opening the old token, which
+OpenBao still takes, and a run that fails in step 5 leaves it opening the
+fresh one. When a run stops after step 2 and its commit has not landed, the
+Job revokes the fresh token on its way out, since no file records it. When it
 cannot read the cluster repository to tell whether the commit landed, it
 keeps the fresh token and says so. A pod that is killed outright, with no
 chance to run that last step, leaves the fresh token valid with no record.
 The Job's `backoffLimit` of 0 means Kubernetes starts no second pod in the
 same run, so one run mints at most one fresh token.
 
-A run that fails at step 5 or 6 leaves the sealed file in the repository. The
+A run that fails in step 5 or 6 leaves the sealed file in the repository. The
 next run sees that `openbao-init.asc` changed in a commit after the sealed
-file's, so it revokes the old token, if OpenBao still takes it, and removes
-the sealed file, without minting another token. That OpenBao 2.7.1 keeps an
-orphan valid once the token that minted it is revoked is unproven. If the
-check in step 5 finds the fresh token stopped working, the Job stops and says
-that a new root token now needs the recovery key.
+file's. It then revokes the old token, if OpenBao still takes it, and removes
+the sealed file, without minting another token. The Job takes any such commit
+as its own, so a person who re-encrypts `openbao-init.asc` by hand after
+sealing the token has the next run revoke that token too.
+
+Whether OpenBao 2.7.1 keeps an orphan valid once the token that minted it is
+revoked is unproven. If the check in step 5 finds the fresh token stopped
+working, `openbao-init.asc` opens a token OpenBao no longer takes. The Job
+then stops and says that a new root token needs the recovery key.
 
 | What the Job meets | What it does |
 |---|---|

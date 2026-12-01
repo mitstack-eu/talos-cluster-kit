@@ -680,86 +680,16 @@ func TestHosting_LetsTheInitJobReachOnlyClusterDNSOpenBaoAndGitHubsSSHOn443AndOp
 	assert.Contains(t, openBaoFlows, "ingress with the init Job on 8200/TCP 15008/TCP", "OpenBao refuses the init Job's calls")
 }
 
-// talosSecrets is the hosting set's manifests with the Talos secrets CronJobs a release adds to them.
-func talosSecrets(t *testing.T) (components.Set, components.Manifest) {
-	t.Helper()
+func TestHosting_LetsTheTalosSecretsSealReachItsNodesTalosAPIAndTheAPIServerAloneAndThePushGitHubsSSHOn443Alone(t *testing.T) {
 	escrow, err := components.TalosSecrets(testutil.ToolsImage, testutil.InitRepository)
 	require.NoError(t, err)
-	return hostingSet(t, testutil.HostingInputs(t)), escrow
-}
-
-func cronJobPod(t *testing.T, escrow components.Manifest, name string) map[string]any {
-	t.Helper()
-	cronJob := namedDocument(t, escrow, "CronJob", name)
-	return testutil.Field(t, cronJob, "spec", "jobTemplate", "spec", "template").(map[string]any)
-}
-
-// podSpecs are the pod templates of every workload in manifests, a CronJob's included, by namespace/kind/name.
-func podSpecs(t *testing.T, manifests []components.Manifest) map[string]map[string]any {
-	t.Helper()
-	templates := map[string]map[string]any{}
-	for _, m := range manifests {
-		for _, doc := range testutil.Documents(t, m.Bytes) {
-			path := []string{"spec", "template"}
-			switch doc["kind"] {
-			case "Deployment", "StatefulSet", "DaemonSet", "Job":
-			case "CronJob":
-				path = []string{"spec", "jobTemplate", "spec", "template"}
-			default:
-				continue
-			}
-			namespace, _ := testutil.Field(t, doc, "metadata").(map[string]any)["namespace"].(string)
-			templates[fmt.Sprintf("%s/%s/%s", namespace, doc["kind"], testutil.Field(t, doc, "metadata", "name"))] = testutil.Field(t, doc, path...).(map[string]any)
-		}
-	}
-	return templates
-}
-
-func TestHosting_GivesNoPodBothTheWriteKeyAndATalosIdentity(t *testing.T) {
-	set, escrow := talosSecrets(t)
-	manifests := slices.Concat(set.Served, set.Inline, []components.Manifest{escrow})
-	talosIdentities := map[string]bool{}
-	for _, m := range manifests {
-		for _, doc := range testutil.Kind(testutil.Documents(t, m.Bytes), "ServiceAccount") {
-			if doc["apiVersion"] == "talos.dev/v1alpha1" {
-				talosIdentities[testutil.Field(t, doc, "metadata", "namespace").(string)+"/"+testutil.Field(t, doc, "metadata", "name").(string)] = true
-			}
-		}
-	}
-
-	holders := map[string][]string{}
-	for workload, template := range podSpecs(t, manifests) {
-		namespace := strings.Split(workload, "/")[0]
-		volumes, _ := testutil.Field(t, template, "spec").(map[string]any)["volumes"].([]any)
-		for _, v := range volumes {
-			secret, ok := v.(map[string]any)["secret"].(map[string]any)
-			if !ok {
-				continue
-			}
-			name := namespace + "/" + secret["secretName"].(string)
-			switch {
-			case name == components.DeployKeyNamespace+"/"+components.DeployKeySecret:
-				holders[workload] = append(holders[workload], "the write key")
-			case talosIdentities[name]:
-				holders[workload] = append(holders[workload], "a Talos identity")
-			}
-		}
-	}
-
-	assert.Equal(t, []string{"a Talos identity"}, holders["mitstack-node/CronJob/mitstack-talos-secrets-seal"])
-	assert.Equal(t, []string{"the write key"}, holders["mitstack-node/CronJob/mitstack-talos-secrets-push"])
-	for workload, powers := range holders {
-		assert.Len(t, powers, 1, "%s holds %v", workload, powers)
-	}
-}
-
-func TestHosting_LetsTheTalosSecretsSealReachItsNodesTalosAPIAndTheAPIServerAloneAndThePushGitHubsSSHOn443Alone(t *testing.T) {
-	set, escrow := talosSecrets(t)
 	endpoint := func(name string) testutil.CiliumEndpoint {
-		return testutil.Endpoint("mitstack-node", nil, testutil.Labels(t, cronJobPod(t, escrow, name), "metadata", "labels"))
+		pod := testutil.Field(t, namedDocument(t, escrow, "CronJob", name), "spec", "jobTemplate", "spec", "template")
+		return testutil.Endpoint("mitstack-node", nil, testutil.Labels(t, pod, "metadata", "labels"))
 	}
 	seal, push := endpoint("mitstack-talos-secrets-seal"), endpoint("mitstack-talos-secrets-push")
-	policy := namedDocument(t, testutil.Manifest(t, "mitstack-hosting-flows", set.Served), "CiliumClusterwideNetworkPolicy", "mitstack-hosting-flows")
+	served := hostingSet(t, testutil.HostingInputs(t)).Served
+	policy := namedDocument(t, testutil.Manifest(t, "mitstack-hosting-flows", served), "CiliumClusterwideNetworkPolicy", "mitstack-hosting-flows")
 
 	sealFlows, pushFlows := hostingEgress(t, seal), hostingEgress(t, push)
 

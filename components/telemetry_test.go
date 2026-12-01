@@ -72,6 +72,7 @@ func TestTelemetryCollector_RendersTheEventsLogsAndKubeletReceivers(t *testing.T
 	assert.Equal(t, "https://${env:K8S_NODE_IP}:10250", testutil.Field(t, node, "receivers", "kubelet_stats", "endpoint"), "the node's own kubelet")
 	assert.Equal(t, "serviceAccount", testutil.Field(t, node, "receivers", "kubelet_stats", "auth_type"))
 	assert.Nil(t, testutil.Field(t, node, "receivers", "kubelet_stats", "insecure_skip_verify"), "the kubelet's certificate stays verified")
+	assert.Nil(t, testutil.Field(t, node, "receivers", "kubelet_stats", "ca_file"), "the kubelet's certificate is verified against the cluster's authority alone")
 	assert.Equal(t, []any{map[string]any{"name": "events", "group": "events.k8s.io", "mode": "watch"}},
 		testutil.Field(t, cluster, "receivers", "k8s_objects", "objects"), "the events the cluster copy watches")
 	assert.Equal(t, []any{"file_log"}, testutil.Field(t, node, "service", "pipelines", "logs", "receivers"))

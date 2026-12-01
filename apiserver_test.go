@@ -5,17 +5,27 @@
 package talosclusterkit
 
 import (
+	"bufio"
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
+	"io"
 	"maps"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -173,6 +183,186 @@ func TestAPIServer_OnlyTheLeaseJobMayReadOrPatchThePushTokenSecretUnderTheRender
 	}
 }
 
+// talosNodeRequests lets each node create certificate signing requests, as Talos binds the role on every cluster.
+const talosNodeRequests = `{apiVersion: rbac.authorization.k8s.io/v1, kind: ClusterRoleBinding, metadata: {name: system-bootstrap-node-bootstrapper},
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: "system:node-bootstrapper"},
+  subjects: [{apiGroup: rbac.authorization.k8s.io, kind: Group, name: "system:bootstrappers:nodes"}, {apiGroup: rbac.authorization.k8s.io, kind: Group, name: "system:nodes"}]}`
+
+// appRequests lets an app's service account create certificate signing requests, so only the approver can refuse them.
+const appRequests = `{apiVersion: rbac.authorization.k8s.io/v1, kind: ClusterRoleBinding, metadata: {name: mitstack-apiserver-check-app-requests},
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: "system:node-bootstrapper"},
+  subjects: [{kind: ServiceAccount, name: web, namespace: app-shop}]}`
+
+// servingRequester is who creates a certificate signing request, as kubectl's impersonation arguments.
+type servingRequester []string
+
+var (
+	nodeFsn1 = servingRequester{"--as", "system:node:shop-node-fsn1", "--as-group", "system:nodes", "--as-group", "system:authenticated"}
+	appPod   = servingRequester{"--as", "system:serviceaccount:app-shop:web", "--as-group", "system:serviceaccounts", "--as-group", "system:authenticated"}
+)
+
+func TestAPIServer_TheApproverApprovesANodesOwnServingRequestAndLeavesOneNamingAnotherNodeOrFromNoNodeUnapproved(t *testing.T) {
+	approver := testutil.Manifest(t, "kubelet-serving-cert-approver", components.Default().Served)
+	server := startAPIServer(t)
+	server.admin(t, builtInObjects(t, approver.Bytes), "apply", "-f", "-")
+	server.admin(t, []byte(talosNodeRequests+"\n---\n"+appRequests), "apply", "-f", "-")
+	logs := server.startApprover(t, approver.Bytes)
+
+	for _, tc := range []struct {
+		name       string
+		requester  servingRequester
+		commonName string
+		dnsName    string
+		address    string
+		approved   bool
+	}{
+		{"a node asking for its own name and address is approved", nodeFsn1, "system:node:shop-node-fsn1", "shop-node-fsn1", "10.0.0.4", true},
+		{"a node asking under the name of another node is left unapproved", nodeFsn1, "system:node:shop-node-nbg1", "shop-node-nbg1", "10.0.0.5", false},
+		{"an app's service account asking under a node's name is left unapproved", appPod, "system:node:shop-node-fsn1", "shop-node-fsn1", "10.0.0.4", false},
+		{"a node asking under its own name for another node's address is approved, the gap the approver leaves", nodeFsn1, "system:node:shop-node-fsn1", "shop-node-fsn1", "10.0.0.5", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name := "shop-node-serving-" + strings.ToLower(rand.Text()[:8])
+			request := servingRequest(t, name, tc.commonName, tc.dnsName, netip.MustParseAddr(tc.address))
+
+			server.admin(t, request, append(slices.Clone(tc.requester), "create", "-f", "-")...)
+
+			if tc.approved {
+				logs.await(t, time.Minute, name, "The Certificate Signing Request has been approved")
+			} else {
+				logs.await(t, time.Minute, name, "Unable to recognize the Certificate Signing Request")
+			}
+			conditions := string(server.admin(t, nil, "get", "csr", name, "-o", "jsonpath={.status.conditions[*].type}"))
+			assert.Equal(t, map[bool]string{true: "Approved", false: ""}[tc.approved], conditions, "the conditions of %s", name)
+		})
+	}
+}
+
+// servingRequest is a kubelet's request for a serving certificate of commonName for dnsName and address, as the object
+// the API server takes.
+func servingRequest(t *testing.T, name, commonName, dnsName string, address netip.Addr) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		Subject:  pkix.Name{CommonName: commonName, Organization: []string{"system:nodes"}},
+		DNSNames: []string{dnsName}, IPAddresses: []net.IP{address.AsSlice()},
+	}, key)
+	require.NoError(t, err)
+	request := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
+	return fmt.Appendf(nil, `{apiVersion: certificates.k8s.io/v1, kind: CertificateSigningRequest, metadata: {name: %s},
+  spec: {signerName: kubernetes.io/kubelet-serving, usages: [digital signature, server auth], request: %s}}`, name, base64.StdEncoding.EncodeToString(request))
+}
+
+// startApprover runs the approver's container as its Deployment runs it, with its service account's token, and follows
+// what it prints once it watches certificate signing requests.
+func (s *apiServer) startApprover(t *testing.T, rendered []byte) *followedContainer {
+	t.Helper()
+	deployment := testutil.Named(t, testutil.Documents(t, rendered), "Deployment", "kubelet-serving-cert-approver")
+	namespace := testutil.Field(t, deployment, "metadata", "namespace").(string)
+	pod := testutil.Field(t, deployment, "spec", "template", "spec")
+	container := testutil.Field(t, pod, "containers", "0")
+	name := s.etcd + "-approver"
+	args := []string{"run", "-d", "--name", name, "--network", "container:" + s.etcd, "--read-only", "--cap-drop", "ALL",
+		"--security-opt", "no-new-privileges", "--user", fmt.Sprint(testutil.Field(t, pod, "securityContext", "runAsUser")),
+		"-v", s.serviceAccount(t, namespace, testutil.Field(t, pod, "serviceAccountName").(string)) + ":" + serviceAccountDir + ":ro",
+		"-e", "KUBERNETES_SERVICE_HOST=127.0.0.1", "-e", "KUBERNETES_SERVICE_PORT=" + apiServerPort}
+	for _, env := range testutil.Field(t, container, "env").([]any) {
+		args = append(args, "-e", envVariable(t, env, namespace))
+	}
+	args = append(args, testutil.Field(t, container, "image").(string))
+	for _, arg := range testutil.Field(t, container, "args").([]any) {
+		args = append(args, arg.(string))
+	}
+	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() })
+	testutil.Docker(t, args...)
+	logs := followLogs(t, name)
+	logs.await(t, 2*time.Minute, "Starting workers", "certificatesigningrequest")
+	return logs
+}
+
+// followedContainer holds each line a running container prints.
+type followedContainer struct {
+	mu      sync.Mutex
+	output  []string
+	printed chan struct{}
+	stopped chan struct{}
+}
+
+// followLogs follows what the running container name prints until the test ends.
+func followLogs(t *testing.T, name string) *followedContainer {
+	t.Helper()
+	c := &followedContainer{printed: make(chan struct{}, 1), stopped: make(chan struct{})}
+	follow := exec.Command("docker", "logs", "--follow", name)
+	reader, writer := io.Pipe()
+	follow.Stdout, follow.Stderr = writer, writer
+	require.NoError(t, follow.Start())
+	t.Cleanup(func() { _ = follow.Process.Kill() })
+	go func() { _ = writer.CloseWithError(follow.Wait()) }()
+	go func() {
+		defer close(c.stopped)
+		scanner := bufio.NewScanner(reader)
+		for scanner.Scan() {
+			c.mu.Lock()
+			c.output = append(c.output, scanner.Text())
+			c.mu.Unlock()
+			select {
+			case c.printed <- struct{}{}:
+			default:
+			}
+		}
+	}()
+	return c
+}
+
+// await returns once the container prints a line holding every one of texts, and fails if it stops or within passes first.
+func (c *followedContainer) await(t *testing.T, within time.Duration, texts ...string) {
+	t.Helper()
+	c.awaitLines(t, within, 1, texts...)
+}
+
+// awaitLines returns once the container prints lines lines that each hold every one of texts, and fails if it stops or
+// within passes first.
+func (c *followedContainer) awaitLines(t *testing.T, within time.Duration, lines int, texts ...string) {
+	t.Helper()
+	deadline := time.NewTimer(within)
+	defer deadline.Stop()
+	for {
+		if c.printedLines(texts) >= lines {
+			return
+		}
+		select {
+		case <-c.printed:
+		case <-c.stopped:
+			if c.printedLines(texts) < lines {
+				require.FailNow(t, "the container stopped", "waiting for %d lines holding %q it printed:\n%s", lines, texts, c.log())
+			}
+			return
+		case <-deadline.C:
+			require.FailNow(t, "the container never printed what was awaited", "waiting %s for %d lines holding %q it printed:\n%s", within, lines, texts, c.log())
+		}
+	}
+}
+
+// printedLines counts the lines the container printed that hold every one of texts.
+func (c *followedContainer) printedLines(texts []string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	count := 0
+	for _, line := range c.output {
+		if !slices.ContainsFunc(texts, func(text string) bool { return !strings.Contains(line, text) }) {
+			count++
+		}
+	}
+	return count
+}
+
+func (c *followedContainer) log() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return strings.Join(c.output, "\n")
+}
+
 func summary(t *testing.T, data map[string]string, key string) map[string]any {
 	t.Helper()
 	var s map[string]any
@@ -186,6 +376,8 @@ type apiServer struct {
 	toolsImage string
 	etcd       string
 	keys       string
+	// ca is the cluster's authority, which signs the API server's certificate and is the ca.crt each pod trusts.
+	ca gateway.CA
 }
 
 // startAPIServer runs etcd and the API server, with flags added to those every check runs it with.
@@ -223,6 +415,7 @@ func (s *apiServer) writeKeys(t *testing.T) {
 	loopback := netip.MustParseAddr("127.0.0.1")
 	ca, err := gateway.NewCA(time.Now(), time.Hour, []netip.Addr{loopback})
 	require.NoError(t, err)
+	s.ca = ca
 	serving, err := ca.Issue(loopback, time.Now(), time.Hour)
 	require.NoError(t, err)
 	token := rand.Text()

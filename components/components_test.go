@@ -52,6 +52,30 @@ func TestDefault_RunsKyvernoWithBothPoliciesAndCloudNativePGWithTheDatabaseSlice
 	}
 }
 
+// approverImage is the approver's 0.12.1 release by the digest its keyless signature from the project's publish workflow covers.
+const approverImage = "ghcr.io/alex1989hu/kubelet-serving-cert-approver:0.12.1@sha256:445a8e5584f659701092d2ec8b625da8929dc75fe4d45274333bd9fe6db8fb75"
+
+func TestDefault_RunsTheKubeletServingCertificateApproverInKubeSystemFromItsSignedReleaseThroughTheGatewaysMirror(t *testing.T) {
+	set := components.Default()
+
+	images, err := mirror.List(set)
+
+	require.NoError(t, err)
+	docs := testutil.Documents(t, testutil.Manifest(t, "kubelet-serving-cert-approver", set.Served).Bytes)
+	assert.Empty(t, testutil.Kind(docs, "Namespace"), "the approver runs in kube-system, which every cluster has")
+	deployment := testutil.Named(t, docs, "Deployment", "kubelet-serving-cert-approver")
+	assert.Equal(t, "kube-system", testutil.Field(t, deployment, "metadata", "namespace"))
+	pod := testutil.Field(t, deployment, "spec", "template", "spec")
+	assert.Equal(t, "kubelet-serving-cert-approver", testutil.Field(t, pod, "serviceAccountName"))
+	assert.Equal(t, approverImage, testutil.Field(t, pod, "containers", "0", "image"))
+	assert.True(t, slices.ContainsFunc(images, func(i components.Image) bool { return i.Ref() == approverImage }), "the mirror list holds no %s", approverImage)
+	role := testutil.Named(t, docs, "ClusterRole", "certificates:kubelet-serving-cert-approver")
+	assert.Contains(t, role["rules"], map[string]any{"apiGroups": []any{"certificates.k8s.io"}, "resources": []any{"signers"},
+		"resourceNames": []any{"kubernetes.io/kubelet-serving"}, "verbs": []any{"approve"}}, "the approver approves for the kubelet serving signer alone")
+	binding := testutil.Named(t, docs, "ClusterRoleBinding", "kubelet-serving-cert-approver")
+	assert.Equal(t, []any{map[string]any{"kind": "ServiceAccount", "name": "kubelet-serving-cert-approver", "namespace": "kube-system"}}, binding["subjects"])
+}
+
 func TestImages_RefusesAnOperatorsDefaultImageAndAPluginsSidecarImageWithoutADigest(t *testing.T) {
 	for setting, ref := range map[string]string{"PGBOUNCER_IMAGE_NAME": "ghcr.io/cloudnative-pg/pgbouncer:1.25.2", "SIDECAR_IMAGE": `"ghcr.io/cloudnative-pg/plugin-barman-cloud-sidecar:v0.16.0"`} {
 		_, err := components.Set{Inline: []components.Manifest{{Name: "operator", Bytes: []byte("data:\n  " + setting + ": " + ref + "\n")}}}.Images()

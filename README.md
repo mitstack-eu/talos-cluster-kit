@@ -1477,7 +1477,7 @@ The order runs in five groups.
 | Cluster reporting | The node report, the cluster tokens and the Collector | A component that never starts still leaves the platform its report |
 | Components and policies | Every other component, policy, key and volume | No object here waits on a webhook but Istio's, whose pod runs outside the mesh |
 | What a webhook validates | external-secrets and trust-manager, whose charts hold cert-manager objects, then `mitstack-hosting-tls` and the Barman Cloud plugin, which holds two Certificates and their Issuer | cert-manager's and trust-manager's webhooks answer only once their pods run |
-| Later manifests | The topology labeller, `mitstack-require-image-digest`, the signature policy, the telemetry Collector, the runner pool's manifests, `mitstack-generate-database-peers`, the report's and lease job's rights over their finished Jobs, Kyverno's access for the database peers and the kubelet serving certificate approver, in the order they joined | At the end a new manifest changes no other manifest's `TalosName`, so no gateway's list changes for it |
+| Later manifests | The topology labeller, `mitstack-require-image-digest`, the signature policy, the telemetry Collector, the runner pool's manifests, `mitstack-generate-database-peers`, the report's and lease job's rights over their finished Jobs, Kyverno's access for the database peers, then the kubelet serving certificate approver, in the order they joined | At the end a new manifest changes no other manifest's `TalosName`, so no gateway's list changes for it |
 
 A new manifest takes a place in `applyOrder`, since `TalosName` panics on one
 it leaves out. `TestBuilder_TalosAppliesEveryObjectAWebhookInterceptsAfterTheWebhookTheMeshAndTheNodeReport`
@@ -3395,8 +3395,10 @@ Each kubelet therefore asks the cluster to sign its certificate instead:
    addresses under the `kubernetes.io/kubelet-serving` signer. Kubernetes
    itself approves no such request.
 3. The approver, `kubelet-serving-cert-approver` in `kube-system`, approves a
-   request whose subject is the node that sent it. It leaves unapproved one
-   that names another node, or one sent by anything other than a node.
+   request made under the name of the node that sent it. It leaves unapproved
+   a request made under another node's name, or one sent by anything other
+   than a node. The host names and addresses inside a request are another
+   matter, as the next paragraph says.
 4. The controller manager signs the approved request with the cluster's
    authority, and the kubelet serves the signed certificate from then on.
 
@@ -4239,11 +4241,11 @@ cluster that hosts the platform, so the largest builder, on a cluster that does
 both, takes 29,700, which leaves 2,044 bytes before the 1,024-byte reserve.
 The signer list costs the builder only the address and key of the serving
 server. The serving server carries the policy, and takes about 10,400 bytes,
-or about 29,900 on a cluster that hosts the platform. Test processes have read
+or about 29,950 on a cluster that hosts the platform. Test processes have read
 that second size at 29,931 to 29,999 bytes, so it leaves at least 2,769 of
 Hetzner's 32,768 bytes free. With a one-line proof script and no signer list,
 as the tests in `controlplane/render_test.go` and `controlplane/hosting_test.go` log it, the
-builder takes about 26,500 and 26,700 bytes. Those two sizes move by up to
+builder takes about 26,400 and 26,600 bytes. Those two sizes move by up to
 about 200 bytes from one run to the next, since those tests mint new keys on
 each run instead of taking the seeds.
 

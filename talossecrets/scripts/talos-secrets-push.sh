@@ -23,9 +23,10 @@ remove_work() {
   fi
 }
 
-# answer is the end of git's stderr without its blank lines, which keeps GitHub's own refusal ahead of git's advice.
+# answer is the end of git's stderr, which it reads on stdin, without its blank lines, which keeps GitHub's own refusal
+# ahead of git's advice.
 answer() {
-  grep -v '^[[:space:]]*$' "$work/git.log" | tail -n 4 || true
+  grep -v '^[[:space:]]*$' | tail -n 4 || true
 }
 
 use_deploy_key() {
@@ -34,9 +35,20 @@ use_deploy_key() {
   export GIT_TERMINAL_PROMPT=0
 }
 
+# clone_file takes the content of $MITSTACK_FILE alone, since the pod's memory disk does not hold every file of the
+# repository.
+clone_file() {
+  local repository=$work/repository
+  git clone --quiet --depth 1 --filter=blob:none --no-checkout "$MITSTACK_REPOSITORY_URL" "$repository" &&
+    git -C "$repository" sparse-checkout set --no-cone "/$MITSTACK_FILE" &&
+    git -C "$repository" checkout --quiet
+}
+
+# fetch keeps git's stderr in memory, since a full disk takes no log.
 fetch() {
-  git clone --quiet --depth 1 "$MITSTACK_REPOSITORY_URL" "$work/repository" 2> "$work/git.log" ||
-    fail "cloning the cluster repository failed: $(answer)"
+  local printed
+  printed=$(clone_file 2>&1) ||
+    fail "cloning the cluster repository failed: $(printf '%s\n' "${printed:-git printed nothing}" | answer)"
 }
 
 # encrypted is whether the file opens as a message to a public key, read without decrypting; gpg's stderr is dropped
@@ -81,7 +93,7 @@ main() {
   fi
   check_message
   if ! push 2> "$work/git.log"; then
-    fail "committing and pushing $MITSTACK_FILE failed, and the next run pushes the same message: $(answer)"
+    fail "committing and pushing $MITSTACK_FILE failed, and the next run pushes the same message: $(answer < "$work/git.log")"
   fi
   say "committed $MITSTACK_FILE to the cluster repository"
 }

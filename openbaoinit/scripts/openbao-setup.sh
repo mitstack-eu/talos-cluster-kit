@@ -78,7 +78,7 @@ new_init_file() {
 # push_root_part refuses to replace an init file other than the one this run read, which may open another root token.
 push_root_part() {
   local earlier=$1 repository=$work/repository
-  fetch || return 1
+  fetch "$INIT_FILE" || return 1
   init_file_holds "$replacement" && return 0
   if ! init_file_holds "$earlier"; then
     say "the cluster repository holds another $INIT_FILE than this Job read"
@@ -113,7 +113,7 @@ settle_fresh() {
   [ -n "$fresh_pending" ] || return 0
   fresh_pending=""
   if [ -n "$replacement" ]; then
-    if ! fetch; then
+    if ! fetch "$INIT_FILE"; then
       say "this Job cannot read the cluster repository to tell which root token $INIT_FILE opens, so it revoked neither"
       return 0
     fi
@@ -135,7 +135,7 @@ revoke_sealed() {
 
 remove_sealed() {
   local repository=$work/repository
-  fetch || return 1
+  fetch "$MITSTACK_ROOT_TOKEN_PATH" || return 1
   [ -e "$repository/$MITSTACK_ROOT_TOKEN_PATH" ] || return 0
   if ! { git -C "$repository" rm --quiet "$MITSTACK_ROOT_TOKEN_PATH" &&
     push "$repository" "Remove the sealed root token, which OpenBao no longer accepts"; } 2> "$work/git.log"; then
@@ -235,7 +235,7 @@ main() {
   trap 'exit 1' TERM
   use_deploy_key
 
-  step "cloning the cluster repository" fetch
+  step "cloning the cluster repository" fetch "$INIT_FILE" "$MITSTACK_ROOT_TOKEN_PATH" "$MITSTACK_CERTIFICATE_PATH"
   if [ -e "$work/repository/$MITSTACK_ROOT_TOKEN_PATH" ]; then
     adopt
   fi

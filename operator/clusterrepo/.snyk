@@ -76,10 +76,6 @@ ignore:
   SNYK-CC-K8S-47:
     - 'testdata/v0.53.0/cilium.yaml > *':
         reason: *old-cilium-render
-    - 'components/cert-manager/cert-manager.yaml > [DocId: 10] > rules[1] > resources':
-        reason: &cert-manager-cainjector 'cainjector reads the CA it injects from Secrets: https://cert-manager.io/docs/concepts/ca-injector/'
-    - 'components/cert-manager/manifest.yaml > [DocId: 10] > rules[1] > resources':
-        reason: *cert-manager-cainjector
     - 'components/cert-manager/cert-manager.yaml > [DocId: 11] > rules[2] > resources':
         reason: &cert-manager-secrets 'cert-manager creates, reads and updates Secrets in every namespace by design: https://cert-manager.io/docs/devops-tips/threat-modelling/'
     - 'components/cert-manager/manifest.yaml > [DocId: 11] > rules[2] > resources':
@@ -101,29 +97,13 @@ ignore:
     - 'components/cert-manager/manifest.yaml > [DocId: 15] > rules[3] > resources':
         reason: *cert-manager-secrets
     - 'components/cert-manager/cert-manager.yaml > [DocId: 15] > rules[5] > resources':
-        reason: &cert-manager-solver 'cert-manager creates the pod and Service that answer an HTTP-01 challenge: https://cert-manager.io/docs/configuration/acme/http01/'
+        reason: &cert-manager-solver 'cert-manager needs to create Pods for HTTP-01 challenges, https://cert-manager.io/docs/devops-tips/threat-modelling/, and deploys them with a Service in each Challenge''s namespace: https://cert-manager.io/docs/installation/best-practice/'
     - 'components/cert-manager/manifest.yaml > [DocId: 15] > rules[5] > resources':
         reason: *cert-manager-solver
     - 'components/cert-manager/cert-manager.yaml > [DocId: 15] > rules[10] > resources':
         reason: *cert-manager-secrets
     - 'components/cert-manager/manifest.yaml > [DocId: 15] > rules[10] > resources':
         reason: *cert-manager-secrets
-    - 'components/cloudnative-pg/cloudnative-pg.yaml > [DocId: 14] > rules[3] > resources':
-        reason: &cloudnative-pg-secrets 'The operator stores each Cluster''s passwords and certificates in Secrets: https://cloudnative-pg.io/docs/1.30/security'
-    - 'components/cloudnative-pg/manifest.yaml > [DocId: 14] > rules[3] > resources':
-        reason: *cloudnative-pg-secrets
-    - 'components/external-secrets/external-secrets.yaml > [DocId: 28] > rules[7] > resources':
-        reason: &external-secrets 'The operator serves every namespace or one fixed at its install, and an app''s namespace is created later: https://external-secrets.io/latest/guides/security-best-practices/'
-    - 'components/external-secrets/manifest.yaml > [DocId: 28] > rules[7] > resources':
-        reason: *external-secrets
-    - 'components/sealed-secrets/sealed-secrets.yaml > [DocId: 2] > rules[2] > resources':
-        reason: &sealed-secrets 'The controller watches every namespace or a list fixed at its start, and an app''s namespace is created later: https://github.com/bitnami/sealed-secrets/blob/v0.40.0/README.md#how-to-manage-sealedsecrets-across-the-cluster-or-specific-namespaces'
-    - 'components/sealed-secrets/manifest.yaml > [DocId: 2] > rules[2] > resources':
-        reason: *sealed-secrets
-    - 'components/traefik/traefik.yaml > [DocId: 52] > rules[3] > resources':
-        reason: &traefik 'Traefik reads an Ingress''s TLS certificate from a Secret in its namespace: https://doc.traefik.io/traefik/reference/routing-configuration/kubernetes/ingress/#certificates-management'
-    - 'components/traefik/manifest.yaml > [DocId: 27] > rules[3] > resources':
-        reason: *traefik
   SNYK-CC-K8S-48:
     - 'testdata/v0.53.0/cilium.yaml > *':
         reason: *old-cilium-render

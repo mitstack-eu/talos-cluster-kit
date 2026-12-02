@@ -863,39 +863,39 @@ therefore ignores each rule a fixture breaks, on a path that names that
 fixture alone. A rule Snyk adds later shows in the fixtures too, until `.snyk`
 lists it.
 
-A component's finding is skipped only when no value of its chart can narrow the
-right on the kit's clusters and an upstream document says what needs it. Its ignore names
-one finding, by the document's number in the file and the place inside that
-document, so a new finding in the same file still shows. A render that adds or
-removes a document moves those numbers. An ignore then names another document,
-which hides a finding there that matches its rule and place, while the finding
-it was written for shows again. Read each ignore against the new render and
-correct `.snyk` before a release.
+A component's finding is skipped only when an upstream document says the
+component needs the right. Its ignore names one finding, by the document's
+number in the file and the place inside that document, so a new finding in the
+same file still shows. A render that adds or removes a document moves those
+numbers. An ignore then names another document, which hides a finding there
+that matches its rule and place, while the finding it was written for shows
+again. Read each ignore against the new render and correct `.snyk` before a
+release.
 
 | Component | What it keeps | The upstream document |
 |---|---|---|
 | Cilium | `SYS_ADMIN` in `cilium-agent` and `clean-cilium-state` | [Cilium's system requirements](https://docs.cilium.io/en/v1.19/operations/system_requirements/) for the agent, and [Talos's guide to deploying Cilium](https://docs.siderolabs.com/kubernetes-guides/cni/deploying-cilium) for both |
 | Istio's CNI agent | `SYS_ADMIN` in `install-cni` | [The privileges it requires](https://github.com/istio/istio/blob/1.30.7/cni/README.md#privileges-required) |
 | ztunnel | `SYS_ADMIN` in `istio-proxy` | [Istio's security model](https://istio.io/latest/docs/ops/deployment/security-model/#ztunnel) |
-| cert-manager | Secrets in every namespace, in six ClusterRoles, and the pods that solve an HTTP-01 challenge | [Its threat model](https://cert-manager.io/docs/devops-tips/threat-modelling/), [how its CA injector reads Secrets](https://cert-manager.io/docs/concepts/ca-injector/) and [how it solves an HTTP-01 challenge](https://cert-manager.io/docs/configuration/acme/http01/) |
-| external-secrets | Secrets in every namespace | [Its security best practices](https://external-secrets.io/latest/guides/security-best-practices/) |
-| sealed-secrets | Secrets in every namespace | [How it watches every namespace or a fixed list](https://github.com/bitnami/sealed-secrets/blob/v0.40.0/README.md#how-to-manage-sealedsecrets-across-the-cluster-or-specific-namespaces) |
-| Traefik | Reads Secrets in every namespace, for TLS certificates | [Its certificates in Kubernetes](https://doc.traefik.io/traefik/reference/routing-configuration/kubernetes/ingress/#certificates-management) |
-| CloudNativePG | Secrets in every namespace | [Its security page](https://cloudnative-pg.io/docs/1.30/security) |
+| cert-manager | The controller's right to Secrets in every namespace, in five ClusterRoles, and to the pods and Services that solve an HTTP-01 challenge | [Its threat model](https://cert-manager.io/docs/devops-tips/threat-modelling/) for both, and [its best practices](https://cert-manager.io/docs/installation/best-practice/) for the namespace it solves a challenge in |
 
-An app's namespace is created when the app subscribes, after the kit rendered
-these components, so none of them can name its namespaces ahead.
-
-A scan still shows the high findings below. No upstream document says the
-component cannot run without the right, so `.snyk` names none of them.
+A scan still shows the high findings below. `.snyk` names none of them, since no
+upstream document was found that says the component needs the right.
 
 | Component | What a scan still reports | Findings |
 |---|---|---|
 | Argo CD | The application controller's right to every verb on every resource | 3 |
+| cert-manager | Secrets in its CA injector's ClusterRole | 1 |
+| CloudNativePG | `create` on `pods/exec`, and Secrets, in its ClusterRole | 2 |
+| external-secrets | Secrets in its ClusterRole | 1 |
 | istiod | Wildcards and Secrets in its own ClusterRole | 4 |
-| CloudNativePG | `create` on `pods/exec` in its ClusterRole | 1 |
-| The Barman plugin | Secrets in its ClusterRole | 1 |
 | Kyverno | Three bindings of its controllers to the `view` ClusterRole | 3 |
+| sealed-secrets | Secrets in its ClusterRole | 1 |
+| The Barman plugin | Secrets in its ClusterRole | 1 |
+| Traefik | Secrets in its ClusterRole | 1 |
+
+An app's namespace is created when the app subscribes, after the kit rendered
+these components, so a list of namespaces in a chart's values cannot name it.
 
 `operator/clusterrepo` writes the same file to the root of each cluster
 repository the kit renders, so a scan there skips the same findings. Each

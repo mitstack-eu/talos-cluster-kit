@@ -474,6 +474,7 @@ func TestSnykPolicy_EachIgnoreOfADocumentPointsAtTheObjectItWasWrittenFor(t *tes
 	require.NoError(t, err)
 	var policy struct{ Ignore map[string][]map[string]any }
 	require.NoError(t, yaml.Unmarshal(raw, &policy))
+	require.Equal(t, strings.Count(string(raw), "DocId"), strings.Count(fmt.Sprint(policy.Ignore), "DocId"), "the ignores of .snyk this test reads, and those the file holds")
 	served := components.HostingServed().Served
 	carried, err := rollout.Release{Components: served, ToolsImage: testutil.ToolsImage, RepoURL: "https://github.com/acme/shop-cluster"}.Files("acme/shop-cluster")
 	require.NoError(t, err)

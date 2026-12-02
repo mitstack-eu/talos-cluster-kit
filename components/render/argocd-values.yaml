@@ -6,6 +6,7 @@ dex:
   enabled: false
 # Argo CD keeps every Application in its own namespace, where the chart's Roles serve the server and the notifications
 # controller. Only the application controller acts cluster-wide, so extraObjects carries its ClusterRole alone.
+# It names no nonResourceURLs, since Kubernetes' system:discovery gives every account the discovery URLs.
 createClusterRoles: false
 extraObjects:
   - |

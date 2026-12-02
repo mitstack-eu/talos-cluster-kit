@@ -3977,15 +3977,41 @@ everything a control-plane node boots with.
 | Part | How it reaches a node |
 |---|---|
 | The machine configuration with the cluster's keys | In the builder's user data, gzipped |
-| The default set's inline manifests | Inside the machine configuration |
+| The default set's inline manifests, without their YAML comments | Inside the machine configuration |
 | The node report, the topology labeller, the cluster tokens and the cluster's Application, each rendered for one cluster | Inside the machine configuration |
 | `controlplane/scripts/build-image.sh` without its comment lines, and the gateway CA's certificate | In the builder's user data |
 | The node report's, its outside probe's, the security scan's, the labeller's and the cluster tokens' scripts | In the tools image at `tools.ScriptDir`, where each command names its script's path |
 | Each served manifest | From the gateway, which copies it out of the tools image |
-| The hosting set's inline manifests, the runner services' package caches, and the signature policy of a cluster that has a signer list | From the serving server, where the builder fetches them |
+| The hosting set's inline manifests, the runner services' package caches, and the signature policy of a cluster that has a signer list, each without its YAML comments | From the serving server, where the builder fetches them |
 | The telemetry Collector of a cluster that requires an OTLP backend | From the cluster repository, since only a release carries it |
 | The Talos secrets CronJobs of a cluster that hosts the platform | From the cluster repository, since only a release carries them |
 | The CoreDNS Deployment of a cluster in more than one location | From the cluster repository, since Talos creates its own CoreDNS first at the build |
+
+A node configuration carries each inline manifest without its YAML comments,
+because no node and no API server reads a comment. The manifest files keep
+every comment, and so do the served manifests and the release. The text inside
+a block scalar stays byte for byte the same, a script line that opens with `#`
+included. Talos removes the blank space at the end of each document before it
+decodes it, which would take the last line break off a block scalar that ends
+the document. In the manifest file a comment after the scalar stops that trim
+short. When the comment goes, a `...` line takes its place. That line is YAML's
+document end marker, which no reader takes as part of a value. `withoutComments`
+in `nodeconfig/comments.go` strips the comments, and
+`TestPlane_CarriesEachInlineManifestOfItsSetWithoutYAMLCommentsAsTalosReadsItsFile`
+holds that each manifest the kit carries inline loses every comment and decodes
+to the same objects.
+
+The render checks each stripped manifest before a node configuration carries
+it, because the stripper reads YAML line by line rather than parsing it.
+The function `carried` in the same file decodes the original and the stripped
+text document by document, as `SetYAML`, the code in Talos that reads an
+inline manifest, does. It then compares the JSON each document becomes. When
+any document differs, or the stripped text does not parse, the node
+configuration carries the original whole, comments included. A stripper defect
+then costs room in the user data and never changes a value. Failing the render
+instead would let a comment stop a cluster's build or Update. The check takes a
+render of the largest set's inline manifests, 28 files of about 143,000 bytes,
+from about 3 milliseconds to about 15.
 
 A script in the tools image costs no server any user data, because the
 gateway mirrors that image whole. A served manifest does cost some. The
@@ -4030,7 +4056,7 @@ their limit too. Every install in
 the test takes one set of the cluster's keys and one draw of every other value
 an install mints, each from a fixed seed, so the builder logs the same size on
 every run. The serving server of a cluster that hosts the platform keeps one
-size within a test process, but moved by 4 bytes between the processes
+size within a test process, but moved by 68 bytes between the processes
 measured. The test fails when any server's user data leaves less than 1,024
 bytes of the limit, and it logs each size.
 
@@ -4045,19 +4071,19 @@ whose builder came out largest of those measured. The names leave 480 bytes
 of the reserve, 1,024 less 544, and a set that gzip shortens less than the
 held one takes from those.
 
-With that proof script, that signer list and the seeds' keys, the builder
-takes 30,828 bytes, 30,844 when its apps run on workers, 30,924 on a cluster
-that hosts the platform and 30,944 when it does both. The lease job and its
-empty Secret add about 190 bytes, or about 250 on a cluster that hosts the
-platform, so the largest builder, on a cluster that does both, takes 31,192.
+Each size below is the server's user data in bytes. With that proof script,
+that signer list and the seeds' keys, the builder
+takes 29,080 bytes, 29,100 when its apps run on workers, 29,172 on a cluster
+that hosts the platform and 29,192 when it does both. The lease job and its
+empty Secret add about 200 bytes, or about 240 on a cluster that hosts the
+platform, so the largest builder, on a cluster that does both, takes 29,436.
 The signer list costs the builder only the address and key of the serving
-server. The
-serving server carries the policy, and takes about 10,900 bytes, or about
-31,400 on a cluster that hosts the platform. Test processes have read that
-second size at 31,363 and 31,367 bytes, so it leaves at least 1,401 bytes
-free. With a one-line proof script and no signer list, as the tests in
-`controlplane/render_test.go` and `controlplane/hosting_test.go` log it, the
-builder takes about 28,000 and 28,200 bytes. Those two sizes move by up to
+server. The serving server carries the policy, and takes about 10,400 bytes,
+or about 29,900 on a cluster that hosts the platform. Test processes have read
+that second size at 29,931 to 29,935 bytes, so it leaves at least 2,833 of
+Hetzner's 32,768 bytes free. With a one-line proof script and no signer list,
+as the tests in `controlplane/render_test.go` and `controlplane/hosting_test.go` log it, the
+builder takes about 26,200 and 26,400 bytes. Those two sizes move by up to
 about 200 bytes from one run to the next, since those tests mint new keys on
 each run instead of taking the seeds.
 

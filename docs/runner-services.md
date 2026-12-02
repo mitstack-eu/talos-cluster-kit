@@ -92,9 +92,11 @@ holds the following parts, beside every component a cluster runs anyway:
   get cores of their own, as the next section explains. The figures of each
   size live only in `components/runner_sizes.go`, so read them there.
 
-  By the sizes Hetzner publishes, a small or a medium job fits on a cpx32,
-  Hetzner's 4 vCPU and 8 GB server, and a large one on a cx43 of 8 vCPU and
-  16 GB. Each fits beside every DaemonSet, the pods the kit runs once on each
+  A small job's Docker daemon gets more CPU and memory than a medium or a
+  large job's.
+
+  A small or a medium job fits on a cpx32, Hetzner's 4 vCPU and 8 GB server,
+  and a large one on a cx43 of 8 vCPU and 16 GB. Each fits beside every DaemonSet, the pods the kit runs once on each
   node, such as the mesh and network agents. A job that finds no room on any
   node waits, so a Cloud pool that scales adds a burst member for it, as
   [the README](../README.md#how-a-cloud-pool-scales-with-the-load) explains. A

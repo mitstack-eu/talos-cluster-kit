@@ -860,7 +860,8 @@ without, and nothing else. A fixture here is a manifest kept only to be tested.
 
 The `snyk` commands of this section need
 [the Snyk CLI](https://docs.snyk.io/developer-tools/snyk-cli/install-the-snyk-cli),
-installed and signed in through `snyk auth`. The `go` command and the last scan
+installed and signed in through `snyk auth` with an account of the `crownosss`
+Snyk organisation, which limits how many private tests run in a month. The `go` command and the last scan
 need a Go toolchain of the version `go.mod` names, first on your `PATH`.
 
 | Fixture | Why it exists |
@@ -874,7 +875,8 @@ fixture alone. A rule Snyk adds later shows in the fixtures too, until `.snyk`
 lists it.
 
 A component's finding is skipped only when an upstream document says the
-component needs the right. A component file holds several YAML documents, and
+component needs the right. A right is a Linux capability of a container, or what
+a ClusterRole lets an account do, such as read Secrets. A component file holds several YAML documents, and
 `DocId` is a document's place among them, counted from zero. An ignore names one
 finding, by that number and the place inside the document, so a new finding in
 the same file still shows. A render that adds or removes a document moves those
@@ -893,7 +895,9 @@ which is the Git repository Argo CD reads for one cluster. That file is
 as `components/ztunnel/manifest.yaml`. The test also fails for a number with no
 object recorded, so add an entry to `writtenFor` with each ignore you add. Snyk
 counts a document that holds only comments, and the test counts as it does. An
-ignore reads as below:
+ignore reads as below. After `[DocId: n]` come the fields inside the document, a
+container by its name in brackets and a list item by its index, and Snyk puts
+`input` ahead of a container's fields:
 
 ```yaml
 - 'components/istio/ztunnel.yaml > [DocId: 1] > input > spec > template > spec > containers[istio-proxy] > securityContext > capabilities > add > SYS_ADMIN':
@@ -905,11 +909,12 @@ After `scripts/render-components.sh` has written the new render, `snyk iac test
 ignore joins with ` > `. When the test fails, correct the ignore's number in
 `.snyk` and in the `writtenFor` map of `rendered_set_test.go` to the one the
 scan names for its finding. The number for a `manifest.yaml` comes from a scan
-of a cluster repository, and no command here writes one out, so you have the
-test write its files. `carried`, a local variable of
-`TestSnykPolicy_EachIgnoreOfADocumentPointsAtTheObjectItWasWrittenFor`, holds
-the files a kit release writes into a cluster repository. The test loops over it
-to fill `files`. From the repository root, this makes a copy of your checkout to
+of a cluster repository's files. No command writes those files to disk, so you
+add three lines to the test that make it write them. `carried`, a local variable
+of `TestSnykPolicy_EachIgnoreOfADocumentPointsAtTheObjectItWasWrittenFor`, is the
+list of files a kit release writes into a cluster repository, each with its path
+`f.Path` and its content `f.Bytes`. The test loops over it to fill the map
+`files`, from path to content. From the repository root, this makes a copy of your checkout to
 throw away, with the render you have not committed yet, and goes into it:
 
 ```bash
@@ -950,8 +955,9 @@ cd "$CARRIED_DIR" && snyk iac test --json
 | ztunnel | `SYS_ADMIN` in `istio-proxy` | [Istio's security model](https://istio.io/latest/docs/ops/deployment/security-model/#ztunnel) |
 | cert-manager | The controller's right to Secrets in every namespace, in five ClusterRoles, and to the pods and Services that solve an HTTP-01 challenge | [Its threat model](https://cert-manager.io/docs/devops-tips/threat-modelling/) for both, and [its best practices](https://cert-manager.io/docs/installation/best-practice/) for the namespace it solves a challenge in |
 
-A scan still shows the high findings below. `.snyk` names none of them, since no
-upstream document was found that says the component needs the right.
+A scan still shows the findings below of severity high, one of Snyk's four levels
+low, medium, high and critical. `.snyk` accepts none of them, since no upstream
+document was found that says the component needs the right, so they stay open.
 
 | Component | What a scan still reports | Findings |
 |---|---|---|
@@ -976,8 +982,8 @@ off, because an app's namespace is created when the app subscribes, after
 the kit rendered these components, so a list of namespaces in a chart's values
 cannot name it.
 
-`operator/clusterrepo` writes the same file to the root of each cluster
-repository the kit renders, so a scan there skips the same findings. Each
+`operator/clusterrepo`, the Go package that writes a cluster repository, writes
+the kit's `.snyk` to the root of each one, so a scan there skips the same findings. Each
 component ignore therefore appears twice, once for its file here and once for
 its `components/<name>/manifest.yaml` there. The root's `.snyk` is the one you edit.
 `operator/clusterrepo/.snyk` is the copy the operator module carries, which you

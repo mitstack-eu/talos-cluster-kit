@@ -7112,18 +7112,20 @@ Work from the kit's root, in one bash shell that has `curl`, `jq`, `kubectl`, an
 [Talos's releases](https://github.com/siderolabs/talos/releases) publish as
 `talosctl-linux-amd64`. `WORKSPACE` is a mitstack workspace checkout whose `.env`
 holds `HCLOUD_SCRATCH_TOKEN`, the API token of the owner's scratch Hetzner
-project. The owner issues it, so ask the owner when your `.env` lacks it. `loop`
-is the name of your run, which no other scratch run is using. The block below
-writes the token to a file only you can read, whose path `$auth` holds, and
-never prints it. It defines `hcloud`, which calls Hetzner's API and in this
-shell shadows Hetzner's command-line tool of that name, and `act`, which waits
-for a Hetzner action to finish. `$label` is the `labels` value of a request to
-Hetzner's API. Everything you make carries it, since the last step deletes by
-it:
+project. The owner issues it, so ask the owner when your `.env` lacks it. Set
+`component` to the component you narrow, such as `argocd`. `loop` is the name of
+your run, that component with a random suffix, so that no two sessions share a
+label and delete each other's servers. The block below writes the token to a
+file only you can read, whose path `$auth` holds, and never prints it. It
+defines `hcloud`, which calls Hetzner's API and in this shell shadows Hetzner's
+command-line tool of that name, and `act`, which waits for a Hetzner action to
+finish. `$label` is the `labels` value of a request to Hetzner's API. Everything
+you make carries it, since the last step deletes by it. Note the name and the
+path the last line prints, which a new shell needs to clean up:
 
 ```bash
 export WORKSPACE="$HOME/AppsMitstack/mitstack-workspace"
-export loop=component-rights
+loop="${loop:-${component:?set component first}-$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')}"
 . "$WORKSPACE/scripts/lib-dotenv.sh" && dotenv_load HCLOUD_SCRATCH_TOKEN > /dev/null
 auth=$(mktemp -p /dev/shm) && chmod 600 "$auth"
 printf 'header = "Authorization: Bearer %s"\n' "$HCLOUD_SCRATCH_TOKEN" > "$auth"
@@ -7134,42 +7136,70 @@ act() {
   while s=$(hcloud GET "/actions/$id" | jq -r .action.status); [ "$s" = running ]; do sleep 3; done
   [ "$s" = success ]
 }
-label=$(jq -nc --arg l "$loop" '{"mitstack.dev/loop": $l}')
+label=$(jq -nc --arg l "${loop:?}" '{"mitstack.dev/loop": $l}')
+echo "$loop $auth"
 ```
 
 The run is for someone who knows Talos and the component being narrowed, so it
 leaves each component's own manifests to you.
 
 1. Make a snapshot of Talos's Hetzner image on a server of its own, the builder.
-   This makes the builder with the label in the request, whose id `builder`
-   holds, and prints the labels Hetzner recorded on it. Step 4 deletes every
-   server with that label, so go on only when the label is there:
-
-   ```bash
-   made=$(hcloud POST /servers "$(jq -nc --argjson labels "$label" --arg name "$loop-builder" '{name: $name, server_type: "cx23", location: "fsn1", image: "debian-12", labels: $labels}')")
-   builder=$(jq -er .server.id <<< "$made") && act <<< "$made"
-   hcloud GET "/servers/$builder" | jq -c .server.labels
-   ```
-
-   This prints the address of the image, for the Talos version that
-   `tools/tools.env` names and for its schematic, which is the list of extensions
-   in the image:
+   Its user data downloads the image for the Talos version that `tools/tools.env`
+   names and for its schematic, which is the list of extensions in the image. It
+   copies what it needs into memory, writes the image over its own disk and
+   powers the server off.
+   [Talos's guide for Hetzner](https://docs.siderolabs.com/talos/v1.14/platform-specific-installations/cloud-platforms/hetzner)
+   is background. The last line prints the labels Hetzner recorded on the
+   builder, whose id `builder` holds. Step 4 deletes by that label, so go on only
+   when it is there:
 
    ```bash
    . tools/tools.env
    schematic=${TALOS_HCLOUD_INSTALLER#*/hcloud-installer/}
-   echo "https://factory.talos.dev/image/${schematic%%:*}/$TALOS_VERSION/hcloud-amd64.raw.xz"
+   url="https://factory.talos.dev/image/${schematic%%:*}/$TALOS_VERSION/hcloud-amd64.raw.xz"
+   dir=$(mktemp -d) && echo "$dir"
+   cat > "$dir/builder.yaml" <<'EOF'
+   #cloud-config
+   package_update: true
+   packages: [curl, xz-utils]
+   runcmd:
+     - - bash
+       - -c
+       - |
+         set -eux
+         d=/dev/shm/talos; mkdir -p "$d"; cd "$d"
+         curl -fsSL --retry 5 -o img.xz IMAGE_URL
+         xz -t img.xz
+         cp /usr/bin/xz /bin/dd "$d/"
+         ldd /usr/bin/xz /bin/dd | awk '$2 == "=>" {print $3} $1 ~ /^\// && NF > 1 {print $1}' | sort -u | xargs -I{} cp -L {} "$d/"
+         ld="$d/ld-linux-x86-64.so.2"
+         sync
+         "$ld" --library-path "$d" "$d/xz" -dc img.xz | "$ld" --library-path "$d" "$d/dd" of=/dev/sda bs=4M iflag=fullblock oflag=direct conv=fsync
+         echo 1 > /proc/sys/kernel/sysrq
+         echo o > /proc/sysrq-trigger
+   EOF
+   made=$(hcloud POST /servers "$(jq -nc --argjson labels "$label" --arg name "$loop-builder" --arg url "$url" --rawfile data "$dir/builder.yaml" '{name: $name, server_type: "cx23", location: "fsn1", image: "debian-12", labels: $labels, user_data: ($data | sub("IMAGE_URL"; $url))}')")
+   builder=$(jq -er .server.id <<< "$made") && act <<< "$made"
+   hcloud GET "/servers/$builder" | jq -c .server.labels
    ```
 
-   Write that image to the disk of the builder through the rescue mode of
-   [Talos's guide for Hetzner](https://docs.siderolabs.com/talos/v1.14/platform-specific-installations/cloud-platforms/hetzner).
-   Start at the guide's step that enables the rescue system, since the builder
-   exists, and end at the step that shuts it down. This takes the labelled
-   snapshot, whose id `image` holds:
+   Note the path `$dir` holds, which a new shell needs to clean up too. This waits
+   up to ten minutes for the builder to power itself off. Go on only when it
+   prints `builder off`, since the disk is not written before that:
 
    ```bash
-   made=$(hcloud POST "/servers/$builder/actions/create_image" "$(jq -nc --argjson labels "$label" '{type: "snapshot", labels: $labels}')")
-   image=$(jq -er .image.id <<< "$made") && act <<< "$made"
+   for i in $(seq 1 120); do s=$(hcloud GET "/servers/$builder" | jq -r .server.status); [ "$s" = off ] && break; sleep 5; done; echo "builder $s"
+   ```
+
+   This takes the labelled snapshot, whose id `image` holds, and waits up to ten
+   minutes for it. Go on only when it prints `image available`. Its last line
+   deletes the builder:
+
+   ```bash
+   made=$(hcloud POST "/servers/$builder/actions/create_image" "$(jq -nc --argjson labels "$label" --arg d "$loop talos $TALOS_VERSION hcloud" '{type: "snapshot", description: $d, labels: $labels}')")
+   image=$(jq -er .image.id <<< "$made")
+   for i in $(seq 1 120); do s=$(hcloud GET "/images/$image" | jq -r .image.status); [ "$s" = available ] && break; sleep 5; done; echo "image $s"
+   [ "$s" = available ] && hcloud DELETE "/servers/$builder" | act
    ```
 
    Set `me` to your own IPv4 address with `/32` behind it, such as
@@ -7181,11 +7211,8 @@ leaves each component's own manifests to you.
    firewall=$(hcloud POST /firewalls "$(jq -nc --argjson labels "$label" --arg name "$loop" --arg me "$me" '{name: $name, labels: $labels, rules: [("50000", "6443", "30080", "30081") | {direction: "in", protocol: "tcp", port: ., source_ips: [$me]}]}')" | jq -er .firewall.id)
    address_json=$(hcloud POST /primary_ips "$(jq -nc --argjson labels "$label" --arg name "$loop" '{name: $name, type: "ipv4", assignee_type: "server", location: "fsn1", auto_delete: false, labels: $labels}')")
    ip=$(jq -er .primary_ip.id <<< "$address_json") address=$(jq -er .primary_ip.ip <<< "$address_json")
-   dir=$(mktemp -d)
-   echo "$dir $auth"
    ```
 
-   Note the two paths the last line prints, which a new shell needs to clean up.
    Put these two patches in `$dir`, the first as `no-flannel.yaml` and the second
    as `node.yaml`. Cilium is the network and the proxy, and the last document is
    the volume the local path provisioner writes to:
@@ -7227,12 +7254,18 @@ leaves each component's own manifests to you.
    ```
 
    `talosctl gen config` writes `taints` into the `KubeNodeConfig` document of
-   `$dir/cluster/controlplane.yaml`, the one taint being
-   `node-role.kubernetes.io/control-plane: NoSchedule`, which keeps most pods off
-   the node. Delete the `taints` there, so that pods run on the one node. Then
-   make the server, with that file as its user data:
+   `$dir/cluster/controlplane.yaml`, which keeps most pods off the node:
+
+   ```yaml
+   taints:
+       node-role.kubernetes.io/control-plane: NoSchedule
+   ```
+
+   The first line deletes them, so that pods run on the one node. The second
+   makes the server, with that file as its user data:
 
    ```bash
+   sed -i '/^taints:/,/NoSchedule/d' "$dir/cluster/controlplane.yaml"
    hcloud POST /servers "$(jq -nc --argjson labels "$label" --rawfile data "$dir/cluster/controlplane.yaml" --arg name "$loop-1" --argjson image "$image" --argjson ip "$ip" --argjson firewall "$firewall" '{name: $name, server_type: "cpx32", location: "fsn1", image: $image, firewalls: [{firewall: $firewall}], public_net: {ipv4: $ip, enable_ipv4: true, enable_ipv6: false}, labels: $labels, user_data: $data}')" | act
    ```
 
@@ -7258,11 +7291,11 @@ leaves each component's own manifests to you.
 3. Make each component you narrowed do its work, since a right it lacks shows
    only then. These are examples of work that shows it:
 
-   | Component | Work that shows its rights |
-   |---|---|
-   | Argo CD | An Application from [its example repository](https://github.com/argoproj/argocd-example-apps), until it reads `Synced` and `Healthy` |
-   | CloudNativePG and the Barman plugin | A Cluster with an ObjectStore on any S3 service the cluster reaches, then a Backup, until it reads `completed` |
-   | Kyverno | An object each policy refuses and one it admits, such as the ones under `components/admission/tests/` |
+   | Component | Work that shows its rights | What passing looks like |
+   |---|---|---|
+   | Argo CD | An Application of `kustomize-guestbook` from [its example repository](https://github.com/argoproj/argocd-example-apps), patched to meet the policies | It reads `Synced` and `Healthy` |
+   | CloudNativePG and the Barman plugin | A Cluster with an ObjectStore on an S3 service inside the cluster, then a Backup | The Cluster reads `Cluster in healthy state` and the Backup `completed` |
+   | Kyverno | A pod with no `app` label and no image digest, a PeerAuthentication that is `PERMISSIVE`, and a Certificate from an issuer the policies do not allow. Then delete an app namespace's `mitstack-default-deny` | The API server refuses the three, and Kyverno writes the deleted object again |
 
    Then read that every policy is ready and that no pod logs a refused call. Both
    commands print nothing when all is well, but `kubectl logs` reports an error of
@@ -7277,16 +7310,16 @@ leaves each component's own manifests to you.
    done
    ```
 
-4. Delete everything the run made, which includes the builder, the snapshot and
-   the primary IP. In a new shell, first run the block at the top of this section
-   again with the same `loop`, set `dir` to the path you noted, and remove the
-   earlier token file at the other path you noted, since that block wrote a new
-   one. The block below deletes the servers, then the rest. It then lists what is
-   left, and each list is empty. Its last line removes `$dir` and the file `$auth`
-   names:
+4. Delete everything the run made. The block below covers every server, snapshot,
+   primary IP and firewall with your label, the builder included, and nothing
+   without it. In a new shell, first set `loop` to the name you noted and run the
+   block at the top of this section again. Then set `dir` to the path you noted,
+   and remove the earlier token file, since that block wrote a new one. The block
+   deletes the servers, then the rest. It then lists what is left, and each list
+   is empty. Its last line removes `$dir` and the file `$auth` names:
 
    ```bash
-   sel="label_selector=mitstack.dev%2Floop%3D$loop"
+   sel="label_selector=mitstack.dev%2Floop%3D${loop:?}"
    for id in $(hcloud GET "/servers?$sel" | jq -r '.servers[].id'); do hcloud DELETE "/servers/$id" | act; done
    for kind in images primary_ips firewalls; do
      for id in $(hcloud GET "/$kind?$sel" | jq -r --arg k "$kind" '.[$k][].id'); do hcloud DELETE "/$kind/$id" > /dev/null; done

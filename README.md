@@ -4079,8 +4079,8 @@ empty Secret add about 200 bytes, or about 240 on a cluster that hosts the
 platform, so the largest builder, on a cluster that does both, takes 29,436.
 The signer list costs the builder only the address and key of the serving
 server. The serving server carries the policy, and takes about 10,400 bytes,
-or about 30,200 on a cluster that hosts the platform. Test processes have read
-that second size at 30,143 to 30,211 bytes, so it leaves at least 2,557 of
+or about 29,900 on a cluster that hosts the platform. Test processes have read
+that second size at 29,931 to 29,935 bytes, so it leaves at least 2,833 of
 Hetzner's 32,768 bytes free. With a one-line proof script and no signer list,
 as the tests in `controlplane/render_test.go` and `controlplane/hosting_test.go` log it, the
 builder takes about 26,200 and 26,400 bytes. Those two sizes move by up to

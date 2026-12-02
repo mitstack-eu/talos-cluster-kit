@@ -15,6 +15,7 @@ import (
 
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane/cloudtest"
+	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
 // requestReadsKey holds one request's reads in a test's context, as a block's framework holds them for its request.
@@ -611,43 +612,6 @@ func (h *harness) seedEveryField() {
 	}
 }
 
-func deepCopy[T any](v T) T {
-	return copyValue(reflect.ValueOf(v)).Interface().(T)
-}
-
-func copyValue(v reflect.Value) reflect.Value {
-	switch v.Kind() {
-	case reflect.Struct:
-		out := reflect.New(v.Type()).Elem()
-		out.Set(v)
-		for i := range v.NumField() {
-			if v.Type().Field(i).IsExported() {
-				out.Field(i).Set(copyValue(v.Field(i)))
-			}
-		}
-		return out
-	case reflect.Slice:
-		if v.IsNil() {
-			return v
-		}
-		out := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
-		for i := range v.Len() {
-			out.Index(i).Set(copyValue(v.Index(i)))
-		}
-		return out
-	case reflect.Map:
-		if v.IsNil() {
-			return v
-		}
-		out := reflect.MakeMapWithSize(v.Type(), v.Len())
-		for iter := v.MapRange(); iter.Next(); {
-			out.SetMapIndex(iter.Key(), copyValue(iter.Value()))
-		}
-		return out
-	}
-	return v
-}
-
 // changeEvery changes in place every value st's slices hold and adds an entry to every map, so whatever another state
 // shares with st changes too, and it names each slice or map field it found holding something.
 func changeEvery(st controlplane.State) map[string]bool {
@@ -726,11 +690,11 @@ func TestPlaneRead_HandsEachReadItsOwnState(t *testing.T) {
 	h.seedEveryField()
 	ctx := inRequest()
 	first := h.readIn(ctx)
-	want := deepCopy(first)
+	want := testutil.DeepCopy(first)
 
 	reached := changeEvery(first)
 	second := h.readIn(ctx)
-	secondAsRead := deepCopy(second)
+	secondAsRead := testutil.DeepCopy(second)
 	changeEvery(second)
 	last := h.readIn(ctx)
 

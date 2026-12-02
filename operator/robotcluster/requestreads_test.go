@@ -38,6 +38,7 @@ func onDedicatedServer(t *testing.T, opts ...robotclustertest.Option) *robotclus
 }
 
 func TestValidate_ReadsEachCloudKindOnce(t *testing.T) {
+	t.Parallel()
 	e := onDedicatedServer(t)
 	obs, err := e.Settle()
 	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
@@ -96,6 +97,7 @@ func assertEachKindListedOnce(t *testing.T, call string, made cloudtest.Reads) {
 }
 
 func TestPool_ARunnerClusterListsTheServerTypesOnceInASubscribeThatChangesNothingAndOnceInAnObserveForItsRoom(t *testing.T) {
+	t.Parallel()
 	e := settledRunners(t)
 	for _, tc := range []struct {
 		name string
@@ -119,6 +121,7 @@ func TestPool_ARunnerClusterListsTheServerTypesOnceInASubscribeThatChangesNothin
 }
 
 func TestPool_ListsTheServerTypesOnceASubscribeWithOneWaitingPodAndWithThree(t *testing.T) {
+	t.Parallel()
 	listed, created := map[int]int{}, map[int]int{}
 	for _, waiting := range []int{1, 3} {
 		e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
@@ -144,6 +147,7 @@ func TestPool_ListsTheServerTypesOnceASubscribeWithOneWaitingPodAndWithThree(t *
 }
 
 func TestStartWorkerInstall_ReadsThePlaneAfterItsRequestEnded(t *testing.T) {
+	t.Parallel()
 	var probed, afresh bool
 	var probeErr error
 	e := onDedicatedServer(t, func(env *robotclustertest.Env) {
@@ -231,6 +235,7 @@ func subscribeCalls(t *testing.T, e *robotclustertest.Env) (reads cloudtest.Read
 }
 
 func TestPool_TwentyPodsArrivingTogetherHoldUntilAQuietSecondAndThenSendTheCloudCallsOfTheOneDecisionTheySentBefore(t *testing.T) {
+	t.Parallel()
 	ready := map[string]any{"ready": true}
 	before := robotclustertest.New(t, cloudOnlySub, cloudOnly)
 	twentyArrive(before, nil)
@@ -255,6 +260,7 @@ func TestPool_TwentyPodsArrivingTogetherHoldUntilAQuietSecondAndThenSendTheCloud
 }
 
 func TestPool_AQuietPoolSendsHetznerNoWriteAndListsNoServerTypeInAnHourOfReports(t *testing.T) {
+	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
 	settleWith(e, "1", "4")
 

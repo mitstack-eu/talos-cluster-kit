@@ -19,6 +19,7 @@ import (
 )
 
 func TestObserve_OfAClusterThatHostsThePlatformNamesTheMissingTalosSecretsFileAsItsGapAndReadsPresentWithItOnceItLands(t *testing.T) {
+	t.Parallel()
 	e, waiting := waitingOnTheTalosSecretsFile(t)
 
 	e.NoTalosSecrets = false
@@ -31,6 +32,7 @@ func TestObserve_OfAClusterThatHostsThePlatformNamesTheMissingTalosSecretsFileAs
 }
 
 func TestObserve_OfAClusterThatHostsThePlatformNamesWhyTheReleaseDoesNotReadBackBesideTheMissingTalosSecretsFile(t *testing.T) {
+	t.Parallel()
 	e, _ := waitingOnTheTalosSecretsFile(t)
 	e.Argo.Drift("component-mitstack-talos-secrets")
 	e.Now = e.Now.Add(time.Minute)

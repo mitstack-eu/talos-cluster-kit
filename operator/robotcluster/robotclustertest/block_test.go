@@ -11,6 +11,7 @@ import (
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/verify/kittest"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -20,6 +21,14 @@ func cloudOnly(e *robotclustertest.Env) {
 	e.Config.DedicatedServerOptional, e.Config.DeclaredSize, e.Config.ClusterType = true, 1, "github.runner-cluster"
 	e.Params["controlPlaneSize"], e.Params["cloudPoolServerTypes"], e.Params["cloudPoolLocations"] = "1", "cx43", "fsn1"
 	e.Params["cloudPoolMin"], e.Params["cloudPoolMax"], e.Params["cloudPoolIdleMinutes"] = "1", "4", "15"
+}
+
+func TestNew_SetsTheOperatorsEgressAddressWhereTheEnvironmentHoldsAnother(t *testing.T) {
+	t.Setenv(robotcluster.EgressEnv, "203.0.113.9")
+
+	robotclustertest.New(t, "sub_0b10c4d1e2f3", cloudOnly)
+
+	assert.Equal(t, robotclustertest.Egress, os.Getenv(robotcluster.EgressEnv), "the address the operator reads as its own")
 }
 
 func TestBlock_HoldsTheKitsBlockGuardsOverAClusterOfOneWithNoDedicatedServer(t *testing.T) {

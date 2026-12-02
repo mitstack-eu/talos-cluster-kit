@@ -44,6 +44,7 @@ func settleWith(e *robotclustertest.Env, min, max string) {
 }
 
 func TestPool_UpgradedFromASetSizeToScaleMarksTheNewestMembersBurstAndBackToASetSizeMarksEveryMemberSteady(t *testing.T) {
+	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly, poolSize("3", "3"))
 	settleWith(e, "3", "3")
 	require.Empty(t, burstMembers(e), "a pool of a set size holds no burst member")
@@ -70,6 +71,7 @@ func TestPool_UpgradedFromASetSizeToScaleMarksTheNewestMembersBurstAndBackToASet
 }
 
 func TestPool_ReplacesALostSteadyMemberWithASteadyOneAndKeepsItsBurstMember(t *testing.T) {
+	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly, poolSize("3", "3"))
 	settleWith(e, "3", "3")
 	settleWith(e, "2", "4")
@@ -99,6 +101,7 @@ var componentWaiting = map[string]any{
 }
 
 func TestPool_HoldsWhilePodsWaitWhosePlacementRefusesEveryBurstMemberAndReadsUnhealthyNamingThem(t *testing.T) {
+	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
 	settleWith(e, "1", "4")
 	ids := controlplane.IDs(e.ByRole(controlplane.RoleCloudWorker), controlplane.ServerID)
@@ -126,6 +129,7 @@ func runnerAsking(name, cpu, memory string) map[string]any {
 }
 
 func TestPool_OrdersNoServerForAPodNoListedTypeHoldsAndReadsUnhealthyNamingIt(t *testing.T) {
+	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
 	settleWith(e, "1", "4")
 	ids := controlplane.IDs(e.ByRole(controlplane.RoleCloudWorker), controlplane.ServerID)
@@ -151,6 +155,7 @@ func labellerRun(minute, phase, message string) map[string]any {
 }
 
 func TestPool_ReadsUnhealthyNamingTheBudgetAndThePodWhileTheLabellersNewestRunFailedOnABudgetHold(t *testing.T) {
+	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
 	settleWith(e, "1", "4")
 	held := "label-nodes: pod argocd/argocd-server-0 stays on burst node fsn1-3 until a later run evicts it: " +
@@ -173,6 +178,7 @@ func TestPool_ReadsUnhealthyNamingTheBudgetAndThePodWhileTheLabellersNewestRunFa
 }
 
 func TestPool_GrowsOnTheScheduledReportWhileTheReportWatcherHasNoReadyPodAndReadsUnhealthyNamingTheWatcher(t *testing.T) {
+	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
 	settleWith(e, "1", "4")
 	members := len(e.ByRole(controlplane.RoleCloudWorker))

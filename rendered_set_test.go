@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -39,15 +40,62 @@ func (d renderedDoc) String() string {
 	return fmt.Sprintf("%s: %v %v", d.source, d.doc["kind"], metadata["name"])
 }
 
+// sharedDocs is what renderedDocs parses once for the process and hands out only as copies.
+var sharedDocs []renderedDoc
+
 func renderedDocs(t *testing.T) []renderedDoc {
 	t.Helper()
-	var docs []renderedDoc
-	for source, manifest := range renderedManifests(t) {
-		for _, doc := range testutil.Documents(t, manifest) {
-			docs = append(docs, renderedDoc{doc, source})
+	if sharedDocs == nil {
+		var docs []renderedDoc
+		for source, manifest := range renderedManifests(t) {
+			for _, doc := range testutil.Documents(t, manifest) {
+				docs = append(docs, renderedDoc{doc, source})
+			}
 		}
+		sharedDocs = docs
+	}
+	docs := make([]renderedDoc, len(sharedDocs))
+	for i, d := range sharedDocs {
+		docs[i] = renderedDoc{testutil.DeepCopy(d.doc), d.source}
 	}
 	return docs
+}
+
+// ruin empties every map and list in v.
+func ruin(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.Interface:
+		ruin(v.Elem())
+	case reflect.Map:
+		for entry := v.MapRange(); entry.Next(); {
+			ruin(entry.Value())
+		}
+		v.Clear()
+	case reflect.Slice:
+		for i := range v.Len() {
+			ruin(v.Index(i))
+		}
+		v.Clear()
+	}
+}
+
+func TestRenderedDocs_AndManifestsShowNoCallerTheChangesAnotherMadeToItsOwn(t *testing.T) {
+	seen := func() (docs []string) {
+		for _, d := range renderedDocs(t) {
+			docs = append(docs, fmt.Sprint(d.source, d.doc))
+		}
+		return docs
+	}
+	docs, manifests := seen(), fmt.Sprintf("%s", renderedManifests(t))
+	require.NotEmpty(t, docs, "the documents the kit renders")
+
+	for _, d := range renderedDocs(t) {
+		ruin(reflect.ValueOf(d.doc))
+	}
+	ruin(reflect.ValueOf(renderedManifests(t)))
+
+	assert.True(t, slices.Equal(docs, seen()), "every document as the first caller saw it")
+	assert.True(t, manifests == fmt.Sprintf("%s", renderedManifests(t)), "every manifest as the first caller saw it")
 }
 
 func TestManifests_NoWebhookConfigurationFailsOpen(t *testing.T) {

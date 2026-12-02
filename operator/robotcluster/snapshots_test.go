@@ -50,6 +50,7 @@ func openedBucketKey(t *testing.T, files map[string]string) (string, string) {
 }
 
 func TestSnapshots_AClusterHostingThePlatformThatBindsABackupBucketCommitsBothJobsWithTheKeySealedKeepsItForTheSameKeyAndSealsANewKeyAgain(t *testing.T) {
+	t.Parallel()
 	e := hostingCluster(t)
 	bindBucket(e, bucketAccessKey)
 
@@ -89,6 +90,7 @@ func TestSnapshots_AClusterHostingThePlatformThatBindsABackupBucketCommitsBothJo
 }
 
 func TestSnapshots_AHeldSealedKeyMissingAnItemOrHoldingAMalformedOneIsSealedAgain(t *testing.T) {
+	t.Parallel()
 	e := hostingCluster(t)
 	bindBucket(e, bucketAccessKey)
 	e.EnsureOrWait("the subscribe that binds a backup bucket")
@@ -123,6 +125,7 @@ func TestSnapshots_AHeldSealedKeyMissingAnItemOrHoldingAMalformedOneIsSealedAgai
 }
 
 func TestSnapshots_RefusesABackupBucketTheClusterCannotUse(t *testing.T) {
+	t.Parallel()
 	// The rows share one standing cluster, which holds the Sealed Secrets certificate a binding let through would seal to.
 	e := hostingCluster(t)
 	for name, tc := range map[string]struct {

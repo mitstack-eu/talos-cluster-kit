@@ -15,6 +15,7 @@ import (
 var poolOfTwo = map[string]string{"cloudPoolServerTypes": "cpx32", "cloudPoolLocations": "fsn1,nbg1", "cloudPoolMin": "2", "cloudPoolMax": "2"}
 
 func TestObserve_AClusterTheNextSubscribeWouldRefuseReadsTheRefusalAheadOfItsLoadBalancerDrift(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		settledWith map[string]string
 		change      func(*robotclustertest.Env)
@@ -46,6 +47,7 @@ func TestObserve_AClusterTheNextSubscribeWouldRefuseReadsTheRefusalAheadOfItsLoa
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			e := standingCluster(t, robotclustertest.WithParams(tc.settledWith))
 			tc.change(e)
 

@@ -17,6 +17,7 @@ import (
 )
 
 func TestRenderingOf_HashesTwoReleasesThatDifferOnlyInTheirAddressToTwoRenderings(t *testing.T) {
+	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
 	repo := clusterrepo.For(robotclustertest.Owner, robotclustertest.App)
 	https := rollout.Release{ToolsImage: testutil.ToolsImage, RepoURL: repo.URL(), Components: components.HostingPolicies()}

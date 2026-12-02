@@ -129,6 +129,7 @@ func otherMinor(t *testing.T) string {
 
 // The walk holds the next zone once on a failing gate, so that hold shares this cluster rather than building its own.
 func TestUpdate_GivesEachZoneInTurnTheReleasesConfigurationAndThePinnedTalosThroughItsOwnRolloutJobAndTakesEachOutOnceTheGateAfterItPasses(t *testing.T) {
+	t.Parallel()
 	e := standingCluster(t)
 	release := e.Release()
 	zones := nodesIn(e)
@@ -182,6 +183,7 @@ func TestUpdate_GivesEachZoneInTurnTheReleasesConfigurationAndThePinnedTalosThro
 // The cases share one standing cluster, since each sets anew what its nodes run, and only the last two find a rollout
 // in main, which each writes or plants itself.
 func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndTheFirstZonesForAKubernetesPatchBehind(t *testing.T) {
+	t.Parallel()
 	e := standingCluster(t)
 	reads := func(set func()) {
 		e.Earlier, e.EarlierTalos, e.Kubelets = nil, nil, nil
@@ -395,6 +397,7 @@ func talosMinors(t *testing.T, minors int) string {
 }
 
 func TestUpdate_MovesEachZoneInTurnToThePinnedKubernetesPatchReleaseItsKubeletsRunBehindAndReadsPresentOnceEveryNodeRunsIt(t *testing.T) {
+	t.Parallel()
 	e := standingCluster(t)
 	release := e.Release()
 	pinned := tools.Pin("KUBERNETES_VERSION")
@@ -429,6 +432,7 @@ func TestUpdate_MovesEachZoneInTurnToThePinnedKubernetesPatchReleaseItsKubeletsR
 }
 
 func TestUpdate_HoldsTheNextZoneAndNamesTheZoneAndTheDeadlineWhileTheZonesJobFailedPastIt(t *testing.T) {
+	t.Parallel()
 	e := standingCluster(t)
 	release := e.Release()
 	zones := nodesIn(e)
@@ -456,6 +460,7 @@ func TestUpdate_HoldsTheNextZoneAndNamesTheZoneAndTheDeadlineWhileTheZonesJobFai
 }
 
 func TestUpdate_HoldsTheNextZoneAndNamesTheZoneAndTheApplicationWhileAKitComponentReadsOutOfSyncOnceTheZoneRan(t *testing.T) {
+	t.Parallel()
 	e := standingCluster(t)
 	release := e.Release()
 	zones := nodesIn(e)
@@ -489,6 +494,7 @@ func TestUpdate_HoldsTheNextZoneAndNamesTheZoneAndTheApplicationWhileAKitCompone
 }
 
 func TestUpdate_NamesTheReadBackProblemAloneWhileAKitComponentReadsOutOfSyncBeforeAnyZonesRolloutIsCommitted(t *testing.T) {
+	t.Parallel()
 	e := standingCluster(t)
 	behind(e)
 	e.Argo.Drift("component-cilium")
@@ -505,6 +511,7 @@ func TestUpdate_NamesTheReadBackProblemAloneWhileAKitComponentReadsOutOfSyncBefo
 }
 
 func TestUpdate_NamesTheReadBackProblemBesideTheRefusalOfARolloutAcrossAKubernetesMinorRelease(t *testing.T) {
+	t.Parallel()
 	e := standingCluster(t)
 	jumped := nodeNames(e)[0]
 	e.Kubelets = map[string]string{jumped: otherMinor(t)}
@@ -522,6 +529,7 @@ func TestUpdate_NamesTheReadBackProblemBesideTheRefusalOfARolloutAcrossAKubernet
 }
 
 func TestUpdate_RunsTheRolloutAgainForAPoolWorkerThatJoinsAfterItRanAndReadsPresentOnceTheWorkerRunsTheRelease(t *testing.T) {
+	t.Parallel()
 	e := standingCluster(t, robotclustertest.WithParams(map[string]string{
 		"cloudPoolServerTypes": "cpx32", "cloudPoolLocations": first, "cloudPoolMin": "1", "cloudPoolMax": "1",
 	}))
@@ -571,6 +579,7 @@ func rolledOut(t *testing.T) (e *robotclustertest.Env, missed string) {
 }
 
 func TestUpdate_TakesOutARolloutWhoseJobCompletedWithANodeBehindAndCommitsItAgainOnlyOnceArgoCDPrunesTheJob(t *testing.T) {
+	t.Parallel()
 	e, missed := rolledOut(t)
 	path := noderollout.Path(e.Release(), first)
 	e.Now = e.Now.Add(time.Minute)
@@ -596,6 +605,7 @@ func TestUpdate_TakesOutARolloutWhoseJobCompletedWithANodeBehindAndCommitsItAgai
 }
 
 func TestUpdate_KeepsARolloutWhoseJobCompletedWithANodeBehindAndNamesTheCheckWhileTheGateAgainstItsRecordFails(t *testing.T) {
+	t.Parallel()
 	e, missed := rolledOut(t)
 	down := controlplane.ServersIn(e.ByRole(controlplane.RoleNode), controlplane.Locations[1])[0].Name
 	e.EtcdDown = down
@@ -619,6 +629,7 @@ const unresolvedOpenBao = `{"leader":null,"members":[
 	{"name":"openbao-2","error":{"read":"sys/seal-status","stderr":"curl: (6) Could not resolve host: openbao-2.openbao-internal.openbao.svc\n","exitStatus":6},"active":null,"sealed":null,"initialized":null}]}`
 
 func TestUpdate_CommitsEachZonesRolloutInTurnToAClusterThatRunsNoOpenBaoWhoseReportListsEachOpenBaoMemberUnresolved(t *testing.T) {
+	t.Parallel()
 	e := standingCluster(t)
 	behind(e)
 	body := e.Report()
@@ -662,6 +673,7 @@ func hostsPlatform(t *testing.T) robotclustertest.Option {
 }
 
 func TestUpdate_OfAClusterThatHostsThePlatformStartsNoZoneWhileAnOpenBaoMemberReadsSealedAndHoldsTheNextZoneWhileOneDoesAfterIt(t *testing.T) {
+	t.Parallel()
 	e := hostingCluster(t)
 	release := e.Release()
 	behind(e)
@@ -696,6 +708,7 @@ func TestUpdate_OfAClusterThatHostsThePlatformStartsNoZoneWhileAnOpenBaoMemberRe
 }
 
 func TestUpdate_KeepsTheRolloutAndNamesTheReportWhileTheNewestReportCarriesNoHealthOfWhatArgoCDApplied(t *testing.T) {
+	t.Parallel()
 	e, missed := rolledOut(t)
 	e.NoJobHealth = true
 	e.Now = e.Now.Add(time.Minute)
@@ -711,6 +724,7 @@ func TestUpdate_KeepsTheRolloutAndNamesTheReportWhileTheNewestReportCarriesNoHea
 }
 
 func TestPlane_ReadsANodeAReportNamesOnAnEarlierMachineConfigurationBehindTheReleaseSoAReplacementWaitsForIt(t *testing.T) {
+	t.Parallel()
 	e := standingCluster(t)
 	nodes := e.ByRole(controlplane.RoleNode)
 	e.Earlier = map[string]string{nodes[0].Name: earlierRelease}
@@ -724,6 +738,7 @@ func TestPlane_ReadsANodeAReportNamesOnAnEarlierMachineConfigurationBehindTheRel
 }
 
 func TestUpdate_RefusesTheRolloutNamingTheEtcdMemberTheNewestReportReadsUnhealthyAndWritesNoJob(t *testing.T) {
+	t.Parallel()
 	e := standingCluster(t)
 	nodes := e.ByRole(controlplane.RoleNode)
 	e.Earlier = map[string]string{nodes[0].Name: earlierRelease}
@@ -745,6 +760,7 @@ func TestUpdate_RefusesTheRolloutNamingTheEtcdMemberTheNewestReportReadsUnhealth
 }
 
 func TestUpdate_NamesTheSettingARolloutJobRefusesAsANodeTakesItOnlyAtRebootAndChangesNoNode(t *testing.T) {
+	t.Parallel()
 	e := standingCluster(t)
 	e.Earlier = map[string]string{}
 	for _, name := range nodeNames(e) {
@@ -771,6 +787,7 @@ func TestUpdate_NamesTheSettingARolloutJobRefusesAsANodeTakesItOnlyAtRebootAndCh
 }
 
 func TestUpdate_ReadsNoNodeOnTheReleaseFromAReportThatOmitsANodeTheClusterRunsAndKeepsTheRollout(t *testing.T) {
+	t.Parallel()
 	e := standingCluster(t)
 	plant(e, noderollout.Path(e.Release(), first))
 	report := e.Report()
@@ -789,6 +806,7 @@ func TestUpdate_ReadsNoNodeOnTheReleaseFromAReportThatOmitsANodeTheClusterRunsAn
 }
 
 func TestUpdate_ReadsNoNodeOnTheReleaseFromAReportMadeBeforeTheClustersNewestServerAndKeepsTheRollout(t *testing.T) {
+	t.Parallel()
 	e := standingCluster(t)
 	plant(e, noderollout.Path(e.Release(), first))
 	var newest time.Time

@@ -7140,11 +7140,20 @@ label=$(jq -nc --arg l "$loop" '{"mitstack.dev/loop": $l}')
 The run is for someone who knows Talos and the component being narrowed, so it
 leaves each component's own manifests to you.
 
-1. Make a snapshot of Talos's Hetzner image through the rescue mode of
-   [Talos's guide for Hetzner](https://docs.siderolabs.com/talos/v1.14/platform-specific-installations/cloud-platforms/hetzner),
-   on a server you give the label. This prints the image's address, for the Talos
-   version and schematic, which is the list of extensions in the image, that
-   `tools/tools.env` names:
+1. Make a snapshot of Talos's Hetzner image on a server of its own, the builder.
+   This makes the builder with the label in the request, whose id `builder`
+   holds, and prints the labels Hetzner recorded on it. Step 4 deletes every
+   server with that label, so go on only when the label is there:
+
+   ```bash
+   made=$(hcloud POST /servers "$(jq -nc --argjson labels "$label" --arg name "$loop-builder" '{name: $name, server_type: "cx23", location: "fsn1", image: "debian-12", labels: $labels}')")
+   builder=$(jq -er .server.id <<< "$made") && act <<< "$made"
+   hcloud GET "/servers/$builder" | jq -c .server.labels
+   ```
+
+   This prints the address of the image, for the Talos version that
+   `tools/tools.env` names and for its schematic, which is the list of extensions
+   in the image:
 
    ```bash
    . tools/tools.env
@@ -7152,17 +7161,21 @@ leaves each component's own manifests to you.
    echo "https://factory.talos.dev/image/${schematic%%:*}/$TALOS_VERSION/hcloud-amd64.raw.xz"
    ```
 
-   Once the guide has shut that server down, set `builder` to its id, which the
-   Hetzner console shows. This takes the labelled snapshot, whose id `image`
-   holds:
+   Write that image to the disk of the builder through the rescue mode of
+   [Talos's guide for Hetzner](https://docs.siderolabs.com/talos/v1.14/platform-specific-installations/cloud-platforms/hetzner).
+   Start at the guide's step that enables the rescue system, since the builder
+   exists, and end at the step that shuts it down. This takes the labelled
+   snapshot, whose id `image` holds:
 
    ```bash
    made=$(hcloud POST "/servers/$builder/actions/create_image" "$(jq -nc --argjson labels "$label" '{type: "snapshot", labels: $labels}')")
    image=$(jq -er .image.id <<< "$made") && act <<< "$made"
    ```
 
-   Set `me` to your own IPv4 address with `/32` behind it. The server is one `cpx32` in `fsn1`. These make its firewall, which
-   takes four ports from your address alone, and its primary IP:
+   Set `me` to your own IPv4 address with `/32` behind it, such as
+   `203.0.113.7/32`, an address kept for documentation. The cluster's server is
+   one `cpx32` in `fsn1`. These make its firewall, which takes four ports from
+   your address alone, and its primary IP:
 
    ```bash
    firewall=$(hcloud POST /firewalls "$(jq -nc --argjson labels "$label" --arg name "$loop" --arg me "$me" '{name: $name, labels: $labels, rules: [("50000", "6443", "30080", "30081") | {direction: "in", protocol: "tcp", port: ., source_ips: [$me]}]}')" | jq -er .firewall.id)
@@ -7213,24 +7226,27 @@ leaves each component's own manifests to you.
    talosctl config node "$address"
    ```
 
-   Delete the `taints` of the `KubeNodeConfig` document in
-   `$dir/cluster/controlplane.yaml`, so that pods run on the one node. Then make
-   the server, with that file as its user data:
+   `talosctl gen config` writes `taints` into the `KubeNodeConfig` document of
+   `$dir/cluster/controlplane.yaml`, the one taint being
+   `node-role.kubernetes.io/control-plane: NoSchedule`, which keeps most pods off
+   the node. Delete the `taints` there, so that pods run on the one node. Then
+   make the server, with that file as its user data:
 
    ```bash
    hcloud POST /servers "$(jq -nc --argjson labels "$label" --rawfile data "$dir/cluster/controlplane.yaml" --arg name "$loop-1" --argjson image "$image" --argjson ip "$ip" --argjson firewall "$firewall" '{name: $name, server_type: "cpx32", location: "fsn1", image: $image, firewalls: [{firewall: $firewall}], public_net: {ipv4: $ip, enable_ipv4: true, enable_ipv6: false}, labels: $labels, user_data: $data}')" | act
    ```
 
    Repeat `talosctl bootstrap`, which starts the node's control plane, until it
-   reports no error. `talosctl kubeconfig "$KUBECONFIG"` then writes the file `kubectl` reads. `$dir`
-   holds the cluster's secrets, so delete it when you are done.
+   reports no error. `talosctl kubeconfig "$KUBECONFIG"` then writes the file
+   `kubectl` reads. `$dir` holds the cluster's secrets, so delete it when you are
+   done.
 
 2. Apply the component files in the order below, which starts with what the
    others run on: Cilium's network, then Istio's mesh, then the rest. A component
    whose webhook another needs may not be up yet, so repeat a `kubectl apply`
    that fails until it reports no error. Leave out a directory your change does
-   not need, and add one your change needs that is not below. Kyverno refuses pods through `components/admission/policies/`, so those come
-   last:
+   not need, and add one your change needs that is not below. Kyverno refuses pods
+   through `components/admission/policies/`, so those come last:
 
    ```bash
    kubectl apply --server-side --force-conflicts -f components/cilium/ -f components/kubelet-serving-cert-approver/
@@ -7261,12 +7277,13 @@ leaves each component's own manifests to you.
    done
    ```
 
-4. Delete everything the run made, which includes the snapshot and the primary
-   IP. In a new shell, first run the block at the top of this section again with
-   the same `loop`, set `dir` to the path you noted, and remove the earlier token
-   file at the other path you noted, since that block wrote a new one. The block
-   below deletes the servers, then the rest. It then lists what is left, and each
-   list is empty. Its last line removes `$dir` and the file `$auth` names:
+4. Delete everything the run made, which includes the builder, the snapshot and
+   the primary IP. In a new shell, first run the block at the top of this section
+   again with the same `loop`, set `dir` to the path you noted, and remove the
+   earlier token file at the other path you noted, since that block wrote a new
+   one. The block below deletes the servers, then the rest. It then lists what is
+   left, and each list is empty. Its last line removes `$dir` and the file `$auth`
+   names:
 
    ```bash
    sel="label_selector=mitstack.dev%2Floop%3D$loop"

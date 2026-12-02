@@ -858,6 +858,11 @@ from your own machine. The `.snyk` file at the repository root tells `snyk iac
 test` to skip two fixtures and the findings the kit's components cannot run
 without, and nothing else. A fixture here is a manifest kept only to be tested.
 
+The `snyk` commands of this section need
+[the Snyk CLI](https://docs.snyk.io/developer-tools/snyk-cli/install-the-snyk-cli),
+installed and signed in through `snyk auth`. The `go` command and the last scan
+need a Go toolchain of the version `go.mod` names, first on your `PATH`.
+
 | Fixture | Why it exists |
 |---|---|
 | `testdata/v0.53.0/cilium.yaml` | Cilium as kit release v0.53.0 rendered it, which only a test reads. `apiserver_handover_test.go` creates it as Talos did, as [the README's handover section](../README.md#how-an-object-talos-created-comes-to-hold-only-what-a-release-states) describes |
@@ -904,8 +909,17 @@ of a cluster repository, and no command here writes one out, so you have the
 test write its files. `carried`, a local variable of
 `TestSnykPolicy_EachIgnoreOfADocumentPointsAtTheObjectItWasWrittenFor`, holds
 the files a kit release writes into a cluster repository. The test loops over it
-to fill `files`. In a copy of this repository that you throw away, add to that
-loop the three lines that name `out`:
+to fill `files`. From the repository root, this makes a copy of your checkout to
+throw away, with the render you have not committed yet, and goes into it:
+
+```bash
+copy=$(mktemp -d)
+cp -a . "$copy" && cd "$copy"
+```
+
+In the copy's `rendered_set_test.go`, add to that loop the three lines that name
+`out`. The file already imports `os`, `path/filepath` and `require`, which is
+`github.com/stretchr/testify/require`:
 
 ```go
 for _, f := range carried {
@@ -916,14 +930,13 @@ for _, f := range carried {
 }
 ```
 
-Then run the test and the scan from the root of that copy, with `WORKSPACE` set
-to the path of a mitstack workspace checkout, whose `scripts/go-test.sh` runs a
-Go test. The loop runs before the test checks a number, so the files are written
-even when the test fails:
+Then run the test and the scan from the root of that copy. The loop runs before
+the test checks a number, so the files are written even when the test fails.
+Delete `$copy` and `$CARRIED_DIR` when you are done:
 
 ```bash
 export CARRIED_DIR=$(mktemp -d)
-"$WORKSPACE/scripts/go-test.sh" -C "$PWD" . -run TestSnykPolicy_ -count=1
+go test . -run TestSnykPolicy_ -count=1
 cp .snyk "$CARRIED_DIR"
 cd "$CARRIED_DIR" && snyk iac test --json
 ```
@@ -972,11 +985,9 @@ make with `cp .snyk operator/clusterrepo/.snyk`, and
 `TestEnsure_KeepsTheKitsSnykPolicyByteForByteInTheRepository` fails while the
 two differ.
 
-Run the scans from the repository root, with
-[the Snyk CLI](https://docs.snyk.io/developer-tools/snyk-cli/install-the-snyk-cli)
-installed and signed in through `snyk auth`. The first scans the manifests and reports findings of every severity. The
-second reports only the high ones the table above counts. The last scans the Go
-dependencies:
+Run the scans from the repository root. The first scans the manifests and
+reports findings of every severity. The second reports only the high ones the
+table above counts. The last scans the Go dependencies:
 
 ```bash
 snyk iac test
@@ -984,8 +995,8 @@ snyk iac test --severity-threshold=high
 snyk test --file=go.mod
 ```
 
-The last scan reads the module graph through `go`, so put a Go toolchain of
-the version `go.mod` names first on your `PATH`.
+The last scan reads the module graph through `go`, so it needs the Go toolchain
+named at the top of this section.
 
 ## What the kit leaves to its blocks
 

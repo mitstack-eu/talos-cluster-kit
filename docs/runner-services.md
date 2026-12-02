@@ -105,6 +105,16 @@ holds the following parts, beside every component a cluster runs anyway:
   test in `rendered_set_test.go` at the kit's root sums those DaemonSets'
   requests against the published sizes, or against what a node report read for
   a cpx32, and fails once a size no longer fits.
+
+  A worker that is no burst member also carries system pods, such as istiod,
+  the mesh's control plane. A cpx32 worker that carries istiod holds no small
+  or medium job beside it, so the job waits for a server without that load.
+  This is arithmetic from the manifests and a node report, and no job run
+  measured it. The node report reads 3950m of allocatable CPU on a cpx32. The
+  DaemonSets ask for 470m of it, and istiod for 500m in
+  `components/istio/istiod.yaml`. The 2980m left is less than either job's pod
+  asks for. A burst member carries no istiod. The maximum of runners counts the
+  DaemonSets alone, so it does not subtract those pods.
 - The CronJob `mitstack-runner-lease` in `mitstack-node`, which runs on the
   control plane and keeps the GitHub token ARC reads from the Secret
   `mitstack-runner-token` fresh. It writes the same token into the Secret

@@ -869,18 +869,23 @@ fixture alone. A rule Snyk adds later shows in the fixtures too, until `.snyk`
 lists it.
 
 A component's finding is skipped only when an upstream document says the
-component needs the right. Its ignore names one finding, by the document's
-number in the file and the place inside that document, so a new finding in the
-same file still shows. A render that adds or removes a document moves those
+component needs the right. A component file holds several YAML documents, and
+`DocId` is a document's place among them, counted from zero. An ignore names one
+finding, by that number and the place inside the document, so a new finding in
+the same file still shows. A render that adds or removes a document moves those
 numbers. An ignore then names another document, which hides a finding there
 that matches its rule and place, while the finding it was written for shows
-again. `TestSnykPolicy_EachIgnoreOfADocumentPointsAtTheObjectItWasWrittenFor`
-records the kind and name of each object an ignore is written for, and fails
-when the number points at another, in this repository's file or a cluster
-repository's. It also fails for a number with no object recorded, so record one
-with each ignore you add. Snyk counts from zero and counts a document that
-holds only comments, and the test counts as it does. An ignore reads as below,
-where `DocId` is the document's number:
+again.
+
+`TestSnykPolicy_EachIgnoreOfADocumentPointsAtTheObjectItWasWrittenFor` in
+`rendered_set_test.go` catches that. Its `writtenFor` map records the kind and
+name of the object each ignore is written for, and the test fails when the
+number points at another. It checks this repository's file and the
+`manifest.yaml` the kit writes for the same documents into a cluster repository,
+which is the Git repository Argo CD reads for one cluster. It also fails for a
+number with no object recorded, so add an entry to `writtenFor` with each ignore
+you add. Snyk counts a document that holds only comments, and the test counts as
+it does. An ignore reads as below:
 
 ```yaml
 - 'components/istio/ztunnel.yaml > [DocId: 1] > input > spec > template > spec > containers[istio-proxy] > securityContext > capabilities > add > SYS_ADMIN':
@@ -890,8 +895,9 @@ where `DocId` is the document's number:
 After `scripts/render-components.sh` has written the new render, `snyk iac test
 --json` lists each finding's `targetFile` and the parts of its `path`, which an
 ignore joins with ` > `. When the test fails, correct the ignore's number in
-`.snyk` and in the test to the one the scan names for its finding. A scan of a
-cluster repository names the number for its `manifest.yaml`.
+`.snyk` and in the `writtenFor` map of `rendered_set_test.go` to the one the
+scan names for its finding. A scan of a cluster repository names the number for
+its `manifest.yaml`.
 
 | Component | What it keeps | The upstream document |
 |---|---|---|

@@ -4898,7 +4898,10 @@ manifests therefore say what the cluster ends up holding, and the kit adds no
 
 `rendered_set_test.go` checks the three rules over every manifest the kit
 renders, and the render's own step against documents that hold each kind of
-map.
+map. Rendering and parsing every manifest takes tens of seconds with the race
+detector, so the root package's tests do it once. Each test gets its own copy
+from `renderedDocs` or `renderedManifests`, and `rendered_set_test.go` proves
+that a change one test makes to its copy reaches no other.
 
 ### How OpenBao is initialised
 
@@ -6605,6 +6608,16 @@ clock a minute per subscribe until the cluster reads present.
 e := robotclustertest.New(t, "sub_0c10d0a1b2c3", robotclustertest.WithOperator(clusterConfig()))
 obs, err := e.Settle()
 ```
+
+`New` sets the operator's own address, the variable `MITSTACK_EGRESS_IPV4`, to
+`robotclustertest.Egress` for the length of the test. Go refuses to change the
+environment in a test marked `t.Parallel()`, since the environment belongs to
+the whole process. A package that runs these tests in parallel therefore sets
+the variable to `robotclustertest.Egress` in its `TestMain`, the function Go
+runs before a package's first test, and `New` then changes nothing. The
+module's own tests do so in `operator/robotcluster/cluster_test.go`. A test
+that calls `robotclustertest.CaptureSteps` still runs without `t.Parallel()`,
+because it swaps the log every test of the process writes to.
 
 `kittest.AssertBlock` is block-kit's check that a block builds, reads and
 deletes each resource its manifest declares. `Env.Block` wraps the operator's

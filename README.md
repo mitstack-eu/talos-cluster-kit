@@ -1087,10 +1087,10 @@ cloud-init decompresses before it reads the part. The install's first gateway
 adds the etcd bootstrap as a second, plain part. The plane refuses user data
 over the limit. `gateway.Render` refuses a cloud-config over the limit too,
 unless `Inputs.Gzipped` says its caller sends it gzipped and judges its size
-once compressed. Its tests log about 18,700 bytes for the install's first
-gateway and about 30,700 for a gateway keeping 300 images, or about 20,200 and
-32,200 on a cluster that hosts the platform. Each figure moves by up to about
-200 bytes from one run of the tests to the next.
+once compressed. Its tests log about 18,900 bytes for the install's first
+gateway and about 30,900 for a gateway keeping 300 images, or about 20,500 and
+32,400 on a cluster that hosts the platform. Each figure moves by up to about
+220 bytes from one run of the tests to the next.
 
 A gateway bounds its own build. Each image copy into its mirror must finish
 within 15 minutes. The tools image's read from the mirror, each file's copy
@@ -4231,19 +4231,19 @@ of the reserve, 1,024 less 544, and a set that gzip shortens less than the
 held one takes from those.
 
 Each size below is the server's user data in bytes. With that proof script,
-that signer list and the seeds' keys, the builder takes 29,220 bytes, 29,236
-when its apps run on workers, 29,336 on a cluster that hosts the platform and
-29,356 when it does both. The lease job, its empty Secret and the address of
+that signer list and the seeds' keys, the builder takes 29,276 bytes, 29,296
+when its apps run on workers, 29,392 on a cluster that hosts the platform and
+29,408 when it does both. The lease job, its empty Secret and the address of
 its served right over finished Jobs add about 240 bytes, or about 290 on a
 cluster that hosts the platform, so the largest builder, on a cluster that does
-both, takes 29,644, which leaves 2,100 bytes before the 1,024-byte reserve.
+both, takes 29,700, which leaves 2,044 bytes before the 1,024-byte reserve.
 The signer list costs the builder only the address and key of the serving
 server. The serving server carries the policy, and takes about 10,400 bytes,
 or about 29,900 on a cluster that hosts the platform. Test processes have read
-that second size at 29,935 to 29,943 bytes, so it leaves at least 2,825 of
+that second size at 29,931 to 29,999 bytes, so it leaves at least 2,769 of
 Hetzner's 32,768 bytes free. With a one-line proof script and no signer list,
 as the tests in `controlplane/render_test.go` and `controlplane/hosting_test.go` log it, the
-builder takes about 26,300 and 26,500 bytes. Those two sizes move by up to
+builder takes about 26,500 and 26,700 bytes. Those two sizes move by up to
 about 200 bytes from one run to the next, since those tests mint new keys on
 each run instead of taking the seeds.
 

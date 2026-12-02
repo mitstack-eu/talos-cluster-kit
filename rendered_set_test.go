@@ -446,7 +446,11 @@ func TestManifests_KyvernosControllersReadOnlyTheKindsTheKitsPoliciesMatchOrGene
 		return map[string]any{"apiGroups": []any{group}, "resources": kinds, "verbs": read}
 	}
 
-	assert.NotContains(t, fmt.Sprint(docs), "kind:ClusterRole name:view]", "view reads far more than the policies need, in every namespace")
+	bindings := slices.Concat(testutil.Kind(docs, "ClusterRoleBinding"), testutil.Kind(docs, "RoleBinding"))
+	require.NotEmpty(t, bindings)
+	for _, binding := range bindings {
+		assert.NotEqual(t, "view", testutil.Field(t, binding, "roleRef", "name"), "%v: view reads far more than the policies need, in every namespace", testutil.Field(t, binding, "metadata", "name"))
+	}
 	assert.Equal(t, []any{reads("", "pods"), reads("apps", "daemonsets", "deployments", "replicasets", "statefulsets"), reads("batch", "cronjobs", "jobs"), reads("cert-manager.io", "certificaterequests", "certificates"), reads("security.istio.io", "peerauthentications")}, testutil.Field(t, testutil.Named(t, docs, "ClusterRole", "kyverno:reports-controller:additional"), "rules"))
 	assert.Equal(t, []any{reads("networking.k8s.io", "networkpolicies")}, testutil.Field(t, testutil.Named(t, docs, "ClusterRole", "kyverno:background-controller:additional"), "rules"))
 }

@@ -14,6 +14,7 @@ func TestArgoCD_ReadsACloudNativePGClusterPassingThroughAPhaseAsProgressingAStuc
 	cm := namedDocument(t, manifest(t, "argocd"), "ConfigMap", "argocd-cm")
 	check, ok := testutil.Field(t, cm, "data", "resource.customizations.health.postgresql.cnpg.io_Cluster").(string)
 	require.True(t, ok, "argocd-cm holds no health check for postgresql.cnpg.io/Cluster")
+	const hibernated = `{{type = "cnpg.io/hibernation", status = "True", message = "Cluster has been hibernated"}}`
 	for _, tc := range []struct{ phase, conditions, want string }{
 		{"Switchover in progress", "{}", "Progressing"},
 		{"Failing over", "{}", "Progressing"},
@@ -24,7 +25,7 @@ func TestArgoCD_ReadsACloudNativePGClusterPassingThroughAPhaseAsProgressingAStuc
 		{"Primary instance is being restarted without a switchover", "{}", "Progressing"},
 		{"Cluster in healthy state", "{}", "Healthy"},
 		{"Waiting for user action", "{}", "Degraded"},
-		{"Cluster in healthy state", `{{type = "cnpg.io/hibernation", status = "True", message = "Cluster has been hibernated"}}`, "Suspended"},
+		{"Cluster in healthy state", hibernated, "Suspended"},
 		{"Cluster in healthy state", `{{type = "ContinuousArchiving", status = "False", message = "archive failed"}, {type = "LastBackupSucceeded", status = "False", reason = "LastBackupFailed", message = "backup failed"}}`, "Healthy"},
 		{"Cluster cannot proceed to reconciliation due to an unknown plugin being required", "{}", "Suspended"},
 		{"Cluster cannot proceed to reconciliation due to an error while interacting with plugins", "{}", "Unknown"},
@@ -49,9 +50,22 @@ func TestArgoCD_KeepsEachObjectsHealthOnItsApplicationAndEndsASyncOperationAfter
 }
 
 func TestArgoCD_StartsEveryClusterWithItsLocalAdminAccountOff(t *testing.T) {
-	assert.Equal(t, "false", testutil.Field(t, namedDocument(t, manifest(t, "argocd"), "ConfigMap", "argocd-cm"), "data", "admin.enabled"), "argocd-cm's admin.enabled; the chart turns the local admin account on unless the values set configs.cm.admin.enabled false")
+	cm := namedDocument(t, manifest(t, "argocd"), "ConfigMap", "argocd-cm")
+
+	enabled := testutil.Field(t, cm, "data", "admin.enabled")
+
+	assert.Equal(t, "false", enabled, "argocd-cm's admin.enabled is %v; the chart turns the local admin account on unless the values set configs.cm.admin.enabled false", enabled)
 }
 
 func TestArgoCD_TheApplicationControllersRoleNamesNoURLOutsideTheResources(t *testing.T) {
-	assert.Equal(t, []any{map[string]any{"apiGroups": []any{"*"}, "resources": []any{"*"}, "verbs": []any{"*"}}}, testutil.Field(t, namedDocument(t, manifest(t, "argocd"), "ClusterRole", "argocd-application-controller"), "rules"), "Kubernetes' system:discovery already gives every account the discovery URLs the controller reads")
+	role := namedDocument(t, manifest(t, "argocd"), "ClusterRole", "argocd-application-controller")
+	everyResource := map[string]any{
+		"apiGroups": []any{"*"},
+		"resources": []any{"*"},
+		"verbs":     []any{"*"},
+	}
+
+	rules := testutil.Field(t, role, "rules")
+
+	assert.Equal(t, []any{everyResource}, rules, "Kubernetes' system:discovery already gives every account the discovery URLs the controller reads")
 }

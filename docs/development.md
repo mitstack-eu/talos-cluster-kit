@@ -839,20 +839,24 @@ which is free for a public repository.
 
 ## What a Snyk scan skips
 
-Snyk is a security scanner you run on the kit from your own machine, and CI
-does not run it. The `.snyk` file at the repository root tells it to skip two
-fixtures and nothing else, since each exists only to be tested.
+Snyk is a security scanner. No workflow in this repository runs it, and Snyk's
+own pull request check may report beside CI. The two commands below are how you
+scan this repository from your own machine. The `.snyk` file at the repository
+root tells `snyk iac test` to skip two fixtures and nothing else. A fixture here
+is a manifest kept only to be tested.
 
 | Fixture | Why it exists |
 |---|---|
 | `testdata/v0.53.0/cilium.yaml` | Cilium as kit release v0.53.0 rendered it, which only a test reads. `apiserver_handover_test.go` creates it as Talos did, as [the README's handover section](../README.md#how-an-object-talos-created-comes-to-hold-only-what-a-release-states) describes |
-| `report/admission/pod-security-restricted.yaml` | A privileged Pod that Pod Security must refuse. The node report sends it only as a server-side dry run, as [the README's admission section](../README.md#how-the-report-tries-each-admission-rule) describes |
+| `report/admission/pod-security-restricted.yaml` | A privileged Pod that Pod Security, Kubernetes' own check on pods, must refuse. The node report sends it only as a server-side dry run, which the API server judges without creating anything, as [the README's admission section](../README.md#how-the-report-tries-each-admission-rule) describes |
 
 `snyk iac test` honours no exclusion of a whole file. The `.snyk` file
 therefore ignores each rule a fixture breaks, on a path that names that
 fixture alone. A finding in any other file still shows. A rule Snyk adds later
-shows in the fixtures too, until `.snyk` lists it. Run both scans from the
-repository root:
+shows in the fixtures too, until `.snyk` lists it.
+
+Run both scans from the repository root, with the Snyk CLI installed and signed
+in. The first scans the manifests and the second the Go dependencies:
 
 ```bash
 snyk iac test

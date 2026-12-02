@@ -435,6 +435,15 @@ func secretReaders(t *testing.T, namespace, secret string) []string {
 	return slices.Sorted(maps.Keys(readers))
 }
 
+// No manifest names app-shop, so only a right over every namespace's Secrets reads one there.
+func TestManifests_OnlyTheComponentsThatServeEveryNamespacesSecretsReadThem(t *testing.T) {
+	assert.Equal(t, []string{
+		"argocd/argocd-application-controller", "cert-manager/cert-manager", "cert-manager/cert-manager-cainjector",
+		"cnpg-system/cloudnative-pg", "cnpg-system/plugin-barman-cloud", "external-secrets/external-secrets",
+		"istio-system/istiod", "kube-system/sealed-secrets-controller", "traefik/traefik",
+	}, secretReaders(t, "app-shop", "shop-database"))
+}
+
 // grantsSecretRead is whether a rule of rules lets its holder get, list or watch the Secret named secret.
 func grantsSecretRead(rules []any, secret string) bool {
 	for _, raw := range rules {

@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
+	"github.com/mitstack-eu/block-kit/capabilities/github/landing"
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/stretchr/testify/require"
 
@@ -157,21 +158,27 @@ func (gh *fakeGitHub) serveTopics(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string][]string{"names": gh.repos[testRepo]})
 }
 
+// serveContents refuses a write over an existing file that does not name its sha, as GitHub does.
 func (gh *fakeGitHub) serveContents(w http.ResponseWriter, r *http.Request, file string) {
 	path := strings.Replace(file, "/contents/", "/", 1)
 	if r.Method == http.MethodPut {
 		body := gh.bodies[r.Method+" "+r.URL.Path]
 		content, err := base64.StdEncoding.DecodeString(body["content"].(string))
 		require.NoError(gh.t, err, "the content of %s is base64", path)
+		if held, ok := gh.files[path]; ok && body["sha"] != landing.BlobHash([]byte(held.content)) {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
 		gh.files[path] = seededFile{content: string(content), message: body["message"].(string)}
 		w.WriteHeader(http.StatusCreated)
 		return
 	}
-	if _, ok := gh.files[path]; !ok {
+	held, ok := gh.files[path]
+	if !ok {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
-	_, _ = io.WriteString(w, `{"type":"file"}`)
+	_ = json.NewEncoder(w).Encode(map[string]string{"type": "file", "sha": landing.BlobHash([]byte(held.content))})
 }
 
 func (gh *fakeGitHub) holdRepo(topics ...string) {

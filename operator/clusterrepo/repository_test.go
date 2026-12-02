@@ -4,6 +4,8 @@ package clusterrepo_test
 
 import (
 	"net/http"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -179,6 +181,52 @@ func TestEnsure_SeedsOnlyTheFilesAMarkedRepositoryLacks(t *testing.T) {
 	assert.Equal(t, "the owner's own README", kept.content, "a file already there is kept")
 	_, seeded := gh.file("repository-credentials/README.md")
 	assert.True(t, seeded, "the missing file is seeded")
+}
+
+func TestEnsure_KeepsTheKitsSnykPolicyByteForByteInTheRepository(t *testing.T) {
+	kits, err := os.ReadFile("../../.snyk")
+	require.NoError(t, err)
+	marked := clusterrepo.Read{Exists: true, Marked: true}
+	for _, tc := range []struct {
+		name   string
+		held   string
+		read   clusterrepo.Read
+		writes bool
+	}{
+		{"a repository it creates is given the policy", "", clusterrepo.Read{}, true},
+		{"a marked repository with no policy is given it", "", marked, true},
+		{"a marked repository with an earlier policy has it replaced", "version: v1.25.1\n", marked, true},
+		{"a marked repository holding the policy is not written again", string(kits), marked, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gh := newFakeGitHub(t)
+			if tc.read.Exists {
+				gh.holdRepo(clusterrepo.Mark(testBlock, testSub)...)
+			}
+			if tc.held != "" {
+				gh.holdFile(".snyk", tc.held)
+			}
+
+			err := gh.access(t).Ensure(ctx(), tc.read)
+
+			require.NoError(t, err)
+			file, _ := gh.file(".snyk")
+			assert.Equal(t, string(kits), file.content, "the repository's .snyk")
+			assert.Equal(t, tc.writes, slices.Contains(gh.madeCalls(), "PUT /repos/acme/shop-cluster/contents/.snyk"), "whether .snyk is written")
+		})
+	}
+}
+
+func TestEnsure_ASnykPolicyGitHubRefusesNamesTheFileAndKeepsTheTokenOutOfTheError(t *testing.T) {
+	gh := newFakeGitHub(t)
+	gh.holdRepo(clusterrepo.Mark(testBlock, testSub)...)
+	gh.answerWith("PUT /repos/acme/shop-cluster/contents/.snyk", http.StatusConflict, `{"message":"sha does not match","token":"`+testToken+`"}`)
+
+	err := gh.access(t).Ensure(ctx(), clusterrepo.Read{Exists: true, Marked: true})
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "writing .snyk in the cluster repository acme/shop-cluster: github returned 409")
+	assert.NotContains(t, err.Error(), testToken, "the error carries no token")
 }
 
 func TestEnsure_ACreateGitHubRefusesNamesTheRepositoryAndKeepsTheTokenOutOfTheError(t *testing.T) {

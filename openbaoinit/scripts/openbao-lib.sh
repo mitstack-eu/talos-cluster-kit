@@ -82,7 +82,7 @@ clone_files() {
     git -C "$repository" checkout --quiet
 }
 
-# fetch clones the files named afresh, so each try reads what the default branch holds now. It keeps git's stderr in
+# fetch clones the files named afresh, so each try reads what the default branch holds now, and keeps git's stderr in
 # memory, since a full disk takes no log.
 fetch() {
   local printed

@@ -7111,50 +7111,93 @@ export WORKSPACE="$HOME/AppsMitstack/mitstack-workspace"
 export loop=component-rights
 ```
 
-You also need `kubectl`, and `talosctl` of the version in `tools/tools.env`.
-Give everything you make the label `mitstack.dev/loop` with the run's name,
-since the last step deletes by that label.
+You also need `kubectl`, and `talosctl` of the version in `tools/tools.env`. The
+run is for someone who knows Talos and the component being narrowed, so it names
+what to build and leaves each component's own manifests to you. Everything you
+make carries the label `mitstack.dev/loop` with the run's name, since the last
+step deletes by that label. `$label` holds it as the `labels` value of a request
+to Hetzner's API.
 
-1. Build a one-node cluster as
+1. Make the snapshot, the primary IP, the firewall and the server as
    [Talos's guide for Hetzner](https://docs.siderolabs.com/talos/v1.14/platform-specific-installations/cloud-platforms/hetzner)
-   describes, with the Talos and Kubernetes versions and the `hcloud` installer
-   of `tools/tools.env`. That makes a snapshot, a server
-   and the server's primary IP. A `cpx32` is large enough. Let a firewall take
-   ports 50000, 6443, 30080 and 30081 from your own address alone. In the
-   control-plane configuration, delete the `KubeFlannelCNIConfig` document and
-   the `taints` of `KubeNodeConfig`, set `serverTLSBootstrap: true` in
-   `KubeletConfig` and `enabled: false` in `KubeProxyConfig`, and label the node
-   `topology.kubernetes.io/zone: fsn1`. Add the volume the local path
-   provisioner writes to:
+   describes, each with the label, and with the Talos version of
+   `tools/tools.env`. In this shell `hcloud` is the function of the linked
+   proof, so call Hetzner's own tool from another shell. A `cpx32` is large
+   enough. Let the firewall take ports 50000, 6443, 30080 and 30081 from your own
+   address alone. Make a directory outside the checkout with `dir=$(mktemp -d)`,
+   and put these two patches in it, the first as `no-flannel.yaml` and the second
+   as `node.yaml`. Cilium is the network and the proxy, and the last document is
+   the volume the local path provisioner writes to:
 
    ```yaml
+   apiVersion: v1alpha1
+   kind: KubeFlannelCNIConfig
+   $patch: delete
+   ```
+
+   ```yaml
+   apiVersion: v1alpha1
+   kind: KubeProxyConfig
+   enabled: false
+   ---
+   apiVersion: v1alpha1
+   kind: KubeNodeConfig
+   labels:
+     topology.kubernetes.io/zone: fsn1
+   ---
+   apiVersion: v1alpha1
+   kind: KubeletConfig
+   config:
+     serverTLSBootstrap: true
+   ---
    apiVersion: v1alpha1
    kind: UserVolumeConfig
    name: local-path-provisioner
    volumeType: directory
    ```
 
-   Once the node answers, `talosctl kubeconfig ./kubeconfig` writes the file
-   `kubectl` reads, and `export KUBECONFIG=$PWD/kubeconfig` points it there.
-   Delete the file when you are done.
+   With `address` set to the primary IP, this renders the node's configuration.
+   Delete the `taints` of the `KubeNodeConfig` document in
+   `$dir/cluster/controlplane.yaml`, so that pods run on the one node, and start
+   the server with that file as its user data:
 
-2. Apply the component files, Cilium's network and Istio's mesh first. A
-   component whose webhook another needs may not be up yet, so run the command
-   again until it reports no error. Name the directories of `components/` your
-   change touches, and those they build on. A directory a component needs beside
-   its own, such as `components/admission/policies/` for Kyverno, is named too:
+   ```bash
+   . tools/tools.env
+   talosctl gen config "$loop" "https://$address:6443" --kubernetes-version "${KUBERNETES_VERSION#v}" --install-image "${TALOS_HCLOUD_INSTALLER%@*}" --additional-sans "$address" --config-patch "@$dir/no-flannel.yaml" --config-patch "@$dir/node.yaml" -o "$dir/cluster"
+   export TALOSCONFIG="$dir/cluster/talosconfig" KUBECONFIG="$dir/kubeconfig"
+   talosctl config endpoint "$address"
+   talosctl config node "$address"
+   ```
+
+   Once the node answers, `talosctl bootstrap` starts its control plane and
+   `talosctl kubeconfig "$KUBECONFIG"` writes the file `kubectl` reads. `$dir`
+   holds the cluster's secrets, so delete it when you are done.
+
+2. Apply the component files in the order below, which starts with what the
+   others run on: Cilium's network, then Istio's mesh, then the rest. A component
+   whose webhook another needs may not be up yet, so run the last command again
+   until it reports no error. Leave out a directory your change does not need.
+   Kyverno refuses pods through `components/admission/policies/`, so those come
+   last:
 
    ```bash
    kubectl apply --server-side --force-conflicts -f components/cilium/ -f components/kubelet-serving-cert-approver/
-   kubectl apply --server-side --force-conflicts -f components/istio/ -f components/kyverno/ -f components/argocd/ -f components/cert-manager/
+   kubectl apply --server-side --force-conflicts -f components/istio/
+   kubectl apply --server-side --force-conflicts -f components/kyverno/ -f components/argocd/ -f components/local-path-provisioner/ -f components/cert-manager/ -f components/external-secrets/ -f components/sealed-secrets/ -f components/traefik/ -f components/cloudnative-pg/ -f components/plugin-barman-cloud/
+   kubectl apply --server-side --force-conflicts -f components/admission/policies/
    ```
 
 3. Make each component you narrowed do its work, since a right it lacks shows
-   only then. For Argo CD, apply an Application and wait until it is `Synced`
-   and `Healthy`. For CloudNativePG, apply a Cluster and a Backup and wait until
-   the Backup is `completed`. For Kyverno, create an object a policy refuses and
-   one it admits. Then read that every policy is ready and that no pod logs a
-   refused call. Both commands print nothing when all is well:
+   only then. These are examples of work that shows it:
+
+   | Component | Work that shows its rights |
+   |---|---|
+   | Argo CD | An Application from [its example repository](https://github.com/argoproj/argocd-example-apps), until it reads `Synced` and `Healthy` |
+   | CloudNativePG and the Barman plugin | A Cluster with an ObjectStore on any S3 service the cluster reaches, then a Backup, until it reads `completed` |
+   | Kyverno | An object each policy refuses and one it admits, such as the ones under `components/admission/tests/` |
+
+   Then read that every policy is ready and that no pod logs a refused call. Both
+   commands print nothing when all is well:
 
    ```bash
    kubectl get validatingpolicies.policies.kyverno.io -o json | jq -r '.items[] | select(.status.conditionStatus.ready != true) | .metadata.name'
@@ -7164,8 +7207,9 @@ since the last step deletes by that label.
    ```
 
 4. Delete everything the run made, which includes the snapshot and the primary
-   IP, with the two functions step 1 of the linked proof defined. The last lines
-   list what is left, and each list is empty. Remove the token file last:
+   IP, with the two functions step 1 of the linked proof defined. In a new
+   shell, export `loop` and run that step again first. The last lines list what
+   is left, and each list is empty. Remove the token file last:
 
    ```bash
    sel="label_selector=mitstack.dev%2Floop%3D$loop"

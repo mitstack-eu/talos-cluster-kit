@@ -875,7 +875,7 @@ same file still shows. A render that adds or removes a document moves those
 numbers. An ignore then names another document, which hides a finding there
 that matches its rule and place, while the finding it was written for shows
 again. Read each ignore against the new render and correct `.snyk` before a
-release. An ignore reads:
+release. An ignore reads as below, where `DocId` is the document's number:
 
 ```yaml
 - 'components/istio/ztunnel.yaml > [DocId: 1] > input > spec > template > spec > containers[istio-proxy] > securityContext > capabilities > add > SYS_ADMIN':
@@ -916,8 +916,9 @@ cannot name it.
 `operator/clusterrepo` writes the same file to the root of each cluster
 repository the kit renders, so a scan there skips the same findings. Each
 component ignore therefore appears twice, once for its file here and once for
-its path in a cluster repository. `operator/clusterrepo/.snyk` is the copy the
-operator module carries, and
+its path in a cluster repository. The root's `.snyk` is the one you edit.
+`operator/clusterrepo/.snyk` is the copy the operator module carries, which you
+make with `cp .snyk operator/clusterrepo/.snyk`, and
 `TestEnsure_KeepsTheKitsSnykPolicyByteForByteInTheRepository` fails while the
 two differ.
 

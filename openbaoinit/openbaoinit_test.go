@@ -551,7 +551,7 @@ func assertEverySSHCallPinned(t *testing.T, out string) {
 	t.Helper()
 	var sshCalls []string
 	for line := range strings.Lines(out) {
-		if strings.Contains(line, "git@ssh.github.com") {
+		if strings.HasPrefix(line, "ssh ") {
 			sshCalls = append(sshCalls, strings.TrimSpace(line))
 		}
 	}

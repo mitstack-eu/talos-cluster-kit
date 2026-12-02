@@ -4943,8 +4943,8 @@ anything when gpg cannot encrypt to it. It then reads the store's state, and
 looks for `openbao-init.asc` in a fresh clone of the repository's default
 branch.
 
-That clone lands on the pod's memory disk of 16 MiB, which also holds the
-deploy key. The cluster repository grows with every commit, so the script
+That clone lands on the pod's small memory disk, which also holds the deploy
+key. The cluster repository grows with every commit, so the script
 fetches only what it uses. Git brings the commits and directory listings of the
 whole history, and the content of the named files alone. Git calls this a
 partial clone with a sparse checkout, and `fetch` in `openbao-lib.sh` makes it.
@@ -5287,8 +5287,8 @@ of the bundle, so no log, event or termination message carries one. The push
 commits nothing but one armored PGP message, which gpg must read as opening
 with a session key encrypted to a public key.
 
-The push clones the repository's latest commit onto its memory disk of 16 MiB,
-with the content of `talos-secrets.asc` alone, for the reason
+The push clones the repository's latest commit onto its memory disk, with the
+content of `talos-secrets.asc` alone, for the reason
 [How OpenBao is initialised](#how-openbao-is-initialised) gives. It needs none
 of the earlier commits.
 

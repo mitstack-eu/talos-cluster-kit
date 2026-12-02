@@ -7120,11 +7120,10 @@ to Hetzner's API.
 
 1. Make the snapshot, the primary IP and the firewall as
    [Talos's guide for Hetzner](https://docs.siderolabs.com/talos/v1.14/platform-specific-installations/cloud-platforms/hetzner)
-   describes, each with the label, and with the Talos version of
-   `tools/tools.env`. The server comes after the configuration below, and takes
-   the label too. In this shell `hcloud` is the function of the linked
-   proof, so call Hetzner's own tool from another shell. A `cpx32` is large
-   enough. Let the firewall take ports 50000, 6443, 30080 and 30081 from your own
+   describes, each with the label, and with the Talos version that
+   `TALOS_VERSION` in `tools/tools.env` names. The server comes later in this
+   step. In this shell `hcloud` is the function of the linked proof, so call
+   Hetzner's own tool from another shell. A `cpx32` is large enough. Let the firewall take ports 50000, 6443, 30080 and 30081 from your own
    address alone. Make a directory outside the checkout with `dir=$(mktemp -d)`,
    and put these two patches in it, the first as `no-flannel.yaml` and the second
    as `node.yaml`. Cilium is the network and the proxy, and the last document is
@@ -7157,10 +7156,8 @@ to Hetzner's API.
    volumeType: directory
    ```
 
-   With the shell variable `address` set to the primary IP, this renders the node's configuration.
-   Delete the `taints` of the `KubeNodeConfig` document in
-   `$dir/cluster/controlplane.yaml`, so that pods run on the one node, and start
-   the server with that file as its user data:
+   Set the shell variable `address` to the primary IP's address. This then renders
+   the node's configuration:
 
    ```bash
    . tools/tools.env
@@ -7170,14 +7167,19 @@ to Hetzner's API.
    talosctl config node "$address"
    ```
 
+   Delete the `taints` of the `KubeNodeConfig` document in
+   `$dir/cluster/controlplane.yaml`, so that pods run on the one node. Then make
+   the server from the snapshot, with the primary IP, the firewall and the label,
+   and with that file as its user data.
+
    Once the node answers, `talosctl bootstrap` starts its control plane and
    `talosctl kubeconfig "$KUBECONFIG"` writes the file `kubectl` reads. `$dir`
    holds the cluster's secrets, so delete it when you are done.
 
 2. Apply the component files in the order below, which starts with what the
    others run on: Cilium's network, then Istio's mesh, then the rest. A component
-   whose webhook another needs may not be up yet, so run a command that fails again
-   until it reports no error. Leave out a directory your change does not need.
+   whose webhook another needs may not be up yet, so repeat a `kubectl apply`
+   that fails until it reports no error. Leave out a directory your change does not need.
    Kyverno refuses pods through `components/admission/policies/`, so those come
    last:
 
@@ -7208,9 +7210,11 @@ to Hetzner's API.
    ```
 
 4. Delete everything the run made, which includes the snapshot and the primary
-   IP, with the two functions step 1 of the linked proof defined. In a new
-   shell, export `loop` and run that step again first. The last lines list what
-   is left, and each list is empty. Remove the token file last, and `$dir` with it:
+   IP, with the two functions step 1 of the linked proof defined. If you are
+   in a new shell, first export `WORKSPACE` and `loop`, set `dir` again and run that
+   step 1. It writes a second token file, so remove the first one in `/dev/shm` by hand.
+   The last lines list what is left, and each list is empty. Remove the token file
+   last, and `$dir` with it:
 
    ```bash
    sel="label_selector=mitstack.dev%2Floop%3D$loop"

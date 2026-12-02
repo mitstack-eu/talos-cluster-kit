@@ -1,7 +1,6 @@
 package talosclusterkit
 
 import (
-	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/pem"
@@ -543,13 +542,16 @@ var serverSizes = map[string]podRequest{
 	"cx43": {8000, 16 << 30}, "cpx42": {8000, 16 << 30}, "cpx52": {12000, 24 << 30}, "cx53": {16000, 32 << 30}, "cpx62": {16000, 32 << 30},
 }
 
-// measuredAllocatable is what a Talos worker of a type offers its pods by a node report, less than its published size leaves.
-var measuredAllocatable = map[string]podRequest{"cpx32": {3950, 7417112 << 10}}
-
-// workerAllocatable is what a Talos worker of size server offers its pods, after the system reservation and the hard eviction threshold.
-func workerAllocatable(server podRequest) podRequest {
+// workerAllocatable is what a Talos worker of the type server offers its pods: its published size less the system
+// reservation and the hard eviction threshold, and a cpx32's memory as a node report reads it, which is less.
+func workerAllocatable(server string) podRequest {
 	cpu, memory := resource.MustParse(constants.KubeletSystemReservedCPU), resource.MustParse(constants.KubeletSystemReservedMemoryWorker)
-	return podRequest{milliCPU: server.milliCPU - cpu.MilliValue(), memory: server.memory - memory.Value() - controlplane.KubeletHardEvictionMemory}
+	size := serverSizes[server]
+	offered := podRequest{milliCPU: size.milliCPU - cpu.MilliValue(), memory: size.memory - memory.Value() - controlplane.KubeletHardEvictionMemory}
+	if server == testutil.CPX32Room.Name {
+		offered.memory = testutil.CPX32Memory
+	}
+	return offered
 }
 
 // runnerPod is the job pod template of the scale set named scaleSet.
@@ -565,7 +567,7 @@ func runnerPod(t *testing.T, scaleSet string) renderedPod {
 	return runners[0]
 }
 
-// smallestServerOf is the published size of each scale set's smallest server type that holds one of its jobs.
+// smallestServerOf is each scale set's smallest server type that holds one of its jobs.
 var smallestServerOf = map[string]string{"mitstack-ci": "cpx32", "mitstack-ci-medium": "cpx32", "mitstack-ci-large": "cx43"}
 
 func TestManifests_TheRunnerPodRequestsCPUAndMemoryOnItsRunnerAndItsDockerDaemonSoAQueuedJobWaitsForRoom(t *testing.T) {
@@ -612,7 +614,7 @@ func TestManifests_EachSizesRunnerJobFitsOnItsSmallestServerTypeBesideEveryDaemo
 		require.Positive(t, job.milliCPU, "the %s runner pod requests %s, and a pod that reserves nothing fits anywhere", scaleSet, job)
 		require.Positive(t, job.memory, "the %s runner pod requests %s, and a pod that reserves nothing fits anywhere", scaleSet, job)
 		need := job.plus(sum)
-		room := cmp.Or(measuredAllocatable[server], workerAllocatable(serverSizes[server]))
+		room := workerAllocatable(server)
 		t.Logf("the %s runner pod asks %s, the DaemonSets %v ask %s, together %s, and a %s offers %s", scaleSet, job, each, sum, need, server, room)
 
 		assert.LessOrEqual(t, need.milliCPU, room.milliCPU, "the %s runner pod's %s with the DaemonSets' %v needs %s, and a %s offers %s", scaleSet, job, each, need, server, room)
@@ -626,9 +628,8 @@ func TestManifests_EachServerTypeThePoolMayOrderHoldsASmallRunnerJobBesideItsDae
 	require.NotEmpty(t, controlplane.ServerTypes)
 
 	for _, name := range controlplane.ServerTypes {
-		size, ok := serverSizes[name]
-		require.True(t, ok, "controlplane.ServerTypes lists %s, whose size the fit test does not know", name)
-		offered := workerAllocatable(size)
+		require.Contains(t, serverSizes, name, "controlplane.ServerTypes lists a type whose size the fit test does not know")
+		offered := workerAllocatable(name)
 		need := job.plus(sum)
 		if need.milliCPU <= offered.milliCPU && need.memory <= offered.memory {
 			continue

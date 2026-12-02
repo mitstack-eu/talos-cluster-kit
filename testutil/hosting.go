@@ -16,6 +16,7 @@ import (
 	"math/big"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -133,6 +134,13 @@ func Recipient(t *testing.T) (*openpgp.Entity, []byte) {
 	recipientKey.Do(func() {
 		entity, err := openpgp.NewEntity("Shop cluster owner", "fixture", "owner@example.com", nil)
 		require.NoError(t, err)
+		// OpenPGP writes the second of Go's primes as p, and gpg fails some decryptions by a key whose p is the larger.
+		key := entity.Subkeys[0].PrivateKey.PrivateKey.(*rsa.PrivateKey)
+		if key.Primes[1].Cmp(key.Primes[0]) > 0 {
+			slices.Reverse(key.Primes)
+			key.Precomputed = rsa.PrecomputedValues{}
+			key.Precompute()
+		}
 		recipientKey.entity, recipientKey.armored = entity, ArmoredPublicKey(t, entity)
 	})
 	return recipientKey.entity, recipientKey.armored

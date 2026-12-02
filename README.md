@@ -3082,6 +3082,12 @@ the ConfigMap that holds Argo CD's settings, as `admin.enabled: "false"`.
 Argo CD v3.5.5 generates the account's first password only while the account
 is on, so a new cluster holds no admin password.
 
+The same file sets `dex.enabled` to false, which leaves out Dex, the part that
+lets a person sign in through another provider, and it sets no other account. So
+nobody signs in to Argo CD. It also sets `createClusterRoles` to false, so
+`argocd-server`, which serves Argo CD's web screen and API, holds no right over
+the whole cluster, and neither shows a live object any more.
+
 The report shows the result on every run. Argo CD's settings route answers a
 caller with no session, and its answer holds `userLoginsDisabled`, which reads
 `true` while no enabled account may log in. The report keeps that one boolean
@@ -7099,37 +7105,61 @@ This run puts the component files of your checkout on a cluster of one small
 server in the Hetzner scratch account. Run it before a kit release that narrows
 what a component may do. The server costs a few cents an hour.
 
-Work from the kit's root, in one bash shell. Export `WORKSPACE`, a mitstack
+Work from the kit's root, in one bash shell that has `curl`, `jq`, `kubectl`, and
+`talosctl` of the version `tools/tools.env` names. `WORKSPACE` is a mitstack
 workspace checkout whose `.env` holds `HCLOUD_SCRATCH_TOKEN`, the API token of
-the scratch account, and `loop`, the name of your run. Then run step 1 of
-[the PROXY trust proof](#how-you-prove-traefiks-proxy-trust-on-real-hetzner-resources).
-It writes the token to the file whose path `$auth` holds, and defines two shell
-functions: `hcloud`, which calls Hetzner's API, and `act`, which waits for an
-action to finish. Export both variables before you run that step:
+the scratch account. `loop` is the name of your run, which no other scratch run
+is using. The block below writes the token to a file only you can read, whose
+path `$auth` holds, and never prints it. It defines `hcloud`, which calls
+Hetzner's API and in this shell shadows Hetzner's command-line tool of that name,
+and `act`, which waits for a Hetzner action to finish. `$label` is the `labels`
+value of a request to Hetzner's API. Everything you make carries it, since the
+last step deletes by it:
 
 ```bash
 export WORKSPACE="$HOME/AppsMitstack/mitstack-workspace"
 export loop=component-rights
+. "$WORKSPACE/scripts/lib-dotenv.sh" && dotenv_load HCLOUD_SCRATCH_TOKEN > /dev/null
+auth=$(mktemp -p /dev/shm) && chmod 600 "$auth"
+printf 'header = "Authorization: Bearer %s"\n' "$HCLOUD_SCRATCH_TOKEN" > "$auth"
+hcloud() { curl -sS -K "$auth" -X "$1" -H 'Content-Type: application/json' ${3:+--data "$3"} "https://api.hetzner.cloud/v1$2"; }
+act() {
+  local id s
+  id=$(jq -er .action.id) || return 1
+  while s=$(hcloud GET "/actions/$id" | jq -r .action.status); [ "$s" = running ]; do sleep 3; done
+  [ "$s" = success ]
+}
+label=$(jq -nc --arg l "$loop" '{"mitstack.dev/loop": $l}')
 ```
 
-You also need `kubectl`, and `talosctl` of the version in `tools/tools.env`. The
-run is for someone who knows Talos and the component being narrowed, so it names
-what to build and leaves each component's own manifests to you. Everything you
-make carries the label `mitstack.dev/loop` with the run's name, since the last
-step deletes by that label. `$label`, which that step 1 also sets, holds
-`{"mitstack.dev/loop":"<your loop>"}`, the `labels` value of a request to
-Hetzner's API.
+The run is for someone who knows Talos and the component being narrowed, so it
+leaves each component's own manifests to you.
 
-1. Make the snapshot, the primary IP and the firewall as
+1. Make a snapshot of Talos's Hetzner image, as
    [Talos's guide for Hetzner](https://docs.siderolabs.com/talos/v1.14/platform-specific-installations/cloud-platforms/hetzner)
-   describes, each with the label, and with the Talos version that
-   `TALOS_VERSION` in `tools/tools.env` names. The server comes later in this
-   step. In this shell `hcloud` is the function of the linked proof, so call
-   Hetzner's command-line tool of the same name from another shell. A `cpx32` is
-   large enough. Let the firewall take ports 50000, 6443, 30080 and 30081 from
-   your own address alone. Make a directory outside the checkout with
-   `dir=$(mktemp -d)`, and note the paths `$dir` and `$auth` hold, which a new
-   shell needs to clean up.
+   describes, with the label. This prints the image's address, for the Talos
+   version and schematic, which is the list of extensions in the image, that
+   `tools/tools.env` names:
+
+   ```bash
+   . tools/tools.env
+   schematic=${TALOS_HCLOUD_INSTALLER#*/hcloud-installer/}
+   echo "https://factory.talos.dev/image/${schematic%%:*}/$TALOS_VERSION/hcloud-amd64.raw.xz"
+   ```
+
+   Set `image` to the snapshot's id, and `me` to your own IPv4 address with `/32`
+   behind it. The server is one `cpx32` in `fsn1`. These make its firewall, which
+   takes four ports from your address alone, and its primary IP:
+
+   ```bash
+   firewall=$(hcloud POST /firewalls "$(jq -nc --argjson labels "$label" --arg name "$loop" --arg me "$me" '{name: $name, labels: $labels, rules: [("50000", "6443", "30080", "30081") | {direction: "in", protocol: "tcp", port: ., source_ips: [$me]}]}')" | jq -er .firewall.id)
+   address_json=$(hcloud POST /primary_ips "$(jq -nc --argjson labels "$label" --arg name "$loop" '{name: $name, type: "ipv4", assignee_type: "server", location: "fsn1", auto_delete: false, labels: $labels}')")
+   ip=$(jq -er .primary_ip.id <<< "$address_json") address=$(jq -er .primary_ip.ip <<< "$address_json")
+   dir=$(mktemp -d)
+   echo "$dir $auth"
+   ```
+
+   Note the two paths the last line prints, which a new shell needs to clean up.
    Put these two patches in `$dir`, the first as `no-flannel.yaml` and the second
    as `node.yaml`. Cilium is the network and the proxy, and the last document is
    the volume the local path provisioner writes to:
@@ -7161,11 +7191,9 @@ Hetzner's API.
    volumeType: directory
    ```
 
-   Set the shell variable `address` to the primary IP's address. This then renders
-   the node's configuration:
+   This then renders the node's configuration:
 
    ```bash
-   . tools/tools.env
    talosctl gen config "$loop" "https://$address:6443" --kubernetes-version "${KUBERNETES_VERSION#v}" --install-image "${TALOS_HCLOUD_INSTALLER%@*}" --additional-sans "$address" --config-patch "@$dir/no-flannel.yaml" --config-patch "@$dir/node.yaml" -o "$dir/cluster"
    export TALOSCONFIG="$dir/cluster/talosconfig" KUBECONFIG="$dir/kubeconfig"
    talosctl config endpoint "$address"
@@ -7174,8 +7202,11 @@ Hetzner's API.
 
    Delete the `taints` of the `KubeNodeConfig` document in
    `$dir/cluster/controlplane.yaml`, so that pods run on the one node. Then make
-   the server from the snapshot, with the primary IP, the firewall and the label,
-   and with that file as its user data.
+   the server, with that file as its user data:
+
+   ```bash
+   hcloud POST /servers "$(jq -nc --argjson labels "$label" --rawfile data "$dir/cluster/controlplane.yaml" --arg name "$loop-1" --argjson image "$image" --argjson ip "$ip" --argjson firewall "$firewall" '{name: $name, server_type: "cpx32", location: "fsn1", image: $image, firewalls: [{firewall: $firewall}], public_net: {ipv4: $ip, enable_ipv4: true, enable_ipv6: false}, labels: $labels, user_data: $data}')" | act
+   ```
 
    Once the node answers, `talosctl bootstrap` starts its control plane and
    `talosctl kubeconfig "$KUBECONFIG"` writes the file `kubectl` reads. `$dir`
@@ -7206,21 +7237,23 @@ Hetzner's API.
 
    Then read that every policy is ready and that no pod logs a refused call. Both
    commands print nothing when all is well, but `kubectl logs` reports an error of
-   its own for a container that has not started:
+   its own for a container that has not started. The search is for `is forbidden`,
+   the words of a refused call, because Argo CD's controller also logs a Pod
+   Security warning that holds `forbidden` when it applies Istio's CNI agent:
 
    ```bash
    kubectl get validatingpolicies.policies.kyverno.io,generatingpolicies.policies.kyverno.io -o json | jq -r '.items[] | select(.status.conditionStatus.ready != true) | .metadata.name'
    kubectl get pods -A -o json | jq -r '.items[] | "\(.metadata.namespace) \(.metadata.name)"' | while read -r n p; do
-     kubectl -n "$n" logs "$p" --all-containers --tail=-1 | grep -i forbidden | sed "s|^|$n/$p: |"
+     kubectl -n "$n" logs "$p" --all-containers --tail=-1 | grep -i 'is forbidden' | sed "s|^|$n/$p: |"
    done
    ```
 
 4. Delete everything the run made, which includes the snapshot and the primary
-   IP, with the two functions step 1 of the linked proof defined. If you are
-   in a new shell, first export `WORKSPACE` and `loop`, set `dir` to the path you
-   noted and run that step 1. It writes the token to a new file, so remove the
-   earlier one at the path you noted. The last loop lists what is left, and each
-   list is empty. The last line then removes `$dir` and the file `$auth` names:
+   IP. In a new shell, first run the block at the top of this section again with
+   the same `loop`, and set `dir` to the path you noted. That block writes the
+   token to a new file, so remove the earlier one at the path you noted. The last
+   loop lists what is left, and each list is empty. The last line then removes
+   `$dir` and the file `$auth` names:
 
    ```bash
    sel="label_selector=mitstack.dev%2Floop%3D$loop"

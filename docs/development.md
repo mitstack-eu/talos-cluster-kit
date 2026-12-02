@@ -922,6 +922,12 @@ upstream document was found that says the component needs the right.
 | The Barman plugin | Secrets in its ClusterRole | 1 |
 | Traefik | Secrets in its ClusterRole | 1 |
 
+Argo CD's web screen and API show no live object any more, because
+`createClusterRoles: false` in `components/render/argocd-values.yaml` leaves
+`argocd-server` no right over the whole cluster. That file also turns off the
+local `admin` account (`configs.cm.admin.enabled`) and Dex (`dex.enabled`), so
+nobody signs in.
+
 Where a chart can limit a component to named namespaces, the kit leaves that
 off, because an app's namespace is created when the app subscribes, after
 the kit rendered these components, so a list of namespaces in a chart's values

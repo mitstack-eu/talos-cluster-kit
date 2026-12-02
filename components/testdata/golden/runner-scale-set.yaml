@@ -211,11 +211,11 @@ spec:
               value: "123"
           resources:
             requests:
-              cpu: 450m
-              memory: 1024Mi
+              cpu: 1400m
+              memory: 3072Mi
             limits:
-              cpu: 450m
-              memory: 1024Mi
+              cpu: 1400m
+              memory: 3072Mi
           securityContext:
             privileged: true
           restartPolicy: Always
@@ -252,10 +252,10 @@ spec:
           resources:
             requests:
               cpu: 2000m
-              memory: 1536Mi
+              memory: 3072Mi
             limits:
               cpu: 2000m
-              memory: 1536Mi
+              memory: 3072Mi
           volumeMounts:
             - name: work
               mountPath: /home/runner/_work

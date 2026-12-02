@@ -67,10 +67,10 @@ var CX23Room = components.ServerRoom{Name: "cx23", MilliCPU: 1550, Memory: 2700 
 var CPX32Room = components.ServerRoom{Name: "cpx32", MilliCPU: 3550, Memory: (7243 - 622) << 20, WholeCores: 3}
 
 // CX43Room is what a cx43 offers job pods beside the kit's DaemonSets, its published size less what a cpx32's report
-// shows Talos keeps, which holds three small, two medium and one large job.
+// shows Talos keeps, which holds two small, two medium and one large job.
 var CX43Room = components.ServerRoom{Name: "cx43", MilliCPU: 7550, Memory: (16384 - 384 - 100 - 465 - 622) << 20, WholeCores: 7}
 
-// CX53Room is what a cx53 offers job pods by the same reckoning as CX43Room, which holds six small, four medium and
+// CX53Room is what a cx53 offers job pods by the same reckoning as CX43Room, which holds four small, four medium and
 // two large jobs.
 var CX53Room = components.ServerRoom{Name: "cx53", MilliCPU: 15550, Memory: (32768 - 384 - 100 - 465 - 622) << 20, WholeCores: 15}
 

@@ -542,6 +542,9 @@ var serverSizes = map[string]podRequest{
 	"cx43": {8000, 16 << 30}, "cpx52": {12000, 24 << 30}, "cx53": {16000, 32 << 30}, "cpx62": {16000, 32 << 30},
 }
 
+// measuredAllocatable is what a Talos worker of a type offers its pods by a node report, less than its published size leaves.
+var measuredAllocatable = map[string]podRequest{"cpx32": {3950, 7417112 << 10}}
+
 // workerAllocatable is what a Talos worker of size server offers its pods, after the system reservation and the hard eviction threshold.
 func workerAllocatable(server podRequest) podRequest {
 	cpu, memory := resource.MustParse(constants.KubeletSystemReservedCPU), resource.MustParse(constants.KubeletSystemReservedMemoryWorker)
@@ -608,7 +611,10 @@ func TestManifests_EachSizesRunnerJobFitsOnItsSmallestServerTypeBesideEveryDaemo
 		require.Positive(t, job.milliCPU, "the %s runner pod requests %s, and a pod that reserves nothing fits anywhere", scaleSet, job)
 		require.Positive(t, job.memory, "the %s runner pod requests %s, and a pod that reserves nothing fits anywhere", scaleSet, job)
 		need := job.plus(sum)
-		room := workerAllocatable(serverSizes[server])
+		room, measured := measuredAllocatable[server]
+		if !measured {
+			room = workerAllocatable(serverSizes[server])
+		}
 		t.Logf("the %s runner pod asks %s, the DaemonSets %v ask %s, together %s, and a %s offers %s", scaleSet, job, each, sum, need, server, room)
 
 		assert.LessOrEqual(t, need.milliCPU, room.milliCPU, "the %s runner pod's %s with the DaemonSets' %v needs %s, and a %s offers %s", scaleSet, job, each, need, server, room)

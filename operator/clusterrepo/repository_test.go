@@ -188,10 +188,9 @@ func TestEnsure_KeepsTheKitsSnykPolicyByteForByteInTheRepository(t *testing.T) {
 	require.NoError(t, err)
 	marked := clusterrepo.Read{Exists: true, Marked: true}
 	for _, tc := range []struct {
-		name   string
-		held   string
-		read   clusterrepo.Read
-		writes bool
+		name, held string
+		read       clusterrepo.Read
+		writes     bool
 	}{
 		{"a repository it creates is given the policy", "", clusterrepo.Read{}, true},
 		{"a marked repository with no policy is given it", "", marked, true},
@@ -207,9 +206,8 @@ func TestEnsure_KeepsTheKitsSnykPolicyByteForByteInTheRepository(t *testing.T) {
 				gh.holdFile(".snyk", tc.held)
 			}
 
-			err := gh.access(t).Ensure(ctx(), tc.read)
+			require.NoError(t, gh.access(t).Ensure(ctx(), tc.read))
 
-			require.NoError(t, err)
 			file, _ := gh.file(".snyk")
 			assert.Equal(t, string(kits), file.content, "the repository's .snyk")
 			assert.Equal(t, tc.writes, slices.Contains(gh.madeCalls(), "PUT /repos/acme/shop-cluster/contents/.snyk"), "whether .snyk is written")
@@ -224,8 +222,7 @@ func TestEnsure_ASnykPolicyGitHubRefusesNamesTheFileAndKeepsTheTokenOutOfTheErro
 
 	err := gh.access(t).Ensure(ctx(), clusterrepo.Read{Exists: true, Marked: true})
 
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "writing .snyk in the cluster repository acme/shop-cluster: github returned 409")
+	require.ErrorContains(t, err, "writing .snyk in the cluster repository acme/shop-cluster: github returned 409")
 	assert.NotContains(t, err.Error(), testToken, "the error carries no token")
 }
 

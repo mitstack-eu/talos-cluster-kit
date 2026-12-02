@@ -437,11 +437,17 @@ func secretReaders(t *testing.T, namespace, secret string) []string {
 
 // No manifest names app-shop, so only a right over every namespace's Secrets reads one there.
 func TestManifests_OnlyTheComponentsThatServeEveryNamespacesSecretsReadThem(t *testing.T) {
-	assert.Equal(t, []string{
-		"argocd/argocd-application-controller", "cert-manager/cert-manager", "cert-manager/cert-manager-cainjector",
-		"cnpg-system/cloudnative-pg", "cnpg-system/plugin-barman-cloud", "external-secrets/external-secrets",
-		"istio-system/istiod", "kube-system/sealed-secrets-controller", "traefik/traefik",
-	}, secretReaders(t, "app-shop", "shop-database"))
+	assert.Equal(t, []string{"argocd/argocd-application-controller", "cert-manager/cert-manager", "cert-manager/cert-manager-cainjector",
+		"cnpg-system/cloudnative-pg", "cnpg-system/plugin-barman-cloud", "external-secrets/external-secrets", "istio-system/istiod",
+		"kube-system/sealed-secrets-controller", "traefik/traefik"}, secretReaders(t, "app-shop", "shop-database"))
+}
+
+func TestManifests_KyvernosControllersReadOnlyTheKindsTheKitsPoliciesMatchOrGenerate(t *testing.T) {
+	docs := testutil.Documents(t, renderedManifests(t)["default/kyverno"])
+
+	assert.NotContains(t, fmt.Sprint(docs), "kind:ClusterRole name:view]", "view reads far more than the policies need, in every namespace")
+	assert.Equal(t, "[map[apiGroups:[] resources:[pods] verbs:[get list watch]] map[apiGroups:[apps] resources:[daemonsets deployments replicasets statefulsets] verbs:[get list watch]] map[apiGroups:[batch] resources:[cronjobs jobs] verbs:[get list watch]]]", fmt.Sprint(testutil.Field(t, testutil.Named(t, docs, "ClusterRole", "kyverno:reports-controller:additional"), "rules")))
+	assert.Equal(t, "[map[apiGroups:[networking.k8s.io] resources:[networkpolicies] verbs:[get list watch]]]", fmt.Sprint(testutil.Field(t, testutil.Named(t, docs, "ClusterRole", "kyverno:background-controller:additional"), "rules")))
 }
 
 // grantsSecretRead is whether a rule of rules lets its holder get, list or watch the Secret named secret.

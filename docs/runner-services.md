@@ -92,14 +92,29 @@ holds the following parts, beside every component a cluster runs anyway:
   get cores of their own, as the next section explains. The figures of each
   size live only in `components/runner_sizes.go`, so read them there.
 
-  By the sizes Hetzner publishes, a small or a medium job fits on a cpx32,
-  Hetzner's 4 vCPU and 8 GB server, and a large one on a cx43 of 8 vCPU and
-  16 GB. Each fits beside every DaemonSet, the pods the kit runs once on each
-  node, such as the mesh and network agents. A job that finds no room on any
-  node waits, so a Cloud pool that scales adds a burst member for it, as
+  A small job's Docker daemon gets more CPU and memory than a medium or a
+  large job's, because a database the job's tests start runs in that daemon. On
+  a workstation, such tests take about twice as long at the smaller size.
+
+  A small or a medium job fits on a cpx32, Hetzner's 4 vCPU and 8 GB server,
+  and a large one on a cx43 of 8 vCPU and 16 GB. Each fits beside every
+  DaemonSet, the pods the kit runs once on each node, such as the mesh and
+  network agents. A job that finds no room on any node waits, so a Cloud pool
+  that scales adds a burst member for it, as
   [the README](../README.md#how-a-cloud-pool-scales-with-the-load) explains. A
   test in `rendered_set_test.go` at the kit's root sums those DaemonSets'
-  requests against the published sizes and fails once a size no longer fits.
+  requests against the published sizes, or against what a node report read for
+  a cpx32, and fails once a size no longer fits.
+
+  A worker that is no burst member also carries system pods, such as istiod,
+  the mesh's control plane. A cpx32 worker that carries istiod holds no small
+  or medium job beside it, so the job waits for a server without that load.
+  This is arithmetic from the manifests and a node report, and no job run
+  measured it. The node report reads 3950m of allocatable CPU on a cpx32. The
+  DaemonSets ask for 470m of it, and istiod for 500m in
+  `components/istio/istiod.yaml`. The 2980m left is less than either job's pod
+  asks for. A burst member carries no istiod. The maximum of runners counts the
+  DaemonSets alone, so it does not subtract those pods.
 - The CronJob `mitstack-runner-lease` in `mitstack-node`, which runs on the
   control plane and keeps the GitHub token ARC reads from the Secret
   `mitstack-runner-token` fresh. It writes the same token into the Secret
@@ -155,9 +170,9 @@ explains. The policy is a kubelet setting that splits the node's cores in two:
 
 `nproc` in a step then prints the number of whole cores the runner container
 asks for: 2 for a small job, 3 for a medium one and 7 for a large one, at the
-requests `components/runner_sizes.go` sets. The Docker daemon asks
-for a fraction of a core, and so do the two init containers that run before
-the others start. One copies files from the runner image into a shared volume,
+requests `components/runner_sizes.go` sets. The Docker daemon asks for no whole
+number of cores at any size, and neither do the two init containers that run
+before the others start. One copies files from the runner image into a shared volume,
 and `npmrc` writes the npm configuration that names the npm cache. All three
 therefore run in the shared pool, beside the node's other pods.
 
@@ -165,8 +180,9 @@ Everything a job asks the Docker daemon to run, such as the instructions of a
 `docker build`, a `docker run` container or a service container, runs inside
 the daemon's own container. That work therefore never gets the runner
 container's whole cores. It shares the daemon container's CPU and memory
-limits, which `jobDindSize` in `components/runners.go` sets with a request
-equal to its limit. Those limits are the most that all of it may use together.
+limits, which each size's `dind` in `components/runner_sizes.go` sets with a
+request equal to its limit. Those limits are the most that all of it may use
+together.
 
 A Docker daemon puts each container it starts under the root of the cgroup
 namespace it sees, the kernel's view of the resource groups that hold those
@@ -262,9 +278,9 @@ hold. The pool may order any type it lists, so each scale set's maximum is
 `cloudPoolMax` times the most jobs a server of any listed type holds. Each
 dedicated node's jobs add to that.
 
-A cx43 shows the sum. Its room holds three small jobs, so a Cloud pool of at
-most 20 cx43s allows 60 small runners. A dedicated node whose room holds ten
-small jobs makes it 70.
+A cx43 shows the sum. Its room holds two small jobs, so a Cloud pool of at
+most 20 cx43s allows 40 small runners. A dedicated node whose room holds ten
+small jobs makes it 50.
 
 A size no server holds renders no scale set, so no scale set ever renders with
 a maximum of 0. A pool of cpx32s alone renders no large scale set, and a

@@ -234,11 +234,11 @@ spec:
               value: "123"
           resources:
             requests:
-              cpu: {{ $.DindSize.CPU }}
-              memory: {{ $.DindSize.Memory }}
+              cpu: {{ .DindSize.CPU }}
+              memory: {{ .DindSize.Memory }}
             limits:
-              cpu: {{ $.DindSize.CPU }}
-              memory: {{ $.DindSize.Memory }}
+              cpu: {{ .DindSize.CPU }}
+              memory: {{ .DindSize.Memory }}
           securityContext:
 {{- if $.IsolateJobs }}
             # The unprivileged daemon's settings in a user namespace; docs/runner-services.md gives each one's reason and which are unproven on Talos.

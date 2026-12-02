@@ -36,7 +36,7 @@ func TestRunnerRoom_TakesEachListedTypesPublishedSizeLessItsDaemonSetsBeforeAnyR
 	assert.Equal(t, int64(7), cx43.WholeCores, "a cx43's 7950m allocatable leaves seven whole cores")
 	assert.Less(t, cx33.MilliCPU, int64(3950), "a cx33's CPU beside the DaemonSets that run on a burst member")
 	assert.Less(t, cx33.Memory, int64(8192-384-100)<<20, "a cx33's memory beside the DaemonSets that run on a burst member")
-	assert.Equal(t, 60, room.MaxRunners(components.SmallRunner), "20 servers, each a cx43 that holds three small jobs")
+	assert.Equal(t, 40, room.MaxRunners(components.SmallRunner), "20 servers, each a cx43 that holds two small jobs")
 	assert.Empty(t, room.DedicatedNodes, "a pool with no dedicated server")
 }
 

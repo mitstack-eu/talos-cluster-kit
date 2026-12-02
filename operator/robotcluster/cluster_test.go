@@ -336,14 +336,16 @@ func TestConfig_RunnersScaleSetsTakeTheirMaximaFromThePublishedRoomOfThePoolsTyp
 		want      map[string]int
 		shortType string
 	}{
-		{"a pool of at most 20 cx43s, each holding three small jobs, two medium or one large", cloudPoolOf("cx43", 20),
-			map[string]int{"mitstack-ci": 60, "mitstack-ci-medium": 40, "mitstack-ci-large": 20}, ""},
+		{"a pool of at most 20 cx43s, each holding two small jobs, two medium or one large", cloudPoolOf("cx43", 20),
+			map[string]int{"mitstack-ci": 40, "mitstack-ci-medium": 40, "mitstack-ci-large": 20}, ""},
+		{"a pool of at most 20 cpx42s, each holding as many jobs as a cx43", cloudPoolOf("cpx42", 20),
+			map[string]int{"mitstack-ci": 40, "mitstack-ci-medium": 40, "mitstack-ci-large": 20}, ""},
 		{"a pool of at most 6 cpx32s, each holding one small job or one medium and no large", cloudPoolOf("cpx32", 6),
 			map[string]int{"mitstack-ci": 6, "mitstack-ci-medium": 6}, ""},
 		{"a pool of cpx22s, whose one whole core for jobs holds no job, so no scale set renders and its room adds up to none",
 			cloudPoolOf("cpx22", 20), map[string]int{}, "cpx22"},
 		{"a pool listing cx43s and cpx22s, whose cpx22s' one whole core for jobs holds no small job", cloudPoolOf("cx43,cpx22", 20),
-			map[string]int{"mitstack-ci": 60, "mitstack-ci-medium": 40, "mitstack-ci-large": 20}, "cpx22"},
+			map[string]int{"mitstack-ci": 40, "mitstack-ci-medium": 40, "mitstack-ci-large": 20}, "cpx22"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := settledRunners(t, tc.pool)
@@ -386,7 +388,7 @@ func TestConfig_RunnersThatSetNoRoomRenderTheSmallScaleSetFromTheCloudPoolsRoomW
 	e.EnsureOrWait("the subscribe while no node report has arrived")
 	maxima := scaleSetMaxima(t, e)
 
-	assert.Equal(t, 60, maxima["mitstack-ci"], "the small scale set's maximum, 20 cx43s of three small jobs each, among %v", maxima)
+	assert.Equal(t, 40, maxima["mitstack-ci"], "the small scale set's maximum, 20 cx43s of two small jobs each, among %v", maxima)
 }
 
 func TestConfig_RunnersABlockReturnsAsOneSharedValueKeepTheRoomTheBlockSetWhileTheClusterRendersItsServersRoom(t *testing.T) {
@@ -396,7 +398,7 @@ func TestConfig_RunnersABlockReturnsAsOneSharedValueKeepTheRoomTheBlockSetWhileT
 	e := settledRunners(t, cloudPoolOf("cx43", 20), withRunners(func(contract.Desired) (*components.RunnerInputs, error) { return shared, nil }))
 
 	assert.Equal(t, testutil.RunnerRoom(4), shared.Room, "a block's shared runners carry no request's room into the next")
-	assert.Equal(t, 60, scaleSetMaxima(t, e)["mitstack-ci"], "the small scale set's maximum from the cluster's 20 cx43s")
+	assert.Equal(t, 40, scaleSetMaxima(t, e)["mitstack-ci"], "the small scale set's maximum from the cluster's 20 cx43s")
 }
 
 func TestConfig_RunnersKeepEachMaximumWhileHetznerSellsAListedTypeNowhereAndTheObserveFailsOnlyForASizeNoTypeOnSaleHolds(t *testing.T) {
@@ -415,7 +417,7 @@ func TestConfig_RunnersKeepEachMaximumWhileHetznerSellsAListedTypeNowhereAndTheO
 	e.ReportNodes()
 	bothOff := e.Observe()
 
-	assert.Equal(t, map[string]int{"mitstack-ci": 120, "mitstack-ci-medium": 80, "mitstack-ci-large": 40}, sold, "the maxima while Hetzner sells every type")
+	assert.Equal(t, map[string]int{"mitstack-ci": 80, "mitstack-ci-medium": 80, "mitstack-ci-large": 40}, sold, "the maxima while Hetzner sells every type")
 	assert.Equal(t, sold, scaleSetMaxima(t, e), "a stock blip lowers no scale set's maximum below its busy runners")
 	require.Equal(t, contract.Present, oneOff.State, "the observe while Hetzner sells no cx53: %s", oneOff.StatusDetail)
 	assert.Nil(t, oneOff.Unhealthy, "the health while a cx43 on sale holds a large job")

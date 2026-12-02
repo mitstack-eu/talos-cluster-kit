@@ -11,15 +11,27 @@ import (
 // RunnerSize is one size of job the org's runners take, each run by a scale set of its own whose label names it.
 type RunnerSize struct {
 	// Name ends the label of every size but the small one, whose label is the runner inputs' ScaleSet.
-	Name   string
-	runner containerSize
+	Name         string
+	runner, dind containerSize
 }
 
 // The runner container of each size asks for whole cores, so the static CPU manager keeps them for it alone.
 var (
-	SmallRunner  = RunnerSize{Name: "small", runner: containerSize{CPU: "2000m", Memory: "1536Mi"}}
-	MediumRunner = RunnerSize{Name: "medium", runner: containerSize{CPU: "3000m", Memory: "5120Mi"}}
-	LargeRunner  = RunnerSize{Name: "large", runner: containerSize{CPU: "7000m", Memory: "12288Mi"}}
+	SmallRunner = RunnerSize{
+		Name:   "small",
+		runner: containerSize{CPU: "2000m", Memory: "3072Mi"},
+		dind:   containerSize{CPU: "1400m", Memory: "3072Mi"},
+	}
+	MediumRunner = RunnerSize{
+		Name:   "medium",
+		runner: containerSize{CPU: "3000m", Memory: "5120Mi"},
+		dind:   containerSize{CPU: "450m", Memory: "1024Mi"},
+	}
+	LargeRunner = RunnerSize{
+		Name:   "large",
+		runner: containerSize{CPU: "7000m", Memory: "12288Mi"},
+		dind:   containerSize{CPU: "450m", Memory: "1024Mi"},
+	}
 )
 
 // RunnerSizes are the sizes in the order their scale sets render, the small one first.
@@ -59,7 +71,7 @@ type RunnerRoom struct {
 // jobPod is what the scheduler reserves for a job pod of the size: its runner beside the dind sidecar, or an init
 // container while it runs, whichever asks more.
 func (s RunnerSize) jobPod() (milliCPU, memory int64) {
-	runner, dind, init := quantities(s.runner), quantities(jobDindSize), quantities(jobInitSize)
+	runner, dind, init := quantities(s.runner), quantities(s.dind), quantities(jobInitSize)
 	return max(runner.milliCPU+dind.milliCPU, init.milliCPU), max(runner.memory+dind.memory, init.memory)
 }
 

@@ -52,11 +52,8 @@ var scaleSet = tmpl.Must("the runner scale set", scaleSetTemplate)
 // containerSize is the CPU and memory a container requests and is limited to, equal so its pod is Guaranteed.
 type containerSize struct{ CPU, Memory string }
 
-// The sizes of a job pod's Docker daemon and init containers, the same for every block and every RunnerSize.
-var (
-	jobDindSize = containerSize{CPU: "450m", Memory: "1024Mi"}
-	jobInitSize = containerSize{CPU: "100m", Memory: "128Mi"}
-)
+// jobInitSize is the size of a job pod's init containers, the same for every block and every RunnerSize.
+var jobInitSize = containerSize{CPU: "100m", Memory: "128Mi"}
 
 // dockerBridges are the interfaces Istio reroutes out of a job's pod, since its ambient redirect would otherwise catch
 // their traffic as inbound: Docker's default bridge, and the pattern matching each custom network's bridge.
@@ -220,7 +217,6 @@ func (s Set) WithRunners(in RunnerInputs, cacheImage string) (Set, error) {
 		"ControllerAccount": account,
 		"BurstLabel":        BurstLabel,
 		"ControlPlaneLabel": ControlPlaneLabel,
-		"DindSize":          jobDindSize,
 		"InitSize":          jobInitSize,
 		"IsolateJobs":       in.IsolateJobs,
 		"DockerBridges":     strings.Join(dockerBridges, ","),
@@ -259,9 +255,9 @@ func CrunInstallers() ([]Image, error) {
 }
 
 type renderedScaleSet struct {
-	Name       string
-	MaxRunners int
-	RunnerSize containerSize
+	Name                 string
+	MaxRunners           int
+	RunnerSize, DindSize containerSize
 }
 
 // scaleSets are the scale sets of each size the room holds a job of, so none renders with a maximum of 0.
@@ -269,7 +265,7 @@ func (in RunnerInputs) scaleSets() []renderedScaleSet {
 	var sets []renderedScaleSet
 	for _, size := range RunnerSizes {
 		if most := in.Room.MaxRunners(size); most > 0 {
-			sets = append(sets, renderedScaleSet{Name: in.ScaleSetOf(size), MaxRunners: most, RunnerSize: size.runner})
+			sets = append(sets, renderedScaleSet{Name: in.ScaleSetOf(size), MaxRunners: most, RunnerSize: size.runner, DindSize: size.dind})
 		}
 	}
 	return sets

@@ -155,6 +155,11 @@ Each admission policy has a `kyverno test` case under
 kyverno test components/admission/tests
 ```
 
+Kyverno's controllers hold no right to read every kind, so each kind a policy
+matches or generates has its rule in `components/render/kyverno-values.yaml`. A
+policy that matches a kind the reports controller may not read stays not ready,
+and its status names the missing permissions.
+
 The `report-admission-fixtures` case runs the six policies that refuse a pod
 or a Deployment, `mitstack-require-app-label`, `mitstack-require-mesh`,
 `mitstack-disallow-host-path`, `mitstack-require-resource-limits`,
@@ -889,7 +894,6 @@ upstream document was found that says the component needs the right.
 | CloudNativePG | `create` on `pods/exec`, and Secrets, in its ClusterRole | 2 |
 | external-secrets | Secrets in its ClusterRole | 1 |
 | istiod | Wildcards and Secrets in its own ClusterRole | 4 |
-| Kyverno | Three bindings of its controllers to the `view` ClusterRole | 3 |
 | sealed-secrets | Secrets in its ClusterRole | 1 |
 | The Barman plugin | Secrets in its ClusterRole | 1 |
 | Traefik | Secrets in its ClusterRole | 1 |

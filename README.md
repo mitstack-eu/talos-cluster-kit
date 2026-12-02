@@ -7091,3 +7091,70 @@ export loop=traefik-trust
    ```bash
    rm -f "$auth"
    ```
+
+### How you prove a component's rights on a real cluster
+
+A render shows which rights a component holds, not whether it works with them.
+This run puts the component files of your checkout on a cluster of one small
+server in the Hetzner scratch account. Run it before a kit release that narrows
+what a component may do. The server costs a few cents an hour.
+
+Set `WORKSPACE` and `loop` and run step 1 of the proof above, which reads the
+token and defines `hcloud` and `act`. You also need `kubectl`, and `talosctl` of
+the version in `tools/tools.env`. Give everything you make the label
+`mitstack.dev/loop` with the run's name.
+
+1. Build a one-node cluster as
+   [Talos's guide for Hetzner](https://docs.siderolabs.com/talos/v1.14/platform-specific-installations/cloud-platforms/hetzner)
+   describes, with the Talos and Kubernetes versions and the `hcloud` installer
+   of `tools/tools.env`. A `cpx32` is large enough. Let a firewall take ports
+   50000, 6443, 30080 and 30081 from your own address alone. In the
+   control-plane configuration, delete the `KubeFlannelCNIConfig` document and
+   the `taints` of `KubeNodeConfig`, set `serverTLSBootstrap: true` in
+   `KubeletConfig` and `enabled: false` in `KubeProxyConfig`, and label the node
+   `topology.kubernetes.io/zone: fsn1`. Add the volume the local path
+   provisioner writes to:
+
+   ```yaml
+   apiVersion: v1alpha1
+   kind: UserVolumeConfig
+   name: local-path-provisioner
+   volumeType: directory
+   ```
+
+2. Apply the component files, the network and the mesh first. A component whose
+   webhook another needs may not be up yet, so run the command again until it
+   reports no error. Name the directories of `components/` your change touches,
+   and those they build on:
+
+   ```bash
+   kubectl apply --server-side --force-conflicts -f components/cilium/ -f components/kubelet-serving-cert-approver/
+   kubectl apply --server-side --force-conflicts -f components/istio/ -f components/kyverno/ -f components/argocd/ -f components/cert-manager/
+   ```
+
+3. Use each component as a cluster uses it, such as an Application Argo CD
+   syncs or a database CloudNativePG backs up. Then read that every policy is
+   ready and that no pod logs a refused call. Both commands print nothing when
+   all is well:
+
+   ```bash
+   kubectl get validatingpolicies.policies.kyverno.io -o json | jq -r '.items[] | select(.status.conditionStatus.ready != true) | .metadata.name'
+   kubectl get pods -A -o json | jq -r '.items[] | "\(.metadata.namespace) \(.metadata.name)"' | while read -r n p; do
+     kubectl -n "$n" logs "$p" --all-containers --tail=-1 | grep -i forbidden | sed "s|^|$n/$p: |"
+   done
+   ```
+
+4. Delete everything the run made, as step 5 of the proof above does, and the
+   snapshot and the primary IP with it. Remove the token file last:
+
+   ```bash
+   sel="label_selector=mitstack.dev%2Floop%3D$loop"
+   for id in $(hcloud GET "/servers?$sel" | jq -r '.servers[].id'); do hcloud DELETE "/servers/$id" | act; done
+   for kind in images primary_ips firewalls; do
+     for id in $(hcloud GET "/$kind?$sel" | jq -r --arg k "$kind" '.[$k][].id'); do hcloud DELETE "/$kind/$id" > /dev/null; done
+   done
+   for kind in servers images primary_ips firewalls; do
+     echo "$kind: $(hcloud GET "/$kind?$sel" | jq -c --arg k "$kind" '[.[$k][].id]')"
+   done
+   rm -f "$auth"
+   ```

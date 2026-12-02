@@ -98,6 +98,20 @@ manifest for a webhook that fails open, an autoscaler without a metrics API and
 an empty map, as [the README](../README.md#what-the-rendered-components-must-look-like-for-argo-cd-to-read-them-synced)
 describes.
 
+The script narrows three rights in istiod's ClusterRole
+`istiod-clusterrole-istio-system` too, with `narrow_istiod_role` in
+`scripts/lib/istiod-role.sh`, since no value of the istiod chart narrows them.
+It reads each name from the render itself. Istio's resources come from the CRDs
+in `components/istio/istio-base.yaml`. The Gateway API resources come from the
+role's own status rules for `gateway.networking.k8s.io` and
+`gateway.networking.x-k8s.io`, each name without its `/status`. On
+`ingresses/status` it leaves `update` as the only verb. The step fails, naming
+what it did not find, when a chart update changes the text of one of the three
+rights. It fails too when either status rule is missing, doubled or lists a
+name that does not end in `/status`. A name the chart adds to a status rule
+passes through, and the new render shows it in review. `rendered_set_test.go`
+gives the step each of these changes.
+
 The same file checks what Cilium holds of a node.
 `TestManifests_NoCiliumContainerRunsPrivilegedOrAddsACapabilityBeyondTheReadmesList`
 reads [the README's table of Cilium's capabilities](../README.md#what-cilium-holds-of-each-node)
@@ -992,10 +1006,14 @@ document was found that says the component needs the right, so they stay open.
 | cert-manager | Secrets in its CA injector's ClusterRole | 1 |
 | CloudNativePG | Pods and Secrets in its ClusterRole | 2 |
 | external-secrets | Secrets in its ClusterRole | 1 |
-| istiod | Wildcards and Secrets in its own ClusterRole | 4 |
+| istiod | Secrets in its own ClusterRole | 1 |
 | sealed-secrets | Secrets in its ClusterRole | 1 |
 | The Barman plugin | Secrets in its ClusterRole | 1 |
 | Traefik | Secrets in its ClusterRole | 1 |
+
+istiod keeps its right to read Secrets. On a scratch cluster, a fresh istiod
+without it did not become ready while the rule was missing, and its log held
+seven refusals of a list of Secrets across the cluster.
 
 Argo CD is in the table for its application controller alone. Its web screen and
 API show no live object, because

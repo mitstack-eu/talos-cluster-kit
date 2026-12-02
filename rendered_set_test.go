@@ -383,10 +383,9 @@ func TestManifests_TheRunnerServicesRunEveryPodThatHoldsTheRunnerTokenOnTheContr
 }
 
 // secretReaders are the subjects, as namespace/name for a service account, group:name for a group and user:name for a
-// user, that a rendered binding lets get, list or watch the Secret named secret in namespace.
-func secretReaders(t *testing.T, namespace, secret string) []string {
+// user, that a binding of docs lets get, list or watch the Secret named secret in namespace.
+func secretReaders(t *testing.T, docs []renderedDoc, namespace, secret string) []string {
 	t.Helper()
-	docs := renderedDocs(t)
 	rules := map[string][]any{}
 	for _, d := range docs {
 		if d.doc["kind"] == "Role" || d.doc["kind"] == "ClusterRole" {
@@ -439,14 +438,14 @@ func secretReaders(t *testing.T, namespace, secret string) []string {
 func TestManifests_OnlyTheComponentsThatServeEveryNamespacesSecretsReadThem(t *testing.T) {
 	assert.Equal(t, []string{"argocd/argocd-application-controller", "cert-manager/cert-manager", "cert-manager/cert-manager-cainjector",
 		"cnpg-system/cloudnative-pg", "cnpg-system/plugin-barman-cloud", "external-secrets/external-secrets", "istio-system/istiod",
-		"kube-system/sealed-secrets-controller", "traefik/traefik"}, secretReaders(t, "app-shop", "shop-database"))
+		"kube-system/sealed-secrets-controller", "traefik/traefik"}, secretReaders(t, renderedDocs(t), "app-shop", "shop-database"))
 }
 
 func TestManifests_KyvernosControllersReadOnlyTheKindsTheKitsPoliciesMatchOrGenerate(t *testing.T) {
-	docs := testutil.Documents(t, renderedManifests(t)["default/kyverno"])
+	docs := testutil.Documents(t, testutil.Manifest(t, "kyverno", components.Default().Served).Bytes)
 
 	assert.NotContains(t, fmt.Sprint(docs), "kind:ClusterRole name:view]", "view reads far more than the policies need, in every namespace")
-	assert.Equal(t, "[map[apiGroups:[] resources:[pods] verbs:[get list watch]] map[apiGroups:[apps] resources:[daemonsets deployments replicasets statefulsets] verbs:[get list watch]] map[apiGroups:[batch] resources:[cronjobs jobs] verbs:[get list watch]]]", fmt.Sprint(testutil.Field(t, testutil.Named(t, docs, "ClusterRole", "kyverno:reports-controller:additional"), "rules")))
+	assert.Equal(t, "[map[apiGroups:[] resources:[pods] verbs:[get list watch]] map[apiGroups:[apps] resources:[daemonsets deployments replicasets statefulsets] verbs:[get list watch]] map[apiGroups:[batch] resources:[cronjobs jobs] verbs:[get list watch]] map[apiGroups:[cert-manager.io] resources:[certificaterequests certificates] verbs:[get list watch]] map[apiGroups:[security.istio.io] resources:[peerauthentications] verbs:[get list watch]]]", fmt.Sprint(testutil.Field(t, testutil.Named(t, docs, "ClusterRole", "kyverno:reports-controller:additional"), "rules")))
 	assert.Equal(t, "[map[apiGroups:[networking.k8s.io] resources:[networkpolicies] verbs:[get list watch]]]", fmt.Sprint(testutil.Field(t, testutil.Named(t, docs, "ClusterRole", "kyverno:background-controller:additional"), "rules")))
 }
 
@@ -477,9 +476,10 @@ func TestManifests_NoRoleBindingLetsARunnerJobsServiceAccountReadTheRunnerTokenO
 		"the copy the report's sweep removes dead runners with, which the report's namespace holds": {nodeconfig.TalosAPINamespace,
 			components.RunnerSweepTokenSecret, "argocd/argocd-application-controller"},
 	}
+	docs := renderedDocs(t)
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			readers := secretReaders(t, tc.namespace, tc.secret)
+			readers := secretReaders(t, docs, tc.namespace, tc.secret)
 
 			assert.Contains(t, readers, tc.witness, "a reader the cluster needs, which shows the search finds one")
 			for _, account := range accounts {

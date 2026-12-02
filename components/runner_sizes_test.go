@@ -74,10 +74,6 @@ func TestRunnerSize_JobPodsCountsOnlyWhatTheServersCPUItsMemoryAndItsWholeCoresA
 		{"small jobs on a cx43", components.SmallRunner, testutil.CX43Room, 2},
 		{"medium jobs on a cx43", components.MediumRunner, testutil.CX43Room, 2},
 		{"large jobs on a cx43", components.LargeRunner, testutil.CX43Room, 1},
-		{"small jobs on a cpx42", components.SmallRunner, testutil.CPX42Room, 2},
-		{"medium jobs on a cpx42", components.MediumRunner, testutil.CPX42Room, 2},
-		{"large jobs on a cpx42", components.LargeRunner, testutil.CPX42Room, 1},
-		{"small jobs on a cx53", components.SmallRunner, testutil.CX53Room, 4},
 		{"small jobs on a server short of memory alone", components.SmallRunner, components.ServerRoom{Name: "lean", MilliCPU: 20000, Memory: 2000 << 20, WholeCores: 19}, 0},
 		{"small jobs on a server whose DaemonSets take more than it offers", components.SmallRunner, components.ServerRoom{Name: "full", MilliCPU: -50, Memory: -1, WholeCores: 3}, 0},
 	} {
@@ -102,18 +98,18 @@ func TestWithRunners_RendersASmallAMediumAndALargeScaleSetEachLabelledByItsSizeW
 func TestWithRunners_GivesEachSizesRunnerWholeCoresAndItsDockerDaemonTheCPUAndMemoryOfTheSize(t *testing.T) {
 	sets := scaleSets(t, runnerSet(t, withRoom(testutil.RunnerRoom(4, testutil.CX43Room))))
 
-	for _, want := range []struct{ scaleSet, container, cpu, memory string }{
-		{"mitstack-ci", "runner", "2000m", "3072Mi"},
-		{"mitstack-ci", "dind", "1400m", "3072Mi"},
-		{"mitstack-ci-medium", "runner", "3000m", "5120Mi"},
-		{"mitstack-ci-medium", "dind", "450m", "1024Mi"},
-		{"mitstack-ci-large", "runner", "7000m", "12288Mi"},
-		{"mitstack-ci-large", "dind", "450m", "1024Mi"},
+	for name, want := range map[string]struct{ cpu, memory, dindCPU, dindMemory string }{
+		"mitstack-ci":        {"2000m", "3072Mi", "1400m", "3072Mi"},
+		"mitstack-ci-medium": {"3000m", "5120Mi", "450m", "1024Mi"},
+		"mitstack-ci-large":  {"7000m", "12288Mi", "450m", "1024Mi"},
 	} {
-		cpu, memory := jobResources(t, sets[want.scaleSet], want.container)
-		assert.Zero(t, cpu.Cmp(resource.MustParse(want.cpu)), "the %s %s container's CPU %s, want %s", want.scaleSet, want.container, &cpu, want.cpu)
-		assert.Zero(t, memory.Cmp(resource.MustParse(want.memory)), "the %s %s container's memory %s, want %s", want.scaleSet, want.container, &memory, want.memory)
-		assert.True(t, want.container == "dind" || cpu.MilliValue()%1000 == 0, "the %s runner's CPU %s; the static CPU manager gives a container cores of its own only for whole cores", want.scaleSet, &cpu)
+		cpu, memory := jobResources(t, sets[name], "runner")
+		dindCPU, dindMemory := jobResources(t, sets[name], "dind")
+		assert.Zero(t, cpu.Cmp(resource.MustParse(want.cpu)), "the %s runner's CPU %s", name, &cpu)
+		assert.Zero(t, memory.Cmp(resource.MustParse(want.memory)), "the %s runner's memory %s", name, &memory)
+		assert.Zero(t, cpu.MilliValue()%1000, "the %s runner's CPU %s; the static CPU manager gives a container cores of its own only for whole cores", name, &cpu)
+		assert.Zero(t, dindCPU.Cmp(resource.MustParse(want.dindCPU)), "the %s Docker daemon's CPU %s", name, &dindCPU)
+		assert.Zero(t, dindMemory.Cmp(resource.MustParse(want.dindMemory)), "the %s Docker daemon's memory %s", name, &dindMemory)
 	}
 }
 

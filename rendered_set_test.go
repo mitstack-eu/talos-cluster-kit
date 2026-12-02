@@ -1,6 +1,7 @@
 package talosclusterkit
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/pem"
@@ -611,10 +612,7 @@ func TestManifests_EachSizesRunnerJobFitsOnItsSmallestServerTypeBesideEveryDaemo
 		require.Positive(t, job.milliCPU, "the %s runner pod requests %s, and a pod that reserves nothing fits anywhere", scaleSet, job)
 		require.Positive(t, job.memory, "the %s runner pod requests %s, and a pod that reserves nothing fits anywhere", scaleSet, job)
 		need := job.plus(sum)
-		room, measured := measuredAllocatable[server]
-		if !measured {
-			room = workerAllocatable(serverSizes[server])
-		}
+		room := cmp.Or(measuredAllocatable[server], workerAllocatable(serverSizes[server]))
 		t.Logf("the %s runner pod asks %s, the DaemonSets %v ask %s, together %s, and a %s offers %s", scaleSet, job, each, sum, need, server, room)
 
 		assert.LessOrEqual(t, need.milliCPU, room.milliCPU, "the %s runner pod's %s with the DaemonSets' %v needs %s, and a %s offers %s", scaleSet, job, each, need, server, room)

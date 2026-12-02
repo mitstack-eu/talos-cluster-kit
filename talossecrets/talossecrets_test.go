@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -59,13 +60,12 @@ const fakeTalosctl = `case " $* " in
 *) echo "unexpected talosctl call" >&2; exit 2 ;;
 esac`
 
-// fakeKubectl takes only a merge patch of the one ConfigMap and merges it into FAKE_CONFIGMAP, as the API server would.
+// fakeKubectl takes only a merge patch of the one ConfigMap, reading it first as kubectl does, and refuses each verb FAKE_ROLE_VERBS lacks.
 const fakeKubectl = `[ "$1 $2 $3 $4 $5 $6 $7 $8" = "patch configmap mitstack-talos-secrets --namespace mitstack-node --type merge --patch-file" ] ||
   { echo "unexpected kubectl call" >&2; exit 2; }
-if [ -n "${FAKE_PATCH_REFUSED:-}" ]; then
-  echo 'Error from server (Forbidden): configmaps "mitstack-talos-secrets" is forbidden: User "system:serviceaccount:mitstack-node:mitstack-talos-secrets-seal" cannot patch resource "configmaps"' >&2
-  exit 1
-fi
+for verb in get patch; do
+  [[ $FAKE_ROLE_VERBS == *$verb* ]] || { echo "Error from server (Forbidden): configmaps \"$3\" is forbidden: User \"system:serviceaccount:$5:mitstack-talos-secrets-seal\" cannot $verb resource \"configmaps\"" >&2; exit 1; }
+done
 jq -s '.[0] * .[1]' "$FAKE_CONFIGMAP" "$9" > "$FAKE_CONFIGMAP.new"
 mv "$FAKE_CONFIGMAP.new" "$FAKE_CONFIGMAP"`
 
@@ -189,7 +189,7 @@ func (c *cluster) run(cronJob string) (string, error) {
 		"MITSTACK_DEPLOY_KEY_FILE":  write("ssh-privatekey", []byte(testutil.WriteKey(t))),
 		"MITSTACK_KNOWN_HOSTS_FILE": write("known_hosts", []byte(testutil.GitHubKnownHosts)),
 		"FAKE_REPO":                 c.repo, "FAKE_CONFIGMAP": c.configMap, "FAKE_RUNNING_CONFIG": c.runningConfig, "FAKE_BUNDLE": c.bundle,
-		"FAKE_REFUSE_PUSH": c.refusedPush,
+		"FAKE_REFUSE_PUSH": c.refusedPush, "FAKE_ROLE_VERBS": fmt.Sprint(testutil.Field(t, testutil.Named(t, rendered(t), "Role", talossecrets.SealName), "rules", "0", "verbs")),
 	})
 	maps.Copy(env, c.env)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -338,8 +338,8 @@ func TestTalosSecrets_ASealThatCannotFinishFailsNamingWhyWritesNothingAndPrintsN
 			said: "deriving the secrets bundle from the configuration of " + nodeAddress + " failed with exit 1, so nothing was written"},
 		"a recipient key that cannot encrypt": {recipient: testutil.SignOnlyRecipient(t),
 			said: "gpg cannot encrypt to the recipient key, so nothing was written"},
-		"the API server refusing the ConfigMap write": {env: map[string]string{"FAKE_PATCH_REFUSED": "1"},
-			said: `configmaps "mitstack-talos-secrets" is forbidden`},
+		"the API server refusing the ConfigMap write": {env: map[string]string{"FAKE_ROLE_VERBS": "[get]"},
+			said: `cannot patch resource "configmaps"`},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -458,7 +458,7 @@ func TestManifests_GiveTheSealPodTheTalosIdentityAloneAndThePushPodTheWriteKeyAl
 		"only a control-plane node's configuration holds the bundle")
 }
 
-func TestManifests_LetTheSealAccountPatchItsOneConfigMapAndNeitherAccountReadASecret(t *testing.T) {
+func TestManifests_LetTheSealAccountReadAndPatchItsOneConfigMapAndNeitherAccountReadASecret(t *testing.T) {
 	docs := rendered(t)
 
 	roles, bindings := testutil.Kind(docs, "Role"), testutil.Kind(docs, "RoleBinding")
@@ -466,7 +466,7 @@ func TestManifests_LetTheSealAccountPatchItsOneConfigMapAndNeitherAccountReadASe
 	assert.Empty(t, slices.Concat(testutil.Kind(docs, "ClusterRole"), testutil.Kind(docs, "ClusterRoleBinding")), "the render grants a cluster-wide role")
 	require.Len(t, roles, 1)
 	assert.Equal(t, []any{map[string]any{
-		"apiGroups": []any{""}, "resources": []any{"configmaps"}, "resourceNames": []any{talossecrets.Name}, "verbs": []any{"patch"},
+		"apiGroups": []any{""}, "resources": []any{"configmaps"}, "resourceNames": []any{talossecrets.Name}, "verbs": []any{"get", "patch"},
 	}}, roles[0]["rules"], "the seal account's rules")
 	require.Len(t, bindings, 1)
 	assert.Equal(t, []any{map[string]any{"kind": "ServiceAccount", "name": talossecrets.SealName, "namespace": openbaoinit.DeployKeyNamespace}},

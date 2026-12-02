@@ -1,6 +1,7 @@
 package talosclusterkit
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/pem"
@@ -20,6 +21,7 @@ import (
 	"github.com/siderolabs/talos/pkg/machinery/constants"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v4"
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
@@ -447,6 +449,72 @@ func TestManifests_KyvernosControllersReadOnlyTheKindsTheKitsPoliciesMatchOrGene
 	assert.NotContains(t, fmt.Sprint(docs), "kind:ClusterRole name:view]", "view reads far more than the policies need, in every namespace")
 	assert.Equal(t, []any{reads("", "pods"), reads("apps", "daemonsets", "deployments", "replicasets", "statefulsets"), reads("batch", "cronjobs", "jobs"), reads("cert-manager.io", "certificaterequests", "certificates"), reads("security.istio.io", "peerauthentications")}, testutil.Field(t, testutil.Named(t, docs, "ClusterRole", "kyverno:reports-controller:additional"), "rules"))
 	assert.Equal(t, []any{reads("networking.k8s.io", "networkpolicies")}, testutil.Field(t, testutil.Named(t, docs, "ClusterRole", "kyverno:background-controller:additional"), "rules"))
+}
+
+func TestSnykPolicy_EachIgnoreOfADocumentPointsAtTheObjectItWasWrittenFor(t *testing.T) {
+	writtenFor := map[string]string{
+		"components/cilium/cilium.yaml > [DocId: 17]":             "DaemonSet cilium",
+		"components/cilium/manifest.yaml > [DocId: 17]":           "DaemonSet cilium",
+		"components/istio/istio-cni.yaml > [DocId: 8]":            "DaemonSet istio-cni-node",
+		"components/istio-cni/manifest.yaml > [DocId: 8]":         "DaemonSet istio-cni-node",
+		"components/istio/ztunnel.yaml > [DocId: 1]":              "DaemonSet ztunnel",
+		"components/ztunnel/manifest.yaml > [DocId: 1]":           "DaemonSet ztunnel",
+		"components/cert-manager/cert-manager.yaml > [DocId: 11]": "ClusterRole cert-manager-controller-issuers",
+		"components/cert-manager/manifest.yaml > [DocId: 11]":     "ClusterRole cert-manager-controller-issuers",
+		"components/cert-manager/cert-manager.yaml > [DocId: 12]": "ClusterRole cert-manager-controller-clusterissuers",
+		"components/cert-manager/manifest.yaml > [DocId: 12]":     "ClusterRole cert-manager-controller-clusterissuers",
+		"components/cert-manager/cert-manager.yaml > [DocId: 13]": "ClusterRole cert-manager-controller-certificates",
+		"components/cert-manager/manifest.yaml > [DocId: 13]":     "ClusterRole cert-manager-controller-certificates",
+		"components/cert-manager/cert-manager.yaml > [DocId: 14]": "ClusterRole cert-manager-controller-orders",
+		"components/cert-manager/manifest.yaml > [DocId: 14]":     "ClusterRole cert-manager-controller-orders",
+		"components/cert-manager/cert-manager.yaml > [DocId: 15]": "ClusterRole cert-manager-controller-challenges",
+		"components/cert-manager/manifest.yaml > [DocId: 15]":     "ClusterRole cert-manager-controller-challenges",
+	}
+	raw, err := os.ReadFile(".snyk")
+	require.NoError(t, err)
+	var policy struct{ Ignore map[string][]map[string]any }
+	require.NoError(t, yaml.Unmarshal(raw, &policy))
+	served := components.HostingServed().Served
+	carried, err := rollout.Release{Components: served, ToolsImage: testutil.ToolsImage, RepoURL: "https://github.com/acme/shop-cluster"}.Files("acme/shop-cluster")
+	require.NoError(t, err)
+	files, objects := map[string][]byte{}, map[string]string{}
+	for _, m := range served {
+		files[m.Path] = m.Bytes
+	}
+	for _, f := range carried {
+		files[f.Path] = f.Bytes
+	}
+	for document := range writtenFor {
+		file, _, _ := strings.Cut(document, " > ")
+		decoder := yaml.NewDecoder(bytes.NewReader(files[file]))
+		// Snyk counts a document that holds only comments, which testutil.Documents leaves out.
+		for id := 0; ; id++ {
+			var object struct{ Kind, Metadata any }
+			if decoder.Decode(&object) != nil {
+				break
+			}
+			metadata, _ := object.Metadata.(map[string]any)
+			objects[fmt.Sprintf("%s > [DocId: %d]", file, id)] = fmt.Sprint(object.Kind, " ", metadata["name"])
+		}
+		delete(files, file)
+	}
+
+	for _, ignores := range policy.Ignore {
+		for _, entry := range ignores {
+			for ignore := range entry {
+				if !strings.Contains(ignore, "DocId") {
+					continue
+				}
+				t.Run(ignore, func(t *testing.T) {
+					document, _, _ := strings.Cut(ignore, "] > ")
+					document += "]"
+
+					require.Contains(t, writtenFor, document, "the kind and name of the object this ignore is written for")
+					assert.Equal(t, writtenFor[document], objects[document], "the object %s is written for, and the one there now", document)
+				})
+			}
+		}
+	}
 }
 
 // grantsSecretRead is whether a rule of rules lets its holder get, list or watch the Secret named secret.

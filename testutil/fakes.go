@@ -67,8 +67,8 @@ func (tools *Tools) Calls(t *testing.T) []string {
 	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 }
 
-// MemoryDiskGit is a fake git that runs the real one, then fails without a word once TMPDIR holds more than pod's
-// memory-backed volume tmp may, as git does when the full disk holds its log too.
+// MemoryDiskGit is a fake git that runs the real one, then exits 128 without output once TMPDIR holds more than pod's
+// memory-backed volume tmp may, as a full disk leaves git no room for its log.
 func MemoryDiskGit(t *testing.T, pod any) string {
 	t.Helper()
 	volumes := Field(t, pod, "spec", "volumes").([]any)

@@ -7124,8 +7124,9 @@ to Hetzner's API.
    `TALOS_VERSION` in `tools/tools.env` names. The server comes later in this
    step. In this shell `hcloud` is the function of the linked proof, so call
    Hetzner's own tool from another shell. A `cpx32` is large enough. Let the firewall take ports 50000, 6443, 30080 and 30081 from your own
-   address alone. Make a directory outside the checkout with `dir=$(mktemp -d)`,
-   and put these two patches in it, the first as `no-flannel.yaml` and the second
+   address alone. Make a directory outside the checkout with `dir=$(mktemp -d)`, and
+   note the paths `$dir` and `$auth` hold, which a new shell needs to clean up.
+   Put these two patches in `$dir`, the first as `no-flannel.yaml` and the second
    as `node.yaml`. Cilium is the network and the proxy, and the last document is
    the volume the local path provisioner writes to:
 
@@ -7200,7 +7201,8 @@ to Hetzner's API.
    | Kyverno | An object each policy refuses and one it admits, such as the ones under `components/admission/tests/` |
 
    Then read that every policy is ready and that no pod logs a refused call. Both
-   commands print nothing when all is well:
+   commands print nothing when all is well, but `kubectl logs` reports an error of
+   its own for a container that has not started:
 
    ```bash
    kubectl get validatingpolicies.policies.kyverno.io,generatingpolicies.policies.kyverno.io -o json | jq -r '.items[] | select(.status.conditionStatus.ready != true) | .metadata.name'
@@ -7211,10 +7213,10 @@ to Hetzner's API.
 
 4. Delete everything the run made, which includes the snapshot and the primary
    IP, with the two functions step 1 of the linked proof defined. If you are
-   in a new shell, first export `WORKSPACE` and `loop`, set `dir` again and run that
-   step 1. It writes a second token file, so remove the first one in `/dev/shm` by hand.
-   The last lines list what is left, and each list is empty. Remove the token file
-   last, and `$dir` with it:
+   in a new shell, first export `WORKSPACE` and `loop`, set `dir` to the path you
+   noted and run that step 1. It writes a second token file, so remove the first one
+   by hand at its noted path. The last loop lists what is left, and each list is
+   empty. The last line then removes the token file and `$dir`:
 
    ```bash
    sel="label_selector=mitstack.dev%2Floop%3D$loop"

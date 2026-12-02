@@ -852,11 +852,11 @@ which is free for a public repository.
 ## What a Snyk scan skips
 
 Snyk is a security scanner. No workflow in this repository runs it, and Snyk's
-own pull request check may report beside CI. The two commands below are how you
-scan this repository from your own machine. The `.snyk` file at the repository
-root tells `snyk iac test` to skip two fixtures and the findings the kit's
-components cannot run without, and nothing else. A fixture here is a manifest
-kept only to be tested.
+own pull request check may report beside CI. The two commands that end this
+section are how you scan this repository from your own machine. The `.snyk` file
+at the repository root tells `snyk iac test` to skip two fixtures and the
+findings the kit's components cannot run without, and nothing else. A fixture
+here is a manifest kept only to be tested.
 
 | Fixture | Why it exists |
 |---|---|
@@ -929,7 +929,9 @@ make with `cp .snyk operator/clusterrepo/.snyk`, and
 two differ.
 
 Run both scans from the repository root, with the Snyk CLI installed and signed
-in. The first scans the manifests and the second the Go dependencies:
+in. The first scans the manifests and the second the Go dependencies. The first
+reports findings of every severity, and with `--severity-threshold=high` only
+the high ones the table above counts:
 
 ```bash
 snyk iac test

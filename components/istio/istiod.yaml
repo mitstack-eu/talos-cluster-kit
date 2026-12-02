@@ -45,6 +45,7 @@ data:
         "validationFailurePolicy": "Fail"
       },
       "global": {
+        "enableReaderRBAC": false,
         "omitSidecarInjectorConfigMap": true
       },
       "image": "docker.io/istio/pilot:1.30.7-distroless@sha256:337c5423c9b235855aadca8762f1ac3f0ce584833e49c50176382382099ff201",
@@ -118,6 +119,7 @@ data:
             "cpu": "10m"
           }
         },
+        "enableReaderRBAC": false,
         "externalIstiod": false,
         "hub": "registry.istio.io/release",
         "imagePullPolicy": "",
@@ -543,64 +545,6 @@ rules:
     verbs: [ "get", "watch", "list", "update", "patch", "create", "delete" ]
     resources: [ "serviceaccounts"]
 ---
-# Source: istiod/templates/reader-clusterrole.yaml
-# Created if cluster resources are not omitted. Used for multicluster remote secret workflows.
-
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: istio-reader-clusterrole-istio-system
-  labels:
-    app: istio-reader
-    release: istiod
-    app.kubernetes.io/name: "istio-reader"
-    app.kubernetes.io/managed-by: "Helm"
-    app.kubernetes.io/instance: "istiod"
-    app.kubernetes.io/part-of: "istio"
-    app.kubernetes.io/version: "1.30.7"
-    helm.sh/chart: istiod-1.30.7
-rules:
-  - apiGroups:
-      - "config.istio.io"
-      - "security.istio.io"
-      - "networking.istio.io"
-      - "authentication.istio.io"
-      - "rbac.istio.io"
-      - "telemetry.istio.io"
-      - "extensions.istio.io"
-    resources: ["*"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: [""]
-    resources: ["endpoints", "pods", "services", "nodes", "replicationcontrollers", "namespaces", "secrets", "configmaps"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: ["networking.istio.io"]
-    verbs: [ "get", "watch", "list" ]
-    resources: [ "workloadentries" ]
-  - apiGroups: ["networking.x-k8s.io", "gateway.networking.k8s.io"]
-    resources: ["gateways"]
-    verbs: ["get", "watch", "list"]
-  - apiGroups: ["apiextensions.k8s.io"]
-    resources: ["customresourcedefinitions"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: ["discovery.k8s.io"]
-    resources: ["endpointslices"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: ["multicluster.x-k8s.io"]
-    resources: ["serviceexports"]
-    verbs: ["get", "list", "watch", "create", "delete"]
-  - apiGroups: ["multicluster.x-k8s.io"]
-    resources: ["serviceimports"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: ["apps"]
-    resources: ["replicasets"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: ["authentication.k8s.io"]
-    resources: ["tokenreviews"]
-    verbs: ["create"]
-  - apiGroups: ["authorization.k8s.io"]
-    resources: ["subjectaccessreviews"]
-    verbs: ["create"]
----
 # Source: istiod/templates/clusterrolebinding.yaml
 # Created if cluster resources are not omitted
 # Created if this is not a remote istiod, OR if it is and is also a config cluster
@@ -648,30 +592,6 @@ subjects:
 - kind: ServiceAccount
   name: istiod
   namespace: istio-system
----
-# Source: istiod/templates/reader-clusterrolebinding.yaml
-# Created if cluster resources are not omitted. Used for multicluster remote secret workflows.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: istio-reader-clusterrole-istio-system
-  labels:
-    app: istio-reader
-    release: istiod
-    app.kubernetes.io/name: "istio-reader"
-    app.kubernetes.io/managed-by: "Helm"
-    app.kubernetes.io/instance: "istiod"
-    app.kubernetes.io/part-of: "istio"
-    app.kubernetes.io/version: "1.30.7"
-    helm.sh/chart: istiod-1.30.7
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: istio-reader-clusterrole-istio-system
-subjects:
-  - kind: ServiceAccount
-    name: istio-reader-service-account
-    namespace: istio-system
 ---
 # Source: istiod/templates/role.yaml
 # Created if this is not a remote istiod, OR if it is and is also a config cluster
@@ -1002,6 +922,12 @@ spec:
 # Source: istiod/templates/poddisruptionbudget.yaml
 # Not created if istiod is running remotely
 # a workaround for https://github.com/kubernetes/kubernetes/issues/93476
+---
+# Source: istiod/templates/reader-clusterrole.yaml
+# Created if cluster resources are not omitted. Used for multicluster remote secret workflows.
+---
+# Source: istiod/templates/reader-clusterrolebinding.yaml
+# Created if cluster resources are not omitted. Used for multicluster remote secret workflows.
 ---
 # Source: istiod/templates/remote-istiod-service.yaml
 # This file is only used for remote

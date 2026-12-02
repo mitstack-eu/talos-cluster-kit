@@ -1952,7 +1952,6 @@ the capabilities in its row of the table.
 | Workload | Container | Capabilities it adds | Where the list comes from |
 |---|---|---|---|
 | `cilium` | `config` | `NET_ADMIN` | The chart's template |
-| `cilium` | `apply-sysctl-overwrites` | `SYS_ADMIN`, `SYS_CHROOT`, `SYS_PTRACE` | The chart's default |
 | `cilium` | `clean-cilium-state` | `NET_ADMIN`, `SYS_ADMIN`, `SYS_RESOURCE` | Talos's guide |
 | `cilium` | `install-cni-binaries` | None | The chart's template |
 | `cilium` | `cilium-agent` | `CHOWN`, `KILL`, `NET_ADMIN`, `NET_RAW`, `IPC_LOCK`, `SYS_ADMIN`, `SYS_RESOURCE`, `DAC_OVERRIDE`, `FOWNER`, `SETGID`, `SETUID` | Talos's guide |
@@ -1970,6 +1969,14 @@ own.
 say what each capability is for, and
 [its envoy values](https://github.com/cilium/cilium/blob/v1.19.9/install/kubernetes/cilium/values.yaml#L2831-L2850)
 do the same for envoy, Cilium's proxy on each node.
+
+The chart's `apply-sysctl-overwrites` init container, which added `SYS_ADMIN`,
+is off through `sysctlfix.enabled: false`. Its program,
+[`sysctlfix` at v1.19.9](https://github.com/cilium/cilium/blob/v1.19.9/tools/sysctlfix/main.go),
+only writes a file into `/etc/sysctl.d` and restarts the systemd unit that reads
+it. Talos
+[runs its own init instead of systemd](https://docs.siderolabs.com/talos/v1.14/learn-more/philosophy),
+so nothing reads that file.
 
 Envoy's list swaps the chart's `SYS_ADMIN` for `BPF`, which lets a process
 use the kernel's BPF calls without the rest of `SYS_ADMIN`. Envoy's starter is
@@ -6371,7 +6378,7 @@ requires no release of the kit itself.
 | Package | What it does | Main entry points |
 |---|---|---|
 | `operator` | Starts the operator. It refuses to start without `MITSTACK_JWKS_URL`, the address where mitstack publishes the keys it signs each request with. It listens on `LISTEN_ADDR` or port 8080, keeps the standard logger's last 500 lines for `/logs`, the route that serves the operator's recent log lines, and serves block-kit's lifecycle handler on the routes the operator passes. It also refuses a request without a Hetzner token or an app name, or one handled by an operator built against an unreleased kit, lists every secret a request carries so a log line can mask it, and gives an observation of state Unknown with its reason. It reads the newest node report a cluster sent after a given time, and the nodes that report names with whether each is Ready. It reads a request's `controlPlaneSize` as 1 or 3, with 3 when the request names none, and refuses any other value, one server for a cluster that hosts the platform until an ADR 0125 restore drill has passed for it, and a size other than the one a block's manifest lists a server in each location for. Its logs reader answers a cluster's logs request from Scaleway Cockpit, the log store the cluster's `scaleway.cockpit` binding names, with a read token mitstack leases for that one request. It reads the last 15 minutes and up to 1,000 lines by default, and at most 24 hours, newest first, within the 1 MiB mitstack reads of an answer. It shows the system namespaces the kit installs. It shows an app's namespace only to the org that owns the app, as the block's records say, so a second org's namespace answers no line. A block feeds those records by setting the reader's `HostedApps` to `ReportedHostedApps` with block-kit's `observe.NodeReportsClient`. That source reads the cluster's newest node report through the request's events callback and lists each namespace the report labels `mitstack.dev/subscription`, such as the `app-` namespace of an app slice, as the requesting org's, since mitstack binds a cluster only to its own org's apps. A cluster that sent no report shows the system namespaces alone, and a report the source cannot read fails the read with an error that carries no token. It enters `contains` only as a quoted text match, verifies the store's certificate, follows no redirect, and keeps the token out of every line and error | `Main`, `ReadSettings`, `NewServer`, `HetznerToken`, `AppName`, `ControlPlaneSize`, `ControlPlaneSizes`, `DefaultControlPlaneSize`, `ParamControlPlaneSize`, `RefuseUndeclaredSize`, `RefuseUnreleasedTools`, `RequestSecrets`, `Unknown`, `RefusalDetail`, `ObserverFunc`, `NewestReport`, `NewestReportNodes`, `ReportedNode`, `LogsReader`, `HostedApp`, `ReportedHostedApps`, `LogStoreRequirement`, `SystemNamespaces`, `DefaultLogsQueryTimeout` |
-| `operator/clusterrepo` | Handles the private repository the cluster's Argo CD syncs from, named for the app as `<app>-cluster`. It dials GitHub, taking the API host the request names only when block-kit's `ghapi.Base` allows it: `api.github.com`, or a public host the operator's own environment lists in `MITSTACK_GITHUB_API_HOSTS`. It refuses a request it cannot act on before any call, a request that names no app among them. It reads whether the repository carries the subscription's mark, creates, marks and seeds it, deletes it, and observes it and its seed | `Dial`, `DialApp`, `NewClient`, `For`, `Mark`, `CarriesMark`, `Access.Read`, `Access.Ensure`, `Access.RefuseUnmarked`, `Access.Delete`, `Observe`, `RepositoryObserver`, `SeedObserver` |
+| `operator/clusterrepo` | Handles the private repository the cluster's Argo CD syncs from, named for the app as `<app>-cluster`. It dials GitHub, taking the API host the request names only when block-kit's `ghapi.Base` allows it: `api.github.com`, or a public host the operator's own environment lists in `MITSTACK_GITHUB_API_HOSTS`. It refuses a request it cannot act on before any call, a request that names no app among them. It reads whether the repository carries the subscription's mark, creates, marks and seeds it, keeps its `.snyk` the kit's own, deletes it, and observes it and its seed | `Dial`, `DialApp`, `NewClient`, `For`, `Mark`, `CarriesMark`, `Access.Read`, `Access.Ensure`, `Access.RefuseUnmarked`, `Access.Delete`, `Observe`, `RepositoryObserver`, `SeedObserver` |
 
 The view below shows the operator module's two packages and what each Talos
 operator calls in them, in the form of a C4 Component view, the model's zoom
@@ -6412,7 +6419,10 @@ the subscription id in lowercase, with each underscore a hyphen. For example,
 subscription `sub_Ab12` of hcloud-talos-cluster marks `acme/shop-cluster` with
 `mitstack-hcloud-talos-cluster` and `mitstack-sub-ab12`. The first seed writes
 `cluster/README.md` and `repository-credentials/README.md`, which open the two
-directories the cluster's Argo CD Applications sync.
+directories the cluster's Argo CD Applications sync. `Access.Ensure` also keeps
+the kit's `.snyk` at the repository's root, so
+[a scan of the repository](docs/development.md#what-a-snyk-scan-skips) skips
+what a scan of the kit skips. It replaces a `.snyk` that differs.
 
 Each operator keeps its own routes, the paths its web service answers on:
 `/hook` for mitstack's requests, `/logs` and the health check. blockverify,

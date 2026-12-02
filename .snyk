@@ -1,4 +1,5 @@
 # snyk iac test honours no file-wide exclude, so each fixture is ignored rule by rule, scoped to that one file.
+# A component is ignored one finding at a time, at its path in the kit and its path in a cluster repository.
 version: v1.25.1
 ignore:
   SNYK-CC-K8S-1:
@@ -18,6 +19,22 @@ ignore:
   SNYK-CC-K8S-7:
     - 'testdata/v0.53.0/cilium.yaml > *':
         reason: *old-cilium-render
+    - 'components/cilium/cilium.yaml > [DocId: 17] > input > spec > template > spec > containers[cilium-agent] > securityContext > capabilities > add > SYS_ADMIN':
+        reason: &cilium-agent 'The agent loads eBPF programs, which needs SYS_ADMIN: https://docs.cilium.io/en/v1.19/operations/system_requirements/'
+    - 'components/cilium/manifest.yaml > [DocId: 17] > input > spec > template > spec > containers[cilium-agent] > securityContext > capabilities > add > SYS_ADMIN':
+        reason: *cilium-agent
+    - 'components/cilium/cilium.yaml > [DocId: 17] > input > spec > template > spec > initContainers[clean-cilium-state] > securityContext > capabilities > add > SYS_ADMIN':
+        reason: &clean-cilium-state 'The capabilities Talos lists for this container include SYS_ADMIN: https://docs.siderolabs.com/kubernetes-guides/cni/deploying-cilium'
+    - 'components/cilium/manifest.yaml > [DocId: 17] > input > spec > template > spec > initContainers[clean-cilium-state] > securityContext > capabilities > add > SYS_ADMIN':
+        reason: *clean-cilium-state
+    - 'components/istio/istio-cni.yaml > [DocId: 8] > input > spec > template > spec > containers[install-cni] > securityContext > capabilities > add > SYS_ADMIN':
+        reason: &istio-cni 'In ambient mode the CNI agent enters pod network namespaces, which needs SYS_ADMIN: https://github.com/istio/istio/blob/1.30.7/cni/README.md#privileges-required'
+    - 'components/istio-cni/manifest.yaml > [DocId: 8] > input > spec > template > spec > containers[install-cni] > securityContext > capabilities > add > SYS_ADMIN':
+        reason: *istio-cni
+    - 'components/istio/ztunnel.yaml > [DocId: 1] > input > spec > template > spec > containers[istio-proxy] > securityContext > capabilities > add > SYS_ADMIN':
+        reason: &ztunnel 'ztunnel proxies for the whole node, which needs SYS_ADMIN: https://istio.io/latest/docs/ops/deployment/security-model/#ztunnel'
+    - 'components/ztunnel/manifest.yaml > [DocId: 1] > input > spec > template > spec > containers[istio-proxy] > securityContext > capabilities > add > SYS_ADMIN':
+        reason: *ztunnel
   SNYK-CC-K8S-8:
     - 'testdata/v0.53.0/cilium.yaml > *':
         reason: *old-cilium-render
@@ -59,6 +76,54 @@ ignore:
   SNYK-CC-K8S-47:
     - 'testdata/v0.53.0/cilium.yaml > *':
         reason: *old-cilium-render
+    - 'components/cert-manager/cert-manager.yaml > [DocId: 10] > rules[1] > resources':
+        reason: &cert-manager-cainjector 'cainjector reads the CA it injects from Secrets: https://cert-manager.io/docs/concepts/ca-injector/'
+    - 'components/cert-manager/manifest.yaml > [DocId: 10] > rules[1] > resources':
+        reason: *cert-manager-cainjector
+    - 'components/cert-manager/cert-manager.yaml > [DocId: 11] > rules[2] > resources':
+        reason: &cert-manager-secrets 'cert-manager creates, reads and updates Secrets in every namespace by design: https://cert-manager.io/docs/devops-tips/threat-modelling/'
+    - 'components/cert-manager/manifest.yaml > [DocId: 11] > rules[2] > resources':
+        reason: *cert-manager-secrets
+    - 'components/cert-manager/cert-manager.yaml > [DocId: 12] > rules[2] > resources':
+        reason: *cert-manager-secrets
+    - 'components/cert-manager/manifest.yaml > [DocId: 12] > rules[2] > resources':
+        reason: *cert-manager-secrets
+    - 'components/cert-manager/cert-manager.yaml > [DocId: 13] > rules[4] > resources':
+        reason: *cert-manager-secrets
+    - 'components/cert-manager/manifest.yaml > [DocId: 13] > rules[4] > resources':
+        reason: *cert-manager-secrets
+    - 'components/cert-manager/cert-manager.yaml > [DocId: 14] > rules[6] > resources':
+        reason: *cert-manager-secrets
+    - 'components/cert-manager/manifest.yaml > [DocId: 14] > rules[6] > resources':
+        reason: *cert-manager-secrets
+    - 'components/cert-manager/cert-manager.yaml > [DocId: 15] > rules[3] > resources':
+        reason: *cert-manager-secrets
+    - 'components/cert-manager/manifest.yaml > [DocId: 15] > rules[3] > resources':
+        reason: *cert-manager-secrets
+    - 'components/cert-manager/cert-manager.yaml > [DocId: 15] > rules[5] > resources':
+        reason: &cert-manager-solver 'cert-manager creates the pod and Service that answer an HTTP-01 challenge: https://cert-manager.io/docs/configuration/acme/http01/'
+    - 'components/cert-manager/manifest.yaml > [DocId: 15] > rules[5] > resources':
+        reason: *cert-manager-solver
+    - 'components/cert-manager/cert-manager.yaml > [DocId: 15] > rules[10] > resources':
+        reason: *cert-manager-secrets
+    - 'components/cert-manager/manifest.yaml > [DocId: 15] > rules[10] > resources':
+        reason: *cert-manager-secrets
+    - 'components/cloudnative-pg/cloudnative-pg.yaml > [DocId: 14] > rules[3] > resources':
+        reason: &cloudnative-pg-secrets 'The operator stores each Cluster''s passwords and certificates in Secrets: https://cloudnative-pg.io/docs/1.30/security'
+    - 'components/cloudnative-pg/manifest.yaml > [DocId: 14] > rules[3] > resources':
+        reason: *cloudnative-pg-secrets
+    - 'components/external-secrets/external-secrets.yaml > [DocId: 28] > rules[7] > resources':
+        reason: &external-secrets 'The operator reads and writes Secrets across all namespaces: https://external-secrets.io/latest/guides/security-best-practices/'
+    - 'components/external-secrets/manifest.yaml > [DocId: 28] > rules[7] > resources':
+        reason: *external-secrets
+    - 'components/sealed-secrets/sealed-secrets.yaml > [DocId: 2] > rules[2] > resources':
+        reason: &sealed-secrets 'The controller manages Secrets in each namespace it serves, which a role must grant: https://github.com/bitnami/sealed-secrets/blob/v0.40.0/README.md#how-to-use-one-controller-for-a-subset-of-namespaces'
+    - 'components/sealed-secrets/manifest.yaml > [DocId: 2] > rules[2] > resources':
+        reason: *sealed-secrets
+    - 'components/traefik/traefik.yaml > [DocId: 52] > rules[3] > resources':
+        reason: &traefik 'Traefik reads an Ingress''s TLS certificate from a Secret in its namespace: https://doc.traefik.io/traefik/reference/routing-configuration/kubernetes/ingress/#certificates-management'
+    - 'components/traefik/manifest.yaml > [DocId: 27] > rules[3] > resources':
+        reason: *traefik
   SNYK-CC-K8S-48:
     - 'testdata/v0.53.0/cilium.yaml > *':
         reason: *old-cilium-render

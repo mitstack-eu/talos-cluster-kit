@@ -105,6 +105,11 @@ and compares it with every Cilium container of the default and the hosting
 set. After a change to `components/render/cilium-values.yaml` or to the chart's
 version, render again and bring that table in step with the render.
 
+It also checks which service accounts may read the Secrets of every namespace.
+`TestManifests_OnlyTheComponentsThatServeEveryNamespacesSecretsReadThem` lists
+the accounts that may read a Secret in a namespace no manifest names, and an
+account outside that list fails it.
+
 Talos trims the blank space at both ends of each document of a manifest before
 it decodes it, in `SetYAML` in Talos v1.14.4, so a document whose last value is
 a block scalar loses that value's final line break. A block scalar is a value
@@ -662,6 +667,8 @@ which the rest of this page calls the platform.
 | `TestRead_ReadsWhetherTheRepositoryExistsAndCarriesTheSubscriptionsMark` | No repository, one without the mark and one with it read as such | A fake GitHub |
 | `TestEnsure_CreatesAPrivateRepositoryMarksItBesideGitHubsOwnTopicsAndSeedsBothDirectories` | A missing repository is created private, marked beside the topics GitHub gave it, and seeded with both files, each commit message ending in the line `Mitstack-Subscription: <id>` | A fake GitHub |
 | `TestEnsure_SeedsOnlyTheFilesAMarkedRepositoryLacks` | A marked repository is neither created nor marked again, and a file already there is kept | A fake GitHub |
+| `TestEnsure_KeepsTheKitsSnykPolicyByteForByteInTheRepository` | A repository with no `.snyk` is given the kit's own byte for byte, one that differs is replaced, and one that holds it is not written again | The kit's `.snyk` and a fake GitHub |
+| `TestEnsure_ASnykPolicyGitHubRefusesNamesTheFileAndKeepsTheTokenOutOfTheError` | GitHub's refusal of the write names the file and the repository and carries no token | A fake GitHub |
 | `TestEnsure_ACreateGitHubRefusesNamesTheRepositoryAndKeepsTheTokenOutOfTheError` | GitHub's refusal of the create names the repository and carries no token | A fake GitHub |
 | `TestRefuseUnmarked_RefusesOnlyARepositoryThatExistsWithoutTheMark` | An unmarked repository refuses with class `repository-not-marked`, naming both topics | A fake GitHub |
 | `TestCall_ReadsAtMostItsLimitOfAnAnswer` | A call reads at most 64 KiB of an answer, and a limited call at most its limit | A fake GitHub |
@@ -842,8 +849,9 @@ which is free for a public repository.
 Snyk is a security scanner. No workflow in this repository runs it, and Snyk's
 own pull request check may report beside CI. The two commands below are how you
 scan this repository from your own machine. The `.snyk` file at the repository
-root tells `snyk iac test` to skip two fixtures and nothing else. A fixture here
-is a manifest kept only to be tested.
+root tells `snyk iac test` to skip two fixtures and the findings the kit's
+components cannot run without, and nothing else. A fixture here is a manifest
+kept only to be tested.
 
 | Fixture | Why it exists |
 |---|---|
@@ -852,8 +860,48 @@ is a manifest kept only to be tested.
 
 `snyk iac test` honours no exclusion of a whole file. The `.snyk` file
 therefore ignores each rule a fixture breaks, on a path that names that
-fixture alone. A finding in any other file still shows. A rule Snyk adds later
-shows in the fixtures too, until `.snyk` lists it.
+fixture alone. A rule Snyk adds later shows in the fixtures too, until `.snyk`
+lists it.
+
+A component's finding is skipped only when no value of its chart narrows the
+right and an upstream document says the component needs it. Its ignore names
+one finding, by the document's number in the file and the place inside that
+document, so a new finding in the same file still shows. A render that adds or
+removes a document moves those numbers, and the scan then shows the finding
+again until `.snyk` names its new place.
+
+| Component | What it keeps | The upstream document |
+|---|---|---|
+| Cilium | `SYS_ADMIN` in `cilium-agent` and `clean-cilium-state` | [Cilium's system requirements](https://docs.cilium.io/en/v1.19/operations/system_requirements/) for the agent, and [Talos's guide to deploying Cilium](https://docs.siderolabs.com/kubernetes-guides/cni/deploying-cilium) for both |
+| Istio's CNI agent | `SYS_ADMIN` in `install-cni` | [The privileges it requires](https://github.com/istio/istio/blob/1.30.7/cni/README.md#privileges-required) |
+| ztunnel | `SYS_ADMIN` in `istio-proxy` | [Istio's security model](https://istio.io/latest/docs/ops/deployment/security-model/#ztunnel) |
+| cert-manager | Secrets in every namespace, in six ClusterRoles, and the pods that solve an HTTP-01 challenge | [Its threat model](https://cert-manager.io/docs/devops-tips/threat-modelling/), [how its CA injector reads Secrets](https://cert-manager.io/docs/concepts/ca-injector/) and [how it solves an HTTP-01 challenge](https://cert-manager.io/docs/configuration/acme/http01/) |
+| external-secrets | Secrets in every namespace | [Its security best practices](https://external-secrets.io/latest/guides/security-best-practices/) |
+| sealed-secrets | Secrets in every namespace | [How one controller serves several namespaces](https://github.com/bitnami/sealed-secrets/blob/v0.40.0/README.md#how-to-use-one-controller-for-a-subset-of-namespaces) |
+| Traefik | Reads Secrets in every namespace, for TLS certificates | [Its certificates in Kubernetes](https://doc.traefik.io/traefik/reference/routing-configuration/kubernetes/ingress/#certificates-management) |
+| CloudNativePG | Secrets in every namespace | [Its security page](https://cloudnative-pg.io/docs/1.30/security) |
+
+An app's namespace is created when the app subscribes, after the kit rendered
+these components, so none of them can name its namespaces ahead.
+
+A scan still shows the high findings below. No upstream document says the
+component cannot run without the right, so `.snyk` names none of them.
+
+| Component | What a scan still reports | Findings |
+|---|---|---|
+| Argo CD | The application controller's right to every verb on every resource | 3 |
+| istiod | Wildcards and Secrets in its own ClusterRole | 4 |
+| CloudNativePG | `create` on `pods/exec` in its ClusterRole | 1 |
+| The Barman plugin | Secrets in its ClusterRole | 1 |
+| Kyverno | Three bindings of its controllers to the `view` ClusterRole | 3 |
+
+`operator/clusterrepo` writes the same file to the root of each cluster
+repository the kit renders, so a scan there skips the same findings. Each
+component ignore therefore appears twice, once for its file here and once for
+its path in a cluster repository. `operator/clusterrepo/.snyk` is the copy the
+operator module carries, and
+`TestEnsure_KeepsTheKitsSnykPolicyByteForByteInTheRepository` fails while the
+two differ.
 
 Run both scans from the repository root, with the Snyk CLI installed and signed
 in. The first scans the manifests and the second the Go dependencies:

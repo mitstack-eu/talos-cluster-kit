@@ -1,0 +1,197 @@
+# The setup Job reads the init Job's ConfigMap and the write deploy key, which the hosting set renders in its namespace.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .ServiceAccount }}
+  namespace: {{ .Namespace }}
+automountServiceAccountToken: false
+---
+# OpenBao takes the setup Job's calls on its API port and the mesh's port, beside the flows the hosting set allows it.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ .Name }}
+  namespace: openbao
+spec:
+  endpointSelector:
+    matchLabels:
+      k8s:app.kubernetes.io/name: openbao
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ .Namespace }}
+            k8s:app.kubernetes.io/name: {{ .Name }}
+      toPorts:
+        - ports: [{port: "8200", protocol: TCP}, {port: "15008", protocol: TCP}]
+---
+# GitHub's SSH endpoint is reached on 443, the port the gateway forwards.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ .Name }}
+  namespace: {{ .Namespace }}
+spec:
+  endpointSelector:
+    matchLabels:
+      k8s:app.kubernetes.io/name: {{ .Name }}
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]
+          rules:
+            dns:
+              - matchPattern: "*"
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: openbao
+            k8s:app.kubernetes.io/name: openbao
+      toPorts:
+        - ports: [{port: "8200", protocol: TCP}, {port: "15008", protocol: TCP}]
+    - toFQDNs:
+        - matchName: ssh.github.com
+      toPorts:
+        - ports: [{port: "443", protocol: TCP}]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ .Name }}
+  namespace: {{ .Namespace }}
+  labels:
+    mitstack.dev/subscription: {{ .Subscription }}
+spec:
+  schedule: "@hourly"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        mitstack.dev/rendered-by: talos-cluster-kit
+    spec:
+      # One pod a run, since a retry after a failed adoption would mint a second root token the next run mints anyway.
+      backoffLimit: 0
+      activeDeadlineSeconds: 900
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: {{ .Name }}
+            mitstack.dev/app: openbao
+        spec:
+          affinity:
+            nodeAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                  - matchExpressions:
+                      - key: mitstack.dev/burst
+                        operator: DoesNotExist
+          serviceAccountName: {{ .ServiceAccount }}
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: setup
+              image: {{ .Image }}
+              terminationMessagePolicy: FallbackToLogsOnError
+              command:
+                - bash
+                - -c
+                - |
+{{ indent 18 .Script }}
+              env:
+                - name: MITSTACK_OPENBAO_ADDR
+                  value: https://openbao-active.openbao.svc:8200
+                - name: MITSTACK_OPENBAO_CA
+                  value: /etc/mitstack/openbao-ca/ca.crt
+                - name: MITSTACK_OPENBAO_JWT_FILE
+                  value: /var/run/secrets/openbao/token
+                - name: MITSTACK_OPENBAO_SETUP_ROLE
+                  value: {{ .Role }}
+                - name: MITSTACK_OPENBAO_DECLARED
+                  value: {{ printf "%q" .Declared }}
+                - name: MITSTACK_REPOSITORY_URL
+                  value: {{ printf "%q" .RepositoryURL }}
+                - name: MITSTACK_RECIPIENT_FILE
+                  value: /etc/mitstack/init/{{ .RecipientItem }}
+                - name: MITSTACK_KNOWN_HOSTS_FILE
+                  value: /etc/mitstack/init/{{ .KnownHostsItem }}
+                - name: MITSTACK_DEPLOY_KEY_FILE
+                  value: /etc/mitstack/deploy-key/{{ .DeployKeyItem }}
+                - name: MITSTACK_ROOT_TOKEN_PATH
+                  value: {{ .RootTokenPath }}
+                - name: MITSTACK_ROOT_TOKEN_FILE
+                  value: /etc/mitstack/root-token/{{ .RootTokenItem }}
+                - name: MITSTACK_CERTIFICATE_PATH
+                  value: {{ .CertificatePath }}
+                - name: MITSTACK_SEALED_TO_ANNOTATION
+                  value: {{ .SealedToAnnotation }}
+                - name: GNUPGHOME
+                  value: /tmp/gnupg
+                - name: HOME
+                  value: /tmp
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  cpu: 500m
+                  memory: 256Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+                - name: init
+                  mountPath: /etc/mitstack/init
+                  readOnly: true
+                - name: openbao-ca
+                  mountPath: /etc/mitstack/openbao-ca
+                  readOnly: true
+                - name: deploy-key
+                  mountPath: /etc/mitstack/deploy-key
+                  readOnly: true
+                - name: root-token
+                  mountPath: /etc/mitstack/root-token
+                  readOnly: true
+                - name: openbao-token
+                  mountPath: /var/run/secrets/openbao
+                  readOnly: true
+          volumes:
+            - name: tmp
+              emptyDir:
+                medium: Memory
+                sizeLimit: 16Mi
+            - name: init
+              configMap:
+                name: {{ .InitConfigMap }}
+            - name: openbao-ca
+              configMap:
+                name: openbao-ca
+            - name: deploy-key
+              secret:
+                secretName: {{ .DeployKeySecret }}
+                defaultMode: 0440
+            # The Secret exists only between the owner's commit of the sealed root token and this Job's removal of it.
+            - name: root-token
+              secret:
+                secretName: {{ .RootTokenSecret }}
+                optional: true
+                defaultMode: 0440
+            - name: openbao-token
+              projected:
+                sources:
+                  - serviceAccountToken:
+                      path: token
+                      expirationSeconds: 600

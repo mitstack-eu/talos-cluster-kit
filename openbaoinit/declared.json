@@ -1,0 +1,56 @@
+{
+  "policies": [
+    {
+      "name": "app-secrets-reader",
+      "paths": [
+        {"path": "kv/data/apps/{{identity.entity.aliases.KUBERNETES_ACCESSOR.metadata.service_account_namespace}}/*", "capabilities": ["read"]},
+        {"path": "kv/metadata/apps/{{identity.entity.aliases.KUBERNETES_ACCESSOR.metadata.service_account_namespace}}/*", "capabilities": ["read", "list"]}
+      ]
+    },
+    {
+      "name": "app-secrets-writer",
+      "why": "External Secrets' PushSecret reads a path and its metadata before it writes them.",
+      "paths": [
+        {"path": "kv/data/apps/{{identity.entity.aliases.KUBERNETES_ACCESSOR.metadata.service_account_namespace}}/*", "capabilities": ["create", "read", "update"]},
+        {"path": "kv/metadata/apps/{{identity.entity.aliases.KUBERNETES_ACCESSOR.metadata.service_account_namespace}}/*", "capabilities": ["create", "read", "update"]}
+      ]
+    },
+    {
+      "name": "cluster-snapshot",
+      "paths": [
+        {"path": "sys/storage/raft/snapshot", "capabilities": ["read"]}
+      ]
+    },
+    {
+      "name": "cluster-setup",
+      "why": "The setup Job writes and deletes policies and roles by name, and reads the list of auth methods for the accessor the app policies name.",
+      "paths": [
+        {"path": "sys/policies/acl/*", "capabilities": ["create", "update", "delete"]},
+        {"path": "auth/kubernetes/role/*", "capabilities": ["create", "update", "delete"]},
+        {"path": "sys/auth", "capabilities": ["read"]}
+      ]
+    }
+  ],
+  "roles": [
+    {
+      "name": "app-secrets-reader",
+      "role": {"bound_service_account_names": ["app-secrets-reader"], "bound_service_account_namespaces": ["app-*"], "token_policies": ["app-secrets-reader"], "token_ttl": "15m"}
+    },
+    {
+      "name": "app-secrets-writer",
+      "role": {"bound_service_account_names": ["app-secrets-writer"], "bound_service_account_namespaces": ["app-*"], "token_policies": ["app-secrets-writer"], "token_ttl": "5m"}
+    },
+    {
+      "name": "cluster-snapshot",
+      "role": {"bound_service_account_names": ["mitstack-openbao-snapshot"], "bound_service_account_namespaces": ["mitstack-node"], "token_policies": ["cluster-snapshot"], "token_ttl": "5m"}
+    },
+    {
+      "name": "cluster-setup",
+      "role": {"bound_service_account_names": ["mitstack-openbao-setup"], "bound_service_account_namespaces": ["mitstack-node"], "token_policies": ["cluster-setup"], "token_ttl": "5m"}
+    }
+  ],
+  "retired": {
+    "policies": [],
+    "roles": []
+  }
+}

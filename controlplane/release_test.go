@@ -502,6 +502,33 @@ func TestRelease_AClusterRequiringNoOTLPBackendCarriesNoTelemetryCollectorAndNoE
 	}
 }
 
+func TestRelease_ANewAndARunningClusterCarryTheKubeletServingCertificateApproverWhetherOrNotTheyRequireAnOTLPBackend(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		options   []func(*harness)
+		collector bool
+	}{
+		{"a cluster requiring an OTLP backend, whose Collector verifies each kubelet", []func(*harness){telemetry}, true},
+		{"a cluster requiring none, which runs no Collector", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, tc.options...)
+			plane, err := h.plane.WithGatewayCA()
+			require.NoError(t, err)
+
+			built, buildErr := plane.BuildSet(context.Background(), testStart, "enrolment-token")
+			release, releaseErr := plane.Release(h.read())
+
+			require.NoError(t, buildErr)
+			require.NoError(t, releaseErr)
+			assert.Contains(t, manifestNames(built.Served), "kubelet-serving-cert-approver", "what a new cluster's nodes fetch from the gateway and apply")
+			running := manifestNames(release.Components)
+			assert.Contains(t, running, "kubelet-serving-cert-approver", "what Argo CD applies on a running cluster")
+			assert.Equal(t, tc.collector, slices.Contains(running, "mitstack-telemetry"), "whether the release runs the Collector")
+		})
+	}
+}
+
 func TestPlane_DaemonSetPodsAreThePodsOfEachDaemonSetTheClusterRunsWithWhatEachAsksTheScheduler(t *testing.T) {
 	everyCluster := []string{"istio-system/istio-cni-node", "istio-system/ztunnel", "kube-system/cilium", "kube-system/cilium-envoy"}
 	for _, tc := range []struct {

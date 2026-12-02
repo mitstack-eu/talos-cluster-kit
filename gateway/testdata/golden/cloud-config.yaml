@@ -120,6 +120,7 @@ write_files:
       docker.io/rancher/local-path-provisioner:v0.0.37@sha256:e757967a5ec338f6a9b371c5a9688bedaa8c3578ea3dd4db329ea0084be0a86f
       factory.talos.dev/hcloud-installer/376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba:v1.14.7@sha256:58b27e80fa4ee063c07fa1e18493632426a985afeab8a99f22477b3f8063ebb0
       factory.talos.dev/metal-installer/376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba:v1.14.7@sha256:c2ea1eb57a282dc4b147a4fca59efa43dc493f463c3f25f893aae2b56cf7aa81
+      ghcr.io/alex1989hu/kubelet-serving-cert-approver:0.12.1@sha256:445a8e5584f659701092d2ec8b625da8929dc75fe4d45274333bd9fe6db8fb75
       ghcr.io/cloudnative-pg/cloudnative-pg:1.30.1@sha256:923c267ec29636db3bee20f993d0ec4973fa22998e1adad37da79e4d32b5bc07
       ghcr.io/cloudnative-pg/pgbouncer:1.25.2@sha256:b15c428057d1ffbc19fb70496911a5f1a47066dcc1315bf794f4e85ade29e2e5
       ghcr.io/cloudnative-pg/postgresql:16.15-system-trixie@sha256:8ca5699981c25db72e549e9fa69561bac233df15b9b1e3a6282847b0629bb5ea
@@ -160,6 +161,7 @@ write_files:
       57-mitstack-generate-database-peers.yaml 0baeb7c5306eecad3c99b0b2c5be66c7e96ed9bebac1f83588317598e25ffc7a /usr/local/lib/mitstack/components/admission/policies/mitstack-generate-database-peers.yaml
       60-mitstack-database-peers-access.yaml 1cd5df6058805a205304dfb2086d48576ace3c249f7f4e4af6643174656f880b /usr/local/lib/mitstack/components/mesh/database-peers-access.yaml
       58-mitstack-report-finished-jobs.yaml 3be36649e2d712341320b463460a0bab2c0232a3cea366037fd8d06478d0e136 /usr/local/lib/mitstack/components/finished-jobs/report.yaml
+      61-kubelet-serving-cert-approver.yaml e0cd819b54e863673fd025c9cc3a064e4e835fae890d794249b3d8abd1d7f092 /usr/local/lib/mitstack/components/kubelet-serving-cert-approver/approver.yaml
   - path: /usr/local/bin/mitstack-gateway-prepare
     permissions: "0755"
     content: |

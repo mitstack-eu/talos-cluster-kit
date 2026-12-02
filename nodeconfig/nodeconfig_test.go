@@ -1261,36 +1261,61 @@ var diskEvictionSettings = map[string]any{
 	"evictionSoftGracePeriod":     map[string]any{"imagefs.available": "1m", "nodefs.available": "1m"},
 }
 
-// ciWorkerSettings are a CI cluster's worker kubelet settings: disk eviction, and the static CPU manager policy that
-// gives a container its whole cores alone.
-func ciWorkerSettings() map[string]any {
+// servingCertificateSettings ask the cluster to sign the kubelet's serving certificate, which the Collector verifies
+// against the cluster's authority, in place of the certificate the kubelet signs itself.
+var servingCertificateSettings = map[string]any{"serverTLSBootstrap": true}
+
+// ciControlPlaneSettings are a CI cluster's control-plane kubelet settings: disk eviction beside the serving certificate.
+func ciControlPlaneSettings() map[string]any {
 	settings := maps.Clone(diskEvictionSettings)
+	maps.Copy(settings, servingCertificateSettings)
+	return settings
+}
+
+// ciWorkerSettings are a CI cluster's worker kubelet settings: disk eviction, the serving certificate, and the static
+// CPU manager policy that gives a container its whole cores alone.
+func ciWorkerSettings() map[string]any {
+	settings := ciControlPlaneSettings()
 	settings["cpuManagerPolicy"] = "static"
 	return settings
 }
 
-func withoutCPUManagerPolicy(doc map[string]any) {
+// withoutLaterKubeletSettings leaves a node's kubelet settings as a release before the static CPU manager policy and the
+// signed serving certificate rendered them.
+func withoutLaterKubeletSettings(doc map[string]any) {
 	if settings, ok := doc["config"].(map[string]any); ok && doc["kind"] == "KubeletConfig" {
 		delete(settings, "cpuManagerPolicy")
+		delete(settings, "serverTLSBootstrap")
 	}
 }
 
+func cloudCluster(t *testing.T) nodeconfig.Cluster { return testutil.NewCluster(t) }
+
+func robotCluster(t *testing.T) nodeconfig.Cluster {
+	cluster, _ := robotWorker(t)
+	return cluster
+}
+
 var kubeletNodes = []struct {
-	name   string
-	ciJobs bool
-	render func(nodeconfig.Cluster) ([]byte, error)
-	want   map[string]any
+	name    string
+	ciJobs  bool
+	cluster func(*testing.T) nodeconfig.Cluster
+	render  func(nodeconfig.Cluster) ([]byte, error)
+	want    map[string]any
 }{
-	{"a control-plane node of a cluster that runs CI jobs, where no job runs, collects images and evicts", true, controlPlane(nodeconfig.Node{}), diskEvictionSettings},
-	{"a worker of a cluster that runs CI jobs also gives each job's whole cores to it alone", true, worker(nodeconfig.Node{}), ciWorkerSettings()},
-	{"a control-plane node of a cluster that runs no CI job keeps the kubelet's defaults", false, controlPlane(nodeconfig.Node{}), nil},
-	{"a worker of a cluster that runs no CI job keeps the kubelet's defaults", false, worker(nodeconfig.Node{}), nil},
+	{"a control-plane node of a cluster that runs CI jobs, where no job runs, collects images, evicts and asks for a signed serving certificate",
+		true, cloudCluster, controlPlane(nodeconfig.Node{}), ciControlPlaneSettings()},
+	{"a Cloud worker of a cluster that runs CI jobs also gives each job's whole cores to it alone", true, cloudCluster, worker(nodeconfig.Node{}), ciWorkerSettings()},
+	{"a Robot worker of a cluster that runs CI jobs also gives each job's whole cores to it alone", true, robotCluster, worker(nodeconfig.Node{Hostname: "wk-fsn1"}), ciWorkerSettings()},
+	{"a control-plane node of a cluster that runs no CI job asks only for a signed serving certificate", false, cloudCluster, controlPlane(nodeconfig.Node{}), servingCertificateSettings},
+	{"a Cloud worker of a cluster that runs no CI job asks only for a signed serving certificate", false, cloudCluster, worker(nodeconfig.Node{}), servingCertificateSettings},
+	{"a Robot worker of a cluster that runs no CI job asks only for a signed serving certificate", false, robotCluster, worker(nodeconfig.Node{Hostname: "wk-fsn1"}), servingCertificateSettings},
 }
 
 func TestRender_GivesEachNodeTheKubeletSettingsForWhetherItsClusterRunsCIJobsAndItsRole(t *testing.T) {
 	for _, tc := range kubeletNodes {
 		t.Run(tc.name, func(t *testing.T) {
-			cluster := testutil.NewCluster(t)
+			cluster := tc.cluster(t)
 			cluster.RunsCIJobs = tc.ciJobs
 
 			got, err := tc.render(cluster)
@@ -1301,14 +1326,14 @@ func TestRender_GivesEachNodeTheKubeletSettingsForWhetherItsClusterRunsCIJobsAnd
 	}
 }
 
-func TestRerender_GivesARunningNodeRenderedBeforeTheStaticCPUManagerPolicyThisReleasesKubeletSettings(t *testing.T) {
+func TestRerender_GivesARunningNodeRenderedBeforeTheStaticCPUManagerPolicyAndTheSignedServingCertificateThisReleasesKubeletSettings(t *testing.T) {
 	for _, tc := range kubeletNodes {
 		t.Run(tc.name, func(t *testing.T) {
-			cluster := testutil.NewCluster(t)
+			cluster := tc.cluster(t)
 			cluster.RunsCIJobs = tc.ciJobs
 			running, err := tc.render(cluster)
 			require.NoError(t, err)
-			running = editDocuments(t, running, withoutCPUManagerPolicy)
+			running = editDocuments(t, running, withoutLaterKubeletSettings)
 
 			got, err := nodeconfig.Rerender(running, release)
 

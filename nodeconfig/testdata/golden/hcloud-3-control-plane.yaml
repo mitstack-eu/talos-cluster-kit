@@ -59,7 +59,8 @@ labels:
 apiVersion: v1alpha1
 kind: KubeletConfig
 image: ghcr.io/siderolabs/kubelet:v1.37.1
-config: {}
+config:
+    serverTLSBootstrap: true
 defaultRuntimeSeccompProfileEnabled: true
 ---
 apiVersion: v1alpha1
@@ -544,6 +545,11 @@ apiVersion: v1alpha1
 kind: KubeExternalManifestConfig
 name: 58-mitstack-report-finished-jobs
 url: https://10.0.0.2/manifests/58-mitstack-report-finished-jobs.yaml
+---
+apiVersion: v1alpha1
+kind: KubeExternalManifestConfig
+name: 61-kubelet-serving-cert-approver
+url: https://10.0.0.2/manifests/61-kubelet-serving-cert-approver.yaml
 ---
 apiVersion: v1alpha1
 kind: KubeInlineManifestConfig

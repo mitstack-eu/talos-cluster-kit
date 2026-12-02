@@ -68,9 +68,7 @@ func (c Cluster) adapt(generated []config.Document, role machine.Type, n Node) [
 		case *k8s.KubeServiceAccountConfigV1Alpha1:
 			d.ServiceIssuer.IssuerURL = meta.URL{URL: c.ServiceAccountIssuer}
 		case *k8s.KubeletConfigV1Alpha1:
-			if c.RunsCIJobs {
-				d.KubeletConfig = meta.Unstructured{Object: ciJobSettings(role)}
-			}
+			d.KubeletConfig = meta.Unstructured{Object: c.kubeletSettings(role)}
 		}
 		docs = append(docs, doc)
 	}
@@ -89,6 +87,16 @@ const (
 // staticCPUManagerPolicy gives a Guaranteed pod's whole-core container those cores alone, and the settings leave
 // systemReserved unset so that Talos fills in the CPU reservation the kubelet needs before it takes this policy.
 const staticCPUManagerPolicy = "static"
+
+// kubeletSettings have each kubelet ask the cluster to sign its serving certificate, so a client holding the cluster's
+// authority verifies it, beside the settings of a cluster that runs CI jobs.
+func (c Cluster) kubeletSettings(role machine.Type) map[string]any {
+	settings := map[string]any{"serverTLSBootstrap": true}
+	if c.RunsCIJobs {
+		maps.Copy(settings, ciJobSettings(role))
+	}
+	return settings
+}
 
 // ciJobSettings are the KubeletConfiguration keys a node of a cluster that runs CI jobs sets: a soft eviction so a pod
 // stops gracefully before the kubelet's hard thresholds are reached, and on a worker, where the jobs run, the static

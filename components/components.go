@@ -57,7 +57,7 @@ type Set struct {
 	UserVolumes []string
 }
 
-//go:embed admission/policies argocd cilium cloudnative-pg finished-jobs istio kyverno local-path-provisioner mesh metadata network-policies
+//go:embed admission/policies argocd cilium cloudnative-pg finished-jobs istio kubelet-serving-cert-approver kyverno local-path-provisioner mesh metadata network-policies
 var defaultFiles embed.FS
 
 const LocalPathVolume = "local-path-provisioner"
@@ -86,6 +86,7 @@ func Default() Set {
 			defaultManifest("mitstack-generate-database-peers", "admission/policies/mitstack-generate-database-peers.yaml"),
 			defaultManifest(databasePeersAccessName, "mesh/database-peers-access.yaml"),
 			defaultManifest(reportFinishedJobsName, "finished-jobs/report.yaml"),
+			defaultManifest(kubeletServingCertApproverName, "kubelet-serving-cert-approver/approver.yaml"),
 		},
 		Inline: []Manifest{
 			defaultManifest("mitstack-metadata-block", "metadata/metadata-block.yaml"),

@@ -6,16 +6,20 @@
 package talosclusterkit
 
 import (
-	"bufio"
 	"bytes"
 	"compress/gzip"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -27,7 +31,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -608,6 +611,147 @@ func TestCollector_TheClusterCopySendsUpAtZeroForEachTargetItCannotScrapeThoughI
 	}
 }
 
+func TestCollector_RefusesAKubeletServingTheCertificateItSignedItselfWithACertificateErrorAndSendsNoneOfItsMetrics(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		addresses []netip.Addr
+		refusal   string
+	}{
+		{"the certificate names the host alone, as the kubelet writes it", nil, "x509: cannot validate certificate for 127.0.0.1 because it doesn't contain any IP SANs"},
+		{"the certificate also names the node's address, so only its authority is unknown", []netip.Addr{netip.MustParseAddr("127.0.0.1")}, "x509: certificate signed by unknown authority"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := startKubeletRig(t, func(*apiServer) kubeletCertificate { return selfSignedKubeletCertificate(t, tc.addresses) })
+
+			rig.collector.awaitLines(t, 2*time.Minute, 2, "kubelet_stats", "call to /stats/summary endpoint failed", "tls: failed to verify certificate: "+tc.refusal)
+
+			select {
+			case got := <-rig.backend.kubelet:
+				assert.Fail(t, "the backend received a kubelet metric after two refused scrapes", "%s from %v", got.name, got.resource)
+			default:
+			}
+		})
+	}
+}
+
+func TestCollector_SendsTheNodesKubeletMetricsFromAKubeletServingACertificateTheClustersAuthoritySigned(t *testing.T) {
+	rig := startKubeletRig(t, func(server *apiServer) kubeletCertificate {
+		serving, err := server.ca.Issue(netip.MustParseAddr("127.0.0.1"), time.Now(), time.Hour)
+		require.NoError(t, err)
+		return kubeletCertificate{leaf: serving.Cert, key: serving.Key}
+	})
+
+	deadline := time.NewTimer(2 * time.Minute)
+	defer deadline.Stop()
+	for {
+		select {
+		case got := <-rig.backend.kubelet:
+			if got.name != "k8s.node.filesystem.capacity" {
+				continue
+			}
+			assert.Equal(t, "shop-node-fsn1", got.resource["k8s.node.name"], "the node the kubelet's summary names")
+			assert.Equal(t, int64(kubeletFilesystemCapacity), got.value, "the capacity the kubelet's summary reports")
+			assert.Equal(t, collectorSubscription, got.resource["mitstack.subscription.id"])
+			return
+		case <-deadline.C:
+			require.FailNow(t, "the backend received no k8s.node.filesystem.capacity", "the Collector printed:\n%s", rig.collector.log())
+		}
+	}
+}
+
+// kubeletFilesystemCapacity is the node's filesystem capacity in bytes the stand-in kubelet's summary reports.
+const kubeletFilesystemCapacity = 107374182400
+
+// kubeletSummary and kubeletPods are what the stand-in kubelet answers on /stats/summary and /pods: a node and no pod.
+const (
+	kubeletSummary = `{"node": {"nodeName": "shop-node-fsn1", "startTime": "2026-12-01T00:00:00Z",
+  "cpu": {"time": "2026-12-01T00:00:00Z", "usageNanoCores": 1000000, "usageCoreNanoSeconds": 5000000000},
+  "memory": {"time": "2026-12-01T00:00:00Z", "availableBytes": 1073741824, "usageBytes": 536870912, "workingSetBytes": 536870912,
+    "rssBytes": 268435456, "pageFaults": 0, "majorPageFaults": 0},
+  "fs": {"time": "2026-12-01T00:00:00Z", "availableBytes": 53687091200, "capacityBytes": 107374182400, "usedBytes": 53687091200}},
+  "pods": []}`
+	kubeletPods = `{"kind": "PodList", "apiVersion": "v1", "items": []}`
+)
+
+// kubeletCertificate is the certificate, the authority sent beside it if any, and the key a kubelet serves, in PEM.
+type kubeletCertificate struct {
+	leaf, authority, key []byte
+}
+
+type kubeletRig struct {
+	collector *followedContainer
+	backend   otlpBackend
+}
+
+// startKubeletRig runs a stand-in kubelet serving the certificate certificate returns where the node copy reaches the
+// node's own kubelet, and the node copy as its DaemonSet runs it.
+func startKubeletRig(t *testing.T, certificate func(*apiServer) kubeletCertificate) kubeletRig {
+	t.Helper()
+	server := startAPIServer(t)
+	backend := startOTLPBackend(t, bridgeGateway(t, server.etcd))
+	export := testutil.TelemetryExport()
+	export.MetricsEndpoint, export.LogsEndpoint = backend.url+"/otlp/v1/metrics", backend.url+"/otlp/v1/logs"
+	rendered := renderedCollector(t, components.Default(), export)
+	server.admin(t, builtInObjects(t, rendered), "apply", "-f", "-")
+	server.startKubelet(t, certificate(server))
+	collector := startCollector(t, server, testutil.Documents(t, rendered), "node", map[string]string{"pods": sharedDir(t)}, backend.caDir, rand.Text())
+	return kubeletRig{collector: collector, backend: backend}
+}
+
+// startKubelet serves the kubelet's summary and pod list over TLS with certificate on port 10250 of the API server's
+// network namespace, where the node copy, told the node's address is 127.0.0.1, reaches its kubelet.
+func (s *apiServer) startKubelet(t *testing.T, certificate kubeletCertificate) {
+	t.Helper()
+	dir := sharedDir(t)
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "stats"), 0o755))
+	writeFiles(t, dir, map[string][]byte{"kubelet.crt": certificate.leaf, "kubelet.key": certificate.key,
+		"stats/summary": []byte(kubeletSummary), "pods": []byte(kubeletPods)})
+	serve := []string{"openssl", "s_server", "-quiet", "-accept", "10250", "-cert", "kubelet.crt", "-key", "kubelet.key", "-WWW"}
+	if certificate.authority != nil {
+		writeFiles(t, dir, map[string][]byte{"authority.crt": certificate.authority})
+		serve = append(serve, "-cert_chain", "authority.crt")
+	}
+	name := s.etcd + "-kubelet"
+	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() })
+	testutil.Docker(t, slices.Concat([]string{"run", "-d", "--name", name, "--network", "container:" + s.etcd, "-v", dir + ":/kubelet:ro", "-w", "/kubelet",
+		s.toolsImage}, serve)...)
+}
+
+// selfSignedKubeletCertificate is the certificate a kubelet signs itself when nothing signs its serving certificate: an
+// authority of its own named for the host, and a certificate for the host's name and addresses signed by it.
+func selfSignedKubeletCertificate(t *testing.T, addresses []netip.Addr) kubeletCertificate {
+	t.Helper()
+	now := time.Now()
+	authorityKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	authorityTemplate := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: fmt.Sprintf("shop-node-fsn1-ca@%d", now.Unix())},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		BasicConstraintsValid: true, IsCA: true}
+	authorityDER, err := x509.CreateCertificate(rand.Reader, authorityTemplate, authorityTemplate, &authorityKey.PublicKey, authorityKey)
+	require.NoError(t, err)
+	authority, err := x509.ParseCertificate(authorityDER)
+	require.NoError(t, err)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: fmt.Sprintf("shop-node-fsn1@%d", now.Unix())},
+		DNSNames: []string{"shop-node-fsn1"}, IPAddresses: ipAddresses(addresses), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leaf, authority, &key.PublicKey, authorityKey)
+	require.NoError(t, err)
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	require.NoError(t, err)
+	return kubeletCertificate{leaf: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER}),
+		authority: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: authorityDER}), key: pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})}
+}
+
+func ipAddresses(addresses []netip.Addr) []net.IP {
+	var ips []net.IP
+	for _, address := range addresses {
+		ips = append(ips, address.AsSlice())
+	}
+	return ips
+}
+
 // shipContainerLogLine runs the node copy as its DaemonSet runs it, writes message as a containerd log line of a pod in
 // app-shop, and returns the record the stand-in backend received for it.
 func shipContainerLogLine(t *testing.T, message string) shipped {
@@ -773,11 +917,19 @@ type otlpBackend struct {
 	records    <-chan shipped
 	ups        <-chan scraped
 	points     <-chan pushedPoint
+	kubelet    <-chan kubeletPoint
 	spans      <-chan shippedSpan
 }
 
+// kubeletPoint is one gauge point of a node's kubelet metric the backend received, with its resource's attributes.
+type kubeletPoint struct {
+	name     string
+	resource map[string]string
+	value    int64
+}
+
 // startOTLPBackend serves OTLP over HTTPS at address and hands on each log record, each sample of up, each point of
-// pushedMetric and each span it gets.
+// pushedMetric, each gauge point of a node's kubelet metric and each span it gets.
 func startOTLPBackend(t *testing.T, address netip.Addr) otlpBackend {
 	t.Helper()
 	ca, err := gateway.NewCA(time.Now(), time.Hour, []netip.Addr{address})
@@ -789,12 +941,13 @@ func startOTLPBackend(t *testing.T, address netip.Addr) otlpBackend {
 	listener, err := net.Listen("tcp", netip.AddrPortFrom(address, 0).String())
 	require.NoError(t, err)
 	received, ups, points, spans := make(chan shipped, 256), make(chan scraped, 256), make(chan pushedPoint, 256), make(chan shippedSpan, 256)
+	kubelet := make(chan kubeletPoint, 256)
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/otlp/v1/logs":
 			sendRecords(t, r, received)
 		case "/otlp/v1/metrics":
-			sendMetrics(t, r, ups, points)
+			sendMetrics(t, r, metricReceivers{ups: ups, points: points, kubelet: kubelet})
 		case "/otlp/v1/traces":
 			sendSpans(t, r, spans)
 		}
@@ -807,7 +960,7 @@ func startOTLPBackend(t *testing.T, address netip.Addr) otlpBackend {
 	t.Cleanup(srv.Close)
 	caDir := sharedDir(t)
 	writeFiles(t, caDir, map[string][]byte{"ca.crt": ca.Cert})
-	return otlpBackend{url: srv.URL, caDir: caDir, records: received, ups: ups, points: points, spans: spans}
+	return otlpBackend{url: srv.URL, caDir: caDir, records: received, ups: ups, points: points, kubelet: kubelet, spans: spans}
 }
 
 // decode reads the OTLP request r carries into message, and reports whether it could.
@@ -860,7 +1013,14 @@ func sendSpans(t *testing.T, r *http.Request, spans chan<- shippedSpan) {
 	}
 }
 
-func sendMetrics(t *testing.T, r *http.Request, ups chan<- scraped, points chan<- pushedPoint) {
+// metricReceivers are the channels sendMetrics hands each kind of metric point on to.
+type metricReceivers struct {
+	ups     chan<- scraped
+	points  chan<- pushedPoint
+	kubelet chan<- kubeletPoint
+}
+
+func sendMetrics(t *testing.T, r *http.Request, to metricReceivers) {
 	var request colmetricspb.ExportMetricsServiceRequest
 	if !decode(t, r, &request) {
 		return
@@ -870,15 +1030,20 @@ func sendMetrics(t *testing.T, r *http.Request, ups chan<- scraped, points chan<
 		for _, scopeMetrics := range resourceMetrics.GetScopeMetrics() {
 			for _, metric := range scopeMetrics.GetMetrics() {
 				for _, point := range metric.GetGauge().GetDataPoints() {
-					switch metric.GetName() {
-					case "up":
+					switch {
+					case metric.GetName() == "up":
 						select {
-						case ups <- scraped{job: resource["service.name"], attributes: attributesOf(point.GetAttributes()), value: point.GetAsDouble()}:
+						case to.ups <- scraped{job: resource["service.name"], attributes: attributesOf(point.GetAttributes()), value: point.GetAsDouble()}:
 						default:
 						}
-					case pushedMetric:
+					case metric.GetName() == pushedMetric:
 						select {
-						case points <- pushedPoint{resource: resource, scope: attributesOf(scopeMetrics.GetScope().GetAttributes()), attributes: attributesOf(point.GetAttributes())}:
+						case to.points <- pushedPoint{resource: resource, scope: attributesOf(scopeMetrics.GetScope().GetAttributes()), attributes: attributesOf(point.GetAttributes())}:
+						default:
+						}
+					case strings.HasPrefix(metric.GetName(), "k8s.node."):
+						select {
+						case to.kubelet <- kubeletPoint{name: metric.GetName(), resource: resource, value: point.GetAsInt()}:
 						default:
 						}
 					}
@@ -916,14 +1081,6 @@ func bodyText(body *commonpb.AnyValue) string {
 	return body.String()
 }
 
-// followedContainer holds each line a running container prints.
-type followedContainer struct {
-	mu      sync.Mutex
-	output  []string
-	printed chan struct{}
-	stopped chan struct{}
-}
-
 // startCollector runs the which copy's container as Kubernetes runs it, with standIns as the directories of the volumes
 // beside its configuration and token, pushToken where its token Secret mounts and the backend's CA from caDir.
 func startCollector(t *testing.T, server *apiServer, docs []map[string]any, which string, standIns map[string]string, caDir, pushToken string) *followedContainer {
@@ -954,66 +1111,4 @@ func startCollector(t *testing.T, server *apiServer, docs []map[string]any, whic
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() })
 	testutil.Docker(t, args...)
 	return followLogs(t, name)
-}
-
-// followLogs follows what the running container name prints until the test ends.
-func followLogs(t *testing.T, name string) *followedContainer {
-	t.Helper()
-	c := &followedContainer{printed: make(chan struct{}, 1), stopped: make(chan struct{})}
-	follow := exec.Command("docker", "logs", "--follow", name)
-	reader, writer := io.Pipe()
-	follow.Stdout, follow.Stderr = writer, writer
-	require.NoError(t, follow.Start())
-	t.Cleanup(func() { _ = follow.Process.Kill() })
-	go func() { _ = writer.CloseWithError(follow.Wait()) }()
-	go func() {
-		defer close(c.stopped)
-		scanner := bufio.NewScanner(reader)
-		for scanner.Scan() {
-			c.mu.Lock()
-			c.output = append(c.output, scanner.Text())
-			c.mu.Unlock()
-			select {
-			case c.printed <- struct{}{}:
-			default:
-			}
-		}
-	}()
-	return c
-}
-
-// await returns once the container prints a line holding every one of texts, and fails if it stops or within passes first.
-func (c *followedContainer) await(t *testing.T, within time.Duration, texts ...string) {
-	t.Helper()
-	deadline := time.NewTimer(within)
-	defer deadline.Stop()
-	for {
-		if c.hasPrinted(texts) {
-			return
-		}
-		select {
-		case <-c.printed:
-		case <-c.stopped:
-			if !c.hasPrinted(texts) {
-				require.FailNow(t, "the container stopped", "waiting for %q it printed:\n%s", texts, c.log())
-			}
-			return
-		case <-deadline.C:
-			require.FailNow(t, "the container never printed what was awaited", "waiting %s for %q it printed:\n%s", within, texts, c.log())
-		}
-	}
-}
-
-func (c *followedContainer) hasPrinted(texts []string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return slices.ContainsFunc(c.output, func(line string) bool {
-		return !slices.ContainsFunc(texts, func(text string) bool { return !strings.Contains(line, text) })
-	})
-}
-
-func (c *followedContainer) log() string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return strings.Join(c.output, "\n")
 }

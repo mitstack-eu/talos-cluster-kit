@@ -24,8 +24,11 @@ var (
 	// appended holds each later manifest at the end, where it changes no other manifest's TalosName and no gateway's list.
 	appended = []string{"mitstack-node-topology", "mitstack-require-image-digest", SignaturePolicyName, TelemetryName,
 		runnersName, runnerControllerName, RunnerScaleSetName, RunnerTokenName, RunnerCachesName, talossecrets.Name,
-		"mitstack-generate-database-peers", reportFinishedJobsName, leaseFinishedJobsName, databasePeersAccessName}
+		"mitstack-generate-database-peers", reportFinishedJobsName, leaseFinishedJobsName, databasePeersAccessName,
+		kubeletServingCertApproverName}
 )
+
+const kubeletServingCertApproverName = "kubelet-serving-cert-approver"
 
 // applyOrder puts each webhook's pod and the mesh it runs in before what it validates, since Talos abandons a pass there.
 var applyOrder = slices.Concat(meshDataplane, clusterReporting, componentsAndPolicies, webhookValidated, appended)

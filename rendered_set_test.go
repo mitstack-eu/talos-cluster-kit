@@ -539,7 +539,7 @@ func scheduledRequest(t *testing.T, spec map[string]any) podRequest {
 // serverSizes are the sizes Hetzner publishes for the types a pool may list, which its API reports only at run time.
 var serverSizes = map[string]podRequest{
 	"cx23": {2000, 4 << 30}, "cpx22": {2000, 4 << 30}, "cx33": {4000, 8 << 30}, "cpx32": {4000, 8 << 30},
-	"cx43": {8000, 16 << 30}, "cpx52": {12000, 24 << 30}, "cx53": {16000, 32 << 30}, "cpx62": {16000, 32 << 30},
+	"cx43": {8000, 16 << 30}, "cpx42": {8000, 16 << 30}, "cpx52": {12000, 24 << 30}, "cx53": {16000, 32 << 30}, "cpx62": {16000, 32 << 30},
 }
 
 // measuredAllocatable is what a Talos worker of a type offers its pods by a node report, less than its published size leaves.

@@ -338,6 +338,8 @@ func TestConfig_RunnersScaleSetsTakeTheirMaximaFromThePublishedRoomOfThePoolsTyp
 	}{
 		{"a pool of at most 20 cx43s, each holding two small jobs, two medium or one large", cloudPoolOf("cx43", 20),
 			map[string]int{"mitstack-ci": 40, "mitstack-ci-medium": 40, "mitstack-ci-large": 20}, ""},
+		{"a pool of at most 20 cpx42s, each holding as many jobs as a cx43", cloudPoolOf("cpx42", 20),
+			map[string]int{"mitstack-ci": 40, "mitstack-ci-medium": 40, "mitstack-ci-large": 20}, ""},
 		{"a pool of at most 6 cpx32s, each holding one small job or one medium and no large", cloudPoolOf("cpx32", 6),
 			map[string]int{"mitstack-ci": 6, "mitstack-ci-medium": 6}, ""},
 		{"a pool of cpx22s, whose one whole core for jobs holds no job, so no scale set renders and its room adds up to none",

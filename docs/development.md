@@ -875,7 +875,17 @@ same file still shows. A render that adds or removes a document moves those
 numbers. An ignore then names another document, which hides a finding there
 that matches its rule and place, while the finding it was written for shows
 again. Read each ignore against the new render and correct `.snyk` before a
-release.
+release. An ignore reads:
+
+```yaml
+- 'components/istio/ztunnel.yaml > [DocId: 1] > input > spec > template > spec > containers[istio-proxy] > securityContext > capabilities > add > SYS_ADMIN':
+    reason: 'ztunnel proxies for the whole node, which needs SYS_ADMIN: https://istio.io/latest/docs/ops/deployment/security-model/#ztunnel'
+```
+
+After `scripts/render-components.sh` has written the new render, `snyk iac test
+--json` lists each finding's `targetFile` and the parts of its `path`, which an
+ignore joins with ` > `. When a finding you ignored shows again, correct its
+number to the one the scan names.
 
 | Component | What it keeps | The upstream document |
 |---|---|---|
@@ -898,8 +908,10 @@ upstream document was found that says the component needs the right.
 | The Barman plugin | Secrets in its ClusterRole | 1 |
 | Traefik | Secrets in its ClusterRole | 1 |
 
-An app's namespace is created when the app subscribes, after the kit rendered
-these components, so a list of namespaces in a chart's values cannot name it.
+Where a chart can limit a component to named namespaces, the kit leaves that
+off, because an app's namespace is created when the app subscribes, after
+the kit rendered these components, so a list of namespaces in a chart's values
+cannot name it.
 
 `operator/clusterrepo` writes the same file to the root of each cluster
 repository the kit renders, so a scan there skips the same findings. Each

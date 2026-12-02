@@ -154,12 +154,6 @@ func (f *fakes) changedSince(commit string) []string {
 	return strings.Split(strings.ReplaceAll(out, "\t", " "), "\n")
 }
 
-// withALargeUnrelatedFile commits two versions of a file no Job uses, which together no Job's memory disk holds.
-func (f *fakes) withALargeUnrelatedFile() {
-	f.commit("cluster/argocd.yaml", testutil.LargeFile(1))
-	f.commit("cluster/argocd.yaml", testutil.LargeFile(2))
-}
-
 func (f *fakes) record(r *http.Request) call {
 	raw, _ := io.ReadAll(r.Body)
 	headers := r.Header.Clone()
@@ -580,7 +574,7 @@ func TestInit_OnARepositoryLargerThanItsMemoryDiskCommitsTheInitFileAloneAfterAn
 	_, recipient := testutil.Recipient(t)
 	_, pod := rendered(t)
 	f := newFakes(t)
-	f.withALargeUnrelatedFile()
+	testutil.LargeFiles(f.commit)
 	f.tools, f.patience = map[string]string{"git": anotherWriterPushesFirst + testutil.MemoryDiskGit(t, pod)}, 20*time.Second
 	before := f.head()
 

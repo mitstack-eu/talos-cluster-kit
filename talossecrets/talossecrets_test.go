@@ -302,8 +302,7 @@ func TestTalosSecrets_ASecondRunOfBothJobsCommitsNothingAndReadsNoNodeConfigurat
 
 func TestTalosSecrets_ThePushOnARepositoryLargerThanItsMemoryDiskCommitsTheFileAlone(t *testing.T) {
 	c := newCluster(t)
-	c.commit("argocd.yaml", testutil.LargeFile(1))
-	c.commit("argocd.yaml", testutil.LargeFile(2))
+	testutil.LargeFiles(c.commit)
 	c.git = testutil.MemoryDiskGit(t, podOf(t, rendered(t), talossecrets.PushName))
 	before := c.head()
 
@@ -314,20 +313,11 @@ func TestTalosSecrets_ThePushOnARepositoryLargerThanItsMemoryDiskCommitsTheFileA
 }
 
 func TestTalosSecrets_ACloneThatFailsSaysWhatGitPrintedOrThatItPrintedNothing(t *testing.T) {
-	for printed, want := range map[string]string{
-		"":                               "git printed nothing",
-		"fatal: No space left on device": "fatal: No space left on device",
-	} {
-		t.Run(want, func(t *testing.T) {
-			c := newCluster(t)
-			c.git = fmt.Sprintf("printf '%%s' '%s' >&2; exit 128", printed)
-
-			out, err := c.run(talossecrets.PushName)
-
-			require.Error(t, err, "the push exited 0 without a clone:\n%s", out)
-			assert.Contains(t, out, "cloning the cluster repository failed: "+want)
-		})
-	}
+	testutil.RequireACloneFailureSays(t, func(t *testing.T, git string) (string, error) {
+		c := newCluster(t)
+		c.git = git
+		return c.run(talossecrets.PushName)
+	})
 }
 
 func TestTalosSecrets_LeaveARepositoryThatHoldsTheFileAlreadyWithoutACommit(t *testing.T) {

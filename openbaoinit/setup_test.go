@@ -40,11 +40,6 @@ func setupPod(t *testing.T) any {
 	return testutil.Field(t, cronJob, "spec", "jobTemplate", "spec", "template")
 }
 
-func setupContainer(t *testing.T) any {
-	t.Helper()
-	return testutil.Field(t, setupPod(t), "spec", "containers", "0")
-}
-
 // runSetup runs the setup CronJob's script as its service account, with the root token Sealed Secrets opened when
 // f.opened holds one.
 func (f *fakes) runSetup(t *testing.T, recipient []byte) (string, error) {
@@ -60,7 +55,7 @@ func (f *fakes) runSetup(t *testing.T, recipient []byte) (string, error) {
 	if f.declared != "" {
 		set["MITSTACK_OPENBAO_DECLARED"] = f.declared
 	}
-	return f.runContainer(t, setupContainer(t), "openbao-setup", recipient, set)
+	return f.runContainer(t, testutil.Field(t, setupPod(t), "spec", "containers", "0"), "openbao-setup", recipient, set)
 }
 
 var firstInit struct {
@@ -349,7 +344,7 @@ func TestSetup_WithTheSealedRootTokenWritesTheRoleReplacesTheRootPartKeepsTheRec
 func TestSetup_OnARepositoryLargerThanItsMemoryDiskAdoptsTheSealedRootTokenAndChangesItsTwoFilesAloneAfterAnotherWritersPushBeatIts(t *testing.T) {
 	_, recipient := testutil.Recipient(t)
 	f := adoptingStore(t)
-	f.withALargeUnrelatedFile()
+	testutil.LargeFiles(f.commit)
 	f.tools = map[string]string{"git": anotherWriterPushesFirst + testutil.MemoryDiskGit(t, setupPod(t))}
 	before := f.head()
 
@@ -363,20 +358,11 @@ func TestSetup_OnARepositoryLargerThanItsMemoryDiskAdoptsTheSealedRootTokenAndCh
 
 func TestSetup_ACloneThatFailsSaysWhatGitPrintedOrThatItPrintedNothing(t *testing.T) {
 	_, recipient := testutil.Recipient(t)
-	for printed, want := range map[string]string{
-		"":                               "git printed nothing",
-		"fatal: No space left on device": "fatal: No space left on device",
-	} {
-		t.Run(want, func(t *testing.T) {
-			f := newFakes(t)
-			f.tools = map[string]string{"git": fmt.Sprintf("printf '%%s' '%s' >&2; exit 128", printed)}
-
-			out, err := f.runSetup(t, recipient)
-
-			require.Error(t, err, "the setup Job exited 0 without a clone:\n%s", out)
-			assert.Contains(t, out, "cloning the cluster repository failed: "+want)
-		})
-	}
+	testutil.RequireACloneFailureSays(t, func(t *testing.T, git string) (string, error) {
+		f := newFakes(t)
+		f.tools = map[string]string{"git": git}
+		return f.runSetup(t, recipient)
+	})
 }
 
 // failsPush is a fake git whose every push fails.

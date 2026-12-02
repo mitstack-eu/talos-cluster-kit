@@ -80,13 +80,28 @@ func MemoryDiskGit(t *testing.T, pod any) string {
 [ "$(du -sm "$TMPDIR" | cut -f1)" -le ` + mebibytes + ` ] || exit 128`
 }
 
-// LargeFile is a file's content that no compression shrinks, one per version, which a Job's memory disk of 16 MiB
-// cannot hold both checked out and in the repository's objects.
-func LargeFile(version byte) string {
-	const size = 9 << 20
-	content := make([]byte, size)
-	_, _ = rand.NewChaCha8([32]byte{version}).Read(content)
-	return string(content)
+// LargeFiles commits two files no Job uses, whose content no compression shrinks, so no Job's memory disk holds both.
+func LargeFiles(commit func(name, content string)) {
+	for i := range byte(2) {
+		content := make([]byte, 9<<20)
+		_, _ = rand.NewChaCha8([32]byte{i}).Read(content)
+		commit(fmt.Sprintf("large-%d.yaml", i), string(content))
+	}
+}
+
+// RequireACloneFailureSays checks that run, whose every git call fails, says what that git printed or that it printed nothing.
+func RequireACloneFailureSays(t *testing.T, run func(t *testing.T, git string) (string, error)) {
+	t.Helper()
+	for printed, want := range map[string]string{
+		"":                               "git printed nothing",
+		"fatal: No space left on device": "fatal: No space left on device",
+	} {
+		t.Run(want, func(t *testing.T) {
+			out, err := run(t, fmt.Sprintf("printf '%%s' '%s' >&2; exit 128", printed))
+			require.Error(t, err, "the Job exited 0 without a clone:\n%s", out)
+			require.Contains(t, out, "cloning the cluster repository failed: "+want)
+		})
+	}
 }
 
 // Env returns an environment whose PATH finds the fakes before the system's own commands.

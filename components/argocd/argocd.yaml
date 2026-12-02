@@ -31555,8 +31555,6 @@ rules:
   - apiGroups: ['*']
     resources: ['*']
     verbs: ['*']
-  - nonResourceURLs: ['*']
-    verbs: ['*']
 ---
 # Source: argo-cd/templates/extra-manifests.yaml
 apiVersion: rbac.authorization.k8s.io/v1

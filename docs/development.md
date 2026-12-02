@@ -905,9 +905,9 @@ upstream document was found that says the component needs the right.
 
 | Component | What a scan still reports | Findings |
 |---|---|---|
-| Argo CD | The application controller's right to every verb on every resource | 3 |
+| Argo CD | The application controller's right to every verb on every resource | 2 |
 | cert-manager | Secrets in its CA injector's ClusterRole | 1 |
-| CloudNativePG | `create` on `pods/exec`, and Secrets, in its ClusterRole | 2 |
+| CloudNativePG | Pods and Secrets in its ClusterRole | 2 |
 | external-secrets | Secrets in its ClusterRole | 1 |
 | istiod | Wildcards and Secrets in its own ClusterRole | 4 |
 | sealed-secrets | Secrets in its ClusterRole | 1 |

@@ -7102,22 +7102,24 @@ export loop=traefik-trust
 
 A component's rights are what its Roles and ClusterRoles let it do. The files
 `scripts/render-components.sh` writes show which rights a component holds, not
-whether it works with them. This run puts the component files of your checkout on a cluster of one small
-server in the Hetzner scratch account. Run it before a kit release that narrows
-what a component may do. The server costs a few cents an hour.
+whether it works with them. This run puts the component files of your checkout
+on a cluster of one small server in the Hetzner scratch account. Run it before a
+kit release that narrows what a component may do. The server costs a few cents
+an hour.
 
 Work from the kit's root, in one bash shell that has `curl`, `jq`, `kubectl`, and
 `talosctl` of the version `tools/tools.env` names, which
 [Talos's releases](https://github.com/siderolabs/talos/releases) publish as
 `talosctl-linux-amd64`. `WORKSPACE` is a mitstack workspace checkout whose `.env`
 holds `HCLOUD_SCRATCH_TOKEN`, the API token of the owner's scratch Hetzner
-project. The owner issues it, so ask the owner when your `.env` lacks it. `loop` is the name of your run, which no other scratch run
-is using. The block below writes the token to a file only you can read, whose
-path `$auth` holds, and never prints it. It defines `hcloud`, which calls
-Hetzner's API and in this shell shadows Hetzner's command-line tool of that name,
-and `act`, which waits for a Hetzner action to finish. `$label` is the `labels`
-value of a request to Hetzner's API. Everything you make carries it, since the
-last step deletes by it:
+project. The owner issues it, so ask the owner when your `.env` lacks it. `loop`
+is the name of your run, which no other scratch run is using. The block below
+writes the token to a file only you can read, whose path `$auth` holds, and
+never prints it. It defines `hcloud`, which calls Hetzner's API and in this
+shell shadows Hetzner's command-line tool of that name, and `act`, which waits
+for a Hetzner action to finish. `$label` is the `labels` value of a request to
+Hetzner's API. Everything you make carries it, since the last step deletes by
+it:
 
 ```bash
 export WORKSPACE="$HOME/AppsMitstack/mitstack-workspace"

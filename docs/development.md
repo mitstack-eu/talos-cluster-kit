@@ -900,10 +900,33 @@ After `scripts/render-components.sh` has written the new render, `snyk iac test
 ignore joins with ` > `. When the test fails, correct the ignore's number in
 `.snyk` and in the `writtenFor` map of `rendered_set_test.go` to the one the
 scan names for its finding. The number for a `manifest.yaml` comes from a scan
-of a cluster repository, and no command here writes one out. In a copy of this
-repository that you throw away, have the test write each file of its `carried`
-list to the file's `Path` in an empty directory. Copy the root `.snyk` there and
-run the same scan in that directory.
+of a cluster repository, and no command here writes one out, so you have the
+test write its files. `carried`, a local variable of
+`TestSnykPolicy_EachIgnoreOfADocumentPointsAtTheObjectItWasWrittenFor`, holds
+the files a kit release writes into a cluster repository. The test loops over it
+to fill `files`. In a copy of this repository that you throw away, add to that
+loop the three lines that name `out`:
+
+```go
+for _, f := range carried {
+	files[f.Path] = f.Bytes
+	out := filepath.Join(os.Getenv("CARRIED_DIR"), f.Path)
+	require.NoError(t, os.MkdirAll(filepath.Dir(out), 0o755))
+	require.NoError(t, os.WriteFile(out, f.Bytes, 0o644))
+}
+```
+
+Then run the test and the scan from the root of that copy, with `WORKSPACE` set
+to the path of a mitstack workspace checkout, whose `scripts/go-test.sh` runs a
+Go test. The loop runs before the test checks a number, so the files are written
+even when the test fails:
+
+```bash
+export CARRIED_DIR=$(mktemp -d)
+"$WORKSPACE/scripts/go-test.sh" -C "$PWD" . -run TestSnykPolicy_ -count=1
+cp .snyk "$CARRIED_DIR"
+cd "$CARRIED_DIR" && snyk iac test --json
+```
 
 `.snyk` keeps these rights, each with the upstream document that requires it:
 

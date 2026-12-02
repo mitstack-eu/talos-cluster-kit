@@ -5259,7 +5259,7 @@ split the work so that no pod holds both powers.
 
 | CronJob | What it holds | What it does |
 |---|---|---|
-| `mitstack-talos-secrets-seal` | A Talos identity with the `os:admin` role alone, and a Kubernetes account that may patch the ConfigMap `mitstack-talos-secrets` and nothing else | Reads its own control-plane node's configuration, derives the bundle from it with `talosctl gen secrets --from-controlplane-config`, encrypts it to the recipient, and writes only the PGP message to the ConfigMap |
+| `mitstack-talos-secrets-seal` | A Talos identity with the `os:admin` role alone, and a Kubernetes account that may read and patch the ConfigMap `mitstack-talos-secrets`, since `kubectl patch` reads an object before it patches it, and nothing else | Reads its own control-plane node's configuration, derives the bundle from it with `talosctl gen secrets --from-controlplane-config`, encrypts it to the recipient, and writes only the PGP message to the ConfigMap |
 | `mitstack-talos-secrets-push` | The Secret `github-deploy-key`, and a Kubernetes account that carries no token | Reads the message through the ConfigMap's volume, and commits and pushes it unless the repository holds `talos-secrets.asc` already |
 
 `os:admin` is the only Talos role that reads a node's configuration, and the

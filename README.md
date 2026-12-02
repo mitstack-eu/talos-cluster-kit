@@ -3086,9 +3086,9 @@ The same file sets `dex.enabled` to false, which leaves out Dex, the part that
 lets a person sign in through another provider, and it sets no other account. So
 nobody signs in to Argo CD. It also sets `createClusterRoles` to false, so
 `argocd-server`, which serves Argo CD's web screen and API, holds no right over
-the whole cluster, and neither shows a live object any more.
+the whole cluster, and neither shows a live object.
 
-The report shows the result on every run. Argo CD's settings route answers a
+The node report shows the result on every run. Argo CD's settings route answers a
 caller with no session, and its answer holds `userLoginsDisabled`, which reads
 `true` while no enabled account may log in. The report keeps that one boolean
 on the settings entry of the `routes` list in its `argocd` member, as in this
@@ -7100,15 +7100,18 @@ export loop=traefik-trust
 
 ### How you prove a component's rights on a real cluster
 
-A render shows which rights a component holds, not whether it works with them.
-This run puts the component files of your checkout on a cluster of one small
+A component's rights are what its Roles and ClusterRoles let it do. The files
+`scripts/render-components.sh` writes show which rights a component holds, not
+whether it works with them. This run puts the component files of your checkout on a cluster of one small
 server in the Hetzner scratch account. Run it before a kit release that narrows
 what a component may do. The server costs a few cents an hour.
 
 Work from the kit's root, in one bash shell that has `curl`, `jq`, `kubectl`, and
-`talosctl` of the version `tools/tools.env` names. `WORKSPACE` is a mitstack
-workspace checkout whose `.env` holds `HCLOUD_SCRATCH_TOKEN`, the API token of
-the scratch account. `loop` is the name of your run, which no other scratch run
+`talosctl` of the version `tools/tools.env` names, which
+[Talos's releases](https://github.com/siderolabs/talos/releases) publish as
+`talosctl-linux-amd64`. `WORKSPACE` is a mitstack workspace checkout whose `.env`
+holds `HCLOUD_SCRATCH_TOKEN`, the API token of the owner's scratch Hetzner
+project. The owner issues it, so ask the owner when your `.env` lacks it. `loop` is the name of your run, which no other scratch run
 is using. The block below writes the token to a file only you can read, whose
 path `$auth` holds, and never prints it. It defines `hcloud`, which calls
 Hetzner's API and in this shell shadows Hetzner's command-line tool of that name,
@@ -7135,9 +7138,9 @@ label=$(jq -nc --arg l "$loop" '{"mitstack.dev/loop": $l}')
 The run is for someone who knows Talos and the component being narrowed, so it
 leaves each component's own manifests to you.
 
-1. Make a snapshot of Talos's Hetzner image, as
-   [Talos's guide for Hetzner](https://docs.siderolabs.com/talos/v1.14/platform-specific-installations/cloud-platforms/hetzner)
-   describes, with the label. This prints the image's address, for the Talos
+1. Make a snapshot of Talos's Hetzner image through the rescue mode of
+   [Talos's guide for Hetzner](https://docs.siderolabs.com/talos/v1.14/platform-specific-installations/cloud-platforms/hetzner),
+   on a server you give the label. This prints the image's address, for the Talos
    version and schematic, which is the list of extensions in the image, that
    `tools/tools.env` names:
 
@@ -7147,8 +7150,16 @@ leaves each component's own manifests to you.
    echo "https://factory.talos.dev/image/${schematic%%:*}/$TALOS_VERSION/hcloud-amd64.raw.xz"
    ```
 
-   Set `image` to the snapshot's id, and `me` to your own IPv4 address with `/32`
-   behind it. The server is one `cpx32` in `fsn1`. These make its firewall, which
+   Once the guide has shut that server down, set `builder` to its id, which the
+   Hetzner console shows. This takes the labelled snapshot, whose id `image`
+   holds:
+
+   ```bash
+   made=$(hcloud POST "/servers/$builder/actions/create_image" "$(jq -nc --argjson labels "$label" '{type: "snapshot", labels: $labels}')")
+   image=$(jq -er .image.id <<< "$made") && act <<< "$made"
+   ```
+
+   Set `me` to your own IPv4 address with `/32` behind it. The server is one `cpx32` in `fsn1`. These make its firewall, which
    takes four ports from your address alone, and its primary IP:
 
    ```bash
@@ -7208,15 +7219,15 @@ leaves each component's own manifests to you.
    hcloud POST /servers "$(jq -nc --argjson labels "$label" --rawfile data "$dir/cluster/controlplane.yaml" --arg name "$loop-1" --argjson image "$image" --argjson ip "$ip" --argjson firewall "$firewall" '{name: $name, server_type: "cpx32", location: "fsn1", image: $image, firewalls: [{firewall: $firewall}], public_net: {ipv4: $ip, enable_ipv4: true, enable_ipv6: false}, labels: $labels, user_data: $data}')" | act
    ```
 
-   Once the node answers, `talosctl bootstrap` starts its control plane and
-   `talosctl kubeconfig "$KUBECONFIG"` writes the file `kubectl` reads. `$dir`
+   Repeat `talosctl bootstrap`, which starts the node's control plane, until it
+   reports no error. `talosctl kubeconfig "$KUBECONFIG"` then writes the file `kubectl` reads. `$dir`
    holds the cluster's secrets, so delete it when you are done.
 
 2. Apply the component files in the order below, which starts with what the
    others run on: Cilium's network, then Istio's mesh, then the rest. A component
    whose webhook another needs may not be up yet, so repeat a `kubectl apply`
-   that fails until it reports no error. Leave out a directory your change does not need.
-   Kyverno refuses pods through `components/admission/policies/`, so those come
+   that fails until it reports no error. Leave out a directory your change does
+   not need, and add one your change needs that is not below. Kyverno refuses pods through `components/admission/policies/`, so those come
    last:
 
    ```bash
@@ -7250,10 +7261,10 @@ leaves each component's own manifests to you.
 
 4. Delete everything the run made, which includes the snapshot and the primary
    IP. In a new shell, first run the block at the top of this section again with
-   the same `loop`, and set `dir` to the path you noted. That block writes the
-   token to a new file, so remove the earlier one at the path you noted. The last
-   loop lists what is left, and each list is empty. The last line then removes
-   `$dir` and the file `$auth` names:
+   the same `loop`, set `dir` to the path you noted, and remove the earlier token
+   file at the other path you noted, since that block wrote a new one. The block
+   below deletes the servers, then the rest. It then lists what is left, and each
+   list is empty. Its last line removes `$dir` and the file `$auth` names:
 
    ```bash
    sel="label_selector=mitstack.dev%2Floop%3D$loop"

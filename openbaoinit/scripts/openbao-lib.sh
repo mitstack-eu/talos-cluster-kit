@@ -72,11 +72,22 @@ use_deploy_key() {
   export GIT_TERMINAL_PROMPT=0
 }
 
-# fetch clones the repository afresh, so each try reads what its default branch holds now.
+# clone_files clones the whole history, which tells the setup Job whether the init file was replaced, but takes the
+# content of the files named alone, since the pod's memory disk does not hold every file of the repository.
+clone_files() {
+  local repository=$work/repository
+  rm -rf "$repository"
+  git clone --quiet --filter=blob:none --no-checkout "$MITSTACK_REPOSITORY_URL" "$repository" &&
+    printf '/%s\n' "$@" | git -C "$repository" sparse-checkout set --no-cone --stdin &&
+    git -C "$repository" checkout --quiet
+}
+
+# fetch clones the files named afresh, so each try reads what the default branch holds now, and keeps git's stderr in
+# memory, since a full disk takes no log.
 fetch() {
-  rm -rf "$work/repository"
-  if ! git clone --quiet "$MITSTACK_REPOSITORY_URL" "$work/repository" 2> "$work/git.log"; then
-    say "cloning the cluster repository failed: $(tail -n 3 "$work/git.log")"
+  local printed
+  if ! printed=$(clone_files "$@" 2>&1); then
+    say "cloning the cluster repository failed: $(printf '%s\n' "${printed:-git printed nothing}" | tail -n 3)"
     return 1
   fi
 }

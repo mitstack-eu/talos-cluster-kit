@@ -37,7 +37,7 @@ step() {
 }
 
 init_file_state() {
-  fetch || return 1
+  fetch "$INIT_FILE" || return 1
   if [ -e "$work/repository/$INIT_FILE" ]; then
     echo committed
   else
@@ -104,7 +104,7 @@ push_init_file() {
 # commit pushes openbao-init.asc holding messages, and succeeds too when a lost answer hid that an earlier push landed.
 commit() {
   local messages=$1 repository=$work/repository
-  fetch || return 1
+  fetch "$INIT_FILE" || return 1
   if [ -e "$repository/$INIT_FILE" ]; then
     init_file_holds "$messages" && return 0
     say "the cluster repository holds another $INIT_FILE, which this Job does not replace"

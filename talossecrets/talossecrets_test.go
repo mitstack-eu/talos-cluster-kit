@@ -79,6 +79,8 @@ type cluster struct {
 	recipient             []byte
 	refusedPush           string
 	env                   map[string]string
+	// git is the body of a fake git, or empty for the real one.
+	git string
 }
 
 func newCluster(t *testing.T) *cluster {
@@ -97,6 +99,7 @@ func newCluster(t *testing.T) *cluster {
 	require.NoError(t, os.WriteFile(c.bundle, testutil.ReadTestdata(t, "secrets.yaml"), 0o600))
 	require.NoError(t, os.WriteFile(c.configMap, []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"mitstack-talos-secrets","namespace":"mitstack-node"}}`), 0o600))
 	git(t, "", "init", "--quiet", "--bare", "--initial-branch="+defaultBranch, c.repo)
+	git(t, c.repo, "config", "uploadpack.allowFilter", "true") // as GitHub serves every repository
 	c.commit("README.md", "# shop-cluster\n")
 	return c
 }
@@ -170,7 +173,11 @@ func (c *cluster) run(cronJob string) (string, error) {
 	c.t.Helper()
 	t := c.t
 	container := testutil.Field(t, podOf(t, rendered(t), cronJob), "spec", "containers", "0")
-	tools := testutil.NewTools(t, map[string]string{"ssh": fakeSSH, "talosctl": fakeTalosctl, "kubectl": fakeKubectl})
+	commands := map[string]string{"ssh": fakeSSH, "talosctl": fakeTalosctl, "kubectl": fakeKubectl}
+	if c.git != "" {
+		commands["git"] = c.git
+	}
+	tools := testutil.NewTools(t, commands)
 	dir := t.TempDir()
 	tmp := filepath.Join(dir, "tmp")
 	require.NoError(t, os.Mkdir(tmp, 0o700))
@@ -291,6 +298,26 @@ func TestTalosSecrets_ASecondRunOfBothJobsCommitsNothingAndReadsNoNodeConfigurat
 	assert.NotContains(t, pushed, "git-receive-pack", "the second push pushed")
 	assert.Equal(t, head, c.head(), "the second run committed")
 	assert.Equal(t, configMap, c.configMapObject(), "the second run changed the ConfigMap")
+}
+
+func TestTalosSecrets_ThePushOnARepositoryLargerThanItsMemoryDiskCommitsTheFileAlone(t *testing.T) {
+	c := newCluster(t)
+	testutil.LargeFiles(c.commit)
+	c.git = testutil.MemoryDiskGit(t, podOf(t, rendered(t), talossecrets.PushName))
+	before := c.head()
+
+	c.sealAndPush()
+
+	assert.Equal(t, "A\t"+talossecrets.File, git(t, "", "--git-dir", c.repo, "diff", "--no-renames", "--name-status", before, defaultBranch),
+		"the files the push's commit changed")
+}
+
+func TestTalosSecrets_ACloneThatFailsSaysWhatGitPrintedOrThatItPrintedNothing(t *testing.T) {
+	testutil.RequireACloneFailureSays(t, func(t *testing.T, git string) (string, error) {
+		c := newCluster(t)
+		c.git = git
+		return c.run(talossecrets.PushName)
+	})
 }
 
 func TestTalosSecrets_LeaveARepositoryThatHoldsTheFileAlreadyWithoutACommit(t *testing.T) {

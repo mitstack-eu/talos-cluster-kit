@@ -100,6 +100,7 @@ func newFakes(t *testing.T) *fakes {
 	f := &fakes{t: t, enabled: map[string]bool{}, policies: map[string]string{}, roles: map[string]string{}, tokens: map[string]*fakeToken{},
 		loginRefusal: http.StatusBadRequest, repo: filepath.Join(t.TempDir(), "shop-cluster.git"), patience: time.Minute}
 	git(t, "", "init", "--quiet", "--bare", "--initial-branch="+defaultBranch, f.repo)
+	git(t, f.repo, "config", "uploadpack.allowFilter", "true") // as GitHub serves every repository
 	f.commit("README.md", "# shop-cluster\n")
 	f.tokens[fakeRootToken] = &fakeToken{name: "root", policies: []string{"root"}}
 	f.bao = httptest.NewTLSServer(http.HandlerFunc(f.serveOpenBao))
@@ -145,6 +146,12 @@ func (f *fakes) show(name string) (string, bool) {
 
 func (f *fakes) head() string {
 	return git(f.t, "", "--git-dir", f.repo, "rev-parse", defaultBranch)
+}
+
+// changedSince lists each file the default branch changed since the commit, as "M openbao-init.asc".
+func (f *fakes) changedSince(commit string) []string {
+	out := git(f.t, "", "--git-dir", f.repo, "diff", "--no-renames", "--name-status", commit, defaultBranch)
+	return strings.Split(strings.ReplaceAll(out, "\t", " "), "\n")
 }
 
 func (f *fakes) record(r *http.Request) call {
@@ -434,7 +441,7 @@ func (f *fakes) runContainer(t *testing.T, container any, name string, recipient
 		require.Contains(t, env, variable, "the container names no %s for the test to set", variable)
 	}
 	maps.Copy(env, map[string]string{
-		"PATH": tools.Dir + ":" + os.Getenv("PATH"), "HOME": tools.Dir, "GNUPGHOME": filepath.Join(dir, "gnupg"), "FAKE_REPO": f.repo,
+		"PATH": tools.Dir + ":" + os.Getenv("PATH"), "HOME": tools.Dir, "TMPDIR": t.TempDir(), "GNUPGHOME": filepath.Join(dir, "gnupg"), "FAKE_REPO": f.repo,
 		"MITSTACK_OPENBAO_ADDR":     f.bao.URL,
 		"MITSTACK_OPENBAO_CA":       writeFile(t, dir, "openbao-ca.crt", certificatePEM(f.bao)),
 		"MITSTACK_RECIPIENT_FILE":   writeFile(t, dir, "recipient.asc", recipient),
@@ -530,9 +537,15 @@ func TestInit_ReachesTheRepositoryOverSSHOn443WithTheDeployKeyAndGitHubsPinnedHo
 	out, err := f.run(t, recipient)
 
 	require.NoError(t, err, out)
+	assertEverySSHCallPinned(t, out)
+}
+
+// assertEverySSHCallPinned checks every ssh call out logs carried the deploy key alone and accepted only a known host key.
+func assertEverySSHCallPinned(t *testing.T, out string) {
+	t.Helper()
 	var sshCalls []string
 	for line := range strings.Lines(out) {
-		if strings.Contains(line, "git@ssh.github.com") {
+		if strings.HasPrefix(line, "ssh ") {
 			sshCalls = append(sshCalls, strings.TrimSpace(line))
 		}
 	}
@@ -544,6 +557,34 @@ func TestInit_ReachesTheRepositoryOverSSHOn443WithTheDeployKeyAndGitHubsPinnedHo
 		assert.Contains(t, c, "'/"+testutil.InitRepository+".git'", "an ssh call to GitHub")
 	}
 }
+
+// anotherWriterPushesFirst is the start of a fake git that has another writer's commit land just before the first push.
+const anotherWriterPushesFirst = `case " $* " in *" push "*) [ -e "$0.raced" ] || {
+  touch "$0.raced"
+  theirs() { "$(PATH=${PATH#*:} command -v git)" -C "$0.theirs" -c user.name=other -c user.email=other@example.com "$@"; }
+  "$(PATH=${PATH#*:} command -v git)" clone --quiet "$FAKE_REPO" "$0.theirs"
+  echo theirs > "$0.theirs/theirs.yaml"
+  theirs add theirs.yaml
+  theirs commit --quiet -m theirs
+  theirs push --quiet
+} ;; esac
+`
+
+func TestInit_OnARepositoryLargerThanItsMemoryDiskCommitsTheInitFileAloneAfterAnotherWritersPushBeatIts(t *testing.T) {
+	_, recipient := testutil.Recipient(t)
+	_, pod := rendered(t)
+	f := newFakes(t)
+	testutil.LargeFiles(f.commit)
+	f.tools, f.patience = map[string]string{"git": anotherWriterPushesFirst + testutil.MemoryDiskGit(t, pod)}, 20*time.Second
+	before := f.head()
+
+	out, err := f.run(t, recipient)
+
+	require.NoError(t, err, out)
+	assert.Equal(t, []string{"A " + openbaoinit.InitFile, "A theirs.yaml"}, f.changedSince(before), "the files the init's commit and the other writer's changed")
+	assertEverySSHCallPinned(t, out)
+}
+
 func TestInit_CommitsTheRootTokenWhenTheInitsAnswerHoldsNoReadableRecoveryKey(t *testing.T) {
 	_, recipient := testutil.Recipient(t)
 	for name, recoveryKeys := range map[string]string{"missing": "", "malformed": `,"recovery_keys_base64":["not base64!"]`} {

@@ -4943,6 +4943,13 @@ anything when gpg cannot encrypt to it. It then reads the store's state, and
 looks for `openbao-init.asc` in a fresh clone of the repository's default
 branch.
 
+That clone lands on the pod's small memory disk, which also holds the deploy
+key. The cluster repository grows with every commit, so the script
+fetches only what it uses. Git brings the commits and directory listings of the
+whole history, and the content of the named files alone. Git calls this a
+partial clone with a sparse checkout, and `fetch` in `openbao-lib.sh` makes it.
+A clone that fails ends with what Git printed, or says that Git printed nothing.
+
 | OpenBao | `openbao-init.asc` | What the Job does |
 |---|---|---|
 | Uninitialised | Absent | Initialises, commits the file, then sets OpenBao up |
@@ -5124,7 +5131,8 @@ The Job tries each request once. A failure ends the run with exit 1, and the
 CronJob's next hourly run starts over, so the Job waits on no timer. The one
 exception is a commit to the cluster repository, which the Job makes only
 while it takes over a root token, as the next sections describe: a push that fails is tried again at once from a fresh clone, up to
-three tries in all.
+three tries in all. Each clone fetches only the files the Job uses, as
+[How OpenBao is initialised](#how-openbao-is-initialised) explains.
 
 The `cluster-setup` policy holds exactly these paths:
 
@@ -5278,6 +5286,11 @@ from `talosctl` into gpg and never lands at all. Neither script prints a line
 of the bundle, so no log, event or termination message carries one. The push
 commits nothing but one armored PGP message, which gpg must read as opening
 with a session key encrypted to a public key.
+
+The push clones the repository's latest commit onto its memory disk, with the
+content of `talos-secrets.asc` alone, for the reason
+[How OpenBao is initialised](#how-openbao-is-initialised) gives. It needs none
+of the earlier commits.
 
 Both CronJobs run every 15 minutes, the push five minutes after the seal. A
 seal that finds the message in the ConfigMap already reads nothing from its

@@ -31,13 +31,13 @@ const (
 	recoveryHeading   = "OpenBao recovery key:"
 )
 
-func setupContainer(t *testing.T) any {
+func setupPod(t *testing.T) any {
 	t.Helper()
 	manifests, err := components.HostingServed().OpenBaoSetup(setupSubscription, testutil.InitRepository, testutil.ToolsImage)
 	require.NoError(t, err)
 	require.Len(t, manifests, 1, "the manifests the setup renders")
 	cronJob := testutil.Named(t, testutil.Documents(t, manifests[0].Bytes), "CronJob", components.OpenBaoSetupName)
-	return testutil.Field(t, cronJob, "spec", "jobTemplate", "spec", "template", "spec", "containers", "0")
+	return testutil.Field(t, cronJob, "spec", "jobTemplate", "spec", "template")
 }
 
 // runSetup runs the setup CronJob's script as its service account, with the root token Sealed Secrets opened when
@@ -55,7 +55,7 @@ func (f *fakes) runSetup(t *testing.T, recipient []byte) (string, error) {
 	if f.declared != "" {
 		set["MITSTACK_OPENBAO_DECLARED"] = f.declared
 	}
-	return f.runContainer(t, setupContainer(t), "openbao-setup", recipient, set)
+	return f.runContainer(t, testutil.Field(t, setupPod(t), "spec", "containers", "0"), "openbao-setup", recipient, set)
 }
 
 var firstInit struct {
@@ -339,6 +339,30 @@ func TestSetup_WithTheSealedRootTokenWritesTheRoleReplacesTheRootPartKeepsTheRec
 		assert.NotContains(t, out, secret, "the setup Job or a fake logged a key")
 		assert.NotContains(t, history, secret, "a commit message holds a key")
 	}
+}
+
+func TestSetup_OnARepositoryLargerThanItsMemoryDiskAdoptsTheSealedRootTokenAndChangesItsTwoFilesAloneAfterAnotherWritersPushBeatIts(t *testing.T) {
+	_, recipient := testutil.Recipient(t)
+	f := adoptingStore(t)
+	testutil.LargeFiles(f.commit)
+	f.tools = map[string]string{"git": anotherWriterPushesFirst + testutil.MemoryDiskGit(t, setupPod(t))}
+	before := f.head()
+
+	out, err := f.runSetup(t, recipient)
+
+	require.NoError(t, err, out)
+	assert.Equal(t, []string{"D " + openbaoinit.RootTokenFile, "M " + openbaoinit.InitFile, "A theirs.yaml"}, f.changedSince(before),
+		"the files the setup Job's commits and the other writer's changed")
+	assertEverySSHCallPinned(t, out)
+}
+
+func TestSetup_ACloneThatFailsSaysWhatGitPrintedOrThatItPrintedNothing(t *testing.T) {
+	_, recipient := testutil.Recipient(t)
+	testutil.RequireACloneFailureSays(t, func(t *testing.T, git string) (string, error) {
+		f := newFakes(t)
+		f.tools = map[string]string{"git": git}
+		return f.runSetup(t, recipient)
+	})
 }
 
 // failsPush is a fake git whose every push fails.

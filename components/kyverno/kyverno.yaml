@@ -90261,6 +90261,23 @@ rules:
       - get
       - list
       - watch
+  - apiGroups:
+      - cert-manager.io
+    resources:
+      - certificaterequests
+      - certificates
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - security.istio.io
+    resources:
+      - peerauthentications
+    verbs:
+      - get
+      - list
+      - watch
 ---
 # Source: kyverno/templates/admission-controller/clusterrolebinding.yaml
 kind: ClusterRoleBinding

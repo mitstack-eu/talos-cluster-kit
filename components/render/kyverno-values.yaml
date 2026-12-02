@@ -49,5 +49,9 @@ reportsController:
         resources: [daemonsets, deployments, replicasets, statefulsets]
       - apiGroups: [batch]
         resources: [cronjobs, jobs]
+      - apiGroups: [cert-manager.io]
+        resources: [certificaterequests, certificates]
+      - apiGroups: [security.istio.io]
+        resources: [peerauthentications]
   image:
     tag: v1.19.1@sha256:c0eee97b9b44a0dd35805d56b358fa52548480f79d4944602b9609538eccd64c

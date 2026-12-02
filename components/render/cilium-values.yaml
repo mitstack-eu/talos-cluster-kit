@@ -16,7 +16,7 @@ cgroup:
 bpf:
   autoMount:
     enabled: false
-# Its container only writes a systemd-sysctl drop-in and restarts that unit, and Talos runs no systemd.
+# The sysctlfix init container only writes a systemd-sysctl drop-in and restarts that unit, and Talos runs no systemd.
 sysctlfix:
   enabled: false
 tls:

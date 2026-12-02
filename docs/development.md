@@ -867,8 +867,10 @@ A component's finding is skipped only when no value of its chart narrows the
 right and an upstream document says the component needs it. Its ignore names
 one finding, by the document's number in the file and the place inside that
 document, so a new finding in the same file still shows. A render that adds or
-removes a document moves those numbers, and the scan then shows the finding
-again until `.snyk` names its new place.
+removes a document moves those numbers. An ignore then names another document,
+which hides a finding there that matches its rule and place, while the finding
+it was written for shows again. Read each ignore against the new render and
+correct `.snyk` before a release.
 
 | Component | What it keeps | The upstream document |
 |---|---|---|

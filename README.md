@@ -1978,6 +1978,11 @@ it. Talos
 [runs its own init instead of systemd](https://docs.siderolabs.com/talos/v1.14/learn-more/philosophy),
 so nothing reads that file.
 
+The chart's `tls.secretSync` is off too, so Cilium's operator reads no
+namespace's Secrets. A `CiliumNetworkPolicy` that intercepts TLS, or takes a
+header's value from a Secret, therefore gets no Secret from its own namespace.
+The kit renders no such policy.
+
 Envoy's list swaps the chart's `SYS_ADMIN` for `BPF`, which lets a process
 use the kernel's BPF calls without the rest of `SYS_ADMIN`. Envoy's starter is
 the wrapper that starts envoy, and the chart's comment says envoy itself runs

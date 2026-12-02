@@ -852,11 +852,11 @@ which is free for a public repository.
 ## What a Snyk scan skips
 
 Snyk is a security scanner. No workflow in this repository runs it, and Snyk's
-own pull request check may report beside CI. The two commands that end this
-section are how you scan this repository from your own machine. The `.snyk` file
-at the repository root tells `snyk iac test` to skip two fixtures and the
-findings the kit's components cannot run without, and nothing else. A fixture
-here is a manifest kept only to be tested.
+own pull request check, which Snyk's service runs, may report beside CI. The
+three commands near the end of this section are how you scan this repository
+from your own machine. The `.snyk` file at the repository root tells `snyk iac
+test` to skip two fixtures and the findings the kit's components cannot run
+without, and nothing else. A fixture here is a manifest kept only to be tested.
 
 | Fixture | Why it exists |
 |---|---|
@@ -879,13 +879,16 @@ again.
 
 `TestSnykPolicy_EachIgnoreOfADocumentPointsAtTheObjectItWasWrittenFor` in
 `rendered_set_test.go` catches that. Its `writtenFor` map records the kind and
-name of the object each ignore is written for, and the test fails when the
-number points at another. It checks this repository's file and the
-`manifest.yaml` the kit writes for the same documents into a cluster repository,
-which is the Git repository Argo CD reads for one cluster. It also fails for a
-number with no object recorded, so add an entry to `writtenFor` with each ignore
-you add. Snyk counts a document that holds only comments, and the test counts as
-it does. An ignore reads as below:
+name of the object each ignore is written for, such as
+`"components/istio/ztunnel.yaml > [DocId: 1]": "DaemonSet ztunnel"`. The test
+fails when the number points at another object. It checks this repository's file
+and the one the kit writes for the same documents into a cluster repository,
+which is the Git repository Argo CD reads for one cluster. That file is
+`components/<name>/manifest.yaml`, where `<name>` is the component's name, such
+as `components/ztunnel/manifest.yaml`. The test also fails for a number with no
+object recorded, so add an entry to `writtenFor` with each ignore you add. Snyk
+counts a document that holds only comments, and the test counts as it does. An
+ignore reads as below:
 
 ```yaml
 - 'components/istio/ztunnel.yaml > [DocId: 1] > input > spec > template > spec > containers[istio-proxy] > securityContext > capabilities > add > SYS_ADMIN':
@@ -896,8 +899,11 @@ After `scripts/render-components.sh` has written the new render, `snyk iac test
 --json` lists each finding's `targetFile` and the parts of its `path`, which an
 ignore joins with ` > `. When the test fails, correct the ignore's number in
 `.snyk` and in the `writtenFor` map of `rendered_set_test.go` to the one the
-scan names for its finding. A scan of a cluster repository names the number for
-its `manifest.yaml`.
+scan names for its finding. The number for a `manifest.yaml` comes from a scan
+of a cluster repository, and no command here writes one out. In a copy of this
+repository that you throw away, have the test write each file of its `carried`
+list to the file's `Path` in an empty directory. Copy the root `.snyk` there and
+run the same scan in that directory.
 
 `.snyk` keeps these rights, each with the upstream document that requires it:
 
@@ -922,7 +928,8 @@ upstream document was found that says the component needs the right.
 | The Barman plugin | Secrets in its ClusterRole | 1 |
 | Traefik | Secrets in its ClusterRole | 1 |
 
-Argo CD's web screen and API show no live object any more, because
+Argo CD is in the table for its application controller alone. Its web screen and
+API show no live object, because
 `createClusterRoles: false` in `components/render/argocd-values.yaml` leaves
 `argocd-server` no right over the whole cluster. That file also turns off the
 local `admin` account (`configs.cm.admin.enabled`) and Dex (`dex.enabled`), so
@@ -936,14 +943,15 @@ cannot name it.
 `operator/clusterrepo` writes the same file to the root of each cluster
 repository the kit renders, so a scan there skips the same findings. Each
 component ignore therefore appears twice, once for its file here and once for
-its path in a cluster repository. The root's `.snyk` is the one you edit.
+its `components/<name>/manifest.yaml` there. The root's `.snyk` is the one you edit.
 `operator/clusterrepo/.snyk` is the copy the operator module carries, which you
 make with `cp .snyk operator/clusterrepo/.snyk`, and
 `TestEnsure_KeepsTheKitsSnykPolicyByteForByteInTheRepository` fails while the
 two differ.
 
-Run the scans from the repository root, with the Snyk CLI installed and signed
-in. The first scans the manifests and reports findings of every severity. The
+Run the scans from the repository root, with
+[the Snyk CLI](https://docs.snyk.io/developer-tools/snyk-cli/install-the-snyk-cli)
+installed and signed in through `snyk auth`. The first scans the manifests and reports findings of every severity. The
 second reports only the high ones the table above counts. The last scans the Go
 dependencies:
 

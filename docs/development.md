@@ -837,6 +837,31 @@ which is free for a public repository.
 | `release` | On a push to `main` with a new version in `.github/version`, and only after `test`, `components`, `tools image` and `runner image` pass, it pushes and signs the tools image and the runner image and pulls each with no login. It then tags a commit on top that pins them in `tools.Image` and `components.RunnerImage`, and tags the same commit `operator/` followed by the version for the operator module and `operator/robotcluster/` followed by the version for the robot cluster module, and pushes all three tags in one atomic push, so all of them land or none does, as [the README](../README.md#how-a-release-is-versioned) describes |
 | `record delivery` | On a push to `main`, records on Plain each issue a commit of the push delivers, which means a subject that opens with `MIT-123:`. A subject that only ends with `(refs MIT-123)` records nothing |
 
+## What a Snyk scan skips
+
+Snyk is a security scanner you run on the kit from your own machine, and CI
+does not run it. The `.snyk` file at the repository root tells it to skip two
+fixtures and nothing else, since each exists only to be tested.
+
+| Fixture | Why it exists |
+|---|---|
+| `testdata/v0.53.0/cilium.yaml` | Cilium as kit release v0.53.0 rendered it, which only a test reads. `apiserver_handover_test.go` creates it as Talos did, as [the README's handover section](../README.md#how-an-object-talos-created-comes-to-hold-only-what-a-release-states) describes |
+| `report/admission/pod-security-restricted.yaml` | A privileged Pod that Pod Security must refuse. The node report sends it only as a server-side dry run, as [the README's admission section](../README.md#how-the-report-tries-each-admission-rule) describes |
+
+`snyk iac test` honours no exclusion of a whole file. The `.snyk` file
+therefore ignores each rule a fixture breaks, on a path that names that
+fixture alone. A finding in any other file still shows. A rule Snyk adds later
+shows in the fixtures too, until `.snyk` lists it. Run both scans from the
+repository root:
+
+```bash
+snyk iac test
+snyk test --file=go.mod
+```
+
+The second scan reads the module graph through `go`, so put a Go toolchain of
+the version `go.mod` names first on your `PATH`.
+
 ## What the kit leaves to its blocks
 
 Every package of the root module but `controlplane` renders bytes, so each of

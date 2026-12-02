@@ -147,7 +147,7 @@ write_files:
     content: |
       00-cilium.yaml 5a2262fbaf6c29c7b312895cd0719a90fbfb18171c4108d90b45821ce9bded30 /usr/local/lib/mitstack/components/cilium/cilium.yaml
       01-cilium-policy-crd.yaml 582273fd2b7d7238563ad2976ba36905ba818834ed71c58cad6e51bb4762088b /usr/local/lib/mitstack/components/cilium/policy-crd.yaml
-      09-argocd.yaml 64668a55df0aadf0ba0bfff42204805f6c6d868ece0f2b40dfbd124cb7e6be10 /usr/local/lib/mitstack/components/argocd/argocd.yaml
+      09-argocd.yaml 75f52b95d42cf699a2dc3a9fb218293729275250a4a888f60df15b2d57c8d95d /usr/local/lib/mitstack/components/argocd/argocd.yaml
       13-kyverno.yaml 4d5d5031eabedbae78e57b87a1bc3233b3d681c00db05a38e29ca24c44cbd01e /usr/local/lib/mitstack/components/kyverno/kyverno.yaml
       11-cloudnative-pg.yaml d63b3695aa3f71ceb92d1b9a1d9f6ff1414e9837c03d9ae2d7f44dd33f52ecfd /usr/local/lib/mitstack/components/cloudnative-pg/cloudnative-pg.yaml
       14-local-path-provisioner.yaml d6fd12c9fe5b7363992d9a151504fdeeec64496685ec162d09f3538d3f2e997d /usr/local/lib/mitstack/components/local-path-provisioner/local-path-provisioner.yaml

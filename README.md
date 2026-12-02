@@ -7100,11 +7100,12 @@ server in the Hetzner scratch account. Run it before a kit release that narrows
 what a component may do. The server costs a few cents an hour.
 
 Work from the kit's root, in one bash shell. Export `WORKSPACE`, a mitstack
-workspace checkout whose `.env` holds the scratch token, and `loop`, the name
-of your run. Then run step 1 of
+workspace checkout whose `.env` holds `HCLOUD_SCRATCH_TOKEN`, the API token of
+the scratch account, and `loop`, the name of your run. Then run step 1 of
 [the PROXY trust proof](#how-you-prove-traefiks-proxy-trust-on-real-hetzner-resources).
-It reads the token into the file `auth` names, and defines `hcloud`, which calls
-Hetzner's API, and `act`, which waits for an action to finish:
+It writes the token to the file whose path `$auth` holds, and defines two shell
+functions: `hcloud`, which calls Hetzner's API, and `act`, which waits for an
+action to finish. Export both variables before you run that step:
 
 ```bash
 export WORKSPACE="$HOME/AppsMitstack/mitstack-workspace"
@@ -7115,17 +7116,20 @@ You also need `kubectl`, and `talosctl` of the version in `tools/tools.env`. The
 run is for someone who knows Talos and the component being narrowed, so it names
 what to build and leaves each component's own manifests to you. Everything you
 make carries the label `mitstack.dev/loop` with the run's name, since the last
-step deletes by that label. `$label` holds it as the `labels` value of a request
-to Hetzner's API.
+step deletes by that label. `$label`, which that step 1 also sets, holds
+`{"mitstack.dev/loop":"<your loop>"}`, the `labels` value of a request to
+Hetzner's API.
 
 1. Make the snapshot, the primary IP and the firewall as
    [Talos's guide for Hetzner](https://docs.siderolabs.com/talos/v1.14/platform-specific-installations/cloud-platforms/hetzner)
    describes, each with the label, and with the Talos version that
    `TALOS_VERSION` in `tools/tools.env` names. The server comes later in this
    step. In this shell `hcloud` is the function of the linked proof, so call
-   Hetzner's own tool from another shell. A `cpx32` is large enough. Let the firewall take ports 50000, 6443, 30080 and 30081 from your own
-   address alone. Make a directory outside the checkout with `dir=$(mktemp -d)`, and
-   note the paths `$dir` and `$auth` hold, which a new shell needs to clean up.
+   Hetzner's command-line tool of the same name from another shell. A `cpx32` is
+   large enough. Let the firewall take ports 50000, 6443, 30080 and 30081 from
+   your own address alone. Make a directory outside the checkout with
+   `dir=$(mktemp -d)`, and note the paths `$dir` and `$auth` hold, which a new
+   shell needs to clean up.
    Put these two patches in `$dir`, the first as `no-flannel.yaml` and the second
    as `node.yaml`. Cilium is the network and the proxy, and the last document is
    the volume the local path provisioner writes to:
@@ -7214,9 +7218,9 @@ to Hetzner's API.
 4. Delete everything the run made, which includes the snapshot and the primary
    IP, with the two functions step 1 of the linked proof defined. If you are
    in a new shell, first export `WORKSPACE` and `loop`, set `dir` to the path you
-   noted and run that step 1. It writes a second token file, so remove the first one
-   by hand at its noted path. The last loop lists what is left, and each list is
-   empty. The last line then removes the token file and `$dir`:
+   noted and run that step 1. It writes the token to a new file, so remove the
+   earlier one at the path you noted. The last loop lists what is left, and each
+   list is empty. The last line then removes `$dir` and the file `$auth` names:
 
    ```bash
    sel="label_selector=mitstack.dev%2Floop%3D$loop"

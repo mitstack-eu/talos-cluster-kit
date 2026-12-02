@@ -899,6 +899,8 @@ ignore joins with ` > `. When the test fails, correct the ignore's number in
 scan names for its finding. A scan of a cluster repository names the number for
 its `manifest.yaml`.
 
+`.snyk` keeps these rights, each with the upstream document that requires it:
+
 | Component | What it keeps | The upstream document |
 |---|---|---|
 | Cilium | `SYS_ADMIN` in `cilium-agent` and `clean-cilium-state` | [Cilium's system requirements](https://docs.cilium.io/en/v1.19/operations/system_requirements/) for the agent, and [Talos's guide to deploying Cilium](https://docs.siderolabs.com/kubernetes-guides/cni/deploying-cilium) for both |
@@ -934,17 +936,18 @@ make with `cp .snyk operator/clusterrepo/.snyk`, and
 `TestEnsure_KeepsTheKitsSnykPolicyByteForByteInTheRepository` fails while the
 two differ.
 
-Run both scans from the repository root, with the Snyk CLI installed and signed
-in. The first scans the manifests and the second the Go dependencies. The first
-reports findings of every severity, and with `--severity-threshold=high` only
-the high ones the table above counts:
+Run the scans from the repository root, with the Snyk CLI installed and signed
+in. The first scans the manifests and reports findings of every severity. The
+second reports only the high ones the table above counts. The last scans the Go
+dependencies:
 
 ```bash
 snyk iac test
+snyk iac test --severity-threshold=high
 snyk test --file=go.mod
 ```
 
-The second scan reads the module graph through `go`, so put a Go toolchain of
+The last scan reads the module graph through `go`, so put a Go toolchain of
 the version `go.mod` names first on your `PATH`.
 
 ## What the kit leaves to its blocks

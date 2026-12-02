@@ -7099,9 +7099,10 @@ This run puts the component files of your checkout on a cluster of one small
 server in the Hetzner scratch account. Run it before a kit release that narrows
 what a component may do. The server costs a few cents an hour.
 
-Set `WORKSPACE` and `loop` and run step 1 of the proof above, which reads the
-token and defines `hcloud` and `act`. You also need `kubectl`, and `talosctl` of
-the version in `tools/tools.env`. Give everything you make the label
+Set `WORKSPACE` and `loop` and run step 1 of
+[the PROXY trust proof](#how-you-prove-traefiks-proxy-trust-on-real-hetzner-resources),
+which reads the token and defines `auth`, `hcloud` and `act`. You also need
+`kubectl`, and `talosctl` of the version in `tools/tools.env`. Give everything you make the label
 `mitstack.dev/loop` with the run's name.
 
 1. Build a one-node cluster as
@@ -7144,8 +7145,8 @@ the version in `tools/tools.env`. Give everything you make the label
    done
    ```
 
-4. Delete everything the run made, as step 5 of the proof above does, and the
-   snapshot and the primary IP with it. Remove the token file last:
+4. Delete everything the run made, which here includes the snapshot and the
+   primary IP. Remove the token file last:
 
    ```bash
    sel="label_selector=mitstack.dev%2Floop%3D$loop"

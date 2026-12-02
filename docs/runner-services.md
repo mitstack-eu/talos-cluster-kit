@@ -93,12 +93,14 @@ holds the following parts, beside every component a cluster runs anyway:
   size live only in `components/runner_sizes.go`, so read them there.
 
   A small job's Docker daemon gets more CPU and memory than a medium or a
-  large job's.
+  large job's, because a database the job's tests start runs in that daemon. On
+  a workstation, such tests take about twice as long at the smaller size.
 
   A small or a medium job fits on a cpx32, Hetzner's 4 vCPU and 8 GB server,
-  and a large one on a cx43 of 8 vCPU and 16 GB. Each fits beside every DaemonSet, the pods the kit runs once on each
-  node, such as the mesh and network agents. A job that finds no room on any
-  node waits, so a Cloud pool that scales adds a burst member for it, as
+  and a large one on a cx43 of 8 vCPU and 16 GB. Each fits beside every
+  DaemonSet, the pods the kit runs once on each node, such as the mesh and
+  network agents. A job that finds no room on any node waits, so a Cloud pool
+  that scales adds a burst member for it, as
   [the README](../README.md#how-a-cloud-pool-scales-with-the-load) explains. A
   test in `rendered_set_test.go` at the kit's root sums those DaemonSets'
   requests against the published sizes, or against what a node report read for

@@ -50,7 +50,7 @@ the order a block uses them.
 
 | Package | What it does | Main entry points |
 |---|---|---|
-| `components` | Holds the pinned component set: Cilium, the custom resource definition (CRD) of Cilium's cluster-wide policy, Argo CD, the policy that keeps pods from Hetzner's metadata service at `169.254.169.254`, Istio's ambient mesh with its mesh-wide mutual TLS policy and the mesh probe's target, Kyverno with the admission policies [How a cluster isolates each app](#how-a-cluster-isolates-each-app) lists, the CloudNativePG operator with the database-slice policy, the local path provisioner behind the default StorageClass, and the node-local OpenTelemetry Collector. It also holds the boot set of a cluster that hosts the platform, and the telemetry Collector of a cluster that requires an OTLP backend, which [ships its events, metrics and app logs](#how-a-cluster-ships-its-events-metrics-and-app-logs). It renders the CoreDNS Deployment that [keeps a replica in each location](#how-coredns-keeps-a-replica-in-each-location), and the Jobs that [save the cluster's etcd and OpenBao snapshots](#how-a-cluster-saves-its-etcd-and-openbao-snapshots) to a backup bucket | `Default`, `Hosting`, `HostingServed`, `Set.PublishingIngress`, `Manifest` (whose `Name` is a component's name), `Set.Images`, `LogCollector`, `Set.TelemetryCollector`, `TelemetryExport`, `CoreDNS`, `TalosSecrets`, `ParseImage`, `Set.Snapshots`, `SnapshotTarget`, `HeldSnapshotKey`, `CheckBucket` |
+| `components` | Holds the pinned component set: Cilium, the custom resource definition (CRD) of Cilium's cluster-wide policy, Argo CD, the policy that keeps pods from Hetzner's metadata service at `169.254.169.254`, Istio's ambient mesh with its mesh-wide mutual TLS policy and the mesh probe's target, Kyverno with the admission policies [How a cluster isolates each app](#how-a-cluster-isolates-each-app) lists, the CloudNativePG operator with the database-slice policy, the local path provisioner behind the default StorageClass, and the node-local OpenTelemetry Collector. It also holds the boot set of a cluster that hosts the platform, and the telemetry Collector of a cluster that requires an OTLP backend, which [ships its events, metrics and app logs](#how-a-cluster-ships-its-events-metrics-and-app-logs). It renders the CoreDNS Deployment that [keeps a replica in each location](#how-coredns-keeps-a-replica-in-each-location), and the Jobs that [save the cluster's etcd and OpenBao snapshots](#how-a-cluster-saves-its-etcd-and-openbao-snapshots) to a backup bucket. It renders OpenBao's setup Job, an hourly CronJob that [keeps OpenBao's policies and roles](#how-openbaos-policies-and-roles-are-kept) at the declared set. It also seals the root token an owner hands that Job once, OpenBao's token that holds every right, to the cluster's Sealed Secrets certificate, so only the cluster can open it | `Default`, `Hosting`, `HostingServed`, `Set.PublishingIngress`, `Manifest` (whose `Name` is a component's name), `Set.Images`, `LogCollector`, `Set.TelemetryCollector`, `TelemetryExport`, `CoreDNS`, `TalosSecrets`, `ParseImage`, `Set.Snapshots`, `SnapshotTarget`, `HeldSnapshotKey`, `CheckBucket`, `Set.OpenBaoSetup`, `SealRootToken` |
 | `nodeconfig` | Renders a control-plane node's or a worker node's machine configuration with Talos's own `machinery` module and validates it against Talos's schema | `Render`, `RenderWorker`, `Rerender`, `Cluster`, `Node`, `NewSecrets`, `ParseSecrets`, `Secrets.AdminTalosconfig` |
 | `image` | Runs imager, Sidero Labs' open-source image builder, with the `hcloud` or the `metal` profile, and discards its output | `Run`, `Build` |
 | `mirror` | Lists every image the nodes pull, each by digest | `List`, `Render` |
@@ -59,7 +59,7 @@ the order a block uses them.
 | `noderollout` | Renders the Job that gives each running node of one zone the machine configuration a release renders for it, without a reboot, and the Talos release the kit pins, one node at a time. It also holds the gate a zone must pass before the next zone starts, as [How the rollout Job gives each node the release](#how-the-rollout-job-gives-each-node-the-release) explains | `Job`, `Rollout`, `Release`, `Path`, `IsPath`, `JobName`, `Baseline`, `ReadBaseline`, `RecordedBaseline` |
 | `report` | Renders the node report, a CronJob that reads the cluster and posts what it read to the platform, signed for its exact body. [What the node report carries](#what-the-node-report-carries) lists its members, the nine checks it names and what happens when a read fails. It also renders the outside probe, a CronJob in `kube-system` that calls the mesh probe's target with no workload identity and reads each gateway's mirror from outside the mesh, the admission probe namespace and the daily security scan. The report holds no right on Secrets | `Manifests`, `Interval` |
 | `topology` | Renders the topology labeller, a CronJob that labels each Cloud node with its zone and region, labels each burst member of a Cloud pool, a member above the pool's minimum, `mitstack.dev/burst=true`, and holds the zone and region label names | `Manifests`, `Labels`, `ZoneLabel`, `RegionLabel`, `FieldManager` |
-| `openbaoinit` | Renders OpenBao's init Job, which the hosting set carries. On a hosting cluster, a cluster that runs mitstack's own control plane, it initialises OpenBao once, commits the root token and recovery key to the cluster repository as PGP messages, then writes the policy that External Secrets reads with in each slice, the namespace a block gives one app | `Manifests`, `Inputs`, `InitFile` |
+| `openbaoinit` | Renders OpenBao's init Job, which the hosting set carries. On a hosting cluster, a cluster that runs mitstack's own control plane, it initialises OpenBao once, commits the root token and recovery key to the cluster repository as PGP messages, encrypted to the owner's OpenPGP key, then writes every policy and role `openbaoinit/declared.json` declares, such as the policy that External Secrets reads with in each slice, the namespace a block gives one app. It also holds the script of OpenBao's setup Job, which [How OpenBao's policies and roles are kept](#how-openbaos-policies-and-roles-are-kept) describes, and `cmd/openbao-seal-root` seals a root token for that Job | `Manifests`, `Inputs`, `InitFile`, `Declared`, `SetupScript`, `SetupRole`, `RootTokenFile` |
 | `talossecrets` | Renders the two CronJobs that commit a hosting cluster's Talos secrets bundle to the cluster repository as a PGP message to the recipient key, which only a release carries, as [How the Talos secrets bundle reaches the owner](#how-the-talos-secrets-bundle-reaches-the-owner) explains | `Manifests`, `Inputs`, `File` |
 | `rollout` | Gives a running cluster a release's component set, the manifests one kit release carries; [How a running cluster takes a release's components](#how-a-running-cluster-takes-a-releases-components) defines each term. A block commits the set's files to the cluster repository, where Argo CD applies each component through an Application of its own, which is Argo CD's record of one repository directory it keeps applied to the cluster. Files that an earlier release committed and this release no longer states are retired, which means deleted. Each component's sync runs a handover Job, which has Talos give up the fields it set when it created the component's objects, so they hold only what the release states. After OpenBao's sync, OpenBao's rollout Job moves each member onto the StatefulSet's new revision, as [How OpenBao's members take a new revision](#how-openbaos-members-take-a-new-revision) explains, which also says what a member, a StatefulSet and a revision are. Every Application reads the cluster repository at `Release.RepoURL`, the one address the cluster holds a credential for. The read-back then checks from the node report that the cluster runs each component as the release states it | `Release.Files`, `Release.Retired`, `Release.ReadBack`, `Release.ToolsImage`, `Release.RepoURL`, `LegacyFiles` |
 | `controlplane` | Builds and deletes a Talos control plane on Hetzner Cloud: a network, a firewall, a builder that makes the cluster's own snapshot, one or three nodes with a gateway beside each, and an API and an ingress load balancer. Three nodes run in `fsn1`, `nbg1` and `hel1`, and one node runs in `fsn1`. Each call reads the resources by their labels and takes the one change still missing, and [How a request reads the Cloud once](#how-a-request-reads-the-cloud-once) says how one request lists each kind once. A refusal is a `*Refusal` with a `Class` and a `Message`, which the block answers as its own framework's refusal | `Plane`, `Plane.NodeLocations`, `DefaultSize`, `KeySize`, `Plane.Read`, `ReadOncePerRequest`, `RequestReads`, `NewRequestReads`, `WithoutRequestReads`, `Plane.EnsureNetwork`, `Plane.SizeRefusal`, `Plane.NextStep`, `Plane.Problems`, `Plane.Unhealthy`, `Plane.Outputs`, `Plane.CopyIdentityStep`, `State.IngressAddresses`, `Plane.Release`, `ErrNoIngressAddress`, `Plane.GatewaysAwaitRelease`, `Plane.GatewaysServeRelease`, `Plane.Delete`, `Plane.Busy`, `Plane.Unsettled`, `NewAPI`, `Calls`, `Refusal`, `TopologyLabels`, `GatewayUpgradeBound`, `GatewayCertRenewBefore`, `KeyGatewayCertExpires` |
@@ -1089,7 +1089,7 @@ over the limit. `gateway.Render` refuses a cloud-config over the limit too,
 unless `Inputs.Gzipped` says its caller sends it gzipped and judges its size
 once compressed. Its tests log about 18,700 bytes for the install's first
 gateway and about 30,700 for a gateway keeping 300 images, or about 20,200 and
-32,300 on a cluster that hosts the platform. Each figure moves by up to about
+32,200 on a cluster that hosts the platform. Each figure moves by up to about
 200 bytes from one run of the tests to the next.
 
 A gateway bounds its own build. Each image copy into its mirror must finish
@@ -2116,7 +2116,7 @@ explains. The policies judge each of them.
 | `argocd` | Argo CD | Its images come from `quay.io`, and a refusal would stop it applying the cluster |
 | `kyverno` | Kyverno's controllers | Its images come from `ghcr.io/kyverno`, and a refusal would stop Kyverno restarting |
 | `cnpg-system` | The CloudNativePG operator and, on a cluster that hosts the platform, its Barman Cloud plugin | Their images come from `ghcr.io/cloudnative-pg` |
-| `mitstack-node` | The node report, the topology labeller, the enrolment Job and OpenBao's init Job | They run the tools image, the one image talos-cluster-kit builds with its scripts in it, which every gateway mirrors |
+| `mitstack-node` | The node report, the topology labeller, the enrolment Job, and OpenBao's init and setup Jobs | They run the tools image, the one image talos-cluster-kit builds with its scripts in it, which every gateway mirrors |
 | `istio-system` | istiod, the CNI agent and ztunnel | Their images come from `docker.io/istio`, and the CNI agent and ztunnel mount host paths |
 | `traefik` | Traefik, the hosting set's ingress | Its image comes from Docker Hub |
 | `cert-manager` | cert-manager and trust-manager | Their images come from `quay.io/jetstack` and their values set no limits |
@@ -3705,11 +3705,12 @@ bucket's status and error code, such as
 `the bucket answered 403 to PUT etcd/sub_0466391a571e/20261201T150500Z.snapshot: AccessDenied`,
 and the node report carries that line as the CronJob's newest failure.
 
-OpenBao's init Job writes the `cluster-snapshot` policy and role only when it
-first initialises OpenBao, since it holds no root token afterwards. A cluster
-whose OpenBao was initialised before kit 0.170.0 therefore has no such role.
-Its OpenBao Job fails at its login every hour, naming OpenBao's error, and
-the kit has no way yet to write the role there.
+OpenBao's init Job writes the `cluster-snapshot` policy and role when it first
+initialises OpenBao. On a cluster whose OpenBao a kit release before 0.172.0
+initialised, OpenBao's setup Job writes them once its owner has handed it the
+root token, as [How OpenBao's policies and roles are kept](#how-openbaos-policies-and-roles-are-kept)
+explains. Until then the OpenBao snapshot Job fails at its login every hour,
+naming OpenBao's error.
 
 ## Where a claim keeps its data
 
@@ -4080,15 +4081,41 @@ everything a control-plane node boots with.
 | Part | How it reaches a node |
 |---|---|
 | The machine configuration with the cluster's keys | In the builder's user data, gzipped |
-| The default set's inline manifests | Inside the machine configuration |
+| The default set's inline manifests, without their YAML comments | Inside the machine configuration |
 | The node report, the topology labeller, the cluster tokens and the cluster's Application, each rendered for one cluster | Inside the machine configuration |
 | `controlplane/scripts/build-image.sh` without its comment lines, and the gateway CA's certificate | In the builder's user data |
 | The node report's, its outside probe's, the security scan's, the labeller's and the cluster tokens' scripts | In the tools image at `tools.ScriptDir`, where each command names its script's path |
 | Each served manifest | From the gateway, which copies it out of the tools image |
-| The hosting set's inline manifests, the runner services' package caches, and the signature policy of a cluster that has a signer list | From the serving server, where the builder fetches them |
+| The hosting set's inline manifests, the runner services' package caches, and the signature policy of a cluster that has a signer list, each without its YAML comments | From the serving server, where the builder fetches them |
 | The telemetry Collector of a cluster that requires an OTLP backend | From the cluster repository, since only a release carries it |
 | The Talos secrets CronJobs of a cluster that hosts the platform | From the cluster repository, since only a release carries them |
 | The CoreDNS Deployment of a cluster in more than one location | From the cluster repository, since Talos creates its own CoreDNS first at the build |
+
+A node configuration carries each inline manifest without its YAML comments,
+because no node and no API server reads a comment. The manifest files keep
+every comment, and so do the served manifests and the release. The text inside
+a block scalar stays byte for byte the same, a script line that opens with `#`
+included. Talos removes the blank space at the end of each document before it
+decodes it, which would take the last line break off a block scalar that ends
+the document. In the manifest file a comment after the scalar stops that trim
+short. When the comment goes, a `...` line takes its place. That line is YAML's
+document end marker, which no reader takes as part of a value. `withoutComments`
+in `nodeconfig/comments.go` strips the comments, and
+`TestPlane_CarriesEachInlineManifestOfItsSetWithoutYAMLCommentsAsTalosReadsItsFile`
+holds that each manifest the kit carries inline loses every comment and decodes
+to the same objects.
+
+The render checks each stripped manifest before a node configuration carries
+it, because the stripper reads YAML line by line rather than parsing it.
+The function `carried` in the same file decodes the original and the stripped
+text document by document, as `SetYAML`, the code in Talos that reads an
+inline manifest, does. It then compares the JSON each document becomes. When
+any document differs, or the stripped text does not parse, the node
+configuration carries the original whole, comments included. A stripper defect
+then costs room in the user data and never changes a value. Failing the render
+instead would let a comment stop a cluster's build or Update. The check takes a
+render of the largest set's inline manifests, 28 files of about 143,000 bytes,
+from about 3 milliseconds to about 15.
 
 A script in the tools image costs no server any user data, because the
 gateway mirrors that image whole. A served manifest does cost some. The
@@ -4147,7 +4174,7 @@ their limit too. Every install in
 the test takes one set of the cluster's keys and one draw of every other value
 an install mints, each from a fixed seed, so the builder logs the same size on
 every run. The serving server of a cluster that hosts the platform keeps one
-size within a test process, but moved by 4 bytes between the processes
+size within a test process, but moved by 68 bytes between the processes
 measured. The test fails when any server's user data leaves less than 1,024
 bytes of the limit, and it logs each size.
 
@@ -4162,20 +4189,20 @@ whose builder came out largest of those measured. The names leave 480 bytes
 of the reserve, 1,024 less 544, and a set that gzip shortens less than the
 held one takes from those.
 
-With that proof script, that signer list and the seeds' keys, the builder
-takes 31,104 bytes, 31,120 when its apps run on workers, 31,208 on a cluster
-that hosts the platform and 31,224 when it does both. The lease job, its empty
-Secret and the address of its served right over finished Jobs add about 360
-bytes, or about 420 on a cluster that hosts the platform, so the largest
-builder, on a cluster that does both, takes 31,644, which leaves 100 bytes
-before the 1,024-byte reserve.
+Each size below is the server's user data in bytes. With that proof script,
+that signer list and the seeds' keys, the builder takes 29,220 bytes, 29,236
+when its apps run on workers, 29,336 on a cluster that hosts the platform and
+29,356 when it does both. The lease job, its empty Secret and the address of
+its served right over finished Jobs add about 240 bytes, or about 290 on a
+cluster that hosts the platform, so the largest builder, on a cluster that does
+both, takes 29,644, which leaves 2,100 bytes before the 1,024-byte reserve.
 The signer list costs the builder only the address and key of the serving
-server. The
-serving server carries the policy, and takes about 10,900 bytes, or about
-31,500 on a cluster that hosts the platform. Test processes have read that
-second size at 31,511 bytes, so it leaves 233 bytes before the reserve. With a one-line proof script and no signer list, as the tests in
-`controlplane/render_test.go` and `controlplane/hosting_test.go` log it, the
-builder takes about 28,000 and 28,200 bytes. Those two sizes move by up to
+server. The serving server carries the policy, and takes about 10,400 bytes,
+or about 29,900 on a cluster that hosts the platform. Test processes have read
+that second size at 29,935 to 29,943 bytes, so it leaves at least 2,825 of
+Hetzner's 32,768 bytes free. With a one-line proof script and no signer list,
+as the tests in `controlplane/render_test.go` and `controlplane/hosting_test.go` log it, the
+builder takes about 26,300 and 26,500 bytes. Those two sizes move by up to
 about 200 bytes from one run to the next, since those tests mint new keys on
 each run instead of taking the seeds.
 
@@ -4236,7 +4263,7 @@ GitHub's host key against the `[ssh.github.com]:443` entries of the
 OpenBao's init Job checks the same entries.
 
 The cluster block creates two deploy keys on the cluster repository during the
-install. The write key lets OpenBao's init Job commit `openbao-init.asc`. The
+install. The write key lets OpenBao's init and setup Jobs commit `openbao-init.asc`. The
 read-only key is Argo CD's. The block seals each private half in
 `DeployKeys` with `components.Seal`, which encrypts it to the minted
 certificate in Sealed Secrets' strict scope. Strict scope ties the encrypted
@@ -4895,9 +4922,11 @@ replaces the killed one stops on finding the store initialised with no file.
 With the root token, the script enables the KV v2 mount `kv` and Kubernetes
 auth, and points that auth method at the API server. It then reads the method's
 accessor from `GET /v1/sys/auth`, because the accessor exists only once the
-method is enabled. It writes the read-only policy `app-secrets-reader` with
-that accessor in place. In this example `auth_kubernetes_f1e2d3c4` stands for
-the accessor OpenBao generates:
+method is enabled. It then writes every policy and role that
+`openbaoinit/declared.json` declares, the same file the setup Job keeps OpenBao
+at. The read-only policy `app-secrets-reader` names that accessor in its paths. In
+this example `auth_kubernetes_f1e2d3c4` stands for the accessor OpenBao
+generates:
 
 ```hcl
 path "kv/data/apps/{{identity.entity.aliases.auth_kubernetes_f1e2d3c4.metadata.service_account_namespace}}/*" {
@@ -4909,20 +4938,23 @@ path "kv/metadata/apps/{{identity.entity.aliases.auth_kubernetes_f1e2d3c4.metada
 ```
 
 A token that logged in with a service account in namespace `app-shop` can then
-read only `kv/data/apps/app-shop/*`. The script writes the policy
-`app-secrets-writer` on the same template, which may create, read and update
-that one path and its metadata. External Secrets' PushSecret reads both before
-it writes them. Neither policy may delete, and neither reaches another
-namespace's path.
+read only `kv/data/apps/app-shop/*`. The policy `app-secrets-writer` follows
+the same template, and may create, read and update that one path and its
+metadata. External Secrets' PushSecret reads a secret and its metadata before
+it writes them.
+Neither policy may delete, and neither reaches another namespace's path.
 
-The script then writes one Kubernetes auth role for each policy. Each role lets
-the service account of the same name log in from any namespace named `app-*`,
-which is every slice's namespace:
+The script writes every policy before any role, so no role names a policy
+OpenBao does not hold yet. Each role names the policy of the same name. The
+two slice roles let the service account of that name log in from any namespace
+named `app-*`, which is every slice's namespace:
 
 | Role | Who may log in | Its policy | Token lifetime |
 |---|---|---|---|
 | `app-secrets-reader` | The service account `app-secrets-reader` in any `app-*` namespace | `app-secrets-reader` | 15 minutes |
 | `app-secrets-writer` | The service account `app-secrets-writer` in any `app-*` namespace | `app-secrets-writer` | 5 minutes |
+| `cluster-snapshot` | The service account `mitstack-openbao-snapshot` in `mitstack-node` | `cluster-snapshot`, which may read a raft snapshot | 5 minutes |
+| `cluster-setup` | The service account `mitstack-openbao-setup` in `mitstack-node` | `cluster-setup`, which the next section sets out | 5 minutes |
 
 A slice's SecretStore for reading names the role and service account
 `app-secrets-reader`, and the one its PushSecret writes through names
@@ -4984,9 +5016,180 @@ A pod lost after the commit may leave the mount, the auth method, its
 configuration, a policy or a role unwritten. The pod that replaces it finds the
 file, changes nothing and exits 0, so a complete Job does not prove the setup
 finished when a pod was lost on the way. A Job that ends on a 400, 403, 404 or
-405 after the commit leaves the same steps unwritten. In both cases the owner
-decrypts the root token from `openbao-init.asc` and writes whichever is
-missing.
+405 after the commit leaves the same steps unwritten. The setup Job then writes
+a missing policy or role within the hour, once the `cluster-setup` role it
+logs in through is written. When the init stopped before writing that role,
+the setup Job cannot log in, and the owner hands it the root token once, as
+[How an earlier store gets the setup role](#how-an-earlier-store-gets-the-setup-role)
+explains. A missing mount, auth method or configuration
+stays with the owner, who decrypts the root token from `openbao-init.asc` and
+writes it.
+
+### How OpenBao's policies and roles are kept
+
+This section is for you if you change a policy or role OpenBao holds, or run a
+cluster whose OpenBao an earlier kit release initialised. A kit release
+changes OpenBao's policies and roles on a running cluster through the CronJob
+`mitstack-openbao-setup`, OpenBao's setup Job, which Kubernetes starts every
+hour. A store here means one cluster's OpenBao and everything it holds. The
+Job logs in with its Kubernetes service account's token, so it holds no root
+token, OpenBao's token with every right, between runs. Its own role is still
+root in effect, as the policy below explains. It holds a root token only once,
+on a store a kit release before 0.172.0 initialised, as [How an earlier store gets the setup role](#how-an-earlier-store-gets-the-setup-role)
+explains. From the owner's step until the Job removes the sealed file, the
+Secret `mitstack-openbao-root-token` holds that token in the cluster.
+
+The kit's file `openbaoinit/declared.json` declares each policy, by its paths
+and capabilities, and each role. Its `retired` lists name the policies and
+roles a later release removes. `openbaoinit.Declared` hands the file to the
+setup Job and to OpenBao's init Job, which [How OpenBao is initialised](#how-openbao-is-initialised)
+describes.
+`Plane.Release` carries the setup Job on a cluster that hosts the platform,
+and `components.Set.OpenBaoSetup` renders it in `mitstack-node`.
+
+Every hour the Job runs `openbaoinit/scripts/openbao-setup.sh` in the tools
+image, after the steps it shares with the init Job in `openbao-lib.sh`:
+
+1. It logs in to OpenBao through the Kubernetes auth role `cluster-setup`,
+   with its service account's own token, and gets a token that lasts five
+   minutes.
+2. It reads the Kubernetes auth accessor from `GET /v1/sys/auth`.
+3. It writes every declared policy, then every declared role.
+4. It deletes each retired role, then each retired policy. A policy or role
+   the file neither declares nor retires stays as it is, since a person may
+   have written it.
+
+The Job tries each request once. A failure ends the run with exit 1, and the
+CronJob's next hourly run starts over, so the Job waits on no timer. The one
+exception is a commit to the cluster repository, which the Job makes only
+while it takes over a root token, as the next sections describe: a push that fails is tried again at once from a fresh clone, up to
+three tries in all.
+
+The `cluster-setup` policy holds exactly these paths:
+
+```hcl
+path "sys/policies/acl/*" {
+  capabilities = ["create", "update", "delete"]
+}
+path "auth/kubernetes/role/*" {
+  capabilities = ["create", "update", "delete"]
+}
+path "sys/auth" {
+  capabilities = ["read"]
+}
+```
+
+The first two paths let the Job write and delete policies and Kubernetes auth
+roles. It cannot read a policy, read or write a secret, enable a mount, or
+mint a token. The `read` on `sys/auth` lets it read the accessor the slice
+policies name. It needs no `sudo` there, the capability OpenBao asks for on
+the paths it guards most. OpenBao 2.7.1 lists `auth/*` among
+its system backend's root paths, which need `sudo`, in
+`internal/vault/logical_system.go`. That prefix covers each path below
+`sys/auth/` and leaves out the listing at `sys/auth` itself. A policy
+written through the first path may still grant any right, so whoever can run
+a pod as `mitstack-openbao-setup` in `mitstack-node` can reach every secret.
+That grant is acceptable for the reason the topology labeller's is: the right
+to create pods in `mitstack-node` already reaches further, since a pod there
+can mount any Secret in the namespace.
+
+#### How an earlier store gets the setup role
+
+A store that a kit release before 0.172.0 initialised holds no `cluster-setup`
+role. The Job's login fails there, so it reads and writes nothing, and it ends
+naming OpenBao's answer and the owner's step. The CronJob carries the label
+`mitstack.dev/subscription`, which the node report reads, so its failed run
+shows in the node report's
+`scheduledJobs` member, which [What the node report carries](#what-the-node-report-carries)
+describes.
+
+The owner hands the Job the root token once. The step needs a clone of the
+cluster repository, a clone of this kit's repository, Go, gpg holding the
+owner's private OpenPGP key, and awk. Sealed Secrets is the cluster's
+controller that opens a sealed file into a Secret, and only it holds the key
+that opens one.
+
+1. In the clone of the cluster repository, the owner decrypts the root token
+   from `openbao-init.asc` and seals it to the cluster's Sealed Secrets
+   certificate, which the repository holds as `sealed-secrets.crt`. The awk
+   step skips the file's first line, the heading `OpenBao root token:`, and
+   stops at the heading `OpenBao recovery key:`, so gpg reads only the root
+   token's PGP message. The token passes from gpg to `cmd/openbao-seal-root`
+   through a pipe, so it never reaches a file, the shell's history or the
+   process list. With the kit cloned at `~/talos-cluster-kit`, the command is:
+
+   ```bash
+   awk '/^OpenBao recovery key:/{exit} NR>1' openbao-init.asc | gpg --decrypt |
+     go run -C ~/talos-cluster-kit ./cmd/openbao-seal-root --certificate "$PWD/sealed-secrets.crt" > cluster/openbao-root-token.yaml
+   ```
+
+   When gpg or the command fails, the shell has still created
+   `cluster/openbao-root-token.yaml`, empty. The owner deletes it and commits
+   nothing.
+
+2. The owner commits and pushes `cluster/openbao-root-token.yaml`. Argo CD
+   applies it, and Sealed Secrets opens it into the Secret
+   `mitstack-openbao-root-token`, which only the setup Job mounts.
+
+The sealed file carries the annotation `mitstack.dev/sealed-to`, the SHA-256
+of the certificate it was sealed to. On its next run the Job adopts the token
+in this order:
+
+1. It checks that the annotation names the repository's certificate, that
+   Sealed Secrets has opened the Secret, and that OpenBao accepts the token and
+   reports it holds the root policy.
+2. With that token it writes the `cluster-setup` policy and role. It then asks
+   OpenBao's `auth/token/create-orphan` for a fresh root token, an orphan,
+   which is a token minted with no parent token.
+3. It checks that the fresh token holds the root policy, has no parent and
+   has no expiry. Otherwise it stops.
+4. It commits `openbao-init.asc` with the fresh token, encrypted to the
+   owner's OpenPGP key, in place of the old one. The recovery part stays byte
+   for byte.
+5. With the fresh token it revokes the old one through
+   `auth/token/revoke-orphan`, then checks the fresh token still works.
+6. It removes `cluster/openbao-root-token.yaml` by a commit, which Argo CD
+   applies in its own time. Without waiting for that, the Job logs in
+   through its role and writes the declared set.
+
+The fresh token goes into `openbao-init.asc` before the old one is revoked. A
+run that fails in steps 2 to 4 leaves the file opening the old token, which
+OpenBao still takes, and a run that fails in step 5 leaves it opening the
+fresh one. When a run stops after step 2 and its commit has not landed, the
+Job revokes the fresh token on its way out, since no file records it. When it
+cannot read the cluster repository to tell whether the commit landed, it
+keeps the fresh token and says so. A pod that is killed outright, with no
+chance to run that last step, leaves the fresh token valid with no record. So
+does a mint whose answer never arrives, since the Job then never learns the
+token.
+The Job's `backoffLimit` of 0 means Kubernetes starts no second pod in the
+same run, so one run mints at most one fresh token.
+
+A run that fails in step 5 or 6 leaves the sealed file in the repository. The
+next run sees that `openbao-init.asc` changed in a commit after the sealed
+file's. It then revokes the old token, if OpenBao still takes it, and removes
+the sealed file, without minting another token. Only a commit the Job made
+counts, one whose author is `openbao-setup@mitstack.dev`. A person who
+re-encrypts `openbao-init.asc` by hand after sealing the token leaves the next
+run adopting the token as in step 1.
+
+Whether OpenBao 2.7.1 keeps an orphan valid once the token that minted it is
+revoked is unproven. If the check in step 5 finds the fresh token stopped
+working, `openbao-init.asc` opens a token OpenBao no longer takes. The Job
+then stops and says that a new root token needs the recovery key. The owner
+then mints one with `bao operator generate-root`, which asks for the recovery
+key in `openbao-init.asc`. Only that one run fails. The next run finds the
+sealed token refused after the Job's own commit, removes the sealed file and
+ends green, so the failed run is the only warning.
+
+| What the Job meets | What it does |
+|---|---|
+| A login OpenBao refuses, with no sealed file | Exits 1, naming the status, `openbao-seal-root` and `cluster/openbao-root-token.yaml` |
+| A `sealed-secrets.crt` it cannot read as a certificate | Exits 1 saying it cannot read it, writing nothing |
+| A sealed file whose annotation names another certificate | Exits 1 naming `sealed-secrets.crt`, writing nothing |
+| A sealed file Sealed Secrets has not opened yet | Exits 1 and tries again on the next run |
+| A sealed token OpenBao refuses, after a commit replaced `openbao-init.asc` | Removes the sealed file, then logs in through its role |
+| A sealed token OpenBao refuses, with no such commit | Exits 1 naming `cluster/openbao-root-token.yaml` and keeps it, writing nothing |
 
 ### How the Talos secrets bundle reaches the owner
 

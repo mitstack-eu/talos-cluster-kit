@@ -1,9 +1,10 @@
-// Package openbaoinit renders the Job that initialises a hosting cluster's OpenBao once.
+// Package openbaoinit holds OpenBao's init Job and the script and declaration its setup Job runs.
 package openbaoinit
 
 import (
 	"bytes"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -20,8 +21,14 @@ import (
 var (
 	//go:embed openbao-init.yaml
 	jobTemplate string
+	//go:embed scripts/openbao-lib.sh
+	libScript string
 	//go:embed scripts/openbao-init.sh
 	initScript string
+	//go:embed scripts/openbao-setup.sh
+	setupScript string
+	//go:embed declared.json
+	declared []byte
 )
 
 var job = tmpl.Must("OpenBao's init Job", jobTemplate)
@@ -41,6 +48,51 @@ const (
 	DeployKeySecret    = "github-deploy-key"
 	DeployKeyItem      = "ssh-privatekey"
 )
+
+// The role and service account through which the setup Job logs in to keep OpenBao at the declared policies and roles.
+const (
+	SetupRole           = "cluster-setup"
+	SetupServiceAccount = "mitstack-openbao-setup"
+)
+
+// The root token an owner seals once into the cluster repository, which the setup Job replaces with one only the
+// recipient key opens, and the Secret Sealed Secrets opens it into.
+const (
+	RootTokenFile   = "cluster/openbao-root-token.yaml"
+	RootTokenSecret = "mitstack-openbao-root-token"
+	RootTokenItem   = "token"
+	// SealedToAnnotation names the SHA-256 of the DER certificate the root token was sealed to.
+	SealedToAnnotation = "mitstack.dev/sealed-to"
+	// CertificateFile is the cluster repository's copy of the Sealed Secrets certificate.
+	CertificateFile = "sealed-secrets.crt"
+)
+
+// Declared is the policies and roles OpenBao holds, and those it no longer holds, as compact JSON.
+func Declared() string {
+	var out bytes.Buffer
+	if err := json.Compact(&out, declared); err != nil {
+		panic(fmt.Sprintf("openbaoinit: declared.json is not JSON: %v", err))
+	}
+	return out.String()
+}
+
+// SetupScript is the script the setup Job runs.
+func SetupScript() string {
+	return withoutCommentLines(libScript + setupScript)
+}
+
+// withoutCommentLines drops every comment-only line after the first, since the init Job's script travels in the serving
+// server's user data, which Hetzner caps; it would drop a heredoc's line too, and none of the three scripts holds one.
+func withoutCommentLines(script string) string {
+	lines := strings.SplitAfter(script, "\n")
+	kept := []string{lines[0]}
+	for _, line := range lines[1:] {
+		if !strings.HasPrefix(strings.TrimLeft(line, " \t"), "#") {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "")
+}
 
 type Inputs struct {
 	// ToolsImage is the image built from tools/Dockerfile, by digest.
@@ -82,7 +134,8 @@ func Manifests(in Inputs) ([]byte, error) {
 		"RepositoryURL":   RepositoryURL(in.Repository),
 		"Recipient":       string(in.Recipient),
 		"KnownHosts":      in.KnownHosts,
-		"Script":          initScript,
+		"Script":          withoutCommentLines(libScript + initScript),
+		"Declared":        Declared(),
 	})
 }
 

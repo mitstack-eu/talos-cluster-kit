@@ -57,13 +57,17 @@ func NewSealedSecretsKeyPair(now time.Time) (keyPEM, certPEM []byte, err error) 
 // Seal seals value as kubeseal does in its strict scope, so only the Secret namespace/name opens it, and returns
 // the SealedSecret manifest holding it as item.
 func Seal(certPEM []byte, namespace, name, item string, value []byte) ([]byte, error) {
+	return sealAnnotated(certPEM, namespace, name, item, value, nil)
+}
+
+func sealAnnotated(certPEM []byte, namespace, name, item string, value []byte, annotations map[string]string) ([]byte, error) {
 	sealed, err := SealValue(certPEM, namespace, name, value)
 	if err != nil {
 		return nil, err
 	}
 	var s sealedSecret
 	s.APIVersion, s.Kind = "bitnami.com/v1alpha1", "SealedSecret"
-	s.Metadata.Name, s.Metadata.Namespace = name, namespace
+	s.Metadata.Name, s.Metadata.Namespace, s.Metadata.Annotations = name, namespace, annotations
 	s.Spec.EncryptedData = map[string]string{item: sealed}
 	var out bytes.Buffer
 	enc := yaml.NewEncoder(&out)

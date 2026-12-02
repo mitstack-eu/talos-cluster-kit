@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -128,6 +129,73 @@ func setYAML(t *testing.T, manifest []byte, prepare func([]byte) []byte) []map[s
 		require.NoError(t, json.Unmarshal(data, &object))
 		objects = append(objects, object)
 	}
+}
+
+// InlineFaults names each way carried, a manifest as a node configuration carries it inline, is not original without its
+// YAML comments: other objects as Talos reads them, a comment left, a block scalar's text changed or another count of
+// document separators.
+func InlineFaults(t *testing.T, original, carried []byte) []string {
+	t.Helper()
+	var faults []string
+	want, _ := TalosObjects(t, original)
+	got, _ := TalosObjects(t, carried)
+	if !reflect.DeepEqual(got, want) {
+		faults = append(faults, fmt.Sprintf("Talos reads the objects %v; want %v", got, want))
+	}
+	if comments := yamlNodes(t, carried, commentsOf); len(comments) > 0 {
+		faults = append(faults, fmt.Sprintf("YAML comments are left: %q", comments))
+	}
+	if want, got := yamlNodes(t, original, blockScalarOf), yamlNodes(t, carried, blockScalarOf); !slices.Equal(got, want) {
+		faults = append(faults, fmt.Sprintf("the block scalars read %q; want %q", got, want))
+	}
+	if want, got := separators(original), separators(carried); got != want {
+		faults = append(faults, fmt.Sprintf("%d document separators; want %d", got, want))
+	}
+	return faults
+}
+
+// yamlNodes collects what of returns for each node of each document of manifest, in order.
+func yamlNodes(t *testing.T, manifest []byte, of func(*yaml.Node) []string) []string {
+	t.Helper()
+	decoder := yaml.NewDecoder(bytes.NewReader(manifest))
+	var found []string
+	var walk func(*yaml.Node)
+	walk = func(n *yaml.Node) {
+		found = append(found, of(n)...)
+		for _, child := range n.Content {
+			walk(child)
+		}
+	}
+	for {
+		var doc yaml.Node
+		err := decoder.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			return found
+		}
+		require.NoError(t, err)
+		walk(&doc)
+	}
+}
+
+func commentsOf(n *yaml.Node) []string {
+	return slices.DeleteFunc([]string{n.HeadComment, n.LineComment, n.FootComment}, func(c string) bool { return c == "" })
+}
+
+func blockScalarOf(n *yaml.Node) []string {
+	if n.Kind == yaml.ScalarNode && n.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 {
+		return []string{n.Value}
+	}
+	return nil
+}
+
+func separators(manifest []byte) int {
+	count := 0
+	for line := range strings.Lines(string(manifest)) {
+		if line = strings.TrimRight(line, "\n"); line == "---" || strings.HasPrefix(line, "--- ") {
+			count++
+		}
+	}
+	return count
 }
 
 // Webhook is one admission webhook of an applied ValidatingWebhookConfiguration or MutatingWebhookConfiguration.

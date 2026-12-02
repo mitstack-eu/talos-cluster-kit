@@ -463,27 +463,9 @@ name: 25-mitstack-mesh-argocd
 url: https://10.0.0.2/manifests/25-mitstack-mesh-argocd.yaml
 ---
 apiVersion: v1alpha1
-kind: KubeExternalManifestConfig
-name: 57-mitstack-generate-database-peers
-url: https://10.0.0.2/manifests/57-mitstack-generate-database-peers.yaml
----
-apiVersion: v1alpha1
-kind: KubeExternalManifestConfig
-name: 60-mitstack-database-peers-access
-url: https://10.0.0.2/manifests/60-mitstack-database-peers-access.yaml
----
-apiVersion: v1alpha1
-kind: KubeExternalManifestConfig
-name: 58-mitstack-report-finished-jobs
-url: https://10.0.0.2/manifests/58-mitstack-report-finished-jobs.yaml
----
-apiVersion: v1alpha1
 kind: KubeInlineManifestConfig
 name: 28-mitstack-metadata-block
 manifest: |
-    # Keeps every pod on the pod network from Hetzner's metadata service, which
-    # serves each server's data. Default deny stays off in both directions, so
-    # this policy drops that one address and isolates nothing else.
     apiVersion: cilium.io/v2
     kind: CiliumClusterwideNetworkPolicy
     metadata:
@@ -570,8 +552,6 @@ apiVersion: v1alpha1
 kind: KubeInlineManifestConfig
 name: 12-cloudnative-pg-namespace
 manifest: |
-    # The namespace the CloudNativePG operator runs in. Its pod meets the
-    # restricted Pod Security Standard, so the namespace enforces it.
     apiVersion: v1
     kind: Namespace
     metadata:
@@ -650,8 +630,6 @@ apiVersion: v1alpha1
 kind: KubeInlineManifestConfig
 name: 15-local-path-provisioner-namespace
 manifest: |
-    # The provisioner's helper pods mount the node's user volume through hostPath to create and delete each claim's
-    # directory, and only the privileged Pod Security Standard admits a hostPath volume.
     apiVersion: v1
     kind: Namespace
     metadata:
@@ -663,7 +641,6 @@ apiVersion: v1alpha1
 kind: KubeInlineManifestConfig
 name: 24-mitstack-local-path-flows
 manifest: |
-    # local-path-storage starts from mitstack-default-deny, and this names its pods' one flow, which the helper pods share.
     apiVersion: cilium.io/v2
     kind: CiliumClusterwideNetworkPolicy
     metadata:
@@ -680,8 +657,6 @@ apiVersion: v1alpha1
 kind: KubeInlineManifestConfig
 name: 39-mitstack-strict-mtls
 manifest: |
-    # In istio-system with no selector, this is the mesh-wide policy: every pod in the mesh refuses a call that presents
-    # no workload certificate.
     apiVersion: security.istio.io/v1
     kind: PeerAuthentication
     metadata:
@@ -695,7 +670,6 @@ apiVersion: v1alpha1
 kind: KubeInlineManifestConfig
 name: 26-mitstack-mesh-cloudnative-pg
 manifest: |
-    # The API server holds no workload identity, so the operator's webhook port alone takes its calls without one.
     apiVersion: security.istio.io/v1
     kind: PeerAuthentication
     metadata:
@@ -711,8 +685,6 @@ manifest: |
         9443:
           mode: PERMISSIVE
     ---
-    # Cilium sees a mesh call only on ztunnel's port 15008, so the ports it names for an instance are kept here: Postgres on
-    # 5432, and the instance manager on 8000, beside which the node report reaches no other port.
     apiVersion: security.istio.io/v1
     kind: AuthorizationPolicy
     metadata:
@@ -729,36 +701,16 @@ manifest: |
             notPorts: ["5432", "8000"]
       - from:
         - source:
+            notPrincipals: ["cluster.local/ns/cnpg-system/sa/cloudnative-pg", "cluster.local/ns/mitstack-node/sa/mitstack-node-report"]
+        to:
+        - operation:
+            ports: ["8000"]
+      - from:
+        - source:
             principals: ["cluster.local/ns/mitstack-node/sa/mitstack-node-report"]
         to:
         - operation:
             notPorts: ["8000"]
-    ---
-    # Istio admits a call that any ALLOW policy of the instance matches, so the instance manager takes the operator and the
-    # node report here, and its own database's instances through the policy mitstack-generate-database-peers writes for them.
-    # It syncs a wave before the DENY, which no longer names who may call 8000.
-    apiVersion: security.istio.io/v1
-    kind: AuthorizationPolicy
-    metadata:
-      name: mitstack-database-instance-callers
-      namespace: istio-system
-      annotations:
-        argocd.argoproj.io/sync-wave: "-1"
-    spec:
-      selector:
-        matchLabels:
-          cnpg.io/podRole: instance
-      action: ALLOW
-      rules:
-      - to:
-        - operation:
-            ports: ["5432"]
-      - from:
-        - source:
-            principals: ["cluster.local/ns/cnpg-system/sa/cloudnative-pg", "cluster.local/ns/mitstack-node/sa/mitstack-node-report"]
-        to:
-        - operation:
-            ports: ["8000"]
 ---
 apiVersion: v1alpha1
 kind: KubeInlineManifestConfig
@@ -815,7 +767,6 @@ manifest: |
           - key: kubernetes.io/metadata.name
             operator: NotIn
             values: [kube-system, kube-public, kube-node-lease, argocd, kyverno, cnpg-system, mitstack-node, istio-system]
-      # The hosting set's own policies open only the ports the API server, outside web clients and the telemetry Collector call.
       matchConditions:
       - name: not-one-of-the-hosting-sets-own
         expression: >-
@@ -931,8 +882,6 @@ manifest: |
       - expression: "variables.containers.all(c, c.image in variables.pinnedImages || variables.registries.exists(r, c.image.startsWith(r)))"
         message: "mitstack-restrict-image-registries: every container image must come from ghcr.io/mitstack-eu/ or 839001574838.dkr.ecr.eu-central-1.amazonaws.com/, or be one of the exact images the kit pins for pods an operator starts in an app namespace: cert-manager's ACME solver, the CloudNativePG operator, its PgBouncer, its Postgres 16 image or its Barman Cloud sidecar, or the busybox image the kit pins for its helpers and kube-app-deploy's secrets-import Job runs"
     ---
-    # kubectl debug adds an ephemeral container through an update of pods/ephemeralcontainers. Kyverno extends a policy to
-    # the controllers that make pods only while it names pods alone, so this second policy judges that update.
     apiVersion: policies.kyverno.io/v1
     kind: ValidatingPolicy
     metadata:
@@ -941,7 +890,6 @@ manifest: |
         mitstack.dev/standard: CIS Kubernetes Benchmark 5.5.1
     spec:
       validationActions: [Deny]
-      # A background scan would list pods/ephemeralcontainers, which the API serves no list of, and leave the policy not ready.
       evaluation:
         background:
           enabled: false
@@ -1000,8 +948,6 @@ manifest: |
       - expression: "variables.containers.all(c, c.image.matches('@sha256:[a-f0-9]{64}$'))"
         message: "mitstack-require-image-digest: every container, init container and ephemeral container must name its image by its sha256 digest, so a moved tag never changes what runs"
     ---
-    # kubectl debug adds an ephemeral container through an update of pods/ephemeralcontainers. Kyverno extends a policy to
-    # the controllers that make pods only while it names pods alone, so this second policy judges that update.
     apiVersion: policies.kyverno.io/v1
     kind: ValidatingPolicy
     metadata:
@@ -1010,7 +956,6 @@ manifest: |
         mitstack.dev/standard: NSA and CISA Kubernetes Hardening Guide
     spec:
       validationActions: [Deny]
-      # A background scan would list pods/ephemeralcontainers, which the API serves no list of, and leave the policy not ready.
       evaluation:
         background:
           enabled: false
@@ -1036,10 +981,6 @@ apiVersion: v1alpha1
 kind: KubeInlineManifestConfig
 name: 08-mitstack-node-logs
 manifest: |
-    # The node-local OpenTelemetry Collector. Talos sends its service and kernel
-    # logs over plain TCP to the loopback address, where this Collector listens on
-    # the host network, so the plain leg never leaves the machine. The Collector
-    # exports over OTLP with TLS, verifying the receiver against the CA below.
     apiVersion: v1
     kind: ConfigMap
     metadata:
@@ -1081,7 +1022,7 @@ manifest: |
               receivers: [tcplog/service, tcplog/kernel]
               processors: [batch]
               exporters: [otlp_grpc]
-    # Talos trims each document before it decodes it, so this line keeps the value above whole.
+    ...
     ---
     apiVersion: apps/v1
     kind: DaemonSet

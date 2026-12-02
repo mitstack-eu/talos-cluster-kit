@@ -147,6 +147,133 @@ func TestRender_WithNoLogReceiverLeavesOutTheCollectorAndBothLogSinksAndNothingE
 	assert.Equal(t, withoutLogParts(testutil.Documents(t, withReceiver)), testutil.Documents(t, got))
 }
 
+const commentedManifest = `# The objects below are a fixture.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: script # the name a Job mounts
+  annotations:
+    link: https://example.com/docs#fragment
+    colour: '#ff0000'
+    quoted: "a # b"
+    flow: ["--flag=#1", 'it''s # here'] # a flow sequence
+data:
+  run.sh: | # the script
+    #!/bin/sh
+    # shellcheck disable=SC2086
+    echo $ARGS # not a YAML comment
+
+  # A comment less indented than the script ends it.
+  folded: >-
+    one
+    # two
+---
+# A document of comments alone.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: last
+data:
+  config.yaml: |
+    key: value
+# Talos trims each document, so this line keeps the value above whole.
+`
+
+const uncommentedManifest = `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: script
+  annotations:
+    link: https://example.com/docs#fragment
+    colour: '#ff0000'
+    quoted: "a # b"
+    flow: ["--flag=#1", 'it''s # here']
+data:
+  run.sh: |
+    #!/bin/sh
+    # shellcheck disable=SC2086
+    echo $ARGS # not a YAML comment
+
+  folded: >-
+    one
+    # two
+---
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: last
+data:
+  config.yaml: |
+    key: value
+...
+`
+
+func TestInlineManifests_CarriesAManifestWithoutItsYAMLCommentsAndKeepsEveryValueScriptLineAndSeparator(t *testing.T) {
+	manifest := components.Manifest{Name: "mitstack-metadata-block", Path: "commented.yaml", Bytes: []byte(commentedManifest)}
+
+	config, err := nodeconfig.InlineManifests([]components.Manifest{manifest})
+
+	require.NoError(t, err)
+	docs := testutil.Kind(testutil.Documents(t, config), "KubeInlineManifestConfig")
+	require.Len(t, docs, 1, "the inline manifest documents")
+	carried := docs[0]["manifest"].(string)
+	assert.Equal(t, uncommentedManifest, carried, "the manifest a node carries")
+	assert.Empty(t, testutil.InlineFaults(t, manifest.Bytes, []byte(carried)), "the manifest a node carries")
+}
+
+func TestInlineManifests_CarriesEachYAMLFormWithoutItsCommentsAndWithTheSameValues(t *testing.T) {
+	for name, form := range map[string]string{
+		"a block scalar on the line after its key":              "key:\n  |\n  # c\n  text\nz: 1\n",
+		"a tag before a key":                                    "!!str t2: |+2 # header\n  # c\n  text\nz: 1\n",
+		"a kept block scalar with a blank line after a comment": "a: |+\n  x\n# c\n\nb: 1\n",
+		"CRLF line endings":                                     "a: 1 # c\r\nb: |\r\n  x\r\n# c\r\n",
+		"a JSON-style flow mapping":                             "a: {\"k\":\"v # c\"}\nb: 1\n",
+		"a plain scalar whose next line opens with a quote":     "a: foo\n  'til end\nb: 'x # y'\n",
+		"a comment between a block scalar's key and its text":   "a:\n  b: |\n      x\n    # c\n  z: 1\n",
+		"a kept block scalar with no text before a comment":     "a: |+\n# c\n\nb: 1\n",
+		"a kept sequence entry with no text before a comment":   "b:\n  - |+2\n   # c\n\n  - m: 1\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			manifest := components.Manifest{Name: "mitstack-metadata-block", Path: "form.yaml", Bytes: []byte(form)}
+			config, err := nodeconfig.InlineManifests([]components.Manifest{manifest})
+			require.NoError(t, err)
+			carried := testutil.Kind(testutil.Documents(t, config), "KubeInlineManifestConfig")[0]["manifest"].(string)
+			assert.Empty(t, testutil.InlineFaults(t, manifest.Bytes, []byte(carried)))
+		})
+	}
+}
+
+func TestCarried_CarriesTheManifestWholeWhenItsStrippedTextDecodesToAnythingElse(t *testing.T) {
+	manifest, right := "a: 1 # c\n---\nb: |\n  # kept\n", "a: 1\n---\nb: |\n  # kept\n"
+	for name, stripped := range map[string]string{"another value": "a: 1\n---\nb: |\n", "one document fewer": "a: 1\n", "text that is no YAML": "a: [1\n"} {
+		assert.Equal(t, manifest, nodeconfig.Carried(manifest, func(string) string { return stripped }), name)
+	}
+	assert.Equal(t, right, nodeconfig.Carried(manifest, func(string) string { return right }), "a strip that keeps every value")
+}
+
+func TestRender_CarriesEachInlineManifestAndTheLogCollectorWithoutYAMLCommentsAsTalosReadsTheirFiles(t *testing.T) {
+	cluster := testutil.NewCluster(t)
+	collector, err := components.LogCollector(cluster.Logs)
+	require.NoError(t, err)
+	original := map[string][]byte{}
+	for _, m := range slices.Concat(cluster.Components.Inline, []components.Manifest{collector}) {
+		original[m.TalosName()] = m.Bytes
+	}
+
+	config, err := nodeconfig.Render(cluster, nodeconfig.Node{})
+
+	require.NoError(t, err)
+	docs := testutil.Kind(testutil.Documents(t, config), "KubeInlineManifestConfig")
+	require.Len(t, docs, len(original), "the inline manifest documents")
+	for _, doc := range docs {
+		name := doc["name"].(string)
+		require.Contains(t, original, name, "the inline manifests the cluster names")
+		assert.Empty(t, testutil.InlineFaults(t, original[name], []byte(doc["manifest"].(string))), "the inline manifest %s", name)
+	}
+}
+
 // withoutLogParts drops the service log destination, the kernel log sink and the Collector's manifest.
 func withoutLogParts(docs []map[string]any) []map[string]any {
 	var kept []map[string]any

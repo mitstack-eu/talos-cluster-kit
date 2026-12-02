@@ -863,8 +863,8 @@ therefore ignores each rule a fixture breaks, on a path that names that
 fixture alone. A rule Snyk adds later shows in the fixtures too, until `.snyk`
 lists it.
 
-A component's finding is skipped only when no value of its chart narrows the
-right and an upstream document says the component needs it. Its ignore names
+A component's finding is skipped only when no value of its chart can narrow the
+right on the kit's clusters and an upstream document says what needs it. Its ignore names
 one finding, by the document's number in the file and the place inside that
 document, so a new finding in the same file still shows. A render that adds or
 removes a document moves those numbers. An ignore then names another document,
@@ -879,7 +879,7 @@ correct `.snyk` before a release.
 | ztunnel | `SYS_ADMIN` in `istio-proxy` | [Istio's security model](https://istio.io/latest/docs/ops/deployment/security-model/#ztunnel) |
 | cert-manager | Secrets in every namespace, in six ClusterRoles, and the pods that solve an HTTP-01 challenge | [Its threat model](https://cert-manager.io/docs/devops-tips/threat-modelling/), [how its CA injector reads Secrets](https://cert-manager.io/docs/concepts/ca-injector/) and [how it solves an HTTP-01 challenge](https://cert-manager.io/docs/configuration/acme/http01/) |
 | external-secrets | Secrets in every namespace | [Its security best practices](https://external-secrets.io/latest/guides/security-best-practices/) |
-| sealed-secrets | Secrets in every namespace | [How one controller serves several namespaces](https://github.com/bitnami/sealed-secrets/blob/v0.40.0/README.md#how-to-use-one-controller-for-a-subset-of-namespaces) |
+| sealed-secrets | Secrets in every namespace | [How it watches every namespace or a fixed list](https://github.com/bitnami/sealed-secrets/blob/v0.40.0/README.md#how-to-manage-sealedsecrets-across-the-cluster-or-specific-namespaces) |
 | Traefik | Reads Secrets in every namespace, for TLS certificates | [Its certificates in Kubernetes](https://doc.traefik.io/traefik/reference/routing-configuration/kubernetes/ingress/#certificates-management) |
 | CloudNativePG | Secrets in every namespace | [Its security page](https://cloudnative-pg.io/docs/1.30/security) |
 

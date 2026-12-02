@@ -113,11 +113,11 @@ ignore:
     - 'components/cloudnative-pg/manifest.yaml > [DocId: 14] > rules[3] > resources':
         reason: *cloudnative-pg-secrets
     - 'components/external-secrets/external-secrets.yaml > [DocId: 28] > rules[7] > resources':
-        reason: &external-secrets 'The operator reads and writes Secrets across all namespaces: https://external-secrets.io/latest/guides/security-best-practices/'
+        reason: &external-secrets 'The operator serves every namespace or one fixed at its install, and an app''s namespace is created later: https://external-secrets.io/latest/guides/security-best-practices/'
     - 'components/external-secrets/manifest.yaml > [DocId: 28] > rules[7] > resources':
         reason: *external-secrets
     - 'components/sealed-secrets/sealed-secrets.yaml > [DocId: 2] > rules[2] > resources':
-        reason: &sealed-secrets 'The controller manages Secrets in each namespace it serves, which a role must grant: https://github.com/bitnami/sealed-secrets/blob/v0.40.0/README.md#how-to-use-one-controller-for-a-subset-of-namespaces'
+        reason: &sealed-secrets 'The controller watches every namespace or a list fixed at its start, and an app''s namespace is created later: https://github.com/bitnami/sealed-secrets/blob/v0.40.0/README.md#how-to-manage-sealedsecrets-across-the-cluster-or-specific-namespaces'
     - 'components/sealed-secrets/manifest.yaml > [DocId: 2] > rules[2] > resources':
         reason: *sealed-secrets
     - 'components/traefik/traefik.yaml > [DocId: 52] > rules[3] > resources':

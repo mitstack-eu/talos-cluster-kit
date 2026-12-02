@@ -497,7 +497,6 @@ func TestSnykPolicy_EachIgnoreOfADocumentPointsAtTheObjectItWasWrittenFor(t *tes
 			metadata, _ := object.Metadata.(map[string]any)
 			objects[fmt.Sprintf("%s > [DocId: %d]", file, id)] = fmt.Sprint(object.Kind, " ", metadata["name"])
 		}
-		delete(files, file)
 	}
 
 	for _, ignores := range policy.Ignore {

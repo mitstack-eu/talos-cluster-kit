@@ -36,8 +36,23 @@ const cordonTaint = "node.kubernetes.io/unschedulable"
 // runnerReportSource names what a runner cluster's node report adds to any other's, its watcher among it.
 const runnerReportSource = "report with runners"
 
+// sharedManifests is what renderedManifests renders once for the process and hands out only as copies.
+var sharedManifests map[string][]byte
+
 // renderedManifests is every manifest the kit renders, by the name of what renders it.
 func renderedManifests(t *testing.T) map[string][]byte {
+	t.Helper()
+	if sharedManifests == nil {
+		sharedManifests = renderManifests(t)
+	}
+	out := make(map[string][]byte, len(sharedManifests))
+	for source, manifest := range sharedManifests {
+		out[source] = bytes.Clone(manifest)
+	}
+	return out
+}
+
+func renderManifests(t *testing.T) map[string][]byte {
 	t.Helper()
 	out := map[string][]byte{}
 	addSet := func(prefix string, set components.Set) {
@@ -228,20 +243,18 @@ func toleratesControlPlane(spec map[string]any) bool {
 func TestManifests_EveryPodThatSelectsControlPlaneNodesToleratesTheirNoScheduleTaint(t *testing.T) {
 	var selecting []string
 
-	for source, manifest := range renderedManifests(t) {
-		for _, doc := range testutil.Documents(t, manifest) {
-			found := map[string]map[string]any{}
-			podSpecs(doc, "", found)
-			for path, spec := range found {
-				selector, _ := spec["nodeSelector"].(map[string]any)
-				if _, ok := selector[controlPlaneRole]; !ok {
-					continue
-				}
-				where := fmt.Sprintf("%s: %v %v%s", source, doc["kind"], testutil.Field(t, doc, "metadata", "name"), path)
-				selecting = append(selecting, where)
-				assert.True(t, toleratesControlPlane(spec),
-					"%s selects control-plane nodes but tolerates no %s:NoSchedule, so it never schedules on a cluster that keeps apps on its workers", where, controlPlaneRole)
+	for _, d := range renderedDocs(t) {
+		found := map[string]map[string]any{}
+		podSpecs(d.doc, "", found)
+		for path, spec := range found {
+			selector, _ := spec["nodeSelector"].(map[string]any)
+			if _, ok := selector[controlPlaneRole]; !ok {
+				continue
 			}
+			where := fmt.Sprintf("%s: %v %v%s", d.source, d.doc["kind"], testutil.Field(t, d.doc, "metadata", "name"), path)
+			selecting = append(selecting, where)
+			assert.True(t, toleratesControlPlane(spec),
+				"%s selects control-plane nodes but tolerates no %s:NoSchedule, so it never schedules on a cluster that keeps apps on its workers", where, controlPlaneRole)
 		}
 	}
 

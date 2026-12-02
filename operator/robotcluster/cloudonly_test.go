@@ -69,6 +69,7 @@ func TestCloudOnlyCluster_BuildsTheWorkerImageAndOnePoolWorkerTheIngressTargetsW
 }
 
 func TestCloudOnlyCluster_OfAnOperatorsOwnConfigSettlesOnTheFakesUnderItsBlockID(t *testing.T) {
+	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly, robotclustertest.WithOperator(robotcluster.Config{
 		Block: "test-runner-cluster", Boundary: "test-boundary", InstallWorker: installNothing, DeclaredSize: 1, DedicatedServerOptional: true,
 	}))
@@ -85,6 +86,7 @@ func TestCloudOnlyCluster_OfAnOperatorsOwnConfigSettlesOnTheFakesUnderItsBlockID
 }
 
 func TestCloudOnlyCluster_OfAnOperatorNamingItsClusterTypeReportsAndObservesTheClusterUnderThatName(t *testing.T) {
+	t.Parallel()
 	const runnerCluster = "github.runner-cluster"
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly, robotclustertest.WithOperator(robotcluster.Config{
 		Block: "test-runner-cluster", Boundary: "test-boundary", InstallWorker: installNothing, DeclaredSize: 1, DedicatedServerOptional: true,
@@ -109,6 +111,7 @@ func TestCloudOnlyCluster_OfAnOperatorNamingItsClusterTypeReportsAndObservesTheC
 }
 
 func TestCloudOnlyCluster_ReadsItsRobotResourcesAbsentWithNoRobotCall(t *testing.T) {
+	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
 	_, err := e.Settle()
 	require.NoError(t, err)
@@ -122,6 +125,7 @@ func TestCloudOnlyCluster_ReadsItsRobotResourcesAbsentWithNoRobotCall(t *testing
 }
 
 func TestCloudOnlyCluster_BuildsAndIsRemovedOnAConnectionWithNoRobotLogin(t *testing.T) {
+	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly, noRobotLogin)
 
 	obs, err := e.Settle()
@@ -134,6 +138,7 @@ func TestCloudOnlyCluster_BuildsAndIsRemovedOnAConnectionWithNoRobotLogin(t *tes
 }
 
 func TestCloudOnlyCluster_RemovalDeletesEveryCloudResourceAndTheRepositoryWithNoRobotCall(t *testing.T) {
+	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
 	_, err := e.Settle()
 	require.NoError(t, err)
@@ -148,6 +153,7 @@ func TestCloudOnlyCluster_RemovalDeletesEveryCloudResourceAndTheRepositoryWithNo
 }
 
 func TestCloudOnlyCluster_CreatesAPoolWorkerBackUpToTheMinimumOnceOneIsDeletedOutsideMitstack(t *testing.T) {
+	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
 	_, err := e.Settle()
 	require.NoError(t, err)
@@ -165,6 +171,7 @@ func TestCloudOnlyCluster_CreatesAPoolWorkerBackUpToTheMinimumOnceOneIsDeletedOu
 }
 
 func TestCloudOnlyCluster_FailsNamingTheWorkerImageBuildAndIsRemovedWithEveryServerItMade(t *testing.T) {
+	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
 	e.WorkerBuildHangs = true
 
@@ -178,11 +185,13 @@ func TestCloudOnlyCluster_FailsNamingTheWorkerImageBuildAndIsRemovedWithEverySer
 }
 
 func TestCloudOnlyRequest_WithNoSteadyPoolWorkerIsRefusedNamingCloudPoolMinBeforeAnyChange(t *testing.T) {
+	t.Parallel()
 	for name, params := range map[string]map[string]string{
 		"a pool of 0 to 4": {"cloudPoolMin": "0"},
 		"no pool":          {"cloudPoolServerTypes": "", "cloudPoolLocations": "", "cloudPoolMin": "", "cloudPoolMax": "", "cloudPoolIdleMinutes": ""},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			e := robotclustertest.New(t, cloudOnlySub, cloudOnly, robotclustertest.WithParams(params))
 
 			ensureErr := e.Cluster.Ensure(context.Background(), e.Desired())
@@ -200,6 +209,7 @@ func TestCloudOnlyRequest_WithNoSteadyPoolWorkerIsRefusedNamingCloudPoolMinBefor
 }
 
 func TestDedicatedServerRequired_RefusesARequestNamingNoServerWithTodaysMessage(t *testing.T) {
+	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly, func(e *robotclustertest.Env) { e.Config.DedicatedServerOptional = false })
 
 	err := e.Cluster.Ensure(context.Background(), e.Desired())
@@ -215,6 +225,7 @@ func TestDedicatedServerCluster_OnAnOperatorWithTheServerOptionalTakesTheSameGol
 }
 
 func TestCloudOnlyRequest_OnAClusterBuiltOnADedicatedServerIsRefusedAndLeavesTheServerInPlace(t *testing.T) {
+	t.Parallel()
 	e := robotclustertest.New(t, productionSub, robotclustertest.WithParams(map[string]string{
 		robotcluster.ParamRobotServer: fmt.Sprint(productionServer), "serverType": "cx23,cpx22,cpx32",
 		"cloudPoolServerTypes": "cpx32", "cloudPoolLocations": "fsn1", "cloudPoolMin": "1", "cloudPoolMax": "1",
@@ -239,6 +250,7 @@ func TestCloudOnlyRequest_OnAClusterBuiltOnADedicatedServerIsRefusedAndLeavesThe
 }
 
 func TestCloudOnlyCluster_HasEveryComponentApplicationSyncedWithItsObjectsAppliedAtTheRootApplicationsHTTPSAddress(t *testing.T) {
+	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
 
 	obs, err := e.Settle()
@@ -254,6 +266,7 @@ func TestCloudOnlyCluster_HasEveryComponentApplicationSyncedWithItsObjectsApplie
 }
 
 func TestCloudOnlyCluster_UpgradeMovesEveryComponentApplicationAtTheSSHAddressToTheRootApplicationsAddressInOneCommit(t *testing.T) {
+	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
 	_, err := e.Settle()
 	require.NoError(t, err)

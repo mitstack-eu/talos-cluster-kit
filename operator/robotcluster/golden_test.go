@@ -97,6 +97,7 @@ func TestDedicatedServerCluster_WithProductionsSetSizeCloudPoolKeepsItsMemberSte
 }
 
 func TestDedicatedServerClusterWithACloudPool_TargetsTheRobotWorkerAndThePoolsWorkersFromItsIngressLoadBalancer(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name           string
 		min, max, idle string
@@ -106,6 +107,7 @@ func TestDedicatedServerClusterWithACloudPool_TargetsTheRobotWorkerAndThePoolsWo
 		{name: "a Cloud pool scaled to no member reads no load balancer problem", min: "0", max: "1", idle: "15"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			e := robotclustertest.New(t, productionSub, robotclustertest.WithParams(map[string]string{
 				robotcluster.ParamRobotServer: fmt.Sprint(productionServer), "serverType": "cx23,cpx22,cpx32",
 				"cloudPoolServerTypes": "cpx32", "cloudPoolLocations": "fsn1",
@@ -128,6 +130,7 @@ func TestDedicatedServerClusterWithACloudPool_TargetsTheRobotWorkerAndThePoolsWo
 }
 
 func TestCloudOnlyCluster_WithNoGatewayEgressPortsBuildsTheGatewayFirewallAndListLabelItsGoldenRecords(t *testing.T) {
+	t.Parallel()
 	e, gw := settledGateway(t)
 	cloudConfig := robotclustertest.GatewayCloudConfig(t, e.Cloud.UserData[gw.ID])
 

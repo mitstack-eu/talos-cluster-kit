@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/mail"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -50,11 +51,12 @@ const (
 	// Block is the block id a cluster gets unless the test hands the harness an operator's own Config.
 	Block = "test-robot-cluster"
 	// App is the app the request names, whose cluster repository is Owner's App-cluster.
-	App          = "shop"
-	Owner        = "acme"
+	App   = "shop"
+	Owner = "acme"
+	// Egress is the operator's own public address, which its environment holds as robotcluster.EgressEnv.
+	Egress       = "198.51.100.7"
 	hetznerToken = "hetzner-token-for-tests"
 	githubToken  = "github-token-for-tests"
-	egress       = "198.51.100.7"
 	// rounds bounds the subscribes a cluster gets to read present, each a minute after the last.
 	rounds = 240
 	// TalosSecretsFile is the file the Talos secrets CronJobs of a cluster that hosts the platform commit, and
@@ -152,7 +154,10 @@ func New(t *testing.T, sub string, opts ...Option) *Env {
 	e.Robot = robottest.New(t)
 	e.GitHub = newGitHub(t)
 	e.Argo = testutil.BuildCluster(t, components.HostingPolicies()[0].Bytes)
-	t.Setenv(robotcluster.EgressEnv, egress)
+	// t.Setenv panics in a parallel test, so a package that runs New in parallel sets the address in its TestMain.
+	if os.Getenv(robotcluster.EgressEnv) != Egress {
+		t.Setenv(robotcluster.EgressEnv, Egress)
+	}
 	e.Config = e.faked(robotcluster.Config{Block: Block, Boundary: "test-boundary", InstallWorker: e.install, DeclaredSize: 3})
 	for _, opt := range opts {
 		opt(e)

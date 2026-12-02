@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -31,6 +32,14 @@ import (
 )
 
 const testBlock = "test-robot-cluster"
+
+// TestMain sets the operator's egress address for the whole process, since a parallel test may not set its environment.
+func TestMain(m *testing.M) {
+	if err := os.Setenv(robotcluster.EgressEnv, robotclustertest.Egress); err != nil {
+		panic(err)
+	}
+	m.Run()
+}
 
 func installNothing(context.Context, robotcluster.WorkerInstall) error { return nil }
 
@@ -270,6 +279,7 @@ func rolledOutObjects(t *testing.T, e *robotclustertest.Env) []string {
 }
 
 func TestConfig_RunnersPutsTheRunnerServicesInTheReleaseTheClusterRollsOutAndAConfigWithoutRunnersPutsNone(t *testing.T) {
+	t.Parallel()
 	runnerObjects := []string{"AutoscalingRunnerSet mitstack-ci", "CronJob mitstack-runner-lease", "Secret mitstack-runner-token"}
 	for _, tc := range []struct {
 		name    string
@@ -280,6 +290,7 @@ func TestConfig_RunnersPutsTheRunnerServicesInTheReleaseTheClusterRollsOutAndACo
 		{"a Config without Runners rolls out no runner object", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			e := robotclustertest.New(t, cloudOnlySub, cloudOnly, withRunners(tc.runners))
 
 			obs, err := e.Settle()
@@ -330,6 +341,7 @@ func settledRunners(t *testing.T, opts ...robotclustertest.Option) *robotcluster
 }
 
 func TestConfig_RunnersScaleSetsTakeTheirMaximaFromThePublishedRoomOfThePoolsTypesAndTheObserveNamesATypeThatHoldsNoSmallJob(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		pool      robotclustertest.Option
@@ -348,6 +360,7 @@ func TestConfig_RunnersScaleSetsTakeTheirMaximaFromThePublishedRoomOfThePoolsTyp
 			map[string]int{"mitstack-ci": 40, "mitstack-ci-medium": 40, "mitstack-ci-large": 20}, "cpx22"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			e := settledRunners(t, tc.pool)
 
 			maxima := scaleSetMaxima(t, e)
@@ -380,6 +393,7 @@ func roomless(d contract.Desired) (*components.RunnerInputs, error) {
 }
 
 func TestConfig_RunnersThatSetNoRoomRenderTheSmallScaleSetFromTheCloudPoolsRoomWhileNoNodeReportHasArrived(t *testing.T) {
+	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly, cloudPoolOf("cx43", 20), withRunners(roomless))
 	obs, err := e.Settle()
 	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
@@ -392,6 +406,7 @@ func TestConfig_RunnersThatSetNoRoomRenderTheSmallScaleSetFromTheCloudPoolsRoomW
 }
 
 func TestConfig_RunnersABlockReturnsAsOneSharedValueKeepTheRoomTheBlockSetWhileTheClusterRendersItsServersRoom(t *testing.T) {
+	t.Parallel()
 	shared, err := sharedPool(contract.Desired{})
 	require.NoError(t, err)
 
@@ -402,6 +417,7 @@ func TestConfig_RunnersABlockReturnsAsOneSharedValueKeepTheRoomTheBlockSetWhileT
 }
 
 func TestConfig_RunnersKeepEachMaximumWhileHetznerSellsAListedTypeNowhereAndTheObserveFailsOnlyForASizeNoTypeOnSaleHolds(t *testing.T) {
+	t.Parallel()
 	e := settledRunners(t, cloudPoolOf("cpx32,cx43,cx53", 20))
 	members := e.ByRole(pools.RoleCloudWorker)
 	require.Len(t, members, 1, "the Cloud pool's one steady member")
@@ -443,6 +459,7 @@ func reportMeasuring(e *robotclustertest.Env, member string, allocatable map[str
 }
 
 func TestConfig_RunnersScaleSetsTakeTheRoomANodeReportMeasuresOfAPoolMemberAndTheObserveReadsThatRoomRolledOut(t *testing.T) {
+	t.Parallel()
 	e := settledRunners(t, cloudPoolOf("cx43", 20))
 	members := e.ByRole(pools.RoleCloudWorker)
 	require.Len(t, members, 1, "the Cloud pool's one steady member")
@@ -467,6 +484,7 @@ func withGatewayEgressPorts(ports []int) robotclustertest.Option {
 var forwardedToEveryAddress = regexp.MustCompile(`(?m)^ +ip saddr 10\.0\.0\.0/16 tcp dport \{ ([^}]*) \} accept$`)
 
 func TestConfig_GatewayEgressPortsForwardsPort80ToEveryOutsideAddressBesideHTTPSAndAConfigWithoutThemForwardsHTTPSAlone(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		ports []int
@@ -476,6 +494,7 @@ func TestConfig_GatewayEgressPortsForwardsPort80ToEveryOutsideAddressBesideHTTPS
 		{"a Config naming no ports forwards 443 alone", nil, []string{"443"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			e, gw := settledGateway(t, withGatewayEgressPorts(tc.ports))
 
 			rules := forwardedToEveryAddress.FindAllStringSubmatch(robotclustertest.GatewayCloudConfig(t, e.Cloud.UserData[gw.ID]), -1)
@@ -498,6 +517,7 @@ func awaitsRelease(t *testing.T, e *robotclustertest.Env) bool {
 }
 
 func TestConfig_GatewayEgressPortsBeyondHTTPSChangeTheGatewayListLabelTheSubscribeWritesAndTheObserveReads(t *testing.T) {
+	t.Parallel()
 	_, unsetGateway := settledGateway(t)
 	opened, openedGateway := settledGateway(t, withGatewayEgressPorts([]int{80, 443}))
 
@@ -513,6 +533,7 @@ func TestConfig_GatewayEgressPortsBeyondHTTPSChangeTheGatewayListLabelTheSubscri
 }
 
 func TestConfig_GatewayEgressPortsBeyondHTTPSNamedAfterTheSubscribeMakeTheObserveReadItsGatewayAsStale(t *testing.T) {
+	t.Parallel()
 	e, _ := settledGateway(t)
 	require.False(t, awaitsRelease(t, e), "the observe reads the gateway built with no ports as current")
 
@@ -542,6 +563,7 @@ func settledThenRunnersUnnamed(t *testing.T) *robotclustertest.Env {
 }
 
 func TestConfig_RunnersThatFailsRefusesTheUpgradeBeforeAnyChangeAndTheObserveReadsUnknownNamingWhy(t *testing.T) {
+	t.Parallel()
 	e := settledThenRunnersUnnamed(t)
 	writes := e.Cloud.Writes()
 
@@ -555,6 +577,7 @@ func TestConfig_RunnersThatFailsRefusesTheUpgradeBeforeAnyChangeAndTheObserveRea
 }
 
 func TestDelete_ACloudOnlyClusterWhoseRunnersCannotBeNamedIsDeletedAndReadsAbsent(t *testing.T) {
+	t.Parallel()
 	e := settledThenRunnersUnnamed(t)
 
 	err := e.Delete()
@@ -570,6 +593,7 @@ const kitToolsSigner = "ghcr.io/mitstack-eu/talos-cluster-kit-tools|https://toke
 var signaturePolicyObjects = []string{"ImageValidatingPolicy mitstack-verify-image-signatures", "CiliumClusterwideNetworkPolicy mitstack-kyverno-egress"}
 
 func TestEnsure_AnUpgradeNamingASignerListRollsOutItsSignaturePolicyAndOneEmptyingItTakesThePolicyOut(t *testing.T) {
+	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
 	obs, err := e.Settle()
 	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
@@ -590,6 +614,7 @@ func TestEnsure_AnUpgradeNamingASignerListRollsOutItsSignaturePolicyAndOneEmptyi
 }
 
 func TestEnsure_RefusesASignerListThePolicyCannotHoldBeforeAnyChangeAndTheObserveReadsUnknownNamingIt(t *testing.T) {
+	t.Parallel()
 	const ecr = "123456789012.dkr.ecr.eu-central-1.amazonaws.com/shop-api|https://token.actions.githubusercontent.com|https://github.com/acme/shop/.github/workflows/build.yml@refs/heads/main"
 	tests := []struct{ name, signers, names string }{
 		{"an entry with no subject", "ghcr.io/acme/shop|https://token.actions.githubusercontent.com", "holds 2 fields"},
@@ -602,6 +627,7 @@ func TestEnsure_RefusesASignerListThePolicyCannotHoldBeforeAnyChangeAndTheObserv
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
 			obs, err := e.Settle()
 			require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)

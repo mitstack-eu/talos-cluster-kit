@@ -3419,6 +3419,16 @@ with each kind of certificate.
 `TestAPIServer_TheApproverApprovesANodesOwnServingRequestAndLeavesOneNamingAnotherNodeOrFromNoNodeUnapproved`
 in `apiserver_test.go` runs the approver's image against a real API server.
 
+A running cluster takes this from kit release 0.173.0 at its next Update. A
+kubelet whose request is not yet approved serves no certificate at all, and the
+block rolls out the first zone's nodes once the cluster repository holds every
+component, without waiting for the approver to run. So for a short while the
+first zone's kubelets may serve no certificate. During that time `kubectl
+logs`, `exec` and `port-forward` fail on those nodes, and the Collector reads
+no kubelet there. The gate after the first zone waits until every component's
+Application is Healthy and Synced, the approver's included, so no later zone
+starts before the approver runs. The kit's tests do not measure that window.
+
 ### What the cluster copy scrapes
 
 The cluster copy also scrapes two Prometheus endpoints, which means it reads

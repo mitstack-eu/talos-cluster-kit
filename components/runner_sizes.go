@@ -17,12 +17,21 @@ type RunnerSize struct {
 
 // The runner container of each size asks for whole cores, so the static CPU manager keeps them for it alone.
 var (
-	SmallRunner = RunnerSize{Name: "small",
-		runner: containerSize{CPU: "2000m", Memory: "3072Mi"}, dind: containerSize{CPU: "1400m", Memory: "3072Mi"}}
-	MediumRunner = RunnerSize{Name: "medium",
-		runner: containerSize{CPU: "3000m", Memory: "5120Mi"}, dind: containerSize{CPU: "450m", Memory: "1024Mi"}}
-	LargeRunner = RunnerSize{Name: "large",
-		runner: containerSize{CPU: "7000m", Memory: "12288Mi"}, dind: containerSize{CPU: "450m", Memory: "1024Mi"}}
+	SmallRunner = RunnerSize{
+		Name:   "small",
+		runner: containerSize{CPU: "2000m", Memory: "3072Mi"},
+		dind:   containerSize{CPU: "1400m", Memory: "3072Mi"},
+	}
+	MediumRunner = RunnerSize{
+		Name:   "medium",
+		runner: containerSize{CPU: "3000m", Memory: "5120Mi"},
+		dind:   containerSize{CPU: "450m", Memory: "1024Mi"},
+	}
+	LargeRunner = RunnerSize{
+		Name:   "large",
+		runner: containerSize{CPU: "7000m", Memory: "12288Mi"},
+		dind:   containerSize{CPU: "450m", Memory: "1024Mi"},
+	}
 )
 
 // RunnerSizes are the sizes in the order their scale sets render, the small one first.

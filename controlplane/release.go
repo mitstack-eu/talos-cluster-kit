@@ -19,9 +19,10 @@ var ErrNoIngressAddress = errors.New("the release's Traefik has no ingress addre
 // Application, through which the carriage runs, with the credentials rendered without the enrolment token, Traefik
 // publishing the address st holds for the ingress load balancer and the labeller naming each Cloud pool worker st
 // holds, plus what the build cannot apply: the telemetry Collector of a plane that names a backend, Talos's CoreDNS
-// spread over the plane's node locations, the database operators spread over the zones their pods may run in, the
-// Talos secrets CronJobs of a plane that hosts the platform, the snapshot Jobs of a plane that names a backup bucket, and
-// the Job keeping a hosting plane's OpenBao at its declared policies and roles.
+// spread over the plane's node locations, the database operators spread over the zones their pods may run in,
+// istiod's copies over the nodes it may run on, the Talos secrets CronJobs of a plane that hosts the platform, the
+// snapshot Jobs of a plane that names a backup bucket, and the Job keeping a hosting plane's OpenBao at its declared
+// policies and roles.
 func (p Plane) Release(st State) (rollout.Release, error) {
 	address, _ := p.repositoryAccess()
 	if address == "" {
@@ -38,7 +39,11 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 	if set, err = publishingIngress(set, st); err != nil {
 		return rollout.Release{}, err
 	}
-	if set, err = set.DatabaseOperatorsAcrossZones(p.podZones(st.Servers[RoleCloudWorker])); err != nil {
+	nodes := p.podNodes(st.Servers[RoleCloudWorker])
+	if set, err = set.DatabaseOperatorsAcrossZones(podZones(nodes)); err != nil {
+		return rollout.Release{}, err
+	}
+	if set, err = set.IstiodAcrossNodes(len(nodes)); err != nil {
 		return rollout.Release{}, err
 	}
 	own, _, err := p.ownComponents("", st.Servers[RoleCloudWorker])
@@ -78,20 +83,29 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 	}, nil
 }
 
-// podZones are the locations of the nodes a kit pod without a toleration may run on, the control-plane nodes unless
-// AppsOnWorkers taints them and each running Cloud pool worker but a burst member, since a zone counted without a node a
-// pod may use would leave the second replica Pending.
-func (p Plane) podZones(poolWorkers []Server) []string {
-	var zones []string
+// podNodes holds the location of each node a kit pod without a toleration may run on: the control-plane nodes unless
+// AppsOnWorkers taints them, each worker outside Hetzner Cloud, whose location the plane does not hold and so is empty,
+// and each running Cloud pool worker but a burst member, since a node counted that a pod may not use would leave a
+// second replica Pending.
+func (p Plane) podNodes(poolWorkers []Server) []string {
+	var nodes []string
 	if !p.AppsOnWorkers {
-		zones = p.NodeLocations()
+		nodes = p.NodeLocations()
+	}
+	for range p.WorkerAddresses {
+		nodes = append(nodes, "")
 	}
 	for _, worker := range poolWorkers {
 		if worker.Status == ServerRunning && worker.Labels[components.BurstLabel] != components.BurstValue {
-			zones = append(zones, worker.Location)
+			nodes = append(nodes, worker.Location)
 		}
 	}
-	return zones
+	return nodes
+}
+
+// podZones are the known locations of nodes, the zones a spread over them can count.
+func podZones(nodes []string) []string {
+	return slices.DeleteFunc(slices.Clone(nodes), func(location string) bool { return location == "" })
 }
 
 // The gateways serve the set without an address, since one tools image is built for every cluster.

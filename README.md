@@ -1087,10 +1087,10 @@ cloud-init decompresses before it reads the part. The install's first gateway
 adds the etcd bootstrap as a second, plain part. The plane refuses user data
 over the limit. `gateway.Render` refuses a cloud-config over the limit too,
 unless `Inputs.Gzipped` says its caller sends it gzipped and judges its size
-once compressed. Its tests log about 18,400 bytes for the install's first
-gateway and about 30,400 for a gateway keeping 300 images, or about 20,000 and
-31,900 on a cluster that hosts the platform. Each figure moves by up to about
-150 bytes from one run of the tests to the next.
+once compressed. Its tests log about 18,700 bytes for the install's first
+gateway and about 30,700 for a gateway keeping 300 images, or about 20,200 and
+32,200 on a cluster that hosts the platform. Each figure moves by up to about
+200 bytes from one run of the tests to the next.
 
 A gateway bounds its own build. Each image copy into its mirror must finish
 within 15 minutes. The tools image's read from the mirror, each file's copy
@@ -1476,7 +1476,7 @@ The order runs in five groups.
 | Cluster reporting | The node report, the cluster tokens and the Collector | A component that never starts still leaves the platform its report |
 | Components and policies | Every other component, policy, key and volume | No object here waits on a webhook but Istio's, whose pod runs outside the mesh |
 | What a webhook validates | external-secrets and trust-manager, whose charts hold cert-manager objects, then `mitstack-hosting-tls` and the Barman Cloud plugin, which holds two Certificates and their Issuer | cert-manager's and trust-manager's webhooks answer only once their pods run |
-| Later manifests | The topology labeller, `mitstack-require-image-digest`, the signature policy and the telemetry Collector, in the order they joined | At the end a new manifest changes no other manifest's `TalosName`, so no gateway's list changes for it |
+| Later manifests | The topology labeller, `mitstack-require-image-digest`, the signature policy, the telemetry Collector, the runner pool's manifests, `mitstack-generate-database-peers`, the report's and lease job's rights over their finished Jobs and Kyverno's access for the database peers, in the order they joined | At the end a new manifest changes no other manifest's `TalosName`, so no gateway's list changes for it |
 
 A new manifest takes a place in `applyOrder`, since `TalosName` panics on one
 it leaves out. `TestBuilder_TalosAppliesEveryObjectAWebhookInterceptsAfterTheWebhookTheMeshAndTheNodeReport`
@@ -2415,13 +2415,51 @@ which only Kubernetes' most permissive Pod Security level, privileged, allows.
 | The CNI agent's settings | Put every pod in the mesh, whatever its labels, except the pods of `kube-system`, `istio-system` and `kyverno` and a pod on the host network | `components/render/istio-cni-values.yaml` |
 | `default` in `istio-system` | The mesh-wide PeerAuthentication in `STRICT` mode, so a pod refuses any call that presents no workload certificate | `components/mesh/strict-mtls.yaml` |
 | `mitstack-ambient-probes` | A Cilium policy that admits the kubelet's health probes into every pod. The CNI agent rewrites their source to `169.254.7.127`, so ztunnel can let them past, and Cilium would otherwise drop that address in a default-deny namespace | `components/mesh/probes.yaml` |
-| `mitstack-database-instance-ports` | An Istio AuthorizationPolicy that keeps every caller but the CloudNativePG operator and the node report off port 8000 of a Postgres instance, where its instance manager, the CloudNativePG process inside each Postgres pod, answers them. It keeps the node report off every other port of an instance, and everyone off the ports other than 5432 and 8000 | `components/mesh/cloudnative-pg.yaml` |
+| `mitstack-database-instance-ports` | An Istio AuthorizationPolicy that keeps everyone off the ports of a Postgres instance other than 5432 and 8000, and the node report off every port but 8000. Port 8000 is where the instance manager, the CloudNativePG process inside each Postgres pod, answers | `components/mesh/cloudnative-pg.yaml` |
+| `mitstack-database-instance-callers` | An Istio AuthorizationPolicy that admits any caller to 5432 of a Postgres instance and only the CloudNativePG operator and the node report to 8000. Istio admits a call that one ALLOW policy of the pod matches, so the policy below adds an instance's own siblings. It syncs in Argo CD wave -1, one wave before `mitstack-database-instance-ports`, because that DENY no longer names who may call 8000 and Argo CD v3.5.5 applies the objects of one kind in one wave at the same time. Argo CD starts the next wave without waiting for istiod to push this policy to ztunnel. A window therefore remains only if that push takes longer than the 2 seconds Argo CD waits between waves, which is the v3.5.5 default and which the kit does not change. That window is unmeasured. A stated limit: an app whose own repository runs a CloudNativePG Cluster in its own namespace can admit callers to that Cluster's port 8000, though to no other database's | `components/mesh/cloudnative-pg.yaml` |
+| `mitstack-database-peers-<cluster>` | The AuthorizationPolicy the Kyverno policy `mitstack-generate-database-peers` writes in each database's namespace for its CloudNativePG Cluster. It admits that Cluster's own instances, which run under the service account named after the Cluster, to 8000 of each other, since an instance calls its siblings' instance managers there. The instances of another database stay refused | `components/admission/policies/mitstack-generate-database-peers.yaml` |
+| `mitstack-kyverno-database-peers` | A ClusterRole that joins Kyverno's background controller, the part of Kyverno that writes what a generating policy generates, and lets it write those AuthorizationPolicies and read CloudNativePG Clusters | `components/mesh/database-peers-access.yaml` |
+| `mitstack-kyverno-database-reports` | A ClusterRole that joins Kyverno's reports controller and lets it read CloudNativePG Clusters. Kyverno marks a generating policy ready only once that controller may read what the policy matches | `components/mesh/database-peers-access.yaml` |
 | Argo CD's mesh policies | Admit port 15008 between the same Argo CD pods the chart's own network policies admit | `components/mesh/argocd.yaml` |
 | The mesh probe's target | A pod in namespace `mitstack-mesh-probe` that answers on port 8080, which the node report and its outside probe call, as [the next section](#how-the-node-report-shows-the-mesh-refusing-a-call) explains | `components/mesh/probe.yaml` |
 
 istiod injects no sidecar, because `components/render/istiod-values.yaml`
 leaves out the injector's templates. A pod with a sidecar would sit outside
 ambient mode, and `mitstack-require-mesh` refuses a pod that claims one.
+
+### How istiod keeps a copy when a node is lost
+
+ztunnel asks istiod for each new pod's workload identity, so a new pod on any
+node waits while no copy of istiod runs. `Plane.Release` therefore runs istiod
+as two copies when two nodes or more may take it, one copy to a node. It counts
+those nodes with the same function that counts the database operators' zones,
+`podNodes` in `controlplane/release.go`, which also counts each Robot worker
+the plane names in `WorkerAddresses`. `Set.IstiodAcrossNodes` in
+`components/istiod.go` then changes the istiod Deployment:
+
+| Nodes istiod may take | Copies | Disruption budget | Rollout |
+|---|---|---|---|
+| One | One | None | The chart's own |
+| Two or more | Two, spread one to a node by the values file's `topologySpreadConstraints` | One copy may be evicted at a time | One copy is replaced at a time and no new copy starts beside an old one, so each node needs room for one copy alone |
+
+A cluster where one node may take istiod keeps a single copy, so a new pod
+still waits while that node is gone. It has no budget, because a budget there
+would leave its one copy no way to move and hold every drain of that node for
+good.
+
+Each copy asks for 500m of CPU and 2048Mi of memory, so on a cluster with two
+such nodes each must have that room free for its copy. The spread counts a
+node tainted against apps or tainted as unreachable as no place, so the copy
+from a lost node starts beside the other only when no third node may take it.
+
+The count comes from the plane's servers when the release renders, not from
+each node's state at the moment a drain runs. A drain of one node while the
+other is down therefore waits on the budget, and the drain Job ends on the
+line `drain: pod istio-system/istiod-... waits on a disruption budget in
+namespace istio-system: ...`. A change to the count reaches the cluster with
+the next subscribe, which renders the release again and commits it, as
+[the section on releases](#how-a-running-cluster-takes-a-releases-components)
+explains. Until then the block's observe names the commit as still to come.
 
 Runner services run an organisation's GitHub Actions jobs on the cluster, one
 pod per job, with Docker inside it. Each job's pod carries one Istio
@@ -2441,8 +2479,9 @@ mesh only as port 15008. Every Cilium policy that admits a call between two
 pods on a port it lists therefore admits 15008 from the same peers. Inside
 the mesh, Cilium can no longer tell those listed ports apart. Where that
 matters, an AuthorizationPolicy, Istio's rule for which caller may reach which
-port, which ztunnel enforces, limits the ports again. One is
-`mitstack-database-instance-ports` for a Postgres instance.
+port, which ztunnel enforces, limits the ports again. For a Postgres instance
+these are `mitstack-database-instance-ports`, `mitstack-database-instance-callers`
+and the peer policy of its database.
 
 Three kinds of caller hold no workload identity. The API server calls each
 admission webhook, a web client outside the cluster calls Traefik, and the
@@ -3214,6 +3253,45 @@ the etcd members. When one of those, the body build or the proof script fails
 or times out, the script posts a report holding only an `error` that names it,
 and exits non-zero.
 
+A post that meets no answer, or a 408, 429, 500, 502, 503 or 504, is made again every 5
+seconds while the time the reads left of the run's 264-second budget lasts,
+starting none that could end past it. When the last attempt
+fails too, the run exits non-zero naming its status, and Kubernetes deletes
+the run's Job and pod a day later.
+
+Once its report is posted, a run gives the one-day TTL to each finished Job
+of its own CronJob that has none. A failed run left by an older kit release
+therefore goes a day after it finished, as a new run does. The run finds those
+Jobs in the workload read it has already made, so a run with no Job to change
+makes no extra call. Otherwise it makes two calls of 5 seconds each, and starts
+them only while both, each with its kill grace, fit what is left of the 264
+seconds. When they do not fit, it leaves the Jobs to a later run.
+
+The first call asks the API server, through `kubectl auth can-i`, whether the
+run may patch Jobs in `mitstack-node`. Every account may ask this. On a no, the
+run prints one line saying those Jobs wait for a later run, and ends as its own
+work ended. On a yes, the second call patches them. A failed or unanswered
+question, a refused or unanswered patch, or a failed workload read ends the run
+non-zero with a line naming it, after the report has gone out.
+
+RBAC cannot tell one CronJob's Jobs from another's, so the right to that patch
+comes with its own limit, in the served manifest
+`mitstack-report-finished-jobs`. Its ValidatingAdmissionPolicy
+`mitstack-report-finished-job-ttl`, bound to `mitstack-node`, lets the
+report's account change a Job only from no TTL to 86,400 seconds, only on a Job
+whose controlling owner is the report's CronJob, and with every other field,
+label and annotation left as it was. A patch the policy cannot judge is
+refused. The policy and its binding come first in the file, which Talos
+applies in order, and sync a wave earlier in Argo CD. The Role
+`mitstack-node-report-finished-jobs` after them grants `get` and `patch` on
+Jobs there. kubectl reads a Job before it patches it, and the report already
+lists every Job.
+
+While that manifest is missing or not yet synced, the question answers no.
+Each run that finds an older release's Job without a TTL then prints that one
+line, those Jobs' failed pods stay, and Argo CD shows the component missing. A
+yes means the policy is already in place, since it comes first.
+
 No Application carries its applied objects when they would take the body past
 the platform's 256 KiB, and each still carries its name, health, sync and
 revision. When the body is still past the limit, only the pods of the
@@ -3355,6 +3433,12 @@ copy where no target answers, and the backend receives `up` at 0 for Argo CD
 and for each member.
 
 ### How each record is tagged and masked
+
+The cluster copy names each event's service `kubernetes-events` and sets its
+level from the event's type, `Warning` to warn and `Normal` to info, in the
+processor `transform/events`. The node copy reads the level of a line written
+in klog's format, such as kube-apiserver's `E1201` or `I1201`, from its first
+letter, and leaves the line whole. Neither drops a record.
 
 Each copy tags every record with `mitstack.app`, the value of its namespace's
 `mitstack.dev/app` label, and with `mitstack.subscription.id`. Each data point
@@ -3504,7 +3588,7 @@ The CronJob `mitstack-telemetry-lease` in `mitstack-node` runs
    `mitstack.dev/lease-signals`. When the Secret holds a token with more than
    11 hours left, leased for the signals the job names, the run ends there. A
    token with no signals annotation counts as leased for `metrics,logs`.
-2. Otherwise it makes one call to `POST /v1/cluster-leases`, with the body
+2. Otherwise it calls `POST /v1/cluster-leases`, with the body
    `{"resource": "scaleway.cockpit", "want": {"signals": "metrics,logs"}}`.
    The job sets `LEASE_SIGNALS=metrics,logs,traces` when the export has a
    traces endpoint, and the body then asks for traces too. The want names
@@ -3515,11 +3599,31 @@ The CronJob `mitstack-telemetry-lease` in `mitstack-node` runs
    it asked for, into the Secret in one merge patch. A Collector that starts
    or stops exporting traces therefore gets a token for its signals on the
    job's next run, however long the old token had left.
-4. Any other answer fails the run with the status and the platform's message,
-   and the run writes nothing. The next run, 15 minutes later, is the retry.
+4. A call to the platform or the Kubernetes API that meets no answer, or a
+   408, 429, 500, 502, 503 or 504, is made again every 15 seconds for the first ten minutes
+   of the run, inside the 15 minutes before the next one starts. Any other
+   answer, or the last attempt's, fails the run with the status and the
+   platform's message, and the run writes nothing. The next run is the retry,
+   and Kubernetes deletes a finished run's Job and pod a day later.
+5. After its own work, it asks the API server whether it may list and patch
+   Jobs in `mitstack-node`, in one SelfSubjectAccessReview for each. When both
+   answers are yes, it lists the Jobs and gives each finished Job of its
+   CronJob that has no TTL the one-day TTL, in one merge patch each. When
+   either is no, it prints one line saying its Jobs wait for a later run. A
+   question, list or patch that fails or is refused fails the run after the
+   token is written.
 
-The job's own account may read and patch that one Secret and create none. The
-Collector's account holds no right on Secrets, and each copy reads the token
+The job's own account may read and patch that one Secret and create none. A
+plane that runs the lease job also serves the manifest
+`mitstack-lease-finished-jobs`. Its Role
+`mitstack-telemetry-lease-finished-jobs` lets the account list and patch Jobs
+in `mitstack-node`. Ahead of the Role, in file order and in an earlier sync
+wave, the ValidatingAdmissionPolicy `mitstack-lease-finished-job-ttl` limits
+that patch as the report's own policy limits the report's. Until the manifest
+lands, every run prints that one line, the job's older failed pods stay, and
+Argo CD shows the component missing.
+
+The Collector's account holds no right on Secrets, and each copy reads the token
 from the Secret mounted as a file and sends it under the export's header.
 Kubernetes starts no pod whose Secret lacks a key the pod names, so the
 Collector starts once the lease job's first run writes the token.
@@ -4023,9 +4127,23 @@ measured size.
 A served manifest can reach a node later than the inline ones, because Talos
 applies it only once the node has fetched it from the gateway. A default
 manifest therefore moves from `Inline` to `Served` only when the cluster stays
-closed while it is missing. One such manifest only lets in traffic that
-`mitstack-default-deny`, the NetworkPolicy every namespace gets, blocks until
-it arrives. Another holds only a probe's own objects, which nothing else needs.
+closed while it is missing. The served ones are of four kinds:
+
+- `mitstack-mesh-argocd` only lets in traffic that `mitstack-default-deny`,
+  the NetworkPolicy every namespace gets, blocks until it arrives.
+- `mitstack-ambient-probes` holds only a probe's own objects, which nothing
+  else needs.
+- `mitstack-generate-database-peers` and `mitstack-database-peers-access`
+  only admit a database's own instances to each other on 8000. Until both
+  arrive, no peer policy is written, and the inline
+  `mitstack-database-instance-callers` keeps those calls refused.
+- `mitstack-report-finished-jobs` and the lease job's
+  `mitstack-lease-finished-jobs` only grant a right, each behind its own
+  policy. Until one arrives, its account's run asks the API server, is told
+  no, and leaves its Jobs to a later run, so nothing gets through.
+
+The instance policies in `mitstack-mesh-cloudnative-pg` stay inline, since
+without them nothing in the mesh limits the ports of a database instance.
 
 Two kinds of default manifest stay inline. The first is a namespace that
 another inline manifest puts objects into, such as `cloudnative-pg-namespace`.
@@ -4072,18 +4190,19 @@ of the reserve, 1,024 less 544, and a set that gzip shortens less than the
 held one takes from those.
 
 Each size below is the server's user data in bytes. With that proof script,
-that signer list and the seeds' keys, the builder
-takes 29,080 bytes, 29,100 when its apps run on workers, 29,172 on a cluster
-that hosts the platform and 29,192 when it does both. The lease job and its
-empty Secret add about 200 bytes, or about 240 on a cluster that hosts the
-platform, so the largest builder, on a cluster that does both, takes 29,436.
+that signer list and the seeds' keys, the builder takes 29,220 bytes, 29,236
+when its apps run on workers, 29,336 on a cluster that hosts the platform and
+29,356 when it does both. The lease job, its empty Secret and the address of
+its served right over finished Jobs add about 240 bytes, or about 290 on a
+cluster that hosts the platform, so the largest builder, on a cluster that does
+both, takes 29,644, which leaves 2,100 bytes before the 1,024-byte reserve.
 The signer list costs the builder only the address and key of the serving
 server. The serving server carries the policy, and takes about 10,400 bytes,
 or about 29,900 on a cluster that hosts the platform. Test processes have read
-that second size at 29,931 to 29,935 bytes, so it leaves at least 2,833 of
+that second size at 29,935 to 29,943 bytes, so it leaves at least 2,825 of
 Hetzner's 32,768 bytes free. With a one-line proof script and no signer list,
 as the tests in `controlplane/render_test.go` and `controlplane/hosting_test.go` log it, the
-builder takes about 26,200 and 26,400 bytes. Those two sizes move by up to
+builder takes about 26,300 and 26,500 bytes. Those two sizes move by up to
 about 200 bytes from one run to the next, since those tests mint new keys on
 each run instead of taking the seeds.
 
@@ -4618,8 +4737,11 @@ Argo CD applies. It runs once per sync of a component:
    component's last document. A later wave would start only once every object
    reads Healthy, so an object that a dropped field keeps unhealthy, such as a
    DaemonSet whose pods are refused, would never be handed over. An object of
-   an earlier wave still has to read Healthy before the Job's wave starts, and
-   no component of either set names a wave. The sync succeeds only once the Job
+   an earlier wave still has to read Healthy before the Job's wave starts. Only
+   the two finished-jobs manifests and `mitstack-mesh-cloudnative-pg` name a
+   wave. The latter names one for its AuthorizationPolicy
+   `mitstack-database-instance-callers`, which has no health check in Argo CD
+   v3.5.5, so Argo CD counts it as done once it is applied. The sync succeeds only once the Job
    succeeded.
 3. The Job runs `rollout/scripts/handover.sh` from the release's tools image,
    under the service account of Argo CD's application controller. That account

@@ -57,10 +57,14 @@ type Set struct {
 	UserVolumes []string
 }
 
-//go:embed admission/policies argocd cilium cloudnative-pg istio kyverno local-path-provisioner mesh metadata network-policies
+//go:embed admission/policies argocd cilium cloudnative-pg finished-jobs istio kyverno local-path-provisioner mesh metadata network-policies
 var defaultFiles embed.FS
 
 const LocalPathVolume = "local-path-provisioner"
+
+// databasePeersAccessName is served apart from the inline mesh policies, since without it no peer policy is written
+// and a database's own instances stay refused on 8000.
+const databasePeersAccessName = "mitstack-database-peers-access"
 
 func Default() Set {
 	return Set{
@@ -79,6 +83,9 @@ func Default() Set {
 			defaultManifest("mitstack-mesh-probe", "mesh/probe.yaml"),
 			defaultManifest("mitstack-ambient-probes", "mesh/probes.yaml"),
 			defaultManifest("mitstack-mesh-argocd", "mesh/argocd.yaml"),
+			defaultManifest("mitstack-generate-database-peers", "admission/policies/mitstack-generate-database-peers.yaml"),
+			defaultManifest(databasePeersAccessName, "mesh/database-peers-access.yaml"),
+			defaultManifest(reportFinishedJobsName, "finished-jobs/report.yaml"),
 		},
 		Inline: []Manifest{
 			defaultManifest("mitstack-metadata-block", "metadata/metadata-block.yaml"),

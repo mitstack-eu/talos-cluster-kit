@@ -86,6 +86,27 @@ func TestManifests_AnAutoscalerNeedsTheMetricsAPIItReadsAndIstiodRunsOneReplicaW
 	}
 }
 
+func TestManifests_IstiodSpreadsItsCopiesOneToANodeOverTheNodesThatMayTakeThem(t *testing.T) {
+	for _, set := range []struct {
+		name string
+		set  components.Set
+	}{{"the default set", components.Default()}, {"the hosting set", components.HostingServed()}} {
+		t.Run(set.name, func(t *testing.T) {
+			docs := testutil.Documents(t, testutil.Manifest(t, "istiod", set.set.Served).Bytes)
+			istiod := testutil.Named(t, docs, "Deployment", "istiod")
+			selector := testutil.Field(t, istiod, "spec", "selector")
+
+			assert.Equal(t, []any{map[string]any{
+				"maxSkew": 1, "topologyKey": "kubernetes.io/hostname", "whenUnsatisfiable": "DoNotSchedule", "labelSelector": selector,
+				"matchLabelKeys": []any{"pod-template-hash"}, "nodeTaintsPolicy": "Honor",
+			}}, testutil.Field(t, istiod, "spec", "template", "spec", "topologySpreadConstraints"),
+				"one copy per node, counting no tainted, cordoned or unreachable node, so a copy whose node is lost may start beside the other")
+			assert.Empty(t, testutil.Kind(docs, "PodDisruptionBudget"), "the build renders no budget, which the release adds where two nodes may take istiod")
+			assert.Empty(t, testutil.Kind(docs, "HorizontalPodAutoscaler"), "a fixed count, which Argo CD reads Synced")
+		})
+	}
+}
+
 func TestManifests_DeclareNoEmptyLabelsOrAnnotationsMap(t *testing.T) {
 	var empty []string
 	for _, d := range renderedDocs(t) {

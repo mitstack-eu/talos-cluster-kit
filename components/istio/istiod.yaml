@@ -49,7 +49,23 @@ data:
       },
       "image": "docker.io/istio/pilot:1.30.7-distroless@sha256:337c5423c9b235855aadca8762f1ac3f0ce584833e49c50176382382099ff201",
       "profile": "ambient",
-      "replicaCount": 1
+      "replicaCount": 1,
+      "topologySpreadConstraints": [
+        {
+          "labelSelector": {
+            "matchLabels": {
+              "istio": "pilot"
+            }
+          },
+          "matchLabelKeys": [
+            "pod-template-hash"
+          ],
+          "maxSkew": 1,
+          "nodeTaintsPolicy": "Honor",
+          "topologyKey": "kubernetes.io/hostname",
+          "whenUnsatisfiable": "DoNotSchedule"
+        }
+      ]
     }
   merged-values: |-
     {
@@ -294,7 +310,22 @@ data:
         }
       },
       "tolerations": [],
-      "topologySpreadConstraints": [],
+      "topologySpreadConstraints": [
+        {
+          "labelSelector": {
+            "matchLabels": {
+              "istio": "pilot"
+            }
+          },
+          "matchLabelKeys": [
+            "pod-template-hash"
+          ],
+          "maxSkew": 1,
+          "nodeTaintsPolicy": "Honor",
+          "topologyKey": "kubernetes.io/hostname",
+          "whenUnsatisfiable": "DoNotSchedule"
+        }
+      ],
       "traceSampling": 1,
       "trustedZtunnelName": "",
       "trustedZtunnelNamespace": "",
@@ -807,6 +838,16 @@ spec:
       tolerations:
         - key: cni.istio.io/not-ready
           operator: "Exists"
+      topologySpreadConstraints:
+        - labelSelector:
+            matchLabels:
+              istio: pilot
+          matchLabelKeys:
+          - pod-template-hash
+          maxSkew: 1
+          nodeTaintsPolicy: Honor
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
       serviceAccountName: istiod
       containers:
         - name: discovery

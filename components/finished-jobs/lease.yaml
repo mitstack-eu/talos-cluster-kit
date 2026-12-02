@@ -1,0 +1,81 @@
+# The telemetry lease job may list Jobs in mitstack-node and patch one only to give a Job of its own CronJob the
+# one-day TTL it lacks, since RBAC cannot tell one CronJob's Jobs from another's. The policy and its binding sync a
+# wave before the right they limit.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: mitstack-lease-finished-job-ttl
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [batch]
+        apiVersions: ["*"]
+        operations: [UPDATE]
+        resources: [jobs]
+  matchConditions:
+    - name: the-lease-job
+      expression: request.userInfo.username == 'system:serviceaccount:mitstack-node:mitstack-telemetry-lease'
+  validations:
+    - expression: >-
+        oldObject.metadata.?ownerReferences.orValue([]).exists(r, r.apiVersion == 'batch/v1' && r.kind == 'CronJob'
+        && r.name == 'mitstack-telemetry-lease' && r.?controller.orValue(false))
+      message: the lease job sets a TTL only on a Job of its own CronJob
+    - expression: >-
+        !has(oldObject.spec.ttlSecondsAfterFinished) && object.spec.?ttlSecondsAfterFinished == optional.of(86400)
+      message: the lease job only gives a Job without a TTL the one-day TTL of 86400 seconds
+    - expression: >-
+        object.metadata.?labels == oldObject.metadata.?labels && object.metadata.?annotations == oldObject.metadata.?annotations
+        && object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences
+        && object.metadata.?finalizers == oldObject.metadata.?finalizers
+        && object.spec.?parallelism == oldObject.spec.?parallelism && object.spec.?completions == oldObject.spec.?completions
+        && object.spec.?activeDeadlineSeconds == oldObject.spec.?activeDeadlineSeconds
+        && object.spec.?podFailurePolicy == oldObject.spec.?podFailurePolicy
+        && object.spec.?successPolicy == oldObject.spec.?successPolicy && object.spec.?backoffLimit == oldObject.spec.?backoffLimit
+        && object.spec.?backoffLimitPerIndex == oldObject.spec.?backoffLimitPerIndex
+        && object.spec.?maxFailedIndexes == oldObject.spec.?maxFailedIndexes && object.spec.?selector == oldObject.spec.?selector
+        && object.spec.?manualSelector == oldObject.spec.?manualSelector && object.spec.?template == oldObject.spec.?template
+        && object.spec.?completionMode == oldObject.spec.?completionMode && object.spec.?suspend == oldObject.spec.?suspend
+        && object.spec.?podReplacementPolicy == oldObject.spec.?podReplacementPolicy
+        && object.spec.?managedBy == oldObject.spec.?managedBy
+      message: the lease job changes nothing on a Job but its TTL
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: mitstack-lease-finished-job-ttl
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  policyName: mitstack-lease-finished-job-ttl
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: mitstack-node
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mitstack-telemetry-lease-finished-jobs
+  namespace: mitstack-node
+rules:
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [list, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mitstack-telemetry-lease-finished-jobs
+  namespace: mitstack-node
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mitstack-telemetry-lease-finished-jobs
+subjects:
+  - kind: ServiceAccount
+    name: mitstack-telemetry-lease
+    namespace: mitstack-node

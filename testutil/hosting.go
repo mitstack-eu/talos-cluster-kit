@@ -156,8 +156,10 @@ func RecipientDecryptions(t *testing.T, file string) []string {
 	gpg := func(stdin string, args ...string) string {
 		cmd := exec.Command("gpg", append([]string{"--batch", "--quiet", "--homedir", home}, args...)...)
 		cmd.Stdin = strings.NewReader(stdin)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
 		out, err := cmd.Output()
-		require.NoError(t, err, "gpg %v", args)
+		require.NoError(t, err, "gpg %v: %s", args, &stderr)
 		return string(out)
 	}
 	gpg(string(ArmoredPrivateKey(t, owner, openpgp.PrivateKeyType)), "--import")

@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"os/exec"
@@ -64,6 +65,28 @@ func (tools *Tools) Calls(t *testing.T) []string {
 	}
 	require.NoError(t, err)
 	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+}
+
+// MemoryDiskGit is a fake git that runs the real one, then fails without a word once TMPDIR holds more than pod's
+// memory-backed volume tmp may, as git does when the full disk holds its log too.
+func MemoryDiskGit(t *testing.T, pod any) string {
+	t.Helper()
+	volumes := Field(t, pod, "spec", "volumes").([]any)
+	i := slices.IndexFunc(volumes, func(v any) bool { return Field(t, v, "name") == "tmp" })
+	require.GreaterOrEqual(t, i, 0, "the pod has no volume tmp")
+	mebibytes, ok := strings.CutSuffix(Field(t, volumes[i], "emptyDir", "sizeLimit").(string), "Mi")
+	require.True(t, ok, "the volume tmp's size limit is not in Mi")
+	return `"$(PATH=${PATH#*:} command -v git)" "$@" || exit
+[ "$(du -sm "$TMPDIR" | cut -f1)" -le ` + mebibytes + ` ] || exit 128`
+}
+
+// LargeFile is a file's content that no compression shrinks, one per version, which a Job's memory disk of 16 MiB
+// cannot hold both checked out and in the repository's objects.
+func LargeFile(version byte) string {
+	const size = 9 << 20
+	content := make([]byte, size)
+	_, _ = rand.NewChaCha8([32]byte{version}).Read(content)
+	return string(content)
 }
 
 // Env returns an environment whose PATH finds the fakes before the system's own commands.

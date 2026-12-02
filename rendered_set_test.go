@@ -61,7 +61,7 @@ func renderedDocs(t *testing.T) []renderedDoc {
 	return docs
 }
 
-// ruin empties every map and list in v.
+// ruin empties every map and zeroes every list in v.
 func ruin(v reflect.Value) {
 	switch v.Kind() {
 	case reflect.Interface:

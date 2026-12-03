@@ -5,6 +5,7 @@ package robotcluster_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -370,6 +371,23 @@ func TestUpdate_CommitsAReleaseThatMovesNoIstioImageInOneCommit(t *testing.T) {
 	require.Len(t, commits, 1, "the subscribe commits once")
 	assert.Equal(t, []string{other}, commits[0], "the one commit carries the changed file")
 	assert.Equal(t, stated, e.GitHub.RepoFiles(e.Repo())[other], "main holds the release's file")
+}
+
+func TestEnsure_CommitsEveryComponentOfAFirstBuildIstioIncludedInOneCommit(t *testing.T) {
+	t.Parallel()
+	e := standingCluster(t)
+
+	var carrying [][]string
+	for _, commit := range e.GitHub.Landed(e.Repo()) {
+		if slices.Contains(commit, rollout.ComponentFile("istiod")) {
+			carrying = append(carrying, commit)
+		}
+	}
+	require.Len(t, carrying, 1, "the first build commits istiod once")
+	for _, name := range components.IstioRunners {
+		assert.Contains(t, carrying[0], rollout.ComponentFile(name), "the first build's one commit carries %s beside istiod", name)
+	}
+	assert.Contains(t, carrying[0], rollout.ComponentFile("cilium"), "the first build's one commit carries the other components beside Istio")
 }
 
 // newestCreated is when the cluster's newest server was created.

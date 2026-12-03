@@ -84,6 +84,10 @@ holds the following parts, beside every component a cluster runs anyway:
   a burst member. It never runs on a control-plane node. With the runner
   inputs' switch `IsolateJobs` on, it runs in its own user namespace, as
   [How a runner group isolates its jobs](#how-a-runner-group-isolates-its-jobs)
+  explains. Before the daemon starts, its init container `docker-bridge-bypass`
+  keeps the job's own calls into its containers out of the service mesh's
+  redirect, as
+  [How a job's own calls reach its containers](#how-a-jobs-own-calls-reach-its-containers)
   explains.
 - A fixed CPU and memory request on each container of the runner pod, the
   same for every block, with a limit equal to each request. Kubernetes then
@@ -171,10 +175,13 @@ explains. The policy is a kubelet setting that splits the node's cores in two:
 `nproc` in a step then prints the number of whole cores the runner container
 asks for: 2 for a small job, 3 for a medium one and 7 for a large one, at the
 requests `components/runner_sizes.go` sets. The Docker daemon asks for no whole
-number of cores at any size, and neither do the two init containers that run
-before the others start. One copies files from the runner image into a shared volume,
-and `npmrc` writes the npm configuration that names the npm cache. All three
-therefore run in the shared pool, beside the node's other pods.
+number of cores at any size, and neither do the three init containers that run
+before the others start. `init-dind-externals` copies files from the runner
+image into a shared volume, `npmrc` writes the npm configuration that names the npm cache, and
+`docker-bridge-bypass` adds the iptables rules that
+[How a job's own calls reach its containers](#how-a-jobs-own-calls-reach-its-containers)
+describes. The Docker daemon and these three therefore run in the shared pool,
+beside the node's other pods.
 
 Everything a job asks the Docker daemon to run, such as the instructions of a
 `docker build`, a `docker run` container or a service container, runs inside
@@ -919,15 +926,93 @@ declares `annotations` in the template's metadata, so the API server keeps the
 field. The listener starts no Docker, so its template carries no annotation.
 The two entries live in `dockerBridges` in `components/runners.go`.
 
-Two points are open. No job has yet run on a pod that carries the annotation,
-so what ARC and Istio do with it rests on their code until a live pod shows
-the two rules for each entry. The other is case f's reset.
+Two points are open.
+
+1. Two sets of rules have not been seen on a pod ARC made: the ones the
+   annotation asks Istio to add, and the ones `docker-bridge-bypass` adds, as
+   [How a job's own calls reach its containers](#how-a-jobs-own-calls-reach-its-containers)
+   describes. `docker-bridge-bypass` was measured on a test cluster in a
+   separate Hetzner account, on copies of the kit's job pod made by hand that
+   carried the annotation, and no one read the annotation's rules there.
+   Both sets rest on ARC's and Istio's code until a pod ARC made shows them.
+2. The `Connection reset by peer` of case f, whose cause is not known.
 
 If a live pod does not take `br-+`, the alternative is Istio's annotation
 `ambient.istio.io/bypass-inbound-capture`. Istio 1.31.5's comment on it in
 `cni/pkg/nodeagent/net.go` says it runs the pod in "ingress mode" and "just
 disables inbound redirection". Calls into the pod would then skip the mesh's
 inbound redirect. The kit does not use it.
+
+### How a job's own calls reach its containers
+
+A job that starts a database in Docker, as with `docker run -p 5432:5432
+postgres`, calls it many times a second, so every round trip counts. Docker
+gives its containers addresses on bridges inside the pod's own network: the
+default bridge `docker0`, and one bridge named `br-` and an id for each network
+a job creates. A step's call to a container's address leaves through one of
+those bridges. A call to a published port takes the same path: Docker's port
+proxy, a process the daemon runs inside the pod, accepts the call and opens a
+second one to the container's address on the bridge.
+
+The service mesh, Istio in ambient mode, steers a pod's traffic with
+iptables, Linux's packet-filter rules, which sit in named chains grouped into
+tables. The nat table decides where a connection goes: the first packet of
+each connection a process in the pod opens passes its `OUTPUT` chain, and
+Istio hooks its own chain `ISTIO_OUTPUT` onto the end of it. Apart from a few
+connections Istio marks or exempts for itself, `ISTIO_OUTPUT` sends every TCP
+connection not bound for the pod's loopback address to port 15001 of ztunnel,
+Istio's per-node proxy. A step's call to `127.0.0.1:5432` is bound for
+loopback, so Istio leaves it alone, but the
+port proxy's onward call to the container's address is not. Without the rules
+below, that call, and any call the step makes to a container's address, goes
+through ztunnel and back, although both ends sit inside the same pod. The
+mesh adds no protection to such a call, because no other pod takes part in
+it.
+
+Each job pod therefore runs the init container `docker-bridge-bypass` before
+the Docker daemon starts. It inserts one rule per entry of `dockerBridges` at
+the head of `OUTPUT`. Each rule matches a packet the job or Docker's port proxy
+sends out through that bridge:
+
+```sh
+iptables -t nat -I OUTPUT -o docker0 -j RETURN
+iptables -t nat -I OUTPUT -o br-+ -j RETURN
+```
+
+A `RETURN` in a built-in chain ends the chain for that packet, so the packet
+skips the jump to `ISTIO_OUTPUT` and goes straight to the bridge. Istio
+appends its jump to `OUTPUT`, as `AppendInpodRules` in
+`cni/pkg/iptables/iptables.go` shows at 1.31.5. Istio's node agent,
+`istio-cni`, writes these rules into each pod. When it removes a pod's rules,
+`executeDeleteCommands` in the same file deletes only the jumps to Istio's
+own chains and those chains, so by that code the two rules stay ahead of the
+jump the agent appends when it writes the pod's rules again. On the test
+cluster, a restart of the agent
+that found nothing to reconcile left them in place; the removal path itself
+has not been run.
+
+The rules sit only in `OUTPUT`, so they change nothing for calls the
+containers send out. Each Docker container has a network of its own behind a
+bridge, so its calls reach the pod's network from that bridge, the way packets from outside
+arrive, and pass the nat table's `PREROUTING` chain, which sees arriving
+packets. Istio hooks its chain `ISTIO_PRERT` there. Whether it reroutes those
+calls as the annotation asks is the first open point of
+[How a job's containers reach the network](#how-a-jobs-containers-reach-the-network).
+
+`docker-bridge-bypass` uses the dind image the pod already pulls. Every
+container of a pod shares the pod's network, so its `iptables` writes to the
+same rules Istio wrote. On the test cluster, the `dind` container's
+`iptables -t nat -S OUTPUT` listed both rules ahead of `-j ISTIO_OUTPUT`.
+`docker-bridge-bypass` runs with a read-only root filesystem and only the
+Linux permission `NET_ADMIN`, which lets a container change the pod's network
+rules, and asks for 100m of CPU and 128Mi of memory, as the pod's other init
+containers do.
+
+The rules match IPv4 packets alone. The kit sets no Docker `ipv6` option, so
+the default bridge and every network a job creates without `--ipv6` carry IPv4
+alone. The kit turns Istio's IPv6 rules on, so by Istio's code a job's IPv6
+calls into an IPv6 network it creates would still meet the redirect. That
+case has not been tried.
 
 ## How the parts fit together
 

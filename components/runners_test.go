@@ -132,19 +132,22 @@ func TestWithRunners_RunsEachJobInItsOwnUserNamespaceWhileTheSwitchIsOnAndItsPri
 	testutil.Golden(t, "testdata/golden/runner-manifests.txt", manifestSums(runnerSet(t)))
 }
 
-func TestWithRunners_HasIstioRerouteDockersDefaultAndCustomBridgesOutOfEachJobPodWithTheSwitchOffOrOnAndNoListenerInterface(t *testing.T) {
+func TestWithRunners_HasIstioRerouteDockersBridgesOutOfEachJobPodAndTheJobsOwnCallsIntoThemSkipTheRedirectBeforeTheDaemonStartsWithTheSwitchOffOrOn(t *testing.T) {
 	for _, isolate := range []bool{false, true} {
 		scaleSet := scaleSetIn(t, runnerSet(t, func(in *components.RunnerInputs) { in.IsolateJobs = isolate }))
+		inits := testutil.Field(t, scaleSet, "spec", "template", "spec", "initContainers").([]any)
 
 		assert.Equal(t, "docker0,br-+", testutil.Field(t, scaleSet, "spec", "template", "metadata", "annotations", "istio.io/reroute-virtual-interfaces"), "the interfaces Istio sends out of a job pod with IsolateJobs %t", isolate)
 		assert.Nil(t, testutil.Field(t, scaleSet, "spec", "listenerTemplate", "metadata", "annotations"), "the listener starts no Docker, so it needs no rerouted interface")
+		assert.Equal(t, []any{"docker-bridge-bypass", "dind"}, []any{testutil.Field(t, inits[len(inits)-2], "name"), testutil.Field(t, inits[len(inits)-1], "name")}, "the last init containers with IsolateJobs %t; the bypass precedes the daemon", isolate)
+		assert.Equal(t, []any{"docker0", "br-+"}, testutil.Field(t, inits[len(inits)-2], "args"), "the bridges the job's own calls reach past the redirect with IsolateJobs %t", isolate)
 	}
 }
 
 func TestWithRunners_ReservesEachJobContainersCPUAndMemoryAsItsLimitAndWholeCoresForTheRunnerSoTheJobPodIsGuaranteed(t *testing.T) {
 	containers := jobContainers(t, testutil.Field(t, scaleSetIn(t, runnerSet(t)), "spec", "template", "spec"))
 
-	require.ElementsMatch(t, []string{"init-dind-externals", "npmrc", "dind", "runner"}, slices.Collect(maps.Keys(containers)), "the job pod's containers")
+	require.ElementsMatch(t, []string{"init-dind-externals", "npmrc", "docker-bridge-bypass", "dind", "runner"}, slices.Collect(maps.Keys(containers)), "the job pod's containers")
 	for _, name := range slices.Sorted(maps.Keys(containers)) {
 		resources, _ := containers[name]["resources"].(map[string]any)
 		requests, _ := resources["requests"].(map[string]any)

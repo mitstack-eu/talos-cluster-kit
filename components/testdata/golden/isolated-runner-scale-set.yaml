@@ -206,6 +206,27 @@ spec:
           volumeMounts:
             - name: npmrc
               mountPath: /home/runner/npmrc
+        # The job's own calls into its Docker containers never leave the pod, so a RETURN inserted at the head of OUTPUT for
+        # each bridge, ahead of the jump to ztunnel's redirect that Istio appends there, spares them that round trip.
+        - name: docker-bridge-bypass
+          image: docker.io/library/docker:29.10.0-dind@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c
+          command: ["sh", "-c", "set -e; for bridge in \"$@\"; do iptables -t nat -I OUTPUT -o \"$bridge\" -j RETURN; done", "sh"]
+          args:
+            - "docker0"
+            - "br-+"
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 100m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+              add: [NET_ADMIN]
         - name: dind
           image: docker.io/library/docker:29.10.0-dind@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c
           args:
@@ -489,6 +510,27 @@ spec:
           volumeMounts:
             - name: npmrc
               mountPath: /home/runner/npmrc
+        # The job's own calls into its Docker containers never leave the pod, so a RETURN inserted at the head of OUTPUT for
+        # each bridge, ahead of the jump to ztunnel's redirect that Istio appends there, spares them that round trip.
+        - name: docker-bridge-bypass
+          image: docker.io/library/docker:29.10.0-dind@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c
+          command: ["sh", "-c", "set -e; for bridge in \"$@\"; do iptables -t nat -I OUTPUT -o \"$bridge\" -j RETURN; done", "sh"]
+          args:
+            - "docker0"
+            - "br-+"
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 100m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+              add: [NET_ADMIN]
         - name: dind
           image: docker.io/library/docker:29.10.0-dind@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c
           args:

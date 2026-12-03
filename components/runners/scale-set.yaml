@@ -216,6 +216,28 @@ spec:
           volumeMounts:
             - name: npmrc
               mountPath: {{ $npmrcDir }}
+        # The job's own calls into its Docker containers never leave the pod, so a RETURN inserted at the head of OUTPUT for
+        # each bridge, ahead of the jump to ztunnel's redirect that Istio appends there, spares them that round trip.
+        - name: docker-bridge-bypass
+          image: {{ $.DindImage }}
+          command: ["sh", "-c", "set -e; for bridge in \"$@\"; do iptables -t nat -I OUTPUT -o \"$bridge\" -j RETURN; done", "sh"]
+          args:
+{{- range $.DockerBridgeList }}
+            - {{ printf "%q" . }}
+{{- end }}
+          resources:
+            requests:
+              cpu: {{ $.InitSize.CPU }}
+              memory: {{ $.InitSize.Memory }}
+            limits:
+              cpu: {{ $.InitSize.CPU }}
+              memory: {{ $.InitSize.Memory }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+              add: [NET_ADMIN]
         - name: dind
           image: {{ $.DindImage }}
 {{- if not $.IsolateJobs }}

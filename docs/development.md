@@ -184,20 +184,26 @@ that container with no limits, and refuse it from another release of the
 plugin. The `mitstack-require-image-digest` case feeds the digest policy each form an
 image reference takes, and a pod in `mitstack-node` and in `kube-system`,
 which it leaves alone. The `mitstack-generate-database-peers` case feeds that
-Kyverno generating policy two CloudNativePG Clusters in two namespaces. It
-expects the AuthorizationPolicy the policy writes for each, which admits that
-database's own instances to each other.
+policy two CloudNativePG Clusters in two namespaces. It is a Kyverno
+generating policy, one that writes a new object for each object it matches.
+The case expects the policy to write an AuthorizationPolicy for each Cluster.
+An AuthorizationPolicy is Istio's rule for which callers may reach a pod, and
+this one admits that database's own instances to each other.
 
-The case reads the generator from
-`components/admission/tests/mitstack-generate-database-peers/policy.yaml`.
 The policy's own file,
 `components/admission/policies/mitstack-generate-database-peers.yaml`, also
 holds the ClusterRoles `mitstack-kyverno-generate-database-peers` and
 `mitstack-kyverno-report-database-peers` ahead of the policy. The Kyverno CLI,
-which runs these cases, refuses a file that holds them.
-`TestMesh_RendersTheDatabasePeersGeneratorTheKyvernoTestReads` fails when
-`policy.yaml` differs from the GeneratingPolicy in that file as the kit renders
-it.
+which runs these cases, accepts only policy documents in a policy file. The
+case therefore reads a copy of the policy alone, from
+`components/admission/tests/mitstack-generate-database-peers/policy.yaml`.
+`TestMesh_RendersTheDatabasePeersGeneratorTheKyvernoTestReads` fails when that
+copy differs from the GeneratingPolicy as the kit renders it. Record the copy
+again after a change to the policy:
+
+```bash
+go test -count=1 -run '^TestMesh_RendersTheDatabasePeersGeneratorTheKyvernoTestReads$' ./components/ -update
+```
 
 The `mitstack-verify-image-signatures` case judges a signature policy that
 `components.SignaturePolicy` rendered for the two signers in

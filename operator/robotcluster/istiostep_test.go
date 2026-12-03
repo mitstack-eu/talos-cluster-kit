@@ -70,6 +70,17 @@ func TestJudgeIstio_RefusesWhileZtunnelRunsAnIstioTwoMinorReleasesBehindTheRelea
 	assert.Contains(t, refused.Message, "docker.io/istio/ztunnel", "the refusal names the image that runs it")
 }
 
+func TestJudgeIstio_WaitsNamingTheImageWhoseTagNamesNoIstioRelease(t *testing.T) {
+	running := istioAt("1.31.5")
+	running[2].Tag = "latest-distroless"
+
+	wait, err := judgeIstio(listing(running...), istioAt("1.32.1"))
+
+	require.NoError(t, err, "a tag naming no release is no refusal")
+	assert.Contains(t, wait, "docker.io/istio/ztunnel:latest-distroless", "the wait names the image")
+	assert.Contains(t, wait, "names no Istio release")
+}
+
 func TestJudgeIstio_WaitsNamingEachIstioImageWhileTheReportListsNone(t *testing.T) {
 	wait, err := judgeIstio(listing(), istioAt("1.32.1"))
 

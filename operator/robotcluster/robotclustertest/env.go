@@ -696,6 +696,19 @@ type GitHub struct {
 	nextKey int64
 	git     map[string]*landingtest.Fake
 	landed  map[string][][]string
+	// moves are the files each repository's main takes just before the next read of one of them.
+	moves map[string]map[string]string
+}
+
+// MoveMainOnRead writes files to repository repo's main just before the next read of any of them, as a commit landing
+// between a block's reads.
+func (gh *GitHub) MoveMainOnRead(repo string, files map[string]string) {
+	with(&gh.mu, func() {
+		if gh.moves == nil {
+			gh.moves = map[string]map[string]string{}
+		}
+		gh.moves[repo] = maps.Clone(files)
+	})
 }
 
 func newGitHub(t *testing.T) *GitHub {
@@ -752,8 +765,22 @@ func (gh *GitHub) serveTopics(w http.ResponseWriter, r *http.Request, repo strin
 	_ = json.NewEncoder(w).Encode(map[string][]string{"names": gh.repos[repo]})
 }
 
-// serveContents refuses a write over an existing file that does not name its sha, as GitHub does.
+// serveContents refuses a write over an existing file that does not name its sha, as GitHub does, and answers a read
+// naming a ref from that commit of the git fake.
 func (gh *GitHub) serveContents(w http.ResponseWriter, r *http.Request, path string) {
+	repo, file, _ := strings.Cut(path, "/contents/")
+	if moved := gh.moves[repo]; r.Method == http.MethodGet && moved != nil {
+		if _, moves := moved[file]; moves {
+			delete(gh.moves, repo)
+			for name, content := range moved {
+				gh.files[repo+"/contents/"+name] = content
+			}
+		}
+	}
+	if r.Method == http.MethodGet && r.URL.Query().Get("ref") != "" {
+		gh.serveGit(w, r, repo)
+		return
+	}
 	content, ok := gh.files[path]
 	if r.Method == http.MethodPut {
 		var body struct{ Content, SHA string }
@@ -764,7 +791,6 @@ func (gh *GitHub) serveContents(w http.ResponseWriter, r *http.Request, path str
 		}
 		decoded, _ := base64.StdEncoding.DecodeString(body.Content)
 		gh.files[path] = string(decoded)
-		repo, file, _ := strings.Cut(path, "/contents/")
 		gh.landed[repo] = append(gh.landed[repo], []string{file})
 		w.WriteHeader(http.StatusCreated)
 		return

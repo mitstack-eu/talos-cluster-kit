@@ -20,15 +20,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// istioRunners are the components whose images run Istio's control plane and data plane.
-var istioRunners = []string{"istiod", "istio-cni", "ztunnel"}
-
 // pinnedIstio is the Istio release the kit's components run and each Istio image they name.
 func pinnedIstio(t *testing.T) (string, []components.Image) {
 	t.Helper()
 	var images []components.Image
 	for _, m := range components.Default().Served {
-		for _, name := range istioRunners {
+		for _, name := range components.IstioRunners {
 			if m.Name == name {
 				found, err := m.Images()
 				require.NoError(t, err, "the images of %s", name)
@@ -54,7 +51,7 @@ func istioMinors(t *testing.T, pinned string, minors int) string {
 func heldIstio(t *testing.T, e *robotclustertest.Env, pinned string) map[string]string {
 	t.Helper()
 	held := map[string]string{}
-	for _, name := range istioRunners {
+	for _, name := range components.IstioRunners {
 		path := rollout.ComponentFile(name)
 		held[path] = e.GitHub.RepoFiles(e.Repo())[path]
 		require.Contains(t, held[path], pinned+"-", "main holds %s on the pinned Istio", path)
@@ -165,6 +162,45 @@ func TestUpdate_CarriesAReleaseOnAnotherIstioOnlyOneMinorReleaseFromTheOldestIst
 		assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "nothing is committed to the cluster repository")
 	})
 
+	t.Run("WaitsAndCommitsNothingWhileTheNewestReportWasMadeBeforeTheNewestServer", func(t *testing.T) {
+		earlier := istioMinors(t, pinned, -1)
+		plantIstio(e, held, pinned, earlier)
+		report := e.Report()
+		report["images"] = istioListing(images, pinned, all(earlier))
+		report["madeAt"] = newestCreated(e).Add(-time.Minute)
+		for _, gw := range report["gateways"].([]map[string]any) {
+			gw["probedAt"] = e.Now
+		}
+		e.Now = e.Now.Add(time.Minute)
+		e.SendReport(report)
+		landed := len(e.GitHub.Landed(e.Repo()))
+
+		obs := e.Observe()
+		e.EnsureOrWait("the subscribe on a report made before the newest server")
+
+		assert.Contains(t, obs.StatusDetail, "no node report since its newest server", "the observe names why the release waits")
+		assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "nothing is committed to the cluster repository")
+		assert.True(t, mainHolds(earlier), "main keeps the Istio the cluster was carried before")
+	})
+
+	t.Run("WaitsAndCommitsNothingWhileTheNewestReportsImageListCannotBeRead", func(t *testing.T) {
+		earlier := istioMinors(t, pinned, -1)
+		plantIstio(e, held, pinned, earlier)
+		report := e.Report()
+		report["images"] = map[string]any{"read": "pods", "exitStatus": 1, "stderr": "pods is forbidden"}
+		e.Now = e.Now.Add(time.Minute)
+		e.SendReport(report)
+		landed := len(e.GitHub.Landed(e.Repo()))
+
+		obs := e.Observe()
+		e.EnsureOrWait("the subscribe on a report whose image list failed")
+
+		assert.Contains(t, obs.StatusDetail, "image list cannot be read", "the observe names why the release waits")
+		assert.Contains(t, obs.StatusDetail, "pods is forbidden", "the observe names the failed read")
+		assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "nothing is committed to the cluster repository")
+		assert.True(t, mainHolds(earlier), "main keeps the Istio the cluster was carried before")
+	})
+
 	t.Run("CarriesAReleaseOneMinorReleaseAheadInOneCommit", func(t *testing.T) {
 		earlier := istioMinors(t, pinned, -1)
 		plantIstio(e, held, pinned, earlier)
@@ -181,6 +217,40 @@ func TestUpdate_CarriesAReleaseOnAnotherIstioOnlyOneMinorReleaseFromTheOldestIst
 		}
 		assert.True(t, mainHolds(pinned), "main holds the release's Istio")
 	})
+}
+
+// newestCreated is when the cluster's newest server was created.
+func newestCreated(e *robotclustertest.Env) time.Time {
+	var newest time.Time
+	for _, r := range []controlplane.Role{controlplane.RoleGateway, controlplane.RoleNode, controlplane.RoleCloudWorker} {
+		for _, s := range e.ByRole(r) {
+			if s.Created.After(newest) {
+				newest = s.Created
+			}
+		}
+	}
+	return newest
+}
+
+func TestUpdate_JudgesTheIstioMainHeldAtTheHeadItCarriesFromThoughMainMovesBeforeItReadsTheFiles(t *testing.T) {
+	t.Parallel()
+	pinned, images := pinnedIstio(t)
+	e := standingCluster(t)
+	held := heldIstio(t, e, pinned)
+	earlier := istioMinors(t, pinned, -2)
+	plantIstio(e, held, pinned, earlier)
+	e.Images = istioListing(images, pinned, func(components.Image) string { return earlier })
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+	landed := len(e.GitHub.Landed(e.Repo()))
+	e.GitHub.MoveMainOnRead(e.Repo(), held)
+
+	err := e.Ensure()
+
+	var refused *handler.Refused
+	require.ErrorAs(t, err, &refused, "the subscribe judging the files of the head it read, on Istio %s", earlier)
+	assert.Equal(t, robotcluster.ClassIstioMinorJump, refused.Class)
+	assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "nothing is committed to the cluster repository")
 }
 
 func TestUpdate_ReplacesAPoolWorkerLostOutsideMitstackBeforeItRefusesAReleaseTwoIstioMinorReleasesAhead(t *testing.T) {

@@ -982,7 +982,7 @@ iptables -t nat -I OUTPUT -o br-+ -j RETURN
 A `RETURN` in a built-in chain ends the chain for that packet, so the packet
 skips the jump to `ISTIO_OUTPUT` and goes straight to the bridge. Istio
 appends its jump to `OUTPUT`, as `AppendInpodRules` in
-`cni/pkg/iptables/iptables.go` shows at 1.31.5. Istio's node agent,
+`cni/pkg/iptables/iptables.go` shows at 1.32.1, unchanged from 1.31.5. Istio's node agent,
 `istio-cni`, writes these rules into each pod. When it removes a pod's rules,
 `executeDeleteCommands` in the same file deletes only the jumps to Istio's
 own chains and those chains, so by that code the two rules stay ahead of the

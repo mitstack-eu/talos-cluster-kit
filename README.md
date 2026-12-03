@@ -400,20 +400,43 @@ the next run, rather than retry on its own.
 
 A release that moves Istio commits istiod before the node agents, istio-cni and
 ztunnel, because Istio supports no data plane on a newer release than its
-control plane. The first commit carries istiod and every other changed file,
-and holds the node agents' files back. The block commits them once a node report
-made after main's head was committed lists istiod's image on the release's tag.
-That report must also read istiod's Argo CD Application, `component-istiod`,
-Synced and Healthy, with its last sync Succeeded. Argo CD reads it Healthy only
-once no pod of the earlier istiod runs, so an evicted pod still listed on the
-earlier tag does not hold the node agents back. Until
-then the block's status names the wait on istiod, and the next report starts
-the run that commits the held files, so nobody sends a second Update. A first
-build, and a release that changes no Istio image, commit in one commit. The
-order lives in the step that commits a release, `istioStep` and
-`holdNodeAgents` in `operator/robotcluster/rollout.go`. Argo CD cannot keep
-this order itself, since each component is its own Argo CD Application and Argo
-CD orders documents only inside one Application.
+control plane. The block commits a release to the cluster repository, which the
+cluster's Argo CD applies, as
+[How a running cluster takes a release's components](#how-a-running-cluster-takes-a-releases-components)
+explains. Each component there is one Argo CD Application, the unit Argo CD
+applies from one directory. The first commit carries istiod and every other
+changed file, and holds the node agents' files back. The block commits those
+files once one [node report](#what-the-node-report-carries) shows istiod
+running the release. That report must meet four conditions:
+
+- It was made after main's head was committed. Main's head is the newest
+  commit on the cluster repository's main branch.
+- Its image list holds istiod's image on the release's tag.
+- `component-istiod`, the Application that applies istiod, names main's head as
+  its `revision`, the commit Argo CD last compared it against, as
+  [the section on revisions](#how-the-report-names-the-revision-each-application-was-compared-against)
+  explains. The report reads the Applications before the pods, so a health
+  read on an earlier commit could sit beside the release's istiod image.
+- That Application reads Synced, so the cluster holds what main's head states.
+  It also reads Healthy, and its last sync reads Succeeded, so Argo CD's last
+  apply of it ended without an error.
+
+Argo CD reads the istiod Deployment Healthy once its rollout has finished. Every
+replica then runs the newest template and is available, and the Deployment
+counts no replica of an earlier template, as `pkg/health/health_deployment.go`
+in Argo CD's gitops-engine checks. Kubernetes counts no failed pod as a
+replica, as `IsPodActive` in `pkg/controller/controller_utils.go` shows. A pod
+the kubelet evicted has failed, so it does not hold the node agents back while
+the report still lists it on the earlier tag.
+
+Until the report meets all four, the block's status names the wait on istiod.
+The next report starts the run that commits the held files, so nobody sends a
+second [Update](#how-an-update-reaches-each-nodes-configuration), the step that
+moves a running cluster to a newer kit release. A cluster's first build, and a
+release that changes no Istio image, commit in one commit. The order lives in
+the step that commits a release, `istioStep` and `holdNodeAgents` in
+`operator/robotcluster/rollout.go`. Argo CD cannot keep this order itself,
+since it orders objects only inside one Application.
 
 The block judges every node in a zone that the newest report lists, as well as
 the servers it created, since a zone's Job changes every node that carries the

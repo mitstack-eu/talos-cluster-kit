@@ -2422,6 +2422,13 @@ chart runs the CNI agent, a pod on every node that hooks each new pod's
 network into the mesh. ztunnel and the CNI agent change each pod's network,
 which only Kubernetes' most permissive Pod Security level, privileged, allows.
 
+Some parts below must exist before others, and two routes apply them. A
+control-plane node applies each manifest file once, at install, in the order
+its objects are written. Argo CD applies every later change in sync waves. A
+sync wave is a number an object carries in its `argocd.argoproj.io/sync-wave`
+annotation, 0 when it carries none. Argo CD applies a lower wave before a
+higher one, and in v3.5.5 it waits 2 seconds between them by default.
+
 | Part | What it does | File |
 |---|---|---|
 | Istio's four charts | Run istiod, the CNI agent and ztunnel in `istio-system`, a namespace at the privileged Pod Security level | `components/istio/` |
@@ -2431,8 +2438,9 @@ which only Kubernetes' most permissive Pod Security level, privileged, allows.
 | `mitstack-database-instance-ports` | An Istio AuthorizationPolicy that keeps everyone off the ports of a Postgres instance other than 5432 and 8000, and the node report off every port but 8000. Port 8000 is where the instance manager, the CloudNativePG process inside each Postgres pod, answers | `components/mesh/cloudnative-pg.yaml` |
 | `mitstack-database-instance-callers` | An Istio AuthorizationPolicy that admits any caller to 5432 of a Postgres instance and only the CloudNativePG operator and the node report to 8000. Istio admits a call that one ALLOW policy of the pod matches, so the policy below adds an instance's own siblings. It syncs in Argo CD wave -1, one wave before `mitstack-database-instance-ports`, because that DENY no longer names who may call 8000 and Argo CD v3.5.5 applies the objects of one kind in one wave at the same time. Argo CD starts the next wave without waiting for istiod to push this policy to ztunnel. A window therefore remains only if that push takes longer than the 2 seconds Argo CD waits between waves, which is the v3.5.5 default and which the kit does not change. That window is unmeasured. A stated limit: an app whose own repository runs a CloudNativePG Cluster in its own namespace can admit callers to that Cluster's port 8000, though to no other database's | `components/mesh/cloudnative-pg.yaml` |
 | `mitstack-database-peers-<cluster>` | The AuthorizationPolicy the Kyverno policy `mitstack-generate-database-peers` writes in each database's namespace for its CloudNativePG Cluster. It admits that Cluster's own instances, which run under the service account named after the Cluster, to 8000 of each other, since an instance calls its siblings' instance managers there. The instances of another database stay refused | `components/admission/policies/mitstack-generate-database-peers.yaml` |
-| `mitstack-kyverno-database-peers` | A ClusterRole that joins Kyverno's background controller, the part of Kyverno that writes what a generating policy generates, and lets it write those AuthorizationPolicies and read CloudNativePG Clusters | `components/mesh/database-peers-access.yaml` |
-| `mitstack-kyverno-database-reports` | A ClusterRole that joins Kyverno's reports controller and lets it read CloudNativePG Clusters. Kyverno marks a generating policy ready only once that controller may read what the policy matches | `components/mesh/database-peers-access.yaml` |
+| `mitstack-kyverno-generate-database-peers` | A ClusterRole whose rights Kubernetes adds to Kyverno's background controller, the part of Kyverno that writes what a generating policy generates. It lets that controller write the AuthorizationPolicies above and read CloudNativePG Clusters. Kyverno v1.19.1 reads the Clusters a generating policy matches once, when the policy arrives. If that read is refused, Kyverno does not read them again. Each existing database then gets its policy only when its Cluster is next created or changed, or at the background controller's hourly pass. A change to a Cluster's status alone does not count. So the role comes before the policy on both routes: first in the policy's file for a node, and in wave -1, one before the policy, for Argo CD. Kubernetes adds the role's rights to the controller's a moment after the role is applied, so the order narrows that gap but cannot close it | `components/admission/policies/mitstack-generate-database-peers.yaml` |
+| `mitstack-kyverno-report-database-peers` | A ClusterRole whose rights Kubernetes adds to Kyverno's reports controller. It lets that controller read CloudNativePG Clusters, since Kyverno marks a generating policy ready only once that controller may read what the policy matches. It comes first in the file and in wave -1 for the same reason | `components/admission/policies/mitstack-generate-database-peers.yaml` |
+| `mitstack-kyverno-database-peers` and `mitstack-kyverno-database-reports` | The same rights as the two roles above, in a manifest of their own that a node applies after the policy. Releases 0.173.0 to 0.182.0 carried the policy and gave its rights through these two roles alone. Argo CD applies the two files in no set order, so both pairs exist, and a cluster upgraded from one of those releases keeps every right meanwhile. The kit keeps this manifest, since removing it would change the `TalosName` of every manifest after it. A `TalosName` is the numbered name a node applies manifests in order of | `components/mesh/database-peers-access.yaml` |
 | Argo CD's mesh policies | Admit port 15008 between the same Argo CD pods the chart's own network policies admit | `components/mesh/argocd.yaml` |
 | The mesh probe's target | A pod in namespace `mitstack-mesh-probe` that answers on port 8080, which the node report and its outside probe call, as [the next section](#how-the-node-report-shows-the-mesh-refusing-a-call) explains | `components/mesh/probe.yaml` |
 
@@ -4296,10 +4304,12 @@ closed while it is missing. The served ones are of four kinds:
   the NetworkPolicy every namespace gets, blocks until it arrives.
 - `mitstack-ambient-probes` holds only a probe's own objects, which nothing
   else needs.
-- `mitstack-generate-database-peers` and `mitstack-database-peers-access`
-  only admit a database's own instances to each other on 8000. Until both
-  arrive, no peer policy is written, and the inline
-  `mitstack-database-instance-callers` keeps those calls refused.
+- `mitstack-generate-database-peers` and `mitstack-database-peers-access`,
+  the manifests that carry the generator and the roles named in the mesh
+  table, only admit a database's own instances to each other on 8000. Until the
+  generator arrives with Kyverno's rights ahead of its policy, no peer policy
+  is written, and the inline `mitstack-database-instance-callers` keeps
+  those calls refused.
 - `mitstack-report-finished-jobs` and the lease job's
   `mitstack-lease-finished-jobs` only grant a right, each behind its own
   policy. Until one arrives, its account's run asks the API server, is told
@@ -4900,12 +4910,15 @@ Argo CD applies. It runs once per sync of a component:
    component's last document. A later wave would start only once every object
    reads Healthy, so an object that a dropped field keeps unhealthy, such as a
    DaemonSet whose pods are refused, would never be handed over. An object of
-   an earlier wave still has to read Healthy before the Job's wave starts. Only
-   the two finished-jobs manifests and `mitstack-mesh-cloudnative-pg` name a
-   wave. The latter names one for its AuthorizationPolicy
-   `mitstack-database-instance-callers`, which has no health check in Argo CD
-   v3.5.5, so Argo CD counts it as done once it is applied. The sync succeeds only once the Job
-   succeeded.
+   an earlier wave still has to read Healthy before the Job's wave starts. Four
+   manifests name a wave: the two finished-jobs manifests,
+   `mitstack-report-finished-jobs` and `mitstack-lease-finished-jobs`, then
+   `mitstack-generate-database-peers` and `mitstack-mesh-cloudnative-pg`. The
+   generator puts its two ClusterRoles in wave -1, and
+   `mitstack-mesh-cloudnative-pg` puts its AuthorizationPolicy
+   `mitstack-database-instance-callers` in wave -1. Argo CD v3.5.5 has no
+   health check for a ClusterRole or an AuthorizationPolicy, so it counts each
+   as done once it is applied. The sync succeeds only once the Job succeeded.
 3. The Job runs `rollout/scripts/handover.sh` from the release's tools image,
    under the service account of Argo CD's application controller. That account
    already applies every component, so the cluster gains no other identity

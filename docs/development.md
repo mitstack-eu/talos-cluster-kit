@@ -183,9 +183,21 @@ the container the Barman Cloud plugin adds. The policies admit both, refuse
 that container with no limits, and refuse it from another release of the
 plugin. The `mitstack-require-image-digest` case feeds the digest policy each form an
 image reference takes, and a pod in `mitstack-node` and in `kube-system`,
-which it leaves alone. The `mitstack-generate-database-peers` case feeds the
-generator two CloudNativePG Clusters in two namespaces and expects the peer
-policy it writes for each.
+which it leaves alone. The `mitstack-generate-database-peers` case feeds that
+Kyverno generating policy two CloudNativePG Clusters in two namespaces. It
+expects the AuthorizationPolicy the policy writes for each, which admits that
+database's own instances to each other.
+
+The case reads the generator from
+`components/admission/tests/mitstack-generate-database-peers/policy.yaml`.
+The policy's own file,
+`components/admission/policies/mitstack-generate-database-peers.yaml`, also
+holds the ClusterRoles `mitstack-kyverno-generate-database-peers` and
+`mitstack-kyverno-report-database-peers` ahead of the policy. The Kyverno CLI,
+which runs these cases, refuses a file that holds them.
+`TestMesh_RendersTheDatabasePeersGeneratorTheKyvernoTestReads` fails when
+`policy.yaml` differs from the GeneratingPolicy in that file as the kit renders
+it.
 
 The `mitstack-verify-image-signatures` case judges a signature policy that
 `components.SignaturePolicy` rendered for the two signers in

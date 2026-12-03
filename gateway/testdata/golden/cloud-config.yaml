@@ -158,7 +158,7 @@ write_files:
       27-mitstack-mesh-probe.yaml 9197acf654b2d7360ff143ad38a70a63e66dc7e298195d26a7465007c376c3d7 /usr/local/lib/mitstack/components/mesh/probe.yaml
       16-mitstack-ambient-probes.yaml 66cad5a1d1d427ad2502179044dfe53275843e9a578063a288c01fd25a7d88e8 /usr/local/lib/mitstack/components/mesh/probes.yaml
       25-mitstack-mesh-argocd.yaml 37ed63ae6c73f72ed7e5f73094c5b54d61973522483e26e7f5745b877c831a8e /usr/local/lib/mitstack/components/mesh/argocd.yaml
-      57-mitstack-generate-database-peers.yaml 0baeb7c5306eecad3c99b0b2c5be66c7e96ed9bebac1f83588317598e25ffc7a /usr/local/lib/mitstack/components/admission/policies/mitstack-generate-database-peers.yaml
+      57-mitstack-generate-database-peers.yaml 1490200ad92b88bdb9a45354d3cfc4cf7f67b0a80e3729bc6077b656eb8d3da6 /usr/local/lib/mitstack/components/admission/policies/mitstack-generate-database-peers.yaml
       60-mitstack-database-peers-access.yaml 1cd5df6058805a205304dfb2086d48576ace3c249f7f4e4af6643174656f880b /usr/local/lib/mitstack/components/mesh/database-peers-access.yaml
       58-mitstack-report-finished-jobs.yaml 3be36649e2d712341320b463460a0bab2c0232a3cea366037fd8d06478d0e136 /usr/local/lib/mitstack/components/finished-jobs/report.yaml
       61-kubelet-serving-cert-approver.yaml e0cd819b54e863673fd025c9cc3a064e4e835fae890d794249b3d8abd1d7f092 /usr/local/lib/mitstack/components/kubelet-serving-cert-approver/approver.yaml

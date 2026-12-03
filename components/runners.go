@@ -55,8 +55,9 @@ type containerSize struct{ CPU, Memory string }
 // jobInitSize is the size of a job pod's init containers, the same for every block and every RunnerSize.
 var jobInitSize = containerSize{CPU: "100m", Memory: "128Mi"}
 
-// dockerBridges are the interfaces Istio reroutes out of a job's pod, since its ambient redirect would otherwise catch
-// their traffic as inbound: Docker's default bridge, and the pattern matching each custom network's bridge.
+// dockerBridges are Docker's default bridge and the pattern matching each custom network's bridge, whose traffic
+// Istio's ambient redirect would catch both ways: Istio reroutes what enters from them, and the bypass init container
+// keeps the job's own calls into them out of the redirect.
 var dockerBridges = []string{"docker0", "br-+"}
 
 // controllerAccountRe matches a pod's serviceAccountName with its value, which a CRD schema's bare key never has.
@@ -220,7 +221,8 @@ func (s Set) WithRunners(in RunnerInputs, cacheImage string) (Set, error) {
 		"InitSize":          jobInitSize,
 		"IsolateJobs":       in.IsolateJobs,
 		"DockerBridges":     strings.Join(dockerBridges, ","),
-		"Caches":            runnerCacheEnv(),
+		"DockerBridgeList":  dockerBridges,
+		"Caches":           runnerCacheEnv(),
 	})
 	if err != nil {
 		return Set{}, err

@@ -929,6 +929,60 @@ If a live pod does not take `br-+`, the alternative is Istio's annotation
 disables inbound redirection". Calls into the pod would then skip the mesh's
 inbound redirect. The kit does not use it.
 
+### How a job's own calls reach its containers
+
+A job that starts a database in Docker, as with `docker run -p 5432:5432
+postgres`, calls it many times a second, so every round trip counts. The
+job's own step sends those calls out of the pod's network into a bridge. A
+published port takes the same path, because Docker's port proxy forwards the
+call to the container's address on the bridge.
+
+Istio hooks its chain `ISTIO_OUTPUT` into the nat table's `OUTPUT` chain, and
+that chain sends every TCP packet not bound for the pod's loopback address to
+ztunnel's port 15001. That chain alone would send a call from the step to its
+own database through ztunnel and back, although the call never leaves the
+pod. The mesh adds no protection to that call, because no other
+pod takes part in it.
+
+Each job pod therefore runs the init container `docker-bridge-bypass` before
+the Docker daemon starts. It inserts one rule per entry of `dockerBridges` at
+the head of `OUTPUT`:
+
+```sh
+iptables -t nat -I OUTPUT -o docker0 -j RETURN
+iptables -t nat -I OUTPUT -o br-+ -j RETURN
+```
+
+A `RETURN` in a built-in chain ends the chain for that packet, so the packet
+skips the jump to `ISTIO_OUTPUT` and goes straight to the bridge. Istio
+appends its jump to `OUTPUT`, as `AppendInpodRules` in
+`cni/pkg/iptables/iptables.go` shows at 1.30.7. When the CNI agent restarts it
+rebuilds only its own chains and jumps, so the two rules stay ahead of its
+jump. Calls the containers send out still enter through the bridges and meet
+`ISTIO_PRERT`, so they keep the redirect the annotation above sets up.
+
+The container uses the dind image, whose `iptables` writes through nf_tables
+as Istio and the Docker daemon do. The Talos kernel has no legacy nat table,
+so no second backend exists for the rule to miss. It runs with only the
+`NET_ADMIN` capability and a read-only root filesystem, sized like the pod's
+other init containers.
+
+A scratch cluster measured `pgbench -c 1 -N` against Postgres 16 in Docker,
+with fsync on, on one cpx32 worker. The table gives the average latency of
+each run.
+
+| Run | Pod | Inside the container | Published port |
+|---|---|---|---|
+| [47146285984](https://github.com/mitstack-eu/scratch-runner-pool-proof/actions/runs/47146285984) | Without the bypass | 0.463 ms | 0.944 ms |
+| [47150084168](https://github.com/mitstack-eu/scratch-runner-pool-proof/actions/runs/47150084168) | Without the bypass | 0.467 ms | 1.075 ms |
+| [47151057325](https://github.com/mitstack-eu/scratch-runner-pool-proof/actions/runs/47151057325) | The two rules added by hand | 0.462 ms | 0.805 ms |
+| [47152392039](https://github.com/mitstack-eu/scratch-runner-pool-proof/actions/runs/47152392039) | The kit's rendered `docker-bridge-bypass` | 0.484 ms | 0.800 ms |
+
+The bypass leaves the latency inside the container alone and takes about
+0.2 ms off each call through the published port. The same runs showed that
+the speed of synced disk writes differs about threefold between cpx32
+servers. A slow server's disk is a cost no pod setting removes.
+
 ## How the parts fit together
 
 ```mermaid

@@ -216,6 +216,28 @@ spec:
           volumeMounts:
             - name: npmrc
               mountPath: {{ $npmrcDir }}
+        # Istio's ambient redirect sends the job's own calls to its Docker containers through ztunnel and back, a detour
+        # on every database round trip; the calls never leave the pod, so they skip the redirect, which Istio appends.
+        - name: docker-bridge-bypass
+          image: {{ $.DindImage }}
+          command: ["sh", "-c", "set -e; for bridge in \"$@\"; do iptables -t nat -I OUTPUT -o \"$bridge\" -j RETURN; done", "sh"]
+          args:
+{{- range $.DockerBridgeList }}
+            - {{ printf "%q" . }}
+{{- end }}
+          resources:
+            requests:
+              cpu: {{ $.InitSize.CPU }}
+              memory: {{ $.InitSize.Memory }}
+            limits:
+              cpu: {{ $.InitSize.CPU }}
+              memory: {{ $.InitSize.Memory }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+              add: [NET_ADMIN]
         - name: dind
           image: {{ $.DindImage }}
 {{- if not $.IsolateJobs }}

@@ -252,6 +252,9 @@ specs:
 {{- range .Hosts }}
     - matchName: {{ . }}
 {{- end }}
+{{- range .HostPatterns }}
+    - matchPattern: {{ printf "%q" . }}
+{{- end }}
     toPorts:
     - ports: [{port: "443", protocol: TCP}]
 {{- end }}

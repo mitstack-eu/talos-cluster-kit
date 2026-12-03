@@ -222,7 +222,7 @@ func (s Set) WithRunners(in RunnerInputs, cacheImage string) (Set, error) {
 		"IsolateJobs":       in.IsolateJobs,
 		"DockerBridges":     strings.Join(dockerBridges, ","),
 		"DockerBridgeList":  dockerBridges,
-		"Caches":           runnerCacheEnv(),
+		"Caches":            runnerCacheEnv(),
 	})
 	if err != nil {
 		return Set{}, err

@@ -961,27 +961,16 @@ rebuilds only its own chains and jumps, so the two rules stay ahead of its
 jump. Calls the containers send out still enter through the bridges and meet
 `ISTIO_PRERT`, so they keep the redirect the annotation above sets up.
 
-The container uses the dind image, whose `iptables` writes through nf_tables
-as Istio and the Docker daemon do. The Talos kernel has no legacy nat table,
-so no second backend exists for the rule to miss. It runs with only the
-`NET_ADMIN` capability and a read-only root filesystem, sized like the pod's
-other init containers.
+The container uses the dind image the pod already pulls. Its `iptables`
+writes to the same rule set as Istio's: in a job pod, the `dind` container's
+`iptables -t nat -S OUTPUT` lists both rules ahead of `-j ISTIO_OUTPUT`. The
+container runs with only the `NET_ADMIN` capability and a read-only root
+filesystem, sized like the pod's other init containers. The rules match IPv4,
+the only family Docker gives its bridges unless a daemon setting turns IPv6
+on.
 
-A scratch cluster measured `pgbench -c 1 -N` against Postgres 16 in Docker,
-with fsync on, on one cpx32 worker. The table gives the average latency of
-each run.
-
-| Run | Pod | Inside the container | Published port |
-|---|---|---|---|
-| [47146285984](https://github.com/mitstack-eu/scratch-runner-pool-proof/actions/runs/47146285984) | Without the bypass | 0.463 ms | 0.944 ms |
-| [47150084168](https://github.com/mitstack-eu/scratch-runner-pool-proof/actions/runs/47150084168) | Without the bypass | 0.467 ms | 1.075 ms |
-| [47151057325](https://github.com/mitstack-eu/scratch-runner-pool-proof/actions/runs/47151057325) | The two rules added by hand | 0.462 ms | 0.805 ms |
-| [47152392039](https://github.com/mitstack-eu/scratch-runner-pool-proof/actions/runs/47152392039) | The kit's rendered `docker-bridge-bypass` | 0.484 ms | 0.800 ms |
-
-The bypass leaves the latency inside the container alone and takes about
-0.2 ms off each call through the published port. The same runs showed that
-the speed of synced disk writes differs about threefold between cpx32
-servers. A slow server's disk is a cost no pod setting removes.
+The bypass leaves the latency inside a database container alone and takes
+about 0.2 ms off each call through a published port.
 
 ## How the parts fit together
 

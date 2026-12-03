@@ -18,7 +18,10 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
-const harborBucket = "harbor-bucket"
+const (
+	harborBucket   = "harbor-bucket"
+	noHarborBucket = "Harbor is switched on and no Harbor bucket is bound, so Harbor has nowhere to store its images"
+)
 
 var harborFile = rollout.ComponentFile(components.HarborName)
 
@@ -86,7 +89,7 @@ func TestHarbor_AClusterTheBlockSwitchesHarborOnForWithNoBucketBoundRunsNoHarbor
 	assert.NotContains(t, e.GitHub.RepoFiles(e.Repo()), harborFile, "Harbor has no bucket to store its layers in")
 	obs := e.Observe()
 	require.NotNil(t, obs.Unhealthy, "the cluster's health: %s", obs.StatusDetail)
-	assert.NotEqual(t, noSnapshotBucket, obs.Unhealthy.Cause, "the snapshots' bucket is bound")
+	assert.Equal(t, noHarborBucket, obs.Unhealthy.Cause, "the cause the catalogue lists, word for word")
 	assert.Contains(t, obs.Unhealthy.Detail, harborBucket, "the cluster names the requirement to bind")
 	assert.NotContains(t, obs.Unhealthy.Detail, backupBucket, "the snapshots' bucket is bound")
 }
@@ -102,6 +105,7 @@ func TestHarbor_AHostingClusterMissingBothBucketsNamesTheSnapshotsBucketFirstAnd
 	snapshots, harbor := strings.Index(obs.Unhealthy.Detail, backupBucket), strings.Index(obs.Unhealthy.Detail, harborBucket)
 	require.GreaterOrEqual(t, snapshots, 0, "the detail names the snapshots' requirement: %s", obs.Unhealthy.Detail)
 	assert.Greater(t, harbor, snapshots, "the detail names Harbor's requirement after the snapshots': %s", obs.Unhealthy.Detail)
+	assert.Contains(t, obs.Unhealthy.Detail, noHarborBucket, "the detail names Harbor's cause as the catalogue lists it")
 }
 
 func TestHarbor_RefusesAHarborTheClusterCannotRun(t *testing.T) {

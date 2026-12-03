@@ -1,0 +1,91 @@
+name: mitstack-cluster
+interval: 1m
+rules:
+  - alert: NodeSilent
+    expr: |
+      max by (mitstack_subscription_id, k8s_node_name) (k8s_node_condition_ready)
+      unless on (mitstack_subscription_id, k8s_node_name)
+      max by (mitstack_subscription_id, k8s_node_name) (max_over_time(k8s_node_filesystem_capacity[5m]))
+    for: 5m
+    labels:
+      severity: critical
+    annotations:
+      summary: Node {{ $labels.k8s_node_name }} of cluster {{ $labels.mitstack_subscription_id }} has sent no metric for ten minutes, though Kubernetes still lists it
+  # The backend's ruler looks back one hour at most, so this record carries each cluster the backend has heard from by reading its own last hour.
+  - record: mitstack_subscription_id:mitstack_cluster:known
+    expr: |
+      group by (mitstack_subscription_id) (
+        k8s_node_condition_ready
+        or k8s_node_filesystem_capacity
+        or max_over_time(mitstack_subscription_id:mitstack_cluster:known[1h])
+      )
+  - alert: ClusterSilent
+    expr: |
+      mitstack_subscription_id:mitstack_cluster:known
+      unless on (mitstack_subscription_id)
+      group by (mitstack_subscription_id) (
+        present_over_time(k8s_node_condition_ready[5m])
+        or present_over_time(k8s_node_filesystem_capacity[5m])
+      )
+    for: 5m
+    labels:
+      severity: critical
+    annotations:
+      summary: Cluster {{ $labels.mitstack_subscription_id }} has sent no metric for ten minutes
+  # The node copies of the Collector send the disk figures and the cluster-wide copy sends the node status, so disk figures alone mean only that copy is silent.
+  - alert: ClusterWatchSilent
+    expr: |
+      group by (mitstack_subscription_id) (present_over_time(k8s_node_filesystem_capacity[5m]))
+      unless on (mitstack_subscription_id)
+      group by (mitstack_subscription_id) (present_over_time(k8s_node_condition_ready[5m]))
+    for: 5m
+    labels:
+      severity: critical
+    annotations:
+      summary: The Collector that watches cluster {{ $labels.mitstack_subscription_id }} as a whole has sent no metric for ten minutes, though its nodes still send, so NodeSilent, ArgoCDApplicationDrift, OpenBaoSealed and OpenBaoUnreachable cannot fire
+  - alert: NodeDiskAlmostFull
+    expr: |
+      max by (mitstack_subscription_id, k8s_node_name) (
+        1 - k8s_node_filesystem_available / k8s_node_filesystem_capacity
+      ) > 0.8
+    for: 5m
+    labels:
+      severity: warning
+    annotations:
+      summary: The disk of node {{ $labels.k8s_node_name }} of cluster {{ $labels.mitstack_subscription_id }} is {{ $value | humanizePercentage }} used
+  - alert: VolumeAlmostFull
+    expr: |
+      max by (mitstack_subscription_id, mitstack_app, k8s_namespace_name, k8s_persistentvolumeclaim_name) (
+        1 - k8s_volume_available{k8s_persistentvolumeclaim_name!=""} / k8s_volume_capacity{k8s_persistentvolumeclaim_name!=""}
+      ) > 0.8
+    for: 5m
+    labels:
+      severity: warning
+    annotations:
+      summary: Volume {{ $labels.k8s_persistentvolumeclaim_name }} of app {{ $labels.mitstack_app }} on cluster {{ $labels.mitstack_subscription_id }} is {{ $value | humanizePercentage }} used
+  # Grouping by the application alone keeps its wait running while it moves between out of sync and degraded.
+  - alert: ArgoCDApplicationDrift
+    expr: |
+      max by (mitstack_subscription_id, namespace, name, dest_namespace) (
+        argocd_app_info{sync_status="OutOfSync"} or argocd_app_info{health_status="Degraded"}
+      )
+    for: 10m
+    labels:
+      severity: warning
+    annotations:
+      summary: Argo CD application {{ $labels.name }} on cluster {{ $labels.mitstack_subscription_id }} has been out of sync or degraded for ten minutes
+  - alert: OpenBaoSealed
+    expr: max by (mitstack_subscription_id, k8s_pod_name) (vault_core_unsealed) == 0
+    for: 5m
+    labels:
+      severity: critical
+    annotations:
+      summary: OpenBao member {{ $labels.k8s_pod_name }} on cluster {{ $labels.mitstack_subscription_id }} has been sealed for five minutes
+  # Ten minutes outlasts the five a cluster release's rollout gives each member to come back, so one restart stays quiet.
+  - alert: OpenBaoUnreachable
+    expr: max by (mitstack_subscription_id, k8s_pod_name) (up{job="openbao"}) == 0
+    for: 10m
+    labels:
+      severity: critical
+    annotations:
+      summary: OpenBao member {{ $labels.k8s_pod_name }} on cluster {{ $labels.mitstack_subscription_id }} has answered no scrape for ten minutes

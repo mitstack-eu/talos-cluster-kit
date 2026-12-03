@@ -1,0 +1,2448 @@
+{
+  "title": "Cluster answers",
+  "description": "What needs attention on each Talos cluster that sends its metrics, logs and traces to this backend, and where to look next. Start with the panel Start here.",
+  "tags": [
+    "mitstack"
+  ],
+  "editable": false,
+  "schemaVersion": 39,
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "refresh": "1m",
+  "timezone": "browser",
+  "templating": {
+    "list": [
+      {
+        "name": "metrics",
+        "label": "Metrics",
+        "type": "datasource",
+        "query": "prometheus",
+        "hide": 0,
+        "current": {}
+      },
+      {
+        "name": "logs",
+        "label": "Logs",
+        "type": "datasource",
+        "query": "loki",
+        "hide": 0,
+        "current": {}
+      },
+      {
+        "name": "traces",
+        "label": "Traces",
+        "type": "datasource",
+        "query": "tempo",
+        "hide": 0,
+        "current": {}
+      },
+      {
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${metrics}"
+        },
+        "definition": "query_result(count by (cluster, mitstack_subscription_id) (label_replace(last_over_time(k8s_node_condition_ready[6h]), \"cluster\", \"$1\", \"k8s_node_name\", \"(.+)-sub-.+\")))",
+        "includeAll": true,
+        "label": "Cluster",
+        "multi": true,
+        "name": "cluster",
+        "query": {
+          "qryType": 3,
+          "query": "query_result(count by (cluster, mitstack_subscription_id) (label_replace(last_over_time(k8s_node_condition_ready[6h]), \"cluster\", \"$1\", \"k8s_node_name\", \"(.+)-sub-.+\")))",
+          "refId": "cluster"
+        },
+        "refresh": 2,
+        "regex": "/cluster=\"(?<text>[^\"]+)\",.*mitstack_subscription_id=\"(?<value>[^\"]+)\"/",
+        "sort": 1,
+        "type": "query"
+      }
+    ]
+  },
+  "panels": [
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "panels": [],
+      "title": "How to read this dashboard",
+      "type": "row"
+    },
+    {
+      "gridPos": {
+        "h": 11,
+        "w": 24,
+        "x": 0,
+        "y": 1
+      },
+      "id": 2,
+      "options": {
+        "content": "1. Pick a cluster by name at the top left. **All** shows every cluster that sends data. The names come from the nodes' own names. The filter does not reach the table \"Failed requests in the traces\". When this Grafana lists more than one logs or traces source, pick the one this cluster sends to beside it.\n2. Read **Right now** from left to right. Green means nothing to do. Red means something has been wrong for a while and needs you. Orange with **No data** means nothing arrived for the time you chose.\n3. A tile above zero has a panel below it that names what it counts. Point at the small **i** on any panel to read what it shows, what is normal and what to do.\n4. To follow one failed request, use **From a failed request to its trace and its lines**. To follow one pod, click its name in **Pods not running, by name**.\n5. Times are your own clock's. The dashboard reads the last 6 hours and refreshes every minute. Zooming out can move the end of the time past now, and the tiles then read **No data. Choose Last 6 hours**. If they still say so on Last 6 hours, nothing arrives. A bar chart's \"Total\" is the number in the chosen time.\n\n**Silent nodes** counts the alert NodeSilent of the group mitstack-cluster only for clusters that sent the metric `k8s_node_filesystem_capacity` in the last 24 hours. Its rule needs that metric, so on a cluster that sends no disk figure NodeSilent fires for every node, and the tile leaves that cluster out.\n\n**An empty panel**, or one that reads \"Nothing of this kind in the chosen time\", means nothing matched, which is normal for a panel about errors, restarts and failed requests. It can also mean no data arrives, so check **Last sign of life**.",
+        "mode": "markdown"
+      },
+      "title": "Start here",
+      "type": "text"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 12
+      },
+      "id": 3,
+      "panels": [],
+      "title": "Right now",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${metrics}"
+      },
+      "description": "**Shows:** this backend's alert rules firing now, without NodeSilent.\n\n**Normal:** 0.\n\n**If not:** open Alerting, Active notifications in the menu on the left to see which rule and which node.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "No data. Choose Last 6 hours",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "orange",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 0,
+        "y": 13
+      },
+      "id": 4,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "count(ALERTS{alertstate=\"firing\",alertname!=\"NodeSilent\",mitstack_subscription_id=~\"$cluster\"}) or 0 * count(k8s_node_condition_ready{mitstack_subscription_id=~\"$cluster\"})",
+          "instant": true,
+          "legendFormat": "alerts",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Alerts to look at",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${metrics}"
+      },
+      "description": "**Shows:** how many nodes the alert NodeSilent fires for, on clusters that sent the disk figure its rule needs in the last 24 hours.\n\n**Normal:** 0.\n\n**If not:** red: a node has stopped reporting. Check it in \"Node state over time\" and \"Last sign of life\". \"Not measured here\" means the cluster you picked does not send that figure, so this tile cannot warn you about it; use \"Nodes not ready\" there. On such a cluster NodeSilent fires for every node, though no node is down.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "Not measured here",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "orange",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 8,
+        "y": 13
+      },
+      "id": 5,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "count(ALERTS{alertstate=\"firing\",alertname=\"NodeSilent\",mitstack_subscription_id=~\"$cluster\"} and on(mitstack_subscription_id) count by (mitstack_subscription_id) (max_over_time(k8s_node_filesystem_capacity{mitstack_subscription_id=~\"$cluster\"}[24h]))) or 0 * count(k8s_node_condition_ready{mitstack_subscription_id=~\"$cluster\"} and on(mitstack_subscription_id) count by (mitstack_subscription_id) (max_over_time(k8s_node_filesystem_capacity{mitstack_subscription_id=~\"$cluster\"}[24h])))",
+          "instant": true,
+          "legendFormat": "nodes",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Silent nodes",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${metrics}"
+      },
+      "description": "**Shows:** Nodes that Kubernetes has called not ready, or not heard from, for 30 minutes without a break. A node leaving the pool does not count.\n\n**Normal:** 0.\n\n**If not:** red here is real: find the node in \"Node state over time\".",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "No data. Choose Last 6 hours",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "orange",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 16,
+        "y": 13
+      },
+      "id": 6,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "count((max_over_time(k8s_node_condition_ready{mitstack_subscription_id=~\"$cluster\"}[30m]) < 1) and k8s_node_condition_ready{mitstack_subscription_id=~\"$cluster\"}) or 0 * count(k8s_node_condition_ready{mitstack_subscription_id=~\"$cluster\"})",
+          "instant": true,
+          "legendFormat": "nodes",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Nodes not ready",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${metrics}"
+      },
+      "description": "**Shows:** Pods that have been pending, or in an unknown state, for 15 minutes without a break. A pod that is starting does not count.\n\n**Normal:** 0.\n\n**If not:** red here is real: find the pod in \"Pods not running, by name\", then its reason in \"Warning events\".",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "No data. Choose Last 6 hours",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "orange",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 0,
+        "y": 17
+      },
+      "id": 7,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "count((min_over_time(k8s_pod_phase{mitstack_subscription_id=~\"$cluster\"}[15m]) == 1 and max_over_time(k8s_pod_phase{mitstack_subscription_id=~\"$cluster\"}[15m]) == 1 and (k8s_pod_phase{mitstack_subscription_id=~\"$cluster\"} offset 15m == 1) and k8s_pod_phase{mitstack_subscription_id=~\"$cluster\"}) or (min_over_time(k8s_pod_phase{mitstack_subscription_id=~\"$cluster\"}[15m]) == 5 and (k8s_pod_phase{mitstack_subscription_id=~\"$cluster\"} offset 15m == 5) and k8s_pod_phase{mitstack_subscription_id=~\"$cluster\"})) or 0 * count(k8s_node_condition_ready{mitstack_subscription_id=~\"$cluster\"})",
+          "instant": true,
+          "legendFormat": "pods",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Pods stuck",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "${logs}"
+      },
+      "description": "**Shows:** Kubernetes jobs that gave up after their retries in the last 90 minutes, each scheduled job counted once.\n\n**Normal:** 0.\n\n**If not:** \"Jobs that keep failing, by name\" names them. Read that job's log lines by clicking its pod in the table.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "No data. Choose Last 6 hours",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "orange",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 8,
+        "y": 17
+      },
+      "id": 8,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "${logs}"
+          },
+          "expr": "count(sum by (ns, job) (count_over_time({service_name=~\"unknown_service|kubernetes-events\"} | event_domain=\"k8s\" | mitstack_subscription_id=~\"$cluster\" | json watch=\"type\" | watch != \"DELETED\" | json reason=\"object.reason\", ns=\"object.regarding.namespace\", obj=\"object.regarding.name\" | reason=\"BackoffLimitExceeded\" | label_format job=`{{regexReplaceAll \"-[0-9]+$\" .obj \"\"}}` [90m]))) or 0 * count(sum by (service_name) (count_over_time({service_name=~\"unknown_service|kubernetes-events\"} | event_domain=\"k8s\" | mitstack_subscription_id=~\"$cluster\" | json watch=\"type\" | watch != \"DELETED\" [90m])))",
+          "legendFormat": "jobs",
+          "queryType": "instant",
+          "refId": "A"
+        }
+      ],
+      "title": "Jobs that keep failing",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${metrics}"
+      },
+      "description": "**Shows:** How long ago the oldest cluster in your filter last reported a node's state.\n\n**Normal:** under 2 minutes. A cluster you removed keeps counting for 6 hours.\n\n**If not:** above 5 minutes, that cluster's Collector has stopped sending. Every other panel is then out of date, also where it looks green.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "No data. Choose Last 6 hours",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "orange",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              },
+              {
+                "color": "orange",
+                "value": 120
+              },
+              {
+                "color": "red",
+                "value": 300
+              }
+            ]
+          },
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 16,
+        "y": 17
+      },
+      "id": 9,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "max(time() - max by (mitstack_subscription_id) (max_over_time(timestamp(k8s_node_condition_ready{mitstack_subscription_id=~\"$cluster\"})[6h:30s]))) and on() count(k8s_node_condition_ready)",
+          "instant": true,
+          "legendFormat": "age",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Last sign of life",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "${logs}"
+      },
+      "description": "**Shows:** Log lines at error level, by the service that wrote them.\n\n**Normal:** a low steady line per service. istio-proxy and kube-controller-manager write some all the time.\n\n**If not:** a tall spike across several services at once is usually one cause, such as a node leaving. Open Explore on the logs source and add the service name to read the lines.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 60,
+            "lineWidth": 1
+          },
+          "min": 0,
+          "noValue": "Nothing of this kind in the chosen time",
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 21
+      },
+      "id": 10,
+      "options": {
+        "legend": {
+          "calcs": [
+            "sum"
+          ],
+          "displayMode": "table",
+          "placement": "right"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "${logs}"
+          },
+          "expr": "sum by (service_name) (count_over_time({k8s_namespace_name=~\".+\"} | mitstack_subscription_id=~\"$cluster\" | detected_level=~\"error|fatal|critical\" [$__auto]))",
+          "legendFormat": "{{service_name}}",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Error log lines by service",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 29
+      },
+      "id": 11,
+      "panels": [],
+      "title": "From a failed request to its trace and its lines",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "${logs}"
+      },
+      "description": "**Shows:** requests answered with status 400 or higher whose log line carries a trace id.\n\n**Normal:** 401 and 404 from visitors are ordinary. 500 and above never are.\n\n**If not:** click the trace id to open the trace. A trace today holds one step for the request and one for each block operator it called, so the log lines tell you more.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "filterable": true
+          },
+          "noValue": "Nothing of this kind in the chosen time"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "trace_id"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Trace id (click to open)"
+              },
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "targetBlank": true,
+                    "title": "Open this trace",
+                    "url": "/explore?schemaVersion=1&orgId=1&panes=%7B%22a%22%3A%7B%22datasource%22%3A%22${traces}%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22datasource%22%3A%7B%22type%22%3A%22tempo%22%2C%22uid%22%3A%22${traces}%22%7D%2C%22queryType%22%3A%22traceql%22%2C%22query%22%3A%22${__value.raw}%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22${__from}%22%2C%22to%22%3A%22${__to}%22%7D%7D%7D"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "status"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Status"
+              },
+              {
+                "id": "custom.width",
+                "value": 80
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "method"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Method"
+              },
+              {
+                "id": "custom.width",
+                "value": 90
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "path"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Path"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "k8s_namespace_name"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Namespace"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "k8s_pod_name"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Pod"
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 12,
+        "x": 0,
+        "y": 34
+      },
+      "id": 12,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true,
+        "sortBy": [
+          {
+            "desc": true,
+            "displayName": "Time"
+          }
+        ]
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "${logs}"
+          },
+          "expr": "{k8s_namespace_name=~\".+\"} |= \"trace_id\" | mitstack_subscription_id=~\"$cluster\" | json | __error__=\"\" | status >= 400",
+          "maxLines": 50,
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Failed requests in the logs, with their trace",
+      "transformations": [
+        {
+          "id": "extractFields",
+          "options": {
+            "format": "auto",
+            "keepTime": false,
+            "replace": false,
+            "source": "labels"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "includeByName": {
+              "Time": true,
+              "k8s_namespace_name": true,
+              "k8s_pod_name": true,
+              "method": true,
+              "path": true,
+              "status": true,
+              "trace_id": true
+            },
+            "indexByName": {
+              "Time": 0,
+              "k8s_namespace_name": 5,
+              "k8s_pod_name": 6,
+              "method": 2,
+              "path": 3,
+              "status": 1,
+              "trace_id": 4
+            },
+            "renameByName": {}
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "tempo",
+        "uid": "${traces}"
+      },
+      "description": "**Shows:** the newest traces with a step answered with status 400 or higher, from every cluster.\n\n**Normal:** a short list.\n\n**If not:** click a name to read every log line of that request, or the trace id to open the trace.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Nothing of this kind in the chosen time"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "traceName"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "targetBlank": true,
+                    "title": "Log lines of this trace",
+                    "url": "/explore?schemaVersion=1&orgId=1&panes=%7B%22a%22%3A%7B%22datasource%22%3A%22${logs}%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22datasource%22%3A%7B%22type%22%3A%22loki%22%2C%22uid%22%3A%22${logs}%22%7D%2C%22queryType%22%3A%22range%22%2C%22expr%22%3A%22%7Bk8s_namespace_name%3D~%5C%22.%2B%5C%22%7D%20%7C%3D%20%5C%22${__data.fields.traceID}%5C%22%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22${__from}%22%2C%22to%22%3A%22${__to}%22%7D%7D%7D"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "traceService"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "targetBlank": true,
+                    "title": "Log lines of this trace",
+                    "url": "/explore?schemaVersion=1&orgId=1&panes=%7B%22a%22%3A%7B%22datasource%22%3A%22${logs}%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22datasource%22%3A%7B%22type%22%3A%22loki%22%2C%22uid%22%3A%22${logs}%22%7D%2C%22queryType%22%3A%22range%22%2C%22expr%22%3A%22%7Bk8s_namespace_name%3D~%5C%22.%2B%5C%22%7D%20%7C%3D%20%5C%22${__data.fields.traceID}%5C%22%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22${__from}%22%2C%22to%22%3A%22${__to}%22%7D%7D%7D"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 12,
+        "x": 12,
+        "y": 34
+      },
+      "id": 13,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "tempo",
+            "uid": "${traces}"
+          },
+          "limit": 20,
+          "query": "{ span.http.response.status_code >= 400 }",
+          "queryType": "traceql",
+          "refId": "A",
+          "tableType": "traces"
+        }
+      ],
+      "title": "Failed requests in the traces, with their log lines",
+      "type": "table"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 44
+      },
+      "id": 14,
+      "panels": [],
+      "title": "Why does a pod not start?",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "${logs}"
+      },
+      "description": "**Shows:** Kubernetes warning events, by reason.\n\n**Normal:** a steady line of PolicyViolation: the built-in probe makes them to prove each policy still blocks.\n\n**If not:** FailedScheduling is too little room. FailedMount is a volume or secret. BackOff is a crash loop. Unhealthy is a failing health check.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 60,
+            "lineWidth": 1
+          },
+          "min": 0,
+          "noValue": "Nothing of this kind in the chosen time",
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 24,
+        "x": 0,
+        "y": 45
+      },
+      "id": 15,
+      "options": {
+        "legend": {
+          "calcs": [
+            "sum"
+          ],
+          "displayMode": "table",
+          "placement": "right"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "${logs}"
+          },
+          "expr": "sum by (reason) (count_over_time({service_name=~\"unknown_service|kubernetes-events\"} | event_domain=\"k8s\" | mitstack_subscription_id=~\"$cluster\" | json watch=\"type\" | watch != \"DELETED\" | json type=\"object.type\", reason=\"object.reason\" | type=\"Warning\" [$__auto]))",
+          "legendFormat": "{{reason}}",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Warning events by reason",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${metrics}"
+      },
+      "description": "**Shows:** every pod that is pending, failed or unknown now.\n\n**Normal:** empty.\n\n**If not:** click the pod's name to read its lines and its events.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "filterable": true
+          },
+          "noValue": "Nothing of this kind in the chosen time"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "State"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "options": {
+                      "1": {
+                        "color": "orange",
+                        "index": 0,
+                        "text": "Pending"
+                      },
+                      "4": {
+                        "color": "#6b7280",
+                        "index": 1,
+                        "text": "Failed"
+                      },
+                      "5": {
+                        "color": "purple",
+                        "index": 2,
+                        "text": "Unknown"
+                      }
+                    },
+                    "type": "value"
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 90
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Pod (click for its lines)"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "targetBlank": true,
+                    "title": "Lines and events of this pod",
+                    "url": "/explore?schemaVersion=1&orgId=1&panes=%7B%22a%22%3A%7B%22datasource%22%3A%22${logs}%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22datasource%22%3A%7B%22type%22%3A%22loki%22%2C%22uid%22%3A%22${logs}%22%7D%2C%22queryType%22%3A%22range%22%2C%22expr%22%3A%22%7Bservice_name%3D~%5C%22.%2B%5C%22%7D%20%7C%3D%20%5C%22${__value.raw}%5C%22%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22${__from}%22%2C%22to%22%3A%22${__to}%22%7D%7D%7D"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 52
+      },
+      "id": 16,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "max by (k8s_namespace_name, k8s_pod_name, k8s_node_name) (k8s_pod_phase{mitstack_subscription_id=~\"$cluster\"} != 2 and k8s_pod_phase{mitstack_subscription_id=~\"$cluster\"} != 3)",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Pods not running, by name",
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "Value": 0,
+              "k8s_namespace_name": 1,
+              "k8s_node_name": 3,
+              "k8s_pod_name": 2
+            },
+            "renameByName": {
+              "Value": "State",
+              "k8s_namespace_name": "Namespace",
+              "k8s_node_name": "Node",
+              "k8s_pod_name": "Pod (click for its lines)"
+            }
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "${logs}"
+      },
+      "description": "**Shows:** jobs that gave up after their retries, by namespace and scheduled job.\n\n**Normal:** none.\n\n**If not:** a bar that returns at every run is a job that never succeeds. Its pods stay in the table above as Failed until something deletes them.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 60,
+            "lineWidth": 1
+          },
+          "min": 0,
+          "noValue": "Nothing of this kind in the chosen time",
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 24,
+        "x": 0,
+        "y": 60
+      },
+      "id": 17,
+      "options": {
+        "legend": {
+          "calcs": [
+            "sum"
+          ],
+          "displayMode": "table",
+          "placement": "right"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "${logs}"
+          },
+          "expr": "sum by (ns, job) (count_over_time({service_name=~\"unknown_service|kubernetes-events\"} | event_domain=\"k8s\" | mitstack_subscription_id=~\"$cluster\" | json watch=\"type\" | watch != \"DELETED\" | json reason=\"object.reason\", ns=\"object.regarding.namespace\", obj=\"object.regarding.name\" | reason=\"BackoffLimitExceeded\" | label_format job=`{{regexReplaceAll \"-[0-9]+$\" .obj \"\"}}` [$__auto]))",
+          "legendFormat": "{{ns}} / {{job}}",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Jobs that keep failing, by name",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "${logs}"
+      },
+      "description": "**Shows:** the events themselves, newest first: namespace and object, reason, message.\n\n**Normal:** few lines, none repeating every minute.\n\n**If not:** the same pod repeating is stuck. Its message usually names the cause.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Nothing of this kind in the chosen time"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 66
+      },
+      "id": 18,
+      "options": {
+        "enableLogDetails": true,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "${logs}"
+          },
+          "expr": "{service_name=~\"unknown_service|kubernetes-events\"} | event_domain=\"k8s\" | mitstack_subscription_id=~\"$cluster\" | json watch=\"type\" | watch != \"DELETED\" | json type=\"object.type\", reason=\"object.reason\", note=\"object.note\", ns=\"object.regarding.namespace\", obj=\"object.regarding.name\" | type=\"Warning\" | note !~ \".*mitstack-admission-probe/.*\" | line_format \"{{.ns}}/{{.obj}} {{.reason}}: {{.note}}\"",
+          "legendFormat": "",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Warning events outside the admission probe",
+      "type": "logs"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 75
+      },
+      "id": 19,
+      "panels": [],
+      "title": "1. Talos and Kubernetes control plane",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${metrics}"
+      },
+      "description": "**Shows:** one line per node. Green is Ready, red is Not ready, orange is Unknown: Kubernetes has not heard from the node.\n\n**Normal:** unbroken green. On a cluster whose nodes come and go, a line may start late and end in a few minutes of orange, when a node joins or leaves.\n\n**If not:** orange or red on a node that stays: read \"Warning events\" at that minute.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {
+            "fillOpacity": 80,
+            "lineWidth": 0
+          },
+          "mappings": [
+            {
+              "options": {
+                "-1": {
+                  "color": "orange",
+                  "index": 2,
+                  "text": "Unknown"
+                },
+                "0": {
+                  "color": "red",
+                  "index": 1,
+                  "text": "Not ready"
+                },
+                "1": {
+                  "color": "green",
+                  "index": 0,
+                  "text": "Ready"
+                }
+              },
+              "type": "value"
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "orange",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 76
+      },
+      "id": 20,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "mergeValues": true,
+        "rowHeight": 0.8,
+        "showValue": "never"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "k8s_node_condition_ready{mitstack_subscription_id=~\"$cluster\"}",
+          "instant": false,
+          "legendFormat": "{{k8s_node_name}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Node state over time",
+      "type": "state-timeline"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "${logs}"
+      },
+      "description": "**Shows:** error lines of kube-apiserver and kube-controller-manager.\n\n**Normal:** a few each half hour.\n\n**If not:** a run of kube-apiserver errors can make every other panel late, so look here first when several panels misbehave.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 60,
+            "lineWidth": 1
+          },
+          "min": 0,
+          "noValue": "Nothing of this kind in the chosen time",
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 76
+      },
+      "id": 21,
+      "options": {
+        "legend": {
+          "calcs": [
+            "sum"
+          ],
+          "displayMode": "table",
+          "placement": "right"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "${logs}"
+          },
+          "expr": "sum by (service_name) (count_over_time({service_name=~\"kube-apiserver|kube-controller-manager\"} | mitstack_subscription_id=~\"$cluster\" | detected_level=\"error\" [$__auto]))",
+          "legendFormat": "{{service_name}}",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Control plane error lines",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 92
+      },
+      "id": 22,
+      "panels": [],
+      "title": "2. OpenBao",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${metrics}"
+      },
+      "description": "**Shows:** whether each OpenBao replica is unsealed, which it must be to serve secrets. Green is unsealed, red is sealed.\n\n**Normal:** unbroken green for every replica.\n\n**If not:** a sealed replica needs a person at once: apps stop getting secrets when none is unsealed.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "fillOpacity": 80,
+            "lineWidth": 0
+          },
+          "mappings": [
+            {
+              "options": {
+                "0": {
+                  "color": "red",
+                  "index": 1,
+                  "text": "Sealed"
+                },
+                "1": {
+                  "color": "green",
+                  "index": 0,
+                  "text": "Unsealed"
+                }
+              },
+              "type": "value"
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 12,
+        "x": 0,
+        "y": 93
+      },
+      "id": 23,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "mergeValues": true,
+        "showValue": "never"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "vault_core_unsealed{mitstack_subscription_id=~\"$cluster\"}",
+          "instant": false,
+          "legendFormat": "{{k8s_pod_name}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Unsealed per replica",
+      "type": "state-timeline"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "${logs}"
+      },
+      "description": "**Shows:** OpenBao log lines at error level.\n\n**Normal:** none, or a few.\n\n**If not:** read them in Explore with {service_name=\"openbao\"}.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 60,
+            "lineWidth": 1
+          },
+          "min": 0,
+          "noValue": "Nothing of this kind in the chosen time",
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 12,
+        "x": 12,
+        "y": 93
+      },
+      "id": 24,
+      "options": {
+        "legend": {
+          "calcs": [
+            "sum"
+          ],
+          "displayMode": "table",
+          "placement": "right"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "${logs}"
+          },
+          "expr": "sum(count_over_time({service_name=\"openbao\"} | mitstack_subscription_id=~\"$cluster\" | detected_level=\"error\" [$__auto]))",
+          "legendFormat": "errors",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "OpenBao error lines",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "${logs}"
+      },
+      "description": "**Shows:** lines about a new OpenBao leader.\n\n**Normal:** none. One leader change goes with a restart.\n\n**If not:** repeated changes mean the replicas lose each other. Check the nodes at that minute in \"Node state over time\".",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 60,
+            "lineWidth": 1
+          },
+          "min": 0,
+          "noValue": "Nothing of this kind in the chosen time",
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 12,
+        "x": 0,
+        "y": 99
+      },
+      "id": 26,
+      "options": {
+        "legend": {
+          "calcs": [
+            "sum"
+          ],
+          "displayMode": "table",
+          "placement": "right"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "${logs}"
+          },
+          "expr": "sum(count_over_time({service_name=\"openbao\"} | mitstack_subscription_id=~\"$cluster\" |~ \"(?i)entering leader|leader lost|election|stepping down\" [$__auto]))",
+          "legendFormat": "leader",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Leader changes",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "${logs}"
+      },
+      "description": "**Shows:** failures to renew, revoke or expire a login or a lease.\n\n**Normal:** none.\n\n**If not:** a growing number means leases pile up. The lines name the path.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 60,
+            "lineWidth": 1
+          },
+          "min": 0,
+          "noValue": "Nothing of this kind in the chosen time",
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 12,
+        "x": 12,
+        "y": 99
+      },
+      "id": 27,
+      "options": {
+        "legend": {
+          "calcs": [
+            "sum"
+          ],
+          "displayMode": "table",
+          "placement": "right"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "${logs}"
+          },
+          "expr": "sum(count_over_time({service_name=\"openbao\"} | mitstack_subscription_id=~\"$cluster\" |~ \"(?i)revok|renew|lease|expir\" | detected_level=~\"error|warn\" [$__auto]))",
+          "legendFormat": "lease errors",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Token and lease errors",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 105
+      },
+      "id": 28,
+      "panels": [],
+      "title": "3. Kyverno (the policies that refuse unsafe pods)",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "${logs}"
+      },
+      "description": "**Shows:** how often each policy refused or reported something.\n\n**Normal:** a steady line from the built-in probe. It proves the policies still work.\n\n**If not:** a policy that rises above its usual line is refusing a real pod. See the next panel.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 60,
+            "lineWidth": 1
+          },
+          "min": 0,
+          "noValue": "Nothing of this kind in the chosen time",
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 106
+      },
+      "id": 29,
+      "options": {
+        "legend": {
+          "calcs": [
+            "sum"
+          ],
+          "displayMode": "table",
+          "placement": "right"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "${logs}"
+          },
+          "expr": "sum by (policy, action) (count_over_time({service_name=~\"unknown_service|kubernetes-events\"} | event_domain=\"k8s\" | mitstack_subscription_id=~\"$cluster\" | json watch=\"type\" | watch != \"DELETED\" | json reason=\"object.reason\", policy=\"object.related.name\", action=\"object.action\" | reason=\"PolicyViolation\" [$__auto]))",
+          "legendFormat": "{{policy}} {{action}}",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Policy violations by policy",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "${logs}"
+      },
+      "description": "**Shows:** the namespace of what Kyverno refused.\n\n**Normal:** only mitstack-admission-probe.\n\n**If not:** any other name is a real pod that was refused: the pod in that namespace breaks a policy.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 60,
+            "lineWidth": 1
+          },
+          "min": 0,
+          "noValue": "Nothing of this kind in the chosen time",
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 106
+      },
+      "id": 30,
+      "options": {
+        "legend": {
+          "calcs": [
+            "sum"
+          ],
+          "displayMode": "table",
+          "placement": "right"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "${logs}"
+          },
+          "expr": "sum by (target) (count_over_time({service_name=~\"unknown_service|kubernetes-events\"} | event_domain=\"k8s\" | mitstack_subscription_id=~\"$cluster\" | json watch=\"type\" | watch != \"DELETED\" | json reason=\"object.reason\", note=\"object.note\" | reason=\"PolicyViolation\" | line_format \"{{.note}}\" | regexp \"^\\\\S+ (?P<target>[^/: ]+)/\" [$__auto]))",
+          "legendFormat": "{{target}}",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Refusals by namespace",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${metrics}"
+      },
+      "description": "**Shows:** restarts of Kyverno's containers in each 10 minutes.\n\n**Normal:** none.\n\n**If not:** repeating restarts: policies may stop answering. Read {k8s_namespace_name=\"kyverno\"} in Explore.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 60,
+            "lineWidth": 1
+          },
+          "min": 0,
+          "noValue": "Nothing of this kind in the chosen time",
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 12,
+        "x": 0,
+        "y": 113
+      },
+      "id": 31,
+      "options": {
+        "legend": {
+          "calcs": [
+            "sum"
+          ],
+          "displayMode": "table",
+          "placement": "right"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "sum by (k8s_pod_name) (increase(k8s_container_restarts{k8s_namespace_name=\"kyverno\",mitstack_subscription_id=~\"$cluster\"}[10m])) > 0",
+          "instant": false,
+          "legendFormat": "{{k8s_pod_name}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Kyverno restarts",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "${logs}"
+      },
+      "description": "**Shows:** error lines of Kyverno's services.\n\n**Normal:** none, or a few.\n\n**If not:** webhook timeouts and scan errors show here. A steady stream is worth reading.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 60,
+            "lineWidth": 1
+          },
+          "min": 0,
+          "noValue": "Nothing of this kind in the chosen time",
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 12,
+        "x": 12,
+        "y": 113
+      },
+      "id": 32,
+      "options": {
+        "legend": {
+          "calcs": [
+            "sum"
+          ],
+          "displayMode": "table",
+          "placement": "right"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "${logs}"
+          },
+          "expr": "sum by (service_name) (count_over_time({k8s_namespace_name=\"kyverno\"} | mitstack_subscription_id=~\"$cluster\" | detected_level=\"error\" [$__auto]))",
+          "legendFormat": "{{service_name}}",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Kyverno error lines",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 119
+      },
+      "id": 33,
+      "panels": [],
+      "title": "4. Databases and connections between services",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "${logs}"
+      },
+      "description": "**Shows:** database replicas failing to reach each other.\n\n**Normal:** none.\n\n**If not:** a burst that ends by itself goes with a node leaving. One that stays means replication is cut off.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 60,
+            "lineWidth": 1
+          },
+          "min": 0,
+          "noValue": "Nothing of this kind in the chosen time",
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 8,
+        "x": 0,
+        "y": 120
+      },
+      "id": 34,
+      "options": {
+        "legend": {
+          "calcs": [
+            "sum"
+          ],
+          "displayMode": "table",
+          "placement": "right"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "${logs}"
+          },
+          "expr": "sum(count_over_time({service_name=\"postgres\"} | mitstack_subscription_id=~\"$cluster\" |= \"Instance connectivity error\" [$__auto]))",
+          "legendFormat": "connectivity errors",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Instance connectivity errors",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "${logs}"
+      },
+      "description": "**Shows:** database lines that mention archiving or backup, by level.\n\n**Normal:** info lines only, at a steady pace.\n\n**If not:** any error line: the database keeps its log files until archiving works, and the disk fills. Act the same day.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 60,
+            "lineWidth": 1
+          },
+          "min": 0,
+          "noValue": "Nothing of this kind in the chosen time",
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 8,
+        "x": 8,
+        "y": 120
+      },
+      "id": 35,
+      "options": {
+        "legend": {
+          "calcs": [
+            "sum"
+          ],
+          "displayMode": "table",
+          "placement": "right"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "${logs}"
+          },
+          "expr": "sum by (service_name, detected_level) (count_over_time({service_name=~\"postgres|plugin-barman-cloud|barman-cloud\"} | mitstack_subscription_id=~\"$cluster\" |~ \"(?i)archiv|backup\" [$__auto]))",
+          "legendFormat": "{{service_name}} {{detected_level}}",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Archiving and backup lines by level",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "${logs}"
+      },
+      "description": "**Shows:** lines about a new primary database.\n\n**Normal:** none.\n\n**If not:** one burst is one failover. Check the node at that minute in \"Node state over time\".",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 60,
+            "lineWidth": 1
+          },
+          "min": 0,
+          "noValue": "Nothing of this kind in the chosen time",
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 8,
+        "x": 16,
+        "y": 120
+      },
+      "id": 36,
+      "options": {
+        "legend": {
+          "calcs": [
+            "sum"
+          ],
+          "displayMode": "table",
+          "placement": "right"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "${logs}"
+          },
+          "expr": "sum(count_over_time({service_name=\"postgres\"} | mitstack_subscription_id=~\"$cluster\" |~ \"(?i)failover|switchover|promot\" [$__auto]))",
+          "legendFormat": "failover lines",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Failover and switchover lines",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "${logs}"
+      },
+      "description": "**Shows:** istio-proxy error lines, by the workload that opened the connection.\n\n**Normal:** some, during restarts.\n\n**If not:** one workload standing out is calling something that is gone or refuses it.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 60,
+            "lineWidth": 1
+          },
+          "min": 0,
+          "noValue": "Nothing of this kind in the chosen time",
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 12,
+        "x": 0,
+        "y": 126
+      },
+      "id": 37,
+      "options": {
+        "legend": {
+          "calcs": [
+            "sum"
+          ],
+          "displayMode": "table",
+          "placement": "right"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "${logs}"
+          },
+          "expr": "topk(10, sum by (src) (count_over_time({service_name=\"istio-proxy\"} | mitstack_subscription_id=~\"$cluster\" | detected_level=\"error\" | regexp `src.workload=\"(?P<src>[^\"]+)\"` [$__auto])))",
+          "legendFormat": "{{src}}",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Connection errors by the pod that called (top 10)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${metrics}"
+      },
+      "description": "**Shows:** restarts of database containers in each 10 minutes.\n\n**Normal:** none.\n\n**If not:** read that pod's lines at that minute.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 60,
+            "lineWidth": 1
+          },
+          "min": 0,
+          "noValue": "Nothing of this kind in the chosen time",
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 12,
+        "x": 12,
+        "y": 126
+      },
+      "id": 38,
+      "options": {
+        "legend": {
+          "calcs": [
+            "sum"
+          ],
+          "displayMode": "table",
+          "placement": "right"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "sum by (k8s_pod_name) (increase(k8s_container_restarts{k8s_pod_name=~\"postgres-.*\",mitstack_subscription_id=~\"$cluster\"}[10m])) > 0",
+          "instant": false,
+          "legendFormat": "{{k8s_pod_name}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Database pod restarts",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 132
+      },
+      "id": 39,
+      "panels": [],
+      "title": "5. Delivery and telemetry",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${metrics}"
+      },
+      "description": "**Shows:** restarts in each 10 minutes, by namespace.\n\n**Normal:** none, or one when something is updated.\n\n**If not:** a bar in several columns in a row is a crash loop.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 60,
+            "lineWidth": 1
+          },
+          "min": 0,
+          "noValue": "Nothing of this kind in the chosen time",
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 12,
+        "x": 0,
+        "y": 133
+      },
+      "id": 40,
+      "options": {
+        "legend": {
+          "calcs": [
+            "sum"
+          ],
+          "displayMode": "table",
+          "placement": "right"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "sum by (k8s_namespace_name) (increase(k8s_container_restarts{mitstack_subscription_id=~\"$cluster\"}[10m])) > 0",
+          "instant": false,
+          "legendFormat": "{{k8s_namespace_name}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Container restarts by namespace",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${metrics}"
+      },
+      "description": "**Shows:** apps whose running state has differed from what git says, or that have been unhealthy, for 15 minutes without a change of state.\n\n**Normal:** 0. An app that is updating does not count.\n\n**If not:** red here is real: the table beside it names what is out of step now.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "No data. Choose Last 6 hours",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "orange",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 12,
+        "x": 12,
+        "y": 133
+      },
+      "id": 41,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "count((argocd_app_info{sync_status!=\"Synced\",mitstack_subscription_id=~\"$cluster\"} or argocd_app_info{health_status!=\"Healthy\",mitstack_subscription_id=~\"$cluster\"}) and (argocd_app_info{sync_status!=\"Synced\",mitstack_subscription_id=~\"$cluster\"} offset 15m or argocd_app_info{health_status!=\"Healthy\",mitstack_subscription_id=~\"$cluster\"} offset 15m)) or 0 * count(k8s_node_condition_ready{mitstack_subscription_id=~\"$cluster\"})",
+          "instant": true,
+          "legendFormat": "apps",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Argo CD apps out of step",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${metrics}"
+      },
+      "description": "**Shows:** the name and state of each app counted in the tile beside it.\n\n**Normal:** empty.\n\n**If not:** search for the name in Explore on the logs source to read why.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "None"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 24,
+        "x": 0,
+        "y": 139
+      },
+      "id": 42,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "max by (name, sync_status, health_status) (argocd_app_info{sync_status!=\"Synced\",mitstack_subscription_id=~\"$cluster\"} or argocd_app_info{health_status!=\"Healthy\",mitstack_subscription_id=~\"$cluster\"})",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Which apps are out of step",
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Value": true
+            },
+            "renameByName": {
+              "health_status": "Health",
+              "name": "App",
+              "sync_status": "Sync"
+            }
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "${logs}"
+      },
+      "description": "**Shows:** the API reporting that it could not send its own metrics, logs or traces.\n\n**Normal:** none.\n\n**If not:** those records are lost for that time, so a gap in other panels is explained here.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 60,
+            "lineWidth": 1
+          },
+          "min": 0,
+          "noValue": "Nothing of this kind in the chosen time",
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 24,
+        "x": 0,
+        "y": 145
+      },
+      "id": 43,
+      "options": {
+        "legend": {
+          "calcs": [
+            "sum"
+          ],
+          "displayMode": "table",
+          "placement": "right"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "${logs}"
+          },
+          "expr": "sum(count_over_time({service_name=\"api\"} | mitstack_subscription_id=~\"$cluster\" |= \"telemetry export failed\" [$__auto]))",
+          "legendFormat": "export failures",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "mitstack API failing to send telemetry",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 151
+      },
+      "id": 44,
+      "panels": [],
+      "title": "What this dashboard cannot answer yet",
+      "type": "row"
+    },
+    {
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 152
+      },
+      "id": 45,
+      "options": {
+        "content": "The cluster's Collector sends none of these, so no panel can answer them.\n\n- **Nodes:** memory pressure and iowait, the Talos services (`apid`, `machined`, `trustd`, `kubelet`), and the Talos and Kubernetes version per node. A node that sends no disk figure shows no disk use.\n- **Control plane:** etcd write speed, API server delay, and its 5xx and 429 answers.\n- **OpenBao:** leader, replication delay, lease counts, and audit log lines or health. Its metrics are read, but only `vault_core_unsealed` is kept.\n- **Kyverno:** time per admission check, timeouts, scan time and memory.\n- **Databases:** replication delay, connections against the maximum, locks, dead rows and disk fill. The last good backup shows only as log lines.\n- **Traces:** database queries and work inside a block's operator are not traced.\n- **OpenBao refused logins:** OpenBao's own lines don't hold them. Its audit log would, and it is not collected.",
+        "mode": "markdown"
+      },
+      "title": "Not collected",
+      "type": "text"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${metrics}"
+      },
+      "description": "**Shows:** the share of the disk in use on each node, as the kubelet reports it.\n\n**Normal:** below 80%, and not climbing.\n\n**If not:** a steep climb: something is filling the disk. A node missing here sends no disk figure, so \"Silent nodes\" cannot warn you about it either.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 5,
+            "lineWidth": 1
+          },
+          "max": 100,
+          "min": 0,
+          "noValue": "No disk figure from this cluster",
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 24,
+        "x": 0,
+        "y": 85
+      },
+      "id": 46,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "displayMode": "table",
+          "placement": "right"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${metrics}"
+          },
+          "expr": "100 * max by (k8s_node_name) (k8s_node_filesystem_usage{mitstack_subscription_id=~\"$cluster\"}) / max by (k8s_node_name) (k8s_node_filesystem_capacity{mitstack_subscription_id=~\"$cluster\"})",
+          "instant": false,
+          "legendFormat": "{{k8s_node_name}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Disk used per node",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "${logs}"
+      },
+      "description": "**Shows:** how many requests with a trace id were answered in the chosen time, and how many of them got status 400 or higher. Only these feed the two tables below.\n\n**Normal:** many answered, few or none failed. When \"failed\" is 0 the tables read \"No rows\", which is right.\n\n**If not:** open a row in the table to read why. \"No data\" here means no request line arrived.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "No data",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#6b7280",
+                "value": null
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Answered"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Failed (status 400 or higher)"
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 24,
+        "x": 0,
+        "y": 30
+      },
+      "id": 47,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "orientation": "vertical",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "${logs}"
+          },
+          "expr": "sum(count_over_time({k8s_namespace_name=~\".+\"} |= \"trace_id\" | mitstack_subscription_id=~\"$cluster\" | json | __error__=\"\" [$__range]))",
+          "legendFormat": "answered",
+          "queryType": "instant",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "${logs}"
+          },
+          "expr": "sum(count_over_time({k8s_namespace_name=~\".+\"} |= \"trace_id\" | mitstack_subscription_id=~\"$cluster\" | json | __error__=\"\" | status >= 400 [$__range])) or 0 * sum(count_over_time({k8s_namespace_name=~\".+\"} |= \"trace_id\" | mitstack_subscription_id=~\"$cluster\" | json | __error__=\"\" [$__range]))",
+          "legendFormat": "failed (status 400 or higher)",
+          "queryType": "instant",
+          "refId": "B"
+        }
+      ],
+      "title": "Requests in the chosen time",
+      "type": "stat"
+    }
+  ]
+}

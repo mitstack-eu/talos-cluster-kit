@@ -1,0 +1,49 @@
+name: mitstack-cluster-answers
+interval: 5m
+rules:
+  - alert: KyvernoRefusedRealResource
+    expr: |
+      (sum by (policy) (count_over_time({service_name="unknown_service"} | event_domain="k8s" | json reason="object.reason", note="object.note", policy="object.related.name" | reason="PolicyViolation" | note !~ ".*mitstack-admission-probe/.*" [10m]))) > 0
+    annotations:
+      title: Kyverno refused a real resource
+      summary: Kyverno policy {{ $labels.policy }} blocked a resource outside the admission probe
+  # The absence clause fires when no probe line arrives at all, where a count alone would return nothing and stay quiet.
+  - alert: AdmissionProbeWentQuiet
+    expr: |
+      (sum(count_over_time({service_name="unknown_service"} | event_domain="k8s" | json reason="object.reason", note="object.note" | reason="PolicyViolation" | note =~ ".*mitstack-admission-probe/.*" [15m]))) < 1 or absent_over_time({service_name="unknown_service"} | event_domain="k8s" | json reason="object.reason", note="object.note" | reason="PolicyViolation" | note =~ ".*mitstack-admission-probe/.*" [15m])
+    for: 10m
+    annotations:
+      title: Admission probe went quiet
+      summary: "No policy refusal from the admission probe for 15 minutes: Kyverno may not be enforcing, or events stopped arriving"
+  - alert: WarningEventsPilingUp
+    expr: |
+      (sum by (reason) (count_over_time({service_name="unknown_service"} | event_domain="k8s" | json type="object.type", reason="object.reason" | type="Warning" | reason!="PolicyViolation" [10m]))) > 5
+    for: 5m
+    annotations:
+      title: Warning events piling up
+      summary: More than 5 {{ $labels.reason }} warning events in 10 minutes
+  - alert: ErrorLogBurst
+    expr: |
+      (sum by (service_name) (count_over_time({k8s_namespace_name=~".+"} | detected_level=~"error|fatal|critical" [10m]))) > 300
+    for: 5m
+    annotations:
+      title: Error log burst
+      summary: "{{ $labels.service_name }} logged more than 300 error lines in 10 minutes"
+  - alert: OpenBaoDeniedLogins
+    expr: |
+      (sum(count_over_time({service_name="openbao"} |~ "(?i)permission denied|code=403|login failed|invalid credentials|invalid role" [10m]))) > 20
+    annotations:
+      title: OpenBao denied logins
+      summary: More than 20 denied OpenBao logins or permission errors in 10 minutes
+  - alert: PostgresFailoverOrSwitchover
+    expr: |
+      (sum(count_over_time({service_name="postgres"} |~ "(?i)failover|switchover|promot" [10m]))) > 0
+    annotations:
+      title: Postgres failover or switchover
+      summary: A Postgres failover, switchover or promotion line appeared
+  - alert: BackupOrWALArchivingError
+    expr: |
+      (sum by (service_name) (count_over_time({service_name=~"postgres|plugin-barman-cloud|barman-cloud"} |~ "(?i)archiv|backup" | detected_level=~"error|fatal" [15m]))) > 0
+    annotations:
+      title: Backup or WAL archiving error
+      summary: "{{ $labels.service_name }} logged a backup or WAL archiving error"

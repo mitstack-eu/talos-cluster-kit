@@ -1,0 +1,39 @@
+name: mitstack-cluster-answers
+interval: 5m
+rules:
+  # The rule leaves its own alert out, or it would count its own firing state and never resolve.
+  - alert: StackAlertFiring
+    expr: |
+      (count by (alertname) (ALERTS{alertstate="firing", alertname!="NodeSilent", alertname!="StackAlertFiring"})) > 0
+    for: 5m
+    annotations:
+      title: Stack alert firing
+      summary: "A rule the stack wrote is firing: {{ $labels.alertname }}"
+  - alert: NodeNotReady
+    expr: |
+      (min by (k8s_node_name) (k8s_node_condition_ready)) < 1
+    for: 5m
+    annotations:
+      title: Node not Ready
+      summary: Node {{ $labels.k8s_node_name }} is not Ready
+  - alert: PodStuckPendingOrUnknown
+    expr: |
+      (count by (k8s_namespace_name, k8s_pod_name) (k8s_pod_phase == 1 or k8s_pod_phase == 5)) > 0
+    for: 15m
+    annotations:
+      title: Pod stuck Pending or Unknown
+      summary: Pod {{ $labels.k8s_namespace_name }}/{{ $labels.k8s_pod_name }} has not started for 15 minutes
+  - alert: ContainerRestarting
+    expr: |
+      (sum by (k8s_namespace_name, k8s_pod_name) (delta(k8s_container_restarts[30m]))) > 2
+    for: 5m
+    annotations:
+      title: Container restarting
+      summary: Pod {{ $labels.k8s_namespace_name }}/{{ $labels.k8s_pod_name }} restarted more than twice in 30 minutes
+  - alert: WorkloadBelowDesiredSize
+    expr: |
+      ((k8s_deployment_desired - k8s_deployment_available > 0) or (k8s_statefulset_desired_pods - k8s_statefulset_ready_pods > 0)) > 0
+    for: 15m
+    annotations:
+      title: Workload below its desired size
+      summary: A deployment or statefulset in {{ $labels.k8s_namespace_name }} has had too few ready pods for 15 minutes

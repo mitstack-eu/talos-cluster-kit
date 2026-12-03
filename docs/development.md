@@ -98,6 +98,30 @@ manifest for a webhook that fails open, an autoscaler without a metrics API and
 an empty map, as [the README](../README.md#what-the-rendered-components-must-look-like-for-argo-cd-to-read-them-synced)
 describes.
 
+The script also rewrites three rights in the cluster-wide role of istiod, the
+Istio program that hands out the mesh's identities and routing. Istio's chart
+writes that role, the ClusterRole `istiod-clusterrole-istio-system`, with a
+wildcard in each of the three, and no chart value narrows them. The step is
+`narrow_istiod_role` in `scripts/lib/istiod-role.sh`. It takes every name from
+the render itself, so the kit keeps no list of its own.
+
+| Right as the chart writes it | What the step writes in its place | Where each name comes from |
+|---|---|---|
+| Read every resource of Istio's API groups | Read each Istio resource by name | The plural of each Istio CRD in `components/istio/istio-base.yaml` |
+| Read every resource of the two Gateway API groups | Read each Gateway API resource by name | The role's own rules that let istiod write a Gateway API resource's status, each name without its `/status` |
+| Any action on an Ingress's status | `update` alone | The step |
+
+A render stops with a message naming what the step did not find. It stops when
+a chart update changes or doubles the text of one of the three rights, or when
+either Gateway API status rule is missing, doubled or names something without
+`/status`. It also stops when the render holds no such ClusterRole, or when the
+base render holds no Istio CRD. When you see that message after an Istio update, read the
+new chart's ClusterRole and change the step to match it. Then render again and
+review the changed lines of `components/istio/istiod.yaml`. A name the chart
+adds to a status rule passes through, so that review shows it.
+`TestNarrowIstiodRole_FailsNamingTheTextOrRuleItDidNotFind` in
+`rendered_set_test.go` gives the step each of these changes.
+
 The same file checks what Cilium holds of a node.
 `TestManifests_NoCiliumContainerRunsPrivilegedOrAddsACapabilityBeyondTheReadmesList`
 reads [the README's table of Cilium's capabilities](../README.md#what-cilium-holds-of-each-node)
@@ -992,10 +1016,14 @@ document was found that says the component needs the right, so they stay open.
 | cert-manager | Secrets in its CA injector's ClusterRole | 1 |
 | CloudNativePG | Pods and Secrets in its ClusterRole | 2 |
 | external-secrets | Secrets in its ClusterRole | 1 |
-| istiod | Wildcards and Secrets in its own ClusterRole | 4 |
+| istiod | Secrets in its own ClusterRole | 1 |
 | sealed-secrets | Secrets in its ClusterRole | 1 |
 | The Barman plugin | Secrets in its ClusterRole | 1 |
 | Traefik | Secrets in its ClusterRole | 1 |
+
+istiod keeps its right to read Secrets. On a scratch cluster, an istiod started
+without it logged `discovery is not ready` throughout the 93 seconds its log
+covers, while it waited for a list of Secrets that the cluster refused.
 
 Argo CD is in the table for its application controller alone. Its web screen and
 API show no live object, because

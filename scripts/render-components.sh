@@ -14,6 +14,8 @@
 # from each document's metadata, since the API server stores none. It gives
 # each workload's pods but a DaemonSet's a required node affinity refusing a
 # burst member of the Cloud pool, so removing an idle burst member moves none.
+# It narrows the three wildcards of istiod's ClusterRole to names the render
+# holds, since no value of the istiod chart narrows them.
 # With --check it fails when a committed file differs from a fresh render or
 # names an image by anything but a digest.
 # Usage: scripts/render-components.sh [--check]
@@ -87,6 +89,8 @@ readonly kube_version=${KUBERNETES_VERSION#v}
 . "$root/scripts/lib/empty-maps.sh"
 # shellcheck source=scripts/lib/fetch.sh
 . "$root/scripts/lib/fetch.sh"
+# shellcheck source=scripts/lib/istiod-role.sh
+. "$root/scripts/lib/istiod-role.sh"
 helm=${HELM:-helm}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -294,6 +298,7 @@ main() {
     refuse_undigested "$work/$file.yaml" render-components
     pairs+=("$file.yaml:components/istio/$file.yaml")
   done
+  narrow_istiod_role "$work/istiod.yaml" "$work/istio-base.yaml"
   for chart in "${hosting_charts[@]}"; do
     read -r name version sha256 url namespace create <<< "$chart"
     render_hosting_chart "$name" "$version" "$sha256" "$url" "$namespace" "$create"

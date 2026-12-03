@@ -247,6 +247,200 @@ func TestKeepOffBurstNodes_FailsOnAPodWhoseNodeAffinityItWouldHaveToMerge(t *tes
 	assert.Contains(t, got, "Deployment placed")
 }
 
+// istiodChartRole is the chart's text of the rules narrow_istiod_role reads and edits, among comments and rules it keeps,
+// followed by another ClusterRole holding the same wildcard.
+const istiodChartRole = `---
+kind: ClusterRole
+metadata:
+  name: istiod-clusterrole-istio-system
+rules:
+  # istio configuration
+  - apiGroups: ["config.istio.io", "security.istio.io", "networking.istio.io", "extensions.istio.io"]
+    verbs: ["get", "watch", "list"]
+    resources: ["*"]
+  - apiGroups: ["networking.istio.io"]
+    verbs: [ "get", "watch", "list", "update", "patch", "create", "delete" ]
+    resources: [ "workloadentries" ]
+
+  # ingress controller
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses/status"]
+    verbs: ["*"]
+  - apiGroups: ["gateway.networking.k8s.io", "gateway.networking.x-k8s.io"]
+    resources: ["*"]
+    verbs: ["get", "watch", "list"]
+  - apiGroups: ["gateway.networking.x-k8s.io"]
+    resources:
+    - xbackendtrafficpolicies/status
+    verbs: ["update", "patch"]
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources:
+    - httproutes/status
+    - gateways/status
+    verbs: ["update", "patch"]
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["gatewayclasses"]
+    verbs: ["create", "update", "patch", "delete"]
+---
+kind: ClusterRole
+metadata: {name: istiod-gateway-controller-istio-system}
+rules:
+  - apiGroups: ["config.istio.io", "security.istio.io", "networking.istio.io", "extensions.istio.io"]
+    verbs: ["get", "watch", "list"]
+    resources: ["*"]
+`
+
+// istioBaseCRDs is a base render whose CRDs of the role's Istio groups are four, beside a CRD of the telemetry group,
+// which the role's rule does not name, and one outside Istio.
+var istioBaseCRDs = "---\nkind: Namespace\n" + istioCRDs + crd("example.com", "widgets")
+
+var istioCRDs = crd("extensions.istio.io", "wasmplugins") + `  versions:
+  - schema:
+      openAPIV3Schema:
+        properties:
+          group:
+            type: string
+          plural:
+            type: string
+` + crd("networking.istio.io", "virtualservices") + crd("networking.istio.io", "gateways") +
+	crd("security.istio.io", "authorizationpolicies") + crd("telemetry.istio.io", "telemetries")
+
+const (
+	istioWildcard   = "\"extensions.istio.io\"]\n    verbs: [\"get\", \"watch\", \"list\"]\n    resources: [\"*\"]\n"
+	ingressWildcard = "    resources: [\"ingresses/status\"]\n    verbs: [\"*\"]\n"
+	gatewayWildcard = "\"gateway.networking.x-k8s.io\"]\n    resources: [\"*\"]\n"
+	xStatusRule     = "  - apiGroups: [\"gateway.networking.x-k8s.io\"]\n    resources:\n    - xbackendtrafficpolicies/status\n    verbs: [\"update\", \"patch\"]\n"
+	statusRule      = "  - apiGroups: [\"gateway.networking.k8s.io\"]\n    resources:\n    - httproutes/status\n    - gateways/status\n    verbs: [\"update\", \"patch\"]\n"
+)
+
+// crd is a CustomResourceDefinition of group whose plural is plural, as the base render writes one.
+func crd(group, plural string) string {
+	return "---\nkind: CustomResourceDefinition\nspec:\n  group: " + group + "\n  names:\n    plural: " + plural + "\n"
+}
+
+// changed is text with its first old replaced by new, failing the test when text holds no old.
+func changed(t *testing.T, text, old, new string) string {
+	t.Helper()
+	require.Contains(t, text, old)
+	return strings.Replace(text, old, new, 1)
+}
+
+// narrowIstiodRole runs narrow_istiod_role over role and base written to files, returning its output and the role after.
+func narrowIstiodRole(t *testing.T, role, base string) (out, after string, err error) {
+	t.Helper()
+	dir := t.TempDir()
+	roleFile, baseFile := filepath.Join(dir, "istiod.yaml"), filepath.Join(dir, "istio-base.yaml")
+	require.NoError(t, os.WriteFile(roleFile, []byte(role), 0o644))
+	require.NoError(t, os.WriteFile(baseFile, []byte(base), 0o644))
+
+	out, err = testutil.RunBash(t, `. "$1" && narrow_istiod_role "$2" "$3"`, os.Environ(), "scripts/lib/istiod-role.sh", roleFile, baseFile)
+
+	written, readErr := os.ReadFile(roleFile)
+	require.NoError(t, readErr)
+	return out, string(written), err
+}
+
+func TestNarrowIstiodRole(t *testing.T) {
+	narrowed := changed(t, changed(t, istiodChartRole, istioWildcard, "\"extensions.istio.io\"]\n    verbs: [\"get\", \"watch\", \"list\"]\n"+
+		"    resources: [\"authorizationpolicies\", \"gateways\", \"virtualservices\", \"wasmplugins\"]\n"),
+		ingressWildcard, "    resources: [\"ingresses/status\"]\n    verbs: [\"update\"]\n")
+	meshroutes := func(role string) string {
+		return changed(t, role, "    - gateways/status\n", "    - gateways/status\n    - meshroutes/status\n")
+	}
+	for _, tc := range []struct{ name, role, want string }{
+		{"names the Istio CRDs of the rule's groups, the Gateway API status rules' names and update on ingress status",
+			istiodChartRole, changed(t, narrowed, gatewayWildcard,
+				"\"gateway.networking.x-k8s.io\"]\n    resources: [\"gateways\", \"httproutes\", \"xbackendtrafficpolicies\"]\n")},
+		{"passes through a name the chart adds to a status rule",
+			meshroutes(istiodChartRole), changed(t, meshroutes(narrowed), gatewayWildcard,
+				"\"gateway.networking.x-k8s.io\"]\n    resources: [\"gateways\", \"httproutes\", \"meshroutes\", \"xbackendtrafficpolicies\"]\n")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, after, err := narrowIstiodRole(t, tc.role, istioBaseCRDs)
+
+			require.NoError(t, err, out)
+			assert.Equal(t, tc.want, after)
+		})
+	}
+}
+
+func TestNarrowIstiodRole_FailsNamingTheTextOrRuleItDidNotFind(t *testing.T) {
+	type failure struct {
+		name, role, base string
+		names            []string
+	}
+	cases := []failure{
+		{"the chart lists Istio's resources itself",
+			changed(t, istiodChartRole, istioWildcard, strings.Replace(istioWildcard, `"*"`, `"sidecars"`, 1)), istioBaseCRDs,
+			[]string{`resources: ["*"]`, ".istio.io"}},
+		{"the chart grants every Istio resource in two rules",
+			changed(t, istiodChartRole, "  - apiGroups: [\"config.istio.io\"", "  - apiGroups: [\"config.istio.io\", \"extensions.istio.io\"]\n"+
+				"    verbs: [\"get\"]\n    resources: [\"*\"]\n  - apiGroups: [\"config.istio.io\""), istioBaseCRDs,
+			[]string{`resources: ["*"]`, ".istio.io"}},
+		{"the chart narrows the verbs on ingress status itself",
+			changed(t, istiodChartRole, ingressWildcard, strings.Replace(ingressWildcard, `"*"`, `"update", "patch"`, 1)), istioBaseCRDs,
+			[]string{`verbs: ["*"]`, "ingresses/status"}},
+		{"the chart lists the Gateway API resources itself",
+			changed(t, istiodChartRole, gatewayWildcard, strings.Replace(gatewayWildcard, `"*"`, `"httproutes"`, 1)), istioBaseCRDs,
+			[]string{`resources: ["*"]`, "gateway.networking.k8s.io", "gateway.networking.x-k8s.io"}},
+		{"the render holds no istiod ClusterRole",
+			changed(t, istiodChartRole, "name: istiod-clusterrole-istio-system", "name: istiod-clusterrole-mesh"), istioBaseCRDs,
+			[]string{"istiod-clusterrole-istio-system"}},
+		{"the base render defines no CRD of the rule's Istio groups",
+			istiodChartRole, changed(t, istioBaseCRDs, istioCRDs, ""), []string{"CustomResourceDefinition", "networking.istio.io"}},
+	}
+	for _, rule := range []struct{ group, text, entry string }{
+		{"gateway.networking.x-k8s.io", xStatusRule, "xbackendtrafficpolicies"},
+		{"gateway.networking.k8s.io", statusRule, "httproutes"},
+	} {
+		prefix := "the status rule of " + rule.group
+		cases = append(cases,
+			failure{prefix + " is missing", changed(t, istiodChartRole, rule.text, ""), istioBaseCRDs, []string{"status rule", rule.group}},
+			failure{prefix + " is doubled", changed(t, istiodChartRole, rule.text, rule.text+rule.text), istioBaseCRDs, []string{"status rule", rule.group}},
+			failure{prefix + " holds a name without /status", changed(t, istiodChartRole, "    - "+rule.entry+"/status\n", "    - "+rule.entry+"\n"),
+				istioBaseCRDs, []string{rule.entry, "/status"}})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, _, err := narrowIstiodRole(t, tc.role, tc.base)
+
+			require.Error(t, err, out)
+			for _, name := range tc.names {
+				assert.Contains(t, out, name)
+			}
+		})
+	}
+}
+
+func TestManifests_IstiodNamesEachIstioAndGatewayAPIResourceItReadsAndOnlyUpdatesIngressStatus(t *testing.T) {
+	served := components.Default().Served
+	role := testutil.Named(t, testutil.Documents(t, testutil.Manifest(t, "istiod", served).Bytes), "ClusterRole", "istiod-clusterrole-istio-system")
+	var istio, gateway []string
+	for _, crd := range testutil.Kind(testutil.Documents(t, testutil.Manifest(t, "istio-base", served).Bytes), "CustomResourceDefinition") {
+		istio = append(istio, testutil.Field(t, crd, "spec", "names", "plural").(string))
+	}
+	granted := map[string][]string{}
+	for _, raw := range listOf(role["rules"]) {
+		rule := raw.(map[string]any)
+		assert.NotContains(t, fmt.Sprint(rule["resources"], rule["verbs"]), "*", "%v grants every resource or verb", rule)
+		key := fmt.Sprint(rule["apiGroups"], rule["verbs"])
+		for _, resource := range listOf(rule["resources"]) {
+			granted[key] = append(granted[key], resource.(string))
+			if strings.HasPrefix(key, "[gateway.networking.") && strings.HasSuffix(key, " [update patch]") {
+				gateway = append(gateway, strings.TrimSuffix(resource.(string), "/status"))
+			}
+		}
+	}
+	slices.Sort(istio)
+	slices.Sort(gateway)
+
+	assert.Equal(t, istio, granted["[config.istio.io security.istio.io networking.istio.io authentication.istio.io rbac.istio.io telemetry.istio.io extensions.istio.io] [get watch list]"],
+		"istiod reads each Istio resource the base render defines, by name")
+	assert.Equal(t, gateway, granted["[gateway.networking.k8s.io gateway.networking.x-k8s.io] [get watch list]"],
+		"istiod reads each Gateway API resource whose status it writes, by name")
+	assert.Equal(t, []string{"ingresses/status"}, granted["[networking.k8s.io] [update]"], "istiod only updates an Ingress's status")
+}
+
 // boundToItsVolumesNode is whether pod is the local path provisioner's helper, which the provisioner binds by name to
 // the node holding the volume it makes or removes, a burst member's included.
 func boundToItsVolumesNode(pod renderedPod) bool {

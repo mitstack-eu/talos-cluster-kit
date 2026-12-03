@@ -1,5 +1,5 @@
 ## gateway list label
-fmp7i44xqibjd2jmjqxfmalu5hnggpq7ksto6a3mnftnpqdqzuwq
+doqwnzhmm66fepdxd3tndhddmdvdts2naprq7ikfbh6qzhfmz5mq
 
 ## gateway /etc/nftables.conf
 #!/usr/sbin/nft -f

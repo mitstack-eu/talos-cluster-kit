@@ -1003,3 +1003,25 @@ func TestPlane_AnInstallRendersTheNodesForCIJobsOnlyForAPlaneWithRunners(t *test
 		})
 	}
 }
+
+// Every gateway mirrors Harbor's images, since a node pulls from the mirrors alone; switching Harbor off drops its
+// component, so Argo CD deletes its objects and leaves its bucket.
+func TestPlane_SwitchingHarborOnCommitsItAndMirrorsItsImagesAndSwitchingItOffDropsIt(t *testing.T) {
+	h := newHarness(t, withReports, hosting)
+	h.withLoadBalancers()
+	h.plane.Harbor = &components.HarborInputs{Host: "registry.example.com", Bucket: "registry-layers", Region: "nl-ams",
+		Endpoint: "https://s3.storage.example.com", LeaseResource: "storage.registry-bucket"}
+
+	h.upgrade(func() {})
+	plane, err := h.plane.WithGatewayCA()
+	require.NoError(t, err)
+	on := h.releaseOf(plane)
+	plane.Harbor = nil
+	off := h.releaseOf(plane)
+
+	assert.Contains(t, manifestNames(on.Components), components.HarborName)
+	assert.NotContains(t, manifestNames(off.Components), components.HarborName)
+	for _, loc := range controlplane.Locations {
+		assert.Subset(t, h.mirrored(h.gatewayIn(loc)), components.HarborImages(), "the replacement in %s", loc)
+	}
+}

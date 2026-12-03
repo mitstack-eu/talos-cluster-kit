@@ -141,10 +141,30 @@ func TestWithRunners_HasIstioRerouteDockersDefaultAndCustomBridgesOutOfEachJobPo
 	}
 }
 
+func TestWithRunners_SendsTheJobsOwnTrafficToEachDockerBridgeStraightThereBeforeTheDaemonStartsWithOnlyTheNetworkRightWithTheSwitchOffOrOn(t *testing.T) {
+	for _, isolate := range []bool{false, true} {
+		pod := testutil.Field(t, scaleSetIn(t, runnerSet(t, func(in *components.RunnerInputs) { in.IsolateJobs = isolate })), "spec", "template", "spec")
+
+		var order []string
+		for _, c := range testutil.Field(t, pod, "initContainers").([]any) {
+			order = append(order, testutil.Field(t, c, "name").(string))
+		}
+		bypass := jobContainers(t, pod)["docker-bridge-bypass"]
+
+		require.NotNil(t, bypass, "the job pod's init containers %v with IsolateJobs %t", order, isolate)
+		assert.Less(t, slices.Index(order, "docker-bridge-bypass"), slices.Index(order, "dind"), "init containers %v; the bypass runs before the daemon starts a container", order)
+		assert.Equal(t, dindImage, bypass["image"], "the image whose iptables matches the daemon's")
+		assert.Equal(t, []any{"docker0", "br-+"}, bypass["args"], "the bridges the bypass sends straight to with IsolateJobs %t", isolate)
+		assert.Equal(t, map[string]any{"drop": []any{"ALL"}, "add": []any{"NET_ADMIN"}}, testutil.Field(t, bypass, "securityContext", "capabilities"), "the bypass's rights with IsolateJobs %t", isolate)
+		assert.Equal(t, false, testutil.Field(t, bypass, "securityContext", "allowPrivilegeEscalation"), "with IsolateJobs %t", isolate)
+		assert.Equal(t, true, testutil.Field(t, bypass, "securityContext", "readOnlyRootFilesystem"), "with IsolateJobs %t", isolate)
+	}
+}
+
 func TestWithRunners_ReservesEachJobContainersCPUAndMemoryAsItsLimitAndWholeCoresForTheRunnerSoTheJobPodIsGuaranteed(t *testing.T) {
 	containers := jobContainers(t, testutil.Field(t, scaleSetIn(t, runnerSet(t)), "spec", "template", "spec"))
 
-	require.ElementsMatch(t, []string{"init-dind-externals", "npmrc", "dind", "runner"}, slices.Collect(maps.Keys(containers)), "the job pod's containers")
+	require.ElementsMatch(t, []string{"init-dind-externals", "npmrc", "docker-bridge-bypass", "dind", "runner"},slices.Collect(maps.Keys(containers)), "the job pod's containers")
 	for _, name := range slices.Sorted(maps.Keys(containers)) {
 		resources, _ := containers[name]["resources"].(map[string]any)
 		requests, _ := resources["requests"].(map[string]any)

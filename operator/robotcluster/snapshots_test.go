@@ -5,6 +5,7 @@ package robotcluster_test
 import (
 	"testing"
 
+	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -17,9 +18,10 @@ import (
 )
 
 const (
-	backupBucket    = "scaleway.backup-bucket"
-	bucketAccessKey = "SCWACCESSKEY0123456"
-	bucketSecretKey = "bucket-secret-value"
+	noSnapshotBucket = "the cluster hosts the platform and no snapshot bucket is bound, so it saves no etcd or OpenBao snapshot"
+	backupBucket     = "scaleway.backup-bucket"
+	bucketAccessKey  = "SCWACCESSKEY0123456"
+	bucketSecretKey  = "bucket-secret-value"
 )
 
 var snapshotsFile = rollout.ComponentFile(components.SnapshotsName)
@@ -114,4 +116,33 @@ func TestSnapshots_AClusterThatHostsNoPlatformIgnoresABoundBackupBucketAndCommit
 
 	assert.NotContains(t, e.GitHub.RepoFiles(e.Repo()), snapshotsFile, "a cluster that hosts no platform takes no snapshot Job")
 	assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "the bound bucket commits nothing")
+}
+
+func TestSnapshots_AHostingClusterWithNoBackupBucketBoundReadsUnhealthyNamingTheRequirementToBind(t *testing.T) {
+	t.Parallel()
+	e := hostingCluster(t)
+
+	obs := e.Observe()
+
+	require.Equal(t, contract.Present, obs.State, obs.StatusDetail)
+	require.NotNil(t, obs.Unhealthy, "the cluster's health: %s", obs.StatusDetail)
+	assert.Equal(t, noSnapshotBucket, obs.Unhealthy.Cause, "the cause the catalogue lists, word for word")
+	assert.Contains(t, obs.Unhealthy.Detail, backupBucket, "the cluster names the requirement to bind")
+}
+
+func TestSnapshots_AClusterThatHostsNoPlatformOrHoldsABackupBucketReadsNoSnapshotBucketMissing(t *testing.T) {
+	t.Parallel()
+	for name, opts := range map[string][]robotclustertest.Option{
+		"a cluster that hosts no platform":             nil,
+		"a hosting cluster with a backup bucket bound": {hostsPlatform(t), bindBucket},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			obs := standingCluster(t, opts...).Observe()
+
+			if obs.Unhealthy != nil {
+				assert.NotEqual(t, noSnapshotBucket, obs.Unhealthy.Cause, "the health: %s", obs.Unhealthy.Detail)
+			}
+		})
+	}
 }

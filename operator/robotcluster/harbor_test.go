@@ -3,6 +3,7 @@ package robotcluster_test
 // A block switches Harbor on through its Config, and the kit reads Harbor's bucket from the requirement it names.
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/mitstack-eu/block-kit/contract"
@@ -80,12 +81,27 @@ func TestHarbor_AHostingClusterTheBlockSwitchesHarborOnForCommitsHarborStoringLa
 
 func TestHarbor_AClusterTheBlockSwitchesHarborOnForWithNoBucketBoundRunsNoHarborAndReadsUnhealthyNamingTheRequirement(t *testing.T) {
 	t.Parallel()
-	e := standingCluster(t, hostsPlatform(t), harborOn)
+	e := standingCluster(t, hostsPlatform(t), harborOn, bindBucket)
 
 	assert.NotContains(t, e.GitHub.RepoFiles(e.Repo()), harborFile, "Harbor has no bucket to store its layers in")
 	obs := e.Observe()
 	require.NotNil(t, obs.Unhealthy, "the cluster's health: %s", obs.StatusDetail)
+	assert.NotEqual(t, noSnapshotBucket, obs.Unhealthy.Cause, "the snapshots' bucket is bound")
 	assert.Contains(t, obs.Unhealthy.Detail, harborBucket, "the cluster names the requirement to bind")
+	assert.NotContains(t, obs.Unhealthy.Detail, backupBucket, "the snapshots' bucket is bound")
+}
+
+func TestHarbor_AHostingClusterMissingBothBucketsNamesTheSnapshotsBucketFirstAndThenHarbors(t *testing.T) {
+	t.Parallel()
+	e := standingCluster(t, hostsPlatform(t), harborOn)
+
+	obs := e.Observe()
+
+	require.NotNil(t, obs.Unhealthy, "the cluster's health: %s", obs.StatusDetail)
+	assert.Equal(t, noSnapshotBucket, obs.Unhealthy.Cause, "the snapshots come first")
+	snapshots, harbor := strings.Index(obs.Unhealthy.Detail, backupBucket), strings.Index(obs.Unhealthy.Detail, harborBucket)
+	require.GreaterOrEqual(t, snapshots, 0, "the detail names the snapshots' requirement: %s", obs.Unhealthy.Detail)
+	assert.Greater(t, harbor, snapshots, "the detail names Harbor's requirement after the snapshots': %s", obs.Unhealthy.Detail)
 }
 
 func TestHarbor_RefusesAHarborTheClusterCannotRun(t *testing.T) {

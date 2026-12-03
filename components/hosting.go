@@ -32,6 +32,10 @@ const OpenBaoMembers = 3
 // OpenBaoName names OpenBao's component and the release its chart renders, so the member of ordinal i runs as openbao-i.
 const OpenBaoName = "openbao"
 
+// OpenBaoActiveAddress reaches OpenBao's active member alone, through the Service that selects the openbao-active label,
+// for a client whose calls belong on the member that writes rather than on a read-only standby.
+const OpenBaoActiveAddress = "https://openbao-active.openbao.svc:8200"
+
 // OpenBaoMember is the pod of the member of ordinal i and the name it answers at on OpenBao's headless Service, which
 // its certificate holds.
 func OpenBaoMember(i int) (pod, host string) {

@@ -50,7 +50,7 @@ the order a block uses them.
 
 | Package | What it does | Main entry points |
 |---|---|---|
-| `components` | Holds the pinned component set: Cilium, the custom resource definition (CRD) of Cilium's cluster-wide policy, Argo CD, the policy that keeps pods from Hetzner's metadata service at `169.254.169.254`, Istio's ambient mesh with its mesh-wide mutual TLS policy and the mesh probe's target, Kyverno with the admission policies [How a cluster isolates each app](#how-a-cluster-isolates-each-app) lists, the CloudNativePG operator with the database-slice policy, the local path provisioner behind the default StorageClass, the approver of each kubelet's serving certificate, and the node-local OpenTelemetry Collector. It also holds the boot set of a cluster that hosts the platform, and the telemetry Collector of a cluster that requires an OTLP backend, which [ships its events, metrics and app logs](#how-a-cluster-ships-its-events-metrics-and-app-logs). It also holds the [dashboards and alert rules](#the-dashboards-and-alert-rules-the-kit-keeps) that such a backend shows for every cluster. It renders the CoreDNS Deployment that [keeps a replica in each location](#how-coredns-keeps-a-replica-in-each-location), and the Jobs that [save the cluster's etcd and OpenBao snapshots](#how-a-cluster-saves-its-etcd-and-openbao-snapshots) to a backup bucket. It renders OpenBao's setup Job, an hourly CronJob that [keeps OpenBao's policies and roles](#how-openbaos-policies-and-roles-are-kept) at the declared set. It also seals the root token an owner hands that Job once, OpenBao's token that holds every right, to the cluster's Sealed Secrets certificate, so only the cluster can open it | `Default`, `Hosting`, `HostingServed`, `Set.PublishingIngress`, `Manifest` (whose `Name` is a component's name), `Set.Images`, `LogCollector`, `Set.TelemetryCollector`, `TelemetryExport`, `TelemetryDashboards`, `TelemetryRules`, `CoreDNS`, `TalosSecrets`, `ParseImage`, `Set.Snapshots`, `SnapshotTarget`, `HeldSnapshotKey`, `CheckBucket`, `Set.OpenBaoSetup`, `SealRootToken` |
+| `components` | Holds the pinned component set: Cilium, the custom resource definition (CRD) of Cilium's cluster-wide policy, Argo CD, the policy that keeps pods from Hetzner's metadata service at `169.254.169.254`, Istio's ambient mesh with its mesh-wide mutual TLS policy and the mesh probe's target, Kyverno with the admission policies [How a cluster isolates each app](#how-a-cluster-isolates-each-app) lists, the CloudNativePG operator with the database-slice policy, the local path provisioner behind the default StorageClass, the approver of each kubelet's serving certificate, and the node-local OpenTelemetry Collector. It also holds the boot set of a cluster that hosts the platform, and the telemetry Collector of a cluster that requires an OTLP backend, which [ships its events, metrics and app logs](#how-a-cluster-ships-its-events-metrics-and-app-logs). It also holds the [dashboards and alert rules](#the-dashboards-and-alert-rules-the-kit-keeps) that such a backend shows for every cluster. It renders the CoreDNS Deployment that [keeps a replica in each location](#how-coredns-keeps-a-replica-in-each-location), and the Jobs that [save the cluster's etcd and OpenBao snapshots](#how-a-cluster-saves-its-etcd-and-openbao-snapshots) to a backup bucket. It renders OpenBao's setup Job, an hourly CronJob that [keeps OpenBao's policies and roles](#how-openbaos-policies-and-roles-are-kept) at the declared set. It also seals the root token an owner hands that Job once, OpenBao's token that holds every right, to the cluster's Sealed Secrets certificate, so only the cluster can open it. It exports the address of OpenBao's active member, the one member that writes, for [each SecretStore to name](#how-a-secretstore-reaches-openbao) | `Default`, `Hosting`, `HostingServed`, `Set.PublishingIngress`, `Manifest` (whose `Name` is a component's name), `Set.Images`, `LogCollector`, `Set.TelemetryCollector`, `TelemetryExport`, `TelemetryDashboards`, `TelemetryRules`, `CoreDNS`, `TalosSecrets`, `ParseImage`, `Set.Snapshots`, `SnapshotTarget`, `HeldSnapshotKey`, `CheckBucket`, `Set.OpenBaoSetup`, `SealRootToken`, `OpenBaoActiveAddress` |
 | `nodeconfig` | Renders a control-plane node's or a worker node's machine configuration with Talos's own `machinery` module and validates it against Talos's schema | `Render`, `RenderWorker`, `Rerender`, `Cluster`, `Node`, `NewSecrets`, `ParseSecrets`, `Secrets.AdminTalosconfig` |
 | `image` | Runs imager, Sidero Labs' open-source image builder, with the `hcloud` or the `metal` profile, and discards its output | `Run`, `Build` |
 | `mirror` | Lists every image the nodes pull, each by digest | `List`, `Render` |
@@ -4062,6 +4062,43 @@ caProvider:
   name: openbao-ca
   key: ca.crt
 ```
+
+### How a SecretStore reaches OpenBao
+
+OpenBao is the secret store that talos-cluster-kit installs on a cluster that
+hosts apps, as part of [the hosting set](#what-the-hosting-set-runs). It runs
+as three pods called members. One member is active and serves every request.
+The other two are standbys: a standby passes a request on to the active member,
+and one of them becomes active if the active member stops.
+
+A `SecretStore` is the object that tells External Secrets, the controller that
+copies secrets between OpenBao and the cluster, where OpenBao is. External
+Secrets reaches OpenBao through its `vault` provider, since OpenBao answers
+Vault's API. A block, a separate operator that imports talos-cluster-kit, names
+`components.OpenBaoActiveAddress` as the `server` of each store it renders. That
+constant, in `components/hosting.go`, holds the address in this example:
+
+```yaml
+provider:
+  vault:
+    server: https://openbao-active.openbao.svc:8200
+```
+
+talos-cluster-kit renders the Service `openbao-active` at that address. It
+selects only the member labelled `openbao-active=true`, and OpenBao moves that
+label itself when another member becomes active. The kit's
+[setup Job](#how-openbaos-policies-and-roles-are-kept) and
+[snapshot Job](#how-a-cluster-saves-its-etcd-and-openbao-snapshots), the
+scheduled tasks that configure and back up OpenBao, call the same address.
+
+The kit's other Service, `openbao`, spreads calls over all three members. A
+store signs in to OpenBao each time it copies a secret and then revokes its
+token. OpenBao logs `failed to mark token as revoked` at error level when it
+cannot record such a revocation, so the line reads as a fault. On a test
+cluster with an app's stores on `openbao`, while one of the app's Secrets
+changed each minute, the standbys logged it 40 times in one hour, and every
+call still succeeded. With the stores on `openbao-active`, under the same load
+for the next hour, no member logged it.
 
 ### How a Postgres cluster backs up
 

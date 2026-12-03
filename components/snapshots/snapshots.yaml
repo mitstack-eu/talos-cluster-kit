@@ -211,7 +211,7 @@ spec:
                 - name: MITSTACK_SNAPSHOT_PREFIX
                   value: openbao/{{ .Subscription }}/
                 - name: MITSTACK_OPENBAO_ADDR
-                  value: https://openbao-active.openbao.svc:8200
+                  value: {{ .OpenBaoAddress }}
                 - name: MITSTACK_OPENBAO_ROLE
                   value: {{ .OpenBaoRole }}
                 - name: MITSTACK_OPENBAO_CA

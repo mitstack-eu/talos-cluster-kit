@@ -109,7 +109,7 @@ spec:
 {{ indent 18 .Script }}
               env:
                 - name: MITSTACK_OPENBAO_ADDR
-                  value: https://openbao-active.openbao.svc:8200
+                  value: {{ .OpenBaoAddress }}
                 - name: MITSTACK_OPENBAO_CA
                   value: /etc/mitstack/openbao-ca/ca.crt
                 - name: MITSTACK_OPENBAO_JWT_FILE

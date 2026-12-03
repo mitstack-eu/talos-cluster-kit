@@ -5,7 +5,8 @@
 # their charts, and Istio's ambient mesh from its base, istiod, cni and
 # ztunnel charts. It renders the hosting set's seven charts too: OpenBao,
 # cert-manager, trust-manager, External Secrets, Sealed Secrets, Traefik and
-# CloudNativePG's Barman Cloud plugin. It renders the runner services' ARC
+# CloudNativePG's Barman Cloud plugin. It renders Harbor, which a cluster runs
+# once its configuration switches it on. It renders the runner services' ARC
 # controller from its chart, and the runner variant of each pod policy that
 # skips local-path-storage, which skips mitstack-runners beside it.
 # It ends each document whose last value is a block scalar with a comment line,
@@ -66,6 +67,7 @@ readonly hosting_charts=(
   "sealed-secrets 2.20.0 6092d219c697f3c9ae3a386ba24bfdd86877c5e2fc8892e2af8a810145b990ef https://github.com/bitnami/sealed-secrets/releases/download/helm-v2.20.0/sealed-secrets-2.20.0.tgz kube-system -"
   "traefik 41.6.1 1e65d46bae0ba0baef460a1d82686b50f156372865a3d7d8a85b51c3855b2ef9 https://traefik.github.io/charts/traefik/traefik-41.6.1.tgz traefik create"
   "plugin-barman-cloud 0.9.0 7fb78e89f25c18737e5649ae3c5e840065052f89757d541eaf310a1706ebd7dd https://github.com/cloudnative-pg/charts/releases/download/plugin-barman-cloud-v0.9.0/plugin-barman-cloud-0.9.0.tgz cnpg-system -"
+  "harbor 1.19.4 759872bbabaf05524268096b9d551a480d3f6814d13ed08723036e2673859182 https://helm.goharbor.io/harbor-1.19.4.tgz harbor -"
 )
 
 readonly arc_chart_version=0.15.1

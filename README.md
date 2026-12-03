@@ -2196,6 +2196,7 @@ explains. The policies judge each of them.
 | `cert-manager` | cert-manager and trust-manager | Their images come from `quay.io/jetstack` and their values set no limits |
 | `openbao` | OpenBao's three members | Its image comes from `quay.io/openbao` and its values set no limits |
 | `external-secrets` | External Secrets | Its images come from `ghcr.io/external-secrets` and its values set no limits |
+| `harbor` | Harbor, the image registry a cluster runs once its configuration switches it on, its Postgres database and its Jobs | Its images come from `docker.io/goharbor` |
 | `local-path-storage` | The local path provisioner and its helper pods | The image comes from Docker Hub and a helper pod mounts the directory of a claim's volume on the node as a host path |
 | `mitstack-runners` | The controller of ARC, GitHub's actions-runner-controller for self-hosted runners, the scale set's listener and each CI job's runner pod with its Docker daemon sidecar | The controller and the listener run images from `ghcr.io/actions`, and a job's pod runs the runner and Docker daemon images the block's operator names. Each container of a job's pod sets a fixed CPU and memory request with a limit equal to it, as [Runner services](docs/runner-services.md) explains, and no pod there mounts a host path. The limits policy and the host-path policy skip the namespace all the same, because the kit writes its variant of each of the three policies together |
 
@@ -3993,6 +3994,68 @@ initialised, OpenBao's setup Job writes them once its owner has handed it the
 root token, as [How OpenBao's policies and roles are kept](#how-openbaos-policies-and-roles-are-kept)
 explains. Until then the OpenBao snapshot Job fails at its login every hour,
 naming OpenBao's error.
+
+## How a cluster runs Harbor
+
+This section is for a block author who gives a cluster its own image registry,
+and for an engineer who changes it. Harbor is that registry. A cluster runs it
+only when its configuration switches it on, and the switch is off by default.
+
+### What the block hands the kit
+
+The block sets `Plane.Harbor` to a `components.HarborInputs`. It names the
+address Harbor serves at, the bucket Harbor keeps its image layers in, and the
+required resource the kit leases the bucket's key from:
+
+```go
+plane.Harbor = &components.HarborInputs{
+	Host:          "registry.example.com",
+	Bucket:        "registry-layers",
+	Region:        "nl-ams",
+	Endpoint:      "https://s3.storage.example.com",
+	LeaseResource: "storage.registry-bucket",
+}
+```
+
+The lease resource is the block's to choose. It may name the same resource as
+`Plane.Snapshots`, so Harbor and the snapshots share one bucket's key, or
+another one. Harbor runs on a cluster that hosts the platform, because it needs
+Traefik, cert-manager, External Secrets and CloudNativePG. A nil `Plane.Harbor`
+renders nothing of Harbor.
+
+### What the cluster runs
+
+`Plane.Release` carries the component `harbor`, rendered by
+`components/harbor.go` from the Harbor chart and `components/harbor/setup.yaml`:
+
+1. Harbor 2.15.4 runs in namespace `harbor`, three copies of its core,
+   portal, registry and job service spread over the locations, each keeping
+   at least two copies through a drain. Its Redis cache runs one copy, which
+   the chart allows no more of.
+2. Traefik serves it at the host, on a certificate cert-manager gets from
+   Let's Encrypt.
+3. Its Postgres database is a CloudNativePG cluster of three instances.
+4. Each password and key Harbor reads is generated in the cluster by External
+   Secrets, so the cluster repository holds none.
+5. Its image layers sit in the bucket under `harbor/<subscription>/`.
+
+Every gateway mirrors Harbor's images, since a node pulls only through them.
+
+### The Jobs that keep it fresh
+
+| Job | When | What it does |
+|---|---|---|
+| `mitstack-harbor-bucket-key` | Every six hours | Leases the bucket's key for twelve hours through `components.Lease`, hands it to the registry and restarts the registry |
+| `mitstack-harbor-pull-account` | Twice a day | Makes every public project private, creates a robot account that may pull from every project and lives a day, writes it as the Secret `harbor-pull-account`, and deletes its own expired accounts |
+| `mitstack-harbor-check` | Every hour | Pushes an image made of one empty layer, pulls it back with the pull account, fails when an anonymous pull succeeds, and reports the pushed digest |
+
+A failed Job reaches the node report as its CronJob's newest failure. A
+CronJob first runs at its schedule, so a cluster that switches Harbor on gets
+its first bucket key within six hours and its first pull account within
+twelve.
+
+Switching Harbor off drops the component, so Argo CD deletes every object it
+holds. The bucket and its layers stay, because the kit never deletes a bucket.
 
 ## Where a claim keeps its data
 

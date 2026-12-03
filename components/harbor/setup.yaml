@@ -1,0 +1,527 @@
+{{- define "offBurstNodes" }}
+          affinity:
+            nodeAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                  - matchExpressions:
+                      - key: {{ .BurstLabel }}
+                        operator: DoesNotExist
+{{- end }}
+{{- define "podSecurity" }}
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+{{- end }}
+{{- define "container" }}
+              image: {{ .Image }}
+              terminationMessagePolicy: FallbackToLogsOnError
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  cpu: 250m
+                  memory: 128Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+{{- end }}
+{{- define "jobSpec" }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        mitstack.dev/rendered-by: talos-cluster-kit
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 600
+{{- end }}
+{{- define "tmp" }}
+            - name: tmp
+              emptyDir:
+                medium: Memory
+                sizeLimit: 16Mi
+{{- end }}
+# Harbor's database is a database slice, so its instances take the flows every slice's instances take.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Namespace }}
+  labels:
+    mitstack.dev/database-slice: "true"
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: harbor-ingress
+  namespace: {{ .Namespace }}
+spec:
+  secretName: harbor-ingress-tls
+  dnsNames:
+    - {{ .Host }}
+  issuerRef:
+    kind: ClusterIssuer
+    name: letsencrypt-production
+---
+# Harbor's core signs the registry's tokens with this key, which nothing outside the namespace needs to trust.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: harbor-token
+  namespace: {{ .Namespace }}
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: harbor-token
+  namespace: {{ .Namespace }}
+spec:
+  secretName: harbor-token
+  commonName: harbor-token
+  duration: 87600h
+  privateKey:
+    algorithm: RSA
+    size: 4096
+  issuerRef:
+    kind: Issuer
+    name: harbor-token
+{{- range .Passwords }}
+---
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: {{ .Name }}
+  namespace: {{ $.Namespace }}
+spec:
+  length: {{ .Length }}
+  digits: {{ .Digits }}
+  symbols: 0
+  noUpper: false
+  allowRepeat: true
+  secretKeys: [{{ .Key }}]
+---
+# Each value is generated once, since Harbor's data is encrypted or signed with it.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ .Name }}
+  namespace: {{ $.Namespace }}
+spec:
+  refreshPolicy: CreatedOnce
+  target:
+    name: {{ .Name }}
+{{- if .Htpasswd }}
+    template:
+      data:
+        {{ .Key }}: '{{ printf "{{ .%s }}" .Key }}'
+        REGISTRY_HTPASSWD: '{{ printf "{{ htpasswd %q .%s }}" .Htpasswd .Key }}'
+{{- end }}
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: Password
+          name: {{ .Name }}
+{{- end }}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: harbor-database
+  namespace: {{ .Namespace }}
+spec:
+  instances: 3
+  inheritedMetadata:
+    labels:
+      mitstack.dev/app: harbor-database
+  bootstrap:
+    initdb:
+      database: app
+      owner: app
+  storage:
+    size: 5Gi
+  resources:
+    requests:
+      cpu: 50m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: {{ .BurstLabel }}
+                operator: DoesNotExist
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: topology.kubernetes.io/zone
+      whenUnsatisfiable: DoNotSchedule
+      labelSelector:
+        matchLabels:
+          cnpg.io/cluster: harbor-database
+{{- range .Parts }}
+---
+# The chart's own budget names no namespace, and the component's Application names no destination namespace to give it.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: harbor-{{ . }}
+  namespace: {{ $.Namespace }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: harbor
+      component: {{ . }}
+{{- end }}
+---
+# The registry reads its bucket key from here, which the key Job writes and nothing in the release holds.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: harbor-bucket-key
+  namespace: {{ .Namespace }}
+type: Opaque
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: harbor-ca
+  namespace: {{ .Namespace }}
+type: Opaque
+---
+apiVersion: cilium.io/v2
+kind: CiliumClusterwideNetworkPolicy
+metadata:
+  name: mitstack-harbor-flows
+specs:
+- description: "Harbor's parts, its database and its Jobs reach each other and the API server, look names up through Cilium's DNS proxy, and take Traefik's calls."
+  endpointSelector:
+    matchLabels:
+      k8s:io.kubernetes.pod.namespace: {{ .Namespace }}
+  ingress:
+  - fromEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: {{ .Namespace }}
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: traefik
+  egress:
+  - toEntities: [kube-apiserver]
+  - toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: {{ .Namespace }}
+  - toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: kube-system
+        k8s:k8s-app: kube-dns
+    toPorts:
+    - ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]
+      rules:
+        dns:
+        - matchPattern: "*"
+- description: "Harbor's registry reaches the bucket's endpoint on 443."
+  endpointSelector:
+    matchLabels:
+      k8s:io.kubernetes.pod.namespace: {{ .Namespace }}
+      k8s:component: registry
+  egress:
+  - toFQDNs:
+    - matchName: {{ .EndpointHost }}
+    toPorts:
+    - ports: [{port: "443", protocol: TCP}]
+- description: "The Harbor check pushes and pulls through Harbor's address on 443, as a node does."
+  endpointSelector:
+    matchLabels:
+      k8s:io.kubernetes.pod.namespace: {{ .Namespace }}
+      k8s:app.kubernetes.io/name: {{ .CheckJob }}
+  egress:
+  - toFQDNs:
+    - matchName: {{ .Host }}
+    toPorts:
+    - ports: [{port: "443", protocol: TCP}]
+- description: "Traefik reaches Harbor's portal, its core and the solver of its certificate's HTTP-01 challenge."
+  endpointSelector:
+    matchLabels:
+      k8s:io.kubernetes.pod.namespace: traefik
+  egress:
+  - toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: {{ .Namespace }}
+- description: "cert-manager makes its HTTP-01 self-check to Harbor's address on 80."
+  endpointSelector:
+    matchLabels:
+      k8s:io.kubernetes.pod.namespace: cert-manager
+  egress:
+  - toFQDNs:
+    - matchName: {{ .Host }}
+    toPorts:
+    - ports: [{port: "80", protocol: TCP}]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .KeyJob }}
+  namespace: {{ .JobNamespace }}
+---
+# The key Job may write the registry's key Secret and restart the registry, and nothing else of Harbor's.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .KeyJob }}
+  namespace: {{ .Namespace }}
+rules:
+- apiGroups: [""]
+  resources: [secrets]
+  resourceNames: [harbor-bucket-key]
+  verbs: [get, patch]
+- apiGroups: [apps]
+  resources: [deployments]
+  resourceNames: [harbor-registry]
+  verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .KeyJob }}
+  namespace: {{ .Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .KeyJob }}
+subjects:
+- kind: ServiceAccount
+  name: {{ .KeyJob }}
+  namespace: {{ .JobNamespace }}
+---
+# Every six hours, a key leased for twelve: the registry holds a live key while the next run leases its replacement.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ .KeyJob }}
+  namespace: {{ .JobNamespace }}
+  labels:
+    mitstack.dev/subscription: {{ .Subscription }}
+spec:
+  schedule: "{{ .Minute }} */6 * * *"
+{{- template "jobSpec" . }}
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: {{ .KeyJob }}
+        spec:
+          serviceAccountName: {{ .KeyJob }}
+{{- template "podSecurity" . }}
+{{- template "offBurstNodes" . }}
+          initContainers:
+            -
+{{ indent 14 .KeyLease }}
+          containers:
+            - name: write-key
+{{- template "container" . }}
+              command:
+                - bash
+                - -c
+                - |
+{{ indent 20 .KeyScript }}
+              env:
+                - name: MITSTACK_BUCKET_KEY_DIR
+                  value: {{ .KeyDir }}
+                - name: MITSTACK_HARBOR_NAMESPACE
+                  value: {{ .Namespace }}
+                - name: MITSTACK_HARBOR_KEY_SECRET
+                  value: harbor-bucket-key
+                - name: MITSTACK_HARBOR_REGISTRY
+                  value: harbor-registry
+                - name: HOME
+                  value: /tmp
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+                - name: bucket-key
+                  mountPath: {{ .KeyDir }}
+                  readOnly: true
+          volumes:
+{{- template "tmp" . }}
+            # The lease writes the bucket's key here, in the pod's memory alone, until the Job hands it to the registry.
+            - name: bucket-key
+              emptyDir:
+                medium: Memory
+            - name: token
+              secret:
+                secretName: {{ .TokenSecret }}
+                defaultMode: 0440
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .PullJob }}
+  namespace: {{ .Namespace }}
+---
+# Creating a Secret cannot be narrowed to its name, so the pull account Job may create any Secret in Harbor's namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .PullJob }}
+  namespace: {{ .Namespace }}
+rules:
+- apiGroups: [""]
+  resources: [secrets]
+  verbs: [create]
+- apiGroups: [""]
+  resources: [secrets]
+  resourceNames: [{{ .PullSecret }}]
+  verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .PullJob }}
+  namespace: {{ .Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .PullJob }}
+subjects:
+- kind: ServiceAccount
+  name: {{ .PullJob }}
+  namespace: {{ .Namespace }}
+---
+# Twice a day, an account that lives a day, so the account a pull reads never lapses.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ .PullJob }}
+  namespace: {{ .Namespace }}
+  labels:
+    mitstack.dev/subscription: {{ .Subscription }}
+spec:
+  schedule: "{{ .Minute }} {{ .PullHour }},{{ .PullHourLater }} * * *"
+{{- template "jobSpec" . }}
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: {{ .PullJob }}
+            mitstack.dev/app: {{ .PullJob }}
+        spec:
+          serviceAccountName: {{ .PullJob }}
+{{- template "podSecurity" . }}
+{{- template "offBurstNodes" . }}
+          containers:
+            - name: pull-account
+{{- template "container" . }}
+              command:
+                - bash
+                - -c
+                - |
+{{ indent 20 .PullScript }}
+              env:
+                - name: HARBOR_API
+                  value: {{ .API }}
+                - name: HARBOR_ADMIN_PASSWORD_FILE
+                  value: /var/run/harbor-admin/HARBOR_ADMIN_PASSWORD
+                - name: MITSTACK_REGISTRY_HOST
+                  value: {{ .Host }}
+                - name: MITSTACK_PULL_SECRET
+                  value: {{ .PullSecret }}
+                - name: MITSTACK_HARBOR_NAMESPACE
+                  value: {{ .Namespace }}
+                - name: HOME
+                  value: /tmp
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+                - name: harbor-admin
+                  mountPath: /var/run/harbor-admin
+                  readOnly: true
+          volumes:
+{{- template "tmp" . }}
+            - name: harbor-admin
+              secret:
+                secretName: harbor-admin
+                defaultMode: 0440
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .CheckJob }}
+  namespace: {{ .Namespace }}
+automountServiceAccountToken: false
+---
+# Every hour, a push and a pull through Harbor's address, so a Harbor that stops storing, serving or guarding images
+# shows as a failed Job in the node report.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ .CheckJob }}
+  namespace: {{ .Namespace }}
+  labels:
+    mitstack.dev/subscription: {{ .Subscription }}
+spec:
+  schedule: "{{ .Minute }} * * * *"
+{{- template "jobSpec" . }}
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: {{ .CheckJob }}
+            mitstack.dev/app: {{ .CheckJob }}
+        spec:
+          serviceAccountName: {{ .CheckJob }}
+          automountServiceAccountToken: false
+{{- template "podSecurity" . }}
+{{- template "offBurstNodes" . }}
+          containers:
+            - name: check
+{{- template "container" . }}
+              command:
+                - bash
+                - -c
+                - |
+{{ indent 20 .CheckScript }}
+              env:
+                - name: HARBOR_API
+                  value: {{ .API }}
+                - name: HARBOR_ADMIN_PASSWORD_FILE
+                  value: /var/run/harbor-admin/HARBOR_ADMIN_PASSWORD
+                - name: MITSTACK_REGISTRY_HOST
+                  value: {{ .Host }}
+                - name: MITSTACK_PULL_CONFIG
+                  value: /var/run/harbor-pull/.dockerconfigjson
+                - name: MITSTACK_CHECK_PROJECT
+                  value: mitstack-check
+                - name: MITSTACK_TERMINATION_LOG
+                  value: /dev/termination-log
+                - name: HOME
+                  value: /tmp
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+                - name: harbor-admin
+                  mountPath: /var/run/harbor-admin
+                  readOnly: true
+                - name: harbor-pull
+                  mountPath: /var/run/harbor-pull
+                  readOnly: true
+          volumes:
+{{- template "tmp" . }}
+            - name: harbor-admin
+              secret:
+                secretName: harbor-admin
+                defaultMode: 0440
+            # The pull account Job writes this Secret, so a check before its first run reads no account and says so.
+            - name: harbor-pull
+              secret:
+                secretName: {{ .PullSecret }}
+                defaultMode: 0440
+                optional: true

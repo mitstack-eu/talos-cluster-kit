@@ -1,0 +1,158 @@
+# The address, the bucket and the subscription are a cluster's own, so the chart renders a placeholder for each that
+# components.Set.Harbor replaces.
+expose:
+  type: ingress
+  tls:
+    enabled: true
+    certSource: secret
+    secret:
+      secretName: harbor-ingress-tls
+  ingress:
+    hosts:
+      core: harbor.kit-placeholder.invalid
+    className: traefik
+    annotations: {}
+externalURL: https://harbor.kit-placeholder.invalid
+# components/harbor/setup.yaml holds each part's disruption budget, since the chart's names no namespace.
+# Harbor keeps no volume: its layers sit in the bucket, its database in CloudNativePG and its cache in memory.
+persistence:
+  enabled: false
+  imageChartStorage:
+    # Every layer passes through the registry, so a client reaches the bucket through Harbor alone.
+    disableredirect: true
+    type: s3
+    s3:
+      existingSecret: harbor-bucket-key
+      region: kit-placeholder-region
+      bucket: kit-placeholder-bucket
+      regionendpoint: https://kit-placeholder-endpoint.invalid
+      rootdirectory: /harbor/kit-placeholder-subscription
+existingSecretAdminPassword: harbor-admin
+existingSecretAdminPasswordKey: HARBOR_ADMIN_PASSWORD
+existingSecretSecretKey: harbor-secret-key
+# The core serves this Secret's ca.crt for download. Let's Encrypt signs Harbor's certificate, so it holds none.
+caSecretName: harbor-ca
+# The mesh encrypts each call between Harbor's parts.
+internalTLS:
+  enabled: false
+ipFamily:
+  ipv6:
+    enabled: false
+metrics:
+  enabled: false
+trace:
+  enabled: false
+cache:
+  enabled: false
+containerSecurityContext:
+  privileged: false
+  allowPrivilegeEscalation: false
+  seccompProfile:
+    type: RuntimeDefault
+  capabilities:
+    drop: [ALL]
+portal:
+  podLabels:
+    mitstack.dev/app: harbor-portal
+  image:
+    repository: docker.io/goharbor/harbor-portal
+    tag: v2.15.4@sha256:01edf478505b21dba23a83c095f6ecac0c1e705690093edbab41e9a4d6754a75
+  replicas: 3
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {cpu: 250m, memory: 128Mi}
+  topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: topology.kubernetes.io/zone
+    nodeTaintsPolicy: Honor
+    whenUnsatisfiable: DoNotSchedule
+core:
+  podLabels:
+    mitstack.dev/app: harbor-core
+  image:
+    repository: docker.io/goharbor/harbor-core
+    tag: v2.15.4@sha256:7d2ba5304a729887cdec7cb222a82b500278423de230ae5150c386a6c332b112
+  replicas: 3
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {cpu: "1", memory: 512Mi}
+  topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: topology.kubernetes.io/zone
+    nodeTaintsPolicy: Honor
+    whenUnsatisfiable: DoNotSchedule
+  existingSecret: harbor-core-secret
+  secretName: harbor-token
+  existingXsrfSecret: harbor-xsrf
+  existingXsrfSecretKey: CSRF_KEY
+jobservice:
+  podLabels:
+    mitstack.dev/app: harbor-jobservice
+  image:
+    repository: docker.io/goharbor/harbor-jobservice
+    tag: v2.15.4@sha256:f143578ef30e2be5c48873298257ed0fca31545025958c534e536a06765d2b82
+  replicas: 3
+  resources:
+    requests: {cpu: 20m, memory: 64Mi}
+    limits: {cpu: 500m, memory: 256Mi}
+  topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: topology.kubernetes.io/zone
+    nodeTaintsPolicy: Honor
+    whenUnsatisfiable: DoNotSchedule
+  jobLoggers: [stdout]
+  existingSecret: harbor-jobservice-secret
+  existingSecretKey: JOBSERVICE_SECRET
+registry:
+  podLabels:
+    mitstack.dev/app: harbor-registry
+  registry:
+    image:
+      repository: docker.io/goharbor/registry-photon
+      tag: v2.15.4@sha256:dc0cb388a6445c69c8a0c406679290d2991c9698833d9e6e86a23bdfaf2f83c3
+    resources:
+      requests: {cpu: 50m, memory: 128Mi}
+      limits: {cpu: "1", memory: 1Gi}
+  controller:
+    image:
+      repository: docker.io/goharbor/harbor-registryctl
+      tag: v2.15.4@sha256:30bd1ace4e3bb390d75b84673f98ddb4a69fcc6d116932ea764391df01943fb7
+    resources:
+      requests: {cpu: 10m, memory: 32Mi}
+      limits: {cpu: 250m, memory: 128Mi}
+  replicas: 3
+  topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: topology.kubernetes.io/zone
+    nodeTaintsPolicy: Honor
+    whenUnsatisfiable: DoNotSchedule
+  existingSecret: harbor-registry-http
+  existingSecretKey: REGISTRY_HTTP_SECRET
+  credentials:
+    existingSecret: harbor-registry-credentials
+trivy:
+  enabled: false
+database:
+  type: external
+  external:
+    host: harbor-database-rw
+    port: "5432"
+    username: app
+    coreDatabase: app
+    existingSecret: harbor-database-app
+    sslmode: require
+redis:
+  type: internal
+  podLabels:
+    mitstack.dev/app: harbor-redis
+  # The internal Redis takes no password. Naming a Secret here keeps the chart from writing an empty password into the
+  # registry's Secret, a Secret holding data that the release would keep out of the cluster repository.
+  external:
+    existingSecret: harbor-redis
+  internal:
+    image:
+      repository: docker.io/goharbor/valkey-photon
+      tag: v2.15.4@sha256:bb022e8f236f56f53cee7bb1f609595e497da67d829048e0af2284f97e6eb54f
+    resources:
+      requests: {cpu: 20m, memory: 64Mi}
+      limits: {cpu: 500m, memory: 256Mi}

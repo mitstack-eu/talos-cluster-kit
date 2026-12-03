@@ -264,7 +264,11 @@ func (p Plane) renderGateways(inst *installation, set components.Set, apiAddr, i
 	if err != nil {
 		return err
 	}
-	if err := sameList(set, list); err != nil {
+	extra, err := p.gatewayExtraImages()
+	if err != nil {
+		return err
+	}
+	if err := sameList(set, list, extra); err != nil {
 		return err
 	}
 	inst.listMark = p.gatewayMark(list)
@@ -287,10 +291,10 @@ func (p Plane) renderGateways(inst *installation, set components.Set, apiAddr, i
 	return nil
 }
 
-// sameList refuses an install whose gateways would mirror or serve other than the cluster's whole set needs, since a
-// replacement renders the gateways' list alone.
-func sameList(cluster components.Set, gateways gateway.List) error {
-	want, err := gateway.ListDigest(cluster)
+// sameList refuses an install whose gateways would mirror or serve other than the cluster's whole set and the extra
+// images its release pulls need, since a replacement renders the gateways' list alone.
+func sameList(cluster components.Set, gateways gateway.List, extra []components.Image) error {
+	want, err := gateway.ListDigest(cluster, extra...)
 	if err != nil {
 		return err
 	}

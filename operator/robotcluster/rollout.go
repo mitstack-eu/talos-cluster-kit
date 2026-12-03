@@ -188,7 +188,7 @@ func (c convergence) istiodReadiness(ctx context.Context, due carriage, read rep
 	return istiodReady(read, images, committed), nil
 }
 
-// istiodReady names why read, unless made after committed, does not show istiod running images ready.
+// istiodReady names why read does not yet show istiod running the release's images ready, and is empty once it does.
 func istiodReady(read report.Read, images []components.Image, committed time.Time) string {
 	if !read.At.After(committed) {
 		return fmt.Sprintf("the newest node report was made at %s, at or before the time main's head was committed, %s, so it cannot show istiod as main holds it",
@@ -204,21 +204,27 @@ func istiodReady(read report.Read, images []components.Image, committed time.Tim
 	return istiodApplication(read)
 }
 
-// istiodImages names an image of istiod's that running lists on another tag than images, or lists not at all.
+// istiodImages names an image of istiod's that running does not list on the release's tag, and leaves an earlier tag
+// listed beside it to istiod's Application health, since an evicted pod stays listed until Kubernetes collects it.
 func istiodImages(running []report.ImageRef, images []components.Image) string {
 	for _, want := range images {
-		listed := false
+		onRelease, other := false, ""
 		for _, ref := range running {
 			name, tag, _ := controlplane.SplitReference(ref.Image)
 			if name != want.Name {
 				continue
 			}
-			if tag != want.Tag {
-				return fmt.Sprintf("the newest node report lists istiod's image %s, and the release runs %s:%s", ref.Image, want.Name, want.Tag)
+			if tag == want.Tag {
+				onRelease = true
+			} else {
+				other = ref.Image
 			}
-			listed = true
 		}
-		if !listed {
+		switch {
+		case onRelease:
+		case other != "":
+			return fmt.Sprintf("the newest node report lists istiod's image %s, and the release runs %s:%s", other, want.Name, want.Tag)
+		default:
 			return fmt.Sprintf("the newest node report lists no istiod image %s, so whether istiod runs the release is unknown", want.Name)
 		}
 	}

@@ -185,7 +185,10 @@ func (c convergence) istiodReadiness(ctx context.Context, due carriage, read rep
 	if err != nil {
 		return "", fmt.Errorf("reading when main's head %s of %s was committed: %w", due.head, gh.Repo.FullName(), err)
 	}
-	return istiodReady(read, images, committed), nil
+	if reason := istiodReady(read, images, committed); reason != "" {
+		return reason, nil
+	}
+	return istiodRevision(read, due.head), nil
 }
 
 // istiodReady names why read does not yet show istiod running the release's images ready, and is empty once it does.
@@ -236,25 +239,49 @@ type argoApplication struct {
 	Name      string                  `json:"name"`
 	Health    string                  `json:"health"`
 	Sync      string                  `json:"sync"`
+	Revision  string                  `json:"revision"`
 	Operation *struct{ Phase string } `json:"operation"`
 }
 
-// istiodApplication names why istiod's Application does not read Synced and Healthy with its last sync Succeeded.
-func istiodApplication(read report.Read) string {
+// istiodApp is istiod's Application as read reports it, or why it cannot be read.
+func istiodApp(read report.Read) (argoApplication, string) {
 	var body struct {
 		ArgoCD struct {
 			Applications []argoApplication `json:"applications"`
 		} `json:"argocd"`
 	}
 	if err := json.Unmarshal(read.Body, &body); err != nil {
-		return "the newest node report cannot be read, so whether istiod runs ready is unknown: " + err.Error()
+		return argoApplication{}, "the newest node report cannot be read, so whether istiod runs ready is unknown: " + err.Error()
 	}
 	name := rollout.ApplicationPrefix + istiod
 	i := slices.IndexFunc(body.ArgoCD.Applications, func(a argoApplication) bool { return a.Name == name })
 	if i < 0 {
-		return "the newest node report lists no Application " + name + ", so whether istiod runs ready is unknown"
+		return argoApplication{}, "the newest node report lists no Application " + name + ", so whether istiod runs ready is unknown"
 	}
-	app := body.ArgoCD.Applications[i]
+	return body.ArgoCD.Applications[i], ""
+}
+
+// istiodRevision names why istiod's Application has not synced head, and is empty once it has, since a health read on
+// an earlier revision may predate Argo CD applying the release's istiod.
+func istiodRevision(read report.Read, head string) string {
+	app, unknown := istiodApp(read)
+	if unknown != "" {
+		return unknown
+	}
+	if app.Revision == head {
+		return ""
+	}
+	return fmt.Sprintf("the Application %s last synced revision %q, and its health shows the release's istiod only once it has synced main's head %s",
+		app.Name, app.Revision, head)
+}
+
+// istiodApplication names why istiod's Application does not read Synced and Healthy with its last sync Succeeded.
+func istiodApplication(read report.Read) string {
+	app, unknown := istiodApp(read)
+	if unknown != "" {
+		return unknown
+	}
+	name := app.Name
 	lastSync := "no sync yet"
 	if app.Operation != nil {
 		lastSync = "its last sync " + app.Operation.Phase

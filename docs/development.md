@@ -183,9 +183,36 @@ the container the Barman Cloud plugin adds. The policies admit both, refuse
 that container with no limits, and refuse it from another release of the
 plugin. The `mitstack-require-image-digest` case feeds the digest policy each form an
 image reference takes, and a pod in `mitstack-node` and in `kube-system`,
-which it leaves alone. The `mitstack-generate-database-peers` case feeds the
-generator two CloudNativePG Clusters in two namespaces and expects the peer
-policy it writes for each.
+which it leaves alone. The `mitstack-generate-database-peers` case feeds that
+policy two CloudNativePG Clusters in two namespaces. It is a Kyverno
+generating policy, one that writes a new object for each object it matches,
+and its document's kind is `GeneratingPolicy`.
+The case expects the policy to write an AuthorizationPolicy for each Cluster.
+An AuthorizationPolicy is Istio's rule for which callers may reach a pod, and
+this one admits that database's own instances to each other.
+
+The policy's own file,
+`components/admission/policies/mitstack-generate-database-peers.yaml`, also
+holds two ClusterRoles ahead of the policy. A ClusterRole is a set of
+Kubernetes rights that holds in every namespace.
+`mitstack-kyverno-generate-database-peers` lets Kyverno's background
+controller, the part of Kyverno that writes what a generating policy
+generates, write the AuthorizationPolicies and read CloudNativePG Clusters.
+`mitstack-kyverno-report-database-peers` lets Kyverno's reports controller
+read those Clusters. The Kyverno CLI, which runs these cases, accepts only
+policy documents in a policy file. The case therefore reads a copy of the
+`GeneratingPolicy` document alone, from
+`components/admission/tests/mitstack-generate-database-peers/policy.yaml`.
+`TestMesh_RendersTheDatabasePeersGeneratorTheKyvernoTestReads` fails when that
+copy differs from the `GeneratingPolicy` document as the kit renders it. After
+a change to the policy, run this from the repository root to record the copy
+again. Its `-update` flag rewrites
+`components/admission/tests/mitstack-generate-database-peers/policy.yaml` with
+the rendered document:
+
+```bash
+go test -count=1 -run '^TestMesh_RendersTheDatabasePeersGeneratorTheKyvernoTestReads$' ./components/ -update
+```
 
 The `mitstack-verify-image-signatures` case judges a signature policy that
 `components.SignaturePolicy` rendered for the two signers in

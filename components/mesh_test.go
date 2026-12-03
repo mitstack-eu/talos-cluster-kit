@@ -2,7 +2,7 @@ package components_test
 
 import (
 	"os"
-	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -17,6 +17,18 @@ func generatedPeers(t *testing.T, file string) map[string]any {
 	data, err := os.ReadFile("admission/tests/mitstack-generate-database-peers/" + file)
 	require.NoError(t, err)
 	return testutil.Documents(t, data)[0]
+}
+
+// The Kyverno CLI refuses a file holding anything but policies, so its test reads the generator's policy document alone.
+func TestMesh_RendersTheDatabasePeersGeneratorTheKyvernoTestReads(t *testing.T) {
+	var policy string
+	for _, doc := range strings.Split(string(manifest(t, "mitstack-generate-database-peers").Bytes), "\n---\n") {
+		if testutil.Documents(t, []byte(doc))[0]["kind"] == "GeneratingPolicy" {
+			policy = strings.TrimPrefix(doc, "---\n")
+		}
+	}
+
+	testutil.Golden(t, "admission/tests/mitstack-generate-database-peers/policy.yaml", []byte(strings.TrimSuffix(policy, "\n")+"\n"))
 }
 
 func TestMesh_AdmitsADatabasesOwnInstancesTheOperatorAndTheNodeReportAloneOnAnInstancesManagerPortAndKeepsTheReportOffItsOtherPorts(t *testing.T) {
@@ -70,22 +82,15 @@ func TestMesh_AdmitsADatabasesOwnInstancesTheOperatorAndTheNodeReportAloneOnAnIn
 func TestMesh_SyncsTheInstanceCallersAWaveBeforeTheInstancePortsDenyWhoseRulesNoLongerNameThem(t *testing.T) {
 	docs := testutil.Documents(t, manifest(t, "mitstack-mesh-cloudnative-pg").Bytes)
 	wave := func(name string) int {
-		doc := testutil.Named(t, docs, "AuthorizationPolicy", name)
-		annotations, _ := testutil.Field(t, doc, "metadata").(map[string]any)["annotations"].(map[string]any)
-		value, ok := annotations["argocd.argoproj.io/sync-wave"].(string)
-		if !ok {
-			return 0
-		}
-		n, err := strconv.Atoi(value)
-		require.NoError(t, err)
-		return n
+		return testutil.SyncWave(t, testutil.Named(t, docs, "AuthorizationPolicy", name))
 	}
 	assert.Less(t, wave("mitstack-database-instance-callers"), wave("mitstack-database-instance-ports"),
 		"the deny drops its 8000 rule only once the ALLOW naming 8000's callers exists")
 }
 
 func TestMesh_LetsKyvernoWriteEachDatabasesPeerPolicyAndReadTheClustersItIsWrittenFor(t *testing.T) {
-	role := namedDocument(t, manifest(t, "mitstack-database-peers-access"), "ClusterRole", "mitstack-kyverno-database-peers")
+	generator := manifest(t, "mitstack-generate-database-peers")
+	role := namedDocument(t, generator, "ClusterRole", "mitstack-kyverno-generate-database-peers")
 
 	assert.Equal(t, "true", testutil.Field(t, role, "metadata", "labels", "rbac.kyverno.io/aggregate-to-background-controller"),
 		"the role joins the background controller's, which writes what a GeneratingPolicy generates")
@@ -94,10 +99,9 @@ func TestMesh_LetsKyvernoWriteEachDatabasesPeerPolicyAndReadTheClustersItIsWritt
 			"verbs": []any{"create", "delete", "get", "list", "patch", "update", "watch"}},
 		map[string]any{"apiGroups": []any{"postgresql.cnpg.io"}, "resources": []any{"clusters"}, "verbs": []any{"get", "list", "watch"}},
 	}, testutil.Field(t, role, "rules"))
-	assert.Equal(t, "GeneratingPolicy", testutil.Field(t, testutil.Documents(t, manifest(t, "mitstack-generate-database-peers").Bytes)[0], "kind"),
-		"the default set carries the generator")
+	namedDocument(t, generator, "GeneratingPolicy", "mitstack-generate-database-peers")
 
-	reports := namedDocument(t, manifest(t, "mitstack-database-peers-access"), "ClusterRole", "mitstack-kyverno-database-reports")
+	reports := namedDocument(t, generator, "ClusterRole", "mitstack-kyverno-report-database-peers")
 	assert.Equal(t, "true", testutil.Field(t, reports, "metadata", "labels", "rbac.kyverno.io/aggregate-to-reports-controller"),
 		"Kyverno reads a GeneratingPolicy ready only once its reports controller may read what the policy matches")
 	assert.Equal(t, []any{

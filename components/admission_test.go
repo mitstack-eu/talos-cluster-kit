@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,6 +21,79 @@ func manifest(t *testing.T, name string) components.Manifest {
 	t.Helper()
 	set := components.Default()
 	return testutil.Manifest(t, name, set.Served, set.Inline)
+}
+
+// A GeneratingPolicy is read ready only once each Kyverno controller may read what it matches, so a manifest carrying
+// one grants those reads before it: earlier in document order, which a node applies in, and at an earlier sync wave,
+// which Argo CD applies in.
+func TestAdmission_GrantsEachKyvernoControllerTheReadsOfAGeneratingPolicyBeforeThePolicyOnBothRoutes(t *testing.T) {
+	for setName, set := range map[string]components.Set{"the default set": components.Default(), "the hosting set": components.HostingServed()} {
+		manifests := slices.Concat(set.Served, set.Inline)
+		kyverno := testutil.Documents(t, testutil.Manifest(t, "kyverno", manifests).Bytes)
+
+		for _, m := range manifests {
+			docs := testutil.Documents(t, m.Bytes)
+			for i, policy := range docs {
+				if policy["kind"] != "GeneratingPolicy" {
+					continue
+				}
+
+				for _, matched := range matchedResources(t, policy) {
+					for _, controller := range []string{"background-controller", "reports-controller"} {
+						core := testutil.Named(t, kyverno, "ClusterRole", "kyverno:"+controller+":core")
+						assert.True(t, grantsReads(t, core, matched) || grantedEarlier(t, docs[:i], policy, controller, matched),
+							"in %s, %s's %s reads %s/%s only through a ClusterRole aggregated to it before the policy in document order and sync wave",
+							setName, m.Name, controller, matched[0], matched[1])
+					}
+				}
+			}
+		}
+	}
+}
+
+func matchedResources(t *testing.T, policy map[string]any) [][2]string {
+	t.Helper()
+	var matched [][2]string
+	for _, rule := range testutil.Field(t, policy, "spec", "matchConstraints", "resourceRules").([]any) {
+		for _, group := range testutil.Field(t, rule, "apiGroups").([]any) {
+			for _, resource := range testutil.Field(t, rule, "resources").([]any) {
+				matched = append(matched, [2]string{group.(string), resource.(string)})
+			}
+		}
+	}
+	return matched
+}
+
+func grantedEarlier(t *testing.T, before []map[string]any, policy map[string]any, controller string, matched [2]string) bool {
+	t.Helper()
+	for _, role := range testutil.Kind(before, "ClusterRole") {
+		labels, _ := testutil.Field(t, role, "metadata").(map[string]any)["labels"].(map[string]any)
+		if labels["rbac.kyverno.io/aggregate-to-"+controller] == "true" && testutil.SyncWave(t, role) < testutil.SyncWave(t, policy) && grantsReads(t, role, matched) {
+			return true
+		}
+	}
+	return false
+}
+
+func grantsReads(t *testing.T, role map[string]any, matched [2]string) bool {
+	t.Helper()
+	for _, rule := range testutil.Field(t, role, "rules").([]any) {
+		r := rule.(map[string]any)
+		if containsAll(r["apiGroups"], matched[0]) && containsAll(r["resources"], matched[1]) && containsAll(r["verbs"], "get", "list", "watch") {
+			return true
+		}
+	}
+	return false
+}
+
+func containsAll(list any, want ...string) bool {
+	items, _ := list.([]any)
+	for _, w := range want {
+		if !slices.Contains(items, any(w)) {
+			return false
+		}
+	}
+	return true
 }
 
 func namedDocument(t *testing.T, m components.Manifest, kind, name string) map[string]any {

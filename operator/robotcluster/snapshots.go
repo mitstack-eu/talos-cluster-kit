@@ -14,7 +14,32 @@ import (
 const (
 	backupBucketRequirement = "scaleway.backup-bucket"
 	refusedBackupBucket     = "backup-bucket-binding"
+	snapshotBucketUnbound   = "the cluster hosts the platform and no snapshot bucket is bound, so it saves no etcd or OpenBao snapshot"
 )
+
+// missingBuckets is the cause and detail of the buckets a cluster lacks, the snapshots' before Harbor's, whose
+// requirement harborUnbound names; the cause is the first's, since the catalogue lists each alone.
+func missingBuckets(d contract.Desired, harborUnbound string) (cause, detail string) {
+	var causes, requirements []string
+	if _, bound := d.Bindings[backupBucketRequirement]; HostsPlatform(d) && !bound {
+		causes, requirements = append(causes, snapshotBucketUnbound), append(requirements, backupBucketRequirement)
+	}
+	if harborUnbound != "" {
+		causes, requirements = append(causes, harborBucketUnbound), append(requirements, harborUnbound)
+	}
+	for i, requirement := range requirements {
+		bind := "bind the " + requirement + " requirement to a bucket the app holds"
+		if i == 0 {
+			detail = bind
+			continue
+		}
+		detail += "; also, " + causes[i] + ": " + bind
+	}
+	if len(causes) == 0 {
+		return "", ""
+	}
+	return causes[0], detail
+}
 
 // backupBucket is the bucket a request binds for the cluster's snapshots.
 type backupBucket struct {

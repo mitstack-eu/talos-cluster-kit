@@ -403,8 +403,8 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 	if err == nil && cause == "" {
 		cause, why, err = poolHold(ctx, d, p, st, reports)
 	}
-	if err == nil && cause == "" && harborUnbound != "" {
-		cause, why = harborBucketUnbound, "bind the "+harborUnbound+" requirement to a bucket the app holds"
+	if err == nil && cause == "" {
+		cause, why = missingBuckets(d, harborUnbound)
 	}
 	if err != nil {
 		return contract.Observation{}, err

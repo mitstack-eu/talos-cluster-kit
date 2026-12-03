@@ -1,5 +1,5 @@
 profile: ambient
-image: docker.io/istio/pilot:1.31.5-distroless@sha256:b3d290737ee7ef8544996c1a6ff4af9bc5820e65e261bfbaa3ef22cda1e4caa9
+image: docker.io/istio/pilot:1.32.1-distroless@sha256:15caa91e49ec980a1af89548969ca910463b4741a8877577eb4505e431dd03a5
 base:
   # Fail, as in istio-base-values.yaml, since this chart renders the second validation webhook.
   validationFailurePolicy: Fail

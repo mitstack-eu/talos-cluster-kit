@@ -45,15 +45,15 @@ readonly local_path_commit=49b2be8e26d6d34c9afaa21fa33108d2e82f8955
 readonly local_path_archive_sha256=2b95efae90cd01de97dd9809739d24b0ad2ccaded6e86e308f71733b690b3de8
 readonly local_path_archive_url="https://github.com/rancher/local-path-provisioner/archive/${local_path_commit}.tar.gz"
 
-readonly istio_version=1.31.5
+readonly istio_version=1.32.1
 # Istio and ARC publish their charts on GitHub's registry, where each chart's layer digest is the sha256 its pin names.
 readonly istio_chart_registry=oci://ghcr.io/istio/release/charts
 # Each Istio chart is chart, file and the sha256 Istio publishes for its archive, in the order a node applies them.
 readonly istio_charts=(
-  "base istio-base c007a453afd2c2740b01b794f22230802f7e1fb7cd8e9d312753ef8f06e0324a"
-  "istiod istiod 62246fcdea1ed2b16fccde999d926f76d12d69f630dfed08aa2c7f24710325b4"
-  "cni istio-cni 25f6e91d1a54cf6c59440190f2ec7cdf21d88526819be0198fe18e309b6c741d"
-  "ztunnel ztunnel 720502a2783b0760712560520f2d0abca5b030f92350dcd16f9d952d9ec3b2b9"
+  "base istio-base 0e0086f92ce212d2ec0268eaefbc79ffab0b794efe2b52fb649f4ec915814ff7"
+  "istiod istiod 2ce2c49f69991fb6aa613fb3d1fafe573ef73ee48793d2cba1878c97c3c28ee9"
+  "cni istio-cni 299898c14e92ce3c7bd5b43e1a460c8b42416907ce9ede9d5df222a350aa19dc"
+  "ztunnel ztunnel cf276b10e39295c686bb48f961dc84273f8d563934d17dde281d317bc6bc8a34"
 )
 
 # Each hosting chart is name, version, the sha256 its repository's index.yaml publishes, URL, namespace, and whether

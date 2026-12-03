@@ -381,6 +381,18 @@ release of the pinned minor counts as behind and moves to the pin, as a node's
 kubelet does. So a kit release that pins an earlier patch moves every node back
 to that patch.
 
+A block also refuses a release whose Istio is more than one minor release from
+the oldest Istio the cluster runs, such as 1.32 against a cluster on 1.30,
+before it commits the release's components. Istio upgrades its control plane
+and data plane one minor release at a time. The block reads the Istio the
+cluster runs from the image list of the newest node report, taking the oldest
+tag of the images the release's istiod, istio-cni and ztunnel name. The
+refusal's class is `istio-minor-jump`, and its reason names both releases, the
+image on the older one and the kit release to take first. The block judges only
+a release that changes the Istio images main holds. While the newest report
+lists none of them, the block commits nothing and names the images it looked
+for.
+
 The block judges every node in a zone that the newest report lists, as well as
 the servers it created, since a zone's Job changes every node that carries the
 zone's label. Such a node is refused or counted behind like any other, and
@@ -2406,7 +2418,7 @@ its address and labels, so it cannot tell a real caller from a pod that took
 over that address. A certificate can. The ADR asked for Cilium's own mutual
 authentication if it was ready, and a mesh otherwise. Cilium v1.19 documents
 that feature as an incomplete beta that authenticates once per pair of
-identities, so this module runs Istio 1.31.5 in ambient mode.
+identities, so this module runs Istio 1.32.1 in ambient mode.
 
 Ambient mode adds no container to your pods. Each node runs ztunnel, a proxy
 that holds a certificate for every pod on the node and wraps each TCP call
@@ -2511,7 +2523,7 @@ pod per job, with Docker inside it. Each job's pod carries one Istio
 annotation, `istio.io/reroute-virtual-interfaces`, with the value
 `"docker0,br-+"`. The annotation asks Istio's CNI agent to send TCP traffic
 arriving from Docker's bridges to port 15001, the mesh's outbound port. At
-Istio 1.31.5, `cni/pkg/nodeagent/net.go` reads its entries and
+Istio 1.32.1, `cni/pkg/nodeagent/net.go` reads its entries and
 `cni/pkg/iptables/iptables.go` writes those rules. Without them, the agent's
 inbound redirect catches that traffic.
 [The runner services page](docs/runner-services.md#how-a-jobs-containers-reach-the-network)
@@ -5739,9 +5751,9 @@ the budget.
 | [Cilium: DNS-based policy](https://docs.cilium.io/en/v1.19/security/policy/layer3/#dns-based) | `toFQDNs` learns a name's addresses from DNS answers that pass Cilium's DNS proxy |
 | [Cilium: mutual authentication](https://docs.cilium.io/en/v1.19/network/servicemesh/mutual-authentication/mutual-authentication/) and [ztunnel encryption](https://docs.cilium.io/en/v1.19/security/network/encryption-ztunnel/) | Both are beta, and mutual authentication caches one handshake per pair of identities |
 | [Cilium: Istio integration](https://docs.cilium.io/en/v1.19/network/servicemesh/istio/) | With kube-proxy replaced, ambient mode needs `socketLB.hostNamespaceOnly: true` and `cni.exclusive: false` |
-| [Istio: ambient platform prerequisites](https://istio.io/v1.31/docs/ambient/install/platform-prerequisites/) | Under a Cilium default-deny policy, the kubelet's probes need a policy admitting `169.254.7.127/32`, and BPF masquerading stays off |
-| [Istio: ambient and network policy](https://istio.io/v1.31/docs/ambient/usage/networkpolicy/) | A call inside the mesh arrives on port 15008, so a policy that admits a port must admit 15008 too |
-| [Istio: PeerAuthentication](https://istio.io/v1.31/docs/reference/config/security/peer_authentication/) | `STRICT` in the root namespace binds the whole mesh, and `portLevelMtls` needs a selector |
+| [Istio: ambient platform prerequisites](https://istio.io/v1.32/docs/ambient/install/platform-prerequisites/) | Under a Cilium default-deny policy, the kubelet's probes need a policy admitting `169.254.7.127/32`, and BPF masquerading stays off |
+| [Istio: ambient and network policy](https://istio.io/v1.32/docs/ambient/usage/networkpolicy/) | A call inside the mesh arrives on port 15008, so a policy that admits a port must admit 15008 too |
+| [Istio: PeerAuthentication](https://istio.io/v1.32/docs/reference/config/security/peer_authentication/) | `STRICT` in the root namespace binds the whole mesh, and `portLevelMtls` needs a selector |
 | [curl: `--header`](https://curl.se/docs/manpage.html#-H) | `-H @-` reads headers from standard input |
 | [cert-manager: CA](https://cert-manager.io/docs/configuration/ca/) and [SelfSigned](https://cert-manager.io/docs/configuration/selfsigned/) issuers | A self-signed root bootstraps the CA issuer |
 | [cert-manager: Issuer configuration](https://cert-manager.io/docs/configuration/) | A `ClusterIssuer` reads its Secrets in the cluster resource namespace, `cert-manager` unless `--cluster-resource-namespace` names another |

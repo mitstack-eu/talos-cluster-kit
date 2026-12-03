@@ -7,8 +7,11 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/talossecrets"
 )
 
+// IstioRunners are the components whose images run Istio's control plane and data plane.
+var IstioRunners = []string{"istiod", "istio-cni", "ztunnel"}
+
 var (
-	meshDataplane         = []string{"cilium", "cilium-policy-crd", "istio-base", "istiod", "istio-cni", "ztunnel"}
+	meshDataplane         = slices.Concat([]string{"cilium", "cilium-policy-crd", "istio-base"}, IstioRunners)
 	clusterReporting      = []string{"mitstack-node-report", "mitstack-cluster-tokens", "mitstack-node-logs"}
 	componentsAndPolicies = []string{
 		"argocd", "cert-manager", "cloudnative-pg", "cloudnative-pg-namespace", "kyverno", "local-path-provisioner",

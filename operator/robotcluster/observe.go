@@ -500,7 +500,9 @@ func (k *Cluster) stepLeft(ctx context.Context, d contract.Desired, st controlpl
 		return "", false, err
 	}
 	due, left, err := c.carriageLeft(ctx)
-	if err != nil || left != "" {
+	if err = refusal(err); errors.As(err, &refused) {
+		return refusalLeft(refused), true, nil
+	} else if err != nil || left != "" {
 		return left, false, err
 	}
 	s, ok, err := c.nextStep(ctx, network)
@@ -544,8 +546,8 @@ func refusalLeft(r *handler.Refused) string {
 // carriageLeft names the commit the next subscribe makes, as ensure carries the release before the plane's next step.
 func (c convergence) carriageLeft(ctx context.Context) (carriage, string, error) {
 	due, err := c.releaseDue(ctx)
-	if err != nil || len(due.changes) == 0 {
-		return due, "", err
+	if err != nil || len(due.changes) == 0 || due.wait != "" {
+		return due, due.wait, err
 	}
 	return due, "the next subscribe commits the release's component set to " + c.req.gh.Repo.FullName() + ", which main does not hold as stated", nil
 }

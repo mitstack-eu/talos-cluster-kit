@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/noderollout"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
@@ -25,6 +26,13 @@ const ClassKubernetesMinorJump = "kubernetes-minor-jump"
 // ClassTalosMinorJump refuses a release whose pinned Talos is another minor release than a node runs, since the
 // configuration the zone-by-zone upgrade gives is written for the pinned minor release.
 const ClassTalosMinorJump = "talos-minor-jump"
+
+// ClassIstioMinorJump refuses a release whose Istio is more than one minor release from the oldest Istio the cluster
+// runs, since Istio upgrades its control plane and data plane one minor release at a time.
+const ClassIstioMinorJump = "istio-minor-jump"
+
+// istioSteps names, by Istio minor release, the kit release a cluster takes to run it on the way to a later one.
+var istioSteps = map[string]string{"1.31": "talos-cluster-kit v0.186.0, on Istio 1.31.5"}
 
 // rolloutZones is each zone the cluster's nodes run in, in the order the rollout takes them, with the nodes of each
 // that are behind the release's machine configuration, the pinned Kubernetes patch release or the pinned Talos.
@@ -112,6 +120,100 @@ func readZones(read report.Read, names []string, release string) (rolloutZones, 
 	}
 	z.order = append(z.order, slices.Sorted(maps.Keys(zones))...)
 	return z, "", nil
+}
+
+// judgeIstio refuses a release whose Istio images, pinned, run more than one minor release from the oldest Istio
+// running lists, and names why the carriage waits while running lists none of them or one whose tag names no release.
+func judgeIstio(running []report.ImageRef, pinned []components.Image) (string, error) {
+	release, err := istioRelease(pinned)
+	if err != nil {
+		return "", err
+	}
+	var names []string
+	for _, image := range pinned {
+		names = append(names, image.Name)
+	}
+	slices.Sort(names)
+	names = slices.Compact(names)
+	var farthest, farthestImage string
+	distance := -1
+	for _, ref := range running {
+		name, tag := imageNameTag(ref.Image)
+		if !slices.Contains(names, name) {
+			continue
+		}
+		version, _, _ := strings.Cut(tag, "-")
+		apart, ok := istioMinorsApart(version, release)
+		if !ok {
+			return fmt.Sprintf("the newest node report lists %s, whose tag names no Istio release, so which Istio the cluster runs is unknown, and the release's component set, on Istio %s, is not committed",
+				ref.Image, release), nil
+		}
+		if apart > distance {
+			farthest, farthestImage, distance = version, name, apart
+		}
+	}
+	if distance < 0 {
+		return fmt.Sprintf("the newest node report lists none of Istio's images %s, so which Istio the cluster runs is unknown, and the release's component set, on Istio %s, is not committed",
+			strings.Join(names, ", "), release), nil
+	}
+	if distance <= 1 {
+		return "", nil
+	}
+	step := "each kit release on an Istio minor release between them"
+	major, minor, _ := istioMinor(farthest)
+	releaseMajor, releaseMinor, _ := istioMinor(release)
+	if s, found := istioSteps[fmt.Sprintf("%d.%d", major, minor+1)]; found && major == releaseMajor && minor < releaseMinor {
+		step = s
+	}
+	return "", &controlplane.Refusal{Class: ClassIstioMinorJump, Message: fmt.Sprintf(
+		"the release runs Istio %s, and the cluster runs Istio %s in %s, more than one minor release from it, which Istio does not upgrade in one step, so nothing is committed to the cluster repository; take %s first",
+		release, farthest, farthestImage, step)}
+}
+
+// istioRelease is the one Istio release images run, the part of each tag before its first hyphen.
+func istioRelease(images []components.Image) (string, error) {
+	var release string
+	for _, image := range images {
+		version, _, _ := strings.Cut(image.Tag, "-")
+		if release != "" && version != release {
+			return "", fmt.Errorf("the release's Istio images run Istio %s and %s, so which Istio it carries is unknown", release, version)
+		}
+		release = version
+	}
+	if _, _, ok := istioMinor(release); !ok {
+		return "", fmt.Errorf("the release's Istio images name Istio %q, which names no release", release)
+	}
+	return release, nil
+}
+
+// istioMinorsApart is how many minor releases version is from release, and false when version names no release.
+func istioMinorsApart(version, release string) (int, bool) {
+	major, minor, ok := istioMinor(version)
+	releaseMajor, releaseMinor, releaseOK := istioMinor(release)
+	if !ok || !releaseOK {
+		return 0, false
+	}
+	if major != releaseMajor {
+		return 2, true
+	}
+	return max(minor-releaseMinor, releaseMinor-minor), true
+}
+
+// istioMinor is an Istio release's major and minor numbers, such as 1 and 32 of 1.32.1, and false for no release.
+func istioMinor(version string) (major, minor int, ok bool) {
+	_, err := fmt.Sscanf(version, "%d.%d.", &major, &minor)
+	return major, minor, err == nil
+}
+
+// imageNameTag is the name and tag of an image reference, either empty where the reference names none.
+func imageNameTag(ref string) (name, tag string) {
+	ref, _, _ = strings.Cut(ref, "@")
+	slash := strings.LastIndex(ref, "/")
+	colon := strings.LastIndex(ref, ":")
+	if colon <= slash {
+		return ref, ""
+	}
+	return ref[:colon], ref[colon+1:]
 }
 
 // talosMinor is a Talos release's major and minor numbers, such as 1 and 14 of v1.14.7, and false for no release.

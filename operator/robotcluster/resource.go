@@ -298,7 +298,7 @@ func (k *Cluster) ensure(ctx context.Context, d contract.Desired) (map[string]st
 	}
 	due, err := c.carryRelease(ctx)
 	if err != nil {
-		return nil, err
+		return nil, refusal(err)
 	}
 	s, ok, err := c.nextStep(ctx, network)
 	if err != nil {

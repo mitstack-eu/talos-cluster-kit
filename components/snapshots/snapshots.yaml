@@ -49,7 +49,7 @@
               emptyDir:
                 medium: Memory
                 sizeLimit: 1Gi
-            # The lease writes the bucket's key here, in the pod's memory, so the key goes with the pod.
+            # The lease writes the bucket's key here, in the pod's memory alone; the key expires within the hour it is leased for.
             - name: bucket-key
               emptyDir:
                 medium: Memory

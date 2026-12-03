@@ -3930,14 +3930,17 @@ to its end before the snapshot starts. It runs
 in `mitstack-node` as its bearer:
 
 1. It calls `POST /v1/cluster-leases` with the body
-   `{"resource": "scaleway.backup-bucket", "want": {"hours": 1}}`. An hour
-   outlasts the run's 30-minute deadline.
+   `{"resource": "scaleway.backup-bucket", "want": {"hours": 1}}`. Kubernetes
+   ends a run after 30 minutes, its `activeDeadlineSeconds`, so an hour
+   outlasts any run.
 2. On a 200 answer it checks that `credential.accessKey` and
    `credential.secretKey` are there, and that `expiresAt` lies in the future
    and no more than the hour asked plus five minutes ahead.
 3. It writes the two halves as the files `accessKey` and `secretKey`,
    readable by the pod's user alone, into a memory-backed volume. The snapshot
-   container reads them from there, and the key goes with the pod.
+   container reads them from there. The files stay in memory until Kubernetes
+   removes the finished pod, which it keeps as the Job's history, and the key
+   in them expires within the hour.
 
 A call that meets no answer, or a 408, 429, 500, 502, 503 or 504, is made again
 every 15 seconds for the first ten minutes. Any other answer, or the last
@@ -3945,8 +3948,10 @@ attempt's, fails the init container with the status, the resource and the
 platform's message, such as
 `the platform answered 409 to the lease of scaleway.backup-bucket: ...`. The
 Job then starts the pod again up to twice, and the next hourly run tries
-afresh. The node report carries the failed init container's last line as the
-CronJob's newest failure.
+afresh. The node report carries the end of the failed init container's
+message as the CronJob's newest failure, as
+[the section on a failed kit Job](#how-the-report-carries-the-reason-a-kit-job-failed)
+describes.
 
 `components.Lease` renders this container and the telemetry lease job's
 container alike, so both leases share one shape.

@@ -3,6 +3,7 @@ package robotcluster_test
 // An Update carries a release on another Istio only while the oldest Istio the cluster runs is one minor release from it.
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -11,7 +12,9 @@ import (
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
+	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
 	"github.com/mitstack-eu/talos-cluster-kit/rollout"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -47,35 +50,49 @@ func istioMinors(t *testing.T, pinned string, minors int) string {
 	return fmt.Sprintf("%d.%d.7", major, minor+minors)
 }
 
-// The cases share one standing cluster, each planting on main the Istio files of the release it was carried before and
-// sending the report of what the cluster runs.
-func TestUpdate_CarriesAReleaseOnAnotherIstioOnlyOneMinorReleaseFromTheOldestIstioTheClusterRuns(t *testing.T) {
-	t.Parallel()
-	pinned, images := pinnedIstio(t)
-	e := standingCluster(t)
+// heldIstio is main's copy of each Istio component file, on the pinned Istio.
+func heldIstio(t *testing.T, e *robotclustertest.Env, pinned string) map[string]string {
+	t.Helper()
 	held := map[string]string{}
 	for _, name := range istioRunners {
 		path := rollout.ComponentFile(name)
 		held[path] = e.GitHub.RepoFiles(e.Repo())[path]
 		require.Contains(t, held[path], pinned+"-", "main holds %s on the pinned Istio", path)
 	}
-	carriedOn := func(version string) {
-		for path, content := range held {
-			e.GitHub.Plant(e.Repo(), path, strings.ReplaceAll(content, ":"+pinned+"-", ":"+version+"-"))
+	return held
+}
+
+// plantIstio puts on main the Istio files of the release carried on version, as an earlier subscribe left them.
+func plantIstio(e *robotclustertest.Env, held map[string]string, pinned, version string) {
+	for path, content := range held {
+		e.GitHub.Plant(e.Repo(), path, strings.ReplaceAll(content, ":"+pinned+"-", ":"+version+"-"))
+	}
+}
+
+// istioListing is the image list of a node report on a cluster running each Istio image on the release version names
+// for it, leaving out an image it names none for.
+func istioListing(images []components.Image, pinned string, version func(components.Image) string) []map[string]any {
+	listed := []map[string]any{}
+	for _, image := range images {
+		if v := version(image); v != "" {
+			image.Tag = strings.Replace(image.Tag, pinned, v, 1)
+			listed = append(listed, map[string]any{"image": image.Ref(), "digest": image.Digest})
 		}
 	}
+	return listed
+}
+
+// The cases share one standing cluster, each planting on main the Istio files of the release it was carried before and
+// sending the report of what the cluster runs.
+func TestUpdate_CarriesAReleaseOnAnotherIstioOnlyOneMinorReleaseFromTheOldestIstioTheClusterRuns(t *testing.T) {
+	t.Parallel()
+	pinned, images := pinnedIstio(t)
+	e := standingCluster(t)
+	held := heldIstio(t, e, pinned)
 	runs := func(version func(components.Image) string) {
-		listed := []map[string]any{}
-		for _, image := range images {
-			if v := version(image); v != "" {
-				image.Tag = strings.Replace(image.Tag, pinned, v, 1)
-				listed = append(listed, map[string]any{"image": image.Ref(), "digest": image.Digest})
-			}
-		}
-		body := e.Report()
-		body["images"] = listed
+		e.Images = istioListing(images, pinned, version)
 		e.Now = e.Now.Add(time.Minute)
-		e.SendReport(body)
+		e.ReportNodes()
 	}
 	all := func(version string) func(components.Image) string {
 		return func(components.Image) string { return version }
@@ -92,7 +109,7 @@ func TestUpdate_CarriesAReleaseOnAnotherIstioOnlyOneMinorReleaseFromTheOldestIst
 
 	t.Run("WaitsAndCommitsNothingWhileTheNewestReportListsNoIstioImage", func(t *testing.T) {
 		earlier := istioMinors(t, pinned, -1)
-		carriedOn(earlier)
+		plantIstio(e, held, pinned, earlier)
 		runs(func(components.Image) string { return "" })
 		landed := len(e.GitHub.Landed(e.Repo()))
 
@@ -104,13 +121,14 @@ func TestUpdate_CarriesAReleaseOnAnotherIstioOnlyOneMinorReleaseFromTheOldestIst
 		for _, image := range images {
 			assert.Contains(t, obs.StatusDetail, image.Name, "the observe names each Istio image it looked for")
 		}
+		assert.False(t, obs.Redrive, "no subscribe is asked for, since only a new node report ends the wait")
 		assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "nothing is committed to the cluster repository")
 		assert.True(t, mainHolds(earlier), "main keeps the Istio the cluster was carried before")
 	})
 
 	t.Run("RefusesAReleaseTwoMinorReleasesAheadNamingBothIstioReleasesAndCommitsNothing", func(t *testing.T) {
 		earlier := istioMinors(t, pinned, -2)
-		carriedOn(earlier)
+		plantIstio(e, held, pinned, earlier)
 		runs(all(earlier))
 		landed := len(e.GitHub.Landed(e.Repo()))
 
@@ -129,7 +147,7 @@ func TestUpdate_CarriesAReleaseOnAnotherIstioOnlyOneMinorReleaseFromTheOldestIst
 
 	t.Run("RefusesAReleaseWhileOneIstioComponentRunsTwoMinorReleasesBehindTheOthers", func(t *testing.T) {
 		earlier, oldest := istioMinors(t, pinned, -1), istioMinors(t, pinned, -2)
-		carriedOn(earlier)
+		plantIstio(e, held, pinned, earlier)
 		runs(func(image components.Image) string {
 			if strings.HasSuffix(image.Name, "/ztunnel") {
 				return oldest
@@ -149,7 +167,7 @@ func TestUpdate_CarriesAReleaseOnAnotherIstioOnlyOneMinorReleaseFromTheOldestIst
 
 	t.Run("CarriesAReleaseOneMinorReleaseAheadInOneCommit", func(t *testing.T) {
 		earlier := istioMinors(t, pinned, -1)
-		carriedOn(earlier)
+		plantIstio(e, held, pinned, earlier)
 		runs(all(earlier))
 		landed := len(e.GitHub.Landed(e.Repo()))
 
@@ -163,4 +181,31 @@ func TestUpdate_CarriesAReleaseOnAnotherIstioOnlyOneMinorReleaseFromTheOldestIst
 		}
 		assert.True(t, mainHolds(pinned), "main holds the release's Istio")
 	})
+}
+
+func TestUpdate_ReplacesAPoolWorkerLostOutsideMitstackBeforeItRefusesAReleaseTwoIstioMinorReleasesAhead(t *testing.T) {
+	t.Parallel()
+	pinned, images := pinnedIstio(t)
+	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
+	_, err := e.Settle()
+	require.NoError(t, err)
+	earlier := istioMinors(t, pinned, -2)
+	plantIstio(e, heldIstio(t, e, pinned), pinned, earlier)
+	e.Images = istioListing(images, pinned, func(components.Image) string { return earlier })
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+	gone := e.ByRole(controlplane.RoleCloudWorker)
+	require.Len(t, gone, 1)
+	landed := len(e.GitHub.Landed(e.Repo()))
+
+	require.NoError(t, e.Cloud.DeleteServer(context.Background(), gone[0].ID), "the delete outside mitstack")
+	_, err = e.Settle()
+
+	var refused *handler.Refused
+	require.ErrorAs(t, err, &refused, "the subscribe once no step is left")
+	assert.Equal(t, robotcluster.ClassIstioMinorJump, refused.Class)
+	back := e.ByRole(controlplane.RoleCloudWorker)
+	require.Len(t, back, 1, "the pool's workers back at its minimum before the refusal")
+	assert.NotEqual(t, gone[0].ID, back[0].ID, "the worker is a new server")
+	assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "nothing is committed to the cluster repository")
 }

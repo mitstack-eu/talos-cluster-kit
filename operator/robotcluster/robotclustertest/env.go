@@ -91,6 +91,8 @@ type Env struct {
 	Reports          []observe.NodeReport
 	// WaitingPods is what each later node report says of the cluster's pods, as the report serves them.
 	WaitingPods []map[string]any
+	// Images is the image list of each later node report, which lists none while it is nil.
+	Images []map[string]any
 	// Earlier names the nodes that run an earlier release's machine configuration until their zone's rollout Job runs.
 	Earlier map[string]string
 	// EarlierTalos names the nodes that run an earlier Talos release than the kit pins until their zone's rollout Job
@@ -531,7 +533,10 @@ func (e *Env) Report() map[string]any {
 		}
 	}
 	report := map[string]any{"subscriptionId": e.Sub, "nodes": nodes, "etcd": map[string]any{"members": members},
-		"openbao": map[string]any{"members": openBao}, "gateways": gateways, "images": []any{}}
+		"openbao": map[string]any{"members": openBao}, "gateways": gateways, "images": []map[string]any{}}
+	if e.Images != nil {
+		report["images"] = e.Images
+	}
 	pods := e.WaitingPods
 	if e.RolloutRefuses != "" && len(e.jobsHeld) > 0 {
 		node := e.ByRole(controlplane.RoleNode)[0].Name

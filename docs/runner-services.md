@@ -84,7 +84,9 @@ holds the following parts, beside every component a cluster runs anyway:
   a burst member. It never runs on a control-plane node. With the runner
   inputs' switch `IsolateJobs` on, it runs in its own user namespace, as
   [How a runner group isolates its jobs](#how-a-runner-group-isolates-its-jobs)
-  explains.
+  explains. Before the daemon starts, its init container `docker-bridge-bypass`
+  keeps the job's own calls into its containers out of the service mesh's
+  redirect.
 - A fixed CPU and memory request on each container of the runner pod, the
   same for every block, with a limit equal to each request. Kubernetes then
   gives the pod its `Guaranteed` class, the class whose containers keep what
@@ -171,10 +173,13 @@ explains. The policy is a kubelet setting that splits the node's cores in two:
 `nproc` in a step then prints the number of whole cores the runner container
 asks for: 2 for a small job, 3 for a medium one and 7 for a large one, at the
 requests `components/runner_sizes.go` sets. The Docker daemon asks for no whole
-number of cores at any size, and neither do the two init containers that run
+number of cores at any size, and neither do the three init containers that run
 before the others start. One copies files from the runner image into a shared volume,
-and `npmrc` writes the npm configuration that names the npm cache. All three
-therefore run in the shared pool, beside the node's other pods.
+`npmrc` writes the npm configuration that names the npm cache, and
+`docker-bridge-bypass` adds the packet-filter rules that
+[How a job's own calls reach its containers](#how-a-jobs-own-calls-reach-its-containers)
+describes. All four therefore run in the shared pool, beside the node's other
+pods.
 
 Everything a job asks the Docker daemon to run, such as the instructions of a
 `docker build`, a `docker run` container or a service container, runs inside
@@ -919,9 +924,11 @@ declares `annotations` in the template's metadata, so the API server keeps the
 field. The listener starts no Docker, so its template carries no annotation.
 The two entries live in `dockerBridges` in `components/runners.go`.
 
-Two points are open. No job has yet run on a pod that carries the annotation,
-so what ARC and Istio do with it rests on their code until a live pod shows
-the two rules for each entry. The other is case f's reset.
+Two points are open. Jobs have run on pods that carry the annotation on a
+scratch cluster, but those pods were made by hand rather than by ARC, and no
+one has read the rules the annotation asks Istio to add. What ARC and Istio do
+with it rests on their code until a pod ARC made shows those rules for each
+entry. The other is case f's reset.
 
 If a live pod does not take `br-+`, the alternative is Istio's annotation
 `ambient.istio.io/bypass-inbound-capture`. Istio 1.31.5's comment on it in
@@ -932,21 +939,24 @@ inbound redirect. The kit does not use it.
 ### How a job's own calls reach its containers
 
 A job that starts a database in Docker, as with `docker run -p 5432:5432
-postgres`, calls it many times a second, so every round trip counts. The
-job's own step sends those calls out of the pod's network into a bridge. A
-published port takes the same path, because Docker's port proxy forwards the
-call to the container's address on the bridge.
+postgres`, calls it many times a second, so every round trip counts. Docker
+gives its containers addresses on bridges inside the pod's own network: the
+default bridge `docker0`, and one bridge named `br-` and an id for each network
+a job creates. A step's call to a container's address leaves through one of
+those bridges. A call to a published port takes the same path, because Docker's
+port proxy forwards it to the container's address on the bridge.
 
 Istio hooks its chain `ISTIO_OUTPUT` into the nat table's `OUTPUT` chain, and
 that chain sends every TCP packet not bound for the pod's loopback address to
 ztunnel's port 15001. That chain alone would send a call from the step to its
-own database through ztunnel and back, although the call never leaves the
-pod. The mesh adds no protection to that call, because no other
-pod takes part in it.
+own database through ztunnel and back, although both ends sit inside the same
+pod. The mesh adds no protection to that call, because no other pod takes
+part in it.
 
 Each job pod therefore runs the init container `docker-bridge-bypass` before
 the Docker daemon starts. It inserts one rule per entry of `dockerBridges` at
-the head of `OUTPUT`:
+the head of `OUTPUT`. Each rule matches a packet the job or Docker's port proxy
+sends out through that bridge:
 
 ```sh
 iptables -t nat -I OUTPUT -o docker0 -j RETURN
@@ -965,12 +975,9 @@ The container uses the dind image the pod already pulls. Its `iptables`
 writes to the same rule set as Istio's: in a job pod, the `dind` container's
 `iptables -t nat -S OUTPUT` lists both rules ahead of `-j ISTIO_OUTPUT`. The
 container runs with only the `NET_ADMIN` capability and a read-only root
-filesystem, sized like the pod's other init containers. The rules match IPv4,
-the only family Docker gives its bridges unless a daemon setting turns IPv6
-on.
-
-The bypass leaves the latency inside a database container alone and takes
-about 0.2 ms off each call through a published port.
+filesystem, and asks for 100m of CPU and 128Mi of memory, as the pod's other
+init containers do. The rules match IPv4 packets alone. Docker gives its
+bridges IPv4 addresses only, unless a daemon setting turns IPv6 on.
 
 ## How the parts fit together
 

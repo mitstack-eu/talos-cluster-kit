@@ -1,0 +1,159 @@
+{
+  "title": "Clusters",
+  "description": "The nodes, pods and claimed volumes of each cluster that sends its metrics to this backend.",
+  "tags": ["mitstack"],
+  "editable": false,
+  "graphTooltip": 1,
+  "schemaVersion": 41,
+  "time": {"from": "now-6h", "to": "now"},
+  "refresh": "1m",
+  "timezone": "browser",
+  "templating": {
+    "list": [
+      {"name": "datasource", "label": "Metrics", "type": "datasource", "query": "prometheus", "hide": 0, "current": {}}
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Node ready",
+      "description": "1 while Kubernetes reads the node ready, 0 while it reads it not ready, and -1 while it cannot tell.",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "fieldConfig": {"defaults": {"unit": "none", "decimals": 0, "min": -1, "max": 1}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "none"}},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "max by (mitstack_subscription_id, k8s_node_name) (k8s_node_condition_ready)",
+          "legendFormat": "{{mitstack_subscription_id}} {{k8s_node_name}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Node disk used",
+      "description": "The share of each node's filesystem in use. The NodeDiskAlmostFull alert fires past the red line at 80%.",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 0.8}]},
+          "custom": {"thresholdsStyle": {"mode": "line"}}
+        },
+        "overrides": []
+      },
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "max by (mitstack_subscription_id, k8s_node_name) (1 - k8s_node_filesystem_available / k8s_node_filesystem_capacity)",
+          "legendFormat": "{{mitstack_subscription_id}} {{k8s_node_name}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Node CPU in use",
+      "description": "The CPU cores each node uses, averaged over the kubelet's sample window.",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0, "custom": {"axisLabel": "cores"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "max by (mitstack_subscription_id, k8s_node_name) (k8s_node_cpu_usage)",
+          "legendFormat": "{{mitstack_subscription_id}} {{k8s_node_name}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Node memory in use",
+      "description": "The working set of each node's memory, the part the kernel cannot reclaim without swapping.",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "fieldConfig": {"defaults": {"unit": "bytes", "min": 0}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "max by (mitstack_subscription_id, k8s_node_name) (k8s_node_memory_working_set)",
+          "legendFormat": "{{mitstack_subscription_id}} {{k8s_node_name}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Pod CPU in use",
+      "description": "The CPU cores each pod uses, named by its namespace and pod.",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 16},
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0, "custom": {"axisLabel": "cores"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "max by (mitstack_subscription_id, k8s_namespace_name, k8s_pod_name) (k8s_pod_cpu_usage)",
+          "legendFormat": "{{mitstack_subscription_id}} {{k8s_namespace_name}}/{{k8s_pod_name}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Pod memory in use",
+      "description": "The working set of each pod's memory, named by its namespace and pod.",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 16},
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "fieldConfig": {"defaults": {"unit": "bytes", "min": 0}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "max by (mitstack_subscription_id, k8s_namespace_name, k8s_pod_name) (k8s_pod_memory_working_set)",
+          "legendFormat": "{{mitstack_subscription_id}} {{k8s_namespace_name}}/{{k8s_pod_name}}"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Volume used and total",
+      "description": "The used and the total bytes of each volume a claim names, by its app, namespace and claim. The VolumeAlmostFull alert fires once used passes 80% of total.",
+      "gridPos": {"h": 9, "w": 24, "x": 0, "y": 24},
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "fieldConfig": {"defaults": {"unit": "bytes", "min": 0}, "overrides": []},
+      "options": {"legend": {"displayMode": "table", "placement": "right", "showLegend": true, "calcs": ["lastNotNull"]}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "max by (mitstack_subscription_id, mitstack_app, k8s_namespace_name, k8s_persistentvolumeclaim_name) (k8s_volume_capacity{k8s_persistentvolumeclaim_name!=\"\"} - k8s_volume_available{k8s_persistentvolumeclaim_name!=\"\"})",
+          "legendFormat": "{{mitstack_subscription_id}} {{mitstack_app}} {{k8s_namespace_name}}/{{k8s_persistentvolumeclaim_name}} used"
+        },
+        {
+          "refId": "B",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "max by (mitstack_subscription_id, mitstack_app, k8s_namespace_name, k8s_persistentvolumeclaim_name) (k8s_volume_capacity{k8s_persistentvolumeclaim_name!=\"\"})",
+          "legendFormat": "{{mitstack_subscription_id}} {{mitstack_app}} {{k8s_namespace_name}}/{{k8s_persistentvolumeclaim_name}} total"
+        }
+      ]
+    }
+  ]
+}

@@ -50,7 +50,7 @@ the order a block uses them.
 
 | Package | What it does | Main entry points |
 |---|---|---|
-| `components` | Holds the pinned component set: Cilium, the custom resource definition (CRD) of Cilium's cluster-wide policy, Argo CD, the policy that keeps pods from Hetzner's metadata service at `169.254.169.254`, Istio's ambient mesh with its mesh-wide mutual TLS policy and the mesh probe's target, Kyverno with the admission policies [How a cluster isolates each app](#how-a-cluster-isolates-each-app) lists, the CloudNativePG operator with the database-slice policy, the local path provisioner behind the default StorageClass, the approver of each kubelet's serving certificate, and the node-local OpenTelemetry Collector. It also holds the boot set of a cluster that hosts the platform, and the telemetry Collector of a cluster that requires an OTLP backend, which [ships its events, metrics and app logs](#how-a-cluster-ships-its-events-metrics-and-app-logs). It renders the CoreDNS Deployment that [keeps a replica in each location](#how-coredns-keeps-a-replica-in-each-location), and the Jobs that [save the cluster's etcd and OpenBao snapshots](#how-a-cluster-saves-its-etcd-and-openbao-snapshots) to a backup bucket. It renders OpenBao's setup Job, an hourly CronJob that [keeps OpenBao's policies and roles](#how-openbaos-policies-and-roles-are-kept) at the declared set. It also seals the root token an owner hands that Job once, OpenBao's token that holds every right, to the cluster's Sealed Secrets certificate, so only the cluster can open it | `Default`, `Hosting`, `HostingServed`, `Set.PublishingIngress`, `Manifest` (whose `Name` is a component's name), `Set.Images`, `LogCollector`, `Set.TelemetryCollector`, `TelemetryExport`, `CoreDNS`, `TalosSecrets`, `ParseImage`, `Set.Snapshots`, `SnapshotTarget`, `HeldSnapshotKey`, `CheckBucket`, `Set.OpenBaoSetup`, `SealRootToken` |
+| `components` | Holds the pinned component set: Cilium, the custom resource definition (CRD) of Cilium's cluster-wide policy, Argo CD, the policy that keeps pods from Hetzner's metadata service at `169.254.169.254`, Istio's ambient mesh with its mesh-wide mutual TLS policy and the mesh probe's target, Kyverno with the admission policies [How a cluster isolates each app](#how-a-cluster-isolates-each-app) lists, the CloudNativePG operator with the database-slice policy, the local path provisioner behind the default StorageClass, the approver of each kubelet's serving certificate, and the node-local OpenTelemetry Collector. It also holds the boot set of a cluster that hosts the platform, and the telemetry Collector of a cluster that requires an OTLP backend, which [ships its events, metrics and app logs](#how-a-cluster-ships-its-events-metrics-and-app-logs), with the [dashboards and alert rules](#the-dashboards-and-alert-rules-the-kit-keeps) a backend shows for every cluster. It renders the CoreDNS Deployment that [keeps a replica in each location](#how-coredns-keeps-a-replica-in-each-location), and the Jobs that [save the cluster's etcd and OpenBao snapshots](#how-a-cluster-saves-its-etcd-and-openbao-snapshots) to a backup bucket. It renders OpenBao's setup Job, an hourly CronJob that [keeps OpenBao's policies and roles](#how-openbaos-policies-and-roles-are-kept) at the declared set. It also seals the root token an owner hands that Job once, OpenBao's token that holds every right, to the cluster's Sealed Secrets certificate, so only the cluster can open it | `Default`, `Hosting`, `HostingServed`, `Set.PublishingIngress`, `Manifest` (whose `Name` is a component's name), `Set.Images`, `LogCollector`, `Set.TelemetryCollector`, `TelemetryExport`, `TelemetryDashboards`, `TelemetryRules`, `CoreDNS`, `TalosSecrets`, `ParseImage`, `Set.Snapshots`, `SnapshotTarget`, `HeldSnapshotKey`, `CheckBucket`, `Set.OpenBaoSetup`, `SealRootToken` |
 | `nodeconfig` | Renders a control-plane node's or a worker node's machine configuration with Talos's own `machinery` module and validates it against Talos's schema | `Render`, `RenderWorker`, `Rerender`, `Cluster`, `Node`, `NewSecrets`, `ParseSecrets`, `Secrets.AdminTalosconfig` |
 | `image` | Runs imager, Sidero Labs' open-source image builder, with the `hcloud` or the `metal` profile, and discards its output | `Run`, `Build` |
 | `mirror` | Lists every image the nodes pull, each by digest | `List`, `Render` |
@@ -3347,7 +3347,8 @@ follows one request through the services it touches, and is made of spans, one
 for each step, such as a single HTTP call or database query. The section says
 what the Collector reads, including the Argo CD and OpenBao metrics it
 scrapes and what the apps on the cluster push to it, how it tags and masks
-each record, and how its push token stays fresh.
+each record, and how its push token stays fresh. It ends with the dashboards
+and alert rules the kit keeps for such a backend.
 
 ### What the block hands the kit
 
@@ -3702,6 +3703,89 @@ Collector starts once the lease job's first run writes the token.
 A cluster with runner services leases its runner GitHub token the same
 way, through `cluster-tokens.sh runner-lease` every 30 minutes, as
 [the runner services page](docs/runner-services.md) explains.
+
+### The dashboards and alert rules the kit keeps
+
+talos-cluster-kit keeps the Grafana dashboards and the alert rule groups that
+watch every Talos cluster, so a backend that loses them gets them back from
+code. A backend here is the hosted service a cluster sends its metrics, logs
+and traces to, with a Grafana to show them. The kit renders none of these files
+onto a cluster. `components.TelemetryDashboards()` and
+`components.TelemetryRules()` hand them over as files to the block that sets up
+the backend, a separate mitstack building block with its own repository. That
+block writes each dashboard into the backend's Grafana, and each rule group
+into its ruler, the backend service that evaluates alert rules on a schedule.
+
+| File | What it holds |
+|---|---|
+| `components/telemetry/dashboards/answers.json` | The dashboard "Cluster answers": 46 panels that say what needs attention on each cluster and where to look next |
+| `components/telemetry/dashboards/cluster.json` | The dashboard "Clusters": the nodes, pods and claimed volumes of each cluster |
+| `components/telemetry/rules/metrics/cluster.yaml` | The group `mitstack-cluster`, evaluated every minute: silent nodes and clusters, full disks and volumes, Argo CD drift, and OpenBao |
+| `components/telemetry/rules/metrics/answers.yaml` | The five metric rules of the group `mitstack-cluster-answers`, evaluated every 5 minutes |
+| `components/telemetry/rules/logs/answers.yaml` | The seven log rules of the same group |
+
+A dashboard's file name holds lower-case letters and digits only, so a block
+can build the dashboard's Grafana uid, its unique id, from the name. A
+dashboard names no data source by its id, since that id differs in every
+backend. Each panel and query instead reads its source through a variable of
+type `datasource`: `metrics`, `logs` and `traces` in "Cluster answers", and
+`datasource` in "Clusters". Such a variable offers every source of its type in
+that Grafana, so the block that writes the dashboard can set it to the
+cluster's own source.
+
+A rule group file sits under the folder of the ruler that evaluates it.
+`metrics/` holds rules in PromQL, Prometheus's query language, and `logs/`
+holds rules in LogQL, the query language of the Loki log store. Each file holds
+one group, and no two files in one folder share a group name. Each rule of
+`mitstack-cluster-answers` carries two annotations: `title`, the rule's name
+in Grafana, and `summary`, the line an alert shows. Two of its rules do more
+than compare a query with a threshold:
+
+- `StackAlertFiring` reads the `ALERTS` series, which Prometheus keeps for
+  every alert that is pending or firing. It counts every firing alert except
+  two. One is `NodeSilent`, the rule in `mitstack-cluster` that fires when a
+  node stops sending metrics, which "Cluster answers" counts in a panel of its
+  own. The other is its own alert. A stored rule that counted its own alert
+  would keep itself firing. That follows from how `ALERTS` works, and no live
+  ruler has shown it yet.
+- `AdmissionProbeWentQuiet` watches the refusals of
+  [the admission probe](#how-the-report-tries-each-admission-rule), which tries
+  pods Kyverno must refuse. It fires when fewer than one refusal arrives in 15
+  minutes. It also fires through `absent_over_time`, which returns a value
+  when no matching line arrives at all, because a count over no lines returns
+  nothing and so never fires. No live Loki ruler has run it yet.
+
+`components/telemetry_answers_test.go` proves that "Cluster answers" and its
+two rule files say what the hand-made originals in Grafana said. The one
+allowed difference is the own alert that `StackAlertFiring` leaves out. The
+test names each panel or rule that differs in any other way. It compares them
+with `components/testdata/grafana-export/answers.json`, a reduced copy of
+Grafana's export. That file holds each panel's title, type and queries. For
+each rule it holds the title, query and threshold. It also holds the pending
+period, how long the condition must hold before the alert fires, and the
+no-data state, what Grafana does when the query returns nothing. It holds no
+data source id and none of the panels' prose.
+
+The originals were made by hand in the Grafana of mitstack's own backend, and
+they stay there. Their full export is not kept in this repository, because it
+names that backend's data sources, folders and users. The export is two files.
+`cluster-answers.api.json` is the dashboard as Grafana's HTTP API returns it.
+`playground-rules.export.json` is Grafana's export of the alert rule group that
+held the twelve rules, five on metrics and seven on logs. The mitstack
+maintainer who saved them keeps both files on their own workstation, outside
+any repository, and saves them again after changing the originals. To refresh
+the reduced copy, derive it rather than edit it. Run this command in the folder
+that holds the two files, then copy its `answers.json` over the committed one:
+
+```bash
+jq -n --slurpfile d cluster-answers.api.json --slurpfile r playground-rules.export.json '
+def kind: {prometheus: "metrics", loki: "logs", tempo: "traces"}[.] // error("no kind for the data source type \(.)");
+def comparison: {gt: ">", lt: "<"}[.] // error("no comparison for the threshold \(.)");
+{
+  panels: [$d[0].dashboard.panels[] | . as $p | {title, type, queries: [(.targets // [])[] | {kind: ((.datasource // $p.datasource).type | kind), text: (.expr // .query)}]}],
+  rules: ($r[0].groups | if length == 1 then .[0] else error("the export holds \(length) groups") end | {interval, rules: [.rules[] | (.data[] | select(.model.type == "threshold")) as $t | (.data[] | select(.refId == $t.model.expression)) as $q | $t.model.conditions[0].evaluator as $e | {title, kind: ($q.model.datasource.type | kind), query: $q.model.expr, comparison: ($e.type | comparison), value: $e.params[0], pending: (.for // ""), noData: .noDataState}]})
+}' > answers.json
+```
 
 ## How a cluster saves its etcd and OpenBao snapshots
 

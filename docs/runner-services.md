@@ -1004,8 +1004,8 @@ container of a pod shares the pod's network, so its `iptables` writes to the
 same rules Istio wrote. On the test cluster, the `dind` container's
 `iptables -t nat -S OUTPUT` listed both rules ahead of `-j ISTIO_OUTPUT`.
 `docker-bridge-bypass` runs with a read-only root filesystem and only the
-`NET_ADMIN` capability, the Linux right to change the pod's network rules,
-and asks for 100m of CPU and 128Mi of memory, as the pod's other init
+Linux permission `NET_ADMIN`, which lets a container change the pod's network
+rules, and asks for 100m of CPU and 128Mi of memory, as the pod's other init
 containers do.
 
 The rules match IPv4 packets alone. The kit sets no Docker `ipv6` option, so

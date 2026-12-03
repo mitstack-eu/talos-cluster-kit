@@ -10,7 +10,7 @@ import (
 const (
 	refusedHarborRequest = "harbor-request"
 	refusedHarborBucket  = "harbor-bucket-binding"
-	harborBucketUnbound  = "the block runs Harbor on this cluster and no bucket is bound for it, so the cluster runs no Harbor"
+	harborBucketUnbound  = "Harbor is switched on and no Harbor bucket is bound, so Harbor has nowhere to store its images"
 )
 
 // HarborRequest switches Harbor on: the DNS name it serves at, and the requirement whose binding is the bucket it

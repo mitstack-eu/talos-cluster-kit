@@ -4065,16 +4065,18 @@ caProvider:
 
 ### How a SecretStore reaches OpenBao
 
-OpenBao, the secret store of [the hosting set](#what-the-hosting-set-runs),
-runs as three pods called members. One member is active. The other two are
-standbys, and one of them becomes active if the active member stops.
+OpenBao is the secret store that talos-cluster-kit installs on a cluster that
+hosts apps, as part of [the hosting set](#what-the-hosting-set-runs). It runs
+as three pods called members. One member is active and serves every request.
+The other two are standbys: a standby passes a request on to the active member,
+and one of them becomes active if the active member stops.
 
-A `SecretStore` is the object that tells External Secrets, the controller
-that copies secrets between OpenBao and the cluster, where OpenBao is. A
-block is a separate operator that imports this kit and renders an app's
-objects. k3s-app-slice is one, and it renders a reading store and a writing
-store for each app. A block names `components.OpenBaoActiveAddress`, from
-`components/hosting.go`, as the `server` of each of its stores:
+A `SecretStore` is the object that tells External Secrets, the controller that
+copies secrets between OpenBao and the cluster, where OpenBao is. External
+Secrets reaches OpenBao through its `vault` provider, since OpenBao answers
+Vault's API. A block, a separate operator that imports talos-cluster-kit, names
+`components.OpenBaoActiveAddress` as the `server` of each store it renders. That
+constant, in `components/hosting.go`, holds the address in this example:
 
 ```yaml
 provider:
@@ -4082,16 +4084,21 @@ provider:
     server: https://openbao-active.openbao.svc:8200
 ```
 
-The Service `openbao-active` at that address selects only the member labelled
-`openbao-active=true`, and OpenBao moves that label when another member
-becomes active. The kit's [setup Job](#how-openbaos-policies-and-roles-are-kept)
-and [snapshot Job](#how-a-cluster-saves-its-etcd-and-openbao-snapshots), the
+talos-cluster-kit renders the Service `openbao-active` at that address. It
+selects only the member labelled `openbao-active=true`, and OpenBao moves that
+label itself when another member becomes active. The kit's
+[setup Job](#how-openbaos-policies-and-roles-are-kept) and
+[snapshot Job](#how-a-cluster-saves-its-etcd-and-openbao-snapshots), the
 scheduled tasks that configure and back up OpenBao, call the same address.
 
-The Service `openbao` spreads calls over all three members. In one hour on a
-test cluster with both of an app's stores on it, the standbys logged
-`failed to mark token as revoked` 40 times, and in one hour with both on
-`openbao-active`, no member logged it.
+The kit's other Service, `openbao`, spreads calls over all three members. A
+store signs in to OpenBao each time it copies a secret and then revokes its
+token. OpenBao logs `failed to mark token as revoked` at error level when it
+cannot record such a revocation, so the line reads as a fault. On a test
+cluster with an app's stores on `openbao`, while one of the app's Secrets
+changed each minute, the standbys logged it 40 times in one hour, and every
+call still succeeded. With the stores on `openbao-active`, under the same load
+for the next hour, no member logged it.
 
 ### How a Postgres cluster backs up
 

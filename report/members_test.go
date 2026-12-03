@@ -99,13 +99,13 @@ func TestRead_NodeVersionsFailsOnAReportItCannotRead(t *testing.T) {
 	assert.ErrorContains(t, err, "2026-11-29T09:00:00Z")
 }
 
-func TestRead_ApplicationsReadsEachArgoCDApplicationsHealthAndSync(t *testing.T) {
+func TestRead_ApplicationsReadsEachArgoCDApplicationsHealthSyncRevisionAndLastSync(t *testing.T) {
 	got, err := healthyRead(t).Applications()
 
 	require.NoError(t, err)
 	assert.Equal(t, []report.Application{
-		{Name: "cluster-root", Health: "Degraded", Sync: "Synced"},
-		{Name: "repository-credentials", Health: "Healthy", Sync: "OutOfSync"},
+		{Name: "cluster-root", Health: "Degraded", Sync: "Synced", Revision: "9b2c4e7a1f3d5c8e0a6b4d2f9e7c5a3b1d8f6e4c", LastSync: "Succeeded"},
+		{Name: "repository-credentials", Health: "Healthy", Sync: "OutOfSync", Revision: "4e1d7a0c3b6f9e2d5a8c1b4e7f0a3d6c9b2e5f8a", LastSync: "Failed"},
 		{Name: "shop", Health: "Degraded", Sync: "OutOfSync"},
 	}, got)
 }

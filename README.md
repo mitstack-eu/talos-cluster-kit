@@ -409,8 +409,10 @@ changed file, and holds the node agents' files back. The block commits those
 files once one [node report](#what-the-node-report-carries) shows istiod
 running the release. That report must pass four checks:
 
-- It reached the platform after main's head was committed. Main's head is the
-  newest commit on the cluster repository's main branch.
+- Its node began the read after main's head was committed. Main's head is the
+  newest commit on the cluster repository's main branch. The block takes that
+  time from the report's `madeAt`, and from when the platform received the
+  report only when the report carries no `madeAt`.
 - Its image list holds istiod's image on the release's tag.
 - `component-istiod`, the Application that applies istiod, names main's head as
   its `revision`, the commit Argo CD last compared it against, as

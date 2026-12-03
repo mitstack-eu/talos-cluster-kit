@@ -42,6 +42,9 @@ type Config struct {
 	// Runners names the runner services a request's cluster runs, its error refusing the request and nil running none,
 	// and the module renders a copy whose Room is the room of the request's Cloud pool.
 	Runners func(d contract.Desired) (*components.RunnerInputs, error)
+	// Harbor switches Harbor on for a request's cluster, its error refusing the request and nil running none; the module
+	// reads Harbor's bucket from the binding of the requirement it names.
+	Harbor func(d contract.Desired) (*HarborRequest, error)
 	// GatewayEgressPorts are the TCP ports the gateway forwards to any outside address beside 443; nil forwards 443 alone.
 	GatewayEgressPorts []int
 
@@ -153,14 +156,19 @@ func requestReads(ctx context.Context) *controlplane.RequestReads {
 	return reads
 }
 
-// PlaneFor is d's plane with the runner services Config.Runners names for it, or the error Config.Runners returns.
+// PlaneFor is d's plane with the runner services Config.Runners names for it and the Harbor Config.Harbor switches on,
+// or the error either returns.
 func (k *Cluster) PlaneFor(api controlplane.API, d contract.Desired) (controlplane.Plane, error) {
 	p := k.readPlane(api, d)
 	runners, err := k.runnersFor(d)
 	if err != nil {
 		return controlplane.Plane{}, err
 	}
-	p.Runners = runners
+	harbor, _, err := k.harborFor(d)
+	if err != nil {
+		return controlplane.Plane{}, err
+	}
+	p.Runners, p.Harbor = runners, harbor
 	return p, nil
 }
 

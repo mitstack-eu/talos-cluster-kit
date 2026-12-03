@@ -35,11 +35,16 @@ type HarborInputs struct {
 
 var hostName = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
-func (in HarborInputs) validate(s Set, subscription, toolsImage string) error {
-	var errs []error
-	if !hostName.MatchString(in.Host) || len(in.Host) > 253 {
-		errs = append(errs, fmt.Errorf("Harbor's host %q is no DNS name", in.Host))
+// CheckHarborHost refuses a host Harbor cannot serve at, one that is no DNS name.
+func CheckHarborHost(host string) error {
+	if !hostName.MatchString(host) || len(host) > 253 {
+		return fmt.Errorf("Harbor's host %q is no DNS name", host)
 	}
+	return nil
+}
+
+func (in HarborInputs) validate(s Set, subscription, toolsImage string) error {
+	errs := []error{CheckHarborHost(in.Host)}
 	bucketErr, regionErr, endpointErr := CheckBucket(in.Bucket, in.Region, in.Endpoint)
 	errs = append(errs, bucketErr, regionErr, endpointErr)
 	if in.LeaseResource == "" {

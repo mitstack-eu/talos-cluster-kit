@@ -33,6 +33,16 @@ func readBackupBucket(d contract.Desired, hosting bool) (backupBucket, error) {
 	if !bound || !hosting {
 		return backupBucket{}, nil
 	}
+	b, err := readBucketOutputs(outputs)
+	if err != nil {
+		return backupBucket{}, handler.Refuse(refusedBackupBucket, "the request binds the %q requirement, which the snapshot Jobs cannot use: %v",
+			backupBucketRequirement, err)
+	}
+	return b, nil
+}
+
+// readBucketOutputs reads a bucket binding's outputs, naming each output no Job could use.
+func readBucketOutputs(outputs map[string]string) (backupBucket, error) {
 	b := backupBucket{bucket: outputs["bucket"], region: outputs["bucketRegion"], endpoint: outputs["bucketEndpoint"]}
 	bucketErr, regionErr, endpointErr := components.CheckBucket(b.bucket, b.region, b.endpoint)
 	var errs []error
@@ -44,11 +54,7 @@ func readBackupBucket(d contract.Desired, hosting bool) (backupBucket, error) {
 			errs = append(errs, fmt.Errorf("its output %s: %w", output.name, output.err))
 		}
 	}
-	if err := errors.Join(errs...); err != nil {
-		return backupBucket{}, handler.Refuse(refusedBackupBucket, "the request binds the %q requirement, which the snapshot Jobs cannot use: %v",
-			backupBucketRequirement, err)
-	}
-	return b, nil
+	return b, errors.Join(errs...)
 }
 
 // withSnapshots has the plane save its snapshots to b, each Job leasing b's key from the requirement that binds it.

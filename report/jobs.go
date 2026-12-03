@@ -93,9 +93,6 @@ func (r Read) Applications() ([]Application, error) {
 	if err := json.Unmarshal(r.Body, &body); err != nil {
 		return nil, fmt.Errorf("the node report read at %s cannot be read: %w", stamp(r.At), err)
 	}
-	if body.ArgoCD.Applications == nil {
-		return nil, nil
-	}
 	apps := make([]Application, len(body.ArgoCD.Applications))
 	for i, a := range body.ArgoCD.Applications {
 		apps[i] = Application{Name: a.Name, Health: a.Health, Sync: a.Sync, Revision: a.Revision}

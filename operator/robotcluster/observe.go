@@ -560,11 +560,7 @@ func (c convergence) carriageLeft(ctx context.Context) (carriage, string, error)
 	if err != nil || len(due.landing()) == 0 {
 		return due, "", err
 	}
-	left := "the next subscribe commits the release's component set to " + c.req.gh.Repo.FullName() + ", which main does not hold as stated"
-	if len(due.held) > 0 {
-		left += ", and keeps back what waits: " + due.wait
-	}
-	return due, left, nil
+	return due, "the next subscribe commits the release's component set to " + c.req.gh.Repo.FullName() + ", which main does not hold as stated", nil
 }
 
 // enrolment gives a cluster not yet present the values a node's enrolment is judged against, once the gateway carries

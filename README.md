@@ -402,16 +402,16 @@ A release that moves Istio commits istiod before the node agents, istio-cni and
 ztunnel, because Istio supports no data plane on a newer release than its
 control plane. The first commit carries istiod and every other changed file,
 and holds the node agents' files back. The block commits them once a node report
-made after main's head was committed lists istiod's image on the release's tag
-alone. That report must also read istiod's Argo CD Application,
+made after main's head was committed lists istiod's image on the release's tag,
+and on no other tag. That report must also read istiod's Argo CD Application,
 `component-istiod`, Synced and Healthy, with its last sync Succeeded. Until
 then the block's status names the wait on istiod, and the next report starts
 the run that commits the held files, so nobody sends a second Update. A first
 build, and a release that changes no Istio image, commit in one commit. The
 order lives in the step that commits a release, `istioStep` and
-`holdNodeAgents` in `operator/robotcluster/rollout.go`. Each component is its
-own Argo CD Application, and a sync wave orders documents inside one
-Application only.
+`holdNodeAgents` in `operator/robotcluster/rollout.go`. Argo CD cannot keep
+this order itself, since each component is its own Argo CD Application and Argo
+CD orders documents only inside one Application.
 
 The block judges every node in a zone that the newest report lists, as well as
 the servers it created, since a zone's Job changes every node that carries the

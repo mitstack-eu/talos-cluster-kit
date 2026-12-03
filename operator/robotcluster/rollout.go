@@ -47,8 +47,7 @@ type carriage struct {
 	held []string
 }
 
-// landing is the part of the carriage a subscribe commits now: every change but the held ones, and none while the
-// wait keeps back the whole carriage.
+// landing is the part of the carriage a subscribe commits now, which is none while the wait holds back no single path.
 func (c carriage) landing() map[string]bool {
 	if c.wait != "" && len(c.held) == 0 {
 		return nil
@@ -97,9 +96,7 @@ func (c convergence) releaseDue(ctx context.Context) (carriage, error) {
 	return c.istioStep(ctx, due)
 }
 
-// istioStep judges a carriage that changes the Istio main holds against the Istio the newest node report lists as
-// running, names why the carriage waits while no report made since the newest server can tell, and holds Istio's node
-// agents back until istiod runs the release ready.
+// istioStep keeps a carriage that moves Istio from running ahead of the Istio the newest node report shows.
 func (c convergence) istioStep(ctx context.Context, due carriage) (carriage, error) {
 	move, err := c.istioMove(ctx, due)
 	if err != nil || !move.moves {
@@ -173,7 +170,7 @@ func (c convergence) holdNodeAgents(ctx context.Context, due carriage, read repo
 	if err != nil || reason == "" {
 		return nil, "", err
 	}
-	return held, fmt.Sprintf("Istio's node agents %s stay on the Istio the cluster runs until istiod runs the release's ready, since Istio supports no data plane ahead of its control plane: %s",
+	return held, fmt.Sprintf("Istio's node agents %s stay on the Istio the cluster runs until istiod runs the release's image ready, since Istio supports no data plane ahead of its control plane: %s",
 		strings.Join(names, " and "), reason), nil
 }
 
@@ -191,11 +188,10 @@ func (c convergence) istiodReadiness(ctx context.Context, due carriage, read rep
 	return istiodReady(read, images, committed), nil
 }
 
-// istiodReady names why read does not show istiod running images ready, and is empty once a report made after
-// committed lists istiod on images alone with its Application Synced, Healthy and its last sync Succeeded.
+// istiodReady names why read, unless made after committed, does not show istiod running images ready.
 func istiodReady(read report.Read, images []components.Image, committed time.Time) string {
 	if !read.At.After(committed) {
-		return fmt.Sprintf("the newest node report was made at %s, before or at the second main's head was committed at %s, so it cannot show istiod as main holds it",
+		return fmt.Sprintf("the newest node report was made at %s, at or before the time main's head was committed, %s, so it cannot show istiod as main holds it",
 			read.At.UTC().Format(time.RFC3339), committed.UTC().Format(time.RFC3339))
 	}
 	running, err := report.Images(read.Body)
@@ -231,8 +227,10 @@ func istiodImages(running []report.ImageRef, images []components.Image) string {
 
 // argoApplication is Argo CD's reading of one Application in a node report, with the phase of its last sync.
 type argoApplication struct {
-	Name, Health, Sync string
-	Operation          *struct{ Phase string } `json:"operation"`
+	Name      string                  `json:"name"`
+	Health    string                  `json:"health"`
+	Sync      string                  `json:"sync"`
+	Operation *struct{ Phase string } `json:"operation"`
 }
 
 // istiodApplication names why istiod's Application does not read Synced and Healthy with its last sync Succeeded.
@@ -325,11 +323,7 @@ func (g *githubAccess) rollOut(ctx context.Context, c carriage) error {
 			changes[path] = nil
 		}
 	}
-	message := "Carry this release's component set to the cluster"
-	if len(c.held) > 0 {
-		message = "Carry this release's component set to the cluster but Istio's node agents, which wait on istiod"
-	}
-	message += "\n\n" + observe.GitHubSubscriptionTrailer(g.SubscriptionID())
+	message := "Carry this release's component set to the cluster\n\n" + observe.GitHubSubscriptionTrailer(g.SubscriptionID())
 	if _, err := g.Client.CommitChanges(ctx, g.Repo.FullName(), c.head, message, changes); err != nil {
 		return fmt.Errorf("committing the release's component set to %s: %w", g.Repo.FullName(), err)
 	}

@@ -233,6 +233,7 @@ func TestUpdate_CommitsIstiodAndHoldsZtunnelAndIstioCNIUntilANewerReportShowsIst
 	e.Images = istioListing(images, pinned, func(components.Image) string { return earlier })
 	e.Now = e.Now.Add(time.Minute)
 	e.ReportNodes()
+	before := e.GitHub.Head(e.Repo())
 
 	t.Run("TheFirstCommitCarriesIstiodAndEveryOtherChangedFileAndHoldsZtunnelAndIstioCNIWithAWaitNamingIstiod", func(t *testing.T) {
 		landed := len(e.GitHub.Landed(e.Repo()))
@@ -268,6 +269,24 @@ func TestUpdate_CommitsIstiodAndHoldsZtunnelAndIstioCNIUntilANewerReportShowsIst
 
 		assert.Contains(t, obs.StatusDetail, "istiod", "the observe names the wait on istiod")
 		assert.Contains(t, obs.StatusDetail, "before", "the observe names the report as older than the commit")
+		assert.False(t, obs.Redrive, "no subscribe is asked for")
+		assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "nothing is committed to the cluster repository")
+		assert.True(t, runsOn(e, ztunnel, earlier) && runsOn(e, cni, earlier), "main keeps the node agents on the Istio the cluster runs")
+	})
+
+	t.Run("WaitsWhileComponentIstiodReadsHealthyOnTheRevisionBeforeTheIstiodCommit", func(t *testing.T) {
+		e.Images = istioListing(images, pinned, istiodOn(pinned, earlier))
+		e.AppRevision = map[string]string{"component-istiod": before}
+		defer func() { e.AppRevision = nil }()
+		e.Now = e.Now.Add(time.Minute)
+		e.Progress()
+		landed := len(e.GitHub.Landed(e.Repo()))
+
+		obs := e.Observe()
+		e.EnsureOrWait("the subscribe on a report whose component-istiod synced the revision before the istiod commit")
+
+		assert.Contains(t, obs.StatusDetail, "component-istiod", "the observe names istiod's Application")
+		assert.Contains(t, obs.StatusDetail, before, "the observe names the revision istiod's Application synced")
 		assert.False(t, obs.Redrive, "no subscribe is asked for")
 		assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "nothing is committed to the cluster repository")
 		assert.True(t, runsOn(e, ztunnel, earlier) && runsOn(e, cni, earlier), "main keeps the node agents on the Istio the cluster runs")

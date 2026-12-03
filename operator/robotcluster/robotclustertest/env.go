@@ -120,7 +120,9 @@ type Env struct {
 	Sealed string
 	// AppHealth is the health each read of Argo CD gives the named Application in place of the Healthy the fake keeps.
 	AppHealth map[string]string
-	Created   []contract.CreatedResource
+	// AppRevision is the revision each read of Argo CD gives the named Application in place of main's head.
+	AppRevision map[string]string
+	Created     []contract.CreatedResource
 
 	mu       sync.Mutex
 	queued   []func()
@@ -609,10 +611,15 @@ func (e *Env) argoCD() (json.RawMessage, error) {
 	if err := json.Unmarshal(e.Argo.Report(), &state); err != nil {
 		return nil, err
 	}
+	head := ""
+	if e.GitHub.Exists(e.Repo()) {
+		head = e.GitHub.Head(e.Repo())
+	}
 	for _, app := range state.ArgoCD.Applications {
 		if health, ok := e.AppHealth[fmt.Sprint(app["name"])]; ok {
 			app["health"] = health
 		}
+		app["revision"] = cmp.Or(e.AppRevision[fmt.Sprint(app["name"])], head)
 		resources, _ := app["resources"].([]any)
 		for _, r := range resources {
 			object, _ := r.(map[string]any)
@@ -703,8 +710,7 @@ type GitHub struct {
 	landed  map[string][][]string
 	// moves are the files each repository's main takes just before the next read of one of them.
 	moves map[string]map[string]string
-	// now is the harness clock. planted is when it last planted a file on each repository's main, and stamped when it
-	// made each commit of the git fake, which the fake's commit answer gives in place of the wall clock the fake reads.
+	// now, planted and stamped are the harness clock, the last plant on each main, and each git fake commit's time.
 	now     func() time.Time
 	planted map[string]time.Time
 	stamped map[string]time.Time
@@ -839,8 +845,15 @@ func (gh *GitHub) contentsOf(repo string) map[string]string {
 	return out
 }
 
-// serveGit keeps the git fake's main and the contents routes' files the same tree, both ways.
-func (gh *GitHub) serveGit(w http.ResponseWriter, r *http.Request, repo string) {
+// Head is repository repo's main as its git routes answer it, which Argo CD syncs.
+func (gh *GitHub) Head(repo string) string {
+	gh.mu.Lock()
+	defer gh.mu.Unlock()
+	return gh.seeded(repo).Head()
+}
+
+// seeded is repository repo's git fake holding the files main holds; the caller holds gh.mu.
+func (gh *GitHub) seeded(repo string) *landingtest.Fake {
 	f, ok := gh.git[repo]
 	if !ok {
 		f = landingtest.New(gh.t, repo)
@@ -852,6 +865,13 @@ func (gh *GitHub) serveGit(w http.ResponseWriter, r *http.Request, repo string) 
 		f.Seed(files)
 		gh.stamp(f.Head(), cmp.Or(gh.planted[repo], gh.now()))
 	}
+	return f
+}
+
+// serveGit keeps the git fake's main and the contents routes' files the same tree, both ways.
+func (gh *GitHub) serveGit(w http.ResponseWriter, r *http.Request, repo string) {
+	f := gh.seeded(repo)
+	files := gh.contentsOf(repo)
 	rec := httptest.NewRecorder()
 	f.Config.Handler.ServeHTTP(rec, r)
 	if r.Method == http.MethodPatch && rec.Code == http.StatusOK {

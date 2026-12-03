@@ -1098,9 +1098,10 @@ pattern lets the cache reach Docker's servers alone. Docker's
 lists the hosts a pull uses as `registry-1.docker.io` and
 `production.cloudfront.docker.com`, beside `auth.docker.io` for the token.
 
-The other hosts are typed into `components/runner_caches.go`, with the pattern
-as `dockerHubCDNPattern`. If Docker Hub moves its layers to a host outside that
-pattern, a pull through the mirror fails until a kit release names the host.
+This kit names the registry, the token service and the R2 bucket host one by
+one in `components/runner_caches.go`, beside the pattern, `dockerHubCDNPattern`.
+If Docker Hub moves its layers to a host outside that pattern, a pull through
+the image cache fails until a release of this kit names the host.
 
 The gateways mirror the registry image and the tools image for a plane with
 runners, so a node pulls both as it pulls every other image.

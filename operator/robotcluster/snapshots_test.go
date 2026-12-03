@@ -73,12 +73,9 @@ func TestSnapshots_RefusesABackupBucketTheClusterCannotUse(t *testing.T) {
 	// The rows share one standing cluster.
 	e := hostingCluster(t)
 	for name, tc := range map[string]struct {
-		notHosting bool
-		change     func(e *robotclustertest.Env)
-		says       string
+		change func(e *robotclustertest.Env)
+		says   string
 	}{
-		"a bucket bound by a request that hosts no platform, which takes no snapshot": {notHosting: true,
-			says: "only a cluster that hosts the platform"},
 		"a bucket whose endpoint is no HTTPS address": {
 			change: func(e *robotclustertest.Env) {
 				e.Bindings[backupBucket]["bucketEndpoint"] = "http://s3.fr-par.scw.cloud"
@@ -89,10 +86,6 @@ func TestSnapshots_RefusesABackupBucketTheClusterCannotUse(t *testing.T) {
 			bindBucket(e)
 			if tc.change != nil {
 				tc.change(e)
-			}
-			if tc.notHosting {
-				e.Params[robotcluster.ParamHostsPlatform] = "false"
-				t.Cleanup(func() { e.Params[robotcluster.ParamHostsPlatform] = "true" })
 			}
 
 			err := e.Ensure()
@@ -108,4 +101,17 @@ func TestSnapshots_RefusesABackupBucketTheClusterCannotUse(t *testing.T) {
 			assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "a refused subscribe commits nothing")
 		})
 	}
+}
+
+// The engine binds an optional bucket whenever one resource meets it, so a cluster that hosts no platform may hold one.
+func TestSnapshots_AClusterThatHostsNoPlatformIgnoresABoundBackupBucketAndCommitsNoSnapshotJob(t *testing.T) {
+	t.Parallel()
+	e := standingCluster(t)
+	bindBucket(e)
+	landed := len(e.GitHub.Landed(e.Repo()))
+
+	e.EnsureOrWait("the subscribe that binds a backup bucket to a cluster that hosts no platform")
+
+	assert.NotContains(t, e.GitHub.RepoFiles(e.Repo()), snapshotsFile, "a cluster that hosts no platform takes no snapshot Job")
+	assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "the bound bucket commits nothing")
 }

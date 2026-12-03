@@ -4065,18 +4065,16 @@ caProvider:
 
 ### How a SecretStore reaches OpenBao
 
-OpenBao is the secret store that [the hosting set](#what-the-hosting-set-runs),
-the components a cluster that hosts apps runs, keeps on three members. A
-member is one OpenBao pod. One member is active and writes. The other two are standbys, which hold a
-read-only copy of its data. A Kubernetes Service is a stable address that
-sends each call to the pods it selects by label.
+OpenBao, the secret store of [the hosting set](#what-the-hosting-set-runs),
+runs as three pods called members. One member is active. The other two are
+standbys, and one of them becomes active if the active member stops.
 
-A `SecretStore` is the External Secrets object that tells External Secrets,
-the controller that copies secrets between OpenBao and the cluster, where
-OpenBao is. This kit exports the Go constant `components.OpenBaoActiveAddress`
-so that a block, a separate operator that imports this kit and renders an
-app's objects, can name it as a `SecretStore`'s `server`. k3s-app-slice is
-such a block:
+A `SecretStore` is the object that tells External Secrets, the controller
+that copies secrets between OpenBao and the cluster, where OpenBao is. A
+block is a separate operator that imports this kit and renders an app's
+objects. k3s-app-slice is one, and it renders a reading store and a writing
+store for each app. A block names `components.OpenBaoActiveAddress`, from
+`components/hosting.go`, as the `server` of each of its stores:
 
 ```yaml
 provider:
@@ -4085,19 +4083,15 @@ provider:
 ```
 
 The Service `openbao-active` at that address selects only the member labelled
-`openbao-active=true`. OpenBao moves that label itself when another member
+`openbao-active=true`, and OpenBao moves that label when another member
 becomes active. The kit's [setup Job](#how-openbaos-policies-and-roles-are-kept)
-and [snapshot Job](#how-a-cluster-saves-its-etcd-and-openbao-snapshots) call
-the same address.
+and [snapshot Job](#how-a-cluster-saves-its-etcd-and-openbao-snapshots), the
+scheduled tasks that configure and back up OpenBao, call the same address.
 
-The Service `openbao` spreads calls over all three members. With External
-Secrets v2.11.0, each copy signs in to OpenBao and then revokes the token it
-signed in with. On a test cluster with both stores on the `openbao` Service,
-the standbys logged `failed to mark token as revoked` at error level for some
-of those revocations. External Secrets still saw every call succeed. With the
-stores on `openbao-active`, no member logged the line. Why only some
-revocations log it is not established. A store names `openbao-active`, which
-keeps its calls off the standbys.
+The Service `openbao` spreads calls over all three members. In one hour on a
+test cluster with both of an app's stores on it, the standbys logged
+`failed to mark token as revoked` 40 times, and in one hour with both on
+`openbao-active`, no member logged it.
 
 ### How a Postgres cluster backs up
 

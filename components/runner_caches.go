@@ -26,8 +26,12 @@ const (
 )
 
 // dockerHubBlobHosts are where Docker Hub sends a pull for its token and its blobs, beside the registry itself.
-var dockerHubBlobHosts = []string{"auth.docker.io", "production.cloudflare.docker.com",
+var dockerHubBlobHosts = []string{"auth.docker.io",
 	"docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com"}
+
+// dockerHubCDNPattern matches each production.<CDN>.docker.com host Docker Hub redirects a layer download to, since
+// Docker moves its layers between CDNs without notice and only Docker can name a host under docker.com.
+const dockerHubCDNPattern = "production.*.docker.com"
 
 //go:embed runners/caches.yaml
 var cachesTemplate string
@@ -35,13 +39,14 @@ var cachesTemplate string
 var caches = tmpl.Must("the runner caches", cachesTemplate)
 
 // packageCache is one shared cache: its Service's port, the node disk it holds, the size its sweep keeps it under, and
-// the upstreams it alone reaches.
+// the upstreams it alone reaches, by name and by Cilium FQDN pattern.
 type packageCache struct {
 	Name          string
 	Port          int
 	Disk, EvictAt string
 	Upstream      string
 	Hosts         []string
+	HostPatterns  []string
 }
 
 // cacheServer is a cache that package-cache serves itself, by the subcommand Kind with the flags beyond the ones every
@@ -63,7 +68,7 @@ var (
 	npmCache = packageCache{Name: "npm-cache", Port: 8080, Disk: "4Gi", EvictAt: "3Gi", Upstream: npmURL,
 		Hosts: []string{hostOf(npmURL)}}
 	imageCache = packageCache{Name: "image-cache", Port: 5000, Disk: "12Gi", EvictAt: "10Gi", Upstream: dockerHubURL,
-		Hosts: append([]string{hostOf(dockerHubURL)}, dockerHubBlobHosts...)}
+		Hosts: append([]string{hostOf(dockerHubURL)}, dockerHubBlobHosts...), HostPatterns: []string{dockerHubCDNPattern}}
 )
 
 func hostOf(upstream string) string { return strings.TrimPrefix(upstream, "https://") }

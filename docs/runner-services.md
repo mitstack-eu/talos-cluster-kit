@@ -1081,14 +1081,28 @@ upstreams on port 443:
 |---|---|
 | `go-cache` | `proxy.golang.org` and `sum.golang.org` |
 | `npm-cache` | `registry.npmjs.org` |
-| `image-cache` | `registry-1.docker.io`, `auth.docker.io`, `production.cloudflare.docker.com` and Docker Hub's blob host on `r2.cloudflarestorage.com` |
+| `image-cache` | `registry-1.docker.io`, `auth.docker.io`, every host matching `production.*.docker.com`, and `docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com`, a storage bucket of Docker Hub's on Cloudflare's R2 service |
 
 Each cache's pod also reaches the API server, the cluster's DNS and GitHub,
 which `mitstack-runners-flows` gives every pod of the namespace.
 
-The Docker Hub hosts are typed into `components/runner_caches.go`. If Docker
-Hub moves its blobs to a new host, a pull through the mirror fails until a kit
-release names that host.
+Docker Hub answers a request for an image layer with a redirect to a content
+delivery network host, such as `production.cloudfront.docker.com`, and Docker
+moves its layers from one such network to another without notice. The policy
+therefore names that host by the pattern `production.*.docker.com`, which
+Cilium, the cluster's network layer, matches against each name the cache looks
+up. The `*` there stands for one part of a name between dots, so the cache
+reaches any `production.<network>.docker.com` host and nothing else under
+`docker.com`. Only Docker can create a name under its own domain, so every
+host the pattern matches is Docker's. Docker's
+[allowlist for Docker Desktop](https://docs.docker.com/desktop/setup/allow-list/)
+lists the hosts a pull uses as `registry-1.docker.io` and
+`production.cloudfront.docker.com`, beside `auth.docker.io` for the token.
+
+This kit names the registry, the token service and the R2 bucket one by one
+in `components/runner_caches.go`, beside the pattern, `dockerHubCDNPattern`.
+If Docker Hub moves its layers to a host outside that pattern, a pull through
+the image cache fails until a release of this kit names the host.
 
 The gateways mirror the registry image and the tools image for a plane with
 runners, so a node pulls both as it pulls every other image.

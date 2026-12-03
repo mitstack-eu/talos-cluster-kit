@@ -152,13 +152,16 @@ func TestWithRunners_LetsJobPodsAloneReachEachCacheAndEachCacheOnlyItsOwnUpstrea
 			"egress to sum.golang.org on 443/TCP"},
 		"npm-cache": {"ingress with a job pod on 8080/TCP 15008/TCP", "egress to registry.npmjs.org on 443/TCP"},
 		"image-cache": {"ingress with a job pod on 5000/TCP 15008/TCP", "egress to registry-1.docker.io on 443/TCP",
-			"egress to auth.docker.io on 443/TCP", "egress to production.cloudflare.docker.com on 443/TCP",
+			"egress to auth.docker.io on 443/TCP", "egress to production.*.docker.com on 443/TCP",
 			"egress to docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com on 443/TCP"},
 	}
+	policy := testutil.Named(t, docs, "CiliumClusterwideNetworkPolicy", components.RunnerCachesName+"-flows")
 
 	for pod := range pods {
-		assert.ElementsMatch(t, want[pod], testutil.Grants(t, testutil.Named(t, docs, "CiliumClusterwideNetworkPolicy", components.RunnerCachesName+"-flows"), pods, pod), "what the caches' policy grants %s", pod)
+		assert.ElementsMatch(t, want[pod], testutil.Grants(t, policy, pods, pod), "what the caches' policy grants %s", pod)
 	}
+	assert.Contains(t, testutil.Field(t, policy, "specs", "3", "egress", "0", "toFQDNs"), map[string]any{"matchPattern": "production.*.docker.com"},
+		"the image cache reaches each production.<CDN>.docker.com host Docker Hub redirects a layer to, which a matchName never matches")
 }
 
 func TestWithRunners_RefusesACacheImageWithoutItsDigest(t *testing.T) {

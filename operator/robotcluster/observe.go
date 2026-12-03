@@ -480,9 +480,8 @@ func readRelease(ctx context.Context, d contract.Desired, p controlplane.Plane, 
 }
 
 // stepLeft names the step a subscribe sent now would take, or the refusal it would answer and whether it is one, read
-// from what Hetzner, Robot and GitHub hold, and is empty when none is left, so the engine re-drives subscribe once the
-// step in flight has finished and never while it runs. wait names why the release's carriage waits on a node report,
-// which no subscribe ends.
+// from what Hetzner, Robot and GitHub hold, is empty when none is left so the engine re-drives subscribe only once the
+// step in flight has finished, and returns as wait why the carriage waits on a node report, which no subscribe brings.
 func (k *Cluster) stepLeft(ctx context.Context, d contract.Desired, st controlplane.State, installing bool, repo repoObservation, runners *components.RunnerInputs) (left string, refuses bool, wait string, err error) {
 	req, err := k.readEnsureRequest(d)
 	if err != nil || repo.State == clusterrepo.Unknown {

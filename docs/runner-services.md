@@ -178,7 +178,7 @@ requests `components/runner_sizes.go` sets. The Docker daemon asks for no whole
 number of cores at any size, and neither do the three init containers that run
 before the others start. `init-dind-externals` copies files from the runner
 image into a shared volume, `npmrc` writes the npm configuration that names the npm cache, and
-`docker-bridge-bypass` adds the packet-filter rules that
+`docker-bridge-bypass` adds the iptables rules that
 [How a job's own calls reach its containers](#how-a-jobs-own-calls-reach-its-containers)
 describes. All four therefore run in the shared pool, beside the node's other
 pods.
@@ -926,12 +926,16 @@ declares `annotations` in the template's metadata, so the API server keeps the
 field. The listener starts no Docker, so its template carries no annotation.
 The two entries live in `dockerBridges` in `components/runners.go`.
 
-Two points are open. The scratch pods on which the bypass below was measured
-carried the annotation and the `docker-bridge-bypass` container, but they
-were copies of the kit's job pod made by hand, not pods ARC made. No one has
-read the rules the annotation asks Istio to add, and no pod ARC made has yet
-shown either those rules or the bypass rules. What ARC and Istio do with both
-rests on their code until such a pod shows them. The other is case f's reset.
+Two points are open.
+
+1. No one has read on a pod the rules the annotation asks Istio to add, nor
+   seen a pod ARC made carry the bypass rules of
+   [How a job's own calls reach its containers](#how-a-jobs-own-calls-reach-its-containers).
+   The bypass was measured on a test cluster in a separate Hetzner account,
+   on copies of the kit's job pod made by hand, with the annotation and the
+   bypass container, not on pods ARC made. What ARC and Istio do with both
+   rests on their code until a pod ARC made shows them.
+2. Case f's reset.
 
 If a live pod does not take `br-+`, the alternative is Istio's annotation
 `ambient.istio.io/bypass-inbound-capture`. Istio 1.31.5's comment on it in
@@ -946,12 +950,17 @@ postgres`, calls it many times a second, so every round trip counts. Docker
 gives its containers addresses on bridges inside the pod's own network: the
 default bridge `docker0`, and one bridge named `br-` and an id for each network
 a job creates. A step's call to a container's address leaves through one of
-those bridges. A call to a published port takes the same path, because Docker's
-port proxy forwards it to the container's address on the bridge.
+those bridges. A call to a published port takes the same path: Docker's port
+proxy, a process the daemon runs inside the pod, accepts the call and opens a
+second one to the container's address on the bridge.
 
-Istio hooks its chain `ISTIO_OUTPUT` into the nat table's `OUTPUT` chain.
-`ISTIO_OUTPUT` sends every TCP packet not bound for the pod's loopback address
-to port 15001 of ztunnel, Istio's per-node proxy. A step's call to
+The service mesh, Istio in ambient mode, steers a pod's traffic with
+iptables, Linux's packet-filter rules, which sit in named chains. Every packet
+a process in the pod sends passes the nat table's `OUTPUT` chain, and Istio
+hooks its own chain `ISTIO_OUTPUT` onto the end of it. Apart from a few
+packets Istio marks for itself, `ISTIO_OUTPUT` sends every TCP packet not bound
+for the pod's loopback address to port 15001 of ztunnel, Istio's per-node
+proxy. A step's call to
 `127.0.0.1:5432` is bound for loopback, so Istio leaves it alone, but the
 port proxy's onward call to the container's address is not. Without the rules
 below, that call, and any call the step makes to a container's address, goes
@@ -972,20 +981,28 @@ iptables -t nat -I OUTPUT -o br-+ -j RETURN
 A `RETURN` in a built-in chain ends the chain for that packet, so the packet
 skips the jump to `ISTIO_OUTPUT` and goes straight to the bridge. Istio
 appends its jump to `OUTPUT`, as `AppendInpodRules` in
-`cni/pkg/iptables/iptables.go` shows at 1.30.7. When the CNI agent removes its
-rules, `executeDeleteCommands` in the same file deletes only the jumps to
-Istio's own chains and those chains, so the two rules stay ahead of the jump
-it appends again. A scratch pod kept them in place across a restart of the
-agent. Calls the containers send out still enter through the bridges and meet
-`ISTIO_PRERT`, so they keep the redirect the annotation above sets up.
+`cni/pkg/iptables/iptables.go` shows at 1.30.7. Istio's node agent,
+`istio-cni`, writes these rules into each pod. When it removes a pod's rules,
+`executeDeleteCommands` in the same file deletes only the jumps to Istio's
+own chains and those chains, so by that code the two rules stay ahead of the
+jump the agent appends again. On the test cluster, a restart of the agent
+that found nothing to reconcile left them in place; the removal path itself
+has not been run.
+
+The rules sit only in `OUTPUT`, so they change nothing for calls the
+containers send out. Those calls reach the pod's network from a bridge, so to
+the pod they arrive like inbound packets and pass the `PREROUTING` chain,
+where Istio's chain `ISTIO_PRERT` sits. Whether it reroutes them as the
+annotation above asks is the first open point above.
 
 `docker-bridge-bypass` uses the dind image the pod already pulls. Every
 container of a pod shares the pod's network, so its `iptables` writes to the
-same rules Istio wrote. On a scratch pod, the `dind` container's
+same rules Istio wrote. On the test cluster, the `dind` container's
 `iptables -t nat -S OUTPUT` listed both rules ahead of `-j ISTIO_OUTPUT`.
-`docker-bridge-bypass` runs with only the `NET_ADMIN` capability and a
-read-only root filesystem, and asks for 100m of CPU and 128Mi of memory, as
-the pod's other init containers do. The rules match IPv4 packets alone. Docker
+`docker-bridge-bypass` runs with a read-only root filesystem and only the
+`NET_ADMIN` capability, the Linux right to change the pod's network rules,
+and asks for 100m of CPU and 128Mi of memory, as the pod's other init
+containers do. The rules match IPv4 packets alone. Docker
 gives its bridges IPv4 addresses only while its daemon setting `ipv6` is off,
 and the kit does not turn it on.
 

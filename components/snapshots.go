@@ -152,6 +152,7 @@ func (s Set) Snapshots(t SnapshotTarget, subscription, toolsImage string) ([]Man
 		"EtcdJob":         EtcdSnapshotJob,
 		"OpenBaoJob":      OpenBaoSnapshotJob,
 		"OpenBaoRole":     OpenBaoSnapshotRole,
+		"OpenBaoAddress":  OpenBaoActiveAddress,
 		"RunsOpenBao":     s.openBaoMembers() != nil,
 	})
 	if err != nil {

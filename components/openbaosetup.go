@@ -50,6 +50,7 @@ func (s Set) OpenBaoSetup(subscription, repository, toolsImage string) ([]Manife
 		"Subscription":       subscription,
 		"Image":              toolsImage,
 		"Script":             openbaoinit.SetupScript(),
+		"OpenBaoAddress":     OpenBaoActiveAddress,
 		"Role":               openbaoinit.SetupRole,
 		"ServiceAccount":     openbaoinit.SetupServiceAccount,
 		"Declared":           openbaoinit.Declared(),

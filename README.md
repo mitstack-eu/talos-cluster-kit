@@ -4073,9 +4073,10 @@ sends each call to the pods it selects by label.
 
 A `SecretStore` is the External Secrets object that tells External Secrets,
 the controller that copies secrets between OpenBao and the cluster, where
-OpenBao is. The kit exports the Go constant `components.OpenBaoActiveAddress`
-for a block that renders a `SecretStore`, such as k3s-app-slice, to import
-and name as its `server`:
+OpenBao is. This kit exports the Go constant `components.OpenBaoActiveAddress`
+so that a block, a separate operator that imports this kit and renders an
+app's objects, can name it as a `SecretStore`'s `server`. k3s-app-slice is
+such a block:
 
 ```yaml
 provider:
@@ -4090,13 +4091,11 @@ and [snapshot Job](#how-a-cluster-saves-its-etcd-and-openbao-snapshots) call
 the same address.
 
 The Service `openbao` spreads calls over all three members, so a store
-should not name it. With its login cache off, External Secrets signs in for
-each sync and then revokes the token it signed in with, and that revocation
-is a write. A standby can handle a revocation itself, and when it does, its
-write fails on its read-only copy and it logs
-`failed to mark token as revoked` at error level. OpenBao then forwards the
-call to the active member. Naming the active member keeps the call off the
-standbys, so the line does not appear.
+should not name it. External Secrets signs in to OpenBao for each sync and
+gives the sign-in back afterwards. With stores on the `openbao` Service, the
+standbys logged `failed to mark token as revoked` at error level for some of
+those hand-backs, while External Secrets saw every call succeed. With the
+stores on `openbao-active`, no member logged the line.
 
 ### How a Postgres cluster backs up
 

@@ -5,7 +5,6 @@ package controlplane_test
 import (
 	"fmt"
 	"slices"
-	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -29,19 +28,6 @@ func patchesJobs(t *testing.T, doc map[string]any) bool {
 		}
 	}
 	return false
-}
-
-// syncWave is the Argo CD sync wave doc applies in, 0 when it names none.
-func syncWave(t *testing.T, doc map[string]any) int {
-	t.Helper()
-	annotations, _ := testutil.Field(t, doc, "metadata").(map[string]any)["annotations"].(map[string]any)
-	wave, ok := annotations["argocd.argoproj.io/sync-wave"].(string)
-	if !ok {
-		return 0
-	}
-	n, err := strconv.Atoi(wave)
-	require.NoError(t, err)
-	return n
 }
 
 func TestBuilder_CarriesNoRoleGrantingAPatchOnJobsInlineUnderEachOptionOfThePlane(t *testing.T) {
@@ -132,7 +118,7 @@ func assertLimitedBefore(t *testing.T, manifest string, docs []map[string]any, i
 		assert.Equal(t, []any{"Deny"}, testutil.Field(t, earlier[b], "spec", "validationActions"))
 		for _, limit := range []map[string]any{policy, earlier[b]} {
 			for _, right := range []map[string]any{docs[i], docs[j]} {
-				assert.Less(t, syncWave(t, limit), syncWave(t, right), "%s syncs its %v %v before its %v %v", manifest,
+				assert.Less(t, testutil.SyncWave(t, limit), testutil.SyncWave(t, right), "%s syncs its %v %v before its %v %v", manifest,
 					limit["kind"], testutil.Field(t, limit, "metadata", "name"), right["kind"], testutil.Field(t, right, "metadata", "name"))
 			}
 		}

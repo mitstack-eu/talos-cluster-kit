@@ -242,6 +242,19 @@ func Field(t *testing.T, doc any, path ...string) any {
 	return node
 }
 
+// SyncWave is the Argo CD sync wave doc applies in, 0 when it names none.
+func SyncWave(t *testing.T, doc map[string]any) int {
+	t.Helper()
+	annotations, _ := Field(t, doc, "metadata").(map[string]any)["annotations"].(map[string]any)
+	wave, ok := annotations["argocd.argoproj.io/sync-wave"].(string)
+	if !ok {
+		return 0
+	}
+	n, err := strconv.Atoi(wave)
+	require.NoError(t, err)
+	return n
+}
+
 // Item is the entry of the list at path in doc that name names, as a container, a volume or a mount is named.
 func Item(t *testing.T, doc any, name string, path ...string) map[string]any {
 	t.Helper()

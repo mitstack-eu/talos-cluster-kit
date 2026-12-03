@@ -3,7 +3,7 @@ kind: Test
 metadata:
   name: mitstack-generate-database-peers
 policies:
-- ../../policies/mitstack-generate-database-peers.yaml
+- policy.yaml
 resources:
 - clusters.yaml
 results:

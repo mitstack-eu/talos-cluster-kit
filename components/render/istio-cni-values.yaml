@@ -1,5 +1,5 @@
 profile: ambient
-image: docker.io/istio/install-cni:1.30.7-distroless@sha256:5d65fa948ff28fac54d99f272205a3f71ee84e609d7e46792eecd77db0501d79
+image: docker.io/istio/install-cni:1.31.5-distroless@sha256:07d2acdc8551e1e56b68c77fea32793096f85f2793894d11ca7809687712bef5
 # The namespaces whose pods stay out of the mesh: the API server's and Cilium's own, Istio's, and Kyverno's webhooks.
 excludeNamespaces: [kube-system, istio-system, kyverno]
 ambient:

@@ -1,2 +1,2 @@
 profile: ambient
-image: docker.io/istio/ztunnel:1.30.7-distroless@sha256:02f183c632d08fe25317e6f7ffd057384f5d54620e620264af429e0d4dbf8889
+image: docker.io/istio/ztunnel:1.31.5-distroless@sha256:d2275a43de4c945af5fb0358e217d10cbe63c4b521224f487fa34fd9337e7b29

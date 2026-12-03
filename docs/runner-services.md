@@ -822,7 +822,7 @@ packet that a container sends comes into the pod's network through a bridge,
 so it meets `PREROUTING`. A packet that the job's own step sends is generated
 in the pod, so it meets `OUTPUT`.
 
-At Istio 1.30.7, the release the kit installs, `cni/pkg/iptables/iptables.go`
+At Istio 1.31.5, the release the kit installs, `cni/pkg/iptables/iptables.go`
 hooks Istio's own chain `ISTIO_PRERT` into `PREROUTING`. That chain sends each
 arriving TCP packet to what the code calls ztunnel's inbound plaintext port,
 the port where Istio takes calls into the pod. The run described below listed
@@ -870,7 +870,7 @@ The runner pod's template in `components/runners/scale-set.yaml` therefore
 carries the annotation `istio.io/reroute-virtual-interfaces`, with the value
 `"docker0,br-+"`. Istio's code comment on the rules it writes says they
 "treat inbound as outbound traffic", and names Docker in Docker as a use.
-Istio's API repository, in `annotation/annotations.gen.go` at tag 1.30.7,
+Istio's API repository, in `annotation/annotations.gen.go` at tag 1.31.5,
 gives the annotation the status Alpha, the first of the three statuses it
 lists: Alpha, Beta and Stable. At that release, this is what the CNI agent's
 code does:
@@ -924,7 +924,7 @@ so what ARC and Istio do with it rests on their code until a live pod shows
 the two rules for each entry. The other is case f's reset.
 
 If a live pod does not take `br-+`, the alternative is Istio's annotation
-`ambient.istio.io/bypass-inbound-capture`. Istio 1.30.7's comment on it in
+`ambient.istio.io/bypass-inbound-capture`. Istio 1.31.5's comment on it in
 `cni/pkg/nodeagent/net.go` says it runs the pod in "ingress mode" and "just
 disables inbound redirection". Calls into the pod would then skip the mesh's
 inbound redirect. The kit does not use it.

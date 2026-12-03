@@ -56,3 +56,16 @@ func TestArgoCD_StartsEveryClusterWithItsLocalAdminAccountOff(t *testing.T) {
 
 	assert.Equal(t, "false", enabled, "argocd-cm's admin.enabled is %v; the chart turns the local admin account on unless the values set configs.cm.admin.enabled false", enabled)
 }
+
+func TestArgoCD_TheApplicationControllersRoleNamesNoURLOutsideTheResources(t *testing.T) {
+	role := namedDocument(t, manifest(t, "argocd"), "ClusterRole", "argocd-application-controller")
+	everyResource := map[string]any{
+		"apiGroups": []any{"*"},
+		"resources": []any{"*"},
+		"verbs":     []any{"*"},
+	}
+
+	rules := testutil.Field(t, role, "rules")
+
+	assert.Equal(t, []any{everyResource}, rules, "Kubernetes' system:discovery already gives every account the discovery URLs the controller reads")
+}

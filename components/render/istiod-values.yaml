@@ -20,3 +20,5 @@ topologySpreadConstraints:
 global:
   # Without the injector's templates istiod injects no sidecar, so every pod's identity comes from ztunnel alone.
   omitSidecarInjectorConfigMap: true
+  # Only a second cluster's istiod reads through istio-reader, and the kit's mesh spans one cluster.
+  enableReaderRBAC: false

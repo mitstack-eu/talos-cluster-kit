@@ -1,0 +1,110 @@
+# snyk iac test honours no file-wide exclude, so each fixture is ignored rule by rule, scoped to that one file.
+# A component is ignored one finding at a time, at its path in the kit and its path in a cluster repository.
+version: v1.25.1
+ignore:
+  SNYK-CC-K8S-1:
+    - 'testdata/v0.53.0/cilium.yaml > *':
+        reason: &old-cilium-render 'Cilium as kit release v0.53.0 rendered it, which only a test reads. The handover test creates it as Talos did to prove a handover removes what later releases dropped: https://github.com/mitstack-eu/talos-cluster-kit/blob/main/apiserver_handover_test.go'
+    - 'report/admission/pod-security-restricted.yaml > *':
+        reason: &refused-admission-fixture 'Privileged on purpose, so the node report proves Pod Security refuses it in a server-side dry run, and it never runs: https://github.com/mitstack-eu/talos-cluster-kit/blob/main/README.md#how-the-report-tries-each-admission-rule'
+  SNYK-CC-K8S-4:
+    - 'testdata/v0.53.0/cilium.yaml > *':
+        reason: *old-cilium-render
+  SNYK-CC-K8S-5:
+    - 'testdata/v0.53.0/cilium.yaml > *':
+        reason: *old-cilium-render
+  SNYK-CC-K8S-6:
+    - 'testdata/v0.53.0/cilium.yaml > *':
+        reason: *old-cilium-render
+  SNYK-CC-K8S-7:
+    - 'testdata/v0.53.0/cilium.yaml > *':
+        reason: *old-cilium-render
+    - 'components/cilium/cilium.yaml > [DocId: 17] > input > spec > template > spec > containers[cilium-agent] > securityContext > capabilities > add > SYS_ADMIN':
+        reason: &cilium-agent 'The agent loads eBPF programs, which needs SYS_ADMIN: https://docs.cilium.io/en/v1.19/operations/system_requirements/'
+    - 'components/cilium/manifest.yaml > [DocId: 17] > input > spec > template > spec > containers[cilium-agent] > securityContext > capabilities > add > SYS_ADMIN':
+        reason: *cilium-agent
+    - 'components/cilium/cilium.yaml > [DocId: 17] > input > spec > template > spec > initContainers[clean-cilium-state] > securityContext > capabilities > add > SYS_ADMIN':
+        reason: &clean-cilium-state 'The capabilities Talos lists for this container include SYS_ADMIN: https://docs.siderolabs.com/kubernetes-guides/cni/deploying-cilium'
+    - 'components/cilium/manifest.yaml > [DocId: 17] > input > spec > template > spec > initContainers[clean-cilium-state] > securityContext > capabilities > add > SYS_ADMIN':
+        reason: *clean-cilium-state
+    - 'components/istio/istio-cni.yaml > [DocId: 8] > input > spec > template > spec > containers[install-cni] > securityContext > capabilities > add > SYS_ADMIN':
+        reason: &istio-cni 'In ambient mode the CNI agent enters pod network namespaces, which needs SYS_ADMIN: https://github.com/istio/istio/blob/1.30.7/cni/README.md#privileges-required'
+    - 'components/istio-cni/manifest.yaml > [DocId: 8] > input > spec > template > spec > containers[install-cni] > securityContext > capabilities > add > SYS_ADMIN':
+        reason: *istio-cni
+    - 'components/istio/ztunnel.yaml > [DocId: 1] > input > spec > template > spec > containers[istio-proxy] > securityContext > capabilities > add > SYS_ADMIN':
+        reason: &ztunnel 'ztunnel proxies for the whole node, which needs SYS_ADMIN: https://istio.io/latest/docs/ops/deployment/security-model/#ztunnel'
+    - 'components/ztunnel/manifest.yaml > [DocId: 1] > input > spec > template > spec > containers[istio-proxy] > securityContext > capabilities > add > SYS_ADMIN':
+        reason: *ztunnel
+  SNYK-CC-K8S-8:
+    - 'testdata/v0.53.0/cilium.yaml > *':
+        reason: *old-cilium-render
+    - 'report/admission/pod-security-restricted.yaml > *':
+        reason: *refused-admission-fixture
+  SNYK-CC-K8S-9:
+    - 'testdata/v0.53.0/cilium.yaml > *':
+        reason: *old-cilium-render
+    - 'report/admission/pod-security-restricted.yaml > *':
+        reason: *refused-admission-fixture
+  SNYK-CC-K8S-10:
+    - 'testdata/v0.53.0/cilium.yaml > *':
+        reason: *old-cilium-render
+  SNYK-CC-K8S-11:
+    - 'testdata/v0.53.0/cilium.yaml > *':
+        reason: *old-cilium-render
+    - 'report/admission/pod-security-restricted.yaml > *':
+        reason: *refused-admission-fixture
+  SNYK-CC-K8S-14:
+    - 'testdata/v0.53.0/cilium.yaml > *':
+        reason: *old-cilium-render
+  SNYK-CC-K8S-33:
+    - 'testdata/v0.53.0/cilium.yaml > *':
+        reason: *old-cilium-render
+  SNYK-CC-K8S-37:
+    - 'testdata/v0.53.0/cilium.yaml > *':
+        reason: *old-cilium-render
+  SNYK-CC-K8S-38:
+    - 'testdata/v0.53.0/cilium.yaml > *':
+        reason: *old-cilium-render
+  SNYK-CC-K8S-41:
+    - 'report/admission/pod-security-restricted.yaml > *':
+        reason: *refused-admission-fixture
+  SNYK-CC-K8S-42:
+    - 'testdata/v0.53.0/cilium.yaml > *':
+        reason: *old-cilium-render
+    - 'report/admission/pod-security-restricted.yaml > *':
+        reason: *refused-admission-fixture
+  SNYK-CC-K8S-47:
+    - 'testdata/v0.53.0/cilium.yaml > *':
+        reason: *old-cilium-render
+    - 'components/cert-manager/cert-manager.yaml > [DocId: 11] > rules[2] > resources':
+        reason: &cert-manager-secrets 'cert-manager creates, reads and updates Secrets in every namespace by design: https://cert-manager.io/docs/devops-tips/threat-modelling/'
+    - 'components/cert-manager/manifest.yaml > [DocId: 11] > rules[2] > resources':
+        reason: *cert-manager-secrets
+    - 'components/cert-manager/cert-manager.yaml > [DocId: 12] > rules[2] > resources':
+        reason: *cert-manager-secrets
+    - 'components/cert-manager/manifest.yaml > [DocId: 12] > rules[2] > resources':
+        reason: *cert-manager-secrets
+    - 'components/cert-manager/cert-manager.yaml > [DocId: 13] > rules[4] > resources':
+        reason: *cert-manager-secrets
+    - 'components/cert-manager/manifest.yaml > [DocId: 13] > rules[4] > resources':
+        reason: *cert-manager-secrets
+    - 'components/cert-manager/cert-manager.yaml > [DocId: 14] > rules[6] > resources':
+        reason: *cert-manager-secrets
+    - 'components/cert-manager/manifest.yaml > [DocId: 14] > rules[6] > resources':
+        reason: *cert-manager-secrets
+    - 'components/cert-manager/cert-manager.yaml > [DocId: 15] > rules[3] > resources':
+        reason: *cert-manager-secrets
+    - 'components/cert-manager/manifest.yaml > [DocId: 15] > rules[3] > resources':
+        reason: *cert-manager-secrets
+    - 'components/cert-manager/cert-manager.yaml > [DocId: 15] > rules[5] > resources':
+        reason: &cert-manager-solver 'cert-manager needs to create Pods for HTTP-01 challenges, https://cert-manager.io/docs/devops-tips/threat-modelling/, and deploys them with a Service in each Challenge''s namespace: https://cert-manager.io/docs/installation/best-practice/'
+    - 'components/cert-manager/manifest.yaml > [DocId: 15] > rules[5] > resources':
+        reason: *cert-manager-solver
+    - 'components/cert-manager/cert-manager.yaml > [DocId: 15] > rules[10] > resources':
+        reason: *cert-manager-secrets
+    - 'components/cert-manager/manifest.yaml > [DocId: 15] > rules[10] > resources':
+        reason: *cert-manager-secrets
+  SNYK-CC-K8S-48:
+    - 'testdata/v0.53.0/cilium.yaml > *':
+        reason: *old-cilium-render
+patch: {}

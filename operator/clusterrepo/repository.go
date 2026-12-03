@@ -5,6 +5,7 @@ package clusterrepo
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
+	"github.com/mitstack-eu/block-kit/capabilities/github/landing"
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/safe"
@@ -31,7 +33,13 @@ const (
 	maxGitHubAnswerBytes = 64 << 10
 	defaultGitHubAPI     = "https://" + ghapi.APIGitHubHost
 	SeedMarkerFile       = "cluster/README.md"
+	snykPolicyFile       = ".snyk"
 )
+
+// snykPolicy is a copy of the kit's own .snyk, since an embed reaches no file above its package.
+//
+//go:embed .snyk
+var snykPolicy []byte
 
 // seedFiles open the two directories the cluster's Argo CD Applications sync, so each syncs from its first commit.
 var seedFiles = map[string]string{
@@ -161,7 +169,7 @@ func (a *Access) RefuseUnmarked(read Read) error {
 }
 
 // Ensure creates and marks the cluster repository only when none exists, since the caller has already refused an
-// unmarked one, and seeds whatever of the seed is missing.
+// unmarked one, seeds whatever of the seed is missing and keeps .snyk the kit's own.
 func (a *Access) Ensure(ctx context.Context, read Read) error {
 	if !read.Exists {
 		if err := a.create(ctx); err != nil {
@@ -171,7 +179,10 @@ func (a *Access) Ensure(ctx context.Context, read Read) error {
 			return err
 		}
 	}
-	return a.seed(ctx, seedFiles)
+	if err := a.seed(ctx, seedFiles); err != nil {
+		return err
+	}
+	return a.keepSnykPolicy(ctx)
 }
 
 func (a *Access) readTopics(ctx context.Context) ([]string, bool, error) {
@@ -261,21 +272,57 @@ func (a *Access) seed(ctx context.Context, files map[string]string) error {
 }
 
 func (a *Access) seedFile(ctx context.Context, path, content string) error {
-	contents := "/repos/" + a.Repo.FullName() + "/contents/" + path
-	_, found, err := a.GetIfFound(ctx, contents, path+" in "+a.Repo.FullName())
+	_, found, err := a.GetIfFound(ctx, a.contentsPath(path), path+" in "+a.Repo.FullName())
 	if err != nil || found {
 		return err
 	}
-	status, raw, err := a.Call(ctx, http.MethodPut, contents, map[string]any{
-		"message": "Seed " + path + "\n\n" + observe.GitHubSubscriptionTrailer(a.subID),
-		"content": base64.StdEncoding.EncodeToString([]byte(content)),
-	})
+	return a.write(ctx, fileWrite{path: path, subject: "Seed " + path, content: []byte(content)})
+}
+
+// keepSnykPolicy rewrites a .snyk that differs, so a scan of the repository skips what this kit release skips.
+func (a *Access) keepSnykPolicy(ctx context.Context) error {
+	what := snykPolicyFile + " in " + a.Repo.FullName()
+	raw, found, err := a.GetIfFound(ctx, a.contentsPath(snykPolicyFile), what)
+	if err != nil {
+		return err
+	}
+	var held struct{ SHA string }
+	if found {
+		if err := json.Unmarshal(raw, &held); err != nil {
+			return fmt.Errorf("reading %s: %w", what, err)
+		}
+	}
+	if held.SHA == landing.BlobHash(snykPolicy) {
+		return nil
+	}
+	return a.write(ctx, fileWrite{path: snykPolicyFile, subject: "Write the kit's " + snykPolicyFile, content: snykPolicy, heldSHA: held.SHA})
+}
+
+func (a *Access) contentsPath(path string) string {
+	return "/repos/" + a.Repo.FullName() + "/contents/" + path
+}
+
+// fileWrite is one file's commit, where heldSHA is the blob it replaces and empty for a new file.
+type fileWrite struct {
+	path, subject, heldSHA string
+	content                []byte
+}
+
+func (a *Access) write(ctx context.Context, f fileWrite) error {
+	payload := map[string]any{
+		"message": f.subject + "\n\n" + observe.GitHubSubscriptionTrailer(a.subID),
+		"content": base64.StdEncoding.EncodeToString(f.content),
+	}
+	if f.heldSHA != "" {
+		payload["sha"] = f.heldSHA
+	}
+	status, raw, err := a.Call(ctx, http.MethodPut, a.contentsPath(f.path), payload)
 	if err != nil {
 		return err
 	}
 	if status != http.StatusCreated && status != http.StatusOK {
-		return fmt.Errorf("seeding %s in the cluster repository %s: github returned %d: %s",
-			path, a.Repo.FullName(), status, safe.LogSafe(string(raw), a.Client.Token))
+		return fmt.Errorf("writing %s in the cluster repository %s: github returned %d: %s",
+			f.path, a.Repo.FullName(), status, safe.LogSafe(string(raw), a.Client.Token))
 	}
 	return nil
 }

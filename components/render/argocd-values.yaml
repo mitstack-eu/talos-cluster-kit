@@ -4,6 +4,37 @@ global:
     tag: v3.5.5@sha256:13db7b10db23283b1b36f855046602e18539a8a8204c9f6f039e8896c8897518
 dex:
   enabled: false
+# Argo CD keeps every Application in its own namespace, where the chart's Roles serve the server and the notifications
+# controller. Only the application controller acts cluster-wide, so extraObjects carries its ClusterRole alone.
+createClusterRoles: false
+# The ClusterRole names no nonResourceURLs, since Kubernetes' system:discovery gives every account the discovery URLs.
+extraObjects:
+  - |
+    apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRole
+    metadata:
+      name: {{ include "argo-cd.controller.fullname" . }}
+      labels:
+        {{- include "argo-cd.labels" (dict "context" . "component" .Values.controller.name "name" .Values.controller.name) | nindent 4 }}
+    rules:
+      - apiGroups: ['*']
+        resources: ['*']
+        verbs: ['*']
+  - |
+    apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRoleBinding
+    metadata:
+      name: {{ include "argo-cd.controller.fullname" . }}
+      labels:
+        {{- include "argo-cd.labels" (dict "context" . "component" .Values.controller.name "name" .Values.controller.name) | nindent 4 }}
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: ClusterRole
+      name: {{ include "argo-cd.controller.fullname" . }}
+    subjects:
+      - kind: ServiceAccount
+        name: {{ include "argo-cd.controller.serviceAccountName" . }}
+        namespace: {{ include "argo-cd.namespace" . }}
 # The telemetry Collector scrapes the application controller's metrics through the Service this renders.
 controller:
   metrics:

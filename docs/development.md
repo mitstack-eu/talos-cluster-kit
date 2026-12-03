@@ -105,6 +105,11 @@ and compares it with every Cilium container of the default and the hosting
 set. After a change to `components/render/cilium-values.yaml` or to the chart's
 version, render again and bring that table in step with the render.
 
+It also checks which service accounts may read the Secrets of every namespace.
+`TestManifests_OnlyTheComponentsThatServeEveryNamespacesSecretsReadThem` lists
+the accounts that may read a Secret in a namespace no manifest names, and an
+account outside that list fails it.
+
 Talos trims the blank space at both ends of each document of a manifest before
 it decodes it, in `SetYAML` in Talos v1.14.4, so a document whose last value is
 a block scalar loses that value's final line break. A block scalar is a value
@@ -149,6 +154,11 @@ Each admission policy has a `kyverno test` case under
 ```bash
 kyverno test components/admission/tests
 ```
+
+Kyverno's controllers hold no right to read every kind, so each kind a policy
+matches or generates has its rule in `components/render/kyverno-values.yaml`. A
+policy that matches a kind the reports controller may not read stays not ready,
+and its status names the missing permissions.
 
 The `report-admission-fixtures` case runs the six policies that refuse a pod
 or a Deployment, `mitstack-require-app-label`, `mitstack-require-mesh`,
@@ -662,6 +672,8 @@ which the rest of this page calls the platform.
 | `TestRead_ReadsWhetherTheRepositoryExistsAndCarriesTheSubscriptionsMark` | No repository, one without the mark and one with it read as such | A fake GitHub |
 | `TestEnsure_CreatesAPrivateRepositoryMarksItBesideGitHubsOwnTopicsAndSeedsBothDirectories` | A missing repository is created private, marked beside the topics GitHub gave it, and seeded with both files, each commit message ending in the line `Mitstack-Subscription: <id>` | A fake GitHub |
 | `TestEnsure_SeedsOnlyTheFilesAMarkedRepositoryLacks` | A marked repository is neither created nor marked again, and a file already there is kept | A fake GitHub |
+| `TestEnsure_KeepsTheKitsSnykPolicyByteForByteInTheRepository` | A repository with no `.snyk` is given the kit's own byte for byte, one that differs is replaced, and one that holds it is not written again | The kit's `.snyk` and a fake GitHub |
+| `TestEnsure_ASnykPolicyGitHubRefusesNamesTheFileAndKeepsTheTokenOutOfTheError` | GitHub's refusal of the write names the file and the repository and carries no token | A fake GitHub |
 | `TestEnsure_ACreateGitHubRefusesNamesTheRepositoryAndKeepsTheTokenOutOfTheError` | GitHub's refusal of the create names the repository and carries no token | A fake GitHub |
 | `TestRefuseUnmarked_RefusesOnlyARepositoryThatExistsWithoutTheMark` | An unmarked repository refuses with class `repository-not-marked`, naming both topics | A fake GitHub |
 | `TestCall_ReadsAtMostItsLimitOfAnAnswer` | A call reads at most 64 KiB of an answer, and a limited call at most its limit | A fake GitHub |
@@ -840,10 +852,17 @@ which is free for a public repository.
 ## What a Snyk scan skips
 
 Snyk is a security scanner. No workflow in this repository runs it, and Snyk's
-own pull request check may report beside CI. The two commands below are how you
-scan this repository from your own machine. The `.snyk` file at the repository
-root tells `snyk iac test` to skip two fixtures and nothing else. A fixture here
-is a manifest kept only to be tested.
+own pull request check, which Snyk's service runs, may report beside CI. The
+three commands near the end of this section are how you scan this repository
+from your own machine. The `.snyk` file at the repository root tells `snyk iac
+test` to skip two fixtures and the findings the kit's components cannot run
+without, and nothing else. A fixture here is a manifest kept only to be tested.
+
+The `snyk` commands of this section need
+[the Snyk CLI](https://docs.snyk.io/developer-tools/snyk-cli/install-the-snyk-cli),
+installed and signed in through `snyk auth` with an account of the `crownosss`
+Snyk organisation, which limits how many private tests run in a month. The `go` command and the last scan
+need a Go toolchain of the version `go.mod` names, first on your `PATH`.
 
 | Fixture | Why it exists |
 |---|---|
@@ -852,19 +871,138 @@ is a manifest kept only to be tested.
 
 `snyk iac test` honours no exclusion of a whole file. The `.snyk` file
 therefore ignores each rule a fixture breaks, on a path that names that
-fixture alone. A finding in any other file still shows. A rule Snyk adds later
-shows in the fixtures too, until `.snyk` lists it.
+fixture alone. A rule Snyk adds later shows in the fixtures too, until `.snyk`
+lists it.
 
-Run both scans from the repository root, with the Snyk CLI installed and signed
-in. The first scans the manifests and the second the Go dependencies:
+A component's finding is skipped only when an upstream document says the
+component needs the right. A right is a Linux capability of a container, or what
+a ClusterRole lets an account do, such as read Secrets. A component file holds several YAML documents, and
+`DocId` is a document's place among them, counted from zero. An ignore names one
+finding, by that number and the place inside the document, so a new finding in
+the same file still shows. A render that adds or removes a document moves those
+numbers. An ignore then names another document, which hides a finding there
+that matches its rule and place, while the finding it was written for shows
+again.
+
+`TestSnykPolicy_EachIgnoreOfADocumentPointsAtTheObjectItWasWrittenFor` in
+`rendered_set_test.go` catches that. Its `writtenFor` map records the kind and
+name of the object each ignore is written for, such as
+`"components/istio/ztunnel.yaml > [DocId: 1]": "DaemonSet ztunnel"`. The test
+fails when the number points at another object. It checks this repository's file
+and the one the kit writes for the same documents into a cluster repository,
+which is the Git repository Argo CD reads for one cluster. That file is
+`components/<name>/manifest.yaml`, where `<name>` is the component's name, such
+as `components/ztunnel/manifest.yaml`. The test also fails for a number with no
+object recorded, so add an entry to `writtenFor` with each ignore you add. Snyk
+counts a document that holds only comments, and the test counts as it does. An
+ignore reads as below. After `[DocId: n]` come the fields inside the document, a
+container by its name in brackets and a list item by its index, and Snyk puts
+`input` ahead of a container's fields:
+
+```yaml
+- 'components/istio/ztunnel.yaml > [DocId: 1] > input > spec > template > spec > containers[istio-proxy] > securityContext > capabilities > add > SYS_ADMIN':
+    reason: 'ztunnel proxies for the whole node, which needs SYS_ADMIN: https://istio.io/latest/docs/ops/deployment/security-model/#ztunnel'
+```
+
+After `scripts/render-components.sh` has written the new render, `snyk iac test
+--json` lists each finding's `targetFile` and the parts of its `path`, which an
+ignore joins with ` > `. When the test fails, correct the ignore's number in
+`.snyk` and in the `writtenFor` map of `rendered_set_test.go` to the one the
+scan names for its finding. The number for a `manifest.yaml` comes from a scan
+of a cluster repository's files. No command writes those files to disk, so you
+add three lines to the test that make it write them. `carried`, a local variable
+of `TestSnykPolicy_EachIgnoreOfADocumentPointsAtTheObjectItWasWrittenFor`, is the
+list of files a kit release writes into a cluster repository, each with its path
+`f.Path` and its content `f.Bytes`. The test loops over it to fill the map
+`files`, from path to content. From the repository root, this makes a copy of your checkout to
+throw away, with the render you have not committed yet, and goes into it:
+
+```bash
+copy=$(mktemp -d)
+cp -a . "$copy" && cd "$copy"
+```
+
+In the copy's `rendered_set_test.go`, add to that loop the three lines that name
+`out`. The file already imports `os`, `path/filepath` and `require`, which is
+`github.com/stretchr/testify/require`:
+
+```go
+for _, f := range carried {
+	files[f.Path] = f.Bytes
+	out := filepath.Join(os.Getenv("CARRIED_DIR"), f.Path)
+	require.NoError(t, os.MkdirAll(filepath.Dir(out), 0o755))
+	require.NoError(t, os.WriteFile(out, f.Bytes, 0o644))
+}
+```
+
+Then run the test and the scan from the root of that copy. The loop runs before
+the test checks a number, so the files are written even when the test fails.
+Delete `$copy` and `$CARRIED_DIR` when you are done:
+
+```bash
+export CARRIED_DIR=$(mktemp -d)
+go test . -run TestSnykPolicy_ -count=1
+cp .snyk "$CARRIED_DIR"
+cd "$CARRIED_DIR" && snyk iac test --json
+```
+
+`.snyk` keeps these rights, each with the upstream document that requires it:
+
+| Component | What it keeps | The upstream document |
+|---|---|---|
+| Cilium | `SYS_ADMIN` in `cilium-agent` and `clean-cilium-state` | [Cilium's system requirements](https://docs.cilium.io/en/v1.19/operations/system_requirements/) for the agent, and [Talos's guide to deploying Cilium](https://docs.siderolabs.com/kubernetes-guides/cni/deploying-cilium) for both |
+| Istio's CNI agent | `SYS_ADMIN` in `install-cni` | [The privileges it requires](https://github.com/istio/istio/blob/1.30.7/cni/README.md#privileges-required) |
+| ztunnel | `SYS_ADMIN` in `istio-proxy` | [Istio's security model](https://istio.io/latest/docs/ops/deployment/security-model/#ztunnel) |
+| cert-manager | The controller's right to Secrets in every namespace, in five ClusterRoles, and to the pods and Services that solve an HTTP-01 challenge | [Its threat model](https://cert-manager.io/docs/devops-tips/threat-modelling/) for both, and [its best practices](https://cert-manager.io/docs/installation/best-practice/) for the namespace it solves a challenge in |
+
+A scan still shows the findings below of severity high, one of Snyk's four levels
+low, medium, high and critical. `.snyk` accepts none of them, since no upstream
+document was found that says the component needs the right, so they stay open.
+
+| Component | What a scan still reports | Findings |
+|---|---|---|
+| Argo CD | The application controller's right to every verb on every resource | 2 |
+| cert-manager | Secrets in its CA injector's ClusterRole | 1 |
+| CloudNativePG | Pods and Secrets in its ClusterRole | 2 |
+| external-secrets | Secrets in its ClusterRole | 1 |
+| istiod | Wildcards and Secrets in its own ClusterRole | 4 |
+| sealed-secrets | Secrets in its ClusterRole | 1 |
+| The Barman plugin | Secrets in its ClusterRole | 1 |
+| Traefik | Secrets in its ClusterRole | 1 |
+
+Argo CD is in the table for its application controller alone. Its web screen and
+API show no live object, because
+`createClusterRoles: false` in `components/render/argocd-values.yaml` leaves
+`argocd-server` no right over the whole cluster. That file also turns off the
+local `admin` account (`configs.cm.admin.enabled`) and Dex (`dex.enabled`), so
+nobody signs in.
+
+Where a chart can limit a component to named namespaces, the kit leaves that
+off, because an app's namespace is created when the app subscribes, after
+the kit rendered these components, so a list of namespaces in a chart's values
+cannot name it.
+
+`operator/clusterrepo`, the Go package that writes a cluster repository, writes
+the kit's `.snyk` to the root of each one, so a scan there skips the same findings. Each
+component ignore therefore appears twice, once for its file here and once for
+its `components/<name>/manifest.yaml` there. The root's `.snyk` is the one you edit.
+`operator/clusterrepo/.snyk` is the copy the operator module carries, which you
+make with `cp .snyk operator/clusterrepo/.snyk`, and
+`TestEnsure_KeepsTheKitsSnykPolicyByteForByteInTheRepository` fails while the
+two differ.
+
+Run the scans from the repository root. The first scans the manifests and
+reports findings of every severity. The second reports only the high ones the
+table above counts. The last scans the Go dependencies:
 
 ```bash
 snyk iac test
+snyk iac test --severity-threshold=high
 snyk test --file=go.mod
 ```
 
-The second scan reads the module graph through `go`, so put a Go toolchain of
-the version `go.mod` names first on your `PATH`.
+The last scan reads the module graph through `go`, so it needs the Go toolchain
+named at the top of this section.
 
 ## What the kit leaves to its blocks
 

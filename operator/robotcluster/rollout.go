@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/mitstack-eu/block-kit/contract"
@@ -29,7 +30,7 @@ const MaxTreeAnswerBytes = 4 << 20
 // and answers the carriage it judged.
 func (c convergence) carryRelease(ctx context.Context) (carriage, error) {
 	due, err := c.releaseDue(ctx)
-	if err != nil || len(due.changes) == 0 || due.wait != "" {
+	if err != nil || len(due.landing()) == 0 {
 		return due, err
 	}
 	return due, c.req.gh.rollOut(ctx, due)
@@ -40,8 +41,35 @@ type carriage struct {
 	release rollout.Release
 	head    string
 	changes map[string]bool
-	// wait names why the carriage is not committed yet, such as a node report that cannot tell which Istio runs.
+	// wait names why the carriage is not committed whole yet, such as a node report that cannot tell which Istio runs.
 	wait string
+	// held names each changed path the wait keeps back, and none when the wait keeps back the whole carriage.
+	held []string
+}
+
+// landing is the part of the carriage a subscribe commits now: every change but the held ones, and none while the
+// wait keeps back the whole carriage.
+func (c carriage) landing() map[string]bool {
+	if c.wait != "" && len(c.held) == 0 {
+		return nil
+	}
+	landing := maps.Clone(c.changes)
+	for _, path := range c.held {
+		delete(landing, path)
+	}
+	return landing
+}
+
+// istiod runs Istio's control plane, and istioNodeAgents run its data plane on each node, which Istio supports only on
+// the control plane's release or an earlier one.
+const istiod = "istiod"
+
+var istioNodeAgents = []string{"istio-cni", "ztunnel"}
+
+// istioMove is the Istio images a release pins, istiod's among them, and whether its carriage changes any main holds.
+type istioMove struct {
+	pinned, istiod []components.Image
+	moves          bool
 }
 
 // releaseDue is the release's carriage, empty until every gateway serves its image list, which each kit release changes.
@@ -66,52 +94,172 @@ func (c convergence) releaseDue(ctx context.Context) (carriage, error) {
 	if err != nil || len(due.changes) == 0 {
 		return due, err
 	}
-	due.wait, err = c.istioStep(ctx, due)
-	return due, err
+	return c.istioStep(ctx, due)
 }
 
 // istioStep judges a carriage that changes the Istio main holds against the Istio the newest node report lists as
-// running, and names why the carriage waits while no report made since the newest server can tell.
-func (c convergence) istioStep(ctx context.Context, due carriage) (string, error) {
-	var pinned []components.Image
-	changes := false
+// running, names why the carriage waits while no report made since the newest server can tell, and holds Istio's node
+// agents back until istiod runs the release ready.
+func (c convergence) istioStep(ctx context.Context, due carriage) (carriage, error) {
+	move, err := c.istioMove(ctx, due)
+	if err != nil || !move.moves {
+		return due, err
+	}
+	if c.plane.ReadReport == nil {
+		due.wait = "the block reads no node report, so which Istio the cluster runs is unknown, and the release's component set is not committed"
+		return due, nil
+	}
+	since := newestServer(c.state)
+	read, err := c.plane.ReadReport(ctx, since)
+	if err != nil {
+		return due, err
+	}
+	if read == nil || read.At.Before(since) {
+		due.wait = "the cluster has sent no node report since its newest server was created at " + since.UTC().Format(time.RFC3339) +
+			", so which Istio it runs is unknown, and the release's component set is not committed"
+		return due, nil
+	}
+	running, err := report.Images(read.Body)
+	if err != nil {
+		due.wait = "the newest node report's image list cannot be read, so which Istio the cluster runs is unknown, and the release's component set is not committed: " + err.Error()
+		return due, nil
+	}
+	if due.wait, err = judgeIstio(running, move.pinned); err != nil || due.wait != "" {
+		return due, err
+	}
+	due.held, due.wait, err = c.holdNodeAgents(ctx, due, *read, move.istiod)
+	return due, err
+}
+
+// istioMove reads the Istio images due's release pins and whether due changes the tag of any image main holds for them.
+func (c convergence) istioMove(ctx context.Context, due carriage) (istioMove, error) {
+	var move istioMove
 	for _, m := range due.release.Components {
 		if !slices.Contains(components.IstioRunners, m.Name) {
 			continue
 		}
 		images, err := m.Images()
 		if err != nil {
-			return "", err
+			return istioMove{}, err
 		}
-		pinned = append(pinned, images...)
+		move.pinned = append(move.pinned, images...)
+		if m.Name == istiod {
+			move.istiod = images
+		}
 		held, err := c.req.gh.heldImages(ctx, due, m.Name)
 		if err != nil {
-			return "", err
+			return istioMove{}, err
 		}
-		changes = changes || slices.ContainsFunc(held, func(h components.Image) bool {
+		move.moves = move.moves || slices.ContainsFunc(held, func(h components.Image) bool {
 			return slices.ContainsFunc(images, func(i components.Image) bool { return i.Name == h.Name && i.Tag != h.Tag })
 		})
 	}
-	if !changes {
-		return "", nil
+	return move, nil
+}
+
+// holdNodeAgents names the node agents' changed files and why they wait while istiod does not run the release ready,
+// and none once it does, since Istio supports no data plane ahead of its control plane.
+func (c convergence) holdNodeAgents(ctx context.Context, due carriage, read report.Read, images []components.Image) ([]string, string, error) {
+	var held, names []string
+	for _, name := range istioNodeAgents {
+		if path := rollout.ComponentFile(name); due.changes[path] {
+			held, names = append(held, path), append(names, name)
+		}
 	}
-	if c.plane.ReadReport == nil {
-		return "the block reads no node report, so which Istio the cluster runs is unknown, and the release's component set is not committed", nil
+	if len(held) == 0 {
+		return nil, "", nil
 	}
-	since := newestServer(c.state)
-	read, err := c.plane.ReadReport(ctx, since)
+	reason, err := c.istiodReadiness(ctx, due, read, images)
+	if err != nil || reason == "" {
+		return nil, "", err
+	}
+	return held, fmt.Sprintf("Istio's node agents %s stay on the Istio the cluster runs until istiod runs the release's ready, since Istio supports no data plane ahead of its control plane: %s",
+		strings.Join(names, " and "), reason), nil
+}
+
+// istiodReadiness names why istiod does not run due's release ready yet, judging read only once main holds the
+// release's istiod, against when main's head was committed.
+func (c convergence) istiodReadiness(ctx context.Context, due carriage, read report.Read, images []components.Image) (string, error) {
+	if due.changes[rollout.ComponentFile(istiod)] {
+		return "main does not hold the release's istiod yet, so this subscribe commits it first", nil
+	}
+	gh := c.req.gh
+	committed, err := gh.Client.CommittedAt(ctx, gh.Repo.FullName(), due.head)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("reading when main's head %s of %s was committed: %w", due.head, gh.Repo.FullName(), err)
 	}
-	if read == nil || read.At.Before(since) {
-		return "the cluster has sent no node report since its newest server was created at " + since.UTC().Format(time.RFC3339) +
-			", so which Istio it runs is unknown, and the release's component set is not committed", nil
+	return istiodReady(read, images, committed), nil
+}
+
+// istiodReady names why read does not show istiod running images ready, and is empty once a report made after
+// committed lists istiod on images alone with its Application Synced, Healthy and its last sync Succeeded.
+func istiodReady(read report.Read, images []components.Image, committed time.Time) string {
+	if !read.At.After(committed) {
+		return fmt.Sprintf("the newest node report was made at %s, before or at the second main's head was committed at %s, so it cannot show istiod as main holds it",
+			read.At.UTC().Format(time.RFC3339), committed.UTC().Format(time.RFC3339))
 	}
 	running, err := report.Images(read.Body)
 	if err != nil {
-		return "the newest node report's image list cannot be read, so which Istio the cluster runs is unknown, and the release's component set is not committed: " + err.Error(), nil
+		return "the newest node report's image list cannot be read, so which istiod the cluster runs is unknown: " + err.Error()
 	}
-	return judgeIstio(running, pinned)
+	if wait := istiodImages(running, images); wait != "" {
+		return wait
+	}
+	return istiodApplication(read)
+}
+
+// istiodImages names an image of istiod's that running lists on another tag than images, or lists not at all.
+func istiodImages(running []report.ImageRef, images []components.Image) string {
+	for _, want := range images {
+		listed := false
+		for _, ref := range running {
+			name, tag, _ := controlplane.SplitReference(ref.Image)
+			if name != want.Name {
+				continue
+			}
+			if tag != want.Tag {
+				return fmt.Sprintf("the newest node report lists istiod's image %s, and the release runs %s:%s", ref.Image, want.Name, want.Tag)
+			}
+			listed = true
+		}
+		if !listed {
+			return fmt.Sprintf("the newest node report lists no istiod image %s, so whether istiod runs the release is unknown", want.Name)
+		}
+	}
+	return ""
+}
+
+// argoApplication is Argo CD's reading of one Application in a node report, with the phase of its last sync.
+type argoApplication struct {
+	Name, Health, Sync string
+	Operation          *struct{ Phase string } `json:"operation"`
+}
+
+// istiodApplication names why istiod's Application does not read Synced and Healthy with its last sync Succeeded.
+func istiodApplication(read report.Read) string {
+	var body struct {
+		ArgoCD struct {
+			Applications []argoApplication `json:"applications"`
+		} `json:"argocd"`
+	}
+	if err := json.Unmarshal(read.Body, &body); err != nil {
+		return "the newest node report cannot be read, so whether istiod runs ready is unknown: " + err.Error()
+	}
+	name := rollout.ApplicationPrefix + istiod
+	i := slices.IndexFunc(body.ArgoCD.Applications, func(a argoApplication) bool { return a.Name == name })
+	if i < 0 {
+		return "the newest node report lists no Application " + name + ", so whether istiod runs ready is unknown"
+	}
+	app := body.ArgoCD.Applications[i]
+	lastSync := "no sync yet"
+	if app.Operation != nil {
+		lastSync = "its last sync " + app.Operation.Phase
+	}
+	if app.Sync == "Synced" && app.Health == "Healthy" && lastSync == "its last sync Succeeded" {
+		return ""
+	}
+	return fmt.Sprintf("the Application %s reads %s and %s with %s, and istiod runs ready once it reads Synced and Healthy with its last sync Succeeded",
+		name, app.Sync, app.Health, lastSync)
 }
 
 // heldImages are the images of component name's manifest as main holds it at the carriage's head, none while main holds
@@ -164,19 +312,24 @@ func (g *githubAccess) rollOut(ctx context.Context, c carriage) error {
 	if err != nil {
 		return err
 	}
+	landing := c.landing()
 	changes := map[string]*string{}
 	for _, f := range files {
-		if c.changes[f.Path] {
+		if landing[f.Path] {
 			content := string(f.Bytes)
 			changes[f.Path] = &content
 		}
 	}
-	for path, written := range c.changes {
+	for path, written := range landing {
 		if !written {
 			changes[path] = nil
 		}
 	}
-	message := "Carry this release's component set to the cluster\n\n" + observe.GitHubSubscriptionTrailer(g.SubscriptionID())
+	message := "Carry this release's component set to the cluster"
+	if len(c.held) > 0 {
+		message = "Carry this release's component set to the cluster but Istio's node agents, which wait on istiod"
+	}
+	message += "\n\n" + observe.GitHubSubscriptionTrailer(g.SubscriptionID())
 	if _, err := g.Client.CommitChanges(ctx, g.Repo.FullName(), c.head, message, changes); err != nil {
 		return fmt.Errorf("committing the release's component set to %s: %w", g.Repo.FullName(), err)
 	}

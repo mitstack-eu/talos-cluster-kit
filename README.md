@@ -4065,26 +4065,38 @@ caProvider:
 
 ### How a SecretStore reaches OpenBao
 
-OpenBao, the secret store the hosting set runs, has three members. One is
-active and writes; the other two are standbys, which hold a read-only copy of
-its data and pass writes on to the active member. A Kubernetes Service is
-the stable address that sends each call to the pods it selects by label.
+OpenBao is the secret store that [the hosting set](#what-the-hosting-set-runs),
+the components a cluster that hosts apps runs, keeps on three members. One
+member is active and writes. The other two are standbys, which hold a
+read-only copy of its data. A Kubernetes Service is a stable address that
+sends each call to the pods it selects by label.
 
-The kit exports `components.OpenBaoActiveAddress`,
-`https://openbao-active.openbao.svc:8200`, for a block that renders a
-`SecretStore` to name as its `server`. The Service `openbao-active` behind it
-selects only the member labelled `openbao-active=true`, a label OpenBao
-moves to the new active member itself when the active one changes. The
-kit's setup Job and snapshot Job call the same address.
+A `SecretStore` is the External Secrets object that tells External Secrets,
+the controller that copies secrets between OpenBao and the cluster, where
+OpenBao is. The kit exports the Go constant `components.OpenBaoActiveAddress`
+for a block that renders a `SecretStore`, such as k3s-app-slice, to import
+and name as its `server`:
+
+```yaml
+provider:
+  vault:
+    server: https://openbao-active.openbao.svc:8200
+```
+
+The Service `openbao-active` at that address selects only the member labelled
+`openbao-active=true`. OpenBao moves that label itself when another member
+becomes active. The kit's [setup Job](#how-openbaos-policies-and-roles-are-kept)
+and [snapshot Job](#how-a-cluster-saves-its-etcd-and-openbao-snapshots) call
+the same address.
 
 The Service `openbao` spreads calls over all three members, so a store
-should not name it. External Secrets, the controller that copies secrets between OpenBao and the
-cluster, signs in for each sync and then revokes the token it signed in
-with. That revocation is a write. A standby that already knows the token
-tries the write itself, fails on its read-only copy, logs
-`failed to mark token as revoked` at error level, and passes the call on, so
-the token is still revoked. The line is harmless but reads as a fault, and
-naming the active member stops it.
+should not name it. With its login cache off, External Secrets signs in for
+each sync and then revokes the token it signed in with, and that revocation
+is a write. A standby can handle a revocation itself, and when it does, its
+write fails on its read-only copy and it logs
+`failed to mark token as revoked` at error level. OpenBao then forwards the
+call to the active member. Naming the active member keeps the call off the
+standbys, so the line does not appear.
 
 ### How a Postgres cluster backs up
 

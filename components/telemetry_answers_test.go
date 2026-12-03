@@ -1,0 +1,430 @@
+package components_test
+
+// The dashboards and alert rules the kit keeps for every Talos cluster, and the coded "Cluster answers" matching Grafana's export.
+
+import (
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v4"
+
+	"github.com/mitstack-eu/talos-cluster-kit/components"
+)
+
+const (
+	answersGroup        = "mitstack-cluster-answers"
+	exportedAnswersFile = "testdata/grafana-export/answers.json"
+	// ownAlertExcluded is the one rule allowed to differ: a stored rule counting ALERTS would count its own firing state and never resolve.
+	ownAlertExcluded = "Stack alert firing"
+)
+
+var (
+	dashboardFileName = regexp.MustCompile(`^[a-z0-9]+\.json$`)
+	ruleGroupFileName = regexp.MustCompile(`^(metrics|logs)/[a-z0-9-]+\.yaml$`)
+	alertName         = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
+	alertsSelector    = regexp.MustCompile(`ALERTS\{[^}]*`)
+	kindOfSourceType  = map[string]string{"prometheus": "metrics", "loki": "logs", "tempo": "traces"}
+	answersRuleKinds  = []string{"metrics", "logs"}
+)
+
+// exportedAnswers is a reduced copy of Grafana's export, holding only what the comparison reads.
+type exportedAnswers struct {
+	Panels []struct {
+		Title   string
+		Type    string
+		Queries []panelQuery
+	}
+	Rules struct {
+		Interval string
+		Rules    []exportedRule
+	}
+}
+
+type panelQuery struct{ Kind, Text string }
+
+type exportedRule struct {
+	Title, Kind, Query, Comparison, Pending, NoData string
+	Value                                           float64
+}
+
+type ruleGroup struct {
+	Name     string
+	Interval string
+	Rules    []rule
+}
+
+type rule struct {
+	Alert       string
+	Expr        string
+	For         string
+	Labels      map[string]string
+	Annotations map[string]string
+}
+
+type codedAnswers struct {
+	dashboard map[string]any
+	groups    map[string]ruleGroup
+}
+
+func TestTelemetryAnswers_MatchTheExportApartFromTheOwnAlertExcluded(t *testing.T) {
+	golden := readExportedAnswers(t)
+	require.Len(t, golden.Panels, 46, "the export's panels")
+	require.Len(t, golden.Rules.Rules, 12, "the export's rules")
+
+	differences := answersDifferences(golden, readCodedAnswers(t))
+
+	assert.Empty(t, differences, "the coded Cluster answers differs from the export")
+}
+
+func TestTelemetryAnswers_ComparisonNamesEachDrift(t *testing.T) {
+	cases := []struct {
+		name string
+		edit func(t *testing.T, coded *codedAnswers)
+		want string
+	}{
+		{
+			name: "a Stack alert firing whose query differs in more than its own alert name fails naming the rule",
+			edit: func(t *testing.T, coded *codedAnswers) {
+				r := ruleTitled(t, coded.groups["metrics"], ownAlertExcluded)
+				r.Expr = strings.Replace(r.Expr, `"NodeSilent"`, `"NodeDown"`, 1)
+			},
+			want: `rule "Stack alert firing" evaluates`,
+		},
+		{
+			name: "a panel whose query lost its cluster filter fails naming the panel",
+			edit: func(t *testing.T, coded *codedAnswers) {
+				target := asMaps(panelTitled(t, coded.dashboard, "Error log lines by service")["targets"])[0]
+				target["expr"] = strings.Replace(target["expr"].(string), ` | mitstack_subscription_id=~"$cluster"`, "", 1)
+			},
+			want: `panel "Error log lines by service" reads`,
+		},
+		{
+			name: "a log rule placed in the metrics group fails naming the rule and the kind its exported query reads",
+			edit: func(t *testing.T, coded *codedAnswers) {
+				logs, metrics := coded.groups["logs"], coded.groups["metrics"]
+				metrics.Rules = append(metrics.Rules, *ruleTitled(t, logs, "Error log burst"))
+				logs.Rules = slices.DeleteFunc(logs.Rules, func(r rule) bool { return r.Annotations["title"] == "Error log burst" })
+				coded.groups["logs"], coded.groups["metrics"] = logs, metrics
+			},
+			want: `rule "Error log burst" sits in the metrics group, but its exported query reads logs`,
+		},
+		{
+			name: "an admission probe rule that no longer fires when no line arrives fails naming the rule",
+			edit: func(t *testing.T, coded *codedAnswers) {
+				r := ruleTitled(t, coded.groups["logs"], "Admission probe went quiet")
+				r.Expr, _, _ = strings.Cut(r.Expr, " or absent_over_time")
+			},
+			want: `rule "Admission probe went quiet" evaluates`,
+		},
+		{
+			name: "a panel that names a data source by its id fails naming the panel",
+			edit: func(t *testing.T, coded *codedAnswers) {
+				panelTitled(t, coded.dashboard, "Pods stuck")["datasource"] = map[string]any{"type": "prometheus", "uid": "a1b2c3d4e5f6g7"}
+			},
+			want: `panel "Pods stuck" reads data source "a1b2c3d4e5f6g7", which is no data source variable`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			golden, coded := readExportedAnswers(t), readCodedAnswers(t)
+			tc.edit(t, &coded)
+
+			differences := answersDifferences(golden, coded)
+
+			assert.Contains(t, strings.Join(differences, "\n"), tc.want, "differences %q", differences)
+		})
+	}
+}
+
+func TestTelemetryDashboards_ReadEverySourceThroughADataSourceVariable(t *testing.T) {
+	names, err := fs.Glob(components.TelemetryDashboards(), "*")
+	require.NoError(t, err)
+	require.NotEmpty(t, names, "the kit's dashboards")
+
+	for _, name := range names {
+		assert.Regexp(t, dashboardFileName, name, "a dashboard's file name becomes part of its Grafana uid")
+		assert.Empty(t, sourceDifferences(readDashboard(t, name)), "dashboard %s", name)
+	}
+}
+
+func TestTelemetryRules_HoldOneNamedGroupPerFileUnderTheKindThatEvaluatesIt(t *testing.T) {
+	named := map[string]string{}
+
+	err := fs.WalkDir(components.TelemetryRules(), ".", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		require.Regexp(t, ruleGroupFileName, path)
+		group := readRuleGroup(t, path)
+		kind, _, _ := strings.Cut(path, "/")
+		assert.NotEmpty(t, group.Rules, "rule group %s", path)
+		assert.NotContains(t, named, kind+"/"+group.Name, "rule group %s repeats the name of %s", path, named[kind+"/"+group.Name])
+		named[kind+"/"+group.Name] = path
+		return nil
+	})
+
+	require.NoError(t, err)
+	assert.Contains(t, named, "metrics/mitstack-cluster", "the cluster rule group")
+}
+
+func answersDifferences(golden exportedAnswers, coded codedAnswers) []string {
+	return append(panelDifferences(golden, coded.dashboard), ruleDifferences(golden, coded.groups)...)
+}
+
+func panelDifferences(golden exportedAnswers, dashboard map[string]any) []string {
+	differences := sourceDifferences(dashboard)
+	kinds := dataSourceKinds(dashboard)
+	panels := panelsOf(dashboard)
+	if len(panels) != len(golden.Panels) {
+		differences = append(differences, fmt.Sprintf("the dashboard holds %d panels, want %d", len(panels), len(golden.Panels)))
+	}
+	coded := map[string]map[string]any{}
+	for _, panel := range panels {
+		coded[fmt.Sprint(panel["title"])] = panel
+	}
+	for _, want := range golden.Panels {
+		panel, found := coded[want.Title]
+		delete(coded, want.Title)
+		switch got := queriesOf(panel, kinds); {
+		case !found:
+			differences = append(differences, fmt.Sprintf("panel %q is missing", want.Title))
+		case panel["type"] != want.Type:
+			differences = append(differences, fmt.Sprintf("panel %q is a %v, want a %s", want.Title, panel["type"], want.Type))
+		case !slices.Equal(got, want.Queries):
+			differences = append(differences, fmt.Sprintf("panel %q reads %q, want %q", want.Title, got, want.Queries))
+		}
+	}
+	for _, title := range slices.Sorted(maps.Keys(coded)) {
+		differences = append(differences, fmt.Sprintf("panel %q is not in the export", title))
+	}
+	return differences
+}
+
+func ruleDifferences(golden exportedAnswers, groups map[string]ruleGroup) []string {
+	var differences []string
+	coded, kindOf := map[string]rule{}, map[string]string{}
+	for _, kind := range slices.Sorted(maps.Keys(groups)) {
+		group := groups[kind]
+		if group.Name != answersGroup || group.Interval != golden.Rules.Interval {
+			differences = append(differences, fmt.Sprintf("the %s group is %q every %s, want %q every %s", kind, group.Name, group.Interval, answersGroup, golden.Rules.Interval))
+		}
+		for _, r := range group.Rules {
+			coded[r.Annotations["title"]], kindOf[r.Annotations["title"]] = r, kind
+		}
+	}
+	for _, want := range golden.Rules.Rules {
+		got, found := coded[want.Title]
+		delete(coded, want.Title)
+		switch {
+		case !found:
+			differences = append(differences, fmt.Sprintf("rule %q is missing", want.Title))
+		case kindOf[want.Title] != want.Kind:
+			differences = append(differences, fmt.Sprintf("rule %q sits in the %s group, but its exported query reads %s", want.Title, kindOf[want.Title], want.Kind))
+		default:
+			differences = append(differences, ruleDifference(want, got)...)
+		}
+	}
+	for _, title := range slices.Sorted(maps.Keys(coded)) {
+		differences = append(differences, fmt.Sprintf("rule %q is not in the export", title))
+	}
+	return differences
+}
+
+func ruleDifference(want exportedRule, got rule) []string {
+	var differences []string
+	if expr, wantExpr := strings.TrimSpace(got.Expr), expectedExpr(want, got.Alert); expr != wantExpr {
+		differences = append(differences, fmt.Sprintf("rule %q evaluates %s, want %s", want.Title, expr, wantExpr))
+	}
+	if got.For != want.Pending {
+		differences = append(differences, fmt.Sprintf("rule %q waits %q before it fires, want %q", want.Title, got.For, want.Pending))
+	}
+	if !alertName.MatchString(got.Alert) {
+		differences = append(differences, fmt.Sprintf("rule %q is named %q, which is no CamelCase alert name", want.Title, got.Alert))
+	}
+	if len(got.Labels) != 0 || len(got.Annotations) != 2 || got.Annotations["summary"] == "" {
+		differences = append(differences, fmt.Sprintf("rule %q carries labels %v and annotations %v, want a title and a summary alone", want.Title, got.Labels, got.Annotations))
+	}
+	return differences
+}
+
+// Grafana's no-data state Alerting becomes an absent_over_time clause, because a count over no lines returns nothing and would never fire.
+func expectedExpr(want exportedRule, alert string) string {
+	query := want.Query
+	if want.Title == ownAlertExcluded {
+		query = alertsSelector.ReplaceAllStringFunc(query, func(selector string) string {
+			return fmt.Sprintf("%s, alertname!=%q", selector, alert)
+		})
+	}
+	expr := fmt.Sprintf("(%s) %s %s", query, want.Comparison, strconv.FormatFloat(want.Value, 'f', -1, 64))
+	if want.NoData == "Alerting" {
+		logRange, _ := strings.CutPrefix(want.Query, "sum(count_over_time(")
+		expr += " or absent_over_time(" + strings.TrimSuffix(logRange, "))") + ")"
+	}
+	return expr
+}
+
+func sourceDifferences(dashboard map[string]any) []string {
+	kinds := dataSourceKinds(dashboard)
+	var differences []string
+	check := func(owner string, node any) {
+		for _, uid := range dataSourceUIDs(node) {
+			if _, declared := kinds[uid]; !declared {
+				differences = append(differences, fmt.Sprintf("%s reads data source %q, which is no data source variable", owner, uid))
+			}
+		}
+	}
+	for _, panel := range panelsOf(dashboard) {
+		check(fmt.Sprintf("panel %q", panel["title"]), panel)
+	}
+	for _, variable := range variablesOf(dashboard) {
+		check(fmt.Sprintf("variable %q", variable["name"]), variable)
+	}
+	return differences
+}
+
+func dataSourceKinds(dashboard map[string]any) map[string]string {
+	kinds := map[string]string{}
+	for _, variable := range variablesOf(dashboard) {
+		if variable["type"] == "datasource" {
+			kinds[fmt.Sprintf("${%s}", variable["name"])] = kindOfSourceType[fmt.Sprint(variable["query"])]
+		}
+	}
+	return kinds
+}
+
+func dataSourceUIDs(node any) []string {
+	var uids []string
+	switch node := node.(type) {
+	case map[string]any:
+		for key, value := range node {
+			switch source := value.(type) {
+			case map[string]any:
+				if key == "datasource" {
+					uids = append(uids, fmt.Sprint(source["uid"]))
+					continue
+				}
+			case string:
+				if key == "datasource" {
+					uids = append(uids, source)
+					continue
+				}
+			}
+			uids = append(uids, dataSourceUIDs(value)...)
+		}
+	case []any:
+		for _, value := range node {
+			uids = append(uids, dataSourceUIDs(value)...)
+		}
+	}
+	slices.Sort(uids)
+	return uids
+}
+
+func queriesOf(panel map[string]any, kinds map[string]string) []panelQuery {
+	var queries []panelQuery
+	for _, target := range asMaps(panel["targets"]) {
+		source, _ := target["datasource"].(map[string]any)
+		if source == nil {
+			source, _ = panel["datasource"].(map[string]any)
+		}
+		text, _ := target["expr"].(string)
+		if text == "" {
+			text, _ = target["query"].(string)
+		}
+		queries = append(queries, panelQuery{Kind: kinds[fmt.Sprint(source["uid"])], Text: text})
+	}
+	return queries
+}
+
+// panelsOf is every panel of the dashboard, a collapsed row's own panels included.
+func panelsOf(dashboard map[string]any) []map[string]any {
+	var panels []map[string]any
+	for _, panel := range asMaps(dashboard["panels"]) {
+		panels = append(append(panels, panel), asMaps(panel["panels"])...)
+	}
+	return panels
+}
+
+func variablesOf(dashboard map[string]any) []map[string]any {
+	templating, _ := dashboard["templating"].(map[string]any)
+	return asMaps(templating["list"])
+}
+
+func asMaps(list any) []map[string]any {
+	entries, _ := list.([]any)
+	objects := make([]map[string]any, 0, len(entries))
+	for _, entry := range entries {
+		if object, ok := entry.(map[string]any); ok {
+			objects = append(objects, object)
+		}
+	}
+	return objects
+}
+
+func panelTitled(t *testing.T, dashboard map[string]any, title string) map[string]any {
+	t.Helper()
+	for _, panel := range panelsOf(dashboard) {
+		if panel["title"] == title {
+			return panel
+		}
+	}
+	require.FailNow(t, "no panel titled "+title)
+	return nil
+}
+
+func ruleTitled(t *testing.T, group ruleGroup, title string) *rule {
+	t.Helper()
+	for i := range group.Rules {
+		if group.Rules[i].Annotations["title"] == title {
+			return &group.Rules[i]
+		}
+	}
+	require.FailNow(t, "no rule titled "+title)
+	return nil
+}
+
+func readExportedAnswers(t *testing.T) exportedAnswers {
+	t.Helper()
+	raw, err := os.ReadFile(exportedAnswersFile)
+	require.NoError(t, err)
+	var golden exportedAnswers
+	require.NoError(t, json.Unmarshal(raw, &golden), "%s", exportedAnswersFile)
+	return golden
+}
+
+func readCodedAnswers(t *testing.T) codedAnswers {
+	t.Helper()
+	coded := codedAnswers{dashboard: readDashboard(t, "answers.json"), groups: map[string]ruleGroup{}}
+	for _, kind := range answersRuleKinds {
+		coded.groups[kind] = readRuleGroup(t, kind+"/answers.yaml")
+	}
+	return coded
+}
+
+func readDashboard(t *testing.T, name string) map[string]any {
+	t.Helper()
+	raw, err := fs.ReadFile(components.TelemetryDashboards(), name)
+	require.NoError(t, err)
+	var dashboard map[string]any
+	require.NoError(t, json.Unmarshal(raw, &dashboard), "dashboard %s", name)
+	return dashboard
+}
+
+func readRuleGroup(t *testing.T, path string) ruleGroup {
+	t.Helper()
+	raw, err := fs.ReadFile(components.TelemetryRules(), path)
+	require.NoError(t, err)
+	var group ruleGroup
+	require.NoError(t, yaml.Unmarshal(raw, &group), "rule group %s", path)
+	return group
+}

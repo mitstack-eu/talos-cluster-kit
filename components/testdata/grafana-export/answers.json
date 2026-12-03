@@ -1,0 +1,521 @@
+{
+  "panels": [
+    {
+      "title": "How to read this dashboard",
+      "type": "row",
+      "queries": []
+    },
+    {
+      "title": "Start here",
+      "type": "text",
+      "queries": []
+    },
+    {
+      "title": "Right now",
+      "type": "row",
+      "queries": []
+    },
+    {
+      "title": "Alerts to look at",
+      "type": "stat",
+      "queries": [
+        {
+          "kind": "metrics",
+          "text": "count(ALERTS{alertstate=\"firing\",alertname!=\"NodeSilent\",mitstack_subscription_id=~\"$cluster\"}) or 0 * count(k8s_node_condition_ready{mitstack_subscription_id=~\"$cluster\"})"
+        }
+      ]
+    },
+    {
+      "title": "Silent nodes",
+      "type": "stat",
+      "queries": [
+        {
+          "kind": "metrics",
+          "text": "count(ALERTS{alertstate=\"firing\",alertname=\"NodeSilent\",mitstack_subscription_id=~\"$cluster\"} and on(mitstack_subscription_id) count by (mitstack_subscription_id) (max_over_time(k8s_node_filesystem_capacity{mitstack_subscription_id=~\"$cluster\"}[24h]))) or 0 * count(k8s_node_condition_ready{mitstack_subscription_id=~\"$cluster\"} and on(mitstack_subscription_id) count by (mitstack_subscription_id) (max_over_time(k8s_node_filesystem_capacity{mitstack_subscription_id=~\"$cluster\"}[24h])))"
+        }
+      ]
+    },
+    {
+      "title": "Nodes not ready",
+      "type": "stat",
+      "queries": [
+        {
+          "kind": "metrics",
+          "text": "count((max_over_time(k8s_node_condition_ready{mitstack_subscription_id=~\"$cluster\"}[30m]) < 1) and k8s_node_condition_ready{mitstack_subscription_id=~\"$cluster\"}) or 0 * count(k8s_node_condition_ready{mitstack_subscription_id=~\"$cluster\"})"
+        }
+      ]
+    },
+    {
+      "title": "Pods stuck",
+      "type": "stat",
+      "queries": [
+        {
+          "kind": "metrics",
+          "text": "count((min_over_time(k8s_pod_phase{mitstack_subscription_id=~\"$cluster\"}[15m]) == 1 and max_over_time(k8s_pod_phase{mitstack_subscription_id=~\"$cluster\"}[15m]) == 1 and (k8s_pod_phase{mitstack_subscription_id=~\"$cluster\"} offset 15m == 1) and k8s_pod_phase{mitstack_subscription_id=~\"$cluster\"}) or (min_over_time(k8s_pod_phase{mitstack_subscription_id=~\"$cluster\"}[15m]) == 5 and (k8s_pod_phase{mitstack_subscription_id=~\"$cluster\"} offset 15m == 5) and k8s_pod_phase{mitstack_subscription_id=~\"$cluster\"})) or 0 * count(k8s_node_condition_ready{mitstack_subscription_id=~\"$cluster\"})"
+        }
+      ]
+    },
+    {
+      "title": "Jobs that keep failing",
+      "type": "stat",
+      "queries": [
+        {
+          "kind": "logs",
+          "text": "count(sum by (ns, job) (count_over_time({service_name=~\"unknown_service|kubernetes-events\"} | event_domain=\"k8s\" | mitstack_subscription_id=~\"$cluster\" | json watch=\"type\" | watch != \"DELETED\" | json reason=\"object.reason\", ns=\"object.regarding.namespace\", obj=\"object.regarding.name\" | reason=\"BackoffLimitExceeded\" | label_format job=`{{regexReplaceAll \"-[0-9]+$\" .obj \"\"}}` [90m]))) or 0 * count(sum by (service_name) (count_over_time({service_name=~\"unknown_service|kubernetes-events\"} | event_domain=\"k8s\" | mitstack_subscription_id=~\"$cluster\" | json watch=\"type\" | watch != \"DELETED\" [90m])))"
+        }
+      ]
+    },
+    {
+      "title": "Last sign of life",
+      "type": "stat",
+      "queries": [
+        {
+          "kind": "metrics",
+          "text": "max(time() - max by (mitstack_subscription_id) (max_over_time(timestamp(k8s_node_condition_ready{mitstack_subscription_id=~\"$cluster\"})[6h:30s]))) and on() count(k8s_node_condition_ready)"
+        }
+      ]
+    },
+    {
+      "title": "Error log lines by service",
+      "type": "timeseries",
+      "queries": [
+        {
+          "kind": "logs",
+          "text": "sum by (service_name) (count_over_time({k8s_namespace_name=~\".+\"} | mitstack_subscription_id=~\"$cluster\" | detected_level=~\"error|fatal|critical\" [$__auto]))"
+        }
+      ]
+    },
+    {
+      "title": "From a failed request to its trace and its lines",
+      "type": "row",
+      "queries": []
+    },
+    {
+      "title": "Failed requests in the logs, with their trace",
+      "type": "table",
+      "queries": [
+        {
+          "kind": "logs",
+          "text": "{k8s_namespace_name=~\".+\"} |= \"trace_id\" | mitstack_subscription_id=~\"$cluster\" | json | __error__=\"\" | status >= 400"
+        }
+      ]
+    },
+    {
+      "title": "Failed requests in the traces, with their log lines",
+      "type": "table",
+      "queries": [
+        {
+          "kind": "traces",
+          "text": "{ span.http.response.status_code >= 400 }"
+        }
+      ]
+    },
+    {
+      "title": "Why does a pod not start?",
+      "type": "row",
+      "queries": []
+    },
+    {
+      "title": "Warning events by reason",
+      "type": "timeseries",
+      "queries": [
+        {
+          "kind": "logs",
+          "text": "sum by (reason) (count_over_time({service_name=~\"unknown_service|kubernetes-events\"} | event_domain=\"k8s\" | mitstack_subscription_id=~\"$cluster\" | json watch=\"type\" | watch != \"DELETED\" | json type=\"object.type\", reason=\"object.reason\" | type=\"Warning\" [$__auto]))"
+        }
+      ]
+    },
+    {
+      "title": "Pods not running, by name",
+      "type": "table",
+      "queries": [
+        {
+          "kind": "metrics",
+          "text": "max by (k8s_namespace_name, k8s_pod_name, k8s_node_name) (k8s_pod_phase{mitstack_subscription_id=~\"$cluster\"} != 2 and k8s_pod_phase{mitstack_subscription_id=~\"$cluster\"} != 3)"
+        }
+      ]
+    },
+    {
+      "title": "Jobs that keep failing, by name",
+      "type": "timeseries",
+      "queries": [
+        {
+          "kind": "logs",
+          "text": "sum by (ns, job) (count_over_time({service_name=~\"unknown_service|kubernetes-events\"} | event_domain=\"k8s\" | mitstack_subscription_id=~\"$cluster\" | json watch=\"type\" | watch != \"DELETED\" | json reason=\"object.reason\", ns=\"object.regarding.namespace\", obj=\"object.regarding.name\" | reason=\"BackoffLimitExceeded\" | label_format job=`{{regexReplaceAll \"-[0-9]+$\" .obj \"\"}}` [$__auto]))"
+        }
+      ]
+    },
+    {
+      "title": "Warning events outside the admission probe",
+      "type": "logs",
+      "queries": [
+        {
+          "kind": "logs",
+          "text": "{service_name=~\"unknown_service|kubernetes-events\"} | event_domain=\"k8s\" | mitstack_subscription_id=~\"$cluster\" | json watch=\"type\" | watch != \"DELETED\" | json type=\"object.type\", reason=\"object.reason\", note=\"object.note\", ns=\"object.regarding.namespace\", obj=\"object.regarding.name\" | type=\"Warning\" | note !~ \".*mitstack-admission-probe/.*\" | line_format \"{{.ns}}/{{.obj}} {{.reason}}: {{.note}}\""
+        }
+      ]
+    },
+    {
+      "title": "1. Talos and Kubernetes control plane",
+      "type": "row",
+      "queries": []
+    },
+    {
+      "title": "Node state over time",
+      "type": "state-timeline",
+      "queries": [
+        {
+          "kind": "metrics",
+          "text": "k8s_node_condition_ready{mitstack_subscription_id=~\"$cluster\"}"
+        }
+      ]
+    },
+    {
+      "title": "Control plane error lines",
+      "type": "timeseries",
+      "queries": [
+        {
+          "kind": "logs",
+          "text": "sum by (service_name) (count_over_time({service_name=~\"kube-apiserver|kube-controller-manager\"} | mitstack_subscription_id=~\"$cluster\" | detected_level=\"error\" [$__auto]))"
+        }
+      ]
+    },
+    {
+      "title": "2. OpenBao",
+      "type": "row",
+      "queries": []
+    },
+    {
+      "title": "Unsealed per replica",
+      "type": "state-timeline",
+      "queries": [
+        {
+          "kind": "metrics",
+          "text": "vault_core_unsealed{mitstack_subscription_id=~\"$cluster\"}"
+        }
+      ]
+    },
+    {
+      "title": "OpenBao error lines",
+      "type": "timeseries",
+      "queries": [
+        {
+          "kind": "logs",
+          "text": "sum(count_over_time({service_name=\"openbao\"} | mitstack_subscription_id=~\"$cluster\" | detected_level=\"error\" [$__auto]))"
+        }
+      ]
+    },
+    {
+      "title": "Leader changes",
+      "type": "timeseries",
+      "queries": [
+        {
+          "kind": "logs",
+          "text": "sum(count_over_time({service_name=\"openbao\"} | mitstack_subscription_id=~\"$cluster\" |~ \"(?i)entering leader|leader lost|election|stepping down\" [$__auto]))"
+        }
+      ]
+    },
+    {
+      "title": "Token and lease errors",
+      "type": "timeseries",
+      "queries": [
+        {
+          "kind": "logs",
+          "text": "sum(count_over_time({service_name=\"openbao\"} | mitstack_subscription_id=~\"$cluster\" |~ \"(?i)revok|renew|lease|expir\" | detected_level=~\"error|warn\" [$__auto]))"
+        }
+      ]
+    },
+    {
+      "title": "3. Kyverno (the policies that refuse unsafe pods)",
+      "type": "row",
+      "queries": []
+    },
+    {
+      "title": "Policy violations by policy",
+      "type": "timeseries",
+      "queries": [
+        {
+          "kind": "logs",
+          "text": "sum by (policy, action) (count_over_time({service_name=~\"unknown_service|kubernetes-events\"} | event_domain=\"k8s\" | mitstack_subscription_id=~\"$cluster\" | json watch=\"type\" | watch != \"DELETED\" | json reason=\"object.reason\", policy=\"object.related.name\", action=\"object.action\" | reason=\"PolicyViolation\" [$__auto]))"
+        }
+      ]
+    },
+    {
+      "title": "Refusals by namespace",
+      "type": "timeseries",
+      "queries": [
+        {
+          "kind": "logs",
+          "text": "sum by (target) (count_over_time({service_name=~\"unknown_service|kubernetes-events\"} | event_domain=\"k8s\" | mitstack_subscription_id=~\"$cluster\" | json watch=\"type\" | watch != \"DELETED\" | json reason=\"object.reason\", note=\"object.note\" | reason=\"PolicyViolation\" | line_format \"{{.note}}\" | regexp \"^\\\\S+ (?P<target>[^/: ]+)/\" [$__auto]))"
+        }
+      ]
+    },
+    {
+      "title": "Kyverno restarts",
+      "type": "timeseries",
+      "queries": [
+        {
+          "kind": "metrics",
+          "text": "sum by (k8s_pod_name) (increase(k8s_container_restarts{k8s_namespace_name=\"kyverno\",mitstack_subscription_id=~\"$cluster\"}[10m])) > 0"
+        }
+      ]
+    },
+    {
+      "title": "Kyverno error lines",
+      "type": "timeseries",
+      "queries": [
+        {
+          "kind": "logs",
+          "text": "sum by (service_name) (count_over_time({k8s_namespace_name=\"kyverno\"} | mitstack_subscription_id=~\"$cluster\" | detected_level=\"error\" [$__auto]))"
+        }
+      ]
+    },
+    {
+      "title": "4. Databases and connections between services",
+      "type": "row",
+      "queries": []
+    },
+    {
+      "title": "Instance connectivity errors",
+      "type": "timeseries",
+      "queries": [
+        {
+          "kind": "logs",
+          "text": "sum(count_over_time({service_name=\"postgres\"} | mitstack_subscription_id=~\"$cluster\" |= \"Instance connectivity error\" [$__auto]))"
+        }
+      ]
+    },
+    {
+      "title": "Archiving and backup lines by level",
+      "type": "timeseries",
+      "queries": [
+        {
+          "kind": "logs",
+          "text": "sum by (service_name, detected_level) (count_over_time({service_name=~\"postgres|plugin-barman-cloud|barman-cloud\"} | mitstack_subscription_id=~\"$cluster\" |~ \"(?i)archiv|backup\" [$__auto]))"
+        }
+      ]
+    },
+    {
+      "title": "Failover and switchover lines",
+      "type": "timeseries",
+      "queries": [
+        {
+          "kind": "logs",
+          "text": "sum(count_over_time({service_name=\"postgres\"} | mitstack_subscription_id=~\"$cluster\" |~ \"(?i)failover|switchover|promot\" [$__auto]))"
+        }
+      ]
+    },
+    {
+      "title": "Connection errors by the pod that called (top 10)",
+      "type": "timeseries",
+      "queries": [
+        {
+          "kind": "logs",
+          "text": "topk(10, sum by (src) (count_over_time({service_name=\"istio-proxy\"} | mitstack_subscription_id=~\"$cluster\" | detected_level=\"error\" | regexp `src.workload=\"(?P<src>[^\"]+)\"` [$__auto])))"
+        }
+      ]
+    },
+    {
+      "title": "Database pod restarts",
+      "type": "timeseries",
+      "queries": [
+        {
+          "kind": "metrics",
+          "text": "sum by (k8s_pod_name) (increase(k8s_container_restarts{k8s_pod_name=~\"postgres-.*\",mitstack_subscription_id=~\"$cluster\"}[10m])) > 0"
+        }
+      ]
+    },
+    {
+      "title": "5. Delivery and telemetry",
+      "type": "row",
+      "queries": []
+    },
+    {
+      "title": "Container restarts by namespace",
+      "type": "timeseries",
+      "queries": [
+        {
+          "kind": "metrics",
+          "text": "sum by (k8s_namespace_name) (increase(k8s_container_restarts{mitstack_subscription_id=~\"$cluster\"}[10m])) > 0"
+        }
+      ]
+    },
+    {
+      "title": "Argo CD apps out of step",
+      "type": "stat",
+      "queries": [
+        {
+          "kind": "metrics",
+          "text": "count((argocd_app_info{sync_status!=\"Synced\",mitstack_subscription_id=~\"$cluster\"} or argocd_app_info{health_status!=\"Healthy\",mitstack_subscription_id=~\"$cluster\"}) and (argocd_app_info{sync_status!=\"Synced\",mitstack_subscription_id=~\"$cluster\"} offset 15m or argocd_app_info{health_status!=\"Healthy\",mitstack_subscription_id=~\"$cluster\"} offset 15m)) or 0 * count(k8s_node_condition_ready{mitstack_subscription_id=~\"$cluster\"})"
+        }
+      ]
+    },
+    {
+      "title": "Which apps are out of step",
+      "type": "table",
+      "queries": [
+        {
+          "kind": "metrics",
+          "text": "max by (name, sync_status, health_status) (argocd_app_info{sync_status!=\"Synced\",mitstack_subscription_id=~\"$cluster\"} or argocd_app_info{health_status!=\"Healthy\",mitstack_subscription_id=~\"$cluster\"})"
+        }
+      ]
+    },
+    {
+      "title": "mitstack API failing to send telemetry",
+      "type": "timeseries",
+      "queries": [
+        {
+          "kind": "logs",
+          "text": "sum(count_over_time({service_name=\"api\"} | mitstack_subscription_id=~\"$cluster\" |= \"telemetry export failed\" [$__auto]))"
+        }
+      ]
+    },
+    {
+      "title": "What this dashboard cannot answer yet",
+      "type": "row",
+      "queries": []
+    },
+    {
+      "title": "Not collected",
+      "type": "text",
+      "queries": []
+    },
+    {
+      "title": "Disk used per node",
+      "type": "timeseries",
+      "queries": [
+        {
+          "kind": "metrics",
+          "text": "100 * max by (k8s_node_name) (k8s_node_filesystem_usage{mitstack_subscription_id=~\"$cluster\"}) / max by (k8s_node_name) (k8s_node_filesystem_capacity{mitstack_subscription_id=~\"$cluster\"})"
+        }
+      ]
+    },
+    {
+      "title": "Requests in the chosen time",
+      "type": "stat",
+      "queries": [
+        {
+          "kind": "logs",
+          "text": "sum(count_over_time({k8s_namespace_name=~\".+\"} |= \"trace_id\" | mitstack_subscription_id=~\"$cluster\" | json | __error__=\"\" [$__range]))"
+        },
+        {
+          "kind": "logs",
+          "text": "sum(count_over_time({k8s_namespace_name=~\".+\"} |= \"trace_id\" | mitstack_subscription_id=~\"$cluster\" | json | __error__=\"\" | status >= 400 [$__range])) or 0 * sum(count_over_time({k8s_namespace_name=~\".+\"} |= \"trace_id\" | mitstack_subscription_id=~\"$cluster\" | json | __error__=\"\" [$__range]))"
+        }
+      ]
+    }
+  ],
+  "rules": {
+    "interval": "5m",
+    "rules": [
+      {
+        "title": "Stack alert firing",
+        "kind": "metrics",
+        "query": "count by (alertname) (ALERTS{alertstate=\"firing\", alertname!=\"NodeSilent\"})",
+        "comparison": ">",
+        "value": 0,
+        "pending": "5m",
+        "noData": "OK"
+      },
+      {
+        "title": "Node not Ready",
+        "kind": "metrics",
+        "query": "min by (k8s_node_name) (k8s_node_condition_ready)",
+        "comparison": "<",
+        "value": 1,
+        "pending": "5m",
+        "noData": "OK"
+      },
+      {
+        "title": "Pod stuck Pending or Unknown",
+        "kind": "metrics",
+        "query": "count by (k8s_namespace_name, k8s_pod_name) (k8s_pod_phase == 1 or k8s_pod_phase == 5)",
+        "comparison": ">",
+        "value": 0,
+        "pending": "15m",
+        "noData": "OK"
+      },
+      {
+        "title": "Container restarting",
+        "kind": "metrics",
+        "query": "sum by (k8s_namespace_name, k8s_pod_name) (delta(k8s_container_restarts[30m]))",
+        "comparison": ">",
+        "value": 2,
+        "pending": "5m",
+        "noData": "OK"
+      },
+      {
+        "title": "Workload below its desired size",
+        "kind": "metrics",
+        "query": "(k8s_deployment_desired - k8s_deployment_available > 0) or (k8s_statefulset_desired_pods - k8s_statefulset_ready_pods > 0)",
+        "comparison": ">",
+        "value": 0,
+        "pending": "15m",
+        "noData": "OK"
+      },
+      {
+        "title": "Kyverno refused a real resource",
+        "kind": "logs",
+        "query": "sum by (policy) (count_over_time({service_name=\"unknown_service\"} | event_domain=\"k8s\" | json reason=\"object.reason\", note=\"object.note\", policy=\"object.related.name\" | reason=\"PolicyViolation\" | note !~ \".*mitstack-admission-probe/.*\" [10m]))",
+        "comparison": ">",
+        "value": 0,
+        "pending": "",
+        "noData": "OK"
+      },
+      {
+        "title": "Admission probe went quiet",
+        "kind": "logs",
+        "query": "sum(count_over_time({service_name=\"unknown_service\"} | event_domain=\"k8s\" | json reason=\"object.reason\", note=\"object.note\" | reason=\"PolicyViolation\" | note =~ \".*mitstack-admission-probe/.*\" [15m]))",
+        "comparison": "<",
+        "value": 1,
+        "pending": "10m",
+        "noData": "Alerting"
+      },
+      {
+        "title": "Warning events piling up",
+        "kind": "logs",
+        "query": "sum by (reason) (count_over_time({service_name=\"unknown_service\"} | event_domain=\"k8s\" | json type=\"object.type\", reason=\"object.reason\" | type=\"Warning\" | reason!=\"PolicyViolation\" [10m]))",
+        "comparison": ">",
+        "value": 5,
+        "pending": "5m",
+        "noData": "OK"
+      },
+      {
+        "title": "Error log burst",
+        "kind": "logs",
+        "query": "sum by (service_name) (count_over_time({k8s_namespace_name=~\".+\"} | detected_level=~\"error|fatal|critical\" [10m]))",
+        "comparison": ">",
+        "value": 300,
+        "pending": "5m",
+        "noData": "OK"
+      },
+      {
+        "title": "OpenBao denied logins",
+        "kind": "logs",
+        "query": "sum(count_over_time({service_name=\"openbao\"} |~ \"(?i)permission denied|code=403|login failed|invalid credentials|invalid role\" [10m]))",
+        "comparison": ">",
+        "value": 20,
+        "pending": "",
+        "noData": "OK"
+      },
+      {
+        "title": "Postgres failover or switchover",
+        "kind": "logs",
+        "query": "sum(count_over_time({service_name=\"postgres\"} |~ \"(?i)failover|switchover|promot\" [10m]))",
+        "comparison": ">",
+        "value": 0,
+        "pending": "",
+        "noData": "OK"
+      },
+      {
+        "title": "Backup or WAL archiving error",
+        "kind": "logs",
+        "query": "sum by (service_name) (count_over_time({service_name=~\"postgres|plugin-barman-cloud|barman-cloud\"} |~ \"(?i)archiv|backup\" | detected_level=~\"error|fatal\" [15m]))",
+        "comparison": ">",
+        "value": 0,
+        "pending": "",
+        "noData": "OK"
+      }
+    ]
+  }
+}

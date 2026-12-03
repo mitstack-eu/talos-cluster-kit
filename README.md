@@ -2444,6 +2444,15 @@ wave annotation. Kubernetes adds a role's rights to a controller a moment after
 the role exists, and the policy can arrive inside that moment. So the order
 narrows that window but cannot close it.
 
+Kit releases 0.173.0 to 0.182.0 carried the same policy and gave its rights
+only through the roles `mitstack-kyverno-database-peers` and
+`mitstack-kyverno-database-reports`, in
+`components/mesh/database-peers-access.yaml`. Argo CD applies that file and
+`components/admission/policies/mitstack-generate-database-peers.yaml` in no
+set order. A cluster upgraded from one of those releases already holds the
+older roles, so Kyverno keeps its rights whichever file Argo CD applies first.
+The cluster keeps those roles until the release that removes them.
+
 | Part | What it does | File |
 |---|---|---|
 | Istio's four charts | Run istiod, the CNI agent and ztunnel in `istio-system`, a namespace at the privileged Pod Security level | `components/istio/` |
@@ -2455,7 +2464,7 @@ narrows that window but cannot close it.
 | `mitstack-database-peers-<cluster>` | The AuthorizationPolicy the Kyverno policy `mitstack-generate-database-peers` writes in each database's namespace for its CloudNativePG Cluster. It admits that Cluster's own instances, which run under the service account named after the Cluster, to 8000 of each other, since an instance calls its siblings' instance managers there. The instances of another database stay refused | `components/admission/policies/mitstack-generate-database-peers.yaml` |
 | `mitstack-kyverno-generate-database-peers` | A ClusterRole whose rights Kubernetes adds to Kyverno's background controller, the part of Kyverno that writes what a generating policy generates. It lets that controller write the AuthorizationPolicies above and read CloudNativePG Clusters. It comes before the policy, in the policy's file and in wave -1, as the paragraph above the table explains | `components/admission/policies/mitstack-generate-database-peers.yaml` |
 | `mitstack-kyverno-report-database-peers` | A ClusterRole whose rights Kubernetes adds to Kyverno's reports controller. It lets that controller read CloudNativePG Clusters, since Kyverno marks a generating policy ready only once that controller may read what the policy matches. It also comes before the policy, in the policy's file and in wave -1, as the paragraph above the table explains | `components/admission/policies/mitstack-generate-database-peers.yaml` |
-| `mitstack-kyverno-database-peers` and `mitstack-kyverno-database-reports` | The same rights as the two roles above, in a manifest of their own that a node applies after the policy. Kit releases 0.173.0 to 0.182.0 carried the policy and gave its rights through these two roles alone. Argo CD applies `components/mesh/database-peers-access.yaml` and `components/admission/policies/mitstack-generate-database-peers.yaml` in no set order. A cluster upgraded from one of those releases already holds the roles in `components/mesh/database-peers-access.yaml`, so Kyverno keeps its rights whichever file Argo CD applies first. The cluster keeps those old roles until the release that removes them, which MIT-7182 tracks. The kit keeps this manifest, since removing it would change the `TalosName` of every manifest after it. A `TalosName` is the numbered name each manifest carries, such as `60-mitstack-database-peers-access`, and a node applies manifests in the order of those numbers | `components/mesh/database-peers-access.yaml` |
+| `mitstack-kyverno-database-peers` and `mitstack-kyverno-database-reports` | The same rights as the two roles above, in a manifest of their own that a node applies after the policy. Upgraded clusters hold them from earlier releases, as the paragraph above the table explains. The kit keeps this manifest, since removing it would change the `TalosName` of every manifest after it. A `TalosName` is the numbered name each manifest carries, such as `60-mitstack-database-peers-access`, and a node applies manifests in the order of those numbers | `components/mesh/database-peers-access.yaml` |
 | Argo CD's mesh policies | Admit port 15008 between the same Argo CD pods the chart's own network policies admit | `components/mesh/argocd.yaml` |
 | The mesh probe's target | A pod in namespace `mitstack-mesh-probe` that answers on port 8080, which the node report and its outside probe call, as [the next section](#how-the-node-report-shows-the-mesh-refusing-a-call) explains | `components/mesh/probe.yaml` |
 
@@ -4320,13 +4329,15 @@ closed while it is missing. The served ones are of four kinds:
 - `mitstack-ambient-probes` holds only a probe's own objects, which nothing
   else needs.
 - The manifests `mitstack-generate-database-peers` and
-  `mitstack-database-peers-access` only admit a database's own instances to
-  each other on 8000. The manifest `mitstack-generate-database-peers` holds
-  the Kyverno policy of that name and, ahead of it, the roles
+  `mitstack-database-peers-access` together only open a way in. The manifest
+  `mitstack-generate-database-peers` holds the Kyverno policy of that name,
+  whose peer policies admit a database's own instances to each other on 8000.
+  Ahead of the policy it holds the roles
   `mitstack-kyverno-generate-database-peers` and
-  `mitstack-kyverno-report-database-peers`. The manifest
-  `mitstack-database-peers-access` holds the roles
-  `mitstack-kyverno-database-peers` and `mitstack-kyverno-database-reports`.
+  `mitstack-kyverno-report-database-peers`, which give Kyverno the rights to
+  write those peer policies. The manifest `mitstack-database-peers-access`
+  admits nothing itself. It holds only the roles `mitstack-kyverno-database-peers`
+  and `mitstack-kyverno-database-reports`, which give Kyverno the same rights.
   Until the manifest `mitstack-generate-database-peers` is applied, no peer
   policy is written, and the inline `mitstack-database-instance-callers`
   keeps those calls refused.

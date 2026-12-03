@@ -25,17 +25,13 @@ func (b backupBucket) bound() bool {
 	return b != backupBucket{}
 }
 
-// readBackupBucket reads the backup bucket d binds, refusing one the snapshot Jobs could not use: one on a cluster that
-// hosts no platform, since only a hosting cluster takes snapshots, and one missing an output. The Jobs lease the
+// readBackupBucket reads the backup bucket d binds, refusing one the snapshot Jobs could not use. A cluster that hosts no
+// platform takes no snapshot, so it ignores the bucket the engine binds to its optional requirement. The Jobs lease the
 // bucket's key for each run, so the key d hands over is never read.
 func readBackupBucket(d contract.Desired, hosting bool) (backupBucket, error) {
 	outputs, bound := d.Bindings[backupBucketRequirement]
-	if !bound {
+	if !bound || !hosting {
 		return backupBucket{}, nil
-	}
-	if !hosting {
-		return backupBucket{}, handler.Refuse(refusedBackupBucket, "the request binds the %q requirement, and only a cluster that hosts "+
-			"the platform takes snapshots, so no other needs a backup bucket", backupBucketRequirement)
 	}
 	b := backupBucket{bucket: outputs["bucket"], region: outputs["bucketRegion"], endpoint: outputs["bucketEndpoint"]}
 	bucketErr, regionErr, endpointErr := components.CheckBucket(b.bucket, b.region, b.endpoint)

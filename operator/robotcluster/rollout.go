@@ -234,31 +234,18 @@ func istiodImages(running []report.ImageRef, images []components.Image) string {
 	return ""
 }
 
-// argoApplication is Argo CD's reading of one Application in a node report, with the phase of its last sync.
-type argoApplication struct {
-	Name      string                  `json:"name"`
-	Health    string                  `json:"health"`
-	Sync      string                  `json:"sync"`
-	Revision  string                  `json:"revision"`
-	Operation *struct{ Phase string } `json:"operation"`
-}
-
 // istiodApp is istiod's Application as read reports it, or why it cannot be read.
-func istiodApp(read report.Read) (argoApplication, string) {
-	var body struct {
-		ArgoCD struct {
-			Applications []argoApplication `json:"applications"`
-		} `json:"argocd"`
-	}
-	if err := json.Unmarshal(read.Body, &body); err != nil {
-		return argoApplication{}, "the newest node report cannot be read, so whether istiod runs ready is unknown: " + err.Error()
+func istiodApp(read report.Read) (report.Application, string) {
+	apps, err := read.Applications()
+	if err != nil {
+		return report.Application{}, err.Error() + ", so whether istiod runs ready is unknown"
 	}
 	name := rollout.ApplicationPrefix + istiod
-	i := slices.IndexFunc(body.ArgoCD.Applications, func(a argoApplication) bool { return a.Name == name })
+	i := slices.IndexFunc(apps, func(a report.Application) bool { return a.Name == name })
 	if i < 0 {
-		return argoApplication{}, "the newest node report lists no Application " + name + ", so whether istiod runs ready is unknown"
+		return report.Application{}, "the newest node report lists no Application " + name + ", so whether istiod runs ready is unknown"
 	}
-	return body.ArgoCD.Applications[i], ""
+	return apps[i], ""
 }
 
 // istiodRevision names why istiod's Application has not synced head, and is empty once it has, since a health read on
@@ -281,16 +268,15 @@ func istiodApplication(read report.Read) string {
 	if unknown != "" {
 		return unknown
 	}
-	name := app.Name
-	lastSync := "no sync yet"
-	if app.Operation != nil {
-		lastSync = "its last sync " + app.Operation.Phase
-	}
-	if app.Sync == "Synced" && app.Health == "Healthy" && lastSync == "its last sync Succeeded" {
+	if app.Sync == "Synced" && app.Health == "Healthy" && app.LastSync == "Succeeded" {
 		return ""
 	}
+	lastSync := "no sync yet"
+	if app.LastSync != "" {
+		lastSync = "its last sync " + app.LastSync
+	}
 	return fmt.Sprintf("the Application %s reads %s and %s with %s, and istiod runs ready once it reads Synced and Healthy with its last sync Succeeded",
-		name, app.Sync, app.Health, lastSync)
+		app.Name, app.Sync, app.Health, lastSync)
 }
 
 // heldImages are the images of component name's manifest as main holds it at the carriage's head, none while main holds

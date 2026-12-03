@@ -114,8 +114,8 @@ func (c convergence) istioStep(ctx context.Context, due carriage) (string, error
 	return judgeIstio(running, pinned)
 }
 
-// heldImages are the images of component name's manifest as main holds it, none while main holds no manifest of it or
-// the carriage leaves it as main holds it.
+// heldImages are the images of component name's manifest as main holds it at the carriage's head, none while main holds
+// no manifest of it or the carriage leaves it as main holds it.
 func (g *githubAccess) heldImages(ctx context.Context, due carriage, name string) ([]components.Image, error) {
 	path := rollout.ComponentFile(name)
 	if !due.changes[path] {
@@ -128,12 +128,12 @@ func (g *githubAccess) heldImages(ctx context.Context, due carriage, name string
 	if _, ok := held[path]; !ok {
 		return nil, nil
 	}
-	content, found, err := g.readFile(ctx, path)
+	content, found, err := g.readFileAt(ctx, path, due.head)
 	if err != nil {
 		return nil, err
 	}
 	if !found {
-		return nil, fmt.Errorf("%s in %s is listed on main and cannot be read", path, g.Repo.FullName())
+		return nil, fmt.Errorf("%s in %s is listed at %s and cannot be read", path, g.Repo.FullName(), due.head)
 	}
 	return components.Manifest{Name: "main " + name, Bytes: []byte(content)}.Images()
 }

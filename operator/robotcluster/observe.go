@@ -357,11 +357,14 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 			}
 		}
 	}
-	left, refuses, err := k.stepLeft(ctx, d, st, installing, repo, p.Runners)
+	left, refuses, wait, err := k.stepLeft(ctx, d, st, installing, repo, p.Runners)
 	if errors.Is(err, robot.ErrRateLimited) {
 		problems = append(problems, robotLimitDetail)
 	} else if err != nil {
 		return contract.Observation{}, err
+	}
+	if wait != "" {
+		problems = append(problems, wait)
 	}
 	if len(problems) > 0 || left != "" {
 		outputs, gap := enrolment(st, repo)
@@ -478,12 +481,13 @@ func readRelease(ctx context.Context, d contract.Desired, p controlplane.Plane, 
 
 // stepLeft names the step a subscribe sent now would take, or the refusal it would answer and whether it is one, read
 // from what Hetzner, Robot and GitHub hold, and is empty when none is left, so the engine re-drives subscribe once the
-// step in flight has finished and never while it runs.
-func (k *Cluster) stepLeft(ctx context.Context, d contract.Desired, st controlplane.State, installing bool, repo repoObservation, runners *components.RunnerInputs) (string, bool, error) {
+// step in flight has finished and never while it runs. wait names why the release's carriage waits on a node report,
+// which no subscribe ends.
+func (k *Cluster) stepLeft(ctx context.Context, d contract.Desired, st controlplane.State, installing bool, repo repoObservation, runners *components.RunnerInputs) (left string, refuses bool, wait string, err error) {
 	req, err := k.readEnsureRequest(d)
 	if err != nil || repo.State == clusterrepo.Unknown {
 		// A request the subscribe refuses before reading the cluster asks for none, since its subscribe was refused already.
-		return "", false, nil
+		return "", false, "", nil
 	}
 	// The observe's own access holds the listing of main the read-back took, and its runners the room it read.
 	req.gh, req.runners = repo.gh, runners
@@ -491,30 +495,37 @@ func (k *Cluster) stepLeft(ctx context.Context, d contract.Desired, st controlpl
 	network, ok := st.Network()
 	var refused *handler.Refused
 	if err := c.refusal(ctx); errors.Is(err, robot.ErrRateLimited) {
-		return "", false, err
+		return "", false, "", err
 	} else if errors.As(err, &refused) {
-		return refusalLeft(refused), true, nil
+		return refusalLeft(refused), true, "", nil
 	} else if !ok || !c.repo.Exists {
-		return "the next subscribe creates the cluster's missing network or repository", false, nil
+		return "the next subscribe creates the cluster's missing network or repository", false, "", nil
 	} else if err != nil {
-		return "", false, err
+		return "", false, "", err
 	}
+	// As ensure does, a refused or waiting carriage leaves the plane's next step to run before it.
 	due, left, err := c.carriageLeft(ctx)
-	if err = refusal(err); errors.As(err, &refused) {
-		return refusalLeft(refused), true, nil
+	var carried *handler.Refused
+	if err = refusal(err); errors.As(err, &carried) {
+		left = ""
 	} else if err != nil || left != "" {
-		return left, false, err
+		return left, false, "", err
 	}
 	s, ok, err := c.nextStep(ctx, network)
 	switch {
 	case errors.As(err, &refused):
-		return refusalLeft(refused), true, nil
+		return refusalLeft(refused), true, due.wait, nil
 	case err != nil:
-		return "", false, err
-	case !ok:
-		return c.rolloutLeft(ctx, due, network)
+		return "", false, "", err
+	case ok:
+		return "the next subscribe takes the step to " + s.What, false, due.wait, nil
+	case carried != nil:
+		return refusalLeft(carried), true, "", nil
+	case due.wait != "":
+		return "", false, due.wait, nil
 	}
-	return "the next subscribe takes the step to " + s.What, false, nil
+	left, refuses, err = c.rolloutLeft(ctx, due, network)
+	return left, refuses, "", err
 }
 
 func (c convergence) rolloutLeft(ctx context.Context, due carriage, network controlplane.Network) (string, bool, error) {
@@ -543,11 +554,12 @@ func refusalLeft(r *handler.Refused) string {
 	return "the next subscribe refuses with " + r.Class + ": " + r.Detail
 }
 
-// carriageLeft names the commit the next subscribe makes, as ensure carries the release before the plane's next step.
+// carriageLeft names the commit the next subscribe makes, as ensure carries the release before the plane's next step,
+// and none while the carriage waits on a node report.
 func (c convergence) carriageLeft(ctx context.Context) (carriage, string, error) {
 	due, err := c.releaseDue(ctx)
 	if err != nil || len(due.changes) == 0 || due.wait != "" {
-		return due, due.wait, err
+		return due, "", err
 	}
 	return due, "the next subscribe commits the release's component set to " + c.req.gh.Repo.FullName() + ", which main does not hold as stated", nil
 }

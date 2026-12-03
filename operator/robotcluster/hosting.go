@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -269,9 +270,19 @@ func (g *githubAccess) putFile(ctx context.Context, path, content string) error 
 	return nil
 }
 
-// readFile is path's content in the cluster repository, and whether the repository holds it.
+// readFile is path's content on the cluster repository's main, and whether main holds it.
 func (g *githubAccess) readFile(ctx context.Context, path string) (string, bool, error) {
-	raw, found, err := g.GetIfFound(ctx, "/repos/"+g.Repo.FullName()+"/contents/"+path, path+" in "+g.Repo.FullName())
+	return g.readFileAt(ctx, path, "")
+}
+
+// readFileAt is path's content at commit ref of the cluster repository, main's head when ref is empty, and whether the
+// commit holds it.
+func (g *githubAccess) readFileAt(ctx context.Context, path, ref string) (string, bool, error) {
+	contents := "/repos/" + g.Repo.FullName() + "/contents/" + path
+	if ref != "" {
+		contents += "?ref=" + url.QueryEscape(ref)
+	}
+	raw, found, err := g.GetIfFound(ctx, contents, path+" in "+g.Repo.FullName())
 	if err != nil || !found {
 		return "", found, err
 	}

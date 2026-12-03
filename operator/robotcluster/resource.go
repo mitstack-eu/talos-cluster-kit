@@ -296,13 +296,18 @@ func (k *Cluster) ensure(ctx context.Context, d contract.Desired) (map[string]st
 	if err := c.req.gh.Ensure(ctx, c.repo); err != nil {
 		return nil, err
 	}
-	due, err := c.carryRelease(ctx)
-	if err != nil {
-		return nil, refusal(err)
+	// A refused carriage still lets the plane's step run, so a cluster the release cannot reach yet can heal.
+	due, carried := c.carryRelease(ctx)
+	var refused *handler.Refused
+	if carried = refusal(carried); carried != nil && !errors.As(carried, &refused) {
+		return nil, carried
 	}
 	s, ok, err := c.nextStep(ctx, network)
 	if err != nil {
 		return nil, err
+	}
+	if !ok && carried != nil {
+		return nil, carried
 	}
 	if !ok {
 		return nil, c.rollNodes(ctx, due, network)

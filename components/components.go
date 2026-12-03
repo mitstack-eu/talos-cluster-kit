@@ -134,7 +134,8 @@ type scanned struct {
 	images []Image
 }
 
-func (m Manifest) images() ([]Image, error) {
+// Images are the images the manifest names, in the order it names them.
+func (m Manifest) Images() ([]Image, error) {
 	hash := sha256.Sum256(m.Bytes)
 	if cached, ok := manifestImages.Load(m.Name); ok && cached.(scanned).hash == hash {
 		return cached.(scanned).images, nil
@@ -154,7 +155,7 @@ func (m Manifest) images() ([]Image, error) {
 func (s Set) Images() ([]Image, error) {
 	images := append(slices.Clone(s.TalosImages), logCollectorImage)
 	for _, m := range slices.Concat(s.Served, s.Inline) {
-		found, err := m.images()
+		found, err := m.Images()
 		if err != nil {
 			return nil, err
 		}

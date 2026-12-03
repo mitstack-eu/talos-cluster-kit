@@ -829,7 +829,7 @@ packet that a container sends comes into the pod's network through a bridge,
 so it meets `PREROUTING`. A packet that the job's own step sends is generated
 in the pod, so it meets `OUTPUT`.
 
-At Istio 1.31.5, the release the kit installs, `cni/pkg/iptables/iptables.go`
+At Istio 1.32.1, the release the kit installs, `cni/pkg/iptables/iptables.go`
 hooks Istio's own chain `ISTIO_PRERT` into `PREROUTING`. That chain sends each
 arriving TCP packet to what the code calls ztunnel's inbound plaintext port,
 the port where Istio takes calls into the pod. The run described below listed
@@ -877,7 +877,7 @@ The runner pod's template in `components/runners/scale-set.yaml` therefore
 carries the annotation `istio.io/reroute-virtual-interfaces`, with the value
 `"docker0,br-+"`. Istio's code comment on the rules it writes says they
 "treat inbound as outbound traffic", and names Docker in Docker as a use.
-Istio's API repository, in `annotation/annotations.gen.go` at tag 1.31.5,
+Istio's API repository, in `annotation/annotations.gen.go` at tag 1.32.1,
 gives the annotation the status Alpha, the first of the three statuses it
 lists: Alpha, Beta and Stable. At that release, this is what the CNI agent's
 code does:
@@ -938,7 +938,7 @@ Two points are open.
 2. The `Connection reset by peer` of case f, whose cause is not known.
 
 If a live pod does not take `br-+`, the alternative is Istio's annotation
-`ambient.istio.io/bypass-inbound-capture`. Istio 1.31.5's comment on it in
+`ambient.istio.io/bypass-inbound-capture`. Istio 1.32.1's comment on it in
 `cni/pkg/nodeagent/net.go` says it runs the pod in "ingress mode" and "just
 disables inbound redirection". Calls into the pod would then skip the mesh's
 inbound redirect. The kit does not use it.
@@ -982,7 +982,7 @@ iptables -t nat -I OUTPUT -o br-+ -j RETURN
 A `RETURN` in a built-in chain ends the chain for that packet, so the packet
 skips the jump to `ISTIO_OUTPUT` and goes straight to the bridge. Istio
 appends its jump to `OUTPUT`, as `AppendInpodRules` in
-`cni/pkg/iptables/iptables.go` shows at 1.31.5. Istio's node agent,
+`cni/pkg/iptables/iptables.go` shows at 1.32.1, unchanged from 1.31.5. Istio's node agent,
 `istio-cni`, writes these rules into each pod. When it removes a pod's rules,
 `executeDeleteCommands` in the same file deletes only the jumps to Istio's
 own chains and those chains, so by that code the two rules stay ahead of the

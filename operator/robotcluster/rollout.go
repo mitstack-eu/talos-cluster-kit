@@ -14,9 +14,11 @@ import (
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/helpers/safe"
 	"github.com/mitstack-eu/block-kit/observe"
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/operator"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/clusterrepo"
+	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/mitstack-eu/talos-cluster-kit/rollout"
 )
 
@@ -27,7 +29,7 @@ const MaxTreeAnswerBytes = 4 << 20
 // and answers the carriage it judged.
 func (c convergence) carryRelease(ctx context.Context) (carriage, error) {
 	due, err := c.releaseDue(ctx)
-	if err != nil || len(due.changes) == 0 {
+	if err != nil || len(due.changes) == 0 || due.wait != "" {
 		return due, err
 	}
 	return due, c.req.gh.rollOut(ctx, due)
@@ -38,6 +40,8 @@ type carriage struct {
 	release rollout.Release
 	head    string
 	changes map[string]bool
+	// wait names why the carriage is not committed yet, such as a node report that cannot tell which Istio runs.
+	wait string
 }
 
 // releaseDue is the release's carriage, empty until every gateway serves its image list, which each kit release changes.
@@ -58,7 +62,80 @@ func (c convergence) releaseDue(ctx context.Context) (carriage, error) {
 	if err != nil {
 		return carriage{}, err
 	}
-	return c.req.gh.releaseChanges(ctx, release)
+	due, err := c.req.gh.releaseChanges(ctx, release)
+	if err != nil || len(due.changes) == 0 {
+		return due, err
+	}
+	due.wait, err = c.istioStep(ctx, due)
+	return due, err
+}
+
+// istioStep judges a carriage that changes the Istio main holds against the Istio the newest node report lists as
+// running, and names why the carriage waits while no report made since the newest server can tell.
+func (c convergence) istioStep(ctx context.Context, due carriage) (string, error) {
+	var pinned []components.Image
+	changes := false
+	for _, m := range due.release.Components {
+		if !slices.Contains(components.IstioRunners, m.Name) {
+			continue
+		}
+		images, err := m.Images()
+		if err != nil {
+			return "", err
+		}
+		pinned = append(pinned, images...)
+		held, err := c.req.gh.heldImages(ctx, due, m.Name)
+		if err != nil {
+			return "", err
+		}
+		changes = changes || slices.ContainsFunc(held, func(h components.Image) bool {
+			return slices.ContainsFunc(images, func(i components.Image) bool { return i.Name == h.Name && i.Tag != h.Tag })
+		})
+	}
+	if !changes {
+		return "", nil
+	}
+	if c.plane.ReadReport == nil {
+		return "the block reads no node report, so which Istio the cluster runs is unknown, and the release's component set is not committed", nil
+	}
+	since := newestServer(c.state)
+	read, err := c.plane.ReadReport(ctx, since)
+	if err != nil {
+		return "", err
+	}
+	if read == nil || read.At.Before(since) {
+		return "the cluster has sent no node report since its newest server was created at " + since.UTC().Format(time.RFC3339) +
+			", so which Istio it runs is unknown, and the release's component set is not committed", nil
+	}
+	running, err := report.Images(read.Body)
+	if err != nil {
+		return "the newest node report's image list cannot be read, so which Istio the cluster runs is unknown, and the release's component set is not committed: " + err.Error(), nil
+	}
+	return judgeIstio(running, pinned)
+}
+
+// heldImages are the images of component name's manifest as main holds it at the carriage's head, none while main holds
+// no manifest of it or the carriage leaves it as main holds it.
+func (g *githubAccess) heldImages(ctx context.Context, due carriage, name string) ([]components.Image, error) {
+	path := rollout.ComponentFile(name)
+	if !due.changes[path] {
+		return nil, nil
+	}
+	held, err := g.heldBlobs(ctx, due.head)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := held[path]; !ok {
+		return nil, nil
+	}
+	content, found, err := g.readFileAt(ctx, path, due.head)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fmt.Errorf("%s in %s is listed at %s and cannot be read", path, g.Repo.FullName(), due.head)
+	}
+	return components.Manifest{Name: "main " + name, Bytes: []byte(content)}.Images()
 }
 
 // carriageWaits is whether a release main does not hold as stated waits on the gateways: the cluster awaits it no longer,

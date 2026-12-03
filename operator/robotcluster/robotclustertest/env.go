@@ -91,6 +91,8 @@ type Env struct {
 	Reports          []observe.NodeReport
 	// WaitingPods is what each later node report says of the cluster's pods, as the report serves them.
 	WaitingPods []map[string]any
+	// Images is the image list of each later node report, which lists none while it is nil.
+	Images []map[string]any
 	// Earlier names the nodes that run an earlier release's machine configuration until their zone's rollout Job runs.
 	Earlier map[string]string
 	// EarlierTalos names the nodes that run an earlier Talos release than the kit pins until their zone's rollout Job
@@ -531,7 +533,10 @@ func (e *Env) Report() map[string]any {
 		}
 	}
 	report := map[string]any{"subscriptionId": e.Sub, "nodes": nodes, "etcd": map[string]any{"members": members},
-		"openbao": map[string]any{"members": openBao}, "gateways": gateways, "images": []any{}}
+		"openbao": map[string]any{"members": openBao}, "gateways": gateways, "images": []map[string]any{}}
+	if e.Images != nil {
+		report["images"] = e.Images
+	}
 	pods := e.WaitingPods
 	if e.RolloutRefuses != "" && len(e.jobsHeld) > 0 {
 		node := e.ByRole(controlplane.RoleNode)[0].Name
@@ -691,6 +696,19 @@ type GitHub struct {
 	nextKey int64
 	git     map[string]*landingtest.Fake
 	landed  map[string][][]string
+	// moves are the files each repository's main takes just before the next read of one of them.
+	moves map[string]map[string]string
+}
+
+// MoveMainOnRead writes files to repository repo's main just before the next read of any of them, as a commit landing
+// between a block's reads.
+func (gh *GitHub) MoveMainOnRead(repo string, files map[string]string) {
+	with(&gh.mu, func() {
+		if gh.moves == nil {
+			gh.moves = map[string]map[string]string{}
+		}
+		gh.moves[repo] = maps.Clone(files)
+	})
 }
 
 func newGitHub(t *testing.T) *GitHub {
@@ -747,8 +765,22 @@ func (gh *GitHub) serveTopics(w http.ResponseWriter, r *http.Request, repo strin
 	_ = json.NewEncoder(w).Encode(map[string][]string{"names": gh.repos[repo]})
 }
 
-// serveContents refuses a write over an existing file that does not name its sha, as GitHub does.
+// serveContents refuses a write over an existing file that does not name its sha, as GitHub does, and answers a read
+// naming a ref from that commit of the git fake.
 func (gh *GitHub) serveContents(w http.ResponseWriter, r *http.Request, path string) {
+	repo, file, _ := strings.Cut(path, "/contents/")
+	if moved := gh.moves[repo]; r.Method == http.MethodGet && moved != nil {
+		if _, moves := moved[file]; moves {
+			delete(gh.moves, repo)
+			for name, content := range moved {
+				gh.files[repo+"/contents/"+name] = content
+			}
+		}
+	}
+	if r.Method == http.MethodGet && r.URL.Query().Get("ref") != "" {
+		gh.serveGit(w, r, repo)
+		return
+	}
 	content, ok := gh.files[path]
 	if r.Method == http.MethodPut {
 		var body struct{ Content, SHA string }
@@ -759,7 +791,6 @@ func (gh *GitHub) serveContents(w http.ResponseWriter, r *http.Request, path str
 		}
 		decoded, _ := base64.StdEncoding.DecodeString(body.Content)
 		gh.files[path] = string(decoded)
-		repo, file, _ := strings.Cut(path, "/contents/")
 		gh.landed[repo] = append(gh.landed[repo], []string{file})
 		w.WriteHeader(http.StatusCreated)
 		return

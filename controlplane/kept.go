@@ -64,7 +64,7 @@ func (p Plane) newestImages(ctx context.Context, since time.Time) (k keeping, wh
 
 // keptImage is the image a node pulls for ref, as the mirror holds it, or why the mirror cannot keep it.
 func keptImage(ref report.ImageRef) (components.Image, string) {
-	name, tag, digest := splitReference(ref.Image)
+	name, tag, digest := SplitReference(ref.Image)
 	if digest == "" {
 		digest = ref.Digest
 	}
@@ -89,8 +89,8 @@ func keptImage(ref report.ImageRef) (components.Image, string) {
 	return image, ""
 }
 
-// splitReference cuts a reference into its name, its tag and its own digest, each empty when the reference names none.
-func splitReference(ref string) (name, tag, digest string) {
+// SplitReference cuts a reference into its name, its tag and its own digest, each empty when the reference names none.
+func SplitReference(ref string) (name, tag, digest string) {
 	name, digest, _ = strings.Cut(ref, "@")
 	if i := strings.LastIndex(name, ":"); i > strings.LastIndex(name, "/") {
 		name, tag = name[:i], name[i+1:]

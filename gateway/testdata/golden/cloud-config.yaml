@@ -112,9 +112,9 @@ write_files:
       GATEWAY_ISSUE=/etc/issue.d/mitstack-gateway.issue
   - path: /etc/mitstack-gateway/images.txt
     content: |
-      docker.io/istio/install-cni:1.31.5-distroless@sha256:07d2acdc8551e1e56b68c77fea32793096f85f2793894d11ca7809687712bef5
-      docker.io/istio/pilot:1.31.5-distroless@sha256:b3d290737ee7ef8544996c1a6ff4af9bc5820e65e261bfbaa3ef22cda1e4caa9
-      docker.io/istio/ztunnel:1.31.5-distroless@sha256:d2275a43de4c945af5fb0358e217d10cbe63c4b521224f487fa34fd9337e7b29
+      docker.io/istio/install-cni:1.32.1-distroless@sha256:ffe623c9d4742a4694fa248b03341f533ad9e038debe78e289213d1bcbe9cd3a
+      docker.io/istio/pilot:1.32.1-distroless@sha256:15caa91e49ec980a1af89548969ca910463b4741a8877577eb4505e431dd03a5
+      docker.io/istio/ztunnel:1.32.1-distroless@sha256:9a372db65e04b6c864673db960f43855c18556aa662f88011dd04a99af63749e
       docker.io/library/busybox:1.37.0@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013f82e
       docker.io/otel/opentelemetry-collector-contrib:0.163.1@sha256:1175b03003053962012f5a231f5567f66a3e8fdb960c7835c0e48f7aa1555806
       docker.io/rancher/local-path-provisioner:v0.0.37@sha256:e757967a5ec338f6a9b371c5a9688bedaa8c3578ea3dd4db329ea0084be0a86f
@@ -151,10 +151,10 @@ write_files:
       13-kyverno.yaml 4d5d5031eabedbae78e57b87a1bc3233b3d681c00db05a38e29ca24c44cbd01e /usr/local/lib/mitstack/components/kyverno/kyverno.yaml
       11-cloudnative-pg.yaml d63b3695aa3f71ceb92d1b9a1d9f6ff1414e9837c03d9ae2d7f44dd33f52ecfd /usr/local/lib/mitstack/components/cloudnative-pg/cloudnative-pg.yaml
       14-local-path-provisioner.yaml d6fd12c9fe5b7363992d9a151504fdeeec64496685ec162d09f3538d3f2e997d /usr/local/lib/mitstack/components/local-path-provisioner/local-path-provisioner.yaml
-      02-istio-base.yaml b67d14bf324ff54ac03a4f1eb6adcbd653b2af83f0ec60f88444987826ca4f53 /usr/local/lib/mitstack/components/istio/istio-base.yaml
-      03-istiod.yaml bfcd2e16de2ca8f06b77bea79cf4c4791a6cf22695c66736637fc4d4c7a0cab0 /usr/local/lib/mitstack/components/istio/istiod.yaml
-      04-istio-cni.yaml 8ad24417a0051bd4ed9b0e97e9c493b5b1a27befb47c928f0f329e5852d2a0fb /usr/local/lib/mitstack/components/istio/istio-cni.yaml
-      05-ztunnel.yaml ec5773fc97c2257cdda72086bd64eb2a6d7fc79b0e44bcbaf1c91c3dcac1ebc6 /usr/local/lib/mitstack/components/istio/ztunnel.yaml
+      02-istio-base.yaml aea73571316ec96a2d7f6be804fb16c1d58c8408a776fcc2c125e47790fc05a0 /usr/local/lib/mitstack/components/istio/istio-base.yaml
+      03-istiod.yaml e6468d16a382859f02ffcb168aeadf036e1826077b038270a42ccf01412d76bb /usr/local/lib/mitstack/components/istio/istiod.yaml
+      04-istio-cni.yaml cd5aa1e13a5eec112730d8af7e4d5a7c218a9f48e564edd077d11108fc157e5a /usr/local/lib/mitstack/components/istio/istio-cni.yaml
+      05-ztunnel.yaml adf73138ddb1c71ef538b9f9b4a504f1683603fe7ad2b5aec515341e084f9554 /usr/local/lib/mitstack/components/istio/ztunnel.yaml
       27-mitstack-mesh-probe.yaml 9197acf654b2d7360ff143ad38a70a63e66dc7e298195d26a7465007c376c3d7 /usr/local/lib/mitstack/components/mesh/probe.yaml
       16-mitstack-ambient-probes.yaml 66cad5a1d1d427ad2502179044dfe53275843e9a578063a288c01fd25a7d88e8 /usr/local/lib/mitstack/components/mesh/probes.yaml
       25-mitstack-mesh-argocd.yaml 37ed63ae6c73f72ed7e5f73094c5b54d61973522483e26e7f5745b877c831a8e /usr/local/lib/mitstack/components/mesh/argocd.yaml

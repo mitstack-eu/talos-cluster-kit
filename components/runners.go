@@ -281,7 +281,7 @@ var controllerImage, controllerAccount = sync.OnceValues(runnerControllerImage),
 // the release a scale set's version label must name.
 func runnerControllerImage() (Image, error) {
 	m := runnerManifest(runnerControllerName, runnerControllerPath)
-	images, err := m.images()
+	images, err := m.Images()
 	if err != nil {
 		return Image{}, err
 	}

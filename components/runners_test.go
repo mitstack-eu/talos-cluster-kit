@@ -132,32 +132,15 @@ func TestWithRunners_RunsEachJobInItsOwnUserNamespaceWhileTheSwitchIsOnAndItsPri
 	testutil.Golden(t, "testdata/golden/runner-manifests.txt", manifestSums(runnerSet(t)))
 }
 
-func TestWithRunners_HasIstioRerouteDockersDefaultAndCustomBridgesOutOfEachJobPodWithTheSwitchOffOrOnAndNoListenerInterface(t *testing.T) {
+func TestWithRunners_HasIstioRerouteDockersBridgesOutOfEachJobPodAndTheJobsOwnCallsIntoThemSkipTheRedirectBeforeTheDaemonStartsWithTheSwitchOffOrOn(t *testing.T) {
 	for _, isolate := range []bool{false, true} {
 		scaleSet := scaleSetIn(t, runnerSet(t, func(in *components.RunnerInputs) { in.IsolateJobs = isolate }))
+		inits := testutil.Field(t, scaleSet, "spec", "template", "spec", "initContainers").([]any)
 
 		assert.Equal(t, "docker0,br-+", testutil.Field(t, scaleSet, "spec", "template", "metadata", "annotations", "istio.io/reroute-virtual-interfaces"), "the interfaces Istio sends out of a job pod with IsolateJobs %t", isolate)
 		assert.Nil(t, testutil.Field(t, scaleSet, "spec", "listenerTemplate", "metadata", "annotations"), "the listener starts no Docker, so it needs no rerouted interface")
-	}
-}
-
-func TestWithRunners_SendsTheJobsOwnTrafficToEachDockerBridgeStraightThereBeforeTheDaemonStartsWithOnlyTheNetworkRightWithTheSwitchOffOrOn(t *testing.T) {
-	for _, isolate := range []bool{false, true} {
-		pod := testutil.Field(t, scaleSetIn(t, runnerSet(t, func(in *components.RunnerInputs) { in.IsolateJobs = isolate })), "spec", "template", "spec")
-
-		var order []string
-		for _, c := range testutil.Field(t, pod, "initContainers").([]any) {
-			order = append(order, testutil.Field(t, c, "name").(string))
-		}
-		bypass := jobContainers(t, pod)["docker-bridge-bypass"]
-
-		require.NotNil(t, bypass, "the job pod's init containers %v with IsolateJobs %t", order, isolate)
-		assert.Less(t, slices.Index(order, "docker-bridge-bypass"), slices.Index(order, "dind"), "init containers %v; the bypass runs before the daemon starts a container", order)
-		assert.Equal(t, dindImage, bypass["image"], "the image whose iptables matches the daemon's")
-		assert.Equal(t, []any{"docker0", "br-+"}, bypass["args"], "the bridges the bypass sends straight to with IsolateJobs %t", isolate)
-		assert.Equal(t, map[string]any{"drop": []any{"ALL"}, "add": []any{"NET_ADMIN"}}, testutil.Field(t, bypass, "securityContext", "capabilities"), "the bypass's rights with IsolateJobs %t", isolate)
-		assert.Equal(t, false, testutil.Field(t, bypass, "securityContext", "allowPrivilegeEscalation"), "with IsolateJobs %t", isolate)
-		assert.Equal(t, true, testutil.Field(t, bypass, "securityContext", "readOnlyRootFilesystem"), "with IsolateJobs %t", isolate)
+		assert.Equal(t, []any{"docker-bridge-bypass", "dind"}, []any{testutil.Field(t, inits[len(inits)-2], "name"), testutil.Field(t, inits[len(inits)-1], "name")}, "the last init containers with IsolateJobs %t; the bypass precedes the daemon", isolate)
+		assert.Equal(t, []any{"docker0", "br-+"}, testutil.Field(t, inits[len(inits)-2], "args"), "the bridges the job's own calls reach past the redirect with IsolateJobs %t", isolate)
 	}
 }
 

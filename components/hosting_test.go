@@ -629,6 +629,15 @@ func TestHosting_KeepsEachAuthoritysKeyInTheTrustNamespacePublishesItsCertificat
 	}
 }
 
+func TestHosting_ExportsTheActiveMembersAddressAsOpenBaosServiceThatSelectsTheActiveMemberAloneAndTheSetupJobCalls(t *testing.T) {
+	address, _ := url.Parse(components.OpenBaoActiveAddress)
+	service, namespace, _ := strings.Cut(strings.TrimSuffix(address.Hostname(), ".svc"), ".")
+	active := namedDocument(t, testutil.Manifest(t, components.OpenBaoName, hostingSet(t, testutil.HostingInputs(t)).Served), "Service", service)
+	setup := testutil.ContainerEnv(t, testutil.Field(t, testutil.Named(t, setupDocs(t), "CronJob", components.OpenBaoSetupName), "spec", "jobTemplate", "spec", "template", "spec", "containers", "0"))
+
+	assert.Equal(t, []any{"https", "openbao-active", namespace, "true", address.Port(), components.OpenBaoActiveAddress}, []any{address.Scheme, service, testutil.Field(t, active, "metadata", "namespace"), testutil.Field(t, active, "spec", "selector", "openbao-active"), fmt.Sprint(testutil.Field(t, testutil.Item(t, active, "https", "spec", "ports"), "port")), setup["MITSTACK_OPENBAO_ADDR"]}, "the address's scheme, the Service it names, that Service's namespace, its selector on the active label, its API port, and the address the setup Job calls")
+}
+
 func initJob(t *testing.T, set components.Set) (testutil.CiliumEndpoint, map[string]string) {
 	t.Helper()
 	job := namedDocument(t, testutil.Manifest(t, "mitstack-openbao-init", set.Inline), "Job", "mitstack-openbao-init")

@@ -33,7 +33,7 @@ const OpenBaoMembers = 3
 const OpenBaoName = "openbao"
 
 // OpenBaoActiveAddress reaches OpenBao's active member alone, through the Service that selects the openbao-active label,
-// so a client's token revocations land where they are stored and no standby tries them first.
+// for a client whose calls belong on the member that writes rather than on a read-only standby.
 const OpenBaoActiveAddress = "https://openbao-active.openbao.svc:8200"
 
 // OpenBaoMember is the pod of the member of ordinal i and the name it answers at on OpenBao's headless Service, which

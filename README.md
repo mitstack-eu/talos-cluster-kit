@@ -4066,8 +4066,8 @@ caProvider:
 ### How a SecretStore reaches OpenBao
 
 OpenBao is the secret store that [the hosting set](#what-the-hosting-set-runs),
-the components a cluster that hosts apps runs, keeps on three members. One
-member is active and writes. The other two are standbys, which hold a
+the components a cluster that hosts apps runs, keeps on three members. A
+member is one OpenBao pod. One member is active and writes. The other two are standbys, which hold a
 read-only copy of its data. A Kubernetes Service is a stable address that
 sends each call to the pods it selects by label.
 
@@ -4090,12 +4090,14 @@ becomes active. The kit's [setup Job](#how-openbaos-policies-and-roles-are-kept)
 and [snapshot Job](#how-a-cluster-saves-its-etcd-and-openbao-snapshots) call
 the same address.
 
-The Service `openbao` spreads calls over all three members, so a store
-should not name it. External Secrets signs in to OpenBao for each sync and
-gives the sign-in back afterwards. With stores on the `openbao` Service, the
-standbys logged `failed to mark token as revoked` at error level for some of
-those hand-backs, while External Secrets saw every call succeed. With the
-stores on `openbao-active`, no member logged the line.
+The Service `openbao` spreads calls over all three members. With External
+Secrets v2.11.0, each copy signs in to OpenBao and then revokes the token it
+signed in with. On a test cluster with both stores on the `openbao` Service,
+the standbys logged `failed to mark token as revoked` at error level for some
+of those revocations. External Secrets still saw every call succeed. With the
+stores on `openbao-active`, no member logged the line. Why only some
+revocations log it is not established. A store names `openbao-active`, which
+keeps its calls off the standbys.
 
 ### How a Postgres cluster backs up
 

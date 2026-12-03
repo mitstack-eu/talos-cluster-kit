@@ -383,16 +383,20 @@ to that patch.
 
 A block also refuses a release whose Istio is more than one minor release from
 the Istio the cluster runs, such as 1.32 against a cluster on 1.30, before it
-commits the release's components. Istio upgrades its control plane and data
-plane one minor release at a time. The block reads the Istio the cluster runs
-from the image list of the newest node report, taking the tag farthest from the
-release among the images the release's istiod, istio-cni and ztunnel name. The
-refusal's class is `istio-minor-jump`, and its reason names both releases, the
-image on the older one and the kit release to take first. The block judges only
-a release that changes the Istio images main holds, and still takes a step that
-replaces a lost server before it answers the refusal. While the newest report
-lists none of those images, the block commits nothing, names the images it
-looked for, and waits for the next report rather than ask for a subscribe.
+commits the release's components to the cluster repository. Istio upgrades its
+control plane, istiod, and its data plane, istio-cni and ztunnel, one minor
+release at a time. The block reads the Istio the cluster runs from the image
+list of the newest node report. Of the images the release's istiod, istio-cni
+and ztunnel name, it takes the tag farthest from the release. The refusal's
+class is `istio-minor-jump`. Its reason names both Istio releases, the image
+that runs the older one, and the kit release to take first.
+
+The block judges only a release that changes the Istio images on the cluster
+repository's main branch. A refused release still lets the block replace a lost
+server first, as the Kubernetes and Talos refusals do. While the newest report
+lists none of those images, or was made before the newest server, the block
+commits nothing and names why. It then waits for the next report, which starts
+the next run, rather than retry on its own.
 
 The block judges every node in a zone that the newest report lists, as well as
 the servers it created, since a zone's Job changes every node that carries the

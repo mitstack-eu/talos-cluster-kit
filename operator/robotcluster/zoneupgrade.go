@@ -138,7 +138,7 @@ func judgeIstio(running []report.ImageRef, pinned []components.Image) (string, e
 	var farthest, farthestImage string
 	distance := -1
 	for _, ref := range running {
-		name, tag := imageNameTag(ref.Image)
+		name, tag, _ := controlplane.SplitReference(ref.Image)
 		if !slices.Contains(names, name) {
 			continue
 		}
@@ -203,17 +203,6 @@ func istioMinorsApart(version, release string) (int, bool) {
 func istioMinor(version string) (major, minor int, ok bool) {
 	_, err := fmt.Sscanf(version, "%d.%d.", &major, &minor)
 	return major, minor, err == nil
-}
-
-// imageNameTag is the name and tag of an image reference, either empty where the reference names none.
-func imageNameTag(ref string) (name, tag string) {
-	ref, _, _ = strings.Cut(ref, "@")
-	slash := strings.LastIndex(ref, "/")
-	colon := strings.LastIndex(ref, ":")
-	if colon <= slash {
-		return ref, ""
-	}
-	return ref[:colon], ref[colon+1:]
 }
 
 // talosMinor is a Talos release's major and minor numbers, such as 1 and 14 of v1.14.7, and false for no release.

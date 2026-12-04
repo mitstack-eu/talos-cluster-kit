@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Pushes one image built from nothing to Harbor through its address, pulls it back with the pull account, fails when
-# Harbor serves it to an anonymous pull, and reports the pushed digest.
+# Harbor serves it to an anonymous pull or holds a public project, and reports the pushed digest.
 # Usage: HARBOR_API=<Harbor's core URL> HARBOR_ADMIN_PASSWORD_FILE=<file> MITSTACK_REGISTRY_HOST=<host>
 #   MITSTACK_PULL_CONFIG=<docker config file> MITSTACK_CHECK_PROJECT=<project> MITSTACK_TERMINATION_LOG=<file> check.sh
 # It exists so a Harbor that stops storing, serving or guarding images shows as a failed Job in the node report.
@@ -93,6 +93,11 @@ call "$pull" -f -o "$work/pulled" -H "Accept: $manifest_type" "$registry/v2/$rep
 anonymous=$(token "" pull) || fail "Harbor gave an anonymous caller no token"
 code=$(call "$anonymous" -o /dev/null -w '%{http_code}' -H "Accept: $manifest_type" "$registry/v2/$repository/manifests/$tag")
 [ "$code" != 200 ] || fail "Harbor serves an anonymous pull of $repository"
+
+# Any project on the first page of public ones fails the check, so one page names enough of them.
+public=$(printf 'user = "admin:%s"\n' "$password" | curl -sSf --config - "$HARBOR_API/api/v2.0/projects?public=true&page_size=10" |
+  jq -r '[.[].name] | join(", ")') || fail "Harbor refused to list its public projects"
+[ -z "$public" ] || fail "Harbor holds the public project $public, which serves anonymous pulls"
 
 printf '%s\n' "$pushed" >"$MITSTACK_TERMINATION_LOG"
 echo "harbor check: digest=$pushed"

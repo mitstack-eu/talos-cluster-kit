@@ -4003,9 +4003,17 @@ only when its configuration switches it on, and the switch is off by default.
 
 ### What the block hands the kit
 
-The block sets `Plane.Harbor` to a `components.HarborInputs`. It names the
-address Harbor serves at, the bucket Harbor keeps its image layers in, and the
-required resource the kit leases the bucket's key from:
+A block builds its cluster through `controlplane.Plane`, the kit's description
+of one cluster that the block fills in on each call, as
+[How a block drives the Cloud control plane](#how-a-block-drives-the-cloud-control-plane)
+explains. To switch Harbor on, the block sets the plane's field `Plane.Harbor`
+to a `components.HarborInputs`, the struct holding the values only the block
+knows. It names the address Harbor serves at and the bucket Harbor keeps its
+image layers in. Its field `LeaseResource` names the required resource whose
+bucket key the kit leases. A lease is a key the platform hands out for a
+limited time, here twelve hours, as
+[How each run gets the bucket's key](#how-each-run-gets-the-buckets-key)
+explains:
 
 ```go
 plane.Harbor = &components.HarborInputs{
@@ -4020,49 +4028,113 @@ plane.Harbor = &components.HarborInputs{
 The lease resource is the block's to choose. It may name the same resource as
 `Plane.Snapshots`, so Harbor and the snapshots share one bucket's key, or
 another one. Harbor runs on a cluster that hosts the platform, because it needs
-Traefik, cert-manager, External Secrets and CloudNativePG. A nil `Plane.Harbor`
-renders nothing of Harbor.
+Traefik, cert-manager, External Secrets and CloudNativePG, which only such a
+cluster runs. A nil `Plane.Harbor` renders nothing of Harbor.
 
 ### What the cluster runs
 
-`Plane.Release` carries the component `harbor`, rendered by
-`components/harbor.go` from the Harbor chart and `components/harbor/setup.yaml`:
+`Plane.Release` builds the release, the components one kit version runs on a
+cluster. The block commits the release to the cluster repository, the GitHub
+repository each cluster has of its own. Argo CD, which runs in the cluster,
+applies each component from that repository through an Application of its own,
+as [How a running cluster takes a release's components](#how-a-running-cluster-takes-a-releases-components)
+explains. With Harbor on, the release carries the component `harbor`, rendered
+by `components/harbor.go` from the Harbor chart and
+`components/harbor/setup.yaml`:
 
-1. Harbor 2.15.4 runs in namespace `harbor`, three copies of its core,
-   portal, registry and job service spread over the locations, each keeping
-   at least two copies through a drain. Its Redis cache runs one copy, which
-   the chart allows no more of.
+1. Harbor 2.15.4 runs in namespace `harbor`, with three copies of its core,
+   portal, registry and job service. The copies spread over the locations,
+   the Hetzner sites in `controlplane.Locations` that the cluster's nodes run
+   in, and each part keeps at least two copies through a drain. Its Redis
+   cache runs one copy, which the chart allows no more of.
 2. Traefik serves it at the host, on a certificate cert-manager gets from
    Let's Encrypt.
 3. Its Postgres database is a CloudNativePG cluster of three instances.
-4. Each password and key Harbor reads is generated in the cluster by External
-   Secrets, so the cluster repository holds none.
-5. Its image layers sit in the bucket under `harbor/<subscription>/`.
+4. External Secrets generates each password and key Harbor reads inside the
+   cluster, so the cluster repository holds none.
+5. Its image layers sit in the bucket under the prefix
+   `harbor/<subscription>/`, where `<subscription>` is the cluster's
+   subscription id, so clusters sharing a bucket keep their layers apart.
+6. Only Harbor's admin may create a project. Harbor's core reads that
+   setting, `project_creation_restriction` set to `adminonly`, from its
+   environment variable `CONFIG_OVERWRITE_JSON`, and while that variable is
+   set Harbor refuses every settings change through its API. Harbor declares
+   the setting at `src/lib/config/metadata/metadatalist.go:115` and applies
+   the variable at `src/controller/config/controller.go:272-286`, both at
+   v2.15.4.
 
-Every gateway mirrors Harbor's images, since a node pulls only through them.
+Every gateway mirrors Harbor's images. A gateway is the Cloud server in each
+location that gives the nodes their only route out, and a node pulls images
+only through it, as [How the gateways are kept](#how-the-gateways-are-kept)
+explains.
 
 ### The Jobs that keep it fresh
 
 | Job | When | What it does |
 |---|---|---|
 | `mitstack-harbor-bucket-key` | Every six hours | Leases the bucket's key for twelve hours through `components.Lease`, hands it to the registry and restarts the registry |
-| `mitstack-harbor-pull-account` | Twice a day | Makes every public project private, creates a robot account that may pull from every project and lives a day, writes it as the Secret `harbor-pull-account`, and deletes its own expired accounts |
-| `mitstack-harbor-check` | Every hour | Pushes an image made of one empty layer, pulls it back with the pull account, fails when an anonymous pull succeeds, and reports the pushed digest |
+| `mitstack-harbor-pull-account` | Twice a day | Creates a robot account that may pull from every project and lives a day, writes it as the Secret `harbor-pull-account`, and deletes its own expired accounts |
+| `mitstack-harbor-check` | Every hour | Pushes an image made of one empty layer and pulls it back with the pull account. It fails when an anonymous pull succeeds or when any project reads public, and otherwise reports the pushed digest |
 
-A failed Job reaches the node report as its CronJob's newest failure. A
-CronJob first runs at its schedule, so a cluster that switches Harbor on gets
-its first bucket key within six hours and its first pull account within
-twelve.
+A failed run reaches the node report as its CronJob's newest failure. The node
+report is the record of the cluster's state that it sends the platform, as
+[What the node report carries](#what-the-node-report-carries) explains.
 
-Switching Harbor off drops the component, so Argo CD deletes every object it
-holds. The bucket and its layers stay, because the kit never deletes a bucket.
+### What runs after each sync
+
+Argo CD runs three more Jobs as hooks after each sync of Harbor's Application,
+once every object in it reads healthy. The first sync is the install, so they
+run there as soon as Harbor answers, and Argo CD deletes each Job once it
+succeeds:
+
+1. `mitstack-harbor-library` deletes the project `library`, and succeeds when
+   Harbor holds none. Harbor's database migration creates `library` public at
+   its first start (`make/migrations/postgresql/0001_initial_schema.up.sql`,
+   lines 80-81 and 119-120 at v2.15.4), and no setting changes that. A
+   `library` that holds an image stays, and the Job fails naming it.
+2. `mitstack-harbor-bucket-key-sync` runs the key Job's own pod, so the
+   registry gets its first key without waiting up to six hours.
+3. `mitstack-harbor-pull-account-sync` runs the pull account Job's own pod, so
+   the first pull account need not wait up to twelve hours.
+
+A later sync runs them again to no harm. `library` is already gone, the key is
+replaced early and the registry restarts onto it, and a new pull account
+replaces the old.
+
+A fresh cluster therefore holds `library` public from core's first start
+until the library Job deletes it. How long that takes is unmeasured. `library`
+is empty through it, since Harbor's admin is its only user and so the only
+account that may push to it. A public project at any later time fails the
+hourly check, which changes nothing in Harbor, so the project shows as a
+failure in the node report instead of being made private quietly.
+
+### What switching Harbor off leaves
+
+Switching Harbor off drops the component from the release, so Argo CD deletes
+every object the component holds, the namespace `harbor` among them. The kit
+holds no code that deletes a bucket, so the bucket and the layers under
+`harbor/<subscription>/` stay.
+
+The database goes. Its instances keep their data on volume claims in namespace
+`harbor`, and the cluster names no storage class for them, so they take the
+default class `local-path`. Its reclaim policy `Delete` removes a volume once
+its claim goes (`components/local-path-provisioner/local-path-provisioner.yaml`),
+and the database has no backup. A later switch-on therefore starts Harbor with
+an empty database: Harbor lists no project and no image, while the layers sit
+in the bucket unindexed. This follows from the code alone. No cluster has been
+switched off and on again to show it.
 
 ### How a block offers Harbor's registry
 
 A block built on `operator/robotcluster` can offer Harbor to the rest of an
-org as a resource of type `hetzner.container-registry`. The block declares the
+org, the account a cluster's owner and their apps belong to on the platform, as
+a resource of type `hetzner.container-registry`. The block declares the
 resource only while Harbor is on, and names it to the kit in
-`robotcluster.Config.Registry`:
+`robotcluster.Config.Registry`. The condition `when: {input: harbor}` reads
+`harbor`, an input the block declares in its own manifest, which whoever
+subscribes sets in their request. The block's `Config.Harbor` function, which
+switches Harbor on from the same request, should read that same input, so the
+resource exists exactly while Harbor runs:
 
 ```yaml
 resources:

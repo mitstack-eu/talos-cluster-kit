@@ -304,11 +304,6 @@ main() {
   for chart in "${hosting_charts[@]}"; do
     read -r name version sha256 url namespace create <<< "$chart"
     render_hosting_chart "$name" "$version" "$sha256" "$url" "$namespace" "$create"
-    if [ "$name" = harbor ]; then
-      # Harbor's chart emits trailing spaces after keys that carry no value, and the committed file is written without them.
-      sed -E 's/[[:space:]]+$//' "$work/$name.yaml" > "$work/$name.yaml.stripped"
-      mv "$work/$name.yaml.stripped" "$work/$name.yaml"
-    fi
     refuse_undigested "$work/$name.yaml" render-components
     pairs+=("$name.yaml:components/$name/$name.yaml")
   done

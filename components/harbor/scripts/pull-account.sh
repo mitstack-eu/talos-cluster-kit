@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Makes every public Harbor project private, replaces the pull account with a robot account that lives a day and may
-# pull from every project, writes it as a docker config Secret, and deletes this Job's expired accounts.
+# Replaces the pull account with a robot account that lives a day and may pull from every project, writes it as a
+# docker config Secret, and deletes this Job's expired accounts.
 # Usage: HARBOR_API=<Harbor's core URL> HARBOR_ADMIN_PASSWORD_FILE=<file> MITSTACK_REGISTRY_HOST=<host>
 #   MITSTACK_PULL_SECRET=<Secret> MITSTACK_HARBOR_NAMESPACE=<namespace> pull-account.sh
 # It exists so no pull from Harbor goes without an account, and no account outlives a day.
@@ -27,12 +27,6 @@ harbor() {
   [ -z "${3:-}" ] || args+=(--data "$3")
   printf 'user = "admin:%s"\n' "$password" | curl "${args[@]}" "$HARBOR_API/api/v2.0$2" || fail "Harbor refused $1 $2"
 }
-
-public=$(harbor GET '/projects?public=true&page_size=100' | jq -r '.[] | .project_id')
-for id in $public; do
-  harbor PUT "/projects/$id" '{"metadata":{"public":"false"}}' >/dev/null
-  echo "harbor pull account: made project $id private"
-done
 
 request=$(jq -cn --arg name "$prefix$(date -u +%Y%m%d%H%M%S)" '{name: $name, level: "system", duration: 1,
   permissions: [{kind: "project", namespace: "*", access: [{resource: "repository", action: "pull"}]}]}')

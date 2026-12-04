@@ -41,8 +41,20 @@
       labels:
         mitstack.dev/rendered-by: talos-cluster-kit
     spec:
+{{- template "run" . }}
+{{- end }}
+{{- define "run" }}
       backoffLimit: 2
       activeDeadlineSeconds: 600
+{{- end }}
+{{- define "syncHook" }}
+  labels:
+    mitstack.dev/rendered-by: talos-cluster-kit
+  # Argo CD runs the Job after each sync of Harbor's Application once all its objects read healthy, so first at install
+  # once Harbor answers, and deletes it when it succeeds.
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
 {{- end }}
 {{- define "tmp" }}
             - name: tmp
@@ -316,6 +328,20 @@ metadata:
 spec:
   schedule: "{{ .Minute }} */6 * * *"
 {{- template "jobSpec" . }}
+{{- template "keyPod" . }}
+---
+# The key Job's own pod, run after each sync so a fresh Harbor need not wait up to six hours for its first key.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .KeySyncJob }}
+  namespace: {{ .JobNamespace }}
+{{- template "syncHook" . }}
+# The spec sits as deep as the CronJob's Job spec, since both render the one pod.
+spec:
+{{- template "run" . }}
+{{- template "keyPod" . }}
+{{- define "keyPod" }}
       template:
         metadata:
           labels:
@@ -362,6 +388,7 @@ spec:
               secret:
                 secretName: {{ .TokenSecret }}
                 defaultMode: 0440
+{{- end }}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -409,6 +436,21 @@ metadata:
 spec:
   schedule: "{{ .Minute }} {{ .PullHour }},{{ .PullHourLater }} * * *"
 {{- template "jobSpec" . }}
+{{- template "pullPod" . }}
+---
+# The pull account Job's own pod, run after each sync so a fresh Harbor need not wait up to twelve hours for its first
+# pull account.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .PullSyncJob }}
+  namespace: {{ .Namespace }}
+{{- template "syncHook" . }}
+# The spec sits as deep as the CronJob's Job spec, since both render the one pod.
+spec:
+{{- template "run" . }}
+{{- template "pullPod" . }}
+{{- define "pullPod" }}
       template:
         metadata:
           labels:
@@ -437,6 +479,61 @@ spec:
                   value: {{ .PullSecret }}
                 - name: MITSTACK_HARBOR_NAMESPACE
                   value: {{ .Namespace }}
+                - name: HOME
+                  value: /tmp
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+                - name: harbor-admin
+                  mountPath: /var/run/harbor-admin
+                  readOnly: true
+          volumes:
+{{- template "tmp" . }}
+            - name: harbor-admin
+              secret:
+                secretName: harbor-admin
+                defaultMode: 0440
+{{- end }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .LibraryJob }}
+  namespace: {{ .Namespace }}
+automountServiceAccountToken: false
+---
+# Harbor's first start creates the project library public, so after each sync this Job deletes it while it is empty.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .LibraryJob }}
+  namespace: {{ .Namespace }}
+{{- template "syncHook" . }}
+spec:
+{{- template "run" . }}
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: {{ .LibraryJob }}
+            mitstack.dev/app: {{ .LibraryJob }}
+        spec:
+          serviceAccountName: {{ .LibraryJob }}
+          automountServiceAccountToken: false
+{{- template "podSecurity" . }}
+{{- template "offBurstNodes" . }}
+          containers:
+            - name: library
+{{- template "container" . }}
+              command:
+                - bash
+                - -c
+                - |
+{{ indent 20 .LibraryScript }}
+              env:
+                - name: HARBOR_API
+                  value: {{ .API }}
+                - name: HARBOR_ADMIN_PASSWORD_FILE
+                  value: /var/run/harbor-admin/HARBOR_ADMIN_PASSWORD
                 - name: HOME
                   value: /tmp
               volumeMounts:

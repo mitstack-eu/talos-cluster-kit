@@ -123,7 +123,7 @@ data:
   CONFIG_PATH: "/etc/core/app.conf"
   CHART_CACHE_DRIVER: "redis"
   _REDIS_URL_CORE: "redis://harbor-redis:6379/0?idle_timeout_seconds=30"
-  _REDIS_URL_REG: "redis://harbor-redis:6379/2?idle_timeout_seconds=30"
+  _REDIS_URL_REG: "redis://harbor-redis:6379/2?idle_timeout_seconds=30"  
   PORTAL_URL: "http://harbor-portal"
   REGISTRY_CONTROLLER_URL: "http://harbor-registry:8080"
   REGISTRY_CREDENTIAL_USERNAME: "harbor_registry_user"
@@ -627,7 +627,9 @@ spec:
               secretKeyRef:
                 name: harbor-xsrf
                 key: CSRF_KEY
-        securityContext:
+          - name: CONFIG_OVERWRITE_JSON
+            value: '{"project_creation_restriction":"adminonly"}'
+        securityContext: 
           allowPrivilegeEscalation: false
           capabilities:
             drop:
@@ -799,7 +801,7 @@ spec:
               secretKeyRef:
                 name: harbor-registry-credentials
                 key: REGISTRY_PASSWD
-        securityContext:
+        securityContext: 
           allowPrivilegeEscalation: false
           capabilities:
             drop:
@@ -821,7 +823,7 @@ spec:
           subPath: config.yml
         - name: job-logs
           mountPath: /var/log/jobs
-          subPath:
+          subPath: 
       volumes:
       - name: jobservice-config
         configMap:
@@ -905,7 +907,7 @@ spec:
           requests:
             cpu: 10m
             memory: 32Mi
-        securityContext:
+        securityContext: 
           allowPrivilegeEscalation: false
           capabilities:
             drop:
@@ -1048,7 +1050,7 @@ spec:
           requests:
             cpu: 50m
             memory: 128Mi
-        securityContext:
+        securityContext: 
           allowPrivilegeEscalation: false
           capabilities:
             drop:
@@ -1074,7 +1076,7 @@ spec:
         volumeMounts:
         - name: registry-data
           mountPath: /storage
-          subPath:
+          subPath: 
         - name: registry-htpasswd
           mountPath: /etc/registry/passwd
           subPath: passwd
@@ -1111,7 +1113,7 @@ spec:
           requests:
             cpu: 10m
             memory: 32Mi
-        securityContext:
+        securityContext: 
           allowPrivilegeEscalation: false
           capabilities:
             drop:
@@ -1150,7 +1152,7 @@ spec:
         volumeMounts:
         - name: registry-data
           mountPath: /storage
-          subPath:
+          subPath: 
         - name: registry-config
           mountPath: /etc/registry/config.yml
           subPath: config.yml
@@ -1228,7 +1230,7 @@ spec:
       - name: redis
         image: docker.io/goharbor/valkey-photon:v2.15.4@sha256:bb022e8f236f56f53cee7bb1f609595e497da67d829048e0af2284f97e6eb54f
         imagePullPolicy: IfNotPresent
-        securityContext:
+        securityContext: 
           allowPrivilegeEscalation: false
           capabilities:
             drop:
@@ -1263,7 +1265,7 @@ spec:
         volumeMounts:
         - name: data
           mountPath: /var/lib/redis
-          subPath:
+          subPath: 
       volumes:
       - name: data
         emptyDir: {}

@@ -21,6 +21,10 @@ const (
 	HarborBucketKeyJob   = "mitstack-harbor-bucket-key"
 	HarborPullAccountJob = "mitstack-harbor-pull-account"
 	HarborCheckJob       = "mitstack-harbor-check"
+	// HarborLibraryJob deletes the project library, and it and the two sync Jobs run after each sync of Harbor.
+	HarborLibraryJob         = "mitstack-harbor-library"
+	HarborBucketKeySyncJob   = "mitstack-harbor-bucket-key-sync"
+	HarborPullAccountSyncJob = "mitstack-harbor-pull-account-sync"
 	// HarborPullSecret is the Secret in HarborNamespace that the pull-account Job writes Harbor's current pull account to.
 	HarborPullSecret = "harbor-pull-account"
 	// harborLeaseHours is twice the six hours between key runs, so the registry's key outlives one failed run.
@@ -76,6 +80,8 @@ var (
 	harborPullScript string
 	//go:embed harbor/scripts/check.sh
 	harborCheckScript string
+	//go:embed harbor/scripts/library.sh
+	harborLibraryScript string
 )
 
 var harborSetup = tmpl.Must("Harbor's setup", harborSetupTemplate)
@@ -156,9 +162,13 @@ func (s Set) Harbor(in *HarborInputs, subscription, toolsImage, platformURL stri
 		"KeyJob":        HarborBucketKeyJob,
 		"PullJob":       HarborPullAccountJob,
 		"CheckJob":      HarborCheckJob,
+		"LibraryJob":    HarborLibraryJob,
+		"KeySyncJob":    HarborBucketKeySyncJob,
+		"PullSyncJob":   HarborPullAccountSyncJob,
 		"KeyScript":     harborKeyScript,
 		"PullScript":    harborPullScript,
 		"CheckScript":   harborCheckScript,
+		"LibraryScript": harborLibraryScript,
 	})
 	if err != nil {
 		return nil, err

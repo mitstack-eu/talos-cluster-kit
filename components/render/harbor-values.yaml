@@ -85,6 +85,11 @@ core:
   secretName: harbor-token
   existingXsrfSecret: harbor-xsrf
   existingXsrfSecretKey: CSRF_KEY
+  # Only the admin creates a project, and core refuses every settings change through its API once it reads its settings
+  # from here. The chart's own configureUserSettings would write them into a Secret the release holds.
+  extraEnvVars:
+  - name: CONFIG_OVERWRITE_JSON
+    value: '{"project_creation_restriction":"adminonly"}'
 jobservice:
   podLabels:
     mitstack.dev/app: harbor-jobservice

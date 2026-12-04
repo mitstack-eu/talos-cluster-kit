@@ -40,6 +40,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/noderollout"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
+	"github.com/mitstack-eu/talos-cluster-kit/pools"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/mitstack-eu/talos-cluster-kit/serve"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
@@ -138,6 +139,8 @@ type Env struct {
 	// as Argo CD creates it.
 	booted   map[int64]bool
 	jobsHeld map[string]bool
+	// nodesRemoved holds each node whose Node object a Cloud worker's removal Job deleted, which no report lists again.
+	nodesRemoved map[string]bool
 	// workerZone is the location of the dedicated server the install adopted.
 	workerZone string
 	// rootAddress is the address the cluster's own Applications read the cluster repository at, empty until the harness
@@ -382,6 +385,23 @@ func (e *Env) syncArgo() {
 		}
 	}
 	e.jobsHeld = held
+	for path, content := range files {
+		if !pools.IsRemovalPath(path) || !strings.Contains(path, "remove-node") {
+			continue
+		}
+		for _, role := range testutil.Kind(testutil.Documents(e.T, content), "ClusterRole") {
+			rules, _ := role["rules"].([]any)
+			for _, rule := range rules {
+				names, _ := rule.(map[string]any)["resourceNames"].([]any)
+				for _, name := range names {
+					if e.nodesRemoved == nil {
+						e.nodesRemoved = map[string]bool{}
+					}
+					e.nodesRemoved[name.(string)] = true
+				}
+			}
+		}
+	}
 }
 
 // zones is the running nodes of each zone, by the location of the server each runs on, the Robot worker once installed.
@@ -524,7 +544,9 @@ func (e *Env) Report() map[string]any {
 		members = append(members, map[string]any{"hostname": s.Name, "healthy": s.Status == controlplane.ServerRunning && s.Name != e.EtcdDown})
 	}
 	for _, s := range e.ByRole(controlplane.RoleCloudWorker) {
-		add(s.Name, s.Location, s.Status == controlplane.ServerRunning)
+		if !e.nodesRemoved[s.Name] {
+			add(s.Name, s.Location, s.Status == controlplane.ServerRunning)
+		}
 	}
 	if e.Installed() > 0 {
 		add(e.Plane().Name("worker"), e.workerZone, true)

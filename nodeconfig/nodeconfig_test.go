@@ -953,6 +953,11 @@ func renderedNodes(t *testing.T) []renderedNode {
 			c.RunsCIJobs, c.IsolatesJobs = true, true
 			return c
 		}},
+		{name: "a Cloud worker the cluster's autoscaler orders", render: worker(nodeconfig.Node{}), cluster: func() nodeconfig.Cluster {
+			c := testutil.NewCluster(t)
+			c.Autoscaled = true
+			return c
+		}},
 		{name: "a dedicated worker on a vSwitch with its own labels", render: worker(dedicated), cluster: func() nodeconfig.Cluster {
 			return testutil.NewCluster(t, testutil.WithProfile(nodeconfig.Metal), testutil.WithLocations(3))
 		}},
@@ -1339,6 +1344,31 @@ func TestRerender_GivesARunningNodeRenderedBeforeTheStaticCPUManagerPolicyAndThe
 
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, kubeletSettings(t, got), "the kubelet's settings after the rerender")
+		})
+	}
+}
+
+func TestRender_GivesEachCloudWorkerTheAutoscalerOrdersTheStartupTaintItJoinsWithAndNoOtherNode(t *testing.T) {
+	startup := []any{map[string]any{"key": components.AutoscalerStartupTaint, "effect": "NoSchedule"}}
+	for _, tc := range []struct {
+		name       string
+		autoscaled bool
+		render     func(nodeconfig.Cluster) ([]byte, error)
+		want       any
+	}{
+		{"a Cloud worker of an autoscaled cluster joins tainted until the labeller names its zone and kind", true, worker(nodeconfig.Node{}), startup},
+		{"a control-plane node of an autoscaled cluster joins untainted by it", true, controlPlane(nodeconfig.Node{}), nil},
+		{"a Cloud worker of a cluster that scales without the autoscaler joins untainted by it", false, worker(nodeconfig.Node{}), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := testutil.NewCluster(t)
+			cluster.Autoscaled = tc.autoscaled
+
+			got, err := tc.render(cluster)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, kubeletSettings(t, got)["registerWithTaints"],
+				"the kubelet registers the taint once, so the labeller's removal holds")
 		})
 	}
 }

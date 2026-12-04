@@ -123,6 +123,12 @@ type Env struct {
 	// AppRevision is the revision each read of Argo CD gives the named Application in place of main's head.
 	AppRevision map[string]string
 	Created     []contract.CreatedResource
+	// HetznerToken is the token the request's Hetzner connection carries.
+	HetznerToken string
+	// SealingKeyPEM and SealingCertPEM are the pair the cluster's own Sealed Secrets controller makes, whose
+	// certificate each report of a cluster whose autoscaler is on carries, unless NoSealingCert leaves it out.
+	SealingKeyPEM, SealingCertPEM []byte
+	NoSealingCert                 bool
 
 	mu       sync.Mutex
 	queued   []func()
@@ -155,7 +161,10 @@ func WithOperator(cfg robotcluster.Config) Option {
 // New is subscription sub's Env, its cluster installing the dedicated server through the fakes.
 func New(t *testing.T, sub string, opts ...Option) *Env {
 	t.Helper()
-	e := &Env{T: t, Now: Start, Sub: sub, Params: map[string]string{"appName": App}}
+	e := &Env{T: t, Now: Start, Sub: sub, Params: map[string]string{"appName": App}, HetznerToken: hetznerToken}
+	var err error
+	e.SealingKeyPEM, e.SealingCertPEM, err = components.NewSealedSecretsKeyPair(Start)
+	require.NoError(t, err)
 	e.Cloud = cloudtest.New(func() time.Time { return e.Now })
 	e.Robot = robottest.New(t)
 	e.GitHub = newGitHub(t, func() time.Time { return e.Now })
@@ -198,9 +207,9 @@ func with(mu *sync.Mutex, f func()) {
 
 // Desired is the request the platform sends for the subscription now.
 func (e *Env) Desired() contract.Desired {
-	hetzner := map[string]string{"api_token": hetznerToken, "robot_user": robottest.User, "robot_password": robottest.Password}
+	hetzner := map[string]string{"api_token": e.HetznerToken, "robot_user": robottest.User, "robot_password": robottest.Password}
 	if e.NoRobotLogin {
-		hetzner = map[string]string{"api_token": hetznerToken}
+		hetzner = map[string]string{"api_token": e.HetznerToken}
 	}
 	secrets := map[string]map[string]string{"hetzner": hetzner, "github": {"token": githubToken, "owner": Owner}}
 	for reference, bound := range e.BoundSecrets {
@@ -540,6 +549,9 @@ func (e *Env) Report() map[string]any {
 		"openbao": map[string]any{"members": openBao}, "gateways": gateways, "images": []map[string]any{}}
 	if e.Images != nil {
 		report["images"] = e.Images
+	}
+	if e.Config.Autoscaler && !e.NoSealingCert {
+		report["sealingCertificate"] = string(e.SealingCertPEM)
 	}
 	pods := e.WaitingPods
 	if e.RolloutRefuses != "" && len(e.jobsHeld) > 0 {

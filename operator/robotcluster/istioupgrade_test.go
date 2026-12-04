@@ -1,10 +1,11 @@
 package robotcluster_test
 
-// An Update carries a release on another Istio only while the oldest Istio the cluster runs is one minor release from it.
+// An Update carries a release on another Istio only one minor release from the oldest Istio the cluster runs, istiod first.
 
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -200,23 +201,193 @@ func TestUpdate_CarriesAReleaseOnAnotherIstioOnlyOneMinorReleaseFromTheOldestIst
 		assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "nothing is committed to the cluster repository")
 		assert.True(t, mainHolds(earlier), "main keeps the Istio the cluster was carried before")
 	})
+}
 
-	t.Run("CarriesAReleaseOneMinorReleaseAheadInOneCommit", func(t *testing.T) {
-		earlier := istioMinors(t, pinned, -1)
-		plantIstio(e, held, pinned, earlier)
-		runs(all(earlier))
+// istiodOn is the Istio release a cluster runs each image on while istiod runs istiod's and every other image runs rest.
+func istiodOn(istiod, rest string) func(components.Image) string {
+	return func(image components.Image) string {
+		if strings.HasSuffix(image.Name, "/pilot") {
+			return istiod
+		}
+		return rest
+	}
+}
+
+// runsOn is whether main holds the file at path on Istio version.
+func runsOn(e *robotclustertest.Env, path, version string) bool {
+	return strings.Contains(e.GitHub.RepoFiles(e.Repo())[path], ":"+version+"-")
+}
+
+// The cases run in order on one cluster moving Istio one minor release, from its first subscribe to the commit of the
+// node agents.
+func TestUpdate_CommitsIstiodAndHoldsZtunnelAndIstioCNIUntilANewerReportShowsIstiodReadyOnTheRelease(t *testing.T) {
+	t.Parallel()
+	pinned, images := pinnedIstio(t)
+	e := standingCluster(t)
+	held := heldIstio(t, e, pinned)
+	earlier := istioMinors(t, pinned, -1)
+	istiod, ztunnel, cni := rollout.ComponentFile("istiod"), rollout.ComponentFile("ztunnel"), rollout.ComponentFile("istio-cni")
+	other := rollout.ComponentFile("cilium")
+	require.NotEmpty(t, e.GitHub.RepoFiles(e.Repo())[other], "main holds %s", other)
+	plantIstio(e, held, pinned, earlier)
+	e.GitHub.Plant(e.Repo(), other, e.GitHub.RepoFiles(e.Repo())[other]+"\n# an earlier release\n")
+	e.Images = istioListing(images, pinned, func(components.Image) string { return earlier })
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+	before := e.GitHub.Head(e.Repo())
+
+	t.Run("TheFirstCommitCarriesIstiodAndEveryOtherChangedFileAndHoldsZtunnelAndIstioCNIWithAWaitNamingIstiod", func(t *testing.T) {
 		landed := len(e.GitHub.Landed(e.Repo()))
 
-		obs, err := e.Settle()
+		e.EnsureOrWait("the subscribe moving Istio one minor release")
+		obs := e.Observe()
 
-		require.NoError(t, err, "the subscribe one minor release ahead: %s", obs.StatusDetail)
 		commits := e.GitHub.Landed(e.Repo())[landed:]
-		require.NotEmpty(t, commits, "the release is committed")
-		for path := range held {
-			assert.Contains(t, commits[0], path, "the first commit carries %s", path)
-		}
-		assert.True(t, mainHolds(pinned), "main holds the release's Istio")
+		require.Len(t, commits, 1, "the subscribe commits once")
+		assert.Contains(t, commits[0], istiod, "the commit carries istiod")
+		assert.Contains(t, commits[0], other, "the commit carries every other changed file")
+		assert.NotContains(t, commits[0], ztunnel, "the commit holds ztunnel back")
+		assert.NotContains(t, commits[0], cni, "the commit holds istio-cni back")
+		assert.True(t, runsOn(e, istiod, pinned), "main holds istiod on the release's Istio")
+		assert.True(t, runsOn(e, ztunnel, earlier) && runsOn(e, cni, earlier), "main keeps the node agents on the Istio the cluster runs")
+		assert.Contains(t, obs.StatusDetail, "istiod", "the observe names the wait on istiod")
+		assert.False(t, obs.Redrive, "no subscribe is asked for, since only a node report showing istiod ready ends the wait")
 	})
+
+	t.Run("WaitsWhileTheNewestReportWasMadeBeforeTheIstiodCommit", func(t *testing.T) {
+		report := e.Report()
+		report["images"] = istioListing(images, pinned, istiodOn(pinned, earlier))
+		report["madeAt"] = e.Now.Add(-time.Minute)
+		for _, gw := range report["gateways"].([]map[string]any) {
+			gw["probedAt"] = e.Now
+		}
+		e.Now = e.Now.Add(time.Minute)
+		e.SendReport(report)
+		landed := len(e.GitHub.Landed(e.Repo()))
+
+		obs := e.Observe()
+		e.EnsureOrWait("the subscribe on a report made before the istiod commit")
+
+		assert.Contains(t, obs.StatusDetail, "istiod", "the observe names the wait on istiod")
+		assert.Contains(t, obs.StatusDetail, "before", "the observe names the report as older than the commit")
+		assert.False(t, obs.Redrive, "no subscribe is asked for")
+		assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "nothing is committed to the cluster repository")
+		assert.True(t, runsOn(e, ztunnel, earlier) && runsOn(e, cni, earlier), "main keeps the node agents on the Istio the cluster runs")
+	})
+
+	t.Run("WaitsWhileComponentIstiodReadsHealthyOnTheRevisionBeforeTheIstiodCommit", func(t *testing.T) {
+		e.Images = istioListing(images, pinned, istiodOn(pinned, earlier))
+		e.AppRevision = map[string]string{"component-istiod": before}
+		defer func() { e.AppRevision = nil }()
+		e.Now = e.Now.Add(time.Minute)
+		e.Progress()
+		landed := len(e.GitHub.Landed(e.Repo()))
+
+		obs := e.Observe()
+		e.EnsureOrWait("the subscribe on a report whose component-istiod synced the revision before the istiod commit")
+
+		assert.Contains(t, obs.StatusDetail, "component-istiod", "the observe names istiod's Application")
+		assert.Contains(t, obs.StatusDetail, before, "the observe names the revision istiod's Application synced")
+		assert.False(t, obs.Redrive, "no subscribe is asked for")
+		assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "nothing is committed to the cluster repository")
+		assert.True(t, runsOn(e, ztunnel, earlier) && runsOn(e, cni, earlier), "main keeps the node agents on the Istio the cluster runs")
+	})
+
+	t.Run("KeepsZtunnelAndIstioCNIHeldThroughSeveralReportsWhileComponentIstiodReadsProgressing", func(t *testing.T) {
+		e.Images = istioListing(images, pinned, istiodOn(pinned, earlier))
+		e.AppHealth = map[string]string{"component-istiod": "Progressing"}
+		landed := len(e.GitHub.Landed(e.Repo()))
+
+		for range 3 {
+			e.Now = e.Now.Add(time.Minute)
+			e.Progress()
+			e.EnsureOrWait("the subscribe while istiod reads Progressing")
+		}
+		obs := e.Observe()
+
+		assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "nothing is committed to the cluster repository")
+		assert.True(t, runsOn(e, ztunnel, earlier) && runsOn(e, cni, earlier), "main keeps the node agents on the Istio the cluster runs")
+		assert.Contains(t, obs.StatusDetail, "component-istiod", "the observe names istiod's Application")
+		assert.Contains(t, obs.StatusDetail, "Progressing", "the observe names its health")
+	})
+
+	t.Run("CommitsZtunnelAndIstioCNIOnceANewerReportShowsIstiodReadyOnTheRelease", func(t *testing.T) {
+		e.AppHealth = nil
+		e.Now = e.Now.Add(time.Minute)
+		e.Progress()
+		landed := len(e.GitHub.Landed(e.Repo()))
+
+		obs := e.Observe()
+		e.EnsureOrWait("the subscribe once istiod reads ready")
+
+		assert.True(t, obs.Redrive, "the observe asks for the subscribe that commits the node agents")
+		commits := e.GitHub.Landed(e.Repo())[landed:]
+		require.NotEmpty(t, commits, "the node agents are committed")
+		assert.Contains(t, commits[0], ztunnel, "the commit carries ztunnel")
+		assert.Contains(t, commits[0], cni, "the commit carries istio-cni")
+		assert.True(t, runsOn(e, ztunnel, pinned) && runsOn(e, cni, pinned), "main holds the node agents on the release's Istio")
+	})
+}
+
+func TestUpdate_CommitsAReleaseMovingOnlyZtunnelInOneCommitWhileIstiodRunsTheReleaseReady(t *testing.T) {
+	t.Parallel()
+	pinned, images := pinnedIstio(t)
+	e := standingCluster(t)
+	earlier := istioMinors(t, pinned, -1)
+	ztunnel := rollout.ComponentFile("ztunnel")
+	plantIstio(e, map[string]string{ztunnel: heldIstio(t, e, pinned)[ztunnel]}, pinned, earlier)
+	e.Images = istioListing(images, pinned, func(image components.Image) string {
+		if strings.HasSuffix(image.Name, "/ztunnel") {
+			return earlier
+		}
+		return pinned
+	})
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+	landed := len(e.GitHub.Landed(e.Repo()))
+
+	e.EnsureOrWait("the subscribe moving ztunnel alone")
+
+	commits := e.GitHub.Landed(e.Repo())[landed:]
+	require.Len(t, commits, 1, "the subscribe commits once")
+	assert.Equal(t, []string{ztunnel}, commits[0], "the one commit carries ztunnel")
+	assert.True(t, runsOn(e, ztunnel, pinned), "main holds ztunnel on the release's Istio")
+}
+
+func TestUpdate_CommitsAReleaseThatMovesNoIstioImageInOneCommit(t *testing.T) {
+	t.Parallel()
+	e := standingCluster(t)
+	other := rollout.ComponentFile("cilium")
+	stated := e.GitHub.RepoFiles(e.Repo())[other]
+	require.NotEmpty(t, stated, "main holds %s", other)
+	e.GitHub.Plant(e.Repo(), other, stated+"\n# an earlier release\n")
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+	landed := len(e.GitHub.Landed(e.Repo()))
+
+	e.EnsureOrWait("the subscribe moving no Istio image")
+
+	commits := e.GitHub.Landed(e.Repo())[landed:]
+	require.Len(t, commits, 1, "the subscribe commits once")
+	assert.Equal(t, []string{other}, commits[0], "the one commit carries the changed file")
+	assert.Equal(t, stated, e.GitHub.RepoFiles(e.Repo())[other], "main holds the release's file")
+}
+
+func TestEnsure_CommitsEveryComponentOfAFirstBuildIstioIncludedInOneCommit(t *testing.T) {
+	t.Parallel()
+	e := standingCluster(t)
+
+	var carrying [][]string
+	for _, commit := range e.GitHub.Landed(e.Repo()) {
+		if slices.Contains(commit, rollout.ComponentFile("istiod")) {
+			carrying = append(carrying, commit)
+		}
+	}
+	require.Len(t, carrying, 1, "the first build commits istiod once")
+	for _, name := range components.IstioRunners {
+		assert.Contains(t, carrying[0], rollout.ComponentFile(name), "the first build's one commit carries %s beside istiod", name)
+	}
+	assert.Contains(t, carrying[0], rollout.ComponentFile("cilium"), "the first build's one commit carries the other components beside Istio")
 }
 
 // newestCreated is when the cluster's newest server was created.

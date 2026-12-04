@@ -117,8 +117,12 @@ type Env struct {
 	NoTalosSecrets bool
 	// Sealed names the OpenBao member, of openbao-0 to openbao-2, each later report of a cluster that hosts the platform
 	// reads sealed; the report of any other cluster lists no OpenBao member, since it runs none.
-	Sealed  string
-	Created []contract.CreatedResource
+	Sealed string
+	// AppHealth is the health each read of Argo CD gives the named Application in place of the Healthy the fake keeps.
+	AppHealth map[string]string
+	// AppRevision is the revision each read of Argo CD gives the named Application in place of main's head.
+	AppRevision map[string]string
+	Created     []contract.CreatedResource
 
 	mu       sync.Mutex
 	queued   []func()
@@ -154,7 +158,7 @@ func New(t *testing.T, sub string, opts ...Option) *Env {
 	e := &Env{T: t, Now: Start, Sub: sub, Params: map[string]string{"appName": App}}
 	e.Cloud = cloudtest.New(func() time.Time { return e.Now })
 	e.Robot = robottest.New(t)
-	e.GitHub = newGitHub(t)
+	e.GitHub = newGitHub(t, func() time.Time { return e.Now })
 	e.Argo = testutil.BuildCluster(t, components.HostingPolicies()[0].Bytes)
 	// t.Setenv panics in a parallel test, so a package that runs New in parallel sets the address in its TestMain.
 	if os.Getenv(robotcluster.EgressEnv) != Egress {
@@ -607,7 +611,15 @@ func (e *Env) argoCD() (json.RawMessage, error) {
 	if err := json.Unmarshal(e.Argo.Report(), &state); err != nil {
 		return nil, err
 	}
+	head := ""
+	if e.GitHub.Exists(e.Repo()) {
+		head = e.GitHub.Head(e.Repo())
+	}
 	for _, app := range state.ArgoCD.Applications {
+		if health, ok := e.AppHealth[fmt.Sprint(app["name"])]; ok {
+			app["health"] = health
+		}
+		app["revision"] = cmp.Or(e.AppRevision[fmt.Sprint(app["name"])], head)
 		resources, _ := app["resources"].([]any)
 		for _, r := range resources {
 			object, _ := r.(map[string]any)
@@ -698,6 +710,10 @@ type GitHub struct {
 	landed  map[string][][]string
 	// moves are the files each repository's main takes just before the next read of one of them.
 	moves map[string]map[string]string
+	// now, planted and stamped are the harness clock, the last plant on each main, and each git fake commit's time.
+	now     func() time.Time
+	planted map[string]time.Time
+	stamped map[string]time.Time
 }
 
 // MoveMainOnRead writes files to repository repo's main just before the next read of any of them, as a commit landing
@@ -711,9 +727,10 @@ func (gh *GitHub) MoveMainOnRead(repo string, files map[string]string) {
 	})
 }
 
-func newGitHub(t *testing.T) *GitHub {
+func newGitHub(t *testing.T, now func() time.Time) *GitHub {
 	gh := &GitHub{t: t, repos: map[string][]string{}, files: map[string]string{}, keys: map[string][]robotcluster.DeployKey{},
-		nextKey: 100, git: map[string]*landingtest.Fake{}, landed: map[string][][]string{}}
+		nextKey: 100, git: map[string]*landingtest.Fake{}, landed: map[string][][]string{},
+		now: now, planted: map[string]time.Time{}, stamped: map[string]time.Time{}}
 	gh.server = httptest.NewServer(http.HandlerFunc(gh.serve))
 	t.Cleanup(gh.server.Close)
 	return gh
@@ -805,7 +822,10 @@ func (gh *GitHub) serveContents(w http.ResponseWriter, r *http.Request, path str
 
 // Plant writes content at path on repository repo's main, as a commit the cluster did not make.
 func (gh *GitHub) Plant(repo, path, content string) {
-	with(&gh.mu, func() { gh.files[repo+"/contents/"+path] = content })
+	with(&gh.mu, func() {
+		gh.files[repo+"/contents/"+path] = content
+		gh.planted[repo] = gh.now()
+	})
 }
 
 // RepoFiles is each file of repository repo by its path.
@@ -825,8 +845,15 @@ func (gh *GitHub) contentsOf(repo string) map[string]string {
 	return out
 }
 
-// serveGit keeps the git fake's main and the contents routes' files the same tree, both ways.
-func (gh *GitHub) serveGit(w http.ResponseWriter, r *http.Request, repo string) {
+// Head is repository repo's main as its git routes answer it, which Argo CD syncs.
+func (gh *GitHub) Head(repo string) string {
+	gh.mu.Lock()
+	defer gh.mu.Unlock()
+	return gh.seeded(repo).Head()
+}
+
+// seeded is repository repo's git fake holding the files main holds; the caller holds gh.mu.
+func (gh *GitHub) seeded(repo string) *landingtest.Fake {
 	f, ok := gh.git[repo]
 	if !ok {
 		f = landingtest.New(gh.t, repo)
@@ -836,18 +863,54 @@ func (gh *GitHub) serveGit(w http.ResponseWriter, r *http.Request, repo string) 
 	if f.Head() == "" || !maps.Equal(files, main) {
 		f.Remove(slices.DeleteFunc(slices.Collect(maps.Keys(main)), func(path string) bool { _, kept := files[path]; return kept })...)
 		f.Seed(files)
+		gh.stamp(f.Head(), cmp.Or(gh.planted[repo], gh.now()))
 	}
+	return f
+}
+
+// serveGit keeps the git fake's main and the contents routes' files the same tree, both ways.
+func (gh *GitHub) serveGit(w http.ResponseWriter, r *http.Request, repo string) {
+	f := gh.seeded(repo)
+	files := gh.contentsOf(repo)
 	rec := httptest.NewRecorder()
 	f.Config.Handler.ServeHTTP(rec, r)
 	if r.Method == http.MethodPatch && rec.Code == http.StatusOK {
+		gh.stamp(f.Head(), gh.now())
 		gh.landed[repo] = append(gh.landed[repo], changedPaths(files, f.Main()))
 		maps.DeleteFunc(gh.files, func(path, _ string) bool { return strings.HasPrefix(path, repo+"/contents/") })
 		for path, content := range f.Main() {
 			gh.files[repo+"/contents/"+path] = content
 		}
 	}
+	body := rec.Body.Bytes()
+	if r.Method == http.MethodGet && rec.Code == http.StatusOK && strings.Contains(r.URL.Path, "/git/commits/") {
+		body = gh.restamped(body)
+	}
 	w.WriteHeader(rec.Code)
-	_, _ = w.Write(rec.Body.Bytes())
+	_, _ = w.Write(body)
+}
+
+// stamp records at as when commit sha was made, keeping the first time recorded.
+func (gh *GitHub) stamp(sha string, at time.Time) {
+	if _, ok := gh.stamped[sha]; !ok && sha != "" {
+		gh.stamped[sha] = at
+	}
+}
+
+// restamped is the git fake's commit answer giving as the committer's date the time the harness clock stamped.
+func (gh *GitHub) restamped(body []byte) []byte {
+	var commit map[string]any
+	if err := json.Unmarshal(body, &commit); err != nil {
+		return body
+	}
+	at, ok := gh.stamped[fmt.Sprint(commit["sha"])]
+	if !ok {
+		return body
+	}
+	commit["committer"] = map[string]any{"date": at.UTC().Format(time.RFC3339)}
+	out, err := json.Marshal(commit)
+	require.NoError(gh.t, err)
+	return out
 }
 
 // Landed is the paths each write the cluster made to repository repo's main changed, oldest first, whether it moved

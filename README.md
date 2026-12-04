@@ -398,6 +398,50 @@ lists none of those images, or was made before the newest server, the block
 commits nothing and names why. It then waits for the next report, which starts
 the next run, rather than retry on its own.
 
+A release that moves Istio commits istiod before the node agents, istio-cni and
+ztunnel, because Istio supports no data plane on a newer release than its
+control plane. The block commits a release to the cluster repository, which the
+cluster's Argo CD applies, as
+[How a running cluster takes a release's components](#how-a-running-cluster-takes-a-releases-components)
+explains. Each component there is one Argo CD Application, the unit Argo CD
+applies from one directory. The first commit carries istiod and every other
+changed file, and holds the node agents' files back. The block commits those
+files once one [node report](#what-the-node-report-carries) shows istiod
+running the release. That report must pass four checks:
+
+- Its node began the read after main's head was committed. Main's head is the
+  newest commit on the cluster repository's main branch. The block takes that
+  time from the report's `madeAt`, and from when the platform received the
+  report only when the report carries no `madeAt`.
+- Its image list holds istiod's image on the release's tag.
+- `component-istiod`, the Application that applies istiod, names main's head as
+  its `revision`, the commit Argo CD last compared it against, as
+  [the section on revisions](#how-the-report-names-the-revision-each-application-was-compared-against)
+  explains. The report reads the Applications before the pods, so a health
+  read on an earlier commit could sit beside the release's istiod image.
+- That Application reads three things. Its sync reads Synced, so the cluster
+  holds what main's head states. Its health reads Healthy. The phase of its
+  last sync, the `operation` the report carries for each Application as the
+  same section explains, reads Succeeded, so Argo CD's last apply of it ended
+  without an error.
+
+Argo CD reads the istiod Deployment Healthy once its rollout has finished. Every
+replica then runs the newest template and is available, and the Deployment
+counts no replica of an earlier template, as `pkg/health/health_deployment.go`
+in Argo CD's gitops-engine checks. Kubernetes counts no failed pod as a
+replica, as `IsPodActive` in `pkg/controller/controller_utils.go` shows. A pod
+the kubelet evicted has failed, so it does not hold the node agents back while
+the report still lists it on the earlier tag.
+
+Until a report passes all four, the block's status names the wait on istiod.
+The next report starts the run that commits the held files, so nobody sends a
+second [Update](#how-an-update-reaches-each-nodes-configuration), the step that
+moves a running cluster to a newer kit release. A cluster's first build, and a
+release that changes no Istio image, commit in one commit. The order lives in
+the step that commits a release, `istioStep` and `holdNodeAgents` in
+`operator/robotcluster/rollout.go`. Argo CD cannot keep this order itself,
+since it orders objects only inside one Application.
+
 The block judges every node in a zone that the newest report lists, as well as
 the servers it created, since a zone's Job changes every node that carries the
 zone's label. Such a node is refused or counted behind like any other, and
@@ -4762,12 +4806,15 @@ The served set cannot carry them, since it holds the same bytes for every
 cluster, and the serving server's user data has no room for them.
 The block then commits the files
 `Release.Files` returns in one commit, and reads the result back with
-`Release.ReadBack`:
+`Release.ReadBack`. A release that moves Istio is the one exception: it
+commits in two steps, istiod first, as
+[the section on how the rollout Job gives each node the release](#how-the-rollout-job-gives-each-node-the-release)
+explains.
 
 ```go
 state, err := plane.Read(ctx)
 release, err := plane.Release(state)
-files, err := release.Files("acme/shop-cluster") // commit each file's Bytes at its Path, in one commit
+files, err := release.Files("acme/shop-cluster") // commit each file's Bytes at its Path, in one commit unless Istio moves
 retired, err := release.Retired(heldPaths)       // take each of these out in that same commit
 reading, err := release.ReadBack(reportBody)     // what the newest node report says of the release
 ```

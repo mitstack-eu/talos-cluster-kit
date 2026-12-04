@@ -1,11 +1,14 @@
 package robotcluster
 
-// A release's Istio is judged against the oldest Istio the cluster runs, refused more than one minor release from it.
+// A release's Istio is judged against the oldest Istio the cluster runs, and istiod against the release it carries.
 
 import (
+	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -79,6 +82,66 @@ func TestJudgeIstio_WaitsNamingTheImageWhoseTagNamesNoIstioRelease(t *testing.T)
 	require.NoError(t, err, "a tag naming no release is no refusal")
 	assert.Contains(t, wait, "docker.io/istio/ztunnel:latest-distroless", "the wait names the image")
 	assert.Contains(t, wait, "names no Istio release")
+}
+
+func TestIstiodReady_ReadsIstiodReadyOnlyFromAReportMadeSinceTheCommitShowingItsReleaseImageSyncedHealthyAndSucceeded(t *testing.T) {
+	committed := time.Date(2026, 12, 3, 17, 38, 0, 0, time.UTC)
+	release, earlier := istioAt("1.32.1")[1:2], istioAt("1.31.5")[1:2]
+	ready := map[string]any{"name": "component-istiod", "health": "Healthy", "sync": "Synced", "operation": map[string]any{"phase": "Succeeded"}}
+	with := func(changes map[string]any) map[string]any {
+		app := maps.Clone(ready)
+		maps.Copy(app, changes)
+		return app
+	}
+	cases := []struct {
+		name   string
+		at     time.Time
+		images any
+		apps   []map[string]any
+		wait   string
+	}{
+		{"a report made after the commit listing istiod on the release's image, Synced, Healthy and Succeeded reads ready",
+			committed.Add(time.Minute), listing(release...), []map[string]any{ready}, ""},
+		{"a report made before the commit waits naming when the commit was made",
+			committed.Add(-time.Minute), listing(release...), []map[string]any{ready}, "2026-12-03T17:38:00Z"},
+		{"a report made at the commit's own second waits, since it may predate the commit",
+			committed, listing(release...), []map[string]any{ready}, "2026-12-03T17:38:00Z"},
+		{"a report listing istiod on the Istio the cluster ran before waits naming that image",
+			committed.Add(time.Minute), listing(earlier...), []map[string]any{ready}, "docker.io/istio/pilot:1.31.5-distroless"},
+		{"a report listing istiod on both releases while component-istiod reads Progressing, as during its rollout, waits naming its health",
+			committed.Add(time.Minute), listing(slices.Concat(release, earlier)...), []map[string]any{with(map[string]any{"health": "Progressing"})}, "Progressing"},
+		{"a report listing an evicted pod's earlier istiod beside the release's, with component-istiod Healthy, reads ready",
+			committed.Add(time.Minute), listing(slices.Concat(release, earlier)...), []map[string]any{ready}, ""},
+		{"a report listing no istiod image waits naming the image it looked for",
+			committed.Add(time.Minute), listing(), []map[string]any{ready}, "docker.io/istio/pilot"},
+		{"a report whose image list failed waits naming the failed read",
+			committed.Add(time.Minute), map[string]any{"read": "pods", "exitStatus": 1, "stderr": "pods is forbidden"}, []map[string]any{ready}, "pods is forbidden"},
+		{"a report listing no Application component-istiod waits naming it",
+			committed.Add(time.Minute), listing(release...), nil, "component-istiod"},
+		{"an Application component-istiod reading OutOfSync waits naming its sync",
+			committed.Add(time.Minute), listing(release...), []map[string]any{with(map[string]any{"sync": "OutOfSync"})}, "OutOfSync"},
+		{"an Application component-istiod reading Progressing waits naming its health",
+			committed.Add(time.Minute), listing(release...), []map[string]any{with(map[string]any{"health": "Progressing"})}, "Progressing"},
+		{"an Application component-istiod whose last sync failed waits naming the phase",
+			committed.Add(time.Minute), listing(release...), []map[string]any{with(map[string]any{"operation": map[string]any{"phase": "Failed", "message": "one or more objects failed to apply"}})}, "Failed"},
+		{"an Application component-istiod never synced waits saying so",
+			committed.Add(time.Minute), listing(release...), []map[string]any{with(map[string]any{"operation": nil})}, "no sync"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := json.Marshal(map[string]any{"images": tc.images, "argocd": map[string]any{"applications": tc.apps}})
+			require.NoError(t, err)
+
+			wait := istiodReady(report.Read{Body: body, At: tc.at}, release, committed)
+
+			if tc.wait == "" {
+				assert.Empty(t, wait, "istiod read ready")
+				return
+			}
+			assert.Contains(t, wait, tc.wait, "the wait names what keeps istiod from reading ready")
+			assert.Contains(t, wait, "istiod", "the wait names istiod")
+		})
+	}
 }
 
 func TestJudgeIstio_WaitsNamingEachIstioImageWhileTheReportListsNone(t *testing.T) {

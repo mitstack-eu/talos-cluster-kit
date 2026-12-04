@@ -71,20 +71,36 @@ func (r Read) AppliedResources(application, kind string) (map[string]Applied, bo
 	return nil, false, nil
 }
 
-// Application is Argo CD's health and sync of one Application, as a node report reads them.
-type Application struct{ Name, Health, Sync string }
+// Application is Argo CD's reading of one Application, as a node report gives it.
+type Application struct {
+	Name, Health, Sync string
+	// Revision is the commit Argo CD last compared the Application against, empty while the report gives none.
+	Revision string
+	// LastSync is the phase of Argo CD's last sync of the Application, empty while the report gives none.
+	LastSync string
+}
 
 // Applications reads each Argo CD Application the report lists, in the report's order.
 func (r Read) Applications() ([]Application, error) {
 	var body struct {
 		ArgoCD struct {
-			Applications []Application `json:"applications"`
+			Applications []struct {
+				Name, Health, Sync, Revision string
+				Operation                    *struct{ Phase string }
+			} `json:"applications"`
 		} `json:"argocd"`
 	}
 	if err := json.Unmarshal(r.Body, &body); err != nil {
 		return nil, fmt.Errorf("the node report read at %s cannot be read: %w", stamp(r.At), err)
 	}
-	return body.ArgoCD.Applications, nil
+	apps := make([]Application, len(body.ArgoCD.Applications))
+	for i, a := range body.ArgoCD.Applications {
+		apps[i] = Application{Name: a.Name, Health: a.Health, Sync: a.Sync, Revision: a.Revision}
+		if a.Operation != nil {
+			apps[i].LastSync = a.Operation.Phase
+		}
+	}
+	return apps, nil
 }
 
 // UnreadJobs says that r carries no health of what application applied, for a wait or a refusal to name.

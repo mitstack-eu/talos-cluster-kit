@@ -4101,7 +4101,10 @@ lists, and Harbor needs three of them:
   is the Kubernetes object that holds a password or a key.
 
 Harbor also needs CloudNativePG, which runs Postgres clusters and which every
-cluster runs. A nil `Plane.Harbor` renders nothing of Harbor.
+cluster runs. On a cluster without the hosting set, the kit refuses to build
+the release and names each component Harbor lacks, and the robot cluster
+module refuses the request too. A nil `Plane.Harbor` renders nothing
+of Harbor.
 
 ### What the cluster runs
 
@@ -4146,10 +4149,12 @@ other groups'.
    cluster, so the cluster repository holds none.
 5. Its image layers sit in the bucket under the prefix
    `harbor/<subscription>/`, where `<subscription>` is the cluster's
-   subscription id, so clusters sharing a bucket keep their layers apart.
+   subscription id, the plane's field `Plane.Subscription` that the block
+   already sets, so clusters sharing a bucket keep their layers apart.
 6. Only Harbor's admin may create a project, and no project is meant to be
-   public. The Jobs below delete the one project Harbor creates public, and
-   fail the hourly check while any project reads public. A project is
+   public. Of the Jobs described below, the library Job deletes the one
+   project Harbor creates public, and the hourly check fails while any project
+   reads public. A project is
    Harbor's unit that groups image repositories and says who may push to and
    pull from them, and a public project lets anyone pull from it without an
    account. Harbor's admin is its built-in account `admin`, whose password the
@@ -4176,7 +4181,7 @@ account, and check what Harbor serves:
 
 | Job | When | What it does |
 |---|---|---|
-| `mitstack-harbor-bucket-key` | Once each run period, `harborKeyRunHours` in `components/harbor.go`, 6 hours | Leases the bucket's key for `harborLeaseHours`, 14 hours, through `components.Lease`. It writes the key and its expiry to the Secret `harbor-bucket-key`, which the registry reads, the expiry in the annotation `mitstack.dev/lease-expires-at`, and restarts the registry onto the key |
+| `mitstack-harbor-bucket-key` | Once each run period, `harborKeyRunHours` in `components/harbor.go`, 6 hours | Leases the bucket's key for `harborLeaseHours`, 14 hours, in an init container that `components.Lease` renders and that runs the lease script `controlplane/scripts/cluster-tokens.sh`. It writes the key and its expiry to the Secret `harbor-bucket-key`, which the registry reads, the expiry in the annotation `mitstack.dev/lease-expires-at`, and restarts the registry onto the key |
 | `mitstack-harbor-pull-account` | Twice a day | Creates the pull account, a robot account that may pull from every project and lives a day. A robot account is Harbor's account for a program rather than a person, with a generated secret. The Job writes the account as the Secret `harbor-pull-account`, and deletes its own expired accounts |
 | `mitstack-harbor-check` | Every hour | Signs in as Harbor's admin and pushes an image made of one empty layer into the private project `mitstack-check`, which it creates when missing, then pulls it back with the pull account. It fails when an anonymous pull succeeds or when any project reads public. Otherwise it writes the pushed image's digest, the sha256 hash that names the image's exact content, as its container's termination message, the text Kubernetes keeps on a pod once a container ends |
 
@@ -4185,8 +4190,8 @@ Two constants in `components/harbor.go` set the key's hours: the run period
 The margin is the least time a key still has left when the run that replaces
 it starts, which leaves that run time to lease, write and restart. The lease,
 `harborLeaseHours`, is two run periods and the margin, 14 = 2 × 6 + 2. Take a
-key leased at hour 0. The run at hour 6 fails, and the run at hour 12 starts
-while that key has 14 − 12 = 2 hours left. block-kit's `contract.MaxLeaseLife`
+key leased at hour 0, and suppose the run at hour 6 fails. The run at hour 12
+then starts while that key still has 14 − 12 = 2 hours left. block-kit's `contract.MaxLeaseLife`
 is 24 hours, and the platform refuses a lease that runs longer, so 14 fits.
 
 A failed run reaches the node report as the CronJob's newest failure. The node
@@ -4275,10 +4280,12 @@ A retry therefore runs a new library Job, which fails the same way until
 someone deletes the images in `library`. No cluster has yet been watched
 through such a retry.
 
-The Application still reads Healthy and Synced through this, because Argo CD
-leaves hooks out of an Application's health
+The Application still reads Healthy and Synced through this. Synced says its
+objects match the repository, and is apart from the result of its last sync
+operation, which reads failed. Healthy holds because Argo CD leaves hooks out
+of an Application's health
 ([`controller/health.go`, line 30](https://github.com/argoproj/argo-cd/blob/v3.5.5/controller/health.go#L30)).
-A node rollout, the Job that upgrades the nodes zone by zone as
+A node rollout, the Job that upgrades the nodes one location at a time as
 [How the rollout Job gives each node the release](#how-the-rollout-job-gives-each-node-the-release)
 explains, waits for every component Application to read Healthy and Synced,
 and therefore goes ahead. The failure shows in the node report in two places:

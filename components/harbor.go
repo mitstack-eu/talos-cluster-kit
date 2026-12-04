@@ -29,7 +29,8 @@ const (
 	HarborPullAccountSyncJob = "mitstack-harbor-pull-account-sync"
 	// HarborPullSecret is the Secret in HarborNamespace that the pull-account Job writes Harbor's current pull account to.
 	HarborPullSecret = "harbor-pull-account"
-	// harborKeyRunHours is the period between the key CronJob's runs.
+	// harborKeyRunHours is the period between the key CronJob's runs; it must divide 24, since the schedule's */period
+	// restarts at midnight and would otherwise run sooner than the period then.
 	harborKeyRunHours = 6
 	// harborKeyMarginHours is the least a key a sync keeps has left when the next scheduled run starts.
 	harborKeyMarginHours = 2

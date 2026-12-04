@@ -4135,8 +4135,10 @@ other groups'.
    - The job service runs Harbor's background tasks.
 
    The copies spread over the locations, the Hetzner sites in
-   `controlplane.Locations` that the cluster's nodes run in: three for a
-   cluster of three nodes, and one for a cluster of one. A drain moves a node's
+   `controlplane.Locations` that the cluster's nodes run in. Each part's
+   spread constraint lets the count of its copies in any two locations differ
+   by one at most, so a cluster of three locations runs one copy in each, and a
+   cluster of one location runs all three copies there. A drain moves a node's
    pods elsewhere before the node is stopped or replaced. A
    PodDisruptionBudget for each part allows a drain to stop one copy at a time,
    so each part keeps at least two copies running through it. Harbor also runs
@@ -4217,7 +4219,9 @@ which Argo CD deletes the Job once it succeeds, and `BeforeHookCreation`, under
 which it deletes a Job left from an earlier sync before it creates the next.
 
 1. `mitstack-harbor-bucket-key-sync` runs the same pod as the CronJob
-   `mitstack-harbor-bucket-key`, before any of Harbor's parts starts. It is a
+   `mitstack-harbor-bucket-key`, plus the environment variables
+   `LEASE_KEY_SECRET` and `LEASE_KEY_KEEP_HOURS`, which let it keep a key that
+   lasts. It runs before any of Harbor's parts starts. It is a
    `Sync` hook in sync wave -1. The namespace `harbor`, the Secret
    `harbor-bucket-key`, and the key Job's ServiceAccount, Role and RoleBinding
    sit in wave -2. Those three give the Job's pod an identity in the cluster
@@ -4227,14 +4231,19 @@ which it deletes a Job left from an earlier sync before it creates the next.
    wait up to a run period for the first scheduled run.
 2. `mitstack-harbor-library` is a `PostSync` hook, which runs once every object
    reads healthy. It deletes the project `library`, and succeeds once Harbor
-   holds no project of that name. Harbor's database migration creates `library` public at its
-   first start, in goharbor/harbor's
+   holds no project of that name. Harbor's database migration creates
+   `library` public at its first start, in goharbor/harbor's
    `make/migrations/postgresql/0001_initial_schema.up.sql`, lines 80-81 and
    119-120 at v2.15.4, and no setting changes that. A `library`
    that holds an image stays, and the Job fails naming it.
 3. `mitstack-harbor-pull-account-sync` is a `PostSync` hook too. It runs the
-   same pod as the CronJob `mitstack-harbor-pull-account`, so the first pull
-   account need not wait up to half a day for that CronJob's first run.
+   same pod as the CronJob `mitstack-harbor-pull-account`, plus the
+   environment variable `MITSTACK_PULL_KEEP_EXISTING`, which lets it keep an
+   account that exists. The first pull account therefore need not wait up to
+   half a day for that CronJob's first run.
+
+The two CronJobs set none of these variables, so a scheduled run never keeps
+what it finds and always renews the key or the account.
 
 A later sync runs all three again and changes nothing that is in place:
 
@@ -4244,7 +4253,9 @@ A later sync runs all three again and changes nothing that is in place:
   nothing and restarts nothing. These 8 hours are the hours to keep,
   `harborKeepHours` in `components/harbor.go`: the run period and the margin,
   8 = 6 + 2. A key a sync keeps therefore still has more than 2 hours left when
-  the next scheduled run starts and replaces it. A key a run has just leased
+  the next scheduled run starts. That run leases a new key whatever the kept
+  one has left, so a key a sync keeps is replaced at most one run period
+  later. A key a run has just leased
   has 14 hours left, more than 8, so a sync right after a run keeps that key.
   The lease script `controlplane/scripts/cluster-tokens.sh` refuses hours to
   keep that are not fewer than the lease's hours. A key the Job does write

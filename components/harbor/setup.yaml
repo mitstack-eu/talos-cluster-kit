@@ -457,8 +457,8 @@ spec:
 {{- template "jobSpec" . }}
 {{- template "pullPod" . }}
 ---
-# The pull account Job's own pod, run after each sync so a fresh Harbor need not wait up to twelve hours for its first
-# pull account.
+# The pull account Job's own pod, run after each sync so a fresh Harbor need not wait for the next of PullHour and
+# PullHourLater for its first pull account.
 apiVersion: batch/v1
 kind: Job
 metadata:

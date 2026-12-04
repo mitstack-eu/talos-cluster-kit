@@ -5,6 +5,7 @@ package components_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -54,12 +55,25 @@ func manifestDocs(t *testing.T, manifests []components.Manifest) []map[string]an
 	return docs
 }
 
-func autoscalerContainer(t *testing.T, docs []map[string]any) map[string]any {
+// podContainer is the container name of the autoscaler's pod.
+func podContainer(t *testing.T, docs []map[string]any, name string) map[string]any {
 	t.Helper()
 	pod := testutil.Field(t, testutil.Named(t, docs, "Deployment", components.AutoscalerName), "spec", "template", "spec")
-	containers := testutil.Field(t, pod, "containers").([]any)
-	require.Len(t, containers, 1)
-	return containers[0].(map[string]any)
+	var names []string
+	for _, c := range testutil.Field(t, pod, "containers").([]any) {
+		container := c.(map[string]any)
+		if container["name"] == name {
+			return container
+		}
+		names = append(names, fmt.Sprint(container["name"]))
+	}
+	require.FailNow(t, "no container "+name+" in the autoscaler's pod", "it runs %v", names)
+	return nil
+}
+
+func autoscalerContainer(t *testing.T, docs []map[string]any) map[string]any {
+	t.Helper()
+	return podContainer(t, docs, components.AutoscalerName)
 }
 
 func autoscalerArgs(t *testing.T, docs []map[string]any) []string {
@@ -286,13 +300,11 @@ func TestAutoscaler_EachWorkerBootsTheNewestWorkerSnapshotWithNoUserDataAndCarri
 	}
 }
 
-func TestAutoscaler_TheLabellerLabelsEachJoinedWorkerByItsGroupBeforeItTakesAPod(t *testing.T) {
+func TestAutoscaler_TheLabellerRunsInTheAutoscalersPodWithItsTokenAndLabelsEachJoinedWorkerByItsGroupBeforeItTakesAPod(t *testing.T) {
 	_, manifests := autoscalerManifests(t, components.Default(), autoscalerInputs())
 	docs := manifestDocs(t, manifests)
 
-	placedOnTheControlPlaneOnly(t, docs, components.AutoscalerName+"-labeller")
-	pod := testutil.Field(t, testutil.Named(t, docs, "Deployment", components.AutoscalerName+"-labeller"), "spec", "template", "spec")
-	container := testutil.Field(t, pod, "containers").([]any)[0].(map[string]any)
+	container := podContainer(t, docs, "labeller")
 	env := map[string]string{}
 	for _, e := range container["env"].([]any) {
 		entry := e.(map[string]any)
@@ -301,6 +313,8 @@ func TestAutoscaler_TheLabellerLabelsEachJoinedWorkerByItsGroupBeforeItTakesAPod
 		}
 	}
 	assert.Equal(t, testutil.ToolsImage, container["image"])
+	assert.Contains(t, container["env"], map[string]any{"name": "HCLOUD_TOKEN", "valueFrom": map[string]any{"secretKeyRef": map[string]any{
+		"name": components.AutoscalerSecret, "key": components.AutoscalerTokenItem}}}, "the labeller finds each joined worker's server with the autoscaler's token")
 	assert.Equal(t, components.AutoscalerStartupTaint, env["STARTUP_TAINT"])
 	assert.Equal(t, "eu-central", env["TOPOLOGY_REGION"])
 	assert.Equal(t, strings.Join([]string{
@@ -308,9 +322,15 @@ func TestAutoscaler_TheLabellerLabelsEachJoinedWorkerByItsGroupBeforeItTakesAPod
 		"shop-sub-0123-burst-cx43-fsn1=fsn1=burst", "shop-sub-0123-burst-cx43-nbg1=nbg1=burst", "shop-sub-0123-burst-cx43-hel1=hel1=burst",
 		"shop-sub-0123-burst-cpx32-fsn1=fsn1=burst", "shop-sub-0123-burst-cpx32-nbg1=nbg1=burst", "shop-sub-0123-burst-cpx32-hel1=hel1=burst",
 	}, " "), env["NODE_GROUPS"], "each group with its zone and kind")
-	role := testutil.Named(t, docs, "ClusterRole", components.AutoscalerName+"-labeller")
-	assert.Equal(t, []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"nodes"}, "verbs": []any{"get", "list", "watch", "patch"}}},
-		testutil.Field(t, role, "rules"), "the labeller reads and labels nodes and touches nothing else")
+	for _, kind := range []string{"Deployment", "ServiceAccount", "ClusterRole", "ClusterRoleBinding"} {
+		for _, doc := range testutil.Kind(docs, kind) {
+			assert.NotEqual(t, components.AutoscalerName+"-labeller", testutil.Field(t, doc, "metadata", "name"),
+				"the labeller runs as the autoscaler's service account, so no second account holds the token")
+		}
+	}
+	role := testutil.Named(t, docs, "ClusterRole", components.AutoscalerName)
+	assert.Contains(t, testutil.Field(t, role, "rules"), map[string]any{"apiGroups": []any{""}, "resources": []any{"nodes"},
+		"verbs": []any{"watch", "list", "get", "update", "patch"}}, "the labeller sets a node's provider ID and labels with a patch")
 }
 
 func TestAutoscaler_RefusesAPoolItCannotRender(t *testing.T) {

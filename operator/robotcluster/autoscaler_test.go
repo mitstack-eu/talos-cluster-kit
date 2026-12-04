@@ -199,6 +199,21 @@ func TestAutoscaler_AServerThatJoinsTheProjectLaterRefusesTheNextUpgradeAndLeave
 	assert.Equal(t, head, e.GitHub.Head(e.Repo()), "nothing is committed")
 }
 
+func TestAutoscaler_APoolTypeWhoseDiskCannotHoldTheWorkerImageIsRefusedBeforeAnyChangeNamingIt(t *testing.T) {
+	t.Parallel()
+	e := settledAutoscaled(t)
+	head := e.GitHub.Head(e.Repo())
+	e.Params["cloudPoolServerTypes"] = "cx23,cpx32"
+
+	err := e.Ensure()
+
+	refused := refusedAs(t, err, "server-type-too-small")
+	assert.Contains(t, refused.Detail, "cx23 has a 40 GB disk", "the refusal names the type and its disk")
+	assert.Contains(t, refused.Detail, "the worker image's 160 GB", "and the image it cannot boot")
+	assert.NotContains(t, refused.Detail, "cpx32 has", "a type that holds the image is not named")
+	assert.Equal(t, head, e.GitHub.Head(e.Repo()), "nothing is committed")
+}
+
 func TestAutoscaler_OrdersNoServerWhilePodsWaitAndAsksForNoRedrive(t *testing.T) {
 	t.Parallel()
 	e := settledAutoscaled(t)

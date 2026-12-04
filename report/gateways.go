@@ -43,6 +43,35 @@ func Gateway(body []byte, address netip.Addr, since time.Time) (named, passed bo
 	return false, false, ""
 }
 
+// GatewayRead is what one report says of the gateway at an address: Gateway's answer, and GatewayReadAt's.
+type GatewayRead struct {
+	Named, Passed bool
+	Reason        string
+	At            time.Time
+}
+
+// GatewayOf answers as Gateway and GatewayReadAt do from one decode of the whole body, running both on the body cut to
+// the two members they read, or on the body itself when the cut cannot decode it.
+func GatewayOf(body []byte, address netip.Addr, since, received time.Time) GatewayRead {
+	var members struct {
+		MadeAt   json.RawMessage `json:"madeAt"`
+		Gateways json.RawMessage `json:"gateways"`
+	}
+	read := body
+	if json.Unmarshal(body, &members) == nil {
+		read = fmt.Appendf(nil, `{"madeAt":%s,"gateways":%s}`, orNull(members.MadeAt), orNull(members.Gateways))
+	}
+	named, passed, reason := Gateway(read, address, since)
+	return GatewayRead{Named: named, Passed: passed, Reason: reason, At: GatewayReadAt(read, address, received)}
+}
+
+func orNull(member json.RawMessage) []byte {
+	if member == nil {
+		return []byte("null")
+	}
+	return member
+}
+
 // ImageRef is one image reference a report lists: the image as a pod or a pod template names it, and the digest it runs
 // by, empty when neither the reference nor a pod's status names one.
 type ImageRef struct {

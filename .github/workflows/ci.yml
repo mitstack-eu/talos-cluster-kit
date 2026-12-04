@@ -5,7 +5,8 @@
 # every script, a build of the tools image, whose outside probe and security
 # scan then write their ConfigMaps through a real API server, and out of which
 # a gateway's preparation copies its tools and served manifests, and a build of
-# the runner image, which then runs the check of each tool on its list.
+# the runner image, which then runs the check of each tool on its list and of
+# the AWS CLI release it pins.
 # Once all of them pass on a push to main, the release job releases the
 # version .github/version names, unless that tag exists already, tags the
 # operator module under operator/ at the same commit as operator/<version>
@@ -226,7 +227,7 @@ jobs:
         with:
           go-version: '1.26.10'
 
-      - name: Run the check of each tool on its list as a job's user
+      - name: Run the check of each tool on its list and of the AWS CLI as a job's user
         run: RUNNER_IMAGE=talos-runner:ci go test -tags runnerimage -count=1 -run '^TestRunnerImage_' .
 
   pr-key-gate:

@@ -1,7 +1,7 @@
 //go:build runnerimage
 
-// The runner image the runner image CI job builds runs every check its tool list names, as the user a job runs as, and
-// the kit's constant names its published package.
+// The runner image the runner image CI job builds runs as the user a job runs as, and runs every check its tool list
+// names and the AWS CLI release its pin names, and the kit's constant names its published package.
 package talosclusterkit
 
 import (
@@ -20,12 +20,12 @@ import (
 // job that needs it, separated by a bar, so a check may hold a pipe of its own.
 const runnerToolList = "runner/tools.txt"
 
-func TestRunnerImage_RunsTheCheckOfEachToolOnItsListAsTheRunnerUser(t *testing.T) {
+func TestRunnerImage_RunsTheCheckOfEachToolItAddsAsTheRunnerUser(t *testing.T) {
 	built := os.Getenv("RUNNER_IMAGE")
 	require.NotEmpty(t, built, "RUNNER_IMAGE names the runner image to run, as the runner image CI job builds it")
 	list, err := os.ReadFile(runnerToolList)
 	require.NoError(t, err, "the runner image's tool list")
-	var checks []string
+	checks := []string{`id -un | tee /dev/stderr | grep -qx runner`, `aws --version | tee /dev/stderr | grep -q "^aws-cli/${AWSCLI_VERSION:?} "`}
 	for line := range strings.Lines(string(list)) {
 		if line = strings.TrimSpace(line); line == "" || strings.HasPrefix(line, "#") {
 			continue
@@ -37,17 +37,14 @@ func TestRunnerImage_RunsTheCheckOfEachToolOnItsListAsTheRunnerUser(t *testing.T
 	}
 	require.Contains(t, checks, "python3 -c 'import yaml'", "the tool list holds PyYAML's check")
 
-	user, userErr := exec.Command("docker", "run", "--rm", built, "id", "-un").CombinedOutput()
 	results := map[string]string{}
 	for _, check := range checks {
-		out, err := exec.Command("docker", "run", "--rm", built, "bash", "-c", check).CombinedOutput()
+		out, err := exec.Command("docker", "run", "--rm", "--env-file", "runner/awscli.env", built, "bash", "-c", check).CombinedOutput()
 		if err != nil {
 			results[check] = string(out)
 		}
 	}
 
-	require.NoError(t, userErr, "docker run %s id -un: %s", built, user)
-	assert.Equal(t, "runner", strings.TrimSpace(string(user)), "the user the image runs a job as")
 	assert.Empty(t, results, "the checks that failed in %s, each with its output", built)
 }
 

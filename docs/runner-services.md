@@ -1576,8 +1576,8 @@ passes the 300 runners the sweep reads.
 
 The kit releases one runner image, the image each job's steps run in. Every
 runner pool, a cluster of runners that a block built on the kit serves, then
-finds the same tools in each job. A job finds each tool the image's list names
-on every runner, with no step of its own that installs it.
+finds the same tools in each job. A job finds each tool the image's list names,
+and the AWS CLI, on every runner, with no step of its own that installs it.
 
 The image is GitHub's actions-runner image, pinned by its digest, plus each
 package `runner/tools.txt` lists. Each line of that list names one apt package
@@ -1592,11 +1592,11 @@ python3-yaml=6.0.1-2build2 | python3 -c 'import yaml' | cluster-bases boot-chart
 ```
 
 The image also carries the AWS CLI, version 2, which a CI job calls to log in
-to an ECR registry and to read and tag images there. GitHub's hosted runner
+to Amazon's container image registry, ECR, and to read and tag images there. GitHub's hosted runner
 images carry it, so a pipeline written for them calls `aws` without installing
 it. The image's Ubuntu 24.04 has no `awscli` package in its archive, so the CLI
-comes from AWS's own installer instead. `runner/awscli.env` pins the release
-and the SHA-256 of its x86_64 installer:
+comes from AWS's own installer instead. `runner/awscli.env` fixes the release
+and the SHA-256 of its x86_64 installer, which together are the pin:
 
 ```text
 AWSCLI_VERSION=2.43.2
@@ -1614,11 +1614,12 @@ Then write the new version and the installer's SHA-256 into the pin.
 `runner/Dockerfile` installs each package and the AWS CLI as root and hands the
 image back to actions-runner's own user, `runner`, whom every job runs as. The
 `runner image` job of the kit's CI builds it and runs the `TestRunnerImage_`
-tests in `runnerimage_test.go`. One runs a list of checks in the built image,
-each in its own container: that the image runs as `runner`, that
-`aws --version` reads the release the pin names, and each line's check. The
-other reads that `components.RunnerImage` names the package by its tag and
-digest.
+tests in `runnerimage_test.go`.
+`TestRunnerImage_RunsTheCheckOfEachToolItAddsAsTheRunnerUser` runs a list of
+checks in the built image, each in its own container: that the image runs as
+`runner`, that `aws --version` reads the release the pin names, and each line's
+check. `TestRunnerImage_TheKitsConstantNamesItsPackageByTagAndDigest` reads
+that `components.RunnerImage` names the package by its tag and digest.
 
 A release pushes the image to the public package
 `ghcr.io/mitstack-eu/talos-cluster-kit-runner` and signs its digest with

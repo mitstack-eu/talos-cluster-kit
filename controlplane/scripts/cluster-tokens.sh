@@ -13,14 +13,17 @@
 # backup bucket that lives LEASE_HOURS, and writes the key's two halves and its
 # expiry into LEASE_KEY_DIR alone, for the snapshot beside it to sign with; given
 # LEASE_KEY_SECRET, it asks for none while the key that Secret holds has more
-# than half of LEASE_HOURS left. A cluster whose
+# than LEASE_KEY_KEEP_HOURS left, which must be fewer than LEASE_HOURS. A caller
+# that also leases on a schedule sets LEASE_KEY_KEEP_HOURS above the period
+# between its runs, so a key kept still lives when the next run comes. A cluster whose
 # REPOSITORY_CREDENTIAL is deploy-key reads its repository with a sealed
 # deploy key, so enrol writes no repository token.
 # Usage: PLATFORM_URL=<https origin> SUBSCRIPTION_ID=<id> REPO_URL=<url>
 #   REPOSITORY_CREDENTIAL=platform-token|deploy-key cluster-tokens.sh enrol|renew
 #   PLATFORM_URL=<https origin> LEASE_RESOURCE=<resource type> cluster-tokens.sh lease|runner-lease
 #   PLATFORM_URL=<https origin> LEASE_RESOURCE=<resource type> LEASE_HOURS=<n>
-#   LEASE_KEY_DIR=<dir> [LEASE_KEY_SECRET=<namespace>/<Secret>] cluster-tokens.sh bucket-lease
+#   LEASE_KEY_DIR=<dir> [LEASE_KEY_SECRET=<namespace>/<Secret> LEASE_KEY_KEEP_HOURS=<n>]
+#   cluster-tokens.sh bucket-lease
 #   LEASE_SIGNALS names what the push token may write: metrics,logs by
 #   default, or metrics,logs,traces.
 #   TOKEN_FILE names the bearer token's file, /var/run/mitstack/token by
@@ -329,13 +332,13 @@ runner_lease() {
   echo "cluster-tokens: leased a GitHub token for $LEASE_RESOURCE until $(jq -r .expiresAt "$work/answer")"
 }
 
-# key_lasts <now> succeeds when the Secret $LEASE_KEY_SECRET names holds data and a recorded expiry more than half of
-# $LEASE_HOURS after now.
+# key_lasts <now> succeeds when the Secret $LEASE_KEY_SECRET names holds data and a recorded expiry more than
+# $LEASE_KEY_KEEP_HOURS after now.
 key_lasts() {
   local status
   status=$(kube_call GET "$(secret_path "${LEASE_KEY_SECRET%%/*}" "${LEASE_KEY_SECRET#*/}")")
   [ "$status" = 200 ] || fail "could not read the Secret $LEASE_KEY_SECRET: HTTP $status"
-  jq -e --argjson now "$1" --argjson within "$((LEASE_HOURS * 1800))" --arg key "$lease_expiry" \
+  jq -e --argjson now "$1" --argjson within "$((LEASE_KEY_KEEP_HOURS * 3600))" --arg key "$lease_expiry" \
     '(.data // {}) != {} and ((.metadata.annotations[$key] // "") | try fromdateiso8601 catch 0) > $now + $within' \
     "$work/kube-answer" > /dev/null
 }
@@ -346,7 +349,7 @@ bucket_lease() {
   local now half
   now=$(date -u +%s)
   if [ -n "${LEASE_KEY_SECRET:-}" ] && key_lasts "$now"; then
-    echo "cluster-tokens: the key in $LEASE_KEY_SECRET has more than half of its $LEASE_HOURS hours left"
+    echo "cluster-tokens: the key in $LEASE_KEY_SECRET has more than $LEASE_KEY_KEEP_HOURS hours left"
     return 0
   fi
   ask_lease "{\"hours\":$LEASE_HOURS}"
@@ -387,6 +390,10 @@ main() {
       : "${LEASE_RESOURCE:?}" "${LEASE_KEY_DIR:?}"
       [[ ${LEASE_HOURS:-} =~ ^[1-9][0-9]?$ ]] ||
         fail "LEASE_HOURS is $(printf %q "${LEASE_HOURS:-}") for the lease of $LEASE_RESOURCE, want a whole number of hours"
+      if [ -n "${LEASE_KEY_SECRET:-}" ]; then
+        [[ ${LEASE_KEY_KEEP_HOURS:-} =~ ^[1-9][0-9]?$ ]] && [ "$LEASE_KEY_KEEP_HOURS" -lt "$LEASE_HOURS" ] ||
+          fail "LEASE_KEY_KEEP_HOURS is $(printf %q "${LEASE_KEY_KEEP_HOURS:-}"), want a whole number of hours fewer than LEASE_HOURS, $LEASE_HOURS"
+      fi
       bucket_lease
       ;;
     *) fail "usage: cluster-tokens.sh enrol|renew|lease|runner-lease|bucket-lease" ;;

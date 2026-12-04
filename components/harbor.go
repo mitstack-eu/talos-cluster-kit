@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/mitstack-eu/talos-cluster-kit/internal/check"
@@ -28,8 +29,15 @@ const (
 	HarborPullAccountSyncJob = "mitstack-harbor-pull-account-sync"
 	// HarborPullSecret is the Secret in HarborNamespace that the pull-account Job writes Harbor's current pull account to.
 	HarborPullSecret = "harbor-pull-account"
-	// harborLeaseHours is twice the six hours between key runs, so the registry's key outlives one failed run.
-	harborLeaseHours = "12"
+	// harborKeyRunHours is the period between the key CronJob's runs.
+	harborKeyRunHours = 6
+	// harborKeyMarginHours is the least a key a sync keeps has left when the next scheduled run starts.
+	harborKeyMarginHours = 2
+	// harborKeepHours is what a sync's lease needs left on the registry's key to keep it: one run period and the margin.
+	harborKeepHours = harborKeyRunHours + harborKeyMarginHours
+	// harborLeaseHours is twice the period between key runs, so the registry's key outlives one failed run, and exceeds
+	// harborKeepHours, so a sync never replaces a key just leased.
+	harborLeaseHours = 2 * harborKeyRunHours
 	harborAPI        = "http://harbor-core." + HarborNamespace + ".svc"
 	// harborKeySecret is the Secret in HarborNamespace the registry reads its bucket key from.
 	harborKeySecret = "harbor-bucket-key"
@@ -132,16 +140,17 @@ func (s Set) Harbor(in *HarborInputs, subscription, toolsImage, platformURL stri
 		return nil, err
 	}
 	keyLease := Lease{Image: toolsImage, PlatformURL: platformURL, Resource: in.LeaseResource, Mode: "bucket-lease",
-		Env:    map[string]string{"LEASE_HOURS": harborLeaseHours, "LEASE_KEY_DIR": snapshotKeyDir},
+		Env:    map[string]string{"LEASE_HOURS": strconv.Itoa(harborLeaseHours), "LEASE_KEY_DIR": snapshotKeyDir},
 		Mounts: map[string]string{"bucket-key": snapshotKeyDir}}
 	scheduledLease, err := keyLease.Container()
 	if err != nil {
 		return nil, err
 	}
-	// A sync's lease asks for no key while the registry's has more than half its hours left, so a sync neither leases
-	// nor restarts the registry while the six-hourly run keeps the key fresh.
+	// A sync's lease asks for no key while the registry's outlives the next scheduled run by the margin, so a sync
+	// neither leases nor restarts the registry while that key still serves past the run that replaces it.
 	keyLease.Env = maps.Clone(keyLease.Env)
 	keyLease.Env["LEASE_KEY_SECRET"] = HarborNamespace + "/" + harborKeySecret
+	keyLease.Env["LEASE_KEY_KEEP_HOURS"] = strconv.Itoa(harborKeepHours)
 	syncLease, err := keyLease.Container()
 	if err != nil {
 		return nil, err
@@ -162,6 +171,7 @@ func (s Set) Harbor(in *HarborInputs, subscription, toolsImage, platformURL stri
 		"Minute":        binary.BigEndian.Uint16(sum[:2]) % 60,
 		"PullHour":      pullHour,
 		"PullHourLater": pullHour + 12,
+		"KeyRunHours":   harborKeyRunHours,
 		"Image":         toolsImage,
 		"KeyLease":      scheduledLease,
 		"KeySecret":     harborKeySecret,

@@ -336,7 +336,7 @@ metadata:
   labels:
     mitstack.dev/subscription: {{ .Subscription }}
 spec:
-  schedule: "{{ .Minute }} */6 * * *"
+  schedule: "{{ .Minute }} */{{ .KeyRunHours }} * * *"
 {{- template "jobSpec" . }}
 {{- template "keyPod" . }}
 ---

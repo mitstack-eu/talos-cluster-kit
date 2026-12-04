@@ -6,7 +6,7 @@
                 - name: MITSTACK_BUCKET_ENDPOINT
                   value: {{ printf "%q" .Target.Endpoint }}
                 - name: MITSTACK_BUCKET_KEY_DIR
-                  value: /var/run/mitstack-backup-bucket
+                  value: {{ .KeyDir }}
                 - name: MITSTACK_SNAPSHOT_KEEP_DAYS
                   value: "{{ .KeepDays }}"
                 - name: HOME
@@ -40,6 +40,7 @@
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532
+            fsGroup: 65532
             seccompProfile:
               type: RuntimeDefault
 {{- end }}
@@ -48,31 +49,27 @@
               emptyDir:
                 medium: Memory
                 sizeLimit: 1Gi
+            # The lease writes the bucket's key here, in the pod's memory alone; the key expires within the hour it is leased for.
             - name: bucket-key
+              emptyDir:
+                medium: Memory
+            - name: token
               secret:
-                secretName: {{ .Secret }}
+                secretName: {{ .TokenSecret }}
+                defaultMode: 0440
+{{- end }}
+{{- define "keyLease" }}
+          initContainers:
+            -
+{{ indent 14 .KeyLease }}
 {{- end }}
 {{- define "bucketMounts" }}
                 - name: tmp
                   mountPath: /tmp
                 - name: bucket-key
-                  mountPath: /var/run/mitstack-backup-bucket
+                  mountPath: {{ .KeyDir }}
                   readOnly: true
 {{- end }}
-# The bucket's key is sealed, so only the cluster's Sealed Secrets can open it.
-apiVersion: bitnami.com/v1alpha1
-kind: SealedSecret
-metadata:
-  name: {{ .Secret }}
-  namespace: {{ .Namespace }}
-  annotations:
-    {{ .FingerprintName }}: {{ printf "%q" .Target.Fingerprint }}
-spec:
-  encryptedData:
-{{- range .KeyItems }}
-    {{ . }}: {{ printf "%q" (index $.Target.EncryptedData .) }}
-{{- end }}
----
 # The etcd Job's Talos identity may take an etcd snapshot and nothing more.
 apiVersion: talos.dev/v1alpha1
 kind: ServiceAccount
@@ -126,6 +123,7 @@ spec:
             - key: node.kubernetes.io/unschedulable
               operator: Exists
               effect: NoSchedule
+{{- template "keyLease" . }}
           containers:
             - name: snapshot
 {{- template "container" . }}
@@ -202,6 +200,7 @@ spec:
         spec:
           serviceAccountName: {{ .OpenBaoJob }}
 {{- template "podSecurity" . }}
+{{- template "keyLease" . }}
           containers:
             - name: snapshot
 {{- template "container" . }}

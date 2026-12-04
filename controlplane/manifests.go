@@ -9,6 +9,7 @@ import (
 	"text/template"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/internal/tmpl"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/mitstack-eu/talos-cluster-kit/tools"
@@ -25,7 +26,7 @@ var (
 var toolsImage = func() string { return tools.Image }
 
 var (
-	clusterTokens      = template.Must(template.New("cluster-tokens").Parse(clusterTokensTemplate))
+	clusterTokens      = tmpl.Must("cluster-tokens", clusterTokensTemplate)
 	clusterApplication = template.Must(template.New("cluster-application").Parse(clusterApplicationTemplate))
 )
 
@@ -90,6 +91,10 @@ func (p Plane) ownComponents(enrolmentToken string, poolWorkers []Server) ([]com
 		return nil, nil, err
 	}
 	address, credential := p.repositoryAccess()
+	telemetryLease, err := p.telemetryLease()
+	if err != nil {
+		return nil, nil, err
+	}
 	data := map[string]any{
 		"Namespace":            nodeconfig.TalosAPINamespace,
 		"Image":                toolsImage(),
@@ -100,7 +105,7 @@ func (p Plane) ownComponents(enrolmentToken string, poolWorkers []Server) ([]com
 		"EnrolmentToken":       enrolmentToken,
 		"RepositoryCredential": credential,
 		"LeaseResource":        p.Telemetry.Resource,
-		"LeaseTraces":          p.Telemetry.TracesEndpoint != "",
+		"LeaseContainer":       telemetryLease,
 		"BurstLabel":           components.BurstLabel,
 	}
 	tokens, err := execute(clusterTokens, data)
@@ -129,6 +134,19 @@ func (p Plane) repositoryAccess() (address, credential string) {
 		return "", "deploy-key"
 	}
 	return components.RepositorySSHURL(p.Hosting.Repository), "deploy-key"
+}
+
+// telemetryLease is the container that leases the Collector's push token, for the signals the Collector exports, or
+// nothing when the plane exports no telemetry.
+func (p Plane) telemetryLease() (string, error) {
+	if p.Telemetry.Resource == "" {
+		return "", nil
+	}
+	var signals map[string]string
+	if p.Telemetry.TracesEndpoint != "" {
+		signals = map[string]string{"LEASE_SIGNALS": "metrics,logs,traces"}
+	}
+	return components.Lease{Image: toolsImage(), PlatformURL: p.PlatformURL, Resource: p.Telemetry.Resource, Mode: "lease", Env: signals}.Container()
 }
 
 func execute(t *template.Template, data map[string]any) ([]byte, error) {

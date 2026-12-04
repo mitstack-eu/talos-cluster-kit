@@ -9,19 +9,22 @@
 # for the runner scale set's GitHub token on every run, since each lives an
 # hour, restarts the scale set's listener so it registers with the new one,
 # and writes the same token for the node report's runner sweep. Each token
-# goes into the Secret that uses it. A cluster whose
+# goes into the Secret that uses it. bucket-lease trades it for a key to a
+# backup bucket that lives LEASE_HOURS, and writes the key's two halves into
+# LEASE_KEY_DIR alone, for the snapshot beside it to sign with. A cluster whose
 # REPOSITORY_CREDENTIAL is deploy-key reads its repository with a sealed
 # deploy key, so enrol writes no repository token.
 # Usage: PLATFORM_URL=<https origin> SUBSCRIPTION_ID=<id> REPO_URL=<url>
 #   REPOSITORY_CREDENTIAL=platform-token|deploy-key cluster-tokens.sh enrol|renew
 #   PLATFORM_URL=<https origin> LEASE_RESOURCE=<resource type> cluster-tokens.sh lease|runner-lease
+#   PLATFORM_URL=<https origin> LEASE_RESOURCE=<resource type> LEASE_HOURS=<n>
+#   LEASE_KEY_DIR=<dir> cluster-tokens.sh bucket-lease
 #   LEASE_SIGNALS names what the push token may write: metrics,logs by
 #   default, or metrics,logs,traces.
 #   TOKEN_FILE names the bearer token's file, /var/run/mitstack/token by
 #   default, and CALL_ATTEMPTS how often enrol and renew retry a 429, a 503 or
-#   no answer, 20. LEASE_RETRY_SECONDS is how far into its run lease and
-#   runner-lease still start a call again after no answer or a passing
-#   refusal, 600.
+#   no answer, 20. LEASE_RETRY_SECONDS is how far into its run each lease
+#   still starts a call again after no answer or a passing refusal, 600.
 # It exists because nothing may dial into the cluster, so the cluster asks for
 # what it needs.
 set -euo pipefail
@@ -38,6 +41,8 @@ readonly lease_signals_key=mitstack.dev/lease-signals lease_signals=${LEASE_SIGN
 readonly renew_within=$((11 * 3600)) longest_lease=$((24 * 3600))
 readonly runners_namespace=mitstack-runners runner_secret=mitstack-runner-token longest_runner_lease=$((65 * 60))
 readonly sweep_secret=mitstack-runner-sweep-token
+# A bucket key may outlive the hours asked by the minutes the provider takes to mint it, and no more.
+readonly mint_slack=$((5 * 60))
 readonly listener_selector=app.kubernetes.io%2Fcomponent%3Drunner-scale-set-listener
 readonly lease_cronjob=mitstack-telemetry-lease day_long_ttl='{"spec":{"ttlSecondsAfterFinished":86400}}'
 
@@ -217,11 +222,16 @@ token_lasts() {
     "$work/kube-answer" > /dev/null
 }
 
-# require_lease <now> <longest seconds> <longest in words> fails before the Secret is written unless the answer holds a
-# token and an expiry after now and within the longest a lease of the resource lives.
+# require_lease <now> <longest seconds> <longest in words> [credential field...] fails before anything is written unless
+# the answer holds each credential field, token when none is named, and an expiry after now and within the longest a
+# lease of the resource lives.
 require_lease() {
-  jq -e '.credential.token | type == "string" and length > 0' "$work/answer" > /dev/null ||
-    fail "the platform answered the lease of $LEASE_RESOURCE without a credential.token"
+  local field fields=("${@:4}")
+  [ "${#fields[@]}" -gt 0 ] || fields=(token)
+  for field in "${fields[@]}"; do
+    jq -e --arg field "$field" '.credential[$field] | type == "string" and length > 0' "$work/answer" > /dev/null ||
+      fail "the platform answered the lease of $LEASE_RESOURCE without a credential.$field"
+  done
   jq -e --argjson now "$1" --argjson longest "$2" \
     '.expiresAt | type == "string" and ((try fromdateiso8601 catch null) as $at | $at != null and $at > $now and $at < $now + $longest)' \
     "$work/answer" > /dev/null ||
@@ -317,6 +327,20 @@ runner_lease() {
   echo "cluster-tokens: leased a GitHub token for $LEASE_RESOURCE until $(jq -r .expiresAt "$work/answer")"
 }
 
+# bucket_lease writes a backup bucket key living $LEASE_HOURS into the files accessKey and secretKey in $LEASE_KEY_DIR,
+# readable by this user alone, and nowhere else.
+bucket_lease() {
+  local now half
+  now=$(date -u +%s)
+  ask_lease "{\"hours\":$LEASE_HOURS}"
+  require_lease "$now" "$((LEASE_HOURS * 3600 + mint_slack))" "$LEASE_HOURS hours" accessKey secretKey
+  umask 077
+  for half in accessKey secretKey; do
+    jq -j --arg half "$half" '.credential[$half]' "$work/answer" > "$LEASE_KEY_DIR/$half"
+  done
+  echo "cluster-tokens: leased a key for $LEASE_RESOURCE until $(jq -r .expiresAt "$work/answer")"
+}
+
 main() {
   : "${PLATFORM_URL:?}"
   case ${1:-} in
@@ -341,7 +365,13 @@ main() {
       : "${LEASE_RESOURCE:?}"
       runner_lease
       ;;
-    *) fail "usage: cluster-tokens.sh enrol|renew|lease|runner-lease" ;;
+    bucket-lease)
+      : "${LEASE_RESOURCE:?}" "${LEASE_KEY_DIR:?}"
+      [[ ${LEASE_HOURS:-} =~ ^[1-9][0-9]?$ ]] ||
+        fail "LEASE_HOURS is $(printf %q "${LEASE_HOURS:-}") for the lease of $LEASE_RESOURCE, want a whole number of hours"
+      bucket_lease
+      ;;
+    *) fail "usage: cluster-tokens.sh enrol|renew|lease|runner-lease|bucket-lease" ;;
   esac
 }
 

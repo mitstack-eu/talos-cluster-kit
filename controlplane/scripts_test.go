@@ -1408,6 +1408,93 @@ func TestClusterTokens_LeaseWritesItsTokenThenEndsNonZeroWhenItCannotAskWhetherI
 }
 
 const (
+	bucketLeaseResource = "scaleway.backup-bucket"
+	leasedAccessKey     = "SCWLEASEDACCESS01"
+	leasedSecretKey     = "leased-secret-value"
+)
+
+// bucketLeaseAnswer is the platform's answer to a backup bucket's lease, in the shape the storage block's lease gives it.
+func bucketLeaseAnswer(accessKey, secretKey, expiresAt string) map[string]any {
+	return map[string]any{"credential": map[string]any{"accessKey": accessKey, "secretKey": secretKey, "bucket": "mitstack-backups"},
+		"expiresAt": expiresAt}
+}
+
+// runBucketLease runs a snapshot Job's lease as its init container does, and gives the key directory it writes to.
+func runBucketLease(t *testing.T, s *leaseStandIn, env ...string) (scriptRun, string) {
+	t.Helper()
+	keys := t.TempDir()
+	return runClusterTokens(t, s.srv, "bucket-lease", reportBearer, append([]string{"LEASE_RESOURCE=" + bucketLeaseResource, "LEASE_HOURS=1",
+		"LEASE_KEY_DIR=" + keys, "SUBSCRIPTION_ID=", "REPO_URL=", "REPOSITORY_CREDENTIAL=", "CALL_ATTEMPTS="}, env...)...), keys
+}
+
+// keyFiles holds each file in dir by name, with its content and permissions.
+func keyFiles(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	files := map[string]string{}
+	for _, entry := range entries {
+		content, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		require.NoError(t, err)
+		info, err := entry.Info()
+		require.NoError(t, err)
+		files[entry.Name()] = info.Mode().Perm().String() + " " + string(content)
+	}
+	return files
+}
+
+func TestClusterTokens_BucketLeaseAsksForTheHoursItIsGivenAndWritesTheKeyForTheSnapshotAlone(t *testing.T) {
+	s := leasePlatform(t, http.StatusOK, bucketLeaseAnswer(leasedAccessKey, leasedSecretKey, leaseClock(time.Hour)), nil)
+
+	run, keys := runBucketLease(t, s)
+
+	require.NoError(t, run.err, run.out)
+	assert.Equal(t, []string{"POST /v1/cluster-leases Bearer " + reportBearer}, *s.seen, "the one call, to the platform, and none to Kubernetes")
+	assert.Equal(t, []map[string]any{{"resource": bucketLeaseResource, "want": map[string]any{"hours": float64(1)}}}, s.asks)
+	assert.Equal(t, map[string]string{"accessKey": "-rw------- " + leasedAccessKey, "secretKey": "-rw------- " + leasedSecretKey}, keyFiles(t, keys),
+		"the two files the snapshot script signs with, readable by the pod's user alone")
+	for _, call := range run.tools.Calls(t) {
+		assert.NotContains(t, call, leasedSecretKey, "the key on the command line of %s", strings.Fields(call)[0])
+	}
+	assert.NotContains(t, run.out, leasedSecretKey, "the run printed the key")
+}
+
+func TestClusterTokens_BucketLeaseFailsNamingTheRefusedLeaseAndWritesNoKey(t *testing.T) {
+	noSecretKey := bucketLeaseAnswer(leasedAccessKey, leasedSecretKey, leaseClock(time.Hour))
+	delete(noSecretKey["credential"].(map[string]any), "secretKey")
+	for _, tc := range []struct {
+		name   string
+		status int
+		answer map[string]any
+		hours  string
+		named  string
+		asks   int
+	}{
+		{"a refusal by the platform", http.StatusConflict, map[string]any{"error": "the resource has no lease operation"}, "1", "409", 1},
+		{"a provider that refuses the lease past the retry window", http.StatusBadGateway, map[string]any{"error": "lease not minted"}, "1", "502", 2},
+		{"an answer without a secret key", http.StatusOK, noSecretKey, "1", "secretKey", 1},
+		{"an empty access key", http.StatusOK, bucketLeaseAnswer("", leasedSecretKey, leaseClock(time.Hour)), "1", "accessKey", 1},
+		{"a key living past the hours asked", http.StatusOK, bucketLeaseAnswer(leasedAccessKey, leasedSecretKey, leaseClock(2*time.Hour)), "1", "expiresAt", 1},
+		{"a key already expired", http.StatusOK, bucketLeaseAnswer(leasedAccessKey, leasedSecretKey, leaseClock(-time.Minute)), "1", "expiresAt", 1},
+		{"hours that are no whole number", http.StatusOK, bucketLeaseAnswer(leasedAccessKey, leasedSecretKey, leaseClock(time.Hour)), "1.5", "LEASE_HOURS", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := leasePlatform(t, tc.status, tc.answer, nil)
+
+			run, keys := runBucketLease(t, s, "LEASE_HOURS="+tc.hours, "LEASE_RETRY_SECONDS=20")
+
+			require.Error(t, run.err, "a refused lease passed: %s", run.out)
+			assert.Contains(t, run.out, tc.named, "the failure names what was refused")
+			assert.Contains(t, run.out, bucketLeaseResource, "the failure names the lease")
+			assert.Len(t, s.asks, tc.asks)
+			assert.Empty(t, keyFiles(t, keys), "a refused lease writes no key")
+			assert.NotContains(t, run.out, leasedSecretKey, "the run printed the key")
+		})
+	}
+}
+
+const (
 	runnerTokenSecretPath = "/api/v1/namespaces/mitstack-runners/secrets/mitstack-runner-token"
 	runnerPodsPath        = "/api/v1/namespaces/mitstack-runners/pods"
 	sweepTokenSecretPath  = "/api/v1/namespaces/mitstack-node/secrets/mitstack-runner-sweep-token"

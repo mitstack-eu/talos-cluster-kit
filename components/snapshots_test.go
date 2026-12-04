@@ -36,25 +36,21 @@ const (
 	snapshotToken        = "s.snapshot-client-token"
 	etcdSnapshotBytes    = "etcd snapshot bytes"
 	openBaoSnapshotBytes = "raft snapshot bytes"
-	snapshotKeyDir       = "/var/run/mitstack-backup-bucket"
+	snapshotKeyDir       = "/var/run/mitstack-bucket-key"
+	snapshotKeyLease     = "scaleway.backup-bucket"
+	snapshotPlatform     = "https://platform.example.com"
 	snapshotStamp        = "20060102T150405Z"
 	day                  = 24 * time.Hour
 )
 
 func snapshotTarget(t *testing.T) components.SnapshotTarget {
 	t.Helper()
-	_, _, certPEM := testutil.SealedSecretsKeyPair(t)
-	access, err := components.SealValue(certPEM, components.SnapshotNamespace, components.SnapshotSecret, []byte(snapshotAccessKey))
-	require.NoError(t, err)
-	secret, err := components.SealValue(certPEM, components.SnapshotNamespace, components.SnapshotSecret, []byte(snapshotSecretKey))
-	require.NoError(t, err)
-	return components.SnapshotTarget{Bucket: snapshotBucket, Region: snapshotRegion, Endpoint: snapshotEndpoint,
-		EncryptedData: map[string]string{"accessKey": access, "secretKey": secret}, Fingerprint: strings.Repeat("ab", 32)}
+	return components.SnapshotTarget{Bucket: snapshotBucket, Region: snapshotRegion, Endpoint: snapshotEndpoint, LeaseResource: snapshotKeyLease}
 }
 
 func snapshotDocs(t *testing.T, set components.Set, target components.SnapshotTarget) []map[string]any {
 	t.Helper()
-	manifests, err := set.Snapshots(target, snapshotSubscription, testutil.ToolsImage)
+	manifests, err := set.Snapshots(target, snapshotSubscription, testutil.ToolsImage, snapshotPlatform)
 	require.NoError(t, err)
 	require.Len(t, manifests, 1, "the manifests the snapshots render")
 	assert.Equal(t, components.SnapshotsName, manifests[0].Name)
@@ -81,10 +77,13 @@ func cronJobNames(t *testing.T, docs []map[string]any) []string {
 	return names
 }
 
-func TestSnapshots_ASetRunningOpenBaoRendersAnHourlyEtcdAndOpenBaoJobEachUnderItsPrefixKeepingNinetyDaysAndReadingTheSealedBucketKey(t *testing.T) {
-	target := snapshotTarget(t)
-
-	docs := snapshotDocs(t, components.HostingServed(), target)
+// A cluster that hosts the platform: each hourly Job leases the bucket's key for an hour into its pod's memory, saves
+// under its prefix, and holds no key once the pod goes.
+func TestSnapshots_ASetRunningOpenBaoRendersAnHourlyEtcdAndOpenBaoJobEachUnderItsPrefixKeepingNinetyDaysAndLeasingTheBucketKeyForAnHour(t *testing.T) {
+	docs := snapshotDocs(t, components.HostingServed(), snapshotTarget(t))
+	lease, err := components.Lease{Image: testutil.ToolsImage, PlatformURL: snapshotPlatform, Resource: snapshotKeyLease, Mode: "bucket-lease",
+		Env: map[string]string{"LEASE_HOURS": "1", "LEASE_KEY_DIR": snapshotKeyDir}, Mounts: map[string]string{"bucket-key": snapshotKeyDir}}.Container()
+	require.NoError(t, err)
 
 	assert.Equal(t, []string{components.EtcdSnapshotJob, components.OpenBaoSnapshotJob}, cronJobNames(t, docs))
 	for job, prefix := range map[string]string{components.EtcdSnapshotJob: "etcd/" + snapshotSubscription + "/",
@@ -105,17 +104,16 @@ func TestSnapshots_ASetRunningOpenBaoRendersAnHourlyEtcdAndOpenBaoJobEachUnderIt
 		assert.Equal(t, "90", env["MITSTACK_SNAPSHOT_KEEP_DAYS"], "%s deletes its snapshots older than 90 days", job)
 		assert.Equal(t, []string{snapshotBucket, snapshotRegion, snapshotEndpoint, snapshotKeyDir},
 			[]string{env["MITSTACK_BUCKET"], env["MITSTACK_BUCKET_REGION"], env["MITSTACK_BUCKET_ENDPOINT"], env["MITSTACK_BUCKET_KEY_DIR"]}, "%s reaches the bound bucket", job)
-		keyVolume := testutil.Item(t, snapshotPod(t, docs, job), "bucket-key", "volumes")
-		assert.Equal(t, components.SnapshotSecret, testutil.Field(t, keyVolume, "secret", "secretName"), "%s reads the bucket's key from the sealed Secret", job)
-		assert.Equal(t, snapshotKeyDir, testutil.Field(t, testutil.Item(t, container, "bucket-key", "volumeMounts"), "mountPath"), job)
+		pod := snapshotPod(t, docs, job)
+		assert.Equal(t, testutil.Documents(t, []byte(lease))[0], testutil.Field(t, pod, "initContainers", "0"), "%s leases the key through the lease helper", job)
+		assert.Equal(t, "1", testutil.ContainerEnv(t, testutil.Field(t, pod, "initContainers", "0"))["LEASE_HOURS"], "%s's lease asks for {\"hours\": 1}", job)
+		assert.Equal(t, map[string]any{"medium": "Memory"}, testutil.Field(t, testutil.Item(t, pod, "bucket-key", "volumes"), "emptyDir"),
+			"%s holds the key in its pod's memory alone, gone with the pod", job)
+		assert.Equal(t, "mitstack-report-token", testutil.Field(t, testutil.Item(t, pod, "token", "volumes"), "secret", "secretName"), "%s's lease bearer", job)
+		assert.Equal(t, map[string]any{"name": "bucket-key", "mountPath": snapshotKeyDir, "readOnly": true}, testutil.Item(t, container, "bucket-key", "volumeMounts"), job)
 	}
-	sealed := testutil.Named(t, docs, "SealedSecret", components.SnapshotSecret)
-	assert.Equal(t, components.SnapshotNamespace, testutil.Field(t, sealed, "metadata", "namespace"))
-	assert.Equal(t, map[string]any{"accessKey": target.EncryptedData["accessKey"], "secretKey": target.EncryptedData["secretKey"]},
-		testutil.Field(t, sealed, "spec", "encryptedData"), "the bucket's key, sealed to the cluster")
-	assert.Equal(t, target.Fingerprint, testutil.Field(t, sealed, "metadata", "annotations", components.SnapshotFingerprintAnnotation),
-		"the fingerprint a later rendering keeps the sealed key by")
-	assert.Empty(t, testutil.Kind(docs, "Secret"), "the bucket's key reaches the cluster sealed alone")
+	assert.Empty(t, testutil.Kind(docs, "SealedSecret"), "no sealed key reaches the cluster")
+	assert.Empty(t, testutil.Kind(docs, "Secret"), "no key reaches the cluster in a Secret")
 	assert.Empty(t, testutil.Kind(docs, "ConfigMap"), "the bucket's key never sits in a ConfigMap")
 }
 
@@ -127,7 +125,7 @@ func TestSnapshots_ASetRunningNoOpenBaoRendersOnlyTheEtcdJob(t *testing.T) {
 }
 
 func TestSnapshots_TheZeroTargetRendersNothing(t *testing.T) {
-	manifests, err := components.HostingServed().Snapshots(components.SnapshotTarget{}, snapshotSubscription, testutil.ToolsImage)
+	manifests, err := components.HostingServed().Snapshots(components.SnapshotTarget{}, snapshotSubscription, testutil.ToolsImage, snapshotPlatform)
 
 	require.NoError(t, err)
 	assert.Empty(t, manifests, "a cluster bound to no backup bucket saves no snapshot")
@@ -140,18 +138,16 @@ func TestSnapshots_RefusesATargetTheJobsCannotRunWith(t *testing.T) {
 		image        string
 		says         string
 	}{
-		"a bucket name S3 does not take":            {change: func(s *components.SnapshotTarget) { s.Bucket = "Backups_Of\nmitstack" }, says: "bucket"},
-		"an endpoint over plain HTTP":               {change: func(s *components.SnapshotTarget) { s.Endpoint = "http://s3.fr-par.scw.cloud" }, says: "endpoint"},
-		"an endpoint with a path":                   {change: func(s *components.SnapshotTarget) { s.Endpoint = "https://s3.fr-par.scw.cloud/other" }, says: "endpoint"},
-		"an endpoint with a fragment":               {change: func(s *components.SnapshotTarget) { s.Endpoint = "https://s3.fr-par.scw.cloud#other" }, says: "endpoint"},
-		"a region that is no region name":           {change: func(s *components.SnapshotTarget) { s.Region = "fr par" }, says: "region"},
-		"no sealed access key":                      {change: func(s *components.SnapshotTarget) { delete(s.EncryptedData, "accessKey") }, says: "accessKey"},
-		"a sealed secret key that is no base64":     {change: func(s *components.SnapshotTarget) { s.EncryptedData["secretKey"] = "not base64!" }, says: "secretKey"},
-		"a fingerprint that is no SHA-256 in hex":   {change: func(s *components.SnapshotTarget) { s.Fingerprint = "abc" }, says: "fingerprint"},
-		"a subscription no prefix can hold":         {subscription: "sub/../other", says: "subscription"},
-		"a tools image that is not named by digest": {image: "ghcr.io/mitstack-eu/talos-tools:v0.1.0", says: "tools image"},
-		"a sealed key and nothing else": {change: func(s *components.SnapshotTarget) {
-			*s = components.SnapshotTarget{EncryptedData: s.EncryptedData}
+		"a bucket name S3 does not take":             {change: func(s *components.SnapshotTarget) { s.Bucket = "Backups_Of\nmitstack" }, says: "bucket"},
+		"an endpoint over plain HTTP":                {change: func(s *components.SnapshotTarget) { s.Endpoint = "http://s3.fr-par.scw.cloud" }, says: "endpoint"},
+		"an endpoint with a path":                    {change: func(s *components.SnapshotTarget) { s.Endpoint = "https://s3.fr-par.scw.cloud/other" }, says: "endpoint"},
+		"an endpoint with a fragment":                {change: func(s *components.SnapshotTarget) { s.Endpoint = "https://s3.fr-par.scw.cloud#other" }, says: "endpoint"},
+		"a region that is no region name":            {change: func(s *components.SnapshotTarget) { s.Region = "fr par" }, says: "region"},
+		"no resource to lease the bucket's key from": {change: func(s *components.SnapshotTarget) { s.LeaseResource = "" }, says: "lease"},
+		"a subscription no prefix can hold":          {subscription: "sub/../other", says: "subscription"},
+		"a tools image that is not named by digest":  {image: "ghcr.io/mitstack-eu/talos-tools:v0.1.0", says: "tools image"},
+		"a resource to lease the key from and nothing else": {change: func(s *components.SnapshotTarget) {
+			*s = components.SnapshotTarget{LeaseResource: s.LeaseResource}
 		}, says: "bucket"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -160,7 +156,7 @@ func TestSnapshots_RefusesATargetTheJobsCannotRunWith(t *testing.T) {
 				tc.change(&target)
 			}
 
-			_, err := components.HostingServed().Snapshots(target, cmp.Or(tc.subscription, snapshotSubscription), cmp.Or(tc.image, testutil.ToolsImage))
+			_, err := components.HostingServed().Snapshots(target, cmp.Or(tc.subscription, snapshotSubscription), cmp.Or(tc.image, testutil.ToolsImage), snapshotPlatform)
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.says)

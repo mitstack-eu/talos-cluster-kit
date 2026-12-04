@@ -3917,10 +3917,13 @@ plane.Snapshots = components.SnapshotTarget{
 The region and the endpoint come from the binding's plain outputs, because
 the leased key carries neither.
 
-The block refuses a request that binds a bucket on a cluster that hosts no
-platform, since only a hosting cluster takes snapshots. It also refuses a
-binding missing an output, or an endpoint that is no https address of a host
-alone. A plane that leaves `Snapshots` at zero saves no snapshot and renders
+Only a cluster that hosts the platform takes snapshots. The engine binds an
+optional bucket whenever one resource meets the requirement, so a cluster that
+hosts no platform may still hold one. The block ignores that binding without
+reading its outputs: the cluster gets no snapshot Job and no lease, and its
+subscribe goes through. On a hosting cluster the block refuses a binding
+missing an output, or an endpoint that is no https address of a host alone.
+A plane that leaves `Snapshots` at zero saves no snapshot and renders
 no lease.
 
 ### How each run gets the bucket's key

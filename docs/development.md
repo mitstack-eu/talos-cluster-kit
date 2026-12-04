@@ -1067,7 +1067,7 @@ these stays with the block that calls it:
 | Step | Why the kit does not do it |
 |---|---|
 | Delivering the admin talosconfig to the gateway and running the bootstrap there | It needs the block's command channel to the gateway |
-| Choosing the bucket the hourly etcd and OpenBao snapshots go to | The kit renders the snapshot Jobs once `Plane.Snapshots` names a bucket. The bucket, its region and its endpoint come from the request's `scaleway.backup-bucket` binding, and each snapshot run leases the bucket's key from that requirement, so a block that declares it in its manifest gives each cluster its snapshots |
+| Choosing the bucket the hourly etcd and OpenBao snapshots go to | The kit renders the snapshot Jobs once `Plane.Snapshots` names a bucket. The bucket, its region and its endpoint come from the request's `scaleway.backup-bucket` binding, and each snapshot run leases the bucket's key from that requirement, so a block that declares it in its manifest gives each cluster that hosts the platform its snapshots. On a cluster that hosts no platform the block ignores the binding and renders no snapshot Job |
 | Keeping the gateway CA's key | The key must live in the block's own store, which the block passes back as `Plane.GatewayCA` |
 | Naming the control-plane nodes an upgrade replaces | Which nodes a confirmed upgrade replaces is the block's reading of its request, which it passes as `Plane.ReplaceNodes` |
 | Writing a replaced node's member removal to the cluster repository | It needs the block's credential for that repository, which the block passes as `Plane.Removals` |

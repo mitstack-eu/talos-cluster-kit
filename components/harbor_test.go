@@ -36,6 +36,7 @@ const (
 	harborLease        = "storage.registry-bucket"
 	harborAdmin        = "AdminPassword0123456789"
 	harborCheckRepo    = "mitstack-check/probe"
+	harborKeyExpiry    = "2026-12-04T22:00:00Z"
 )
 
 func harborInputs() components.HarborInputs {
@@ -164,25 +165,44 @@ func TestHarbor_StoresLayersInTheBucketWithAKeyLeasedForTwelveHoursAndReplacedEv
 	assert.Equal(t, map[string]any{"medium": "Memory"}, testutil.Field(t, testutil.Item(t, pod, "bucket-key", "volumes"), "emptyDir"))
 }
 
-// A fresh build: after each sync of Harbor's Application, once every part answers, one Job deletes library and two
-// run the key and pull account Jobs' own pods, so the first check need not wait six and twelve hours for them.
-func TestHarbor_EachSyncDeletesLibraryAndRunsTheKeyAndPullAccountPodsOnceHarborAnswers(t *testing.T) {
+// A fresh build: each sync of Harbor's Application runs the key Job's pod before the registry starts, and once every
+// part answers, one Job deletes library and one runs the pull account Job's pod, each pod writing only what is missing.
+func TestHarbor_EachSyncLeasesTheKeyBeforeTheRegistryStartsThenDeletesLibraryAndWritesThePullAccountOnceHarborAnswers(t *testing.T) {
 	docs := harborDocs(t, harborInputs())
-
-	var names []string
-	for _, job := range testutil.Kind(docs, "Job") {
-		name := testutil.Field(t, job, "metadata", "name")
-		names = append(names, name.(string))
-		assert.Equal(t, map[string]any{"argocd.argoproj.io/hook": "PostSync", "argocd.argoproj.io/hook-delete-policy": "BeforeHookCreation,HookSucceeded"},
-			testutil.Field(t, job, "metadata", "annotations"), "Job %v runs after a sync whose objects all read healthy", name)
+	deleted := "BeforeHookCreation,HookSucceeded"
+	afterHealthy := map[string]any{"argocd.argoproj.io/hook": "PostSync", "argocd.argoproj.io/hook-delete-policy": deleted}
+	wave := func(kind, name string) any {
+		annotations, _ := testutil.Field(t, testutil.Named(t, docs, kind, name), "metadata").(map[string]any)["annotations"].(map[string]any)
+		return annotations["argocd.argoproj.io/sync-wave"]
 	}
-	assert.ElementsMatch(t, []string{components.HarborLibraryJob, components.HarborBucketKeySyncJob, components.HarborPullAccountSyncJob}, names)
-	for job, cronJob := range map[string]string{components.HarborBucketKeySyncJob: components.HarborBucketKeyJob,
-		components.HarborPullAccountSyncJob: components.HarborPullAccountJob} {
-		scheduled := testutil.Named(t, docs, "CronJob", cronJob)
+
+	annotations := map[string]any{}
+	for _, job := range testutil.Kind(docs, "Job") {
+		annotations[testutil.Field(t, job, "metadata", "name").(string)] = testutil.Field(t, job, "metadata", "annotations")
+	}
+	assert.Equal(t, map[string]any{components.HarborLibraryJob: afterHealthy, components.HarborPullAccountSyncJob: afterHealthy,
+		components.HarborBucketKeySyncJob: map[string]any{"argocd.argoproj.io/hook": "Sync", "argocd.argoproj.io/sync-wave": "-1",
+			"argocd.argoproj.io/hook-delete-policy": deleted}}, annotations, "the Jobs each sync runs, the key's in the wave before Harbor's parts")
+	for _, needed := range [][2]string{{"Namespace", components.HarborNamespace}, {"Secret", "harbor-bucket-key"},
+		{"ServiceAccount", components.HarborBucketKeyJob}, {"Role", components.HarborBucketKeyJob}, {"RoleBinding", components.HarborBucketKeyJob}} {
+		assert.Equal(t, "-2", wave(needed[0], needed[1]), "the key Job's %s stands before the Job runs", needed[0])
+	}
+	assert.Nil(t, wave("Deployment", "harbor-registry"), "the registry starts in wave 0, once the key Job has ended")
+	for job, tc := range map[string]struct {
+		cronJob, containers string
+		only                map[string]any
+	}{
+		components.HarborBucketKeySyncJob:   {components.HarborBucketKeyJob, "initContainers", map[string]any{"name": "LEASE_KEY_SECRET", "value": "harbor/harbor-bucket-key"}},
+		components.HarborPullAccountSyncJob: {components.HarborPullAccountJob, "containers", map[string]any{"name": "MITSTACK_PULL_KEEP_EXISTING", "value": "true"}},
+	} {
+		scheduled := testutil.Named(t, docs, "CronJob", tc.cronJob)
 		synced := testutil.Named(t, docs, "Job", job)
+		container := testutil.Field(t, synced, "spec", "template", "spec", tc.containers, "0").(map[string]any)
+		env := container["env"].([]any)
+		container["env"] = slices.DeleteFunc(slices.Clone(env), func(e any) bool { return assert.ObjectsAreEqual(tc.only, e) })
+		assert.Len(t, container["env"], len(env)-1, "%s sets %v", job, tc.only)
 		assert.Equal(t, testutil.Field(t, scheduled, "metadata", "namespace"), testutil.Field(t, synced, "metadata", "namespace"), job)
-		assert.Equal(t, testutil.Field(t, scheduled, "spec", "jobTemplate", "spec"), testutil.Field(t, synced, "spec"), "%s runs %s's pod", job, cronJob)
+		assert.Equal(t, testutil.Field(t, scheduled, "spec", "jobTemplate", "spec"), testutil.Field(t, synced, "spec"), "%s runs %s's pod", job, tc.cronJob)
 	}
 	library := harborPod(t, docs, components.HarborLibraryJob)
 	assert.Equal(t, components.HarborNamespace, testutil.Field(t, testutil.Named(t, docs, "Job", components.HarborLibraryJob), "metadata", "namespace"))
@@ -416,9 +436,10 @@ type harborRun struct {
 	err   error
 }
 
-// runHarborJob runs the script of job's container against harbor, with the admin's password and robot's pull config
-// mounted, and kubectl writing what it is handed on stdin to applied.json.
-func runHarborJob(t *testing.T, job string, harbor *fakeHarbor, robot harborRobot) harborRun {
+// runHarborJob runs the script of job's container against harbor, with the admin's password, robot's pull config and a
+// leased key mounted, kubectl writing what it is handed on stdin to applied.json and finding each object the file live
+// names by kind and name, and each of setup changing those files first.
+func runHarborJob(t *testing.T, job string, harbor *fakeHarbor, robot harborRobot, setup ...func(dir string)) harborRun {
 	t.Helper()
 	server := httptest.NewTLSServer(harbor)
 	t.Cleanup(server.Close)
@@ -431,10 +452,15 @@ func runHarborJob(t *testing.T, job string, harbor *fakeHarbor, robot harborRobo
 	require.NoError(t, err)
 	require.NoError(t, os.Mkdir(filepath.Join(run.dir, "bucket-key"), 0o700))
 	for name, content := range map[string]string{"ca.crt": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})),
-		"admin": harborAdmin, "pull.json": string(pull), "bucket-key/accessKey": snapshotAccessKey, "bucket-key/secretKey": snapshotSecretKey} {
+		"admin": harborAdmin, "pull.json": string(pull), "bucket-key/accessKey": snapshotAccessKey, "bucket-key/secretKey": snapshotSecretKey,
+		"bucket-key/expiresAt": harborKeyExpiry} {
 		require.NoError(t, os.WriteFile(filepath.Join(run.dir, name), []byte(content), 0o600))
 	}
-	run.tools = testutil.NewTools(t, map[string]string{"kubectl": `[[ "$*" != *" -f -"* && "$*" != *--patch-file* ]] || cat > "` + run.dir + `/applied.json"`})
+	for _, change := range setup {
+		change(run.dir)
+	}
+	run.tools = testutil.NewTools(t, map[string]string{"kubectl": `[[ $3 != get ]] || { grep -sx "$4/$5" "` + run.dir + `/live" || true; exit 0; }
+[[ "$*" != *" -f -"* && "$*" != *--patch-file* ]] || cat > "` + run.dir + `/applied.json"`})
 	var env []string
 	for name, value := range testutil.ContainerEnv(t, container) {
 		env = append(env, name+"="+value)
@@ -460,16 +486,53 @@ func (run harborRun) applied(t *testing.T) map[string]any {
 	return applied
 }
 
-func TestHarborBucketKey_HandsTheLeasedKeyToTheRegistryAndRestartsItWithTheKeyOnNoCommandLine(t *testing.T) {
-	run := runHarborJob(t, components.HarborBucketKeyJob, newFakeHarbor(), harborRobot{})
+// liveObjects makes kubectl find each object, named as its kind and name.
+func liveObjects(objects ...string) func(dir string) {
+	return func(dir string) {
+		_ = os.WriteFile(filepath.Join(dir, "live"), []byte(strings.Join(objects, "\n")+"\n"), 0o600)
+	}
+}
+
+func TestHarborBucketKey_HandsTheLeasedKeyAndItsExpiryToTheRegistryAndRestartsItWithTheKeyOnNoCommandLine(t *testing.T) {
+	run := runHarborJob(t, components.HarborBucketKeyJob, newFakeHarbor(), harborRobot{}, liveObjects("deployment/harbor-registry"))
 
 	require.NoError(t, run.err, run.out)
-	assert.Equal(t, map[string]any{"data": map[string]any{
-		"REGISTRY_STORAGE_S3_ACCESSKEY": base64.StdEncoding.EncodeToString([]byte(snapshotAccessKey)),
-		"REGISTRY_STORAGE_S3_SECRETKEY": base64.StdEncoding.EncodeToString([]byte(snapshotSecretKey)),
-	}}, run.applied(t))
+	assert.Equal(t, map[string]any{"metadata": map[string]any{"annotations": map[string]any{"mitstack.dev/lease-expires-at": harborKeyExpiry}},
+		"data": map[string]any{
+			"REGISTRY_STORAGE_S3_ACCESSKEY": base64.StdEncoding.EncodeToString([]byte(snapshotAccessKey)),
+			"REGISTRY_STORAGE_S3_SECRETKEY": base64.StdEncoding.EncodeToString([]byte(snapshotSecretKey)),
+		}}, run.applied(t))
 	assert.Equal(t, []string{"kubectl -n harbor patch secret harbor-bucket-key --type merge --patch-file /dev/stdin",
+		"kubectl -n harbor get deployment harbor-registry --ignore-not-found -o name",
 		"kubectl -n harbor rollout restart deployment/harbor-registry"}, run.tools.Calls(t))
+}
+
+// A sync's key Job runs before the registry exists, and a later one finds the key lasting and leases none.
+func TestHarborBucketKey_LeavesTheRegistryAloneWhenItIsNotYetDeployedOrTheLeaseWroteNoKey(t *testing.T) {
+	noKey := func(dir string) {
+		for _, file := range []string{"accessKey", "secretKey", "expiresAt"} {
+			_ = os.Remove(filepath.Join(dir, "bucket-key", file))
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		setup func(string)
+		calls []string
+		says  string
+	}{
+		{"a first sync, before the registry is deployed", liveObjects(), []string{
+			"kubectl -n harbor patch secret harbor-bucket-key --type merge --patch-file /dev/stdin",
+			"kubectl -n harbor get deployment harbor-registry --ignore-not-found -o name"}, "the registry starts on the newly leased key"},
+		{"a sync whose lease found the key lasting", noKey, nil, "the registry keeps the key it has"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := runHarborJob(t, components.HarborBucketKeySyncJob, newFakeHarbor(), harborRobot{}, tc.setup)
+
+			require.NoError(t, run.err, run.out)
+			assert.Equal(t, tc.calls, run.tools.Calls(t))
+			assert.Contains(t, run.out, tc.says)
+		})
+	}
 }
 
 func TestHarborLibrary_DeletesTheProjectHarborCreatesPublicAtItsFirstStart(t *testing.T) {
@@ -504,6 +567,23 @@ func TestHarborLibrary_DeletesTheProjectHarborCreatesPublicAtItsFirstStart(t *te
 				left = append(left, p.name)
 			}
 			assert.ElementsMatch(t, tc.left, left, "the projects Harbor holds after the Job")
+		})
+	}
+}
+
+// A sync writes a pull account only where none was written, so it neither replaces nor multiplies the accounts.
+func TestHarborPullAccount_ASyncCreatesAPullAccountOnlyWhileItsSecretIsMissing(t *testing.T) {
+	for _, tc := range []struct {
+		name, live string
+		robots     int
+	}{{"a fresh Harbor", "", 1}, {"a Harbor whose pull account a run has written", "secret/harbor-pull-account", 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			harbor := newFakeHarbor()
+
+			run := runHarborJob(t, components.HarborPullAccountSyncJob, harbor, harborRobot{}, liveObjects(tc.live))
+
+			require.NoError(t, run.err, run.out)
+			assert.Len(t, harbor.robots, tc.robots, "the pull accounts Harbor holds after the sync")
 		})
 	}
 }

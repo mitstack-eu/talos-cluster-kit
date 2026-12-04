@@ -95,7 +95,7 @@ const (
 )
 
 // TokenSecret is the Secret the block writes into the report's namespace, holding the bearer token under the key token.
-const TokenSecret = "mitstack-report-token"
+const TokenSecret = components.ReportTokenSecret
 
 // The outside probe runs in kube-system, which the mesh leaves out, and writes its calls' outcomes into one ConfigMap:
 // the mesh probe's target's and each gateway mirror's, since ztunnel would turn a mirror's closed port into a reset.

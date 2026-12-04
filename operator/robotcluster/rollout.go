@@ -77,11 +77,7 @@ func (c convergence) releaseDue(ctx context.Context) (carriage, error) {
 	if err != nil || !serves {
 		return carriage{}, err
 	}
-	p, err := c.req.gh.withSnapshots(ctx, c.plane, c.req.params.bucket)
-	if err != nil {
-		return carriage{}, err
-	}
-	release, err := ReleaseFor(p, c.state, c.req.params.hosting, c.req.gh.Repo)
+	release, err := ReleaseFor(withSnapshots(c.plane, c.req.params.bucket), c.state, c.req.params.hosting, c.req.gh.Repo)
 	if errors.Is(err, controlplane.ErrNoIngressAddress) {
 		// The plane's next step builds a missing load balancer, and one that stands without an address fails the observe.
 		return carriage{}, nil

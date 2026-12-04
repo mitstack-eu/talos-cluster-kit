@@ -285,32 +285,8 @@ spec:
             seccompProfile:
               type: RuntimeDefault
           containers:
-            - name: lease
-              image: {{ .Image }}
-              terminationMessagePolicy: FallbackToLogsOnError
-              command: [bash, {{ .Script }}, lease]
-              env:
-                - name: PLATFORM_URL
-                  value: {{ printf "%q" .PlatformURL }}
-                - name: LEASE_RESOURCE
-                  value: {{ printf "%q" .LeaseResource }}
-{{- if .LeaseTraces }}
-                - name: LEASE_SIGNALS
-                  value: "metrics,logs,traces"
-{{- end }}
-                - name: HOME
-                  value: /tmp
-              securityContext:
-                allowPrivilegeEscalation: false
-                readOnlyRootFilesystem: true
-                capabilities:
-                  drop: [ALL]
-              volumeMounts:
-                - name: token
-                  mountPath: /var/run/mitstack
-                  readOnly: true
-                - name: tmp
-                  mountPath: /tmp
+            -
+{{ indent 14 .LeaseContainer }}
           volumes:
             - name: token
               secret:

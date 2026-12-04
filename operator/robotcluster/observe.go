@@ -439,10 +439,7 @@ func readRelease(ctx context.Context, d contract.Desired, p controlplane.Plane, 
 	if err != nil {
 		return "", "", err
 	}
-	if p, err = repo.gh.withSnapshots(ctx, p, bucket); err != nil {
-		return "", "", err
-	}
-	release, err := ReleaseFor(p, st, HostsPlatform(d), repo.gh.Repo)
+	release, err := ReleaseFor(withSnapshots(p, bucket), st, HostsPlatform(d), repo.gh.Repo)
 	if err != nil {
 		return "", "", err
 	}

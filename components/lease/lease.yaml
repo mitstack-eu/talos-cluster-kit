@@ -1,0 +1,30 @@
+name: lease
+image: {{ .Image }}
+terminationMessagePolicy: FallbackToLogsOnError
+command: [bash, {{ .Script }}, {{ .Mode }}]
+env:
+  - name: PLATFORM_URL
+    value: {{ printf "%q" .PlatformURL }}
+  - name: LEASE_RESOURCE
+    value: {{ printf "%q" .Resource }}
+{{- range $name, $value := .Env }}
+  - name: {{ $name }}
+    value: {{ printf "%q" $value }}
+{{- end }}
+  - name: HOME
+    value: /tmp
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+volumeMounts:
+  - name: token
+    mountPath: /var/run/mitstack
+    readOnly: true
+  - name: tmp
+    mountPath: /tmp
+{{- range $name, $path := .Mounts }}
+  - name: {{ $name }}
+    mountPath: {{ $path }}
+{{- end }}

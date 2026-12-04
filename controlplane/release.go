@@ -66,7 +66,7 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 		}
 		escrow = append(escrow, talosSecrets)
 	}
-	snapshots, err := set.Snapshots(p.Snapshots, p.Subscription, toolsImage())
+	snapshots, err := set.Snapshots(p.Snapshots, p.Subscription, toolsImage(), p.PlatformURL)
 	if err != nil {
 		return rollout.Release{}, err
 	}

@@ -50,7 +50,7 @@ the order a block uses them.
 
 | Package | What it does | Main entry points |
 |---|---|---|
-| `components` | Holds the pinned component set: Cilium, the custom resource definition (CRD) of Cilium's cluster-wide policy, Argo CD, the policy that keeps pods from Hetzner's metadata service at `169.254.169.254`, Istio's ambient mesh with its mesh-wide mutual TLS policy and the mesh probe's target, Kyverno with the admission policies [How a cluster isolates each app](#how-a-cluster-isolates-each-app) lists, the CloudNativePG operator with the database-slice policy, the local path provisioner behind the default StorageClass, the approver of each kubelet's serving certificate, and the node-local OpenTelemetry Collector. It also holds the boot set of a cluster that hosts the platform, and the telemetry Collector of a cluster that requires an OTLP backend, which [ships its events, metrics and app logs](#how-a-cluster-ships-its-events-metrics-and-app-logs). It also holds the [dashboards and alert rules](#the-dashboards-and-alert-rules-the-kit-keeps) that such a backend shows for every cluster. It renders the CoreDNS Deployment that [keeps a replica in each location](#how-coredns-keeps-a-replica-in-each-location), and the Jobs that [save the cluster's etcd and OpenBao snapshots](#how-a-cluster-saves-its-etcd-and-openbao-snapshots) to a backup bucket. It renders OpenBao's setup Job, an hourly CronJob that [keeps OpenBao's policies and roles](#how-openbaos-policies-and-roles-are-kept) at the declared set. It also seals the root token an owner hands that Job once, OpenBao's token that holds every right, to the cluster's Sealed Secrets certificate, so only the cluster can open it. It exports the address of OpenBao's active member, the one member that writes, for [each SecretStore to name](#how-a-secretstore-reaches-openbao) | `Default`, `Hosting`, `HostingServed`, `Set.PublishingIngress`, `Manifest` (whose `Name` is a component's name), `Set.Images`, `LogCollector`, `Set.TelemetryCollector`, `TelemetryExport`, `TelemetryDashboards`, `TelemetryRules`, `CoreDNS`, `TalosSecrets`, `ParseImage`, `Set.Snapshots`, `SnapshotTarget`, `HeldSnapshotKey`, `CheckBucket`, `Set.OpenBaoSetup`, `SealRootToken`, `OpenBaoActiveAddress` |
+| `components` | Holds the pinned component set: Cilium, the custom resource definition (CRD) of Cilium's cluster-wide policy, Argo CD, the policy that keeps pods from Hetzner's metadata service at `169.254.169.254`, Istio's ambient mesh with its mesh-wide mutual TLS policy and the mesh probe's target, Kyverno with the admission policies [How a cluster isolates each app](#how-a-cluster-isolates-each-app) lists, the CloudNativePG operator with the database-slice policy, the local path provisioner behind the default StorageClass, the approver of each kubelet's serving certificate, and the node-local OpenTelemetry Collector. It also holds the boot set of a cluster that hosts the platform, and the telemetry Collector of a cluster that requires an OTLP backend, which [ships its events, metrics and app logs](#how-a-cluster-ships-its-events-metrics-and-app-logs). It also holds the [dashboards and alert rules](#the-dashboards-and-alert-rules-the-kit-keeps) that such a backend shows for every cluster. It renders the CoreDNS Deployment that [keeps a replica in each location](#how-coredns-keeps-a-replica-in-each-location), and the Jobs that [save the cluster's etcd and OpenBao snapshots](#how-a-cluster-saves-its-etcd-and-openbao-snapshots) to a backup bucket. It renders OpenBao's setup Job, an hourly CronJob that [keeps OpenBao's policies and roles](#how-openbaos-policies-and-roles-are-kept) at the declared set. It also seals the root token an owner hands that Job once, OpenBao's token that holds every right, to the cluster's Sealed Secrets certificate, so only the cluster can open it. It exports the address of OpenBao's active member, the one member that writes, for [each SecretStore to name](#how-a-secretstore-reaches-openbao) | `Default`, `Hosting`, `HostingServed`, `Set.PublishingIngress`, `Manifest` (whose `Name` is a component's name), `Set.Images`, `LogCollector`, `Set.TelemetryCollector`, `TelemetryExport`, `TelemetryDashboards`, `TelemetryRules`, `CoreDNS`, `TalosSecrets`, `ParseImage`, `Set.Snapshots`, `SnapshotTarget`, `Lease`, `CheckBucket`, `Set.OpenBaoSetup`, `SealRootToken`, `OpenBaoActiveAddress` |
 | `nodeconfig` | Renders a control-plane node's or a worker node's machine configuration with Talos's own `machinery` module and validates it against Talos's schema | `Render`, `RenderWorker`, `Rerender`, `Cluster`, `Node`, `NewSecrets`, `ParseSecrets`, `Secrets.AdminTalosconfig` |
 | `image` | Runs imager, Sidero Labs' open-source image builder, with the `hcloud` or the `metal` profile, and discards its output | `Run`, `Build` |
 | `mirror` | Lists every image the nodes pull, each by digest | `List`, `Render` |
@@ -3899,36 +3899,57 @@ hour old, lets you rebuild a lost cluster from a backup bucket.
 ### What the block hands the kit
 
 The block sets `Plane.Snapshots` to a `components.SnapshotTarget`, which
-names the bucket and holds its key sealed to the cluster's Sealed Secrets.
-Sealed Secrets is the controller that turns a sealed value into a Secret
-inside the cluster alone. `operator/robotcluster` fills the target from a
-request that binds the `scaleway.backup-bucket` requirement:
+names the bucket and the required resource each Job leases the bucket's key
+from. The target holds no key, so no key sits in the cluster repository or in
+a Secret. `operator/robotcluster` fills the target from a request that binds
+the `scaleway.backup-bucket` requirement:
 
 ```go
 plane.Snapshots = components.SnapshotTarget{
-	Bucket:   "mitstack-backups",            // the binding's bucket output
-	Region:   "fr-par",                      // its bucketRegion output
-	Endpoint: "https://s3.fr-par.scw.cloud", // its bucketEndpoint output
-	EncryptedData: map[string]string{        // the binding's two secrets, each sealed
-		components.SnapshotAccessKeyItem: sealedAccessKey,
-		components.SnapshotSecretKeyItem: sealedSecretKey,
-	},
-	Fingerprint: fingerprint, // names the key the sealed values hold
+	Bucket:        "mitstack-backups",            // the binding's bucket output
+	Region:        "fr-par",                      // its bucketRegion output
+	Endpoint:      "https://s3.fr-par.scw.cloud", // its bucketEndpoint output
+	LeaseResource: "scaleway.backup-bucket",      // the requirement the key is leased from
 }
 ```
 
-Sealing draws new random values on every call, so `operator/robotcluster`
-keeps the sealed key the cluster repository already holds while the
-fingerprint matches. The fingerprint is an HMAC of the access key, the
-Sealed Secrets certificate and the subscription, keyed by the secret key, so
-it names the key without revealing it. A new key, certificate or
-subscription seals the key again and carries a new release.
+The region and the endpoint come from the binding's plain outputs, because
+the leased key carries neither.
 
 The block refuses a request that binds a bucket on a cluster that hosts no
-platform, since only a hosting cluster runs Sealed Secrets. It also refuses a
-binding missing an output or a key, a key holding a character the Jobs cannot
-sign with, or an endpoint that is no https address of a host alone. A
-plane that leaves `Snapshots` at zero saves no snapshot.
+platform, since only a hosting cluster takes snapshots. It also refuses a
+binding missing an output, or an endpoint that is no https address of a host
+alone. A plane that leaves `Snapshots` at zero saves no snapshot and renders
+no lease.
+
+### How each run gets the bucket's key
+
+Each snapshot Job's pod starts with an init container, a container that runs
+to its end before the snapshot starts. It runs
+`cluster-tokens.sh bucket-lease` from the tools image, with the report token
+in `mitstack-node` as its bearer:
+
+1. It calls `POST /v1/cluster-leases` with the body
+   `{"resource": "scaleway.backup-bucket", "want": {"hours": 1}}`. An hour
+   outlasts the run's 30-minute deadline.
+2. On a 200 answer it checks that `credential.accessKey` and
+   `credential.secretKey` are there, and that `expiresAt` lies in the future
+   and no more than the hour asked plus five minutes ahead.
+3. It writes the two halves as the files `accessKey` and `secretKey`,
+   readable by the pod's user alone, into a memory-backed volume. The snapshot
+   container reads them from there, and the key goes with the pod.
+
+A call that meets no answer, or a 408, 429, 500, 502, 503 or 504, is made again
+every 15 seconds for the first ten minutes. Any other answer, or the last
+attempt's, fails the init container with the status, the resource and the
+platform's message, such as
+`the platform answered 409 to the lease of scaleway.backup-bucket: ...`. The
+Job then starts the pod again up to twice, and the next hourly run tries
+afresh. The node report carries the failed init container's last line as the
+CronJob's newest failure.
+
+`components.Lease` renders this container and the telemetry lease job's
+container alike, so both leases share one shape.
 
 ### What the Jobs do
 

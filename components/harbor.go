@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -30,6 +31,8 @@ const (
 	// harborLeaseHours is twice the six hours between key runs, so the registry's key outlives one failed run.
 	harborLeaseHours = "12"
 	harborAPI        = "http://harbor-core." + HarborNamespace + ".svc"
+	// harborKeySecret is the Secret in HarborNamespace the registry reads its bucket key from.
+	harborKeySecret = "harbor-bucket-key"
 )
 
 // HarborInputs switch Harbor on: the DNS name it serves at, the bucket it stores layers in, and the required resource
@@ -128,9 +131,18 @@ func (s Set) Harbor(in *HarborInputs, subscription, toolsImage, platformURL stri
 	if err := in.validate(s, subscription, toolsImage); err != nil {
 		return nil, err
 	}
-	keyLease, err := Lease{Image: toolsImage, PlatformURL: platformURL, Resource: in.LeaseResource, Mode: "bucket-lease",
+	keyLease := Lease{Image: toolsImage, PlatformURL: platformURL, Resource: in.LeaseResource, Mode: "bucket-lease",
 		Env:    map[string]string{"LEASE_HOURS": harborLeaseHours, "LEASE_KEY_DIR": snapshotKeyDir},
-		Mounts: map[string]string{"bucket-key": snapshotKeyDir}}.Container()
+		Mounts: map[string]string{"bucket-key": snapshotKeyDir}}
+	scheduledLease, err := keyLease.Container()
+	if err != nil {
+		return nil, err
+	}
+	// A sync's lease asks for no key while the registry's has more than half its hours left, so a sync neither leases
+	// nor restarts the registry while the six-hourly run keeps the key fresh.
+	keyLease.Env = maps.Clone(keyLease.Env)
+	keyLease.Env["LEASE_KEY_SECRET"] = HarborNamespace + "/" + harborKeySecret
+	syncLease, err := keyLease.Container()
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +152,7 @@ func (s Set) Harbor(in *HarborInputs, subscription, toolsImage, platformURL stri
 	}
 	sum := sha256.Sum256([]byte(subscription))
 	pullHour := binary.BigEndian.Uint16(sum[2:4]) % 12
-	setup, err := tmpl.Execute(harborSetup, map[string]any{
+	data := map[string]any{
 		"Namespace":    HarborNamespace,
 		"JobNamespace": SnapshotNamespace,
 		"Host":         in.Host,
@@ -151,7 +163,8 @@ func (s Set) Harbor(in *HarborInputs, subscription, toolsImage, platformURL stri
 		"PullHour":      pullHour,
 		"PullHourLater": pullHour + 12,
 		"Image":         toolsImage,
-		"KeyLease":      keyLease,
+		"KeyLease":      scheduledLease,
+		"KeySecret":     harborKeySecret,
 		"KeyDir":        snapshotKeyDir,
 		"TokenSecret":   ReportTokenSecret,
 		"BurstLabel":    BurstLabel,
@@ -169,7 +182,12 @@ func (s Set) Harbor(in *HarborInputs, subscription, toolsImage, platformURL stri
 		"PullScript":    harborPullScript,
 		"CheckScript":   harborCheckScript,
 		"LibraryScript": harborLibraryScript,
-	})
+	}
+	// A sync's Jobs run their CronJobs' pods, writing only what is missing.
+	sync := maps.Clone(data)
+	sync["KeyLease"], sync["KeepExisting"] = syncLease, true
+	data["Sync"] = sync
+	setup, err := tmpl.Execute(harborSetup, data)
 	if err != nil {
 		return nil, err
 	}

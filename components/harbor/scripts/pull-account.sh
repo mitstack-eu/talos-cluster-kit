@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Replaces the pull account with a robot account that lives a day and may pull from every project, writes it as a
-# docker config Secret, and deletes this Job's expired accounts.
+# docker config Secret, and deletes this Job's expired accounts. With MITSTACK_PULL_KEEP_EXISTING=true it does nothing
+# while that Secret stands.
 # Usage: HARBOR_API=<Harbor's core URL> HARBOR_ADMIN_PASSWORD_FILE=<file> MITSTACK_REGISTRY_HOST=<host>
-#   MITSTACK_PULL_SECRET=<Secret> MITSTACK_HARBOR_NAMESPACE=<namespace> pull-account.sh
+#   MITSTACK_PULL_SECRET=<Secret> MITSTACK_HARBOR_NAMESPACE=<namespace> [MITSTACK_PULL_KEEP_EXISTING=true] pull-account.sh
 # It exists so no pull from Harbor goes without an account, and no account outlives a day.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -17,6 +18,15 @@ for name in HARBOR_API HARBOR_ADMIN_PASSWORD_FILE MITSTACK_REGISTRY_HOST MITSTAC
   [ -n "${!name:-}" ] || fail "$name is not set"
 done
 readonly prefix=mitstack-pull-
+
+if [ "${MITSTACK_PULL_KEEP_EXISTING:-}" = true ]; then
+  existing=$(kubectl -n "$MITSTACK_HARBOR_NAMESPACE" get secret "$MITSTACK_PULL_SECRET" --ignore-not-found -o name) ||
+    fail "the Secret $MITSTACK_PULL_SECRET cannot be read"
+  if [ -n "$existing" ]; then
+    echo "harbor pull account: the Secret $MITSTACK_PULL_SECRET holds an account, which the twice-daily run replaces"
+    exit 0
+  fi
+fi
 
 password=$(<"$HARBOR_ADMIN_PASSWORD_FILE") || fail "the admin password cannot be read"
 [[ $password =~ ^[A-Za-z0-9]+$ ]] || fail "the admin password holds a character a curl config line cannot carry"

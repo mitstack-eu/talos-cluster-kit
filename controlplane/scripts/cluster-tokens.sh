@@ -10,15 +10,17 @@
 # hour, restarts the scale set's listener so it registers with the new one,
 # and writes the same token for the node report's runner sweep. Each token
 # goes into the Secret that uses it. bucket-lease trades it for a key to a
-# backup bucket that lives LEASE_HOURS, and writes the key's two halves into
-# LEASE_KEY_DIR alone, for the snapshot beside it to sign with. A cluster whose
+# backup bucket that lives LEASE_HOURS, and writes the key's two halves and its
+# expiry into LEASE_KEY_DIR alone, for the snapshot beside it to sign with; given
+# LEASE_KEY_SECRET, it asks for none while the key that Secret holds has more
+# than half of LEASE_HOURS left. A cluster whose
 # REPOSITORY_CREDENTIAL is deploy-key reads its repository with a sealed
 # deploy key, so enrol writes no repository token.
 # Usage: PLATFORM_URL=<https origin> SUBSCRIPTION_ID=<id> REPO_URL=<url>
 #   REPOSITORY_CREDENTIAL=platform-token|deploy-key cluster-tokens.sh enrol|renew
 #   PLATFORM_URL=<https origin> LEASE_RESOURCE=<resource type> cluster-tokens.sh lease|runner-lease
 #   PLATFORM_URL=<https origin> LEASE_RESOURCE=<resource type> LEASE_HOURS=<n>
-#   LEASE_KEY_DIR=<dir> cluster-tokens.sh bucket-lease
+#   LEASE_KEY_DIR=<dir> [LEASE_KEY_SECRET=<namespace>/<Secret>] cluster-tokens.sh bucket-lease
 #   LEASE_SIGNALS names what the push token may write: metrics,logs by
 #   default, or metrics,logs,traces.
 #   TOKEN_FILE names the bearer token's file, /var/run/mitstack/token by
@@ -327,17 +329,33 @@ runner_lease() {
   echo "cluster-tokens: leased a GitHub token for $LEASE_RESOURCE until $(jq -r .expiresAt "$work/answer")"
 }
 
+# key_lasts <now> succeeds when the Secret $LEASE_KEY_SECRET names holds data and a recorded expiry more than half of
+# $LEASE_HOURS after now.
+key_lasts() {
+  local status
+  status=$(kube_call GET "$(secret_path "${LEASE_KEY_SECRET%%/*}" "${LEASE_KEY_SECRET#*/}")")
+  [ "$status" = 200 ] || fail "could not read the Secret $LEASE_KEY_SECRET: HTTP $status"
+  jq -e --argjson now "$1" --argjson within "$((LEASE_HOURS * 1800))" --arg key "$lease_expiry" \
+    '(.data // {}) != {} and ((.metadata.annotations[$key] // "") | try fromdateiso8601 catch 0) > $now + $within' \
+    "$work/kube-answer" > /dev/null
+}
+
 # bucket_lease writes a backup bucket key living $LEASE_HOURS into the files accessKey and secretKey in $LEASE_KEY_DIR,
-# readable by this user alone, and nowhere else.
+# with its expiry in expiresAt, readable by this user alone, and nowhere else.
 bucket_lease() {
   local now half
   now=$(date -u +%s)
+  if [ -n "${LEASE_KEY_SECRET:-}" ] && key_lasts "$now"; then
+    echo "cluster-tokens: the key in $LEASE_KEY_SECRET has more than half of its $LEASE_HOURS hours left"
+    return 0
+  fi
   ask_lease "{\"hours\":$LEASE_HOURS}"
   require_lease "$now" "$((LEASE_HOURS * 3600 + mint_slack))" "$LEASE_HOURS hours" accessKey secretKey
   umask 077
   for half in accessKey secretKey; do
     jq -j --arg half "$half" '.credential[$half]' "$work/answer" > "$LEASE_KEY_DIR/$half"
   done
+  jq -j .expiresAt "$work/answer" > "$LEASE_KEY_DIR/expiresAt"
   echo "cluster-tokens: leased a key for $LEASE_RESOURCE until $(jq -r .expiresAt "$work/answer")"
 }
 

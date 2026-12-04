@@ -56,6 +56,11 @@
     argocd.argoproj.io/hook: PostSync
     argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
 {{- end }}
+{{- define "beforeTheKeyJob" }}
+  # Argo CD applies this in the wave before the key Job, which runs in the wave before Harbor's parts.
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+{{- end }}
 {{- define "tmp" }}
             - name: tmp
               emptyDir:
@@ -69,6 +74,7 @@ metadata:
   name: {{ .Namespace }}
   labels:
     mitstack.dev/database-slice: "true"
+{{- template "beforeTheKeyJob" . }}
 ---
 apiVersion: cert-manager.io/v1
 kind: Certificate
@@ -203,8 +209,9 @@ spec:
 apiVersion: v1
 kind: Secret
 metadata:
-  name: harbor-bucket-key
+  name: {{ .KeySecret }}
   namespace: {{ .Namespace }}
+{{- template "beforeTheKeyJob" . }}
 type: Opaque
 ---
 apiVersion: v1
@@ -286,17 +293,19 @@ kind: ServiceAccount
 metadata:
   name: {{ .KeyJob }}
   namespace: {{ .JobNamespace }}
+{{- template "beforeTheKeyJob" . }}
 ---
-# The key Job may write the registry's key Secret and restart the registry, and nothing else of Harbor's.
+# The key Job may read and write the registry's key Secret and restart the registry, and nothing else of Harbor's.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: {{ .KeyJob }}
   namespace: {{ .Namespace }}
+{{- template "beforeTheKeyJob" . }}
 rules:
 - apiGroups: [""]
   resources: [secrets]
-  resourceNames: [harbor-bucket-key]
+  resourceNames: [{{ .KeySecret }}]
   verbs: [get, patch]
 - apiGroups: [apps]
   resources: [deployments]
@@ -308,6 +317,7 @@ kind: RoleBinding
 metadata:
   name: {{ .KeyJob }}
   namespace: {{ .Namespace }}
+{{- template "beforeTheKeyJob" . }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -330,17 +340,25 @@ spec:
 {{- template "jobSpec" . }}
 {{- template "keyPod" . }}
 ---
-# The key Job's own pod, run after each sync so a fresh Harbor need not wait up to six hours for its first key.
+# The key Job's own pod, run in each sync before Harbor's parts, so the registry starts on a key and a fresh Harbor need
+# not wait up to six hours for it.
 apiVersion: batch/v1
 kind: Job
 metadata:
   name: {{ .KeySyncJob }}
   namespace: {{ .JobNamespace }}
-{{- template "syncHook" . }}
+  labels:
+    mitstack.dev/rendered-by: talos-cluster-kit
+  # Argo CD applies wave 0, which holds the registry, only once this Job in wave -1 has ended, and deletes it when it
+  # succeeds.
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/sync-wave: "-1"
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
 # The spec sits as deep as the CronJob's Job spec, since both render the one pod.
 spec:
 {{- template "run" . }}
-{{- template "keyPod" . }}
+{{- template "keyPod" .Sync }}
 {{- define "keyPod" }}
       template:
         metadata:
@@ -367,7 +385,7 @@ spec:
                 - name: MITSTACK_HARBOR_NAMESPACE
                   value: {{ .Namespace }}
                 - name: MITSTACK_HARBOR_KEY_SECRET
-                  value: harbor-bucket-key
+                  value: {{ .KeySecret }}
                 - name: MITSTACK_HARBOR_REGISTRY
                   value: harbor-registry
                 - name: HOME
@@ -449,7 +467,7 @@ metadata:
 # The spec sits as deep as the CronJob's Job spec, since both render the one pod.
 spec:
 {{- template "run" . }}
-{{- template "pullPod" . }}
+{{- template "pullPod" .Sync }}
 {{- define "pullPod" }}
       template:
         metadata:
@@ -479,6 +497,10 @@ spec:
                   value: {{ .PullSecret }}
                 - name: MITSTACK_HARBOR_NAMESPACE
                   value: {{ .Namespace }}
+{{- if .KeepExisting }}
+                - name: MITSTACK_PULL_KEEP_EXISTING
+                  value: "true"
+{{- end }}
                 - name: HOME
                   value: /tmp
               volumeMounts:

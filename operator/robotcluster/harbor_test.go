@@ -3,11 +3,16 @@ package robotcluster_test
 // A block switches Harbor on through its Config, and the kit reads Harbor's bucket from the requirement it names.
 
 import (
+	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
+	"github.com/mitstack-eu/block-kit/helpers/reqcache"
+	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -20,6 +25,7 @@ import (
 
 const (
 	harborBucket   = "harbor-bucket"
+	registry       = "registry"
 	noHarborBucket = "Harbor is switched on and no Harbor bucket is bound, so Harbor has nowhere to store its images"
 )
 
@@ -42,6 +48,42 @@ func bindHarborBucket(e *robotclustertest.Env) {
 	}
 	e.Bindings[harborBucket] = map[string]string{
 		"bucket": "registry-layers", "bucketRegion": "nl-ams", "bucketEndpoint": "https://s3.nl-ams.example.com"}
+}
+
+// offerRegistry has the block declare Harbor's registry under the name registry.
+func offerRegistry(e *robotclustertest.Env) { e.Config.Registry = registry }
+
+// countNodeReports counts each read of the node reports the cluster makes.
+func countNodeReports(reads *atomic.Int64) robotclustertest.Option {
+	return func(e *robotclustertest.Env) {
+		read := e.Config.NodeReports
+		e.Config.NodeReports = func(ctx context.Context, d contract.Desired, sub string) ([]observe.NodeReport, error) {
+			reads.Add(1)
+			return read(ctx, d, sub)
+		}
+	}
+}
+
+// observeRegistry reads Harbor's registry through the observer the kit serves for it, failing the test on an error.
+func observeRegistry(t *testing.T, ctx context.Context, e *robotclustertest.Env) contract.Observation {
+	t.Helper()
+	observer, served := e.Cluster.Observers()[registry]
+	require.True(t, served, "the kit serves an observer for the registry the block declares")
+	obs, err := observer.ObserveResource(ctx, contract.ResourceRef{Name: registry, Type: robotcluster.TypeContainerRegistry, Desired: e.Desired()})
+	require.NoError(t, err, "the registry's observe")
+	return obs
+}
+
+// harborJobPod is the pod spec of the CronJob named job in Harbor's committed file.
+func harborJobPod(t *testing.T, file, job string) any {
+	t.Helper()
+	for _, c := range testutil.Kind(testutil.Documents(t, []byte(file)), "CronJob") {
+		if testutil.Field(t, c, "metadata", "name") == job {
+			return testutil.Field(t, c, "spec", "jobTemplate", "spec", "template", "spec")
+		}
+	}
+	t.Fatalf("Harbor's file holds no CronJob %s", job)
+	return nil
 }
 
 // plainHTTPEndpoint has Harbor's bucket served over plain HTTP.
@@ -69,17 +111,13 @@ func TestHarbor_AHostingClusterTheBlockSwitchesHarborOnForCommitsHarborStoringLa
 	require.Contains(t, files, harborFile, "the release carries Harbor")
 	assert.Contains(t, files[harborFile], "registry-layers", "Harbor stores its layers in the bucket its requirement binds")
 	assert.Contains(t, files[harborFile], "https://s3.nl-ams.example.com")
-	var keyJob map[string]any
-	for _, c := range testutil.Kind(testutil.Documents(t, []byte(files[harborFile])), "CronJob") {
-		if testutil.Field(t, c, "metadata", "name") == components.HarborBucketKeyJob {
-			keyJob = c
-		}
-	}
-	require.NotNil(t, keyJob, "Harbor's key Job")
-	pod := testutil.Field(t, keyJob, "spec", "jobTemplate", "spec", "template", "spec")
+	pod := harborJobPod(t, files[harborFile], components.HarborBucketKeyJob)
 	assert.Equal(t, harborBucket, testutil.ContainerEnv(t, testutil.Field(t, pod, "initContainers", "0"))["LEASE_RESOURCE"],
 		"the key Job leases the key from the requirement that binds Harbor's bucket")
 	assert.NotContains(t, files, snapshotsFile, "Harbor's bucket is no snapshots' bucket")
+	for _, c := range e.Created {
+		assert.NotEqual(t, robotcluster.TypeContainerRegistry, c.Type, "a block that declares no registry gets none reported: %v", c)
+	}
 }
 
 func TestHarbor_AClusterTheBlockSwitchesHarborOnForWithNoBucketBoundRunsNoHarborAndReadsUnhealthyNamingTheRequirement(t *testing.T) {
@@ -136,4 +174,82 @@ func TestHarbor_RefusesAHarborTheClusterCannotRun(t *testing.T) {
 			assert.Zero(t, e.Cloud.Writes(), "a refused subscribe changes nothing in Hetzner Cloud")
 		})
 	}
+}
+
+func TestHarbor_TheKitServesARegistryObserverOnlyForABlockThatDeclaresTheRegistry(t *testing.T) {
+	t.Parallel()
+	undeclared := newCluster(t).Cluster.Observers()
+
+	declared := newCluster(t, offerRegistry).Cluster.Observers()
+
+	assert.NotContains(t, undeclared, registry, "the observers of a block that declares no registry")
+	assert.Contains(t, declared, registry, "the observers of a block that declares the registry")
+	assert.Len(t, declared, len(undeclared)+1, "the registry's is the one observer the declaration adds")
+}
+
+func TestHarbor_AClusterWithHarborOffReportsNoRegistryAndReadsItAbsent(t *testing.T) {
+	t.Parallel()
+	e := standingCluster(t, hostsPlatform(t), bindBucket, offerRegistry)
+
+	obs := observeRegistry(t, context.Background(), e)
+
+	for _, c := range e.Created {
+		assert.NotEqual(t, registry, c.Name, "a resource the subscribe of a cluster with Harbor off reports: %v", c)
+	}
+	assert.Equal(t, contract.Absent, obs.State, obs.StatusDetail)
+	assert.Empty(t, obs.Outputs, "a registry Harbor does not run gives no output")
+}
+
+func TestHarbor_AClusterRunningHarborReportsItsRegistryAndReadsItPresentWithItsHostAndPullSecret(t *testing.T) {
+	t.Parallel()
+	e := standingCluster(t, hostsPlatform(t), harborOn, bindHarborBucket, offerRegistry)
+
+	obs := observeRegistry(t, context.Background(), e)
+
+	assert.Contains(t, e.Created, contract.CreatedResource{Name: registry, Type: robotcluster.TypeContainerRegistry,
+		Identity: map[string]string{"subscriptionId": e.Sub}}, "the registry the subscribe reports")
+	pullJob := harborJobPod(t, e.GitHub.RepoFiles(e.Repo())[harborFile], components.HarborPullAccountJob)
+	pullSecret := testutil.ContainerEnv(t, testutil.Field(t, pullJob, "containers", "0"))["MITSTACK_PULL_SECRET"]
+	require.Equal(t, "harbor-pull-account", pullSecret, "the Secret Harbor's pull-account Job writes")
+	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
+	assert.Equal(t, map[string]string{"registryHost": "registry.example.com", "pullSecret": pullSecret}, obs.Outputs,
+		"the registry's outputs")
+}
+
+func TestHarbor_TheRegistryReadsPresentOnlyWhileHarborsObjectsStand(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	e := newCluster(t, hostsPlatform(t), harborOn, bindHarborBucket, offerRegistry)
+	unbuilt := observeRegistry(t, ctx, e)
+	settled, err := e.Settle()
+	require.NoError(t, err, "the subscribe: %s", settled.StatusDetail)
+	standing := observeRegistry(t, ctx, e)
+	harborApplication := rollout.ApplicationPrefix + components.HarborName
+	e.Argo.Drift(harborApplication)
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+
+	drifted := observeRegistry(t, ctx, e)
+
+	assert.Equal(t, contract.Absent, unbuilt.State, "before the first subscribe: %s", unbuilt.StatusDetail)
+	assert.Equal(t, contract.Present, standing.State, "once the cluster stands: %s", standing.StatusDetail)
+	assert.Equal(t, contract.Unknown, drifted.State, "once an object of Harbor's drifts: %s", drifted.StatusDetail)
+	assert.Contains(t, drifted.StatusDetail, harborApplication, "the registry names the Application whose objects do not stand")
+	assert.Empty(t, drifted.Outputs, "a registry whose objects do not stand gives no output")
+}
+
+func TestHarbor_OneValidateReadsTheNodeReportsOnceForTheClusterAndItsRegistry(t *testing.T) {
+	t.Parallel()
+	var reads atomic.Int64
+	e := standingCluster(t, hostsPlatform(t), harborOn, bindHarborBucket, offerRegistry, countNodeReports(&reads))
+	ctx := reqcache.Snapshot(context.Background())
+	_, err := e.Cluster.Observers()[robotcluster.ResourceCluster].ObserveResource(ctx,
+		contract.ResourceRef{Name: robotcluster.ResourceCluster, Type: robotcluster.ResourceCluster, Desired: e.Desired()})
+	require.NoError(t, err, "the cluster's observe")
+	afterCluster := reads.Load()
+
+	obs := observeRegistry(t, ctx, e)
+
+	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
+	assert.Equal(t, afterCluster, reads.Load(), "the node report reads after the registry's observe in the validate that read the cluster")
 }

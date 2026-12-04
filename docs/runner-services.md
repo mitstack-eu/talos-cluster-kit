@@ -1591,12 +1591,34 @@ Python:
 python3-yaml=6.0.1-2build2 | python3 -c 'import yaml' | cluster-bases boot-charts
 ```
 
-`runner/Dockerfile` installs each package as root and hands the image back to
-actions-runner's own user, `runner`, whom every job runs as. The `runner image`
-job of the kit's CI builds it and runs the `TestRunnerImage_` tests in
-`runnerimage_test.go`. One runs each line's check in the built image and reads
-that the image runs as `runner`. The other reads that `components.RunnerImage`
-names the package by its tag and digest.
+The image also carries the AWS CLI, version 2, which a CI job calls to log in
+to an ECR registry and to read and tag images there. GitHub's hosted runner
+images carry it, so a pipeline written for them calls `aws` without installing
+it. The image's Ubuntu 24.04 has no `awscli` package in its archive, so the CLI
+comes from AWS's own installer instead. `runner/awscli.env` pins the release
+and the SHA-256 of its x86_64 installer:
+
+```text
+AWSCLI_VERSION=2.43.2
+AWSCLI_SHA256=2202f3325020120d15bb607616addab35844abc415ed948a325aa8d6b634b705
+```
+
+The build downloads that installer and stops when its SHA-256 differs from the
+pin. To move to a new release, download its installer and the `.sig` file
+beside it from `awscli.amazonaws.com`. Verify the signature with `gpg --verify`
+against the AWS CLI public key that AWS's
+[install guide](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html)
+publishes, fingerprint `FB5D B77F D5C1 18B8 0511 ADA8 A631 0ACC 4672 475C`.
+Then write the new version and the installer's SHA-256 into the pin.
+
+`runner/Dockerfile` installs each package and the AWS CLI as root and hands the
+image back to actions-runner's own user, `runner`, whom every job runs as. The
+`runner image` job of the kit's CI builds it and runs the `TestRunnerImage_`
+tests in `runnerimage_test.go`. One runs a list of checks in the built image,
+each in its own container: that the image runs as `runner`, that
+`aws --version` reads the release the pin names, and each line's check. The
+other reads that `components.RunnerImage` names the package by its tag and
+digest.
 
 A release pushes the image to the public package
 `ghcr.io/mitstack-eu/talos-cluster-kit-runner` and signs its digest with
@@ -1653,7 +1675,7 @@ controller starts each later job on the new image.
 | `components/runner_sizes.go` | The three `RunnerSize`s, with the CPU and memory each container of a job's pod asks for and is limited to, and `RunnerRoom` with its `MaxRunners`, `Shortfalls` and `Notes` |
 | `pools/runners.go` | `pools.RunnerRoom`, which reads each server's room from the pools and the newest node report |
 | `operator/robotcluster/runnerroom.go` | `fillRunnerRoom`, which puts that room on the runner inputs every plane of a subscribe or an observe renders |
-| `runner/Dockerfile` and `runner/tools.txt` | The kit's runner image and the list of the tools it adds |
+| `runner/Dockerfile`, `runner/tools.txt` and `runner/awscli.env` | The kit's runner image, the list of the apt packages it adds, and the pinned AWS CLI release |
 | `runnerimage_test.go` and `dind_test.go` | The checks of the built runner image and of the rendered dind container's daemon under Docker |
 | `components/runners/runners.yaml` | The namespace and its Cilium policy |
 | `components/runners/scale-set.yaml` | The template of each size's scale set and listener, its runner pod with each cache's address, and the Role and RoleBinding that let ARC's controller create each listener's Role |

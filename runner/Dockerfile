@@ -1,6 +1,7 @@
 # The image every runner pool built on the kit runs its jobs in: actions-runner, pinned by its digest, plus each
-# package tools.txt names at its pinned version. The job runs as actions-runner's own user, so the image switches to
-# root only to install. It builds from its own directory: docker build runner
+# package tools.txt names at its pinned version and the AWS CLI release awscli.env pins. The job runs as
+# actions-runner's own user, so the image switches to root only to install. It builds from its own directory:
+# docker build runner
 FROM ghcr.io/actions/actions-runner:2.338.2@sha256:6d0b2d80d80f143f77dcb676e50920100bbb547e39e883454d57f45ab8c31300
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -9,4 +10,12 @@ COPY tools.txt /tmp/tools.txt
 RUN apt-get update \
  && grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' /tmp/tools.txt | cut -d '|' -f 1 | xargs apt-get install -y --no-install-recommends \
  && rm -rf /var/lib/apt/lists/* /tmp/tools.txt
+# Ubuntu 24.04's archive has no awscli package, so the CLI comes from AWS's own installer, checked against its SHA-256.
+COPY awscli.env /tmp/awscli.env
+RUN . /tmp/awscli.env \
+ && curl -fsSL --proto '=https' -o /tmp/awscli.zip "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-${AWSCLI_VERSION}.zip" \
+ && echo "${AWSCLI_SHA256}  /tmp/awscli.zip" | sha256sum -c - \
+ && unzip -q /tmp/awscli.zip -d /tmp/awscli \
+ && /tmp/awscli/aws/install \
+ && rm -rf /tmp/awscli.zip /tmp/awscli /tmp/awscli.env
 USER runner

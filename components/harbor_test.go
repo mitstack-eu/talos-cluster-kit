@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -51,9 +52,15 @@ func harborDocs(t *testing.T, in components.HarborInputs) []map[string]any {
 	return testutil.Documents(t, manifests[0].Bytes)
 }
 
-func harborJobPod(t *testing.T, docs []map[string]any, cronJob string) map[string]any {
+// harborPod is the pod spec of the CronJob or the Job named job.
+func harborPod(t *testing.T, docs []map[string]any, job string) map[string]any {
 	t.Helper()
-	return testutil.Field(t, testutil.Named(t, docs, "CronJob", cronJob), "spec", "jobTemplate", "spec", "template", "spec").(map[string]any)
+	for _, cronJob := range testutil.Kind(docs, "CronJob") {
+		if testutil.Field(t, cronJob, "metadata", "name") == job {
+			return testutil.Field(t, cronJob, "spec", "jobTemplate", "spec", "template", "spec").(map[string]any)
+		}
+	}
+	return testutil.Field(t, testutil.Named(t, docs, "Job", job), "spec", "template", "spec").(map[string]any)
 }
 
 // Switched off, which is the default: the cluster runs no Harbor object.
@@ -121,7 +128,10 @@ func TestHarbor_EverySecretHarborReadsIsMadeInTheClusterSoTheRenderHoldsNoValue(
 		assert.Empty(t, secret["data"], "Secret %v", testutil.Field(t, secret, "metadata", "name"))
 		assert.Empty(t, secret["stringData"], "Secret %v", testutil.Field(t, secret, "metadata", "name"))
 	}
-	assert.Empty(t, testutil.Kind(docs, "Job"), "the cluster repository holds no Job")
+	for _, job := range testutil.Kind(docs, "Job") {
+		assert.True(t, testutil.IsHook(job), "Job %v is a hook Argo CD runs, which the cluster repository holds as no object",
+			testutil.Field(t, job, "metadata", "name"))
+	}
 	var made []string
 	for _, external := range testutil.Kind(docs, "ExternalSecret") {
 		made = append(made, testutil.Field(t, external, "spec", "target", "name").(string))
@@ -149,9 +159,47 @@ func TestHarbor_StoresLayersInTheBucketWithAKeyLeasedForTwelveHoursAndReplacedEv
 	cronJob := testutil.Named(t, docs, "CronJob", components.HarborBucketKeyJob)
 	assert.Equal(t, components.SnapshotNamespace, testutil.Field(t, cronJob, "metadata", "namespace"), "the Job runs beside the lease's bearer")
 	assert.Regexp(t, `^[0-5]?[0-9] \*/6 \* \* \*$`, testutil.Field(t, cronJob, "spec", "schedule"))
-	pod := harborJobPod(t, docs, components.HarborBucketKeyJob)
+	pod := harborPod(t, docs, components.HarborBucketKeyJob)
 	assert.Equal(t, testutil.Documents(t, []byte(lease))[0], testutil.Field(t, pod, "initContainers", "0"), "the key is leased through the lease helper")
 	assert.Equal(t, map[string]any{"medium": "Memory"}, testutil.Field(t, testutil.Item(t, pod, "bucket-key", "volumes"), "emptyDir"))
+}
+
+// A fresh build: after each sync of Harbor's Application, once every part answers, one Job deletes library and two
+// run the key and pull account Jobs' own pods, so the first check need not wait six and twelve hours for them.
+func TestHarbor_EachSyncDeletesLibraryAndRunsTheKeyAndPullAccountPodsOnceHarborAnswers(t *testing.T) {
+	docs := harborDocs(t, harborInputs())
+
+	var names []string
+	for _, job := range testutil.Kind(docs, "Job") {
+		name := testutil.Field(t, job, "metadata", "name")
+		names = append(names, name.(string))
+		assert.Equal(t, map[string]any{"argocd.argoproj.io/hook": "PostSync", "argocd.argoproj.io/hook-delete-policy": "BeforeHookCreation,HookSucceeded"},
+			testutil.Field(t, job, "metadata", "annotations"), "Job %v runs after a sync whose objects all read healthy", name)
+	}
+	assert.ElementsMatch(t, []string{components.HarborLibraryJob, components.HarborBucketKeySyncJob, components.HarborPullAccountSyncJob}, names)
+	for job, cronJob := range map[string]string{components.HarborBucketKeySyncJob: components.HarborBucketKeyJob,
+		components.HarborPullAccountSyncJob: components.HarborPullAccountJob} {
+		scheduled := testutil.Named(t, docs, "CronJob", cronJob)
+		synced := testutil.Named(t, docs, "Job", job)
+		assert.Equal(t, testutil.Field(t, scheduled, "metadata", "namespace"), testutil.Field(t, synced, "metadata", "namespace"), job)
+		assert.Equal(t, testutil.Field(t, scheduled, "spec", "jobTemplate", "spec"), testutil.Field(t, synced, "spec"), "%s runs %s's pod", job, cronJob)
+	}
+	library := harborPod(t, docs, components.HarborLibraryJob)
+	assert.Equal(t, components.HarborNamespace, testutil.Field(t, testutil.Named(t, docs, "Job", components.HarborLibraryJob), "metadata", "namespace"))
+	assert.Equal(t, false, testutil.Field(t, library, "automountServiceAccountToken"), "deleting library calls Harbor alone")
+}
+
+// No setting keeps Harbor from creating library public, so the only project anyone may create is the admin's, and the
+// settings read only from Harbor's environment refuse every change through its API.
+func TestHarbor_OnlyHarborsAdminMayCreateAProjectAndItsSettingsTakeNoChange(t *testing.T) {
+	docs := harborDocs(t, harborInputs())
+
+	core := testutil.Field(t, testutil.Named(t, docs, "Deployment", "harbor-core"), "spec", "template", "spec", "containers", "0")
+	overwrite := testutil.ContainerEnv(t, core)["CONFIG_OVERWRITE_JSON"]
+	require.NotEmpty(t, overwrite, "Harbor's core reads its settings from its environment")
+	var settings map[string]any
+	require.NoError(t, json.Unmarshal([]byte(overwrite), &settings))
+	assert.Equal(t, map[string]any{"project_creation_restriction": "adminonly"}, settings)
 }
 
 // The cluster's configuration names each lease source, so the snapshots and Harbor may share a bucket's source or not.
@@ -167,7 +215,7 @@ func TestHarbor_TheSnapshotsAndHarborEachLeaseFromTheSourceItNamesWhetherTheSame
 				return testutil.ContainerEnv(t, testutil.Field(t, pod, "initContainers", "0"))["LEASE_RESOURCE"]
 			}
 			assert.Equal(t, snapshotKeyLease, leased(snapshotPod(t, snapshots, components.EtcdSnapshotJob)))
-			assert.Equal(t, tc.harborSource, leased(harborJobPod(t, harbor, components.HarborBucketKeyJob)))
+			assert.Equal(t, tc.harborSource, leased(harborPod(t, harbor, components.HarborBucketKeyJob)))
 		})
 	}
 }
@@ -208,8 +256,9 @@ func TestHarbor_RefusesInputsItCannotRunWith(t *testing.T) {
 }
 
 type harborProject struct {
-	name   string
-	public bool
+	name         string
+	public       bool
+	repositories int
 }
 
 type harborRobot struct {
@@ -282,6 +331,8 @@ func (h *fakeHarbor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var p struct{ Metadata map[string]string }
 		_ = json.Unmarshal(body, &p)
 		h.projects[id].public = p.Metadata["public"] == "true"
+	case strings.HasPrefix(route, "DELETE /api/v2.0/projects/") && r.Header.Get("X-Is-Resource-Name") == "true":
+		w.WriteHeader(h.deleteProject(path.Base(r.URL.Path)))
 	case route == "GET /api/v2.0/robots":
 		_ = json.NewEncoder(w).Encode(h.robots)
 	case route == "POST /api/v2.0/robots":
@@ -296,6 +347,21 @@ func (h *fakeHarbor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
+}
+
+// deleteProject answers as Harbor does: a project holding repositories stays, and a name no project has is not found.
+func (h *fakeHarbor) deleteProject(name string) int {
+	for id, p := range h.projects {
+		if p.name != name {
+			continue
+		}
+		if p.repositories > 0 {
+			return http.StatusPreconditionFailed
+		}
+		delete(h.projects, id)
+		return http.StatusOK
+	}
+	return http.StatusNotFound
 }
 
 func (h *fakeHarbor) registry(w http.ResponseWriter, r *http.Request, body []byte) {
@@ -350,15 +416,15 @@ type harborRun struct {
 	err   error
 }
 
-// runHarborJob runs the script of cronJob's container against harbor, with the admin's password and robot's pull config
+// runHarborJob runs the script of job's container against harbor, with the admin's password and robot's pull config
 // mounted, and kubectl writing what it is handed on stdin to applied.json.
-func runHarborJob(t *testing.T, cronJob string, harbor *fakeHarbor, robot harborRobot) harborRun {
+func runHarborJob(t *testing.T, job string, harbor *fakeHarbor, robot harborRobot) harborRun {
 	t.Helper()
 	server := httptest.NewTLSServer(harbor)
 	t.Cleanup(server.Close)
 	address, err := url.Parse(server.URL)
 	require.NoError(t, err)
-	container := testutil.Field(t, harborJobPod(t, harborDocs(t, harborInputs()), cronJob), "containers", "0")
+	container := testutil.Field(t, harborPod(t, harborDocs(t, harborInputs()), job), "containers", "0")
 	run := harborRun{dir: t.TempDir()}
 	pull, err := json.Marshal(map[string]any{"auths": map[string]any{address.Host: map[string]string{
 		"auth": base64.StdEncoding.EncodeToString([]byte(robot.Name + ":" + robot.secret))}}})
@@ -377,7 +443,7 @@ func runHarborJob(t *testing.T, cronJob string, harbor *fakeHarbor, robot harbor
 		"HARBOR_ADMIN_PASSWORD_FILE="+filepath.Join(run.dir, "admin"), "MITSTACK_PULL_CONFIG="+filepath.Join(run.dir, "pull.json"),
 		"MITSTACK_TERMINATION_LOG="+filepath.Join(run.dir, "termination-log"), "MITSTACK_BUCKET_KEY_DIR="+filepath.Join(run.dir, "bucket-key"))
 	// The check reaches Harbor at its host, where the pull account only names it.
-	if cronJob == components.HarborCheckJob {
+	if job == components.HarborCheckJob {
 		env = append(env, "MITSTACK_REGISTRY_HOST="+address.Host)
 	}
 
@@ -406,9 +472,44 @@ func TestHarborBucketKey_HandsTheLeasedKeyToTheRegistryAndRestartsItWithTheKeyOn
 		"kubectl -n harbor rollout restart deployment/harbor-registry"}, run.tools.Calls(t))
 }
 
-func TestHarborPullAccount_ReplacesThePullAccountTwiceADayWithOneLivingADayAndMakesEveryPublicProjectPrivate(t *testing.T) {
+func TestHarborLibrary_DeletesTheProjectHarborCreatesPublicAtItsFirstStart(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		projects map[int]*harborProject
+		left     []string
+		says     string
+		refused  bool
+	}{
+		{name: "a fresh Harbor holding library, public and empty", projects: map[int]*harborProject{1: {name: "library", public: true},
+			2: {name: "apps"}}, left: []string{"apps"}, says: "deleted the project library"},
+		{name: "a Harbor a sync before already rid of library", projects: map[int]*harborProject{2: {name: "apps"}}, left: []string{"apps"},
+			says: "holds no project library"},
+		{name: "a library someone pushed an image to", projects: map[int]*harborProject{1: {name: "library", public: true, repositories: 1}},
+			left: []string{"library"}, says: "library holds repositories", refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			harbor := newFakeHarbor()
+			harbor.projects = tc.projects
+
+			run := runHarborJob(t, components.HarborLibraryJob, harbor, harborRobot{})
+
+			if tc.refused {
+				require.Error(t, run.err, run.out)
+			} else {
+				require.NoError(t, run.err, run.out)
+			}
+			assert.Contains(t, run.out, tc.says)
+			var left []string
+			for _, p := range harbor.projects {
+				left = append(left, p.name)
+			}
+			assert.ElementsMatch(t, tc.left, left, "the projects Harbor holds after the Job")
+		})
+	}
+}
+
+func TestHarborPullAccount_ReplacesThePullAccountTwiceADayWithOneLivingADay(t *testing.T) {
 	harbor := newFakeHarbor()
-	harbor.projects[1], harbor.projects[2] = &harborProject{name: "library", public: true}, &harborProject{name: "apps"}
 	past, future := time.Now().Add(-time.Hour).Unix(), time.Now().Add(time.Hour).Unix()
 	harbor.robots = []harborRobot{{ID: 7, Name: "robot$mitstack-pull-20260101000000", ExpiresAt: past},
 		{ID: 8, Name: "robot$mitstack-pull-20260101120000", ExpiresAt: future}, {ID: 9, Name: "robot$someone-else", ExpiresAt: past}}
@@ -418,7 +519,6 @@ func TestHarborPullAccount_ReplacesThePullAccountTwiceADayWithOneLivingADayAndMa
 	require.NoError(t, run.err, run.out)
 	assert.Regexp(t, `^[0-5]?[0-9] ([0-9]|1[01]),(1[2-9]|2[0-3]) \* \* \*$`,
 		testutil.Field(t, testutil.Named(t, harborDocs(t, harborInputs()), "CronJob", components.HarborPullAccountJob), "spec", "schedule"))
-	assert.False(t, harbor.projects[1].public, "an anonymous pull of library is refused")
 	assert.Equal(t, map[string]any{"level": "system", "duration": 1.0, "permissions": []any{map[string]any{"kind": "project", "namespace": "*",
 		"access": []any{map[string]any{"resource": "repository", "action": "pull"}}}}},
 		map[string]any{"level": harbor.robotRequest["level"], "duration": harbor.robotRequest["duration"], "permissions": harbor.robotRequest["permissions"]})
@@ -469,4 +569,18 @@ func TestHarborCheck_FailsWhenHarborServesAnAnonymousPull(t *testing.T) {
 
 	require.Error(t, run.err, run.out)
 	assert.Contains(t, run.out, "anonymous pull")
+}
+
+// A public project serves anonymous pulls, so the check reports it as a failure rather than any Job quietly undoing it.
+func TestHarborCheck_FailsNamingAProjectThatReadsPublic(t *testing.T) {
+	harbor := newFakeHarbor()
+	robot := harborRobot{ID: 8, Name: "robot$mitstack-pull-20260101120000", ExpiresAt: time.Now().Add(day).Unix(), secret: "RobotSecret8"}
+	harbor.robots = []harborRobot{robot}
+	harbor.projects[1] = &harborProject{name: "apps", public: true}
+
+	run := runHarborJob(t, components.HarborCheckJob, harbor, robot)
+
+	require.Error(t, run.err, run.out)
+	assert.Contains(t, run.out, "public project apps")
+	assert.True(t, harbor.projects[1].public, "the check changes no project")
 }

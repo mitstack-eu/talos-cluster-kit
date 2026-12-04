@@ -1004,8 +1004,8 @@ func TestPlane_AnInstallRendersTheNodesForCIJobsOnlyForAPlaneWithRunners(t *test
 	}
 }
 
-// Every gateway mirrors Harbor's images, since a node pulls from the mirrors alone; switching Harbor off drops its
-// component, so Argo CD deletes its objects and leaves its bucket.
+// Every gateway mirrors Harbor's images, since a node pulls from the mirrors alone, and switching Harbor off drops its
+// component from the release.
 func TestPlane_SwitchingHarborOnCommitsItAndMirrorsItsImagesAndSwitchingItOffDropsIt(t *testing.T) {
 	h := newHarness(t, withReports, hosting)
 	h.withLoadBalancers()

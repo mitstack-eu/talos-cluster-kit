@@ -84,6 +84,8 @@ type Plane struct {
 	// Runners gives the cluster ARC's controller and the org's one runner scale set, and each node what a node running
 	// CI jobs needs, which nodeconfig.Cluster's RunsCIJobs and IsolatesJobs name; nil runs no runner.
 	Runners *components.RunnerInputs
+	// Harbor switches on the cluster's own image registry, served at its host from its bucket; nil runs no Harbor.
+	Harbor *components.HarborInputs
 	// GatewayEgressPorts are the TCP ports each gateway forwards to every outside address beside 443, as
 	// gateway.Inputs.EgressPorts; a change of the ports beyond 443 replaces each gateway at the next upgrade.
 	GatewayEgressPorts []int

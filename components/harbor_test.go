@@ -1,0 +1,688 @@
+package components_test
+
+// Harbor, the registry a cluster runs once its configuration switches it on, and the scripts its Jobs run.
+
+import (
+	"cmp"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/testutil"
+)
+
+const (
+	harborHost         = "registry.example.com"
+	harborSubscription = "cluster-0a1b2c"
+	harborLease        = "storage.registry-bucket"
+	harborAdmin        = "AdminPassword0123456789"
+	harborCheckRepo    = "mitstack-check/probe"
+	harborKeyExpiry    = "2026-12-04T22:00:00Z"
+)
+
+func harborInputs() components.HarborInputs {
+	return components.HarborInputs{Host: harborHost, Bucket: "registry-layers", Region: "nl-ams",
+		Endpoint: "https://s3.storage.example.com", LeaseResource: harborLease}
+}
+
+func harborDocs(t *testing.T, in components.HarborInputs) []map[string]any {
+	t.Helper()
+	manifests, err := components.HostingServed().Harbor(&in, harborSubscription, testutil.ToolsImage, snapshotPlatform)
+	require.NoError(t, err)
+	require.Len(t, manifests, 1, "the manifests Harbor renders")
+	assert.Equal(t, components.HarborName, manifests[0].Name)
+	return testutil.Documents(t, manifests[0].Bytes)
+}
+
+// harborPod is the pod spec of the CronJob or the Job named job.
+func harborPod(t *testing.T, docs []map[string]any, job string) map[string]any {
+	t.Helper()
+	for _, cronJob := range testutil.Kind(docs, "CronJob") {
+		if testutil.Field(t, cronJob, "metadata", "name") == job {
+			return testutil.Field(t, cronJob, "spec", "jobTemplate", "spec", "template", "spec").(map[string]any)
+		}
+	}
+	return testutil.Field(t, testutil.Named(t, docs, "Job", job), "spec", "template", "spec").(map[string]any)
+}
+
+// Switched off, which is the default: the cluster runs no Harbor object.
+func TestHarbor_ASetWithTheSwitchOffRendersNoHarborObject(t *testing.T) {
+	manifests, err := components.HostingServed().Harbor(nil, harborSubscription, testutil.ToolsImage, snapshotPlatform)
+
+	require.NoError(t, err)
+	assert.Empty(t, manifests, "a cluster whose configuration leaves Harbor off renders none of it")
+}
+
+// Switched on: three copies of each part and of the database, at most one apart per location, so a drain in one
+// location leaves Harbor serving.
+func TestHarbor_TheSwitchOnRunsThreeCopiesOfEachPartSpreadOverTheLocations(t *testing.T) {
+	docs := harborDocs(t, harborInputs())
+
+	for _, part := range []string{"harbor-core", "harbor-portal", "harbor-registry", "harbor-jobservice"} {
+		deployment := testutil.Named(t, docs, "Deployment", part)
+		assert.EqualValues(t, 3, testutil.Field(t, deployment, "spec", "replicas"), part)
+		spread := testutil.Field(t, deployment, "spec", "template", "spec", "topologySpreadConstraints", "0")
+		assert.Equal(t, "topology.kubernetes.io/zone", testutil.Field(t, spread, "topologyKey"), "%s spreads over the locations", part)
+		assert.EqualValues(t, 1, testutil.Field(t, spread, "maxSkew"), part)
+		assert.Equal(t, "DoNotSchedule", testutil.Field(t, spread, "whenUnsatisfiable"), "%s never stacks a location", part)
+		assert.Equal(t, testutil.Field(t, deployment, "spec", "selector", "matchLabels", "component"),
+			testutil.Field(t, spread, "labelSelector", "matchLabels", "component"), "%s counts its own copies", part)
+		assert.EqualValues(t, 1, testutil.Field(t, testutil.Named(t, docs, "PodDisruptionBudget", part), "spec", "maxUnavailable"),
+			"a drain takes one copy of %s at a time", part)
+	}
+	database := testutil.Named(t, docs, "Cluster", "harbor-database")
+	assert.EqualValues(t, 3, testutil.Field(t, database, "spec", "instances"))
+	assert.Equal(t, "topology.kubernetes.io/zone", testutil.Field(t, database, "spec", "topologySpreadConstraints", "0", "topologyKey"))
+}
+
+func TestHarbor_ServesItsPinnedVersionAtTheHostThroughTheIngressOnACertManagerCertificate(t *testing.T) {
+	docs := harborDocs(t, harborInputs())
+
+	var images []string
+	for _, kind := range []string{"Deployment", "StatefulSet"} {
+		for _, workload := range testutil.Kind(docs, kind) {
+			for _, c := range testutil.Field(t, workload, "spec", "template", "spec", "containers").([]any) {
+				images = append(images, testutil.Field(t, c, "image").(string))
+			}
+		}
+	}
+	require.Len(t, images, 6, "core, portal, jobservice, the registry and its controller, and Redis")
+	for _, image := range images {
+		assert.Regexp(t, `^docker\.io/goharbor/[a-z-]+:v2\.15\.4@sha256:[0-9a-f]{64}$`, image)
+	}
+	ingress := testutil.Named(t, docs, "Ingress", "harbor-ingress")
+	assert.Equal(t, "traefik", testutil.Field(t, ingress, "spec", "ingressClassName"))
+	assert.Equal(t, harborHost, testutil.Field(t, ingress, "spec", "rules", "0", "host"))
+	assert.Equal(t, map[string]any{"hosts": []any{harborHost}, "secretName": "harbor-ingress-tls"}, testutil.Field(t, ingress, "spec", "tls", "0"))
+	certificate := testutil.Named(t, docs, "Certificate", "harbor-ingress")
+	assert.Equal(t, "harbor-ingress-tls", testutil.Field(t, certificate, "spec", "secretName"))
+	assert.Equal(t, []any{harborHost}, testutil.Field(t, certificate, "spec", "dnsNames"))
+	assert.Equal(t, map[string]any{"kind": "ClusterIssuer", "name": "letsencrypt-production"}, testutil.Field(t, certificate, "spec", "issuerRef"))
+	assert.Equal(t, "https://"+harborHost, testutil.Field(t, testutil.Named(t, docs, "ConfigMap", "harbor-core"), "data", "EXT_ENDPOINT"))
+}
+
+// The release holds no secret value and nothing the cluster repository leaves out: each Secret Harbor reads is made in
+// the cluster.
+func TestHarbor_EverySecretHarborReadsIsMadeInTheClusterSoTheRenderHoldsNoValue(t *testing.T) {
+	docs := harborDocs(t, harborInputs())
+
+	for _, secret := range testutil.Kind(docs, "Secret") {
+		assert.Empty(t, secret["data"], "Secret %v", testutil.Field(t, secret, "metadata", "name"))
+		assert.Empty(t, secret["stringData"], "Secret %v", testutil.Field(t, secret, "metadata", "name"))
+	}
+	for _, job := range testutil.Kind(docs, "Job") {
+		assert.True(t, testutil.IsHook(job), "Job %v is a hook Argo CD runs, which the cluster repository holds as no object",
+			testutil.Field(t, job, "metadata", "name"))
+	}
+	var made []string
+	for _, external := range testutil.Kind(docs, "ExternalSecret") {
+		made = append(made, testutil.Field(t, external, "spec", "target", "name").(string))
+		assert.Equal(t, "Password", testutil.Field(t, external, "spec", "dataFrom", "0", "sourceRef", "generatorRef", "kind"))
+	}
+	assert.ElementsMatch(t, []string{"harbor-admin", "harbor-secret-key", "harbor-core-secret", "harbor-xsrf", "harbor-jobservice-secret",
+		"harbor-registry-http", "harbor-registry-credentials"}, made)
+	assert.Equal(t, "harbor-token", testutil.Field(t, testutil.Named(t, docs, "Certificate", "harbor-token"), "spec", "secretName"))
+}
+
+// The storage lease nearing its end: a run every six hours writes a key leased for fourteen, so Harbor writes with the
+// new key before the old one lapses, even when one run fails.
+func TestHarbor_StoresLayersInTheBucketWithAKeyLeasedForFourteenHoursAndReplacedEverySixHours(t *testing.T) {
+	in := harborInputs()
+	docs := harborDocs(t, in)
+	lease, err := components.Lease{Image: testutil.ToolsImage, PlatformURL: snapshotPlatform, Resource: harborLease, Mode: "bucket-lease",
+		Env: map[string]string{"LEASE_HOURS": "14", "LEASE_KEY_DIR": snapshotKeyDir}, Mounts: map[string]string{"bucket-key": snapshotKeyDir}}.Container()
+	require.NoError(t, err)
+
+	config := testutil.Field(t, testutil.Named(t, docs, "ConfigMap", "harbor-registry"), "data", "config.yml").(string)
+	assert.Equal(t, map[string]any{"bucket": in.Bucket, "region": in.Region, "regionendpoint": in.Endpoint, "rootdirectory": "/harbor/" + harborSubscription},
+		testutil.Field(t, testutil.Documents(t, []byte(config))[0], "storage", "s3"), "Harbor writes its layers under its cluster's prefix")
+	registry := testutil.Field(t, testutil.Named(t, docs, "Deployment", "harbor-registry"), "spec", "template", "spec", "containers", "0", "envFrom")
+	assert.Contains(t, registry, map[string]any{"secretRef": map[string]any{"name": "harbor-bucket-key"}}, "the registry signs with the leased key")
+	cronJob := testutil.Named(t, docs, "CronJob", components.HarborBucketKeyJob)
+	assert.Equal(t, components.SnapshotNamespace, testutil.Field(t, cronJob, "metadata", "namespace"), "the Job runs beside the lease's bearer")
+	assert.Regexp(t, `^[0-5]?[0-9] \*/6 \* \* \*$`, testutil.Field(t, cronJob, "spec", "schedule"))
+	pod := harborPod(t, docs, components.HarborBucketKeyJob)
+	assert.Equal(t, testutil.Documents(t, []byte(lease))[0], testutil.Field(t, pod, "initContainers", "0"), "the key is leased through the lease helper")
+	assert.Equal(t, map[string]any{"medium": "Memory"}, testutil.Field(t, testutil.Item(t, pod, "bucket-key", "volumes"), "emptyDir"))
+}
+
+// A fresh build: each sync of Harbor's Application runs the key Job's pod before the registry starts, and once every
+// part answers, one Job deletes library and one runs the pull account Job's pod, each pod writing only what is missing.
+func TestHarbor_EachSyncLeasesTheKeyBeforeTheRegistryStartsThenDeletesLibraryAndWritesThePullAccountOnceHarborAnswers(t *testing.T) {
+	docs := harborDocs(t, harborInputs())
+	deleted := "BeforeHookCreation,HookSucceeded"
+	afterHealthy := map[string]any{"argocd.argoproj.io/hook": "PostSync", "argocd.argoproj.io/hook-delete-policy": deleted}
+	wave := func(kind, name string) any {
+		annotations, _ := testutil.Field(t, testutil.Named(t, docs, kind, name), "metadata").(map[string]any)["annotations"].(map[string]any)
+		return annotations["argocd.argoproj.io/sync-wave"]
+	}
+
+	annotations := map[string]any{}
+	for _, job := range testutil.Kind(docs, "Job") {
+		annotations[testutil.Field(t, job, "metadata", "name").(string)] = testutil.Field(t, job, "metadata", "annotations")
+	}
+	assert.Equal(t, map[string]any{components.HarborLibraryJob: afterHealthy, components.HarborPullAccountSyncJob: afterHealthy,
+		components.HarborBucketKeySyncJob: map[string]any{"argocd.argoproj.io/hook": "Sync", "argocd.argoproj.io/sync-wave": "-1",
+			"argocd.argoproj.io/hook-delete-policy": deleted}}, annotations, "the Jobs each sync runs, the key's in the wave before Harbor's parts")
+	for _, needed := range [][2]string{{"Namespace", components.HarborNamespace}, {"Secret", "harbor-bucket-key"},
+		{"ServiceAccount", components.HarborBucketKeyJob}, {"Role", components.HarborBucketKeyJob}, {"RoleBinding", components.HarborBucketKeyJob}} {
+		assert.Equal(t, "-2", wave(needed[0], needed[1]), "the key Job's %s stands before the Job runs", needed[0])
+	}
+	assert.Nil(t, wave("Deployment", "harbor-registry"), "the registry starts in wave 0, once the key Job has ended")
+	for job, tc := range map[string]struct {
+		cronJob, containers string
+		only                []any
+	}{
+		components.HarborBucketKeySyncJob: {components.HarborBucketKeyJob, "initContainers", []any{map[string]any{"name": "LEASE_KEY_SECRET",
+			"value": "harbor/harbor-bucket-key"}, map[string]any{"name": "LEASE_KEY_KEEP_HOURS", "value": "8"}}},
+		components.HarborPullAccountSyncJob: {components.HarborPullAccountJob, "containers", []any{map[string]any{"name": "MITSTACK_PULL_KEEP_EXISTING", "value": "true"}}},
+	} {
+		scheduled := testutil.Named(t, docs, "CronJob", tc.cronJob)
+		synced := testutil.Named(t, docs, "Job", job)
+		container := testutil.Field(t, synced, "spec", "template", "spec", tc.containers, "0").(map[string]any)
+		env := container["env"].([]any)
+		container["env"] = slices.DeleteFunc(slices.Clone(env), func(e any) bool {
+			return slices.ContainsFunc(tc.only, func(o any) bool { return assert.ObjectsAreEqual(o, e) })
+		})
+		assert.Len(t, container["env"], len(env)-len(tc.only), "%s sets %v", job, tc.only)
+		assert.Equal(t, testutil.Field(t, scheduled, "metadata", "namespace"), testutil.Field(t, synced, "metadata", "namespace"), job)
+		assert.Equal(t, testutil.Field(t, scheduled, "spec", "jobTemplate", "spec"), testutil.Field(t, synced, "spec"), "%s runs %s's pod", job, tc.cronJob)
+	}
+	library := harborPod(t, docs, components.HarborLibraryJob)
+	assert.Equal(t, components.HarborNamespace, testutil.Field(t, testutil.Named(t, docs, "Job", components.HarborLibraryJob), "metadata", "namespace"))
+	assert.Equal(t, false, testutil.Field(t, library, "automountServiceAccountToken"), "deleting library calls Harbor alone")
+}
+
+// A sync, then the scheduled runs: a sync keeps only a key with more hours left than the run period plus two, a fresh
+// key outlives one failed run by two hours, and a newly leased key is never one a sync replaces.
+func TestHarbor_ASyncKeepsOnlyAKeyThatOutlivesTheNextScheduledRunByTwoHoursAndAKeyOutlivesOneFailedRun(t *testing.T) {
+	docs := harborDocs(t, harborInputs())
+	hours := func(text string) int {
+		n, err := strconv.Atoi(strings.TrimPrefix(text, "*/"))
+		require.NoError(t, err)
+		return n
+	}
+	env := testutil.ContainerEnv(t, testutil.Field(t, harborPod(t, docs, components.HarborBucketKeySyncJob), "initContainers", "0"))
+	period := hours(strings.Fields(testutil.Field(t, testutil.Named(t, docs, "CronJob", components.HarborBucketKeyJob), "spec", "schedule").(string))[1])
+
+	keep, leased := hours(env["LEASE_KEY_KEEP_HOURS"]), hours(env["LEASE_HOURS"])
+	assert.GreaterOrEqual(t, keep-period, 2, "the hours a kept key has left, at least, when the next scheduled run starts")
+	assert.GreaterOrEqual(t, leased-2*period, 2, "the hours a fresh key has left when the run after one failed run starts")
+	assert.Greater(t, leased, keep, "a sync keeps a key just leased")
+	assert.Less(t, leased, 24, "the platform refuses a lease whose expiry lies more than a day ahead")
+}
+
+// No setting keeps Harbor from creating library public, so the only project anyone may create is the admin's, and the
+// settings read only from Harbor's environment refuse every change through its API.
+func TestHarbor_OnlyHarborsAdminMayCreateAProjectAndItsSettingsTakeNoChange(t *testing.T) {
+	docs := harborDocs(t, harborInputs())
+
+	core := testutil.Field(t, testutil.Named(t, docs, "Deployment", "harbor-core"), "spec", "template", "spec", "containers", "0")
+	overwrite := testutil.ContainerEnv(t, core)["CONFIG_OVERWRITE_JSON"]
+	require.NotEmpty(t, overwrite, "Harbor's core reads its settings from its environment")
+	var settings map[string]any
+	require.NoError(t, json.Unmarshal([]byte(overwrite), &settings))
+	assert.Equal(t, map[string]any{"project_creation_restriction": "adminonly"}, settings)
+}
+
+// The cluster's configuration names each lease source, so the snapshots and Harbor may share a bucket's source or not.
+func TestHarbor_TheSnapshotsAndHarborEachLeaseFromTheSourceItNamesWhetherTheSameOrAnother(t *testing.T) {
+	for _, tc := range []struct{ name, harborSource string }{{"the same source", snapshotKeyLease}, {"another source", harborLease}} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := harborInputs()
+			in.LeaseResource = tc.harborSource
+
+			snapshots, harbor := snapshotDocs(t, components.HostingServed(), snapshotTarget(t)), harborDocs(t, in)
+
+			leased := func(pod map[string]any) string {
+				return testutil.ContainerEnv(t, testutil.Field(t, pod, "initContainers", "0"))["LEASE_RESOURCE"]
+			}
+			assert.Equal(t, snapshotKeyLease, leased(snapshotPod(t, snapshots, components.EtcdSnapshotJob)))
+			assert.Equal(t, tc.harborSource, leased(harborPod(t, harbor, components.HarborBucketKeyJob)))
+		})
+	}
+}
+
+func TestHarbor_RefusesInputsItCannotRunWith(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		set          components.Set
+		change       func(*components.HarborInputs)
+		subscription string
+		image        string
+		says         string
+	}{
+		{name: "a host that is no DNS name", change: func(in *components.HarborInputs) { in.Host = "registry example.com" }, says: "host"},
+		{name: "a host with a port", change: func(in *components.HarborInputs) { in.Host = harborHost + ":8443" }, says: "host"},
+		{name: "a bucket name S3 does not take", change: func(in *components.HarborInputs) { in.Bucket = "Registry_Layers" }, says: "bucket"},
+		{name: "an endpoint over plain HTTP", change: func(in *components.HarborInputs) { in.Endpoint = "http://s3.storage.example.com" }, says: "endpoint"},
+		{name: "no source to lease the bucket's key from", change: func(in *components.HarborInputs) { in.LeaseResource = "" }, says: "lease"},
+		{name: "a subscription no prefix can hold", subscription: "cluster/../other", says: "subscription"},
+		{name: "a tools image that is not named by digest", image: "ghcr.io/mitstack-eu/talos-tools:v0.1.0", says: "tools image"},
+		{name: "a set without the ingress and certificates Harbor is served through", set: components.Default(), says: "hosting"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in, set := harborInputs(), tc.set
+			if set.Served == nil {
+				set = components.HostingServed()
+			}
+			if tc.change != nil {
+				tc.change(&in)
+			}
+
+			_, err := set.Harbor(&in, cmp.Or(tc.subscription, harborSubscription), cmp.Or(tc.image, testutil.ToolsImage), snapshotPlatform)
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.says)
+		})
+	}
+}
+
+type harborProject struct {
+	name         string
+	public       bool
+	repositories int
+}
+
+type harborRobot struct {
+	ID        int    `json:"id"`
+	Name      string `json:"name"`
+	ExpiresAt int64  `json:"expires_at"`
+	secret    string
+}
+
+// fakeHarbor serves the part of Harbor's API and registry the Jobs call, knowing the admin by its password and a robot
+// by its secret, and handing each a token that names it.
+type fakeHarbor struct {
+	mu             sync.Mutex
+	projects       map[int]*harborProject
+	robots         []harborRobot
+	robotRequest   map[string]any
+	blobs          map[string][]byte
+	manifests      map[string][]byte
+	pulledBy       []string
+	anonymousPulls bool
+}
+
+func newFakeHarbor() *fakeHarbor {
+	return &fakeHarbor{projects: map[int]*harborProject{}, blobs: map[string][]byte{}, manifests: map[string][]byte{}}
+}
+
+func (h *fakeHarbor) identity(r *http.Request) string {
+	user, password, ok := r.BasicAuth()
+	if ok && user == "admin" && password == harborAdmin {
+		return "admin"
+	}
+	for _, robot := range h.robots {
+		if ok && robot.Name == user && robot.secret == password {
+			return robot.Name
+		}
+	}
+	return "anonymous"
+}
+
+func (h *fakeHarbor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	body, _ := io.ReadAll(r.Body)
+	route := r.Method + " " + r.URL.Path
+	id, _ := strconv.Atoi(r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:])
+	switch {
+	case route == "GET /service/token":
+		_ = json.NewEncoder(w).Encode(map[string]string{"token": h.identity(r)})
+	case strings.HasPrefix(r.URL.Path, "/v2/"):
+		h.registry(w, r, body)
+	case h.identity(r) != "admin":
+		w.WriteHeader(http.StatusUnauthorized)
+	case route == "GET /api/v2.0/projects":
+		list := []map[string]any{}
+		for id, p := range h.projects {
+			if p.public || r.URL.Query().Get("public") != "true" {
+				list = append(list, map[string]any{"project_id": id, "name": p.name})
+			}
+		}
+		_ = json.NewEncoder(w).Encode(list)
+	case route == "POST /api/v2.0/projects":
+		var p struct {
+			Name     string            `json:"project_name"`
+			Metadata map[string]string `json:"metadata"`
+		}
+		_ = json.Unmarshal(body, &p)
+		h.projects[len(h.projects)+1] = &harborProject{name: p.Name, public: p.Metadata["public"] == "true"}
+		w.WriteHeader(http.StatusCreated)
+	case strings.HasPrefix(route, "PUT /api/v2.0/projects/") && h.projects[id] != nil:
+		var p struct{ Metadata map[string]string }
+		_ = json.Unmarshal(body, &p)
+		h.projects[id].public = p.Metadata["public"] == "true"
+	case strings.HasPrefix(route, "DELETE /api/v2.0/projects/") && r.Header.Get("X-Is-Resource-Name") == "true":
+		w.WriteHeader(h.deleteProject(path.Base(r.URL.Path)))
+	case route == "GET /api/v2.0/robots":
+		_ = json.NewEncoder(w).Encode(h.robots)
+	case route == "POST /api/v2.0/robots":
+		_ = json.Unmarshal(body, &h.robotRequest)
+		robot := harborRobot{ID: 100 + len(h.robots), Name: "robot$" + h.robotRequest["name"].(string), ExpiresAt: time.Now().Add(day).Unix()}
+		robot.secret = "RobotSecret" + strconv.Itoa(robot.ID)
+		h.robots = append(h.robots, robot)
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": robot.ID, "name": robot.Name, "secret": robot.secret, "expires_at": robot.ExpiresAt})
+	case strings.HasPrefix(route, "DELETE /api/v2.0/robots/"):
+		h.robots = slices.DeleteFunc(h.robots, func(robot harborRobot) bool { return robot.ID == id })
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+// deleteProject answers as Harbor does: a project holding repositories stays, and a name no project has is not found.
+func (h *fakeHarbor) deleteProject(name string) int {
+	for id, p := range h.projects {
+		if p.name != name {
+			continue
+		}
+		if p.repositories > 0 {
+			return http.StatusPreconditionFailed
+		}
+		delete(h.projects, id)
+		return http.StatusOK
+	}
+	return http.StatusNotFound
+}
+
+func (h *fakeHarbor) registry(w http.ResponseWriter, r *http.Request, body []byte) {
+	who := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	rest := strings.TrimPrefix(r.URL.Path, "/v2/")
+	kind, repo, ref := "manifests", "", ""
+	var found bool
+	if repo, ref, found = strings.Cut(rest, "/manifests/"); !found {
+		kind = "blobs"
+		repo, ref, _ = strings.Cut(rest, "/blobs/")
+	}
+	write := r.Method == http.MethodPost || r.Method == http.MethodPut
+	if (write && who != "admin") || (!write && who == "anonymous" && !h.anonymousPulls) || repo != harborCheckRepo {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	switch {
+	case kind == "blobs" && r.Method == http.MethodPost:
+		w.Header().Set("Location", "/v2/"+repo+"/blobs/uploads/upload-"+strconv.Itoa(len(h.blobs)))
+		w.WriteHeader(http.StatusAccepted)
+	case kind == "blobs" && r.Method == http.MethodPut:
+		if digest := r.URL.Query().Get("digest"); digest == sha256Digest(body) {
+			h.blobs[digest] = body
+			w.WriteHeader(http.StatusCreated)
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+	case kind == "blobs" && h.blobs[ref] != nil:
+		_, _ = w.Write(h.blobs[ref])
+	case kind == "manifests" && r.Method == http.MethodPut:
+		h.manifests[ref] = body
+		w.Header().Set("Docker-Content-Digest", sha256Digest(body))
+		w.WriteHeader(http.StatusCreated)
+	case kind == "manifests" && h.manifests[ref] != nil:
+		h.pulledBy = append(h.pulledBy, who)
+		_, _ = w.Write(h.manifests[ref])
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func sha256Digest(b []byte) string {
+	sum := sha256.Sum256(b)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// harborRun is one run of a Harbor Job's script, with the files its pod mounts in dir.
+type harborRun struct {
+	tools *testutil.Tools
+	dir   string
+	out   string
+	err   error
+}
+
+// runHarborJob runs the script of job's container against harbor, with the admin's password, robot's pull config and a
+// leased key mounted, kubectl writing what it is handed on stdin to applied.json and finding each object the file live
+// names by kind and name, and each of setup changing those files first.
+func runHarborJob(t *testing.T, job string, harbor *fakeHarbor, robot harborRobot, setup ...func(dir string)) harborRun {
+	t.Helper()
+	server := httptest.NewTLSServer(harbor)
+	t.Cleanup(server.Close)
+	address, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	container := testutil.Field(t, harborPod(t, harborDocs(t, harborInputs()), job), "containers", "0")
+	run := harborRun{dir: t.TempDir()}
+	pull, err := json.Marshal(map[string]any{"auths": map[string]any{address.Host: map[string]string{
+		"auth": base64.StdEncoding.EncodeToString([]byte(robot.Name + ":" + robot.secret))}}})
+	require.NoError(t, err)
+	require.NoError(t, os.Mkdir(filepath.Join(run.dir, "bucket-key"), 0o700))
+	for name, content := range map[string]string{"ca.crt": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})),
+		"admin": harborAdmin, "pull.json": string(pull), "bucket-key/accessKey": snapshotAccessKey, "bucket-key/secretKey": snapshotSecretKey,
+		"bucket-key/expiresAt": harborKeyExpiry} {
+		require.NoError(t, os.WriteFile(filepath.Join(run.dir, name), []byte(content), 0o600))
+	}
+	for _, change := range setup {
+		change(run.dir)
+	}
+	run.tools = testutil.NewTools(t, map[string]string{"kubectl": `[[ $3 != get ]] || { grep -sx "$4/$5" "` + run.dir + `/live" || true; exit 0; }
+[[ "$*" != *" -f -"* && "$*" != *--patch-file* ]] || cat > "` + run.dir + `/applied.json"`})
+	var env []string
+	for name, value := range testutil.ContainerEnv(t, container) {
+		env = append(env, name+"="+value)
+	}
+	env = append(env, "TMPDIR="+run.dir, "CURL_CA_BUNDLE="+filepath.Join(run.dir, "ca.crt"), "HARBOR_API="+server.URL,
+		"HARBOR_ADMIN_PASSWORD_FILE="+filepath.Join(run.dir, "admin"), "MITSTACK_PULL_CONFIG="+filepath.Join(run.dir, "pull.json"),
+		"MITSTACK_TERMINATION_LOG="+filepath.Join(run.dir, "termination-log"), "MITSTACK_BUCKET_KEY_DIR="+filepath.Join(run.dir, "bucket-key"))
+	// The check reaches Harbor at its host, where the pull account only names it.
+	if job == components.HarborCheckJob {
+		env = append(env, "MITSTACK_REGISTRY_HOST="+address.Host)
+	}
+
+	run.out, run.err = testutil.RunBash(t, testutil.Field(t, container, "command", "2").(string), run.tools.Env(env...))
+	return run
+}
+
+func (run harborRun) applied(t *testing.T) map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(run.dir, "applied.json"))
+	require.NoError(t, err, "the Job wrote nothing through kubectl")
+	var applied map[string]any
+	require.NoError(t, json.Unmarshal(data, &applied))
+	return applied
+}
+
+// liveObjects makes kubectl find each object, named as its kind and name.
+func liveObjects(objects ...string) func(dir string) {
+	return func(dir string) {
+		_ = os.WriteFile(filepath.Join(dir, "live"), []byte(strings.Join(objects, "\n")+"\n"), 0o600)
+	}
+}
+
+func TestHarborBucketKey_HandsTheLeasedKeyAndItsExpiryToTheRegistryAndRestartsItWithTheKeyOnNoCommandLine(t *testing.T) {
+	run := runHarborJob(t, components.HarborBucketKeyJob, newFakeHarbor(), harborRobot{}, liveObjects("deployment/harbor-registry"))
+
+	require.NoError(t, run.err, run.out)
+	assert.Equal(t, map[string]any{"metadata": map[string]any{"annotations": map[string]any{"mitstack.dev/lease-expires-at": harborKeyExpiry}},
+		"data": map[string]any{
+			"REGISTRY_STORAGE_S3_ACCESSKEY": base64.StdEncoding.EncodeToString([]byte(snapshotAccessKey)),
+			"REGISTRY_STORAGE_S3_SECRETKEY": base64.StdEncoding.EncodeToString([]byte(snapshotSecretKey)),
+		}}, run.applied(t))
+	assert.Equal(t, []string{"kubectl -n harbor patch secret harbor-bucket-key --type merge --patch-file /dev/stdin",
+		"kubectl -n harbor get deployment harbor-registry --ignore-not-found -o name",
+		"kubectl -n harbor rollout restart deployment/harbor-registry"}, run.tools.Calls(t))
+}
+
+// A sync's key Job runs before the registry exists, and a later one finds the key lasting and leases none.
+func TestHarborBucketKey_LeavesTheRegistryAloneWhenItIsNotYetDeployedOrTheLeaseWroteNoKey(t *testing.T) {
+	noKey := func(dir string) {
+		for _, file := range []string{"accessKey", "secretKey", "expiresAt"} {
+			_ = os.Remove(filepath.Join(dir, "bucket-key", file))
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		setup func(string)
+		calls []string
+		says  string
+	}{
+		{"a first sync, before the registry is deployed", liveObjects(), []string{
+			"kubectl -n harbor patch secret harbor-bucket-key --type merge --patch-file /dev/stdin",
+			"kubectl -n harbor get deployment harbor-registry --ignore-not-found -o name"}, "the registry starts on the newly leased key"},
+		{"a sync whose lease found the key lasting", noKey, nil, "the registry keeps the key it has"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := runHarborJob(t, components.HarborBucketKeySyncJob, newFakeHarbor(), harborRobot{}, tc.setup)
+
+			require.NoError(t, run.err, run.out)
+			assert.Equal(t, tc.calls, run.tools.Calls(t))
+			assert.Contains(t, run.out, tc.says)
+		})
+	}
+}
+
+func TestHarborLibrary_DeletesTheProjectHarborCreatesPublicAtItsFirstStart(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		projects map[int]*harborProject
+		left     []string
+		says     string
+		refused  bool
+	}{
+		{name: "a fresh Harbor holding library, public and empty", projects: map[int]*harborProject{1: {name: "library", public: true},
+			2: {name: "apps"}}, left: []string{"apps"}, says: "deleted the project library"},
+		{name: "a Harbor a sync before already rid of library", projects: map[int]*harborProject{2: {name: "apps"}}, left: []string{"apps"},
+			says: "holds no project library"},
+		{name: "a library someone pushed an image to", projects: map[int]*harborProject{1: {name: "library", public: true, repositories: 1}},
+			left: []string{"library"}, says: "library holds repositories", refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			harbor := newFakeHarbor()
+			harbor.projects = tc.projects
+
+			run := runHarborJob(t, components.HarborLibraryJob, harbor, harborRobot{})
+
+			if tc.refused {
+				require.Error(t, run.err, run.out)
+			} else {
+				require.NoError(t, run.err, run.out)
+			}
+			assert.Contains(t, run.out, tc.says)
+			var left []string
+			for _, p := range harbor.projects {
+				left = append(left, p.name)
+			}
+			assert.ElementsMatch(t, tc.left, left, "the projects Harbor holds after the Job")
+		})
+	}
+}
+
+// A sync writes a pull account only where none was written, so it neither replaces nor multiplies the accounts.
+func TestHarborPullAccount_ASyncCreatesAPullAccountOnlyWhileItsSecretIsMissing(t *testing.T) {
+	for _, tc := range []struct {
+		name, live string
+		robots     int
+	}{{"a fresh Harbor", "", 1}, {"a Harbor whose pull account a run has written", "secret/harbor-pull-account", 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			harbor := newFakeHarbor()
+
+			run := runHarborJob(t, components.HarborPullAccountSyncJob, harbor, harborRobot{}, liveObjects(tc.live))
+
+			require.NoError(t, run.err, run.out)
+			assert.Len(t, harbor.robots, tc.robots, "the pull accounts Harbor holds after the sync")
+		})
+	}
+}
+
+func TestHarborPullAccount_ReplacesThePullAccountTwiceADayWithOneLivingADay(t *testing.T) {
+	harbor := newFakeHarbor()
+	past, future := time.Now().Add(-time.Hour).Unix(), time.Now().Add(time.Hour).Unix()
+	harbor.robots = []harborRobot{{ID: 7, Name: "robot$mitstack-pull-20260101000000", ExpiresAt: past},
+		{ID: 8, Name: "robot$mitstack-pull-20260101120000", ExpiresAt: future}, {ID: 9, Name: "robot$someone-else", ExpiresAt: past}}
+
+	run := runHarborJob(t, components.HarborPullAccountJob, harbor, harborRobot{})
+
+	require.NoError(t, run.err, run.out)
+	assert.Regexp(t, `^[0-5]?[0-9] ([0-9]|1[01]),(1[2-9]|2[0-3]) \* \* \*$`,
+		testutil.Field(t, testutil.Named(t, harborDocs(t, harborInputs()), "CronJob", components.HarborPullAccountJob), "spec", "schedule"))
+	assert.Equal(t, map[string]any{"level": "system", "duration": 1.0, "permissions": []any{map[string]any{"kind": "project", "namespace": "*",
+		"access": []any{map[string]any{"resource": "repository", "action": "pull"}}}}},
+		map[string]any{"level": harbor.robotRequest["level"], "duration": harbor.robotRequest["duration"], "permissions": harbor.robotRequest["permissions"]})
+	created := harbor.robots[len(harbor.robots)-1]
+	var names []string
+	for _, robot := range harbor.robots {
+		names = append(names, robot.Name)
+	}
+	assert.Equal(t, []string{"robot$mitstack-pull-20260101120000", "robot$someone-else", created.Name}, names, "only the expired pull account goes")
+	secret := run.applied(t)
+	assert.Equal(t, []any{"Secret", "kubernetes.io/dockerconfigjson", "harbor-pull-account", "harbor"}, []any{secret["kind"], secret["type"],
+		testutil.Field(t, secret, "metadata", "name"), testutil.Field(t, secret, "metadata", "namespace")})
+	config, err := base64.StdEncoding.DecodeString(testutil.Field(t, secret, "data", ".dockerconfigjson").(string))
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"auths":{"`+harborHost+`":{"auth":"`+base64.StdEncoding.EncodeToString([]byte(created.Name+":"+created.secret))+`"}}}`, string(config))
+}
+
+func TestHarborCheck_PushesAnImageBuiltFromNothingPullsItBackWithThePullAccountAndReportsItsDigest(t *testing.T) {
+	harbor := newFakeHarbor()
+	robot := harborRobot{ID: 8, Name: "robot$mitstack-pull-20260101120000", ExpiresAt: time.Now().Add(day).Unix(), secret: "RobotSecret8"}
+	harbor.robots = []harborRobot{robot}
+
+	run := runHarborJob(t, components.HarborCheckJob, harbor, robot)
+
+	require.NoError(t, run.err, run.out)
+	require.Contains(t, harbor.manifests, "check", "the check pushed no image")
+	var manifest struct {
+		Config struct{ Digest string }
+		Layers []struct{ Digest string }
+	}
+	require.NoError(t, json.Unmarshal(harbor.manifests["check"], &manifest))
+	require.Len(t, manifest.Layers, 1)
+	assert.Equal(t, make([]byte, 1024), harbor.blobs[manifest.Layers[0].Digest], "the one layer is an empty tar archive")
+	assert.Contains(t, harbor.blobs, manifest.Config.Digest)
+	assert.Equal(t, []any{"mitstack-check", false}, []any{harbor.projects[1].name, harbor.projects[1].public})
+	assert.Contains(t, harbor.pulledBy, robot.Name, "the pull account pulled the image back")
+	report, err := os.ReadFile(filepath.Join(run.dir, "termination-log"))
+	require.NoError(t, err)
+	assert.Equal(t, sha256Digest(harbor.manifests["check"]), strings.TrimSpace(string(report)), "the check reports the digest it pushed")
+}
+
+func TestHarborCheck_FailsWhenHarborServesAnAnonymousPull(t *testing.T) {
+	harbor := newFakeHarbor()
+	robot := harborRobot{ID: 8, Name: "robot$mitstack-pull-20260101120000", ExpiresAt: time.Now().Add(day).Unix(), secret: "RobotSecret8"}
+	harbor.robots, harbor.anonymousPulls = []harborRobot{robot}, true
+
+	run := runHarborJob(t, components.HarborCheckJob, harbor, robot)
+
+	require.Error(t, run.err, run.out)
+	assert.Contains(t, run.out, "anonymous pull")
+}
+
+// A public project serves anonymous pulls, so the check reports it as a failure rather than any Job quietly undoing it.
+func TestHarborCheck_FailsNamingAProjectThatReadsPublic(t *testing.T) {
+	harbor := newFakeHarbor()
+	robot := harborRobot{ID: 8, Name: "robot$mitstack-pull-20260101120000", ExpiresAt: time.Now().Add(day).Unix(), secret: "RobotSecret8"}
+	harbor.robots = []harborRobot{robot}
+	harbor.projects[1] = &harborProject{name: "apps", public: true}
+
+	run := runHarborJob(t, components.HarborCheckJob, harbor, robot)
+
+	require.Error(t, run.err, run.out)
+	assert.Contains(t, run.out, "public project apps")
+	assert.True(t, harbor.projects[1].public, "the check changes no project")
+}

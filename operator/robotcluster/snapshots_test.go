@@ -5,6 +5,7 @@ package robotcluster_test
 import (
 	"testing"
 
+	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -17,9 +18,10 @@ import (
 )
 
 const (
-	backupBucket    = "scaleway.backup-bucket"
-	bucketAccessKey = "SCWACCESSKEY0123456"
-	bucketSecretKey = "bucket-secret-value"
+	noSnapshotBucket = "the cluster hosts the platform and no snapshot bucket is bound, so it saves no etcd or OpenBao snapshot"
+	backupBucket     = "scaleway.backup-bucket"
+	bucketAccessKey  = "SCWACCESSKEY0123456"
+	bucketSecretKey  = "bucket-secret-value"
 )
 
 var snapshotsFile = rollout.ComponentFile(components.SnapshotsName)
@@ -73,12 +75,9 @@ func TestSnapshots_RefusesABackupBucketTheClusterCannotUse(t *testing.T) {
 	// The rows share one standing cluster.
 	e := hostingCluster(t)
 	for name, tc := range map[string]struct {
-		notHosting bool
-		change     func(e *robotclustertest.Env)
-		says       string
+		change func(e *robotclustertest.Env)
+		says   string
 	}{
-		"a bucket bound by a request that hosts no platform, which takes no snapshot": {notHosting: true,
-			says: "only a cluster that hosts the platform"},
 		"a bucket whose endpoint is no HTTPS address": {
 			change: func(e *robotclustertest.Env) {
 				e.Bindings[backupBucket]["bucketEndpoint"] = "http://s3.fr-par.scw.cloud"
@@ -89,10 +88,6 @@ func TestSnapshots_RefusesABackupBucketTheClusterCannotUse(t *testing.T) {
 			bindBucket(e)
 			if tc.change != nil {
 				tc.change(e)
-			}
-			if tc.notHosting {
-				e.Params[robotcluster.ParamHostsPlatform] = "false"
-				t.Cleanup(func() { e.Params[robotcluster.ParamHostsPlatform] = "true" })
 			}
 
 			err := e.Ensure()
@@ -106,6 +101,48 @@ func TestSnapshots_RefusesABackupBucketTheClusterCannotUse(t *testing.T) {
 			assert.Equal(t, writes, e.Cloud.Writes(), "a refused subscribe changes nothing in Hetzner Cloud")
 			assert.NotContains(t, e.GitHub.RepoFiles(e.Repo()), snapshotsFile, "a refused subscribe commits no snapshot Job and no lease")
 			assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "a refused subscribe commits nothing")
+		})
+	}
+}
+
+// The engine binds an optional bucket whenever one resource meets it, so a cluster that hosts no platform may hold one.
+func TestSnapshots_AClusterThatHostsNoPlatformIgnoresABoundBackupBucketAndCommitsNoSnapshotJob(t *testing.T) {
+	t.Parallel()
+	e := standingCluster(t)
+	bindBucket(e)
+	landed := len(e.GitHub.Landed(e.Repo()))
+
+	e.EnsureOrWait("the subscribe that binds a backup bucket to a cluster that hosts no platform")
+
+	assert.NotContains(t, e.GitHub.RepoFiles(e.Repo()), snapshotsFile, "a cluster that hosts no platform takes no snapshot Job")
+	assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "the bound bucket commits nothing")
+}
+
+func TestSnapshots_AHostingClusterWithNoBackupBucketBoundReadsUnhealthyNamingTheRequirementToBind(t *testing.T) {
+	t.Parallel()
+	e := hostingCluster(t)
+
+	obs := e.Observe()
+
+	require.Equal(t, contract.Present, obs.State, obs.StatusDetail)
+	require.NotNil(t, obs.Unhealthy, "the cluster's health: %s", obs.StatusDetail)
+	assert.Equal(t, noSnapshotBucket, obs.Unhealthy.Cause, "the cause the catalogue lists, word for word")
+	assert.Contains(t, obs.Unhealthy.Detail, backupBucket, "the cluster names the requirement to bind")
+}
+
+func TestSnapshots_AClusterThatHostsNoPlatformOrHoldsABackupBucketReadsNoSnapshotBucketMissing(t *testing.T) {
+	t.Parallel()
+	for name, opts := range map[string][]robotclustertest.Option{
+		"a cluster that hosts no platform":             nil,
+		"a hosting cluster with a backup bucket bound": {hostsPlatform(t), bindBucket},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			obs := standingCluster(t, opts...).Observe()
+
+			if obs.Unhealthy != nil {
+				assert.NotEqual(t, noSnapshotBucket, obs.Unhealthy.Cause, "the health: %s", obs.Unhealthy.Detail)
+			}
 		})
 	}
 }

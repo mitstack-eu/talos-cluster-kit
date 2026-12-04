@@ -46,18 +46,18 @@ var (
 	subscriptionKey = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 )
 
-// CheckBucket names what the snapshot Jobs could not use of the bucket's name, its region and its endpoint, each nil
-// when the Jobs can use it.
+// CheckBucket names what a Job writing to an S3 bucket could not use of the bucket's name, its region and its endpoint,
+// each nil when the Job can use it.
 func CheckBucket(bucket, region, endpoint string) (bucketErr, regionErr, endpointErr error) {
 	if !bucketName.MatchString(bucket) {
-		bucketErr = fmt.Errorf("the backup bucket %q is no S3 bucket name", bucket)
+		bucketErr = fmt.Errorf("the bucket %q is no S3 bucket name", bucket)
 	}
 	if !regionName.MatchString(region) {
-		regionErr = fmt.Errorf("the backup bucket's region %q is no region name", region)
+		regionErr = fmt.Errorf("the bucket's region %q is no region name", region)
 	}
 	if u, err := url.Parse(endpoint); err != nil || u.Scheme != "https" || u.Hostname() == "" || (u.Path != "" && u.Path != "/") ||
 		u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || u.User != nil {
-		endpointErr = fmt.Errorf("the backup bucket's endpoint %q is no https address of a host alone", endpoint)
+		endpointErr = fmt.Errorf("the bucket's endpoint %q is no https address of a host alone", endpoint)
 	}
 	return bucketErr, regionErr, endpointErr
 }

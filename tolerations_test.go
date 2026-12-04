@@ -67,6 +67,11 @@ func renderManifests(t *testing.T) map[string][]byte {
 	hosting, err := components.Hosting(testutil.HostingInputs(t))
 	require.NoError(t, err)
 	addSet("hosting", hosting)
+	harbor, err := components.HostingServed().Harbor(&components.HarborInputs{Host: "registry.example.com", Bucket: "registry-layers",
+		Region: "nl-ams", Endpoint: "https://s3.storage.example.com", LeaseResource: "storage.registry-bucket"},
+		"cluster-0a1b2c", testutil.ToolsImage, "https://platform.example.com")
+	require.NoError(t, err)
+	out["harbor"] = harbor[0].Bytes
 	collector, err := components.LogCollector(testutil.LogExport(t))
 	require.NoError(t, err)
 	out["logs/"+collector.Name] = collector.Bytes

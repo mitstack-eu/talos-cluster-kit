@@ -34,6 +34,11 @@ func (k *Cluster) readCreated(ctx context.Context, d contract.Desired) ([]contra
 		return nil, err
 	}
 	out := createdResources(st, k.cfg.ClusterType, d.SubscriptionID, clusterrepo.For(d.Secrets["github"]["owner"], d.Params["appName"]))
+	registry, err := k.registryCreated(d)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, registry...)
 	t, _, ok := k.robotReader(ctx, d)
 	if !ok {
 		return out, nil

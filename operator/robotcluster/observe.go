@@ -28,7 +28,7 @@ func (k *Cluster) Observers() map[string]handler.Observer {
 		Located(ResourceIngressLoadBalancer, gw): labelledObserver{k: k, kind: gw + " ingress load balancer", list: loadBalancersIn(controlplane.RoleIngress, gw), outputs: loadBalancerOutputs(controlplane.RoleIngress, gw, exposurePublic)},
 		ResourceRepository:                       clusterrepo.RepositoryObserver{Dial: k.dialRepository, Check: deployKeyCheck},
 		ResourceSeedCommit:                       clusterrepo.SeedObserver{Dial: k.dialRepository},
-		k.cfg.ClusterType:                        operator.ObserverFunc(k.observeCluster),
+		k.cfg.ClusterType:                        operator.ObserverFunc(k.clusterReading),
 		ResourceCloudWorker:                      cloudWorkerObserver{k: k},
 		ResourceDedicatedServer:                  robotObserver{k: k, judge: judgeDedicatedServer},
 		ResourceVSwitch:                          robotObserver{k: k, judge: judgeVSwitch},
@@ -39,6 +39,9 @@ func (k *Cluster) Observers() map[string]handler.Observer {
 			return controlplane.IDs(controlplane.ServersIn(st.Servers[controlplane.RoleNode], loc), controlplane.ServerID)
 		}}
 		out[Located(ResourceGateway, loc)] = gatewayObserver{k: k, loc: loc}
+	}
+	if k.cfg.Registry != "" {
+		out[k.cfg.Registry] = registryObserver{k: k}
 	}
 	return out
 }
@@ -307,6 +310,10 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 	if p.Runners, err = k.runnersFor(d); err != nil {
 		return operator.Unknown("the cluster's runner services cannot be named: " + operator.RefusalDetail(err)), nil
 	}
+	var harborUnbound string
+	if p.Harbor, harborUnbound, err = k.harborFor(d); err != nil {
+		return operator.Unknown("the cluster's Harbor cannot be named: " + operator.RefusalDetail(err)), nil
+	}
 	if err := fillRunnerRoom(ctx, p, d, st, reports); err != nil {
 		return roomUnread(err)
 	}
@@ -398,6 +405,9 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 	cause, why, err := p.Unhealthy(ctx, st)
 	if err == nil && cause == "" {
 		cause, why, err = poolHold(ctx, d, p, st, reports)
+	}
+	if err == nil && cause == "" {
+		cause, why = missingBuckets(d, harborUnbound)
 	}
 	if err != nil {
 		return contract.Observation{}, err

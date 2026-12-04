@@ -76,8 +76,13 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 			return rollout.Release{}, err
 		}
 	}
+	harbor, err := set.Harbor(p.Harbor, p.Subscription, toolsImage(), p.PlatformURL)
+	if err != nil {
+		return rollout.Release{}, err
+	}
 	return rollout.Release{
-		Components: slices.Concat(set.Served, set.Inline, own, signatures, telemetry, coreDNS, escrow, snapshots, openBaoSetup),
+		Components: slices.Concat(set.Served, set.Inline, own, signatures, telemetry, coreDNS, escrow, snapshots, openBaoSetup,
+			harbor),
 		ToolsImage: toolsImage(),
 		RepoURL:    address,
 	}, nil

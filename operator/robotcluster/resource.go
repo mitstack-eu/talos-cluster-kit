@@ -41,6 +41,7 @@ const (
 	TypeDedicatedServer         = "hetzner.dedicated-server"
 	TypeVSwitch                 = "hetzner.vswitch"
 	TypeRobotFirewall           = "hetzner.robot-firewall"
+	TypeContainerRegistry       = "hetzner.container-registry"
 	ParamHostsPlatform          = "hostsPlatform"
 	ParamRobotServer            = "robotServerNumber"
 	ParamSigners                = "signers"
@@ -187,6 +188,7 @@ type ensureRequest struct {
 	// reports are the call's node reports, read once for the plane's removals and the Cloud pool's scaling.
 	reports *GatewayReports
 	runners *components.RunnerInputs
+	harbor  *components.HarborInputs
 }
 
 func (k *Cluster) readEnsureRequest(d contract.Desired) (ensureRequest, error) {
@@ -205,6 +207,9 @@ func (k *Cluster) readEnsureRequest(d contract.Desired) (ensureRequest, error) {
 		return req, err
 	}
 	if req.runners, err = k.runnersFor(d); err != nil {
+		return req, err
+	}
+	if req.harbor, _, err = k.harborFor(d); err != nil {
 		return req, err
 	}
 	if err = operator.RefuseUnreleasedTools(k.cfg.ToolsImage()); err != nil {
@@ -228,7 +233,7 @@ func (req ensureRequest) plane(ctx context.Context, api controlplane.API) contro
 	p := req.k.placeApps(req.k.NewPlane(api, req.subID, req.params.appName), req.d)
 	p = withTelemetry(req.k.withReports(ctx, p, req.d, req.reports), req.d)
 	p.Size, p.ServerTypes, p.RepoURL, p.Removals = req.params.size, req.params.serverTypes, req.gh.Repo.URL(), req.gh.removals()
-	p.Runners, p.Signers = req.runners, req.params.signers
+	p.Runners, p.Harbor, p.Signers = req.runners, req.harbor, req.params.signers
 	if req.params.hosting {
 		p.Hosting = req.hosting()
 	}

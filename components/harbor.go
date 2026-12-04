@@ -1,0 +1,215 @@
+package components
+
+import (
+	"crypto/sha256"
+	_ "embed"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"maps"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/mitstack-eu/talos-cluster-kit/internal/check"
+	"github.com/mitstack-eu/talos-cluster-kit/internal/tmpl"
+)
+
+const (
+	HarborName           = "harbor"
+	HarborNamespace      = "harbor"
+	HarborBucketKeyJob   = "mitstack-harbor-bucket-key"
+	HarborPullAccountJob = "mitstack-harbor-pull-account"
+	HarborCheckJob       = "mitstack-harbor-check"
+	// HarborLibraryJob deletes the project library, and it and the two sync Jobs run after each sync of Harbor.
+	HarborLibraryJob         = "mitstack-harbor-library"
+	HarborBucketKeySyncJob   = "mitstack-harbor-bucket-key-sync"
+	HarborPullAccountSyncJob = "mitstack-harbor-pull-account-sync"
+	// HarborPullSecret is the Secret in HarborNamespace that the pull-account Job writes Harbor's current pull account to.
+	HarborPullSecret = "harbor-pull-account"
+	// harborKeyRunHours is the period between the key CronJob's runs; it must divide 24, since the schedule's */period
+	// restarts at midnight and would otherwise run sooner than the period then.
+	harborKeyRunHours = 6
+	// harborKeyMarginHours is the least a key a sync keeps has left when the next scheduled run starts.
+	harborKeyMarginHours = 2
+	// harborKeepHours is what a sync's lease needs left on the registry's key to keep it: one run period and the margin.
+	harborKeepHours = harborKeyRunHours + harborKeyMarginHours
+	// harborLeaseHours is two run periods and the margin, so after one failed run the registry's key still has the
+	// margin left when the run after it starts, exceeds harborKeepHours, so a sync never replaces a key just leased, and
+	// stays under the day the platform grants a lease at most.
+	harborLeaseHours = 2*harborKeyRunHours + harborKeyMarginHours
+	harborAPI        = "http://harbor-core." + HarborNamespace + ".svc"
+	// harborKeySecret is the Secret in HarborNamespace the registry reads its bucket key from.
+	harborKeySecret = "harbor-bucket-key"
+)
+
+// HarborInputs switch Harbor on: the DNS name it serves at, the bucket it stores layers in, and the required resource
+// its key Job leases the bucket's key from, which may be the snapshots' own or another.
+type HarborInputs struct {
+	Host, Bucket, Region, Endpoint, LeaseResource string
+}
+
+var hostName = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// CheckHarborHost refuses a host Harbor cannot serve at, one that is no DNS name.
+func CheckHarborHost(host string) error {
+	if !hostName.MatchString(host) || len(host) > 253 {
+		return fmt.Errorf("Harbor's host %q is no DNS name", host)
+	}
+	return nil
+}
+
+func (in HarborInputs) validate(s Set, subscription, toolsImage string) error {
+	errs := []error{CheckHarborHost(in.Host)}
+	bucketErr, regionErr, endpointErr := CheckBucket(in.Bucket, in.Region, in.Endpoint)
+	errs = append(errs, bucketErr, regionErr, endpointErr)
+	if in.LeaseResource == "" {
+		errs = append(errs, errors.New("Harbor's bucket names no resource to lease its key from"))
+	}
+	if !subscriptionKey.MatchString(subscription) {
+		errs = append(errs, fmt.Errorf("the subscription %q cannot name a prefix in Harbor's bucket", subscription))
+	}
+	if err := check.DigestRef(toolsImage); err != nil {
+		errs = append(errs, fmt.Errorf("Harbor's Jobs' tools image: %w", err))
+	}
+	for _, needed := range []string{traefikName, "cert-manager", "mitstack-hosting-tls", "external-secrets", "cloudnative-pg"} {
+		if !slices.ContainsFunc(s.Served, func(m Manifest) bool { return m.Name == needed }) {
+			errs = append(errs, fmt.Errorf("Harbor runs on the hosting set, and the set holds no %s", needed))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+var (
+	//go:embed harbor/harbor.yaml
+	harborChart []byte
+	//go:embed harbor/setup.yaml
+	harborSetupTemplate string
+	//go:embed harbor/scripts/bucket-key.sh
+	harborKeyScript string
+	//go:embed harbor/scripts/pull-account.sh
+	harborPullScript string
+	//go:embed harbor/scripts/check.sh
+	harborCheckScript string
+	//go:embed harbor/scripts/library.sh
+	harborLibraryScript string
+)
+
+var harborSetup = tmpl.Must("Harbor's setup", harborSetupTemplate)
+
+// harborPassword is a value Harbor reads from a Secret that the cluster generates, under the key Harbor reads it by.
+type harborPassword struct {
+	Name, Key, Htpasswd string
+	Length, Digits      int
+}
+
+// harborPasswords are the Secrets the chart's values name; Harbor's secret key and its parts' shared secrets must be
+// sixteen characters long.
+var harborPasswords = []harborPassword{
+	{Name: "harbor-admin", Key: "HARBOR_ADMIN_PASSWORD", Length: 32, Digits: 8},
+	{Name: "harbor-secret-key", Key: "secretKey", Length: 16, Digits: 4},
+	{Name: "harbor-core-secret", Key: "secret", Length: 16, Digits: 4},
+	{Name: "harbor-xsrf", Key: "CSRF_KEY", Length: 32, Digits: 8},
+	{Name: "harbor-jobservice-secret", Key: "JOBSERVICE_SECRET", Length: 16, Digits: 4},
+	{Name: "harbor-registry-http", Key: "REGISTRY_HTTP_SECRET", Length: 16, Digits: 4},
+	{Name: "harbor-registry-credentials", Key: "REGISTRY_PASSWD", Htpasswd: "harbor_registry_user", Length: 32, Digits: 8},
+}
+
+// HarborImages are the images Harbor's pods start, which a cluster running Harbor mirrors.
+func HarborImages() []string {
+	images, err := Manifest{Name: HarborName, Bytes: harborChart}.Images()
+	if err != nil {
+		panic(fmt.Sprintf("Harbor's rendered chart names an image the kit cannot read: %v", err))
+	}
+	refs := make([]string, 0, len(images))
+	for _, image := range images {
+		refs = append(refs, image.Ref())
+	}
+	slices.Sort(refs)
+	return slices.Compact(refs)
+}
+
+// Harbor renders Harbor at in.Host, storing its layers in in's bucket under a prefix naming subscription, with three
+// copies of each part spread over the locations and the Jobs that keep its bucket key and pull account fresh and check
+// a push and a pull every hour. A nil in leaves Harbor off, and the release then holds none of it.
+func (s Set) Harbor(in *HarborInputs, subscription, toolsImage, platformURL string) ([]Manifest, error) {
+	if in == nil {
+		return nil, nil
+	}
+	if err := in.validate(s, subscription, toolsImage); err != nil {
+		return nil, err
+	}
+	keyLease := Lease{Image: toolsImage, PlatformURL: platformURL, Resource: in.LeaseResource, Mode: "bucket-lease",
+		Env:    map[string]string{"LEASE_HOURS": strconv.Itoa(harborLeaseHours), "LEASE_KEY_DIR": snapshotKeyDir},
+		Mounts: map[string]string{"bucket-key": snapshotKeyDir}}
+	scheduledLease, err := keyLease.Container()
+	if err != nil {
+		return nil, err
+	}
+	// A sync's lease asks for no key while the registry's outlives the next scheduled run by the margin, so a sync
+	// neither leases nor restarts the registry while that key still serves past the run that replaces it.
+	keyLease.Env = maps.Clone(keyLease.Env)
+	keyLease.Env["LEASE_KEY_SECRET"] = HarborNamespace + "/" + harborKeySecret
+	keyLease.Env["LEASE_KEY_KEEP_HOURS"] = strconv.Itoa(harborKeepHours)
+	syncLease, err := keyLease.Container()
+	if err != nil {
+		return nil, err
+	}
+	endpoint, err := url.Parse(in.Endpoint)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256([]byte(subscription))
+	pullHour := binary.BigEndian.Uint16(sum[2:4]) % 12
+	data := map[string]any{
+		"Namespace":    HarborNamespace,
+		"JobNamespace": SnapshotNamespace,
+		"Host":         in.Host,
+		"EndpointHost": endpoint.Hostname(),
+		"Subscription": subscription,
+		// The minute and hour are the subscription's own, so clusters sharing a bucket or a platform do not all call at once.
+		"Minute":        binary.BigEndian.Uint16(sum[:2]) % 60,
+		"PullHour":      pullHour,
+		"PullHourLater": pullHour + 12,
+		"KeyRunHours":   harborKeyRunHours,
+		"Image":         toolsImage,
+		"KeyLease":      scheduledLease,
+		"KeySecret":     harborKeySecret,
+		"KeyDir":        snapshotKeyDir,
+		"TokenSecret":   ReportTokenSecret,
+		"BurstLabel":    BurstLabel,
+		"Passwords":     harborPasswords,
+		"Parts":         []string{"core", "jobservice", "portal", "registry"},
+		"API":           harborAPI,
+		"PullSecret":    HarborPullSecret,
+		"KeyJob":        HarborBucketKeyJob,
+		"PullJob":       HarborPullAccountJob,
+		"CheckJob":      HarborCheckJob,
+		"LibraryJob":    HarborLibraryJob,
+		"KeySyncJob":    HarborBucketKeySyncJob,
+		"PullSyncJob":   HarborPullAccountSyncJob,
+		"KeyScript":     harborKeyScript,
+		"PullScript":    harborPullScript,
+		"CheckScript":   harborCheckScript,
+		"LibraryScript": harborLibraryScript,
+	}
+	// A sync's Jobs run their CronJobs' pods, writing only what is missing.
+	sync := maps.Clone(data)
+	sync["KeyLease"], sync["KeepExisting"] = syncLease, true
+	data["Sync"] = sync
+	setup, err := tmpl.Execute(harborSetup, data)
+	if err != nil {
+		return nil, err
+	}
+	// The values render a placeholder for each of a cluster's own values, which in has passed the checks for above.
+	chart := strings.NewReplacer(
+		"harbor.kit-placeholder.invalid", in.Host,
+		"https://kit-placeholder-endpoint.invalid", in.Endpoint,
+		"kit-placeholder-region", in.Region,
+		"kit-placeholder-bucket", in.Bucket,
+		"kit-placeholder-subscription", subscription,
+	).Replace(string(harborChart))
+	return []Manifest{{Name: HarborName, Path: "components/harbor/harbor.yaml", Bytes: append(setup, "\n---\n"+chart...)}}, nil
+}

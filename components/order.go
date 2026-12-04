@@ -28,7 +28,7 @@ var (
 	appended = []string{"mitstack-node-topology", "mitstack-require-image-digest", SignaturePolicyName, TelemetryName,
 		runnersName, runnerControllerName, RunnerScaleSetName, RunnerTokenName, RunnerCachesName, talossecrets.Name,
 		"mitstack-generate-database-peers", reportFinishedJobsName, leaseFinishedJobsName, databasePeersAccessName,
-		kubeletServingCertApproverName}
+		kubeletServingCertApproverName, HarborName}
 )
 
 const kubeletServingCertApproverName = "kubelet-serving-cert-approver"

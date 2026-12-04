@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/internal/check"
 	"github.com/mitstack-eu/talos-cluster-kit/internal/tmpl"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
@@ -23,7 +24,7 @@ const (
 	ZoneLabel   = "topology.kubernetes.io/zone"
 	RegionLabel = "topology.kubernetes.io/region"
 	// FieldManager is the manager each labelled Node's managedFields names for the two labels.
-	FieldManager = "mitstack-node-topology"
+	FieldManager = components.TopologyFieldManager
 )
 
 // Node is one node the labeller labels, by the name Kubernetes knows it by.

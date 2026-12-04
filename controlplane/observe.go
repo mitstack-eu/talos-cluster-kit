@@ -212,7 +212,8 @@ func (p Plane) loadBalancerProblems(st State, network Network) []string {
 	if p.AppsOnWorkers && len(p.WorkerAddresses) == 0 && !p.IngressTargetsCloudPool {
 		missing = append(missing, "apps run on workers, but the plane names no worker address for the ingress load balancer to target")
 	}
-	if p.IngressTargetsCloudPool && len(p.WorkerAddresses) == 0 && len(st.Servers[RoleCloudWorker]) == 0 {
+	// The autoscaler orders the pool's workers, so an empty pool is its wait, which the block's status counts.
+	if p.IngressTargetsCloudPool && p.Autoscaler == nil && len(p.WorkerAddresses) == 0 && len(st.Servers[RoleCloudWorker]) == 0 {
 		missing = append(missing, "the ingress load balancer targets the Cloud pool's workers, but the pool has no worker")
 	}
 	if p.IngressTargetsCloudPool && !p.AppsOnWorkers {
@@ -330,6 +331,11 @@ func (p Plane) ingressReach() string {
 // Delete deletes servers and load balancers before the firewall and network they use, and the snapshot that holds
 // every key of the cluster with them.
 func (p Plane) Delete(ctx context.Context) error {
+	if p.Autoscaler != nil {
+		if err := p.stopAutoscaler(ctx); err != nil {
+			return err
+		}
+	}
 	st, err := p.Read(ctx)
 	if err != nil {
 		return err

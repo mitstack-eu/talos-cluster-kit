@@ -223,6 +223,7 @@ func (p Plane) renderNodes(ctx context.Context, apiAddr netip.Addr, now time.Tim
 		Release:              release,
 		RunsCIJobs:           p.Runners != nil,
 		IsolatesJobs:         p.Runners != nil && p.Runners.IsolateJobs,
+		Autoscaled:           p.Autoscaler != nil,
 	}
 	inst := installation{
 		cluster: cluster, enrolmentDigest: enrolmentTokenDigest(token), issuerBucket: bucket, gatewayCA: *p.GatewayCA,

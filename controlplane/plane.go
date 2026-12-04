@@ -86,6 +86,9 @@ type Plane struct {
 	Runners *components.RunnerInputs
 	// Harbor switches on the cluster's own image registry, served at its host from its bucket; nil runs no Harbor.
 	Harbor *components.HarborInputs
+	// Autoscaler gives the cluster the cluster autoscaler, which orders and deletes every Cloud worker of this pool by
+	// itself; nil leaves it off.
+	Autoscaler *components.AutoscalerPool
 	// GatewayEgressPorts are the TCP ports each gateway forwards to every outside address beside 443, as
 	// gateway.Inputs.EgressPorts; a change of the ports beyond 443 replaces each gateway at the next upgrade.
 	GatewayEgressPorts []int

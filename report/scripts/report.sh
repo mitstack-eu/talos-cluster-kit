@@ -27,13 +27,14 @@
 # leased token in RUNNER_TOKEN_FILE, and its runners member names each removal and each refusal in one entry for each
 # scale set.
 # Its watcher member says whether the watcher's Deployment has a ready pod.
+# With READ_SEALING_CERTIFICATE=true, its sealingCertificate member is the Sealed Secrets controller's public certificate.
 # With the argument watch, it watches the pods in RUNNERS_NAMESPACE and posts one report a quiet
 # REPORT_GATHER_QUIET_SECONDS after a pod no node can take, gathering those that arrive together for at most
 # REPORT_GATHER_MOST_SECONDS, opens the watch again when it ends cleanly, and exits when the watch or a report fails.
 # When a read, the body or the token request fails or times out, it posts an unsigned report whose error names it
 # instead, then exits non-zero. Once a report is posted, it gives its own CronJob's finished Jobs without a TTL the
 # one-day TTL, and exits non-zero when it cannot.
-# Usage: REPORT_URL=<https url> SUBSCRIPTION_ID=<id> HOST_IP=<this pod's node> REPORT_PROOF_SCRIPT=<script> MESH_PROBE_URL=<target's url> MESH_PROBE_ANSWER=<its answer> MESH_PROBE_IDENTITY=<its SPIFFE id> MESH_PROBE_CONFIGMAP=<namespace/name> OPENBAO_MEMBERS="<name>=<https url> ..." OPENBAO_CA_FILE=<pem> [DATABASE_CA_FILE=<pem>] ARGOCD_URL=<https url> GATEWAYS="<address> ..." EGRESS_URL=<https url> [POD_NAMESPACE=mitstack-node] [REPORT_TOKEN_FILE=/var/run/mitstack/token] [REPORT_READ_SECONDS=21] [RUNNERS_ORGANIZATION=<org> RUNNER_GROUP=<name> RUNNER_SCALE_SETS="<name> ..." RUNNERS_NAMESPACE=<namespace> RUNNER_TOKEN_FILE=<file> GITHUB_API_URL=<https url>] [REPORT_GATHER_QUIET_SECONDS=1] [REPORT_GATHER_MOST_SECONDS=10] report.sh [watch]
+# Usage: REPORT_URL=<https url> SUBSCRIPTION_ID=<id> HOST_IP=<this pod's node> REPORT_PROOF_SCRIPT=<script> MESH_PROBE_URL=<target's url> MESH_PROBE_ANSWER=<its answer> MESH_PROBE_IDENTITY=<its SPIFFE id> MESH_PROBE_CONFIGMAP=<namespace/name> OPENBAO_MEMBERS="<name>=<https url> ..." OPENBAO_CA_FILE=<pem> [DATABASE_CA_FILE=<pem>] ARGOCD_URL=<https url> GATEWAYS="<address> ..." EGRESS_URL=<https url> [POD_NAMESPACE=mitstack-node] [REPORT_TOKEN_FILE=/var/run/mitstack/token] [REPORT_READ_SECONDS=21] [RUNNERS_ORGANIZATION=<org> RUNNER_GROUP=<name> RUNNER_SCALE_SETS="<name> ..." RUNNERS_NAMESPACE=<namespace> RUNNER_TOKEN_FILE=<file> GITHUB_API_URL=<https url>] [READ_SEALING_CERTIFICATE=true] [REPORT_GATHER_QUIET_SECONDS=1] [REPORT_GATHER_MOST_SECONDS=10] report.sh [watch]
 # It exists so the platform sees a cluster it never dials into, as ADR 0072 requires, with os:reader and no Secret right.
 set -euo pipefail
 
@@ -176,6 +177,7 @@ read_cluster() {
   read_beside workloads kubectl get deployments.apps,statefulsets.apps,daemonsets.apps,jobs.batch,cronjobs.batch -A -o json &
   read_beside default-deny kubectl get networkpolicies.networking.k8s.io -A --field-selector metadata.name=mitstack-default-deny -o json &
   read_beside sealed-secrets kubectl get sealedsecrets.bitnami.com -n argocd -o json &
+  read_sealing_certificate &
   read_beside app-projects kubectl get appprojects.argoproj.io -n argocd -o json &
   read_beside object-stores kubectl get objectstores.barmancloud.cnpg.io -A -o json &
   read_beside security-scans kubectl get configmap "${scans_configmap#*/}" -n "${scans_configmap%%/*}" -o json &
@@ -190,6 +192,14 @@ read_cluster() {
       --max-time 5 "${member#*=}/v1/sys/leader" &
   done
   wait
+}
+
+# read_sealing_certificate reads the Sealed Secrets controller's public certificate through the API server's Service
+# proxy, only when READ_SEALING_CERTIFICATE asks, and the body carries it only when it is one PEM certificate alone.
+read_sealing_certificate() {
+  : > "$work/sealing-certificate.out"
+  [ "${READ_SEALING_CERTIFICATE:-}" = true ] || return 0
+  read_beside sealing-certificate kubectl get --raw /api/v1/namespaces/kube-system/services/http:sealed-secrets-controller:/proxy/v1/cert.pem
 }
 
 # sweep_runners removes nothing once a read fails, since it then cannot tell a dead runner from one ARC still holds.
@@ -887,6 +897,7 @@ body() {
     --arg watcher_deployment "$watcher_deployment" \
     --argjson runs_watcher "$([ -n "${RUNNERS_NAMESPACE:-}" ] && echo true || echo false)" \
     --arg runners_namespace "${RUNNERS_NAMESPACE:-}" \
+    --rawfile sealing_certificate "$work/sealing-certificate.out" \
     --from-file /dev/stdin <<'JQ'
     def talos_version: (.status.nodeInfo.osImage // "") | (try capture("^Talos \\((?<v>[^)]+)\\)").v catch null);
     def ready: [.status.conditions[]? | select(.type == "Ready") | .status == "True"] | any;
@@ -1371,6 +1382,8 @@ body() {
       checks: {contract: "node-report/v1", names: ["routes", "exposure", "credentials", "version", "advisories", "admission",
         "default-deny", "cis-benchmark", "nsa-scan"]}
     } + (if $runners == [] then {} else {runners: $runners[0]} end) + watcher
+      + (if $sealing_certificate | test("^-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE-----\n?$")
+          then {sealingCertificate: $sealing_certificate} else {} end)
     # The mesh's oldest lines go first, before any reading the platform judges.
     | if (tojson | utf8bytelength) < 256 * 1024 or (.nodeMesh | type) != "array" then . else mesh_lines_within_limit end
     | if tojson | utf8bytelength < 256 * 1024 then . else del(.argocd.applications[].resources) end

@@ -85,6 +85,10 @@ func (c convergence) releaseDue(ctx context.Context) (carriage, error) {
 	if err != nil {
 		return carriage{}, err
 	}
+	// The release carries on without the token while the cluster reports no certificate; observe names that wait.
+	if held, _, err = heldWithAutoscalerToken(ctx, c.plane, held, c.req.token, c.req.reports, c.req.gh); err != nil {
+		return carriage{}, err
+	}
 	due, err := c.req.gh.releaseChanges(ctx, held)
 	if err != nil || len(due.changes) == 0 {
 		return due, err

@@ -7062,6 +7062,93 @@ removal through the stages a replacement takes, with these differences:
 `pools.PlanCloud` plans nothing while a removal is recorded, as it does during
 a replacement.
 
+## How the cluster autoscaler scales a Cloud pool
+
+A block can hand its Cloud pool to the Kubernetes cluster autoscaler, which
+runs inside the cluster and orders a server once a pod waits for room, with no
+call to the platform. It is off by default. This section is
+for the author of a block that switches it on, and for whoever reads why a
+cluster's pool grew or shrank.
+
+### What the autoscaler runs with
+
+A block switches it on with `robotcluster.Config.Autoscaler`, and the cluster
+then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
+`Autoscaler` field carries the pool, and `controlplane.Plane.Release` adds the
+`cluster-autoscaler` component:
+
+1. The autoscaler's Deployment runs one replica on the control plane only,
+   with the Hetzner provider, `--expander=priority` and
+   `--enforce-node-group-min-size=true`.
+2. Each location gets a steady group, `<prefix>-steady-<location>`, held at
+   its share of `cloudPoolMin`. Each server type and location gets a burst
+   group, `<prefix>-burst-<type>-<location>`, of up to `cloudPoolMax` less
+   `cloudPoolMin`. The priority expander fills the steady groups first.
+3. Every server the autoscaler orders boots the cluster's worker snapshot,
+   found by its labels, with empty user data, and joins the cluster's network
+   and firewall. The snapshot already holds the worker's machine
+   configuration, which registers the node with the
+   `mitstack.dev/unlabelled` taint, so no pod lands before its labels do.
+4. A labeller on the control plane watches the nodes. It gives each node of
+   a group the topology labels, and the burst label for a burst group, then
+   takes the taint off. A node in no group keeps its taint.
+5. The autoscaler reads its token from the Secret
+   `kube-system/cluster-autoscaler-hcloud`, which a Role lets its service
+   account alone read.
+
+### How the token reaches the cluster
+
+The token is the Hetzner connection's own `api_token`, held in one Secret.
+The block seals it to the cluster's own Sealed Secrets certificate and commits
+the SealedSecret as the `cluster-autoscaler-token` component, which Argo CD
+applies. The Sealed Secrets controller runs on the control plane, and the node
+report carries its public certificate as `sealingCertificate`.
+
+`report.Read.SealingCertificate` answers a certificate only from a report of
+the cluster's own subscription, so a report naming another subscription
+cannot change the key the token is sealed to. The SealedSecret carries the
+`mitstack.dev/sealed-for` annotation, an HMAC of the certificate keyed by the
+token. While the mark still matches, the block keeps the SealedSecret main
+holds and commits nothing. A rotated token or a new certificate changes the
+mark, and the next subscribe seals the token again.
+
+Until a report carries the certificate, the release goes on without the
+token. The cluster reads unknown, and its status says the autoscaler waits
+for the Sealed Secrets certificate.
+
+### Why the project must hold the cluster alone
+
+The token can delete any server of its Hetzner project. Before any change,
+every subscribe therefore lists the whole project with
+`controlplane.Plane.ProjectListing`, and `GuardProject` refuses with
+`project-shared` while any server lacks the cluster's block and subscription
+labels. The refusal names each such server on its own line, with its labels,
+and never the token. Nothing is created and no token is committed until the
+project holds the cluster alone.
+
+### What the operator still does
+
+The operator orders no Cloud worker and records none. It keeps the control
+plane, the dedicated servers, the network and the load balancers, and
+otherwise acts on the pool only in these cases:
+
+1. **An Update.** A Cloud worker on an earlier worker snapshot, or outside
+   every group, as a pool member from before the switch, is retired.
+   `pools.RetireWorker` labels the network with
+   `mitstack.dev/worker-retire-<key>`, and `pools.ReplaceStep` drains the
+   worker, removes its Node object and deletes its server, one worker at a
+   time. A retirement drains a busy worker too, and creates no successor,
+   since the autoscaler orders one from the new snapshot.
+2. **The status.** The status of a present cluster says "the autoscaler runs
+   N Cloud workers, between `min` and `max`". N counts the nodes the newest
+   report lists in the autoscaler's groups, so no per-server record is kept.
+3. **The health.** A pool the newest report reads at its maximum while pods
+   wait for a node reads unhealthy with `scaling.CauseAtMaximum`.
+4. **The removal.** `controlplane.Plane.Delete` first deletes the
+   control-plane servers the autoscaler runs on, then every server carrying
+   the cluster's labels, so no server the autoscaler orders outlives the
+   cluster.
+
 ## How a release is versioned
 
 A block takes a change only by requiring a newer tag of this module in its

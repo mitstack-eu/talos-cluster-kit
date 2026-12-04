@@ -50,6 +50,9 @@ type Config struct {
 	Registry string
 	// GatewayEgressPorts are the TCP ports the gateway forwards to any outside address beside 443; nil forwards 443 alone.
 	GatewayEgressPorts []int
+	// Autoscaler hands a Cloud pool that may hold a worker to the cluster autoscaler on the control plane, which orders
+	// and deletes its servers with the Hetzner connection's token, so the operator orders none.
+	Autoscaler bool
 
 	Now func() time.Time
 	// MintSecrets mints each install's cluster keys; nil leaves the control plane minting new ones.
@@ -202,8 +205,9 @@ func (k *Cluster) cloudOnly(d contract.Desired) bool {
 }
 
 // placeApps has the ingress load balancer target every worker the cluster runs apps on, so one stopped worker leaves
-// another to take the traffic.
+// another to take the traffic, and hands the Cloud pool to the autoscaler when the operator runs it.
 func (k *Cluster) placeApps(p controlplane.Plane, d contract.Desired) controlplane.Plane {
+	p.Autoscaler = k.autoscalerPool(d)
 	switch {
 	case k.cloudOnly(d):
 		p.WorkerAddresses, p.IngressTargetsCloudPool = nil, true

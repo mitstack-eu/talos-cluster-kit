@@ -1,0 +1,60 @@
+package controlplane
+
+import (
+	"errors"
+	"strconv"
+	"strings"
+
+	"github.com/mitstack-eu/talos-cluster-kit/components"
+)
+
+// AutoscalerPrefix is the start of every autoscaler group's name, and so of every server the autoscaler orders: Name's
+// app part and subscription part, with the app part cut so the longest group leaves the server name Hetzner's room.
+func (p Plane) AutoscalerPrefix() string {
+	suffix := hostnamePart(p.Subscription)
+	if len(suffix) > nameSuffixLength {
+		suffix = strings.Trim(suffix[:nameSuffixLength], "-")
+	}
+	tail := "-" + suffix
+	prefix := hostnamePart(p.AppName)
+	if room := components.AutoscalerGroupPrefixRoom(*p.Autoscaler) - len(tail); len(prefix) > room {
+		prefix = strings.Trim(prefix[:max(room, 0)], "-")
+	}
+	if prefix == "" {
+		prefix = "talos"
+	}
+	return prefix + tail
+}
+
+// autoscaler renders the autoscaler into set for the network and firewall st holds; a plane without one returns set.
+func (p Plane) autoscaler(set components.Set, st State) (components.Set, []components.Manifest, error) {
+	if p.Autoscaler == nil {
+		return set, nil, nil
+	}
+	network, hasNetwork := st.Network()
+	firewall, hasFirewall := st.Firewall()
+	if !hasNetwork || !hasFirewall {
+		return components.Set{}, nil, errors.New("the autoscaler joins each server it orders to the cluster's network and firewall, and the state holds no single one of each")
+	}
+	return set.Autoscaler(&components.AutoscalerInputs{
+		Pool:           *p.Autoscaler,
+		NamePrefix:     p.AutoscalerPrefix(),
+		SnapshotLabels: p.RoleSelector(RoleWorkerImage),
+		Network:        strconv.FormatInt(network.ID, 10),
+		Firewall:       strconv.FormatInt(firewall.ID, 10),
+		ServerLabels:   p.Labels(RoleCloudWorker),
+		OtherNodes:     len(p.NodeLocations()) + len(p.WorkerAddresses),
+		Region:         NetworkZone,
+	}, toolsImage())
+}
+
+// steadyMembers stands for the autoscaler's steady members, in the locations its groups spread them over, so a
+// release spreads the kit's pods over the pool the autoscaler keeps at least, however far it has grown.
+func (p Plane) steadyMembers() []Server {
+	pool := p.Autoscaler
+	members := make([]Server, pool.Min)
+	for i := range members {
+		members[i] = Server{Location: pool.Locations[i%len(pool.Locations)], Status: ServerRunning}
+	}
+	return members
+}

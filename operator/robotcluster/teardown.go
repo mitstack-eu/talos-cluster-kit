@@ -32,7 +32,9 @@ func (k *Cluster) Delete(ctx context.Context, d contract.Desired) (map[string]st
 	}
 	k.narrate(ctx, d, "deleting the cluster's Hetzner Cloud resources")
 	gh, ghErr := clusterrepo.DialApp(d, k.cfg.Block, k.cfg.GitHubClient)
-	if err := k.NewPlane(k.cfg.CloudAPI(token), subID, d.Params["appName"]).Delete(ctx); err != nil {
+	p := k.NewPlane(k.cfg.CloudAPI(token), subID, d.Params["appName"])
+	p.Autoscaler = k.autoscalerPool(d)
+	if err := p.Delete(ctx); err != nil {
 		return nil, err
 	}
 	deleted := "the cluster's Hetzner Cloud resources are deleted"

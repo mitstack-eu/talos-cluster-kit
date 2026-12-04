@@ -303,6 +303,10 @@ containers:
         value: {{ printf "%q" .OpenBaoMembers }}
       - name: OPENBAO_CA_FILE
         value: /var/run/openbao-ca/ca.crt
+{{- if .SealingCertificate }}
+      - name: READ_SEALING_CERTIFICATE
+        value: "true"
+{{- end }}
       - name: DATABASE_CA_FILE
         value: /var/run/mitstack-database-ca/ca.crt
       - name: ARGOCD_URL

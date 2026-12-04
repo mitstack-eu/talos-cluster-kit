@@ -181,6 +181,7 @@ func (r *reader) read(doc config.Document) error {
 		}
 		c.Components.Versions.Kubernetes = version
 		c.RunsCIJobs = d.KubeletConfig.Object["evictionSoft"] != nil
+		c.Autoscaled = d.KubeletConfig.Object["registerWithTaints"] != nil
 	case *k8s.KubeServiceAccountConfigV1Alpha1:
 		c.ServiceAccountIssuer = d.ServiceIssuer.IssuerURL.URL
 	case *security.TrustedRootsConfigV1Alpha1:

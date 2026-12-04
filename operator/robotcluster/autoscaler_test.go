@@ -46,9 +46,9 @@ func sealedToken(e *robotclustertest.Env) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	docs := testutil.Documents(e.T, []byte(held))
-	require.Len(e.T, docs, 1)
-	opened := testutil.Unseal(e.T, e.SealingKeyPEM, docs[0])
+	sealed := testutil.Kind(testutil.Documents(e.T, []byte(held)), "SealedSecret")
+	require.Len(e.T, sealed, 1, "the file carries one SealedSecret beside its marker")
+	opened := testutil.Unseal(e.T, e.SealingKeyPEM, sealed[0])
 	assert.Equal(e.T, components.AutoscalerNamespace+"/"+components.AutoscalerSecret, opened.Namespace+"/"+opened.Name)
 	return opened.Data[components.AutoscalerTokenItem], true
 }

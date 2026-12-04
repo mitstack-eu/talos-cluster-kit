@@ -7280,6 +7280,19 @@ describes. The module keeps the call's `RequestReads` in block-kit's `reqcache`
 package, the store the block's handler opens for each call it serves, and a
 context without that store lists on every `Plane.Read`.
 
+One call also renders the cluster's release once, the component set it
+commits to the cluster repository. A subscribe judges the release when it
+carries it and again when it reads the cluster back, and a validate judges it
+for the read-back and for the step left. The same `reqcache` store holds each
+release the call rendered, under a hash of everything in the plane and the
+state it rendered from, its repository and whether the cluster hosts the
+platform. A second read of the same inputs takes the held release and its
+rendering, the blob hash of each file it writes, which the call also computes
+once. Any change of those inputs within the call renders again, as does every
+new call. The hash leaves out the plane's Cloud API and every function it
+holds, since `Plane.Release` calls none of them, and two reads of one call can
+hand it different functions.
+
 A validate is the request in which mitstack asks the block what it would do,
 and what stops it, before anything is written. It first runs
 `Cluster.PlanReplacements`, which names the nodes and Cloud workers an upgrade

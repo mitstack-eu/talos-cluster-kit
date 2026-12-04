@@ -69,6 +69,7 @@ type Cluster struct {
 	cfg        Config
 	jobs       installJobs
 	renderings renderingCache
+	renders    renderCounts
 }
 
 var (

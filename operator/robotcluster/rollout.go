@@ -77,7 +77,7 @@ func (c convergence) releaseDue(ctx context.Context) (carriage, error) {
 	if err != nil || !serves {
 		return carriage{}, err
 	}
-	release, err := ReleaseFor(withSnapshots(c.plane, c.req.params.bucket), c.state, c.req.params.hosting, c.req.gh.Repo)
+	held, err := c.req.gh.k.releaseOf(ctx, withSnapshots(c.plane, c.req.params.bucket), c.state, c.req.params.hosting, c.req.gh.Repo)
 	if errors.Is(err, controlplane.ErrNoIngressAddress) {
 		// The plane's next step builds a missing load balancer, and one that stands without an address fails the observe.
 		return carriage{}, nil
@@ -85,7 +85,7 @@ func (c convergence) releaseDue(ctx context.Context) (carriage, error) {
 	if err != nil {
 		return carriage{}, err
 	}
-	due, err := c.req.gh.releaseChanges(ctx, release)
+	due, err := c.req.gh.releaseChanges(ctx, held)
 	if err != nil || len(due.changes) == 0 {
 		return due, err
 	}
@@ -312,11 +312,16 @@ func carriageWaits(ctx context.Context, p controlplane.Plane, st controlplane.St
 
 // ReleaseFor renders p's release for repo from st, so Ensure and Observe judge one rendering whatever keys p holds.
 func ReleaseFor(p controlplane.Plane, st controlplane.State, hosting bool, repo clusterrepo.Repo) (rollout.Release, error) {
+	return releasePlane(p, hosting, repo).Release(st)
+}
+
+// releasePlane is p with the repository address and hosting its release for repo renders from.
+func releasePlane(p controlplane.Plane, hosting bool, repo clusterrepo.Repo) controlplane.Plane {
 	p.RepoURL, p.Hosting = repo.URL(), nil
 	if hosting {
 		p.Hosting = &controlplane.Hosting{Repository: repo.FullName()}
 	}
-	return p.Release(st)
+	return p
 }
 
 // rollOut lands the carriage in one commit for Argo CD to apply, since Talos never re-applies a manifest.
@@ -346,8 +351,9 @@ func (g *githubAccess) rollOut(ctx context.Context, c carriage) error {
 }
 
 // releaseChanges is the carriage of the release onto main: each file main lacks as stated, and each one it retires.
-func (g *githubAccess) releaseChanges(ctx context.Context, release rollout.Release) (carriage, error) {
-	stated, err := g.k.RenderingOf(release, g.Repo.FullName())
+func (g *githubAccess) releaseChanges(ctx context.Context, due *heldRelease) (carriage, error) {
+	release := due.release
+	stated, err := due.rendered()
 	if err != nil {
 		return carriage{}, err
 	}
@@ -431,7 +437,7 @@ func (g *githubAccess) listBlobs(ctx context.Context, head string) (map[string]s
 }
 
 // readBack reads a release main holds as stated back from the newest node report.
-func (g *githubAccess) readBack(ctx context.Context, d contract.Desired, release rollout.Release) (applied, problem string, err error) {
+func (g *githubAccess) readBack(ctx context.Context, d contract.Desired, held *heldRelease) (applied, problem string, err error) {
 	reports, err := g.k.cfg.NodeReports(ctx, d, d.SubscriptionID)
 	if err != nil {
 		return "", fmt.Sprintf("the node reports cannot be read to read the component set back: %v", err), nil
@@ -440,11 +446,11 @@ func (g *githubAccess) readBack(ctx context.Context, d contract.Desired, release
 	if newest == nil {
 		return "", "the cluster has sent no node report to read the component set back from", nil
 	}
-	stated, err := g.k.RenderingOf(release, g.Repo.FullName())
+	stated, err := held.rendered()
 	if err != nil {
 		return "", "", err
 	}
-	reading, err := stated.readingOf(release, newest.Body)
+	reading, err := stated.readingOf(held.release, newest.Body)
 	if err != nil {
 		return "", "", err
 	}

@@ -1494,28 +1494,33 @@ func TestClusterTokens_BucketLeaseFailsNamingTheRefusedLeaseAndWritesNoKey(t *te
 	}
 }
 
-// A lease naming the Secret its key goes to asks for a key only once that Secret's key has half its hours or fewer left.
-func TestClusterTokens_BucketLeaseAsksNothingWhileTheKeysSecretHoldsAKeyWithMoreThanHalfItsHoursLeft(t *testing.T) {
+// A lease naming the Secret its key goes to asks for a key only once that Secret's key has the hours it must keep or
+// fewer left, and refuses hours to keep that are not fewer than the hours it leases for.
+func TestClusterTokens_BucketLeaseAsksNothingWhileTheKeysSecretHoldsAKeyWithMoreThanTheHoursToKeepLeft(t *testing.T) {
 	for _, tc := range []struct {
-		name, key, expiresAt string
-		status, asks         int
+		name, keep, key, expiresAt string
+		status, asks               int
+		refused                    bool
 	}{
-		{"more than half left", "key", leaseClock(31 * time.Minute), http.StatusOK, 0},
-		{"half or less left", "key", leaseClock(30 * time.Minute), http.StatusOK, 1},
-		{"an expiry and no key", "", leaseClock(time.Hour), http.StatusOK, 1},
-		{"a key and no expiry", "key", "", http.StatusOK, 1},
-		{"a Secret it may not read", "key", leaseClock(time.Hour), http.StatusForbidden, 0},
+		{"a minute more than the hours to keep left", "8", "key", leaseClock(8*time.Hour + time.Minute), http.StatusOK, 0, false},
+		{"exactly the hours to keep left", "8", "key", leaseClock(8 * time.Hour), http.StatusOK, 1, false},
+		{"a minute less than the hours to keep left", "8", "key", leaseClock(8*time.Hour - time.Minute), http.StatusOK, 1, false},
+		{"an expiry and no key", "8", "", leaseClock(12 * time.Hour), http.StatusOK, 1, false},
+		{"a key and no expiry", "8", "key", "", http.StatusOK, 1, false},
+		{"a Secret it may not read", "8", "key", leaseClock(12 * time.Hour), http.StatusForbidden, 0, true},
+		{"no hours to keep", "", "key", leaseClock(12 * time.Hour), http.StatusOK, 0, true},
+		{"hours to keep as many as the lease's", "12", "key", leaseClock(12 * time.Hour), http.StatusOK, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := leasePlatform(t, http.StatusOK, bucketLeaseAnswer(leasedAccessKey, leasedSecretKey, leaseClock(time.Hour)), nil)
-			s.routes["GET /api/v1/namespaces/harbor/secrets/harbor-bucket-key"] = func(w http.ResponseWriter, _ *http.Request) {
+			s := leasePlatform(t, http.StatusOK, bucketLeaseAnswer(leasedAccessKey, leasedSecretKey, leaseClock(12*time.Hour)), nil)
+			s.routes["GET /api/v1/namespaces/example/secrets/lease-key"] = func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(tc.status)
 				_ = json.NewEncoder(w).Encode(pushTokenSecret(tc.key, tc.expiresAt))
 			}
 
-			run, keys := runBucketLease(t, s, "LEASE_KEY_SECRET=harbor/harbor-bucket-key")
+			run, keys := runBucketLease(t, s, "LEASE_HOURS=12", "LEASE_KEY_SECRET=example/lease-key", "LEASE_KEY_KEEP_HOURS="+tc.keep)
 
-			assert.Equal(t, tc.status != http.StatusOK, run.err != nil, run.out)
+			assert.Equal(t, tc.refused, run.err != nil, run.out)
 			assert.Len(t, s.asks, tc.asks)
 			assert.Len(t, keyFiles(t, keys), 3*tc.asks, "the files of the key, written only when one was leased")
 		})

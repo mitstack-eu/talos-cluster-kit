@@ -190,23 +190,44 @@ func TestHarbor_EachSyncLeasesTheKeyBeforeTheRegistryStartsThenDeletesLibraryAnd
 	assert.Nil(t, wave("Deployment", "harbor-registry"), "the registry starts in wave 0, once the key Job has ended")
 	for job, tc := range map[string]struct {
 		cronJob, containers string
-		only                map[string]any
+		only                []any
 	}{
-		components.HarborBucketKeySyncJob:   {components.HarborBucketKeyJob, "initContainers", map[string]any{"name": "LEASE_KEY_SECRET", "value": "harbor/harbor-bucket-key"}},
-		components.HarborPullAccountSyncJob: {components.HarborPullAccountJob, "containers", map[string]any{"name": "MITSTACK_PULL_KEEP_EXISTING", "value": "true"}},
+		components.HarborBucketKeySyncJob: {components.HarborBucketKeyJob, "initContainers", []any{map[string]any{"name": "LEASE_KEY_SECRET",
+			"value": "harbor/harbor-bucket-key"}, map[string]any{"name": "LEASE_KEY_KEEP_HOURS", "value": "8"}}},
+		components.HarborPullAccountSyncJob: {components.HarborPullAccountJob, "containers", []any{map[string]any{"name": "MITSTACK_PULL_KEEP_EXISTING", "value": "true"}}},
 	} {
 		scheduled := testutil.Named(t, docs, "CronJob", tc.cronJob)
 		synced := testutil.Named(t, docs, "Job", job)
 		container := testutil.Field(t, synced, "spec", "template", "spec", tc.containers, "0").(map[string]any)
 		env := container["env"].([]any)
-		container["env"] = slices.DeleteFunc(slices.Clone(env), func(e any) bool { return assert.ObjectsAreEqual(tc.only, e) })
-		assert.Len(t, container["env"], len(env)-1, "%s sets %v", job, tc.only)
+		container["env"] = slices.DeleteFunc(slices.Clone(env), func(e any) bool {
+			return slices.ContainsFunc(tc.only, func(o any) bool { return assert.ObjectsAreEqual(o, e) })
+		})
+		assert.Len(t, container["env"], len(env)-len(tc.only), "%s sets %v", job, tc.only)
 		assert.Equal(t, testutil.Field(t, scheduled, "metadata", "namespace"), testutil.Field(t, synced, "metadata", "namespace"), job)
 		assert.Equal(t, testutil.Field(t, scheduled, "spec", "jobTemplate", "spec"), testutil.Field(t, synced, "spec"), "%s runs %s's pod", job, tc.cronJob)
 	}
 	library := harborPod(t, docs, components.HarborLibraryJob)
 	assert.Equal(t, components.HarborNamespace, testutil.Field(t, testutil.Named(t, docs, "Job", components.HarborLibraryJob), "metadata", "namespace"))
 	assert.Equal(t, false, testutil.Field(t, library, "automountServiceAccountToken"), "deleting library calls Harbor alone")
+}
+
+// A sync, then the scheduled run: a sync keeps only a key with more hours left than the run period plus two, so the
+// key the next run finds still has two hours or more left, and a newly leased key is never one a sync replaces.
+func TestHarbor_ASyncKeepsOnlyAKeyThatOutlivesTheNextScheduledRunByTwoHours(t *testing.T) {
+	docs := harborDocs(t, harborInputs())
+	hours := func(text string) int {
+		n, err := strconv.Atoi(strings.TrimPrefix(text, "*/"))
+		require.NoError(t, err)
+		return n
+	}
+	env := testutil.ContainerEnv(t, testutil.Field(t, harborPod(t, docs, components.HarborBucketKeySyncJob), "initContainers", "0"))
+	period := hours(strings.Fields(testutil.Field(t, testutil.Named(t, docs, "CronJob", components.HarborBucketKeyJob), "spec", "schedule").(string))[1])
+
+	keep, leased := hours(env["LEASE_KEY_KEEP_HOURS"]), hours(env["LEASE_HOURS"])
+	assert.GreaterOrEqual(t, keep-period, 2, "the hours a kept key has left, at least, when the next scheduled run starts")
+	assert.Greater(t, leased-period, 2, "the hours a fresh key has left when the next scheduled run starts")
+	assert.Greater(t, leased, keep, "a sync keeps a key just leased")
 }
 
 // No setting keeps Harbor from creating library public, so the only project anyone may create is the admin's, and the

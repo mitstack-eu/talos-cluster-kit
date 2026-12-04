@@ -18,7 +18,7 @@ import (
 
 // RunnerImage is the runner image a release published and signed for RunnerInputs.RunnerImage, which the release job
 // writes into the commit it tags, so main's value names no published image.
-const RunnerImage = "ghcr.io/mitstack-eu/talos-cluster-kit-runner:unreleased@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+const RunnerImage = "ghcr.io/mitstack-eu/talos-cluster-kit-runner:v0.192.0@sha256:b6144c3f9226672d3b106a126ef6321cf1e5f7adc89a7a1d8aee6cf69f2be578"
 
 const (
 	// RunnersNamespace holds ARC's controller, the scale set's listener and every job's pod.

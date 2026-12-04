@@ -2196,7 +2196,7 @@ explains. The policies judge each of them.
 | `cert-manager` | cert-manager and trust-manager | Their images come from `quay.io/jetstack` and their values set no limits |
 | `openbao` | OpenBao's three members | Its image comes from `quay.io/openbao` and its values set no limits |
 | `external-secrets` | External Secrets | Its images come from `ghcr.io/external-secrets` and its values set no limits |
-| `harbor` | Harbor, the image registry a cluster runs once its configuration switches it on, its Postgres database and its Jobs | Its images come from `docker.io/goharbor` |
+| `harbor` | Harbor, the image registry a cluster runs once its configuration switches it on, its Postgres database and its Jobs, as [How a cluster runs Harbor](#how-a-cluster-runs-harbor) describes | Its images come from `docker.io/goharbor` |
 | `local-path-storage` | The local path provisioner and its helper pods | The image comes from Docker Hub and a helper pod mounts the directory of a claim's volume on the node as a host path |
 | `mitstack-runners` | The controller of ARC, GitHub's actions-runner-controller for self-hosted runners, the scale set's listener and each CI job's runner pod with its Docker daemon sidecar | The controller and the listener run images from `ghcr.io/actions`, and a job's pod runs the runner and Docker daemon images the block's operator names. Each container of a job's pod sets a fixed CPU and memory request with a limit equal to it, as [Runner services](docs/runner-services.md) explains, and no pod there mounts a host path. The limits policy and the host-path policy skip the namespace all the same, because the kit writes its variant of each of the three policies together |
 
@@ -4003,38 +4003,56 @@ only when its configuration switches it on, and the switch is off by default.
 
 ### What the block hands the kit
 
-A block builds its cluster through `controlplane.Plane`, the kit's description
-of one cluster that the block fills in on each call, as
+A block builds its cluster through `controlplane.Plane`, talos-cluster-kit's
+description of one cluster that the block fills in on each call, as
 [How a block drives the Cloud control plane](#how-a-block-drives-the-cloud-control-plane)
 explains. To switch Harbor on, the block sets the plane's field `Plane.Harbor`
 to a `components.HarborInputs`, the struct holding the values only the block
 knows. It names the address Harbor serves at and the bucket Harbor keeps its
-image layers in. Its field `LeaseResource` names the required resource whose
-bucket key the kit leases. A lease is a key the platform hands out for a
-limited time, here twelve hours, as
+image layers in.
+
+The bucket is object storage, an S3-compatible store of files that
+talos-cluster-kit neither creates nor deletes. The block declares a
+requirement for it in its manifest, here named `storage.registry-bucket`, and
+mitstack meets that requirement with a bucket resource another block provides.
+mitstack then hands the bucket's outputs to the block as the request's binding,
+and the block copies them into the struct. The field `LeaseResource` names that
+same requirement, whose bucket key talos-cluster-kit leases. A lease is a key
+the platform hands out for a limited time, here twelve hours, as
 [How each run gets the bucket's key](#how-each-run-gets-the-buckets-key)
 explains:
 
 ```go
 plane.Harbor = &components.HarborInputs{
-	Host:          "registry.example.com",
-	Bucket:        "registry-layers",
-	Region:        "nl-ams",
-	Endpoint:      "https://s3.storage.example.com",
-	LeaseResource: "storage.registry-bucket",
+	Host:          "registry.example.com",           // the address Harbor serves at
+	Bucket:        "registry-layers",                // the binding's bucket output
+	Region:        "nl-ams",                         // its bucketRegion output
+	Endpoint:      "https://s3.storage.example.com", // its bucketEndpoint output
+	LeaseResource: "storage.registry-bucket",        // the requirement the key is leased from
 }
 ```
 
-The lease resource is the block's to choose. It may name the same resource as
+A block built on `operator/robotcluster` does not fill this struct itself. It
+returns a smaller request and the module fills the struct from the binding, as
+[How a block offers Harbor's registry](#how-a-block-offers-harbors-registry)
+shows.
+
+The requirement is the block's to choose. It may name the same requirement as
 `Plane.Snapshots`, so Harbor and the snapshots share one bucket's key, or
-another one. Harbor runs on a cluster that hosts the platform, because it needs
-Traefik, cert-manager, External Secrets and CloudNativePG, which only such a
-cluster runs. A nil `Plane.Harbor` renders nothing of Harbor.
+another one. Harbor runs only on
+[a cluster that hosts the platform](#how-a-cluster-that-hosts-the-platform-boots),
+one that runs mitstack's own control plane, because it needs four components
+that run there. Traefik is the web entry point that serves HTTPS traffic, and
+cert-manager gets its certificates. External Secrets writes Kubernetes Secrets
+from a store or a generator, and CloudNativePG runs Postgres clusters. The
+first three come only with [the hosting set](#what-the-hosting-set-runs),
+while every cluster runs CloudNativePG. A nil `Plane.Harbor` renders nothing
+of Harbor.
 
 ### What the cluster runs
 
-`Plane.Release` builds the release, the components one kit version runs on a
-cluster. The block commits the release to the cluster repository, the GitHub
+`Plane.Release` builds the release, the components one talos-cluster-kit
+version runs on a cluster. The block commits the release to the cluster repository, the GitHub
 repository each cluster has of its own. Argo CD, which runs in the cluster,
 applies each component from that repository through an Application of its own,
 as [How a running cluster takes a release's components](#how-a-running-cluster-takes-a-releases-components)
@@ -4042,8 +4060,12 @@ explains. With Harbor on, the release carries the component `harbor`, rendered
 by `components/harbor.go` from the Harbor chart and
 `components/harbor/setup.yaml`:
 
-1. Harbor 2.15.4 runs in namespace `harbor`, with three copies of its core,
-   portal, registry and job service. The copies spread over the locations,
+1. Harbor 2.15.4 runs in namespace `harbor`, with three copies of each of its
+   four parts. Harbor's core service answers Harbor's API and its logins, the
+   portal serves its web pages, the registry stores and serves image layers,
+   and the job service runs its background tasks. Harbor's core service is
+   Harbor's own and has nothing to do with the core layer of mitstack. The
+   copies spread over the locations,
    the Hetzner sites in `controlplane.Locations` that the cluster's nodes run
    in, and each part keeps at least two copies through a drain. Its Redis
    cache runs one copy, which the chart allows no more of.
@@ -4055,7 +4077,9 @@ by `components/harbor.go` from the Harbor chart and
 5. Its image layers sit in the bucket under the prefix
    `harbor/<subscription>/`, where `<subscription>` is the cluster's
    subscription id, so clusters sharing a bucket keep their layers apart.
-6. Only Harbor's admin may create a project. Harbor's core reads that
+6. Only Harbor's admin may create a project, Harbor's unit that groups image
+   repositories and says who may push to and pull from them. A public project
+   lets anyone pull from it without an account. Harbor's core service reads that
    setting, `project_creation_restriction` set to `adminonly`, from its
    environment variable `CONFIG_OVERWRITE_JSON`, and while that variable is
    set Harbor refuses every settings change through its API. Harbor declares
@@ -4072,7 +4096,7 @@ explains.
 
 | Job | When | What it does |
 |---|---|---|
-| `mitstack-harbor-bucket-key` | Every six hours | Leases the bucket's key for twelve hours through `components.Lease`, hands it to the registry and restarts the registry |
+| `mitstack-harbor-bucket-key` | Every six hours | Leases the bucket's key for twelve hours through `components.Lease`, hands it to the registry with its expiry in the annotation `mitstack.dev/lease-expires-at`, and restarts the registry |
 | `mitstack-harbor-pull-account` | Twice a day | Creates a robot account that may pull from every project and lives a day, writes it as the Secret `harbor-pull-account`, and deletes its own expired accounts |
 | `mitstack-harbor-check` | Every hour | Pushes an image made of one empty layer and pulls it back with the pull account. It fails when an anonymous pull succeeds or when any project reads public, and otherwise reports the pushed digest |
 
@@ -4080,29 +4104,76 @@ A failed run reaches the node report as its CronJob's newest failure. The node
 report is the record of the cluster's state that it sends the platform, as
 [What the node report carries](#what-the-node-report-carries) explains.
 
-### What runs after each sync
+### What runs in each sync
 
-Argo CD runs three more Jobs as hooks after each sync of Harbor's Application,
-once every object in it reads healthy. The first sync is the install, so they
-run there as soon as Harbor answers, and Argo CD deletes each Job once it
-succeeds:
+Argo CD runs three more Jobs as hooks in each sync of Harbor's Application,
+`component-harbor`. A hook is an object Argo CD creates at a set point of a
+sync instead of keeping it in step with the repository. The first sync is the
+install. Argo CD deletes each Job once it succeeds.
 
-1. `mitstack-harbor-library` deletes the project `library`, and succeeds when
-   Harbor holds none. Harbor's database migration creates `library` public at
-   its first start (`make/migrations/postgresql/0001_initial_schema.up.sql`,
-   lines 80-81 and 119-120 at v2.15.4), and no setting changes that. A
-   `library` that holds an image stays, and the Job fails naming it.
-2. `mitstack-harbor-bucket-key-sync` runs the key Job's own pod, so the
-   registry gets its first key without waiting up to six hours.
-3. `mitstack-harbor-pull-account-sync` runs the pull account Job's own pod, so
-   the first pull account need not wait up to twelve hours.
+1. `mitstack-harbor-bucket-key-sync` runs the key Job's own pod before any of
+   Harbor's parts starts. It is a `Sync` hook in sync wave -1. The namespace
+   `harbor`, the Secret `harbor-bucket-key`, and the key Job's ServiceAccount,
+   Role and RoleBinding sit in wave -2. Every other object of the component,
+   the registry among them, sits in the default wave 0. Argo CD applies wave 0
+   only once the Job has ended, so the registry starts on a key and need not
+   wait up to six hours for the first scheduled run.
+2. `mitstack-harbor-library` is a `PostSync` hook, which runs once every object
+   reads healthy. It deletes the project `library`, and succeeds when Harbor
+   holds none. Harbor's database migration creates `library` public at its
+   first start (`make/migrations/postgresql/0001_initial_schema.up.sql`, lines
+   80-81 and 119-120 at v2.15.4), and no setting changes that. A `library`
+   that holds an image stays, and the Job fails naming it.
+3. `mitstack-harbor-pull-account-sync` is a `PostSync` hook too. It runs the
+   pull account Job's own pod, so the first pull account need not wait up to
+   twelve hours.
 
-A later sync runs them again to no harm. `library` is already gone, the key is
-replaced early and the registry restarts onto it, and a new pull account
-replaces the old.
+A later sync runs all three again and changes nothing that is in place. The
+key Job's lease asks for no key while the Secret holds one with more than six
+of its twelve hours left, as the Secret's annotation
+`mitstack.dev/lease-expires-at` records. The Job then writes nothing and
+restarts nothing, and the six-hourly run keeps the key fresh. A key the Job
+does write restarts the registry only when the registry is already deployed.
+The pull account Job ends without creating an account while the Secret
+`harbor-pull-account` exists, and `library` is already gone.
 
-A fresh cluster therefore holds `library` public from core's first start
-until the library Job deletes it. How long that takes is unmeasured. `library`
+The key Job is no `PreSync` hook. A `PreSync` hook runs before Argo CD applies
+any object, so at the install the namespace, the Secret and the service
+account the Job needs would not exist yet. These passages of Argo CD v3.5.5,
+the version the cluster runs, set out the order this relies on:
+
+| Source | What it says |
+|---|---|
+| [Sync phases and waves](https://github.com/argoproj/argo-cd/blob/v3.5.5/docs/user-guide/sync-waves.md), the hook table | "`Sync`: Executes after all `PreSync` hooks completed and were successful, at the same time as the application of the manifests." and "`PostSync`: Executes after all `Sync` hooks completed and were successful, a successful application, and all resources in a `Healthy` state." |
+| The same page, on waves | "Hooks and resources are assigned to wave 0 by default. The wave can be negative, so you can create a wave that runs before all other resources." |
+| The same page, on combining waves and hooks | Argo CD orders by phase, then wave, then kind, then name. "First Argo CD determines the number of the first wave to apply. This is the first number where any resource is out-of-sync or unhealthy. It applies resources in that wave. It repeats this process until all phases and waves are in-sync and healthy." |
+| [`gitops-engine/pkg/sync/sync_context.go`, lines 573-596](https://github.com/argoproj/argo-cd/blob/v3.5.5/gitops-engine/pkg/sync/sync_context.go#L573-L596) | "if (a) we are multi-step and we have any running tasks, or (b) there are any running hooks, then wait...", so no later wave starts while the key Job runs. Lines 660-664 then apply only the tasks of the current phase and wave |
+
+#### When the library Job fails
+
+A `library` that holds an image fails the library Job, and with it the sync
+operation of `component-harbor`. The Application's retry, set in
+`rollout/application.yaml`, starts the sync again without end, after 30
+seconds at first and doubling to at most five minutes. Each Job carries the
+deletion policy `BeforeHookCreation`, under which "any existing hook resource
+is deleted before the new one is created"
+([Sync phases and waves](https://github.com/argoproj/argo-cd/blob/v3.5.5/docs/user-guide/sync-waves.md)).
+A retry therefore runs a new library Job, which fails the same way until
+someone deletes the images in `library`. No cluster has yet been watched
+through such a retry.
+
+The Application still reads Healthy and Synced through this, because Argo CD
+leaves hooks out of an Application's health
+([`controller/health.go`, line 30](https://github.com/argoproj/argo-cd/blob/v3.5.5/controller/health.go#L30)).
+A node rollout, which waits for every component Application to read Healthy
+and Synced, therefore goes ahead. The failure shows in the node report in two
+places: the Application's failed sync operation, and the library Job's newest
+failed pod, whose last line names `library`. This is the intended signal. The
+images in `library` belong to whoever pushed them, so talos-cluster-kit fails
+where an operator sees it instead of deleting them.
+
+A fresh cluster therefore holds `library` public from the first start of
+Harbor's core service until the library Job deletes it. How long that takes is unmeasured. `library`
 is empty through it, since Harbor's admin is its only user and so the only
 account that may push to it. A public project at any later time fails the
 hourly check, which changes nothing in Harbor, so the project shows as a
@@ -4111,14 +4182,20 @@ failure in the node report instead of being made private quietly.
 ### What switching Harbor off leaves
 
 Switching Harbor off drops the component from the release, so Argo CD deletes
-every object the component holds, the namespace `harbor` among them. The kit
-holds no code that deletes a bucket, so the bucket and the layers under
-`harbor/<subscription>/` stay.
+every object the component holds, the namespace `harbor` among them.
+talos-cluster-kit holds no code that deletes a bucket or an object in one. The
+bucket itself belongs to the block that provides `storage.registry-bucket`, so
+whether the bucket and the layers under `harbor/<subscription>/` outlive a
+switch-off rests with that block. No cluster has been switched off to show it.
 
 The database goes. Its instances keep their data on volume claims in namespace
 `harbor`, and the cluster names no storage class for them, so they take the
-default class `local-path`. Its reclaim policy `Delete` removes a volume once
-its claim goes (`components/local-path-provisioner/local-path-provisioner.yaml`),
+default class `local-path`, the class that keeps each volume as a directory on
+one node's disk, as [Where a claim keeps its data](#where-a-claim-keeps-its-data)
+explains. A class's reclaim policy says what Kubernetes does with a volume once
+its claim is deleted. The policy of `local-path` is `Delete`, which removes the
+volume and its directory
+(`components/local-path-provisioner/local-path-provisioner.yaml`),
 and the database has no backup. A later switch-on therefore starts Harbor with
 an empty database: Harbor lists no project and no image, while the layers sit
 in the bucket unindexed. This follows from the code alone. No cluster has been
@@ -4129,7 +4206,7 @@ switched off and on again to show it.
 A block built on `operator/robotcluster` can offer Harbor to the rest of an
 org, the account a cluster's owner and their apps belong to on the platform, as
 a resource of type `hetzner.container-registry`. The block declares the
-resource only while Harbor is on, and names it to the kit in
+resource only while Harbor is on, and names it to the module in
 `robotcluster.Config.Registry`. The condition `when: {input: harbor}` reads
 `harbor`, an input the block declares in its own manifest, which whoever
 subscribes sets in their request. The block's `Config.Harbor` function, which
@@ -4143,15 +4220,39 @@ provides:
   - registry
 ```
 
+The block's manifest also declares the requirement whose binding is Harbor's
+bucket, here `storage.registry-bucket`. The block then passes the module its
+`Config` with two more fields than the one in
+[The robot cluster module](#the-robot-cluster-module-for-a-cluster-with-a-robot-worker)
+shows. `Config.Harbor` returns a `robotcluster.HarborRequest`, which holds the
+host Harbor serves at and the name of that requirement, and nothing else. The
+module reads the bucket, its region and its endpoint from the binding's
+outputs `bucket`, `bucketRegion` and `bucketEndpoint`. It refuses a request
+whose binding lacks one, and it leases the bucket's key from the same
+requirement. Both types are defined in `operator/robotcluster`, `Config` in
+`cluster.go` and `HarborRequest` in `harbor.go`:
+
 ```go
-cluster := robotcluster.New(robotcluster.Config{
-	// Block, Boundary, InstallWorker and the other fields as before.
-	Harbor:   harborRequest,
-	Registry: "registry",
+var cluster = robotcluster.New(robotcluster.Config{
+	Block:         "hcloud-hrobot-talos-cluster",
+	Boundary:      "mitstack-hcloud-hrobot-talos-cluster",
+	InstallWorker: installWorker, // the operator's own install of the worker image
+	DeclaredSize:  3,             // the manifest lists a node and a gateway in each of three locations
+	// Harbor runs while the request's input harbor is "true", and nil runs none.
+	Harbor: func(d contract.Desired) (*robotcluster.HarborRequest, error) {
+		if d.Params["harbor"] != "true" {
+			return nil, nil
+		}
+		return &robotcluster.HarborRequest{
+			Host:        "registry.example.com",    // the address Harbor serves at
+			Requirement: "storage.registry-bucket", // the requirement whose binding is the bucket
+		}, nil
+	},
+	Registry: "registry", // the resource the manifest declares Harbor's registry under
 })
 ```
 
-The kit then does two things, so the block writes no Harbor code of its own:
+The module then does two things, so the block writes no Harbor code of its own:
 
 1. A subscribe that runs Harbor reports the registry under that name, with
    the subscription as its identity. A subscribe with Harbor off reports none.

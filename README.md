@@ -4001,6 +4001,32 @@ This section is for a block author who gives a cluster its own image registry,
 and for an engineer who changes it. Harbor is that registry. A cluster runs it
 only when its configuration switches it on, and the switch is off by default.
 
+The section uses these terms, each in mitstack's sense:
+
+- mitstack is the platform that runs apps on infrastructure that blocks build.
+  The platform is its control plane, the service that calls each block.
+- A block is a unit of infrastructure an app subscribes to, such as a cluster
+  or a bucket. Its operator is the program the platform calls to build, read
+  and delete it, and a block author writes that operator.
+- talos-cluster-kit, this repository, renders what a Talos cluster runs and
+  builds its servers. block-kit is a separate library a block's operator is
+  built on, which takes the platform's calls and hands them to the block's own
+  code.
+- A block's manifest is the file in which it declares the resources it creates,
+  the inputs a request may set, and its requirements.
+- A requirement is a resource of a given type that the block needs from
+  another block, such as a bucket.
+- A binding pairs a requirement with the resource that meets it. Its outputs
+  are the values the providing block reports about that resource, such as the
+  bucket's name.
+- A subscription is one app's or org's use of a block, and its id names it. Its
+  request is what the platform hands the block on each call: the inputs the
+  subscriber set and the bindings.
+- An observer is the block's code that reads one declared resource when the
+  platform asks, and answers present, absent or unknown, with the resource's
+  outputs. A block reports each resource it creates with an identity, a small
+  map of keys that tells that resource apart from others of its type.
+
 ### What the block hands the kit
 
 A block builds its cluster through `controlplane.Plane`, talos-cluster-kit's
@@ -4020,7 +4046,7 @@ and the block copies them into the struct. The field `LeaseResource` names that
 same requirement, whose bucket key talos-cluster-kit leases. A lease is a key
 the platform hands out for a limited time, here twelve hours, as
 [How each run gets the bucket's key](#how-each-run-gets-the-buckets-key)
-explains:
+explains. Here `plane` is the block's `controlplane.Plane` for the request:
 
 ```go
 plane.Harbor = &components.HarborInputs{
@@ -4043,8 +4069,9 @@ another one. Harbor runs only on
 [a cluster that hosts the platform](#how-a-cluster-that-hosts-the-platform-boots),
 one that runs mitstack's own control plane, because it needs four components
 that run there. Traefik is the web entry point that serves HTTPS traffic, and
-cert-manager gets its certificates. External Secrets writes Kubernetes Secrets
-from a store or a generator, and CloudNativePG runs Postgres clusters. The
+cert-manager gets its certificates. A Secret is the Kubernetes object that
+holds a password or a key. External Secrets writes Secrets from a store or a
+generator, and CloudNativePG runs Postgres clusters. The
 first three come only with [the hosting set](#what-the-hosting-set-runs),
 while every cluster runs CloudNativePG. A nil `Plane.Harbor` renders nothing
 of Harbor.
@@ -4094,6 +4121,10 @@ explains.
 
 ### The Jobs that keep it fresh
 
+A Job is the Kubernetes object that runs a pod until it ends, and a CronJob
+starts a Job on a schedule. Three CronJobs renew Harbor's key and its pull
+account, and check what Harbor serves:
+
 | Job | When | What it does |
 |---|---|---|
 | `mitstack-harbor-bucket-key` | Every six hours | Leases the bucket's key for twelve hours through `components.Lease`, hands it to the registry with its expiry in the annotation `mitstack.dev/lease-expires-at`, and restarts the registry |
@@ -4106,10 +4137,19 @@ report is the record of the cluster's state that it sends the platform, as
 
 ### What runs in each sync
 
+A sync is one pass in which Argo CD brings an Application's objects in line
+with the repository, and the first sync is the install. A hook is an object
+Argo CD creates at a set point of a sync instead of keeping it in step with the
+repository, and its annotation `argocd.argoproj.io/hook` names that point. A
+`Sync` hook runs while Argo CD applies the component's objects, and a
+`PostSync` hook runs once every object reads healthy. A sync wave, the number
+in an object's annotation `argocd.argoproj.io/sync-wave`, orders the objects
+within that: Argo CD applies the lowest wave first and starts the next only
+once every object and hook of the one before is in place and healthy. An
+object with no wave sits in wave 0.
+
 Argo CD runs three more Jobs as hooks in each sync of Harbor's Application,
-`component-harbor`. A hook is an object Argo CD creates at a set point of a
-sync instead of keeping it in step with the repository. The first sync is the
-install. Argo CD deletes each Job once it succeeds.
+`component-harbor`, and deletes each Job once it succeeds.
 
 1. `mitstack-harbor-bucket-key-sync` runs the key Job's own pod before any of
    Harbor's parts starts. It is a `Sync` hook in sync wave -1. The namespace
@@ -4129,11 +4169,18 @@ install. Argo CD deletes each Job once it succeeds.
    twelve hours.
 
 A later sync runs all three again and changes nothing that is in place. The
-key Job's lease asks for no key while the Secret holds one with more than six
-of its twelve hours left, as the Secret's annotation
+key Job's lease asks for no key while the Secret holds one with more than
+eight of its twelve hours left, as the Secret's annotation
 `mitstack.dev/lease-expires-at` records. The Job then writes nothing and
-restarts nothing, and the six-hourly run keeps the key fresh. A key the Job
-does write restarts the registry only when the registry is already deployed.
+restarts nothing. Eight hours is the six between scheduled runs and a margin
+of two, so a key a sync keeps still has more than two hours left when the next
+scheduled run starts and replaces it. The rule holds while the hours to keep
+exceed the run period by the margin and the lease outlasts the hours to keep.
+`components/harbor.go` derives the hours to keep from the run period and the
+margin, and the lease's twelve hours from twice the run period, and the lease
+script `controlplane/scripts/cluster-tokens.sh` refuses hours to keep that are
+not fewer than the lease's. A key the Job does write restarts the registry
+only when the registry is already deployed.
 The pull account Job ends without creating an account while the Secret
 `harbor-pull-account` exists, and `library` is already gone.
 
@@ -4153,7 +4200,8 @@ the version the cluster runs, set out the order this relies on:
 
 A `library` that holds an image fails the library Job, and with it the sync
 operation of `component-harbor`. The Application's retry, set in
-`rollout/application.yaml`, starts the sync again without end, after 30
+`rollout/application.yaml` in this repository, the template every component's
+Application is rendered from, starts the sync again without end, after 30
 seconds at first and doubling to at most five minutes. Each Job carries the
 deletion policy `BeforeHookCreation`, under which "any existing hook resource
 is deleted before the new one is created"
@@ -4211,7 +4259,8 @@ resource only while Harbor is on, and names it to the module in
 `harbor`, an input the block declares in its own manifest, which whoever
 subscribes sets in their request. The block's `Config.Harbor` function, which
 switches Harbor on from the same request, should read that same input, so the
-resource exists exactly while Harbor runs:
+resource exists exactly while Harbor runs. These are the two entries the
+block's manifest adds, beside the resources it already declares:
 
 ```yaml
 resources:
@@ -4219,6 +4268,9 @@ resources:
 provides:
   - registry
 ```
+
+The `resources` entry declares the registry under the name `registry`, and
+`provides` lets another block's requirement of that type bind to it.
 
 The block's manifest also declares the requirement whose binding is Harbor's
 bucket, here `storage.registry-bucket`. The block then passes the module its
@@ -4234,10 +4286,10 @@ requirement. Both types are defined in `operator/robotcluster`, `Config` in
 
 ```go
 var cluster = robotcluster.New(robotcluster.Config{
-	Block:         "hcloud-hrobot-talos-cluster",
-	Boundary:      "mitstack-hcloud-hrobot-talos-cluster",
-	InstallWorker: installWorker, // the operator's own install of the worker image
-	DeclaredSize:  3,             // the manifest lists a node and a gateway in each of three locations
+	Block:         "example-cluster-block",
+	Boundary:      "example-cluster-block-boundary",
+	InstallWorker: installWorker,
+	DeclaredSize:  3,
 	// Harbor runs while the request's input harbor is "true", and nil runs none.
 	Harbor: func(d contract.Desired) (*robotcluster.HarborRequest, error) {
 		if d.Params["harbor"] != "true" {
@@ -4252,12 +4304,34 @@ var cluster = robotcluster.New(robotcluster.Config{
 })
 ```
 
+The first four fields are ones every block on the module sets, as
+[The robot cluster module](#the-robot-cluster-module-for-a-cluster-with-a-robot-worker)
+explains. The names in the snippet mean this:
+
+- `Block` is the block's id, which labels every Cloud resource the module
+  creates.
+- `Boundary` is the text that separates the parts of a Cloud server's start-up
+  data.
+- `installWorker` is the block's own function that writes the worker's disk
+  image onto the Robot server, elided here since it holds no Harbor code.
+- `DeclaredSize` is the one control-plane size the manifest lists servers for,
+  here a node and a gateway in each of three locations.
+- `contract.Desired` is block-kit's type for one request as it reaches the
+  block, holding its subscription id, its inputs and its bindings.
+- `d.Params` holds the request's inputs by name, each as a string.
+
 The module then does two things, so the block writes no Harbor code of its own:
 
-1. A subscribe that runs Harbor reports the registry under that name, with
-   the subscription as its identity. A subscribe with Harbor off reports none.
-2. `Cluster.Observers` holds the registry's observer under that name, so the
-   block hands the map to `handler.Config.Observers` as it is.
+1. A subscribe answers the platform with each resource it created. A
+   subscribe that runs Harbor lists the registry among them under the name in
+   `Config.Registry`, of type `hetzner.container-registry`, with the identity
+   `subscriptionId` set to the subscription's id. A subscribe with Harbor off
+   lists no registry.
+2. `Cluster.Observers` returns the map from each resource name the manifest
+   declares to the observer that reads it, the registry's under the name in
+   `Config.Registry` among them. block-kit's handler reads its field
+   `handler.Config.Observers` to answer the platform's reads of each resource,
+   so the block hands it the map as it is.
 
 The observer reads the registry present only while the cluster reads present,
 which needs Argo CD to hold every object of the release, Harbor's among them.

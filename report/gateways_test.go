@@ -57,6 +57,8 @@ func TestGatewayOf_AnswersAsGatewayAndGatewayReadAtDoForEveryShapeOfReport(t *te
 		`{"gateways":[{"address":"10.0.0.2","passed":true},{"address":"10.0.0.3","probedAt":"yesterday"}]}`,
 		`{"gateways":[{"address":"10.0.0.2","passed":"yes"}]}`,
 		`{"gateways":7}`, `{"madeAt":null}`, `[]`, `null`, `not json`,
+		`{"gateways":[{"address":"10.0.0.2","passed":true,"reason":"r","probedAt":"2026-11-08T10:04:10Z"}],"Gateways":[{"address":"10.0.0.2"}]}`,
+		`{"madeAt":"soon","madeAt":"2026-11-08T10:04:30Z","gateways":[{"address":"10.0.0.2","passed":"yes"}],"gateways":[]}`,
 	} {
 		named, passed, reason := report.Gateway([]byte(body), address, since)
 		want := report.GatewayRead{Named: named, Passed: passed, Reason: reason, At: report.GatewayReadAt([]byte(body), address, received)}

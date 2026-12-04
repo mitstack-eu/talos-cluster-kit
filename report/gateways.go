@@ -1,10 +1,12 @@
 package report
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"time"
 )
 
@@ -53,23 +55,39 @@ type GatewayRead struct {
 // GatewayOf answers as Gateway and GatewayReadAt do from one decode of the whole body, running both on the body cut to
 // the two members they read, or on the body itself when the cut cannot decode it.
 func GatewayOf(body []byte, address netip.Addr, since, received time.Time) GatewayRead {
-	var members struct {
-		MadeAt   json.RawMessage `json:"madeAt"`
-		Gateways json.RawMessage `json:"gateways"`
-	}
+	var members gatewayMembers
 	read := body
 	if json.Unmarshal(body, &members) == nil {
-		read = fmt.Appendf(nil, `{"madeAt":%s,"gateways":%s}`, orNull(members.MadeAt), orNull(members.Gateways))
+		read = members.document()
 	}
 	named, passed, reason := Gateway(read, address, since)
 	return GatewayRead{Named: named, Passed: passed, Reason: reason, At: GatewayReadAt(read, address, received)}
 }
 
-func orNull(member json.RawMessage) []byte {
-	if member == nil {
-		return []byte("null")
+// gatewayMembers holds each copy of the two members the gateway readers read, since a decode applies every copy of a
+// repeated key in turn.
+type gatewayMembers struct {
+	MadeAt   memberCopies `json:"madeAt"`
+	Gateways memberCopies `json:"gateways"`
+}
+
+type memberCopies [][]byte
+
+func (c *memberCopies) UnmarshalJSON(member []byte) error {
+	*c = append(*c, slices.Clone(member))
+	return nil
+}
+
+// document is a report holding only the members' copies, each member's in the order the body gave them.
+func (m gatewayMembers) document() []byte {
+	var members [][]byte
+	for _, c := range m.MadeAt {
+		members = append(members, append([]byte(`"madeAt":`), c...))
 	}
-	return member
+	for _, c := range m.Gateways {
+		members = append(members, append([]byte(`"gateways":`), c...))
+	}
+	return slices.Concat([]byte("{"), bytes.Join(members, []byte(",")), []byte("}"))
 }
 
 // ImageRef is one image reference a report lists: the image as a pod or a pod template names it, and the digest it runs

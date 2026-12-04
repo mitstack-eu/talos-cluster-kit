@@ -48,6 +48,7 @@ type reportReading struct {
 
 // RenderingOf renders and hashes release's files for repository only when no rendering of the same bytes is kept.
 func (k *Cluster) RenderingOf(release rollout.Release, repository string) (*Rendering, error) {
+	k.renders.keys.Add(1)
 	key := renderingKey(release, repository)
 	if r := k.renderings.get(key); r != nil {
 		return r, nil

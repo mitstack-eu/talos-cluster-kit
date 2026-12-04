@@ -449,19 +449,19 @@ func readRelease(ctx context.Context, d contract.Desired, p controlplane.Plane, 
 	if err != nil {
 		return "", "", err
 	}
-	release, err := ReleaseFor(withSnapshots(p, bucket), st, HostsPlatform(d), repo.gh.Repo)
+	held, err := repo.gh.k.releaseOf(ctx, withSnapshots(p, bucket), st, HostsPlatform(d), repo.gh.Repo)
 	if err != nil {
 		return "", "", err
 	}
-	due, err := repo.gh.releaseChanges(ctx, release)
+	due, err := repo.gh.releaseChanges(ctx, held)
 	if err != nil {
 		return "", "", err
 	}
 	if len(due.changes) == 0 {
-		if applied, problem, err = repo.gh.readBack(ctx, d, release); err != nil {
+		if applied, problem, err = repo.gh.readBack(ctx, d, held); err != nil {
 			return "", "", err
 		}
-		r, err := readRollout(ctx, p, st, repo.gh, release, worker)
+		r, err := readRollout(ctx, p, st, repo.gh, held.release, worker)
 		if problem != "" {
 			if err != nil {
 				// stepLeft reads the same rollout and answers its refusal or failure, so the read-back problem stands

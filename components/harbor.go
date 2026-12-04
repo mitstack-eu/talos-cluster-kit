@@ -35,9 +35,10 @@ const (
 	harborKeyMarginHours = 2
 	// harborKeepHours is what a sync's lease needs left on the registry's key to keep it: one run period and the margin.
 	harborKeepHours = harborKeyRunHours + harborKeyMarginHours
-	// harborLeaseHours is twice the period between key runs, so the registry's key outlives one failed run, and exceeds
-	// harborKeepHours, so a sync never replaces a key just leased.
-	harborLeaseHours = 2 * harborKeyRunHours
+	// harborLeaseHours is two run periods and the margin, so after one failed run the registry's key still has the
+	// margin left when the run after it starts, exceeds harborKeepHours, so a sync never replaces a key just leased, and
+	// stays under the day the platform grants a lease at most.
+	harborLeaseHours = 2*harborKeyRunHours + harborKeyMarginHours
 	harborAPI        = "http://harbor-core." + HarborNamespace + ".svc"
 	// harborKeySecret is the Secret in HarborNamespace the registry reads its bucket key from.
 	harborKeySecret = "harbor-bucket-key"

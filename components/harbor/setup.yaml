@@ -327,7 +327,8 @@ subjects:
   name: {{ .KeyJob }}
   namespace: {{ .JobNamespace }}
 ---
-# Every six hours, a key leased for twelve: the registry holds a live key while the next run leases its replacement.
+# One key run each period harborKeyRunHours sets, each leasing a key that outlives two periods, so the registry holds a
+# live key while the next run, or the one after a failed run, leases its replacement.
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -341,7 +342,7 @@ spec:
 {{- template "keyPod" . }}
 ---
 # The key Job's own pod, run in each sync before Harbor's parts, so the registry starts on a key and a fresh Harbor need
-# not wait up to six hours for it.
+# not wait up to a run period for it.
 apiVersion: batch/v1
 kind: Job
 metadata:

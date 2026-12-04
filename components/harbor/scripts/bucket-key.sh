@@ -3,7 +3,7 @@
 # deployed, so it signs with that key.
 # Usage: MITSTACK_BUCKET_KEY_DIR=<dir holding accessKey, secretKey and expiresAt> MITSTACK_HARBOR_NAMESPACE=<namespace>
 #   MITSTACK_HARBOR_KEY_SECRET=<Secret the registry reads> MITSTACK_HARBOR_REGISTRY=<Deployment> bucket-key.sh
-# It exists so Harbor stores its layers with a key that lives twelve hours, replaced every six.
+# It exists so Harbor stores its layers with a leased key that the key CronJob replaces before it lapses.
 set -euo pipefail
 shopt -s inherit_errexit
 

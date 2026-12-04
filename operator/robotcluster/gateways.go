@@ -166,15 +166,14 @@ func (g *GatewayReports) ReadGateway(ctx context.Context, address string, since 
 	if err != nil {
 		return controlplane.GatewayReading{}, fmt.Errorf("the gateway's address %q: %w", address, err)
 	}
-	readAt := report.GatewayReadAt(newest.Body, addr, newest.ReceivedAt)
-	switch named, passed, reason := report.Gateway(newest.Body, addr, since); {
-	case !named && reason != "":
-		return controlplane.GatewayReading{Detail: fmt.Sprintf("the node report received at %s: %s", at, reason)}, nil
-	case !named:
+	switch read := report.GatewayOf(newest.Body, addr, since, newest.ReceivedAt); {
+	case !read.Named && read.Reason != "":
+		return controlplane.GatewayReading{Detail: fmt.Sprintf("the node report received at %s: %s", at, read.Reason)}, nil
+	case !read.Named:
 		return controlplane.GatewayReading{Detail: fmt.Sprintf("the node report received at %s names no gateway at %s", at, address)}, nil
-	case passed:
-		return controlplane.GatewayReading{Read: true, Serving: true, At: readAt, Detail: "the node report received at " + at + " reads its mirror answering"}, nil
+	case read.Passed:
+		return controlplane.GatewayReading{Read: true, Serving: true, At: read.At, Detail: "the node report received at " + at + " reads its mirror answering"}, nil
 	default:
-		return controlplane.GatewayReading{Read: true, At: readAt, Detail: fmt.Sprintf("the node report received at %s reads its mirror not answering: %s", at, reason)}, nil
+		return controlplane.GatewayReading{Read: true, At: read.At, Detail: fmt.Sprintf("the node report received at %s reads its mirror not answering: %s", at, read.Reason)}, nil
 	}
 }

@@ -46,6 +46,29 @@ func TestGateway_ReadsWhetherAReportNamesAReadingOfTheGatewayMadeAfterAGivenTime
 	assert.Contains(t, reason, "the report cannot be read")
 }
 
+func TestGatewayOf_AnswersAsGatewayAndGatewayReadAtDoForEveryShapeOfReport(t *testing.T) {
+	since, received := time.Date(2026, 11, 8, 10, 0, 0, 0, time.UTC), time.Date(2026, 11, 8, 10, 5, 0, 0, time.UTC)
+	address := netip.MustParseAddr("10.0.0.2")
+	for _, body := range []string{
+		`{"madeAt":"2026-11-08T10:04:30Z","nodes":[{"name":"cp1"}],"gateways":[{"address":"10.0.0.2","passed":true}]}`,
+		`{"gateways":[{"address":"10.0.0.2","passed":false,"probedAt":"2026-11-08T10:04:10Z","reason":"closed"}]}`,
+		`{"Gateways":[{"address":"10.0.0.2","passed":true,"probedAt":"2026-11-08T09:59:10Z"}]}`,
+		`{"madeAt":"soon","gateways":[{"address":"10.0.0.2","passed":true}]}`,
+		`{"gateways":[{"address":"10.0.0.2","passed":true},{"address":"10.0.0.3","probedAt":"yesterday"}]}`,
+		`{"gateways":[{"address":"10.0.0.2","passed":"yes"}]}`,
+		`{"gateways":7}`, `{"madeAt":null}`, `[]`, `null`, `not json`,
+		`{"gateways":[{"address":"10.0.0.2","passed":true,"reason":"r","probedAt":"2026-11-08T10:04:10Z"}],"Gateways":[{"address":"10.0.0.2"}]}`,
+		`{"madeAt":"soon","madeAt":"2026-11-08T10:04:30Z","gateways":[{"address":"10.0.0.2","passed":"yes"}],"gateways":[]}`,
+	} {
+		named, passed, reason := report.Gateway([]byte(body), address, since)
+		want := report.GatewayRead{Named: named, Passed: passed, Reason: reason, At: report.GatewayReadAt([]byte(body), address, received)}
+
+		got := report.GatewayOf([]byte(body), address, since, received)
+
+		assert.Equal(t, want, got, "GatewayOf(%s)", body)
+	}
+}
+
 // mirror is a gateway's mirror that answers status on its API root, the path a node's pull starts from.
 func mirror(t *testing.T, status int) *httptest.Server {
 	t.Helper()

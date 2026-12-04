@@ -45,6 +45,9 @@ type Config struct {
 	// Harbor switches Harbor on for a request's cluster, its error refusing the request and nil running none; the module
 	// reads Harbor's bucket from the binding of the requirement it names.
 	Harbor func(d contract.Desired) (*HarborRequest, error)
+	// Registry is the resource the manifest declares Harbor's registry under, which the cluster reports and observes
+	// while Harbor runs; empty declares none.
+	Registry string
 	// GatewayEgressPorts are the TCP ports the gateway forwards to any outside address beside 443; nil forwards 443 alone.
 	GatewayEgressPorts []int
 

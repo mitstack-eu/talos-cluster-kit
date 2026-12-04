@@ -4057,6 +4057,51 @@ twelve.
 Switching Harbor off drops the component, so Argo CD deletes every object it
 holds. The bucket and its layers stay, because the kit never deletes a bucket.
 
+### How a block offers Harbor's registry
+
+A block built on `operator/robotcluster` can offer Harbor to the rest of an
+org as a resource of type `hetzner.container-registry`. The block declares the
+resource only while Harbor is on, and names it to the kit in
+`robotcluster.Config.Registry`:
+
+```yaml
+resources:
+  - {name: registry, type: hetzner.container-registry, when: {input: harbor, values: ["true"]}}
+provides:
+  - registry
+```
+
+```go
+cluster := robotcluster.New(robotcluster.Config{
+	// Block, Boundary, InstallWorker and the other fields as before.
+	Harbor:   harborRequest,
+	Registry: "registry",
+})
+```
+
+The kit then does two things, so the block writes no Harbor code of its own:
+
+1. A subscribe that runs Harbor reports the registry under that name, with
+   the subscription as its identity. A subscribe with Harbor off reports none.
+2. `Cluster.Observers` holds the registry's observer under that name, so the
+   block hands the map to `handler.Config.Observers` as it is.
+
+The observer reads the registry present only while the cluster reads present,
+which needs Argo CD to hold every object of the release, Harbor's among them.
+It reads absent while the request runs no Harbor or the cluster is gone, and
+unknown, naming the cluster's reason, while the cluster reads unknown.
+A present registry gives two outputs.
+
+| Output | Value |
+|---|---|
+| `registryHost` | The host Harbor serves at, from the block's `HarborRequest` |
+| `pullSecret` | `harbor-pull-account`, the Secret in namespace `harbor` that the pull-account Job writes, named by `components.HarborPullSecret` |
+
+The registry's observer and the cluster's share one read of the cluster
+within a validate, so offering the registry adds no call to Hetzner, GitHub
+or the node reports. `registryObserver` and `Cluster.clusterReading` in
+`operator/robotcluster/harbor.go` hold this.
+
 ## Where a claim keeps its data
 
 Every cluster has a default StorageClass, `local-path`, so a claim that names

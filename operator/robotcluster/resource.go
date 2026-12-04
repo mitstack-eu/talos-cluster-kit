@@ -41,6 +41,7 @@ const (
 	TypeDedicatedServer         = "hetzner.dedicated-server"
 	TypeVSwitch                 = "hetzner.vswitch"
 	TypeRobotFirewall           = "hetzner.robot-firewall"
+	TypeContainerRegistry       = "hetzner.container-registry"
 	ParamHostsPlatform          = "hostsPlatform"
 	ParamRobotServer            = "robotServerNumber"
 	ParamSigners                = "signers"

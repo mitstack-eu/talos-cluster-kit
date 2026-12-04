@@ -1,16 +1,23 @@
 package robotcluster
 
 import (
+	"context"
+
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
+	"github.com/mitstack-eu/block-kit/helpers/reqcache"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/operator"
 )
 
 const (
 	refusedHarborRequest = "harbor-request"
 	refusedHarborBucket  = "harbor-bucket-binding"
 	harborBucketUnbound  = "Harbor is switched on and no Harbor bucket is bound, so Harbor has nowhere to store its images"
+	// The outputs of Harbor's registry: the host it serves at, and the Secret its current pull account is written to.
+	outputRegistryHost = "registryHost"
+	outputPullSecret   = "pullSecret"
 )
 
 // HarborRequest switches Harbor on: the DNS name it serves at, and the requirement whose binding is the bucket it
@@ -51,4 +58,58 @@ func (k *Cluster) harborFor(d contract.Desired) (in *components.HarborInputs, un
 	}
 	return &components.HarborInputs{Host: req.Host, Bucket: b.bucket, Region: b.region, Endpoint: b.endpoint,
 		LeaseResource: req.Requirement}, "", nil
+}
+
+// registryCreated reports Harbor's registry while the request runs Harbor and the block declares the registry.
+func (k *Cluster) registryCreated(d contract.Desired) ([]contract.CreatedResource, error) {
+	if k.cfg.Registry == "" {
+		return nil, nil
+	}
+	in, _, err := k.harborFor(d)
+	if in == nil || err != nil {
+		return nil, err
+	}
+	return []contract.CreatedResource{{Name: k.cfg.Registry, Type: TypeContainerRegistry,
+		Identity: map[string]string{"subscriptionId": d.SubscriptionID}}}, nil
+}
+
+// registryObserver reads Harbor's registry present while the cluster stands with Harbor's objects read back from
+// Argo CD, and absent while the request runs no Harbor or the cluster is gone.
+type registryObserver struct {
+	k *Cluster
+}
+
+func (o registryObserver) ObserveResource(ctx context.Context, r contract.ResourceRef) (contract.Observation, error) {
+	in, unbound, err := o.k.harborFor(r.Desired)
+	switch {
+	case err != nil:
+		return operator.Unknown("Harbor's registry cannot be named: " + operator.RefusalDetail(err)), nil
+	case unbound != "":
+		return contract.Observation{State: contract.Absent,
+			StatusDetail: "the request binds no " + unbound + " requirement, so the cluster runs no Harbor and no registry"}, nil
+	case in == nil:
+		return contract.Observation{State: contract.Absent, StatusDetail: "the request switches Harbor off, so the cluster runs no registry"}, nil
+	}
+	cluster, err := o.k.clusterReading(ctx, r.Desired)
+	if err != nil {
+		return contract.Observation{}, err
+	}
+	switch cluster.State {
+	case contract.Absent:
+		return contract.Observation{State: contract.Absent, StatusDetail: "the cluster Harbor runs on is absent: " + cluster.StatusDetail}, nil
+	case contract.Unknown:
+		return operator.Unknown("Harbor's objects are not read as standing, since the cluster reads unknown: " + cluster.StatusDetail), nil
+	}
+	return contract.Observation{State: contract.Present,
+		Outputs:      map[string]string{outputRegistryHost: in.Host, outputPullSecret: components.HarborPullSecret},
+		StatusDetail: "Harbor serves at " + in.Host + ", and Argo CD holds its objects as the cluster's release states them"}, nil
+}
+
+type clusterReadingKey struct{ subscription string }
+
+// clusterReading is the cluster's observe, read once in a call that holds one view, so Harbor's registry shares it.
+func (k *Cluster) clusterReading(ctx context.Context, d contract.Desired) (contract.Observation, error) {
+	return reqcache.Viewed(ctx, clusterReadingKey{d.SubscriptionID}, func() (contract.Observation, error) {
+		return k.observeCluster(ctx, d)
+	})
 }

@@ -21,9 +21,10 @@ const (
 	HarborBucketKeyJob   = "mitstack-harbor-bucket-key"
 	HarborPullAccountJob = "mitstack-harbor-pull-account"
 	HarborCheckJob       = "mitstack-harbor-check"
+	// HarborPullSecret is the Secret in HarborNamespace that the pull-account Job writes Harbor's current pull account to.
+	HarborPullSecret = "harbor-pull-account"
 	// harborLeaseHours is twice the six hours between key runs, so the registry's key outlives one failed run.
 	harborLeaseHours = "12"
-	harborPullSecret = "harbor-pull-account"
 	harborAPI        = "http://harbor-core." + HarborNamespace + ".svc"
 )
 
@@ -151,7 +152,7 @@ func (s Set) Harbor(in *HarborInputs, subscription, toolsImage, platformURL stri
 		"Passwords":     harborPasswords,
 		"Parts":         []string{"core", "jobservice", "portal", "registry"},
 		"API":           harborAPI,
-		"PullSecret":    harborPullSecret,
+		"PullSecret":    HarborPullSecret,
 		"KeyJob":        HarborBucketKeyJob,
 		"PullJob":       HarborPullAccountJob,
 		"CheckJob":      HarborCheckJob,

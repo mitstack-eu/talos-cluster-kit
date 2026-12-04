@@ -143,13 +143,13 @@ func TestHarbor_EverySecretHarborReadsIsMadeInTheClusterSoTheRenderHoldsNoValue(
 	assert.Equal(t, "harbor-token", testutil.Field(t, testutil.Named(t, docs, "Certificate", "harbor-token"), "spec", "secretName"))
 }
 
-// The storage lease nearing its end: a run every six hours writes a key leased for twelve, so Harbor writes with the
-// new key before the old one lapses.
-func TestHarbor_StoresLayersInTheBucketWithAKeyLeasedForTwelveHoursAndReplacedEverySixHours(t *testing.T) {
+// The storage lease nearing its end: a run every six hours writes a key leased for fourteen, so Harbor writes with the
+// new key before the old one lapses, even when one run fails.
+func TestHarbor_StoresLayersInTheBucketWithAKeyLeasedForFourteenHoursAndReplacedEverySixHours(t *testing.T) {
 	in := harborInputs()
 	docs := harborDocs(t, in)
 	lease, err := components.Lease{Image: testutil.ToolsImage, PlatformURL: snapshotPlatform, Resource: harborLease, Mode: "bucket-lease",
-		Env: map[string]string{"LEASE_HOURS": "12", "LEASE_KEY_DIR": snapshotKeyDir}, Mounts: map[string]string{"bucket-key": snapshotKeyDir}}.Container()
+		Env: map[string]string{"LEASE_HOURS": "14", "LEASE_KEY_DIR": snapshotKeyDir}, Mounts: map[string]string{"bucket-key": snapshotKeyDir}}.Container()
 	require.NoError(t, err)
 
 	config := testutil.Field(t, testutil.Named(t, docs, "ConfigMap", "harbor-registry"), "data", "config.yml").(string)
@@ -212,9 +212,9 @@ func TestHarbor_EachSyncLeasesTheKeyBeforeTheRegistryStartsThenDeletesLibraryAnd
 	assert.Equal(t, false, testutil.Field(t, library, "automountServiceAccountToken"), "deleting library calls Harbor alone")
 }
 
-// A sync, then the scheduled run: a sync keeps only a key with more hours left than the run period plus two, so the
-// key the next run finds still has two hours or more left, and a newly leased key is never one a sync replaces.
-func TestHarbor_ASyncKeepsOnlyAKeyThatOutlivesTheNextScheduledRunByTwoHours(t *testing.T) {
+// A sync, then the scheduled runs: a sync keeps only a key with more hours left than the run period plus two, a fresh
+// key outlives one failed run by two hours, and a newly leased key is never one a sync replaces.
+func TestHarbor_ASyncKeepsOnlyAKeyThatOutlivesTheNextScheduledRunByTwoHoursAndAKeyOutlivesOneFailedRun(t *testing.T) {
 	docs := harborDocs(t, harborInputs())
 	hours := func(text string) int {
 		n, err := strconv.Atoi(strings.TrimPrefix(text, "*/"))
@@ -226,8 +226,9 @@ func TestHarbor_ASyncKeepsOnlyAKeyThatOutlivesTheNextScheduledRunByTwoHours(t *t
 
 	keep, leased := hours(env["LEASE_KEY_KEEP_HOURS"]), hours(env["LEASE_HOURS"])
 	assert.GreaterOrEqual(t, keep-period, 2, "the hours a kept key has left, at least, when the next scheduled run starts")
-	assert.Greater(t, leased-period, 2, "the hours a fresh key has left when the next scheduled run starts")
+	assert.GreaterOrEqual(t, leased-2*period, 2, "the hours a fresh key has left when the run after one failed run starts")
 	assert.Greater(t, leased, keep, "a sync keeps a key just leased")
+	assert.Less(t, leased, 24, "the platform refuses a lease whose expiry lies more than a day ahead")
 }
 
 // No setting keeps Harbor from creating library public, so the only project anyone may create is the admin's, and the

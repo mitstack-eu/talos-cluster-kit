@@ -826,21 +826,17 @@ func TestClusterTokens_EnrolWritesEachSecretAgainUntilItLandsOrItsRetryWindowEnd
 		failures int
 		lands    bool
 		calls    int
-		slow     time.Duration
+		answerAt string
 	}{
-		{"an API server that fails the write once", 1, true, 2, 0},
-		{"an API server that fails every write in the window", 100, false, 2, 0},
-		{"a write failed once after the platform answered six seconds late, since the window counts from the answer", 1, true, 2, 6 * time.Second},
+		{"an API server that fails the write once", 1, true, 2, "0"},
+		{"an API server that fails every write in the window", 100, false, 2, "0"},
+		{"a write failed once after the platform answered six seconds into the run, since the window counts from the answer", 1, true, 2, "6"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			failures := tc.failures
 			var contentTypes, managers []string
 			srv, seen := platformServing(t, http.StatusOK, enrolmentAnswer, map[string]http.HandlerFunc{
-				"POST /v1/cluster-enrolments": func(w http.ResponseWriter, _ *http.Request) {
-					time.Sleep(tc.slow)
-					_ = json.NewEncoder(w).Encode(enrolmentAnswer)
-				},
 				notifications: func(w http.ResponseWriter, r *http.Request) {
 					contentTypes = append(contentTypes, r.Header.Get("Content-Type"))
 					managers = append(managers, r.URL.Query().Get("fieldManager")+" force="+r.URL.Query().Get("force"))
@@ -855,7 +851,8 @@ func TestClusterTokens_EnrolWritesEachSecretAgainUntilItLandsOrItsRetryWindowEnd
 				},
 			})
 
-			run := runClusterTokens(t, srv, "enrol", "enrolment-token", "LEASE_RETRY_SECONDS=20")
+			// Bash starts its SECONDS clock at the value the environment gives, which stands in for a slow answer.
+			run := runClusterTokens(t, srv, "enrol", "enrolment-token", "LEASE_RETRY_SECONDS=20", "SECONDS="+tc.answerAt)
 
 			assert.Equal(t, tc.calls, callsOf(*seen, notifications),
 				"the writes a window of 20 seconds holds: the first, one more a pause of 15 later, and no third 30 seconds in")

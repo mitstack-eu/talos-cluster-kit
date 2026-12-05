@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -436,6 +437,25 @@ func TestAutoscaler_AnOrderHetznerRefusesReadsUnhealthyNamingHetznersCodeAndTheN
 			assert.Contains(t, obs.Unhealthy.Detail, "Hetzner refused the autoscaler's order for the node group "+group+" with "+tc.code)
 		})
 	}
+}
+
+func TestAutoscaler_RefusedOrdersForTwoGroupsNameBothAndALongMessageIsCutBetweenCharacters(t *testing.T) {
+	t.Parallel()
+	e := settledAutoscaled(t)
+	first, second := e.Plane().Name("burst-cpx32-fsn1"), e.Plane().Name("burst-cpx32-nbg1")
+	r := e.Report()
+	r["autoscalerStatus"] = strings.Replace(backingOff(first, "resource_limit_exceeded"), "refused (", strings.Repeat("€", 300)+" refused (", 1) +
+		strings.TrimPrefix(backingOff(second, "resource_unavailable"), "autoscalerStatus: Running\nnodeGroups:\n")
+	e.Now = e.Now.Add(time.Minute)
+	e.SendReport(r)
+
+	obs := e.Observe()
+
+	require.NotNil(t, obs.Unhealthy, "two refused orders: %s", obs.StatusDetail)
+	assert.Equal(t, "the project's server limit is reached", obs.Unhealthy.Cause, "the first refused group's code names the cause")
+	assert.True(t, utf8.ValidString(obs.Unhealthy.Detail), "the detail holds no half of a character: %q", obs.Unhealthy.Detail)
+	assert.Contains(t, obs.Unhealthy.Detail, "Hetzner refused the autoscaler's order for the node group "+first+" with resource_limit_exceeded")
+	assert.Contains(t, obs.Unhealthy.Detail, second+" with resource_unavailable", "a second group in backoff is named too")
 }
 
 func TestAutoscaler_ANodeObjectWhoseServerIsGoneCountsNeitherInThePoolsSizeNorTowardItsMaximum(t *testing.T) {

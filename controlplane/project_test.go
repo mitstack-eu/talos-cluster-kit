@@ -136,22 +136,29 @@ func (c *orderingCloud) DeleteServer(ctx context.Context, id int64) error {
 	return c.Fake.DeleteServer(ctx, id)
 }
 
-func TestDelete_WithTheAutoscalerOnStopsItFirstAndLeavesAServerWithoutTheClustersLabel(t *testing.T) {
+func TestDelete_StopsTheAutoscalerFirstEvenOnceItsPoolIsGoneAndLeavesAServerWithoutTheClustersLabel(t *testing.T) {
 	t.Parallel()
-	p, fake := projectPlane(t)
-	cloud := &orderingCloud{Fake: fake, plane: &p}
-	p.API = cloud
-	putServer(fake, "shop-sub-0123-steady-fsn1-1", p.Labels(controlplane.RoleCloudWorker))
-	putServer(fake, "shop-sub-0123-node-fsn1", p.Labels(controlplane.RoleNode))
-	putServer(fake, "shop-sub-0123-steady-fsn1-2", p.Labels(controlplane.RoleCloudWorker))
-	foreign := putServer(fake, "ci-box", map[string]string{"team": "ops"})
+	for name, pool := range map[string]bool{"with the autoscaler's pool": true, "once the switch is off or the pool's maximum reads 0": false} {
+		t.Run(name, func(t *testing.T) {
+			p, fake := projectPlane(t)
+			if !pool {
+				p.Autoscaler = nil
+			}
+			cloud := &orderingCloud{Fake: fake, plane: &p}
+			p.API = cloud
+			putServer(fake, "shop-sub-0123-steady-fsn1-1", p.Labels(controlplane.RoleCloudWorker))
+			putServer(fake, "shop-sub-0123-node-fsn1", p.Labels(controlplane.RoleNode))
+			putServer(fake, "shop-sub-0123-steady-fsn1-2", p.Labels(controlplane.RoleCloudWorker))
+			foreign := putServer(fake, "ci-box", map[string]string{"team": "ops"})
 
-	err := p.Delete(context.Background())
+			err := p.Delete(context.Background())
 
-	require.NoError(t, err)
-	require.NotEmpty(t, cloud.deleted)
-	assert.Equal(t, string(controlplane.RoleNode), cloud.deleted[0], "the control-plane server, which runs the autoscaler, goes first")
-	assert.Empty(t, fake.Selected(t, p.Selector()), "no server carrying the cluster's labels outlives the removal")
-	_, kept := fake.Servers[foreign.ID]
-	assert.True(t, kept, "a server without the cluster's labels stays")
+			require.NoError(t, err)
+			require.NotEmpty(t, cloud.deleted)
+			assert.Equal(t, string(controlplane.RoleNode), cloud.deleted[0], "the control-plane server, which may still run the autoscaler, goes first")
+			assert.Empty(t, fake.Selected(t, p.Selector()), "no server carrying the cluster's labels outlives the removal")
+			_, kept := fake.Servers[foreign.ID]
+			assert.True(t, kept, "a server without the cluster's labels stays")
+		})
+	}
 }

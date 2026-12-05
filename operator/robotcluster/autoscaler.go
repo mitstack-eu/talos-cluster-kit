@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
@@ -211,6 +212,17 @@ func autoscalerSize(ctx context.Context, p controlplane.Plane, st controlplane.S
 // maxRefusalMessage bounds the autoscaler's message a health detail quotes.
 const maxRefusalMessage = 512
 
+// cutBetweenCharacters is s cut to at most n bytes at the start of a character.
+func cutBetweenCharacters(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
 // autoscalerHold names the health cause of a node group whose order Hetzner refused, by the error code it answered, or
 // of a pool the autoscaler holds at its maximum while the newest node report reads pods the scheduler finds no node for.
 func autoscalerHold(ctx context.Context, p controlplane.Plane, st controlplane.State, reports *GatewayReports) (cause, detail string, err error) {
@@ -224,12 +236,12 @@ func autoscalerHold(ctx context.Context, p controlplane.Plane, st controlplane.S
 	}
 	if len(refusals) > 0 {
 		r := refusals[0]
-		message := r.Message
-		if len(message) > maxRefusalMessage {
-			message = message[:maxRefusalMessage]
+		detail := fmt.Sprintf("Hetzner refused the autoscaler's order for the node group %s with %s, by the node report read at %s: %s",
+			r.Group, r.Code, newest.At.UTC().Format(time.RFC3339), cutBetweenCharacters(r.Message, maxRefusalMessage))
+		for _, other := range refusals[1:] {
+			detail += fmt.Sprintf("; and for the node group %s with %s", other.Group, other.Code)
 		}
-		return scaling.RefusedOrderCause(r.Code), fmt.Sprintf("Hetzner refused the autoscaler's order for the node group %s with %s, by the node report read at %s: %s",
-			r.Group, r.Code, newest.At.UTC().Format(time.RFC3339), message), nil
+		return scaling.RefusedOrderCause(r.Code), detail, nil
 	}
 	count, err := autoscaledWorkers(p, st, *newest)
 	if err != nil || count < p.Autoscaler.Max {

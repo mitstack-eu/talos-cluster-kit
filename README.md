@@ -7192,7 +7192,9 @@ otherwise acts on the pool only in these cases:
    unhealthy. `scaling.RefusedOrderCause` maps Hetzner's error code to the
    cause, and the detail names the code and the node group, as in "Hetzner
    refused the autoscaler's order for the node group ... with
-   resource_limit_exceeded". Otherwise a pool the newest report reads at its
+   resource_limit_exceeded". When several groups are in backoff, the first
+   group's code sets the cause and the detail names every group with its
+   code. Otherwise a pool the newest report reads at its
    maximum while pods wait for a node reads unhealthy with
    `scaling.CauseAtMaximum`.
 4. **The alert.** The `RunnerPoolFull` rule in
@@ -7203,7 +7205,8 @@ otherwise acts on the pool only in these cases:
 5. **The removal.** `controlplane.Plane.Delete` first deletes the
    control-plane servers the autoscaler runs on, then every server carrying
    the cluster's labels, so no server the autoscaler orders outlives the
-   cluster.
+   cluster. It does so for every cluster, the switch on or off, because a
+   cluster may still run the autoscaler of its last release.
 
 ## How a release is versioned
 

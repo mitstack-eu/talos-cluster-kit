@@ -43,7 +43,7 @@ server_of() {
 }
 
 label_joined() {
-  local node provider taints found group zone kind id burst
+  local node provider taints held found group zone kind id burst
   while IFS='|' read -r node provider taints; do
     [ -n "$node" ] || continue
     case " $taints " in *" $STARTUP_TAINT "*) ;; *) continue ;; esac
@@ -52,9 +52,9 @@ label_joined() {
       continue
     fi
     IFS='=' read -r group zone kind <<<"$found"
-    taints=$(kubectl get node "$node" --ignore-not-found --output 'jsonpath={.spec.taints[*].key}') ||
+    held=$(kubectl get node "$node" --ignore-not-found --output 'jsonpath={.spec.taints[*].key}') ||
       { echo "label-joined: cannot read the taints of $node, so it keeps the taint $STARTUP_TAINT until the next start" >&2; exit 1; }
-    case " $taints " in *" $STARTUP_TAINT "*) ;; *) continue ;; esac
+    case " $held " in *" $STARTUP_TAINT "*) ;; *) continue ;; esac
     if [ -z "$provider" ]; then
       id=$(server_of "$node" "$group") ||
         { echo "label-joined: cannot read the server named $node from Hetzner, so it keeps the taint $STARTUP_TAINT until the next start" >&2; exit 1; }

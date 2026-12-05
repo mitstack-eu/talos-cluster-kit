@@ -73,9 +73,11 @@ const (
 	lookup       = "GET https://api.hetzner.cloud/v1/servers?name=" + steadyNode
 	serverList   = "GET https://api.hetzner.cloud/v1/servers?label_selector=mitstack.dev%2Frole%3Dcloud-worker&per_page=50"
 	nodesRead    = "kubectl get nodes --output json"
-	setID        = `kubectl patch node ` + steadyNode + ` --type=merge --patch {"spec":{"providerID":"hcloud://7001"}}`
+	created      = "2026-12-05T16:34:53+00:00"
 	readTaints   = "kubectl get node %s --ignore-not-found --output jsonpath={.spec.taints[*].key}"
 	runnerPod    = `{"items":[{"metadata":{"namespace":"runners","name":"runner-small-1","ownerReferences":[{"kind":"EphemeralRunner","controller":true}]},"status":{"phase":"Running"}}]}`
+	setID        = `kubectl patch node ` + steadyNode + ` --type=merge --field-manager=` + components.TopologyFieldManager +
+		` --patch {"metadata":{"annotations":{"mitstack.dev/server-created":"` + created + `"}},"spec":{"providerID":"hcloud://7001"}}`
 )
 
 // runWorkerScript runs script as the named container of the autoscaler's Deployment runs it, with the container's
@@ -139,9 +141,9 @@ func untaint(node string) string {
 	return "kubectl taint node " + node + " " + components.AutoscalerStartupTaint + ":NoSchedule-"
 }
 
-// server is one Cloud worker as Hetzner lists it, named node, of group and booted from image.
+// server is one Cloud worker as Hetzner lists it, named node, of group, booted from image and created at created.
 func server(id int, node, group string, image int) string {
-	return fmt.Sprintf(`{"id":%d,"name":%q,"image":{"id":%d},"labels":{"hcloud/node-group":%q,"mitstack.dev/role":"cloud-worker"}}`, id, node, image, group)
+	return fmt.Sprintf(`{"id":%d,"name":%q,"created":%q,"image":{"id":%d},"labels":{"hcloud/node-group":%q,"mitstack.dev/role":"cloud-worker"}}`, id, node, created, image, group)
 }
 
 func servers(next string, list ...string) string {
@@ -163,7 +165,7 @@ func busyRead(node string) string {
 	return "kubectl get pods --all-namespaces --field-selector spec.nodeName=" + node + " --output json"
 }
 
-func TestLabelJoined_GivesEachTaintedWorkerItsServersProviderIDThenLabelsItByItsGroupThenLiftsTheTaint(t *testing.T) {
+func TestLabelJoined_GivesEachTaintedWorkerItsServersProviderIDAndCreatedTimeInOnePatchThenLabelsItByItsGroupThenLiftsTheTaint(t *testing.T) {
 	watched := steadyNode + "||" + components.AutoscalerStartupTaint + "\n" + steadyNode + "|hcloud://7001|" + components.AutoscalerStartupTaint + "\n" +
 		"shop-sub-0123-burst-cpx32-nbg1-77c1|hcloud://4242|node.kubernetes.io/not-ready " + components.AutoscalerStartupTaint + "\n" +
 		"shop-sub-0123-node-fsn1||node-role.kubernetes.io/control-plane\n" +
@@ -192,6 +194,7 @@ func TestLabelJoined_KeepsTheTaintOnAWorkerItCannotMatchToAServerOfItsGroupGiveI
 	}{
 		"no server is named for it":                               {tainted, []string{`FAKE_SERVERS={"servers":[]}`}, noServer, []string{watchCall, fmt.Sprintf(readTaints, steadyNode), lookup, watchCall}},
 		"the server named is another group's":                     {tainted, []string{"FAKE_SERVERS=" + servers("null", server(7001, steadyNode, "shop-sub-0123-steady-nbg1", currentImage))}, noServer, []string{watchCall, fmt.Sprintf(readTaints, steadyNode), lookup, watchCall}},
+		"two servers of its group carry its name":                 {tainted, []string{"FAKE_SERVERS=" + servers("null", server(7001, steadyNode, "shop-sub-0123-steady-fsn1", currentImage), server(7002, steadyNode, "shop-sub-0123-steady-fsn1", currentImage))}, noServer, []string{watchCall, fmt.Sprintf(readTaints, steadyNode), lookup, watchCall}},
 		"the server named carries no label":                       {tainted, []string{`FAKE_SERVERS={"servers":[{"id":7001,"name":"` + steadyNode + `","labels":{}}]}`}, noServer, []string{watchCall, fmt.Sprintf(readTaints, steadyNode), lookup, watchCall}},
 		"Hetzner cannot be read, so the labeller starts again":    {tainted, []string{"FAKE_CURL_EXIT=22"}, "cannot read the server named " + steadyNode + " from Hetzner", []string{watchCall, fmt.Sprintf(readTaints, steadyNode), lookup}},
 		"its taints cannot be read, so the labeller starts again": {tainted, []string{"FAKE_READ_EXIT=1"}, "cannot read the taints of " + steadyNode, []string{watchCall, fmt.Sprintf(readTaints, steadyNode)}},

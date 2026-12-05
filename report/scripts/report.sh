@@ -1332,7 +1332,8 @@ body() {
         zoneLabelManagers: zone_label_managers,
         taints: [.spec.taints[]? | {key, value: (.value // null), effect}],
         unschedulable: (.spec.unschedulable // false),
-        machineConfig: (.metadata.annotations["mitstack.dev/machine-config"] // null)
+        machineConfig: (.metadata.annotations["mitstack.dev/machine-config"] // null),
+        serverCreatedAt: (.metadata.annotations["mitstack.dev/server-created"] // null)
       }],
       etcd: etcd,
       systemVolumes: beside($volumes_status; $volumes_err;

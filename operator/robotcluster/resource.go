@@ -351,7 +351,7 @@ func (c convergence) refusal(ctx context.Context) error {
 		return err
 	}
 	if c.plane.Autoscaler != nil {
-		return nil
+		return c.autoscalerTypeRefusal(ctx)
 	}
 	return c.poolRefusal(ctx)
 }

@@ -40,7 +40,6 @@ const (
 	// AutoscalerImage matches the cluster's Kubernetes minor, as the autoscaler supports no other.
 	AutoscalerImage = "registry.k8s.io/autoscaling/cluster-autoscaler:v1.37.0@sha256:bad6629616b9544dc5e358ee030f6d1d4047192e484d2e15bffb0c9fcd90b949"
 
-	autoscalerLabeller   = AutoscalerName + "-labeller"
 	autoscalerConfig     = AutoscalerName + "-config"
 	autoscalerPriorities = AutoscalerName + "-priority-expander"
 	autoscalerConfigDir  = "/etc/cluster-autoscaler"
@@ -285,8 +284,9 @@ func (in AutoscalerInputs) documents(toolsImage string) ([]byte, error) {
 		"--scale-down-unneeded-time="+strconv.Itoa(in.Pool.IdleMinutes)+"m",
 		"--startup-taint="+AutoscalerStartupTaint,
 	)
+	token := map[string]any{"name": "HCLOUD_TOKEN", "valueFrom": map[string]any{"secretKeyRef": map[string]any{"name": AutoscalerSecret, "key": AutoscalerTokenItem}}}
 	env := []map[string]any{
-		{"name": "HCLOUD_TOKEN", "valueFrom": map[string]any{"secretKeyRef": map[string]any{"name": AutoscalerSecret, "key": AutoscalerTokenItem}}},
+		token,
 		{"name": "HCLOUD_CLUSTER_CONFIG_FILE", "value": autoscalerConfigDir + "/" + autoscalerConfigFile},
 		{"name": "HCLOUD_NETWORK", "value": in.Network},
 		{"name": "HCLOUD_FIREWALL", "value": in.Firewall},
@@ -308,26 +308,23 @@ func (in AutoscalerInputs) documents(toolsImage string) ([]byte, error) {
 			"data": map[string]string{autoscalerConfigFile: string(configJSON)}},
 		{"apiVersion": "v1", "kind": "ConfigMap", "metadata": autoscalerMeta(autoscalerPriorities, AutoscalerNamespace),
 			"data": map[string]string{"priorities": string(prioritiesYAML)}},
-		onControlPlane(AutoscalerName, map[string]any{
+		// The labeller shares the autoscaler's pod and service account, since it reads a joined worker's server with the
+		// same token, which no second account may hold.
+		onControlPlane(AutoscalerName, []map[string]any{{
 			"name": AutoscalerName, "image": AutoscalerImage, "command": []string{"/cluster-autoscaler"}, "args": args, "env": env,
 			"volumeMounts": []map[string]any{{"name": "config", "mountPath": autoscalerConfigDir, "readOnly": true}},
 			"resources":    autoscalerResources("100m", "300Mi", "600Mi"),
-		}, []map[string]any{{"name": "config", "configMap": map[string]any{"name": autoscalerConfig}}}),
-		autoscalerAccount(autoscalerLabeller),
-		{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole", "metadata": autoscalerMeta(autoscalerLabeller, ""), "rules": []map[string]any{
-			{"apiGroups": []string{""}, "resources": []string{"nodes"}, "verbs": []string{"get", "list", "watch", "patch"}},
-		}},
-		autoscalerBinding("ClusterRoleBinding", autoscalerLabeller, ""),
-		onControlPlane(autoscalerLabeller, map[string]any{
+		}, {
 			"name": "labeller", "image": toolsImage, "command": []string{"bash", tools.ScriptDir + "/label-joined.sh"},
 			"env": []map[string]any{
+				token,
 				{"name": "STARTUP_TAINT", "value": AutoscalerStartupTaint},
 				{"name": "TOPOLOGY_REGION", "value": in.Region},
 				{"name": "TOPOLOGY_FIELD_MANAGER", "value": TopologyFieldManager},
 				{"name": "NODE_GROUPS", "value": strings.Join(pairs, " ")},
 			},
 			"resources": autoscalerResources("10m", "32Mi", "64Mi"),
-		}, nil),
+		}}, []map[string]any{{"name": "config", "configMap": map[string]any{"name": autoscalerConfig}}}),
 	}
 	var out bytes.Buffer
 	enc := yaml.NewEncoder(&out)
@@ -342,13 +339,14 @@ func (in AutoscalerInputs) documents(toolsImage string) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// autoscalerClusterRules are the upstream Hetzner example's, which grant no Secret.
+// autoscalerClusterRules are the upstream Hetzner example's, which grant no Secret, with the patch the labeller sets a
+// node's provider ID and labels with.
 var autoscalerClusterRules = []map[string]any{
 	{"apiGroups": []string{""}, "resources": []string{"events", "endpoints"}, "verbs": []string{"create", "patch"}},
 	{"apiGroups": []string{""}, "resources": []string{"pods/eviction"}, "verbs": []string{"create"}},
 	{"apiGroups": []string{""}, "resources": []string{"pods/status"}, "verbs": []string{"update"}},
 	{"apiGroups": []string{""}, "resources": []string{"endpoints"}, "resourceNames": []string{AutoscalerName}, "verbs": []string{"get", "update"}},
-	{"apiGroups": []string{""}, "resources": []string{"nodes"}, "verbs": []string{"watch", "list", "get", "update"}},
+	{"apiGroups": []string{""}, "resources": []string{"nodes"}, "verbs": []string{"watch", "list", "get", "update", "patch"}},
 	{"apiGroups": []string{""}, "resources": []string{"namespaces", "pods", "services", "replicationcontrollers", "persistentvolumeclaims", "persistentvolumes"},
 		"verbs": []string{"watch", "list", "get"}},
 	{"apiGroups": []string{"apps"}, "resources": []string{"statefulsets", "replicasets", "daemonsets"}, "verbs": []string{"watch", "list", "get"}},
@@ -387,17 +385,19 @@ func autoscalerResources(cpu, memory, memoryLimit string) map[string]any {
 	return map[string]any{"requests": map[string]string{"cpu": cpu, "memory": memory}, "limits": map[string]string{"memory": memoryLimit}}
 }
 
-// deployment runs container as one replica on a control-plane node, as name's service account.
-func onControlPlane(name string, container map[string]any, volumes []map[string]any) map[string]any {
-	container["securityContext"] = map[string]any{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "runAsNonRoot": true,
-		"runAsUser": 65532, "capabilities": map[string]any{"drop": []string{"ALL"}}}
+// onControlPlane runs containers as one replica on a control-plane node, as name's service account.
+func onControlPlane(name string, containers []map[string]any, volumes []map[string]any) map[string]any {
+	for _, container := range containers {
+		container["securityContext"] = map[string]any{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "runAsNonRoot": true,
+			"runAsUser": 65532, "capabilities": map[string]any{"drop": []string{"ALL"}}}
+	}
 	pod := map[string]any{
 		"serviceAccountName": name,
 		"priorityClassName":  "system-cluster-critical",
 		"nodeSelector":       map[string]string{controlPlaneRole: ""},
 		"tolerations":        []map[string]any{{"key": controlPlaneRole, "operator": "Exists", "effect": "NoSchedule"}},
 		"securityContext":    map[string]any{"seccompProfile": map[string]string{"type": "RuntimeDefault"}},
-		"containers":         []map[string]any{container},
+		"containers":         containers,
 	}
 	if volumes != nil {
 		pod["volumes"] = volumes

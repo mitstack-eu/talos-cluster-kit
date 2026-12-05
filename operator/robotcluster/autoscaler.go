@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mitstack-eu/block-kit/contract"
+	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/pools"
@@ -47,6 +48,45 @@ func (c convergence) projectRefusal(ctx context.Context) error {
 		return err
 	}
 	return refusal(c.plane.GuardProject(listing))
+}
+
+// autoscalerTypeRefusal refuses before any change a pool type whose disk cannot hold the worker image, as Hetzner would
+// refuse every server the autoscaler ordered of it; an image still being built is judged once it stands.
+func (c convergence) autoscalerTypeRefusal(ctx context.Context) error {
+	image, ok := c.state.WorkerSnapshot()
+	if !ok || image.Status != controlplane.SnapshotAvailable {
+		return nil
+	}
+	orderable := &controlplane.OrderableTypes{API: c.plane.API}
+	var small []string
+	for _, name := range c.plane.Autoscaler.ServerTypes {
+		for _, loc := range c.plane.Autoscaler.Locations {
+			offered, err := orderable.Offered(ctx, loc)
+			if err != nil {
+				return err
+			}
+			if t, sold := controlplane.TypeNamed(offered, name); sold {
+				if t.DiskGB < image.DiskGB {
+					small = append(small, fmt.Sprintf("%s has %s %g GB disk", name, article(t.DiskGB), t.DiskGB))
+				}
+				break
+			}
+		}
+	}
+	if len(small) == 0 {
+		return nil
+	}
+	return handler.Refuse("server-type-too-small",
+		"the autoscaler's server type %s, smaller than the worker image's %g GB, so Hetzner would boot no server of it and nothing was changed; list only types whose disk holds %g GB",
+		strings.Join(small, " and "), image.DiskGB, image.DiskGB)
+}
+
+// article is the indefinite article before the spoken number n.
+func article(n float64) string {
+	if strings.HasPrefix(fmt.Sprint(n), "8") {
+		return "an"
+	}
+	return "a"
 }
 
 // retireStep records the retirement of the first Cloud worker, by name, that the autoscaler does not keep: one on an

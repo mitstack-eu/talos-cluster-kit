@@ -1,0 +1,263 @@
+package topology_test
+
+// The autoscaler's labeller readies each worker it orders before the worker takes a pod, and its retirer empties and deletes each worker on an old image or of no group, one at a time once its jobs finish.
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/testutil"
+	"github.com/mitstack-eu/talos-cluster-kit/tools"
+)
+
+// workerKubectl answers the first node watch with FAKE_WATCHED, one "<node>|<provider ID>|<taint keys>" line per event,
+// and ends later watches; answers a node read with FAKE_NODES less each node deleted, and the first pod read on a node
+// with FAKE_BUSY; and fails a patch, a label or a drain with FAKE_PATCH_EXIT, FAKE_LABEL_EXIT or FAKE_DRAIN_EXIT.
+const workerKubectl = `
+touch "$HOME/gone-nodes"
+case "$*" in
+  "get nodes --watch --output jsonpath="*)
+    if [ ! -e "$HOME/watched" ]; then : > "$HOME/watched"; printf '%s' "$FAKE_WATCHED"; exit 0; fi
+    exit 1 ;;
+  "get nodes --watch-only --output name") exit 1 ;;
+  "get nodes --output json")
+    printf '%s' "$FAKE_NODES" | jq -c --rawfile gone "$HOME/gone-nodes" \
+      '.items |= map(select(.metadata.name as $n | ($gone | split("\n") | index($n)) == null))' ;;
+  "get pods --all-namespaces --field-selector spec.nodeName="*" --output json")
+    if [ -e "$HOME/busy-read" ] || [ -z "${FAKE_BUSY-}" ]; then echo '{"items":[]}'; else : > "$HOME/busy-read"; printf '%s' "$FAKE_BUSY"; fi ;;
+  "get pods --all-namespaces --field-selector spec.nodeName="*" --watch-only --output name") echo pod/runners/runner-small-1 ;;
+  "patch node "*) exit "${FAKE_PATCH_EXIT:-0}" ;;
+  "label node "*) exit "${FAKE_LABEL_EXIT:-0}" ;;
+  "taint node "*|"cordon "*) ;;
+  "drain "*) exit "${FAKE_DRAIN_EXIT:-0}" ;;
+  "delete node "*" --ignore-not-found") printf '%s\n' "$3" >> "$HOME/gone-nodes" ;;
+  *) exit 1 ;;
+esac
+`
+
+// workerCurl records the headers curl's config named, fails every call with FAKE_CURL_EXIT, answers a deletion with the
+// status FAKE_DELETE_STATUS and any other call with FAKE_SERVERS less each server deleted.
+const workerCurl = `
+for arg in "$@"; do
+  case "$arg" in /dev/fd/*|/proc/*) cat "$arg" >> "$HOME/curl-config" ;; esac
+done
+[ "${FAKE_CURL_EXIT:-0}" = 0 ] || exit "$FAKE_CURL_EXIT"
+touch "$HOME/gone-servers"
+case " $* " in
+  *" --request DELETE "*)
+    url=${*: -1}
+    printf '%s\n' "${url##*/}" >> "$HOME/gone-servers"
+    printf '%s' "${FAKE_DELETE_STATUS:-200}" ;;
+  *) printf '%s' "$FAKE_SERVERS" | jq -c --rawfile gone "$HOME/gone-servers" \
+      '.servers |= map(select((.id | tostring) as $i | ($gone | split("\n") | index($i)) == null))' ;;
+esac
+`
+
+const (
+	hetznerToken = "hetzner-connection-token-0123456789abcdef"
+	currentImage = 4242
+	steadyNode   = "shop-sub-0123-steady-fsn1-5f2a"
+	burstNode    = "shop-sub-0123-burst-cpx32-fsn1-77c1"
+	droppedNode  = "shop-sub-0123-burst-cpx22-fsn1-9b0e"
+	watchCall    = `kubectl get nodes --watch --output jsonpath={.metadata.name}{"|"}{.spec.providerID}{"|"}{.spec.taints[*].key}{"\n"}`
+	lookup       = "GET https://api.hetzner.cloud/v1/servers?name=" + steadyNode
+	serverList   = "GET https://api.hetzner.cloud/v1/servers?label_selector=mitstack.dev%2Frole%3Dcloud-worker&per_page=50"
+	nodesRead    = "kubectl get nodes --output json"
+	setID        = `kubectl patch node ` + steadyNode + ` --type=merge --patch {"spec":{"providerID":"hcloud://7001"}}`
+	runnerPod    = `{"items":[{"metadata":{"namespace":"runners","name":"runner-small-1","ownerReferences":[{"kind":"EphemeralRunner","controller":true}]},"status":{"phase":"Running"}}]}`
+)
+
+// runWorkerScript runs script as the named container of the autoscaler's Deployment runs it, with the container's
+// environment and the token its Secret holds, against the fakes.
+func runWorkerScript(t *testing.T, name, script string, workerImage int64, env ...string) (*testutil.Tools, string, error) {
+	t.Helper()
+	in := components.AutoscalerInputs{
+		Pool:       components.AutoscalerPool{Min: 1, Max: 3, ServerTypes: []string{"cpx32"}, Locations: []string{"fsn1", "nbg1"}, IdleMinutes: 15},
+		NamePrefix: "shop-sub-0123", SnapshotLabels: "mitstack.dev/role=worker-image", Network: "4711", Firewall: "4712",
+		ServerLabels: map[string]string{"mitstack.dev/role": "cloud-worker"}, Region: "eu-central", WorkerImage: workerImage,
+	}
+	_, manifests, err := components.Default().Autoscaler(&in, testutil.ToolsImage)
+	require.NoError(t, err)
+	var c any
+	for _, m := range manifests {
+		for _, doc := range testutil.Kind(testutil.Documents(t, m.Bytes), "Deployment") {
+			for _, each := range testutil.Field(t, doc, "spec", "template", "spec", "containers").([]any) {
+				if testutil.Field(t, each, "name") == name {
+					c = each
+				}
+			}
+		}
+	}
+	require.NotNil(t, c, "no %s in the autoscaler's Deployment", name)
+	assert.Equal(t, []any{"bash", tools.ScriptDir + "/" + script}, testutil.Field(t, c, "command"), "the Deployment runs the script the tools image carries")
+	body, err := os.ReadFile(filepath.Join("scripts", script))
+	require.NoError(t, err)
+	vars := []string{}
+	for k, v := range testutil.ContainerEnv(t, c) {
+		vars = append(vars, k+"="+v)
+	}
+	fakes := testutil.NewTools(t, map[string]string{"kubectl": workerKubectl, "curl": workerCurl})
+	fakes.AddImageJq(t)
+	out, err := testutil.RunBash(t, string(body), fakes.Env(append(append(vars, "HCLOUD_TOKEN="+hetznerToken), env...)...))
+	assert.NotContains(t, out, hetznerToken)
+	if config, readErr := os.ReadFile(filepath.Join(fakes.Dir, "curl-config")); readErr == nil {
+		assert.Contains(t, string(config), "Authorization: Bearer "+hetznerToken, "curl reads the token from a config")
+	}
+	return fakes, out, err
+}
+
+// steps are a run's calls but the retirer's watches, which run beside its other calls: each kubectl call as it ran and
+// each curl call as its method and URL.
+func steps(t *testing.T, fakes *testutil.Tools) (ran []string) {
+	t.Helper()
+	for _, call := range fakes.Calls(t) {
+		fields := strings.Fields(call)
+		switch {
+		case strings.Contains(call, "--watch-only"):
+		case fields[0] == "curl":
+			assert.NotContains(t, call, hetznerToken, "the token never sits on curl's command line")
+			ran = append(ran, map[bool]string{true: "DELETE ", false: "GET "}[strings.Contains(call, "--request DELETE")]+fields[len(fields)-1])
+		default:
+			ran = append(ran, call)
+		}
+	}
+	return ran
+}
+
+func untaint(node string) string {
+	return "kubectl taint node " + node + " " + components.AutoscalerStartupTaint + ":NoSchedule-"
+}
+
+// server is one Cloud worker as Hetzner lists it, named node, of group and booted from image.
+func server(id int, node, group string, image int) string {
+	return fmt.Sprintf(`{"id":%d,"name":%q,"image":{"id":%d},"labels":{"hcloud/node-group":%q,"mitstack.dev/role":"cloud-worker"}}`, id, node, image, group)
+}
+
+func servers(next string, list ...string) string {
+	return `{"servers":[` + strings.Join(list, ",") + `],"meta":{"pagination":{"next_page":` + next + `}}}`
+}
+
+// node is one Node object as the cluster lists it, Ready or not.
+func node(name string, ready bool) string {
+	return fmt.Sprintf(`{"metadata":{"name":%q},"status":{"conditions":[{"type":"Ready","status":%q}]}}`, name, map[bool]string{true: "True", false: "False"}[ready])
+}
+
+func nodes(list ...string) string { return `{"items":[` + strings.Join(list, ",") + `]}` }
+
+func drain(node string) string {
+	return "kubectl drain " + node + " --ignore-daemonsets --delete-emptydir-data --force --timeout=" + components.AutoscalerDrainTimeout
+}
+
+func busyRead(node string) string {
+	return "kubectl get pods --all-namespaces --field-selector spec.nodeName=" + node + " --output json"
+}
+
+func TestLabelJoined_GivesEachTaintedWorkerItsServersProviderIDThenLabelsItByItsGroupThenLiftsTheTaint(t *testing.T) {
+	watched := steadyNode + "||" + components.AutoscalerStartupTaint + "\n" +
+		"shop-sub-0123-burst-cpx32-nbg1-77c1|hcloud://4242|node.kubernetes.io/not-ready " + components.AutoscalerStartupTaint + "\n" +
+		"shop-sub-0123-node-fsn1||node-role.kubernetes.io/control-plane\n" +
+		"shop-sub-0123-steady-fsn1-9b0e||\n"
+
+	fakes, out, err := runWorkerScript(t, "labeller", "label-joined.sh", 0, "FAKE_WATCHED="+watched,
+		"FAKE_SERVERS="+servers("null", server(7001, steadyNode, "shop-sub-0123-steady-fsn1", currentImage)))
+
+	require.Error(t, err, "the labeller ends when its watch ends, so the Deployment starts it again")
+	assert.Contains(t, out, "the node watch ended")
+	assert.Equal(t, []string{
+		watchCall, lookup, setID, labelCall(steadyNode, "fsn1"), untaint(steadyNode),
+		burstCall("shop-sub-0123-burst-cpx32-nbg1-77c1", "nbg1"), untaint("shop-sub-0123-burst-cpx32-nbg1-77c1"), watchCall,
+	}, steps(t, fakes), "only a node without a provider ID is looked up, by its name, and a node without the startup taint is left as it is")
+	require.FileExists(t, filepath.Join(fakes.Dir, "curl-config"), "curl reads its header from a config, not its command line")
+}
+
+func TestLabelJoined_KeepsTheTaintOnAWorkerItCannotMatchToAServerOfItsGroupGiveItsProviderIDOrLabel(t *testing.T) {
+	tainted := steadyNode + "||" + components.AutoscalerStartupTaint + "\n"
+	noServer := "no server of the group shop-sub-0123-steady-fsn1 is named " + steadyNode
+	for name, tc := range map[string]struct {
+		watched string
+		env     []string
+		says    string
+		ran     []string
+	}{
+		"no server is named for it":                            {tainted, []string{`FAKE_SERVERS={"servers":[]}`}, noServer, []string{watchCall, lookup, watchCall}},
+		"the server named is another group's":                  {tainted, []string{"FAKE_SERVERS=" + servers("null", server(7001, steadyNode, "shop-sub-0123-steady-nbg1", currentImage))}, noServer, []string{watchCall, lookup, watchCall}},
+		"the server named carries no label":                    {tainted, []string{`FAKE_SERVERS={"servers":[{"id":7001,"name":"` + steadyNode + `","labels":{}}]}`}, noServer, []string{watchCall, lookup, watchCall}},
+		"Hetzner cannot be read, so the labeller starts again": {tainted, []string{"FAKE_CURL_EXIT=22"}, "cannot read the server named " + steadyNode + " from Hetzner", []string{watchCall, lookup}},
+		"its provider ID is refused":                           {tainted, []string{"FAKE_SERVERS=" + servers("null", server(7001, steadyNode, "shop-sub-0123-steady-fsn1", currentImage)), "FAKE_PATCH_EXIT=1"}, "cannot set the provider ID of " + steadyNode, []string{watchCall, lookup, setID}},
+		"its label is refused, so the next start labels it":    {steadyNode + "|hcloud://7001|" + components.AutoscalerStartupTaint + "\n", []string{"FAKE_LABEL_EXIT=1"}, "cannot label " + steadyNode, []string{watchCall, labelCall(steadyNode, "fsn1")}},
+		"it is of no group":                                    {"shop-sub-0123-steadyish-fsn1-1||" + components.AutoscalerStartupTaint + "\n", nil, "shop-sub-0123-steadyish-fsn1-1 belongs to none of the autoscaler's groups", []string{watchCall, watchCall}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakes, out, err := runWorkerScript(t, "labeller", "label-joined.sh", 0, append(tc.env, "FAKE_WATCHED="+tc.watched)...)
+
+			require.Error(t, err)
+			assert.Contains(t, out, tc.says)
+			assert.Equal(t, tc.ran, steps(t, fakes), "no pod lands on a worker whose taint stays")
+		})
+	}
+}
+
+func TestRetireWorkers_EmptiesAndDeletesEachWorkerOnAnOldImageOrOutsideTheGroupsOneAtATimeOnceItsJobsFinish(t *testing.T) {
+	fakes, out, err := runWorkerScript(t, "retirer", "retire-workers.sh", currentImage,
+		"FAKE_SERVERS="+servers("null",
+			server(7001, steadyNode, "shop-sub-0123-steady-fsn1", currentImage),
+			server(7002, burstNode, "shop-sub-0123-burst-cpx32-fsn1", currentImage-1),
+			server(7003, droppedNode, "shop-sub-0123-burst-cpx22-fsn1", currentImage)),
+		"FAKE_NODES="+nodes(node(steadyNode, true), node(burstNode, true), node(droppedNode, true)),
+		"FAKE_BUSY="+runnerPod)
+
+	require.Error(t, err, "the retirer ends when its node watch ends, so the Deployment starts it again")
+	assert.Contains(t, out, "the node watch ended")
+	assert.Equal(t, []string{
+		serverList, nodesRead,
+		"kubectl cordon " + droppedNode, busyRead(droppedNode), busyRead(droppedNode), drain(droppedNode),
+		"DELETE https://api.hetzner.cloud/v1/servers/7003", "kubectl delete node " + droppedNode + " --ignore-not-found",
+		serverList, nodesRead,
+		"kubectl cordon " + burstNode, busyRead(burstNode), drain(burstNode),
+		"DELETE https://api.hetzner.cloud/v1/servers/7002", "kubectl delete node " + burstNode + " --ignore-not-found",
+		serverList, nodesRead,
+	}, steps(t, fakes), "a worker of a group the autoscaler no longer keeps and one on an earlier image go one after the other, "+
+		"and the drain waits until the job on the worker finishes")
+	assert.Contains(t, fakes.Calls(t), "kubectl get pods --all-namespaces --field-selector spec.nodeName="+droppedNode+" --watch-only --output name",
+		"the retirer waits on the worker's pods, not on a clock")
+	require.FileExists(t, filepath.Join(fakes.Dir, "curl-config"), "curl reads its header from a config, not its command line")
+}
+
+func TestRetireWorkers_KeepsEveryWorkerItCannotReadDrainOrDeleteAndRemovesOnlyANodeObjectWhoseServerIsGone(t *testing.T) {
+	oldBurst := "FAKE_SERVERS=" + servers("null", server(7002, burstNode, "shop-sub-0123-burst-cpx32-fsn1", currentImage-1))
+	burstReady := "FAKE_NODES=" + nodes(node(burstNode, true))
+	emptied := []string{serverList, nodesRead, "kubectl cordon " + burstNode, busyRead(burstNode), drain(burstNode), "DELETE https://api.hetzner.cloud/v1/servers/7002"}
+	gone, joining := "shop-sub-0123-burst-cpx32-fsn1-0dead", "shop-sub-0123-burst-cpx32-fsn1-0beef"
+	for name, tc := range map[string]struct {
+		image int64
+		env   []string
+		says  string
+		ran   []string
+	}{
+		"a not Ready Node object of a group whose server is gone is deleted, a Ready one and one of no group stay": {currentImage, []string{
+			"FAKE_SERVERS=" + servers("null", server(7001, steadyNode, "shop-sub-0123-steady-fsn1", currentImage)),
+			"FAKE_NODES=" + nodes(node(steadyNode, true), node(gone, false), node(joining, true), node("shop-sub-0123-node-fsn1", false)),
+		}, "the node watch ended", []string{serverList, nodesRead, "kubectl delete node " + gone + " --ignore-not-found"}},
+		"no worker is retired while no worker image stands":    {0, []string{oldBurst, burstReady}, "the node watch ended", []string{serverList, nodesRead}},
+		"no node is touched when Hetzner cannot be read":       {currentImage, []string{"FAKE_CURL_EXIT=22", burstReady}, "cannot read the cluster's Cloud workers from Hetzner", []string{serverList}},
+		"no node is touched past a first page of 50 servers":   {currentImage, []string{"FAKE_SERVERS=" + servers("2", server(7002, burstNode, "shop-sub-0123-burst-cpx32-fsn1", 1)), burstReady}, "more than 50 Cloud workers", []string{serverList}},
+		"a worker it could not drain keeps its server":         {currentImage, []string{oldBurst, burstReady, "FAKE_DRAIN_EXIT=1"}, "cannot drain " + burstNode, emptied[:5]},
+		"a server Hetzner no longer holds counts as deleted":   {currentImage, []string{oldBurst, burstReady, "FAKE_DELETE_STATUS=404"}, "the node watch ended", append(emptied, "kubectl delete node "+burstNode+" --ignore-not-found", serverList, nodesRead)},
+		"any other answer to a deletion keeps the Node object": {currentImage, []string{oldBurst, burstReady, "FAKE_DELETE_STATUS=500"}, "Hetzner answered 500 to the deletion of the server 7002", emptied},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakes, out, err := runWorkerScript(t, "retirer", "retire-workers.sh", tc.image, tc.env...)
+
+			require.Error(t, err)
+			assert.Contains(t, out, tc.says)
+			assert.Equal(t, tc.ran, steps(t, fakes))
+		})
+	}
+}

@@ -150,7 +150,7 @@ func TestPool_OrdersNoServerForAPodNoListedTypeHoldsAndReadsUnhealthyNamingIt(t 
 
 // labellerRun is the pod of the node labeller's run scheduled at minute, as the node report carries a finished one.
 func labellerRun(minute, phase, message string) map[string]any {
-	return map[string]any{"namespace": "mitstack-node", "name": "mitstack-node-topology-" + minute + "-x7k2q", "phase": phase,
+	return map[string]any{"namespace": "kube-system", "name": "mitstack-node-topology-" + minute + "-x7k2q", "phase": phase,
 		"containers": []any{map[string]any{"name": "label", "message": message}}}
 }
 

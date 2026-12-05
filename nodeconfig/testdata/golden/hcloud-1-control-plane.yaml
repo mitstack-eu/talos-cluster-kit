@@ -58,6 +58,9 @@ apiVersion: v1alpha1
 kind: KubeletConfig
 image: ghcr.io/siderolabs/kubelet:v1.37.1
 config:
+    registerWithTaints:
+        - effect: NoSchedule
+          key: mitstack.dev/unlabelled
     serverTLSBootstrap: true
 defaultRuntimeSeccompProfileEnabled: true
 ---

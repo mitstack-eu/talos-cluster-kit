@@ -1,5 +1,5 @@
 versions v1.14.7 1.37.1
-served cilium components/cilium/cilium.yaml 5a2262fbaf6c29c7b312895cd0719a90fbfb18171c4108d90b45821ce9bded30
+served cilium components/cilium/cilium.yaml 645b95b7eba1249183938ec873882b78288cd053d4377ba4f22525d2e9f60219
 served cilium-policy-crd components/cilium/policy-crd.yaml 582273fd2b7d7238563ad2976ba36905ba818834ed71c58cad6e51bb4762088b
 served argocd components/argocd/argocd.yaml 75f52b95d42cf699a2dc3a9fb218293729275250a4a888f60df15b2d57c8d95d
 served kyverno components/kyverno/kyverno.yaml 4d5d5031eabedbae78e57b87a1bc3233b3d681c00db05a38e29ca24c44cbd01e
@@ -32,7 +32,7 @@ inline mitstack-require-resource-limits components/admission/policies/mitstack-r
 inline mitstack-restrict-image-registries components/admission/policies/mitstack-restrict-image-registries.yaml 2722e4b424f8f7db75509fa380be281e15e5183cbcc7ecf0a5be9c2e9c3b3341
 inline mitstack-require-image-digest components/admission/policies/mitstack-require-image-digest.yaml 1f7141448de2b6a2a8eb80d799b0b9ea1e4e48b2adfc8d94f4782681b31e5b47
 inline mitstack-node-report report/report.yaml unrecorded
-inline mitstack-node-topology topology/topology.yaml d3c60906ccb0f881103658d2f5d2fff109d57055156a1a0ade7485a2856816cf
+inline mitstack-node-topology topology/topology.yaml 7f3beb223a50e403c0c27768ba50bc6ad8c10be3cf0865b25922b0423193e57d
 inline mitstack-cluster-tokens manifests/cluster-tokens.yaml 68b82aa7bee6aafbed21dfce738d6a3d332df0ba1fdc1585aeacd60665505047
 inline mitstack-cluster-application manifests/cluster-application.yaml 92e6347d03420f2609f3238107104fd76828f5957855013641259c78928a2aa6
 mirror docker.io/istio/install-cni:1.32.1-distroless@sha256:ffe623c9d4742a4694fa248b03341f533ad9e038debe78e289213d1bcbe9cd3a

@@ -23,7 +23,7 @@ import (
 const labellerName = "mitstack-node-topology"
 
 var (
-	labellerJob  = testutil.ObjectRef{Group: "batch", Kind: "CronJob", Namespace: "mitstack-node", Name: labellerName}
+	labellerJob  = testutil.ObjectRef{Group: "batch", Kind: "CronJob", Namespace: "kube-system", Name: labellerName}
 	labellerRole = testutil.ObjectRef{Group: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: labellerName}
 )
 

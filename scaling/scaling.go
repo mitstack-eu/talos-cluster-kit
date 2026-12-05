@@ -22,6 +22,28 @@ const CauseAtMaximum = "the Cloud pool holds its maximum while pods wait for a n
 // lists and Hetzner sells would hold.
 const CauseNoTypeHolds = "pods wait for a node that no server type the Cloud pool lists and Hetzner sells holds; lower the pods' requests or list a larger type in cloudPoolServerTypes"
 
+// The resource-health causes of a server order Hetzner refused, as the cluster type's failures name them.
+const (
+	CauseHetznerUnavailable = "the Hetzner Cloud API rate-limited the call or answered a server error"
+	CauseTokenRefused       = "the project's Hetzner Cloud API token is invalid or lacks write access"
+	CauseNoCapacity         = "the location has no capacity for the server type"
+	CauseServerLimit        = "the project's server limit is reached"
+)
+
+// RefusedOrderCause is the cause of an order Hetzner refused with the error code code; a code it names no cause for
+// counts as a server error.
+func RefusedOrderCause(code string) string {
+	switch code {
+	case "resource_limit_exceeded":
+		return CauseServerLimit
+	case "resource_unavailable", "placement_error":
+		return CauseNoCapacity
+	case "unauthorized", "forbidden", "token_readonly":
+		return CauseTokenRefused
+	}
+	return CauseHetznerUnavailable
+}
+
 // Decision is what a Cloud pool should hold now.
 type Decision struct {
 	// Want is how many members the pool should hold.

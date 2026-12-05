@@ -26,7 +26,8 @@ func (p Plane) AutoscalerPrefix() string {
 	return prefix + tail
 }
 
-// autoscaler renders the autoscaler into set for the network and firewall st holds; a plane without one returns set.
+// autoscaler renders the autoscaler into set for the network, the firewall and the worker snapshot st holds; a plane
+// without one returns set.
 func (p Plane) autoscaler(set components.Set, st State) (components.Set, []components.Manifest, error) {
 	if p.Autoscaler == nil {
 		return set, nil, nil
@@ -35,6 +36,10 @@ func (p Plane) autoscaler(set components.Set, st State) (components.Set, []compo
 	firewall, hasFirewall := st.Firewall()
 	if !hasNetwork || !hasFirewall {
 		return components.Set{}, nil, errors.New("the autoscaler joins each server it orders to the cluster's network and firewall, and the state holds no single one of each")
+	}
+	var image int64
+	if snap, ok := st.WorkerSnapshot(); ok && snap.Status == SnapshotAvailable {
+		image = snap.ID
 	}
 	return set.Autoscaler(&components.AutoscalerInputs{
 		Pool:           *p.Autoscaler,
@@ -45,6 +50,7 @@ func (p Plane) autoscaler(set components.Set, st State) (components.Set, []compo
 		ServerLabels:   p.Labels(RoleCloudWorker),
 		OtherNodes:     len(p.NodeLocations()) + len(p.WorkerAddresses),
 		Region:         NetworkZone,
+		WorkerImage:    image,
 	}, toolsImage())
 }
 

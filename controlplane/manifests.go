@@ -82,7 +82,8 @@ func (p Plane) ownComponents(enrolmentToken string, poolWorkers []Server) ([]com
 	}
 	reportManifests, err := report.Manifests(report.Inputs{URL: p.PlatformURL + clusterReportsPath, SubscriptionID: p.Subscription,
 		ToolsImage: toolsImage(), ProofScript: p.ReportProofScript, Gateways: p.gatewayAddrs(), GatewayCA: p.GatewayCA.Cert,
-		Runners: p.Runners, OpenBao: p.Hosting != nil, SealingCertificate: p.Autoscaler != nil})
+		Runners: p.Runners, OpenBao: p.Hosting != nil, SealingCertificate: p.Autoscaler != nil,
+		AutoscalerStatus: p.Autoscaler != nil})
 	if err != nil {
 		return nil, nil, err
 	}

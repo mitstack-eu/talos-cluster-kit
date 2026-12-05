@@ -178,6 +178,7 @@ read_cluster() {
   read_beside default-deny kubectl get networkpolicies.networking.k8s.io -A --field-selector metadata.name=mitstack-default-deny -o json &
   read_beside sealed-secrets kubectl get sealedsecrets.bitnami.com -n argocd -o json &
   read_sealing_certificate &
+  read_autoscaler_status &
   read_beside app-projects kubectl get appprojects.argoproj.io -n argocd -o json &
   read_beside object-stores kubectl get objectstores.barmancloud.cnpg.io -A -o json &
   read_beside security-scans kubectl get configmap "${scans_configmap#*/}" -n "${scans_configmap%%/*}" -o json &
@@ -200,6 +201,15 @@ read_sealing_certificate() {
   : > "$work/sealing-certificate.out"
   [ "${READ_SEALING_CERTIFICATE:-}" = true ] || return 0
   read_beside sealing-certificate kubectl get --raw /api/v1/namespaces/kube-system/services/http:sealed-secrets-controller:/proxy/v1/cert.pem
+}
+
+# read_autoscaler_status reads the cluster autoscaler's status, only when READ_AUTOSCALER_STATUS asks, and the body
+# carries it only when the read exits 0 with a status of at most 32 KiB.
+read_autoscaler_status() {
+  : > "$work/autoscaler-status.out"
+  printf 1 > "$work/autoscaler-status.status"
+  [ "${READ_AUTOSCALER_STATUS:-}" = true ] || return 0
+  read_beside autoscaler-status kubectl get configmap cluster-autoscaler-status --namespace kube-system --output 'jsonpath={.data.status}'
 }
 
 # sweep_runners removes nothing once a read fails, since it then cannot tell a dead runner from one ARC still holds.
@@ -898,6 +908,8 @@ body() {
     --argjson runs_watcher "$([ -n "${RUNNERS_NAMESPACE:-}" ] && echo true || echo false)" \
     --arg runners_namespace "${RUNNERS_NAMESPACE:-}" \
     --rawfile sealing_certificate "$work/sealing-certificate.out" \
+    --rawfile autoscaler_status "$work/autoscaler-status.out" \
+    --argjson autoscaler_status_code "$(cat "$work/autoscaler-status.status")" \
     --from-file /dev/stdin <<'JQ'
     def talos_version: (.status.nodeInfo.osImage // "") | (try capture("^Talos \\((?<v>[^)]+)\\)").v catch null);
     def ready: [.status.conditions[]? | select(.type == "Ready") | .status == "True"] | any;
@@ -1384,6 +1396,8 @@ body() {
     } + (if $runners == [] then {} else {runners: $runners[0]} end) + watcher
       + (if $sealing_certificate | test("^-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE-----\n?$")
           then {sealingCertificate: $sealing_certificate} else {} end)
+      + ($autoscaler_status | rtrimstr("\n") | if $autoscaler_status_code == 0 and length > 0 and utf8bytelength <= 32768
+          then {autoscalerStatus: .} else {} end)
     # The mesh's oldest lines go first, before any reading the platform judges.
     | if (tojson | utf8bytelength) < 256 * 1024 or (.nodeMesh | type) != "array" then . else mesh_lines_within_limit end
     | if tojson | utf8bytelength < 256 * 1024 then . else del(.argocd.applications[].resources) end

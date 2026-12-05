@@ -1,0 +1,10 @@
+name: mitstack-autoscaler
+interval: 5m
+rules:
+  # The autoscaler's note carries Hetzner's error code and the node group it refused, or the group at its maximum.
+  - alert: RunnerPoolFull
+    expr: |
+      (sum by (note) (count_over_time({service_name="unknown_service"} | event_domain="k8s" | json reason="object.reason", note="object.note" | reason="FailedToScaleUpGroup" or (reason="NotTriggerScaleUp" and note=~".*max node group size reached.*") [10m]))) > 0
+    annotations:
+      title: Runner pool full
+      summary: "The cluster autoscaler orders no worker for waiting pods: {{ $labels.note }}"

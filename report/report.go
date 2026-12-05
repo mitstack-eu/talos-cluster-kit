@@ -129,6 +129,9 @@ type Inputs struct {
 	// SealingCertificate is whether the report carries the Sealed Secrets controller's public certificate, which a
 	// cluster that holds a token sealed to it needs.
 	SealingCertificate bool
+	// AutoscalerStatus is whether the report carries the cluster autoscaler's status, which names each node group whose
+	// order Hetzner refused.
+	AutoscalerStatus bool
 }
 
 // githubAPI is where the runner sweep lists and removes the org's runners.
@@ -196,6 +199,7 @@ func Manifests(in Inputs) ([]byte, error) {
 		"MeshProbeConfigMap": outsideProbeNamespace + "/" + outsideProbeConfigMap,
 		"OpenBaoMembers":     in.openBaoMembers(),
 		"SealingCertificate": in.SealingCertificate,
+		"AutoscalerStatus":   in.AutoscalerStatus,
 		"Gateways":           in.gateways(),
 		"EgressURL":          egressURL,
 		"Runners":            in.Runners,

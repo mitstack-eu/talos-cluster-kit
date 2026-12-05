@@ -265,10 +265,8 @@ type renderedScaleSet struct {
 // scaleSets are the scale sets of each size the room holds a job of, so none renders with a maximum of 0.
 func (in RunnerInputs) scaleSets() []renderedScaleSet {
 	var sets []renderedScaleSet
-	for _, size := range RunnerSizes {
-		if most := in.Room.MaxRunners(size); most > 0 {
-			sets = append(sets, renderedScaleSet{Name: in.ScaleSetOf(size), MaxRunners: most, RunnerSize: size.runner, DindSize: size.dind})
-		}
+	for _, size := range in.Room.Rendered() {
+		sets = append(sets, renderedScaleSet{Name: in.ScaleSetOf(size), MaxRunners: in.Room.MaxRunners(size), RunnerSize: size.runner, DindSize: size.dind})
 	}
 	return sets
 }

@@ -198,6 +198,33 @@ subjects:
     name: mitstack-node-report
     namespace: {{ .Namespace }}
 {{- end }}
+{{- if .AutoscalerStatus }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mitstack-node-report-autoscaler
+  namespace: kube-system
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [cluster-autoscaler-status]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mitstack-node-report-autoscaler
+  namespace: kube-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mitstack-node-report-autoscaler
+subjects:
+  - kind: ServiceAccount
+    name: mitstack-node-report
+    namespace: {{ .Namespace }}
+{{- end }}
 ---
 apiVersion: batch/v1
 kind: CronJob
@@ -305,6 +332,10 @@ containers:
         value: /var/run/openbao-ca/ca.crt
 {{- if .SealingCertificate }}
       - name: READ_SEALING_CERTIFICATE
+        value: "true"
+{{- end }}
+{{- if .AutoscalerStatus }}
+      - name: READ_AUTOSCALER_STATUS
         value: "true"
 {{- end }}
       - name: DATABASE_CA_FILE

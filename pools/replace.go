@@ -30,11 +30,6 @@ const (
 	// goes the way a replaced worker goes but leaves no successor.
 	KeyWorkerRemove  = "mitstack.dev/worker-remove-"
 	workerRemovePlan = "worker-remove-"
-	// KeyWorkerRetire on the network, followed by a server key, records the autoscaled Cloud worker an Update retires
-	// from an earlier worker image, which goes the way a replaced worker goes, busy or idle, and leaves the autoscaler
-	// to order its successor.
-	KeyWorkerRetire  = "mitstack.dev/worker-retire-"
-	workerRetirePlan = "worker-retire-"
 	// KeyRemovalKept on a Cloud worker is when a removal last kept it, in Unix seconds, so its idle time starts again.
 	KeyRemovalKept = "mitstack.dev/removal-kept"
 )
@@ -48,14 +43,12 @@ func KeptAt(s controlplane.Server) (time.Time, bool) {
 	return time.Unix(unix, 0).UTC(), true
 }
 
-// workerReplacement is a recorded replacement, or with removal set, a recorded removal, or with retire set, a recorded
-// retirement.
+// workerReplacement is a recorded replacement, or with removal set, a recorded removal.
 type workerReplacement struct {
 	key     string
 	old     int64
 	asked   time.Time
 	removal bool
-	retire  bool
 	// serverType is the type of the worker a replacement replaces, empty in a record that names none.
 	serverType string
 }
@@ -70,48 +63,32 @@ func (r workerReplacement) record() string {
 }
 
 func (r workerReplacement) plan() string {
-	switch {
-	case r.removal:
+	if r.removal {
 		return workerRemovePlan + r.record()
-	case r.retire:
-		return workerRetirePlan + r.record()
 	}
 	return workerReplacePlan + r.record()
 }
 
 func (r workerReplacement) label() string {
-	switch {
-	case r.removal:
+	if r.removal {
 		return KeyWorkerRemove + r.key
-	case r.retire:
-		return KeyWorkerRetire + r.key
 	}
 	return KeyWorkerReplace + r.key
 }
 
 func (r workerReplacement) noun() string {
-	switch {
-	case r.removal:
+	if r.removal {
 		return "removal"
-	case r.retire:
-		return "retirement"
 	}
 	return "replacement"
 }
 
 func (r workerReplacement) gerund() string {
-	switch {
-	case r.removal:
+	if r.removal {
 		return "removing"
-	case r.retire:
-		return "retiring"
 	}
 	return "replacing"
 }
-
-// succeeded reports whether the change creates the worker's successor itself, which neither a removal does nor a
-// retirement, whose successor the autoscaler orders.
-func (r workerReplacement) succeeded() bool { return !r.removal && !r.retire }
 
 // location is where the worker of r's key runs, the part of the key before its sequence number.
 func (r workerReplacement) location() string {
@@ -131,7 +108,7 @@ func (r workerReplacement) named(err error) error {
 // recordsReplacement reports whether the network records a replacement or a removal, during which the pool plans none.
 func recordsReplacement(network controlplane.Network) bool {
 	return slices.ContainsFunc(slices.Collect(maps.Keys(network.Labels)), func(label string) bool {
-		return strings.HasPrefix(label, KeyWorkerReplace) || strings.HasPrefix(label, KeyWorkerRemove) || strings.HasPrefix(label, KeyWorkerRetire)
+		return strings.HasPrefix(label, KeyWorkerReplace) || strings.HasPrefix(label, KeyWorkerRemove)
 	})
 }
 
@@ -179,8 +156,7 @@ func workerReplacements(network controlplane.Network) ([]workerReplacement, erro
 	for _, label := range slices.Sorted(maps.Keys(network.Labels)) {
 		key, replaces := strings.CutPrefix(label, KeyWorkerReplace)
 		removed, removes := strings.CutPrefix(label, KeyWorkerRemove)
-		retired, retires := strings.CutPrefix(label, KeyWorkerRetire)
-		if !replaces && !removes && !retires {
+		if !replaces && !removes {
 			continue
 		}
 		id, rest, _ := strings.Cut(network.Labels[label], "-")
@@ -190,13 +166,10 @@ func workerReplacements(network controlplane.Network) ([]workerReplacement, erro
 		if idErr != nil || atErr != nil {
 			return nil, fmt.Errorf("network %d carries the label %s=%q, which is no replacement or removal the pool recorded", network.ID, label, network.Labels[label])
 		}
-		switch {
-		case removes:
+		if removes {
 			key = removed
-		case retires:
-			key = retired
 		}
-		asked = append(asked, workerReplacement{key: key, old: old, asked: time.Unix(at, 0).UTC(), removal: removes, retire: retires, serverType: serverType})
+		asked = append(asked, workerReplacement{key: key, old: old, asked: time.Unix(at, 0).UTC(), removal: removes, serverType: serverType})
 	}
 	return asked, nil
 }
@@ -258,7 +231,7 @@ func ReplaceWorkers(pool CloudPool, keys []string) controlplane.Record {
 }
 
 func memberOf(members []controlplane.Server, key string) (controlplane.Server, bool) {
-	i := slices.IndexFunc(members, func(srv controlplane.Server) bool { return serverKey(srv) == key })
+	i := slices.IndexFunc(members, func(srv controlplane.Server) bool { return srv.Labels[KeyMember] == key })
 	if i < 0 {
 		return controlplane.Server{}, false
 	}
@@ -332,11 +305,8 @@ func ReplacementProblems(ctx context.Context, plane controlplane.Plane, pool Clo
 }
 
 func (r workerReplacement) askedFor() string {
-	switch {
-	case r.removal:
+	if r.removal {
 		return "the removal the pool's scaling asked for at " + stamp(r.asked)
-	case r.retire:
-		return "the retirement the Update asked for at " + stamp(r.asked)
 	}
 	return "the replacement the upgrade asked for at " + stamp(r.asked)
 }
@@ -395,7 +365,7 @@ func (x replacer) next(ctx context.Context) (progress, error) {
 	})
 	worker, ok := memberOf(x.st.Servers[RoleCloudWorker], x.r.key)
 	switch {
-	case !ok && !x.r.succeeded():
+	case !ok && x.r.removal:
 		return x.endRemoval(ctx, held)
 	case !ok:
 		return x.createSuccessor(ctx, held)
@@ -478,7 +448,7 @@ func (x replacer) running(ctx context.Context, worker controlplane.Server) (prog
 
 // successorOrderable checks that a replacement's location can order a successor, which a removal never creates.
 func (x replacer) successorOrderable(ctx context.Context) error {
-	if !x.r.succeeded() {
+	if x.r.removal {
 		return nil
 	}
 	site, err := newSite(x.plane, x.st)
@@ -523,11 +493,8 @@ func (x replacer) begin(worker controlplane.Server) (progress, error) {
 		return waitsOn("it begins once the upgrade has replaced the gateways and the control-plane nodes it names")
 	}
 	named := "which the upgrade named"
-	switch {
-	case x.r.removal:
+	if x.r.removal {
 		named = "which the pool's scaling chose"
-	case x.r.retire:
-		named = "which runs an earlier worker image"
 	}
 	return next("begin "+x.r.gerund()+" Cloud worker "+x.r.key+", so only a node report read after now judges the other workers", func(ctx context.Context) error {
 		if err := x.plane.API.SetServerLabels(ctx, worker.ID, controlplane.BeginRemoval(worker, now(x.plane), x.r.plan())); err != nil {
@@ -757,11 +724,8 @@ func (x replacer) deleteServer(worker controlplane.Server, read report.Read) (pr
 			return fmt.Errorf("deleting Cloud worker %d: %w", worker.ID, err)
 		}
 		after := ", so a worker from the worker image takes its place"
-		switch {
-		case x.r.removal:
+		if x.r.removal {
 			after = ""
-		case x.r.retire:
-			after = ", so the autoscaler orders one from the worker image in its place"
 		}
 		x.notify(ctx, "deleted Cloud worker %d (%s), whose Node object the node report read at %s no longer lists%s", worker.ID, x.r.key, stamp(read.At), after)
 		return nil
@@ -779,16 +743,13 @@ func (x replacer) endRemoval(ctx context.Context, held []string) (progress, erro
 	case err != nil:
 		return progress{}, err
 	case read == nil:
-		return waitsOn("no node report was received since %s", x.r.askedFor())
-	}
-	path := jobPath(removeNodeStep, x.r.key)
-	if x.r.retire && !slices.Contains(held, path) {
-		return x.endRetirement(ctx)
+		return waitsOn("no node report was received since the pool's scaling asked for its removal at %s", stamp(x.r.asked))
 	}
 	if g, removed, err := x.removal(*read, x.plane.LocatedName(RoleCloudWorker, x.r.key), held); err != nil || !removed {
 		return g, err
 	}
-	return next("take "+path+" out and end the "+x.r.noun()+" of Cloud worker "+x.r.key+", whose server and Node object are gone", func(ctx context.Context) error {
+	path := jobPath(removeNodeStep, x.r.key)
+	return next("take "+path+" out and end the removal of Cloud worker "+x.r.key+", whose server and Node object are gone", func(ctx context.Context) error {
 		if err := x.plane.Removals.Commit(ctx, path, nil); err != nil {
 			return fmt.Errorf("taking %s out of the cluster repository: %w", path, err)
 		}
@@ -796,19 +757,6 @@ func (x replacer) endRemoval(ctx context.Context, held []string) (progress, erro
 			return err
 		}
 		x.notify(ctx, "removed Cloud worker %s from the pool, whose server and Node object are gone", x.r.key)
-		return nil
-	})
-}
-
-// endRetirement ends a retirement whose server went before the Job removing its Node object was written, as it does
-// when the autoscaler scales the worker down first, since only the server's name, which is gone with it, names that
-// Node object.
-func (x replacer) endRetirement(ctx context.Context) (progress, error) {
-	return next("end the retirement of Cloud worker "+x.r.key+", whose server is gone", func(ctx context.Context) error {
-		if err := x.unrecord(ctx); err != nil {
-			return err
-		}
-		x.notify(ctx, "ended the retirement of Cloud worker %s, whose server went before its Node object's removal was written", x.r.key)
 		return nil
 	})
 }

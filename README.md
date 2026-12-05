@@ -63,7 +63,7 @@ the order a block uses them.
 | `talossecrets` | Renders the two CronJobs that commit a hosting cluster's Talos secrets bundle to the cluster repository as a PGP message to the recipient key, which only a release carries, as [How the Talos secrets bundle reaches the owner](#how-the-talos-secrets-bundle-reaches-the-owner) explains | `Manifests`, `Inputs`, `File` |
 | `rollout` | Gives a running cluster a release's component set, the manifests one kit release carries; [How a running cluster takes a release's components](#how-a-running-cluster-takes-a-releases-components) defines each term. A block commits the set's files to the cluster repository, where Argo CD applies each component through an Application of its own, which is Argo CD's record of one repository directory it keeps applied to the cluster. Files that an earlier release committed and this release no longer states are retired, which means deleted. Each component's sync runs a handover Job, which has Talos give up the fields it set when it created the component's objects, so they hold only what the release states. After OpenBao's sync, OpenBao's rollout Job moves each member onto the StatefulSet's new revision, as [How OpenBao's members take a new revision](#how-openbaos-members-take-a-new-revision) explains, which also says what a member, a StatefulSet and a revision are. Every Application reads the cluster repository at `Release.RepoURL`, the one address the cluster holds a credential for. The read-back then checks from the node report that the cluster runs each component as the release states it | `Release.Files`, `Release.Retired`, `Release.ReadBack`, `Release.ToolsImage`, `Release.RepoURL`, `LegacyFiles` |
 | `controlplane` | Builds and deletes a Talos control plane on Hetzner Cloud: a network, a firewall, a builder that makes the cluster's own snapshot, one or three nodes with a gateway beside each, and an API and an ingress load balancer. Three nodes run in `fsn1`, `nbg1` and `hel1`, and one node runs in `fsn1`. Each call reads the resources by their labels and takes the one change still missing, and [How a request reads the Cloud once](#how-a-request-reads-the-cloud-once) says how one request lists each kind once. A refusal is a `*Refusal` with a `Class` and a `Message`, which the block answers as its own framework's refusal | `Plane`, `Plane.NodeLocations`, `DefaultSize`, `KeySize`, `Plane.Read`, `ReadOncePerRequest`, `RequestReads`, `NewRequestReads`, `WithoutRequestReads`, `Plane.EnsureNetwork`, `Plane.SizeRefusal`, `Plane.NextStep`, `Plane.Problems`, `Plane.Unhealthy`, `Plane.Outputs`, `Plane.CopyIdentityStep`, `State.IngressAddresses`, `Plane.Release`, `ErrNoIngressAddress`, `Plane.GatewaysAwaitRelease`, `Plane.GatewaysServeRelease`, `Plane.Delete`, `Plane.Busy`, `Plane.Unsettled`, `NewAPI`, `Calls`, `Refusal`, `TopologyLabels`, `GatewayUpgradeBound`, `GatewayCertRenewBefore`, `KeyGatewayCertExpires` |
-| `tools` | Holds `tools/tools.env`, which pins the talosctl and kubectl that the tools image carries and the gateway copies out of it, and, by tag and digest, each installer, the image a Talos upgrade writes to a node's disk to boot the new release. Sidero Labs' Image Factory builds one for each platform Talos runs on, `hcloud` for a Hetzner Cloud server and `metal` for a dedicated server, and the kit pins the plain build, with no Talos add-on. `Installer` takes the platform Talos reports for a node, `hcloud` or `metal`, returns its installer, and refuses any other. `Installers` lists the installer of every platform, which the rollout Job and the gateways' mirror take. Beside them the package holds `tools/jq.env`, which pins the tools image's jq, and `tools/kube-bench-talos.yaml`, the settings kube-bench reads over its own on Talos. Its Dockerfile builds `cmd/machine-config`, `cmd/package-cache` and `cmd/process-list` into the tools image. `cmd/process-list` asks a node's Talos API for its process list and writes each control-plane component's command line into a file, which the security scan's kube-bench reads in place of the node's processes. It names the tools image a release published and the directory in that image that holds the node report's, its outside probe's, the labeller's, the cluster tokens', the handover's and OpenBao's rollout's scripts, and where in that image each served manifest sits | `Env`, `Pin`, `Installer`, `Installers`, `Image`, `ScriptDir`, `ManifestPath` |
+| `tools` | Holds `tools/tools.env`, which pins the talosctl and kubectl that the tools image carries and the gateway copies out of it, and, by tag and digest, each installer, the image a Talos upgrade writes to a node's disk to boot the new release. Sidero Labs' Image Factory builds one for each platform Talos runs on, `hcloud` for a Hetzner Cloud server and `metal` for a dedicated server, and the kit pins the plain build, with no Talos add-on. `Installer` takes the platform Talos reports for a node, `hcloud` or `metal`, returns its installer, and refuses any other. `Installers` lists the installer of every platform, which the rollout Job and the gateways' mirror take. Beside them the package holds `tools/jq.env`, which pins the tools image's jq, and `tools/kube-bench-talos.yaml`, the settings kube-bench reads over its own on Talos. Its Dockerfile builds `cmd/machine-config`, `cmd/package-cache` and `cmd/process-list` into the tools image. `cmd/process-list` asks a node's Talos API for its process list and writes each control-plane component's command line into a file, which the security scan's kube-bench reads in place of the node's processes. It names the tools image a release published and the directory in that image that holds the node report's, its outside probe's, the labeller's, the retirer's, the cluster tokens', the handover's and OpenBao's rollout's scripts, and where in that image each served manifest sits | `Env`, `Pin`, `Installer`, `Installers`, `Image`, `ScriptDir`, `ManifestPath` |
 | `redundant` | Carries a removal's redundant set, each member with its reading, to the guard the block passes, block-kit's `redundancy.Set.AllowRemoval`, which this module does not import. A set's `Minimum` is how many members it keeps serving: `Majority`, `AllButOne`, or `NoRedundancy`, which lets the one member of a set of one go | `Set`, `Guard`, `Held`, `Minimum` |
 | `scaling` | Decides from the node reports alone how a Cloud pool whose minimum is below its maximum follows its cluster's load, so only the block's operator, which holds the Hetzner token, changes the pool. [How a Cloud pool scales with the load](#how-a-cloud-pool-scales-with-the-load) gives the rules | `Decide`, `Decision`, `CauseAtMaximum`, `CauseNoTypeHolds` |
 | `testutil` | Holds the fixtures, fakes and decoders this module's tests and a block's tests share | `NewCluster`, `NewTools`, `Golden` |
@@ -7089,12 +7089,37 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
    and firewall. The snapshot already holds the worker's machine
    configuration, which registers the node with the
    `mitstack.dev/unlabelled` taint, so no pod lands before its labels do.
-4. A labeller on the control plane watches the nodes. It gives each node of
-   a group the topology labels, and the burst label for a burst group, then
-   takes the taint off. A node in no group keeps its taint.
-5. The autoscaler reads its token from the Secret
-   `kube-system/cluster-autoscaler-hcloud`, which a Role lets its service
-   account alone read.
+   Hetzner boots a snapshot only on a server type whose disk is at least the
+   disk the snapshot was taken from. The install therefore builds the worker
+   snapshot on the pool's type with the smallest disk that Hetzner can order.
+4. A labeller runs as a second container in the autoscaler's pod and watches
+   the nodes. For each node of a group that still has the taint, it first sets
+   the node's provider ID, `hcloud://` and the ID of the server named after
+   the node. It finds that server through Hetzner's API and takes it only
+   when its `hcloud/node-group` label names the node's group. It then gives
+   the node the topology labels, and the burst label for a burst group, and
+   takes the taint off. A node in no group, or with no server of its group
+   named after it, keeps its taint.
+5. A retirer runs as a third container in the same pod. It lists the
+   cluster's Cloud workers through Hetzner's API by their block, role and
+   subscription labels, and retires them one at a time by name. It retires a
+   worker booted from an image other than the worker snapshot, and a worker
+   in no group, as a pool member from before the switch is. Retiring cordons
+   the node and waits until no Job or runner pod runs on it. It then drains
+   the node within 15 minutes, deletes its server, and deletes its Node
+   object. It also deletes the Node object of a group's node whose server is
+   gone, once that node reads not Ready. It wakes on each change to the
+   nodes, so it reads Hetzner only when the cluster changes.
+6. The autoscaler, the labeller and the retirer read the token from the Secret
+   `kube-system/cluster-autoscaler-hcloud`, which a Role lets their one
+   service account alone read.
+
+The provider ID matters because the autoscaler matches each server it ordered
+to a Node object by it. A worker's kubelet sets none: the shared snapshot
+cannot name the server, and no cloud controller manager runs. A server whose
+Node object has no provider ID stays "unregistered" in the autoscaler's status
+ConfigMap, `kube-system/cluster-autoscaler-status`, and the autoscaler deletes
+it once `--max-node-provision-time`, 15 minutes by default, has passed.
 
 ### How the token reaches the cluster
 
@@ -7126,25 +7151,52 @@ labels. The refusal names each such server on its own line, with its labels,
 and never the token. Nothing is created and no token is committed until the
 project holds the cluster alone.
 
+A cluster built before the switch keeps the worker snapshot its install took
+on a control-plane type. Once that snapshot stands, every subscribe also
+refuses with `server-type-too-small` while a pool type's disk is smaller than
+the snapshot's, naming each such type and its disk, since Hetzner would refuse
+every server of that type the autoscaler ordered.
+
+A cluster that runs runner scale sets is also refused, with
+`runner-room-misfit`, while a runner size whose scale set renders fits no
+fresh server of the pool's types, or a pool type holds no small job. The room
+of a fresh server is its published size less every DaemonSet the release runs
+on it, the telemetry collector included. `components.RunnerRoom.Misfits` names
+each misfit, and the refusal changes nothing, since the autoscaler orders no
+server for a pod none of its groups would hold.
+
 ### What the operator still does
 
 The operator orders no Cloud worker and records none. It keeps the control
 plane, the dedicated servers, the network and the load balancers, and
 otherwise acts on the pool only in these cases:
 
-1. **An Update.** A Cloud worker on an earlier worker snapshot, or outside
-   every group, as a pool member from before the switch, is retired.
-   `pools.RetireWorker` labels the network with
-   `mitstack.dev/worker-retire-<key>`, and `pools.ReplaceStep` drains the
-   worker, removes its Node object and deletes its server, one worker at a
-   time. A retirement drains a busy worker too, and creates no successor,
-   since the autoscaler orders one from the new snapshot.
+1. **An Update.** The Update builds a new worker snapshot and hands its image
+   to the retirer as `WORKER_IMAGE`. The operator replaces no Cloud worker
+   itself, so the subscription turns active without waiting on them. The
+   retirer replaces the workers on the earlier image after that, one at a
+   time, so a pool at its maximum keeps the Update inside its 90-minute
+   settle budget.
 2. **The status.** The status of a present cluster says "the autoscaler runs
    N Cloud workers, between `min` and `max`". N counts the nodes the newest
-   report lists in the autoscaler's groups, so no per-server record is kept.
-3. **The health.** A pool the newest report reads at its maximum while pods
-   wait for a node reads unhealthy with `scaling.CauseAtMaximum`.
-4. **The removal.** `controlplane.Plane.Delete` first deletes the
+   report lists in the autoscaler's groups whose server Hetzner still lists,
+   so no per-server record is kept. A Node object whose server is gone counts
+   neither here nor toward the readiness a rollout waits for.
+3. **The health.** The node report carries the autoscaler's status ConfigMap,
+   which a Role lets the report read alone in `kube-system`. A node group the
+   autoscaler holds in backoff after Hetzner refused its order reads
+   unhealthy. `scaling.RefusedOrderCause` maps Hetzner's error code to the
+   cause, and the detail names the code and the node group, as in "Hetzner
+   refused the autoscaler's order for the node group ... with
+   resource_limit_exceeded". Otherwise a pool the newest report reads at its
+   maximum while pods wait for a node reads unhealthy with
+   `scaling.CauseAtMaximum`.
+4. **The alert.** The `RunnerPoolFull` rule in
+   `components/telemetry/rules/logs/autoscaler.yaml` fires on the
+   autoscaler's `FailedToScaleUpGroup` events, and on its
+   `NotTriggerScaleUp` events whose note reads "max node group size reached",
+   within ten minutes.
+5. **The removal.** `controlplane.Plane.Delete` first deletes the
    control-plane servers the autoscaler runs on, then every server carrying
    the cluster's labels, so no server the autoscaler orders outlives the
    cluster.
@@ -7162,7 +7214,7 @@ with `(refs MIT-123)` only names the issue, and the job records nothing for it.
 
 A release also publishes the tools image, which the kit's Jobs and CronJobs
 run in. The image carries the report's, its outside probe's, the labeller's,
-the cluster tokens' and the handover's scripts as the release's commit holds
+the retirer's, the cluster tokens' and the handover's scripts as the release's commit holds
 them, so a cluster runs the scripts of the release it was built from. The `release` job
 pushes it to the public package
 `ghcr.io/mitstack-eu/talos-cluster-kit-tools`, signs its digest keyless as

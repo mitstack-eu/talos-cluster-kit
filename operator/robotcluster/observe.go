@@ -340,7 +340,7 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 		problems = append(problems, workerDetail(network))
 	}
 	if len(problems) == 0 {
-		if problem := k.reportProblem(ctx, d, st, worker); problem != "" {
+		if problem := k.reportProblem(ctx, d, p, st, worker); problem != "" {
 			problems = append(problems, problem)
 		}
 	}
@@ -402,7 +402,7 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 		detail += "; " + notes
 	}
 	if p.Autoscaler != nil {
-		size, err := autoscalerSize(ctx, p, reports)
+		size, err := autoscalerSize(ctx, p, st, reports)
 		if err != nil {
 			return contract.Observation{}, err
 		}

@@ -40,6 +40,9 @@ const (
 	// AutoscalerImage matches the cluster's Kubernetes minor, as the autoscaler supports no other.
 	AutoscalerImage = "registry.k8s.io/autoscaling/cluster-autoscaler:v1.37.0@sha256:bad6629616b9544dc5e358ee030f6d1d4047192e484d2e15bffb0c9fcd90b949"
 
+	// AutoscalerDrainTimeout bounds the retirer's drain of a worker no job runs on, which a disruption budget may hold.
+	AutoscalerDrainTimeout = "15m"
+
 	autoscalerConfig     = AutoscalerName + "-config"
 	autoscalerPriorities = AutoscalerName + "-priority-expander"
 	autoscalerConfigDir  = "/etc/cluster-autoscaler"
@@ -62,7 +65,8 @@ type AutoscalerPool struct {
 
 // AutoscalerInputs switch the autoscaler on: its pool, the prefix every group name starts with, the label selector of
 // the worker snapshot each server boots, the network and firewall each joins, the labels each carries, how many nodes
-// the cluster runs beside the pool, and the region each node's labels name.
+// the cluster runs beside the pool, the region each node's labels name, and the ID of the worker snapshot standing now,
+// 0 while none stands.
 type AutoscalerInputs struct {
 	Pool           AutoscalerPool
 	NamePrefix     string
@@ -72,6 +76,7 @@ type AutoscalerInputs struct {
 	ServerLabels   map[string]string
 	OtherNodes     int
 	Region         string
+	WorkerImage    int64
 }
 
 // autoscalerGroup is one node group: Size members of Type in Location, steady or burst.
@@ -284,6 +289,14 @@ func (in AutoscalerInputs) documents(toolsImage string) ([]byte, error) {
 		"--scale-down-unneeded-time="+strconv.Itoa(in.Pool.IdleMinutes)+"m",
 		"--startup-taint="+AutoscalerStartupTaint,
 	)
+	workerImage := ""
+	if in.WorkerImage > 0 {
+		workerImage = strconv.FormatInt(in.WorkerImage, 10)
+	}
+	selector := make([]string, 0, len(in.ServerLabels))
+	for _, k := range slices.Sorted(maps.Keys(in.ServerLabels)) {
+		selector = append(selector, k+"="+in.ServerLabels[k])
+	}
 	token := map[string]any{"name": "HCLOUD_TOKEN", "valueFrom": map[string]any{"secretKeyRef": map[string]any{"name": AutoscalerSecret, "key": AutoscalerTokenItem}}}
 	env := []map[string]any{
 		token,
@@ -308,8 +321,8 @@ func (in AutoscalerInputs) documents(toolsImage string) ([]byte, error) {
 			"data": map[string]string{autoscalerConfigFile: string(configJSON)}},
 		{"apiVersion": "v1", "kind": "ConfigMap", "metadata": autoscalerMeta(autoscalerPriorities, AutoscalerNamespace),
 			"data": map[string]string{"priorities": string(prioritiesYAML)}},
-		// The labeller shares the autoscaler's pod and service account, since it reads a joined worker's server with the
-		// same token, which no second account may hold.
+		// The labeller and the retirer share the autoscaler's pod and service account, since they read and delete its
+		// servers with the same token, which no second account may hold.
 		onControlPlane(AutoscalerName, []map[string]any{{
 			"name": AutoscalerName, "image": AutoscalerImage, "command": []string{"/cluster-autoscaler"}, "args": args, "env": env,
 			"volumeMounts": []map[string]any{{"name": "config", "mountPath": autoscalerConfigDir, "readOnly": true}},
@@ -324,6 +337,16 @@ func (in AutoscalerInputs) documents(toolsImage string) ([]byte, error) {
 				{"name": "NODE_GROUPS", "value": strings.Join(pairs, " ")},
 			},
 			"resources": autoscalerResources("10m", "32Mi", "64Mi"),
+		}, {
+			"name": "retirer", "image": toolsImage, "command": []string{"bash", tools.ScriptDir + "/retire-workers.sh"},
+			"env": []map[string]any{
+				token,
+				{"name": "WORKER_IMAGE", "value": workerImage},
+				{"name": "SERVER_SELECTOR", "value": strings.Join(selector, ",")},
+				{"name": "NODE_GROUPS", "value": strings.Join(pairs, " ")},
+				{"name": "DRAIN_TIMEOUT", "value": AutoscalerDrainTimeout},
+			},
+			"resources": autoscalerResources("10m", "48Mi", "128Mi"),
 		}}, []map[string]any{{"name": "config", "configMap": map[string]any{"name": autoscalerConfig}}}),
 	}
 	var out bytes.Buffer
@@ -340,13 +363,13 @@ func (in AutoscalerInputs) documents(toolsImage string) ([]byte, error) {
 }
 
 // autoscalerClusterRules are the upstream Hetzner example's, which grant no Secret, with the patch the labeller sets a
-// node's provider ID and labels with.
+// node's provider ID and labels with, and the delete the retirer removes the Node object of a deleted server with.
 var autoscalerClusterRules = []map[string]any{
 	{"apiGroups": []string{""}, "resources": []string{"events", "endpoints"}, "verbs": []string{"create", "patch"}},
 	{"apiGroups": []string{""}, "resources": []string{"pods/eviction"}, "verbs": []string{"create"}},
 	{"apiGroups": []string{""}, "resources": []string{"pods/status"}, "verbs": []string{"update"}},
 	{"apiGroups": []string{""}, "resources": []string{"endpoints"}, "resourceNames": []string{AutoscalerName}, "verbs": []string{"get", "update"}},
-	{"apiGroups": []string{""}, "resources": []string{"nodes"}, "verbs": []string{"watch", "list", "get", "update", "patch"}},
+	{"apiGroups": []string{""}, "resources": []string{"nodes"}, "verbs": []string{"watch", "list", "get", "update", "patch", "delete"}},
 	{"apiGroups": []string{""}, "resources": []string{"namespaces", "pods", "services", "replicationcontrollers", "persistentvolumeclaims", "persistentvolumes"},
 		"verbs": []string{"watch", "list", "get"}},
 	{"apiGroups": []string{"apps"}, "resources": []string{"statefulsets", "replicasets", "daemonsets"}, "verbs": []string{"watch", "list", "get"}},

@@ -351,6 +351,9 @@ func (c convergence) refusal(ctx context.Context) error {
 		return err
 	}
 	if c.plane.Autoscaler != nil {
+		if err := c.runnerFitRefusal(ctx); err != nil {
+			return err
+		}
 		return c.autoscalerTypeRefusal(ctx)
 	}
 	return c.poolRefusal(ctx)
@@ -358,8 +361,7 @@ func (c convergence) refusal(ctx context.Context) error {
 
 // nextStep is the control plane's next step, and once the worker is written or the cluster has none, the step that puts
 // back a lost Robot resource on a cluster with a dedicated server, then a Cloud worker's next replacement stage, then the
-// one that creates the Cloud pool's missing workers, or under the autoscaler the one that retires a worker it does not
-// keep.
+// one that creates the Cloud pool's missing workers, which under the autoscaler the cluster orders and retires itself.
 func (c convergence) nextStep(ctx context.Context, network controlplane.Network) (controlplane.Step, bool, error) {
 	s, ok, err := c.plane.NextStep(ctx, c.state, network)
 	if err != nil || ok || !c.workerDone(network) {
@@ -376,7 +378,7 @@ func (c convergence) nextStep(ctx context.Context, network controlplane.Network)
 		}
 	}
 	if c.plane.Autoscaler != nil {
-		return c.retireStep()
+		return controlplane.Step{}, false, nil
 	}
 	return c.poolStep(ctx)
 }

@@ -211,7 +211,7 @@ func (c convergence) scaling(ctx context.Context) (scaling.Decision, error) {
 // report watcher has no ready pod.
 func poolHold(ctx context.Context, d contract.Desired, p controlplane.Plane, st controlplane.State, reports *GatewayReports) (cause, detail string, err error) {
 	if p.Autoscaler != nil {
-		return autoscalerHold(ctx, p, reports)
+		return autoscalerHold(ctx, p, st, reports)
 	}
 	pool, err := readCloudPool(d)
 	if err != nil || !pool.Scales() {

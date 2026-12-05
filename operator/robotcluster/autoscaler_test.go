@@ -203,6 +203,27 @@ func TestAutoscaler_AServerThatJoinsTheProjectLaterRefusesTheNextUpgradeAndLeave
 	assert.Equal(t, head, e.GitHub.Head(e.Repo()), "nothing is committed")
 }
 
+func TestAutoscaler_ARequestListsTheProjectsServersOnceForTheClusterAndItsProjectGuard(t *testing.T) {
+	t.Parallel()
+	e := settledAutoscaled(t)
+	orderAsTheAutoscaler(e, e.Plane().Name("steady-fsn1"), workerImage(e))
+
+	t.Run("a validate", func(t *testing.T) {
+		made := listsOfOneRequest(e, func(ctx context.Context) { validate(t, ctx, e, e.Desired()) })
+		assert.Equal(t, 1, made["ListServers"], "the server listings of one validate, among its reads %v", made)
+	})
+	t.Run("a subscribe that changes nothing", func(t *testing.T) {
+		writes := e.Cloud.Writes()
+		made := listsOfOneRequest(e, func(ctx context.Context) {
+			_, _, err := e.Cluster.EnsureResourcesOwning(ctx, e.Desired())
+			assert.NoError(t, err, "the subscribe of a cluster that is already present")
+			observeEach(t, ctx, e, e.Desired())
+		})
+		assert.Equal(t, writes, e.Cloud.Writes(), "the Cloud writes of a subscribe that changes nothing")
+		assert.Equal(t, 1, made["ListServers"], "the server listings of one subscribe that changes nothing, among its reads %v", made)
+	})
+}
+
 func boundToACockpit(e *robotclustertest.Env) {
 	e.Bindings = map[string]map[string]string{"scaleway.cockpit": cockpitOutputs}
 }

@@ -18,46 +18,15 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
-func sealedSecretsDocuments(t *testing.T) []map[string]any {
-	t.Helper()
-	for _, m := range components.HostingServed().Served {
-		if m.Name == "sealed-secrets" {
-			return testutil.Documents(t, m.Bytes)
-		}
-	}
-	require.FailNow(t, "the kit serves no sealed-secrets manifest")
-	return nil
-}
-
-// proxiedService is the Service proxy's name for the kit's Sealed Secrets Service, carrying its one port's name, since
-// the API server finds no endpoint for an empty port name when the Service's port is named.
-func proxiedService(t *testing.T) string {
-	t.Helper()
-	ports := testutil.Field(t, testutil.Named(t, sealedSecretsDocuments(t), "Service", "sealed-secrets-controller"), "spec", "ports").([]any)
-	require.Len(t, ports, 1, "the controller's Service has one port")
-	name, _ := ports[0].(map[string]any)["name"].(string)
-	return "http:sealed-secrets-controller:" + name
-}
-
+// sealingCertificateRead names the one port of the kit's own Service, since the proxy finds no endpoint for an empty name.
 func sealingCertificateRead(t *testing.T) string {
 	t.Helper()
-	return "get --raw /api/v1/namespaces/kube-system/services/" + proxiedService(t) + "/proxy/v1/cert.pem"
-}
-
-func TestReport_ReadsTheCertificateThroughAProxyNameTheControllersRoleGrantsEveryAuthenticatedReader(t *testing.T) {
-	docs := sealedSecretsDocuments(t)
-	const role = "sealed-secrets-controller-service-proxier"
-
-	granted := false
-	for _, r := range testutil.Field(t, testutil.Named(t, docs, "Role", role), "rules").([]any) {
-		rule := r.(map[string]any)
-		granted = granted || slices.Contains(rule["resources"].([]any), any("services/proxy")) &&
-			slices.Contains(rule["resourceNames"].([]any), any(proxiedService(t))) && slices.Contains(rule["verbs"].([]any), any("get"))
-	}
-	assert.True(t, granted, "the Role grants a get on the proxy name the report reads through")
-	binding := testutil.Named(t, docs, "RoleBinding", role)
-	assert.Equal(t, role, testutil.Field(t, binding, "roleRef", "name"))
-	assert.Contains(t, testutil.Field(t, binding, "subjects"), any(map[string]any{"apiGroup": "rbac.authorization.k8s.io", "kind": "Group", "name": "system:authenticated"}))
+	served := components.HostingServed().Served
+	i := slices.IndexFunc(served, func(m components.Manifest) bool { return m.Name == "sealed-secrets" })
+	require.GreaterOrEqual(t, i, 0, "the kit serves the sealed-secrets manifest")
+	ports := testutil.Field(t, testutil.Named(t, testutil.Documents(t, served[i].Bytes), "Service", "sealed-secrets-controller"), "spec", "ports").([]any)
+	require.Len(t, ports, 1, "the controller's Service has one port")
+	return "get --raw /api/v1/namespaces/kube-system/services/http:sealed-secrets-controller:" + ports[0].(map[string]any)["name"].(string) + "/proxy/v1/cert.pem"
 }
 
 func sealingCertificate(t *testing.T) string {

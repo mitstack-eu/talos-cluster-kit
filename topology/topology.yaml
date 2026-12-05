@@ -78,7 +78,7 @@ spec:
             - key: node.kubernetes.io/unschedulable
               operator: Exists
               effect: NoSchedule
-            {{- /* Every control-plane node joins with the startup taint, which only this labeller lifts. */}}
+            {{- /* A control-plane node may join with the startup taint, which only this labeller lifts. */}}
             - key: {{ .StartupTaint }}
               operator: Exists
               effect: NoSchedule

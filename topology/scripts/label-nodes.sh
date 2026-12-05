@@ -97,7 +97,7 @@ lift() {
     { echo "label-nodes: the lift of the taint $STARTUP_TAINT from $1 got no answer" >&2; exit 1; }
   if ! jq -e '.kind == "Node"' <<<"$answer" >/dev/null 2>&1; then
     refusal=$(jq -r '"\(.code // "no code") \(.message // "" | .[:120])"' <<<"$answer" 2>/dev/null) || refusal="an answer that is no JSON"
-    echo "label-nodes: cannot lift the taint $STARTUP_TAINT from $1: $refusal" >&2
+    echo "label-nodes: cannot lift the taint $STARTUP_TAINT from $1: ${refusal:-an empty answer}" >&2
     exit 1
   fi
   echo "label-nodes: lifted the taint $STARTUP_TAINT from $1"

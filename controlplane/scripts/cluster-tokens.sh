@@ -30,8 +30,8 @@
 #   TOKEN_FILE names the bearer token's file, /var/run/mitstack/token by
 #   default, and CALL_ATTEMPTS how often enrol and renew retry a 429, a 503 or
 #   no answer, 20. LEASE_RETRY_SECONDS is how far into its run each lease,
-#   and each Secret enrol and renew write, still starts a call again after no
-#   answer or a passing refusal, 600.
+#   and each Secret renew writes, still starts a call again after no answer or
+#   a passing refusal, 600; enrol counts it from the platform's answer.
 # It exists because nothing may dial into the cluster, so the cluster asks for
 # what it needs.
 set -euo pipefail
@@ -210,6 +210,8 @@ enrol() {
   status=$(post /v1/cluster-enrolments "$work/body")
   case $status in
     200)
+      # The token is spent, so the writes get their whole retry window however long the enrolment took.
+      SECONDS=0
       require_tokens
       write_report_token
       if platform_token; then

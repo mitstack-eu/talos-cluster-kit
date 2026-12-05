@@ -1285,12 +1285,23 @@ func ciWorkerSettings() map[string]any {
 	return settings
 }
 
-// withoutLaterKubeletSettings leaves a node's kubelet settings as a release before the static CPU manager policy and the
-// signed serving certificate rendered them.
+// startupTaint is the taint a node joins with until the labeller has given every node its zone.
+var startupTaint = []any{map[string]any{"key": components.AutoscalerStartupTaint, "effect": "NoSchedule"}}
+
+// withStartupTaint is settings beside the startup taint a Cloud control-plane node joins with.
+func withStartupTaint(settings map[string]any) map[string]any {
+	settings = maps.Clone(settings)
+	settings["registerWithTaints"] = startupTaint
+	return settings
+}
+
+// withoutLaterKubeletSettings leaves a node's kubelet settings as a release before the static CPU manager policy, the
+// signed serving certificate and the control plane's startup taint rendered them.
 func withoutLaterKubeletSettings(doc map[string]any) {
 	if settings, ok := doc["config"].(map[string]any); ok && doc["kind"] == "KubeletConfig" {
 		delete(settings, "cpuManagerPolicy")
 		delete(settings, "serverTLSBootstrap")
+		delete(settings, "registerWithTaints")
 	}
 }
 
@@ -1308,11 +1319,12 @@ var kubeletNodes = []struct {
 	render  func(nodeconfig.Cluster) ([]byte, error)
 	want    map[string]any
 }{
-	{"a control-plane node of a cluster that runs CI jobs, where no job runs, collects images, evicts and asks for a signed serving certificate",
-		true, cloudCluster, controlPlane(nodeconfig.Node{}), ciControlPlaneSettings()},
+	{"a control-plane node of a cluster that runs CI jobs, where no job runs, collects images, evicts, asks for a signed serving certificate and joins with the startup taint",
+		true, cloudCluster, controlPlane(nodeconfig.Node{}), withStartupTaint(ciControlPlaneSettings())},
 	{"a Cloud worker of a cluster that runs CI jobs also gives each job's whole cores to it alone", true, cloudCluster, worker(nodeconfig.Node{}), ciWorkerSettings()},
 	{"a Robot worker of a cluster that runs CI jobs also gives each job's whole cores to it alone", true, robotCluster, worker(nodeconfig.Node{Hostname: "wk-fsn1"}), ciWorkerSettings()},
-	{"a control-plane node of a cluster that runs no CI job asks only for a signed serving certificate", false, cloudCluster, controlPlane(nodeconfig.Node{}), servingCertificateSettings},
+	{"a control-plane node of a cluster that runs no CI job asks for a signed serving certificate and joins with the startup taint", false, cloudCluster, controlPlane(nodeconfig.Node{}),
+		withStartupTaint(servingCertificateSettings)},
 	{"a Cloud worker of a cluster that runs no CI job asks only for a signed serving certificate", false, cloudCluster, worker(nodeconfig.Node{}), servingCertificateSettings},
 	{"a Robot worker of a cluster that runs no CI job asks only for a signed serving certificate", false, robotCluster, worker(nodeconfig.Node{Hostname: "wk-fsn1"}), servingCertificateSettings},
 }
@@ -1348,20 +1360,27 @@ func TestRerender_GivesARunningNodeRenderedBeforeTheStaticCPUManagerPolicyAndThe
 	}
 }
 
-func TestRender_GivesEachCloudWorkerTheAutoscalerOrdersTheStartupTaintItJoinsWithAndNoOtherNode(t *testing.T) {
-	startup := []any{map[string]any{"key": components.AutoscalerStartupTaint, "effect": "NoSchedule"}}
+func TestRender_GivesTheStartupTaintToEachNodeThatCouldTakeAPodBeforeEveryNodeCarriesItsZoneAndToNoOther(t *testing.T) {
+	zoned := nodeconfig.Node{Hostname: "wk-hel1", Labels: map[string]string{"topology.kubernetes.io/zone": "hel1", "topology.kubernetes.io/region": "eu-central"}}
 	for _, tc := range []struct {
 		name       string
 		autoscaled bool
+		cluster    func(*testing.T) nodeconfig.Cluster
 		render     func(nodeconfig.Cluster) ([]byte, error)
 		want       any
 	}{
-		{"a Cloud worker of an autoscaled cluster joins tainted until the labeller names its zone and kind", true, worker(nodeconfig.Node{}), startup},
-		{"a control-plane node of an autoscaled cluster joins untainted by it", true, controlPlane(nodeconfig.Node{}), nil},
-		{"a Cloud worker of a cluster that scales without the autoscaler joins untainted by it", false, worker(nodeconfig.Node{}), nil},
+		{"a Cloud worker of an autoscaled cluster joins tainted until the labeller names its zone and kind", true, cloudCluster, worker(nodeconfig.Node{}), startupTaint},
+		{"a Cloud control-plane node of an autoscaled cluster joins tainted until every node carries its zone", true, cloudCluster, controlPlane(nodeconfig.Node{}), startupTaint},
+		{"a Cloud control-plane node of a cluster that scales without the autoscaler joins tainted until every node carries its zone",
+			false, cloudCluster, controlPlane(nodeconfig.Node{}), startupTaint},
+		{"a dedicated worker that joins carrying its own zone joins tainted until every other node carries its own", false, robotCluster, worker(zoned), startupTaint},
+		{"a Cloud worker of a cluster that scales without the autoscaler joins untainted by it, as it has no zone until the labeller gives every node its own",
+			false, cloudCluster, worker(nodeconfig.Node{}), nil},
+		{"a dedicated worker with no zone of its own joins untainted by it, as no spread counts it", false, robotCluster, worker(nodeconfig.Node{Hostname: "wk-fsn1"}), nil},
+		{"a dedicated control-plane node, whose cluster runs no labeller, joins untainted by it", false, robotCluster, controlPlane(nodeconfig.Node{Hostname: "cp-fsn1"}), nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cluster := testutil.NewCluster(t)
+			cluster := tc.cluster(t)
 			cluster.Autoscaled = tc.autoscaled
 
 			got, err := tc.render(cluster)

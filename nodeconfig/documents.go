@@ -89,18 +89,28 @@ const (
 const staticCPUManagerPolicy = "static"
 
 // kubeletSettings have each kubelet ask the cluster to sign its serving certificate, so a client holding the cluster's
-// authority verifies it, beside the settings of a cluster that runs CI jobs and the startup taint of a Cloud worker the
-// autoscaler orders.
+// authority verifies it, beside the settings of a cluster that runs CI jobs and the startup taint.
 func (c Cluster) kubeletSettings(role machine.Type, n Node) map[string]any {
 	settings := map[string]any{"serverTLSBootstrap": true}
 	if c.RunsCIJobs {
 		maps.Copy(settings, ciJobSettings(role))
 	}
-	// A Metal node carries its own hostname, and the autoscaler orders Cloud servers alone.
-	if c.Autoscaled && role == machine.TypeWorker && n.Hostname == "" {
+	if c.joinsWithStartupTaint(role, n) {
 		settings["registerWithTaints"] = []any{map[string]any{"key": components.AutoscalerStartupTaint, "effect": "NoSchedule"}}
 	}
 	return settings
+}
+
+// joinsWithStartupTaint is whether a node could take a pod that spreads by zone before the labeller has given every
+// node its zone: a Cloud control-plane node, which runs the labeller, a Cloud worker the autoscaler orders, and a node
+// that carries its own zone.
+func (c Cluster) joinsWithStartupTaint(role machine.Type, n Node) bool {
+	if _, zoned := n.Labels[components.ZoneLabel]; zoned {
+		return true
+	}
+	// A Metal node carries its own hostname, and one with no zone is in no zone spread.
+	cloud := n.Hostname == ""
+	return cloud && (role == machine.TypeControlPlane || c.Autoscaled && role == machine.TypeWorker)
 }
 
 // ciJobSettings are the KubeletConfiguration keys a node of a cluster that runs CI jobs sets: a soft eviction so a pod

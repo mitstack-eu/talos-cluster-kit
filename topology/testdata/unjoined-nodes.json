@@ -1,0 +1,12 @@
+{
+  "items": [
+    {
+      "metadata": {"name": "shop-sub-0123-node-fsn1", "labels": {}},
+      "spec": {"taints": [{"key": "mitstack.dev/unlabelled", "effect": "NoSchedule"}]}
+    },
+    {
+      "metadata": {"name": "wk-hel1", "labels": {"topology.kubernetes.io/zone": "hel1", "topology.kubernetes.io/region": "eu-central"}},
+      "spec": {"taints": [{"key": "mitstack.dev/unlabelled", "effect": "NoSchedule"}]}
+    }
+  ]
+}

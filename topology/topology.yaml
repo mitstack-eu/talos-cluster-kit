@@ -1,7 +1,10 @@
 # The topology labeller: a CronJob that labels each node it names with its zone,
-# the region and whether it is a burst node, under its own field manager, and
-# evicts from each burst node the pods that refuse one. Its identity may get
-# and patch those nodes, list pods and evict them, and holds no Talos role.
+# the region and whether it is a burst node, under its own field manager, lifts
+# the startup taint once every node it names carries its zone, and evicts from
+# each burst node the pods that refuse one. Its identity may get the nodes it
+# names, list and patch every node, list pods and evict them, and holds no
+# Talos role. It runs in a namespace outside the mesh, since a pod in the mesh
+# waits for istiod and CoreDNS, which wait for the first lift.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -19,7 +22,11 @@ rules:
 {{- range .NodeNames }}
       - {{ printf "%q" . }}
 {{- end }}
-    verbs: [get, patch]
+    verbs: [get]
+  {{- /* One list reads every node at once, and the patch lifts the startup taint from a node carrying its own zone, which is named nowhere. */}}
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [list, patch]
   - apiGroups: [""]
     resources: [pods]
     verbs: [list]
@@ -71,6 +78,10 @@ spec:
             - key: node.kubernetes.io/unschedulable
               operator: Exists
               effect: NoSchedule
+            {{- /* A control-plane node may join with the startup taint, which only this labeller lifts. */}}
+            - key: {{ .StartupTaint }}
+              operator: Exists
+              effect: NoSchedule
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532
@@ -88,6 +99,8 @@ spec:
                   value: {{ printf "%q" .Region }}
                 - name: TOPOLOGY_FIELD_MANAGER
                   value: {{ printf "%q" .FieldManager }}
+                - name: STARTUP_TAINT
+                  value: {{ printf "%q" .StartupTaint }}
 {{- if .BurstNodes }}
                 - name: TOPOLOGY_BURST_NODES
                   value: {{ printf "%q" .BurstNodes }}

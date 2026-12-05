@@ -11,7 +11,6 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/internal/check"
 	"github.com/mitstack-eu/talos-cluster-kit/internal/tmpl"
-	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/tools"
 )
 
@@ -21,11 +20,22 @@ var labellerTemplate string
 var labeller = tmpl.Must("the topology labeller", labellerTemplate)
 
 const (
-	ZoneLabel   = "topology.kubernetes.io/zone"
+	ZoneLabel   = components.ZoneLabel
 	RegionLabel = "topology.kubernetes.io/region"
 	// FieldManager is the manager each labelled Node's managedFields names for the two labels.
 	FieldManager = components.TopologyFieldManager
+	// Namespace is one istio-cni leaves out of the mesh, since a pod in the mesh waits for istiod and CoreDNS, which wait
+	// for the labeller's first lift of the startup taint.
+	Namespace = "kube-system"
+	// joinWait is the clause of a run's last line while a node it names has not joined.
+	joinWait = " has not joined, so no node is labelled"
 )
+
+// AwaitsJoin is whether a failed run's last line says it waits for a node it names to join, which a growing pool's
+// new member does until it boots.
+func AwaitsJoin(line string) bool {
+	return strings.HasPrefix(line, "label-nodes: ") && strings.Contains(line, joinWait)
+}
 
 // Node is one node the labeller labels, by the name Kubernetes knows it by.
 type Node struct {
@@ -48,8 +58,8 @@ func Labels(zone, region string) map[string]string {
 	return map[string]string{ZoneLabel: zone, RegionLabel: region}
 }
 
-// Manifests renders the labeller's identity, its right to get and patch the nodes it names and to list and evict pods,
-// and its CronJob, in the namespace the node report creates.
+// Manifests renders the labeller's identity, its right to get the nodes it names, to list and patch every node and to
+// list and evict pods, and its CronJob, in Namespace.
 func Manifests(in Inputs) ([]byte, error) {
 	if err := in.validate(); err != nil {
 		return nil, err
@@ -66,13 +76,14 @@ func Manifests(in Inputs) ([]byte, error) {
 	}
 	return tmpl.Execute(labeller, map[string]any{
 		"Name":         FieldManager,
-		"Namespace":    nodeconfig.TalosAPINamespace,
+		"Namespace":    Namespace,
 		"Image":        in.ToolsImage,
 		"NodeNames":    names,
 		"Nodes":        strings.Join(pairs, " "),
 		"BurstNodes":   strings.Join(burst, " "),
 		"Region":       in.Region,
 		"FieldManager": FieldManager,
+		"StartupTaint": components.AutoscalerStartupTaint,
 		"Script":       tools.ScriptDir + "/label-nodes.sh",
 	})
 }

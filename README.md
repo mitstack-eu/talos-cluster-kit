@@ -1561,7 +1561,7 @@ node's labels only from its machine configuration.
 
 | Node | Where its labels come from | Why |
 |---|---|---|
-| A Cloud node | The topology labeller, a CronJob in `mitstack-node` that the `topology` package renders | Every Cloud node boots a configuration its image embeds, one for the three control-plane nodes and one for every worker of a Cloud pool, so neither configuration can name a node's own location |
+| A Cloud node | The topology labeller, a CronJob in `kube-system` that the `topology` package renders | Every Cloud node boots a configuration its image embeds, one for the three control-plane nodes and one for every worker of a Cloud pool, so neither configuration can name a node's own location |
 | A dedicated worker | Its own configuration, from `nodeconfig.Node.Labels`, which a block fills with `controlplane.TopologyLabels` and the worker's location | Each dedicated worker gets a configuration rendered for it alone |
 
 `nodeconfig.Render` refuses `Node.Labels` on a Cloud node, which would land on
@@ -1578,14 +1578,15 @@ Kubernetes label.
 
 The labeller runs every five minutes on a control-plane node. It names each
 Cloud node by the name Hetzner gives its server, which is the node's Kubernetes
-name. For each one it reads the Node, labels it with `kubectl label
---overwrite`, and leaves a node that has not joined yet to a later run. A read
-that fails stops the run without a label, so the CronJob's failed Job shows
-it. Each label it sets names the field manager `mitstack-node-topology` in the
-Node's `managedFields`. A label that `kubectl` set by hand names `kubectl-label`
-there instead, until the next run takes it over. The node report carries each
-zone label's managers as `zoneLabelManagers`, so the platform can tell which
-mechanism set it.
+name. Each run lists every node once. While a node it names has not joined, it
+labels no node, and the run fails on a last line that names the missing node.
+Once every node it names has joined, it labels each one with `kubectl label
+--overwrite`, the control-plane nodes first. A list that fails stops the run
+without a label, so the CronJob's failed Job shows it. Each label it sets names
+the field manager `mitstack-node-topology` in the Node's `managedFields`. A
+label that `kubectl` set by hand names `kubectl-label` there instead, until the
+next run takes it over. The node report carries each zone label's managers as
+`zoneLabelManagers`, so the platform can tell which mechanism set it.
 
 The labeller also labels each burst member of a Cloud pool
 `mitstack.dev/burst=true`, and takes that label off every other node it names,
@@ -1599,8 +1600,10 @@ down at once. When a budget holds a pod, the labeller still evicts the rest,
 and the run fails so that the next one tries again. kubectl's refusal of the
 eviction names no budget, so the labeller asks the API again with a dry-run
 eviction, which changes nothing and whose answer names the budget. The run's
-last line names the first pod a budget held, its burst member and that answer,
-as in:
+last line names the first pod a budget held, its burst member and that answer.
+A pod that has left before its eviction counts as moved. Any other refused
+eviction, or pods it cannot read, stops the run there, with every node already
+labelled. A budget's last line reads as in:
 
 ```text
 label-nodes: pod argocd/argocd-server-0 stays on burst node fsn1-3 until a later run evicts it: The disruption budget argocd-server needs 1 healthy pods and has 1 currently
@@ -1611,10 +1614,66 @@ The node report keeps the last 256 bytes of a failed kit Job's log, and
 run of a CronJob. A run that succeeded after it clears it. While the newest
 finished run failed, the robot cluster module shows
 `robotcluster.CauseLabellerFailed` in the health of a cluster whose Cloud pool
-scales, with that line as the detail. A pod that has left before its eviction
-counts as moved.
-Any other refused eviction, or pods it cannot read, stops the run there, with
-every node already labelled.
+scales, with that line as the detail. A run that failed only because a node it
+names had not joined yet counts as no failure there, since a growing pool's new
+member has not joined until it boots. `topology.AwaitsJoin` recognises that
+run's last line. A node that never joins still shows: until the newest node
+report names every Cloud worker, the cluster reads unknown and names the worker
+the report lacks.
+
+### Why a node joins with the startup taint
+
+A pod that spreads by zone counts only the nodes that carry a zone when the
+scheduler places it. A Cloud node gets its zone from the labeller minutes after
+it joins, and a dedicated worker gets its own at once. Placed in that gap, a
+spread workload sees one zone, packs its pods there, and then can never be
+spread again, since a later pod would break the skew it already holds. Harbor's
+database showed it: two of its pods and the third's join Job all landed on the
+one dedicated worker.
+
+A node that could take such a pod therefore registers with the taint
+`mitstack.dev/unlabelled`, which keeps every pod that does not tolerate it off
+the node:
+
+| Node | Joins with the taint |
+|---|---|
+| A Cloud control-plane node | Yes |
+| A Cloud worker of a pool the autoscaler scales | Yes |
+| A node whose configuration gives it a zone, such as a dedicated worker or a dedicated control-plane node whose labels carry one | Yes |
+| A Cloud worker of a pool without the autoscaler | No, since a spread pod cannot land on a node without a zone, and the labeller labels no node until this one has joined |
+| A dedicated node without a zone | No, nothing would lift the taint |
+
+The kubelet sets the taint only when its Node registers, so a node that joined
+before kit release v0.200.0 keeps no taint, and a cluster built before it keeps any pod
+already packed into one zone. Only a fresh build spreads such a workload.
+
+Once every node it names has joined and been labelled, the labeller lifts the
+taint from each of them. It also lifts it from each other node that carries a
+zone, such as a dedicated worker. It leaves a node whose zone its own field
+manager set but that it does not name, which is a node the autoscaler ordered
+and the autoscaler's labeller lifts. It names each tainted node that has no
+zone in its output and leaves that node tainted, without failing the run. A
+lift the API refuses fails the run, on a last line that names the node and the
+API's answer.
+
+The labeller lifts the taint with a JSON patch it sends the API itself, which
+removes the taint only while it is still at the place the node list showed.
+`kubectl patch` would first read the node, and the labeller may read only the
+nodes it names, so it could not lift the taint from a dedicated worker.
+
+The labeller runs in `kube-system`, which istio-cni leaves out of the mesh. A
+pod in the mesh waits for istiod, as
+[How istiod keeps a copy when a node is lost](#how-istiod-keeps-a-copy-when-a-node-is-lost)
+describes, and ztunnel finds istiod through CoreDNS. Neither istiod nor CoreDNS
+tolerates the taint, so a labeller inside the mesh would wait for its own
+first lift.
+
+Only the pods a cluster needs before the first lift tolerate the taint: the
+labeller itself, Cilium's agent, its Envoy proxy and its operator, and Istio's
+CNI agent and ztunnel. Each spread workload waits, and so does a CloudNativePG
+database cluster, whose operator gives its pods and Jobs only the database
+cluster's own tolerations. The labeller runs every five minutes, so a new
+cluster's workloads start up to five minutes later than they did.
 
 The labeller names two sets of Cloud nodes, which `Plane.topologyManifests` in
 `controlplane/topology.go` lists. It names the three control-plane nodes from
@@ -1657,27 +1716,30 @@ one of the sets of manifests a release carries, that states the Node object
 with its labels. Argo CD deletes an object it applied once a release stops
 stating it, so it would delete the Node object of a running node.
 
-The labeller's ClusterRole grants `get` and `patch` on the Cloud nodes it
-names, `list` on pods and `create` on pod evictions, and nothing else. It
-cannot change a pod but by evicting it, it cannot list nodes, and it cannot
-touch a node's status, which the API server serves apart from the rest of a
-Node. A `patch` on one of those nodes still reaches more than the two labels.
+The labeller's ClusterRole grants `get` on the Cloud nodes it names, `list` and
+`patch` on every node, `list` on pods and `create` on pod evictions, and
+nothing else. The patch reaches every node because the labeller lifts the
+startup taint from a node that carries its own zone, which it names nowhere. It
+cannot change a pod but by evicting it, and it cannot touch a node's status,
+which the API server serves apart from the rest of a Node. A `patch` on a node
+still reaches more than the two labels and the taint.
 It can change the node's other labels and its annotations, add or remove a
 taint, mark the node unschedulable, and set its pod address ranges or provider
 ID while they are still empty. It can also add a finalizer, which would hold up
 a deletion of the node, such as the one `etcd/scripts/remove-member.sh` makes.
 Labels and taints steer where pods land, and the hosting flows admit calls from
-a node by its `node-role.kubernetes.io/control-plane` label. The labeller names
-each Cloud control-plane node and each Cloud pool member. On a control-plane
-node, a patch can take that label away. On a pool member, a patch can add it,
-and the hosting flows would then admit that member's calls to the webhook ports
+a node by its `node-role.kubernetes.io/control-plane` label. On a control-plane
+node, a patch can take that label away. On a worker, a patch can add it, and
+the hosting flows would then admit that worker's calls to the webhook ports
 10250 and 6443 they open to the control plane.
 
 The grant is acceptable because only a pod running as the labeller's service
 account holds it. Running such a pod takes the right to create pods in
-`mitstack-node`, which already reaches further: a pod there can mount any
-Secret in the namespace, the Talos API identities and the report token among
-them. The labeller's own pod runs the kit's tools image, as a user other than
+`kube-system`, which already reaches further: a pod there can mount any
+Secret of Kubernetes' own components and can run privileged, since Talos's
+pod security and every Kyverno pod policy leave `kube-system` out, as
+[How the security scan runs](#how-the-security-scan-runs) explains. The
+labeller's own pod runs the kit's tools image, as a user other than
 root, on a read-only root file system.
 
 A cluster gains the labeller and the report's zone fields only when it is
@@ -2184,13 +2246,13 @@ explains. The policies judge each of them.
 
 | Namespace | What runs there | Why the pod policies skip it |
 |---|---|---|
-| `kube-system` | Kubernetes' own components, Cilium (the network plugin), CoreDNS, Sealed Secrets, the CronJob that calls the mesh probe from outside the mesh, the daily security scan and the kubelet serving certificate approver | Their images come from upstream registries and the scan reads node directories |
+| `kube-system` | Kubernetes' own components, Cilium (the network plugin), CoreDNS, Sealed Secrets, the topology labeller, the CronJob that calls the mesh probe from outside the mesh, the daily security scan and the kubelet serving certificate approver | Their images come from upstream registries and the scan reads node directories |
 | `kube-public` | Nothing; Kubernetes creates the namespace | Every cluster has it, and the other policies skip it too |
 | `kube-node-lease` | Nothing; Kubernetes keeps node leases in it | Every cluster has it, and the other policies skip it too |
 | `argocd` | Argo CD | Its images come from `quay.io`, and a refusal would stop it applying the cluster |
 | `kyverno` | Kyverno's controllers | Its images come from `ghcr.io/kyverno`, and a refusal would stop Kyverno restarting |
 | `cnpg-system` | The CloudNativePG operator and, on a cluster that hosts the platform, its Barman Cloud plugin | Their images come from `ghcr.io/cloudnative-pg` |
-| `mitstack-node` | The node report, the topology labeller, the enrolment Job, and OpenBao's init and setup Jobs | They run the tools image, the one image talos-cluster-kit builds with its scripts in it, which every gateway mirrors |
+| `mitstack-node` | The node report, the enrolment Job, and OpenBao's init and setup Jobs | They run the tools image, the one image talos-cluster-kit builds with its scripts in it, which every gateway mirrors |
 | `istio-system` | istiod, the CNI agent and ztunnel | Their images come from `docker.io/istio`, and the CNI agent and ztunnel mount host paths |
 | `traefik` | Traefik, the hosting set's ingress | Its image comes from Docker Hub |
 | `cert-manager` | cert-manager and trust-manager | Their images come from `quay.io/jetstack` and their values set no limits |
@@ -7092,7 +7154,9 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
    found by its labels, with empty user data, and joins the cluster's network
    and firewall. The snapshot already holds the worker's machine
    configuration, which registers the node with the
-   `mitstack.dev/unlabelled` taint, so no pod lands before its labels do.
+   `mitstack.dev/unlabelled` taint, so no pod lands before its labels do, as
+   [Why a node joins with the startup taint](#why-a-node-joins-with-the-startup-taint)
+   describes.
    Hetzner boots a snapshot only on a server type whose disk is at least the
    disk the snapshot was taken from. The install therefore builds the worker
    snapshot on the pool's type with the smallest disk that Hetzner can order.
@@ -7496,7 +7560,7 @@ nor the wait answers from what the subscribe that started the install kept.
 | Lifecycle | Answers each call mitstack makes to the operator. `Ensure` builds or upgrades the cluster one step per call. `EnsureOwning` does the same and also returns the block's own secrets the call minted, the values mitstack keeps for the block such as the gateway CA's key. `EnsureResourcesOwning` also lists the resources the call created. `Observe` reads the whole cluster, `Observers` and `TypeObservers` read one resource by its name or by its type, and `Delete` tears the cluster down | `New`, `Config`, `Cluster.Ensure`, `Cluster.EnsureOwning`, `Cluster.EnsureResourcesOwning`, `Cluster.Observe`, `Cluster.Observers`, `Cluster.TypeObservers`, `Cluster.Delete` |
 | Control plane and gateways | Builds the one or three Cloud nodes the request's size names and the gateways in front of them through the kit's `controlplane` package, on block-kit's Cloud client and poll schedule, and reads each gateway's newest report. A gateway is the Cloud server in each node's location that the nodes route out through and pull their images from | `CloudAPIAt`, `Cluster.NewPlane`, `Cluster.PlaneFor`, `Cluster.WithGateways`, `GatewayReports`, `NewGatewayReports`, `GuardRemoval` |
 | Robot worker | Refuses a Robot server that is missing, cancelled, outside the cluster's locations or named for another subscription, before anything is written. It then joins the server to the cluster's network over a vSwitch, Hetzner's private link between Robot and Cloud servers, sets its firewall, and runs the install `Config` names in the background | `RobotName`, `Worker`, `WorkerInstall`, `WorkerFirewall`, `WorkerFirewallFor`, `HoldsWorkerRules`, `WaitOutRobotLimit`, `Cluster.JobRunning`, `Cluster.StopJob` |
-| Cloud pool and node replace | Scales the pool of Cloud workers through the kit's `pools` package, and names the control-plane nodes and Cloud workers an upgrade's request asks to replace that the cluster runs. That dry run also refuses a control-plane size other than the one the running cluster was subscribed with, as the upgrade itself would. Before it scales, it relabels each member `pools.Reclassify` names, so the pool again holds its minimum of steady members, and the labeller carries the change to the nodes at the next release. It names in the cluster's health a hold for pods only a steady member takes, and a failed labeller run | `MemberName`, `Located`, `Cluster.PlanReplacements`, `CauseHeldForSteady`, `CauseLabellerFailed` |
+| Cloud pool and node replace | Scales the pool of Cloud workers through the kit's `pools` package, and names the control-plane nodes and Cloud workers an upgrade's request asks to replace that the cluster runs. That dry run also refuses a control-plane size other than the one the running cluster was subscribed with, as the upgrade itself would. Before it scales, it relabels each member `pools.Reclassify` names, so the pool again holds its minimum of steady members, and the labeller carries the change to the nodes at the next release. It names in the cluster's health a hold for pods only a steady member takes, and a failed labeller run other than one waiting for a node to join | `MemberName`, `Located`, `Cluster.PlanReplacements`, `CauseHeldForSteady`, `CauseLabellerFailed` |
 | Rollout | Writes a release's components to the cluster repository and reads them back from the cluster's node report. It then gives each node the release's machine configuration, as [How an Update reaches each node's configuration](#how-an-update-reaches-each-nodes-configuration) explains. It keeps the blob SHA of each file a release renders, the hash Git names a file's content by, so each release is rendered once. `Rendering.Blobs` gives those hashes | `ReleaseFor`, `Cluster.RenderingOf`, `Rendering.Blobs` |
 | Hosting | For the cluster that hosts mitstack itself, commits the keys that recover the cluster's OpenBao store and its sealed secrets to its repository. Each is encrypted with OpenPGP to the owner's public key, so only the owner's private key opens it. It also creates the two deploy keys that repository is read and written with | `HostsPlatform`, `EncryptTo`, `DeployKey` |
 

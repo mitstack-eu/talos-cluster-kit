@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"maps"
 	"net"
@@ -653,6 +654,9 @@ func platformServing(t *testing.T, enrolStatus int, answer map[string]string, ro
 				"repositoryToken": "fresh-token",
 				"appRepositories": []map[string]string{{"project": "app-orbit", "repoUrl": "https://github.com/acme/orbit", "repositoryToken": "orbit-token"}},
 			})
+		case accessReviewPath:
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "SelfSubjectAccessReview", "status": map[string]any{"allowed": true}})
 		default:
 			w.WriteHeader(http.StatusOK)
 		}
@@ -731,9 +735,143 @@ func TestClusterTokens_EnrolSpendsTheEnrolmentTokenAndWritesEachSecret(t *testin
 	run := runClusterTokens(t, srv, "enrol", "enrolment-token")
 
 	require.NoError(t, run.err, run.out)
-	assert.Equal(t, []string{"POST /v1/cluster-enrolments Bearer enrolment-token"}, *seen)
+	assert.Equal(t, []string{"POST /v1/cluster-enrolments Bearer enrolment-token"}, platformCalls(*seen))
 	assert.Equal(t, []string{"mitstack-report-token in mitstack-node", "cluster-repository in argocd", "argocd-notifications-secret in argocd"},
 		createdSecrets(t, run))
+}
+
+// platformCalls keeps the calls a run made to the platform, leaving out those to the Kubernetes API.
+func platformCalls(seen []string) []string {
+	var calls []string
+	for _, call := range seen {
+		if strings.HasPrefix(strings.Fields(call)[1], "/v1/") {
+			calls = append(calls, call)
+		}
+	}
+	return calls
+}
+
+// enrolmentWrites names each Secret an enrolment writes, as "<namespace>/<name>", for each repository credential.
+var enrolmentWrites = map[string][]string{
+	"platform-token": {"mitstack-node/mitstack-report-token", "argocd/cluster-repository", "argocd/argocd-notifications-secret"},
+	"deploy-key":     {"mitstack-node/mitstack-report-token", "argocd/argocd-notifications-secret"},
+}
+
+// accessReviews answers the job's access reviews, refusing the one asked as "<verb> <namespace>/<name>" in refused, and
+// records each as that string.
+func accessReviews(t *testing.T, refused string) (map[string]http.HandlerFunc, *[]string) {
+	t.Helper()
+	var asked []string
+	return map[string]http.HandlerFunc{
+		"POST " + accessReviewPath: func(w http.ResponseWriter, r *http.Request) {
+			var review map[string]any
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&review))
+			attributes, _ := testutil.Field(t, review, "spec", "resourceAttributes").(map[string]any)
+			ask := fmt.Sprintf("%v %v/%v", attributes["verb"], attributes["namespace"], attributes["name"])
+			if attributes["group"] != "" || attributes["resource"] != "secrets" {
+				ask = fmt.Sprintf("%s of %v.%v", ask, attributes["resource"], attributes["group"])
+			}
+			asked = append(asked, ask)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "SelfSubjectAccessReview", "status": map[string]any{"allowed": ask != refused}})
+		},
+	}, &asked
+}
+
+func TestClusterTokens_EnrolAsksWhetherItMayCreateAndPatchEachSecretBeforeItSpendsTheToken(t *testing.T) {
+	for credential, writes := range enrolmentWrites {
+		t.Run(credential, func(t *testing.T) {
+			routes, asked := accessReviews(t, "")
+			srv, seen := platformServing(t, http.StatusOK, enrolmentAnswer, routes)
+
+			run := runClusterTokens(t, srv, "enrol", "enrolment-token", "REPOSITORY_CREDENTIAL="+credential)
+
+			require.NoError(t, run.err, run.out)
+			var want []string
+			for _, write := range writes {
+				want = append(want, "create "+write, "patch "+write)
+			}
+			assert.ElementsMatch(t, want, *asked, "a server-side apply that makes a Secret needs create, and one that changes it needs patch")
+			enrolment := slices.Index(*seen, "POST /v1/cluster-enrolments Bearer enrolment-token")
+			require.GreaterOrEqual(t, enrolment, 0, "the enrolment was asked: %v", *seen)
+			assert.Equal(t, len(want), callsOf((*seen)[:enrolment], "POST "+accessReviewPath), "the access reviews asked before the token was spent")
+		})
+	}
+}
+
+func TestClusterTokens_EnrolLeavesTheTokenUnspentWhileTheJobMayNotWriteASecret(t *testing.T) {
+	for _, write := range enrolmentWrites["platform-token"] {
+		for _, verb := range []string{"create", "patch"} {
+			refused := verb + " " + write
+			t.Run(refused, func(t *testing.T) {
+				routes, _ := accessReviews(t, refused)
+				srv, seen := platformServing(t, http.StatusOK, enrolmentAnswer, routes)
+
+				run := runClusterTokens(t, srv, "enrol", "enrolment-token")
+
+				require.Error(t, run.err, "an enrolment that may not %s passed: %s", refused, run.out)
+				assert.Zero(t, callsOf(*seen, "POST /v1/cluster-enrolments"), "the token was spent while the job may not %s", refused)
+				_, name, _ := strings.Cut(write, "/")
+				assert.Contains(t, run.out, name, "the failure names the Secret the job may not write")
+				assert.Empty(t, createdSecrets(t, run))
+			})
+		}
+	}
+}
+
+func TestClusterTokens_EnrolWritesEachSecretAgainUntilItLandsOrItsRetryWindowEnds(t *testing.T) {
+	const notifications = "PATCH /api/v1/namespaces/argocd/secrets/argocd-notifications-secret"
+	for _, tc := range []struct {
+		name     string
+		failures int
+		lands    bool
+		calls    int
+		answerAt string
+	}{
+		{"an API server that fails the write once", 1, true, 2, "0"},
+		{"an API server that fails every write in the window", 100, false, 2, "0"},
+		{"a write failed once after the platform answered six seconds into the run, since the window counts from the answer", 1, true, 2, "6"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			failures := tc.failures
+			var contentTypes, managers []string
+			srv, seen := platformServing(t, http.StatusOK, enrolmentAnswer, map[string]http.HandlerFunc{
+				notifications: func(w http.ResponseWriter, r *http.Request) {
+					contentTypes = append(contentTypes, r.Header.Get("Content-Type"))
+					managers = append(managers, r.URL.Query().Get("fieldManager")+" force="+r.URL.Query().Get("force"))
+					if failures > 0 {
+						failures--
+						w.WriteHeader(http.StatusInternalServerError)
+						_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "message": "failed calling webhook"})
+						return
+					}
+					w.WriteHeader(http.StatusCreated)
+					_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Secret"})
+				},
+			})
+
+			// Bash starts its SECONDS clock at the value the environment gives, which stands in for a slow answer.
+			run := runClusterTokens(t, srv, "enrol", "enrolment-token", "LEASE_RETRY_SECONDS=20", "SECONDS="+tc.answerAt)
+
+			assert.Equal(t, tc.calls, callsOf(*seen, notifications),
+				"the writes a window of 20 seconds holds: the first, one more a pause of 15 later, and no third 30 seconds in")
+			assert.Equal(t, 1, callsOf(*seen, "POST /v1/cluster-enrolments"), "the token is spent once")
+			for i := range contentTypes {
+				assert.Equal(t, "application/apply-patch+yaml", contentTypes[i], "each write is a server-side apply, so a second attempt writes the same Secret")
+				assert.Equal(t, "mitstack-cluster-tokens force=true", managers[i], "the field manager each write applies as")
+			}
+			assert.NotContains(t, commandsRun(t, run), "sleep", "the run waits between attempts inside curl")
+			if tc.lands {
+				require.NoError(t, run.err, run.out)
+				assert.Contains(t, run.out, "enrolled subscription")
+				return
+			}
+			require.Error(t, run.err, "an enrolment whose Secret never landed passed: %s", run.out)
+			assert.Contains(t, run.out, "argocd-notifications-secret", "the failure names the Secret that never landed")
+			assert.Contains(t, run.out, "HTTP 500", "the failure names what the last attempt met")
+		})
+	}
 }
 
 func TestClusterTokens_EnrolStoresTheRepositoryTokenForTheAddressItIsGiven(t *testing.T) {
@@ -792,7 +930,7 @@ func TestClusterTokens_EnrolAsksAgainWhenThePlatformClosesTheConnectionUnanswere
 
 	require.Error(t, run.err, "an enrolment the platform never answered passed: %s", run.out)
 	assert.Contains(t, run.out, "the platform answered 000 to the enrolment")
-	assert.Len(t, *seen, 3, "an unanswered enrolment is asked CALL_ATTEMPTS times")
+	assert.Equal(t, 3, callsOf(*seen, "POST /v1/cluster-enrolments"), "an unanswered enrolment is asked CALL_ATTEMPTS times")
 	assert.Contains(t, commandsRun(t, run), "sleep", "the run waits before it asks again")
 	assert.Empty(t, createdSecrets(t, run))
 }
@@ -833,6 +971,7 @@ func TestClusterTokens_RenewPatchesEachAppSlicesRepositorySecret(t *testing.T) {
 	require.NoError(t, run.err, run.out)
 	assert.Equal(t, []string{
 		"POST /v1/cluster-repository-tokens Bearer report-token",
+		"PATCH /api/v1/namespaces/argocd/secrets/cluster-repository Bearer report-token",
 		"PATCH /api/v1/namespaces/argocd/secrets/app-repository-orbit Bearer report-token",
 	}, *seen)
 }

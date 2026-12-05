@@ -28,8 +28,10 @@ const (
 	AutoscalerTokenItem = "token"
 	// AutoscalerTokenComponent is the release component that carries the token, sealed to the cluster's own key.
 	AutoscalerTokenComponent = "cluster-autoscaler-token"
-	// AutoscalerStartupTaint keeps every pod off a worker the autoscaler ordered until the joined-node labeller has
-	// given the node its zone and kind; the autoscaler counts a node carrying it as one still starting.
+	// AutoscalerStartupTaint keeps every pod that does not tolerate it off a node until it and the nodes beside it
+	// carry their zones: off a worker the autoscaler ordered until the joined-node labeller has given it its zone and
+	// kind, and off a control-plane node or a node carrying its own zone until the topology labeller has given every
+	// node it names its zone. The autoscaler counts a node carrying it as one still starting.
 	AutoscalerStartupTaint = "mitstack.dev/unlabelled"
 	// TopologyFieldManager is the manager each labelled Node's managedFields names for its zone, region and kind labels.
 	TopologyFieldManager = "mitstack-node-topology"

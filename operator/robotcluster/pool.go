@@ -15,7 +15,6 @@ import (
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
-	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/operator"
 	"github.com/mitstack-eu/talos-cluster-kit/pools"
 	"github.com/mitstack-eu/talos-cluster-kit/scaling"
@@ -207,8 +206,8 @@ func (c convergence) scaling(ctx context.Context) (scaling.Decision, error) {
 }
 
 // poolHold names the cluster resource's health cause for a pool at its maximum while pods wait, for pods no listed type
-// holds, for a pool held for want of a steady member, or for a pool whose node labeller's newest run failed or whose
-// report watcher has no ready pod.
+// holds, for a pool held for want of a steady member, or for a pool whose node labeller's newest run failed other than
+// by waiting for a node to join, or whose report watcher has no ready pod.
 func poolHold(ctx context.Context, d contract.Desired, p controlplane.Plane, st controlplane.State, reports *GatewayReports) (cause, detail string, err error) {
 	if p.Autoscaler != nil {
 		return autoscalerHold(ctx, p, st, reports)
@@ -237,13 +236,15 @@ func poolHold(ctx context.Context, d contract.Desired, p controlplane.Plane, st 
 	if err != nil || newest == nil {
 		return "", "", err
 	}
-	failure, err := newest.ScheduledFailure(nodeconfig.TalosAPINamespace, topology.FieldManager)
+	failure, err := newest.ScheduledFailure(topology.Namespace, topology.FieldManager)
 	if err != nil {
 		return "", "", err
 	}
 	if failure != "" {
 		lines := strings.Split(strings.TrimRight(failure, "\n"), "\n")
-		return CauseLabellerFailed, lines[len(lines)-1], nil
+		if last := lines[len(lines)-1]; !topology.AwaitsJoin(last) {
+			return CauseLabellerFailed, last, nil
+		}
 	}
 	stopped, err := newest.WatcherStopped()
 	if err != nil || !stopped {

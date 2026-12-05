@@ -150,11 +150,11 @@ func TestPool_OrdersNoServerForAPodNoListedTypeHoldsAndReadsUnhealthyNamingIt(t 
 
 // labellerRun is the pod of the node labeller's run scheduled at minute, as the node report carries a finished one.
 func labellerRun(minute, phase, message string) map[string]any {
-	return map[string]any{"namespace": "mitstack-node", "name": "mitstack-node-topology-" + minute + "-x7k2q", "phase": phase,
+	return map[string]any{"namespace": "kube-system", "name": "mitstack-node-topology-" + minute + "-x7k2q", "phase": phase,
 		"containers": []any{map[string]any{"name": "label", "message": message}}}
 }
 
-func TestPool_ReadsUnhealthyNamingTheBudgetAndThePodWhileTheLabellersNewestRunFailedOnABudgetHold(t *testing.T) {
+func TestPool_ReadsUnhealthyNamingTheBudgetAndThePodWhileTheLabellersNewestRunFailedOnABudgetHoldAndNotWhileItWaitsForAJoin(t *testing.T) {
 	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
 	settleWith(e, "1", "4")
@@ -175,6 +175,12 @@ func TestPool_ReadsUnhealthyNamingTheBudgetAndThePodWhileTheLabellersNewestRunFa
 	e.Now = e.Now.Add(time.Minute)
 	e.Progress()
 	assert.Nil(t, e.Observe().Unhealthy, "a later run that succeeded clears it")
+
+	e.WaitingPods = append(e.WaitingPods, labellerRun("29400015", "Failed",
+		"label-nodes: fsn1-5 has not joined, so no node is labelled and each keeps the taint mitstack.dev/unlabelled\n"))
+	e.Now = e.Now.Add(time.Minute)
+	e.Progress()
+	assert.Nil(t, e.Observe().Unhealthy, "a run waiting for a new member to join is no failed run")
 }
 
 func TestPool_GrowsOnTheScheduledReportWhileTheReportWatcherHasNoReadyPodAndReadsUnhealthyNamingTheWatcher(t *testing.T) {

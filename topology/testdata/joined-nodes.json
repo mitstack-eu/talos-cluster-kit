@@ -1,0 +1,39 @@
+{
+  "items": [
+    {
+      "metadata": {"name": "shop-sub-0123-node-fsn1", "labels": {"node-role.kubernetes.io/control-plane": ""}},
+      "spec": {"taints": [
+        {"key": "node-role.kubernetes.io/control-plane", "effect": "NoSchedule"},
+        {"key": "mitstack.dev/unlabelled", "effect": "NoSchedule"}
+      ]}
+    },
+    {
+      "metadata": {"name": "shop-sub-0123-node-nbg1", "labels": {}},
+      "spec": {"taints": [{"key": "mitstack.dev/unlabelled", "effect": "NoSchedule"}]}
+    },
+    {
+      "metadata": {
+        "name": "wk-hel1",
+        "labels": {"topology.kubernetes.io/zone": "hel1", "topology.kubernetes.io/region": "eu-central"},
+        "managedFields": [{"manager": "Talos", "fieldsV1": {"f:metadata": {"f:labels": {"f:topology.kubernetes.io/zone": {}}}}}]
+      },
+      "spec": {"taints": [{"key": "mitstack.dev/unlabelled", "effect": "NoSchedule"}]}
+    },
+    {
+      "metadata": {"name": "shop-sub-0123-pool-cpx32-nbg1-77c1", "labels": {}},
+      "spec": {"taints": [{"key": "mitstack.dev/unlabelled", "effect": "NoSchedule"}]}
+    },
+    {
+      "metadata": {
+        "name": "shop-sub-0123-pool-cpx32-fsn1-9a0b",
+        "labels": {"topology.kubernetes.io/zone": "fsn1", "topology.kubernetes.io/region": "eu-central"},
+        "managedFields": [{"manager": "mitstack-node-topology", "fieldsV1": {"f:metadata": {"f:labels": {"f:topology.kubernetes.io/zone": {}}}}}]
+      },
+      "spec": {"taints": [{"key": "mitstack.dev/unlabelled", "effect": "NoSchedule"}]}
+    },
+    {
+      "metadata": {"name": "shop-sub-0123-cloud-worker-fsn1-1", "labels": {}},
+      "spec": {}
+    }
+  ]
+}

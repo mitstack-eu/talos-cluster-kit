@@ -42,6 +42,19 @@ securityContext:
     cleanCiliumState: [NET_ADMIN, SYS_ADMIN, SYS_RESOURCE]
 operator:
   replicas: 1
+  # The startup taint is tolerated beside the chart's own, since the pod network the labeller lifts it over needs the operator first.
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+    - key: node-role.kubernetes.io/master
+      operator: Exists
+    - key: node.kubernetes.io/not-ready
+      operator: Exists
+    - key: node.cloudprovider.kubernetes.io/uninitialized
+      operator: Exists
+    - key: mitstack.dev/unlabelled
+      operator: Exists
+      effect: NoSchedule
 nodeSelectorLabels: true
 nodeLabels: node-role.kubernetes.io/control-plane
 hubble:

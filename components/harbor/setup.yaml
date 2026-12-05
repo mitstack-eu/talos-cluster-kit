@@ -142,7 +142,8 @@ spec:
     template:
       data:
         {{ .Key }}: '{{ printf "{{ .%s }}" .Key }}'
-        REGISTRY_HTPASSWD: '{{ printf "{{ htpasswd %q .%s }}" .Htpasswd .Key }}'
+        {{- /* The registry reads bcrypt lines alone, and external-secrets' htpasswd names its hash. */}}
+        REGISTRY_HTPASSWD: '{{ printf "{{ htpasswd %q .%s \"bcrypt\" }}" .Htpasswd .Key }}'
 {{- end }}
   dataFrom:
     - sourceRef:

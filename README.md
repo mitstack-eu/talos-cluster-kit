@@ -7157,7 +7157,9 @@ for the Sealed Secrets certificate. A report whose read gave none carries
 controller that is not running yet answers "no endpoints available", which
 passes once it is ready. The same reason, still there an hour later, points
 at the read itself: compare the proxy name above with the port name of the
-controller's Service.
+controller's Service, which
+`kubectl -n kube-system get service sealed-secrets-controller -o jsonpath='{.spec.ports[*].name}'`
+prints.
 
 ### Why the project must hold the cluster alone
 

@@ -1,11 +1,23 @@
 package testutil
 
 import (
+	"os"
+	"regexp"
 	"testing"
 
 	"github.com/google/cel-go/cel"
 	"github.com/stretchr/testify/require"
 )
+
+// KyvernoBackgroundControllerRelease returns the Kyverno release whose official background controller image the Dockerfile at path builds on.
+func KyvernoBackgroundControllerRelease(t *testing.T, path string) string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	base := regexp.MustCompile(`(?m)^FROM ghcr\.io/kyverno/background-controller:(v\d+\.\d+\.\d+)@sha256:[0-9a-f]{64}$`).FindStringSubmatch(string(raw))
+	require.NotNil(t, base, "%s builds on the official background controller of a Kyverno release, pinned by its digest", path)
+	return base[1]
+}
 
 // Admits evaluates a Kyverno ValidatingPolicy's variables and validations, as Kyverno does, for one object in one namespace.
 func Admits(t *testing.T, policy, object, namespace map[string]any) bool {

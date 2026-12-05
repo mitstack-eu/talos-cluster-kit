@@ -14,6 +14,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v4"
+
+	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
 const (
@@ -27,9 +29,7 @@ func TestKyvernoBackgroundControllerDockerfile_BuildsTheOfficialReleaseFromItsTa
 	raw, err := os.ReadFile(filepath.Join(kyvernoImageDir, "Dockerfile"))
 	require.NoError(t, err)
 	dockerfile := string(raw)
-	base := regexp.MustCompile(`(?m)^FROM ghcr\.io/kyverno/background-controller:(v\d+\.\d+\.\d+)@sha256:[0-9a-f]{64}$`).FindStringSubmatch(dockerfile)
-	require.NotNil(t, base, "the image is the official background controller of a Kyverno release, pinned by its digest")
-	release := regexp.QuoteMeta(base[1])
+	release := regexp.QuoteMeta(testutil.KyvernoBackgroundControllerRelease(t, filepath.Join(kyvernoImageDir, "Dockerfile")))
 
 	for _, line := range []string{
 		`FROM docker\.io/library/golang:\S+-alpine@sha256:[0-9a-f]{64} AS build`,
@@ -136,4 +136,24 @@ func TestCI_ReleasePushesTheKyvernoBackgroundControllerImageOnlyWhileItsTagIsMis
 	for _, at := range []int{probe, push, pull} {
 		assert.Nil(t, steps[at].ContinueOnError, "a failed probe, scan, push, signature or pull fails the release")
 	}
+}
+
+func TestCI_ComponentsJobJudgesTheAdmissionPoliciesWithTheKyvernoCLIOfTheReleaseTheBackgroundControllerIsBuiltFrom(t *testing.T) {
+	release := testutil.KyvernoBackgroundControllerRelease(t, filepath.Join(kyvernoImageDir, "Dockerfile"))
+	cli := "https://github.com/kyverno/kyverno/releases/download/" + release + "/kyverno-cli_" + release + "_linux_x86_64.tar.gz"
+	checked := regexp.MustCompile(`(?m)^echo "[0-9a-f]{64}  kyverno-cli\.tar\.gz" \| sha256sum -c -$`)
+
+	install, judge := -1, -1
+	for i, step := range ciJobSteps(t, "components") {
+		switch {
+		case strings.Contains(step.Run, cli) && checked.MatchString(step.Run):
+			install = i
+		case strings.TrimSpace(step.Run) == "kyverno test components/admission/tests":
+			judge = i
+		}
+	}
+
+	require.NotEqual(t, -1, install, "the components job installs the Kyverno CLI %s from %s and checks its sha256", release, cli)
+	require.NotEqual(t, -1, judge, "the components job runs the admission policies' tests")
+	assert.Less(t, install, judge, "the admission policies' tests run with the CLI of Kyverno %s", release)
 }

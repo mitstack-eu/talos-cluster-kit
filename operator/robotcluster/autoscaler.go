@@ -137,7 +137,7 @@ func withAutoscalerToken(ctx context.Context, p controlplane.Plane, release roll
 		waiting := "the autoscaler waits for a node report of its own cluster to carry the Sealed Secrets certificate, " +
 			"to which the Hetzner connection's token is sealed"
 		if unread != "" {
-			waiting += "; its newest report says " + unread
+			waiting += "; its newest report that gives a reason says " + unread
 		}
 		return release, waiting, nil
 	case cert != nil && (held == nil || components.SealedFor(held) != components.SealedForOf(cert, token)):

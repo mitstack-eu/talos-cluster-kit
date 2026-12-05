@@ -7066,7 +7066,10 @@ a replacement.
 
 A block can hand its Cloud pool to the Kubernetes cluster autoscaler, which
 runs inside the cluster and orders a server once a pod waits for room, with no
-call to the platform. It is off by default. This section is
+call to the platform. It is off by default. While it is on, it alone owns the
+pool: the operator orders and deletes no Cloud worker, so the steps in
+[How a Cloud pool scales with the load](#how-a-cloud-pool-scales-with-the-load)
+stop, and only their health cause for a pool at its maximum stays. This section is
 for the author of a block that switches it on, and for whoever reads why a
 cluster's pool grew or shrank.
 

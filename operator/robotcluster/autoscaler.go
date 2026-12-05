@@ -127,15 +127,19 @@ func withAutoscalerToken(ctx context.Context, p controlplane.Plane, release roll
 		return rollout.Release{}, "", err
 	}
 	held := components.HeldAutoscalerToken([]byte(file))
-	cert, err := ownCertificate(ctx, reports, p.Subscription)
+	cert, unread, err := ownCertificate(ctx, reports, p.Subscription)
 	if err != nil {
 		return rollout.Release{}, "", err
 	}
 	sealed := held
 	switch {
 	case cert == nil && held == nil:
-		return release, "the autoscaler waits for a node report of its own cluster to carry the Sealed Secrets certificate, " +
-			"to which the Hetzner connection's token is sealed", nil
+		waiting := "the autoscaler waits for a node report of its own cluster to carry the Sealed Secrets certificate, " +
+			"to which the Hetzner connection's token is sealed"
+		if unread != "" {
+			waiting += "; its newest report that gives a reason says " + unread
+		}
+		return release, waiting, nil
 	case cert != nil && (held == nil || components.SealedFor(held) != components.SealedForOf(cert, token)):
 		if sealed, err = components.SealAutoscalerToken(cert, token); err != nil {
 			return rollout.Release{}, "", fmt.Errorf("sealing the Hetzner connection's token for the autoscaler: %w", err)
@@ -146,20 +150,24 @@ func withAutoscalerToken(ctx context.Context, p controlplane.Plane, release roll
 	return release, "", nil
 }
 
-// ownCertificate is the Sealed Secrets certificate of the newest report of subscription's cluster that carries one, and
-// nil when none does; a report naming another subscription is passed over, since its certificate is no key of this one.
-func ownCertificate(ctx context.Context, reports *GatewayReports, subscription string) ([]byte, error) {
+// ownCertificate is the Sealed Secrets certificate of the newest report of subscription's cluster that carries one, or
+// when none does, the reason the newest of them that gives one has for carrying none; a report naming another
+// subscription is passed over, since its certificate is no key of this one.
+func ownCertificate(ctx context.Context, reports *GatewayReports, subscription string) (cert []byte, unread string, err error) {
 	reads, err := reports.readAll(ctx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	slices.SortStableFunc(reads, func(a, b report.Read) int { return b.At.Compare(a.At) })
 	for _, read := range reads {
 		if cert, err := read.SealingCertificate(subscription); err == nil && cert != nil {
-			return cert, nil
+			return cert, "", nil
+		}
+		if unread == "" {
+			unread = read.SealingCertificateUnread(subscription)
 		}
 	}
-	return nil, nil
+	return nil, unread, nil
 }
 
 // autoscalerNode is whether name is one the autoscaler gives a server it orders: its group's name, a hyphen and

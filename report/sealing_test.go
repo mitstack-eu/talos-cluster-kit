@@ -5,6 +5,7 @@ package report_test
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +18,19 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
-const sealingCertificateRead = "get --raw /api/v1/namespaces/kube-system/services/http:sealed-secrets-controller:/proxy/v1/cert.pem"
+// sealingCertificateRead names the one port of the kit's own Service, since the proxy finds no endpoint for an empty name.
+func sealingCertificateRead(t *testing.T) string {
+	t.Helper()
+	served := components.HostingServed().Served
+	i := slices.IndexFunc(served, func(m components.Manifest) bool { return m.Name == "sealed-secrets" })
+	require.GreaterOrEqual(t, i, 0, "the kit serves the sealed-secrets manifest")
+	ports, _ := testutil.Field(t, testutil.Named(t, testutil.Documents(t, served[i].Bytes), "Service", "sealed-secrets-controller"), "spec", "ports").([]any)
+	require.Len(t, ports, 1, "the controller's Service has one port")
+	port, _ := ports[0].(map[string]any)
+	name, _ := port["name"].(string)
+	require.NotEmpty(t, name, "the controller's Service names its port")
+	return "get --raw /api/v1/namespaces/kube-system/services/http:sealed-secrets-controller:" + name + "/proxy/v1/cert.pem"
+}
 
 func sealingCertificate(t *testing.T) string {
 	t.Helper()
@@ -48,33 +61,45 @@ func TestReport_CarriesTheSealedSecretsControllersPublicCertificateWhenAsked(t *
 	cert := sealingCertificate(t)
 	answer := "printf '%s' '" + cert + "'"
 
-	tools, posted, out, err := runReport(t, kubectlWith(sealingCertificateRead, answer), "READ_SEALING_CERTIFICATE=true")
+	tools, posted, out, err := runReport(t, kubectlWith(sealingCertificateRead(t), answer), "READ_SEALING_CERTIFICATE=true")
 
 	require.NoError(t, err, out)
-	assert.Contains(t, tools.Calls(t), "kubectl "+sealingCertificateRead)
+	assert.Contains(t, tools.Calls(t), "kubectl "+sealingCertificateRead(t))
 	assert.Equal(t, cert, posted.body["sealingCertificate"], "the certificate as the controller serves it")
+	assert.NotContains(t, posted.body, "sealingCertificateUnread")
 	assert.NotContains(t, string(posted.raw), "PRIVATE KEY", "the report carries no key")
 }
 
-func TestReport_CarriesNoSealingCertificateWhenNotAskedOrWhenTheAnswerIsNoCertificate(t *testing.T) {
+func TestReport_ReadsNoSealingCertificateForAClusterThatSealsNothingToItself(t *testing.T) {
+	tools, posted, out, err := runReport(t, kubectlWith(sealingCertificateRead(t), "exit 1"))
+
+	require.NoError(t, err, out)
+	assert.NotContains(t, tools.Calls(t), "kubectl "+sealingCertificateRead(t), "no read the cluster was not asked for")
+	assert.NotContains(t, posted.body, "sealingCertificate")
+	assert.NotContains(t, posted.body, "sealingCertificateUnread")
+}
+
+func TestReport_SaysWhyItCarriesNoSealingCertificateWhenTheReadGivesNone(t *testing.T) {
 	for name, tc := range map[string]struct {
 		answer string
-		env    []string
+		says   []string
 	}{
-		"a cluster that seals nothing to itself":         {"exit 1", nil},
-		"a controller that has no certificate yet":       {"echo 'Error from server (ServiceUnavailable): no endpoints available' >&2; exit 1", []string{"READ_SEALING_CERTIFICATE=true"}},
-		"an answer that is no PEM certificate":           {"printf '%s' '<html>proxy error</html>'", []string{"READ_SEALING_CERTIFICATE=true"}},
-		"an answer holding a private key beside the PEM": {"printf '%s' '-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----\n'", []string{"READ_SEALING_CERTIFICATE=true"}},
+		"a Service the proxy finds no endpoint of": {`echo 'Error from server (ServiceUnavailable): no endpoints available for service "sealed-secrets-controller"' >&2; exit 1`,
+			[]string{"exit status 1", `no endpoints available for service "sealed-secrets-controller"`}},
+		"an answer that is no PEM certificate":           {"printf '%s' '<html>proxy error</html>'", []string{"not one PEM certificate"}},
+		"an answer holding a private key beside the PEM": {"printf '%s' '-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----\n'", []string{"not one PEM certificate"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			tools, posted, out, err := runReport(t, kubectlWith(sealingCertificateRead, tc.answer), tc.env...)
+			_, posted, out, err := runReport(t, kubectlWith(sealingCertificateRead(t), tc.answer), "READ_SEALING_CERTIFICATE=true")
 
 			require.NoError(t, err, out)
-			assert.Nil(t, posted.body["sealingCertificate"])
-			assert.NotContains(t, string(posted.raw), "PRIVATE KEY")
-			if tc.env == nil {
-				assert.NotContains(t, tools.Calls(t), "kubectl "+sealingCertificateRead, "no read the cluster was not asked for")
+			assert.NotContains(t, posted.body, "sealingCertificate")
+			why, _ := posted.body["sealingCertificateUnread"].(string)
+			for _, said := range tc.says {
+				assert.Contains(t, why, said, "the report says why it carries no certificate")
 			}
+			assert.NotContains(t, string(posted.raw), "PRIVATE KEY")
+			assert.NotContains(t, string(posted.raw), "proxy error", "the reason never quotes the answer")
 		})
 	}
 }
@@ -108,4 +133,13 @@ func TestRead_SealingCertificateComesOnlyFromAReportOfTheClustersOwnSubscription
 
 	_, err = readOf(t, map[string]any{"subscriptionId": "sub_0123456789ab", "sealingCertificate": strings.Repeat("x", 40)}).SealingCertificate("sub_0123456789ab")
 	require.Error(t, err, "text that is no X.509 certificate is refused")
+}
+
+func TestRead_WhyNoSealingCertificateComesOnlyFromAReportOfTheClustersOwnSubscription(t *testing.T) {
+	const why = `the read of the controller's certificate ended with exit status 1: no endpoints available for service "sealed-secrets-controller"`
+
+	assert.Equal(t, why, readOf(t, map[string]any{"subscriptionId": "sub_0123456789ab", "sealingCertificateUnread": why}).SealingCertificateUnread("sub_0123456789ab"))
+	assert.Empty(t, readOf(t, map[string]any{"subscriptionId": "sub_ffffffffffff", "sealingCertificateUnread": why}).SealingCertificateUnread("sub_0123456789ab"),
+		"another subscription's reason is not this cluster's")
+	assert.Empty(t, readOf(t, map[string]any{"subscriptionId": "sub_0123456789ab"}).SealingCertificateUnread("sub_0123456789ab"))
 }

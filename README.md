@@ -2742,7 +2742,7 @@ describes. This section is for you if you read a report's body or change
 
 | Member | What it holds | Where it comes from |
 |---|---|---|
-| `nodes` | Each node with its Talos version, allocatable resources, every address it holds with that address's type as `addresses`, `topology.kubernetes.io/zone` and `topology.kubernetes.io/region` labels, and, as `zoneLabelManagers`, each field manager that wrote its zone label. `taints` holds the node's `spec.taints`, each as `key`, `value` or `null`, and `effect`, and `unschedulable` holds its `spec.unschedulable`, `false` when the node sets none. They are the two facts Kubernetes reads to decide whether a pod may land on the node, and the report derives no role from them. `bootID` holds the node's `status.nodeInfo.bootID`, the identifier its kernel makes afresh at every boot, or `null` on a node that lists none, as [the section on reboots](#how-two-reports-show-whether-a-node-rebooted) describes. `machineConfig` holds the release its `mitstack.dev/machine-config` annotation names, the digest of the tools image of the kit release its machine configuration was rendered from, or `null` on a node that names none | `kubectl get nodes --show-managed-fields` |
+| `nodes` | Each node with its Talos version, allocatable resources, every address it holds with that address's type as `addresses`, `topology.kubernetes.io/zone` and `topology.kubernetes.io/region` labels, and, as `zoneLabelManagers`, each field manager that wrote its zone label. `taints` holds the node's `spec.taints`, each as `key`, `value` or `null`, and `effect`, and `unschedulable` holds its `spec.unschedulable`, `false` when the node sets none. They are the two facts Kubernetes reads to decide whether a pod may land on the node, and the report derives no role from them. `bootID` holds the node's `status.nodeInfo.bootID`, the identifier its kernel makes afresh at every boot, or `null` on a node that lists none, as [the section on reboots](#how-two-reports-show-whether-a-node-rebooted) describes. `machineConfig` holds the release its `mitstack.dev/machine-config` annotation names, the digest of the tools image of the kit release its machine configuration was rendered from, or `null` on a node that names none. `serverCreatedAt` holds the time its `mitstack.dev/server-created` annotation names, which the autoscaler's labeller writes on a Cloud worker as the time Hetzner created its server, or `null` on a node that names none | `kubectl get nodes --show-managed-fields` |
 | `etcd` | Each etcd member, `healthy` only when its node answered `talosctl etcd status` with an empty `ERRORS` cell, the `leader`, and a `statusError` naming a status read that failed | `talosctl etcd members` and `talosctl etcd status` |
 | `systemVolumes` | How each node's `STATE` and `EPHEMERAL` volumes are encrypted | `talosctl get volumestatus` |
 | `argocd` | Each Application's health, sync, `revision`, the `operation` of its last sync and its applied objects, each object with Argo CD's health of it, as [the section on the revision](#how-the-report-names-the-revision-each-application-was-compared-against) and [the section on object health](#how-the-report-shows-each-objects-health-and-each-containers-state) describe, under `routes` the answer each of 17 routes gives a caller with no session, and the `argocd` namespace's Services and Ingresses. The settings route's entry also says [whether any account can sign in with a password](#how-the-report-shows-whether-a-password-signs-in-to-argo-cd) | The Applications, `ARGOCD_URL` and the Ingress read |
@@ -7100,7 +7100,13 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
    the nodes. For each node of a group that still has the taint, it first sets
    the node's provider ID, `hcloud://` and the ID of the server named after
    the node. It finds that server through Hetzner's API and takes it only
-   when its `hcloud/node-group` label names the node's group. It then gives
+   when its `hcloud/node-group` label names the node's group. The same
+   change writes the server's `created` time, as Hetzner gives it, into the
+   node's `mitstack.dev/server-created` annotation, under the field manager
+   `mitstack-node-topology`. The node report carries that time as
+   `serverCreatedAt`, so the time from a waiting job to its server's order
+   can be read from outside the cluster. A node that had its provider ID
+   before kit v0.199.0 carries no such annotation. The labeller then gives
    the node the topology labels, and the burst label for a burst group, and
    takes the taint off. A node in no group, or with no server of its group
    named after it, keeps its taint.

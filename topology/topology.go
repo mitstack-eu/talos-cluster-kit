@@ -27,7 +27,15 @@ const (
 	// Namespace is one istio-cni leaves out of the mesh, since a pod in the mesh waits for istiod and CoreDNS, which wait
 	// for the labeller's first lift of the startup taint.
 	Namespace = "kube-system"
+	// joinWait is the clause of a run's last line while a node it names has not joined.
+	joinWait = " has not joined, so no node is labelled"
 )
+
+// AwaitsJoin is whether a failed run's last line says it waits for a node it names to join, which a growing pool's
+// new member does until it boots.
+func AwaitsJoin(line string) bool {
+	return strings.HasPrefix(line, "label-nodes: ") && strings.Contains(line, joinWait)
+}
 
 // Node is one node the labeller labels, by the name Kubernetes knows it by.
 type Node struct {

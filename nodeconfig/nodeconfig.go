@@ -89,8 +89,7 @@ type Node struct {
 	Hostname string
 	// VSwitch puts a Metal node on a Hetzner vSwitch; without one, Talos runs its default DHCP on every link.
 	VSwitch *VSwitch
-	// Labels are a Metal node's own Kubernetes labels, set beside the subscription's. A node whose labels name its zone
-	// joins with the startup taint, which the topology labeller lifts once every node it names carries its zone.
+	// Labels are a Metal node's own Kubernetes labels, set beside the subscription's; one naming its zone adds the startup taint.
 	Labels map[string]string
 }
 

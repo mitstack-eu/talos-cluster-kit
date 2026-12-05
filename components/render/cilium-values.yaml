@@ -42,8 +42,7 @@ securityContext:
     cleanCiliumState: [NET_ADMIN, SYS_ADMIN, SYS_RESOURCE]
 operator:
   replicas: 1
-  # The chart's own tolerations, and the startup taint a control-plane node may join with, since the pod network the
-  # labeller lifts that taint over needs the operator first. The chart adds Cilium's agent-not-ready taint itself.
+  # The startup taint is tolerated beside the chart's own, since the pod network the labeller lifts it over needs the operator first.
   tolerations:
     - key: node-role.kubernetes.io/control-plane
       operator: Exists

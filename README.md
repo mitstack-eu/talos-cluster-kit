@@ -1582,11 +1582,11 @@ name. Each run lists every node once. While a node it names has not joined, it
 labels no node, and the run fails on a last line that names the missing node.
 Once every node it names has joined, it labels each one with `kubectl label
 --overwrite`, the control-plane nodes first. A list that fails stops the run
-without a label, so the CronJob's failed Job shows it. Each label it sets names the field manager `mitstack-node-topology` in the
-Node's `managedFields`. A label that `kubectl` set by hand names `kubectl-label`
-there instead, until the next run takes it over. The node report carries each
-zone label's managers as `zoneLabelManagers`, so the platform can tell which
-mechanism set it.
+without a label, so the CronJob's failed Job shows it. Each label it sets names
+the field manager `mitstack-node-topology` in the Node's `managedFields`. A
+label that `kubectl` set by hand names `kubectl-label` there instead, until the
+next run takes it over. The node report carries each zone label's managers as
+`zoneLabelManagers`, so the platform can tell which mechanism set it.
 
 The labeller also labels each burst member of a Cloud pool
 `mitstack.dev/burst=true`, and takes that label off every other node it names,
@@ -1600,8 +1600,10 @@ down at once. When a budget holds a pod, the labeller still evicts the rest,
 and the run fails so that the next one tries again. kubectl's refusal of the
 eviction names no budget, so the labeller asks the API again with a dry-run
 eviction, which changes nothing and whose answer names the budget. The run's
-last line names the first pod a budget held, its burst member and that answer,
-as in:
+last line names the first pod a budget held, its burst member and that answer.
+A pod that has left before its eviction counts as moved. Any other refused
+eviction, or pods it cannot read, stops the run there, with every node already
+labelled. A budget's last line reads as in:
 
 ```text
 label-nodes: pod argocd/argocd-server-0 stays on burst node fsn1-3 until a later run evicts it: The disruption budget argocd-server needs 1 healthy pods and has 1 currently
@@ -1612,10 +1614,12 @@ The node report keeps the last 256 bytes of a failed kit Job's log, and
 run of a CronJob. A run that succeeded after it clears it. While the newest
 finished run failed, the robot cluster module shows
 `robotcluster.CauseLabellerFailed` in the health of a cluster whose Cloud pool
-scales, with that line as the detail. A pod that has left before its eviction
-counts as moved.
-Any other refused eviction, or pods it cannot read, stops the run there, with
-every node already labelled.
+scales, with that line as the detail. A run that failed only because a node it
+names had not joined yet counts as no failure there, since a growing pool's new
+member has not joined until it boots. `topology.AwaitsJoin` recognises that
+run's last line. A node that never joins still shows: until the newest node
+report names every Cloud worker, the cluster reads unknown and names the worker
+the report lacks.
 
 ### Why a node joins with the startup taint
 
@@ -1635,12 +1639,12 @@ the node:
 |---|---|
 | A Cloud control-plane node | Yes |
 | A Cloud worker of a pool the autoscaler scales | Yes |
-| A node whose configuration gives it a zone, such as a dedicated worker | Yes |
+| A node whose configuration gives it a zone, such as a dedicated worker or a dedicated control-plane node whose labels carry one | Yes |
 | A Cloud worker of a pool without the autoscaler | No, since a spread pod cannot land on a node without a zone, and the labeller labels no node until this one has joined |
 | A dedicated node without a zone | No, nothing would lift the taint |
 
 The kubelet sets the taint only when its Node registers, so a node that joined
-before this release keeps no taint, and a cluster built before it keeps any pod
+before kit release v0.200.0 keeps no taint, and a cluster built before it keeps any pod
 already packed into one zone. Only a fresh build spreads such a workload.
 
 Once every node it names has joined and been labelled, the labeller lifts the
@@ -7556,7 +7560,7 @@ nor the wait answers from what the subscribe that started the install kept.
 | Lifecycle | Answers each call mitstack makes to the operator. `Ensure` builds or upgrades the cluster one step per call. `EnsureOwning` does the same and also returns the block's own secrets the call minted, the values mitstack keeps for the block such as the gateway CA's key. `EnsureResourcesOwning` also lists the resources the call created. `Observe` reads the whole cluster, `Observers` and `TypeObservers` read one resource by its name or by its type, and `Delete` tears the cluster down | `New`, `Config`, `Cluster.Ensure`, `Cluster.EnsureOwning`, `Cluster.EnsureResourcesOwning`, `Cluster.Observe`, `Cluster.Observers`, `Cluster.TypeObservers`, `Cluster.Delete` |
 | Control plane and gateways | Builds the one or three Cloud nodes the request's size names and the gateways in front of them through the kit's `controlplane` package, on block-kit's Cloud client and poll schedule, and reads each gateway's newest report. A gateway is the Cloud server in each node's location that the nodes route out through and pull their images from | `CloudAPIAt`, `Cluster.NewPlane`, `Cluster.PlaneFor`, `Cluster.WithGateways`, `GatewayReports`, `NewGatewayReports`, `GuardRemoval` |
 | Robot worker | Refuses a Robot server that is missing, cancelled, outside the cluster's locations or named for another subscription, before anything is written. It then joins the server to the cluster's network over a vSwitch, Hetzner's private link between Robot and Cloud servers, sets its firewall, and runs the install `Config` names in the background | `RobotName`, `Worker`, `WorkerInstall`, `WorkerFirewall`, `WorkerFirewallFor`, `HoldsWorkerRules`, `WaitOutRobotLimit`, `Cluster.JobRunning`, `Cluster.StopJob` |
-| Cloud pool and node replace | Scales the pool of Cloud workers through the kit's `pools` package, and names the control-plane nodes and Cloud workers an upgrade's request asks to replace that the cluster runs. That dry run also refuses a control-plane size other than the one the running cluster was subscribed with, as the upgrade itself would. Before it scales, it relabels each member `pools.Reclassify` names, so the pool again holds its minimum of steady members, and the labeller carries the change to the nodes at the next release. It names in the cluster's health a hold for pods only a steady member takes, and a failed labeller run | `MemberName`, `Located`, `Cluster.PlanReplacements`, `CauseHeldForSteady`, `CauseLabellerFailed` |
+| Cloud pool and node replace | Scales the pool of Cloud workers through the kit's `pools` package, and names the control-plane nodes and Cloud workers an upgrade's request asks to replace that the cluster runs. That dry run also refuses a control-plane size other than the one the running cluster was subscribed with, as the upgrade itself would. Before it scales, it relabels each member `pools.Reclassify` names, so the pool again holds its minimum of steady members, and the labeller carries the change to the nodes at the next release. It names in the cluster's health a hold for pods only a steady member takes, and a failed labeller run other than one waiting for a node to join | `MemberName`, `Located`, `Cluster.PlanReplacements`, `CauseHeldForSteady`, `CauseLabellerFailed` |
 | Rollout | Writes a release's components to the cluster repository and reads them back from the cluster's node report. It then gives each node the release's machine configuration, as [How an Update reaches each node's configuration](#how-an-update-reaches-each-nodes-configuration) explains. It keeps the blob SHA of each file a release renders, the hash Git names a file's content by, so each release is rendered once. `Rendering.Blobs` gives those hashes | `ReleaseFor`, `Cluster.RenderingOf`, `Rendering.Blobs` |
 | Hosting | For the cluster that hosts mitstack itself, commits the keys that recover the cluster's OpenBao store and its sealed secrets to its repository. Each is encrypted with OpenPGP to the owner's public key, so only the owner's private key opens it. It also creates the two deploy keys that repository is read and written with | `HostsPlatform`, `EncryptTo`, `DeployKey` |
 

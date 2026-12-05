@@ -103,11 +103,12 @@ func (c Cluster) kubeletSettings(role machine.Type, n Node) map[string]any {
 
 // joinsWithStartupTaint is whether a node could take a pod that spreads by zone before the labeller has given every
 // node its zone: a Cloud control-plane node, which runs the labeller, a Cloud worker the autoscaler orders, and a node
-// that carries its own zone. A Metal node carries its own hostname, and a node with no zone is in no zone spread.
+// that carries its own zone.
 func (c Cluster) joinsWithStartupTaint(role machine.Type, n Node) bool {
 	if _, zoned := n.Labels[components.ZoneLabel]; zoned {
 		return true
 	}
+	// A Metal node carries its own hostname, and one with no zone is in no zone spread.
 	cloud := n.Hostname == ""
 	return cloud && (role == machine.TypeControlPlane || c.Autoscaled && role == machine.TypeWorker)
 }

@@ -6,6 +6,8 @@ package robotcluster_test
 
 import (
 	"context"
+	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -13,10 +15,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
+	"github.com/mitstack-eu/talos-cluster-kit/pools"
 	"github.com/mitstack-eu/talos-cluster-kit/rollout"
 	"github.com/mitstack-eu/talos-cluster-kit/scaling"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
@@ -199,19 +203,66 @@ func TestAutoscaler_AServerThatJoinsTheProjectLaterRefusesTheNextUpgradeAndLeave
 	assert.Equal(t, head, e.GitHub.Head(e.Repo()), "nothing is committed")
 }
 
-func TestAutoscaler_APoolTypeWhoseDiskCannotHoldTheWorkerImageIsRefusedBeforeAnyChangeNamingIt(t *testing.T) {
+func boundToACockpit(e *robotclustertest.Env) {
+	e.Bindings = map[string]map[string]string{"scaleway.cockpit": cockpitOutputs}
+}
+
+var cockpitOutputs = map[string]string{"otlpTokenHeader": "X-TOKEN",
+	"otlpMetricsEndpoint": "https://0f1e2d3c.metrics.cockpit.fr-par.scw.cloud/otlp/v1/metrics",
+	"otlpLogsEndpoint":    "https://0f1e2d3c.logs.cockpit.fr-par.scw.cloud/otlp/v1/logs"}
+
+// freshRoom is what a fresh server of serverType offers a job beside every DaemonSet the kit renders for e's pool,
+// with the Collector of the Cockpit it is bound to among them.
+func freshRoom(e *robotclustertest.Env, serverType string) components.ServerRoom {
+	e.T.Helper()
+	p := e.Plane()
+	p.API = e.Cloud
+	p.Telemetry = components.TelemetryExport{Resource: "scaleway.cockpit", MetricsEndpoint: cockpitOutputs["otlpMetricsEndpoint"],
+		LogsEndpoint: cockpitOutputs["otlpLogsEndpoint"], TokenHeader: cockpitOutputs["otlpTokenHeader"]}
+	daemons, err := p.DaemonSetPods()
+	require.NoError(e.T, err)
+	var names []string
+	for _, d := range daemons {
+		names = append(names, d.Name)
+	}
+	require.Contains(e.T, strings.Join(names, " "), "mitstack-telemetry-node", "the DaemonSets the room leaves out hold the Collector's")
+	room, err := pools.RunnerRoom(context.Background(), p, pools.Pools{Cloud: pools.CloudPool{ServerTypes: []string{serverType},
+		Locations: []string{"fsn1"}, Max: 6}}, nil, nil)
+	require.NoError(e.T, err)
+	require.Len(e.T, room.CloudPoolTypes, 1)
+	return room.CloudPoolTypes[0]
+}
+
+func TestAutoscaler_APoolTypeTheAutoscalerCannotUseIsRefusedBeforeAnyChangeNamingItWithItsFigures(t *testing.T) {
 	t.Parallel()
-	e := settledAutoscaled(t)
-	head := e.GitHub.Head(e.Repo())
-	e.Params["cloudPoolServerTypes"] = "cx23,cpx32"
+	t.Run("a type whose disk cannot hold the worker image", func(t *testing.T) {
+		t.Parallel()
+		e := settledAutoscaled(t)
+		head := e.GitHub.Head(e.Repo())
+		e.Params["cloudPoolServerTypes"] = "cx23,cpx32"
 
-	err := e.Ensure()
+		err := e.Ensure()
 
-	refused := refusedAs(t, err, "server-type-too-small")
-	assert.Contains(t, refused.Detail, "cx23 has a 40 GB disk", "the refusal names the type and its disk")
-	assert.Contains(t, refused.Detail, "the worker image's 160 GB", "and the image it cannot boot")
-	assert.NotContains(t, refused.Detail, "cpx32 has", "a type that holds the image is not named")
-	assert.Equal(t, head, e.GitHub.Head(e.Repo()), "nothing is committed")
+		refused := refusedAs(t, err, "server-type-too-small")
+		assert.Contains(t, refused.Detail, "cx23 has a 40 GB disk", "the refusal names the type and its disk")
+		assert.Contains(t, refused.Detail, "the worker image's 160 GB", "and the image it cannot boot")
+		assert.NotContains(t, refused.Detail, "cpx32 has", "a type that holds the image is not named")
+		assert.Equal(t, head, e.GitHub.Head(e.Repo()), "nothing is committed")
+	})
+	t.Run("a type that holds no small job beside the DaemonSets the pool runs, the Collector's included", func(t *testing.T) {
+		t.Parallel()
+		e := robotclustertest.New(t, cloudOnlySub, autoscaled, withRunners(sharedPool), boundToACockpit, cloudPoolOf("cx43,cpx22", 6))
+
+		err := e.Ensure()
+
+		refused := refusedAs(t, err, "runner-room-misfit")
+		assert.Contains(t, refused.Detail, "the node groups' type "+freshRoom(e, "cpx22").String(),
+			"the refusal names the type with what a fresh one offers beside the rendered DaemonSets")
+		assert.Contains(t, refused.Detail, components.SmallRunner.String(), "and what a small job asks")
+		assert.NotContains(t, refused.Detail, "cx43 offers", "a type that holds every size is not named")
+		assert.Empty(t, e.Cloud.ServerSpecs, "no server is created")
+		assert.Empty(t, e.Cloud.NetworkSpecs, "no network is created")
+	})
 }
 
 func TestAutoscaler_OrdersNoServerWhilePodsWaitAndAsksForNoRedrive(t *testing.T) {
@@ -265,40 +316,130 @@ func TestAutoscaler_APoolAtItsMaximumWhilePodsWaitReadsUnhealthy(t *testing.T) {
 	assert.Equal(t, scaling.CauseAtMaximum, obs.Unhealthy.Cause)
 }
 
-func TestAutoscaler_AnUpdateEmptiesAndDeletesEachWorkerOnAnOldImageOneAtATime(t *testing.T) {
+// settleBudget is the time mitstack gives the block's subscription to finish before it marks the subscription failed.
+const settleBudget = 90 * time.Minute
+
+// retirerEnv is the environment of the retirer the autoscaler's pod in the cluster repository runs.
+func retirerEnv(e *robotclustertest.Env) map[string]string {
+	e.T.Helper()
+	held, ok := e.GitHub.RepoFiles(e.Repo())[rollout.ComponentFile(components.AutoscalerName)]
+	require.True(e.T, ok, "the cluster repository carries the autoscaler")
+	deployment := testutil.Named(e.T, testutil.Documents(e.T, []byte(held)), "Deployment", components.AutoscalerName)
+	for _, c := range testutil.Field(e.T, deployment, "spec", "template", "spec", "containers").([]any) {
+		if c.(map[string]any)["name"] != "retirer" {
+			continue
+		}
+		env := map[string]string{}
+		for _, v := range testutil.Field(e.T, c, "env").([]any) {
+			if value, ok := v.(map[string]any)["value"].(string); ok {
+				env[v.(map[string]any)["name"].(string)] = value
+			}
+		}
+		return env
+	}
+	require.FailNow(e.T, "the autoscaler's pod runs no retirer")
+	return nil
+}
+
+func TestAutoscaler_AnUpdateOfAPoolAtItsMaximumIsDoneInsideTheSettleBudgetAndLeavesEachOldWorkerToTheRetirer(t *testing.T) {
 	t.Parallel()
 	e := settledAutoscaled(t)
 	image := workerImage(e)
-	oldImage := image + 1000
-	old := []controlplane.Server{
-		orderAsTheAutoscaler(e, e.Plane().Name("steady-fsn1"), oldImage),
-		orderAsTheAutoscaler(e, e.Plane().Name("steady-fsn1"), oldImage),
+	var old []controlplane.Server
+	for range 6 {
+		old = append(old, orderAsTheAutoscaler(e, e.Plane().Name("burst-cpx32-fsn1"), image+1000))
 	}
-	current := orderAsTheAutoscaler(e, e.Plane().Name("burst-cpx32-fsn1"), image)
 	e.Now = e.Now.Add(time.Minute)
 	e.ReportNodes()
+	start := e.Now
 
-	left := len(old)
-	for range 60 {
-		e.EnsureOrWait("a subscribe of the Update")
-		e.Now = e.Now.Add(time.Minute)
-		e.Progress()
-		remaining := 0
-		for _, s := range old {
-			if _, ok := e.Cloud.Servers[s.ID]; ok {
-				remaining++
-			}
+	done := false
+	for !done && e.Now.Sub(start) < settleBudget {
+		err := e.Ensure()
+		if err != nil && !robotclustertest.Waiting(err) {
+			require.NoError(t, err, "a subscribe of the Update")
 		}
-		require.GreaterOrEqual(t, remaining, left-1, "no two old workers go in one step")
-		left = remaining
-		if left == 0 {
-			break
+		done = err == nil && e.Observe().State == contract.Present
+		if !done {
+			e.Now = e.Now.Add(time.Minute)
+			e.Progress()
+			e.ReportNodes()
 		}
 	}
 
-	assert.Zero(t, left, "every worker on the old image is deleted")
-	_, kept := e.Cloud.Servers[current.ID]
-	assert.True(t, kept, "a worker on the current image stays")
+	require.True(t, done, "the Update of a pool at its maximum of 6 workers is done before the settle budget of %s ends: %s",
+		settleBudget, e.Observe().StatusDetail)
+	for _, s := range old {
+		_, kept := e.Cloud.Servers[s.ID]
+		assert.True(t, kept, "the operator deletes no worker of the pool, so the Update waits on none, and %s is gone", s.Name)
+	}
+	assert.Equal(t, fmt.Sprint(image), retirerEnv(e)["WORKER_IMAGE"],
+		"the retirer in the cluster empties and deletes each worker on an image other than the current one, after the Update is done")
+}
+
+// backingOff is the autoscaler's status while Hetzner refuses its orders for group with code.
+func backingOff(group, code string) string {
+	return fmt.Sprintf(`autoscalerStatus: Running
+nodeGroups:
+- name: %s
+  scaleUp:
+    status: Backoff
+    backoffInfo:
+      errorCode: cloudProviderError
+      errorMessage: 'failed to create all servers: could not create server type cpx32 in region fsn1: refused (%s, 5f2a9b0e77c14d3a)'
+`, group, code)
+}
+
+func TestAutoscaler_AnOrderHetznerRefusesReadsUnhealthyNamingHetznersCodeAndTheNodeGroup(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ code, cause string }{
+		{"resource_limit_exceeded", "the project's server limit is reached"},
+		{"resource_unavailable", "the location has no capacity for the server type"},
+		{"placement_error", "the location has no capacity for the server type"},
+		{"unauthorized", "the project's Hetzner Cloud API token is invalid or lacks write access"},
+		{"rate_limit_exceeded", "the Hetzner Cloud API rate-limited the call or answered a server error"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			t.Parallel()
+			e := settledAutoscaled(t)
+			group := e.Plane().Name("burst-cpx32-fsn1")
+			r := e.Report()
+			r["autoscalerStatus"] = backingOff(group, tc.code)
+			e.Now = e.Now.Add(time.Minute)
+			e.SendReport(r)
+
+			obs := e.Observe()
+
+			require.NotNil(t, obs.Unhealthy, "a refused order: %s", obs.StatusDetail)
+			assert.Equal(t, tc.cause, obs.Unhealthy.Cause, "the cause the catalogue type declares for Hetzner's code")
+			assert.Contains(t, obs.Unhealthy.Detail, "Hetzner refused the autoscaler's order for the node group "+group+" with "+tc.code)
+		})
+	}
+}
+
+func TestAutoscaler_ANodeObjectWhoseServerIsGoneCountsNeitherInThePoolsSizeNorTowardItsMaximum(t *testing.T) {
+	t.Parallel()
+	e := settledAutoscaled(t)
+	image := workerImage(e)
+	for range 5 {
+		orderAsTheAutoscaler(e, e.Plane().Name("burst-cpx32-fsn1"), image)
+	}
+	e.WaitingPods = []map[string]any{runnerAsking("runner-small", "1", "1Gi")}
+	r := e.Report()
+	nodes := r["nodes"].([]map[string]any)
+	left := maps.Clone(nodes[len(nodes)-1])
+	left["name"], left["ready"] = e.Plane().Name("burst-cpx32-fsn1")+"-0dead", false
+	r["nodes"] = append(nodes, left)
+	e.Now = e.Now.Add(time.Minute)
+	e.SendReport(r)
+
+	obs := e.Observe()
+
+	assert.Contains(t, obs.StatusDetail, "the autoscaler runs 5 Cloud workers, between 2 and 6",
+		"the Node object the autoscaler left behind when it deleted its server is no Cloud worker")
+	if obs.Unhealthy != nil {
+		assert.NotEqual(t, scaling.CauseAtMaximum, obs.Unhealthy.Cause, "5 servers of 6 hold no maximum: %s", obs.Unhealthy.Detail)
+	}
 }
 
 func TestAutoscaler_RemovalDeletesEveryServerCarryingTheClustersLabelsAndNoOther(t *testing.T) {

@@ -17,6 +17,7 @@ import (
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
+	"github.com/mitstack-eu/talos-cluster-kit/tools"
 )
 
 const (
@@ -330,7 +331,65 @@ func TestAutoscaler_TheLabellerRunsInTheAutoscalersPodWithItsTokenAndLabelsEachJ
 	}
 	role := testutil.Named(t, docs, "ClusterRole", components.AutoscalerName)
 	assert.Contains(t, testutil.Field(t, role, "rules"), map[string]any{"apiGroups": []any{""}, "resources": []any{"nodes"},
-		"verbs": []any{"watch", "list", "get", "update", "patch"}}, "the labeller sets a node's provider ID and labels with a patch")
+		"verbs": []any{"watch", "list", "get", "update", "patch", "delete"}}, "the labeller sets a node's provider ID and labels with a patch")
+}
+
+// valuesOf is each environment variable of container set by value, by its name.
+func valuesOf(container map[string]any) map[string]string {
+	env := map[string]string{}
+	for _, e := range container["env"].([]any) {
+		entry := e.(map[string]any)
+		if v, ok := entry["value"].(string); ok {
+			env[entry["name"].(string)] = v
+		}
+	}
+	return env
+}
+
+func TestAutoscaler_TheRetirerRunsInTheAutoscalersPodWithItsTokenTheWorkerImageAndTheGroupsTheAutoscalerKeeps(t *testing.T) {
+	in := autoscalerInputs()
+	in.WorkerImage = 4242
+	_, manifests := autoscalerManifests(t, components.Default(), in)
+	docs := manifestDocs(t, manifests)
+
+	container := podContainer(t, docs, "retirer")
+
+	env := valuesOf(container)
+	assert.Equal(t, testutil.ToolsImage, container["image"])
+	assert.Equal(t, []any{"bash", tools.ScriptDir + "/retire-workers.sh"}, container["command"], "the Deployment runs the retirer the tools image carries")
+	assert.Contains(t, container["env"], map[string]any{"name": "HCLOUD_TOKEN", "valueFrom": map[string]any{"secretKeyRef": map[string]any{
+		"name": components.AutoscalerSecret, "key": components.AutoscalerTokenItem}}}, "the retirer deletes a worker's server with the autoscaler's token")
+	assert.Equal(t, "4242", env["WORKER_IMAGE"], "the image each worker the autoscaler keeps boots")
+	assert.Equal(t, "mitstack.dev/block=a-block,mitstack.dev/role=cloud-worker,mitstack.dev/subscription=sub_0123", env["SERVER_SELECTOR"],
+		"the labels of every Cloud worker of the cluster")
+	assert.Equal(t, valuesOf(podContainer(t, docs, "labeller"))["NODE_GROUPS"], env["NODE_GROUPS"], "the groups the labeller labels by")
+	assert.NotEmpty(t, env["DRAIN_TIMEOUT"], "a drain that cannot finish ends")
+	role := testutil.Named(t, docs, "ClusterRole", components.AutoscalerName)
+	assert.Contains(t, testutil.Field(t, role, "rules"), map[string]any{"apiGroups": []any{""}, "resources": []any{"nodes"},
+		"verbs": []any{"watch", "list", "get", "update", "patch", "delete"}}, "the retirer deletes the Node object of a server that is gone")
+}
+
+func TestAutoscaler_RunnerPoolFullFiresOnAnOrderHetznerRefusedAndOnAGroupAtItsMaximumNamingTheGroup(t *testing.T) {
+	group := readRuleGroup(t, "logs/autoscaler.yaml")
+
+	require.Len(t, group.Rules, 1)
+	full := group.Rules[0]
+	assert.Equal(t, "mitstack-autoscaler", group.Name)
+	assert.Equal(t, "RunnerPoolFull", full.Alert)
+	assert.Contains(t, full.Expr, `event_domain="k8s"`, "the rule reads the cluster's Kubernetes events")
+	assert.Contains(t, full.Expr, `reason="FailedToScaleUpGroup"`, "the event the autoscaler records when Hetzner refuses its order")
+	assert.Contains(t, full.Expr, `reason="NotTriggerScaleUp"`, "the event it records when no group may grow")
+	assert.Contains(t, full.Expr, "max node group size reached", "for a group at its maximum alone")
+	assert.Contains(t, full.Annotations["summary"], "{{ $labels.note }}", "the summary carries the autoscaler's note, with Hetzner's code and the group")
+}
+
+func TestAutoscaler_TheRetirerIsToldNoWorkerImageWhileNoneStands(t *testing.T) {
+	_, manifests := autoscalerManifests(t, components.Default(), autoscalerInputs())
+
+	env := valuesOf(podContainer(t, manifestDocs(t, manifests), "retirer"))
+
+	assert.Contains(t, env, "WORKER_IMAGE")
+	assert.Empty(t, env["WORKER_IMAGE"], "with no worker image standing, no worker is on an earlier one")
 }
 
 func TestAutoscaler_RefusesAPoolItCannotRender(t *testing.T) {

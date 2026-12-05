@@ -226,3 +226,43 @@ func TestRunnerRoom_ShortfallsLeadWithEachSizeThatRendersAndNoServerOnSaleHoldsA
 		})
 	}
 }
+
+func TestRunnerRoom_RenderedIsEachSizeTheRoomHoldsAJobOfInTheOrderTheScaleSetsRender(t *testing.T) {
+	assert.Equal(t, []components.RunnerSize{components.SmallRunner, components.MediumRunner}, testutil.RunnerRoom(6).Rendered(),
+		"cpx32s hold a small and a medium job and no large one")
+	assert.Equal(t, components.RunnerSizes, testutil.RunnerRoom(6, testutil.CX43Room).Rendered())
+	assert.Empty(t, testutil.RunnerRoom(6, testutil.CX23Room).Rendered(), "a cx23 holds no job")
+}
+
+func TestRunnerRoom_MisfitsNameEachRenderedSizeNoFreshServerOfTheTypesHoldsAndEachTypeThatHoldsNoSmallJobWithTheirFigures(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		fresh     components.RunnerRoom
+		rendered  []components.RunnerSize
+		want, not []string
+	}{
+		{"a large scale set rendered while a fresh cpx32 holds no large job", testutil.RunnerRoom(6), components.RunnerSizes,
+			[]string{"large jobs fit no fresh server of the node groups' types", "a large job asks 7450m CPU, 13312Mi and 7 whole cores", "cpx32 offers 3550m CPU"},
+			[]string{"small jobs", "medium jobs"}},
+		{"a listed cx23 that holds no small job beside a cx43 that holds every size", testutil.RunnerRoom(6, testutil.CX23Room, testutil.CX43Room), components.RunnerSizes,
+			[]string{"the node groups' type cx23 offers 1550m CPU, 2700Mi and 1 whole cores beside its DaemonSets", "a small job asks 3400m CPU, 6144Mi and 2 whole cores"},
+			[]string{"cx43 offers", "jobs fit no"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			misfits := strings.Join(tc.fresh.Misfits(tc.rendered), "; ")
+
+			for _, want := range tc.want {
+				assert.Contains(t, misfits, want, "the misfits name the size or the type with its figures")
+			}
+			for _, not := range tc.not {
+				assert.NotContains(t, misfits, not)
+			}
+		})
+	}
+}
+
+func TestRunnerRoom_MisfitsAreNoneWhileEveryRenderedSizeFitsATypeAndEveryTypeHoldsASmallJob(t *testing.T) {
+	assert.Empty(t, testutil.RunnerRoom(6, testutil.CX43Room).Misfits(components.RunnerSizes), "cx43s hold every size")
+	assert.Empty(t, testutil.RunnerRoom(6).Misfits([]components.RunnerSize{components.SmallRunner, components.MediumRunner}),
+		"cpx32s hold each size that renders")
+}

@@ -7140,10 +7140,13 @@ token. While the mark still matches, the block keeps the SealedSecret main
 holds and commits nothing. A rotated token or a new certificate changes the
 mark, and the next subscribe seals the token again.
 
-The report reads the certificate through the API server's proxy to the
-controller's Service, `http:sealed-secrets-controller:http`. The name carries
-the Service's port name, because the API server finds no endpoint for an
-empty port name when the Service names its port.
+The [node report](#what-the-node-report-carries), the CronJob that reads the
+cluster and posts what it read to the platform, asks for the certificate
+through the Kubernetes API server, which passes the request on to the
+controller's Service. The request names that Service as
+`http:sealed-secrets-controller:http`, where the last part is the name of the
+Service's one port. A request that leaves the port name empty reaches no
+controller, because the Service gives its port a name.
 
 Until a report carries the certificate, the release goes on without the
 token. The cluster reads unknown, and its status says the autoscaler waits

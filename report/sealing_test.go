@@ -5,6 +5,7 @@ package report_test
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +18,47 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
-const sealingCertificateRead = "get --raw /api/v1/namespaces/kube-system/services/http:sealed-secrets-controller:/proxy/v1/cert.pem"
+func sealedSecretsDocuments(t *testing.T) []map[string]any {
+	t.Helper()
+	for _, m := range components.HostingServed().Served {
+		if m.Name == "sealed-secrets" {
+			return testutil.Documents(t, m.Bytes)
+		}
+	}
+	require.FailNow(t, "the kit serves no sealed-secrets manifest")
+	return nil
+}
+
+// proxiedService is the Service proxy's name for the kit's Sealed Secrets Service, carrying its one port's name, since
+// the API server finds no endpoint for an empty port name when the Service's port is named.
+func proxiedService(t *testing.T) string {
+	t.Helper()
+	ports := testutil.Field(t, testutil.Named(t, sealedSecretsDocuments(t), "Service", "sealed-secrets-controller"), "spec", "ports").([]any)
+	require.Len(t, ports, 1, "the controller's Service has one port")
+	name, _ := ports[0].(map[string]any)["name"].(string)
+	return "http:sealed-secrets-controller:" + name
+}
+
+func sealingCertificateRead(t *testing.T) string {
+	t.Helper()
+	return "get --raw /api/v1/namespaces/kube-system/services/" + proxiedService(t) + "/proxy/v1/cert.pem"
+}
+
+func TestReport_ReadsTheCertificateThroughAProxyNameTheControllersRoleGrantsEveryAuthenticatedReader(t *testing.T) {
+	docs := sealedSecretsDocuments(t)
+	const role = "sealed-secrets-controller-service-proxier"
+
+	granted := false
+	for _, r := range testutil.Field(t, testutil.Named(t, docs, "Role", role), "rules").([]any) {
+		rule := r.(map[string]any)
+		granted = granted || slices.Contains(rule["resources"].([]any), any("services/proxy")) &&
+			slices.Contains(rule["resourceNames"].([]any), any(proxiedService(t))) && slices.Contains(rule["verbs"].([]any), any("get"))
+	}
+	assert.True(t, granted, "the Role grants a get on the proxy name the report reads through")
+	binding := testutil.Named(t, docs, "RoleBinding", role)
+	assert.Equal(t, role, testutil.Field(t, binding, "roleRef", "name"))
+	assert.Contains(t, testutil.Field(t, binding, "subjects"), any(map[string]any{"apiGroup": "rbac.authorization.k8s.io", "kind": "Group", "name": "system:authenticated"}))
+}
 
 func sealingCertificate(t *testing.T) string {
 	t.Helper()
@@ -48,33 +89,45 @@ func TestReport_CarriesTheSealedSecretsControllersPublicCertificateWhenAsked(t *
 	cert := sealingCertificate(t)
 	answer := "printf '%s' '" + cert + "'"
 
-	tools, posted, out, err := runReport(t, kubectlWith(sealingCertificateRead, answer), "READ_SEALING_CERTIFICATE=true")
+	tools, posted, out, err := runReport(t, kubectlWith(sealingCertificateRead(t), answer), "READ_SEALING_CERTIFICATE=true")
 
 	require.NoError(t, err, out)
-	assert.Contains(t, tools.Calls(t), "kubectl "+sealingCertificateRead)
+	assert.Contains(t, tools.Calls(t), "kubectl "+sealingCertificateRead(t))
 	assert.Equal(t, cert, posted.body["sealingCertificate"], "the certificate as the controller serves it")
+	assert.NotContains(t, posted.body, "sealingCertificateUnread")
 	assert.NotContains(t, string(posted.raw), "PRIVATE KEY", "the report carries no key")
 }
 
-func TestReport_CarriesNoSealingCertificateWhenNotAskedOrWhenTheAnswerIsNoCertificate(t *testing.T) {
+func TestReport_ReadsNoSealingCertificateForAClusterThatSealsNothingToItself(t *testing.T) {
+	tools, posted, out, err := runReport(t, kubectlWith(sealingCertificateRead(t), "exit 1"))
+
+	require.NoError(t, err, out)
+	assert.NotContains(t, tools.Calls(t), "kubectl "+sealingCertificateRead(t), "no read the cluster was not asked for")
+	assert.NotContains(t, posted.body, "sealingCertificate")
+	assert.NotContains(t, posted.body, "sealingCertificateUnread")
+}
+
+func TestReport_SaysWhyItCarriesNoSealingCertificateWhenTheReadGivesNone(t *testing.T) {
 	for name, tc := range map[string]struct {
 		answer string
-		env    []string
+		says   []string
 	}{
-		"a cluster that seals nothing to itself":         {"exit 1", nil},
-		"a controller that has no certificate yet":       {"echo 'Error from server (ServiceUnavailable): no endpoints available' >&2; exit 1", []string{"READ_SEALING_CERTIFICATE=true"}},
-		"an answer that is no PEM certificate":           {"printf '%s' '<html>proxy error</html>'", []string{"READ_SEALING_CERTIFICATE=true"}},
-		"an answer holding a private key beside the PEM": {"printf '%s' '-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----\n'", []string{"READ_SEALING_CERTIFICATE=true"}},
+		"a Service the proxy finds no endpoint of": {`echo 'Error from server (ServiceUnavailable): no endpoints available for service "sealed-secrets-controller"' >&2; exit 1`,
+			[]string{"exit status 1", `no endpoints available for service "sealed-secrets-controller"`}},
+		"an answer that is no PEM certificate":           {"printf '%s' '<html>proxy error</html>'", []string{"not one PEM certificate"}},
+		"an answer holding a private key beside the PEM": {"printf '%s' '-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----\n'", []string{"not one PEM certificate"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			tools, posted, out, err := runReport(t, kubectlWith(sealingCertificateRead, tc.answer), tc.env...)
+			_, posted, out, err := runReport(t, kubectlWith(sealingCertificateRead(t), tc.answer), "READ_SEALING_CERTIFICATE=true")
 
 			require.NoError(t, err, out)
-			assert.Nil(t, posted.body["sealingCertificate"])
-			assert.NotContains(t, string(posted.raw), "PRIVATE KEY")
-			if tc.env == nil {
-				assert.NotContains(t, tools.Calls(t), "kubectl "+sealingCertificateRead, "no read the cluster was not asked for")
+			assert.NotContains(t, posted.body, "sealingCertificate")
+			why, _ := posted.body["sealingCertificateUnread"].(string)
+			for _, said := range tc.says {
+				assert.Contains(t, why, said, "the report says why it carries no certificate")
 			}
+			assert.NotContains(t, string(posted.raw), "PRIVATE KEY")
+			assert.NotContains(t, string(posted.raw), "proxy error", "the reason never quotes the answer")
 		})
 	}
 }
@@ -108,4 +161,13 @@ func TestRead_SealingCertificateComesOnlyFromAReportOfTheClustersOwnSubscription
 
 	_, err = readOf(t, map[string]any{"subscriptionId": "sub_0123456789ab", "sealingCertificate": strings.Repeat("x", 40)}).SealingCertificate("sub_0123456789ab")
 	require.Error(t, err, "text that is no X.509 certificate is refused")
+}
+
+func TestRead_WhyNoSealingCertificateComesOnlyFromAReportOfTheClustersOwnSubscription(t *testing.T) {
+	const why = `the read of the controller's certificate ended with exit status 1: no endpoints available for service "sealed-secrets-controller"`
+
+	assert.Equal(t, why, readOf(t, map[string]any{"subscriptionId": "sub_0123456789ab", "sealingCertificateUnread": why}).SealingCertificateUnread("sub_0123456789ab"))
+	assert.Empty(t, readOf(t, map[string]any{"subscriptionId": "sub_ffffffffffff", "sealingCertificateUnread": why}).SealingCertificateUnread("sub_0123456789ab"),
+		"another subscription's reason is not this cluster's")
+	assert.Empty(t, readOf(t, map[string]any{"subscriptionId": "sub_0123456789ab"}).SealingCertificateUnread("sub_0123456789ab"))
 }

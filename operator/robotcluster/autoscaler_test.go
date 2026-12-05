@@ -170,6 +170,43 @@ func TestAutoscaler_WaitsWithNoTokenUntilItsClusterReportsTheCertificateAndSaysS
 	assert.Contains(t, said, "Sealed Secrets certificate", "the cluster says what the autoscaler waits for")
 }
 
+func TestAutoscaler_WaitsSayingWhyItsOwnClustersNewestReportCouldNotReadTheCertificate(t *testing.T) {
+	t.Parallel()
+	const why = `the read of the controller's certificate ended with exit status 1: no endpoints available for service "sealed-secrets-controller"`
+	e := robotclustertest.New(t, cloudOnlySub, autoscaled)
+	e.NoSealingCert = true
+	for range 40 {
+		if err := e.Ensure(); err != nil {
+			require.True(t, robotclustertest.Waiting(err), "a subscribe while no certificate is reported: %v", err)
+		}
+		e.Now = e.Now.Add(time.Minute)
+		e.Progress()
+	}
+	foreign := e.Report()
+	foreign["subscriptionId"] = "sub_ffffffffffff"
+	foreign["sealingCertificateUnread"] = "another cluster's reason"
+	own := e.Report()
+	own["sealingCertificateUnread"] = why
+	e.Now = e.Now.Add(time.Minute)
+	e.SendReport(own)
+	e.Now = e.Now.Add(time.Minute)
+	e.SendReport(foreign)
+
+	if err := e.Ensure(); err != nil {
+		require.True(t, robotclustertest.Waiting(err), "a subscribe while the read fails: %v", err)
+	}
+	obs := e.Observe()
+
+	_, held := sealedToken(e)
+	assert.False(t, held, "no token is sealed while the cluster cannot read its certificate")
+	said := obs.StatusDetail
+	if obs.Unhealthy != nil {
+		said += " " + obs.Unhealthy.Cause
+	}
+	assert.Contains(t, said, why, "the cluster says why its report carries no certificate, so a read that cannot succeed is not taken for a wait")
+	assert.NotContains(t, said, "another cluster's reason")
+}
+
 func TestAutoscaler_AProjectHoldingAnotherServerIsRefusedBeforeAnyChangeNamingItAndNoToken(t *testing.T) {
 	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, autoscaled)

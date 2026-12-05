@@ -35,8 +35,8 @@ readonly argocd_chart_version=10.10.5
 readonly argocd_chart_sha256=ba6447eeed42bc41d1f0527721047b236304e97669a7b6286d02be4a1644ba7a
 readonly argocd_chart_url="https://github.com/argoproj/argo-helm/releases/download/argo-cd-${argocd_chart_version}/argo-cd-${argocd_chart_version}.tgz"
 
-readonly kyverno_chart_version=3.9.1
-readonly kyverno_chart_sha256=7b7fe51a431b5b133b0ce7eb9dcb222b6a37fb967c163223cf480054ad14d752
+readonly kyverno_chart_version=3.10.0
+readonly kyverno_chart_sha256=55961392dc0821eb367323f0e9585c061dd4407ef7ada921bd56ea1642c2a301
 readonly kyverno_chart_url="https://kyverno.github.io/kyverno/kyverno-${kyverno_chart_version}.tgz"
 
 # The project publishes no chart repository, so the chart comes from the source archive of the commit its v0.0.37 tag
@@ -141,11 +141,16 @@ render_argocd() {
 }
 
 # render_kyverno prepends the namespace, since the chart creates none, and
-# leaves out the chart's tests, which pull an image by tag alone.
+# leaves out the chart's tests, which pull an image by tag alone. Its header
+# names the Kyverno release the chart ships, which the kit's own build of the
+# background controller must be built from.
 render_kyverno() {
   fetch "$kyverno_chart_url" "$kyverno_chart_sha256" "$work/kyverno.tgz"
+  local release
+  release=$("$helm" show chart "$work/kyverno.tgz" | awk '$1 == "appVersion:" { print $2 }')
+  [[ -n $release ]] || { echo "render-components: the kyverno chart names no appVersion" >&2; return 1; }
   {
-    header "the kyverno ${kyverno_chart_version} chart"
+    header "the kyverno ${kyverno_chart_version} chart of Kyverno ${release}"
     printf -- '---\napiVersion: v1\nkind: Namespace\nmetadata:\n  name: kyverno\n'
     "$helm" template kyverno "$work/kyverno.tgz" \
       --namespace kyverno \

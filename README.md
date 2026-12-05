@@ -2181,6 +2181,60 @@ explains.
 Kyverno's webhooks skip the same system namespaces, so a Kyverno outage
 cannot stop a system pod, such as the node report in `mitstack-node`.
 
+Every policy the kit ships is a `ValidatingPolicy`, an
+`ImageValidatingPolicy` or a `GeneratingPolicy`, all kinds of the
+`policies.kyverno.io` API. Kyverno v1.20.0
+no longer enforces the older `kyverno.io` kinds, which are `ClusterPolicy`,
+`Policy`, `CleanupPolicy`, `ClusterCleanupPolicy` and `PolicyException`, as the
+kyverno 3.10.0 chart's note on `upgrade.acknowledgeLegacyPoliciesNotEnforced`
+says. A policy of one of those kinds that someone applied to a cluster by hand
+stops being enforced once the cluster runs v1.20.0, though it can still be
+read and deleted. The kit turns off the chart's check for such policies,
+`upgrade.legacyPolicyCheck`. That check is a Helm hook, a Job that runs only
+when Helm itself installs or upgrades the chart, and the nodes apply the kit's
+render with no Helm involved.
+
+### Why Kyverno's background controller is the kit's own build
+
+The kit runs Kyverno v1.20.0, the release the kyverno 3.10.0 chart ships. Every
+Kyverno image comes from `ghcr.io/kyverno` except the background controller,
+the part of Kyverno that writes what a generating policy asks for, such as the
+`mitstack-default-deny` NetworkPolicy of each namespace. It also puts such an
+object back when someone edits or deletes it.
+
+Kyverno v1.20.0's own background controller stops watching those objects for
+good once the API server answers 410 Expired, which means the version the watch
+started from is too old to resume from. An edited or deleted policy then stays
+wrong until the controller's hourly pass, when it processes every generating
+policy again, and that pass hits the same answer.
+Kyverno's tests for this fail on v1.20.0 and pass with the fix of
+[kyverno/kyverno#19058](https://github.com/kyverno/kyverno/pull/19058), which
+no Kyverno release carries yet.
+
+The kit therefore runs
+`ghcr.io/mitstack-eu/talos-cluster-kit-kyverno-background-controller`. It is
+the official image with only its binary rebuilt from the patches in
+`kyverno-background-controller/`. They carry that fix, under which every start,
+restart and recovery of a watcher lists the objects first, repairs what
+changed, and then watches. The last patch raises the four Go modules that the
+kit's image scan, Trivy run by block-kit's `scan-image.sh`, refuses (chi, go-jose, `golang.org/x/net` and `golang.org/x/crypto`) to
+releases that fix the findings. It also raises five other `golang.org/x`
+modules with them: mod, sync, sys, term and text. CI builds and scans the image on every
+event, and the release job publishes and signs it, as
+[the CI table in docs/development.md](docs/development.md) says.
+
+`TestKyverno_RunsTheReleaseItsChartShipsAndTheKitsBackgroundControllerBuiltFromThatRelease`
+in `components/components_test.go` fails while the chart ships another Kyverno
+release than the one `kyverno-background-controller/Dockerfile` builds from,
+and it names both. A chart move therefore moves that Dockerfile too. The digest pinned in
+`components/render/kyverno-values.yaml` can follow only once the release job
+has published the new image.
+
+The kit's own build goes once a Kyverno release carries the fix in its own
+images and those images pass the scan. The kit then pins that release's
+official background controller and deletes `kyverno-background-controller/`,
+`scripts/kyverno-background-controller-image.sh` and the CI steps that run it.
+
 ### How the image rules judge a debug container
 
 `kubectl debug` adds a debug container, which Kubernetes calls an ephemeral
@@ -2190,15 +2244,23 @@ address for one part of it. A Kyverno policy whose resource rule names `pods`
 never sees that update, because a rule that names a resource leaves out its
 subresources.
 
-The first policy of the registry rule or the digest rule cannot add the
-subresource to its own resource rule. Kyverno copies a pod policy onto the
-pod template of six kinds of controller (Deployments, StatefulSets,
-DaemonSets, Jobs, CronJobs and ReplicaSets), so it refuses such a controller
-at its creation. Kyverno does this only while the policy has one resource
-rule whose one resource is `pods`, as `CanAutoGen` in Kyverno's
-[`support.go`](https://github.com/kyverno/kyverno/blob/v1.19.1/pkg/cel/autogen/support.go)
-decides. With the subresource added, Kyverno would admit a Deployment whose
-template breaks the rule, and refuse only the pods it then tries to start.
+The first policy of the registry rule or the digest rule names only `pods` in
+its resource rule. Kyverno copies such a pod policy onto the pod template of
+six kinds of controller (Deployments, StatefulSets, DaemonSets, Jobs, CronJobs
+and ReplicaSets), so it refuses such a controller at its creation. Kyverno
+calls this copy autogen. It copies a
+policy only when `CanAutoGen` in its
+[`support.go`](https://github.com/kyverno/kyverno/blob/v1.20.0/pkg/cel/autogen/support.go)
+accepts the rule. Kyverno v1.19.1, the release the kit ran before v1.20.0,
+accepted only a rule whose one resource is `pods`. Had the first policy also
+named `pods/ephemeralcontainers` in its resource rule, v1.19.1 would have
+refused to copy it, and the policy would have admitted a
+Deployment whose template breaks the rule, and refused only the pods it then
+tried to start. Kyverno v1.20.0 also accepts `pods/ephemeralcontainers` beside
+`pods`, so one policy could now judge both. The kit keeps the two policies
+apart until a test shows, on v1.20.0, that one policy refuses both such a
+Deployment and such a debug container. Merging them without that test could
+reopen the gap a Deployment would slip through.
 
 Each image rule therefore has a second policy in the same file, named after
 the first with `-ephemeral-containers` added. It matches only an update of
@@ -2250,7 +2312,7 @@ explains. The policies judge each of them.
 | `kube-public` | Nothing; Kubernetes creates the namespace | Every cluster has it, and the other policies skip it too |
 | `kube-node-lease` | Nothing; Kubernetes keeps node leases in it | Every cluster has it, and the other policies skip it too |
 | `argocd` | Argo CD | Its images come from `quay.io`, and a refusal would stop it applying the cluster |
-| `kyverno` | Kyverno's controllers | Its images come from `ghcr.io/kyverno`, and a refusal would stop Kyverno restarting |
+| `kyverno` | Kyverno's controllers | Their images come from `ghcr.io/kyverno`, except the background controller, which the kit builds, and a refusal would stop Kyverno restarting |
 | `cnpg-system` | The CloudNativePG operator and, on a cluster that hosts the platform, its Barman Cloud plugin | Their images come from `ghcr.io/cloudnative-pg` |
 | `mitstack-node` | The node report, the enrolment Job, and OpenBao's init and setup Jobs | They run the tools image, the one image talos-cluster-kit builds with its scripts in it, which every gateway mirrors |
 | `istio-system` | istiod, the CNI agent and ztunnel | Their images come from `docker.io/istio`, and the CNI agent and ztunnel mount host paths |
@@ -2372,14 +2434,15 @@ Kyverno reads each signature from the registry that holds the image. It
 checks the signature's certificate against Sigstore's trust root, the keys
 Sigstore publishes at `tuf-repo-cdn.sigstore.dev`. Sigstore records every
 signature in a public log, and the signature carries its log entry with it.
-The policy names no log, so Kyverno v1.19.1 checks that entry against the
+The policy names no log, so Kyverno v1.20.0 checks that entry against the
 log's key from the trust root and calls no log (`getRekor` in its
-[`opts.go`](https://github.com/kyverno/kyverno/blob/v1.19.1/pkg/image/verifiers/ivpol/cosign/opts.go)).
+[`opts.go`](https://github.com/kyverno/kyverno/blob/v1.20.0/pkg/image/verifiers/ivpol/cosign/opts.go)).
 
 The check reads the issuer and the subject of the certificate and nothing
 else in it. A GitHub Actions certificate also names the repository, the
-branch and the event that started the run, and Kyverno v1.19.1 reads none of
-those from the policy. A workflow in another repository that calls the same
+branch and the event that started the run. Kyverno v1.20.0 can check those
+through a policy's `additionalExtensions` (`applyAdditionalExtensions` in the
+same file), but the kit's policy sets none, so it checks none of them. A workflow in another repository that calls the same
 reusable workflow at the same branch gets the same subject. A subject
 therefore has to name a workflow that only the trusted pipeline can run.
 
@@ -2445,11 +2508,14 @@ This section is for an engineer who builds a block that passes a signer for a
 repository in Amazon ECR. It says how the login reaches Kyverno and what the
 block must grant.
 
-Kyverno v1.19.1 reads a registry login only from a Secret in its own
-namespace, `kyverno`, or in a namespace its `--imagePullSecrets` flag names.
-Its admission controller watches Secrets in those namespaces alone
-(`setupRegistryClient` in its
-[`registry.go`](https://github.com/kyverno/kyverno/blob/v1.19.1/cmd/internal/registry.go)).
+For a cluster-wide ImageValidatingPolicy, the kind the kit runs, Kyverno
+v1.20.0 reads a registry login only from a Secret in its own namespace,
+`kyverno`, or in a namespace its `--imagePullSecrets` flag names. Its admission
+controller watches Secrets in those namespaces alone (`setupRegistryClient` in
+its
+[`registry.go`](https://github.com/kyverno/kyverno/blob/v1.20.0/cmd/internal/registry.go)).
+Only a namespaced ImageValidatingPolicy may also read a Secret in its own
+namespace.
 Kyverno's page on the ImageValidatingPolicy says its Secrets live in that
 namespace. Its pages on the ClusterPolicy accept a Secret elsewhere as
 `namespace/name`, but in an ImageValidatingPolicy that form finds no Secret,
@@ -2510,13 +2576,16 @@ External Secrets watches no SecretStore, so after the grant the copy appears
 at its next retry of the failed read, which it spaces further apart the
 longer the read has failed.
 
-Kyverno reads the login at every check. It fetches each listed image's
-manifest with the policy's logins before it looks in its cache of checked
-images (`Evaluate` in its
-[`policy.go`](https://github.com/kyverno/kyverno/blob/v1.19.1/pkg/image/verification/evaluator/policy.go)).
+When Kyverno checks a pod's image, it first looks in its cache of checked
+images, which keeps an image named by its digest for up to an hour. The cache is on by default, through
+Kyverno's flag `imageVerifyCacheEnabled`, the hour is the default of its flag
+`imageVerifyCacheTTLDuration`, and the kit sets neither flag. Only when the
+image is not in the cache does Kyverno sign in to the registry with the
+policy's logins and read the image's manifest (`verify_image_signature_string_stringarray` in its
+[`impl.go`](https://github.com/kyverno/kyverno/blob/v1.20.0/pkg/cel/libs/imageverify/impl.go)).
 A copy whose login has expired therefore refuses every new pod of that
-registry's listed repositories, even one whose image Kyverno checked minutes
-before, and a pod that already runs keeps running. The copy follows the pull
+registry's listed repositories whose image Kyverno has not checked within that
+hour, and a pod that already runs keeps running. The copy follows the pull
 Secret within 15 minutes, so the block renews the pull Secret at least 15
 minutes before its login expires.
 
@@ -2554,9 +2623,10 @@ annotation, 0 when it carries none. Argo CD applies a lower wave before a
 higher one, and in v3.5.5 it waits 2 seconds between them by default.
 
 The Kyverno policy `mitstack-generate-database-peers` is one such part.
-Kyverno v1.19.1 reads the CloudNativePG Clusters a generating policy matches
+Kyverno v1.20.0 reads the CloudNativePG Clusters a generating policy matches
 once, when the policy arrives, and if it may not read them yet, it does not
-try again. An existing database then gets its peer policy only when its
+try again (`getGpolTriggers` in its
+[`gpol.go`](https://github.com/kyverno/kyverno/blob/v1.20.0/pkg/policy/gpol.go)). An existing database then gets its peer policy only when its
 Cluster is next created or changed, or at the background controller's hourly
 pass. A change to a Cluster's status alone does not count. The hourly pass is
 the background controller processing every generating policy again once an

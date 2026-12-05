@@ -7140,9 +7140,18 @@ token. While the mark still matches, the block keeps the SealedSecret main
 holds and commits nothing. A rotated token or a new certificate changes the
 mark, and the next subscribe seals the token again.
 
+The report reads the certificate through the API server's proxy to the
+controller's Service, `http:sealed-secrets-controller:http`. The name carries
+the Service's port name, because the API server finds no endpoint for an
+empty port name when the Service names its port.
+
 Until a report carries the certificate, the release goes on without the
 token. The cluster reads unknown, and its status says the autoscaler waits
-for the Sealed Secrets certificate.
+for the Sealed Secrets certificate. A report whose read gave none carries
+`sealingCertificateUnread`, and the status quotes the newest such reason. A
+controller that is not running yet answers "no endpoints available", which
+passes once it is ready. The same reason, still there an hour later, points
+at the read itself.
 
 ### Why the project must hold the cluster alone
 

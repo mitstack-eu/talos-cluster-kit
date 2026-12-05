@@ -27,7 +27,8 @@
 # leased token in RUNNER_TOKEN_FILE, and its runners member names each removal and each refusal in one entry for each
 # scale set.
 # Its watcher member says whether the watcher's Deployment has a ready pod.
-# With READ_SEALING_CERTIFICATE=true, its sealingCertificate member is the Sealed Secrets controller's public certificate.
+# With READ_SEALING_CERTIFICATE=true, its sealingCertificate member is the Sealed Secrets controller's public certificate,
+# or its sealingCertificateUnread member says why the read gave none.
 # With the argument watch, it watches the pods in RUNNERS_NAMESPACE and posts one report a quiet
 # REPORT_GATHER_QUIET_SECONDS after a pod no node can take, gathering those that arrive together for at most
 # REPORT_GATHER_MOST_SECONDS, opens the watch again when it ends cleanly, and exits when the watch or a report fails.
@@ -197,10 +198,13 @@ read_cluster() {
 
 # read_sealing_certificate reads the Sealed Secrets controller's public certificate through the API server's Service
 # proxy, only when READ_SEALING_CERTIFICATE asks, and the body carries it only when it is one PEM certificate alone.
+# The proxy name carries the Service's port name, since the API server finds no endpoint for an empty one.
 read_sealing_certificate() {
   : > "$work/sealing-certificate.out"
+  : > "$work/sealing-certificate.err"
+  printf 0 > "$work/sealing-certificate.status"
   [ "${READ_SEALING_CERTIFICATE:-}" = true ] || return 0
-  read_beside sealing-certificate kubectl get --raw /api/v1/namespaces/kube-system/services/http:sealed-secrets-controller:/proxy/v1/cert.pem
+  read_beside sealing-certificate kubectl get --raw /api/v1/namespaces/kube-system/services/http:sealed-secrets-controller:http/proxy/v1/cert.pem
 }
 
 # read_autoscaler_status reads the cluster autoscaler's status, only when READ_AUTOSCALER_STATUS asks, and the body
@@ -908,6 +912,9 @@ body() {
     --argjson runs_watcher "$([ -n "${RUNNERS_NAMESPACE:-}" ] && echo true || echo false)" \
     --arg runners_namespace "${RUNNERS_NAMESPACE:-}" \
     --rawfile sealing_certificate "$work/sealing-certificate.out" \
+    --rawfile sealing_certificate_err "$work/sealing-certificate.err" \
+    --argjson sealing_certificate_status "$(cat "$work/sealing-certificate.status")" \
+    --arg sealing_certificate_asked "${READ_SEALING_CERTIFICATE:-}" \
     --rawfile autoscaler_status "$work/autoscaler-status.out" \
     --argjson autoscaler_status_code "$(cat "$work/autoscaler-status.status")" \
     --from-file /dev/stdin <<'JQ'
@@ -1395,7 +1402,11 @@ body() {
         "default-deny", "cis-benchmark", "nsa-scan"]}
     } + (if $runners == [] then {} else {runners: $runners[0]} end) + watcher
       + (if $sealing_certificate | test("^-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE-----\n?$")
-          then {sealingCertificate: $sealing_certificate} else {} end)
+          then {sealingCertificate: $sealing_certificate}
+        elif $sealing_certificate_asked != "true" then {}
+        elif $sealing_certificate_status != 0 then {sealingCertificateUnread:
+          "the read of the controller's certificate ended with exit status \($sealing_certificate_status): \($sealing_certificate_err | rtrimstr("\n") | .[-512:])"}
+        else {sealingCertificateUnread: "kubectl exited 0, and its answer is not one PEM certificate alone"} end)
       + ($autoscaler_status | rtrimstr("\n") | if $autoscaler_status_code == 0 and length > 0 and utf8bytelength <= 32768
           then {autoscalerStatus: .} else {} end)
     # The mesh's oldest lines go first, before any reading the platform judges.

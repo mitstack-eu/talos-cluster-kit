@@ -34,3 +34,16 @@ func (r Read) SealingCertificate(subscription string) ([]byte, error) {
 	}
 	return cert, nil
 }
+
+// SealingCertificateUnread is why the report of subscription's cluster carries no Sealed Secrets certificate, and empty
+// when it gives no reason or is a report of another subscription.
+func (r Read) SealingCertificateUnread(subscription string) string {
+	var b struct {
+		SubscriptionID string `json:"subscriptionId"`
+		Unread         string `json:"sealingCertificateUnread"`
+	}
+	if json.Unmarshal(r.Body, &b) != nil || b.SubscriptionID != subscription {
+		return ""
+	}
+	return b.Unread
+}

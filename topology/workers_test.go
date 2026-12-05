@@ -74,10 +74,10 @@ const (
 	serverList   = "GET https://api.hetzner.cloud/v1/servers?label_selector=mitstack.dev%2Frole%3Dcloud-worker&per_page=50"
 	nodesRead    = "kubectl get nodes --output json"
 	created      = "2026-12-05T16:34:53+00:00"
-	setID        = `kubectl patch node ` + steadyNode + ` --type=merge --field-manager=` + components.TopologyFieldManager +
-		` --patch {"metadata":{"annotations":{"mitstack.dev/server-created":"` + created + `"}},"spec":{"providerID":"hcloud://7001"}}`
 	readTaints   = "kubectl get node %s --ignore-not-found --output jsonpath={.spec.taints[*].key}"
 	runnerPod    = `{"items":[{"metadata":{"namespace":"runners","name":"runner-small-1","ownerReferences":[{"kind":"EphemeralRunner","controller":true}]},"status":{"phase":"Running"}}]}`
+	setID        = `kubectl patch node ` + steadyNode + ` --type=merge --field-manager=` + components.TopologyFieldManager +
+		` --patch {"metadata":{"annotations":{"mitstack.dev/server-created":"` + created + `"}},"spec":{"providerID":"hcloud://7001"}}`
 )
 
 // runWorkerScript runs script as the named container of the autoscaler's Deployment runs it, with the container's
@@ -194,6 +194,7 @@ func TestLabelJoined_KeepsTheTaintOnAWorkerItCannotMatchToAServerOfItsGroupGiveI
 	}{
 		"no server is named for it":                               {tainted, []string{`FAKE_SERVERS={"servers":[]}`}, noServer, []string{watchCall, fmt.Sprintf(readTaints, steadyNode), lookup, watchCall}},
 		"the server named is another group's":                     {tainted, []string{"FAKE_SERVERS=" + servers("null", server(7001, steadyNode, "shop-sub-0123-steady-nbg1", currentImage))}, noServer, []string{watchCall, fmt.Sprintf(readTaints, steadyNode), lookup, watchCall}},
+		"two servers of its group carry its name":                 {tainted, []string{"FAKE_SERVERS=" + servers("null", server(7001, steadyNode, "shop-sub-0123-steady-fsn1", currentImage), server(7002, steadyNode, "shop-sub-0123-steady-fsn1", currentImage))}, noServer, []string{watchCall, fmt.Sprintf(readTaints, steadyNode), lookup, watchCall}},
 		"the server named carries no label":                       {tainted, []string{`FAKE_SERVERS={"servers":[{"id":7001,"name":"` + steadyNode + `","labels":{}}]}`}, noServer, []string{watchCall, fmt.Sprintf(readTaints, steadyNode), lookup, watchCall}},
 		"Hetzner cannot be read, so the labeller starts again":    {tainted, []string{"FAKE_CURL_EXIT=22"}, "cannot read the server named " + steadyNode + " from Hetzner", []string{watchCall, fmt.Sprintf(readTaints, steadyNode), lookup}},
 		"its taints cannot be read, so the labeller starts again": {tainted, []string{"FAKE_READ_EXIT=1"}, "cannot read the taints of " + steadyNode, []string{watchCall, fmt.Sprintf(readTaints, steadyNode)}},

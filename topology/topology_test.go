@@ -200,6 +200,7 @@ func TestManifests_LabelsAndLiftsNothingWhileANodeItNamesHasNotJoinedAndEndsOnAL
 		"no zone is given before every zone can be, and no node, not even one carrying its own zone, takes a pod before then")
 	assert.Contains(t, lastLine(out), "shop-sub-0123-node-nbg1", "the run's last line names the node it waits for")
 	assert.Contains(t, lastLine(out), components.AutoscalerStartupTaint, "the run's last line names the taint every node keeps")
+	assert.True(t, topology.AwaitsJoin(lastLine(out)), "the line a pool's health reads as a wait for a join")
 	assert.Less(t, len(lastLine(out)), 256, "the line whose last 256 bytes the node report keeps of a failed run")
 }
 

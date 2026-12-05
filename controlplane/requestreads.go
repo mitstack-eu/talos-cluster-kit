@@ -27,7 +27,7 @@ func NewRequestReads() *RequestReads {
 
 func (r *RequestReads) read(ctx context.Context, p Plane) (State, error) {
 	r.mu.Lock()
-	kept, ok := r.kept[p.Selector()]
+	kept, ok := r.kept[p.readKey()]
 	drops := r.drops
 	r.mu.Unlock()
 	if ok {
@@ -43,7 +43,7 @@ func (r *RequestReads) read(ctx context.Context, p Plane) (State, error) {
 		if r.kept == nil {
 			r.kept = map[string]State{}
 		}
-		r.kept[p.Selector()] = st.clone()
+		r.kept[p.readKey()] = st.clone()
 	}
 	return st, nil
 }
@@ -317,7 +317,16 @@ func (st State) clone() State {
 	st.LoadBalancers = cloneByRole(st.LoadBalancers, LoadBalancer.clone)
 	st.Snapshots = cloneEach(st.Snapshots, Snapshot.clone)
 	st.WorkerSnapshots = cloneEach(st.WorkerSnapshots, Snapshot.clone)
+	st.Project = cloneEach(st.Project, Server.clone)
 	return st
+}
+
+// readKey keeps a read that holds the whole project apart from one of the same subscription that holds only its own.
+func (p Plane) readKey() string {
+	if p.Autoscaler != nil {
+		return p.Selector() + "|project"
+	}
+	return p.Selector()
 }
 
 func cloneEach[T any](items []T, clone func(T) T) []T {

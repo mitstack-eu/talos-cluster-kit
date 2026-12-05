@@ -338,7 +338,7 @@ func readConvergence(ctx context.Context, plane controlplane.Plane, req ensureRe
 }
 
 func (c convergence) refusal(ctx context.Context) error {
-	if err := c.projectRefusal(ctx); err != nil {
+	if err := c.projectRefusal(); err != nil {
 		return err
 	}
 	if err := c.plane.Refusal(c.state); err != nil {

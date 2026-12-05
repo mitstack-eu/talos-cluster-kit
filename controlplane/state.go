@@ -17,6 +17,8 @@ type State struct {
 	// Snapshots are the cluster's own images, and WorkerSnapshots the worker images.
 	Snapshots       []Snapshot
 	WorkerSnapshots []Snapshot
+	// Project is every server of the project, the cluster's and any other, listed only while the autoscaler is on.
+	Project []Server
 }
 
 // Read lists every resource of the plane's subscription, once per request when its API is ReadOncePerRequest's own
@@ -28,12 +30,35 @@ func (p Plane) Read(ctx context.Context) (State, error) {
 	return p.list(ctx)
 }
 
+// listServers lists the subscription's servers, and under the autoscaler the whole project in the same call, keeping it
+// in st for the project guard.
+func (p Plane) listServers(ctx context.Context, st *State) ([]Server, error) {
+	if p.Autoscaler == nil {
+		servers, err := p.API.ListServers(ctx, p.Selector())
+		if err != nil {
+			return nil, fmt.Errorf("listing the subscription's servers: %w", err)
+		}
+		return servers, nil
+	}
+	project, err := p.API.ListServers(ctx, "")
+	if err != nil {
+		return nil, fmt.Errorf("listing every server of the project: %w", err)
+	}
+	st.Project = project
+	return slices.DeleteFunc(slices.Clone(project), func(s Server) bool { return !p.carries(s) }), nil
+}
+
+// carries is whether s carries the cluster's block and subscription labels, as Selector selects.
+func (p Plane) carries(s Server) bool {
+	return s.Labels[KeyBlock] == p.Block && s.Labels[KeySubscription] == p.Subscription
+}
+
 func (p Plane) list(ctx context.Context) (State, error) {
 	sel := p.Selector()
 	st := State{Servers: map[Role][]Server{}, LoadBalancers: map[Role][]LoadBalancer{}}
-	servers, err := p.API.ListServers(ctx, sel)
+	servers, err := p.listServers(ctx, &st)
 	if err != nil {
-		return st, fmt.Errorf("listing the subscription's servers: %w", err)
+		return st, err
 	}
 	for _, s := range servers {
 		st.Servers[Role(s.Labels[KeyRole])] = append(st.Servers[Role(s.Labels[KeyRole])], s)

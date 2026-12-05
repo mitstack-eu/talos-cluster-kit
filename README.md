@@ -7143,11 +7143,12 @@ for the Sealed Secrets certificate.
 
 ### Why the project must hold the cluster alone
 
-The token can delete any server of its Hetzner project. Before any change,
-every subscribe therefore lists the whole project with
-`controlplane.Plane.ProjectListing`, and `GuardProject` refuses with
-`project-shared` while any server lacks the cluster's block and subscription
-labels. The refusal names each such server on its own line, with its labels,
+The token can delete any server of its Hetzner project. With the autoscaler
+on, the cluster's state read therefore lists the whole project once, keeps the
+cluster's own servers by their labels, and holds the full listing in
+`State.Project`. Before any change, `GuardProject` refuses with
+`project-shared` while any server in that listing lacks the cluster's block
+and subscription labels. The refusal names each such server on its own line, with its labels,
 and never the token. Nothing is created and no token is committed until the
 project holds the cluster alone.
 

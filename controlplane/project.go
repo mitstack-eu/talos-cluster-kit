@@ -14,31 +14,24 @@ import (
 // RefusalProjectShared refuses the autoscaler while its project holds a server that does not carry the cluster's labels.
 const RefusalProjectShared = "project-shared"
 
-// ProjectListing lists every server of the project the plane's token reaches, the cluster's and any other.
-func (p Plane) ProjectListing(ctx context.Context) ([]Server, error) {
-	servers, err := p.API.ListServers(ctx, "")
-	if err != nil {
-		return nil, fmt.Errorf("listing every server of the project: %w", err)
-	}
-	return servers, nil
-}
-
 // GuardProject refuses while listing holds a server that does not carry the cluster's block and subscription labels,
 // and names each such server by its name and labels.
 func (p Plane) GuardProject(listing []Server) error {
-	var foreign []Server
-	for _, s := range listing {
-		if s.Labels[KeyBlock] != p.Block || s.Labels[KeySubscription] != p.Subscription {
-			foreign = append(foreign, s)
-		}
-	}
+	foreign := slices.DeleteFunc(slices.Clone(listing), p.carries)
 	if len(foreign) == 0 {
 		return nil
 	}
 	return refuse(RefusalProjectShared,
-		"the project holds %d servers that are not this cluster's, and the autoscaler's token could delete any of them, "+
+		"the project holds %s that this cluster does not own, and the autoscaler's token could delete any of them, "+
 			"so it stays off until the cluster has a project of its own or they leave this one:\n%s",
-		len(foreign), FormatListing(foreign))
+		countedServers(len(foreign)), FormatListing(foreign))
+}
+
+func countedServers(n int) string {
+	if n == 1 {
+		return "1 server"
+	}
+	return fmt.Sprintf("%d servers", n)
 }
 
 // FormatListing names each server on its own line, in name order, with its labels as key=value in key order.

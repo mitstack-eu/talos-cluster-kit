@@ -37,15 +37,11 @@ func (k *Cluster) autoscalerPool(d contract.Desired) *components.AutoscalerPool 
 
 // projectRefusal refuses before any change while the project holds a server that is not the cluster's, since the
 // autoscaler's token could delete it.
-func (c convergence) projectRefusal(ctx context.Context) error {
+func (c convergence) projectRefusal() error {
 	if c.plane.Autoscaler == nil {
 		return nil
 	}
-	listing, err := c.plane.ProjectListing(ctx)
-	if err != nil {
-		return err
-	}
-	return refusal(c.plane.GuardProject(listing))
+	return refusal(c.plane.GuardProject(c.state.Project))
 }
 
 // autoscalerTypeRefusal refuses before any change a pool type whose disk cannot hold the worker image, as Hetzner would

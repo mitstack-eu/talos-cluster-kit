@@ -18,8 +18,9 @@ import (
 )
 
 // workerKubectl answers the first node watch with FAKE_WATCHED, one "<node>|<provider ID>|<taint keys>" line per event,
-// and ends later watches; answers a node read with FAKE_NODES less each node deleted, and the first pod read on a node
-// with FAKE_BUSY; and fails a patch, a label or a drain with FAKE_PATCH_EXIT, FAKE_LABEL_EXIT or FAKE_DRAIN_EXIT.
+// and ends later watches; answers a node read with FAKE_NODES less each node deleted, the first pod read on a node with
+// FAKE_BUSY, and a node's taint read with STARTUP_TAINT until a lift, refusing a second lift as kubectl does; and fails
+// a taint read, a patch, a label or a drain with FAKE_READ_EXIT, FAKE_PATCH_EXIT, FAKE_LABEL_EXIT or FAKE_DRAIN_EXIT.
 const workerKubectl = `
 touch "$HOME/gone-nodes"
 case "$*" in
@@ -35,7 +36,9 @@ case "$*" in
   "get pods --all-namespaces --field-selector spec.nodeName="*" --watch-only --output name") echo pod/runners/runner-small-1 ;;
   "patch node "*) exit "${FAKE_PATCH_EXIT:-0}" ;;
   "label node "*) exit "${FAKE_LABEL_EXIT:-0}" ;;
-  "taint node "*|"cordon "*) ;;
+  "get node "*" --ignore-not-found --output jsonpath="*) [ "${FAKE_READ_EXIT:-0}" = 0 ] || exit "$FAKE_READ_EXIT"; [ -e "$HOME/lifted-$3" ] || printf '%s' "$STARTUP_TAINT" ;;
+  "taint node "*) [ ! -e "$HOME/lifted-$3" ] || { echo "error: taint \"${4%-}\" not found" >&2; exit 1; }; : > "$HOME/lifted-$3" ;;
+  "cordon "*) ;;
   "drain "*) exit "${FAKE_DRAIN_EXIT:-0}" ;;
   "delete node "*" --ignore-not-found") printf '%s\n' "$3" >> "$HOME/gone-nodes" ;;
   *) exit 1 ;;
@@ -71,6 +74,7 @@ const (
 	serverList   = "GET https://api.hetzner.cloud/v1/servers?label_selector=mitstack.dev%2Frole%3Dcloud-worker&per_page=50"
 	nodesRead    = "kubectl get nodes --output json"
 	setID        = `kubectl patch node ` + steadyNode + ` --type=merge --patch {"spec":{"providerID":"hcloud://7001"}}`
+	readTaints   = "kubectl get node %s --ignore-not-found --output jsonpath={.spec.taints[*].key}"
 	runnerPod    = `{"items":[{"metadata":{"namespace":"runners","name":"runner-small-1","ownerReferences":[{"kind":"EphemeralRunner","controller":true}]},"status":{"phase":"Running"}}]}`
 )
 
@@ -160,7 +164,7 @@ func busyRead(node string) string {
 }
 
 func TestLabelJoined_GivesEachTaintedWorkerItsServersProviderIDThenLabelsItByItsGroupThenLiftsTheTaint(t *testing.T) {
-	watched := steadyNode + "||" + components.AutoscalerStartupTaint + "\n" +
+	watched := steadyNode + "||" + components.AutoscalerStartupTaint + "\n" + steadyNode + "|hcloud://7001|" + components.AutoscalerStartupTaint + "\n" +
 		"shop-sub-0123-burst-cpx32-nbg1-77c1|hcloud://4242|node.kubernetes.io/not-ready " + components.AutoscalerStartupTaint + "\n" +
 		"shop-sub-0123-node-fsn1||node-role.kubernetes.io/control-plane\n" +
 		"shop-sub-0123-steady-fsn1-9b0e||\n"
@@ -169,11 +173,11 @@ func TestLabelJoined_GivesEachTaintedWorkerItsServersProviderIDThenLabelsItByIts
 		"FAKE_SERVERS="+servers("null", server(7001, steadyNode, "shop-sub-0123-steady-fsn1", currentImage)))
 
 	require.Error(t, err, "the labeller ends when its watch ends, so the Deployment starts it again")
-	assert.Contains(t, out, "the node watch ended")
+	assert.Contains(t, out, "the node watch ended", "an event read before the lift is no reason to start again")
 	assert.Equal(t, []string{
-		watchCall, lookup, setID, labelCall(steadyNode, "fsn1"), untaint(steadyNode),
-		burstCall("shop-sub-0123-burst-cpx32-nbg1-77c1", "nbg1"), untaint("shop-sub-0123-burst-cpx32-nbg1-77c1"), watchCall,
-	}, steps(t, fakes), "only a node without a provider ID is looked up, by its name, and a node without the startup taint is left as it is")
+		watchCall, fmt.Sprintf(readTaints, steadyNode), lookup, setID, labelCall(steadyNode, "fsn1"), untaint(steadyNode), fmt.Sprintf(readTaints, steadyNode),
+		fmt.Sprintf(readTaints, "shop-sub-0123-burst-cpx32-nbg1-77c1"), burstCall("shop-sub-0123-burst-cpx32-nbg1-77c1", "nbg1"), untaint("shop-sub-0123-burst-cpx32-nbg1-77c1"), watchCall,
+	}, steps(t, fakes), "only a node without a provider ID is looked up, by its name, and a node without the startup taint, as the event shows it or as the node now holds it, is left as it is")
 	require.FileExists(t, filepath.Join(fakes.Dir, "curl-config"), "curl reads its header from a config, not its command line")
 }
 
@@ -186,13 +190,14 @@ func TestLabelJoined_KeepsTheTaintOnAWorkerItCannotMatchToAServerOfItsGroupGiveI
 		says    string
 		ran     []string
 	}{
-		"no server is named for it":                            {tainted, []string{`FAKE_SERVERS={"servers":[]}`}, noServer, []string{watchCall, lookup, watchCall}},
-		"the server named is another group's":                  {tainted, []string{"FAKE_SERVERS=" + servers("null", server(7001, steadyNode, "shop-sub-0123-steady-nbg1", currentImage))}, noServer, []string{watchCall, lookup, watchCall}},
-		"the server named carries no label":                    {tainted, []string{`FAKE_SERVERS={"servers":[{"id":7001,"name":"` + steadyNode + `","labels":{}}]}`}, noServer, []string{watchCall, lookup, watchCall}},
-		"Hetzner cannot be read, so the labeller starts again": {tainted, []string{"FAKE_CURL_EXIT=22"}, "cannot read the server named " + steadyNode + " from Hetzner", []string{watchCall, lookup}},
-		"its provider ID is refused":                           {tainted, []string{"FAKE_SERVERS=" + servers("null", server(7001, steadyNode, "shop-sub-0123-steady-fsn1", currentImage)), "FAKE_PATCH_EXIT=1"}, "cannot set the provider ID of " + steadyNode, []string{watchCall, lookup, setID}},
-		"its label is refused, so the next start labels it":    {steadyNode + "|hcloud://7001|" + components.AutoscalerStartupTaint + "\n", []string{"FAKE_LABEL_EXIT=1"}, "cannot label " + steadyNode, []string{watchCall, labelCall(steadyNode, "fsn1")}},
-		"it is of no group":                                    {"shop-sub-0123-steadyish-fsn1-1||" + components.AutoscalerStartupTaint + "\n", nil, "shop-sub-0123-steadyish-fsn1-1 belongs to none of the autoscaler's groups", []string{watchCall, watchCall}},
+		"no server is named for it":                               {tainted, []string{`FAKE_SERVERS={"servers":[]}`}, noServer, []string{watchCall, fmt.Sprintf(readTaints, steadyNode), lookup, watchCall}},
+		"the server named is another group's":                     {tainted, []string{"FAKE_SERVERS=" + servers("null", server(7001, steadyNode, "shop-sub-0123-steady-nbg1", currentImage))}, noServer, []string{watchCall, fmt.Sprintf(readTaints, steadyNode), lookup, watchCall}},
+		"the server named carries no label":                       {tainted, []string{`FAKE_SERVERS={"servers":[{"id":7001,"name":"` + steadyNode + `","labels":{}}]}`}, noServer, []string{watchCall, fmt.Sprintf(readTaints, steadyNode), lookup, watchCall}},
+		"Hetzner cannot be read, so the labeller starts again":    {tainted, []string{"FAKE_CURL_EXIT=22"}, "cannot read the server named " + steadyNode + " from Hetzner", []string{watchCall, fmt.Sprintf(readTaints, steadyNode), lookup}},
+		"its taints cannot be read, so the labeller starts again": {tainted, []string{"FAKE_READ_EXIT=1"}, "cannot read the taints of " + steadyNode, []string{watchCall, fmt.Sprintf(readTaints, steadyNode)}},
+		"its provider ID is refused":                              {tainted, []string{"FAKE_SERVERS=" + servers("null", server(7001, steadyNode, "shop-sub-0123-steady-fsn1", currentImage)), "FAKE_PATCH_EXIT=1"}, "cannot set the provider ID of " + steadyNode, []string{watchCall, fmt.Sprintf(readTaints, steadyNode), lookup, setID}},
+		"its label is refused, so the next start labels it":       {steadyNode + "|hcloud://7001|" + components.AutoscalerStartupTaint + "\n", []string{"FAKE_LABEL_EXIT=1"}, "cannot label " + steadyNode, []string{watchCall, fmt.Sprintf(readTaints, steadyNode), labelCall(steadyNode, "fsn1")}},
+		"it is of no group":                                       {"shop-sub-0123-steadyish-fsn1-1||" + components.AutoscalerStartupTaint + "\n", nil, "shop-sub-0123-steadyish-fsn1-1 belongs to none of the autoscaler's groups", []string{watchCall, watchCall}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fakes, out, err := runWorkerScript(t, "labeller", "label-joined.sh", 0, append(tc.env, "FAKE_WATCHED="+tc.watched)...)

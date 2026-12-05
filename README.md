@@ -7144,9 +7144,10 @@ The [node report](#what-the-node-report-carries), the CronJob that reads the
 cluster and posts what it read to the platform, asks for the certificate
 through the Kubernetes API server, which passes the request on to the
 controller's Service. The request names that Service as
-`http:sealed-secrets-controller:http`, where the last part is the name of the
-Service's one port. A request that leaves the port name empty reaches no
-controller, because the Service gives its port a name.
+`http:sealed-secrets-controller:http`, which is the scheme, the Service's
+name and the name of its one port, each part separated by a colon. An empty
+port name matches only a port that has no name. The Service names its port,
+so a request that leaves the name empty reaches no controller.
 
 Until a report carries the certificate, the release goes on without the
 token. The cluster reads unknown, and its status says the autoscaler waits
@@ -7154,7 +7155,8 @@ for the Sealed Secrets certificate. A report whose read gave none carries
 `sealingCertificateUnread`, and the status quotes the newest such reason. A
 controller that is not running yet answers "no endpoints available", which
 passes once it is ready. The same reason, still there an hour later, points
-at the read itself.
+at the read itself: compare the proxy name above with the port name of the
+controller's Service.
 
 ### Why the project must hold the cluster alone
 

@@ -30,8 +30,8 @@ func (p Plane) Read(ctx context.Context) (State, error) {
 	return p.list(ctx)
 }
 
-// listServers lists the subscription's servers, and under the autoscaler the whole project in the same call, keeping it
-// in st for the project guard.
+// listServers lists the subscription's servers. Under the autoscaler it lists the whole project once instead, keeps that
+// listing in st for the project guard, and picks the subscription's servers out of it.
 func (p Plane) listServers(ctx context.Context, st *State) ([]Server, error) {
 	if p.Autoscaler == nil {
 		servers, err := p.API.ListServers(ctx, p.Selector())
@@ -46,11 +46,6 @@ func (p Plane) listServers(ctx context.Context, st *State) ([]Server, error) {
 	}
 	st.Project = project
 	return slices.DeleteFunc(slices.Clone(project), func(s Server) bool { return !p.carries(s) }), nil
-}
-
-// carries is whether s carries the cluster's block and subscription labels, as Selector selects.
-func (p Plane) carries(s Server) bool {
-	return s.Labels[KeyBlock] == p.Block && s.Labels[KeySubscription] == p.Subscription
 }
 
 func (p Plane) list(ctx context.Context) (State, error) {

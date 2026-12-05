@@ -355,19 +355,19 @@ func TestReport_PostsEachNodeWithItsTalosVersionAndAllocatableTheEtcdMembershipA
 			"bootID":    "6f1c2a4e-8b3d-4f5a-9c7e-0d2b4a6c8e1f",
 			"addresses": []any{map[string]any{"type": "InternalIP", "address": "10.0.0.5"}, map[string]any{"type": "Hostname", "address": "poc-talos4-cp1"}}, "allocatable": map[string]any{"cpu": "3950m", "memory": "7712Mi", "pods": "110"}, "zone": "fsn1", "region": "eu-central",
 			"zoneLabelManagers": []any{map[string]any{"manager": "mitstack-node-topology", "operation": "Update", "time": "2026-11-04T08:05:00Z"}},
-			"taints":            []any{map[string]any{"key": "node-role.kubernetes.io/control-plane", "value": nil, "effect": "NoSchedule"}}, "unschedulable": false, "machineConfig": "sha256:5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c"},
+			"taints":            []any{map[string]any{"key": "node-role.kubernetes.io/control-plane", "value": nil, "effect": "NoSchedule"}}, "unschedulable": false, "machineConfig": "sha256:5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c", "serverCreatedAt": nil},
 		map[string]any{"name": "poc-talos4-cp2", "ready": true, "talosVersion": "v1.14.4", "kubeletVersion": "v1.37.1", "internalIP": "10.0.0.6",
 			"bootID":    "a3e5c7b9-1d2f-4a6b-8c0e-2f4a6b8c0d1e",
 			"addresses": []any{map[string]any{"type": "InternalIP", "address": "10.0.0.6"}}, "allocatable": map[string]any{"cpu": "4", "memory": "15622080Ki", "pods": "110"}, "zone": "nbg1", "region": nil,
 			"zoneLabelManagers": []any{map[string]any{"manager": "kubectl-label", "operation": "Update", "time": "2026-11-04T08:07:00Z"}},
-			"taints":            []any{}, "unschedulable": false, "machineConfig": "sha256:9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e"},
+			"taints":            []any{}, "unschedulable": false, "machineConfig": "sha256:9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e", "serverCreatedAt": "2026-12-05T16:34:53+00:00"},
 		map[string]any{"name": "poc-talos4-cp3", "ready": false, "talosVersion": "v1.14.3", "kubeletVersion": "v1.37.1", "internalIP": "10.0.0.7",
 			"bootID":    "d4b6f8a0-2c4e-4b6d-8f0a-3c5e7a9b1d2f",
 			"addresses": []any{map[string]any{"type": "InternalIP", "address": "10.0.0.7"}}, "allocatable": map[string]any{"cpu": "1950m", "memory": "3615Mi", "pods": "110"}, "zone": nil, "region": nil,
 			"zoneLabelManagers": []any{},
 			"taints": []any{map[string]any{"key": "node.kubernetes.io/unschedulable", "value": nil, "effect": "NoSchedule"},
-				map[string]any{"key": "mitstack.dev/pool", "value": "db", "effect": "NoExecute"}}, "unschedulable": true, "machineConfig": nil},
-	}, posted.body["nodes"], "each node's addresses with their types, the release its machine-config annotation names or null, its zone and region labels, every manager of its zone label, each taint without the time it was added, and whether the node is unschedulable")
+				map[string]any{"key": "mitstack.dev/pool", "value": "db", "effect": "NoExecute"}}, "unschedulable": true, "machineConfig": nil, "serverCreatedAt": nil},
+	}, posted.body["nodes"], "each node's addresses with their types, the release its machine-config annotation names or null, the time its server-created annotation names or null, its zone and region labels, every manager of its zone label, each taint without the time it was added, and whether the node is unschedulable")
 	assert.Equal(t, []any{}, posted.body["ingresses"], "a cluster with no Ingress reports an empty list")
 	assert.Equal(t, readJSON(t, "testdata", "golden", "argocd.json"), posted.body["argocd"], "each Application names the revision Argo CD compared it against or null and its last sync's phase with the message cut to 256 characters, and a Secret is among the applied objects, each with its identity, sync and health alone")
 	wantCalls := []string{

@@ -9,6 +9,8 @@
 !report/scripts/mesh-probe.sh
 !report/scripts/security-scan.sh
 !topology/scripts/label-nodes.sh
+!topology/scripts/label-joined.sh
+!topology/scripts/retire-workers.sh
 !controlplane/scripts/cluster-tokens.sh
 !rollout/scripts/handover.sh
 !rollout/scripts/openbao-rollout.sh

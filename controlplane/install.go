@@ -4,10 +4,13 @@ package controlplane
 // the block's Installed hook makes from them, so the gateways and the builder are made in the one call that mints them.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
@@ -106,7 +109,11 @@ func (p Plane) install(ctx context.Context, s site) error {
 }
 
 func (p Plane) builderSpec(ctx context.Context, orderable *OrderableTypes, r Role, userData string, s site) (ServerSpec, error) {
-	serverType, err := orderable.First(ctx, string(r), p.ServerTypes, GatewayLocation)
+	types, err := p.builderTypes(ctx, orderable, r)
+	if err != nil {
+		return ServerSpec{}, err
+	}
+	serverType, err := orderable.First(ctx, string(r), types, GatewayLocation)
 	if err != nil {
 		return ServerSpec{}, err
 	}
@@ -120,6 +127,27 @@ func (p Plane) builderSpec(ctx context.Context, orderable *OrderableTypes, r Rol
 		FirewallIDs: []int64{s.firewall.ID},
 		Stopped:     true,
 	}, nil
+}
+
+// builderTypes are the types by preference of r's builder: the control plane's, except that under the autoscaler the
+// worker builder takes the pool's, smallest disk first, as Hetzner boots a snapshot only on a type whose disk holds it.
+func (p Plane) builderTypes(ctx context.Context, orderable *OrderableTypes, r Role) ([]string, error) {
+	if r != RoleWorkerBuilder || p.Autoscaler == nil {
+		return p.ServerTypes, nil
+	}
+	offered, err := orderable.Offered(ctx, GatewayLocation)
+	if err != nil {
+		return nil, err
+	}
+	disk := func(name string) float64 {
+		if t, ok := TypeNamed(offered, name); ok {
+			return t.DiskGB
+		}
+		return math.Inf(1)
+	}
+	types := slices.Clone(p.Autoscaler.ServerTypes)
+	slices.SortStableFunc(types, func(a, b string) int { return cmp.Compare(disk(a), disk(b)) })
+	return types, nil
 }
 
 // rollBackInstall deletes whatever servers a failed install made, whose keys are gone with this call, and takes the
@@ -223,6 +251,7 @@ func (p Plane) renderNodes(ctx context.Context, apiAddr netip.Addr, now time.Tim
 		Release:              release,
 		RunsCIJobs:           p.Runners != nil,
 		IsolatesJobs:         p.Runners != nil && p.Runners.IsolateJobs,
+		Autoscaled:           p.Autoscaler != nil,
 	}
 	inst := installation{
 		cluster: cluster, enrolmentDigest: enrolmentTokenDigest(token), issuerBucket: bucket, gatewayCA: *p.GatewayCA,

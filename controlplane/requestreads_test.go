@@ -687,6 +687,7 @@ func sliceAndMapFields(t reflect.Type) map[string]bool {
 
 func TestPlaneRead_HandsEachReadItsOwnState(t *testing.T) {
 	h := newHarness(t, readingOncePerRequest)
+	h.plane.Autoscaler = autoscaledPool()
 	h.seedEveryField()
 	ctx := inRequest()
 	first := h.readIn(ctx)

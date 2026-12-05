@@ -73,7 +73,7 @@ RUN apk add --no-cache bash ca-certificates coreutils curl git gpg openssh-clien
  && addgroup -g 60 etcd \
  && adduser -D -H -h /var/lib/etcd -s /sbin/nologin -G etcd -u 60 etcd
 
-COPY report/scripts/report.sh report/scripts/mesh-probe.sh report/scripts/security-scan.sh topology/scripts/label-nodes.sh controlplane/scripts/cluster-tokens.sh rollout/scripts/handover.sh rollout/scripts/openbao-rollout.sh /usr/local/lib/mitstack/
+COPY report/scripts/report.sh report/scripts/mesh-probe.sh report/scripts/security-scan.sh topology/scripts/label-nodes.sh topology/scripts/label-joined.sh topology/scripts/retire-workers.sh controlplane/scripts/cluster-tokens.sh rollout/scripts/handover.sh rollout/scripts/openbao-rollout.sh /usr/local/lib/mitstack/
 COPY tools/kube-bench-talos.yaml /usr/local/lib/mitstack/kube-bench/cfg/cis-1.10/config.yaml
 COPY --from=machine-config /src/components/ /usr/local/lib/mitstack/components/
 COPY --from=machine-config /machine-config /usr/local/bin/machine-config

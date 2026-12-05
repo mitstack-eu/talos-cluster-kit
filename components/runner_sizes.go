@@ -126,6 +126,41 @@ func (r RunnerRoom) Shortfalls() []string {
 	return short
 }
 
+// Rendered is each size the room holds a job of, in the order their scale sets render.
+func (r RunnerRoom) Rendered() []RunnerSize {
+	var sizes []RunnerSize
+	for _, size := range RunnerSizes {
+		if r.MaxRunners(size) > 0 {
+			sizes = append(sizes, size)
+		}
+	}
+	return sizes
+}
+
+// Misfits names, with their figures, each rendered size no server of r's Cloud pool types holds a job of, then each of
+// those types that holds no small job. r is the room of a fresh server of each type an autoscaler's node groups order,
+// so a pending job of a size it names never makes the autoscaler order a server.
+func (r RunnerRoom) Misfits(rendered []RunnerSize) []string {
+	var misfits []string
+	for _, size := range rendered {
+		if slices.ContainsFunc(r.CloudPoolTypes, func(t ServerRoom) bool { return size.JobPods(t) > 0 }) {
+			continue
+		}
+		each := make([]string, 0, len(r.CloudPoolTypes))
+		for _, t := range r.CloudPoolTypes {
+			each = append(each, t.String())
+		}
+		misfits = append(misfits, fmt.Sprintf("%s jobs fit no fresh server of the node groups' types, since %s, while %s",
+			size.Name, size, strings.Join(each, "; ")))
+	}
+	for _, t := range r.CloudPoolTypes {
+		if SmallRunner.JobPods(t) == 0 {
+			misfits = append(misfits, fmt.Sprintf("the node groups' type %s, and %s, so it holds no job", t, SmallRunner))
+		}
+	}
+	return misfits
+}
+
 // Notes names each listed type no location of the Cloud pool sells now, which fails no health while a server on sale
 // still holds each rendered size.
 func (r RunnerRoom) Notes() []string {

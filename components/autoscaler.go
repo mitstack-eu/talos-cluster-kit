@@ -1,0 +1,494 @@
+package components
+
+import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+
+	"go.yaml.in/yaml/v4"
+
+	"github.com/mitstack-eu/talos-cluster-kit/internal/check"
+	"github.com/mitstack-eu/talos-cluster-kit/tools"
+)
+
+const (
+	AutoscalerName      = "cluster-autoscaler"
+	AutoscalerNamespace = "kube-system"
+	// AutoscalerSecret holds the Hetzner token the autoscaler orders and deletes servers with, under AutoscalerTokenItem.
+	AutoscalerSecret    = "cluster-autoscaler-hcloud"
+	AutoscalerTokenItem = "token"
+	// AutoscalerTokenComponent is the release component that carries the token, sealed to the cluster's own key.
+	AutoscalerTokenComponent = "cluster-autoscaler-token"
+	// AutoscalerStartupTaint keeps every pod off a worker the autoscaler ordered until the joined-node labeller has
+	// given the node its zone and kind; the autoscaler counts a node carrying it as one still starting.
+	AutoscalerStartupTaint = "mitstack.dev/unlabelled"
+	// TopologyFieldManager is the manager each labelled Node's managedFields names for its zone, region and kind labels.
+	TopologyFieldManager = "mitstack-node-topology"
+	// SealedForAnnotation marks a sealed token with SealedForOf, so a call tells whether it still matches the token and
+	// the certificate without opening it.
+	SealedForAnnotation = "mitstack.dev/sealed-for"
+
+	// AutoscalerImage matches the cluster's Kubernetes minor, as the autoscaler supports no other.
+	AutoscalerImage = "registry.k8s.io/autoscaling/cluster-autoscaler:v1.37.0@sha256:bad6629616b9544dc5e358ee030f6d1d4047192e484d2e15bffb0c9fcd90b949"
+
+	// AutoscalerDrainTimeout bounds the retirer's drain of a worker no job runs on, which a disruption budget may hold.
+	AutoscalerDrainTimeout = "15m"
+
+	autoscalerConfig     = AutoscalerName + "-config"
+	autoscalerPriorities = AutoscalerName + "-priority-expander"
+	autoscalerConfigDir  = "/etc/cluster-autoscaler"
+	autoscalerConfigFile = "cluster-config.json"
+	controlPlaneRole     = "node-role.kubernetes.io/control-plane"
+	// autoscalerGroupRoom is the longest group name a server name holds, since the provider names each server after
+	// its group, a hyphen and up to 16 hexadecimal digits, and Hetzner takes 63 characters.
+	autoscalerGroupRoom = 63 - 17
+)
+
+// AutoscalerPool is the Cloud pool the autoscaler keeps: Min steady members spread over Locations as the first of
+// ServerTypes, and up to Max members in all, each above Min a burst member of any type in any location, in that order
+// of preference, which goes after IdleMinutes without a pod but the cluster's own.
+type AutoscalerPool struct {
+	Min, Max    int
+	ServerTypes []string
+	Locations   []string
+	IdleMinutes int
+}
+
+// AutoscalerInputs switch the autoscaler on: its pool, the prefix every group name starts with, the label selector of
+// the worker snapshot each server boots, the network and firewall each joins, the labels each carries, how many nodes
+// the cluster runs beside the pool, the region each node's labels name, and the ID of the worker snapshot standing now,
+// 0 while none stands.
+type AutoscalerInputs struct {
+	Pool           AutoscalerPool
+	NamePrefix     string
+	SnapshotLabels string
+	Network        string
+	Firewall       string
+	ServerLabels   map[string]string
+	OtherNodes     int
+	Region         string
+	WorkerImage    int64
+}
+
+// autoscalerGroup is one node group: Size members of Type in Location, steady or burst.
+type autoscalerGroup struct {
+	Name, Type, Location string
+	MinSize, MaxSize     int
+	Burst                bool
+}
+
+// AutoscalerGroupPrefixRoom is the longest name prefix pool's group names leave room for.
+func AutoscalerGroupPrefixRoom(pool AutoscalerPool) int {
+	longestType, longestLoc := 0, 0
+	for _, t := range pool.ServerTypes {
+		longestType = max(longestType, len(t))
+	}
+	for _, loc := range pool.Locations {
+		longestLoc = max(longestLoc, len(loc))
+	}
+	return autoscalerGroupRoom - len("-burst-") - longestType - len("-") - longestLoc
+}
+
+func (in AutoscalerInputs) groups() []autoscalerGroup {
+	pool := in.Pool
+	steady := make([]int, len(pool.Locations))
+	for i := range pool.Min {
+		steady[i%len(pool.Locations)]++
+	}
+	var groups []autoscalerGroup
+	for i, loc := range pool.Locations {
+		if steady[i] > 0 {
+			groups = append(groups, autoscalerGroup{Name: in.NamePrefix + "-steady-" + loc, Type: pool.ServerTypes[0], Location: loc,
+				MinSize: steady[i], MaxSize: steady[i]})
+		}
+	}
+	if pool.Max == pool.Min {
+		return groups
+	}
+	for _, t := range pool.ServerTypes {
+		for _, loc := range pool.Locations {
+			groups = append(groups, autoscalerGroup{Name: in.NamePrefix + "-burst-" + t + "-" + loc, Type: t, Location: loc,
+				MaxSize: pool.Max - pool.Min, Burst: true})
+		}
+	}
+	return groups
+}
+
+func (in AutoscalerInputs) validate(toolsImage string) error {
+	pool := in.Pool
+	var errs []error
+	if pool.Max < 1 {
+		errs = append(errs, fmt.Errorf("the autoscaler's pool holds at most %d members, and it keeps at least one", pool.Max))
+	}
+	if pool.Min < 0 || pool.Min > pool.Max {
+		errs = append(errs, fmt.Errorf("the autoscaler's minimum %d is outside 0 to its maximum %d", pool.Min, pool.Max))
+	}
+	if len(pool.ServerTypes) == 0 {
+		errs = append(errs, errors.New("the autoscaler's pool names no server type"))
+	}
+	if len(pool.Locations) == 0 {
+		errs = append(errs, errors.New("the autoscaler's pool names no location"))
+	}
+	if pool.IdleMinutes < 1 {
+		errs = append(errs, fmt.Errorf("the autoscaler's pool keeps an idle member %d minutes, and it keeps one at least a minute", pool.IdleMinutes))
+	}
+	if in.SnapshotLabels == "" {
+		errs = append(errs, errors.New("the autoscaler names no snapshot selector, so its servers have no image to boot"))
+	}
+	if in.Network == "" || in.Firewall == "" {
+		errs = append(errs, errors.New("the autoscaler names no network or no firewall for its servers"))
+	}
+	if err := check.LabelValue(in.Region); err != nil {
+		errs = append(errs, fmt.Errorf("the autoscaler's region: %w", err))
+	}
+	if err := check.DigestRef(toolsImage); err != nil {
+		errs = append(errs, fmt.Errorf("the autoscaler's labeller image: %w", err))
+	}
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+	for _, g := range in.groups() {
+		if err := check.DNS1123Label(g.Name); err != nil || len(g.Name) > autoscalerGroupRoom {
+			return fmt.Errorf("the autoscaler's group name %s leaves no room for the server name Hetzner takes, which adds 17 characters to it within 63", g.Name)
+		}
+	}
+	return nil
+}
+
+// Autoscaler renders beside s, on the control plane, the cluster autoscaler with the Hetzner provider, its labeller and
+// the Sealed Secrets controller that opens its token, or returns s unchanged and no manifest for a nil in.
+func (s Set) Autoscaler(in *AutoscalerInputs, toolsImage string) (Set, []Manifest, error) {
+	if in == nil {
+		return s, nil, nil
+	}
+	if err := in.validate(toolsImage); err != nil {
+		return Set{}, nil, err
+	}
+	controller, err := sealedSecretsOnControlPlane()
+	if err != nil {
+		return Set{}, nil, err
+	}
+	docs, err := in.documents(toolsImage)
+	if err != nil {
+		return Set{}, nil, err
+	}
+	autoscaler := Manifest{Name: AutoscalerName, Path: "components/cluster-autoscaler/cluster-autoscaler.yaml", Bytes: docs}
+	moved := false
+	place := func(manifests []Manifest) []Manifest {
+		manifests = slices.Clone(manifests)
+		for i, m := range manifests {
+			if m.Name == controller.Name {
+				manifests[i].Bytes, moved = controller.Bytes, true
+			}
+		}
+		return manifests
+	}
+	s.Served, s.Inline = place(s.Served), place(s.Inline)
+	if moved {
+		return s, []Manifest{autoscaler}, nil
+	}
+	return s, []Manifest{controller, autoscaler}, nil
+}
+
+// AutoscalerImages are the images the autoscaler and the Sealed Secrets controller beside it start.
+func AutoscalerImages() []string {
+	images, err := Manifest{Name: "sealed-secrets", Bytes: sealedSecretsManifest}.Images()
+	if err != nil || len(images) != 1 {
+		panic(fmt.Sprintf("the Sealed Secrets manifest names no single image the kit reads: %v", err))
+	}
+	return []string{AutoscalerImage, images[0].Ref()}
+}
+
+// sealedSecretsBurstAffinity is how the controller's chart keeps it off a burst member, which the control plane's
+// placement replaces.
+const sealedSecretsBurstAffinity = `      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: mitstack.dev/burst
+                    operator: DoesNotExist
+`
+
+const controlPlanePlacement = `      nodeSelector:
+        node-role.kubernetes.io/control-plane: ""
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+`
+
+func sealedSecretsOnControlPlane() (Manifest, error) {
+	if bytes.Count(sealedSecretsManifest, []byte(sealedSecretsBurstAffinity)) != 1 {
+		return Manifest{}, errors.New("the Sealed Secrets manifest no longer holds the one placement the autoscaler moves to the control plane")
+	}
+	return Manifest{Name: "sealed-secrets", Path: "components/sealed-secrets/sealed-secrets.yaml",
+		Bytes: bytes.Replace(sealedSecretsManifest, []byte(sealedSecretsBurstAffinity), []byte(controlPlanePlacement), 1)}, nil
+}
+
+// clusterConfig is the Hetzner provider's configuration: the snapshot selector each server boots and each group's
+// labels, with no user data, since the snapshot holds the worker's whole machine configuration.
+type clusterConfig struct {
+	ImagesForArch struct {
+		Amd64 string `json:"amd64"`
+	} `json:"imagesForArch"`
+	NodeConfigs map[string]nodeConfig `json:"nodeConfigs"`
+}
+
+type nodeConfig struct {
+	CloudInit    string            `json:"cloudInit"`
+	Labels       map[string]string `json:"labels"`
+	ServerLabels map[string]string `json:"serverLabels"`
+	Taints       []any             `json:"taints"`
+}
+
+func (in AutoscalerInputs) documents(toolsImage string) ([]byte, error) {
+	groups := in.groups()
+	config := clusterConfig{NodeConfigs: map[string]nodeConfig{}}
+	config.ImagesForArch.Amd64 = in.SnapshotLabels
+	var nodes, pairs []string
+	priorities := map[int][]string{}
+	burst := 0
+	for _, g := range groups {
+		node := nodeConfig{Labels: map[string]string{}, ServerLabels: maps.Clone(in.ServerLabels), Taints: []any{}}
+		kind := "steady"
+		if g.Burst {
+			node.Labels[BurstLabel], node.ServerLabels[BurstLabel], kind = BurstValue, BurstValue, "burst"
+			burst++
+		}
+		config.NodeConfigs[g.Name] = node
+		nodes = append(nodes, fmt.Sprintf("--nodes=%d:%d:%s:%s:%s", g.MinSize, g.MaxSize, g.Type, g.Location, g.Name))
+		pairs = append(pairs, g.Name+"="+g.Location+"="+kind)
+	}
+	for i, g := range slices.DeleteFunc(slices.Clone(groups), func(g autoscalerGroup) bool { return !g.Burst }) {
+		priorities[10*(burst-i)] = []string{"^" + g.Name + "$"}
+	}
+	configJSON, err := json.Marshal(config)
+	if err != nil {
+		return nil, err
+	}
+	prioritiesYAML, err := yaml.Marshal(priorities)
+	if err != nil {
+		return nil, err
+	}
+	args := append(nodes,
+		"--cloud-provider=hetzner",
+		"--enforce-node-group-min-size=true",
+		"--expander=priority",
+		"--max-nodes-total="+strconv.Itoa(in.Pool.Max+in.OtherNodes),
+		"--scale-down-unneeded-time="+strconv.Itoa(in.Pool.IdleMinutes)+"m",
+		"--startup-taint="+AutoscalerStartupTaint,
+	)
+	workerImage := ""
+	if in.WorkerImage > 0 {
+		workerImage = strconv.FormatInt(in.WorkerImage, 10)
+	}
+	selector := make([]string, 0, len(in.ServerLabels))
+	for _, k := range slices.Sorted(maps.Keys(in.ServerLabels)) {
+		selector = append(selector, k+"="+in.ServerLabels[k])
+	}
+	token := map[string]any{"name": "HCLOUD_TOKEN", "valueFrom": map[string]any{"secretKeyRef": map[string]any{"name": AutoscalerSecret, "key": AutoscalerTokenItem}}}
+	env := []map[string]any{
+		token,
+		{"name": "HCLOUD_CLUSTER_CONFIG_FILE", "value": autoscalerConfigDir + "/" + autoscalerConfigFile},
+		{"name": "HCLOUD_NETWORK", "value": in.Network},
+		{"name": "HCLOUD_FIREWALL", "value": in.Firewall},
+		{"name": "HCLOUD_PUBLIC_IPV4", "value": "false"},
+		{"name": "HCLOUD_PUBLIC_IPV6", "value": "false"},
+	}
+	docs := []map[string]any{
+		autoscalerAccount(AutoscalerName),
+		{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole", "metadata": autoscalerMeta(AutoscalerName, ""), "rules": autoscalerClusterRules},
+		autoscalerBinding("ClusterRoleBinding", AutoscalerName, ""),
+		{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "Role", "metadata": autoscalerMeta(AutoscalerName, AutoscalerNamespace), "rules": []map[string]any{
+			{"apiGroups": []string{""}, "resources": []string{"configmaps"}, "verbs": []string{"create", "list", "watch"}},
+			{"apiGroups": []string{""}, "resources": []string{"configmaps"}, "resourceNames": []string{AutoscalerName + "-status", autoscalerPriorities},
+				"verbs": []string{"delete", "get", "update", "watch"}},
+			{"apiGroups": []string{""}, "resources": []string{"secrets"}, "resourceNames": []string{AutoscalerSecret}, "verbs": []string{"get"}},
+		}},
+		autoscalerBinding("RoleBinding", AutoscalerName, AutoscalerNamespace),
+		{"apiVersion": "v1", "kind": "ConfigMap", "metadata": autoscalerMeta(autoscalerConfig, AutoscalerNamespace),
+			"data": map[string]string{autoscalerConfigFile: string(configJSON)}},
+		{"apiVersion": "v1", "kind": "ConfigMap", "metadata": autoscalerMeta(autoscalerPriorities, AutoscalerNamespace),
+			"data": map[string]string{"priorities": string(prioritiesYAML)}},
+		// The labeller and the retirer share the autoscaler's pod and service account, since they read and delete its
+		// servers with the same token, which no second account may hold.
+		onControlPlane(AutoscalerName, []map[string]any{{
+			"name": AutoscalerName, "image": AutoscalerImage, "command": []string{"/cluster-autoscaler"}, "args": args, "env": env,
+			"volumeMounts": []map[string]any{{"name": "config", "mountPath": autoscalerConfigDir, "readOnly": true}},
+			"resources":    autoscalerResources("100m", "300Mi", "600Mi"),
+		}, {
+			"name": "labeller", "image": toolsImage, "command": []string{"bash", tools.ScriptDir + "/label-joined.sh"},
+			"env": []map[string]any{
+				token,
+				{"name": "STARTUP_TAINT", "value": AutoscalerStartupTaint},
+				{"name": "TOPOLOGY_REGION", "value": in.Region},
+				{"name": "TOPOLOGY_FIELD_MANAGER", "value": TopologyFieldManager},
+				{"name": "NODE_GROUPS", "value": strings.Join(pairs, " ")},
+			},
+			"resources": autoscalerResources("10m", "32Mi", "64Mi"),
+		}, {
+			"name": "retirer", "image": toolsImage, "command": []string{"bash", tools.ScriptDir + "/retire-workers.sh"},
+			"env": []map[string]any{
+				token,
+				{"name": "WORKER_IMAGE", "value": workerImage},
+				{"name": "SERVER_SELECTOR", "value": strings.Join(selector, ",")},
+				{"name": "NODE_GROUPS", "value": strings.Join(pairs, " ")},
+				{"name": "DRAIN_TIMEOUT", "value": AutoscalerDrainTimeout},
+			},
+			"resources": autoscalerResources("10m", "48Mi", "128Mi"),
+		}}, []map[string]any{{"name": "config", "configMap": map[string]any{"name": autoscalerConfig}}}),
+	}
+	var out bytes.Buffer
+	enc := yaml.NewEncoder(&out)
+	for _, doc := range docs {
+		if err := enc.Encode(doc); err != nil {
+			return nil, fmt.Errorf("encoding the autoscaler's manifest: %w", err)
+		}
+	}
+	if err := enc.Close(); err != nil {
+		return nil, fmt.Errorf("encoding the autoscaler's manifest: %w", err)
+	}
+	return out.Bytes(), nil
+}
+
+// autoscalerClusterRules are the upstream Hetzner example's, which grant no Secret, with the patch the labeller sets a
+// node's provider ID and labels with, and the delete the retirer removes the Node object of a deleted server with.
+var autoscalerClusterRules = []map[string]any{
+	{"apiGroups": []string{""}, "resources": []string{"events", "endpoints"}, "verbs": []string{"create", "patch"}},
+	{"apiGroups": []string{""}, "resources": []string{"pods/eviction"}, "verbs": []string{"create"}},
+	{"apiGroups": []string{""}, "resources": []string{"pods/status"}, "verbs": []string{"update"}},
+	{"apiGroups": []string{""}, "resources": []string{"endpoints"}, "resourceNames": []string{AutoscalerName}, "verbs": []string{"get", "update"}},
+	{"apiGroups": []string{""}, "resources": []string{"nodes"}, "verbs": []string{"watch", "list", "get", "update", "patch", "delete"}},
+	{"apiGroups": []string{""}, "resources": []string{"namespaces", "pods", "services", "replicationcontrollers", "persistentvolumeclaims", "persistentvolumes"},
+		"verbs": []string{"watch", "list", "get"}},
+	{"apiGroups": []string{"apps"}, "resources": []string{"statefulsets", "replicasets", "daemonsets"}, "verbs": []string{"watch", "list", "get"}},
+	{"apiGroups": []string{"policy"}, "resources": []string{"poddisruptionbudgets"}, "verbs": []string{"watch", "list"}},
+	{"apiGroups": []string{"storage.k8s.io"}, "resources": []string{"storageclasses", "csinodes", "csidrivers", "csistoragecapacities", "volumeattachments"},
+		"verbs": []string{"watch", "list", "get"}},
+	{"apiGroups": []string{"batch"}, "resources": []string{"jobs", "cronjobs"}, "verbs": []string{"watch", "list", "get"}},
+	{"apiGroups": []string{"coordination.k8s.io"}, "resources": []string{"leases"}, "verbs": []string{"create"}},
+	{"apiGroups": []string{"coordination.k8s.io"}, "resources": []string{"leases"}, "resourceNames": []string{AutoscalerName}, "verbs": []string{"get", "update"}},
+	{"apiGroups": []string{"resource.k8s.io"}, "resources": []string{"resourceclaims", "resourceslices", "deviceclasses"}, "verbs": []string{"watch", "list", "get"}},
+}
+
+func autoscalerMeta(name, namespace string) map[string]any {
+	m := map[string]any{"name": name, "labels": map[string]string{"app.kubernetes.io/name": name, "app.kubernetes.io/part-of": AutoscalerName}}
+	if namespace != "" {
+		m["namespace"] = namespace
+	}
+	return m
+}
+
+func autoscalerAccount(name string) map[string]any {
+	return map[string]any{"apiVersion": "v1", "kind": "ServiceAccount", "metadata": autoscalerMeta(name, AutoscalerNamespace)}
+}
+
+func autoscalerBinding(kind, name, namespace string) map[string]any {
+	role := "ClusterRole"
+	if kind == "RoleBinding" {
+		role = "Role"
+	}
+	return map[string]any{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": kind, "metadata": autoscalerMeta(name, namespace),
+		"roleRef":  map[string]any{"apiGroup": "rbac.authorization.k8s.io", "kind": role, "name": name},
+		"subjects": []map[string]any{{"kind": "ServiceAccount", "name": name, "namespace": AutoscalerNamespace}}}
+}
+
+func autoscalerResources(cpu, memory, memoryLimit string) map[string]any {
+	return map[string]any{"requests": map[string]string{"cpu": cpu, "memory": memory}, "limits": map[string]string{"memory": memoryLimit}}
+}
+
+// onControlPlane runs containers as one replica on a control-plane node, as name's service account.
+func onControlPlane(name string, containers []map[string]any, volumes []map[string]any) map[string]any {
+	for _, container := range containers {
+		container["securityContext"] = map[string]any{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "runAsNonRoot": true,
+			"runAsUser": 65532, "capabilities": map[string]any{"drop": []string{"ALL"}}}
+	}
+	pod := map[string]any{
+		"serviceAccountName": name,
+		"priorityClassName":  "system-cluster-critical",
+		"nodeSelector":       map[string]string{controlPlaneRole: ""},
+		"tolerations":        []map[string]any{{"key": controlPlaneRole, "operator": "Exists", "effect": "NoSchedule"}},
+		"securityContext":    map[string]any{"seccompProfile": map[string]string{"type": "RuntimeDefault"}},
+		"containers":         containers,
+	}
+	if volumes != nil {
+		pod["volumes"] = volumes
+	}
+	selector := map[string]string{"app.kubernetes.io/name": name}
+	return map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": autoscalerMeta(name, AutoscalerNamespace), "spec": map[string]any{
+		"replicas": 1,
+		"selector": map[string]any{"matchLabels": selector},
+		"template": map[string]any{"metadata": map[string]any{"labels": selector}, "spec": pod},
+	}}
+}
+
+// SealAutoscalerToken seals token to the Sealed Secrets certificate certPEM for the autoscaler's one Secret, marked
+// with SealedForOf, and returns the SealedSecret manifest.
+func SealAutoscalerToken(certPEM []byte, token string) ([]byte, error) {
+	if token == "" {
+		return nil, errors.New("the autoscaler's token is empty")
+	}
+	mark := SealedForOf(certPEM, token)
+	if mark == "" {
+		return nil, errors.New("the Sealed Secrets certificate is not PEM")
+	}
+	return sealAnnotated(certPEM, AutoscalerNamespace, AutoscalerSecret, AutoscalerTokenItem, []byte(token),
+		map[string]string{SealedForAnnotation: mark})
+}
+
+// SealedForOf is the mark of token sealed to certPEM, an HMAC keyed by the token, so the mark names neither, and empty
+// for a certificate that is no PEM.
+func SealedForOf(certPEM []byte, token string) string {
+	block, _ := pem.Decode(certPEM)
+	if block == nil {
+		return ""
+	}
+	mac := hmac.New(sha256.New, []byte(token))
+	mac.Write(block.Bytes)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// HeldAutoscalerToken is the autoscaler's SealedSecret among the documents of stream, as a component file carries it
+// beside other documents, and nil when stream holds none.
+func HeldAutoscalerToken(stream []byte) []byte {
+	var doc []byte
+	for line := range bytes.Lines(stream) {
+		if !bytes.Equal(bytes.TrimRight(line, " \t\r\n"), []byte("---")) {
+			doc = append(doc, line...)
+			continue
+		}
+		if isAutoscalerToken(doc) {
+			return doc
+		}
+		doc = nil
+	}
+	if isAutoscalerToken(doc) {
+		return doc
+	}
+	return nil
+}
+
+func isAutoscalerToken(doc []byte) bool {
+	var s sealedSecret
+	return yaml.Unmarshal(doc, &s) == nil && s.Kind == "SealedSecret" &&
+		s.Metadata.Namespace == AutoscalerNamespace && s.Metadata.Name == AutoscalerSecret
+}
+
+// SealedFor is the mark a sealed token's manifest carries, empty when it carries none.
+func SealedFor(manifest []byte) string {
+	var s sealedSecret
+	if err := yaml.Unmarshal(manifest, &s); err != nil {
+		return ""
+	}
+	return s.Metadata.Annotations[SealedForAnnotation]
+}

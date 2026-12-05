@@ -40,6 +40,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/noderollout"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
+	"github.com/mitstack-eu/talos-cluster-kit/pools"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/mitstack-eu/talos-cluster-kit/serve"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
@@ -123,6 +124,12 @@ type Env struct {
 	// AppRevision is the revision each read of Argo CD gives the named Application in place of main's head.
 	AppRevision map[string]string
 	Created     []contract.CreatedResource
+	// HetznerToken is the token the request's Hetzner connection carries.
+	HetznerToken string
+	// SealingKeyPEM and SealingCertPEM are the pair the cluster's own Sealed Secrets controller makes, whose
+	// certificate each report of a cluster whose autoscaler is on carries, unless NoSealingCert leaves it out.
+	SealingKeyPEM, SealingCertPEM []byte
+	NoSealingCert                 bool
 
 	mu       sync.Mutex
 	queued   []func()
@@ -132,6 +139,8 @@ type Env struct {
 	// as Argo CD creates it.
 	booted   map[int64]bool
 	jobsHeld map[string]bool
+	// nodesRemoved holds each node whose Node object a Cloud worker's removal Job deleted, which no report lists again.
+	nodesRemoved map[string]bool
 	// workerZone is the location of the dedicated server the install adopted.
 	workerZone string
 	// rootAddress is the address the cluster's own Applications read the cluster repository at, empty until the harness
@@ -155,7 +164,10 @@ func WithOperator(cfg robotcluster.Config) Option {
 // New is subscription sub's Env, its cluster installing the dedicated server through the fakes.
 func New(t *testing.T, sub string, opts ...Option) *Env {
 	t.Helper()
-	e := &Env{T: t, Now: Start, Sub: sub, Params: map[string]string{"appName": App}}
+	e := &Env{T: t, Now: Start, Sub: sub, Params: map[string]string{"appName": App}, HetznerToken: hetznerToken}
+	var err error
+	e.SealingKeyPEM, e.SealingCertPEM, err = components.NewSealedSecretsKeyPair(Start)
+	require.NoError(t, err)
 	e.Cloud = cloudtest.New(func() time.Time { return e.Now })
 	e.Robot = robottest.New(t)
 	e.GitHub = newGitHub(t, func() time.Time { return e.Now })
@@ -198,9 +210,9 @@ func with(mu *sync.Mutex, f func()) {
 
 // Desired is the request the platform sends for the subscription now.
 func (e *Env) Desired() contract.Desired {
-	hetzner := map[string]string{"api_token": hetznerToken, "robot_user": robottest.User, "robot_password": robottest.Password}
+	hetzner := map[string]string{"api_token": e.HetznerToken, "robot_user": robottest.User, "robot_password": robottest.Password}
 	if e.NoRobotLogin {
-		hetzner = map[string]string{"api_token": hetznerToken}
+		hetzner = map[string]string{"api_token": e.HetznerToken}
 	}
 	secrets := map[string]map[string]string{"hetzner": hetzner, "github": {"token": githubToken, "owner": Owner}}
 	for reference, bound := range e.BoundSecrets {
@@ -373,6 +385,23 @@ func (e *Env) syncArgo() {
 		}
 	}
 	e.jobsHeld = held
+	for path, content := range files {
+		if !pools.IsRemovalPath(path) || !strings.Contains(path, "remove-node") {
+			continue
+		}
+		for _, role := range testutil.Kind(testutil.Documents(e.T, content), "ClusterRole") {
+			rules, _ := role["rules"].([]any)
+			for _, rule := range rules {
+				names, _ := rule.(map[string]any)["resourceNames"].([]any)
+				for _, name := range names {
+					if e.nodesRemoved == nil {
+						e.nodesRemoved = map[string]bool{}
+					}
+					e.nodesRemoved[name.(string)] = true
+				}
+			}
+		}
+	}
 }
 
 // zones is the running nodes of each zone, by the location of the server each runs on, the Robot worker once installed.
@@ -515,7 +544,9 @@ func (e *Env) Report() map[string]any {
 		members = append(members, map[string]any{"hostname": s.Name, "healthy": s.Status == controlplane.ServerRunning && s.Name != e.EtcdDown})
 	}
 	for _, s := range e.ByRole(controlplane.RoleCloudWorker) {
-		add(s.Name, s.Location, s.Status == controlplane.ServerRunning)
+		if !e.nodesRemoved[s.Name] {
+			add(s.Name, s.Location, s.Status == controlplane.ServerRunning)
+		}
 	}
 	if e.Installed() > 0 {
 		add(e.Plane().Name("worker"), e.workerZone, true)
@@ -540,6 +571,9 @@ func (e *Env) Report() map[string]any {
 		"openbao": map[string]any{"members": openBao}, "gateways": gateways, "images": []map[string]any{}}
 	if e.Images != nil {
 		report["images"] = e.Images
+	}
+	if e.Config.Autoscaler && !e.NoSealingCert {
+		report["sealingCertificate"] = string(e.SealingCertPEM)
 	}
 	pods := e.WaitingPods
 	if e.RolloutRefuses != "" && len(e.jobsHeld) > 0 {

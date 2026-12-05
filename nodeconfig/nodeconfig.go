@@ -60,6 +60,9 @@ type Cluster struct {
 	// IsolatesJobs gives each worker the user namespaces and the containerd option a CI job's pod needs to run in its
 	// own user namespace.
 	IsolatesJobs bool
+	// Autoscaled has each Cloud worker join with the autoscaler's startup taint, which the joined-node labeller lifts once
+	// it has given the node its zone and kind, so no pod lands on a worker before its labels say where it runs.
+	Autoscaled bool
 	// Release names the kit release the configuration is rendered from, which Talos sets as the node's
 	// MachineConfigAnnotation; with none the node carries no such annotation.
 	Release string

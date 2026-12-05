@@ -340,7 +340,7 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 		problems = append(problems, workerDetail(network))
 	}
 	if len(problems) == 0 {
-		if problem := k.reportProblem(ctx, d, st, worker); problem != "" {
+		if problem := k.reportProblem(ctx, d, p, st, worker); problem != "" {
 			problems = append(problems, problem)
 		}
 	}
@@ -355,7 +355,7 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 		// The release still reads back beside a gap, since the release carries the CronJobs that commit a file the gap
 		// can name.
 		var problem string
-		if hosting, problem, err = readRelease(ctx, d, p, st, repo, worker); err != nil {
+		if hosting, problem, err = readRelease(ctx, d, p, st, repo, worker, reports); err != nil {
 			return contract.Observation{}, err
 		}
 		for _, found := range []string{recoveryGap, problem} {
@@ -401,6 +401,15 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 	if notes := p.RunnerRoomNotes(); notes != "" {
 		detail += "; " + notes
 	}
+	if p.Autoscaler != nil {
+		size, err := autoscalerSize(ctx, p, st, reports)
+		if err != nil {
+			return contract.Observation{}, err
+		}
+		if size != "" {
+			detail += "; " + size
+		}
+	}
 	obs := contract.Observation{State: contract.Present, Outputs: outputs, StatusDetail: detail}
 	cause, why, err := p.Unhealthy(ctx, st)
 	if err == nil && cause == "" {
@@ -440,7 +449,7 @@ func workerDetail(network controlplane.Network) string {
 // readRelease reads the release's component set back once main holds it as stated, then which nodes run the release's
 // machine configuration, and names the wait while main differs and no subscribe can commit the set until every
 // gateway serves the release.
-func readRelease(ctx context.Context, d contract.Desired, p controlplane.Plane, st controlplane.State, repo repoObservation, worker string) (applied, problem string, err error) {
+func readRelease(ctx context.Context, d contract.Desired, p controlplane.Plane, st controlplane.State, repo repoObservation, worker string, reports *GatewayReports) (applied, problem string, err error) {
 	if p.GatewayCA == nil || repo.gh == nil {
 		// A plane without the kept gateway CA renders no node report, and so has carried no release.
 		return "", "", nil
@@ -452,6 +461,14 @@ func readRelease(ctx context.Context, d contract.Desired, p controlplane.Plane, 
 	held, err := repo.gh.k.releaseOf(ctx, withSnapshots(p, bucket), st, HostsPlatform(d), repo.gh.Repo)
 	if err != nil {
 		return "", "", err
+	}
+	token, err := operator.HetznerToken(d)
+	if err != nil {
+		return "", "", err
+	}
+	held, wait, err := heldWithAutoscalerToken(ctx, p, held, token, reports, repo.gh)
+	if err != nil || wait != "" {
+		return "", wait, err
 	}
 	due, err := repo.gh.releaseChanges(ctx, held)
 	if err != nil {

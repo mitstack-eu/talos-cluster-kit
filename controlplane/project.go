@@ -1,0 +1,70 @@
+package controlplane
+
+// The autoscaler holds a token that orders and deletes any server of its project, so it runs only in a project that
+// holds the cluster alone, and the cluster's removal stops it before it deletes the servers it ordered.
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+)
+
+// RefusalProjectShared refuses the autoscaler while its project holds a server that does not carry the cluster's labels.
+const RefusalProjectShared = "project-shared"
+
+// GuardProject refuses while listing holds a server that does not carry the cluster's block and subscription labels,
+// and names each such server by its name and labels.
+func (p Plane) GuardProject(listing []Server) error {
+	foreign := slices.DeleteFunc(slices.Clone(listing), p.carries)
+	if len(foreign) == 0 {
+		return nil
+	}
+	return refuse(RefusalProjectShared,
+		"the project holds %s that this cluster does not own, and the autoscaler's token could delete any of them, "+
+			"so it stays off until the cluster has a project of its own or they leave this one:\n%s",
+		countedServers(len(foreign)), FormatListing(foreign))
+}
+
+func countedServers(n int) string {
+	if n == 1 {
+		return "1 server"
+	}
+	return fmt.Sprintf("%d servers", n)
+}
+
+// FormatListing names each server on its own line, in name order, with its labels as key=value in key order.
+func FormatListing(servers []Server) string {
+	sorted := slices.SortedFunc(slices.Values(servers), func(a, b Server) int { return strings.Compare(a.Name, b.Name) })
+	var out strings.Builder
+	for _, s := range sorted {
+		if len(s.Labels) == 0 {
+			fmt.Fprintf(&out, "%s (no labels)\n", s.Name)
+			continue
+		}
+		pairs := make([]string, 0, len(s.Labels))
+		for _, k := range slices.Sorted(maps.Keys(s.Labels)) {
+			pairs = append(pairs, k+"="+s.Labels[k])
+		}
+		fmt.Fprintf(&out, "%s %s\n", s.Name, strings.Join(pairs, ","))
+	}
+	return out.String()
+}
+
+// stopAutoscaler deletes the control-plane nodes the autoscaler runs on, then every server that carries the cluster's
+// labels, so no server the autoscaler orders while the removal runs outlives it.
+func (p Plane) stopAutoscaler(ctx context.Context) error {
+	for _, sel := range []string{p.RoleSelector(RoleNode), p.Selector()} {
+		servers, err := p.API.ListServers(ctx, sel)
+		if err != nil {
+			return fmt.Errorf("listing the cluster's servers to stop its autoscaler: %w", err)
+		}
+		for _, s := range servers {
+			if err := p.API.DeleteServer(ctx, s.ID); err != nil {
+				return fmt.Errorf("deleting the cluster server %d: %w", s.ID, err)
+			}
+		}
+	}
+	return nil
+}

@@ -102,6 +102,11 @@ func readRollout(ctx context.Context, p controlplane.Plane, st controlplane.Stat
 	if err != nil || problem != "" {
 		return nodeRollout{problem: problem}, err
 	}
+	kept, err := read.WithoutNodes(func(name string) bool { return leftBehind(p, st, name) })
+	if err != nil {
+		return nodeRollout{}, err
+	}
+	read = &kept
 	zones, problem, err := readZones(*read, names, release)
 	if err != nil || problem != "" {
 		return nodeRollout{problem: problem}, err

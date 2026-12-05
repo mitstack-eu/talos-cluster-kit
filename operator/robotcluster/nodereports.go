@@ -80,8 +80,9 @@ func (PlatformReports) NodeReports(ctx context.Context, _ contract.Desired, subs
 }
 
 // reportProblem names why the newest node report since the cluster's last server was created does not read each Cloud
-// node, each Cloud worker and the Robot worker Ready by its hostname, or "".
-func (k *Cluster) reportProblem(ctx context.Context, d contract.Desired, st controlplane.State, worker string) string {
+// node, each Cloud worker and the Robot worker Ready by its hostname, or "", counting no node the autoscaler left behind
+// with its server gone.
+func (k *Cluster) reportProblem(ctx context.Context, d contract.Desired, p controlplane.Plane, st controlplane.State, worker string) string {
 	nodes, cloudWorkers := st.Servers[controlplane.RoleNode], st.Servers[pools.RoleCloudWorker]
 	last := lastCreated(slices.Concat(nodes, cloudWorkers))
 	since := last.UTC().Format(time.RFC3339)
@@ -96,6 +97,7 @@ func (k *Cluster) reportProblem(ctx context.Context, d contract.Desired, st cont
 	if newest == nil {
 		return "the cluster has sent no node report since the last node's creation at " + since
 	}
+	newest = slices.DeleteFunc(newest, func(n operator.ReportedNode) bool { return leftBehind(p, st, n.Name) })
 	if worker == "" {
 		if len(newest) < len(nodes) {
 			return fmt.Sprintf("the newest node report names %d nodes, and the cluster has %d", len(newest), len(nodes))

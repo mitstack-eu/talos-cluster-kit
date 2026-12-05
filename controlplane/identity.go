@@ -69,6 +69,11 @@ func (p Plane) Selector() string {
 	return KeyBlock + "=" + p.Block + "," + KeySubscription + "=" + p.Subscription
 }
 
+// carries is whether s carries the labels Selector selects by.
+func (p Plane) carries(s Server) bool {
+	return s.Labels[KeyBlock] == p.Block && s.Labels[KeySubscription] == p.Subscription
+}
+
 // RoleSelector is the label selector a load balancer finds its targets by, so a replaced node needs no edit to it.
 func (p Plane) RoleSelector(r Role) string {
 	return p.Selector() + "," + KeyRole + "=" + string(r)

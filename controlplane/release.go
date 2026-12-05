@@ -39,14 +39,22 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 	if set, err = publishingIngress(set, st); err != nil {
 		return rollout.Release{}, err
 	}
-	nodes := p.podNodes(st.Servers[RoleCloudWorker])
+	poolWorkers, labelled := st.Servers[RoleCloudWorker], st.Servers[RoleCloudWorker]
+	if p.Autoscaler != nil {
+		poolWorkers, labelled = p.steadyMembers(), nil
+	}
+	nodes := p.podNodes(poolWorkers)
 	if set, err = set.DatabaseOperatorsAcrossZones(podZones(nodes)); err != nil {
 		return rollout.Release{}, err
 	}
 	if set, err = set.IstiodAcrossNodes(len(nodes)); err != nil {
 		return rollout.Release{}, err
 	}
-	own, _, err := p.ownComponents("", st.Servers[RoleCloudWorker])
+	set, autoscaler, err := p.autoscaler(set, st)
+	if err != nil {
+		return rollout.Release{}, err
+	}
+	own, _, err := p.ownComponents("", labelled)
 	if err != nil {
 		return rollout.Release{}, err
 	}
@@ -82,7 +90,7 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 	}
 	return rollout.Release{
 		Components: slices.Concat(set.Served, set.Inline, own, signatures, telemetry, coreDNS, escrow, snapshots, openBaoSetup,
-			harbor),
+			harbor, autoscaler),
 		ToolsImage: toolsImage(),
 		RepoURL:    address,
 	}, nil

@@ -68,7 +68,7 @@ func (c Cluster) adapt(generated []config.Document, role machine.Type, n Node) [
 		case *k8s.KubeServiceAccountConfigV1Alpha1:
 			d.ServiceIssuer.IssuerURL = meta.URL{URL: c.ServiceAccountIssuer}
 		case *k8s.KubeletConfigV1Alpha1:
-			d.KubeletConfig = meta.Unstructured{Object: c.kubeletSettings(role)}
+			d.KubeletConfig = meta.Unstructured{Object: c.kubeletSettings(role, n)}
 		}
 		docs = append(docs, doc)
 	}
@@ -89,11 +89,16 @@ const (
 const staticCPUManagerPolicy = "static"
 
 // kubeletSettings have each kubelet ask the cluster to sign its serving certificate, so a client holding the cluster's
-// authority verifies it, beside the settings of a cluster that runs CI jobs.
-func (c Cluster) kubeletSettings(role machine.Type) map[string]any {
+// authority verifies it, beside the settings of a cluster that runs CI jobs and the startup taint of a Cloud worker the
+// autoscaler orders.
+func (c Cluster) kubeletSettings(role machine.Type, n Node) map[string]any {
 	settings := map[string]any{"serverTLSBootstrap": true}
 	if c.RunsCIJobs {
 		maps.Copy(settings, ciJobSettings(role))
+	}
+	// A Metal node carries its own hostname, and the autoscaler orders Cloud servers alone.
+	if c.Autoscaled && role == machine.TypeWorker && n.Hostname == "" {
+		settings["registerWithTaints"] = []any{map[string]any{"key": components.AutoscalerStartupTaint, "effect": "NoSchedule"}}
 	}
 	return settings
 }

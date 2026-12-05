@@ -102,6 +102,15 @@ func (p Plane) gatewayExtraImages() ([]components.Image, error) {
 			extra = append(extra, image)
 		}
 	}
+	if p.Autoscaler != nil {
+		for _, ref := range components.AutoscalerImages() {
+			image, err := components.ParseImage(ref)
+			if err != nil {
+				return nil, fmt.Errorf("the autoscaler's image: %w", err)
+			}
+			extra = append(extra, image)
+		}
+	}
 	return extra, nil
 }
 

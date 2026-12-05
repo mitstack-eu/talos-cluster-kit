@@ -52,8 +52,8 @@ func spreadsByZone(constraints []any) bool {
 
 func workloadOf(pod renderedPod) string { return fmt.Sprintf("%v %s", pod.kind, pod.workload) }
 
-func TestManifests_EveryPodNeededBeforeTheFirstLiftToleratesTheStartupTaint(t *testing.T) {
-	seen := map[string]bool{}
+func TestManifests_EveryPodNeededBeforeTheFirstLiftToleratesTheStartupTaintAndRunsOutsideTheMesh(t *testing.T) {
+	seen, exempt := map[string]bool{}, outsideTheMesh(t)
 
 	for _, pod := range renderedPods(t) {
 		if !slices.Contains(neededBeforeTheLift, workloadOf(pod)) {
@@ -62,6 +62,8 @@ func TestManifests_EveryPodNeededBeforeTheFirstLiftToleratesTheStartupTaint(t *t
 		seen[workloadOf(pod)] = true
 		tolerations, _ := pod.spec["tolerations"].([]any)
 		assert.True(t, toleratesStartupTaint(tolerations), "%s runs before the labeller lifts the startup taint, so it must tolerate it", pod.where)
+		assert.Contains(t, exempt, pod.namespace,
+			"%s runs before the first lift, and a pod in the mesh waits for istiod, which ztunnel finds through CoreDNS, and both wait for that lift", pod.where)
 	}
 
 	for _, workload := range neededBeforeTheLift {
@@ -79,17 +81,6 @@ func outsideTheMesh(t *testing.T) []string {
 	}
 	t.Fatal("no istio-cni ConfigMap names the namespaces it leaves out of the mesh")
 	return nil
-}
-
-func TestManifests_EveryPodNeededBeforeTheFirstLiftRunsOutsideTheMesh(t *testing.T) {
-	exempt := outsideTheMesh(t)
-
-	for _, pod := range renderedPods(t) {
-		if slices.Contains(neededBeforeTheLift, workloadOf(pod)) {
-			assert.Contains(t, exempt, pod.namespace,
-				"%s runs before the first lift, and a pod in the mesh waits for istiod, which ztunnel finds through CoreDNS, and both wait for that lift", pod.where)
-		}
-	}
 }
 
 func TestManifests_NoPodThatSpreadsByZoneToleratesTheStartupTaint(t *testing.T) {

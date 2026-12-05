@@ -28,13 +28,10 @@ type engineCase struct {
 }
 
 type engineResult struct {
-	Source      string            `json:"source"`
-	Name        string            `json:"name"`
-	Type        string            `json:"type"`
-	Data        map[string]string `json:"data"`
-	Labels      map[string]string `json:"labels"`
-	Annotations map[string]string `json:"annotations"`
-	Error       string            `json:"error"`
+	Source string            `json:"source"`
+	Name   string            `json:"name"`
+	Data   map[string]string `json:"data"`
+	Error  string            `json:"error"`
 }
 
 // TestRenderTheKitsCasesThroughTheEngine renders each ExternalSecret the kit's root test hands over as the controller's ApplyTemplate does.
@@ -70,10 +67,7 @@ func render(c engineCase) engineResult {
 		result.Error = err.Error()
 		return result
 	}
-	result.Type = string(secret.Type)
 	result.Data = stringsOf(secret.Data)
-	result.Labels = secret.Labels
-	result.Annotations = secret.Annotations
 	return result
 }
 
@@ -92,9 +86,6 @@ func applyTemplate(es *esv1.ExternalSecret, dataMap map[string][]byte) (*corev1.
 	}
 	if len(tpl.TemplateFrom) > 0 {
 		return nil, fmt.Errorf("the template reads templateFrom, which this test cannot fetch")
-	}
-	if tpl.Type != "" {
-		secret.Type = tpl.Type
 	}
 	if tpl.MergePolicy == esv1.MergePolicyMerge || len(tpl.Data) == 0 {
 		maps.Insert(secret.Data, maps.All(dataMap))

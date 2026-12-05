@@ -826,15 +826,21 @@ func TestClusterTokens_EnrolWritesEachSecretAgainUntilItLandsOrItsRetryWindowEnd
 		failures int
 		lands    bool
 		calls    int
+		slow     time.Duration
 	}{
-		{"an API server that fails the write once", 1, true, 2},
-		{"an API server that fails every write in the window", 100, false, 2},
+		{"an API server that fails the write once", 1, true, 2, 0},
+		{"an API server that fails every write in the window", 100, false, 2, 0},
+		{"a write failed once after the platform answered six seconds late, since the window counts from the answer", 1, true, 2, 6 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			failures := tc.failures
 			var contentTypes, managers []string
 			srv, seen := platformServing(t, http.StatusOK, enrolmentAnswer, map[string]http.HandlerFunc{
+				"POST /v1/cluster-enrolments": func(w http.ResponseWriter, _ *http.Request) {
+					time.Sleep(tc.slow)
+					_ = json.NewEncoder(w).Encode(enrolmentAnswer)
+				},
 				notifications: func(w http.ResponseWriter, r *http.Request) {
 					contentTypes = append(contentTypes, r.Header.Get("Content-Type"))
 					managers = append(managers, r.URL.Query().Get("fieldManager")+" force="+r.URL.Query().Get("force"))
@@ -869,32 +875,6 @@ func TestClusterTokens_EnrolWritesEachSecretAgainUntilItLandsOrItsRetryWindowEnd
 			assert.Contains(t, run.out, "HTTP 500", "the failure names what the last attempt met")
 		})
 	}
-}
-
-func TestClusterTokens_EnrolGivesItsWritesTheirWholeRetryWindowAfterASlowEnrolment(t *testing.T) {
-	t.Parallel()
-	const notifications = "PATCH /api/v1/namespaces/argocd/secrets/argocd-notifications-secret"
-	failures := 1
-	srv, seen := platformServing(t, http.StatusOK, enrolmentAnswer, map[string]http.HandlerFunc{
-		"POST /v1/cluster-enrolments": func(w http.ResponseWriter, _ *http.Request) {
-			time.Sleep(6 * time.Second)
-			_ = json.NewEncoder(w).Encode(enrolmentAnswer)
-		},
-		notifications: func(w http.ResponseWriter, _ *http.Request) {
-			if failures > 0 {
-				failures--
-				w.WriteHeader(http.StatusInternalServerError)
-				return
-			}
-			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Secret"})
-		},
-	})
-
-	run := runClusterTokens(t, srv, "enrol", "enrolment-token", "LEASE_RETRY_SECONDS=20")
-
-	require.NoError(t, run.err, "a write failed once after the spent token's slow answer was not tried again: %s", run.out)
-	assert.Equal(t, 2, callsOf(*seen, notifications), "the window of 20 seconds counts from the answer, so it holds a second write 15 seconds later")
 }
 
 func TestClusterTokens_EnrolStoresTheRepositoryTokenForTheAddressItIsGiven(t *testing.T) {

@@ -40,12 +40,39 @@ func TestGuardProject_AProjectHoldingOnlyTheClustersServersSwitchesTheAutoscaler
 	putServer(cloud, "shop-sub-0123-gateway-fsn1", p.Labels(controlplane.RoleGateway))
 	putServer(cloud, "shop-sub-0123-steady-fsn1-5f2a", p.Labels(controlplane.RoleCloudWorker))
 
-	listing, err := p.ProjectListing(context.Background())
+	st, err := p.Read(context.Background())
 	require.NoError(t, err)
-	err = p.GuardProject(listing)
+	err = p.GuardProject(st.Project)
 
 	require.NoError(t, err, "a project that holds the cluster's servers alone lets the autoscaler on")
-	assert.Len(t, listing, 3, "the listing holds every server in the project")
+	assert.Len(t, st.Project, 3, "the listing holds every server in the project")
+}
+
+func TestRead_UnderTheAutoscalerListsTheProjectOnceKeepingTheClustersServersByTheirLabels(t *testing.T) {
+	t.Parallel()
+	p, cloud := projectPlane(t)
+	node := putServer(cloud, "shop-sub-0123-node-fsn1", p.Labels(controlplane.RoleNode))
+	worker := putServer(cloud, "shop-sub-0123-steady-fsn1-5f2a", p.Labels(controlplane.RoleCloudWorker))
+	putServer(cloud, "ci-box", map[string]string{"team": "ops"})
+	putServer(cloud, "other-cluster-node", map[string]string{controlplane.KeyBlock: testBlock,
+		controlplane.KeySubscription: "sub_ffffffffffff", controlplane.KeyRole: string(controlplane.RoleNode)})
+	before := cloud.Reads()
+
+	st, err := p.Read(context.Background())
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, cloud.Reads().Since(before)["ListServers"], "the server listings of one read")
+	assert.Len(t, st.Project, 4, "the project's every server")
+	assert.Equal(t, []string{node.Name}, serverNames(st.Servers[controlplane.RoleNode]), "the cluster's control plane alone")
+	assert.Equal(t, []string{worker.Name}, serverNames(st.Servers[controlplane.RoleCloudWorker]), "the cluster's worker")
+}
+
+func serverNames(servers []controlplane.Server) []string {
+	out := make([]string, 0, len(servers))
+	for _, s := range servers {
+		out = append(out, s.Name)
+	}
+	return out
 }
 
 func TestGuardProject_OneForeignServerRefusesAndNamesItByNameAndLabels(t *testing.T) {
@@ -55,9 +82,9 @@ func TestGuardProject_OneForeignServerRefusesAndNamesItByNameAndLabels(t *testin
 	putServer(cloud, "ci-box", map[string]string{"team": "ops"})
 	putServer(cloud, "other-cluster-node", map[string]string{controlplane.KeyBlock: testBlock, controlplane.KeySubscription: "sub_ffffffffffff"})
 
-	listing, err := p.ProjectListing(context.Background())
+	st, err := p.Read(context.Background())
 	require.NoError(t, err)
-	err = p.GuardProject(listing)
+	err = p.GuardProject(st.Project)
 
 	require.Error(t, err, "a project that holds another server keeps the autoscaler off")
 	assert.Equal(t, controlplane.RefusalProjectShared, refusalClass(t, err))

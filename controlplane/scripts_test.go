@@ -871,6 +871,32 @@ func TestClusterTokens_EnrolWritesEachSecretAgainUntilItLandsOrItsRetryWindowEnd
 	}
 }
 
+func TestClusterTokens_EnrolGivesItsWritesTheirWholeRetryWindowAfterASlowEnrolment(t *testing.T) {
+	t.Parallel()
+	const notifications = "PATCH /api/v1/namespaces/argocd/secrets/argocd-notifications-secret"
+	failures := 1
+	srv, seen := platformServing(t, http.StatusOK, enrolmentAnswer, map[string]http.HandlerFunc{
+		"POST /v1/cluster-enrolments": func(w http.ResponseWriter, _ *http.Request) {
+			time.Sleep(6 * time.Second)
+			_ = json.NewEncoder(w).Encode(enrolmentAnswer)
+		},
+		notifications: func(w http.ResponseWriter, _ *http.Request) {
+			if failures > 0 {
+				failures--
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Secret"})
+		},
+	})
+
+	run := runClusterTokens(t, srv, "enrol", "enrolment-token", "LEASE_RETRY_SECONDS=20")
+
+	require.NoError(t, run.err, "a write failed once after the spent token's slow answer was not tried again: %s", run.out)
+	assert.Equal(t, 2, callsOf(*seen, notifications), "the window of 20 seconds counts from the answer, so it holds a second write 15 seconds later")
+}
+
 func TestClusterTokens_EnrolStoresTheRepositoryTokenForTheAddressItIsGiven(t *testing.T) {
 	srv, _ := platform(t, http.StatusOK)
 

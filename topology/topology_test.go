@@ -40,13 +40,16 @@ case "$1 $2" in
 esac
 `
 
-// fakeCurl answers a patch of a node with the Node, or as the API refuses one for FAKE_LIFT_REFUSED, and a dry-run
-// eviction with FAKE_ANSWER, or for FAKE_REFUSED as the API does one a disruption budget refuses.
+// fakeCurl answers a patch of a node with the Node, or for FAKE_LIFT_REFUSED with FAKE_LIFT_ANSWER when set and as the
+// API refuses one otherwise, and a dry-run eviction with FAKE_ANSWER, or for FAKE_REFUSED as the API does one a
+// disruption budget refuses.
 const fakeCurl = `
 url=${*: -1}
 case $url in
   "https://10.96.0.1:443/api/v1/nodes/"*)
-    if [ "${url##*/}" = "${FAKE_LIFT_REFUSED:-}" ]; then
+    if [ "${url##*/}" = "${FAKE_LIFT_REFUSED:-}" ] && [ -n "${FAKE_LIFT_ANSWER+set}" ]; then
+      printf '%s' "$FAKE_LIFT_ANSWER"
+    elif [ "${url##*/}" = "${FAKE_LIFT_REFUSED:-}" ]; then
       echo '{"kind":"Status","status":"Failure","message":"nodes \"'"${url##*/}"'\" is forbidden","code":403}'
     else
       echo '{"kind":"Node"}'
@@ -201,13 +204,28 @@ func TestManifests_LabelsAndLiftsNothingWhileANodeItNamesHasNotJoinedAndEndsOnAL
 }
 
 func TestManifests_FailsWhenALiftIsRefused(t *testing.T) {
-	tools, out, err := runLabeller(t, shop, bothJoined, "FAKE_LIFT_REFUSED=shop-sub-0123-node-fsn1")
+	for _, tc := range []struct {
+		name, answer, says string
+	}{
+		{"a refusal the API explains", "", `403 nodes "shop-sub-0123-node-fsn1" is forbidden`},
+		{"an empty answer", "FAKE_LIFT_ANSWER=", "an empty answer"},
+		{"an answer that is no JSON", "FAKE_LIFT_ANSWER=<html>bad gateway</html>", "an answer that is no JSON"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := []string{bothJoined, "FAKE_LIFT_REFUSED=shop-sub-0123-node-fsn1"}
+			if tc.answer != "" {
+				env = append(env, tc.answer)
+			}
+			tools, out, err := runLabeller(t, shop, env...)
 
-	require.Error(t, err, out)
-	assert.Contains(t, lastLine(out), "shop-sub-0123-node-fsn1", "the run's last line names the node")
-	assert.Contains(t, lastLine(out), `403 nodes "shop-sub-0123-node-fsn1" is forbidden`, "and the API's answer")
-	assert.Less(t, len(lastLine(out)), 256, "the line whose last 256 bytes the node report keeps of a failed run")
-	assert.NotContains(t, apiCalls(t, tools), liftCall("shop-sub-0123-node-nbg1", "0"), "the run stops at the refused lift")
+			require.Error(t, err, out)
+			assert.Contains(t, lastLine(out), "shop-sub-0123-node-fsn1", "the run's last line names the node")
+			assert.True(t, strings.HasSuffix(lastLine(out), ": "+tc.says), "and ends on what the API answered: %q", lastLine(out))
+			assert.Less(t, len(lastLine(out)), 256, "the line whose last 256 bytes the node report keeps of a failed run")
+			assert.NotContains(t, apiCalls(t, tools), liftCall("shop-sub-0123-node-nbg1", "0"), "the run stops at the refused lift")
+		})
+	}
 }
 
 func TestManifests_LabelsABurstNodeBurstThenEvictsEachPodOnItWhosePlacementRefusesABurstNode(t *testing.T) {

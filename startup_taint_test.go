@@ -28,7 +28,6 @@ var neededBeforeTheLift = []string{
 	"Deployment cilium-operator",
 }
 
-// toleratesStartupTaint is whether tolerations let a pod onto a node that still carries the startup taint.
 func toleratesStartupTaint(tolerations []any) bool {
 	for _, raw := range tolerations {
 		tol, _ := raw.(map[string]any)

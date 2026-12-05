@@ -6,7 +6,8 @@
 # scan then write their ConfigMaps through a real API server, and out of which
 # a gateway's preparation copies its tools and served manifests, and a build of
 # the runner image, which then runs the check of each tool on its list and of
-# the AWS CLI release it pins.
+# the AWS CLI release it pins, and a build of the kit's Kyverno background
+# controller image, which block-kit's scan-image.sh then scans.
 # Once all of them pass on a push to main, the release job releases the
 # version .github/version names, unless that tag exists already, tags the
 # operator module under operator/ at the same commit as operator/<version>
@@ -17,6 +18,10 @@
 # A release pushes the tools image to the public package
 # ghcr.io/mitstack-eu/talos-cluster-kit-tools and the runner image to
 # ghcr.io/mitstack-eu/talos-cluster-kit-runner, and signs each digest keyless.
+# It also pushes the Kyverno background controller image to
+# ghcr.io/mitstack-eu/talos-cluster-kit-kyverno-background-controller while
+# its tag is missing or unsigned, scanning it before the push and signing its
+# digest.
 # A digest cannot sit in the commit its image is built from, so the job tags
 # a commit on top of main's that writes the references into tools.Image and
 # components.RunnerImage, and main's values name no published image.
@@ -230,6 +235,21 @@ jobs:
       - name: Run the check of each tool on its list and of the AWS CLI as a job's user
         run: RUNNER_IMAGE=talos-runner:ci go test -tags runnerimage -count=1 -run '^TestRunnerImage_' .
 
+  kyverno-background-controller-image:
+    name: kyverno background controller image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26.10'
+
+      - name: Build the Kyverno background controller image, print its binary's build information and scan it
+        run: scripts/kyverno-background-controller-image.sh build kyverno-background-controller:ci
+
   pr-key-gate:
     name: pr key gate
     if: github.event_name == 'pull_request'
@@ -254,7 +274,7 @@ jobs:
 
   release:
     name: release
-    needs: [test, components, tools-image, runner-image]
+    needs: [test, components, tools-image, runner-image, kyverno-background-controller-image]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
@@ -267,6 +287,8 @@ jobs:
     env:
       TOOLS_PACKAGE: ghcr.io/mitstack-eu/talos-cluster-kit-tools
       RUNNER_PACKAGE: ghcr.io/mitstack-eu/talos-cluster-kit-runner
+      KYVERNO_PACKAGE: ghcr.io/mitstack-eu/talos-cluster-kit-kyverno-background-controller
+      KIT_CI_IDENTITY: https://github.com/mitstack-eu/talos-cluster-kit/.github/workflows/ci.yml@refs/heads/main
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -304,6 +326,41 @@ jobs:
           chmod +x "$RUNNER_TEMP/cosign"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
 
+      # A tag whose signature does not verify reads as missing, so a re-run after a failed signature signs it.
+      # Any failed probe but a missing package fails the job rather than reading as a missing tag.
+      - name: Probe the Kyverno background controller image's tag
+        id: kyverno-image
+        if: steps.version.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(scripts/kyverno-background-controller-image.sh tag)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if ! digest=$(gh api --paginate "orgs/mitstack-eu/packages/container/${KYVERNO_PACKAGE##*/}/versions" \
+            --jq ".[] | select(.metadata.container.tags | index(\"$tag\")) | .name" 2> "$RUNNER_TEMP/probe.err"); then
+            if ! grep -qF '(HTTP 404)' "$RUNNER_TEMP/probe.err"; then
+              cat "$RUNNER_TEMP/probe.err" >&2
+              echo "::error::the probe for $KYVERNO_PACKAGE:$tag failed, so whether it is published is unknown"
+              exit 1
+            fi
+            digest=""
+          fi
+          ref="$KYVERNO_PACKAGE:$tag@$digest"
+          if [ -n "$digest" ] && ! cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity "$KIT_CI_IDENTITY" "$ref" > /dev/null; then
+            echo "$ref is not signed by the kit's CI, so it is built, pushed and signed again"
+            digest=""
+          fi
+          if [ -z "$digest" ]; then
+            echo "published=false" >> "$GITHUB_OUTPUT"
+            echo "$KYVERNO_PACKAGE:$tag is not published yet"
+          else
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "ref=$ref" >> "$GITHUB_OUTPUT"
+            echo "already published: $ref"
+          fi
+
       - name: Push the tools image and sign its digest
         id: image
         if: steps.version.outputs.release == 'true'
@@ -338,6 +395,25 @@ jobs:
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
           echo "pushed and signed $ref"
 
+      # The scan reads the image this step built, so nothing it refuses is ever pushed.
+      - name: Build, scan, push and sign the Kyverno background controller image
+        id: kyverno-push
+        if: steps.version.outputs.release == 'true' && steps.kyverno-image.outputs.published == 'false'
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.kyverno-image.outputs.tag }}
+        run: |
+          set -euo pipefail
+          image="$KYVERNO_PACKAGE:$TAG"
+          scripts/kyverno-background-controller-image.sh build "$image"
+          echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$image"
+          ref="$image@$(docker buildx imagetools inspect "$image" --format '{{json .Manifest.Digest}}' | jq -r .)"
+          cosign sign --yes "$ref"
+          docker logout ghcr.io
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "pushed and signed $ref"
+
       # The gateway copies each image into a cluster's mirror with no credential, so a release needs public packages.
       # The package's visibility prints before its pull, so a new package's log shows it exists while it is private.
       - name: Verify the signatures and pull the images with no login
@@ -346,15 +422,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TOOLS_REF: ${{ steps.image.outputs.ref }}
           RUNNER_REF: ${{ steps.runner-image.outputs.ref }}
+          KYVERNO_REF: ${{ steps.kyverno-push.outputs.ref || steps.kyverno-image.outputs.ref }}
         run: |
           set -euo pipefail
-          for ref in "$TOOLS_REF" "$RUNNER_REF"; do
+          for ref in "$TOOLS_REF" "$RUNNER_REF" "$KYVERNO_REF"; do
             cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-              --certificate-identity https://github.com/mitstack-eu/talos-cluster-kit/.github/workflows/ci.yml@refs/heads/main \
-              "$ref" > /dev/null
+              --certificate-identity "$KIT_CI_IDENTITY" "$ref" > /dev/null
             package="${ref%%:*}"
             gh api "orgs/mitstack-eu/packages/container/${package##*/}" --jq '{name, visibility, created_at}'
-            docker image rm "${ref%@*}" # the push left a local copy, which the pull must not read
+            # a push leaves a local copy, which the pull must not read, and an image published earlier has none
+            if docker image inspect "${ref%@*}" > /dev/null 2>&1; then
+              docker image rm "${ref%@*}"
+            fi
             docker pull "$ref"
           done
 

@@ -4,6 +4,7 @@ package report_test
 // group whose order Hetzner refused, with Hetzner's error code.
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -59,18 +60,20 @@ func TestManifests_AsksTheReportForTheAutoscalersStatusOnlyWhenTheClusterRunsItA
 
 		var grants []any
 		for _, role := range testutil.Kind(testutil.Documents(t, rendered), "Role") {
-			if testutil.Field(t, role, "metadata", "namespace") == "kube-system" {
-				grants = append(grants, testutil.Field(t, role, "rules"))
+			rules := testutil.Field(t, role, "rules")
+			if strings.Contains(fmt.Sprint(rules), "cluster-autoscaler-status") {
+				assert.Equal(t, "kube-system", testutil.Field(t, role, "metadata", "namespace"))
+				grants = append(grants, rules)
 			}
 		}
 		if runs {
 			assert.Equal(t, "true", env["READ_AUTOSCALER_STATUS"])
 			assert.Equal(t, []any{[]any{map[string]any{"apiGroups": []any{""}, "resources": []any{"configmaps"},
 				"resourceNames": []any{"cluster-autoscaler-status"}, "verbs": []any{"get"}}}}, grants,
-				"the report reads the autoscaler's status and nothing else in kube-system")
+				"one Role lets the report get the autoscaler's status, and grants nothing else")
 		} else {
 			assert.NotContains(t, env, "READ_AUTOSCALER_STATUS")
-			assert.Empty(t, grants, "a cluster without the autoscaler grants the report nothing in kube-system")
+			assert.Empty(t, grants, "a cluster without the autoscaler grants the report no read of its status")
 		}
 	}
 }

@@ -1,9 +1,7 @@
 package robotcluster
 
-// A Cloud pool whose autoscaler is on is scaled inside its cluster: the autoscaler orders and deletes its servers, so the
-// operator only proves the project holds the cluster alone, refuses node groups that hold no runner job, seals the
-// connection's token to the certificate the cluster reports, and reads the pool's size and refused orders from the node
-// report. The retirer beside the autoscaler drains and deletes the workers on an earlier image.
+// A Cloud pool whose autoscaler is on is scaled inside its cluster, so the operator only guards the project, refuses
+// node groups that hold no runner job, seals the token to the cluster's certificate, and reads size and refusals.
 
 import (
 	"context"
@@ -116,10 +114,9 @@ func heldWithAutoscalerToken(ctx context.Context, p controlplane.Plane, held *he
 	return &heldRelease{release: release, repository: held.repository, k: held.k}, "", nil
 }
 
-// withAutoscalerToken adds the connection's token to release, sealed to the certificate the newest report of the
-// cluster's own subscription carries, and keeps the SealedSecret main holds while it was sealed to that certificate for
-// that token, since each sealing differs. With no certificate reported it keeps what main holds, and names the wait
-// when main holds none.
+// withAutoscalerToken adds the connection's token to release, sealed to the certificate the newest own report carries,
+// keeping the SealedSecret main holds while it still matches that certificate and token, or with no certificate,
+// naming the wait when main holds none.
 func withAutoscalerToken(ctx context.Context, p controlplane.Plane, release rollout.Release, token string, reports *GatewayReports, gh *githubAccess) (rollout.Release, string, error) {
 	if p.Autoscaler == nil {
 		return release, "", nil

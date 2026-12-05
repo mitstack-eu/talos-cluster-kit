@@ -30,8 +30,8 @@ func (p Plane) Read(ctx context.Context) (State, error) {
 	return p.list(ctx)
 }
 
-// listServers lists the subscription's servers. Under the autoscaler it lists the whole project once instead, keeps that
-// listing in st for the project guard, and picks the subscription's servers out of it.
+// listServers lists the subscription's servers, picked under the autoscaler from one listing of the whole project that
+// it keeps in st for the project guard.
 func (p Plane) listServers(ctx context.Context, st *State) ([]Server, error) {
 	if p.Autoscaler == nil {
 		servers, err := p.API.ListServers(ctx, p.Selector())

@@ -329,9 +329,9 @@ func (p Plane) ingressReach() string {
 }
 
 // Delete deletes servers and load balancers before the firewall and network they use, and the snapshot that holds
-// every key of the cluster with them. It stops the autoscaler first whether or not p carries its pool, since a cluster
-// may still run the autoscaler of its last release.
+// every key of the cluster with them.
 func (p Plane) Delete(ctx context.Context) error {
+	// Even without p.Autoscaler, the cluster may still run the autoscaler of its last release.
 	if err := p.stopAutoscaler(ctx); err != nil {
 		return err
 	}

@@ -80,8 +80,8 @@ func (PlatformReports) NodeReports(ctx context.Context, _ contract.Desired, subs
 }
 
 // reportProblem names why the newest node report since the cluster's last server was created does not read each Cloud
-// node, each Cloud worker and the Robot worker Ready by its hostname, or "". A node the autoscaler left behind with its
-// server gone counts for none of them.
+// node, each Cloud worker and the Robot worker Ready by its hostname, or "", counting no node the autoscaler left behind
+// with its server gone.
 func (k *Cluster) reportProblem(ctx context.Context, d contract.Desired, p controlplane.Plane, st controlplane.State, worker string) string {
 	nodes, cloudWorkers := st.Servers[controlplane.RoleNode], st.Servers[pools.RoleCloudWorker]
 	last := lastCreated(slices.Concat(nodes, cloudWorkers))

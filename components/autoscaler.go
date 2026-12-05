@@ -164,9 +164,8 @@ func (in AutoscalerInputs) validate(toolsImage string) error {
 	return nil
 }
 
-// Autoscaler renders the cluster autoscaler with the Hetzner provider and the joined-node labeller beside s, both on the
-// control plane, with the Sealed Secrets controller that opens the autoscaler's token moved there too, or added when s
-// runs none. A nil in leaves the autoscaler off, and returns s unchanged and no manifest.
+// Autoscaler renders beside s, on the control plane, the cluster autoscaler with the Hetzner provider, its labeller and
+// the Sealed Secrets controller that opens its token, or returns s unchanged and no manifest for a nil in.
 func (s Set) Autoscaler(in *AutoscalerInputs, toolsImage string) (Set, []Manifest, error) {
 	if in == nil {
 		return s, nil, nil

@@ -15,7 +15,6 @@ import (
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
-	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/operator"
 	"github.com/mitstack-eu/talos-cluster-kit/pools"
 	"github.com/mitstack-eu/talos-cluster-kit/scaling"
@@ -237,7 +236,7 @@ func poolHold(ctx context.Context, d contract.Desired, p controlplane.Plane, st 
 	if err != nil || newest == nil {
 		return "", "", err
 	}
-	failure, err := newest.ScheduledFailure(nodeconfig.TalosAPINamespace, topology.FieldManager)
+	failure, err := newest.ScheduledFailure(topology.Namespace, topology.FieldManager)
 	if err != nil {
 		return "", "", err
 	}

@@ -21,9 +21,11 @@ func distinctZones(locations []string) []string {
 // since only the lease holder acts.
 const databaseOperatorReplicas = 2
 
+// ZoneLabel is the label naming the zone a node runs in, which every zone spread counts by.
+const ZoneLabel = "topology.kubernetes.io/zone"
+
 const (
-	zoneTopologyKey = "topology.kubernetes.io/zone"
-	yamlIndent      = 2
+	yamlIndent = 2
 	// zoneTermIndent places the zone term under the pod template's requiredDuringSchedulingIgnoredDuringExecution.
 	zoneTermIndent = 12
 )
@@ -94,7 +96,7 @@ func (op databaseOperator) spread(manifest []byte) ([]byte, error) {
 	if op.rollsOneAtATime {
 		replicas += "  strategy:\n    type: RollingUpdate\n    rollingUpdate:\n      maxSurge: 0\n      maxUnavailable: 1\n"
 	}
-	zoneTerm, err := marshal([]map[string]any{{"labelSelector": d.Spec.Selector, "topologyKey": zoneTopologyKey}})
+	zoneTerm, err := marshal([]map[string]any{{"labelSelector": d.Spec.Selector, "topologyKey": ZoneLabel}})
 	if err != nil {
 		return nil, err
 	}
@@ -103,7 +105,7 @@ func (op databaseOperator) spread(manifest []byte) ([]byte, error) {
 	// The scheduler skips a required zone term on a node without the zone label, which the topology labeller gives a
 	// Cloud node only on its next run, so a node rule requires the label beside the chart's rule against burst members.
 	burstRule := "\n                  - key: " + BurstLabel + "\n                    operator: DoesNotExist\n"
-	zoneLabelRule := "                  - key: " + zoneTopologyKey + "\n                    operator: Exists\n"
+	zoneLabelRule := "                  - key: " + ZoneLabel + "\n                    operator: Exists\n"
 	out := manifest
 	for _, edit := range []struct{ field, anchor, replacement string }{
 		{"replicas", "\n  replicas: 1\n", "\n" + replicas},

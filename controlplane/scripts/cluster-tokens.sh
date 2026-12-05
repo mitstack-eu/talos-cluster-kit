@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Fetches the cluster's own credentials from the platform. enrol spends the
-# one-time enrolment token for the report token, Argo CD's notification token
-# and the cluster repository's token; renew trades the report token for fresh
+# Fetches the cluster's own credentials from the platform. enrol, once the
+# Kubernetes API says it may create and patch each Secret it writes, spends
+# the one-time enrolment token for the report token, Argo CD's notification
+# token and the cluster repository's token; renew trades the report token for fresh
 # tokens for the cluster repository and each app slice's repository; lease
 # trades it, in one call, for the telemetry Collector's push token whenever
 # the one its Secret holds has 11 hours or fewer left or was leased for other
@@ -28,8 +29,9 @@
 #   default, or metrics,logs,traces.
 #   TOKEN_FILE names the bearer token's file, /var/run/mitstack/token by
 #   default, and CALL_ATTEMPTS how often enrol and renew retry a 429, a 503 or
-#   no answer, 20. LEASE_RETRY_SECONDS is how far into its run each lease
-#   still starts a call again after no answer or a passing refusal, 600.
+#   no answer, 20. LEASE_RETRY_SECONDS is how far into its run each lease,
+#   and each Secret enrol and renew write, still starts a call again after no
+#   answer or a passing refusal, 600.
 # It exists because nothing may dial into the cluster, so the cluster asks for
 # what it needs.
 set -euo pipefail
@@ -111,10 +113,22 @@ secret_path() {
   echo "/api/v1/namespaces/$1/secrets/$2"
 }
 
+# apply_secret <namespace> <name> applies the Secret in $work/secret server side, asking again as retry_options sets
+# out, so a write the API server fails for a passing cause still lands and a second attempt writes the same Secret.
+apply_secret() {
+  local status
+  status=$(kube_call PATCH "$(secret_path "$1" "$2")?fieldManager=mitstack-cluster-tokens&force=true" "$work/secret" application/apply-patch+yaml)
+  case $status in
+    200 | 201) ;;
+    *) fail "could not write the Secret $2 in $1: HTTP $status" ;;
+  esac
+}
+
 write_report_token() {
   jq -j .reportToken "$work/answer" > "$work/report-token"
   kubectl create secret generic "$report_secret" -n "$node_namespace" --from-file=token="$work/report-token" \
-    --dry-run=client -o yaml | kubectl apply -f - > /dev/null
+    --dry-run=client -o json > "$work/secret"
+  apply_secret "$node_namespace" "$report_secret"
 }
 
 # write_repository_token gives Argo CD the cluster repository with the token as its password.
@@ -122,19 +136,46 @@ write_repository_token() {
   jq -j .repositoryToken "$work/answer" > "$work/repository-token"
   kubectl create secret generic "$repository_secret" -n "$argocd_namespace" \
     --from-literal=type=git --from-literal=url="$REPO_URL" --from-literal=username=x-access-token \
-    --from-file=password="$work/repository-token" --dry-run=client -o yaml |
-    kubectl label --local -f - argocd.argoproj.io/secret-type=repository -o yaml | kubectl apply -f - > /dev/null
+    --from-file=password="$work/repository-token" --dry-run=client -o json |
+    kubectl label --local -f - argocd.argoproj.io/secret-type=repository -o json > "$work/secret"
+  apply_secret "$argocd_namespace" "$repository_secret"
 }
 
 # write_notification_token gives Argo CD's webhook the platform it posts to as $platform-url and its bearer as $platform-token.
 write_notification_token() {
   jq -j .notificationToken "$work/answer" > "$work/notification-token"
   kubectl create secret generic "$notifications_secret" -n "$argocd_namespace" --from-literal=platform-url="$PLATFORM_URL" \
-    --from-file=platform-token="$work/notification-token" --dry-run=client -o yaml | kubectl apply -f - > /dev/null
+    --from-file=platform-token="$work/notification-token" --dry-run=client -o json > "$work/secret"
+  apply_secret "$argocd_namespace" "$notifications_secret"
 }
 
 platform_token() {
   [ "$REPOSITORY_CREDENTIAL" = platform-token ]
+}
+
+# require_access fails before the enrolment token is spent unless this job may create and patch each Secret an
+# enrolment writes, since a server-side apply that makes a Secret needs create and one that changes it needs patch.
+require_access() {
+  local secret namespace name verb status allowed secrets=("$node_namespace/$report_secret")
+  if platform_token; then
+    secrets+=("$argocd_namespace/$repository_secret")
+  fi
+  secrets+=("$argocd_namespace/$notifications_secret")
+  for secret in "${secrets[@]}"; do
+    namespace=${secret%%/*} name=${secret#*/}
+    for verb in create patch; do
+      jq -n --arg namespace "$namespace" --arg name "$name" --arg verb "$verb" '{apiVersion: "authorization.k8s.io/v1",
+        kind: "SelfSubjectAccessReview", spec: {resourceAttributes: {group: "", resource: "secrets", namespace: $namespace,
+        name: $name, verb: $verb}}}' > "$work/access-review"
+      status=$(kube_call POST /apis/authorization.k8s.io/v1/selfsubjectaccessreviews "$work/access-review" application/json)
+      allowed=$(jq -r '.status.allowed' "$work/kube-answer" 2> /dev/null) || allowed=""
+      case $status:$allowed in
+        201:true) ;;
+        201:*) fail "this job may not $verb the Secret $name in $namespace, so the enrolment token stays unspent for a later run" ;;
+        *) fail "could not ask whether this job may $verb the Secret $name in $namespace, so the enrolment token stays unspent: HTTP $status" ;;
+      esac
+    done
+  done
 }
 
 # require_tokens fails before any Secret is written unless the answer holds every token this cluster keeps.
@@ -165,6 +206,7 @@ require_secrets() {
 enrol() {
   local status
   jq -n --arg id "$SUBSCRIPTION_ID" '{subscriptionId: $id}' > "$work/body"
+  require_access
   status=$(post /v1/cluster-enrolments "$work/body")
   case $status in
     200)

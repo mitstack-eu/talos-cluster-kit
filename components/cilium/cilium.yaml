@@ -1568,6 +1568,9 @@ spec:
           operator: Exists
         - key: node.cloudprovider.kubernetes.io/uninitialized
           operator: Exists
+        - effect: NoSchedule
+          key: mitstack.dev/unlabelled
+          operator: Exists
         - key: node.cilium.io/agent-not-ready
           operator: Exists
       

@@ -24,9 +24,12 @@ func sealingCertificateRead(t *testing.T) string {
 	served := components.HostingServed().Served
 	i := slices.IndexFunc(served, func(m components.Manifest) bool { return m.Name == "sealed-secrets" })
 	require.GreaterOrEqual(t, i, 0, "the kit serves the sealed-secrets manifest")
-	ports := testutil.Field(t, testutil.Named(t, testutil.Documents(t, served[i].Bytes), "Service", "sealed-secrets-controller"), "spec", "ports").([]any)
+	ports, _ := testutil.Field(t, testutil.Named(t, testutil.Documents(t, served[i].Bytes), "Service", "sealed-secrets-controller"), "spec", "ports").([]any)
 	require.Len(t, ports, 1, "the controller's Service has one port")
-	return "get --raw /api/v1/namespaces/kube-system/services/http:sealed-secrets-controller:" + ports[0].(map[string]any)["name"].(string) + "/proxy/v1/cert.pem"
+	port, _ := ports[0].(map[string]any)
+	name, _ := port["name"].(string)
+	require.NotEmpty(t, name, "the controller's Service names its port")
+	return "get --raw /api/v1/namespaces/kube-system/services/http:sealed-secrets-controller:" + name + "/proxy/v1/cert.pem"
 }
 
 func sealingCertificate(t *testing.T) string {

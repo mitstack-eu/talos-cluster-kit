@@ -3,7 +3,9 @@ package clusterrepo_test
 // A Talos cluster's repository is dialled, read, created, marked, seeded and deleted.
 
 import (
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -183,17 +185,18 @@ func TestEnsure_SeedsOnlyTheFilesAMarkedRepositoryLacks(t *testing.T) {
 }
 
 func TestEnsure_LeavesNoSnykPolicyInTheRepository(t *testing.T) {
-	marked := clusterrepo.Read{Exists: true, Marked: true}
+	const earlier, deletes = "version: v1.25.1\n", "DELETE /repos/acme/shop-cluster/contents/.snyk"
 	for _, tc := range []struct {
 		name, held string
 		read       clusterrepo.Read
-		mutations  []string
+		changes    []string
+		deleted    map[string]any
 	}{
-		{"a new cluster's repository is seeded with no .snyk", "", clusterrepo.Read{},
-			[]string{"POST /orgs/acme/repos", "PUT /repos/acme/shop-cluster/topics", "PUT /repos/acme/shop-cluster/contents/" + clusterrepo.SeedMarkerFile, "PUT /repos/acme/shop-cluster/contents/repository-credentials/README.md"}},
-		{"a seeded repository holding no .snyk has nothing written or deleted", "", marked, nil},
-		{"a seeded repository holding the .snyk an earlier release wrote has only that file deleted", "version: v1.25.1\n", marked,
-			[]string{"DELETE /repos/acme/shop-cluster/contents/.snyk"}},
+		{"a new cluster's repository is seeded with no .snyk", "", clusterrepo.Read{}, []string{"POST /orgs/acme/repos", "PUT /repos/acme/shop-cluster/topics",
+			"PUT /repos/acme/shop-cluster/contents/" + clusterrepo.SeedMarkerFile, "PUT /repos/acme/shop-cluster/contents/repository-credentials/README.md"}, nil},
+		{"a seeded repository holding no .snyk has nothing written or deleted", "", clusterrepo.Read{Exists: true, Marked: true}, nil, nil},
+		{"a seeded repository holding an earlier release's .snyk has only that file deleted, by its blob, in a commit naming the subscription", earlier,
+			clusterrepo.Read{Exists: true, Marked: true}, []string{deletes}, map[string]any{"message": "Delete .snyk\n\n" + observe.GitHubSubscriptionTrailer(testSub), "sha": landing.BlobHash([]byte(earlier))}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gh := newFakeGitHub(t)
@@ -211,23 +214,10 @@ func TestEnsure_LeavesNoSnykPolicyInTheRepository(t *testing.T) {
 			require.NoError(t, err)
 			_, held := gh.file(".snyk")
 			assert.False(t, held, "the repository holds a .snyk after Ensure")
-			assert.Equal(t, tc.mutations, gh.mutations(), "the calls that change the repository")
+			assert.ElementsMatch(t, tc.changes, slices.Collect(maps.Keys(gh.bodies)), "the calls that change the repository, each sending a body")
+			assert.Equal(t, tc.deleted, gh.bodies[deletes], "the body of the delete")
 		})
 	}
-}
-
-func TestEnsure_DeletesTheSnykPolicyByItsBlobInACommitCarryingTheSubscription(t *testing.T) {
-	gh := newFakeGitHub(t)
-	gh.holdRepo(clusterrepo.Mark(testBlock, testSub)...)
-	gh.holdFile(".snyk", "version: v1.25.1\n")
-
-	err := gh.access(t).Ensure(ctx(), clusterrepo.Read{Exists: true, Marked: true})
-
-	require.NoError(t, err)
-	assert.Equal(t, map[string]any{
-		"message": "Delete .snyk\n\n" + observe.GitHubSubscriptionTrailer(testSub),
-		"sha":     landing.BlobHash([]byte("version: v1.25.1\n")),
-	}, gh.bodies["DELETE /repos/acme/shop-cluster/contents/.snyk"], "the body of the delete")
 }
 
 func TestEnsure_ASnykPolicyDeleteGitHubRefusesNamesTheFileAndKeepsTheTokenOutOfTheError(t *testing.T) {

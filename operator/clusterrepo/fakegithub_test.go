@@ -161,40 +161,22 @@ func (gh *fakeGitHub) serveTopics(w http.ResponseWriter, r *http.Request) {
 // serveContents refuses a write over an existing file, or a delete, that does not name the file's sha, as GitHub does.
 func (gh *fakeGitHub) serveContents(w http.ResponseWriter, r *http.Request, file string) {
 	path := strings.Replace(file, "/contents/", "/", 1)
-	if r.Method == http.MethodDelete {
-		gh.deleteContents(w, gh.bodies[r.Method+" "+r.URL.Path], path)
-		return
-	}
-	if r.Method == http.MethodPut {
-		body := gh.bodies[r.Method+" "+r.URL.Path]
+	held, holds := gh.files[path]
+	body := gh.bodies[r.Method+" "+r.URL.Path]
+	switch {
+	case r.Method == http.MethodGet && holds:
+		_ = json.NewEncoder(w).Encode(map[string]string{"type": "file", "sha": landing.BlobHash([]byte(held.content))})
+	case r.Method == http.MethodGet, r.Method == http.MethodDelete && !holds:
+		w.WriteHeader(http.StatusNotFound)
+	case holds && body["sha"] != landing.BlobHash([]byte(held.content)):
+		w.WriteHeader(http.StatusConflict)
+	case r.Method == http.MethodDelete:
+		delete(gh.files, path)
+	default:
 		content, err := base64.StdEncoding.DecodeString(body["content"].(string))
 		require.NoError(gh.t, err, "the content of %s is base64", path)
-		if held, ok := gh.files[path]; ok && body["sha"] != landing.BlobHash([]byte(held.content)) {
-			w.WriteHeader(http.StatusConflict)
-			return
-		}
 		gh.files[path] = seededFile{content: string(content), message: body["message"].(string)}
 		w.WriteHeader(http.StatusCreated)
-		return
-	}
-	held, ok := gh.files[path]
-	if !ok {
-		w.WriteHeader(http.StatusNotFound)
-		return
-	}
-	_ = json.NewEncoder(w).Encode(map[string]string{"type": "file", "sha": landing.BlobHash([]byte(held.content))})
-}
-
-func (gh *fakeGitHub) deleteContents(w http.ResponseWriter, body map[string]any, path string) {
-	held, ok := gh.files[path]
-	switch {
-	case !ok:
-		w.WriteHeader(http.StatusNotFound)
-	case body["sha"] != landing.BlobHash([]byte(held.content)):
-		w.WriteHeader(http.StatusConflict)
-	default:
-		delete(gh.files, path)
-		_, _ = io.WriteString(w, `{"content":null}`)
 	}
 }
 
@@ -220,19 +202,6 @@ func (gh *fakeGitHub) madeCalls() []string {
 	gh.mu.Lock()
 	defer gh.mu.Unlock()
 	return append([]string(nil), gh.calls...)
-}
-
-// mutations are the calls made other than reads, in order.
-func (gh *fakeGitHub) mutations() []string {
-	gh.mu.Lock()
-	defer gh.mu.Unlock()
-	var changed []string
-	for _, call := range gh.calls {
-		if !strings.HasPrefix(call, http.MethodGet+" ") {
-			changed = append(changed, call)
-		}
-	}
-	return changed
 }
 
 func (gh *fakeGitHub) topics() []string {

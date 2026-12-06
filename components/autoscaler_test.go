@@ -455,6 +455,8 @@ func TestAutoscaler_TheRetirerRunsInTheAutoscalersPodWithItsTokenTheWorkerImageA
 	assert.Contains(t, container["env"], map[string]any{"name": "HCLOUD_TOKEN", "valueFrom": map[string]any{"secretKeyRef": map[string]any{
 		"name": components.AutoscalerSecret, "key": components.AutoscalerTokenItem}}}, "the retirer deletes a worker's server with the autoscaler's token")
 	assert.Equal(t, "4242", env["WORKER_IMAGE"], "the image each worker the autoscaler keeps boots")
+	assert.Equal(t, "4242", autoscalerClusterConfig(t, docs).ImagesForArch.Amd64,
+		"the autoscaler boots the image the retirer keeps by its ID, not the newest snapshot its label selects, which a rebuild changes first")
 	assert.Equal(t, "mitstack.dev/block=a-block,mitstack.dev/role=cloud-worker,mitstack.dev/subscription=sub_0123", env["SERVER_SELECTOR"],
 		"the labels of every Cloud worker of the cluster")
 	assert.Equal(t, valuesOf(podContainer(t, docs, "labeller"))["NODE_GROUPS"], env["NODE_GROUPS"], "the groups the labeller labels by")
@@ -510,20 +512,6 @@ func TestAutoscaler_TheRetirerIsToldNoWorkerImageWhileNoneStands(t *testing.T) {
 
 	assert.Contains(t, env, "WORKER_IMAGE")
 	assert.Empty(t, env["WORKER_IMAGE"], "with no worker image standing, no worker is on an earlier one")
-}
-
-func TestAutoscaler_AStandingWorkerImageIsTheOneImageTheAutoscalerBootsAndTheRetirerKeeps(t *testing.T) {
-	in := autoscalerInputs()
-	in.WorkerImage = 4242
-	_, manifests := autoscalerManifests(t, components.Default(), in)
-	docs := manifestDocs(t, manifests)
-
-	config := autoscalerClusterConfig(t, docs)
-
-	env := valuesOf(podContainer(t, docs, "retirer"))
-	assert.Equal(t, "4242", config.ImagesForArch.Amd64,
-		"the autoscaler boots the standing image by its ID, not the newest snapshot its label selects, which a rebuild changes first")
-	assert.Equal(t, config.ImagesForArch.Amd64, env["WORKER_IMAGE"], "the image the retirer keeps is the one the autoscaler boots")
 }
 
 func TestAutoscaler_RefusesAPoolItCannotRender(t *testing.T) {

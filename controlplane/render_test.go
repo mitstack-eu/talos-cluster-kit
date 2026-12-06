@@ -554,7 +554,7 @@ func TestGateway_MirrorsTheClustersImagesByDigestAndCopiesTheirManifestsOutOfThe
 	mirrored := mirroredImages(t, kit)
 	for _, repo := range []string{
 		"ghcr.io/cloudnative-pg/cloudnative-pg", "ghcr.io/cloudnative-pg/postgresql",
-		"ghcr.io/kyverno/kyverno", "ghcr.io/kyverno/kyvernopre", "ghcr.io/kyverno/background-controller",
+		"ghcr.io/kyverno/kyverno", "ghcr.io/kyverno/kyvernopre", "ghcr.io/mitstack-eu/talos-cluster-kit-kyverno-background-controller",
 		"docker.io/rancher/local-path-provisioner", "docker.io/library/busybox",
 		"docker.io/istio/pilot", "docker.io/istio/install-cni", "docker.io/istio/ztunnel",
 	} {

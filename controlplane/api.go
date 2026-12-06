@@ -302,6 +302,16 @@ func (a *hcloudAPI) CreateServers(ctx context.Context, specs ...ServerSpec) ([]S
 	return created, errors.Join(errs...)
 }
 
+// RefusedByHetzner is whether err holds Hetzner answering a call with a 4xx other than 429, which the same call meets again.
+func RefusedByHetzner(err error) bool {
+	var apiErr hcloud.Error
+	if !errors.As(err, &apiErr) || apiErr.Response() == nil || apiErr.Response().Response == nil {
+		return false
+	}
+	status := apiErr.Response().StatusCode
+	return status >= 400 && status < 500 && status != http.StatusTooManyRequests
+}
+
 // createServerError refuses a create Hetzner cannot place now, naming its reason, since a retry of the same call fails alike.
 func createServerError(spec ServerSpec, err error) error {
 	if hcloud.IsError(err, hcloud.ErrorCodeResourceUnavailable) || hcloud.IsError(err, hcloud.ErrorCodePlacementError) {

@@ -455,6 +455,8 @@ func TestAutoscaler_TheRetirerRunsInTheAutoscalersPodWithItsTokenTheWorkerImageA
 	assert.Contains(t, container["env"], map[string]any{"name": "HCLOUD_TOKEN", "valueFrom": map[string]any{"secretKeyRef": map[string]any{
 		"name": components.AutoscalerSecret, "key": components.AutoscalerTokenItem}}}, "the retirer deletes a worker's server with the autoscaler's token")
 	assert.Equal(t, "4242", env["WORKER_IMAGE"], "the image each worker the autoscaler keeps boots")
+	assert.Equal(t, "4242", autoscalerClusterConfig(t, docs).ImagesForArch.Amd64,
+		"the autoscaler boots the image the retirer keeps by its ID, not the newest snapshot its label selects, which a rebuild changes first")
 	assert.Equal(t, "mitstack.dev/block=a-block,mitstack.dev/role=cloud-worker,mitstack.dev/subscription=sub_0123", env["SERVER_SELECTOR"],
 		"the labels of every Cloud worker of the cluster")
 	assert.Equal(t, valuesOf(podContainer(t, docs, "labeller"))["NODE_GROUPS"], env["NODE_GROUPS"], "the groups the labeller labels by")

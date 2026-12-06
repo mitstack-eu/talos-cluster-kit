@@ -89,6 +89,10 @@ type Plane struct {
 	// Autoscaler gives the cluster the cluster autoscaler, which orders and deletes every Cloud worker of this pool by
 	// itself; nil leaves it off.
 	Autoscaler *components.AutoscalerPool
+	// WorkerImageApplied tells the plane that the cluster's autoscaler and retirer run on the worker image the pool
+	// boots, so an earlier worker image no server boots can be deleted; false keeps each earlier one, which the
+	// autoscaler may still order.
+	WorkerImageApplied bool
 	// GatewayEgressPorts are the TCP ports each gateway forwards to every outside address beside 443, as
 	// gateway.Inputs.EgressPorts; a change of the ports beyond 443 replaces each gateway at the next upgrade.
 	GatewayEgressPorts []int

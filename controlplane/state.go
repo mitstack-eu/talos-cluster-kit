@@ -93,7 +93,20 @@ func (st State) Server(r Role) (Server, bool) { return onlyOne(st.Servers[r]) }
 
 func (st State) Snapshot() (Snapshot, bool) { return onlyOne(st.Snapshots) }
 
-func (st State) WorkerSnapshot() (Snapshot, bool) { return onlyOne(st.WorkerSnapshots) }
+// WorkerSnapshot is the worker image the pool boots: the newest available, since a rebuild stands beside the image it
+// replaces until no worker boots that, or else the one image still imaging.
+func (st State) WorkerSnapshot() (Snapshot, bool) {
+	var newest Snapshot
+	for _, snap := range st.WorkerSnapshots {
+		if snap.Status == SnapshotAvailable && snap.ID > newest.ID {
+			newest = snap
+		}
+	}
+	if newest.ID != 0 {
+		return newest, true
+	}
+	return onlyOne(st.WorkerSnapshots)
+}
 
 // GatewayIn is the gateway Hetzner records in loc.
 func (st State) GatewayIn(loc string) (Server, bool) {
@@ -175,7 +188,19 @@ func (st State) Duplicates() []string {
 	add("network", IDs(st.Networks, func(n Network) int64 { return n.ID }))
 	add("firewall", IDs(st.Firewalls, func(f Firewall) int64 { return f.ID }))
 	add("snapshot", IDs(st.Snapshots, func(s Snapshot) int64 { return s.ID }))
-	add("worker image snapshot", IDs(st.WorkerSnapshots, func(s Snapshot) int64 { return s.ID }))
+	// Worker images of two configurations stand together while a rebuild replaces the earlier one.
+	byConfig := map[string][]int64{}
+	var configs []string
+	for _, snap := range st.WorkerSnapshots {
+		config := snap.Labels[KeyWorkerConfig]
+		if _, seen := byConfig[config]; !seen {
+			configs = append(configs, config)
+		}
+		byConfig[config] = append(byConfig[config], snap.ID)
+	}
+	for _, config := range configs {
+		add("worker image snapshot", byConfig[config])
+	}
 	for _, r := range []Role{RoleBuilder, RoleServing, RoleWorkerBuilder} {
 		add(string(r)+" server", IDs(st.Servers[r], ServerID))
 	}

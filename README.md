@@ -1207,6 +1207,21 @@ it starts once the gateway runs, beside the cluster's own builder. Its snapshot 
 and the plane deletes the worker builder once that snapshot is available.
 `Delete` removes the worker image with the rest.
 
+The worker builder and its snapshot also carry the label
+`mitstack.dev/worker-config`, which records what the image was built with.
+Its value is `Plane.WorkerFingerprint`, one digest over four things:
+
+- the worker configuration this kit release renders, with every key in it
+  masked
+- the worker profile, such as whether workers run CI jobs
+- the Talos system extensions a worker runs
+- the Talos image builder, the imager, this kit release pins
+
+Since the keys are masked, two clusters on one kit release give the same
+fingerprint, and only a change to what a worker runs changes it. An upgrade
+to a kit release with another fingerprint rebuilds the image, as
+[What the operator still does](#what-the-operator-still-does) explains.
+
 A block that installs a cluster hosting the platform sets `Plane.Hosting`. The
 section [How the hosting set reaches the builder](#how-the-hosting-set-reaches-the-builder)
 explains what changes.
@@ -7423,6 +7438,83 @@ otherwise acts on the pool only in these cases:
    retirer replaces the workers on the earlier image after that, one at a
    time, so a pool at its maximum keeps the Update inside its 90-minute
    settle budget.
+
+   The operator rebuilds the worker image when the pool's image carries a
+   `mitstack.dev/worker-config` fingerprint other than the one this kit
+   release renders, or carries none, as an image built before the label
+   existed does. The operator held the keys a worker joins the cluster with
+   only while it installed the cluster, and since then only the
+   control-plane nodes hold them. So the build runs inside the cluster,
+   through a Kubernetes Job the operator commits to `cluster/` in the cluster
+   repository, which Argo CD then applies, as
+   [How Argo CD reads the cluster repository](#how-argo-cd-reads-the-cluster-repository)
+   explains.
+
+   The operator commits that Job only once every node runs this kit
+   release's machine configuration and the Kubernetes release it pins, so
+   the worker is rendered from the configuration the control plane runs now.
+   The render refuses a control plane whose kubelet runs another Kubernetes
+   minor release than that pin, since the kit renders a worker only for the
+   minor release it pins.
+
+   The Job has two containers, so no one container holds both the cluster's
+   credentials and the Hetzner token. The first reads its node's
+   configuration through the Talos API, the node's own management API, and
+   writes the worker builder's user data to a volume held in memory, never on
+   disk. The second reads the autoscaler's Hetzner token from its Secret,
+   which a Role lets the Job read and no other Secret, and orders the builder
+   with that user data. The user data holds the worker's join keys, but the
+   second container never receives the Talos API credentials or the
+   cluster's CA keys. The plane then snapshots the builder the same way it
+   does at an install.
+
+   The second container picks the builder's server type and location when it
+   orders the builder, not when the operator commits the Job, since a type on
+   sale at the commit may be sold out minutes later. It takes the pool's type
+   with the smallest disk that Hetzner sells in one of the pool's locations at
+   that moment, because Hetzner boots a snapshot only on a type whose disk
+   holds it.
+
+   Once the new snapshot is available, the operator makes one commit to the
+   cluster repository that points both the autoscaler and the retirer at the
+   snapshot's Hetzner ID. The autoscaler reads that ID from its
+   `imagesForArch` setting. The retirer, which replaces each worker still
+   booted from another image, reads it from `WORKER_IMAGE`.
+
+   The earlier image is deleted only when two things hold. No server still
+   boots it, and Argo CD runs an autoscaler that names the new image. The
+   operator learns the second from the node report, a CronJob in the cluster
+   that posts what it reads to the platform, which
+   [What the node report carries](#what-the-node-report-carries) describes.
+   The newest report names the cluster repository commit that Argo CD last
+   applied to the autoscaler. The operator reads the autoscaler's file at
+   that commit and checks that it names the new image, so commits made to
+   the cluster repository since then do not hold the deletion back. The
+   deletion itself is made by the plane, the kit's code that keeps the
+   cluster's Hetzner servers and images, and `Plane.WorkerImageApplied`
+   hands it the operator's reading.
+
+   Argo CD runs a Job only when it creates it. So when a Job completed but
+   its builder is gone without an image, the operator removes the Job from
+   the cluster repository, and commits it again only once Argo CD has deleted
+   the one that ran from the cluster. The operator also builds no image
+   while an earlier image of this release's configuration still stands
+   beside the pool's, since the plane refuses a cluster holding two images of
+   one configuration as ambiguous. The build waits until the retirer has
+   replaced the workers that boot that earlier image and the plane has
+   deleted it.
+
+   The Job retries a failure that may pass, such as a Hetzner error of the
+   5xx kind, a rate limit or a lost connection, for most of its 15-minute
+   deadline. It fails at once only on a refusal that a retry would meet
+   again: a configuration the render refuses, or an order Hetzner answers
+   with a 4xx status other than 429. When every pool type is sold out in
+   every pool location, the Job orders nothing and is retried too.
+
+   A Job that fails refuses the Update with `worker-image-build-failed`. The
+   subscription stops with that error, which names the failure the Job's pod
+   left, until the cluster repository changes, and the pool keeps booting the
+   earlier image.
 2. **The status.** The status of a present cluster says "the autoscaler runs
    N Cloud workers, between `min` and `max`". N counts the nodes the newest
    report lists in the autoscaler's groups whose server Hetzner still lists,

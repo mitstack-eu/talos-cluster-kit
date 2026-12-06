@@ -66,7 +66,15 @@ func TestToolsDockerfile_LetsInAndCopiesEverySourceAndEmbeddedFileOfTheKitsPacka
 			assert.True(t, covered(copied, file), "the machine-config stage copies %s before it builds %s", file, build[1])
 		}
 	}
-	assert.Equal(t, 3, builds, "the stage builds machine-config, package-cache and process-list")
+	assert.Equal(t, 4, builds, "the stage builds machine-config, package-cache, process-list and worker-image")
+}
+
+func TestToolsDockerfile_BuildsWorkerImageInTheGoStageAndInstallsItOnThePath(t *testing.T) {
+	dockerfile, err := os.ReadFile("tools/Dockerfile")
+	require.NoError(t, err)
+
+	assert.Regexp(t, `(?m)^RUN .*go build .*-o /worker-image \./cmd/worker-image$`, string(dockerfile), "the golang stage builds worker-image from the kit's source")
+	assert.Regexp(t, `(?m)^COPY --from=machine-config /worker-image /usr/local/bin/worker-image$`, string(dockerfile), "the worker image Job runs worker-image by its name")
 }
 
 // kitFiles lists each Go source and embedded file of the kit's own packages that the package in dir imports, itself

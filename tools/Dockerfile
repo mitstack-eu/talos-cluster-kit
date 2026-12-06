@@ -17,7 +17,8 @@
 # components directory in. The image takes that directory from this stage once its Go source is deleted, so it carries
 # every manifest of it, the gateways serving a subset. The same stage builds package-cache, which runs the runner
 # services' Go and npm caches and sweeps the image cache's disk, and process-list, which writes each control-plane
-# component's command line from Talos's process list for the security scan's kube-bench.
+# component's command line from Talos's process list for the security scan's kube-bench, and worker-image, which renders
+# a Cloud pool's worker builder from a control-plane node's keys and orders it, so it takes the control plane's packages.
 FROM docker.io/library/golang:1.26.10-alpine@sha256:87c65a688975c0b1d4585d204874c45ca78354670e3a5f11368c5a492303d696 AS machine-config
 
 WORKDIR /src
@@ -36,6 +37,20 @@ COPY packagecache/ packagecache/
 RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -ldflags="-s -w" -o /package-cache ./cmd/package-cache
 COPY cmd/process-list/ cmd/process-list/
 RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -ldflags="-s -w" -o /process-list ./cmd/process-list
+COPY controlplane/ controlplane/
+COPY etcd/ etcd/
+COPY gateway/ gateway/
+COPY image/ image/
+COPY mirror/ mirror/
+COPY noderollout/ noderollout/
+COPY redundant/ redundant/
+COPY report/ report/
+COPY rollout/ rollout/
+COPY serve/ serve/
+COPY topology/ topology/
+COPY workerimage/ workerimage/
+COPY cmd/worker-image/ cmd/worker-image/
+RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -ldflags="-s -w" -o /worker-image ./cmd/worker-image
 RUN find components -name "*.go" -delete
 
 FROM docker.io/library/alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8
@@ -79,5 +94,6 @@ COPY --from=machine-config /src/components/ /usr/local/lib/mitstack/components/
 COPY --from=machine-config /machine-config /usr/local/bin/machine-config
 COPY --from=machine-config /package-cache /usr/local/bin/package-cache
 COPY --from=machine-config /process-list /usr/local/bin/process-list
+COPY --from=machine-config /worker-image /usr/local/bin/worker-image
 
 USER 65532:65532

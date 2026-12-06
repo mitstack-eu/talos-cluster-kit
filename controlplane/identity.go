@@ -26,6 +26,8 @@ const (
 	KeyGatewayList = "mitstack.dev/gateway-list"
 	// KeyPoweredOnAt is when the plane last powered a gateway back on, in Unix seconds, so it does so once an outage.
 	KeyPoweredOnAt = "mitstack.dev/powered-on-at"
+	// KeyWorkerConfig is the fingerprint of the worker configuration a worker builder and its image were built with.
+	KeyWorkerConfig = "mitstack.dev/worker-config"
 
 	// maxNameLength is the longest hostname label, which a Hetzner server name must be.
 	maxNameLength           = 63

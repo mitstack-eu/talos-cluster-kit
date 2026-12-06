@@ -17,7 +17,6 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/gateway"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/noderollout"
-	"github.com/mitstack-eu/talos-cluster-kit/tools"
 )
 
 const (
@@ -35,6 +34,8 @@ type installation struct {
 	gatewayCA                                               gateway.CA
 	cluster                                                 nodeconfig.Cluster
 	enrolmentDigest, issuerBucket, listMark                 string
+	// workerFingerprint names the worker configuration the worker builder builds, which its image carries.
+	workerFingerprint string
 }
 
 // renderedGateway keeps the issued certificate beside the user data, which holds it only as PEM, so the gateway's label
@@ -75,6 +76,9 @@ func (p Plane) install(ctx context.Context, s site) error {
 		spec, err := p.builderSpec(ctx, orderable, b.role, b.userData, s)
 		if err != nil {
 			return err
+		}
+		if b.role == RoleWorkerBuilder {
+			spec.Labels[KeyWorkerConfig] = inst.workerFingerprint
 		}
 		specs = append(specs, spec)
 	}
@@ -139,15 +143,20 @@ func (p Plane) builderTypes(ctx context.Context, orderable *OrderableTypes, r Ro
 	if err != nil {
 		return nil, err
 	}
+	return smallestDiskFirst(offered, p.Autoscaler.ServerTypes), nil
+}
+
+// smallestDiskFirst is types ordered by the disk listed gives each, with a type listed lacks last.
+func smallestDiskFirst(listed []ServerType, types []string) []string {
 	disk := func(name string) float64 {
-		if t, ok := TypeNamed(offered, name); ok {
+		if t, ok := TypeNamed(listed, name); ok {
 			return t.DiskGB
 		}
 		return math.Inf(1)
 	}
-	types := slices.Clone(p.Autoscaler.ServerTypes)
-	slices.SortStableFunc(types, func(a, b string) int { return cmp.Compare(disk(a), disk(b)) })
-	return types, nil
+	sorted := slices.Clone(types)
+	slices.SortStableFunc(sorted, func(a, b string) int { return cmp.Compare(disk(a), disk(b)) })
+	return sorted
 }
 
 // rollBackInstall deletes whatever servers a failed install made, whose keys are gone with this call, and takes the
@@ -273,15 +282,10 @@ func (p Plane) renderNodes(ctx context.Context, apiAddr netip.Addr, now time.Tim
 	if inst.builderUserData, err = builderUserData("builder", config, p.GatewayCA.Cert, fetch); err != nil {
 		return installation{}, components.Set{}, err
 	}
-	workerConfig, err := nodeconfig.RenderWorker(cluster, nodeconfig.Node{})
-	if err != nil {
+	if inst.workerBuilderUserData, err = p.WorkerBuild().userData(cluster); err != nil {
 		return installation{}, components.Set{}, err
 	}
-	var workerExtensions []string
-	if cluster.IsolatesJobs {
-		workerExtensions = append(workerExtensions, tools.Pin("TALOS_CRUN_EXTENSION"))
-	}
-	if inst.workerBuilderUserData, err = builderUserData("worker builder", workerConfig, p.GatewayCA.Cert, nil, workerExtensions...); err != nil {
+	if inst.workerFingerprint, err = p.WorkerFingerprint(); err != nil {
 		return installation{}, components.Set{}, err
 	}
 	return inst, set, nil

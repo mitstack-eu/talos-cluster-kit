@@ -271,7 +271,7 @@ func TestWorkerImage_TakesOutAJobWhoseBuilderIsGoneWithoutItsImageAndCommitsItAg
 	assert.NotEqual(t, old, workerImage(e), "the Job that ran again built the image")
 }
 
-func TestWorkerImage_KeepsTheEarlierImageUntilArgoCDHasAppliedMainsHeadToTheAutoscaler(t *testing.T) {
+func TestWorkerImage_KeepsTheEarlierImageUntilArgoCDHasAppliedAnAutoscalerNamingTheNewOne(t *testing.T) {
 	t.Parallel()
 	e := settledAutoscaled(t)
 	old := builtBy(e, renderedElsewhere)
@@ -293,6 +293,27 @@ func TestWorkerImage_KeepsTheEarlierImageUntilArgoCDHasAppliedMainsHeadToTheAuto
 	e.Now = e.Now.Add(time.Minute)
 	e.ReportNodes()
 	e.EnsureOrWait("a subscribe once Argo CD applied main's head to the autoscaler")
+	assert.NotContains(t, e.Cloud.Snapshots, old, "the earlier image once the autoscaler orders the new one")
+}
+
+func TestWorkerImage_DeletesTheEarlierImageOnceArgoCDAppliedAnAutoscalerNamingTheNewOneThoughMainMovedOnSince(t *testing.T) {
+	t.Parallel()
+	e := settledAutoscaled(t)
+	old := builtBy(e, renderedElsewhere)
+	worker := orderAsTheAutoscaler(e, e.Plane().Name("burst-cpx32-fsn1"), old)
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+	require.True(t, update(e, func() {}), "the Update: %s", e.Observe().StatusDetail)
+	applied := e.GitHub.Head(e.Repo())
+	e.GitHub.Plant(e.Repo(), "notes/a-later-commit.txt", "a commit Argo CD has not synced yet\n")
+	require.NotEqual(t, applied, e.GitHub.Head(e.Repo()), "main moved on")
+	e.AppRevision = map[string]string{rollout.ApplicationPrefix + components.AutoscalerName: applied}
+	delete(e.Cloud.Servers, worker.ID)
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+
+	e.EnsureOrWait("a subscribe once Argo CD applied an autoscaler naming the new image, behind main's head")
+
 	assert.NotContains(t, e.Cloud.Snapshots, old, "the earlier image once the autoscaler orders the new one")
 }
 

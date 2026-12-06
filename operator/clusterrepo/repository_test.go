@@ -4,11 +4,10 @@ package clusterrepo_test
 
 import (
 	"net/http"
-	"os"
-	"slices"
 	"strings"
 	"testing"
 
+	"github.com/mitstack-eu/block-kit/capabilities/github/landing"
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/stretchr/testify/assert"
@@ -183,46 +182,63 @@ func TestEnsure_SeedsOnlyTheFilesAMarkedRepositoryLacks(t *testing.T) {
 	assert.True(t, seeded, "the missing file is seeded")
 }
 
-func TestEnsure_KeepsTheKitsSnykPolicyByteForByteInTheRepository(t *testing.T) {
-	kits, err := os.ReadFile("../../.snyk")
-	require.NoError(t, err)
+func TestEnsure_LeavesNoSnykPolicyInTheRepository(t *testing.T) {
 	marked := clusterrepo.Read{Exists: true, Marked: true}
 	for _, tc := range []struct {
 		name, held string
 		read       clusterrepo.Read
-		writes     bool
+		mutations  []string
 	}{
-		{"a repository it creates is given the policy", "", clusterrepo.Read{}, true},
-		{"a marked repository with no policy is given it", "", marked, true},
-		{"a marked repository with an earlier policy has it replaced", "version: v1.25.1\n", marked, true},
-		{"a marked repository holding the policy is not written again", string(kits), marked, false},
+		{"a new cluster's repository is seeded with no .snyk", "", clusterrepo.Read{},
+			[]string{"POST /orgs/acme/repos", "PUT /repos/acme/shop-cluster/topics", "PUT /repos/acme/shop-cluster/contents/" + clusterrepo.SeedMarkerFile, "PUT /repos/acme/shop-cluster/contents/repository-credentials/README.md"}},
+		{"a seeded repository holding no .snyk has nothing written or deleted", "", marked, nil},
+		{"a seeded repository holding the .snyk an earlier release wrote has only that file deleted", "version: v1.25.1\n", marked,
+			[]string{"DELETE /repos/acme/shop-cluster/contents/.snyk"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gh := newFakeGitHub(t)
 			if tc.read.Exists {
 				gh.holdRepo(clusterrepo.Mark(testBlock, testSub)...)
+				gh.holdFile(clusterrepo.SeedMarkerFile, "the owner's own README")
+				gh.holdFile("repository-credentials/README.md", "the owner's own credentials note")
 			}
 			if tc.held != "" {
 				gh.holdFile(".snyk", tc.held)
 			}
 
-			require.NoError(t, gh.access(t).Ensure(ctx(), tc.read))
+			err := gh.access(t).Ensure(ctx(), tc.read)
 
-			file, _ := gh.file(".snyk")
-			assert.Equal(t, string(kits), file.content, "the repository's .snyk")
-			assert.Equal(t, tc.writes, slices.Contains(gh.madeCalls(), "PUT /repos/acme/shop-cluster/contents/.snyk"), "whether .snyk is written")
+			require.NoError(t, err)
+			_, held := gh.file(".snyk")
+			assert.False(t, held, "the repository holds a .snyk after Ensure")
+			assert.Equal(t, tc.mutations, gh.mutations(), "the calls that change the repository")
 		})
 	}
 }
 
-func TestEnsure_ASnykPolicyGitHubRefusesNamesTheFileAndKeepsTheTokenOutOfTheError(t *testing.T) {
+func TestEnsure_DeletesTheSnykPolicyByItsBlobInACommitCarryingTheSubscription(t *testing.T) {
 	gh := newFakeGitHub(t)
 	gh.holdRepo(clusterrepo.Mark(testBlock, testSub)...)
-	gh.answerWith("PUT /repos/acme/shop-cluster/contents/.snyk", http.StatusConflict, `{"message":"sha does not match","token":"`+testToken+`"}`)
+	gh.holdFile(".snyk", "version: v1.25.1\n")
 
 	err := gh.access(t).Ensure(ctx(), clusterrepo.Read{Exists: true, Marked: true})
 
-	require.ErrorContains(t, err, "writing .snyk in the cluster repository acme/shop-cluster: github returned 409")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{
+		"message": "Delete .snyk\n\n" + observe.GitHubSubscriptionTrailer(testSub),
+		"sha":     landing.BlobHash([]byte("version: v1.25.1\n")),
+	}, gh.bodies["DELETE /repos/acme/shop-cluster/contents/.snyk"], "the body of the delete")
+}
+
+func TestEnsure_ASnykPolicyDeleteGitHubRefusesNamesTheFileAndKeepsTheTokenOutOfTheError(t *testing.T) {
+	gh := newFakeGitHub(t)
+	gh.holdRepo(clusterrepo.Mark(testBlock, testSub)...)
+	gh.holdFile(".snyk", "version: v1.25.1\n")
+	gh.answerWith("DELETE /repos/acme/shop-cluster/contents/.snyk", http.StatusConflict, `{"message":"sha does not match","token":"`+testToken+`"}`)
+
+	err := gh.access(t).Ensure(ctx(), clusterrepo.Read{Exists: true, Marked: true})
+
+	require.ErrorContains(t, err, "deleting .snyk in the cluster repository acme/shop-cluster: github returned 409")
 	assert.NotContains(t, err.Error(), testToken, "the error carries no token")
 }
 

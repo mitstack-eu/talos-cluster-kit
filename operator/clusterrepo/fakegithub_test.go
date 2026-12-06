@@ -158,9 +158,13 @@ func (gh *fakeGitHub) serveTopics(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string][]string{"names": gh.repos[testRepo]})
 }
 
-// serveContents refuses a write over an existing file that does not name its sha, as GitHub does.
+// serveContents refuses a write over an existing file, or a delete, that does not name the file's sha, as GitHub does.
 func (gh *fakeGitHub) serveContents(w http.ResponseWriter, r *http.Request, file string) {
 	path := strings.Replace(file, "/contents/", "/", 1)
+	if r.Method == http.MethodDelete {
+		gh.deleteContents(w, gh.bodies[r.Method+" "+r.URL.Path], path)
+		return
+	}
 	if r.Method == http.MethodPut {
 		body := gh.bodies[r.Method+" "+r.URL.Path]
 		content, err := base64.StdEncoding.DecodeString(body["content"].(string))
@@ -179,6 +183,19 @@ func (gh *fakeGitHub) serveContents(w http.ResponseWriter, r *http.Request, file
 		return
 	}
 	_ = json.NewEncoder(w).Encode(map[string]string{"type": "file", "sha": landing.BlobHash([]byte(held.content))})
+}
+
+func (gh *fakeGitHub) deleteContents(w http.ResponseWriter, body map[string]any, path string) {
+	held, ok := gh.files[path]
+	switch {
+	case !ok:
+		w.WriteHeader(http.StatusNotFound)
+	case body["sha"] != landing.BlobHash([]byte(held.content)):
+		w.WriteHeader(http.StatusConflict)
+	default:
+		delete(gh.files, path)
+		_, _ = io.WriteString(w, `{"content":null}`)
+	}
 }
 
 func (gh *fakeGitHub) holdRepo(topics ...string) {
@@ -203,6 +220,19 @@ func (gh *fakeGitHub) madeCalls() []string {
 	gh.mu.Lock()
 	defer gh.mu.Unlock()
 	return append([]string(nil), gh.calls...)
+}
+
+// mutations are the calls made other than reads, in order.
+func (gh *fakeGitHub) mutations() []string {
+	gh.mu.Lock()
+	defer gh.mu.Unlock()
+	var changed []string
+	for _, call := range gh.calls {
+		if !strings.HasPrefix(call, http.MethodGet+" ") {
+			changed = append(changed, call)
+		}
+	}
+	return changed
 }
 
 func (gh *fakeGitHub) topics() []string {

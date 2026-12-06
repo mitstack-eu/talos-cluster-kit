@@ -143,9 +143,8 @@ func (c *Cluster) readable(app map[string]any) bool {
 	return !rooted || Field(c.t, app, "spec", "source", "repoURL") == Field(c.t, root, "spec", "source", "repoURL")
 }
 
-// sync runs app's sync as Argo CD does: each step in turn, a step's objects applied before its hooks run, and the next
-// step only once every hook before it succeeded. A hook that fails ends the sync there, pruning nothing; once every step
-// succeeded, the sync prunes what app applied before and no longer states.
+// sync runs app's steps as Argo CD does, starting each only once every hook before it succeeded, so a failed hook ends
+// the sync before it prunes anything.
 func (c *Cluster) sync(app, path string) {
 	c.steps[app] = nil
 	delete(c.failed, app)
@@ -176,8 +175,8 @@ func (c *Cluster) sync(app, path string) {
 	c.applied[app] = applied
 }
 
-// Argo CD's sync phases in the order a sync runs them. An object that is no hook applies in the Sync phase, and a hook
-// of any other phase, such as SyncFail or Skip, never runs in a sync that succeeds.
+// syncPhases are Argo CD's phases in the order a sync runs them, leaving out SyncFail and Skip, whose hooks never run in
+// a sync that succeeds.
 var syncPhases = []string{"PreSync", "Sync", "PostSync"}
 
 const (
@@ -264,10 +263,8 @@ func deletePolicies(hook map[string]any) map[string]bool {
 	return policies
 }
 
-// runHook runs the hook doc states under ref for app, and says why it failed, or nothing once it succeeded. Under
-// BeforeHookCreation it first deletes the hook an earlier sync left; without that policy, a hook left there stands for
-// this run too, as Argo CD reads the hook it finds rather than create it again. HookSucceeded and HookFailed delete the
-// hook once it succeeded or failed.
+// runHook says why the hook failed, or nothing, and reads a hook an earlier sync left as this run unless
+// BeforeHookCreation deletes it first, since Argo CD never creates a hook it finds.
 func (c *Cluster) runHook(app string, ref ObjectRef, doc map[string]any) string {
 	policies := deletePolicies(doc)
 	if _, left := c.objects[ref]; left && !policies[beforeHookCreation] {

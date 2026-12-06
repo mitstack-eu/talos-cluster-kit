@@ -5,7 +5,6 @@ package clusterrepo
 import (
 	"bytes"
 	"context"
-	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -20,7 +19,6 @@ import (
 	"time"
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
-	"github.com/mitstack-eu/block-kit/capabilities/github/landing"
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/safe"
@@ -33,13 +31,9 @@ const (
 	maxGitHubAnswerBytes = 64 << 10
 	defaultGitHubAPI     = "https://" + ghapi.APIGitHubHost
 	SeedMarkerFile       = "cluster/README.md"
-	snykPolicyFile       = ".snyk"
+	// snykPolicyFile is a scanner policy the operator owns at the repository's root, which no tool reads.
+	snykPolicyFile = ".snyk"
 )
-
-// snykPolicy is a copy of the kit's own .snyk, since an embed reaches no file above its package.
-//
-//go:embed .snyk
-var snykPolicy []byte
 
 // seedFiles open the two directories the cluster's Argo CD Applications sync, so each syncs from its first commit.
 var seedFiles = map[string]string{
@@ -169,7 +163,7 @@ func (a *Access) RefuseUnmarked(read Read) error {
 }
 
 // Ensure creates and marks the cluster repository only when none exists, since the caller has already refused an
-// unmarked one, seeds whatever of the seed is missing and keeps .snyk the kit's own.
+// unmarked one, seeds whatever of the seed is missing and deletes a .snyk it holds.
 func (a *Access) Ensure(ctx context.Context, read Read) error {
 	if !read.Exists {
 		if err := a.create(ctx); err != nil {
@@ -182,7 +176,7 @@ func (a *Access) Ensure(ctx context.Context, read Read) error {
 	if err := a.seed(ctx, seedFiles); err != nil {
 		return err
 	}
-	return a.keepSnykPolicy(ctx)
+	return a.removeSnykPolicy(ctx)
 }
 
 func (a *Access) readTopics(ctx context.Context) ([]string, bool, error) {
@@ -279,23 +273,33 @@ func (a *Access) seedFile(ctx context.Context, path, content string) error {
 	return a.write(ctx, fileWrite{path: path, subject: "Seed " + path, content: []byte(content)})
 }
 
-// keepSnykPolicy rewrites a .snyk that differs, so a scan of the repository skips what this kit release skips.
-func (a *Access) keepSnykPolicy(ctx context.Context) error {
+func (a *Access) removeSnykPolicy(ctx context.Context) error {
 	what := snykPolicyFile + " in " + a.Repo.FullName()
 	raw, found, err := a.GetIfFound(ctx, a.contentsPath(snykPolicyFile), what)
-	if err != nil {
+	if err != nil || !found {
 		return err
 	}
 	var held struct{ SHA string }
-	if found {
-		if err := json.Unmarshal(raw, &held); err != nil {
-			return fmt.Errorf("reading %s: %w", what, err)
-		}
+	if err := json.Unmarshal(raw, &held); err != nil {
+		return fmt.Errorf("reading %s: %w", what, err)
 	}
-	if held.SHA == landing.BlobHash(snykPolicy) {
-		return nil
+	return a.deleteFile(ctx, snykPolicyFile, held.SHA)
+}
+
+// deleteFile names the blob it deletes, so GitHub refuses the delete when the file changed after it was read.
+func (a *Access) deleteFile(ctx context.Context, path, heldSHA string) error {
+	status, raw, err := a.Call(ctx, http.MethodDelete, a.contentsPath(path), map[string]any{
+		"message": "Delete " + path + "\n\n" + observe.GitHubSubscriptionTrailer(a.subID),
+		"sha":     heldSHA,
+	})
+	if err != nil {
+		return err
 	}
-	return a.write(ctx, fileWrite{path: snykPolicyFile, subject: "Write the kit's " + snykPolicyFile, content: snykPolicy, heldSHA: held.SHA})
+	if status != http.StatusOK {
+		return fmt.Errorf("deleting %s in the cluster repository %s: github returned %d: %s",
+			path, a.Repo.FullName(), status, safe.LogSafe(string(raw), a.Client.Token))
+	}
+	return nil
 }
 
 func (a *Access) contentsPath(path string) string {

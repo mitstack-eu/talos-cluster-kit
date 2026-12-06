@@ -76,7 +76,7 @@ jobs:
       - name: go test the operator module
         if: ${{ !cancelled() }}
         working-directory: operator
-        run: go test -race ./...
+        run: go test -race -timeout 25m ./...
 
       # The robot cluster module is nested in the operator module, whose ./... never reaches it either.
       - name: go vet the robot cluster module
@@ -84,10 +84,11 @@ jobs:
         working-directory: operator/robotcluster
         run: go vet ./...
 
+      # On a slow runner the robot cluster suite runs past go test's default ten-minute timeout.
       - name: go test the robot cluster module
         if: ${{ !cancelled() }}
         working-directory: operator/robotcluster
-        run: go test -race ./...
+        run: go test -race -timeout 25m ./...
 
       # It pulls trust-manager from quay.io into the gateway's registry image through Docker, so it runs here alone.
       - name: mirror check

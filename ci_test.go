@@ -196,7 +196,7 @@ func ciJobSteps(t *testing.T, job string) []ciStep {
 func TestCI_TestJobVetsAndTestsTheOperatorModule(t *testing.T) {
 	steps := ciJobSteps(t, "test")
 
-	for _, run := range []string{"go vet ./...", "go test -race ./..."} {
+	for _, run := range []string{"go vet ./...", "go test -race -timeout 25m ./..."} {
 		at := slices.IndexFunc(steps, func(s ciStep) bool { return s.Run == run && s.WorkingDirectory == "operator" })
 
 		require.GreaterOrEqual(t, at, 0, "the test job runs `%s` in the operator module", run)
@@ -220,7 +220,7 @@ func TestCI_ReleaseTagsTheOperatorModuleAtTheKitsReleaseCommit(t *testing.T) {
 func TestCI_TestJobVetsAndTestsTheRobotClusterModule(t *testing.T) {
 	steps := ciJobSteps(t, "test")
 
-	for _, run := range []string{"go vet ./...", "go test -race ./..."} {
+	for _, run := range []string{"go vet ./...", "go test -race -timeout 25m ./..."} {
 		at := slices.IndexFunc(steps, func(s ciStep) bool { return s.Run == run && s.WorkingDirectory == "operator/robotcluster" })
 
 		require.GreaterOrEqual(t, at, 0, "the test job runs `%s` in the robot cluster module", run)

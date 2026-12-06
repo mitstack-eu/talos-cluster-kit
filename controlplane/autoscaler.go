@@ -54,8 +54,8 @@ func (p Plane) autoscaler(set components.Set, st State) (components.Set, []compo
 	}, toolsImage())
 }
 
-// steadyMembers stands for the autoscaler's steady members, in the locations its groups spread them over, so a
-// release spreads the kit's pods over the pool the autoscaler keeps at least, however far it has grown.
+// steadyMembers stands for the autoscaler's steady members spread evenly over the locations, as balancing spreads
+// them while the first type has stock, so a release spreads the kit's pods over the pool the autoscaler keeps at least.
 func (p Plane) steadyMembers() []Server {
 	pool := p.Autoscaler
 	members := make([]Server, pool.Min)

@@ -7151,30 +7151,41 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
    `<prefix>-steady-<type>-<location>`, of 0 to `cloudPoolMax` servers. When
    `cloudPoolMax` is above `cloudPoolMin`, each server type and location also
    gets a burst group, `<prefix>-burst-<type>-<location>`, of up to
-   `cloudPoolMax` less `cloudPoolMin`. A burst group's workers carry the
+   `cloudPoolMax` less `cloudPoolMin`. The prefix is the app name and the
+   start of the subscription id, with the app name cut so the longest group still leaves
+   Hetzner room for a server name. Since talos-cluster-kit v0.201.0 the
+   longest group is a steady one, one character longer than a burst one,
+   so an app name at that limit loses one more character and its groups
+   and servers take new names once. A burst group's workers carry the
    burst label, `mitstack.dev/burst`, and a steady group's carry
    `mitstack.dev/steady`, set to their server type. The priority expander,
    which picks the group to grow from a ranked list, ranks every burst group
    above every steady group, and within each kind ranks the groups by the
-   pool's order of server types, then of locations. The balancing flag then
-   spreads one order for steady members over every steady group of the same
-   server type that the autoscaler has not paused, so they spread over that
-   type's locations. It balances no burst group, since a burst worker
-   carries no steady label.
-3. The pool keeps `cloudPoolMin` steady members through anchors. An anchor
-   is a pod that does nothing but hold its place. The Deployment
-   `mitstack-steady/steady-anchor` runs one anchor for each of
-   `cloudPoolMin` steady members. Each anchor takes only a worker with the
-   steady label and without the burst label, and never a worker another
-   anchor holds. An anchor with no such worker waits, and the autoscaler
-   orders a server for it from the highest ranked steady group that can
-   take it. When Hetzner refuses that order, for instance because the type
-   is out of stock, the autoscaler pauses that group and orders from the
-   next one. Steady members therefore fall back through every type and
-   location in the pool's order. The anchors run at the default priority,
-   since the autoscaler orders nothing for a pod below priority -10. Their
-   `safe-to-evict: "false"` annotation keeps the autoscaler from removing a
-   steady member it holds.
+   pool's order of server types, then of locations. After Hetzner refuses an
+   order from a group, the autoscaler pauses that group for a while. The
+   balancing flag splits one order for steady workers over every steady
+   group of the same server type that is not paused, so a type's steady
+   workers spread over its locations. Burst groups are never balanced, since
+   a burst worker carries no steady label.
+3. A steady member is a worker from a steady group, which the pool keeps
+   whatever the load. The pool keeps `cloudPoolMin` of them through anchors.
+   An anchor is a pod that does nothing but hold its place on a worker. The
+   Deployment `mitstack-steady/steady-anchor` runs `cloudPoolMin` anchors.
+   An anchor runs only on a worker with the steady label and without the
+   burst label, and never beside another anchor. The autoscaler orders a
+   server whenever a pod waits because no worker can take it. An anchor
+   with no free steady worker therefore makes it order one, from the highest
+   ranked steady group whose workers the anchor could run on. When Hetzner
+   refuses that order, for instance because the type is out of stock, the
+   autoscaler pauses that group and orders from the next one. Steady members
+   therefore fall back through every type and location in the pool's order.
+   The autoscaler orders no server for a pod whose pod priority, the number
+   Kubernetes ranks waiting pods by, is below -10. The anchors therefore keep
+   the default priority of 0. Their `safe-to-evict: "false"` annotation keeps
+   the autoscaler from removing a worker an anchor runs on.
+   The kit places its own pods over the locations as though the steady
+   members spread evenly over them. That holds while the first type has
+   stock, and a fallback to another type can leave them in fewer locations.
 4. Every server the autoscaler orders boots the cluster's worker snapshot,
    found by its labels, with empty user data, and joins the cluster's network
    and firewall. The snapshot already holds the worker's machine
@@ -7213,9 +7224,11 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
    gone, once that node reads not Ready. It wakes on each change to the
    nodes, so it reads Hetzner only when the cluster changes.
 7. Before it retires a worker without the burst label, the retirer releases
-   that worker's anchor, so the anchors' Deployment starts a new anchor,
-   which orders a replacement steady member. It does so by relabelling the
-   anchor. It then counts the other Cloud workers without the burst label
+   that worker's anchor by setting the anchor's label to `released`. The
+   anchors' Deployment counts only the pods whose label reads `held`, so it
+   counts one anchor fewer and starts a new one. The new anchor waits for a
+   free steady worker, which makes the autoscaler order a replacement. The
+   retirer then counts the other Cloud workers without the burst label
    that are Ready, schedulable and free of a `NoSchedule` or `NoExecute`
    taint. While fewer than `cloudPoolMin` are, the worker stays, and the
    retirer uncordons it if an earlier run cordoned it. It counts again once
@@ -7226,7 +7239,8 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
    server.
    A pool of a set size, whose `cloudPoolMin` equals `cloudPoolMax`, has no
    room for a replacement, so its old steady members stay until the pool
-   size changes.
+   size changes. The retirer takes the old workers in one order, so while
+   the first must stay, the ones after it wait too.
 8. The autoscaler, the labeller and the retirer read the token from the Secret
    `kube-system/cluster-autoscaler-hcloud`, which a Role lets their one
    service account alone read.

@@ -45,7 +45,9 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/serve"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 	"github.com/mitstack-eu/talos-cluster-kit/tools"
+	"github.com/mitstack-eu/talos-cluster-kit/workerimage"
 	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v4"
 )
 
 const (
@@ -114,6 +116,8 @@ type Env struct {
 	// RolloutPastDeadline fails each rollout Job as Kubernetes fails one active past its deadline, which leaves no
 	// failed pod's message and changes no node.
 	RolloutPastDeadline bool
+	// WorkerImageRefuses is the message the worker image Job's failed pod leaves as it orders no builder.
+	WorkerImageRefuses string
 	// NoTalosSecrets keeps the Talos secrets CronJobs of a cluster that hosts the platform from committing their file.
 	NoTalosSecrets bool
 	// Sealed names the OpenBao member, of openbao-0 to openbao-2, each later report of a cluster that hosts the platform
@@ -139,6 +143,8 @@ type Env struct {
 	// as Argo CD creates it.
 	booted   map[int64]bool
 	jobsHeld map[string]bool
+	// workerImageJobs holds each worker image Job Argo CD holds, true once it has run.
+	workerImageJobs map[string]bool
 	// nodesRemoved holds each node whose Node object a Cloud worker's removal Job deleted, which no report lists again.
 	nodesRemoved map[string]bool
 	// workerZone is the location of the dedicated server the install adopted.
@@ -385,6 +391,7 @@ func (e *Env) syncArgo() {
 		}
 	}
 	e.jobsHeld = held
+	e.runWorkerImageJobs(files)
 	for path, content := range files {
 		if !pools.IsRemovalPath(path) || !strings.Contains(path, "remove-node") {
 			continue
@@ -402,6 +409,79 @@ func (e *Env) syncArgo() {
 			}
 		}
 	}
+}
+
+// runWorkerImageJobs runs each worker image Job Argo CD holds once, as Argo CD creates it: it reads the control plane's
+// configuration, renders the builder's user data and orders the builder, as the Job's containers do, unless
+// WorkerImageRefuses fails it.
+func (e *Env) runWorkerImageJobs(files map[string][]byte) {
+	held := map[string]bool{}
+	for path, content := range files {
+		if !workerimage.IsPath(path) || content == nil {
+			continue
+		}
+		docs := testutil.Documents(e.T, content)
+		name := testutil.Field(e.T, testutil.Kind(docs, "Job")[0], "metadata", "name").(string)
+		if e.Argo.Object(testutil.ObjectRef{Group: "batch", Kind: "Job", Namespace: nodeconfig.TalosAPINamespace, Name: name}) == nil {
+			continue
+		}
+		held[name] = e.workerImageJobs[name]
+		if held[name] || e.WorkerImageRefuses != "" {
+			continue
+		}
+		pod := testutil.Field(e.T, testutil.Kind(docs, "Job")[0], "spec", "template", "spec").(map[string]any)
+		render, create := containerEnv(pod, "initContainers"), containerEnv(pod, "containers")
+		userData, err := workerimage.Render(e.controlPlaneConfiguration(), render["RELEASE"], render["PROFILE"])
+		require.NoError(e.T, err, "the worker image Job's render")
+		_, err = workerimage.Create(context.Background(), e.Cloud, create["ORDER"], userData)
+		require.NoError(e.T, err, "the worker image Job's create")
+		held[name] = true
+	}
+	e.workerImageJobs = held
+}
+
+// containerEnv is each environment variable set by value of the first container of list in pod, by its name.
+func containerEnv(pod map[string]any, list string) map[string]string {
+	env := map[string]string{}
+	containers, _ := pod[list].([]any)
+	if len(containers) == 0 {
+		return env
+	}
+	entries, _ := containers[0].(map[string]any)["env"].([]any)
+	for _, v := range entries {
+		entry := v.(map[string]any)
+		if value, ok := entry["value"].(string); ok {
+			env[entry["name"].(string)] = value
+		}
+	}
+	return env
+}
+
+// controlPlaneConfiguration is the configuration the control-plane nodes run, which the cluster's builder was given.
+func (e *Env) controlPlaneConfiguration() []byte {
+	e.T.Helper()
+	var userData struct {
+		WriteFiles []struct {
+			Path     string `yaml:"path"`
+			Content  string `yaml:"content"`
+			Encoding string `yaml:"encoding"`
+		} `yaml:"write_files"`
+	}
+	require.NoError(e.T, yaml.Unmarshal([]byte(e.Cloud.SpecFor(e.T, controlplane.RoleBuilder).UserData), &userData))
+	for _, f := range userData.WriteFiles {
+		if f.Path != controlplane.BuilderConfigPath {
+			continue
+		}
+		zipped, err := base64.StdEncoding.DecodeString(f.Content)
+		require.NoError(e.T, err, "the base64 of the builder's configuration")
+		r, err := gzip.NewReader(bytes.NewReader(zipped))
+		require.NoError(e.T, err, "the gzip of the builder's configuration")
+		config, err := io.ReadAll(r)
+		require.NoError(e.T, err, "the gzip of the builder's configuration")
+		return config
+	}
+	require.FailNow(e.T, "the builder's user data holds no machine configuration")
+	return nil
 }
 
 // zones is the running nodes of each zone, by the location of the server each runs on, the Robot worker once installed.
@@ -586,10 +666,26 @@ func (e *Env) Report() map[string]any {
 			})
 		}
 	}
+	if e.WorkerImageRefuses != "" && len(e.workerImageJobs) > 0 {
+		node := e.ByRole(controlplane.RoleNode)[0].Name
+		pods = slices.Clone(pods)
+		for _, job := range slices.Sorted(maps.Keys(e.workerImageJobs)) {
+			pods = append(pods, map[string]any{
+				"namespace": nodeconfig.TalosAPINamespace, "name": job + "-w4p9x", "node": node,
+				"phase": "Failed", "containers": []map[string]any{{"message": e.WorkerImageRefuses}},
+			})
+		}
+	}
 	if pods != nil {
 		report["pods"] = pods
 	}
 	return report
+}
+
+// isWorkerImageJob is whether Argo CD holds the worker image Job called name.
+func (e *Env) isWorkerImageJob(name string) bool {
+	_, held := e.workerImageJobs[name]
+	return held
 }
 
 // SendReport adds report to the node reports the cluster reads, received now.
@@ -662,6 +758,10 @@ func (e *Env) argoCD() (json.RawMessage, error) {
 				object["health"] = report.JobCompleted
 			}
 			if name, _ := object["name"].(string); object["kind"] == "Job" && e.RolloutRefuses != "" && e.jobsHeld[name] {
+				object["health"] = report.JobFailed
+				object["message"] = "Job has reached the specified backoff limit"
+			}
+			if name, _ := object["name"].(string); object["kind"] == "Job" && e.WorkerImageRefuses != "" && e.isWorkerImageJob(name) {
 				object["health"] = report.JobFailed
 				object["message"] = "Job has reached the specified backoff limit"
 			}

@@ -13,7 +13,6 @@ import (
 )
 
 const (
-	BuilderConfigPath        = builderConfigPath
 	BuilderScriptPath        = builderScriptPath
 	BootstrapTalosconfigPath = bootstrapTalosconfigPath
 	BootstrapUnit            = bootstrapUnit

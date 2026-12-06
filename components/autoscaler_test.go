@@ -512,6 +512,20 @@ func TestAutoscaler_TheRetirerIsToldNoWorkerImageWhileNoneStands(t *testing.T) {
 	assert.Empty(t, env["WORKER_IMAGE"], "with no worker image standing, no worker is on an earlier one")
 }
 
+func TestAutoscaler_AStandingWorkerImageIsTheOneImageTheAutoscalerBootsAndTheRetirerKeeps(t *testing.T) {
+	in := autoscalerInputs()
+	in.WorkerImage = 4242
+	_, manifests := autoscalerManifests(t, components.Default(), in)
+	docs := manifestDocs(t, manifests)
+
+	config := autoscalerClusterConfig(t, docs)
+
+	env := valuesOf(podContainer(t, docs, "retirer"))
+	assert.Equal(t, "4242", config.ImagesForArch.Amd64,
+		"the autoscaler boots the standing image by its ID, not the newest snapshot its label selects, which a rebuild changes first")
+	assert.Equal(t, config.ImagesForArch.Amd64, env["WORKER_IMAGE"], "the image the retirer keeps is the one the autoscaler boots")
+}
+
 func TestAutoscaler_RefusesAPoolItCannotRender(t *testing.T) {
 	cases := []struct {
 		name   string

@@ -1427,3 +1427,153 @@ func TestRender_GivesEachWorkerOfAClusterThatIsolatesJobsTheUserNamespacesAndThe
 		})
 	}
 }
+
+func TestWorkerCluster_GivesAWorkerOfEachProfileTheConfigurationAnInstallRendersFromTheControlPlanesRunningConfiguration(t *testing.T) {
+	cases := []struct {
+		name      string
+		locations int
+		profile   nodeconfig.WorkerProfile
+	}{
+		{"a worker of a cluster that runs no CI job", 1, nodeconfig.WorkerProfile{}},
+		{"a worker of a cluster that runs CI jobs", 1, nodeconfig.WorkerProfile{RunsCIJobs: true}},
+		{"a worker of a cluster that runs each CI job in its own user namespace", 1, nodeconfig.WorkerProfile{RunsCIJobs: true, IsolatesJobs: true}},
+		{"a worker the cluster's autoscaler orders", 1, nodeconfig.WorkerProfile{Autoscaled: true}},
+		{"an autoscaled worker of three locations that keep apps off the control plane", 3,
+			nodeconfig.WorkerProfile{RunsCIJobs: true, Autoscaled: true, AppsOnWorkers: true}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			installed := testutil.NewCluster(t, testutil.WithLocations(tc.locations))
+			installed.RunsCIJobs, installed.IsolatesJobs = tc.profile.RunsCIJobs, tc.profile.IsolatesJobs
+			installed.Autoscaled, installed.AppsOnWorkers = tc.profile.Autoscaled, tc.profile.AppsOnWorkers
+			controlPlane, err := nodeconfig.Render(installed, nodeconfig.Node{})
+			require.NoError(t, err)
+			installed.Release = release
+			want, err := nodeconfig.RenderWorker(installed, nodeconfig.Node{})
+			require.NoError(t, err)
+
+			cluster, err := nodeconfig.WorkerCluster(controlPlane, tc.profile, release)
+			require.NoError(t, err)
+			got, err := nodeconfig.RenderWorker(cluster, nodeconfig.Node{})
+
+			require.NoError(t, err)
+			assert.Equal(t, testutil.Documents(t, want), testutil.Documents(t, got))
+			assert.Equal(t, tc.profile, cluster.WorkerProfile(), "the profile of the cluster read back")
+		})
+	}
+}
+
+func TestWorkerCluster_RefusesAControlPlaneConfigurationLackingAKeyOrIdentityFieldNamingItAndFillsNoneIn(t *testing.T) {
+	controlPlane, err := nodeconfig.Render(testutil.NewCluster(t), nodeconfig.Node{})
+	require.NoError(t, err)
+	// without deletes the field at path of the document of kind, the v1alpha1 document when kind is empty.
+	without := func(kind string, path ...string) []byte {
+		return editDocuments(t, controlPlane, func(doc map[string]any) {
+			if docKind, _ := doc["kind"].(string); docKind != kind || kind == "" && doc["version"] != "v1alpha1" {
+				return
+			}
+			node := doc
+			for _, field := range path[:len(path)-1] {
+				node = node[field].(map[string]any)
+			}
+			delete(node, path[len(path)-1])
+		})
+	}
+	dropped := func(kind string) []byte {
+		return editDocuments(t, controlPlane, func(doc map[string]any) {
+			if doc["kind"] == kind {
+				clear(doc)
+			}
+		})
+	}
+	cases := []struct {
+		name     string
+		running  []byte
+		wantText string
+	}{
+		{"no machine token", without("", "machine", "token"), "machine token"},
+		{"no Talos API CA", without("", "machine", "ca"), "Talos API CA"},
+		{"no bootstrap token", without("", "cluster", "token"), "bootstrap token"},
+		{"no Kubernetes API server CA", dropped("KubeAPIServerCAConfig"), "Kubernetes API server CA"},
+		{"no discovery identity", dropped("DiscoveryIdentityConfig"), "discovery identity"},
+		{"no cluster name", without("KubeClusterConfig", "clusterName"), "cluster name"},
+		{"no subscription label", without("KubeNodeConfig", "labels", nodeconfig.SubscriptionLabel), "subscription"},
+		{"no private network", without("KubeNodeConfig", "nodeIP"), "private network"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := nodeconfig.WorkerCluster(tc.running, nodeconfig.WorkerProfile{Autoscaled: true}, release)
+
+			require.ErrorIs(t, err, nodeconfig.ErrIncompleteControlPlane)
+			assert.Contains(t, err.Error(), tc.wantText)
+			assert.Zero(t, got, "the cluster a refused configuration gives")
+		})
+	}
+}
+
+func TestWorkerCluster_RefusesWhatIsNoCloudControlPlanesConfigurationOrNamesNoRelease(t *testing.T) {
+	cloud := testutil.NewCluster(t)
+	controlPlane, err := nodeconfig.Render(cloud, nodeconfig.Node{})
+	require.NoError(t, err)
+	worker, err := nodeconfig.RenderWorker(cloud, nodeconfig.Node{})
+	require.NoError(t, err)
+	dedicated, err := nodeconfig.Render(testutil.NewCluster(t, testutil.WithProfile(nodeconfig.Metal)), nodeconfig.Node{Hostname: "cp-fsn1"})
+	require.NoError(t, err)
+	cases := []struct {
+		name     string
+		running  []byte
+		release  string
+		wantText string
+	}{
+		{"bytes that are no configuration", []byte("{not: yaml: at all"), release, "read the control plane's configuration"},
+		{"a worker's configuration", worker, release, "control-plane"},
+		{"a dedicated control-plane node's configuration", dedicated, release, "Cloud"},
+		{"no release", controlPlane, "", "release"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := nodeconfig.WorkerCluster(tc.running, nodeconfig.WorkerProfile{}, tc.release)
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantText)
+			assert.Zero(t, got, "the cluster a refused configuration gives")
+		})
+	}
+}
+
+func TestWorkerTemplate_IsTheSameUnderKeysMintedAtAnyTimeAndHoldsNoneOfThem(t *testing.T) {
+	early, err := nodeconfig.NewSecrets(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	require.NoError(t, err)
+	late, err := nodeconfig.NewSecrets(time.Date(2027, 6, 7, 8, 9, 10, 0, time.UTC))
+	require.NoError(t, err)
+	profile := nodeconfig.WorkerProfile{RunsCIJobs: true, IsolatesJobs: true, Autoscaled: true}
+
+	first, err := nodeconfig.WorkerTemplate(profile, early)
+	require.NoError(t, err)
+	second, err := nodeconfig.WorkerTemplate(profile, late)
+	require.NoError(t, err)
+	fixture, err := nodeconfig.WorkerTemplate(profile, testutil.Secrets(t))
+	require.NoError(t, err)
+
+	assert.Equal(t, string(first), string(second), "the template of one profile under keys minted at two times")
+	assert.Equal(t, string(first), string(fixture), "the template of one profile under the fixture keys")
+	assert.Empty(t, heldSecrets(t, fixture), "the fields of the keys the template holds")
+}
+
+func TestWorkerTemplate_ChangesWithEachProfileFieldAWorkersConfigurationReads(t *testing.T) {
+	keys := testutil.Secrets(t)
+	base, err := nodeconfig.WorkerTemplate(nodeconfig.WorkerProfile{}, keys)
+	require.NoError(t, err)
+	for name, profile := range map[string]nodeconfig.WorkerProfile{
+		"runs CI jobs":         {RunsCIJobs: true},
+		"isolates each CI job": {RunsCIJobs: true, IsolatesJobs: true},
+		"is autoscaled":        {Autoscaled: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := nodeconfig.WorkerTemplate(profile, keys)
+
+			require.NoError(t, err)
+			assert.NotEqual(t, string(base), string(got), "the template of %+v against the empty profile's", profile)
+		})
+	}
+}

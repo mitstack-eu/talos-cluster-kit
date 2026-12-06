@@ -5,9 +5,11 @@ package controlplane_test
 import (
 	"context"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -35,7 +37,13 @@ func TestPlane_LeavesOneWorkerImageLabelledForTheSubscriptionAndNoWorkerBuilder(
 
 	images := h.workerImages()
 	require.Len(t, images, 1, "worker images")
-	assert.Equal(t, h.plane.Labels(controlplane.RoleWorkerImage), images[0].Labels, "the worker image's labels")
+	fingerprint, err := h.plane.WorkerFingerprint()
+	require.NoError(t, err)
+	want := h.plane.Labels(controlplane.RoleWorkerImage)
+	want[controlplane.KeyWorkerConfig] = fingerprint
+	assert.Equal(t, want, images[0].Labels, "the worker image's labels name the configuration it was built with")
+	assert.Equal(t, fingerprint, h.cloud.SpecFor(t, controlplane.RoleWorkerBuilder).Labels[controlplane.KeyWorkerConfig],
+		"the worker builder's fingerprint label")
 	assert.Equal(t, controlplane.SnapshotAvailable, images[0].Status, "the worker image's status")
 	assert.Empty(t, h.byRole(controlplane.RoleWorkerBuilder), "a worker builder outlived its snapshot")
 	assert.Equal(t, "fsn1", h.cloud.SpecFor(t, controlplane.RoleWorkerBuilder).Location, "the worker builder's location")
@@ -232,4 +240,233 @@ func privateKeys(node any, path string, out map[string]string) {
 			privateKeys(child, path, out)
 		}
 	}
+}
+
+var fingerprintForm = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+func TestWorkerBuild_TheFingerprintIsTheSameUnderKeysMintedAtAnyTime(t *testing.T) {
+	early, err := nodeconfig.NewSecrets(testStart)
+	require.NoError(t, err)
+	late, err := nodeconfig.NewSecrets(testStart.Add(72 * time.Hour))
+	require.NoError(t, err)
+	build := controlplane.NewWorkerBuild(nodeconfig.WorkerProfile{RunsCIJobs: true, IsolatesJobs: true, Autoscaled: true})
+
+	first, err := build.Fingerprint(early)
+	require.NoError(t, err)
+	second, err := build.Fingerprint(late)
+	require.NoError(t, err)
+
+	assert.Equal(t, first, second, "an Update would rebuild the worker image if the throwaway keys changed its fingerprint")
+	assert.Regexp(t, fingerprintForm, first, "the fingerprint is a Hetzner label value")
+}
+
+func TestWorkerBuild_TheFingerprintChangesWithEachProfileFieldAnExtensionAndTheImager(t *testing.T) {
+	keys := testutil.Secrets(t)
+	base := controlplane.NewWorkerBuild(nodeconfig.WorkerProfile{})
+	baseFingerprint, err := base.Fingerprint(keys)
+	require.NoError(t, err)
+	changed := func(change func(*controlplane.WorkerBuild)) controlplane.WorkerBuild {
+		b := base
+		b.Extensions = slices.Clone(base.Extensions)
+		change(&b)
+		return b
+	}
+	for name, build := range map[string]controlplane.WorkerBuild{
+		"runs CI jobs":          changed(func(b *controlplane.WorkerBuild) { b.Profile.RunsCIJobs = true }),
+		"isolates each CI job":  changed(func(b *controlplane.WorkerBuild) { b.Profile.IsolatesJobs = true }),
+		"is autoscaled":         changed(func(b *controlplane.WorkerBuild) { b.Profile.Autoscaled = true }),
+		"keeps apps on workers": changed(func(b *controlplane.WorkerBuild) { b.Profile.AppsOnWorkers = true }),
+		"carries an extension": changed(func(b *controlplane.WorkerBuild) {
+			b.Extensions = append(b.Extensions, "ghcr.io/siderolabs/gvisor:20260101.0@sha256:"+strings.Repeat("1", 64))
+		}),
+		"builds with another imager": changed(func(b *controlplane.WorkerBuild) {
+			b.Imager = "ghcr.io/siderolabs/imager:v0.0.1@sha256:" + strings.Repeat("2", 64)
+		}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := build.Fingerprint(keys)
+
+			require.NoError(t, err)
+			assert.NotEqual(t, baseFingerprint, got, "the fingerprint of %+v against the empty profile's", build)
+		})
+	}
+}
+
+func TestNewWorkerBuild_CarriesTheCrunExtensionOnlyWhenJobsAreIsolatedAndThePinnedImager(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		profile nodeconfig.WorkerProfile
+		want    []string
+	}{
+		{"jobs isolated", nodeconfig.WorkerProfile{RunsCIJobs: true, IsolatesJobs: true}, []string{tools.Pin("TALOS_CRUN_EXTENSION")}},
+		{"jobs sharing their node's users", nodeconfig.WorkerProfile{RunsCIJobs: true}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := controlplane.NewWorkerBuild(tc.profile)
+
+			assert.Equal(t, tc.want, got.Extensions, "the extensions of the build")
+			assert.Equal(t, image.PinnedImager, got.Imager, "the imager of the build")
+			assert.Equal(t, tc.profile, got.Profile, "the profile of the build")
+		})
+	}
+}
+
+func TestWorkerBuild_TheUserDataFromTheControlPlanesConfigurationIsTheWorkerBuildersAnInstallCreates(t *testing.T) {
+	controlplane.SwapToolsImage(t, recordedToolsImage)
+	h := newHarness(t, sequential, func(h *harness) {
+		h.plane.Runners = runnerInputs(func(in *components.RunnerInputs) { in.IsolateJobs = true })
+		h.plane.Autoscaler = &components.AutoscalerPool{Min: 1, Max: 3, ServerTypes: []string{"cx23"}, Locations: []string{"fsn1"}, IdleMinutes: 15}
+	})
+	require.NoError(t, h.converge())
+	controlPlane := decodeCloudConfig(t, h.cloud.SpecFor(t, controlplane.RoleBuilder).UserData).file(t, controlplane.BuilderConfigPath).Content
+	installed := decodeCloudConfig(t, h.cloud.SpecFor(t, controlplane.RoleWorkerBuilder).UserData)
+
+	data, err := h.plane.WorkerBuild().UserData([]byte(controlPlane), "sha256:"+strings.Repeat("0", 64))
+
+	require.NoError(t, err)
+	got := decodeCloudConfig(t, data)
+	assert.Equal(t, installed.RunCmd, got.RunCmd, "the build command")
+	assert.Equal(t, installed.file(t, controlplane.BuilderScriptPath).Content, got.file(t, controlplane.BuilderScriptPath).Content, "the build script")
+	assert.Equal(t, testutil.Documents(t, []byte(installed.file(t, controlplane.BuilderConfigPath).Content)),
+		testutil.Documents(t, []byte(got.file(t, controlplane.BuilderConfigPath).Content)), "the worker's configuration")
+}
+
+func TestState_TheWorkerSnapshotIsTheNewestAvailableAndOnlyImagesOfOneConfigurationAreDuplicates(t *testing.T) {
+	snap := func(id int64, status, fingerprint string) controlplane.Snapshot {
+		labels := map[string]string{controlplane.KeyRole: string(controlplane.RoleWorkerImage)}
+		if fingerprint != "" {
+			labels[controlplane.KeyWorkerConfig] = fingerprint
+		}
+		return controlplane.Snapshot{ID: id, Status: status, Labels: labels}
+	}
+	const creating = "creating"
+	for _, tc := range []struct {
+		name       string
+		snapshots  []controlplane.Snapshot
+		want       int64
+		duplicates bool
+	}{
+		{"one image", []controlplane.Snapshot{snap(4, controlplane.SnapshotAvailable, "aa")}, 4, false},
+		{"an image built before the label beside a rebuild still imaging", []controlplane.Snapshot{
+			snap(4, controlplane.SnapshotAvailable, ""), snap(9, creating, "bb")}, 4, false},
+		{"an earlier image beside an available rebuild", []controlplane.Snapshot{
+			snap(9, controlplane.SnapshotAvailable, "bb"), snap(4, controlplane.SnapshotAvailable, "aa")}, 9, false},
+		{"two images of one configuration", []controlplane.Snapshot{
+			snap(4, controlplane.SnapshotAvailable, "aa"), snap(9, controlplane.SnapshotAvailable, "aa")}, 9, true},
+		{"two images built before the label", []controlplane.Snapshot{
+			snap(4, controlplane.SnapshotAvailable, ""), snap(9, controlplane.SnapshotAvailable, "")}, 9, true},
+		{"one image still imaging", []controlplane.Snapshot{snap(4, creating, "aa")}, 4, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := controlplane.State{WorkerSnapshots: tc.snapshots}
+
+			got, ok := st.WorkerSnapshot()
+
+			require.True(t, ok, "a worker image chosen among %v", tc.snapshots)
+			assert.Equal(t, tc.want, got.ID, "the worker image chosen")
+			assert.Equal(t, tc.duplicates, slices.ContainsFunc(st.Duplicates(), func(d string) bool {
+				return strings.Contains(d, "worker image snapshot")
+			}), "whether %v are duplicates: %v", tc.snapshots, st.Duplicates())
+		})
+	}
+}
+
+// rebuild sends the worker builder of a configuration fingerprint as the cluster's own Job does, from the control
+// plane's configuration the install built.
+func (h *harness) rebuild(fingerprint string) {
+	h.t.Helper()
+	ctx := context.Background()
+	controlPlane := decodeCloudConfig(h.t, h.cloud.SpecFor(h.t, controlplane.RoleBuilder).UserData).file(h.t, controlplane.BuilderConfigPath).Content
+	data, err := h.plane.WorkerBuild().UserData([]byte(controlPlane), "sha256:"+strings.Repeat("0", 64))
+	require.NoError(h.t, err)
+	order, err := h.plane.WorkerBuilderOrder(ctx, h.read(), fingerprint)
+	require.NoError(h.t, err)
+	created, err := controlplane.CreateWorkerBuilder(ctx, h.cloud, order, data)
+	require.NoError(h.t, err)
+	require.True(h.t, created, "the worker builder of %s was created", fingerprint)
+}
+
+var rebuiltFingerprint = strings.Repeat("ab", 16)
+
+func TestPlane_AWorkerBuilderTheClusterSendsIsSnapshottedBesideTheEarlierImageWhichGoesOnceTheNewOneIsChosen(t *testing.T) {
+	h := newHarness(t)
+	h.built()
+	earlier := h.workerImages()[0]
+
+	h.rebuild(rebuiltFingerprint)
+	require.NoError(t, h.settle(nil))
+
+	images := h.workerImages()
+	require.Len(t, images, 1, "worker images once the rebuild settled")
+	assert.NotEqual(t, earlier.ID, images[0].ID, "the earlier image outlived the rebuild")
+	assert.Equal(t, rebuiltFingerprint, images[0].Labels[controlplane.KeyWorkerConfig], "the rebuilt image's fingerprint label")
+	assert.Equal(t, controlplane.SnapshotAvailable, images[0].Status, "the rebuilt image's status")
+	chosen, ok := h.read().WorkerSnapshot()
+	require.True(t, ok, "a worker image is chosen")
+	assert.Equal(t, images[0].ID, chosen.ID, "the worker image chosen")
+	assert.Empty(t, h.byRole(controlplane.RoleWorkerBuilder), "a worker builder outlived its snapshot")
+	builder := h.cloud.ServerSpecs[len(h.cloud.ServerSpecs)-1]
+	assert.Equal(t, h.cloud.SpecFor(t, controlplane.RoleWorkerBuilder).ServerType, builder.ServerType, "the rebuild's server type")
+	assert.Equal(t, rebuiltFingerprint, builder.Labels[controlplane.KeyWorkerConfig], "the rebuild's fingerprint label")
+}
+
+func TestPlane_AWorkerBuilderOrderIsCreatedOnceAndTheEarlierImageStaysChosenUntilItsSnapshotIsAvailable(t *testing.T) {
+	h := newHarness(t)
+	h.built()
+	earlier := h.workerImages()[0]
+	h.rebuild(rebuiltFingerprint)
+	order, err := h.plane.WorkerBuilderOrder(context.Background(), h.read(), rebuiltFingerprint)
+	require.NoError(t, err)
+
+	again, err := controlplane.CreateWorkerBuilder(context.Background(), h.cloud, order, "#cloud-config\n")
+	require.NoError(t, err)
+	imaging := func() bool {
+		return slices.ContainsFunc(h.workerImages(), func(s controlplane.Snapshot) bool { return s.ID != earlier.ID })
+	}
+	require.NoError(t, h.advance(settleBudget, imaging))
+
+	assert.False(t, again, "a second create of the same order")
+	assert.Len(t, h.byRole(controlplane.RoleWorkerBuilder), 1, "worker builders while the rebuild's snapshot images")
+	chosen, ok := h.read().WorkerSnapshot()
+	require.True(t, ok, "a worker image is chosen while the rebuild images")
+	assert.Equal(t, earlier.ID, chosen.ID, "the worker image chosen while the rebuild images")
+	assert.Len(t, h.workerImages(), 2, "the worker images while the rebuild images")
+}
+
+func TestPlane_KeepsTheEarlierWorkerImageWhileACloudWorkerBootsItAndDeletesItOnceNoneDoes(t *testing.T) {
+	h := newHarness(t)
+	h.built()
+	earlier := h.workerImages()[0]
+	worker := h.cloud.NextID()
+	h.cloud.Servers[worker] = &controlplane.Server{ID: worker, Name: "pool-a", Location: "fsn1", Status: controlplane.ServerRunning,
+		Labels: h.plane.Labels(controlplane.RoleCloudWorker), ImageID: earlier.ID, Created: h.now}
+	h.rebuild(rebuiltFingerprint)
+	require.NoError(t, h.settle(nil))
+	require.Len(t, h.workerImages(), 2, "the worker images while a Cloud worker boots the earlier one")
+
+	delete(h.cloud.Servers, worker)
+	require.NoError(t, h.converge())
+
+	images := h.workerImages()
+	require.Len(t, images, 1, "the worker images once no Cloud worker boots the earlier one")
+	assert.Equal(t, rebuiltFingerprint, images[0].Labels[controlplane.KeyWorkerConfig], "the worker image kept")
+}
+
+func TestPlane_ARebuildThatDoesNotFinishIsRefusedAndThePoolKeepsBootingTheEarlierImage(t *testing.T) {
+	h := newHarness(t)
+	h.built()
+	earlier := h.workerImages()[0]
+	h.buildTakes = 0
+	h.rebuild(rebuiltFingerprint)
+
+	err := h.settle(nil)
+
+	assert.Equal(t, "worker-image-build-failed", refusalClass(t, err))
+	assert.NotContains(t, err.Error(), "unsubscribe", "a cluster that keeps its earlier image needs no new subscription")
+	assert.Contains(t, err.Error(), "earlier worker image", "the refusal says the pool keeps booting the earlier image")
+	assert.Empty(t, h.byRole(controlplane.RoleWorkerBuilder), "the worker builder that did not finish")
+	chosen, ok := h.read().WorkerSnapshot()
+	require.True(t, ok, "a worker image is chosen once the rebuild failed")
+	assert.Equal(t, earlier.ID, chosen.ID, "the worker image chosen once the rebuild failed")
+	require.NoError(t, h.converge(), "the subscribe after the refusal")
 }

@@ -452,6 +452,22 @@ func TestPlane_KeepsTheEarlierWorkerImageWhileACloudWorkerBootsItAndDeletesItOnc
 	assert.Equal(t, rebuiltFingerprint, images[0].Labels[controlplane.KeyWorkerConfig], "the worker image kept")
 }
 
+func TestPlane_KeepsTheEarlierWorkerImageNoServerBootsUntilTheClusterAppliedTheNewOne(t *testing.T) {
+	h := newHarness(t)
+	h.built()
+	earlier := h.workerImages()[0]
+	h.plane.WorkerImageApplied = false
+	h.rebuild(rebuiltFingerprint)
+
+	require.NoError(t, h.settle(nil))
+
+	assert.True(t, slices.ContainsFunc(h.workerImages(), func(s controlplane.Snapshot) bool { return s.ID == earlier.ID }),
+		"the earlier image while the cluster's autoscaler may still order it: %v", h.workerImages())
+	h.plane.WorkerImageApplied = true
+	require.NoError(t, h.converge())
+	assert.Len(t, h.workerImages(), 1, "the worker images once the cluster applied the new one")
+}
+
 func TestPlane_ARebuildThatDoesNotFinishIsRefusedAndThePoolKeepsBootingTheEarlierImage(t *testing.T) {
 	h := newHarness(t)
 	h.built()

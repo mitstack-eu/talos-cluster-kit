@@ -63,6 +63,16 @@ func TestJob_RunsInTheTalosAPINamespaceOnAControlPlaneNodeUnderTheToolsImage(t *
 	assert.Equal(t, testutil.ToolsImage, creator["image"], "the create's image")
 }
 
+func TestJob_RunsOnACordonedSoleControlPlaneNodeAndCountsNoEvictionAgainstItsRetries(t *testing.T) {
+	docs, pod, _, _ := rendered(t)
+
+	assert.Contains(t, pod["tolerations"], map[string]any{"key": "node.kubernetes.io/unschedulable", "operator": "Exists", "effect": "NoSchedule"},
+		"the tolerations of a pod whose cluster may run one control-plane node, cordoned by a rollout")
+	rules := testutil.Field(t, testutil.Named(t, docs, "Job", workerimage.JobName(fingerprint)), "spec", "podFailurePolicy", "rules")
+	assert.Contains(t, rules, map[string]any{"action": "Ignore", "onPodConditions": []any{map[string]any{"type": "DisruptionTarget"}}},
+		"the rule that keeps a pod a drain evicts from counting as a failed attempt")
+}
+
 func TestJob_GivesTheRenderTheTalosIdentityAloneAndTheCreateTheKubernetesTokenAloneAndKeepsTheirWorkInMemory(t *testing.T) {
 	docs, pod, renderer, creator := rendered(t)
 

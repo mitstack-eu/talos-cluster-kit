@@ -93,7 +93,8 @@ func newHarness(t *testing.T, opts ...func(*harness)) *harness {
 			}
 			return h.installErr
 		},
-		Notify: func(_ context.Context, detail string) { h.events = append(h.events, detail) },
+		Notify:             func(_ context.Context, detail string) { h.events = append(h.events, detail) },
+		WorkerImageApplied: true,
 	}
 	for _, opt := range opts {
 		opt(h)

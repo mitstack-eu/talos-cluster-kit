@@ -1499,6 +1499,9 @@ func TestWorkerCluster_RefusesAControlPlaneConfigurationLackingAKeyOrIdentityFie
 		{"no cluster name", without("KubeClusterConfig", "clusterName"), "cluster name"},
 		{"no subscription label", without("KubeNodeConfig", "labels", nodeconfig.SubscriptionLabel), "subscription"},
 		{"no private network", without("KubeNodeConfig", "nodeIP"), "private network"},
+		{"no gateway CA", dropped("TrustedRootsConfig"), "gateways' CA"},
+		{"no kubelet image", dropped("KubeletConfig"), "kubelet's image"},
+		{"no cluster document", dropped("KubeClusterConfig"), "KubeClusterConfig"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1506,6 +1509,28 @@ func TestWorkerCluster_RefusesAControlPlaneConfigurationLackingAKeyOrIdentityFie
 
 			require.ErrorIs(t, err, nodeconfig.ErrIncompleteControlPlane)
 			assert.Contains(t, err.Error(), tc.wantText)
+			assert.Zero(t, got, "the cluster a refused configuration gives")
+		})
+	}
+}
+
+func TestWorkerCluster_RefusesAControlPlaneWhoseKubeletRunsAnotherMinorThanThePinnedKubernetesNamingBoth(t *testing.T) {
+	for _, minors := range []int{-1, 1} {
+		running := pinnedKubernetesOn(t, minors, 3)
+		t.Run(running, func(t *testing.T) {
+			controlPlane, err := nodeconfig.Render(testutil.NewCluster(t), nodeconfig.Node{})
+			require.NoError(t, err)
+			controlPlane = editDocuments(t, controlPlane, func(doc map[string]any) {
+				if doc["kind"] == "KubeletConfig" {
+					doc["image"] = "ghcr.io/siderolabs/kubelet:v" + running
+				}
+			})
+
+			got, err := nodeconfig.WorkerCluster(controlPlane, nodeconfig.WorkerProfile{Autoscaled: true}, release)
+
+			require.ErrorIs(t, err, nodeconfig.ErrKubernetesMinorJump, "a worker's kubelet stays on the control plane's minor release")
+			assert.Contains(t, err.Error(), running)
+			assert.Contains(t, err.Error(), components.PinnedVersions.Kubernetes)
 			assert.Zero(t, got, "the cluster a refused configuration gives")
 		})
 	}

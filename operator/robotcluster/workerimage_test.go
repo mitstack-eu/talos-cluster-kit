@@ -7,6 +7,7 @@ package robotcluster_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -217,6 +218,117 @@ func TestWorkerImage_KeepsTheEarlierImageWhileAWorkerBootsItAndDeletesItOnceTheR
 	e.EnsureOrWait("a subscribe once the retirer replaced the worker")
 
 	assert.NotContains(t, e.Cloud.Snapshots, old, "the earlier image goes once no worker boots it")
+}
+
+func TestWorkerImage_TheJobIsCommittedOnlyOnceEveryControlPlaneNodeRunsTheReleasesMachineConfiguration(t *testing.T) {
+	t.Parallel()
+	e := settledAutoscaled(t)
+	old := builtBy(e, renderedElsewhere)
+	e.Earlier = map[string]string{}
+	for _, node := range e.ByRole(controlplane.RoleNode) {
+		e.Earlier[node.Name] = earlierRelease
+	}
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+
+	done := update(e, func() {
+		if len(workerImageJobs(e)) > 0 {
+			assert.Empty(t, e.Earlier, "the nodes on an earlier machine configuration while main holds the worker image Job")
+			assert.Empty(t, rollouts(e), "the rollouts main holds beside the worker image Job")
+		}
+	})
+
+	require.True(t, done, "the Update: %s", e.Observe().StatusDetail)
+	assert.NotEqual(t, old, workerImage(e), "the pool boots a newly built image once the rollout ended")
+	assert.Equal(t, renders(e), e.Cloud.Snapshots[workerImage(e)].Labels[controlplane.KeyWorkerConfig], "the new image's configuration")
+}
+
+func TestWorkerImage_TakesOutAJobWhoseBuilderIsGoneWithoutItsImageAndCommitsItAgainOnlyOnceArgoCDPrunesIt(t *testing.T) {
+	t.Parallel()
+	e := settledAutoscaled(t)
+	old := builtBy(e, renderedElsewhere)
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+	e.EnsureOrWait("the subscribe that commits the worker image Job")
+	require.Len(t, workerImageJobs(e), 1, "the Job main holds")
+	e.Now = e.Now.Add(time.Minute)
+	e.Progress()
+	builders := e.ByRole(controlplane.RoleWorkerBuilder)
+	require.Len(t, builders, 1, "the builder the Job ordered")
+	delete(e.Cloud.Servers, builders[0].ID)
+	e.ReportNodes()
+	e.EnsureOrWait("the subscribe that finds the builder gone")
+	require.Empty(t, workerImageJobs(e), "the Job whose builder is gone without its image is taken out")
+
+	e.EnsureOrWait("a subscribe while Argo CD still holds the Job")
+	pruning := e.Observe()
+
+	assert.Empty(t, workerImageJobs(e), "the Job stays out while Argo CD still holds the one that ran")
+	assert.Contains(t, pruning.StatusDetail, "once Argo CD prunes", "the observe names what the Job waits on")
+	assert.False(t, pruning.Redrive, "no subscribe is asked for while Argo CD still holds the Job")
+	done := update(e, func() {})
+	require.True(t, done, "the Update once Argo CD pruned the Job: %s", e.Observe().StatusDetail)
+	assert.NotEqual(t, old, workerImage(e), "the Job that ran again built the image")
+}
+
+func TestWorkerImage_KeepsTheEarlierImageUntilArgoCDHasAppliedMainsHeadToTheAutoscaler(t *testing.T) {
+	t.Parallel()
+	e := settledAutoscaled(t)
+	old := builtBy(e, renderedElsewhere)
+	worker := orderAsTheAutoscaler(e, e.Plane().Name("burst-cpx32-fsn1"), old)
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+	require.True(t, update(e, func() {}), "the Update: %s", e.Observe().StatusDetail)
+	require.Contains(t, e.Cloud.Snapshots, old, "the earlier image while %s boots it", worker.Name)
+	autoscaler := rollout.ApplicationPrefix + components.AutoscalerName
+	e.AppRevision = map[string]string{autoscaler: "an earlier revision"}
+	delete(e.Cloud.Servers, worker.ID)
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+
+	e.EnsureOrWait("a subscribe while Argo CD has not applied main's head to the autoscaler")
+
+	assert.Contains(t, e.Cloud.Snapshots, old, "the earlier image while the autoscaler may still order it")
+	e.AppRevision = nil
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+	e.EnsureOrWait("a subscribe once Argo CD applied main's head to the autoscaler")
+	assert.NotContains(t, e.Cloud.Snapshots, old, "the earlier image once the autoscaler orders the new one")
+}
+
+func TestWorkerImage_BuildsNoImageOfAConfigurationAnEarlierImageStillCarriesUntilNoWorkerBootsThatImage(t *testing.T) {
+	t.Parallel()
+	e := settledAutoscaled(t)
+	earlier := workerImage(e)
+	require.Equal(t, renders(e), e.Cloud.Snapshots[earlier].Labels[controlplane.KeyWorkerConfig], "the install's image")
+	later := e.Cloud.NextID()
+	labels := maps.Clone(e.Cloud.Snapshots[earlier].Labels)
+	labels[controlplane.KeyWorkerConfig] = renderedElsewhere
+	e.Cloud.Snapshots[later] = &controlplane.Snapshot{ID: later, Status: controlplane.SnapshotAvailable, Labels: labels,
+		DiskGB: e.Cloud.Snapshots[earlier].DiskGB}
+	worker := orderAsTheAutoscaler(e, e.Plane().Name("burst-cpx32-fsn1"), earlier)
+	require.Equal(t, later, workerImage(e), "the pool boots the later image of another configuration")
+
+	for range 3 {
+		e.Now = e.Now.Add(time.Minute)
+		e.Progress()
+		e.ReportNodes()
+		e.EnsureOrWait("a subscribe while " + worker.Name + " boots the earlier image of the release's configuration")
+		assert.Empty(t, workerImageJobs(e), "the worker image Job while %s boots an image of the release's configuration", worker.Name)
+		assert.Empty(t, e.ByRole(controlplane.RoleWorkerBuilder), "the worker builders while %s boots an image of the release's configuration", worker.Name)
+	}
+	obs := e.Observe()
+	assert.Equal(t, contract.Unknown, obs.State, "the observe while the pool boots an image of another configuration")
+	assert.Contains(t, obs.StatusDetail, fmt.Sprint(earlier), "the observe names the earlier image the build waits on")
+
+	delete(e.Cloud.Servers, worker.ID)
+	done := update(e, func() {})
+
+	require.True(t, done, "the Update once no worker boots the earlier image: %s", e.Observe().StatusDetail)
+	current := workerImage(e)
+	assert.Equal(t, renders(e), e.Cloud.Snapshots[current].Labels[controlplane.KeyWorkerConfig], "the image the pool boots")
+	assert.NotContains(t, e.Cloud.Snapshots, earlier, "the earlier image of the release's configuration")
+	assert.NotContains(t, e.Cloud.Snapshots, later, "the image of another configuration")
 }
 
 func TestWorkerImage_AJobThatOrdersNoBuilderIsRefusedNamingWhyAndThePoolKeepsItsImage(t *testing.T) {

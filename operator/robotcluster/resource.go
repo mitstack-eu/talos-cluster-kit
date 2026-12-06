@@ -315,6 +315,9 @@ func (k *Cluster) ensure(ctx context.Context, d contract.Desired) (map[string]st
 		return nil, carried
 	}
 	if !ok {
+		if waits, err := c.buildWorkerImage(ctx, due); waits || err != nil {
+			return nil, refusal(err)
+		}
 		return nil, c.rollNodes(ctx, due, network)
 	}
 	err = refusal(s.Take(ctx, k.cfg.Block, req.subID))

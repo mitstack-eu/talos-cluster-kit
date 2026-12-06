@@ -281,11 +281,16 @@ func (p Plane) builderFinished(ctx context.Context, builder Server, hasBuilder b
 // builder, whose disk holds the worker's join keys, beside the snapshot.
 func (p Plane) workerImageStep(ctx context.Context, st State, s site) (Step, bool, error) {
 	builder, hasBuilder := st.Server(RoleWorkerBuilder)
-	snap, hasSnapshot := st.WorkerSnapshot()
+	if !hasBuilder {
+		return p.earlierWorkerImageStep(st)
+	}
+	snap, hasSnapshot := builtBy(st.WorkerSnapshots, builder)
+	img := workerImage
+	if earlier, ok := st.WorkerSnapshot(); ok && earlier.Status == SnapshotAvailable && earlier.ID != snap.ID {
+		img = workerRebuild
+	}
 	gw, hasGateway := st.GatewayIn(GatewayLocation)
 	switch {
-	case !hasBuilder:
-		return Step{}, false, nil
 	case hasSnapshot && snap.Status == SnapshotAvailable:
 		return Step{"delete the worker builder beside its snapshot", func(ctx context.Context) error {
 			return p.API.DeleteServer(ctx, builder.ID)
@@ -296,12 +301,49 @@ func (p Plane) workerImageStep(ctx context.Context, st State, s site) (Step, boo
 		attach := Step{"attach the worker builder to the network at its fixed address", func(ctx context.Context) error {
 			return p.API.AttachServerToNetwork(ctx, builder.ID, s.network.ID, WorkerBuilderAddress)
 		}}
-		return p.onceIdleWithin(ctx, build{builder, workerImage}, builder, attach)
+		return p.onceIdleWithin(ctx, build{builder, img}, builder, attach)
 	case !hasGateway || gw.Status != ServerRunning:
 		return Step{}, false, nil
 	default:
-		return p.builderStep(ctx, builder, workerImage)
+		return p.builderStep(ctx, builder, img)
 	}
+}
+
+// builtBy is the newest worker image of the configuration builder builds, which its snapshot carries.
+func builtBy(images []Snapshot, builder Server) (Snapshot, bool) {
+	var newest Snapshot
+	for _, snap := range images {
+		if snap.Labels[KeyWorkerConfig] == builder.Labels[KeyWorkerConfig] && snap.ID > newest.ID {
+			newest = snap
+		}
+	}
+	return newest, newest.ID != 0
+}
+
+// earlierWorkerImageStep deletes a worker image older than the one the pool boots once no server boots it, one a call.
+func (p Plane) earlierWorkerImageStep(st State) (Step, bool, error) {
+	current, ok := st.WorkerSnapshot()
+	if !ok || current.Status != SnapshotAvailable {
+		return Step{}, false, nil
+	}
+	booted := map[int64]bool{}
+	for _, servers := range st.Servers {
+		for _, s := range servers {
+			booted[s.ImageID] = true
+		}
+	}
+	for _, s := range st.Project {
+		booted[s.ImageID] = true
+	}
+	for _, snap := range st.WorkerSnapshots {
+		if snap.ID >= current.ID || booted[snap.ID] {
+			continue
+		}
+		return Step{fmt.Sprintf("delete the earlier worker image %d, which no server boots", snap.ID), func(ctx context.Context) error {
+			return p.API.DeleteSnapshot(ctx, snap.ID)
+		}}, true, nil
+	}
+	return Step{}, false, nil
 }
 
 // installStep first deletes what is left of a cluster whose first gateway is gone, since the keys it holds match no
@@ -334,15 +376,22 @@ func (p Plane) installStep(st State, s site) Step {
 	}}
 }
 
-// imageBuild names what a builder builds: the snapshot's role, what a message calls it and the class of its failure.
+// imageBuild names what a builder builds: the snapshot's role, what a message calls it, the class of its failure and
+// what its failure leaves the subscriber to do.
 type imageBuild struct {
 	role                   Role
 	builder, what, failure string
+	after                  string
 }
 
+const rebuildTheCluster = "unsubscribe and subscribe again to rebuild the cluster"
+
 var (
-	clusterImage = imageBuild{RoleImage, "builder", "the cluster's image", "image-build-failed"}
-	workerImage  = imageBuild{RoleWorkerImage, "worker builder", "the worker image", "worker-image-build-failed"}
+	clusterImage = imageBuild{RoleImage, "builder", "the cluster's image", "image-build-failed", rebuildTheCluster}
+	workerImage  = imageBuild{RoleWorkerImage, "worker builder", "the worker image", "worker-image-build-failed", rebuildTheCluster}
+	// workerRebuild replaces a worker image that stands, which the pool keeps booting when the rebuild fails.
+	workerRebuild = imageBuild{RoleWorkerImage, "worker builder", "the new worker image", "worker-image-build-failed",
+		"the pool keeps booting the earlier worker image, and the next subscribe builds the new one again"}
 )
 
 func (p Plane) overdue(builder Server) bool {
@@ -385,8 +434,8 @@ func (p Plane) waitStep(b build, server Server, busy string) (Step, bool, error)
 			return fmt.Errorf("deleting the %s %d whose build waited on the %s past its deadline: %w", b.img.builder, b.builder.ID, role, err)
 		}
 		return refuse(b.img.failure,
-			"%s was not built within %s of the %s's creation, as %s %d is %s, so the %s is deleted; unsubscribe and subscribe again to rebuild the cluster",
-			b.img.what, BuildDeadline, b.img.builder, role, server.ID, busy, b.img.builder)
+			"%s was not built within %s of the %s's creation, as %s %d is %s, so the %s is deleted; %s",
+			b.img.what, BuildDeadline, b.img.builder, role, server.ID, busy, b.img.builder, b.img.after)
 	}}, true, nil
 }
 
@@ -405,8 +454,8 @@ func (p Plane) builderStep(ctx context.Context, builder Server, img imageBuild) 
 				return fmt.Errorf("deleting the %s %d that did not finish: %w", img.builder, builder.ID, err)
 			}
 			return refuse(img.failure,
-				"the %s did not power itself off within %s of its creation, so %s was not built or the gateway's mirror never completed, and the %s is deleted; %s; unsubscribe and subscribe again to rebuild the cluster",
-				img.builder, BuildDeadline, img.what, img.builder, metrics.stall())
+				"the %s did not power itself off within %s of its creation, so %s was not built or the gateway's mirror never completed, and the %s is deleted; %s; %s",
+				img.builder, BuildDeadline, img.what, img.builder, metrics.stall(), img.after)
 		}}, true, nil
 	case ServerOff:
 		busy, changed, err := p.waitOn(ctx, builder)
@@ -424,7 +473,11 @@ func (p Plane) builderStep(ctx context.Context, builder Server, img imageBuild) 
 			return Step{"power on the " + img.builder, func(ctx context.Context) error { return p.API.PowerOnServer(ctx, builder.ID) }}, true, nil
 		}
 		return Step{"start the snapshot of the " + img.builder + "'s disk", func(ctx context.Context) error {
-			_, err := p.API.StartSnapshot(ctx, builder.ID, SnapshotSpec{Description: p.Name(img.role), Labels: p.Labels(img.role)})
+			labels := p.Labels(img.role)
+			if config := builder.Labels[KeyWorkerConfig]; config != "" {
+				labels[KeyWorkerConfig] = config
+			}
+			_, err := p.API.StartSnapshot(ctx, builder.ID, SnapshotSpec{Description: p.Name(img.role), Labels: labels})
 			return err
 		}}, true, nil
 	default:

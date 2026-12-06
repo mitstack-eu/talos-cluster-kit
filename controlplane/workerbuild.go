@@ -1,0 +1,140 @@
+package controlplane
+
+// A release that renders a Cloud worker differently rebuilds the worker image inside the cluster, from the keys a
+// control-plane node runs with, since the install's copy of them is gone with its builder.
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mitstack-eu/talos-cluster-kit/image"
+	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
+	"github.com/mitstack-eu/talos-cluster-kit/tools"
+)
+
+// BuilderConfigPath is where a builder's user data puts the machine configuration its image embeds.
+const BuilderConfigPath = builderConfigPath
+
+// fingerprintLength is how many hex digits of the digest a fingerprint keeps, within a Hetzner label value.
+const fingerprintLength = 32
+
+// WorkerBuild is everything the worker image is built from beside the cluster's keys and identity.
+type WorkerBuild struct {
+	Profile    nodeconfig.WorkerProfile
+	Extensions []string
+	Imager     string
+}
+
+// NewWorkerBuild is this release's build of a worker of profile: the pinned imager, with crun when jobs are isolated.
+func NewWorkerBuild(profile nodeconfig.WorkerProfile) WorkerBuild {
+	b := WorkerBuild{Profile: profile, Imager: image.PinnedImager}
+	if profile.IsolatesJobs {
+		b.Extensions = []string{tools.Pin("TALOS_CRUN_EXTENSION")}
+	}
+	return b
+}
+
+// Fingerprint names the worker configuration and image b builds, the same under any keys, rendered under keys.
+func (b WorkerBuild) Fingerprint(keys *nodeconfig.Secrets) (string, error) {
+	template, err := nodeconfig.WorkerTemplate(b.Profile, keys)
+	if err != nil {
+		return "", err
+	}
+	profile, err := json.Marshal(b.Profile)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.New()
+	for _, part := range [][]byte{template, profile, []byte(strings.Join(b.Extensions, "\n")), []byte(b.Imager)} {
+		fmt.Fprintf(sum, "%d:", len(part))
+		sum.Write(part)
+	}
+	return hex.EncodeToString(sum.Sum(nil))[:fingerprintLength], nil
+}
+
+// UserData is the worker builder's user data, its configuration read from a Cloud control-plane node's own and
+// annotated with release.
+func (b WorkerBuild) UserData(controlPlane []byte, release string) (string, error) {
+	cluster, err := nodeconfig.WorkerCluster(controlPlane, b.Profile, release)
+	if err != nil {
+		return "", err
+	}
+	return b.userData(cluster)
+}
+
+func (b WorkerBuild) userData(cluster nodeconfig.Cluster) (string, error) {
+	config, err := nodeconfig.RenderWorker(cluster, nodeconfig.Node{})
+	if err != nil {
+		return "", err
+	}
+	return imagerUserData("worker builder", b.Imager, config, cluster.GatewayCA, nil, b.Extensions...)
+}
+
+// WorkerBuild is the build of the plane's Cloud workers.
+func (p Plane) WorkerBuild() WorkerBuild {
+	return NewWorkerBuild(nodeconfig.WorkerProfile{
+		RunsCIJobs:    p.Runners != nil,
+		IsolatesJobs:  p.Runners != nil && p.Runners.IsolateJobs,
+		Autoscaled:    p.Autoscaler != nil,
+		AppsOnWorkers: p.AppsOnWorkers,
+	})
+}
+
+// throwawayKeys stand in for a cluster's keys in a fingerprint, which masks every key.
+var throwawayKeys = sync.OnceValues(func() (*nodeconfig.Secrets, error) {
+	return nodeconfig.NewSecrets(time.Unix(0, 0).UTC())
+})
+
+// WorkerFingerprint names the worker configuration and image this release builds for the plane's Cloud workers.
+func (p Plane) WorkerFingerprint() (string, error) {
+	keys, err := throwawayKeys()
+	if err != nil {
+		return "", err
+	}
+	return p.WorkerBuild().Fingerprint(keys)
+}
+
+// WorkerBuilderOrder is the worker builder a cluster creates itself, with the user data it renders, unless a server
+// Selector selects stands.
+type WorkerBuilderOrder struct {
+	Spec     ServerSpec
+	Selector string
+}
+
+// WorkerBuilderOrder is the order of the plane's worker builder of the configuration fingerprint names, on the type
+// and in the firewall an install gives it.
+func (p Plane) WorkerBuilderOrder(ctx context.Context, st State, fingerprint string) (WorkerBuilderOrder, error) {
+	firewall, ok := st.Firewall()
+	if !ok {
+		return WorkerBuilderOrder{}, fmt.Errorf("the worker builder joins the cluster's firewall, and %d firewalls carry this subscription's labels", len(st.Firewalls))
+	}
+	spec, err := p.builderSpec(ctx, &OrderableTypes{API: p.API}, RoleWorkerBuilder, "", site{firewall: firewall})
+	if err != nil {
+		return WorkerBuilderOrder{}, err
+	}
+	spec.Labels[KeyWorkerConfig] = fingerprint
+	return WorkerBuilderOrder{Spec: spec, Selector: p.RoleSelector(RoleWorkerBuilder)}, nil
+}
+
+// CreateWorkerBuilder creates order's builder with userData, and reports false when a server its selector selects stands.
+func CreateWorkerBuilder(ctx context.Context, api API, order WorkerBuilderOrder, userData string) (bool, error) {
+	standing, err := api.ListServers(ctx, order.Selector)
+	if err != nil {
+		return false, fmt.Errorf("listing the worker builders: %w", err)
+	}
+	if len(standing) > 0 {
+		return false, nil
+	}
+	spec := order.Spec
+	spec.UserData = userData
+	if _, err := api.CreateServers(ctx, spec); err != nil {
+		return false, fmt.Errorf("creating the worker builder: %w", err)
+	}
+	return true, nil
+}

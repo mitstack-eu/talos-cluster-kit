@@ -272,7 +272,7 @@ func sealedSecretsOnControlPlane() (Manifest, error) {
 		Bytes: bytes.Replace(sealedSecretsManifest, []byte(sealedSecretsBurstAffinity), []byte(controlPlanePlacement), 1)}, nil
 }
 
-// clusterConfig is the Hetzner provider's configuration: the snapshot selector each server boots and each group's
+// clusterConfig is the Hetzner provider's configuration: the snapshot each server boots and each group's
 // labels, with no user data, since the snapshot holds the worker's whole machine configuration.
 type clusterConfig struct {
 	ImagesForArch struct {
@@ -291,7 +291,12 @@ type nodeConfig struct {
 func (in AutoscalerInputs) documents(toolsImage string) ([]byte, error) {
 	groups := in.groups()
 	config := clusterConfig{NodeConfigs: map[string]nodeConfig{}}
+	// A standing image is named by its ID, so the autoscaler boots the image the retirer keeps even while a rebuild's
+	// newer snapshot carries the same labels.
 	config.ImagesForArch.Amd64 = in.SnapshotLabels
+	if in.WorkerImage > 0 {
+		config.ImagesForArch.Amd64 = strconv.FormatInt(in.WorkerImage, 10)
+	}
 	var nodes, pairs []string
 	for _, g := range groups {
 		node := nodeConfig{Labels: map[string]string{SteadyLabel: g.Type}, ServerLabels: maps.Clone(in.ServerLabels), Taints: []any{}}

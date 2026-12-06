@@ -1207,6 +1207,14 @@ it starts once the gateway runs, beside the cluster's own builder. Its snapshot 
 and the plane deletes the worker builder once that snapshot is available.
 `Delete` removes the worker image with the rest.
 
+The worker builder and its snapshot also carry the label
+`mitstack.dev/worker-config`. Its value is `Plane.WorkerFingerprint`, a digest
+of the worker configuration the release renders with every key masked, its
+system extensions and its imager. Two renders under different keys give the
+same fingerprint, so only a change to what a worker runs changes it. A
+release that renders another fingerprint rebuilds the image on its Update, as
+[What the operator still does](#what-the-operator-still-does) explains.
+
 A block that installs a cluster hosting the platform sets `Plane.Hosting`. The
 section [How the hosting set reaches the builder](#how-the-hosting-set-reaches-the-builder)
 explains what changes.
@@ -7423,6 +7431,24 @@ otherwise acts on the pool only in these cases:
    retirer replaces the workers on the earlier image after that, one at a
    time, so a pool at its maximum keeps the Update inside its 90-minute
    settle budget.
+
+   The operator rebuilds the image only when the pool's image carries a
+   `mitstack.dev/worker-config` fingerprint other than the release's, or
+   none. Only the control-plane nodes still hold the keys a worker joins
+   with, so the build runs inside the cluster. The operator commits the Job
+   `workerimage.Job` renders to `cluster/` in the cluster repository, and
+   Argo CD applies it.
+   The Job's first container reads its node's configuration through the
+   Talos API and renders the worker builder's user data into a memory-backed
+   volume. Its second container reads the autoscaler's Hetzner token and
+   orders the builder. A Role lets it get that one Secret alone, and neither
+   container holds both the keys and the token. The plane then builds and
+   snapshots the builder as at an install.
+   Once the new snapshot is available, one commit moves both the
+   autoscaler's `imagesForArch` and the retirer's `WORKER_IMAGE` to its ID.
+   The plane deletes the earlier image once no server boots it.
+   A Job that fails refuses the Update with `worker-image-build-failed`,
+   naming the failure its pod left. The pool keeps booting the earlier image.
 2. **The status.** The status of a present cluster says "the autoscaler runs
    N Cloud workers, between `min` and `max`". N counts the nodes the newest
    report lists in the autoscaler's groups whose server Hetzner still lists,

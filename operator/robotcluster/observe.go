@@ -547,6 +547,9 @@ func (k *Cluster) stepLeft(ctx context.Context, d contract.Desired, st controlpl
 	case due.wait != "":
 		return "", false, due.wait, nil
 	}
+	if left, refuses, wait, err = c.workerImageLeft(ctx, due); err != nil || left != "" || wait != "" {
+		return left, refuses, wait, err
+	}
 	left, refuses, err = c.rolloutLeft(ctx, due, network)
 	return left, refuses, "", err
 }

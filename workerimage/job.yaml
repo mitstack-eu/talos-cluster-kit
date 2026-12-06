@@ -1,0 +1,180 @@
+# Builds the worker image of configuration {{ .Fingerprint }} from inside the
+# cluster: the first container reads the configuration its control-plane node
+# runs and renders the worker builder's user data from it, and the second orders
+# that builder with the autoscaler's Hetzner token. The Talos identity holds
+# os:admin, the only role Talos answers a node's configuration to. The
+# Kubernetes identity may only get the autoscaler's token Secret, and only the
+# second container holds it, so neither container holds both the cluster's keys
+# and a way out of the cluster beside its own.
+apiVersion: talos.dev/v1alpha1
+kind: ServiceAccount
+metadata:
+  name: {{ .Name }}
+  namespace: {{ .Namespace }}
+spec:
+  roles:
+    - os:admin
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Name }}
+  namespace: {{ .Namespace }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Name }}
+  namespace: {{ .TokenNamespace }}
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [{{ .TokenSecret }}]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Name }}
+  namespace: {{ .TokenNamespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Name }}
+    namespace: {{ .Namespace }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Name }}
+  namespace: {{ .Namespace }}
+  labels:
+    mitstack.dev/rendered-by: talos-cluster-kit
+spec:
+  backoffLimit: {{ .BackoffLimit }}
+  activeDeadlineSeconds: {{ .Deadline }}
+  podFailurePolicy:
+    rules:
+      # A configuration the render refuses stays refused on a retry.
+      - action: FailJob
+        onExitCodes:
+          containerName: render-worker-configuration
+          operator: In
+          values: [{{ .ExitRefused }}]
+  template:
+    spec:
+      serviceAccountName: {{ .Name }}
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: ""
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: render-worker-configuration
+          image: {{ .Image }}
+          terminationMessagePolicy: FallbackToLogsOnError
+          command:
+            - /bin/bash
+            - -c
+            - |
+              set -euo pipefail
+              talosctl -e "$HOST_IP" -n "$HOST_IP" get machineconfig v1alpha1 -o 'jsonpath={.spec}' \
+                | worker-image render --release "$RELEASE" --profile "$PROFILE" >"$WORK/user-data"
+          env:
+            - name: HOST_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+            - name: RELEASE
+              value: {{ printf "%q" .Release }}
+            - name: PROFILE
+              value: {{ printf "%q" .Profile }}
+            - name: WORK
+              value: /work
+            - name: HOME
+              value: /work
+            - name: TALOSCONFIG
+              value: /var/run/secrets/talos.dev/config
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: work
+              mountPath: /work
+            - name: talos-secrets
+              mountPath: /var/run/secrets/talos.dev
+              readOnly: true
+      containers:
+        - name: create-worker-builder
+          image: {{ .Image }}
+          terminationMessagePolicy: FallbackToLogsOnError
+          command:
+            - /bin/bash
+            - -c
+            - |
+              set -euo pipefail
+              HCLOUD_TOKEN=$(kubectl -n "$TOKEN_NAMESPACE" get secret "$TOKEN_SECRET" -o "jsonpath={.data.$TOKEN_ITEM}" | base64 -d)
+              export HCLOUD_TOKEN
+              exec worker-image create --order "$ORDER" --user-data "$WORK/user-data"
+          env:
+            - name: ORDER
+              value: {{ printf "%q" .Order }}
+            - name: TOKEN_NAMESPACE
+              value: {{ printf "%q" .TokenNamespace }}
+            - name: TOKEN_SECRET
+              value: {{ printf "%q" .TokenSecret }}
+            - name: TOKEN_ITEM
+              value: {{ printf "%q" .TokenItem }}
+            - name: WORK
+              value: /work
+            - name: HOME
+              value: /work
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: work
+              mountPath: /work
+            - name: kube-api-access
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+      volumes:
+        # The user data holds the cluster's join keys, so it stays off the node's disk.
+        - name: work
+          emptyDir:
+            medium: Memory
+        - name: talos-secrets
+          secret:
+            secretName: {{ .Name }}
+        - name: kube-api-access
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef:
+                        fieldPath: metadata.namespace

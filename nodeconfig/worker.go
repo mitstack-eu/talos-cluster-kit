@@ -47,8 +47,8 @@ func RefusesWorker(err error) bool {
 }
 
 // WorkerCluster is the cluster a Cloud worker of profile is rendered for, read from the configuration a Cloud
-// control-plane node runs, on the Kubernetes patch release the kit pins, with release as the node's annotation. It
-// refuses a control plane whose kubelet runs another minor release than the kit pins.
+// control-plane node runs, on the Kubernetes patch release the kit pins, with release as the node's annotation, and
+// refuses a control plane whose kubelet runs another minor release.
 func WorkerCluster(controlPlane []byte, profile WorkerProfile, release string) (Cluster, error) {
 	if release == "" {
 		return Cluster{}, errors.New("the worker's configuration names no release for its annotation")

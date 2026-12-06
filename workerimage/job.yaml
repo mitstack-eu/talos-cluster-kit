@@ -1,12 +1,8 @@
-# Builds the worker image of configuration {{ .Fingerprint }} from inside the
-# cluster: the first container reads the configuration its control-plane node
-# runs and renders the worker builder's user data from it, and the second orders
-# that builder with the autoscaler's Hetzner token. The Talos identity holds
-# os:admin, the only role Talos answers a node's configuration to. The
-# Kubernetes identity may only get the autoscaler's token Secret, and only the
-# second container holds it. The second container reads the rendered user data,
-# which holds the join keys, so it holds those keys and the token together; it
-# never holds the Talos identity or the cluster's CA keys.
+# Builds the worker image of configuration {{ .Fingerprint }} inside the
+# cluster, the render container holding the Talos identity, with os:admin as
+# the only role Talos answers a node's configuration to, and the create
+# container holding the token and the join keys but never that identity or
+# the cluster's CA keys.
 apiVersion: talos.dev/v1alpha1
 kind: ServiceAccount
 metadata:

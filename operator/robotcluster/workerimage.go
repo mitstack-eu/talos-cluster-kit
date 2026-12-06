@@ -207,9 +207,8 @@ func (c convergence) workerImageJob(ctx context.Context, name string) (report.Ap
 	return ran, applied, failure, err
 }
 
-// workerImageApplied answers whether the cluster runs its autoscaler on the worker image the pool boots: main's
-// autoscaler names that image, and the newest node report reads the autoscaler's Application synced at main's head.
-// Only then may the plane delete an earlier image, which the autoscaler may otherwise still order.
+// workerImageApplied answers whether main's autoscaler names the image the pool boots and the newest node report
+// reads its Application synced at main's head, before which the autoscaler may still order an earlier image.
 func (c convergence) workerImageApplied(ctx context.Context) (bool, error) {
 	p := c.plane
 	current, ok := c.state.WorkerSnapshot()

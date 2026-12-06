@@ -7475,14 +7475,24 @@ otherwise acts on the pool only in these cases:
    that moment, because Hetzner boots a snapshot only on a type whose disk
    holds it.
 
-   Once the new snapshot is available, one commit moves both the autoscaler
-   and the retirer to its ID: the autoscaler's `imagesForArch` setting and
-   the retirer's `WORKER_IMAGE`. The plane deletes the earlier image once no
-   server boots it and the newest node report, which
-   [What the node report carries](#what-the-node-report-carries) describes,
-   shows Argo CD has applied the autoscaler from a commit whose autoscaler
-   names the new image. A later commit to the cluster repository does not
-   hold the deletion back. `Plane.WorkerImageApplied` carries that reading.
+   Once the new snapshot is available, the operator makes one commit to the
+   cluster repository that points both the autoscaler and the retirer at the
+   snapshot's Hetzner ID. The autoscaler reads that ID from its
+   `imagesForArch` setting. The retirer, which replaces each worker still
+   booted from another image, reads it from `WORKER_IMAGE`.
+
+   The earlier image is deleted only when two things hold. No server still
+   boots it, and Argo CD runs an autoscaler that names the new image. The
+   operator learns the second from the node report, a CronJob in the cluster
+   that posts what it reads to the platform, which
+   [What the node report carries](#what-the-node-report-carries) describes.
+   The newest report names the cluster repository commit that Argo CD last
+   applied to the autoscaler. The operator reads the autoscaler's file at
+   that commit and checks that it names the new image, so commits made to
+   the cluster repository since then do not hold the deletion back. The
+   deletion itself is made by the plane, the kit's code that keeps the
+   cluster's Hetzner servers and images, and `Plane.WorkerImageApplied`
+   hands it the operator's reading.
 
    Argo CD runs a Job only when it creates it. So when a Job completed but
    its builder is gone without an image, the operator removes the Job from

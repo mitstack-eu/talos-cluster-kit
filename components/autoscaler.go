@@ -102,7 +102,8 @@ type AutoscalerInputs struct {
 	WorkerImage    int64
 }
 
-// autoscalerGroup is one node group: Size members of Type in Location, steady or burst.
+// autoscalerGroup is one node group of Type in Location, steady or burst, which the autoscaler keeps between MinSize
+// and MaxSize members.
 type autoscalerGroup struct {
 	Name, Type, Location string
 	MinSize, MaxSize     int
@@ -200,7 +201,8 @@ func (in AutoscalerInputs) validate(toolsImage string) error {
 }
 
 // Autoscaler renders beside s, on the control plane, the cluster autoscaler with the Hetzner provider, its labeller and
-// the Sealed Secrets controller that opens its token, or returns s unchanged and no manifest for a nil in.
+// retirer, and the Sealed Secrets controller that opens its token, with the steady anchors on the workers, or returns s
+// unchanged and no manifest for a nil in.
 func (s Set) Autoscaler(in *AutoscalerInputs, toolsImage string) (Set, []Manifest, error) {
 	if in == nil {
 		return s, nil, nil
@@ -467,11 +469,9 @@ func onControlPlane(name string, containers []map[string]any, volumes []map[stri
 	}}
 }
 
-// steadyAnchors are the namespace of the anchors, the Deployment of one anchor for each of min steady members, and
-// the grant that lets the retirer release an anchor. An anchor takes only a steady worker no other anchor holds, so a
-// missing worker leaves one waiting, which makes the autoscaler order a worker of the first steady group it can fill;
-// it runs at the default priority, since the autoscaler orders nothing for a pod below its cut-off, and it rolls
-// without a surge, so a new image orders no worker.
+// steadyAnchors are the anchors' namespace, the grant that lets the retirer release and delete an anchor, and the
+// Deployment of one anchor for each of minimum steady members, at the default priority since the autoscaler orders
+// nothing for a pod below its cut-off, and rolling without a surge so a new image orders no worker.
 func steadyAnchors(minimum int, toolsImage string) []map[string]any {
 	selector := map[string]string{SteadyAnchorLabel: anchorHeld}
 	labels := map[string]string{SteadyAnchorLabel: anchorHeld, "mitstack.dev/app": SteadyAnchorName}
@@ -504,7 +504,7 @@ func steadyAnchors(minimum int, toolsImage string) []map[string]any {
 	return []map[string]any{
 		{"apiVersion": "v1", "kind": "Namespace", "metadata": namespace},
 		{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "Role", "metadata": autoscalerMeta(anchorRole, SteadyAnchorNamespace), "rules": []map[string]any{
-			{"apiGroups": []string{""}, "resources": []string{"pods"}, "verbs": []string{"patch"}},
+			{"apiGroups": []string{""}, "resources": []string{"pods"}, "verbs": []string{"patch", "delete"}},
 		}},
 		{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding", "metadata": autoscalerMeta(anchorRole, SteadyAnchorNamespace),
 			"roleRef":  map[string]any{"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": anchorRole},

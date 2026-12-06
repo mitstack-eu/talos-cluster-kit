@@ -7151,23 +7151,27 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
    `<prefix>-steady-<type>-<location>`, of 0 to `cloudPoolMax` servers. When
    `cloudPoolMax` is above `cloudPoolMin`, each server type and location also
    gets a burst group, `<prefix>-burst-<type>-<location>`, of up to
-   `cloudPoolMax` less `cloudPoolMin`. The priority expander, which picks the
-   group to grow from a ranked list, ranks every burst group above every
-   steady group. Within each kind it ranks the pool's first server type
-   first and, within a type, the pool's first location first.
+   `cloudPoolMax` less `cloudPoolMin`. A burst group's workers carry the
+   burst label, `mitstack.dev/burst`, and a steady group's carry
+   `mitstack.dev/steady`, set to their server type. The priority expander,
+   which picks the group to grow from a ranked list, ranks every burst group
+   above every steady group, and within each kind ranks the groups by the
+   pool's order of server types, then of locations. The balancing flag then
+   spreads one order for steady members over every steady group of the same
+   server type that the autoscaler has not paused, so they spread over that
+   type's locations. It balances no burst group, since a burst worker
+   carries no steady label.
 3. The pool keeps `cloudPoolMin` steady members through anchors. An anchor
    is a pod that does nothing but hold its place. The Deployment
    `mitstack-steady/steady-anchor` runs one anchor for each of
    `cloudPoolMin` steady members. Each anchor takes only a worker with the
-   `mitstack.dev/steady` label and without the burst label, and never a
-   worker another anchor holds. An anchor with no such worker waits, and the
-   autoscaler orders a server for it from the highest ranked steady group
-   that can take it. When Hetzner refuses that order, for instance because
-   the type is out of stock, the autoscaler pauses that group and orders
-   from the next one. Steady members therefore fall back through every type
-   and location in the pool's order. The balancing flag spreads them over
-   the locations of one type, and balances no burst group, since a burst
-   worker carries no steady label. The anchors run at the default priority,
+   steady label and without the burst label, and never a worker another
+   anchor holds. An anchor with no such worker waits, and the autoscaler
+   orders a server for it from the highest ranked steady group that can
+   take it. When Hetzner refuses that order, for instance because the type
+   is out of stock, the autoscaler pauses that group and orders from the
+   next one. Steady members therefore fall back through every type and
+   location in the pool's order. The anchors run at the default priority,
    since the autoscaler orders nothing for a pod below priority -10. Their
    `safe-to-evict: "false"` annotation keeps the autoscaler from removing a
    steady member it holds.
@@ -7217,6 +7221,9 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
    retirer uncordons it if an earlier run cordoned it. It counts again once
    the worker's jobs have finished, before the drain. A change to the nodes
    wakes it to try again, so a run that stopped anywhere is safe to restart.
+   Each run deletes the released anchors on every worker but the one it
+   retires, so an anchor whose worker no longer needs replacing holds no
+   server.
    A pool of a set size, whose `cloudPoolMin` equals `cloudPoolMax`, has no
    room for a replacement, so its old steady members stay until the pool
    size changes.

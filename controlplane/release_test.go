@@ -1007,10 +1007,8 @@ func TestPlane_AnInstallRendersTheNodesForCIJobsOnlyForAPlaneWithRunners(t *test
 // Every gateway mirrors Harbor's images, since a node pulls from the mirrors alone, and switching Harbor off drops its
 // component from the release.
 func TestPlane_SwitchingHarborOnCommitsItAndMirrorsItsImagesAndSwitchingItOffDropsIt(t *testing.T) {
-	h := newHarness(t, withReports, hosting)
+	h := newHarness(t, withReports, hosting, withHarbor)
 	h.withLoadBalancers()
-	h.plane.Harbor = &components.HarborInputs{Host: "registry.example.com", Bucket: "registry-layers", Region: "nl-ams",
-		Endpoint: "https://s3.storage.example.com", LeaseResource: "storage.registry-bucket"}
 
 	h.upgrade(func() {})
 	plane, err := h.plane.WithGatewayCA()
@@ -1096,23 +1094,16 @@ func leftWithBuild(t *testing.T, release rollout.Release, files map[string][]byt
 	for _, m := range release.Components {
 		carried := map[string]bool{}
 		for _, doc := range testutil.Documents(t, files[rollout.ComponentFile(m.Name)]) {
-			carried[documentName(t, doc)] = true
+			carried[testutil.RefOf(t, doc).String()] = true
 		}
 		for _, doc := range testutil.Documents(t, m.Bytes) {
-			if name := documentName(t, doc); !carried[name] {
+			if name := testutil.RefOf(t, doc).String(); !carried[name] {
 				left = append(left, m.Name+": "+name)
 			}
 		}
 	}
 	slices.Sort(left)
 	return left
-}
-
-func documentName(t *testing.T, doc map[string]any) string {
-	t.Helper()
-	metadata, _ := doc["metadata"].(map[string]any)
-	namespace, _ := metadata["namespace"].(string)
-	return fmt.Sprintf("%s %s/%s", doc["kind"], namespace, metadata["name"])
 }
 
 func TestPlane_AReleaseOfEveryComponentLeavesWithTheBuildOnlyArgoCDsHelmHooksAndTheEnrolmentSecretAndJob(t *testing.T) {

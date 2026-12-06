@@ -29,7 +29,8 @@ func sortedRefs(objects map[ObjectRef]map[string]any) []ObjectRef {
 	return slices.SortedFunc(maps.Keys(objects), func(a, b ObjectRef) int { return strings.Compare(a.String(), b.String()) })
 }
 
-func refOf(t *testing.T, doc map[string]any) ObjectRef {
+// RefOf is the object doc states.
+func RefOf(t *testing.T, doc map[string]any) ObjectRef {
 	t.Helper()
 	group, _, versioned := strings.Cut(Field(t, doc, "apiVersion").(string), "/")
 	if !versioned {
@@ -40,8 +41,9 @@ func refOf(t *testing.T, doc map[string]any) ObjectRef {
 }
 
 // Cluster is a running cluster as far as a cluster repository reaches it: the objects its API serves, the ones Talos
-// created once at the build among them, and Argo CD, whose Applications apply, change and prune what the repository holds.
-// It tracks no field manager, so an object reads as it does once its Application's handover gave up Talos's fields.
+// created once at the build among them, and Argo CD, whose Applications apply, change and prune what the repository holds
+// and run its hooks. It tracks no field manager, so an object reads as it does once its Application's handover gave up
+// Talos's fields.
 type Cluster struct {
 	t          *testing.T
 	objects    map[ObjectRef]map[string]any
@@ -51,6 +53,12 @@ type Cluster struct {
 	// unread are the Applications whose address the cluster holds no repository credential for, so their last sync
 	// compared and applied nothing.
 	unread map[string]bool
+	// steps is what each Application's last sync applied and ran, in order.
+	steps map[string][]string
+	// failing are the hooks that fail at each run.
+	failing map[ObjectRef]bool
+	// failed says why each Application's last sync failed, for one that did.
+	failed map[string]string
 }
 
 // rootApplication is the cluster's own Application, whose address alone the cluster's repository credential opens.
@@ -60,10 +68,10 @@ var rootApplication = ObjectRef{Group: "argoproj.io", Kind: "Application", Names
 func BuildCluster(t *testing.T, manifests ...[]byte) *Cluster {
 	t.Helper()
 	c := &Cluster{t: t, objects: map[ObjectRef]map[string]any{}, repository: map[string][]byte{}, applied: map[string]map[ObjectRef]map[string]any{},
-		unread: map[string]bool{}}
+		unread: map[string]bool{}, steps: map[string][]string{}, failing: map[ObjectRef]bool{}, failed: map[string]string{}}
 	for _, m := range manifests {
 		for _, doc := range Documents(t, m) {
-			c.objects[refOf(t, doc)] = doc
+			c.objects[RefOf(t, doc)] = doc
 		}
 	}
 	c.applied["cluster"] = map[ObjectRef]map[string]any{}
@@ -135,16 +143,155 @@ func (c *Cluster) readable(app map[string]any) bool {
 	return !rooted || Field(c.t, app, "spec", "source", "repoURL") == Field(c.t, root, "spec", "source", "repoURL")
 }
 
+// sync runs app's steps as Argo CD does, starting each only once every hook before it succeeded, so a failed hook ends
+// the sync before it prunes anything.
 func (c *Cluster) sync(app, path string) {
-	desired := c.desired(path)
+	c.steps[app] = nil
+	delete(c.failed, app)
+	applied := map[ObjectRef]map[string]any{}
+	for _, step := range c.plan(path) {
+		for _, ref := range step.objects {
+			c.objects[ref], applied[ref] = step.docs[ref], step.docs[ref]
+			c.steps[app] = append(c.steps[app], "apply "+ref.String())
+		}
+		for _, ref := range step.hooks {
+			if failure := c.runHook(app, ref, step.docs[ref]); failure != "" {
+				c.failed[app] = failure
+				kept := maps.Clone(c.applied[app])
+				if kept == nil {
+					kept = map[ObjectRef]map[string]any{}
+				}
+				maps.Copy(kept, applied)
+				c.applied[app] = kept
+				return
+			}
+		}
+	}
 	for ref := range c.applied[app] {
-		if _, kept := desired[ref]; !kept {
+		if _, kept := applied[ref]; !kept {
 			c.delete(ref)
 		}
 	}
-	maps.Copy(c.objects, desired)
-	c.applied[app] = desired
+	c.applied[app] = applied
 }
+
+// syncPhases are Argo CD's phases in the order a sync runs them, leaving out SyncFail and Skip, whose hooks never run in
+// a sync that succeeds.
+var syncPhases = []string{"PreSync", "Sync", "PostSync"}
+
+const (
+	hookDeletePolicyAnnotation = "argocd.argoproj.io/hook-delete-policy"
+	beforeHookCreation         = "BeforeHookCreation"
+	hookSucceeded              = "HookSucceeded"
+	hookFailed                 = "HookFailed"
+)
+
+// syncStep is one wave of one phase: the objects Argo CD applies and the hooks it runs there, each sorted by name.
+type syncStep struct {
+	phase, wave    int
+	objects, hooks []ObjectRef
+	docs           map[ObjectRef]map[string]any
+}
+
+// plan is the steps of a sync of the directory path, by phase and then by wave.
+func (c *Cluster) plan(path string) []*syncStep {
+	var steps []*syncStep
+	at := func(phase, wave int) *syncStep {
+		i := slices.IndexFunc(steps, func(s *syncStep) bool { return s.phase == phase && s.wave == wave })
+		if i < 0 {
+			steps = append(steps, &syncStep{phase: phase, wave: wave, docs: map[ObjectRef]map[string]any{}})
+			i = len(steps) - 1
+		}
+		return steps[i]
+	}
+	sync := slices.Index(syncPhases, "Sync")
+	for _, doc := range c.directory(path) {
+		ref, wave := RefOf(c.t, doc), SyncWave(c.t, doc)
+		if !IsHook(doc) {
+			step := at(sync, wave)
+			step.objects, step.docs[ref] = append(step.objects, ref), doc
+			continue
+		}
+		for _, phase := range hookPhases(doc) {
+			step := at(phase, wave)
+			step.hooks, step.docs[ref] = append(step.hooks, ref), doc
+		}
+	}
+	byName := func(a, b ObjectRef) int { return strings.Compare(a.String(), b.String()) }
+	for _, step := range steps {
+		slices.SortFunc(step.objects, byName)
+		slices.SortFunc(step.hooks, byName)
+	}
+	slices.SortFunc(steps, func(a, b *syncStep) int {
+		if a.phase != b.phase {
+			return a.phase - b.phase
+		}
+		return a.wave - b.wave
+	})
+	return steps
+}
+
+// hookPhases are the indexes in syncPhases of each phase hook names, which may be several, separated by commas.
+func hookPhases(hook map[string]any) []int {
+	var phases []int
+	for _, phase := range strings.Split(annotation(hook, hookAnnotation), ",") {
+		if i := slices.Index(syncPhases, strings.TrimSpace(phase)); i >= 0 {
+			phases = append(phases, i)
+		}
+	}
+	return phases
+}
+
+func annotation(doc map[string]any, name string) string {
+	metadata, _ := doc["metadata"].(map[string]any)
+	annotations, _ := metadata["annotations"].(map[string]any)
+	value, _ := annotations[name].(string)
+	return value
+}
+
+// deletePolicies are the delete policies hook names, which are BeforeHookCreation alone, Argo CD's default, when it
+// names none.
+func deletePolicies(hook map[string]any) map[string]bool {
+	named := annotation(hook, hookDeletePolicyAnnotation)
+	if named == "" {
+		return map[string]bool{beforeHookCreation: true}
+	}
+	policies := map[string]bool{}
+	for _, policy := range strings.Split(named, ",") {
+		policies[strings.TrimSpace(policy)] = true
+	}
+	return policies
+}
+
+// runHook says why the hook failed, or nothing, and reads a hook an earlier sync left as this run unless
+// BeforeHookCreation deletes it first, since Argo CD never creates a hook it finds.
+func (c *Cluster) runHook(app string, ref ObjectRef, doc map[string]any) string {
+	policies := deletePolicies(doc)
+	if _, left := c.objects[ref]; left && !policies[beforeHookCreation] {
+		return c.hookFailure(ref)
+	}
+	c.objects[ref] = doc
+	c.steps[app] = append(c.steps[app], "run "+ref.String())
+	failure := c.hookFailure(ref)
+	if (failure == "" && policies[hookSucceeded]) || (failure != "" && policies[hookFailed]) {
+		delete(c.objects, ref)
+	}
+	return failure
+}
+
+func (c *Cluster) hookFailure(ref ObjectRef) string {
+	if c.failing[ref] {
+		return "the hook " + ref.String() + " failed"
+	}
+	return ""
+}
+
+// FailHook makes the hook ref fail at each run, which ends the sync it runs in.
+func (c *Cluster) FailHook(ref ObjectRef) { c.failing[ref] = true }
+
+// Steps is what Argo CD's last sync of Application app did, in order: "apply <object>" for each object it applied and
+// "run <hook>" for each hook it ran, each named as ObjectRef.String names it.
+func (c *Cluster) Steps(app string) []string { return slices.Clone(c.steps[app]) }
 
 // resourcesFinalizer on an Application has Argo CD delete what it applied before the Application itself goes.
 const resourcesFinalizer = "resources-finalizer.argocd.argoproj.io"
@@ -160,6 +307,8 @@ func (c *Cluster) delete(ref ObjectRef) {
 	applied := c.applied[ref.Name]
 	delete(c.applied, ref.Name)
 	delete(c.unread, ref.Name)
+	delete(c.failed, ref.Name)
+	delete(c.steps, ref.Name)
 	metadata, _ := obj["metadata"].(map[string]any)
 	finalizers, _ := metadata["finalizers"].([]any)
 	if !slices.Contains(finalizers, any(resourcesFinalizer)) {
@@ -170,18 +319,15 @@ func (c *Cluster) delete(ref ObjectRef) {
 	}
 }
 
-func (c *Cluster) desired(path string) map[ObjectRef]map[string]any {
-	out := map[ObjectRef]map[string]any{}
-	for file, data := range c.repository {
+// directory is every document of the YAML files under path, file by file in name order.
+func (c *Cluster) directory(path string) []map[string]any {
+	var docs []map[string]any
+	for _, file := range c.Files() {
 		if strings.HasPrefix(file, path+"/") && strings.HasSuffix(file, ".yaml") {
-			for _, doc := range c.parsed(data) {
-				if !IsHook(doc) {
-					out[refOf(c.t, doc)] = doc
-				}
-			}
+			docs = append(docs, c.parsed(c.repository[file])...)
 		}
 	}
-	return out
+	return docs
 }
 
 // hookAnnotation marks a document Argo CD runs during a sync as a hook, which is no object the Application applies.
@@ -210,8 +356,8 @@ func (c *Cluster) parsed(data []byte) []map[string]any {
 }
 
 // Report is a node report body holding Argo CD's Applications as report/scripts/report.sh reads them, each object
-// Synced while the API serves it as the Application last applied it, and each unread Application at sync "Unknown" with
-// no sync run and nothing listed.
+// Synced while the API serves it as the Application last applied it, each Application whose last sync a hook failed with
+// that sync's phase Failed, and each unread Application at sync "Unknown" with no sync run and nothing listed.
 func (c *Cluster) Report() []byte {
 	type resource struct {
 		Group     string  `json:"group"`
@@ -240,7 +386,11 @@ func (c *Cluster) Report() []byte {
 			apps = append(apps, application{Name: name, Health: "Healthy", Sync: "Unknown", Resources: []resource{}})
 			continue
 		}
-		app := application{Name: name, Health: "Healthy", Sync: "Synced", Operation: map[string]any{"phase": "Succeeded", "message": nil}, Resources: []resource{}}
+		operation := map[string]any{"phase": "Succeeded", "message": nil}
+		if failure, failed := c.failed[name]; failed {
+			operation = map[string]any{"phase": "Failed", "message": failure}
+		}
+		app := application{Name: name, Health: "Healthy", Sync: "Synced", Operation: operation, Resources: []resource{}}
 		for _, ref := range sortedRefs(c.applied[name]) {
 			r := resource{Group: ref.Group, Kind: ref.Kind, Name: ref.Name, Sync: "Synced"}
 			if ref.Namespace != "" {

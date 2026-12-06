@@ -23,6 +23,10 @@ const BurstLabel = "mitstack.dev/burst"
 // BurstValue is the value of BurstLabel on a burst member.
 const BurstValue = "true"
 
+// EnrolmentJob names the Job that spends the cluster's one-time enrolment token, which only the build holds, and the
+// Secret that holds the token for it.
+const EnrolmentJob = "mitstack-enrolment"
+
 // ControlPlaneLabel is the label Talos gives each control-plane node, with an empty value, and the key of the
 // NoSchedule taint those nodes keep when apps run on workers alone.
 const ControlPlaneLabel = constants.LabelNodeRoleControlPlane

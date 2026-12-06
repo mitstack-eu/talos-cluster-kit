@@ -19,6 +19,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/internal/check"
 	"github.com/mitstack-eu/talos-cluster-kit/internal/tmpl"
+	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/openbaoinit"
 )
 
@@ -70,11 +71,11 @@ type File struct {
 // carried is one component as the repository holds it: the documents it carries, the Job that hands them over from
 // Talos, for OpenBao the Job that moves its members once the sync is done, then the ConfigMap named for the digest of
 // all of them, since Argo CD's list of what it applied names objects and no revision. The handover Job and the
-// ConfigMap sync in the wave of the last document, and the sync succeeds only once each Job did.
+// ConfigMap sync in the wave of the last object, and the sync succeeds only once each Job did.
 type carried struct {
 	name, app string
 	bytes     []byte
-	// objects are what Argo CD lists once it applied the file: each carried document and the marker.
+	// objects are what Argo CD lists once it applied the file: each carried document but a hook, and the marker.
 	objects []object
 }
 
@@ -171,7 +172,8 @@ func (r Release) carried() ([]carried, error) {
 	return set, nil
 }
 
-// carry is m as the repository holds it, with no object when each of its documents stays with the build.
+// carry is m as the repository holds it, with no object when each of its documents stays with the build, or an error
+// naming a Job or hook of m that neither the repository nor the build can hold.
 func (r Release) carry(m components.Manifest) (carried, error) {
 	c := carried{name: m.Name, app: ApplicationPrefix + m.Name}
 	if err := check.DNS1123Label(c.handoverJob().Name); err != nil {
@@ -185,7 +187,11 @@ func (r Release) carry(m components.Manifest) (carried, error) {
 	if err != nil {
 		return carried{}, err
 	}
-	if len(heads) > 0 {
+	switch {
+	case len(heads) == 0 && len(docs) > 0:
+		// Hooks alone hold no field Talos applied, so no handover Job runs.
+		c = c.withMarker(docs, nil, 0)
+	case len(heads) > 0:
 		wave := lastWave(heads)
 		job, err := c.renderHandover(heads, wave, r.ToolsImage)
 		if err != nil {
@@ -222,9 +228,8 @@ func (c carried) withMarker(stated []byte, heads []documentHead, wave int) carri
 	return c
 }
 
-// keepCarried keeps each document of m, with its head, but those that stay with the build: a Secret holding data, which
-// carries a key the repository must never hold; a Job, which runs once and whose pod template no later sync can change;
-// and a Helm or Argo CD hook, which Argo CD would run again on every sync. Each kept document ends with a separator.
+// keepCarried keeps a hook the kit renders to run at every sync without a head, since Argo CD lists no hook among the
+// objects it applied, and refuses any other Job or hook, which no sync would then ever run on a running cluster.
 func keepCarried(m components.Manifest) ([]byte, []documentHead, error) {
 	var out bytes.Buffer
 	var heads []documentHead
@@ -233,10 +238,17 @@ func keepCarried(m components.Manifest) ([]byte, []documentHead, error) {
 		if err := yaml.Unmarshal(doc, &head); err != nil {
 			return nil, nil, fmt.Errorf("the component %s: %w", m.Name, err)
 		}
-		if head.Kind == "" || head.staysWithBuild() {
+		switch {
+		case head.Kind == "" || head.staysWithBuild():
 			continue
+		case head.kitHookForEverySync():
+		case head.isHook() || head.isJob():
+			return nil, nil, fmt.Errorf("the component %s renders %s, which the cluster repository carries only as an "+
+				"Argo CD hook, annotated %s, labelled %s=%s and with %s in its %s, and which no stated reason leaves with the build",
+				m.Name, head.object(), hookAnnotation, renderedByLabel, renderedByKit, beforeHookCreation, hookDeletePolicyAnnotation)
+		default:
+			heads = append(heads, head)
 		}
-		heads = append(heads, head)
 		out.Write(doc)
 		if !bytes.HasSuffix(doc, []byte("\n")) {
 			out.WriteByte('\n')
@@ -252,13 +264,40 @@ type documentHead struct {
 	Metadata   struct {
 		Name        string            `yaml:"name"`
 		Namespace   string            `yaml:"namespace"`
+		Labels      map[string]string `yaml:"labels"`
 		Annotations map[string]string `yaml:"annotations"`
 	} `yaml:"metadata"`
 	Data       map[string]any `yaml:"data"`
 	StringData map[string]any `yaml:"stringData"`
 }
 
-var hookAnnotations = []string{"helm.sh/hook", "argocd.argoproj.io/hook"}
+const (
+	helmHookAnnotation         = "helm.sh/hook"
+	hookAnnotation             = "argocd.argoproj.io/hook"
+	hookDeletePolicyAnnotation = "argocd.argoproj.io/hook-delete-policy"
+	// beforeHookCreation is the delete policy under which Argo CD deletes a hook's last run before it creates the next.
+	beforeHookCreation = "BeforeHookCreation"
+	renderedByLabel    = "mitstack.dev/rendered-by"
+	renderedByKit      = "talos-cluster-kit"
+)
+
+// stays names every kind of document the cluster repository never holds, which the build applies inline instead, each
+// for the reason its comment gives.
+var stays = map[string]func(documentHead) bool{
+	// A Secret holding data carries a key the repository must never hold.
+	"a Secret holding data": func(h documentHead) bool {
+		return h.Kind == "Secret" && len(h.Data)+len(h.StringData) > 0
+	},
+	// Helm runs a Helm hook once, at an install or an upgrade, where Argo CD would run it again at every sync.
+	"a Helm hook": func(h documentHead) bool {
+		_, ok := h.Metadata.Annotations[helmHookAnnotation]
+		return ok
+	},
+	// The enrolment Job spends the cluster's one-time enrolment token, which only the build holds.
+	"the enrolment Job": func(h documentHead) bool {
+		return h.isJob() && h.Metadata.Namespace == nodeconfig.TalosAPINamespace && h.Metadata.Name == components.EnrolmentJob
+	},
+}
 
 // object is the document as Argo CD lists it.
 func (h documentHead) object() object {
@@ -270,14 +309,31 @@ func (h documentHead) object() object {
 }
 
 func (h documentHead) staysWithBuild() bool {
-	switch {
-	case h.Kind == "Secret" && len(h.Data)+len(h.StringData) > 0:
-		return true
-	case h.Kind == "Job" && strings.HasPrefix(h.APIVersion, "batch/"):
-		return true
+	for _, matches := range stays {
+		if matches(h) {
+			return true
+		}
 	}
-	for _, a := range hookAnnotations {
-		if _, ok := h.Metadata.Annotations[a]; ok {
+	return false
+}
+
+func (h documentHead) isJob() bool {
+	return h.Kind == "Job" && strings.HasPrefix(h.APIVersion, "batch/")
+}
+
+func (h documentHead) isHook() bool {
+	_, ok := h.Metadata.Annotations[hookAnnotation]
+	return ok
+}
+
+// kitHookForEverySync is whether h is an Argo CD hook the kit renders whose delete policy names BeforeHookCreation, so
+// each sync runs it afresh.
+func (h documentHead) kitHookForEverySync() bool {
+	if !h.isHook() || h.Metadata.Labels[renderedByLabel] != renderedByKit {
+		return false
+	}
+	for _, policy := range strings.Split(h.Metadata.Annotations[hookDeletePolicyAnnotation], ",") {
+		if strings.TrimSpace(policy) == beforeHookCreation {
 			return true
 		}
 	}

@@ -33,7 +33,7 @@ var workerProfile = nodeconfig.WorkerProfile{RunsCIJobs: true, IsolatesJobs: tru
 var order = controlplane.WorkerBuilderOrder{
 	Spec: controlplane.ServerSpec{Name: "shop-sub-0123-worker-builder", ServerType: "cx23", Location: "fsn1", Image: "docker-ce",
 		Labels: map[string]string{controlplane.KeyRole: string(controlplane.RoleWorkerBuilder)}, Stopped: true},
-	Selector: "mitstack.dev/role=worker-builder",
+	Selector: "mitstack.dev/role=worker-builder", Types: []string{"cx23"}, Locations: []string{"fsn1"},
 }
 
 func noCloud() (controlplane.API, error) { return nil, errors.New("this run orders nothing") }

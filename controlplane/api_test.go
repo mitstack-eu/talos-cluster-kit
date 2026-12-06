@@ -9,6 +9,7 @@ package controlplane_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -170,6 +171,44 @@ func TestHetznerAdapter_RefusesAServerHetznerCannotPlaceNamingItsReason(t *testi
 	require.ErrorAs(t, err, &refused)
 	assert.Equal(t, "server-unavailable", refused.Class)
 	assert.Contains(t, refused.Message, "server type cx33 unavailable in nbg1")
+}
+
+func TestRefusedByHetzner_IsARefusalTheSameCallMeetsAgainAndNoPassingFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		code   string
+		want   bool
+	}{
+		{"a token Hetzner refuses", http.StatusUnauthorized, "unauthorized", true},
+		{"an order Hetzner reads as invalid", http.StatusUnprocessableEntity, "invalid_input", true},
+		{"a type sold out in the location", http.StatusPreconditionFailed, "resource_unavailable", false},
+		{"a rate limit", http.StatusTooManyRequests, "rate_limit_exceeded", false},
+		{"Hetzner unavailable", http.StatusServiceUnavailable, "unavailable", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = fmt.Fprintf(w, `{"error": {"code": %q, "message": "refused"}}`, tc.code)
+			}))
+			t.Cleanup(srv.Close)
+			// hcloud-go retries a rate limit until the call's deadline.
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+
+			_, err := controlplane.NewAPIAt(srv.URL, "token", "mitstack-test", callsTo(srv)).
+				CreateServers(ctx, controlplane.ServerSpec{Name: "worker-builder", ServerType: "cx23", Location: "fsn1", Image: "docker-ce"})
+
+			require.Error(t, err)
+			assert.Equal(t, tc.want, controlplane.RefusedByHetzner(err), "%v", err)
+		})
+	}
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close()
+	_, err := controlplane.NewAPIAt(srv.URL, "token", "mitstack-test", callsTo(srv)).ListServers(context.Background(), "")
+	require.Error(t, err)
+	assert.False(t, controlplane.RefusedByHetzner(err), "Hetzner unreachable: %v", err)
 }
 
 func TestHetznerAdapter_StartsTheSnapshotWithoutWaitingForItsAction(t *testing.T) {

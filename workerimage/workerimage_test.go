@@ -5,6 +5,7 @@ package workerimage_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -71,6 +72,25 @@ func TestJob_RunsOnACordonedSoleControlPlaneNodeAndCountsNoEvictionAgainstItsRet
 	rules := testutil.Field(t, testutil.Named(t, docs, "Job", workerimage.JobName(fingerprint)), "spec", "podFailurePolicy", "rules")
 	assert.Contains(t, rules, map[string]any{"action": "Ignore", "onPodConditions": []any{map[string]any{"type": "DisruptionTarget"}}},
 		"the rule that keeps a pod a drain evicts from counting as a failed attempt")
+}
+
+func TestJob_FailsAtOnceOnARefusalFromEitherStepAndRetriesAnyOtherFailureAcrossMostOfItsDeadline(t *testing.T) {
+	docs, _, _, _ := rendered(t)
+	spec := testutil.Field(t, testutil.Named(t, docs, "Job", workerimage.JobName(fingerprint)), "spec").(map[string]any)
+
+	for _, step := range []string{render, create} {
+		assert.Contains(t, testutil.Field(t, spec, "podFailurePolicy", "rules"), map[string]any{"action": "FailJob",
+			"onExitCodes": map[string]any{"containerName": step, "operator": "In", "values": []any{workerimage.ExitRefused}}},
+			"the rule that fails the Job at once when its %s step refuses", step)
+	}
+	// The Job controller waits ten seconds before its first retry and twice as long before each next one.
+	var waited time.Duration
+	for retry := range spec["backoffLimit"].(int) {
+		waited += 10 * time.Second << retry
+	}
+	deadline := time.Duration(spec["activeDeadlineSeconds"].(int)) * time.Second
+	assert.Greater(t, waited, deadline/2, "how long the retries of a passing failure wait in all, within the deadline of %s", deadline)
+	assert.Less(t, waited, deadline, "how long the retries of a passing failure wait in all, which the deadline bounds")
 }
 
 func TestJob_GivesTheRenderTheTalosIdentityAloneAndTheCreateTheKubernetesTokenAloneAndKeepsTheirWorkInMemory(t *testing.T) {

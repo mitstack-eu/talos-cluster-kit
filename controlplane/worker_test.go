@@ -433,6 +433,26 @@ func TestPlane_AWorkerBuilderOrderIsCreatedOnceAndTheEarlierImageStaysChosenUnti
 	assert.Len(t, h.workerImages(), 2, "the worker images while the rebuild images")
 }
 
+func TestCreateWorkerBuilder_TakesThePoolTypeWithTheSmallestDiskHetznerSellsWhenItCreatesInAnyPoolLocation(t *testing.T) {
+	h := newHarness(t, func(h *harness) {
+		h.plane.Autoscaler = &components.AutoscalerPool{Min: 1, Max: 3, ServerTypes: []string{"cpx32", "cx23", "cx33"},
+			Locations: []string{"fsn1", "nbg1"}, IdleMinutes: 15}
+	})
+	h.built()
+	order, err := h.plane.WorkerBuilderOrder(context.Background(), h.read(), rebuiltFingerprint)
+	require.NoError(t, err)
+	h.cloud.SoldOut = []string{"cx23"}
+	h.cloud.SoldOutIn = map[string][]string{"fsn1": {"cx33"}}
+
+	created, err := controlplane.CreateWorkerBuilder(context.Background(), h.cloud, order, "#cloud-config\n")
+
+	require.NoError(t, err)
+	require.True(t, created, "the worker builder was created")
+	builder := h.cloud.ServerSpecs[len(h.cloud.ServerSpecs)-1]
+	assert.Equal(t, []string{"cx33", "nbg1"}, []string{builder.ServerType, builder.Location},
+		"the worker builder's type and location, though Hetzner sold cx23 when the order was made")
+}
+
 func TestPlane_KeepsTheEarlierWorkerImageWhileACloudWorkerBootsItAndDeletesItOnceNoneDoes(t *testing.T) {
 	h := newHarness(t)
 	h.built()

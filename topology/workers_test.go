@@ -378,6 +378,7 @@ func TestRetireWorkers_NeverCordonsOrDeletesAnOldSteadyWorkerWhileFewerOtherStea
 			"FAKE_SERVERS=" + servers("null", oldSteady, cover),
 			"FAKE_SERVERS_LATER=" + servers("null", oldSteady),
 			"FAKE_NODES=" + nodes(steadyWorker(steadyNode), steadyWorker(coverNode)),
+			"FAKE_NODES_LATER=" + nodes(worker(steadyNode, `{}`, `{"unschedulable":true}`), steadyWorker(coverNode)),
 		}, steadyNode + " stays", recounted},
 		"a burst server whose node carries no burst label yet goes without giving up an anchor or waiting for cover": {[]string{
 			"FAKE_SERVERS=" + servers("null", burstServer(7002, burstNode, "shop-sub-0123-burst-cpx32-fsn1", currentImage-1)),

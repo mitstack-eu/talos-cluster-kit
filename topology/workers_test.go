@@ -347,6 +347,10 @@ func TestRetireWorkers_NeverCordonsOrDeletesAnOldSteadyWorkerWhileFewerOtherStea
 	}
 	recounted := []string{serverList, nodesRead, settle(steadyNode), release(steadyNode), "kubectl cordon " + steadyNode, busyRead(steadyNode), serverList, nodesRead,
 		"kubectl uncordon " + steadyNode}
+	cordonedLater := "FAKE_NODES_LATER=" + nodes(worker(steadyNode, `{}`, `{"unschedulable":true}`), steadyWorker(coverNode))
+	coveredBy := func(env ...string) []string {
+		return append([]string{"FAKE_SERVERS=" + servers("null", oldSteady, cover), "FAKE_NODES=" + nodes(steadyWorker(steadyNode), steadyWorker(coverNode))}, env...)
+	}
 	for name, tc := range map[string]struct {
 		env  []string
 		says string
@@ -359,37 +363,20 @@ func TestRetireWorkers_NeverCordonsOrDeletesAnOldSteadyWorkerWhileFewerOtherStea
 				worker(joining, `{}`, `{"taints":[{"key":"`+components.AutoscalerStartupTaint+`","effect":"NoSchedule"}]}`),
 				worker(cordoned, `{}`, `{"unschedulable":true}`)),
 		}, steadyNode + " stays", []string{serverList, nodesRead, settle(steadyNode), release(steadyNode), "kubectl uncordon " + steadyNode}},
-		"a worker another Ready and schedulable steady worker covers goes, its released anchor holding back no drain": {[]string{
-			"FAKE_SERVERS=" + servers("null", oldSteady, cover),
-			"FAKE_NODES=" + nodes(steadyWorker(steadyNode), steadyWorker(coverNode)),
-			"FAKE_BUSY=" + releasedAnchor,
-		}, "the node watch ended", retired},
-		"a job pod carrying the anchor label outside the anchors' namespace holds back the drain": {[]string{
-			"FAKE_SERVERS=" + servers("null", oldSteady, cover),
-			"FAKE_NODES=" + nodes(steadyWorker(steadyNode), steadyWorker(coverNode)),
-			"FAKE_BUSY=" + anchorElsewhere,
-		}, "the node watch ended", slices.Insert(slices.Clone(retired), 6, busyRead(steadyNode))},
-		"a worker whose cover went while its jobs finished is uncordoned and stays": {[]string{
-			"FAKE_SERVERS=" + servers("null", oldSteady, cover),
-			"FAKE_NODES=" + nodes(steadyWorker(steadyNode), steadyWorker(coverNode)),
-			"FAKE_NODES_LATER=" + nodes(worker(steadyNode, `{}`, `{"unschedulable":true}`), node(coverNode, false)),
-		}, steadyNode + " stays", recounted},
-		"a worker whose cover's server Hetzner deleted while its jobs finished is uncordoned and stays": {[]string{
-			"FAKE_SERVERS=" + servers("null", oldSteady, cover),
-			"FAKE_SERVERS_LATER=" + servers("null", oldSteady),
-			"FAKE_NODES=" + nodes(steadyWorker(steadyNode), steadyWorker(coverNode)),
-			"FAKE_NODES_LATER=" + nodes(worker(steadyNode, `{}`, `{"unschedulable":true}`), steadyWorker(coverNode)),
-		}, steadyNode + " stays", recounted},
+		"a worker another Ready and schedulable steady worker covers goes, its released anchor holding back no drain": {coveredBy("FAKE_BUSY=" + releasedAnchor), "the node watch ended", retired},
+		"a job pod carrying the anchor label outside the anchors' namespace holds back the drain": {coveredBy("FAKE_BUSY=" + anchorElsewhere), "the node watch ended",
+			slices.Insert(slices.Clone(retired), 6, busyRead(steadyNode))},
+		"a worker whose cover went while its jobs finished is uncordoned and stays": {coveredBy(
+			"FAKE_NODES_LATER=" + nodes(worker(steadyNode, `{}`, `{"unschedulable":true}`), node(coverNode, false))), steadyNode + " stays", recounted},
+		"a worker whose cover's server Hetzner deleted while its jobs finished is uncordoned and stays": {coveredBy(
+			"FAKE_SERVERS_LATER="+servers("null", oldSteady), cordonedLater), steadyNode + " stays", recounted},
 		"a burst server whose node carries no burst label yet goes without giving up an anchor or waiting for cover": {[]string{
 			"FAKE_SERVERS=" + servers("null", burstServer(7002, burstNode, "shop-sub-0123-burst-cpx32-fsn1", currentImage-1)),
 			"FAKE_NODES=" + nodes(worker(burstNode, `{}`, `{}`)),
 		}, "the node watch ended", []string{serverList, nodesRead, settle(burstNode), "kubectl cordon " + burstNode, busyRead(burstNode), drain(burstNode),
 			"DELETE https://api.hetzner.cloud/v1/servers/7002", "kubectl delete node " + burstNode + " --ignore-not-found", serverList, nodesRead, settle("")}},
-		"a worker whose anchor cannot be released keeps its server": {[]string{
-			"FAKE_SERVERS=" + servers("null", oldSteady, cover),
-			"FAKE_NODES=" + nodes(steadyWorker(steadyNode), steadyWorker(coverNode)),
-			"FAKE_RELEASE_EXIT=1",
-		}, "cannot release the anchor on " + steadyNode, []string{serverList, nodesRead, settle(steadyNode), release(steadyNode)}},
+		"a worker whose anchor cannot be released keeps its server": {coveredBy("FAKE_RELEASE_EXIT=1"), "cannot release the anchor on " + steadyNode,
+			[]string{serverList, nodesRead, settle(steadyNode), release(steadyNode)}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fakes, out, err := runWorkerScript(t, "retirer", "retire-workers.sh", currentImage, tc.env...)

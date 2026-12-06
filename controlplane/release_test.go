@@ -1025,3 +1025,111 @@ func TestPlane_SwitchingHarborOnCommitsItAndMirrorsItsImagesAndSwitchingItOffDro
 		assert.Subset(t, h.mirrored(h.gatewayIn(loc)), components.HarborImages(), "the replacement in %s", loc)
 	}
 }
+
+func withHarbor(h *harness) {
+	h.plane.Harbor = &components.HarborInputs{Host: "registry.example.com", Bucket: "registry-layers", Region: "nl-ams",
+		Endpoint: "https://s3.storage.example.com", LeaseResource: "storage.registry-bucket"}
+}
+
+// carriedRelease is the release of a hosting plane built with opts, as the block commits it, and the files it commits
+// by their path.
+func carriedRelease(t *testing.T, opts ...func(*harness)) (rollout.Release, map[string][]byte) {
+	t.Helper()
+	h := newHarness(t, append([]func(*harness){withReports, hosting}, opts...)...)
+	h.withLoadBalancers()
+	h.upgrade(func() {})
+	plane, err := h.plane.WithGatewayCA()
+	require.NoError(t, err)
+	release := h.releaseOf(plane)
+	files, err := release.Files(testutil.InitRepository)
+	require.NoError(t, err)
+	byPath := map[string][]byte{}
+	for _, f := range files {
+		byPath[f.Path] = f.Bytes
+	}
+	return release, byPath
+}
+
+// harborSyncJobs are the Jobs Argo CD runs at each sync of Harbor: the key Job before Harbor's parts start, and the
+// pull account and library Jobs after.
+var harborSyncJobs = []string{components.HarborBucketKeySyncJob, components.HarborPullAccountSyncJob, components.HarborLibraryJob}
+
+func TestPlane_AReleaseWithHarborOnCarriesHarborsSyncJobsAsRenderedWithTheirHookWaveAndDeletePolicy(t *testing.T) {
+	release, files := carriedRelease(t, withHarbor)
+
+	carried := testutil.Documents(t, files[rollout.ComponentFile(components.HarborName)])
+
+	rendered := testutil.Documents(t, testutil.Manifest(t, components.HarborName, release.Components).Bytes)
+	for _, name := range harborSyncJobs {
+		assert.Equal(t, testutil.Named(t, rendered, "Job", name), testutil.Named(t, carried, "Job", name), "the Job %s", name)
+	}
+	key := testutil.Named(t, carried, "Job", components.HarborBucketKeySyncJob)
+	assert.Equal(t, map[string]any{
+		"argocd.argoproj.io/hook": "Sync", "argocd.argoproj.io/sync-wave": "-1",
+		"argocd.argoproj.io/hook-delete-policy": "BeforeHookCreation,HookSucceeded",
+	}, testutil.Field(t, key, "metadata", "annotations"), "the key Job runs in the wave before the registry and is replaced at each sync")
+}
+
+func TestPlane_AReleaseWithHarborOnRunsTheBucketKeyJobBeforeTheRegistryAndThePullAccountAndLibraryJobsAfter(t *testing.T) {
+	_, files := carriedRelease(t, withHarbor)
+	cluster := testutil.BuildCluster(t)
+	cluster.Commit(files)
+
+	cluster.Sync()
+
+	steps := cluster.Steps(rollout.ApplicationPrefix + components.HarborName)
+	key := slices.Index(steps, "run Job "+components.SnapshotNamespace+"/"+components.HarborBucketKeySyncJob)
+	registry := slices.Index(steps, "apply Deployment "+components.HarborNamespace+"/harbor-registry")
+	pull := slices.Index(steps, "run Job "+components.HarborNamespace+"/"+components.HarborPullAccountSyncJob)
+	library := slices.Index(steps, "run Job "+components.HarborNamespace+"/"+components.HarborLibraryJob)
+	require.GreaterOrEqual(t, registry, 0, "Harbor's sync applies its registry: %v", steps)
+	assert.True(t, key >= 0 && key < registry, "the key Job runs before the registry starts, at %d of %v", key, steps)
+	assert.Greater(t, pull, registry, "the pull account Job runs after Harbor's parts")
+	assert.Greater(t, library, registry, "the library Job runs after Harbor's parts")
+}
+
+// leftWithBuild is each document of release's components that the files carried leave out, as its component and its
+// kind, namespace and name.
+func leftWithBuild(t *testing.T, release rollout.Release, files map[string][]byte) []string {
+	t.Helper()
+	var left []string
+	for _, m := range release.Components {
+		carried := map[string]bool{}
+		for _, doc := range testutil.Documents(t, files[rollout.ComponentFile(m.Name)]) {
+			carried[documentName(t, doc)] = true
+		}
+		for _, doc := range testutil.Documents(t, m.Bytes) {
+			if name := documentName(t, doc); !carried[name] {
+				left = append(left, m.Name+": "+name)
+			}
+		}
+	}
+	slices.Sort(left)
+	return left
+}
+
+func documentName(t *testing.T, doc map[string]any) string {
+	t.Helper()
+	metadata, _ := doc["metadata"].(map[string]any)
+	namespace, _ := metadata["namespace"].(string)
+	return fmt.Sprintf("%s %s/%s", doc["kind"], namespace, metadata["name"])
+}
+
+func TestPlane_AReleaseOfEveryComponentLeavesWithTheBuildOnlyArgoCDsHelmHooksAndTheEnrolmentSecretAndJob(t *testing.T) {
+	release, files := carriedRelease(t, telemetry, runners, withHarbor, func(h *harness) {
+		h.plane.Autoscaler = autoscaledPool()
+		h.plane.Snapshots = components.SnapshotTarget{Bucket: "cluster-snapshots", Region: "nl-ams", Endpoint: "https://s3.storage.example.com",
+			LeaseResource: "storage.snapshot-bucket"}
+	})
+
+	left := leftWithBuild(t, release, files)
+
+	assert.Equal(t, []string{
+		"argocd: Job argocd/argocd-redis-secret-init",
+		"argocd: Role argocd/argocd-redis-secret-init",
+		"argocd: RoleBinding argocd/argocd-redis-secret-init",
+		"argocd: ServiceAccount argocd/argocd-redis-secret-init",
+		"mitstack-cluster-tokens: Job mitstack-node/mitstack-enrolment",
+		"mitstack-cluster-tokens: Secret mitstack-node/mitstack-enrolment",
+	}, left, "the documents no file carries: Argo CD's chart's Helm hooks, and the Secret holding the enrolment token with the Job that spends it")
+}

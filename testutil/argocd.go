@@ -29,7 +29,8 @@ func sortedRefs(objects map[ObjectRef]map[string]any) []ObjectRef {
 	return slices.SortedFunc(maps.Keys(objects), func(a, b ObjectRef) int { return strings.Compare(a.String(), b.String()) })
 }
 
-func refOf(t *testing.T, doc map[string]any) ObjectRef {
+// RefOf is the object doc states.
+func RefOf(t *testing.T, doc map[string]any) ObjectRef {
 	t.Helper()
 	group, _, versioned := strings.Cut(Field(t, doc, "apiVersion").(string), "/")
 	if !versioned {
@@ -70,7 +71,7 @@ func BuildCluster(t *testing.T, manifests ...[]byte) *Cluster {
 		unread: map[string]bool{}, steps: map[string][]string{}, failing: map[ObjectRef]bool{}, failed: map[string]string{}}
 	for _, m := range manifests {
 		for _, doc := range Documents(t, m) {
-			c.objects[refOf(t, doc)] = doc
+			c.objects[RefOf(t, doc)] = doc
 		}
 	}
 	c.applied["cluster"] = map[ObjectRef]map[string]any{}
@@ -206,7 +207,7 @@ func (c *Cluster) plan(path string) []*syncStep {
 	}
 	sync := slices.Index(syncPhases, "Sync")
 	for _, doc := range c.directory(path) {
-		ref, wave := refOf(c.t, doc), SyncWave(c.t, doc)
+		ref, wave := RefOf(c.t, doc), SyncWave(c.t, doc)
 		if !IsHook(doc) {
 			step := at(sync, wave)
 			step.objects, step.docs[ref] = append(step.objects, ref), doc

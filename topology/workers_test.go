@@ -18,9 +18,10 @@ import (
 )
 
 // workerKubectl answers the first node watch with FAKE_WATCHED, one "<node>|<provider ID>|<taint keys>" line per event,
-// and ends later watches; answers a node read with FAKE_NODES less each node deleted, the first pod read on a node with
-// FAKE_BUSY, and a node's taint read with STARTUP_TAINT until a lift, refusing a second lift as kubectl does; and fails
-// a taint read, a patch, a label or a drain with FAKE_READ_EXIT, FAKE_PATCH_EXIT, FAKE_LABEL_EXIT or FAKE_DRAIN_EXIT.
+// and ends later watches; answers the first node read with FAKE_NODES and each later one with FAKE_NODES_LATER, when
+// set, less each node deleted, the first pod read on a node with FAKE_BUSY, and a node's taint read with STARTUP_TAINT
+// until a lift, refusing a second lift as kubectl does; and fails a taint read, a patch, a label, an anchor's release or
+// a drain with FAKE_READ_EXIT, FAKE_PATCH_EXIT, FAKE_LABEL_EXIT, FAKE_RELEASE_EXIT or FAKE_DRAIN_EXIT.
 const workerKubectl = `
 touch "$HOME/gone-nodes"
 case "$*" in
@@ -29,8 +30,13 @@ case "$*" in
     exit 1 ;;
   "get nodes --watch-only --output name") exit 1 ;;
   "get nodes --output json")
-    printf '%s' "$FAKE_NODES" | jq -c --rawfile gone "$HOME/gone-nodes" \
+    listed=$FAKE_NODES
+    if [ -e "$HOME/nodes-read" ] && [ -n "${FAKE_NODES_LATER-}" ]; then listed=$FAKE_NODES_LATER; fi
+    : > "$HOME/nodes-read"
+    printf '%s' "$listed" | jq -c --rawfile gone "$HOME/gone-nodes" \
       '.items |= map(select(.metadata.name as $n | ($gone | split("\n") | index($n)) == null))' ;;
+  "label pods --namespace "*) exit "${FAKE_RELEASE_EXIT:-0}" ;;
+  "uncordon "*) ;;
   "get pods --all-namespaces --field-selector spec.nodeName="*" --output json")
     if [ -e "$HOME/busy-read" ] || [ -z "${FAKE_BUSY-}" ]; then echo '{"items":[]}'; else : > "$HOME/busy-read"; printf '%s' "$FAKE_BUSY"; fi ;;
   "get pods --all-namespaces --field-selector spec.nodeName="*" --watch-only --output name") echo pod/runners/runner-small-1 ;;
@@ -66,7 +72,9 @@ esac
 const (
 	hetznerToken = "hetzner-connection-token-0123456789abcdef"
 	currentImage = 4242
-	steadyNode   = "shop-sub-0123-steady-fsn1-5f2a"
+	steadyGroup  = "shop-sub-0123-steady-cpx32-fsn1"
+	steadyNode   = steadyGroup + "-5f2a"
+	coverNode    = "shop-sub-0123-steady-cpx32-nbg1-1a2b"
 	burstNode    = "shop-sub-0123-burst-cpx32-fsn1-77c1"
 	droppedNode  = "shop-sub-0123-burst-cpx22-fsn1-9b0e"
 	watchCall    = `kubectl get nodes --watch --output jsonpath={.metadata.name}{"|"}{.spec.providerID}{"|"}{.spec.taints[*].key}{"\n"}`
@@ -155,7 +163,36 @@ func node(name string, ready bool) string {
 	return fmt.Sprintf(`{"metadata":{"name":%q},"status":{"conditions":[{"type":"Ready","status":%q}]}}`, name, map[bool]string{true: "True", false: "False"}[ready])
 }
 
+// worker is one Ready Node object with the labels and the spec given as JSON.
+func worker(name, labels, spec string) string {
+	return fmt.Sprintf(`{"metadata":{"name":%q,"labels":%s},"spec":%s,"status":{"conditions":[{"type":"Ready","status":"True"}]}}`, name, labels, spec)
+}
+
+func steadyWorker(name string) string {
+	return worker(name, `{"`+components.SteadyLabel+`":"cpx32"}`, `{}`)
+}
+
+func burstWorker(name string) string {
+	return worker(name, `{"`+components.BurstLabel+`":"`+components.BurstValue+`"}`, `{}`)
+}
+
 func nodes(list ...string) string { return `{"items":[` + strings.Join(list, ",") + `]}` }
+
+// joinedSteady labels a joined worker of a steady group of cpx32, and joinedBurst one of a burst group.
+func joinedSteady(node, zone string) string {
+	return labelling(node, zone, components.BurstLabel+"- "+components.SteadyLabel+"=cpx32")
+}
+
+func joinedBurst(node, zone string) string {
+	return labelling(node, zone, components.BurstLabel+"="+components.BurstValue+" "+components.SteadyLabel+"-")
+}
+
+// release marks the anchor on node released, so its Deployment starts a replacement that only another worker takes.
+func release(node string) string {
+	key := components.SteadyAnchorLabel
+	return "kubectl label pods --namespace " + components.SteadyAnchorNamespace + " --selector " + key + "," + key + "!=released" +
+		" --field-selector spec.nodeName=" + node + " --overwrite " + key + "=released"
+}
 
 func drain(node string) string {
 	return "kubectl drain " + node + " --ignore-daemonsets --delete-emptydir-data --force --timeout=" + components.AutoscalerDrainTimeout
@@ -169,23 +206,24 @@ func TestLabelJoined_GivesEachTaintedWorkerItsServersProviderIDAndCreatedTimeInO
 	watched := steadyNode + "||" + components.AutoscalerStartupTaint + "\n" + steadyNode + "|hcloud://7001|" + components.AutoscalerStartupTaint + "\n" +
 		"shop-sub-0123-burst-cpx32-nbg1-77c1|hcloud://4242|node.kubernetes.io/not-ready " + components.AutoscalerStartupTaint + "\n" +
 		"shop-sub-0123-node-fsn1||node-role.kubernetes.io/control-plane\n" +
-		"shop-sub-0123-steady-fsn1-9b0e||\n"
+		steadyGroup + "-9b0e||\n"
 
 	fakes, out, err := runWorkerScript(t, "labeller", "label-joined.sh", 0, "FAKE_WATCHED="+watched,
-		"FAKE_SERVERS="+servers("null", server(7001, steadyNode, "shop-sub-0123-steady-fsn1", currentImage)))
+		"FAKE_SERVERS="+servers("null", server(7001, steadyNode, steadyGroup, currentImage)))
 
 	require.Error(t, err, "the labeller ends when its watch ends, so the Deployment starts it again")
 	assert.Contains(t, out, "the node watch ended", "an event read before the lift is no reason to start again")
 	assert.Equal(t, []string{
-		watchCall, fmt.Sprintf(readTaints, steadyNode), lookup, setID, labelCall(steadyNode, "fsn1"), untaint(steadyNode), fmt.Sprintf(readTaints, steadyNode),
-		fmt.Sprintf(readTaints, "shop-sub-0123-burst-cpx32-nbg1-77c1"), burstCall("shop-sub-0123-burst-cpx32-nbg1-77c1", "nbg1"), untaint("shop-sub-0123-burst-cpx32-nbg1-77c1"), watchCall,
-	}, steps(t, fakes), "only a node without a provider ID is looked up, by its name, and a node without the startup taint, as the event shows it or as the node now holds it, is left as it is")
+		watchCall, fmt.Sprintf(readTaints, steadyNode), lookup, setID, joinedSteady(steadyNode, "fsn1"), untaint(steadyNode), fmt.Sprintf(readTaints, steadyNode),
+		fmt.Sprintf(readTaints, "shop-sub-0123-burst-cpx32-nbg1-77c1"), joinedBurst("shop-sub-0123-burst-cpx32-nbg1-77c1", "nbg1"), untaint("shop-sub-0123-burst-cpx32-nbg1-77c1"), watchCall,
+	}, steps(t, fakes), "only a node without a provider ID is looked up, by its name, and a node without the startup taint, as the event shows it or as the node now holds it, is left as it is; "+
+		"a steady worker carries its type as the steady label and no burst label, a burst worker the burst label and no steady label")
 	require.FileExists(t, filepath.Join(fakes.Dir, "curl-config"), "curl reads its header from a config, not its command line")
 }
 
 func TestLabelJoined_KeepsTheTaintOnAWorkerItCannotMatchToAServerOfItsGroupGiveItsProviderIDOrLabel(t *testing.T) {
 	tainted := steadyNode + "||" + components.AutoscalerStartupTaint + "\n"
-	noServer := "no server of the group shop-sub-0123-steady-fsn1 is named " + steadyNode
+	noServer := "no server of the group " + steadyGroup + " is named " + steadyNode
 	for name, tc := range map[string]struct {
 		watched string
 		env     []string
@@ -193,13 +231,13 @@ func TestLabelJoined_KeepsTheTaintOnAWorkerItCannotMatchToAServerOfItsGroupGiveI
 		ran     []string
 	}{
 		"no server is named for it":                               {tainted, []string{`FAKE_SERVERS={"servers":[]}`}, noServer, []string{watchCall, fmt.Sprintf(readTaints, steadyNode), lookup, watchCall}},
-		"the server named is another group's":                     {tainted, []string{"FAKE_SERVERS=" + servers("null", server(7001, steadyNode, "shop-sub-0123-steady-nbg1", currentImage))}, noServer, []string{watchCall, fmt.Sprintf(readTaints, steadyNode), lookup, watchCall}},
-		"two servers of its group carry its name":                 {tainted, []string{"FAKE_SERVERS=" + servers("null", server(7001, steadyNode, "shop-sub-0123-steady-fsn1", currentImage), server(7002, steadyNode, "shop-sub-0123-steady-fsn1", currentImage))}, noServer, []string{watchCall, fmt.Sprintf(readTaints, steadyNode), lookup, watchCall}},
+		"the server named is another group's":                     {tainted, []string{"FAKE_SERVERS=" + servers("null", server(7001, steadyNode, "shop-sub-0123-steady-cpx32-nbg1", currentImage))}, noServer, []string{watchCall, fmt.Sprintf(readTaints, steadyNode), lookup, watchCall}},
+		"two servers of its group carry its name":                 {tainted, []string{"FAKE_SERVERS=" + servers("null", server(7001, steadyNode, steadyGroup, currentImage), server(7002, steadyNode, steadyGroup, currentImage))}, noServer, []string{watchCall, fmt.Sprintf(readTaints, steadyNode), lookup, watchCall}},
 		"the server named carries no label":                       {tainted, []string{`FAKE_SERVERS={"servers":[{"id":7001,"name":"` + steadyNode + `","labels":{}}]}`}, noServer, []string{watchCall, fmt.Sprintf(readTaints, steadyNode), lookup, watchCall}},
 		"Hetzner cannot be read, so the labeller starts again":    {tainted, []string{"FAKE_CURL_EXIT=22"}, "cannot read the server named " + steadyNode + " from Hetzner", []string{watchCall, fmt.Sprintf(readTaints, steadyNode), lookup}},
 		"its taints cannot be read, so the labeller starts again": {tainted, []string{"FAKE_READ_EXIT=1"}, "cannot read the taints of " + steadyNode, []string{watchCall, fmt.Sprintf(readTaints, steadyNode)}},
-		"its provider ID is refused":                              {tainted, []string{"FAKE_SERVERS=" + servers("null", server(7001, steadyNode, "shop-sub-0123-steady-fsn1", currentImage)), "FAKE_PATCH_EXIT=1"}, "cannot set the provider ID of " + steadyNode, []string{watchCall, fmt.Sprintf(readTaints, steadyNode), lookup, setID}},
-		"its label is refused, so the next start labels it":       {steadyNode + "|hcloud://7001|" + components.AutoscalerStartupTaint + "\n", []string{"FAKE_LABEL_EXIT=1"}, "cannot label " + steadyNode, []string{watchCall, fmt.Sprintf(readTaints, steadyNode), labelCall(steadyNode, "fsn1")}},
+		"its provider ID is refused":                              {tainted, []string{"FAKE_SERVERS=" + servers("null", server(7001, steadyNode, steadyGroup, currentImage)), "FAKE_PATCH_EXIT=1"}, "cannot set the provider ID of " + steadyNode, []string{watchCall, fmt.Sprintf(readTaints, steadyNode), lookup, setID}},
+		"its label is refused, so the next start labels it":       {steadyNode + "|hcloud://7001|" + components.AutoscalerStartupTaint + "\n", []string{"FAKE_LABEL_EXIT=1"}, "cannot label " + steadyNode, []string{watchCall, fmt.Sprintf(readTaints, steadyNode), joinedSteady(steadyNode, "fsn1")}},
 		"it is of no group":                                       {"shop-sub-0123-steadyish-fsn1-1||" + components.AutoscalerStartupTaint + "\n", nil, "shop-sub-0123-steadyish-fsn1-1 belongs to none of the autoscaler's groups", []string{watchCall, watchCall}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -215,10 +253,10 @@ func TestLabelJoined_KeepsTheTaintOnAWorkerItCannotMatchToAServerOfItsGroupGiveI
 func TestRetireWorkers_EmptiesAndDeletesEachWorkerOnAnOldImageOrOutsideTheGroupsOneAtATimeOnceItsJobsFinish(t *testing.T) {
 	fakes, out, err := runWorkerScript(t, "retirer", "retire-workers.sh", currentImage,
 		"FAKE_SERVERS="+servers("null",
-			server(7001, steadyNode, "shop-sub-0123-steady-fsn1", currentImage),
+			server(7001, steadyNode, steadyGroup, currentImage),
 			server(7002, burstNode, "shop-sub-0123-burst-cpx32-fsn1", currentImage-1),
 			server(7003, droppedNode, "shop-sub-0123-burst-cpx22-fsn1", currentImage)),
-		"FAKE_NODES="+nodes(node(steadyNode, true), node(burstNode, true), node(droppedNode, true)),
+		"FAKE_NODES="+nodes(steadyWorker(steadyNode), burstWorker(burstNode), burstWorker(droppedNode)),
 		"FAKE_BUSY="+runnerPod)
 
 	require.Error(t, err, "the retirer ends when its node watch ends, so the Deployment starts it again")
@@ -240,7 +278,7 @@ func TestRetireWorkers_EmptiesAndDeletesEachWorkerOnAnOldImageOrOutsideTheGroups
 
 func TestRetireWorkers_KeepsEveryWorkerItCannotReadDrainOrDeleteAndRemovesOnlyANodeObjectWhoseServerIsGone(t *testing.T) {
 	oldBurst := "FAKE_SERVERS=" + servers("null", server(7002, burstNode, "shop-sub-0123-burst-cpx32-fsn1", currentImage-1))
-	burstReady := "FAKE_NODES=" + nodes(node(burstNode, true))
+	burstReady := "FAKE_NODES=" + nodes(burstWorker(burstNode))
 	emptied := []string{serverList, nodesRead, "kubectl cordon " + burstNode, busyRead(burstNode), drain(burstNode), "DELETE https://api.hetzner.cloud/v1/servers/7002"}
 	gone, joining := "shop-sub-0123-burst-cpx32-fsn1-0dead", "shop-sub-0123-burst-cpx32-fsn1-0beef"
 	for name, tc := range map[string]struct {
@@ -250,7 +288,7 @@ func TestRetireWorkers_KeepsEveryWorkerItCannotReadDrainOrDeleteAndRemovesOnlyAN
 		ran   []string
 	}{
 		"a not Ready Node object of a group whose server is gone is deleted, a Ready one and one of no group stay": {currentImage, []string{
-			"FAKE_SERVERS=" + servers("null", server(7001, steadyNode, "shop-sub-0123-steady-fsn1", currentImage)),
+			"FAKE_SERVERS=" + servers("null", server(7001, steadyNode, steadyGroup, currentImage)),
 			"FAKE_NODES=" + nodes(node(steadyNode, true), node(gone, false), node(joining, true), node("shop-sub-0123-node-fsn1", false)),
 		}, "the node watch ended", []string{serverList, nodesRead, "kubectl delete node " + gone + " --ignore-not-found"}},
 		"no worker is retired while no worker image stands":    {0, []string{oldBurst, burstReady}, "the node watch ended", []string{serverList, nodesRead}},
@@ -266,6 +304,55 @@ func TestRetireWorkers_KeepsEveryWorkerItCannotReadDrainOrDeleteAndRemovesOnlyAN
 			require.Error(t, err)
 			assert.Contains(t, out, tc.says)
 			assert.Equal(t, tc.ran, steps(t, fakes))
+		})
+	}
+}
+
+func TestRetireWorkers_NeverCordonsOrDeletesAnOldSteadyWorkerWhileFewerOtherSteadyWorkersThanTheMinimumAreReadyAndSchedulable(t *testing.T) {
+	oldSteady := server(7001, steadyNode, steadyGroup, currentImage-1)
+	cover := server(7004, coverNode, "shop-sub-0123-steady-cpx32-nbg1", currentImage)
+	joining, cordoned := "shop-sub-0123-steady-cpx32-hel1-2c3d", "shop-sub-0123-steady-cpx32-hel1-3d4e"
+	releasedAnchor := `{"items":[{"metadata":{"namespace":"` + components.SteadyAnchorNamespace + `","name":"steady-anchor-1","labels":{"` +
+		components.SteadyAnchorLabel + `":"released"}},"status":{"phase":"Running"}}]}`
+	retired := []string{
+		serverList, nodesRead, release(steadyNode), "kubectl cordon " + steadyNode, busyRead(steadyNode), nodesRead, drain(steadyNode),
+		"DELETE https://api.hetzner.cloud/v1/servers/7001", "kubectl delete node " + steadyNode + " --ignore-not-found", serverList, nodesRead,
+	}
+	for name, tc := range map[string]struct {
+		env  []string
+		says string
+		ran  []string
+	}{
+		"a worker no other steady worker covers gives up its anchor and stays, uncordoned after an earlier run cordoned it": {[]string{
+			"FAKE_SERVERS=" + servers("null", oldSteady, server(7002, burstNode, "shop-sub-0123-burst-cpx32-fsn1", currentImage),
+				server(7005, joining, "shop-sub-0123-steady-cpx32-hel1", currentImage), server(7006, cordoned, "shop-sub-0123-steady-cpx32-hel1", currentImage)),
+			"FAKE_NODES=" + nodes(worker(steadyNode, `{}`, `{"unschedulable":true}`), burstWorker(burstNode),
+				worker(joining, `{}`, `{"taints":[{"key":"`+components.AutoscalerStartupTaint+`","effect":"NoSchedule"}]}`),
+				worker(cordoned, `{}`, `{"unschedulable":true}`)),
+		}, steadyNode + " stays", []string{serverList, nodesRead, release(steadyNode), "kubectl uncordon " + steadyNode}},
+		"a worker another Ready and schedulable steady worker covers goes, its released anchor holding back no drain": {[]string{
+			"FAKE_SERVERS=" + servers("null", oldSteady, cover),
+			"FAKE_NODES=" + nodes(steadyWorker(steadyNode), steadyWorker(coverNode)),
+			"FAKE_BUSY=" + releasedAnchor,
+		}, "the node watch ended", retired},
+		"a worker whose cover went while its jobs finished is uncordoned and stays": {[]string{
+			"FAKE_SERVERS=" + servers("null", oldSteady, cover),
+			"FAKE_NODES=" + nodes(steadyWorker(steadyNode), steadyWorker(coverNode)),
+			"FAKE_NODES_LATER=" + nodes(worker(steadyNode, `{}`, `{"unschedulable":true}`), node(coverNode, false)),
+		}, steadyNode + " stays", []string{serverList, nodesRead, release(steadyNode), "kubectl cordon " + steadyNode, busyRead(steadyNode), nodesRead,
+			"kubectl uncordon " + steadyNode}},
+		"a worker whose anchor cannot be released keeps its server": {[]string{
+			"FAKE_SERVERS=" + servers("null", oldSteady, cover),
+			"FAKE_NODES=" + nodes(steadyWorker(steadyNode), steadyWorker(coverNode)),
+			"FAKE_RELEASE_EXIT=1",
+		}, "cannot release the anchor on " + steadyNode, []string{serverList, nodesRead, release(steadyNode)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakes, out, err := runWorkerScript(t, "retirer", "retire-workers.sh", currentImage, tc.env...)
+
+			require.Error(t, err, "the retirer ends when its node watch ends, or on a call it cannot make")
+			assert.Contains(t, out, tc.says)
+			assert.Equal(t, tc.ran, steps(t, fakes), "a burst worker, a joining one still tainted and a cordoned one cover no steady worker")
 		})
 	}
 }

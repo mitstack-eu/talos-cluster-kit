@@ -7028,6 +7028,12 @@ A Cloud pool's first members, up to its minimum, are steady, and each member
 created above the minimum is a burst member. The kit's own pods stay off
 burst members, so the removal of an idle burst member moves none of them.
 
+This section holds for a pool whose operator creates its members. In a pool
+the cluster autoscaler scales, a steady member is a worker of a steady group
+instead, as
+[How the cluster autoscaler scales a Cloud pool](#how-the-cluster-autoscaler-scales-a-cloud-pool)
+describes, and the burst label and its keep-off affinity work as below.
+
 1. `PlanCloud` labels each server it creates above the minimum
    `mitstack.dev/burst=true`, the label `pools.KeyBurst` names and
    `pools.IsBurst` reads. A steady member carries no such label.
@@ -7151,7 +7157,11 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
      orders at one time over the chosen group and every group like it that
      it has not paused, rather than putting them all in the chosen group.
    - `--balancing-label=mitstack.dev/steady` makes two groups alike only
-     when their workers carry the same value of that label.
+     when the workers of both carry that label with the same value. A group
+     whose workers lack the label is like no other group, since the
+     autoscaler's
+     [label comparator](https://github.com/kubernetes-sigs/cluster-autoscaler/blob/v0.0.0-k8s.v1.37.1/pkg/processors/nodegroupset/label_nodegroups.go)
+     counts a label missing from either worker as a difference.
 2. Each server type and location gets a steady group,
    `<prefix>-steady-<type>-<location>`, of 0 to `cloudPoolMax` servers. When
    `cloudPoolMax` is above `cloudPoolMin`, each server type and location also
@@ -7159,7 +7169,8 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
    `cloudPoolMax` less `cloudPoolMin`. The prefix is the app name and the
    start of the subscription id. The app name is cut so that the longest
    group name, a steady one, leaves room within the 63 characters Hetzner
-   allows a server name for the 17 the autoscaler adds to it.
+   allows a server name for the 17 characters the autoscaler adds to it, a
+   hyphen and up to 16 hexadecimal digits.
    A burst group's workers carry the burst label, `mitstack.dev/burst`, and
    a steady group's carry `mitstack.dev/steady`, set to their server type.
    The priority expander ranks every burst group above every steady group,
@@ -7185,9 +7196,11 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
    the next one. Steady members therefore fall back through every type and
    location in the pool's order.
    The autoscaler orders no server for a pod whose pod priority, the number
-   Kubernetes ranks waiting pods by, is below -10. The anchors therefore keep
-   the default priority of 0. Their `safe-to-evict: "false"` annotation keeps
-   the autoscaler from removing a worker an anchor runs on.
+   Kubernetes ranks waiting pods by, is below -10, the autoscaler's default
+   `--expendable-pods-priority-cutoff`. The anchors therefore keep the
+   default priority of 0. Their annotation
+   `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` keeps the
+   autoscaler from removing a worker an anchor runs on.
    The kit spreads its database operators over the locations as though the
    steady members sat evenly in them. That holds while the first type has
    stock. A fallback to another type can leave them in fewer locations.

@@ -465,8 +465,8 @@ func TestAutoscaler_TheRetirerRunsInTheAutoscalersPodWithItsTokenTheWorkerImageA
 	role := testutil.Named(t, docs, "ClusterRole", components.AutoscalerName)
 	assert.Contains(t, testutil.Field(t, role, "rules"), map[string]any{"apiGroups": []any{""}, "resources": []any{"nodes"},
 		"verbs": []any{"watch", "list", "get", "update", "patch", "delete"}}, "the retirer deletes the Node object of a server that is gone")
-	assert.Equal(t, []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"pods"}, "verbs": []any{"patch"}}},
-		anchorGrants(t, docs), "the retirer relabels an anchor in its own namespace and nowhere else")
+	assert.Equal(t, []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"pods"}, "verbs": []any{"patch", "delete"}}},
+		anchorGrants(t, docs), "the retirer relabels an anchor and deletes a released one in the anchors' namespace and nowhere else")
 }
 
 // anchorGrants are the rules a RoleBinding in the anchors' namespace gives the autoscaler's service account.

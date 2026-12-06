@@ -334,7 +334,7 @@ func TestAutoscaler_AnchorsKeepThePoolsMinimumOfSteadyMembersEachOnItsOwnSteadyW
 	containers := testutil.Field(t, pod, "containers").([]any)
 	require.Len(t, containers, 1)
 	anchor := containers[0].(map[string]any)
-	assert.Equal(t, testutil.ToolsImage, anchor["image"], "an image the admission policies take, pinned by digest")
+	assert.Equal(t, testutil.ToolsImage, anchor["image"], "the tools image, which the admission policies take")
 	assert.NotEmpty(t, testutil.Field(t, anchor, "resources", "limits", "cpu"))
 	assert.NotEmpty(t, testutil.Field(t, anchor, "resources", "limits", "memory"))
 	assert.Equal(t, map[string]any{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "runAsNonRoot": true,

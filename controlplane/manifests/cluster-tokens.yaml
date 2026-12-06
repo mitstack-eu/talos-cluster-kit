@@ -8,7 +8,7 @@
 apiVersion: v1
 kind: Secret
 metadata:
-  name: mitstack-enrolment
+  name: {{ .EnrolmentJob }}
   namespace: {{ .Namespace }}
 stringData:
   token: {{ printf "%q" .EnrolmentToken }}
@@ -82,7 +82,7 @@ subjects:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: mitstack-enrolment
+  name: {{ .EnrolmentJob }}
   namespace: {{ .Namespace }}
   labels:
     mitstack.dev/rendered-by: talos-cluster-kit
@@ -135,7 +135,7 @@ spec:
       volumes:
         - name: token
           secret:
-            secretName: mitstack-enrolment
+            secretName: {{ .EnrolmentJob }}
             defaultMode: 0440
         - name: tmp
           emptyDir: {}

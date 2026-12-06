@@ -1508,6 +1508,7 @@ func TestWorkerCluster_RefusesAControlPlaneConfigurationLackingAKeyOrIdentityFie
 			got, err := nodeconfig.WorkerCluster(tc.running, nodeconfig.WorkerProfile{Autoscaled: true}, release)
 
 			require.ErrorIs(t, err, nodeconfig.ErrIncompleteControlPlane)
+			assert.True(t, nodeconfig.RefusesWorker(err), "a retry renders the same refusal")
 			assert.Contains(t, err.Error(), tc.wantText)
 			assert.Zero(t, got, "the cluster a refused configuration gives")
 		})
@@ -1529,6 +1530,7 @@ func TestWorkerCluster_RefusesAControlPlaneWhoseKubeletRunsAnotherMinorThanThePi
 			got, err := nodeconfig.WorkerCluster(controlPlane, nodeconfig.WorkerProfile{Autoscaled: true}, release)
 
 			require.ErrorIs(t, err, nodeconfig.ErrKubernetesMinorJump, "a worker's kubelet stays on the control plane's minor release")
+			assert.True(t, nodeconfig.RefusesWorker(err), "a retry renders the same refusal")
 			assert.Contains(t, err.Error(), running)
 			assert.Contains(t, err.Error(), components.PinnedVersions.Kubernetes)
 			assert.Zero(t, got, "the cluster a refused configuration gives")

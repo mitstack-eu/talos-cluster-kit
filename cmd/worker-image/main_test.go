@@ -14,9 +14,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.yaml.in/yaml/v4"
 
-	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane/cloudtest"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
@@ -70,52 +68,6 @@ func TestRun_RenderExitsRefusedPrintingNothingForAControlPlaneLackingAKey(t *tes
 	assert.Equal(t, exitRefused, code, stderr.String())
 	assert.Empty(t, stdout.String())
 	assert.Contains(t, stderr.String(), nodeconfig.ErrIncompleteControlPlane.Error())
-}
-
-// rewritten is config with edit applied to each of its documents, leaving out each document edit empties.
-func rewritten(t *testing.T, config []byte, edit func(map[string]any)) []byte {
-	t.Helper()
-	var out bytes.Buffer
-	encoder := yaml.NewEncoder(&out)
-	for _, doc := range testutil.Documents(t, config) {
-		if edit(doc); len(doc) > 0 {
-			require.NoError(t, encoder.Encode(doc))
-		}
-	}
-	require.NoError(t, encoder.Close())
-	return out.Bytes()
-}
-
-func TestRun_RenderExitsRefusedForAControlPlaneTheReleaseCannotRenderAWorkerFrom(t *testing.T) {
-	config, err := nodeconfig.Render(testutil.NewCluster(t), nodeconfig.Node{})
-	require.NoError(t, err)
-	minor := strings.Split(components.PinnedVersions.Kubernetes, ".")
-	minor[1] += "0"
-	for name, tc := range map[string]struct {
-		edit     func(map[string]any)
-		wantText string
-	}{
-		"a configuration trusting no gateway CA": {func(doc map[string]any) {
-			if doc["kind"] == "TrustedRootsConfig" {
-				clear(doc)
-			}
-		}, "gateways' CA"},
-		"a kubelet on another minor release": {func(doc map[string]any) {
-			if doc["kind"] == "KubeletConfig" {
-				doc["image"] = "ghcr.io/siderolabs/kubelet:v" + strings.Join(minor, ".")
-			}
-		}, nodeconfig.ErrKubernetesMinorJump.Error()},
-	} {
-		t.Run(name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-
-			code := run([]string{"render", "--release", release, "--profile", profile}, bytes.NewReader(rewritten(t, config, tc.edit)), &stdout, &stderr, noCloud)
-
-			assert.Equal(t, exitRefused, code, stderr.String())
-			assert.Empty(t, stdout.String())
-			assert.Contains(t, stderr.String(), tc.wantText)
-		})
-	}
 }
 
 func TestRun_RefusesAWrongCallWithTheUsageExitCode(t *testing.T) {

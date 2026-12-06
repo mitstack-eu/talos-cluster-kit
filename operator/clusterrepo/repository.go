@@ -31,7 +31,7 @@ const (
 	maxGitHubAnswerBytes = 64 << 10
 	defaultGitHubAPI     = "https://" + ghapi.APIGitHubHost
 	SeedMarkerFile       = "cluster/README.md"
-	// snykPolicyFile is the scanner policy an earlier release wrote at the repository's root, which Ensure deletes.
+	// snykPolicyFile is the scanner policy Ensure deletes where it finds it at the repository's root.
 	snykPolicyFile = ".snyk"
 )
 

@@ -24,7 +24,6 @@ import (
 	"time"
 
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
-	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/workerimage"
 )
 
@@ -60,7 +59,7 @@ func hetzner() (controlplane.API, error) {
 // failed prints err, and exits refused when a retry meets it again, so the Job fails at once, and failed otherwise.
 func failed(stderr io.Writer, err error) int {
 	fmt.Fprintf(stderr, "worker-image: %v\n", err)
-	if nodeconfig.RefusesWorker(err) || controlplane.RefusedByHetzner(err) {
+	if controlplane.RefusesWorkerBuild(err) {
 		return exitRefused
 	}
 	return exitFailed

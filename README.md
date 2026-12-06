@@ -7498,8 +7498,8 @@ otherwise acts on the pool only in these cases:
    5xx kind, a rate limit or a lost connection, for most of its 15-minute
    deadline. It fails at once only on a refusal that a retry would meet
    again: a configuration the render refuses, or an order Hetzner answers
-   with a 4xx status other than 429. A type sold out everywhere in the pool
-   counts as passing, so it is retried too.
+   with a 4xx status other than 429. When every pool type is sold out in
+   every pool location, the Job orders nothing and is retried too.
 
    A Job that fails refuses the Update with `worker-image-build-failed`. The
    subscription stops with that error, which names the failure the Job's pod

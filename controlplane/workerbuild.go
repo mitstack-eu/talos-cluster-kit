@@ -149,6 +149,12 @@ func CreateWorkerBuilder(ctx context.Context, api API, order WorkerBuilderOrder,
 	return true, nil
 }
 
+// RefusesWorkerBuild is whether err refuses a worker build alike on a retry, as a control plane the render refuses or an
+// order Hetzner refuses does.
+func RefusesWorkerBuild(err error) bool {
+	return nodeconfig.RefusesWorker(err) || RefusedByHetzner(err)
+}
+
 // builderSite is the first of types, smallest disk first since Hetzner boots a snapshot only on a disk that holds it,
 // that Hetzner sells now in one of locations, with that location.
 func builderSite(ctx context.Context, api API, types, locations []string) (string, string, error) {

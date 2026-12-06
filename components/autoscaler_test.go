@@ -216,58 +216,152 @@ func TestAutoscaler_OnlyTheAutoscalerAndItsUnsealerMayReadTheTokensSecret(t *tes
 	}, readers, "the autoscaler reads its token, and the controller that opens it writes it; both run on the control plane")
 }
 
-func TestAutoscaler_NodeGroupsKeepTheMinimumSteadyAndOrderBurstMembersByThePoolsTypesThenLocations(t *testing.T) {
-	_, manifests := autoscalerManifests(t, components.Default(), autoscalerInputs())
-	docs := manifestDocs(t, manifests)
-
-	args := autoscalerArgs(t, docs)
-
+// nodeGroups are the autoscaler's --nodes arguments, each min:max:type:location:name.
+func nodeGroups(args []string) []string {
 	var nodes []string
 	for _, a := range args {
 		if group, ok := strings.CutPrefix(a, "--nodes="); ok {
 			nodes = append(nodes, group)
 		}
 	}
+	return nodes
+}
+
+func expanderPriorities(t *testing.T, docs []map[string]any) map[int][]string {
+	t.Helper()
+	var priorities map[int][]string
+	data := testutil.Field(t, testutil.Named(t, docs, "ConfigMap", "cluster-autoscaler-priority-expander"), "data", "priorities")
+	require.NoError(t, yaml.Unmarshal([]byte(data.(string)), &priorities))
+	return priorities
+}
+
+func TestAutoscaler_EveryTypeInEveryLocationIsASteadyGroupItFallsBackThroughInThePoolsOrderOfPreferenceAfterEveryBurstGroup(t *testing.T) {
+	_, manifests := autoscalerManifests(t, components.Default(), autoscalerInputs())
+	docs := manifestDocs(t, manifests)
+
+	args := autoscalerArgs(t, docs)
+
 	assert.Equal(t, []string{
-		"1:1:cx43:fsn1:shop-sub-0123-steady-fsn1",
-		"1:1:cx43:nbg1:shop-sub-0123-steady-nbg1",
+		"0:20:cx43:fsn1:shop-sub-0123-steady-cx43-fsn1",
+		"0:20:cx43:nbg1:shop-sub-0123-steady-cx43-nbg1",
+		"0:20:cx43:hel1:shop-sub-0123-steady-cx43-hel1",
+		"0:20:cpx32:fsn1:shop-sub-0123-steady-cpx32-fsn1",
+		"0:20:cpx32:nbg1:shop-sub-0123-steady-cpx32-nbg1",
+		"0:20:cpx32:hel1:shop-sub-0123-steady-cpx32-hel1",
 		"0:18:cx43:fsn1:shop-sub-0123-burst-cx43-fsn1",
 		"0:18:cx43:nbg1:shop-sub-0123-burst-cx43-nbg1",
 		"0:18:cx43:hel1:shop-sub-0123-burst-cx43-hel1",
 		"0:18:cpx32:fsn1:shop-sub-0123-burst-cpx32-fsn1",
 		"0:18:cpx32:nbg1:shop-sub-0123-burst-cpx32-nbg1",
 		"0:18:cpx32:hel1:shop-sub-0123-burst-cpx32-hel1",
-	}, nodes, "the minimum spread over the locations as steady groups, and each type and location above it as a burst group")
+	}, nodeGroups(args), "a steady group of each type in each location, none held at a size, so a type Hetzner cannot sell leaves its group empty "+
+		"and the next one grows, and each type and location above the minimum as a burst group")
 	for _, want := range []string{
 		"--cloud-provider=hetzner",
-		"--enforce-node-group-min-size=true",
 		"--expander=priority",
+		"--balance-similar-node-groups=true",
+		"--balancing-label=" + components.SteadyLabel,
 		"--max-nodes-total=21",
 		"--scale-down-unneeded-time=15m",
 		"--startup-taint=" + components.AutoscalerStartupTaint,
 	} {
 		assert.Contains(t, args, want)
 	}
-	var priorities map[int][]string
-	data := testutil.Field(t, testutil.Named(t, docs, "ConfigMap", "cluster-autoscaler-priority-expander"), "data", "priorities")
-	require.NoError(t, yaml.Unmarshal([]byte(data.(string)), &priorities))
 	assert.Equal(t, map[int][]string{
-		60: {"^shop-sub-0123-burst-cx43-fsn1$"}, 50: {"^shop-sub-0123-burst-cx43-nbg1$"}, 40: {"^shop-sub-0123-burst-cx43-hel1$"},
-		30: {"^shop-sub-0123-burst-cpx32-fsn1$"}, 20: {"^shop-sub-0123-burst-cpx32-nbg1$"}, 10: {"^shop-sub-0123-burst-cpx32-hel1$"},
-	}, priorities, "the pool's first type and location first, the next when Hetzner cannot sell it")
+		120: {"^shop-sub-0123-burst-cx43-fsn1$"}, 110: {"^shop-sub-0123-burst-cx43-nbg1$"}, 100: {"^shop-sub-0123-burst-cx43-hel1$"},
+		90: {"^shop-sub-0123-burst-cpx32-fsn1$"}, 80: {"^shop-sub-0123-burst-cpx32-nbg1$"}, 70: {"^shop-sub-0123-burst-cpx32-hel1$"},
+		60: {"^shop-sub-0123-steady-cx43-fsn1$"}, 50: {"^shop-sub-0123-steady-cx43-nbg1$"}, 40: {"^shop-sub-0123-steady-cx43-hel1$"},
+		30: {"^shop-sub-0123-steady-cpx32-fsn1$"}, 20: {"^shop-sub-0123-steady-cpx32-nbg1$"}, 10: {"^shop-sub-0123-steady-cpx32-hel1$"},
+	}, expanderPriorities(t, docs), "a job takes a burst member first; a pod that refuses one takes the pool's first type and location, "+
+		"then the next when Hetzner cannot sell it, the autoscaler skipping a group it backs off")
 }
 
 func TestAutoscaler_APoolOfASetSizeHasSteadyGroupsAlone(t *testing.T) {
 	in := autoscalerInputs()
 	in.Pool.Min, in.Pool.Max = 4, 4
 	_, manifests := autoscalerManifests(t, components.Default(), in)
+	docs := manifestDocs(t, manifests)
 
-	args := autoscalerArgs(t, manifestDocs(t, manifests))
+	args := autoscalerArgs(t, docs)
 
-	assert.Contains(t, args, "--nodes=2:2:cx43:fsn1:shop-sub-0123-steady-fsn1")
-	assert.Contains(t, args, "--nodes=1:1:cx43:nbg1:shop-sub-0123-steady-nbg1")
-	assert.Contains(t, args, "--nodes=1:1:cx43:hel1:shop-sub-0123-steady-hel1")
-	assert.False(t, slices.ContainsFunc(args, func(a string) bool { return strings.Contains(a, "-burst-") }), "no member above the minimum, so no burst group")
+	assert.Equal(t, []string{
+		"0:4:cx43:fsn1:shop-sub-0123-steady-cx43-fsn1",
+		"0:4:cx43:nbg1:shop-sub-0123-steady-cx43-nbg1",
+		"0:4:cx43:hel1:shop-sub-0123-steady-cx43-hel1",
+		"0:4:cpx32:fsn1:shop-sub-0123-steady-cpx32-fsn1",
+		"0:4:cpx32:nbg1:shop-sub-0123-steady-cpx32-nbg1",
+		"0:4:cpx32:hel1:shop-sub-0123-steady-cpx32-hel1",
+	}, nodeGroups(args), "no member above the minimum, so no burst group")
+	assert.Len(t, expanderPriorities(t, docs), 6, "each steady group in the pool's order of preference")
+}
+
+// anchors is the Deployment that holds the pool's minimum of steady members, and its pod template.
+func anchors(t *testing.T, docs []map[string]any) (map[string]any, map[string]any) {
+	t.Helper()
+	deployment := testutil.Named(t, docs, "Deployment", components.SteadyAnchorName)
+	return deployment, testutil.Field(t, deployment, "spec", "template").(map[string]any)
+}
+
+func TestAutoscaler_AnchorsKeepThePoolsMinimumOfSteadyMembersEachOnItsOwnSteadyWorker(t *testing.T) {
+	in := autoscalerInputs()
+	_, manifests := autoscalerManifests(t, components.Default(), in)
+	docs := manifestDocs(t, manifests)
+
+	deployment, template := anchors(t, docs)
+
+	assert.Equal(t, components.SteadyAnchorNamespace, testutil.Field(t, deployment, "metadata", "namespace"))
+	assert.EqualValues(t, in.Pool.Min, testutil.Field(t, deployment, "spec", "replicas"), "one anchor for each member of the minimum")
+	labels := testutil.Field(t, template, "metadata", "labels").(map[string]any)
+	assert.Contains(t, labels, components.SteadyAnchorLabel)
+	assert.NotEmpty(t, labels["mitstack.dev/app"], "the admission policy refuses a pod without an app label")
+	for key, value := range testutil.Field(t, deployment, "spec", "selector", "matchLabels").(map[string]any) {
+		assert.Equal(t, value, labels[key], "the Deployment owns its anchors by the label %s", key)
+	}
+	assert.Equal(t, map[string]any{"cluster-autoscaler.kubernetes.io/safe-to-evict": "false"}, testutil.Field(t, template, "metadata", "annotations"),
+		"the autoscaler never empties a worker an anchor holds")
+	pod := testutil.Field(t, template, "spec").(map[string]any)
+	assert.NotContains(t, pod, "priorityClassName", "an anchor waiting for a worker makes the autoscaler order one, which a pod below its cut-off does not")
+	assert.Equal(t, []any{map[string]any{"matchExpressions": []any{
+		map[string]any{"key": components.SteadyLabel, "operator": "Exists"},
+		map[string]any{"key": components.BurstLabel, "operator": "DoesNotExist"},
+	}}}, testutil.Field(t, pod, "affinity", "nodeAffinity", "requiredDuringSchedulingIgnoredDuringExecution", "nodeSelectorTerms"),
+		"an anchor waits for a worker of a steady group, never a burst one")
+	assert.Equal(t, []any{map[string]any{
+		"labelSelector": map[string]any{"matchExpressions": []any{map[string]any{"key": components.SteadyAnchorLabel, "operator": "Exists"}}},
+		"topologyKey":   "kubernetes.io/hostname",
+	}}, testutil.Field(t, pod, "affinity", "podAntiAffinity", "requiredDuringSchedulingIgnoredDuringExecution"),
+		"no two anchors share a worker, a released one included, so the minimum counts workers")
+	containers := testutil.Field(t, pod, "containers").([]any)
+	require.Len(t, containers, 1)
+	anchor := containers[0].(map[string]any)
+	assert.Equal(t, testutil.ToolsImage, anchor["image"], "the tools image, which the admission policies take")
+	assert.NotEmpty(t, testutil.Field(t, anchor, "resources", "limits", "cpu"))
+	assert.NotEmpty(t, testutil.Field(t, anchor, "resources", "limits", "memory"))
+	assert.Equal(t, map[string]any{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "runAsNonRoot": true,
+		"runAsUser": 65532, "capabilities": map[string]any{"drop": []any{"ALL"}}}, anchor["securityContext"])
+	assert.Equal(t, map[string]any{"seccompProfile": map[string]any{"type": "RuntimeDefault"}}, pod["securityContext"])
+	namespace := testutil.Named(t, docs, "Namespace", components.SteadyAnchorNamespace)
+	assert.Equal(t, "restricted", testutil.Field(t, namespace, "metadata", "labels", "pod-security.kubernetes.io/enforce"))
+}
+
+func TestAutoscaler_ASteadyGroupsWorkersCarryTheSteadyLabelOfTheirTypeAndABurstGroupsCarryNone(t *testing.T) {
+	_, manifests := autoscalerManifests(t, components.Default(), autoscalerInputs())
+
+	config := autoscalerClusterConfig(t, manifestDocs(t, manifests))
+
+	assert.Equal(t, "cx43", config.NodeConfigs["shop-sub-0123-steady-cx43-nbg1"].Labels[components.SteadyLabel])
+	assert.Equal(t, "cpx32", config.NodeConfigs["shop-sub-0123-steady-cpx32-fsn1"].Labels[components.SteadyLabel],
+		"the steady groups of one type balance over their locations, and a group of another type stays apart")
+	assert.NotContains(t, config.NodeConfigs["shop-sub-0123-burst-cx43-fsn1"].Labels, components.SteadyLabel, "no anchor takes a burst member")
+}
+
+func TestAutoscaler_RendersAGroupPrefixAsLongAsTheRoomItLeaves(t *testing.T) {
+	in := autoscalerInputs()
+	in.NamePrefix = strings.Repeat("a", components.AutoscalerGroupPrefixRoom(in.Pool))
+
+	_, _, err := components.Default().Autoscaler(&in, testutil.ToolsImage)
+
+	require.NoError(t, err, "the longest group name, steady or burst, leaves Hetzner the room for a server name")
 }
 
 func TestAutoscaler_EachWorkerBootsTheNewestWorkerSnapshotWithNoUserDataAndCarriesTheClustersLabels(t *testing.T) {
@@ -278,7 +372,7 @@ func TestAutoscaler_EachWorkerBootsTheNewestWorkerSnapshotWithNoUserDataAndCarri
 	config := autoscalerClusterConfig(t, docs)
 
 	assert.Equal(t, in.SnapshotLabels, config.ImagesForArch.Amd64, "the newest available snapshot the worker-image label selects")
-	require.Len(t, config.NodeConfigs, 8)
+	require.Len(t, config.NodeConfigs, 12)
 	for group, node := range config.NodeConfigs {
 		burst := strings.Contains(group, "-burst-")
 		assert.Empty(t, node.CloudInit, "%s boots with no user data", group)
@@ -319,10 +413,11 @@ func TestAutoscaler_TheLabellerRunsInTheAutoscalersPodWithItsTokenAndLabelsEachJ
 	assert.Equal(t, components.AutoscalerStartupTaint, env["STARTUP_TAINT"])
 	assert.Equal(t, "eu-central", env["TOPOLOGY_REGION"])
 	assert.Equal(t, strings.Join([]string{
-		"shop-sub-0123-steady-fsn1=fsn1=steady", "shop-sub-0123-steady-nbg1=nbg1=steady",
-		"shop-sub-0123-burst-cx43-fsn1=fsn1=burst", "shop-sub-0123-burst-cx43-nbg1=nbg1=burst", "shop-sub-0123-burst-cx43-hel1=hel1=burst",
-		"shop-sub-0123-burst-cpx32-fsn1=fsn1=burst", "shop-sub-0123-burst-cpx32-nbg1=nbg1=burst", "shop-sub-0123-burst-cpx32-hel1=hel1=burst",
-	}, " "), env["NODE_GROUPS"], "each group with its zone and kind")
+		"shop-sub-0123-steady-cx43-fsn1=fsn1=steady=cx43", "shop-sub-0123-steady-cx43-nbg1=nbg1=steady=cx43", "shop-sub-0123-steady-cx43-hel1=hel1=steady=cx43",
+		"shop-sub-0123-steady-cpx32-fsn1=fsn1=steady=cpx32", "shop-sub-0123-steady-cpx32-nbg1=nbg1=steady=cpx32", "shop-sub-0123-steady-cpx32-hel1=hel1=steady=cpx32",
+		"shop-sub-0123-burst-cx43-fsn1=fsn1=burst=cx43", "shop-sub-0123-burst-cx43-nbg1=nbg1=burst=cx43", "shop-sub-0123-burst-cx43-hel1=hel1=burst=cx43",
+		"shop-sub-0123-burst-cpx32-fsn1=fsn1=burst=cpx32", "shop-sub-0123-burst-cpx32-nbg1=nbg1=burst=cpx32", "shop-sub-0123-burst-cpx32-hel1=hel1=burst=cpx32",
+	}, " "), env["NODE_GROUPS"], "each group with its zone, kind and type")
 	for _, kind := range []string{"Deployment", "ServiceAccount", "ClusterRole", "ClusterRoleBinding"} {
 		for _, doc := range testutil.Kind(docs, kind) {
 			assert.NotEqual(t, components.AutoscalerName+"-labeller", testutil.Field(t, doc, "metadata", "name"),
@@ -364,9 +459,34 @@ func TestAutoscaler_TheRetirerRunsInTheAutoscalersPodWithItsTokenTheWorkerImageA
 		"the labels of every Cloud worker of the cluster")
 	assert.Equal(t, valuesOf(podContainer(t, docs, "labeller"))["NODE_GROUPS"], env["NODE_GROUPS"], "the groups the labeller labels by")
 	assert.NotEmpty(t, env["DRAIN_TIMEOUT"], "a drain that cannot finish ends")
+	assert.Equal(t, "2", env["STEADY_MIN"], "the steady workers it keeps Ready and schedulable")
+	assert.Equal(t, components.SteadyAnchorNamespace, env["ANCHOR_NAMESPACE"])
+	assert.Equal(t, components.SteadyAnchorLabel, env["ANCHOR_LABEL"], "the label it releases a worker's anchor by")
 	role := testutil.Named(t, docs, "ClusterRole", components.AutoscalerName)
 	assert.Contains(t, testutil.Field(t, role, "rules"), map[string]any{"apiGroups": []any{""}, "resources": []any{"nodes"},
 		"verbs": []any{"watch", "list", "get", "update", "patch", "delete"}}, "the retirer deletes the Node object of a server that is gone")
+	assert.Equal(t, []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"pods"}, "verbs": []any{"patch", "delete"}}},
+		anchorGrants(t, docs), "the retirer relabels an anchor and deletes a released one in the anchors' namespace and nowhere else")
+}
+
+// anchorGrants are the rules a RoleBinding in the anchors' namespace gives the autoscaler's service account.
+func anchorGrants(t *testing.T, docs []map[string]any) []any {
+	t.Helper()
+	var rules []any
+	for _, binding := range testutil.Kind(docs, "RoleBinding") {
+		if testutil.Field(t, binding, "metadata", "namespace") != components.SteadyAnchorNamespace {
+			continue
+		}
+		assert.Equal(t, []any{map[string]any{"kind": "ServiceAccount", "name": components.AutoscalerName, "namespace": components.AutoscalerNamespace}},
+			binding["subjects"])
+		name := testutil.Field(t, binding, "roleRef", "name")
+		for _, role := range testutil.Kind(docs, "Role") {
+			if testutil.Field(t, role, "metadata", "namespace") == components.SteadyAnchorNamespace && testutil.Field(t, role, "metadata", "name") == name {
+				rules = append(rules, role["rules"].([]any)...)
+			}
+		}
+	}
+	return rules
 }
 
 func TestAutoscaler_RunnerPoolFullFiresOnAnOrderHetznerRefusedAndOnAGroupAtItsMaximumNamingTheGroup(t *testing.T) {

@@ -45,6 +45,27 @@ const (
 	// AutoscalerDrainTimeout bounds the retirer's drain of a worker no job runs on, which a disruption budget may hold.
 	AutoscalerDrainTimeout = "15m"
 
+	// SteadyLabel carries the server type of each worker of a steady group: an anchor takes only a worker carrying it,
+	// and the autoscaler balances the steady groups of one type over their locations by it.
+	SteadyLabel = "mitstack.dev/steady"
+	// SteadyAnchorName is the Deployment that holds one anchor, a pod doing nothing, on each of the pool's minimum of
+	// steady workers, so a missing one leaves an anchor waiting and the autoscaler orders a steady worker for it.
+	SteadyAnchorName = "steady-anchor"
+	// SteadyAnchorNamespace holds the anchors, and the retirer may relabel a pod there alone.
+	SteadyAnchorNamespace = "mitstack-steady"
+	// SteadyAnchorLabel marks each anchor; the retirer gives the anchor on a worker it retires another value, so the
+	// Deployment starts a replacement that only another steady worker takes.
+	SteadyAnchorLabel = "mitstack.dev/steady-anchor"
+
+	anchorHeld          = "held"
+	anchorRole          = AutoscalerName + "-anchors"
+	anchorSleepSeconds  = "2147483647"
+	steadyGroupInfix    = "-steady-"
+	burstGroupInfix     = "-burst-"
+	priorityStep        = 10
+	nonRootUser         = 65532
+	podSecurityEnforced = "pod-security.kubernetes.io/enforce"
+
 	autoscalerConfig     = AutoscalerName + "-config"
 	autoscalerPriorities = AutoscalerName + "-priority-expander"
 	autoscalerConfigDir  = "/etc/cluster-autoscaler"
@@ -55,9 +76,9 @@ const (
 	autoscalerGroupRoom = 63 - 17
 )
 
-// AutoscalerPool is the Cloud pool the autoscaler keeps: Min steady members spread over Locations as the first of
-// ServerTypes, and up to Max members in all, each above Min a burst member of any type in any location, in that order
-// of preference, which goes after IdleMinutes without a pod but the cluster's own.
+// AutoscalerPool is the Cloud pool the autoscaler keeps: Min steady members of any of ServerTypes in any of Locations,
+// and up to Max members in all, each above Min a burst member of any type in any location, both in that order of
+// preference, and a member no anchor holds goes after IdleMinutes without a pod but the cluster's own.
 type AutoscalerPool struct {
 	Min, Max    int
 	ServerTypes []string
@@ -81,7 +102,8 @@ type AutoscalerInputs struct {
 	WorkerImage    int64
 }
 
-// autoscalerGroup is one node group: Size members of Type in Location, steady or burst.
+// autoscalerGroup is one node group of Type in Location, steady or burst, which the autoscaler keeps between MinSize
+// and MaxSize members.
 type autoscalerGroup struct {
 	Name, Type, Location string
 	MinSize, MaxSize     int
@@ -97,20 +119,19 @@ func AutoscalerGroupPrefixRoom(pool AutoscalerPool) int {
 	for _, loc := range pool.Locations {
 		longestLoc = max(longestLoc, len(loc))
 	}
-	return autoscalerGroupRoom - len("-burst-") - longestType - len("-") - longestLoc
+	return autoscalerGroupRoom - max(len(steadyGroupInfix), len(burstGroupInfix)) - longestType - len("-") - longestLoc
 }
 
+// groups are a steady group of each type in each location, which the anchors grow and none holds at a size, so a type
+// Hetzner cannot sell leaves its group empty while the next grows, then a burst group of each above Min, each kind in
+// the pool's order of preference.
 func (in AutoscalerInputs) groups() []autoscalerGroup {
 	pool := in.Pool
-	steady := make([]int, len(pool.Locations))
-	for i := range pool.Min {
-		steady[i%len(pool.Locations)]++
-	}
 	var groups []autoscalerGroup
-	for i, loc := range pool.Locations {
-		if steady[i] > 0 {
-			groups = append(groups, autoscalerGroup{Name: in.NamePrefix + "-steady-" + loc, Type: pool.ServerTypes[0], Location: loc,
-				MinSize: steady[i], MaxSize: steady[i]})
+	for _, t := range pool.ServerTypes {
+		for _, loc := range pool.Locations {
+			groups = append(groups, autoscalerGroup{Name: in.NamePrefix + steadyGroupInfix + t + "-" + loc, Type: t, Location: loc,
+				MaxSize: pool.Max})
 		}
 	}
 	if pool.Max == pool.Min {
@@ -118,11 +139,24 @@ func (in AutoscalerInputs) groups() []autoscalerGroup {
 	}
 	for _, t := range pool.ServerTypes {
 		for _, loc := range pool.Locations {
-			groups = append(groups, autoscalerGroup{Name: in.NamePrefix + "-burst-" + t + "-" + loc, Type: t, Location: loc,
+			groups = append(groups, autoscalerGroup{Name: in.NamePrefix + burstGroupInfix + t + "-" + loc, Type: t, Location: loc,
 				MaxSize: pool.Max - pool.Min, Burst: true})
 		}
 	}
 	return groups
+}
+
+// priorities rank every burst group above every steady one, so a job takes a burst member first, and each kind in the
+// pool's order of preference, so the autoscaler takes the next group when it backs off one Hetzner cannot fill.
+func priorities(groups []autoscalerGroup) map[int][]string {
+	ranked := slices.Concat(
+		slices.DeleteFunc(slices.Clone(groups), func(g autoscalerGroup) bool { return !g.Burst }),
+		slices.DeleteFunc(slices.Clone(groups), func(g autoscalerGroup) bool { return g.Burst }))
+	out := map[int][]string{}
+	for i, g := range ranked {
+		out[priorityStep*(len(ranked)-i)] = []string{"^" + g.Name + "$"}
+	}
+	return out
 }
 
 func (in AutoscalerInputs) validate(toolsImage string) error {
@@ -167,7 +201,8 @@ func (in AutoscalerInputs) validate(toolsImage string) error {
 }
 
 // Autoscaler renders beside s, on the control plane, the cluster autoscaler with the Hetzner provider, its labeller and
-// the Sealed Secrets controller that opens its token, or returns s unchanged and no manifest for a nil in.
+// retirer, and the Sealed Secrets controller that opens its token, with the steady anchors on the workers, or returns s
+// unchanged and no manifest for a nil in.
 func (s Set) Autoscaler(in *AutoscalerInputs, toolsImage string) (Set, []Manifest, error) {
 	if in == nil {
 		return s, nil, nil
@@ -258,34 +293,30 @@ func (in AutoscalerInputs) documents(toolsImage string) ([]byte, error) {
 	config := clusterConfig{NodeConfigs: map[string]nodeConfig{}}
 	config.ImagesForArch.Amd64 = in.SnapshotLabels
 	var nodes, pairs []string
-	priorities := map[int][]string{}
-	burst := 0
 	for _, g := range groups {
-		node := nodeConfig{Labels: map[string]string{}, ServerLabels: maps.Clone(in.ServerLabels), Taints: []any{}}
+		node := nodeConfig{Labels: map[string]string{SteadyLabel: g.Type}, ServerLabels: maps.Clone(in.ServerLabels), Taints: []any{}}
 		kind := "steady"
 		if g.Burst {
-			node.Labels[BurstLabel], node.ServerLabels[BurstLabel], kind = BurstValue, BurstValue, "burst"
-			burst++
+			node.Labels = map[string]string{BurstLabel: BurstValue}
+			node.ServerLabels[BurstLabel], kind = BurstValue, "burst"
 		}
 		config.NodeConfigs[g.Name] = node
 		nodes = append(nodes, fmt.Sprintf("--nodes=%d:%d:%s:%s:%s", g.MinSize, g.MaxSize, g.Type, g.Location, g.Name))
-		pairs = append(pairs, g.Name+"="+g.Location+"="+kind)
-	}
-	for i, g := range slices.DeleteFunc(slices.Clone(groups), func(g autoscalerGroup) bool { return !g.Burst }) {
-		priorities[10*(burst-i)] = []string{"^" + g.Name + "$"}
+		pairs = append(pairs, g.Name+"="+g.Location+"="+kind+"="+g.Type)
 	}
 	configJSON, err := json.Marshal(config)
 	if err != nil {
 		return nil, err
 	}
-	prioritiesYAML, err := yaml.Marshal(priorities)
+	prioritiesYAML, err := yaml.Marshal(priorities(groups))
 	if err != nil {
 		return nil, err
 	}
 	args := append(nodes,
 		"--cloud-provider=hetzner",
-		"--enforce-node-group-min-size=true",
 		"--expander=priority",
+		"--balance-similar-node-groups=true",
+		"--balancing-label="+SteadyLabel,
 		"--max-nodes-total="+strconv.Itoa(in.Pool.Max+in.OtherNodes),
 		"--scale-down-unneeded-time="+strconv.Itoa(in.Pool.IdleMinutes)+"m",
 		"--startup-taint="+AutoscalerStartupTaint,
@@ -346,10 +377,14 @@ func (in AutoscalerInputs) documents(toolsImage string) ([]byte, error) {
 				{"name": "SERVER_SELECTOR", "value": strings.Join(selector, ",")},
 				{"name": "NODE_GROUPS", "value": strings.Join(pairs, " ")},
 				{"name": "DRAIN_TIMEOUT", "value": AutoscalerDrainTimeout},
+				{"name": "STEADY_MIN", "value": strconv.Itoa(in.Pool.Min)},
+				{"name": "ANCHOR_NAMESPACE", "value": SteadyAnchorNamespace},
+				{"name": "ANCHOR_LABEL", "value": SteadyAnchorLabel},
 			},
 			"resources": autoscalerResources("10m", "48Mi", "128Mi"),
 		}}, []map[string]any{{"name": "config", "configMap": map[string]any{"name": autoscalerConfig}}}),
 	}
+	docs = append(docs, steadyAnchors(in.Pool.Min, toolsImage)...)
 	var out bytes.Buffer
 	enc := yaml.NewEncoder(&out)
 	for _, doc := range docs {
@@ -413,7 +448,7 @@ func autoscalerResources(cpu, memory, memoryLimit string) map[string]any {
 func onControlPlane(name string, containers []map[string]any, volumes []map[string]any) map[string]any {
 	for _, container := range containers {
 		container["securityContext"] = map[string]any{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "runAsNonRoot": true,
-			"runAsUser": 65532, "capabilities": map[string]any{"drop": []string{"ALL"}}}
+			"runAsUser": nonRootUser, "capabilities": map[string]any{"drop": []string{"ALL"}}}
 	}
 	pod := map[string]any{
 		"serviceAccountName": name,
@@ -432,6 +467,58 @@ func onControlPlane(name string, containers []map[string]any, volumes []map[stri
 		"selector": map[string]any{"matchLabels": selector},
 		"template": map[string]any{"metadata": map[string]any{"labels": selector}, "spec": pod},
 	}}
+}
+
+// steadyAnchors are the anchors' namespace, the grant that lets the retirer release and delete an anchor, and the
+// Deployment of one anchor for each of minimum steady members, at the default priority since the autoscaler orders
+// nothing for a pod below its cut-off, and rolling without a surge so a new image orders no worker.
+func steadyAnchors(minimum int, toolsImage string) []map[string]any {
+	selector := map[string]string{SteadyAnchorLabel: anchorHeld}
+	labels := map[string]string{SteadyAnchorLabel: anchorHeld, "mitstack.dev/app": SteadyAnchorName}
+	steadyOnly := []map[string]any{{"matchExpressions": []map[string]any{
+		{"key": SteadyLabel, "operator": "Exists"},
+		{"key": BurstLabel, "operator": "DoesNotExist"},
+	}}}
+	apart := []map[string]any{{
+		"labelSelector": map[string]any{"matchExpressions": []map[string]any{{"key": SteadyAnchorLabel, "operator": "Exists"}}},
+		"topologyKey":   "kubernetes.io/hostname",
+	}}
+	anchor := map[string]any{
+		"name": "anchor", "image": toolsImage, "command": []string{"sleep", anchorSleepSeconds},
+		"resources": map[string]any{"requests": map[string]string{"cpu": "1m", "memory": "4Mi"}, "limits": map[string]string{"cpu": "10m", "memory": "16Mi"}},
+		"securityContext": map[string]any{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "runAsNonRoot": true,
+			"runAsUser": nonRootUser, "capabilities": map[string]any{"drop": []string{"ALL"}}},
+	}
+	pod := map[string]any{
+		"automountServiceAccountToken":  false,
+		"terminationGracePeriodSeconds": 1,
+		"securityContext":               map[string]any{"seccompProfile": map[string]string{"type": "RuntimeDefault"}},
+		"affinity": map[string]any{
+			"nodeAffinity":    map[string]any{"requiredDuringSchedulingIgnoredDuringExecution": map[string]any{"nodeSelectorTerms": steadyOnly}},
+			"podAntiAffinity": map[string]any{"requiredDuringSchedulingIgnoredDuringExecution": apart},
+		},
+		"containers": []map[string]any{anchor},
+	}
+	namespace := autoscalerMeta(SteadyAnchorNamespace, "")
+	namespace["labels"].(map[string]string)[podSecurityEnforced] = "restricted"
+	return []map[string]any{
+		{"apiVersion": "v1", "kind": "Namespace", "metadata": namespace},
+		{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "Role", "metadata": autoscalerMeta(anchorRole, SteadyAnchorNamespace), "rules": []map[string]any{
+			{"apiGroups": []string{""}, "resources": []string{"pods"}, "verbs": []string{"patch", "delete"}},
+		}},
+		{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding", "metadata": autoscalerMeta(anchorRole, SteadyAnchorNamespace),
+			"roleRef":  map[string]any{"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": anchorRole},
+			"subjects": []map[string]any{{"kind": "ServiceAccount", "name": AutoscalerName, "namespace": AutoscalerNamespace}}},
+		{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": autoscalerMeta(SteadyAnchorName, SteadyAnchorNamespace), "spec": map[string]any{
+			"replicas": minimum,
+			"selector": map[string]any{"matchLabels": selector},
+			"strategy": map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": 0, "maxUnavailable": 1}},
+			"template": map[string]any{
+				"metadata": map[string]any{"labels": labels, "annotations": map[string]string{"cluster-autoscaler.kubernetes.io/safe-to-evict": "false"}},
+				"spec":     pod,
+			},
+		}},
+	}
 }
 
 // SealAutoscalerToken seals token to the Sealed Secrets certificate certPEM for the autoscaler's one Secret, marked

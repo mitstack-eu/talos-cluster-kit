@@ -41,6 +41,11 @@ func (c *Cluster) takeProfile(p WorkerProfile) {
 // worker is rendered from, which no default may stand in for.
 var ErrIncompleteControlPlane = errors.New("the control plane's configuration is incomplete")
 
+// RefusesWorker is whether err is WorkerCluster refusing the control plane's configuration, which a retry renders the same.
+func RefusesWorker(err error) bool {
+	return errors.Is(err, ErrIncompleteControlPlane) || errors.Is(err, ErrKubernetesMinorJump)
+}
+
 // WorkerCluster is the cluster a Cloud worker of profile is rendered for, read from the configuration a Cloud
 // control-plane node runs, on the Kubernetes patch release the kit pins, with release as the node's annotation. It
 // refuses a control plane whose kubelet runs another minor release than the kit pins.

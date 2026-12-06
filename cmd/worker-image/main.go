@@ -78,7 +78,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, cloud func() 
 			return exitFailed
 		}
 		userData, err := workerimage.Render(controlPlane, *release, *profile)
-		if errors.Is(err, nodeconfig.ErrIncompleteControlPlane) || errors.Is(err, nodeconfig.ErrKubernetesMinorJump) {
+		if nodeconfig.RefusesWorker(err) {
 			fmt.Fprintf(stderr, "worker-image: %v\n", err)
 			return exitRefused
 		}

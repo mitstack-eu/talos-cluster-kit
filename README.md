@@ -7473,9 +7473,9 @@ otherwise acts on the pool only in these cases:
    the retirer's `WORKER_IMAGE`. The plane deletes the earlier image once no
    server boots it and the newest node report, which
    [What the node report carries](#what-the-node-report-carries) describes,
-   shows Argo CD has applied the autoscaler at the newest commit of the
-   cluster repository's `main`. `Plane.WorkerImageApplied` carries that
-   reading.
+   shows Argo CD has applied the autoscaler from a commit whose autoscaler
+   names the new image. A later commit to the cluster repository does not
+   hold the deletion back. `Plane.WorkerImageApplied` carries that reading.
 
    Argo CD runs a Job only when it creates it. So when a Job completed but
    its builder is gone without an image, the operator removes the Job from

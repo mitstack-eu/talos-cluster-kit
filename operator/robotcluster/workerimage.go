@@ -207,26 +207,13 @@ func (c convergence) workerImageJob(ctx context.Context, name string) (report.Ap
 	return ran, applied, failure, err
 }
 
-// workerImageApplied answers whether main's autoscaler names the image the pool boots and the newest node report
-// reads its Application synced at main's head, before which the autoscaler may still order an earlier image.
+// workerImageApplied answers whether the newest node report reads the autoscaler's Application synced at a revision
+// whose autoscaler names the image the pool boots, before which the autoscaler may still order an earlier image.
 func (c convergence) workerImageApplied(ctx context.Context) (bool, error) {
 	p := c.plane
 	current, ok := c.state.WorkerSnapshot()
 	if p.Autoscaler == nil || p.ReadReport == nil || !ok || len(c.state.WorkerSnapshots) < 2 {
 		return false, nil
-	}
-	gh := c.req.gh
-	head, err := gh.Client.HeadCommit(ctx, gh.Repo.FullName())
-	if err != nil || head == "" {
-		return false, err
-	}
-	manifest, found, err := gh.readFileAt(ctx, rollout.ComponentFile(components.AutoscalerName), head)
-	if err != nil || !found {
-		return false, err
-	}
-	image, err := components.AutoscalerWorkerImage([]byte(manifest))
-	if err != nil || image != strconv.FormatInt(current.ID, 10) {
-		return false, err
 	}
 	read, err := p.ReadReport(ctx, time.Time{})
 	if err != nil || read == nil {
@@ -239,5 +226,14 @@ func (c convergence) workerImageApplied(ctx context.Context) (bool, error) {
 	}
 	name := rollout.ApplicationPrefix + components.AutoscalerName
 	i := slices.IndexFunc(apps, func(a report.Application) bool { return a.Name == name })
-	return i >= 0 && apps[i].Revision == head && apps[i].Sync == "Synced", nil
+	if i < 0 || apps[i].Revision == "" || apps[i].Sync != "Synced" {
+		return false, nil
+	}
+	manifest, found, err := c.req.gh.readFileAt(ctx, rollout.ComponentFile(components.AutoscalerName), apps[i].Revision)
+	if err != nil || !found {
+		return false, err
+	}
+	// An autoscaler an earlier release rendered may name no image by its ID, so it reads as not yet applied.
+	image, err := components.AutoscalerWorkerImage([]byte(manifest))
+	return err == nil && image == strconv.FormatInt(current.ID, 10), nil
 }

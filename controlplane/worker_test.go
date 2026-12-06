@@ -453,6 +453,27 @@ func TestCreateWorkerBuilder_TakesThePoolTypeWithTheSmallestDiskHetznerSellsWhen
 		"the worker builder's type and location, though Hetzner sold cx23 when the order was made")
 }
 
+func TestCreateWorkerBuilder_OrdersNothingAndIsRetriedWhenHetznerSellsNoPoolTypeInAnyPoolLocation(t *testing.T) {
+	h := newHarness(t, func(h *harness) {
+		h.plane.Autoscaler = &components.AutoscalerPool{Min: 1, Max: 3, ServerTypes: []string{"cpx32", "cx23"},
+			Locations: []string{"fsn1", "nbg1"}, IdleMinutes: 15}
+	})
+	h.built()
+	order, err := h.plane.WorkerBuilderOrder(context.Background(), h.read(), rebuiltFingerprint)
+	require.NoError(t, err)
+	h.cloud.SoldOut = []string{"cpx32", "cx23"}
+	ordered := len(h.cloud.ServerSpecs)
+
+	created, err := controlplane.CreateWorkerBuilder(context.Background(), h.cloud, order, "#cloud-config\n")
+
+	var refused *controlplane.Refusal
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, "server-unavailable", refused.Class, refused.Message)
+	assert.False(t, created, "whether a worker builder was created")
+	assert.Len(t, h.cloud.ServerSpecs, ordered, "the servers ordered")
+	assert.False(t, controlplane.RefusesWorkerBuild(err), "a sold-out pool is a failure the Job retries: %v", err)
+}
+
 func TestPlane_KeepsTheEarlierWorkerImageWhileACloudWorkerBootsItAndDeletesItOnceNoneDoes(t *testing.T) {
 	h := newHarness(t)
 	h.built()

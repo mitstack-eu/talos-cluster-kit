@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
+	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -202,6 +203,7 @@ func TestRefusedByHetzner_IsARefusalTheSameCallMeetsAgainAndNoPassingFailure(t *
 
 			require.Error(t, err)
 			assert.Equal(t, tc.want, controlplane.RefusedByHetzner(err), "%v", err)
+			assert.Equal(t, tc.want, controlplane.RefusesWorkerBuild(err), "a worker build ordered through %v", err)
 		})
 	}
 	srv := httptest.NewServer(http.NotFoundHandler())
@@ -209,6 +211,9 @@ func TestRefusedByHetzner_IsARefusalTheSameCallMeetsAgainAndNoPassingFailure(t *
 	_, err := controlplane.NewAPIAt(srv.URL, "token", "mitstack-test", callsTo(srv)).ListServers(context.Background(), "")
 	require.Error(t, err)
 	assert.False(t, controlplane.RefusedByHetzner(err), "Hetzner unreachable: %v", err)
+	assert.False(t, controlplane.RefusesWorkerBuild(err), "a worker build Hetzner is unreachable for: %v", err)
+	assert.True(t, controlplane.RefusesWorkerBuild(fmt.Errorf("rendering: %w", nodeconfig.ErrIncompleteControlPlane)),
+		"a worker build whose control plane the render refuses")
 }
 
 func TestHetznerAdapter_StartsTheSnapshotWithoutWaitingForItsAction(t *testing.T) {

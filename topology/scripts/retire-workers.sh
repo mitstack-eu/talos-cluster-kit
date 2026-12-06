@@ -1,20 +1,26 @@
 #!/usr/bin/env bash
 # Retires, one at a time, each Cloud worker the autoscaler does not keep: one booted from an image other than
 # WORKER_IMAGE, or one outside the groups NODE_GROUPS lists. It cordons the worker, waits until no job runs there,
-# drains it, deletes its server with HCLOUD_TOKEN and then its Node object. It also deletes the Node object of a group's
-# worker whose server is gone once that node reads not Ready. It runs again on every node event, and a failed read,
-# drain or deletion ends the run, so the Deployment starts it again and the next run picks up where this one stopped.
+# drains it, deletes its server with HCLOUD_TOKEN and then its Node object. A worker without the burst label first
+# releases its anchor in ANCHOR_NAMESPACE, relabelling ANCHOR_LABEL so the anchor's Deployment orders a replacement
+# worker, and is cordoned and drained only while STEADY_MIN other Cloud workers without the burst label are Ready,
+# schedulable and untainted; otherwise it stays, uncordoned, until a node event shows more. It also deletes the Node
+# object of a group's worker whose server is gone once that node reads not Ready. It runs again on every node event,
+# and a failed read, drain or deletion ends the run, so the Deployment starts it again and the next run picks up where
+# this one stopped.
 # Usage: HCLOUD_TOKEN=<token> WORKER_IMAGE=<snapshot ID, or empty> SERVER_SELECTOR=<label>=<value>,... \
-#   NODE_GROUPS="<group>=<zone>=<steady|burst> ..." DRAIN_TIMEOUT=<duration> retire-workers.sh
+#   NODE_GROUPS="<group>=<zone>=<steady|burst>=<server type> ..." DRAIN_TIMEOUT=<duration> STEADY_MIN=<count> \
+#   ANCHOR_NAMESPACE=<namespace> ANCHOR_LABEL=<label key> retire-workers.sh
 # It exists because an Update that brings a new worker image would otherwise wait on every old worker's jobs, which
 # can outlast the time the platform gives a subscription to settle; here the replacement runs on after it settles.
 set -euo pipefail
 
 : "${HCLOUD_TOKEN:?is the token the autoscaler orders servers with}" "${WORKER_IMAGE?names the current worker image, empty while none stands}" \
   "${SERVER_SELECTOR:?selects every Cloud worker of the cluster}" "${NODE_GROUPS:?names each group the autoscaler keeps}" \
-  "${DRAIN_TIMEOUT:?bounds a drain}"
+  "${DRAIN_TIMEOUT:?bounds a drain}" "${STEADY_MIN:?counts the steady workers the pool keeps}" \
+  "${ANCHOR_NAMESPACE:?holds the anchors}" "${ANCHOR_LABEL:?marks each anchor}"
 
-readonly api=https://api.hetzner.cloud/v1 group_label=hcloud/node-group
+readonly api=https://api.hetzner.cloud/v1 group_label=hcloud/node-group burst_label=mitstack.dev/burst released=released
 
 fail() {
   echo "retire-workers: $*" >&2
@@ -32,10 +38,11 @@ groups_json() {
 }
 
 # busy prints each pod on node that runs a job, so a drain would cut it short: an unfinished pod outside kube-system
-# that a Job or a runner owns, or that nothing owns.
+# that a Job or a runner owns, or that nothing owns but an anchor, which a release leaves with no owner.
 busy() {
   kubectl get pods --all-namespaces --field-selector "spec.nodeName=$1" --output json |
-    jq -r '.items[] | select(.metadata.namespace != "kube-system" and .status.phase != "Succeeded" and .status.phase != "Failed")
+    jq -r --arg anchor "$ANCHOR_LABEL" '.items[] | select(.metadata.namespace != "kube-system" and .status.phase != "Succeeded" and .status.phase != "Failed")
+      | select(.metadata.labels[$anchor] == null)
       | select(([.metadata.ownerReferences[]? | select(.controller) | .kind] | first) as $k | $k == null or $k == "Job" or $k == "EphemeralRunner")
       | .metadata.namespace + "/" + .metadata.name'
 }
@@ -54,11 +61,67 @@ wait_idle() {
   done
 }
 
+# burst_member <nodes> <node> succeeds when node, as nodes lists it, carries the burst label, so its retirement leaves
+# every steady worker standing.
+burst_member() {
+  local value
+  value=$(jq -r --arg n "$2" --arg key "$burst_label" '[.items[] | select(.metadata.name == $n) | .metadata.labels[$key] // ""] | first // ""' <<<"$1") ||
+    fail "cannot read the labels of $2"
+  [ "$value" = true ]
+}
+
+# covered <nodes> <servers> <node> succeeds when STEADY_MIN Cloud workers but node, as nodes lists them, are Ready,
+# schedulable, free of a NoSchedule or NoExecute taint and without the burst label.
+covered() {
+  local count
+  count=$(jq -r --argjson servers "$2" --arg pick "$3" --arg key "$burst_label" '
+      ([$servers.servers[].name]) as $named
+      | [.items[]
+        | .metadata.name as $n
+        | select($n != $pick and ($named | index($n)) != null)
+        | select(any(.status.conditions[]?; .type == "Ready" and .status == "True"))
+        | select((.spec.unschedulable // false) | not)
+        | select(all(.spec.taints[]?; .effect != "NoSchedule" and .effect != "NoExecute"))
+        | select((.metadata.labels[$key] // "") != "true")]
+      | length' <<<"$1") || fail "cannot count the steady workers beside $3"
+  [ "$count" -ge "$STEADY_MIN" ]
+}
+
+# release <node> relabels the anchor on node, so its Deployment starts a replacement, which only a steady worker no
+# other anchor holds takes, and the autoscaler orders one for it.
+release() {
+  kubectl label pods --namespace "$ANCHOR_NAMESPACE" --selector "$ANCHOR_LABEL,$ANCHOR_LABEL!=$released" \
+    --field-selector "spec.nodeName=$1" --overwrite "$ANCHOR_LABEL=$released" >/dev/null || fail "cannot release the anchor on $1"
+}
+
+# hold <nodes> <node> leaves node schedulable, uncordoning it when an earlier run cordoned it, until a node event shows
+# more steady workers beside it.
+hold() {
+  local cordoned
+  cordoned=$(jq -r --arg n "$2" '[.items[] | select(.metadata.name == $n) | .spec.unschedulable // false] | any' <<<"$1") ||
+    fail "cannot read whether $2 is cordoned"
+  if [ "$cordoned" = true ]; then
+    kubectl uncordon "$2" >/dev/null || fail "cannot uncordon $2"
+  fi
+  echo "retire-workers: $2 stays until $STEADY_MIN other steady workers are Ready and schedulable"
+}
+
+# retire <id> <node> <nodes> <servers> empties and deletes node, never leaving fewer than STEADY_MIN steady workers
+# Ready and schedulable, and fails when node stays.
 retire() {
-  local id=$1 node=$2 status
+  local id=$1 node=$2 nodes=$3 servers=$4 steady=true status
   echo "retire-workers: retiring $node"
+  burst_member "$nodes" "$node" && steady=false
+  if [ "$steady" = true ]; then
+    release "$node"
+    covered "$nodes" "$servers" "$node" || { hold "$nodes" "$node"; return 1; }
+  fi
   kubectl cordon "$node" >/dev/null || fail "cannot cordon $node"
   wait_idle "$node"
+  if [ "$steady" = true ]; then
+    nodes=$(kubectl get nodes --output json) || fail "cannot read the cluster's nodes"
+    covered "$nodes" "$servers" "$node" || { hold "$nodes" "$node"; return 1; }
+  fi
   kubectl drain "$node" --ignore-daemonsets --delete-emptydir-data --force --timeout="$DRAIN_TIMEOUT" >/dev/null ||
     fail "cannot drain $node, so its server stays until the next start"
   status=$(hetzner --output /dev/null --write-out '%{http_code}' --request DELETE "$api/servers/$id") ||
@@ -72,7 +135,7 @@ retire() {
 }
 
 # pass deletes the Node object of each group's worker whose server is gone, then retires the first worker by name the
-# autoscaler does not keep, and fails when none is left to retire.
+# autoscaler does not keep, and fails when none is left to retire or the first must stay.
 pass() {
   local selector servers next nodes groups stale node pick
   selector=$(jq -rn --arg s "$SERVER_SELECTOR" '$s | @uri') || fail "cannot encode the server selector $SERVER_SELECTOR"
@@ -99,7 +162,7 @@ pass() {
       [.servers[] | select((.image.id // 0) != $image or ((.labels[$key] // "") as $g | $groups | index($g)) == null)]
       | sort_by(.name) | first // empty | "\(.id) \(.name)"' <<<"$servers") || fail "cannot read the Cloud workers Hetzner listed"
   [ -n "$pick" ] || return 1
-  retire "${pick%% *}" "${pick#* }"
+  retire "${pick%% *}" "${pick#* }" "$nodes" "$servers"
 }
 
 exec {node_events}< <(kubectl get nodes --watch-only --output name)

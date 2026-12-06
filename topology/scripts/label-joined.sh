@@ -1,22 +1,24 @@
 #!/usr/bin/env bash
 # Watches the cluster's nodes and, for each that joins with STARTUP_TAINT, sets the provider ID and the created time
 # of the Hetzner server of its autoscaler group named after it, labels it with the zone, TOPOLOGY_REGION and the
-# group's kind under the field manager TOPOLOGY_FIELD_MANAGER, then lifts the taint. It reads the node's taints again
+# group's kind under the field manager TOPOLOGY_FIELD_MANAGER, a steady worker with its server type as the steady label
+# and a burst worker with the burst label, then lifts the taint. It reads the node's taints again
 # first, since an event read before the lift still shows the taint. A node of no group, or with no single server of
 # its group named after it, keeps its taint and is named. A failed read, lookup, provider ID or label ends the run with
 # the taint kept, and so does the end of the watch, so the Deployment starts the labeller again and the new watch
 # lists every node first.
 # Usage: HCLOUD_TOKEN=<token> STARTUP_TAINT=<key> TOPOLOGY_REGION=<region> TOPOLOGY_FIELD_MANAGER=<manager> \
-#   NODE_GROUPS="<group>=<zone>=<steady|burst> ..." label-joined.sh
+#   NODE_GROUPS="<group>=<zone>=<steady|burst>=<server type> ..." label-joined.sh
 # It exists because every server the autoscaler orders boots one shared worker image, which cannot name the zone or
 # the kind of the group it was ordered for, nor give the kubelet the server's ID the autoscaler matches a node by.
 set -euo pipefail
 
 : "${HCLOUD_TOKEN:?is the token the autoscaler orders servers with}" "${STARTUP_TAINT:?names the taint a worker joins with}" \
   "${TOPOLOGY_REGION:?names the region}" "${TOPOLOGY_FIELD_MANAGER:?names the field manager}" \
-  "${NODE_GROUPS:?names each group, its zone and its kind}"
+  "${NODE_GROUPS:?names each group, its zone, its kind and its server type}"
 
-readonly burst_label=mitstack.dev/burst group_label=hcloud/node-group created_annotation=mitstack.dev/server-created
+readonly burst_label=mitstack.dev/burst steady_label=mitstack.dev/steady group_label=hcloud/node-group \
+  created_annotation=mitstack.dev/server-created
 
 # group_of <node> prints the group the provider named node after, its name, a hyphen and hexadecimal digits, with its
 # zone and kind, as NODE_GROUPS lists it, and fails for a node of no group.
@@ -47,7 +49,7 @@ patch_of() {
 }
 
 label_joined() {
-  local node provider taints held found group zone kind patch burst
+  local node provider taints held found group zone kind server_type patch kind_labels
   while IFS='|' read -r node provider taints; do
     [ -n "$node" ] || continue
     case " $taints " in *" $STARTUP_TAINT "*) ;; *) continue ;; esac
@@ -55,7 +57,7 @@ label_joined() {
       echo "label-joined: $node belongs to none of the autoscaler's groups, so it keeps the taint $STARTUP_TAINT" >&2
       continue
     fi
-    IFS='=' read -r group zone kind <<<"$found"
+    IFS='=' read -r group zone kind server_type <<<"$found"
     held=$(kubectl get node "$node" --ignore-not-found --output 'jsonpath={.spec.taints[*].key}') ||
       { echo "label-joined: cannot read the taints of $node, so it keeps the taint $STARTUP_TAINT until the next start" >&2; exit 1; }
     case " $held " in *" $STARTUP_TAINT "*) ;; *) continue ;; esac
@@ -69,10 +71,10 @@ label_joined() {
       kubectl patch node "$node" --type=merge --field-manager="$TOPOLOGY_FIELD_MANAGER" --patch "$patch" >/dev/null ||
         { echo "label-joined: cannot set the provider ID of $node, so it keeps the taint $STARTUP_TAINT until the next start" >&2; exit 1; }
     fi
-    burst="$burst_label-"
-    [ "$kind" = burst ] && burst="$burst_label=true"
+    kind_labels=("$burst_label-" "$steady_label=$server_type")
+    [ "$kind" = burst ] && kind_labels=("$burst_label=true" "$steady_label-")
     kubectl label node "$node" --overwrite --field-manager="$TOPOLOGY_FIELD_MANAGER" \
-      "topology.kubernetes.io/zone=$zone" "topology.kubernetes.io/region=$TOPOLOGY_REGION" "$burst" >/dev/null ||
+      "topology.kubernetes.io/zone=$zone" "topology.kubernetes.io/region=$TOPOLOGY_REGION" "${kind_labels[@]}" >/dev/null ||
       { echo "label-joined: cannot label $node, so it keeps the taint $STARTUP_TAINT until the next start" >&2; exit 1; }
     kubectl taint node "$node" "$STARTUP_TAINT:NoSchedule-" >/dev/null ||
       { echo "label-joined: cannot lift the taint $STARTUP_TAINT from $node" >&2; exit 1; }

@@ -56,7 +56,7 @@ the order a block uses them.
 | `mirror` | Lists every image the nodes pull, each by digest | `List`, `Render` |
 | `gateway` | Renders the cloud-config of the gateway in each location, and mints the cluster's gateway CA and each gateway's certificate | `Render`, `Inputs`, `Deadline`, `NewCA`, `CA.Issue` |
 | `etcd` | Renders the Job that removes a lost node's etcd member and then its Node object, and holds the gateway's script that bootstraps etcd empty or from a snapshot | `RemoveMemberJob`, `BootstrapScript`, `Bootstrap.Args` |
-| `noderollout` | Renders the Job that gives each running node of one zone the machine configuration a release renders for it, without a reboot, and the Talos release the kit pins, one node at a time. It also holds the gate a zone must pass before the next zone starts, as [How the rollout Job gives each node the release](#how-the-rollout-job-gives-each-node-the-release) explains | `Job`, `Rollout`, `Release`, `Path`, `IsPath`, `JobName`, `Baseline`, `ReadBaseline`, `RecordedBaseline` |
+| `noderollout` | Renders the Job that gives each running node of one zone the machine configuration a release renders for it, without a reboot, and the Talos release the kit pins, one node at a time. It also holds the gate a zone must pass before the next zone starts, as [How the rollout Job gives each node the release](#how-the-rollout-job-gives-each-node-the-release) explains. [How to run the rollout on a scratch cluster](#how-to-run-the-rollout-on-a-scratch-cluster) says how `cmd/scratch-rollout` renders the Job without a block | `Job`, `Rollout`, `Release`, `Path`, `IsPath`, `JobName`, `Baseline`, `ReadBaseline`, `RecordedBaseline` |
 | `report` | Renders the node report, a CronJob that reads the cluster and posts what it read to the platform, signed for its exact body. [What the node report carries](#what-the-node-report-carries) lists its members, the nine checks it names and what happens when a read fails. It also renders the outside probe, a CronJob in `kube-system` that calls the mesh probe's target with no workload identity and reads each gateway's mirror from outside the mesh, the admission probe namespace and the daily security scan. The report holds no right on Secrets | `Manifests`, `Interval` |
 | `topology` | Renders the topology labeller, a CronJob that labels each Cloud node with its zone and region, labels each burst member of a Cloud pool, a member above the pool's minimum, `mitstack.dev/burst=true`, and holds the zone and region label names | `Manifests`, `Labels`, `ZoneLabel`, `RegionLabel`, `FieldManager` |
 | `openbaoinit` | Renders OpenBao's init Job, which the hosting set carries. On a hosting cluster, a cluster that runs mitstack's own control plane, it initialises OpenBao once, commits the root token and recovery key to the cluster repository as PGP messages, encrypted to the owner's OpenPGP key, then writes every policy and role `openbaoinit/declared.json` declares, such as the policy that External Secrets reads with in each slice, the namespace a block gives one app. It also holds the script of OpenBao's setup Job, which [How OpenBao's policies and roles are kept](#how-openbaos-policies-and-roles-are-kept) describes, and `cmd/openbao-seal-root` seals a root token for that Job | `Manifests`, `Inputs`, `InitFile`, `Declared`, `SetupScript`, `SetupRole`, `RootTokenFile` |
@@ -607,6 +607,50 @@ pod left, such as the setting a node takes only at reboot.
 The configurations the Job writes hold the cluster's keys, so they sit in a
 memory-backed volume, are deleted as soon as they are applied, and are never
 printed.
+
+### How to run the rollout on a scratch cluster
+
+A scratch cluster is one control-plane node a person builds by hand in a Hetzner
+project of their own, to watch the rollout Job upgrade a node before any block,
+the mitstack service that runs this kit on a customer's cluster, runs it
+there. It runs no block, no node report, which is the CronJob
+[What the node report carries](#what-the-node-report-carries) describes, no
+Argo CD and no OpenBao. `noderollout.Job` still needs two things a block normally
+passes: a node report it reads before the zone starts, and block-kit's
+redundancy guard, which allows taking an etcd member out of service only while
+enough others serve.
+
+`cmd/scratch-rollout` builds both with the kit's own types, so a change to the
+report's shape or the guard's signature fails the command's tests rather than
+the scratch run. The stand-in report is a `report.Read` whose body lists the
+node named by `-etcd-member` as the one healthy etcd member, and Argo CD's own
+Application, `component-argocd` as `rollout.ApplicationPrefix` names it, as
+Healthy and Synced. The stand-in guard is a `redundant.Guard` that allows the
+only member of a set whose `Minimum` is `NoRedundancy` and holds any other set.
+The command passes both, with `tools.Image` and `WithoutOpenBao` set, to
+`noderollout.Job` in a `noderollout.Rollout`. `rollout.ApplicationPrefix` is
+the `component-` prefix every Application the kit applies carries.
+
+[Proving a node rollout on a scratch Hetzner project](docs/scratch-cluster.md)
+walks the whole loop: it builds the scratch node, runs the command, applies the
+Job and reads the node's release afterwards. The person proving the rollout
+runs the command on their own machine, from a checkout of the kit release to
+prove, and it writes the Job's manifest to standard output:
+
+```bash
+go run ./cmd/scratch-rollout -etcd-member mit-test-cp-1 >job.yaml
+```
+
+`-etcd-member` is the node's hostname, which is also its name in
+`kubectl get nodes`. On a one-node cluster that node is the only etcd member.
+`-zone` is the zone whose nodes the Job changes, and must match the node's
+zone label. It defaults to `fsn1`. `-nodes` is how many of that zone's nodes do
+not yet run the release, which sets the Job's deadline, and defaults to `1`.
+
+Run the command at a release tag rather than at a branch. The Job runs the
+tools image that `tools.Image` names, and a release tag is the only commit
+where that constant holds the image the release published. The command itself
+runs on your machine, and the tools image does not carry it.
 
 ## How a block drives the Cloud control plane
 

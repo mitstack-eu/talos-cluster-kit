@@ -72,6 +72,12 @@ func Rerender(running []byte, release string) ([]byte, error) {
 	return rendered, nil
 }
 
+// incomplete marks a running configuration that lacks a document or CA it is read back from, which no default may
+// stand in for.
+type incomplete struct{ error }
+
+func (e incomplete) Unwrap() error { return e.error }
+
 // readRunning reads back the cluster and node a configuration was rendered for, and the node's role.
 func readRunning(cfg machineryconfig.Provider) (Cluster, Node, machine.Type, error) {
 	raw := cfg.RawV1Alpha1()
@@ -96,7 +102,7 @@ func readRunning(cfg machineryconfig.Provider) (Cluster, Node, machine.Type, err
 		}
 	}
 	if err := r.complete(); err != nil {
-		return Cluster{}, Node{}, 0, fmt.Errorf("read the running configuration: %w", err)
+		return Cluster{}, Node{}, 0, incomplete{fmt.Errorf("read the running configuration: %w", err)}
 	}
 	c := r.Cluster
 	c.APIAddresses = append(c.APIAddresses, otherAPIAddresses(raw.MachineConfig.MachineCertSANs, c.APIAddresses)...)
@@ -115,7 +121,7 @@ func acceptAPIServerCA(bundle *secrets.Bundle, cfg machineryconfig.Provider) err
 	}
 	ca := cfg.K8sAPIServerCAConfig()
 	if ca == nil || len(ca.AcceptedCAs()) == 0 {
-		return errors.New("the running configuration trusts no API server CA")
+		return incomplete{errors.New("the running configuration trusts no API server CA")}
 	}
 	if n := len(ca.AcceptedCAs()); n > 1 {
 		return fmt.Errorf("the running configuration trusts %d API server CAs, and a rendered worker trusts one", n)

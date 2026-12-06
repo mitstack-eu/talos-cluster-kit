@@ -7435,18 +7435,32 @@ otherwise acts on the pool only in these cases:
    The operator rebuilds the image only when the pool's image carries a
    `mitstack.dev/worker-config` fingerprint other than the release's, or
    none. Only the control-plane nodes still hold the keys a worker joins
-   with, so the build runs inside the cluster. The operator commits the Job
+   with, so the build runs inside the cluster. It starts only once every node
+   runs the release's machine configuration and the pinned Kubernetes, so the
+   worker is rendered from the configuration the release gave the control
+   plane. The render refuses a control plane whose kubelet runs another
+   minor release than the kit pins. The operator commits the Job
    `workerimage.Job` renders to `cluster/` in the cluster repository, and
    Argo CD applies it.
    The Job's first container reads its node's configuration through the
    Talos API and renders the worker builder's user data into a memory-backed
    volume. Its second container reads the autoscaler's Hetzner token and
-   orders the builder. A Role lets it get that one Secret alone, and neither
-   container holds both the keys and the token. The plane then builds and
-   snapshots the builder as at an install.
+   orders the builder. A Role lets it get that one Secret alone. The second
+   container reads the user data, which holds the worker's join keys, but it
+   never holds the Talos identity or the cluster's CA keys. The plane then
+   builds and snapshots the builder as at an install.
    Once the new snapshot is available, one commit moves both the
    autoscaler's `imagesForArch` and the retirer's `WORKER_IMAGE` to its ID.
-   The plane deletes the earlier image once no server boots it.
+   The plane deletes the earlier image once no server boots it and the newest
+   node report shows Argo CD has synced the autoscaler's Application at
+   main's head. `Plane.WorkerImageApplied` carries that reading.
+   A Job whose builder is gone without its image is taken out and committed
+   again once Argo CD has pruned it, since Argo CD runs a Job only as it
+   creates it. No image is built while an earlier image of the release's
+   configuration still stands beside the pool's, since a second image of one
+   configuration makes the cluster ambiguous. The build waits until the
+   retirer has replaced the workers that boot that earlier image and the
+   plane has deleted it.
    A Job that fails refuses the Update with `worker-image-build-failed`,
    naming the failure its pod left. The pool keeps booting the earlier image.
 2. **The status.** The status of a present cluster says "the autoscaler runs

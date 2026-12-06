@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"strconv"
@@ -286,6 +287,36 @@ type nodeConfig struct {
 	Labels       map[string]string `json:"labels"`
 	ServerLabels map[string]string `json:"serverLabels"`
 	Taints       []any             `json:"taints"`
+}
+
+// AutoscalerWorkerImage is the image the autoscaler's manifest boots each worker from: an image's ID, or the labels
+// that select one.
+func AutoscalerWorkerImage(manifest []byte) (string, error) {
+	decoder := yaml.NewDecoder(bytes.NewReader(manifest))
+	for {
+		var doc struct {
+			Kind     string `yaml:"kind"`
+			Metadata struct {
+				Name string `yaml:"name"`
+			} `yaml:"metadata"`
+			Data map[string]string `yaml:"data"`
+		}
+		err := decoder.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			return "", fmt.Errorf("the autoscaler's manifest holds no ConfigMap %s", autoscalerConfig)
+		}
+		if err != nil {
+			return "", fmt.Errorf("reading the autoscaler's manifest: %w", err)
+		}
+		if doc.Kind != "ConfigMap" || doc.Metadata.Name != autoscalerConfig {
+			continue
+		}
+		var config clusterConfig
+		if err := json.Unmarshal([]byte(doc.Data[autoscalerConfigFile]), &config); err != nil {
+			return "", fmt.Errorf("reading %s of the autoscaler's ConfigMap %s: %w", autoscalerConfigFile, autoscalerConfig, err)
+		}
+		return config.ImagesForArch.Amd64, nil
+	}
 }
 
 func (in AutoscalerInputs) documents(toolsImage string) ([]byte, error) {

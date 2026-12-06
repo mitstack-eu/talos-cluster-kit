@@ -37,12 +37,13 @@ func (c *Cluster) takeProfile(p WorkerProfile) {
 	c.RunsCIJobs, c.IsolatesJobs, c.Autoscaled, c.AppsOnWorkers = p.RunsCIJobs, p.IsolatesJobs, p.Autoscaled, p.AppsOnWorkers
 }
 
-// ErrIncompleteControlPlane refuses a control plane's configuration that lacks a key or an identity field a worker
-// joins with, which no default may stand in for.
+// ErrIncompleteControlPlane refuses a control plane's configuration that lacks a key, an identity field or a document a
+// worker is rendered from, which no default may stand in for.
 var ErrIncompleteControlPlane = errors.New("the control plane's configuration is incomplete")
 
 // WorkerCluster is the cluster a Cloud worker of profile is rendered for, read from the configuration a Cloud
-// control-plane node runs, on the Kubernetes patch release the kit pins, with release as the node's annotation.
+// control-plane node runs, on the Kubernetes patch release the kit pins, with release as the node's annotation. It
+// refuses a control plane whose kubelet runs another minor release than the kit pins.
 func WorkerCluster(controlPlane []byte, profile WorkerProfile, release string) (Cluster, error) {
 	if release == "" {
 		return Cluster{}, errors.New("the worker's configuration names no release for its annotation")
@@ -66,8 +67,17 @@ func WorkerCluster(controlPlane []byte, profile WorkerProfile, release string) (
 		return Cluster{}, fmt.Errorf("%w: it holds no %s", ErrIncompleteControlPlane, missing)
 	}
 	cluster, _, _, err := readRunning(cfg)
+	var lacks incomplete
+	if errors.As(err, &lacks) {
+		return Cluster{}, fmt.Errorf("%w: %w", ErrIncompleteControlPlane, err)
+	}
 	if err != nil {
 		return Cluster{}, fmt.Errorf("read the control plane's configuration: %w", err)
+	}
+	// A worker's kubelet may not run a newer minor release than the API server it joins.
+	pinned := components.PinnedVersions.Kubernetes
+	if running := cluster.Components.Versions.Kubernetes; kubernetesMinor(running) != kubernetesMinor(pinned) {
+		return Cluster{}, fmt.Errorf("the control plane's kubelet runs Kubernetes v%s and the kit pins v%s: %w", running, pinned, ErrKubernetesMinorJump)
 	}
 	if cluster.Profile != HCloud {
 		return Cluster{}, errors.New("the configuration is a dedicated node's, and a worker image is built only for a Cloud pool")
@@ -76,7 +86,7 @@ func WorkerCluster(controlPlane []byte, profile WorkerProfile, release string) (
 		return Cluster{}, fmt.Errorf("%w: it holds no %s", ErrIncompleteControlPlane, missing)
 	}
 	cluster.takeProfile(profile)
-	cluster.Components.Versions.Kubernetes = components.PinnedVersions.Kubernetes
+	cluster.Components.Versions.Kubernetes = pinned
 	cluster.Release = release
 	return cluster, nil
 }

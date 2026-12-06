@@ -320,10 +320,11 @@ func builtBy(images []Snapshot, builder Server) (Snapshot, bool) {
 	return newest, newest.ID != 0
 }
 
-// earlierWorkerImageStep deletes a worker image older than the one the pool boots once no server boots it, one a call.
+// earlierWorkerImageStep deletes a worker image older than the one the pool boots once no server boots it and the
+// cluster applied the one the pool boots, one a call.
 func (p Plane) earlierWorkerImageStep(st State) (Step, bool, error) {
 	current, ok := st.WorkerSnapshot()
-	if !ok || current.Status != SnapshotAvailable {
+	if !ok || current.Status != SnapshotAvailable || !p.WorkerImageApplied {
 		return Step{}, false, nil
 	}
 	booted := map[int64]bool{}

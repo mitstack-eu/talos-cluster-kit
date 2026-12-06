@@ -30,6 +30,13 @@ type nodeRollout struct {
 	rerun bool
 	// held is the zone whose rollout main keeps, so the next zone waits on it, and empty while main keeps none.
 	held string
+	// done reads every node on the release's machine configuration, the pinned Kubernetes and the pinned Talos.
+	done bool
+}
+
+// settled is whether every node runs the release and main holds no rollout to take out.
+func (r nodeRollout) settled() bool {
+	return r.done && len(r.changes) == 0
 }
 
 // heldWith leads why the release does not read back with the rollout's reading while main keeps a zone's rollout, since
@@ -42,11 +49,12 @@ func (r nodeRollout) heldWith(problem string) string {
 }
 
 // rollNodes commits the rollout once main holds the release's component set and the cluster otherwise stands, since
-// the Job changes one node at a time and must not run beside a step that replaces one.
-func (c convergence) rollNodes(ctx context.Context, due carriage, network controlplane.Network) error {
+// the Job changes one node at a time and must not run beside a step that replaces one, and answers whether the
+// rollout has settled.
+func (c convergence) rollNodes(ctx context.Context, due carriage, network controlplane.Network) (bool, error) {
 	r, err := c.rolloutDue(ctx, due, network)
 	if err != nil || len(r.changes) == 0 {
-		return refusal(err)
+		return r.settled(), refusal(err)
 	}
 	message := "Take out a machine configuration rollout no node waits on"
 	if r.rerun {
@@ -59,9 +67,9 @@ func (c convergence) rollNodes(ctx context.Context, due carriage, network contro
 	}
 	gh := c.req.gh
 	if _, err := gh.Client.CommitChanges(ctx, gh.Repo.FullName(), r.head, message+"\n\n"+observe.GitHubSubscriptionTrailer(gh.SubscriptionID()), r.changes); err != nil {
-		return fmt.Errorf("committing the machine configuration rollout to %s: %w", gh.Repo.FullName(), err)
+		return false, fmt.Errorf("committing the machine configuration rollout to %s: %w", gh.Repo.FullName(), err)
 	}
-	return nil
+	return false, nil
 }
 
 // rolloutDue is the rollout a subscribe sent now would commit.
@@ -145,6 +153,7 @@ func readRollout(ctx context.Context, p controlplane.Plane, st controlplane.Stat
 		zone = zones.next()
 	}
 	if zone == "" {
+		r.done = true
 		return r, nil
 	}
 	path, name := noderollout.Path(release, zone), noderollout.JobName(release, zone)

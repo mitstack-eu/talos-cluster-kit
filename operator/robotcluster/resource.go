@@ -307,6 +307,9 @@ func (k *Cluster) ensure(ctx context.Context, d contract.Desired) (map[string]st
 	if carried = refusal(carried); carried != nil && !errors.As(carried, &refused) {
 		return nil, carried
 	}
+	if c.plane.WorkerImageApplied, err = c.workerImageApplied(ctx); err != nil {
+		return nil, err
+	}
 	s, ok, err := c.nextStep(ctx, network)
 	if err != nil {
 		return nil, err
@@ -315,10 +318,11 @@ func (k *Cluster) ensure(ctx context.Context, d contract.Desired) (map[string]st
 		return nil, carried
 	}
 	if !ok {
-		if waits, err := c.buildWorkerImage(ctx, due); waits || err != nil {
-			return nil, refusal(err)
+		rolled, err := c.rollNodes(ctx, due, network)
+		if err != nil {
+			return nil, err
 		}
-		return nil, c.rollNodes(ctx, due, network)
+		return nil, refusal(c.buildWorkerImage(ctx, due, rolled))
 	}
 	err = refusal(s.Take(ctx, k.cfg.Block, req.subID))
 	return req.ownSecrets(), err

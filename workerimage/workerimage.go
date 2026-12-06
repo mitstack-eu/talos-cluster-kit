@@ -32,7 +32,7 @@ const (
 	jobNamePrefix    = "mitstack-worker-image-"
 	shortFingerprint = 12
 	backoffLimit     = 2
-	// deadlineSeconds bounds every attempt's image pull, configuration read and order.
+	// deadlineSeconds bounds the whole Job, each attempt's image pull, configuration read and order together.
 	deadlineSeconds = 900
 )
 

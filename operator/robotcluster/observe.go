@@ -534,6 +534,9 @@ func (k *Cluster) stepLeft(ctx context.Context, d contract.Desired, st controlpl
 	} else if err != nil || left != "" {
 		return left, false, "", err
 	}
+	if c.plane.WorkerImageApplied, err = c.workerImageApplied(ctx); err != nil {
+		return "", false, "", err
+	}
 	s, ok, err := c.nextStep(ctx, network)
 	switch {
 	case errors.As(err, &refused):
@@ -547,33 +550,34 @@ func (k *Cluster) stepLeft(ctx context.Context, d contract.Desired, st controlpl
 	case due.wait != "":
 		return "", false, due.wait, nil
 	}
-	if left, refuses, wait, err = c.workerImageLeft(ctx, due); err != nil || left != "" || wait != "" {
-		return left, refuses, wait, err
+	// As ensure does, the worker image is built only once the rollout has settled.
+	r, left, refuses, err := c.rolloutLeft(ctx, due, network)
+	if err != nil || left != "" {
+		return left, refuses, "", err
 	}
-	left, refuses, err = c.rolloutLeft(ctx, due, network)
-	return left, refuses, "", err
+	return c.workerImageLeft(ctx, due, r.settled())
 }
 
-func (c convergence) rolloutLeft(ctx context.Context, due carriage, network controlplane.Network) (string, bool, error) {
+func (c convergence) rolloutLeft(ctx context.Context, due carriage, network controlplane.Network) (nodeRollout, string, bool, error) {
 	r, err := c.rolloutDue(ctx, due, network)
 	var refused *handler.Refused
 	if err = refusal(err); errors.As(err, &refused) {
-		return refusalLeft(refused), true, nil
+		return nodeRollout{}, refusalLeft(refused), true, nil
 	} else if err != nil {
-		return "", false, err
+		return nodeRollout{}, "", false, err
 	}
 	for _, content := range r.changes {
 		if content != nil {
-			return "the next subscribe commits the release's machine configuration rollout to " + c.req.gh.Repo.FullName(), false, nil
+			return r, "the next subscribe commits the release's machine configuration rollout to " + c.req.gh.Repo.FullName(), false, nil
 		}
 	}
 	if r.rerun {
-		return "the next subscribe takes out of " + c.req.gh.Repo.FullName() + " a machine configuration rollout whose Job completed without reaching a node, so it runs again", false, nil
+		return r, "the next subscribe takes out of " + c.req.gh.Repo.FullName() + " a machine configuration rollout whose Job completed without reaching a node, so it runs again", false, nil
 	}
 	if len(r.changes) > 0 {
-		return "the next subscribe takes out of " + c.req.gh.Repo.FullName() + " a machine configuration rollout no node waits on", false, nil
+		return r, "the next subscribe takes out of " + c.req.gh.Repo.FullName() + " a machine configuration rollout no node waits on", false, nil
 	}
-	return "", false, nil
+	return r, "", false, nil
 }
 
 func refusalLeft(r *handler.Refused) string {

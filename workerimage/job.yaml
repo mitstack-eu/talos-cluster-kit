@@ -4,8 +4,9 @@
 # that builder with the autoscaler's Hetzner token. The Talos identity holds
 # os:admin, the only role Talos answers a node's configuration to. The
 # Kubernetes identity may only get the autoscaler's token Secret, and only the
-# second container holds it, so neither container holds both the cluster's keys
-# and a way out of the cluster beside its own.
+# second container holds it. The second container reads the rendered user data,
+# which holds the join keys, so it holds those keys and the token together; it
+# never holds the Talos identity or the cluster's CA keys.
 apiVersion: talos.dev/v1alpha1
 kind: ServiceAccount
 metadata:
@@ -65,6 +66,11 @@ spec:
           containerName: render-worker-configuration
           operator: In
           values: [{{ .ExitRefused }}]
+      # A drain may evict the pod from the node it runs on, which counts
+      # against no retry.
+      - action: Ignore
+        onPodConditions:
+          - type: DisruptionTarget
   template:
     spec:
       serviceAccountName: {{ .Name }}
@@ -74,6 +80,10 @@ spec:
         node-role.kubernetes.io/control-plane: ""
       tolerations:
         - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+        # A sole control-plane node may stay cordoned after a rollout's reboot.
+        - key: node.kubernetes.io/unschedulable
           operator: Exists
           effect: NoSchedule
       securityContext:

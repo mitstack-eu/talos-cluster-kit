@@ -7028,9 +7028,10 @@ A Cloud pool's first members, up to its minimum, are steady, and each member
 created above the minimum is a burst member. The kit's own pods stay off
 burst members, so the removal of an idle burst member moves none of them.
 
-This section holds for a pool whose operator creates its members. In a pool
-the cluster autoscaler scales, a steady member is a worker of a steady group
-instead, as
+This section holds for a pool whose operator creates its members. A block
+that sets `robotcluster.Config.Autoscaler` hands its pool to the cluster
+autoscaler instead. In such a pool a steady member is a worker of a steady
+group, as
 [How the cluster autoscaler scales a Cloud pool](#how-the-cluster-autoscaler-scales-a-cloud-pool)
 describes, and the burst label and its keep-off affinity work as below.
 

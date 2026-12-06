@@ -143,15 +143,20 @@ func (p Plane) builderTypes(ctx context.Context, orderable *OrderableTypes, r Ro
 	if err != nil {
 		return nil, err
 	}
+	return smallestDiskFirst(offered, p.Autoscaler.ServerTypes), nil
+}
+
+// smallestDiskFirst is types ordered by the disk listed gives each, with a type listed lacks last.
+func smallestDiskFirst(listed []ServerType, types []string) []string {
 	disk := func(name string) float64 {
-		if t, ok := TypeNamed(offered, name); ok {
+		if t, ok := TypeNamed(listed, name); ok {
 			return t.DiskGB
 		}
 		return math.Inf(1)
 	}
-	types := slices.Clone(p.Autoscaler.ServerTypes)
-	slices.SortStableFunc(types, func(a, b string) int { return cmp.Compare(disk(a), disk(b)) })
-	return types, nil
+	sorted := slices.Clone(types)
+	slices.SortStableFunc(sorted, func(a, b string) int { return cmp.Compare(disk(a), disk(b)) })
+	return sorted
 }
 
 // rollBackInstall deletes whatever servers a failed install made, whose keys are gone with this call, and takes the

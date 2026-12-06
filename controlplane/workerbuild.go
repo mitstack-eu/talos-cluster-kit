@@ -101,28 +101,35 @@ func (p Plane) WorkerFingerprint() (string, error) {
 }
 
 // WorkerBuilderOrder is the worker builder a cluster creates itself, with the user data it renders, unless a server
-// Selector selects stands.
+// Selector selects stands, on one of Types in one of Locations that Hetzner sells when the builder is created.
 type WorkerBuilderOrder struct {
-	Spec     ServerSpec
-	Selector string
+	Spec      ServerSpec
+	Selector  string
+	Types     []string
+	Locations []string
 }
 
-// WorkerBuilderOrder is the order of the plane's worker builder of the configuration fingerprint names, on the type
-// and in the firewall an install gives it.
-func (p Plane) WorkerBuilderOrder(ctx context.Context, st State, fingerprint string) (WorkerBuilderOrder, error) {
+// WorkerBuilderOrder is the order of the plane's worker builder of the configuration fingerprint names, in the firewall
+// an install gives it, among the pool's server types and locations.
+func (p Plane) WorkerBuilderOrder(_ context.Context, st State, fingerprint string) (WorkerBuilderOrder, error) {
 	firewall, ok := st.Firewall()
 	if !ok {
 		return WorkerBuilderOrder{}, fmt.Errorf("the worker builder joins the cluster's firewall, and %d firewalls carry this subscription's labels", len(st.Firewalls))
 	}
-	spec, err := p.builderSpec(ctx, &OrderableTypes{API: p.API}, RoleWorkerBuilder, "", site{firewall: firewall})
-	if err != nil {
-		return WorkerBuilderOrder{}, err
+	labels := p.Labels(RoleWorkerBuilder)
+	labels[KeyWorkerConfig] = fingerprint
+	order := WorkerBuilderOrder{
+		Spec:     ServerSpec{Name: p.Name(RoleWorkerBuilder), Image: builderImage, Labels: labels, FirewallIDs: []int64{firewall.ID}, Stopped: true},
+		Selector: p.RoleSelector(RoleWorkerBuilder), Types: p.ServerTypes, Locations: []string{GatewayLocation},
 	}
-	spec.Labels[KeyWorkerConfig] = fingerprint
-	return WorkerBuilderOrder{Spec: spec, Selector: p.RoleSelector(RoleWorkerBuilder)}, nil
+	if p.Autoscaler != nil {
+		order.Types, order.Locations = p.Autoscaler.ServerTypes, p.Autoscaler.Locations
+	}
+	return order, nil
 }
 
-// CreateWorkerBuilder creates order's builder with userData, and reports false when a server its selector selects stands.
+// CreateWorkerBuilder creates order's builder with userData on the type and in the location builderSite picks now, and
+// reports false when a server its selector selects stands.
 func CreateWorkerBuilder(ctx context.Context, api API, order WorkerBuilderOrder, userData string) (bool, error) {
 	standing, err := api.ListServers(ctx, order.Selector)
 	if err != nil {
@@ -132,9 +139,35 @@ func CreateWorkerBuilder(ctx context.Context, api API, order WorkerBuilderOrder,
 		return false, nil
 	}
 	spec := order.Spec
+	if spec.ServerType, spec.Location, err = builderSite(ctx, api, order.Types, order.Locations); err != nil {
+		return false, err
+	}
 	spec.UserData = userData
 	if _, err := api.CreateServers(ctx, spec); err != nil {
 		return false, fmt.Errorf("creating the worker builder: %w", err)
 	}
 	return true, nil
+}
+
+// builderSite is the first of types, smallest disk first since Hetzner boots a snapshot only on a disk that holds it,
+// that Hetzner sells now in one of locations, with that location.
+func builderSite(ctx context.Context, api API, types, locations []string) (string, string, error) {
+	listed, err := api.ServerTypes(ctx)
+	if err != nil {
+		return "", "", fmt.Errorf("reading Hetzner's server types: %w", err)
+	}
+	orderable := &OrderableTypes{API: api}
+	for _, t := range smallestDiskFirst(listed, types) {
+		for _, loc := range locations {
+			offered, err := orderable.Offered(ctx, loc)
+			if err != nil {
+				return "", "", err
+			}
+			if _, ok := TypeNamed(offered, t); ok {
+				return t, loc, nil
+			}
+		}
+	}
+	return "", "", refuse("server-unavailable", "Hetzner can order none of the worker builder's server types %s in %s now",
+		strings.Join(types, ", "), strings.Join(locations, ", "))
 }

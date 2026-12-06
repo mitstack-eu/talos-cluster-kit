@@ -7,8 +7,10 @@
 //
 // render prints the worker builder's user data, read from the configuration a control-plane node runs, and exits 3,
 // printing nothing on stdout, when that configuration lacks a key or an identity field. create orders the builder with
-// the token HCLOUD_TOKEN holds unless one stands, and exits 1 when Hetzner refuses. Either exits 2 on a wrong call. It
-// exists because the keys a worker joins with stand only on the control-plane nodes once the install's builder is gone.
+// the token HCLOUD_TOKEN holds unless one stands, on the first of the order's types Hetzner sells now in one of its
+// locations, and exits 3 when Hetzner refuses the order with a 4xx other than 429 and 1 on a failure a retry may clear.
+// Either exits 2 on a wrong call. It exists because the keys a worker joins with stand only on the control-plane nodes
+// once the install's builder is gone.
 package main
 
 import (
@@ -55,6 +57,15 @@ func hetzner() (controlplane.API, error) {
 	return controlplane.NewAPI(token, "worker-image", calls), nil
 }
 
+// failed prints err, and exits refused when a retry meets it again, so the Job fails at once, and failed otherwise.
+func failed(stderr io.Writer, err error) int {
+	fmt.Fprintf(stderr, "worker-image: %v\n", err)
+	if nodeconfig.RefusesWorker(err) || controlplane.RefusedByHetzner(err) {
+		return exitRefused
+	}
+	return exitFailed
+}
+
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer, cloud func() (controlplane.API, error)) int {
 	usage := func(format string, a ...any) int {
 		fmt.Fprintf(stderr, "worker-image: "+format+"\n", a...)
@@ -78,13 +89,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, cloud func() 
 			return exitFailed
 		}
 		userData, err := workerimage.Render(controlPlane, *release, *profile)
-		if nodeconfig.RefusesWorker(err) {
-			fmt.Fprintf(stderr, "worker-image: %v\n", err)
-			return exitRefused
-		}
 		if err != nil {
-			fmt.Fprintf(stderr, "worker-image: %v\n", err)
-			return exitFailed
+			return failed(stderr, err)
 		}
 		if _, err := io.WriteString(stdout, userData); err != nil {
 			fmt.Fprintf(stderr, "worker-image: writing the user data: %v\n", err)
@@ -111,8 +117,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, cloud func() 
 		defer cancel()
 		created, err := workerimage.Create(ctx, api, *order, string(userData))
 		if err != nil {
-			fmt.Fprintf(stderr, "worker-image: %v\n", err)
-			return exitFailed
+			return failed(stderr, err)
 		}
 		if !created {
 			fmt.Fprintln(stderr, "worker-image: the worker builder stands already, so none is ordered")

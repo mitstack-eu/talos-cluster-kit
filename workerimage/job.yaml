@@ -56,10 +56,16 @@ spec:
   activeDeadlineSeconds: {{ .Deadline }}
   podFailurePolicy:
     rules:
-      # A configuration the render refuses stays refused on a retry.
+      # A configuration the render refuses, or an order Hetzner refuses, stays
+      # refused on a retry, while any other failure is retried.
       - action: FailJob
         onExitCodes:
           containerName: render-worker-configuration
+          operator: In
+          values: [{{ .ExitRefused }}]
+      - action: FailJob
+        onExitCodes:
+          containerName: create-worker-builder
           operator: In
           values: [{{ .ExitRefused }}]
       # A drain may evict the pod from the node it runs on, which counts

@@ -7468,6 +7468,13 @@ otherwise acts on the pool only in these cases:
    cluster's CA keys. The plane then snapshots the builder the same way it
    does at an install.
 
+   The second container picks the builder's server type and location when it
+   orders the builder, not when the operator commits the Job, since a type on
+   sale at the commit may be sold out minutes later. It takes the pool's type
+   with the smallest disk that Hetzner sells in one of the pool's locations at
+   that moment, because Hetzner boots a snapshot only on a type whose disk
+   holds it.
+
    Once the new snapshot is available, one commit moves both the autoscaler
    and the retirer to its ID: the autoscaler's `imagesForArch` setting and
    the retirer's `WORKER_IMAGE`. The plane deletes the earlier image once no
@@ -7486,6 +7493,13 @@ otherwise acts on the pool only in these cases:
    one configuration as ambiguous. The build waits until the retirer has
    replaced the workers that boot that earlier image and the plane has
    deleted it.
+
+   The Job retries a failure that may pass, such as a Hetzner error of the
+   5xx kind, a rate limit or a lost connection, for most of its 15-minute
+   deadline. It fails at once only on a refusal that a retry would meet
+   again: a configuration the render refuses, or an order Hetzner answers
+   with a 4xx status other than 429. A type sold out everywhere in the pool
+   counts as passing, so it is retried too.
 
    A Job that fails refuses the Update with `worker-image-build-failed`. The
    subscription stops with that error, which names the failure the Job's pod

@@ -25,13 +25,15 @@ var jobTemplate string
 
 var job = tmpl.Must("the worker image Job", jobTemplate)
 
-// ExitRefused is worker-image's exit code for a control-plane configuration it refuses, which fails the Job at once.
+// ExitRefused is worker-image's exit code for a control-plane configuration or an order refused alike on a retry, which
+// fails the Job at once.
 const ExitRefused = 3
 
 const (
 	jobNamePrefix    = "mitstack-worker-image-"
 	shortFingerprint = 12
-	backoffLimit     = 2
+	// backoffLimit lets the Job controller's doubling waits from ten seconds retry a passing failure for most of the deadline.
+	backoffLimit = 6
 	// deadlineSeconds bounds the whole Job, each attempt's image pull, configuration read and order together.
 	deadlineSeconds = 900
 )

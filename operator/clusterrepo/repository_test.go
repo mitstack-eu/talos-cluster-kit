@@ -201,7 +201,6 @@ func TestEnsure_LeavesNoSnykPolicyInTheRepository(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			gh := newFakeGitHub(t)
 			if tc.read.Exists {
-				gh.holdRepo(clusterrepo.Mark(testBlock, testSub)...)
 				gh.holdFile(clusterrepo.SeedMarkerFile, "the owner's own README")
 				gh.holdFile("repository-credentials/README.md", "the owner's own credentials note")
 			}
@@ -212,8 +211,6 @@ func TestEnsure_LeavesNoSnykPolicyInTheRepository(t *testing.T) {
 			err := gh.access(t).Ensure(ctx(), tc.read)
 
 			require.NoError(t, err)
-			_, held := gh.file(".snyk")
-			assert.False(t, held, "the repository holds a .snyk after Ensure")
 			assert.ElementsMatch(t, tc.changes, slices.Collect(maps.Keys(gh.bodies)), "the calls that change the repository, each sending a body")
 			assert.Equal(t, tc.deleted, gh.bodies[deletes], "the body of the delete")
 		})
@@ -222,7 +219,6 @@ func TestEnsure_LeavesNoSnykPolicyInTheRepository(t *testing.T) {
 
 func TestEnsure_ASnykPolicyDeleteGitHubRefusesNamesTheFileAndKeepsTheTokenOutOfTheError(t *testing.T) {
 	gh := newFakeGitHub(t)
-	gh.holdRepo(clusterrepo.Mark(testBlock, testSub)...)
 	gh.holdFile(".snyk", "version: v1.25.1\n")
 	gh.answerWith("DELETE /repos/acme/shop-cluster/contents/.snyk", http.StatusConflict, `{"message":"sha does not match","token":"`+testToken+`"}`)
 

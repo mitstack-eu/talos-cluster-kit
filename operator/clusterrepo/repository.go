@@ -31,7 +31,7 @@ const (
 	maxGitHubAnswerBytes = 64 << 10
 	defaultGitHubAPI     = "https://" + ghapi.APIGitHubHost
 	SeedMarkerFile       = "cluster/README.md"
-	// snykPolicyFile is a scanner policy the operator owns at the repository's root, which no tool reads.
+	// snykPolicyFile is the scanner policy an earlier release wrote at the repository's root, which Ensure deletes.
 	snykPolicyFile = ".snyk"
 )
 
@@ -306,19 +306,16 @@ func (a *Access) contentsPath(path string) string {
 	return "/repos/" + a.Repo.FullName() + "/contents/" + path
 }
 
-// fileWrite is one file's commit, where heldSHA is the blob it replaces and empty for a new file.
+// fileWrite is one new file's commit.
 type fileWrite struct {
-	path, subject, heldSHA string
-	content                []byte
+	path, subject string
+	content       []byte
 }
 
 func (a *Access) write(ctx context.Context, f fileWrite) error {
 	payload := map[string]any{
 		"message": f.subject + "\n\n" + observe.GitHubSubscriptionTrailer(a.subID),
 		"content": base64.StdEncoding.EncodeToString(f.content),
-	}
-	if f.heldSHA != "" {
-		payload["sha"] = f.heldSHA
 	}
 	status, raw, err := a.Call(ctx, http.MethodPut, a.contentsPath(f.path), payload)
 	if err != nil {

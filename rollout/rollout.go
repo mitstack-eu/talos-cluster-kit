@@ -71,8 +71,7 @@ type File struct {
 // carried is one component as the repository holds it: the documents it carries, the Job that hands them over from
 // Talos, for OpenBao the Job that moves its members once the sync is done, then the ConfigMap named for the digest of
 // all of them, since Argo CD's list of what it applied names objects and no revision. The handover Job and the
-// ConfigMap sync in the wave of the last object, and the sync succeeds only once each Job did. A component carrying
-// hooks alone takes no handover Job and its ConfigMap syncs in wave 0.
+// ConfigMap sync in the wave of the last object, and the sync succeeds only once each Job did.
 type carried struct {
 	name, app string
 	bytes     []byte
@@ -229,10 +228,8 @@ func (c carried) withMarker(stated []byte, heads []documentHead, wave int) carri
 	return c
 }
 
-// keepCarried keeps each document of m but those staysWithBuild names, with the heads of the objects among them. A hook
-// the kit renders to run at every sync, which replaces its last run first, is kept without a head, since Argo CD lists
-// no hook among the objects it applied. Any other Job or hook would never reach the cluster, so a component rendering
-// one refuses the release. Each kept document ends with a separator.
+// keepCarried keeps a hook the kit renders to run at every sync without a head, since Argo CD lists no hook among the
+// objects it applied, and refuses any other Job or hook, which no sync would then ever run on a running cluster.
 func keepCarried(m components.Manifest) ([]byte, []documentHead, error) {
 	var out bytes.Buffer
 	var heads []documentHead
@@ -246,9 +243,9 @@ func keepCarried(m components.Manifest) ([]byte, []documentHead, error) {
 			continue
 		case head.kitHookForEverySync():
 		case head.isHook() || head.isJob():
-			return nil, nil, fmt.Errorf("the component %s renders %s, which the cluster repository carries only as a hook "+
-				"labelled %s=%s whose %s holds %s, and which no stated reason leaves with the build",
-				m.Name, head.object(), renderedByLabel, renderedByKit, hookDeletePolicyAnnotation, beforeHookCreation)
+			return nil, nil, fmt.Errorf("the component %s renders %s, which the cluster repository carries only as an "+
+				"Argo CD hook, annotated %s, labelled %s=%s and with %s in its %s, and which no stated reason leaves with the build",
+				m.Name, head.object(), hookAnnotation, renderedByLabel, renderedByKit, beforeHookCreation, hookDeletePolicyAnnotation)
 		default:
 			heads = append(heads, head)
 		}

@@ -3,12 +3,13 @@ package clusterrepo_test
 // A Talos cluster's repository is dialled, read, created, marked, seeded and deleted.
 
 import (
+	"maps"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/mitstack-eu/block-kit/capabilities/github/landing"
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/stretchr/testify/assert"
@@ -183,46 +184,47 @@ func TestEnsure_SeedsOnlyTheFilesAMarkedRepositoryLacks(t *testing.T) {
 	assert.True(t, seeded, "the missing file is seeded")
 }
 
-func TestEnsure_KeepsTheKitsSnykPolicyByteForByteInTheRepository(t *testing.T) {
-	kits, err := os.ReadFile("../../.snyk")
-	require.NoError(t, err)
-	marked := clusterrepo.Read{Exists: true, Marked: true}
+func TestEnsure_LeavesNoSnykPolicyInTheRepository(t *testing.T) {
+	const earlier, deletes = "version: v1.25.1\n", "DELETE /repos/acme/shop-cluster/contents/.snyk"
 	for _, tc := range []struct {
 		name, held string
 		read       clusterrepo.Read
-		writes     bool
+		changes    []string
+		deleted    map[string]any
 	}{
-		{"a repository it creates is given the policy", "", clusterrepo.Read{}, true},
-		{"a marked repository with no policy is given it", "", marked, true},
-		{"a marked repository with an earlier policy has it replaced", "version: v1.25.1\n", marked, true},
-		{"a marked repository holding the policy is not written again", string(kits), marked, false},
+		{"a new cluster's repository is seeded with no .snyk", "", clusterrepo.Read{}, []string{"POST /orgs/acme/repos", "PUT /repos/acme/shop-cluster/topics",
+			"PUT /repos/acme/shop-cluster/contents/" + clusterrepo.SeedMarkerFile, "PUT /repos/acme/shop-cluster/contents/repository-credentials/README.md"}, nil},
+		{"a seeded repository holding no .snyk has nothing written or deleted", "", clusterrepo.Read{Exists: true, Marked: true}, nil, nil},
+		{"a seeded repository holding an earlier release's .snyk has only that file deleted, by its blob, in a commit naming the subscription", earlier,
+			clusterrepo.Read{Exists: true, Marked: true}, []string{deletes}, map[string]any{"message": "Delete .snyk\n\n" + observe.GitHubSubscriptionTrailer(testSub), "sha": landing.BlobHash([]byte(earlier))}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gh := newFakeGitHub(t)
 			if tc.read.Exists {
-				gh.holdRepo(clusterrepo.Mark(testBlock, testSub)...)
+				gh.holdFile(clusterrepo.SeedMarkerFile, "the owner's own README")
+				gh.holdFile("repository-credentials/README.md", "the owner's own credentials note")
 			}
 			if tc.held != "" {
 				gh.holdFile(".snyk", tc.held)
 			}
 
-			require.NoError(t, gh.access(t).Ensure(ctx(), tc.read))
+			err := gh.access(t).Ensure(ctx(), tc.read)
 
-			file, _ := gh.file(".snyk")
-			assert.Equal(t, string(kits), file.content, "the repository's .snyk")
-			assert.Equal(t, tc.writes, slices.Contains(gh.madeCalls(), "PUT /repos/acme/shop-cluster/contents/.snyk"), "whether .snyk is written")
+			require.NoError(t, err)
+			assert.ElementsMatch(t, tc.changes, slices.Collect(maps.Keys(gh.bodies)), "the calls that change the repository, each sending a body")
+			assert.Equal(t, tc.deleted, gh.bodies[deletes], "the body of the delete")
 		})
 	}
 }
 
-func TestEnsure_ASnykPolicyGitHubRefusesNamesTheFileAndKeepsTheTokenOutOfTheError(t *testing.T) {
+func TestEnsure_ASnykPolicyDeleteGitHubRefusesNamesTheFileAndKeepsTheTokenOutOfTheError(t *testing.T) {
 	gh := newFakeGitHub(t)
-	gh.holdRepo(clusterrepo.Mark(testBlock, testSub)...)
-	gh.answerWith("PUT /repos/acme/shop-cluster/contents/.snyk", http.StatusConflict, `{"message":"sha does not match","token":"`+testToken+`"}`)
+	gh.holdFile(".snyk", "version: v1.25.1\n")
+	gh.answerWith("DELETE /repos/acme/shop-cluster/contents/.snyk", http.StatusConflict, `{"message":"sha does not match","token":"`+testToken+`"}`)
 
 	err := gh.access(t).Ensure(ctx(), clusterrepo.Read{Exists: true, Marked: true})
 
-	require.ErrorContains(t, err, "writing .snyk in the cluster repository acme/shop-cluster: github returned 409")
+	require.ErrorContains(t, err, "deleting .snyk in the cluster repository acme/shop-cluster: github returned 409")
 	assert.NotContains(t, err.Error(), testToken, "the error carries no token")
 }
 

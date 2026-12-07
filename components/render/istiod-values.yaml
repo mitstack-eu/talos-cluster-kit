@@ -6,8 +6,8 @@ base:
 # No cluster the kit builds serves the metrics API an autoscaler reads.
 autoscaleEnabled: false
 replicaCount: 1
-# ztunnel gives no pod of the mesh an identity before istiod runs, so istiod runs on the control-plane node until a
-# worker joins, and the render's burst pass makes it prefer a worker after that.
+# ztunnel gives no pod of the mesh an identity before istiod runs, so the build lets istiod onto a control-plane node,
+# and the release takes the toleration out again on a cluster with workers of its own.
 tolerations:
   - key: node-role.kubernetes.io/control-plane
     operator: Exists

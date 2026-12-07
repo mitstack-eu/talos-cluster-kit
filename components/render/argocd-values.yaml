@@ -2,8 +2,8 @@ global:
   image:
     repository: quay.io/argoproj/argocd
     tag: v3.5.5@sha256:13db7b10db23283b1b36f855046602e18539a8a8204c9f6f039e8896c8897518
-  # Argo CD applies the release that orders a cluster's first worker, so it runs on the control-plane node until one
-  # joins, and the render's burst pass makes it prefer a worker after that.
+  # Argo CD applies the release that may order a cluster's first worker, so the build lets it onto a control-plane
+  # node, and the release takes the toleration out again on a cluster with workers of its own.
   tolerations:
     - key: node-role.kubernetes.io/control-plane
       operator: Exists

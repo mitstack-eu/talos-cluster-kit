@@ -19,8 +19,8 @@ var ErrNoIngressAddress = errors.New("the release's Traefik has no ingress addre
 // Application, through which the carriage runs, with the credentials rendered without the enrolment token, Traefik
 // publishing the address st holds for the ingress load balancer and the labeller naming each Cloud pool worker st
 // holds, plus what the build cannot apply: the telemetry Collector of a plane that names a backend, Talos's CoreDNS
-// spread over the plane's node locations, the database operators spread over the zones their pods may run in,
-// istiod's copies over the nodes it may run on, the Talos secrets CronJobs of a plane that hosts the platform, the
+// spread over the plane's node locations, the database operators spread over the zones their pods may run in, Argo CD
+// and istiod kept off the control plane of a plane with workers of its own, istiod's copies over the nodes it may run on, the Talos secrets CronJobs of a plane that hosts the platform, the
 // snapshot Jobs of a plane that names a backup bucket, and the Job keeping a hosting plane's OpenBao at its declared
 // policies and roles.
 func (p Plane) Release(st State) (rollout.Release, error) {
@@ -35,6 +35,11 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 	set, err := p.withRunners(p.servedSet())
 	if err != nil {
 		return rollout.Release{}, err
+	}
+	if !p.autoscalerOrdersEveryWorker() {
+		if set, err = set.KeepOffControlPlane(); err != nil {
+			return rollout.Release{}, err
+		}
 	}
 	if set, err = publishingIngress(set, st); err != nil {
 		return rollout.Release{}, err
@@ -94,6 +99,12 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 		ToolsImage: toolsImage(),
 		RepoURL:    address,
 	}, nil
+}
+
+// autoscalerOrdersEveryWorker is whether a new cluster of the plane has no node but its tainted control plane until the
+// release brings the autoscaler, so Argo CD and istiod must stay able to run there.
+func (p Plane) autoscalerOrdersEveryWorker() bool {
+	return p.AppsOnWorkers && p.Autoscaler != nil && len(p.WorkerAddresses) == 0
 }
 
 // podNodes holds the location of each node a kit pod without a toleration may run on: the control-plane nodes unless

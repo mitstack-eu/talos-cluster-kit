@@ -1249,10 +1249,14 @@ worker at all, so the pods that lead to the first one tolerate the taint too:
    Sealed Secrets controller that opens its Hetzner token, and orders the
    first worker.
 
-Each of the pods in steps 1 to 3 prefers a node without the control-plane
-label. Kubernetes places one on a control-plane node only while no worker can
-take it, so a cluster with workers keeps its control plane for etcd and the
-Kubernetes API.
+The build applies istiod and Argo CD with that toleration on every cluster,
+since it applies the same files to each. The release takes it out again on a
+cluster with workers of its own, so once Argo CD applies the release, istiod
+and Argo CD move to the workers and the control plane keeps etcd and the
+Kubernetes API. Only a cluster whose autoscaler alone orders its workers keeps
+the toleration. There, each of the pods in steps 1 to 3 prefers a node without
+the control-plane label, but Kubernetes moves no running pod, so a pod that
+started on the control plane stays there until it next restarts.
 
 A cordon marks a node so that Kubernetes places no new pod on it, and
 uncordoning the node lifts the mark. Before Talos reboots a node, the rollout
@@ -1322,8 +1326,8 @@ its web traffic on the workers. OpenBao's three members tolerate the taint,
 and the local volumes the hosting set pins to the control-plane nodes keep one
 member on each. Traefik, cert-manager, trust-manager, External Secrets,
 Sealed Secrets and OpenBao's init Job tolerate no taint, so they run on the
-workers with the apps, where Argo CD prefers to run too. Each member mounts the certificate
-cert-manager issues, so the members start only once a worker has joined and
+workers with the apps, and so does Argo CD once the release lands. Each member
+mounts the certificate cert-manager issues, so the members start only once a worker has joined and
 runs cert-manager.
 
 Traefik runs where apps run, so `AppsOnWorkers` also moves the ingress load

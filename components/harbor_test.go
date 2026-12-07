@@ -297,8 +297,7 @@ func TestHarbor_RefusesInputsItCannotRunWith(t *testing.T) {
 	}
 }
 
-// A cluster with Harbor on admits a pod's image under the address of the Harbor it runs, beside the registries every
-// cluster admits, whether or not it runs runners, its refusal names every registry it admits, and a host is a DNS name.
+// Harbor's address joins the registries every cluster admits, with or without runners, and must be a DNS name.
 func TestHarbor_ASetWithHarborOnAdmitsAnImageUnderHarborsAddressAndRefusesAnotherHostNamingTheListedRegistries(t *testing.T) {
 	_, err := components.Default().WithHarborRegistry("registry.example.com', 'docker.io")
 	require.ErrorContains(t, err, "no DNS name")
@@ -307,12 +306,9 @@ func TestHarbor_ASetWithHarborOnAdmitsAnImageUnderHarborsAddressAndRefusesAnothe
 		return map[string]any{"spec": map[string]any{"containers": []any{map[string]any{"name": "c", "image": image}}}}
 	}
 	namespace := map[string]any{"metadata": map[string]any{"name": "app-shop"}}
-	for _, tc := range []struct {
-		name string
-		set  components.Set
-	}{{"a set without runners", components.Default()}, {"a set with runners", components.Default().WithRunnerServices()}} {
-		t.Run(tc.name, func(t *testing.T) {
-			set, err := tc.set.WithHarborRegistry(harborHost)
+	for name, base := range map[string]components.Set{"a set without runners": components.Default(), "a set with runners": components.Default().WithRunnerServices()} {
+		t.Run(name, func(t *testing.T) {
+			set, err := base.WithHarborRegistry(harborHost)
 
 			require.NoError(t, err)
 			policies := testutil.Documents(t, testutil.Manifest(t, "mitstack-restrict-image-registries", set.Inline).Bytes)
@@ -329,16 +325,14 @@ func TestHarbor_ASetWithHarborOnAdmitsAnImageUnderHarborsAddressAndRefusesAnothe
 					assert.Equal(t, admitted, testutil.Admits(t, policy, pod(image), namespace), "%s admitting %s", name, image)
 				}
 				message := testutil.Field(t, policy, "spec", "validations", "0", "message").(string)
-				for _, listed := range []string{harborHost + "/", "ghcr.io/mitstack-eu/"} {
-					assert.Contains(t, message, listed, "the refusal of %s names each registry it admits", name)
-				}
+				assert.Contains(t, message, harborHost+"/", "the refusal of %s names Harbor's address", name)
+				assert.Contains(t, message, "ghcr.io/mitstack-eu/", "the refusal of %s names every cluster's registry", name)
 			}
 		})
 	}
 }
 
-// Each namespace labelled to pull from Harbor gets a copy of Harbor's pull Secret under its own name, read as an account
-// that Harbor's namespace grants get on that Secret alone, as is Kyverno's signature login reader.
+// Only a labelled namespace gets the copy, and only the store's account and Kyverno's login reader may read the original.
 func TestHarbor_CopiesThePullSecretIntoEachNamespaceLabelledToPullFromHarborAndGrantsReadingItAlone(t *testing.T) {
 	docs := harborDocs(t, harborInputs())
 	selector := map[string]any{"matchLabels": map[string]any{components.HarborPullLabel: "true"}}
@@ -362,12 +356,10 @@ func TestHarbor_CopiesThePullSecretIntoEachNamespaceLabelledToPullFromHarborAndG
 	assert.Equal(t, []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"secrets"}, "resourceNames": []any{components.HarborPullSecret},
 		"verbs": []any{"get"}}}, testutil.Field(t, testutil.Named(t, docs, "Role", testutil.Field(t, binding, "roleRef", "name").(string)), "rules"),
 		"the reader gets the pull Secret alone")
-	var granted []any
-	for _, s := range testutil.Field(t, binding, "subjects").([]any) {
-		granted = append(granted, []any{testutil.Field(t, s, "namespace"), testutil.Field(t, s, "name")})
-	}
-	assert.ElementsMatch(t, []any{[]any{components.HarborNamespace, reader["name"]}, []any{components.SignatureLoginNamespace, components.SignatureLoginReader}},
-		granted, "the accounts that read the pull Secret")
+	assert.ElementsMatch(t, []any{
+		map[string]any{"kind": "ServiceAccount", "namespace": components.HarborNamespace, "name": reader["name"]},
+		map[string]any{"kind": "ServiceAccount", "namespace": components.SignatureLoginNamespace, "name": components.SignatureLoginReader},
+	}, testutil.Field(t, binding, "subjects"), "the accounts that read the pull Secret")
 }
 
 type harborProject struct {

@@ -1028,8 +1028,6 @@ func TestPlane_SwitchingHarborOnCommitsItAndMirrorsItsImagesAndSwitchingItOffDro
 	}
 }
 
-// A plane with Harbor on admits an image under Harbor's address in its build and every release; with Harbor off its
-// registry policy is every cluster's, so the upgrade changes no admission.
 func TestPlane_HarborOnAdmitsImagesUnderHarborsAddressAtBuildAndReleaseAndHarborOffKeepsEveryClustersRegistryPolicy(t *testing.T) {
 	everyClusters := testutil.Manifest(t, "mitstack-restrict-image-registries", components.Default().Inline)
 	for harbor, opts := range map[bool][]func(*harness){true: {withReports, hosting, withHarbor}, false: {withReports, hosting}} {

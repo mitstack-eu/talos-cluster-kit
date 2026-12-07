@@ -22,7 +22,6 @@ const (
 	harborRegistry  = "registry.example.com"
 )
 
-// harborSigner is a repository in the cluster's own Harbor, read with that Harbor's pull Secret.
 var harborSigner = components.Signer{Repository: harborRegistry + "/shop/api", Issuer: githubIssuer, Subject: kitPipeline,
 	PullSecret: components.SecretRef{Namespace: components.HarborNamespace, Name: components.HarborPullSecret}}
 
@@ -247,8 +246,6 @@ func TestSignaturePolicy_RefusesASignerWhoseImagesKyvernoCouldNotCheck(t *testin
 	}
 }
 
-// A cluster with Harbor on starts an image of a signer in that Harbor only once Kyverno has read its signature there,
-// with a copy of the cluster's own pull Secret, through the one host that Harbor serves at.
 func TestSignaturePolicy_AClusterWithHarborOnReadsASignersSignatureFromThatHarborWithItsPullSecret(t *testing.T) {
 	policy, logins, rendered := signatureDocuments(t, append(slices.Clone(testedSigners), harborSigner))
 

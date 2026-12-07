@@ -40,7 +40,7 @@ func (s Set) KeepOffControlPlane() (Set, error) {
 }
 
 // keptOff holds each edited manifest by the digest of the manifest it was edited from, since a cluster renders its
-// release on every reconcile and re-encoding the Argo CD manifest each time costs about a tenth of a second.
+// release on every reconcile and re-encoding the Argo CD manifest each time would dominate it.
 var keptOff sync.Map
 
 type keptManifest struct {
@@ -48,7 +48,7 @@ type keptManifest struct {
 	removed int
 }
 
-// keptOffOnce is withoutControlPlaneToleration of manifest, worked out once per distinct manifest.
+// keptOffOnce returns bytes every later release of the same manifest shares, so nothing may write into them in place.
 func keptOffOnce(manifest []byte) ([]byte, int, error) {
 	key := sha256.Sum256(manifest)
 	if held, ok := keptOff.Load(key); ok {
@@ -59,8 +59,9 @@ func keptOffOnce(manifest []byte) ([]byte, int, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	keptOff.Store(key, keptManifest{bytes: out, removed: removed})
-	return out, removed, nil
+	held, _ := keptOff.LoadOrStore(key, keptManifest{bytes: out, removed: removed})
+	kept := held.(keptManifest)
+	return kept.bytes, kept.removed, nil
 }
 
 // withoutControlPlaneToleration is manifest with no pod template tolerating the control-plane taint, and how many did.

@@ -97,6 +97,17 @@ spec:
               - matchExpressions:
                   - key: {{ .BurstLabel }}
                     operator: DoesNotExist
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: {{ .ControlPlaneLabel }}
+                    operator: DoesNotExist
+      # Argo CD reads the credential this writes before a cluster's first worker exists.
+      tolerations:
+        - key: {{ .ControlPlaneLabel }}
+          operator: Exists
+          effect: NoSchedule
       serviceAccountName: mitstack-repo-token
       restartPolicy: Never
       securityContext:
@@ -166,6 +177,17 @@ spec:
                   - matchExpressions:
                       - key: {{ .BurstLabel }}
                         operator: DoesNotExist
+              preferredDuringSchedulingIgnoredDuringExecution:
+                - weight: 100
+                  preference:
+                    matchExpressions:
+                      - key: {{ .ControlPlaneLabel }}
+                        operator: DoesNotExist
+          # The credential this renews expires within the hour, before a cluster's first worker may exist.
+          tolerations:
+            - key: {{ .ControlPlaneLabel }}
+              operator: Exists
+              effect: NoSchedule
           serviceAccountName: mitstack-repo-token
           restartPolicy: Never
           securityContext:

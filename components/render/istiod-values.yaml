@@ -6,8 +6,14 @@ base:
 # No cluster the kit builds serves the metrics API an autoscaler reads.
 autoscaleEnabled: false
 replicaCount: 1
+# ztunnel gives no pod of the mesh an identity before istiod runs, so istiod runs on the control-plane node until a
+# worker joins, and the render's burst pass makes it prefer a worker after that.
+tolerations:
+  - key: node-role.kubernetes.io/control-plane
+    operator: Exists
+    effect: NoSchedule
 # The release runs a second copy where a second node may take one, and spreads the copies one to a node. A node the
-# copy cannot run on, such as a control-plane node tainted against apps or a lost node, counts as no place.
+# copy cannot run on, such as a lost node, counts as no place.
 topologySpreadConstraints:
   - maxSkew: 1
     topologyKey: kubernetes.io/hostname

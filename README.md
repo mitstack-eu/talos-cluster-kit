@@ -1234,8 +1234,25 @@ only on the workers. Cilium, the cluster's network, ztunnel, the mesh's agent
 on each node, and the log collector tolerate the taint and still run on every
 node. The node report and the etcd member removal Job tolerate it too, and run
 only on control-plane nodes, since each reads etcd through the Talos API of
-the node it runs on. Every other pod, Argo CD and the registration Job among
-them, waits Pending until a worker joins.
+the node it runs on. Every other pod waits Pending until a worker joins, apart
+from the ones a new cluster needs to order its first worker.
+
+A cluster whose only workers are the ones its autoscaler orders starts with no
+worker at all, so the pods that lead to the first one tolerate the taint too:
+
+1. The registration Job writes the credential Argo CD reads the cluster
+   repository with, and the CronJob that renews it keeps it fresh.
+2. istiod gives ztunnel the certificates every pod of the mesh needs, and it
+   answers the check Kubernetes makes before it stores Istio's own settings.
+3. Argo CD applies the release from the cluster repository.
+4. The release brings the autoscaler, which runs on the control plane with the
+   Sealed Secrets controller that opens its Hetzner token, and orders the
+   first worker.
+
+Each of the pods in steps 1 to 3 prefers a node without the control-plane
+label. Kubernetes places one on a control-plane node only while no worker can
+take it, so a cluster with workers keeps its control plane for etcd and the
+Kubernetes API.
 
 A cordon marks a node so that Kubernetes places no new pod on it, and
 uncordoning the node lifts the mark. Before Talos reboots a node, the rollout
@@ -1305,7 +1322,7 @@ its web traffic on the workers. OpenBao's three members tolerate the taint,
 and the local volumes the hosting set pins to the control-plane nodes keep one
 member on each. Traefik, cert-manager, trust-manager, External Secrets,
 Sealed Secrets and OpenBao's init Job tolerate no taint, so they run on the
-workers with Argo CD and the apps. Each member mounts the certificate
+workers with the apps, where Argo CD prefers to run too. Each member mounts the certificate
 cert-manager issues, so the members start only once a worker has joined and
 runs cert-manager.
 

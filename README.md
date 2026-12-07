@@ -7610,9 +7610,7 @@ describes, but a cluster without the autoscaler has no retirer, and
 A CronJob that sets a deadline keeps it shorter than the shortest gap
 between two of its runs, so `Replace` only ever cuts a run that is stuck.
 `TestManifests_NoCronJobLetsARunThatNeverEndsHoldBackItsLaterRunsOrCutsARunShortOfItsOwnDeadline`
-checks both rules on every CronJob the kit renders, and
-`TestAPIServer_ARunOfTheOutsideProbeStuckOnANodeWithNoKubeletHoldsBackNoLaterRun`
-shows a later run starting against the pinned controller manager.
+checks both rules on every CronJob the kit renders.
 
 | Source | What it says |
 |---|---|

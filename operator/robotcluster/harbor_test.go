@@ -122,17 +122,23 @@ func TestHarbor_AHostingClusterTheBlockSwitchesHarborOnForCommitsHarborStoringLa
 
 // A signer entry in the Harbor the block switches on is read with that Harbor's pull Secret, and the same entry is
 // refused on a cluster whose Harbor is off, before any change.
-func TestHarbor_AClusterTheBlockSwitchesHarborOnForTakesASignerInThatHarborAndOneWithHarborOffRefusesIt(t *testing.T) {
+func TestHarbor_AClusterTheBlockSwitchesHarborOnForTakesASignerInThatHarborAndRefusesItWhileHarborIsOffOrItsBucketUnbound(t *testing.T) {
 	t.Parallel()
 	withSigner := robotclustertest.WithParams(map[string]string{robotcluster.ParamSigners: "registry.example.com/shop/api|" +
 		"https://token.actions.githubusercontent.com|https://github.com/acme/shop/.github/workflows/build.yml@refs/heads/main|harbor/harbor-pull-account"})
 
 	on := standingCluster(t, hostsPlatform(t), harborOn, bindHarborBucket, withSigner)
-	err := newCluster(t, hostsPlatform(t), bindHarborBucket, withSigner).Ensure()
+	off := newCluster(t, hostsPlatform(t), bindHarborBucket, withSigner).Ensure()
+	unboundCluster := newCluster(t, hostsPlatform(t), harborOn, bindBucket, withSigner)
+	unbound := unboundCluster.Ensure()
 
 	assert.Contains(t, on.GitHub.RepoFiles(on.Repo())[rollout.ComponentFile(components.SignaturePolicyName)], `glob: "registry.example.com/shop/api@*"`,
 		"the signature policy the cluster running Harbor commits judges the images of the Harbor signer")
-	assert.ErrorContains(t, err, "a registry the kit holds no hosts for", "the subscribe of a cluster with Harbor off")
+	assert.ErrorContains(t, off, "a registry the kit holds no hosts for", "the subscribe of a cluster with Harbor off")
+	var refused *handler.Refused
+	require.ErrorAs(t, unbound, &refused, "the subscribe of a cluster with Harbor on and its bucket unbound")
+	assert.Contains(t, refused.Detail, harborBucket, "the refusal names the requirement that binds Harbor's bucket")
+	assert.Empty(t, unboundCluster.Cloud.Writes(), "the refusal comes before any change")
 }
 
 func TestHarbor_AClusterTheBlockSwitchesHarborOnForWithNoBucketBoundRunsNoHarborAndReadsUnhealthyNamingTheRequirement(t *testing.T) {

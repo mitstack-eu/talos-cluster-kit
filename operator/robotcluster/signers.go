@@ -16,11 +16,15 @@ const (
 )
 
 // readSigners reads the signers param, comma-separated repository|issuer|subject entries, with a private registry's
-// pull Secret as namespace/name in a fourth field.
-func readSigners(d contract.Desired) ([]components.Signer, error) {
+// pull Secret as namespace/name in a fourth field, an entry in the Harbor the block switches on among them.
+func (k *Cluster) readSigners(d contract.Desired) ([]components.Signer, error) {
 	raw := d.Params[ParamSigners]
 	if raw == "" {
 		return nil, nil
+	}
+	harborHost, err := k.harborHost(d)
+	if err != nil {
+		return nil, err
 	}
 	var signers []components.Signer
 	for _, entry := range strings.Split(raw, ",") {
@@ -30,7 +34,7 @@ func readSigners(d contract.Desired) ([]components.Signer, error) {
 		}
 		signers = append(signers, s)
 	}
-	if _, err := components.SignaturePolicy(signers); err != nil {
+	if _, err := components.SignaturePolicy(signers, harborHost); err != nil {
 		return nil, refuseSigners(raw, err)
 	}
 	if err := pullSecretsNeedHosting(signers, HostsPlatform(d)); err != nil {

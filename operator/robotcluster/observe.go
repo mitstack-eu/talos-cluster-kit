@@ -293,7 +293,7 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 	}
 	types, typesErr := requestedServerTypes(d)
 	p.ServerTypes = types
-	signers, signersErr := readSigners(d)
+	signers, signersErr := k.readSigners(d)
 	p.Signers = signers
 	if st.Empty() && repo.Absent() {
 		return contract.Observation{

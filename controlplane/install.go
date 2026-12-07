@@ -220,7 +220,8 @@ func (p Plane) render(ctx context.Context, apiAddr, ingressAddr netip.Addr, now 
 
 // buildSet is the component set an install applies, and the base set it renders it from: the default set, or a hosting
 // cluster's with its keys, with the runner services and scale set of a plane that asks for runners and the lease job's
-// right over its finished Jobs of a plane that leases its push token.
+// right over its finished Jobs of a plane that leases its push token, and the registry policies admitting an image of
+// the Harbor a plane runs.
 func (p Plane) buildSet(ctx context.Context, now time.Time, token string) (set, base components.Set, err error) {
 	base = components.Default()
 	if p.Hosting != nil {
@@ -231,7 +232,10 @@ func (p Plane) buildSet(ctx context.Context, now time.Time, token string) (set, 
 	if set, err = p.clusterComponents(p.withLeaseFinishedJobs(base), token); err != nil {
 		return components.Set{}, components.Set{}, err
 	}
-	set, err = p.withRunners(set)
+	if set, err = p.withRunners(set); err != nil {
+		return components.Set{}, components.Set{}, err
+	}
+	set, err = p.withHarborRegistry(set)
 	return set, base, err
 }
 

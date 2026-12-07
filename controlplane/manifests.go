@@ -66,7 +66,24 @@ func (p Plane) signaturePolicy() ([]components.Manifest, error) {
 				"and only a cluster that hosts the platform runs External Secrets", s.Repository, s.PullSecret.Namespace, s.PullSecret.Name)
 		}
 	}
-	return components.SignaturePolicy(p.Signers)
+	return components.SignaturePolicy(p.Signers, p.harborHost())
+}
+
+// harborHost is the address of the Harbor the plane runs, and empty when it runs none.
+func (p Plane) harborHost() string {
+	if p.Harbor == nil {
+		return ""
+	}
+	return p.Harbor.Host
+}
+
+// withHarborRegistry has set's registry policies admit an image of the Harbor the plane runs, once the runner services
+// have swapped in their own policies.
+func (p Plane) withHarborRegistry(set components.Set) (components.Set, error) {
+	if p.Harbor == nil {
+		return set, nil
+	}
+	return set.WithHarborRegistry(p.Harbor.Host)
 }
 
 // clusterApplicationManifest names the cluster's own Application, through which every later release reaches it.

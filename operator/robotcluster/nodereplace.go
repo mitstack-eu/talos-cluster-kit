@@ -42,7 +42,7 @@ func (k *Cluster) PlanReplacements(ctx context.Context, d contract.Desired) ([]s
 	if err := k.refuseUndeclaredSize(size); err != nil {
 		return nil, err
 	}
-	if _, err := readSigners(d); err != nil {
+	if _, err := k.readSigners(d); err != nil {
 		return nil, err
 	}
 	if k.cloudOnly(d) {

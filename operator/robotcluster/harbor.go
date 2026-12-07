@@ -26,6 +26,19 @@ type HarborRequest struct {
 	Host, Requirement string
 }
 
+// harborHost is the address of the Harbor Config.Harbor switches on for d, whether or not its bucket is bound yet, and
+// empty when the block switches none on.
+func (k *Cluster) harborHost(d contract.Desired) (string, error) {
+	if k.cfg.Harbor == nil {
+		return "", nil
+	}
+	req, err := k.cfg.Harbor(d)
+	if req == nil || err != nil {
+		return "", err
+	}
+	return req.Host, nil
+}
+
 // harborFor is the Harbor Config.Harbor switches on for d, or, while its bucket is unbound, nil and the requirement to
 // bind, refusing a Harbor the cluster cannot run.
 func (k *Cluster) harborFor(d contract.Desired) (in *components.HarborInputs, unbound string, err error) {

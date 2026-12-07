@@ -14,11 +14,13 @@ import (
 
 // Signer is a repository whose images a cluster starts only with the keyless signature of Issuer and Subject.
 type Signer struct {
-	// Repository is a registry and a path with no tag, digest or pattern, in public ghcr.io or a private Amazon ECR registry.
+	// Repository is a registry and a path with no tag, digest or pattern, in public ghcr.io, a private Amazon ECR
+	// registry or the cluster's own Harbor.
 	Repository string
 	Issuer     string
 	Subject    string
-	// PullSecret is the docker config Secret holding a login for an ECR Repository's registry; a ghcr.io entry names none.
+	// PullSecret is the docker config Secret holding a login for an ECR Repository's registry, or Harbor's pull Secret
+	// for an entry in the cluster's Harbor; a ghcr.io entry names none.
 	PullSecret SecretRef
 }
 
@@ -77,12 +79,12 @@ type signatureLogin struct {
 }
 
 // SignaturePolicy renders the policy, the login copies its checks read and the egress limit they need as one manifest,
-// and none for an empty list.
-func SignaturePolicy(signers []Signer) ([]Manifest, error) {
+// and none for an empty list. harborHost is the address of the Harbor the cluster runs, empty when it runs none.
+func SignaturePolicy(signers []Signer, harborHost string) ([]Manifest, error) {
 	if len(signers) == 0 {
 		return nil, nil
 	}
-	hosts, err := signatureHosts(signers)
+	hosts, err := signatureHosts(signers, harborHost)
 	if err != nil {
 		return nil, fmt.Errorf("the signer list: %w", err)
 	}
@@ -98,7 +100,7 @@ func SignaturePolicy(signers []Signer) ([]Manifest, error) {
 	return []Manifest{{Name: SignaturePolicyName, Path: "components/admission/" + SignaturePolicyName + ".yaml", Bytes: out}}, nil
 }
 
-func signatureHosts(signers []Signer) ([]string, error) {
+func signatureHosts(signers []Signer, harborHost string) ([]string, error) {
 	var errs []error
 	if len(signers) > SignerLimit {
 		errs = append(errs, fmt.Errorf("it names %d signers, and the kit takes %d signers at most", len(signers), SignerLimit))
@@ -109,8 +111,8 @@ func signatureHosts(signers []Signer) ([]string, error) {
 			errs = append(errs, fmt.Errorf("repository %s is named twice", s.Repository))
 		}
 		seen = append(seen, s.Repository)
-		errs = append(errs, checkSigner(s)...)
-		for _, host := range registryHosts(s.Repository) {
+		errs = append(errs, checkSigner(s, harborHost)...)
+		for _, host := range registryHosts(s.Repository, harborHost) {
 			if !slices.Contains(hosts, host) {
 				hosts = append(hosts, host)
 			}
@@ -119,7 +121,7 @@ func signatureHosts(signers []Signer) ([]string, error) {
 	return append(hosts, sigstoreTrustRoot), errors.Join(errs...)
 }
 
-func checkSigner(s Signer) []error {
+func checkSigner(s Signer, harborHost string) []error {
 	var errs []error
 	switch {
 	case !signerRepositoryRe.MatchString(s.Repository):
@@ -127,7 +129,7 @@ func checkSigner(s Signer) []error {
 	case len(s.Repository) > SignerRepositoryLimit:
 		errs = append(errs, fmt.Errorf("repository %s is longer than %d characters", s.Repository, SignerRepositoryLimit))
 	default:
-		errs = append(errs, checkRegistry(s)...)
+		errs = append(errs, checkRegistry(s, harborHost)...)
 	}
 	if !signerIssuerRe.MatchString(s.Issuer) {
 		errs = append(errs, fmt.Errorf("the issuer %q of %s is not an https URL", s.Issuer, s.Repository))
@@ -143,12 +145,18 @@ func checkSigner(s Signer) []error {
 }
 
 // checkRegistry holds an entry to a registry the kit holds hosts for, an ECR entry to a Secret Kyverno can read its
-// registry with, and a ghcr.io entry to none.
-func checkRegistry(s Signer) []error {
+// registry with, an entry in the cluster's Harbor to that Harbor's pull Secret, and a ghcr.io entry to none.
+func checkRegistry(s Signer, harborHost string) []error {
 	registry, _, _ := strings.Cut(s.Repository, "/")
 	secret := s.PullSecret
+	harborLogin := SecretRef{Namespace: HarborNamespace, Name: HarborPullSecret}
 	switch {
-	case registryHosts(s.Repository) == nil:
+	case harborHost != "" && registry == harborHost && secret != harborLogin:
+		return []error{fmt.Errorf("repository %s is in the cluster's Harbor, which Kyverno reads only with its pull Secret %s/%s, "+
+			"and the entry names %q", s.Repository, harborLogin.Namespace, harborLogin.Name, secret.Namespace+"/"+secret.Name)}
+	case harborHost != "" && registry == harborHost:
+		return nil
+	case registryHosts(s.Repository, harborHost) == nil:
 		return []error{fmt.Errorf("repository %s is in %s, a registry the kit holds no hosts for; it reads signatures from %s with no "+
 			"login, and from a private Amazon ECR registry such as 123456789012.dkr.ecr.eu-central-1.amazonaws.com with the entry's "+
 			"pull Secret", s.Repository, registry, strings.Join(slices.Sorted(maps.Keys(publicRegistryHosts)), ", "))}
@@ -172,9 +180,13 @@ func checkRegistry(s Signer) []error {
 }
 
 // registryHosts are the hosts Kyverno reads a repository's signatures from: for an ECR registry its own host and the
-// bucket it serves every layer from, and none for a registry the kit holds no hosts for.
-func registryHosts(repository string) []string {
+// bucket it serves every layer from, for the cluster's Harbor its address alone, since Harbor serves every layer
+// itself, and none for a registry the kit holds no hosts for.
+func registryHosts(repository, harborHost string) []string {
 	registry, _, _ := strings.Cut(repository, "/")
+	if harborHost != "" && registry == harborHost {
+		return []string{harborHost}
+	}
 	if hosts, ok := publicRegistryHosts[registry]; ok {
 		return hosts
 	}

@@ -4747,6 +4747,82 @@ inside that window fails, naming `library`. A public project at any later time
 fails the hourly check too, which changes nothing in Harbor, so the project
 shows as a failure in the node report instead of being made private quietly.
 
+### How a listed repository pushes to Harbor
+
+A GitHub repository that `HarborInputs.Pushers` lists pushes images to Harbor
+from a workflow run of its main branch, with a login that ends with the run.
+The run holds no stored password. Each entry of the list is a
+`components.HarborPusher`, which names the repository by its numeric GitHub id
+and the Harbor project it pushes to. The id stays the same when the repository
+is renamed, which its name does not:
+
+```go
+plane.Harbor.Pushers = []components.HarborPusher{
+	{Repository: "123456789", Project: "shop"}, // a repository's GitHub id, and its project
+}
+```
+
+The kit refuses a repository named by its name, a project name Harbor refuses,
+and a repository listed twice. An empty list, the default, renders none of
+what this section describes.
+
+A run logs in at OpenBao, the cluster's secrets store. OpenBao is reached at
+Harbor's own host, `https://<host>`, which is the address the run logs in at.
+OpenBao checks the token GitHub gives the run, and hands back a Harbor robot
+account, an account Harbor makes for one program, that pushes to the
+repository's project for ten minutes:
+
+1. The run asks GitHub for a token addressed to `https://<host>` and posts it
+   to `/v1/auth/jwt/login` with the role `github-<id>`. OpenBao takes the
+   token only when GitHub's issuer `https://token.actions.githubusercontent.com`
+   signed it, it names the repository's id and the branch `refs/heads/main`,
+   and it is addressed to Harbor's host. The login lasts fifteen minutes.
+2. The run reads `/v1/harbor/creds/github-<id>`. OpenBao's Harbor secrets
+   engine, the plugin `vault-plugin-secrets-harbor`, makes a robot account that
+   pulls from and pushes to the project, and deletes it after ten minutes.
+3. The run logs in to Harbor with the robot account, pushes, and posts to
+   `/v1/auth/token/revoke-self` to end its OpenBao login early.
+
+Traefik, the cluster's web entry point, forwards those three paths alone to
+OpenBao, through the Ingress `openbao-public` in namespace `openbao`. Any other
+OpenBao path at Harbor's host reaches Harbor instead. Traefik calls OpenBao's
+active member over TLS, and checks its certificate against the cluster's own
+certificate authority in the ConfigMap `openbao-ca`, through the
+ServersTransport `openbao-public`. The route takes the certificate Harbor's
+Ingress loads for the host, since Traefik picks a certificate by the host name
+a caller asks for. The network policy `mitstack-harbor-openbao-flows` lets
+Traefik and the engine account Job reach OpenBao, OpenBao reach GitHub's
+issuer to read its signing keys, and OpenBao's engine reach Harbor's core.
+
+The pieces in the cluster, and what keeps each:
+
+| Piece | What keeps it |
+|---|---|
+| The engine binary | The tools image builds it from the source commit `tools/harbor-engine.env` pins, and the build fails unless its sha256 is the one pinned beside it. Each OpenBao member copies it from the tools image into its plugin directory `/openbao/plugins` before it starts, through the init container `harbor-engine`. |
+| The engine's registration and mount | The hourly OpenBao setup Job registers the engine in OpenBao's catalog by the pinned hash and version and mounts it at `harbor/`. A mount running another version is moved to the pinned one. |
+| GitHub's login | The setup Job enables OpenBao's `jwt` login, trusting GitHub's issuer, and writes for each listed repository the login role `github-<id>`, the policy `harbor-push-<id>` that reads only `harbor/creds/github-<id>`, and the engine role `github-<id>`. It deletes the three for a repository no longer listed. |
+| The engine's own Harbor account | The CronJob `mitstack-harbor-engine-account` in namespace `harbor`, at half past each hour. It creates each listed project Harbor lacks, private. Unless OpenBao already holds the account made for the listed projects, it makes a robot account `mitstack-engine-<hash>` that lists robots and creates and deletes them in the listed projects alone, writes it to OpenBao's `harbor/config`, and deletes the engine's earlier accounts. A changed list of projects changes the hash, so it makes a new account. |
+
+The engine account Job logs in to OpenBao through the Kubernetes role
+`harbor-engine-account`, whose policy reads and writes `harbor/config` alone.
+The Job is no sync hook, since a sync before the setup Job's first run would
+find no role to log in through. Until the Job's first run, a run's read of
+`harbor/creds/` fails, as the engine holds no account to make robots with.
+
+Listing a repository changes OpenBao's configuration, so each OpenBao member
+restarts once, one at a time. While the list holds a repository, each kit
+release that changes the tools image restarts the members again, since the
+init container names that image. Emptying the list, or switching Harbor off,
+has the setup Job delete every login role and policy, the engine roles, the
+engine's mount and catalog entry, and last the `jwt` login itself. A run that
+ends partway leaves the `jwt` login for the next run to find and finish from.
+
+A present registry reports how a run logs in and where, as
+[How a block offers Harbor's registry](#how-a-block-offers-harbors-registry)
+lists. The scripts are `components/harbor/scripts/engine-account.sh` and
+`openbaoinit/scripts/openbao-setup.sh`, and `components/harborengine.go`
+patches OpenBao's members.
+
 ### What switching Harbor off leaves
 
 Switching Harbor off drops the component from the release, so Argo CD deletes
@@ -4842,7 +4918,10 @@ then passes the module its
 `Config` with two more fields than the one in
 [The robot cluster module](#the-robot-cluster-module-for-a-cluster-with-a-robot-worker)
 shows. `Config.Harbor` returns a `robotcluster.HarborRequest`, which holds the
-host Harbor serves at and the name of that requirement, and nothing else. The
+host Harbor serves at, the name of that requirement, and in `Pushers` the
+repositories that push, as
+[How a listed repository pushes to Harbor](#how-a-listed-repository-pushes-to-harbor)
+explains. The
 module reads the bucket, its region and its endpoint from the binding's
 outputs `bucket`, `bucketRegion` and `bucketEndpoint`. It refuses a request
 whose binding lacks one, and it leases the bucket's key from the same
@@ -4918,12 +4997,15 @@ describes. It reads the registry present only while the cluster reads present,
 which needs Argo CD to hold every object of the release, Harbor's among them.
 It reads absent while the request runs no Harbor or the cluster is gone. While
 the cluster reads unknown, the registry reads unknown too, with the reason the
-cluster's observer gives. A present registry gives two outputs.
+cluster's observer gives. A present registry gives two outputs, and two more
+while `HarborRequest.Pushers` lists a repository.
 
 | Output | Value |
 |---|---|
 | `registryHost` | The host Harbor serves at, from the block's `HarborRequest` |
 | `pullSecret` | `harbor-pull-account`, the Secret in namespace `harbor` that the pull-account Job writes, named by `components.HarborPullSecret` |
+| `loginMethod` | `openbao-jwt`, named by `components.HarborLoginMethod`, while a repository pushes: a run logs in with GitHub's token at OpenBao |
+| `loginAddress` | `https://<host>`, where that run logs in, while a repository pushes |
 
 A validate reads every resource the manifest declares. The registry's
 observer and the cluster's share one read of the cluster

@@ -23,11 +23,20 @@
     },
     {
       "name": "cluster-setup",
-      "why": "The setup Job writes and deletes policies and roles by name, and reads the list of auth methods for the accessor the app policies name.",
+      "why": "The setup Job writes and deletes policies and roles by name, and reads the list of auth methods for the accessor the app policies name. While a repository pushes to Harbor it enables GitHub's login and registers, mounts and moves the Harbor engine, which OpenBao lets only a sudo grant do, and writes and lists each repository's login and robot roles.",
       "paths": [
         {"path": "sys/policies/acl/*", "capabilities": ["create", "update", "delete"]},
         {"path": "auth/kubernetes/role/*", "capabilities": ["create", "update", "delete"]},
-        {"path": "sys/auth", "capabilities": ["read"]}
+        {"path": "sys/auth", "capabilities": ["read"]},
+        {"path": "sys/auth/jwt", "capabilities": ["create", "update", "delete", "sudo"]},
+        {"path": "auth/jwt/config", "capabilities": ["create", "update"]},
+        {"path": "auth/jwt/role/*", "capabilities": ["create", "update", "delete", "list"]},
+        {"path": "sys/plugins/catalog/secret/vault-plugin-secrets-harbor", "capabilities": ["create", "update", "delete", "sudo"]},
+        {"path": "sys/plugins/reload/backend", "capabilities": ["update", "sudo"]},
+        {"path": "sys/mounts", "capabilities": ["read"]},
+        {"path": "sys/mounts/harbor", "capabilities": ["create", "update", "delete"]},
+        {"path": "sys/mounts/harbor/tune", "capabilities": ["update"]},
+        {"path": "harbor/roles/*", "capabilities": ["create", "update", "delete"]}
       ]
     }
   ],

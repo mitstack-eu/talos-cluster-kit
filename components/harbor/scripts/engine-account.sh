@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# Keeps OpenBao's Harbor engine on a robot account of its own: creates each listed project Harbor lacks, and unless
+# OpenBao holds the account made for the listed projects, makes it, writes it to OpenBao and deletes the engine's others.
+# Usage: HARBOR_API=<Harbor's core URL> HARBOR_ADMIN_PASSWORD_FILE=<file> MITSTACK_HARBOR_PROJECTS=<JSON list of projects>
+#   MITSTACK_OPENBAO_ADDR=<URL> MITSTACK_OPENBAO_CA=<file> MITSTACK_OPENBAO_JWT_FILE=<file> MITSTACK_OPENBAO_ROLE=<role>
+#   engine-account.sh
+# It exists so the engine makes each run's robot with an account that manages robots in the listed projects alone.
+set -euo pipefail
+shopt -s inherit_errexit
+
+fail() {
+  printf 'harbor engine account: %s\n' "$*" >&2
+  exit 1
+}
+
+say() {
+  printf 'harbor engine account: %s\n' "$*"
+}
+
+for name in HARBOR_API HARBOR_ADMIN_PASSWORD_FILE MITSTACK_HARBOR_PROJECTS MITSTACK_OPENBAO_ADDR MITSTACK_OPENBAO_CA \
+  MITSTACK_OPENBAO_JWT_FILE MITSTACK_OPENBAO_ROLE; do
+  [ -n "${!name:-}" ] || fail "$name is not set"
+done
+jq -e 'type == "array" and length > 0 and all(.[]; type == "string" and test("^[a-z0-9]+([._-][a-z0-9]+)*$"))' \
+  <<<"$MITSTACK_HARBOR_PROJECTS" >/dev/null || fail "MITSTACK_HARBOR_PROJECTS is no list of Harbor project names"
+readonly prefix=mitstack-engine-
+
+password=$(<"$HARBOR_ADMIN_PASSWORD_FILE") || fail "the admin password cannot be read"
+[[ $password =~ ^[A-Za-z0-9]+$ ]] || fail "the admin password holds a character a curl config line cannot carry"
+
+# harbor <method> <path> [body] calls Harbor's API as its admin, whose password reaches curl on its standard input.
+harbor() {
+  local args=(-sSf --config - -X "$1" -H 'Content-Type: application/json')
+  [ -z "${3:-}" ] || args+=(--data "$3")
+  printf 'user = "admin:%s"\n' "$password" | curl "${args[@]}" "$HARBOR_API/api/v2.0$2" || fail "Harbor refused $1 $2"
+}
+
+token=""
+
+# bao <method> <path> [body] calls OpenBao with the token held, which reaches curl on its standard input and the body
+# through a file descriptor, so neither reaches the process list.
+bao() {
+  local args=(-sSf --proto '=https' --cacert "$MITSTACK_OPENBAO_CA" -X "$1" -H @- -H 'Content-Type: application/json')
+  # A process substitution's descriptor closes with the command that opened it, so curl opens it in the same command.
+  if [ -n "${3:-}" ]; then
+    printf 'X-Vault-Token: %s\n' "$token" | curl "${args[@]}" --data-binary @<(printf '%s' "$3") "$MITSTACK_OPENBAO_ADDR/v1/$2"
+  else
+    printf 'X-Vault-Token: %s\n' "$token" | curl "${args[@]}" "$MITSTACK_OPENBAO_ADDR/v1/$2"
+  fi
+}
+
+# revoke ends the token at once; one left behind lapses with its role's five-minute lifetime.
+revoke() {
+  bao POST auth/token/revoke-self >/dev/null || printf 'harbor engine account: OpenBao kept this Job'"'"'s token, which lapses in five minutes\n' >&2
+}
+
+log_in() {
+  local request answer
+  request=$(jq -cn --arg role "$MITSTACK_OPENBAO_ROLE" --rawfile jwt "$MITSTACK_OPENBAO_JWT_FILE" '{role: $role, jwt: ($jwt | rtrimstr("\n"))}') ||
+    fail "the service account token at $MITSTACK_OPENBAO_JWT_FILE cannot be read"
+  answer=$(curl -sSf --proto '=https' --cacert "$MITSTACK_OPENBAO_CA" -H 'Content-Type: application/json' \
+    --data-binary @<(printf '%s' "$request") "$MITSTACK_OPENBAO_ADDR/v1/auth/kubernetes/login") ||
+    fail "OpenBao refused this Job's login through the role $MITSTACK_OPENBAO_ROLE, which the OpenBao setup Job writes while a repository pushes to Harbor"
+  token=$(jq -er '.auth.client_token | select(test("^[A-Za-z0-9._-]+$"))' <<<"$answer") || fail "OpenBao's answer to the login holds no token"
+  trap revoke EXIT
+}
+
+create_missing_projects() {
+  local project found
+  for project in $(jq -r 'unique | .[]' <<<"$MITSTACK_HARBOR_PROJECTS"); do
+    found=$(harbor GET "/projects?name=$project&page_size=100" | jq --arg project "$project" 'any((. // [])[]; .name == $project)')
+    [ "$found" != true ] || continue
+    harbor POST /projects "$(jq -cn --arg project "$project" '{project_name: $project, metadata: {public: "false"}}')" >/dev/null
+    say "created the private project $project"
+  done
+}
+
+account_request() {
+  jq -cn --arg name "$1" --argjson projects "$MITSTACK_HARBOR_PROJECTS" '{name: $name, level: "system", duration: -1,
+    permissions: ([{kind: "system", namespace: "/", access: [{resource: "robot", action: "list"}]}] + ($projects | unique | map({kind: "project",
+      namespace: ., access: [{resource: "robot", action: "create"}, {resource: "robot", action: "delete"},
+        {resource: "repository", action: "pull"}, {resource: "repository", action: "push"}]})))}'
+}
+
+main() {
+  local name robots held robot id stale
+  # The account's name follows the listed projects, so a changed list makes a new account.
+  name=$prefix$(jq -cj unique <<<"$MITSTACK_HARBOR_PROJECTS" | sha256sum | cut -c1-12)
+  log_in
+  create_missing_projects
+  # Harbor may answer an empty list as null.
+  robots=$(harbor GET '/robots?page_size=100' | jq -c '. // []')
+  held=$(bao GET harbor/config | jq -r '.data.username // empty') || held=""
+  if [ "$held" = "robot\$$name" ] && jq -e --arg held "$held" 'any(.[]; .name == $held)' <<<"$robots" >/dev/null; then
+    say "OpenBao's engine holds the account $held made for the listed projects"
+    return
+  fi
+  # An account of this name that OpenBao does not hold is left from a run that ended before writing it.
+  for id in $(jq -r --arg name "robot\$$name" '.[] | select(.name == $name) | .id' <<<"$robots"); do
+    harbor DELETE "/robots/$id" >/dev/null
+  done
+  robot=$(harbor POST /robots "$(account_request "$name")")
+  if ! bao POST harbor/config "$(jq -c --arg url "$HARBOR_API" '{url: $url, username: .name, password: .secret}' <<<"$robot")" >/dev/null; then
+    harbor DELETE "/robots/$(jq -r .id <<<"$robot")" >/dev/null
+    fail "OpenBao refused the engine's account $(jq -r .name <<<"$robot"), so this Job deleted it and the engine keeps the account it held"
+  fi
+  say "OpenBao's engine holds the account $(jq -r .name <<<"$robot") for the listed projects"
+  stale=$(jq -r --arg prefix "robot\$$prefix" --arg name "robot\$$name" '.[] | select((.name | startswith($prefix)) and .name != $name) | .id' <<<"$robots")
+  for id in $stale; do
+    harbor DELETE "/robots/$id" >/dev/null
+    say "deleted the engine's earlier account $id"
+  done
+}
+
+main "$@"

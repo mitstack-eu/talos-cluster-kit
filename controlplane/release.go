@@ -39,6 +39,9 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 	if set, err = p.withHarborRegistry(set); err != nil {
 		return rollout.Release{}, err
 	}
+	if set, err = set.RunningHarborEngine(p.Harbor, toolsImage()); err != nil {
+		return rollout.Release{}, err
+	}
 	if !p.autoscalerOrdersEveryWorker() {
 		if set, err = set.KeepOffControlPlane(); err != nil {
 			return rollout.Release{}, err
@@ -88,7 +91,7 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 	}
 	var openBaoSetup []components.Manifest
 	if p.Hosting != nil {
-		if openBaoSetup, err = set.OpenBaoSetup(p.Subscription, p.Hosting.Repository, toolsImage()); err != nil {
+		if openBaoSetup, err = set.OpenBaoSetup(p.Subscription, p.Hosting.Repository, toolsImage(), p.Harbor); err != nil {
 			return rollout.Release{}, err
 		}
 	}

@@ -5,7 +5,8 @@
 # 60 etcd too, the user and group Talos runs etcd as, since kube-bench reads the owner of etcd's directory by name. The
 # image carries the node report's, its outside mesh probe's, the security scan's, the topology labeller's and the
 # cluster tokens' scripts, since a node's machine configuration has no room for them inside the builder's user data, and
-# the script each component's handover Job runs and the one OpenBao's rollout Job runs. The security scan's
+# the script each component's handover Job runs and the one OpenBao's rollout Job runs, and OpenBao's Harbor engine,
+# which each OpenBao member copies into its plugin directory while a repository pushes to Harbor. The security scan's
 # kube-bench with its own cis-1.10 config, kubescape and the NSA framework with its default inputs are checked against
 # scan.env. The image carries every manifest a gateway serves at its repository path under the scripts' directory, since
 # a gateway copies talosctl, kubectl and those manifests out of it. It builds from the repository's root: docker build
@@ -30,7 +31,7 @@ COPY internal/ internal/
 COPY nodeconfig/ nodeconfig/
 COPY openbaoinit/ openbaoinit/
 COPY talossecrets/ talossecrets/
-COPY tools/tools.go tools/tools.env tools/jq.env tools/scan.env tools/crun.env tools/
+COPY tools/tools.go tools/tools.env tools/jq.env tools/scan.env tools/crun.env tools/harbor-engine.env tools/
 RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -ldflags="-s -w" -o /machine-config ./cmd/machine-config
 COPY cmd/package-cache/ cmd/package-cache/
 COPY packagecache/ packagecache/
@@ -52,6 +53,19 @@ COPY workerimage/ workerimage/
 COPY cmd/worker-image/ cmd/worker-image/
 RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -ldflags="-s -w" -o /worker-image ./cmd/worker-image
 RUN find components -name "*.go" -delete
+
+# harbor-engine builds OpenBao's Harbor secrets engine from the source commit harbor-engine.env pins, and the build
+# fails unless the binary has the hash pinned beside it, which OpenBao's catalog registers the engine by.
+FROM docker.io/library/golang:1.26.10-alpine@sha256:87c65a688975c0b1d4585d204874c45ca78354670e3a5f11368c5a492303d696 AS harbor-engine
+
+COPY tools/harbor-engine.env /tmp/
+WORKDIR /src
+RUN . /tmp/harbor-engine.env \
+ && wget -qO /tmp/engine.tar.gz "https://codeload.github.com/clique-it-tech/vault-plugin-secrets-harbor/tar.gz/${HARBOR_ENGINE_COMMIT}" \
+ && tar -xzf /tmp/engine.tar.gz --strip-components=1 \
+ && CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -o /vault-plugin-secrets-harbor ./cmd/vault-plugin-secrets-harbor \
+ && built=$(sha256sum /vault-plugin-secrets-harbor | cut -d' ' -f1) \
+ && { [ "$built" = "$HARBOR_ENGINE_SHA256" ] || { echo "the Harbor engine built to sha256 $built, and harbor-engine.env pins $HARBOR_ENGINE_SHA256" >&2; exit 1; }; }
 
 FROM docker.io/library/alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8
 
@@ -95,5 +109,6 @@ COPY --from=machine-config /machine-config /usr/local/bin/machine-config
 COPY --from=machine-config /package-cache /usr/local/bin/package-cache
 COPY --from=machine-config /process-list /usr/local/bin/process-list
 COPY --from=machine-config /worker-image /usr/local/bin/worker-image
+COPY --from=harbor-engine --chmod=0755 /vault-plugin-secrets-harbor /usr/local/lib/mitstack/vault-plugin-secrets-harbor
 
 USER 65532:65532

@@ -233,6 +233,8 @@ func TestRelease_CarriesWhatTheBuildAppliedButTheHostingKeysTheEnrolmentTokenAnd
 			}
 			spreadAtBuild, err := components.Set{Served: carriedAtBuild}.DatabaseOperatorsAcrossZones(controlplane.Locations)
 			require.NoError(t, err)
+			spreadAtBuild, err = spreadAtBuild.KeepOffControlPlane()
+			require.NoError(t, err)
 			spreadAtBuild, err = spreadAtBuild.IstiodAcrossNodes(len(controlplane.Locations))
 			require.NoError(t, err)
 			carriedAtBuild = spreadAtBuild.Served
@@ -672,9 +674,11 @@ func TestRelease_SpreadsTheDatabaseOperatorsOnceTheCloudPoolGainsAWorkerInASecon
 		"the operator of the cluster once a worker in nbg1 joins")
 }
 
-// istiodOver is the istiod manifest of set once its copies follow nodes that may take them.
+// istiodOver is the istiod manifest of set, kept off the control plane, once its copies follow nodes that may take them.
 func istiodOver(t *testing.T, set components.Set, nodes int) components.Manifest {
 	t.Helper()
+	set, err := set.KeepOffControlPlane()
+	require.NoError(t, err)
 	spread, err := set.IstiodAcrossNodes(nodes)
 	require.NoError(t, err)
 	return testutil.Manifest(t, "istiod", spread.Served)
@@ -735,7 +739,7 @@ func TestRelease_RunsASecondIstiodCopyOnceTheCloudPoolGainsASecondNodeIstiodMayT
 	h.poolWorkers(2, "fsn1", "nbg1")
 	withTwo := h.releaseOf(plane)
 
-	assert.Equal(t, testutil.Manifest(t, "istiod", components.Default().Served), testutil.Manifest(t, "istiod", withOne.Components),
+	assert.Equal(t, istiodOver(t, components.Default(), 1), testutil.Manifest(t, "istiod", withOne.Components),
 		"istiod on a cluster whose one Cloud pool worker alone may take it")
 	assert.Equal(t, istiodOver(t, components.Default(), 2), testutil.Manifest(t, "istiod", withTwo.Components),
 		"istiod once a second Cloud pool worker joins")
@@ -751,7 +755,7 @@ func TestRelease_CountsNoNodeIstiodMayTakeForACloudWorkerThatIsOff(t *testing.T)
 
 	release := h.releaseOf(plane)
 
-	assert.Equal(t, testutil.Manifest(t, "istiod", components.Default().Served), testutil.Manifest(t, "istiod", release.Components),
+	assert.Equal(t, istiodOver(t, components.Default(), 1), testutil.Manifest(t, "istiod", release.Components),
 		"istiod on a cluster whose only Cloud pool worker is off, which leaves its Robot worker alone")
 }
 

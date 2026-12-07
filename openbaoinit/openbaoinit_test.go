@@ -93,11 +93,16 @@ type fakes struct {
 	// opened is the root token Sealed Secrets opened into the setup Job's Secret, and declared the declaration the Job
 	// reads in place of the kit's own; each is unset when empty.
 	opened, declared string
+	// stored holds the body last written to each path of an auth method or engine the setup Job enables, and to the
+	// enabling path itself; harbor is the Harbor the setup Job is rendered for.
+	stored map[string]string
+	harbor *components.HarborInputs
 }
 
 func newFakes(t *testing.T) *fakes {
 	t.Helper()
 	f := &fakes{t: t, enabled: map[string]bool{}, policies: map[string]string{}, roles: map[string]string{}, tokens: map[string]*fakeToken{},
+		stored:       map[string]string{},
 		loginRefusal: http.StatusBadRequest, repo: filepath.Join(t.TempDir(), "shop-cluster.git"), patience: time.Minute}
 	testutil.Git(t, "", "init", "--quiet", "--bare", "--initial-branch="+defaultBranch, f.repo)
 	testutil.Git(t, f.repo, "config", "uploadpack.allowFilter", "true") // as GitHub serves every repository
@@ -200,7 +205,7 @@ func (f *fakes) allows(token *fakeToken, c call) bool {
 		return true
 	}
 	path := strings.TrimPrefix(c.path, "/v1/")
-	need := map[string]string{http.MethodGet: "read", http.MethodDelete: "delete"}[c.method]
+	need := map[string]string{http.MethodGet: "read", http.MethodDelete: "delete", "LIST": "list"}[c.method]
 	if need == "" {
 		need = "create"
 		if f.exists(path) {
@@ -228,7 +233,71 @@ func (f *fakes) exists(path string) bool {
 		_, found := f.roles[name]
 		return found
 	}
+	if _, found := f.stored[path]; found || !storedPath(path) {
+		return true
+	}
+	return false
+}
+
+// storedPath is a path of the GitHub login or the Harbor engine, which the fake keeps in stored.
+func storedPath(path string) bool {
+	return slices.ContainsFunc([]string{"auth/jwt/", "harbor/", "sys/plugins/catalog/"}, func(prefix string) bool { return strings.HasPrefix(path, prefix) })
+}
+
+// serves is whether a path of the GitHub login or the Harbor engine has its auth method or engine enabled, the
+// engine's mount also needing its catalog entry as OpenBao does.
+func (f *fakes) serves(path string) bool {
+	switch {
+	case strings.HasPrefix(path, "auth/jwt/"):
+		return f.enabled["/v1/sys/auth/jwt"]
+	case strings.HasPrefix(path, "harbor/"):
+		_, registered := f.stored["sys/plugins/catalog/secret/vault-plugin-secrets-harbor"]
+		return f.enabled["/v1/sys/mounts/harbor"] && registered
+	}
 	return true
+}
+
+// mountOf is the path prefix of the auth method or engine an enabling path enables, as "auth/jwt/" for sys/auth/jwt.
+func mountOf(path string) string {
+	if name, ok := strings.CutPrefix(path, "sys/auth/"); ok {
+		return "auth/" + name + "/"
+	}
+	return strings.TrimPrefix(path, "sys/mounts/") + "/"
+}
+
+// listing is the auth methods or engines enabled under the path, each with the body it was enabled with.
+func (f *fakes) listing(path string) string {
+	listed := map[string]map[string]any{"sys/": {}}
+	for _, name := range []string{"kv", "kubernetes", "jwt", "harbor"} {
+		if !f.enabled["/v1/"+path+"/"+name] {
+			continue
+		}
+		entry := map[string]any{}
+		_ = json.Unmarshal([]byte(f.stored[path+"/"+name]), &entry)
+		if name == "kubernetes" {
+			entry["accessor"] = fakeAccessor
+		}
+		listed[name+"/"] = entry
+	}
+	data, _ := json.Marshal(map[string]any{"data": listed})
+	return string(data)
+}
+
+// keys answers a LIST of path with the names stored directly under it, and OpenBao's 404 when it holds none.
+func (f *fakes) keys(w http.ResponseWriter, path string) {
+	var keys []string
+	for stored := range f.stored {
+		if name, ok := strings.CutPrefix(stored, strings.TrimSuffix(path, "/")+"/"); ok && name != "" && !strings.Contains(name, "/") {
+			keys = append(keys, name)
+		}
+	}
+	if len(keys) == 0 {
+		reply(w, http.StatusNotFound, `{"errors":[]}`)
+		return
+	}
+	slices.Sort(keys)
+	data, _ := json.Marshal(map[string]any{"data": map[string]any{"keys": keys}})
+	reply(w, http.StatusOK, string(data))
 }
 
 func (f *fakes) serveAuthorised(w http.ResponseWriter, c call, token *fakeToken) {
@@ -238,18 +307,25 @@ func (f *fakes) serveAuthorised(w http.ResponseWriter, c call, token *fakeToken)
 	role, isRole := strings.CutPrefix(path, "auth/kubernetes/role/")
 	switch {
 	case c.method == http.MethodGet && (path == "sys/mounts" || path == "sys/auth"):
-		listed := map[string]map[string]string{"sys/": {}}
-		for name, entry := range map[string]map[string]string{"kv": {}, "kubernetes": {"accessor": fakeAccessor}} {
-			if f.enabled[c.path+"/"+name] {
-				listed[name+"/"] = entry
-			}
-		}
-		data, _ := json.Marshal(map[string]any{"data": listed})
-		reply(w, http.StatusOK, string(data))
+		reply(w, http.StatusOK, f.listing(path))
 	case c.method == http.MethodPost && enabling && f.enabled[c.path]:
 		reply(w, http.StatusBadRequest, `{"errors":["path is already in use"]}`)
 	case c.method == http.MethodPost && enabling:
-		f.enabled[c.path] = true
+		f.enabled[c.path], f.stored[path] = true, c.body
+		w.WriteHeader(http.StatusNoContent)
+	case c.method == http.MethodDelete && enabling:
+		delete(f.enabled, c.path)
+		maps.DeleteFunc(f.stored, func(stored, _ string) bool { return stored == path || strings.HasPrefix(stored, mountOf(path)) })
+		w.WriteHeader(http.StatusNoContent)
+	case c.method == "LIST":
+		f.keys(w, path)
+	case storedPath(path) && !f.serves(path):
+		reply(w, http.StatusNotFound, `{"errors":["no handler for route"]}`)
+	case storedPath(path) && c.method == http.MethodDelete:
+		delete(f.stored, path)
+		w.WriteHeader(http.StatusNoContent)
+	case storedPath(path) && c.method == http.MethodPost:
+		f.stored[path] = c.body
 		w.WriteHeader(http.StatusNoContent)
 	case c.method == http.MethodGet && path == "auth/token/lookup-self":
 		var expires any

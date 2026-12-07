@@ -22,7 +22,7 @@ const setupRootToken = "s.setup-test-root-token"
 
 func setupDocs(t *testing.T) []map[string]any {
 	t.Helper()
-	manifests, err := components.HostingServed().OpenBaoSetup(snapshotSubscription, testutil.InitRepository, testutil.ToolsImage)
+	manifests, err := components.HostingServed().OpenBaoSetup(snapshotSubscription, testutil.InitRepository, testutil.ToolsImage, nil)
 	require.NoError(t, err)
 	require.Len(t, manifests, 1, "the manifests the setup renders")
 	assert.Equal(t, components.OpenBaoSetupName, manifests[0].Name)
@@ -71,7 +71,7 @@ func TestOpenBaoSetup_ASetRunningOpenBaoRendersAnHourlyJobLoggingInAsItsServiceA
 }
 
 func TestOpenBaoSetup_ASetRunningNoOpenBaoRendersNoSetupJob(t *testing.T) {
-	manifests, err := components.Default().OpenBaoSetup(snapshotSubscription, testutil.InitRepository, testutil.ToolsImage)
+	manifests, err := components.Default().OpenBaoSetup(snapshotSubscription, testutil.InitRepository, testutil.ToolsImage, nil)
 
 	require.NoError(t, err)
 	assert.Empty(t, manifests, "a cluster that hosts no platform runs no OpenBao to set up")
@@ -86,7 +86,7 @@ func TestOpenBaoSetup_RefusesInputsTheJobCannotRunWith(t *testing.T) {
 		"a tools image named by tag alone":    {snapshotSubscription, testutil.InitRepository, "ghcr.io/x/tools:v1", "tools image"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := components.HostingServed().OpenBaoSetup(tc.subscription, tc.repository, tc.image)
+			_, err := components.HostingServed().OpenBaoSetup(tc.subscription, tc.repository, tc.image, nil)
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.want)

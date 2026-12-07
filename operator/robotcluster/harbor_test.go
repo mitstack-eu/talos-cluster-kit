@@ -237,6 +237,29 @@ func TestHarbor_AClusterRunningHarborReportsItsRegistryAndReadsItPresentWithItsH
 		"the registry's outputs")
 }
 
+// A new cluster with Harbor on and one listed repository: the registry names how a run logs in and where, and the
+// committed OpenBao runs the engine and the setup Job writes the repository's roles.
+func TestHarbor_AClusterListingAPushingRepositoryReportsTheOpenBaoLoginAndCommitsOpenBaoRunningTheEngine(t *testing.T) {
+	t.Parallel()
+	pusher := components.HarborPusher{Repository: "123456789", Project: "shop"}
+	pushersOn := switchHarbor(&robotcluster.HarborRequest{Host: "registry.example.com", Requirement: harborBucket,
+		Pushers: []components.HarborPusher{pusher}})
+	e := standingCluster(t, hostsPlatform(t), pushersOn, bindHarborBucket, offerRegistry)
+
+	obs := observeRegistry(t, context.Background(), e)
+
+	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
+	assert.Equal(t, map[string]string{"registryHost": "registry.example.com", "pullSecret": components.HarborPullSecret,
+		"loginMethod": "openbao-jwt", "loginAddress": "https://registry.example.com"}, obs.Outputs, "the registry's outputs")
+	files := e.GitHub.RepoFiles(e.Repo())
+	members := testutil.Named(t, testutil.Documents(t, []byte(files[rollout.ComponentFile("openbao")])), "StatefulSet", "openbao")
+	testutil.Item(t, testutil.Field(t, members, "spec", "template", "spec"), "harbor-engine", "initContainers")
+	setup := testutil.Named(t, testutil.Documents(t, []byte(files[rollout.ComponentFile(components.OpenBaoSetupName)])), "CronJob",
+		components.OpenBaoSetupName)
+	env := testutil.ContainerEnv(t, testutil.Field(t, setup, "spec", "jobTemplate", "spec", "template", "spec", "containers", "0"))
+	assert.JSONEq(t, `[{"repository":"123456789","project":"shop"}]`, env["MITSTACK_HARBOR_PUSHERS"], "the repositories the setup Job writes roles for")
+}
+
 func TestHarbor_TheRegistryReadsPresentOnlyWhileHarborsObjectsStand(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

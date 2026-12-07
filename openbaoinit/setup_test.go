@@ -31,9 +31,9 @@ const (
 	recoveryHeading   = "OpenBao recovery key:"
 )
 
-func setupPod(t *testing.T) any {
+func setupPod(t *testing.T, harbor ...*components.HarborInputs) any {
 	t.Helper()
-	manifests, err := components.HostingServed().OpenBaoSetup(setupSubscription, testutil.InitRepository, testutil.ToolsImage)
+	manifests, err := components.HostingServed().OpenBaoSetup(setupSubscription, testutil.InitRepository, testutil.ToolsImage, append(harbor, nil)[0])
 	require.NoError(t, err)
 	require.Len(t, manifests, 1, "the manifests the setup renders")
 	cronJob := testutil.Named(t, testutil.Documents(t, manifests[0].Bytes), "CronJob", components.OpenBaoSetupName)
@@ -55,7 +55,7 @@ func (f *fakes) runSetup(t *testing.T, recipient []byte) (string, error) {
 	if f.declared != "" {
 		set["MITSTACK_OPENBAO_DECLARED"] = f.declared
 	}
-	return f.runContainer(t, testutil.Field(t, setupPod(t), "spec", "containers", "0"), "openbao-setup", recipient, set)
+	return f.runContainer(t, testutil.Field(t, setupPod(t, f.harbor), "spec", "containers", "0"), "openbao-setup", recipient, set)
 }
 
 var firstInit struct {
@@ -199,6 +199,104 @@ func TestSetup_AfterTheFirstInitTheJobLogsInAsItsServiceAccountAndWritesTheDecla
 	assert.Equal(t, roles, gotRoles, "the roles the setup Job left, against those the first init wrote")
 	for _, secret := range []string{fakeSetupJWT, fakeSetupToken, fakeRootToken} {
 		assert.NotContains(t, out, secret, "the setup Job or a fake logged a token")
+	}
+}
+
+var shopPusher, toolsPusher = components.HarborPusher{Repository: "123456789", Project: "shop"},
+	components.HarborPusher{Repository: "987654321", Project: "tools"}
+
+// pushing is a Harbor listing the repositories that push to it.
+func pushing(pushers ...components.HarborPusher) *components.HarborInputs {
+	return &components.HarborInputs{Host: "registry.example.com", Bucket: "registry-layers", Region: "nl-ams",
+		Endpoint: "https://s3.storage.example.com", LeaseResource: "storage.registry-bucket", Pushers: pushers}
+}
+
+// setUpWith is a store the first init and a setup run for harbor have written.
+func setUpWith(t *testing.T, recipient []byte, harbor *components.HarborInputs) *fakes {
+	t.Helper()
+	f := newFakes(t)
+	out, err := f.run(t, recipient)
+	require.NoError(t, err, out)
+	f.harbor = harbor
+	out, err = f.runSetup(t, recipient)
+	require.NoError(t, err, out)
+	return f
+}
+
+func assertJSON(t *testing.T, want map[string]any, got, what string) {
+	t.Helper()
+	var decoded map[string]any
+	require.NoError(t, json.Unmarshal([]byte(got), &decoded), "%s holds no JSON object: %q", what, got)
+	assert.Equal(t, want, decoded, what)
+}
+
+// A listed repository: GitHub's login takes a token of that repository's main branch addressed to Harbor's host, and
+// the engine, registered at the pinned hash, makes a robot pushing to its project for ten minutes.
+func TestSetup_AListedRepositoryGetsALoginBoundToItsMainBranchAndAHarborRoleThatPushesToItsProjectForTenMinutes(t *testing.T) {
+	_, recipient := testutil.Recipient(t)
+	f := setUpWith(t, recipient, nil)
+	before := len(f.callsSoFar())
+	f.harbor = pushing(shopPusher)
+
+	out, err := f.runSetup(t, recipient)
+
+	require.NoError(t, err, out)
+	assertSetUpWithTheSetupTokenAlone(t, f.callsSoFar()[before:])
+	issuer := "https://token.actions.githubusercontent.com"
+	assertJSON(t, map[string]any{"type": "jwt"}, f.stored["sys/auth/jwt"], "GitHub's login")
+	assertJSON(t, map[string]any{"oidc_discovery_url": issuer, "bound_issuer": issuer}, f.stored["auth/jwt/config"], "the login's issuer")
+	assertJSON(t, map[string]any{"sha256": "9752ab89c1731da885956273eba0b65c9e4d401bd8fb81bbe6b0dce0eea204b9", "command": "vault-plugin-secrets-harbor",
+		"version": "v1.4.1"}, f.stored["sys/plugins/catalog/secret/vault-plugin-secrets-harbor"], "the engine's catalog entry")
+	assertJSON(t, map[string]any{"type": "vault-plugin-secrets-harbor", "plugin_version": "v1.4.1"}, f.stored["sys/mounts/harbor"], "the engine's mount")
+	assertJSON(t, map[string]any{"project": "shop", "push": true, "ttl": "10m", "max_ttl": "10m"}, f.stored["harbor/roles/github-123456789"],
+		"the robot the repository's run reads")
+	assertJSON(t, map[string]any{"role_type": "jwt", "user_claim": "repository", "bound_audiences": []any{"https://registry.example.com"},
+		"bound_claims": map[string]any{"repository_id": "123456789", "ref": "refs/heads/main"}, "token_policies": []any{"harbor-push-123456789"},
+		"token_ttl": "15m", "token_max_ttl": "15m"}, f.stored["auth/jwt/role/github-123456789"], "the repository's login role")
+	policies, roles := f.state()
+	assert.Equal(t, "path \"harbor/creds/github-123456789\" {\n  capabilities = [\"read\"]\n}\n", policies["harbor-push-123456789"])
+	assert.Equal(t, "path \"harbor/config\" {\n  capabilities = [\"create\", \"update\", \"read\"]\n}\n", policies[components.HarborEngineRole])
+	assertJSON(t, map[string]any{"bound_service_account_names": []any{components.HarborEngineJob}, "bound_service_account_namespaces": []any{"harbor"},
+		"token_policies": []any{components.HarborEngineRole}, "token_ttl": "5m"}, roles[components.HarborEngineRole], "the engine account Job's role")
+}
+
+func TestSetup_ADroppedRepositoryLosesItsRolesAndAnEmptiedListOrHarborSwitchedOffRemovesTheLoginAndTheEngine(t *testing.T) {
+	_, recipient := testutil.Recipient(t)
+	everything := []string{"auth/jwt/config", "auth/jwt/role/github-123456789", "harbor/roles/github-123456789", "sys/auth/jwt",
+		"sys/mounts/harbor", "sys/plugins/catalog/secret/vault-plugin-secrets-harbor"}
+	for _, tc := range []struct {
+		name     string
+		then     *components.HarborInputs
+		stored   []string
+		policies []string
+	}{
+		{name: "one of two repositories dropped", then: pushing(shopPusher), stored: everything,
+			policies: []string{components.HarborEngineRole, "harbor-push-123456789"}},
+		{name: "the list emptied", then: pushing()},
+		{name: "Harbor switched off"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setUpWith(t, recipient, pushing(shopPusher, toolsPusher))
+			before := len(f.callsSoFar())
+			f.harbor = tc.then
+
+			out, err := f.runSetup(t, recipient)
+
+			require.NoError(t, err, out)
+			assertSetUpWithTheSetupTokenAlone(t, f.callsSoFar()[before:])
+			assert.Equal(t, tc.stored, slices.Sorted(maps.Keys(f.stored)), "the login's and the engine's paths left")
+			policies, roles := f.state()
+			var harborPolicies []string
+			for name := range policies {
+				if strings.HasPrefix(name, "harbor-") {
+					harborPolicies = append(harborPolicies, name)
+				}
+			}
+			slices.Sort(harborPolicies)
+			assert.Equal(t, tc.policies, harborPolicies, "the Harbor policies left")
+			_, engineRole := roles[components.HarborEngineRole]
+			assert.Equal(t, tc.then != nil && len(tc.then.Pushers) > 0, engineRole, "the engine account Job's role stays while a repository pushes")
+		})
 	}
 }
 

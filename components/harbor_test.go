@@ -9,7 +9,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -37,7 +39,12 @@ const (
 	harborAdmin        = "AdminPassword0123456789"
 	harborCheckRepo    = "mitstack-check/probe"
 	harborKeyExpiry    = "2026-12-04T22:00:00Z"
+	harborJWT          = "eyJhbGciOiJSUzI1NiJ9.engine-account.signature"
 )
+
+// harborPushers lists two repositories pushing to one project, so a project is created and granted once.
+var harborPushers = []components.HarborPusher{{Repository: "123456789", Project: "shop"}, {Repository: "987654321", Project: "tools"},
+	{Repository: "555", Project: "shop"}}
 
 func harborInputs() components.HarborInputs {
 	return components.HarborInputs{Host: harborHost, Bucket: "registry-layers", Region: "nl-ams",
@@ -279,6 +286,15 @@ func TestHarbor_RefusesInputsItCannotRunWith(t *testing.T) {
 		{name: "a subscription no prefix can hold", subscription: "cluster/../other", says: "subscription"},
 		{name: "a tools image that is not named by digest", image: "ghcr.io/mitstack-eu/talos-tools:v0.1.0", says: "tools image"},
 		{name: "a set without the ingress and certificates Harbor is served through", set: components.Default(), says: "hosting"},
+		{name: "a pushing repository named by its name rather than GitHub's id", change: func(in *components.HarborInputs) {
+			in.Pushers = []components.HarborPusher{{Repository: "shop/web", Project: "shop"}}
+		}, says: "repository"},
+		{name: "a project name Harbor refuses", change: func(in *components.HarborInputs) {
+			in.Pushers = []components.HarborPusher{{Repository: "123456789", Project: "Shop Images"}}
+		}, says: "project"},
+		{name: "a repository listed twice", change: func(in *components.HarborInputs) {
+			in.Pushers = []components.HarborPusher{{Repository: "123456789", Project: "shop"}, {Repository: "123456789", Project: "tools"}}
+		}, says: "twice"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in, set := harborInputs(), tc.set
@@ -386,6 +402,11 @@ type fakeHarbor struct {
 	manifests      map[string][]byte
 	pulledBy       []string
 	anonymousPulls bool
+	// engineConfig is what OpenBao's Harbor engine holds at harbor/config, refuseConfig has OpenBao refuse writing it,
+	// and revoked records the engine account Job's token revoked.
+	engineConfig map[string]string
+	refuseConfig bool
+	revoked      bool
 }
 
 func newFakeHarbor() *fakeHarbor {
@@ -412,6 +433,8 @@ func (h *fakeHarbor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	route := r.Method + " " + r.URL.Path
 	id, _ := strconv.Atoi(r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:])
 	switch {
+	case strings.HasPrefix(r.URL.Path, "/v1/"):
+		h.openBao(w, r, body)
 	case route == "GET /service/token":
 		_ = json.NewEncoder(w).Encode(map[string]string{"token": h.identity(r)})
 	case strings.HasPrefix(r.URL.Path, "/v2/"):
@@ -451,6 +474,31 @@ func (h *fakeHarbor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": robot.ID, "name": robot.Name, "secret": robot.secret, "expires_at": robot.ExpiresAt})
 	case strings.HasPrefix(route, "DELETE /api/v2.0/robots/"):
 		h.robots = slices.DeleteFunc(h.robots, func(robot harborRobot) bool { return robot.ID == id })
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+// openBao answers the engine account Job's calls as OpenBao does, issuing its token to the engine's login role alone.
+func (h *fakeHarbor) openBao(w http.ResponseWriter, r *http.Request, body []byte) {
+	const token = "s.engine-account-token"
+	route := r.Method + " " + strings.TrimPrefix(r.URL.Path, "/v1/")
+	var login struct{ Role, JWT string }
+	switch {
+	case route == "POST auth/kubernetes/login" && json.Unmarshal(body, &login) == nil && login.Role == components.HarborEngineRole && login.JWT == harborJWT:
+		_ = json.NewEncoder(w).Encode(map[string]any{"auth": map[string]string{"client_token": token}})
+	case r.Header.Get("X-Vault-Token") != token || h.revoked:
+		w.WriteHeader(http.StatusForbidden)
+	case route == "GET harbor/config" && h.engineConfig != nil:
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]string{"url": h.engineConfig["url"], "username": h.engineConfig["username"]}})
+	case route == "POST harbor/config" && !h.refuseConfig:
+		_ = json.Unmarshal(body, &h.engineConfig)
+		w.WriteHeader(http.StatusNoContent)
+	case route == "POST harbor/config":
+		w.WriteHeader(http.StatusForbidden)
+	case route == "POST auth/token/revoke-self":
+		h.revoked = true
+		w.WriteHeader(http.StatusNoContent)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
@@ -518,9 +566,11 @@ func sha256Digest(b []byte) string {
 // harborRun is one run of a Harbor Job's script, with the files its pod mounts in dir.
 type harborRun struct {
 	tools *testutil.Tools
-	dir   string
-	out   string
-	err   error
+	// api is the address the run reached Harbor at.
+	api string
+	dir string
+	out string
+	err error
 }
 
 // runHarborJob runs the script of job's container against harbor, with the admin's password, robot's pull config and a
@@ -532,15 +582,17 @@ func runHarborJob(t *testing.T, job string, harbor *fakeHarbor, robot harborRobo
 	t.Cleanup(server.Close)
 	address, err := url.Parse(server.URL)
 	require.NoError(t, err)
-	container := testutil.Field(t, harborPod(t, harborDocs(t, harborInputs()), job), "containers", "0")
-	run := harborRun{dir: t.TempDir()}
+	in := harborInputs()
+	in.Pushers = harborPushers
+	container := testutil.Field(t, harborPod(t, harborDocs(t, in), job), "containers", "0")
+	run := harborRun{api: server.URL, dir: t.TempDir()}
 	pull, err := json.Marshal(map[string]any{"auths": map[string]any{address.Host: map[string]string{
 		"auth": base64.StdEncoding.EncodeToString([]byte(robot.Name + ":" + robot.secret))}}})
 	require.NoError(t, err)
 	require.NoError(t, os.Mkdir(filepath.Join(run.dir, "bucket-key"), 0o700))
 	for name, content := range map[string]string{"ca.crt": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})),
 		"admin": harborAdmin, "pull.json": string(pull), "bucket-key/accessKey": snapshotAccessKey, "bucket-key/secretKey": snapshotSecretKey,
-		"bucket-key/expiresAt": harborKeyExpiry} {
+		"bucket-key/expiresAt": harborKeyExpiry, "jwt": harborJWT} {
 		require.NoError(t, os.WriteFile(filepath.Join(run.dir, name), []byte(content), 0o600))
 	}
 	for _, change := range setup {
@@ -554,7 +606,8 @@ func runHarborJob(t *testing.T, job string, harbor *fakeHarbor, robot harborRobo
 	}
 	env = append(env, "TMPDIR="+run.dir, "CURL_CA_BUNDLE="+filepath.Join(run.dir, "ca.crt"), "HARBOR_API="+server.URL,
 		"HARBOR_ADMIN_PASSWORD_FILE="+filepath.Join(run.dir, "admin"), "MITSTACK_PULL_CONFIG="+filepath.Join(run.dir, "pull.json"),
-		"MITSTACK_TERMINATION_LOG="+filepath.Join(run.dir, "termination-log"), "MITSTACK_BUCKET_KEY_DIR="+filepath.Join(run.dir, "bucket-key"))
+		"MITSTACK_TERMINATION_LOG="+filepath.Join(run.dir, "termination-log"), "MITSTACK_BUCKET_KEY_DIR="+filepath.Join(run.dir, "bucket-key"),
+		"MITSTACK_OPENBAO_ADDR="+server.URL, "MITSTACK_OPENBAO_CA="+filepath.Join(run.dir, "ca.crt"), "MITSTACK_OPENBAO_JWT_FILE="+filepath.Join(run.dir, "jwt"))
 	// The check reaches Harbor at its host, where the pull account only names it.
 	if job == components.HarborCheckJob {
 		env = append(env, "MITSTACK_REGISTRY_HOST="+address.Host)
@@ -750,4 +803,192 @@ func TestHarborCheck_FailsNamingAProjectThatReadsPublic(t *testing.T) {
 	require.Error(t, run.err, run.out)
 	assert.Contains(t, run.out, "public project apps")
 	assert.True(t, harbor.projects[1].public, "the check changes no project")
+}
+
+func harborPushingDocs(t *testing.T) []map[string]any {
+	t.Helper()
+	in := harborInputs()
+	in.Pushers = harborPushers
+	return harborDocs(t, in)
+}
+
+// A listed repository's run reaches OpenBao at Harbor's host on three paths alone, through Traefik to the active
+// member over TLS checked against the cluster's CA, and OpenBao reaches GitHub's issuer and Harbor's core.
+func TestHarbor_AListedRepositoryReachesOnlyOpenBaosLoginCredsAndRevokePathsAtHarborsHost(t *testing.T) {
+	docs := harborPushingDocs(t)
+	openBao := testutil.Documents(t, testutil.Manifest(t, "openbao", components.HostingServed().Served).Bytes)
+	pods := map[string]testutil.CiliumEndpoint{
+		"openbao":     testutil.Endpoint("openbao", nil, map[string]string{"app.kubernetes.io/name": "openbao"}),
+		"traefik":     testutil.Endpoint("traefik", nil, map[string]string{"app.kubernetes.io/name": "traefik"}),
+		"harbor core": testutil.Endpoint(components.HarborNamespace, nil, map[string]string{"component": "core"}),
+		"the engine account Job": testutil.Endpoint(components.HarborNamespace, nil,
+			map[string]string{"app.kubernetes.io/name": components.HarborEngineJob}),
+		"kube-dns": testutil.Endpoint("kube-system", nil, map[string]string{"k8s-app": "kube-dns"}),
+	}
+	mesh := "8200/TCP 15008/TCP"
+
+	ingress := testutil.Named(t, docs, "Ingress", components.OpenBaoPublicName)
+	service := testutil.Named(t, docs, "Service", components.OpenBaoPublicName)
+	transport := testutil.Named(t, docs, "ServersTransport", components.OpenBaoPublicName)
+	flows := testutil.Named(t, docs, "CiliumClusterwideNetworkPolicy", components.HarborOpenBaoFlows)
+
+	assert.Equal(t, "openbao", testutil.Field(t, ingress, "metadata", "namespace"))
+	assert.Equal(t, map[string]any{"traefik.ingress.kubernetes.io/router.entrypoints": "websecure",
+		"traefik.ingress.kubernetes.io/router.tls": "true"}, testutil.Field(t, ingress, "metadata", "annotations"))
+	assert.Equal(t, "traefik", testutil.Field(t, ingress, "spec", "ingressClassName"))
+	require.Len(t, testutil.Field(t, ingress, "spec", "rules"), 1, "the one host OpenBao is reached at")
+	assert.Equal(t, harborHost, testutil.Field(t, ingress, "spec", "rules", "0", "host"))
+	var paths []string
+	for _, p := range testutil.Field(t, ingress, "spec", "rules", "0", "http", "paths").([]any) {
+		paths = append(paths, fmt.Sprintf("%v %v to %v:%v", testutil.Field(t, p, "pathType"), testutil.Field(t, p, "path"),
+			testutil.Field(t, p, "backend", "service", "name"), testutil.Field(t, p, "backend", "service", "port", "number")))
+	}
+	backend := components.OpenBaoPublicName + ":8200"
+	assert.Equal(t, []string{"Exact /v1/auth/jwt/login to " + backend, "Prefix /v1/harbor/creds/ to " + backend,
+		"Exact /v1/auth/token/revoke-self to " + backend}, paths)
+	assert.Equal(t, testutil.Field(t, testutil.Named(t, openBao, "Service", "openbao-active"), "spec", "selector"),
+		testutil.Field(t, service, "spec", "selector"), "the route reaches the active member alone")
+	assert.Equal(t, map[string]any{"traefik.ingress.kubernetes.io/service.serversscheme": "https",
+		"traefik.ingress.kubernetes.io/service.serverstransport": "openbao-" + components.OpenBaoPublicName + "@kubernetescrd"},
+		testutil.Field(t, service, "metadata", "annotations"))
+	assert.Contains(t, testutil.Field(t, testutil.Named(t, openBao, "Certificate", "openbao-tls"), "spec", "dnsNames"),
+		testutil.Field(t, transport, "spec", "serverName"), "Traefik checks OpenBao's certificate for a name it carries")
+	assert.Equal(t, []any{map[string]any{"configMap": "openbao-ca"}}, testutil.Field(t, transport, "spec", "rootCAs"))
+	assert.ElementsMatch(t, []string{"ingress with traefik on " + mesh, "ingress with the engine account Job on " + mesh,
+		"egress with kube-dns on 53/UDP 53/TCP through the DNS proxy", "egress to token.actions.githubusercontent.com on 443/TCP",
+		"egress with harbor core on 8080/TCP 15008/TCP"}, testutil.Grants(t, flows, pods, "openbao"))
+	assert.Equal(t, []string{"egress with openbao on " + mesh}, testutil.Grants(t, flows, pods, "traefik"))
+	assert.Equal(t, []string{"ingress with openbao on 8080/TCP 15008/TCP"}, testutil.Grants(t, flows, pods, "harbor core"))
+	assert.Equal(t, []string{"egress with openbao on " + mesh}, testutil.Grants(t, flows, pods, "the engine account Job"))
+}
+
+// A running cluster with Harbor on and no list, and one switching Harbor off: nothing reaches OpenBao from outside, no
+// engine account Job runs, and OpenBao's members keep the configuration they run.
+func TestHarbor_NoListedRepositoryRendersNoOpenBaoRouteNoEngineAccountAndLeavesOpenBaoAsServed(t *testing.T) {
+	docs := harborDocs(t, harborInputs())
+	set := components.HostingServed()
+	unlisted := harborInputs()
+
+	for _, in := range []*components.HarborInputs{nil, &unlisted} {
+		patched, err := set.RunningHarborEngine(in, testutil.ToolsImage)
+
+		require.NoError(t, err)
+		assert.Equal(t, set.Served, patched.Served, "OpenBao's members are served as they are for %+v", in)
+	}
+	for _, doc := range docs {
+		assert.NotEqual(t, "openbao", testutil.Field(t, doc, "metadata").(map[string]any)["namespace"], "%v %v reaches into OpenBao's namespace",
+			doc["kind"], testutil.Field(t, doc, "metadata", "name"))
+	}
+	for _, kind := range []string{"CronJob", "Job"} {
+		for _, job := range testutil.Kind(docs, kind) {
+			assert.NotEqual(t, components.HarborEngineJob, testutil.Field(t, job, "metadata", "name"))
+		}
+	}
+}
+
+// A listed repository: each OpenBao member copies the engine from the tools image into the plugin directory its
+// configuration names, reading it there alone, and the changed configuration's checksum makes it a new revision.
+func TestHarbor_AListedRepositoryRunsTheEngineFromTheToolsImageInOpenBaosPluginDirectory(t *testing.T) {
+	in := harborInputs()
+	in.Pushers = harborPushers
+	set := components.HostingServed()
+	sum := func(s components.Set) (pod, config any) {
+		openBao := testutil.Manifest(t, "openbao", s.Served)
+		return testutil.Field(t, namedDocument(t, openBao, "StatefulSet", "openbao"), "spec", "template", "metadata", "annotations",
+				"openbao.hashicorp.com/config-checksum"),
+			testutil.Field(t, namedDocument(t, openBao, "ConfigMap", "openbao-config"), "metadata", "annotations", "vault.hashicorp.com/config-checksum")
+	}
+
+	patched, err := set.RunningHarborEngine(&in, testutil.ToolsImage)
+
+	require.NoError(t, err)
+	assert.Equal(t, "/openbao/plugins", hclString(t, openBaoConfig(t, patched), "plugin_directory"))
+	pod := testutil.Field(t, namedDocument(t, testutil.Manifest(t, "openbao", patched.Served), "StatefulSet", "openbao"), "spec", "template", "spec")
+	copier := testutil.Item(t, pod, "harbor-engine", "initContainers")
+	assert.Equal(t, testutil.ToolsImage, copier["image"])
+	assert.Equal(t, []any{"cp", "/usr/local/lib/mitstack/vault-plugin-secrets-harbor", "/openbao/plugins/"}, copier["command"])
+	assert.Equal(t, map[string]any{"name": "plugins", "mountPath": "/openbao/plugins"}, testutil.Item(t, copier, "plugins", "volumeMounts"))
+	assert.Equal(t, map[string]any{"name": "plugins", "mountPath": "/openbao/plugins", "readOnly": true},
+		testutil.Item(t, testutil.Item(t, pod, "openbao", "containers"), "plugins", "volumeMounts"))
+	assert.Equal(t, map[string]any{"name": "plugins", "emptyDir": map[string]any{}}, testutil.Item(t, pod, "plugins", "volumes"))
+	podSum, configSum := sum(patched)
+	servedSum, _ := sum(set)
+	assert.Equal(t, configSum, podSum, "the pod template carries the checksum of the configuration it runs")
+	assert.NotEqual(t, servedSum, podSum, "the configuration naming the plugin directory is a new revision")
+}
+
+// The engine account Job's first run: each listed project exists, private, and OpenBao holds a robot account that
+// lists robots and creates and deletes them, pulling and pushing, in the listed projects alone.
+func TestHarbor_TheEngineAccountJobCreatesEachListedProjectAndWritesOpenBaoAnAccountManagingRobotsInThemAlone(t *testing.T) {
+	harbor := newFakeHarbor()
+
+	run := runHarborJob(t, components.HarborEngineJob, harbor, harborRobot{})
+
+	require.NoError(t, run.err, run.out)
+	var projects []string
+	for _, p := range harbor.projects {
+		projects = append(projects, p.name)
+		assert.False(t, p.public, "project %s is private", p.name)
+	}
+	assert.ElementsMatch(t, []string{"shop", "tools"}, projects)
+	require.Len(t, harbor.robots, 1, "the engine's robot accounts")
+	assert.Regexp(t, `^mitstack-engine-[0-9a-f]{12}$`, harbor.robotRequest["name"])
+	manages := func(project string) any {
+		return map[string]any{"kind": "project", "namespace": project, "access": []any{
+			map[string]any{"resource": "robot", "action": "create"}, map[string]any{"resource": "robot", "action": "delete"},
+			map[string]any{"resource": "repository", "action": "pull"}, map[string]any{"resource": "repository", "action": "push"}}}
+	}
+	assert.Equal(t, map[string]any{"name": harbor.robotRequest["name"], "level": "system", "duration": float64(-1), "permissions": []any{
+		map[string]any{"kind": "system", "namespace": "/", "access": []any{map[string]any{"resource": "robot", "action": "list"}}},
+		manages("shop"), manages("tools")}}, harbor.robotRequest)
+	assert.Equal(t, map[string]string{"url": run.api, "username": harbor.robots[0].Name, "password": harbor.robots[0].secret}, harbor.engineConfig)
+	assert.True(t, harbor.revoked, "the Job revoked its OpenBao token")
+	assert.NotContains(t, run.out, harbor.robots[0].secret, "the Job logged the account's secret")
+}
+
+func TestHarbor_TheEngineAccountJobKeepsACurrentAccountReplacesAStaleOneAndDeletesANewOneOpenBaoRefuses(t *testing.T) {
+	stale := harborRobot{ID: 7, Name: "robot$mitstack-engine-000000000000", secret: "StaleSecret"}
+	for _, tc := range []struct {
+		name    string
+		prepare func(t *testing.T, harbor *fakeHarbor)
+		fails   string
+		keeps   bool
+	}{
+		{name: "OpenBao holds the account a run wrote for the listed projects", prepare: func(t *testing.T, harbor *fakeHarbor) {
+			first := runHarborJob(t, components.HarborEngineJob, harbor, harborRobot{})
+			require.NoError(t, first.err, first.out)
+			harbor.revoked = false
+		}, keeps: true},
+		{name: "OpenBao holds an account written for other projects", prepare: func(t *testing.T, harbor *fakeHarbor) {
+			harbor.robots = []harborRobot{stale}
+			harbor.engineConfig = map[string]string{"url": "http://harbor-core.harbor.svc", "username": stale.Name, "password": stale.secret}
+		}},
+		{name: "OpenBao refuses the account", prepare: func(t *testing.T, harbor *fakeHarbor) {
+			harbor.refuseConfig = true
+		}, fails: "OpenBao"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			harbor := newFakeHarbor()
+			tc.prepare(t, harbor)
+			before, robots := maps.Clone(harbor.engineConfig), slices.Clone(harbor.robots)
+
+			run := runHarborJob(t, components.HarborEngineJob, harbor, harborRobot{})
+
+			if tc.fails != "" {
+				require.Error(t, run.err, run.out)
+				assert.Contains(t, run.out, tc.fails)
+				assert.Empty(t, harbor.robots, "the account OpenBao refused is deleted")
+				return
+			}
+			require.NoError(t, run.err, run.out)
+			if tc.keeps {
+				assert.Equal(t, robots, harbor.robots, "the current account stays")
+				assert.Equal(t, before, harbor.engineConfig, "OpenBao's account is left as it was")
+				return
+			}
+			require.Len(t, harbor.robots, 1, "the engine's robot accounts")
+			assert.NotEqual(t, stale.ID, harbor.robots[0].ID, "the stale account is deleted once OpenBao holds the new one")
+			assert.Equal(t, harbor.robots[0].Name, harbor.engineConfig["username"])
+		})
+	}
 }

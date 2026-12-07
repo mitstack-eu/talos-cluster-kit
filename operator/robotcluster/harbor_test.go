@@ -121,7 +121,7 @@ func TestHarbor_AHostingClusterTheBlockSwitchesHarborOnForCommitsHarborStoringLa
 }
 
 // A signer entry in the Harbor the block switches on is read with that Harbor's pull Secret, and the same entry is
-// refused on a cluster whose Harbor is off, before any change.
+// refused while Harbor is off or its bucket unbound, the unbound refusal before any change.
 func TestHarbor_AClusterTheBlockSwitchesHarborOnForTakesASignerInThatHarborAndRefusesItWhileHarborIsOffOrItsBucketUnbound(t *testing.T) {
 	t.Parallel()
 	withSigner := robotclustertest.WithParams(map[string]string{robotcluster.ParamSigners: "registry.example.com/shop/api|" +

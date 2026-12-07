@@ -1,6 +1,6 @@
 package components_test
 
-// KeepOffControlPlane takes the control-plane toleration out of every Argo CD and istiod pod, and leaves the rest of the set.
+// KeepOffControlPlane takes the control-plane toleration out of every Argo CD and istiod pod, once per manifest, and leaves the rest of the set.
 
 import (
 	"slices"
@@ -36,4 +36,19 @@ func TestKeepOffControlPlane_TakesTheTolerationOutOfEveryArgoCDAndIstiodPodAndRe
 	noIstiod := components.Set{Served: slices.DeleteFunc(slices.Clone(built.Served), func(m components.Manifest) bool { return m.Name == "istiod" })}
 	_, err = noIstiod.KeepOffControlPlane()
 	assert.ErrorContains(t, err, "the set serves no istiod manifest", "a set without istiod")
+}
+
+func TestKeepOffControlPlane_EditsTheSameManifestsOnceSoEveryReleaseAfterTheFirstReadsNoYAML(t *testing.T) {
+	built := components.Default()
+	first, err := built.KeepOffControlPlane()
+	require.NoError(t, err)
+
+	var again components.Set
+	allocations := testing.AllocsPerRun(5, func() {
+		again, err = built.KeepOffControlPlane()
+	})
+	require.NoError(t, err)
+	assert.Equal(t, testutil.Manifest(t, "argocd", first.Served), testutil.Manifest(t, "argocd", again.Served), "the edited Argo CD manifest")
+	assert.Equal(t, testutil.Manifest(t, "istiod", first.Served), testutil.Manifest(t, "istiod", again.Served), "the edited istiod manifest")
+	assert.LessOrEqual(t, allocations, 10.0, "allocations of a second edit of the same set, which decoding the Argo CD manifest alone runs into the hundreds of thousands")
 }

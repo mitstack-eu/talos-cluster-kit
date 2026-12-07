@@ -1,6 +1,6 @@
 package topology_test
 
-// The autoscaler's labeller readies each worker it orders before the worker takes a pod, and its retirer empties and deletes each worker on an old image or of no group, one at a time once its jobs finish, and removes a group's worker not Ready past the bound.
+// The autoscaler's labeller readies each worker it orders before the worker takes a pod, and its retirer empties and deletes each worker on an old image or of no group, one at a time once its jobs finish, and removes a group's worker not Ready past the bound while another worker of its group is Ready.
 
 import (
 	"fmt"
@@ -94,6 +94,7 @@ const (
 	currentImage = 4242
 	steadyGroup  = "shop-sub-0123-steady-cpx32-fsn1"
 	steadyNode   = steadyGroup + "-5f2a"
+	groupmate    = steadyGroup + "-6e3b"
 	coverNode    = "shop-sub-0123-steady-cpx32-nbg1-1a2b"
 	burstNode    = "shop-sub-0123-burst-cpx32-fsn1-77c1"
 	droppedNode  = "shop-sub-0123-burst-cpx22-fsn1-9b0e"
@@ -412,10 +413,11 @@ func TestRetireWorkers_NeverCordonsOrDeletesAnOldSteadyWorkerWhileFewerOtherStea
 	}
 }
 
-func TestRetireWorkers_RemovesAGroupsWorkerNotReadyLongerThanTheBoundServerFirstAndKeepsEveryOtherNode(t *testing.T) {
+func TestRetireWorkers_RemovesAGroupsWorkerNotReadyLongerThanTheBoundServerFirstWhileAnotherOfItsGroupIsReadyAndKeepsEveryOtherNode(t *testing.T) {
 	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	past, within, dayAgo := now.Add(-components.WorkerReadyWithin-time.Minute), now.Add(-components.WorkerReadyWithin+time.Minute), now.Add(-24*time.Hour)
-	listed := "FAKE_SERVERS=" + servers("null", server(7001, steadyNode, steadyGroup, currentImage), server(7004, coverNode, "shop-sub-0123-steady-cpx32-nbg1", currentImage))
+	listed := "FAKE_SERVERS=" + servers("null", server(7001, steadyNode, steadyGroup, currentImage), server(7004, coverNode, "shop-sub-0123-steady-cpx32-nbg1", currentImage),
+		server(7005, groupmate, steadyGroup, currentImage))
 	removed := []string{serverList, nodesRead, "DELETE https://api.hetzner.cloud/v1/servers/7001", "kubectl delete node " + steadyNode + " --ignore-not-found",
 		serverList, nodesRead, settle("")}
 	kept := []string{serverList, nodesRead, settle("")}
@@ -424,11 +426,11 @@ func TestRetireWorkers_RemovesAGroupsWorkerNotReadyLongerThanTheBoundServerFirst
 		ran   []string
 	}{
 		"a worker whose kubelet stopped answering longer ago than the bound loses its server, then its Node object": {[]string{
-			notReady(steadyNode, "Unknown", dayAgo, past)}, removed},
+			notReady(steadyNode, "Unknown", dayAgo, past), steadyWorker(groupmate)}, removed},
 		"a worker that registered longer ago than the bound and never reported a Ready condition goes the same way": {[]string{
-			notReady(steadyNode, "", past, past)}, removed},
+			notReady(steadyNode, "", past, past), steadyWorker(groupmate)}, removed},
 		"a worker that turned not Ready within the bound stays though it registered a day ago": {[]string{
-			notReady(steadyNode, "Unknown", dayAgo, within)}, kept},
+			notReady(steadyNode, "Unknown", dayAgo, within), steadyWorker(groupmate)}, kept},
 		"a node of no group stays however long it is not Ready": {[]string{
 			notReady("shop-sub-0123-node-fsn1", "Unknown", dayAgo, dayAgo), steadyWorker(steadyNode)}, kept},
 	} {
@@ -443,13 +445,38 @@ func TestRetireWorkers_RemovesAGroupsWorkerNotReadyLongerThanTheBoundServerFirst
 	}
 }
 
+func TestRetireWorkers_KeepsEveryDeadWorkerOfAGroupWithNoReadyWorkerAndSaysWhyOnceForThatGroup(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	past := now.Add(-components.WorkerReadyWithin - time.Minute)
+
+	fakes, out, err := runWorkerScript(t, "retirer", "retire-workers.sh", currentImage, clockAt(now),
+		"FAKE_SERVERS="+servers("null", server(7001, steadyNode, steadyGroup, currentImage), server(7005, groupmate, steadyGroup, currentImage),
+			server(7004, coverNode, "shop-sub-0123-steady-cpx32-nbg1", currentImage)),
+		"FAKE_NODES="+nodes(notReady(steadyNode, "Unknown", past, past), notReady(groupmate, "Unknown", past, past), steadyWorker(coverNode)))
+
+	require.Error(t, err, "the retirer ends when its node watch ends")
+	assert.Contains(t, out, "the node watch ended")
+	assert.Equal(t, []string{serverList, nodesRead, settle("")}, steps(t, fakes),
+		"a network split that cuts off a whole group looks like every worker of it dying, so no server or Node object of that group goes, "+
+			"though a worker of another group is Ready")
+	var why []string
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "no worker of "+steadyGroup+" is Ready") {
+			why = append(why, line)
+		}
+	}
+	require.Len(t, why, 1, "one line for the group, whatever its count of dead workers, in %q", out)
+	assert.Contains(t, why[0], steadyNode, "the line names each worker kept")
+	assert.Contains(t, why[0], groupmate, "the line names each worker kept")
+}
+
 func TestRetireWorkers_RemovesAWorkerTheMomentItHasBeenNotReadyForTheBoundWithNoNodeEventToWakeIt(t *testing.T) {
 	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 
 	fakes, out, err := runWorkerScript(t, "retirer", "retire-workers.sh", currentImage, clockAt(now),
 		"FAKE_NOW_LATER="+strconv.FormatInt(now.Add(time.Second).Unix(), 10), "FAKE_WATCH_SECONDS=5",
 		"FAKE_SERVERS="+servers("null", server(7001, steadyNode, steadyGroup, currentImage)),
-		"FAKE_NODES="+nodes(notReady(steadyNode, "Unknown", now.Add(-24*time.Hour), now.Add(-components.WorkerReadyWithin+time.Second))))
+		"FAKE_NODES="+nodes(notReady(steadyNode, "Unknown", now.Add(-24*time.Hour), now.Add(-components.WorkerReadyWithin+time.Second)), steadyWorker(groupmate)))
 
 	require.Error(t, err, "the retirer ends when its node watch ends")
 	assert.Contains(t, out, "the node watch ended")
@@ -464,7 +491,8 @@ func TestRetireWorkers_StopsWaitingOnARetiringWorkersJobWhenAnotherWorkerReaches
 	fakes, _, err := runWorkerScript(t, "retirer", "retire-workers.sh", currentImage, clockAt(now), "FAKE_BUSY="+runnerPod, "FAKE_BUSY_READS=2",
 		"FAKE_NOW_LATER="+strconv.FormatInt(now.Add(time.Second).Unix(), 10), "FAKE_WATCH_SECONDS=5",
 		"FAKE_SERVERS="+servers("null", server(7001, steadyNode, steadyGroup, currentImage), server(7002, burstNode, "shop-sub-0123-burst-cpx32-fsn1", currentImage-1)),
-		"FAKE_NODES="+nodes(notReady(steadyNode, "Unknown", now.Add(-24*time.Hour), now.Add(-components.WorkerReadyWithin+time.Second)), burstWorker(burstNode)))
+		"FAKE_NODES="+nodes(notReady(steadyNode, "Unknown", now.Add(-24*time.Hour), now.Add(-components.WorkerReadyWithin+time.Second)), burstWorker(burstNode),
+			steadyWorker(groupmate)))
 
 	require.Error(t, err, "the retirer ends when its node watch ends")
 	assert.Equal(t, []string{serverList, nodesRead, settle(burstNode), "kubectl cordon " + burstNode, busyRead(burstNode), busyRead(burstNode),

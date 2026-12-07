@@ -24,6 +24,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/openbaoinit"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/mitstack-eu/talos-cluster-kit/rollout"
+	"github.com/mitstack-eu/talos-cluster-kit/talossecrets"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
@@ -149,9 +150,13 @@ const (
 	componentFile = "manifest.yaml"
 )
 
+// hostingPlaneSource names what only a plane that hosts OpenBao and saves snapshots to a bucket renders.
+const hostingPlaneSource = "control plane that hosts OpenBao and saves snapshots"
+
 // addControlPlane adds what the control plane renders beside its node report: the topology labeller, its credentials
 // twice, since the template renders the token renewal only for the platform's token and the lease only for a lease
-// resource, and the rollout of both releases, since only the hosting plane's carries OpenBao.
+// resource, what only the hosting plane with a backup bucket renders, and the rollout of both releases, since only the
+// hosting plane's carries OpenBao.
 func addControlPlane(t *testing.T, out map[string][]byte, now time.Time) {
 	t.Helper()
 	unhosted := tokenAndLeasePlane(t, now)
@@ -170,12 +175,17 @@ func addControlPlane(t *testing.T, out map[string][]byte, now time.Time) {
 	hosting := unhosted
 	hosting.Hosting = &controlplane.Hosting{Repository: testutil.InitRepository}
 	hosting.Telemetry = components.TelemetryExport{}
+	hosting.Snapshots = components.SnapshotTarget{Bucket: "cluster-backups", Region: "nl-ams", Endpoint: "https://s3.storage.example.com",
+		LeaseResource: "storage.backup-bucket"}
 	// A hosting plane's Traefik publishes the ingress load balancer's address, so its release needs one.
 	ingress := controlplane.State{LoadBalancers: map[controlplane.Role][]controlplane.LoadBalancer{
 		controlplane.RoleIngress: {{Location: controlplane.GatewayLocation, PublicIPv4: "203.0.113.10"}}}}
 	release, err = hosting.Release(ingress)
 	require.NoError(t, err)
 	out[deployKeyCredentials] = testutil.Manifest(t, "mitstack-cluster-tokens", release.Components).Bytes
+	for _, name := range []string{talossecrets.Name, components.OpenBaoSetupName, components.SnapshotsName} {
+		out[hostingPlaneSource+"/"+name] = testutil.Manifest(t, name, release.Components).Bytes
+	}
 	addRollout(t, out, hostingRollout, release)
 }
 

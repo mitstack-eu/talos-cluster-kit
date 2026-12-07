@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"fmt"
-	"io/fs"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -174,17 +173,6 @@ func TestManifests_NoCronJobLetsARunThatNeverEndsHoldBackItsLaterRunsOrCutsARunS
 			cut = append(cut, fmt.Sprintf("%s: a %vs deadline on %q", d, deadline, schedule))
 		}
 	}
-	require.NoError(t, filepath.WalkDir(".", func(path string, _ fs.DirEntry, err error) error {
-		if err != nil || filepath.Ext(path) != ".yaml" {
-			return err
-		}
-		raw, err := os.ReadFile(path)
-		if strings.Contains(string(raw), "concurrencyPolicy: Forbid") {
-			held = append(held, path)
-		}
-		return err
-	}), "every CronJob source, since a set renders some only for inputs the rendered set leaves out")
-
 	require.NotEmpty(t, seen, "the CronJobs the kit renders")
 	assert.Empty(t, held, "a run whose pod sits on a node with no kubelet never ends, and under Forbid it holds back every later run; of %d CronJobs", len(seen))
 	assert.Empty(t, cut, "Replace ends a run still active at the next one, so a run within its deadline must end before then")

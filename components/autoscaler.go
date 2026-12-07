@@ -49,7 +49,7 @@ const (
 
 	// WorkerReadyWithin is how long a Cloud worker may go without being Ready before the cluster removes it: the
 	// autoscaler deletes a server that never registered and counts a registered worker as starting until then, and the
-	// retirer deletes the server and the Node object of a worker not Ready for longer, as no kubelet does for itself.
+	// retirer deletes the server and the Node object of a worker not Ready for longer, since no cloud controller runs.
 	WorkerReadyWithin = 15 * time.Minute
 
 	// SteadyLabel carries the server type of each worker of a steady group: an anchor takes only a worker carrying it,

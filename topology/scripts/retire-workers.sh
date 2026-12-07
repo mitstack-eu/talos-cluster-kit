@@ -25,6 +25,7 @@ set -euo pipefail
   "${ANCHOR_NAMESPACE:?holds the anchors}" "${ANCHOR_LABEL:?marks each anchor}"
 
 readonly api=https://api.hetzner.cloud/v1 group_label=hcloud/node-group burst_label=mitstack.dev/burst released=released
+removed_server=false wake=""
 
 fail() {
   echo "retire-workers: $*" >&2

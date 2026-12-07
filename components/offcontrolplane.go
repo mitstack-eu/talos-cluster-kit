@@ -2,10 +2,12 @@ package components
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"slices"
+	"sync"
 
 	"go.yaml.in/yaml/v4"
 )
@@ -24,7 +26,7 @@ func (s Set) KeepOffControlPlane() (Set, error) {
 		if i < 0 {
 			return Set{}, fmt.Errorf("the set serves no %s manifest to keep off the control plane", name)
 		}
-		out, removed, err := withoutControlPlaneToleration(served[i].Bytes)
+		out, removed, err := keptOffOnce(served[i].Bytes)
 		if err != nil {
 			return Set{}, fmt.Errorf("the %s manifest: %w", name, err)
 		}
@@ -35,6 +37,30 @@ func (s Set) KeepOffControlPlane() (Set, error) {
 	}
 	s.Served = served
 	return s, nil
+}
+
+// keptOff holds each edited manifest by the digest of the manifest it was edited from, since a cluster renders its
+// release on every reconcile and re-encoding the Argo CD manifest each time costs about a tenth of a second.
+var keptOff sync.Map
+
+type keptManifest struct {
+	bytes   []byte
+	removed int
+}
+
+// keptOffOnce is withoutControlPlaneToleration of manifest, worked out once per distinct manifest.
+func keptOffOnce(manifest []byte) ([]byte, int, error) {
+	key := sha256.Sum256(manifest)
+	if held, ok := keptOff.Load(key); ok {
+		kept := held.(keptManifest)
+		return kept.bytes, kept.removed, nil
+	}
+	out, removed, err := withoutControlPlaneToleration(manifest)
+	if err != nil {
+		return nil, 0, err
+	}
+	keptOff.Store(key, keptManifest{bytes: out, removed: removed})
+	return out, removed, nil
 }
 
 // withoutControlPlaneToleration is manifest with no pod template tolerating the control-plane taint, and how many did.

@@ -278,6 +278,44 @@ func TestManifests_EveryPodThatSelectsControlPlaneNodesToleratesTheirNoScheduleT
 	assert.Contains(t, selecting, "telemetry/mitstack-telemetry: Deployment mitstack-telemetry-cluster.spec.template.spec", "the pods that select control-plane nodes")
 }
 
+// neededBeforeTheFirstWorker is each workload a cluster whose autoscaler alone orders its workers runs before one joins:
+// the enrolment and renewal of Argo CD's repository credential, istiod, which ztunnel needs, and Argo CD, which applies
+// the release that brings the autoscaler.
+var neededBeforeTheFirstWorker = []string{"Job mitstack-enrolment", "CronJob mitstack-repository-token", "Deployment istiod",
+	"StatefulSet argocd-application-controller", "Deployment argocd-repo-server", "Deployment argocd-redis", "Job argocd-redis-secret-init",
+	"Deployment argocd-server", "Deployment argocd-applicationset-controller", "Deployment argocd-notifications-controller"}
+
+// prefersWorkers is whether spec's preferred node affinity favours a node without the control-plane label.
+func prefersWorkers(spec map[string]any) bool {
+	affinity, _ := spec["affinity"].(map[string]any)
+	nodeAffinity, _ := affinity["nodeAffinity"].(map[string]any)
+	preferred, _ := nodeAffinity["preferredDuringSchedulingIgnoredDuringExecution"].([]any)
+	return slices.ContainsFunc(preferred, func(term any) bool {
+		preference, _ := term.(map[string]any)["preference"].(map[string]any)
+		expressions, _ := preference["matchExpressions"].([]any)
+		return slices.ContainsFunc(expressions, func(e any) bool {
+			return reflect.DeepEqual(e, map[string]any{"key": controlPlaneRole, "operator": "DoesNotExist"})
+		})
+	})
+}
+
+func TestManifests_EveryPodNeededBeforeTheFirstWorkerToleratesTheControlPlaneTaintAndPrefersAWorker(t *testing.T) {
+	seen := map[string]bool{}
+
+	for _, pod := range renderedPods(t) {
+		if !slices.Contains(neededBeforeTheFirstWorker, workloadOf(pod)) {
+			continue
+		}
+		seen[workloadOf(pod)] = true
+		assert.True(t, toleratesControlPlane(pod.spec), "%s runs before a worker joins, so it must tolerate %s:NoSchedule", pod.where, controlPlaneRole)
+		assert.True(t, prefersWorkers(pod.spec), "%s must prefer a node without %s, so it leaves the control plane once a worker joins", pod.where, controlPlaneRole)
+	}
+
+	for _, workload := range neededBeforeTheFirstWorker {
+		assert.True(t, seen[workload], "%s is rendered", workload)
+	}
+}
+
 // toleratesCordon is whether spec lets the scheduler place its pod on a cordoned node.
 func toleratesCordon(spec map[string]any) bool {
 	tolerations, _ := spec["tolerations"].([]any)

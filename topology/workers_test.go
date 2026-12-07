@@ -459,12 +459,7 @@ func TestRetireWorkers_KeepsEveryDeadWorkerOfAGroupWithNoReadyWorkerAndSaysWhyOn
 	assert.Equal(t, []string{serverList, nodesRead, settle("")}, steps(t, fakes),
 		"a network split that cuts off a whole group looks like every worker of it dying, so no server or Node object of that group goes, "+
 			"though a worker of another group is Ready")
-	var why []string
-	for _, line := range strings.Split(out, "\n") {
-		if strings.Contains(line, "no worker of "+steadyGroup+" is Ready") {
-			why = append(why, line)
-		}
-	}
+	why := slices.DeleteFunc(strings.Split(out, "\n"), func(line string) bool { return !strings.Contains(line, "no worker of "+steadyGroup+" is Ready") })
 	require.Len(t, why, 1, "one line for the group, whatever its count of dead workers, in %q", out)
 	assert.Contains(t, why[0], steadyNode, "the line names each worker kept")
 	assert.Contains(t, why[0], groupmate, "the line names each worker kept")

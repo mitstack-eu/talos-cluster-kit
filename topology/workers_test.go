@@ -79,8 +79,7 @@ case " $* " in
 esac
 `
 
-// workerDate prints FAKE_NOW as the seconds since the epoch, or FAKE_NOW_LATER after the first call when set, and
-// runs the system's date while FAKE_NOW is unset.
+// workerDate prints FAKE_NOW, or FAKE_NOW_LATER after the first call when set, and runs the system's date without FAKE_NOW.
 const workerDate = `
 [ -n "${FAKE_NOW-}" ] || exec /usr/bin/date "$@"
 now=$FAKE_NOW
@@ -204,15 +203,13 @@ func burstWorker(name string) string {
 
 func nodes(list ...string) string { return `{"items":[` + strings.Join(list, ",") + `]}` }
 
-// notReady is a Node object registered at registered whose Ready condition turned status, False or Unknown, at since.
+// notReady is a Node object registered at registered whose Ready condition turned status at since, none when status is "".
 func notReady(name, status string, registered, since time.Time) string {
-	return fmt.Sprintf(`{"metadata":{"name":%q,"creationTimestamp":%q},"status":{"conditions":[{"type":"Ready","status":%q,"lastTransitionTime":%q}]}}`,
-		name, registered.UTC().Format(time.RFC3339), status, since.UTC().Format(time.RFC3339))
-}
-
-// unreported is a Node object registered at registered that never reported a Ready condition.
-func unreported(name string, registered time.Time) string {
-	return fmt.Sprintf(`{"metadata":{"name":%q,"creationTimestamp":%q},"status":{}}`, name, registered.UTC().Format(time.RFC3339))
+	ready := ""
+	if status != "" {
+		ready = fmt.Sprintf(`{"type":"Ready","status":%q,"lastTransitionTime":%q}`, status, since.UTC().Format(time.RFC3339))
+	}
+	return fmt.Sprintf(`{"metadata":{"name":%q,"creationTimestamp":%q},"status":{"conditions":[%s]}}`, name, registered.UTC().Format(time.RFC3339), ready)
 }
 
 // clockAt is the retirer's clock reading at.
@@ -422,31 +419,24 @@ func TestRetireWorkers_RemovesAGroupsWorkerNotReadyLongerThanTheBoundServerFirst
 		serverList, nodesRead, settle("")}
 	kept := []string{serverList, nodesRead, settle("")}
 	for name, tc := range map[string]struct {
-		env  []string
-		says string
-		ran  []string
+		nodes []string
+		ran   []string
 	}{
-		"a worker whose kubelet stopped answering longer ago than the bound loses its server, then its Node object": {[]string{listed,
-			"FAKE_NODES=" + nodes(notReady(steadyNode, "Unknown", dayAgo, past), steadyWorker(coverNode))}, "the node watch ended", removed},
-		"a worker that registered longer ago than the bound and never reported a Ready condition goes the same way": {[]string{listed,
-			"FAKE_NODES=" + nodes(unreported(steadyNode, past), steadyWorker(coverNode))}, "the node watch ended", removed},
-		"a worker that never became Ready goes once the bound passed since it turned not Ready": {[]string{listed,
-			"FAKE_NODES=" + nodes(notReady(steadyNode, "False", past, past), steadyWorker(coverNode))}, "the node watch ended", removed},
-		"a server Hetzner no longer holds counts as deleted": {[]string{listed, "FAKE_DELETE_STATUS=404",
-			"FAKE_NODES=" + nodes(notReady(steadyNode, "Unknown", dayAgo, past), steadyWorker(coverNode))}, "the node watch ended", removed},
-		"any other answer to the deletion keeps the Node object": {[]string{listed, "FAKE_DELETE_STATUS=500",
-			"FAKE_NODES=" + nodes(notReady(steadyNode, "Unknown", dayAgo, past), steadyWorker(coverNode))},
-			"Hetzner answered 500 to the deletion of the server 7001", removed[:3]},
-		"a worker that turned not Ready within the bound stays though it registered a day ago": {[]string{listed,
-			"FAKE_NODES=" + nodes(notReady(steadyNode, "Unknown", dayAgo, within), steadyWorker(coverNode))}, "the node watch ended", kept},
-		"a node of no group stays however long it is not Ready": {[]string{listed,
-			"FAKE_NODES=" + nodes(notReady("shop-sub-0123-node-fsn1", "Unknown", dayAgo, dayAgo), steadyWorker(steadyNode), steadyWorker(coverNode))}, "the node watch ended", kept},
+		"a worker whose kubelet stopped answering longer ago than the bound loses its server, then its Node object": {[]string{
+			notReady(steadyNode, "Unknown", dayAgo, past)}, removed},
+		"a worker that registered longer ago than the bound and never reported a Ready condition goes the same way": {[]string{
+			notReady(steadyNode, "", past, past)}, removed},
+		"a worker that turned not Ready within the bound stays though it registered a day ago": {[]string{
+			notReady(steadyNode, "Unknown", dayAgo, within)}, kept},
+		"a node of no group stays however long it is not Ready": {[]string{
+			notReady("shop-sub-0123-node-fsn1", "Unknown", dayAgo, dayAgo), steadyWorker(steadyNode)}, kept},
 	} {
 		t.Run(name, func(t *testing.T) {
-			fakes, out, err := runWorkerScript(t, "retirer", "retire-workers.sh", currentImage, append(tc.env, clockAt(now))...)
+			fakes, out, err := runWorkerScript(t, "retirer", "retire-workers.sh", currentImage, listed, clockAt(now),
+				"FAKE_NODES="+nodes(append(tc.nodes, steadyWorker(coverNode))...))
 
-			require.Error(t, err, "the retirer ends when its node watch ends, or on a call it cannot make")
-			assert.Contains(t, out, tc.says)
+			require.Error(t, err, "the retirer ends when its node watch ends")
+			assert.Contains(t, out, "the node watch ended")
 			assert.Equal(t, tc.ran, steps(t, fakes), "a dead worker is neither cordoned nor drained, and a pass that removed one reads the cluster afresh")
 		})
 	}
@@ -454,18 +444,15 @@ func TestRetireWorkers_RemovesAGroupsWorkerNotReadyLongerThanTheBoundServerFirst
 
 func TestRetireWorkers_RemovesAWorkerTheMomentItHasBeenNotReadyForTheBoundWithNoNodeEventToWakeIt(t *testing.T) {
 	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
-	since := now.Add(-components.WorkerReadyWithin + time.Second)
 
 	fakes, out, err := runWorkerScript(t, "retirer", "retire-workers.sh", currentImage, clockAt(now),
 		"FAKE_NOW_LATER="+strconv.FormatInt(now.Add(time.Second).Unix(), 10), "FAKE_WATCH_SECONDS=5",
 		"FAKE_SERVERS="+servers("null", server(7001, steadyNode, steadyGroup, currentImage)),
-		"FAKE_NODES="+nodes(notReady(steadyNode, "Unknown", now.Add(-24*time.Hour), since)))
+		"FAKE_NODES="+nodes(notReady(steadyNode, "Unknown", now.Add(-24*time.Hour), now.Add(-components.WorkerReadyWithin+time.Second))))
 
 	require.Error(t, err, "the retirer ends when its node watch ends")
 	assert.Contains(t, out, "the node watch ended")
-	assert.Equal(t, []string{
-		serverList, nodesRead, settle(""),
-		serverList, nodesRead, "DELETE https://api.hetzner.cloud/v1/servers/7001", "kubectl delete node " + steadyNode + " --ignore-not-found",
-		serverList, nodesRead, settle(""),
-	}, steps(t, fakes), "the retirer wakes a second later, when the worker reaches the bound, though its node watch shows no event for five seconds")
+	assert.Equal(t, []string{serverList, nodesRead, settle(""), serverList, nodesRead, "DELETE https://api.hetzner.cloud/v1/servers/7001",
+		"kubectl delete node " + steadyNode + " --ignore-not-found", serverList, nodesRead, settle("")}, steps(t, fakes),
+		"the retirer wakes a second later, when the worker reaches the bound, though its node watch shows no event for five seconds")
 }

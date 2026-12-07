@@ -13,7 +13,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.yaml.in/yaml/v4"
 
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
@@ -102,15 +101,7 @@ func TestCI_KyvernoBackgroundControllerImageJobBuildsAndScansTheImageOnEveryEven
 
 // The gateway copies the image into a cluster's mirror with no credential, so each release proves the pull works.
 func TestCI_ReleasePushesTheKyvernoBackgroundControllerImageOnlyWhileItsTagIsMissingOrUnsignedAndPullsItWithNoLogin(t *testing.T) {
-	raw, err := os.ReadFile(".github/workflows/ci.yml")
-	require.NoError(t, err)
-	var ci struct {
-		Jobs map[string]struct {
-			Needs []string          `yaml:"needs"`
-			Env   map[string]string `yaml:"env"`
-		} `yaml:"jobs"`
-	}
-	require.NoError(t, yaml.Unmarshal(raw, &ci))
+	release := ciJobs(t)["release"]
 	steps := ciJobSteps(t, "release")
 	find := func(s string) int {
 		return slices.IndexFunc(steps, func(st ciStep) bool { return strings.Contains(st.Run, s) })
@@ -119,8 +110,8 @@ func TestCI_ReleasePushesTheKyvernoBackgroundControllerImageOnlyWhileItsTagIsMis
 	require.True(t, probe >= 0 && push >= 0 && pull >= 0, "the release job probes the tag, pushes the image and pulls it")
 	identity := `--certificate-identity "$KIT_CI_IDENTITY"`
 
-	assert.Contains(t, ci.Jobs["release"].Needs, "kyverno-background-controller-image", "a release runs only once the image's build and scan pass")
-	assert.Equal(t, kitCIIdentity, ci.Jobs["release"].Env["KIT_CI_IDENTITY"], "signatures verify against the kit's own CI on main")
+	assert.Contains(t, release.Needs, "kyverno-background-controller-image", "a release runs only once the image's build and scan pass")
+	assert.Equal(t, kitCIIdentity, release.Env["KIT_CI_IDENTITY"], "signatures verify against the kit's own CI on main")
 	assert.Equal(t, "steps.version.outputs.release == 'true'", steps[probe].If, "each kit release probes the tag")
 	assert.Contains(t, steps[probe].Run, "(HTTP 404)", "only a missing package reads as a missing tag, and any other failed probe fails the release")
 	assert.Contains(t, steps[probe].Run, identity, "a tag whose signature does not verify reads as missing, so a re-run signs it")

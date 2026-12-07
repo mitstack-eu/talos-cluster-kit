@@ -33,16 +33,7 @@ type ciStep struct {
 }
 
 func TestCI_TestJobFailsAPullRequestThatAddsAFixedSleepOrAPollingIntervalAgainstItsBaseCommit(t *testing.T) {
-	raw, err := os.ReadFile(".github/workflows/ci.yml")
-	require.NoError(t, err)
-	var ci struct {
-		Jobs map[string]struct {
-			Steps []ciStep `yaml:"steps"`
-		} `yaml:"jobs"`
-	}
-	require.NoError(t, yaml.Unmarshal(raw, &ci))
-	steps := ci.Jobs["test"].Steps
-	require.NotEmpty(t, steps, "the CI workflow has a test job")
+	steps := ciJobSteps(t, "test")
 
 	at := slices.IndexFunc(steps, func(s ciStep) bool { return s.Run == pollingCheckRun })
 
@@ -57,17 +48,7 @@ func TestCI_TestJobFailsAPullRequestThatAddsAFixedSleepOrAPollingIntervalAgainst
 
 // GitHub's hosted runners are free for a public repository, so every job of the kit's own CI runs on one.
 func TestCI_EveryJobRunsOnGitHubsHostedUbuntuRunner(t *testing.T) {
-	raw, err := os.ReadFile(".github/workflows/ci.yml")
-	require.NoError(t, err)
-	var ci struct {
-		Jobs map[string]struct {
-			RunsOn any `yaml:"runs-on"`
-		} `yaml:"jobs"`
-	}
-	require.NoError(t, yaml.Unmarshal(raw, &ci))
-	require.NotEmpty(t, ci.Jobs, "the CI workflow has jobs")
-
-	for name, job := range ci.Jobs {
+	for name, job := range ciJobs(t) {
 		assert.Equal(t, "ubuntu-latest", job.RunsOn, "the %s job runs on GitHub's hosted ubuntu-latest", name)
 	}
 }
@@ -108,16 +89,8 @@ func TestCI_ComponentsJobJudgesTheSignaturePolicyReachingOnlyTheHostsItsEgressLi
 		hosts  = "sed -n 's/^ *- matchName: //p' " + tests + "/egress.yaml"
 		system = "kyverno apply " + tests + "/policy.yaml --resource " + tests + "/system.yaml"
 	)
-	raw, err := os.ReadFile(".github/workflows/ci.yml")
-	require.NoError(t, err)
-	var ci struct {
-		Jobs map[string]struct {
-			Steps []ciStep `yaml:"steps"`
-		} `yaml:"jobs"`
-	}
-	require.NoError(t, yaml.Unmarshal(raw, &ci))
 	var admitted, unreachable, systemPods int
-	for _, step := range ci.Jobs["components"].Steps {
+	for _, step := range ciJobSteps(t, "components") {
 		behindTheProxy := strings.Contains(step.Run, proxy) && strings.Contains(step.Run, hosts) && strings.Contains(step.Run, `NO_PROXY="$hosts"`)
 		switch {
 		case behindTheProxy && strings.Contains(step.Run, "grep -v sigstore") && strings.Contains(step.Run, "kyverno test "+tests+" -f sigstore-unreachable.yaml"):
@@ -136,15 +109,7 @@ func TestCI_ComponentsJobJudgesTheSignaturePolicyReachingOnlyTheHostsItsEgressLi
 
 func TestCI_ToolsImageJobShipsAContainerLogLineThroughThePinnedCollector(t *testing.T) {
 	const run = "TOOLS_IMAGE=talos-tools:ci go test -tags apiserver,collector -count=1 -run '^TestCollector_' ."
-	raw, err := os.ReadFile(".github/workflows/ci.yml")
-	require.NoError(t, err)
-	var ci struct {
-		Jobs map[string]struct {
-			Steps []ciStep `yaml:"steps"`
-		} `yaml:"jobs"`
-	}
-	require.NoError(t, yaml.Unmarshal(raw, &ci))
-	steps := ci.Jobs["tools-image"].Steps
+	steps := ciJobSteps(t, "tools-image")
 
 	at := slices.IndexFunc(steps, func(s ciStep) bool { return s.Run == run })
 
@@ -155,21 +120,10 @@ func TestCI_ToolsImageJobShipsAContainerLogLineThroughThePinnedCollector(t *test
 
 // The record delivery job runs only on a push to main, so a pin that moved or stopped naming a release fails here first.
 func TestCI_RunsEachBoardCommandFromPlainDeliveryAtAReleaseTag(t *testing.T) {
-	raw, err := os.ReadFile(".github/workflows/ci.yml")
-	require.NoError(t, err)
-	var ci struct {
-		Jobs map[string]struct {
-			Steps []struct {
-				Run string `yaml:"run"`
-			} `yaml:"steps"`
-		} `yaml:"jobs"`
-	}
-	require.NoError(t, yaml.Unmarshal(raw, &ci))
-
 	for job, command := range map[string]string{"pr-key-gate": "pr-keys", "record-delivery": "board-delivery"} {
 		pinned := regexp.MustCompile(`^go run github\.com/mitstack-eu/plain-delivery/cmd/` + command + `@v\d+\.\d+\.\d+ `)
 		runs := 0
-		for _, step := range ci.Jobs[job].Steps {
+		for _, step := range ciJobSteps(t, job) {
 			if pinned.MatchString(step.Run) {
 				runs++
 			}
@@ -178,18 +132,30 @@ func TestCI_RunsEachBoardCommandFromPlainDeliveryAtAReleaseTag(t *testing.T) {
 	}
 }
 
-func ciJobSteps(t *testing.T, job string) []ciStep {
+type ciJob struct {
+	RunsOn any               `yaml:"runs-on"`
+	Needs  []string          `yaml:"needs"`
+	Env    map[string]string `yaml:"env"`
+	Steps  []ciStep          `yaml:"steps"`
+}
+
+func ciJobs(t *testing.T) map[string]ciJob {
 	t.Helper()
 	raw, err := os.ReadFile(".github/workflows/ci.yml")
 	require.NoError(t, err)
 	var ci struct {
-		Jobs map[string]struct {
-			Steps []ciStep `yaml:"steps"`
-		} `yaml:"jobs"`
+		Jobs map[string]ciJob `yaml:"jobs"`
 	}
 	require.NoError(t, yaml.Unmarshal(raw, &ci))
-	require.NotEmpty(t, ci.Jobs[job].Steps, "the CI workflow has a %s job", job)
-	return ci.Jobs[job].Steps
+	require.NotEmpty(t, ci.Jobs, "the CI workflow has jobs")
+	return ci.Jobs
+}
+
+func ciJobSteps(t *testing.T, job string) []ciStep {
+	t.Helper()
+	steps := ciJobs(t)[job].Steps
+	require.NotEmpty(t, steps, "the CI workflow has a %s job", job)
+	return steps
 }
 
 // The root's go test never reaches a nested module, so the test job vets and tests the operator module from its own directory.

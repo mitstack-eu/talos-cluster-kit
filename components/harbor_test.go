@@ -851,7 +851,8 @@ func TestHarbor_AListedRepositoryReachesOnlyOpenBaosLoginCredsAndRevokePathsAtHa
 	assert.Equal(t, map[string]any{"traefik.ingress.kubernetes.io/service.serversscheme": "https",
 		"traefik.ingress.kubernetes.io/service.serverstransport": "openbao-" + components.OpenBaoPublicName + "@kubernetescrd"},
 		testutil.Field(t, service, "metadata", "annotations"))
-	assert.Contains(t, testutil.Field(t, testutil.Named(t, openBao, "Certificate", "openbao-tls"), "spec", "dnsNames"),
+	tls := testutil.Documents(t, testutil.Manifest(t, "mitstack-hosting-tls", components.HostingServed().Served).Bytes)
+	assert.Contains(t, testutil.Field(t, testutil.Named(t, tls, "Certificate", "openbao-tls"), "spec", "dnsNames"),
 		testutil.Field(t, transport, "spec", "serverName"), "Traefik checks OpenBao's certificate for a name it carries")
 	assert.Equal(t, []any{map[string]any{"configMap": "openbao-ca"}}, testutil.Field(t, transport, "spec", "rootCAs"))
 	assert.ElementsMatch(t, []string{"ingress with traefik on " + mesh, "ingress with the engine account Job on " + mesh,

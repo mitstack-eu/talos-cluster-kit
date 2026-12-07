@@ -284,7 +284,14 @@ func TestSetup_ADroppedRepositoryLosesItsRolesAndAnEmptiedListOrHarborSwitchedOf
 
 			require.NoError(t, err, out)
 			assertSetUpWithTheSetupTokenAlone(t, f.callsSoFar()[before:])
-			assert.Equal(t, tc.stored, slices.Sorted(maps.Keys(f.stored)), "the login's and the engine's paths left")
+			var left []string
+			for path := range f.stored {
+				if storedPath(path) || path == "sys/auth/jwt" || path == "sys/mounts/harbor" {
+					left = append(left, path)
+				}
+			}
+			slices.Sort(left)
+			assert.Equal(t, tc.stored, left, "the login's and the engine's paths left")
 			policies, roles := f.state()
 			var harborPolicies []string
 			for name := range policies {

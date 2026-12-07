@@ -588,10 +588,20 @@ func TestInit_CommitsTheKeysAsPGPMessagesBeforeAnyRequestCarriesTheRootTokenThen
 }
 
 // setupPolicyBody grants the setup Job's token the writes of policies and roles and the read of the auth methods'
-// list, whose Kubernetes entry carries the accessor that the app policies name, and nothing else.
+// list, whose Kubernetes entry carries the accessor that the app policies name, then GitHub's login, the Harbor
+// engine's catalog entry and mount, and each pushing repository's login and robot roles, and nothing else.
 const setupPolicyBody = `{"policy":"path \"sys/policies/acl/*\" {\n  capabilities = [\"create\", \"update\", \"delete\"]\n}\n` +
 	`path \"auth/kubernetes/role/*\" {\n  capabilities = [\"create\", \"update\", \"delete\"]\n}\n` +
-	`path \"sys/auth\" {\n  capabilities = [\"read\"]\n}\n"}`
+	`path \"sys/auth\" {\n  capabilities = [\"read\"]\n}\n` +
+	`path \"sys/auth/jwt\" {\n  capabilities = [\"create\", \"update\", \"delete\", \"sudo\"]\n}\n` +
+	`path \"auth/jwt/config\" {\n  capabilities = [\"create\", \"update\"]\n}\n` +
+	`path \"auth/jwt/role/*\" {\n  capabilities = [\"create\", \"update\", \"delete\", \"list\"]\n}\n` +
+	`path \"sys/plugins/catalog/secret/vault-plugin-secrets-harbor\" {\n  capabilities = [\"create\", \"update\", \"delete\", \"sudo\"]\n}\n` +
+	`path \"sys/plugins/reload/backend\" {\n  capabilities = [\"update\", \"sudo\"]\n}\n` +
+	`path \"sys/mounts\" {\n  capabilities = [\"read\"]\n}\n` +
+	`path \"sys/mounts/harbor\" {\n  capabilities = [\"create\", \"update\", \"delete\"]\n}\n` +
+	`path \"sys/mounts/harbor/tune\" {\n  capabilities = [\"update\"]\n}\n` +
+	`path \"harbor/roles/*\" {\n  capabilities = [\"create\", \"update\", \"delete\"]\n}\n"}`
 
 // setupRoleBody binds the setup Job's service account in its namespace to the setup policy.
 const setupRoleBody = `{"bound_service_account_names":["mitstack-openbao-setup"],"bound_service_account_namespaces":["mitstack-node"],` +

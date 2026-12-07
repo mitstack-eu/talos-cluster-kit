@@ -64,7 +64,7 @@ metadata:
     mitstack.dev/subscription: {{ .Subscription }}
 spec:
   schedule: "@hourly"
-  concurrencyPolicy: Forbid
+  concurrencyPolicy: Replace
   successfulJobsHistoryLimit: 1
   failedJobsHistoryLimit: 3
   jobTemplate:

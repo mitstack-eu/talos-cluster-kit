@@ -148,7 +148,7 @@ metadata:
   namespace: {{ .Namespace }}
 spec:
   schedule: "*/15 * * * *"
-  concurrencyPolicy: Forbid
+  concurrencyPolicy: Replace
   successfulJobsHistoryLimit: 1
   failedJobsHistoryLimit: 3
   jobTemplate:
@@ -255,7 +255,7 @@ metadata:
   namespace: {{ .Namespace }}
 spec:
   schedule: "*/15 * * * *"
-  concurrencyPolicy: Forbid
+  concurrencyPolicy: Replace
   successfulJobsHistoryLimit: 1
   failedJobsHistoryLimit: 3
   jobTemplate:

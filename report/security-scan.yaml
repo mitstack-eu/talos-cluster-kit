@@ -138,7 +138,7 @@ metadata:
   namespace: {{ .Namespace }}
 spec:
   schedule: "17 3 * * *"
-  concurrencyPolicy: Forbid
+  concurrencyPolicy: Replace
   successfulJobsHistoryLimit: 1
   failedJobsHistoryLimit: 3
   jobTemplate:

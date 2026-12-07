@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.yaml.in/yaml/v4"
 
@@ -45,6 +46,11 @@ const (
 
 	// AutoscalerDrainTimeout bounds the retirer's drain of a worker no job runs on, which a disruption budget may hold.
 	AutoscalerDrainTimeout = "15m"
+
+	// WorkerReadyWithin is how long a Cloud worker may go without being Ready before the cluster removes it: the
+	// autoscaler deletes a server that never registered and counts a registered worker as starting until then, and the
+	// retirer deletes the server and the Node object of a worker not Ready for longer, as no kubelet does for itself.
+	WorkerReadyWithin = 15 * time.Minute
 
 	// SteadyLabel carries the server type of each worker of a steady group: an anchor takes only a worker carrying it,
 	// and the autoscaler balances the steady groups of one type over their locations by it.
@@ -356,6 +362,8 @@ func (in AutoscalerInputs) documents(toolsImage string) ([]byte, error) {
 		"--max-nodes-total="+strconv.Itoa(in.Pool.Max+in.OtherNodes),
 		"--scale-down-unneeded-time="+strconv.Itoa(in.Pool.IdleMinutes)+"m",
 		"--startup-taint="+AutoscalerStartupTaint,
+		"--max-node-provision-time="+WorkerReadyWithin.String(),
+		"--max-node-startup-time="+WorkerReadyWithin.String(),
 	)
 	workerImage := ""
 	if in.WorkerImage > 0 {
@@ -414,6 +422,7 @@ func (in AutoscalerInputs) documents(toolsImage string) ([]byte, error) {
 				{"name": "NODE_GROUPS", "value": strings.Join(pairs, " ")},
 				{"name": "DRAIN_TIMEOUT", "value": AutoscalerDrainTimeout},
 				{"name": "STEADY_MIN", "value": strconv.Itoa(in.Pool.Min)},
+				{"name": "READY_WITHIN_SECONDS", "value": strconv.Itoa(int(WorkerReadyWithin / time.Second))},
 				{"name": "ANCHOR_NAMESPACE", "value": SteadyAnchorNamespace},
 				{"name": "ANCHOR_LABEL", "value": SteadyAnchorLabel},
 			},

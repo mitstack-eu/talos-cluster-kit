@@ -5,19 +5,23 @@
 # first releases its anchor in ANCHOR_NAMESPACE, relabelling ANCHOR_LABEL so the anchor's Deployment orders a
 # replacement worker, and is cordoned and drained only while STEADY_MIN other Cloud workers without the burst label are
 # Ready, schedulable and untainted; otherwise it stays, uncordoned, until a node event shows more. Each run deletes the
-# released anchors on every worker but the one it retires. It also deletes the Node object of a group's worker whose
-# server is gone once that node reads not Ready. It runs again on every node event, and a failed read, drain or
-# deletion ends the run, so the Deployment starts it again and the next run picks up where this one stopped.
+# released anchors on every worker but the one it retires. Before any of that, it removes each group's worker that is
+# not Ready: the Node object at once when its server is gone, and otherwise its server and then its Node object once it
+# has not been Ready for READY_WITHIN_SECONDS, with no cordon or drain, since no kubelet runs its pods. It runs again on
+# every node event and when such a worker reaches that bound, and a failed read, drain or deletion ends the run, so the
+# Deployment starts it again and the next run picks up where this one stopped.
 # Usage: HCLOUD_TOKEN=<token> WORKER_IMAGE=<snapshot ID, or empty> SERVER_SELECTOR=<label>=<value>,... \
 #   NODE_GROUPS="<group>=<zone>=<steady|burst>=<server type> ..." DRAIN_TIMEOUT=<duration> STEADY_MIN=<count> \
-#   ANCHOR_NAMESPACE=<namespace> ANCHOR_LABEL=<label key> retire-workers.sh
+#   READY_WITHIN_SECONDS=<seconds> ANCHOR_NAMESPACE=<namespace> ANCHOR_LABEL=<label key> retire-workers.sh
 # It exists because an Update that brings a new worker image would otherwise wait on every old worker's jobs, which
-# can outlast the time the platform gives a subscription to settle; here the replacement runs on after it settles.
+# can outlast the time the platform gives a subscription to settle, and because a pool runs no cloud controller that
+# would remove a lost worker, whose Node object would otherwise hold its pods and halt the autoscaler.
 set -euo pipefail
 
 : "${HCLOUD_TOKEN:?is the token the autoscaler orders servers with}" "${WORKER_IMAGE?names the current worker image, empty while none stands}" \
   "${SERVER_SELECTOR:?selects every Cloud worker of the cluster}" "${NODE_GROUPS:?names each group the autoscaler keeps}" \
   "${DRAIN_TIMEOUT:?bounds a drain}" "${STEADY_MIN:?counts the steady workers the pool keeps}" \
+  "${READY_WITHIN_SECONDS:?bounds how long a worker may go without being Ready}" \
   "${ANCHOR_NAMESPACE:?holds the anchors}" "${ANCHOR_LABEL:?marks each anchor}"
 
 readonly api=https://api.hetzner.cloud/v1 group_label=hcloud/node-group burst_label=mitstack.dev/burst released=released
@@ -147,35 +151,71 @@ retire() {
   fi
   kubectl drain "$node" --ignore-daemonsets --delete-emptydir-data --force --timeout="$DRAIN_TIMEOUT" >/dev/null ||
     fail "cannot drain $node, so its server stays until the next start"
-  status=$(hetzner --output /dev/null --write-out '%{http_code}' --request DELETE "$api/servers/$id") ||
-    fail "cannot reach Hetzner to delete the server $id of $node"
-  case "$status" in
-    2??|404) ;;
-    *) fail "Hetzner answered $status to the deletion of the server $id of $node" ;;
-  esac
-  kubectl delete node "$node" --ignore-not-found >/dev/null || fail "cannot delete the Node object of $node"
+  remove "$id" "$node"
   echo "retire-workers: retired $node"
 }
 
-# pass deletes the Node object of each group's worker whose server is gone, then retires the first worker by name the
-# autoscaler does not keep, and fails when none is left to retire or the first must stay.
-pass() {
-  local servers nodes groups stale node pick=""
-  servers=$(list_servers) || exit 1
-  nodes=$(kubectl get nodes --output json) || fail "cannot read the cluster's nodes"
-  groups=$(groups_json) || fail "cannot read the groups NODE_GROUPS lists"
-  stale=$(jq -r --argjson servers "$servers" --argjson groups "$groups" '
-      ([$servers.servers[].name]) as $named
+# remove <id> <node> deletes node's server, which Hetzner may already have let go, and then its Node object.
+remove() {
+  local status
+  status=$(hetzner --output /dev/null --write-out '%{http_code}' --request DELETE "$api/servers/$1") ||
+    fail "cannot reach Hetzner to delete the server $1 of $2"
+  case "$status" in
+    2??|404) ;;
+    *) fail "Hetzner answered $status to the deletion of the server $1 of $2" ;;
+  esac
+  kubectl delete node "$2" --ignore-not-found >/dev/null || fail "cannot delete the Node object of $2"
+}
+
+# lost <nodes> <servers> <groups> <now> prints a line for each group's worker that is not Ready: "gone <node>" when its
+# server is gone, "dead <node> <id>" once it has not been Ready for READY_WITHIN_SECONDS, from its Ready condition's
+# last change or, with none, its registration, and "wait <node> <seconds>" for the time it has left until then.
+lost() {
+  jq -r --argjson servers "$2" --argjson groups "$3" --argjson now "$4" --argjson within "$READY_WITHIN_SECONDS" '
+      ([$servers.servers[] | {key: .name, value: .id}] | from_entries) as $ids
       | .items[]
       | .metadata.name as $n
       | select(any($groups[]; . as $g | $n | startswith($g + "-") and (ltrimstr($g + "-") | test("^[0-9a-f]+$"))))
-      | select(($named | index($n)) == null)
-      | select(any(.status.conditions[]?; .type == "Ready" and .status == "True") | not)
-      | $n' <<<"$nodes") || fail "cannot read the cluster's nodes"
-  for node in $stale; do
-    kubectl delete node "$node" --ignore-not-found >/dev/null || fail "cannot delete the Node object of $node"
-    echo "retire-workers: deleted the Node object of $node, whose server is gone"
-  done
+      | ([.status.conditions[]? | select(.type == "Ready")] | first) as $ready
+      | select(($ready.status // "") != "True")
+      | if $ids[$n] == null then "gone \($n)"
+        else (($ready.lastTransitionTime // .metadata.creationTimestamp) | fromdateiso8601) as $since
+        | if $now - $since >= $within then "dead \($n) \($ids[$n])" else "wait \($n) \($since + $within - $now)" end
+        end' <<<"$1"
+}
+
+# remove_lost <nodes> <servers> <groups> removes each worker lost lists as gone or dead, sets removed_server when it
+# deleted a server, and sets wake to the seconds until the next waiting worker turns dead, or empty when none waits.
+remove_lost() {
+  local now lines kind node rest
+  removed_server=false wake=""
+  now=$(date +%s) || fail "cannot read the clock"
+  lines=$(lost "$1" "$2" "$3" "$now") || fail "cannot read which workers are not Ready"
+  while read -r kind node rest; do
+    case "$kind" in
+      gone)
+        kubectl delete node "$node" --ignore-not-found >/dev/null || fail "cannot delete the Node object of $node"
+        echo "retire-workers: deleted the Node object of $node, whose server is gone" ;;
+      dead)
+        remove "$rest" "$node"
+        removed_server=true
+        echo "retire-workers: removed $node, not Ready for ${READY_WITHIN_SECONDS} seconds" ;;
+      wait)
+        if [ -z "$wake" ] || [ "$rest" -lt "$wake" ]; then wake=$rest; fi ;;
+    esac
+  done <<<"$lines"
+}
+
+# pass removes the lost workers, then retires the first worker by name the autoscaler does not keep, and fails when
+# none is left to retire or the first must stay; a pass that deleted a lost worker's server ends there, so the next
+# reads the cluster afresh.
+pass() {
+  local servers nodes groups pick=""
+  servers=$(list_servers) || exit 1
+  nodes=$(kubectl get nodes --output json) || fail "cannot read the cluster's nodes"
+  groups=$(groups_json) || fail "cannot read the groups NODE_GROUPS lists"
+  remove_lost "$nodes" "$servers" "$groups"
+  [ "$removed_server" = false ] || return 0
   if [ -n "$WORKER_IMAGE" ]; then
     pick=$(jq -r --argjson image "$WORKER_IMAGE" --argjson groups "$groups" --arg key "$group_label" '
         [.servers[] | select((.image.id // 0) != $image or ((.labels[$key] // "") as $g | $groups | index($g)) == null)]
@@ -186,8 +226,17 @@ pass() {
   retire "${pick%% *}" "${pick#* }" "$nodes" "$servers"
 }
 
+# await waits for the next node event, or until the next waiting worker turns dead, since a lost kubelet sends none.
+await() {
+  local timeout=() status=0
+  [ -z "$wake" ] || timeout=(-t "$wake")
+  read -r "${timeout[@]}" -u "$node_events" _ || status=$?
+  # read exits above 128 when its timeout passes, and 1 when the watch ends.
+  [ "$status" -eq 0 ] || [ "$status" -gt 128 ] || fail "the node watch ended"
+}
+
 exec {node_events}< <(kubectl get nodes --watch-only --output name)
 while :; do
   while pass; do :; done
-  read -r -u "$node_events" _ || fail "the node watch ended"
+  await
 done

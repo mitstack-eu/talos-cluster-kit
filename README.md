@@ -7357,9 +7357,21 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
    in no group, as a pool member from before the switch is. Retiring cordons
    the node and waits until no Job or runner pod runs on it. It then drains
    the node within 15 minutes, deletes its server, and deletes its Node
-   object. It also deletes the Node object of a group's node whose server is
-   gone, once that node reads not Ready. It wakes on each change to the
-   nodes, so it reads Hetzner only when the cluster changes.
+   object.
+   Before it retires anything, the retirer removes each worker of a group
+   whose node does not read Ready, since no cloud controller manager runs to
+   do it. When the worker's server is gone, it deletes the Node object at
+   once. When the server still exists, it waits until the node has gone
+   without being Ready for `components.WorkerReadyWithin`, 15 minutes,
+   counted from the node's last change of its Ready condition, or from its
+   registration when it never reported one. It then deletes the server and
+   then the Node object, with no cordon or drain, since no kubelet runs to
+   stop the node's pods. Once the Node object is gone, the controller
+   manager's pod garbage collector deletes the pods bound to it, so a Job
+   whose pod was stuck there ends.
+   The retirer wakes on each change to the nodes, and also when the next
+   such worker reaches that bound, since a node whose kubelet is gone
+   reports no change. It reads Hetzner only then.
 7. The retirer treats a worker as steady unless its node or its server
    carries the burst label, so a worker from before the steady label
    existed counts as steady too. Before it retires a steady worker, the
@@ -7396,7 +7408,10 @@ to a Node object by it. A worker's kubelet sets none: the shared snapshot
 cannot name the server, and no cloud controller manager runs. A server whose
 Node object has no provider ID stays "unregistered" in the autoscaler's status
 ConfigMap, `kube-system/cluster-autoscaler-status`, and the autoscaler deletes
-it once `--max-node-provision-time`, 15 minutes by default, has passed.
+it once `--max-node-provision-time` has passed. The kit sets that flag and
+`--max-node-startup-time` from `components.WorkerReadyWithin`, the same bound
+the retirer uses, so the autoscaler counts a registered worker as still
+starting for no longer than the retirer waits before it removes it.
 
 ### How the token reaches the cluster
 
@@ -7574,6 +7589,36 @@ otherwise acts on the pool only in these cases:
    the cluster's labels, so no server the autoscaler orders outlives the
    cluster. It does so for every cluster, the switch on or off, because a
    cluster may still run the autoscaler of its last release.
+
+## Why a scheduled run stuck on a lost node holds back no later run
+
+Every CronJob the kit renders sets `concurrencyPolicy: Replace`, so when a
+run is due while the last one is still active, Kubernetes deletes the last
+one's Job and starts the new run. Under `Forbid` it would skip the new run
+instead, for as long as the last one stays active.
+
+A run can stay active for good. When its pod is bound to a node whose
+kubelet is gone, nothing ends that pod. Once the Job passes its
+`activeDeadlineSeconds`, Kubernetes marks it `FailureTarget` but waits for
+its pods to stop before it marks it `Failed`, and the pod never stops. The
+CronJob therefore counts that Job as active, and under `Forbid` it never
+runs again. The retirer removes such a node in the end, as
+[How the cluster autoscaler scales a Cloud pool](#how-the-cluster-autoscaler-scales-a-cloud-pool)
+describes, but a cluster without the autoscaler has no retirer, and
+`Replace` does not wait for one.
+
+A CronJob that sets a deadline keeps it shorter than the shortest gap
+between two of its runs, so `Replace` only ever cuts a run that is stuck.
+`TestManifests_NoCronJobLetsARunThatNeverEndsHoldBackItsLaterRunsOrCutsARunShortOfItsOwnDeadline`
+checks both rules on every CronJob the kit renders, and
+`TestAPIServer_ARunOfTheOutsideProbeStuckOnANodeWithNoKubeletHoldsBackNoLaterRun`
+shows a later run starting against the pinned controller manager.
+
+| Source | What it says |
+|---|---|
+| [Kubernetes: CronJob concurrency policy](https://kubernetes.io/docs/concepts/workloads/controllers/cron-jobs/#concurrency-policy) | `Forbid` skips a new run while the previous one has not finished, and `Replace` replaces the running Job with the new one |
+| [Kubernetes: termination of Job pods](https://kubernetes.io/docs/concepts/workloads/controllers/job/#termination-of-job-pods) | A Job that fails gets the `FailureTarget` condition first, and the `Failed` condition only once all of its pods have terminated |
+| [Kubernetes: garbage collection of Pods](https://kubernetes.io/docs/concepts/workloads/pods/pod-termination/#pod-garbage-collection) | The pod garbage collector cleans up an orphan pod, one bound to a node that no longer exists |
 
 ## How a release is versioned
 

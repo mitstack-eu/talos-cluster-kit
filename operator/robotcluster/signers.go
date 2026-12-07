@@ -22,9 +22,13 @@ func (k *Cluster) readSigners(d contract.Desired) ([]components.Signer, error) {
 	if raw == "" {
 		return nil, nil
 	}
-	harborHost, err := k.harborHost(d)
+	harbor, unbound, err := k.harborFor(d)
 	if err != nil {
 		return nil, err
+	}
+	harborHost := ""
+	if harbor != nil {
+		harborHost = harbor.Host
 	}
 	var signers []components.Signer
 	for _, entry := range strings.Split(raw, ",") {
@@ -35,6 +39,9 @@ func (k *Cluster) readSigners(d contract.Desired) ([]components.Signer, error) {
 		signers = append(signers, s)
 	}
 	if _, err := components.SignaturePolicy(signers, harborHost); err != nil {
+		if unbound != "" {
+			err = fmt.Errorf("%w; Harbor runs, and its registry is listed, only once the %q requirement binds its bucket", err, unbound)
+		}
 		return nil, refuseSigners(raw, err)
 	}
 	if err := pullSecretsNeedHosting(signers, HostsPlatform(d)); err != nil {

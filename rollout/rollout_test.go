@@ -331,6 +331,88 @@ func TestRelease_CommitsNoSecretsDataNoJobAndNoHookOfAComponentAndCarriesTheRest
 	assert.NotContains(t, string(files[0].Bytes), "spent once", "the enrolment token")
 }
 
+// kitHook is a Job the kit renders that Argo CD runs as a hook, in phase and wave under the delete policy policy.
+func kitHook(name, phase, wave, policy string) string {
+	return fmt.Sprintf("apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: %s\n  namespace: shop\n  labels:\n"+
+		"    mitstack.dev/rendered-by: talos-cluster-kit\n  annotations:\n    argocd.argoproj.io/hook: %s\n"+
+		"    argocd.argoproj.io/sync-wave: %q\n    argocd.argoproj.io/hook-delete-policy: %s\nspec:\n  backoffLimit: 2\n",
+		name, phase, wave, policy)
+}
+
+func shopComponent(docs ...string) components.Manifest {
+	return components.Manifest{Name: "shop-setup", Bytes: []byte(strings.Join(docs, "---\n"))}
+}
+
+const shopNamespace = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: shop\n"
+
+func TestRelease_CarriesAHookTheKitRendersForEverySyncAsRenderedAndNamesItToNeitherTheHandoverNorTheReadBack(t *testing.T) {
+	component := shopComponent(shopNamespace,
+		kitHook("shop-key", "Sync", "-1", "BeforeHookCreation,HookSucceeded"), kitHook("shop-pull", "PostSync", "3", "BeforeHookCreation"))
+	release := rollout.Release{ToolsImage: testutil.ToolsImage, RepoURL: address, Components: []components.Manifest{component}}
+	c := testutil.BuildCluster(t)
+
+	files := upgrade(t, c, release)
+	c.Sync()
+	reading := readBack(t, c, release)
+
+	rendered, docs := testutil.Documents(t, component.Bytes), testutil.Documents(t, files[0].Bytes)
+	assert.Equal(t, rendered[1], testutil.Named(t, docs, "Job", "shop-key"), "the Sync hook as the component renders it")
+	assert.Equal(t, rendered[2], testutil.Named(t, docs, "Job", "shop-pull"), "the PostSync hook as the component renders it")
+	handover := testutil.Named(t, docs, "Job", "component-shop-setup-handover")
+	var objects struct{ Items []map[string]any }
+	require.NoError(t, json.Unmarshal([]byte(testutil.ContainerEnv(t, handoverContainer(t, handover))["HANDOVER_OBJECTS"]), &objects))
+	assert.Equal(t, []map[string]any{{"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": "shop"}}}, objects.Items,
+		"the objects the handover reads, which leave out each hook Argo CD deletes or replaces")
+	assert.Equal(t, "0", syncWave(t, handover), "the handover's wave, the last wave of an object, which a later hook does not move")
+	assert.Empty(t, reading.Problem, "why the release does not read back")
+	assert.Len(t, reading.Applied, 2, "the objects read back, the namespace and the marker and no hook: %v", reading.Applied)
+	assert.Contains(t, reading.Applied, "Namespace shop")
+}
+
+func TestRelease_CarriesAComponentOfKitHooksAloneWithItsMarkerAndNoHandover(t *testing.T) {
+	component := shopComponent(kitHook("shop-key", "Sync", "0", "BeforeHookCreation,HookSucceeded"))
+
+	files, err := rollout.Release{ToolsImage: testutil.ToolsImage, RepoURL: address, Components: []components.Manifest{component}}.Files(repository)
+
+	require.NoError(t, err)
+	require.Len(t, files, 2, "the component's file and its Application")
+	var kept []string
+	for _, doc := range testutil.Documents(t, files[0].Bytes) {
+		kept = append(kept, doc["kind"].(string)+" "+testutil.Field(t, doc, "metadata", "name").(string))
+	}
+	require.Len(t, kept, 2, "the documents carried: %v", kept)
+	assert.Equal(t, "Job shop-key", kept[0], "the hook, and no handover Job, since no object of the component names Talos")
+	assert.Regexp(t, `^ConfigMap component-shop-setup-[0-9a-f]{12}$`, kept[1], "the marker that closes the file")
+}
+
+func TestRelease_RefusesAComponentRenderingAJobOrHookItNeitherCarriesNorLeavesWithTheBuildForAStatedReason(t *testing.T) {
+	for _, tc := range []struct {
+		name, document, names string
+	}{
+		{"an Argo CD hook an upstream chart renders",
+			"apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: chart-hook\n  namespace: shop\n  annotations:\n    argocd.argoproj.io/hook: Sync\n",
+			"Job shop/chart-hook"},
+		{"a hook of the kit's whose delete policy keeps its last run, so a later sync never runs it again",
+			kitHook("shop-key", "Sync", "-1", "HookSucceeded"), "Job shop/shop-key"},
+		{"a Job of the kit's that is no hook",
+			"apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: backfill\n  namespace: shop\n  labels:\n    mitstack.dev/rendered-by: talos-cluster-kit\n",
+			"Job shop/backfill"},
+		{"a Job named as the enrolment Job outside the node namespace",
+			"apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: mitstack-enrolment\n  namespace: shop\n", "Job shop/mitstack-enrolment"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release := rollout.Release{ToolsImage: testutil.ToolsImage, RepoURL: address, Components: []components.Manifest{shopComponent(shopNamespace, tc.document)}}
+
+			files, err := release.Files(repository)
+
+			require.Error(t, err, "the refusal")
+			assert.Zero(t, len(files), "the files of a refused release")
+			assert.ErrorContains(t, err, "shop-setup", "the refusal names the component")
+			assert.ErrorContains(t, err, tc.names, "the refusal names the document")
+		})
+	}
+}
+
 func TestRelease_RetiresOnlyTheFilesTheCarriageCommittedThatTheReleaseNoLongerStates(t *testing.T) {
 	held := []string{
 		"README.md", "cluster/README.md", "cluster/app-shop-application.json", "repository-credentials/app-shop-repository-secret.json",

@@ -103,6 +103,7 @@ func (p Plane) ownComponents(enrolmentToken string, poolWorkers []Server) ([]com
 		"PlatformURL":          p.PlatformURL,
 		"SubscriptionID":       p.Subscription,
 		"RepoURL":              address,
+		"EnrolmentJob":         components.EnrolmentJob,
 		"EnrolmentToken":       enrolmentToken,
 		"RepositoryCredential": credential,
 		"LeaseResource":        p.Telemetry.Resource,

@@ -7,7 +7,8 @@
 # Ready, schedulable and untainted; otherwise it stays, uncordoned, until a node event shows more. Each run deletes the
 # released anchors on every worker but the one it retires. Before any of that, it removes each group's worker that is
 # not Ready: the Node object at once when its server is gone, and otherwise its server and then its Node object once it
-# has not been Ready for READY_WITHIN_SECONDS, with no cordon or drain, since a drain waits on its kubelet. It runs again on
+# has not been Ready for READY_WITHIN_SECONDS, with no cordon or drain, since a drain waits on its kubelet. It keeps that
+# server while no worker of the group is Ready, since a network split looks the same as every worker dying. It runs again on
 # every node event and when such a worker reaches that bound, which also ends a wait on a retiring worker's jobs, and a
 # failed read, drain or deletion ends the run, so the Deployment starts it again and the next run picks up where this
 # one stopped.
@@ -185,25 +186,34 @@ remove() {
 
 # lost <nodes> <servers> <groups> <now> prints a line for each group's worker that is not Ready: "gone <node>" when its
 # server is gone, "dead <node> <id>" once it has not been Ready for READY_WITHIN_SECONDS, from its Ready condition's
-# last change or, with none, its registration, and "wait <node> <time>" with the time since the epoch it turns dead.
+# last change or, with none, its registration, "kept <node> <group>" in place of "dead" while no worker of its group is
+# Ready, and "wait <node> <time>" with the time since the epoch it turns dead.
 lost() {
   jq -r --argjson servers "$2" --argjson groups "$3" --argjson now "$4" --argjson within "$READY_WITHIN_SECONDS" '
+      def group_of($n): first($groups[] | select(. as $g | $n | startswith($g + "-") and (ltrimstr($g + "-") | test("^[0-9a-f]+$"))));
+      def ready: ([.status.conditions[]? | select(.type == "Ready")] | first).status == "True";
       ([$servers.servers[] | {key: .name, value: .id}] | from_entries) as $ids
+      | ([.items[] | select(ready) | group_of(.metadata.name)] | unique) as $served
       | .items[]
+      | select(ready | not)
       | .metadata.name as $n
-      | select(any($groups[]; . as $g | $n | startswith($g + "-") and (ltrimstr($g + "-") | test("^[0-9a-f]+$"))))
+      | group_of($n) as $g
       | ([.status.conditions[]? | select(.type == "Ready")] | first) as $ready
-      | select(($ready.status // "") != "True")
       | if $ids[$n] == null then "gone \($n)"
         else (($ready.lastTransitionTime // .metadata.creationTimestamp) | fromdateiso8601) as $since
-        | if $now - $since >= $within then "dead \($n) \($ids[$n])" else "wait \($n) \($since + $within)" end
+        | if $now - $since < $within then "wait \($n) \($since + $within)"
+          elif any($served[]; . == $g) then "dead \($n) \($ids[$n])"
+          else "kept \($n) \($g)"
+          end
         end' <<<"$1"
 }
 
-# remove_lost <nodes> <servers> <groups> removes each worker lost lists as gone or dead, sets removed_server when it
-# deleted a server, and sets wake_at to the time the next waiting worker turns dead, or empty when none waits.
+# remove_lost <nodes> <servers> <groups> removes each worker lost lists as gone or dead, says once for each group why
+# its dead workers stay, sets removed_server when it deleted a server, and sets wake_at to the time the next waiting
+# worker turns dead, or empty when none waits.
 remove_lost() {
-  local now lines kind node rest
+  local now lines kind node rest group
+  local -A kept=()
   removed_server=false wake_at=""
   now=$(date +%s) || fail "cannot read the clock"
   lines=$(lost "$1" "$2" "$3" "$now") || fail "cannot read which workers are not Ready"
@@ -216,10 +226,16 @@ remove_lost() {
         remove "$rest" "$node"
         removed_server=true
         echo "retire-workers: removed $node, not Ready for ${READY_WITHIN_SECONDS} seconds" ;;
+      kept)
+        kept[$rest]+=" $node" ;;
       wait)
         if [ -z "$wake_at" ] || [ "$rest" -lt "$wake_at" ]; then wake_at=$rest; fi ;;
     esac
   done <<<"$lines"
+  for group in "${!kept[@]}"; do
+    echo "retire-workers: keeps${kept[$group]}, not Ready for ${READY_WITHIN_SECONDS} seconds, since no worker of $group is Ready," \
+      "as when a network split cuts the whole group off"
+  done
 }
 
 # pass removes the lost workers, then retires the first worker by name the autoscaler does not keep, and fails when

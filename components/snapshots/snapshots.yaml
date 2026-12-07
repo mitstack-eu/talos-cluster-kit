@@ -198,6 +198,13 @@ spec:
           labels:
             app.kubernetes.io/name: {{ .OpenBaoJob }}
         spec:
+          affinity:
+            nodeAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                  - matchExpressions:
+                      - key: {{ .BurstLabel }}
+                        operator: DoesNotExist
           serviceAccountName: {{ .OpenBaoJob }}
 {{- template "podSecurity" . }}
 {{- template "keyLease" . }}

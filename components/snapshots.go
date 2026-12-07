@@ -120,6 +120,7 @@ func (s Set) Snapshots(t SnapshotTarget, subscription, toolsImage, platformURL s
 		"OpenBaoRole":    OpenBaoSnapshotRole,
 		"OpenBaoAddress": OpenBaoActiveAddress,
 		"RunsOpenBao":    s.openBaoMembers() != nil,
+		"BurstLabel":     BurstLabel,
 	})
 	if err != nil {
 		return nil, err

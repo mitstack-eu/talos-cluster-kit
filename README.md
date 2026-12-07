@@ -7378,8 +7378,16 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
    that time, or after 15 minutes when no worker is waiting to be removed.
    It then removes each worker past the bound and goes back to the
    retirement, so a retirement never keeps a lost worker past the bound.
-   This applies to steady workers too. A network split that cuts every
-   worker off from the control plane for 15 minutes removes them all.
+   This applies to steady workers too, with one guard. The retirer removes
+   a worker past the bound only while another worker of the same group
+   reads Ready. A network split that cuts every worker of a group off from
+   the control plane looks the same as all of them dying, so the retirer
+   keeps every one of them. It logs one line for that group, naming the
+   workers it keeps and saying why. When a worker of the group reads Ready
+   again, that change to the nodes wakes the retirer, and it removes the
+   dead ones. A group whose only worker dies keeps that worker in the same
+   way until the group has a Ready worker again. A Node object whose server
+   is already gone is deleted whatever the rest of its group reads.
 7. The retirer treats a worker as steady unless its node or its server
    carries the burst label, so a worker from before the steady label
    existed counts as steady too. Before it retires a steady worker, the
@@ -7621,9 +7629,11 @@ between two of its runs, so `Replace` only ever cuts a run that is stuck. A
 CronJob with no deadline, such as a token refresh, has a run that outlasts
 the gap to the next one cut short instead.
 `TestManifests_NoCronJobLetsARunThatNeverEndsHoldBackItsLaterRunsOrCutsARunShortOfItsOwnDeadline`
-checks two rules. No CronJob the kit renders, and no YAML source in the
-kit, sets `Forbid`. Every deadline is shorter than the shortest gap between
-two runs of its schedule.
+checks two rules on every CronJob the kit can render. No CronJob sets
+`Forbid`, and every deadline is shorter than the shortest gap between two
+runs of its schedule. The rendered documents it reads include a cluster
+that runs OpenBao and saves snapshots to a bucket, the only kind that
+renders the Talos secrets, OpenBao setup and snapshot CronJobs.
 
 | Source | What it says |
 |---|---|

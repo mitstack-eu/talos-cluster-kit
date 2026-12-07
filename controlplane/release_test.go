@@ -233,6 +233,8 @@ func TestRelease_CarriesWhatTheBuildAppliedButTheHostingKeysTheEnrolmentTokenAnd
 			}
 			spreadAtBuild, err := components.Set{Served: carriedAtBuild}.DatabaseOperatorsAcrossZones(controlplane.Locations)
 			require.NoError(t, err)
+			spreadAtBuild, err = spreadAtBuild.KeepOffControlPlane()
+			require.NoError(t, err)
 			spreadAtBuild, err = spreadAtBuild.IstiodAcrossNodes(len(controlplane.Locations))
 			require.NoError(t, err)
 			carriedAtBuild = spreadAtBuild.Served
@@ -392,7 +394,7 @@ func TestRelease_AClusterRequiringAnOTLPBackendCarriesTheTelemetryCollectorItsLe
 	lease := testutil.Named(t, tokens, "CronJob", "mitstack-telemetry-lease")
 	assert.Equal(t, "mitstack-node", testutil.Field(t, lease, "metadata", "namespace"), "the namespace that holds the report token")
 	assert.Equal(t, "*/15 * * * *", testutil.Field(t, lease, "spec", "schedule"))
-	assert.Equal(t, "Forbid", testutil.Field(t, lease, "spec", "concurrencyPolicy"))
+	assert.Equal(t, "Replace", testutil.Field(t, lease, "spec", "concurrencyPolicy"), "a run stuck on a lost node holds back no later run")
 	assert.EqualValues(t, 0, testutil.Field(t, lease, "spec", "jobTemplate", "spec", "backoffLimit"), "a run retries its own calls, so no failed run starts another pod")
 	assert.EqualValues(t, 86400, testutil.Field(t, lease, "spec", "jobTemplate", "spec", "ttlSecondsAfterFinished"),
 		"a finished run's Job and its pod are removed a day later, so no failed pod lingers past the day it is read in")
@@ -672,9 +674,11 @@ func TestRelease_SpreadsTheDatabaseOperatorsOnceTheCloudPoolGainsAWorkerInASecon
 		"the operator of the cluster once a worker in nbg1 joins")
 }
 
-// istiodOver is the istiod manifest of set once its copies follow nodes that may take them.
+// istiodOver is the istiod manifest of set, kept off the control plane, once its copies follow nodes that may take them.
 func istiodOver(t *testing.T, set components.Set, nodes int) components.Manifest {
 	t.Helper()
+	set, err := set.KeepOffControlPlane()
+	require.NoError(t, err)
 	spread, err := set.IstiodAcrossNodes(nodes)
 	require.NoError(t, err)
 	return testutil.Manifest(t, "istiod", spread.Served)
@@ -735,7 +739,7 @@ func TestRelease_RunsASecondIstiodCopyOnceTheCloudPoolGainsASecondNodeIstiodMayT
 	h.poolWorkers(2, "fsn1", "nbg1")
 	withTwo := h.releaseOf(plane)
 
-	assert.Equal(t, testutil.Manifest(t, "istiod", components.Default().Served), testutil.Manifest(t, "istiod", withOne.Components),
+	assert.Equal(t, istiodOver(t, components.Default(), 1), testutil.Manifest(t, "istiod", withOne.Components),
 		"istiod on a cluster whose one Cloud pool worker alone may take it")
 	assert.Equal(t, istiodOver(t, components.Default(), 2), testutil.Manifest(t, "istiod", withTwo.Components),
 		"istiod once a second Cloud pool worker joins")
@@ -751,7 +755,7 @@ func TestRelease_CountsNoNodeIstiodMayTakeForACloudWorkerThatIsOff(t *testing.T)
 
 	release := h.releaseOf(plane)
 
-	assert.Equal(t, testutil.Manifest(t, "istiod", components.Default().Served), testutil.Manifest(t, "istiod", release.Components),
+	assert.Equal(t, istiodOver(t, components.Default(), 1), testutil.Manifest(t, "istiod", release.Components),
 		"istiod on a cluster whose only Cloud pool worker is off, which leaves its Robot worker alone")
 }
 
@@ -833,7 +837,7 @@ func TestRelease_APlaneWithRunnersCarriesTheRunnerTokenSecretTheLeaseCronJobOffB
 	lease := testutil.Named(t, docs, "CronJob", "mitstack-runner-lease")
 	assert.Equal(t, "mitstack-node", testutil.Field(t, lease, "metadata", "namespace"))
 	assert.Equal(t, "*/30 * * * *", testutil.Field(t, lease, "spec", "schedule"), "twice in the hour a token lives")
-	assert.Equal(t, "Forbid", testutil.Field(t, lease, "spec", "concurrencyPolicy"))
+	assert.Equal(t, "Replace", testutil.Field(t, lease, "spec", "concurrencyPolicy"), "a run stuck on a lost node holds back no later run")
 	pod := testutil.Field(t, lease, "spec", "jobTemplate", "spec", "template", "spec")
 	assert.Equal(t, "mitstack-runner-lease", testutil.Field(t, pod, "serviceAccountName"))
 	container := testutil.Field(t, pod, "containers", "0")

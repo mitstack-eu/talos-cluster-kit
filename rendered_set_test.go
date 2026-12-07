@@ -1,6 +1,7 @@
 package talosclusterkit
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/pem"
@@ -153,6 +154,58 @@ func TestManifests_IstiodSpreadsItsCopiesOneToANodeOverTheNodesThatMayTakeThem(t
 			assert.Empty(t, testutil.Kind(docs, "HorizontalPodAutoscaler"), "a fixed count, which Argo CD reads Synced")
 		})
 	}
+}
+
+func TestManifests_NoCronJobLetsARunThatNeverEndsHoldBackItsLaterRunsOrCutsARunShortOfItsOwnDeadline(t *testing.T) {
+	var held, cut, seen []string
+	for _, d := range renderedDocs(t) {
+		if d.doc["kind"] != "CronJob" {
+			continue
+		}
+		seen = append(seen, d.String())
+		policy, _ := testutil.Field(t, d.doc, "spec").(map[string]any)["concurrencyPolicy"].(string)
+		deadline, bounded := testutil.Field(t, d.doc, "spec", "jobTemplate", "spec").(map[string]any)["activeDeadlineSeconds"]
+
+		switch schedule := testutil.Field(t, d.doc, "spec", "schedule").(string); {
+		case policy == "Forbid":
+			held = append(held, d.String())
+		case policy == "Replace" && bounded && time.Duration(deadline.(int))*time.Second >= shortestGap(t, schedule):
+			cut = append(cut, fmt.Sprintf("%s: a %vs deadline on %q", d, deadline, schedule))
+		}
+	}
+	require.NotEmpty(t, seen, "the CronJobs the kit renders")
+	assert.Empty(t, held, "a run whose pod sits on a node with no kubelet never ends, and under Forbid it holds back every later run; of %d CronJobs", len(seen))
+	assert.Empty(t, cut, "Replace ends a run still active at the next one, so a run within its deadline must end before then")
+}
+
+// shortestGap is the shortest time between two runs of a schedule that runs every day.
+func shortestGap(t *testing.T, schedule string) time.Duration {
+	t.Helper()
+	fields := strings.Fields(cmp.Or(map[string]string{"@hourly": "0 * * * *", "@daily": "0 0 * * *"}[schedule], schedule))
+	require.Equal(t, []string{"*", "*", "*"}, fields[2:], "the schedule %q runs every day", schedule)
+	gap, last := 24*time.Hour, -24*60
+	for minute := range 2 * 24 * 60 {
+		if cronTakes(t, fields[0], minute%60) && cronTakes(t, fields[1], minute/60%24) {
+			gap, last = min(gap, time.Duration(minute-last)*time.Minute), minute
+		}
+	}
+	return gap
+}
+
+// cronTakes tells whether a cron field, a list of "*", "n" or "a-b" each with an optional step, takes value.
+func cronTakes(t *testing.T, field string, value int) bool {
+	t.Helper()
+	for _, part := range strings.Split(field, ",") {
+		span, step, _ := strings.Cut(part, "/")
+		first, last, _ := strings.Cut(strings.Replace(span, "*", "0-59", 1), "-")
+		var low, high, every int
+		_, err := fmt.Sscan(first+" "+cmp.Or(last, first)+" "+cmp.Or(step, "1"), &low, &high, &every)
+		require.NoError(t, err, "the cron field %q", field)
+		if value >= low && value <= high && (value-low)%every == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func TestManifests_DeclareNoEmptyLabelsOrAnnotationsMap(t *testing.T) {

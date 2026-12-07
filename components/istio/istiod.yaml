@@ -51,6 +51,13 @@ data:
       "image": "docker.io/istio/pilot:1.32.1-distroless@sha256:15caa91e49ec980a1af89548969ca910463b4741a8877577eb4505e431dd03a5",
       "profile": "ambient",
       "replicaCount": 1,
+      "tolerations": [
+        {
+          "effect": "NoSchedule",
+          "key": "node-role.kubernetes.io/control-plane",
+          "operator": "Exists"
+        }
+      ],
       "topologySpreadConstraints": [
         {
           "labelSelector": {
@@ -314,7 +321,13 @@ data:
         }
       },
       "terminationGracePeriodSeconds": 30,
-      "tolerations": [],
+      "tolerations": [
+        {
+          "effect": "NoSchedule",
+          "key": "node-role.kubernetes.io/control-plane",
+          "operator": "Exists"
+        }
+      ],
       "topologySpreadConstraints": [
         {
           "labelSelector": {
@@ -759,9 +772,18 @@ spec:
               - matchExpressions:
                   - key: mitstack.dev/burst
                     operator: DoesNotExist
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: node-role.kubernetes.io/control-plane
+                    operator: DoesNotExist
       tolerations:
         - key: "cni.istio.io/not-ready"
           operator: "Exists"
+        - effect: NoSchedule
+          key: node-role.kubernetes.io/control-plane
+          operator: Exists
       topologySpreadConstraints:
         - labelSelector:
             matchLabels:

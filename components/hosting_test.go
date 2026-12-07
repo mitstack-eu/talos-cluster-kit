@@ -984,7 +984,7 @@ func TestHosting_RunsOpenBaosMembersOnTheTaintedControlPlaneNodesAndEveryOtherHo
 	members := podTemplates(t, testutil.Manifest(t, "openbao", set.Served))["openbao/openbao"]
 	require.NotNil(t, members, "the openbao manifest has no openbao/openbao workload")
 	assert.True(t, toleratesControlPlane(t, members), "OpenBao's members cannot run on the control-plane nodes their volumes are pinned to")
-	for _, name := range []string{"traefik", "cert-manager", "trust-manager", "external-secrets", "sealed-secrets", "argocd", "mitstack-openbao-init", "plugin-barman-cloud"} {
+	for _, name := range []string{"traefik", "cert-manager", "trust-manager", "external-secrets", "sealed-secrets", "mitstack-openbao-init", "plugin-barman-cloud"} {
 		templates := podTemplates(t, testutil.Manifest(t, name, set.Served, set.Inline))
 		assert.NotEmpty(t, templates, "the %s manifest renders no workload", name)
 		for workload, template := range templates {

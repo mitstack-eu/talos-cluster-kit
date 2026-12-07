@@ -33,7 +33,7 @@
                   drop: [ALL]
 {{- end }}
 {{- define "jobSpec" }}
-  concurrencyPolicy: Forbid
+  concurrencyPolicy: Replace
   successfulJobsHistoryLimit: 1
   failedJobsHistoryLimit: 3
   jobTemplate:

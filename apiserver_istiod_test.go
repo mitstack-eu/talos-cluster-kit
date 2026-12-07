@@ -123,10 +123,12 @@ func (m *meshNodes) lose(t *testing.T, node string) {
 }
 
 // applyIstiod applies istiod's Deployment, its service account and its disruption budget where the set renders one, as
-// the kit renders them for a cluster where nodes may take istiod.
+// the release renders them for a cluster with workers where nodes may take istiod.
 func (m *meshNodes) applyIstiod(t *testing.T, nodes int) {
 	t.Helper()
-	set, err := components.Default().IstiodAcrossNodes(nodes)
+	set, err := components.Default().KeepOffControlPlane()
+	require.NoError(t, err)
+	set, err = set.IstiodAcrossNodes(nodes)
 	require.NoError(t, err)
 	var out bytes.Buffer
 	out.WriteString("apiVersion: v1\nkind: Namespace\nmetadata: {name: " + istioSystem + "}\n")

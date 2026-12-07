@@ -55,7 +55,7 @@ func TestOpenBaoSetup_ASetRunningOpenBaoRendersAnHourlyJobLoggingInAsItsServiceA
 	env := testutil.ContainerEnv(t, container)
 	assert.Equal(t, openbaoinit.DeployKeyNamespace, testutil.Field(t, cronJob, "metadata", "namespace"))
 	assert.Equal(t, "@hourly", testutil.Field(t, cronJob, "spec", "schedule"))
-	assert.Equal(t, "Forbid", testutil.Field(t, cronJob, "spec", "concurrencyPolicy"), "the setup never runs twice at once")
+	assert.Equal(t, "Replace", testutil.Field(t, cronJob, "spec", "concurrencyPolicy"), "the setup never runs twice at once, and a run stuck on a lost node holds back no later run")
 	assert.Equal(t, snapshotSubscription, testutil.Labels(t, cronJob, "metadata", "labels")["mitstack.dev/subscription"],
 		"the node report lists the setup with its last success and newest failure")
 	assert.Equal(t, "talos-cluster-kit", testutil.Labels(t, cronJob, "spec", "jobTemplate", "metadata", "labels")["mitstack.dev/rendered-by"],

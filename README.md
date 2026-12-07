@@ -1234,8 +1234,32 @@ only on the workers. Cilium, the cluster's network, ztunnel, the mesh's agent
 on each node, and the log collector tolerate the taint and still run on every
 node. The node report and the etcd member removal Job tolerate it too, and run
 only on control-plane nodes, since each reads etcd through the Talos API of
-the node it runs on. Every other pod, Argo CD and the registration Job among
-them, waits Pending until a worker joins.
+the node it runs on. Every other pod waits Pending until a worker joins, apart
+from the ones a new cluster needs to order its first worker.
+
+A cluster whose only workers are the ones its autoscaler orders starts with no
+worker at all, so the pods that lead to the first one tolerate the taint too:
+
+1. The registration Job writes the credential Argo CD reads the cluster
+   repository with, and the CronJob that renews it keeps it fresh.
+2. istiod gives ztunnel the certificates every pod of the mesh needs, and it
+   answers the check Kubernetes makes before it stores Istio's own settings.
+3. Argo CD applies the release from the cluster repository.
+4. The release brings the autoscaler, which runs on the control plane with the
+   Sealed Secrets controller that opens its Hetzner token, and orders the
+   first worker.
+
+The build applies istiod and Argo CD with that toleration on every cluster,
+since it applies the same files to each. The release takes it out again on a
+cluster with workers of its own, so once Argo CD applies the release, istiod
+and Argo CD move to the workers and the control plane keeps etcd and the
+Kubernetes API. Only a cluster whose autoscaler alone orders its workers keeps
+the toleration. There, each of the pods in steps 1 to 3 prefers a node without
+the control-plane label, but the preference only weighs in when Kubernetes
+places a pod. istiod's rule of one copy to a node counts the control-plane
+nodes as places too, so a copy may land there with workers free. Kubernetes
+also moves no running pod, so a pod that started on the control plane stays
+there until it next restarts.
 
 A cordon marks a node so that Kubernetes places no new pod on it, and
 uncordoning the node lifts the mark. Before Talos reboots a node, the rollout
@@ -1305,9 +1329,9 @@ its web traffic on the workers. OpenBao's three members tolerate the taint,
 and the local volumes the hosting set pins to the control-plane nodes keep one
 member on each. Traefik, cert-manager, trust-manager, External Secrets,
 Sealed Secrets and OpenBao's init Job tolerate no taint, so they run on the
-workers with Argo CD and the apps. Each member mounts the certificate
-cert-manager issues, so the members start only once a worker has joined and
-runs cert-manager.
+workers with the apps, and so does Argo CD once the release lands. Each member
+mounts the certificate cert-manager issues, so the members start only once a
+worker has joined and runs cert-manager.
 
 Traefik runs where apps run, so `AppsOnWorkers` also moves the ingress load
 balancer's targets. Off, it targets the nodes by their label. On, it targets
@@ -7357,9 +7381,37 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
    in no group, as a pool member from before the switch is. Retiring cordons
    the node and waits until no Job or runner pod runs on it. It then drains
    the node within 15 minutes, deletes its server, and deletes its Node
-   object. It also deletes the Node object of a group's node whose server is
-   gone, once that node reads not Ready. It wakes on each change to the
-   nodes, so it reads Hetzner only when the cluster changes.
+   object.
+   Before it retires anything, the retirer removes each worker of a group
+   whose node does not read Ready, since no cloud controller manager runs to
+   do it. When the worker's server is gone, it deletes the Node object at
+   once. When the server still exists, it waits until the node has gone
+   without being Ready for `components.WorkerReadyWithin`, 15 minutes,
+   counted from the node's last change of its Ready condition, or from its
+   registration when it never reported one. It then deletes the server and
+   then the Node object, with no cordon or drain, since a drain waits on the
+   node's kubelet, which may be gone. Once the Node object is gone, the
+   controller manager's pod garbage collector deletes the pods bound to it,
+   so a Job whose pod was stuck there ends.
+   A node whose kubelet is gone reports no change, so the retirer does not
+   rely on node events alone. Each time it reads the cluster, it notes when
+   the next worker that is not Ready and still has a server reaches the
+   15-minute bound. It reads the cluster and Hetzner again at the next
+   change to the nodes or at that time, whichever comes first.
+   While it waits for a retiring worker's jobs to finish, it also stops at
+   that time, or after 15 minutes when no worker is waiting to be removed.
+   It then removes each worker past the bound and goes back to the
+   retirement, so a retirement never keeps a lost worker past the bound.
+   This applies to steady workers too, with one guard. The retirer removes
+   a worker past the bound only while another worker of the same group
+   reads Ready. A network split that cuts every worker of a group off from
+   the control plane looks the same as all of them dying, so the retirer
+   keeps every one of them. It logs one line for that group, naming the
+   workers it keeps and saying why. When a worker of the group reads Ready
+   again, that change to the nodes wakes the retirer, and it removes the
+   dead ones. A group whose only worker dies keeps that worker in the same
+   way until the group has a Ready worker again. A Node object whose server
+   is already gone is deleted whatever the rest of its group reads.
 7. The retirer treats a worker as steady unless its node or its server
    carries the burst label, so a worker from before the steady label
    existed counts as steady too. Before it retires a steady worker, the
@@ -7396,7 +7448,10 @@ to a Node object by it. A worker's kubelet sets none: the shared snapshot
 cannot name the server, and no cloud controller manager runs. A server whose
 Node object has no provider ID stays "unregistered" in the autoscaler's status
 ConfigMap, `kube-system/cluster-autoscaler-status`, and the autoscaler deletes
-it once `--max-node-provision-time`, 15 minutes by default, has passed.
+it once `--max-node-provision-time` has passed. The kit sets that flag and
+`--max-node-startup-time` from `components.WorkerReadyWithin`, the same bound
+the retirer uses, so the autoscaler counts a registered worker as still
+starting for no longer than the retirer waits before it removes it.
 
 ### How the token reaches the cluster
 
@@ -7574,6 +7629,41 @@ otherwise acts on the pool only in these cases:
    the cluster's labels, so no server the autoscaler orders outlives the
    cluster. It does so for every cluster, the switch on or off, because a
    cluster may still run the autoscaler of its last release.
+
+## Why a scheduled run stuck on a lost node holds back no later run
+
+Every CronJob the kit renders sets `concurrencyPolicy: Replace`, so when a
+run is due while the last one is still active, Kubernetes deletes the last
+one's Job and starts the new run. Under `Forbid` it would skip the new run
+instead, for as long as the last one stays active.
+
+A run can stay active for good. When its pod is bound to a node whose
+kubelet is gone, nothing ends that pod. Once the Job passes its
+`activeDeadlineSeconds`, Kubernetes marks it `FailureTarget` but waits for
+its pods to stop before it marks it `Failed`, and the pod never stops. The
+CronJob therefore counts that Job as active, and under `Forbid` it never
+runs again. The retirer, which runs beside the cluster autoscaler, removes
+such a node after 15 minutes, as
+[How the cluster autoscaler scales a Cloud pool](#how-the-cluster-autoscaler-scales-a-cloud-pool)
+describes. A cluster without the autoscaler has no retirer, and `Replace`
+does not wait for one.
+
+A CronJob that sets a deadline keeps it shorter than the shortest gap
+between two of its runs, so `Replace` only ever cuts a run that is stuck. A
+CronJob with no deadline, such as a token refresh, has a run that outlasts
+the gap to the next one cut short instead.
+`TestManifests_NoCronJobLetsARunThatNeverEndsHoldBackItsLaterRunsOrCutsARunShortOfItsOwnDeadline`
+checks two rules on every CronJob the kit can render. No CronJob sets
+`Forbid`, and every deadline is shorter than the shortest gap between two
+runs of its schedule. The rendered documents it reads include a cluster
+that runs OpenBao and saves snapshots to a bucket, the only kind that
+renders the Talos secrets, OpenBao setup and snapshot CronJobs.
+
+| Source | What it says |
+|---|---|
+| [Kubernetes: CronJob concurrency policy](https://kubernetes.io/docs/concepts/workloads/controllers/cron-jobs/#concurrency-policy) | `Forbid` skips a new run while the previous one has not finished, and `Replace` replaces the running Job with the new one |
+| [Kubernetes: termination of Job pods](https://kubernetes.io/docs/concepts/workloads/controllers/job/#termination-of-job-pods) | A Job that fails gets the `FailureTarget` condition first, and the `Failed` condition only once all of its pods have terminated |
+| [Kubernetes: garbage collection of Pods](https://kubernetes.io/docs/concepts/workloads/pods/pod-termination/#pod-garbage-collection) | The pod garbage collector cleans up an orphan pod, one bound to a node that no longer exists |
 
 ## How a release is versioned
 

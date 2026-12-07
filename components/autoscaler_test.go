@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -264,6 +265,8 @@ func TestAutoscaler_EveryTypeInEveryLocationIsASteadyGroupItFallsBackThroughInTh
 		"--max-nodes-total=21",
 		"--scale-down-unneeded-time=15m",
 		"--startup-taint=" + components.AutoscalerStartupTaint,
+		"--max-node-provision-time=" + components.WorkerReadyWithin.String(),
+		"--max-node-startup-time=" + components.WorkerReadyWithin.String(),
 	} {
 		assert.Contains(t, args, want)
 	}
@@ -462,6 +465,8 @@ func TestAutoscaler_TheRetirerRunsInTheAutoscalersPodWithItsTokenTheWorkerImageA
 	assert.Equal(t, valuesOf(podContainer(t, docs, "labeller"))["NODE_GROUPS"], env["NODE_GROUPS"], "the groups the labeller labels by")
 	assert.NotEmpty(t, env["DRAIN_TIMEOUT"], "a drain that cannot finish ends")
 	assert.Equal(t, "2", env["STEADY_MIN"], "the steady workers it keeps Ready and schedulable")
+	assert.Equal(t, strconv.Itoa(int(components.WorkerReadyWithin/time.Second)), env["READY_WITHIN_SECONDS"],
+		"it removes a worker not Ready for as long as the autoscaler lets one start or register")
 	assert.Equal(t, components.SteadyAnchorNamespace, env["ANCHOR_NAMESPACE"])
 	assert.Equal(t, components.SteadyAnchorLabel, env["ANCHOR_LABEL"], "the label it releases a worker's anchor by")
 	role := testutil.Named(t, docs, "ClusterRole", components.AutoscalerName)

@@ -96,7 +96,7 @@ metadata:
     mitstack.dev/subscription: {{ .Subscription }}
 spec:
   schedule: "{{ .Minute }} * * * *"
-  concurrencyPolicy: Forbid
+  concurrencyPolicy: Replace
   successfulJobsHistoryLimit: 1
   failedJobsHistoryLimit: 3
   jobTemplate:
@@ -183,7 +183,7 @@ metadata:
     mitstack.dev/subscription: {{ .Subscription }}
 spec:
   schedule: "{{ .Minute }} * * * *"
-  concurrencyPolicy: Forbid
+  concurrencyPolicy: Replace
   successfulJobsHistoryLimit: 1
   failedJobsHistoryLimit: 3
   jobTemplate:
@@ -198,6 +198,13 @@ spec:
           labels:
             app.kubernetes.io/name: {{ .OpenBaoJob }}
         spec:
+          affinity:
+            nodeAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                  - matchExpressions:
+                      - key: {{ .BurstLabel }}
+                        operator: DoesNotExist
           serviceAccountName: {{ .OpenBaoJob }}
 {{- template "podSecurity" . }}
 {{- template "keyLease" . }}

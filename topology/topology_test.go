@@ -363,7 +363,7 @@ func TestManifests_RunsTheToolsImageOnAControlPlaneNodeAsANonRootUserWithAReadOn
 	c := container(t, docs)
 
 	assert.Equal(t, "kube-system", testutil.Field(t, cronJob, "metadata", "namespace"), "istio-cni leaves the labeller out of the mesh")
-	assert.Equal(t, "Forbid", testutil.Field(t, cronJob, "spec", "concurrencyPolicy"))
+	assert.Equal(t, "Replace", testutil.Field(t, cronJob, "spec", "concurrencyPolicy"), "a run stuck on a lost node holds back no later run")
 	assert.Equal(t, "talos-cluster-kit", testutil.Field(t, cronJob, "spec", "jobTemplate", "metadata", "labels", "mitstack.dev/rendered-by"))
 	assert.Equal(t, testutil.ToolsImage, testutil.Field(t, c, "image"))
 	assert.Equal(t, "mitstack-node-topology", testutil.Field(t, pod, "serviceAccountName"))

@@ -15,6 +15,8 @@
 # from each document's metadata, since the API server stores none. It gives
 # each workload's pods but a DaemonSet's a required node affinity refusing a
 # burst member of the Cloud pool, so removing an idle burst member moves none.
+# Argo CD's and istiod's pods, which tolerate the control-plane taint so a new
+# cluster's first worker can be ordered, also prefer a node without that label.
 # It narrows the three wildcards of istiod's ClusterRole to names the render
 # holds, since no value of the istiod chart narrows them.
 # With --check it fails when a committed file differs from a fresh render or
@@ -316,7 +318,10 @@ main() {
   for pair in "${pairs[@]}"; do
     drop_empty_metadata_maps "$work/${pair%%:*}"
     end_block_scalars "$work/${pair%%:*}"
-    keep_off_burst_nodes "$work/${pair%%:*}"
+    case "${pair%%:*}" in
+      argocd.yaml | istiod.yaml) keep_off_burst_nodes_preferring_workers "$work/${pair%%:*}" ;;
+      *) keep_off_burst_nodes "$work/${pair%%:*}" ;;
+    esac
   done
   local policy
   for policy in "${runner_policies[@]}"; do

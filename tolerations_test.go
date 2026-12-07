@@ -24,6 +24,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/openbaoinit"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/mitstack-eu/talos-cluster-kit/rollout"
+	"github.com/mitstack-eu/talos-cluster-kit/talossecrets"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
@@ -149,9 +150,13 @@ const (
 	componentFile = "manifest.yaml"
 )
 
+// hostingPlaneSource names what only a plane that hosts OpenBao and saves snapshots to a bucket renders.
+const hostingPlaneSource = "control plane that hosts OpenBao and saves snapshots"
+
 // addControlPlane adds what the control plane renders beside its node report: the topology labeller, its credentials
 // twice, since the template renders the token renewal only for the platform's token and the lease only for a lease
-// resource, and the rollout of both releases, since only the hosting plane's carries OpenBao.
+// resource, what only the hosting plane with a backup bucket renders, and the rollout of both releases, since only the
+// hosting plane's carries OpenBao.
 func addControlPlane(t *testing.T, out map[string][]byte, now time.Time) {
 	t.Helper()
 	unhosted := tokenAndLeasePlane(t, now)
@@ -170,12 +175,17 @@ func addControlPlane(t *testing.T, out map[string][]byte, now time.Time) {
 	hosting := unhosted
 	hosting.Hosting = &controlplane.Hosting{Repository: testutil.InitRepository}
 	hosting.Telemetry = components.TelemetryExport{}
+	hosting.Snapshots = components.SnapshotTarget{Bucket: "cluster-backups", Region: "nl-ams", Endpoint: "https://s3.storage.example.com",
+		LeaseResource: "storage.backup-bucket"}
 	// A hosting plane's Traefik publishes the ingress load balancer's address, so its release needs one.
 	ingress := controlplane.State{LoadBalancers: map[controlplane.Role][]controlplane.LoadBalancer{
 		controlplane.RoleIngress: {{Location: controlplane.GatewayLocation, PublicIPv4: "203.0.113.10"}}}}
 	release, err = hosting.Release(ingress)
 	require.NoError(t, err)
 	out[deployKeyCredentials] = testutil.Manifest(t, "mitstack-cluster-tokens", release.Components).Bytes
+	for _, name := range []string{talossecrets.Name, components.OpenBaoSetupName, components.SnapshotsName} {
+		out[hostingPlaneSource+"/"+name] = testutil.Manifest(t, name, release.Components).Bytes
+	}
 	addRollout(t, out, hostingRollout, release)
 }
 
@@ -266,6 +276,78 @@ func TestManifests_EveryPodThatSelectsControlPlaneNodesToleratesTheirNoScheduleT
 	assert.Contains(t, selecting, "report: CronJob mitstack-node-report.spec.jobTemplate.spec.template.spec", "the pods that select control-plane nodes")
 	assert.Contains(t, selecting, "etcd remove-member: Job mitstack-etcd-remove-shop-node-nbg1.spec.template.spec", "the pods that select control-plane nodes")
 	assert.Contains(t, selecting, "telemetry/mitstack-telemetry: Deployment mitstack-telemetry-cluster.spec.template.spec", "the pods that select control-plane nodes")
+}
+
+// neededBeforeTheFirstWorker is each workload a cluster whose autoscaler alone orders its workers runs before one joins:
+// the enrolment and renewal of Argo CD's repository credential, istiod, which ztunnel needs, and Argo CD, which applies
+// the release that brings the autoscaler.
+var neededBeforeTheFirstWorker = []string{"Job mitstack-enrolment", "CronJob mitstack-repository-token", "Deployment istiod",
+	"StatefulSet argocd-application-controller", "Deployment argocd-repo-server", "Deployment argocd-redis", "Job argocd-redis-secret-init",
+	"Deployment argocd-server", "Deployment argocd-applicationset-controller", "Deployment argocd-notifications-controller"}
+
+// prefersWorkers is whether spec's preferred node affinity favours a node without the control-plane label.
+func prefersWorkers(spec map[string]any) bool {
+	affinity, _ := spec["affinity"].(map[string]any)
+	nodeAffinity, _ := affinity["nodeAffinity"].(map[string]any)
+	preferred, _ := nodeAffinity["preferredDuringSchedulingIgnoredDuringExecution"].([]any)
+	return slices.ContainsFunc(preferred, func(term any) bool {
+		preference, _ := term.(map[string]any)["preference"].(map[string]any)
+		expressions, _ := preference["matchExpressions"].([]any)
+		return slices.ContainsFunc(expressions, func(e any) bool {
+			return reflect.DeepEqual(e, map[string]any{"key": controlPlaneRole, "operator": "DoesNotExist"})
+		})
+	})
+}
+
+func TestManifests_EveryPodNeededBeforeTheFirstWorkerToleratesTheControlPlaneTaintAndPrefersAWorker(t *testing.T) {
+	seen := map[string]bool{}
+
+	for _, pod := range renderedPods(t) {
+		if !slices.Contains(neededBeforeTheFirstWorker, workloadOf(pod)) {
+			continue
+		}
+		seen[workloadOf(pod)] = true
+		assert.True(t, toleratesControlPlane(pod.spec), "%s runs before a worker joins, so it must tolerate %s:NoSchedule", pod.where, controlPlaneRole)
+		assert.True(t, prefersWorkers(pod.spec), "%s must prefer a node without %s, so it leaves the control plane once a worker joins", pod.where, controlPlaneRole)
+	}
+
+	for _, workload := range neededBeforeTheFirstWorker {
+		assert.True(t, seen[workload], "%s is rendered", workload)
+	}
+}
+
+func TestRelease_KeepsIstiodAndArgoCDOffTheControlPlaneUnlessTheAutoscalerAloneOrdersThePlanesWorkers(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	steady := tokenAndLeasePlane(t, now)
+	steady.AppsOnWorkers, steady.WorkerAddresses = true, []string{"10.0.1.10"}
+	autoscaled := tokenAndLeasePlane(t, now)
+	autoscaled.AppsOnWorkers, autoscaled.IngressTargetsCloudPool = true, true
+	autoscaled.Autoscaler = &components.AutoscalerPool{Min: 2, Max: 6, ServerTypes: []string{"cpx32"}, Locations: []string{"fsn1"}, IdleMinutes: 15}
+
+	for name, tc := range map[string]struct {
+		plane     controlplane.Plane
+		tolerates bool
+	}{
+		"a plane with workers of its own": {steady, false},
+		"a plane whose autoscaler alone orders its workers, which has no node but its control plane until Argo CD applies the release": {autoscaled, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			release, err := tc.plane.Release(controlplane.State{Networks: []controlplane.Network{{ID: 1}}, Firewalls: []controlplane.Firewall{{ID: 2}}})
+			require.NoError(t, err)
+			var checked int
+			for _, name := range []string{"istiod", "argocd"} {
+				for _, doc := range testutil.Documents(t, testutil.Manifest(t, name, release.Components).Bytes) {
+					found := map[string]map[string]any{}
+					podSpecs(doc, "", found)
+					for path, spec := range found {
+						checked++
+						assert.Equal(t, tc.tolerates, toleratesControlPlane(spec), "%v %v%s tolerates %s", doc["kind"], testutil.Field(t, doc, "metadata", "name"), path, controlPlaneRole)
+					}
+				}
+			}
+			assert.Equal(t, 8, checked, "istiod and Argo CD's seven workloads")
+		})
+	}
 }
 
 // toleratesCordon is whether spec lets the scheduler place its pod on a cordoned node.

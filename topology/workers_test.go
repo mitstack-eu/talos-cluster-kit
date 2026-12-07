@@ -1,14 +1,16 @@
 package topology_test
 
-// The autoscaler's labeller readies each worker it orders before the worker takes a pod, and its retirer empties and deletes each worker on an old image or of no group, one at a time once its jobs finish.
+// The autoscaler's labeller readies each worker it orders before the worker takes a pod, and its retirer empties and deletes each worker on an old image or of no group, one at a time once its jobs finish, and removes a group's worker not Ready past the bound while another worker of its group is Ready.
 
 import (
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,8 +21,8 @@ import (
 )
 
 // workerKubectl answers the first node watch with FAKE_WATCHED, one "<node>|<provider ID>|<taint keys>" line per event,
-// and ends later watches; answers the first node read with FAKE_NODES and each later one with FAKE_NODES_LATER, when
-// set, less each node deleted, the first pod read on a node with FAKE_BUSY, and a node's taint read with STARTUP_TAINT
+// and ends later watches, each node or pod watch only after FAKE_WATCH_SECONDS; answers the first node read with FAKE_NODES and each later one with FAKE_NODES_LATER, when
+// set, less each node deleted, the first FAKE_BUSY_READS pod reads on a node, one unless set, with FAKE_BUSY, and a node's taint read with STARTUP_TAINT
 // until a lift, refusing a second lift as kubectl does; and fails a taint read, a patch, a label, an anchor's release,
 // the deletion of released anchors or a drain with FAKE_READ_EXIT, FAKE_PATCH_EXIT, FAKE_LABEL_EXIT, FAKE_RELEASE_EXIT,
 // FAKE_SETTLE_EXIT or FAKE_DRAIN_EXIT.
@@ -30,7 +32,7 @@ case "$*" in
   "get nodes --watch --output jsonpath="*)
     if [ ! -e "$HOME/watched" ]; then : > "$HOME/watched"; printf '%s' "$FAKE_WATCHED"; exit 0; fi
     exit 1 ;;
-  "get nodes --watch-only --output name") exit 1 ;;
+  "get nodes --watch-only --output name") sleep "${FAKE_WATCH_SECONDS:-0}"; exit 1 ;;
   "get nodes --output json")
     listed=$FAKE_NODES
     if [ -e "$HOME/nodes-read" ] && [ -n "${FAKE_NODES_LATER-}" ]; then listed=$FAKE_NODES_LATER; fi
@@ -41,8 +43,9 @@ case "$*" in
   "delete pods --namespace "*) exit "${FAKE_SETTLE_EXIT:-0}" ;;
   "uncordon "*) ;;
   "get pods --all-namespaces --field-selector spec.nodeName="*" --output json")
-    if [ -e "$HOME/busy-read" ] || [ -z "${FAKE_BUSY-}" ]; then echo '{"items":[]}'; else : > "$HOME/busy-read"; printf '%s' "$FAKE_BUSY"; fi ;;
-  "get pods --all-namespaces --field-selector spec.nodeName="*" --watch-only --output name") echo pod/runners/runner-small-1 ;;
+    reads=$(cat "$HOME/busy-reads" 2>/dev/null || echo 0); echo $((reads + 1)) > "$HOME/busy-reads"
+    if [ "$reads" -ge "${FAKE_BUSY_READS:-1}" ] || [ -z "${FAKE_BUSY-}" ]; then echo '{"items":[]}'; else printf '%s' "$FAKE_BUSY"; fi ;;
+  "get pods --all-namespaces --field-selector spec.nodeName="*" --watch-only --output name") sleep "${FAKE_WATCH_SECONDS:-0}"; echo pod/runners/runner-small-1 ;;
   "patch node "*) exit "${FAKE_PATCH_EXIT:-0}" ;;
   "label node "*) exit "${FAKE_LABEL_EXIT:-0}" ;;
   "get node "*" --ignore-not-found --output jsonpath="*) [ "${FAKE_READ_EXIT:-0}" = 0 ] || exit "$FAKE_READ_EXIT"; [ -e "$HOME/lifted-$3" ] || printf '%s' "$STARTUP_TAINT" ;;
@@ -77,11 +80,21 @@ case " $* " in
 esac
 `
 
+// workerDate prints FAKE_NOW, or FAKE_NOW_LATER after the first call when set, and runs the system's date without FAKE_NOW.
+const workerDate = `
+[ -n "${FAKE_NOW-}" ] || exec /usr/bin/date "$@"
+now=$FAKE_NOW
+if [ -e "$HOME/now-read" ] && [ -n "${FAKE_NOW_LATER-}" ]; then now=$FAKE_NOW_LATER; fi
+: > "$HOME/now-read"
+printf '%s\n' "$now"
+`
+
 const (
 	hetznerToken = "hetzner-connection-token-0123456789abcdef"
 	currentImage = 4242
 	steadyGroup  = "shop-sub-0123-steady-cpx32-fsn1"
 	steadyNode   = steadyGroup + "-5f2a"
+	groupmate    = steadyGroup + "-6e3b"
 	coverNode    = "shop-sub-0123-steady-cpx32-nbg1-1a2b"
 	burstNode    = "shop-sub-0123-burst-cpx32-fsn1-77c1"
 	droppedNode  = "shop-sub-0123-burst-cpx22-fsn1-9b0e"
@@ -125,7 +138,7 @@ func runWorkerScript(t *testing.T, name, script string, workerImage int64, env .
 	for k, v := range testutil.ContainerEnv(t, c) {
 		vars = append(vars, k+"="+v)
 	}
-	fakes := testutil.NewTools(t, map[string]string{"kubectl": workerKubectl, "curl": workerCurl})
+	fakes := testutil.NewTools(t, map[string]string{"kubectl": workerKubectl, "curl": workerCurl, "date": workerDate})
 	fakes.AddImageJq(t)
 	out, err := testutil.RunBash(t, string(body), fakes.Env(append(append(vars, "HCLOUD_TOKEN="+hetznerToken), env...)...))
 	assert.NotContains(t, out, hetznerToken)
@@ -135,14 +148,14 @@ func runWorkerScript(t *testing.T, name, script string, workerImage int64, env .
 	return fakes, out, err
 }
 
-// steps are a run's calls but the retirer's watches, which run beside its other calls: each kubectl call as it ran and
-// each curl call as its method and URL.
+// steps are a run's calls but the retirer's watches, which run beside its other calls, and its reads of the clock: each
+// kubectl call as it ran and each curl call as its method and URL.
 func steps(t *testing.T, fakes *testutil.Tools) (ran []string) {
 	t.Helper()
 	for _, call := range fakes.Calls(t) {
 		fields := strings.Fields(call)
 		switch {
-		case strings.Contains(call, "--watch-only"):
+		case strings.Contains(call, "--watch-only"), fields[0] == "date":
 		case fields[0] == "curl":
 			assert.NotContains(t, call, hetznerToken, "the token never sits on curl's command line")
 			ran = append(ran, map[bool]string{true: "DELETE ", false: "GET "}[strings.Contains(call, "--request DELETE")]+fields[len(fields)-1])
@@ -191,6 +204,18 @@ func burstWorker(name string) string {
 }
 
 func nodes(list ...string) string { return `{"items":[` + strings.Join(list, ",") + `]}` }
+
+// notReady is a Node object registered at registered whose Ready condition turned status at since, none when status is "".
+func notReady(name, status string, registered, since time.Time) string {
+	ready := ""
+	if status != "" {
+		ready = fmt.Sprintf(`{"type":"Ready","status":%q,"lastTransitionTime":%q}`, status, since.UTC().Format(time.RFC3339))
+	}
+	return fmt.Sprintf(`{"metadata":{"name":%q,"creationTimestamp":%q},"status":{"conditions":[%s]}}`, name, registered.UTC().Format(time.RFC3339), ready)
+}
+
+// clockAt is the retirer's clock reading at.
+func clockAt(at time.Time) string { return "FAKE_NOW=" + strconv.FormatInt(at.Unix(), 10) }
 
 // joinedSteady labels a joined worker of a steady group of cpx32, and joinedBurst one of a burst group.
 func joinedSteady(node, zone string) string {
@@ -386,4 +411,88 @@ func TestRetireWorkers_NeverCordonsOrDeletesAnOldSteadyWorkerWhileFewerOtherStea
 			assert.Equal(t, tc.ran, steps(t, fakes), "a burst worker, a joining one still tainted and a cordoned one cover no steady worker")
 		})
 	}
+}
+
+func TestRetireWorkers_RemovesAGroupsWorkerNotReadyLongerThanTheBoundServerFirstWhileAnotherOfItsGroupIsReadyAndKeepsEveryOtherNode(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	past, within, dayAgo := now.Add(-components.WorkerReadyWithin-time.Minute), now.Add(-components.WorkerReadyWithin+time.Minute), now.Add(-24*time.Hour)
+	listed := "FAKE_SERVERS=" + servers("null", server(7001, steadyNode, steadyGroup, currentImage), server(7004, coverNode, "shop-sub-0123-steady-cpx32-nbg1", currentImage),
+		server(7005, groupmate, steadyGroup, currentImage))
+	removed := []string{serverList, nodesRead, "DELETE https://api.hetzner.cloud/v1/servers/7001", "kubectl delete node " + steadyNode + " --ignore-not-found",
+		serverList, nodesRead, settle("")}
+	kept := []string{serverList, nodesRead, settle("")}
+	for name, tc := range map[string]struct {
+		nodes []string
+		ran   []string
+	}{
+		"a worker whose kubelet stopped answering longer ago than the bound loses its server, then its Node object": {[]string{
+			notReady(steadyNode, "Unknown", dayAgo, past), steadyWorker(groupmate)}, removed},
+		"a worker that registered longer ago than the bound and never reported a Ready condition goes the same way": {[]string{
+			notReady(steadyNode, "", past, past), steadyWorker(groupmate)}, removed},
+		"a worker that turned not Ready within the bound stays though it registered a day ago": {[]string{
+			notReady(steadyNode, "Unknown", dayAgo, within), steadyWorker(groupmate)}, kept},
+		"a node of no group stays however long it is not Ready": {[]string{
+			notReady("shop-sub-0123-node-fsn1", "Unknown", dayAgo, dayAgo), steadyWorker(steadyNode)}, kept},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakes, out, err := runWorkerScript(t, "retirer", "retire-workers.sh", currentImage, listed, clockAt(now),
+				"FAKE_NODES="+nodes(append(tc.nodes, steadyWorker(coverNode))...))
+
+			require.Error(t, err, "the retirer ends when its node watch ends")
+			assert.Contains(t, out, "the node watch ended")
+			assert.Equal(t, tc.ran, steps(t, fakes), "a dead worker is neither cordoned nor drained, and a pass that removed one reads the cluster afresh")
+		})
+	}
+}
+
+func TestRetireWorkers_KeepsEveryDeadWorkerOfAGroupWithNoReadyWorkerAndSaysWhyOnceForThatGroup(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	past := now.Add(-components.WorkerReadyWithin - time.Minute)
+
+	fakes, out, err := runWorkerScript(t, "retirer", "retire-workers.sh", currentImage, clockAt(now),
+		"FAKE_SERVERS="+servers("null", server(7001, steadyNode, steadyGroup, currentImage), server(7005, groupmate, steadyGroup, currentImage),
+			server(7004, coverNode, "shop-sub-0123-steady-cpx32-nbg1", currentImage)),
+		"FAKE_NODES="+nodes(notReady(steadyNode, "Unknown", past, past), notReady(groupmate, "Unknown", past, past), steadyWorker(coverNode)))
+
+	require.Error(t, err, "the retirer ends when its node watch ends")
+	assert.Contains(t, out, "the node watch ended")
+	assert.Equal(t, []string{serverList, nodesRead, settle("")}, steps(t, fakes),
+		"a network split that cuts off a whole group looks like every worker of it dying, so no server or Node object of that group goes, "+
+			"though a worker of another group is Ready")
+	why := slices.DeleteFunc(strings.Split(out, "\n"), func(line string) bool { return !strings.Contains(line, "no worker of "+steadyGroup+" is Ready") })
+	require.Len(t, why, 1, "one line for the group, whatever its count of dead workers, in %q", out)
+	assert.Contains(t, why[0], steadyNode, "the line names each worker kept")
+	assert.Contains(t, why[0], groupmate, "the line names each worker kept")
+}
+
+func TestRetireWorkers_RemovesAWorkerTheMomentItHasBeenNotReadyForTheBoundWithNoNodeEventToWakeIt(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+
+	fakes, out, err := runWorkerScript(t, "retirer", "retire-workers.sh", currentImage, clockAt(now),
+		"FAKE_NOW_LATER="+strconv.FormatInt(now.Add(time.Second).Unix(), 10), "FAKE_WATCH_SECONDS=5",
+		"FAKE_SERVERS="+servers("null", server(7001, steadyNode, steadyGroup, currentImage)),
+		"FAKE_NODES="+nodes(notReady(steadyNode, "Unknown", now.Add(-24*time.Hour), now.Add(-components.WorkerReadyWithin+time.Second)), steadyWorker(groupmate)))
+
+	require.Error(t, err, "the retirer ends when its node watch ends")
+	assert.Contains(t, out, "the node watch ended")
+	assert.Equal(t, []string{serverList, nodesRead, settle(""), serverList, nodesRead, "DELETE https://api.hetzner.cloud/v1/servers/7001",
+		"kubectl delete node " + steadyNode + " --ignore-not-found", serverList, nodesRead, settle("")}, steps(t, fakes),
+		"the retirer wakes a second later, when the worker reaches the bound, though its node watch shows no event for five seconds")
+}
+
+func TestRetireWorkers_StopsWaitingOnARetiringWorkersJobWhenAnotherWorkerReachesTheBoundAndRemovesThatOneFirst(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+
+	fakes, _, err := runWorkerScript(t, "retirer", "retire-workers.sh", currentImage, clockAt(now), "FAKE_BUSY="+runnerPod, "FAKE_BUSY_READS=2",
+		"FAKE_NOW_LATER="+strconv.FormatInt(now.Add(time.Second).Unix(), 10), "FAKE_WATCH_SECONDS=5",
+		"FAKE_SERVERS="+servers("null", server(7001, steadyNode, steadyGroup, currentImage), server(7002, burstNode, "shop-sub-0123-burst-cpx32-fsn1", currentImage-1)),
+		"FAKE_NODES="+nodes(notReady(steadyNode, "Unknown", now.Add(-24*time.Hour), now.Add(-components.WorkerReadyWithin+time.Second)), burstWorker(burstNode),
+			steadyWorker(groupmate)))
+
+	require.Error(t, err, "the retirer ends when its node watch ends")
+	assert.Equal(t, []string{serverList, nodesRead, settle(burstNode), "kubectl cordon " + burstNode, busyRead(burstNode), busyRead(burstNode),
+		serverList, nodesRead, "DELETE https://api.hetzner.cloud/v1/servers/7001", "kubectl delete node " + steadyNode + " --ignore-not-found",
+		serverList, nodesRead, settle(burstNode), "kubectl cordon " + burstNode, busyRead(burstNode), drain(burstNode),
+		"DELETE https://api.hetzner.cloud/v1/servers/7002", "kubectl delete node " + burstNode + " --ignore-not-found", serverList, nodesRead, settle(""),
+	}, steps(t, fakes), "the retirer stops waiting on the job a second later, though no pod event comes for five seconds, and goes back to the retirement after")
 }

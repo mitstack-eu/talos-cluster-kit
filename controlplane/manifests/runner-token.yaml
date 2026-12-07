@@ -80,7 +80,7 @@ metadata:
 spec:
   # The GitHub token lives an hour, so a lease each half hour keeps one valid through a failed run.
   schedule: "*/30 * * * *"
-  concurrencyPolicy: Forbid
+  concurrencyPolicy: Replace
   successfulJobsHistoryLimit: 1
   failedJobsHistoryLimit: 3
   jobTemplate:

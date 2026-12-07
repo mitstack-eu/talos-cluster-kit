@@ -4,19 +4,35 @@
 # required node affinity refusing any node with the mitstack.dev/burst label.
 # It adds the node affinity beside an affinity the pod already has, and fails,
 # naming the workload, on a pod whose own node affinity it would have to merge.
+# keep_off_burst_nodes_preferring_workers adds, in the same node affinity, a
+# preference for a node without the control-plane label, for a component that
+# tolerates the control-plane taint only to run before any worker exists.
 # Usage: . scripts/lib/burst-placement.sh; keep_off_burst_nodes <rendered.yaml>
+#        keep_off_burst_nodes_preferring_workers <rendered.yaml>
 # It exists because a Cloud pool removes only its idle burst members, so the
 # kit's components must run on the steady members alone for a removal to move
 # none, and the charts they come from offer no common value to say so.
 
 keep_off_burst_nodes() {
-  awk '
+  place_off_burst_nodes "$1" 0
+}
+
+keep_off_burst_nodes_preferring_workers() {
+  place_off_burst_nodes "$1" 1
+}
+
+place_off_burst_nodes() {
+  awk -v prefer_workers="$2" '
     function indent(line) { match(line, /^ */); return RLENGTH }
     function blank(line) { return line ~ /^[ \t]*(#.*)?$/ }
     function placement(pad, lines) {
       lines = pad "  nodeAffinity:\n" pad "    requiredDuringSchedulingIgnoredDuringExecution:\n" \
         pad "      nodeSelectorTerms:\n" pad "        - matchExpressions:\n" \
         pad "            - key: mitstack.dev/burst\n" pad "              operator: DoesNotExist"
+      if (prefer_workers)
+        lines = lines "\n" pad "    preferredDuringSchedulingIgnoredDuringExecution:\n" \
+          pad "      - weight: 100\n" pad "        preference:\n" pad "          matchExpressions:\n" \
+          pad "            - key: node-role.kubernetes.io/control-plane\n" pad "              operator: DoesNotExist"
       return lines
     }
     # block_end is the first line after start that sits at or above depth.

@@ -316,6 +316,40 @@ func TestManifests_EveryPodNeededBeforeTheFirstWorkerToleratesTheControlPlaneTai
 	}
 }
 
+func TestRelease_KeepsIstiodAndArgoCDOffTheControlPlaneUnlessTheAutoscalerAloneOrdersThePlanesWorkers(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	steady := tokenAndLeasePlane(t, now)
+	steady.AppsOnWorkers, steady.WorkerAddresses = true, []string{"10.0.1.10"}
+	autoscaled := tokenAndLeasePlane(t, now)
+	autoscaled.AppsOnWorkers, autoscaled.IngressTargetsCloudPool = true, true
+	autoscaled.Autoscaler = &components.AutoscalerPool{Min: 2, Max: 6, ServerTypes: []string{"cpx32"}, Locations: []string{"fsn1"}, IdleMinutes: 15}
+
+	for name, tc := range map[string]struct {
+		plane     controlplane.Plane
+		tolerates bool
+	}{
+		"a plane with workers of its own": {steady, false},
+		"a plane whose autoscaler alone orders its workers, which has no node but its control plane until Argo CD applies the release": {autoscaled, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			release, err := tc.plane.Release(controlplane.State{Networks: []controlplane.Network{{ID: 1}}, Firewalls: []controlplane.Firewall{{ID: 2}}})
+			require.NoError(t, err)
+			var checked int
+			for _, name := range []string{"istiod", "argocd"} {
+				for _, doc := range testutil.Documents(t, testutil.Manifest(t, name, release.Components).Bytes) {
+					found := map[string]map[string]any{}
+					podSpecs(doc, "", found)
+					for path, spec := range found {
+						checked++
+						assert.Equal(t, tc.tolerates, toleratesControlPlane(spec), "%v %v%s tolerates %s", doc["kind"], testutil.Field(t, doc, "metadata", "name"), path, controlPlaneRole)
+					}
+				}
+			}
+			assert.Equal(t, 8, checked, "istiod and Argo CD's seven workloads")
+		})
+	}
+}
+
 // toleratesCordon is whether spec lets the scheduler place its pod on a cordoned node.
 func toleratesCordon(spec map[string]any) bool {
 	tolerations, _ := spec["tolerations"].([]any)

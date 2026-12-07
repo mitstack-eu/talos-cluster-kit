@@ -19,7 +19,14 @@ const (
 	signedTests     = "components/admission/tests/mitstack-verify-image-signatures/"
 	privateTests    = "components/admission/tests/mitstack-verify-image-signatures-private-registry/"
 	privateRegistry = "123456789012.dkr.ecr.eu-central-1.amazonaws.com"
+	harborRegistry  = "registry.example.com"
 )
+
+// harborLogin is the pull Secret of the cluster's own Harbor.
+var harborLogin = components.SecretRef{Namespace: components.HarborNamespace, Name: components.HarborPullSecret}
+
+// harborSigner is a repository in the cluster's own Harbor, read with that Harbor's pull Secret.
+var harborSigner = components.Signer{Repository: harborRegistry + "/shop/api", Issuer: githubIssuer, Subject: kitPipeline, PullSecret: harborLogin}
 
 // testedSigners is the list the Kyverno tests judge: the kit's own tools image, and Kyverno's image under an identity
 // that did not sign it.
@@ -39,7 +46,13 @@ var privateSigners = append(slices.Clone(testedSigners),
 // egress limit.
 func signatureDocuments(t *testing.T, signers []components.Signer) (policy, logins, egress []byte) {
 	t.Helper()
-	manifests, err := components.SignaturePolicy(signers)
+	return harborSignatureDocuments(t, signers, "")
+}
+
+// harborSignatureDocuments is signatureDocuments for a cluster that runs Harbor at harborHost, or none when it is empty.
+func harborSignatureDocuments(t *testing.T, signers []components.Signer, harborHost string) (policy, logins, egress []byte) {
+	t.Helper()
+	manifests, err := components.SignaturePolicy(signers, harborHost)
 	require.NoError(t, err)
 	require.Len(t, manifests, 1, "the manifests a signer list renders")
 	require.Equal(t, components.SignaturePolicyName, manifests[0].Name)
@@ -60,7 +73,7 @@ func signatureDocuments(t *testing.T, signers []components.Signer) (policy, logi
 }
 
 func TestSignaturePolicy_AnEmptySignerListRendersNoPolicyAndNoEgressLimit(t *testing.T) {
-	manifests, err := components.SignaturePolicy(nil)
+	manifests, err := components.SignaturePolicy(nil, "")
 
 	require.NoError(t, err)
 	assert.Empty(t, manifests, "every image passes on its digest alone, and Kyverno reaches no registry")
@@ -229,7 +242,61 @@ func TestSignaturePolicy_RefusesASignerWhoseImagesKyvernoCouldNotCheck(t *testin
 		{"more signers than the kit takes", tooMany, fmt.Sprint(components.SignerLimit, " signers")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			manifests, err := components.SignaturePolicy(tc.signers)
+			manifests, err := components.SignaturePolicy(tc.signers, "")
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want, "what the refusal names")
+			assert.Empty(t, manifests)
+		})
+	}
+}
+
+// A cluster with Harbor on starts an image of a signer in that Harbor only once Kyverno has read its signature there,
+// with a copy of the cluster's own pull Secret, through the one host that Harbor serves at.
+func TestSignaturePolicy_AClusterWithHarborOnReadsASignersSignatureFromThatHarborWithItsPullSecret(t *testing.T) {
+	signers := append(slices.Clone(testedSigners), harborSigner)
+
+	policy, logins, rendered := harborSignatureDocuments(t, signers, harborRegistry)
+
+	copies := testutil.Documents(t, logins)
+	require.Len(t, copies, 3, "the reader, and one store and one copy of Harbor's pull Secret")
+	store, login := copies[1], copies[2]
+	assert.Equal(t, []any{components.HarborNamespace, components.HarborPullSecret}, []any{
+		testutil.Field(t, store, "spec", "provider", "kubernetes", "remoteNamespace"),
+		testutil.Field(t, login, "spec", "data", "0", "remoteRef", "key")}, "the Secret the copy reads")
+	for _, p := range testutil.Documents(t, policy) {
+		assert.Equal(t, []any{testutil.Field(t, login, "spec", "target", "name")}, testutil.Field(t, p, "spec", "credentials", "secrets"),
+			"the login %s reads", testutil.Field(t, p, "metadata", "name"))
+		assert.Contains(t, testutil.Field(t, p, "spec", "matchImageReferences"), map[string]any{"glob": harborSigner.Repository + "@*"},
+			"the images %s judges", testutil.Field(t, p, "metadata", "name"))
+	}
+	egress := testutil.Documents(t, rendered)[0]
+	kyverno := testutil.Endpoint("kyverno", nil, map[string]string{"app.kubernetes.io/component": "admission-controller"})
+	assert.Contains(t, testutil.Grants(t, egress, map[string]testutil.CiliumEndpoint{"kyverno": kyverno}, "kyverno"),
+		"egress to "+harborRegistry+" on 443/TCP", "Kyverno reaches the Harbor it reads the signature from")
+}
+
+func TestSignaturePolicy_RefusesASignerInAHarborKyvernoCouldNotRead(t *testing.T) {
+	with := func(change func(*components.Signer)) []components.Signer {
+		s := harborSigner
+		change(&s)
+		return []components.Signer{s}
+	}
+	for _, tc := range []struct {
+		name       string
+		harborHost string
+		signers    []components.Signer
+		want       string
+	}{
+		{"a cluster with Harbor off holds no hosts for a Harbor's registry", "", with(func(*components.Signer) {}), "a registry the kit holds no hosts for"},
+		{"a repository in another Harbor than the cluster's", "registry.other.example", with(func(*components.Signer) {}), "a registry the kit holds no hosts for"},
+		{"an entry in the cluster's Harbor naming no pull Secret", harborRegistry, with(func(s *components.Signer) { s.PullSecret = components.SecretRef{} }),
+			components.HarborNamespace + "/" + components.HarborPullSecret},
+		{"an entry in the cluster's Harbor naming another Secret than its pull Secret", harborRegistry,
+			with(func(s *components.Signer) { s.PullSecret = shopLogin }), components.HarborNamespace + "/" + components.HarborPullSecret},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manifests, err := components.SignaturePolicy(tc.signers, tc.harborHost)
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.want, "what the refusal names")

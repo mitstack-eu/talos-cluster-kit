@@ -64,7 +64,7 @@ func longestSignerList(h *harness) {
 
 func signaturePolicy(t *testing.T, signers []components.Signer) components.Manifest {
 	t.Helper()
-	manifests, err := components.SignaturePolicy(signers)
+	manifests, err := components.SignaturePolicy(signers, "")
 	require.NoError(t, err)
 	require.Len(t, manifests, 1, "the manifests the signer list renders")
 	return manifests[0]

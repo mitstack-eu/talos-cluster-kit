@@ -120,6 +120,25 @@ func TestHarbor_AHostingClusterTheBlockSwitchesHarborOnForCommitsHarborStoringLa
 	}
 }
 
+// A signer entry in the Harbor the block switches on is read with that Harbor's pull Secret, and the same entry is
+// refused on a cluster whose Harbor is off, before any change.
+func TestHarbor_AClusterTheBlockSwitchesHarborOnForTakesASignerInThatHarborAndOneWithHarborOffRefusesIt(t *testing.T) {
+	t.Parallel()
+	signer := "registry.example.com/shop/api|https://token.actions.githubusercontent.com|https://github.com/acme/shop/.github/workflows/build.yml@refs/heads/main|" +
+		components.HarborNamespace + "/" + components.HarborPullSecret
+	withSigner := robotclustertest.WithParams(map[string]string{robotcluster.ParamSigners: signer})
+
+	on := standingCluster(t, hostsPlatform(t), harborOn, bindHarborBucket, withSigner)
+	off := newCluster(t, hostsPlatform(t), bindHarborBucket, withSigner)
+	err := off.Ensure()
+
+	require.Len(t, on.Plane().Signers, 1, "the signers of the cluster that runs Harbor")
+	assert.Equal(t, "registry.example.com/shop/api", on.Plane().Signers[0].Repository)
+	var refused *handler.Refused
+	require.ErrorAs(t, err, &refused, "the subscribe of a cluster with Harbor off")
+	assert.Contains(t, err.Error(), "a registry the kit holds no hosts for")
+}
+
 func TestHarbor_AClusterTheBlockSwitchesHarborOnForWithNoBucketBoundRunsNoHarborAndReadsUnhealthyNamingTheRequirement(t *testing.T) {
 	t.Parallel()
 	e := standingCluster(t, hostsPlatform(t), harborOn, bindBucket)

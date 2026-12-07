@@ -81,7 +81,7 @@ func externalSecretCases(t *testing.T) []engineCase {
 // signatureLoginDocs is the signature policy for a private registry, whose pull Secret copies the rendered set holds none of.
 func signatureLoginDocs(t *testing.T) []renderedDoc {
 	t.Helper()
-	manifests, err := components.SignaturePolicy(privateSigners)
+	manifests, err := components.SignaturePolicy(privateSigners, "")
 	require.NoError(t, err)
 	var docs []renderedDoc
 	for _, m := range manifests {

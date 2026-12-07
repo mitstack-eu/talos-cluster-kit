@@ -132,8 +132,10 @@ func TestHarbor_AClusterTheBlockSwitchesHarborOnForTakesASignerInThatHarborAndOn
 	off := newCluster(t, hostsPlatform(t), bindHarborBucket, withSigner)
 	err := off.Ensure()
 
-	require.Len(t, on.Plane().Signers, 1, "the signers of the cluster that runs Harbor")
-	assert.Equal(t, "registry.example.com/shop/api", on.Plane().Signers[0].Repository)
+	files := on.GitHub.RepoFiles(on.Repo())
+	signatures := rollout.ComponentFile(components.SignaturePolicyName)
+	require.Contains(t, files, signatures, "the release of the cluster that runs Harbor carries the signature policy")
+	assert.Contains(t, files[signatures], `glob: "registry.example.com/shop/api@*"`, "the policy judges the images of the Harbor signer")
 	var refused *handler.Refused
 	require.ErrorAs(t, err, &refused, "the subscribe of a cluster with Harbor off")
 	assert.Contains(t, err.Error(), "a registry the kit holds no hosts for")

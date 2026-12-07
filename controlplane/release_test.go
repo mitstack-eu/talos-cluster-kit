@@ -392,7 +392,7 @@ func TestRelease_AClusterRequiringAnOTLPBackendCarriesTheTelemetryCollectorItsLe
 	lease := testutil.Named(t, tokens, "CronJob", "mitstack-telemetry-lease")
 	assert.Equal(t, "mitstack-node", testutil.Field(t, lease, "metadata", "namespace"), "the namespace that holds the report token")
 	assert.Equal(t, "*/15 * * * *", testutil.Field(t, lease, "spec", "schedule"))
-	assert.Equal(t, "Forbid", testutil.Field(t, lease, "spec", "concurrencyPolicy"))
+	assert.Equal(t, "Replace", testutil.Field(t, lease, "spec", "concurrencyPolicy"), "a run stuck on a lost node holds back no later run")
 	assert.EqualValues(t, 0, testutil.Field(t, lease, "spec", "jobTemplate", "spec", "backoffLimit"), "a run retries its own calls, so no failed run starts another pod")
 	assert.EqualValues(t, 86400, testutil.Field(t, lease, "spec", "jobTemplate", "spec", "ttlSecondsAfterFinished"),
 		"a finished run's Job and its pod are removed a day later, so no failed pod lingers past the day it is read in")
@@ -833,7 +833,7 @@ func TestRelease_APlaneWithRunnersCarriesTheRunnerTokenSecretTheLeaseCronJobOffB
 	lease := testutil.Named(t, docs, "CronJob", "mitstack-runner-lease")
 	assert.Equal(t, "mitstack-node", testutil.Field(t, lease, "metadata", "namespace"))
 	assert.Equal(t, "*/30 * * * *", testutil.Field(t, lease, "spec", "schedule"), "twice in the hour a token lives")
-	assert.Equal(t, "Forbid", testutil.Field(t, lease, "spec", "concurrencyPolicy"))
+	assert.Equal(t, "Replace", testutil.Field(t, lease, "spec", "concurrencyPolicy"), "a run stuck on a lost node holds back no later run")
 	pod := testutil.Field(t, lease, "spec", "jobTemplate", "spec", "template", "spec")
 	assert.Equal(t, "mitstack-runner-lease", testutil.Field(t, pod, "serviceAccountName"))
 	container := testutil.Field(t, pod, "containers", "0")

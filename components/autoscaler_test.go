@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -503,6 +504,19 @@ func TestAutoscaler_RunnerPoolFullFiresOnAnOrderHetznerRefusedAndOnAGroupAtItsMa
 	assert.Contains(t, full.Expr, `reason="NotTriggerScaleUp"`, "the event it records when no group may grow")
 	assert.Contains(t, full.Expr, "max node group size reached", "for a group at its maximum alone")
 	assert.Contains(t, full.Annotations["summary"], "{{ $labels.note }}", "the summary carries the autoscaler's note, with Hetzner's code and the group")
+}
+
+func TestAutoscaler_TheAutoscalerAndTheRetirerGiveAWorkerTheOneBoundToBecomeReadyBeforeItCountsAsLost(t *testing.T) {
+	_, manifests := autoscalerManifests(t, components.Default(), autoscalerInputs())
+	docs := manifestDocs(t, manifests)
+
+	args, env := autoscalerArgs(t, docs), valuesOf(podContainer(t, docs, "retirer"))
+
+	require.Positive(t, components.WorkerReadyWithin)
+	assert.Contains(t, args, "--max-node-provision-time="+components.WorkerReadyWithin.String(), "the autoscaler deletes a server that never registered")
+	assert.Contains(t, args, "--max-node-startup-time="+components.WorkerReadyWithin.String(), "the autoscaler counts a joining worker as starting, not unready")
+	assert.Equal(t, strconv.Itoa(int(components.WorkerReadyWithin/time.Second)), env["READY_WITHIN_SECONDS"],
+		"the retirer removes a registered worker not Ready for longer, server and Node object")
 }
 
 func TestAutoscaler_TheRetirerIsToldNoWorkerImageWhileNoneStands(t *testing.T) {

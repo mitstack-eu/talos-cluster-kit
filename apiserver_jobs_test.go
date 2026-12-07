@@ -1,12 +1,14 @@
 //go:build apiserver
 
-// Each run's account sets the one-day TTL on its own CronJob's Jobs alone and changes nothing else on a Job, and the
-// TTL controller then removes a Job with its pod a day after it finished.
+// Each run's account sets the one-day TTL on its own CronJob's Jobs alone and changes nothing else on a Job, the TTL
+// controller then removes a Job with its pod a day after it finished, and a run stuck on a lost node holds back no later run.
 package talosclusterkit
 
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
+	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
@@ -249,4 +252,69 @@ func TestAPIServer_TheTTLControllerRemovesAJobAndItsPodADayAfterItFailedAndKeeps
 		"the Job that failed a day ago and its pod, removed once it carries the TTL")
 	assert.Never(t, func() bool { return gone("job", "failed-an-hour-ago") || gone("pod", "failed-an-hour-ago-pod") }, 15*time.Second, 3*time.Second,
 		"the Job that failed an hour ago keeps its pod for the rest of its day")
+}
+
+// probeJobs are the Jobs of the outside probe in kube-system, each by its name with the types of its True conditions.
+func (s *apiServer) probeJobs(t *testing.T) map[string][]string {
+	t.Helper()
+	var jobs struct {
+		Items []struct {
+			Metadata struct{ Name string }
+			Status   struct{ Conditions []struct{ Type, Status string } }
+		}
+	}
+	require.NoError(t, json.Unmarshal(s.admin(t, nil, "get", "jobs", "-n", "kube-system", "-o", "json"), &jobs))
+	named := map[string][]string{}
+	for _, job := range jobs.Items {
+		if !strings.HasPrefix(job.Metadata.Name, "mitstack-mesh-probe-") {
+			continue
+		}
+		named[job.Metadata.Name] = []string{}
+		for _, c := range job.Status.Conditions {
+			if c.Status == "True" {
+				named[job.Metadata.Name] = append(named[job.Metadata.Name], c.Type)
+			}
+		}
+	}
+	return named
+}
+
+func TestAPIServer_ARunOfTheOutsideProbeStuckOnANodeWithNoKubeletHoldsBackNoLaterRun(t *testing.T) {
+	rendered, err := report.Manifests(report.Inputs{URL: "https://api.mitstack.dev/v1/cluster-reports", SubscriptionID: "sub_0123456789ab",
+		ToolsImage: testutil.ToolsImage, ProofScript: "echo report-proof\n"})
+	require.NoError(t, err)
+	server := startAPIServer(t)
+	server.admin(t, builtInObjects(t, rendered), "apply", "-f", "-")
+	probe := testutil.Named(t, testutil.Documents(t, rendered), "CronJob", "mitstack-mesh-probe")
+	// Stand-ins keep the check short: a run each minute with a 20-second deadline, in place of every five minutes with two.
+	probe["spec"].(map[string]any)["schedule"] = "* * * * *"
+	testutil.Field(t, probe, "spec", "jobTemplate", "spec").(map[string]any)["activeDeadlineSeconds"] = 20
+	server.admin(t, jsonOf(t, probe), "apply", "-f", "-")
+	lost := &meshNodes{apiServer: server}
+	server.admin(t, jsonOf(t, meshNode("lost-1", nil, nil)), "create", "-f", "-")
+	lost.setReady(t, "lost-1", "Unknown")
+	lost.run(t, "kube-controller-manager", talosImage(t, "registry.k8s.io/kube-controller-manager"), "--entrypoint", "/usr/local/bin/kube-controller-manager", "--",
+		"--kubeconfig=/keys/admin.kubeconfig", "--leader-elect=false", "--controllers=cronjob-controller,job-controller,pod-garbage-collector-controller")
+	var first, pod string
+	require.Eventually(t, func() bool {
+		for name := range server.probeJobs(t) {
+			first = name
+		}
+		if first != "" {
+			pod = strings.TrimSpace(string(server.admin(t, nil, "get", "pods", "-n", "kube-system", "-l", "batch.kubernetes.io/job-name="+first,
+				"-o", "jsonpath={.items[*].metadata.name}")))
+		}
+		return pod != ""
+	}, 2*time.Minute, time.Second, "the probe's first run and its pod")
+	server.admin(t, jsonOf(t, map[string]any{"apiVersion": "v1", "kind": "Binding", "metadata": map[string]any{"name": pod},
+		"target": map[string]any{"apiVersion": "v1", "kind": "Node", "name": "lost-1"}}),
+		"create", "--raw", "/api/v1/namespaces/kube-system/pods/"+pod+"/binding", "-f", "-")
+	require.Eventually(t, func() bool { return slices.Contains(server.probeJobs(t)[first], "FailureTarget") }, time.Minute, time.Second,
+		"the first run past its deadline")
+	assert.Never(t, func() bool { return slices.Contains(server.probeJobs(t)[first], "Failed") }, 15*time.Second, 3*time.Second,
+		"the first run never fails while its pod waits on a kubelet that is gone, though its deadline passed")
+
+	assert.Eventually(t, func() bool {
+		return slices.ContainsFunc(slices.Collect(maps.Keys(server.probeJobs(t))), func(name string) bool { return name != first })
+	}, 2*time.Minute, 2*time.Second, "a later run starts on schedule while the first run's pod waits on the lost node")
 }

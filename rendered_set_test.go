@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -153,6 +154,86 @@ func TestManifests_IstiodSpreadsItsCopiesOneToANodeOverTheNodesThatMayTakeThem(t
 			assert.Empty(t, testutil.Kind(docs, "HorizontalPodAutoscaler"), "a fixed count, which Argo CD reads Synced")
 		})
 	}
+}
+
+func TestManifests_NoCronJobLetsARunThatNeverEndsHoldBackItsLaterRunsOrCutsARunShortOfItsOwnDeadline(t *testing.T) {
+	var held, cut, seen []string
+	for _, d := range renderedDocs(t) {
+		if d.doc["kind"] != "CronJob" {
+			continue
+		}
+		seen = append(seen, d.String())
+		policy, _ := testutil.Field(t, d.doc, "spec").(map[string]any)["concurrencyPolicy"].(string)
+		deadline, bounded := testutil.Field(t, d.doc, "spec", "jobTemplate", "spec").(map[string]any)["activeDeadlineSeconds"]
+		schedule := testutil.Field(t, d.doc, "spec", "schedule").(string)
+
+		switch {
+		case policy == "Forbid":
+			held = append(held, d.String())
+		case policy == "Replace" && bounded && time.Duration(deadline.(int))*time.Second >= shortestGap(t, schedule):
+			cut = append(cut, fmt.Sprintf("%s: a %vs deadline on %q", d, deadline, schedule))
+		}
+	}
+
+	require.NotEmpty(t, seen, "the CronJobs the kit renders")
+	assert.Empty(t, held, "a run whose pod sits on a node with no kubelet never ends, and under Forbid it holds back every later run; of %d CronJobs", len(seen))
+	assert.Empty(t, cut, "Replace ends a run still active at the next one, so a run within its deadline must end before then")
+}
+
+// shortestGap is the shortest time between two runs of a cron schedule that runs every day of every month.
+func shortestGap(t *testing.T, schedule string) time.Duration {
+	t.Helper()
+	if macro, ok := map[string]string{"@hourly": "0 * * * *", "@daily": "0 0 * * *"}[schedule]; ok {
+		schedule = macro
+	}
+	fields := strings.Fields(schedule)
+	require.Len(t, fields, 5, "the schedule %q", schedule)
+	require.Equal(t, []string{"*", "*", "*"}, fields[2:], "the schedule %q runs every day", schedule)
+	var runs []int
+	for _, hour := range cronValues(t, fields[1], 24) {
+		for _, minute := range cronValues(t, fields[0], 60) {
+			runs = append(runs, hour*60+minute)
+		}
+	}
+	slices.Sort(runs)
+	runs = slices.Compact(runs)
+	gap := runs[0] + 24*60 - runs[len(runs)-1]
+	for i := 1; i < len(runs); i++ {
+		gap = min(gap, runs[i]-runs[i-1])
+	}
+	return time.Duration(gap) * time.Minute
+}
+
+// cronValues are the values below limit that a cron field takes: a list of "*", "n" or "a-b", each with an optional step.
+func cronValues(t *testing.T, field string, limit int) []int {
+	t.Helper()
+	number := func(text string) int {
+		n, err := strconv.Atoi(text)
+		require.NoError(t, err, "the cron field %q", field)
+		return n
+	}
+	var values []int
+	for _, part := range strings.Split(field, ",") {
+		span, stepText, stepped := strings.Cut(part, "/")
+		low, high, step := 0, limit-1, 1
+		if stepped {
+			step = number(stepText)
+		}
+		if span != "*" {
+			first, last, ranged := strings.Cut(span, "-")
+			low = number(first)
+			switch {
+			case ranged:
+				high = number(last)
+			case !stepped:
+				high = low
+			}
+		}
+		for v := low; v <= high; v += step {
+			values = append(values, v)
+		}
+	}
+	return values
 }
 
 func TestManifests_DeclareNoEmptyLabelsOrAnnotationsMap(t *testing.T) {

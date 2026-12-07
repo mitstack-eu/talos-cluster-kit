@@ -91,7 +91,7 @@ func TestSnapshots_ASetRunningOpenBaoRendersAnHourlyEtcdAndOpenBaoJobEachUnderIt
 		cronJob := testutil.Named(t, docs, "CronJob", job)
 		assert.Equal(t, components.SnapshotNamespace, testutil.Field(t, cronJob, "metadata", "namespace"), job)
 		assert.Regexp(t, `^[0-5]?[0-9] \* \* \* \*$`, testutil.Field(t, cronJob, "spec", "schedule"), "%s runs once an hour", job)
-		assert.Equal(t, "Forbid", testutil.Field(t, cronJob, "spec", "concurrencyPolicy"), "%s never runs twice at once", job)
+		assert.Equal(t, "Replace", testutil.Field(t, cronJob, "spec", "concurrencyPolicy"), "%s never runs twice at once, and a run stuck on a lost node holds back no later run", job)
 		assert.Equal(t, snapshotSubscription, testutil.Labels(t, cronJob, "metadata", "labels")["mitstack.dev/subscription"],
 			"the node report lists %s with its last success and newest failure", job)
 		assert.Equal(t, "talos-cluster-kit", testutil.Labels(t, cronJob, "spec", "jobTemplate", "metadata", "labels")["mitstack.dev/rendered-by"],

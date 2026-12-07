@@ -206,7 +206,7 @@ func TestManifests_RunsKubeBenchAsRootOnTheHostsConfigWithNoTokenAndKubescapeAsN
 
 	assert.Equal(t, "kube-system", testutil.Field(t, job, "metadata", "namespace"), "Talos and Kyverno leave kube-system out of pod security")
 	assert.Regexp(t, regexp.MustCompile(`^\d+ \d+ \* \* \*$`), testutil.Field(t, job, "spec", "schedule"), "once a day")
-	assert.Equal(t, "Forbid", testutil.Field(t, job, "spec", "concurrencyPolicy"))
+	assert.Equal(t, "Replace", testutil.Field(t, job, "spec", "concurrencyPolicy"), "a run stuck on a lost node holds back no later run")
 	pod := scanPod(t)
 	assert.Equal(t, "mitstack-security-scan", testutil.Field(t, pod, "serviceAccountName"))
 	assert.NotContains(t, pod, "hostPID", "no container shares the node's process table, since kube-bench reads the reader's command lines")

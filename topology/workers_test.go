@@ -1,6 +1,6 @@
 package topology_test
 
-// The autoscaler's labeller readies each worker it orders before the worker takes a pod, and its retirer empties and deletes each worker on an old image or of no group, one at a time once its jobs finish, and removes each worker not Ready past the bound.
+// The autoscaler's labeller readies each worker it orders before the worker takes a pod, and its retirer empties and deletes each worker on an old image or of no group, one at a time once its jobs finish, and removes a group's worker not Ready past the bound.
 
 import (
 	"fmt"
@@ -21,8 +21,8 @@ import (
 )
 
 // workerKubectl answers the first node watch with FAKE_WATCHED, one "<node>|<provider ID>|<taint keys>" line per event,
-// and ends later watches, a watch without output after FAKE_WATCH_SECONDS; answers the first node read with FAKE_NODES and each later one with FAKE_NODES_LATER, when
-// set, less each node deleted, the first pod read on a node with FAKE_BUSY, and a node's taint read with STARTUP_TAINT
+// and ends later watches, each node or pod watch only after FAKE_WATCH_SECONDS; answers the first node read with FAKE_NODES and each later one with FAKE_NODES_LATER, when
+// set, less each node deleted, the first FAKE_BUSY_READS pod reads on a node, one unless set, with FAKE_BUSY, and a node's taint read with STARTUP_TAINT
 // until a lift, refusing a second lift as kubectl does; and fails a taint read, a patch, a label, an anchor's release,
 // the deletion of released anchors or a drain with FAKE_READ_EXIT, FAKE_PATCH_EXIT, FAKE_LABEL_EXIT, FAKE_RELEASE_EXIT,
 // FAKE_SETTLE_EXIT or FAKE_DRAIN_EXIT.
@@ -43,8 +43,9 @@ case "$*" in
   "delete pods --namespace "*) exit "${FAKE_SETTLE_EXIT:-0}" ;;
   "uncordon "*) ;;
   "get pods --all-namespaces --field-selector spec.nodeName="*" --output json")
-    if [ -e "$HOME/busy-read" ] || [ -z "${FAKE_BUSY-}" ]; then echo '{"items":[]}'; else : > "$HOME/busy-read"; printf '%s' "$FAKE_BUSY"; fi ;;
-  "get pods --all-namespaces --field-selector spec.nodeName="*" --watch-only --output name") echo pod/runners/runner-small-1 ;;
+    reads=$(cat "$HOME/busy-reads" 2>/dev/null || echo 0); echo $((reads + 1)) > "$HOME/busy-reads"
+    if [ "$reads" -ge "${FAKE_BUSY_READS:-1}" ] || [ -z "${FAKE_BUSY-}" ]; then echo '{"items":[]}'; else printf '%s' "$FAKE_BUSY"; fi ;;
+  "get pods --all-namespaces --field-selector spec.nodeName="*" --watch-only --output name") sleep "${FAKE_WATCH_SECONDS:-0}"; echo pod/runners/runner-small-1 ;;
   "patch node "*) exit "${FAKE_PATCH_EXIT:-0}" ;;
   "label node "*) exit "${FAKE_LABEL_EXIT:-0}" ;;
   "get node "*" --ignore-not-found --output jsonpath="*) [ "${FAKE_READ_EXIT:-0}" = 0 ] || exit "$FAKE_READ_EXIT"; [ -e "$HOME/lifted-$3" ] || printf '%s' "$STARTUP_TAINT" ;;
@@ -455,4 +456,20 @@ func TestRetireWorkers_RemovesAWorkerTheMomentItHasBeenNotReadyForTheBoundWithNo
 	assert.Equal(t, []string{serverList, nodesRead, settle(""), serverList, nodesRead, "DELETE https://api.hetzner.cloud/v1/servers/7001",
 		"kubectl delete node " + steadyNode + " --ignore-not-found", serverList, nodesRead, settle("")}, steps(t, fakes),
 		"the retirer wakes a second later, when the worker reaches the bound, though its node watch shows no event for five seconds")
+}
+
+func TestRetireWorkers_StopsWaitingOnARetiringWorkersJobWhenAnotherWorkerReachesTheBoundAndRemovesThatOneFirst(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+
+	fakes, _, err := runWorkerScript(t, "retirer", "retire-workers.sh", currentImage, clockAt(now), "FAKE_BUSY="+runnerPod, "FAKE_BUSY_READS=2",
+		"FAKE_NOW_LATER="+strconv.FormatInt(now.Add(time.Second).Unix(), 10), "FAKE_WATCH_SECONDS=5",
+		"FAKE_SERVERS="+servers("null", server(7001, steadyNode, steadyGroup, currentImage), server(7002, burstNode, "shop-sub-0123-burst-cpx32-fsn1", currentImage-1)),
+		"FAKE_NODES="+nodes(notReady(steadyNode, "Unknown", now.Add(-24*time.Hour), now.Add(-components.WorkerReadyWithin+time.Second)), burstWorker(burstNode)))
+
+	require.Error(t, err, "the retirer ends when its node watch ends")
+	assert.Equal(t, []string{serverList, nodesRead, settle(burstNode), "kubectl cordon " + burstNode, busyRead(burstNode), busyRead(burstNode),
+		serverList, nodesRead, "DELETE https://api.hetzner.cloud/v1/servers/7001", "kubectl delete node " + steadyNode + " --ignore-not-found",
+		serverList, nodesRead, settle(burstNode), "kubectl cordon " + burstNode, busyRead(burstNode), drain(burstNode),
+		"DELETE https://api.hetzner.cloud/v1/servers/7002", "kubectl delete node " + burstNode + " --ignore-not-found", serverList, nodesRead, settle(""),
+	}, steps(t, fakes), "the retirer stops waiting on the job a second later, though no pod event comes for five seconds, and goes back to the retirement after")
 }

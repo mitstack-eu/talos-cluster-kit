@@ -1255,8 +1255,11 @@ cluster with workers of its own, so once Argo CD applies the release, istiod
 and Argo CD move to the workers and the control plane keeps etcd and the
 Kubernetes API. Only a cluster whose autoscaler alone orders its workers keeps
 the toleration. There, each of the pods in steps 1 to 3 prefers a node without
-the control-plane label, but Kubernetes moves no running pod, so a pod that
-started on the control plane stays there until it next restarts.
+the control-plane label, but the preference only weighs in when Kubernetes
+places a pod. istiod's rule of one copy to a node counts the control-plane
+nodes as places too, so a copy may land there with workers free. Kubernetes
+also moves no running pod, so a pod that started on the control plane stays
+there until it next restarts.
 
 A cordon marks a node so that Kubernetes places no new pod on it, and
 uncordoning the node lifts the mark. Before Talos reboots a node, the rollout
@@ -1327,8 +1330,8 @@ and the local volumes the hosting set pins to the control-plane nodes keep one
 member on each. Traefik, cert-manager, trust-manager, External Secrets,
 Sealed Secrets and OpenBao's init Job tolerate no taint, so they run on the
 workers with the apps, and so does Argo CD once the release lands. Each member
-mounts the certificate cert-manager issues, so the members start only once a worker has joined and
-runs cert-manager.
+mounts the certificate cert-manager issues, so the members start only once a
+worker has joined and runs cert-manager.
 
 Traefik runs where apps run, so `AppsOnWorkers` also moves the ingress load
 balancer's targets. Off, it targets the nodes by their label. On, it targets

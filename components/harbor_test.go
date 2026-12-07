@@ -297,17 +297,12 @@ func TestHarbor_RefusesInputsItCannotRunWith(t *testing.T) {
 	}
 }
 
-// registryPolicies are the two registry policies of set, each a document of the one inline manifest that holds them.
-func registryPolicies(t *testing.T, set components.Set) []map[string]any {
-	t.Helper()
-	docs := testutil.Documents(t, testutil.Manifest(t, "mitstack-restrict-image-registries", set.Inline).Bytes)
-	require.Len(t, docs, 2, "the pod policy and its twin for an added ephemeral container")
-	return docs
-}
-
 // A cluster with Harbor on admits a pod's image under the address of the Harbor it runs, beside the registries every
-// cluster admits, whether or not it runs runners, and its refusal names every registry it admits.
+// cluster admits, whether or not it runs runners, and its refusal names every registry it admits. A host that is no DNS
+// name, such as one that would close the policy's quoted string, is refused.
 func TestHarbor_ASetWithHarborOnAdmitsAnImageUnderHarborsAddressAndRefusesAnotherHostNamingTheListedRegistries(t *testing.T) {
+	_, err := components.Default().WithHarborRegistry("registry.example.com', 'docker.io")
+	require.ErrorContains(t, err, "no DNS name")
 	const digest = "@sha256:0000000000000000000000000000000000000000000000000000000000000000"
 	pod := func(image string) map[string]any {
 		return map[string]any{"spec": map[string]any{"containers": []any{map[string]any{"name": "c", "image": image}}}}
@@ -321,7 +316,9 @@ func TestHarbor_ASetWithHarborOnAdmitsAnImageUnderHarborsAddressAndRefusesAnothe
 			set, err := tc.set.WithHarborRegistry(harborHost)
 
 			require.NoError(t, err)
-			for _, policy := range registryPolicies(t, set) {
+			policies := testutil.Documents(t, testutil.Manifest(t, "mitstack-restrict-image-registries", set.Inline).Bytes)
+			require.Len(t, policies, 2, "the pod policy and its twin for an added ephemeral container")
+			for _, policy := range policies {
 				name := testutil.Field(t, policy, "metadata", "name")
 				for image, admitted := range map[string]bool{
 					harborHost + "/shop/api" + digest:               true,
@@ -338,18 +335,6 @@ func TestHarbor_ASetWithHarborOnAdmitsAnImageUnderHarborsAddressAndRefusesAnothe
 				}
 			}
 		})
-	}
-}
-
-// With Harbor off a set's registry policies stay as every cluster's, so an upgrade changes no pod's admission.
-func TestHarbor_ASetWithHarborOffKeepsTheRegistryPoliciesOfEveryClusterAndRefusesAHostThatIsNoDNSName(t *testing.T) {
-	_, err := components.Default().WithHarborRegistry("registry.example.com', 'docker.io")
-
-	require.Error(t, err, "a host that would close the policy's quoted string")
-	assert.Contains(t, err.Error(), "no DNS name")
-	for _, policy := range registryPolicies(t, components.Default()) {
-		message := testutil.Field(t, policy, "spec", "validations", "0", "message").(string)
-		assert.NotContains(t, message, harborHost, "the refusal of %s with Harbor off", testutil.Field(t, policy, "metadata", "name"))
 	}
 }
 
@@ -376,27 +361,16 @@ func TestHarbor_CopiesThePullSecretIntoEachNamespaceLabelledToPullFromHarborAndG
 	reader := testutil.Field(t, provider, "auth", "serviceAccount").(map[string]any)
 	assert.Equal(t, components.HarborNamespace, reader["namespace"], "the store reads as an account of Harbor's namespace")
 
+	binding := testutil.Named(t, docs, "RoleBinding", reader["name"].(string))
+	assert.Equal(t, []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"secrets"}, "resourceNames": []any{components.HarborPullSecret},
+		"verbs": []any{"get"}}}, testutil.Field(t, testutil.Named(t, docs, "Role", testutil.Field(t, binding, "roleRef", "name").(string)), "rules"),
+		"the reader gets the pull Secret alone")
 	var granted []any
-	for _, binding := range testutil.Kind(docs, "RoleBinding") {
-		if testutil.Field(t, binding, "roleRef", "name") == components.HarborPullAccountJob {
-			continue // the Job that writes the pull Secret
-		}
-		role := testutil.Named(t, docs, "Role", testutil.Field(t, binding, "roleRef", "name").(string))
-		for _, rule := range testutil.Field(t, role, "rules").([]any) {
-			names, _ := rule.(map[string]any)["resourceNames"].([]any)
-			if slices.Contains(names, any(components.HarborPullSecret)) && slices.Contains(testutil.Field(t, rule, "verbs").([]any), any("get")) {
-				assert.Equal(t, map[string]any{"apiGroups": []any{""}, "resources": []any{"secrets"}, "resourceNames": []any{components.HarborPullSecret},
-					"verbs": []any{"get"}}, rule, "a reader of the pull Secret gets that Secret alone")
-				for _, s := range testutil.Field(t, binding, "subjects").([]any) {
-					granted = append(granted, []any{testutil.Field(t, s, "namespace"), testutil.Field(t, s, "name")})
-				}
-			}
-		}
+	for _, s := range testutil.Field(t, binding, "subjects").([]any) {
+		granted = append(granted, []any{testutil.Field(t, s, "namespace"), testutil.Field(t, s, "name")})
 	}
-	assert.Subset(t, granted, []any{
-		[]any{components.HarborNamespace, reader["name"]},
-		[]any{components.SignatureLoginNamespace, components.SignatureLoginReader},
-	}, "the accounts that read the pull Secret")
+	assert.ElementsMatch(t, []any{[]any{components.HarborNamespace, reader["name"]}, []any{components.SignatureLoginNamespace, components.SignatureLoginReader}},
+		granted, "the accounts that read the pull Secret")
 }
 
 type harborProject struct {

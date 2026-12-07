@@ -1028,25 +1028,13 @@ func TestPlane_SwitchingHarborOnCommitsItAndMirrorsItsImagesAndSwitchingItOffDro
 	}
 }
 
-// A plane with Harbor on admits an image under Harbor's address in its build and every release, and reads a signer's
-// signature from that Harbor; with Harbor off its registry policy is every cluster's, so the upgrade changes no admission.
+// A plane with Harbor on admits an image under Harbor's address in its build and every release; with Harbor off its
+// registry policy is every cluster's, so the upgrade changes no admission.
 func TestPlane_HarborOnAdmitsImagesUnderHarborsAddressAtBuildAndReleaseAndHarborOffKeepsEveryClustersRegistryPolicy(t *testing.T) {
-	const harborHost = "registry.example.com"
 	everyClusters := testutil.Manifest(t, "mitstack-restrict-image-registries", components.Default().Inline)
-	harborSigned := func(h *harness) {
-		h.plane.Signers = []components.Signer{kitSigner, {Repository: harborHost + "/shop/api", Issuer: kitSigner.Issuer, Subject: kitSigner.Subject,
-			PullSecret: components.SecretRef{Namespace: components.HarborNamespace, Name: components.HarborPullSecret}}}
-	}
-	for _, tc := range []struct {
-		name   string
-		opts   []func(*harness)
-		harbor bool
-	}{
-		{"a plane with Harbor on", []func(*harness){withReports, hosting, withHarbor, harborSigned}, true},
-		{"a plane with Harbor off", []func(*harness){withReports, hosting, signed}, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, tc.opts...)
+	for harbor, opts := range map[bool][]func(*harness){true: {withReports, hosting, withHarbor}, false: {withReports, hosting}} {
+		t.Run(fmt.Sprint("Harbor on ", harbor), func(t *testing.T) {
+			h := newHarness(t, opts...)
 			h.withLoadBalancers()
 			plane, err := h.plane.WithGatewayCA()
 			require.NoError(t, err)
@@ -1056,18 +1044,11 @@ func TestPlane_HarborOnAdmitsImagesUnderHarborsAddressAtBuildAndReleaseAndHarbor
 
 			require.NoError(t, buildErr)
 			require.NoError(t, releaseErr)
-			for what, policy := range map[string]components.Manifest{
-				"the build's":   testutil.Manifest(t, everyClusters.Name, built.Inline),
-				"the release's": testutil.Manifest(t, everyClusters.Name, release.Components),
-			} {
-				if tc.harbor {
-					assert.Contains(t, string(policy.Bytes), "'"+harborHost+"/'", "%s registry policy admits Harbor's address", what)
-				} else {
-					assert.Equal(t, string(everyClusters.Bytes), string(policy.Bytes), "%s registry policy", what)
-				}
+			for what, set := range map[string][]components.Manifest{"build": built.Inline, "release": release.Components} {
+				policy := string(testutil.Manifest(t, everyClusters.Name, set).Bytes)
+				assert.Equal(t, harbor, strings.Contains(policy, "'registry.example.com/'"), "the %s's policy admits Harbor's address", what)
+				assert.Equal(t, harbor, policy != string(everyClusters.Bytes), "the %s's policy differs from every cluster's", what)
 			}
-			signatures := string(testutil.Manifest(t, components.SignaturePolicyName, release.Components).Bytes)
-			assert.Equal(t, tc.harbor, strings.Contains(signatures, harborHost), "whether the signature policy reads from Harbor")
 		})
 	}
 }

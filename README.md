@@ -7365,16 +7365,21 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
    without being Ready for `components.WorkerReadyWithin`, 15 minutes,
    counted from the node's last change of its Ready condition, or from its
    registration when it never reported one. It then deletes the server and
-   then the Node object, with no cordon or drain, since no kubelet runs to
-   stop the node's pods. Once the Node object is gone, the controller
-   manager's pod garbage collector deletes the pods bound to it, so a Job
-   whose pod was stuck there ends.
-   The retirer wakes on each change to the nodes, and also when the next
-   such worker reaches that bound, since a node whose kubelet is gone
-   reports no change. It reads Hetzner only then.
-   That moment also ends a wait on a retiring worker's jobs, and so does
-   one full bound when no such worker waits, so a retirement never keeps a
-   lost worker past the bound. The retirement resumes on the next pass.
+   then the Node object, with no cordon or drain, since a drain waits on the
+   node's kubelet, which may be gone. Once the Node object is gone, the
+   controller manager's pod garbage collector deletes the pods bound to it,
+   so a Job whose pod was stuck there ends.
+   A node whose kubelet is gone reports no change, so the retirer does not
+   rely on node events alone. Each time it reads the cluster, it notes when
+   the next worker that is not Ready and still has a server reaches the
+   15-minute bound. It reads the cluster and Hetzner again at the next
+   change to the nodes or at that time, whichever comes first.
+   While it waits for a retiring worker's jobs to finish, it also stops at
+   that time, or after 15 minutes when no worker is waiting to be removed.
+   It then removes each worker past the bound and goes back to the
+   retirement, so a retirement never keeps a lost worker past the bound.
+   This applies to steady workers too. A network split that cuts every
+   worker off from the control plane for 15 minutes removes them all.
 7. The retirer treats a worker as steady unless its node or its server
    carries the burst label, so a worker from before the steady label
    existed counts as steady too. Before it retires a steady worker, the
@@ -7605,15 +7610,20 @@ kubelet is gone, nothing ends that pod. Once the Job passes its
 `activeDeadlineSeconds`, Kubernetes marks it `FailureTarget` but waits for
 its pods to stop before it marks it `Failed`, and the pod never stops. The
 CronJob therefore counts that Job as active, and under `Forbid` it never
-runs again. The retirer removes such a node in the end, as
+runs again. The retirer, which runs beside the cluster autoscaler, removes
+such a node after 15 minutes, as
 [How the cluster autoscaler scales a Cloud pool](#how-the-cluster-autoscaler-scales-a-cloud-pool)
-describes, but a cluster without the autoscaler has no retirer, and
-`Replace` does not wait for one.
+describes. A cluster without the autoscaler has no retirer, and `Replace`
+does not wait for one.
 
 A CronJob that sets a deadline keeps it shorter than the shortest gap
-between two of its runs, so `Replace` only ever cuts a run that is stuck.
+between two of its runs, so `Replace` only ever cuts a run that is stuck. A
+CronJob with no deadline, such as a token refresh, has a run that outlasts
+the gap to the next one cut short instead.
 `TestManifests_NoCronJobLetsARunThatNeverEndsHoldBackItsLaterRunsOrCutsARunShortOfItsOwnDeadline`
-checks both rules on every CronJob the kit renders.
+checks two rules. No CronJob the kit renders, and no YAML source in the
+kit, sets `Forbid`. Every deadline is shorter than the shortest gap between
+two runs of its schedule.
 
 | Source | What it says |
 |---|---|

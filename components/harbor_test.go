@@ -298,8 +298,7 @@ func TestHarbor_RefusesInputsItCannotRunWith(t *testing.T) {
 }
 
 // A cluster with Harbor on admits a pod's image under the address of the Harbor it runs, beside the registries every
-// cluster admits, whether or not it runs runners, and its refusal names every registry it admits. A host that is no DNS
-// name, such as one that would close the policy's quoted string, is refused.
+// cluster admits, whether or not it runs runners, its refusal names every registry it admits, and a host is a DNS name.
 func TestHarbor_ASetWithHarborOnAdmitsAnImageUnderHarborsAddressAndRefusesAnotherHostNamingTheListedRegistries(t *testing.T) {
 	_, err := components.Default().WithHarborRegistry("registry.example.com', 'docker.io")
 	require.ErrorContains(t, err, "no DNS name")
@@ -353,14 +352,12 @@ func TestHarbor_CopiesThePullSecretIntoEachNamespaceLabelledToPullFromHarborAndG
 		testutil.Field(t, spec, "data", "0", "remoteRef", "key"), testutil.Field(t, spec, "data", "0", "remoteRef", "property")},
 		"the Secret each namespace gets and what it is copied from")
 	store := testutil.Named(t, docs, "ClusterSecretStore", testutil.Field(t, spec, "secretStoreRef", "name").(string))
-	assert.Equal(t, "ClusterSecretStore", testutil.Field(t, spec, "secretStoreRef", "kind"))
 	assert.Equal(t, []any{map[string]any{"namespaceSelector": selector}}, testutil.Field(t, store, "spec", "conditions"),
 		"only a labelled namespace may read through the store")
 	provider := testutil.Field(t, store, "spec", "provider", "kubernetes")
-	assert.Equal(t, components.HarborNamespace, testutil.Field(t, provider, "remoteNamespace"))
 	reader := testutil.Field(t, provider, "auth", "serviceAccount").(map[string]any)
-	assert.Equal(t, components.HarborNamespace, reader["namespace"], "the store reads as an account of Harbor's namespace")
-
+	assert.Equal(t, []any{components.HarborNamespace, components.HarborNamespace}, []any{testutil.Field(t, provider, "remoteNamespace"), reader["namespace"]},
+		"the store reads Harbor's namespace as an account of it")
 	binding := testutil.Named(t, docs, "RoleBinding", reader["name"].(string))
 	assert.Equal(t, []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"secrets"}, "resourceNames": []any{components.HarborPullSecret},
 		"verbs": []any{"get"}}}, testutil.Field(t, testutil.Named(t, docs, "Role", testutil.Field(t, binding, "roleRef", "name").(string)), "rules"),

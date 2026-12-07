@@ -250,20 +250,16 @@ func TestSignaturePolicy_RefusesASignerWhoseImagesKyvernoCouldNotCheck(t *testin
 // A cluster with Harbor on starts an image of a signer in that Harbor only once Kyverno has read its signature there,
 // with a copy of the cluster's own pull Secret, through the one host that Harbor serves at.
 func TestSignaturePolicy_AClusterWithHarborOnReadsASignersSignatureFromThatHarborWithItsPullSecret(t *testing.T) {
-	signers := append(slices.Clone(testedSigners), harborSigner)
-
-	policy, logins, rendered := signatureDocuments(t, signers)
+	policy, logins, rendered := signatureDocuments(t, append(slices.Clone(testedSigners), harborSigner))
 
 	copies := testutil.Documents(t, logins)
 	require.Len(t, copies, 3, "the reader, and one store and one copy of Harbor's pull Secret")
-	store, login := copies[1], copies[2]
-	assert.Equal(t, "harbor/harbor-pull-account", fmt.Sprint(testutil.Field(t, store, "spec", "provider", "kubernetes", "remoteNamespace"), "/",
-		testutil.Field(t, login, "spec", "data", "0", "remoteRef", "key")), "the Secret the copy reads")
+	assert.Equal(t, "harbor/harbor-pull-account", fmt.Sprint(testutil.Field(t, copies[1], "spec", "provider", "kubernetes", "remoteNamespace"), "/",
+		testutil.Field(t, copies[2], "spec", "data", "0", "remoteRef", "key")), "the Secret the copy reads")
 	for _, p := range testutil.Documents(t, policy) {
-		assert.Equal(t, []any{testutil.Field(t, login, "spec", "target", "name")}, testutil.Field(t, p, "spec", "credentials", "secrets"))
+		assert.Equal(t, []any{testutil.Field(t, copies[2], "spec", "target", "name")}, testutil.Field(t, p, "spec", "credentials", "secrets"))
 		assert.Contains(t, testutil.Field(t, p, "spec", "matchImageReferences"), map[string]any{"glob": harborSigner.Repository + "@*"})
 	}
-	kyverno := testutil.Endpoint("kyverno", nil, map[string]string{"app.kubernetes.io/component": "admission-controller"})
-	assert.Contains(t, testutil.Grants(t, testutil.Documents(t, rendered)[0], map[string]testutil.CiliumEndpoint{"kyverno": kyverno}, "kyverno"),
-		"egress to "+harborRegistry+" on 443/TCP", "Kyverno reaches the Harbor it reads the signature from")
+	kyverno := map[string]testutil.CiliumEndpoint{"kyverno": testutil.Endpoint("kyverno", nil, map[string]string{"app.kubernetes.io/component": "admission-controller"})}
+	assert.Contains(t, testutil.Grants(t, testutil.Documents(t, rendered)[0], kyverno, "kyverno"), "egress to "+harborRegistry+" on 443/TCP")
 }

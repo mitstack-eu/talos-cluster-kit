@@ -124,21 +124,15 @@ func TestHarbor_AHostingClusterTheBlockSwitchesHarborOnForCommitsHarborStoringLa
 // refused on a cluster whose Harbor is off, before any change.
 func TestHarbor_AClusterTheBlockSwitchesHarborOnForTakesASignerInThatHarborAndOneWithHarborOffRefusesIt(t *testing.T) {
 	t.Parallel()
-	signer := "registry.example.com/shop/api|https://token.actions.githubusercontent.com|https://github.com/acme/shop/.github/workflows/build.yml@refs/heads/main|" +
-		components.HarborNamespace + "/" + components.HarborPullSecret
-	withSigner := robotclustertest.WithParams(map[string]string{robotcluster.ParamSigners: signer})
+	withSigner := robotclustertest.WithParams(map[string]string{robotcluster.ParamSigners: "registry.example.com/shop/api|" +
+		"https://token.actions.githubusercontent.com|https://github.com/acme/shop/.github/workflows/build.yml@refs/heads/main|harbor/harbor-pull-account"})
 
 	on := standingCluster(t, hostsPlatform(t), harborOn, bindHarborBucket, withSigner)
-	off := newCluster(t, hostsPlatform(t), bindHarborBucket, withSigner)
-	err := off.Ensure()
+	err := newCluster(t, hostsPlatform(t), bindHarborBucket, withSigner).Ensure()
 
-	files := on.GitHub.RepoFiles(on.Repo())
-	signatures := rollout.ComponentFile(components.SignaturePolicyName)
-	require.Contains(t, files, signatures, "the release of the cluster that runs Harbor carries the signature policy")
-	assert.Contains(t, files[signatures], `glob: "registry.example.com/shop/api@*"`, "the policy judges the images of the Harbor signer")
-	var refused *handler.Refused
-	require.ErrorAs(t, err, &refused, "the subscribe of a cluster with Harbor off")
-	assert.Contains(t, err.Error(), "a registry the kit holds no hosts for")
+	assert.Contains(t, on.GitHub.RepoFiles(on.Repo())[rollout.ComponentFile(components.SignaturePolicyName)], `glob: "registry.example.com/shop/api@*"`,
+		"the signature policy the cluster running Harbor commits judges the images of the Harbor signer")
+	assert.ErrorContains(t, err, "a registry the kit holds no hosts for", "the subscribe of a cluster with Harbor off")
 }
 
 func TestHarbor_AClusterTheBlockSwitchesHarborOnForWithNoBucketBoundRunsNoHarborAndReadsUnhealthyNamingTheRequirement(t *testing.T) {

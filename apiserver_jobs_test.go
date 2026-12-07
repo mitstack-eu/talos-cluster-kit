@@ -260,7 +260,9 @@ func (s *apiServer) probeJobs(t *testing.T) map[string][]string {
 	var jobs struct {
 		Items []struct {
 			Metadata struct{ Name string }
-			Status   struct{ Conditions []struct{ Type, Status string } }
+			Status   struct {
+				Conditions []struct{ Type, Status string }
+			}
 		}
 	}
 	require.NoError(t, json.Unmarshal(s.admin(t, nil, "get", "jobs", "-n", "kube-system", "-o", "json"), &jobs))

@@ -7372,6 +7372,9 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
    The retirer wakes on each change to the nodes, and also when the next
    such worker reaches that bound, since a node whose kubelet is gone
    reports no change. It reads Hetzner only then.
+   That moment also ends a wait on a retiring worker's jobs, and so does
+   one full bound when no such worker waits, so a retirement never keeps a
+   lost worker past the bound. The retirement resumes on the next pass.
 7. The retirer treats a worker as steady unless its node or its server
    carries the burst label, so a worker from before the steady label
    existed counts as steady too. Before it retires a steady worker, the

@@ -424,13 +424,17 @@ handover after cert-manager's definitions exist.
 
 `apiserver_autoscaler_test.go` runs the autoscaler's retirer against a local
 API server like the one above, in the container its Deployment renders. A
-stand-in for curl replaces Hetzner and lists no servers, so every worker reads
-as one whose server is gone. The test creates thirteen Node objects, one not
-Ready and twelve Ready, each listing the images a kubelet reports, so their list
-outgrows the 64 KiB a pipe holds. Past that size, bash writes a here-string to a
-temporary file, so a container with no writable `/tmp` fails here. The test
-passes once the retirer deletes the Node object of the worker that is not
-Ready.
+stand-in for curl replaces Hetzner. It lists fifty servers, the most the
+retirer reads on one page. Each is padded to the 2,743 bytes a real Cloud worker
+on a network behind a firewall lists, so the list outgrows the 128 KiB Linux
+lets one argument hold. None of the servers carries a node's name, so every
+worker reads as one whose server is gone. The test creates thirteen Node
+objects, one not Ready and twelve Ready, each listing the images a kubelet
+reports, so their list outgrows the 64 KiB a pipe holds. Past that size, bash
+writes a here-string to a temporary file, so a container with no writable
+`/tmp` fails here. A retirer that passes the server list to jq as an argument
+fails too. The test passes once the retirer deletes the Node object of the
+worker that is not Ready.
 
 To run them on a workstation, build the image first:
 

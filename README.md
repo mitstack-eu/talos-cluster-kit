@@ -7699,6 +7699,10 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
    instead. Its files count against the memory of the container that writes
    them, so each container's memory limit holds its request and a full
    volume.
+10. The retirer hands Hetzner's list of the pool's servers to jq through a
+    pipe, never as an argument. Linux lets one argument hold at most 128 KiB,
+    and each Cloud worker on a network behind a firewall fills about 2.7 KB of
+    that list, so a pool of 48 or more servers would outgrow it.
 
 The provider ID matters because the autoscaler matches each server it ordered
 to a Node object by it. A worker's kubelet sets none: the shared snapshot

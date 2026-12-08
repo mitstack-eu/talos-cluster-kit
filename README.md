@@ -7525,6 +7525,17 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
      autoscaler's
      [label comparator](https://github.com/kubernetes-sigs/cluster-autoscaler/blob/v0.0.0-k8s.v1.37.1/pkg/processors/nodegroupset/label_nodegroups.go)
      counts a label missing from either worker as a difference.
+   - `--scan-interval=3s` makes it look for waiting pods every 3 seconds,
+     where its default is 10. Each pass orders from one group, and after
+     Hetzner refuses that order the next group waits for the next pass. Each
+     sold-out type and location ahead in the order therefore adds one pass
+     to a job's wait for its server.
+   - `--startup-taint` names the two taints a new worker carries until it can
+     take pods: `mitstack.dev/unlabelled`, which the labeller lifts, and
+     `node.cilium.io/agent-not-ready`, which Cilium lifts once its agent runs
+     on the node. The autoscaler counts a node carrying either one as still
+     starting, so it orders no second server for a pod that node will take.
+     It reads the second taint from the Cilium configuration the kit serves.
 2. Each server type and location gets a steady group,
    `<prefix>-steady-<type>-<location>`, of 0 to `cloudPoolMax` servers. When
    `cloudPoolMax` is above `cloudPoolMin`, each server type and location also

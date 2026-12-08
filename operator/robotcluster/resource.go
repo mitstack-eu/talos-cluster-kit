@@ -87,7 +87,7 @@ func (k *Cluster) readParams(d contract.Desired) (clusterParams, error) {
 	if p.serverTypes, err = requestedServerTypes(d); err != nil {
 		return p, err
 	}
-	if p.signers, err = readSigners(d); err != nil {
+	if p.signers, err = k.readSigners(d); err != nil {
 		return p, err
 	}
 	if p.hosting = HostsPlatform(d); p.hosting {

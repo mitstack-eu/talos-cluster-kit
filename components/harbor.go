@@ -27,8 +27,13 @@ const (
 	HarborLibraryJob         = "mitstack-harbor-library"
 	HarborBucketKeySyncJob   = "mitstack-harbor-bucket-key-sync"
 	HarborPullAccountSyncJob = "mitstack-harbor-pull-account-sync"
-	// HarborPullSecret is the Secret in HarborNamespace that the pull-account Job writes Harbor's current pull account to.
+	// HarborPullSecret is the Secret in HarborNamespace that the pull-account Job writes Harbor's current pull account to,
+	// and the name of its copy in each namespace that carries HarborPullLabel.
 	HarborPullSecret = "harbor-pull-account"
+	// HarborPullLabel, set to "true" on a namespace, has External Secrets keep a copy of HarborPullSecret there.
+	HarborPullLabel = "mitstack.dev/harbor-pull"
+	// harborPullReader is the account External Secrets reads HarborPullSecret as, to copy it into a labelled namespace.
+	harborPullReader = "mitstack-harbor-pull-reader"
 	// harborKeyRunHours is the period between the key CronJob's runs; it must divide 24, since the schedule's */period
 	// restarts at midnight and would otherwise run sooner than the period then.
 	harborKeyRunHours = 6
@@ -184,6 +189,10 @@ func (s Set) Harbor(in *HarborInputs, subscription, toolsImage, platformURL stri
 		"Parts":         []string{"core", "jobservice", "portal", "registry"},
 		"API":           harborAPI,
 		"PullSecret":    HarborPullSecret,
+		"PullLabel":     HarborPullLabel,
+		"PullReader":    harborPullReader,
+		"LoginReader":   map[string]string{"Namespace": SignatureLoginNamespace, "Name": SignatureLoginReader},
+		"PullRefresh":   signatureLoginRefresh,
 		"KeyJob":        HarborBucketKeyJob,
 		"PullJob":       HarborPullAccountJob,
 		"CheckJob":      HarborCheckJob,
@@ -212,4 +221,38 @@ func (s Set) Harbor(in *HarborInputs, subscription, toolsImage, platformURL stri
 		"kit-placeholder-subscription", subscription,
 	).Replace(string(harborChart))
 	return []Manifest{{Name: HarborName, Path: "components/harbor/harbor.yaml", Bytes: append(setup, "\n---\n"+chart...)}}, nil
+}
+
+const registryPolicyName = "mitstack-restrict-image-registries"
+
+// Each registry policy lists the registries it admits after registryListAnchor and names them in its refusal after
+// registryMessageAnchor.
+const (
+	registryListAnchor    = "- name: registries\n    expression: \"["
+	registryMessageAnchor = "every container image must come from "
+)
+
+// WithHarborRegistry has the registry policies admit a pod's image under the address of the Harbor at host, beside the
+// registries every cluster admits, and name that address in their refusal.
+func (s Set) WithHarborRegistry(host string) (Set, error) {
+	if err := CheckHarborHost(host); err != nil {
+		return Set{}, err
+	}
+	i := slices.IndexFunc(s.Inline, func(m Manifest) bool { return m.Name == registryPolicyName })
+	if i < 0 {
+		return Set{}, fmt.Errorf("the set holds no %s manifest to admit Harbor's images in", registryPolicyName)
+	}
+	policy := string(s.Inline[i].Bytes)
+	lists, refusals := strings.Count(policy, registryListAnchor), strings.Count(policy, registryMessageAnchor)
+	if lists == 0 || lists != refusals {
+		return Set{}, fmt.Errorf("the %s manifest holds %d registry lists and %d refusals naming them, so Harbor's address "+
+			"cannot join each policy's list and refusal", registryPolicyName, lists, refusals)
+	}
+	policy = strings.NewReplacer(
+		registryListAnchor, registryListAnchor+"'"+host+"/', ",
+		registryMessageAnchor, registryMessageAnchor+host+"/, ",
+	).Replace(policy)
+	s.Inline = slices.Clone(s.Inline)
+	s.Inline[i] = Manifest{Name: s.Inline[i].Name, Path: s.Inline[i].Path, Bytes: []byte(policy)}
+	return s, nil
 }

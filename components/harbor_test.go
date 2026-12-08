@@ -297,6 +297,71 @@ func TestHarbor_RefusesInputsItCannotRunWith(t *testing.T) {
 	}
 }
 
+// Harbor's address joins the registries every cluster admits, with or without runners, and must be a DNS name.
+func TestHarbor_ASetWithHarborOnAdmitsAnImageUnderHarborsAddressAndRefusesAnotherHostNamingTheListedRegistries(t *testing.T) {
+	_, err := components.Default().WithHarborRegistry("registry.example.com', 'docker.io")
+	require.ErrorContains(t, err, "no DNS name")
+	const digest = "@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+	pod := func(image string) map[string]any {
+		return map[string]any{"spec": map[string]any{"containers": []any{map[string]any{"name": "c", "image": image}}}}
+	}
+	namespace := map[string]any{"metadata": map[string]any{"name": "app-shop"}}
+	for name, base := range map[string]components.Set{"a set without runners": components.Default(), "a set with runners": components.Default().WithRunnerServices()} {
+		t.Run(name, func(t *testing.T) {
+			set, err := base.WithHarborRegistry(harborHost)
+
+			require.NoError(t, err)
+			policies := testutil.Documents(t, testutil.Manifest(t, "mitstack-restrict-image-registries", set.Inline).Bytes)
+			require.Len(t, policies, 2, "the pod policy and its twin for an added ephemeral container")
+			for _, policy := range policies {
+				name := testutil.Field(t, policy, "metadata", "name")
+				for image, admitted := range map[string]bool{
+					harborHost + "/shop/api" + digest:               true,
+					"ghcr.io/mitstack-eu/app" + digest:              true,
+					"registry.other.example/shop/api" + digest:      false,
+					harborHost + ".other.example/shop/api" + digest: false,
+					"docker.io/library/busybox:1.37.0" + digest:     false,
+				} {
+					assert.Equal(t, admitted, testutil.Admits(t, policy, pod(image), namespace), "%s admitting %s", name, image)
+				}
+				message := testutil.Field(t, policy, "spec", "validations", "0", "message").(string)
+				assert.Contains(t, message, harborHost+"/", "the refusal of %s names Harbor's address", name)
+				assert.Contains(t, message, "ghcr.io/mitstack-eu/", "the refusal of %s names every cluster's registry", name)
+			}
+		})
+	}
+}
+
+// Only a labelled namespace gets the copy, and only the store's account and Kyverno's login reader may read the original.
+func TestHarbor_CopiesThePullSecretIntoEachNamespaceLabelledToPullFromHarborAndGrantsReadingItAlone(t *testing.T) {
+	docs := harborDocs(t, harborInputs())
+	selector := map[string]any{"matchLabels": map[string]any{components.HarborPullLabel: "true"}}
+
+	copies := testutil.Kind(docs, "ClusterExternalSecret")
+	require.Len(t, copies, 1, "one copy for every labelled namespace")
+	spec := testutil.Field(t, copies[0], "spec", "externalSecretSpec")
+	assert.Equal(t, []any{selector}, testutil.Field(t, copies[0], "spec", "namespaceSelectors"), "the namespaces the copy reaches")
+	assert.Equal(t, []any{components.HarborPullSecret, "kubernetes.io/dockerconfigjson", components.HarborPullSecret, ".dockerconfigjson"}, []any{
+		testutil.Field(t, spec, "target", "name"), testutil.Field(t, spec, "target", "template", "type"),
+		testutil.Field(t, spec, "data", "0", "remoteRef", "key"), testutil.Field(t, spec, "data", "0", "remoteRef", "property")},
+		"the Secret each namespace gets and what it is copied from")
+	store := testutil.Named(t, docs, "ClusterSecretStore", testutil.Field(t, spec, "secretStoreRef", "name").(string))
+	assert.Equal(t, []any{map[string]any{"namespaceSelector": selector}}, testutil.Field(t, store, "spec", "conditions"),
+		"only a labelled namespace may read through the store")
+	provider := testutil.Field(t, store, "spec", "provider", "kubernetes")
+	reader := testutil.Field(t, provider, "auth", "serviceAccount").(map[string]any)
+	assert.Equal(t, []any{components.HarborNamespace, components.HarborNamespace}, []any{testutil.Field(t, provider, "remoteNamespace"), reader["namespace"]},
+		"the store reads Harbor's namespace as an account of it")
+	binding := testutil.Named(t, docs, "RoleBinding", reader["name"].(string))
+	assert.Equal(t, []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"secrets"}, "resourceNames": []any{components.HarborPullSecret},
+		"verbs": []any{"get"}}}, testutil.Field(t, testutil.Named(t, docs, "Role", testutil.Field(t, binding, "roleRef", "name").(string)), "rules"),
+		"the reader gets the pull Secret alone")
+	assert.ElementsMatch(t, []any{
+		map[string]any{"kind": "ServiceAccount", "namespace": components.HarborNamespace, "name": reader["name"]},
+		map[string]any{"kind": "ServiceAccount", "namespace": components.SignatureLoginNamespace, "name": components.SignatureLoginReader},
+	}, testutil.Field(t, binding, "subjects"), "the accounts that read the pull Secret")
+}
+
 type harborProject struct {
 	name         string
 	public       bool

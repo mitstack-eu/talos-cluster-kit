@@ -1028,6 +1028,29 @@ func TestPlane_SwitchingHarborOnCommitsItAndMirrorsItsImagesAndSwitchingItOffDro
 	}
 }
 
+func TestPlane_HarborOnAdmitsImagesUnderHarborsAddressAtBuildAndReleaseAndHarborOffKeepsEveryClustersRegistryPolicy(t *testing.T) {
+	everyClusters := testutil.Manifest(t, "mitstack-restrict-image-registries", components.Default().Inline)
+	for harbor, opts := range map[bool][]func(*harness){true: {withReports, hosting, withHarbor}, false: {withReports, hosting}} {
+		t.Run(fmt.Sprint("Harbor on ", harbor), func(t *testing.T) {
+			h := newHarness(t, opts...)
+			h.withLoadBalancers()
+			plane, err := h.plane.WithGatewayCA()
+			require.NoError(t, err)
+
+			built, buildErr := plane.BuildSet(context.Background(), testStart, "enrolment-token")
+			release, releaseErr := plane.Release(h.read())
+
+			require.NoError(t, buildErr)
+			require.NoError(t, releaseErr)
+			for what, set := range map[string][]components.Manifest{"build": built.Inline, "release": release.Components} {
+				policy := string(testutil.Manifest(t, everyClusters.Name, set).Bytes)
+				assert.Equal(t, harbor, strings.Contains(policy, "'registry.example.com/'"), "the %s's policy admits Harbor's address", what)
+				assert.Equal(t, harbor, policy != string(everyClusters.Bytes), "the %s's policy differs from every cluster's", what)
+			}
+		})
+	}
+}
+
 func withHarbor(h *harness) {
 	h.plane.Harbor = &components.HarborInputs{Host: "registry.example.com", Bucket: "registry-layers", Region: "nl-ams",
 		Endpoint: "https://s3.storage.example.com", LeaseResource: "storage.registry-bucket"}

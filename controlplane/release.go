@@ -36,6 +36,9 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 	if err != nil {
 		return rollout.Release{}, err
 	}
+	if set, err = p.withHarborRegistry(set); err != nil {
+		return rollout.Release{}, err
+	}
 	if !p.autoscalerOrdersEveryWorker() {
 		if set, err = set.KeepOffControlPlane(); err != nil {
 			return rollout.Release{}, err

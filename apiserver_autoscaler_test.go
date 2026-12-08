@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,8 +39,7 @@ func TestAPIServer_TheRetirerReadsANodeListLongerThanAPipeHoldsAndDeletesTheNode
 	require.Greater(t, len(server.admin(t, nil, "get", "nodes", "--output", "json")), 64<<10, "the node list outgrows the 64 KiB a pipe holds")
 	deployment := testutil.Named(t, testutil.Documents(t, rendered), "Deployment", components.AutoscalerName)
 	pod := testutil.Field(t, deployment, "spec", "template", "spec")
-	containers := testutil.Field(t, pod, "containers").([]any)
-	retirer := containers[slices.IndexFunc(containers, func(c any) bool { return testutil.Field(t, c, "name") == "retirer" })]
+	retirer := testutil.Item(t, pod, "retirer", "containers")
 	standIn := sharedDir(t)
 	require.NoError(t, os.Mkdir(filepath.Join(standIn, "bin"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(standIn, "bin", "curl"), []byte(hetznerStandIn), 0o755))
@@ -56,8 +54,7 @@ func TestAPIServer_TheRetirerReadsANodeListLongerThanAPipeHoldsAndDeletesTheNode
 	assert.NotContains(t, string(server.admin(t, nil, "get", "nodes", "--output", "name")), "node/"+gone+"\n")
 }
 
-// workerNodes are gone, which is not Ready, and twelve Ready workers of its group, each listing fifty images as a kubelet
-// reports them.
+// workerNodes lists the worker named gone, which is not Ready, and twelve Ready workers of its group, each with fifty images.
 func workerNodes(gone string) []byte {
 	nodes := fmt.Sprintf(`{"apiVersion":"v1","kind":"List","items":[{"apiVersion":"v1","kind":"Node","metadata":{"name":%q},`+
 		`"status":{"conditions":[{"type":"Ready","status":"Unknown"}]}}`, gone)

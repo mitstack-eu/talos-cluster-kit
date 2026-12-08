@@ -5,6 +5,7 @@ package components_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v4"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
@@ -551,7 +553,6 @@ func TestAutoscaler_EachContainerOfItsPodKeepsAReadOnlyRootAndWritesTemporaryFil
 	_, manifests := autoscalerManifests(t, components.Default(), autoscalerInputs())
 	pod := testutil.Field(t, testutil.Named(t, manifestDocs(t, manifests), "Deployment", components.AutoscalerName), "spec", "template", "spec")
 
-	volumes := testutil.Field(t, pod, "volumes").([]any)
 	var names []any
 	for _, container := range testutil.Field(t, pod, "containers").([]any) {
 		name := testutil.Field(t, container, "name")
@@ -561,9 +562,16 @@ func TestAutoscaler_EachContainerOfItsPodKeepsAReadOnlyRootAndWritesTemporaryFil
 		tmp := slices.IndexFunc(mounts, func(m any) bool {
 			return testutil.Field(t, m, "mountPath") == "/tmp" && testutil.Field(t, m, "readOnly") != true
 		})
-		if assert.GreaterOrEqual(t, tmp, 0, "%s mounts no writable /tmp, where bash writes a here-string longer than a pipe holds; it mounts %v", name, mounts) {
-			volume := slices.IndexFunc(volumes, func(v any) bool { return testutil.Field(t, v, "name") == testutil.Field(t, mounts[tmp], "name") })
-			assert.NotEmpty(t, testutil.Field(t, volumes[volume], "emptyDir", "sizeLimit"), "the volume at the /tmp of %s is an emptyDir with a size limit", name)
+		if !assert.GreaterOrEqual(t, tmp, 0, "%s mounts no writable /tmp, where bash writes a here-string longer than a pipe holds; it mounts %v", name, mounts) {
+			continue
+		}
+		volume := testutil.Item(t, pod, testutil.Field(t, mounts[tmp], "name").(string), "volumes")
+		assert.Equal(t, "Memory", testutil.Field(t, volume, "emptyDir", "medium"), "only a volume in memory is capped at its size limit, since the kubelet evicts no critical pod")
+		full, err := resource.ParseQuantity(fmt.Sprint(testutil.Field(t, volume, "emptyDir", "sizeLimit")))
+		if assert.NoError(t, err, "the volume at the /tmp of %s has a size limit", name) {
+			full.Add(resource.MustParse(testutil.Field(t, container, "resources", "requests", "memory").(string)))
+			limit := resource.MustParse(testutil.Field(t, container, "resources", "limits", "memory").(string))
+			assert.LessOrEqual(t, full.Cmp(limit), 0, "the memory limit of %s, %s, holds its request and a full /tmp, whose files count against it", name, &limit)
 		}
 	}
 	assert.Subset(t, names, []any{"labeller", "retirer"}, "the two containers running the kit's scripts are among those checked")

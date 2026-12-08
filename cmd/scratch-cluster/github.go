@@ -115,9 +115,18 @@ func (g gitHub) toolsPackagePath() string { return g.org() + "/packages/containe
 // toolsVersions lists the tools package's versions, none when the organisation holds no such package.
 func (g gitHub) toolsVersions(ctx context.Context) ([]packageVersion, error) {
 	var versions []packageVersion
-	status, err := g.call(ctx, http.MethodGet, g.toolsPackagePath()+"/versions?per_page=100", &versions)
-	if status == http.StatusNotFound {
-		return nil, nil
+	for page := 1; ; page++ {
+		var listed []packageVersion
+		status, err := g.call(ctx, http.MethodGet, fmt.Sprintf("%s/versions?per_page=100&page=%d", g.toolsPackagePath(), page), &listed)
+		if status == http.StatusNotFound {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		versions = append(versions, listed...)
+		if len(listed) < 100 {
+			return versions, nil
+		}
 	}
-	return versions, err
 }

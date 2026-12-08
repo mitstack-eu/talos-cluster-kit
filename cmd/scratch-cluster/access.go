@@ -24,14 +24,12 @@ import (
 
 	"github.com/hetznercloud/hcloud-go/v2/hcloud"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
-	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"golang.org/x/crypto/ssh"
 )
 
 const (
 	accessServerType = "cx23"
 	accessImage      = "debian-12"
-	tunnelPort       = "16443"
 	tunnelReady      = "scratch-cluster-tunnel-ready"
 	// sshAttempts is how many times ssh tries the jump host, a second apart, while a new server starts its SSH.
 	sshAttempts = "120"
@@ -90,7 +88,11 @@ func openAccess(ctx context.Context, in inputs) (*access, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading the cluster's keys the run minted: %w", err)
 	}
-	config, err := adminKubeconfig(bundle, "https://127.0.0.1:"+tunnelPort, apiAddress, time.Now())
+	local, err := freeLocalAddress()
+	if err != nil {
+		return nil, err
+	}
+	config, err := adminKubeconfig(bundle, "https://"+local, apiAddress, time.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -101,8 +103,8 @@ func openAccess(ctx context.Context, in inputs) (*access, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &access{kube: kube, base: "https://127.0.0.1:" + tunnelPort}
-	if err := a.openTunnel(ctx, keyFile, filepath.Join(dir, "known_hosts"), host, apiAddress); err != nil {
+	a := &access{kube: kube, base: "https://" + local}
+	if err := a.openTunnel(ctx, keyFile, filepath.Join(dir, "known_hosts"), host, local, apiAddress); err != nil {
 		return nil, err
 	}
 	say("tunnel to the API at %s through %s; kubeconfig at %s", apiAddress, host, filepath.Join(dir, "kubeconfig"))
@@ -119,11 +121,11 @@ func openAccess(ctx context.Context, in inputs) (*access, error) {
 
 // openTunnel returns once ssh has its forward listening: ssh retries a jump host whose SSH is not up yet, and prints its
 // local command only after the forward is set up, exiting instead when the forward fails.
-func (a *access) openTunnel(ctx context.Context, keyFile, knownHosts, host, apiAddress string) error {
+func (a *access) openTunnel(ctx context.Context, keyFile, knownHosts, host, local, apiAddress string) error {
 	a.tunnel = exec.CommandContext(ctx, "ssh", "-N", "-i", keyFile, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
 		"-o", "ExitOnForwardFailure=yes", "-o", "ConnectionAttempts="+sshAttempts, "-o", "StrictHostKeyChecking=accept-new",
 		"-o", "UserKnownHostsFile="+knownHosts, "-o", "PermitLocalCommand=yes", "-o", "LocalCommand=echo "+tunnelReady,
-		"-L", "127.0.0.1:"+tunnelPort+":"+apiAddress+":6443", "root@"+host)
+		"-L", local+":"+apiAddress+":6443", "root@"+host)
 	a.tunnel.Stderr = os.Stderr
 	stdout, err := a.tunnel.StdoutPipe()
 	if err != nil {
@@ -140,8 +142,17 @@ func (a *access) openTunnel(ctx context.Context, keyFile, knownHosts, host, apiA
 	return nil
 }
 
-// ensureJumpHost makes the jump host once per label, its firewall admitting SSH alone, from the operator's address
-// when robotcluster.EgressEnv names it.
+// freeLocalAddress asks the system for a free loopback port, so runs of different labels tunnel side by side.
+func freeLocalAddress() (string, error) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", err
+	}
+	defer listener.Close()
+	return listener.Addr().String(), nil
+}
+
+// ensureJumpHost makes the jump host once per label, its firewall admitting SSH alone, from the operator's address.
 func ensureJumpHost(ctx context.Context, hc *hcloud.Client, in inputs, network *hcloud.Network, public []byte) (string, error) {
 	labels := map[string]string{loopLabel: string(in.label)}
 	if server, _, err := hc.Server.GetByName(ctx, accessName(in)); err != nil || server != nil {
@@ -157,20 +168,14 @@ func ensureJumpHost(ctx context.Context, hc *hcloud.Client, in inputs, network *
 	if err != nil {
 		return "", fmt.Errorf("the jump host's SSH key: %w", err)
 	}
-	source := "0.0.0.0/0"
-	if egress := os.Getenv(robotcluster.EgressEnv); egress != "" {
-		source = egress + "/32"
-	}
-	_, admitted, err := net.ParseCIDR(source)
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", robotcluster.EgressEnv, err)
-	}
+	source := in.egress.String() + "/32"
+	admitted := net.IPNet{IP: in.egress.AsSlice(), Mask: net.CIDRMask(32, 32)}
 	firewall, _, err := hc.Firewall.GetByName(ctx, accessName(in))
 	if err == nil && firewall == nil {
 		var made hcloud.FirewallCreateResult
 		made, _, err = hc.Firewall.Create(ctx, hcloud.FirewallCreateOpts{Name: accessName(in), Labels: labels, Rules: []hcloud.FirewallRule{{
 			Direction: hcloud.FirewallRuleDirectionIn, Protocol: hcloud.FirewallRuleProtocolTCP, Port: hcloud.Ptr("22"),
-			SourceIPs: []net.IPNet{*admitted}}}})
+			SourceIPs: []net.IPNet{admitted}}}})
 		firewall = made.Firewall
 	}
 	if err != nil {
@@ -192,8 +197,8 @@ func ensureJumpHost(ctx context.Context, hc *hcloud.Client, in inputs, network *
 }
 
 func keptSSHKey(file string) ([]byte, error) {
-	if data, err := os.ReadFile(file + ".pub"); err == nil {
-		return data, nil
+	if data, err := os.ReadFile(file + ".pub"); !errors.Is(err, os.ErrNotExist) {
+		return data, err
 	}
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -341,25 +346,35 @@ func (a *access) watchJob(ctx context.Context, namespace, name string, within ti
 	}
 }
 
+type applicationList struct {
+	Items []struct {
+		Metadata struct {
+			Name string `json:"name"`
+		} `json:"metadata"`
+		Status struct {
+			Sync struct {
+				Status string `json:"status"`
+			} `json:"sync"`
+			Health struct {
+				Status string `json:"status"`
+			} `json:"health"`
+		} `json:"status"`
+	} `json:"items"`
+}
+
 // checkApplications judges a component that ships no check by Argo CD reading each Application Synced and Healthy.
 func checkApplications(ctx context.Context, a *access) error {
-	var apps struct {
-		Items []struct {
-			Metadata struct {
-				Name string `json:"name"`
-			} `json:"metadata"`
-			Status struct {
-				Sync struct {
-					Status string `json:"status"`
-				} `json:"sync"`
-				Health struct {
-					Status string `json:"status"`
-				} `json:"health"`
-			} `json:"status"`
-		} `json:"items"`
-	}
+	var apps applicationList
 	if err := a.get(ctx, "/apis/argoproj.io/v1alpha1/namespaces/argocd/applications", &apps); err != nil {
 		return err
+	}
+	return judgeApplications(apps)
+}
+
+// judgeApplications refuses an empty list, since a cluster with no Application proves nothing about its components.
+func judgeApplications(apps applicationList) error {
+	if len(apps.Items) == 0 {
+		return errors.New("Argo CD reads no Application, so nothing on the cluster was judged")
 	}
 	var off []string
 	for _, app := range apps.Items {

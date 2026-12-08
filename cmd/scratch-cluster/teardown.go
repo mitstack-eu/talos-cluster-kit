@@ -47,11 +47,9 @@ func teardown(ctx context.Context, in inputs) error {
 	if err := sweepGitHub(ctx, in, gh); err != nil {
 		return err
 	}
-	status, body, err := scaleway(ctx, in, http.MethodDelete, "https://"+in.label.harborBucket()+".s3."+scalewayRegion+".scw.cloud/")
-	if err != nil {
+	if err := deleteBucket(ctx, in); err != nil {
 		return err
 	}
-	say("Scaleway answered the bucket's delete with HTTP %d %s", status, body)
 	left, err := readLabelled(ctx, in, kinds, gh)
 	if err != nil {
 		return err
@@ -63,7 +61,10 @@ func teardown(ctx context.Context, in inputs) error {
 }
 
 func deleteCluster(ctx context.Context, in inputs) error {
-	recipient, _ := os.ReadFile(filepath.Join(stateDir(in.label), "recipient.asc"))
+	recipient, err := os.ReadFile(filepath.Join(stateDir(in.label), "recipient.asc"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	cluster := robotcluster.New(scratchConfig(in, ""))
 	deadline := time.Now().Add(ensureDeadline)
 	for asked := 0; time.Now().Before(deadline); asked++ {
@@ -116,8 +117,8 @@ func sweepGitHub(ctx context.Context, in inputs, gh gitHub) error {
 	if err != nil {
 		return err
 	}
-	owned := ownedVersions(in.label, versions)
-	if len(owned) > 0 && len(owned) == len(versions) {
+	wholePackage, owned := toolsCleanup(in.label, versions)
+	if wholePackage {
 		say("deleting the package %s, whose every version is the run's", toolsPackage)
 		_, err := gh.call(ctx, http.MethodDelete, gh.toolsPackagePath(), nil)
 		return err
@@ -128,6 +129,13 @@ func sweepGitHub(ctx context.Context, in inputs, gh gitHub) error {
 		}
 	}
 	return nil
+}
+
+// toolsCleanup deletes the whole package when every version is the run's, since GitHub refuses to delete a package's
+// last version.
+func toolsCleanup(label runLabel, versions []packageVersion) (wholePackage bool, owned []packageVersion) {
+	owned = ownedVersions(label, versions)
+	return len(owned) > 0 && len(owned) == len(versions), owned
 }
 
 func ownedVersions(label runLabel, versions []packageVersion) []packageVersion {
@@ -253,6 +261,18 @@ func hetznerKinds(hc *hcloud.Client) []hetznerKind {
 			all, err := hc.SSHKey.AllWithOpts(ctx, hcloud.SSHKeyListOpts{ListOpts: opts(s)})
 			return each(all, err, func(x *hcloud.SSHKey) labelled {
 				return labelled{x.Name, x.Labels, func(ctx context.Context) error { _, err := hc.SSHKey.Delete(ctx, x); return err }}
+			})
+		}},
+		{"volumes", func(ctx context.Context, s string) ([]labelled, error) {
+			all, err := hc.Volume.AllWithOpts(ctx, hcloud.VolumeListOpts{ListOpts: opts(s)})
+			return each(all, err, func(x *hcloud.Volume) labelled {
+				return labelled{x.Name, x.Labels, func(ctx context.Context) error { _, err := hc.Volume.Delete(ctx, x); return err }}
+			})
+		}},
+		{"floating IPs", func(ctx context.Context, s string) ([]labelled, error) {
+			all, err := hc.FloatingIP.AllWithOpts(ctx, hcloud.FloatingIPListOpts{ListOpts: opts(s)})
+			return each(all, err, func(x *hcloud.FloatingIP) labelled {
+				return labelled{x.Name, x.Labels, func(ctx context.Context) error { _, err := hc.FloatingIP.Delete(ctx, x); return err }}
 			})
 		}},
 		{"placement groups", func(ctx context.Context, s string) ([]labelled, error) {

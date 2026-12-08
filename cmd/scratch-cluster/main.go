@@ -12,10 +12,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"os/signal"
 	"regexp"
 	"strings"
+
+	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 )
 
 const (
@@ -24,7 +27,7 @@ const (
 	keyGitHubToken    = "GITHUB_SCRATCH_TOKEN"
 	keyScalewayAccess = "SCW_SCRATCH_ACCESS_KEY"
 	keyScalewaySecret = "SCW_SCRATCH_SECRET_KEY"
-	keyScalewayOrg    = "SCW_SCRATCH_ORGANIZATION_ID"
+	keyEgress         = robotcluster.EgressEnv
 )
 
 const (
@@ -36,7 +39,7 @@ const (
 var commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 type scalewayKeys struct {
-	access, secret, organization string
+	access, secret string
 }
 
 type inputs struct {
@@ -50,6 +53,8 @@ type inputs struct {
 	githubOwner  string
 	githubToken  string
 	scaleway     scalewayKeys
+	// egress is the operator's public address, the only one the jump host admits SSH from.
+	egress netip.Addr
 }
 
 func main() {
@@ -59,7 +64,7 @@ func main() {
 	os.Exit(code)
 }
 
-// cli reads the flags and the six scratch keys, refusing before start while any is missing or malformed; a refusal
+// cli reads the flags, the five scratch keys and the egress address, refusing before start while any is missing or malformed; a refusal
 // names each key and never its value.
 func cli(args []string, getenv func(string) string, stderr io.Writer, start func(context.Context, inputs) error) int {
 	flags := flag.NewFlagSet("scratch-cluster", flag.ContinueOnError)
@@ -85,13 +90,20 @@ func cli(args []string, getenv func(string) string, stderr io.Writer, start func
 	}
 	keys := map[string]*string{
 		keyHetznerToken: &in.hetznerToken, keyGitHubOwner: &in.githubOwner, keyGitHubToken: &in.githubToken,
-		keyScalewayAccess: &in.scaleway.access, keyScalewaySecret: &in.scaleway.secret, keyScalewayOrg: &in.scaleway.organization,
+		keyScalewayAccess: &in.scaleway.access, keyScalewaySecret: &in.scaleway.secret,
 	}
 	var unset []string
-	for _, key := range []string{keyHetznerToken, keyGitHubOwner, keyGitHubToken, keyScalewayAccess, keyScalewaySecret, keyScalewayOrg} {
+	for _, key := range []string{keyHetznerToken, keyGitHubOwner, keyGitHubToken, keyScalewayAccess, keyScalewaySecret} {
 		if *keys[key] = getenv(key); *keys[key] == "" {
 			unset = append(unset, key)
 		}
+	}
+	if egress := getenv(keyEgress); egress == "" {
+		unset = append(unset, keyEgress)
+	} else if addr, err := netip.ParseAddr(egress); err != nil || !addr.Is4() {
+		refusals = append(refusals, keyEgress+" takes your workstation's public IPv4 address, which the jump host alone admits SSH from")
+	} else {
+		in.egress = addr
 	}
 	if len(unset) > 0 {
 		refusals = append(refusals, "unset: "+strings.Join(unset, ", ")+

@@ -37,7 +37,8 @@ func judgeSetupJobs(inRepository map[string]bool, started map[string]time.Time) 
 		case !inRepository[job] && !ran:
 			problems = append(problems, job+" is missing from the cluster repository and from the cluster")
 		case !ran:
-			problems = append(problems, job+" is in the cluster repository and never started on the cluster")
+			problems = append(problems, job+" is in the cluster repository and left no Job or Event on the cluster"+
+				" (Kubernetes keeps Events for about an hour, so a sync older than that reads the same)")
 		case !inRepository[job]:
 			problems = append(problems, job+" started on the cluster and is missing from the cluster repository")
 		}
@@ -105,11 +106,10 @@ func checkHarbor(ctx context.Context, in inputs, a *access) error {
 		say("Scaleway refused the bucket %s: %s; the run goes on without storage", in.label.harborBucket(), refusal)
 	}
 	log, err := runCheck(ctx, a, in)
-	if err != nil {
-		return err
+	if log != "" {
+		say("the Harbor check's log:\n%s", log)
 	}
-	say("the Harbor check's log:\n%s", log)
-	return nil
+	return err
 }
 
 func setupJobsInRepository(ctx context.Context, g gitHub, repo string) (map[string]bool, error) {
@@ -185,7 +185,7 @@ func setupJobsStarted(ctx context.Context, a *access) (map[string]time.Time, err
 	return started, nil
 }
 
-// runCheck starts Harbor's check from its CronJob and returns its pod's log once the Job ends.
+// runCheck returns the newest pod's log whether or not the Job failed, since a failed check's log says why.
 func runCheck(ctx context.Context, a *access, in inputs) (string, error) {
 	ns := "/apis/batch/v1/namespaces/" + components.HarborNamespace
 	var cron struct {
@@ -206,27 +206,112 @@ func runCheck(ctx context.Context, a *access, in inputs) (string, error) {
 		return "", fmt.Errorf("starting Harbor's check: %w", err)
 	}
 	say("started the Harbor check as the Job %s", name)
-	if err := a.watchJob(ctx, components.HarborNamespace, name, checkJobWait); err != nil {
-		return "", err
-	}
+	watched := a.watchJob(ctx, components.HarborNamespace, name, checkJobWait)
 	var pods struct {
 		Items []struct {
 			Metadata struct {
-				Name string `json:"name"`
+				Name              string    `json:"name"`
+				CreationTimestamp time.Time `json:"creationTimestamp"`
 			} `json:"metadata"`
 		} `json:"items"`
 	}
 	podsPath := "/api/v1/namespaces/" + components.HarborNamespace + "/pods"
 	if err := a.get(ctx, podsPath+"?labelSelector=job-name%3D"+name, &pods); err != nil || len(pods.Items) == 0 {
-		return "", fmt.Errorf("finding the check's pod: %d found, %v", len(pods.Items), err)
+		return "", errors.Join(watched, fmt.Errorf("finding the check's pod: %d found, %v", len(pods.Items), err))
+	}
+	newest := pods.Items[0].Metadata
+	for _, p := range pods.Items[1:] {
+		if p.Metadata.CreationTimestamp.After(newest.CreationTimestamp) {
+			newest = p.Metadata
+		}
 	}
 	var log string
-	err := a.get(ctx, podsPath+"/"+pods.Items[len(pods.Items)-1].Metadata.Name+"/log", &log)
-	return log, err
+	read := a.get(ctx, podsPath+"/"+newest.Name+"/log", &log)
+	return log, errors.Join(watched, read)
+}
+
+// bucketObjects reads one page of a ListObjectsV2 answer, with the token of the next page when there is one.
+func bucketObjects(body []byte) (keys []string, next string, err error) {
+	var page struct {
+		Contents []struct {
+			Key string `xml:"Key"`
+		} `xml:"Contents"`
+		NextContinuationToken string `xml:"NextContinuationToken"`
+	}
+	if err := xml.Unmarshal(body, &page); err != nil {
+		return nil, "", fmt.Errorf("reading Scaleway's object list: %w", err)
+	}
+	for _, c := range page.Contents {
+		keys = append(keys, c.Key)
+	}
+	return keys, page.NextContinuationToken, nil
+}
+
+// bucketDeleteAnswer takes a bucket Scaleway deleted or never had, and quotes any other answer.
+func bucketDeleteAnswer(status int, body []byte) error {
+	if (status >= 200 && status < 300) || status == http.StatusNotFound {
+		return nil
+	}
+	return fmt.Errorf("Scaleway kept the bucket, answering HTTP %d: %s", status, strings.TrimSpace(string(body)))
+}
+
+func bucketAddress(in inputs) string {
+	return "https://" + in.label.harborBucket() + ".s3." + scalewayRegion + ".scw.cloud/"
+}
+
+// deleteBucket empties the run's bucket first, since S3 refuses to delete a bucket that holds objects.
+func deleteBucket(ctx context.Context, in inputs) error {
+	next := ""
+	for {
+		query := url.Values{"list-type": {"2"}}
+		if next != "" {
+			query.Set("continuation-token", next)
+		}
+		status, body, err := scaleway(ctx, in, http.MethodGet, bucketAddress(in)+"?"+query.Encode())
+		if err != nil {
+			return err
+		}
+		if status == http.StatusNotFound {
+			return nil
+		}
+		if status != http.StatusOK {
+			return fmt.Errorf("listing the bucket's objects answered HTTP %d: %s", status, strings.TrimSpace(string(body)))
+		}
+		keys, token, err := bucketObjects(body)
+		if err != nil {
+			return err
+		}
+		for _, key := range keys {
+			status, body, err := scaleway(ctx, in, http.MethodDelete, bucketAddress(in)+objectPath(key))
+			if err != nil {
+				return err
+			}
+			if status/100 != 2 && status != http.StatusNotFound {
+				return fmt.Errorf("deleting the object %s answered HTTP %d: %s", key, status, strings.TrimSpace(string(body)))
+			}
+		}
+		if token == "" {
+			break
+		}
+		next = token
+	}
+	status, body, err := scaleway(ctx, in, http.MethodDelete, bucketAddress(in))
+	if err != nil {
+		return err
+	}
+	return bucketDeleteAnswer(status, body)
+}
+
+func objectPath(key string) string {
+	parts := strings.Split(key, "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	return strings.Join(parts, "/")
 }
 
 func askForBucket(ctx context.Context, in inputs, method string) (created bool, refusal string, err error) {
-	status, body, err := scaleway(ctx, in, method, "https://"+in.label.harborBucket()+".s3."+scalewayRegion+".scw.cloud/")
+	status, body, err := scaleway(ctx, in, method, bucketAddress(in))
 	if err != nil {
 		return false, "", err
 	}

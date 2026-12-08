@@ -191,7 +191,8 @@ func stateDir(label runLabel) string {
 	return filepath.Join(base, "scratch-cluster", string(label))
 }
 
-// memoryDir holds each file carrying a credential, so none reaches a disk; a host without it fails the run there.
+// memoryDir holds the short-lived registry login and the Scaleway signing config in memory; the cluster's keys stay
+// in stateDir, which only the user can read.
 const memoryDir = "/dev/shm"
 
 func say(format string, args ...any) {

@@ -99,7 +99,7 @@ func scratchRequest(in inputs, recipient []byte, own map[string]string) contract
 }
 
 // buildCluster stops waiting for the cluster after ensureDeadline and still runs the checks, so a stuck build shows
-// which component held it.
+// which component held it, then fails.
 func buildCluster(ctx context.Context, in inputs) error {
 	dir := stateDir(in.label)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -116,6 +116,7 @@ func buildCluster(ctx context.Context, in inputs) error {
 	}
 	cluster := robotcluster.New(scratchConfig(in, in.toolsImage))
 	deadline := time.Now().Add(ensureDeadline)
+	var unfinished error
 	for asked := 0; ; asked++ {
 		d := scratchRequest(in, recipient, own)
 		kept, err := cluster.EnsureOwning(ctx, d)
@@ -144,6 +145,7 @@ func buildCluster(ctx context.Context, in inputs) error {
 		}
 		if time.Now().After(deadline) {
 			say("the cluster did not read present within %s; the checks run on what stands", ensureDeadline)
+			unfinished = fmt.Errorf("the kit never read the cluster present within %s", ensureDeadline)
 			break
 		}
 		if err := askAgain(ctx, err, asked); err != nil {
@@ -152,13 +154,13 @@ func buildCluster(ctx context.Context, in inputs) error {
 	}
 	access, err := openAccess(ctx, in)
 	if err != nil {
-		return err
+		return errors.Join(unfinished, err)
 	}
 	defer access.close()
 	if in.harbor {
-		return checkHarbor(ctx, in, access)
+		return errors.Join(unfinished, checkHarbor(ctx, in, access))
 	}
-	return checkApplications(ctx, access)
+	return errors.Join(unfinished, checkApplications(ctx, access))
 }
 
 // askAgain waits as the engine does between two asks of a pending verb: until the wait's LookAgainAt when it names
@@ -184,6 +186,8 @@ func keptSecrets(label runLabel, now time.Time) (*nodeconfig.Secrets, error) {
 	file := filepath.Join(stateDir(label), "talos-secrets.yaml")
 	if data, err := os.ReadFile(file); err == nil {
 		return nodeconfig.ParseSecrets(data)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
 	}
 	minted, err := nodeconfig.NewSecrets(now)
 	if err != nil {
@@ -199,8 +203,8 @@ func keptSecrets(label runLabel, now time.Time) (*nodeconfig.Secrets, error) {
 // keptRecipient is the public half of a PGP key the run keeps, which the cluster encrypts its recovery files to.
 func keptRecipient(dir string) ([]byte, error) {
 	public := filepath.Join(dir, "recipient.asc")
-	if data, err := os.ReadFile(public); err == nil {
-		return data, nil
+	if data, err := os.ReadFile(public); !errors.Is(err, os.ErrNotExist) {
+		return data, err
 	}
 	entity, err := openpgp.NewEntity("scratch-cluster", "", "scratch-cluster@scratch.invalid", nil)
 	if err != nil {

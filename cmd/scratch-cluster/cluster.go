@@ -13,6 +13,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -214,16 +215,16 @@ func keptRecipient(dir string) ([]byte, error) {
 	for _, out := range []struct {
 		buf       *bytes.Buffer
 		blockType string
-		write     func(*bytes.Buffer) error
+		write     func(io.Writer) error
 	}{
-		{&private, openpgp.PrivateKeyType, func(w *bytes.Buffer) error { return entity.SerializePrivate(w, nil) }},
-		{&pub, openpgp.PublicKeyType, func(w *bytes.Buffer) error { return entity.Serialize(w) }},
+		{&private, openpgp.PrivateKeyType, func(w io.Writer) error { return entity.SerializePrivate(w, nil) }},
+		{&pub, openpgp.PublicKeyType, func(w io.Writer) error { return entity.Serialize(w) }},
 	} {
 		w, err := armor.Encode(out.buf, out.blockType, nil)
 		if err != nil {
 			return nil, err
 		}
-		if err := out.write(out.buf); err != nil {
+		if err := out.write(w); err != nil {
 			return nil, err
 		}
 		if err := w.Close(); err != nil {

@@ -343,6 +343,9 @@ func scaleway(ctx context.Context, in inputs, method, address string) (int, []by
 	if err != nil {
 		return 0, nil, err
 	}
-	body, _ := os.ReadFile(out)
+	body, err := os.ReadFile(out)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return 0, nil, err
+	}
 	return status, body, nil
 }

@@ -19,6 +19,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -51,13 +52,17 @@ type standIn struct {
 	logf         func(format string, args ...any)
 	now          func() time.Time
 	mux          *http.ServeMux
+	// keep holds each report token the stand-in mints where its next start reads it back; nil keeps none.
+	keep func(token string) error
 
-	mu      sync.Mutex
-	reports []storedReport
+	mu           sync.Mutex
+	reports      []storedReport
+	reportTokens map[string]bool
 }
 
 func newStandIn(subscription string, run netip.Addr, logf func(format string, args ...any)) *standIn {
-	s := &standIn{subscription: subscription, run: run, logf: logf, now: time.Now, mux: http.NewServeMux()}
+	s := &standIn{subscription: subscription, run: run, logf: logf, now: time.Now, mux: http.NewServeMux(),
+		reportTokens: map[string]bool{}}
 	s.mux.HandleFunc("POST /v1/cluster-enrolments", s.enrol)
 	s.mux.HandleFunc("POST /v1/cluster-reports", s.takeReport)
 	s.mux.HandleFunc("GET /v1/subscriptions/{subscription}/node-reports", s.listReports)
@@ -117,7 +122,30 @@ func (s *standIn) enrol(w http.ResponseWriter, r *http.Request) {
 	for _, field := range []string{"reportToken", "notificationToken", "repositoryToken"} {
 		tokens[field] = mintToken()
 	}
+	if s.keep != nil {
+		if err := s.keep(tokens["reportToken"]); err != nil {
+			answer(w, http.StatusInternalServerError, map[string]string{"error": "the stand-in cannot keep the report token"})
+			return
+		}
+	}
+	s.accept(tokens["reportToken"])
 	answer(w, http.StatusOK, tokens)
+}
+
+// accept takes reports under each token from now on.
+func (s *standIn) accept(tokens ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, token := range tokens {
+		s.reportTokens[token] = true
+	}
+}
+
+func (s *standIn) minted(r *http.Request) bool {
+	token, found := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return found && token != "" && s.reportTokens[token]
 }
 
 func mintToken() string {
@@ -127,6 +155,10 @@ func mintToken() string {
 }
 
 func (s *standIn) takeReport(w http.ResponseWriter, r *http.Request) {
+	if !s.minted(r) {
+		answer(w, http.StatusUnauthorized, map[string]string{"error": "a report needs the report token the enrolment answered"})
+		return
+	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxReportBody+1))
 	switch {
 	case err != nil:
@@ -210,8 +242,24 @@ func serveStandIn(ctx context.Context, args []string, stderr io.Writer) int {
 		logf("the stand-in's certificate: %v", err)
 		return exitFailed
 	}
+	handler := newStandIn(runLabel(label).subscription(), runAddr, logf)
+	tokensFile := filepath.Join(state, "report-tokens")
+	kept, err := os.ReadFile(tokensFile)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		logf("the stand-in's kept report tokens: %v", err)
+		return exitFailed
+	}
+	handler.accept(strings.Fields(string(kept))...)
+	handler.keep = func(token string) error {
+		f, err := os.OpenFile(tokensFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(f, token)
+		return errors.Join(err, f.Close())
+	}
 	server := &http.Server{
-		Addr: ":443", Handler: newStandIn(runLabel(label).subscription(), runAddr, logf), ReadHeaderTimeout: 10 * time.Second,
+		Addr: ":443", Handler: handler, ReadHeaderTimeout: 10 * time.Second,
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12},
 	}
 	logf("serving the platform's calls for %s on https://%s", runLabel(label).subscription(), ownAddr)

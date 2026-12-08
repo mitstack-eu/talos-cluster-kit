@@ -15,7 +15,6 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/etcd"
 	"github.com/mitstack-eu/talos-cluster-kit/noderollout"
-	"github.com/mitstack-eu/talos-cluster-kit/pools"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -122,7 +121,7 @@ func TestReinstall_ANeverEnrolledPlanePastTheGraceIsBuiltAgainFromThisReleaseOnc
 			firewall, _ := h.read().Firewall()
 			earlier := idsOf(slices.Concat(h.byRole(controlplane.RoleNode), h.byRole(controlplane.RoleGateway), h.byRole(controlplane.RoleCloudWorker)))
 			h.pastTheGrace()
-			replacing, replacingWorker := controlplane.KeyNodeReplace+controlplane.Locations[0], pools.KeyWorkerReplace+"fsn1-0"
+			replacing, replacingWorker := controlplane.KeyNodeReplace+controlplane.Locations[0], controlplane.KeyWorkerReplace+"fsn1-0"
 			labels := maps.Clone(network.Labels)
 			labels[replacing] = fmt.Sprintf("%d-%d", h.byRole(controlplane.RoleNode)[0].ID, h.now.Unix())
 			labels[replacingWorker] = "1"

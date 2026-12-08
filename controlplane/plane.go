@@ -54,7 +54,8 @@ type Plane struct {
 	ReadReport func(ctx context.Context, since time.Time) (*report.Read, error)
 	// ReadEnrolment reads whether the cluster ever spent its enrolment token with the platform; a nil one reads none.
 	ReadEnrolment func(ctx context.Context) (bool, error)
-	// Guard is block-kit's redundancy guard, which judges every removal of a gateway, node or Cloud worker; nil removes none.
+	// Guard is block-kit's redundancy guard, which judges every removal of a gateway, node or Cloud worker but a
+	// reinstall's, whose cluster sends no node report to judge by; nil removes none.
 	Guard redundant.Guard
 	// Notify receives each event a step records: a certificate issued, a route moved, a gateway deleted or powered on.
 	Notify func(ctx context.Context, detail string)

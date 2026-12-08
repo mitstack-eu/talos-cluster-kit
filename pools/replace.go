@@ -21,15 +21,12 @@ import (
 )
 
 const (
-	// KeyWorkerReplace on the network, followed by a member key, records the Cloud worker an upgrade asked to replace,
-	// so each later call carries the replacement on and reads another server of that key as its successor.
-	KeyWorkerReplace = "mitstack.dev/worker-replace-"
+	// KeyWorkerReplace is controlplane's, which a reinstall ends with the rest of the work on the earlier servers.
+	KeyWorkerReplace = controlplane.KeyWorkerReplace
 	// workerReplacePlan, followed by that record, is the plan a replaced worker's removal labels name.
 	workerReplacePlan = "worker-replace-"
-	// KeyWorkerRemove on the network, followed by a member key, records the Cloud worker a scaling pool removes, which
-	// goes the way a replaced worker goes but leaves no successor.
-	KeyWorkerRemove  = "mitstack.dev/worker-remove-"
-	workerRemovePlan = "worker-remove-"
+	KeyWorkerRemove   = controlplane.KeyWorkerRemove
+	workerRemovePlan  = "worker-remove-"
 	// KeyRemovalKept on a Cloud worker is when a removal last kept it, in Unix seconds, so its idle time starts again.
 	KeyRemovalKept = "mitstack.dev/removal-kept"
 )

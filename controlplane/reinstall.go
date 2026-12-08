@@ -1,7 +1,7 @@
 package controlplane
 
-// A cluster that never enrolled sends no node report, and both the rollout and the node replacement wait on one, so it
-// can take no new release through its nodes. Its keys live only in its snapshot, so a new release needs a new install.
+// A cluster that never enrolled sends no node report, which the rollout and the node replacement both wait on, so
+// only a new install brings it a new release.
 
 import (
 	"context"
@@ -23,14 +23,27 @@ const (
 	// node or gateway of the earlier cluster is left, so an interrupted one carries on instead of booting a node from
 	// the earlier image.
 	KeyReinstall = "mitstack.dev/reinstall"
+	// KeyWorkerReplace on the network, followed by a member key, records the Cloud worker an upgrade asked to replace,
+	// so each later call carries the replacement on and reads another server of that key as its successor.
+	KeyWorkerReplace = "mitstack.dev/worker-replace-"
+	// KeyWorkerRemove on the network, followed by a member key, records the Cloud worker a scaling pool removes, which
+	// goes the way a replaced worker goes but leaves no successor.
+	KeyWorkerRemove = "mitstack.dev/worker-remove-"
 )
 
 // EnrolmentGrace is how long after its newest node's creation a cluster that sent no node report is judged never to
 // enrol: the etcd bootstrap's admin credentials have lapsed by then, and three report intervals cover a late report.
 const EnrolmentGrace = adminTalosconfigTTL + 3*report.Interval
 
-// inFlightRecords are the network records of work on the earlier cluster's servers, which a reinstall ends.
-var inFlightRecords = []string{KeyNodeReplace, KeyGatewayFailed, KeyGatewayGone, KeyGatewayUpgrade}
+// inFlightRecords name in words each network record of work on the earlier cluster's servers, which a reinstall ends.
+var inFlightRecords = map[string]string{
+	KeyNodeReplace:    "the replacement of the node in ",
+	KeyGatewayFailed:  "the replacement of the failed gateway in ",
+	KeyGatewayGone:    "the wait for the gateway gone from ",
+	KeyGatewayUpgrade: "the upgrade of the gateways",
+	KeyWorkerReplace:  "the replacement of the Cloud worker ",
+	KeyWorkerRemove:   "the removal of the Cloud worker ",
+}
 
 // reinstallOrder deletes the pool's workers and the nodes before the gateways they pull their images through.
 var reinstallOrder = []Role{RoleCloudWorker, RoleNode, RoleGateway}
@@ -43,22 +56,19 @@ func releaseMark(release string) string {
 // A recorded reinstall reads the platform again on each call, so a cluster that enrols late keeps the servers left.
 func (p Plane) reinstallStep(ctx context.Context, st State, network Network) (Step, bool, error) {
 	if _, recorded := network.Labels[KeyReinstall]; recorded {
-		if p.ReadReport != nil && p.ReadEnrolment != nil {
-			heard, err := p.everHeardFrom(ctx)
-			if err != nil {
-				return Step{}, false, err
-			}
-			if heard {
-				return p.endReinstall(network, "stop building its servers again, since the cluster sent a node report or enrolled", true), true, nil
-			}
+		if p.ReadReport == nil || p.ReadEnrolment == nil {
+			return p.endReinstall(network, "the block reads no node report or enrolment to judge the cluster by"), true, nil
 		}
-		return p.reinstallDeleteStep(st, network), true, nil
+		heard, err := p.everHeardFrom(ctx)
+		if err != nil {
+			return Step{}, false, err
+		}
+		if heard {
+			return p.endReinstall(network, "the cluster sent a node report or enrolled"), true, nil
+		}
+		return p.reinstallDeleteStep(ctx, st, network)
 	}
-	release, err := renderedReleaseMark()
-	if err != nil {
-		return Step{}, false, err
-	}
-	why, err := p.neverEnrolledOnAnotherRelease(ctx, st, release)
+	release, why, err := p.neverEnrolledOnAnotherRelease(ctx, st)
 	if err != nil || why == "" {
 		return Step{}, false, err
 	}
@@ -73,26 +83,30 @@ func renderedReleaseMark() (string, error) {
 	return releaseMark(release), nil
 }
 
-// neverEnrolledOnAnotherRelease names why the plane builds its cluster again, or "" when it does not. The platform is
-// read last, since each read is a request.
-func (p Plane) neverEnrolledOnAnotherRelease(ctx context.Context, st State, release string) (string, error) {
+// neverEnrolledOnAnotherRelease returns the release mark the plane builds its cluster again from and why, or "" when
+// it does not. The platform is read last, since each read is a request.
+func (p Plane) neverEnrolledOnAnotherRelease(ctx context.Context, st State) (string, string, error) {
 	nodes := st.Servers[RoleNode]
 	if p.ReadReport == nil || p.ReadEnrolment == nil || len(p.WorkerAddresses) > 0 || len(nodes) == 0 {
-		return "", nil
+		return "", "", nil
 	}
 	newest := slices.MaxFunc(nodes, func(a, b Server) int { return a.Created.Compare(b.Created) })
 	if p.now().Sub(newest.Created) < EnrolmentGrace {
-		return "", nil
+		return "", "", nil
+	}
+	release, err := renderedReleaseMark()
+	if err != nil {
+		return "", "", err
 	}
 	stale := slices.IndexFunc(nodes, func(n Server) bool { return n.Labels[KeyImageRelease] != release })
 	if stale < 0 {
-		return "", nil
+		return "", "", nil
 	}
 	heard, err := p.everHeardFrom(ctx)
 	if err != nil || heard {
-		return "", err
+		return "", "", err
 	}
-	return fmt.Sprintf("the cluster has never sent a node report or enrolled, though its newest node was created at %s, "+
+	return release, fmt.Sprintf("the cluster has never sent a node report or enrolled, though its newest node was created at %s, "+
 		"and node %s was built from an earlier release, so the plane builds its servers again from this release, keeping "+
 		"its network, firewall and load balancers", stampOf(newest.Created), nodes[stale].Name), nil
 }
@@ -117,16 +131,18 @@ func (p Plane) everHeardFrom(ctx context.Context) (bool, error) {
 func (p Plane) recordReinstall(network Network, release, why string) Step {
 	labels, ended := map[string]string{}, []string{}
 	for key, value := range network.Labels {
-		if slices.ContainsFunc(inFlightRecords, func(record string) bool { return strings.HasPrefix(key, record) }) {
-			ended = append(ended, key)
-		} else {
-			labels[key] = value
+		labels[key] = value
+		for record, words := range inFlightRecords {
+			if suffix, ok := strings.CutPrefix(key, record); ok {
+				ended = append(ended, words+suffix)
+				delete(labels, key)
+			}
 		}
 	}
 	labels[KeyReinstall] = release
 	if len(ended) > 0 {
 		slices.Sort(ended)
-		why += ", and ends the records of work on the earlier servers: " + strings.Join(ended, ", ")
+		why += ", and ends the work begun on the earlier servers: " + strings.Join(ended, ", ")
 	}
 	return Step{"record that the plane builds its servers again from this release", func(ctx context.Context) error {
 		if err := p.API.SetNetworkLabels(ctx, network.ID, labels); err != nil {
@@ -137,8 +153,10 @@ func (p Plane) recordReinstall(network Network, release, why string) Step {
 	}}
 }
 
-// The record comes off once no server is left, so installStep deletes the earlier images and installs this release.
-func (p Plane) reinstallDeleteStep(st State, network Network) Step {
+// The deletes bypass Guard, which judges a removal by node reports this cluster never sent. Each removal the cluster
+// repository holds goes too, since a new node takes the name of the one it would remove. The record comes off last, so
+// installStep deletes the earlier images and installs this release.
+func (p Plane) reinstallDeleteStep(ctx context.Context, st State, network Network) (Step, bool, error) {
 	for _, r := range reinstallOrder {
 		if servers := st.Servers[r]; len(servers) > 0 {
 			s := servers[0]
@@ -147,22 +165,38 @@ func (p Plane) reinstallDeleteStep(st State, network Network) Step {
 					return fmt.Errorf("deleting the %s %d of the cluster the plane builds again: %w", r, s.ID, err)
 				}
 				return nil
-			}}
+			}}, true, nil
 		}
 	}
-	return p.endReinstall(network, "take the reinstall's record off the network, since no server of the earlier cluster is left", false)
+	if p.Removals.writable() {
+		held, err := p.Removals.held(ctx)
+		if err != nil {
+			return Step{}, false, err
+		}
+		if len(held) > 0 {
+			g, err := p.takeOut(held[0], "since the plane builds the cluster again and a new node takes the name it removes")
+			return g.step, true, err
+		}
+	}
+	return p.reinstallRecordOff(network, "take the reinstall's record off the network, since no server of the earlier cluster is left", nil), true, nil
 }
 
-// endReinstall takes the record off the network, and with told says why in the cluster's events.
-func (p Plane) endReinstall(network Network, what string, told bool) Step {
+// endReinstall stops a reinstall for why, keeping the servers left.
+func (p Plane) endReinstall(network Network, why string) Step {
+	return p.reinstallRecordOff(network, "stop building its servers again, since "+why, func(ctx context.Context) {
+		p.notify(ctx, "the plane stops building its servers again and keeps those left, since %s", why)
+	})
+}
+
+func (p Plane) reinstallRecordOff(network Network, what string, done func(context.Context)) Step {
 	return Step{what, func(ctx context.Context) error {
 		labels := maps.Clone(network.Labels)
 		delete(labels, KeyReinstall)
 		if err := p.API.SetNetworkLabels(ctx, network.ID, labels); err != nil {
 			return fmt.Errorf("taking the reinstall's record off network %d: %w", network.ID, err)
 		}
-		if told {
-			p.notify(ctx, "the plane stops building its servers again and keeps those left, since the cluster sent a node report or enrolled")
+		if done != nil {
+			done(ctx)
 		}
 		return nil
 	}}

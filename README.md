@@ -899,12 +899,19 @@ A block reads the size from its request with the operator module's
 
 ### How a cluster that never enrolled takes a new release
 
-A cluster enrols when it spends its enrolment token with the platform, and it
-then sends node reports. A cluster that never enrolled sends no report, and
-both the rollout and a node's replacement wait on one, so its nodes keep the
-release they were built from. A release here is the digest of the kit's tools
-image, which carries the machine configuration the nodes run. The cluster's
-keys live only in its snapshot, so a new release needs a new install.
+Each install hands the cluster a one-time enrolment token. The cluster enrols
+when its `mitstack-enrolment` Job spends that token with the platform, which
+records the time. From then on a report job sends a node report every five
+minutes, and the platform keeps those too.
+
+A cluster that never enrolled sends no report. Both the rollout of a new
+release and a node's replacement read the running cluster through its newest
+report, so neither can move such a cluster, and its nodes keep the release
+they were built from. A release here is the digest of the kit's tools image,
+which carries the machine configuration the nodes run. The cluster's Talos
+keys live only in its snapshot and are never read back from a running node,
+so the plane cannot write a new configuration to the nodes it has. Only a
+new install can bring a new release.
 
 The plane therefore builds such a cluster again from the release it renders
 now, in these steps:
@@ -913,38 +920,61 @@ now, in these steps:
    `mitstack.dev/image-release`, the release the image was built from. Its
    value is the SHA-256 of the release's digest in lowercase base32, since a
    Hetzner label value holds no colon.
-2. On each call, `NextStep` asks `reinstallStep` before any other step
-   whether to build the cluster again. It comes before an Update's own
-   records, since the Update's gateway replacement refuses a cluster that
-   never reported. It builds the cluster again only when every condition below
-   holds.
-3. Its first step writes `mitstack.dev/reinstall` on the network and drops the
-   records of a node or gateway replacement under way. It sends one event,
-   which names the newest node's creation time, the node built from another
-   release and each record it drops.
-4. Each later call reads the platform again and deletes one server: the Cloud
-   pool's workers, then the nodes, then the gateways. Once none is left, the
-   plane takes the record off the network. When the cluster sends a node
-   report or enrols in the meantime, the plane takes the record off at once,
-   keeps the servers left and says so in an event.
-5. With no gateway and no node, the install deletes the builders and the
+2. On each call, `NextStep` runs `reinstallStep` before any other step. It
+   runs before an Update writes what it asks for, since the Update's gateway
+   replacement refuses a cluster that never reported. The rebuild replaces
+   every server the Update would have replaced, so nothing the Update asked
+   for is left undone. `reinstallStep` starts a rebuild only when every
+   condition in the table below holds.
+3. The rebuild's first step writes the label `mitstack.dev/reinstall` on the
+   network, its record that a rebuild is under way. The same step takes off
+   the network's labels for work begun on the earlier servers: the replacement
+   of a node, a gateway or a Cloud worker, and the removal of a Cloud worker.
+   It sends one event, which names the newest node's creation time, the node
+   built from another release and, in words, the work it ends.
+4. Each later call asks the platform again whether it holds a node report or
+   an enrolment for the cluster. If it holds neither, the call deletes one
+   server: the Cloud pool's workers, then the nodes, then the gateways. These
+   deletes skip `Plane.Guard`, which judges a removal by node reports this
+   cluster never sent, and they remove no etcd member. When no server is left,
+   later calls take each etcd removal file out of the cluster repository,
+   since a new node takes the name of the node a file removes. The last call
+   takes the `mitstack.dev/reinstall` label off the network.
+5. If the platform holds a report or an enrolment at that check, or the
+   block reads neither, the plane takes the `mitstack.dev/reinstall` label
+   off at once, keeps the servers left and says so in an event.
+6. With no gateway and no node, the install deletes the builders and the
    earlier snapshots and installs from this release. That mints new keys, a
    new gateway CA and a new enrolment token, and the new first gateway runs
    the etcd bootstrap once. The network, the firewall and the load balancers
-   stay.
+   stay. The gateways are built again too, since the new nodes trust only
+   gateways signed by the new CA.
 
 The plane builds a cluster again only when all of these hold:
 
 | Condition | Why |
 |---|---|
-| The block reads node reports and enrolment, so `Plane.ReadReport` and `Plane.ReadEnrolment` are set | A block that reads neither cannot tell a cluster that never enrolled |
+| The block passes both readers. `Plane.ReadReport` answers the newest node report the platform holds, and `Plane.ReadEnrolment` answers whether the platform recorded an enrolment | A block that reads neither cannot tell a cluster that never enrolled |
+| The cluster does not host the platform. The talos-cluster-kit block passes no `ReadEnrolment` for a cluster that does | A rebuild would lose the platform state only that cluster holds |
 | The plane has no worker outside Hetzner Cloud, so `Plane.WorkerAddresses` is empty | An install on such a plane installs that worker again too |
-| The newest node is older than `EnrolmentGrace`, two hours and fifteen minutes | The etcd bootstrap's admin credentials last two hours, and three report intervals cover a late first report |
-| A node carries another release's label, or none | A node built from this release would be built again identically, so the plane never repeats a reinstall for one release |
-| `ReadReport` reads no report ever received, and `ReadEnrolment` reads no enrolment | The platform keeps the two records apart, so one lost record alone never deletes a cluster. A failed read, or an answer missing either field, fails the call |
+| The newest node is older than `EnrolmentGrace`, two hours and fifteen minutes | The admin credentials the etcd bootstrap issues last two hours, and three report intervals of five minutes cover a late first report |
+| A node carries another release's label, or none | A node built from this release would be built again identically, so the plane never repeats a rebuild for one release |
+| The platform holds no report and no enrolment for the cluster | The platform keeps the two records apart, so one lost record alone never deletes a cluster. A failed read fails the call. So does an answer whose `reports` or `enrolledAt` field is missing, or a report with no `receivedAt` |
 
-The network record lets an interrupted reinstall carry on. Without it, a call
-after the nodes are deleted would boot a node from the earlier snapshot.
+A cluster built before this release carries no `mitstack.dev/image-release`
+label, so the check reaches the platform on every call. A reporting cluster
+answers at its first report and goes on to the plane's usual steps. While the
+platform cannot be read, a cluster without the label fails each call before
+the plane's other steps, and nothing is deleted.
+
+The `mitstack.dev/reinstall` label lets an interrupted rebuild carry on.
+Without that label, a call after the nodes are deleted would boot a node from
+the earlier snapshot.
+
+A cluster that starts reporting while its nodes are being deleted keeps the
+nodes left, but the etcd members of the deleted nodes stay registered. With
+one node of three deleted, etcd keeps its quorum. With two of three deleted,
+it does not.
 
 `controlplane/reinstall.go` holds the step and its conditions.
 

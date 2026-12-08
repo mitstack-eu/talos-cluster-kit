@@ -265,6 +265,8 @@ func TestAutoscaler_EveryTypeInEveryLocationIsASteadyGroupItFallsBackThroughInTh
 		"--max-nodes-total=21",
 		"--scale-down-unneeded-time=15m",
 		"--startup-taint=" + components.AutoscalerStartupTaint,
+		"--startup-taint=node.cilium.io/agent-not-ready",
+		"--scan-interval=3s",
 		"--max-node-provision-time=" + components.WorkerReadyWithin.String(),
 		"--max-node-startup-time=" + components.WorkerReadyWithin.String(),
 	} {

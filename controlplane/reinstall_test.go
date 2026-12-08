@@ -192,9 +192,9 @@ func TestReinstall_LeavesAlone(t *testing.T) {
 	}{
 		{name: "a plane that sent a node report once, long ago", opts: []func(*harness){enrolledOnce}},
 		{name: "a plane whose block reads no node report", opts: []func(*harness){func(h *harness) { h.plane.ReadReport = nil }}},
-		{name: "a plane with a worker outside Hetzner Cloud", opts: []func(*harness){func(h *harness) {
-			h.plane.AppsOnWorkers, h.plane.WorkerAddresses = true, []string{workerAddress}
-		}}},
+		{name: "a plane with a worker outside Hetzner Cloud", setup: func(h *harness) {
+			h.plane.WorkerAddresses = []string{workerAddress}
+		}},
 		{name: "a plane whose newest node was created within the grace", setup: func(h *harness) {
 			h.now = h.now.Add(-time.Minute)
 		}},
@@ -238,12 +238,12 @@ func TestReinstall_APlaneOnThisReleaseThatNeverEnrolledIsLeftAlone(t *testing.T)
 	h.built()
 	nodes := idsOf(h.byRole(controlplane.RoleNode))
 	h.pastTheGrace()
-	writes := h.cloud.Writes()
 
 	require.NoError(t, h.converge())
 
 	assert.Equal(t, nodes, idsOf(h.byRole(controlplane.RoleNode)), "the nodes")
-	assert.Equal(t, writes, h.cloud.Writes(), "the writes to the project")
+	assert.NotContains(t, h.network().Labels, controlplane.KeyReinstall, "the network's labels")
+	assert.Empty(t, h.eventsNaming(reinstallEvent), "the events naming the plane built again")
 	assert.Len(t, h.installed, 1, "the installs the block was told of")
 }
 

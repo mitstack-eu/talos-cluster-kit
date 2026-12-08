@@ -958,14 +958,12 @@ now, in these steps:
    `Plane.ReadReport` and `Plane.ReadEnrolment`, whether it holds a node
    report or an enrolment for the cluster. If it holds neither, the call
    deletes one server: the Cloud pool's workers, then the nodes, then the
-   gateways. Elsewhere, before the plane replaces or removes a running node,
-   gateway or Cloud worker, it asks `Plane.Guard` whether the rest would still
-   keep their set at its minimum. For etcd that is a majority of the members,
-   and for gateways or Cloud workers every one but the one removed. The plane
-   learns which servers are serving from node reports. This cluster sent none,
-   so the rebuild's deletes do not ask `Plane.Guard`. They also leave each
-   node's etcd member registered, since the whole etcd cluster goes with the
-   nodes.
+   gateways. These deletes do not ask `Plane.Guard`, the check the plane runs
+   before it replaces a node, gateway or Cloud worker of a running cluster,
+   for example that a majority of the etcd members keeps serving. That check
+   learns which servers serve from node reports, and this cluster sent none.
+   The deletes also leave each node's etcd member registered, since the whole
+   etcd cluster goes with the nodes.
 5. Once no Cloud worker, node or gateway is left, each later call deletes one
    etcd removal file from the cluster repository, the Git repository whose
    files Argo CD applies to the cluster. An etcd removal file is a manifest

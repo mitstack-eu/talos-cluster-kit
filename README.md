@@ -8654,13 +8654,20 @@ go test ./nodeconfig/ ./gateway/ -update
 ### How you prove a component change on a scratch cluster
 
 A change that adds or changes a component is proven on a real cluster before a
-release carries it. The command `cmd/scratch-cluster` builds that cluster from
-a kit commit you name, runs the component's own checks, and deletes everything
-it made when you ask. The cluster runs on Hetzner Cloud alone, with one
-control-plane node and one worker, in the Hetzner scratch account kept for
-testing apart from mitstack's own. It hosts the platform, so OpenBao's setup
-runs on it. Its repository lives in a test GitHub organisation that holds
-nothing but scratch runs.
+release carries it, and the pull request's `## Evidence` quotes that run. The
+command `cmd/scratch-cluster` builds the cluster from a kit commit you name,
+runs the component's own checks, and deletes everything it made when you ask.
+A component's own checks are the Jobs it ships to test itself, such as
+Harbor's hourly check that pushes and pulls a test image.
+
+The cluster runs on Hetzner Cloud alone, with one control-plane node and one
+worker, in the Hetzner scratch account kept for testing apart from mitstack's
+own. It is built the way a cluster that runs mitstack's own platform is, so
+the setup of OpenBao, the store that holds the cluster's secrets, runs on it
+too. Its repository lives in a test GitHub organisation that holds nothing but
+scratch runs. Harbor is the one component the command can switch on today,
+with `-harbor`; any other change is judged by Argo CD alone, as described
+below.
 
 The command reads six values from the environment and refuses to start, naming
 each one missing, before it makes anything. It never prints a key's value.
@@ -8675,14 +8682,19 @@ each one missing, before it makes anything. It never prints a key's value.
 | `MITSTACK_EGRESS_IPV4` | Your workstation's public IPv4 address, the only address the run's jump host admits SSH from |
 
 The owner issues the five keys, so ask the owner when your `.env` lacks one.
-Set `MITSTACK_EGRESS_IPV4` yourself, in `.env` or exported in your shell. Before it
-writes anything, the command reads the organisation's repositories. It refuses
-an organisation holding a repository no scratch run made, so a key pointing at
-a real organisation stops the run there.
+Set `MITSTACK_EGRESS_IPV4` yourself, either in `.env` or exported in your
+shell, where an exported value wins over `.env`. `curl -4 https://ifconfig.me`
+prints your public IPv4 address.
 
-A gateway serves the tools image only at the digest the kit's render names, so
-a named commit needs a tools image of its own. The command builds it from that
-commit's `tools/Dockerfile` and pushes it to the organisation's
+Before it writes anything, the command reads the organisation's repositories.
+It refuses an organisation holding a repository no scratch run made, so a key
+pointing at a real organisation stops the run there.
+
+The nodes run the kit's tools image, the container holding the kit's own setup
+programs. The kit names that image by its digest, a hash of its exact content,
+and the nodes fetch it only by that digest. A commit you name therefore needs
+a tools image built from that commit. The command builds it from the commit's
+`tools/Dockerfile` and pushes it to the organisation's
 `talos-cluster-kit-tools` package. The nodes pull it with no login, so the
 package must be public. The first run stops and says so while it is private;
 make it public in the organisation's package settings and run again.
@@ -8694,7 +8706,8 @@ variables first. `WORKSPACE` is the path of a mitstack workspace checkout,
 whose `.env` holds the keys. `label` names your run, in lowercase letters,
 digits and dashes. Every resource the run makes carries it, so pick one no
 other session uses. Then run the command on the commit you change, with the
-component you prove switched on:
+component you prove switched on. The commit may be local to your checkout;
+the command fetches it from GitHub only when your checkout lacks it.
 
 ```bash
 WORKSPACE=~/AppsMitstack/mitstack-workspace
@@ -8705,35 +8718,43 @@ dotenv_load HCLOUD_SCRATCH_TOKEN GITHUB_SCRATCH_OWNER GITHUB_SCRATCH_TOKEN \
 (cd cmd/scratch-cluster && go run . -label "$label" -commit "$(git rev-parse HEAD)" -harbor)
 ```
 
-A rerun with the same label on a newer commit moves the same checkout and
-cluster to that commit. The run keeps the cluster's keys, the admin kubeconfig
-and the recovery key OpenBao's files are encrypted to in
-`~/.cache/scratch-cluster/<label>/`, readable by you alone. The cluster's API
-answers on its private network alone, so the run reaches it through a jump
-host on that network, over an SSH tunnel to a free local port. The jump host's
-firewall admits SSH from `MITSTACK_EGRESS_IPV4` alone, with key login alone.
+The run checks the commit out in its own copy of the kit, at
+`~/.cache/scratch-cluster/<label>/kit`. A rerun with the same label on a newer
+commit moves that copy and the same cluster to that commit. The run also keeps
+the cluster's keys, the admin kubeconfig and the recovery key OpenBao's files
+are encrypted to in `~/.cache/scratch-cluster/<label>/`, readable by you alone.
 
-The run waits up to 90 minutes for the kit to read the cluster present. When it
-does not, the run still runs the checks, so their output shows which component
-held the build, and then fails.
+The cluster's API answers on its private network alone. The run therefore
+makes a small jump host on that network and reaches the API over an SSH tunnel
+to a free local port. The jump host's firewall admits SSH from
+`MITSTACK_EGRESS_IPV4` alone, with key login alone.
+
+The run waits up to 90 minutes for the kit to report the cluster built. When
+it does not, the run still runs the checks, so their output shows which
+component held the build, and then fails.
 
 A component that ships no check of its own is judged by Argo CD: the run
 prints each Application and fails unless Argo CD lists at least one and reads
 every one Synced and Healthy.
 
 With `-harbor`, the run judges Harbor's three setup Jobs before any storage
-step. The key Job `mitstack-harbor-bucket-key-sync` is a Sync hook at wave -1,
-and `mitstack-harbor-pull-account-sync` and `mitstack-harbor-library` run after
-the sync. The run reads each Job from the cluster repository and its start time
-from the cluster. It fails, naming each Job missing from either or out of
-order, before it goes on. A Job a hook deleted on success is read from its
-Events, which Kubernetes keeps for about an hour, so judge the Jobs on a run
-whose sync happened within that hour. It then asks Scaleway for the bucket
-`<label>-harbor` and prints Scaleway's answer word for word. It runs Harbor's
-check from its CronJob and prints the check's log whole, a failed check's
-included. While Scaleway refuses the bucket, the key Job's lease of the
-bucket's key and the check's push stay unproven until a run whose bucket
-Scaleway makes.
+step. Argo CD runs `mitstack-harbor-bucket-key-sync`, which fetches the
+storage bucket's key, before the rest of Harbor syncs. It runs
+`mitstack-harbor-pull-account-sync` and `mitstack-harbor-library` after.
+
+The run reads each Job from the cluster repository and its start time from the
+cluster. It fails, naming each Job missing from either or out of order, before
+it goes on. Argo CD deletes some of these Jobs once they succeed, so the run
+reads their start from the cluster's Events instead. Kubernetes keeps Events
+for about an hour, so judge the Jobs on a run whose sync happened within that
+hour.
+
+The run then asks Scaleway for the bucket `<label>-harbor` and prints
+Scaleway's answer word for word. A refusal does not fail the run, which goes
+on without storage. It runs Harbor's check and prints the check's log whole,
+a failed check's included. While Scaleway refuses the bucket, two things stay
+unproven until a run whose bucket Scaleway makes: the key Job getting the
+bucket's key, and the check's push into the bucket.
 
 When you are done, delete everything the run made:
 
@@ -8743,8 +8764,8 @@ When you are done, delete everything the run made:
 
 The teardown has the kit delete its cluster, then deletes what else carries
 the label: at Hetzner by the label `mitstack.dev/loop` and by the cluster's
-own labels, in GitHub the repository marked with the run's subscription and
-the tools image versions tagged with the label, and at Scaleway the bucket,
+own labels, in GitHub the repository marked with the run's subscription id
+`sub_<label>` and the tools image versions tagged with the label, and at Scaleway the bucket,
 emptied first. It leaves every other run's resources alone. Its last lines
 read each provider by the label and print each count, which must be zero.
 

@@ -899,10 +899,12 @@ A block reads the size from its request with the operator module's
 
 ### How a cluster that never enrolled takes a new release
 
-A cluster enrols when its first node report reaches the platform. A cluster
-that never enrolled sends no report, and both the rollout and a node's
-replacement wait on one, so its nodes keep the release they were built from.
-Its keys live only in its snapshot, so a new release needs a new install.
+A cluster enrols when it spends its enrolment token with the platform, and it
+then sends node reports. A cluster that never enrolled sends no report, and
+both the rollout and a node's replacement wait on one, so its nodes keep the
+release they were built from. A release here is the digest of the kit's tools
+image, which carries the machine configuration the nodes run. The cluster's
+keys live only in its snapshot, so a new release needs a new install.
 
 The plane therefore builds such a cluster again from the release it renders
 now, in these steps:
@@ -915,11 +917,13 @@ now, in these steps:
    cluster again. It does so only when every condition below holds.
 3. Its first step writes `mitstack.dev/reinstall` on the network and drops the
    records of a node or gateway replacement under way. It sends one event,
-   which names the newest node's creation time and the node built from another
-   release.
-4. Each later call deletes one server: the Cloud pool's workers, then the
-   nodes, then the gateways. Once none is left, the plane takes the record off
-   the network.
+   which names the newest node's creation time, the node built from another
+   release and each record it drops.
+4. Each later call reads the platform again and deletes one server: the Cloud
+   pool's workers, then the nodes, then the gateways. Once none is left, the
+   plane takes the record off the network. When the cluster sends a node
+   report or enrols in the meantime, the plane takes the record off at once,
+   keeps the servers left and says so in an event.
 5. With no gateway and no node, the install deletes the builders and the
    earlier snapshots and installs from this release. That mints new keys, a
    new gateway CA and a new enrolment token, and the new first gateway runs
@@ -930,11 +934,11 @@ The plane builds a cluster again only when all of these hold:
 
 | Condition | Why |
 |---|---|
-| The block reads node reports, so `Plane.ReadReport` is set | A block that reads none cannot tell a cluster that never enrolled |
+| The block reads node reports and enrolment, so `Plane.ReadReport` and `Plane.ReadEnrolment` are set | A block that reads neither cannot tell a cluster that never enrolled |
 | The plane has no worker outside Hetzner Cloud, so `Plane.WorkerAddresses` is empty | An install on such a plane installs that worker again too |
 | The newest node is older than `EnrolmentGrace`, two hours and fifteen minutes | The etcd bootstrap's admin credentials last two hours, and three report intervals cover a late first report |
 | A node carries another release's label, or none | A node built from this release would be built again identically, so the plane never repeats a reinstall for one release |
-| `ReadReport` reads no report ever received | A cluster that sent even one report is never touched. A failed read fails the call |
+| `ReadReport` reads no report ever received, and `ReadEnrolment` reads no enrolment | The platform keeps the two records apart, so one lost record alone never deletes a cluster. A failed read, or an answer missing either field, fails the call |
 
 The network record lets an interrupted reinstall carry on. Without it, a call
 after the nodes are deleted would boot a node from the earlier snapshot.

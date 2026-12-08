@@ -126,8 +126,7 @@ type site struct {
 	ingressAddress string
 }
 
-// nodeStep builds a cluster that never enrolled again, builds the worker image beside the cluster's own, and deletes the
-// worker builder of a cluster refused.
+// nodeStep builds the worker image beside the cluster's own, and deletes the worker builder of a cluster refused.
 func (p Plane) nodeStep(ctx context.Context, st State, s site) (Step, bool, error) {
 	if step, ok, err := p.reinstallStep(ctx, st, s.network); err != nil || ok {
 		return step, ok, err

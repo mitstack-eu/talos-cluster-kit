@@ -44,39 +44,76 @@ var nodeReportsHTTP = &http.Client{Timeout: 10 * time.Second}
 // PlatformReports lists a subscription's node reports from the platform, with the request's events callback token.
 type PlatformReports struct{}
 
-func (PlatformReports) NodeReports(ctx context.Context, _ contract.Desired, subscriptionID string) ([]observe.NodeReport, error) {
-	origin, err := platformOrigin(ctx)
+func (r PlatformReports) NodeReports(ctx context.Context, _ contract.Desired, subscriptionID string) ([]observe.NodeReport, error) {
+	listed, err := r.list(ctx, subscriptionID)
 	if err != nil {
 		return nil, err
+	}
+	return listed.reports, nil
+}
+
+// EnrolledAt is when the cluster spent its enrolment token, and nil while it has not.
+func (r PlatformReports) EnrolledAt(ctx context.Context, _ contract.Desired, subscriptionID string) (*time.Time, error) {
+	listed, err := r.list(ctx, subscriptionID)
+	if err != nil {
+		return nil, err
+	}
+	if listed.enrolledAt == nil {
+		return nil, errors.New("the platform's node reports answer holds no enrolledAt, so whether the cluster enrolled cannot be read")
+	}
+	var at *time.Time
+	if err := json.Unmarshal(listed.enrolledAt, &at); err != nil {
+		return nil, fmt.Errorf("decoding the cluster's enrolledAt: %w", err)
+	}
+	return at, nil
+}
+
+type nodeReportList struct {
+	reports    []observe.NodeReport
+	enrolledAt json.RawMessage
+}
+
+// list fails on an answer missing its reports or a report's receivedAt, since either would read as no report at all.
+func (PlatformReports) list(ctx context.Context, subscriptionID string) (nodeReportList, error) {
+	origin, err := platformOrigin(ctx)
+	if err != nil {
+		return nodeReportList{}, err
 	}
 	env, _ := events.EnvelopeFrom(ctx)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/v1/subscriptions/"+url.PathEscape(subscriptionID)+"/node-reports", nil)
 	if err != nil {
-		return nil, fmt.Errorf("building the node reports request: %w", err)
+		return nodeReportList{}, fmt.Errorf("building the node reports request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+env.Callback.Token)
 	resp, err := nodeReportsHTTP.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("reading the node reports: %w", err)
+		return nodeReportList{}, fmt.Errorf("reading the node reports: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("the platform answered %d for the node reports", resp.StatusCode)
+		return nodeReportList{}, fmt.Errorf("the platform answered %d for the node reports", resp.StatusCode)
 	}
 	var listed struct {
-		Reports []struct {
+		Reports *[]struct {
 			ReceivedAt time.Time       `json:"receivedAt"`
 			Body       json.RawMessage `json:"body"`
 		} `json:"reports"`
+		EnrolledAt json.RawMessage `json:"enrolledAt"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxNodeReportsBody)).Decode(&listed); err != nil {
-		return nil, fmt.Errorf("decoding the node reports: %w", err)
+		return nodeReportList{}, fmt.Errorf("decoding the node reports: %w", err)
 	}
-	reports := make([]observe.NodeReport, 0, len(listed.Reports))
-	for _, r := range listed.Reports {
-		reports = append(reports, observe.NodeReport{ReceivedAt: r.ReceivedAt, Body: r.Body})
+	if listed.Reports == nil {
+		return nodeReportList{}, errors.New("the platform's node reports answer holds no reports")
 	}
-	return reports, nil
+	out := nodeReportList{reports: make([]observe.NodeReport, 0, len(*listed.Reports)), enrolledAt: listed.EnrolledAt}
+	for i, r := range *listed.Reports {
+		if r.ReceivedAt.IsZero() {
+			return nodeReportList{}, fmt.Errorf("node report %d of the platform's answer holds no receivedAt", i)
+		}
+		out.reports = append(out.reports, observe.NodeReport{ReceivedAt: r.ReceivedAt, Body: r.Body})
+	}
+	return out, nil
 }
 
 // reportProblem names why the newest node report since the cluster's last server was created does not read each Cloud

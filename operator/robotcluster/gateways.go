@@ -50,6 +50,10 @@ func (k *Cluster) withReports(ctx context.Context, p controlplane.Plane, d contr
 	env, _ := events.EnvelopeFrom(ctx)
 	p.GatewayCA, p.Upgrading = gatewayCA(d), env.Operation == OperationUpgrade
 	p.ReadGateway, p.ReadReport = reports.ReadGateway, reports.ReadReport
+	p.ReadEnrolment = func(ctx context.Context) (bool, error) {
+		at, err := k.cfg.EnrolledAt(ctx, d, d.SubscriptionID)
+		return at != nil, err
+	}
 	p.Guard = GuardRemoval
 	p.Notify = func(ctx context.Context, detail string) { k.narrate(ctx, d, detail) }
 	return p

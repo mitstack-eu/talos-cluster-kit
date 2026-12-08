@@ -64,8 +64,8 @@ func main() {
 	os.Exit(code)
 }
 
-// cli reads the flags, the five scratch keys and the egress address, refusing before start while any is missing or malformed; a refusal
-// names each key and never its value.
+// cli reads the flags, the five scratch keys and the egress address, refusing before start while any is missing or
+// malformed; a refusal names each key and never its value.
 func cli(args []string, getenv func(string) string, stderr io.Writer, start func(context.Context, inputs) error) int {
 	flags := flag.NewFlagSet("scratch-cluster", flag.ContinueOnError)
 	flags.SetOutput(stderr)

@@ -302,6 +302,7 @@ func deleteBucket(ctx context.Context, in inputs) error {
 	return bucketDeleteAnswer(status, body)
 }
 
+// objectPath escapes each segment of a key alone, since its slashes are part of the object's address.
 func objectPath(key string) string {
 	parts := strings.Split(key, "/")
 	for i, p := range parts {

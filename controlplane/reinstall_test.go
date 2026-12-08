@@ -102,15 +102,18 @@ func TestReinstall_ANeverEnrolledPlanePastTheGraceIsBuiltAgainFromThisReleaseOnc
 	current := markOf(t, recordedToolsImage)
 	require.True(t, controlplane.ValidLabelValue(current), "the release mark %q is a valid label value", current)
 	for _, tc := range []struct {
-		name string
-		mark string
+		name      string
+		mark      string
+		upgrading bool
 	}{
 		{name: "nodes built from an earlier release", mark: markOf(t, earlierToolsImage)},
 		{name: "nodes an earlier kit left without a release", mark: ""},
+		{name: "an Update of nodes an earlier kit left without a release", mark: "", upgrading: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := builtFromAnEarlierRelease(t)
 			h.marked(tc.mark)
+			h.plane.Upgrading = tc.upgrading
 			_, err := h.cloud.CreateServers(context.Background(), h.cloudWorkerSpec())
 			require.NoError(t, err)
 			network, api, ingress := h.network(), h.loadBalancer(controlplane.RoleAPI), h.loadBalancer(controlplane.RoleIngress)

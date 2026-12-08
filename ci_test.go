@@ -194,6 +194,18 @@ func TestCI_TestJobVetsAndTestsTheRobotClusterModule(t *testing.T) {
 	}
 }
 
+// The scratch cluster command is a module of its own, which the root's ./... skips, so the test job vets and tests it from its own directory.
+func TestCI_TestJobVetsAndTestsTheScratchClusterCommand(t *testing.T) {
+	steps := ciJobSteps(t, "test")
+
+	for _, run := range []string{"go vet ./...", "go test -race ./..."} {
+		at := slices.IndexFunc(steps, func(s ciStep) bool { return s.Run == run && s.WorkingDirectory == "cmd/scratch-cluster" })
+
+		require.GreaterOrEqual(t, at, 0, "the test job runs `%s` in the scratch cluster command's module", run)
+		assert.Nil(t, steps[at].ContinueOnError, "a failed `%s` fails the job", run)
+	}
+}
+
 // An operator requires the robot cluster module by its own tag, so each release tags it in the same atomic push as the kit.
 func TestCI_ReleaseTagsTheRobotClusterModuleInTheSamePushAsTheKit(t *testing.T) {
 	steps := ciJobSteps(t, "release")

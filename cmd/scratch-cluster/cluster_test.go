@@ -1,0 +1,129 @@
+// The run asks the kit's robot cluster module for a Cloud-only cluster that hosts the platform, with Harbor on when asked.
+package main
+
+import (
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"testing"
+	"time"
+
+	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
+	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const testToolsImage = "ghcr.io/scratch-owner/talos-cluster-kit-tools:mit7286.bb5dd48190a0@sha256:a2337af9d3fc2a76595681ab6f3dfef2cbaa8fab681dc751ab52f27f60199897"
+
+func scratchInputs(harbor bool) inputs {
+	return inputs{label: label, harbor: harbor, hetznerToken: "hetzner-token", githubOwner: "scratch-owner", githubToken: "github-token",
+		scaleway: scalewayKeys{access: "a", secret: "s", organization: "o"}}
+}
+
+func TestScratchRequest_AsksForACloudOnlyClusterThatHostsThePlatformInTheTestOrganisation(t *testing.T) {
+	in := scratchInputs(false)
+
+	d := scratchRequest(in, []byte("recipient"), map[string]string{"gatewayCA": "kept"})
+
+	assert.Equal(t, "sub_mit7286", d.SubscriptionID, "the subscription the kit labels every resource with")
+	assert.Equal(t, "mit7286", d.Params["appName"], "the app name, which names the repository mit7286-cluster")
+	assert.Equal(t, "true", d.Params[robotcluster.ParamHostsPlatform], "the cluster hosts the platform, so OpenBao's setup runs")
+	assert.Equal(t, "recipient", d.Params[robotcluster.ParamRecipient], "the key the recovery files are encrypted to")
+	assert.Empty(t, d.Params[robotcluster.ParamRobotServer], "the cluster has no dedicated server")
+	assert.Equal(t, "1", d.Params["controlPlaneSize"], "one control-plane node")
+	assert.Equal(t, "scratch-owner", d.Secrets["github"]["owner"], "the repository's owner")
+	assert.Equal(t, "github-token", d.Secrets["github"]["token"], "the GitHub token")
+	assert.Equal(t, "hetzner-token", d.Secrets["hetzner"]["api_token"], "the Hetzner token")
+	assert.Equal(t, map[string]string{"gatewayCA": "kept"}, d.OwnSecrets, "the secrets an earlier call kept")
+	assert.Empty(t, d.Params["harbor"], "Harbor is off")
+	assert.Empty(t, d.Bindings, "no bucket is bound")
+}
+
+func TestScratchCluster_RendersHarborOnTheRunsBucketWhenHarborIsOn(t *testing.T) {
+	in := scratchInputs(true)
+	cluster := robotcluster.New(scratchConfig(in, testToolsImage))
+
+	plane, err := cluster.PlaneFor(nil, scratchRequest(in, []byte("recipient"), nil))
+
+	require.NoError(t, err, "the plane of the run's request")
+	require.NotNil(t, plane.Harbor, "the plane runs Harbor")
+	assert.Equal(t, "mit7286-harbor", plane.Harbor.Bucket, "Harbor's bucket is the one the run asks Scaleway for")
+	assert.Equal(t, scalewayEndpoint, plane.Harbor.Endpoint, "Harbor's bucket endpoint")
+	assert.Equal(t, scalewayRegion, plane.Harbor.Region, "Harbor's bucket region")
+}
+
+func TestScratchCluster_RendersNoHarborWhenHarborIsOff(t *testing.T) {
+	in := scratchInputs(false)
+	cluster := robotcluster.New(scratchConfig(in, testToolsImage))
+
+	plane, err := cluster.PlaneFor(nil, scratchRequest(in, []byte("recipient"), nil))
+
+	require.NoError(t, err, "the plane of the run's request")
+	assert.Nil(t, plane.Harbor, "the plane runs no Harbor")
+}
+
+type kubeconfig struct {
+	Clusters []struct {
+		Cluster struct {
+			Server        string `json:"server"`
+			TLSServerName string `json:"tls-server-name"`
+			CA            string `json:"certificate-authority-data"`
+		} `json:"cluster"`
+	} `json:"clusters"`
+	Users []struct {
+		User struct {
+			Cert string `json:"client-certificate-data"`
+			Key  string `json:"client-key-data"`
+		} `json:"user"`
+	} `json:"users"`
+}
+
+func TestAdminKubeconfig_SignsAnAdminCertificateTheClustersCATrusts(t *testing.T) {
+	now := time.Date(2026, 12, 8, 2, 0, 0, 0, time.UTC)
+	secrets, err := nodeconfig.NewSecrets(now)
+	require.NoError(t, err, "minting the cluster's secrets")
+	bundle, err := secrets.Bytes()
+	require.NoError(t, err, "the secrets bundle")
+
+	raw, err := adminKubeconfig(bundle, "https://127.0.0.1:16443", "10.0.0.5", now)
+
+	require.NoError(t, err, "the admin kubeconfig")
+	var cfg kubeconfig
+	require.NoError(t, json.Unmarshal(raw, &cfg), "the kubeconfig is JSON kubectl reads")
+	require.Len(t, cfg.Clusters, 1, "one cluster")
+	require.Len(t, cfg.Users, 1, "one user")
+	assert.Equal(t, "https://127.0.0.1:16443", cfg.Clusters[0].Cluster.Server, "the tunnel's address")
+	assert.Equal(t, "10.0.0.5", cfg.Clusters[0].Cluster.TLSServerName, "the name the API server's certificate is checked for")
+	ca := parseCertificate(t, cfg.Clusters[0].Cluster.CA)
+	cert := parseCertificate(t, cfg.Users[0].User.Cert)
+	_, err = cert.Verify(x509.VerifyOptions{Roots: poolOf(ca), CurrentTime: now.Add(time.Minute), KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
+	assert.NoError(t, err, "the client certificate verifies against the cluster's CA")
+	assert.Equal(t, []string{"system:masters"}, cert.Subject.Organization, "the certificate's group")
+	assert.LessOrEqual(t, cert.NotAfter.Sub(now), adminCertificateLifetime, "the certificate's lifetime")
+	assert.NotEmpty(t, cfg.Users[0].User.Key, "the client key")
+}
+
+func TestAdminKubeconfig_RefusesABundleWithNoKubernetesCA(t *testing.T) {
+	_, err := adminKubeconfig([]byte("certs: {}\n"), "https://127.0.0.1:16443", "10.0.0.5", time.Now())
+
+	assert.Error(t, err, "a bundle with no Kubernetes CA")
+}
+
+func parseCertificate(t *testing.T, data string) *x509.Certificate {
+	t.Helper()
+	raw, err := base64.StdEncoding.DecodeString(data)
+	require.NoError(t, err, "the certificate's base64")
+	block, _ := pem.Decode(raw)
+	require.NotNil(t, block, "the certificate's PEM")
+	cert, err := x509.ParseCertificate(block.Bytes)
+	require.NoError(t, err, "the certificate")
+	return cert
+}
+
+func poolOf(cert *x509.Certificate) *x509.CertPool {
+	pool := x509.NewCertPool()
+	pool.AddCert(cert)
+	return pool
+}

@@ -1,0 +1,114 @@
+// scratch-cluster refuses to start while a scratch key or the run's label is missing, and names no key's value.
+package main
+
+import (
+	"bytes"
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+var scratchValues = map[string]string{
+	keyHetznerToken:   "hetzner-value-1f9c",
+	keyGitHubOwner:    "owner-value-77ab",
+	keyGitHubToken:    "github-value-0d3e",
+	keyScalewayAccess: "scw-access-value-5a21",
+	keyScalewaySecret: "scw-secret-value-9be4",
+	keyScalewayOrg:    "scw-org-value-c0f2",
+}
+
+func envWithout(unset ...string) func(string) string {
+	return func(key string) string {
+		for _, u := range unset {
+			if key == u {
+				return ""
+			}
+		}
+		return scratchValues[key]
+	}
+}
+
+func TestCLI_RefusesBeforeStartingWhileAScratchKeyIsUnset(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		unset []string
+	}{
+		{"GITHUB_SCRATCH_OWNER unset names that key", []string{keyGitHubOwner}},
+		{"GITHUB_SCRATCH_TOKEN unset names that key", []string{keyGitHubToken}},
+		{"both GitHub keys unset names both", []string{keyGitHubOwner, keyGitHubToken}},
+		{"the Hetzner scratch token unset names it", []string{keyHetznerToken}},
+		{"a Scaleway scratch key unset names it", []string{keyScalewaySecret}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			started := false
+
+			code := cli([]string{"-label", "mit7286"}, envWithout(tc.unset...), &stderr, func(context.Context, inputs) error {
+				started = true
+				return nil
+			})
+
+			assert.Equal(t, exitRefused, code, "the exit code; stderr: %s", stderr.String())
+			assert.False(t, started, "the run started while %v is unset", tc.unset)
+			for _, key := range tc.unset {
+				assert.Contains(t, stderr.String(), key, "the refusal names the unset key")
+			}
+			for key, value := range scratchValues {
+				assert.NotContains(t, stderr.String(), value, "the refusal prints the value of %s", key)
+			}
+		})
+	}
+}
+
+func TestCLI_RefusesALabelThatIsNotOneRunName(t *testing.T) {
+	for _, label := range []string{"", "ab", "MIT7286", "mit 7286", "mit7286/a", "mit.7286", "7286mit", "a-label-far-longer-than-thirty-characters"} {
+		t.Run(label, func(t *testing.T) {
+			var stderr bytes.Buffer
+			started := false
+
+			code := cli([]string{"-label", label}, envWithout(), &stderr, func(context.Context, inputs) error {
+				started = true
+				return nil
+			})
+
+			assert.Equal(t, exitRefused, code, "the exit code for label %q; stderr: %s", label, stderr.String())
+			assert.False(t, started, "the run started with label %q", label)
+			assert.Contains(t, stderr.String(), "-label", "the refusal names the flag")
+		})
+	}
+}
+
+func TestCLI_StartsWithTheOwnerAndTokensReadFromTheEnvironment(t *testing.T) {
+	var stderr bytes.Buffer
+	var got inputs
+
+	code := cli([]string{"-label", "mit7286", "-commit", "bb5dd48190a03ab21ee8e357951686313f2761e7", "-harbor"}, envWithout(), &stderr,
+		func(_ context.Context, in inputs) error {
+			got = in
+			return nil
+		})
+
+	require.Equal(t, exitOK, code, "the exit code; stderr: %s", stderr.String())
+	assert.Equal(t, runLabel("mit7286"), got.label, "the run's label")
+	assert.Equal(t, "bb5dd48190a03ab21ee8e357951686313f2761e7", got.commit, "the kit commit the run builds")
+	assert.True(t, got.harbor, "Harbor is switched on")
+	assert.Equal(t, scratchValues[keyGitHubOwner], got.githubOwner, "the repository's owner")
+	assert.Equal(t, scratchValues[keyGitHubToken], got.githubToken, "the GitHub token")
+	assert.Equal(t, scratchValues[keyHetznerToken], got.hetznerToken, "the Hetzner token")
+	assert.Equal(t, scalewayKeys{access: scratchValues[keyScalewayAccess], secret: scratchValues[keyScalewaySecret],
+		organization: scratchValues[keyScalewayOrg]}, got.scaleway, "the Scaleway keys")
+}
+
+func TestCLI_RefusesACommitThatIsNoFullHexName(t *testing.T) {
+	var stderr bytes.Buffer
+
+	code := cli([]string{"-label", "mit7286", "-commit", "main; rm -rf /"}, envWithout(), &stderr, func(context.Context, inputs) error {
+		t.Fatal("the run started with a commit that is no hex name")
+		return nil
+	})
+
+	assert.Equal(t, exitRefused, code, "the exit code; stderr: %s", stderr.String())
+	assert.Contains(t, stderr.String(), "-commit", "the refusal names the flag")
+}

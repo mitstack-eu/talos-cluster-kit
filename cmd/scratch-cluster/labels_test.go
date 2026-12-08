@@ -1,0 +1,106 @@
+// A run finds and removes only what carries its own label, at Hetzner, at Scaleway and in the test organisation.
+package main
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const label = runLabel("mit7286")
+
+func TestRunLabel_OwnsOnlyTheHetznerResourcesThatCarryItsLabel(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		labels map[string]string
+		owned  bool
+	}{
+		{"the kit's server of the run's subscription is the run's", map[string]string{
+			"mitstack.dev/block": scratchBlock, "mitstack.dev/subscription": "sub_mit7286", "mitstack.dev/role": "node"}, true},
+		{"the access server under the run's loop label is the run's", map[string]string{"mitstack.dev/loop": "mit7286"}, true},
+		{"another session's loop label is not the run's", map[string]string{"mitstack.dev/loop": "mit-7094"}, false},
+		{"a label that only begins with the run's is not the run's", map[string]string{"mitstack.dev/loop": "mit72860"}, false},
+		{"another subscription that only begins with the run's is not the run's", map[string]string{
+			"mitstack.dev/block": scratchBlock, "mitstack.dev/subscription": "sub_mit7286x"}, false},
+		{"the run's subscription under another block is not the run's", map[string]string{
+			"mitstack.dev/block": "hcloud-hrobot-talos-cluster", "mitstack.dev/subscription": "sub_mit7286"}, false},
+		{"an unlabelled primary IP is not the run's", map[string]string{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := label.ownsHetznerResource(tc.labels)
+
+			assert.Equal(t, tc.owned, got, "ownsHetznerResource(%v)", tc.labels)
+		})
+	}
+}
+
+func TestRunLabel_OwnsOnlyTheRepositoryMarkedWithItsSubscription(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		topics []string
+		owned  bool
+	}{
+		{"the run's repository carries the scratch mark and its subscription", []string{"mitstack-scratch-cluster", "mitstack-sub-mit7286"}, true},
+		{"another run's repository carries another subscription", []string{"mitstack-scratch-cluster", "mitstack-sub-mit7347"}, false},
+		{"a repository with the subscription topic alone lacks the scratch mark", []string{"mitstack-sub-mit7286"}, false},
+		{"a repository with no topics", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := label.ownsRepository(tc.topics)
+
+			assert.Equal(t, tc.owned, got, "ownsRepository(%v)", tc.topics)
+		})
+	}
+}
+
+func TestRunLabel_OwnsOnlyTheToolsImageTagsItPushed(t *testing.T) {
+	commit := "bb5dd48190a03ab21ee8e357951686313f2761e7"
+
+	tag := label.toolsTag(commit)
+
+	assert.Equal(t, "mit7286.bb5dd48190a0", tag, "the tag the run pushes its tools image under")
+	assert.True(t, label.ownsToolsTag(tag), "the run owns its own tag")
+	assert.False(t, runLabel("mit72860").ownsToolsTag(tag), "a longer label owns no tag of the run")
+	assert.False(t, label.ownsToolsTag("mit-7347.bb5dd48190a0"), "the run owns no other run's tag")
+	assert.False(t, label.ownsToolsTag("v0.208.0"), "the run owns no release tag")
+}
+
+func TestRunLabel_NamesHarborsBucketAfterTheRun(t *testing.T) {
+	assert.Equal(t, "mit7286-harbor", label.harborBucket(), "the bucket the run asks Scaleway for")
+	assert.True(t, label.ownsBucket("mit7286-harbor"), "the run owns its bucket")
+	assert.False(t, label.ownsBucket("mit-7347-harbor"), "the run owns no other run's bucket")
+	assert.False(t, label.ownsBucket("mitstack-backups"), "the run owns no bucket outside its name")
+}
+
+func TestRefuseForeignRepositories_RefusesAnOwnerHoldingARepositoryNoScratchRunMade(t *testing.T) {
+	repos := []repository{
+		{Name: "mit7347-cluster", Topics: []string{"mitstack-scratch-cluster", "mitstack-sub-mit7347"}},
+		{Name: "platform", Topics: []string{"go"}},
+		{Name: "docs"},
+	}
+
+	err := refuseForeignRepositories(repos)
+
+	require.Error(t, err, "an owner holding repositories no scratch run made")
+	assert.Contains(t, err.Error(), "platform", "the refusal names each foreign repository")
+	assert.Contains(t, err.Error(), "docs", "the refusal names each foreign repository")
+	assert.NotContains(t, err.Error(), "mit7347-cluster", "the refusal leaves out another run's repository")
+	assert.Contains(t, err.Error(), keyGitHubOwner, "the refusal names the key that chose the owner")
+}
+
+func TestRefuseForeignRepositories_TakesAnOwnerHoldingOnlyScratchRepositories(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		repos []repository
+	}{
+		{"an empty organisation", nil},
+		{"another run's repository", []repository{{Name: "mit7347-cluster", Topics: []string{"mitstack-scratch-cluster", "mitstack-sub-mit7347"}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := refuseForeignRepositories(tc.repos)
+
+			assert.NoError(t, err, "refuseForeignRepositories(%v)", tc.repos)
+		})
+	}
+}

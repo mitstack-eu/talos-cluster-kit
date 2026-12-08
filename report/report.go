@@ -223,18 +223,19 @@ func Manifests(in Inputs) ([]byte, error) {
 		return nil, err
 	}
 	probe, err := tmpl.Execute(meshProbeManifests, map[string]any{
-		"Namespace":       outsideProbeNamespace,
-		"ConfigMap":       outsideProbeConfigMap,
-		"ReportNamespace": nodeconfig.TalosAPINamespace,
-		"Image":           in.ToolsImage,
-		"Script":          tools.ScriptDir + "/mesh-probe.sh",
-		"Host":            components.MeshProbeHost,
-		"Port":            components.MeshProbePort,
-		"UnadmittedPort":  components.MeshProbeUnadmittedPort,
-		"TargetNamespace": components.MeshProbeNamespace,
-		"Gateways":        in.gateways(),
-		"GatewayAddrs":    in.Gateways,
-		"GatewayCA":       string(in.GatewayCA),
+		"Namespace":         outsideProbeNamespace,
+		"ConfigMap":         outsideProbeConfigMap,
+		"ReportNamespace":   nodeconfig.TalosAPINamespace,
+		"Image":             in.ToolsImage,
+		"Script":            tools.ScriptDir + "/mesh-probe.sh",
+		"Host":              components.MeshProbeHost,
+		"Port":              components.MeshProbePort,
+		"UnadmittedPort":    components.MeshProbeUnadmittedPort,
+		"TargetNamespace":   components.MeshProbeNamespace,
+		"Gateways":          in.gateways(),
+		"GatewayAddrs":      in.Gateways,
+		"GatewayCA":         string(in.GatewayCA),
+		"ControlPlaneLabel": components.ControlPlaneLabel,
 	})
 	if err != nil {
 		return nil, err

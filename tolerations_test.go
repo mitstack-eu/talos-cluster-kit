@@ -278,10 +278,10 @@ func TestManifests_EveryPodThatSelectsControlPlaneNodesToleratesTheirNoScheduleT
 	assert.Contains(t, selecting, "telemetry/mitstack-telemetry: Deployment mitstack-telemetry-cluster.spec.template.spec", "the pods that select control-plane nodes")
 }
 
-// neededBeforeTheFirstWorker is each workload a cluster whose autoscaler alone orders its workers runs before one joins:
-// the enrolment and renewal of Argo CD's repository credential, istiod, which ztunnel needs, and Argo CD, which applies
-// the release that brings the autoscaler.
-var neededBeforeTheFirstWorker = []string{"Job mitstack-enrolment", "CronJob mitstack-repository-token", "Deployment istiod",
+// neededBeforeTheFirstWorker are the workloads that lead to the first worker of a cluster whose autoscaler alone orders
+// its workers: the enrolment and renewal of Argo CD's repository credential, the outside probe, whose reading of each
+// gateway the release waits on, istiod, which ztunnel needs, and Argo CD, which applies the release that brings the autoscaler.
+var neededBeforeTheFirstWorker = []string{"Job mitstack-enrolment", "CronJob mitstack-repository-token", "CronJob mitstack-mesh-probe", "Deployment istiod",
 	"StatefulSet argocd-application-controller", "Deployment argocd-repo-server", "Deployment argocd-redis", "Job argocd-redis-secret-init",
 	"Deployment argocd-server", "Deployment argocd-applicationset-controller", "Deployment argocd-notifications-controller"}
 

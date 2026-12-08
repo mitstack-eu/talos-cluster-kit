@@ -2214,7 +2214,7 @@ explains.
 | `mitstack-require-strict-mtls` | Refuses a PeerAuthentication, Istio's policy for which calls a pod takes, that lets a pod or one of its ports take a call with no workload identity. It admits by name only the five exceptions of the hosting set, the extra components a cluster that hosts the platform runs. The CloudNativePG operator's exception sits in `cnpg-system`, which the policy skips | `components/admission/policies/mitstack-require-strict-mtls.yaml` |
 | `mitstack-disallow-host-path` | Refuses a pod, or a Deployment or other controller whose template makes a pod, that mounts a host path, since a host path reaches the node's file system | `components/admission/policies/mitstack-disallow-host-path.yaml` |
 | `mitstack-require-resource-limits` | Refuses a pod, or a controller whose template makes one, with a container or init container that sets no CPU limit or no memory limit. A LimitRange fills limits only into the pod, after the controller has been admitted, so the template must carry them | `components/admission/policies/mitstack-require-resource-limits.yaml` |
-| `mitstack-restrict-image-registries` | Refuses a pod, or a controller whose template makes one, with a container, init container or ephemeral container whose image is outside `ghcr.io/mitstack-eu/` and mitstack's registry in Amazon ECR, `839001574838.dkr.ecr.eu-central-1.amazonaws.com/`. On a cluster that runs [Harbor](#how-a-cluster-runs-harbor), it also admits an image under Harbor's address, and its refusal names that address beside the other two. The kit's `controlplane` package, which renders the components a cluster runs, adds Harbor's address through `Set.WithHarborRegistry` in `components/harbor.go`. It does so when it first builds the cluster and in every later release, the set of components it commits for Argo CD to apply. It admits by exact reference only the six images talos-cluster-kit pins for pods an operator or a block starts in an app namespace: cert-manager's ACME solver, the CloudNativePG operator, PgBouncer and Postgres 16 images, the sidecar image [the Barman Cloud plugin](#how-a-postgres-cluster-backs-up) adds to a Postgres pod, and `docker.io/library/busybox:1.37.0` at the digest the policy names, the image that the local path provisioner and the mesh probe run and the kube-app-deploy block runs in its `secrets-import` Job. Another busybox tag or digest is refused. Its second policy, `mitstack-restrict-image-registries-ephemeral-containers`, judges a debug container the same way | `components/admission/policies/mitstack-restrict-image-registries.yaml` |
+| `mitstack-restrict-image-registries` | Refuses a pod, or a controller whose template makes one, with a container, init container or ephemeral container whose image is outside `ghcr.io/mitstack-eu/` and mitstack's registry in Amazon ECR, `839001574838.dkr.ecr.eu-central-1.amazonaws.com/`. On a cluster that runs [Harbor](#how-a-cluster-runs-harbor), it also admits an image under Harbor's address, and its refusal names that address beside the other two. The kit's `controlplane` package, which renders the components a cluster runs, adds Harbor's address through `Set.WithHarborRegistry` in `components/harbor.go`. It does so when it first builds the cluster and in every later release, the set of components it commits to a Git repository for Argo CD, the tool that applies that repository to the cluster. It admits by exact reference only the six images talos-cluster-kit pins for pods an operator or a block starts in an app namespace: cert-manager's ACME solver, the CloudNativePG operator, PgBouncer and Postgres 16 images, the sidecar image [the Barman Cloud plugin](#how-a-postgres-cluster-backs-up) adds to a Postgres pod, and `docker.io/library/busybox:1.37.0` at the digest the policy names, the image that the local path provisioner and the mesh probe run and the kube-app-deploy block runs in its `secrets-import` Job. Another busybox tag or digest is refused. Its second policy, `mitstack-restrict-image-registries-ephemeral-containers`, judges a debug container the same way | `components/admission/policies/mitstack-restrict-image-registries.yaml` |
 | `mitstack-require-image-digest` | Refuses a pod, or a controller whose template makes one, with a container, init container or ephemeral container whose image does not end in `@sha256:` and 64 hexadecimal digits. A tag may stand before the digest. A tag that moves therefore never changes what runs. It skips only the system namespaces, so it also judges `traefik`, `cert-manager`, `openbao`, `external-secrets` and `local-path-storage`, where every image the kit pins carries its digest. Its second policy, `mitstack-require-image-digest-ephemeral-containers`, judges a debug container the same way | `components/admission/policies/mitstack-require-image-digest.yaml` |
 
 Kyverno's webhooks skip the same system namespaces, so a Kyverno outage
@@ -2494,8 +2494,8 @@ repository under Harbor's address. There it signs in with Harbor's own pull
 Secret, `harbor/harbor-pull-account`, which is the Secret
 `harbor-pull-account` in namespace `harbor`. Kyverno then needs to reach
 only Harbor's address, because Harbor serves an image's layers from that same
-address. `SignaturePolicy` takes that address as its second argument, empty
-for a cluster with no Harbor.
+address. `SignaturePolicy` takes the signer list and then that address, which
+is empty for a cluster with no Harbor.
 
 `SignaturePolicy` refuses an entry in four cases, naming its repository: a
 repository in any other registry, an ECR entry with no pull Secret, a Harbor
@@ -2503,8 +2503,9 @@ entry whose pull Secret is not `harbor/harbor-pull-account`, and a `ghcr.io`
 entry with any pull Secret. Kyverno would otherwise hold no login or no
 egress host for the repository, and the policy would refuse every image of it.
 
-A cluster block runs Harbor only once the platform has bound the requirement
-the block names for Harbor's storage bucket, as
+A cluster block switches Harbor on by naming, in `HarborRequest.Requirement`,
+the requirement whose binding is Harbor's storage bucket. The cluster runs
+Harbor only once the platform has bound that requirement to a bucket, as
 [How a cluster runs Harbor](#how-a-cluster-runs-harbor) explains. Until then
 the cluster runs no Harbor and has no Harbor address to list. The operator
 therefore refuses a Harbor entry before it changes anything, and the refusal
@@ -4380,31 +4381,6 @@ account, and check what Harbor serves:
 | `mitstack-harbor-pull-account` | Twice a day | Creates the pull account, a robot account that may pull from every project and lives a day. A robot account is Harbor's account for a program rather than a person, with a generated secret. The Job writes the account as the Secret `harbor-pull-account`, and deletes its own expired accounts |
 | `mitstack-harbor-check` | Every hour | Signs in as Harbor's admin and pushes an image made of one empty layer into the private project `mitstack-check`, which it creates when missing, then pulls it back with the pull account. It fails when an anonymous pull succeeds or when any project reads public. Otherwise it writes the pushed image's digest, the sha256 hash that names the image's exact content, as its container's termination message, the text Kubernetes keeps on a pod once a container ends |
 
-A pod outside namespace `harbor` pulls from Harbor through a copy of the pull
-Secret in its own namespace. External Secrets, the cluster component that
-copies a Secret from where it is kept to where it is used, makes those copies.
-The ClusterExternalSecret `harbor-pull-account` says which namespaces get
-one: each namespace labelled `mitstack.dev/harbor-pull: "true"`. In each such
-namespace, External Secrets creates an ExternalSecret, its object for one
-copy. That ExternalSecret writes the copy, also named `harbor-pull-account`,
-and refreshes it every 15 minutes, well inside the account's day.
-
-Every ExternalSecret reads the original through the ClusterSecretStore
-`mitstack-harbor-pull-reader`, the External Secrets object that says where a
-Secret is read from and with which login. The store serves only namespaces
-that carry the label, and its service account may read that one Secret in
-`harbor` and nothing else. Kyverno reads registry logins as the service
-account `mitstack-signature-logins` in namespace `kyverno`, which may read
-that Secret too, so the signature policy checks an image in Harbor with the
-same login.
-
-talos-cluster-kit labels no app's namespace itself. For an app's pods to pull
-from Harbor, the block that runs the app must label the app's namespace. It
-must also list the Secret in the `imagePullSecrets` of the app's service
-account, the field that names the Secrets a pod pulls its images with.
-`components/harbor/setup.yaml` renders the store and the
-ClusterExternalSecret, and `components.HarborPullLabel` names the label.
-
 Two constants in `components/harbor.go` set the key's hours: the run period
 `harborKeyRunHours`, 6 hours, and the margin `harborKeyMarginHours`, 2 hours.
 The margin is the least time a key still has left when the run that replaces
@@ -4417,6 +4393,36 @@ is 24 hours, and the platform refuses a lease that runs longer, so 14 fits.
 A failed run reaches the node report as the CronJob's newest failure. The node
 report is the record of its own state that the cluster sends the platform, as
 [What the node report carries](#what-the-node-report-carries) explains.
+
+### How an app's namespace gets Harbor's pull login
+
+A pod outside namespace `harbor` pulls from Harbor through a copy of the
+Secret `harbor-pull-account`, which holds the pull account the second Job
+above writes. External Secrets, the cluster component that copies a Secret
+from where it is kept to where it is used, makes each copy in the pod's own
+namespace. The ClusterExternalSecret `harbor-pull-account` says which
+namespaces get one: each namespace labelled `mitstack.dev/harbor-pull:
+"true"`. In each such namespace, External Secrets creates an ExternalSecret,
+its object for one copy. That ExternalSecret writes the copy, also named
+`harbor-pull-account`, and refreshes it every 15 minutes, well inside the
+account's day.
+
+Every ExternalSecret reads the original through the ClusterSecretStore
+`mitstack-harbor-pull-reader`, the External Secrets object that says where a
+Secret is read from and with which login. The store serves only namespaces
+that carry the label. A service account is the identity a program in the
+cluster acts as, and the store's service account may read that one Secret in
+`harbor` and nothing else. Kyverno's signature check acts as the service
+account `mitstack-signature-logins` in namespace `kyverno` when it signs in to
+a registry. That account may read the Secret too, so the signature policy
+checks an image in Harbor with the same login.
+
+talos-cluster-kit labels no app's namespace itself. For an app's pods to pull
+from Harbor, the block that runs the app must label the app's namespace. It
+must also list the copy `harbor-pull-account` in the `imagePullSecrets` of the
+app's service account, the field that names the Secrets a pod pulls its
+images with. `components/harbor/setup.yaml` renders the store and the
+ClusterExternalSecret, and `components.HarborPullLabel` names the label.
 
 ### What runs in each sync
 
@@ -4543,17 +4549,19 @@ bucket itself belongs to the block that provides the bucket the requirement
 has been switched off to show it.
 
 Dropping the component also deletes the ClusterExternalSecret that names
-the labelled namespaces. Each copy of the pull Secret is written under
-External Secrets' default creation policy `Owner`, which makes the
-ExternalSecret that wrote the copy its owner. Kubernetes therefore deletes a
-copy once its ExternalSecret goes. No switch-off has yet shown whether the
+the labelled namespaces. External Secrets writes each copy of the pull Secret
+under its default creation policy `Owner`. That policy records the
+ExternalSecret that wrote the copy as the copy's owner, and Kubernetes deletes
+an object once its owner is deleted. A copy therefore goes once its
+ExternalSecret goes. No switch-off has yet shown whether the
 ExternalSecrets in the labelled namespaces go with the ClusterExternalSecret,
 and so whether the copies go.
 
 The kit leaves each namespace's label and each service account's
 `imagePullSecrets` entry in place, because the block that runs the app wrote
-them. With Harbor off, the registry policy no longer admits Harbor's address,
-so admission refuses a new pod whose image sits there. Admission judges a pod
+them. With Harbor off, the registry policy `mitstack-restrict-image-registries`
+lists only its default registries, so admission refuses a new pod whose image
+sits under Harbor's address. Admission judges a pod
 only when it is created, so a pod already running keeps running until it is
 replaced. No switch-off has shown this on a cluster either.
 

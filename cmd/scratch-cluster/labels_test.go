@@ -77,24 +77,55 @@ func TestToolsCleanup_DeletesOnlyTheRunsVersionsWhileAnotherRunHoldsOne(t *testi
 	versions := []packageVersion{versionTagged(1, "mit7286.bb5dd48190a0"), versionTagged(2, "mit-7347.bb5dd48190a0"),
 		versionTagged(3, "mit7286.0123456789ab")}
 
-	wholePackage, owned := toolsCleanup(label, versions)
+	wholePackage, owned, shared := toolsCleanup(label, versions)
 
 	assert.False(t, wholePackage, "the package holds another run's version")
 	assert.Equal(t, []packageVersion{versions[0], versions[2]}, owned, "the run's own versions")
+	assert.Empty(t, shared)
 }
 
 func TestToolsCleanup_DeletesThePackageWhenEveryVersionIsTheRuns(t *testing.T) {
-	wholePackage, owned := toolsCleanup(label, []packageVersion{versionTagged(1, "mit7286.bb5dd48190a0")})
+	wholePackage, owned, _ := toolsCleanup(label, []packageVersion{versionTagged(1, "mit7286.bb5dd48190a0")})
 
 	assert.True(t, wholePackage, "GitHub keeps a package's last version, so the run deletes the package")
 	assert.Len(t, owned, 1, "the run's own versions")
 }
 
 func TestToolsCleanup_LeavesAPackageWithNoVersionOfTheRun(t *testing.T) {
-	wholePackage, owned := toolsCleanup(label, []packageVersion{versionTagged(2, "mit-7347.bb5dd48190a0")})
+	wholePackage, owned, shared := toolsCleanup(label, []packageVersion{versionTagged(2, "mit-7347.bb5dd48190a0")})
 
 	assert.False(t, wholePackage, "a package with none of the run's versions")
 	assert.Empty(t, owned, "the run's own versions")
+	assert.Empty(t, shared)
+}
+
+func TestToolsCleanup_LeavesAVersionThatAlsoCarriesAReleaseTag(t *testing.T) {
+	versions := []packageVersion{versionTagged(1, "mit7286.bb5dd48190a0", "v0.208.0"), versionTagged(2, "mit7286.0123456789ab")}
+
+	wholePackage, owned, shared := toolsCleanup(label, versions)
+
+	assert.False(t, wholePackage, "a package holding a release is never deleted")
+	assert.Equal(t, []packageVersion{versions[1]}, owned, "only a version whose every tag is the run's")
+	assert.Equal(t, []packageVersion{versions[0]}, shared, "the version the run names and leaves alone")
+}
+
+func TestToolsCleanup_NeverDeletesAPackageThatHoldsReleases(t *testing.T) {
+	versions := []packageVersion{versionTagged(1, "v0.208.0"), versionTagged(2, "v0.207.0", "latest"), versionTagged(3),
+		versionTagged(4, "mit7286.bb5dd48190a0")}
+
+	wholePackage, owned, shared := toolsCleanup(label, versions)
+
+	assert.False(t, wholePackage)
+	assert.Equal(t, []packageVersion{versions[3]}, owned)
+	assert.Empty(t, shared)
+}
+
+func TestToolsCleanup_NeverTakesAnUntaggedVersion(t *testing.T) {
+	wholePackage, owned, shared := toolsCleanup(label, []packageVersion{versionTagged(3)})
+
+	assert.False(t, wholePackage, "an untagged version is no run's, so its package stays")
+	assert.Empty(t, owned)
+	assert.Empty(t, shared)
 }
 
 func TestRunLabel_NamesHarborsBucketAfterTheRun(t *testing.T) {

@@ -118,6 +118,12 @@ func (s *standIn) enrol(w http.ResponseWriter, r *http.Request) {
 		answer(w, http.StatusForbidden, map[string]string{"error": "this stand-in enrols " + s.subscription + " alone"})
 		return
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.reportTokens) > 0 {
+		answer(w, http.StatusConflict, map[string]string{"error": s.subscription + " is enrolled already"})
+		return
+	}
 	tokens := map[string]string{}
 	for _, field := range []string{"reportToken", "notificationToken", "repositoryToken"} {
 		tokens[field] = mintToken()
@@ -128,8 +134,29 @@ func (s *standIn) enrol(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.accept(tokens["reportToken"])
+	s.reportTokens[tokens["reportToken"]] = true
 	answer(w, http.StatusOK, tokens)
+}
+
+// readReportTokens reads the report tokens keepReportToken kept in file, and none when the file does not exist yet.
+func readReportTokens(file string) ([]string, error) {
+	kept, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return strings.Fields(string(kept)), err
+}
+
+// keepReportToken appends each token to file, readable by the stand-in alone, where its next start reads it back.
+func keepReportToken(file string) func(token string) error {
+	return func(token string) error {
+		f, err := os.OpenFile(file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(f, token)
+		return errors.Join(err, f.Close())
+	}
 }
 
 // accept takes reports under each token from now on.
@@ -244,20 +271,13 @@ func serveStandIn(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 	handler := newStandIn(runLabel(label).subscription(), runAddr, logf)
 	tokensFile := filepath.Join(state, "report-tokens")
-	kept, err := os.ReadFile(tokensFile)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	kept, err := readReportTokens(tokensFile)
+	if err != nil {
 		logf("the stand-in's kept report tokens: %v", err)
 		return exitFailed
 	}
-	handler.accept(strings.Fields(string(kept))...)
-	handler.keep = func(token string) error {
-		f, err := os.OpenFile(tokensFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-		if err != nil {
-			return err
-		}
-		_, err = fmt.Fprintln(f, token)
-		return errors.Join(err, f.Close())
-	}
+	handler.accept(kept...)
+	handler.keep = keepReportToken(tokensFile)
 	server := &http.Server{
 		Addr: ":443", Handler: handler, ReadHeaderTimeout: 10 * time.Second,
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12},

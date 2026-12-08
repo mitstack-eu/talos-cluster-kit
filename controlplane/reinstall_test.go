@@ -6,6 +6,7 @@ package controlplane_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
@@ -23,9 +24,14 @@ const earlierToolsImage = "ghcr.io/mitstack-eu/talos-cluster-kit-tools:earlier@"
 
 const reinstallEvent = "builds its servers again from this release"
 
-// neverEnrolled reads the node reports of a cluster that never sent one.
 func neverEnrolled(h *harness) {
 	h.plane.ReadReport = func(context.Context, time.Time) (*report.Read, error) { return nil, nil }
+	h.plane.ReadEnrolment = func(context.Context) (bool, error) { return false, nil }
+}
+
+// enrolled reads the enrolment of a cluster that spent its enrolment token and sent no node report.
+func enrolled(h *harness) {
+	h.plane.ReadEnrolment = func(context.Context) (bool, error) { return true, nil }
 }
 
 // enrolledOnce reads the node reports of a cluster whose one report came at the start and none since.
@@ -38,7 +44,6 @@ func enrolledOnce(h *harness) {
 	}
 }
 
-// builtFromAnEarlierRelease is a plane built under the earlier tools image, with this release's image swapped in.
 func builtFromAnEarlierRelease(t *testing.T, opts ...func(*harness)) *harness {
 	t.Helper()
 	controlplane.SwapToolsImage(t, earlierToolsImage)
@@ -63,7 +68,6 @@ func idsOf(servers []controlplane.Server) []int64 {
 	return ids
 }
 
-// pastTheGrace moves the clock to the grace after the newest node's creation.
 func (h *harness) pastTheGrace() {
 	newest := slices.MaxFunc(h.byRole(controlplane.RoleNode), func(a, b controlplane.Server) int { return a.Created.Compare(b.Created) })
 	h.now = newest.Created.Add(controlplane.EnrolmentGrace)
@@ -113,6 +117,10 @@ func TestReinstall_ANeverEnrolledPlanePastTheGraceIsBuiltAgainFromThisReleaseOnc
 			firewall, _ := h.read().Firewall()
 			earlier := idsOf(slices.Concat(h.byRole(controlplane.RoleNode), h.byRole(controlplane.RoleGateway), h.byRole(controlplane.RoleCloudWorker)))
 			h.pastTheGrace()
+			replacing := controlplane.KeyNodeReplace + controlplane.Locations[0]
+			labels := maps.Clone(network.Labels)
+			labels[replacing] = fmt.Sprintf("%d-%d", h.byRole(controlplane.RoleNode)[0].ID, h.now.Unix())
+			require.NoError(t, h.cloud.SetNetworkLabels(context.Background(), network.ID, labels))
 
 			require.NoError(t, h.settle(nil))
 
@@ -134,7 +142,11 @@ func TestReinstall_ANeverEnrolledPlanePastTheGraceIsBuiltAgainFromThisReleaseOnc
 			assert.Empty(t, h.byRole(controlplane.RoleCloudWorker), "the pool's workers, which the autoscaler orders anew")
 			assert.Equal(t, 2, h.bootstrapsMade(), "the gateways made whose user data bootstraps etcd, once for each install")
 			assert.NotContains(t, h.network().Labels, controlplane.KeyReinstall, "the network's labels once built again")
-			assert.Len(t, h.eventsNaming(reinstallEvent), 1, "the events naming the plane built again: %v", h.events)
+			assert.NotContains(t, h.network().Labels, replacing, "the network's labels once built again")
+			events := h.eventsNaming(reinstallEvent)
+			require.Len(t, events, 1, "the events naming the plane built again: %v", h.events)
+			assert.Contains(t, events[0], "has never sent a node report or enrolled", "the event")
+			assert.Contains(t, events[0], replacing, "the event names the record of work on the earlier servers it ends")
 			assert.Empty(t, h.problems(), "the plane's problems once built again")
 			h.pastTheGrace()
 			h.now = h.now.Add(24 * time.Hour)
@@ -156,8 +168,13 @@ func TestReinstall_LeavesAlone(t *testing.T) {
 		{name: "a plane whose node reports cannot be read, failing the call", wantErr: unread, setup: func(h *harness) {
 			h.plane.ReadReport = func(context.Context, time.Time) (*report.Read, error) { return nil, unread }
 		}},
+		{name: "a plane whose enrolment cannot be read, failing the call", wantErr: unread, setup: func(h *harness) {
+			h.plane.ReadEnrolment = func(context.Context) (bool, error) { return false, unread }
+		}},
 		{name: "a plane that sent a node report once, long ago", opts: []func(*harness){enrolledOnce}},
+		{name: "a plane that spent its enrolment token and sent no node report", opts: []func(*harness){enrolled}},
 		{name: "a plane whose block reads no node report", opts: []func(*harness){func(h *harness) { h.plane.ReadReport = nil }}},
+		{name: "a plane whose block reads no enrolment", opts: []func(*harness){func(h *harness) { h.plane.ReadEnrolment = nil }}},
 		{name: "a plane with a worker outside Hetzner Cloud", setup: func(h *harness) { h.plane.WorkerAddresses = []string{workerAddress} }},
 		{name: "a plane whose newest node was created within the grace", setup: func(h *harness) { h.now = h.now.Add(-time.Minute) }},
 		{name: "a plane whose nodes run this release", setup: func(h *harness) { h.marked(current) }},
@@ -178,6 +195,27 @@ func TestReinstall_LeavesAlone(t *testing.T) {
 			assert.NotContains(t, h.network().Labels, controlplane.KeyReinstall, "the network's labels")
 			assert.Empty(t, h.eventsNaming(reinstallEvent), "the events naming the plane built again")
 			assert.Len(t, h.installed, 1, "the installs the block was told of")
+		})
+	}
+}
+
+func TestReinstall_ARecordedReinstallStopsOnceTheClusterIsHeardFromKeepingTheServersLeft(t *testing.T) {
+	for name, heard := range map[string]func(*harness){"a node report": enrolledOnce, "its enrolment": enrolled} {
+		t.Run(name, func(t *testing.T) {
+			h := builtFromAnEarlierRelease(t)
+			h.pastTheGrace()
+			for calls := 0; len(h.byRole(controlplane.RoleNode)) == len(controlplane.Locations); calls++ {
+				require.Less(t, calls, 20, "no node was deleted after %d calls", calls)
+				require.NoError(t, h.ensure())
+			}
+			left := idsOf(slices.Concat(h.byRole(controlplane.RoleNode), h.byRole(controlplane.RoleGateway)))
+			heard(h)
+
+			require.NoError(t, h.ensure())
+
+			assert.NotContains(t, h.network().Labels, controlplane.KeyReinstall, "the network's labels once the cluster was heard from")
+			assert.Equal(t, left, idsOf(slices.Concat(h.byRole(controlplane.RoleNode), h.byRole(controlplane.RoleGateway))), "the servers left")
+			assert.Len(t, h.eventsNaming("stops building its servers again"), 1, "the events: %v", h.events)
 		})
 	}
 }

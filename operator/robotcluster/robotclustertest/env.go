@@ -91,7 +91,7 @@ type Env struct {
 	NoRobotLogin bool
 	// WorkerBuildHangs keeps the worker image's builder running, as a build that failed leaves it.
 	WorkerBuildHangs bool
-	// Unenrolled sends no node report, as a cluster that never enrolled with the platform.
+	// Unenrolled sends no node report and spends no enrolment token, as a cluster that never enrolled with the platform.
 	Unenrolled bool
 	Reports    []observe.NodeReport
 	// WaitingPods is what each later node report says of the cluster's pods, as the report serves them.
@@ -200,6 +200,7 @@ func (e *Env) faked(cfg robotcluster.Config) robotcluster.Config {
 		return ghapi.NewClient(e.GitHub.server.URL, token, e.GitHub.server.Client())
 	}
 	cfg.NodeReports = e.nodeReports
+	cfg.EnrolledAt = e.enrolledAt
 	cfg.StartJob = func(run func()) { with(&e.mu, func() { e.queued = append(e.queued, run) }) }
 	cfg.ImageServerPoll = func() time.Duration { return time.Millisecond }
 	cfg.MintSecrets = testutil.SharedSecrets
@@ -712,6 +713,16 @@ func (e *Env) machineConfigOf(name string) string {
 		return earlier
 	}
 	return e.Release()
+}
+
+// enrolledAt reads a cluster as enrolled when its first node report arrived, as the report's credentials come from the
+// enrolment.
+func (e *Env) enrolledAt(context.Context, contract.Desired, string) (*time.Time, error) {
+	if len(e.Reports) == 0 {
+		return nil, nil
+	}
+	at := e.Reports[0].ReceivedAt
+	return &at, nil
 }
 
 func (e *Env) nodeReports(context.Context, contract.Desired, string) ([]observe.NodeReport, error) {

@@ -66,6 +66,8 @@ var defaultFiles embed.FS
 
 const LocalPathVolume = "local-path-provisioner"
 
+const ciliumManifestName = "cilium"
+
 // databasePeersAccessName is served apart from the inline mesh policies, since without it no peer policy is written
 // and a database's own instances stay refused on 8000.
 const databasePeersAccessName = "mitstack-database-peers-access"
@@ -74,7 +76,7 @@ func Default() Set {
 	return Set{
 		Versions: PinnedVersions,
 		Served: []Manifest{
-			defaultManifest("cilium", "cilium/cilium.yaml"),
+			defaultManifest(ciliumManifestName, "cilium/cilium.yaml"),
 			defaultManifest("cilium-policy-crd", "cilium/policy-crd.yaml"),
 			defaultManifest("argocd", "argocd/argocd.yaml"),
 			defaultManifest("kyverno", "kyverno/kyverno.yaml"),

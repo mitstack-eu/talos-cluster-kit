@@ -265,6 +265,8 @@ func TestAutoscaler_EveryTypeInEveryLocationIsASteadyGroupItFallsBackThroughInTh
 		"--max-nodes-total=21",
 		"--scale-down-unneeded-time=15m",
 		"--startup-taint=" + components.AutoscalerStartupTaint,
+		"--startup-taint=node.cilium.io/agent-not-ready",
+		"--scan-interval=3s",
 		"--max-node-provision-time=" + components.WorkerReadyWithin.String(),
 		"--max-node-startup-time=" + components.WorkerReadyWithin.String(),
 	} {
@@ -277,6 +279,49 @@ func TestAutoscaler_EveryTypeInEveryLocationIsASteadyGroupItFallsBackThroughInTh
 		30: {"^shop-sub-0123-steady-cpx32-fsn1$"}, 20: {"^shop-sub-0123-steady-cpx32-nbg1$"}, 10: {"^shop-sub-0123-steady-cpx32-hel1$"},
 	}, expanderPriorities(t, docs), "a job takes a burst member first; a pod that refuses one takes the pool's first type and location, "+
 		"then the next when Hetzner cannot sell it, the autoscaler skipping a group it backs off")
+}
+
+func TestAutoscaler_ASetServingACiliumThatNamesAnotherTaintMakesThatTaintTheStartupTaint(t *testing.T) {
+	set := components.Default()
+	for i, m := range set.Served {
+		if m.Name == "cilium" {
+			set.Served[i].Bytes = []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cilium-config\n  namespace: kube-system\n" +
+				"data:\n  agent-not-ready-taint-key: example.com/agent-not-ready\n")
+		}
+	}
+	_, manifests := autoscalerManifests(t, set, autoscalerInputs())
+
+	args := autoscalerArgs(t, manifestDocs(t, manifests))
+
+	assert.Contains(t, args, "--startup-taint=example.com/agent-not-ready", "the taint the served Cilium sets on a node whose agent is not running")
+}
+
+func TestAutoscaler_RefusesASetWhoseServedCiliumNamesNoAgentNotReadyTaint(t *testing.T) {
+	cases := []struct {
+		name   string
+		cilium []byte
+		want   string
+	}{
+		{"a set serving no Cilium", nil, "serves no Cilium manifest"},
+		{"a Cilium with no cilium-config ConfigMap", []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: other\n"), "no ConfigMap cilium-config"},
+		{"a cilium-config naming no taint", []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cilium-config\ndata:\n  debug: \"false\"\n"),
+			"names no agent-not-ready-taint-key"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			set := components.Default()
+			set.Served = slices.DeleteFunc(set.Served, func(m components.Manifest) bool { return m.Name == "cilium" })
+			if tc.cilium != nil {
+				set.Served = append(set.Served, components.Manifest{Name: "cilium", Bytes: tc.cilium})
+			}
+			in := autoscalerInputs()
+
+			_, _, err := set.Autoscaler(&in, testutil.ToolsImage)
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want)
+		})
+	}
 }
 
 func TestAutoscaler_APoolOfASetSizeHasSteadyGroupsAlone(t *testing.T) {

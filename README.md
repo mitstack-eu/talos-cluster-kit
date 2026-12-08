@@ -5020,7 +5020,8 @@ which needs Argo CD to hold every object of the release, Harbor's among them.
 It reads absent while the request runs no Harbor or the cluster is gone. While
 the cluster reads unknown, the registry reads unknown too, with the reason the
 cluster's observer gives. A present registry gives two outputs, and three more
-while `HarborRequest.Pushers` lists a repository.
+while `HarborRequest.Pushers`, the block's list of GitHub repositories allowed
+to push images to Harbor, lists a repository.
 
 | Output | Value |
 |---|---|
@@ -5028,7 +5029,7 @@ while `HarborRequest.Pushers` lists a repository.
 | `pullSecret` | `harbor-pull-account`, the Secret in namespace `harbor` that the pull-account Job writes, named by `components.HarborPullSecret` |
 | `loginMethod` | `openbao-jwt`, named by `components.HarborLoginMethod`, while a repository pushes: a run logs in with GitHub's token at OpenBao |
 | `loginAddress` | `https://<host>`, where that run logs in, while a repository pushes |
-| `pushPaths` | A JSON object from each listed repository's numeric id to the Harbor project it pushes to, such as `{"123456789":"shop"}`, written by `HarborInputs.PushPaths`, while a repository pushes |
+| `pushPaths` | While `HarborRequest.Pushers` lists a repository, a JSON object from each listed repository's numeric GitHub repository id to its Harbor project, such as `{"123456789":"shop"}`. A Harbor project is the first path segment of an image name in Harbor. A pipeline run looks up its own repository id here and pushes to `<host>/<project>/<image>`. `HarborInputs.PushPaths` builds the value |
 
 A validate reads every resource the manifest declares. The registry's
 observer and the cluster's share one read of the cluster

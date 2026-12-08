@@ -19,9 +19,8 @@ const (
 	// KeyImageRelease on the builder, the cluster's snapshot and each node names the release the image was built from,
 	// as releaseMark encodes it.
 	KeyImageRelease = "mitstack.dev/image-release"
-	// KeyReinstall on the network names the release a reinstall builds, from its first write until no Cloud worker,
-	// node or gateway of the earlier cluster is left, so an interrupted one carries on instead of booting a node from
-	// the earlier image.
+	// KeyReinstall on the network names the release a reinstall builds, from its first write until no server or etcd
+	// removal file of the earlier cluster is left, so an interrupted one carries on instead of booting the earlier image.
 	KeyReinstall = "mitstack.dev/reinstall"
 	// KeyWorkerReplace on the network, followed by a member key, records the Cloud worker an upgrade asked to replace,
 	// so each later call carries the replacement on and reads another server of that key as its successor.
@@ -57,7 +56,7 @@ func releaseMark(release string) string {
 func (p Plane) reinstallStep(ctx context.Context, st State, network Network) (Step, bool, error) {
 	if _, recorded := network.Labels[KeyReinstall]; recorded {
 		if p.ReadReport == nil || p.ReadEnrolment == nil {
-			return p.endReinstall(network, "the block reads no node report or enrolment to judge the cluster by"), true, nil
+			return p.endReinstall(network, "the block reads no node report or no enrolment to judge the cluster by"), true, nil
 		}
 		heard, err := p.everHeardFrom(ctx)
 		if err != nil {
@@ -153,9 +152,7 @@ func (p Plane) recordReinstall(network Network, release, why string) Step {
 	}}
 }
 
-// The deletes bypass Guard, which judges a removal by node reports this cluster never sent. Each removal the cluster
-// repository holds goes too, since a new node takes the name of the one it would remove. The record comes off last, so
-// installStep deletes the earlier images and installs this release.
+// The deletes bypass Guard, which judges a removal by node reports this cluster never sent.
 func (p Plane) reinstallDeleteStep(ctx context.Context, st State, network Network) (Step, bool, error) {
 	for _, r := range reinstallOrder {
 		if servers := st.Servers[r]; len(servers) > 0 {
@@ -168,6 +165,7 @@ func (p Plane) reinstallDeleteStep(ctx context.Context, st State, network Networ
 			}}, true, nil
 		}
 	}
+	// A new node takes the name of the earlier one an etcd removal file names, so the file would remove it.
 	if p.Removals.writable() {
 		held, err := p.Removals.held(ctx)
 		if err != nil {

@@ -7530,12 +7530,20 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
      Hetzner refuses that order the next group waits for the next pass. Each
      sold-out type and location ahead in the order therefore adds one pass
      to a job's wait for its server.
-   - `--startup-taint` names the two taints a new worker carries until it can
-     take pods: `mitstack.dev/unlabelled`, which the labeller lifts, and
-     `node.cilium.io/agent-not-ready`, which Cilium lifts once its agent runs
-     on the node. The autoscaler counts a node carrying either one as still
+   - `--startup-taint`, given once for each, names the two taints a new
+     worker carries until it can take pods. A taint is a mark on a node that
+     keeps off every pod that does not tolerate it. The two are
+     `mitstack.dev/unlabelled`, which the labeller lifts, and
+     `node.cilium.io/agent-not-ready`, which Cilium lifts once its agent
+     runs on the node. The autoscaler counts a node carrying either one as still
      starting, so it orders no second server for a pod that node will take.
-     It reads the second taint from the Cilium configuration the kit serves.
+     The kit reads the second taint from the `cilium-config` ConfigMap of the
+     Cilium manifest the cluster serves, and refuses a set that serves none.
+     When Cilium taints a node again later, for instance because its agent
+     there stopped, the autoscaler counts that node as unready, as it counts
+     any node past its 15 minutes to start. It halts all scaling while more
+     than 3 nodes and more than 45 percent of them are unready, which are its
+     defaults.
 2. Each server type and location gets a steady group,
    `<prefix>-steady-<type>-<location>`, of 0 to `cloudPoolMax` servers. When
    `cloudPoolMax` is above `cloudPoolMin`, each server type and location also

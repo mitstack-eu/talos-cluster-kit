@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"go.yaml.in/yaml/v4"
@@ -53,8 +52,8 @@ const (
 	// retirer deletes the server and the Node object of a worker not Ready for longer, since no cloud controller runs.
 	WorkerReadyWithin = 15 * time.Minute
 
-	// AutoscalerScanInterval is how often the autoscaler looks for pods with no room. A loop orders from one group and
-	// the next tries another only after this wait, so each group Hetzner cannot sell delays a job's server by one.
+	// AutoscalerScanInterval is how often the autoscaler looks for pods with no room, and so how long a job waits for
+	// each server group Hetzner refuses before the autoscaler orders from the next.
 	AutoscalerScanInterval = 3 * time.Second
 
 	// SteadyLabel carries the server type of each worker of a steady group: an anchor takes only a worker carrying it,
@@ -229,7 +228,11 @@ func (s Set) Autoscaler(in *AutoscalerInputs, toolsImage string) (Set, []Manifes
 	if err != nil {
 		return Set{}, nil, err
 	}
-	docs, err := in.documents(toolsImage)
+	ciliumTaint, err := s.ciliumAgentNotReadyTaint()
+	if err != nil {
+		return Set{}, nil, err
+	}
+	docs, err := in.documents(toolsImage, ciliumTaint)
 	if err != nil {
 		return Set{}, nil, err
 	}
@@ -317,10 +320,13 @@ func AutoscalerWorkerImage(manifest []byte) (string, error) {
 	return config.ImagesForArch.Amd64, nil
 }
 
-// ciliumAgentNotReadyTaint is the taint Cilium keeps on a node until its agent there runs, as the Cilium configuration
-// the set serves names it.
-var ciliumAgentNotReadyTaint = sync.OnceValues(func() (string, error) {
-	data, err := configMapData(defaultManifest("cilium", ciliumManifestFile).Bytes, ciliumConfig)
+// ciliumAgentNotReadyTaint is the taint the Cilium that s serves keeps on a node while its agent there is not running.
+func (s Set) ciliumAgentNotReadyTaint() (string, error) {
+	i := slices.IndexFunc(s.Served, func(m Manifest) bool { return m.Name == ciliumManifestName })
+	if i < 0 {
+		return "", fmt.Errorf("the set serves no Cilium manifest %q, whose taint the autoscaler counts as a node still starting", ciliumManifestName)
+	}
+	data, err := configMapData(s.Served[i].Bytes, ciliumConfig)
 	if err != nil {
 		return "", fmt.Errorf("the Cilium manifest: %w", err)
 	}
@@ -329,7 +335,7 @@ var ciliumAgentNotReadyTaint = sync.OnceValues(func() (string, error) {
 		return "", fmt.Errorf("the Cilium ConfigMap %s names no %s", ciliumConfig, ciliumNotReadyTaintKey)
 	}
 	return taint, nil
-})
+}
 
 // configMapData is the data of the ConfigMap named name in manifest.
 func configMapData(manifest []byte, name string) (map[string]string, error) {
@@ -355,7 +361,7 @@ func configMapData(manifest []byte, name string) (map[string]string, error) {
 	}
 }
 
-func (in AutoscalerInputs) documents(toolsImage string) ([]byte, error) {
+func (in AutoscalerInputs) documents(toolsImage, ciliumTaint string) ([]byte, error) {
 	groups := in.groups()
 	config := clusterConfig{NodeConfigs: map[string]nodeConfig{}}
 	// A standing image is named by its ID, so the autoscaler boots the image the retirer keeps even while a rebuild's
@@ -381,10 +387,6 @@ func (in AutoscalerInputs) documents(toolsImage string) ([]byte, error) {
 		return nil, err
 	}
 	prioritiesYAML, err := yaml.Marshal(priorities(groups))
-	if err != nil {
-		return nil, err
-	}
-	ciliumTaint, err := ciliumAgentNotReadyTaint()
 	if err != nil {
 		return nil, err
 	}

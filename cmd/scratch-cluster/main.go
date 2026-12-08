@@ -1,7 +1,7 @@
 // Command scratch-cluster builds a small kit cluster on the Hetzner scratch account from a named kit commit, with its
 // repository in a test GitHub organisation, runs a component's own checks, and tears down what carries its label.
 //
-// Usage: go run ./cmd/scratch-cluster -label <run> [-commit <sha>] [-harbor] [-teardown]
+// Usage, from cmd/scratch-cluster, its own module: go run . -label <run> [-commit <sha>] [-harbor] [-teardown]
 //
 // It exists so a change to a component is proven on a real cluster before a release carries it.
 package main
@@ -39,7 +39,6 @@ type scalewayKeys struct {
 	access, secret, organization string
 }
 
-// inputs is everything one run reads before it makes anything.
 type inputs struct {
 	label    runLabel
 	commit   string
@@ -124,7 +123,6 @@ func (r *refusal) Error() string { return r.reason }
 
 func refuse(format string, args ...any) error { return &refusal{fmt.Sprintf(format, args...)} }
 
-// run builds or tears down, whichever the inputs ask.
 func run(ctx context.Context, in inputs) error {
 	if in.teardown {
 		return teardown(ctx, in)

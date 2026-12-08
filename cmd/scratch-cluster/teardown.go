@@ -16,7 +16,6 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 )
 
-// labelled is one provider resource with its labels and the call that deletes it.
 type labelled struct {
 	name   string
 	labels map[string]string
@@ -28,8 +27,8 @@ type hetznerKind struct {
 	list func(ctx context.Context, selector string) ([]labelled, error)
 }
 
-// teardown has the kit delete its cluster, then deletes what else carries the label at Hetzner, Scaleway and GitHub,
-// and prints each provider's read of the label, which must be zero.
+// teardown deletes what the run made beside the kit before the kit deletes its cluster, then sweeps what still carries
+// the label, and fails unless each provider reads zero.
 func teardown(ctx context.Context, in inputs) error {
 	hc := hetzner(in)
 	kinds := hetznerKinds(hc)
@@ -144,7 +143,6 @@ func ownedVersions(label runLabel, versions []packageVersion) []packageVersion {
 	return owned
 }
 
-// readLabelled prints each provider's count of what carries the label and returns their sum.
 func readLabelled(ctx context.Context, in inputs, kinds []hetznerKind, gh gitHub) (int, error) {
 	total := 0
 	for _, selector := range []string{clusterSelector(in), loopSelector(in)} {

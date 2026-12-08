@@ -30,8 +30,8 @@ func pinToolsImage(src []byte, ref string) ([]byte, error) {
 	return imageLine.ReplaceAllLiteral(src, []byte(`const Image = "`+ref+`"`)), nil
 }
 
-// buildInCommit checks out the named commit beside the checkout, builds and pushes its tools image, pins it, and runs
-// this command again inside that tree, so the cluster runs the named commit's code with its own tools.
+// buildInCommit runs this command again inside the named commit's tree, so the cluster runs that commit's code with
+// its own tools image.
 func buildInCommit(ctx context.Context, in inputs) error {
 	gh := newGitHub(in)
 	if err := guardOwner(ctx, gh); err != nil {

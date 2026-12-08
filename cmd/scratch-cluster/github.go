@@ -27,7 +27,7 @@ func (g gitHub) call(ctx context.Context, method, path string, into any) (int, e
 	return g.send(ctx, method, path, "application/vnd.github+json", into)
 }
 
-// raw reads a file's content as it stands, with no base64 to undo.
+// raw asks for a file's content as it stands, since the JSON form wraps it in base64.
 func (g gitHub) raw(ctx context.Context, path string, into *string) error {
 	_, err := g.send(ctx, http.MethodGet, path, "application/vnd.github.raw+json", into)
 	return err

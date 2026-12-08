@@ -27,8 +27,8 @@ const (
 // setupJobs are Harbor's setup Jobs in their sync order: the key Job is a Sync hook at wave -1, the other two PostSync.
 var setupJobs = []string{harborKeySyncJob, harborLibraryJob, harborPullAccountJob}
 
-// judgeSetupJobs names each setup Job missing from the repository or the cluster, and each PostSync Job that started
-// before the key Job, else lists each Job's start time in sync order.
+// judgeSetupJobs returns each Job's start time in sync order, with an error naming each Job missing from the repository
+// or the cluster and each PostSync Job that started before the key Job.
 func judgeSetupJobs(inRepository map[string]bool, started map[string]time.Time) ([]string, error) {
 	var lines, problems []string
 	for _, job := range setupJobs {
@@ -59,7 +59,7 @@ func judgeSetupJobs(inRepository map[string]bool, started map[string]time.Time) 
 	return lines, nil
 }
 
-// readBucketAnswer reads Scaleway's answer to the bucket request, quoting its error document when it refused.
+// readBucketAnswer counts BucketAlreadyOwnedByYou as made, so a rerun reuses its bucket.
 func readBucketAnswer(status int, body []byte) (created bool, refusal string) {
 	if status >= 200 && status < 300 {
 		return true, ""
@@ -77,8 +77,8 @@ func readBucketAnswer(status int, body []byte) (created bool, refusal string) {
 	return false, fmt.Sprintf("HTTP %d %s: %s", status, doc.Code, doc.Message)
 }
 
-// checkHarbor reads the three setup Jobs from the repository and the cluster before any storage step, then asks
-// Scaleway for the bucket and runs Harbor's check, whose log is printed whole.
+// checkHarbor judges the setup Jobs before it asks Scaleway for the bucket, so a missing Job fails the run before any
+// storage exists.
 func checkHarbor(ctx context.Context, in inputs, a *access) error {
 	inRepository, err := setupJobsInRepository(ctx, newGitHub(in), string(in.label)+"-cluster")
 	if err != nil {
@@ -112,7 +112,6 @@ func checkHarbor(ctx context.Context, in inputs, a *access) error {
 	return nil
 }
 
-// setupJobsInRepository reads which setup Jobs the cluster repository's Harbor files name.
 func setupJobsInRepository(ctx context.Context, g gitHub, repo string) (map[string]bool, error) {
 	base := "/repos/" + url.PathEscape(g.owner) + "/" + url.PathEscape(repo)
 	var tree struct {

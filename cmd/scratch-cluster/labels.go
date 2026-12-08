@@ -14,7 +14,7 @@ const (
 	// scratchBlock is the block id the run's cluster carries, which no released operator uses, so its labels and
 	// repository topics never match a real cluster's.
 	scratchBlock = "scratch-cluster"
-	// loopLabel marks a resource the run makes beside the kit's own, as every hand-made resource on the scratch account is.
+	// loopLabel marks a resource the run makes beside the kit's own, which the cluster's labels do not cover.
 	loopLabel            = "mitstack.dev/loop"
 	toolsTagCommitLength = 12
 )

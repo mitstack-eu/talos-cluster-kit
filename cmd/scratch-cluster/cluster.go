@@ -34,7 +34,7 @@ const (
 	scalewayRegion    = "fr-par"
 	scalewayEndpoint  = "https://s3.fr-par.scw.cloud"
 	harborRequirement = "harbor-bucket"
-	// The Cloud pool is the smallest a Cloud-only cluster runs: one worker its apps run on.
+	// The Cloud pool is one worker, which the cluster's apps run on.
 	poolServerType = "cpx32"
 	poolLocation   = "fsn1"
 
@@ -98,7 +98,8 @@ func scratchRequest(in inputs, recipient []byte, own map[string]string) contract
 	return d
 }
 
-// buildCluster calls the kit's Ensure until the cluster stands, then runs the component's checks through a tunnel.
+// buildCluster stops waiting for the cluster after ensureDeadline and still runs the checks, so a stuck build shows
+// which component held it.
 func buildCluster(ctx context.Context, in inputs) error {
 	dir := stateDir(in.label)
 	if err := os.MkdirAll(dir, 0o700); err != nil {

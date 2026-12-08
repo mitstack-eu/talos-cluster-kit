@@ -1379,10 +1379,10 @@ Kubernetes API. Only a cluster whose autoscaler alone orders its workers keeps
 that toleration for istiod and Argo CD. The registration Job, its CronJob and
 the outside probe keep theirs on every cluster. Each of the pods in steps 1
 to 4 prefers a node without the control-plane label, but the preference only
-weighs in when Kubernetes places a pod. istiod's rule of one copy to a node counts the control-plane
-nodes as places too, so a copy may land there with workers free. Kubernetes
-also moves no running pod, so a pod that started on the control plane stays
-there until it next restarts.
+weighs in when Kubernetes places a pod. istiod's rule of one copy to a node
+counts the control-plane nodes as places too, so a copy may land there with
+workers free. Kubernetes also moves no running pod, so a pod that started on
+the control plane stays there until it next restarts.
 
 A cordon marks a node so that Kubernetes places no new pod on it, and
 uncordoning the node lifts the mark. Before Talos reboots a node, the rollout

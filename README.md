@@ -4400,12 +4400,13 @@ A pod outside namespace `harbor` pulls from Harbor through a copy of the
 Secret `harbor-pull-account`, which holds the pull account the second Job
 above writes. External Secrets, the cluster component that copies a Secret
 from where it is kept to where it is used, makes each copy in the pod's own
-namespace. The ClusterExternalSecret `harbor-pull-account` says which
-namespaces get one: each namespace labelled `mitstack.dev/harbor-pull:
-"true"`. In each such namespace, External Secrets creates an ExternalSecret,
-its object for one copy. That ExternalSecret writes the copy, also named
-`harbor-pull-account`, and refreshes it every 15 minutes, well inside the
-account's day.
+namespace. A ClusterExternalSecret is the External Secrets object that makes
+the same copy in every namespace matching a label. The ClusterExternalSecret
+`harbor-pull-account` says which namespaces get one: each namespace labelled
+`mitstack.dev/harbor-pull: "true"`. In each such namespace, External Secrets
+creates an ExternalSecret, its object for one copy. That ExternalSecret writes
+the copy, also named `harbor-pull-account`, and refreshes it every 15 minutes,
+well inside the day the pull account lives.
 
 Every ExternalSecret reads the original through the ClusterSecretStore
 `mitstack-harbor-pull-reader`, the External Secrets object that says where a
@@ -4560,7 +4561,7 @@ and so whether the copies go.
 The kit leaves each namespace's label and each service account's
 `imagePullSecrets` entry in place, because the block that runs the app wrote
 them. With Harbor off, the registry policy `mitstack-restrict-image-registries`
-lists only its default registries, so admission refuses a new pod whose image
+lists only `ghcr.io/mitstack-eu/` and mitstack's registry in Amazon ECR, so admission refuses a new pod whose image
 sits under Harbor's address. Admission judges a pod
 only when it is created, so a pod already running keeps running until it is
 replaced. No switch-off has shown this on a cluster either.

@@ -8662,7 +8662,7 @@ testing apart from mitstack's own. It hosts the platform, so OpenBao's setup
 runs on it. Its repository lives in a test GitHub organisation that holds
 nothing but scratch runs.
 
-The command reads six keys from the environment and refuses to start, naming
+The command reads six values from the environment and refuses to start, naming
 each one missing, before it makes anything. It never prints a key's value.
 
 | Key | What it holds |
@@ -8672,9 +8672,10 @@ each one missing, before it makes anything. It never prints a key's value.
 | `GITHUB_SCRATCH_TOKEN` | A token of that organisation, with the scopes `repo`, `delete_repo`, `write:packages`, `delete:packages` and `read:org` |
 | `SCW_SCRATCH_ACCESS_KEY` | The access key of the Scaleway scratch project |
 | `SCW_SCRATCH_SECRET_KEY` | Its secret key |
-| `SCW_SCRATCH_ORGANIZATION_ID` | Its organisation |
+| `MITSTACK_EGRESS_IPV4` | Your workstation's public IPv4 address, the only address the run's jump host admits SSH from |
 
-The owner issues all six, so ask the owner when your `.env` lacks one. Before it
+The owner issues the five keys, so ask the owner when your `.env` lacks one.
+Set `MITSTACK_EGRESS_IPV4` yourself, in `.env` or exported in your shell. Before it
 writes anything, the command reads the organisation's repositories. It refuses
 an organisation holding a repository no scratch run made, so a key pointing at
 a real organisation stops the run there.
@@ -8686,17 +8687,21 @@ commit's `tools/Dockerfile` and pushes it to the organisation's
 package must be public. The first run stops and says so while it is private;
 make it public in the organisation's package settings and run again.
 
-Work from the kit's root in a bash shell that has `docker` with `buildx`,
-`ssh` and `curl`. `WORKSPACE` is a mitstack workspace checkout, whose `.env`
-holds the keys. `label` names your run, in lowercase letters, digits and
-dashes, and every resource the run makes carries it, so pick one no other
-session uses. Then run the command on the commit you change, with the
+Work from the kit's root in a bash shell that has `go`, `git`, `docker` with
+`buildx`, `ssh` and `curl`, and that runs on a host with `/dev/shm`, where the
+run keeps its short-lived registry login and signing file. Set two shell
+variables first. `WORKSPACE` is the path of a mitstack workspace checkout,
+whose `.env` holds the keys. `label` names your run, in lowercase letters,
+digits and dashes. Every resource the run makes carries it, so pick one no
+other session uses. Then run the command on the commit you change, with the
 component you prove switched on:
 
 ```bash
+WORKSPACE=~/AppsMitstack/mitstack-workspace
+label=harbor-proof
 . "$WORKSPACE/scripts/lib-dotenv.sh"
 dotenv_load HCLOUD_SCRATCH_TOKEN GITHUB_SCRATCH_OWNER GITHUB_SCRATCH_TOKEN \
-  SCW_SCRATCH_ACCESS_KEY SCW_SCRATCH_SECRET_KEY SCW_SCRATCH_ORGANIZATION_ID > /dev/null
+  SCW_SCRATCH_ACCESS_KEY SCW_SCRATCH_SECRET_KEY MITSTACK_EGRESS_IPV4 > /dev/null
 (cd cmd/scratch-cluster && go run . -label "$label" -commit "$(git rev-parse HEAD)" -harbor)
 ```
 
@@ -8705,24 +8710,30 @@ cluster to that commit. The run keeps the cluster's keys, the admin kubeconfig
 and the recovery key OpenBao's files are encrypted to in
 `~/.cache/scratch-cluster/<label>/`, readable by you alone. The cluster's API
 answers on its private network alone, so the run reaches it through a jump
-host on that network, over an SSH tunnel to `127.0.0.1:16443`. The jump host's
-firewall admits SSH from the address `MITSTACK_EGRESS_IPV4` names when it is
-set, and from anywhere otherwise, with key login alone.
+host on that network, over an SSH tunnel to a free local port. The jump host's
+firewall admits SSH from `MITSTACK_EGRESS_IPV4` alone, with key login alone.
+
+The run waits up to 90 minutes for the kit to read the cluster present. When it
+does not, the run still runs the checks, so their output shows which component
+held the build, and then fails.
 
 A component that ships no check of its own is judged by Argo CD: the run
-prints each Application and fails unless Argo CD reads every one Synced and
-Healthy.
+prints each Application and fails unless Argo CD lists at least one and reads
+every one Synced and Healthy.
 
 With `-harbor`, the run judges Harbor's three setup Jobs before any storage
 step. The key Job `mitstack-harbor-bucket-key-sync` is a Sync hook at wave -1,
 and `mitstack-harbor-pull-account-sync` and `mitstack-harbor-library` run after
 the sync. The run reads each Job from the cluster repository and its start time
 from the cluster. It fails, naming each Job missing from either or out of
-order, before it goes on. It then asks Scaleway for the bucket
+order, before it goes on. A Job a hook deleted on success is read from its
+Events, which Kubernetes keeps for about an hour, so judge the Jobs on a run
+whose sync happened within that hour. It then asks Scaleway for the bucket
 `<label>-harbor` and prints Scaleway's answer word for word. It runs Harbor's
-check from its CronJob and prints the check's log whole. While Scaleway
-refuses the bucket, the key Job's lease of the bucket's key and the check's
-push stay unproven until a run whose bucket Scaleway makes.
+check from its CronJob and prints the check's log whole, a failed check's
+included. While Scaleway refuses the bucket, the key Job's lease of the
+bucket's key and the check's push stay unproven until a run whose bucket
+Scaleway makes.
 
 When you are done, delete everything the run made:
 
@@ -8733,9 +8744,14 @@ When you are done, delete everything the run made:
 The teardown has the kit delete its cluster, then deletes what else carries
 the label: at Hetzner by the label `mitstack.dev/loop` and by the cluster's
 own labels, in GitHub the repository marked with the run's subscription and
-the tools image versions tagged with the label, and at Scaleway the bucket. It
-leaves every other run's resources alone. Its last lines read each provider by
-the label and print each count, which must be zero.
+the tools image versions tagged with the label, and at Scaleway the bucket,
+emptied first. It leaves every other run's resources alone. Its last lines
+read each provider by the label and print each count, which must be zero.
+
+When a count is not zero, the teardown fails and keeps
+`~/.cache/scratch-cluster/<label>/`, since the kit needs the keys there to
+delete the cluster. Read the error, fix what it names, and run the teardown
+again with the same label until every count reads zero.
 
 ### How you prove Traefik's PROXY trust on real Hetzner resources
 

@@ -422,13 +422,15 @@ CustomResourceDefinition, the Barman Cloud plugin's among them, relies on the
 handover fix released as kit v0.63.0, and the file's last test runs the plugin's
 handover after cert-manager's definitions exist.
 
-`apiserver_autoscaler_test.go` runs the autoscaler's retirer against the same
-API server, in the container its Deployment renders, with a stand-in curl
-answering that no worker has a server. The test creates thirteen Node objects
-whose list outgrows the 64 KiB a pipe holds, each listing the images a kubelet
-reports. Past that size, bash writes a here-string to a temporary
-file, so a container with no writable `/tmp` fails here before it deletes the
-Node object of the worker that is not Ready.
+`apiserver_autoscaler_test.go` runs the autoscaler's retirer against a local
+API server like the one above, in the container its Deployment renders. A
+stand-in for curl replaces Hetzner and lists no servers, so every worker reads
+as one whose server is gone. The test creates thirteen Node objects, one not
+Ready and twelve Ready, each listing the images a kubelet reports, so their list
+outgrows the 64 KiB a pipe holds. Past that size, bash writes a here-string to a
+temporary file, so a container with no writable `/tmp` fails here. The test
+passes once the retirer deletes the Node object of the worker that is not
+Ready.
 
 To run them on a workstation, build the image first:
 

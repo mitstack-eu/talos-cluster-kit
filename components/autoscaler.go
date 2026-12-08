@@ -529,11 +529,12 @@ func autoscalerResources(cpu, memory, memoryLimit string) map[string]any {
 	return map[string]any{"requests": map[string]string{"cpu": cpu, "memory": memory}, "limits": map[string]string{"memory": memoryLimit}}
 }
 
-// tempLimit bounds the disk-backed volume at each container's /tmp, so a full one evicts the pod instead of filling its memory.
-const tempLimit = "64Mi"
+// tempLimit caps the volume in memory at the pod's /tmp, which every container's memory limit holds beside its request, since
+// the kubelet never evicts a critical pod for a full volume on disk.
+const tempLimit = "32Mi"
 
 // onControlPlane runs containers as one replica on a control-plane node, as name's service account, each with a read-only
-// root and a writable /tmp, where bash writes a here-string longer than a pipe holds and kubectl keeps its cache.
+// root and the pod's one writable /tmp, where bash writes a here-string longer than a pipe holds and kubectl keeps its cache.
 func onControlPlane(name string, containers []map[string]any, volumes []map[string]any) map[string]any {
 	for _, container := range containers {
 		container["securityContext"] = map[string]any{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "runAsNonRoot": true,
@@ -548,7 +549,7 @@ func onControlPlane(name string, containers []map[string]any, volumes []map[stri
 		"tolerations":        []map[string]any{{"key": controlPlaneRole, "operator": "Exists", "effect": "NoSchedule"}},
 		"securityContext":    map[string]any{"seccompProfile": map[string]string{"type": "RuntimeDefault"}},
 		"containers":         containers,
-		"volumes":            append(volumes, map[string]any{"name": "tmp", "emptyDir": map[string]any{"sizeLimit": tempLimit}}),
+		"volumes":            append(volumes, map[string]any{"name": "tmp", "emptyDir": map[string]any{"medium": "Memory", "sizeLimit": tempLimit}}),
 	}
 	selector := map[string]string{"app.kubernetes.io/name": name}
 	return map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": autoscalerMeta(name, AutoscalerNamespace), "spec": map[string]any{

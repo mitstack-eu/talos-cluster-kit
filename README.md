@@ -8660,14 +8660,19 @@ runs the component's own checks, and deletes everything it made when you ask.
 A component's own checks are the Jobs it ships to test itself, such as
 Harbor's hourly check that pushes and pulls a test image.
 
+A run passes when the command exits with status 0. Quote in `## Evidence` the
+commit it built, the checks' output it printed, the stand-in's call counts it
+printed last, described below, and the exit status. Quote the teardown's
+closing count lines too, each of which must read zero.
+
 The cluster runs on Hetzner Cloud alone, with one control-plane node and one
 worker, in the Hetzner scratch account kept for testing apart from mitstack's
 own. It is built the way a cluster that runs mitstack's own platform is, so
 the setup of OpenBao, the store that holds the cluster's secrets, runs on it
-too. Its repository is a private one in a GitHub organisation you name, and it
-carries the run's mark. Harbor is the one component the command can switch on today,
-with `-harbor`; any other change is judged by Argo CD alone, as described
-below.
+too. The cluster's own repository is made private, in the GitHub organisation
+`GITHUB_SCRATCH_OWNER` names. Harbor is the one component the command can
+switch on today, with `-harbor`; any other change is judged by Argo CD alone,
+as described below.
 
 The command reads six values from the environment and refuses to start, naming
 each one missing, before it makes anything. It never prints a key's value.
@@ -8681,18 +8686,20 @@ each one missing, before it makes anything. It never prints a key's value.
 | `SCW_SCRATCH_SECRET_KEY` | Its secret key |
 | `MITSTACK_EGRESS_IPV4` | Your workstation's public IPv4 address, the only address the run's jump host admits SSH from |
 
-The owner issues the five keys, so ask the owner when your `.env` lacks one.
-Set `MITSTACK_EGRESS_IPV4` yourself, either in `.env` or exported in your
-shell, where an exported value wins over `.env`. `curl -4 https://ifconfig.me`
-prints your public IPv4 address.
+The values live in the `.env` file at the root of your mitstack workspace
+checkout. The owner issues the five keys, so ask the owner when that `.env` lacks one. Set
+`MITSTACK_EGRESS_IPV4` yourself, either in `.env` or exported in your shell,
+where an exported value wins over `.env`. `curl -4 https://ifconfig.me` prints
+your public IPv4 address.
 
 Before it writes anything, the command reads the organisation's repositories.
 The kit names the run's repository `<label>-cluster`, where `<label>` is the
-run's name you choose below. When the organisation already holds a repository
-of that name that lacks the run's mark, the command refuses, since the kit
-would write into it. The mark is the pair of topics `mitstack-scratch-cluster`
-and `mitstack-sub-<label>`. Every other repository in the organisation is left
-alone, and the teardown deletes only the repository carrying the run's mark.
+run's name you choose below. The run marks that repository as its own with two
+GitHub topics, `mitstack-scratch-cluster` and `mitstack-sub-<label>`. When the
+organisation already holds a repository of that name without both topics, the
+command refuses, since the kit would write into it. Every other repository in
+the organisation is left alone, and the teardown deletes only the repository
+carrying both topics.
 The token's `delete_repo` and `delete:packages` scopes still reach every
 repository and package of the organisation, so an organisation that holds
 real work trusts the command's own filters alone.
@@ -8709,8 +8716,9 @@ make it public in the organisation's package settings and run again.
 Work from the kit's root in a bash shell that has `go`, `git`, `docker` with
 `buildx`, `ssh` and `curl`, and that runs on a host with `/dev/shm`, where the
 run keeps its short-lived registry login and signing file. Set two shell
-variables first. `WORKSPACE` is the path of a mitstack workspace checkout,
-whose `.env` holds the keys. `label` names your run, in lowercase letters,
+variables first. `WORKSPACE` is the path of your mitstack workspace checkout,
+whose `scripts/lib-dotenv.sh` loads the named keys from its `.env` without
+printing them. `label` names your run, in lowercase letters,
 digits and dashes. Every resource the run makes carries it, so pick one no
 other session uses. Then run the command on the commit you change, with the
 component you prove switched on. The commit may be local to your checkout;
@@ -8728,8 +8736,11 @@ dotenv_load HCLOUD_SCRATCH_TOKEN GITHUB_SCRATCH_OWNER GITHUB_SCRATCH_TOKEN \
 The run checks the commit out in its own copy of the kit, at
 `~/.cache/scratch-cluster/<label>/kit`. A rerun with the same label on a newer
 commit moves that copy and the same cluster to that commit. The run also keeps
-the cluster's keys, the admin kubeconfig and the recovery key OpenBao's files
-are encrypted to in `~/.cache/scratch-cluster/<label>/`, readable by you alone.
+the cluster's keys and the admin kubeconfig in
+`~/.cache/scratch-cluster/<label>/`, readable by you alone. Beside them is
+`recovery-key.asc`, a PGP key the run makes. The cluster encrypts OpenBao's seal
+key to it before storing that key in the cluster repository, so this file
+alone can read it back.
 
 The cluster's API answers on its private network alone. The run therefore
 makes a small jump host on that network and reaches the API over an SSH tunnel
@@ -8746,22 +8757,30 @@ reach none of them at `https://api.mitstack.dev`:
 
 The run therefore starts a stand-in for the platform before it builds. The
 stand-in is a small server named `<label>-platform`, running this same
-command. The run hands its address to the kit as the `PlatformURL` field of
+command in its `stand-in` mode. The run hands its address to the kit as the `PlatformURL` field of
 `robotcluster.Config`, in `operator/robotcluster/cluster.go`, and the cluster
 calls that address in all four places. The stand-in's firewall admits SSH from
 `MITSTACK_EGRESS_IPV4` alone. It admits HTTP and HTTPS from anywhere, since
 Let's Encrypt checks the server on port 80 before it issues the server's
 certificate. The nodes call it on port 443.
 
+The platform knows each cluster by a subscription id. A scratch run's is
+`sub_<label>`, and the repository's topic `mitstack-sub-<label>` carries the
+same label. Enrolment is how a new cluster registers
+that subscription with the platform and receives the tokens it calls with
+afterwards.
+
 The stand-in answers each call in the platform's place and logs each one with
 its answer:
 
-- It enrols the run's subscription with fresh tokens, and answers every
-  enrolment naming that subscription, where the platform answers only the
-  first.
-- It keeps a node report only under the report token its enrolment handed out,
-  and the run reads the reports back to see the nodes Ready. A caller who
-  enrols first can still send a report the run would read.
+- It enrols `sub_<label>` once, handing out fresh tokens, and refuses every
+  later enrolment with 409, as the platform does. It enrols no other
+  subscription.
+- It keeps a node report only under the report token that enrolment handed
+  out, and the run reads the reports back to see the nodes Ready. The stand-in
+  accepts the first enrolment from any address, so a stranger who enrols
+  before the cluster does holds the token. The cluster's own enrolment is then
+  refused, and so is each report it sends.
 - It takes Argo CD's webhook and keeps nothing from it.
 - It refuses every key lease, so Harbor's key Job never gets the bucket's key
   on a scratch run.
@@ -8808,7 +8827,9 @@ on without storage. It runs Harbor's check and prints the check's log whole,
 a failed check's included. Since the stand-in refuses the key lease, the
 check's push into the bucket stays unproven by a scratch run.
 
-When you are done, delete everything the run made:
+When you are done, delete everything the run made. The teardown needs the same
+label and keys as the run, so in a new shell set `WORKSPACE` and `label` and
+load the keys again first, as above:
 
 ```bash
 (cd cmd/scratch-cluster && go run . -label "$label" -teardown)

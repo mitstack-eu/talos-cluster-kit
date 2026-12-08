@@ -44,7 +44,7 @@ type storedReport struct {
 	Body       json.RawMessage `json:"body"`
 }
 
-// standIn answers the calls a scratch cluster makes to the platform: it enrols the run's subscription, keeps its node
+// standIn answers the calls a scratch cluster makes to the platform: it enrols the run's subscription once, keeps its node
 // reports for the run alone to read back, takes Argo CD's verdicts and refuses every lease.
 type standIn struct {
 	subscription string
@@ -52,7 +52,7 @@ type standIn struct {
 	logf         func(format string, args ...any)
 	now          func() time.Time
 	mux          *http.ServeMux
-	// keep holds each report token the stand-in mints where its next start reads it back; nil keeps none.
+	// keep holds the report token the stand-in mints where its next start reads it back; nil keeps none.
 	keep func(token string) error
 
 	mu           sync.Mutex

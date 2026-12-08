@@ -899,17 +899,19 @@ A block reads the size from its request with the operator module's
 
 ### How a cluster that never enrolled takes a new release
 
-This section builds on the one above it, which says what the plane, its
-nodes, gateways, builder and snapshot are. Each time the platform calls a
-block's verb, the block asks `Plane.NextStep` for the one change still
-missing and makes it, as that section's call order shows. An Update is the
+This section builds on
+[How a block drives the Cloud control plane](#how-a-block-drives-the-cloud-control-plane),
+which says what the plane, its nodes, gateways, builder and snapshot are.
+Each time the platform calls a block's verb, the block asks
+`Plane.NextStep` for the one change still missing and makes it, as that
+section's call order shows. An Update is the
 verb call that moves a cluster to the kit version the block now carries, and
 it may also name nodes or Cloud workers to replace. A Retry runs the same
 calls again after one failed.
 
 A node report is what a cluster says about itself: which nodes are Ready,
-which images they run, and what each gateway serves. A Job inside the cluster
-sends one to the platform every five minutes, and the platform keeps them.
+which images they run, and what each gateway serves. A CronJob inside the
+cluster sends one to the platform every five minutes, and the platform keeps them.
 Before the first one, the cluster enrols. Each install hands the cluster a
 one-time enrolment token, and the cluster's `mitstack-enrolment` Job spends
 it with the platform, which records the time.
@@ -933,8 +935,8 @@ now, in these steps:
 
 1. The builder, the cluster's snapshot and each node carry the label
    `mitstack.dev/image-release`, the release the image was built from. Its
-   value is the SHA-256 of the release's digest in lowercase base32, since a
-   Hetzner label value holds no colon.
+   value is the release's digest hashed with SHA-256 and the hash written in
+   lowercase base32, since a Hetzner label value holds no colon.
 2. `NextStep` runs `reinstallStep` before any of its other steps, and before
    an Update records what it asks for, since that record would refuse first.
    `reinstallStep` starts a rebuild only when every condition in the table
@@ -959,7 +961,7 @@ now, in these steps:
    a named node's etcd member, and a new node takes the old node's name. The
    last call takes the `mitstack.dev/reinstall` label off the network.
 6. If the platform holds a report or an enrolment at that check, or the block
-   does not pass either reader, the plane takes the `mitstack.dev/reinstall`
+   lacks one of the two readers, the plane takes the `mitstack.dev/reinstall`
    label off at once, keeps the servers left and says so in an event.
 7. With no gateway and no node, the install deletes the builders and the
    earlier snapshots and installs from this release. That mints new keys, a
@@ -975,7 +977,7 @@ The plane builds a cluster again only when all of these hold:
 | The block passes both readers. `Plane.ReadReport` answers the newest node report the platform holds, and `Plane.ReadEnrolment` answers whether the platform recorded an enrolment | A block without both cannot tell a cluster that never enrolled |
 | The cluster does not host the platform itself. The shared `operator/robotcluster` wiring passes no `ReadEnrolment` for a cluster that does | A rebuild would lose the platform's own state, which only that cluster holds |
 | Every worker is a Hetzner Cloud server, so `Plane.WorkerAddresses`, the addresses of dedicated servers joined as workers, is empty | An install on such a plane installs that dedicated server again too |
-| The newest node is older than `EnrolmentGrace`, two hours and fifteen minutes | The admin credentials an install issues last two hours, and three report intervals of five minutes cover a late first report |
+| The newest node is at least `EnrolmentGrace` old, two hours and fifteen minutes | The admin credentials an install issues last two hours, and three report intervals of five minutes cover a late first report |
 | A node carries another release's label, or none | A node built from this release would be built again identically, so the plane never repeats a rebuild for one release |
 | The platform holds no report and no enrolment for the cluster | The platform keeps the two records apart, so one lost record alone never deletes a cluster. A failed read fails the call. So does an answer whose `reports` or `enrolledAt` field is missing, or a report with no `receivedAt` |
 

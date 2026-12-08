@@ -83,7 +83,7 @@ func renderedReleaseMark() (string, error) {
 }
 
 // neverEnrolledOnAnotherRelease returns the release mark the plane builds its cluster again from and why, or "" when
-// it does not. The platform is read last, since each read is a request.
+// it does not, reading the platform last since each read is a request.
 func (p Plane) neverEnrolledOnAnotherRelease(ctx context.Context, st State) (string, string, error) {
 	nodes := st.Servers[RoleNode]
 	if p.ReadReport == nil || p.ReadEnrolment == nil || len(p.WorkerAddresses) > 0 || len(nodes) == 0 {

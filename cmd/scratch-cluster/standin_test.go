@@ -1,0 +1,198 @@
+// The run's stand-in answers the cluster's calls to the platform, logs each, and hands the node reports back to the run.
+package main
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mitstack-eu/block-kit/helpers/events"
+	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+var (
+	runAddress   = netip.MustParseAddr("198.51.100.7")
+	otherAddress = netip.MustParseAddr("203.0.113.9")
+)
+
+type loggedStandIn struct {
+	*standIn
+	lines []string
+}
+
+func newLoggedStandIn() *loggedStandIn {
+	l := &loggedStandIn{}
+	l.standIn = newStandIn("sub_mit7286", runAddress, func(format string, args ...any) {
+		l.lines = append(l.lines, fmt.Sprintf(format, args...))
+	})
+	return l
+}
+
+func (l *loggedStandIn) call(method, path, body string, from netip.Addr) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.RemoteAddr = netip.AddrPortFrom(from, 41000).String()
+	req.Header.Set("Authorization", "Bearer node-secret-token")
+	rec := httptest.NewRecorder()
+	l.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestStandIn_EnrolsTheRunsSubscriptionWithEveryTokenTheEnrolmentJobKeeps(t *testing.T) {
+	s := newLoggedStandIn()
+
+	rec := s.call(http.MethodPost, "/v1/cluster-enrolments", `{"subscriptionId":"sub_mit7286"}`, otherAddress)
+
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var answer map[string]string
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &answer))
+	for _, field := range []string{"reportToken", "notificationToken", "repositoryToken"} {
+		assert.NotEmpty(t, answer[field], "the enrolment answers a %s", field)
+	}
+	assert.NotEqual(t, answer["reportToken"], answer["notificationToken"])
+}
+
+func TestStandIn_RefusesToEnrolAnotherSubscription(t *testing.T) {
+	s := newLoggedStandIn()
+
+	rec := s.call(http.MethodPost, "/v1/cluster-enrolments", `{"subscriptionId":"sub_other"}`, otherAddress)
+
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Contains(t, rec.Body.String(), "sub_mit7286", "the refusal names the subscription the stand-in serves")
+}
+
+func TestStandIn_TakesEachReportAndHandsTheNewestFiftyBackToTheRunAlone(t *testing.T) {
+	s := newLoggedStandIn()
+	received := time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return received }
+
+	for i := range 51 {
+		rec := s.call(http.MethodPost, "/v1/cluster-reports", fmt.Sprintf(`{"n":%d}`, i), otherAddress)
+		require.Equal(t, http.StatusAccepted, rec.Code, "report %d", i)
+	}
+	refused := s.call(http.MethodGet, "/v1/subscriptions/sub_mit7286/node-reports", "", otherAddress)
+	read := s.call(http.MethodGet, "/v1/subscriptions/sub_mit7286/node-reports", "", runAddress)
+
+	assert.Equal(t, http.StatusForbidden, refused.Code, "an address other than the run's reads no report")
+	require.Equal(t, http.StatusOK, read.Code, read.Body.String())
+	var listed struct {
+		Reports []struct {
+			ReceivedAt time.Time       `json:"receivedAt"`
+			Body       json.RawMessage `json:"body"`
+		} `json:"reports"`
+	}
+	require.NoError(t, json.Unmarshal(read.Body.Bytes(), &listed))
+	require.Len(t, listed.Reports, 50, "the platform keeps 50 reports")
+	assert.JSONEq(t, `{"n":1}`, string(listed.Reports[0].Body), "the oldest report kept")
+	assert.JSONEq(t, `{"n":50}`, string(listed.Reports[49].Body), "the newest report")
+	assert.Equal(t, received, listed.Reports[49].ReceivedAt)
+}
+
+func TestStandIn_RefusesAReportThatIsNoJSON(t *testing.T) {
+	s := newLoggedStandIn()
+
+	rec := s.call(http.MethodPost, "/v1/cluster-reports", "not json", otherAddress)
+
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+func TestStandIn_RefusesEveryLeaseSoTheBucketKeyStaysUnproven(t *testing.T) {
+	s := newLoggedStandIn()
+
+	rec := s.call(http.MethodPost, "/v1/cluster-leases", `{"resource":"harbor-bucket","want":{}}`, otherAddress)
+
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	var answer struct {
+		Error string `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &answer))
+	assert.Contains(t, answer.Error, "stand-in", "the refusal says no platform answered")
+}
+
+func TestStandIn_TakesArgoCDsVerdictsAndTheOperatorsEvents(t *testing.T) {
+	s := newLoggedStandIn()
+
+	for _, path := range []string{"/v1/gitops-notifications", robotcluster.OperatorEventsPath} {
+		rec := s.call(http.MethodPost, path, `{}`, otherAddress)
+
+		assert.Equal(t, http.StatusOK, rec.Code, path)
+	}
+}
+
+func TestStandIn_AnswersAnyOtherPathNotFound(t *testing.T) {
+	s := newLoggedStandIn()
+
+	rec := s.call(http.MethodGet, "/wp-login.php", "", otherAddress)
+
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
+
+func TestStandIn_LogsEachCallWithItsAnswerAndNeverItsToken(t *testing.T) {
+	s := newLoggedStandIn()
+
+	s.call(http.MethodPost, "/v1/cluster-enrolments", `{"subscriptionId":"sub_mit7286"}`, otherAddress)
+	s.call(http.MethodPost, "/v1/cluster-leases", `{}`, otherAddress)
+
+	require.Len(t, s.lines, 2, "one line per call")
+	assert.Contains(t, s.lines[0], "POST /v1/cluster-enrolments from 203.0.113.9 answered 200")
+	assert.Contains(t, s.lines[1], "POST /v1/cluster-leases from 203.0.113.9 answered 403")
+	for _, line := range s.lines {
+		assert.NotContains(t, line, "node-secret-token", "the log holds no bearer token")
+	}
+}
+
+func selfSigned(t *testing.T, notAfter time.Time) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "stand-in"},
+		NotBefore: notAfter.Add(-160 * time.Hour), NotAfter: notAfter}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+func TestCertificateLasts_ReusesACertificateOnlyWhileItOutlastsTheRun(t *testing.T) {
+	now := time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)
+
+	assert.True(t, certificateLasts(selfSigned(t, now.Add(48*time.Hour)), now), "two days left")
+	assert.False(t, certificateLasts(selfSigned(t, now.Add(time.Hour)), now), "an hour left")
+	assert.False(t, certificateLasts(nil, now), "no certificate kept")
+	assert.False(t, certificateLasts([]byte("not pem"), now), "a file that holds no certificate")
+}
+
+func TestPlatformMentions_CountsEachKindThatNamesTheAddress(t *testing.T) {
+	pods := fmt.Sprintf(`{"items":[{"env":"%s/v1/cluster-reports"},{"env":"%[1]s"}]}`, robotcluster.PlatformURL)
+	lists := map[string][]byte{"pods": []byte(pods), "cronjobs": []byte(`{"items":[{"env":"https://198.51.100.7"}]}`)}
+
+	assert.Equal(t, map[string]int{"pods": 2, "cronjobs": 0}, platformMentions(robotcluster.PlatformURL, lists))
+}
+
+func TestScratchConfig_HandsTheKitTheStandInAsItsPlatformAndReadsTheReportsFromIt(t *testing.T) {
+	in := scratchInputs(false)
+	in.platform = "https://198.51.100.20"
+
+	cfg := scratchConfig(in, testToolsImage)
+	env, ok := events.EnvelopeFrom(scratchContext(context.Background(), in))
+
+	assert.Equal(t, "https://198.51.100.20", cfg.PlatformURL, "the cluster's nodes call the stand-in")
+	assert.Nil(t, cfg.NodeReports, "the kit reads the node reports from the platform the request's callback names")
+	require.True(t, ok, "the run's calls carry an events callback")
+	require.NotNil(t, env.Callback)
+	assert.Equal(t, "https://198.51.100.20"+robotcluster.OperatorEventsPath, env.Callback.URL, "the callback names the stand-in")
+	assert.Equal(t, "sub_mit7286", env.SubscriptionID)
+}

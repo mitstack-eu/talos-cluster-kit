@@ -135,34 +135,32 @@ func TestRunLabel_NamesHarborsBucketAfterTheRun(t *testing.T) {
 	assert.False(t, label.ownsBucket("mitstack-backups"), "the run owns no bucket outside its name")
 }
 
-func TestRefuseForeignRepositories_RefusesAnOwnerHoldingARepositoryNoScratchRunMade(t *testing.T) {
-	repos := []repository{
-		{Name: "mit7347-cluster", Topics: []string{"mitstack-scratch-cluster", "mitstack-sub-mit7347"}},
-		{Name: "platform", Topics: []string{"go"}},
-		{Name: "docs"},
+func TestRefuseTakenRepository_RefusesAnOwnerWhoseRepositoryOfTheRunsNameLacksTheRunsMark(t *testing.T) {
+	for _, topics := range [][]string{nil, {"go"}, {"mitstack-scratch-cluster", "mitstack-sub-mit7347"}} {
+		repos := []repository{{Name: "platform"}, {Name: "mit7286-cluster", Topics: topics}}
+
+		err := refuseTakenRepository(label, repos)
+
+		require.Error(t, err, "a repository named mit7286-cluster with the topics %v", topics)
+		assert.Contains(t, err.Error(), "mit7286-cluster", "the refusal names the repository")
+		assert.Contains(t, err.Error(), keyGitHubOwner, "the refusal names the key that chose the owner")
 	}
-
-	err := refuseForeignRepositories(repos)
-
-	require.Error(t, err, "an owner holding repositories no scratch run made")
-	assert.Contains(t, err.Error(), "platform", "the refusal names each foreign repository")
-	assert.Contains(t, err.Error(), "docs", "the refusal names each foreign repository")
-	assert.NotContains(t, err.Error(), "mit7347-cluster", "the refusal leaves out another run's repository")
-	assert.Contains(t, err.Error(), keyGitHubOwner, "the refusal names the key that chose the owner")
 }
 
-func TestRefuseForeignRepositories_TakesAnOwnerHoldingOnlyScratchRepositories(t *testing.T) {
+func TestRefuseTakenRepository_TakesAnOwnerHoldingOtherRepositoriesOrTheRunsOwn(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		repos []repository
 	}{
 		{"an empty organisation", nil},
+		{"an organisation's own repositories", []repository{{Name: "platform", Topics: []string{"go"}}, {Name: "docs"}}},
 		{"another run's repository", []repository{{Name: "mit7347-cluster", Topics: []string{"mitstack-scratch-cluster", "mitstack-sub-mit7347"}}}},
+		{"the run's own repository from an earlier run", []repository{{Name: "mit7286-cluster", Topics: []string{"mitstack-scratch-cluster", "mitstack-sub-mit7286"}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := refuseForeignRepositories(tc.repos)
+			err := refuseTakenRepository(label, tc.repos)
 
-			assert.NoError(t, err, "refuseForeignRepositories(%v)", tc.repos)
+			assert.NoError(t, err, "refuseTakenRepository(%v)", tc.repos)
 		})
 	}
 }

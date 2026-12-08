@@ -90,6 +90,17 @@ jobs:
         working-directory: operator/robotcluster
         run: go test -race -timeout 25m ./...
 
+      # The scratch cluster command is a module of its own, which the root's ./... never reaches.
+      - name: go vet the scratch cluster command
+        if: ${{ !cancelled() }}
+        working-directory: cmd/scratch-cluster
+        run: go vet ./...
+
+      - name: go test the scratch cluster command
+        if: ${{ !cancelled() }}
+        working-directory: cmd/scratch-cluster
+        run: go test -race ./...
+
       # It pulls trust-manager from quay.io into the gateway's registry image through Docker, so it runs here alone.
       - name: mirror check
         if: ${{ !cancelled() }}

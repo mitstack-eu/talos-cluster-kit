@@ -1,0 +1,326 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"math/big"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/ProtonMail/go-crypto/openpgp"
+	"github.com/ProtonMail/go-crypto/openpgp/armor"
+	"github.com/mitstack-eu/block-kit/contract"
+	"github.com/mitstack-eu/block-kit/handler"
+	"github.com/mitstack-eu/block-kit/helpers/callhold"
+	"github.com/mitstack-eu/block-kit/observe"
+	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
+	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
+	"github.com/siderolabs/talos/pkg/machinery/config/generate/secrets"
+	"go.yaml.in/yaml/v4"
+)
+
+const (
+	scalewayRegion    = "fr-par"
+	scalewayEndpoint  = "https://s3.fr-par.scw.cloud"
+	harborRequirement = "harbor-bucket"
+	// The Cloud pool is the smallest a Cloud-only cluster runs: one worker its apps run on.
+	poolServerType = "cpx32"
+	poolLocation   = "fsn1"
+
+	adminCertificateLifetime = 8 * time.Hour
+	firstAsk                 = 15 * time.Second
+	longestAsk               = 2 * time.Minute
+	ensureDeadline           = 90 * time.Minute
+)
+
+// scratchConfig is a Cloud-only operator under the scratch block id, reading no node report, since nodes report to the
+// platform, which knows no scratch subscription.
+func scratchConfig(in inputs, toolsImage string) robotcluster.Config {
+	cfg := robotcluster.Config{
+		Block:    scratchBlock,
+		Boundary: "mitstack-scratch-cluster-boundary",
+		InstallWorker: func(context.Context, robotcluster.WorkerInstall) error {
+			return errors.New("a Cloud-only scratch cluster installs no dedicated server")
+		},
+		DeclaredSize:            1,
+		DedicatedServerOptional: true,
+		ToolsImage:              func() string { return toolsImage },
+		NodeReports: func(context.Context, contract.Desired, string) ([]observe.NodeReport, error) {
+			return nil, nil
+		},
+		MintSecrets: func(now time.Time) (*nodeconfig.Secrets, error) { return keptSecrets(in.label, now) },
+		EmitProgress: func(_ context.Context, detail string) error {
+			say("%s", detail)
+			return nil
+		},
+	}
+	if in.harbor {
+		cfg.Harbor = func(contract.Desired) (*robotcluster.HarborRequest, error) {
+			return &robotcluster.HarborRequest{Host: "harbor." + string(in.label) + ".scratch.invalid", Requirement: harborRequirement}, nil
+		}
+	}
+	return cfg
+}
+
+// scratchRequest is the request the platform would send for the run's subscription, with Harbor's bucket bound to the
+// one the run asks Scaleway for, whether or not Scaleway made it.
+func scratchRequest(in inputs, recipient []byte, own map[string]string) contract.Desired {
+	d := contract.Desired{
+		Identity: contract.Identity{SubscriptionID: in.label.subscription(), BlockID: scratchBlock},
+		Params: map[string]string{
+			"appName": string(in.label), "controlPlaneSize": "1",
+			"cloudPoolServerTypes": poolServerType, "cloudPoolLocations": poolLocation,
+			"cloudPoolMin": "1", "cloudPoolMax": "1", "cloudPoolIdleMinutes": "15",
+			robotcluster.ParamHostsPlatform: "true", robotcluster.ParamRecipient: string(recipient),
+		},
+		Secrets: map[string]map[string]string{
+			"hetzner": {"api_token": in.hetznerToken},
+			"github":  {"token": in.githubToken, "owner": in.githubOwner},
+		},
+		OwnSecrets: own,
+	}
+	if in.harbor {
+		d.Params["harbor"] = "true"
+		d.Bindings = map[string]map[string]string{harborRequirement: {
+			"bucket": in.label.harborBucket(), "bucketRegion": scalewayRegion, "bucketEndpoint": scalewayEndpoint}}
+	}
+	return d
+}
+
+// buildCluster calls the kit's Ensure until the cluster stands, then runs the component's checks through a tunnel.
+func buildCluster(ctx context.Context, in inputs) error {
+	dir := stateDir(in.label)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	recipient, err := keptRecipient(dir)
+	if err != nil {
+		return err
+	}
+	ownFile := filepath.Join(dir, "own-secrets.json")
+	own, err := readJSON[map[string]string](ownFile)
+	if err != nil {
+		return err
+	}
+	cluster := robotcluster.New(scratchConfig(in, in.toolsImage))
+	deadline := time.Now().Add(ensureDeadline)
+	for asked := 0; ; asked++ {
+		d := scratchRequest(in, recipient, own)
+		kept, err := cluster.EnsureOwning(ctx, d)
+		if len(kept) > 0 {
+			own = kept
+			if err := writeJSON(ownFile, own); err != nil {
+				return err
+			}
+		}
+		var waiting *handler.Waiting
+		if err != nil && !errors.As(err, &waiting) {
+			return fmt.Errorf("the kit's Ensure: %w", err)
+		}
+		if err == nil {
+			obs, err := cluster.Observe(ctx, scratchRequest(in, recipient, own))
+			if err != nil {
+				return fmt.Errorf("the kit's Observe: %w", err)
+			}
+			if obs.State == contract.Present {
+				say("the cluster stands: %s", obs.StatusDetail)
+				break
+			}
+			say("the cluster reads %s: %s", obs.State, obs.StatusDetail)
+		} else {
+			say("waiting: %v", err)
+		}
+		if time.Now().After(deadline) {
+			say("the cluster did not read present within %s; the checks run on what stands", ensureDeadline)
+			break
+		}
+		if err := askAgain(ctx, err, asked); err != nil {
+			return err
+		}
+	}
+	access, err := openAccess(ctx, in)
+	if err != nil {
+		return err
+	}
+	defer access.close()
+	if in.harbor {
+		return checkHarbor(ctx, in, access)
+	}
+	return checkApplications(ctx, access)
+}
+
+// askAgain waits as the engine does between two asks of a pending verb: until the wait's LookAgainAt when it names
+// one, else on a schedule that doubles, since each ask spends calls of the scratch account's rate limit.
+func askAgain(ctx context.Context, err error, asked int) error {
+	wait := callhold.Grow(firstAsk, longestAsk, asked)
+	var waiting *handler.Waiting
+	if errors.As(err, &waiting) && !waiting.LookAgainAt.IsZero() {
+		wait = time.Until(waiting.LookAgainAt)
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+// keptSecrets mints the cluster's keys once and keeps them, so the run can sign its own admin kubeconfig.
+func keptSecrets(label runLabel, now time.Time) (*nodeconfig.Secrets, error) {
+	file := filepath.Join(stateDir(label), "talos-secrets.yaml")
+	if data, err := os.ReadFile(file); err == nil {
+		return nodeconfig.ParseSecrets(data)
+	}
+	minted, err := nodeconfig.NewSecrets(now)
+	if err != nil {
+		return nil, err
+	}
+	data, err := minted.Bytes()
+	if err != nil {
+		return nil, err
+	}
+	return minted, os.WriteFile(file, data, 0o600)
+}
+
+// keptRecipient is the public half of a PGP key the run keeps, which the cluster encrypts its recovery files to.
+func keptRecipient(dir string) ([]byte, error) {
+	public := filepath.Join(dir, "recipient.asc")
+	if data, err := os.ReadFile(public); err == nil {
+		return data, nil
+	}
+	entity, err := openpgp.NewEntity("scratch-cluster", "", "scratch-cluster@scratch.invalid", nil)
+	if err != nil {
+		return nil, err
+	}
+	var private, pub bytes.Buffer
+	for _, out := range []struct {
+		buf       *bytes.Buffer
+		blockType string
+		write     func(*bytes.Buffer) error
+	}{
+		{&private, openpgp.PrivateKeyType, func(w *bytes.Buffer) error { return entity.SerializePrivate(w, nil) }},
+		{&pub, openpgp.PublicKeyType, func(w *bytes.Buffer) error { return entity.Serialize(w) }},
+	} {
+		w, err := armor.Encode(out.buf, out.blockType, nil)
+		if err != nil {
+			return nil, err
+		}
+		if err := out.write(out.buf); err != nil {
+			return nil, err
+		}
+		if err := w.Close(); err != nil {
+			return nil, err
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "recovery-key.asc"), private.Bytes(), 0o600); err != nil {
+		return nil, err
+	}
+	return pub.Bytes(), os.WriteFile(public, pub.Bytes(), 0o600)
+}
+
+// adminKubeconfig signs a short-lived system:masters certificate with the cluster's Kubernetes CA, for server reached
+// through the tunnel and checked under serverName.
+func adminKubeconfig(bundle []byte, server, serverName string, now time.Time) ([]byte, error) {
+	var b secrets.Bundle
+	if err := yaml.Unmarshal(bundle, &b); err != nil {
+		return nil, fmt.Errorf("reading the cluster's secrets: %w", err)
+	}
+	if b.Certs == nil || b.Certs.K8s == nil || len(b.Certs.K8s.Crt) == 0 {
+		return nil, errors.New("the cluster's secrets hold no Kubernetes CA")
+	}
+	caBlock, _ := pem.Decode(b.Certs.K8s.Crt)
+	keyBlock, _ := pem.Decode(b.Certs.K8s.Key)
+	if caBlock == nil || keyBlock == nil {
+		return nil, errors.New("the Kubernetes CA is no PEM certificate and key")
+	}
+	ca, err := x509.ParseCertificate(caBlock.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	caKey, err := parsePrivateKey(keyBlock.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
+	if err != nil {
+		return nil, err
+	}
+	template := &x509.Certificate{
+		SerialNumber: serial,
+		Subject:      pkix.Name{CommonName: "scratch-cluster-admin", Organization: []string{"system:masters"}},
+		NotBefore:    now.Add(-time.Minute),
+		NotAfter:     now.Add(adminCertificateLifetime),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, ca, key.Public(), caKey)
+	if err != nil {
+		return nil, err
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return nil, err
+	}
+	const name = "scratch-cluster"
+	return json.Marshal(map[string]any{
+		"apiVersion": "v1", "kind": "Config", "current-context": name,
+		"clusters": []any{map[string]any{"name": name, "cluster": map[string]any{
+			"server": server, "tls-server-name": serverName, "certificate-authority-data": b.Certs.K8s.Crt}}},
+		"users": []any{map[string]any{"name": name, "user": map[string]any{
+			"client-certificate-data": pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+			"client-key-data":         pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})}}},
+		"contexts": []any{map[string]any{"name": name, "context": map[string]any{"cluster": name, "user": name}}},
+	})
+}
+
+func parsePrivateKey(der []byte) (crypto.Signer, error) {
+	if key, err := x509.ParsePKCS8PrivateKey(der); err == nil {
+		if signer, ok := key.(crypto.Signer); ok {
+			return signer, nil
+		}
+	}
+	if key, err := x509.ParseECPrivateKey(der); err == nil {
+		return key, nil
+	}
+	if key, err := x509.ParsePKCS1PrivateKey(der); err == nil {
+		return key, nil
+	}
+	return nil, errors.New("the Kubernetes CA's key is no PKCS#8, EC or PKCS#1 key")
+}
+
+func readJSON[T any](file string) (T, error) {
+	var v T
+	data, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return v, nil
+	}
+	if err != nil {
+		return v, err
+	}
+	return v, json.Unmarshal(data, &v)
+}
+
+func writeJSON(file string, v any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(file, data, 0o600)
+}

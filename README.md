@@ -8651,6 +8651,92 @@ go test -race ./...
 go test ./nodeconfig/ ./gateway/ -update
 ```
 
+### How you prove a component change on a scratch cluster
+
+A change that adds or changes a component is proven on a real cluster before a
+release carries it. The command `cmd/scratch-cluster` builds that cluster from
+a kit commit you name, runs the component's own checks, and deletes everything
+it made when you ask. The cluster runs on Hetzner Cloud alone, with one
+control-plane node and one worker, in the Hetzner scratch account kept for
+testing apart from mitstack's own. It hosts the platform, so OpenBao's setup
+runs on it. Its repository lives in a test GitHub organisation that holds
+nothing but scratch runs.
+
+The command reads six keys from the environment and refuses to start, naming
+each one missing, before it makes anything. It never prints a key's value.
+
+| Key | What it holds |
+|---|---|
+| `HCLOUD_SCRATCH_TOKEN` | The API token of the Hetzner scratch project |
+| `GITHUB_SCRATCH_OWNER` | The test organisation the cluster's repository is made in |
+| `GITHUB_SCRATCH_TOKEN` | A token of that organisation, with the scopes `repo`, `delete_repo`, `write:packages`, `delete:packages` and `read:org` |
+| `SCW_SCRATCH_ACCESS_KEY` | The access key of the Scaleway scratch project |
+| `SCW_SCRATCH_SECRET_KEY` | Its secret key |
+| `SCW_SCRATCH_ORGANIZATION_ID` | Its organisation |
+
+The owner issues all six, so ask the owner when your `.env` lacks one. Before it
+writes anything, the command reads the organisation's repositories. It refuses
+an organisation holding a repository no scratch run made, so a key pointing at
+a real organisation stops the run there.
+
+A gateway serves the tools image only at the digest the kit's render names, so
+a named commit needs a tools image of its own. The command builds it from that
+commit's `tools/Dockerfile` and pushes it to the organisation's
+`talos-cluster-kit-tools` package. The nodes pull it with no login, so the
+package must be public. The first run stops and says so while it is private;
+make it public in the organisation's package settings and run again.
+
+Work from the kit's root in a bash shell that has `docker` with `buildx`,
+`ssh` and `curl`. `WORKSPACE` is a mitstack workspace checkout, whose `.env`
+holds the keys. `label` names your run, in lowercase letters, digits and
+dashes, and every resource the run makes carries it, so pick one no other
+session uses. Then run the command on the commit you change, with the
+component you prove switched on:
+
+```bash
+. "$WORKSPACE/scripts/lib-dotenv.sh"
+dotenv_load HCLOUD_SCRATCH_TOKEN GITHUB_SCRATCH_OWNER GITHUB_SCRATCH_TOKEN \
+  SCW_SCRATCH_ACCESS_KEY SCW_SCRATCH_SECRET_KEY SCW_SCRATCH_ORGANIZATION_ID > /dev/null
+(cd cmd/scratch-cluster && go run . -label "$label" -commit "$(git rev-parse HEAD)" -harbor)
+```
+
+A rerun with the same label on a newer commit moves the same checkout and
+cluster to that commit. The run keeps the cluster's keys, the admin kubeconfig
+and the recovery key OpenBao's files are encrypted to in
+`~/.cache/scratch-cluster/<label>/`, readable by you alone. The cluster's API
+answers on its private network alone, so the run reaches it through a jump
+host on that network, over an SSH tunnel to `127.0.0.1:16443`. The jump host's
+firewall admits SSH from the address `MITSTACK_EGRESS_IPV4` names when it is
+set, and from anywhere otherwise, with key login alone.
+
+A component that ships no check of its own is judged by Argo CD: the run
+prints each Application and fails unless Argo CD reads every one Synced and
+Healthy.
+
+With `-harbor`, the run judges Harbor's three setup Jobs before any storage
+step. The key Job `mitstack-harbor-bucket-key-sync` is a Sync hook at wave -1,
+and `mitstack-harbor-pull-account-sync` and `mitstack-harbor-library` run after
+the sync. The run reads each Job from the cluster repository and its start time
+from the cluster. It fails, naming each Job missing from either or out of
+order, before it goes on. It then asks Scaleway for the bucket
+`<label>-harbor` and prints Scaleway's answer word for word. It runs Harbor's
+check from its CronJob and prints the check's log whole. While Scaleway
+refuses the bucket, the key Job's lease of the bucket's key and the check's
+push stay unproven until a run whose bucket Scaleway makes.
+
+When you are done, delete everything the run made:
+
+```bash
+(cd cmd/scratch-cluster && go run . -label "$label" -teardown)
+```
+
+The teardown has the kit delete its cluster, then deletes what else carries
+the label: at Hetzner by the label `mitstack.dev/loop` and by the cluster's
+own labels, in GitHub the repository marked with the run's subscription and
+the tools image versions tagged with the label, and at Scaleway the bucket. It
+leaves every other run's resources alone. Its last lines read each provider by
+the label and print each count, which must be zero.
+
 ### How you prove Traefik's PROXY trust on real Hetzner resources
 
 A test's fake load balancer shows only what we believe Hetzner's does. This

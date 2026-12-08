@@ -1,0 +1,353 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/hetznercloud/hcloud-go/v2/hcloud"
+	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
+	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
+	"golang.org/x/crypto/ssh"
+)
+
+const (
+	accessServerType = "cx23"
+	accessImage      = "debian-12"
+	tunnelPort       = "16443"
+	tunnelReady      = "scratch-cluster-tunnel-ready"
+	// sshAttempts is how many times ssh tries the jump host, a second apart, while a new server starts its SSH.
+	sshAttempts = "120"
+)
+
+// access is the run's way into a cluster whose API answers on its private network alone: a jump host on that network,
+// an SSH tunnel through it, and an admin client over the tunnel.
+type access struct {
+	tunnel *exec.Cmd
+	kube   *http.Client
+	base   string
+}
+
+func (a *access) close() {
+	if a.tunnel != nil && a.tunnel.Process != nil {
+		_ = a.tunnel.Process.Kill()
+		_ = a.tunnel.Wait()
+	}
+}
+
+func hetzner(in inputs) *hcloud.Client { return hcloud.NewClient(hcloud.WithToken(in.hetznerToken)) }
+
+func clusterSelector(in inputs) string {
+	return controlplane.KeyBlock + "=" + scratchBlock + "," + controlplane.KeySubscription + "=" + in.label.subscription()
+}
+
+func loopSelector(in inputs) string { return loopLabel + "=" + string(in.label) }
+
+func accessName(in inputs) string { return string(in.label) + "-access" }
+
+// openAccess makes or reuses the jump host, opens the tunnel to the API load balancer, and writes the admin kubeconfig
+// beside the run's keys for a person to read the cluster with too.
+func openAccess(ctx context.Context, in inputs) (*access, error) {
+	hc := hetzner(in)
+	networks, err := hc.Network.AllWithOpts(ctx, hcloud.NetworkListOpts{ListOpts: hcloud.ListOpts{LabelSelector: clusterSelector(in)}})
+	if err != nil || len(networks) != 1 {
+		return nil, fmt.Errorf("finding the cluster's one network: %d found, %v", len(networks), err)
+	}
+	lbs, err := hc.LoadBalancer.AllWithOpts(ctx, hcloud.LoadBalancerListOpts{ListOpts: hcloud.ListOpts{
+		LabelSelector: clusterSelector(in) + "," + controlplane.KeyRole + "=" + string(controlplane.RoleAPI)}})
+	if err != nil || len(lbs) != 1 || len(lbs[0].PrivateNet) == 0 {
+		return nil, fmt.Errorf("finding the cluster's API load balancer on its network: %d found, %v", len(lbs), err)
+	}
+	apiAddress := lbs[0].PrivateNet[0].IP.String()
+	dir := stateDir(in.label)
+	keyFile := filepath.Join(dir, "access_ed25519")
+	public, err := keptSSHKey(keyFile)
+	if err != nil {
+		return nil, err
+	}
+	host, err := ensureJumpHost(ctx, hc, in, networks[0], public)
+	if err != nil {
+		return nil, err
+	}
+	bundle, err := os.ReadFile(filepath.Join(dir, "talos-secrets.yaml"))
+	if err != nil {
+		return nil, fmt.Errorf("reading the cluster's keys the run minted: %w", err)
+	}
+	config, err := adminKubeconfig(bundle, "https://127.0.0.1:"+tunnelPort, apiAddress, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "kubeconfig"), config, 0o600); err != nil {
+		return nil, err
+	}
+	kube, err := kubeClient(config)
+	if err != nil {
+		return nil, err
+	}
+	a := &access{kube: kube, base: "https://127.0.0.1:" + tunnelPort}
+	if err := a.openTunnel(ctx, keyFile, filepath.Join(dir, "known_hosts"), host, apiAddress); err != nil {
+		return nil, err
+	}
+	say("tunnel to the API at %s through %s; kubeconfig at %s", apiAddress, host, filepath.Join(dir, "kubeconfig"))
+	var version struct {
+		GitVersion string `json:"gitVersion"`
+	}
+	if err := a.get(ctx, "/version", &version); err != nil {
+		a.close()
+		return nil, fmt.Errorf("the cluster's API through the tunnel: %w", err)
+	}
+	say("the API answers, Kubernetes %s", version.GitVersion)
+	return a, nil
+}
+
+// openTunnel returns once ssh has its forward listening: ssh retries a jump host whose SSH is not up yet, and prints its
+// local command only after the forward is set up, exiting instead when the forward fails.
+func (a *access) openTunnel(ctx context.Context, keyFile, knownHosts, host, apiAddress string) error {
+	a.tunnel = exec.CommandContext(ctx, "ssh", "-N", "-i", keyFile, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+		"-o", "ExitOnForwardFailure=yes", "-o", "ConnectionAttempts="+sshAttempts, "-o", "StrictHostKeyChecking=accept-new",
+		"-o", "UserKnownHostsFile="+knownHosts, "-o", "PermitLocalCommand=yes", "-o", "LocalCommand=echo "+tunnelReady,
+		"-L", "127.0.0.1:"+tunnelPort+":"+apiAddress+":6443", "root@"+host)
+	a.tunnel.Stderr = os.Stderr
+	stdout, err := a.tunnel.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := a.tunnel.Start(); err != nil {
+		return err
+	}
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if strings.TrimSpace(line) != tunnelReady {
+		a.close()
+		return fmt.Errorf("ssh to the jump host %s ended before its forward stood: %v", host, err)
+	}
+	return nil
+}
+
+// ensureJumpHost makes the jump host once per label, its firewall admitting SSH alone, from the operator's address
+// when robotcluster.EgressEnv names it.
+func ensureJumpHost(ctx context.Context, hc *hcloud.Client, in inputs, network *hcloud.Network, public []byte) (string, error) {
+	labels := map[string]string{loopLabel: string(in.label)}
+	if server, _, err := hc.Server.GetByName(ctx, accessName(in)); err != nil || server != nil {
+		if err != nil {
+			return "", err
+		}
+		return server.PublicNet.IPv4.IP.String(), nil
+	}
+	key, _, err := hc.SSHKey.GetByName(ctx, accessName(in))
+	if err == nil && key == nil {
+		key, _, err = hc.SSHKey.Create(ctx, hcloud.SSHKeyCreateOpts{Name: accessName(in), PublicKey: string(public), Labels: labels})
+	}
+	if err != nil {
+		return "", fmt.Errorf("the jump host's SSH key: %w", err)
+	}
+	source := "0.0.0.0/0"
+	if egress := os.Getenv(robotcluster.EgressEnv); egress != "" {
+		source = egress + "/32"
+	}
+	_, admitted, err := net.ParseCIDR(source)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", robotcluster.EgressEnv, err)
+	}
+	firewall, _, err := hc.Firewall.GetByName(ctx, accessName(in))
+	if err == nil && firewall == nil {
+		var made hcloud.FirewallCreateResult
+		made, _, err = hc.Firewall.Create(ctx, hcloud.FirewallCreateOpts{Name: accessName(in), Labels: labels, Rules: []hcloud.FirewallRule{{
+			Direction: hcloud.FirewallRuleDirectionIn, Protocol: hcloud.FirewallRuleProtocolTCP, Port: hcloud.Ptr("22"),
+			SourceIPs: []net.IPNet{*admitted}}}})
+		firewall = made.Firewall
+	}
+	if err != nil {
+		return "", fmt.Errorf("the jump host's firewall: %w", err)
+	}
+	say("making the jump host %s, SSH admitted from %s", accessName(in), source)
+	made, _, err := hc.Server.Create(ctx, hcloud.ServerCreateOpts{
+		Name: accessName(in), ServerType: &hcloud.ServerType{Name: accessServerType}, Image: &hcloud.Image{Name: accessImage},
+		Location: &hcloud.Location{Name: poolLocation}, SSHKeys: []*hcloud.SSHKey{key}, Networks: []*hcloud.Network{network},
+		Firewalls: []*hcloud.ServerCreateFirewall{{Firewall: *firewall}}, Labels: labels,
+	})
+	if err != nil {
+		return "", fmt.Errorf("the jump host: %w", err)
+	}
+	if err := hc.Action.WaitFor(ctx, append([]*hcloud.Action{made.Action}, made.NextActions...)...); err != nil {
+		return "", fmt.Errorf("waiting for the jump host: %w", err)
+	}
+	return made.Server.PublicNet.IPv4.IP.String(), nil
+}
+
+func keptSSHKey(file string) ([]byte, error) {
+	if data, err := os.ReadFile(file + ".pub"); err == nil {
+		return data, nil
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	block, err := ssh.MarshalPrivateKey(priv, "scratch-cluster")
+	if err != nil {
+		return nil, err
+	}
+	sshPub, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		return nil, err
+	}
+	public := ssh.MarshalAuthorizedKey(sshPub)
+	if err := os.WriteFile(file, pem.EncodeToMemory(block), 0o600); err != nil {
+		return nil, err
+	}
+	return public, os.WriteFile(file+".pub", public, 0o600)
+}
+
+// kubeClient reads back the kubeconfig adminKubeconfig wrote, so the run and a person use the one credential.
+func kubeClient(config []byte) (*http.Client, error) {
+	var cfg struct {
+		Clusters []struct {
+			Cluster struct {
+				TLSServerName string `json:"tls-server-name"`
+				CA            []byte `json:"certificate-authority-data"`
+			} `json:"cluster"`
+		} `json:"clusters"`
+		Users []struct {
+			User struct {
+				Cert []byte `json:"client-certificate-data"`
+				Key  []byte `json:"client-key-data"`
+			} `json:"user"`
+		} `json:"users"`
+	}
+	if err := json.Unmarshal(config, &cfg); err != nil || len(cfg.Clusters) != 1 || len(cfg.Users) != 1 {
+		return nil, fmt.Errorf("reading the admin kubeconfig: %v", err)
+	}
+	pair, err := tls.X509KeyPair(cfg.Users[0].User.Cert, cfg.Users[0].User.Key)
+	if err != nil {
+		return nil, err
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(cfg.Clusters[0].Cluster.CA) {
+		return nil, errors.New("the kubeconfig's CA is no PEM certificate")
+	}
+	return &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{
+		RootCAs: roots, Certificates: []tls.Certificate{pair}, ServerName: cfg.Clusters[0].Cluster.TLSServerName, MinVersion: tls.VersionTLS12}}}, nil
+}
+
+func (a *access) do(ctx context.Context, method, path string, body any, into any) error {
+	var reader io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reader = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, a.base+path, reader)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := a.kube.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("%s %s answered %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(data)))
+	}
+	if s, ok := into.(*string); ok {
+		*s = string(data)
+		return nil
+	}
+	if into != nil {
+		return json.Unmarshal(data, into)
+	}
+	return nil
+}
+
+func (a *access) get(ctx context.Context, path string, into any) error {
+	return a.do(ctx, http.MethodGet, path, nil, into)
+}
+
+// watchJob returns once the Job has succeeded or failed, read from the API's watch of that Job.
+func (a *access) watchJob(ctx context.Context, namespace, name string, within time.Duration) error {
+	path := fmt.Sprintf("/apis/batch/v1/namespaces/%s/jobs?watch=true&fieldSelector=metadata.name%%3D%s&timeoutSeconds=%d",
+		namespace, url.QueryEscape(name), int(within.Seconds()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.base+path, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := (&http.Client{Transport: a.kube.Transport}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("watching the Job %s answered %d", name, resp.StatusCode)
+	}
+	events := json.NewDecoder(resp.Body)
+	for {
+		var event struct {
+			Object struct {
+				Status struct {
+					Succeeded, Failed int
+				} `json:"status"`
+			} `json:"object"`
+		}
+		if err := events.Decode(&event); err != nil {
+			return fmt.Errorf("the watch of the Job %s ended before the Job did: %w", name, err)
+		}
+		if event.Object.Status.Succeeded+event.Object.Status.Failed > 0 {
+			return nil
+		}
+	}
+}
+
+// checkApplications judges a component that ships no check by Argo CD reading each Application Synced and Healthy.
+func checkApplications(ctx context.Context, a *access) error {
+	var apps struct {
+		Items []struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+			Status struct {
+				Sync struct {
+					Status string `json:"status"`
+				} `json:"sync"`
+				Health struct {
+					Status string `json:"status"`
+				} `json:"health"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if err := a.get(ctx, "/apis/argoproj.io/v1alpha1/namespaces/argocd/applications", &apps); err != nil {
+		return err
+	}
+	var off []string
+	for _, app := range apps.Items {
+		say("Argo CD reads %s %s and %s", app.Metadata.Name, app.Status.Sync.Status, app.Status.Health.Status)
+		if app.Status.Sync.Status != "Synced" || app.Status.Health.Status != "Healthy" {
+			off = append(off, app.Metadata.Name)
+		}
+	}
+	if len(off) > 0 {
+		return fmt.Errorf("Argo CD reads these Applications other than Synced and Healthy: %s", strings.Join(off, ", "))
+	}
+	return nil
+}

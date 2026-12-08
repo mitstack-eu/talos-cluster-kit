@@ -8687,12 +8687,15 @@ shell, where an exported value wins over `.env`. `curl -4 https://ifconfig.me`
 prints your public IPv4 address.
 
 Before it writes anything, the command reads the organisation's repositories.
-The kit names the run's repository `<label>-cluster`. When the organisation
-already holds a repository of that name that lacks the run's mark, the command
-refuses, since the kit would write into it. The mark is the pair of topics
-`mitstack-scratch-cluster` and `mitstack-sub-<label>`. Every other repository
-in the organisation is left alone, and the teardown deletes only the
-repository carrying the run's mark.
+The kit names the run's repository `<label>-cluster`, where `<label>` is the
+run's name you choose below. When the organisation already holds a repository
+of that name that lacks the run's mark, the command refuses, since the kit
+would write into it. The mark is the pair of topics `mitstack-scratch-cluster`
+and `mitstack-sub-<label>`. Every other repository in the organisation is left
+alone, and the teardown deletes only the repository carrying the run's mark.
+The token's `delete_repo` and `delete:packages` scopes still reach every
+repository and package of the organisation, so an organisation that holds
+real work trusts the command's own filters alone.
 
 The nodes run the kit's tools image, the container holding the kit's own setup
 programs. The kit names that image by its digest, a hash of its exact content,
@@ -8734,27 +8737,50 @@ to a free local port. The jump host's firewall admits SSH from
 `MITSTACK_EGRESS_IPV4` alone, with key login alone.
 
 A cluster calls mitstack's platform in four places, and a scratch cluster must
-reach none of them at `https://api.mitstack.dev`. The four are the node
-report, the enrolment, Argo CD's webhook and Harbor's key Job. The run
-therefore starts a stand-in for the platform before it builds. The stand-in is
-a small server named `<label>-platform`, running this same command, and the
-kit's robot cluster takes its address as the platform the cluster calls. Its
-firewall admits SSH from `MITSTACK_EGRESS_IPV4` alone. It admits HTTP and
-HTTPS from anywhere, since Let's Encrypt checks the server on port 80 before
-it issues the server's certificate. The nodes call it on port 443.
+reach none of them at `https://api.mitstack.dev`:
 
-The stand-in answers three calls in the platform's place, and logs each call
-with its answer. It enrols the run's subscription with fresh tokens. It keeps
-the node reports, which the run reads back to see the nodes Ready. It refuses
-every key lease. What the platform itself answers to these three calls stays
-unproven by a scratch run. Harbor's key Job therefore never gets the bucket's
-key on a scratch run.
+- each node's report of its own state;
+- the enrolment, the cluster's first call, which hands it its tokens;
+- Argo CD's webhook, which tells the platform each deployment's outcome;
+- Harbor's key Job, which leases the storage bucket's key.
+
+The run therefore starts a stand-in for the platform before it builds. The
+stand-in is a small server named `<label>-platform`, running this same
+command. The run hands its address to the kit as the `PlatformURL` field of
+`robotcluster.Config`, in `operator/robotcluster/cluster.go`, and the cluster
+calls that address in all four places. The stand-in's firewall admits SSH from
+`MITSTACK_EGRESS_IPV4` alone. It admits HTTP and HTTPS from anywhere, since
+Let's Encrypt checks the server on port 80 before it issues the server's
+certificate. The nodes call it on port 443.
+
+The stand-in answers each call in the platform's place and logs each one with
+its answer:
+
+- It enrols the run's subscription with fresh tokens, and answers every
+  enrolment naming that subscription, where the platform answers only the
+  first.
+- It keeps a node report only under the report token its enrolment handed out,
+  and the run reads the reports back to see the nodes Ready. A caller who
+  enrols first can still send a report the run would read.
+- It takes Argo CD's webhook and keeps nothing from it.
+- It refuses every key lease, so Harbor's key Job never gets the bucket's key
+  on a scratch run.
+
+What the platform itself answers to the enrolment, the report and the lease
+stays unproven by a scratch run.
 
 Once the cluster stands, the run counts each mention of `api.mitstack.dev` in
 the cluster's workloads, Jobs and config maps, and fails unless every count is
 zero. The run ends by printing each distinct call the stand-in logged, with
-how often it came. A commit you name must carry the robot cluster's
-`PlatformURL` setting; the run does not compile against an older one.
+how often it came.
+
+The command builds against the kit of the commit you name, so that commit must
+have the `PlatformURL` field. `git grep -n 'PlatformURL string' <commit> --
+operator/robotcluster/cluster.go` prints the field when it does. With an
+older commit, the run stops on Go's `unknown field PlatformURL` error after it
+has pushed that commit's tools image and before it makes any server. That
+commit's cluster would call `api.mitstack.dev`. The teardown deletes the
+pushed image's tag.
 
 The run waits up to 90 minutes for the kit to report the cluster built. When
 it does not, the run still runs the checks, so their output shows which
@@ -8776,7 +8802,7 @@ reads their start from the cluster's Events instead. Kubernetes keeps Events
 for about an hour, so judge the Jobs on a run whose sync happened within that
 hour.
 
-The run then asks Scaleway for the bucket `<label>-harbor` and prints
+The run then asks Scaleway to create the bucket `<label>-harbor` and prints
 Scaleway's answer word for word. A refusal does not fail the run, which goes
 on without storage. It runs Harbor's check and prints the check's log whole,
 a failed check's included. Since the stand-in refuses the key lease, the

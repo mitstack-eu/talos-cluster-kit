@@ -901,8 +901,10 @@ A block reads the size from its request with the operator module's
 
 This section builds on
 [How a block drives the Cloud control plane](#how-a-block-drives-the-cloud-control-plane),
-which says what the plane, its nodes, gateways, builder and snapshot are.
-Each time the platform calls a block's verb, the block asks
+which says what the plane, its nodes, gateways, builder and snapshot are. A
+block is the program that keeps one cluster as its owner declared it, and the
+platform is the service that runs the block and keeps what the cluster
+reports. Each time the platform calls a block's verb, the block asks
 `Plane.NextStep` for the one change still missing and makes it, as that
 section's call order shows. An Update is the
 verb call that moves a cluster to the kit version the block now carries, and
@@ -944,38 +946,44 @@ now, in these steps:
    below holds. A rebuild replaces every server an Update would replace, so
    nothing the Update asked for is left undone.
 3. The rebuild's first step writes the label `mitstack.dev/reinstall` on the
-   network, its record that a rebuild is under way. The same step takes off
-   the network's labels for work begun on the earlier servers. Those are
-   records of the replacement of a node, of a failed gateway or of a Cloud
-   worker, the removal of a Cloud worker, the wait for a gateway gone from
-   its location, and an Update of the gateways. The step sends one event,
-   which names the newest node's creation time, the node built from another
-   release and, in words, the work it ends.
+   cluster's Hetzner network, its record that a rebuild is under way. The
+   same step takes off the network's labels for work begun on the earlier
+   servers. Those are records of the replacement of a node, of a failed
+   gateway or of a Cloud worker, the removal of a Cloud worker, the wait for a
+   gateway gone from its location, and an Update of the gateways. The step
+   sends one event, a message the block passes on to the platform, which
+   names the newest node's creation time, the node built from another release
+   and, in words, the work it ends.
 4. Each later call asks the platform again, through the plane's two readers
    `Plane.ReadReport` and `Plane.ReadEnrolment`, whether it holds a node
    report or an enrolment for the cluster. If it holds neither, the call
    deletes one server: the Cloud pool's workers, then the nodes, then the
-   gateways. `Plane.Guard` refuses any other removal of a server that would
-   leave too few of its kind serving, and it learns which are serving from
-   node reports. This cluster sent none, so these deletes skip it. They also
-   leave each node's etcd member registered, since the whole etcd cluster goes
-   with the nodes.
+   gateways. Before the plane deletes a node, gateway or Cloud worker in any
+   other step, it asks `Plane.Guard` whether the rest would still keep their
+   set at its minimum: a majority of the etcd members, or every gateway or
+   Cloud worker but the one removed. The plane learns which servers are serving from node
+   reports. This cluster sent none, so the rebuild's deletes do not ask
+   `Plane.Guard`. They also leave each node's etcd member registered, since
+   the whole etcd cluster goes with the nodes.
 5. Once no server is left, each later call deletes one etcd removal file from
-   the cluster repository, the Git repository the operator keeps for the
-   cluster. An etcd removal file is a Job manifest that removes a named node's
-   etcd member. A new node takes the old node's name, so a file left behind
-   would remove the new node's member. The last call takes the
-   `mitstack.dev/reinstall` label off the network.
+   the cluster repository, the Git repository whose files Argo CD applies to
+   the cluster. An etcd removal file is a Job manifest that removes a named
+   node's etcd member, and the plane writes one there when it replaces a node.
+   A new node takes the old node's name, so a file left behind would remove
+   the new node's member. The last call takes the `mitstack.dev/reinstall`
+   label off the network.
 6. If either reader finds a report or an enrolment at a later call, or the
-   block passes no reader, the plane takes the `mitstack.dev/reinstall` label
-   off at once, keeps the servers left and says so in an event.
+   block passed only one reader or none, the plane takes the
+   `mitstack.dev/reinstall` label off at once, keeps the servers left and
+   says so in an event.
 7. With no gateway and no node, the install deletes the builders and the
    earlier snapshots and installs from this release. That mints new keys, a
-   new certificate authority for the gateways and a new enrolment token. The
-   new first gateway starts etcd once, since a second start would found a
-   second etcd cluster beside the first. The network, the firewall and the
-   load balancers stay. The gateways are built again too, since the new nodes
-   trust only gateways signed by the new certificate authority.
+   new certificate authority for the gateways and a new enrolment token. Only
+   the first gateway the install builds, in `GatewayLocation`, carries the
+   step that starts etcd, and a gateway built later carries none, so etcd
+   starts once. The network, the firewall and the load balancers stay. The
+   gateways come from the new install as well, since the new nodes trust only
+   gateways signed by the new certificate authority.
 
 The plane builds a cluster again only when all of these hold:
 

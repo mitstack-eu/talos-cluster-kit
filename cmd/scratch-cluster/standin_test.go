@@ -15,6 +15,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -152,6 +154,46 @@ func TestStandIn_HandsEachMintedReportTokenToItsKeeperAndTakesAKeptOneAfterARest
 
 	assert.Equal(t, []string{minted}, kept, "the keeper holds the minted report token")
 	assert.Equal(t, http.StatusAccepted, rec.Code, "a restarted stand-in takes the cluster's kept token")
+}
+
+func TestStandIn_AnswersOnlyTheFirstEnrolmentAsThePlatformDoes(t *testing.T) {
+	s := newLoggedStandIn()
+	var kept []string
+	s.keep = func(token string) error { kept = append(kept, token); return nil }
+	minted := s.enrolled(t)
+
+	again := s.call(http.MethodPost, "/v1/cluster-enrolments", `{"subscriptionId":"sub_mit7286"}`, otherAddress)
+	restarted := newLoggedStandIn()
+	restarted.accept(kept...)
+	afterRestart := restarted.call(http.MethodPost, "/v1/cluster-enrolments", `{"subscriptionId":"sub_mit7286"}`, otherAddress)
+
+	assert.Equal(t, http.StatusConflict, again.Code, "a second enrolment mints no second token")
+	assert.Equal(t, http.StatusConflict, afterRestart.Code, "a restarted stand-in holding a kept token enrols no one")
+	assert.Equal(t, []string{minted}, kept, "one report token for the whole run")
+}
+
+func TestReportTokens_ReadsBackEachTokenItKept(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "report-tokens")
+	keep := keepReportToken(file)
+
+	none, err := readReportTokens(file)
+	require.NoError(t, err, "no file yet")
+	require.NoError(t, keep("first"))
+	require.NoError(t, keep("second"))
+	read, err := readReportTokens(file)
+
+	require.NoError(t, err)
+	assert.Empty(t, none)
+	assert.Equal(t, []string{"first", "second"}, read)
+	info, err := os.Stat(file)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "the tokens are readable by the stand-in alone")
+}
+
+func TestReportTokens_StopsOnAFileItCannotRead(t *testing.T) {
+	_, err := readReportTokens(t.TempDir())
+
+	assert.Error(t, err, "a directory where the token file belongs")
 }
 
 func TestStandIn_AnswersAnEnrolmentItCannotKeepWithAServerError(t *testing.T) {

@@ -66,6 +66,37 @@ func TestRunLabel_OwnsOnlyTheToolsImageTagsItPushed(t *testing.T) {
 	assert.False(t, label.ownsToolsTag("v0.208.0"), "the run owns no release tag")
 }
 
+func versionTagged(id int64, tags ...string) packageVersion {
+	var v packageVersion
+	v.ID = id
+	v.Metadata.Container.Tags = tags
+	return v
+}
+
+func TestToolsCleanup_DeletesOnlyTheRunsVersionsWhileAnotherRunHoldsOne(t *testing.T) {
+	versions := []packageVersion{versionTagged(1, "mit7286.bb5dd48190a0"), versionTagged(2, "mit-7347.bb5dd48190a0"),
+		versionTagged(3, "mit7286.0123456789ab")}
+
+	wholePackage, owned := toolsCleanup(label, versions)
+
+	assert.False(t, wholePackage, "the package holds another run's version")
+	assert.Equal(t, []packageVersion{versions[0], versions[2]}, owned, "the run's own versions")
+}
+
+func TestToolsCleanup_DeletesThePackageWhenEveryVersionIsTheRuns(t *testing.T) {
+	wholePackage, owned := toolsCleanup(label, []packageVersion{versionTagged(1, "mit7286.bb5dd48190a0")})
+
+	assert.True(t, wholePackage, "GitHub keeps a package's last version, so the run deletes the package")
+	assert.Len(t, owned, 1, "the run's own versions")
+}
+
+func TestToolsCleanup_LeavesAPackageWithNoVersionOfTheRun(t *testing.T) {
+	wholePackage, owned := toolsCleanup(label, []packageVersion{versionTagged(2, "mit-7347.bb5dd48190a0")})
+
+	assert.False(t, wholePackage, "a package with none of the run's versions")
+	assert.Empty(t, owned, "the run's own versions")
+}
+
 func TestRunLabel_NamesHarborsBucketAfterTheRun(t *testing.T) {
 	assert.Equal(t, "mit7286-harbor", label.harborBucket(), "the bucket the run asks Scaleway for")
 	assert.True(t, label.ownsBucket("mit7286-harbor"), "the run owns its bucket")

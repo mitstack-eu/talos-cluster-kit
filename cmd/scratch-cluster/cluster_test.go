@@ -19,7 +19,7 @@ const testToolsImage = "ghcr.io/scratch-owner/talos-cluster-kit-tools:mit7286.bb
 
 func scratchInputs(harbor bool) inputs {
 	return inputs{label: label, harbor: harbor, hetznerToken: "hetzner-token", githubOwner: "scratch-owner", githubToken: "github-token",
-		scaleway: scalewayKeys{access: "a", secret: "s", organization: "o"}}
+		scaleway: scalewayKeys{access: "a", secret: "s"}}
 }
 
 func TestScratchRequest_AsksForACloudOnlyClusterThatHostsThePlatformInTheTestOrganisation(t *testing.T) {

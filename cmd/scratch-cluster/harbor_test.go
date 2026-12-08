@@ -60,8 +60,10 @@ func TestJudgeSetupJobs_ReportsAJobInTheRepositoryThatNeverStarted(t *testing.T)
 	_, err := judgeSetupJobs(allInRepository(), started)
 
 	require.Error(t, err, "two PostSync Jobs never started")
-	assert.Contains(t, err.Error(), harborLibraryJob+" is in the cluster repository and never started on the cluster", "the library Job")
-	assert.Contains(t, err.Error(), harborPullAccountJob+" is in the cluster repository and never started on the cluster", "the pull account Job")
+	assert.Contains(t, err.Error(), harborLibraryJob+" is in the cluster repository and left no Job or Event on the cluster", "the library Job")
+	assert.Contains(t, err.Error(), harborPullAccountJob+" is in the cluster repository and left no Job or Event on the cluster",
+		"the pull account Job")
+	assert.Contains(t, err.Error(), "Events for about an hour", "the reason a sync older than that reads the same")
 }
 
 func TestReadBucketAnswer_QuotesScalewaysRefusal(t *testing.T) {
@@ -96,6 +98,42 @@ func TestReadBucketAnswer_RefusesAnAnswerWithNoErrorDocument(t *testing.T) {
 
 	assert.False(t, created, "a failed bucket")
 	assert.Equal(t, "HTTP 503: upstream timeout", refusal, "the quoted answer")
+}
+
+func TestBucketObjects_ReadsTheKeysAndTheNextPage(t *testing.T) {
+	body := `<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult><Name>mit7286-harbor</Name><IsTruncated>true</IsTruncated>
+<Contents><Key>docker/registry/v2/blobs/sha256/1f/data</Key></Contents>
+<Contents><Key>docker/registry/v2/repositories/check/_layers/link</Key></Contents>
+<NextContinuationToken>1ueGcxLPRx1Tr</NextContinuationToken></ListBucketResult>`
+
+	keys, next, err := bucketObjects([]byte(body))
+
+	require.NoError(t, err, "reading the object list")
+	assert.Equal(t, []string{"docker/registry/v2/blobs/sha256/1f/data", "docker/registry/v2/repositories/check/_layers/link"}, keys,
+		"the objects on this page")
+	assert.Equal(t, "1ueGcxLPRx1Tr", next, "the token of the next page")
+}
+
+func TestBucketObjects_EndsOnTheLastPage(t *testing.T) {
+	keys, next, err := bucketObjects([]byte(`<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>`))
+
+	require.NoError(t, err, "reading an empty object list")
+	assert.Empty(t, keys, "an empty bucket")
+	assert.Empty(t, next, "no next page")
+}
+
+func TestBucketDeleteAnswer_TakesADeletedOrAbsentBucket(t *testing.T) {
+	for _, status := range []int{200, 204, 404} {
+		assert.NoError(t, bucketDeleteAnswer(status, nil), "HTTP %d", status)
+	}
+}
+
+func TestBucketDeleteAnswer_RefusesABucketScalewayKept(t *testing.T) {
+	err := bucketDeleteAnswer(409, []byte(`<Error><Code>BucketNotEmpty</Code><Message>The bucket you tried to delete is not empty</Message></Error>`))
+
+	require.Error(t, err, "a bucket Scaleway kept")
+	assert.Contains(t, err.Error(), "BucketNotEmpty", "Scaleway's own code")
 }
 
 func jobStatusFrom(t *testing.T, raw string) jobStatus {

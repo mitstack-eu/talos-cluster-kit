@@ -1,4 +1,4 @@
-// scratch-cluster refuses to start while a scratch key or the run's label is missing, and names no key's value.
+// scratch-cluster refuses to start while a scratch key, the operator's egress address or the run's label is missing, and names no key's value.
 package main
 
 import (
@@ -16,7 +16,7 @@ var scratchValues = map[string]string{
 	keyGitHubToken:    "github-value-0d3e",
 	keyScalewayAccess: "scw-access-value-5a21",
 	keyScalewaySecret: "scw-secret-value-9be4",
-	keyScalewayOrg:    "scw-org-value-c0f2",
+	keyEgress:         "203.0.113.7",
 }
 
 func envWithout(unset ...string) func(string) string {
@@ -40,6 +40,7 @@ func TestCLI_RefusesBeforeStartingWhileAScratchKeyIsUnset(t *testing.T) {
 		{"both GitHub keys unset names both", []string{keyGitHubOwner, keyGitHubToken}},
 		{"the Hetzner scratch token unset names it", []string{keyHetznerToken}},
 		{"a Scaleway scratch key unset names it", []string{keyScalewaySecret}},
+		{"the operator's egress address unset names it", []string{keyEgress}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stderr bytes.Buffer
@@ -97,8 +98,31 @@ func TestCLI_StartsWithTheOwnerAndTokensReadFromTheEnvironment(t *testing.T) {
 	assert.Equal(t, scratchValues[keyGitHubOwner], got.githubOwner, "the repository's owner")
 	assert.Equal(t, scratchValues[keyGitHubToken], got.githubToken, "the GitHub token")
 	assert.Equal(t, scratchValues[keyHetznerToken], got.hetznerToken, "the Hetzner token")
-	assert.Equal(t, scalewayKeys{access: scratchValues[keyScalewayAccess], secret: scratchValues[keyScalewaySecret],
-		organization: scratchValues[keyScalewayOrg]}, got.scaleway, "the Scaleway keys")
+	assert.Equal(t, scalewayKeys{access: scratchValues[keyScalewayAccess], secret: scratchValues[keyScalewaySecret]}, got.scaleway,
+		"the Scaleway keys")
+	assert.Equal(t, "203.0.113.7", got.egress.String(), "the address the jump host admits SSH from")
+}
+
+func TestCLI_RefusesAnEgressAddressThatIsNoIPv4Address(t *testing.T) {
+	for _, egress := range []string{"0.0.0.0/0", "2001:db8::7", "workstation"} {
+		t.Run(egress, func(t *testing.T) {
+			var stderr bytes.Buffer
+			env := func(key string) string {
+				if key == keyEgress {
+					return egress
+				}
+				return scratchValues[key]
+			}
+
+			code := cli([]string{"-label", "mit7286"}, env, &stderr, func(context.Context, inputs) error {
+				t.Fatal("the run started with an egress address that is no IPv4 address")
+				return nil
+			})
+
+			assert.Equal(t, exitRefused, code, "the exit code; stderr: %s", stderr.String())
+			assert.Contains(t, stderr.String(), keyEgress, "the refusal names the key")
+		})
+	}
 }
 
 func TestCLI_RefusesACommitThatIsNoFullHexName(t *testing.T) {

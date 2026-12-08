@@ -128,6 +128,17 @@ spec:
                   - matchExpressions:
                       - key: mitstack.dev/burst
                         operator: DoesNotExist
+              preferredDuringSchedulingIgnoredDuringExecution:
+                - weight: 100
+                  preference:
+                    matchExpressions:
+                      - key: {{ .ControlPlaneLabel }}
+                        operator: DoesNotExist
+          # The release waits on this probe's reading of each gateway, and it comes before a cluster's first worker.
+          tolerations:
+            - key: {{ .ControlPlaneLabel }}
+              operator: Exists
+              effect: NoSchedule
           serviceAccountName: mitstack-mesh-probe
           restartPolicy: Never
           securityContext:

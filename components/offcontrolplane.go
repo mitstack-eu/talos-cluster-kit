@@ -12,9 +12,9 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
-// untilFirstWorker are the manifests whose pods the build lets onto a control-plane node, since a cluster whose
-// autoscaler alone orders its workers has no other node until Argo CD applies the release that brings the autoscaler,
-// and that sync waits on istiod's validation webhook.
+// untilFirstWorker are the manifests whose pods keep the control-plane toleration only while the autoscaler alone
+// orders the workers, since Argo CD applies the release that brings the autoscaler, and that sync waits on istiod's
+// validation webhook.
 var untilFirstWorker = []string{"argocd", "istiod"}
 
 // KeepOffControlPlane takes the control-plane toleration out of every pod of Argo CD and istiod, for a cluster with

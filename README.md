@@ -1361,10 +1361,13 @@ worker at all, so the pods that lead to the first one tolerate the taint too:
 
 1. The registration Job writes the credential Argo CD reads the cluster
    repository with, and the CronJob that renews it keeps it fresh.
-2. istiod gives ztunnel the certificates every pod of the mesh needs, and it
+2. The outside probe reads each gateway's mirror. The block commits the
+   release to the cluster repository only once the node report reads every
+   gateway serving, and it reads that from this probe alone.
+3. istiod gives ztunnel the certificates every pod of the mesh needs, and it
    answers the check Kubernetes makes before it stores Istio's own settings.
-3. Argo CD applies the release from the cluster repository.
-4. The release brings the autoscaler, which runs on the control plane with the
+4. Argo CD applies the release from the cluster repository.
+5. The release brings the autoscaler, which runs on the control plane with the
    Sealed Secrets controller that opens its Hetzner token, and orders the
    first worker.
 
@@ -1373,9 +1376,10 @@ since it applies the same files to each. The release takes it out again on a
 cluster with workers of its own, so once Argo CD applies the release, istiod
 and Argo CD move to the workers and the control plane keeps etcd and the
 Kubernetes API. Only a cluster whose autoscaler alone orders its workers keeps
-the toleration. There, each of the pods in steps 1 to 3 prefers a node without
-the control-plane label, but the preference only weighs in when Kubernetes
-places a pod. istiod's rule of one copy to a node counts the control-plane
+that toleration for istiod and Argo CD. The registration Job, its CronJob and
+the outside probe keep theirs on every cluster. Each of the pods in steps 1
+to 4 prefers a node without the control-plane label, but the preference only
+weighs in when Kubernetes places a pod. istiod's rule of one copy to a node counts the control-plane
 nodes as places too, so a copy may land there with workers free. Kubernetes
 also moves no running pod, so a pod that started on the control plane stays
 there until it next restarts.
@@ -1389,7 +1393,7 @@ node is back, the Job uncordons it, as
 describes. A cordoned node carries a second taint,
 `node.kubernetes.io/unschedulable`.
 
-Every Job and CronJob the kit runs on control-plane nodes tolerates that
+Every Job and CronJob the kit pins to control-plane nodes tolerates that
 taint:
 
 - The node report, which reads the cluster and posts what it read to the

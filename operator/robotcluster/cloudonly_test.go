@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot/robottest"
 	"github.com/mitstack-eu/block-kit/contract"
@@ -181,6 +182,65 @@ func TestCloudOnlyCluster_FailsNamingTheWorkerImageBuildAndIsRemovedWithEverySer
 	assert.Contains(t, refused.Detail, "worker", "the refusal names the failed step")
 	require.NoError(t, e.Delete(), "the unsubscribe")
 	assert.Zero(t, e.Cloud.Count(), "the Cloud resources left after the unsubscribe")
+	assert.Empty(t, e.Robot.Requests(), "the Robot fake's calls")
+}
+
+// subscribeUntil sends a subscribe a minute as the fakes progress, until done reads true, failing on a refusal.
+func subscribeUntil(t *testing.T, e *robotclustertest.Env, what string, done func() bool) {
+	t.Helper()
+	for range 240 {
+		e.EnsureOrWait(what)
+		if done() {
+			return
+		}
+		e.Now = e.Now.Add(time.Minute)
+		e.Progress()
+	}
+	t.Fatalf("%s: not done after 240 subscribes: %v", what, e.EventsSoFar())
+}
+
+func TestCloudOnlyCluster_ThatNeverSentANodeReportOnNodesOfAnEarlierKitIsBuiltAgainAndReadsPresentOnceItReports(t *testing.T) {
+	t.Parallel()
+	e := robotclustertest.New(t, cloudOnlySub, cloudOnly, noRobotLogin)
+	e.Unenrolled = true
+	subscribeUntil(t, e, "the first build", func() bool {
+		return len(e.ByRole(controlplane.RoleNode)) == 1 && len(e.ByRole(controlplane.RoleCloudWorker)) == 1
+	})
+	earlier := e.ByRole(controlplane.RoleNode)[0]
+	labels := maps.Clone(earlier.Labels)
+	delete(labels, controlplane.KeyImageRelease)
+	require.NoError(t, e.Cloud.SetServerLabels(context.Background(), earlier.ID, labels), "the node as an earlier kit labelled it")
+	workers := e.ByRole(controlplane.RoleCloudWorker)
+	network := e.Cloud.OnlyNetwork(t, e.Plane().Selector())
+	ca := e.Own[robotcluster.OwnGatewayCACert]
+	e.Now = earlier.Created.Add(controlplane.EnrolmentGrace)
+
+	subscribeUntil(t, e, "the build from this release", func() bool {
+		nodes := e.ByRole(controlplane.RoleNode)
+		return len(nodes) == 1 && nodes[0].ID != earlier.ID && len(e.ByRole(controlplane.RoleBuilder)) == 0
+	})
+	e.Unenrolled = false
+	obs, err := e.Settle()
+
+	require.NoError(t, err, "the subscribe once the cluster reports: %s", obs.StatusDetail)
+	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
+	node := e.ByRole(controlplane.RoleNode)[0]
+	var images []string
+	for _, snap := range e.Cloud.Snapshots {
+		if snap.Labels[controlplane.KeyRole] == string(controlplane.RoleImage) {
+			images = append(images, snap.Labels[controlplane.KeyImageRelease])
+		}
+	}
+	assert.NotEmpty(t, node.Labels[controlplane.KeyImageRelease], "the node's release: %v", node.Labels)
+	assert.Equal(t, []string{node.Labels[controlplane.KeyImageRelease]}, images, "the release of each cluster image, the earlier one deleted")
+	assert.Equal(t, network.ID, e.Cloud.OnlyNetwork(t, e.Plane().Selector()).ID, "the network")
+	for _, w := range e.ByRole(controlplane.RoleCloudWorker) {
+		assert.NotEqual(t, workers[0].ID, w.ID, "the pool worker is the one the earlier cluster ran")
+	}
+	assert.NotEqual(t, ca, e.Own[robotcluster.OwnGatewayCACert], "the gateway CA the block keeps is the one its new gateway signs with")
+	assert.True(t, slices.ContainsFunc(e.EventsSoFar(), func(ev string) bool {
+		return strings.Contains(ev, "builds its servers again from this release")
+	}), "the progress names the cluster built again: %v", e.EventsSoFar())
 	assert.Empty(t, e.Robot.Requests(), "the Robot fake's calls")
 }
 

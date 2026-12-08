@@ -91,7 +91,9 @@ type Env struct {
 	NoRobotLogin bool
 	// WorkerBuildHangs keeps the worker image's builder running, as a build that failed leaves it.
 	WorkerBuildHangs bool
-	Reports          []observe.NodeReport
+	// Unenrolled sends no node report, as a cluster that never enrolled with the platform.
+	Unenrolled bool
+	Reports    []observe.NodeReport
 	// WaitingPods is what each later node report says of the cluster's pods, as the report serves them.
 	WaitingPods []map[string]any
 	// Images is the image list of each later node report, which lists none while it is nil.
@@ -318,7 +320,7 @@ func (e *Env) Progress() {
 		e.GitHub.Plant(e.Repo(), TalosSecretsFile, TalosSecretsMessage)
 	}
 	e.syncArgo()
-	if len(e.ByRole(controlplane.RoleNode)) == len(e.Plane().NodeLocations()) {
+	if !e.Unenrolled && len(e.ByRole(controlplane.RoleNode)) == len(e.Plane().NodeLocations()) {
 		e.ReportNodes()
 	}
 }

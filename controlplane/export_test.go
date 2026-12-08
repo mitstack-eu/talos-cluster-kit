@@ -26,6 +26,7 @@ var (
 	BootstrapFirstNodeScript = bootstrapFirstNodeScript
 	ServingFile              = servingFile
 	WithoutCommentLines      = withoutCommentLines
+	ReleaseMark              = releaseMark
 )
 
 // GatewayAddrs are the gateway addresses of a plane given no size, one in each of Locations.

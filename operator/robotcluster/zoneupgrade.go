@@ -153,7 +153,7 @@ func judgeIstio(running []report.ImageRef, pinned []components.Image) (string, e
 		}
 	}
 	if distance < 0 {
-		return fmt.Sprintf("the newest node report lists none of Istio's images %s, so which Istio the cluster runs is unknown, and the release's component set, on Istio %s, is not committed",
+		return fmt.Sprintf("the newest node report lists none of the Istio images %s, so which Istio the cluster runs is unknown, and the component set of the release, on Istio %s, is not committed",
 			strings.Join(names, ", "), release), nil
 	}
 	if distance <= 1 {

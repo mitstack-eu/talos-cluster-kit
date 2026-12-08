@@ -81,6 +81,16 @@ func (in HarborInputs) LoginAddress() string {
 	return "https://" + in.Host
 }
 
+// PushPaths is the Harbor project each listed repository pushes to, as a JSON object keyed by the repository's id.
+func (in HarborInputs) PushPaths() (string, error) {
+	paths := make(map[string]string, len(in.Pushers))
+	for _, p := range in.Pushers {
+		paths[p.Repository] = p.Project
+	}
+	encoded, err := json.Marshal(paths)
+	return string(encoded), err
+}
+
 var (
 	repositoryID      = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
 	harborProjectName = regexp.MustCompile(`^[a-z0-9]+([._-][a-z0-9]+)*$`)

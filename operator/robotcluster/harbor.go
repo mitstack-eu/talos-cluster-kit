@@ -3,6 +3,7 @@ package robotcluster
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
@@ -19,9 +20,10 @@ const (
 	// The outputs of Harbor's registry: the host it serves at, and the Secret its current pull account is written to.
 	outputRegistryHost = "registryHost"
 	outputPullSecret   = "pullSecret"
-	// While a repository pushes, how its run logs in to the registry and where.
+	// While a repository pushes, how its run logs in to the registry, where, and the project each repository pushes to.
 	outputLoginMethod  = "loginMethod"
 	outputLoginAddress = "loginAddress"
+	outputPushPaths    = "pushPaths"
 )
 
 // HarborRequest switches Harbor on: the DNS name it serves at, the requirement whose binding is the bucket it stores
@@ -105,12 +107,28 @@ func (o registryObserver) ObserveResource(ctx context.Context, r contract.Resour
 	case contract.Unknown:
 		return operator.Unknown("Harbor's objects are not read as standing, since the cluster reads unknown: " + cluster.StatusDetail), nil
 	}
-	outputs := map[string]string{outputRegistryHost: in.Host, outputPullSecret: components.HarborPullSecret}
-	if len(in.Pushers) > 0 {
-		outputs[outputLoginMethod], outputs[outputLoginAddress] = components.HarborLoginMethod, in.LoginAddress()
+	outputs, err := registryOutputs(in)
+	if err != nil {
+		return contract.Observation{}, err
 	}
 	return contract.Observation{State: contract.Present, Outputs: outputs,
 		StatusDetail: "Harbor serves at " + in.Host + ", and Argo CD holds its objects as the cluster's release states them"}, nil
+}
+
+// registryOutputs are the outputs of Harbor's registry, with how, where and to which project a run pushes only while a
+// repository is listed.
+func registryOutputs(in *components.HarborInputs) (map[string]string, error) {
+	outputs := map[string]string{outputRegistryHost: in.Host, outputPullSecret: components.HarborPullSecret}
+	if len(in.Pushers) == 0 {
+		return outputs, nil
+	}
+	pushPaths, err := in.PushPaths()
+	if err != nil {
+		return nil, fmt.Errorf("the project each repository on Harbor %s pushes to cannot be written: %w", in.Host, err)
+	}
+	outputs[outputLoginMethod], outputs[outputLoginAddress] = components.HarborLoginMethod, in.LoginAddress()
+	outputs[outputPushPaths] = pushPaths
+	return outputs, nil
 }
 
 type clusterReadingKey struct{ subscription string }

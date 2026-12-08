@@ -547,6 +547,16 @@ func (e *Env) builtApplications() []byte {
 	return held[0]
 }
 
+// BuiltManifests is each inline manifest of the builder's configuration, read from the builder's create request.
+func (e *Env) BuiltManifests() [][]byte {
+	spec := e.Cloud.SpecFor(e.T, controlplane.RoleBuilder)
+	var manifests [][]byte
+	for _, inline := range testutil.Kind(builderConfiguration(e.T, spec.UserData), "KubeInlineManifestConfig") {
+		manifests = append(manifests, []byte(testutil.Field(e.T, inline, "manifest").(string)))
+	}
+	return manifests
+}
+
 // builderConfiguration is the documents of the file the builder's cloud-config writes with the inline manifests,
 // decompressed as cloud-init does.
 func builderConfiguration(t *testing.T, userData string) []map[string]any {

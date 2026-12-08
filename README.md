@@ -4749,12 +4749,23 @@ shows as a failure in the node report instead of being made private quietly.
 
 ### How a listed repository pushes to Harbor
 
-A GitHub repository that `HarborInputs.Pushers` lists pushes images to Harbor
-from a workflow run of its main branch, with a login that ends with the run.
-The run holds no stored password. Each entry of the list is a
-`components.HarborPusher`, which names the repository by its numeric GitHub id
-and the Harbor project it pushes to. The id stays the same when the repository
-is renamed, which its name does not:
+A GitHub repository on Harbor's list of pushers pushes images to Harbor from a
+workflow run of its main branch, with a login that ends with the run. The run
+holds no stored password.
+
+There is one list, and a block sets it in one of two places. A block that fills
+`components.HarborInputs` itself, as
+[What the block hands the kit](#what-the-block-hands-the-kit-2) shows with
+`plane.Harbor`, sets its field `Pushers`. A block built on
+`operator/robotcluster` sets `Pushers` in the `HarborRequest` it returns
+instead, as
+[How a block offers Harbor's registry](#how-a-block-offers-harbors-registry)
+shows, and the module copies that list into `HarborInputs`.
+
+Each entry is a `components.HarborPusher`, which names the repository by its
+numeric GitHub id and the Harbor project it pushes to. GitHub's API returns the
+id as `id` from `GET https://api.github.com/repos/<owner>/<name>`. The id stays
+the same when the repository is renamed, which its name does not:
 
 ```go
 plane.Harbor.Pushers = []components.HarborPusher{
@@ -4762,9 +4773,11 @@ plane.Harbor.Pushers = []components.HarborPusher{
 }
 ```
 
-The kit refuses a repository named by its name, a project name Harbor refuses,
-and a repository listed twice. An empty list, the default, renders no route to
-OpenBao, and the engine then holds no Harbor account.
+The kit refuses a repository named by its name, and a repository listed twice.
+It also refuses a project name Harbor would refuse: a name must be lower-case
+letters and digits, which `.`, `_` or `-` may join one at a time. An empty
+list, the default, renders no route to OpenBao, and the engine then holds no
+Harbor account.
 
 A run logs in at OpenBao, the cluster's secrets store. OpenBao is reached at
 Harbor's own host, `https://<host>`, which is the address the run logs in at.
@@ -4801,7 +4814,7 @@ The pieces in the cluster, and what keeps each:
 | The engine binary | The tools image, the kit's image that carries the programs its Jobs run, builds it from the source commit `tools/harbor-engine.env` pins, and the build fails unless its sha256 is the one pinned beside it. Each OpenBao member copies it from the tools image into its plugin directory `/openbao/plugins` before it starts, through the init container `harbor-engine`. |
 | The engine's registration and mount | The OpenBao setup Job, which writes OpenBao's policies and roles every hour, registers the engine in OpenBao's catalog by the pinned hash and version and mounts it at `harbor/`. A mount running another version is moved to the pinned one. |
 | GitHub's login | The setup Job enables OpenBao's `jwt` login, trusting GitHub's issuer, and writes for each listed repository the login role `github-<id>`, the policy `harbor-push-<id>` that reads only `harbor/creds/github-<id>`, and the engine role `github-<id>`. It deletes the three for a repository no longer listed. |
-| The engine's own Harbor account | The CronJob `mitstack-harbor-engine-account` in namespace `harbor`, at half past each hour. It creates each listed project Harbor lacks, private. Unless OpenBao already holds the account made for the listed projects, it makes a robot account `mitstack-engine-<hash>` and writes it to OpenBao's `harbor/config`. The account lists Harbor's robots, and creates and deletes robots in the listed projects alone. Every run deletes the engine's other accounts, and a changed list of projects changes the hash, so it makes a new account. With an empty list, the Job deletes every one of the engine's accounts and calls no OpenBao. |
+| The engine's own Harbor account | The CronJob `mitstack-harbor-engine-account` in namespace `harbor`, which runs at half past each hour. Its run creates each listed project Harbor lacks, as a private project. It then makes the robot account `mitstack-engine-<hash>`, named by a hash of the listed projects, and writes it to OpenBao's `harbor/config`, unless OpenBao already holds that account. The account may list Harbor's robots, and create and delete robots only in the listed projects. Each run deletes the engine's other accounts. With an empty list, the run deletes all of the engine's accounts and never calls OpenBao. |
 
 The engine account Job logs in to OpenBao through the Kubernetes role
 `harbor-engine-account`, whose policy reads and writes `harbor/config` alone.

@@ -67,11 +67,22 @@ log_in() {
   trap revoke EXIT
 }
 
+# project_exists asks Harbor's exact name check, since Harbor's project list matches a name as a substring.
+project_exists() {
+  local status
+  status=$(printf 'user = "admin:%s"\n' "$password" | curl -sS --config - --head -o /dev/null -w '%{http_code}' \
+    "$HARBOR_API/api/v2.0/projects?project_name=$1") || fail "asking Harbor whether the project $1 exists failed"
+  case $status in
+    200) return 0 ;;
+    404) return 1 ;;
+    *) fail "Harbor answered $status to asking whether the project $1 exists" ;;
+  esac
+}
+
 create_missing_projects() {
-  local project found
+  local project
   for project in $(jq -r 'unique | .[]' <<<"$MITSTACK_HARBOR_PROJECTS"); do
-    found=$(harbor GET "/projects?name=$project&page_size=100" | jq --arg project "$project" 'any((. // [])[]; .name == $project)')
-    [ "$found" != true ] || continue
+    ! project_exists "$project" || continue
     harbor POST /projects "$(jq -cn --arg project "$project" '{project_name: $project, metadata: {public: "false"}}')" >/dev/null
     say "created the private project $project"
   done
@@ -122,7 +133,9 @@ delete_engine_accounts() {
 main() {
   local name robots held robot config id
   if jq -e 'length == 0' <<<"$MITSTACK_HARBOR_PROJECTS" >/dev/null; then
-    delete_engine_accounts "$(list_robots)" ""
+    # Assigned apart, since a failure inside a substitution passed as an argument does not end the script.
+    robots=$(list_robots)
+    delete_engine_accounts "$robots" ""
     say "no repository pushes to Harbor, so the engine holds no account"
     return
   fi
@@ -148,6 +161,11 @@ main() {
     fail "Harbor's answer to creating the engine's account holds no name or secret, so this Job deleted it and the engine keeps the account it held"
   fi
   if ! bao POST harbor/config "$config" >/dev/null; then
+    # The engine stores an account before it checks it against Harbor, so a refused write may still have stored it.
+    held=$(held_account)
+    if [ "$held" = "robot\$$name" ]; then
+      fail "OpenBao stored the engine's account $held but its check against Harbor failed, so the account stays for the next run"
+    fi
     harbor DELETE "/robots/$(jq -r .id <<<"$robot")" >/dev/null
     fail "OpenBao refused the engine's account $(jq -r .name <<<"$robot"), so this Job deleted it and the engine keeps the account it held"
   fi

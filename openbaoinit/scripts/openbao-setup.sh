@@ -276,7 +276,7 @@ write_pusher() {
   step "writing the Harbor role github-$id" bao POST "harbor/roles/github-$id" "$(jq -cn --arg project "$project" \
     '{project: $project, push: true, ttl: "10m", max_ttl: "10m"}')" > /dev/null
   step "writing the GitHub login role github-$id" bao POST "auth/jwt/role/github-$id" "$(jq -cn --arg id "$id" --arg audience "$MITSTACK_HARBOR_AUDIENCE" \
-    '{role_type: "jwt", user_claim: "repository", bound_audiences: [$audience], bound_claims: {repository_id: $id, ref: "refs/heads/main"},
+    '{role_type: "jwt", user_claim: "repository", bound_audiences: [$audience], bound_claims: {repository_id: $id, ref: "refs/heads/main", event_name: "push"},
       token_policies: ["harbor-push-\($id)"], token_ttl: "15m", token_max_ttl: "15m"}')" > /dev/null
 }
 

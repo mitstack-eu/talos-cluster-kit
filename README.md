@@ -4789,8 +4789,12 @@ repository's project for ten minutes:
 1. The run asks GitHub for a token addressed to `https://<host>` and posts it
    to `/v1/auth/jwt/login` with the role `github-<id>`. OpenBao takes the
    token only when GitHub's issuer `https://token.actions.githubusercontent.com`
-   signed it, it names the repository's id and the branch `refs/heads/main`,
-   and it is addressed to Harbor's host. The login lasts fifteen minutes.
+   signed it, it names the repository's id, the branch `refs/heads/main` and
+   the event `push`, and it is addressed to Harbor's host. So a run started
+   by any other event on main, such as `pull_request_target`, which may run a
+   fork's code, gets no login. The kit does not also bind `job_workflow_ref`,
+   the workflow file a run comes from, since a repository may rename its
+   workflow. The login lasts fifteen minutes.
 2. The run reads `/v1/harbor/creds/github-<id>`. OpenBao's Harbor secrets
    engine, the plugin `vault-plugin-secrets-harbor`, makes a robot account that
    pulls from and pushes to the project, and deletes it after ten minutes.

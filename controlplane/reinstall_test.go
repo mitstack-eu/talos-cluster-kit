@@ -222,8 +222,8 @@ func TestReinstall_LeavesAlone(t *testing.T) {
 
 func TestReinstall_ARecordedReinstallStopsOnceTheClusterIsHeardFromKeepingTheServersLeft(t *testing.T) {
 	for name, heard := range map[string]func(*harness){
-		"a node report":                           enrolledOnce,
-		"its enrolment":                           enrolled,
+		"a node report": enrolledOnce,
+		"its enrolment": enrolled,
 		"a block that reads no enrolment to judge": func(h *harness) { h.plane.ReadEnrolment = nil },
 	} {
 		t.Run(name, func(t *testing.T) {

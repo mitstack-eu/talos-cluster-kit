@@ -205,13 +205,11 @@ func TestSetup_AfterTheFirstInitTheJobLogsInAsItsServiceAccountAndWritesTheDecla
 var shopPusher, toolsPusher = components.HarborPusher{Repository: "123456789", Project: "shop"},
 	components.HarborPusher{Repository: "987654321", Project: "tools"}
 
-// pushing is a Harbor listing the repositories that push to it.
 func pushing(pushers ...components.HarborPusher) *components.HarborInputs {
 	return &components.HarborInputs{Host: "registry.example.com", Bucket: "registry-layers", Region: "nl-ams",
 		Endpoint: "https://s3.storage.example.com", LeaseResource: "storage.registry-bucket", Pushers: pushers}
 }
 
-// setUpWith is a store the first init and a setup run for harbor have written.
 func setUpWith(t *testing.T, recipient []byte, harbor *components.HarborInputs) *fakes {
 	t.Helper()
 	f := newFakes(t)
@@ -305,6 +303,21 @@ func TestSetup_ADroppedRepositoryLosesItsRolesAndAnEmptiedListOrHarborSwitchedOf
 			assert.Equal(t, tc.then != nil && len(tc.then.Pushers) > 0, engineRole, "the engine account Job's role stays while a repository pushes")
 		})
 	}
+}
+
+// A run that ends before GitHub's login is enabled registers no engine, since only an enabled login has the next run
+// with an emptied list remove the engine.
+func TestSetup_ARefusedGitHubLoginLeavesTheHarborEngineUnregistered(t *testing.T) {
+	_, recipient := testutil.Recipient(t)
+	f := setUpWith(t, recipient, nil)
+	f.harbor = pushing(shopPusher)
+	f.refuse, f.status = "POST sys/auth/jwt", http.StatusForbidden
+
+	out, err := f.runSetup(t, recipient)
+
+	require.Error(t, err, out)
+	assert.NotContains(t, f.stored, "sys/plugins/catalog/secret/vault-plugin-secrets-harbor", "the engine's catalog entry")
+	assert.NotContains(t, f.stored, "sys/mounts/harbor", "the engine's mount")
 }
 
 func TestSetup_KeepsOpenBaoAtTheDeclaredSetAndLeavesEveryRoleTheKitNeverDeclared(t *testing.T) {

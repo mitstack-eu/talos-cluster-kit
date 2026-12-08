@@ -116,13 +116,7 @@ func readBack(t *testing.T, c *testutil.Cluster, release rollout.Release) rollou
 // stated is the document a manifest states under ref.
 func stated(t *testing.T, manifest []byte, ref testutil.ObjectRef) map[string]any {
 	t.Helper()
-	for _, doc := range testutil.Documents(t, manifest) {
-		if doc["kind"] == ref.Kind && testutil.Field(t, doc, "metadata", "name") == ref.Name {
-			return doc
-		}
-	}
-	require.Failf(t, "not stated", "the manifest states no %s", ref)
-	return nil
+	return testutil.Named(t, testutil.Documents(t, manifest), ref.Kind, ref.Name)
 }
 
 func applications(t *testing.T, c *testutil.Cluster) []string {

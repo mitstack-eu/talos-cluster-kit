@@ -133,16 +133,7 @@ func TestSignaturePolicy_JudgesTheUpdateKubectlDebugAddsAnEphemeralContainerThro
 func TestSignaturePolicy_LimitsKyvernosAdmissionControllerToTheAPIServerDNSAndTheHostsItsChecksTake(t *testing.T) {
 	kyverno := testutil.Documents(t, testutil.Manifest(t, "kyverno", components.Default().Served).Bytes)
 	podLabels := func(deployment string) map[string]string {
-		labels := map[string]string{}
-		for _, doc := range testutil.Kind(kyverno, "Deployment") {
-			if testutil.Field(t, doc, "metadata", "name") == deployment {
-				for k, v := range testutil.Field(t, doc, "spec", "template", "metadata", "labels").(map[string]any) {
-					labels[k] = v.(string)
-				}
-			}
-		}
-		require.NotEmpty(t, labels, "the Kyverno manifest holds no Deployment %s", deployment)
-		return labels
+		return testutil.Labels(t, testutil.Named(t, kyverno, "Deployment", deployment), "spec", "template", "metadata", "labels")
 	}
 	pods := map[string]testutil.CiliumEndpoint{
 		"the admission controller":  testutil.Endpoint("kyverno", nil, podLabels("kyverno-admission-controller")),

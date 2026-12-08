@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/siderolabs/talos/pkg/machinery/constants"
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v4"
 
@@ -293,4 +295,58 @@ func ContainerEnv(t *testing.T, container any) map[string]string {
 		env[Field(t, e, "name").(string)] = fmt.Sprint(Field(t, e, "value"))
 	}
 	return env
+}
+
+// FreePort is a TCP port on the loopback address that nothing listens on.
+func FreePort(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+// Git runs git with args in dir as a test writer and returns what it prints, trimmed.
+func Git(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-c", "user.name=test", "-c", "user.email=test@example.com"}, args...)...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "git %v: %s", args, out)
+	return strings.TrimSpace(string(out))
+}
+
+// MountedFrom maps each path container mounts to the Secret or ConfigMap behind it in the pod spec, as "secret <name>".
+func MountedFrom(t *testing.T, spec, container any) map[string]string {
+	t.Helper()
+	sources, mounted := map[string]string{}, map[string]string{}
+	for _, v := range Field(t, spec, "volumes").([]any) {
+		for kind, field := range map[string]string{"secret": "secretName", "configMap": "name"} {
+			if source, ok := v.(map[string]any)[kind]; ok {
+				sources[Field(t, v, "name").(string)] = kind + " " + Field(t, source, field).(string)
+			}
+		}
+	}
+	for _, m := range Field(t, container, "volumeMounts").([]any) {
+		mounted[Field(t, m, "mountPath").(string)] = sources[Field(t, m, "name").(string)]
+	}
+	return mounted
+}
+
+// ToleratesControlPlane is whether the pod spec tolerates the NoSchedule taint Talos keeps on its control-plane nodes.
+func ToleratesControlPlane(spec any) bool {
+	tolerations, _ := spec.(map[string]any)["tolerations"].([]any)
+	for _, raw := range tolerations {
+		tol, _ := raw.(map[string]any)
+		key, _ := tol["key"].(string)
+		operator, _ := tol["operator"].(string)
+		effect, _ := tol["effect"].(string)
+		value, _ := tol["value"].(string)
+		keyMatches := key == constants.LabelNodeRoleControlPlane || (key == "" && operator == "Exists")
+		valueMatches := operator == "Exists" || value == ""
+		if keyMatches && valueMatches && (effect == "" || effect == "NoSchedule") {
+			return true
+		}
+	}
+	return false
 }

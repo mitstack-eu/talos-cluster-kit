@@ -529,11 +529,18 @@ func autoscalerResources(cpu, memory, memoryLimit string) map[string]any {
 	return map[string]any{"requests": map[string]string{"cpu": cpu, "memory": memory}, "limits": map[string]string{"memory": memoryLimit}}
 }
 
-// onControlPlane runs containers as one replica on a control-plane node, as name's service account.
+// tempLimit caps the volume in memory at the pod's /tmp, which every container's memory limit holds beside its request, since
+// the kubelet never evicts a critical pod for a full volume on disk.
+const tempLimit = "32Mi"
+
+// onControlPlane runs containers as one replica on a control-plane node, as name's service account, each with a read-only
+// root and the pod's one writable /tmp, where bash writes a here-string longer than a pipe holds and kubectl keeps its cache.
 func onControlPlane(name string, containers []map[string]any, volumes []map[string]any) map[string]any {
 	for _, container := range containers {
 		container["securityContext"] = map[string]any{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "runAsNonRoot": true,
 			"runAsUser": nonRootUser, "capabilities": map[string]any{"drop": []string{"ALL"}}}
+		mounts, _ := container["volumeMounts"].([]map[string]any)
+		container["volumeMounts"] = append(mounts, map[string]any{"name": "tmp", "mountPath": "/tmp"})
 	}
 	pod := map[string]any{
 		"serviceAccountName": name,
@@ -542,9 +549,7 @@ func onControlPlane(name string, containers []map[string]any, volumes []map[stri
 		"tolerations":        []map[string]any{{"key": controlPlaneRole, "operator": "Exists", "effect": "NoSchedule"}},
 		"securityContext":    map[string]any{"seccompProfile": map[string]string{"type": "RuntimeDefault"}},
 		"containers":         containers,
-	}
-	if volumes != nil {
-		pod["volumes"] = volumes
+		"volumes":            append(volumes, map[string]any{"name": "tmp", "emptyDir": map[string]any{"medium": "Memory", "sizeLimit": tempLimit}}),
 	}
 	selector := map[string]string{"app.kubernetes.io/name": name}
 	return map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": autoscalerMeta(name, AutoscalerNamespace), "spec": map[string]any{

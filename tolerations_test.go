@@ -238,23 +238,6 @@ func podSpecs(node any, path string, found map[string]map[string]any) {
 	}
 }
 
-func toleratesControlPlane(spec map[string]any) bool {
-	tolerations, _ := spec["tolerations"].([]any)
-	for _, raw := range tolerations {
-		tol, _ := raw.(map[string]any)
-		key, _ := tol["key"].(string)
-		operator, _ := tol["operator"].(string)
-		effect, _ := tol["effect"].(string)
-		value, _ := tol["value"].(string)
-		keyMatches := key == controlPlaneRole || (key == "" && operator == "Exists")
-		valueMatches := operator == "Exists" || value == ""
-		if keyMatches && valueMatches && (effect == "" || effect == "NoSchedule") {
-			return true
-		}
-	}
-	return false
-}
-
 func TestManifests_EveryPodThatSelectsControlPlaneNodesToleratesTheirNoScheduleTaint(t *testing.T) {
 	var selecting []string
 
@@ -268,7 +251,7 @@ func TestManifests_EveryPodThatSelectsControlPlaneNodesToleratesTheirNoScheduleT
 			}
 			where := fmt.Sprintf("%s: %v %v%s", d.source, d.doc["kind"], testutil.Field(t, d.doc, "metadata", "name"), path)
 			selecting = append(selecting, where)
-			assert.True(t, toleratesControlPlane(spec),
+			assert.True(t, testutil.ToleratesControlPlane(spec),
 				"%s selects control-plane nodes but tolerates no %s:NoSchedule, so it never schedules on a cluster that keeps apps on its workers", where, controlPlaneRole)
 		}
 	}
@@ -307,7 +290,7 @@ func TestManifests_EveryPodNeededBeforeTheFirstWorkerToleratesTheControlPlaneTai
 			continue
 		}
 		seen[workloadOf(pod)] = true
-		assert.True(t, toleratesControlPlane(pod.spec), "%s runs before a worker joins, so it must tolerate %s:NoSchedule", pod.where, controlPlaneRole)
+		assert.True(t, testutil.ToleratesControlPlane(pod.spec), "%s runs before a worker joins, so it must tolerate %s:NoSchedule", pod.where, controlPlaneRole)
 		assert.True(t, prefersWorkers(pod.spec), "%s must prefer a node without %s, so it leaves the control plane once a worker joins", pod.where, controlPlaneRole)
 	}
 
@@ -341,7 +324,7 @@ func TestRelease_KeepsIstiodAndArgoCDOffTheControlPlaneUnlessTheAutoscalerAloneO
 					podSpecs(doc, "", found)
 					for path, spec := range found {
 						checked++
-						assert.Equal(t, tc.tolerates, toleratesControlPlane(spec), "%v %v%s tolerates %s", doc["kind"], testutil.Field(t, doc, "metadata", "name"), path, controlPlaneRole)
+						assert.Equal(t, tc.tolerates, testutil.ToleratesControlPlane(spec), "%v %v%s tolerates %s", doc["kind"], testutil.Field(t, doc, "metadata", "name"), path, controlPlaneRole)
 					}
 				}
 			}

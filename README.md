@@ -7688,6 +7688,21 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
 8. The autoscaler, the labeller and the retirer read the token from the Secret
    `kube-system/cluster-autoscaler-hcloud`, which a Role lets their one
    service account alone read.
+9. The autoscaler, the labeller and the retirer run as three containers of
+   one pod, each on a read-only root. They share one writable `/tmp`, an
+   `emptyDir` volume in memory that holds at most 32 MiB. The retirer's
+   script hands the cluster's list of nodes to jq through a bash here-string,
+   and bash writes a here-string longer than a pipe's 64 KiB to a temporary
+   file there. kubectl keeps its cache there too. The pod runs at a critical
+   priority, which the kubelet never evicts, so a size limit on a volume on
+   disk would hold nothing back. A volume in memory is capped by the kernel
+   instead. Its files count against the memory of the container that writes
+   them, so each container's memory limit holds its request and a full
+   volume.
+10. The retirer hands Hetzner's list of the pool's servers to jq through a
+    pipe, never as an argument. Linux lets one argument hold at most 128 KiB,
+    and each Cloud worker on a network behind a firewall fills about 2.7 KB of
+    that list, so a pool of 48 or more servers would outgrow it.
 
 The provider ID matters because the autoscaler matches each server it ordered
 to a Node object by it. A worker's kubelet sets none: the shared snapshot

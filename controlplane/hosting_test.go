@@ -228,13 +228,8 @@ func enrolmentEnv(t *testing.T, build ...[]components.Manifest) map[string]strin
 // rootAddress is the address the build's own Application, named cluster, reads the cluster repository at.
 func rootAddress(t *testing.T, build ...[]components.Manifest) any {
 	t.Helper()
-	for _, app := range testutil.Kind(testutil.Documents(t, testutil.Manifest(t, "mitstack-cluster-application", build...).Bytes), "Application") {
-		if testutil.Field(t, app, "metadata", "name") == "cluster" {
-			return testutil.Field(t, app, "spec", "source", "repoURL")
-		}
-	}
-	require.Fail(t, "the build applies no Application named cluster")
-	return nil
+	docs := testutil.Documents(t, testutil.Manifest(t, "mitstack-cluster-application", build...).Bytes)
+	return testutil.Field(t, testutil.Named(t, docs, "Application", "cluster"), "spec", "source", "repoURL")
 }
 
 // The cluster's repository credential opens the root Application's address alone, so Argo CD reads no component

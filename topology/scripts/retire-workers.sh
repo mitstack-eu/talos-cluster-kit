@@ -93,12 +93,14 @@ wait_idle() {
   done
 }
 
+# Each jq reads the server list through a pipe, since fifty workers' list outgrows the 128 KiB one argument may hold.
+
 # burst_member <nodes> <servers> <node> succeeds when node or its server, as nodes and servers list them, carries the
 # burst label, so its retirement leaves every steady worker standing; the server's label holds before the node's is set.
 burst_member() {
   local value
-  value=$(jq -r --argjson servers "$2" --arg n "$3" --arg key "$burst_label" '
-      [(.items[] | select(.metadata.name == $n) | .metadata.labels[$key]), ($servers.servers[] | select(.name == $n) | .labels[$key])]
+  value=$(jq -r --slurpfile servers <(printf '%s' "$2") --arg n "$3" --arg key "$burst_label" '
+      [(.items[] | select(.metadata.name == $n) | .metadata.labels[$key]), ($servers[0].servers[] | select(.name == $n) | .labels[$key])]
       | any(. == "true")' <<<"$1") || fail "cannot read the labels of $3"
   [ "$value" = true ]
 }
@@ -107,8 +109,8 @@ burst_member() {
 # schedulable, free of a NoSchedule or NoExecute taint and without the burst label.
 covered() {
   local count
-  count=$(jq -r --argjson servers "$2" --arg pick "$3" --arg key "$burst_label" '
-      ([$servers.servers[].name]) as $named
+  count=$(jq -r --slurpfile servers <(printf '%s' "$2") --arg pick "$3" --arg key "$burst_label" '
+      ([$servers[0].servers[].name]) as $named
       | [.items[]
         | .metadata.name as $n
         | select($n != $pick and ($named | index($n)) != null)
@@ -189,10 +191,10 @@ remove() {
 # last change or, with none, its registration, "kept <node> <group>" in place of "dead" while no worker of its group is
 # Ready, and "wait <node> <time>" with the time since the epoch it turns dead.
 lost() {
-  jq -r --argjson servers "$2" --argjson groups "$3" --argjson now "$4" --argjson within "$READY_WITHIN_SECONDS" '
+  jq -r --slurpfile servers <(printf '%s' "$2") --argjson groups "$3" --argjson now "$4" --argjson within "$READY_WITHIN_SECONDS" '
       def group_of($n): first($groups[] | select(. as $g | $n | startswith($g + "-") and (ltrimstr($g + "-") | test("^[0-9a-f]+$"))));
       def ready: ([.status.conditions[]? | select(.type == "Ready")] | first).status == "True";
-      ([$servers.servers[] | {key: .name, value: .id}] | from_entries) as $ids
+      ([$servers[0].servers[] | {key: .name, value: .id}] | from_entries) as $ids
       | ([.items[] | select(ready) | group_of(.metadata.name)] | unique) as $served
       | .items[]
       | select(ready | not)

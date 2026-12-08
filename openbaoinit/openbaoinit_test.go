@@ -99,22 +99,13 @@ func newFakes(t *testing.T) *fakes {
 	t.Helper()
 	f := &fakes{t: t, enabled: map[string]bool{}, policies: map[string]string{}, roles: map[string]string{}, tokens: map[string]*fakeToken{},
 		loginRefusal: http.StatusBadRequest, repo: filepath.Join(t.TempDir(), "shop-cluster.git"), patience: time.Minute}
-	git(t, "", "init", "--quiet", "--bare", "--initial-branch="+defaultBranch, f.repo)
-	git(t, f.repo, "config", "uploadpack.allowFilter", "true") // as GitHub serves every repository
+	testutil.Git(t, "", "init", "--quiet", "--bare", "--initial-branch="+defaultBranch, f.repo)
+	testutil.Git(t, f.repo, "config", "uploadpack.allowFilter", "true") // as GitHub serves every repository
 	f.commit("README.md", "# shop-cluster\n")
 	f.tokens[fakeRootToken] = &fakeToken{name: "root", policies: []string{"root"}}
 	f.bao = httptest.NewTLSServer(http.HandlerFunc(f.serveOpenBao))
 	t.Cleanup(f.bao.Close)
 	return f
-}
-
-func git(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", append([]string{"-c", "user.name=test", "-c", "user.email=test@example.com"}, args...)...)
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "git %v: %s", args, out)
-	return strings.TrimSpace(string(out))
 }
 
 // commit puts a file on the repository's default branch as another writer would.
@@ -126,12 +117,12 @@ func (f *fakes) commit(name, content string) {
 func (f *fakes) commitBy(email, name, content string) {
 	f.t.Helper()
 	work := f.t.TempDir()
-	git(f.t, work, "clone", "--quiet", f.repo, ".")
+	testutil.Git(f.t, work, "clone", "--quiet", f.repo, ".")
 	require.NoError(f.t, os.MkdirAll(filepath.Dir(filepath.Join(work, name)), 0o755))
 	require.NoError(f.t, os.WriteFile(filepath.Join(work, name), []byte(content), 0o644))
-	git(f.t, work, "add", name)
-	git(f.t, work, "-c", "user.email="+email, "commit", "--quiet", "-m", "Add "+name)
-	git(f.t, work, "push", "--quiet", "origin", "HEAD:"+defaultBranch)
+	testutil.Git(f.t, work, "add", name)
+	testutil.Git(f.t, work, "-c", "user.email="+email, "commit", "--quiet", "-m", "Add "+name)
+	testutil.Git(f.t, work, "push", "--quiet", "origin", "HEAD:"+defaultBranch)
 }
 
 func (f *fakes) file() (string, bool) {
@@ -145,12 +136,12 @@ func (f *fakes) show(name string) (string, bool) {
 }
 
 func (f *fakes) head() string {
-	return git(f.t, "", "--git-dir", f.repo, "rev-parse", defaultBranch)
+	return testutil.Git(f.t, "", "--git-dir", f.repo, "rev-parse", defaultBranch)
 }
 
 // changedSince lists each file the default branch changed since the commit, as "M openbao-init.asc".
 func (f *fakes) changedSince(commit string) []string {
-	out := git(f.t, "", "--git-dir", f.repo, "diff", "--no-renames", "--name-status", commit, defaultBranch)
+	out := testutil.Git(f.t, "", "--git-dir", f.repo, "diff", "--no-renames", "--name-status", commit, defaultBranch)
 	return strings.Split(strings.ReplaceAll(out, "\t", " "), "\n")
 }
 
@@ -482,7 +473,7 @@ func TestInit_CommitsTheKeysAsPGPMessagesBeforeAnyRequestCarriesTheRootTokenThen
 	require.True(t, ok, "the script never committed %s:\n%s", openbaoinit.InitFile, out)
 	assert.Regexp(t, `^OpenBao root token:\n-----BEGIN PGP MESSAGE-----\n(?s:.*)\n-----END PGP MESSAGE-----\nOpenBao recovery key:\n-----BEGIN PGP MESSAGE-----\n(?s:.*)\n-----END PGP MESSAGE-----\n$`, committed)
 	assert.Equal(t, []string{fakeRootToken, fakeRecoveryKey}, testutil.RecipientDecryptions(t, committed), "gpg must read the root token, then the recovery key")
-	assert.Equal(t, "kind: ConfigMap", git(t, "", "--git-dir", f.repo, "show", defaultBranch+":cluster/app.yaml"), "another writer's commit is gone")
+	assert.Equal(t, "kind: ConfigMap", testutil.Git(t, "", "--git-dir", f.repo, "show", defaultBranch+":cluster/app.yaml"), "another writer's commit is gone")
 	var setUp []string
 	for _, c := range calls {
 		assert.False(t, c.root && !c.committed, "%s %s carried the root token before %s was committed", c.method, c.path, openbaoinit.InitFile)
@@ -493,7 +484,7 @@ func TestInit_CommitsTheKeysAsPGPMessagesBeforeAnyRequestCarriesTheRootTokenThen
 	for _, secret := range []string{fakeRootToken, fakeRecoveryKey} {
 		assert.NotContains(t, out+fmt.Sprint(calls), secret, "the script or a fake logged a key")
 	}
-	assert.NotContains(t, git(t, "", "--git-dir", f.repo, "log", "--format=%B", defaultBranch), fakeRootToken, "a commit message holds the root token")
+	assert.NotContains(t, testutil.Git(t, "", "--git-dir", f.repo, "log", "--format=%B", defaultBranch), fakeRootToken, "a commit message holds the root token")
 	namespace := "{{identity.entity.aliases." + fakeAccessor + ".metadata.service_account_namespace}}"
 	reader, err := json.Marshal(map[string]string{"policy": "path \"kv/data/apps/" + namespace + "/*\" {\n  capabilities = [\"read\"]\n}\n" +
 		"path \"kv/metadata/apps/" + namespace + "/*\" {\n  capabilities = [\"read\", \"list\"]\n}\n"})
@@ -696,17 +687,7 @@ func TestManifests_RunsTheScriptAsAJobInTheDeployKeysNamespaceThatMountsTheKeyTh
 	assert.NotEmpty(t, testutil.Field(t, pod, "metadata", "labels", "mitstack.dev/app"), "the admission policy refuses a pod without mitstack.dev/app")
 	assert.Equal(t, testutil.ToolsImage, container["image"])
 	assert.Equal(t, "ssh://git@ssh.github.com:443/"+testutil.InitRepository+".git", env["MITSTACK_REPOSITORY_URL"])
-	sources, mounted := map[string]string{}, map[string]string{}
-	for _, v := range testutil.Field(t, pod, "spec", "volumes").([]any) {
-		for kind, field := range map[string]string{"secret": "secretName", "configMap": "name"} {
-			if source, ok := v.(map[string]any)[kind]; ok {
-				sources[testutil.Field(t, v, "name").(string)] = kind + " " + testutil.Field(t, source, field).(string)
-			}
-		}
-	}
-	for _, m := range container["volumeMounts"].([]any) {
-		mounted[testutil.Field(t, m, "mountPath").(string)] = sources[testutil.Field(t, m, "name").(string)]
-	}
+	mounted := testutil.MountedFrom(t, testutil.Field(t, pod, "spec"), container)
 	for file, want := range map[string]string{
 		"MITSTACK_DEPLOY_KEY_FILE":  "secret " + openbaoinit.DeployKeySecret + "/" + openbaoinit.DeployKeyItem,
 		"MITSTACK_KNOWN_HOSTS_FILE": "configMap mitstack-openbao-init/known_hosts",

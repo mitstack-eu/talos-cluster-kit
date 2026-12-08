@@ -334,7 +334,7 @@ func TestSetup_WithTheSealedRootTokenWritesTheRoleReplacesTheRootPartKeepsTheRec
 	gotPolicies, gotRoles := f.state()
 	assert.Equal(t, policies, gotPolicies, "the policies OpenBao holds after the setup Job")
 	assert.Equal(t, roles, gotRoles, "the roles OpenBao holds after the setup Job")
-	history := git(t, "", "--git-dir", f.repo, "log", "--format=%B", defaultBranch)
+	history := testutil.Git(t, "", "--git-dir", f.repo, "log", "--format=%B", defaultBranch)
 	for _, secret := range []string{fakeRootToken, fresh, fakeSetupToken, fakeRecoveryKey} {
 		assert.NotContains(t, out, secret, "the setup Job or a fake logged a key")
 		assert.NotContains(t, history, secret, "a commit message holds a key")

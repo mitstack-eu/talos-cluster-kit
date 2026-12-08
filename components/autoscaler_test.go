@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v4"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
@@ -60,17 +61,7 @@ func manifestDocs(t *testing.T, manifests []components.Manifest) []map[string]an
 // podContainer is the container name of the autoscaler's pod.
 func podContainer(t *testing.T, docs []map[string]any, name string) map[string]any {
 	t.Helper()
-	pod := testutil.Field(t, testutil.Named(t, docs, "Deployment", components.AutoscalerName), "spec", "template", "spec")
-	var names []string
-	for _, c := range testutil.Field(t, pod, "containers").([]any) {
-		container := c.(map[string]any)
-		if container["name"] == name {
-			return container
-		}
-		names = append(names, fmt.Sprint(container["name"]))
-	}
-	require.FailNow(t, "no container "+name+" in the autoscaler's pod", "it runs %v", names)
-	return nil
+	return testutil.Item(t, testutil.Named(t, docs, "Deployment", components.AutoscalerName), name, "spec", "template", "spec", "containers")
 }
 
 func autoscalerContainer(t *testing.T, docs []map[string]any) map[string]any {
@@ -448,13 +439,7 @@ func TestAutoscaler_TheLabellerRunsInTheAutoscalersPodWithItsTokenAndLabelsEachJ
 	docs := manifestDocs(t, manifests)
 
 	container := podContainer(t, docs, "labeller")
-	env := map[string]string{}
-	for _, e := range container["env"].([]any) {
-		entry := e.(map[string]any)
-		if v, ok := entry["value"].(string); ok {
-			env[entry["name"].(string)] = v
-		}
-	}
+	env := valuesOf(container)
 	assert.Equal(t, testutil.ToolsImage, container["image"])
 	assert.Contains(t, container["env"], map[string]any{"name": "HCLOUD_TOKEN", "valueFrom": map[string]any{"secretKeyRef": map[string]any{
 		"name": components.AutoscalerSecret, "key": components.AutoscalerTokenItem}}}, "the labeller finds each joined worker's server with the autoscaler's token")
@@ -562,6 +547,34 @@ func TestAutoscaler_TheRetirerIsToldNoWorkerImageWhileNoneStands(t *testing.T) {
 
 	assert.Contains(t, env, "WORKER_IMAGE")
 	assert.Empty(t, env["WORKER_IMAGE"], "with no worker image standing, no worker is on an earlier one")
+}
+
+func TestAutoscaler_EachContainerOfItsPodKeepsAReadOnlyRootAndWritesTemporaryFilesToASizedVolumeAtTmp(t *testing.T) {
+	_, manifests := autoscalerManifests(t, components.Default(), autoscalerInputs())
+	pod := testutil.Field(t, testutil.Named(t, manifestDocs(t, manifests), "Deployment", components.AutoscalerName), "spec", "template", "spec")
+
+	var names []any
+	for _, container := range testutil.Field(t, pod, "containers").([]any) {
+		name := testutil.Field(t, container, "name")
+		names = append(names, name)
+		assert.Equal(t, true, testutil.Field(t, container, "securityContext", "readOnlyRootFilesystem"), "%s keeps its root read-only", name)
+		mounts, _ := testutil.Field(t, container, "volumeMounts").([]any)
+		tmp := slices.IndexFunc(mounts, func(m any) bool {
+			return testutil.Field(t, m, "mountPath") == "/tmp" && testutil.Field(t, m, "readOnly") != true
+		})
+		if !assert.GreaterOrEqual(t, tmp, 0, "%s mounts no writable /tmp, where bash writes a here-string longer than a pipe holds; it mounts %v", name, mounts) {
+			continue
+		}
+		volume := testutil.Item(t, pod, testutil.Field(t, mounts[tmp], "name").(string), "volumes")
+		assert.Equal(t, "Memory", testutil.Field(t, volume, "emptyDir", "medium"), "only a volume in memory is capped at its size limit, since the kubelet evicts no critical pod")
+		full, err := resource.ParseQuantity(fmt.Sprint(testutil.Field(t, volume, "emptyDir", "sizeLimit")))
+		if assert.NoError(t, err, "the volume at the /tmp of %s has a size limit", name) {
+			full.Add(resource.MustParse(testutil.Field(t, container, "resources", "requests", "memory").(string)))
+			limit := resource.MustParse(testutil.Field(t, container, "resources", "limits", "memory").(string))
+			assert.LessOrEqual(t, full.Cmp(limit), 0, "the memory limit of %s, %s, holds its request and a full /tmp, whose files count against it", name, &limit)
+		}
+	}
+	assert.Subset(t, names, []any{"labeller", "retirer"}, "the two containers running the kit's scripts are among those checked")
 }
 
 func TestAutoscaler_RefusesAPoolItCannotRender(t *testing.T) {

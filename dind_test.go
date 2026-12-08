@@ -54,13 +54,7 @@ func renderedDind(t *testing.T) map[string]any {
 	set, err := components.Default().WithRunners(in, testutil.ToolsImage)
 	require.NoError(t, err)
 	scaleSet := testutil.Named(t, testutil.Documents(t, testutil.Manifest(t, "mitstack-runner-scale-set", set.Inline).Bytes), "AutoscalingRunnerSet", "mitstack-ci")
-	for _, c := range testutil.Field(t, scaleSet, "spec", "template", "spec", "initContainers").([]any) {
-		if testutil.Field(t, c, "name") == "dind" {
-			return c.(map[string]any)
-		}
-	}
-	require.FailNow(t, "the job's pod renders no dind container")
-	return nil
+	return testutil.Item(t, scaleSet, "dind", "spec", "template", "spec", "initContainers")
 }
 
 // startDind runs the container under Docker as containerd's CRI runs a privileged one, in its node's cgroup

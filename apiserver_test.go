@@ -33,6 +33,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v4"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
@@ -295,8 +296,13 @@ type followedContainer struct {
 // followLogs follows what the running container name prints until the test ends.
 func followLogs(t *testing.T, name string) *followedContainer {
 	t.Helper()
+	return followOutput(t, exec.Command("docker", "logs", "--follow", name))
+}
+
+// followOutput starts follow and holds each line it prints until the test ends.
+func followOutput(t *testing.T, follow *exec.Cmd) *followedContainer {
+	t.Helper()
 	c := &followedContainer{printed: make(chan struct{}, 1), stopped: make(chan struct{})}
-	follow := exec.Command("docker", "logs", "--follow", name)
 	reader, writer := io.Pipe()
 	follow.Stdout, follow.Stderr = writer, writer
 	require.NoError(t, follow.Start())
@@ -541,13 +547,14 @@ func containerArgs(t *testing.T, job, pod, container any, standIns map[string][]
 	for _, capability := range testutil.Field(t, security, "capabilities", "drop").([]any) {
 		args = append(args, "--cap-drop", capability.(string))
 	}
-	emptyDirs := emptyDirMounts(t, pod, container)
-	for _, mount := range testutil.Field(t, container, "volumeMounts").([]any) {
+	emptyDirs := tmpfsOptions(t, pod)
+	mounts, _ := testutil.Field(t, container, "volumeMounts").([]any)
+	for _, mount := range mounts {
 		path := testutil.Field(t, mount, "mountPath").(string)
 		if standIn, ok := standIns[path]; ok {
 			args = append(args, standIn...)
-		} else if slices.Contains(emptyDirs, path) {
-			args = append(args, "--tmpfs", path)
+		} else if options, ok := emptyDirs[testutil.Field(t, mount, "name")]; ok {
+			args = append(args, "--tmpfs", path+options)
 		}
 	}
 	for _, env := range testutil.Field(t, container, "env").([]any) {
@@ -565,28 +572,34 @@ func command(t *testing.T, container any) []string {
 	return words
 }
 
-func emptyDirMounts(t *testing.T, pod, container any) []string {
+// tmpfsOptions maps each emptyDir volume of pod to the options of its docker tmpfs, sized as the kubelet sizes one in memory.
+func tmpfsOptions(t *testing.T, pod any) map[any]string {
 	t.Helper()
-	emptyDirs := map[any]bool{}
+	options := map[any]string{}
 	for _, volume := range testutil.Field(t, pod, "volumes").([]any) {
-		_, isEmptyDir := volume.(map[string]any)["emptyDir"]
-		emptyDirs[testutil.Field(t, volume, "name")] = isEmptyDir
-	}
-	var paths []string
-	for _, mount := range testutil.Field(t, container, "volumeMounts").([]any) {
-		if emptyDirs[testutil.Field(t, mount, "name")] {
-			paths = append(paths, testutil.Field(t, mount, "mountPath").(string))
+		emptyDir, isEmptyDir := volume.(map[string]any)["emptyDir"].(map[string]any)
+		if !isEmptyDir {
+			continue
+		}
+		name := testutil.Field(t, volume, "name")
+		options[name] = ""
+		if limit, sized := emptyDir["sizeLimit"].(string); sized && emptyDir["medium"] == "Memory" {
+			size := resource.MustParse(limit)
+			options[name] = fmt.Sprintf(":size=%d", size.Value())
 		}
 	}
-	return paths
+	return options
 }
 
 // envVariable is one variable of a container's environment as the kubelet sets it, reading a field reference from the
-// pod's namespace, the one field the kit's CronJobs read.
+// pod's namespace, the one field the kit's pods read, and a stand-in for a Secret's value.
 func envVariable(t *testing.T, env any, namespace string) string {
 	t.Helper()
 	name := testutil.Field(t, env, "name").(string)
 	if _, isReference := env.(map[string]any)["valueFrom"]; isReference {
+		if testutil.Field(t, env, "valueFrom", "secretKeyRef") != nil {
+			return name + "=stand-in-secret"
+		}
 		require.Equal(t, "metadata.namespace", testutil.Field(t, env, "valueFrom", "fieldRef", "fieldPath"), "the field %s reads", name)
 		return name + "=" + namespace
 	}

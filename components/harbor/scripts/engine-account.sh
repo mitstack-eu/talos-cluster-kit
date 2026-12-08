@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Keeps OpenBao's Harbor engine on a robot account of its own: creates each listed project Harbor lacks, and unless
-# OpenBao holds the account made for the listed projects, makes it, writes it to OpenBao and deletes the engine's others.
+# Keeps OpenBao's Harbor engine on a robot account of its own: creates each listed project Harbor lacks, makes the
+# account for the listed projects unless OpenBao holds it, and deletes the engine's other accounts, every one of them
+# once no project is listed.
 # Usage: HARBOR_API=<Harbor's core URL> HARBOR_ADMIN_PASSWORD_FILE=<file> MITSTACK_HARBOR_PROJECTS=<JSON list of projects>
 #   MITSTACK_OPENBAO_ADDR=<URL> MITSTACK_OPENBAO_CA=<file> MITSTACK_OPENBAO_JWT_FILE=<file> MITSTACK_OPENBAO_ROLE=<role>
 #   engine-account.sh
-# It exists so the engine makes each run's robot with an account that manages robots in the listed projects alone.
+# It exists so the engine makes each run's robot with an account that may create and delete robots only in the listed
+# projects, and no such account outlives the list.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -21,7 +23,7 @@ for name in HARBOR_API HARBOR_ADMIN_PASSWORD_FILE MITSTACK_HARBOR_PROJECTS MITST
   MITSTACK_OPENBAO_JWT_FILE MITSTACK_OPENBAO_ROLE; do
   [ -n "${!name:-}" ] || fail "$name is not set"
 done
-jq -e 'type == "array" and length > 0 and all(.[]; type == "string" and test("^[a-z0-9]+([._-][a-z0-9]+)*$"))' \
+jq -e 'type == "array" and all(.[]; type == "string" and test("^[a-z0-9]+([._-][a-z0-9]+)*$"))' \
   <<<"$MITSTACK_HARBOR_PROJECTS" >/dev/null || fail "MITSTACK_HARBOR_PROJECTS is no list of Harbor project names"
 readonly prefix=mitstack-engine-
 
@@ -82,17 +84,57 @@ account_request() {
         {resource: "repository", action: "pull"}, {resource: "repository", action: "push"}]})))}'
 }
 
+# list_robots prints every robot Harbor holds as one JSON list, reading Harbor's list a page at a time.
+list_robots() {
+  local page=1 robots='[]' answer
+  while :; do
+    # Harbor may answer an empty page as null.
+    answer=$(harbor GET "/robots?page=$page&page_size=100" | jq -c '. // []')
+    robots=$(jq -c --argjson page "$answer" '. + $page' <<<"$robots")
+    [ "$(jq length <<<"$answer")" -eq 100 ] || break
+    page=$((page + 1))
+  done
+  printf '%s' "$robots"
+}
+
+# held_account prints the account OpenBao's engine holds, or nothing when OpenBao answers that it holds none.
+held_account() {
+  local answer status
+  answer=$(printf 'X-Vault-Token: %s\n' "$token" | curl -sS --proto '=https' --cacert "$MITSTACK_OPENBAO_CA" -H @- \
+    -w '\n%{http_code}' "$MITSTACK_OPENBAO_ADDR/v1/harbor/config") || fail "reading the engine's account from OpenBao failed, so this Job changed nothing"
+  status=${answer##*$'\n'}
+  case $status in
+    200) jq -er '.data.username' <<<"${answer%$'\n'*}" || fail "OpenBao's answer names no account for the engine, so this Job changed nothing" ;;
+    404) ;;
+    *) fail "OpenBao answered $status to reading the engine's account, so this Job changed nothing" ;;
+  esac
+}
+
+# delete_engine_accounts deletes each of the engine's accounts in robots but keep.
+delete_engine_accounts() {
+  local robots=$1 keep=$2 id
+  for id in $(jq -r --arg prefix "robot\$$prefix" --arg keep "$keep" '.[] | select((.name | startswith($prefix)) and .name != $keep) | .id' <<<"$robots"); do
+    harbor DELETE "/robots/$id" >/dev/null
+    say "deleted the engine's earlier account $id"
+  done
+}
+
 main() {
-  local name robots held robot id stale
+  local name robots held robot config id
+  if jq -e 'length == 0' <<<"$MITSTACK_HARBOR_PROJECTS" >/dev/null; then
+    delete_engine_accounts "$(list_robots)" ""
+    say "no repository pushes to Harbor, so the engine holds no account"
+    return
+  fi
   # The account's name follows the listed projects, so a changed list makes a new account.
   name=$prefix$(jq -cj unique <<<"$MITSTACK_HARBOR_PROJECTS" | sha256sum | cut -c1-12)
   log_in
   create_missing_projects
-  # Harbor may answer an empty list as null.
-  robots=$(harbor GET '/robots?page_size=100' | jq -c '. // []')
-  held=$(bao GET harbor/config | jq -r '.data.username // empty') || held=""
+  robots=$(list_robots)
+  held=$(held_account)
   if [ "$held" = "robot\$$name" ] && jq -e --arg held "$held" 'any(.[]; .name == $held)' <<<"$robots" >/dev/null; then
     say "OpenBao's engine holds the account $held made for the listed projects"
+    delete_engine_accounts "$robots" "$held"
     return
   fi
   # An account of this name that OpenBao does not hold is left from a run that ended before writing it.
@@ -100,16 +142,17 @@ main() {
     harbor DELETE "/robots/$id" >/dev/null
   done
   robot=$(harbor POST /robots "$(account_request "$name")")
-  if ! bao POST harbor/config "$(jq -c --arg url "$HARBOR_API" '{url: $url, username: .name, password: .secret}' <<<"$robot")" >/dev/null; then
+  # The engine keeps the password it held when a write names none, so an answer without its secret is refused here.
+  if ! config=$(jq -ce --arg url "$HARBOR_API" 'select(.name and .secret) | {url: $url, username: .name, password: .secret}' <<<"$robot"); then
+    harbor DELETE "/robots/$(jq -r .id <<<"$robot")" >/dev/null
+    fail "Harbor's answer to creating the engine's account holds no name or secret, so this Job deleted it and the engine keeps the account it held"
+  fi
+  if ! bao POST harbor/config "$config" >/dev/null; then
     harbor DELETE "/robots/$(jq -r .id <<<"$robot")" >/dev/null
     fail "OpenBao refused the engine's account $(jq -r .name <<<"$robot"), so this Job deleted it and the engine keeps the account it held"
   fi
   say "OpenBao's engine holds the account $(jq -r .name <<<"$robot") for the listed projects"
-  stale=$(jq -r --arg prefix "robot\$$prefix" --arg name "robot\$$name" '.[] | select((.name | startswith($prefix)) and .name != $name) | .id' <<<"$robots")
-  for id in $stale; do
-    harbor DELETE "/robots/$id" >/dev/null
-    say "deleted the engine's earlier account $id"
-  done
+  delete_engine_accounts "$robots" "robot\$$name"
 }
 
 main "$@"

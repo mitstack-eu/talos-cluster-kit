@@ -82,8 +82,7 @@ func (in HarborInputs) LoginAddress() string {
 }
 
 var (
-	repositoryID = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
-	// harborProjectName is the name Harbor takes for a project.
+	repositoryID      = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
 	harborProjectName = regexp.MustCompile(`^[a-z0-9]+([._-][a-z0-9]+)*$`)
 )
 
@@ -111,12 +110,8 @@ func checkPushers(pushers []HarborPusher) []error {
 	return errs
 }
 
-// projects is the JSON list of the projects in pushes to, each once, or empty when no repository pushes.
 func (in HarborInputs) projects() (string, error) {
-	if len(in.Pushers) == 0 {
-		return "", nil
-	}
-	var names []string
+	names := []string{}
 	for _, p := range in.Pushers {
 		names = append(names, p.Project)
 	}
@@ -216,11 +211,8 @@ func HarborImages() []string {
 	return slices.Compact(refs)
 }
 
-// Harbor renders Harbor at in.Host, storing its layers in in's bucket under a prefix naming subscription, with three
-// copies of each part spread over the locations and the Jobs that keep its bucket key and pull account fresh and check
-// a push and a pull every hour. While in lists a pushing repository, it also routes OpenBao's login, creds and revoke
-// paths at in.Host and keeps the engine's own Harbor account. A nil in leaves Harbor off, and the release then holds
-// none of it.
+// Harbor renders Harbor at in.Host with its bucket, its Jobs and, while in lists a pushing repository, the route to
+// OpenBao, and a nil in leaves it off.
 func (s Set) Harbor(in *HarborInputs, subscription, toolsImage, platformURL string) ([]Manifest, error) {
 	if in == nil {
 		return nil, nil
@@ -253,7 +245,7 @@ func (s Set) Harbor(in *HarborInputs, subscription, toolsImage, platformURL stri
 		return nil, err
 	}
 	var activeSelector map[string]string
-	if projects != "" {
+	if len(in.Pushers) > 0 {
 		if activeSelector, err = openBaoActiveSelector(s); err != nil {
 			return nil, err
 		}
@@ -299,7 +291,9 @@ func (s Set) Harbor(in *HarborInputs, subscription, toolsImage, platformURL stri
 		"PullScript":    harborPullScript,
 		"CheckScript":   harborCheckScript,
 		"LibraryScript": harborLibraryScript,
-		// A repository pushing renders the route to OpenBao and the engine account Job, which Projects switches on.
+		// The route to OpenBao renders while a repository pushes, and the engine account Job with Harbor, so that once no
+		// repository pushes it deletes the engine's accounts.
+		"Pushing":          len(in.Pushers) > 0,
 		"Projects":         projects,
 		"PublicName":       OpenBaoPublicName,
 		"PublicPaths":      openBaoPublicPaths,

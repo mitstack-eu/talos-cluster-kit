@@ -4763,8 +4763,8 @@ plane.Harbor.Pushers = []components.HarborPusher{
 ```
 
 The kit refuses a repository named by its name, a project name Harbor refuses,
-and a repository listed twice. An empty list, the default, renders none of
-what this section describes.
+and a repository listed twice. An empty list, the default, renders no route to
+OpenBao, and the engine then holds no Harbor account.
 
 A run logs in at OpenBao, the cluster's secrets store. OpenBao is reached at
 Harbor's own host, `https://<host>`, which is the address the run logs in at.
@@ -4798,10 +4798,10 @@ The pieces in the cluster, and what keeps each:
 
 | Piece | What keeps it |
 |---|---|
-| The engine binary | The tools image builds it from the source commit `tools/harbor-engine.env` pins, and the build fails unless its sha256 is the one pinned beside it. Each OpenBao member copies it from the tools image into its plugin directory `/openbao/plugins` before it starts, through the init container `harbor-engine`. |
-| The engine's registration and mount | The hourly OpenBao setup Job registers the engine in OpenBao's catalog by the pinned hash and version and mounts it at `harbor/`. A mount running another version is moved to the pinned one. |
+| The engine binary | The tools image, the kit's image that carries the programs its Jobs run, builds it from the source commit `tools/harbor-engine.env` pins, and the build fails unless its sha256 is the one pinned beside it. Each OpenBao member copies it from the tools image into its plugin directory `/openbao/plugins` before it starts, through the init container `harbor-engine`. |
+| The engine's registration and mount | The OpenBao setup Job, which writes OpenBao's policies and roles every hour, registers the engine in OpenBao's catalog by the pinned hash and version and mounts it at `harbor/`. A mount running another version is moved to the pinned one. |
 | GitHub's login | The setup Job enables OpenBao's `jwt` login, trusting GitHub's issuer, and writes for each listed repository the login role `github-<id>`, the policy `harbor-push-<id>` that reads only `harbor/creds/github-<id>`, and the engine role `github-<id>`. It deletes the three for a repository no longer listed. |
-| The engine's own Harbor account | The CronJob `mitstack-harbor-engine-account` in namespace `harbor`, at half past each hour. It creates each listed project Harbor lacks, private. Unless OpenBao already holds the account made for the listed projects, it makes a robot account `mitstack-engine-<hash>` that lists robots and creates and deletes them in the listed projects alone, writes it to OpenBao's `harbor/config`, and deletes the engine's earlier accounts. A changed list of projects changes the hash, so it makes a new account. |
+| The engine's own Harbor account | The CronJob `mitstack-harbor-engine-account` in namespace `harbor`, at half past each hour. It creates each listed project Harbor lacks, private. Unless OpenBao already holds the account made for the listed projects, it makes a robot account `mitstack-engine-<hash>` and writes it to OpenBao's `harbor/config`. The account lists Harbor's robots, and creates and deletes robots in the listed projects alone. Every run deletes the engine's other accounts, and a changed list of projects changes the hash, so it makes a new account. With an empty list, the Job deletes every one of the engine's accounts and calls no OpenBao. |
 
 The engine account Job logs in to OpenBao through the Kubernetes role
 `harbor-engine-account`, whose policy reads and writes `harbor/config` alone.
@@ -4814,8 +4814,11 @@ restarts once, one at a time. While the list holds a repository, each kit
 release that changes the tools image restarts the members again, since the
 init container names that image. Emptying the list, or switching Harbor off,
 has the setup Job delete every login role and policy, the engine roles, the
-engine's mount and catalog entry, and last the `jwt` login itself. A run that
-ends partway leaves the `jwt` login for the next run to find and finish from.
+engine's mount and catalog entry, and last the `jwt` login itself. The setup Job
+enables the `jwt` login before it registers the engine, so a run that ends
+partway always leaves the login for the next run to find and finish from.
+Emptying the list also has the engine account Job delete the engine's accounts
+in Harbor at its next run.
 
 A present registry reports how a run logs in and where, as
 [How a block offers Harbor's registry](#how-a-block-offers-harbors-registry)

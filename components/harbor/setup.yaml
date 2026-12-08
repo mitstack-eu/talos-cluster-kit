@@ -732,9 +732,8 @@ spec:
                 secretName: {{ .PullSecret }}
                 defaultMode: 0440
                 optional: true
-{{- if .Projects }}
+{{- if .Pushing }}
 ---
-# The active OpenBao member, which Traefik calls over TLS through the transport the annotation names.
 apiVersion: v1
 kind: Service
 metadata:
@@ -865,6 +864,7 @@ specs:
         k8s:app.kubernetes.io/name: openbao
     toPorts:
     - ports: [{port: "8200", protocol: TCP}, {port: "15008", protocol: TCP}]
+{{- end }}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -947,4 +947,3 @@ spec:
                   - serviceAccountToken:
                       path: token
                       expirationSeconds: 600
-{{- end }}

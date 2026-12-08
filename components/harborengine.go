@@ -22,8 +22,7 @@ const (
 	// harborEngineSource is where the tools image holds the engine it built.
 	harborEngineSource = tools.ScriptDir + "/" + HarborEngine
 	openBaoPluginDir   = "/openbao/plugins"
-	// openBaoChecksum is the chart's checksum of OpenBao's configuration, which its ConfigMap and pod template carry.
-	openBaoChecksum = "f373f73627eeb5bdea5f3652d1fe2ff500dfe394ce0eb27d889ed8b91c4fbf0f"
+	openBaoConfigKey   = "extraconfig-from-values.hcl"
 )
 
 // HarborEngineSHA256 and HarborEngineVersion are the pins the tools image builds the engine to, which OpenBao's
@@ -31,9 +30,8 @@ const (
 func HarborEngineSHA256() string  { return tools.Pin("HARBOR_ENGINE_SHA256") }
 func HarborEngineVersion() string { return tools.Pin("HARBOR_ENGINE_VERSION") }
 
-// RunningHarborEngine has each OpenBao member copy the Harbor engine from toolsImage into a plugin directory its
-// configuration names, while in lists a pushing repository. Otherwise the set is returned as it is, so a cluster with
-// no list keeps its members running.
+// RunningHarborEngine returns s unchanged unless in lists a pushing repository, so a cluster with no list keeps its
+// members running.
 func (s Set) RunningHarborEngine(in *HarborInputs, toolsImage string) (Set, error) {
 	if in == nil || len(in.Pushers) == 0 {
 		return s, nil
@@ -60,14 +58,14 @@ func (s Set) RunningHarborEngine(in *HarborInputs, toolsImage string) (Set, erro
 		}
 		out = bytes.Replace(out, []byte(edit.anchor), []byte(edit.replacement), 1)
 	}
-	sum, err := openBaoConfigSum(out)
+	was, sum, err := openBaoConfigSum(out)
 	if err != nil {
 		return Set{}, err
 	}
-	if n := bytes.Count(out, []byte(openBaoChecksum)); n != 2 {
+	if n := bytes.Count(out, []byte(was)); n != 2 {
 		return Set{}, fmt.Errorf("the OpenBao manifest holds the configuration's checksum %d times, want on its ConfigMap and its pod template", n)
 	}
-	served[i].Bytes = bytes.ReplaceAll(out, []byte(openBaoChecksum), []byte(sum))
+	served[i].Bytes = bytes.ReplaceAll(out, []byte(was), []byte(sum))
 	s.Served = served
 	return s, nil
 }
@@ -100,26 +98,39 @@ func engineCopier(toolsImage string) string {
 `
 }
 
-// openBaoConfigSum is the sha256 of the configuration the manifest's ConfigMap holds.
-func openBaoConfigSum(manifest []byte) (string, error) {
+// openBaoConfigSum returns the checksum the chart wrote on the manifest's ConfigMap and the sha256 of the
+// configuration that ConfigMap holds now.
+func openBaoConfigSum(manifest []byte) (was, sum string, err error) {
 	dec := yaml.NewDecoder(bytes.NewReader(manifest))
 	for {
 		var doc struct {
-			Kind     string                `yaml:"kind"`
-			Metadata struct{ Name string } `yaml:"metadata"`
-			Data     map[string]string     `yaml:"data"`
+			Kind     string `yaml:"kind"`
+			Metadata struct {
+				Name        string            `yaml:"name"`
+				Annotations map[string]string `yaml:"annotations"`
+			} `yaml:"metadata"`
+			Data map[string]string `yaml:"data"`
 		}
 		err := dec.Decode(&doc)
 		if errors.Is(err, io.EOF) {
-			return "", errors.New("the OpenBao manifest holds no ConfigMap openbao-config")
+			return "", "", errors.New("the OpenBao manifest holds no ConfigMap openbao-config")
 		}
 		if err != nil {
-			return "", fmt.Errorf("decoding the OpenBao manifest: %w", err)
+			return "", "", fmt.Errorf("decoding the OpenBao manifest: %w", err)
 		}
-		if doc.Kind == "ConfigMap" && doc.Metadata.Name == "openbao-config" {
-			sum := sha256.Sum256([]byte(doc.Data["extraconfig-from-values.hcl"]))
-			return hex.EncodeToString(sum[:]), nil
+		if doc.Kind != "ConfigMap" || doc.Metadata.Name != "openbao-config" {
+			continue
 		}
+		config, ok := doc.Data[openBaoConfigKey]
+		if !ok {
+			return "", "", fmt.Errorf("the ConfigMap openbao-config holds no %s, the configuration the engine's plugin directory is added to", openBaoConfigKey)
+		}
+		was = doc.Metadata.Annotations["vault.hashicorp.com/config-checksum"]
+		if was == "" {
+			return "", "", errors.New("the ConfigMap openbao-config carries no configuration checksum to replace")
+		}
+		hashed := sha256.Sum256([]byte(config))
+		return was, hex.EncodeToString(hashed[:]), nil
 	}
 }
 

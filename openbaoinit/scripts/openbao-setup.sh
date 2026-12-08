@@ -226,7 +226,6 @@ policy_named() {
   policy_request "$entry" ""
 }
 
-# check_pushers fails unless the list holds GitHub repository ids and Harbor project names alone, each repository once.
 check_pushers() {
   printf '%s' "$MITSTACK_HARBOR_PUSHERS" | jq -e 'type == "array"
     and all(.[]; (.repository | type == "string" and test("^[1-9][0-9]{0,19}$"))
@@ -235,8 +234,6 @@ check_pushers() {
     fail "MITSTACK_HARBOR_PUSHERS is no list of GitHub repository ids and Harbor projects, so this Job wrote no GitHub login"
 }
 
-# keep_engine registers the Harbor engine by its pinned hash and mounts it at harbor/, moving a mount running another
-# version to the pinned one.
 keep_engine() {
   local catalog=sys/plugins/catalog/secret/$MITSTACK_HARBOR_ENGINE mounts running
   step "registering the Harbor engine $MITSTACK_HARBOR_ENGINE_VERSION" bao POST "$catalog" "$(jq -cn --arg sha256 "$MITSTACK_HARBOR_ENGINE_SHA256" \
@@ -258,8 +255,6 @@ keep_engine() {
   fi
 }
 
-# keep_github_login enables GitHub's login, trusting the tokens GitHub's issuer signs, and writes the role and policy
-# the engine account Job logs in through.
 keep_github_login() {
   local auths=$1 request
   if ! printf '%s' "$auths" | jq -e '(.data // .) | has("jwt/")' > /dev/null; then
@@ -274,8 +269,6 @@ keep_github_login() {
     '{bound_service_account_names: [$account], bound_service_account_namespaces: [$namespace], token_policies: [$role], token_ttl: "5m"}')" > /dev/null
 }
 
-# write_pusher lets a run of the repository's main branch log in with a token addressed to Harbor's host, and read a
-# robot that pushes to its project for ten minutes.
 write_pusher() {
   local id=$1 project=$2 request
   request=$(policy_named "harbor/creds/github-$id" '["read"]') || fail "building the policy harbor-push-$id failed"
@@ -287,7 +280,6 @@ write_pusher() {
       token_policies: ["harbor-push-\($id)"], token_ttl: "15m", token_max_ttl: "15m"}')" > /dev/null
 }
 
-# login_roles prints the repository id of each GitHub login role the setup Job wrote, none once OpenBao holds none.
 login_roles() {
   local listed refused=0
   listed=$(bao LIST auth/jwt/role/) || refused=$?
@@ -331,8 +323,9 @@ keep_harbor_logins() {
     return
   fi
   [ -n "$MITSTACK_HARBOR_AUDIENCE" ] || fail "MITSTACK_HARBOR_AUDIENCE is not set, so this Job wrote no GitHub login"
-  keep_engine
+  # The login comes first, since only an enabled login has a run with an emptied list remove the engine.
   keep_github_login "$auths"
+  keep_engine
   while read -r id project; do
     write_pusher "$id" "$project"
   done <<< "$listed"

@@ -120,7 +120,6 @@ kubernetes_accessor() {
   accessor_in "$listed"
 }
 
-# accessor_in prints the Kubernetes auth method's accessor from OpenBao's list of auth methods.
 accessor_in() {
   printf '%s' "$1" |
     jq -er '(.data // .)["kubernetes/"].accessor // empty | select(test("^[A-Za-z0-9_-]+$"))' || return 1

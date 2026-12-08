@@ -8729,6 +8729,11 @@ makes a small jump host on that network and reaches the API over an SSH tunnel
 to a free local port. The jump host's firewall admits SSH from
 `MITSTACK_EGRESS_IPV4` alone, with key login alone.
 
+The kit's nodes send their reports and the cluster's enrolment to mitstack's
+platform at `https://api.mitstack.dev`, and the command has no setting that
+sends them elsewhere. A scratch build therefore sends requests to the
+platform, which knows no scratch subscription.
+
 The run waits up to 90 minutes for the kit to report the cluster built. When
 it does not, the run still runs the checks, so their output shows which
 component held the build, and then fails.
@@ -8763,11 +8768,14 @@ When you are done, delete everything the run made:
 ```
 
 The teardown has the kit delete its cluster, then deletes what else carries
-the label: at Hetzner by the label `mitstack.dev/loop` and by the cluster's
-own labels, in GitHub the repository marked with the run's subscription id
-`sub_<label>` and the tools image versions tagged with the label, and at Scaleway the bucket,
-emptied first. It leaves every other run's resources alone. Its last lines
-read each provider by the label and print each count, which must be zero.
+the label. At Hetzner it deletes by the label `mitstack.dev/loop` and by the
+cluster's own labels. In GitHub it deletes the repository marked with the
+run's subscription id `sub_<label>`, and each tools image version whose every
+tag is the run's. A version that also carries another tag, such as a release,
+stays, and the teardown names it. The teardown deletes the whole package only
+when every version in it is the run's. At Scaleway it empties the bucket, then
+deletes it. It leaves every other run's resources alone. Its last lines read
+each provider by the label and print each count, which must be zero.
 
 When a count is not zero, the teardown fails and keeps
 `~/.cache/scratch-cluster/<label>/`, since the kit needs the keys there to

@@ -244,6 +244,19 @@ func TestCloudOnlyCluster_ThatNeverSentANodeReportOnNodesOfAnEarlierKitIsBuiltAg
 	assert.Empty(t, e.Robot.Requests(), "the Robot fake's calls")
 }
 
+// Building again a cluster that hosts the platform would lose what only it holds, so its plane reads no enrolment.
+func TestCloudOnlyCluster_ThatHostsThePlatformIsNeverBuiltAgain(t *testing.T) {
+	t.Parallel()
+	_, recipient := testutil.Recipient(t)
+	hosting := robotclustertest.New(t, cloudOnlySub, cloudOnly, noRobotLogin, robotclustertest.WithParams(map[string]string{
+		robotcluster.ParamHostsPlatform: "true", robotcluster.ParamRecipient: string(recipient),
+	}))
+	other := robotclustertest.New(t, cloudOnlySub, cloudOnly, noRobotLogin)
+
+	assert.False(t, robotcluster.ReadsEnrolment(hosting.Cluster, hosting.Desired()), "a hosting cluster's plane reads its enrolment")
+	assert.True(t, robotcluster.ReadsEnrolment(other.Cluster, other.Desired()), "a cluster's plane reads its enrolment")
+}
+
 func TestCloudOnlyRequest_WithNoSteadyPoolWorkerIsRefusedNamingCloudPoolMinBeforeAnyChange(t *testing.T) {
 	t.Parallel()
 	for name, params := range map[string]map[string]string{

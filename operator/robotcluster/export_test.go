@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/clusterrepo"
 	"github.com/mitstack-eu/talos-cluster-kit/rollout"
@@ -15,6 +16,11 @@ func SwapNodeReportsHTTP(t testing.TB, client *http.Client) {
 	old := nodeReportsHTTP
 	nodeReportsHTTP = client
 	t.Cleanup(func() { nodeReportsHTTP = old })
+}
+
+// ReadsEnrolment is whether the plane k converges for d reads the cluster's enrolment.
+func ReadsEnrolment(k *Cluster, d contract.Desired) bool {
+	return k.withReports(context.Background(), controlplane.Plane{}, d, &GatewayReports{}).ReadEnrolment != nil
 }
 
 // ReleaseRenders is how many releases k has rendered, and RenderingKeys how many times it has hashed one to find its

@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
+	"github.com/mitstack-eu/talos-cluster-kit/etcd"
 	"github.com/mitstack-eu/talos-cluster-kit/noderollout"
+	"github.com/mitstack-eu/talos-cluster-kit/pools"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -120,10 +122,22 @@ func TestReinstall_ANeverEnrolledPlanePastTheGraceIsBuiltAgainFromThisReleaseOnc
 			firewall, _ := h.read().Firewall()
 			earlier := idsOf(slices.Concat(h.byRole(controlplane.RoleNode), h.byRole(controlplane.RoleGateway), h.byRole(controlplane.RoleCloudWorker)))
 			h.pastTheGrace()
-			replacing := controlplane.KeyNodeReplace + controlplane.Locations[0]
+			replacing, replacingWorker := controlplane.KeyNodeReplace+controlplane.Locations[0], pools.KeyWorkerReplace+"fsn1-0"
 			labels := maps.Clone(network.Labels)
 			labels[replacing] = fmt.Sprintf("%d-%d", h.byRole(controlplane.RoleNode)[0].ID, h.now.Unix())
+			labels[replacingWorker] = "1"
 			require.NoError(t, h.cloud.SetNetworkLabels(context.Background(), network.ID, labels))
+			removal := etcd.RemovalPath(h.byRole(controlplane.RoleNode)[0].Name)
+			repository := map[string]bool{removal: true}
+			h.plane.Removals = &controlplane.Removals{
+				Held: func(context.Context) ([]string, error) { return slices.Sorted(maps.Keys(repository)), nil },
+				Commit: func(_ context.Context, path string, content []byte) error {
+					if content == nil {
+						delete(repository, path)
+					}
+					return nil
+				},
+			}
 
 			require.NoError(t, h.settle(nil))
 
@@ -146,10 +160,13 @@ func TestReinstall_ANeverEnrolledPlanePastTheGraceIsBuiltAgainFromThisReleaseOnc
 			assert.Equal(t, 2, h.bootstrapsMade(), "the gateways made whose user data bootstraps etcd, once for each install")
 			assert.NotContains(t, h.network().Labels, controlplane.KeyReinstall, "the network's labels once built again")
 			assert.NotContains(t, h.network().Labels, replacing, "the network's labels once built again")
+			assert.NotContains(t, h.network().Labels, replacingWorker, "the network's labels once built again")
+			assert.Empty(t, repository, "the removals the cluster repository holds once built again, which would remove a new node of the same name")
 			events := h.eventsNaming(reinstallEvent)
 			require.Len(t, events, 1, "the events naming the plane built again: %v", h.events)
 			assert.Contains(t, events[0], "has never sent a node report or enrolled", "the event")
 			assert.Contains(t, events[0], "the replacement of the node in "+controlplane.Locations[0], "the event names in words the work on the earlier servers it ends")
+			assert.Contains(t, events[0], "the replacement of the Cloud worker fsn1-0", "the event names in words the work on the earlier servers it ends")
 			assert.NotContains(t, events[0], "mitstack.dev/", "the event names no label")
 			assert.Empty(t, h.problems(), "the plane's problems once built again")
 			h.pastTheGrace()
@@ -204,7 +221,11 @@ func TestReinstall_LeavesAlone(t *testing.T) {
 }
 
 func TestReinstall_ARecordedReinstallStopsOnceTheClusterIsHeardFromKeepingTheServersLeft(t *testing.T) {
-	for name, heard := range map[string]func(*harness){"a node report": enrolledOnce, "its enrolment": enrolled} {
+	for name, heard := range map[string]func(*harness){
+		"a node report":                           enrolledOnce,
+		"its enrolment":                           enrolled,
+		"a block that reads no enrolment to judge": func(h *harness) { h.plane.ReadEnrolment = nil },
+	} {
 		t.Run(name, func(t *testing.T) {
 			h := builtFromAnEarlierRelease(t)
 			h.pastTheGrace()

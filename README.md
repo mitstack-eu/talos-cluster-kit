@@ -913,8 +913,11 @@ now, in these steps:
    `mitstack.dev/image-release`, the release the image was built from. Its
    value is the SHA-256 of the release's digest in lowercase base32, since a
    Hetzner label value holds no colon.
-2. On each call, `nodeStep` asks `reinstallStep` first whether to build the
-   cluster again. It does so only when every condition below holds.
+2. On each call, `NextStep` asks `reinstallStep` before any other step
+   whether to build the cluster again. It comes before an Update's own
+   records, since the Update's gateway replacement refuses a cluster that
+   never reported. It builds the cluster again only when every condition below
+   holds.
 3. Its first step writes `mitstack.dev/reinstall` on the network and drops the
    records of a node or gateway replacement under way. It sends one event,
    which names the newest node's creation time, the node built from another

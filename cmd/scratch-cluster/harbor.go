@@ -226,8 +226,6 @@ func runCheck(ctx context.Context, a *access, in inputs) (string, error) {
 	return log, err
 }
 
-// askForBucket sends method for the run's bucket to Scaleway, signed by curl from a config file in memory, so neither
-// key reaches a command line or a disk.
 func askForBucket(ctx context.Context, in inputs, method string) (created bool, refusal string, err error) {
 	status, body, err := scaleway(ctx, in, method, "https://"+in.label.harborBucket()+".s3."+scalewayRegion+".scw.cloud/")
 	if err != nil {
@@ -237,8 +235,9 @@ func askForBucket(ctx context.Context, in inputs, method string) (created bool, 
 	return created, refusal, nil
 }
 
+// scaleway has curl sign the request from a config file in memoryDir, so neither key reaches a command line.
 func scaleway(ctx context.Context, in inputs, method, address string) (int, []byte, error) {
-	config, err := os.CreateTemp(shm(), "scratch-scw-")
+	config, err := os.CreateTemp(memoryDir, "scratch-scw-")
 	if err != nil {
 		return 0, nil, err
 	}

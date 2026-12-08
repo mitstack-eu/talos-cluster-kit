@@ -285,7 +285,31 @@ func (a *access) get(ctx context.Context, path string, into any) error {
 	return a.do(ctx, http.MethodGet, path, nil, into)
 }
 
-// watchJob returns once the Job has succeeded or failed, read from the API's watch of that Job.
+type jobStatus struct {
+	Conditions []struct {
+		Type    string `json:"type"`
+		Status  string `json:"status"`
+		Reason  string `json:"reason"`
+		Message string `json:"message"`
+	} `json:"conditions"`
+}
+
+// jobEnded reads the Job's end from its Complete or Failed condition, since a failed pod alone leaves the Job retrying.
+func jobEnded(status jobStatus) (bool, error) {
+	for _, c := range status.Conditions {
+		if c.Status != "True" {
+			continue
+		}
+		switch c.Type {
+		case "Complete":
+			return true, nil
+		case "Failed":
+			return true, fmt.Errorf("the Job failed: %s: %s", c.Reason, c.Message)
+		}
+	}
+	return false, nil
+}
+
 func (a *access) watchJob(ctx context.Context, namespace, name string, within time.Duration) error {
 	path := fmt.Sprintf("/apis/batch/v1/namespaces/%s/jobs?watch=true&fieldSelector=metadata.name%%3D%s&timeoutSeconds=%d",
 		namespace, url.QueryEscape(name), int(within.Seconds()))
@@ -305,16 +329,14 @@ func (a *access) watchJob(ctx context.Context, namespace, name string, within ti
 	for {
 		var event struct {
 			Object struct {
-				Status struct {
-					Succeeded, Failed int
-				} `json:"status"`
+				Status jobStatus `json:"status"`
 			} `json:"object"`
 		}
 		if err := events.Decode(&event); err != nil {
 			return fmt.Errorf("the watch of the Job %s ended before the Job did: %w", name, err)
 		}
-		if event.Object.Status.Succeeded+event.Object.Status.Failed > 0 {
-			return nil
+		if ended, err := jobEnded(event.Object.Status); ended {
+			return err
 		}
 	}
 }

@@ -105,7 +105,7 @@ func checkoutCommit(ctx context.Context, root string, in inputs) (string, error)
 
 // pushToolsImage pushes the tree's tools image to the test organisation and refuses one a node cannot pull with no login.
 func pushToolsImage(ctx context.Context, tree string, in inputs) (string, error) {
-	login, err := os.MkdirTemp(shm(), "scratch-docker-")
+	login, err := os.MkdirTemp(memoryDir, "scratch-docker-")
 	if err != nil {
 		return "", err
 	}
@@ -191,13 +191,8 @@ func stateDir(label runLabel) string {
 	return filepath.Join(base, "scratch-cluster", string(label))
 }
 
-// shm keeps a file holding a credential in memory, where it never reaches a disk.
-func shm() string {
-	if info, err := os.Stat("/dev/shm"); err == nil && info.IsDir() {
-		return "/dev/shm"
-	}
-	return os.TempDir()
-}
+// memoryDir holds each file carrying a credential, so none reaches a disk; a host without it fails the run there.
+const memoryDir = "/dev/shm"
 
 func say(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, "scratch-cluster: "+format+"\n", args...)

@@ -897,6 +897,50 @@ A block reads the size from its request with the operator module's
 `operator.ControlPlaneSize`, which the section on
 [the operator module](#how-an-operator-shares-its-start-up-and-repository-code) describes.
 
+### How a cluster that never enrolled takes a new release
+
+A cluster enrols when its first node report reaches the platform. A cluster
+that never enrolled sends no report, and both the rollout and a node's
+replacement wait on one, so its nodes keep the release they were built from.
+Its keys live only in its snapshot, so a new release needs a new install.
+
+The plane therefore builds such a cluster again from the release it renders
+now, in these steps:
+
+1. The builder, the cluster's snapshot and each node carry the label
+   `mitstack.dev/image-release`, the release the image was built from. Its
+   value is the SHA-256 of the release's digest in lowercase base32, since a
+   Hetzner label value holds no colon.
+2. On each call, `nodeStep` asks `reinstallStep` first whether to build the
+   cluster again. It does so only when every condition below holds.
+3. Its first step writes `mitstack.dev/reinstall` on the network and drops the
+   records of a node or gateway replacement under way. It sends one event,
+   which names the newest node's creation time and the node built from another
+   release.
+4. Each later call deletes one server: the Cloud pool's workers, then the
+   nodes, then the gateways. Once none is left, the plane takes the record off
+   the network.
+5. With no gateway and no node, the install deletes the builders and the
+   earlier snapshots and installs from this release. That mints new keys, a
+   new gateway CA and a new enrolment token, and the new first gateway runs
+   the etcd bootstrap once. The network, the firewall and the load balancers
+   stay.
+
+The plane builds a cluster again only when all of these hold:
+
+| Condition | Why |
+|---|---|
+| The block reads node reports, so `Plane.ReadReport` is set | A block that reads none cannot tell a cluster that never enrolled |
+| The plane has no worker outside Hetzner Cloud, so `Plane.WorkerAddresses` is empty | An install on such a plane installs that worker again too |
+| The newest node is older than `EnrolmentGrace`, two hours and fifteen minutes | The etcd bootstrap's admin credentials last two hours, and three report intervals cover a late first report |
+| A node carries another release's label, or none | A node built from this release would be built again identically, so the plane never repeats a reinstall for one release |
+| `ReadReport` reads no report ever received | A cluster that sent even one report is never touched. A failed read fails the call |
+
+The network record lets an interrupted reinstall carry on. Without it, a call
+after the nodes are deleted would boot a node from the earlier snapshot.
+
+`controlplane/reinstall.go` holds the step and its conditions.
+
 ### Which public address a load balancer holds
 
 A Hetzner load balancer's public interface is the switch that lets it take

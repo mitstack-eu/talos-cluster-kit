@@ -126,8 +126,12 @@ type site struct {
 	ingressAddress string
 }
 
-// nodeStep builds the worker image beside the cluster's own, and deletes the worker builder of a cluster refused.
+// nodeStep builds a cluster that never enrolled again, builds the worker image beside the cluster's own, and deletes the
+// worker builder of a cluster refused.
 func (p Plane) nodeStep(ctx context.Context, st State, s site) (Step, bool, error) {
+	if step, ok, err := p.reinstallStep(ctx, st, s.network); err != nil || ok {
+		return step, ok, err
+	}
 	if step, ok, err := p.strayRemovalStep(ctx, st, s.network); err != nil || ok {
 		return step, ok, err
 	}
@@ -475,8 +479,10 @@ func (p Plane) builderStep(ctx context.Context, builder Server, img imageBuild) 
 		}
 		return Step{"start the snapshot of the " + img.builder + "'s disk", func(ctx context.Context) error {
 			labels := p.Labels(img.role)
-			if config := builder.Labels[KeyWorkerConfig]; config != "" {
-				labels[KeyWorkerConfig] = config
+			for _, key := range []string{KeyWorkerConfig, KeyImageRelease} {
+				if value := builder.Labels[key]; value != "" {
+					labels[key] = value
+				}
 			}
 			_, err := p.API.StartSnapshot(ctx, builder.ID, SnapshotSpec{Description: p.Name(img.role), Labels: labels})
 			return err
@@ -508,12 +514,16 @@ func (p Plane) createNode(ctx context.Context, s site, snap Snapshot, loc string
 	if err != nil {
 		return err
 	}
+	labels := p.Labels(RoleNode)
+	if release := snap.Labels[KeyImageRelease]; release != "" {
+		labels[KeyImageRelease] = release
+	}
 	_, err = p.API.CreateServers(ctx, ServerSpec{
 		Name:        p.LocatedName(RoleNode, loc),
 		ServerType:  serverType,
 		Location:    loc,
 		ImageID:     snap.ID,
-		Labels:      p.Labels(RoleNode),
+		Labels:      labels,
 		NetworkIDs:  []int64{s.network.ID},
 		FirewallIDs: []int64{s.firewall.ID},
 	})

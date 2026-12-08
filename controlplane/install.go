@@ -79,6 +79,8 @@ func (p Plane) install(ctx context.Context, s site) error {
 		}
 		if b.role == RoleWorkerBuilder {
 			spec.Labels[KeyWorkerConfig] = inst.workerFingerprint
+		} else {
+			spec.Labels[KeyImageRelease] = releaseMark(inst.cluster.Release)
 		}
 		specs = append(specs, spec)
 	}

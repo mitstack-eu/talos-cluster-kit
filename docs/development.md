@@ -422,7 +422,15 @@ CustomResourceDefinition, the Barman Cloud plugin's among them, relies on the
 handover fix released as kit v0.63.0, and the file's last test runs the plugin's
 handover after cert-manager's definitions exist.
 
-To run both on a workstation, build the image first:
+`apiserver_autoscaler_test.go` runs the autoscaler's retirer against the same
+API server, in the container its Deployment renders, with a stand-in curl
+answering that no worker has a server. The test creates thirteen Node objects
+whose list outgrows the 64 KiB a pipe holds, each listing the images a kubelet
+reports. Past that size, bash writes a here-string to a temporary
+file, so a container with no writable `/tmp` fails here before it deletes the
+Node object of the worker that is not Ready.
+
+To run them on a workstation, build the image first:
 
 ```bash
 docker build -t talos-tools:ci -f tools/Dockerfile .

@@ -7688,6 +7688,14 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
 8. The autoscaler, the labeller and the retirer read the token from the Secret
    `kube-system/cluster-autoscaler-hcloud`, which a Role lets their one
    service account alone read.
+9. Each of the three containers runs on a read-only root and writes its
+   temporary files to `/tmp`, an `emptyDir` volume on the node's disk that
+   holds at most 64 MiB. Bash needs it once a cluster grows. A list of
+   nodes larger than the 64 KiB a pipe holds makes bash write it to a
+   temporary file, and kubectl keeps its cache there too. On disk, a full
+   volume gets the pod evicted and started again with an empty one. The
+   same volume in memory would count against each container's memory limit
+   and stay full across a restart of the container.
 
 The provider ID matters because the autoscaler matches each server it ordered
 to a Node object by it. A worker's kubelet sets none: the shared snapshot

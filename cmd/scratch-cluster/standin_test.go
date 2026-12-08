@@ -44,12 +44,26 @@ func newLoggedStandIn() *loggedStandIn {
 }
 
 func (l *loggedStandIn) call(method, path, body string, from netip.Addr) *httptest.ResponseRecorder {
+	return l.callWith("node-secret-token", method, path, body, from)
+}
+
+func (l *loggedStandIn) callWith(token, method, path, body string, from netip.Addr) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.RemoteAddr = netip.AddrPortFrom(from, 41000).String()
-	req.Header.Set("Authorization", "Bearer node-secret-token")
+	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 	l.ServeHTTP(rec, req)
 	return rec
+}
+
+// enrolled is the report token the stand-in mints for the run's subscription.
+func (l *loggedStandIn) enrolled(t *testing.T) string {
+	t.Helper()
+	rec := l.call(http.MethodPost, "/v1/cluster-enrolments", `{"subscriptionId":"sub_mit7286"}`, otherAddress)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var answer map[string]string
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &answer))
+	return answer["reportToken"]
 }
 
 func TestStandIn_EnrolsTheRunsSubscriptionWithEveryTokenTheEnrolmentJobKeeps(t *testing.T) {
@@ -79,9 +93,10 @@ func TestStandIn_TakesEachReportAndHandsTheNewestFiftyBackToTheRunAlone(t *testi
 	s := newLoggedStandIn()
 	received := time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)
 	s.now = func() time.Time { return received }
+	token := s.enrolled(t)
 
 	for i := range 51 {
-		rec := s.call(http.MethodPost, "/v1/cluster-reports", fmt.Sprintf(`{"n":%d}`, i), otherAddress)
+		rec := s.callWith(token, http.MethodPost, "/v1/cluster-reports", fmt.Sprintf(`{"n":%d}`, i), otherAddress)
 		require.Equal(t, http.StatusAccepted, rec.Code, "report %d", i)
 	}
 	refused := s.call(http.MethodGet, "/v1/subscriptions/sub_mit7286/node-reports", "", otherAddress)
@@ -105,9 +120,47 @@ func TestStandIn_TakesEachReportAndHandsTheNewestFiftyBackToTheRunAlone(t *testi
 func TestStandIn_RefusesAReportThatIsNoJSON(t *testing.T) {
 	s := newLoggedStandIn()
 
-	rec := s.call(http.MethodPost, "/v1/cluster-reports", "not json", otherAddress)
+	rec := s.callWith(s.enrolled(t), http.MethodPost, "/v1/cluster-reports", "not json", otherAddress)
 
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+func TestStandIn_TakesAReportOnlyUnderAReportTokenItMinted(t *testing.T) {
+	s := newLoggedStandIn()
+	minted := s.enrolled(t)
+
+	forged := s.callWith("node-secret-token", http.MethodPost, "/v1/cluster-reports", `{"ready":true}`, otherAddress)
+	unsigned := s.callWith("", http.MethodPost, "/v1/cluster-reports", `{"ready":true}`, otherAddress)
+	taken := s.callWith(minted, http.MethodPost, "/v1/cluster-reports", `{"ready":true}`, otherAddress)
+
+	assert.Equal(t, http.StatusUnauthorized, forged.Code, "a token the stand-in never minted")
+	assert.Equal(t, http.StatusUnauthorized, unsigned.Code, "no token")
+	assert.Equal(t, http.StatusAccepted, taken.Code, "the token the enrolment answered")
+	read := s.call(http.MethodGet, "/v1/subscriptions/sub_mit7286/node-reports", "", runAddress)
+	assert.Equal(t, 1, strings.Count(read.Body.String(), `"ready":true`), "only the report under the minted token is kept")
+}
+
+func TestStandIn_HandsEachMintedReportTokenToItsKeeperAndTakesAKeptOneAfterARestart(t *testing.T) {
+	first := newLoggedStandIn()
+	var kept []string
+	first.keep = func(token string) error { kept = append(kept, token); return nil }
+
+	minted := first.enrolled(t)
+	restarted := newLoggedStandIn()
+	restarted.accept(kept...)
+	rec := restarted.callWith(minted, http.MethodPost, "/v1/cluster-reports", `{}`, otherAddress)
+
+	assert.Equal(t, []string{minted}, kept, "the keeper holds the minted report token")
+	assert.Equal(t, http.StatusAccepted, rec.Code, "a restarted stand-in takes the cluster's kept token")
+}
+
+func TestStandIn_AnswersAnEnrolmentItCannotKeepWithAServerError(t *testing.T) {
+	s := newLoggedStandIn()
+	s.keep = func(string) error { return fmt.Errorf("disk full") }
+
+	rec := s.call(http.MethodPost, "/v1/cluster-enrolments", `{"subscriptionId":"sub_mit7286"}`, otherAddress)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code, "a token the stand-in would forget on its next start is never handed out")
 }
 
 func TestStandIn_RefusesEveryLeaseSoTheBucketKeyStaysUnproven(t *testing.T) {

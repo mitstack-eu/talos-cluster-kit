@@ -897,6 +897,125 @@ A block reads the size from its request with the operator module's
 `operator.ControlPlaneSize`, which the section on
 [the operator module](#how-an-operator-shares-its-start-up-and-repository-code) describes.
 
+### How a cluster that never enrolled takes a new release
+
+This section builds on
+[How a block drives the Cloud control plane](#how-a-block-drives-the-cloud-control-plane),
+which says what the plane, its nodes, gateways, builder and snapshot are. A
+block is the program that keeps one cluster as its owner declared it, and the
+platform is the service that runs the block and keeps what the cluster
+reports. Each time the platform calls a block's verb, the block asks
+`Plane.NextStep` for the one change still missing and makes it, as that
+section's call order shows. An Update is the
+verb call that moves a cluster to the kit version the block now carries, and
+it may also name nodes or Cloud workers to replace. A Retry runs the same
+calls again after one failed.
+
+A node report is what a cluster says about itself: which nodes are Ready,
+which images they run, and what each gateway serves. A CronJob inside the
+cluster sends one to the platform every five minutes, and the platform keeps them.
+Before the first one, the cluster enrols. Each install hands the cluster a
+one-time enrolment token, and the cluster's `mitstack-enrolment` Job spends
+it with the platform, which records the time.
+
+A cluster that never enrolled sends no report. The plane changes a running
+node only through what a report reads back. The rollout of a release and a
+node's replacement both wait on a report, and an Update's gateway replacement
+refuses to start without one. The replacement gateway keeps serving the
+images the cluster runs, and only a report lists them. So the nodes of such a
+cluster keep the release they were built from.
+
+A release here means the digest of the kit's tools image, which carries the
+machine configuration the nodes run. A new kit version brings a new release
+only when it moves that image. The cluster's Talos keys live only in its
+snapshot and are never read back from a running node. So the plane cannot
+write a new configuration to the nodes it has, and only a new install can
+bring a new release.
+
+The plane therefore builds such a cluster again from the release it renders
+now, in these steps:
+
+1. The builder, the cluster's snapshot and each node carry the label
+   `mitstack.dev/image-release`, the release the image was built from. Its
+   value is the release's digest hashed with SHA-256 and the hash written in
+   lowercase base32, since a Hetzner label value holds no colon.
+2. `NextStep` runs `reinstallStep` before any of its other steps, and before
+   an Update records what it asks for, since the Update's gateway replacement
+   would otherwise refuse the cluster first for want of a node report.
+   `reinstallStep` starts a rebuild only when every condition in the table
+   below holds. A rebuild replaces every server an Update would replace, so
+   nothing the Update asked for is left undone.
+3. The rebuild's first step writes the label `mitstack.dev/reinstall` on the
+   cluster's Hetzner network, its record that a rebuild is under way. The
+   same step takes off the network's labels for work begun on the earlier
+   servers. Those are records of the replacement of a node, of a failed
+   gateway or of a Cloud worker, the removal of a Cloud worker, the wait for a
+   gateway gone from its location, and an Update of the gateways. The step
+   sends one event, a message the block passes on to the platform, which
+   names the newest node's creation time, the node built from another release
+   and, in words, the work it ends.
+4. Each later call asks the platform again, through the plane's two readers
+   `Plane.ReadReport` and `Plane.ReadEnrolment`, whether it holds a node
+   report or an enrolment for the cluster. If it holds neither, the call
+   deletes one server: the Cloud pool's workers, then the nodes, then the
+   gateways. These deletes do not ask `Plane.Guard`, the check the plane runs
+   before it replaces a node, gateway or Cloud worker of a running cluster,
+   for example that a majority of the etcd members keeps serving. That check
+   learns which servers serve from node reports, and this cluster sent none.
+   The deletes also leave each node's etcd member registered, since the whole
+   etcd cluster goes with the nodes.
+5. Once no Cloud worker, node or gateway is left, each later call deletes one
+   etcd removal file from the cluster repository, the Git repository whose
+   files Argo CD applies to the cluster. An etcd removal file is a manifest
+   whose Job removes a named node's etcd member, and the plane writes one
+   there when it replaces a node.
+   A new node takes the old node's name, so a file left behind would remove
+   the new node's member. The last call takes the `mitstack.dev/reinstall`
+   label off the network.
+6. If either reader finds a report or an enrolment at a later call, or the
+   block passed only one reader or none, the plane takes the
+   `mitstack.dev/reinstall` label off at once, keeps the servers left and
+   says so in an event.
+7. With no gateway and no node, the install deletes the builders and the
+   earlier snapshots and installs from this release. That mints new keys, a
+   new certificate authority for the gateways and a new enrolment token. Only
+   the first gateway the install builds, in `GatewayLocation`, carries the
+   step that starts etcd, and a gateway built later carries none, so etcd
+   starts once. The network, the firewall and the load balancers stay. The
+   gateways come from the new install as well, since the new nodes trust only
+   gateways signed by the new certificate authority.
+
+The plane builds a cluster again only when all of these hold:
+
+| Condition | Why |
+|---|---|
+| The block passes both readers. `Plane.ReadReport` answers the newest node report the platform holds, and `Plane.ReadEnrolment` answers whether the platform recorded an enrolment | A block without both cannot tell a cluster that never enrolled |
+| The cluster does not host the platform itself. The shared `operator/robotcluster` wiring passes no `ReadEnrolment` for a cluster that does | A rebuild would lose the platform's own state, which only that cluster holds |
+| Every worker is a Hetzner Cloud server, so `Plane.WorkerAddresses`, the addresses of dedicated servers joined as workers, is empty | An install on such a plane installs that dedicated server again too |
+| The newest node is at least `controlplane.EnrolmentGrace` old, two hours and fifteen minutes | The admin credentials an install issues last two hours, and three report intervals of five minutes cover a late first report |
+| A node carries another release's label, or none | A node built from this release would be built again identically, so the plane never repeats a rebuild for one release |
+| The platform holds no report and no enrolment for the cluster | The platform keeps the two records apart, so one lost record alone never deletes a cluster. A failed read fails the call. So does an answer whose `reports` or `enrolledAt` field is missing, or a report with no `receivedAt` |
+
+A cluster that an earlier kit version built carries no
+`mitstack.dev/image-release` label, so once its newest node is past the
+grace, each call asks the platform. A reporting cluster is answered by its
+first report and goes on to the plane's usual steps. While the platform
+cannot be read, such a cluster fails each call before the plane's other
+steps, and nothing is deleted. The kit fails the call rather than skip the
+check, so an unreadable platform shows as an error and never as a cluster
+left alone in silence.
+
+The `mitstack.dev/reinstall` label lets an interrupted rebuild carry on.
+Without that label, a call after the nodes are deleted would boot a node from
+the earlier snapshot.
+
+A cluster that starts reporting while its nodes are being deleted keeps the
+nodes left, but the etcd members of the deleted nodes stay registered. With
+one node of three deleted, etcd keeps a majority of its members and goes on
+serving. With two of three deleted, it stops.
+
+`controlplane/reinstall.go` holds the step and its conditions.
+
 ### Which public address a load balancer holds
 
 A Hetzner load balancer's public interface is the switch that lets it take

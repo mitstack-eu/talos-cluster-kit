@@ -55,6 +55,10 @@ func (p Plane) EnsureNetwork(ctx context.Context, st State) (Network, error) {
 // cluster's identity labels onto its network, then each step in the order it depends on the one before, and none while
 // only Hetzner or the nodes can finish the work in flight.
 func (p Plane) NextStep(ctx context.Context, st State, network Network) (Step, bool, error) {
+	// A cluster built again replaces every server an upgrade would, and the upgrade refuses a cluster that never reported.
+	if step, ok, err := p.reinstallStep(ctx, st, network); err != nil || ok {
+		return step, ok, err
+	}
 	if step, ok, err := p.recordUpgradeStep(ctx, st, network); err != nil || ok {
 		return step, ok, err
 	}
@@ -475,8 +479,10 @@ func (p Plane) builderStep(ctx context.Context, builder Server, img imageBuild) 
 		}
 		return Step{"start the snapshot of the " + img.builder + "'s disk", func(ctx context.Context) error {
 			labels := p.Labels(img.role)
-			if config := builder.Labels[KeyWorkerConfig]; config != "" {
-				labels[KeyWorkerConfig] = config
+			for _, key := range []string{KeyWorkerConfig, KeyImageRelease} {
+				if value := builder.Labels[key]; value != "" {
+					labels[key] = value
+				}
 			}
 			_, err := p.API.StartSnapshot(ctx, builder.ID, SnapshotSpec{Description: p.Name(img.role), Labels: labels})
 			return err
@@ -508,12 +514,16 @@ func (p Plane) createNode(ctx context.Context, s site, snap Snapshot, loc string
 	if err != nil {
 		return err
 	}
+	labels := p.Labels(RoleNode)
+	if release := snap.Labels[KeyImageRelease]; release != "" {
+		labels[KeyImageRelease] = release
+	}
 	_, err = p.API.CreateServers(ctx, ServerSpec{
 		Name:        p.LocatedName(RoleNode, loc),
 		ServerType:  serverType,
 		Location:    loc,
 		ImageID:     snap.ID,
-		Labels:      p.Labels(RoleNode),
+		Labels:      labels,
 		NetworkIDs:  []int64{s.network.ID},
 		FirewallIDs: []int64{s.firewall.ID},
 	})

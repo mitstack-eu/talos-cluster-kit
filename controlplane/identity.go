@@ -129,7 +129,12 @@ func hostnamePart(s string) string {
 
 // enrolmentTokenDigest is base32 rather than hex, since its 52 characters fit a Hetzner label value.
 func enrolmentTokenDigest(token string) string {
-	sum := sha256.Sum256([]byte(token))
+	return labelDigest(token)
+}
+
+// labelDigest is the SHA-256 of s as a Hetzner label value, which holds 52 lowercase base32 characters.
+func labelDigest(s string) string {
+	sum := sha256.Sum256([]byte(s))
 	return strings.ToLower(lowerBase32.EncodeToString(sum[:]))
 }
 

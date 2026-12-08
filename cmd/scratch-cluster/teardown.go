@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/hetznercloud/hcloud-go/v2/hcloud"
@@ -117,7 +118,8 @@ func sweepGitHub(ctx context.Context, in inputs, gh gitHub) error {
 	if err != nil {
 		return err
 	}
-	wholePackage, owned := toolsCleanup(in.label, versions)
+	wholePackage, owned, shared := toolsCleanup(in.label, versions)
+	sayShared(shared)
 	if wholePackage {
 		say("deleting the package %s, whose every version is the run's", toolsPackage)
 		_, err := gh.call(ctx, http.MethodDelete, gh.toolsPackagePath(), nil)
@@ -133,22 +135,38 @@ func sweepGitHub(ctx context.Context, in inputs, gh gitHub) error {
 
 // toolsCleanup deletes the whole package when every version is the run's, since GitHub refuses to delete a package's
 // last version.
-func toolsCleanup(label runLabel, versions []packageVersion) (wholePackage bool, owned []packageVersion) {
-	owned = ownedVersions(label, versions)
-	return len(owned) > 0 && len(owned) == len(versions), owned
+func toolsCleanup(label runLabel, versions []packageVersion) (wholePackage bool, owned, shared []packageVersion) {
+	owned, shared = ownedVersions(label, versions)
+	return len(owned) > 0 && len(owned) == len(versions), owned, shared
 }
 
-func ownedVersions(label runLabel, versions []packageVersion) []packageVersion {
-	var owned []packageVersion
+// ownedVersions gives the run a version only when every tag on it is the run's, so a version that also carries a
+// release or another run's tag is shared and left alone.
+func ownedVersions(label runLabel, versions []packageVersion) (owned, shared []packageVersion) {
 	for _, v := range versions {
+		runs, others := 0, 0
 		for _, tag := range v.Metadata.Container.Tags {
 			if label.ownsToolsTag(tag) {
-				owned = append(owned, v)
-				break
+				runs++
+			} else {
+				others++
 			}
 		}
+		switch {
+		case runs > 0 && others == 0:
+			owned = append(owned, v)
+		case runs > 0:
+			shared = append(shared, v)
+		}
 	}
-	return owned
+	return owned, shared
+}
+
+func sayShared(shared []packageVersion) {
+	for _, v := range shared {
+		say("leaving the %s version %d, which also carries the tags %s", toolsPackage, v.ID,
+			strings.Join(v.Metadata.Container.Tags, ", "))
+	}
 }
 
 func readLabelled(ctx context.Context, in inputs, kinds []hetznerKind, gh gitHub) (int, error) {
@@ -177,8 +195,10 @@ func readLabelled(ctx context.Context, in inputs, kinds []hetznerKind, gh gitHub
 	if err != nil {
 		return 0, err
 	}
+	owned, shared := ownedVersions(in.label, versions)
+	sayShared(shared)
 	say("GitHub repositories marked %s: %d; %s versions tagged %s.*: %d", in.label.subscription(), marked, toolsPackage, in.label,
-		len(ownedVersions(in.label, versions)))
+		len(owned))
 	status, body, err := scaleway(ctx, in, http.MethodGet, "https://s3."+scalewayRegion+".scw.cloud/")
 	if err != nil {
 		return 0, err
@@ -198,7 +218,7 @@ func readLabelled(ctx context.Context, in inputs, kinds []hetznerKind, gh gitHub
 		}
 	}
 	say("Scaleway buckets named %s: %d", in.label.harborBucket(), buckets)
-	return total + marked + len(ownedVersions(in.label, versions)) + buckets, nil
+	return total + marked + len(owned) + buckets, nil
 }
 
 func removeState(ctx context.Context, in inputs) error {

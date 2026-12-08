@@ -24,7 +24,7 @@ import (
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/callhold"
-	"github.com/mitstack-eu/block-kit/observe"
+	"github.com/mitstack-eu/block-kit/helpers/events"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/siderolabs/talos/pkg/machinery/config/generate/secrets"
@@ -45,8 +45,8 @@ const (
 	ensureDeadline           = 90 * time.Minute
 )
 
-// scratchConfig is a Cloud-only operator under the scratch block id, reading no node report, since nodes report to the
-// platform, which knows no scratch subscription.
+// scratchConfig is a Cloud-only operator under the scratch block id whose cluster calls the run's stand-in in place of
+// the platform.
 func scratchConfig(in inputs, toolsImage string) robotcluster.Config {
 	cfg := robotcluster.Config{
 		Block:    scratchBlock,
@@ -56,11 +56,9 @@ func scratchConfig(in inputs, toolsImage string) robotcluster.Config {
 		},
 		DeclaredSize:            1,
 		DedicatedServerOptional: true,
+		PlatformURL:             in.platform,
 		ToolsImage:              func() string { return toolsImage },
-		NodeReports: func(context.Context, contract.Desired, string) ([]observe.NodeReport, error) {
-			return nil, nil
-		},
-		MintSecrets: func(now time.Time) (*nodeconfig.Secrets, error) { return keptSecrets(in.label, now) },
+		MintSecrets:             func(now time.Time) (*nodeconfig.Secrets, error) { return keptSecrets(in.label, now) },
 		EmitProgress: func(_ context.Context, detail string) error {
 			say("%s", detail)
 			return nil
@@ -72,6 +70,13 @@ func scratchConfig(in inputs, toolsImage string) robotcluster.Config {
 		}
 	}
 	return cfg
+}
+
+// scratchContext carries the events callback the platform would send, naming the stand-in, so the kit reads the node
+// reports back from it.
+func scratchContext(ctx context.Context, in inputs) context.Context {
+	return events.WithEnvelope(ctx, events.Envelope{SubscriptionID: in.label.subscription(),
+		Callback: &events.Callback{URL: in.platform + robotcluster.OperatorEventsPath, Token: mintToken()}})
 }
 
 // scratchRequest is the request the platform would send for the run's subscription, with Harbor's bucket bound to the
@@ -115,6 +120,11 @@ func buildCluster(ctx context.Context, in inputs) error {
 	if err != nil {
 		return err
 	}
+	if in.platform, err = ensureStandIn(ctx, in); err != nil {
+		return fmt.Errorf("the stand-in for the platform: %w", err)
+	}
+	defer sayStandInLog(ctx, in)
+	ctx = scratchContext(ctx, in)
 	cluster := robotcluster.New(scratchConfig(in, in.toolsImage))
 	deadline := time.Now().Add(ensureDeadline)
 	var unfinished error
@@ -158,6 +168,7 @@ func buildCluster(ctx context.Context, in inputs) error {
 		return errors.Join(unfinished, err)
 	}
 	defer access.close()
+	unfinished = errors.Join(unfinished, refuseMentions(ctx, access))
 	if in.harbor {
 		return errors.Join(unfinished, checkHarbor(ctx, in, access))
 	}

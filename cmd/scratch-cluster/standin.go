@@ -1,0 +1,323 @@
+package main
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
+	"golang.org/x/crypto/acme"
+)
+
+const (
+	// standInCommand is the first argument that runs this binary as the stand-in, on the server the run makes for it.
+	standInCommand = "stand-in"
+	// The platform keeps a subscription's newest 50 node reports of up to 256 KiB each.
+	keptReports   = 50
+	maxReportBody = 256 << 10
+	// certificateMargin is how long a kept certificate must still last for the stand-in to serve it again.
+	certificateMargin = 24 * time.Hour
+	// shortLived is Let's Encrypt's profile that issues a certificate for an IP address.
+	shortLived = acme.ProfileName("shortlived")
+)
+
+type storedReport struct {
+	ReceivedAt time.Time       `json:"receivedAt"`
+	Body       json.RawMessage `json:"body"`
+}
+
+// standIn answers the calls a scratch cluster makes to the platform: it enrols the run's subscription, keeps its node
+// reports for the run alone to read back, takes Argo CD's verdicts and refuses every lease.
+type standIn struct {
+	subscription string
+	run          netip.Addr
+	logf         func(format string, args ...any)
+	now          func() time.Time
+	mux          *http.ServeMux
+
+	mu      sync.Mutex
+	reports []storedReport
+}
+
+func newStandIn(subscription string, run netip.Addr, logf func(format string, args ...any)) *standIn {
+	s := &standIn{subscription: subscription, run: run, logf: logf, now: time.Now, mux: http.NewServeMux()}
+	s.mux.HandleFunc("POST /v1/cluster-enrolments", s.enrol)
+	s.mux.HandleFunc("POST /v1/cluster-reports", s.takeReport)
+	s.mux.HandleFunc("GET /v1/subscriptions/{subscription}/node-reports", s.listReports)
+	s.mux.HandleFunc("POST /v1/cluster-leases", func(w http.ResponseWriter, _ *http.Request) {
+		answer(w, http.StatusForbidden, map[string]string{"error": "a stand-in for the platform answered, and it leases nothing"})
+	})
+	taken := func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, maxReportBody))
+		w.WriteHeader(http.StatusOK)
+	}
+	s.mux.HandleFunc("POST /v1/gitops-notifications", taken)
+	s.mux.HandleFunc("POST "+robotcluster.OperatorEventsPath, taken)
+	return s
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(status int) {
+	w.status = status
+	w.ResponseWriter.WriteHeader(status)
+}
+
+// ServeHTTP logs each call by its method, its escaped path, its source and its answer, and never a header.
+func (s *standIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	recorded := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+	s.mux.ServeHTTP(recorded, r)
+	s.logf("%s %s from %s answered %d", r.Method, r.URL.EscapedPath(), source(r), recorded.status)
+}
+
+func source(r *http.Request) netip.Addr {
+	addr, _ := netip.ParseAddrPort(r.RemoteAddr)
+	return addr.Addr().Unmap()
+}
+
+func answer(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+func (s *standIn) enrol(w http.ResponseWriter, r *http.Request) {
+	var asked struct {
+		SubscriptionID string `json:"subscriptionId"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxReportBody)).Decode(&asked); err != nil {
+		answer(w, http.StatusBadRequest, map[string]string{"error": "the enrolment is no JSON"})
+		return
+	}
+	if asked.SubscriptionID != s.subscription {
+		answer(w, http.StatusForbidden, map[string]string{"error": "this stand-in enrols " + s.subscription + " alone"})
+		return
+	}
+	tokens := map[string]string{}
+	for _, field := range []string{"reportToken", "notificationToken", "repositoryToken"} {
+		tokens[field] = mintToken()
+	}
+	answer(w, http.StatusOK, tokens)
+}
+
+func mintToken() string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func (s *standIn) takeReport(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxReportBody+1))
+	switch {
+	case err != nil:
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	case len(body) > maxReportBody:
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		return
+	case !json.Valid(body):
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	s.mu.Lock()
+	s.reports = append(s.reports, storedReport{ReceivedAt: s.now().UTC(), Body: body})
+	if extra := len(s.reports) - keptReports; extra > 0 {
+		s.reports = append([]storedReport(nil), s.reports[extra:]...)
+	}
+	s.mu.Unlock()
+	w.WriteHeader(http.StatusAccepted)
+}
+
+func (s *standIn) listReports(w http.ResponseWriter, r *http.Request) {
+	if source(r) != s.run {
+		answer(w, http.StatusForbidden, map[string]string{"error": "only the run's own address reads the node reports"})
+		return
+	}
+	if r.PathValue("subscription") != s.subscription {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	s.mu.Lock()
+	listed := append([]storedReport{}, s.reports...)
+	s.mu.Unlock()
+	answer(w, http.StatusOK, map[string][]storedReport{"reports": listed})
+}
+
+// certificateLasts is whether data's first certificate still lasts past certificateMargin from now.
+func certificateLasts(data []byte, now time.Time) bool {
+	block, _ := pem.Decode(data)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return false
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	return err == nil && now.Add(certificateMargin).Before(cert.NotAfter)
+}
+
+// serveStandIn runs the stand-in: it answers Let's Encrypt's challenges on port 80, keeps a certificate for its own
+// address under its state directory, and serves the platform's calls on port 443.
+//
+// Usage: scratch-cluster stand-in -label <run> -run <the run's IPv4> -address <this server's IPv4> -state <dir>
+func serveStandIn(ctx context.Context, args []string, stderr io.Writer) int {
+	flags := flag.NewFlagSet(standInCommand, flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	var label, run, address, state string
+	flags.StringVar(&label, "label", "", "the run's label, whose subscription alone the stand-in enrols")
+	flags.StringVar(&run, "run", "", "the run's public IPv4 address, the only one that reads the node reports")
+	flags.StringVar(&address, "address", "", "this server's public IPv4 address, which its certificate names")
+	flags.StringVar(&state, "state", "", "the directory that keeps the ACME account and the certificate")
+	if err := flags.Parse(args); err != nil {
+		return exitRefused
+	}
+	runAddr, errRun := netip.ParseAddr(run)
+	ownAddr, errOwn := netip.ParseAddr(address)
+	if !runLabel(label).valid() || errRun != nil || errOwn != nil || state == "" {
+		fmt.Fprintln(stderr, "stand-in: -label, -run, -address and -state are each required")
+		return exitRefused
+	}
+	logf := func(format string, args ...any) { fmt.Fprintf(stderr, format+"\n", args...) }
+	challenges := &sync.Map{}
+	go func() {
+		logf("the challenge listener stopped: %v", http.ListenAndServe(":80", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if response, ok := challenges.Load(r.URL.Path); ok {
+				_, _ = io.WriteString(w, response.(string))
+				return
+			}
+			http.NotFound(w, r)
+		})))
+	}()
+	cert, err := keptCertificate(ctx, ownAddr, state, challenges, logf)
+	if err != nil {
+		logf("the stand-in's certificate: %v", err)
+		return exitFailed
+	}
+	server := &http.Server{
+		Addr: ":443", Handler: newStandIn(runLabel(label).subscription(), runAddr, logf), ReadHeaderTimeout: 10 * time.Second,
+		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12},
+	}
+	logf("serving the platform's calls for %s on https://%s", runLabel(label).subscription(), ownAddr)
+	logf("the stand-in stopped: %v", server.ListenAndServeTLS("", ""))
+	return exitFailed
+}
+
+// keptCertificate serves the certificate kept in dir while it lasts, else orders one for address from Let's Encrypt,
+// answering its HTTP challenge through challenges, and keeps it, since Let's Encrypt issues few for one address a week.
+func keptCertificate(ctx context.Context, address netip.Addr, dir string, challenges *sync.Map,
+	logf func(string, ...any)) (tls.Certificate, error) {
+	certFile, keyFile := filepath.Join(dir, "certificate.pem"), filepath.Join(dir, "key.pem")
+	if kept, err := os.ReadFile(certFile); err == nil && certificateLasts(kept, time.Now()) {
+		return tls.LoadX509KeyPair(certFile, keyFile)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return tls.Certificate{}, err
+	}
+	account, err := keptKey(filepath.Join(dir, "account.pem"))
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	client := &acme.Client{Key: account, DirectoryURL: acme.LetsEncryptURL}
+	if _, err := client.Register(ctx, &acme.Account{}, acme.AcceptTOS); err != nil && !errors.Is(err, acme.ErrAccountAlreadyExists) {
+		return tls.Certificate{}, fmt.Errorf("registering with Let's Encrypt: %w", err)
+	}
+	order, err := client.AuthorizeOrder(ctx, acme.IPIDs(address.String()), acme.WithOrderIssuanceProfile(shortLived))
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("ordering a certificate for %s: %w", address, err)
+	}
+	for _, url := range order.AuthzURLs {
+		if err := answerChallenge(ctx, client, url, challenges); err != nil {
+			return tls.Certificate{}, err
+		}
+	}
+	if order, err = client.WaitOrder(ctx, order.URI); err != nil {
+		return tls.Certificate{}, fmt.Errorf("waiting for the order: %w", err)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{IPAddresses: []net.IP{address.AsSlice()}}, key)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	chain, _, err := client.CreateOrderCert(ctx, order.FinalizeURL, csr, true)
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("finalising the order: %w", err)
+	}
+	var certPEM []byte
+	for _, der := range chain {
+		certPEM = append(certPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})...)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	if err := errors.Join(os.WriteFile(keyFile, keyPEM, 0o600), os.WriteFile(certFile, certPEM, 0o600)); err != nil {
+		return tls.Certificate{}, err
+	}
+	logf("Let's Encrypt issued a %s certificate for %s", shortLived, address)
+	return tls.X509KeyPair(certPEM, keyPEM)
+}
+
+func answerChallenge(ctx context.Context, client *acme.Client, url string, challenges *sync.Map) error {
+	authz, err := client.GetAuthorization(ctx, url)
+	if err != nil || authz.Status == acme.StatusValid {
+		return err
+	}
+	for _, challenge := range authz.Challenges {
+		if challenge.Type != "http-01" {
+			continue
+		}
+		response, err := client.HTTP01ChallengeResponse(challenge.Token)
+		if err != nil {
+			return err
+		}
+		challenges.Store(client.HTTP01ChallengePath(challenge.Token), response)
+		if _, err := client.Accept(ctx, challenge); err != nil {
+			return fmt.Errorf("accepting the HTTP challenge: %w", err)
+		}
+		if _, err := client.WaitAuthorization(ctx, url); err != nil {
+			return fmt.Errorf("Let's Encrypt did not validate the address: %w", err)
+		}
+		return nil
+	}
+	return errors.New("Let's Encrypt offered no HTTP challenge for the address")
+}
+
+func keptKey(file string) (*ecdsa.PrivateKey, error) {
+	if data, err := os.ReadFile(file); err == nil {
+		block, _ := pem.Decode(data)
+		if block == nil {
+			return nil, fmt.Errorf("%s holds no key", file)
+		}
+		return x509.ParseECPrivateKey(block.Bytes)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	der, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return nil, err
+	}
+	return key, os.WriteFile(file, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600)
+}

@@ -161,12 +161,9 @@ func ensureJumpHost(ctx context.Context, hc *hcloud.Client, in inputs, network *
 		}
 		return server.PublicNet.IPv4.IP.String(), nil
 	}
-	key, _, err := hc.SSHKey.GetByName(ctx, accessName(in))
-	if err == nil && key == nil {
-		key, _, err = hc.SSHKey.Create(ctx, hcloud.SSHKeyCreateOpts{Name: accessName(in), PublicKey: string(public), Labels: labels})
-	}
+	key, err := ensureAccessKey(ctx, hc, in, public)
 	if err != nil {
-		return "", fmt.Errorf("the jump host's SSH key: %w", err)
+		return "", err
 	}
 	source := in.egress.String() + "/32"
 	admitted := net.IPNet{IP: in.egress.AsSlice(), Mask: net.CIDRMask(32, 32)}
@@ -194,6 +191,19 @@ func ensureJumpHost(ctx context.Context, hc *hcloud.Client, in inputs, network *
 		return "", fmt.Errorf("waiting for the jump host: %w", err)
 	}
 	return made.Server.PublicNet.IPv4.IP.String(), nil
+}
+
+// ensureAccessKey is the run's SSH key at Hetzner, which the jump host and the stand-in's server both admit.
+func ensureAccessKey(ctx context.Context, hc *hcloud.Client, in inputs, public []byte) (*hcloud.SSHKey, error) {
+	key, _, err := hc.SSHKey.GetByName(ctx, accessName(in))
+	if err == nil && key == nil {
+		key, _, err = hc.SSHKey.Create(ctx, hcloud.SSHKeyCreateOpts{Name: accessName(in), PublicKey: string(public),
+			Labels: map[string]string{loopLabel: string(in.label)}})
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the run's SSH key: %w", err)
+	}
+	return key, nil
 }
 
 func keptSSHKey(file string) ([]byte, error) {

@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
@@ -62,18 +61,15 @@ type repository struct {
 	Topics []string
 }
 
-// refuseForeignRepositories refuses an owner holding a repository no scratch run made, so a key pointing at a real
-// organisation stops the run before it writes anything there.
-func refuseForeignRepositories(repos []repository) error {
-	var foreign []string
+// refuseTakenRepository refuses an owner holding a repository of the name the kit gives the run's repository that the
+// run never marked, since the kit would write into it; every other repository the owner holds is left alone.
+func refuseTakenRepository(l runLabel, repos []repository) error {
+	name := clusterrepo.For("", string(l)).Name
 	for _, r := range repos {
-		if !slices.Contains(r.Topics, clusterrepo.Mark(scratchBlock, "")[0]) {
-			foreign = append(foreign, r.Name)
+		if strings.EqualFold(r.Name, name) && !l.ownsRepository(r.Topics) {
+			return fmt.Errorf("the organisation %s names holds a repository %s that no run labelled %s marked, and the run "+
+				"would write into it: choose another -label", keyGitHubOwner, r.Name, l)
 		}
 	}
-	if len(foreign) == 0 {
-		return nil
-	}
-	return fmt.Errorf("the organisation %s names holds repositories no scratch run made (%s), so it is no test organisation",
-		keyGitHubOwner, strings.Join(foreign, ", "))
+	return nil
 }

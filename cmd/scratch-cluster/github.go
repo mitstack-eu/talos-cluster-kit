@@ -89,13 +89,13 @@ func (g gitHub) repositories(ctx context.Context) ([]repository, error) {
 	}
 }
 
-// guardOwner refuses an owner that is no test organisation before the run makes anything.
-func guardOwner(ctx context.Context, g gitHub) error {
+// guardOwner refuses, before the run makes anything, an owner already holding a repository of the run's name it never made.
+func guardOwner(ctx context.Context, g gitHub, l runLabel) error {
 	repos, err := g.repositories(ctx)
 	if err != nil {
 		return refuse("reading the repositories of the organisation %s names: %v", keyGitHubOwner, err)
 	}
-	if err := refuseForeignRepositories(repos); err != nil {
+	if err := refuseTakenRepository(l, repos); err != nil {
 		return refuse("%v", err)
 	}
 	return nil

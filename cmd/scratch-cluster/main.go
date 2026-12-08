@@ -55,10 +55,17 @@ type inputs struct {
 	scaleway     scalewayKeys
 	// egress is the operator's public address, the only one the jump host admits SSH from.
 	egress netip.Addr
+	// platform is the https origin of the run's stand-in, which the cluster's nodes call in place of the platform.
+	platform string
 }
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	if len(os.Args) > 1 && os.Args[1] == standInCommand {
+		code := serveStandIn(ctx, os.Args[2:], os.Stderr)
+		stop()
+		os.Exit(code)
+	}
 	code := cli(os.Args[1:], os.Getenv, os.Stderr, func(_ context.Context, in inputs) error { return run(ctx, in) })
 	stop()
 	os.Exit(code)

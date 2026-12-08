@@ -34,7 +34,7 @@ func pinToolsImage(src []byte, ref string) ([]byte, error) {
 // its own tools image.
 func buildInCommit(ctx context.Context, in inputs) error {
 	gh := newGitHub(in)
-	if err := guardOwner(ctx, gh); err != nil {
+	if err := guardOwner(ctx, gh, in.label); err != nil {
 		return err
 	}
 	root, err := output(ctx, "", "git", "rev-parse", "--show-toplevel")

@@ -228,9 +228,9 @@ func assertJSON(t *testing.T, want map[string]any, got, what string) {
 	assert.Equal(t, want, decoded, what)
 }
 
-// A listed repository: GitHub's login takes a token of that repository's main branch addressed to Harbor's host, and
-// the engine, registered at the pinned hash, makes a robot pushing to its project for ten minutes.
-func TestSetup_AListedRepositoryGetsALoginBoundToItsMainBranchAndAHarborRoleThatPushesToItsProjectForTenMinutes(t *testing.T) {
+// A listed repository: GitHub's login takes a token of a push to that repository's main branch addressed to Harbor's
+// host, and the engine, registered at the pinned hash, makes a robot pushing to its project for ten minutes.
+func TestSetup_AListedRepositoryGetsALoginBoundToPushesToItsMainBranchAndAHarborRoleThatPushesToItsProjectForTenMinutes(t *testing.T) {
 	_, recipient := testutil.Recipient(t)
 	f := setUpWith(t, recipient, nil)
 	before := len(f.callsSoFar())
@@ -249,8 +249,8 @@ func TestSetup_AListedRepositoryGetsALoginBoundToItsMainBranchAndAHarborRoleThat
 	assertJSON(t, map[string]any{"project": "shop", "push": true, "ttl": "10m", "max_ttl": "10m"}, f.stored["harbor/roles/github-123456789"],
 		"the robot the repository's run reads")
 	assertJSON(t, map[string]any{"role_type": "jwt", "user_claim": "repository", "bound_audiences": []any{"https://registry.example.com"},
-		"bound_claims": map[string]any{"repository_id": "123456789", "ref": "refs/heads/main"}, "token_policies": []any{"harbor-push-123456789"},
-		"token_ttl": "15m", "token_max_ttl": "15m"}, f.stored["auth/jwt/role/github-123456789"], "the repository's login role")
+		"bound_claims": map[string]any{"repository_id": "123456789", "ref": "refs/heads/main", "event_name": "push"}, "token_policies": []any{
+			"harbor-push-123456789"}, "token_ttl": "15m", "token_max_ttl": "15m"}, f.stored["auth/jwt/role/github-123456789"], "the repository's login role")
 	policies, roles := f.state()
 	assert.Equal(t, "path \"harbor/creds/github-123456789\" {\n  capabilities = [\"read\"]\n}\n", policies["harbor-push-123456789"])
 	assert.Equal(t, "path \"harbor/config\" {\n  capabilities = [\"create\", \"update\", \"read\"]\n}\n", policies[components.HarborEngineRole])

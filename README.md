@@ -938,7 +938,8 @@ now, in these steps:
    value is the release's digest hashed with SHA-256 and the hash written in
    lowercase base32, since a Hetzner label value holds no colon.
 2. `NextStep` runs `reinstallStep` before any of its other steps, and before
-   an Update records what it asks for, since that record would refuse first.
+   an Update records what it asks for, since the Update's gateway replacement
+   would otherwise refuse the cluster first for want of a node report.
    `reinstallStep` starts a rebuild only when every condition in the table
    below holds. A rebuild replaces every server an Update would replace, so
    nothing the Update asked for is left undone.
@@ -950,23 +951,29 @@ now, in these steps:
    its location, and an Update of the gateways. The step sends one event,
    which names the newest node's creation time, the node built from another
    release and, in words, the work it ends.
-4. Each later call asks the platform again whether it holds a node report or
-   an enrolment for the cluster. If it holds neither, the call deletes one
-   server: the Cloud pool's workers, then the nodes, then the gateways.
-   `Plane.Guard`, which judges every other removal of a server, judges it by
-   node reports, so these deletes skip it. They also leave each node's etcd
-   member registered, since the whole etcd cluster goes with the nodes.
-5. Once no server is left, each later call takes one etcd removal file out of
-   the cluster repository. An etcd removal file is a Job manifest that removes
-   a named node's etcd member, and a new node takes the old node's name. The
-   last call takes the `mitstack.dev/reinstall` label off the network.
-6. If the platform holds a report or an enrolment at that check, or the block
-   lacks one of the two readers, the plane takes the `mitstack.dev/reinstall`
-   label off at once, keeps the servers left and says so in an event.
+4. Each later call asks the platform again, through the plane's two readers
+   `Plane.ReadReport` and `Plane.ReadEnrolment`, whether it holds a node
+   report or an enrolment for the cluster. If it holds neither, the call
+   deletes one server: the Cloud pool's workers, then the nodes, then the
+   gateways. `Plane.Guard` refuses any other removal of a server that would
+   leave too few of its kind serving, and it learns which are serving from
+   node reports. This cluster sent none, so these deletes skip it. They also
+   leave each node's etcd member registered, since the whole etcd cluster goes
+   with the nodes.
+5. Once no server is left, each later call deletes one etcd removal file from
+   the cluster repository, the Git repository the operator keeps for the
+   cluster. An etcd removal file is a Job manifest that removes a named node's
+   etcd member. A new node takes the old node's name, so a file left behind
+   would remove the new node's member. The last call takes the
+   `mitstack.dev/reinstall` label off the network.
+6. If either reader finds a report or an enrolment at a later call, or the
+   block passes no reader, the plane takes the `mitstack.dev/reinstall` label
+   off at once, keeps the servers left and says so in an event.
 7. With no gateway and no node, the install deletes the builders and the
    earlier snapshots and installs from this release. That mints new keys, a
-   new certificate authority for the gateways and a new enrolment token, and
-   the new first gateway starts etcd once. The network, the firewall and the
+   new certificate authority for the gateways and a new enrolment token. The
+   new first gateway starts etcd once, since a second start would found a
+   second etcd cluster beside the first. The network, the firewall and the
    load balancers stay. The gateways are built again too, since the new nodes
    trust only gateways signed by the new certificate authority.
 
@@ -977,7 +984,7 @@ The plane builds a cluster again only when all of these hold:
 | The block passes both readers. `Plane.ReadReport` answers the newest node report the platform holds, and `Plane.ReadEnrolment` answers whether the platform recorded an enrolment | A block without both cannot tell a cluster that never enrolled |
 | The cluster does not host the platform itself. The shared `operator/robotcluster` wiring passes no `ReadEnrolment` for a cluster that does | A rebuild would lose the platform's own state, which only that cluster holds |
 | Every worker is a Hetzner Cloud server, so `Plane.WorkerAddresses`, the addresses of dedicated servers joined as workers, is empty | An install on such a plane installs that dedicated server again too |
-| The newest node is at least `EnrolmentGrace` old, two hours and fifteen minutes | The admin credentials an install issues last two hours, and three report intervals of five minutes cover a late first report |
+| The newest node is at least `controlplane.EnrolmentGrace` old, two hours and fifteen minutes | The admin credentials an install issues last two hours, and three report intervals of five minutes cover a late first report |
 | A node carries another release's label, or none | A node built from this release would be built again identically, so the plane never repeats a rebuild for one release |
 | The platform holds no report and no enrolment for the cluster | The platform keeps the two records apart, so one lost record alone never deletes a cluster. A failed read fails the call. So does an answer whose `reports` or `enrolledAt` field is missing, or a report with no `receivedAt` |
 

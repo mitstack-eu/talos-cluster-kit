@@ -69,7 +69,7 @@ func specs(t *testing.T, policy map[string]any, pod CiliumEndpoint) []any {
 	if spec, ok := policy["spec"].(map[string]any); ok {
 		return []any{spec}
 	}
-	return listOf(policy["specs"])
+	return ListOf(policy["specs"])
 }
 
 // Grants lists what a Cilium policy allows endpoints[pod], as "<direction> with <peer> on <ports>", "<direction> to
@@ -91,10 +91,10 @@ func Grants(t *testing.T, policy map[string]any, endpoints map[string]CiliumEndp
 				for _, entity := range entities {
 					got = append(got, fmt.Sprintf("%s to entity %v", direction, entity))
 				}
-				for _, entity := range listOf(r["fromEntities"]) {
+				for _, entity := range ListOf(r["fromEntities"]) {
 					got = append(got, fmt.Sprintf("%s from entity %v on %s", direction, entity, ports(t, r)))
 				}
-				for _, nodes := range listOf(r["fromNodes"]) {
+				for _, nodes := range ListOf(r["fromNodes"]) {
 					got = append(got, fmt.Sprintf("%s from nodes %v on %s", direction, Field(t, nodes, "matchLabels"), ports(t, r)))
 				}
 				names, _ := r["toFQDNs"].([]any)
@@ -106,7 +106,7 @@ func Grants(t *testing.T, policy map[string]any, endpoints map[string]CiliumEndp
 					got = append(got, fmt.Sprintf("egress to %v on %s", fqdn, ports(t, r)))
 				}
 				cidrs, _ := r["toCIDR"].([]any)
-				for _, set := range listOf(r["toCIDRSet"]) {
+				for _, set := range ListOf(r["toCIDRSet"]) {
 					cidrs = append(cidrs, Field(t, set, "cidr"))
 				}
 				for _, cidr := range cidrs {
@@ -130,7 +130,8 @@ func Grants(t *testing.T, policy map[string]any, endpoints map[string]CiliumEndp
 	return slices.Compact(got)
 }
 
-func listOf(v any) []any {
+// ListOf is v as a list, or nil when v is no list.
+func ListOf(v any) []any {
 	l, _ := v.([]any)
 	return l
 }

@@ -516,7 +516,7 @@ func servingRun(t *testing.T) (config string, fetch []string, served string) {
 		local[f.Path] = filepath.Join(dir, filepath.Base(f.Path))
 		require.NoError(t, os.WriteFile(local[f.Path], []byte(serving.file(t, f.Path).Content), 0o600))
 	}
-	port := freePort(t)
+	port := testutil.FreePort(t)
 	run := slices.Clone(serving.RunCmd[0])
 	for i, arg := range run {
 		if path, ok := local[arg]; ok {
@@ -538,14 +538,6 @@ func servingRun(t *testing.T) (config string, fetch []string, served string) {
 	fetch = slices.Clone(builder.RunCmd[0][6:])
 	fetch[0] = strings.Replace(fetch[0], controlplane.ServingAddress+":"+strconv.Itoa(serve.DefaultPort), "127.0.0.1:"+strconv.Itoa(port), 1)
 	return builder.file(t, controlplane.BuilderConfigPath).Content, fetch, local[controlplane.ServingFile]
-}
-
-func freePort(t *testing.T) int {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
 }
 
 func TestBuildImage_HandsImagerTheConfigurationWithTheHostingSetTheServingServerServed(t *testing.T) {

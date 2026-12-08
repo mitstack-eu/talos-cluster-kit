@@ -7,7 +7,6 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
-	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -23,6 +22,7 @@ import (
 
 	"github.com/mitstack-eu/talos-cluster-kit/gateway"
 	"github.com/mitstack-eu/talos-cluster-kit/serve"
+	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
 func TestNewKey_PinsTheSHA256OfTheCertificatesPublicKey(t *testing.T) {
@@ -88,7 +88,7 @@ func TestProgram_ServesTheFileOnceToItsClientOverTLS13AndRemovesTheFileAndTheKey
 	for name, content := range map[string]string{"cert": key.CertPEM, "key": key.KeyPEM, "file": "the hosting set", "program": serve.Program} {
 		require.NoError(t, os.WriteFile(paths[name], []byte(content), 0o600))
 	}
-	port := freePort(t)
+	port := testutil.FreePort(t)
 	server := exec.Command("python3", "-I", paths["program"], "127.0.0.1", strconv.Itoa(port), paths["cert"], paths["key"], paths["file"])
 	output := &strings.Builder{}
 	server.Stdout, server.Stderr = output, output
@@ -118,7 +118,7 @@ func TestProgram_AnswersNotFoundForAnyOtherPathAndKeepsServing(t *testing.T) {
 	for name, content := range map[string]string{"tls.crt": key.CertPEM, "tls.key": key.KeyPEM, "hosting.yaml": "the hosting set", "serve.py": serve.Program} {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600))
 	}
-	port := freePort(t)
+	port := testutil.FreePort(t)
 	server := exec.Command("python3", "-I", filepath.Join(dir, "serve.py"), "127.0.0.1", strconv.Itoa(port),
 		filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key"), filepath.Join(dir, "hosting.yaml"))
 	require.NoError(t, server.Start())
@@ -130,14 +130,6 @@ func TestProgram_AnswersNotFoundForAnyOtherPathAndKeepsServing(t *testing.T) {
 
 	assert.Equal(t, "404", status)
 	assert.Equal(t, "the hosting set", served)
-}
-
-func freePort(t *testing.T) int {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
 }
 
 // fetch reads url as a builder does, trusting nothing but the pinned public key, and retries while the program starts.

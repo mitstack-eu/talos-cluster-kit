@@ -295,8 +295,13 @@ type followedContainer struct {
 // followLogs follows what the running container name prints until the test ends.
 func followLogs(t *testing.T, name string) *followedContainer {
 	t.Helper()
+	return followOutput(t, exec.Command("docker", "logs", "--follow", name))
+}
+
+// followOutput starts follow and holds each line it prints until the test ends.
+func followOutput(t *testing.T, follow *exec.Cmd) *followedContainer {
+	t.Helper()
 	c := &followedContainer{printed: make(chan struct{}, 1), stopped: make(chan struct{})}
-	follow := exec.Command("docker", "logs", "--follow", name)
 	reader, writer := io.Pipe()
 	follow.Stdout, follow.Stderr = writer, writer
 	require.NoError(t, follow.Start())
@@ -542,7 +547,8 @@ func containerArgs(t *testing.T, job, pod, container any, standIns map[string][]
 		args = append(args, "--cap-drop", capability.(string))
 	}
 	emptyDirs := emptyDirMounts(t, pod, container)
-	for _, mount := range testutil.Field(t, container, "volumeMounts").([]any) {
+	mounts, _ := testutil.Field(t, container, "volumeMounts").([]any)
+	for _, mount := range mounts {
 		path := testutil.Field(t, mount, "mountPath").(string)
 		if standIn, ok := standIns[path]; ok {
 			args = append(args, standIn...)
@@ -573,7 +579,8 @@ func emptyDirMounts(t *testing.T, pod, container any) []string {
 		emptyDirs[testutil.Field(t, volume, "name")] = isEmptyDir
 	}
 	var paths []string
-	for _, mount := range testutil.Field(t, container, "volumeMounts").([]any) {
+	mounts, _ := testutil.Field(t, container, "volumeMounts").([]any)
+	for _, mount := range mounts {
 		if emptyDirs[testutil.Field(t, mount, "name")] {
 			paths = append(paths, testutil.Field(t, mount, "mountPath").(string))
 		}
@@ -582,11 +589,14 @@ func emptyDirMounts(t *testing.T, pod, container any) []string {
 }
 
 // envVariable is one variable of a container's environment as the kubelet sets it, reading a field reference from the
-// pod's namespace, the one field the kit's CronJobs read.
+// pod's namespace, the one field the kit's pods read, and a stand-in for a Secret's value.
 func envVariable(t *testing.T, env any, namespace string) string {
 	t.Helper()
 	name := testutil.Field(t, env, "name").(string)
 	if _, isReference := env.(map[string]any)["valueFrom"]; isReference {
+		if testutil.Field(t, env, "valueFrom", "secretKeyRef") != nil {
+			return name + "=stand-in-secret"
+		}
 		require.Equal(t, "metadata.namespace", testutil.Field(t, env, "valueFrom", "fieldRef", "fieldPath"), "the field %s reads", name)
 		return name + "=" + namespace
 	}

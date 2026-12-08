@@ -22,7 +22,7 @@ func TestKeepOffControlPlane_TakesTheTolerationOutOfEveryArgoCDAndIstiodPodAndRe
 		templates := podTemplates(t, testutil.Manifest(t, name, kept.Served))
 		require.NotEmpty(t, templates, "the %s manifest's workloads", name)
 		for workload, template := range templates {
-			assert.False(t, toleratesControlPlane(t, template), "%s still runs on the control-plane nodes", workload)
+			assert.False(t, testutil.ToleratesControlPlane(testutil.Field(t, template, "spec")), "%s still runs on the control-plane nodes", workload)
 		}
 	}
 	argoCD := podTemplates(t, testutil.Manifest(t, "argocd", kept.Served))["argocd/argocd-server"]

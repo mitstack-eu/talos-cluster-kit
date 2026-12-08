@@ -712,7 +712,7 @@ func TestHosting_LetsTheTalosSecretsSealReachItsNodesTalosAPIAndTheAPIServerAlon
 		if !seal.SelectedBy(t, testutil.Field(t, spec, "endpointSelector")) {
 			continue
 		}
-		for _, rule := range listOf(spec.(map[string]any)["egress"]) {
+		for _, rule := range testutil.ListOf(spec.(map[string]any)["egress"]) {
 			if admitsEntity(map[string]any{"fromEntities": rule.(map[string]any)["toEntities"]}, "host") {
 				hostPorts = append(hostPorts, rule.(map[string]any)["toPorts"])
 			}
@@ -848,7 +848,7 @@ func TestHosting_TraefikTrustsTheLoadBalancersProxyProtocolOnWebAndWebsecureFrom
 		daemonSet := namedDocument(t, testutil.Manifest(t, "traefik", served), "DaemonSet", "traefik")
 		var proxyArgs []string
 		for _, container := range testutil.Field(t, daemonSet, "spec", "template", "spec", "containers").([]any) {
-			for _, arg := range listOf(container.(map[string]any)["args"]) {
+			for _, arg := range testutil.ListOf(container.(map[string]any)["args"]) {
 				if strings.Contains(arg.(string), "proxyProtocol") {
 					proxyArgs = append(proxyArgs, arg.(string))
 				}
@@ -894,7 +894,7 @@ func withoutIngressEndpoint(t *testing.T, traefik components.Manifest) []map[str
 	for _, daemonSet := range testutil.Kind(docs, "DaemonSet") {
 		for _, container := range testutil.Field(t, daemonSet, "spec", "template", "spec", "containers").([]any) {
 			c := container.(map[string]any)
-			c["args"] = slices.DeleteFunc(listOf(c["args"]), func(arg any) bool { return strings.Contains(arg.(string), ".ingressendpoint.") })
+			c["args"] = slices.DeleteFunc(testutil.ListOf(c["args"]), func(arg any) bool { return strings.Contains(arg.(string), ".ingressendpoint.") })
 		}
 	}
 	return docs
@@ -964,31 +964,17 @@ func TestDefault_ASetWithoutTraefikPublishesNoIngressAddressAndComesBackAsItIs(t
 	assert.Equal(t, set, publishing)
 }
 
-func toleratesControlPlane(t *testing.T, template map[string]any) bool {
-	t.Helper()
-	tolerations, _ := testutil.Field(t, template, "spec").(map[string]any)["tolerations"].([]any)
-	for _, toleration := range tolerations {
-		tol := toleration.(map[string]any)
-		key, effect := tol["key"], tol["effect"]
-		anyKey := key == nil && tol["operator"] == "Exists"
-		if (key == "node-role.kubernetes.io/control-plane" || anyKey) && (effect == "NoSchedule" || effect == nil) {
-			return true
-		}
-	}
-	return false
-}
-
 func TestHosting_RunsOpenBaosMembersOnTheTaintedControlPlaneNodesAndEveryOtherHostingWorkloadOnTheWorkers(t *testing.T) {
 	set := hostingSet(t, testutil.HostingInputs(t))
 
 	members := podTemplates(t, testutil.Manifest(t, "openbao", set.Served))["openbao/openbao"]
 	require.NotNil(t, members, "the openbao manifest has no openbao/openbao workload")
-	assert.True(t, toleratesControlPlane(t, members), "OpenBao's members cannot run on the control-plane nodes their volumes are pinned to")
+	assert.True(t, testutil.ToleratesControlPlane(testutil.Field(t, members, "spec")), "OpenBao's members cannot run on the control-plane nodes their volumes are pinned to")
 	for _, name := range []string{"traefik", "cert-manager", "trust-manager", "external-secrets", "sealed-secrets", "mitstack-openbao-init", "plugin-barman-cloud"} {
 		templates := podTemplates(t, testutil.Manifest(t, name, set.Served, set.Inline))
 		assert.NotEmpty(t, templates, "the %s manifest renders no workload", name)
 		for workload, template := range templates {
-			assert.False(t, toleratesControlPlane(t, template), "%s runs on the control-plane nodes", workload)
+			assert.False(t, testutil.ToleratesControlPlane(testutil.Field(t, template, "spec")), "%s runs on the control-plane nodes", workload)
 		}
 	}
 }
@@ -996,25 +982,20 @@ func TestHosting_RunsOpenBaosMembersOnTheTaintedControlPlaneNodesAndEveryOtherHo
 func ingressPorts(t *testing.T, item map[string]any) []string {
 	t.Helper()
 	var ports []string
-	for _, rule := range listOf(item["toPorts"]) {
-		for _, port := range listOf(rule.(map[string]any)["ports"]) {
+	for _, rule := range testutil.ListOf(item["toPorts"]) {
+		for _, port := range testutil.ListOf(rule.(map[string]any)["ports"]) {
 			ports = append(ports, fmt.Sprint(port.(map[string]any)["port"]))
 		}
 	}
 	return ports
 }
 
-func listOf(v any) []any {
-	list, _ := v.([]any)
-	return list
-}
-
 func admitsEntity(item map[string]any, entity string) bool {
-	return slices.Contains(listOf(item["fromEntities"]), any(entity))
+	return slices.Contains(testutil.ListOf(item["fromEntities"]), any(entity))
 }
 
 func admitsControlPlaneNodes(item map[string]any) bool {
-	return slices.ContainsFunc(listOf(item["fromNodes"]), func(selector any) bool {
+	return slices.ContainsFunc(testutil.ListOf(item["fromNodes"]), func(selector any) bool {
 		labels, _ := selector.(map[string]any)["matchLabels"].(map[string]any)
 		return len(labels) == 1 && labels["node-role.kubernetes.io/control-plane"] == ""
 	})
@@ -1024,7 +1005,7 @@ func ciliumSpecs(doc map[string]any) []any {
 	if spec, ok := doc["spec"].(map[string]any); ok {
 		return []any{spec}
 	}
-	return listOf(doc["specs"])
+	return testutil.ListOf(doc["specs"])
 }
 
 func apiServerIngressFaults(t *testing.T, set components.Set) (faults []string, items int) {
@@ -1035,7 +1016,7 @@ func apiServerIngressFaults(t *testing.T, set components.Set) (faults []string, 
 				continue
 			}
 			for _, spec := range ciliumSpecs(doc) {
-				ingress := listOf(spec.(map[string]any)["ingress"])
+				ingress := testutil.ListOf(spec.(map[string]any)["ingress"])
 				for _, raw := range ingress {
 					item := raw.(map[string]any)
 					if !admitsEntity(item, "kube-apiserver") {

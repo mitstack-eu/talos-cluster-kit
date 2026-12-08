@@ -98,30 +98,21 @@ func newCluster(t *testing.T) *cluster {
 	require.NoError(t, os.WriteFile(c.runningConfig, running, 0o600))
 	require.NoError(t, os.WriteFile(c.bundle, testutil.ReadTestdata(t, "secrets.yaml"), 0o600))
 	require.NoError(t, os.WriteFile(c.configMap, []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"mitstack-talos-secrets","namespace":"mitstack-node"}}`), 0o600))
-	git(t, "", "init", "--quiet", "--bare", "--initial-branch="+defaultBranch, c.repo)
-	git(t, c.repo, "config", "uploadpack.allowFilter", "true") // as GitHub serves every repository
+	testutil.Git(t, "", "init", "--quiet", "--bare", "--initial-branch="+defaultBranch, c.repo)
+	testutil.Git(t, c.repo, "config", "uploadpack.allowFilter", "true") // as GitHub serves every repository
 	c.commit("README.md", "# shop-cluster\n")
 	return c
-}
-
-func git(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", append([]string{"-c", "user.name=test", "-c", "user.email=test@example.com"}, args...)...)
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "git %v: %s", args, out)
-	return strings.TrimSpace(string(out))
 }
 
 // commit puts a file on the repository's default branch as another writer would.
 func (c *cluster) commit(name, content string) {
 	c.t.Helper()
 	work := c.t.TempDir()
-	git(c.t, work, "clone", "--quiet", c.repo, ".")
+	testutil.Git(c.t, work, "clone", "--quiet", c.repo, ".")
 	require.NoError(c.t, os.WriteFile(filepath.Join(work, name), []byte(content), 0o644))
-	git(c.t, work, "add", name)
-	git(c.t, work, "commit", "--quiet", "-m", "Add "+name)
-	git(c.t, work, "push", "--quiet", "origin", "HEAD:"+defaultBranch)
+	testutil.Git(c.t, work, "add", name)
+	testutil.Git(c.t, work, "commit", "--quiet", "-m", "Add "+name)
+	testutil.Git(c.t, work, "push", "--quiet", "origin", "HEAD:"+defaultBranch)
 }
 
 func (c *cluster) file() (string, bool) {
@@ -130,11 +121,11 @@ func (c *cluster) file() (string, bool) {
 }
 
 func (c *cluster) head() string {
-	return git(c.t, "", "--git-dir", c.repo, "rev-parse", defaultBranch)
+	return testutil.Git(c.t, "", "--git-dir", c.repo, "rev-parse", defaultBranch)
 }
 
 func (c *cluster) history() string {
-	return git(c.t, "", "--git-dir", c.repo, "log", "-p", "--format=%B", defaultBranch)
+	return testutil.Git(c.t, "", "--git-dir", c.repo, "log", "-p", "--format=%B", defaultBranch)
 }
 
 func (c *cluster) configMapObject() map[string]any {
@@ -308,7 +299,7 @@ func TestTalosSecrets_ThePushOnARepositoryLargerThanItsMemoryDiskCommitsTheFileA
 
 	c.sealAndPush()
 
-	assert.Equal(t, "A\t"+talossecrets.File, git(t, "", "--git-dir", c.repo, "diff", "--no-renames", "--name-status", before, defaultBranch),
+	assert.Equal(t, "A\t"+talossecrets.File, testutil.Git(t, "", "--git-dir", c.repo, "diff", "--no-renames", "--name-status", before, defaultBranch),
 		"the files the push's commit changed")
 }
 
@@ -416,21 +407,10 @@ func TestTalosSecrets_APushCommitsNothingButOneArmoredPGPMessage(t *testing.T) {
 	}
 }
 
-// volumeSources maps each path a container mounts to the Secret or ConfigMap behind it, as "secret <name>".
+// volumeSources maps each path the pod's container mounts to the Secret or ConfigMap behind it, as "secret <name>".
 func volumeSources(t *testing.T, pod map[string]any) map[string]string {
 	t.Helper()
-	sources, mounted := map[string]string{}, map[string]string{}
-	for _, v := range testutil.Field(t, pod, "spec", "volumes").([]any) {
-		for kind, field := range map[string]string{"secret": "secretName", "configMap": "name"} {
-			if source, ok := v.(map[string]any)[kind]; ok {
-				sources[testutil.Field(t, v, "name").(string)] = kind + " " + testutil.Field(t, source, field).(string)
-			}
-		}
-	}
-	for _, m := range testutil.Field(t, pod, "spec", "containers", "0", "volumeMounts").([]any) {
-		mounted[testutil.Field(t, m, "mountPath").(string)] = sources[testutil.Field(t, m, "name").(string)]
-	}
-	return mounted
+	return testutil.MountedFrom(t, pod["spec"], testutil.Field(t, pod, "spec", "containers", "0"))
 }
 
 func secretsMounted(mounted map[string]string) []string {

@@ -5,7 +5,6 @@ package components_test
 
 import (
 	"encoding/json"
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -60,17 +59,7 @@ func manifestDocs(t *testing.T, manifests []components.Manifest) []map[string]an
 // podContainer is the container name of the autoscaler's pod.
 func podContainer(t *testing.T, docs []map[string]any, name string) map[string]any {
 	t.Helper()
-	pod := testutil.Field(t, testutil.Named(t, docs, "Deployment", components.AutoscalerName), "spec", "template", "spec")
-	var names []string
-	for _, c := range testutil.Field(t, pod, "containers").([]any) {
-		container := c.(map[string]any)
-		if container["name"] == name {
-			return container
-		}
-		names = append(names, fmt.Sprint(container["name"]))
-	}
-	require.FailNow(t, "no container "+name+" in the autoscaler's pod", "it runs %v", names)
-	return nil
+	return testutil.Item(t, testutil.Named(t, docs, "Deployment", components.AutoscalerName), name, "spec", "template", "spec", "containers")
 }
 
 func autoscalerContainer(t *testing.T, docs []map[string]any) map[string]any {
@@ -448,13 +437,7 @@ func TestAutoscaler_TheLabellerRunsInTheAutoscalersPodWithItsTokenAndLabelsEachJ
 	docs := manifestDocs(t, manifests)
 
 	container := podContainer(t, docs, "labeller")
-	env := map[string]string{}
-	for _, e := range container["env"].([]any) {
-		entry := e.(map[string]any)
-		if v, ok := entry["value"].(string); ok {
-			env[entry["name"].(string)] = v
-		}
-	}
+	env := valuesOf(container)
 	assert.Equal(t, testutil.ToolsImage, container["image"])
 	assert.Contains(t, container["env"], map[string]any{"name": "HCLOUD_TOKEN", "valueFrom": map[string]any{"secretKeyRef": map[string]any{
 		"name": components.AutoscalerSecret, "key": components.AutoscalerTokenItem}}}, "the labeller finds each joined worker's server with the autoscaler's token")
@@ -562,6 +545,28 @@ func TestAutoscaler_TheRetirerIsToldNoWorkerImageWhileNoneStands(t *testing.T) {
 
 	assert.Contains(t, env, "WORKER_IMAGE")
 	assert.Empty(t, env["WORKER_IMAGE"], "with no worker image standing, no worker is on an earlier one")
+}
+
+func TestAutoscaler_EachContainerOfItsPodKeepsAReadOnlyRootAndWritesTemporaryFilesToASizedVolumeAtTmp(t *testing.T) {
+	_, manifests := autoscalerManifests(t, components.Default(), autoscalerInputs())
+	pod := testutil.Field(t, testutil.Named(t, manifestDocs(t, manifests), "Deployment", components.AutoscalerName), "spec", "template", "spec")
+
+	volumes := testutil.Field(t, pod, "volumes").([]any)
+	var names []any
+	for _, container := range testutil.Field(t, pod, "containers").([]any) {
+		name := testutil.Field(t, container, "name")
+		names = append(names, name)
+		assert.Equal(t, true, testutil.Field(t, container, "securityContext", "readOnlyRootFilesystem"), "%s keeps its root read-only", name)
+		mounts, _ := testutil.Field(t, container, "volumeMounts").([]any)
+		tmp := slices.IndexFunc(mounts, func(m any) bool {
+			return testutil.Field(t, m, "mountPath") == "/tmp" && testutil.Field(t, m, "readOnly") != true
+		})
+		if assert.GreaterOrEqual(t, tmp, 0, "%s mounts no writable /tmp, where bash writes a here-string longer than a pipe holds; it mounts %v", name, mounts) {
+			volume := slices.IndexFunc(volumes, func(v any) bool { return testutil.Field(t, v, "name") == testutil.Field(t, mounts[tmp], "name") })
+			assert.NotEmpty(t, testutil.Field(t, volumes[volume], "emptyDir", "sizeLimit"), "the volume at the /tmp of %s is an emptyDir with a size limit", name)
+		}
+	}
+	assert.Subset(t, names, []any{"labeller", "retirer"}, "the two containers running the kit's scripts are among those checked")
 }
 
 func TestAutoscaler_RefusesAPoolItCannotRender(t *testing.T) {

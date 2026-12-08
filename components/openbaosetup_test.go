@@ -29,23 +29,6 @@ func setupDocs(t *testing.T) []map[string]any {
 	return testutil.Documents(t, manifests[0].Bytes)
 }
 
-// mountedFrom maps each mount path of container to the kind and name of the volume's source, as "secret <name>".
-func mountedFrom(t *testing.T, pod, container map[string]any) map[string]string {
-	t.Helper()
-	sources, mounted := map[string]string{}, map[string]string{}
-	for _, v := range testutil.Field(t, pod, "volumes").([]any) {
-		for kind, field := range map[string]string{"secret": "secretName", "configMap": "name"} {
-			if source, ok := v.(map[string]any)[kind]; ok {
-				sources[testutil.Field(t, v, "name").(string)] = kind + " " + testutil.Field(t, source, field).(string)
-			}
-		}
-	}
-	for _, m := range container["volumeMounts"].([]any) {
-		mounted[testutil.Field(t, m, "mountPath").(string)] = sources[testutil.Field(t, m, "name").(string)]
-	}
-	return mounted
-}
-
 func TestOpenBaoSetup_ASetRunningOpenBaoRendersAnHourlyJobLoggingInAsItsServiceAccountThatMountsTheOpenedRootTokenWhenThereIsOne(t *testing.T) {
 	docs := setupDocs(t)
 
@@ -68,7 +51,7 @@ func TestOpenBaoSetup_ASetRunningOpenBaoRendersAnHourlyJobLoggingInAsItsServiceA
 	assert.Equal(t, components.RepositorySSHURL(testutil.InitRepository), env["MITSTACK_REPOSITORY_URL"])
 	assert.Equal(t, openbaoinit.RootTokenFile, env["MITSTACK_ROOT_TOKEN_PATH"])
 	assert.Equal(t, openbaoinit.CertificateFile, env["MITSTACK_CERTIFICATE_PATH"])
-	mounted := mountedFrom(t, pod, container)
+	mounted := testutil.MountedFrom(t, pod, container)
 	for variable, want := range map[string]string{
 		"MITSTACK_DEPLOY_KEY_FILE":  "secret " + openbaoinit.DeployKeySecret + "/" + openbaoinit.DeployKeyItem,
 		"MITSTACK_KNOWN_HOSTS_FILE": "configMap mitstack-openbao-init/known_hosts",

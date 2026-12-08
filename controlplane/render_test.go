@@ -629,17 +629,7 @@ func TestBuilder_UserDataIsOneCloudConfigDocumentWithinHetznersLimit(t *testing.
 	h := installedOnce(t)
 	data := h.cloud.UserData[h.byRole(controlplane.RoleBuilder)[0].ID]
 
-	decoder := yaml.NewDecoder(strings.NewReader(data))
-	var docs []map[string]any
-	for {
-		var doc map[string]any
-		err := decoder.Decode(&doc)
-		if err == io.EOF {
-			break
-		}
-		require.NoError(t, err)
-		docs = append(docs, doc)
-	}
+	docs := testutil.Documents(t, []byte(data))
 
 	t.Logf("the builder's user data is %d bytes", len(data))
 	assert.LessOrEqual(t, len(data), cloudtest.UserDataLimit, "the builder's user data is %d bytes; Hetzner accepts %d", len(data), cloudtest.UserDataLimit)

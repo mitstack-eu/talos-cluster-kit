@@ -471,11 +471,11 @@ func TestManifests_IstiodNamesEachIstioAndGatewayAPIResourceItReadsAndOnlyUpdate
 		istio = append(istio, testutil.Field(t, crd, "spec", "names", "plural").(string))
 	}
 	granted := map[string][]string{}
-	for _, raw := range listOf(role["rules"]) {
+	for _, raw := range testutil.ListOf(role["rules"]) {
 		rule := raw.(map[string]any)
 		assert.NotContains(t, fmt.Sprint(rule["resources"], rule["verbs"]), "*", "%v grants every resource or verb", rule)
 		key := fmt.Sprint(rule["apiGroups"], rule["verbs"])
-		for _, resource := range listOf(rule["resources"]) {
+		for _, resource := range testutil.ListOf(rule["resources"]) {
 			granted[key] = append(granted[key], resource.(string))
 			if strings.HasPrefix(key, "[gateway.networking.") && strings.HasSuffix(key, " [update patch]") {
 				gateway = append(gateway, strings.TrimSuffix(resource.(string), "/status"))
@@ -601,7 +601,7 @@ func TestManifests_TheRunnerServicesKeepARCsControllerAndTheListenerOffBurstMemb
 func runsOnTheControlPlane(spec map[string]any) bool {
 	selector, _ := spec["nodeSelector"].(map[string]any)
 	_, selects := selector[controlPlaneRole]
-	return selects && toleratesControlPlane(spec)
+	return selects && testutil.ToleratesControlPlane(spec)
 }
 
 func TestManifests_TheRunnerServicesRunEveryPodThatHoldsTheRunnerTokenOnTheControlPlaneAndEachJobOffIt(t *testing.T) {
@@ -638,7 +638,7 @@ func secretReaders(t *testing.T, docs []renderedDoc, namespace, secret string) [
 		if d.doc["kind"] == "Role" || d.doc["kind"] == "ClusterRole" {
 			ns, _ := testutil.Field(t, d.doc, "metadata", "namespace").(string)
 			key := fmt.Sprintf("%v/%s/%v", d.doc["kind"], ns, testutil.Field(t, d.doc, "metadata", "name"))
-			rules[key] = slices.Concat(rules[key], listOf(d.doc["rules"]))
+			rules[key] = slices.Concat(rules[key], testutil.ListOf(d.doc["rules"]))
 		}
 	}
 	readers := map[string]bool{}
@@ -661,7 +661,7 @@ func secretReaders(t *testing.T, docs []renderedDoc, namespace, secret string) [
 		if !grantsSecretRead(granted, secret) {
 			continue
 		}
-		for _, raw := range listOf(d.doc["subjects"]) {
+		for _, raw := range testutil.ListOf(d.doc["subjects"]) {
 			subject, _ := raw.(map[string]any)
 			switch subject["kind"] {
 			case "Group":
@@ -704,7 +704,7 @@ func TestManifests_KyvernosControllersReadOnlyTheKindsTheKitsPoliciesMatchOrGene
 func grantsSecretRead(rules []any, secret string) bool {
 	for _, raw := range rules {
 		rule, _ := raw.(map[string]any)
-		groups, resources, verbs, names := listOf(rule["apiGroups"]), listOf(rule["resources"]), listOf(rule["verbs"]), listOf(rule["resourceNames"])
+		groups, resources, verbs, names := testutil.ListOf(rule["apiGroups"]), testutil.ListOf(rule["resources"]), testutil.ListOf(rule["verbs"]), testutil.ListOf(rule["resourceNames"])
 		core := slices.Contains(groups, any("")) || slices.Contains(groups, any("*"))
 		onSecrets := slices.Contains(resources, any("secrets")) || slices.Contains(resources, any("*"))
 		reads := slices.ContainsFunc(verbs, func(v any) bool { return v == "get" || v == "list" || v == "watch" || v == "*" })
@@ -745,13 +745,13 @@ func TestManifests_NoRoleBindingLetsARunnerJobsServiceAccountReadTheRunnerTokenO
 
 // mountsSecret is whether spec mounts the Secret named secret, as a volume of its own or as a projected source.
 func mountsSecret(spec map[string]any, secret string) bool {
-	for _, raw := range listOf(spec["volumes"]) {
+	for _, raw := range testutil.ListOf(spec["volumes"]) {
 		volume, _ := raw.(map[string]any)
 		if source, _ := volume["secret"].(map[string]any); source["secretName"] == secret {
 			return true
 		}
 		projected, _ := volume["projected"].(map[string]any)
-		for _, rawSource := range listOf(projected["sources"]) {
+		for _, rawSource := range testutil.ListOf(projected["sources"]) {
 			source, _ := rawSource.(map[string]any)
 			if projectedSecret, _ := source["secret"].(map[string]any); projectedSecret["name"] == secret {
 				return true
@@ -837,14 +837,14 @@ func containerRequest(t *testing.T, container any) podRequest {
 func scheduledRequest(t *testing.T, spec map[string]any) podRequest {
 	t.Helper()
 	var sidecars, initPeak, running podRequest
-	for _, container := range listOf(spec["initContainers"]) {
+	for _, container := range testutil.ListOf(spec["initContainers"]) {
 		if container.(map[string]any)["restartPolicy"] == "Always" {
 			sidecars = sidecars.plus(containerRequest(t, container))
 			continue
 		}
 		initPeak = initPeak.atLeast(sidecars.plus(containerRequest(t, container)))
 	}
-	for _, container := range listOf(spec["containers"]) {
+	for _, container := range testutil.ListOf(spec["containers"]) {
 		running = running.plus(containerRequest(t, container))
 	}
 	return running.plus(sidecars).atLeast(initPeak)
@@ -1269,7 +1269,7 @@ func podContainers(t *testing.T, pod renderedPod) map[string]map[string]any {
 	t.Helper()
 	containers := map[string]map[string]any{}
 	for _, list := range []string{"initContainers", "containers"} {
-		for _, container := range listOf(pod.spec[list]) {
+		for _, container := range testutil.ListOf(pod.spec[list]) {
 			containers[fmt.Sprintf("%s/%v", pod.workload, testutil.Field(t, container, "name"))] = container.(map[string]any)
 		}
 	}
@@ -1280,25 +1280,20 @@ func containerFaults(name string, container map[string]any, want []string) []str
 	context, _ := container["securityContext"].(map[string]any)
 	capabilities, _ := context["capabilities"].(map[string]any)
 	var added, faults []string
-	for _, capability := range listOf(capabilities["add"]) {
+	for _, capability := range testutil.ListOf(capabilities["add"]) {
 		added = append(added, capability.(string))
 	}
 	slices.Sort(added)
 	if context["privileged"] == true {
 		faults = append(faults, name+" runs privileged")
 	}
-	if !slices.Contains(listOf(capabilities["drop"]), any("ALL")) {
+	if !slices.Contains(testutil.ListOf(capabilities["drop"]), any("ALL")) {
 		faults = append(faults, name+" keeps the container runtime's default capabilities, since it does not drop ALL")
 	}
 	if !slices.Equal(added, want) {
 		faults = append(faults, fmt.Sprintf("%s adds %v, and the README records %v", name, added, want))
 	}
 	return faults
-}
-
-func listOf(v any) []any {
-	l, _ := v.([]any)
-	return l
 }
 
 // A component set that makes a Cilium container privileged fails this test, which names the container, and a cluster

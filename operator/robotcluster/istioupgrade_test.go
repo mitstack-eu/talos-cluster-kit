@@ -115,7 +115,7 @@ func TestUpdate_CarriesAReleaseOnAnotherIstioOnlyOneMinorReleaseFromTheOldestIst
 		e.EnsureOrWait("the subscribe while the report lists no Istio image")
 
 		assert.NotEqual(t, contract.Present, obs.State, "the observe while which Istio the cluster runs is unknown")
-		assert.Contains(t, obs.StatusDetail, "lists none of Istio's images", "the observe names why the release waits")
+		assert.Contains(t, obs.StatusDetail, "lists none of the Istio images", "the observe names why the release waits")
 		for _, image := range images {
 			assert.Contains(t, obs.StatusDetail, image.Name, "the observe names each Istio image it looked for")
 		}

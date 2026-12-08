@@ -148,7 +148,7 @@ func TestJudgeIstio_WaitsNamingEachIstioImageWhileTheReportListsNone(t *testing.
 	wait, err := judgeIstio(listing(), istioAt("1.32.1"))
 
 	require.NoError(t, err)
-	assert.Contains(t, wait, "lists none of Istio's images")
+	assert.Contains(t, wait, "lists none of the Istio images")
 	for _, image := range istioAt("1.32.1") {
 		assert.Contains(t, wait, image.Name, "the wait names each image it looked for")
 	}

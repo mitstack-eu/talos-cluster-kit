@@ -8664,8 +8664,8 @@ The cluster runs on Hetzner Cloud alone, with one control-plane node and one
 worker, in the Hetzner scratch account kept for testing apart from mitstack's
 own. It is built the way a cluster that runs mitstack's own platform is, so
 the setup of OpenBao, the store that holds the cluster's secrets, runs on it
-too. Its repository lives in a test GitHub organisation that holds nothing but
-scratch runs. Harbor is the one component the command can switch on today,
+too. Its repository is a private one in a GitHub organisation you name, and it
+carries the run's mark. Harbor is the one component the command can switch on today,
 with `-harbor`; any other change is judged by Argo CD alone, as described
 below.
 
@@ -8675,7 +8675,7 @@ each one missing, before it makes anything. It never prints a key's value.
 | Key | What it holds |
 |---|---|
 | `HCLOUD_SCRATCH_TOKEN` | The API token of the Hetzner scratch project |
-| `GITHUB_SCRATCH_OWNER` | The test organisation the cluster's repository is made in |
+| `GITHUB_SCRATCH_OWNER` | The GitHub organisation the cluster's private repository is made in |
 | `GITHUB_SCRATCH_TOKEN` | A token of that organisation, with the scopes `repo`, `delete_repo`, `write:packages`, `delete:packages` and `read:org` |
 | `SCW_SCRATCH_ACCESS_KEY` | The access key of the Scaleway scratch project |
 | `SCW_SCRATCH_SECRET_KEY` | Its secret key |
@@ -8687,8 +8687,12 @@ shell, where an exported value wins over `.env`. `curl -4 https://ifconfig.me`
 prints your public IPv4 address.
 
 Before it writes anything, the command reads the organisation's repositories.
-It refuses an organisation holding a repository no scratch run made, so a key
-pointing at a real organisation stops the run there.
+The kit names the run's repository `<label>-cluster`. When the organisation
+already holds a repository of that name that lacks the run's mark, the command
+refuses, since the kit would write into it. The mark is the pair of topics
+`mitstack-scratch-cluster` and `mitstack-sub-<label>`. Every other repository
+in the organisation is left alone, and the teardown deletes only the
+repository carrying the run's mark.
 
 The nodes run the kit's tools image, the container holding the kit's own setup
 programs. The kit names that image by its digest, a hash of its exact content,
@@ -8729,10 +8733,28 @@ makes a small jump host on that network and reaches the API over an SSH tunnel
 to a free local port. The jump host's firewall admits SSH from
 `MITSTACK_EGRESS_IPV4` alone, with key login alone.
 
-The kit's nodes send their reports and the cluster's enrolment to mitstack's
-platform at `https://api.mitstack.dev`, and the command has no setting that
-sends them elsewhere. A scratch build therefore sends requests to the
-platform, which knows no scratch subscription.
+A cluster calls mitstack's platform in four places, and a scratch cluster must
+reach none of them at `https://api.mitstack.dev`. The four are the node
+report, the enrolment, Argo CD's webhook and Harbor's key Job. The run
+therefore starts a stand-in for the platform before it builds. The stand-in is
+a small server named `<label>-platform`, running this same command, and the
+kit's robot cluster takes its address as the platform the cluster calls. Its
+firewall admits SSH from `MITSTACK_EGRESS_IPV4` alone. It admits HTTP and
+HTTPS from anywhere, since Let's Encrypt checks the server on port 80 before
+it issues the server's certificate. The nodes call it on port 443.
+
+The stand-in answers three calls in the platform's place, and logs each call
+with its answer. It enrols the run's subscription with fresh tokens. It keeps
+the node reports, which the run reads back to see the nodes Ready. It refuses
+every key lease. What the platform itself answers to these three calls stays
+unproven by a scratch run. Harbor's key Job therefore never gets the bucket's
+key on a scratch run.
+
+Once the cluster stands, the run counts each mention of `api.mitstack.dev` in
+the cluster's workloads, Jobs and config maps, and fails unless every count is
+zero. The run ends by printing each distinct call the stand-in logged, with
+how often it came. A commit you name must carry the robot cluster's
+`PlatformURL` setting; the run does not compile against an older one.
 
 The run waits up to 90 minutes for the kit to report the cluster built. When
 it does not, the run still runs the checks, so their output shows which
@@ -8757,9 +8779,8 @@ hour.
 The run then asks Scaleway for the bucket `<label>-harbor` and prints
 Scaleway's answer word for word. A refusal does not fail the run, which goes
 on without storage. It runs Harbor's check and prints the check's log whole,
-a failed check's included. While Scaleway refuses the bucket, two things stay
-unproven until a run whose bucket Scaleway makes: the key Job getting the
-bucket's key, and the check's push into the bucket.
+a failed check's included. Since the stand-in refuses the key lease, the
+check's push into the bucket stays unproven by a scratch run.
 
 When you are done, delete everything the run made:
 

@@ -1,5 +1,6 @@
 // Command scratch-cluster builds a small kit cluster on the Hetzner scratch account from a named kit commit, with its
-// repository in a test GitHub organisation, runs a component's own checks, and tears down what carries its label.
+// repository in a GitHub organisation and its own stand-in for the platform, runs a component's own checks, and tears
+// down what carries its label.
 //
 // Usage, from cmd/scratch-cluster, its own module: go run . -label <run> [-commit <sha>] [-harbor] [-teardown]
 //

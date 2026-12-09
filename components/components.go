@@ -44,6 +44,13 @@ type Manifest struct {
 	Name  string
 	Path  string
 	Bytes []byte
+	// LiveFields are the fields of Bytes that a writer in the cluster keeps once Argo CD has created their object.
+	LiveFields []LiveField
+}
+
+// LiveField is the field at JSONPointer of the object of Kind, in Group, named Name in Namespace.
+type LiveField struct {
+	Group, Kind, Namespace, Name, JSONPointer string
 }
 
 func (m Manifest) SHA256() string {

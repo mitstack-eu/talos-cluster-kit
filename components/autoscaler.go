@@ -56,6 +56,10 @@ const (
 	// each server group Hetzner refuses before the autoscaler orders from the next.
 	AutoscalerScanInterval = 3 * time.Second
 
+	// StockReadEvery is how often the ranker reads which server types Hetzner sells where, one sixtieth of the 3,600
+	// reads an hour Hetzner allows the project whose token the autoscaler and its other containers share.
+	StockReadEvery = time.Minute
+
 	// SteadyLabel carries the server type of each worker of a steady group: an anchor takes only a worker carrying it,
 	// and the autoscaler balances the steady groups of one type over their locations by it.
 	SteadyLabel = "mitstack.dev/steady"
@@ -161,7 +165,8 @@ func (in AutoscalerInputs) groups() []autoscalerGroup {
 }
 
 // priorities rank every burst group above every steady one, so a job takes a burst member first, and each kind in the
-// pool's order of preference, so the autoscaler takes the next group when it backs off one Hetzner cannot fill.
+// pool's order of preference, so the autoscaler takes the next group when it backs off one Hetzner cannot fill. The
+// ranker writes the same order with each group Hetzner sells none of moved below the rest of its kind.
 func priorities(groups []autoscalerGroup) map[int][]string {
 	ranked := slices.Concat(
 		slices.DeleteFunc(slices.Clone(groups), func(g autoscalerGroup) bool { return !g.Burst }),
@@ -236,7 +241,8 @@ func (s Set) Autoscaler(in *AutoscalerInputs, toolsImage string) (Set, []Manifes
 	if err != nil {
 		return Set{}, nil, err
 	}
-	autoscaler := Manifest{Name: AutoscalerName, Path: "components/cluster-autoscaler/cluster-autoscaler.yaml", Bytes: docs}
+	autoscaler := Manifest{Name: AutoscalerName, Path: "components/cluster-autoscaler/cluster-autoscaler.yaml", Bytes: docs,
+		LiveFields: []LiveField{{Kind: "ConfigMap", Namespace: AutoscalerNamespace, Name: autoscalerPriorities, JSONPointer: "/data/priorities"}}}
 	moved := false
 	place := func(manifests []Manifest) []Manifest {
 		manifests = slices.Clone(manifests)
@@ -430,6 +436,7 @@ func (in AutoscalerInputs) documents(toolsImage, ciliumTaint string) ([]byte, er
 			{"apiGroups": []string{""}, "resources": []string{"configmaps"}, "verbs": []string{"create", "list", "watch"}},
 			{"apiGroups": []string{""}, "resources": []string{"configmaps"}, "resourceNames": []string{AutoscalerName + "-status", autoscalerPriorities},
 				"verbs": []string{"delete", "get", "update", "watch"}},
+			{"apiGroups": []string{""}, "resources": []string{"configmaps"}, "resourceNames": []string{autoscalerPriorities}, "verbs": []string{"patch"}},
 			{"apiGroups": []string{""}, "resources": []string{"secrets"}, "resourceNames": []string{AutoscalerSecret}, "verbs": []string{"get"}},
 		}},
 		autoscalerBinding("RoleBinding", AutoscalerName, AutoscalerNamespace),
@@ -437,8 +444,8 @@ func (in AutoscalerInputs) documents(toolsImage, ciliumTaint string) ([]byte, er
 			"data": map[string]string{autoscalerConfigFile: string(configJSON)}},
 		{"apiVersion": "v1", "kind": "ConfigMap", "metadata": autoscalerMeta(autoscalerPriorities, AutoscalerNamespace),
 			"data": map[string]string{"priorities": string(prioritiesYAML)}},
-		// The labeller and the retirer share the autoscaler's pod and service account, since they read and delete its
-		// servers with the same token, which no second account may hold.
+		// The labeller, the retirer and the ranker share the autoscaler's pod and service account, since they read and
+		// delete its servers and read Hetzner's stock with the same token, which no second account may hold.
 		onControlPlane(AutoscalerName, []map[string]any{{
 			"name": AutoscalerName, "image": AutoscalerImage, "command": []string{"/cluster-autoscaler"}, "args": args, "env": env,
 			"volumeMounts": []map[string]any{{"name": "config", "mountPath": autoscalerConfigDir, "readOnly": true}},
@@ -465,6 +472,17 @@ func (in AutoscalerInputs) documents(toolsImage, ciliumTaint string) ([]byte, er
 				{"name": "READY_WITHIN_SECONDS", "value": strconv.Itoa(int(WorkerReadyWithin / time.Second))},
 				{"name": "ANCHOR_NAMESPACE", "value": SteadyAnchorNamespace},
 				{"name": "ANCHOR_LABEL", "value": SteadyAnchorLabel},
+			},
+			"resources": autoscalerResources("10m", "48Mi", "128Mi"),
+		}, {
+			"name": "ranker", "image": toolsImage, "command": []string{"bash", tools.ScriptDir + "/rank-groups.sh"},
+			"env": []map[string]any{
+				token,
+				{"name": "NODE_GROUPS", "value": strings.Join(pairs, " ")},
+				{"name": "PRIORITY_CONFIGMAP", "value": autoscalerPriorities},
+				{"name": "PRIORITY_NAMESPACE", "value": AutoscalerNamespace},
+				{"name": "PRIORITY_STEP", "value": strconv.Itoa(priorityStep)},
+				{"name": "READ_EVERY_SECONDS", "value": strconv.Itoa(int(StockReadEvery / time.Second))},
 			},
 			"resources": autoscalerResources("10m", "48Mi", "128Mi"),
 		}}, []map[string]any{{"name": "config", "configMap": map[string]any{"name": autoscalerConfig}}}),

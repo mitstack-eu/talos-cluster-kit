@@ -2,7 +2,8 @@
 # each one it drops. Server-side apply writes no last-applied annotation, which a resource definition past Kubernetes's
 # 262,144 bytes of annotations would overflow. The finalizer deletes the component's objects once a release drops it,
 # and the retries wait out a resource definition another component's Application has yet to apply. A retry takes the
-# newest commit, so a later release still reaches a component whose sync keeps failing.
+# newest commit, so a later release still reaches a component whose sync keeps failing. A live field is one a writer in
+# the cluster keeps: Argo CD creates it as rendered, then neither self-heal nor a later sync puts the rendered value back.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -18,12 +19,28 @@ spec:
     path: {{ .Path }}
   destination:
     server: https://kubernetes.default.svc
+{{- with .LiveFields }}
+  ignoreDifferences:
+{{- range . }}
+    - group: {{ printf "%q" .Group }}
+      kind: {{ .Kind }}
+      name: {{ .Name }}
+{{- if .Namespace }}
+      namespace: {{ .Namespace }}
+{{- end }}
+      jsonPointers:
+        - {{ printf "%q" .JSONPointer }}
+{{- end }}
+{{- end }}
   syncPolicy:
     automated:
       prune: true
       selfHeal: true
     syncOptions:
       - ServerSideApply=true
+{{- if .LiveFields }}
+      - RespectIgnoreDifferences=true
+{{- end }}
     retry:
       limit: -1
       refresh: true

@@ -3,7 +3,7 @@
 # 262,144 bytes of annotations would overflow. The finalizer deletes the component's objects once a release drops it,
 # and the retries wait out a resource definition another component's Application has yet to apply. A retry takes the
 # newest commit, so a later release still reaches a component whose sync keeps failing. A live field is one a writer in
-# the cluster keeps: Argo CD creates it as rendered, then neither self-heal nor a later sync puts the rendered value back.
+# the cluster keeps: Argo CD creates it as rendered, and ignoreDifferences tells it to leave the cluster's value after.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:

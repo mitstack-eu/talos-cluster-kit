@@ -6068,9 +6068,10 @@ manifests therefore say what the cluster ends up holding. The one exception is
 a live field, a field that a writer inside the cluster keeps once Argo CD has
 created its object, which a component names in `components.Manifest`'s
 `LiveFields`. The component's Application then lists the field under
-`ignoreDifferences` and syncs with `RespectIgnoreDifferences=true`, so neither
-self-heal nor a later release puts the rendered value back. `rollout.Release`
-refuses a live field that names no object or no field below the object's top.
+`ignoreDifferences` and syncs with `RespectIgnoreDifferences=true`, which by
+Argo CD's documentation keeps self-heal and a later sync from putting the
+rendered value back. `rollout.Release` refuses a live field that names no
+object, or names the whole object rather than one field inside it.
 The priority order of the cluster autoscaler is the only live field, as
 [How the cluster autoscaler scales a Cloud pool](#how-the-cluster-autoscaler-scales-a-cloud-pool)
 explains. Three rules keep every other field as rendered:
@@ -7716,9 +7717,9 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
     that list, so a pool of 48 or more servers would outgrow it.
 11. The ranker, `topology/scripts/rank-groups.sh`, keeps the order of item 2
     in the ConfigMap `kube-system/cluster-autoscaler-priority-expander`, which
-    the priority expander reads on every scale-up. Hetzner's provider in the
-    autoscaler checks only that a type has a price in a location, and Hetzner
-    also prices a type it has sold out of. The ranker therefore reads
+    the priority expander reads on every scale-up. The order the kit renders
+    cannot know what Hetzner has in stock, and Hetzner still prices a type in
+    a location it has sold out of there. The ranker therefore reads
     Hetzner's `GET /v1/server_types` once a minute, set by
     `components.StockReadEvery`, and moves each group whose type Hetzner lists
     as not `available` at its location, or does not list there, below the
@@ -7739,8 +7740,9 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
     - Argo CD creates the ConfigMap with the pool's order, and the order is a
       live field of the `cluster-autoscaler` component, as
       [What the rendered components must look like for Argo CD to read them Synced](#what-the-rendered-components-must-look-like-for-argo-cd-to-read-them-synced)
-      explains. Neither self-heal nor a later release puts the rendered order
-      back over the ranker's.
+      explains, so Argo CD is told to leave the ranker's order in place. Should
+      it put the rendered order back, the ranker's watch sees the change and
+      writes its own order again at once.
     - A read or write of the ConfigMap that fails or takes longer than 30
       seconds, or a watch that fails, ends the ranker, so the Deployment
       starts it again.
@@ -7749,7 +7751,9 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
     time Hetzner sells no `cx43` and no `cx53`, gets
     `<prefix>-burst-cpx32-fsn1` as its first group, then the other `cpx32`
     and the `cpx42` burst groups, then the `cx43` and `cx53` ones. The ranker
-    logs `Hetzner sells none of cx43 in fsn1, cx43 in hel1, ...`.
+    logs `Hetzner sells none of cx43 in fsn1, cx43 in hel1, cx43 in nbg1,
+    cx53 in fsn1, cx53 in hel1, cx53 in nbg1, so their groups rank last of
+    their kind`.
 
 The provider ID matters because the autoscaler matches each server it ordered
 to a Node object by it. A worker's kubelet sets none: the shared snapshot

@@ -8,8 +8,8 @@
 # Deployment starts the ranker again.
 # Usage: HCLOUD_TOKEN=<token> NODE_GROUPS="<group>=<zone>=<steady|burst>=<server type> ..." PRIORITY_CONFIGMAP=<name> \
 #   PRIORITY_NAMESPACE=<namespace> PRIORITY_STEP=<n> READ_EVERY_SECONDS=<seconds> rank-groups.sh
-# It exists because the autoscaler's Hetzner provider orders from a group whose type Hetzner sells none of at its
-# location until Hetzner refuses, so a pool that prefers a sold-out type makes a waiting job sit through each refusal.
+# It exists because the order the kit renders cannot know Hetzner's stock, so a pool that prefers a type Hetzner has
+# sold out of would send the autoscaler to a group Hetzner cannot fill before one it can.
 set -euo pipefail
 
 : "${HCLOUD_TOKEN:?is the token the autoscaler orders servers with}" \

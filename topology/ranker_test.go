@@ -148,7 +148,7 @@ func TestRankGroups_RanksEachGroupHetznerSellsNoneOfLastOfItsKindAndWritesThePoo
 			assert.Contains(t, out, tc.says)
 			assert.Equal(t, []string{stockRead}, slices.DeleteFunc(steps(t, fakes), func(s string) bool { return !strings.HasPrefix(s, "GET ") }))
 			assert.Equal(t, 1, count(fakes.Calls(t), patch), "one write sets the order")
-			assert.Empty(t, slices.DeleteFunc(fakes.Calls(t), regexp.MustCompile(`-timeout|--watch-only|^date`).MatchString),
+			assert.Empty(t, slices.DeleteFunc(fakes.Calls(t), regexp.MustCompile(`^curl .*--connect-timeout 5 --max-time 30 |^kubectl .*--request-timeout=30s |--watch-only|^date `).MatchString),
 				"each call but the watch ends within a bound, since one that hung would stop the ranker with nothing logged")
 		})
 	}

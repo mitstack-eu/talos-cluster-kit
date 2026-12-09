@@ -411,23 +411,29 @@ func checkApplications(ctx context.Context, a *access) error {
 	if err := a.get(ctx, "/apis/argoproj.io/v1alpha1/namespaces/argocd/applications", &apps); err != nil {
 		return err
 	}
-	return judgeApplications(apps)
+	lines, err := judgeApplications(apps)
+	for _, line := range lines {
+		say("%s", line)
+	}
+	return err
 }
 
 // judgeApplications refuses an empty list, since a cluster with no Application proves nothing about its components.
-func judgeApplications(apps applicationList) error {
+func judgeApplications(apps applicationList) ([]string, error) {
 	if len(apps.Items) == 0 {
-		return errors.New("Argo CD reads no Application, so nothing on the cluster was judged")
+		return nil, errors.New("Argo CD reads no Application, so nothing on the cluster was judged")
 	}
+	lines := []string{"the components this run switches on ship no check of their own, " +
+		"so Argo CD's reading of each Application judges them"}
 	var off []string
 	for _, app := range apps.Items {
-		say("Argo CD reads %s %s and %s", app.Metadata.Name, app.Status.Sync.Status, app.Status.Health.Status)
+		lines = append(lines, fmt.Sprintf("Argo CD reads %s %s and %s", app.Metadata.Name, app.Status.Sync.Status, app.Status.Health.Status))
 		if app.Status.Sync.Status != "Synced" || app.Status.Health.Status != "Healthy" {
 			off = append(off, app.Metadata.Name)
 		}
 	}
 	if len(off) > 0 {
-		return fmt.Errorf("Argo CD reads these Applications other than Synced and Healthy: %s", strings.Join(off, ", "))
+		return lines, fmt.Errorf("Argo CD reads these Applications other than Synced and Healthy: %s", strings.Join(off, ", "))
 	}
-	return nil
+	return lines, nil
 }

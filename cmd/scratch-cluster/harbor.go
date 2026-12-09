@@ -98,7 +98,7 @@ func checkHarbor(ctx context.Context, in inputs, a *access) error {
 	if judged != nil {
 		return fmt.Errorf("Harbor's setup Jobs: %w", judged)
 	}
-	created, refusal, err := askForBucket(ctx, in, http.MethodPut)
+	created, refusal, err := askForBucket(ctx, in)
 	if err != nil {
 		return err
 	}
@@ -329,8 +329,8 @@ func objectPath(key string) string {
 
 // askForBucket tags a bucket Scaleway makes now with the run's label, which teardown asks for before it deletes it, and
 // deletes the bucket again when Scaleway refuses the tag.
-func askForBucket(ctx context.Context, in inputs, method string) (created bool, refusal string, err error) {
-	status, body, err := scaleway(ctx, in, method, bucketAddress(in))
+func askForBucket(ctx context.Context, in inputs) (created bool, refusal string, err error) {
+	status, body, err := scaleway(ctx, in, http.MethodPut, bucketAddress(in))
 	if err != nil {
 		return false, "", err
 	}

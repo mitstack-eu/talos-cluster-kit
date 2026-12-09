@@ -8755,7 +8755,8 @@ tools_image=$(gh run view "$run" --log | sed -n 's/.*pushed \(ghcr\.io[^ ]*\)$/\
 ```
 
 `gh run list` can name the run only once GitHub has queued it, a few seconds
-after the dispatch, so rerun that line when it prints nothing. `gh run watch`
+after the dispatch, so rerun the `run=$(gh run list ...)` line when `run` is
+empty. `gh run watch`
 waits for the whole CI run, about 25 minutes, since GitHub serves a run's log
 only once every job in it has ended. It exits non-zero when any job failed,
 and then the commit is not worth a cluster until its own tests pass.
@@ -8775,7 +8776,8 @@ to a free local port. The jump host's firewall admits SSH from
 `MITSTACK_EGRESS_IPV4` alone, with key login alone.
 
 The jump host and the stand-in's server, described below, take `cx23`, or
-`cpx22` of the same size while Hetzner sells no `cx23` in `fsn1`. A rerun
+`cpx22` of the same size while Hetzner sells no `cx23` in `fsn1`, its
+Falkenstein location. A rerun
 reuses each of them, their firewalls and the run's SSH key only when it
 carries the label `mitstack.dev/loop=<label>`. A resource of the same name
 without that label stops the run, which names it, since the teardown would
@@ -8848,8 +8850,9 @@ The run waits up to 90 minutes for the kit to report the cluster built. When
 it does not, the run still runs the checks, so their output shows which
 component held the build, and then fails.
 
-A component that ships no check of its own is judged by Argo CD: the run
-prints each Application and fails unless Argo CD lists at least one and reads
+Without `-harbor`, the components the run switches on ship no check of their
+own, so Argo CD judges them. The run says so, prints each Application with its
+sync and health status, and fails unless Argo CD lists at least one and reads
 every one Synced and Healthy.
 
 With `-harbor`, the run judges Harbor's three setup Jobs before any storage
@@ -8862,15 +8865,18 @@ cluster. It fails, naming each Job missing from either or out of order, before
 it goes on. Argo CD deletes some of these Jobs once they succeed, so the run
 reads their start from the cluster's Events instead. Kubernetes keeps Events
 for about an hour, so judge the Jobs on a run whose sync happened within that
-hour.
+hour. A Job whose sync is older reads as leaving nothing, so tear the cluster
+down and build it again to judge it.
 
 The run then asks Scaleway to create the bucket `<label>-harbor` and prints
 Scaleway's answer word for word. A refusal does not fail the run, which goes
 on without storage. The run tags a bucket Scaleway makes with
 `mitstack.dev/loop=<label>`, the proof the teardown asks for. When Scaleway
-refuses the tag, the run deletes the bucket again and fails. It runs Harbor's check and prints the check's log whole,
-a failed check's included. Since the stand-in refuses the key lease, the
-check's push into the bucket stays unproven by a scratch run.
+refuses the tag, the run deletes the bucket again and fails. It runs Harbor's
+check and prints the check's log whole, a failed check's included. A failed
+check, like a failed Job judgement, makes the run exit non-zero. Since the
+stand-in refuses the key lease, the check's push into the bucket stays
+unproven by a scratch run.
 
 When you are done, delete everything the run made. The teardown needs the same
 label and keys as the run, so in a new shell set `WORKSPACE` and `label` and

@@ -43,8 +43,8 @@ var ErrKubernetesMinorJump = errors.New("the kit moves a node's Kubernetes withi
 
 // Rerender renders the configuration this kit release gives the running node from its own keys, cluster, addresses
 // and name, on the Kubernetes patch release the kit pins, whose images alone the cluster's mirror serves, keeping the
-// manifests it applied at install since Argo CD carries each later change of a component. A node that forwards its
-// service and kernel lines keeps forwarding them, and ForwardingLogs has one that does not start.
+// manifests it applied at install since Argo CD carries each later change of a component, and keeping the service and
+// kernel log forwarding the node already runs.
 func Rerender(running []byte, release string, opts ...RerenderOption) ([]byte, error) {
 	if release == "" {
 		return nil, errors.New("rerender names no release for the node's annotation")

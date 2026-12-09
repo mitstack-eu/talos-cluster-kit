@@ -142,7 +142,7 @@ type Env struct {
 	installs int
 	// validates counts the validates Validate sent, so each carries its own idempotency key.
 	validates int
-	events   []string
+	events    []string
 	// booted holds each Cloud server the harness has seen, and jobsHeld each rollout Job Argo CD holds, which runs once,
 	// as Argo CD creates it.
 	booted   map[int64]bool

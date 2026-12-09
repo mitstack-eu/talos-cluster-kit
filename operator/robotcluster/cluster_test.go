@@ -119,6 +119,18 @@ func gatewayIDs(e *robotclustertest.Env) map[string]int64 {
 	return ids
 }
 
+// replacedSince names each gateway whose id differs from the one built held in its location.
+func replacedSince(e *robotclustertest.Env, built map[string]int64) []string {
+	after := gatewayIDs(e)
+	var replaced []string
+	for _, loc := range controlplane.Locations {
+		if after[loc] != built[loc] {
+			replaced = append(replaced, loc)
+		}
+	}
+	return gatewayNames(replaced)
+}
+
 // gatewayNames is the resource name of the gateway in each of locations.
 func gatewayNames(locations []string) []string {
 	var names []string
@@ -150,15 +162,8 @@ func TestPlanReplacements_NamesNoGatewayWhileEachServesTheReleasesListAndEachThe
 	require.NoError(t, err, "the upgrade: %s", obs.StatusDetail)
 
 	assert.Empty(t, current, "no gateway is planned while each serves the release's list")
-	after := gatewayIDs(e)
-	var replaced []string
-	for _, loc := range controlplane.Locations {
-		if after[loc] != built[loc] {
-			replaced = append(replaced, loc)
-		}
-	}
 	assert.Equal(t, gatewayNames(controlplane.Locations), planned, "the plan names each gateway built from the earlier list")
-	assert.Equal(t, gatewayNames(replaced), planned, "the gateways the upgrade deleted and created again, which the plan named")
+	assert.Equal(t, replacedSince(e, built), planned, "the gateways the upgrade deleted and created again, which the plan named")
 }
 
 func TestPlanReplacements_NamesOnlyTheGatewaysAnUpgradeStoppedPartWayHasYetToReplace(t *testing.T) {
@@ -195,14 +200,7 @@ func TestPlanReplacements_NamesTheGatewaysTheUpgradeReplacesOfAClusterThatLostEv
 
 	require.NoError(t, err, "the plan of a cluster with no control-plane node")
 	require.NoError(t, upgradeErr, "the upgrade: %s", obs.StatusDetail)
-	after := gatewayIDs(e)
-	var replaced []string
-	for _, loc := range controlplane.Locations {
-		if after[loc] != built[loc] {
-			replaced = append(replaced, loc)
-		}
-	}
-	assert.Equal(t, gatewayNames(replaced), planned, "the gateways the upgrade deleted and created again, which the plan named")
+	assert.Equal(t, replacedSince(e, built), planned, "the gateways the upgrade deleted and created again, which the plan named")
 }
 
 func TestValidate_ReplacesTheGatewayOfARunnerClusterBuiltFromAnEarlierList(t *testing.T) {

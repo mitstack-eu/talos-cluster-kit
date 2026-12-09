@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -872,48 +871,14 @@ func clusterFindings(t *testing.T, e *robotclustertest.Env, manifest, clusterTyp
 	return resp, observed.Findings
 }
 
-// inRollOrder is the nodes of each zone in the order the rollout takes them: zone by zone, each zone's control-plane
-// nodes first, then by name.
-func inRollOrder(e *robotclustertest.Env, zones map[string][]string) []string {
-	controlPlane := map[string]bool{}
-	for _, s := range e.ByRole(controlplane.RoleNode) {
-		controlPlane[s.Name] = true
-	}
-	var order []string
-	for _, zone := range controlplane.Locations {
-		names := slices.Clone(zones[zone])
-		slices.SortFunc(names, func(a, b string) int {
-			if controlPlane[a] != controlPlane[b] {
-				if controlPlane[a] {
-					return -1
-				}
-				return 1
-			}
-			return strings.Compare(a, b)
-		})
-		order = append(order, names...)
-	}
-	return order
-}
-
-// rollFinding is the plan finding naming the roll of order, zone by zone through zones, out of the cluster's total
-// nodes, and the reboot of each node in rebooting.
-func rollFinding(total int, zones, order, rebooting []string) contract.Finding {
-	talos := tools.Pin("TALOS_VERSION")
-	reboots := "no node reboots, since each runs Talos " + talos
-	if len(rebooting) > 0 {
-		reboots = "the upgrade to Talos " + talos + " reboots " + strings.Join(rebooting, ", ")
-	}
-	return contract.Finding{Kind: contract.FindingPlan, Text: fmt.Sprintf(
-		"the Update gives %d of the cluster's %d nodes the release's machine configuration, one node at a time, zone by zone in the order %s and each zone's control-plane nodes first: %s; %s",
-		len(order), total, strings.Join(zones, ", "), strings.Join(order, ", "), reboots)}
-}
-
-// The cases share one standing cluster, since each sets anew what its nodes run before its validate.
+// The cases share one standing cluster, since each sets anew what its nodes run before its validate. The Job takes
+// each zone's control-plane node before the Robot worker, as its sort_by(.role != "control", .name) does.
 func TestValidate_NamesTheMachineConfigurationRollAnUpdateRunsZoneByZoneControlPlaneFirstWithItsRebootsThroughBlockKitsHandler(t *testing.T) {
 	t.Parallel()
 	e := standingCluster(t)
-	zones, names := nodesIn(e), nodeNames(e)
+	names, talos := nodeNames(e), tools.Pin("TALOS_VERSION")
+	nodeIn := func(loc string) string { return controlplane.ServersIn(e.ByRole(controlplane.RoleNode), loc)[0].Name }
+	fsn1, worker, nbg1, hel1 := nodeIn("fsn1"), e.Plane().Name("worker"), nodeIn("nbg1"), nodeIn("hel1")
 	reads := func(set func()) {
 		e.Earlier, e.EarlierTalos, e.Kubelets = nil, nil, nil
 		set()
@@ -934,8 +899,9 @@ func TestValidate_NamesTheMachineConfigurationRollAnUpdateRunsZoneByZoneControlP
 
 		_, findings := clusterFindings(t, e, dedicatedServerManifest, robotcluster.ResourceCluster)
 
-		order := inRollOrder(e, zones)
-		assert.Equal(t, []contract.Finding{rollFinding(len(names), controlplane.Locations, order, order)}, findings)
+		order := strings.Join([]string{fsn1, worker, nbg1, hel1}, ", ")
+		assert.Equal(t, []contract.Finding{{Kind: contract.FindingPlan, Text: "the Update gives 4 of the cluster's 4 nodes the release's machine configuration, one node at a time, zone by zone in the order fsn1, nbg1, hel1 and each zone's control-plane nodes first: " +
+			order + "; the upgrade to Talos " + talos + " reboots " + order}}, findings)
 	})
 
 	t.Run("NodesBehindOnTheirConfigurationAloneRollWithNoReboot", func(t *testing.T) {
@@ -948,23 +914,20 @@ func TestValidate_NamesTheMachineConfigurationRollAnUpdateRunsZoneByZoneControlP
 
 		_, findings := clusterFindings(t, e, dedicatedServerManifest, robotcluster.ResourceCluster)
 
-		assert.Equal(t, []contract.Finding{rollFinding(len(names), controlplane.Locations, inRollOrder(e, zones), nil)}, findings)
+		assert.Equal(t, []contract.Finding{{Kind: contract.FindingPlan, Text: "the Update gives 4 of the cluster's 4 nodes the release's machine configuration, one node at a time, zone by zone in the order fsn1, nbg1, hel1 and each zone's control-plane nodes first: " +
+			strings.Join([]string{fsn1, worker, nbg1, hel1}, ", ") + "; no node reboots, since each runs Talos " + talos}}, findings)
 	})
 
 	t.Run("AnUpdateThatAlsoReplacesOneNodeNamesItsReplacementAndTheRollOfTheOthers", func(t *testing.T) {
 		reads(func() { behind(e) })
-		replaced := controlplane.Locations[1]
-		node := controlplane.ServersIn(e.ByRole(controlplane.RoleNode), replaced)
-		require.Len(t, node, 1, "the node in %s", replaced)
-		others := maps.Clone(zones)
-		others[replaced] = slices.DeleteFunc(slices.Clone(zones[replaced]), func(name string) bool { return name == node[0].Name })
+		replaced := robotcluster.Located(robotcluster.ResourceNode, "nbg1")
 
-		resp, findings := clusterFindings(t, e, dedicatedServerManifest, robotcluster.ResourceCluster, robotcluster.Located(robotcluster.ResourceNode, replaced))
+		resp, findings := clusterFindings(t, e, dedicatedServerManifest, robotcluster.ResourceCluster, replaced)
 
-		assert.Equal(t, []string{robotcluster.Located(robotcluster.ResourceNode, replaced)}, resp.Replaces, "the validate names the node the Update replaces")
-		order := inRollOrder(e, others)
-		rolled := slices.DeleteFunc(slices.Clone(controlplane.Locations), func(zone string) bool { return len(others[zone]) == 0 })
-		assert.Equal(t, []contract.Finding{rollFinding(len(names), rolled, order, order)}, findings, "the roll skips the zone whose one node is replaced")
+		assert.Equal(t, []string{replaced}, resp.Replaces, "the validate names the node the Update replaces")
+		order := strings.Join([]string{fsn1, worker, hel1}, ", ")
+		assert.Equal(t, []contract.Finding{{Kind: contract.FindingPlan, Text: "the Update gives 3 of the cluster's 4 nodes the release's machine configuration, one node at a time, zone by zone in the order fsn1, hel1 and each zone's control-plane nodes first: " +
+			order + "; the upgrade to Talos " + talos + " reboots " + order}}, findings, "the roll skips the zone whose one node is replaced")
 	})
 
 	t.Run("AKubernetesMinorJumpRefusesTheValidateAsABlockerNamingTheRefusalTheUpdateMeets", func(t *testing.T) {
@@ -1017,19 +980,24 @@ func TestValidate_NamesTheRollOfAOneLocationRunnerClusterCountingItsControlPlane
 	workers := e.ByRole(controlplane.RoleCloudWorker)
 	require.Len(t, node, 1, "the one control-plane node")
 	require.NotEmpty(t, workers, "the Cloud pool's workers")
-	zones := map[string][]string{}
+	var poolWorkers []string
 	e.Earlier, e.EarlierTalos = map[string]string{}, map[string]string{}
 	for _, s := range append(node, workers...) {
-		zones[s.Location] = append(zones[s.Location], s.Name)
 		e.Earlier[s.Name], e.EarlierTalos[s.Name] = earlierRelease, earlierTalos
 	}
+	for _, s := range workers {
+		poolWorkers = append(poolWorkers, s.Name)
+	}
+	slices.Sort(poolWorkers)
 	e.Now = e.Now.Add(time.Minute)
 	e.ReportNodes()
 
 	_, findings := clusterFindings(t, e, runnerClusterManifest, runnerClusterType)
 
-	order := inRollOrder(e, zones)
-	assert.Equal(t, []contract.Finding{rollFinding(len(order), []string{node[0].Location}, order, order)}, findings)
+	order := strings.Join(append([]string{node[0].Name}, poolWorkers...), ", ")
+	count := fmt.Sprint(1 + len(workers))
+	assert.Equal(t, []contract.Finding{{Kind: contract.FindingPlan, Text: "the Update gives " + count + " of the cluster's " + count + " nodes the release's machine configuration, one node at a time, zone by zone in the order " +
+		node[0].Location + " and each zone's control-plane nodes first: " + order + "; the upgrade to Talos " + tools.Pin("TALOS_VERSION") + " reboots " + order}}, findings)
 }
 
 func TestValidate_AnswersAnErrorNamingTheFailedReadNeverAnEmptyPlanWhenTheNodesReleasesCannotBeRead(t *testing.T) {

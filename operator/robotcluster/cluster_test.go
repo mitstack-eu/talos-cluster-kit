@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"regexp"
@@ -162,6 +163,59 @@ func TestPlanReplacements_NamesNoGatewayWhileEachServesTheReleasesListAndEachThe
 	}
 	assert.Equal(t, gatewayNames(controlplane.Locations), planned, "the plan names each gateway built from the earlier list")
 	assert.Equal(t, gatewayNames(replaced), planned, "the gateways the upgrade deleted and created again, which the plan named")
+}
+
+func TestPlanReplacements_NamesOnlyTheGatewaysAnUpgradeStoppedPartWayHasYetToReplace(t *testing.T) {
+	t.Parallel()
+	e := standingCluster(t)
+	built := gatewayIDs(e)
+	first := controlplane.Locations[0]
+	withEgressPorts(e)
+	_, err := e.UpgradeUntil("the gateway in "+first+" replaced", func() bool {
+		id, runs := gatewayIDs(e)[first]
+		return runs && id != built[first]
+	})
+	require.NoError(t, err, "the upgrade until the gateway in %s is replaced", first)
+	require.Equal(t, built[controlplane.Locations[1]], gatewayIDs(e)[controlplane.Locations[1]], "the upgrade stopped before the next gateway")
+
+	planned, err := e.Cluster.PlanReplacements(context.Background(), e.Desired())
+
+	require.NoError(t, err, "the plan of the Update again")
+	assert.Equal(t, gatewayNames(controlplane.Locations[1:]), planned, "the gateways still built from the earlier list")
+}
+
+func TestValidate_ReplacesTheGatewayOfARunnerClusterBuiltFromAnEarlierList(t *testing.T) {
+	t.Parallel()
+	e, _ := settledGateway(t, asRunnerCluster)
+	withEgressPorts(e)
+
+	status, resp := e.Validate(runnerClusterManifest)
+
+	require.Equal(t, http.StatusOK, status, "the validate: %s%s", resp.Error, resp.StatusDetail)
+	assert.Equal(t, gatewayNames(controlplane.Locations[:1]), resp.Replaces, "the runner cluster's one gateway")
+}
+
+func TestPlanReplacements_RefusesAClusterOnOneSharedGatewayAsItsUpgradeDoes(t *testing.T) {
+	t.Parallel()
+	e := standingCluster(t)
+	ctx := context.Background()
+	for _, gw := range e.ByRole(controlplane.RoleGateway) {
+		if gw.Location != controlplane.GatewayLocation {
+			require.NoError(t, e.Cloud.DeleteServer(ctx, gw.ID), "the gateway in %s, which a cluster built on one gateway lacks", gw.Location)
+			continue
+		}
+		labels := maps.Clone(gw.Labels)
+		delete(labels, controlplane.KeyGatewayList)
+		require.NoError(t, e.Cloud.SetServerLabels(ctx, gw.ID, labels), "the shared gateway as an earlier release labelled it")
+	}
+
+	planned, err := e.Cluster.PlanReplacements(ctx, e.Desired())
+	upgradeErr := e.Ensure()
+
+	refused := refusedAs(t, err, "gateway-predates-zones")
+	assert.Nil(t, planned)
+	upgradeRefused := refusedAs(t, upgradeErr, "gateway-predates-zones")
+	assert.Equal(t, upgradeRefused.Detail, refused.Detail, "the plan names the refusal the upgrade meets")
 }
 
 func TestPlanReplacements_AnswersAnErrorNeverAnEmptyPlanWhenTheClustersServersCannotBeRead(t *testing.T) {

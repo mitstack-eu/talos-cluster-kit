@@ -68,6 +68,14 @@ func (e *Env) Validate(manifestPath string, replace ...string) (int, contract.Re
 // gateway built from the release's list.
 func (e *Env) Upgrade() (contract.Observation, error) {
 	e.T.Helper()
+	return e.UpgradeUntil("the cluster read present with every gateway on the release's list", func() bool {
+		return e.Observe().State == contract.Present && !e.gatewaysAwaitRelease()
+	})
+}
+
+// UpgradeUntil sends an upgrade a minute as the fakes progress, until a refusal or done, which want describes.
+func (e *Env) UpgradeUntil(want string, done func() bool) (contract.Observation, error) {
+	e.T.Helper()
 	ctx := events.WithEnvelope(context.Background(), events.Envelope{Operation: robotcluster.OperationUpgrade})
 	for range rounds {
 		if err := e.ensure(ctx); err != nil && !Waiting(err) {
@@ -75,11 +83,11 @@ func (e *Env) Upgrade() (contract.Observation, error) {
 		}
 		e.Now = e.Now.Add(time.Minute)
 		e.Progress()
-		if obs := e.Observe(); obs.State == contract.Present && !e.gatewaysAwaitRelease() {
-			return obs, nil
+		if done() {
+			return e.Observe(), nil
 		}
 	}
-	e.T.Fatalf("the cluster read present with every gateway on the release's list after none of %d upgrades: %s", rounds, e.Observe().StatusDetail)
+	e.T.Fatalf("%s after none of %d upgrades: %s", want, rounds, e.Observe().StatusDetail)
 	return contract.Observation{}, nil
 }
 

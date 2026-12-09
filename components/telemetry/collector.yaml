@@ -268,23 +268,8 @@ subjects:
     receivers:
       tcp_log/service:
         listen_address: 127.0.0.1:{{ .ServiceLogPort }}
+        {{- /* Talos writes each line as one JSON object holding its message, service, time and level beside the fields it read from it. */}}
         operators:
-{{- template "talosLine" }}
-          - type: move
-            from: attributes["talos-service"]
-            to: resource["service.name"]
-    processors:
-{{- template "shared" . }}
-    service:
-      extensions: [bearertokenauth]
-      pipelines:
-        logs:
-          receivers: [tcp_log/service]
-          processors: [memory_limiter, redaction, resource/subscription, batch]
-          exporters: [otlp_http/logs]
-{{- end }}
-{{- /* Talos writes each line as one JSON object holding its message, time and level beside the fields it read from it. */}}
-{{- define "talosLine" }}
           - type: json_parser
             timestamp:
               parse_from: attributes["talos-time"]
@@ -303,6 +288,18 @@ subjects:
           - type: add
             field: resource["k8s.node.name"]
             value: ${env:K8S_NODE_NAME}
+          - type: move
+            from: attributes["talos-service"]
+            to: resource["service.name"]
+    processors:
+{{- template "shared" . }}
+    service:
+      extensions: [bearertokenauth]
+      pipelines:
+        logs:
+          receivers: [tcp_log/service]
+          processors: [memory_limiter, redaction, resource/subscription, batch]
+          exporters: [otlp_http/logs]
 {{- end }}
 {{- define "clusterConfig" }}
     receivers:

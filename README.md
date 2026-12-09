@@ -9066,13 +9066,12 @@ builder, so `$image` holds the Talos snapshot and `$dir` the run's directory.
    ```
 
 3. This puts the host copy on the cluster as the kit renders it, from the golden
-   file the components tests write from your checkout, with one change. Its
-   exporter becomes `debug`, which prints each record it receives, with the
+   file the components tests hold your checkout's render to, with one change.
+   Its exporter becomes `debug`, which prints each record it receives, with the
    record's tags, to the pod's own log. The token Secret holds a placeholder,
    since no record leaves the cluster:
 
    ```bash
-   go test ./components/ -run TestTelemetryCollector -count=1 -update
    python3 -c '
    import sys, yaml
    keep = []

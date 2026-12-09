@@ -643,12 +643,15 @@ func (p Plane) GatewaysAwaitRelease(st State) (bool, error) {
 	return err == nil && (!sorted || len(r.stale) > 0), err
 }
 
-// StaleGateways are the locations, in NodeLocations order, whose gateway is built from an earlier list than this
-// release's, which an upgrade deletes and creates again. A cluster with no network or built with a single gateway
-// names none, since no list sorts its gateway.
-func (p Plane) StaleGateways(st State) ([]string, error) {
-	r, _, _, err := p.gatewaysByList(st)
-	if err != nil {
+// StaleGateways are the locations, in NodeLocations order, whose gateway an upgrade deletes and creates again from this
+// release's list, none for a cluster with no network or one gateway, refusing while keptListStep refuses that upgrade.
+func (p Plane) StaleGateways(ctx context.Context, st State) ([]string, error) {
+	r, network, _, err := p.gatewaysByList(st)
+	if err != nil || len(r.stale) == 0 {
+		return nil, err
+	}
+	p.Upgrading = true
+	if _, _, err := p.keptListStep(ctx, st, site{network: network}); err != nil {
 		return nil, err
 	}
 	var locs []string

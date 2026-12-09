@@ -31,9 +31,8 @@ func (k *Cluster) clusterWithRoll(ctx context.Context, d contract.Desired) (cont
 	return obs, nil
 }
 
-// rollFinding names the nodes the Update gives the release's machine configuration, judged as the rollout judges them,
-// leaving out each node and Cloud worker the request replaces, since those start on the release. It reports false while
-// the Update rolls no node: every node runs the release, or the cluster has no node or no gateway CA yet.
+// rollFinding names the nodes the Update gives the release's machine configuration, judged as the rollout judges them
+// and leaving out each node and Cloud worker the request replaces, since those start on the release.
 func (k *Cluster) rollFinding(ctx context.Context, d contract.Desired) (contract.Finding, bool, error) {
 	p, _, ok := k.hetznerReader(d)
 	if !ok {

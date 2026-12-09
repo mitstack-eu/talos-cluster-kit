@@ -75,7 +75,7 @@ func deleteCluster(ctx context.Context, in inputs) error {
 			return err
 		}
 		say("the kit's delete waits: %v", err)
-		if err := askAgain(ctx, askDelay(err, false, asked)); err != nil {
+		if err := askAgain(ctx, askDelay(err, false, asked, 0)); err != nil {
 			return err
 		}
 	}
@@ -256,7 +256,7 @@ func hetznerKinds(hc *hcloud.Client) []hetznerKind {
 		{"firewalls", func(ctx context.Context, s string) ([]labelled, error) {
 			all, err := hc.Firewall.AllWithOpts(ctx, hcloud.FirewallListOpts{ListOpts: opts(s)})
 			return each(all, err, func(x *hcloud.Firewall) labelled {
-				return labelled{x.Name, x.Labels, func(ctx context.Context) error { _, err := hc.Firewall.Delete(ctx, x); return err }}
+				return labelled{x.Name, x.Labels, func(ctx context.Context) error { return deleteFirewall(ctx, hc, x) }}
 			})
 		}},
 		{"networks", func(ctx context.Context, s string) ([]labelled, error) {
@@ -302,6 +302,55 @@ func hetznerKinds(hc *hcloud.Client) []hetznerKind {
 			})
 		}},
 	}
+}
+
+// firewallRounds bounds the detachments teardown waits through for one firewall before it names the firewall in use.
+const firewallRounds = 5
+
+// deleteFirewall asks again for a firewall Hetzner keeps in use once the actions detaching it finish, since Hetzner
+// lets a deleted server hold its firewall a while, and stops when nothing is left to wait on.
+func deleteFirewall(ctx context.Context, hc *hcloud.Client, fw *hcloud.Firewall) error {
+	for round := 0; ; round++ {
+		_, err := hc.Firewall.Delete(ctx, fw)
+		if !hcloud.IsError(err, hcloud.ErrorCodeResourceInUse) {
+			return err
+		}
+		if round == firewallRounds {
+			return fmt.Errorf("the firewall %s stayed in use after %d detachments: %w", fw.Name, firewallRounds, err)
+		}
+		detaching, readErr := firewallDetachment(ctx, hc, fw)
+		if readErr != nil {
+			return errors.Join(err, readErr)
+		}
+		if len(detaching) == 0 {
+			return err
+		}
+		if err := hc.Action.WaitFor(ctx, detaching...); err != nil {
+			return fmt.Errorf("waiting for Hetzner to detach the firewall %s: %w", fw.Name, err)
+		}
+	}
+}
+
+// firewallDetachment asks Hetzner to detach the firewall from all it still lists, and returns those actions with any
+// already running on the firewall; a resource Hetzner no longer finds leaves the running ones alone to wait on.
+func firewallDetachment(ctx context.Context, hc *hcloud.Client, fw *hcloud.Firewall) ([]*hcloud.Action, error) {
+	current, _, err := hc.Firewall.GetByID(ctx, fw.ID)
+	if err != nil || current == nil {
+		return nil, err
+	}
+	var actions []*hcloud.Action
+	if len(current.AppliedTo) > 0 {
+		removing, _, err := hc.Firewall.RemoveResources(ctx, current, current.AppliedTo)
+		if err != nil && !hcloud.IsError(err, hcloud.ErrorCodeFirewallResourceNotFound, hcloud.ErrorCodeNotFound) {
+			return nil, err
+		}
+		actions = append(actions, removing...)
+	}
+	running, err := hc.Firewall.Action.AllFor(ctx, current, hcloud.ActionListOpts{Status: []hcloud.ActionStatus{hcloud.ActionStatusRunning}})
+	if err != nil {
+		return nil, err
+	}
+	return append(actions, running...), nil
 }
 
 func each[T any](all []T, err error, of func(T) labelled) ([]labelled, error) {

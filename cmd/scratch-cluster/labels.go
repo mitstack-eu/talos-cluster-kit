@@ -34,6 +34,16 @@ func (l runLabel) ownsHetznerResource(labels map[string]string) bool {
 	return labels[controlplane.KeyBlock] == scratchBlock && labels[controlplane.KeySubscription] == l.subscription()
 }
 
+// refuseForeign refuses a Hetzner resource of a name the run gives its own that does not carry the run's label, since
+// the run would use it, and its teardown would leave it.
+func (l runLabel) refuseForeign(what, name string, labels map[string]string) error {
+	if l.ownsHetznerResource(labels) {
+		return nil
+	}
+	return fmt.Errorf("Hetzner holds a %s %s that no run labelled %s made, and the run would use it as its own: delete it "+
+		"or choose another -label", what, name, l)
+}
+
 func (l runLabel) ownsRepository(topics []string) bool {
 	return clusterrepo.CarriesMark(topics, scratchBlock, l.subscription())
 }

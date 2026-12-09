@@ -8774,6 +8774,13 @@ makes a small jump host on that network and reaches the API over an SSH tunnel
 to a free local port. The jump host's firewall admits SSH from
 `MITSTACK_EGRESS_IPV4` alone, with key login alone.
 
+The jump host and the stand-in's server, described below, take `cx23`, or
+`cpx22` of the same size while Hetzner sells no `cx23` in `fsn1`. A rerun
+reuses each of them, their firewalls and the run's SSH key only when it
+carries the label `mitstack.dev/loop=<label>`. A resource of the same name
+without that label stops the run, which names it, since the teardown would
+leave it.
+
 A cluster calls mitstack's platform in four places, and a scratch cluster must
 reach none of them at `https://api.mitstack.dev`:
 
@@ -8818,7 +8825,9 @@ stays unproven by a scratch run.
 Once the cluster stands, the run counts each mention of `api.mitstack.dev` in
 the cluster's workloads, Jobs and config maps, and fails unless every count is
 zero. The run ends by printing each distinct call the stand-in logged, with
-how often it came.
+how often it came. The run reads the stand-in's log from where its latest
+start began, so neither the wait for the stand-in nor these counts take a
+line from an earlier start.
 
 The command builds against the kit of the commit you name, so that commit must
 have the `PlatformURL` field. `git grep -n 'PlatformURL string' <commit> --
@@ -8829,7 +8838,9 @@ teardown still deletes the tools image the CI pushed for that commit.
 
 The run asks the kit for one build step at a time, as the platform does. When
 the kit's read of the cluster says the next step is ready, the run asks again
-at once. When the kit says to wait until a given time, the run asks then.
+at once, up to three times in a row, and then spaces its asks as below until
+the kit reads a step that is not ready. When the kit says to wait until a
+given time, the run asks then.
 Otherwise it waits 15 seconds, doubling up to 2 minutes, since each ask spends
 calls from the scratch account's hourly limit at Hetzner.
 
@@ -8855,7 +8866,9 @@ hour.
 
 The run then asks Scaleway to create the bucket `<label>-harbor` and prints
 Scaleway's answer word for word. A refusal does not fail the run, which goes
-on without storage. It runs Harbor's check and prints the check's log whole,
+on without storage. The run tags a bucket Scaleway makes with
+`mitstack.dev/loop=<label>`, the proof the teardown asks for. When Scaleway
+refuses the tag, the run deletes the bucket again and fails. It runs Harbor's check and prints the check's log whole,
 a failed check's included. Since the stand-in refuses the key lease, the
 check's push into the bucket stays unproven by a scratch run.
 
@@ -8873,8 +8886,16 @@ cluster's own labels. In GitHub it deletes the repository marked with the
 run's subscription id `sub_<label>`, and each tools image version whose every
 tag is the run's. A version that also carries another tag, such as a release,
 stays, and the teardown names it. The teardown deletes the whole package only
-when every version in it is the run's. At Scaleway it empties the bucket, then
-deletes it. It leaves every other run's resources alone. Its last lines read
+when every version in it is the run's. At Scaleway it empties the bucket
+`<label>-harbor`, then deletes it, but only when the bucket carries the tag
+`mitstack.dev/loop=<label>`. A bucket of that name without the tag stays, and
+the teardown fails naming it. It leaves every other run's resources alone.
+
+Hetzner can count a firewall as in use for some minutes after the server
+behind it is deleted. The teardown then asks Hetzner to detach the firewall,
+waits for Hetzner's own actions on it to finish, and deletes it, up to five
+times. When Hetzner runs no such action, the teardown fails naming the
+firewall, and a later teardown asks again. Its last lines read
 each provider by the label and print each count, which must be zero.
 
 When a count is not zero, the teardown fails and keeps

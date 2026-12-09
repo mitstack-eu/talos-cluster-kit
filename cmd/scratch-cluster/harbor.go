@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/md5"
+	"encoding/base64"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -259,8 +261,22 @@ func bucketAddress(in inputs) string {
 	return "https://" + in.label.harborBucket() + ".s3." + scalewayRegion + ".scw.cloud/"
 }
 
-// deleteBucket empties the run's bucket first, since S3 refuses to delete a bucket that holds objects.
+// deleteBucket deletes the bucket of the run's name only when it carries the run's tag, since the name alone proves
+// nothing.
 func deleteBucket(ctx context.Context, in inputs) error {
+	status, body, err := scaleway(ctx, in, http.MethodGet, bucketAddress(in)+"?tagging")
+	if err != nil {
+		return err
+	}
+	ours, err := bucketToDelete(in.label, status, body)
+	if err != nil || !ours {
+		return err
+	}
+	return removeBucket(ctx, in)
+}
+
+// removeBucket empties the bucket first, since S3 refuses to delete a bucket that holds objects.
+func removeBucket(ctx context.Context, in inputs) error {
 	next := ""
 	for {
 		query := url.Values{"list-type": {"2"}}
@@ -311,17 +327,86 @@ func objectPath(key string) string {
 	return strings.Join(parts, "/")
 }
 
+// askForBucket tags a bucket Scaleway makes now with the run's label, which teardown asks for before it deletes it, and
+// deletes the bucket again when Scaleway refuses the tag.
 func askForBucket(ctx context.Context, in inputs, method string) (created bool, refusal string, err error) {
 	status, body, err := scaleway(ctx, in, method, bucketAddress(in))
 	if err != nil {
 		return false, "", err
 	}
 	created, refusal = readBucketAnswer(status, body)
+	if status/100 == 2 {
+		if err := tagBucket(ctx, in); err != nil {
+			return false, "", errors.Join(err, removeBucket(ctx, in))
+		}
+	}
 	return created, refusal, nil
 }
 
-// scaleway has curl sign the request from a config file in memoryDir, so neither key reaches a command line.
+func tagBucket(ctx context.Context, in inputs) error {
+	status, body, err := scalewaySend(ctx, in, http.MethodPut, bucketAddress(in)+"?tagging", bucketTagging(in.label))
+	if err != nil {
+		return err
+	}
+	if status/100 != 2 {
+		return fmt.Errorf("tagging the bucket %s with the run's label answered HTTP %d: %s", in.label.harborBucket(), status,
+			strings.TrimSpace(string(body)))
+	}
+	return nil
+}
+
+type bucketTags struct {
+	XMLName xml.Name    `xml:"Tagging"`
+	Tags    []bucketTag `xml:"TagSet>Tag"`
+}
+
+type bucketTag struct {
+	Key   string `xml:"Key"`
+	Value string `xml:"Value"`
+}
+
+// bucketTagging is the tag set that proves a bucket the run's, since a bucket carries no labels.
+func bucketTagging(l runLabel) []byte {
+	doc, err := xml.Marshal(bucketTags{Tags: []bucketTag{{Key: loopLabel, Value: string(l)}}})
+	if err != nil {
+		panic(err)
+	}
+	return doc
+}
+
+// bucketToDelete reads Scaleway's answer to the bucket's tags: the run's bucket is deleted, a bucket that is gone is
+// nothing to delete, and any other bucket of its name is kept with an error naming it.
+func bucketToDelete(l runLabel, status int, body []byte) (bool, error) {
+	if status == http.StatusOK {
+		var doc bucketTags
+		if err := xml.Unmarshal(body, &doc); err != nil {
+			return false, fmt.Errorf("reading the tags of the bucket %s: %w", l.harborBucket(), err)
+		}
+		for _, tag := range doc.Tags {
+			if tag.Key == loopLabel && tag.Value == string(l) {
+				return true, nil
+			}
+		}
+		return false, fmt.Errorf("the bucket %s carries no tag %s=%s, so no run labelled %s made it, and teardown keeps it",
+			l.harborBucket(), loopLabel, l, l)
+	}
+	var answer struct {
+		Code string `xml:"Code"`
+	}
+	if status == http.StatusNotFound && xml.Unmarshal(body, &answer) == nil && answer.Code == "NoSuchBucket" {
+		return false, nil
+	}
+	return false, fmt.Errorf("Scaleway answered the tags of the bucket %s with HTTP %d: %s, and teardown keeps a bucket it "+
+		"cannot prove the run's", l.harborBucket(), status, strings.TrimSpace(string(body)))
+}
+
 func scaleway(ctx context.Context, in inputs, method, address string) (int, []byte, error) {
+	return scalewaySend(ctx, in, method, address, nil)
+}
+
+// scalewaySend has curl sign the request from a config file in memoryDir, so neither key reaches a command line, and
+// sends payload with the Content-MD5 S3 asks of a request that carries one.
+func scalewaySend(ctx context.Context, in inputs, method, address string, payload []byte) (int, []byte, error) {
 	config, err := os.CreateTemp(memoryDir, "scratch-scw-")
 	if err != nil {
 		return 0, nil, err
@@ -333,8 +418,19 @@ func scaleway(ctx context.Context, in inputs, method, address string) (int, []by
 	}
 	out := filepath.Join(filepath.Dir(config.Name()), filepath.Base(config.Name())+".body")
 	defer os.Remove(out)
-	cmd := exec.CommandContext(ctx, "curl", "-q", "-sS", "--proto", "=https", "-K", config.Name(), "-X", method,
-		"-H", "Content-Length: 0", "-o", out, "-w", "%{http_code}", address)
+	send := []string{"-H", "Content-Length: 0"}
+	if payload != nil {
+		file := filepath.Join(filepath.Dir(config.Name()), filepath.Base(config.Name())+".payload")
+		if err := os.WriteFile(file, payload, 0o600); err != nil {
+			return 0, nil, err
+		}
+		defer os.Remove(file)
+		sum := md5.Sum(payload)
+		send = []string{"-H", "Content-MD5: " + base64.StdEncoding.EncodeToString(sum[:]), "-H", "Content-Type: application/xml",
+			"--data-binary", "@" + file}
+	}
+	args := append([]string{"-q", "-sS", "--proto", "=https", "-K", config.Name(), "-X", method}, send...)
+	cmd := exec.CommandContext(ctx, "curl", append(args, "-o", out, "-w", "%{http_code}", address)...)
 	code, err := cmd.Output()
 	if err != nil {
 		return 0, nil, fmt.Errorf("asking Scaleway %s %s: %w", method, address, err)

@@ -27,6 +27,8 @@ const (
 	// standInServing is the line the stand-in logs once it holds its certificate and serves.
 	standInServing = "serving the platform's calls"
 	standInStart   = 10 * time.Minute
+	// standInCursorFile keeps where the stand-in's latest start begins in its journal, for the count the run says last.
+	standInCursorFile = "stand-in.cursor"
 )
 
 // platformKinds are the lists the run reads for mitstack's platform address once the cluster stands.
@@ -64,15 +66,28 @@ func ensureStandIn(ctx context.Context, in inputs) (string, error) {
 	steps := [][]string{
 		append(append([]string{"ssh"}, ssh...), remote, "systemctl stop "+standInUnit+"; systemctl reset-failed "+standInUnit+"; true"),
 		append(append([]string{"scp"}, ssh...), binary, remote+":"+standInBinary),
-		append(append([]string{"ssh"}, ssh...), remote, "systemd-run --unit="+standInUnit+" "+standInBinary+" "+standInCommand+
-			" -label "+string(in.label)+" -run "+in.egress.String()+" -address "+host+" -state "+standInState),
 	}
 	for _, step := range steps {
 		if _, err := output(ctx, "", step[0], step[1:]...); err != nil {
 			return "", err
 		}
 	}
-	if err := awaitStandIn(ctx, ssh, remote); err != nil {
+	shown, err := output(ctx, "", "ssh", append(ssh, remote, "journalctl -n 1 --show-cursor -o cat --no-pager")...)
+	if err != nil {
+		return "", err
+	}
+	cursor, err := standInCursor(shown)
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(dir, standInCursorFile), []byte(cursor), 0o600); err != nil {
+		return "", err
+	}
+	if _, err := output(ctx, "", "ssh", append(ssh, remote, "systemd-run --unit="+standInUnit+" "+standInBinary+" "+standInCommand+
+		" -label "+string(in.label)+" -run "+in.egress.String()+" -address "+host+" -state "+standInState)...); err != nil {
+		return "", err
+	}
+	if err := awaitStandIn(ctx, ssh, remote, cursor); err != nil {
 		return "", err
 	}
 	origin := "https://" + host
@@ -90,11 +105,31 @@ func sshOptions(keyFile, knownHosts string) []string {
 		"-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=" + knownHosts}
 }
 
-// awaitStandIn follows the stand-in's log until it serves, or names the line it stopped on.
-func awaitStandIn(ctx context.Context, ssh []string, remote string) error {
+// standInCursor reads the cursor journalctl --show-cursor prints after its last line, which holds no quote to break the
+// remote shell's quoting.
+func standInCursor(shown string) (string, error) {
+	lines := strings.Split(strings.TrimSpace(shown), "\n")
+	cursor, found := strings.CutPrefix(lines[len(lines)-1], "-- cursor: ")
+	if !found || cursor == "" || strings.Contains(cursor, "'") {
+		return "", fmt.Errorf("the stand-in's journal showed no cursor: %s", strings.TrimSpace(shown))
+	}
+	return cursor, nil
+}
+
+// standInJournal reads the stand-in's lines after cursor, so a start never reads an earlier start's lines.
+func standInJournal(cursor string, follow bool) string {
+	command := "journalctl -u " + standInUnit + " --after-cursor='" + cursor + "' -o cat --no-pager"
+	if follow {
+		command += " -f"
+	}
+	return command
+}
+
+// awaitStandIn follows the stand-in's log from cursor until it serves, or names the line it stopped on.
+func awaitStandIn(ctx context.Context, ssh []string, remote, cursor string) error {
 	ctx, cancel := context.WithTimeout(ctx, standInStart)
 	defer cancel()
-	follow := exec.CommandContext(ctx, "ssh", append(ssh, remote, "journalctl -u "+standInUnit+" -o cat -f --no-pager")...)
+	follow := exec.CommandContext(ctx, "ssh", append(ssh, remote, standInJournal(cursor, true))...)
 	stdout, err := follow.StdoutPipe()
 	if err != nil {
 		return err
@@ -125,7 +160,14 @@ func ensureStandInServer(ctx context.Context, hc *hcloud.Client, in inputs, publ
 		if err != nil {
 			return "", err
 		}
+		if err := in.label.refuseForeign("server", server.Name, server.Labels); err != nil {
+			return "", err
+		}
 		return server.PublicNet.IPv4.IP.String(), nil
+	}
+	serverType, err := smallServerType(ctx, hc)
+	if err != nil {
+		return "", err
 	}
 	key, err := ensureAccessKey(ctx, hc, in, public)
 	if err != nil {
@@ -142,13 +184,15 @@ func ensureStandInServer(ctx context.Context, hc *hcloud.Client, in inputs, publ
 		made, _, err = hc.Firewall.Create(ctx, hcloud.FirewallCreateOpts{Name: standInName(in), Labels: labels, Rules: []hcloud.FirewallRule{
 			rule("22", net.IPNet{IP: in.egress.AsSlice(), Mask: net.CIDRMask(32, 32)}), rule("80", anywhere), rule("443", anywhere)}})
 		firewall = made.Firewall
+	} else if err == nil {
+		err = in.label.refuseForeign("firewall", firewall.Name, firewall.Labels)
 	}
 	if err != nil {
 		return "", fmt.Errorf("the stand-in's firewall: %w", err)
 	}
-	say("making the stand-in's server %s", standInName(in))
+	say("making the stand-in's server %s as a %s", standInName(in), serverType)
 	made, _, err := hc.Server.Create(ctx, hcloud.ServerCreateOpts{
-		Name: standInName(in), ServerType: &hcloud.ServerType{Name: accessServerType}, Image: &hcloud.Image{Name: accessImage},
+		Name: standInName(in), ServerType: &hcloud.ServerType{Name: serverType}, Image: &hcloud.Image{Name: accessImage},
 		Location: &hcloud.Location{Name: poolLocation}, SSHKeys: []*hcloud.SSHKey{key},
 		Firewalls: []*hcloud.ServerCreateFirewall{{Firewall: *firewall}}, Labels: labels,
 	})
@@ -165,8 +209,13 @@ func ensureStandInServer(ctx context.Context, hc *hcloud.Client, in inputs, publ
 func sayStandInLog(ctx context.Context, in inputs) {
 	dir := stateDir(in.label)
 	host := strings.TrimPrefix(in.platform, "https://")
+	cursor, err := os.ReadFile(filepath.Join(dir, standInCursorFile))
+	if err != nil {
+		say("reading where the stand-in's start began in its log: %v", err)
+		return
+	}
 	log, err := output(ctx, "", "ssh", append(sshOptions(filepath.Join(dir, "access_ed25519"), filepath.Join(dir, "known_hosts")),
-		"root@"+host, "journalctl -u "+standInUnit+" -o cat --no-pager | sort | uniq -c")...)
+		"root@"+host, standInJournal(string(cursor), false)+" | sort | uniq -c")...)
 	if err != nil {
 		say("reading the stand-in's log: %v", err)
 		return

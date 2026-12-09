@@ -49,6 +49,9 @@ const (
 	firstAsk                 = 15 * time.Second
 	longestAsk               = 2 * time.Minute
 	ensureDeadline           = 90 * time.Minute
+	// redrivesAtOnce bounds the asks in a row with no wait, so a kit that reads a step ready each time cannot spend the
+	// rate limit in a tight loop.
+	redrivesAtOnce = 3
 )
 
 // scratchConfig is a Cloud-only operator under the scratch block id whose cluster calls the run's stand-in in place of
@@ -134,7 +137,7 @@ func buildCluster(ctx context.Context, in inputs) error {
 	cluster := robotcluster.New(scratchConfig(in, in.toolsImage))
 	deadline := time.Now().Add(ensureDeadline)
 	var unfinished error
-	unanswered := 0
+	unanswered, atOnce := 0, 0
 	for {
 		d := scratchRequest(in, recipient, own)
 		kept, err := cluster.EnsureOwning(ctx, d)
@@ -168,12 +171,15 @@ func buildCluster(ctx context.Context, in inputs) error {
 			unfinished = fmt.Errorf("the kit never read the cluster present within %s", ensureDeadline)
 			break
 		}
-		if err := askAgain(ctx, askDelay(err, redrive, unanswered)); err != nil {
+		if err := askAgain(ctx, askDelay(err, redrive, unanswered, atOnce)); err != nil {
 			return err
 		}
-		unanswered++
 		if redrive {
 			unanswered = 0
+			atOnce++
+		} else {
+			unanswered++
+			atOnce = 0
 		}
 	}
 	access, err := openAccess(ctx, in)
@@ -188,11 +194,14 @@ func buildCluster(ctx context.Context, in inputs) error {
 	return errors.Join(unfinished, checkApplications(ctx, access))
 }
 
-// askDelay re-drives at once on Redrive as the engine does, and otherwise spaces the asks, since each spends calls of
-// the scratch account's rate limit.
-func askDelay(err error, redrive bool, unanswered int) time.Duration {
+// askDelay re-drives at once on Redrive as the engine does, up to redrivesAtOnce asks in a row, and otherwise spaces
+// the asks, since each spends calls of the scratch account's rate limit.
+func askDelay(err error, redrive bool, unanswered, atOnce int) time.Duration {
 	if redrive {
-		return 0
+		if atOnce < redrivesAtOnce {
+			return 0
+		}
+		return callhold.Grow(firstAsk, longestAsk, atOnce-redrivesAtOnce)
 	}
 	var waiting *handler.Waiting
 	if errors.As(err, &waiting) && !waiting.LookAgainAt.IsZero() {

@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,9 +29,8 @@ import (
 )
 
 const (
-	accessServerType = "cx23"
-	accessImage      = "debian-12"
-	tunnelReady      = "scratch-cluster-tunnel-ready"
+	accessImage = "debian-12"
+	tunnelReady = "scratch-cluster-tunnel-ready"
 	// sshAttempts is how many times ssh tries the jump host, a second apart, while a new server starts its SSH.
 	sshAttempts = "120"
 )
@@ -159,7 +159,14 @@ func ensureJumpHost(ctx context.Context, hc *hcloud.Client, in inputs, network *
 		if err != nil {
 			return "", err
 		}
+		if err := in.label.refuseForeign("server", server.Name, server.Labels); err != nil {
+			return "", err
+		}
 		return server.PublicNet.IPv4.IP.String(), nil
+	}
+	serverType, err := smallServerType(ctx, hc)
+	if err != nil {
+		return "", err
 	}
 	key, err := ensureAccessKey(ctx, hc, in, public)
 	if err != nil {
@@ -174,13 +181,15 @@ func ensureJumpHost(ctx context.Context, hc *hcloud.Client, in inputs, network *
 			Direction: hcloud.FirewallRuleDirectionIn, Protocol: hcloud.FirewallRuleProtocolTCP, Port: hcloud.Ptr("22"),
 			SourceIPs: []net.IPNet{admitted}}}})
 		firewall = made.Firewall
+	} else if err == nil {
+		err = in.label.refuseForeign("firewall", firewall.Name, firewall.Labels)
 	}
 	if err != nil {
 		return "", fmt.Errorf("the jump host's firewall: %w", err)
 	}
-	say("making the jump host %s, SSH admitted from %s", accessName(in), source)
+	say("making the jump host %s as a %s, SSH admitted from %s", accessName(in), serverType, source)
 	made, _, err := hc.Server.Create(ctx, hcloud.ServerCreateOpts{
-		Name: accessName(in), ServerType: &hcloud.ServerType{Name: accessServerType}, Image: &hcloud.Image{Name: accessImage},
+		Name: accessName(in), ServerType: &hcloud.ServerType{Name: serverType}, Image: &hcloud.Image{Name: accessImage},
 		Location: &hcloud.Location{Name: poolLocation}, SSHKeys: []*hcloud.SSHKey{key}, Networks: []*hcloud.Network{network},
 		Firewalls: []*hcloud.ServerCreateFirewall{{Firewall: *firewall}}, Labels: labels,
 	})
@@ -199,11 +208,35 @@ func ensureAccessKey(ctx context.Context, hc *hcloud.Client, in inputs, public [
 	if err == nil && key == nil {
 		key, _, err = hc.SSHKey.Create(ctx, hcloud.SSHKeyCreateOpts{Name: accessName(in), PublicKey: string(public),
 			Labels: map[string]string{loopLabel: string(in.label)}})
+	} else if err == nil {
+		err = in.label.refuseForeign("SSH key", key.Name, key.Labels)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("the run's SSH key: %w", err)
 	}
 	return key, nil
+}
+
+// smallServerType is the first of the kit's gateway types Hetzner sells in the pool's location now, so one type out of
+// stock does not stop a run.
+func smallServerType(ctx context.Context, hc *hcloud.Client) (string, error) {
+	types, err := hc.ServerType.All(ctx)
+	if err != nil {
+		return "", fmt.Errorf("listing server types: %w", err)
+	}
+	var offered []controlplane.ServerType
+	for _, t := range types {
+		if slices.ContainsFunc(t.Locations, func(l hcloud.ServerTypeLocation) bool {
+			return l.Available && l.Location != nil && l.Location.Name == poolLocation
+		}) {
+			offered = append(offered, controlplane.ServerType{Name: t.Name})
+		}
+	}
+	if name := controlplane.FirstFitting(offered, controlplane.GatewayServerTypes, 0); name != "" {
+		return name, nil
+	}
+	return "", fmt.Errorf("Hetzner sells none of %s in %s now; retry once it sells one there again",
+		strings.Join(controlplane.GatewayServerTypes, ", "), poolLocation)
 }
 
 func keptSSHKey(file string) ([]byte, error) {

@@ -85,11 +85,7 @@ func (k *Cluster) staleGateways(ctx context.Context, reader controlplane.Plane, 
 	if err != nil {
 		return nil, err
 	}
-	p = withTelemetry(k.WithGateways(ctx, p, d), d)
-	if HostsPlatform(d) {
-		p.Hosting = &controlplane.Hosting{}
-	}
-	locs, err := p.StaleGateways(ctx, st)
+	locs, err := k.judgingGateways(ctx, p, d, k.reportsOf(d)).StaleGateways(ctx, st)
 	if refused := (*controlplane.Refusal)(nil); errors.As(err, &refused) {
 		return nil, refusal(err)
 	}

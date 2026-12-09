@@ -63,6 +63,17 @@ func (k *Cluster) withReports(ctx context.Context, p controlplane.Plane, d contr
 	return p
 }
 
+// judgingGateways is withReports with the telemetry and hosting set the release's gateway list is built from, so the
+// plane tells a stale gateway as the upgrade does.
+func (k *Cluster) judgingGateways(ctx context.Context, p controlplane.Plane, d contract.Desired, reports *GatewayReports) controlplane.Plane {
+	p = withTelemetry(k.withReports(ctx, p, d, reports), d)
+	if HostsPlatform(d) {
+		// A hosting cluster's gateways mirror the hosting set's list; reading it installs nothing.
+		p.Hosting = &controlplane.Hosting{}
+	}
+	return p
+}
+
 // GuardRemoval judges the kit's removal through block-kit's redundancy guard, which the kit's root module cannot import.
 func GuardRemoval(set redundant.Set, member string, stepStart time.Time) error {
 	minimum := map[redundant.Minimum]redundancy.Minimum{

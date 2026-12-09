@@ -24,7 +24,7 @@ func TestRunLabel_OwnsOnlyTheHetznerResourcesThatCarryItsLabel(t *testing.T) {
 		{"another subscription that only begins with the run's is not the run's", map[string]string{
 			"mitstack.dev/block": scratchBlock, "mitstack.dev/subscription": "sub_mit7286x"}, false},
 		{"the run's subscription under another block is not the run's", map[string]string{
-			"mitstack.dev/block": "hcloud-hrobot-talos-cluster", "mitstack.dev/subscription": "sub_mit7286"}, false},
+			"mitstack.dev/block": "another-block", "mitstack.dev/subscription": "sub_mit7286"}, false},
 		{"an unlabelled primary IP is not the run's", map[string]string{}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

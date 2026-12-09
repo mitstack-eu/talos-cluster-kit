@@ -8244,6 +8244,9 @@ way the upgrade does, so the plan and the upgrade name the same gateways.
 After an upgrade that stopped part way, the plan names only the gateways
 still built from the earlier list. A cluster still on one shared gateway gets
 the refusal its upgrade meets, `gateway-predates-zones`, rather than a plan.
+So does a cluster whose newest node report lists no image a new gateway could
+keep, with `gateway-images-unread`, since the upgrade then replaces no
+gateway.
 A failed read answers an error, never an empty plan.
 
 On a validate, the cluster resource's reading also carries a plan finding

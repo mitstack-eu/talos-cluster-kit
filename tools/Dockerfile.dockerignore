@@ -11,6 +11,7 @@
 !topology/scripts/label-nodes.sh
 !topology/scripts/label-joined.sh
 !topology/scripts/retire-workers.sh
+!topology/scripts/rank-groups.sh
 !controlplane/scripts/cluster-tokens.sh
 !rollout/scripts/handover.sh
 !rollout/scripts/openbao-rollout.sh

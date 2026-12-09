@@ -18,12 +18,28 @@ spec:
     path: {{ .Path }}
   destination:
     server: https://kubernetes.default.svc
+{{- with .LiveFields }}
+  ignoreDifferences:
+{{- range . }}
+    - group: {{ printf "%q" .Group }}
+      kind: {{ .Kind }}
+      name: {{ .Name }}
+{{- if .Namespace }}
+      namespace: {{ .Namespace }}
+{{- end }}
+      jsonPointers:
+        - {{ printf "%q" .JSONPointer }}
+{{- end }}
+{{- end }}
   syncPolicy:
     automated:
       prune: true
       selfHeal: true
     syncOptions:
       - ServerSideApply=true
+{{- if .LiveFields }}
+      - RespectIgnoreDifferences=true
+{{- end }}
     retry:
       limit: -1
       refresh: true

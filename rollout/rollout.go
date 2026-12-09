@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -77,6 +78,7 @@ type carried struct {
 	bytes     []byte
 	// objects are what Argo CD lists once it applied the file: each carried document but a hook, and the marker.
 	objects []object
+	live    []components.LiveField
 }
 
 // ComponentFile is the path the cluster repository holds the component named name at.
@@ -105,8 +107,8 @@ func (r Release) Files(repository string) ([]File, error) {
 		files = append(files, File{Path: c.file(), Bytes: c.bytes})
 	}
 	for _, c := range set {
-		app, err := tmpl.Execute(application, map[string]string{
-			"Name": c.app, "RepoURL": r.RepoURL, "Path": c.dir(),
+		app, err := tmpl.Execute(application, map[string]any{
+			"Name": c.app, "RepoURL": r.RepoURL, "Path": c.dir(), "LiveFields": c.live,
 		})
 		if err != nil {
 			return nil, err
@@ -165,11 +167,46 @@ func (r Release) carried() ([]carried, error) {
 		if err != nil {
 			return nil, err
 		}
+		for _, f := range m.LiveFields {
+			if err := checkLiveField(f); err != nil {
+				return nil, fmt.Errorf("the component %s's live field %s %s/%s %q: %w", m.Name, f.Kind, f.Namespace, f.Name, f.JSONPointer, err)
+			}
+		}
+		c.live = m.LiveFields
 		if len(c.objects) > 0 {
 			set = append(set, c)
 		}
 	}
 	return set, nil
+}
+
+var (
+	kindRe  = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
+	groupRe = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*)?$`)
+	// pointerRe is a JSON pointer to a field below an object's top, which Argo CD's ignoreDifferences takes.
+	pointerRe = regexp.MustCompile(`^(/[^/\x00-\x1f]+)+$`)
+)
+
+// checkLiveField fails unless f names one object and a field of it that an Application can leave as the cluster holds it.
+func checkLiveField(f components.LiveField) error {
+	if !kindRe.MatchString(f.Kind) {
+		return fmt.Errorf("%q is no kind", f.Kind)
+	}
+	if !groupRe.MatchString(f.Group) {
+		return fmt.Errorf("%q is no API group", f.Group)
+	}
+	if err := check.DNS1123Label(f.Name); err != nil {
+		return err
+	}
+	if f.Namespace != "" {
+		if err := check.DNS1123Label(f.Namespace); err != nil {
+			return err
+		}
+	}
+	if !pointerRe.MatchString(f.JSONPointer) {
+		return fmt.Errorf("%q points to no field below the object's top", f.JSONPointer)
+	}
+	return nil
 }
 
 // carry is m as the repository holds it, with no object when each of its documents stays with the build, or an error

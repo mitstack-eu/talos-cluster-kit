@@ -6064,8 +6064,17 @@ server stores differently from how it is written, never matches. Its
 Application then reads OutOfSync, meaning the cluster differs from the
 repository, or Degraded, meaning an object does not run, and the read-back of
 a release, described in the previous section, never completes. The committed
-manifests therefore say what the cluster ends up holding, and the kit adds no
-`ignoreDifferences` entry. Three rules keep them so:
+manifests therefore say what the cluster ends up holding. The one exception is
+a live field, a field that a writer inside the cluster keeps once Argo CD has
+created its object, which a component names in `components.Manifest`'s
+`LiveFields`. The component's Application then lists the field under
+`ignoreDifferences` and syncs with `RespectIgnoreDifferences=true`, which by
+Argo CD's documentation keeps self-heal and a later sync from putting the
+rendered value back. `rollout.Release` refuses a live field that names no
+object, or names the whole object rather than one field inside it.
+The priority order of the cluster autoscaler is the only live field, as
+[How the cluster autoscaler scales a Cloud pool](#how-the-cluster-autoscaler-scales-a-cloud-pool)
+explains. Three rules keep every other field as rendered:
 
 - Both of Istio's validation webhooks, `istiod-default-validator` and
   `istio-validator-istio-system`, render `failurePolicy: Fail`, set by
@@ -7530,8 +7539,9 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
      the server groups item 2 sets out. When Hetzner refuses that order,
      because it has sold out of the group's server type in its location,
      the autoscaler orders from the next group only on its next pass. Each
-     sold-out group ahead in the order therefore adds one pass to the time a
-     waiting pod spends before its server is ordered.
+     sold-out group ahead in the order would therefore add at least one pass
+     to the time a waiting pod spends before its server is ordered, which is
+     why the ranker of item 11 moves those groups down.
    - `--startup-taint`, given once for each, names the two taints a new
      worker carries until it can take pods. A taint is a mark on a node that
      keeps off every pod that does not tolerate it. The first is
@@ -7564,7 +7574,9 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
    a steady group's carry `mitstack.dev/steady`, set to their server type.
    The priority expander ranks every burst group above every steady group,
    and within each kind ranks the groups by the pool's order of server types,
-   then of locations. After Hetzner refuses an order from a group, the
+   then of locations. The ranker of item 11 then moves each group whose type
+   Hetzner sells none of at its location below the other groups of its kind.
+   After Hetzner refuses an order from a group, the
    autoscaler pauses that group for a while. Steady groups of one server
    type are alike, since their workers carry the same steady label, so a
    type's steady workers spread over its locations. Burst groups are never
@@ -7685,11 +7697,11 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
    `cloudPoolMax` Cloud workers, so it orders no replacement while every old
    worker still stands. The old steady workers of such a pool therefore
    stay until the pool size changes.
-8. The autoscaler, the labeller and the retirer read the token from the Secret
-   `kube-system/cluster-autoscaler-hcloud`, which a Role lets their one
-   service account alone read.
-9. The autoscaler, the labeller and the retirer run as three containers of
-   one pod, each on a read-only root. They share one writable `/tmp`, an
+8. The autoscaler, the labeller, the retirer and the ranker read the token
+   from the Secret `kube-system/cluster-autoscaler-hcloud`, which a Role lets
+   their one service account alone read.
+9. The autoscaler, the labeller, the retirer and the ranker run as four
+   containers of one pod, each on a read-only root. They share one writable `/tmp`, an
    `emptyDir` volume in memory that holds at most 32 MiB. The retirer's
    script hands the cluster's list of nodes to jq through a bash here-string,
    and bash writes a here-string longer than a pipe's 64 KiB to a temporary
@@ -7703,6 +7715,45 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
     pipe, never as an argument. Linux lets one argument hold at most 128 KiB,
     and each Cloud worker on a network behind a firewall fills about 2.7 KB of
     that list, so a pool of 48 or more servers would outgrow it.
+11. The ranker, `topology/scripts/rank-groups.sh`, keeps the order of item 2
+    in the ConfigMap `kube-system/cluster-autoscaler-priority-expander`, which
+    the priority expander reads on every scale-up. The order the kit renders
+    cannot know what Hetzner has in stock, and Hetzner still prices a type in
+    a location it has sold out of there. The ranker therefore reads
+    Hetzner's `GET /v1/server_types` once a minute, set by
+    `components.StockReadEvery`, and moves each group whose type Hetzner lists
+    as not `available` at its location, or does not list there, below the
+    other groups of its kind. The order stays otherwise the pool's, and every
+    burst group stays above every steady group.
+    - The read is timed because Hetzner sends no event when a type sells out
+      or returns. One read a minute is a sixtieth of the 3,600 calls an hour
+      Hetzner allows the project whose token the four containers share.
+    - A read that fails, or that Hetzner has not answered within 30 seconds,
+      writes the pool's order, the one the kit renders, and the ranker logs
+      why. It never writes an empty order, which the expander
+      would read as no ranking at all. When Hetzner refuses a read for its
+      rate limit, the next read waits until the limit resets.
+    - The ranker patches the ConfigMap only when its order differs, as the
+      field manager `mitstack-group-ranker`, and the Role lets it patch that
+      ConfigMap alone. It also watches the ConfigMap, so when Argo CD creates
+      it again, it writes its order back at once without reading Hetzner.
+    - Argo CD creates the ConfigMap with the pool's order, and the order is a
+      live field of the `cluster-autoscaler` component, as
+      [What the rendered components must look like for Argo CD to read them Synced](#what-the-rendered-components-must-look-like-for-argo-cd-to-read-them-synced)
+      explains, so Argo CD is told to leave the ranker's order in place. Should
+      it put the rendered order back, the ranker's watch sees the change and
+      writes its own order again at once.
+    - A read or write of the ConfigMap that fails or takes longer than 30
+      seconds, or a watch that fails, ends the ranker, so the Deployment
+      starts it again.
+
+    For example, a pool of `cx43,cpx32,cx53,cpx42` in `fsn1,nbg1,hel1`, at a
+    time Hetzner sells no `cx43` and no `cx53`, gets
+    `<prefix>-burst-cpx32-fsn1` as its first group, then the other `cpx32`
+    and the `cpx42` burst groups, then the `cx43` and `cx53` ones. The ranker
+    logs `Hetzner sells none of cx43 in fsn1, cx43 in hel1, cx43 in nbg1,
+    cx53 in fsn1, cx53 in hel1, cx53 in nbg1, so their groups rank last of
+    their kind`.
 
 The provider ID matters because the autoscaler matches each server it ordered
 to a Node object by it. A worker's kubelet sets none: the shared snapshot

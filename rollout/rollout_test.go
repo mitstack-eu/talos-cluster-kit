@@ -298,6 +298,45 @@ func TestRelease_CommitsEachComponentBeforeTheApplicationsThatApplyItWithServerS
 	assert.Error(t, refused, "a repository that is not owner/name")
 }
 
+func TestRelease_AComponentsApplicationLeavesEachLiveFieldAsTheClusterHoldsItAndEveryOtherFieldAsRendered(t *testing.T) {
+	ranked := components.Manifest{Name: "shop-ranker", Bytes: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: shop-order\n  namespace: shop\ndata:\n  order: rendered\n"),
+		LiveFields: []components.LiveField{{Kind: "ConfigMap", Namespace: "shop", Name: "shop-order", JSONPointer: "/data/order"}}}
+	release := rollout.Release{ToolsImage: testutil.ToolsImage, RepoURL: address, Components: []components.Manifest{ranked, nodeReport(t, "https://api.mitstack.dev/v1/cluster-reports")}}
+
+	files, err := release.Files(repository)
+
+	require.NoError(t, err)
+	require.Len(t, files, 4, "each component's manifest, then each one's Application")
+	live, plain := testutil.Documents(t, files[2].Bytes)[0], testutil.Documents(t, files[3].Bytes)[0]
+	require.Equal(t, "component-shop-ranker", testutil.Field(t, live, "metadata", "name"))
+	assert.Equal(t, []any{map[string]any{"group": "", "kind": "ConfigMap", "namespace": "shop", "name": "shop-order", "jsonPointers": []any{"/data/order"}}},
+		testutil.Field(t, live, "spec", "ignoreDifferences"), "self-heal leaves the field another writer keeps as it finds it")
+	assert.Equal(t, []any{"ServerSideApply=true", "RespectIgnoreDifferences=true"}, testutil.Field(t, live, "spec", "syncPolicy", "syncOptions"),
+		"a sync applies the field as the cluster holds it, so a later release never puts the rendered value back")
+	assert.Equal(t, map[string]any{"prune": true, "selfHeal": true}, testutil.Field(t, live, "spec", "syncPolicy", "automated"), "every other field stays as rendered")
+	assert.NotContains(t, testutil.Field(t, plain, "spec"), "ignoreDifferences", "a component with no live field keeps every field as rendered")
+	assert.Equal(t, []any{"ServerSideApply=true"}, testutil.Field(t, plain, "spec", "syncPolicy", "syncOptions"))
+}
+
+func TestRelease_RefusesALiveFieldThatNamesNoObjectOrNoField(t *testing.T) {
+	for name, field := range map[string]components.LiveField{
+		"no kind":                  {Namespace: "shop", Name: "shop-order", JSONPointer: "/data/order"},
+		"no name":                  {Kind: "ConfigMap", Namespace: "shop", JSONPointer: "/data/order"},
+		"no pointer":               {Kind: "ConfigMap", Namespace: "shop", Name: "shop-order"},
+		"a pointer of no field":    {Kind: "ConfigMap", Namespace: "shop", Name: "shop-order", JSONPointer: "data/order"},
+		"a pointer to the object":  {Kind: "ConfigMap", Namespace: "shop", Name: "shop-order", JSONPointer: "/"},
+		"a name breaking the YAML": {Kind: "ConfigMap", Namespace: "shop", Name: "shop-order\n  evil: true", JSONPointer: "/data/order"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ranked := components.Manifest{Name: "shop-ranker", Bytes: []byte(shopNamespace), LiveFields: []components.LiveField{field}}
+
+			_, err := rollout.Release{ToolsImage: testutil.ToolsImage, RepoURL: address, Components: []components.Manifest{ranked}}.Files(repository)
+
+			assert.ErrorContains(t, err, "shop-ranker", "the refusal names the component whose live field %+v it cannot render", field)
+		})
+	}
+}
+
 func TestRelease_CommitsNoSecretsDataNoJobAndNoHookOfAComponentAndCarriesTheRestOfItsManifest(t *testing.T) {
 	mixed := components.Manifest{Name: "mitstack-cluster-tokens", Bytes: []byte(strings.Join([]string{
 		"apiVersion: v1\nkind: Secret\nmetadata:\n  name: mitstack-enrolment\n  namespace: mitstack-node\nstringData:\n  token: \"spent once\"\n",

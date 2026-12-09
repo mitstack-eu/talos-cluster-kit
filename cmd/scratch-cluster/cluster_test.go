@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -10,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
+	"github.com/mitstack-eu/block-kit/helpers/events"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
@@ -63,6 +66,39 @@ func TestScratchRequest_IsOneTheKitsEnsureTakesWithHarborOnOrOff(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAskOperation_UpgradesOnlyTheFirstCallToAClusterTheKitAlreadyReads(t *testing.T) {
+	for name, c := range map[string]struct {
+		first bool
+		read  contract.State
+		want  string
+	}{
+		"the first call to no cluster":             {first: true, read: contract.Absent, want: operationSubscribe},
+		"the first call to a cluster part built":   {first: true, read: contract.Unknown, want: robotcluster.OperationUpgrade},
+		"the first call to a cluster that stands":  {first: true, read: contract.Present, want: robotcluster.OperationUpgrade},
+		"a later call to a cluster part built":     {first: false, read: contract.Unknown, want: operationSubscribe},
+		"a later call to a cluster that stands":    {first: false, read: contract.Present, want: operationSubscribe},
+		"a later call to a cluster the run builds": {first: false, read: contract.Absent, want: operationSubscribe},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, c.want, askOperation(c.first, c.read))
+		})
+	}
+}
+
+func TestWithOperation_SetsTheOperationTheKitReadsAndKeepsTheCallback(t *testing.T) {
+	in := scratchInputs(false)
+	in.platform = "https://198.51.100.20"
+	run := scratchContext(context.Background(), in)
+	before, _ := events.EnvelopeFrom(run)
+
+	env, ok := events.EnvelopeFrom(withOperation(run, robotcluster.OperationUpgrade))
+
+	require.True(t, ok, "the call carries an envelope")
+	assert.Equal(t, robotcluster.OperationUpgrade, env.Operation, "the kit replaces gateways only on a call whose operation is an upgrade")
+	assert.Equal(t, before.Callback, env.Callback, "the call keeps the run's callback and its token")
+	assert.Equal(t, "sub_mit7286", env.SubscriptionID)
 }
 
 func TestScratchCluster_RendersHarborOnTheRunsBucketWhenHarborIsOn(t *testing.T) {

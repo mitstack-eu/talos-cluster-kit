@@ -33,8 +33,8 @@ func namedNodes(replace []string) (locs []string) {
 // PlanReplacements names the nodes and the Cloud workers the request names that the cluster runs, so the platform
 // refuses any other name before the upgrade, and each gateway built from an earlier list than this release's, which the
 // upgrade replaces unasked; it names none for a request the upgrade would refuse before it reads the cluster. It refuses
-// a size the cluster cannot run or was not subscribed with, and a signer list the policy cannot hold, so the platform's
-// dry run shows that refusal.
+// a size the cluster cannot run or was not subscribed with, a signer list the policy cannot hold, and a cluster still on
+// one shared gateway, so the platform's dry run shows the refusal the upgrade meets.
 func (k *Cluster) PlanReplacements(ctx context.Context, d contract.Desired) ([]string, error) {
 	size, err := operator.ControlPlaneSize(d)
 	if err != nil {
@@ -62,6 +62,9 @@ func (k *Cluster) PlanReplacements(ctx context.Context, d contract.Desired) ([]s
 		return nil, fmt.Errorf("reading the cluster to judge the control-plane size and the replacements an upgrade asks for: %w", err)
 	}
 	if err := refusal(p.SizeRefusal(st)); err != nil {
+		return nil, err
+	}
+	if err := refusePredatingZones(st); err != nil {
 		return nil, err
 	}
 	names, err := k.staleGateways(p, d, st)

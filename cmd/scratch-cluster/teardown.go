@@ -75,7 +75,7 @@ func deleteCluster(ctx context.Context, in inputs) error {
 			return err
 		}
 		say("the kit's delete waits: %v", err)
-		if err := askAgain(ctx, err, asked); err != nil {
+		if err := askAgain(ctx, askDelay(err, false, asked)); err != nil {
 			return err
 		}
 	}

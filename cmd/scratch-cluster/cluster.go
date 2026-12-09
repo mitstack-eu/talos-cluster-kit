@@ -131,7 +131,8 @@ func buildCluster(ctx context.Context, in inputs) error {
 	cluster := robotcluster.New(scratchConfig(in, in.toolsImage))
 	deadline := time.Now().Add(ensureDeadline)
 	var unfinished error
-	for asked := 0; ; asked++ {
+	unanswered := 0
+	for {
 		d := scratchRequest(in, recipient, own)
 		kept, err := cluster.EnsureOwning(ctx, d)
 		if len(kept) > 0 {
@@ -144,6 +145,7 @@ func buildCluster(ctx context.Context, in inputs) error {
 		if err != nil && !errors.As(err, &waiting) {
 			return fmt.Errorf("the kit's Ensure: %w", err)
 		}
+		redrive := false
 		if err == nil {
 			obs, err := cluster.Observe(ctx, scratchRequest(in, recipient, own))
 			if err != nil {
@@ -154,6 +156,7 @@ func buildCluster(ctx context.Context, in inputs) error {
 				break
 			}
 			say("the cluster reads %s: %s", obs.State, obs.StatusDetail)
+			redrive = obs.Redrive
 		} else {
 			say("waiting: %v", err)
 		}
@@ -162,8 +165,12 @@ func buildCluster(ctx context.Context, in inputs) error {
 			unfinished = fmt.Errorf("the kit never read the cluster present within %s", ensureDeadline)
 			break
 		}
-		if err := askAgain(ctx, err, asked); err != nil {
+		if err := askAgain(ctx, askDelay(err, redrive, unanswered)); err != nil {
 			return err
+		}
+		unanswered++
+		if redrive {
+			unanswered = 0
 		}
 	}
 	access, err := openAccess(ctx, in)
@@ -178,14 +185,22 @@ func buildCluster(ctx context.Context, in inputs) error {
 	return errors.Join(unfinished, checkApplications(ctx, access))
 }
 
-// askAgain waits as the engine does between two asks of a pending verb: until the wait's LookAgainAt when it names
-// one, else on a schedule that doubles, since each ask spends calls of the scratch account's rate limit.
-func askAgain(ctx context.Context, err error, asked int) error {
-	wait := callhold.Grow(firstAsk, longestAsk, asked)
+// askDelay is how long the run waits before its next ask, as the engine does: none while the kit's Observe reads a
+// step ready (Redrive), until the wait's LookAgainAt when it names one, else a doubling wait, since each ask spends
+// calls of the scratch account's rate limit.
+func askDelay(err error, redrive bool, unanswered int) time.Duration {
+	if redrive {
+		return 0
+	}
 	var waiting *handler.Waiting
 	if errors.As(err, &waiting) && !waiting.LookAgainAt.IsZero() {
-		wait = time.Until(waiting.LookAgainAt)
+		return time.Until(waiting.LookAgainAt)
 	}
+	return callhold.Grow(firstAsk, longestAsk, unanswered)
+}
+
+// askAgain waits wait, or until ctx ends.
+func askAgain(ctx context.Context, wait time.Duration) error {
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {

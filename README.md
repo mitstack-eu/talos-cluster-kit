@@ -8824,6 +8824,12 @@ older commit, the run stops on Go's `unknown field PlatformURL` error before it
 makes any server. That commit's cluster would call `api.mitstack.dev`. The
 teardown still deletes the tools image the CI pushed for that commit.
 
+The run asks the kit for one build step at a time, as the platform does. It
+asks again at once while the kit's read of the cluster says the next step is
+ready, at the time the kit names when it says to wait, and otherwise after a
+wait that doubles from 15 seconds to 2 minutes, since each ask spends calls of
+the scratch account's hourly limit at Hetzner.
+
 The run waits up to 90 minutes for the kit to report the cluster built. When
 it does not, the run still runs the checks, so their output shows which
 component held the build, and then fails.

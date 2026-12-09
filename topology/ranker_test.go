@@ -21,12 +21,14 @@ import (
 
 // rankerKubectl's first watch sets the order to FAKE_REVERTED once the ranker has patched it, as Argo CD would.
 const rankerKubectl = `
+[[ " $* " != *" --request-timeout"* ]] || { echo 'The connection to the server localhost:8080 was refused - did you specify the right host or port?' >&2; exit 1; }
+[[ " $* " == *" --watch-only "* || $(tr '\0' ' ' < "/proc/$PPID/cmdline") == "timeout 30s kubectl "* ]] || { echo "kubectl $* has no 30 s bound" >&2; exit 1; }
 mkfifo "${fifo:=$HOME/patched.fifo}" 2>/dev/null || true
 case "$*" in
   "get configmap "*" --watch-only --output name")
     n=$(( $(cat "$HOME/watches" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$HOME/watches"
     if [ "$n" = 1 ] && [ -n "${FAKE_REVERTED-}" ]; then
-      read -r _ < "$fifo"
+      read -r -t 30 _ <> "$fifo" || exit 1
       printf '%s' "$FAKE_REVERTED" > "$HOME/live"
       echo "configmap/$3"
     fi
@@ -148,8 +150,8 @@ func TestRankGroups_RanksEachGroupHetznerSellsNoneOfLastOfItsKindAndWritesThePoo
 			assert.Contains(t, out, tc.says)
 			assert.Equal(t, []string{stockRead}, slices.DeleteFunc(steps(t, fakes), func(s string) bool { return !strings.HasPrefix(s, "GET ") }))
 			assert.Equal(t, 1, count(fakes.Calls(t), patch), "one write sets the order")
-			assert.Empty(t, slices.DeleteFunc(fakes.Calls(t), regexp.MustCompile(`^curl .*--connect-timeout 5 --max-time 30 |^kubectl .*--request-timeout=30s |--watch-only|^date `).MatchString),
-				"each call but the watch ends within a bound, since one that hung would stop the ranker with nothing logged")
+			assert.Empty(t, slices.DeleteFunc(fakes.Calls(t), regexp.MustCompile(`^curl .*--connect-timeout 5 --max-time 30 |^kubectl |^date `).MatchString),
+				"each call but the watch ends within a bound, as rankerKubectl holds kubectl to, since one that hung would stop the ranker with nothing logged")
 		})
 	}
 }

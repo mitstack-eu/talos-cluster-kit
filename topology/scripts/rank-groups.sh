@@ -18,6 +18,8 @@ set -euo pipefail
   "${PRIORITY_STEP:?is the gap between two priorities}" "${READ_EVERY_SECONDS:?is how often the stock is read}"
 
 readonly api=https://api.hetzner.cloud/v1 field_manager=mitstack-group-ranker
+# kubectl's --request-timeout would take it off the in-cluster configuration, so timeout bounds each call but the watch.
+readonly kubectl_timeout=30s
 stock=null unsold=unknown next_read=0 now=0
 
 fail() {
@@ -95,10 +97,10 @@ keep_pool_order() {
 write() {
   local order live
   order=$(ranked <<<"$stock") || fail "cannot rank the groups"
-  live=$(kubectl get configmap "$PRIORITY_CONFIGMAP" --namespace "$PRIORITY_NAMESPACE" --request-timeout=30s \
+  live=$(timeout "$kubectl_timeout" kubectl get configmap "$PRIORITY_CONFIGMAP" --namespace "$PRIORITY_NAMESPACE" \
     --output 'jsonpath={.data.priorities}') || fail "cannot read the order of the ConfigMap $PRIORITY_CONFIGMAP"
   [ "$live" != "$order" ] || return 0
-  kubectl patch configmap "$PRIORITY_CONFIGMAP" --namespace "$PRIORITY_NAMESPACE" --request-timeout=30s \
+  timeout "$kubectl_timeout" kubectl patch configmap "$PRIORITY_CONFIGMAP" --namespace "$PRIORITY_NAMESPACE" \
     --type=merge --field-manager="$field_manager" \
     --patch "$(jq -cn --arg order "$order"$'\n' '{data: {priorities: $order}}')" >/dev/null ||
     fail "cannot write the order to the ConfigMap $PRIORITY_CONFIGMAP"

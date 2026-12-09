@@ -8245,42 +8245,57 @@ describes.
 The plan also names each
 [gateway](#how-the-gateways-are-kept), the Cloud server through which a
 location's nodes pull their images, that the upgrade replaces without being
-asked. A gateway is built from the release's pinned image list and never changes
-after its first boot, so a release with another list replaces it, as
+asked. A gateway mirrors the container images the cluster runs. The release
+pins that list of images, each at a fixed version, and a gateway is built
+from it and never changes after its first boot. A release with another list
+therefore replaces it, as
 [the section on the gateways](#how-the-gateways-are-kept) describes. The plan
-names each gateway built from an earlier list, such as `gateway-fsn1`, and it
-compares the gateways the same way the upgrade does, so both name the same
+names each gateway built from an earlier list by its resource name, which ends
+in the Hetzner location it stands in, such as `gateway-fsn1` for Falkenstein.
+It compares the gateways the same way the upgrade does, so both name the same
 gateways. After an upgrade that stopped part way, the plan names only the
 gateways still built from the earlier list.
 
-The plan also refuses wherever the upgrade refuses before it replaces a
-gateway. A cluster built before each location had its own gateway gets
-`gateway-predates-zones`. A cluster gets `gateway-images-unread` while its
-newest node report lists no image a new gateway could keep, because the
-upgrade replaces no gateway until it can. The
-[node report](#what-the-node-report-carries) is what the cluster sends
-mitstack about each node and the images it runs. A failed read answers an
-error, never an empty plan.
+The [node report](#what-the-node-report-carries) is what the cluster sends
+mitstack about each node and the images it runs. The plan also refuses
+wherever the upgrade refuses before it replaces a gateway. A cluster built
+before each location had its own gateway gets `gateway-predates-zones`. A
+cluster gets `gateway-images-unread` while its newest node report lists no
+image. A new gateway must also mirror the images the nodes already run, which
+it reads from that report, so the upgrade replaces no gateway until a report
+lists them. A failed read answers an error, never an empty plan.
 
 The validate also names how the Update rolls the release's machine
 configuration out to the nodes. That roll is the work of the rollout Job,
 which [the section on the rollout Job](#how-the-rollout-job-gives-each-node-the-release)
-describes. The cluster resource's reading carries it as a plan finding, a
-line of the plan that changes no resource. The finding names how many nodes
-change and which ones, in the Job's order: [zone](#how-each-node-is-labelled-with-its-zone)
-by zone, each zone's control-plane nodes first, one node at a time. It also
-names each node whose Talos upgrade reboots it. A release that changes no node
-gets no finding.
+describes. The validate's reading of the cluster resource, the same result an
+observe returns, carries it as a plan finding, a line of the plan that changes
+no resource. The finding names how many nodes change and which ones, in the
+Job's order: [zone](#how-each-node-is-labelled-with-its-zone) by zone, each
+zone's control-plane nodes first, one node at a time. It also names each node
+whose Talos upgrade reboots it. A Talos upgrade writes a new operating system
+image to the node's disk and boots into it, so the node restarts. A node that
+already runs the pinned Talos release takes the new machine configuration
+without a reboot. A release that changes no node gets no finding.
 
-A node the request replaces boots again from an image, so the roll depends on
-that image's release. A Cloud worker boots from the worker image, which each
-release builds again, so it starts on the release and leaves the roll. A
-control-plane node boots from the cluster image, which the cluster built when it
-was first installed and keeps. When that image's release label names this
-release, the replaced node leaves the roll too. When it names an earlier one,
-the Job also rolls the replaced node, and the finding says whether it reboots
-is unknown, since the image's Talos release is not read. An Update that
-replaces every node from images of the release gets no finding.
+A node the request replaces boots from an image, so whether the Job rolls it
+depends on the release that image was built from. A control-plane node boots
+from the cluster image, which the cluster built when it was first installed
+and keeps. A Cloud worker boots from the worker image, which the install also
+builds, and which only an autoscaled pool builds again, after the roll. Each
+replacement runs before the roll.
+
+- When the image's release label names this release, the replaced node starts
+  on the release and leaves the roll.
+- When the label names an earlier release, the Job rolls the replaced node
+  after it starts. The finding counts it in its zone and says that whether the
+  upgrade reboots it is unknown, since the image's Talos release is not read.
+- When the image carries no release label, the finding says the roll is
+  unknown. An install labels the cluster image with its release, but it labels
+  the worker image only with its configuration, so replacing a Cloud worker
+  leaves the roll unknown.
+
+An Update that replaces every node from images of the release gets no finding.
 
 When the node report cannot tell which nodes are behind the release, the
 finding says the roll is unknown and why. When the upgrade would refuse the

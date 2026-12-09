@@ -23,6 +23,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/noderollout"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
+	"github.com/mitstack-eu/talos-cluster-kit/pools"
 	"github.com/mitstack-eu/talos-cluster-kit/redundant"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
@@ -930,6 +931,17 @@ func TestValidate_NamesTheMachineConfigurationRollAnUpdateRunsZoneByZoneControlP
 			order + "; the upgrade to Talos " + talos + " reboots " + order}}, findings, "the roll skips the zone whose one node is replaced")
 	})
 
+	t.Run("AReplacedNodeBootingFromAClusterImageOfAnEarlierReleaseRollsInItsZoneWithItsRebootUnknown", func(t *testing.T) {
+		reads(func() { behind(e) })
+		imageOfAnEarlierRelease(t, e)
+
+		_, findings := clusterFindings(t, e, dedicatedServerManifest, robotcluster.ResourceCluster, robotcluster.Located(robotcluster.ResourceNode, "nbg1"))
+
+		assert.Equal(t, []contract.Finding{{Kind: contract.FindingPlan, Text: "the Update gives 4 of the cluster's 4 nodes the release's machine configuration, one node at a time, zone by zone in the order fsn1, nbg1, hel1 and each zone's control-plane nodes first: " +
+			strings.Join([]string{fsn1, worker, nbg1, hel1}, ", ") + "; the upgrade to Talos " + talos + " reboots " + strings.Join([]string{fsn1, worker, hel1}, ", ") +
+			"; the replaced node " + nbg1 + " starts from the cluster image of an earlier release, so whether the upgrade reboots it is unknown"}}, findings)
+	})
+
 	t.Run("AKubernetesMinorJumpRefusesTheValidateAsABlockerNamingTheRefusalTheUpdateMeets", func(t *testing.T) {
 		running := otherMinor(t)
 		reads(func() {
@@ -998,6 +1010,64 @@ func TestValidate_NamesTheRollOfAOneLocationRunnerClusterCountingItsControlPlane
 	count := fmt.Sprint(1 + len(workers))
 	assert.Equal(t, []contract.Finding{{Kind: contract.FindingPlan, Text: "the Update gives " + count + " of the cluster's " + count + " nodes the release's machine configuration, one node at a time, zone by zone in the order " +
 		node[0].Location + " and each zone's control-plane nodes first: " + order + "; the upgrade to Talos " + tools.Pin("TALOS_VERSION") + " reboots " + order}}, findings)
+}
+
+// imageOfAnEarlierRelease labels the cluster image, which a replaced control-plane node boots from, as built from an
+// earlier release until t ends.
+func imageOfAnEarlierRelease(t *testing.T, e *robotclustertest.Env) {
+	t.Helper()
+	var images int
+	for _, snap := range e.Cloud.Snapshots {
+		if snap.Labels[controlplane.KeyRole] == string(controlplane.RoleImage) {
+			mark := snap.Labels[controlplane.KeyImageRelease]
+			snap.Labels[controlplane.KeyImageRelease] = "an-earlier-release"
+			t.Cleanup(func() { snap.Labels[controlplane.KeyImageRelease] = mark })
+			images++
+		}
+	}
+	require.Equal(t, 1, images, "the cluster image")
+}
+
+func TestValidate_NamesTheRollOfARunnerClusterWhoseEveryNodeTheUpdateReplacesByTheReleaseOfTheClusterImage(t *testing.T) {
+	cases := []struct {
+		name    string
+		earlier bool
+		want    func(node string, nodes int) []contract.Finding
+	}{
+		{"AClusterImageOfTheReleaseStartsEveryNodeOnItSoNoRollIsNamed", false, func(string, int) []contract.Finding { return nil }},
+		{"AClusterImageOfAnEarlierReleaseRollsTheReplacedControlPlaneNodeWithItsRebootUnknown", true, func(node string, nodes int) []contract.Finding {
+			return []contract.Finding{{Kind: contract.FindingPlan, Text: fmt.Sprintf("the Update gives 1 of the cluster's %d nodes the release's machine configuration, one node at a time, zone by zone in the order fsn1 and each zone's control-plane nodes first: %s; the replaced node %s starts from the cluster image of an earlier release, so whether the upgrade reboots it is unknown",
+				nodes, node, node)}}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e, _ := settledGateway(t, asRunnerCluster)
+			node := e.ByRole(controlplane.RoleNode)
+			workers := e.ByRole(controlplane.RoleCloudWorker)
+			require.Len(t, node, 1, "the one control-plane node")
+			require.Equal(t, "fsn1", node[0].Location, "the control-plane node's zone")
+			replace := []string{robotcluster.Located(robotcluster.ResourceNode, node[0].Location)}
+			e.Earlier, e.EarlierTalos = map[string]string{}, map[string]string{}
+			for _, s := range append(node, workers...) {
+				e.Earlier[s.Name], e.EarlierTalos[s.Name] = earlierRelease, earlierTalos
+			}
+			for _, w := range workers {
+				replace = append(replace, robotcluster.MemberName(w.Labels[pools.KeyMember]))
+			}
+			if tc.earlier {
+				imageOfAnEarlierRelease(t, e)
+			}
+			e.Now = e.Now.Add(time.Minute)
+			e.ReportNodes()
+
+			resp, findings := clusterFindings(t, e, runnerClusterManifest, runnerClusterType, replace...)
+
+			assert.ElementsMatch(t, replace, resp.Replaces, "the validate names every node the Update replaces")
+			assert.Equal(t, tc.want(node[0].Name, 1+len(workers)), findings)
+		})
+	}
 }
 
 func TestValidate_AnswersAnErrorNamingTheFailedReadNeverAnEmptyPlanWhenTheNodesReleasesCannotBeRead(t *testing.T) {

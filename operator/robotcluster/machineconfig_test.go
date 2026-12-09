@@ -939,7 +939,7 @@ func TestValidate_NamesTheMachineConfigurationRollAnUpdateRunsZoneByZoneControlP
 
 		assert.Equal(t, []contract.Finding{{Kind: contract.FindingPlan, Text: "the Update gives 4 of the cluster's 4 nodes the release's machine configuration, one node at a time, zone by zone in the order fsn1, nbg1, hel1 and each zone's control-plane nodes first: " +
 			strings.Join([]string{fsn1, worker, nbg1, hel1}, ", ") + "; the upgrade to Talos " + talos + " reboots " + strings.Join([]string{fsn1, worker, hel1}, ", ") +
-			"; the replaced node " + nbg1 + " starts from the cluster image of an earlier release, so whether the upgrade reboots it is unknown"}}, findings)
+			"; the replaced node " + nbg1 + " starts from an image of an earlier release, so whether the upgrade reboots it is unknown"}}, findings)
 	})
 
 	t.Run("AKubernetesMinorJumpRefusesTheValidateAsABlockerNamingTheRefusalTheUpdateMeets", func(t *testing.T) {
@@ -1012,32 +1012,66 @@ func TestValidate_NamesTheRollOfAOneLocationRunnerClusterCountingItsControlPlane
 		node[0].Location + " and each zone's control-plane nodes first: " + order + "; the upgrade to Talos " + tools.Pin("TALOS_VERSION") + " reboots " + order}}, findings)
 }
 
-// imageOfAnEarlierRelease labels the cluster image, which a replaced control-plane node boots from, as built from an
-// earlier release until t ends.
-func imageOfAnEarlierRelease(t *testing.T, e *robotclustertest.Env) {
+// labelImage sets the release label of the image of role, which a replaced node boots from, to mark until t ends.
+func labelImage(t *testing.T, e *robotclustertest.Env, role controlplane.Role, mark string) {
 	t.Helper()
 	var images int
 	for _, snap := range e.Cloud.Snapshots {
-		if snap.Labels[controlplane.KeyRole] == string(controlplane.RoleImage) {
-			mark := snap.Labels[controlplane.KeyImageRelease]
-			snap.Labels[controlplane.KeyImageRelease] = "an-earlier-release"
-			t.Cleanup(func() { snap.Labels[controlplane.KeyImageRelease] = mark })
+		if snap.Labels[controlplane.KeyRole] == string(role) {
+			was, had := snap.Labels[controlplane.KeyImageRelease]
+			snap.Labels[controlplane.KeyImageRelease] = mark
+			t.Cleanup(func() {
+				if delete(snap.Labels, controlplane.KeyImageRelease); had {
+					snap.Labels[controlplane.KeyImageRelease] = was
+				}
+			})
 			images++
 		}
 	}
-	require.Equal(t, 1, images, "the cluster image")
+	require.Equal(t, 1, images, "the %s", role)
 }
 
-func TestValidate_NamesTheRollOfARunnerClusterWhoseEveryNodeTheUpdateReplacesByTheReleaseOfTheClusterImage(t *testing.T) {
+// imageOfAnEarlierRelease labels the cluster image as built from an earlier release until t ends.
+func imageOfAnEarlierRelease(t *testing.T, e *robotclustertest.Env) {
+	t.Helper()
+	labelImage(t, e, controlplane.RoleImage, "an-earlier-release")
+}
+
+// releaseMarkOf is the release label the install wrote on the cluster image, the mark of the release it renders.
+func releaseMarkOf(t *testing.T, e *robotclustertest.Env) string {
+	t.Helper()
+	for _, snap := range e.Cloud.Snapshots {
+		if snap.Labels[controlplane.KeyRole] == string(controlplane.RoleImage) {
+			require.NotEmpty(t, snap.Labels[controlplane.KeyImageRelease], "the install labels the cluster image with its release")
+			return snap.Labels[controlplane.KeyImageRelease]
+		}
+	}
+	require.Fail(t, "the cluster has no cluster image")
+	return ""
+}
+
+func TestValidate_NamesTheRollOfARunnerClusterWhoseEveryNodeTheUpdateReplacesByTheReleaseOfEachImageItBootsFrom(t *testing.T) {
+	const earlierImage = "an-earlier-release"
+	startsEarlier := func(node string) string {
+		return "; the replaced node " + node + " starts from an image of an earlier release, so whether the upgrade reboots it is unknown"
+	}
 	cases := []struct {
-		name    string
-		earlier bool
-		want    func(node string, nodes int) []contract.Finding
+		name        string
+		nodeImage   string
+		workerImage string
+		want        func(node, worker string) []contract.Finding
 	}{
-		{"AClusterImageOfTheReleaseStartsEveryNodeOnItSoNoRollIsNamed", false, func(string, int) []contract.Finding { return nil }},
-		{"AClusterImageOfAnEarlierReleaseRollsTheReplacedControlPlaneNodeWithItsRebootUnknown", true, func(node string, nodes int) []contract.Finding {
-			return []contract.Finding{{Kind: contract.FindingPlan, Text: fmt.Sprintf("the Update gives 1 of the cluster's %d nodes the release's machine configuration, one node at a time, zone by zone in the order fsn1 and each zone's control-plane nodes first: %s; the replaced node %s starts from the cluster image of an earlier release, so whether the upgrade reboots it is unknown",
-				nodes, node, node)}}
+		{"ImagesOfTheReleaseStartEveryNodeOnItSoNoRollIsNamed", "", "", func(string, string) []contract.Finding { return nil }},
+		{"AClusterImageOfAnEarlierReleaseRollsTheReplacedControlPlaneNodeWithItsRebootUnknown", earlierImage, "", func(node, _ string) []contract.Finding {
+			return []contract.Finding{{Kind: contract.FindingPlan, Text: "the Update gives 1 of the cluster's 2 nodes the release's machine configuration, one node at a time, zone by zone in the order fsn1 and each zone's control-plane nodes first: " +
+				node + startsEarlier(node)}}
+		}},
+		{"AWorkerImageOfAnEarlierReleaseRollsTheReplacedCloudWorkerWithItsRebootUnknown", "", earlierImage, func(_, worker string) []contract.Finding {
+			return []contract.Finding{{Kind: contract.FindingPlan, Text: "the Update gives 1 of the cluster's 2 nodes the release's machine configuration, one node at a time, zone by zone in the order fsn1 and each zone's control-plane nodes first: " +
+				worker + startsEarlier(worker)}}
+		}},
+		{"AWorkerImageNamingNoReleaseAsAnInstallBuildsItLeavesTheRollUnknown", "", "-", func(string, string) []contract.Finding {
+			return []contract.Finding{{Kind: contract.FindingPlan, Text: "which nodes the Update gives the release's machine configuration is unknown, since the worker image a replaced Cloud worker boots from names no release it was built from"}}
 		}},
 	}
 	for _, tc := range cases {
@@ -1047,17 +1081,23 @@ func TestValidate_NamesTheRollOfARunnerClusterWhoseEveryNodeTheUpdateReplacesByT
 			node := e.ByRole(controlplane.RoleNode)
 			workers := e.ByRole(controlplane.RoleCloudWorker)
 			require.Len(t, node, 1, "the one control-plane node")
-			require.Equal(t, "fsn1", node[0].Location, "the control-plane node's zone")
-			replace := []string{robotcluster.Located(robotcluster.ResourceNode, node[0].Location)}
+			require.Len(t, workers, 1, "the Cloud pool's one worker")
+			require.Equal(t, []string{"fsn1", "fsn1"}, []string{node[0].Location, workers[0].Location}, "the nodes' zone")
+			replace := []string{robotcluster.Located(robotcluster.ResourceNode, node[0].Location), robotcluster.MemberName(workers[0].Labels[pools.KeyMember])}
 			e.Earlier, e.EarlierTalos = map[string]string{}, map[string]string{}
 			for _, s := range append(node, workers...) {
 				e.Earlier[s.Name], e.EarlierTalos[s.Name] = earlierRelease, earlierTalos
 			}
-			for _, w := range workers {
-				replace = append(replace, robotcluster.MemberName(w.Labels[pools.KeyMember]))
+			release := releaseMarkOf(t, e)
+			if tc.nodeImage != "" {
+				labelImage(t, e, controlplane.RoleImage, tc.nodeImage)
 			}
-			if tc.earlier {
-				imageOfAnEarlierRelease(t, e)
+			switch tc.workerImage {
+			case "":
+				labelImage(t, e, controlplane.RoleWorkerImage, release)
+			case "-":
+			default:
+				labelImage(t, e, controlplane.RoleWorkerImage, tc.workerImage)
 			}
 			e.Now = e.Now.Add(time.Minute)
 			e.ReportNodes()
@@ -1065,7 +1105,7 @@ func TestValidate_NamesTheRollOfARunnerClusterWhoseEveryNodeTheUpdateReplacesByT
 			resp, findings := clusterFindings(t, e, runnerClusterManifest, runnerClusterType, replace...)
 
 			assert.ElementsMatch(t, replace, resp.Replaces, "the validate names every node the Update replaces")
-			assert.Equal(t, tc.want(node[0].Name, 1+len(workers)), findings)
+			assert.Equal(t, tc.want(node[0].Name, workers[0].Name), findings)
 		})
 	}
 }

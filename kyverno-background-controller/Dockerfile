@@ -1,7 +1,7 @@
 # Kyverno's background controller with the generate watcher fix of kyverno/kyverno#19058, which no release carries yet:
 # the binary builds from the release tag with the patches and Kyverno's release flags, and replaces the official one.
 # Go is the lowest patch release whose standard library the image scan passes.
-FROM docker.io/library/golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
+FROM docker.io/library/golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS build
 
 ENV CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOTOOLCHAIN=local
 RUN apk add --no-cache git

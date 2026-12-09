@@ -332,30 +332,6 @@ data:
           - type: move
             from: attributes["talos-service"]
             to: resource["service.name"]
-      tcp_log/kernel:
-        listen_address: 127.0.0.1:5171
-        operators:
-          - type: json_parser
-            timestamp:
-              parse_from: attributes["talos-time"]
-              layout_type: gotime
-              layout: 2006-01-02T15:04:05.999999999Z07:00
-            severity:
-              parse_from: attributes["talos-level"]
-              mapping: {fatal: [dpanic, panic, fatal]}
-          - type: move
-            from: attributes.msg
-            to: body
-          - type: remove
-            field: attributes["talos-time"]
-          - type: remove
-            field: attributes["talos-level"]
-          - type: add
-            field: resource["k8s.node.name"]
-            value: ${env:K8S_NODE_NAME}
-          - type: add
-            field: resource["service.name"]
-            value: kernel
     processors:
       memory_limiter:
         check_interval: 1s
@@ -410,7 +386,7 @@ data:
       extensions: [bearertokenauth]
       pipelines:
         logs:
-          receivers: [tcp_log/service, tcp_log/kernel]
+          receivers: [tcp_log/service]
           processors: [memory_limiter, redaction, resource/subscription, batch]
           exporters: [otlp_http/logs]
 # Talos trims each document before it decodes it, so this line keeps the value above whole.
@@ -505,7 +481,7 @@ spec:
       labels:
         app.kubernetes.io/name: mitstack-telemetry-host
       annotations:
-        mitstack.dev/config-sha256: "db5caa0eb104ffd29c8f0723c927616cd3aae2e412bfeb39c205fa4532ba8358"
+        mitstack.dev/config-sha256: "8495451393ac929c75df57268de8c6d7135739b75a22ca09a8fb260171e43f1d"
     spec:
       # Talos sends its lines in plain text to the node's loopback, which only a pod on the node's own network reaches,
       # so they never cross a network unencrypted.

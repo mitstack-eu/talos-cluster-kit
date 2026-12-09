@@ -297,11 +297,6 @@ certificates: |
     -----END CERTIFICATE-----
 ---
 apiVersion: v1alpha1
-kind: KmsgLogConfig
-name: node-local-collector
-url: tcp://127.0.0.1:5171
----
-apiVersion: v1alpha1
 kind: KubeTalosAPIAccessConfig
 allowedRoles:
     - os:admin

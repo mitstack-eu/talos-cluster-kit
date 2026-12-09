@@ -840,19 +840,17 @@ func TestCollector_TheHostCopyShipsATalosServiceLineAndAKernelLineTaggedWithThei
 	collector.await(t, time.Minute, "Everything is ready")
 	token, at := "ghp_"+rand.Text(), time.Date(2026, 12, 9, 10, 4, 5, 123456789, time.UTC)
 
-	for service, port := range map[string]int{"etcd": components.ServiceLogPort, "kernel": components.KernelLogPort} {
+	// Talos sends a kernel line as the service kernel, with the line's facility, level and time ahead of its text.
+	for service, prefix := range map[string]string{"etcd": "", "kernel": "kern: warning: [" + at.Format(time.RFC3339Nano) + "]: "} {
 		marker := rand.Text()
-		line := map[string]any{"msg": "auth " + token + " line=" + marker, "talos-level": "warn", "talos-time": at.Format(time.RFC3339Nano)}
-		if port == components.ServiceLogPort {
-			line["talos-service"] = service
-		}
-		sendTalosLine(t, port, line)
+		sendTalosLine(t, map[string]any{"msg": prefix + "auth " + token + " line=" + marker, "talos-service": service,
+			"talos-level": "warn", "talos-time": at.Format(time.RFC3339Nano)})
 		record := awaitRecord(t, backend, collector, marker)
 
 		assert.Equal(t, service, record.attributes["service.name"], "the service the line came from")
 		assert.Equal(t, "shop-node-fsn1", record.attributes["k8s.node.name"], "the node the line came from")
 		assert.Equal(t, collectorSubscription, record.attributes["mitstack.subscription.id"])
-		assert.Equal(t, "auth **** line="+marker, record.body, "the %s line's message alone, masked", service)
+		assert.Equal(t, prefix+"auth **** line="+marker, record.body, "the %s line's message alone, masked", service)
 		assert.Equal(t, logspb.SeverityNumber_SEVERITY_NUMBER_WARN, record.severity, "the level Talos read from the %s line", service)
 		assert.Equal(t, at, record.at.UTC(), "the time Talos read the %s line at", service)
 		for _, read := range []string{"talos-time", "talos-level", "talos-service", "msg"} {
@@ -861,13 +859,13 @@ func TestCollector_TheHostCopyShipsATalosServiceLineAndAKernelLineTaggedWithThei
 	}
 }
 
-// sendTalosLine writes line to a loopback port as Talos's JSON lines sender writes one: a JSON object and a newline.
-func sendTalosLine(t *testing.T, port int, line map[string]any) {
+// sendTalosLine writes line to the host copy's port as Talos's JSON lines sender writes one: a JSON object and a newline.
+func sendTalosLine(t *testing.T, line map[string]any) {
 	t.Helper()
 	text, err := json.Marshal(line)
 	require.NoError(t, err)
-	conn, err := net.DialTimeout("tcp", netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(port)).String(), 10*time.Second)
-	require.NoError(t, err, "the host copy's listener on port %d", port)
+	conn, err := net.DialTimeout("tcp", netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), components.ServiceLogPort).String(), 10*time.Second)
+	require.NoError(t, err, "the host copy's listener on port %d", components.ServiceLogPort)
 	_, err = conn.Write(append(text, '\n'))
 	require.NoError(t, errors.Join(err, conn.Close()))
 }

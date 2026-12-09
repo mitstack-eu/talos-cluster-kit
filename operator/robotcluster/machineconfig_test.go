@@ -180,7 +180,7 @@ func TestUpdate_GivesEachZoneInTurnTheReleasesConfigurationAndThePinnedTalosThro
 	assert.Contains(t, obs.StatusDetail, "every node runs the release's machine configuration")
 }
 
-func TestUpdate_HasTheRolloutGiveEachNodeBothLogSinksOnlyOnAClusterBoundToACockpit(t *testing.T) {
+func TestUpdate_HasTheRolloutGiveEachNodeItsLogDestinationOnlyOnAClusterBoundToACockpit(t *testing.T) {
 	t.Parallel()
 	for forwards, opts := range map[string][]robotclustertest.Option{"true": {boundToACockpit}, "false": nil} {
 		t.Run("FORWARD_LOGS="+forwards, func(t *testing.T) {

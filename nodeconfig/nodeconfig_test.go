@@ -135,7 +135,7 @@ func heldSecrets(t *testing.T, config []byte) []string {
 	return held
 }
 
-func TestRender_WithoutForwardingLogsLeavesOutBothLogSinksAndNothingElse(t *testing.T) {
+func TestRender_WithoutForwardingLogsLeavesOutTheLogDestinationAndNothingElse(t *testing.T) {
 	quiet := testutil.NewCluster(t)
 	quiet.ForwardsLogs = false
 	forwarding, err := nodeconfig.Render(testutil.NewCluster(t), nodeconfig.Node{})
@@ -272,13 +272,10 @@ func TestRender_CarriesEachInlineManifestWithoutYAMLCommentsAsTalosReadsTheirFil
 	}
 }
 
-// withoutLogParts drops the service log destination and the kernel log sink.
+// withoutLogParts drops the log destination, which carries each service's lines and the kernel's.
 func withoutLogParts(docs []map[string]any) []map[string]any {
 	var kept []map[string]any
 	for _, doc := range docs {
-		if doc["kind"] == "KmsgLogConfig" {
-			continue
-		}
 		if machine, ok := doc["machine"].(map[string]any); ok {
 			delete(machine, "logging")
 		}
@@ -969,7 +966,7 @@ func TestRerender_GivesARunningNodeTheConfigurationThisReleaseRendersForItUnderI
 	}
 }
 
-func TestRerender_ForwardingLogsGivesARunningNodeForwardingNoneBothLogSinksWithoutAReboot(t *testing.T) {
+func TestRerender_ForwardingLogsGivesARunningNodeForwardingNoneItsLogDestinationWithoutAReboot(t *testing.T) {
 	for _, render := range []struct {
 		name   string
 		render func(nodeconfig.Cluster, nodeconfig.Node) ([]byte, error)
@@ -985,8 +982,8 @@ func TestRerender_ForwardingLogsGivesARunningNodeForwardingNoneBothLogSinksWitho
 
 			gained, err := nodeconfig.Rerender(running, release, nodeconfig.ForwardingLogs())
 
-			require.NoError(t, err, "both log sinks are settings Talos takes while the node runs")
-			assert.Equal(t, testutil.Documents(t, forwarding), testutil.Documents(t, gained), "the node that gains both log sinks")
+			require.NoError(t, err, "the log destination is a setting Talos takes while the node runs")
+			assert.Equal(t, testutil.Documents(t, forwarding), testutil.Documents(t, gained), "the node that gains the log destination")
 		})
 	}
 }

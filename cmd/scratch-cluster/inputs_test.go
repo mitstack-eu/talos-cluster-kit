@@ -1,4 +1,4 @@
-// scratch-cluster refuses to start while a scratch key, the operator's egress address or the run's label is missing, and names no key's value.
+// scratch-cluster refuses to start while a scratch key, the egress address, the run's label or a build's tools image is missing, and names no key's value.
 package main
 
 import (

@@ -8726,15 +8726,13 @@ no login, so the command also refuses one it cannot read with none.
 
 Work from the kit's root in a bash shell that has `go`, `git`, `gh`, `docker`
 with `buildx`, `ssh` and `curl`, and that runs on a host with `/dev/shm`, where
-the run keeps its Scaleway signing file. Set two shell variables first. `WORKSPACE` is the path of your mitstack workspace checkout,
-whose `scripts/lib-dotenv.sh` loads the named keys from its `.env` without
-printing them. `label` names your run, in lowercase letters,
-digits and dashes. Every resource the run makes carries it, so pick one no
-other session uses. Then run the command on the commit you change, with the
-component you prove switched on. The commit may be local to your checkout;
-the command fetches it from GitHub only when your checkout lacks it. The
-commit must be your pushed branch's head, since the CI builds the image from
-that head.
+the run keeps its Scaleway signing file. Set two shell variables first.
+`WORKSPACE` is the path of your mitstack workspace checkout, whose
+`scripts/lib-dotenv.sh` loads the named keys from its `.env` without printing
+them. `label` names your run, in lowercase letters, digits and dashes. Every
+resource the run makes carries it, so pick one no other session uses. Then
+run the command on your pushed branch's head, with the component you prove
+switched on, since the CI builds the tools image from the commit GitHub holds.
 
 ```bash
 WORKSPACE=~/AppsMitstack/mitstack-workspace
@@ -8751,7 +8749,10 @@ tools_image=$(gh run view "$run" --log | sed -n 's/.*pushed \(ghcr\.io[^ ]*\)$/\
 ```
 
 `gh run list` can name the run only once GitHub has queued it, a few seconds
-after the dispatch, so rerun that line when it prints nothing.
+after the dispatch, so rerun that line when it prints nothing. `gh run watch`
+waits for the whole CI run, about 25 minutes, since GitHub serves a run's log
+only once every job in it has ended. It exits non-zero when any job failed,
+and then the commit is not worth a cluster until its own tests pass.
 
 The run checks the commit out in its own copy of the kit, at
 `~/.cache/scratch-cluster/<label>/kit`. A rerun with the same label on a newer

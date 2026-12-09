@@ -50,8 +50,7 @@ func buildInCommit(ctx context.Context, in inputs) error {
 	if err := in.checkToolsImage(); err != nil {
 		return err
 	}
-	ref := in.toolsImage
-	if err := checkPullableWithNoLogin(ctx, ref); err != nil {
+	if err := checkPullableWithNoLogin(ctx, in.toolsImage); err != nil {
 		return err
 	}
 	tree, err := checkoutCommit(ctx, root, in)
@@ -63,7 +62,7 @@ func buildInCommit(ctx context.Context, in inputs) error {
 	if err != nil {
 		return err
 	}
-	pinned, err := pinToolsImage(src, ref)
+	pinned, err := pinToolsImage(src, in.toolsImage)
 	if err != nil {
 		return err
 	}
@@ -74,11 +73,11 @@ func buildInCommit(ctx context.Context, in inputs) error {
 	if err := copyCommand(filepath.Join(root, "cmd", "scratch-cluster"), command); err != nil {
 		return err
 	}
-	args := []string{"run", ".", "-label", string(in.label), "-commit", in.commit, "-tools-image", ref, "-in-commit-tree"}
+	args := []string{"run", ".", "-label", string(in.label), "-commit", in.commit, "-tools-image", in.toolsImage, "-in-commit-tree"}
 	if in.harbor {
 		args = append(args, "-harbor")
 	}
-	say("building the cluster from %s with the tools image %s", in.commit, ref)
+	say("building the cluster from %s with the tools image %s", in.commit, in.toolsImage)
 	cmd := exec.CommandContext(ctx, filepath.Join(runtime.GOROOT(), "bin", "go"), args...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = command, os.Stdout, os.Stderr
 	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod")

@@ -8671,6 +8671,9 @@ mitstack's own. It is built the way a cluster that runs mitstack's own
 platform is, so the setup of OpenBao, the store that holds the cluster's
 secrets, runs on it too. The kit runs such a cluster on three control-plane
 nodes alone, since OpenBao's data on a single node has no tested restore.
+Each control-plane node and the server that builds the cluster's image take
+`cx33`, or `cpx32` of the same size while Hetzner sells no `cx33` in their
+location.
 
 The cluster's own repository is made private, in the GitHub organisation
 `GITHUB_SCRATCH_OWNER` names. Harbor is the one component the command can

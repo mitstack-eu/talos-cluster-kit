@@ -41,6 +41,9 @@ const (
 	poolLocation   = "fsn1"
 	// The kit runs a cluster that hosts the platform, which Harbor needs, on three control-plane nodes alone.
 	controlPlaneSize = 3
+	// The control plane and the image builder take the first type Hetzner sells in their location: the kit's default,
+	// then one of the same 4 cores and 8 GB, so one type out of stock does not stop a run.
+	controlPlaneServerTypes = "cx33,cpx32"
 
 	adminCertificateLifetime = 8 * time.Hour
 	firstAsk                 = 15 * time.Second
@@ -88,7 +91,7 @@ func scratchRequest(in inputs, recipient []byte, own map[string]string) contract
 	d := contract.Desired{
 		Identity: contract.Identity{SubscriptionID: in.label.subscription(), BlockID: scratchBlock},
 		Params: map[string]string{
-			"appName": string(in.label), "controlPlaneSize": strconv.Itoa(controlPlaneSize),
+			"appName": string(in.label), "controlPlaneSize": strconv.Itoa(controlPlaneSize), "serverType": controlPlaneServerTypes,
 			"cloudPoolServerTypes": poolServerType, "cloudPoolLocations": poolLocation,
 			"cloudPoolMin": "1", "cloudPoolMax": "1", "cloudPoolIdleMinutes": "15",
 			robotcluster.ParamHostsPlatform: "true", robotcluster.ParamRecipient: string(recipient),

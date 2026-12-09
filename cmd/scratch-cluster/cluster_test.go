@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
@@ -73,6 +74,27 @@ func TestScratchCluster_RendersHarborOnTheRunsBucketWhenHarborIsOn(t *testing.T)
 	assert.Equal(t, "mit7286-harbor", plane.Harbor.Bucket, "Harbor's bucket is the one the run asks Scaleway for")
 	assert.Equal(t, scalewayEndpoint, plane.Harbor.Endpoint, "Harbor's bucket endpoint")
 	assert.Equal(t, scalewayRegion, plane.Harbor.Region, "Harbor's bucket region")
+}
+
+func TestAskDelay_AsksAtOnceForAStepTheKitHasReadyAndOtherwiseAtItsLookAgainAtOrAGrowingWait(t *testing.T) {
+	inAnHour := time.Now().Add(time.Hour)
+	for name, c := range map[string]struct {
+		err        error
+		redrive    bool
+		unanswered int
+		want       time.Duration
+	}{
+		"a step the kit reads ready is asked for at once, however long the run has waited": {redrive: true, unanswered: 20, want: 0},
+		"a wait naming when to look again is asked again then":                             {err: &handler.Waiting{LookAgainAt: inAnHour}, unanswered: 20, want: time.Hour},
+		"the first ask with no step ready waits the first interval":                        {want: firstAsk},
+		"a later ask with no step ready waits at most the longest interval":                {unanswered: 20, want: longestAsk},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := askDelay(c.err, c.redrive, c.unanswered)
+
+			assert.InDelta(t, c.want, got, float64(time.Second), "askDelay(%v, %t, %d) = %s; want %s", c.err, c.redrive, c.unanswered, got, c.want)
+		})
+	}
 }
 
 func TestScratchCluster_RendersNoHarborWhenHarborIsOff(t *testing.T) {

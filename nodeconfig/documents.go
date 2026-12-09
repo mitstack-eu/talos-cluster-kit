@@ -5,7 +5,6 @@ import (
 	"maps"
 	"net/netip"
 	"net/url"
-	"slices"
 	"strconv"
 
 	"github.com/siderolabs/talos/pkg/machinery/cel"
@@ -133,14 +132,13 @@ func (c Cluster) adaptV1Alpha1(d *v1alpha1.Config) {
 	if d.ClusterConfig.EtcdConfig != nil {
 		d.ClusterConfig.EtcdConfig.EtcdAdvertisedSubnets = []string{c.Network.String()}
 	}
-	if !c.collectsLogs() {
+	if !c.ForwardsLogs {
 		return
 	}
 	d.MachineConfig.MachineLogging = &v1alpha1.LoggingConfig{
 		LoggingDestinations: []v1alpha1.LoggingDestination{{
-			LoggingEndpoint:  &v1alpha1.Endpoint{URL: loopbackLogURL(components.ServiceLogPort)},
-			LoggingFormat:    "json_lines",
-			LoggingExtraTags: map[string]string{"subscription": c.SubscriptionID},
+			LoggingEndpoint: &v1alpha1.Endpoint{URL: loopbackLogURL(components.ServiceLogPort)},
+			LoggingFormat:   "json_lines",
 		}},
 	}
 }
@@ -149,15 +147,11 @@ func loopbackLogURL(port int) *url.URL {
 	return &url.URL{Scheme: "tcp", Host: "127.0.0.1:" + strconv.Itoa(port)}
 }
 
-func (c Cluster) documents(role machine.Type, n Node) ([]config.Document, error) {
-	manifests, err := c.manifestDocuments()
-	if err != nil {
-		return nil, err
-	}
-	docs := []config.Document{resolverDocument(), timeSyncDocument(), hostnameDocument(n), c.trustedRootsDocument()}
+func (c Cluster) documents(role machine.Type, n Node) []config.Document {
+	docs :=[]config.Document{resolverDocument(), timeSyncDocument(), hostnameDocument(n), c.trustedRootsDocument()}
 	docs = append(docs, c.routeDocuments()...)
 	docs = append(docs, vswitchDocuments(n)...)
-	if c.collectsLogs() {
+	if c.ForwardsLogs {
 		docs = append(docs, kernelLogDocument())
 	}
 	if role.IsControlPlane() {
@@ -168,9 +162,9 @@ func (c Cluster) documents(role machine.Type, n Node) ([]config.Document, error)
 	docs = append(docs, c.userVolumeDocuments()...)
 	// Only a control-plane node applies manifests, so a worker holds none of the keys the hosting set's carry.
 	if !role.IsControlPlane() {
-		return append(docs, c.jobIsolationDocuments()...), nil
+		return append(docs, c.jobIsolationDocuments()...)
 	}
-	return append(docs, manifests...), nil
+	return append(docs, c.manifestDocuments()...)
 }
 
 // jobIsolation names the containerd customization that lets crun, which the worker image's extension adds, give a
@@ -339,18 +333,10 @@ func (c Cluster) mirrorDocuments() []config.Document {
 	return docs
 }
 
-// manifestDocuments name each served manifest at the first gateway, and add the Collector when logs have a receiver.
-func (c Cluster) manifestDocuments() ([]config.Document, error) {
+// manifestDocuments name each served manifest at the first gateway.
+func (c Cluster) manifestDocuments() []config.Document {
 	if c.running != nil {
-		return c.running.manifests, nil
-	}
-	inline := c.Components.Inline
-	if !c.Logs.IsZero() {
-		collector, err := components.LogCollector(c.Logs)
-		if err != nil {
-			return nil, fmt.Errorf("cluster %q: %w", c.Name, err)
-		}
-		inline = append(slices.Clone(inline), collector)
+		return c.running.manifests
 	}
 	var docs []config.Document
 	for _, m := range c.Components.Served {
@@ -359,10 +345,10 @@ func (c Cluster) manifestDocuments() ([]config.Document, error) {
 		doc.URLSpec = meta.URL{URL: ManifestURL(c.Gateways[0], m)}
 		docs = append(docs, doc)
 	}
-	for _, m := range inline {
+	for _, m := range c.Components.Inline {
 		docs = append(docs, inlineDocument(m))
 	}
-	return docs, nil
+	return docs
 }
 
 func inlineDocument(m components.Manifest) config.Document {

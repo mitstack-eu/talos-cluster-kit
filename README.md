@@ -50,7 +50,7 @@ the order a block uses them.
 
 | Package | What it does | Main entry points |
 |---|---|---|
-| `components` | Holds the pinned component set: Cilium, the custom resource definition (CRD) of Cilium's cluster-wide policy, Argo CD, the policy that keeps pods from Hetzner's metadata service at `169.254.169.254`, Istio's ambient mesh with its mesh-wide mutual TLS policy and the mesh probe's target, Kyverno with the admission policies [How a cluster isolates each app](#how-a-cluster-isolates-each-app) lists, the CloudNativePG operator with the database-slice policy, the local path provisioner behind the default StorageClass, the approver of each kubelet's serving certificate, and the node-local OpenTelemetry Collector. It also holds the boot set of a cluster that hosts the platform, and the telemetry Collector of a cluster that requires an OTLP backend, which [ships its events, metrics and app logs](#how-a-cluster-ships-its-events-metrics-and-app-logs). It also holds the [dashboards and alert rules](#the-dashboards-and-alert-rules-the-kit-keeps) that such a backend shows for every cluster. It renders the CoreDNS Deployment that [keeps a replica in each location](#how-coredns-keeps-a-replica-in-each-location), and the Jobs that [save the cluster's etcd and OpenBao snapshots](#how-a-cluster-saves-its-etcd-and-openbao-snapshots) to a backup bucket. It renders OpenBao's setup Job, an hourly CronJob that [keeps OpenBao's policies and roles](#how-openbaos-policies-and-roles-are-kept) at the declared set. It also seals the root token an owner hands that Job once, OpenBao's token that holds every right, to the cluster's Sealed Secrets certificate, so only the cluster can open it. It exports the address of OpenBao's active member, the one member that writes, for [each SecretStore to name](#how-a-secretstore-reaches-openbao) | `Default`, `Hosting`, `HostingServed`, `Set.PublishingIngress`, `Manifest` (whose `Name` is a component's name), `Set.Images`, `LogCollector`, `Set.TelemetryCollector`, `TelemetryExport`, `TelemetryDashboards`, `TelemetryRules`, `CoreDNS`, `TalosSecrets`, `ParseImage`, `Set.Snapshots`, `SnapshotTarget`, `Lease`, `CheckBucket`, `Set.OpenBaoSetup`, `SealRootToken`, `OpenBaoActiveAddress` |
+| `components` | Holds the pinned component set: Cilium, the custom resource definition (CRD) of Cilium's cluster-wide policy, Argo CD, the policy that keeps pods from Hetzner's metadata service at `169.254.169.254`, Istio's ambient mesh with its mesh-wide mutual TLS policy and the mesh probe's target, Kyverno with the admission policies [How a cluster isolates each app](#how-a-cluster-isolates-each-app) lists, the CloudNativePG operator with the database-slice policy, the local path provisioner behind the default StorageClass, and the approver of each kubelet's serving certificate. It also holds the boot set of a cluster that hosts the platform, and the telemetry Collector of a cluster that requires an OTLP backend, which [ships its events, metrics and app logs](#how-a-cluster-ships-its-events-metrics-and-app-logs). It also holds the [dashboards and alert rules](#the-dashboards-and-alert-rules-the-kit-keeps) that such a backend shows for every cluster. It renders the CoreDNS Deployment that [keeps a replica in each location](#how-coredns-keeps-a-replica-in-each-location), and the Jobs that [save the cluster's etcd and OpenBao snapshots](#how-a-cluster-saves-its-etcd-and-openbao-snapshots) to a backup bucket. It renders OpenBao's setup Job, an hourly CronJob that [keeps OpenBao's policies and roles](#how-openbaos-policies-and-roles-are-kept) at the declared set. It also seals the root token an owner hands that Job once, OpenBao's token that holds every right, to the cluster's Sealed Secrets certificate, so only the cluster can open it. It exports the address of OpenBao's active member, the one member that writes, for [each SecretStore to name](#how-a-secretstore-reaches-openbao) | `Default`, `Hosting`, `HostingServed`, `Set.PublishingIngress`, `Manifest` (whose `Name` is a component's name), `Set.Images`, `Set.TelemetryCollector`, `ServiceLogPort`, `KernelLogPort`, `TelemetryExport`, `TelemetryDashboards`, `TelemetryRules`, `CoreDNS`, `TalosSecrets`, `ParseImage`, `Set.Snapshots`, `SnapshotTarget`, `Lease`, `CheckBucket`, `Set.OpenBaoSetup`, `SealRootToken`, `OpenBaoActiveAddress` |
 | `nodeconfig` | Renders a control-plane node's or a worker node's machine configuration with Talos's own `machinery` module and validates it against Talos's schema | `Render`, `RenderWorker`, `Rerender`, `Cluster`, `Node`, `NewSecrets`, `ParseSecrets`, `Secrets.AdminTalosconfig` |
 | `image` | Runs imager, Sidero Labs' open-source image builder, with the `hcloud` or the `metal` profile, and discards its output | `Run`, `Build` |
 | `mirror` | Lists every image the nodes pull, each by digest | `List`, `Render` |
@@ -82,16 +82,16 @@ cfg, err := nodeconfig.Render(nodeconfig.Cluster{
 	APIAddresses:         []netip.Addr{netip.MustParseAddr("10.0.0.3")},
 	Gateways:             []netip.Addr{netip.MustParseAddr("10.0.0.2")},
 	GatewayCA:            gatewayCA.Cert, // from gateway.NewCA
-	Logs:                 components.LogExport{Endpoint: "otlp.mitstack.dev:4317", CA: receiverCA}, // the log receiver's CA
+	ForwardsLogs:         true, // the cluster runs the telemetry Collector, whose host copy takes the node's lines
 	ServiceAccountIssuer: issuer, // the issuer every token names, such as https://mitstack-oidc-7kq2m4xw3pa3hd6rz5tn2cjvle.s3.eu-central-1.amazonaws.com/sub_0123456789ab
 }, nodeconfig.Node{})
 ```
 
-Log export is optional. A builder whose cluster has no log receiver leaves
-`Logs` at the zero `components.LogExport`. The configuration then carries no
-Collector and no log destination, and the gateway's `Inputs.Logs` left at zero
-forwards HTTPS alone. `nodeconfig.Render` refuses a `LogExport` with only one
-of its two fields set.
+Log forwarding is optional. `ForwardsLogs` has Talos send each service's lines
+and the kernel's to the telemetry Collector's host copy on the node's loopback,
+as [What the Collector reads](#what-the-collector-reads) describes. A plane sets
+it through `Plane.ForwardsLogs`, which is true whenever `Plane.Telemetry` names
+an OTLP backend. A cluster that leaves it false keeps those lines on the node.
 
 A block opens further outbound ports with `controlplane.Plane.GatewayEgressPorts`,
 which the plane passes to each gateway as `gateway.Inputs.EgressPorts`. Every
@@ -196,12 +196,14 @@ these documents, each named by its Talos kind:
 | A dedicated server's name and its vSwitch, Hetzner's private link to the Cloud network | `HostnameConfig`, the `pub0` `LinkAliasConfig` for its public link and the `vsw0` `VLANConfig` for the vSwitch |
 
 A control-plane node's configuration also holds the Kubernetes manifests it
-applied at install. Every node's configuration also says whether it sends its
-logs to the node-local Collector, the OpenTelemetry agent that ships them
-off the node. `Rerender` keeps the manifests and that log setting as the node holds them, since Argo CD
-carries each later change of a component, as
+applied at install. `Rerender` keeps those manifests as the node holds them,
+since Argo CD carries each later change of a component, as
 [How a running cluster takes a release's components](#how-a-running-cluster-takes-a-releases-components)
-explains. The result sets the node annotation `mitstack.dev/machine-config`
+explains. Every node's configuration also says whether it sends its Talos
+service and kernel lines to the telemetry Collector's host copy. `Rerender`
+keeps that setting as the node holds it, and its `ForwardingLogs` option turns
+it on for a node that forwards none. Both log settings take effect while the
+node runs, so turning them on reboots no node. The result sets the node annotation `mitstack.dev/machine-config`
 (`nodeconfig.MachineConfigAnnotation`) to `Cluster.Release`, so each node
 names the release its configuration came from. `Render` and `RenderWorker`
 set the same annotation when `Cluster.Release` is set.
@@ -1664,8 +1666,8 @@ where the last row says.
 |---|---|---|
 | DNS and time | Every node asks Hetzner's resolvers `185.12.64.1` and `185.12.64.2` and syncs from `ntp1.hetzner.de`, `ntp2.hetzner.com` and `ntp3.hetzner.net`, and Sidero's discovery service is off | `resolverDocument`, `timeSyncDocument` in `nodeconfig/documents.go` |
 | Images | `docker.io`, `factory.talos.dev`, `ghcr.io`, `public.ecr.aws`, `quay.io` and `registry.k8s.io` go to every gateway's mirror in turn, with no fallback to the public registry. `factory.talos.dev` serves the installer of each platform `tools.Installers` pins, which a Talos upgrade pulls | `mirrorDocuments` |
-| Components | Cilium, its policy CRD, Argo CD, Kyverno, the CloudNativePG operator, the local path provisioner, Istio's four charts, the mesh probe's target and the kubelet serving certificate approver come from the first gateway over TLS. The metadata policy, the four admission policies, the `cnpg-system` and `local-path-storage` namespaces, the database-slice policy, the provisioner's flow policy, the mesh's policies and the Collector sit in the configuration | `manifestDocuments` |
-| Logs | Talos sends service and kernel logs to the node-local Collector on `127.0.0.1`, which exports them over OTLP with TLS verified. A cluster whose `Logs` is the zero `LogExport` runs no Collector and keeps its logs on the node | `adaptV1Alpha1`, `kernelLogDocument`, `components.LogCollector` |
+| Components | Cilium, its policy CRD, Argo CD, Kyverno, the CloudNativePG operator, the local path provisioner, Istio's four charts, the mesh probe's target and the kubelet serving certificate approver come from the first gateway over TLS. The metadata policy, the four admission policies, the `cnpg-system` and `local-path-storage` namespaces, the database-slice policy, the provisioner's flow policy and the mesh's policies sit in the configuration | `manifestDocuments` |
+| Logs | Talos sends each service's lines as JSON to `127.0.0.1:5170` and the kernel's to `127.0.0.1:5171`, where the telemetry Collector's host copy takes them. A cluster that exports no telemetry sets `ForwardsLogs` false and keeps both on the node | `adaptV1Alpha1`, `kernelLogDocument` |
 | Networking | Flannel and kube-proxy are off, since Cilium replaces both, and etcd and the kubelet bind to the private network | `adapt` |
 | Kubelet serving certificate | Every kubelet sets `serverTLSBootstrap: true`, so it asks the cluster to sign the certificate it serves on port 10250 rather than signing one itself. [How the Collector verifies each kubelet](#how-the-collector-verifies-each-kubelet) says why | `kubeletSettings` in `nodeconfig/documents.go` |
 | Default route | A Cloud node keeps DHCP on `eth0` and routes everything outside the network through Hetzner's router at the network's first address. The block's network route of `0.0.0.0/0` then carries that traffic to the gateway. Hetzner's DHCP gives the node no default route, and Talos runs no default DHCP on a link that has a `LinkConfig`. A dedicated node with a vSwitch routes through the vSwitch gateway instead | `routeDocuments`, `vswitchDocuments` |
@@ -3796,13 +3798,25 @@ Collector with no exporter cannot start.
 
 ### What the Collector reads
 
-The Collector runs from the image the gateways already mirror for the
-node-local Collector, in two copies:
+The Collector runs from the OpenTelemetry Collector contrib image the kit pins
+by digest, which every gateway mirrors, in three copies:
 
 | Copy | How it runs | What it reads |
 |---|---|---|
 | `mitstack-telemetry-node` | A DaemonSet on every node, the control plane included | Each container's log under `/var/log/pods`, except its own, the node, pod, container and volume metrics of its node's kubelet, and what [the pods on its node push](#how-an-app-on-the-cluster-pushes-its-own-telemetry) |
 | `mitstack-telemetry-cluster` | A Deployment of one replica on a control-plane node, since a second would send each event twice | The API server's events, the cluster's metrics, among them each node's `Ready` condition, and what it [scrapes from Argo CD and OpenBao](#what-the-cluster-copy-scrapes) |
+| `mitstack-telemetry-host` | A DaemonSet on every node's own network, the control plane included, with no service-account token | The lines of each Talos service, such as etcd, machined, the kubelet, apid, containerd and trustd, on `127.0.0.1:5170`, and the kernel's on `127.0.0.1:5171` |
+
+Talos writes each line in plain text to the node's loopback, which only a pod
+on the node's own network reaches. The host copy therefore runs there, and the
+lines never cross a network unencrypted. It is a copy of its own, apart from
+the node copy, so the node copy keeps listening in its pod's network for what
+the pods push. The host copy takes each line's message as the record's body,
+its time and level as the record's, and every other field Talos wrote, such as
+etcd's `caller` or the kernel's `facility`, as the record's attributes. It
+tags the record with `service.name`, the Talos service or `kernel`, and
+`k8s.node.name`. Each record then passes the same masking and subscription tag
+as a container's line, and leaves through the same logs exporter.
 
 The Collector reads its configuration only when it starts. Each copy's pod
 template therefore carries the sha256 of that copy's configuration in the
@@ -5453,8 +5467,8 @@ Application reads.
 
 A platform-hosting cluster reads its cluster repository with a read-only
 deploy key, over GitHub's SSH endpoint on port 443. The cluster's gateway
-forwards only port 443 and the log receiver's port, so port 22 is closed to
-it. The URL has this form:
+forwards only port 443 and the ports `Plane.GatewayEgressPorts` names, so port
+22 is closed to it unless that list names it. The URL has this form:
 
 ```text
 ssh://git@ssh.github.com:443/acme/shop-cluster.git

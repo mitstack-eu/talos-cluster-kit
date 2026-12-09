@@ -47,8 +47,9 @@ type Cluster struct {
 	APIAddresses []netip.Addr
 	Gateways     []netip.Addr
 	GatewayCA    []byte
-	// Logs is where the node-local Collector exports logs; with none, the node runs no Collector.
-	Logs components.LogExport
+	// ForwardsLogs has Talos send each service's lines and the kernel's to the telemetry Collector's host copy on the
+	// node's loopback, which runs on a cluster that exports telemetry.
+	ForwardsLogs bool
 	// ServiceAccountIssuer is the issuer every service-account token names, where AWS reads the cluster's key set.
 	ServiceAccountIssuer *url.URL
 	// AppsOnWorkers keeps Talos's NoSchedule taint on the control-plane nodes, so only a pod that tolerates it, such as
@@ -70,18 +71,9 @@ type Cluster struct {
 	running *runningDocuments
 }
 
-// runningDocuments are the manifests a running node applied at install, and whether it ran the node-local Collector.
+// runningDocuments are the manifests a running node applied at install.
 type runningDocuments struct {
 	manifests []config.Document
-	logs      bool
-}
-
-// collectsLogs reports whether the node runs the node-local Collector, which takes its logs and its kernel's.
-func (c Cluster) collectsLogs() bool {
-	if c.running != nil {
-		return c.running.logs
-	}
-	return !c.Logs.IsZero()
 }
 
 type Node struct {
@@ -136,11 +128,7 @@ func (c Cluster) render(role machine.Type, n Node) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	extra, err := c.documents(role, n)
-	if err != nil {
-		return nil, err
-	}
-	cfg, err := container.New(append(c.adapt(base.Documents(), role, n), extra...)...)
+	cfg, err := container.New(append(c.adapt(base.Documents(), role, n), c.documents(role, n)...)...)
 	if err != nil {
 		return nil, fmt.Errorf("assemble the configuration of cluster %s: %w", c.Name, err)
 	}

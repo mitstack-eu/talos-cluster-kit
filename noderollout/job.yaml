@@ -132,6 +132,8 @@ spec:
               value: {{ printf "%q" .NodeWait }}
             - name: UPGRADE_WAIT_SECONDS
               value: {{ printf "%q" .UpgradeWait }}
+            - name: FORWARD_LOGS
+              value: {{ printf "%q" .ForwardLogs }}
             - name: HOME
               value: /tmp
           securityContext:

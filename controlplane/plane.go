@@ -141,6 +141,12 @@ func (p Plane) now() time.Time {
 	return p.Now()
 }
 
+// ForwardsLogs is whether each node sends its Talos service and kernel lines to the telemetry Collector, whose host copy
+// runs wherever the plane exports telemetry.
+func (p Plane) ForwardsLogs() bool {
+	return !p.Telemetry.IsZero()
+}
+
 const (
 	DefaultServerType = "cx33"
 	gatewayImage      = "ubuntu-24.04"

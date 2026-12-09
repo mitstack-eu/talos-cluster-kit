@@ -43,8 +43,9 @@ var ErrKubernetesMinorJump = errors.New("the kit moves a node's Kubernetes withi
 
 // Rerender renders the configuration this kit release gives the running node from its own keys, cluster, addresses
 // and name, on the Kubernetes patch release the kit pins, whose images alone the cluster's mirror serves, keeping the
-// manifests it applied at install since Argo CD carries each later change of a component.
-func Rerender(running []byte, release string) ([]byte, error) {
+// manifests it applied at install since Argo CD carries each later change of a component. A node that forwards its
+// service and kernel lines keeps forwarding them, and ForwardingLogs has one that does not start.
+func Rerender(running []byte, release string, opts ...RerenderOption) ([]byte, error) {
 	if release == "" {
 		return nil, errors.New("rerender names no release for the node's annotation")
 	}
@@ -62,6 +63,9 @@ func Rerender(running []byte, release string) ([]byte, error) {
 	}
 	cluster.Components.Versions.Kubernetes = pinned
 	cluster.Release = release
+	for _, opt := range opts {
+		opt(&cluster)
+	}
 	rendered, err := cluster.render(role, node)
 	if err != nil {
 		return nil, err
@@ -70,6 +74,15 @@ func Rerender(running []byte, release string) ([]byte, error) {
 		return nil, err
 	}
 	return rendered, nil
+}
+
+// RerenderOption changes what Rerender gives a running node beside what its configuration holds.
+type RerenderOption func(*Cluster)
+
+// ForwardingLogs has the node send each Talos service's lines and the kernel's to the telemetry Collector's host copy,
+// which a cluster exporting telemetry runs.
+func ForwardingLogs() RerenderOption {
+	return func(c *Cluster) { c.ForwardsLogs = true }
 }
 
 // incomplete marks a running configuration that lacks a document or CA it is read back from, which no default may
@@ -207,7 +220,7 @@ func (r *reader) read(doc config.Document) error {
 			c.Profile = HCloud
 		}
 	case *runtime.KmsgLogV1Alpha1:
-		c.running.logs = true
+		c.ForwardsLogs = true
 	case *block.UserVolumeConfigV1Alpha1:
 		c.Components.UserVolumes = append(c.Components.UserVolumes, d.MetaName)
 	case *k8s.KubeInlineManifestConfigV1Alpha1, *k8s.KubeExternalManifestConfigV1Alpha1:

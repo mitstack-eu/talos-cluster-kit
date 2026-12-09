@@ -140,6 +140,8 @@ type Env struct {
 	mu       sync.Mutex
 	queued   []func()
 	installs int
+	// validates counts the validates Validate sent, so each carries its own idempotency key.
+	validates int
 	events   []string
 	// booted holds each Cloud server the harness has seen, and jobsHeld each rollout Job Argo CD holds, which runs once,
 	// as Argo CD creates it.
@@ -257,7 +259,11 @@ func (e *Env) ByRole(r controlplane.Role) []controlplane.Server {
 
 // Ensure sends one subscribe, keeping the own secrets and resources an answer that does not fail carries.
 func (e *Env) Ensure() error {
-	created, own, err := e.Cluster.EnsureResourcesOwning(context.Background(), e.Desired())
+	return e.ensure(context.Background())
+}
+
+func (e *Env) ensure(ctx context.Context) error {
+	created, own, err := e.Cluster.EnsureResourcesOwning(ctx, e.Desired())
 	if err == nil || Waiting(err) {
 		if e.Own == nil {
 			e.Own = map[string]string{}

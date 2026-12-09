@@ -8237,29 +8237,38 @@ any other size, as the upgrade itself would. It takes that network, and the
 nodes and Cloud workers it names, from `Plane.Read`, so the plan shares the
 five lists the validate makes.
 
-The plan also names each gateway built from an earlier list than the
-release's, such as `gateway-fsn1`, because the upgrade deletes and creates
-that gateway again without being asked. It compares the gateways the same
-way the upgrade does, so the plan and the upgrade name the same gateways.
-After an upgrade that stopped part way, the plan names only the gateways
-still built from the earlier list. A cluster still on one shared gateway gets
-the refusal its upgrade meets, `gateway-predates-zones`, rather than a plan.
-So does a cluster whose newest node report lists no image a new gateway could
-keep, with `gateway-images-unread`, since the upgrade then replaces no
-gateway.
-A failed read answers an error, never an empty plan.
+The plan also names each gateway the upgrade replaces without being asked.
+A gateway is built from the release's pinned image list and never changes
+after its first boot, so a release with another list replaces it, as
+[the section on the gateways](#how-the-gateways-are-kept) describes. The plan
+names each gateway built from an earlier list, such as `gateway-fsn1`, and it
+compares the gateways the same way the upgrade does, so both name the same
+gateways. After an upgrade that stopped part way, the plan names only the
+gateways still built from the earlier list.
 
-On a validate, the cluster resource's reading also carries a plan finding
-that names the machine configuration roll the Update runs. The finding gives
-how many nodes change and which ones, in the order the rollout Job takes
-them. That order is zone by zone, each zone's control-plane nodes first, one
-node at a time. The finding also names each node whose Talos upgrade reboots
-it. A release that changes no node's configuration gets no finding. A node
-the request replaces leaves the roll, since its replacement starts on the
-release. When the node report cannot tell which nodes are behind, the
+The plan also refuses wherever the upgrade refuses before it replaces a
+gateway. A cluster built before each location had its own gateway gets
+`gateway-predates-zones`. A cluster gets `gateway-images-unread` while its
+newest node report lists no image a new gateway could keep, because the
+upgrade replaces no gateway until it can. A failed read answers an error,
+never an empty plan.
+
+The validate also names how the Update rolls the release's machine
+configuration out to the nodes. That roll is the work of the rollout Job,
+which [the section on the rollout Job](#how-the-rollout-job-gives-each-node-the-release)
+describes. The cluster resource's reading carries it as a plan finding, a
+line of the plan that changes no resource. The finding names how many nodes
+change and which ones, in the Job's order: zone by zone, each zone's
+control-plane nodes first, one node at a time. It also names each node whose
+Talos upgrade reboots it. A release that changes no node gets no finding. A
+node the request replaces leaves the roll, since its replacement starts on
+the release.
+
+When the node report cannot tell which nodes are behind the release, the
 finding says the roll is unknown and why. When the upgrade would refuse the
 roll, as for a node on another Kubernetes or Talos minor release, the
-validate answers that refusal as a blocker.
+validate fails with a blocker, a finding that stops the Update, naming the
+refusal's class and detail.
 
 When the next subscribe would be refused, the cluster's observe opens with
 that refusal, as `the next subscribe refuses with` and the class and detail.

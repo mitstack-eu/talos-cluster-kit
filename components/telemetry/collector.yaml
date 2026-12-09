@@ -273,20 +273,13 @@ subjects:
           - type: move
             from: attributes["talos-service"]
             to: resource["service.name"]
-      tcp_log/kernel:
-        listen_address: 127.0.0.1:{{ .KernelLogPort }}
-        operators:
-{{- template "talosLine" }}
-          - type: add
-            field: resource["service.name"]
-            value: kernel
     processors:
 {{- template "shared" . }}
     service:
       extensions: [bearertokenauth]
       pipelines:
         logs:
-          receivers: [tcp_log/service, tcp_log/kernel]
+          receivers: [tcp_log/service]
           processors: [memory_limiter, redaction, resource/subscription, batch]
           exporters: [otlp_http/logs]
 {{- end }}

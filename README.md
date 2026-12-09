@@ -50,7 +50,7 @@ the order a block uses them.
 
 | Package | What it does | Main entry points |
 |---|---|---|
-| `components` | Holds the pinned component set: Cilium, the custom resource definition (CRD) of Cilium's cluster-wide policy, Argo CD, the policy that keeps pods from Hetzner's metadata service at `169.254.169.254`, Istio's ambient mesh with its mesh-wide mutual TLS policy and the mesh probe's target, Kyverno with the admission policies [How a cluster isolates each app](#how-a-cluster-isolates-each-app) lists, the CloudNativePG operator with the database-slice policy, the local path provisioner behind the default StorageClass, and the approver of each kubelet's serving certificate. It also holds the boot set of a cluster that hosts the platform, and the telemetry Collector of a cluster that requires an OTLP backend, which [ships its events, metrics and app logs](#how-a-cluster-ships-its-events-metrics-and-app-logs). It also holds the [dashboards and alert rules](#the-dashboards-and-alert-rules-the-kit-keeps) that such a backend shows for every cluster. It renders the CoreDNS Deployment that [keeps a replica in each location](#how-coredns-keeps-a-replica-in-each-location), and the Jobs that [save the cluster's etcd and OpenBao snapshots](#how-a-cluster-saves-its-etcd-and-openbao-snapshots) to a backup bucket. It renders OpenBao's setup Job, an hourly CronJob that [keeps OpenBao's policies and roles](#how-openbaos-policies-and-roles-are-kept) at the declared set. It also seals the root token an owner hands that Job once, OpenBao's token that holds every right, to the cluster's Sealed Secrets certificate, so only the cluster can open it. It exports the address of OpenBao's active member, the one member that writes, for [each SecretStore to name](#how-a-secretstore-reaches-openbao) | `Default`, `Hosting`, `HostingServed`, `Set.PublishingIngress`, `Manifest` (whose `Name` is a component's name), `Set.Images`, `Set.TelemetryCollector`, `ServiceLogPort`, `KernelLogPort`, `TelemetryExport`, `TelemetryDashboards`, `TelemetryRules`, `CoreDNS`, `TalosSecrets`, `ParseImage`, `Set.Snapshots`, `SnapshotTarget`, `Lease`, `CheckBucket`, `Set.OpenBaoSetup`, `SealRootToken`, `OpenBaoActiveAddress` |
+| `components` | Holds the pinned component set: Cilium, the custom resource definition (CRD) of Cilium's cluster-wide policy, Argo CD, the policy that keeps pods from Hetzner's metadata service at `169.254.169.254`, Istio's ambient mesh with its mesh-wide mutual TLS policy and the mesh probe's target, Kyverno with the admission policies [How a cluster isolates each app](#how-a-cluster-isolates-each-app) lists, the CloudNativePG operator with the database-slice policy, the local path provisioner behind the default StorageClass, and the approver of each kubelet's serving certificate. It also holds the boot set of a cluster that hosts the platform, and the telemetry Collector of a cluster that requires an OTLP backend, which [ships its events, metrics and app logs](#how-a-cluster-ships-its-events-metrics-and-app-logs). It also holds the [dashboards and alert rules](#the-dashboards-and-alert-rules-the-kit-keeps) that such a backend shows for every cluster. It renders the CoreDNS Deployment that [keeps a replica in each location](#how-coredns-keeps-a-replica-in-each-location), and the Jobs that [save the cluster's etcd and OpenBao snapshots](#how-a-cluster-saves-its-etcd-and-openbao-snapshots) to a backup bucket. It renders OpenBao's setup Job, an hourly CronJob that [keeps OpenBao's policies and roles](#how-openbaos-policies-and-roles-are-kept) at the declared set. It also seals the root token an owner hands that Job once, OpenBao's token that holds every right, to the cluster's Sealed Secrets certificate, so only the cluster can open it. It exports the address of OpenBao's active member, the one member that writes, for [each SecretStore to name](#how-a-secretstore-reaches-openbao) | `Default`, `Hosting`, `HostingServed`, `Set.PublishingIngress`, `Manifest` (whose `Name` is a component's name), `Set.Images`, `Set.TelemetryCollector`, `ServiceLogPort`, `TelemetryExport`, `TelemetryDashboards`, `TelemetryRules`, `CoreDNS`, `TalosSecrets`, `ParseImage`, `Set.Snapshots`, `SnapshotTarget`, `Lease`, `CheckBucket`, `Set.OpenBaoSetup`, `SealRootToken`, `OpenBaoActiveAddress` |
 | `nodeconfig` | Renders a control-plane node's or a worker node's machine configuration with Talos's own `machinery` module and validates it against Talos's schema | `Render`, `RenderWorker`, `Rerender`, `Cluster`, `Node`, `NewSecrets`, `ParseSecrets`, `Secrets.AdminTalosconfig` |
 | `image` | Runs imager, Sidero Labs' open-source image builder, with the `hcloud` or the `metal` profile, and discards its output | `Run`, `Build` |
 | `mirror` | Lists every image the nodes pull, each by digest | `List`, `Render` |
@@ -202,8 +202,8 @@ since Argo CD carries each later change of a component, as
 explains. Every node's configuration also says whether it sends its Talos
 service and kernel lines to the telemetry Collector's host copy. `Rerender`
 keeps that setting as the node holds it, and its `ForwardingLogs` option turns
-it on for a node that forwards none. Both log settings take effect while the
-node runs, so turning them on reboots no node. The result sets the node annotation `mitstack.dev/machine-config`
+it on for a node that forwards none. The log destination takes effect while the
+node runs, so turning it on reboots no node. The result sets the node annotation `mitstack.dev/machine-config`
 (`nodeconfig.MachineConfigAnnotation`) to `Cluster.Release`, so each node
 names the release its configuration came from. `Render` and `RenderWorker`
 set the same annotation when `Cluster.Release` is set.
@@ -1667,7 +1667,7 @@ where the last row says.
 | DNS and time | Every node asks Hetzner's resolvers `185.12.64.1` and `185.12.64.2` and syncs from `ntp1.hetzner.de`, `ntp2.hetzner.com` and `ntp3.hetzner.net`, and Sidero's discovery service is off | `resolverDocument`, `timeSyncDocument` in `nodeconfig/documents.go` |
 | Images | `docker.io`, `factory.talos.dev`, `ghcr.io`, `public.ecr.aws`, `quay.io` and `registry.k8s.io` go to every gateway's mirror in turn, with no fallback to the public registry. `factory.talos.dev` serves the installer of each platform `tools.Installers` pins, which a Talos upgrade pulls | `mirrorDocuments` |
 | Components | Cilium, its policy CRD, Argo CD, Kyverno, the CloudNativePG operator, the local path provisioner, Istio's four charts, the mesh probe's target and the kubelet serving certificate approver come from the first gateway over TLS. The metadata policy, the four admission policies, the `cnpg-system` and `local-path-storage` namespaces, the database-slice policy, the provisioner's flow policy and the mesh's policies sit in the configuration | `manifestDocuments` |
-| Logs | Talos sends each service's lines as JSON to `127.0.0.1:5170` and the kernel's to `127.0.0.1:5171`, where the telemetry Collector's host copy takes them. A cluster that exports no telemetry sets `ForwardsLogs` false and keeps both on the node | `adaptV1Alpha1`, `kernelLogDocument` |
+| Logs | Talos sends each service's lines as JSON to `127.0.0.1:5170`, where the telemetry Collector's host copy takes them. The kernel's lines go the same way, as the service `kernel`, so the node has no separate kernel log sink, which would send each of them twice. A cluster that exports no telemetry sets `ForwardsLogs` false and keeps its lines on the node | `adaptV1Alpha1` |
 | Networking | Flannel and kube-proxy are off, since Cilium replaces both, and etcd and the kubelet bind to the private network | `adapt` |
 | Kubelet serving certificate | Every kubelet sets `serverTLSBootstrap: true`, so it asks the cluster to sign the certificate it serves on port 10250 rather than signing one itself. [How the Collector verifies each kubelet](#how-the-collector-verifies-each-kubelet) says why | `kubeletSettings` in `nodeconfig/documents.go` |
 | Default route | A Cloud node keeps DHCP on `eth0` and routes everything outside the network through Hetzner's router at the network's first address. The block's network route of `0.0.0.0/0` then carries that traffic to the gateway. Hetzner's DHCP gives the node no default route, and Talos runs no default DHCP on a link that has a `LinkConfig`. A dedicated node with a vSwitch routes through the vSwitch gateway instead | `routeDocuments`, `vswitchDocuments` |
@@ -3805,7 +3805,7 @@ by digest, which every gateway mirrors, in three copies:
 |---|---|---|
 | `mitstack-telemetry-node` | A DaemonSet on every node, the control plane included | Each container's log under `/var/log/pods`, except its own, the node, pod, container and volume metrics of its node's kubelet, and what [the pods on its node push](#how-an-app-on-the-cluster-pushes-its-own-telemetry) |
 | `mitstack-telemetry-cluster` | A Deployment of one replica on a control-plane node, since a second would send each event twice | The API server's events, the cluster's metrics, among them each node's `Ready` condition, and what it [scrapes from Argo CD and OpenBao](#what-the-cluster-copy-scrapes) |
-| `mitstack-telemetry-host` | A DaemonSet on every node's own network, the control plane included, with no service-account token | The lines of each Talos service, such as etcd, machined, the kubelet, apid, containerd and trustd, on `127.0.0.1:5170`, and the kernel's on `127.0.0.1:5171` |
+| `mitstack-telemetry-host` | A DaemonSet on every node's own network, the control plane included, with no service-account token | The lines of each Talos service, such as etcd, machined, the kubelet, apid, containerd and trustd, and the kernel's lines as the service `kernel`, all on `127.0.0.1:5170` |
 
 Talos writes each line in plain text to the node's loopback, which only a pod
 on the node's own network reaches. The host copy therefore runs there, and the
@@ -9019,3 +9019,117 @@ leaves each component's own manifests to you.
    done
    rm -rf "$auth" "$dir"
    ```
+
+### How you prove log forwarding on a real cluster
+
+The kit's tests show the log destination a node gets and run the Collector's
+host copy on a line written to it, but only a running Talos node shows what Talos
+really sends. This run boots a control-plane node and a worker in the Hetzner
+scratch account with no log destination, gives both nodes the destination while
+they run, and reads the lines back from the host copy's own output. It needs no
+telemetry backend. Run it before a kit release that changes the log destination
+or the host copy. The servers cost a few cents an hour.
+
+Work in the shell, and with the tools, that
+[How you prove a component's rights on a real cluster](#how-you-prove-a-components-rights-on-a-real-cluster)
+sets out, plus `python3` with PyYAML. Set `component` to `logs` and run the block
+at the top of that section. Then run its step 1 up to the line that deletes the
+builder, so `$image` holds the Talos snapshot and `$dir` the run's directory.
+
+1. Set `me` to your own IPv4 address with `/32` behind it. These make the two
+   primary IPs and a firewall that takes Talos's and Kubernetes's ports from your
+   address alone and every port between the two nodes:
+
+   ```bash
+   for n in cp worker; do
+     made=$(hcloud POST /primary_ips "$(jq -nc --argjson labels "$label" --arg name "$loop-$n" '{name: $name, type: "ipv4", assignee_type: "server", location: "fsn1", auto_delete: false, labels: $labels}')")
+     declare "${n}_ip_id=$(jq -er .primary_ip.id <<< "$made")" "${n}_ip=$(jq -er .primary_ip.ip <<< "$made")"
+   done
+   firewall=$(hcloud POST /firewalls "$(jq -nc --argjson labels "$label" --arg name "$loop" --arg me "$me" --arg a "$cp_ip/32" --arg b "$worker_ip/32" '{name: $name, labels: $labels, rules: ([("50000", "6443") | {direction: "in", protocol: "tcp", port: ., source_ips: [$me]}] + [("tcp", "udp") | {direction: "in", protocol: ., port: "1-65535", source_ips: [$a, $b]}])}')" | jq -er .firewall.id)
+   ```
+
+2. This renders both nodes' configuration with Talos's defaults, which send no
+   line anywhere. It then makes the two servers, bootstraps the control plane
+   and writes the file `kubectl` reads. Repeat `talosctl bootstrap` until it
+   reports no error, and go on once `kubectl get nodes` lists both nodes `Ready`:
+
+   ```bash
+   talosctl gen config "$loop" "https://$cp_ip:6443" --kubernetes-version "${KUBERNETES_VERSION#v}" --install-image "${TALOS_HCLOUD_INSTALLER%@*}" --additional-sans "$cp_ip" -o "$dir/cluster"
+   export TALOSCONFIG="$dir/cluster/talosconfig" KUBECONFIG="$dir/kubeconfig"
+   talosctl config endpoint "$cp_ip" && talosctl config node "$cp_ip"
+   for n in cp worker; do
+     file=$([ "$n" = cp ] && echo controlplane || echo worker) ip_id_var="${n}_ip_id"
+     hcloud POST /servers "$(jq -nc --argjson labels "$label" --rawfile data "$dir/cluster/$file.yaml" --arg name "$loop-$n" --argjson image "$image" --argjson ip "${!ip_id_var}" --argjson firewall "$firewall" '{name: $name, server_type: "cpx32", location: "fsn1", image: $image, firewalls: [{firewall: $firewall}], public_net: {ipv4: $ip, enable_ipv4: true, enable_ipv6: false}, labels: $labels, user_data: $data}')" | act
+   done
+   talosctl bootstrap
+   talosctl kubeconfig "$KUBECONFIG"
+   ```
+
+3. This puts the host copy on the cluster as the kit renders it, from the golden
+   file the components tests write from your checkout, with one change. Its
+   exporter becomes `debug`, which prints each record it receives, with the
+   record's tags, to the pod's own log. The token Secret holds a placeholder,
+   since no record leaves the cluster:
+
+   ```bash
+   go test ./components/ -run TestTelemetryCollector -count=1 -update
+   python3 -c '
+   import sys, yaml
+   keep = []
+   for d in yaml.safe_load_all(open("components/testdata/golden/telemetry-collector.yaml")):
+       if d and (d["kind"] in ("ServiceAccount", "ClusterRole", "ClusterRoleBinding") or d["metadata"]["name"] == "mitstack-telemetry-host"):
+           if d["kind"] == "ConfigMap":
+               c = yaml.safe_load(d["data"]["config.yaml"])
+               c["exporters"] = {"debug": {"verbosity": "detailed", "sampling_initial": 1000000, "sampling_thereafter": 1}}
+               c["service"]["pipelines"]["logs"]["exporters"] = ["debug"]
+               d["data"]["config.yaml"] = yaml.safe_dump(c, sort_keys=False)
+           keep.append(d)
+   print(yaml.safe_dump_all(keep, sort_keys=False))' > "$dir/host.yaml"
+   kubectl -n kube-system create secret generic mitstack-telemetry-token --from-literal=token=placeholder
+   kubectl apply --server-side -f "$dir/host.yaml"
+   kubectl -n kube-system rollout status daemonset/mitstack-telemetry-host
+   ```
+
+4. Note each node's boot id, then give both running nodes the log destination
+   the kit renders, in the mode that refuses any change needing a reboot. Each
+   call prints `Applied configuration without a reboot`, and each boot id it
+   prints after is the one noted before:
+
+   ```bash
+   printf 'machine:\n  logging:\n    destinations:\n      - endpoint: tcp://127.0.0.1:5170\n        format: json_lines\n' > "$dir/forward.yaml"
+   for ip in "$cp_ip" "$worker_ip"; do
+     talosctl -n "$ip" read /proc/sys/kernel/random/boot_id
+     talosctl -n "$ip" patch machineconfig --mode no-reboot --patch @"$dir/forward.yaml"
+     talosctl -n "$ip" read /proc/sys/kernel/random/boot_id
+   done
+   ```
+
+5. Write a kernel line holding a fake password on each node, from a short
+   privileged pod, since only such a pod may write to the kernel's log:
+
+   ```bash
+   for n in cp worker; do
+     kubectl -n kube-system run "kmsg-probe-$n" --image=docker.io/library/busybox:1.37 --restart=Never \
+       --overrides="{\"spec\": {\"nodeName\": \"$loop-$n\", \"tolerations\": [{\"operator\": \"Exists\"}], \"containers\": [{\"name\": \"probe\", \"image\": \"docker.io/library/busybox:1.37\", \"securityContext\": {\"privileged\": true}, \"command\": [\"sh\", \"-c\", \"echo probe-$n password=FakeValue0123456789 > /dev/kmsg\"]}]}}"
+   done
+   ```
+
+6. Read the lines back a minute later. The first command prints, for each node,
+   the number of records of each service. etcd shows only on the control-plane
+   node, and kubelet, machined and kernel show on both. The second prints each
+   probe line with its node, service and subscription. Each probe comes once,
+   from its own node, tagged with the service `kernel`, and its password shows as
+   `****`:
+
+   ```bash
+   for pod in $(kubectl -n kube-system get pods -l app.kubernetes.io/name=mitstack-telemetry-host -o name); do
+     kubectl -n kube-system logs "$pod" | awk '/-> k8s.node.name:/ {node = $NF} /-> service.name:/ {service = $NF} /^LogRecord #/ {n[node " " service]++} END {for (k in n) print k, n[k]}' | sort
+   done
+   for pod in $(kubectl -n kube-system get pods -l app.kubernetes.io/name=mitstack-telemetry-host -o name); do
+     kubectl -n kube-system logs "$pod" | awk '/-> k8s.node.name:/ {node = $NF} /-> service.name:/ {service = $NF} /-> mitstack.subscription.id:/ {owner = $NF} /Body: Str\(.*probe-(cp|worker) \*\*\*\*/ {print node, service, owner, $0}'
+   done
+   ```
+
+7. Delete everything the run made with step 4 of
+   [How you prove a component's rights on a real cluster](#how-you-prove-a-components-rights-on-a-real-cluster),
+   which covers both servers, both primary IPs, the firewall and the snapshot.

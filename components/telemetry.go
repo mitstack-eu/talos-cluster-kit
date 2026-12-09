@@ -22,11 +22,9 @@ const (
 	TelemetryOTLPEndpoint = "http://" + telemetryOTLPService + ".kube-system.svc.cluster.local:" + telemetryOTLPPort
 )
 
-// The ports on each node's loopback where the host copy of the Collector takes Talos's service lines and its kernel's.
-const (
-	ServiceLogPort = 5170
-	KernelLogPort  = 5171
-)
+// ServiceLogPort is the port on each node's loopback where the host copy of the Collector takes the lines of each Talos
+// service and of the kernel.
+const ServiceLogPort = 5170
 
 // collectorImage is the pinned opentelemetry-collector-contrib release, by digest.
 var collectorImage = Image{
@@ -101,7 +99,6 @@ func (s Set) TelemetryCollector(e TelemetryExport, subscription string) ([]Manif
 		"OTLPService":     telemetryOTLPService,
 		"OTLPPort":        telemetryOTLPPort,
 		"ServiceLogPort":  ServiceLogPort,
-		"KernelLogPort":   KernelLogPort,
 	}
 	sums := map[string]string{}
 	for _, which := range []string{"node", "cluster", "host"} {

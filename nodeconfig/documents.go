@@ -135,6 +135,8 @@ func (c Cluster) adaptV1Alpha1(d *v1alpha1.Config) {
 	if !c.ForwardsLogs {
 		return
 	}
+	// Talos sends the kernel's lines through this destination too, as the service kernel, so a kernel log sink beside it
+	// would send each of them twice.
 	d.MachineConfig.MachineLogging = &v1alpha1.LoggingConfig{
 		LoggingDestinations: []v1alpha1.LoggingDestination{{
 			LoggingEndpoint: &v1alpha1.Endpoint{URL: loopbackLogURL(components.ServiceLogPort)},
@@ -151,9 +153,6 @@ func (c Cluster) documents(role machine.Type, n Node) []config.Document {
 	docs := []config.Document{resolverDocument(), timeSyncDocument(), hostnameDocument(n), c.trustedRootsDocument()}
 	docs = append(docs, c.routeDocuments()...)
 	docs = append(docs, vswitchDocuments(n)...)
-	if c.ForwardsLogs {
-		docs = append(docs, kernelLogDocument())
-	}
 	if role.IsControlPlane() {
 		docs = append(docs, talosAPIAccessDocument())
 	}
@@ -294,13 +293,6 @@ func (c Cluster) trustedRootsDocument() config.Document {
 	doc := security.NewTrustedRootsConfigV1Alpha1()
 	doc.MetaName = gatewayRoots
 	doc.Certificates = string(c.GatewayCA)
-	return doc
-}
-
-func kernelLogDocument() config.Document {
-	doc := runtime.NewKmsgLogV1Alpha1()
-	doc.MetaName = "node-local-collector"
-	doc.KmsgLogURL = meta.URL{URL: loopbackLogURL(components.KernelLogPort)}
 	return doc
 }
 

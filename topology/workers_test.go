@@ -20,12 +20,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/tools"
 )
 
-// workerKubectl answers the first node watch with FAKE_WATCHED, one "<node>|<provider ID>|<taint keys>" line per event,
-// and ends later watches, each node or pod watch only after FAKE_WATCH_SECONDS; answers the first node read with FAKE_NODES and each later one with FAKE_NODES_LATER, when
-// set, less each node deleted, the first FAKE_BUSY_READS pod reads on a node, one unless set, with FAKE_BUSY, and a node's taint read with STARTUP_TAINT
-// until a lift, refusing a second lift as kubectl does; and fails a taint read, a patch, a label, an anchor's release,
-// the deletion of released anchors or a drain with FAKE_READ_EXIT, FAKE_PATCH_EXIT, FAKE_LABEL_EXIT, FAKE_RELEASE_EXIT,
-// FAKE_SETTLE_EXIT or FAKE_DRAIN_EXIT.
+// workerKubectl keeps a node's startup taint until a lift and refuses a second lift, as kubectl does.
 const workerKubectl = `
 touch "$HOME/gone-nodes"
 case "$*" in
@@ -57,9 +52,7 @@ case "$*" in
 esac
 `
 
-// workerCurl records the headers curl's config named, fails every call with FAKE_CURL_EXIT, answers a deletion with the
-// status FAKE_DELETE_STATUS and any other call with FAKE_SERVERS, or after the first with FAKE_SERVERS_LATER when set,
-// less each server deleted.
+// workerCurl answers each list with the servers not deleted yet.
 const workerCurl = `
 for arg in "$@"; do
   case "$arg" in /dev/fd/*|/proc/*) cat "$arg" >> "$HOME/curl-config" ;; esac
@@ -154,7 +147,7 @@ func runPoolScript(t *testing.T, in components.AutoscalerInputs, name, script st
 	return run, out, err
 }
 
-// steps are a run's calls but the retirer's watches, which run beside its other calls, and its reads of the clock: each
+// steps are a run's calls but its watches, which run beside its other calls, and its reads of the clock: each
 // kubectl call as it ran and each curl call as its method and URL.
 func steps(t *testing.T, fakes *testutil.Tools) (ran []string) {
 	t.Helper()

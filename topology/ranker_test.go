@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,8 +19,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
-// rankerKubectl serves the order the last patch wrote, or FAKE_LIVE, and ends its nth watch with the nth of
-// FAKE_WATCH_EXITS; its first watch sets the order to FAKE_REVERTED after the first patch and sends an event.
+// rankerKubectl's first watch sets the order to FAKE_REVERTED once the ranker has patched it, as Argo CD would.
 const rankerKubectl = `
 mkfifo "${fifo:=$HOME/patched.fifo}" 2>/dev/null || true
 case "$*" in
@@ -128,7 +128,7 @@ func TestRankGroups_RanksEachGroupHetznerSellsNoneOfLastOfItsKindAndWritesThePoo
 		env         []string
 		order, says string
 	}{
-		"Hetzner sells no cx43 and no cx53 anywhere, as on 9 December 2026": {[]string{"FAKE_STOCK=" + stock(unsold)},
+		"Hetzner sells no cx43 and no cx53 anywhere": {[]string{"FAKE_STOCK=" + stock(unsold)},
 			order("cpx32-fsn1", "cpx32-nbg1", "cpx32-hel1", "cpx42-fsn1", "cpx42-nbg1", "cpx42-hel1", "cx43-fsn1", "cx43-nbg1", "cx43-hel1", "cx53-fsn1", "cx53-nbg1", "cx53-hel1"),
 			"Hetzner sells none of cx43 in fsn1, cx43 in hel1, cx43 in nbg1, cx53 in fsn1, cx53 in hel1, cx53 in nbg1, so their groups rank last"},
 		"Hetzner sells no cx43 in fsn1 and lists no cpx42 in hel1": {[]string{"FAKE_STOCK=" + stock(unsold[:1], "cpx42 in hel1")},
@@ -148,6 +148,8 @@ func TestRankGroups_RanksEachGroupHetznerSellsNoneOfLastOfItsKindAndWritesThePoo
 			assert.Contains(t, out, tc.says)
 			assert.Equal(t, []string{stockRead}, slices.DeleteFunc(steps(t, fakes), func(s string) bool { return !strings.HasPrefix(s, "GET ") }))
 			assert.Equal(t, 1, count(fakes.Calls(t), patch), "one write sets the order")
+			assert.Empty(t, slices.DeleteFunc(fakes.Calls(t), regexp.MustCompile(`-timeout|--watch-only|^date`).MatchString),
+				"each call but the watch ends within a bound, since one that hung would stop the ranker with nothing logged")
 		})
 	}
 }

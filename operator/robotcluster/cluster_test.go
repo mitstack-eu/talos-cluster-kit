@@ -218,6 +218,24 @@ func TestPlanReplacements_RefusesAClusterOnOneSharedGatewayAsItsUpgradeDoes(t *t
 	assert.Equal(t, upgradeRefused.Detail, refused.Detail, "the plan names the refusal the upgrade meets")
 }
 
+func TestPlanReplacements_RefusesAsTheUpgradeDoesWhileTheNewestNodeReportListsNoImageAReplacementGatewayKeeps(t *testing.T) {
+	t.Parallel()
+	e := standingCluster(t)
+	withEgressPorts(e)
+	report := e.Report()
+	report["images"] = map[string]any{"read": "pods", "exitStatus": 1, "stderr": "pods is forbidden"}
+	e.Now = e.Now.Add(time.Minute)
+	e.SendReport(report)
+
+	planned, err := e.Cluster.PlanReplacements(context.Background(), e.Desired())
+	_, upgradeErr := e.Upgrade()
+
+	refused := refusedAs(t, err, controlplane.ClassGatewayImagesUnread)
+	assert.Nil(t, planned)
+	upgradeRefused := refusedAs(t, upgradeErr, controlplane.ClassGatewayImagesUnread)
+	assert.Equal(t, upgradeRefused.Detail, refused.Detail, "the plan names the refusal the upgrade meets")
+}
+
 func TestPlanReplacements_AnswersAnErrorNeverAnEmptyPlanWhenTheClustersServersCannotBeRead(t *testing.T) {
 	t.Parallel()
 	e, _ := settledGateway(t)

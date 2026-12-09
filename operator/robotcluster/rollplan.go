@@ -55,7 +55,8 @@ func (k *Cluster) rollFinding(ctx context.Context, d contract.Desired) (contract
 	if !k.cloudOnly(d) {
 		worker = p.Name("worker")
 	}
-	names := slices.DeleteFunc(clusterNodes(st, worker), func(name string) bool { return replaced[name] })
+	all := clusterNodes(st, worker)
+	names := slices.DeleteFunc(slices.Clone(all), func(name string) bool { return replaced[name] })
 	read, problem, err := rolloutReport(ctx, p, newestServer(st), names)
 	if err != nil {
 		return contract.Finding{}, false, err
@@ -71,7 +72,7 @@ func (k *Cluster) rollFinding(ctx context.Context, d contract.Desired) (contract
 	var refused *controlplane.Refusal
 	switch {
 	case errors.As(err, &refused):
-		return contract.Finding{Kind: contract.FindingBlocker, Text: refused.Message}, true, nil
+		return contract.Finding{Kind: contract.FindingBlocker, Text: refused.Class + ": " + refused.Message}, true, nil
 	case err != nil:
 		return contract.Finding{}, false, err
 	case problem != "":
@@ -110,7 +111,7 @@ func (k *Cluster) rollFinding(ctx context.Context, d contract.Desired) (contract
 	}
 	return contract.Finding{Kind: contract.FindingPlan, Text: fmt.Sprintf(
 		"the Update gives %d of the cluster's %d nodes the release's machine configuration, one node at a time, zone by zone in the order %s and each zone's control-plane nodes first: %s; %s",
-		len(order), len(names), strings.Join(rolled, ", "), strings.Join(order, ", "), reboots)}, true, nil
+		len(order), len(all), strings.Join(rolled, ", "), strings.Join(order, ", "), reboots)}, true, nil
 }
 
 func unknownRoll(problem string) contract.Finding {

@@ -17,6 +17,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/ProtonMail/go-crypto/openpgp"
@@ -38,6 +39,8 @@ const (
 	// The Cloud pool is one worker, which the cluster's apps run on.
 	poolServerType = "cpx32"
 	poolLocation   = "fsn1"
+	// The kit runs a cluster that hosts the platform, which Harbor needs, on three control-plane nodes alone.
+	controlPlaneSize = 3
 
 	adminCertificateLifetime = 8 * time.Hour
 	firstAsk                 = 15 * time.Second
@@ -54,7 +57,7 @@ func scratchConfig(in inputs, toolsImage string) robotcluster.Config {
 		InstallWorker: func(context.Context, robotcluster.WorkerInstall) error {
 			return errors.New("a Cloud-only scratch cluster installs no dedicated server")
 		},
-		DeclaredSize:            1,
+		DeclaredSize:            controlPlaneSize,
 		DedicatedServerOptional: true,
 		PlatformURL:             in.platform,
 		ToolsImage:              func() string { return toolsImage },
@@ -85,7 +88,7 @@ func scratchRequest(in inputs, recipient []byte, own map[string]string) contract
 	d := contract.Desired{
 		Identity: contract.Identity{SubscriptionID: in.label.subscription(), BlockID: scratchBlock},
 		Params: map[string]string{
-			"appName": string(in.label), "controlPlaneSize": "1",
+			"appName": string(in.label), "controlPlaneSize": strconv.Itoa(controlPlaneSize),
 			"cloudPoolServerTypes": poolServerType, "cloudPoolLocations": poolLocation,
 			"cloudPoolMin": "1", "cloudPoolMax": "1", "cloudPoolIdleMinutes": "15",
 			robotcluster.ParamHostsPlatform: "true", robotcluster.ParamRecipient: string(recipient),

@@ -7745,7 +7745,9 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
       writes its own order again at once.
     - A read or write of the ConfigMap that fails or takes longer than 30
       seconds, or a watch that fails, ends the ranker, so the Deployment
-      starts it again.
+      starts it again. `timeout` bounds each read and write rather than
+      kubectl's `--request-timeout`, which takes kubectl off the pod's
+      in-cluster configuration, so kubectl would call `localhost:8080`.
 
     For example, a pool of `cx43,cpx32,cx53,cpx42` in `fsn1,nbg1,hel1`, at a
     time Hetzner sells no `cx43` and no `cx53`, gets

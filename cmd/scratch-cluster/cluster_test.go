@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"testing"
 	"time"
 
@@ -112,6 +113,35 @@ func TestAskDelay_SpacesTheAsksOnceTheKitReadsAStepReadyTooManyTimesInARow(t *te
 
 			assert.InDelta(t, c.want, got, float64(time.Second), "askDelay(nil, true, 0, %d) = %s; want %s", c.atOnce, got, c.want)
 		})
+	}
+}
+
+func TestSameReadingInARow_CountsOnlyTheAsksOnWhichTheKitReadTheClusterTheSame(t *testing.T) {
+	for name, c := range map[string]struct {
+		count     int
+		last, now string
+		want      int
+	}{
+		"the first ask reads something new":                       {count: 0, last: "", now: "the gateway is off", want: 0},
+		"a step that moves the cluster on starts the count again": {count: redrivesAtOnce + 5, last: "the gateway is off", now: "the builder is off", want: 0},
+		"the same reading again adds one":                         {count: 0, last: "the gateway is off", now: "the gateway is off", want: 1},
+		"the same reading past the cap keeps counting":            {count: redrivesAtOnce, last: "the gateway is off", now: "the gateway is off", want: redrivesAtOnce + 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := sameReadingInARow(c.count, c.last, c.now)
+
+			assert.Equal(t, c.want, got, "sameReadingInARow(%d, %q, %q)", c.count, c.last, c.now)
+		})
+	}
+}
+
+func TestSameReadingInARow_LetsAKitThatMovesTheClusterOnEachAskRedriveAtOnceThroughout(t *testing.T) {
+	count, last := 0, ""
+	for step := range 20 {
+		now := fmt.Sprintf("step %d is left", step)
+		count, last = sameReadingInARow(count, last, now), now
+
+		assert.Zero(t, askDelay(nil, true, 0, count), "the ask after step %d waits", step)
 	}
 }
 

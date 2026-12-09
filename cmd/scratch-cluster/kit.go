@@ -119,7 +119,7 @@ func (in inputs) checkToolsImage() error {
 	return nil
 }
 
-// checkPullableWithNoLogin refuses a tools image that cannot be pulled with no login, as the nodes pull it.
+// checkPullableWithNoLogin refuses an image a private package holds, since the nodes pull it with no login.
 func checkPullableWithNoLogin(ctx context.Context, ref string) error {
 	noLogin, err := os.MkdirTemp("", "scratch-docker-")
 	if err != nil {

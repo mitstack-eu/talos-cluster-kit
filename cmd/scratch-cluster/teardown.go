@@ -133,8 +133,8 @@ func sweepGitHub(ctx context.Context, in inputs, gh gitHub) error {
 	return nil
 }
 
-// toolsCleanup deletes the whole package when every version is the run's, since GitHub refuses to delete a package's
-// last version.
+// toolsCleanup names the whole package for deletion when every version is the run's, since GitHub refuses to delete a
+// package's last version.
 func toolsCleanup(label runLabel, versions []packageVersion) (wholePackage bool, owned, shared []packageVersion) {
 	owned, shared = ownedVersions(label, versions)
 	return len(owned) > 0 && len(owned) == len(versions), owned, shared

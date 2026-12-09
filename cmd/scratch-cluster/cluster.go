@@ -39,7 +39,7 @@ const (
 	// The Cloud pool is one worker, which the cluster's apps run on.
 	poolServerType = "cpx32"
 	poolLocation   = "fsn1"
-	// The kit runs a cluster that hosts the platform, which Harbor needs, on three control-plane nodes alone.
+	// Harbor needs a cluster that hosts the platform, and the kit refuses one control-plane node for such a cluster.
 	controlPlaneSize = 3
 	// The control plane and the image builder take the first type Hetzner sells in their location: the kit's default,
 	// then one of the same 4 cores and 8 GB, so one type out of stock does not stop a run.
@@ -188,9 +188,8 @@ func buildCluster(ctx context.Context, in inputs) error {
 	return errors.Join(unfinished, checkApplications(ctx, access))
 }
 
-// askDelay is how long the run waits before its next ask, as the engine does: none while the kit's Observe reads a
-// step ready (Redrive), until the wait's LookAgainAt when it names one, else a doubling wait, since each ask spends
-// calls of the scratch account's rate limit.
+// askDelay re-drives at once on Redrive as the engine does, and otherwise spaces the asks, since each spends calls of
+// the scratch account's rate limit.
 func askDelay(err error, redrive bool, unanswered int) time.Duration {
 	if redrive {
 		return 0

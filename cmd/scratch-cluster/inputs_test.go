@@ -85,8 +85,8 @@ func TestCLI_StartsWithTheOwnerAndTokensReadFromTheEnvironment(t *testing.T) {
 	var stderr bytes.Buffer
 	var got inputs
 
-	code := cli([]string{"-label", "mit7286", "-commit", "bb5dd48190a03ab21ee8e357951686313f2761e7", "-harbor"}, envWithout(), &stderr,
-		func(_ context.Context, in inputs) error {
+	code := cli([]string{"-label", "mit7286", "-commit", "bb5dd48190a03ab21ee8e357951686313f2761e7", "-harbor", "-tools-image", testToolsImage},
+		envWithout(), &stderr, func(_ context.Context, in inputs) error {
 			got = in
 			return nil
 		})
@@ -95,6 +95,8 @@ func TestCLI_StartsWithTheOwnerAndTokensReadFromTheEnvironment(t *testing.T) {
 	assert.Equal(t, runLabel("mit7286"), got.label, "the run's label")
 	assert.Equal(t, "bb5dd48190a03ab21ee8e357951686313f2761e7", got.commit, "the kit commit the run builds")
 	assert.True(t, got.harbor, "Harbor is switched on")
+	assert.Equal(t, testToolsImage, got.toolsImage, "the tools image the kit's CI pushed for the run")
+	assert.False(t, got.inCommitTree, "a run you start stands outside the named commit's tree")
 	assert.Equal(t, scratchValues[keyGitHubOwner], got.githubOwner, "the repository's owner")
 	assert.Equal(t, scratchValues[keyGitHubToken], got.githubToken, "the GitHub token")
 	assert.Equal(t, scratchValues[keyHetznerToken], got.hetznerToken, "the Hetzner token")
@@ -135,4 +137,44 @@ func TestCLI_RefusesACommitThatIsNoFullHexName(t *testing.T) {
 
 	assert.Equal(t, exitRefused, code, "the exit code; stderr: %s", stderr.String())
 	assert.Contains(t, stderr.String(), "-commit", "the refusal names the flag")
+}
+
+func TestCLI_RefusesABuildWithNoToolsImageTheKitsCIPushed(t *testing.T) {
+	var stderr bytes.Buffer
+
+	code := cli([]string{"-label", "mit7286", "-harbor"}, envWithout(), &stderr, func(context.Context, inputs) error {
+		t.Fatal("the run started a build with no tools image")
+		return nil
+	})
+
+	assert.Equal(t, exitRefused, code, "the exit code; stderr: %s", stderr.String())
+	assert.Contains(t, stderr.String(), "-tools-image", "the refusal names the flag")
+	assert.Contains(t, stderr.String(), "scratch_label", "the refusal names the CI input that pushes the image")
+}
+
+func TestCLI_TearsDownWithNoToolsImage(t *testing.T) {
+	var stderr bytes.Buffer
+	var got inputs
+
+	code := cli([]string{"-label", "mit7286", "-teardown"}, envWithout(), &stderr, func(_ context.Context, in inputs) error {
+		got = in
+		return nil
+	})
+
+	require.Equal(t, exitOK, code, "the exit code; stderr: %s", stderr.String())
+	assert.True(t, got.teardown, "the run tears down")
+}
+
+func TestCLI_MarksTheRunItStartsInsideTheCommitsTree(t *testing.T) {
+	var stderr bytes.Buffer
+	var got inputs
+
+	code := cli([]string{"-label", "mit7286", "-tools-image", testToolsImage, "-in-commit-tree"}, envWithout(), &stderr,
+		func(_ context.Context, in inputs) error {
+			got = in
+			return nil
+		})
+
+	require.Equal(t, exitOK, code, "the exit code; stderr: %s", stderr.String())
+	assert.True(t, got.inCommitTree, "the run started inside the named commit's tree")
 }

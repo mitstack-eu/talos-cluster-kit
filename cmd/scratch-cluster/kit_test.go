@@ -1,7 +1,8 @@
-// The run compiles the named kit commit with the tools image it built from that commit, as a release pins its own.
+// The run compiles the named kit commit with the tools image the kit's CI pushed for that commit under the run's label.
 package main
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -40,4 +41,40 @@ func TestPinToolsImage_RefusesAnImageWithNoDigest(t *testing.T) {
 	_, err := pinToolsImage([]byte(toolsSource), "ghcr.io/scratch-owner/talos-cluster-kit-tools:mit7286.bb5dd48190a0")
 
 	assert.Error(t, err, "an image named by its tag alone")
+}
+
+const toolsDigest = "@sha256:a2337af9d3fc2a76595681ab6f3dfef2cbaa8fab681dc751ab52f27f60199897"
+
+func TestCheckToolsImage_TakesOnlyTheRunsTagForTheCommitInTheOwnersPackage(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		image string
+		taken bool
+	}{
+		{"the run's tag for the commit, pinned by digest under the owner's name in lower case as ghcr.io names it, is taken",
+			testToolsImage, true},
+		{"another run's tag is refused", "ghcr.io/scratch-owner/talos-cluster-kit-tools:mit7287.bb5dd48190a0" + toolsDigest, false},
+		{"another commit's tag is refused", "ghcr.io/scratch-owner/talos-cluster-kit-tools:mit7286.0123456789ab" + toolsDigest, false},
+		{"a release's tag is refused", "ghcr.io/scratch-owner/talos-cluster-kit-tools:v0.213.0" + toolsDigest, false},
+		{"the run's tag with no digest is refused", "ghcr.io/scratch-owner/talos-cluster-kit-tools:mit7286.bb5dd48190a0", false},
+		{"a digest that is no sha256 is refused", "ghcr.io/scratch-owner/talos-cluster-kit-tools:mit7286.bb5dd48190a0@sha256:a2337af9", false},
+		{"another owner's package, which teardown never reads, is refused",
+			"ghcr.io/someone-else/talos-cluster-kit-tools:mit7286.bb5dd48190a0" + toolsDigest, false},
+		{"another package of the owner is refused", "ghcr.io/scratch-owner/other-tools:mit7286.bb5dd48190a0" + toolsDigest, false},
+		{"another registry is refused", "docker.io/scratch-owner/talos-cluster-kit-tools:mit7286.bb5dd48190a0" + toolsDigest, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := inputs{label: "mit7286", commit: "bb5dd48190a03ab21ee8e357951686313f2761e7", githubOwner: "Scratch-Owner",
+				toolsImage: tc.image}
+
+			err := in.checkToolsImage()
+
+			if tc.taken {
+				assert.NoError(t, err, "checkToolsImage(%s)", tc.image)
+				return
+			}
+			var refused *refusal
+			assert.True(t, errors.As(err, &refused), "checkToolsImage(%s) = %v; want a refusal before the run makes anything", tc.image, err)
+		})
+	}
 }

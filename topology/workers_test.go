@@ -118,6 +118,12 @@ func runWorkerScript(t *testing.T, name, script string, workerImage int64, env .
 		NamePrefix: "shop-sub-0123", SnapshotLabels: "mitstack.dev/role=worker-image", Network: "4711", Firewall: "4712",
 		ServerLabels: map[string]string{"mitstack.dev/role": "cloud-worker"}, Region: "eu-central", WorkerImage: workerImage,
 	}
+	return runPoolScript(t, in, name, script, map[string]string{"kubectl": workerKubectl, "curl": workerCurl, "date": workerDate}, env...)
+}
+
+// runPoolScript is runWorkerScript for the pool in, against fakes.
+func runPoolScript(t *testing.T, in components.AutoscalerInputs, name, script string, fakes map[string]string, env ...string) (*testutil.Tools, string, error) {
+	t.Helper()
 	_, manifests, err := components.Default().Autoscaler(&in, testutil.ToolsImage)
 	require.NoError(t, err)
 	var c any
@@ -138,14 +144,14 @@ func runWorkerScript(t *testing.T, name, script string, workerImage int64, env .
 	for k, v := range testutil.ContainerEnv(t, c) {
 		vars = append(vars, k+"="+v)
 	}
-	fakes := testutil.NewTools(t, map[string]string{"kubectl": workerKubectl, "curl": workerCurl, "date": workerDate})
-	fakes.AddImageJq(t)
-	out, err := testutil.RunBash(t, string(body), fakes.Env(append(append(vars, "HCLOUD_TOKEN="+hetznerToken), env...)...))
+	run := testutil.NewTools(t, fakes)
+	run.AddImageJq(t)
+	out, err := testutil.RunBash(t, string(body), run.Env(append(append(vars, "HCLOUD_TOKEN="+hetznerToken), env...)...))
 	assert.NotContains(t, out, hetznerToken)
-	if config, readErr := os.ReadFile(filepath.Join(fakes.Dir, "curl-config")); readErr == nil {
+	if config, readErr := os.ReadFile(filepath.Join(run.Dir, "curl-config")); readErr == nil {
 		assert.Contains(t, string(config), "Authorization: Bearer "+hetznerToken, "curl reads the token from a config")
 	}
-	return fakes, out, err
+	return run, out, err
 }
 
 // steps are a run's calls but the retirer's watches, which run beside its other calls, and its reads of the clock: each

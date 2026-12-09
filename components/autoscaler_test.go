@@ -438,11 +438,8 @@ func TestAutoscaler_TheLabellerRunsInTheAutoscalersPodWithItsTokenAndLabelsEachJ
 	_, manifests := autoscalerManifests(t, components.Default(), autoscalerInputs())
 	docs := manifestDocs(t, manifests)
 
-	container := podContainer(t, docs, "labeller")
-	env := valuesOf(container)
-	assert.Equal(t, testutil.ToolsImage, container["image"])
-	assert.Contains(t, container["env"], map[string]any{"name": "HCLOUD_TOKEN", "valueFrom": map[string]any{"secretKeyRef": map[string]any{
-		"name": components.AutoscalerSecret, "key": components.AutoscalerTokenItem}}}, "the labeller finds each joined worker's server with the autoscaler's token")
+	env := scriptContainer(t, docs, "labeller", "label-joined.sh")
+
 	assert.Equal(t, components.AutoscalerStartupTaint, env["STARTUP_TAINT"])
 	assert.Equal(t, "eu-central", env["TOPOLOGY_REGION"])
 	assert.Equal(t, strings.Join([]string{
@@ -460,6 +457,18 @@ func TestAutoscaler_TheLabellerRunsInTheAutoscalersPodWithItsTokenAndLabelsEachJ
 	role := testutil.Named(t, docs, "ClusterRole", components.AutoscalerName)
 	assert.Contains(t, testutil.Field(t, role, "rules"), map[string]any{"apiGroups": []any{""}, "resources": []any{"nodes"},
 		"verbs": []any{"watch", "list", "get", "update", "patch", "delete"}}, "the labeller sets a node's provider ID and labels with a patch")
+}
+
+// scriptContainer is the environment of the container name of the autoscaler's pod, which runs the tools image's script
+// with the autoscaler's token.
+func scriptContainer(t *testing.T, docs []map[string]any, name, script string) map[string]string {
+	t.Helper()
+	container := podContainer(t, docs, name)
+	assert.Equal(t, testutil.ToolsImage, container["image"])
+	assert.Equal(t, []any{"bash", tools.ScriptDir + "/" + script}, container["command"], "the Deployment runs the %s the tools image carries", name)
+	assert.Contains(t, container["env"], map[string]any{"name": "HCLOUD_TOKEN", "valueFrom": map[string]any{"secretKeyRef": map[string]any{
+		"name": components.AutoscalerSecret, "key": components.AutoscalerTokenItem}}}, "the %s calls Hetzner with the autoscaler's token", name)
+	return valuesOf(container)
 }
 
 // valuesOf is each environment variable of container set by value, by its name.
@@ -480,13 +489,8 @@ func TestAutoscaler_TheRetirerRunsInTheAutoscalersPodWithItsTokenTheWorkerImageA
 	_, manifests := autoscalerManifests(t, components.Default(), in)
 	docs := manifestDocs(t, manifests)
 
-	container := podContainer(t, docs, "retirer")
+	env := scriptContainer(t, docs, "retirer", "retire-workers.sh")
 
-	env := valuesOf(container)
-	assert.Equal(t, testutil.ToolsImage, container["image"])
-	assert.Equal(t, []any{"bash", tools.ScriptDir + "/retire-workers.sh"}, container["command"], "the Deployment runs the retirer the tools image carries")
-	assert.Contains(t, container["env"], map[string]any{"name": "HCLOUD_TOKEN", "valueFrom": map[string]any{"secretKeyRef": map[string]any{
-		"name": components.AutoscalerSecret, "key": components.AutoscalerTokenItem}}}, "the retirer deletes a worker's server with the autoscaler's token")
 	assert.Equal(t, "4242", env["WORKER_IMAGE"], "the image each worker the autoscaler keeps boots")
 	assert.Equal(t, "4242", autoscalerClusterConfig(t, docs).ImagesForArch.Amd64,
 		"the autoscaler boots the image the retirer keeps by its ID, not the newest snapshot its label selects, which a rebuild changes first")
@@ -504,6 +508,24 @@ func TestAutoscaler_TheRetirerRunsInTheAutoscalersPodWithItsTokenTheWorkerImageA
 		"verbs": []any{"watch", "list", "get", "update", "patch", "delete"}}, "the retirer deletes the Node object of a server that is gone")
 	assert.Equal(t, []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"pods"}, "verbs": []any{"patch", "delete"}}},
 		anchorGrants(t, docs), "the retirer relabels an anchor and deletes a released one in the anchors' namespace and nowhere else")
+}
+
+func TestAutoscaler_TheRankerRunsInTheAutoscalersPodAndAloneRewritesThePriorityOrderWhichArgoCDLeavesToIt(t *testing.T) {
+	_, manifests := autoscalerManifests(t, components.Default(), autoscalerInputs())
+	docs := manifestDocs(t, manifests)
+
+	env := scriptContainer(t, docs, "ranker", "rank-groups.sh")
+
+	assert.Equal(t, valuesOf(podContainer(t, docs, "labeller"))["NODE_GROUPS"], env["NODE_GROUPS"], "the groups the autoscaler keeps, in the pool's order")
+	assert.Equal(t, "cluster-autoscaler-priority-expander", env["PRIORITY_CONFIGMAP"], "the ConfigMap the priority expander reads on every scale-up")
+	assert.Equal(t, components.AutoscalerNamespace, env["PRIORITY_NAMESPACE"])
+	assert.Equal(t, "60", env["READ_EVERY_SECONDS"], "one read a minute, a sixtieth of the 3,600 an hour Hetzner allows a project")
+	rules := testutil.Field(t, testutil.Named(t, docs, "Role", components.AutoscalerName), "rules").([]any)
+	assert.Equal(t, []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"configmaps"}, "resourceNames": []any{"cluster-autoscaler-priority-expander"},
+		"verbs": []any{"patch"}}}, slices.DeleteFunc(rules, func(r any) bool { return !anyOf(testutil.Field(t, r, "verbs"), "patch") }),
+		"the ranker patches the priority ConfigMap and no other object in the namespace")
+	assert.Equal(t, []components.LiveField{{Kind: "ConfigMap", Namespace: components.AutoscalerNamespace, Name: "cluster-autoscaler-priority-expander",
+		JSONPointer: "/data/priorities"}}, manifests[len(manifests)-1].LiveFields, "Argo CD creates the ConfigMap with the pool's order and never puts it back over the ranker's")
 }
 
 // anchorGrants are the rules a RoleBinding in the anchors' namespace gives the autoscaler's service account.
@@ -574,7 +596,7 @@ func TestAutoscaler_EachContainerOfItsPodKeepsAReadOnlyRootAndWritesTemporaryFil
 			assert.LessOrEqual(t, full.Cmp(limit), 0, "the memory limit of %s, %s, holds its request and a full /tmp, whose files count against it", name, &limit)
 		}
 	}
-	assert.Subset(t, names, []any{"labeller", "retirer"}, "the two containers running the kit's scripts are among those checked")
+	assert.Subset(t, names, []any{"labeller", "retirer", "ranker"}, "the three containers running the kit's scripts are among those checked")
 }
 
 func TestAutoscaler_RefusesAPoolItCannotRender(t *testing.T) {

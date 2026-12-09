@@ -4,9 +4,11 @@
 # controller and, on a cluster that runs OpenBao, each of its members on its
 # own, so a sample names the member it came from. The node copy also receives
 # the OTLP each pod on its node pushes, and tags it by the pod its connection
-# comes from, so no sender can write as another app. Each tags a record with its
-# namespace's app and the subscription, masks secrets and personal data, and
-# pushes to the backend the block requires, under the token the lease job writes.
+# comes from, so no sender can write as another app. The host copy on each node
+# takes the lines of each Talos service and of the kernel, tagged by node and
+# service. Each tags a record with its namespace's app and the subscription,
+# masks secrets and personal data, and pushes to the backend the block
+# requires, under the token the lease job writes.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -297,6 +299,121 @@ data:
           exporters: [otlp_http/metrics]
 # Talos trims each document before it decodes it, so this line keeps the value above whole.
 ---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mitstack-telemetry-host
+  namespace: kube-system
+data:
+  config.yaml: |
+    receivers:
+      tcp_log/service:
+        listen_address: 127.0.0.1:5170
+        operators:
+          - type: json_parser
+            timestamp:
+              parse_from: attributes["talos-time"]
+              layout_type: gotime
+              layout: 2006-01-02T15:04:05.999999999Z07:00
+            severity:
+              parse_from: attributes["talos-level"]
+              mapping: {fatal: [dpanic, panic, fatal]}
+          - type: move
+            from: attributes.msg
+            to: body
+          - type: remove
+            field: attributes["talos-time"]
+          - type: remove
+            field: attributes["talos-level"]
+          - type: add
+            field: resource["k8s.node.name"]
+            value: ${env:K8S_NODE_NAME}
+          - type: move
+            from: attributes["talos-service"]
+            to: resource["service.name"]
+      tcp_log/kernel:
+        listen_address: 127.0.0.1:5171
+        operators:
+          - type: json_parser
+            timestamp:
+              parse_from: attributes["talos-time"]
+              layout_type: gotime
+              layout: 2006-01-02T15:04:05.999999999Z07:00
+            severity:
+              parse_from: attributes["talos-level"]
+              mapping: {fatal: [dpanic, panic, fatal]}
+          - type: move
+            from: attributes.msg
+            to: body
+          - type: remove
+            field: attributes["talos-time"]
+          - type: remove
+            field: attributes["talos-level"]
+          - type: add
+            field: resource["k8s.node.name"]
+            value: ${env:K8S_NODE_NAME}
+          - type: add
+            field: resource["service.name"]
+            value: kernel
+    processors:
+      memory_limiter:
+        check_interval: 1s
+        limit_percentage: 80
+        spike_limit_percentage: 20
+      redaction:
+        allow_all_keys: true
+        redact_all_types: true
+        summary: info
+        ignored_keys: [mitstack.app, mitstack.subscription.id, k8s.namespace.name, k8s.pod.name, k8s.pod.uid, k8s.container.name, k8s.node.name, k8s.persistentvolumeclaim.name, k8s.volume.name, k8s.volume.type]
+        blocked_key_patterns: ['(?i)(token|secret|password|apikey|credential|private_key|authorization|cookie)']
+        blocked_values:
+          - '(?i)(token|secret|password|passwd|apikey|api_key|credential|private_key|privatekey)[a-z0-9_.-]*["'']?\s*[:=]\s*["'']?[^\s"'',}]+'
+          - '(?i)bearer\s+[A-Za-z0-9._~+/-]+=*'
+          - 'eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*'
+          - '-----BEGIN [A-Z ]*PRIVATE KEY-----'
+          - '^[A-Za-z0-9+/]{64}$'
+          - '(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]+'
+          - 'github_pat_[A-Za-z0-9_]+'
+          - '(AKIA|ASIA)[A-Z0-9]{12,}'
+          - '://[^/\s:@]+:[^/\s@]+@'
+          - '[a-zA-Z0-9.!#$%&''*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+'
+          - '(?:[0-9]{1,3}\.){3}[0-9]{1,3}'
+          - '(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}'
+          - '4[0-9]{12}(?:[0-9]{3})?'
+          - '5[1-5][0-9]{14}'
+      resource/subscription:
+        attributes:
+          - {key: mitstack.subscription.id, value: "sub_0123456789ab", action: upsert}
+      transform/datapoints:
+        metric_statements:
+          - set(datapoint.attributes["mitstack.app"], resource.attributes["mitstack.app"]) where resource.attributes["mitstack.app"] != nil
+          - set(datapoint.attributes["k8s.node.name"], resource.attributes["k8s.node.name"]) where resource.attributes["k8s.node.name"] != nil
+          - set(datapoint.attributes["k8s.namespace.name"], resource.attributes["k8s.namespace.name"]) where resource.attributes["k8s.namespace.name"] != nil
+          - set(datapoint.attributes["k8s.persistentvolumeclaim.name"], resource.attributes["k8s.persistentvolumeclaim.name"]) where resource.attributes["k8s.persistentvolumeclaim.name"] != nil
+          - set(datapoint.attributes["k8s.pod.name"], resource.attributes["k8s.pod.name"]) where resource.attributes["k8s.pod.name"] != nil
+          - set(datapoint.attributes["mitstack.subscription.id"], resource.attributes["mitstack.subscription.id"])
+      batch: {}
+    extensions:
+      bearertokenauth:
+        header: "X-TOKEN"
+        scheme: ""
+        filename: /var/run/mitstack-telemetry/token
+    exporters:
+      otlp_http/metrics:
+        metrics_endpoint: "https://0f1e2d3c.metrics.cockpit.fr-par.scw.cloud/otlp/v1/metrics"
+        auth: {authenticator: bearertokenauth}
+      otlp_http/logs:
+        logs_endpoint: "https://0f1e2d3c.logs.cockpit.fr-par.scw.cloud/otlp/v1/logs"
+        auth: {authenticator: bearertokenauth}
+    service:
+      extensions: [bearertokenauth]
+      pipelines:
+        logs:
+          receivers: [tcp_log/service, tcp_log/kernel]
+          processors: [memory_limiter, redaction, resource/subscription, batch]
+          exporters: [otlp_http/logs]
+# Talos trims each document before it decodes it, so this line keeps the value above whole.
+---
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -372,6 +489,78 @@ spec:
           hostPath:
             path: /var/log/pods
             type: Directory
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: mitstack-telemetry-host
+  namespace: kube-system
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mitstack-telemetry-host
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mitstack-telemetry-host
+      annotations:
+        mitstack.dev/config-sha256: "db5caa0eb104ffd29c8f0723c927616cd3aae2e412bfeb39c205fa4532ba8358"
+    spec:
+      # Talos sends its lines in plain text to the node's loopback, which only a pod on the node's own network reaches,
+      # so they never cross a network unencrypted.
+      hostNetwork: true
+      # The node's own resolver, so the lines still leave while the cluster's DNS is down.
+      dnsPolicy: Default
+      automountServiceAccountToken: false
+      priorityClassName: system-node-critical
+      tolerations:
+        - operator: Exists
+      serviceAccountName: mitstack-telemetry
+      containers:
+        - name: collector
+          image: docker.io/otel/opentelemetry-collector-contrib:0.163.1@sha256:1175b03003053962012f5a231f5567f66a3e8fdb960c7835c0e48f7aa1555806
+          args: [--config=/etc/mitstack-telemetry/config.yaml]
+          env:
+            - name: K8S_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: K8S_NODE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+            - name: K8S_POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 512Mi}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/mitstack-telemetry
+              readOnly: true
+            - name: token
+              mountPath: /var/run/mitstack-telemetry
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: mitstack-telemetry-host
+        - name: token
+          secret:
+            secretName: mitstack-telemetry-token
+            items:
+              - key: token
+                path: token
 ---
 apiVersion: v1
 kind: Service

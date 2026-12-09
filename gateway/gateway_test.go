@@ -46,7 +46,6 @@ func inputs(t *testing.T) gateway.Inputs {
 		TLS:     testutil.GatewayTLS(t),
 		List:    list,
 		Tools:   tools,
-		Logs:    testutil.LogExport(t),
 	}
 }
 
@@ -159,7 +158,7 @@ func TestRender_WithNoEgressPortBeyondHTTPSMatchesTheGoldenCloudConfigOfTheRelea
 }
 
 func TestRender_ForwardsTheEgressPortsToEveryOutsideAddressBesideHTTPSAndNamesThemInTheHeader(t *testing.T) {
-	const unsetRule = "tcp dport { 443, 4317 } accept"
+	const unsetRule = "tcp dport { 443 } accept"
 	unset, err := gateway.Render(inputs(t))
 	require.NoError(t, err)
 	unsetHeader, _, _ := strings.Cut(string(unset), "\npackage_update:")
@@ -169,11 +168,11 @@ func TestRender_ForwardsTheEgressPortsToEveryOutsideAddressBesideHTTPSAndNamesTh
 		want   []string
 		header string
 	}{
-		{"no setting forwards HTTPS and the log port alone", nil, []string{"443", "4317"}, ""},
-		{"80 and 443 add port 80", []int{80, 443}, []string{"443", "80", "4317"}, "80"},
-		{"8080 joins 80 in ascending order", []int{443, 8080, 80}, []string{"443", "80", "8080", "4317"}, "80, 8080"},
-		{"a repeated port and the log port are forwarded once", []int{80, 4317, 80}, []string{"443", "80", "4317"}, "80, 4317"},
-		{"the lowest and highest ports are accepted", []int{65535, 1}, []string{"443", "1", "65535", "4317"}, "1, 65535"},
+		{"no setting forwards HTTPS alone", nil, []string{"443"}, ""},
+		{"80 and 443 add port 80", []int{80, 443}, []string{"443", "80"}, "80"},
+		{"8080 joins 80 in ascending order", []int{443, 8080, 80}, []string{"443", "80", "8080"}, "80, 8080"},
+		{"a repeated port is forwarded once", []int{80, 4317, 80}, []string{"443", "80", "4317"}, "80, 4317"},
+		{"the lowest and highest ports are accepted", []int{65535, 1}, []string{"443", "1", "65535"}, "1, 65535"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := inputs(t)
@@ -196,20 +195,6 @@ func TestRender_ForwardsTheEgressPortsToEveryOutsideAddressBesideHTTPSAndNamesTh
 			assert.Equal(t, want, string(got), "the cloud-config beside that rule and the header")
 		})
 	}
-}
-
-func TestRender_WithNoLogReceiverForwardsHTTPSAloneAndChangesNothingElse(t *testing.T) {
-	const withLogPort, httpsAlone = "tcp dport { 443, 4317 } accept", "tcp dport { 443 } accept"
-	in := inputs(t)
-	in.Logs = components.LogExport{}
-	withReceiver, err := gateway.Render(inputs(t))
-	require.NoError(t, err)
-	require.Contains(t, string(withReceiver), withLogPort)
-
-	got, err := gateway.Render(in)
-
-	require.NoError(t, err)
-	assert.Equal(t, strings.Replace(string(withReceiver), withLogPort, httpsAlone, 1), string(got))
 }
 
 func TestRender_ForwardsPort80ToTheIngressLoadBalancerAloneAndNowhereWithoutOne(t *testing.T) {

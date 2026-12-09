@@ -180,6 +180,36 @@ func TestUpdate_GivesEachZoneInTurnTheReleasesConfigurationAndThePinnedTalosThro
 	assert.Contains(t, obs.StatusDetail, "every node runs the release's machine configuration")
 }
 
+func TestUpdate_HasTheRolloutGiveEachNodeBothLogSinksOnlyOnAClusterBoundToACockpit(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		opts     []robotclustertest.Option
+		forwards string
+	}{
+		{"a cluster bound to a Cockpit", []robotclustertest.Option{boundToACockpit}, "true"},
+		{"a cluster bound to none", nil, "false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := standingCluster(t, tc.opts...)
+			behind(e)
+			e.Now = e.Now.Add(time.Minute)
+			e.ReportNodes()
+			e.Observe()
+
+			e.EnsureOrWait("the subscribe that writes the first zone's rollout")
+
+			job := e.GitHub.RepoFiles(e.Repo())[noderollout.Path(e.Release(), first)]
+			require.NotEmpty(t, job, "the rollout of %s", first)
+			jobs := testutil.Kind(testutil.Documents(t, []byte(job)), "Job")
+			require.Len(t, jobs, 1, "the rollout's Job")
+			env := testutil.ContainerEnv(t, testutil.Field(t, jobs[0], "spec", "template", "spec", "containers", "0"))
+			assert.Equal(t, tc.forwards, env["FORWARD_LOGS"], "whether the Job's script renders each node's configuration forwarding its lines")
+		})
+	}
+}
+
 // The cases share one standing cluster, since each sets anew what its nodes run, and only the last two find a rollout
 // in main, which each writes or plants itself.
 func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndTheFirstZonesForAKubernetesPatchBehind(t *testing.T) {

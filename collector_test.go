@@ -1,8 +1,8 @@
 //go:build apiserver && collector
 
-// The pinned Collector, run on its rendered configuration against a real API server, masks and tags a container's log
-// line and what a pod pushes, sends it under the push token and reports each target it cannot scrape, and an OpenBao
-// member answers its scrape.
+// The pinned Collector, run on its rendered configuration, masks and tags a container's log line, a Talos line and what
+// a pod pushes, sends it under the push token and reports each target it cannot scrape, and an OpenBao member answers
+// its scrape.
 package talosclusterkit
 
 import (
@@ -14,6 +14,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -73,6 +74,7 @@ type scraped struct {
 }
 
 type shipped struct {
+	at               time.Time
 	body             string
 	severity         logspb.SeverityNumber
 	severityText     string
@@ -540,7 +542,7 @@ func TestCollector_ThePinnedCollectorAcceptsEachCopysRenderedConfiguration(t *te
 	} {
 		docs := testutil.Documents(t, rendered)
 		image := testutil.Field(t, collectorPod(t, docs, "node"), "containers", "0", "image").(string)
-		for _, which := range []string{"node", "cluster"} {
+		for _, which := range []string{"node", "cluster", "host"} {
 			t.Run(name+"/"+which, func(t *testing.T) {
 				dir := sharedDir(t)
 				writeFiles(t, dir, map[string][]byte{"config.yaml": []byte(collectorConfig(t, docs, which))})
@@ -825,8 +827,107 @@ func renderedCollector(t *testing.T, set components.Set, export components.Telem
 
 func collectorPod(t *testing.T, docs []map[string]any, which string) map[string]any {
 	t.Helper()
-	kind := map[string]string{"node": "DaemonSet", "cluster": "Deployment"}[which]
+	kind := map[string]string{"node": "DaemonSet", "cluster": "Deployment", "host": "DaemonSet"}[which]
 	return testutil.Field(t, testutil.Named(t, docs, kind, "mitstack-telemetry-"+which), "spec", "template", "spec").(map[string]any)
+}
+
+func TestCollector_TheHostCopyShipsATalosServiceLineAndAKernelLineTaggedWithTheirNodeAndServiceAndMasked(t *testing.T) {
+	backend := startOTLPBackend(t, netip.MustParseAddr("127.0.0.1"))
+	export := testutil.TelemetryExport()
+	export.MetricsEndpoint, export.LogsEndpoint = backend.url+"/otlp/v1/metrics", backend.url+"/otlp/v1/logs"
+	pushToken := rand.Text()
+	collector := startHostCopy(t, testutil.Documents(t, renderedCollector(t, components.Default(), export)), backend.caDir, pushToken)
+	collector.await(t, time.Minute, "Everything is ready")
+	token, at := "ghp_"+rand.Text(), time.Date(2026, 12, 9, 10, 4, 5, 123456789, time.UTC)
+	lines := map[string]struct {
+		port int
+		line map[string]any
+	}{
+		"etcd": {components.ServiceLogPort, map[string]any{"caller": "v3rpc/interceptor.go:202", "msg": "request stats auth " + token + " line=" + rand.Text(),
+			"talos-level": "warn", "talos-service": "etcd", "talos-time": at.Format(time.RFC3339Nano)}},
+		"kernel": {components.KernelLogPort, map[string]any{"clock": 1182736, "facility": "kern", "priority": "warning", "seq": 2041,
+			"msg": "nvme0n1: I/O timeout, reset controller " + token + " line=" + rand.Text(), "talos-level": "warn", "talos-time": at.Format(time.RFC3339Nano)}},
+	}
+
+	for _, sent := range lines {
+		sendTalosLine(t, sent.port, sent.line)
+	}
+
+	got := map[string]shipped{}
+	deadline := time.NewTimer(time.Minute)
+	defer deadline.Stop()
+	for len(got) < len(lines) {
+		select {
+		case record := <-backend.records:
+			for service, sent := range lines {
+				_, marker, _ := strings.Cut(sent.line["msg"].(string), " line=")
+				if strings.Contains(record.body, marker) {
+					record.pushToken = pushToken
+					got[service] = record
+				}
+			}
+		case <-deadline.C:
+			require.FailNow(t, "the backend received no record of each Talos line in a minute", "it received %+v, and the Collector printed:\n%s", got, collector.log())
+		}
+	}
+	for service, record := range got {
+		assert.Equal(t, service, record.attributes["service.name"], "the service the line came from")
+		assert.Equal(t, "shop-node-fsn1", record.attributes["k8s.node.name"], "the node the line came from")
+		assert.Equal(t, collectorSubscription, record.attributes["mitstack.subscription.id"])
+		assert.NotContains(t, record.body, token, "the exporter sent a value the redaction masks")
+		assert.Contains(t, record.body, "****", "the mask in the %s line", service)
+		assert.NotContains(t, record.body, "talos-", "the %s line's body is its message alone", service)
+		assert.Equal(t, logspb.SeverityNumber_SEVERITY_NUMBER_WARN, record.severity, "the level Talos read from the %s line", service)
+		assert.Equal(t, record.pushToken, record.header.Get(export.TokenHeader), "the push token, bare, under the resource's header")
+		assert.Equal(t, at, record.at.UTC(), "the time Talos read the %s line at", service)
+		for _, read := range []string{"talos-time", "talos-level", "talos-service", "msg"} {
+			assert.NotContains(t, record.recordAttributes, read, "the %s record keeps a field it was read into", service)
+		}
+	}
+	assert.Equal(t, "v3rpc/interceptor.go:202", got["etcd"].recordAttributes["caller"], "a field the service wrote beside its message")
+	assert.Equal(t, "kern", got["kernel"].recordAttributes["facility"], "a field Talos read from the kernel's message")
+	t.Logf("the Collector's output:\n%s", collector.log())
+}
+
+// startHostCopy runs the host copy's container as its DaemonSet runs it, on this host's network, with pushToken where
+// its token Secret mounts and the backend's CA from caDir.
+func startHostCopy(t *testing.T, docs []map[string]any, caDir, pushToken string) *followedContainer {
+	t.Helper()
+	pod := collectorPod(t, docs, "host")
+	require.Equal(t, true, pod["hostNetwork"], "the host copy runs on the node's network")
+	container := testutil.Field(t, pod, "containers", "0")
+	config, token := sharedDir(t), sharedDir(t)
+	writeFiles(t, config, map[string][]byte{"config.yaml": []byte(collectorConfig(t, docs, "host"))})
+	writeFiles(t, token, map[string][]byte{"token": []byte(pushToken)})
+	sources := map[string]string{"config": config, "token": token}
+	name := "mitstack-telemetry-host-check-" + strings.ToLower(rand.Text()[:8])
+	args := []string{"run", "-d", "--name", name, "--network", "host",
+		"-v", caDir + ":" + backendCADir + ":ro", "-e", "SSL_CERT_FILE=" + backendCADir + "/ca.crt", "-e", "K8S_NODE_NAME=shop-node-fsn1"}
+	for _, mount := range testutil.Field(t, container, "volumeMounts").([]any) {
+		volume := testutil.Field(t, mount, "name").(string)
+		source, ok := sources[volume]
+		require.True(t, ok, "the host copy mounts the volume %s, which this check has no stand-in for", volume)
+		args = append(args, "-v", source+":"+testutil.Field(t, mount, "mountPath").(string)+":ro")
+	}
+	args = append(args, testutil.Field(t, container, "image").(string))
+	for _, arg := range testutil.Field(t, container, "args").([]any) {
+		args = append(args, arg.(string))
+	}
+	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() })
+	testutil.Docker(t, args...)
+	return followLogs(t, name)
+}
+
+// sendTalosLine writes line to port on this host's loopback as Talos's JSON lines sender writes one: a JSON object and
+// a newline.
+func sendTalosLine(t *testing.T, port int, line map[string]any) {
+	t.Helper()
+	text, err := json.Marshal(line)
+	require.NoError(t, err)
+	conn, err := net.DialTimeout("tcp", netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(port)).String(), 10*time.Second)
+	require.NoError(t, err, "the host copy's listener on port %d", port)
+	_, err = conn.Write(append(text, '\n'))
+	require.NoError(t, errors.Join(err, conn.Close()))
 }
 
 func collectorConfig(t *testing.T, docs []map[string]any, which string) string {
@@ -1063,7 +1164,7 @@ func sendRecords(t *testing.T, r *http.Request, received chan<- shipped) {
 		for _, scopeLogs := range resourceLogs.GetScopeLogs() {
 			for _, record := range scopeLogs.GetLogRecords() {
 				select {
-				case received <- shipped{body: bodyText(record.GetBody()), severity: record.GetSeverityNumber(), severityText: record.GetSeverityText(),
+				case received <- shipped{at: time.Unix(0, int64(record.GetTimeUnixNano())), body: bodyText(record.GetBody()), severity: record.GetSeverityNumber(), severityText: record.GetSeverityText(),
 					attributes: attributes, scope: attributesOf(scopeLogs.GetScope().GetAttributes()),
 					recordAttributes: attributesOf(record.GetAttributes()), header: r.Header.Clone()}:
 				default:

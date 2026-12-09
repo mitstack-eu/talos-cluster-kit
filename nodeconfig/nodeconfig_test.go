@@ -135,16 +135,30 @@ func heldSecrets(t *testing.T, config []byte) []string {
 	return held
 }
 
-func TestRender_WithNoLogReceiverLeavesOutTheCollectorAndBothLogSinksAndNothingElse(t *testing.T) {
-	noReceiver := testutil.NewCluster(t)
-	noReceiver.Logs = components.LogExport{}
-	withReceiver, err := nodeconfig.Render(testutil.NewCluster(t), nodeconfig.Node{})
-	require.NoError(t, err)
-
-	got, err := nodeconfig.Render(noReceiver, nodeconfig.Node{})
+func TestRender_ForwardingLogsSendsEachServiceAndTheKernelToTheCollectorsHostCopyOnTheLoopback(t *testing.T) {
+	config, err := nodeconfig.Render(testutil.NewCluster(t), nodeconfig.Node{})
 
 	require.NoError(t, err)
-	assert.Equal(t, withoutLogParts(testutil.Documents(t, withReceiver)), testutil.Documents(t, got))
+	docs := testutil.Documents(t, config)
+	assert.Equal(t, []any{map[string]any{
+		"endpoint": fmt.Sprintf("tcp://127.0.0.1:%d", components.ServiceLogPort),
+		"format":   "json_lines",
+	}}, testutil.Field(t, machineDocument(t, docs), "machine", "logging", "destinations"), "where Talos sends each service's lines")
+	kernel := testutil.Kind(docs, "KmsgLogConfig")
+	require.Len(t, kernel, 1, "the kernel log sink")
+	assert.Equal(t, fmt.Sprintf("tcp://127.0.0.1:%d", components.KernelLogPort), kernel[0]["url"], "where Talos sends the kernel's lines")
+}
+
+func TestRender_WithoutForwardingLogsLeavesOutBothLogSinksAndNothingElse(t *testing.T) {
+	quiet := testutil.NewCluster(t)
+	quiet.ForwardsLogs = false
+	forwarding, err := nodeconfig.Render(testutil.NewCluster(t), nodeconfig.Node{})
+	require.NoError(t, err)
+
+	got, err := nodeconfig.Render(quiet, nodeconfig.Node{})
+
+	require.NoError(t, err)
+	assert.Equal(t, withoutLogParts(testutil.Documents(t, forwarding)), testutil.Documents(t, got))
 }
 
 const commentedManifest = `# The objects below are a fixture.
@@ -253,12 +267,10 @@ func TestCarried_CarriesTheManifestWholeWhenItsStrippedTextDecodesToAnythingElse
 	assert.Equal(t, right, nodeconfig.Carried(manifest, func(string) string { return right }), "a strip that keeps every value")
 }
 
-func TestRender_CarriesEachInlineManifestAndTheLogCollectorWithoutYAMLCommentsAsTalosReadsTheirFiles(t *testing.T) {
+func TestRender_CarriesEachInlineManifestWithoutYAMLCommentsAsTalosReadsTheirFiles(t *testing.T) {
 	cluster := testutil.NewCluster(t)
-	collector, err := components.LogCollector(cluster.Logs)
-	require.NoError(t, err)
 	original := map[string][]byte{}
-	for _, m := range slices.Concat(cluster.Components.Inline, []components.Manifest{collector}) {
+	for _, m := range cluster.Components.Inline {
 		original[m.TalosName()] = m.Bytes
 	}
 
@@ -274,12 +286,22 @@ func TestRender_CarriesEachInlineManifestAndTheLogCollectorWithoutYAMLCommentsAs
 	}
 }
 
-// withoutLogParts drops the service log destination, the kernel log sink and the Collector's manifest.
+func machineDocument(t *testing.T, docs []map[string]any) map[string]any {
+	t.Helper()
+	for _, doc := range docs {
+		if doc["version"] == "v1alpha1" {
+			return doc
+		}
+	}
+	require.FailNow(t, "the configuration holds no v1alpha1 document")
+	return nil
+}
+
+// withoutLogParts drops the service log destination and the kernel log sink.
 func withoutLogParts(docs []map[string]any) []map[string]any {
 	var kept []map[string]any
 	for _, doc := range docs {
-		name, _ := doc["name"].(string)
-		if doc["kind"] == "KmsgLogConfig" || testutil.ManifestName(name) == "mitstack-node-logs" {
+		if doc["kind"] == "KmsgLogConfig" {
 			continue
 		}
 		if machine, ok := doc["machine"].(map[string]any); ok {
@@ -288,16 +310,6 @@ func withoutLogParts(docs []map[string]any) []map[string]any {
 		kept = append(kept, doc)
 	}
 	return kept
-}
-
-func TestRender_RefusesALogReceiverWithACAButNoEndpoint(t *testing.T) {
-	cluster := testutil.NewCluster(t)
-	cluster.Logs.Endpoint = ""
-
-	_, err := nodeconfig.Render(cluster, nodeconfig.Node{})
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), `log export endpoint "" is not host:port`)
 }
 
 func TestRender_PullsEveryImageOfTheComponentSetFromEveryGatewaysMirror(t *testing.T) {
@@ -929,9 +941,9 @@ func renderedNodes(t *testing.T) []renderedNode {
 			c.AppsOnWorkers = true
 			return c
 		}},
-		{name: "a Cloud control-plane node with no log receiver", render: controlPlane(nodeconfig.Node{}), cluster: func() nodeconfig.Cluster {
+		{name: "a Cloud control-plane node forwarding no log", render: controlPlane(nodeconfig.Node{}), cluster: func() nodeconfig.Cluster {
 			c := testutil.NewCluster(t)
-			c.Logs = components.LogExport{}
+			c.ForwardsLogs = false
 			return c
 		}},
 		{name: "a dedicated control-plane node", render: controlPlane(nodeconfig.Node{Hostname: "cp-fsn1"}), cluster: func() nodeconfig.Cluster {
@@ -978,6 +990,34 @@ func TestRerender_GivesARunningNodeTheConfigurationThisReleaseRendersForItUnderI
 
 			require.NoError(t, err)
 			assert.Equal(t, testutil.Documents(t, want), testutil.Documents(t, got))
+		})
+	}
+}
+
+func TestRerender_ForwardingLogsGivesARunningNodeForwardingNoneBothLogSinksWithoutAReboot(t *testing.T) {
+	for _, render := range []struct {
+		name   string
+		render func(nodeconfig.Cluster, nodeconfig.Node) ([]byte, error)
+	}{{"a control-plane node", nodeconfig.Render}, {"a worker", nodeconfig.RenderWorker}} {
+		t.Run(render.name, func(t *testing.T) {
+			cluster := testutil.NewCluster(t)
+			cluster.ForwardsLogs = false
+			running, err := render.render(cluster, nodeconfig.Node{})
+			require.NoError(t, err)
+			cluster.Release = release
+			quiet, err := render.render(cluster, nodeconfig.Node{})
+			require.NoError(t, err)
+			cluster.ForwardsLogs = true
+			forwarding, err := render.render(cluster, nodeconfig.Node{})
+			require.NoError(t, err)
+
+			gained, err := nodeconfig.Rerender(running, release, nodeconfig.ForwardingLogs())
+			require.NoError(t, err, "both log sinks are settings Talos takes while the node runs")
+			kept, err := nodeconfig.Rerender(running, release)
+			require.NoError(t, err)
+
+			assert.Equal(t, testutil.Documents(t, forwarding), testutil.Documents(t, gained), "the node that gains both log sinks")
+			assert.Equal(t, testutil.Documents(t, quiet), testutil.Documents(t, kept), "the node rerendered without forwarding")
 		})
 	}
 }

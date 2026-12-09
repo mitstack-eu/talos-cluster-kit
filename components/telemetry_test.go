@@ -55,8 +55,30 @@ func podOf(t *testing.T, docs []map[string]any, which string) map[string]any {
 
 func podTemplate(t *testing.T, docs []map[string]any, which string) map[string]any {
 	t.Helper()
-	kind := map[string]string{"node": "DaemonSet", "cluster": "Deployment"}[which]
+	kind := map[string]string{"node": "DaemonSet", "cluster": "Deployment", "host": "DaemonSet"}[which]
 	return testutil.Field(t, testutil.Named(t, docs, kind, "mitstack-telemetry-"+which), "spec", "template").(map[string]any)
+}
+
+func TestTelemetryCollector_TheHostCopyTakesEachNodesTalosServiceAndKernelLinesOnItsLoopbackAloneAndShipsThemMaskedUnderTheSubscription(t *testing.T) {
+	docs := telemetryDocs(t, testutil.TelemetryExport())
+
+	host, pod := collectorConfig(t, docs, "host"), podOf(t, docs, "host")
+
+	assert.Equal(t, fmt.Sprintf("127.0.0.1:%d", components.ServiceLogPort), testutil.Field(t, host, "receivers", "tcp_log/service", "listen_address"),
+		"where Talos sends each service's lines")
+	assert.Equal(t, fmt.Sprintf("127.0.0.1:%d", components.KernelLogPort), testutil.Field(t, host, "receivers", "tcp_log/kernel", "listen_address"),
+		"where Talos sends the kernel's lines")
+	assert.Equal(t, map[string]any{
+		"receivers":  []any{"tcp_log/service", "tcp_log/kernel"},
+		"processors": []any{"memory_limiter", "redaction", "resource/subscription", "batch"},
+		"exporters":  []any{"otlp_http/logs"},
+	}, testutil.Field(t, host, "service", "pipelines", "logs"), "the lines pass the masking and the subscription tag pod lines pass, to the same backend")
+	assert.Len(t, testutil.Field(t, host, "service", "pipelines"), 1, "the host copy ships logs alone")
+	assert.Equal(t, true, pod["hostNetwork"], "only a pod on the node's own network reaches its loopback")
+	assert.Equal(t, false, pod["automountServiceAccountToken"], "the host copy reads nothing from the API server")
+	assert.Equal(t, []any{map[string]any{"operator": "Exists"}}, pod["tolerations"], "the host copy runs on every node, control plane included")
+	assert.Contains(t, testutil.Field(t, pod, "containers", "0", "env"), map[string]any{"name": "K8S_NODE_NAME",
+		"valueFrom": map[string]any{"fieldRef": map[string]any{"fieldPath": "spec.nodeName"}}}, "the node each line is tagged with")
 }
 
 func TestTelemetryCollector_RendersTheEventsLogsAndKubeletReceivers(t *testing.T) {
@@ -228,7 +250,7 @@ func TestTelemetryCollector_EachCopysPodChangesWithItsConfigurationAndOnlyThenSi
 
 	once, again, changed := telemetryDocs(t, export), telemetryDocs(t, export), telemetryDocs(t, moved)
 
-	for _, which := range collectorCopies {
+	for _, which := range append(collectorCopies, "host") {
 		assert.Equal(t, podTemplate(t, once, which), podTemplate(t, again, which), "the %s copy's pod for the same configuration", which)
 		assert.NotEqual(t, podTemplate(t, once, which), podTemplate(t, changed, which), "the %s copy's pod for another configuration", which)
 	}

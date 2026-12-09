@@ -33,6 +33,22 @@ func TestRun_PrintsTheConfigurationTheReleaseGivesTheRunningNodeOnStdin(t *testi
 	assert.Empty(t, stderr.String())
 }
 
+func TestRun_ForwardLogsGivesARunningNodeForwardingNoneBothLogSinks(t *testing.T) {
+	cluster := testutil.NewCluster(t)
+	cluster.ForwardsLogs = false
+	running, err := nodeconfig.Render(cluster, nodeconfig.Node{})
+	require.NoError(t, err)
+	cluster.Release, cluster.ForwardsLogs = release, true
+	want, err := nodeconfig.Render(cluster, nodeconfig.Node{})
+	require.NoError(t, err)
+	var stdout, stderr bytes.Buffer
+
+	code := run([]string{"--release", release, "--forward-logs"}, bytes.NewReader(running), &stdout, &stderr)
+
+	require.Equal(t, 0, code, stderr.String())
+	assert.Equal(t, testutil.Documents(t, want), testutil.Documents(t, stdout.Bytes()))
+}
+
 func TestRun_ExitsWithRebootOnlyAndPrintsNothingWhenTheReleaseChangesASettingTheNodeTakesOnlyAtBoot(t *testing.T) {
 	cluster := testutil.NewCluster(t)
 	current, err := nodeconfig.Render(cluster, nodeconfig.Node{})

@@ -143,6 +143,43 @@ func builderConfiguration(t *testing.T, h *harness) []map[string]any {
 	return testutil.Documents(t, []byte(config.Content))
 }
 
+func TestInstall_GivesEachNodeOfAClusterShippingItsTelemetryBothLogSinksAndNoneToOneShippingNone(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		opts     []func(*harness)
+		forwards bool
+	}{
+		{"a cluster bound to a Cockpit", []func(*harness){telemetry}, true},
+		{"a cluster shipping no telemetry", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, tc.opts...)
+
+			require.NoError(t, h.converge())
+
+			docs := builderConfiguration(t, h)
+			var machine map[string]any
+			for _, doc := range docs {
+				if doc["version"] == "v1alpha1" {
+					machine = doc["machine"].(map[string]any)
+				}
+			}
+			require.NotNil(t, machine, "the node's v1alpha1 document")
+			kernel := testutil.Kind(docs, "KmsgLogConfig")
+			if !tc.forwards {
+				assert.NotContains(t, machine, "logging", "a cluster with no Collector to take the lines")
+				assert.Empty(t, kernel, "a cluster with no Collector to take the lines")
+				return
+			}
+			assert.Equal(t, map[string]any{"destinations": []any{map[string]any{
+				"endpoint": fmt.Sprintf("tcp://127.0.0.1:%d", components.ServiceLogPort), "format": "json_lines",
+			}}}, machine["logging"], "where Talos sends each service's lines")
+			require.Len(t, kernel, 1, "the kernel log sink")
+			assert.Equal(t, fmt.Sprintf("tcp://127.0.0.1:%d", components.KernelLogPort), kernel[0]["url"], "where Talos sends the kernel's lines")
+		})
+	}
+}
+
 func inlineManifests(t *testing.T, config []map[string]any) map[string][]map[string]any {
 	t.Helper()
 	manifests := map[string][]map[string]any{}
@@ -891,11 +928,6 @@ func TestBuilder_EveryManifestTheNodeAppliesDecodesToTheSameObjectsOnceTalosTrim
 			require.NoError(t, h.converge())
 			return appliedManifests(t, h, hostingSet.Served)
 		}, "openbao"},
-		{"a cluster whose logs go to a receiver", func(t *testing.T) map[string][]byte {
-			config, err := nodeconfig.Render(testutil.NewCluster(t), nodeconfig.Node{})
-			require.NoError(t, err)
-			return configuredManifests(t, testutil.Documents(t, config), components.Default().Served)
-		}, "mitstack-node-logs"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			manifests := tc.manifests(t)

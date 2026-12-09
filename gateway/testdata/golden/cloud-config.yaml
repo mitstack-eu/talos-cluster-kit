@@ -32,7 +32,7 @@ write_files:
           ct state established,related accept
           ip saddr 10.0.0.0/16 ip daddr { 185.12.64.1, 185.12.64.2 } meta l4proto { tcp, udp } th dport 53 accept
           ip saddr 10.0.0.0/16 udp dport 123 accept
-          ip saddr 10.0.0.0/16 tcp dport { 443, 4317 } accept
+          ip saddr 10.0.0.0/16 tcp dport { 443 } accept
           ip saddr 10.0.0.0/16 ip daddr 198.51.100.7 tcp dport 80 accept
         }
       }

@@ -17,8 +17,6 @@ machine:
         destinations:
             - endpoint: tcp://127.0.0.1:5170
               format: json_lines
-              extraTags:
-                subscription: sub_0123456789ab
 cluster:
     token: 93lcca.afp74pu3cpomn6oq
 ---

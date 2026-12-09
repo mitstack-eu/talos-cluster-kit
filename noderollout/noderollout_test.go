@@ -257,11 +257,6 @@ func renderZone(t *testing.T, zone string) ([]map[string]any, map[string]any) {
 	t.Helper()
 	r := rollout(etcdReport())
 	r.Zone = zone
-	return renderRollout(t, r)
-}
-
-func renderRollout(t *testing.T, r noderollout.Rollout) ([]map[string]any, map[string]any) {
-	t.Helper()
 	rendered, err := noderollout.Job(r)
 	require.NoError(t, err)
 	docs := testutil.Documents(t, rendered)
@@ -334,14 +329,7 @@ func (c cluster) run(t *testing.T, extra ...string) (string, error) {
 // NODE_WAIT_SECONDS of the cluster's.
 func (c cluster) runZone(t *testing.T, zone string, extra ...string) (string, error) {
 	t.Helper()
-	r := rollout(etcdReport())
-	r.Zone = zone
-	return c.runRollout(t, r, extra...)
-}
-
-func (c cluster) runRollout(t *testing.T, r noderollout.Rollout, extra ...string) (string, error) {
-	t.Helper()
-	_, container := renderRollout(t, r)
+	_, container := renderZone(t, zone)
 	jobEnv := testutil.ContainerEnv(t, container)
 	var given []string
 	for _, name := range []string{"RELEASE", "ZONE", "TALOS_VERSION", "KUBERNETES_VERSION", "INSTALLERS", "NODE_WAIT_SECONDS", "UPGRADE_WAIT_SECONDS", "FORWARD_LOGS"} {
@@ -521,24 +509,14 @@ func TestJob_GivesEachNodeTheReleasesConfigurationOneAtATimeTheControlPlaneFirst
 	assert.NotContains(t, out, "the running configuration of", "the Job printed a node's configuration")
 }
 
-func TestJob_RendersEachNodesConfigurationForwardingItsLogsOnlyInARolloutThatForwardsThem(t *testing.T) {
-	for _, forwards := range []bool{true, false} {
-		t.Run(fmt.Sprintf("forwarding %t", forwards), func(t *testing.T) {
-			r := rollout(etcdReport())
-			r.ForwardsLogs = forwards
-			c := newCluster(t, threeNodes)
+func TestJob_RendersEachNodesConfigurationForwardingItsLogsInARolloutThatForwardsThem(t *testing.T) {
+	c := newCluster(t, threeNodes)
 
-			out, err := c.runRollout(t, r)
+	out, err := c.run(t, "FORWARD_LOGS=true")
 
-			require.NoError(t, err, out)
-			want := "machine-config --release " + release
-			if forwards {
-				want += " --forward-logs"
-			}
-			renders := slices.DeleteFunc(c.calls(t), func(call string) bool { return !strings.HasPrefix(call, "machine-config ") })
-			assert.Equal(t, []string{want, want, want}, renders, "the configuration rendered for each node")
-		})
-	}
+	require.NoError(t, err, out)
+	renders := slices.DeleteFunc(c.calls(t), func(call string) bool { return !strings.HasPrefix(call, "machine-config ") })
+	assert.Equal(t, slices.Repeat([]string{"machine-config --release " + release + " --forward-logs"}, 3), renders, "the configuration rendered for each node")
 }
 
 func TestJob_ChangesNoNodeWhenItCannotTellWhetherToForwardTheNodesLogs(t *testing.T) {

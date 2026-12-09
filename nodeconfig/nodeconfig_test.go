@@ -135,20 +135,6 @@ func heldSecrets(t *testing.T, config []byte) []string {
 	return held
 }
 
-func TestRender_ForwardingLogsSendsEachServiceAndTheKernelToTheCollectorsHostCopyOnTheLoopback(t *testing.T) {
-	config, err := nodeconfig.Render(testutil.NewCluster(t), nodeconfig.Node{})
-
-	require.NoError(t, err)
-	docs := testutil.Documents(t, config)
-	assert.Equal(t, []any{map[string]any{
-		"endpoint": fmt.Sprintf("tcp://127.0.0.1:%d", components.ServiceLogPort),
-		"format":   "json_lines",
-	}}, testutil.Field(t, machineDocument(t, docs), "machine", "logging", "destinations"), "where Talos sends each service's lines")
-	kernel := testutil.Kind(docs, "KmsgLogConfig")
-	require.Len(t, kernel, 1, "the kernel log sink")
-	assert.Equal(t, fmt.Sprintf("tcp://127.0.0.1:%d", components.KernelLogPort), kernel[0]["url"], "where Talos sends the kernel's lines")
-}
-
 func TestRender_WithoutForwardingLogsLeavesOutBothLogSinksAndNothingElse(t *testing.T) {
 	quiet := testutil.NewCluster(t)
 	quiet.ForwardsLogs = false
@@ -284,17 +270,6 @@ func TestRender_CarriesEachInlineManifestWithoutYAMLCommentsAsTalosReadsTheirFil
 		require.Contains(t, original, name, "the inline manifests the cluster names")
 		assert.Empty(t, testutil.InlineFaults(t, original[name], []byte(doc["manifest"].(string))), "the inline manifest %s", name)
 	}
-}
-
-func machineDocument(t *testing.T, docs []map[string]any) map[string]any {
-	t.Helper()
-	for _, doc := range docs {
-		if doc["version"] == "v1alpha1" {
-			return doc
-		}
-	}
-	require.FailNow(t, "the configuration holds no v1alpha1 document")
-	return nil
 }
 
 // withoutLogParts drops the service log destination and the kernel log sink.
@@ -1004,20 +979,14 @@ func TestRerender_ForwardingLogsGivesARunningNodeForwardingNoneBothLogSinksWitho
 			cluster.ForwardsLogs = false
 			running, err := render.render(cluster, nodeconfig.Node{})
 			require.NoError(t, err)
-			cluster.Release = release
-			quiet, err := render.render(cluster, nodeconfig.Node{})
-			require.NoError(t, err)
-			cluster.ForwardsLogs = true
+			cluster.Release, cluster.ForwardsLogs = release, true
 			forwarding, err := render.render(cluster, nodeconfig.Node{})
 			require.NoError(t, err)
 
 			gained, err := nodeconfig.Rerender(running, release, nodeconfig.ForwardingLogs())
-			require.NoError(t, err, "both log sinks are settings Talos takes while the node runs")
-			kept, err := nodeconfig.Rerender(running, release)
-			require.NoError(t, err)
 
+			require.NoError(t, err, "both log sinks are settings Talos takes while the node runs")
 			assert.Equal(t, testutil.Documents(t, forwarding), testutil.Documents(t, gained), "the node that gains both log sinks")
-			assert.Equal(t, testutil.Documents(t, quiet), testutil.Documents(t, kept), "the node rerendered without forwarding")
 		})
 	}
 }

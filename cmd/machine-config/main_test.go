@@ -17,36 +17,23 @@ import (
 
 const release = "sha256:5f0c1b2a3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcd"
 
-func TestRun_PrintsTheConfigurationTheReleaseGivesTheRunningNodeOnStdin(t *testing.T) {
-	cluster := testutil.NewCluster(t)
-	running, err := nodeconfig.Render(cluster, nodeconfig.Node{})
-	require.NoError(t, err)
-	cluster.Release = release
-	want, err := nodeconfig.Render(cluster, nodeconfig.Node{})
-	require.NoError(t, err)
-	var stdout, stderr bytes.Buffer
+func TestRun_PrintsTheConfigurationTheReleaseGivesTheRunningNodeOnStdinForwardingItsLogsOnlyWhenTold(t *testing.T) {
+	for _, forwardLogs := range []bool{false, true} {
+		cluster := testutil.NewCluster(t)
+		cluster.ForwardsLogs = false
+		running, err := nodeconfig.Render(cluster, nodeconfig.Node{})
+		require.NoError(t, err)
+		cluster.Release, cluster.ForwardsLogs = release, forwardLogs
+		want, err := nodeconfig.Render(cluster, nodeconfig.Node{})
+		require.NoError(t, err)
+		var stdout, stderr bytes.Buffer
 
-	code := run([]string{"--release", release}, bytes.NewReader(running), &stdout, &stderr)
+		code := run([]string{"--release", release, fmt.Sprintf("--forward-logs=%t", forwardLogs)}, bytes.NewReader(running), &stdout, &stderr)
 
-	require.Equal(t, 0, code, stderr.String())
-	assert.Equal(t, testutil.Documents(t, want), testutil.Documents(t, stdout.Bytes()))
-	assert.Empty(t, stderr.String())
-}
-
-func TestRun_ForwardLogsGivesARunningNodeForwardingNoneBothLogSinks(t *testing.T) {
-	cluster := testutil.NewCluster(t)
-	cluster.ForwardsLogs = false
-	running, err := nodeconfig.Render(cluster, nodeconfig.Node{})
-	require.NoError(t, err)
-	cluster.Release, cluster.ForwardsLogs = release, true
-	want, err := nodeconfig.Render(cluster, nodeconfig.Node{})
-	require.NoError(t, err)
-	var stdout, stderr bytes.Buffer
-
-	code := run([]string{"--release", release, "--forward-logs"}, bytes.NewReader(running), &stdout, &stderr)
-
-	require.Equal(t, 0, code, stderr.String())
-	assert.Equal(t, testutil.Documents(t, want), testutil.Documents(t, stdout.Bytes()))
+		require.Equal(t, 0, code, stderr.String())
+		assert.Equal(t, testutil.Documents(t, want), testutil.Documents(t, stdout.Bytes()), "forwarding logs %t", forwardLogs)
+		assert.Empty(t, stderr.String())
+	}
 }
 
 func TestRun_ExitsWithRebootOnlyAndPrintsNothingWhenTheReleaseChangesASettingTheNodeTakesOnlyAtBoot(t *testing.T) {

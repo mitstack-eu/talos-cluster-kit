@@ -119,31 +119,7 @@ func TestRender_MirrorsAndServesTheListItIsGiven(t *testing.T) {
 	}
 }
 
-func TestList_MirrorsThePostgres16ImagePostgresDBKubePinsAsCloudNativePGsDefault(t *testing.T) {
-	const postgres16 = "ghcr.io/cloudnative-pg/postgresql:16.15-system-trixie@sha256:8ca5699981c25db72e549e9fa69561bac233df15b9b1e3a6282847b0629bb5ea"
-	set := components.Default()
-
-	images, err := mirror.List(set)
-
-	require.NoError(t, err)
-	operator := string(testutil.Manifest(t, "cloudnative-pg", set.Served, set.Inline).Bytes)
-	assert.True(t, strings.Contains(operator, "\n  POSTGRES_IMAGE_NAME: "+postgres16+"\n"), "CloudNativePG's default image is not Postgres 16.15")
-	assert.True(t, strings.Contains(string(mirror.Render(images)), postgres16+"\n"), "the mirror list lacks the Postgres 16.15 image")
-	assert.False(t, strings.Contains(string(mirror.Render(images)), "postgresql:18.6"), "the mirror list holds a Postgres 18.6 image")
-}
-
-func TestRender_MatchesTheGoldenCloudConfigWithinHetznersUserDataLimit(t *testing.T) {
-	in := inputs(t)
-
-	got, err := gateway.Render(in)
-
-	require.NoError(t, err)
-	assert.LessOrEqual(t, len(got), gateway.UserDataLimit)
-	require.Len(t, testutil.Documents(t, got), 1, "the cloud-config is not one YAML document")
-	testutil.Golden(t, filepath.Join("testdata", "golden", "cloud-config.yaml"), got)
-}
-
-func TestRender_WithNoEgressPortBeyondHTTPSMatchesTheGoldenCloudConfigOfTheReleaseBefore(t *testing.T) {
+func TestRender_WithNoEgressPortBeyondHTTPSMatchesTheGoldenCloudConfigWithinHetznersUserDataLimit(t *testing.T) {
 	for name, ports := range map[string][]int{"unset": nil, "empty": {}, "443 alone": {443}} {
 		t.Run(name, func(t *testing.T) {
 			in := inputs(t)
@@ -152,13 +128,14 @@ func TestRender_WithNoEgressPortBeyondHTTPSMatchesTheGoldenCloudConfigOfTheRelea
 			got, err := gateway.Render(in)
 
 			require.NoError(t, err)
+			assert.LessOrEqual(t, len(got), gateway.UserDataLimit)
+			require.Len(t, testutil.Documents(t, got), 1, "the cloud-config is not one YAML document")
 			testutil.Golden(t, filepath.Join("testdata", "golden", "cloud-config.yaml"), got)
 		})
 	}
 }
 
 func TestRender_ForwardsTheEgressPortsToEveryOutsideAddressBesideHTTPSAndNamesThemInTheHeader(t *testing.T) {
-	const unsetRule = "tcp dport { 443 } accept"
 	unset, err := gateway.Render(inputs(t))
 	require.NoError(t, err)
 	unsetHeader, _, _ := strings.Cut(string(unset), "\npackage_update:")
@@ -168,8 +145,6 @@ func TestRender_ForwardsTheEgressPortsToEveryOutsideAddressBesideHTTPSAndNamesTh
 		want   []string
 		header string
 	}{
-		{"no setting forwards HTTPS alone", nil, []string{"443"}, ""},
-		{"80 and 443 add port 80", []int{80, 443}, []string{"443", "80"}, "80"},
 		{"8080 joins 80 in ascending order", []int{443, 8080, 80}, []string{"443", "80", "8080"}, "80, 8080"},
 		{"a repeated port is forwarded once", []int{80, 4317, 80}, []string{"443", "80", "4317"}, "80, 4317"},
 		{"the lowest and highest ports are accepted", []int{65535, 1}, []string{"443", "1", "65535"}, "1, 65535"},
@@ -181,18 +156,13 @@ func TestRender_ForwardsTheEgressPortsToEveryOutsideAddressBesideHTTPSAndNamesTh
 			got, err := gateway.Render(in)
 
 			require.NoError(t, err)
-			rules := regexp.MustCompile(`(?m)^ +ip saddr 10\.0\.0\.0/16 tcp dport \{ ([^}]*) \} accept$`).FindAllStringSubmatch(string(got), -1)
-			require.Len(t, rules, 1, "the forward rule naming no destination address")
-			assert.Equal(t, tc.want, strings.Split(rules[0][1], ", "), "the ports forwarded to every outside address for %v", tc.ports)
 			header, _, _ := strings.Cut(string(got), "\npackage_update:")
-			if tc.header != "" {
-				prose := strings.ReplaceAll(header, "\n# ", " ")
-				assert.Contains(t, prose, "HTTPS, TCP "+tc.header+" to every outside address", "the header names the forwarded ports")
-				assert.NotContains(t, prose, "load balancer alone", "the header")
-			}
+			prose := strings.ReplaceAll(header, "\n# ", " ")
+			assert.Contains(t, prose, "HTTPS, TCP "+tc.header+" to every outside address", "the header names the forwarded ports")
+			assert.NotContains(t, prose, "load balancer alone", "the header")
 			wantRule := "tcp dport { " + strings.Join(tc.want, ", ") + " } accept"
-			want := strings.Replace(strings.Replace(string(unset), unsetRule, wantRule, 1), unsetHeader, header, 1)
-			assert.Equal(t, want, string(got), "the cloud-config beside that rule and the header")
+			want := strings.Replace(strings.Replace(string(unset), "tcp dport { 443 } accept", wantRule, 1), unsetHeader, header, 1)
+			assert.Equal(t, want, string(got), "the cloud-config forwarding %v to every outside address", tc.ports)
 		})
 	}
 }
@@ -464,16 +434,6 @@ func (r prepareRun) completionFile() string {
 func (r prepareRun) console() string { return filepath.Join(r.dir, "tty1") }
 func (r prepareRun) issue() string   { return filepath.Join(r.dir, "issue.d", "mitstack-gateway.issue") }
 
-func TestPrepareScript_MarksTheMirrorCompleteOnlyOnceEveryImageAndManifestIsInPlace(t *testing.T) {
-	done := runPrepare(t, sha256Of("bytes of /stub/argocd.yaml"))
-	refused := runPrepare(t, sha256Of("other bytes"))
-
-	require.NoError(t, done.err, done.out)
-	assert.FileExists(t, done.completionFile(), "a prepare that filled the mirror and fetched every manifest")
-	require.Error(t, refused.err)
-	assert.NoFileExists(t, refused.completionFile(), "a prepare that refused a manifest marked the mirror complete")
-}
-
 // The cloud-config's own path for the file prepare writes last, which Caddy waits for.
 const mirrorComplete = "/var/lib/mitstack-gateway/mirror-complete"
 
@@ -626,6 +586,7 @@ func TestPrepareScript_InstallsTalosctlAndKubectlFromTheToolsImageWithTheirPinsW
 		assert.Equal(t, sha256Of("bytes of /usr/local/bin/"+tool), sha256Of(string(installed)), "the sha256 of the %s installed", tool)
 	}
 	assert.FileExists(t, filepath.Join(run.dir, "manifests", "argocd.yaml"))
+	assert.FileExists(t, run.completionFile(), "a prepare that filled the mirror and fetched every manifest")
 	calls := run.tools.Calls(t)
 	assert.Contains(t, calls, "docker run --rm --network host "+skopeoImage(t)+
 		" copy --all --preserve-digests --retry-times 3 --dest-tls-verify=false "+

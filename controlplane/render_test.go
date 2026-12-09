@@ -124,9 +124,9 @@ func gatewayParts(t *testing.T, data string) []string {
 	}
 }
 
-func installedOnce(t *testing.T) *harness {
+func installedOnce(t *testing.T, opts ...func(*harness)) *harness {
 	t.Helper()
-	h := newHarness(t)
+	h := newHarness(t, opts...)
 	require.NoError(t, h.converge())
 	return h
 }
@@ -144,38 +144,21 @@ func builderConfiguration(t *testing.T, h *harness) []map[string]any {
 }
 
 func TestInstall_GivesEachNodeOfAClusterShippingItsTelemetryBothLogSinksAndNoneToOneShippingNone(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		opts     []func(*harness)
-		forwards bool
+	for name, tc := range map[string]struct {
+		opts    []func(*harness)
+		logging any
+		kernel  []map[string]any
 	}{
-		{"a cluster bound to a Cockpit", []func(*harness){telemetry}, true},
-		{"a cluster shipping no telemetry", nil, false},
+		"a cluster bound to a Cockpit": {[]func(*harness){telemetry},
+			map[string]any{"destinations": []any{map[string]any{"endpoint": fmt.Sprintf("tcp://127.0.0.1:%d", components.ServiceLogPort), "format": "json_lines"}}},
+			[]map[string]any{{"apiVersion": "v1alpha1", "kind": "KmsgLogConfig", "name": "node-local-collector", "url": fmt.Sprintf("tcp://127.0.0.1:%d", components.KernelLogPort)}}},
+		"a cluster shipping no telemetry": {},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, tc.opts...)
+		t.Run(name, func(t *testing.T) {
+			docs := builderConfiguration(t, installedOnce(t, tc.opts...))
 
-			require.NoError(t, h.converge())
-
-			docs := builderConfiguration(t, h)
-			var machine map[string]any
-			for _, doc := range docs {
-				if doc["version"] == "v1alpha1" {
-					machine = doc["machine"].(map[string]any)
-				}
-			}
-			require.NotNil(t, machine, "the node's v1alpha1 document")
-			kernel := testutil.Kind(docs, "KmsgLogConfig")
-			if !tc.forwards {
-				assert.NotContains(t, machine, "logging", "a cluster with no Collector to take the lines")
-				assert.Empty(t, kernel, "a cluster with no Collector to take the lines")
-				return
-			}
-			assert.Equal(t, map[string]any{"destinations": []any{map[string]any{
-				"endpoint": fmt.Sprintf("tcp://127.0.0.1:%d", components.ServiceLogPort), "format": "json_lines",
-			}}}, machine["logging"], "where Talos sends each service's lines")
-			require.Len(t, kernel, 1, "the kernel log sink")
-			assert.Equal(t, fmt.Sprintf("tcp://127.0.0.1:%d", components.KernelLogPort), kernel[0]["url"], "where Talos sends the kernel's lines")
+			assert.Equal(t, tc.logging, testutil.Field(t, docs[0], "machine").(map[string]any)["logging"], "where Talos sends each service's lines")
+			assert.Equal(t, tc.kernel, testutil.Kind(docs, "KmsgLogConfig"), "where Talos sends the kernel's lines")
 		})
 	}
 }
@@ -824,13 +807,6 @@ func appliedManifests(t *testing.T, h *harness, served []components.Manifest) ma
 	if h.plane.Hosting != nil {
 		config = append(config, servingFile(t, h)...)
 	}
-	return configuredManifests(t, config, served)
-}
-
-// configuredManifests are the manifests the documents of a control-plane node's configuration name, keyed by their
-// name in it, a served one read from served at the URL the node fetches it from.
-func configuredManifests(t *testing.T, config []map[string]any, served []components.Manifest) map[string][]byte {
-	t.Helper()
 	manifests := map[string][]byte{}
 	for _, doc := range testutil.Kind(config, "KubeInlineManifestConfig") {
 		manifests[doc["name"].(string)] = []byte(doc["manifest"].(string))

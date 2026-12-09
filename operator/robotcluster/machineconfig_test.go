@@ -182,17 +182,10 @@ func TestUpdate_GivesEachZoneInTurnTheReleasesConfigurationAndThePinnedTalosThro
 
 func TestUpdate_HasTheRolloutGiveEachNodeBothLogSinksOnlyOnAClusterBoundToACockpit(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		opts     []robotclustertest.Option
-		forwards string
-	}{
-		{"a cluster bound to a Cockpit", []robotclustertest.Option{boundToACockpit}, "true"},
-		{"a cluster bound to none", nil, "false"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for forwards, opts := range map[string][]robotclustertest.Option{"true": {boundToACockpit}, "false": nil} {
+		t.Run("FORWARD_LOGS="+forwards, func(t *testing.T) {
 			t.Parallel()
-			e := standingCluster(t, tc.opts...)
+			e := standingCluster(t, opts...)
 			behind(e)
 			e.Now = e.Now.Add(time.Minute)
 			e.ReportNodes()
@@ -200,12 +193,10 @@ func TestUpdate_HasTheRolloutGiveEachNodeBothLogSinksOnlyOnAClusterBoundToACockp
 
 			e.EnsureOrWait("the subscribe that writes the first zone's rollout")
 
-			job := e.GitHub.RepoFiles(e.Repo())[noderollout.Path(e.Release(), first)]
-			require.NotEmpty(t, job, "the rollout of %s", first)
-			jobs := testutil.Kind(testutil.Documents(t, []byte(job)), "Job")
-			require.Len(t, jobs, 1, "the rollout's Job")
+			jobs := testutil.Kind(testutil.Documents(t, []byte(e.GitHub.RepoFiles(e.Repo())[noderollout.Path(e.Release(), first)])), "Job")
+			require.Len(t, jobs, 1, "the Job of the rollout of %s", first)
 			env := testutil.ContainerEnv(t, testutil.Field(t, jobs[0], "spec", "template", "spec", "containers", "0"))
-			assert.Equal(t, tc.forwards, env["FORWARD_LOGS"], "whether the Job's script renders each node's configuration forwarding its lines")
+			assert.Equal(t, forwards, env["FORWARD_LOGS"], "whether the Job's script renders each node's configuration forwarding its lines")
 		})
 	}
 }

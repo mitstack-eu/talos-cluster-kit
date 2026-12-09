@@ -8891,8 +8891,8 @@ when every version in it is the run's. At Scaleway it empties the bucket
 `mitstack.dev/loop=<label>`. A bucket of that name without the tag stays, and
 the teardown fails naming it. It leaves every other run's resources alone.
 
-Hetzner can count a firewall as in use for some minutes after the server
-behind it is deleted. The teardown then asks Hetzner to detach the firewall,
+Hetzner can count a firewall as in use for some minutes after the server it
+guards is deleted. The teardown then asks Hetzner to detach the firewall,
 waits for Hetzner's own actions on it to finish, and deletes it, up to five
 times. When Hetzner runs no such action, the teardown fails naming the
 firewall, and a later teardown asks again. Its last lines read

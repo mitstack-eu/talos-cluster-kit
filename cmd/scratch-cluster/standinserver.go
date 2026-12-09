@@ -105,8 +105,8 @@ func sshOptions(keyFile, knownHosts string) []string {
 		"-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=" + knownHosts}
 }
 
-// standInCursor reads the cursor journalctl --show-cursor prints after its last line, which holds no quote to break the
-// remote shell's quoting.
+// standInCursor reads the cursor journalctl --show-cursor prints after its last line, refusing one holding a quote,
+// which would break the remote shell's quoting.
 func standInCursor(shown string) (string, error) {
 	lines := strings.Split(strings.TrimSpace(shown), "\n")
 	cursor, found := strings.CutPrefix(lines[len(lines)-1], "-- cursor: ")

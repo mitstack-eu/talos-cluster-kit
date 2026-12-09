@@ -8840,8 +8840,9 @@ teardown still deletes the tools image the CI pushed for that commit.
 
 The run asks the kit for one build step at a time, as the platform does. When
 the kit's read of the cluster says the next step is ready, the run asks again
-at once, up to three times in a row, and then spaces its asks as below until
-the kit reads a step that is not ready. When the kit says to wait until a
+at once. When the kit reads the cluster the same way on more than three asks
+in a row, the run spaces its asks as below until that reading changes or the
+kit reads a step that is not ready. When the kit says to wait until a
 given time, the run asks then.
 Otherwise it waits 15 seconds, doubling up to 2 minutes, since each ask spends
 calls from the scratch account's hourly limit at Hetzner.

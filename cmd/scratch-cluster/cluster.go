@@ -49,8 +49,8 @@ const (
 	firstAsk                 = 15 * time.Second
 	longestAsk               = 2 * time.Minute
 	ensureDeadline           = 90 * time.Minute
-	// redrivesAtOnce bounds the asks in a row with no wait, so a kit that reads a step ready each time cannot spend the
-	// rate limit in a tight loop.
+	// redrivesAtOnce bounds the asks in a row with no wait that read the cluster the same, so a kit that reads the same
+	// step ready each time cannot spend the rate limit in a tight loop.
 	redrivesAtOnce = 3
 )
 
@@ -137,7 +137,7 @@ func buildCluster(ctx context.Context, in inputs) error {
 	cluster := robotcluster.New(scratchConfig(in, in.toolsImage))
 	deadline := time.Now().Add(ensureDeadline)
 	var unfinished error
-	unanswered, atOnce := 0, 0
+	unanswered, atOnce, reading := 0, 0, ""
 	for {
 		d := scratchRequest(in, recipient, own)
 		kept, err := cluster.EnsureOwning(ctx, d)
@@ -163,8 +163,14 @@ func buildCluster(ctx context.Context, in inputs) error {
 			}
 			say("the cluster reads %s: %s", obs.State, obs.StatusDetail)
 			redrive = obs.Redrive
+			if redrive {
+				atOnce, reading = sameReadingInARow(atOnce, reading, obs.StatusDetail), obs.StatusDetail
+			}
 		} else {
 			say("waiting: %v", err)
+		}
+		if !redrive {
+			atOnce, reading = 0, ""
 		}
 		if time.Now().After(deadline) {
 			say("the cluster did not read present within %s; the checks run on what stands", ensureDeadline)
@@ -176,10 +182,8 @@ func buildCluster(ctx context.Context, in inputs) error {
 		}
 		if redrive {
 			unanswered = 0
-			atOnce++
 		} else {
 			unanswered++
-			atOnce = 0
 		}
 	}
 	access, err := openAccess(ctx, in)
@@ -194,8 +198,17 @@ func buildCluster(ctx context.Context, in inputs) error {
 	return errors.Join(unfinished, checkApplications(ctx, access))
 }
 
-// askDelay re-drives at once on Redrive as the engine does, up to redrivesAtOnce asks in a row, and otherwise spaces
-// the asks, since each spends calls of the scratch account's rate limit.
+// sameReadingInARow counts the asks in a row on which the kit read the cluster the same, so a step that moves the
+// cluster on starts the count again.
+func sameReadingInARow(count int, last, now string) int {
+	if now != last {
+		return 0
+	}
+	return count + 1
+}
+
+// askDelay re-drives at once on Redrive as the engine does, up to redrivesAtOnce asks in a row that read the cluster
+// the same, and otherwise spaces the asks, since each spends calls of the scratch account's rate limit.
 func askDelay(err error, redrive bool, unanswered, atOnce int) time.Duration {
 	if redrive {
 		if atOnce < redrivesAtOnce {

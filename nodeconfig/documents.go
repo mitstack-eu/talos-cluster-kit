@@ -148,7 +148,7 @@ func loopbackLogURL(port int) *url.URL {
 }
 
 func (c Cluster) documents(role machine.Type, n Node) []config.Document {
-	docs :=[]config.Document{resolverDocument(), timeSyncDocument(), hostnameDocument(n), c.trustedRootsDocument()}
+	docs := []config.Document{resolverDocument(), timeSyncDocument(), hostnameDocument(n), c.trustedRootsDocument()}
 	docs = append(docs, c.routeDocuments()...)
 	docs = append(docs, vswitchDocuments(n)...)
 	if c.ForwardsLogs {

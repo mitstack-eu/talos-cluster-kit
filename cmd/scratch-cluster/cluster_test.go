@@ -11,6 +11,7 @@ import (
 
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
+	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -32,13 +33,33 @@ func TestScratchRequest_AsksForACloudOnlyClusterThatHostsThePlatformInTheTestOrg
 	assert.Equal(t, "true", d.Params[robotcluster.ParamHostsPlatform], "the cluster hosts the platform, so OpenBao's setup runs")
 	assert.Equal(t, "recipient", d.Params[robotcluster.ParamRecipient], "the key the recovery files are encrypted to")
 	assert.Empty(t, d.Params[robotcluster.ParamRobotServer], "the cluster has no dedicated server")
-	assert.Equal(t, "1", d.Params["controlPlaneSize"], "one control-plane node")
+	assert.Equal(t, "3", d.Params["controlPlaneSize"], "three control-plane nodes, the size the kit runs a cluster that hosts the platform on")
 	assert.Equal(t, "scratch-owner", d.Secrets["github"]["owner"], "the repository's owner")
 	assert.Equal(t, "github-token", d.Secrets["github"]["token"], "the GitHub token")
 	assert.Equal(t, "hetzner-token", d.Secrets["hetzner"]["api_token"], "the Hetzner token")
 	assert.Equal(t, map[string]string{"gatewayCA": "kept"}, d.OwnSecrets, "the secrets an earlier call kept")
 	assert.Empty(t, d.Params["harbor"], "Harbor is off")
 	assert.Empty(t, d.Bindings, "no bucket is bound")
+}
+
+func TestScratchRequest_IsOneTheKitsEnsureTakesWithHarborOnOrOff(t *testing.T) {
+	for _, harbor := range []bool{true, false} {
+		t.Run(map[bool]string{true: "Harbor on", false: "Harbor off"}[harbor], func(t *testing.T) {
+			in := scratchInputs(harbor)
+			recipient, err := keptRecipient(t.TempDir())
+			require.NoError(t, err, "the run's recovery key")
+			d := scratchRequest(in, recipient, nil)
+			env := robotclustertest.New(t, d.SubscriptionID,
+				robotclustertest.WithOperator(scratchConfig(in, testToolsImage)), robotclustertest.WithParams(d.Params))
+			env.Bindings, env.NoRobotLogin = d.Bindings, true
+
+			err = env.Ensure()
+
+			if err != nil && !robotclustertest.Waiting(err) {
+				t.Fatalf("the kit's Ensure on the run's request = %v; want it to build or ask again", err)
+			}
+		})
+	}
 }
 
 func TestScratchCluster_RendersHarborOnTheRunsBucketWhenHarborIsOn(t *testing.T) {

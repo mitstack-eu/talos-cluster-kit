@@ -8670,7 +8670,9 @@ one worker, in the Hetzner scratch account kept for testing apart from
 mitstack's own. It is built the way a cluster that runs mitstack's own
 platform is, so the setup of OpenBao, the store that holds the cluster's
 secrets, runs on it too. The kit runs such a cluster on three control-plane
-nodes alone, since OpenBao's data on a single node has no tested restore. The cluster's own repository is made private, in the GitHub organisation
+nodes alone, since OpenBao's data on a single node has no tested restore.
+
+The cluster's own repository is made private, in the GitHub organisation
 `GITHUB_SCRATCH_OWNER` names. Harbor is the one component the command can
 switch on today, with `-harbor`; any other change is judged by Argo CD alone,
 as described below.

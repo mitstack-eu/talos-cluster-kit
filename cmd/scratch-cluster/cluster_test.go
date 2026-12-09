@@ -35,6 +35,7 @@ func TestScratchRequest_AsksForACloudOnlyClusterThatHostsThePlatformInTheTestOrg
 	assert.Equal(t, "recipient", d.Params[robotcluster.ParamRecipient], "the key the recovery files are encrypted to")
 	assert.Empty(t, d.Params[robotcluster.ParamRobotServer], "the cluster has no dedicated server")
 	assert.Equal(t, "3", d.Params["controlPlaneSize"], "three control-plane nodes, the size the kit runs a cluster that hosts the platform on")
+	assert.Equal(t, "cx33,cpx32", d.Params["serverType"], "the kit's default type, then one of its size Hetzner sells while the default is out of stock")
 	assert.Equal(t, "scratch-owner", d.Secrets["github"]["owner"], "the repository's owner")
 	assert.Equal(t, "github-token", d.Secrets["github"]["token"], "the GitHub token")
 	assert.Equal(t, "hetzner-token", d.Secrets["hetzner"]["api_token"], "the Hetzner token")

@@ -27,11 +27,10 @@ fail() {
 
 # hetzner <curl arguments> calls Hetzner with the token in a config, so no process listing shows it.
 hetzner() {
-  curl -sS --proto =https --config <(printf 'header = "Authorization: Bearer %s"\n' "$HCLOUD_TOKEN") "$@"
+  curl -sS --proto =https --connect-timeout 5 --max-time 30 --config <(printf 'header = "Authorization: Bearer %s"\n' "$HCLOUD_TOKEN") "$@"
 }
 
-# ranked reads Hetzner's server types, or null for none, and prints the priorities of NODE_GROUPS as the expander reads
-# them, a group's type and location counting as sold only where Hetzner lists it available.
+# A group's type and location count as sold only where Hetzner lists them available, and all count as sold with no stock.
 ranked() {
   jq -r --arg groups "$NODE_GROUPS" --argjson step "$PRIORITY_STEP" '
     (if . == null then null
@@ -45,7 +44,6 @@ ranked() {
     | "\($step * ($n - .key)):\n    - ^\(.value.value.name)$"'
 }
 
-# unsold_of reads Hetzner's server types and prints each type and location of NODE_GROUPS that Hetzner sells none of.
 unsold_of() {
   jq -r --arg groups "$NODE_GROUPS" '
     ([.server_types[] | .name as $type | .locations[] | select(.available == true) | "\($type) in \(.name)"]) as $sold
@@ -53,7 +51,6 @@ unsold_of() {
     | map(select(. as $at | $sold | index([$at]) == null)) | join(", ")'
 }
 
-# read_stock reads Hetzner's stock into stock, or sets it to null and says why, and sets when the next read is due.
 read_stock() {
   local response meta code reset body found
   next_read=$((now + READ_EVERY_SECONDS))
@@ -95,14 +92,14 @@ keep_pool_order() {
   echo "rank-groups: $1; the autoscaler tries the groups in the pool's order" >&2
 }
 
-# write sets the ConfigMap's order to the one stock gives, and writes nothing when it holds that order already.
 write() {
   local order live
   order=$(ranked <<<"$stock") || fail "cannot rank the groups"
-  live=$(kubectl get configmap "$PRIORITY_CONFIGMAP" --namespace "$PRIORITY_NAMESPACE" --output 'jsonpath={.data.priorities}') ||
-    fail "cannot read the order of the ConfigMap $PRIORITY_CONFIGMAP"
+  live=$(kubectl get configmap "$PRIORITY_CONFIGMAP" --namespace "$PRIORITY_NAMESPACE" --request-timeout=30s \
+    --output 'jsonpath={.data.priorities}') || fail "cannot read the order of the ConfigMap $PRIORITY_CONFIGMAP"
   [ "$live" != "$order" ] || return 0
-  kubectl patch configmap "$PRIORITY_CONFIGMAP" --namespace "$PRIORITY_NAMESPACE" --type=merge --field-manager="$field_manager" \
+  kubectl patch configmap "$PRIORITY_CONFIGMAP" --namespace "$PRIORITY_NAMESPACE" --request-timeout=30s \
+    --type=merge --field-manager="$field_manager" \
     --patch "$(jq -cn --arg order "$order"$'\n' '{data: {priorities: $order}}')" >/dev/null ||
     fail "cannot write the order to the ConfigMap $PRIORITY_CONFIGMAP"
 }

@@ -165,8 +165,7 @@ func (in AutoscalerInputs) groups() []autoscalerGroup {
 }
 
 // priorities rank every burst group above every steady one, so a job takes a burst member first, and each kind in the
-// pool's order of preference, so the autoscaler takes the next group when it backs off one Hetzner cannot fill. The
-// ranker writes the same order with each group Hetzner sells none of moved below the rest of its kind.
+// pool's order of preference, so the autoscaler takes the next group when it backs off one Hetzner cannot fill.
 func priorities(groups []autoscalerGroup) map[int][]string {
 	ranked := slices.Concat(
 		slices.DeleteFunc(slices.Clone(groups), func(g autoscalerGroup) bool { return !g.Burst }),

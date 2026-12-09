@@ -7727,8 +7727,9 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
     - The read is timed because Hetzner sends no event when a type sells out
       or returns. One read a minute is a sixtieth of the 3,600 calls an hour
       Hetzner allows the project whose token the four containers share.
-    - A read that fails writes the pool's order, the one the kit renders, and
-      the ranker logs why. It never writes an empty order, which the expander
+    - A read that fails, or that Hetzner has not answered within 30 seconds,
+      writes the pool's order, the one the kit renders, and the ranker logs
+      why. It never writes an empty order, which the expander
       would read as no ranking at all. When Hetzner refuses a read for its
       rate limit, the next read waits until the limit resets.
     - The ranker patches the ConfigMap only when its order differs, as the
@@ -7740,8 +7741,9 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
       [What the rendered components must look like for Argo CD to read them Synced](#what-the-rendered-components-must-look-like-for-argo-cd-to-read-them-synced)
       explains. Neither self-heal nor a later release puts the rendered order
       back over the ranker's.
-    - A failed read or write of the ConfigMap, or a watch that fails, ends
-      the ranker, so the Deployment starts it again.
+    - A read or write of the ConfigMap that fails or takes longer than 30
+      seconds, or a watch that fails, ends the ranker, so the Deployment
+      starts it again.
 
     For example, a pool of `cx43,cpx32,cx53,cpx42` in `fsn1,nbg1,hel1`, at a
     time Hetzner sells no `cx43` and no `cx53`, gets

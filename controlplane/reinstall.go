@@ -52,6 +52,17 @@ func releaseMark(release string) string {
 	return labelDigest(release)
 }
 
+// NodeImageOn reports whether the cluster image, which a replaced control-plane node boots from, was built from
+// release; known is false while the cluster keeps no one image labelled with the release it was built from.
+func (st State) NodeImageOn(release string) (on, known bool) {
+	snap, ok := st.Snapshot()
+	mark := snap.Labels[KeyImageRelease]
+	if !ok || mark == "" {
+		return false, false
+	}
+	return mark == releaseMark(release), true
+}
+
 // A recorded reinstall reads the platform again on each call, so a cluster that enrols late keeps the servers left.
 func (p Plane) reinstallStep(ctx context.Context, st State, network Network) (Step, bool, error) {
 	if _, recorded := network.Labels[KeyReinstall]; recorded {

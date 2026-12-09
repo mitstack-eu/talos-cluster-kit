@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -31,8 +32,9 @@ func (k *Cluster) clusterWithRoll(ctx context.Context, d contract.Desired) (cont
 	return obs, nil
 }
 
-// rollFinding names the nodes the Update gives the release's machine configuration, judged as the rollout judges them
-// and leaving out each node and Cloud worker the request replaces, since those start on the release.
+// rollFinding names the nodes the Update gives the release's machine configuration, judged as the rollout judges them.
+// A replaced Cloud worker boots from the release's worker image and leaves the roll; a replaced control-plane node boots
+// from the cluster image and leaves it only when that image was built from the release.
 func (k *Cluster) rollFinding(ctx context.Context, d contract.Desired) (contract.Finding, bool, error) {
 	p, _, ok := k.hetznerReader(d)
 	if !ok {
@@ -57,46 +59,39 @@ func (k *Cluster) rollFinding(ctx context.Context, d contract.Desired) (contract
 	}
 	all := clusterNodes(st, worker)
 	names := slices.DeleteFunc(slices.Clone(all), func(name string) bool { return replaced[name] })
-	read, problem, err := rolloutReport(ctx, p, newestServer(st), names)
-	if err != nil {
-		return contract.Finding{}, false, err
-	}
+	earlier, problem := earlierImageNodes(st, replaced, release)
 	if problem != "" {
 		return unknownRoll(problem), true, nil
 	}
-	kept, err := read.WithoutNodes(func(name string) bool { return replaced[name] || leftBehind(p, st, name) })
-	if err != nil {
-		return contract.Finding{}, false, err
-	}
-	zones, problem, err := readZones(kept, names, release)
-	var refused *controlplane.Refusal
-	switch {
-	case errors.As(err, &refused):
-		return contract.Finding{Kind: contract.FindingBlocker, Text: refused.Class + ": " + refused.Message}, true, nil
-	case err != nil:
-		return contract.Finding{}, false, err
-	case problem != "":
-		return unknownRoll(problem), true, nil
-	}
-	versions, err := kept.NodeVersions()
-	if err != nil {
-		return contract.Finding{}, false, err
-	}
+	zones := rolloutZones{behind: map[string][]string{}}
 	talosBehind := map[string]bool{}
-	for _, n := range versions {
-		talosBehind[n.Name] = n.TalosVersion != zones.talos
+	if len(names) > 0 {
+		var blocker *contract.Finding
+		zones, talosBehind, blocker, problem, err = k.judgedZones(ctx, p, st, names, replaced, release)
+		switch {
+		case err != nil:
+			return contract.Finding{}, false, err
+		case blocker != nil:
+			return *blocker, true, nil
+		case problem != "":
+			return unknownRoll(problem), true, nil
+		}
 	}
 	controlPlane := map[string]bool{}
 	for _, s := range st.Servers[controlplane.RoleNode] {
 		controlPlane[s.Name] = true
 	}
-	var rolled, order, rebooting []string
-	for _, zone := range zones.order {
-		if len(zones.behind[zone]) > 0 {
+	var rolled, order, rebooting, judged []string
+	for _, zone := range inLocationOrder(zones.order, slices.Collect(maps.Keys(earlier))) {
+		behind := append(slices.Clone(zones.behind[zone]), earlier[zone]...)
+		if len(behind) > 0 {
 			rolled = append(rolled, zone)
 		}
-		for _, name := range inJobOrder(zones.behind[zone], controlPlane) {
+		for _, name := range inJobOrder(behind, controlPlane) {
 			order = append(order, name)
+			if !slices.Contains(earlier[zone], name) {
+				judged = append(judged, name)
+			}
 			if talosBehind[name] {
 				rebooting = append(rebooting, name)
 			}
@@ -105,13 +100,98 @@ func (k *Cluster) rollFinding(ctx context.Context, d contract.Desired) (contract
 	if len(order) == 0 {
 		return contract.Finding{}, false, nil
 	}
-	reboots := "no node reboots, since each runs Talos " + zones.talos
-	if len(rebooting) > 0 {
-		reboots = "the upgrade to Talos " + zones.talos + " reboots " + strings.Join(rebooting, ", ")
+	var clauses []string
+	switch {
+	case len(rebooting) > 0:
+		clauses = append(clauses, "the upgrade to Talos "+zones.talos+" reboots "+strings.Join(rebooting, ", "))
+	case len(judged) > 0 && len(earlier) > 0:
+		clauses = append(clauses, "no other node reboots, since each runs Talos "+zones.talos)
+	case len(judged) > 0:
+		clauses = append(clauses, "no node reboots, since each runs Talos "+zones.talos)
+	}
+	if restarted := slices.DeleteFunc(slices.Clone(order), func(name string) bool { return slices.Contains(judged, name) }); len(restarted) == 1 {
+		clauses = append(clauses, "the replaced node "+restarted[0]+" starts from the cluster image of an earlier release, so whether the upgrade reboots it is unknown")
+	} else if len(restarted) > 1 {
+		clauses = append(clauses, "the replaced nodes "+strings.Join(restarted, ", ")+" start from the cluster image of an earlier release, so whether the upgrade reboots them is unknown")
 	}
 	return contract.Finding{Kind: contract.FindingPlan, Text: fmt.Sprintf(
 		"the Update gives %d of the cluster's %d nodes the release's machine configuration, one node at a time, zone by zone in the order %s and each zone's control-plane nodes first: %s; %s",
-		len(order), len(all), strings.Join(rolled, ", "), strings.Join(order, ", "), reboots)}, true, nil
+		len(order), len(all), strings.Join(rolled, ", "), strings.Join(order, ", "), strings.Join(clauses, "; "))}, true, nil
+}
+
+// judgedZones reads, as the rollout reads them, which of names are behind the release in each zone and which of them
+// the Talos upgrade reboots, answering a blocker where the upgrade refuses and a problem where the roll is unknown.
+func (k *Cluster) judgedZones(ctx context.Context, p controlplane.Plane, st controlplane.State, names []string, replaced map[string]bool, release string) (rolloutZones, map[string]bool, *contract.Finding, string, error) {
+	read, problem, err := rolloutReport(ctx, p, newestServer(st), names)
+	if err != nil || problem != "" {
+		return rolloutZones{}, nil, nil, problem, err
+	}
+	kept, err := read.WithoutNodes(func(name string) bool { return replaced[name] || leftBehind(p, st, name) })
+	if err != nil {
+		return rolloutZones{}, nil, nil, "", err
+	}
+	zones, problem, err := readZones(kept, names, release)
+	var refused *controlplane.Refusal
+	switch {
+	case errors.As(err, &refused):
+		return rolloutZones{}, nil, &contract.Finding{Kind: contract.FindingBlocker, Text: refused.Class + ": " + refused.Message}, "", nil
+	case err != nil || problem != "":
+		return rolloutZones{}, nil, nil, problem, err
+	}
+	versions, err := kept.NodeVersions()
+	if err != nil {
+		return rolloutZones{}, nil, nil, "", err
+	}
+	talosBehind := map[string]bool{}
+	for _, n := range versions {
+		talosBehind[n.Name] = n.TalosVersion != zones.talos
+	}
+	return zones, talosBehind, nil, "", nil
+}
+
+// earlierImageNodes are, by zone, the replaced control-plane nodes the rollout gives the release after they boot from a
+// cluster image built from an earlier release; problem says why it is unknown which release the image was built from.
+func earlierImageNodes(st controlplane.State, replaced map[string]bool, release string) (map[string][]string, string) {
+	byZone := map[string][]string{}
+	for _, s := range st.Servers[controlplane.RoleNode] {
+		if replaced[s.Name] {
+			byZone[s.Location] = append(byZone[s.Location], s.Name)
+		}
+	}
+	if len(byZone) == 0 {
+		return nil, ""
+	}
+	switch on, known := st.NodeImageOn(release); {
+	case !known:
+		return nil, "the cluster keeps no one image labelled with the release it was built from, and a replaced control-plane node boots from that image"
+	case on:
+		return nil, ""
+	}
+	return byZone, ""
+}
+
+// inLocationOrder is the zones of judged, already in the rollout's order, and of more, in that same order: the
+// locations' own order first, then the rest by name.
+func inLocationOrder(judged, more []string) []string {
+	zones := slices.Clone(judged)
+	for _, zone := range more {
+		if !slices.Contains(zones, zone) {
+			zones = append(zones, zone)
+		}
+	}
+	rank := func(zone string) int {
+		if i := slices.Index(controlplane.Locations, zone); i >= 0 {
+			return i
+		}
+		return len(controlplane.Locations)
+	}
+	slices.SortStableFunc(zones, func(a, b string) int {
+		if c := rank(a) - rank(b); c != 0 {
+			return c
+		}
+		return strings.Compare(a, b)
+	})
+	return zones
 }
 
 func unknownRoll(problem string) contract.Finding {

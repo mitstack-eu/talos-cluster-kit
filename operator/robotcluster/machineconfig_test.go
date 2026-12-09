@@ -964,7 +964,7 @@ func TestValidate_NamesTheMachineConfigurationRollAnUpdateRunsZoneByZoneControlP
 		assert.Equal(t, []string{robotcluster.Located(robotcluster.ResourceNode, replaced)}, resp.Replaces, "the validate names the node the Update replaces")
 		order := inRollOrder(e, others)
 		rolled := slices.DeleteFunc(slices.Clone(controlplane.Locations), func(zone string) bool { return len(others[zone]) == 0 })
-		assert.Equal(t, []contract.Finding{rollFinding(len(names)-1, rolled, order, order)}, findings, "the roll skips the zone whose one node is replaced")
+		assert.Equal(t, []contract.Finding{rollFinding(len(names), rolled, order, order)}, findings, "the roll skips the zone whose one node is replaced")
 	})
 
 	t.Run("AKubernetesMinorJumpRefusesTheValidateAsABlockerNamingTheRefusalTheUpdateMeets", func(t *testing.T) {
@@ -981,6 +981,7 @@ func TestValidate_NamesTheMachineConfigurationRollAnUpdateRunsZoneByZoneControlP
 
 		assert.Equal(t, http.StatusBadRequest, status, "the Update refuses the roll, so the dry run fails: %s", resp.Error)
 		assert.Contains(t, resp.Error, "blocker", "the validate answers the blocker")
+		assert.Contains(t, resp.Error, robotcluster.ClassKubernetesMinorJump, "the answer names the class the Update refuses with")
 		assert.Contains(t, resp.Error, tools.Pin("KUBERNETES_VERSION"), "the answer names the release the kit pins")
 		assert.Contains(t, resp.Error, running, "the answer names the release the nodes run")
 	})

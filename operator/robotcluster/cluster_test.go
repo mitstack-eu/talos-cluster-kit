@@ -1,10 +1,6 @@
 package robotcluster_test
 
-// A cluster needs its operator's id, boundary and worker install, names to replace the nodes and Cloud workers a
-// request names that the cluster runs and each gateway built from an earlier list, refuses a control-plane size its block declares no servers for or the running
-// cluster was not subscribed with, rolls out the runner services its operator's Config asks for with each scale set's
-// maximum from its servers' room, and the signature policy of the signer list a request names, and builds its gateway
-// forwarding the ports its operator's Config names.
+// A cluster takes its operator's Config, and its dry run names and refuses what its upgrade replaces and refuses.
 
 import (
 	"context"
@@ -182,6 +178,31 @@ func TestPlanReplacements_NamesOnlyTheGatewaysAnUpgradeStoppedPartWayHasYetToRep
 
 	require.NoError(t, err, "the plan of the Update again")
 	assert.Equal(t, gatewayNames(controlplane.Locations[1:]), planned, "the gateways still built from the earlier list")
+}
+
+func TestPlanReplacements_NamesTheGatewaysTheUpgradeReplacesOfAClusterThatLostEveryControlPlaneNode(t *testing.T) {
+	t.Parallel()
+	e := standingCluster(t)
+	ctx := context.Background()
+	for _, node := range e.ByRole(controlplane.RoleNode) {
+		require.NoError(t, e.Cloud.DeleteServer(ctx, node.ID), "the node in %s, lost outside mitstack", node.Location)
+	}
+	built := gatewayIDs(e)
+	withEgressPorts(e)
+
+	planned, err := e.Cluster.PlanReplacements(ctx, e.Desired())
+	obs, upgradeErr := e.Upgrade()
+
+	require.NoError(t, err, "the plan of a cluster with no control-plane node")
+	require.NoError(t, upgradeErr, "the upgrade: %s", obs.StatusDetail)
+	after := gatewayIDs(e)
+	var replaced []string
+	for _, loc := range controlplane.Locations {
+		if after[loc] != built[loc] {
+			replaced = append(replaced, loc)
+		}
+	}
+	assert.Equal(t, gatewayNames(replaced), planned, "the gateways the upgrade deleted and created again, which the plan named")
 }
 
 func TestValidate_ReplacesTheGatewayOfARunnerClusterBuiltFromAnEarlierList(t *testing.T) {

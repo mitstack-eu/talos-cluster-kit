@@ -52,7 +52,7 @@ func (e *Env) Validate(manifestPath string, replace ...string) (int, contract.Re
 	require.NoError(e.T, err, "minting the validate's token")
 	e.validates++
 	key := "validate-" + strconv.Itoa(e.validates) + "-" + strconv.FormatInt(now.UnixNano(), 10)
-	body, err := json.Marshal(contract.Request{Operation: "validate", SubscriptionID: d.SubscriptionID, BlockID: m.ID(),
+	body, err := json.Marshal(contract.Request{Operation: robotcluster.OperationValidate, SubscriptionID: d.SubscriptionID, BlockID: m.ID(),
 		OrgID: validateOrg, AppID: validateApp, Params: d.Params, Secrets: d.Secrets, Bindings: d.Bindings, OwnSecrets: d.OwnSecrets,
 		Replace: replace, IdempotencyKey: key, OBO: obo, CreatedAt: now, Nonce: key})
 	require.NoError(e.T, err, "encoding the validate")

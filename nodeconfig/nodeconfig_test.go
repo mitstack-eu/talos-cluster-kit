@@ -1479,13 +1479,13 @@ func TestWorkerCluster_GivesAWorkerOfEachProfileTheConfigurationAnInstallRenders
 		{"a worker of a cluster that runs each CI job in its own user namespace", 1, nodeconfig.WorkerProfile{RunsCIJobs: true, IsolatesJobs: true}},
 		{"a worker the cluster's autoscaler orders", 1, nodeconfig.WorkerProfile{Autoscaled: true}},
 		{"an autoscaled worker of three locations that keep apps off the control plane", 3,
-			nodeconfig.WorkerProfile{RunsCIJobs: true, Autoscaled: true, AppsOnWorkers: true}},
+			nodeconfig.WorkerProfile{RunsCIJobs: true, Autoscaled: true, AppsOnWorkers: true, ForwardsLogs: true}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			installed := testutil.NewCluster(t, testutil.WithLocations(tc.locations))
 			installed.RunsCIJobs, installed.IsolatesJobs = tc.profile.RunsCIJobs, tc.profile.IsolatesJobs
-			installed.Autoscaled, installed.AppsOnWorkers = tc.profile.Autoscaled, tc.profile.AppsOnWorkers
+			installed.Autoscaled, installed.AppsOnWorkers, installed.ForwardsLogs = tc.profile.Autoscaled, tc.profile.AppsOnWorkers, tc.profile.ForwardsLogs
 			controlPlane, err := nodeconfig.Render(installed, nodeconfig.Node{})
 			require.NoError(t, err)
 			installed.Release = release

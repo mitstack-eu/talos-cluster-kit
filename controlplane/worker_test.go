@@ -276,6 +276,8 @@ func TestWorkerBuild_TheFingerprintChangesWithEachProfileFieldAnExtensionAndTheI
 		"isolates each CI job":  changed(func(b *controlplane.WorkerBuild) { b.Profile.IsolatesJobs = true }),
 		"is autoscaled":         changed(func(b *controlplane.WorkerBuild) { b.Profile.Autoscaled = true }),
 		"keeps apps on workers": changed(func(b *controlplane.WorkerBuild) { b.Profile.AppsOnWorkers = true }),
+		"forwards its logs":     changed(func(b *controlplane.WorkerBuild) { b.Profile.ForwardsLogs = true }),
+		"a Cockpit-bound plane": controlplane.Plane{Telemetry: testutil.TelemetryExport()}.WorkerBuild(),
 		"carries an extension": changed(func(b *controlplane.WorkerBuild) {
 			b.Extensions = append(b.Extensions, "ghcr.io/siderolabs/gvisor:20260101.0@sha256:"+strings.Repeat("1", 64))
 		}),

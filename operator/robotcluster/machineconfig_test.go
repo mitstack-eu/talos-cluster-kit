@@ -963,10 +963,11 @@ func TestValidate_NamesTheMachineConfigurationRollAnUpdateRunsZoneByZoneControlP
 
 		assert.Equal(t, []string{robotcluster.Located(robotcluster.ResourceNode, replaced)}, resp.Replaces, "the validate names the node the Update replaces")
 		order := inRollOrder(e, others)
-		assert.Equal(t, []contract.Finding{rollFinding(len(names)-1, controlplane.Locations, order, order)}, findings)
+		rolled := slices.DeleteFunc(slices.Clone(controlplane.Locations), func(zone string) bool { return len(others[zone]) == 0 })
+		assert.Equal(t, []contract.Finding{rollFinding(len(names)-1, rolled, order, order)}, findings, "the roll skips the zone whose one node is replaced")
 	})
 
-	t.Run("AKubernetesMinorJumpGetsABlockerNamingTheRefusalTheUpdateMeets", func(t *testing.T) {
+	t.Run("AKubernetesMinorJumpRefusesTheValidateAsABlockerNamingTheRefusalTheUpdateMeets", func(t *testing.T) {
 		running := otherMinor(t)
 		reads(func() {
 			behind(e)
@@ -976,12 +977,12 @@ func TestValidate_NamesTheMachineConfigurationRollAnUpdateRunsZoneByZoneControlP
 			}
 		})
 
-		_, findings := clusterFindings(t, e, dedicatedServerManifest, robotcluster.ResourceCluster)
+		status, resp := e.Validate(dedicatedServerManifest)
 
-		require.Len(t, findings, 1, "one finding: %v", findings)
-		assert.Equal(t, contract.FindingBlocker, findings[0].Kind, "the Update refuses the roll, so the dry run fails")
-		assert.Contains(t, findings[0].Text, tools.Pin("KUBERNETES_VERSION"), "the finding names the release the kit pins")
-		assert.Contains(t, findings[0].Text, running, "the finding names the release the nodes run")
+		assert.Equal(t, http.StatusBadRequest, status, "the Update refuses the roll, so the dry run fails: %s", resp.Error)
+		assert.Contains(t, resp.Error, "blocker", "the validate answers the blocker")
+		assert.Contains(t, resp.Error, tools.Pin("KUBERNETES_VERSION"), "the answer names the release the kit pins")
+		assert.Contains(t, resp.Error, running, "the answer names the release the nodes run")
 	})
 
 	t.Run("AReportThatOmitsANodeGetsAFindingThatTheRollIsUnknown", func(t *testing.T) {

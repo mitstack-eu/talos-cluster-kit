@@ -31,9 +31,10 @@ func namedNodes(replace []string) (locs []string) {
 }
 
 // PlanReplacements names the nodes and the Cloud workers the request names that the cluster runs, so the platform
-// refuses any other name before the upgrade, and none for a request the upgrade would refuse before it reads the cluster.
-// It refuses a size the cluster cannot run or was not subscribed with, and a signer list the policy cannot hold, so the
-// platform's dry run shows that refusal.
+// refuses any other name before the upgrade, and each gateway built from an earlier list than this release's, which the
+// upgrade replaces unasked; it names none for a request the upgrade would refuse before it reads the cluster. It refuses
+// a size the cluster cannot run or was not subscribed with, and a signer list the policy cannot hold, so the platform's
+// dry run shows that refusal.
 func (k *Cluster) PlanReplacements(ctx context.Context, d contract.Desired) ([]string, error) {
 	size, err := operator.ControlPlaneSize(d)
 	if err != nil {
@@ -63,13 +64,38 @@ func (k *Cluster) PlanReplacements(ctx context.Context, d contract.Desired) ([]s
 	if err := refusal(p.SizeRefusal(st)); err != nil {
 		return nil, err
 	}
-	var names []string
+	names, err := k.staleGateways(p, d, st)
+	if err != nil {
+		return nil, err
+	}
 	for _, loc := range locs {
 		if _, runs := st.NodeIn(loc); runs {
 			names = append(names, Located(ResourceNode, loc))
 		}
 	}
 	return append(names, heldWorkers(st, keys)...), nil
+}
+
+// staleGateways names each gateway built from an earlier list than the one the upgrade's plane builds from, so the
+// plane takes every input of that list the upgrade's does.
+func (k *Cluster) staleGateways(reader controlplane.Plane, d contract.Desired, st controlplane.State) ([]string, error) {
+	p, err := k.PlaneFor(reader.API, d)
+	if err != nil {
+		return nil, err
+	}
+	p = withTelemetry(p, d)
+	if HostsPlatform(d) {
+		p.Hosting = &controlplane.Hosting{}
+	}
+	locs, err := p.StaleGateways(st)
+	if err != nil {
+		return nil, fmt.Errorf("judging which gateways the upgrade replaces: %w", err)
+	}
+	var names []string
+	for _, loc := range locs {
+		names = append(names, Located(ResourceGateway, loc))
+	}
+	return names, nil
 }
 
 // removals lets the plane write a member removal, and the Cloud pool the Jobs of a worker it replaces or removes, to

@@ -643,6 +643,21 @@ func (p Plane) GatewaysAwaitRelease(st State) (bool, error) {
 	return err == nil && (!sorted || len(r.stale) > 0), err
 }
 
+// StaleGateways are the locations, in NodeLocations order, whose gateway is built from an earlier list than this
+// release's, which an upgrade deletes and creates again. A cluster with no network or built with a single gateway
+// names none, since no list sorts its gateway.
+func (p Plane) StaleGateways(st State) ([]string, error) {
+	r, _, _, err := p.gatewaysByList(st)
+	if err != nil {
+		return nil, err
+	}
+	var locs []string
+	for _, gw := range r.stale {
+		locs = append(locs, gw.Location)
+	}
+	return locs, nil
+}
+
 // GatewaysServeRelease is whether every location's gateway is built from this release's list, runs at its address and
 // is read serving since its creation, so every image of the release is mirrored and a manifest naming one may reach the
 // cluster.

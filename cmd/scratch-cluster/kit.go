@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -18,6 +17,8 @@ const toolsPackage = "talos-cluster-kit-tools"
 
 var imageLine = regexp.MustCompile(`(?m)^const Image = ".*"$`)
 
+var digestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
 // pinToolsImage writes ref into tools.go's Image line, as the release job does in the commit it tags, since the gateway
 // serves the tools image only at the digest the render names.
 func pinToolsImage(src []byte, ref string) ([]byte, error) {
@@ -31,7 +32,7 @@ func pinToolsImage(src []byte, ref string) ([]byte, error) {
 }
 
 // buildInCommit runs this command again inside the named commit's tree, so the cluster runs that commit's code with
-// its own tools image.
+// the tools image the kit's CI built from it.
 func buildInCommit(ctx context.Context, in inputs) error {
 	gh := newGitHub(in)
 	if err := guardOwner(ctx, gh, in.label); err != nil {
@@ -46,11 +47,14 @@ func buildInCommit(ctx context.Context, in inputs) error {
 			return err
 		}
 	}
-	tree, err := checkoutCommit(ctx, root, in)
-	if err != nil {
+	if err := in.checkToolsImage(); err != nil {
 		return err
 	}
-	ref, err := pushToolsImage(ctx, tree, in)
+	ref := in.toolsImage
+	if err := checkPullableWithNoLogin(ctx, ref); err != nil {
+		return err
+	}
+	tree, err := checkoutCommit(ctx, root, in)
 	if err != nil {
 		return err
 	}
@@ -70,7 +74,7 @@ func buildInCommit(ctx context.Context, in inputs) error {
 	if err := copyCommand(filepath.Join(root, "cmd", "scratch-cluster"), command); err != nil {
 		return err
 	}
-	args := []string{"run", ".", "-label", string(in.label), "-commit", in.commit, "-tools-image", ref}
+	args := []string{"run", ".", "-label", string(in.label), "-commit", in.commit, "-tools-image", ref, "-in-commit-tree"}
 	if in.harbor {
 		args = append(args, "-harbor")
 	}
@@ -103,46 +107,33 @@ func checkoutCommit(ctx context.Context, root string, in inputs) (string, error)
 	return tree, err
 }
 
-// pushToolsImage pushes the tree's tools image to the test organisation and refuses one a node cannot pull with no login.
-func pushToolsImage(ctx context.Context, tree string, in inputs) (string, error) {
-	login, err := os.MkdirTemp(memoryDir, "scratch-docker-")
+// checkToolsImage refuses any image but the run's own tag for the commit in the owner's package, named by its digest,
+// since the run's teardown deletes only that tag there.
+func (in inputs) checkToolsImage() error {
+	want := "ghcr.io/" + strings.ToLower(in.githubOwner) + "/" + toolsPackage + ":" + in.label.toolsTag(in.commit)
+	tagged, digest, found := strings.Cut(in.toolsImage, "@")
+	if !found || tagged != want || !digestPattern.MatchString(digest) {
+		return refuse("-tools-image %s is not %s@sha256:<digest>, the image the kit's CI pushes for the commit %s under the "+
+			"run's label in the package of the organisation %s names, where the run's teardown deletes it",
+			in.toolsImage, want, in.commit, keyGitHubOwner)
+	}
+	return nil
+}
+
+// checkPullableWithNoLogin refuses a tools image that cannot be pulled with no login, as the nodes pull it.
+func checkPullableWithNoLogin(ctx context.Context, ref string) error {
+	noLogin, err := os.MkdirTemp("", "scratch-docker-")
 	if err != nil {
-		return "", err
+		return err
 	}
-	defer os.RemoveAll(login)
-	env := append(os.Environ(), "DOCKER_CONFIG="+login)
-	cmd := exec.CommandContext(ctx, "docker", "login", "ghcr.io", "-u", "scratch", "--password-stdin")
-	cmd.Env, cmd.Stdin = env, strings.NewReader(in.githubToken)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("docker login to ghcr.io with %s: %s", keyGitHubToken, out)
-	}
-	image := "ghcr.io/" + strings.ToLower(in.githubOwner) + "/" + toolsPackage + ":" + in.label.toolsTag(in.commit)
-	metadata := filepath.Join(login, "build.json")
-	say("building and pushing the tools image %s", image)
-	build := exec.CommandContext(ctx, "docker", "buildx", "build", "--push", "--metadata-file", metadata,
-		"-t", image, "-f", "tools/Dockerfile", ".")
-	build.Dir, build.Env, build.Stdout, build.Stderr = tree, env, os.Stderr, os.Stderr
-	if err := build.Run(); err != nil {
-		return "", fmt.Errorf("building the tools image: %w", err)
-	}
-	raw, err := os.ReadFile(metadata)
-	if err != nil {
-		return "", err
-	}
-	var built struct {
-		Digest string `json:"containerimage.digest"`
-	}
-	if err := json.Unmarshal(raw, &built); err != nil || built.Digest == "" {
-		return "", fmt.Errorf("the build named no digest: %s", raw)
-	}
-	ref := image + "@" + built.Digest
-	anonymous := exec.CommandContext(ctx, "docker", "buildx", "imagetools", "inspect", ref)
-	anonymous.Env = append(os.Environ(), "DOCKER_CONFIG="+filepath.Join(login, "none"))
-	if out, err := anonymous.CombinedOutput(); err != nil {
-		return "", refuse("the tools image %s cannot be pulled with no login, and the nodes pull it with none: make the package %s "+
+	defer os.RemoveAll(noLogin)
+	inspect := exec.CommandContext(ctx, "docker", "buildx", "imagetools", "inspect", ref)
+	inspect.Env = append(os.Environ(), "DOCKER_CONFIG="+noLogin)
+	if out, err := inspect.CombinedOutput(); err != nil {
+		return refuse("the tools image %s cannot be pulled with no login, and the nodes pull it with none: make the package %s "+
 			"public in the organisation's package settings, then run again (%s)", ref, toolsPackage, bytes.TrimSpace(out))
 	}
-	return ref, nil
+	return nil
 }
 
 // copyCommand copies this command's source into the named commit's tree, which may predate it.
@@ -191,8 +182,8 @@ func stateDir(label runLabel) string {
 	return filepath.Join(base, "scratch-cluster", string(label))
 }
 
-// memoryDir holds the short-lived registry login and the Scaleway signing config in memory; the cluster's keys stay
-// in stateDir, which only the user can read.
+// memoryDir holds the Scaleway signing config in memory; the cluster's keys stay in stateDir, which only the user can
+// read.
 const memoryDir = "/dev/shm"
 
 func say(format string, args ...any) {

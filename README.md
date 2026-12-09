@@ -8681,7 +8681,7 @@ each one missing, before it makes anything. It never prints a key's value.
 |---|---|
 | `HCLOUD_SCRATCH_TOKEN` | The API token of the Hetzner scratch project |
 | `GITHUB_SCRATCH_OWNER` | The GitHub organisation the cluster's private repository is made in |
-| `GITHUB_SCRATCH_TOKEN` | A token of that organisation, with the scopes `repo`, `delete_repo`, `write:packages`, `delete:packages` and `read:org` |
+| `GITHUB_SCRATCH_TOKEN` | A token of that organisation, with the scopes `repo`, `delete_repo`, `read:packages`, `delete:packages` and `read:org` |
 | `SCW_SCRATCH_ACCESS_KEY` | The access key of the Scaleway scratch project |
 | `SCW_SCRATCH_SECRET_KEY` | Its secret key |
 | `MITSTACK_EGRESS_IPV4` | Your workstation's public IPv4 address, the only address the run's jump host admits SSH from |
@@ -8707,22 +8707,34 @@ real work trusts the command's own filters alone.
 The nodes run the kit's tools image, the container holding the kit's own setup
 programs. The kit names that image by its digest, a hash of its exact content,
 and the nodes fetch it only by that digest. A commit you name therefore needs
-a tools image built from that commit. The command builds it from the commit's
-`tools/Dockerfile` and pushes it to the organisation's
-`talos-cluster-kit-tools` package. The nodes pull it with no login, so the
-package must be public. The first run stops and says so while it is private;
-make it public in the organisation's package settings and run again.
+a tools image built from that commit. The kit's own CI builds and pushes it
+with the workflow's own token, so your login needs no right to write packages.
+Push your branch, then dispatch the CI workflow on it with the input
+`scratch_label` set to your run's label. Its job `scratch tools image` pushes
+the image to the kit's `talos-cluster-kit-tools` package under the tag
+`<label>.<the commit's first 12 characters>`, and its log names the image by
+its digest on the line that starts with `pushed`. Only someone with write
+access to the kit can dispatch it, so a fork's pull request never pushes one.
 
-Work from the kit's root in a bash shell that has `go`, `git`, `docker` with
-`buildx`, `ssh` and `curl`, and that runs on a host with `/dev/shm`, where the
-run keeps its short-lived registry login and signing file. Set two shell
-variables first. `WORKSPACE` is the path of your mitstack workspace checkout,
+The command takes that image as `-tools-image` and refuses any other: another
+run's tag, another commit's, one named without its digest, or one outside the
+`talos-cluster-kit-tools` package of the organisation `GITHUB_SCRATCH_OWNER`
+names, since the teardown deletes the run's version there alone. The CI pushes
+to the kit's own organisation, so the command takes its image only while
+`GITHUB_SCRATCH_OWNER` names that organisation. The nodes pull the image with
+no login, so the command also refuses one it cannot read with none.
+
+Work from the kit's root in a bash shell that has `go`, `git`, `gh`, `docker`
+with `buildx`, `ssh` and `curl`, and that runs on a host with `/dev/shm`, where
+the run keeps its Scaleway signing file. Set two shell variables first. `WORKSPACE` is the path of your mitstack workspace checkout,
 whose `scripts/lib-dotenv.sh` loads the named keys from its `.env` without
 printing them. `label` names your run, in lowercase letters,
 digits and dashes. Every resource the run makes carries it, so pick one no
 other session uses. Then run the command on the commit you change, with the
 component you prove switched on. The commit may be local to your checkout;
-the command fetches it from GitHub only when your checkout lacks it.
+the command fetches it from GitHub only when your checkout lacks it. The
+commit must be your pushed branch's head, since the CI builds the image from
+that head.
 
 ```bash
 WORKSPACE=~/AppsMitstack/mitstack-workspace
@@ -8730,8 +8742,16 @@ label=harbor-proof
 . "$WORKSPACE/scripts/lib-dotenv.sh"
 dotenv_load HCLOUD_SCRATCH_TOKEN GITHUB_SCRATCH_OWNER GITHUB_SCRATCH_TOKEN \
   SCW_SCRATCH_ACCESS_KEY SCW_SCRATCH_SECRET_KEY MITSTACK_EGRESS_IPV4 > /dev/null
-(cd cmd/scratch-cluster && go run . -label "$label" -commit "$(git rev-parse HEAD)" -harbor)
+gh workflow run ci.yml --ref "$(git branch --show-current)" -f scratch_label="$label"
+run=$(gh run list --workflow ci.yml --event workflow_dispatch --commit "$(git rev-parse HEAD)" --limit 1 \
+  --json databaseId --jq '.[0].databaseId')
+gh run watch "$run" --exit-status > /dev/null
+tools_image=$(gh run view "$run" --log | sed -n 's/.*pushed \(ghcr\.io[^ ]*\)$/\1/p')
+(cd cmd/scratch-cluster && go run . -label "$label" -commit "$(git rev-parse HEAD)" -tools-image "$tools_image" -harbor)
 ```
+
+`gh run list` can name the run only once GitHub has queued it, a few seconds
+after the dispatch, so rerun that line when it prints nothing.
 
 The run checks the commit out in its own copy of the kit, at
 `~/.cache/scratch-cluster/<label>/kit`. A rerun with the same label on a newer
@@ -8796,10 +8816,9 @@ how often it came.
 The command builds against the kit of the commit you name, so that commit must
 have the `PlatformURL` field. `git grep -n 'PlatformURL string' <commit> --
 operator/robotcluster/cluster.go` prints the field when it does. With an
-older commit, the run stops on Go's `unknown field PlatformURL` error after it
-has pushed that commit's tools image and before it makes any server. That
-commit's cluster would call `api.mitstack.dev`. The teardown deletes the
-pushed image's tag.
+older commit, the run stops on Go's `unknown field PlatformURL` error before it
+makes any server. That commit's cluster would call `api.mitstack.dev`. The
+teardown still deletes the tools image the CI pushed for that commit.
 
 The run waits up to 90 minutes for the kit to report the cluster built. When
 it does not, the run still runs the checks, so their output shows which

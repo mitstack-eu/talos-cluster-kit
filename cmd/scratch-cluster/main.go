@@ -2,7 +2,8 @@
 // repository in a GitHub organisation and its own stand-in for the platform, runs a component's own checks, and tears
 // down what carries its label.
 //
-// Usage, from cmd/scratch-cluster, its own module: go run . -label <run> [-commit <sha>] [-harbor] [-teardown]
+// Usage, from cmd/scratch-cluster, its own module: go run . -label <run> -tools-image <ref> [-commit <sha>] [-harbor]
+// or go run . -label <run> -teardown
 //
 // It exists so a change to a component is proven on a real cluster before a release carries it.
 package main
@@ -48,8 +49,10 @@ type inputs struct {
 	commit   string
 	harbor   bool
 	teardown bool
-	// toolsImage is set when the run already stands in the named commit's tree with its tools image pinned.
-	toolsImage   string
+	// toolsImage is the image the kit's CI pushed for the commit under the run's label, named by its digest.
+	toolsImage string
+	// inCommitTree is set when the run already stands in the named commit's tree with its tools image pinned.
+	inCommitTree bool
 	hetznerToken string
 	githubOwner  string
 	githubToken  string
@@ -83,7 +86,8 @@ func cli(args []string, getenv func(string) string, stderr io.Writer, start func
 	flags.StringVar(&in.commit, "commit", "", "the full sha of the kit commit to build; empty builds the checkout's HEAD")
 	flags.BoolVar(&in.harbor, "harbor", false, "switch Harbor on and run its checks")
 	flags.BoolVar(&in.teardown, "teardown", false, "delete everything carrying the label instead of building")
-	flags.StringVar(&in.toolsImage, "tools-image", "", "set by the run itself when it builds inside the named commit")
+	flags.StringVar(&in.toolsImage, "tools-image", "", "the tools image the kit's CI pushed for the commit under the run's label")
+	flags.BoolVar(&in.inCommitTree, "in-commit-tree", false, "set by the run itself when it builds inside the named commit")
 	if err := flags.Parse(args); err != nil {
 		return exitRefused
 	}
@@ -95,6 +99,10 @@ func cli(args []string, getenv func(string) string, stderr io.Writer, start func
 	}
 	if in.commit != "" && !commitPattern.MatchString(in.commit) {
 		refusals = append(refusals, "-commit takes a commit's full 40-character lowercase sha")
+	}
+	if !in.teardown && in.toolsImage == "" {
+		refusals = append(refusals, "-tools-image is unset: dispatch the kit's CI on the commit with the input scratch_label "+
+			"set to the run's label, and pass the image its scratch tools image job prints")
 	}
 	keys := map[string]*string{
 		keyHetznerToken: &in.hetznerToken, keyGitHubOwner: &in.githubOwner, keyGitHubToken: &in.githubToken,
@@ -147,7 +155,7 @@ func run(ctx context.Context, in inputs) error {
 	if in.teardown {
 		return teardown(ctx, in)
 	}
-	if in.toolsImage == "" {
+	if !in.inCommitTree {
 		return buildInCommit(ctx, in)
 	}
 	return buildCluster(ctx, in)

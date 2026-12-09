@@ -16,7 +16,9 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -290,4 +292,39 @@ func TestScratchConfig_HandsTheKitTheStandInAsItsPlatformAndReadsTheReportsFromI
 	require.NotNil(t, env.Callback)
 	assert.Equal(t, "https://198.51.100.20"+robotcluster.OperatorEventsPath, env.Callback.URL, "the callback names the stand-in")
 	assert.Equal(t, "sub_mit7286", env.SubscriptionID)
+}
+
+const journalCursor = "s=c71d68bd;i=26dec5a;b=c2d46dac;m=e62bf13872;t=66238db64e858;x=83355ed3"
+
+// journalArgs runs command through a local shell whose journalctl prints its arguments, one a line.
+func journalArgs(t *testing.T, command string) []string {
+	t.Helper()
+	out, err := exec.Command("sh", "-c", `journalctl() { printf '%s\n' "$@"; }; `+command).Output()
+	require.NoError(t, err, "running %s", command)
+	return strings.Split(strings.TrimSpace(string(out)), "\n")
+}
+
+func TestStandInCursor_ReadsTheCursorJournalctlShowsAfterItsLastLine(t *testing.T) {
+	cursor, err := standInCursor("Started session 4 of user root.\n-- cursor: " + journalCursor + "\n")
+
+	require.NoError(t, err, "a journal that shows its cursor")
+	assert.Equal(t, journalCursor, cursor)
+}
+
+func TestStandInCursor_RefusesAnOutputWithNoCursor(t *testing.T) {
+	_, err := standInCursor("-- No entries --\n")
+
+	assert.Error(t, err, "a journal that shows no cursor")
+}
+
+func TestStandInJournal_ReadsOnlyTheUnitsLinesAfterTheCursorTakenBeforeItStarted(t *testing.T) {
+	for name, follow := range map[string]bool{"following the start": true, "counting the calls": false} {
+		t.Run(name, func(t *testing.T) {
+			args := journalArgs(t, standInJournal(journalCursor, follow))
+
+			assert.Contains(t, args, "--after-cursor="+journalCursor, "the lines after the cursor alone, the cursor reaching journalctl whole")
+			assert.Contains(t, strings.Join(args, " "), "-u "+standInUnit, "the stand-in's unit alone")
+			assert.Equal(t, follow, slices.Contains(args, "-f"), "follows the log only while it waits for the start")
+		})
+	}
 }

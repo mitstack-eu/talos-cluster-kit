@@ -136,6 +136,39 @@ func TestBucketDeleteAnswer_RefusesABucketScalewayKept(t *testing.T) {
 	assert.Contains(t, err.Error(), "BucketNotEmpty", "Scaleway's own code")
 }
 
+func TestBucketToDelete_TakesOnlyABucketTaggedWithTheRunsLabel(t *testing.T) {
+	ours, err := bucketToDelete(label, 200, bucketTagging(label))
+
+	require.NoError(t, err, "the bucket the run tagged")
+	assert.True(t, ours, "teardown deletes the bucket the run tagged")
+}
+
+func TestBucketToDelete_LeavesABucketThatIsGone(t *testing.T) {
+	ours, err := bucketToDelete(label, 404, []byte(`<Error><Code>NoSuchBucket</Code><Message>gone</Message></Error>`))
+
+	require.NoError(t, err, "no bucket is nothing to delete")
+	assert.False(t, ours, "nothing to delete")
+}
+
+func TestBucketToDelete_RefusesABucketOfTheRunsNameThatCarriesNoTagOfTheRun(t *testing.T) {
+	for name, c := range map[string]struct {
+		status int
+		body   []byte
+	}{
+		"a bucket another run tagged":        {200, bucketTagging("someone-else")},
+		"an untagged bucket":                 {404, []byte(`<Error><Code>NoSuchTagSet</Code><Message>no tags</Message></Error>`)},
+		"a tagging Scaleway refused to read": {403, []byte(`<Error><Code>AccessDenied</Code><Message>denied</Message></Error>`)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ours, err := bucketToDelete(label, c.status, c.body)
+
+			require.Error(t, err, "teardown keeps a bucket it cannot prove the run's")
+			assert.False(t, ours, "the bucket is kept")
+			assert.Contains(t, err.Error(), label.harborBucket(), "the error names the bucket")
+		})
+	}
+}
+
 func jobStatusFrom(t *testing.T, raw string) jobStatus {
 	t.Helper()
 	var status jobStatus

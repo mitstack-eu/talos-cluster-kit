@@ -91,9 +91,26 @@ func TestAskDelay_AsksAtOnceForAStepTheKitHasReadyAndOtherwiseAtItsLookAgainAtOr
 		"a later ask with no step ready waits at most the longest interval":                {unanswered: 20, want: longestAsk},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got := askDelay(c.err, c.redrive, c.unanswered)
+			got := askDelay(c.err, c.redrive, c.unanswered, 0)
 
-			assert.InDelta(t, c.want, got, float64(time.Second), "askDelay(%v, %t, %d) = %s; want %s", c.err, c.redrive, c.unanswered, got, c.want)
+			assert.InDelta(t, c.want, got, float64(time.Second), "askDelay(%v, %t, %d, 0) = %s; want %s", c.err, c.redrive, c.unanswered, got, c.want)
+		})
+	}
+}
+
+func TestAskDelay_SpacesTheAsksOnceTheKitReadsAStepReadyTooManyTimesInARow(t *testing.T) {
+	for name, c := range map[string]struct {
+		atOnce int
+		want   time.Duration
+	}{
+		"the last ask at once the run allows in a row":        {atOnce: redrivesAtOnce - 1, want: 0},
+		"the first ask past them waits the first interval":    {atOnce: redrivesAtOnce, want: firstAsk},
+		"an ask long past them waits at most the longest one": {atOnce: redrivesAtOnce + 20, want: longestAsk},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := askDelay(nil, true, 0, c.atOnce)
+
+			assert.InDelta(t, c.want, got, float64(time.Second), "askDelay(nil, true, 0, %d) = %s; want %s", c.atOnce, got, c.want)
 		})
 	}
 }

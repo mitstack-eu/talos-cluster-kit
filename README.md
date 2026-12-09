@@ -8237,6 +8237,24 @@ any other size, as the upgrade itself would. It takes that network, and the
 nodes and Cloud workers it names, from `Plane.Read`, so the plan shares the
 five lists the validate makes.
 
+The plan also names each gateway built from an earlier list than the
+release's, such as `gateway-fsn1`, because the upgrade deletes and creates
+that gateway again without being asked. It compares the gateways the same
+way the upgrade does, so the plan and the upgrade name the same gateways. A
+failed read answers an error, never an empty plan.
+
+On a validate, the cluster resource's reading also carries a plan finding
+that names the machine configuration roll the Update runs. The finding gives
+how many nodes change and which ones, in the order the rollout Job takes
+them. That order is zone by zone, each zone's control-plane nodes first, one
+node at a time. The finding also names each node whose Talos upgrade reboots
+it. A release that changes no node's configuration gets no finding. A node
+the request replaces leaves the roll, since its replacement starts on the
+release. When the node report cannot tell which nodes are behind, the
+finding says the roll is unknown and why. When the upgrade would refuse the
+roll, as for a node on another Kubernetes or Talos minor release, the
+validate answers that refusal as a blocker.
+
 When the next subscribe would be refused, the cluster's observe opens with
 that refusal, as `the next subscribe refuses with` and the class and detail.
 It then names any drift it also reads, such as a load balancer still targeting

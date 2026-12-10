@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -27,6 +28,9 @@ const (
 	// standInServing is the line the stand-in logs once it holds its certificate and serves.
 	standInServing = "serving the platform's calls"
 	standInStart   = 10 * time.Minute
+	// standInLogRead bounds the one read of the stand-in's log after a start that never served, which journalctl
+	// answers in a second, so a hung connection cannot hold the run's report of the failure.
+	standInLogRead = time.Minute
 	// standInCursorFile keeps where the stand-in's latest start begins in its journal, for the count the run says last.
 	standInCursorFile = "stand-in.cursor"
 )
@@ -125,11 +129,14 @@ func standInJournal(cursor string, follow bool) string {
 	return command
 }
 
-// awaitStandIn follows the stand-in's log from cursor until it serves, or names the line it stopped on.
+// awaitStandIn follows the stand-in's log from cursor until it serves, else names the line it stopped on or how the
+// follow ended and what the log holds read once.
 func awaitStandIn(ctx context.Context, ssh []string, remote, cursor string) error {
-	ctx, cancel := context.WithTimeout(ctx, standInStart)
+	waitCtx, cancel := context.WithTimeout(ctx, standInStart)
 	defer cancel()
-	follow := exec.CommandContext(ctx, "ssh", append(ssh, remote, standInJournal(cursor, true))...)
+	follow := exec.CommandContext(waitCtx, "ssh", append(ssh, remote, standInJournal(cursor, true))...)
+	var followErr bytes.Buffer
+	follow.Stderr = &followErr
 	stdout, err := follow.StdoutPipe()
 	if err != nil {
 		return err
@@ -137,19 +144,47 @@ func awaitStandIn(ctx context.Context, ssh []string, remote, cursor string) erro
 	if err := follow.Start(); err != nil {
 		return err
 	}
-	defer func() { _ = follow.Process.Kill(); _ = follow.Wait() }()
 	lines := bufio.NewScanner(stdout)
 	for lines.Scan() {
 		line := lines.Text()
 		say("stand-in: %s", line)
 		switch {
 		case strings.Contains(line, standInServing):
+			_ = follow.Process.Kill()
+			_ = follow.Wait()
 			return nil
 		case strings.Contains(line, "certificate:") || strings.Contains(line, "stopped:"):
+			_ = follow.Process.Kill()
+			_ = follow.Wait()
 			return fmt.Errorf("the stand-in stopped: %s", line)
 		}
 	}
-	return fmt.Errorf("the stand-in's log ended within %s before it served", standInStart)
+	scanErr := lines.Err()
+	if scanErr != nil {
+		_ = follow.Process.Kill()
+	}
+	ended := follow.Wait()
+	var how string
+	switch {
+	case scanErr != nil:
+		how = fmt.Sprintf("reading the followed log failed: %v", scanErr)
+	case errors.Is(waitCtx.Err(), context.DeadlineExceeded):
+		how = fmt.Sprintf("its log, followed for %s, showed no line saying it serves", standInStart)
+	case ended != nil:
+		how = fmt.Sprintf("following its log ended before it served, ssh exiting with %v: %s", ended, bytes.TrimSpace(followErr.Bytes()))
+	default:
+		how = fmt.Sprintf("following its log ended before it served, ssh exiting cleanly: %s", bytes.TrimSpace(followErr.Bytes()))
+	}
+	readCtx, cancelRead := context.WithTimeout(ctx, standInLogRead)
+	defer cancelRead()
+	once, err := output(readCtx, "", "ssh", append(ssh, remote, standInJournal(cursor, false))...)
+	switch {
+	case err != nil:
+		return fmt.Errorf("the stand-in did not serve: %s; reading its log once after the wait failed: %w", how, err)
+	case once == "":
+		return fmt.Errorf("the stand-in did not serve: %s; the stand-in's log, read once after the wait, holds no line", how)
+	}
+	return fmt.Errorf("the stand-in did not serve: %s; the stand-in's log, read once after the wait, holds:\n%s", how, once)
 }
 
 // ensureStandInServer makes the stand-in's server, its firewall admitting SSH from the operator's address alone and

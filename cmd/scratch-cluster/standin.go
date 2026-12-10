@@ -310,6 +310,8 @@ func serveStandIn(ctx context.Context, args []string, stderr io.Writer) int {
 		return exitRefused
 	}
 	logf := func(format string, args ...any) { fmt.Fprintf(stderr, format+"\n", args...) }
+	// A first line before any call lets the run tell a stand-in that never logged from a log that never reached it.
+	logf("the stand-in for %s started on %s", runLabel(label).subscription(), ownAddr)
 	challenges := &sync.Map{}
 	go func() {
 		logf("the challenge listener stopped: %v", http.ListenAndServe(":80", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

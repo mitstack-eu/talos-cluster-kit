@@ -192,6 +192,26 @@ func TestHarbor_TheScannerReachesOnlyTheHostsItsDatabasesDownloadFromAndScansOff
 	assert.Equal(t, "true", env["SCANNER_TRIVY_OFFLINE_SCAN"], "the scanner asks no other host about a package")
 }
 
+// A chart the kit cannot serve the scanner from fails the render, rather than a pod that waits on a missing Secret or a
+// rule naming a host no download comes from.
+func TestHarbor_TheRenderRefusesAChartItCannotServeTheScannerFrom(t *testing.T) {
+	databases := "mirror.gcr.io/aquasec/trivy-db,ghcr.io/aquasecurity/trivy-db"
+	for _, tc := range []struct{ name, chart, refusal string }{
+		{"another object reads the scanner's Secret", components.HarborChart + "---\napiVersion: v1\nkind: Pod\nmetadata: {name: other}\n" +
+			"spec:\n  volumes:\n  - name: settings\n    secret: {secretName: harbor-trivy}\n", "still reads the Secret harbor-trivy"},
+		{"a database registry named with its scheme", strings.Replace(components.HarborChart, databases, "https://"+databases, 1), `"https:" is no DNS name`},
+		{"a database list ending in a comma", strings.Replace(components.HarborChart, databases, databases+",", 1), `"" is no DNS name`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Contains(t, components.HarborChart, databases, "the chart's database registries")
+
+			_, _, err := components.HarborScanner(tc.chart)
+
+			assert.ErrorContains(t, err, tc.refusal)
+		})
+	}
+}
+
 // The storage lease nearing its end: a run every six hours writes a key leased for fourteen, so Harbor writes with the
 // new key before the old one lapses, even when one run fails.
 func TestHarbor_StoresLayersInTheBucketWithAKeyLeasedForFourteenHoursAndReplacedEverySixHours(t *testing.T) {

@@ -50,6 +50,8 @@ const (
 const (
 	// OperationUpgrade is the operation an upgrade's requests carry, the one call on which gateways are replaced.
 	OperationUpgrade = "upgrade"
+	// OperationValidate is the operation of the platform's dry run, on which the cluster's reading also names the roll.
+	OperationValidate = "validate"
 	// EgressEnv names the operator's public IPv4 address, the one address the rescue session's firewall window admits.
 	EgressEnv = "MITSTACK_EGRESS_IPV4"
 )

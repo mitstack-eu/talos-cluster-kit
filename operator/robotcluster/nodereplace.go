@@ -3,6 +3,7 @@ package robotcluster
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -30,10 +31,9 @@ func namedNodes(replace []string) (locs []string) {
 	return locs
 }
 
-// PlanReplacements names the nodes and the Cloud workers the request names that the cluster runs, so the platform
-// refuses any other name before the upgrade, and none for a request the upgrade would refuse before it reads the cluster.
-// It refuses a size the cluster cannot run or was not subscribed with, and a signer list the policy cannot hold, so the
-// platform's dry run shows that refusal.
+// PlanReplacements names what the upgrade replaces, the requested nodes and Cloud workers the cluster runs and each
+// gateway built from an earlier list, and refuses as the upgrade does, so the platform's dry run shows the same names
+// and refusals; it names none for a request the upgrade refuses before it reads the cluster.
 func (k *Cluster) PlanReplacements(ctx context.Context, d contract.Desired) ([]string, error) {
 	size, err := operator.ControlPlaneSize(d)
 	if err != nil {
@@ -63,13 +63,40 @@ func (k *Cluster) PlanReplacements(ctx context.Context, d contract.Desired) ([]s
 	if err := refusal(p.SizeRefusal(st)); err != nil {
 		return nil, err
 	}
-	var names []string
+	if err := refusePredatingZones(st); err != nil {
+		return nil, err
+	}
+	names, err := k.staleGateways(ctx, p, d, st)
+	if err != nil {
+		return nil, err
+	}
 	for _, loc := range locs {
 		if _, runs := st.NodeIn(loc); runs {
 			names = append(names, Located(ResourceNode, loc))
 		}
 	}
 	return append(names, heldWorkers(st, keys)...), nil
+}
+
+// staleGateways names each gateway built from an earlier list than the one the upgrade's plane builds from, so the
+// plane takes every input of that list the upgrade's does, and reads the node reports the upgrade's refusal reads.
+func (k *Cluster) staleGateways(ctx context.Context, reader controlplane.Plane, d contract.Desired, st controlplane.State) ([]string, error) {
+	p, err := k.PlaneFor(reader.API, d)
+	if err != nil {
+		return nil, err
+	}
+	locs, err := k.judgingGateways(ctx, p, d, k.reportsOf(d)).StaleGateways(ctx, st)
+	if refused := (*controlplane.Refusal)(nil); errors.As(err, &refused) {
+		return nil, refusal(err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("judging which gateways the upgrade replaces: %w", err)
+	}
+	var names []string
+	for _, loc := range locs {
+		names = append(names, Located(ResourceGateway, loc))
+	}
+	return names, nil
 }
 
 // removals lets the plane write a member removal, and the Cloud pool the Jobs of a worker it replaces or removes, to

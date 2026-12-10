@@ -6,7 +6,9 @@ package robotcluster_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,10 +18,12 @@ import (
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot/robottest"
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
+	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/noderollout"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
+	"github.com/mitstack-eu/talos-cluster-kit/pools"
 	"github.com/mitstack-eu/talos-cluster-kit/redundant"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
@@ -854,4 +858,297 @@ func TestUpdate_ReadsNoNodeOnTheReleaseFromAReportMadeBeforeTheClustersNewestSer
 	assert.Contains(t, obs.StatusDetail, madeAt.UTC().Format(time.RFC3339), "the observe names when the report was made")
 	assert.True(t, holds(e, noderollout.Path(e.Release(), first)), "the rollout stays while the newest report predates the newest server")
 	assert.NotContains(t, obs.StatusDetail, "every node runs", "no node is read on the release")
+}
+
+// clusterFindings sends a validate naming replace, served under manifest, and returns its answer and the findings of
+// the cluster's own resource, named clusterType.
+func clusterFindings(t *testing.T, e *robotclustertest.Env, manifest, clusterType string, replace ...string) (contract.Response, []contract.Finding) {
+	t.Helper()
+	status, resp := e.Validate(manifest, replace...)
+	require.Equal(t, http.StatusOK, status, "the validate: %s%s", resp.Error, resp.StatusDetail)
+	observed := resp.Resources[clusterType].Observe
+	require.NotNil(t, observed, "the validate observes %s", clusterType)
+	require.Empty(t, observed.Error, "the observe of %s", clusterType)
+	return resp, observed.Findings
+}
+
+// The cases share one standing cluster, since each sets anew what its nodes run before its validate. The Job takes
+// each zone's control-plane node before the Robot worker, as its sort_by(.role != "control", .name) does.
+func TestValidate_NamesTheMachineConfigurationRollAnUpdateRunsZoneByZoneControlPlaneFirstWithItsRebootsThroughBlockKitsHandler(t *testing.T) {
+	t.Parallel()
+	e := standingCluster(t)
+	names, talos := nodeNames(e), tools.Pin("TALOS_VERSION")
+	nodeIn := func(loc string) string { return controlplane.ServersIn(e.ByRole(controlplane.RoleNode), loc)[0].Name }
+	fsn1, worker, nbg1, hel1 := nodeIn("fsn1"), e.Plane().Name("worker"), nodeIn("nbg1"), nodeIn("hel1")
+	reads := func(set func()) {
+		e.Earlier, e.EarlierTalos, e.Kubelets = nil, nil, nil
+		set()
+		e.Now = e.Now.Add(time.Minute)
+		e.ReportNodes()
+	}
+
+	t.Run("AClusterWhoseNodesAllRunTheReleaseGetsNoRollFinding", func(t *testing.T) {
+		reads(func() {})
+
+		_, findings := clusterFindings(t, e, dedicatedServerManifest, robotcluster.ResourceCluster)
+
+		assert.Empty(t, findings, "no roll is planned while every node runs the release")
+	})
+
+	t.Run("AThreeLocationClusterOnThePreviousReleaseGetsAFindingNamingEveryNodeAndItsReboot", func(t *testing.T) {
+		reads(func() { behind(e) })
+
+		_, findings := clusterFindings(t, e, dedicatedServerManifest, robotcluster.ResourceCluster)
+
+		order := strings.Join([]string{fsn1, worker, nbg1, hel1}, ", ")
+		assert.Equal(t, []contract.Finding{{Kind: contract.FindingPlan, Text: "the Update gives 4 of the cluster's 4 nodes the release's machine configuration, one node at a time, zone by zone in the order fsn1, nbg1, hel1 and each zone's control-plane nodes first: " +
+			order + "; the upgrade to Talos " + talos + " reboots " + order}}, findings)
+	})
+
+	t.Run("NodesBehindOnTheirConfigurationAloneRollWithNoReboot", func(t *testing.T) {
+		reads(func() {
+			e.Earlier = map[string]string{}
+			for _, name := range names {
+				e.Earlier[name] = earlierRelease
+			}
+		})
+
+		_, findings := clusterFindings(t, e, dedicatedServerManifest, robotcluster.ResourceCluster)
+
+		assert.Equal(t, []contract.Finding{{Kind: contract.FindingPlan, Text: "the Update gives 4 of the cluster's 4 nodes the release's machine configuration, one node at a time, zone by zone in the order fsn1, nbg1, hel1 and each zone's control-plane nodes first: " +
+			strings.Join([]string{fsn1, worker, nbg1, hel1}, ", ") + "; no node reboots, since each runs Talos " + talos}}, findings)
+	})
+
+	t.Run("AnUpdateThatAlsoReplacesOneNodeNamesItsReplacementAndTheRollOfTheOthers", func(t *testing.T) {
+		reads(func() { behind(e) })
+		replaced := robotcluster.Located(robotcluster.ResourceNode, "nbg1")
+
+		resp, findings := clusterFindings(t, e, dedicatedServerManifest, robotcluster.ResourceCluster, replaced)
+
+		assert.Equal(t, []string{replaced}, resp.Replaces, "the validate names the node the Update replaces")
+		order := strings.Join([]string{fsn1, worker, hel1}, ", ")
+		assert.Equal(t, []contract.Finding{{Kind: contract.FindingPlan, Text: "the Update gives 3 of the cluster's 4 nodes the release's machine configuration, one node at a time, zone by zone in the order fsn1, hel1 and each zone's control-plane nodes first: " +
+			order + "; the upgrade to Talos " + talos + " reboots " + order}}, findings, "the roll skips the zone whose one node is replaced")
+	})
+
+	t.Run("AReplacedNodeBootingFromAClusterImageOfAnEarlierReleaseRollsInItsZoneWithItsRebootUnknown", func(t *testing.T) {
+		reads(func() { behind(e) })
+		imageOfAnEarlierRelease(t, e)
+
+		_, findings := clusterFindings(t, e, dedicatedServerManifest, robotcluster.ResourceCluster, robotcluster.Located(robotcluster.ResourceNode, "nbg1"))
+
+		assert.Equal(t, []contract.Finding{{Kind: contract.FindingPlan, Text: "the Update gives 4 of the cluster's 4 nodes the release's machine configuration, one node at a time, zone by zone in the order fsn1, nbg1, hel1 and each zone's control-plane nodes first: " +
+			strings.Join([]string{fsn1, worker, nbg1, hel1}, ", ") + "; the upgrade to Talos " + talos + " reboots " + strings.Join([]string{fsn1, worker, hel1}, ", ") +
+			"; the replaced node " + nbg1 + " starts from an image of an earlier release, so whether the upgrade reboots it is unknown"}}, findings)
+	})
+
+	t.Run("AReplacedNodeOfAnEarlierImageBesideNodesOnTheReleasesTalosLeavesNoOtherNodeRebooting", func(t *testing.T) {
+		reads(func() {
+			e.Earlier = map[string]string{}
+			for _, name := range names {
+				e.Earlier[name] = earlierRelease
+			}
+		})
+		imageOfAnEarlierRelease(t, e)
+
+		_, findings := clusterFindings(t, e, dedicatedServerManifest, robotcluster.ResourceCluster, robotcluster.Located(robotcluster.ResourceNode, "nbg1"))
+
+		assert.Equal(t, []contract.Finding{{Kind: contract.FindingPlan, Text: "the Update gives 4 of the cluster's 4 nodes the release's machine configuration, one node at a time, zone by zone in the order fsn1, nbg1, hel1 and each zone's control-plane nodes first: " +
+			strings.Join([]string{fsn1, worker, nbg1, hel1}, ", ") + "; no other node reboots, since each runs Talos " + talos +
+			"; the replaced node " + nbg1 + " starts from an image of an earlier release, so whether the upgrade reboots it is unknown"}}, findings)
+	})
+
+	t.Run("AKubernetesMinorJumpRefusesTheValidateAsABlockerNamingTheRefusalTheUpdateMeets", func(t *testing.T) {
+		running := otherMinor(t)
+		reads(func() {
+			behind(e)
+			e.Kubelets = map[string]string{}
+			for _, name := range names {
+				e.Kubelets[name] = running
+			}
+		})
+
+		status, resp := e.Validate(dedicatedServerManifest)
+
+		assert.Equal(t, http.StatusBadRequest, status, "the Update refuses the roll, so the dry run fails: %s", resp.Error)
+		assert.Contains(t, resp.Error, "blocker", "the validate answers the blocker")
+		assert.Contains(t, resp.Error, robotcluster.ClassKubernetesMinorJump, "the answer names the class the Update refuses with")
+		assert.Contains(t, resp.Error, tools.Pin("KUBERNETES_VERSION"), "the answer names the release the kit pins")
+		assert.Contains(t, resp.Error, running, "the answer names the release the nodes run")
+	})
+
+	t.Run("AReportThatOmitsANodeGetsAFindingThatTheRollIsUnknown", func(t *testing.T) {
+		reads(func() { behind(e) })
+		report := e.Report()
+		nodes := report["nodes"].([]map[string]any)
+		omitted := nodes[0]["name"].(string)
+		nodes[0]["name"] = "a-node-the-cluster-does-not-run"
+		e.Now = e.Now.Add(time.Minute)
+		e.SendReport(report)
+
+		_, findings := clusterFindings(t, e, dedicatedServerManifest, robotcluster.ResourceCluster)
+
+		assert.Equal(t, []contract.Finding{{Kind: contract.FindingPlan, Text: "which nodes the Update gives the release's machine configuration is unknown, since the newest node report does not name node " +
+			omitted + ", so whether it runs the release's machine configuration is unknown"}}, findings)
+	})
+}
+
+// asRunnerCluster declares the cluster as a runner cluster's block does.
+func asRunnerCluster(e *robotclustertest.Env) { e.Config.ClusterType = runnerClusterType }
+
+const (
+	runnerClusterType     = "github.runner-cluster"
+	runnerClusterManifest = "robotclustertest/testdata/cloud-only-manifest.yaml"
+)
+
+func TestValidate_NamesTheRollOfAOneLocationRunnerClusterCountingItsControlPlaneNodeAndEachCloudPoolWorker(t *testing.T) {
+	t.Parallel()
+	e, _ := settledGateway(t, asRunnerCluster)
+	node := e.ByRole(controlplane.RoleNode)
+	workers := e.ByRole(controlplane.RoleCloudWorker)
+	require.Len(t, node, 1, "the one control-plane node")
+	require.NotEmpty(t, workers, "the Cloud pool's workers")
+	var poolWorkers []string
+	e.Earlier, e.EarlierTalos = map[string]string{}, map[string]string{}
+	for _, s := range append(node, workers...) {
+		e.Earlier[s.Name], e.EarlierTalos[s.Name] = earlierRelease, earlierTalos
+	}
+	for _, s := range workers {
+		poolWorkers = append(poolWorkers, s.Name)
+	}
+	slices.Sort(poolWorkers)
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+
+	_, findings := clusterFindings(t, e, runnerClusterManifest, runnerClusterType)
+
+	order := strings.Join(append([]string{node[0].Name}, poolWorkers...), ", ")
+	count := fmt.Sprint(1 + len(workers))
+	assert.Equal(t, []contract.Finding{{Kind: contract.FindingPlan, Text: "the Update gives " + count + " of the cluster's " + count + " nodes the release's machine configuration, one node at a time, zone by zone in the order " +
+		node[0].Location + " and each zone's control-plane nodes first: " + order + "; the upgrade to Talos " + tools.Pin("TALOS_VERSION") + " reboots " + order}}, findings)
+}
+
+// labelImage sets the release label of the image of role, which a replaced node boots from, to mark until t ends.
+func labelImage(t *testing.T, e *robotclustertest.Env, role controlplane.Role, mark string) {
+	t.Helper()
+	var images int
+	for _, snap := range e.Cloud.Snapshots {
+		if snap.Labels[controlplane.KeyRole] == string(role) {
+			was, had := snap.Labels[controlplane.KeyImageRelease]
+			snap.Labels[controlplane.KeyImageRelease] = mark
+			t.Cleanup(func() {
+				if delete(snap.Labels, controlplane.KeyImageRelease); had {
+					snap.Labels[controlplane.KeyImageRelease] = was
+				}
+			})
+			images++
+		}
+	}
+	require.Equal(t, 1, images, "the %s", role)
+}
+
+// imageOfAnEarlierRelease labels the cluster image as built from an earlier release until t ends.
+func imageOfAnEarlierRelease(t *testing.T, e *robotclustertest.Env) {
+	t.Helper()
+	labelImage(t, e, controlplane.RoleImage, "an-earlier-release")
+}
+
+// releaseMarkOf is the release label the install wrote on the cluster image, the mark of the release it renders.
+func releaseMarkOf(t *testing.T, e *robotclustertest.Env) string {
+	t.Helper()
+	for _, snap := range e.Cloud.Snapshots {
+		if snap.Labels[controlplane.KeyRole] == string(controlplane.RoleImage) {
+			require.NotEmpty(t, snap.Labels[controlplane.KeyImageRelease], "the install labels the cluster image with its release")
+			return snap.Labels[controlplane.KeyImageRelease]
+		}
+	}
+	require.Fail(t, "the cluster has no cluster image")
+	return ""
+}
+
+func TestValidate_NamesTheRollOfARunnerClusterWhoseEveryNodeTheUpdateReplacesByTheReleaseOfEachImageItBootsFrom(t *testing.T) {
+	const earlierImage = "an-earlier-release"
+	startsEarlier := func(node string) string {
+		return "; the replaced node " + node + " starts from an image of an earlier release, so whether the upgrade reboots it is unknown"
+	}
+	cases := []struct {
+		name        string
+		nodeImage   string
+		workerImage string
+		want        func(node, worker string) []contract.Finding
+	}{
+		{"ImagesOfTheReleaseStartEveryNodeOnItSoNoRollIsNamed", "", "", func(string, string) []contract.Finding { return nil }},
+		{"AClusterImageOfAnEarlierReleaseRollsTheReplacedControlPlaneNodeWithItsRebootUnknown", earlierImage, "", func(node, _ string) []contract.Finding {
+			return []contract.Finding{{Kind: contract.FindingPlan, Text: "the Update gives 1 of the cluster's 2 nodes the release's machine configuration, one node at a time, zone by zone in the order fsn1 and each zone's control-plane nodes first: " +
+				node + startsEarlier(node)}}
+		}},
+		{"AWorkerImageOfAnEarlierReleaseRollsTheReplacedCloudWorkerWithItsRebootUnknown", "", earlierImage, func(_, worker string) []contract.Finding {
+			return []contract.Finding{{Kind: contract.FindingPlan, Text: "the Update gives 1 of the cluster's 2 nodes the release's machine configuration, one node at a time, zone by zone in the order fsn1 and each zone's control-plane nodes first: " +
+				worker + startsEarlier(worker)}}
+		}},
+		{"ImagesOfAnEarlierReleaseRollBothReplacedNodesWithTheirRebootsUnknown", earlierImage, earlierImage, func(node, worker string) []contract.Finding {
+			return []contract.Finding{{Kind: contract.FindingPlan, Text: "the Update gives 2 of the cluster's 2 nodes the release's machine configuration, one node at a time, zone by zone in the order fsn1 and each zone's control-plane nodes first: " +
+				node + ", " + worker + "; the replaced nodes " + node + ", " + worker + " start from an image of an earlier release, so whether the upgrade reboots them is unknown"}}
+		}},
+		{"AWorkerImageNamingNoReleaseAsAnInstallBuildsItLeavesTheRollUnknown", "", "-", func(string, string) []contract.Finding {
+			return []contract.Finding{{Kind: contract.FindingPlan, Text: "which nodes the Update gives the release's machine configuration is unknown, since the worker image a replaced Cloud worker boots from names no release it was built from"}}
+		}},
+		{"AClusterImageNamingNoReleaseLeavesTheRollUnknown", "-", "", func(string, string) []contract.Finding {
+			return []contract.Finding{{Kind: contract.FindingPlan, Text: "which nodes the Update gives the release's machine configuration is unknown, since the cluster keeps no one image labelled with the release it was built from, and a replaced control-plane node boots from that image"}}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e, _ := settledGateway(t, asRunnerCluster)
+			node := e.ByRole(controlplane.RoleNode)
+			workers := e.ByRole(controlplane.RoleCloudWorker)
+			require.Len(t, node, 1, "the one control-plane node")
+			require.Len(t, workers, 1, "the Cloud pool's one worker")
+			require.Equal(t, []string{"fsn1", "fsn1"}, []string{node[0].Location, workers[0].Location}, "the nodes' zone")
+			replace := []string{robotcluster.Located(robotcluster.ResourceNode, node[0].Location), robotcluster.MemberName(workers[0].Labels[pools.KeyMember])}
+			e.Earlier, e.EarlierTalos = map[string]string{}, map[string]string{}
+			for _, s := range append(node, workers...) {
+				e.Earlier[s.Name], e.EarlierTalos[s.Name] = earlierRelease, earlierTalos
+			}
+			release := releaseMarkOf(t, e)
+			switch tc.nodeImage {
+			case "":
+			case "-":
+				labelImage(t, e, controlplane.RoleImage, "")
+			default:
+				labelImage(t, e, controlplane.RoleImage, tc.nodeImage)
+			}
+			switch tc.workerImage {
+			case "":
+				labelImage(t, e, controlplane.RoleWorkerImage, release)
+			case "-":
+			default:
+				labelImage(t, e, controlplane.RoleWorkerImage, tc.workerImage)
+			}
+			e.Now = e.Now.Add(time.Minute)
+			e.ReportNodes()
+
+			resp, findings := clusterFindings(t, e, runnerClusterManifest, runnerClusterType, replace...)
+
+			assert.ElementsMatch(t, replace, resp.Replaces, "the validate names every node the Update replaces")
+			assert.Equal(t, tc.want(node[0].Name, workers[0].Name), findings)
+		})
+	}
+}
+
+func TestValidate_AnswersAnErrorNamingTheFailedReadNeverAnEmptyPlanWhenTheNodesReleasesCannotBeRead(t *testing.T) {
+	t.Parallel()
+	e, _ := settledGateway(t, asRunnerCluster)
+	e.Config.NodeReports = func(context.Context, contract.Desired, string) ([]observe.NodeReport, error) {
+		return nil, errors.New("the platform answered 502 to the node reports")
+	}
+	e.Cluster = robotcluster.New(e.Config)
+
+	status, resp := e.Validate(runnerClusterManifest)
+
+	observed := resp.Resources[runnerClusterType].Observe
+	require.NotNil(t, observed, "the validate observes the cluster: %d %s%s", status, resp.Error, resp.StatusDetail)
+	assert.Contains(t, observed.Error, "the platform answered 502 to the node reports", "the observe names the failed read")
+	assert.Empty(t, observed.Findings, "no plan is answered beside the failed read")
 }

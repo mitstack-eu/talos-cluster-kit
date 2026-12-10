@@ -1,15 +1,13 @@
 package robotcluster_test
 
-// A cluster needs its operator's id, boundary and worker install, names to replace only the nodes and Cloud workers a
-// request names that the cluster runs, refuses a control-plane size its block declares no servers for or the running
-// cluster was not subscribed with, rolls out the runner services its operator's Config asks for with each scale set's
-// maximum from its servers' room, and the signature policy of the signer list a request names, and builds its gateway
-// forwarding the ports its operator's Config names.
+// A cluster takes its operator's Config, and its dry run names and refuses what its upgrade replaces and refuses.
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"net/http"
 	"os"
 	"regexp"
 	"slices"
@@ -107,6 +105,179 @@ func TestPlanReplacements_NamesOnlyTheNodesAndCloudWorkersTheRequestNamesThatThe
 	names, err = k.PlanReplacements(ctx, d)
 	require.NoError(t, err)
 	assert.Empty(t, names, "a request without a Hetzner token names nothing, since the upgrade refuses it before it reads the cluster")
+}
+
+// dedicatedServerManifest declares a gateway and a node in each location, so a validate may name any of them.
+const dedicatedServerManifest = "robotclustertest/testdata/dedicated-server-manifest.yaml"
+
+// gatewayIDs is the id of the gateway in each location the cluster runs one in.
+func gatewayIDs(e *robotclustertest.Env) map[string]int64 {
+	ids := map[string]int64{}
+	for _, gw := range e.ByRole(controlplane.RoleGateway) {
+		ids[gw.Location] = gw.ID
+	}
+	return ids
+}
+
+// replacedSince names each gateway whose id differs from the one built held in its location.
+func replacedSince(e *robotclustertest.Env, built map[string]int64) []string {
+	after := gatewayIDs(e)
+	var replaced []string
+	for _, loc := range controlplane.Locations {
+		if after[loc] != built[loc] {
+			replaced = append(replaced, loc)
+		}
+	}
+	return gatewayNames(replaced)
+}
+
+// gatewayNames is the resource name of the gateway in each of locations.
+func gatewayNames(locations []string) []string {
+	var names []string
+	for _, loc := range locations {
+		names = append(names, robotcluster.Located(robotcluster.ResourceGateway, loc))
+	}
+	return names
+}
+
+// withEgressPorts stands in for a release whose gateway list differs from the one the cluster's gateways were built
+// from, since the egress ports a Config names change the list's mark.
+func withEgressPorts(e *robotclustertest.Env) {
+	e.Config.GatewayEgressPorts = []int{80, 443}
+	e.Cluster = robotcluster.New(e.Config)
+}
+
+func TestPlanReplacements_NamesNoGatewayWhileEachServesTheReleasesListAndEachTheUpgradeReplacesOnceTheListDiffers(t *testing.T) {
+	t.Parallel()
+	e := standingCluster(t)
+	built := gatewayIDs(e)
+	require.Len(t, built, len(controlplane.Locations), "a gateway in each location")
+
+	current, err := e.Cluster.PlanReplacements(context.Background(), e.Desired())
+	require.NoError(t, err, "the plan while every gateway serves the release's list")
+	withEgressPorts(e)
+	planned, err := e.Cluster.PlanReplacements(context.Background(), e.Desired())
+	require.NoError(t, err, "the plan once the release's list differs")
+	obs, err := e.Upgrade()
+	require.NoError(t, err, "the upgrade: %s", obs.StatusDetail)
+
+	assert.Empty(t, current, "no gateway is planned while each serves the release's list")
+	assert.Equal(t, gatewayNames(controlplane.Locations), planned, "the plan names each gateway built from the earlier list")
+	assert.Equal(t, replacedSince(e, built), planned, "the gateways the upgrade deleted and created again, which the plan named")
+}
+
+func TestPlanReplacements_NamesOnlyTheGatewaysAnUpgradeStoppedPartWayHasYetToReplace(t *testing.T) {
+	t.Parallel()
+	e := standingCluster(t)
+	built := gatewayIDs(e)
+	first := controlplane.Locations[0]
+	withEgressPorts(e)
+	_, err := e.UpgradeUntil("the gateway in "+first+" replaced", func() bool {
+		id, runs := gatewayIDs(e)[first]
+		return runs && id != built[first]
+	})
+	require.NoError(t, err, "the upgrade until the gateway in %s is replaced", first)
+	require.Equal(t, built[controlplane.Locations[1]], gatewayIDs(e)[controlplane.Locations[1]], "the upgrade stopped before the next gateway")
+
+	planned, err := e.Cluster.PlanReplacements(context.Background(), e.Desired())
+
+	require.NoError(t, err, "the plan of the Update again")
+	assert.Equal(t, gatewayNames(controlplane.Locations[1:]), planned, "the gateways still built from the earlier list")
+}
+
+func TestPlanReplacements_NamesTheGatewaysTheUpgradeReplacesOfAClusterThatLostEveryControlPlaneNode(t *testing.T) {
+	t.Parallel()
+	e := standingCluster(t)
+	ctx := context.Background()
+	for _, node := range e.ByRole(controlplane.RoleNode) {
+		require.NoError(t, e.Cloud.DeleteServer(ctx, node.ID), "the node in %s, lost outside mitstack", node.Location)
+	}
+	built := gatewayIDs(e)
+	withEgressPorts(e)
+
+	planned, err := e.Cluster.PlanReplacements(ctx, e.Desired())
+	obs, upgradeErr := e.Upgrade()
+
+	require.NoError(t, err, "the plan of a cluster with no control-plane node")
+	require.NoError(t, upgradeErr, "the upgrade: %s", obs.StatusDetail)
+	assert.Equal(t, replacedSince(e, built), planned, "the gateways the upgrade deleted and created again, which the plan named")
+}
+
+func TestValidate_ReplacesTheGatewayOfARunnerClusterBuiltFromAnEarlierList(t *testing.T) {
+	t.Parallel()
+	e, _ := settledGateway(t, asRunnerCluster)
+	withEgressPorts(e)
+
+	status, resp := e.Validate(runnerClusterManifest)
+
+	require.Equal(t, http.StatusOK, status, "the validate: %s%s", resp.Error, resp.StatusDetail)
+	assert.Equal(t, gatewayNames(controlplane.Locations[:1]), resp.Replaces, "the runner cluster's one gateway")
+}
+
+func TestPlanReplacements_RefusesAClusterOnOneSharedGatewayAsItsUpgradeDoes(t *testing.T) {
+	t.Parallel()
+	e := standingCluster(t)
+	ctx := context.Background()
+	for _, gw := range e.ByRole(controlplane.RoleGateway) {
+		if gw.Location != controlplane.GatewayLocation {
+			require.NoError(t, e.Cloud.DeleteServer(ctx, gw.ID), "the gateway in %s, which a cluster built on one gateway lacks", gw.Location)
+			continue
+		}
+		labels := maps.Clone(gw.Labels)
+		delete(labels, controlplane.KeyGatewayList)
+		require.NoError(t, e.Cloud.SetServerLabels(ctx, gw.ID, labels), "the shared gateway as an earlier release labelled it")
+	}
+
+	planned, err := e.Cluster.PlanReplacements(ctx, e.Desired())
+	upgradeErr := e.Ensure()
+
+	refused := refusedAs(t, err, "gateway-predates-zones")
+	assert.Nil(t, planned)
+	upgradeRefused := refusedAs(t, upgradeErr, "gateway-predates-zones")
+	assert.Equal(t, upgradeRefused.Detail, refused.Detail, "the plan names the refusal the upgrade meets")
+}
+
+func TestPlanReplacements_RefusesAsTheUpgradeDoesWhileTheNewestNodeReportListsNoImageAReplacementGatewayKeeps(t *testing.T) {
+	t.Parallel()
+	e := standingCluster(t)
+	withEgressPorts(e)
+	report := e.Report()
+	report["images"] = map[string]any{"read": "pods", "exitStatus": 1, "stderr": "pods is forbidden"}
+	e.Now = e.Now.Add(time.Minute)
+	e.SendReport(report)
+
+	planned, err := e.Cluster.PlanReplacements(context.Background(), e.Desired())
+	_, upgradeErr := e.Upgrade()
+
+	refused := refusedAs(t, err, controlplane.ClassGatewayImagesUnread)
+	assert.Nil(t, planned)
+	upgradeRefused := refusedAs(t, upgradeErr, controlplane.ClassGatewayImagesUnread)
+	assert.Equal(t, upgradeRefused.Detail, refused.Detail, "the plan names the refusal the upgrade meets")
+}
+
+func TestPlanReplacements_AnswersAnErrorNeverAnEmptyPlanWhenTheClustersServersCannotBeRead(t *testing.T) {
+	t.Parallel()
+	e, _ := settledGateway(t)
+	withEgressPorts(e)
+	e.Cloud.FailNext = errors.New("hetzner answered 503 to the server list")
+
+	planned, err := e.Cluster.PlanReplacements(context.Background(), e.Desired())
+
+	require.Error(t, err, "the plan of a cluster whose servers cannot be read")
+	assert.ErrorContains(t, err, "hetzner answered 503 to the server list")
+	assert.Nil(t, planned)
+}
+
+func TestValidate_ReplacesEachGatewayBuiltFromAnEarlierListThroughBlockKitsHandler(t *testing.T) {
+	t.Parallel()
+	e := standingCluster(t)
+	withEgressPorts(e)
+
+	status, resp := e.Validate(dedicatedServerManifest)
+
+	require.Equal(t, http.StatusOK, status, "the validate: %s%s", resp.Error, resp.StatusDetail)
+	assert.Equal(t, gatewayNames(controlplane.Locations), resp.Replaces, "the gateways the validate names")
+	assert.True(t, resp.PlannedReplacements, "the validate says the block planned its replacements")
 }
 
 func sizeRequest(params map[string]string) contract.Desired {

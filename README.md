@@ -8237,6 +8237,72 @@ any other size, as the upgrade itself would. It takes that network, and the
 nodes and Cloud workers it names, from `Plane.Read`, so the plan shares the
 five lists the validate makes.
 
+The next paragraphs say what a validate shows before an Update, the upgrade a
+person starts to move the cluster to a new release of this kit, as
+[How an Update reaches each node's configuration](#how-an-update-reaches-each-nodes-configuration)
+describes.
+
+The plan also names each
+[gateway](#how-the-gateways-are-kept), the Cloud server through which a
+location's nodes pull their images, that the upgrade replaces without being
+asked. A gateway mirrors the container images the cluster runs. The release
+pins that list of images, each at a fixed version, and a gateway is built
+from it and never changes after its first boot. A release with another list
+therefore replaces it, as
+[the section on the gateways](#how-the-gateways-are-kept) describes. The plan
+names each gateway built from an earlier list by its resource name, which ends
+in the Hetzner location it stands in, such as `gateway-fsn1` for Falkenstein.
+It compares the gateways the same way the upgrade does, so both name the same
+gateways. After an upgrade that stopped part way, the plan names only the
+gateways still built from the earlier list.
+
+The [node report](#what-the-node-report-carries) is what the cluster sends
+mitstack about each node and the images it runs. The plan also refuses
+wherever the upgrade refuses before it replaces a gateway. A cluster built
+before each location had its own gateway gets `gateway-predates-zones`. A
+cluster gets `gateway-images-unread` while its newest node report lists no
+image. A new gateway must also mirror the images the nodes already run, which
+it reads from that report, so the upgrade replaces no gateway until a report
+lists them. A failed read answers an error, never an empty plan.
+
+The validate also names how the Update rolls the release's machine
+configuration out to the nodes. That roll is the work of the rollout Job,
+which [the section on the rollout Job](#how-the-rollout-job-gives-each-node-the-release)
+describes. The validate's reading of the cluster resource, the same result an
+observe returns, carries it as a plan finding, a line of the plan that changes
+no resource. The finding names how many nodes change and which ones, in the
+Job's order: [zone](#how-each-node-is-labelled-with-its-zone) by zone, each
+zone's control-plane nodes first, one node at a time. It also names each node
+whose Talos upgrade reboots it. A Talos upgrade writes a new operating system
+image to the node's disk and boots into it, so the node restarts. A node that
+already runs the pinned Talos release takes the new machine configuration
+without a reboot. A release that changes no node gets no finding.
+
+A node the request replaces boots from an image, so whether the Job rolls it
+depends on the release that image was built from. A control-plane node boots
+from the cluster image, which the cluster built when it was first installed
+and keeps. A Cloud worker boots from the worker image, which the install also
+builds, and which only an autoscaled pool builds again, after the roll. Each
+replacement runs before the roll.
+
+- When the image's release label names this release, the replaced node starts
+  on the release and leaves the roll.
+- When the label names an earlier release, the Job rolls the replaced node
+  after it starts. The finding counts it in its zone and says that whether the
+  upgrade reboots it is unknown, since the image's Talos release is not read.
+- When the image carries no release label, the finding says the roll is
+  unknown. An install labels the cluster image with its release, but it labels
+  the worker image only with its configuration, so replacing a Cloud worker
+  leaves the roll unknown.
+
+An Update that replaces every node from images of the release gets no finding.
+
+When the node report cannot tell which nodes are behind the release, the
+finding says the roll is unknown and why. When the upgrade would refuse the
+roll, as for a node on another Kubernetes or Talos minor release, the
+validate fails with a blocker, a finding that stops the Update, naming the
+refusal's class and detail.
+
 When the next subscribe would be refused, the cluster's observe opens with
 that refusal, as `the next subscribe refuses with` and the class and detail.
 It then names any drift it also reads, such as a load balancer still targeting

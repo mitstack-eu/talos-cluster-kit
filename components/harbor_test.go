@@ -80,12 +80,13 @@ func TestHarbor_ASetWithTheSwitchOffRendersNoHarborObject(t *testing.T) {
 }
 
 // Switched on: three copies of each part and of the database, at most one apart per location, so a drain in one
-// location leaves Harbor serving.
+// location leaves Harbor serving and scanning.
 func TestHarbor_TheSwitchOnRunsThreeCopiesOfEachPartSpreadOverTheLocations(t *testing.T) {
 	docs := harborDocs(t, harborInputs())
 
-	for _, part := range []string{"harbor-core", "harbor-portal", "harbor-registry", "harbor-jobservice"} {
-		deployment := testutil.Named(t, docs, "Deployment", part)
+	for part, kind := range map[string]string{"harbor-core": "Deployment", "harbor-portal": "Deployment", "harbor-registry": "Deployment",
+		"harbor-jobservice": "Deployment", "harbor-trivy": "StatefulSet"} {
+		deployment := testutil.Named(t, docs, kind, part)
 		assert.EqualValues(t, 3, testutil.Field(t, deployment, "spec", "replicas"), part)
 		spread := testutil.Field(t, deployment, "spec", "template", "spec", "topologySpreadConstraints", "0")
 		assert.Equal(t, "topology.kubernetes.io/zone", testutil.Field(t, spread, "topologyKey"), "%s spreads over the locations", part)
@@ -112,7 +113,7 @@ func TestHarbor_ServesItsPinnedVersionAtTheHostThroughTheIngressOnACertManagerCe
 			}
 		}
 	}
-	require.Len(t, images, 6, "core, portal, jobservice, the registry and its controller, and Redis")
+	require.Len(t, images, 7, "core, portal, jobservice, the registry and its controller, Redis, and the scanner")
 	for _, image := range images {
 		assert.Regexp(t, `^docker\.io/goharbor/[a-z-]+:v2\.15\.4@sha256:[0-9a-f]{64}$`, image)
 	}
@@ -148,6 +149,72 @@ func TestHarbor_EverySecretHarborReadsIsMadeInTheClusterSoTheRenderHoldsNoValue(
 	assert.ElementsMatch(t, []string{"harbor-admin", "harbor-secret-key", "harbor-core-secret", "harbor-xsrf", "harbor-jobservice-secret",
 		"harbor-registry-http", "harbor-registry-credentials"}, made)
 	assert.Equal(t, "harbor-token", testutil.Field(t, testutil.Named(t, docs, "Certificate", "harbor-token"), "spec", "secretName"))
+}
+
+// Harbor's own scanner, Trivy, which core registers as its default scanner at each start, reads its Redis address and its
+// empty GitHub token from its environment, since the chart keeps them in a Secret the cluster repository cannot hold.
+func TestHarbor_RunsTheTrivyScannerItShipsAsTheDefaultScannerReadingItsSettingsFromNoSecret(t *testing.T) {
+	docs := harborDocs(t, harborInputs())
+
+	core := testutil.Field(t, testutil.Named(t, docs, "ConfigMap", "harbor-core"), "data").(map[string]any)
+	service := testutil.Named(t, docs, "Service", "harbor-trivy")
+	scanner := testutil.Named(t, docs, "StatefulSet", "harbor-trivy")
+	env := testutil.ContainerEnv(t, testutil.Field(t, scanner, "spec", "template", "spec", "containers", "0"))
+	assert.Equal(t, []any{"true", "http://harbor-trivy:8080"}, []any{core["WITH_TRIVY"], core["TRIVY_ADAPTER_URL"]}, "the scanner core registers")
+	assert.EqualValues(t, 8080, testutil.Field(t, service, "spec", "ports", "0", "port"))
+	assert.Equal(t, testutil.Field(t, scanner, "spec", "selector", "matchLabels"), testutil.Field(t, service, "spec", "selector"))
+	for _, name := range []string{"SCANNER_REDIS_URL", "SCANNER_STORE_REDIS_URL", "SCANNER_JOB_QUEUE_REDIS_URL"} {
+		assert.Equal(t, "redis://harbor-redis:6379/5?idle_timeout_seconds=30", env[name], name)
+	}
+	assert.Empty(t, env["SCANNER_TRIVY_GITHUB_TOKEN"], "the scanner downloads its databases with no GitHub token")
+}
+
+// The scanner reaches the registries the chart names for its vulnerability databases, and the host ghcr.io sends a
+// layer's download to, on 443 alone, and scans offline, since it reaches nothing else.
+func TestHarbor_TheScannerReachesOnlyTheHostsItsDatabasesDownloadFromAndScansOffline(t *testing.T) {
+	docs := harborDocs(t, harborInputs())
+	env := testutil.ContainerEnv(t, testutil.Field(t, testutil.Named(t, docs, "StatefulSet", "harbor-trivy"), "spec", "template", "spec", "containers", "0"))
+	want := []string{"egress to pkg-containers.githubusercontent.com on 443/TCP"}
+	for _, repository := range strings.Split(env["SCANNER_TRIVY_DB_REPOSITORY"]+","+env["SCANNER_TRIVY_JAVA_DB_REPOSITORY"], ",") {
+		host, _, _ := strings.Cut(repository, "/")
+		want = append(want, "egress to "+host+" on 443/TCP")
+	}
+	pods := map[string]testutil.CiliumEndpoint{"the scanner": testutil.Endpoint(components.HarborNamespace, nil, map[string]string{"component": "trivy"})}
+
+	var reached []string
+	for _, grant := range testutil.Grants(t, testutil.Named(t, docs, "CiliumClusterwideNetworkPolicy", "mitstack-harbor-flows"), pods, "the scanner") {
+		if strings.HasPrefix(grant, "egress to ") && !strings.HasPrefix(grant, "egress to entity ") {
+			reached = append(reached, grant)
+		}
+	}
+
+	assert.ElementsMatch(t, slices.Compact(slices.Sorted(slices.Values(want))), reached, "the hosts outside the cluster the scanner reaches")
+	assert.Equal(t, "true", env["SCANNER_TRIVY_OFFLINE_SCAN"], "the scanner asks no other host about a package")
+}
+
+// A chart the kit cannot serve the scanner from fails the render, rather than a pod that waits on a missing Secret or a
+// rule naming a host no download comes from.
+func TestHarbor_TheRenderRefusesAChartItCannotServeTheScannerFrom(t *testing.T) {
+	databases := "mirror.gcr.io/aquasec/trivy-db,ghcr.io/aquasecurity/trivy-db"
+	logLevel := "            - name: \"SCANNER_LOG_LEVEL\"\n              value: \"info\"\n"
+	pod := components.HarborChart + "---\napiVersion: v1\nkind: Pod\nmetadata: {name: other}\nspec:\n  volumes:\n  - name: settings\n"
+	for _, tc := range []struct{ name, chart, refusal string }{
+		{"another object reads the scanner's Secret", pod + "    secret: {secretName: harbor-trivy}\n", "still reads the Secret harbor-trivy"},
+		{"another object projects the scanner's Secret", pod + "    projected:\n      sources:\n      - secret: {name: harbor-trivy}\n",
+			"still reads the Secret harbor-trivy"},
+		{"a scanner setting with no name", strings.Replace(components.HarborChart, logLevel, "            - value: \"info\"\n", 1), "with no name"},
+		{"a database registry named with its scheme", strings.Replace(components.HarborChart, databases, "https://"+databases, 1), `"https:" is no DNS name`},
+		{"a database list ending in a comma", strings.Replace(components.HarborChart, databases, databases+",", 1), `"" is no DNS name`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Contains(t, components.HarborChart, databases, "the chart's database registries")
+			require.Contains(t, components.HarborChart, logLevel, "the scanner's log level setting")
+
+			_, _, err := components.HarborScanner(tc.chart)
+
+			assert.ErrorContains(t, err, tc.refusal)
+		})
+	}
 }
 
 // The storage lease nearing its end: a run every six hours writes a key leased for fourteen, so Harbor writes with the
@@ -381,6 +448,7 @@ func TestHarbor_CopiesThePullSecretIntoEachNamespaceLabelledToPullFromHarborAndG
 type harborProject struct {
 	name         string
 	public       bool
+	autoScan     bool
 	repositories int
 }
 
@@ -414,6 +482,8 @@ type fakeHarbor struct {
 	refuseRobots bool
 	revoked      bool
 	openBaoCalls int
+	// updated names each project an update request wrote, in order.
+	updated []string
 }
 
 func newFakeHarbor() *fakeHarbor {
@@ -472,12 +542,26 @@ func (h *fakeHarbor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusConflict)
 			return
 		}
-		h.projects[len(h.projects)+1] = &harborProject{name: p.Name, public: p.Metadata["public"] == "true"}
+		h.projects[len(h.projects)+1] = &harborProject{name: p.Name, public: p.Metadata["public"] == "true", autoScan: p.Metadata["auto_scan"] == "true"}
 		w.WriteHeader(http.StatusCreated)
-	case strings.HasPrefix(route, "PUT /api/v2.0/projects/") && h.projects[id] != nil:
+	case strings.HasPrefix(route, "GET /api/v2.0/projects/") && h.project(r) != nil:
+		p := h.project(r)
+		metadata := map[string]string{"public": strconv.FormatBool(p.public)}
+		if p.autoScan {
+			metadata["auto_scan"] = "true"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"name": p.name, "metadata": metadata})
+	case strings.HasPrefix(route, "PUT /api/v2.0/projects/") && h.project(r) != nil:
+		// Harbor keeps each metadata key an update leaves out.
 		var p struct{ Metadata map[string]string }
 		_ = json.Unmarshal(body, &p)
-		h.projects[id].public = p.Metadata["public"] == "true"
+		h.updated = append(h.updated, h.project(r).name)
+		if public, ok := p.Metadata["public"]; ok {
+			h.project(r).public = public == "true"
+		}
+		if autoScan, ok := p.Metadata["auto_scan"]; ok {
+			h.project(r).autoScan = autoScan == "true"
+		}
 	case strings.HasPrefix(route, "DELETE /api/v2.0/projects/") && r.Header.Get("X-Is-Resource-Name") == "true":
 		w.WriteHeader(h.deleteProject(path.Base(r.URL.Path)))
 	case route == "GET /api/v2.0/robots" && h.refuseRobots:
@@ -538,6 +622,21 @@ func (h *fakeHarbor) openBao(w http.ResponseWriter, r *http.Request, body []byte
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
+}
+
+// project is the project the request's path names, by its name when the request says so and else by its id.
+func (h *fakeHarbor) project(r *http.Request) *harborProject {
+	ref := path.Base(r.URL.Path)
+	if r.Header.Get("X-Is-Resource-Name") != "true" {
+		id, _ := strconv.Atoi(ref)
+		return h.projects[id]
+	}
+	for _, p := range h.projects {
+		if p.name == ref {
+			return p
+		}
+	}
+	return nil
 }
 
 // projectStatus is 0 when a project of that name exists, and 404 otherwise.
@@ -1040,6 +1139,34 @@ func TestHarbor_TheEngineAccountJobCreatesEachListedProjectAndWritesOpenBaoAnAcc
 	assert.Equal(t, map[string]string{"url": run.api, "username": harbor.robots[0].Name, "password": harbor.robots[0].secret}, harbor.engineConfig)
 	assert.True(t, harbor.revoked, "the Job revoked its OpenBao token")
 	assert.NotContains(t, run.out, harbor.robots[0].secret, "the Job logged the account's secret")
+}
+
+// Each listed project, whether this run creates it or an earlier one did, has Harbor scan each image pushed to it, and an
+// unlisted project is left as it is.
+func TestHarbor_TheEngineAccountJobHasEachListedProjectScanEachImagePushedToIt(t *testing.T) {
+	harbor := newFakeHarbor()
+	harbor.projects[1], harbor.projects[2] = &harborProject{name: "shop"}, &harborProject{name: "unlisted"}
+
+	run := runHarborJob(t, components.HarborEngineJob, harbor, harborRobot{})
+
+	require.NoError(t, run.err, run.out)
+	scanning := map[string]bool{}
+	for _, p := range harbor.projects {
+		scanning[p.name] = p.autoScan
+		assert.False(t, p.public, "project %s is private", p.name)
+	}
+	assert.Equal(t, map[string]bool{"shop": true, "tools": true, "unlisted": false}, scanning, "whether each project scans on push")
+}
+
+// A listed project that already scans each image pushed to it gets no update, so an hourly run writes nothing to it.
+func TestHarbor_TheEngineAccountJobLeavesAListedProjectAlreadyScanningOnPushUnwritten(t *testing.T) {
+	harbor := newFakeHarbor()
+	harbor.projects[1], harbor.projects[2] = &harborProject{name: "shop", autoScan: true}, &harborProject{name: "tools"}
+
+	run := runHarborJob(t, components.HarborEngineJob, harbor, harborRobot{})
+
+	require.NoError(t, run.err, run.out)
+	assert.Equal(t, []string{"tools"}, harbor.updated, "the projects the run updated")
 }
 
 func TestHarbor_TheEngineAccountJobKeepsACurrentAccountReplacesAStaleOneAndDeletesANewOneOpenBaoRefuses(t *testing.T) {

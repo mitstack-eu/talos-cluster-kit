@@ -264,6 +264,10 @@ func (s Set) Harbor(in *HarborInputs, subscription, toolsImage, platformURL stri
 	if err != nil {
 		return nil, err
 	}
+	served, err := servedHarborChart()
+	if err != nil {
+		return nil, err
+	}
 	sum := sha256.Sum256([]byte(subscription))
 	pullHour := binary.BigEndian.Uint16(sum[2:4]) % 12
 	data := map[string]any{
@@ -284,7 +288,8 @@ func (s Set) Harbor(in *HarborInputs, subscription, toolsImage, platformURL stri
 		"TokenSecret":   ReportTokenSecret,
 		"BurstLabel":    BurstLabel,
 		"Passwords":     harborPasswords,
-		"Parts":         []string{"core", "jobservice", "portal", "registry"},
+		"Parts":         []string{"core", "jobservice", "portal", "registry", "trivy"},
+		"ScannerHosts":  served.scannerHosts,
 		"API":           harborAPI,
 		"PullSecret":    HarborPullSecret,
 		"PullLabel":     HarborPullLabel,
@@ -332,7 +337,7 @@ func (s Set) Harbor(in *HarborInputs, subscription, toolsImage, platformURL stri
 		"kit-placeholder-region", in.Region,
 		"kit-placeholder-bucket", in.Bucket,
 		"kit-placeholder-subscription", subscription,
-	).Replace(string(harborChart))
+	).Replace(served.chart)
 	return []Manifest{{Name: HarborName, Path: "components/harbor/harbor.yaml", Bytes: append(setup, "\n---\n"+chart...)}}, nil
 }
 

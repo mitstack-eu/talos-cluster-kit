@@ -261,6 +261,18 @@ specs:
     - matchName: {{ .EndpointHost }}
     toPorts:
     - ports: [{port: "443", protocol: TCP}]
+- description: "Harbor's scanner downloads its vulnerability databases from the registries that publish them on 443."
+  endpointSelector:
+    matchLabels:
+      k8s:io.kubernetes.pod.namespace: {{ .Namespace }}
+      k8s:component: trivy
+  egress:
+  - toFQDNs:
+{{- range .ScannerHosts }}
+    - matchName: {{ . }}
+{{- end }}
+    toPorts:
+    - ports: [{port: "443", protocol: TCP}]
 - description: "The Harbor check pushes and pulls through Harbor's address on 443, as a node does."
   endpointSelector:
     matchLabels:

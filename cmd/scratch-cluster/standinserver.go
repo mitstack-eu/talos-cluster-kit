@@ -4,16 +4,20 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -76,6 +80,14 @@ func ensureStandIn(ctx context.Context, in inputs) (string, error) {
 			return "", err
 		}
 	}
+	cache := certificateCacheDir(host)
+	seeded, err := seedCertificate(ctx, ssh, remote, cache, time.Now())
+	if err != nil {
+		return "", fmt.Errorf("copying the certificate kept for %s onto the stand-in: %w", host, err)
+	}
+	if seeded {
+		say("the stand-in serves the certificate this workstation keeps for %s", host)
+	}
 	shown, err := output(ctx, "", "ssh", append(ssh, remote, "journalctl -n 1 --show-cursor -o cat --no-pager")...)
 	if err != nil {
 		return "", err
@@ -94,6 +106,9 @@ func ensureStandIn(ctx context.Context, in inputs) (string, error) {
 	if err := awaitStandIn(ctx, ssh, remote, cursor); err != nil {
 		return "", err
 	}
+	if err := cacheCertificate(ctx, ssh, remote, cache); err != nil {
+		return "", fmt.Errorf("keeping the stand-in's certificate on this workstation: %w", err)
+	}
 	origin := "https://" + host
 	resp, err := (&http.Client{Timeout: 30 * time.Second}).Get(origin + "/")
 	if err != nil {
@@ -102,6 +117,69 @@ func ensureStandIn(ctx context.Context, in inputs) (string, error) {
 	resp.Body.Close()
 	say("the stand-in serves at %s under a certificate the system trusts", origin)
 	return origin, nil
+}
+
+// certificateCacheDir keeps host's certificate outside every label's state, so a teardown leaves it for the next
+// server Hetzner gives that address, since Let's Encrypt issues five certificates for one address a week.
+func certificateCacheDir(host string) string {
+	base, err := os.UserCacheDir()
+	if err != nil {
+		base = os.TempDir()
+	}
+	return filepath.Join(base, "scratch-cluster-certificates", host)
+}
+
+// seedCertificate copies the certificate cached in cache onto the stand-in while it lasts past certificateMargin, and
+// says whether it did.
+func seedCertificate(ctx context.Context, ssh []string, remote, cache string, now time.Time) (bool, error) {
+	cert, err := os.ReadFile(filepath.Join(cache, certificateName))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !certificateLasts(cert, now) {
+		return false, nil
+	}
+	if _, err := output(ctx, "", "ssh", append(slices.Clone(ssh), remote, "install -d -m 700 "+standInState)...); err != nil {
+		return false, err
+	}
+	if _, err := output(ctx, "", "scp", append(slices.Clone(ssh), filepath.Join(cache, certificateName),
+		filepath.Join(cache, certificateKeyName), remote+":"+standInState+"/")...); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// cacheCertificate replaces cache with the certificate and key the stand-in serves, once they pair, readable by the
+// user alone.
+func cacheCertificate(ctx context.Context, ssh []string, remote, cache string) error {
+	if err := os.MkdirAll(filepath.Dir(cache), 0o700); err != nil {
+		return err
+	}
+	fetched, err := os.MkdirTemp(filepath.Dir(cache), ".fetching-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(fetched)
+	if _, err := output(ctx, "", "scp", append(slices.Clone(ssh), remote+":"+path.Join(standInState, certificateName),
+		remote+":"+path.Join(standInState, certificateKeyName), fetched+"/")...); err != nil {
+		return err
+	}
+	cert, key := filepath.Join(fetched, certificateName), filepath.Join(fetched, certificateKeyName)
+	for _, file := range []string{cert, key} {
+		if err := os.Chmod(file, 0o600); err != nil {
+			return err
+		}
+	}
+	if _, err := tls.LoadX509KeyPair(cert, key); err != nil {
+		return fmt.Errorf("the stand-in's certificate and key do not pair: %w", err)
+	}
+	if err := os.RemoveAll(cache); err != nil {
+		return err
+	}
+	return os.Rename(fetched, cache)
 }
 
 func sshOptions(keyFile, knownHosts string) []string {

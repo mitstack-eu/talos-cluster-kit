@@ -4978,6 +4978,7 @@ requirement. Both types are defined in `operator/robotcluster`, `Config` in
 var cluster = robotcluster.New(robotcluster.Config{
 	Block:         "example-cluster-block",
 	Boundary:      "example-cluster-block-boundary",
+	ReadWorker:    readWorker,
 	InstallWorker: installWorker,
 	DeclaredSize:  3,
 	// Harbor runs while the request's input harbor is "true", and nil runs none.
@@ -8639,6 +8640,7 @@ and serves its calls from it:
 var cluster = robotcluster.New(robotcluster.Config{
     Block:         "hcloud-hrobot-talos-cluster",
     Boundary:      "mitstack-hcloud-hrobot-talos-cluster",
+    ReadWorker:    readWorker,    // the operator's own read of the dedicated server's hardware
     InstallWorker: installWorker, // the operator's own install of the worker image
     DeclaredSize:  3,             // the manifest lists a node and a gateway in each of three locations
 })
@@ -8903,6 +8905,17 @@ var cluster = robotcluster.New(robotcluster.Config{
 })
 ```
 
+An operator that installs its own way supplies two functions of these
+signatures, with `robot` being block-kit's `capabilities/hetzner/robot`:
+
+| Field | Signature | What it does |
+|---|---|---|
+| `ReadWorker` | `func(context.Context, robotcluster.WorkerInstall) (robot.Reading, error)` | Returns the server's firmware, its public card's MAC and its disks in `Hardware`, with its vSwitch's `VLAN` and its `Location` |
+| `InstallWorker` | `func(context.Context, robotcluster.WorkerInstall) error` | Writes the image from the image server `WorkerInstall.ImageServer` names, served on `Port` under the key `Pin` names, onto a server whose card is still `MAC` |
+
+`robotcluster.New` panics on a `Config` that leaves either function out, since
+a cluster without them could never write a dedicated server it is given.
+
 The install runs in four steps. Each starts on a subscribe that reads the step
 before it done, and none waits on a timer:
 
@@ -8915,30 +8928,41 @@ before it done, and none waits on a timer:
 2. The subscribe couples the vSwitch's subnet to the cluster's network. The
    vSwitch is the private Hetzner switch that joins a dedicated server to the
    cluster's Cloud network.
-3. The subscribe commits a Job to the cluster repository. Inside the cluster,
+3. Once the gateway in `fsn1` holds its address on the cluster's network,
+   the subscribe commits a Job to the cluster repository. The gateway comes
+   first because the image server joins the same network and would otherwise
+   take the gateway's address. Inside the cluster,
    the Job renders the worker's configuration from a control-plane node's
    running one, makes a one-time TLS key and orders the image server, a
    short-lived Cloud server that builds the image and serves it over the
    vSwitch to that server alone. The cluster's keys never leave the cluster
    except inside that image.
 4. The write starts on the first subscribe that reads the image server
-   standing. It boots the rescue system again and refuses with
+   standing, which is a Cloud server of the subscription's image-server role
+   whose labels carry the pin of the Job's key. One of that role without a pin
+   is deleted first, since the Job orders none while it stands. It boots the rescue system again and refuses with
    `worker-card-changed` a card other than the one the image was built for.
    The rescue system then writes the image onto the disk whose serial sorts
    first, fetching it with `curl --pinnedpubkey`, so it accepts only the image
    server holding the Job's key. The write deletes the image server either
    way.
 
-The Job orders the image server with the Hetzner connection's token. A
-cluster whose autoscaler runs holds that token already. A cluster without one
-holds it, sealed to its own Sealed Secrets controller, only while its worker
-awaits the write. The first subscribe after the write is recorded takes the
-token and the controller out, together with the Job.
+The Job orders the image server with the Cloud API token of the request's
+Hetzner connection, the same token the autoscaler uses. A cluster whose
+autoscaler runs holds that token already. A cluster without one holds it,
+sealed to its own Sealed Secrets controller, from the first release after the
+request names the server until the write is recorded. The write is recorded as `written` in the
+cluster network's labels, and the first subscribe that reads it there takes
+the token, the controller and the Job out of the cluster repository. While the
+worker is awaited, Argo CD, istiod and the Sealed Secrets controller run on
+the control plane, since the cluster may have no other node for them yet.
 
 A read or a write lost with the operator's process starts again on the next
-subscribe. A lost read reads again, and a lost write orders a new image server
-under a new key. A Job that fails is refused with `worker-image-server-failed`
-and stays in the cluster repository, so its failure stays readable.
+subscribe, which finds the network's labels recording a step begun that no
+running process holds. A lost read reads again, and a lost write orders a new
+image server under a new key. A Job that fails is refused with
+`worker-image-server-failed` and stays in the cluster repository, so its
+failure stays readable. Unsubscribing and subscribing again orders it anew.
 
 Each wait in the install's two scripts proceeds on a signal or on curl's own
 retries, and none runs a `sleep` loop of its own:

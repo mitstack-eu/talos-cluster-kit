@@ -8678,7 +8678,9 @@ location.
 The cluster's own repository is made private, in the GitHub organisation
 `GITHUB_SCRATCH_OWNER` names. Harbor is the one component the command can
 switch on today, with `-harbor`; any other change is judged by Argo CD alone,
-as described below.
+as described below. A change to any other component still reaches the cluster,
+because the cluster is built from the commit you name, with every component
+that commit carries.
 
 The command reads six values from the environment and refuses to start, naming
 each one missing, before it makes anything. It never prints a key's value.

@@ -141,7 +141,7 @@ func (s *fakeStore) answer() map[string]any {
 	return map[string]any{"status": "success", "data": map[string]any{"resultType": "streams", "result": result}}
 }
 
-var metricGrouping = regexp.MustCompile(`^sum by \(([a-z_, ]+)\) `)
+var metricGrouping = regexp.MustCompile(`^sum by \(([a-z0-9_, ]+)\) `)
 
 // counts answers a metric query as Loki does, one series per distinct value of the labels it groups by, over every
 // line the store holds, whatever else the query asks.
@@ -235,7 +235,7 @@ var (
 	queryForm   = regexp.MustCompile(`^\{((?:[a-z0-9_]+=~?` + quoted + `)(?:, [a-z0-9_]+=~?` + quoted + `)*)\}((?: \| [a-z0-9_]+=` + quoted + `)*)(?: \|= (` + quoted + `))?$`)
 	matcher     = regexp.MustCompile(`([a-z0-9_]+)(=~?)(` + quoted + `)`)
 	labelFilter = regexp.MustCompile(` \| ([a-z0-9_]+)=(` + quoted + `)`)
-	countForm   = regexp.MustCompile(`^sum by \(([a-z_, ]+)\) \(count_over_time\((.+) \[([0-9]+ms)\]\)\)$`)
+	countForm   = regexp.MustCompile(`^sum by \(([a-z0-9_, ]+)\) \(count_over_time\((.+) \[([0-9]+ms)\]\)\)$`)
 )
 
 func parseQuery(t *testing.T, query string) parsedQuery {

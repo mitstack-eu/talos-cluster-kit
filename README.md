@@ -8430,10 +8430,11 @@ one itself.
 An operator builds one `Cluster` with `robotcluster.New`, handing it a
 `Config`. `Config` names the block's id, which labels every Cloud resource,
 the boundary that separates the parts of a Cloud server's start-up data, and
-the function that writes the worker's disk image onto the Robot server. That
-function stays with the operator, since its scripts wait with shell `sleep`,
-which `checkpolls` refuses in a line a change adds. `checkpolls` is the CI step
-[the development page](docs/development.md#what-ci-runs) describes. Every other field is a
+the function that writes the worker's disk image onto the Robot server. The
+package `operator/robotcluster/robotworker` holds that function as
+`robotworker.Installer`, which
+[How the kit installs a Robot worker](#how-the-kit-installs-a-robot-worker)
+describes. Every other field is a
 client the cluster calls, such as the clock or the Hetzner Cloud API. A field
 left empty is the client a released operator uses, and a test fills it with a
 fake.
@@ -8889,6 +8890,45 @@ A block's operator, the program built on this module, may set
 no server fails with `missing-robot-server-list`. The setting is off by
 default, and an operator that leaves it off lets the login reach any server
 of the account when the list is absent.
+
+### How the kit installs a Robot worker
+
+`robotworker.Installer`, in `operator/robotcluster/robotworker`, writes the
+worker's Talos image onto the dedicated server. An operator hands it to the
+module as its `InstallWorker`:
+
+```go
+var cluster = robotcluster.New(robotcluster.Config{
+	Block:    "example-cluster-block",
+	Boundary: "example-cluster-block-boundary",
+	InstallWorker: func(ctx context.Context, in robotcluster.WorkerInstall) error {
+		return robotworker.Installer{Robot: in.Robot, Cloud: in.Cloud, Cluster: in.Cluster, From: in.From}.Install(ctx, in.Worker)
+	},
+})
+```
+
+The install boots the server into Hetzner's rescue system, a small Linux that
+Robot starts over the network. A short-lived Cloud server, the image server,
+builds the image and serves it over the cluster's vSwitch to that server
+alone. The rescue system then writes the image onto the disk whose serial sorts
+first. The SSH session to the rescue system carries no secret. The cluster's
+keys reach the disk inside the image, which the rescue system fetches with
+`curl --pinnedpubkey`, so it accepts only the image server holding the key
+the install generated for this run.
+
+Each wait in the install's two scripts proceeds on a signal or on curl's own
+retries, and none runs a timer of its own:
+
+| Wait | Script | What it waits on |
+|---|---|---|
+| The image server's DHCP lease on its private network | `scripts/build-and-serve.sh` | The kernel's route events, read through `ip monitor route`, until the private interface routes to the network's router, for at most `SERVE_ADDRESS_WAIT` seconds, 120 by default |
+| imager's registry, before the one `docker pull` | `scripts/build-and-serve.sh` | curl's retries against the registry's `/v2/`, `SERVE_PULL_ATTEMPTS` of them, 30 by default, `SERVE_PULL_DELAY` seconds apart, 10 by default, since a registry sends no signal once it answers |
+| The image server, while it builds the image | `scripts/rescue.sh` | curl's retries of a `HEAD` request with the pinned key, `RESCUE_FETCH_ATTEMPTS` of them, 90 by default, `RESCUE_FETCH_DELAY` seconds apart, 10 by default. The image then streams onto the disk once, since curl's retries would append to a disk |
+
+The rescue system clears no disk until the image server has answered with the
+pinned key. An image server that never answers, or answers with another key,
+leaves the disks as they were, and the install deletes the image server and
+its one-time key either way.
 
 ## How you change the module
 

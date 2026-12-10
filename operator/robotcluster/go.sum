@@ -83,6 +83,8 @@ github.com/mitstack-eu/block-kit v0.88.0 h1:3Y062IAwyeNutJihDpJ9vpIla/rSUk1rF9Yz
 github.com/mitstack-eu/block-kit v0.88.0/go.mod h1:Ls4Zbgbl6cyrck/HOBR1T9kXhItGtYCOShH/OBSgecE=
 github.com/mitstack-eu/block-kit v0.92.0 h1:8g63YIf/nZ/ln9hj1BNhqCmkY1DYhpHDE4fICWOI4Ek=
 github.com/mitstack-eu/block-kit v0.92.0/go.mod h1:Ls4Zbgbl6cyrck/HOBR1T9kXhItGtYCOShH/OBSgecE=
+github.com/mitstack-eu/block-kit/capabilities/hetzner/robot/rescuessh v0.3.0 h1:cet/anAk3pIPMjM2BZwe/dgwOFoTANvI/zwdKSV86Ak=
+github.com/mitstack-eu/block-kit/capabilities/hetzner/robot/rescuessh v0.3.0/go.mod h1:oEyrK7Pp2OI4zIQFUIatIREtWvmLW+SIdZkk7kYQLoo=
 github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 h1:C3w9PqII01/Oq1c1nUAm88MOHcQC9l5mIlSMApZMrHA=
 github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822/go.mod h1:+n7T8mK8HuQTcFwEeznm/DIxMOiR9yIdICNftLE1DvQ=
 github.com/onsi/ginkgo/v2 v2.20.1 h1:YlVIbqct+ZmnEph770q9Q7NVAz4wwIiVNahee6JyUzo=

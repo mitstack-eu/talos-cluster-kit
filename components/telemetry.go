@@ -22,6 +22,17 @@ const (
 	TelemetryOTLPEndpoint = "http://" + telemetryOTLPService + ".kube-system.svc.cluster.local:" + telemetryOTLPPort
 )
 
+// ServiceLogPort is the port on each node's loopback where the host copy of the Collector takes the lines of each Talos
+// service and of the kernel.
+const ServiceLogPort = 5170
+
+// collectorImage is the pinned opentelemetry-collector-contrib release, by digest.
+var collectorImage = Image{
+	Name:   "docker.io/otel/opentelemetry-collector-contrib",
+	Tag:    "0.163.1",
+	Digest: "sha256:1175b03003053962012f5a231f5567f66a3e8fdb960c7835c0e48f7aa1555806",
+}
+
 // TelemetryExport is the OTLP backend the block requires, as that resource outputs it; the zero export runs no Collector.
 type TelemetryExport struct {
 	// Resource is the required resource's type, whose push token the lease job leases.
@@ -67,9 +78,9 @@ var telemetryTemplate string
 
 var telemetryCollector = tmpl.Must("the telemetry Collector", telemetryTemplate)
 
-// TelemetryCollector renders the Collector that pushes the cluster's events, metrics and pod logs, and the metrics, logs
-// and, when e keeps traces, the spans its pods push to it, to e, tagged with subscription, and scrapes Argo CD's
-// application controller and each OpenBao member the set runs.
+// TelemetryCollector renders the Collector that pushes the cluster's events, metrics and pod logs, each node's Talos
+// service and kernel lines, and the metrics, logs and, when e keeps traces, the spans its pods push to it, to e, tagged
+// with subscription, and scrapes Argo CD's application controller and each OpenBao member the set runs.
 func (s Set) TelemetryCollector(e TelemetryExport, subscription string) ([]Manifest, error) {
 	if e.IsZero() {
 		return nil, nil
@@ -78,7 +89,7 @@ func (s Set) TelemetryCollector(e TelemetryExport, subscription string) ([]Manif
 		return nil, err
 	}
 	data := map[string]any{
-		"Image":           logCollectorImage.Ref(),
+		"Image":           collectorImage.Ref(),
 		"SubscriptionID":  subscription,
 		"MetricsEndpoint": e.MetricsEndpoint,
 		"LogsEndpoint":    e.LogsEndpoint,
@@ -87,9 +98,10 @@ func (s Set) TelemetryCollector(e TelemetryExport, subscription string) ([]Manif
 		"OpenBaoMembers":  s.openBaoMembers(),
 		"OTLPService":     telemetryOTLPService,
 		"OTLPPort":        telemetryOTLPPort,
+		"ServiceLogPort":  ServiceLogPort,
 	}
 	sums := map[string]string{}
-	for _, which := range []string{"node", "cluster"} {
+	for _, which := range []string{"node", "cluster", "host"} {
 		config, err := tmpl.Execute(telemetryCollector.Lookup(which+"Config"), data)
 		if err != nil {
 			return nil, err

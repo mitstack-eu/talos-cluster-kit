@@ -1,9 +1,10 @@
 // Command machine-config prints the configuration a release of this kit gives a running node.
 //
-// Usage: machine-config --release <tools image digest> < running.yaml > next.yaml
+// Usage: machine-config --release <tools image digest> [--forward-logs] < running.yaml > next.yaml
 //
 // It reads the node's current machine configuration on stdin and writes the configuration the release renders for
-// that node on stdout, through nodeconfig.Rerender. It exits 3, printing nothing, when the release changes a setting
+// that node on stdout, through nodeconfig.Rerender, which --forward-logs has send the node's Talos service and kernel
+// lines to the telemetry Collector. It exits 3, printing nothing, when the release changes a setting
 // the node takes only at reboot or the node's kubelet runs another Kubernetes minor release than the kit pins, so the
 // caller leaves that node as it runs; 2 on a wrong argument; 1 on any other failure. It exists because the cluster's
 // keys live only on its nodes, so the rendering runs inside the cluster.
@@ -33,6 +34,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("machine-config", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	release := flags.String("release", "", "the digest of the tools image whose release renders the configuration")
+	forwardLogs := flags.Bool("forward-logs", false, "send the node's Talos service and kernel lines to the telemetry Collector")
 	if err := flags.Parse(args); err != nil {
 		return exitUsage
 	}
@@ -41,7 +43,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "machine-config: --release names no release")
 		return exitUsage
 	case flags.NArg() > 0:
-		fmt.Fprintf(stderr, "machine-config: takes no argument beside --release, got %q\n", flags.Args())
+		fmt.Fprintf(stderr, "machine-config: takes no argument beside its flags, got %q\n", flags.Args())
 		return exitUsage
 	}
 	running, err := io.ReadAll(stdin)
@@ -49,7 +51,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "machine-config: read the running configuration: %v\n", err)
 		return exitFailed
 	}
-	next, err := nodeconfig.Rerender(running, *release)
+	var opts []nodeconfig.RerenderOption
+	if *forwardLogs {
+		opts = append(opts, nodeconfig.ForwardingLogs())
+	}
+	next, err := nodeconfig.Rerender(running, *release, opts...)
 	switch {
 	case errors.Is(err, nodeconfig.ErrRebootOnly), errors.Is(err, nodeconfig.ErrKubernetesMinorJump):
 		fmt.Fprintf(stderr, "machine-config: %v\n", err)

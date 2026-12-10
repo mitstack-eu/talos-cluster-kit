@@ -134,6 +134,8 @@ type Rollout struct {
 	// WithoutOpenBao is whether the cluster runs no OpenBao, so the Job records no OpenBao member and its gate judges
 	// none; the zero value judges OpenBao.
 	WithoutOpenBao bool
+	// ForwardsLogs has each node's configuration send its Talos service and kernel lines to the telemetry Collector.
+	ForwardsLogs bool
 }
 
 // Job renders the objects that give each node of r.Zone r's release and the kit's Talos release, in the namespace the
@@ -206,6 +208,7 @@ func Job(r Rollout) ([]byte, error) {
 		"Deadline":     strconv.Itoa(deadline(r.Nodes)),
 		"NodeWait":     strconv.Itoa(nodeWaitSeconds),
 		"UpgradeWait":  strconv.Itoa(upgradeWaitSeconds),
+		"ForwardLogs":  strconv.FormatBool(r.ForwardsLogs),
 	})
 }
 

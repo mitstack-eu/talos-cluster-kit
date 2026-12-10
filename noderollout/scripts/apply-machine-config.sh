@@ -3,7 +3,8 @@
 # kubelet to the Kubernetes patch release the kit pins, then the Talos release the kit pins, through the installer its
 # platform takes, whose upgrade reboots the node, one node at a time and the control-plane nodes first.
 # Usage: RELEASE=<the release's digest> ZONE=<zone> TALOS_VERSION=<vX.Y.Z> KUBERNETES_VERSION=<vX.Y.Z> \
-#        INSTALLERS="<platform>=<image> ..." NODE_WAIT_SECONDS=<s> UPGRADE_WAIT_SECONDS=<s> apply-machine-config.sh
+#        INSTALLERS="<platform>=<image> ..." NODE_WAIT_SECONDS=<s> UPGRADE_WAIT_SECONDS=<s> FORWARD_LOGS=true|false \
+#        apply-machine-config.sh
 # It exists because a node keeps the configuration and the Talos it was installed with until something changes them,
 # and a release that changes a setting a node takes only at reboot, or a node no installer is pinned for, must stop the
 # zone before any node changes.
@@ -21,6 +22,12 @@ zone_label=topology.kubernetes.io/zone
 # The Job's deadline is reckoned from these waits, so the Job gives both.
 node_wait=${NODE_WAIT_SECONDS:?bounds each call to a node or the API server}
 upgrade_wait=${UPGRADE_WAIT_SECONDS:?bounds each wait for a node to come back from its Talos upgrade}
+render_flags=(--release "${RELEASE:?names the release each node takes}")
+case ${FORWARD_LOGS:?says whether each node sends its Talos service and kernel lines to the telemetry Collector} in
+  true) render_flags+=(--forward-logs) ;;
+  false) ;;
+  *) echo "apply-machine-config: FORWARD_LOGS is $FORWARD_LOGS, neither true nor false" >&2; exit 1 ;;
+esac
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -111,7 +118,7 @@ render() {
   local name=$1 address=$2 status=0
   timeout "$node_wait" talosctl -n "$address" get machineconfig v1alpha1 -o 'jsonpath={.spec}' >"$work/$name.running" \
     2>"$work/call.err" || failed_call $? talosctl "reading the configuration $name runs"
-  timeout "$node_wait" machine-config --release "$RELEASE" <"$work/$name.running" >"$work/$name.yaml" 2>"$work/$name.err" || status=$?
+  timeout "$node_wait" machine-config "${render_flags[@]}" <"$work/$name.running" >"$work/$name.yaml" 2>"$work/$name.err" || status=$?
   case $status in
     0) ;;
     3) refuse "$name at $address: $(cat "$work/$name.err"), so no node changes" ;;

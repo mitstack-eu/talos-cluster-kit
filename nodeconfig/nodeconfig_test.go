@@ -135,16 +135,16 @@ func heldSecrets(t *testing.T, config []byte) []string {
 	return held
 }
 
-func TestRender_WithNoLogReceiverLeavesOutTheCollectorAndBothLogSinksAndNothingElse(t *testing.T) {
-	noReceiver := testutil.NewCluster(t)
-	noReceiver.Logs = components.LogExport{}
-	withReceiver, err := nodeconfig.Render(testutil.NewCluster(t), nodeconfig.Node{})
+func TestRender_WithoutForwardingLogsLeavesOutTheLogDestinationAndNothingElse(t *testing.T) {
+	quiet := testutil.NewCluster(t)
+	quiet.ForwardsLogs = false
+	forwarding, err := nodeconfig.Render(testutil.NewCluster(t), nodeconfig.Node{})
 	require.NoError(t, err)
 
-	got, err := nodeconfig.Render(noReceiver, nodeconfig.Node{})
+	got, err := nodeconfig.Render(quiet, nodeconfig.Node{})
 
 	require.NoError(t, err)
-	assert.Equal(t, withoutLogParts(testutil.Documents(t, withReceiver)), testutil.Documents(t, got))
+	assert.Equal(t, withoutLogParts(testutil.Documents(t, forwarding)), testutil.Documents(t, got))
 }
 
 const commentedManifest = `# The objects below are a fixture.
@@ -253,12 +253,10 @@ func TestCarried_CarriesTheManifestWholeWhenItsStrippedTextDecodesToAnythingElse
 	assert.Equal(t, right, nodeconfig.Carried(manifest, func(string) string { return right }), "a strip that keeps every value")
 }
 
-func TestRender_CarriesEachInlineManifestAndTheLogCollectorWithoutYAMLCommentsAsTalosReadsTheirFiles(t *testing.T) {
+func TestRender_CarriesEachInlineManifestWithoutYAMLCommentsAsTalosReadsTheirFiles(t *testing.T) {
 	cluster := testutil.NewCluster(t)
-	collector, err := components.LogCollector(cluster.Logs)
-	require.NoError(t, err)
 	original := map[string][]byte{}
-	for _, m := range slices.Concat(cluster.Components.Inline, []components.Manifest{collector}) {
+	for _, m := range cluster.Components.Inline {
 		original[m.TalosName()] = m.Bytes
 	}
 
@@ -274,30 +272,16 @@ func TestRender_CarriesEachInlineManifestAndTheLogCollectorWithoutYAMLCommentsAs
 	}
 }
 
-// withoutLogParts drops the service log destination, the kernel log sink and the Collector's manifest.
+// withoutLogParts drops the log destination, which carries each service's lines and the kernel's.
 func withoutLogParts(docs []map[string]any) []map[string]any {
 	var kept []map[string]any
 	for _, doc := range docs {
-		name, _ := doc["name"].(string)
-		if doc["kind"] == "KmsgLogConfig" || testutil.ManifestName(name) == "mitstack-node-logs" {
-			continue
-		}
 		if machine, ok := doc["machine"].(map[string]any); ok {
 			delete(machine, "logging")
 		}
 		kept = append(kept, doc)
 	}
 	return kept
-}
-
-func TestRender_RefusesALogReceiverWithACAButNoEndpoint(t *testing.T) {
-	cluster := testutil.NewCluster(t)
-	cluster.Logs.Endpoint = ""
-
-	_, err := nodeconfig.Render(cluster, nodeconfig.Node{})
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), `log export endpoint "" is not host:port`)
 }
 
 func TestRender_PullsEveryImageOfTheComponentSetFromEveryGatewaysMirror(t *testing.T) {
@@ -929,9 +913,9 @@ func renderedNodes(t *testing.T) []renderedNode {
 			c.AppsOnWorkers = true
 			return c
 		}},
-		{name: "a Cloud control-plane node with no log receiver", render: controlPlane(nodeconfig.Node{}), cluster: func() nodeconfig.Cluster {
+		{name: "a Cloud control-plane node forwarding no log", render: controlPlane(nodeconfig.Node{}), cluster: func() nodeconfig.Cluster {
 			c := testutil.NewCluster(t)
-			c.Logs = components.LogExport{}
+			c.ForwardsLogs = false
 			return c
 		}},
 		{name: "a dedicated control-plane node", render: controlPlane(nodeconfig.Node{Hostname: "cp-fsn1"}), cluster: func() nodeconfig.Cluster {
@@ -978,6 +962,28 @@ func TestRerender_GivesARunningNodeTheConfigurationThisReleaseRendersForItUnderI
 
 			require.NoError(t, err)
 			assert.Equal(t, testutil.Documents(t, want), testutil.Documents(t, got))
+		})
+	}
+}
+
+func TestRerender_ForwardingLogsGivesARunningNodeForwardingNoneItsLogDestinationWithoutAReboot(t *testing.T) {
+	for _, render := range []struct {
+		name   string
+		render func(nodeconfig.Cluster, nodeconfig.Node) ([]byte, error)
+	}{{"a control-plane node", nodeconfig.Render}, {"a worker", nodeconfig.RenderWorker}} {
+		t.Run(render.name, func(t *testing.T) {
+			cluster := testutil.NewCluster(t)
+			cluster.ForwardsLogs = false
+			running, err := render.render(cluster, nodeconfig.Node{})
+			require.NoError(t, err)
+			cluster.Release, cluster.ForwardsLogs = release, true
+			forwarding, err := render.render(cluster, nodeconfig.Node{})
+			require.NoError(t, err)
+
+			gained, err := nodeconfig.Rerender(running, release, nodeconfig.ForwardingLogs())
+
+			require.NoError(t, err, "the log destination is a setting Talos takes while the node runs")
+			assert.Equal(t, testutil.Documents(t, forwarding), testutil.Documents(t, gained), "the node that gains the log destination")
 		})
 	}
 }
@@ -1439,13 +1445,13 @@ func TestWorkerCluster_GivesAWorkerOfEachProfileTheConfigurationAnInstallRenders
 		{"a worker of a cluster that runs each CI job in its own user namespace", 1, nodeconfig.WorkerProfile{RunsCIJobs: true, IsolatesJobs: true}},
 		{"a worker the cluster's autoscaler orders", 1, nodeconfig.WorkerProfile{Autoscaled: true}},
 		{"an autoscaled worker of three locations that keep apps off the control plane", 3,
-			nodeconfig.WorkerProfile{RunsCIJobs: true, Autoscaled: true, AppsOnWorkers: true}},
+			nodeconfig.WorkerProfile{RunsCIJobs: true, Autoscaled: true, AppsOnWorkers: true, ForwardsLogs: true}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			installed := testutil.NewCluster(t, testutil.WithLocations(tc.locations))
 			installed.RunsCIJobs, installed.IsolatesJobs = tc.profile.RunsCIJobs, tc.profile.IsolatesJobs
-			installed.Autoscaled, installed.AppsOnWorkers = tc.profile.Autoscaled, tc.profile.AppsOnWorkers
+			installed.Autoscaled, installed.AppsOnWorkers, installed.ForwardsLogs = tc.profile.Autoscaled, tc.profile.AppsOnWorkers, tc.profile.ForwardsLogs
 			controlPlane, err := nodeconfig.Render(installed, nodeconfig.Node{})
 			require.NoError(t, err)
 			installed.Release = release

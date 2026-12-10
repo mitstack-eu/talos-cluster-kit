@@ -26,15 +26,19 @@ type WorkerProfile struct {
 	IsolatesJobs  bool `json:"isolatesJobs"`
 	Autoscaled    bool `json:"autoscaled"`
 	AppsOnWorkers bool `json:"appsOnWorkers"`
+	// ForwardsLogs is left out of the JSON when false, so a pool forwarding nothing keeps the fingerprint of the image it
+	// boots and is not rebuilt for it.
+	ForwardsLogs bool `json:"forwardsLogs,omitempty"`
 }
 
 // WorkerProfile is the cluster's choices a worker's configuration and image depend on.
 func (c Cluster) WorkerProfile() WorkerProfile {
-	return WorkerProfile{RunsCIJobs: c.RunsCIJobs, IsolatesJobs: c.IsolatesJobs, Autoscaled: c.Autoscaled, AppsOnWorkers: c.AppsOnWorkers}
+	return WorkerProfile{RunsCIJobs: c.RunsCIJobs, IsolatesJobs: c.IsolatesJobs, Autoscaled: c.Autoscaled, AppsOnWorkers: c.AppsOnWorkers,
+		ForwardsLogs: c.ForwardsLogs}
 }
 
 func (c *Cluster) takeProfile(p WorkerProfile) {
-	c.RunsCIJobs, c.IsolatesJobs, c.Autoscaled, c.AppsOnWorkers = p.RunsCIJobs, p.IsolatesJobs, p.Autoscaled, p.AppsOnWorkers
+	c.RunsCIJobs, c.IsolatesJobs, c.Autoscaled, c.AppsOnWorkers, c.ForwardsLogs = p.RunsCIJobs, p.IsolatesJobs, p.Autoscaled, p.AppsOnWorkers, p.ForwardsLogs
 }
 
 // ErrIncompleteControlPlane refuses a control plane's configuration that lacks a key, an identity field or a document a

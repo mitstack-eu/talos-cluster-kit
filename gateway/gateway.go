@@ -7,7 +7,6 @@ import (
 	"encoding/base32"
 	"errors"
 	"fmt"
-	"net"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -85,8 +84,6 @@ type Inputs struct {
 	// Tools is the tools image the list mirrors, which the gateway copies talosctl, kubectl and every served manifest
 	// out of.
 	Tools components.Image
-	// Logs is the receiver the node-local Collectors export to, whose port the gateway forwards when there is one.
-	Logs components.LogExport
 	// EgressPorts are the TCP ports the gateway forwards to every outside address beside 443, which it always forwards.
 	EgressPorts []int
 	// Gzipped says the caller sends the cloud-config gzipped and judges that against Hetzner's limit itself.
@@ -98,11 +95,7 @@ func Render(in Inputs) ([]byte, error) {
 	if err := in.validate(); err != nil {
 		return nil, err
 	}
-	data, err := in.templateData()
-	if err != nil {
-		return nil, err
-	}
-	out, err := tmpl.Execute(cloudConfig, data)
+	out, err := tmpl.Execute(cloudConfig, in.templateData())
 	if err != nil {
 		return nil, err
 	}
@@ -140,11 +133,7 @@ func (in Inputs) validate() error {
 	return nil
 }
 
-func (in Inputs) templateData() (map[string]string, error) {
-	ports, err := in.egressPorts()
-	if err != nil {
-		return nil, err
-	}
+func (in Inputs) templateData() map[string]string {
 	var ingress string
 	if in.Ingress.IsValid() {
 		ingress = in.Ingress.String()
@@ -153,7 +142,7 @@ func (in Inputs) templateData() (map[string]string, error) {
 		"Address":         in.Address.String(),
 		"Network":         in.Network.String(),
 		"Resolvers":       joinAddrs(nodeconfig.HetznerResolvers),
-		"EgressPorts":     ports,
+		"EgressPorts":     in.egressPorts(),
 		"ExtraPorts":      joinPorts(beyondHTTPS(in.EgressPorts)),
 		"Ingress":         ingress,
 		"CA":              string(in.TLS.CA),
@@ -170,7 +159,7 @@ func (in Inputs) templateData() (map[string]string, error) {
 		"BootstrapScript": string(etcd.BootstrapScript()),
 		"RegistryImage":   registryImage,
 		"CaddyImage":      caddyImage,
-	}, nil
+	}
 }
 
 // boundsEnv is the lines of tools.env that bound each copy prepare.sh runs, and name where it writes a failure.
@@ -181,33 +170,9 @@ func boundsEnv() string {
 
 func seconds(d time.Duration) string { return strconv.Itoa(int(d / time.Second)) }
 
-// egressPorts is the ports the gateway forwards to every outside address: 443, each egress port beyond it, and the log
-// receiver's.
-func (in Inputs) egressPorts() (string, error) {
-	ports := append([]int{httpsPort}, beyondHTTPS(in.EgressPorts)...)
-	if in.Logs.IsZero() {
-		return joinPorts(ports), nil
-	}
-	logPort, err := in.logPort()
-	if err != nil {
-		return "", err
-	}
-	if !slices.Contains(ports, logPort) {
-		ports = append(ports, logPort)
-	}
-	return joinPorts(ports), nil
-}
-
-func (in Inputs) logPort() (int, error) {
-	_, port, err := net.SplitHostPort(in.Logs.Endpoint)
-	if err != nil {
-		return 0, fmt.Errorf("log export endpoint %q: %w", in.Logs.Endpoint, err)
-	}
-	logPort, err := strconv.ParseUint(port, 10, 16)
-	if err != nil {
-		return 0, fmt.Errorf("log export endpoint %q has no port number: %w", in.Logs.Endpoint, err)
-	}
-	return int(logPort), nil
+// egressPorts is the ports the gateway forwards to every outside address: 443 and each egress port beyond it.
+func (in Inputs) egressPorts() string {
+	return joinPorts(append([]int{httpsPort}, beyondHTTPS(in.EgressPorts)...))
 }
 
 // beyondHTTPS is each of ports but 443 once, in ascending order, so the same ports render and mark alike in any order.

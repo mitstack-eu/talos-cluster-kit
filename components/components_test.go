@@ -138,36 +138,6 @@ func TestImages_RefusesAManifestImageWithoutADigest(t *testing.T) {
 	assert.Contains(t, err.Error(), "quay.io/cilium/cilium:v1.19.9")
 }
 
-func TestLogCollector_ListensOnLoopbackAndVerifiesTheReceiver(t *testing.T) {
-	export := testutil.LogExport(t)
-
-	m, err := components.LogCollector(export)
-
-	require.NoError(t, err)
-	docs := testutil.Documents(t, m.Bytes)
-	configMap := testutil.Kind(docs, "ConfigMap")[0]
-	assert.Equal(t, string(export.CA), testutil.Field(t, configMap, "data", "ca.crt"))
-	config := testutil.Documents(t, []byte(testutil.Field(t, configMap, "data", "config.yaml").(string)))[0]
-	assert.Equal(t, "127.0.0.1:5170", testutil.Field(t, config, "receivers", "tcplog/service", "listen_address"))
-	assert.Equal(t, "127.0.0.1:5171", testutil.Field(t, config, "receivers", "tcplog/kernel", "listen_address"))
-	assert.Equal(t, map[string]any{
-		"endpoint": "otlp.mitstack.dev:4317",
-		"tls":      map[string]any{"ca_file": "/etc/mitstack-node-logs/ca.crt"},
-	}, testutil.Field(t, config, "exporters", "otlp_grpc"))
-	daemonSet := testutil.Kind(docs, "DaemonSet")[0]
-	assert.Equal(t, true, testutil.Field(t, daemonSet, "spec", "template", "spec", "hostNetwork"))
-}
-
-func TestLogCollector_RefusesAnEndpointWithoutAPort(t *testing.T) {
-	export := testutil.LogExport(t)
-	export.Endpoint = "otlp.mitstack.dev"
-
-	_, err := components.LogCollector(export)
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), `"otlp.mitstack.dev" is not host:port`)
-}
-
 func TestImages_ScansAManifestOnceAndAnswersTheSameImagesTwice(t *testing.T) {
 	const digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	set := components.Set{Inline: []components.Manifest{{Name: "repeat", Bytes: []byte("spec:\n  image: quay.io/cilium/cilium:v1.19.9@" + digest + "\n")}}}

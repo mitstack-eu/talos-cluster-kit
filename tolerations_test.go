@@ -73,9 +73,6 @@ func renderManifests(t *testing.T) map[string][]byte {
 		"cluster-0a1b2c", testutil.ToolsImage, "https://platform.example.com")
 	require.NoError(t, err)
 	out["harbor"] = harbor[0].Bytes
-	collector, err := components.LogCollector(testutil.LogExport(t))
-	require.NoError(t, err)
-	out["logs/"+collector.Name] = collector.Bytes
 	telemetry, err := components.Default().TelemetryCollector(testutil.TelemetryExport(), "sub_0123456789ab")
 	require.NoError(t, err)
 	for _, m := range telemetry {

@@ -332,7 +332,7 @@ func (c cluster) runZone(t *testing.T, zone string, extra ...string) (string, er
 	_, container := renderZone(t, zone)
 	jobEnv := testutil.ContainerEnv(t, container)
 	var given []string
-	for _, name := range []string{"RELEASE", "ZONE", "TALOS_VERSION", "KUBERNETES_VERSION", "INSTALLERS", "NODE_WAIT_SECONDS", "UPGRADE_WAIT_SECONDS"} {
+	for _, name := range []string{"RELEASE", "ZONE", "TALOS_VERSION", "KUBERNETES_VERSION", "INSTALLERS", "NODE_WAIT_SECONDS", "UPGRADE_WAIT_SECONDS", "FORWARD_LOGS"} {
 		require.Contains(t, jobEnv, name, "the Job's environment")
 		given = append(given, name+"="+jobEnv[name])
 	}
@@ -507,6 +507,26 @@ func TestJob_GivesEachNodeTheReleasesConfigurationOneAtATimeTheControlPlaneFirst
 	require.NoError(t, err)
 	assert.Empty(t, left, "files the Job left, which hold the cluster's keys")
 	assert.NotContains(t, out, "the running configuration of", "the Job printed a node's configuration")
+}
+
+func TestJob_RendersEachNodesConfigurationForwardingItsLogsInARolloutThatForwardsThem(t *testing.T) {
+	c := newCluster(t, threeNodes)
+
+	out, err := c.run(t, "FORWARD_LOGS=true")
+
+	require.NoError(t, err, out)
+	renders := slices.DeleteFunc(c.calls(t), func(call string) bool { return !strings.HasPrefix(call, "machine-config ") })
+	assert.Equal(t, slices.Repeat([]string{"machine-config --release " + release + " --forward-logs"}, 3), renders, "the configuration rendered for each node")
+}
+
+func TestJob_ChangesNoNodeWhenItCannotTellWhetherToForwardTheNodesLogs(t *testing.T) {
+	c := newCluster(t, threeNodes)
+
+	out, err := c.run(t, "FORWARD_LOGS=yes")
+
+	require.Error(t, err)
+	assert.Contains(t, out, "FORWARD_LOGS is yes, neither true nor false")
+	assert.Empty(t, c.tools.Calls(t), "the calls of a Job that cannot tell how to render a node")
 }
 
 func TestJob_ChangesOnlyTheNodesThatDoNotRunTheReleaseYet(t *testing.T) {

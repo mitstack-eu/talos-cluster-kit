@@ -21,7 +21,6 @@ import (
 const (
 	telemetrySubscription = "sub_0123456789ab"
 	controlPlaneRole      = "node-role.kubernetes.io/control-plane"
-	pushTokenDir          = "/var/run/mitstack-telemetry"
 )
 
 var collectorCopies = []string{"node", "cluster"}
@@ -55,127 +54,8 @@ func podOf(t *testing.T, docs []map[string]any, which string) map[string]any {
 
 func podTemplate(t *testing.T, docs []map[string]any, which string) map[string]any {
 	t.Helper()
-	kind := map[string]string{"node": "DaemonSet", "cluster": "Deployment"}[which]
+	kind := map[string]string{"node": "DaemonSet", "cluster": "Deployment", "host": "DaemonSet"}[which]
 	return testutil.Field(t, testutil.Named(t, docs, kind, "mitstack-telemetry-"+which), "spec", "template").(map[string]any)
-}
-
-func TestTelemetryCollector_RendersTheEventsLogsAndKubeletReceivers(t *testing.T) {
-	docs := telemetryDocs(t, testutil.TelemetryExport())
-
-	node, cluster := collectorConfig(t, docs, "node"), collectorConfig(t, docs, "cluster")
-
-	logs := testutil.Field(t, node, "receivers", "file_log")
-	assert.Equal(t, []any{"/var/log/pods/*/*/*.log"}, testutil.Field(t, logs, "include"), "the container logs the node copy reads")
-	assert.Equal(t, []any{"/var/log/pods/kube-system_mitstack-telemetry-*/*/*.log"}, testutil.Field(t, logs, "exclude"), "the Collector's own logs, left out")
-	assert.Equal(t, true, testutil.Field(t, logs, "include_file_path"), "the path the container operator reads the namespace and pod from")
-	assert.Equal(t, "container", testutil.Field(t, logs, "operators", "0", "type"))
-	assert.Equal(t, "https://${env:K8S_NODE_IP}:10250", testutil.Field(t, node, "receivers", "kubelet_stats", "endpoint"), "the node's own kubelet")
-	assert.Equal(t, "serviceAccount", testutil.Field(t, node, "receivers", "kubelet_stats", "auth_type"))
-	assert.Nil(t, testutil.Field(t, node, "receivers", "kubelet_stats", "insecure_skip_verify"), "the kubelet's certificate stays verified")
-	assert.Nil(t, testutil.Field(t, node, "receivers", "kubelet_stats", "ca_file"), "the kubelet's certificate is verified against the cluster's authority alone")
-	assert.Equal(t, []any{map[string]any{"name": "events", "group": "events.k8s.io", "mode": "watch"}},
-		testutil.Field(t, cluster, "receivers", "k8s_objects", "objects"), "the events the cluster copy watches")
-	assert.Equal(t, []any{"file_log"}, testutil.Field(t, node, "service", "pipelines", "logs", "receivers"))
-	assert.Equal(t, []any{"kubelet_stats"}, testutil.Field(t, node, "service", "pipelines", "metrics", "receivers"))
-	assert.Equal(t, []any{"k8s_objects"}, testutil.Field(t, cluster, "service", "pipelines", "logs", "receivers"))
-	pod := podOf(t, docs, "node")
-	assert.Equal(t, []any{map[string]any{"operator": "Exists"}}, pod["tolerations"], "the node copy runs on every node, control plane included")
-	assert.Contains(t, pod["volumes"], map[string]any{"name": "pods", "hostPath": map[string]any{"path": "/var/log/pods", "type": "Directory"}})
-	assert.Contains(t, testutil.Field(t, pod, "containers", "0", "volumeMounts"), map[string]any{"name": "pods", "mountPath": "/var/log/pods", "readOnly": true})
-	assert.Contains(t, testutil.Field(t, pod, "containers", "0", "env"), map[string]any{"name": "K8S_NODE_IP",
-		"valueFrom": map[string]any{"fieldRef": map[string]any{"fieldPath": "status.hostIP"}}})
-	assert.Contains(t, testutil.Field(t, pod, "containers", "0", "env"), map[string]any{"name": "K8S_NODE_NAME",
-		"valueFrom": map[string]any{"fieldRef": map[string]any{"fieldPath": "spec.nodeName"}}})
-}
-
-func TestTelemetryCollector_TagsEveryPipelineWithTheNamespacesAppAndMasksBeforeEachExporter(t *testing.T) {
-	docs := telemetryDocs(t, testutil.TelemetryExport())
-
-	for _, which := range collectorCopies {
-		config := collectorConfig(t, docs, which)
-
-		assert.Equal(t, []any{map[string]any{"tag_name": "mitstack.app", "key": "mitstack.dev/app", "from": "namespace"}},
-			testutil.Field(t, config, "processors", "k8s_attributes", "extract", "labels"), "the %s copy's app tag", which)
-		assert.Equal(t, true, testutil.Field(t, config, "processors", "k8s_attributes", "wait_for_metadata"), "the %s copy tags from its first record", which)
-		redaction := testutil.Field(t, config, "processors", "redaction").(map[string]any)
-		assert.Equal(t, true, redaction["allow_all_keys"], "the %s copy keeps every attribute and masks its value", which)
-		assert.Equal(t, true, redaction["redact_all_types"], "the %s copy masks a card number held as a number", which)
-		assert.NotEmpty(t, redaction["blocked_values"], "the %s copy's masking patterns", which)
-		assert.NotContains(t, redaction, "allowed_values", "the %s copy lets no value that matches a pattern pass unmasked", which)
-		assert.Equal(t, []any{map[string]any{"key": "mitstack.subscription.id", "value": telemetrySubscription, "action": "upsert"}},
-			testutil.Field(t, config, "processors", "resource/subscription", "attributes"), "the %s copy's subscription tag", which)
-		var statements []any
-		for _, name := range []string{"mitstack.app", "k8s.node.name", "k8s.namespace.name", "k8s.persistentvolumeclaim.name", "k8s.pod.name"} {
-			statements = append(statements, fmt.Sprintf("set(datapoint.attributes[%q], resource.attributes[%q]) where resource.attributes[%q] != nil", name, name, name))
-		}
-		statements = append(statements, `set(datapoint.attributes["mitstack.subscription.id"], resource.attributes["mitstack.subscription.id"])`)
-		assert.Equal(t, statements, testutil.Field(t, config, "processors", "transform/datapoints", "metric_statements"),
-			"the %s copy's tags on each data point, by which the cluster's alert rules group and name what they report", which)
-		for _, signal := range []string{"logs", "metrics"} {
-			want := []any{"memory_limiter", "k8s_attributes", "redaction", "resource/subscription", "batch"}
-			if signal == "logs" && which == "cluster" {
-				want = []any{"memory_limiter", "transform/events", "k8s_attributes", "redaction", "resource/subscription", "batch"}
-			}
-			if signal == "metrics" {
-				want = []any{"memory_limiter", "k8s_attributes", "redaction", "resource/subscription", "transform/datapoints", "batch"}
-			}
-			assert.Equal(t, want, testutil.Field(t, config, "service", "pipelines", signal, "processors"),
-				"the %s copy's %s pipeline tags, then masks what the tag copied in, before its exporter", which, signal)
-		}
-	}
-}
-
-func TestTelemetryCollector_ExportsEachSignalToTheEndpointAndHeaderTheRequiredResourceNames(t *testing.T) {
-	export := testutil.TelemetryExport()
-
-	docs := telemetryDocs(t, export)
-
-	for _, which := range collectorCopies {
-		config := collectorConfig(t, docs, which)
-		assert.Equal(t, map[string]any{"metrics_endpoint": export.MetricsEndpoint, "auth": map[string]any{"authenticator": "bearertokenauth"}},
-			testutil.Field(t, config, "exporters", "otlp_http/metrics"), "the %s copy's metrics exporter, which appends no path to a full address", which)
-		assert.Equal(t, map[string]any{"logs_endpoint": export.LogsEndpoint, "auth": map[string]any{"authenticator": "bearertokenauth"}},
-			testutil.Field(t, config, "exporters", "otlp_http/logs"), "the %s copy's logs exporter", which)
-		assert.Equal(t, map[string]any{"header": export.TokenHeader, "scheme": "", "filename": pushTokenDir + "/token"},
-			testutil.Field(t, config, "extensions", "bearertokenauth"), "the %s copy sends the bare push token under the resource's header", which)
-		assert.Equal(t, []any{"bearertokenauth"}, testutil.Field(t, config, "service", "extensions"))
-		assert.Equal(t, []any{"otlp_http/logs"}, testutil.Field(t, config, "service", "pipelines", "logs", "exporters"))
-		assert.Equal(t, []any{"otlp_http/metrics"}, testutil.Field(t, config, "service", "pipelines", "metrics", "exporters"))
-		pod := podOf(t, docs, which)
-		assert.Contains(t, pod["volumes"], map[string]any{"name": "token", "secret": map[string]any{"secretName": "mitstack-telemetry-token",
-			"items": []any{map[string]any{"key": "token", "path": "token"}}}}, "the %s copy reads the push token the lease job writes", which)
-		assert.Contains(t, testutil.Field(t, pod, "containers", "0", "volumeMounts"), map[string]any{"name": "token", "mountPath": pushTokenDir, "readOnly": true})
-		assert.Equal(t, "mitstack-telemetry", pod["serviceAccountName"], "the %s copy's account, which holds no right on Secrets", which)
-	}
-}
-
-func TestTelemetryCollector_ReadsTheVolumeAndNodeFilesystemMetrics(t *testing.T) {
-	docs := telemetryDocs(t, testutil.TelemetryExport())
-
-	kubelet := testutil.Field(t, collectorConfig(t, docs, "node"), "receivers", "kubelet_stats").(map[string]any)
-
-	assert.Equal(t, []any{"node", "pod", "container", "volume"}, kubelet["metric_groups"], "the node group holds the filesystem metrics and the volume group each volume's")
-	assert.Equal(t, []any{"k8s.volume.type"}, kubelet["extra_metadata_labels"], "each volume carries its type beside its claim name")
-	assert.Equal(t, true, testutil.Field(t, kubelet, "metrics", "k8s.pod.volume.usage", "enabled"), "each volume's used bytes")
-	assert.Contains(t, testutil.Field(t, testutil.Named(t, docs, "ClusterRole", "mitstack-telemetry"), "rules"),
-		map[string]any{"apiGroups": []any{""}, "resources": []any{"nodes/stats", "nodes/pods"}, "verbs": []any{"get"}},
-		"the kubelet answers the stats and, for the volume type, its pods")
-}
-
-func TestTelemetryCollector_TheClusterCopyReadsClusterMetricsFromOneReplicaOnAControlPlaneNode(t *testing.T) {
-	docs := telemetryDocs(t, testutil.TelemetryExport())
-
-	cluster := collectorConfig(t, docs, "cluster")
-	deployment := testutil.Named(t, docs, "Deployment", "mitstack-telemetry-cluster")
-
-	assert.Equal(t, "serviceAccount", testutil.Field(t, cluster, "receivers", "k8s_cluster", "auth_type"))
-	assert.Equal(t, []any{"k8s_cluster", "prometheus"}, testutil.Field(t, cluster, "service", "pipelines", "metrics", "receivers"),
-		"the node conditions and node list, and the metrics it scrapes")
-	assert.EqualValues(t, 1, testutil.Field(t, deployment, "spec", "replicas"), "a second replica would send each event twice")
-	assert.Equal(t, "Recreate", testutil.Field(t, deployment, "spec", "strategy", "type"), "a rollout never runs two replicas at once")
-	pod := podOf(t, docs, "cluster")
-	assert.Equal(t, map[string]any{controlPlaneRole: ""}, pod["nodeSelector"], "a stopped worker never takes the cluster copy down")
-	assert.Equal(t, []any{map[string]any{"key": controlPlaneRole, "operator": "Exists", "effect": "NoSchedule"}}, pod["tolerations"])
 }
 
 func TestTelemetryCollector_TheClusterCopyScrapesArgoCDsApplicationControllerThroughItsMetricsServiceAndNoOpenBaoWhereNoneRuns(t *testing.T) {
@@ -228,7 +108,7 @@ func TestTelemetryCollector_EachCopysPodChangesWithItsConfigurationAndOnlyThenSi
 
 	once, again, changed := telemetryDocs(t, export), telemetryDocs(t, export), telemetryDocs(t, moved)
 
-	for _, which := range collectorCopies {
+	for _, which := range append(collectorCopies, "host") {
 		assert.Equal(t, podTemplate(t, once, which), podTemplate(t, again, which), "the %s copy's pod for the same configuration", which)
 		assert.NotEqual(t, podTemplate(t, once, which), podTemplate(t, changed, which), "the %s copy's pod for another configuration", which)
 	}
@@ -271,30 +151,15 @@ func TestTelemetryCollector_RendersNothingWithoutAnExport(t *testing.T) {
 	assert.Empty(t, manifests, "a cluster that requires no OTLP backend runs no Collector, OTLP receiver or receiver Service, since one with no exporter cannot start")
 }
 
-func TestTelemetryCollector_TheNodeCopyReceivesOTLPBehindANodeLocalServiceAndTagsEachPushByItsConnectionInPipelinesOfItsOwn(t *testing.T) {
+func TestTelemetryCollector_TheOTLPEndpointTheBlockOutputsNamesTheServiceThatSendsAPushToTheNodeCopyOnThePodsOwnNode(t *testing.T) {
 	docs := telemetryDocs(t, testutil.TelemetryExport())
 
-	node, cluster := collectorConfig(t, docs, "node"), collectorConfig(t, docs, "cluster")
 	service := testutil.Named(t, docs, "Service", "mitstack-telemetry-otlp")
 
-	assert.Equal(t, map[string]any{"protocols": map[string]any{"http": map[string]any{"endpoint": "${env:K8S_POD_IP}:4318"}}},
-		testutil.Field(t, node, "receivers", "otlp"), "the node copy takes OTLP over HTTP on its pod's own address")
-	assert.Contains(t, testutil.Field(t, podOf(t, docs, "node"), "containers", "0", "env"), map[string]any{"name": "K8S_POD_IP",
-		"valueFrom": map[string]any{"fieldRef": map[string]any{"fieldPath": "status.podIP"}}})
-	assert.NotContains(t, testutil.Field(t, cluster, "receivers"), "otlp", "the cluster copy receives no push")
-	assert.Equal(t, "kube-system", testutil.Field(t, service, "metadata", "namespace"))
-	assert.Equal(t, map[string]any{"selector": testutil.Field(t, podTemplate(t, docs, "node"), "metadata", "labels"), "internalTrafficPolicy": "Local",
-		"ports": []any{map[string]any{"name": "otlp-http", "port": 4318, "targetPort": 4318, "protocol": "TCP"}}},
-		testutil.Field(t, service, "spec"), "the Service sends a pod's push to the node copy on the pod's own node")
-	assert.Equal(t, "http://mitstack-telemetry-otlp.kube-system.svc.cluster.local:4318", components.TelemetryOTLPEndpoint,
-		"the base URL the block outputs names the Service, to which a sender appends /v1/metrics and /v1/logs")
-	assert.Equal(t, []any{map[string]any{"sources": []any{map[string]any{"from": "connection"}}}},
-		testutil.Field(t, node, "processors", "k8s_attributes/otlp", "pod_association"), "the push's pod is the one its connection comes from")
-	for signal, last := range map[string][]any{"logs": {"batch"}, "metrics": {"transform/datapoints", "batch"}} {
-		assert.Equal(t, map[string]any{"receivers": []any{"otlp"}, "exporters": []any{"otlp_http/" + signal}, "processors": append([]any{"memory_limiter",
-			"transform/sender", "k8s_attributes/otlp", "filter/unattributed", "redaction", "resource/subscription"}, last...)},
-			testutil.Field(t, node, "service", "pipelines", signal+"/otlp"), "pushed %s lose their claims, are tagged or dropped, then masked", signal)
-	}
+	assert.Equal(t, fmt.Sprintf("http://mitstack-telemetry-otlp.%s.svc.cluster.local:%v", testutil.Field(t, service, "metadata", "namespace"),
+		testutil.Field(t, service, "spec", "ports", "0", "port")), components.TelemetryOTLPEndpoint, "the base URL a sender appends /v1/metrics and /v1/logs to")
+	assert.Equal(t, testutil.Field(t, podTemplate(t, docs, "node"), "metadata", "labels"), testutil.Field(t, service, "spec", "selector"))
+	assert.Equal(t, "Local", testutil.Field(t, service, "spec", "internalTrafficPolicy"), "a pod's push reaches the node copy on its own node, which tags it")
 }
 
 func TestTelemetryCollector_APushedRecordLosesEachKeyTheNodeCopyStampsUnderAnySeparatorAndKeepsEveryOtherMitstackAttribute(t *testing.T) {
@@ -416,10 +281,8 @@ func TestTelemetryCollector_WithoutATracesEndpointRendersTheGoldenCollectorWithN
 func TestTelemetryCollector_TheOTLPReceiverListensOnTheNodeCopysPodAddressAloneAndNoExporterSkipsItsTLSCheck(t *testing.T) {
 	docs := telemetryDocs(t, withTraces(testutil.TelemetryExport()))
 
-	node, pod := collectorConfig(t, docs, "node"), podOf(t, docs, "node")
+	pod := podOf(t, docs, "node")
 
-	assert.Equal(t, map[string]any{"http": map[string]any{"endpoint": "${env:K8S_POD_IP}:4318"}}, testutil.Field(t, node, "receivers", "otlp", "protocols"),
-		"one protocol, on the pod's own address")
 	assert.NotRegexp(t, "hostNetwork|hostPort", fmt.Sprint(pod), "the node copy listens in its pod's network, never on the node's")
 	for _, doc := range docs {
 		assert.NotContains(t, []string{"Ingress", "Gateway", "HTTPRoute", "GRPCRoute"}, doc["kind"], "an object that routes outside traffic in")
@@ -427,7 +290,7 @@ func TestTelemetryCollector_TheOTLPReceiverListensOnTheNodeCopysPodAddressAloneA
 			assert.NotRegexp(t, `\b(type|externalIPs|loadBalancerIP|externalName|nodePort):`, fmt.Sprint(doc["spec"]), "the Service %v reaches past the pod network", doc["metadata"])
 		}
 	}
-	for _, which := range collectorCopies {
+	for _, which := range append(collectorCopies, "host") {
 		for name, exporter := range testutil.Field(t, collectorConfig(t, docs, which), "exporters").(map[string]any) {
 			assert.Regexp(t, `^map\[auth:map\[authenticator:bearertokenauth\] [a-z]+_endpoint:https://[^ \]]+\]$`, fmt.Sprint(exporter),
 				"the %s copy's %s sends over https under the push token, with no TLS setting of its own", which, name)

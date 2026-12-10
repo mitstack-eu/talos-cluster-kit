@@ -124,9 +124,9 @@ func gatewayParts(t *testing.T, data string) []string {
 	}
 }
 
-func installedOnce(t *testing.T) *harness {
+func installedOnce(t *testing.T, opts ...func(*harness)) *harness {
 	t.Helper()
-	h := newHarness(t)
+	h := newHarness(t, opts...)
 	require.NoError(t, h.converge())
 	return h
 }
@@ -141,6 +141,24 @@ func builderConfiguration(t *testing.T, h *harness) []map[string]any {
 	t.Helper()
 	config := decodeCloudConfig(t, h.cloud.SpecFor(t, controlplane.RoleBuilder).UserData).file(t, controlplane.BuilderConfigPath)
 	return testutil.Documents(t, []byte(config.Content))
+}
+
+func TestInstall_GivesEachNodeOfAClusterShippingItsTelemetryItsLogDestinationAndNoneToOneShippingNone(t *testing.T) {
+	for name, tc := range map[string]struct {
+		opts    []func(*harness)
+		logging any
+	}{
+		"a cluster bound to a Cockpit": {[]func(*harness){telemetry},
+			map[string]any{"destinations": []any{map[string]any{"endpoint": fmt.Sprintf("tcp://127.0.0.1:%d", components.ServiceLogPort), "format": "json_lines"}}}},
+		"a cluster shipping no telemetry": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			docs := builderConfiguration(t, installedOnce(t, tc.opts...))
+
+			assert.Equal(t, tc.logging, testutil.Field(t, docs[0], "machine").(map[string]any)["logging"], "where Talos sends each service's lines and the kernel's")
+			assert.Empty(t, testutil.Kind(docs, "KmsgLogConfig"), "a kernel log sink would send each kernel line a second time")
+		})
+	}
 }
 
 func inlineManifests(t *testing.T, config []map[string]any) map[string][]map[string]any {
@@ -787,13 +805,6 @@ func appliedManifests(t *testing.T, h *harness, served []components.Manifest) ma
 	if h.plane.Hosting != nil {
 		config = append(config, servingFile(t, h)...)
 	}
-	return configuredManifests(t, config, served)
-}
-
-// configuredManifests are the manifests the documents of a control-plane node's configuration name, keyed by their
-// name in it, a served one read from served at the URL the node fetches it from.
-func configuredManifests(t *testing.T, config []map[string]any, served []components.Manifest) map[string][]byte {
-	t.Helper()
 	manifests := map[string][]byte{}
 	for _, doc := range testutil.Kind(config, "KubeInlineManifestConfig") {
 		manifests[doc["name"].(string)] = []byte(doc["manifest"].(string))
@@ -891,11 +902,6 @@ func TestBuilder_EveryManifestTheNodeAppliesDecodesToTheSameObjectsOnceTalosTrim
 			require.NoError(t, h.converge())
 			return appliedManifests(t, h, hostingSet.Served)
 		}, "openbao"},
-		{"a cluster whose logs go to a receiver", func(t *testing.T) map[string][]byte {
-			config, err := nodeconfig.Render(testutil.NewCluster(t), nodeconfig.Node{})
-			require.NoError(t, err)
-			return configuredManifests(t, testutil.Documents(t, config), components.Default().Served)
-		}, "mitstack-node-logs"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			manifests := tc.manifests(t)

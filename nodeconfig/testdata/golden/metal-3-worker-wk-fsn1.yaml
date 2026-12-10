@@ -17,8 +17,6 @@ machine:
         destinations:
             - endpoint: tcp://127.0.0.1:5170
               format: json_lines
-              extraTags:
-                subscription: sub_0123456789ab
 cluster:
     token: 93lcca.afp74pu3cpomn6oq
 ---
@@ -118,11 +116,6 @@ certificates: |
     bcSKSSNdHYEgQjAKBggqhkjOPQQDAgNIADBFAiBYFgPaxKKMJ1dYPBzkL35SOyYp
     3dWub+ybSJltqgI1WAIhAO75/5ADvfGAQ3tfDSGiuad+5lw4VbVMMRHwPiDixmC7
     -----END CERTIFICATE-----
----
-apiVersion: v1alpha1
-kind: KmsgLogConfig
-name: node-local-collector
-url: tcp://127.0.0.1:5171
 ---
 apiVersion: v1alpha1
 kind: RegistryMirrorConfig

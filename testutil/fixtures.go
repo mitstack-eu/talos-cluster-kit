@@ -54,11 +54,6 @@ func GatewayTLS(t *testing.T) gateway.TLS {
 	}
 }
 
-func LogExport(t *testing.T) components.LogExport {
-	t.Helper()
-	return components.LogExport{Endpoint: "otlp.mitstack.dev:4317", CA: ReadTestdata(t, "logs-ca.pem")}
-}
-
 // CX23Room is what a cx23 offers job pods beside the kit's DaemonSets, whose one whole core is short of a small job's two.
 var CX23Room = components.ServerRoom{Name: "cx23", MilliCPU: 1550, Memory: 2700 << 20, WholeCores: 1}
 
@@ -123,7 +118,7 @@ func NewCluster(t *testing.T, opts ...ClusterOption) nodeconfig.Cluster {
 		Secrets:        Secrets(t),
 		Network:        netip.MustParsePrefix("10.0.0.0/16"),
 		GatewayCA:      ReadTestdata(t, "gateway-ca.pem"),
-		Logs:           LogExport(t),
+		ForwardsLogs:   true,
 		ServiceAccountIssuer: &url.URL{
 			Scheme: "https",
 			Host:   "mitstack-oidc-7kq2m4xw3pa3hd6rz5tn2cjvle.s3.eu-central-1.amazonaws.com",

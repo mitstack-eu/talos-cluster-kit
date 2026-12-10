@@ -37,7 +37,6 @@ exceptions for callers with no identity, and a Postgres instance's port 8000.
 | `components/network-policies/mitstack-database-slices.yaml` | Written by hand | The Cilium policy that lets the Postgres instances of a database slice, a namespace labelled `mitstack.dev/database-slice=true`, reach the API server and each other. It admits the CloudNativePG operator and the node report on 8000, the instance manager's port, and the pods of every app slice, a namespace labelled `mitstack.dev/subscription`, on 5432, as [the README](../README.md#which-namespaces-the-pod-policies-skip) explains below its table |
 | `components/local-path-provisioner/namespace.yaml`, `components/local-path-provisioner/flows.yaml` | Written by hand | The provisioner's namespace at the privileged Pod Security level, and the Cilium policy that lets its pods reach the API server |
 | `components/metadata/metadata-block.yaml` | Written by hand | The policy that drops pod traffic to `169.254.169.254` and isolates nothing else |
-| `components/logs/collector.yaml` | Written by hand, as a template `components.LogCollector` fills | The node-local OpenTelemetry Collector on the host network |
 
 `components.Hosting` adds these files for a cluster that hosts the platform,
 except `talossecrets/talos-secrets.yaml`, which only a release carries.
@@ -147,7 +146,7 @@ each such document with this comment line:
 The trim then removes the blank space after the comment, the value's final
 line break stays inside the document, and the comment changes no object. The
 CloudNativePG copy and the templates written by hand, such as
-`components/logs/collector.yaml`, end such a document with the same line, and
+`components/telemetry/collector.yaml`, end such a document with the same line, and
 `components/mesh/probe.yaml` writes its one-line answer as a double-quoted
 string instead. `testutil.TalosObjects` in `testutil/talos.go` decodes a
 manifest the way `SetYAML` does, and a test checks every manifest a node

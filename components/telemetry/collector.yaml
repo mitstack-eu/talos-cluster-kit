@@ -4,9 +4,12 @@
 # controller and, on a cluster that runs OpenBao, each of its members on its
 # own, so a sample names the member it came from. The node copy also receives
 # the OTLP each pod on its node pushes, and tags it by the pod its connection
-# comes from, so no sender can write as another app. Each tags a record with its
-# namespace's app and the subscription, masks secrets and personal data, and
-# pushes to the backend the block requires, under the token the lease job writes.
+# comes from, so no sender can write as another app. The host copy runs on each
+# node's own network, because Talos sends it each service's and the kernel's
+# lines on the node's loopback. Each copy tags a record with the subscription,
+# the node and cluster copies with its namespace's app and the host copy with
+# its node and service, masks secrets and personal data, and pushes to the
+# backend the block requires, under the token the lease job writes.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -261,6 +264,43 @@ subjects:
           labels:
             - {tag_name: mitstack.app, key: mitstack.dev/app, from: namespace}
 {{- end }}
+{{- define "hostConfig" }}
+    receivers:
+      tcp_log/service:
+        listen_address: 127.0.0.1:{{ .ServiceLogPort }}
+        {{- /* Talos writes each line as one JSON object holding its message, service, time and level beside the fields it read from it. */}}
+        operators:
+          - type: json_parser
+            timestamp:
+              parse_from: attributes["talos-time"]
+              layout_type: gotime
+              layout: 2006-01-02T15:04:05.999999999Z07:00
+            severity:
+              parse_from: attributes["talos-level"]
+              mapping: {fatal: [dpanic, panic, fatal]}
+          - type: move
+            from: attributes.msg
+            to: body
+          - type: remove
+            field: attributes["talos-time"]
+          - type: remove
+            field: attributes["talos-level"]
+          - type: add
+            field: resource["k8s.node.name"]
+            value: ${env:K8S_NODE_NAME}
+          - type: move
+            from: attributes["talos-service"]
+            to: resource["service.name"]
+    processors:
+{{- template "shared" . }}
+    service:
+      extensions: [bearertokenauth]
+      pipelines:
+        logs:
+          receivers: [tcp_log/service]
+          processors: [memory_limiter, redaction, resource/subscription, batch]
+          exporters: [otlp_http/logs]
+{{- end }}
 {{- define "clusterConfig" }}
     receivers:
       k8s_objects:
@@ -342,6 +382,16 @@ data:
 {{- template "clusterConfig" . }}
 # Talos trims each document before it decodes it, so this line keeps the value above whole.
 ---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mitstack-telemetry-host
+  namespace: kube-system
+data:
+  config.yaml: |
+{{- template "hostConfig" . }}
+# Talos trims each document before it decodes it, so this line keeps the value above whole.
+---
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -377,6 +427,38 @@ spec:
           hostPath:
             path: /var/log/pods
             type: Directory
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: mitstack-telemetry-host
+  namespace: kube-system
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mitstack-telemetry-host
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mitstack-telemetry-host
+      annotations:
+        mitstack.dev/config-sha256: "{{ index .ConfigSHA256 "host" }}"
+    spec:
+      # Talos sends its lines in plain text to the node's loopback, which only a pod on the node's own network reaches,
+      # so they never cross a network unencrypted.
+      hostNetwork: true
+      # The node's own resolver, so the lines still leave while the cluster's DNS is down.
+      dnsPolicy: Default
+      automountServiceAccountToken: false
+      priorityClassName: system-node-critical
+      tolerations:
+        - operator: Exists
+{{- template "container" . }}
+      volumes:
+        - name: config
+          configMap:
+            name: mitstack-telemetry-host
+{{- template "token" }}
 ---
 apiVersion: v1
 kind: Service

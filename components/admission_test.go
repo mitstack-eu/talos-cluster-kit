@@ -136,7 +136,7 @@ var sliceEndpoints = map[string]testutil.CiliumEndpoint{
 		map[string]string{"cnpg.io/cluster": "own", "cnpg.io/podRole": "instance", "mitstack.dev/app": "own"}),
 	"operator":                     testutil.Endpoint("cnpg-system", nil, map[string]string{"app.kubernetes.io/name": "cloudnative-pg", "mitstack.dev/app": "cloudnative-pg"}),
 	"node report":                  testutil.Endpoint("mitstack-node", nil, map[string]string{"app.kubernetes.io/name": "mitstack-node-report"}),
-	"another pod in mitstack-node": testutil.Endpoint("mitstack-node", nil, map[string]string{"app.kubernetes.io/name": "mitstack-node-logs"}),
+	"another pod in mitstack-node": testutil.Endpoint("mitstack-node", nil, map[string]string{"app.kubernetes.io/name": components.EtcdSnapshotJob}),
 }
 
 func TestDatabaseSlicesPolicy_GrantsEachPodExactlyItsAllows(t *testing.T) {

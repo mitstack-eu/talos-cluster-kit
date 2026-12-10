@@ -83,6 +83,7 @@ func (p Plane) WorkerBuild() WorkerBuild {
 		IsolatesJobs:  p.Runners != nil && p.Runners.IsolateJobs,
 		Autoscaled:    p.Autoscaler != nil,
 		AppsOnWorkers: p.AppsOnWorkers,
+		ForwardsLogs:  p.ForwardsLogs(),
 	})
 }
 

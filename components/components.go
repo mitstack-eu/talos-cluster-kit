@@ -166,7 +166,7 @@ func (m Manifest) Images() ([]Image, error) {
 }
 
 func (s Set) Images() ([]Image, error) {
-	images := append(slices.Clone(s.TalosImages), logCollectorImage)
+	images := append(slices.Clone(s.TalosImages), collectorImage)
 	for _, m := range slices.Concat(s.Served, s.Inline) {
 		found, err := m.Images()
 		if err != nil {

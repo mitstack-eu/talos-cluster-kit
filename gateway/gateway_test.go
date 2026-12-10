@@ -209,21 +209,15 @@ func standbyInputs(t *testing.T) gateway.Inputs {
 
 func TestRender_AGatewayAtAStandbyAddressHoldsTheRoutedAddressOnItsLoopbackBeforeCaddyStarts(t *testing.T) {
 	held := writtenFileOf(t, standbyInputs(t), "/etc/systemd/system/mitstack-gateway-address.service")
-	tools := testutil.NewTools(t, map[string]string{"ip": `true`})
-
-	cmd := exec.Command("sh", "-c", strings.TrimSpace(execStart(t, held)))
-	cmd.Env = []string{"PATH=" + tools.Dir + ":" + os.Getenv("PATH")}
-	out, err := cmd.CombinedOutput()
-
-	require.NoError(t, err, string(out))
-	assert.Equal(t, []string{"ip addr replace 10.0.0.2/32 dev lo"}, tools.Calls(t),
-		"the address Hetzner routes to the gateway once it is an alias, held where no interface's arrival is waited on")
-	assert.Contains(t, held, "Before=mitstack-caddy.service", "the unit runs before the TLS server binds the address")
 	rendered, err := gateway.Render(standbyInputs(t))
 	require.NoError(t, err)
-	assert.Contains(t, string(rendered), "mitstack-gateway-address, ", "the cloud-config enables the unit, so it runs on every boot")
 	unset, err := gateway.Render(inputs(t))
 	require.NoError(t, err)
+
+	assert.Equal(t, "ip addr replace 10.0.0.2/32 dev lo", strings.TrimSpace(execStart(t, held)),
+		"the address Hetzner routes to the gateway once it is an alias, held where no interface's arrival is waited on")
+	assert.Contains(t, held, "Before=mitstack-caddy.service", "the unit runs before the TLS server binds the address")
+	assert.Contains(t, string(rendered), "mitstack-gateway-address, ", "the cloud-config enables the unit, so it runs on every boot")
 	assert.NotContains(t, string(unset), "mitstack-gateway-address", "a gateway at the routed address itself")
 }
 

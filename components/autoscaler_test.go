@@ -6,6 +6,8 @@ package components_test
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -128,8 +130,12 @@ func TestAutoscaler_RunsOnTheControlPlaneServerOnlyAndReadsItsTokenFromItsOneSec
 		"name": components.AutoscalerSecret, "key": components.AutoscalerTokenItem}}}, "the token comes from the one Secret")
 	deployment := testutil.Named(t, docs, "Deployment", components.AutoscalerName)
 	assert.Equal(t, components.AutoscalerNamespace, testutil.Field(t, deployment, "metadata", "namespace"))
-	assert.Equal(t, "registry.k8s.io/autoscaling/cluster-autoscaler:v1.37.0@sha256:bad6629616b9544dc5e358ee030f6d1d4047192e484d2e15bffb0c9fcd90b949",
-		testutil.Field(t, autoscalerContainer(t, docs), "image"), "the autoscaler matches the cluster's Kubernetes minor, pinned by digest")
+	built := testutil.OfficialRelease(t, filepath.Join("..", "cluster-autoscaler", "Dockerfile"), "registry.k8s.io/autoscaling/cluster-autoscaler")
+	kubernetes := tools.Pin("KUBERNETES_VERSION")
+	minor := func(release string) string { return release[:strings.LastIndex(release, ".")] }
+	assert.Equal(t, minor(kubernetes), minor(built), "the kit's build is an autoscaler release of the cluster's Kubernetes minor")
+	assert.Regexp(t, `^`+regexp.QuoteMeta("ghcr.io/mitstack-eu/talos-cluster-kit-cluster-autoscaler:"+built)+`-[0-9a-f]{12}@sha256:[0-9a-f]{64}$`,
+		testutil.Field(t, autoscalerContainer(t, docs), "image"), "the autoscaler runs the kit's own build of that release, pinned by digest")
 }
 
 func TestAutoscaler_TheSealedSecretsControllerThatOpensTheTokenRunsOnTheControlPlaneOnly(t *testing.T) {

@@ -1158,28 +1158,30 @@ holds it. The node report's outside probe asks each standby address for the
 mirror, under the name 10.0.0.2 its certificate carries, and records whether
 it answered. A call to an address sends no server name, so the gateway answers
 any such call with the certificate for 10.0.0.2, whichever address it came in
-on. The plane starts a successor only once a report holds that
-record for the standby, since only then can a report show the successor
-serving. Once a report shows the successor serving at its standby, the plane
-takes 10.0.0.2 off the gateway and gives it to the successor as an alias
-address. Linux accepts a packet for any address the server holds, so the
-successor needs no step of its own. Then the plane deletes the gateway, with
-an event that names no outage.
+on. The plane starts a successor only once a report names the standby,
+whether or not anything answers there yet, since only a probe that asks the
+standby can later show the successor serving. Once a report shows the
+successor serving at its standby, the plane takes 10.0.0.2 off the gateway
+and gives it to the successor as an alias address. Linux accepts a packet for
+any address the server holds, so the successor needs no step of its own. Then
+the plane deletes the gateway, with an event that names no outage, since the
+nodes lose outside access only for the address move and never for a boot.
 
 The default route never changes. The nodes reach nothing outside the network
-only while Hetzner moves the address, which took 16 to 19 seconds in a run on
-servers on a scratch Hetzner account. A successor that no report shows
-serving by its deadline is deleted, the gateway keeps serving, and the next
-call builds another.
+only while Hetzner moves the address. On a cluster this kit built on a
+scratch Hetzner account, the move cut a routed server's outside access for 19
+seconds, where deleting and rebuilding the gateway cut it for 1 minute 43
+seconds. A successor that no report shows serving by its deadline is deleted,
+the gateway keeps serving, and the next call builds another.
 
 After one succession the gateway sits at a standby address with 10.0.0.2 as
 its alias. The next succession builds at the other standby and takes 10.0.0.2
 off the gateway's aliases instead of detaching it from the network.
 
 A cluster's first upgrade onto a release with standby addresses still
-replaces its gateway as below, since its node report names no standby until
-the gateways serve that release. A failed gateway is replaced as below too,
-since it serves nothing to build beside.
+replaces its gateway the way the next paragraphs describe, since its node
+report names no standby until the gateways serve that release. A failed
+gateway is replaced that way too, since it serves nothing to build beside.
 
 Otherwise a replacement cuts the cluster off until the successor serves. The
 plane asks the redundancy guard for no

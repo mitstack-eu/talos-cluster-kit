@@ -4817,9 +4817,9 @@ The pieces in the cluster, and what keeps each:
 | Piece | What keeps it |
 |---|---|
 | The engine binary | The tools image, the kit's image that carries the programs its Jobs run, builds it from the source commit `tools/harbor-engine.env` pins, and the build fails unless its sha256 is the one pinned beside it. Each OpenBao member copies it from the tools image into its plugin directory `/openbao/plugins` before it starts, through the init container `harbor-engine`. |
-| The engine's registration and mount | The OpenBao setup Job, which writes OpenBao's policies and roles every hour, registers the engine in OpenBao's catalog by the pinned hash and version and mounts it at `harbor/`. A mount running another version is moved to the pinned one. |
+| The engine's registration and mount | The OpenBao setup Job, which writes OpenBao's policies and roles every hour, registers the engine in OpenBao's catalog by the pinned hash and version and mounts it at `harbor/`. A mount running another version, or one made with no version, is moved to the pinned one, and the earlier version's catalog entry is deleted. |
 | GitHub's login | The setup Job enables OpenBao's `jwt` login, trusting GitHub's issuer, and writes for each listed repository the login role `github-<id>`, the policy `harbor-push-<id>` that reads only `harbor/creds/github-<id>`, and the engine role `github-<id>`. It deletes the three for a repository no longer listed. |
-| The engine's own Harbor account, which the engine makes each run's robot account with | The engine account CronJob, `mitstack-harbor-engine-account` in namespace `harbor`, which runs at half past each hour. Its run creates each listed project Harbor lacks, as a private project. It then makes the robot account `mitstack-engine-<hash>`, named by a hash of the listed projects, and writes it to OpenBao's `harbor/config`, unless OpenBao already holds that account. The account may list Harbor's robots, and create and delete robots only in the listed projects. Each run deletes the engine's other accounts. With an empty list, the run deletes all of the engine's accounts and never calls OpenBao. |
+| The engine's own Harbor account, which the engine makes each run's robot account with | The engine account CronJob, `mitstack-harbor-engine-account` in namespace `harbor`, which runs at half past each hour. Its run creates each listed project Harbor lacks, as a private project. It then makes the robot account `mitstack-engine-<hash>`, named by a hash of the listed projects, and writes it to OpenBao's `harbor/config`, unless OpenBao already holds that account and Harbor still takes it. The run asks the engine to check the account it holds against Harbor, and replaces an account Harbor refuses. The account may list Harbor's robots, and create and delete robots only in the listed projects. Each run deletes the engine's other accounts. With an empty list, the run deletes all of the engine's accounts and never calls OpenBao. |
 
 The engine account CronJob logs in to OpenBao through the Kubernetes role
 `harbor-engine-account`, whose policy reads and writes `harbor/config` alone.
@@ -4833,7 +4833,8 @@ restarts once, one at a time. While the list holds a repository, each kit
 release that changes the tools image restarts the members again, since the
 init container names that image. Emptying the list, or switching Harbor off,
 has the setup Job delete every login role and policy, the engine roles, the
-engine's mount and catalog entry, and last the `jwt` login itself. The setup Job
+catalog entries of the engine's running version and of the pinned one, the
+engine's mount, and last the `jwt` login itself. The setup Job
 enables the `jwt` login before it registers the engine, so a run that ends
 partway always leaves the login for the next run to find and finish from.
 Emptying the list also has the engine account CronJob delete the engine's

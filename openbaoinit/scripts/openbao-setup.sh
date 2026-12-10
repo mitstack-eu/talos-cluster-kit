@@ -234,13 +234,19 @@ check_pushers() {
     fail "MITSTACK_HARBOR_PUSHERS is no list of GitHub repository ids and Harbor projects, so this Job wrote no GitHub login"
 }
 
+# mounted_engine prints the version the Harbor engine is mounted at, unversioned for a mount OpenBao lists with an
+# empty or no plugin_version, and nothing when the engine is not mounted.
+mounted_engine() {
+  local mounts
+  mounts=$(bao GET sys/mounts) || return
+  printf '%s' "$mounts" | jq -r '(.data // .)["harbor/"] | if . == null then "" elif (.plugin_version // "") == "" then "unversioned" else .plugin_version end'
+}
+
 keep_engine() {
-  local catalog=sys/plugins/catalog/secret/$MITSTACK_HARBOR_ENGINE mounts running
+  local catalog=sys/plugins/catalog/secret/$MITSTACK_HARBOR_ENGINE running
   step "registering the Harbor engine $MITSTACK_HARBOR_ENGINE_VERSION" bao POST "$catalog" "$(jq -cn --arg sha256 "$MITSTACK_HARBOR_ENGINE_SHA256" \
     --arg command "$MITSTACK_HARBOR_ENGINE" --arg version "$MITSTACK_HARBOR_ENGINE_VERSION" '{sha256: $sha256, command: $command, version: $version}')" > /dev/null
-  mounts=$(step "reading OpenBao's secrets engines" bao GET sys/mounts) || exit 1
-  running=$(printf '%s' "$mounts" | jq -r '(.data // .)["harbor/"] | if . == null then "" else .plugin_version // "unversioned" end') ||
-    fail "reading the Harbor engine's mount from OpenBao's secrets engines failed, so this run ends and the next one tries again"
+  running=$(step "reading the Harbor engine's mount from OpenBao's secrets engines" mounted_engine) || exit 1
   if [ -z "$running" ]; then
     step "mounting the Harbor engine" bao POST sys/mounts/harbor "$(jq -cn --arg type "$MITSTACK_HARBOR_ENGINE" \
       --arg version "$MITSTACK_HARBOR_ENGINE_VERSION" '{type: $type, plugin_version: $version}')" > /dev/null
@@ -300,6 +306,18 @@ drop_pusher() {
   say "removed the GitHub login of repository $id"
 }
 
+# drop_engine deletes the catalog entries of the version the engine runs and of the pinned one before it unmounts the
+# engine, which OpenBao allows, so a run that ends between them leaves the mount the next run reads that version from.
+drop_engine() {
+  local catalog=sys/plugins/catalog/secret/$MITSTACK_HARBOR_ENGINE running
+  running=$(step "reading the Harbor engine's mount from OpenBao's secrets engines" mounted_engine) || exit 1
+  if [ -n "$running" ] && [ "$running" != unversioned ] && [ "$running" != "$MITSTACK_HARBOR_ENGINE_VERSION" ]; then
+    step "deleting the Harbor engine $running from the catalog" delete_absent "$catalog?version=$running"
+  fi
+  step "deleting the Harbor engine $MITSTACK_HARBOR_ENGINE_VERSION from the catalog" delete_absent "$catalog?version=$MITSTACK_HARBOR_ENGINE_VERSION"
+  step "unmounting the Harbor engine" delete_absent sys/mounts/harbor
+}
+
 # keep_harbor_logins keeps a GitHub login and a Harbor robot role for each listed repository, dropping a repository no
 # longer listed. Once none is listed it removes the login and the engine, disabling the login last, so a run that ends
 # before then leaves the login the next run finds and finishes the removal from.
@@ -313,11 +331,9 @@ keep_harbor_logins() {
     for id in $roles; do
       drop_pusher "$id" false
     done
-    step "unmounting the Harbor engine" delete_absent sys/mounts/harbor
+    drop_engine
     step "deleting the role $MITSTACK_HARBOR_ENGINE_ROLE" delete_absent "auth/kubernetes/role/$MITSTACK_HARBOR_ENGINE_ROLE"
     step "deleting the policy $MITSTACK_HARBOR_ENGINE_ROLE" delete_absent "sys/policies/acl/$MITSTACK_HARBOR_ENGINE_ROLE"
-    step "deleting the Harbor engine from the catalog" delete_absent \
-      "sys/plugins/catalog/secret/$MITSTACK_HARBOR_ENGINE?version=$MITSTACK_HARBOR_ENGINE_VERSION"
     step "disabling GitHub's login" delete_absent sys/auth/jwt
     say "removed GitHub's login and the Harbor engine, since no repository pushes to Harbor"
     return

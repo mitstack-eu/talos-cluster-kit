@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Keeps OpenBao's Harbor engine on a robot account of its own: creates each listed project Harbor lacks, makes the
-# account for the listed projects unless OpenBao holds it, and deletes the engine's other accounts, every one of them
-# once no project is listed.
+# account for the listed projects unless OpenBao holds it and Harbor takes it, and deletes the engine's other accounts,
+# every one of them once no project is listed.
 # Usage: HARBOR_API=<Harbor's core URL> HARBOR_ADMIN_PASSWORD_FILE=<file> MITSTACK_HARBOR_PROJECTS=<JSON list of projects>
 #   MITSTACK_OPENBAO_ADDR=<URL> MITSTACK_OPENBAO_CA=<file> MITSTACK_OPENBAO_JWT_FILE=<file> MITSTACK_OPENBAO_ROLE=<role>
 #   engine-account.sh
@@ -121,6 +121,20 @@ held_account() {
   esac
 }
 
+# harbor_takes has the engine check the account it holds against Harbor, by writing the account's name alone so the
+# engine keeps its password. It succeeds when Harbor takes the account and fails when the engine's check fails.
+harbor_takes() {
+  local status
+  status=$(printf 'X-Vault-Token: %s\n' "$token" | curl -sS --proto '=https' --cacert "$MITSTACK_OPENBAO_CA" -H @- -H 'Content-Type: application/json' \
+    --data-binary @<(jq -cn --arg username "$1" '{username: $username}') -o /dev/null -w '%{http_code}' "$MITSTACK_OPENBAO_ADDR/v1/harbor/config") ||
+    fail "asking OpenBao's engine to check the account $1 against Harbor failed, so this Job changed nothing"
+  case $status in
+    2??) return 0 ;;
+    400) return 1 ;;
+    *) fail "OpenBao answered $status to checking the engine's account $1 against Harbor, so this Job changed nothing" ;;
+  esac
+}
+
 # delete_engine_accounts deletes each of the engine's accounts in robots but keep.
 delete_engine_accounts() {
   local robots=$1 keep=$2 id
@@ -146,9 +160,12 @@ main() {
   robots=$(list_robots)
   held=$(held_account)
   if [ "$held" = "robot\$$name" ] && jq -e --arg held "$held" 'any(.[]; .name == $held)' <<<"$robots" >/dev/null; then
-    say "OpenBao's engine holds the account $held made for the listed projects"
-    delete_engine_accounts "$robots" "$held"
-    return
+    if harbor_takes "$held"; then
+      say "OpenBao's engine holds the account $held made for the listed projects, and Harbor takes it"
+      delete_engine_accounts "$robots" "$held"
+      return
+    fi
+    say "Harbor refused the account $held OpenBao's engine holds, so this Job replaces it"
   fi
   # An account of this name that OpenBao does not hold is left from a run that ended before writing it.
   for id in $(jq -r --arg name "robot\$$name" '.[] | select(.name == $name) | .id' <<<"$robots"); do

@@ -401,18 +401,38 @@ func TestLogsReader_RefusesALeaseItCannotReadWith(t *testing.T) {
 	}
 }
 
-func TestLogsReader_ACockpitThatAnswersSlowlyAnswersNamingTheTimeoutBeforeTheEnginesDeadline(t *testing.T) {
-	store := newFakeStore(t)
-	store.hangs = true
-	reader := readerFor(store, ownShop)
-	reader.Timeout = 50 * time.Millisecond
-
-	_, err := reader.Read(context.Background(), logsRequest(store, contract.LogsFilters{}))
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "did not answer within 50ms")
-	assert.ErrorIs(t, err, context.DeadlineExceeded, "the caller can tell a timeout from a refusal")
+func TestLogsReader_AStoreHangingOrStallingMidAnswerNamesTheTimeoutAndOnlyTheReadersOwnIsTheStores(t *testing.T) {
 	assert.Less(t, operator.DefaultLogsQueryTimeout, 10*time.Second, "a reader given no timeout answers before the engine's 10-second deadline")
+	for _, stalls := range []bool{false, true} {
+		for name, tc := range map[string]struct {
+			readerTimeout, callerTimeout time.Duration
+			wantStore                    bool
+		}{
+			"the reader's own timeout": {50 * time.Millisecond, time.Minute, true},
+			"the caller's deadline":    {5 * time.Second, 50 * time.Millisecond, false},
+		} {
+			t.Run(fmt.Sprintf("%s, stalling mid-answer %t", name, stalls), func(t *testing.T) {
+				store := newFakeStore(t)
+				store.hangs, store.stalls = !stalls, stalls
+				reader := readerFor(store, ownShop)
+				reader.Timeout = tc.readerTimeout
+				ctx, cancel := context.WithTimeout(context.Background(), tc.callerTimeout)
+				defer cancel()
+
+				_, err := reader.Read(ctx, logsRequest(store, contract.LogsFilters{}))
+
+				require.Error(t, err)
+				assert.ErrorIs(t, err, context.DeadlineExceeded, "the caller can tell a timeout from a refusal")
+				var marked *handler.StoreFailure
+				assert.Equal(t, tc.wantStore, errors.As(err, &marked), "whether %q is marked as the store's failure", err)
+				if tc.wantStore {
+					assert.Contains(t, err.Error(), "did not answer within 50ms; narrow the window or the filters and retry")
+				} else {
+					assert.NotContains(t, err.Error(), "did not answer within", "the request's own deadline ended the read")
+				}
+			})
+		}
+	}
 }
 
 func TestLogsReader_BlockRecordsThatAnswerSlowlyCountAgainstTheSameTimeout(t *testing.T) {
@@ -437,50 +457,6 @@ func TestLogsReader_BlockRecordsThatAnswerSlowlyCountAgainstTheSameTimeout(t *te
 		t.Fatal("Read waited on the block's records past its 50ms timeout")
 	}
 	assert.Empty(t, store.received(), "no query is sent once the time is spent")
-}
-
-func TestLogsReader_ARequestEndingBeforeTheStoreAnswersIsNotBlamedOnTheStore(t *testing.T) {
-	store := newFakeStore(t)
-	store.hangs = true
-	reader := readerFor(store, ownShop)
-	reader.Timeout = 5 * time.Second
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-
-	_, err := reader.Read(ctx, logsRequest(store, contract.LogsFilters{}))
-
-	require.Error(t, err)
-	assert.NotContains(t, err.Error(), "did not answer within 5s", "the request's own deadline ended the read")
-	assert.ErrorIs(t, err, context.DeadlineExceeded)
-}
-
-func TestLogsReader_AStoreStallingMidAnswerNamesTheTimeoutAndOnlyTheReadersOwnIsTheStores(t *testing.T) {
-	for name, tc := range map[string]struct {
-		readerTimeout, callerTimeout time.Duration
-		wantStore                    bool
-	}{
-		"the reader's own timeout": {50 * time.Millisecond, time.Minute, true},
-		"the caller's deadline":    {5 * time.Second, 50 * time.Millisecond, false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			store := newFakeStore(t)
-			store.stalls = true
-			reader := readerFor(store, ownShop)
-			reader.Timeout = tc.readerTimeout
-			ctx, cancel := context.WithTimeout(context.Background(), tc.callerTimeout)
-			defer cancel()
-
-			_, err := reader.Read(ctx, logsRequest(store, contract.LogsFilters{}))
-
-			require.Error(t, err)
-			assert.ErrorIs(t, err, context.DeadlineExceeded)
-			var marked *handler.StoreFailure
-			assert.Equal(t, tc.wantStore, errors.As(err, &marked), "whether %q is marked as the store's failure", err)
-			if tc.wantStore {
-				assert.Contains(t, err.Error(), "did not answer within 50ms; narrow the window or the filters and retry")
-			}
-		})
-	}
 }
 
 func TestLogsReader_AStoreAnswerTheReaderCannotUseIsAnErrorNamingWhatIsWrong(t *testing.T) {
@@ -735,11 +711,12 @@ func TestLogsReader_AServiceAndNodeFilterAnswerOnlyThatNodesServiceLinesNewestFi
 	assert.Equal(t, map[string]string{"mitstack_subscription_id": clusterSub, "k8s_node_name": "cp-1"}, q.labels)
 }
 
-func TestLogsReader_ARequestNamingNoFilterAnswersTheNodesOwnLinesBesideThePods(t *testing.T) {
+func TestLogsReader_ARequestNamingNoFilterAnswersTheNodesOwnLinesBesideThePodsAndDropsALineWithNeitherANamespaceNorAService(t *testing.T) {
 	store := newFakeStore(t,
 		storeStream{namespace: "kube-system", pod: "coredns-1", node: "cp-1", subscription: clusterSub, lines: []storeLine{{logsNow.Add(-3 * time.Minute), "coredns ready"}}},
 		nodeLine("cp-1", "etcd", clusterSub, 2*time.Minute, "elected leader"),
 		nodeLine("cp-2", "kernel", clusterSub, 1*time.Minute, "kern: warning: [12.5]: eth0 link down"),
+		nodeLine("cp-1", "", clusterSub, 30*time.Second, "a line no one can place"),
 	)
 
 	lines, err := readerFor(store, ownShop).Read(context.Background(), logsRequest(store, contract.LogsFilters{}))
@@ -750,18 +727,6 @@ func TestLogsReader_ARequestNamingNoFilterAnswersTheNodesOwnLinesBesideThePods(t
 		"2026-11-30T11:58:00Z node/cp-1/etcd elected leader",
 		"2026-11-30T11:57:00Z kube-system/coredns-1 coredns ready",
 	}, lines)
-}
-
-func TestLogsReader_ALineWithNeitherANamespaceNorAServiceIsDropped(t *testing.T) {
-	store := newFakeStore(t,
-		nodeLine("cp-1", "", clusterSub, 2*time.Minute, "a line no one can place"),
-		nodeLine("cp-1", "etcd", clusterSub, 1*time.Minute, "elected leader"),
-	)
-
-	lines, err := readerFor(store, ownShop).Read(context.Background(), logsRequest(store, contract.LogsFilters{}))
-
-	require.NoError(t, err)
-	assert.Equal(t, []string{"2026-11-30T11:59:00Z node/cp-1/etcd elected leader"}, lines)
 }
 
 func TestLogsReader_ACockpitHoldingTwoSubscriptionsLinesAnswersOnlyTheRequestedSubscriptions(t *testing.T) {
@@ -811,9 +776,6 @@ func TestLogsReader_AFailureOfTheStoreIsMarkedAsTheStoresAndAFailureBeforeItIsNo
 		arrange   func(store *fakeStore, reader *operator.LogsReader, d *contract.Desired)
 		wantStore bool
 	}{
-		{"a store that does not answer in time", false, func(s *fakeStore, r *operator.LogsReader, _ *contract.Desired) {
-			s.hangs, r.Timeout = true, 50*time.Millisecond
-		}, true},
 		{"a store refusing the read token", false, func(s *fakeStore, _ *operator.LogsReader, _ *contract.Desired) {
 			s.status, s.body = http.StatusUnauthorized, "no"
 		}, true},

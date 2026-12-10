@@ -429,6 +429,12 @@ func (e *Env) workerWritten() bool {
 	return e.written
 }
 
+// LoseWrite leaves the dedicated server's worker unwritten, as a write that died before its image reached the disk
+// does, so no later node report lists it.
+func (e *Env) LoseWrite() {
+	with(&e.mu, func() { e.written = false })
+}
+
 func (e *Env) syncArgo() {
 	if e.rootAddress == "" {
 		e.rootArgo()

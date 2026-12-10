@@ -206,7 +206,24 @@ func TestDedicatedWorker_AReadTheOperatorLostIsReadAgainAndTheWorkerWritten(t *t
 	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server")
 }
 
-func TestDedicatedWorker_AWriteTheOperatorLostOrdersTheImageServerAgainAndWritesTheWorker(t *testing.T) {
+func TestDedicatedWorker_AWriteTheOperatorLostBeforeTheWorkerJoinedOrdersTheImageServerAgainAndWritesTheWorker(t *testing.T) {
+	t.Parallel()
+	e := newDedicated(t)
+	obs, err := e.Settle()
+	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	recordWorker(t, e, map[string]string{robotcluster.KeyWorkerInstall: robotcluster.WorkerRunning})
+	e.LoseWrite()
+
+	obs, err = e.Settle()
+
+	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
+	assert.Equal(t, 1, e.Reads(), "the reads of the dedicated server")
+	assert.Equal(t, 2, e.Installed(), "the installs of the dedicated server")
+	assert.NotContains(t, e.GitHub.RepoFiles(e.Repo()), tokenFile, "the token leaves the cluster again once the worker is written")
+}
+
+func TestDedicatedWorker_AWriteWhoseOutcomeTheOperatorLostAfterTheWorkerJoinedIsRecordedWrittenAndNotWrittenAgain(t *testing.T) {
 	t.Parallel()
 	e := newDedicated(t)
 	obs, err := e.Settle()
@@ -217,9 +234,9 @@ func TestDedicatedWorker_AWriteTheOperatorLostOrdersTheImageServerAgainAndWrites
 
 	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
 	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
-	assert.Equal(t, 1, e.Reads(), "the reads of the dedicated server")
-	assert.Equal(t, 2, e.Installed(), "the installs of the dedicated server")
-	assert.NotContains(t, e.GitHub.RepoFiles(e.Repo()), tokenFile, "the token leaves the cluster again once the worker is written")
+	assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall])
+	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server, which a joined worker takes no second of")
+	assert.Empty(t, imageServerJobs(e), "the image server Jobs committed")
 }
 
 func TestDedicatedWorker_AddingTheServerToARunningCloudPoolWritesItsWorkerAndKeepsEveryCloudServer(t *testing.T) {

@@ -89,6 +89,8 @@ type Env struct {
 	Bindings, BoundSecrets map[string]map[string]string
 	// NoRobotLogin sends the Hetzner connection with its Cloud token alone.
 	NoRobotLogin bool
+	// RobotServers, when set, is the server list the Hetzner connection holds beside its Robot login.
+	RobotServers string
 	// WorkerBuildHangs keeps the worker image's builder running, as a build that failed leaves it.
 	WorkerBuildHangs bool
 	// Unenrolled sends no node report and spends no enrolment token, as a cluster that never enrolled with the platform.
@@ -234,6 +236,9 @@ func (e *Env) Desired() contract.Desired {
 		Params:     maps.Clone(e.Params),
 		Secrets:    secrets,
 		OwnSecrets: maps.Clone(e.Own),
+	}
+	if e.RobotServers != "" {
+		d.Instances = map[string]contract.InstanceConfig{"hetzner": {Name: "hetzner", Config: map[string]string{"robot_servers": e.RobotServers}}}
 	}
 	for reference, outputs := range e.Bindings {
 		if d.Bindings == nil {

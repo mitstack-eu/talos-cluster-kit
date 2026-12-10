@@ -137,6 +137,10 @@ func readServerTypes(raw string) ([]string, error) {
 	return types, nil
 }
 
+// ConnectionRobotServers is the Hetzner connection's field listing, comma-separated, the dedicated servers its Robot
+// login may be used for.
+const ConnectionRobotServers = "robot_servers"
+
 func robotServerNumber(d contract.Desired) (int64, error) {
 	raw := d.Params[ParamRobotServer]
 	if raw == "" {
@@ -156,7 +160,35 @@ func (k *Cluster) robotLogin(d contract.Desired) (*robot.Client, error) {
 		return nil, handler.Refuse("missing-robot-access",
 			"the Hetzner connection holds no Robot login: secrets.hetzner.robot_user or robot_password is empty, so the dedicated server cannot be adopted; add the Robot webservice login to the connection and retry")
 	}
+	if err := k.refuseUnlistedServer(d); err != nil {
+		return nil, err
+	}
 	return k.cfg.RobotClient(user, password), nil
+}
+
+// refuseUnlistedServer refuses a request whose dedicated server the Hetzner connection's server list does not name,
+// leaving a number that does not parse to its caller, which refuses it before any Robot call.
+func (k *Cluster) refuseUnlistedServer(d contract.Desired) error {
+	list := d.Instances["hetzner"].Config[ConnectionRobotServers]
+	if list == "" {
+		if k.cfg.RobotServerListRequired {
+			return handler.Refuse("missing-robot-server-list",
+				"the Hetzner connection lists no dedicated server for its Robot login: %s is empty, and this block uses the login only for a server it names; add the server's number to it and retry", ConnectionRobotServers)
+		}
+		return nil
+	}
+	number, err := robotServerNumber(d)
+	if err != nil {
+		return nil
+	}
+	listed := slices.ContainsFunc(strings.Split(list, ","), func(entry string) bool {
+		return strings.TrimSpace(entry) == strconv.FormatInt(number, 10)
+	})
+	if !listed {
+		return handler.Refuse("robot-server-not-listed",
+			"dedicated server %d is not in the Hetzner connection's %s (%s), so its Robot login is not used for that server; add the number to the list if the server is this cluster's, and retry", number, ConnectionRobotServers, list)
+	}
+	return nil
 }
 
 func subscriptionID(d contract.Desired) (string, error) {

@@ -102,9 +102,9 @@ func article(n float64) string {
 }
 
 // heldWithAutoscalerToken is held with the autoscaler's token among its components, as withAutoscalerToken adds it,
-// and held itself while the cluster runs no autoscaler or the token waits on a certificate.
+// and held itself while the cluster seals no token or the token waits on a certificate.
 func heldWithAutoscalerToken(ctx context.Context, p controlplane.Plane, held *heldRelease, token string, reports *GatewayReports, gh *githubAccess) (*heldRelease, string, error) {
-	if p.Autoscaler == nil {
+	if !p.SealsCloudToken() {
 		return held, "", nil
 	}
 	release, wait, err := withAutoscalerToken(ctx, p, held.release, token, reports, gh)
@@ -118,7 +118,7 @@ func heldWithAutoscalerToken(ctx context.Context, p controlplane.Plane, held *he
 // keeping the SealedSecret main holds while it still matches that certificate and token, or with no certificate,
 // naming the wait when main holds none.
 func withAutoscalerToken(ctx context.Context, p controlplane.Plane, release rollout.Release, token string, reports *GatewayReports, gh *githubAccess) (rollout.Release, string, error) {
-	if p.Autoscaler == nil {
+	if !p.SealsCloudToken() {
 		return release, "", nil
 	}
 	path := rollout.ComponentFile(components.AutoscalerTokenComponent)
@@ -134,7 +134,7 @@ func withAutoscalerToken(ctx context.Context, p controlplane.Plane, release roll
 	sealed := held
 	switch {
 	case cert == nil && held == nil:
-		waiting := "the autoscaler waits for a node report of its own cluster to carry the Sealed Secrets certificate, " +
+		waiting := "the cluster waits for a node report of its own to carry the Sealed Secrets certificate, " +
 			"to which the Hetzner connection's token is sealed"
 		if unread != "" {
 			waiting += "; its newest report that gives a reason says " + unread

@@ -5,7 +5,7 @@ go 1.26.10
 require (
 	github.com/ProtonMail/go-crypto v1.4.1
 	github.com/hetznercloud/hcloud-go/v2 v2.49.0
-	github.com/mitstack-eu/block-kit v0.92.0
+	github.com/mitstack-eu/block-kit v0.92.1
 	github.com/mitstack-eu/talos-cluster-kit v0.118.0
 	github.com/mitstack-eu/talos-cluster-kit/operator v0.118.0
 	github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster v0.118.0

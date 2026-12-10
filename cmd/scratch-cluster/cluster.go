@@ -22,6 +22,7 @@ import (
 
 	"github.com/ProtonMail/go-crypto/openpgp"
 	"github.com/ProtonMail/go-crypto/openpgp/armor"
+	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot"
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/callhold"
@@ -60,6 +61,9 @@ func scratchConfig(in inputs, toolsImage string) robotcluster.Config {
 	cfg := robotcluster.Config{
 		Block:    scratchBlock,
 		Boundary: "mitstack-scratch-cluster-boundary",
+		ReadWorker: func(context.Context, robotcluster.WorkerInstall) (robot.Reading, error) {
+			return robot.Reading{}, errors.New("a Cloud-only scratch cluster reads no dedicated server")
+		},
 		InstallWorker: func(context.Context, robotcluster.WorkerInstall) error {
 			return errors.New("a Cloud-only scratch cluster installs no dedicated server")
 		},

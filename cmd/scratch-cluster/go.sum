@@ -81,6 +81,8 @@ github.com/mdlayher/socket v0.6.1 h1:M7uj2NtuujUY4mYr1C57NmfNiRHbkKpnBxO856lsc3A
 github.com/mdlayher/socket v0.6.1/go.mod h1:+/SGtqc9V+5dAuRgQsU0fGBI+oRDiW7O2Obx10OIWfg=
 github.com/mitstack-eu/block-kit v0.92.0 h1:8g63YIf/nZ/ln9hj1BNhqCmkY1DYhpHDE4fICWOI4Ek=
 github.com/mitstack-eu/block-kit v0.92.0/go.mod h1:Ls4Zbgbl6cyrck/HOBR1T9kXhItGtYCOShH/OBSgecE=
+github.com/mitstack-eu/block-kit v0.92.1 h1:ldqlhB0CXSTKE23b+xWUV70KIBCa2pkMlOOOO3UDeCs=
+github.com/mitstack-eu/block-kit v0.92.1/go.mod h1:Ls4Zbgbl6cyrck/HOBR1T9kXhItGtYCOShH/OBSgecE=
 github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 h1:C3w9PqII01/Oq1c1nUAm88MOHcQC9l5mIlSMApZMrHA=
 github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822/go.mod h1:+n7T8mK8HuQTcFwEeznm/DIxMOiR9yIdICNftLE1DvQ=
 github.com/onsi/ginkgo/v2 v2.20.1 h1:YlVIbqct+ZmnEph770q9Q7NVAz4wwIiVNahee6JyUzo=

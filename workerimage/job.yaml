@@ -1,5 +1,10 @@
+{{ if .Box -}}
+# Makes the image server of a dedicated server's worker, read {{ .Fingerprint }},
+# inside the cluster, the render container holding the Talos identity, with os:admin as
+{{- else -}}
 # Builds the worker image of configuration {{ .Fingerprint }} inside the
 # cluster, the render container holding the Talos identity, with os:admin as
+{{- end }}
 # the only role Talos answers a node's configuration to, and the create
 # container holding the token and the join keys but never that identity or
 # the cluster's CA keys.
@@ -103,7 +108,11 @@ spec:
             - |
               set -euo pipefail
               talosctl -e "$HOST_IP" -n "$HOST_IP" get machineconfig v1alpha1 -o 'jsonpath={.spec}' \
+{{- if .Box }}
+                | worker-image render-dedicated --release "$RELEASE" --profile "$PROFILE" --box "$BOX" --pin-file "$WORK/pin" >"$WORK/user-data"
+{{- else }}
                 | worker-image render --release "$RELEASE" --profile "$PROFILE" >"$WORK/user-data"
+{{- end }}
           env:
             - name: HOST_IP
               valueFrom:
@@ -113,6 +122,10 @@ spec:
               value: {{ printf "%q" .Release }}
             - name: PROFILE
               value: {{ printf "%q" .Profile }}
+{{- if .Box }}
+            - name: BOX
+              value: {{ printf "%q" .Box }}
+{{- end }}
             - name: WORK
               value: /work
             - name: HOME
@@ -141,7 +154,11 @@ spec:
               set -euo pipefail
               HCLOUD_TOKEN=$(kubectl -n "$TOKEN_NAMESPACE" get secret "$TOKEN_SECRET" -o "jsonpath={.data.$TOKEN_ITEM}" | base64 -d)
               export HCLOUD_TOKEN
+{{- if .Box }}
+              exec worker-image create --order "$ORDER" --user-data "$WORK/user-data" --pin-file "$WORK/pin"
+{{- else }}
               exec worker-image create --order "$ORDER" --user-data "$WORK/user-data"
+{{- end }}
           env:
             - name: ORDER
               value: {{ printf "%q" .Order }}

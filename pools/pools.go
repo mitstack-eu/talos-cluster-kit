@@ -24,6 +24,8 @@ type Pools struct {
 type Dedicated struct {
 	ServerNumber int64
 	RobotAccount string
+	// Node names the worker's node where a block names it itself; empty names it by ServerNumber.
+	Node string
 }
 
 // CloudPool is a Cloud pool of between Min and Max servers, spread over Locations in turn.

@@ -27,12 +27,13 @@ import (
 // PlatformURL is mitstack's own platform, which a Config naming no platform calls.
 const PlatformURL = "https://api.mitstack.dev"
 
-const defaultImageServerPoll = 15 * time.Second
-
 // Config is an operator's block id, user data boundary and settings, and each client the cluster calls, nil taking a released operator's.
 type Config struct {
-	Block         string
-	Boundary      string
+	Block    string
+	Boundary string
+	// ReadWorker reads the dedicated server's hardware the worker's image is built for, and InstallWorker writes the
+	// image from the image server that stands.
+	ReadWorker    func(ctx context.Context, install WorkerInstall) (robot.Reading, error)
 	InstallWorker func(ctx context.Context, install WorkerInstall) error
 	// DeclaredSize is the one control-plane size the manifest lists servers for, since the platform waits on each; zero takes 1 or 3.
 	DeclaredSize int
@@ -62,16 +63,15 @@ type Config struct {
 
 	Now func() time.Time
 	// MintSecrets mints each install's cluster keys; nil leaves the control plane minting new ones.
-	MintSecrets     func(now time.Time) (*nodeconfig.Secrets, error)
-	CloudAPI        func(token string) controlplane.API
-	RobotClient     func(user, password string) *robot.Client
-	GitHubClient    func(base, token string) *ghapi.Client
-	ToolsImage      func() string
-	NodeReports     func(ctx context.Context, d contract.Desired, subscriptionID string) ([]observe.NodeReport, error)
-	EnrolledAt      func(ctx context.Context, d contract.Desired, subscriptionID string) (*time.Time, error)
-	StartJob        func(run func())
-	ImageServerPoll func() time.Duration
-	EmitProgress    func(ctx context.Context, detail string) error
+	MintSecrets  func(now time.Time) (*nodeconfig.Secrets, error)
+	CloudAPI     func(token string) controlplane.API
+	RobotClient  func(user, password string) *robot.Client
+	GitHubClient func(base, token string) *ghapi.Client
+	ToolsImage   func() string
+	NodeReports  func(ctx context.Context, d contract.Desired, subscriptionID string) ([]observe.NodeReport, error)
+	EnrolledAt   func(ctx context.Context, d contract.Desired, subscriptionID string) (*time.Time, error)
+	StartJob     func(run func())
+	EmitProgress func(ctx context.Context, detail string) error
 }
 
 // Cluster keeps no state between calls but the worker installs its process runs and the renderings it has hashed.
@@ -87,10 +87,10 @@ var (
 	_ handler.ReplacementPlanner = (*Cluster)(nil)
 )
 
-// New panics on a Config without a block id, a boundary or a worker install, since no operator can run without them.
+// New panics on a Config without a block id, a boundary or a worker read and install, since no operator can run without them.
 func New(cfg Config) *Cluster {
-	if cfg.Block == "" || cfg.Boundary == "" || cfg.InstallWorker == nil {
-		panic("robotcluster: a Config needs its Block, its Boundary and its InstallWorker")
+	if cfg.Block == "" || cfg.Boundary == "" || cfg.ReadWorker == nil || cfg.InstallWorker == nil {
+		panic("robotcluster: a Config needs its Block, its Boundary, its ReadWorker and its InstallWorker")
 	}
 	return &Cluster{cfg: cfg.withDefaults(), jobs: installJobs{running: map[string]*workerJob{}}, renderings: renderingCache{kept: map[renderingID]*Rendering{}}}
 }
@@ -126,9 +126,6 @@ func (cfg Config) withDefaults() Config {
 	}
 	if cfg.StartJob == nil {
 		cfg.StartJob = func(run func()) { go run() }
-	}
-	if cfg.ImageServerPoll == nil {
-		cfg.ImageServerPoll = func() time.Duration { return defaultImageServerPoll }
 	}
 	if cfg.EmitProgress == nil {
 		cfg.EmitProgress = events.EmitProgress

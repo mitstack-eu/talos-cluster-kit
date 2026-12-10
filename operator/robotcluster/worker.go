@@ -1,14 +1,18 @@
 package robotcluster
 
-// A Robot worker's install outlasts a verb, so it runs in this process's background from the call that renders the
-// cluster's keys, which exist nowhere else, and keeps its progress in the Cloud network's labels for every later call.
+// A Robot worker's install outlasts a verb, so its hardware read and its write run in this process's background, each
+// started by a subscribe, and keep their progress in the Cloud network's labels for every later call. Between them, a
+// Job on a control-plane node orders the image server, since only those nodes hold the keys the worker joins with.
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
 	"maps"
+	"net"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -18,25 +22,40 @@ import (
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot"
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/safe"
+	"github.com/mitstack-eu/block-kit/observe"
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
-	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
+	"github.com/mitstack-eu/talos-cluster-kit/report"
+	"github.com/mitstack-eu/talos-cluster-kit/rollout"
+	"github.com/mitstack-eu/talos-cluster-kit/serve"
+	"github.com/mitstack-eu/talos-cluster-kit/workerimage"
 )
 
 const (
 	KeyWorkerInstall   = "mitstack.dev/worker-install"
 	KeyWorkerInstallAt = "mitstack.dev/worker-install-at"
-	WorkerRunning      = "running"
-	WorkerWritten      = "written"
-	WorkerFailed       = "failed"
+	// KeyWorkerMAC, KeyWorkerVLAN and KeyWorkerLocation hold the hardware read, the card in hex without colons, since a
+	// label value holds none.
+	KeyWorkerMAC      = "mitstack.dev/worker-mac"
+	KeyWorkerVLAN     = "mitstack.dev/worker-vlan"
+	KeyWorkerLocation = "mitstack.dev/worker-location"
+	WorkerReading     = "reading"
+	WorkerRead        = "read"
+	WorkerRunning     = "running"
+	WorkerWritten     = "written"
+	WorkerFailed      = "failed"
 )
 
 const (
 	// RoleImageServer labels the short-lived server that builds and serves the worker's image, so Plane.Delete finds it.
 	RoleImageServer controlplane.Role = "robot-image-server"
+	// ImageServerImage is the Cloud image the image server boots, which runs the build in Docker.
+	ImageServerImage = "docker-ce"
 	// workerSubnet is the network's subnet on the vSwitch, whose first address is Hetzner's vSwitch gateway.
 	workerSubnet         = "10.0.1.0/24"
 	workerInstallTimeout = time.Hour
 	progressTimeout      = time.Minute
+	imageServerFailed    = "worker-image-server-failed"
 )
 
 var workerAddress = netip.MustParsePrefix("10.0.1.2/24")
@@ -52,14 +71,20 @@ type Worker struct {
 	Rules   []robot.Rule
 }
 
-// WorkerInstall is what one install of the worker is handed: Robot, the Cloud its image server runs in, the cluster it
-// joins, and the public IPv4 address its rescue session leaves from, the one address the firewall admits SSH from.
+// WorkerInstall is what a read or a write of the worker is handed: Robot, the Cloud the image server runs in, the
+// cluster's network, and the public IPv4 address its rescue session leaves from, the one address the firewall admits
+// SSH from. A write also names the image server that stands, the port it serves on, its TLS key's pin, and the card the
+// read found, which the write's own read must find again.
 type WorkerInstall struct {
-	Robot   *robot.Client
-	Cloud   robot.Cloud
-	Cluster nodeconfig.Cluster
-	From    netip.Addr
-	Worker  Worker
+	Robot       *robot.Client
+	Cloud       robot.Cloud
+	Network     netip.Prefix
+	From        netip.Addr
+	Worker      Worker
+	ImageServer int64
+	Port        int
+	Pin         string
+	MAC         net.HardwareAddr
 }
 
 // WorkerFirewall is the worker's Robot firewall: replies, ping from the cluster's network, and the worker's own rules.
@@ -73,22 +98,23 @@ type workerJob struct {
 	done   chan struct{}
 }
 
-// JobRunning is whether this process runs the subscription's worker install.
+// JobRunning is whether this process runs the subscription's worker read or install.
 func (k *Cluster) JobRunning(subID string) bool {
 	k.jobs.Lock()
 	defer k.jobs.Unlock()
 	return k.jobs.running[subID] != nil
 }
 
-// readCluster reads the cluster and whether this process runs its install, asked on both sides of the read, since an
-// install that ends during the read records its outcome only before it leaves jobs.
+// readCluster reads the cluster and whether this process runs its read or install, asked on both sides of the read,
+// since one that ends during the read records its outcome only before it leaves jobs.
 func (k *Cluster) readCluster(ctx context.Context, p controlplane.Plane, subID string) (controlplane.State, bool, error) {
 	installing := k.JobRunning(subID)
 	st, err := p.Read(ctx)
 	return st, installing || k.JobRunning(subID), err
 }
 
-// StopJob cancels the subscription's install and waits for its clean-up, which returns the server's firewall and boot.
+// StopJob cancels the subscription's read or install and waits for its clean-up, which returns the server's firewall
+// and boot.
 func (k *Cluster) StopJob(ctx context.Context, subID string) error {
 	k.jobs.Lock()
 	j := k.jobs.running[subID]
@@ -113,9 +139,27 @@ func workerFor(p controlplane.Plane, server int64) Worker {
 	}
 }
 
-// startWorkerInstall marks the install running before it starts, so a process that dies mid-install leaves the mark.
-func (k *Cluster) startWorkerInstall(ctx context.Context, req ensureRequest, p controlplane.Plane, network controlplane.Network, cluster nodeconfig.Cluster) error {
-	if err := setWorkerProgress(ctx, p, network.ID, WorkerRunning); err != nil {
+// awaitingWorker is p told whether st's network awaits the install of the dedicated server p places a worker on.
+func awaitingWorker(p controlplane.Plane, st controlplane.State) controlplane.Plane {
+	network, _ := st.Network()
+	p.AwaitsWorker = len(p.WorkerAddresses) > 0 && workerProgress(network) != WorkerWritten
+	return p
+}
+
+func (c convergence) workerInstall() WorkerInstall {
+	network, _ := c.state.Network()
+	return WorkerInstall{
+		Robot: c.req.robot, From: c.req.egress, Network: netip.MustParsePrefix(controlplane.NetworkIPRange),
+		Cloud:  imageCloud{plane: c.plane, network: network.ID},
+		Worker: workerFor(c.plane, c.req.params.robotServer),
+	}
+}
+
+// runWorkerJob records status before it starts run in the background, so a process that dies during it leaves the
+// mark, then records what run returns: its labels beside done, or failed.
+func (c convergence) runWorkerJob(ctx context.Context, network controlplane.Network, status, done, what string, run func(ctx context.Context) (map[string]string, error)) error {
+	k, req, p := c.req.k, c.req, c.plane
+	if err := setWorkerProgress(ctx, p, network.ID, status, nil); err != nil {
 		return err
 	}
 	jobCtx, cancel := context.WithTimeout(controlplane.WithoutRequestReads(context.WithoutCancel(ctx)), workerInstallTimeout)
@@ -123,22 +167,19 @@ func (k *Cluster) startWorkerInstall(ctx context.Context, req ensureRequest, p c
 	k.jobs.Lock()
 	k.jobs.running[req.subID] = j
 	k.jobs.Unlock()
-	install := WorkerInstall{
-		Robot: req.robot, Cluster: cluster, From: req.egress,
-		Cloud:  imageCloud{plane: p, network: network.ID, robot: req.robot, vswitch: RobotName(req.subID), poll: k.cfg.ImageServerPoll()},
-		Worker: workerFor(p, req.params.robotServer),
-	}
+	server := req.params.robotServer
 	k.cfg.StartJob(func() {
 		defer close(j.done)
 		defer cancel()
-		outcome := WorkerWritten
-		if err := k.cfg.InstallWorker(jobCtx, install); err != nil {
-			outcome = WorkerFailed
-			log.Print(safe.LogSafe(fmt.Sprintf("%s: subscription %s: the install of dedicated server %d failed: %v", k.cfg.Block, req.subID, install.Worker.Server, err), req.secrets...))
+		outcome := done
+		labels, err := run(jobCtx)
+		if err != nil {
+			outcome, labels = WorkerFailed, nil
+			log.Print(safe.LogSafe(fmt.Sprintf("%s: subscription %s: the %s of dedicated server %d failed: %v", k.cfg.Block, req.subID, what, server, err), req.secrets...))
 		}
 		pctx, pcancel := context.WithTimeout(context.Background(), progressTimeout)
 		defer pcancel()
-		if err := setWorkerProgress(pctx, p, network.ID, outcome); err != nil {
+		if err := setWorkerProgress(pctx, p, network.ID, outcome, labels); err != nil {
 			log.Print(safe.LogSafe(fmt.Sprintf("%s: subscription %s: recording the worker install %s: %v", k.cfg.Block, req.subID, outcome, err), req.secrets...))
 		}
 		k.jobs.Lock()
@@ -148,7 +189,35 @@ func (k *Cluster) startWorkerInstall(ctx context.Context, req ensureRequest, p c
 	return nil
 }
 
-func setWorkerProgress(ctx context.Context, p controlplane.Plane, networkID int64, status string) error {
+// startWorkerRead reads the dedicated server's hardware from its rescue system, and leaves it booting its disk.
+func (c convergence) startWorkerRead(ctx context.Context, network controlplane.Network) error {
+	install := c.workerInstall()
+	return c.runWorkerJob(ctx, network, WorkerReading, WorkerRead, "hardware read", func(ctx context.Context) (map[string]string, error) {
+		read, err := c.req.k.cfg.ReadWorker(ctx, install)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]string{
+			KeyWorkerMAC: hex.EncodeToString(read.Hardware.MAC), KeyWorkerVLAN: strconv.Itoa(read.VLAN), KeyWorkerLocation: read.Location,
+		}, nil
+	})
+}
+
+// startWorkerWrite writes the worker's image from the image server that stands, which the write deletes once it ends.
+func (c convergence) startWorkerWrite(ctx context.Context, network controlplane.Network, server controlplane.Server, box workerimage.Box, pin string) error {
+	install := c.workerInstall()
+	mac, err := net.ParseMAC(box.MAC)
+	if err != nil {
+		return err
+	}
+	install.ImageServer, install.Port, install.Pin, install.MAC = server.ID, box.Port, pin, mac
+	return c.runWorkerJob(ctx, network, WorkerRunning, WorkerWritten, "install", func(ctx context.Context) (map[string]string, error) {
+		return nil, c.req.k.cfg.InstallWorker(ctx, install)
+	})
+}
+
+// setWorkerProgress records status and when, with labels beside it; a read keeps the labels an earlier one recorded.
+func setWorkerProgress(ctx context.Context, p controlplane.Plane, networkID int64, status string, extra map[string]string) error {
 	networks, err := p.API.ListNetworks(ctx, p.Selector())
 	if err != nil {
 		return fmt.Errorf("reading the cluster network: %w", err)
@@ -159,6 +228,7 @@ func setWorkerProgress(ctx context.Context, p controlplane.Plane, networkID int6
 	}
 	labels := maps.Clone(networks[i].Labels)
 	labels[KeyWorkerInstall], labels[KeyWorkerInstallAt] = status, strconv.FormatInt(p.Now().Unix(), 10)
+	maps.Copy(labels, extra)
 	if err := p.API.SetNetworkLabels(ctx, networkID, labels); err != nil {
 		return fmt.Errorf("recording the worker install as %s: %w", status, err)
 	}
@@ -190,8 +260,7 @@ func workerProgressAt(n controlplane.Network) string {
 	return time.Unix(at, 0).UTC().Format(time.RFC3339)
 }
 
-// workerRefusal refuses an install that failed or that a restart of this process lost, since the cluster's keys it
-// needs are gone, and before the install a dedicated server the worker cannot run on.
+// workerRefusal refuses an install that failed, and before the install a dedicated server the worker cannot run on.
 func (c convergence) workerRefusal(ctx context.Context) error {
 	network, _ := c.state.Network()
 	if c.req.params.cloudOnly {
@@ -203,19 +272,206 @@ func (c convergence) workerRefusal(ctx context.Context) error {
 	switch workerProgress(network) {
 	case WorkerFailed:
 		return handler.Refuse("worker-install-failed",
-			"the install of dedicated server %d as the cluster's worker failed at %s, and the operator's log says why; the cluster's keys it needs are gone, so unsubscribe and subscribe again",
+			"the install of dedicated server %d as the cluster's worker failed at %s, and the operator's log says why; unsubscribe and subscribe again",
 			c.req.params.robotServer, workerProgressAt(network))
-	case WorkerRunning:
-		if !c.installing {
-			return handler.Refuse("worker-install-lost",
-				"the install of dedicated server %d began at %s, but the operator restarted during it, and the cluster's keys it needs went with it; unsubscribe and subscribe again",
-				c.req.params.robotServer, workerProgressAt(network))
+	case "":
+		return c.robotTarget().admits(ctx)
+	}
+	return nil
+}
+
+// workerStep is the install's next step once the control plane has none: read the server's hardware, couple the
+// vSwitch's subnet to the network, commit the Job that orders the image server, and write the worker from the image
+// server once it stands; a read or a write this process lost starts again, as each leaves the server booting its disk.
+func (c convergence) workerStep(ctx context.Context, network controlplane.Network) (controlplane.Step, bool, error) {
+	server := c.req.params.robotServer
+	progress := workerProgress(network)
+	switch {
+	case c.installing || progress == WorkerFailed:
+		return controlplane.Step{}, false, nil
+	case progress == "" || progress == WorkerReading:
+		return controlplane.Step{What: fmt.Sprintf("read the hardware of dedicated server %d from its rescue system", server), Run: func(ctx context.Context) error {
+			return c.startWorkerRead(ctx, network)
+		}}, true, nil
+	}
+	box, ok := readBox(network, c.plane)
+	if !ok {
+		return controlplane.Step{What: fmt.Sprintf("read the hardware of dedicated server %d again, since the network holds no whole read", server), Run: func(ctx context.Context) error {
+			return c.startWorkerRead(ctx, network)
+		}}, true, nil
+	}
+	standing, pin, stands := c.imageServer()
+	switch {
+	case stands:
+		return controlplane.Step{What: fmt.Sprintf("write the worker onto dedicated server %d from image server %d", server, standing.ID), Run: func(ctx context.Context) error {
+			return c.startWorkerWrite(ctx, network, standing, box, pin)
+		}}, true, nil
+	case progress == WorkerRunning:
+		return c.readAgain(network, "the write this process ran was lost with its image server"), true, nil
+	case !slices.Contains(slices.Collect(maps.Values(network.VSwitchSubnets)), workerSubnet):
+		return controlplane.Step{What: fmt.Sprintf("couple vSwitch %s's subnet %s to the cluster network", RobotName(c.req.subID), workerSubnet), Run: func(ctx context.Context) error {
+			return c.coupleSubnet(ctx, network.ID)
+		}}, true, nil
+	}
+	if gw, ok := c.state.GatewayIn(controlplane.GatewayLocation); !ok || gw.PrivateIPs[network.ID] != controlplane.GatewayAddress {
+		// The image server joins the network only once the gateway holds its address, which it would take otherwise.
+		return controlplane.Step{}, false, nil
+	}
+	return c.imageServerJobStep(ctx, network, box)
+}
+
+// readAgain records the read anew, so the next Job under a new key orders the image server again.
+func (c convergence) readAgain(network controlplane.Network, why string) controlplane.Step {
+	return controlplane.Step{What: "order the worker's image server again, since " + why, Run: func(ctx context.Context) error {
+		return setWorkerProgress(ctx, c.plane, network.ID, WorkerRead, nil)
+	}}
+}
+
+// readBox is the dedicated server the network's labels record a read of, with the worker's name and address.
+func readBox(network controlplane.Network, p controlplane.Plane) (workerimage.Box, bool) {
+	raw, err := hex.DecodeString(network.Labels[KeyWorkerMAC])
+	vlan, vlanErr := strconv.ParseUint(network.Labels[KeyWorkerVLAN], 10, 16)
+	location := network.Labels[KeyWorkerLocation]
+	if err != nil || len(raw) != 6 || vlanErr != nil || !slices.Contains(robot.Locations, location) {
+		return workerimage.Box{}, false
+	}
+	return workerimage.Box{
+		Hostname: p.Name("worker"), MAC: net.HardwareAddr(raw).String(), VLAN: uint16(vlan), Address: workerAddress, Location: location, Port: serve.DefaultPort,
+	}, true
+}
+
+// imageServer is the image server that stands with the pin of the key it serves under.
+func (c convergence) imageServer() (controlplane.Server, string, bool) {
+	for _, s := range c.state.Servers[RoleImageServer] {
+		if pin, ok := workerimage.PinOf(s.Labels); ok {
+			return s, pin, true
+		}
+	}
+	return controlplane.Server{}, "", false
+}
+
+func (c convergence) coupleSubnet(ctx context.Context, networkID int64) error {
+	name := RobotName(c.req.subID)
+	all, err := c.req.robot.ListVSwitches(ctx)
+	if err != nil {
+		return fmt.Errorf("listing vSwitches: %w", err)
+	}
+	i := slices.IndexFunc(all, func(v robot.VSwitch) bool { return v.Name == name && !v.Cancelled })
+	if i < 0 {
+		return fmt.Errorf("no vSwitch named %s is left to couple to network %d", name, networkID)
+	}
+	return c.plane.API.AddVSwitchSubnet(ctx, networkID, all[i].ID, workerSubnet)
+}
+
+// workerKey names the read the network records, so each read orders its image server through a Job of its own.
+func workerKey(network controlplane.Network, server int64) string {
+	sum := sha256.Sum256([]byte(strings.Join([]string{strconv.FormatInt(server, 10), network.Labels[KeyWorkerMAC],
+		network.Labels[KeyWorkerVLAN], network.Labels[KeyWorkerLocation], network.Labels[KeyWorkerInstallAt]}, " ")))
+	return hex.EncodeToString(sum[:])
+}
+
+// imageServerJobStep commits the Job that orders the read's image server once main holds the sealed token it orders
+// with, taking out any other read's, and once it ran without an image server standing, records the read anew.
+func (c convergence) imageServerJobStep(ctx context.Context, network controlplane.Network, box workerimage.Box) (controlplane.Step, bool, error) {
+	key := workerKey(network, c.req.params.robotServer)
+	path, name := workerimage.DedicatedPath(key), workerimage.DedicatedJobName(key)
+	gh := c.req.gh
+	head, err := gh.Client.HeadCommit(ctx, gh.Repo.FullName())
+	if err != nil || head == "" {
+		return controlplane.Step{}, false, err
+	}
+	held, err := gh.heldBlobs(ctx, head)
+	if err != nil {
+		return controlplane.Step{}, false, err
+	}
+	if _, holds := held[path]; holds {
+		ran, applied, failure, err := c.workerImageJob(ctx, name)
+		switch {
+		case err != nil:
+			return controlplane.Step{}, false, err
+		case applied && ran.Health == report.JobFailed:
+			return controlplane.Step{}, false, handler.Refuse(imageServerFailed,
+				"Job %s, which orders the image server of dedicated server %d's worker, failed: %s; the Job stays in %s so its failure stays readable",
+				name, c.req.params.robotServer, cmpOr(failure, ran.Message, "the node report gives no message of it"), gh.Repo.FullName())
+		case applied && ran.Health == report.JobCompleted:
+			return c.readAgain(network, "Job "+name+" completed and no image server stands"), true, nil
+		}
+		return controlplane.Step{}, false, nil
+	}
+	if _, sealed := held[rollout.ComponentFile(components.AutoscalerTokenComponent)]; !sealed {
+		return controlplane.Step{}, false, nil
+	}
+	order, err := c.imageServerOrder(network, box)
+	if err != nil {
+		return controlplane.Step{}, false, err
+	}
+	job, err := workerimage.DedicatedJob(workerimage.DedicatedBuild{ToolsImage: c.req.k.cfg.ToolsImage(), Key: key, Profile: c.plane.WorkerBuild().Profile, Box: box, Order: order})
+	if err != nil {
+		return controlplane.Step{}, false, err
+	}
+	content := string(job)
+	changes := map[string]*string{path: &content}
+	for other := range held {
+		if workerimage.IsDedicatedPath(other) && other != path {
+			changes[other] = nil
+		}
+	}
+	message := fmt.Sprintf("Order the image server of dedicated server %d's worker", c.req.params.robotServer)
+	return controlplane.Step{What: "commit Job " + name + ", which orders the worker's image server, to " + gh.Repo.FullName(), Run: func(ctx context.Context) error {
+		if _, err := gh.Client.CommitChanges(ctx, gh.Repo.FullName(), head, message+"\n\n"+observe.GitHubSubscriptionTrailer(gh.SubscriptionID()), changes); err != nil {
+			return fmt.Errorf("committing the image server Job to %s: %w", gh.Repo.FullName(), err)
 		}
 		return nil
-	case WorkerWritten:
-		return nil
+	}}, true, nil
+}
+
+// imageServerOrder places the image server in the read's location, in the cluster's network behind its firewall.
+func (c convergence) imageServerOrder(network controlplane.Network, box workerimage.Box) (controlplane.WorkerBuilderOrder, error) {
+	firewall, ok := c.state.Firewall()
+	if !ok {
+		return controlplane.WorkerBuilderOrder{}, fmt.Errorf("the image server joins the cluster's firewall, and %d firewalls carry this subscription's labels", len(c.state.Firewalls))
 	}
-	return c.robotTarget().admits(ctx)
+	return controlplane.WorkerBuilderOrder{
+		Spec: controlplane.ServerSpec{Name: RobotName(c.req.subID) + "-image", Image: ImageServerImage, Labels: c.plane.Labels(RoleImageServer),
+			NetworkIDs: []int64{network.ID}, FirewallIDs: []int64{firewall.ID}},
+		Selector: c.plane.RoleSelector(RoleImageServer), Types: c.plane.ServerTypes, Locations: []string{box.Location},
+	}, nil
+}
+
+// takeOutImageServerJobs takes out every image server Job main holds once the worker is written.
+func (c convergence) takeOutImageServerJobs(ctx context.Context) (controlplane.Step, bool, error) {
+	gh := c.req.gh
+	head, err := gh.Client.HeadCommit(ctx, gh.Repo.FullName())
+	if err != nil || head == "" {
+		return controlplane.Step{}, false, err
+	}
+	held, err := gh.heldBlobs(ctx, head)
+	if err != nil {
+		return controlplane.Step{}, false, err
+	}
+	changes := map[string]*string{}
+	for path := range held {
+		if workerimage.IsDedicatedPath(path) {
+			changes[path] = nil
+		}
+	}
+	if len(changes) == 0 {
+		return controlplane.Step{}, false, nil
+	}
+	message := "Take out the image server Job of the written worker\n\n" + observe.GitHubSubscriptionTrailer(gh.SubscriptionID())
+	return controlplane.Step{What: "take out the image server Job of the written worker from " + gh.Repo.FullName(), Run: func(ctx context.Context) error {
+		_, err := gh.Client.CommitChanges(ctx, gh.Repo.FullName(), head, message, changes)
+		return err
+	}}, true, nil
+}
+
+func cmpOr(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 const robotLimitDetail = "Robot answered 403 RATE_LIMIT_EXCEEDED, so its hourly request limit is reached; " +
@@ -241,7 +497,7 @@ func (c convergence) robotTarget() robotTarget {
 }
 
 // admits refuses a dedicated server that is missing, cancelled, outside the cluster's locations or adopted by another
-// subscription, before the control plane's install renders the keys the worker is installed with.
+// subscription, before the install changes anything.
 func (t robotTarget) admits(ctx context.Context) error {
 	server, err := t.robot.GetServer(ctx, t.server)
 	switch {
@@ -367,83 +623,15 @@ func (t robotTarget) release(ctx context.Context) error {
 	return t.robot.Release(ctx, t.server, t.name)
 }
 
-// imageCloud places the worker's image server in the cluster's Cloud network, beside the gateway it routes through.
+// imageCloud is the cluster's Cloud as the install sees it: the image server a Job ordered stands already, so the
+// install only reads its address and deletes it.
 type imageCloud struct {
 	plane   controlplane.Plane
 	network int64
-	robot   *robot.Client
-	vswitch string
-	poll    time.Duration
 }
 
-// CreateServer couples the vSwitch's subnet to the network first, so the server reaches the worker, and waits
-// for the gateway to hold its address, since a server joining before it would take that address.
-func (c imageCloud) CreateServer(ctx context.Context, s robot.ShortLivedServer) (int64, error) {
-	if err := c.coupleSubnet(ctx); err != nil {
-		return 0, err
-	}
-	firewall, err := c.awaitGateway(ctx)
-	if err != nil {
-		return 0, err
-	}
-	serverType, err := (&controlplane.OrderableTypes{API: c.plane.API}).First(ctx, string(RoleImageServer), c.plane.ServerTypes, s.Location)
-	if err != nil {
-		return 0, err
-	}
-	created, err := c.plane.API.CreateServers(ctx, controlplane.ServerSpec{
-		Name: s.Name, ServerType: serverType, Location: s.Location, Image: s.Image, UserData: s.UserData,
-		Labels: c.plane.Labels(RoleImageServer), NetworkIDs: []int64{c.network}, FirewallIDs: []int64{firewall},
-	})
-	if err != nil {
-		return 0, err
-	}
-	return created[0].ID, nil
-}
-
-func (c imageCloud) coupleSubnet(ctx context.Context) error {
-	all, err := c.robot.ListVSwitches(ctx)
-	if err != nil {
-		return fmt.Errorf("listing vSwitches: %w", err)
-	}
-	i := slices.IndexFunc(all, func(v robot.VSwitch) bool { return v.Name == c.vswitch && !v.Cancelled })
-	if i < 0 {
-		return fmt.Errorf("no vSwitch named %s is left to couple to network %d", c.vswitch, c.network)
-	}
-	return c.plane.API.AddVSwitchSubnet(ctx, c.network, all[i].ID, workerSubnet)
-}
-
-// awaitGateway lists the firewalls until it finds the subscription's, then only the gateways on each check, since a plane
-// read could answer from its request's first read.
-func (c imageCloud) awaitGateway(ctx context.Context) (int64, error) {
-	var fw controlplane.Firewall
-	found := false
-	for {
-		if !found {
-			firewalls, err := c.plane.API.ListFirewalls(ctx, c.plane.Selector())
-			if err != nil {
-				return 0, fmt.Errorf("listing the subscription's firewalls: %w", err)
-			}
-			fw, found = controlplane.State{Firewalls: firewalls}.Firewall()
-		}
-		if found {
-			gateways, err := c.plane.API.ListServers(ctx, c.plane.RoleSelector(controlplane.RoleGateway))
-			if err != nil {
-				return 0, fmt.Errorf("listing the subscription's gateways: %w", err)
-			}
-			gw, ok := controlplane.State{Servers: map[controlplane.Role][]controlplane.Server{controlplane.RoleGateway: gateways}}.GatewayIn(controlplane.GatewayLocation)
-			if ok && gw.PrivateIPs[c.network] == controlplane.GatewayAddress {
-				return fw.ID, nil
-			}
-		}
-		select {
-		case <-ctx.Done():
-			if !found {
-				return 0, fmt.Errorf("the subscription's firewall never appeared, so the image server was not created: %w", ctx.Err())
-			}
-			return 0, fmt.Errorf("the gateway never took %s on network %d, so the image server was not created: %w", controlplane.GatewayAddress, c.network, ctx.Err())
-		case <-time.After(c.poll):
-		}
-	}
+func (c imageCloud) CreateServer(context.Context, robot.ShortLivedServer) (int64, error) {
+	return 0, errors.New("the image server is ordered by a Job inside the cluster, which alone holds the keys it serves, so the install orders none")
 }
 
 func (c imageCloud) ServerAddress(ctx context.Context, id int64) (netip.Addr, error) {

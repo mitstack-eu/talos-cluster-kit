@@ -228,10 +228,6 @@ func (s Set) Autoscaler(in *AutoscalerInputs, toolsImage string) (Set, []Manifes
 	if err := in.validate(toolsImage); err != nil {
 		return Set{}, nil, err
 	}
-	controller, err := sealedSecretsOnControlPlane()
-	if err != nil {
-		return Set{}, nil, err
-	}
 	ciliumTaint, err := s.ciliumAgentNotReadyTaint()
 	if err != nil {
 		return Set{}, nil, err
@@ -242,6 +238,20 @@ func (s Set) Autoscaler(in *AutoscalerInputs, toolsImage string) (Set, []Manifes
 	}
 	autoscaler := Manifest{Name: AutoscalerName, Path: "components/cluster-autoscaler/cluster-autoscaler.yaml", Bytes: docs,
 		LiveFields: []LiveField{{Kind: "ConfigMap", Namespace: AutoscalerNamespace, Name: autoscalerPriorities, JSONPointer: "/data/priorities"}}}
+	s, controller, err := s.SealedSecretsOnControlPlane()
+	if err != nil {
+		return Set{}, nil, err
+	}
+	return s, append(controller, autoscaler), nil
+}
+
+// SealedSecretsOnControlPlane places on the control plane the Sealed Secrets controller that opens the Hetzner token,
+// moving the one s serves, or else returning it beside s.
+func (s Set) SealedSecretsOnControlPlane() (Set, []Manifest, error) {
+	controller, err := sealedSecretsOnControlPlane()
+	if err != nil {
+		return Set{}, nil, err
+	}
 	moved := false
 	place := func(manifests []Manifest) []Manifest {
 		manifests = slices.Clone(manifests)
@@ -254,9 +264,9 @@ func (s Set) Autoscaler(in *AutoscalerInputs, toolsImage string) (Set, []Manifes
 	}
 	s.Served, s.Inline = place(s.Served), place(s.Inline)
 	if moved {
-		return s, []Manifest{autoscaler}, nil
+		return s, nil, nil
 	}
-	return s, []Manifest{controller, autoscaler}, nil
+	return s, []Manifest{controller}, nil
 }
 
 // AutoscalerImages are the images the autoscaler and the Sealed Secrets controller beside it start.

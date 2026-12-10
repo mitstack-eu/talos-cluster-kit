@@ -316,7 +316,7 @@ func carriageWaits(ctx context.Context, p controlplane.Plane, st controlplane.St
 
 // ReleaseFor renders p's release for repo from st, so Ensure and Observe judge one rendering whatever keys p holds.
 func ReleaseFor(p controlplane.Plane, st controlplane.State, hosting bool, repo clusterrepo.Repo) (rollout.Release, error) {
-	return releasePlane(p, hosting, repo).Release(st)
+	return awaitingWorker(releasePlane(p, hosting, repo), st).Release(st)
 }
 
 // releasePlane is p with the repository address and hosting its release for repo renders from.

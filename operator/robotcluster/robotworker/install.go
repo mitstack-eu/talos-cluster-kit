@@ -1,48 +1,64 @@
-// Package robotworker writes talos-cluster-kit's metal image onto an adopted Robot server from its rescue system.
+// Package robotworker reads an adopted Robot server's hardware and writes talos-cluster-kit's metal image onto it from
+// its rescue system.
 package robotworker
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
-	"fmt"
-	"net/netip"
 	"time"
 
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot"
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot/rescuessh"
 	"github.com/mitstack-eu/block-kit/handler"
-	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
-	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
-	"github.com/mitstack-eu/talos-cluster-kit/serve"
 )
 
 //go:embed scripts/rescue.sh
 var rescueScript []byte
 
-const ImageServerImage = "docker-ce"
-
 type Worker = robotcluster.Worker
 
+// Installer reaches the rescue system at RescueAddress's answer, nil taking the server's own address, and redials it
+// every DialInterval while it boots, zero taking rescuessh's.
 type Installer struct {
-	Robot   *robot.Client
-	Cloud   robot.Cloud
-	Cluster nodeconfig.Cluster
-	// From is the public IPv4 address the rescue session leaves from, the one address the firewall admits SSH from.
-	From          netip.Addr
 	RescueAddress func(ip string) string
 	DialInterval  time.Duration
-	// Port is the image server's TLS port, serve.DefaultPort when zero.
-	Port int
 }
 
-// Install runs block-kit's Robot install with the image server, which holds every key of the cluster, as its hand-off.
-func (i Installer) Install(ctx context.Context, w Worker) error {
-	install := robot.Installer{Robot: i.Robot, Cloud: i.Cloud, Dial: i.dial, From: i.From, RescueAddress: i.RescueAddress}
-	target := robot.Target{Server: w.Server, Name: w.Name, VSwitch: w.VSwitch, Address: w.Address, Firewall: robotcluster.WorkerFirewall(i.Cluster.Network, w)}
-	return install.Install(ctx, target, func(hw robot.Hardware, vlan int, location string) (robot.HandOff, error) {
-		return i.imageServer(w, hw, vlan, location)
+// Read reads the worker's hardware and leaves it booting its disk, refusing a server that did not boot by UEFI, since
+// Talos's unified kernel image boots only by UEFI.
+func (i Installer) Read(ctx context.Context, in robotcluster.WorkerInstall) (robot.Reading, error) {
+	read, err := i.installer(in).Read(ctx, target(in))
+	if err != nil {
+		return robot.Reading{}, err
+	}
+	if !read.Hardware.EFI {
+		return robot.Reading{}, handler.Refuse("firmware-not-uefi", "the server's firmware did not boot the rescue system by UEFI, and Talos's unified kernel image is written only for a UEFI boot")
+	}
+	return read, nil
+}
+
+// Install writes the worker from the image server that stands, whose configuration names the card the read found, so
+// it refuses a server whose card is another one now, before any write.
+func (i Installer) Install(ctx context.Context, in robotcluster.WorkerInstall) error {
+	return i.installer(in).Install(ctx, target(in), func(hw robot.Hardware, _ int, _ string) (robot.HandOff, error) {
+		handOff := robot.HandOff{Standing: in.ImageServer, Port: in.Port, Pin: in.Pin}
+		if !bytes.Equal(hw.MAC, in.MAC) {
+			return handOff, handler.Refuse("worker-card-changed",
+				"the server's card reads %s now and %s when the image was built for it, so its image would bring up no vSwitch link and nothing was written", hw.MAC, in.MAC)
+		}
+		return handOff, nil
 	})
+}
+
+func (i Installer) installer(in robotcluster.WorkerInstall) robot.Installer {
+	return robot.Installer{Robot: in.Robot, Cloud: in.Cloud, Dial: i.dial, From: in.From, RescueAddress: i.RescueAddress}
+}
+
+func target(in robotcluster.WorkerInstall) robot.Target {
+	w := in.Worker
+	return robot.Target{Server: w.Server, Name: w.Name, VSwitch: w.VSwitch, Address: w.Address, Firewall: robotcluster.WorkerFirewall(in.Network, w)}
 }
 
 func (i Installer) dial(ctx context.Context, addr string, key robot.RescueKey, s robot.RescueSession) (robot.RescueShell, error) {
@@ -51,36 +67,4 @@ func (i Installer) dial(ctx context.Context, addr string, key robot.RescueKey, s
 		return nil, err
 	}
 	return session, nil
-}
-
-// imageServer refuses a server that did not boot by UEFI, since Talos's unified kernel image boots only by UEFI.
-func (i Installer) imageServer(w Worker, hw robot.Hardware, vlan int, location string) (robot.HandOff, error) {
-	if !hw.EFI {
-		return robot.HandOff{}, handler.Refuse("firmware-not-uefi", "the server's firmware did not boot the rescue system by UEFI, and Talos's unified kernel image is written only for a UEFI boot")
-	}
-	vswitch := &nodeconfig.VSwitch{MAC: hw.MAC, VLAN: uint16(vlan), Address: w.Address}
-	cluster := i.Cluster
-	cluster.Profile = nodeconfig.Metal
-	config, err := nodeconfig.RenderWorker(cluster, nodeconfig.Node{Hostname: w.Hostname, VSwitch: vswitch, Labels: controlplane.TopologyLabels(location)})
-	if err != nil {
-		return robot.HandOff{}, fmt.Errorf("rendering the worker configuration of server %d: %w", w.Server, err)
-	}
-	key, err := newServeKey()
-	if err != nil {
-		return robot.HandOff{}, err
-	}
-	port := i.port()
-	userData, err := imageServerUserData(config, key, i.Cluster.Network, w.Address.Addr(), port)
-	if err != nil {
-		return robot.HandOff{}, err
-	}
-	server := robot.ShortLivedServer{Name: w.Name + "-image", Location: location, Image: ImageServerImage, UserData: userData}
-	return robot.HandOff{Server: server, Port: port, Pin: key.Pin}, nil
-}
-
-func (i Installer) port() int {
-	if i.Port == 0 {
-		return serve.DefaultPort
-	}
-	return i.Port
 }

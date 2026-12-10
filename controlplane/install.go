@@ -322,7 +322,7 @@ func (p Plane) renderGateways(inst *installation, set components.Set, apiAddr, i
 		if loc != GatewayLocation {
 			bootstrap = nil
 		}
-		rendered, err := p.renderGateway(loc, ingressAddr, now, *p.GatewayCA, list, bootstrap)
+		rendered, err := p.renderGateway(loc, ingressAddr, now, *p.GatewayCA, list, bootstrap, netip.Addr{})
 		if err != nil {
 			return err
 		}
@@ -345,8 +345,8 @@ func sameList(cluster components.Set, gateways gateway.List, extra []components.
 }
 
 // renderGateway issues the location's certificate from ca and renders its user data, with the first-node bootstrap
-// only when bootstrap is set.
-func (p Plane) renderGateway(loc string, ingressAddr netip.Addr, now time.Time, ca gateway.CA, list gateway.List, bootstrap *firstNodeBootstrap) (renderedGateway, error) {
+// only when bootstrap is set, and for a gateway joining the network at standby when that is valid.
+func (p Plane) renderGateway(loc string, ingressAddr netip.Addr, now time.Time, ca gateway.CA, list gateway.List, bootstrap *firstNodeBootstrap, standby netip.Addr) (renderedGateway, error) {
 	address := netip.MustParseAddr(GatewayAddresses[loc])
 	tls, err := ca.Issue(address, now, gatewayCertValidity)
 	if err != nil {
@@ -362,6 +362,7 @@ func (p Plane) renderGateway(loc string, ingressAddr netip.Addr, now time.Time, 
 	}
 	kitPart, err := gateway.Render(gateway.Inputs{
 		Address:     address,
+		Standby:     standby,
 		Network:     netip.MustParsePrefix(NetworkIPRange),
 		Ingress:     ingressAddr,
 		TLS:         tls,

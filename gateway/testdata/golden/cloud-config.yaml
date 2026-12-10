@@ -80,6 +80,7 @@ write_files:
       {
         admin off
         auto_https off
+        default_sni 10.0.0.2
       }
       https://10.0.0.2:443 {
         bind 10.0.0.2

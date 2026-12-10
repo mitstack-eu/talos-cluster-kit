@@ -117,7 +117,10 @@ func (p Plane) gatewayProblems(ctx context.Context, st State, network Network, f
 		if gw.Status != ServerRunning && !down {
 			missing = append(missing, fmt.Sprintf("gateway %d in %s is %s", gw.ID, loc, p.stateOf(ctx, gw)))
 		}
-		if gw.PrivateIPs[network.ID] != GatewayAddresses[loc] {
+		if problem := st.successionProblem(loc, network); problem != "" {
+			missing = append(missing, problem)
+		}
+		if !gw.Holds(network.ID, GatewayAddresses[loc]) {
 			missing = append(missing, fmt.Sprintf("gateway %d is not on network %d at %s", gw.ID, network.ID, GatewayAddresses[loc]))
 		}
 		if gw.PublicIPv4 == "" {

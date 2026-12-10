@@ -60,10 +60,14 @@ type GatewayReading struct {
 }
 
 func (p Plane) reading(ctx context.Context, gw Server, since time.Time) (GatewayReading, error) {
+	return p.readingAt(ctx, gatewayAddressOf(gw), since)
+}
+
+func (p Plane) readingAt(ctx context.Context, address string, since time.Time) (GatewayReading, error) {
 	if p.ReadGateway == nil {
 		return GatewayReading{Detail: "the block reads no node report"}, nil
 	}
-	return p.ReadGateway(ctx, gatewayAddressOf(gw), since)
+	return p.ReadGateway(ctx, address, since)
 }
 
 func gatewayAddressOf(gw Server) string { return GatewayAddresses[gw.Location] }
@@ -220,6 +224,7 @@ func (p Plane) builtGatewayStep(ctx context.Context, st State, s site) (Step, bo
 	}
 	for _, next := range []gatewayStep{
 		p.keptListStep,
+		p.successionStep,
 		p.zoneStep,
 		func(ctx context.Context, st State, _ site) (Step, bool, error) { return p.neverStartedStep(ctx, st) },
 		p.routeStep,
@@ -249,7 +254,7 @@ func (p Plane) onceEveryLocationHasItsGateway(next gatewayStep) gatewayStep {
 }
 
 func runsAtItsAddress(gw Server, network Network) bool {
-	return gw.Status == ServerRunning && gw.PrivateIPs[network.ID] == gatewayAddressOf(gw)
+	return gw.Status == ServerRunning && gw.Holds(network.ID, gatewayAddressOf(gw))
 }
 
 // serving reports whether a gateway runs at its address and a report since its creation reads its mirror answering,
@@ -607,7 +612,7 @@ func (p Plane) replacement(st State, network Network) (replacement, error) {
 // has read serving since its creation. Its reading names the deadline of one running past it.
 func (p Plane) waitingOn(ctx context.Context, r replacement, network Network) (Server, GatewayReading, bool, error) {
 	for _, gw := range r.current {
-		if gw.Status != ServerRunning || gw.PrivateIPs[network.ID] != gatewayAddressOf(gw) {
+		if gw.Status != ServerRunning || !gw.Holds(network.ID, gatewayAddressOf(gw)) {
 			return gw, GatewayReading{Detail: fmt.Sprintf("it is %s and not yet running at %s", gw.Status, gatewayAddressOf(gw))}, true, nil
 		}
 		reading, err := p.reading(ctx, gw, gw.Created)
@@ -777,6 +782,11 @@ func (p Plane) replaceGateway(ctx context.Context, st State, s site, r removal) 
 		if err := p.successorRefusal(ctx, s.network, r); err != nil {
 			return Step{}, false, err
 		}
+		if r.record == nil {
+			if step, ok, succeeds, err := p.beginSuccession(ctx, st, s, old); err != nil || succeeds {
+				return step, ok, err
+			}
+		}
 	}
 	if route, ok := defaultRouteOf(s.network); ok && route.Gateway == gatewayAddressOf(old) {
 		target, ok, err := p.routeTarget(ctx, st, s.network, route.Gateway)
@@ -899,6 +909,11 @@ func (p Plane) unmarkStep(network Network) Step {
 // address, mirroring what k keeps beside the release's list, and with no first-node bootstrap, since only the install's
 // first gateway bootstraps etcd.
 func (p Plane) createGateway(ctx context.Context, st State, s site, loc string, k *keeping) error {
+	return p.createGatewayAs(ctx, st, s, loc, k, nil)
+}
+
+// createGatewayAs creates the gateway, as the successor of a running one when succ is set.
+func (p Plane) createGatewayAs(ctx context.Context, st State, s site, loc string, k *keeping, succ *succession) error {
 	ingress, _ := st.LoadBalancerIn(RoleIngress, GatewayLocation)
 	ingressAddr, err := netip.ParseAddr(ingress.PublicIPv4)
 	if err != nil {
@@ -911,13 +926,23 @@ func (p Plane) createGateway(ctx context.Context, st State, s site, loc string, 
 	if k != nil {
 		list = list.Keeping(k.kept)
 	}
-	rendered, err := p.renderGateway(loc, ingressAddr, p.now(), *p.GatewayCA, list, nil)
+	var standby netip.Addr
+	if succ != nil {
+		standby = netip.MustParseAddr(succ.standby)
+	}
+	rendered, err := p.renderGateway(loc, ingressAddr, p.now(), *p.GatewayCA, list, nil, standby)
 	if err != nil {
 		return err
 	}
 	spec, err := p.gatewaySpec(ctx, &OrderableTypes{API: p.API}, loc, rendered, s, p.gatewayMark(list))
 	if err != nil {
 		return err
+	}
+	if succ != nil {
+		spec.Labels[KeyGatewaySucceeds] = strconv.FormatInt(succ.of.ID, 10)
+		if succ.of.Name == spec.Name {
+			spec.Name = p.Name(Role(string(RoleGateway) + "-" + loc + "-next"))
+		}
 	}
 	if _, err := p.API.CreateServers(ctx, spec); err != nil {
 		return errors.Join(fmt.Errorf("creating the gateway in %s: %w", loc, err), p.deleteUnattachedGateway(ctx, loc, s))

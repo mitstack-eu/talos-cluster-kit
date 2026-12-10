@@ -191,12 +191,44 @@ func TestRender_RefusesInputsItCannotServe(t *testing.T) {
 		"the list does not mirror the tools image":               func(in *gateway.Inputs) { in.Tools.Digest = "sha256:" + strings.Repeat("f", 64) },
 		"egress port 0 is outside 1 to 65535":                    func(in *gateway.Inputs) { in.EgressPorts = []int{80, 0} },
 		"egress port 70000 is outside 1 to 65535":                func(in *gateway.Inputs) { in.EgressPorts = []int{70000, 443} },
+		"standby address 192.168.0.240 is not inside network":    func(in *gateway.Inputs) { in.Standby = netip.MustParseAddr("192.168.0.240") },
+		"standby address 10.0.0.2 is the gateway's own address":  func(in *gateway.Inputs) { in.Standby = in.Address },
 	} {
 		in := valid
 		change(&in)
 		_, err := gateway.Render(in)
 		assert.ErrorContains(t, err, want)
 	}
+}
+
+func standbyInputs(t *testing.T) (in gateway.Inputs) {
+	in, in.Standby = inputs(t), netip.MustParseAddr("10.0.0.240")
+	return in
+}
+
+func TestRender_AGatewayAtAStandbyAddressHoldsTheRoutedAddressOnItsLoopbackBeforeCaddyStarts(t *testing.T) {
+	held := writtenFileOf(t, standbyInputs(t), "/etc/systemd/system/mitstack-gateway-address.service")
+
+	assert.Equal(t, "ip addr replace 10.0.0.2/32 dev lo", strings.TrimSpace(execStart(t, held)), "the address Hetzner routes here as an alias")
+	assert.Contains(t, held, "Before=mitstack-caddy.service", "the unit runs before the TLS server binds the address")
+	assert.Contains(t, enabledUnits(t, standbyInputs(t)), "mitstack-gateway-address", "the units enabled, so it runs on every boot")
+}
+
+func enabledUnits(t *testing.T, in gateway.Inputs) (units []any) {
+	rendered, err := gateway.Render(in)
+	require.NoError(t, err)
+	for _, c := range testutil.Field(t, testutil.Documents(t, rendered)[0], "runcmd").([]any) {
+		if cmd := c.([]any); len(cmd) > 2 && cmd[0] == "systemctl" && cmd[1] == "enable" {
+			units = append(units, cmd[2:]...)
+		}
+	}
+	return units
+}
+
+func TestRender_AGatewayAtAStandbyAddressServesTheMirrorAtTheRoutedAddressAndTheStandbyAlike(t *testing.T) {
+	assert.Contains(t, writtenFileOf(t, standbyInputs(t), "/etc/mitstack-gateway/Caddyfile"), "bind 10.0.0.2 10.0.0.240\n", "the TLS server's addresses")
+	assert.Contains(t, writtenFileOf(t, standbyInputs(t), "/etc/mitstack-gateway/Caddyfile"), "  default_sni 10.0.0.2\n", "a call dialled at the standby names no server, so Caddy would seek a certificate for the standby")
+	assert.Contains(t, writtenFileOf(t, standbyInputs(t), "/etc/nftables.conf"), "ip daddr { 10.0.0.2, 10.0.0.240 } tcp dport 443 accept", "the mirror's rule")
 }
 
 func TestRender_LeavesTheFirewallToNftablesAndRunsEveryContainerOnTheHostNetwork(t *testing.T) {

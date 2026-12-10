@@ -4,6 +4,8 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+
+	"github.com/mitstack-eu/talos-cluster-kit/report"
 )
 
 const (
@@ -36,6 +38,18 @@ func (p Plane) gatewayAddrs() []netip.Addr {
 	out := make([]netip.Addr, 0, len(locations))
 	for _, loc := range locations {
 		out = append(out, netip.MustParseAddr(GatewayAddresses[loc]))
+	}
+	return out
+}
+
+// gatewayStandbys are the standby addresses a plane in one location's gateway successor serves at, none elsewhere.
+func (p Plane) gatewayStandbys() []report.Standby {
+	if !p.oneLocation() {
+		return nil
+	}
+	out := make([]report.Standby, 0, len(GatewayStandbys))
+	for _, at := range GatewayStandbys {
+		out = append(out, report.Standby{At: netip.MustParseAddr(at), Of: netip.MustParseAddr(GatewayAddress)})
 	}
 	return out
 }

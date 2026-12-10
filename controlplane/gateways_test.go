@@ -61,7 +61,7 @@ func withReports(h *harness) {
 			return controlplane.GatewayReading{Detail: "no node report was received since " + since.Format(time.RFC3339)}, nil
 		}
 		detail := "the node report received at " + received.Format(time.RFC3339)
-		if slices.Contains(h.unread, address) {
+		if slices.Contains(h.unread, address) || !h.probesStandbys && slices.Contains(controlplane.GatewayStandbys[:], address) {
 			return controlplane.GatewayReading{Detail: detail + " names no gateway at " + address}, nil
 		}
 		if slices.Contains(h.failing, address) {
@@ -71,7 +71,7 @@ func withReports(h *harness) {
 			command, stoppedAt, err := h.cloud.LastPowerAction(context.Background(), gw.ID)
 			require.NoError(h.t, err)
 			ranAtReport := gw.Status == controlplane.ServerRunning || command == controlplane.StopServerCommand && stoppedAt.After(received)
-			if ranAtReport && slices.Contains(slices.Collect(maps.Values(gw.PrivateIPs)), address) && !gw.Created.Add(h.servesAfter).After(received) {
+			if ranAtReport && slices.Contains(addressesOf(gw), address) && !gw.Created.Add(h.servesAfter).After(received) {
 				return controlplane.GatewayReading{Read: true, Serving: true, At: received, Detail: detail}, nil
 			}
 		}
@@ -805,6 +805,26 @@ func TestBuilder_TheOutsideProbeReadsEachGatewaysMirrorUnderTheGatewayCAAndTheRe
 	assert.Equal(t, string(h.installed[0].GatewayCA), probe["GATEWAY_CA"], "the CA the outside probe trusts for the mirrors")
 	assert.NotContains(t, probe["GATEWAY_CA"], "PRIVATE KEY", "the outside probe carries the CA's certificate alone")
 	assert.Equal(t, "https://acme-v02.api.letsencrypt.org/directory", report["EGRESS_URL"], "the TLS connection the report opens")
+}
+
+func TestBuilder_TheOutsideProbeOfAPlaneInOneLocationReadsEachStandbyAddressUnderTheGatewayAddressItsCertificateNames(t *testing.T) {
+	h := installedOnce(t, oneLocation)
+
+	manifests := inlineManifests(t, builderConfiguration(t, h))
+
+	want := controlplane.GatewayAddress
+	for _, standby := range controlplane.GatewayStandbys {
+		want += " " + standby + "@" + controlplane.GatewayAddress
+	}
+	probing := 0
+	for _, job := range testutil.Kind(manifests["mitstack-node-report"], "CronJob") {
+		env := testutil.ContainerEnv(t, testutil.Field(t, job, "spec", "jobTemplate", "spec", "template", "spec", "containers", "0"))
+		if gateways, ok := env["GATEWAYS"]; ok {
+			probing++
+			assert.Equal(t, want, gateways, "the gateways %s reads", testutil.Field(t, job, "metadata", "name"))
+		}
+	}
+	assert.Positive(t, probing, "the CronJobs that read the gateways")
 }
 
 // upgradeToFailingReplacement starts an upgrade whose first replacement no report reads serving, and drives the plane

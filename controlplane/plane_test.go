@@ -59,6 +59,9 @@ type harness struct {
 	events  []string
 	failing []string
 	unread  []string
+	// probesStandbys has the reports read each standby address, as the outside probe of a plane in one location does
+	// once its report names them; without it a report names no gateway there.
+	probesStandbys bool
 	// servesAfter is how long after its creation a gateway's mirror first answers a report.
 	servesAfter time.Duration
 	// images is the image list of each node report withReports sends, reportsStopAt when the cluster stops sending them,
@@ -147,7 +150,7 @@ func (h *harness) cutReportsWithoutAGateway() {
 		return
 	}
 	routed := slices.ContainsFunc(h.byRole(controlplane.RoleGateway), func(gw controlplane.Server) bool {
-		return gw.Status == controlplane.ServerRunning && slices.Contains(slices.Collect(maps.Values(gw.PrivateIPs)), controlplane.GatewayAddresses[gw.Location])
+		return gw.Status == controlplane.ServerRunning && slices.Contains(addressesOf(gw), controlplane.GatewayAddresses[gw.Location])
 	})
 	switch {
 	case !routed && h.reportsStopAt.IsZero():
@@ -155,6 +158,21 @@ func (h *harness) cutReportsWithoutAGateway() {
 	case routed && !h.reportsStopAt.IsZero():
 		h.reportsStopAt = time.Time{}
 	}
+}
+
+// addressesOf is every private address a server holds, its alias addresses included.
+func addressesOf(s controlplane.Server) []string {
+	out := slices.Collect(maps.Values(s.PrivateIPs))
+	for _, aliases := range s.AliasIPs {
+		out = append(out, aliases...)
+	}
+	return out
+}
+
+// probingStandbys is a plane in one location whose reports read each standby address.
+func probingStandbys(h *harness) {
+	oneLocation(h)
+	h.probesStandbys = true
 }
 
 // oneLocation is a plane of size 1 whose node reports reach the platform only through its one gateway.

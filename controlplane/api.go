@@ -33,6 +33,10 @@ type API interface {
 	GetServer(ctx context.Context, id int64) (Server, bool, error)
 	// AttachServerToNetwork with an empty ip lets Hetzner give the server the network's first free address.
 	AttachServerToNetwork(ctx context.Context, serverID, networkID int64, ip string) error
+	// DetachServerFromNetwork frees the server's address and alias addresses on the network.
+	DetachServerFromNetwork(ctx context.Context, serverID, networkID int64) error
+	// SetAliasIPs leaves ips as the server's only alias addresses on a network it is attached to.
+	SetAliasIPs(ctx context.Context, serverID, networkID int64, ips []string) error
 	PowerOnServer(ctx context.Context, id int64) error
 	// PowerOffServer cuts the server's power as a lost server stops, and returns once Hetzner's action has finished.
 	PowerOffServer(ctx context.Context, id int64) error
@@ -89,13 +93,14 @@ type MetricPoint struct {
 	Value float64
 }
 
-// Server is a server as the plane reads it, with PrivateIPs keyed by network id.
+// Server is a server as the plane reads it, with PrivateIPs and AliasIPs keyed by network id.
 type Server struct {
 	ID                                 int64
 	Name, Location, ServerType, Status string
 	Labels                             map[string]string
 	PublicIPv4                         string
 	PrivateIPs                         map[int64]string
+	AliasIPs                           map[int64][]string
 	FirewallIDs                        []int64
 	ImageID                            int64
 	Created                            time.Time
@@ -413,6 +418,28 @@ func (a *hcloudAPI) AttachServerToNetwork(ctx context.Context, serverID, network
 		return fmt.Errorf("attaching server %d to network %d at %s: %w", serverID, networkID, ip, err)
 	}
 	return a.wait(ctx, action, fmt.Sprintf("server %d to attach to network %d", serverID, networkID))
+}
+
+func (a *hcloudAPI) DetachServerFromNetwork(ctx context.Context, serverID, networkID int64) error {
+	action, _, err := a.client.Server.DetachFromNetwork(ctx, &hcloud.Server{ID: serverID},
+		hcloud.ServerDetachFromNetworkOpts{Network: &hcloud.Network{ID: networkID}})
+	if err != nil {
+		return fmt.Errorf("detaching server %d from network %d: %w", serverID, networkID, err)
+	}
+	return a.wait(ctx, action, fmt.Sprintf("server %d to detach from network %d", serverID, networkID))
+}
+
+func (a *hcloudAPI) SetAliasIPs(ctx context.Context, serverID, networkID int64, ips []string) error {
+	aliases := make([]net.IP, 0, len(ips))
+	for _, ip := range ips {
+		aliases = append(aliases, net.ParseIP(ip))
+	}
+	action, _, err := a.client.Server.ChangeAliasIPs(ctx, &hcloud.Server{ID: serverID},
+		hcloud.ServerChangeAliasIPsOpts{Network: &hcloud.Network{ID: networkID}, AliasIPs: aliases})
+	if err != nil {
+		return fmt.Errorf("setting the alias addresses of server %d on network %d to %v: %w", serverID, networkID, ips, err)
+	}
+	return a.wait(ctx, action, fmt.Sprintf("server %d's alias addresses on network %d to change", serverID, networkID))
 }
 
 func (a *hcloudAPI) PowerOnServer(ctx context.Context, id int64) error {
@@ -831,8 +858,17 @@ func serverFromHcloud(s *hcloud.Server) Server {
 		out.PublicIPv4 = s.PublicNet.IPv4.IP.String()
 	}
 	for _, pn := range s.PrivateNet {
-		if pn.Network != nil && pn.IP != nil {
+		if pn.Network == nil {
+			continue
+		}
+		if pn.IP != nil {
 			out.PrivateIPs[pn.Network.ID] = pn.IP.String()
+		}
+		for _, alias := range pn.Aliases {
+			if out.AliasIPs == nil {
+				out.AliasIPs = map[int64][]string{}
+			}
+			out.AliasIPs[pn.Network.ID] = append(out.AliasIPs[pn.Network.ID], alias.String())
 		}
 	}
 	for _, fw := range s.PublicNet.Firewalls {

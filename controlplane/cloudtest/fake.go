@@ -86,17 +86,21 @@ type powerAction struct {
 	at      time.Time
 }
 
-// heldAction is an action still running, with the network and address an attach joins once it ends.
+// heldAction is an action still running, with the network and address an attach joins, or the alias addresses a change
+// leaves, once it ends.
 type heldAction struct {
 	command   string
 	networkID int64
 	ip        string
+	aliases   []string
 }
 
 // The commands Hetzner names the actions the fake runs by.
 const (
-	StartServerCommand     = "start_server"
-	AttachToNetworkCommand = "attach_to_network"
+	StartServerCommand       = "start_server"
+	AttachToNetworkCommand   = "attach_to_network"
+	DetachFromNetworkCommand = "detach_from_network"
+	ChangeAliasIPsCommand    = "change_alias_ips"
 )
 
 type MetricsRead struct {
@@ -180,10 +184,10 @@ func (r Reads) Since(before Reads) Reads {
 	return since
 }
 
-// held reports whether a server or load balancer holds ip on the network.
+// held reports whether a server or load balancer holds ip on the network, a server's alias addresses included.
 func (f *Fake) held(networkID int64, ip string) bool {
 	for _, s := range f.Servers {
-		if s.PrivateIPs[networkID] == ip {
+		if s.PrivateIPs[networkID] == ip || slices.Contains(s.AliasIPs[networkID], ip) {
 			return true
 		}
 	}
@@ -273,6 +277,13 @@ func (f *Fake) GetServer(_ context.Context, id int64) (controlplane.Server, bool
 // before.
 func copied(s controlplane.Server) controlplane.Server {
 	s.Labels, s.PrivateIPs = maps.Clone(s.Labels), maps.Clone(s.PrivateIPs)
+	if s.AliasIPs != nil {
+		aliases := make(map[int64][]string, len(s.AliasIPs))
+		for network, ips := range s.AliasIPs {
+			aliases[network] = slices.Clone(ips)
+		}
+		s.AliasIPs = aliases
+	}
 	return s
 }
 
@@ -432,6 +443,10 @@ func (f *Fake) finish(id int64) {
 		f.stop(id)
 	case AttachToNetworkCommand:
 		f.Servers[id].PrivateIPs[a.networkID] = a.ip
+	case DetachFromNetworkCommand:
+		f.detach(id, a.networkID)
+	case ChangeAliasIPsCommand:
+		f.setAliases(id, a.networkID, a.aliases)
 	}
 }
 
@@ -459,7 +474,7 @@ func (f *Fake) AttachServerToNetwork(_ context.Context, serverID, networkID int6
 	case f.held(networkID, ip):
 		return fmt.Errorf("attaching server %d to network %d at %s: IP not available (ip_not_available)", serverID, networkID, ip)
 	}
-	if err := f.send(serverID, heldAction{AttachToNetworkCommand, networkID, ip}); err != nil {
+	if err := f.send(serverID, heldAction{command: AttachToNetworkCommand, networkID: networkID, ip: ip}); err != nil {
 		return err
 	}
 	s.PrivateIPs[networkID] = ip
@@ -468,6 +483,66 @@ func (f *Fake) AttachServerToNetwork(_ context.Context, serverID, networkID int6
 		return err
 	}
 	return nil
+}
+
+// DetachServerFromNetwork refuses a locked server and one not on the network, and frees the server's address and
+// alias addresses there.
+func (f *Fake) DetachServerFromNetwork(_ context.Context, serverID, networkID int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.locked("detaching", serverID); err != nil {
+		return err
+	}
+	if f.Servers[serverID].PrivateIPs[networkID] == "" {
+		return fmt.Errorf("detaching server %d from network %d: server not attached to network (not_found)", serverID, networkID)
+	}
+	if err := f.send(serverID, heldAction{command: DetachFromNetworkCommand, networkID: networkID}); err != nil {
+		return err
+	}
+	f.detach(serverID, networkID)
+	return nil
+}
+
+func (f *Fake) detach(id, networkID int64) {
+	delete(f.Servers[id].PrivateIPs, networkID)
+	delete(f.Servers[id].AliasIPs, networkID)
+}
+
+// SetAliasIPs refuses a locked server, one not on the network and an alias address another server or load balancer
+// holds, and leaves the server holding ips alone as its alias addresses there.
+func (f *Fake) SetAliasIPs(_ context.Context, serverID, networkID int64, ips []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.locked("changing the alias addresses of", serverID); err != nil {
+		return err
+	}
+	s := f.Servers[serverID]
+	if s.PrivateIPs[networkID] == "" {
+		return fmt.Errorf("changing the alias addresses of server %d on network %d: server not attached to network (not_found)", serverID, networkID)
+	}
+	for _, ip := range ips {
+		if !slices.Contains(s.AliasIPs[networkID], ip) && f.held(networkID, ip) {
+			return fmt.Errorf("changing the alias addresses of server %d on network %d to %s: no subnet or IP is available (no_subnet_available)",
+				serverID, networkID, ip)
+		}
+	}
+	if err := f.send(serverID, heldAction{command: ChangeAliasIPsCommand, networkID: networkID, aliases: slices.Clone(ips)}); err != nil {
+		return err
+	}
+	f.setAliases(serverID, networkID, ips)
+	return nil
+}
+
+func (f *Fake) setAliases(id, networkID int64, ips []string) {
+	s := f.Servers[id]
+	if len(ips) == 0 {
+		delete(s.AliasIPs, networkID)
+		return
+	}
+	if s.AliasIPs == nil {
+		s.AliasIPs = map[int64][]string{}
+	}
+	s.AliasIPs[networkID] = slices.Clone(ips)
 }
 
 func (f *Fake) PowerOnServer(_ context.Context, id int64) error {

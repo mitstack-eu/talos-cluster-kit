@@ -282,6 +282,29 @@ func TestHetznerAdapter_NamesTheActionHetznerStillRunsOnAServerByItsRunningActio
 	}
 }
 
+func TestHetznerAdapter_DetachesAServerSetsAndClearsItsAliasAddressesAndReadsThemBack(t *testing.T) {
+	api, bodies := recordHetzner(t, map[string]string{
+		"POST /servers/7/actions/detach_from_network": `{"action": ` + finishedAction + `}`,
+		"POST /servers/8/actions/change_alias_ips":    `{"action": ` + finishedAction + `}`,
+		"POST /servers/9/actions/change_alias_ips":    `{"action": ` + finishedAction + `}`,
+		"GET /servers/8": `{"server": {"id": 8, "name": "gateway", "status": "running", "public_net": {},
+			"private_net": [{"network": 3, "ip": "10.0.0.240", "alias_ips": ["10.0.0.2"]}]}}`,
+	})
+	ctx := context.Background()
+
+	require.NoError(t, api.DetachServerFromNetwork(ctx, 7, 3))
+	require.NoError(t, api.SetAliasIPs(ctx, 8, 3, []string{"10.0.0.2"}))
+	require.NoError(t, api.SetAliasIPs(ctx, 9, 3, nil))
+	server, _, err := api.GetServer(ctx, 8)
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"network": float64(3)}, bodies["POST /servers/7/actions/detach_from_network"])
+	assert.Equal(t, map[string]any{"network": float64(3), "alias_ips": []any{"10.0.0.2"}}, bodies["POST /servers/8/actions/change_alias_ips"])
+	assert.Equal(t, map[string]any{"network": float64(3), "alias_ips": []any{}}, bodies["POST /servers/9/actions/change_alias_ips"],
+		"a change to no alias address")
+	assert.Equal(t, map[int64][]string{3: {"10.0.0.2"}}, server.AliasIPs, "GetServer(8)'s alias addresses")
+}
+
 func TestHetznerAdapter_ReadsOneServerAsHetznerHoldsItNowAndAServerGoneAsNotFound(t *testing.T) {
 	api, _ := recordHetzner(t, map[string]string{
 		"GET /servers/7": `{"server": {"id": 7, "name": "builder", "status": "running", "public_net": {},

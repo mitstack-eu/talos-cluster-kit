@@ -75,6 +75,9 @@ var cloudConfig = tmpl.Must("the gateway's cloud-config", cloudConfigTemplate)
 type Inputs struct {
 	// Address is the gateway's private address, which the network's default route points at.
 	Address netip.Addr
+	// Standby, when valid, is the address the gateway joins the network at instead, holding Address on the same
+	// interface until it serves and Hetzner gives it Address as an alias.
+	Standby netip.Addr
 	Network netip.Prefix
 	// Ingress is the ingress load balancer's public address, the one host the nodes reach on port 80; zero for none.
 	Ingress netip.Addr
@@ -110,6 +113,13 @@ func (in Inputs) validate() error {
 	if !in.Network.IsValid() || !in.Network.Contains(in.Address) {
 		errs = append(errs, fmt.Errorf("address %s is not inside network %s", in.Address, in.Network))
 	}
+	switch {
+	case !in.Standby.IsValid():
+	case !in.Network.Contains(in.Standby):
+		errs = append(errs, fmt.Errorf("standby address %s is not inside network %s", in.Standby, in.Network))
+	case in.Standby == in.Address:
+		errs = append(errs, fmt.Errorf("standby address %s is the gateway's own address", in.Standby))
+	}
 	if in.Ingress.IsValid() && in.Network.Contains(in.Ingress) {
 		errs = append(errs, fmt.Errorf("ingress address %s is inside network %s", in.Ingress, in.Network))
 	}
@@ -134,12 +144,20 @@ func (in Inputs) validate() error {
 }
 
 func (in Inputs) templateData() map[string]string {
-	var ingress string
+	var ingress, standby string
 	if in.Ingress.IsValid() {
 		ingress = in.Ingress.String()
 	}
+	served, binds := in.Address.String(), in.Address.String()
+	if in.Standby.IsValid() {
+		standby = in.Standby.String()
+		served, binds = "{ "+in.Address.String()+", "+standby+" }", binds+" "+standby
+	}
 	return map[string]string{
 		"Address":         in.Address.String(),
+		"Standby":         standby,
+		"Served":          served,
+		"Binds":           binds,
 		"Network":         in.Network.String(),
 		"Resolvers":       joinAddrs(nodeconfig.HetznerResolvers),
 		"EgressPorts":     in.egressPorts(),

@@ -87,6 +87,12 @@ var everyWrite = []struct {
 	{"AttachServerToNetwork", func(ctx context.Context, api controlplane.API, s seeded) error {
 		return api.AttachServerToNetwork(ctx, s.server, s.network, "")
 	}},
+	{"DetachServerFromNetwork", func(ctx context.Context, api controlplane.API, s seeded) error {
+		return api.DetachServerFromNetwork(ctx, s.server, s.network)
+	}},
+	{"SetAliasIPs", func(ctx context.Context, api controlplane.API, s seeded) error {
+		return api.SetAliasIPs(ctx, s.server, s.network, []string{controlplane.GatewayStandbys[0]})
+	}},
 	{"PowerOnServer", func(ctx context.Context, api controlplane.API, s seeded) error {
 		return api.PowerOnServer(ctx, s.server)
 	}},
@@ -241,6 +247,12 @@ func (refusesEveryWrite) CreateServers(context.Context, ...controlplane.ServerSp
 	return nil, errRefused
 }
 func (refusesEveryWrite) AttachServerToNetwork(context.Context, int64, int64, string) error {
+	return errRefused
+}
+func (refusesEveryWrite) DetachServerFromNetwork(context.Context, int64, int64) error {
+	return errRefused
+}
+func (refusesEveryWrite) SetAliasIPs(context.Context, int64, int64, []string) error {
 	return errRefused
 }
 func (refusesEveryWrite) PowerOnServer(context.Context, int64) error  { return errRefused }
@@ -602,6 +614,7 @@ func (h *harness) seedEveryField() {
 	network.Routes = []controlplane.Route{{Destination: "10.1.0.0/16", Gateway: "10.0.0.2"}}
 	network.VSwitchSubnets[s.network+100] = "10.0.1.0/24"
 	h.cloud.Servers[s.server].FirewallIDs = []int64{s.firewall}
+	h.cloud.Servers[s.server].AliasIPs = map[int64][]string{s.network: {controlplane.GatewayAddress}}
 	lb := h.cloud.LoadBalancers[s.loadBalancer]
 	lb.Services = []controlplane.Service{{ListenPort: 6443, DestinationPort: 6443}}
 	lb.TargetSelectors = []string{h.plane.RoleSelector(controlplane.RoleNode)}

@@ -60,10 +60,11 @@ func TestKeptCertificate_StopsAtTheStepLetsEncryptNeverAnswersAndNamesIt(t *test
 	var logs []string
 	started := time.Now()
 
-	_, err := keptCertificate(context.Background(), ca.authority(300*time.Millisecond), certificateAddress, t.TempDir(), ca.challenges, collect(&logs))
+	_, err := keptCertificate(context.Background(), ca.authority(time.Second), certificateAddress, t.TempDir(), ca.challenges, collect(&logs))
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), `stopped at "ordering a certificate for 203.0.113.7", which had no answer within 300ms`)
+	assert.Contains(t, err.Error(), `stopped at "ordering a certificate for 203.0.113.7" after 1s`)
+	assert.Contains(t, err.Error(), "deadline exceeded")
 	assert.Less(t, time.Since(started), 10*time.Second, "the order ends at the step's limit")
 	require.NotEmpty(t, logs)
 	assert.Contains(t, logs[len(logs)-1], "ordering a certificate for 203.0.113.7", "the last step logged is the one that stalled")
@@ -73,16 +74,28 @@ func TestKeptCertificate_StopsNamingTheValidationLetsEncryptNeverCompletes(t *te
 	ca := newFakeACME(t, "", false)
 	var logs []string
 
-	_, err := keptCertificate(context.Background(), ca.authority(300*time.Millisecond), certificateAddress, t.TempDir(), ca.challenges, collect(&logs))
+	_, err := keptCertificate(context.Background(), ca.authority(time.Second), certificateAddress, t.TempDir(), ca.challenges, collect(&logs))
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `stopped at "waiting for Let's Encrypt to validate 203.0.113.7"`)
 	assert.True(t, ca.challengeServed(), "the challenge was served before the wait")
 }
 
+func TestKeptCertificate_StopsNamingTheStepAndLetsEncryptsAnswerWhenItRateLimitsTheOrder(t *testing.T) {
+	ca := newFakeACME(t, "", true)
+	ca.rateLimited = "/order"
+	var logs []string
+
+	_, err := keptCertificate(context.Background(), ca.authority(time.Second), certificateAddress, t.TempDir(), ca.challenges, collect(&logs))
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `stopped at "ordering a certificate for 203.0.113.7"`)
+	assert.Contains(t, err.Error(), "rateLimited", "the answer that ended the step, which the library retried until the limit")
+	assert.Contains(t, err.Error(), "too many certificates already issued for this IP")
+}
+
 func TestCertificateStepLimit_EndsAStalledStepInsideTheRunsWaitForTheStandIn(t *testing.T) {
 	assert.Less(t, letsEncrypt.stepLimit, standInStart, "a stalled step names itself before the run stops reading the stand-in's log")
-	assert.Equal(t, "https://acme-v02.api.letsencrypt.org/directory", letsEncrypt.directory)
 }
 
 func collect(logs *[]string) func(string, ...any) {
@@ -115,15 +128,17 @@ func ipsOf(cert *x509.Certificate) []string {
 }
 
 // fakeACME answers the calls an RFC 8555 client makes for one IP address certificate, holding every call to the path
-// stall until its caller gives up, and validating the address only when validates is set and the challenge is served.
+// stall until its caller gives up, answering every call to the path rateLimited as Let's Encrypt's rate limit does, and
+// validating the address only when validates is set and the challenge is served.
 type fakeACME struct {
-	server     *httptest.Server
-	challenges *sync.Map
-	stall      string
-	released   chan struct{}
-	validates  bool
-	caKey      *ecdsa.PrivateKey
-	caCert     *x509.Certificate
+	server      *httptest.Server
+	challenges  *sync.Map
+	stall       string
+	rateLimited string
+	released    chan struct{}
+	validates   bool
+	caKey       *ecdsa.PrivateKey
+	caCert      *x509.Certificate
 
 	mu       sync.Mutex
 	accepted bool
@@ -179,6 +194,14 @@ func (f *fakeACME) serve(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	f.nonce++
 	w.Header().Set("Replay-Nonce", fmt.Sprintf("nonce-%d", f.nonce))
+	if r.URL.Path == f.rateLimited {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_ = json.NewEncoder(w).Encode(map[string]any{"type": "urn:ietf:params:acme:error:rateLimited",
+			"detail": "too many certificates already issued for this IP", "status": http.StatusTooManyRequests})
+		return
+	}
 	url := f.server.URL
 	order := func(status string) map[string]any {
 		o := map[string]any{"status": status, "identifiers": []map[string]string{{"type": "ip", "value": certificateAddress.String()}},

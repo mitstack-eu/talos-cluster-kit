@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
+	"github.com/mitstack-eu/talos-cluster-kit/controlplane/cloudtest"
 	"github.com/mitstack-eu/talos-cluster-kit/gateway"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 )
@@ -130,6 +131,53 @@ func TestPlane_ASuccessorNoReportReadsServingByItsDeadlineIsDeletedAndTheGateway
 	require.GreaterOrEqual(t, kept, 0, "the gateway the successor would have succeeded is gone")
 	assert.Equal(t, controlplane.GatewayAddress, h.gatewaysIn(controlplane.GatewayLocation)[kept].PrivateIPs[h.network().ID],
 		"the address of the gateway the successor would have succeeded")
+}
+
+func TestPlane_ASuccessorWhoseAliasFailsAfterTheGatewayWasDetachedTakesTheRoutedAddressOnTheNextCall(t *testing.T) {
+	h, old := staleOnlyGateway(t)
+	h.failing = []string{controlplane.GatewayStandbys[0]}
+	h.beginUpgrade()
+	h.drive("the successor's build", func() bool {
+		successor, ok := h.successorOf(old)
+		return ok && successor.Status == controlplane.ServerRunning
+	}, func() {})
+	built, _ := h.successorOf(old)
+	h.failing = nil
+	h.cloud.HoldNext[controlplane.RoleGateway] = cloudtest.ChangeAliasIPsCommand
+	var err error
+	for range 50 {
+		if err = h.converge(); err != nil || slices.Contains(h.cloud.ActionsSent(built.ID), cloudtest.ChangeAliasIPsCommand) {
+			break
+		}
+		h.now = h.now.Add(time.Minute)
+	}
+	require.ErrorIs(t, err, context.DeadlineExceeded, "the call whose alias change outlived it")
+	h.cloud.FailAction(built.ID)
+
+	h.drive("the recovery", func() bool { return len(h.plane.Problems(context.Background(), h.read())) == 0 }, func() {})
+
+	gateways := h.gatewaysIn(controlplane.GatewayLocation)
+	require.Len(t, gateways, 1, "the gateways in fsn1 once the succession ends")
+	assert.Equal(t, built.ID, gateways[0].ID, "the gateway in fsn1")
+	assert.Equal(t, []string{controlplane.GatewayAddress}, gateways[0].AliasIPs[h.network().ID], "the successor's alias addresses")
+}
+
+func TestPlane_AnUpgradeOfAPlaneInThreeLocationsWhoseReportsReadTheStandbysReplacesEachGatewayAtItsOwnAddressWithNoSuccessor(t *testing.T) {
+	h := newHarness(t, withReports, func(h *harness) { h.probesStandbys = true })
+	h.built()
+	old := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
+	h.relabelGateways("an-earlier-list")
+
+	h.upgrade(func() {})
+
+	network := h.network()
+	for _, loc := range controlplane.Locations {
+		gw := h.gatewayIn(loc)
+		assert.NotContains(t, old, gw.ID, "the gateway in %s was not replaced", loc)
+		assert.Equal(t, controlplane.GatewayAddresses[loc], gw.PrivateIPs[network.ID], "the replacement's address in %s", loc)
+		assert.Empty(t, gw.AliasIPs[network.ID], "the replacement's alias addresses in %s", loc)
+		assert.NotContains(t, gw.Labels, controlplane.KeyGatewaySucceeds, "the replacement's labels in %s", loc)
+	}
 }
 
 func TestPlane_AnUpgradeOfASuccessorBuildsTheNextAtTheOtherStandbyAddressAndTakesTheRoutedAddressOffItsAliases(t *testing.T) {

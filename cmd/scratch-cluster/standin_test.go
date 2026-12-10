@@ -207,6 +207,59 @@ func TestStandIn_AnswersAnEnrolmentItCannotKeepWithAServerError(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, rec.Code, "a token the stand-in would forget on its next start is never handed out")
 }
 
+func TestStandIn_HandsEachReportToItsKeeperAndServesAKeptOneAfterARestart(t *testing.T) {
+	first := newLoggedStandIn()
+	var kept []storedReport
+	first.keepReports = func(reports []storedReport) error { kept = reports; return nil }
+	minted := first.enrolled(t)
+
+	taken := first.callWith(minted, http.MethodPost, "/v1/cluster-reports", `{"ready":true}`, otherAddress)
+	restarted := newLoggedStandIn()
+	restarted.restore(kept)
+	read := restarted.call(http.MethodGet, "/v1/subscriptions/sub_mit7286/node-reports", "", runAddress)
+
+	assert.Equal(t, http.StatusAccepted, taken.Code)
+	require.Len(t, kept, 1, "the keeper holds the report the stand-in took")
+	assert.Equal(t, 1, strings.Count(read.Body.String(), `"ready":true`),
+		"a restarted stand-in hands the kit the report it took before, as the platform does after its own restart")
+}
+
+func TestStandIn_AnswersAReportItCannotKeepWithAServerError(t *testing.T) {
+	s := newLoggedStandIn()
+	minted := s.enrolled(t)
+	s.keepReports = func([]storedReport) error { return fmt.Errorf("disk full") }
+
+	rec := s.callWith(minted, http.MethodPost, "/v1/cluster-reports", `{"ready":true}`, otherAddress)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code, "a report the stand-in would forget on its next start is never acknowledged")
+}
+
+func TestKeptReports_ReadsBackEachReportItKept(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "reports.json")
+	keep := keepReports(file)
+	at := time.Date(2026, 12, 10, 1, 5, 26, 0, time.UTC)
+	reports := []storedReport{{ReceivedAt: at, Body: json.RawMessage(`{"ready":true}`)}, {ReceivedAt: at.Add(time.Minute), Body: json.RawMessage(`{}`)}}
+
+	none, err := readReports(file)
+	require.NoError(t, err, "no file yet")
+	require.NoError(t, keep(reports[:1]))
+	require.NoError(t, keep(reports))
+	read, err := readReports(file)
+
+	require.NoError(t, err)
+	assert.Empty(t, none)
+	assert.Equal(t, reports, read, "the newest list the keeper was handed")
+	info, err := os.Stat(file)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "the reports are readable by the stand-in alone")
+}
+
+func TestKeptReports_StopsOnAFileItCannotRead(t *testing.T) {
+	_, err := readReports(t.TempDir())
+
+	assert.Error(t, err, "a directory where the reports file belongs")
+}
+
 func TestStandIn_RefusesEveryLeaseSoTheBucketKeyStaysUnproven(t *testing.T) {
 	s := newLoggedStandIn()
 

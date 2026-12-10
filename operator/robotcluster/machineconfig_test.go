@@ -942,6 +942,22 @@ func TestValidate_NamesTheMachineConfigurationRollAnUpdateRunsZoneByZoneControlP
 			"; the replaced node " + nbg1 + " starts from an image of an earlier release, so whether the upgrade reboots it is unknown"}}, findings)
 	})
 
+	t.Run("AReplacedNodeOfAnEarlierImageBesideNodesOnTheReleasesTalosLeavesNoOtherNodeRebooting", func(t *testing.T) {
+		reads(func() {
+			e.Earlier = map[string]string{}
+			for _, name := range names {
+				e.Earlier[name] = earlierRelease
+			}
+		})
+		imageOfAnEarlierRelease(t, e)
+
+		_, findings := clusterFindings(t, e, dedicatedServerManifest, robotcluster.ResourceCluster, robotcluster.Located(robotcluster.ResourceNode, "nbg1"))
+
+		assert.Equal(t, []contract.Finding{{Kind: contract.FindingPlan, Text: "the Update gives 4 of the cluster's 4 nodes the release's machine configuration, one node at a time, zone by zone in the order fsn1, nbg1, hel1 and each zone's control-plane nodes first: " +
+			strings.Join([]string{fsn1, worker, nbg1, hel1}, ", ") + "; no other node reboots, since each runs Talos " + talos +
+			"; the replaced node " + nbg1 + " starts from an image of an earlier release, so whether the upgrade reboots it is unknown"}}, findings)
+	})
+
 	t.Run("AKubernetesMinorJumpRefusesTheValidateAsABlockerNamingTheRefusalTheUpdateMeets", func(t *testing.T) {
 		running := otherMinor(t)
 		reads(func() {
@@ -1070,8 +1086,15 @@ func TestValidate_NamesTheRollOfARunnerClusterWhoseEveryNodeTheUpdateReplacesByT
 			return []contract.Finding{{Kind: contract.FindingPlan, Text: "the Update gives 1 of the cluster's 2 nodes the release's machine configuration, one node at a time, zone by zone in the order fsn1 and each zone's control-plane nodes first: " +
 				worker + startsEarlier(worker)}}
 		}},
+		{"ImagesOfAnEarlierReleaseRollBothReplacedNodesWithTheirRebootsUnknown", earlierImage, earlierImage, func(node, worker string) []contract.Finding {
+			return []contract.Finding{{Kind: contract.FindingPlan, Text: "the Update gives 2 of the cluster's 2 nodes the release's machine configuration, one node at a time, zone by zone in the order fsn1 and each zone's control-plane nodes first: " +
+				node + ", " + worker + "; the replaced nodes " + node + ", " + worker + " start from an image of an earlier release, so whether the upgrade reboots them is unknown"}}
+		}},
 		{"AWorkerImageNamingNoReleaseAsAnInstallBuildsItLeavesTheRollUnknown", "", "-", func(string, string) []contract.Finding {
 			return []contract.Finding{{Kind: contract.FindingPlan, Text: "which nodes the Update gives the release's machine configuration is unknown, since the worker image a replaced Cloud worker boots from names no release it was built from"}}
+		}},
+		{"AClusterImageNamingNoReleaseLeavesTheRollUnknown", "-", "", func(string, string) []contract.Finding {
+			return []contract.Finding{{Kind: contract.FindingPlan, Text: "which nodes the Update gives the release's machine configuration is unknown, since the cluster keeps no one image labelled with the release it was built from, and a replaced control-plane node boots from that image"}}
 		}},
 	}
 	for _, tc := range cases {
@@ -1089,7 +1112,11 @@ func TestValidate_NamesTheRollOfARunnerClusterWhoseEveryNodeTheUpdateReplacesByT
 				e.Earlier[s.Name], e.EarlierTalos[s.Name] = earlierRelease, earlierTalos
 			}
 			release := releaseMarkOf(t, e)
-			if tc.nodeImage != "" {
+			switch tc.nodeImage {
+			case "":
+			case "-":
+				labelImage(t, e, controlplane.RoleImage, "")
+			default:
 				labelImage(t, e, controlplane.RoleImage, tc.nodeImage)
 			}
 			switch tc.workerImage {

@@ -4786,9 +4786,9 @@ block-kit accepts a `when` on a resource the block provides from its release
 v0.88.4 on, the first tag holding its commit "Allow a when on a provided
 resource". Earlier releases refuse such a manifest. `operator/robotcluster` is
 a Go module of its own, with its own `go.mod`, which requires block-kit
-v0.88.0. Go builds a program with the highest version any of its modules
-requires, so a block that offers the registry requires block-kit v0.88.4 or
-later in its own `go.mod`.
+v0.92.0. Go builds a program with the highest version any of its modules
+requires, so a block that requires this module already builds with a release
+that accepts the `when`.
 
 The block's manifest also declares the requirement whose binding is Harbor's
 bucket, here `registry-bucket`, as
@@ -8061,10 +8061,10 @@ none, which `TestPlane_TheKitRequiresNeitherBlockKitNorOperatorKit` checks.
 This code is built on block-kit's handler and request types, so it lives in a
 module with its own `go.mod`. A block that requires the kit inherits no
 block-kit release from it. A block that requires the operator module or the
-robot cluster module inherits block-kit v0.88.0, the first release whose logs
-request carries its filters, such as the namespace, pod and time window. The
-operator module
-requires no release of the kit itself.
+robot cluster module inherits block-kit v0.92.0, the first release with the
+log-values operation the logs reader answers and the store-failure mark it sets
+when the Cockpit fails a read. The operator module requires no release of the
+kit itself.
 
 | Package | What it does | Main entry points |
 |---|---|---|

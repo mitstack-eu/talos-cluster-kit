@@ -41,8 +41,9 @@ const (
 	// the certificate without opening it.
 	SealedForAnnotation = "mitstack.dev/sealed-for"
 
-	// AutoscalerImage matches the cluster's Kubernetes minor, as the autoscaler supports no other.
-	AutoscalerImage = "registry.k8s.io/autoscaling/cluster-autoscaler:v1.37.0@sha256:bad6629616b9544dc5e358ee030f6d1d4047192e484d2e15bffb0c9fcd90b949"
+	// AutoscalerImage is the kit's build of the release matching the cluster's Kubernetes minor, as the autoscaler
+	// supports no other.
+	AutoscalerImage = "ghcr.io/mitstack-eu/talos-cluster-kit-cluster-autoscaler:v1.37.0-0102b62f3801@sha256:1fb82c1aecfc00852ba2b16580660c81ce8ae343138cca0d74e5bcb390e29fe8"
 
 	// AutoscalerDrainTimeout bounds the retirer's drain of a worker no job runs on, which a disruption budget may hold.
 	AutoscalerDrainTimeout = "15m"

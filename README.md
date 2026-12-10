@@ -7968,13 +7968,18 @@ The kit builds its own image of autoscaler version 1.37.0 with a changed
 Hetzner provider, and publishes it as
 `ghcr.io/mitstack-eu/talos-cluster-kit-cluster-autoscaler`.
 
-`components.AutoscalerImage` names the image a cluster runs, and it still
-names the official 1.37.0 image. The kit's build takes its place there only
-after a scratch cluster has run it. A scratch cluster is a short-lived test
-cluster that `cmd/scratch-cluster` builds from a kit commit and deletes again,
-as
+`components.AutoscalerImage` names the image a cluster runs, and that is this
+build, by the digest the release job published. A change to
+`cluster-autoscaler/` gives the image a new tag, which a later pull request
+pins once a release has published it, with a scratch cluster run as its proof.
+A scratch cluster is a short-lived test cluster that `cmd/scratch-cluster`
+builds from a kit commit and deletes again, as
 [How you prove a component change on a scratch cluster](#how-you-prove-a-component-change-on-a-scratch-cluster)
 asks of every component change.
+`TestAutoscaler_RunsOnTheControlPlaneServerOnlyAndReadsItsTokenFromItsOneSecret`
+in `components/autoscaler_test.go` fails while the pin names another image
+than the kit's build of the release `cluster-autoscaler/Dockerfile` builds
+from, or that release is of another Kubernetes minor than the cluster's.
 
 The autoscaler checks for waiting pods every few seconds, and each check is
 one pass. When a pass finds pods with no room, it asks the provider to grow a

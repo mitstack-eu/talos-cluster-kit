@@ -65,6 +65,7 @@ write_files:
       {
         admin off
         auto_https off
+        default_sni {{ .Address }}
       }
       https://{{ .Address }}:443 {
         bind {{ .Binds }}

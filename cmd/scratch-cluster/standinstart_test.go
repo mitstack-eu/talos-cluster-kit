@@ -72,6 +72,8 @@ func TestServeStandIn_LogsThatItStartedBeforeItOrdersItsCertificate(t *testing.T
 	assert.Equal(t, exitFailed, code, "a state directory it cannot make ends the stand-in")
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 	assert.Equal(t, "the stand-in for sub_mit7387-worker started on 203.0.113.7", lines[0], "the first line, before any call to Let's Encrypt")
+	assert.NotContains(t, lines[0], "certificate:", "the run reads a line holding it as the stand-in's failure")
+	assert.NotContains(t, lines[0], "stopped:", "the run reads a line holding it as the stand-in's failure")
 	for _, line := range lines {
 		assert.NotContains(t, line, "Let's Encrypt:", "no step taken once the state directory failed")
 	}

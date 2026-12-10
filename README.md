@@ -1140,24 +1140,39 @@ gateway. An upgrade's replacement and a failed gateway's refuse with class
 `server-unavailable`.
 
 A plane in one location has one gateway, which is the cluster's only way out
-of its network. An upgrade or a renewal there builds the successor beside the
-gateway instead of after it, once a node report reads a standby address. The
-standby addresses are `controlplane.GatewayStandbys`, 10.0.0.240 and
-10.0.0.241. The successor joins the network at the standby its gateway does
-not hold, labelled `mitstack.dev/gateway-succeeds` with the gateway's ID. It
-holds the gateway address on its loopback interface and serves the mirror at
-both addresses, while the gateway keeps serving at 10.0.0.2. Hetzner routes
-that address to whichever server holds it as an alias, and Linux accepts a
-packet for any of its own addresses, so the successor needs no step once the
-address moves. The node report's
-outside probe reads each standby under the gateway address its certificate
-names. Once a report reads the successor serving at its standby, the plane
+of its network. The network's default route sends every node's outside
+traffic to the gateway address, 10.0.0.2. An upgrade or a renewal there
+builds the successor beside the gateway instead of after it.
+
+The successor joins the network at a standby address, 10.0.0.240 or
+10.0.0.241 (`controlplane.GatewayStandbys`), whichever the gateway does not
+hold. It carries the label `mitstack.dev/gateway-succeeds` with the gateway's
+ID. When the gateway already carries the plane's gateway name, the successor
+takes the same name ending in `-next`. The successor holds 10.0.0.2 on its
+loopback interface from its first boot and serves the mirror at both
+addresses, while the gateway keeps serving at 10.0.0.2.
+
+Hetzner lets a server on a network hold more private addresses than its own.
+These are alias addresses, and Hetzner routes each one to the server that
+holds it. The node report's outside probe asks each standby address for the
+mirror, under the name 10.0.0.2 its certificate carries, and records whether
+it answered. The plane starts a successor only once a report holds that
+record for the standby, since only then can a report show the successor
+serving. Once a report shows the successor serving at its standby, the plane
 takes 10.0.0.2 off the gateway and gives it to the successor as an alias
-address. Then it deletes the gateway, with an event that names no outage. The
-default route never moves, and the nodes reach nothing outside the network
-only for the few seconds Hetzner takes to move the address. A successor that
-no report reads serving by its deadline is deleted, the gateway keeps
-serving, and the next call builds another.
+address. Linux accepts a packet for any address the server holds, so the
+successor needs no step of its own. Then the plane deletes the gateway, with
+an event that names no outage.
+
+The default route never changes. The nodes reach nothing outside the network
+only while Hetzner moves the address, which took 16 to 19 seconds in a run on
+servers on a scratch Hetzner account. A successor that no report shows
+serving by its deadline is deleted, the gateway keeps serving, and the next
+call builds another.
+
+After one succession the gateway sits at a standby address with 10.0.0.2 as
+its alias. The next succession builds at the other standby and takes 10.0.0.2
+off the gateway's aliases instead of detaching it from the network.
 
 A cluster's first upgrade onto a release with standby addresses still
 replaces its gateway as below, since its node report names no standby until

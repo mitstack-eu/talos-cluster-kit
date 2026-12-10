@@ -1,10 +1,5 @@
 package controlplane
 
-// The only gateway of a plane in one location is replaced make-before-break: its successor joins the network at a
-// standby address and serves there while the gateway keeps the address the default route names, and the address moves
-// to the successor as an alias only once a node report reads it serving at the standby, so nodes lose egress only for
-// the few seconds Hetzner takes to move the address.
-
 import (
 	"context"
 	"fmt"
@@ -28,9 +23,7 @@ func standbyFor(old Server, network Network) string {
 	return GatewayStandbys[0]
 }
 
-// beginSuccession builds the successor of old once a node report reads the standby address it would join at, so the
-// report will read it serving there, and waits while a successor to old stands; succeeds is false when old is replaced
-// as before, by its deletion.
+// beginSuccession builds old's successor only once a node report probes its standby, since only that report can read it serving.
 func (p Plane) beginSuccession(ctx context.Context, st State, s site, old Server) (step Step, ok, succeeds bool, err error) {
 	if _, _, inFlight := st.SuccessionIn(old.Location); inFlight {
 		return Step{}, false, true, nil
@@ -69,9 +62,7 @@ func (p Plane) successionStep(ctx context.Context, st State, s site) (Step, bool
 	return Step{}, false, nil
 }
 
-// succeed attaches the successor at its standby address and starts it, moves the gateway address to it once a node
-// report reads it serving there, and then deletes the gateway it succeeds. A successor no report reads serving by its
-// deadline is deleted instead, and the next call builds another while the gateway keeps serving.
+// succeed deletes a successor past its deadline rather than the gateway it succeeds, so a broken build costs a retry, not an outage.
 func (p Plane) succeed(ctx context.Context, network Network, old, successor Server) (Step, bool, error) {
 	address := gatewayAddressOf(successor)
 	standby := successor.PrivateIPs[network.ID]
@@ -104,8 +95,7 @@ func (p Plane) succeed(ctx context.Context, network Network, old, successor Serv
 	return Step{}, false, nil
 }
 
-// moveAddressStep takes the gateway address off the gateway that holds it and gives it to the successor as an alias,
-// the few seconds between the two being the only time the default route names no running gateway.
+// moveAddressStep releases the address before assigning it, since Hetzner refuses an alias another server holds.
 func (p Plane) moveAddressStep(network Network, old, successor Server, standby string, r GatewayReading) Step {
 	address := gatewayAddressOf(successor)
 	what := fmt.Sprintf("move %s to %s, which a node report reads serving at %s", address, gatewayName(successor), standby)

@@ -614,6 +614,7 @@ func (h *harness) seedEveryField() {
 	network.Routes = []controlplane.Route{{Destination: "10.1.0.0/16", Gateway: "10.0.0.2"}}
 	network.VSwitchSubnets[s.network+100] = "10.0.1.0/24"
 	h.cloud.Servers[s.server].FirewallIDs = []int64{s.firewall}
+	h.cloud.Servers[s.server].AliasIPs = map[int64][]string{s.network: {controlplane.GatewayAddress}}
 	lb := h.cloud.LoadBalancers[s.loadBalancer]
 	lb.Services = []controlplane.Service{{ListenPort: 6443, DestinationPort: 6443}}
 	lb.TargetSelectors = []string{h.plane.RoleSelector(controlplane.RoleNode)}

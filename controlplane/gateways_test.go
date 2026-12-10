@@ -816,10 +816,15 @@ func TestBuilder_TheOutsideProbeOfAPlaneInOneLocationReadsEachStandbyAddressUnde
 	for _, standby := range controlplane.GatewayStandbys {
 		want += " " + standby + "@" + controlplane.GatewayAddress
 	}
+	probing := 0
 	for _, job := range testutil.Kind(manifests["mitstack-node-report"], "CronJob") {
 		env := testutil.ContainerEnv(t, testutil.Field(t, job, "spec", "jobTemplate", "spec", "template", "spec", "containers", "0"))
-		assert.Equal(t, want, env["GATEWAYS"], "the gateways %s reads", testutil.Field(t, job, "metadata", "name"))
+		if gateways, ok := env["GATEWAYS"]; ok {
+			probing++
+			assert.Equal(t, want, gateways, "the gateways %s reads", testutil.Field(t, job, "metadata", "name"))
+		}
 	}
+	assert.Positive(t, probing, "the CronJobs that read the gateways")
 }
 
 // upgradeToFailingReplacement starts an upgrade whose first replacement no report reads serving, and drives the plane

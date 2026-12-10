@@ -88,7 +88,9 @@ func TestPlane_AnUpgradeOfAPlaneInOneLocationBuildsTheSuccessorAtAStandbyAddress
 	built, _ := h.successorOf(old)
 	assert.Equal(t, standby, built.PrivateIPs[network.ID], "the successor's private address")
 	assert.Empty(t, built.AliasIPs[network.ID], "the successor's alias addresses while no report reads it serving")
-	assert.Equal(t, controlplane.GatewayAddress, h.gatewayIn(controlplane.GatewayLocation).PrivateIPs[network.ID],
+	succeeded := slices.IndexFunc(h.gatewaysIn(controlplane.GatewayLocation), func(gw controlplane.Server) bool { return gw.ID == old.ID })
+	require.GreaterOrEqual(t, succeeded, 0, "the gateway the successor succeeds is gone while no report reads it serving")
+	assert.Equal(t, controlplane.GatewayAddress, h.gatewaysIn(controlplane.GatewayLocation)[succeeded].PrivateIPs[network.ID],
 		"the address of the gateway the successor succeeds, meanwhile")
 	assert.Equal(t, old.Labels[controlplane.KeyGatewayList], built.Labels[controlplane.KeyGatewayList], "the successor's list")
 	assert.NotEqual(t, old.Name, built.Name, "the successor's name beside the gateway it succeeds")
@@ -110,10 +112,12 @@ func TestPlane_ASuccessorNoReportReadsServingByItsDeadlineIsDeletedAndTheGateway
 	var built controlplane.Server
 	from := len(h.events)
 
+	var deletedAt time.Time
 	h.drive("the successor's deadline", func() bool {
-		if successor, ok := h.successorOf(old); ok {
+		if successor, ok := h.successorOf(old); ok && built.ID == 0 {
 			built = successor
 		}
+		deletedAt = h.now
 		return built.ID != 0 && len(h.deletedGateways(from)) > 0
 	}, h.requireTheRoutedAddressHeld)
 
@@ -121,8 +125,10 @@ func TestPlane_ASuccessorNoReportReadsServingByItsDeadlineIsDeletedAndTheGateway
 	require.Len(t, deleted, 1, "gateways deleted")
 	assert.True(t, strings.HasPrefix(deleted[0], fmt.Sprintf("deleted gateway %d in fsn1, ", built.ID)), "the deletion: %s", deleted[0])
 	assert.Contains(t, deleted[0], fmt.Sprintf("gateway %d keeps serving at %s", old.ID, controlplane.GatewayAddress), "the deletion")
-	assert.False(t, h.now.Before(built.Created.Add(gateway.Deadline)), "the successor was deleted at %s, before its deadline", h.now)
-	assert.Equal(t, controlplane.GatewayAddress, h.gatewayIn(controlplane.GatewayLocation).PrivateIPs[h.network().ID],
+	assert.False(t, deletedAt.Before(built.Created.Add(gateway.Deadline)), "the successor was deleted at %s, before its deadline", deletedAt)
+	kept := slices.IndexFunc(h.gatewaysIn(controlplane.GatewayLocation), func(gw controlplane.Server) bool { return gw.ID == old.ID })
+	require.GreaterOrEqual(t, kept, 0, "the gateway the successor would have succeeded is gone")
+	assert.Equal(t, controlplane.GatewayAddress, h.gatewaysIn(controlplane.GatewayLocation)[kept].PrivateIPs[h.network().ID],
 		"the address of the gateway the successor would have succeeded")
 }
 

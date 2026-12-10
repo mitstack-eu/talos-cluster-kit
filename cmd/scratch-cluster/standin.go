@@ -37,8 +37,8 @@ const (
 	certificateMargin = 24 * time.Hour
 	// shortLived is Let's Encrypt's profile that issues a certificate for an IP address.
 	shortLived = acme.ProfileName("shortlived")
-	// certificateStepLimit bounds one call to Let's Encrypt, which answers in seconds, so a call that stalls stops the
-	// stand-in naming its step while the run still reads the stand-in's log.
+	// certificateStepLimit bounds one step's wait on Let's Encrypt, which answers in seconds, so a step that stalls, or
+	// that the library retries on a rate limit, stops the stand-in naming it while the run still reads its log.
 	certificateStepLimit = 3 * time.Minute
 )
 
@@ -441,7 +441,8 @@ func (o certificateOrder) step(ctx context.Context, name string, call func(conte
 	case err == nil:
 		return nil
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		return fmt.Errorf("the order stopped at %q, which had no answer within %s", name, o.limit)
+		// The library retries a rate-limited call until the limit and then returns Let's Encrypt's last answer.
+		return fmt.Errorf("the order stopped at %q after %s: %w", name, o.limit, err)
 	}
 	return fmt.Errorf("the order stopped at %q: %w", name, err)
 }

@@ -37,7 +37,18 @@ const (
 	certificateMargin = 24 * time.Hour
 	// shortLived is Let's Encrypt's profile that issues a certificate for an IP address.
 	shortLived = acme.ProfileName("shortlived")
+	// certificateStepLimit bounds one call to Let's Encrypt, which answers in seconds, so a call that stalls stops the
+	// stand-in naming its step while the run still reads the stand-in's log.
+	certificateStepLimit = 3 * time.Minute
 )
+
+// certificateAuthority is the ACME directory the stand-in orders its certificate from, and how long one call may take.
+type certificateAuthority struct {
+	directory string
+	stepLimit time.Duration
+}
+
+var letsEncrypt = certificateAuthority{directory: acme.LetsEncryptURL, stepLimit: certificateStepLimit}
 
 type storedReport struct {
 	ReceivedAt time.Time       `json:"receivedAt"`
@@ -309,7 +320,7 @@ func serveStandIn(ctx context.Context, args []string, stderr io.Writer) int {
 			http.NotFound(w, r)
 		})))
 	}()
-	cert, err := keptCertificate(ctx, ownAddr, state, challenges, logf)
+	cert, err := keptCertificate(ctx, letsEncrypt, ownAddr, state, challenges, logf)
 	if err != nil {
 		logf("the stand-in's certificate: %v", err)
 		return exitFailed
@@ -340,9 +351,9 @@ func serveStandIn(ctx context.Context, args []string, stderr io.Writer) int {
 	return exitFailed
 }
 
-// keptCertificate serves the certificate kept in dir while it lasts, else orders one for address from Let's Encrypt,
-// answering its HTTP challenge through challenges, and keeps it, since Let's Encrypt issues few for one address a week.
-func keptCertificate(ctx context.Context, address netip.Addr, dir string, challenges *sync.Map,
+// keptCertificate serves the certificate kept in dir while it lasts, else orders one for address from ca, answering its
+// HTTP challenge through challenges, and keeps it, since Let's Encrypt issues few for one address a week.
+func keptCertificate(ctx context.Context, ca certificateAuthority, address netip.Addr, dir string, challenges *sync.Map,
 	logf func(string, ...any)) (tls.Certificate, error) {
 	certFile, keyFile := filepath.Join(dir, "certificate.pem"), filepath.Join(dir, "key.pem")
 	if kept, err := os.ReadFile(certFile); err == nil && certificateLasts(kept, time.Now()) {
@@ -355,21 +366,32 @@ func keptCertificate(ctx context.Context, address netip.Addr, dir string, challe
 	if err != nil {
 		return tls.Certificate{}, err
 	}
-	client := &acme.Client{Key: account, DirectoryURL: acme.LetsEncryptURL}
-	if _, err := client.Register(ctx, &acme.Account{}, acme.AcceptTOS); err != nil && !errors.Is(err, acme.ErrAccountAlreadyExists) {
-		return tls.Certificate{}, fmt.Errorf("registering with Let's Encrypt: %w", err)
+	o := certificateOrder{client: &acme.Client{Key: account, DirectoryURL: ca.directory}, limit: ca.stepLimit, logf: logf}
+	if err := o.step(ctx, "registering the ACME account", func(ctx context.Context) error {
+		if _, err := o.client.Register(ctx, &acme.Account{}, acme.AcceptTOS); err != nil && !errors.Is(err, acme.ErrAccountAlreadyExists) {
+			return err
+		}
+		return nil
+	}); err != nil {
+		return tls.Certificate{}, err
 	}
-	order, err := client.AuthorizeOrder(ctx, acme.IPIDs(address.String()), acme.WithOrderIssuanceProfile(shortLived))
-	if err != nil {
-		return tls.Certificate{}, fmt.Errorf("ordering a certificate for %s: %w", address, err)
+	var order *acme.Order
+	if err := o.step(ctx, "ordering a certificate for "+address.String(), func(ctx context.Context) (err error) {
+		order, err = o.client.AuthorizeOrder(ctx, acme.IPIDs(address.String()), acme.WithOrderIssuanceProfile(shortLived))
+		return err
+	}); err != nil {
+		return tls.Certificate{}, err
 	}
 	for _, url := range order.AuthzURLs {
-		if err := answerChallenge(ctx, client, url, challenges); err != nil {
+		if err := o.answerChallenge(ctx, url, address, challenges); err != nil {
 			return tls.Certificate{}, err
 		}
 	}
-	if order, err = client.WaitOrder(ctx, order.URI); err != nil {
-		return tls.Certificate{}, fmt.Errorf("waiting for the order: %w", err)
+	if err := o.step(ctx, "waiting for the order to be ready", func(ctx context.Context) (err error) {
+		order, err = o.client.WaitOrder(ctx, order.URI)
+		return err
+	}); err != nil {
+		return tls.Certificate{}, err
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -379,9 +401,12 @@ func keptCertificate(ctx context.Context, address netip.Addr, dir string, challe
 	if err != nil {
 		return tls.Certificate{}, err
 	}
-	chain, _, err := client.CreateOrderCert(ctx, order.FinalizeURL, csr, true)
-	if err != nil {
-		return tls.Certificate{}, fmt.Errorf("finalising the order: %w", err)
+	var chain [][]byte
+	if err := o.step(ctx, "finalising the order and fetching the certificate", func(ctx context.Context) (err error) {
+		chain, _, err = o.client.CreateOrderCert(ctx, order.FinalizeURL, csr, true)
+		return err
+	}); err != nil {
+		return tls.Certificate{}, err
 	}
 	var certPEM []byte
 	for _, der := range chain {
@@ -399,26 +424,59 @@ func keptCertificate(ctx context.Context, address netip.Addr, dir string, challe
 	return tls.X509KeyPair(certPEM, keyPEM)
 }
 
-func answerChallenge(ctx context.Context, client *acme.Client, url string, challenges *sync.Map) error {
-	authz, err := client.GetAuthorization(ctx, url)
-	if err != nil || authz.Status == acme.StatusValid {
+// certificateOrder runs each call of one certificate order as a named step under the step limit.
+type certificateOrder struct {
+	client *acme.Client
+	limit  time.Duration
+	logf   func(string, ...any)
+}
+
+// step logs name before its call, so a stall shows where the order stands, and names it in the error that ends it.
+func (o certificateOrder) step(ctx context.Context, name string, call func(context.Context) error) error {
+	o.logf("Let's Encrypt: %s", name)
+	ctx, cancel := context.WithTimeout(ctx, o.limit)
+	defer cancel()
+	err := call(ctx)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return fmt.Errorf("the order stopped at %q, which had no answer within %s", name, o.limit)
+	}
+	return fmt.Errorf("the order stopped at %q: %w", name, err)
+}
+
+func (o certificateOrder) answerChallenge(ctx context.Context, url string, address netip.Addr, challenges *sync.Map) error {
+	var authz *acme.Authorization
+	if err := o.step(ctx, "reading the authorisation", func(ctx context.Context) (err error) {
+		authz, err = o.client.GetAuthorization(ctx, url)
+		return err
+	}); err != nil || authz.Status == acme.StatusValid {
 		return err
 	}
 	for _, challenge := range authz.Challenges {
 		if challenge.Type != "http-01" {
 			continue
 		}
-		response, err := client.HTTP01ChallengeResponse(challenge.Token)
+		response, err := o.client.HTTP01ChallengeResponse(challenge.Token)
 		if err != nil {
 			return err
 		}
-		challenges.Store(client.HTTP01ChallengePath(challenge.Token), response)
-		if _, err := client.Accept(ctx, challenge); err != nil {
-			return fmt.Errorf("accepting the HTTP challenge: %w", err)
+		path := o.client.HTTP01ChallengePath(challenge.Token)
+		challenges.Store(path, response)
+		if err := o.step(ctx, "serving the HTTP challenge at "+path, func(ctx context.Context) error {
+			_, err := o.client.Accept(ctx, challenge)
+			return err
+		}); err != nil {
+			return err
 		}
-		if _, err := client.WaitAuthorization(ctx, url); err != nil {
-			return fmt.Errorf("Let's Encrypt did not validate the address: %w", err)
+		if err := o.step(ctx, "waiting for Let's Encrypt to validate "+address.String(), func(ctx context.Context) error {
+			_, err := o.client.WaitAuthorization(ctx, url)
+			return err
+		}); err != nil {
+			return err
 		}
+		o.logf("Let's Encrypt validated %s", address)
 		return nil
 	}
 	return errors.New("Let's Encrypt offered no HTTP challenge for the address")

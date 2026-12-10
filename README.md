@@ -4537,21 +4537,23 @@ other groups'.
    Let's Encrypt.
 3. Its Postgres database is a CloudNativePG cluster of three instances.
 4. External Secrets generates each password and key Harbor reads inside the
-   cluster, so the cluster repository holds none. The chart keeps the
-   scanner's two settings in a Secret of their own: its Redis address, which
-   carries no password, and an empty GitHub token. The cluster repository
+   cluster, so the cluster repository holds none. The chart keeps two of the
+   scanner's settings in a Secret of their own, `harbor-trivy`. Its key
+   `redisURL` holds the address of Harbor's Redis cache, which carries no
+   password, and its key `gitHubToken` is empty. The cluster repository
    holds no Secret with data, so `harborScanner` in
    `components/harbor_scanner.go` drops that Secret and sets both settings as
    plain values in the scanner's environment.
-5. The scanner downloads its vulnerability databases from the registries the
-   chart names in its settings `SCANNER_TRIVY_DB_REPOSITORY` and
-   `SCANNER_TRIVY_JAVA_DB_REPOSITORY`. Cilium, the cluster's network layer,
-   lets a pod reach only what a Cilium policy allows it. The policy
-   `mitstack-harbor-flows` lets the scanner reach each of those registries on
-   port 443, and `pkg-containers.githubusercontent.com`, the host `ghcr.io`
-   sends a layer's download to. It reaches no other host, so it scans offline:
-   it checks an image against the databases it holds and asks no outside
-   service about a package.
+5. The scanner downloads its vulnerability databases from `mirror.gcr.io` and
+   `ghcr.io`, the registries the chart names in its settings
+   `SCANNER_TRIVY_DB_REPOSITORY` and `SCANNER_TRIVY_JAVA_DB_REPOSITORY`.
+   Cilium carries the cluster's pod traffic and lets a pod reach only what a
+   Cilium policy allows it. The policy `mitstack-harbor-flows` lets the
+   scanner reach each of those registries on port 443, and
+   `pkg-containers.githubusercontent.com`, the host `ghcr.io` sends a layer's
+   download to. It reaches no other host, so it scans offline: it checks an
+   image against the databases it holds and asks no outside service about a
+   package.
 6. Its image layers sit in the bucket under the prefix
    `harbor/<subscription>/`, where `<subscription>` is the cluster's
    subscription id, the plane's field `Plane.Subscription` that the block

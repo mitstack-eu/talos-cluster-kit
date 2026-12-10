@@ -8746,6 +8746,31 @@ a request removes the cluster, the module deletes its Cloud resources, keeps
 the server and its vSwitch, and then refuses with `robot-left-in-place`. A
 later removal that sets `robotServerNumber` again releases the server.
 
+### Which dedicated servers a Robot login may reach
+
+A Robot login is the webservice user and password of Hetzner Robot, the
+console for Hetzner's dedicated servers. One login reaches every dedicated
+server of its Hetzner account, including servers that belong to something
+else. The person who owns the Hetzner connection in mitstack can therefore
+enter `robot_servers` beside the login: the numbers of the servers this
+cluster may use, comma-separated, such as `2345678,2345679`. The platform
+hands the list to the block as plain connection config, and this module trims
+any spaces around each number.
+
+When the list is given, this module refuses a request whose
+`robotServerNumber` the list does not name, with `robot-server-not-listed`.
+It refuses before it builds a Robot client. So a subscribe, an observe and an
+unsubscribe of such a request each make no Robot call. An unsubscribe
+deletes the cluster's Cloud resources and then refuses with
+`robot-left-in-place`, which means the dedicated server is left exactly as it
+is.
+
+A block's operator, the program built on this module, may set
+`Config.RobotServerListRequired` in Go. A request whose connection then lists
+no server fails with `missing-robot-server-list`. The setting is off by
+default, and an operator that leaves it off lets the login reach any server
+of the account when the list is absent.
+
 ## How you change the module
 
 The tests compare each rendered configuration and the gateway's cloud-config

@@ -38,6 +38,9 @@ type Config struct {
 	DeclaredSize int
 	// DedicatedServerOptional lets a request naming no robotServerNumber run on Hetzner Cloud alone, its apps on the Cloud pool.
 	DedicatedServerOptional bool
+	// RobotServerListRequired refuses a Robot login whose connection lists no server, so the login reaches no server
+	// its owner did not name for it.
+	RobotServerListRequired bool
 	// ClusterType is the name and type the manifest declares the cluster under; empty takes ResourceCluster.
 	ClusterType string
 	// Runners names the runner services a request's cluster runs, its error refusing the request and nil running none,

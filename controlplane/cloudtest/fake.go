@@ -485,8 +485,8 @@ func (f *Fake) AttachServerToNetwork(_ context.Context, serverID, networkID int6
 	return nil
 }
 
-// DetachServerFromNetwork answers as Hetzner did live, refusing a locked server and one not on the network, and frees
-// the server's address and alias addresses there.
+// DetachServerFromNetwork refuses a locked server and one not on the network, and frees the server's address and
+// alias addresses there.
 func (f *Fake) DetachServerFromNetwork(_ context.Context, serverID, networkID int64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -508,8 +508,8 @@ func (f *Fake) detach(id, networkID int64) {
 	delete(f.Servers[id].AliasIPs, networkID)
 }
 
-// SetAliasIPs answers as Hetzner did live, refusing a locked server, one not on the network and an alias address
-// another server or load balancer holds, and leaves the server holding ips alone as its alias addresses there.
+// SetAliasIPs refuses a locked server, one not on the network and an alias address another server or load balancer
+// holds, and leaves the server holding ips alone as its alias addresses there.
 func (f *Fake) SetAliasIPs(_ context.Context, serverID, networkID int64, ips []string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

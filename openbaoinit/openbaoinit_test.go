@@ -265,14 +265,6 @@ func (f *fakes) serves(path string) bool {
 	return true
 }
 
-// mountOf is the path prefix of the auth method or engine an enabling path enables, as "auth/jwt/" for sys/auth/jwt.
-func mountOf(path string) string {
-	if name, ok := strings.CutPrefix(path, "sys/auth/"); ok {
-		return "auth/" + name + "/"
-	}
-	return strings.TrimPrefix(path, "sys/mounts/") + "/"
-}
-
 // listing is the auth methods or engines enabled under the path, each with the body it was enabled with.
 func (f *fakes) listing(path string) string {
 	listed := map[string]map[string]any{"sys/": {}}
@@ -339,7 +331,8 @@ func (f *fakes) serveAuthorised(w http.ResponseWriter, c call, token *fakeToken)
 		w.WriteHeader(http.StatusNoContent)
 	case c.method == http.MethodDelete && enabling:
 		delete(f.enabled, c.path)
-		maps.DeleteFunc(f.stored, func(stored, _ string) bool { return stored == path || strings.HasPrefix(stored, mountOf(path)) })
+		mount := strings.TrimPrefix(strings.TrimPrefix(path, "sys/mounts/"), "sys/") + "/" // sys/auth/jwt enables auth/jwt/
+		maps.DeleteFunc(f.stored, func(stored, _ string) bool { return stored == path || strings.HasPrefix(stored, mount) })
 		w.WriteHeader(http.StatusNoContent)
 	case c.method == "LIST":
 		f.keys(w, path)

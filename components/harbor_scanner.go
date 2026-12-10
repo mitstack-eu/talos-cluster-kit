@@ -67,11 +67,40 @@ func harborScanner(chart string) (string, []string, error) {
 		return "", nil, err
 	}
 	docs[scanner] = served
+	docs = slices.Delete(docs, secret, secret+1)
+	for _, doc := range docs {
+		var root yaml.Node
+		if err := yaml.Unmarshal([]byte(doc), &root); err != nil {
+			return "", nil, fmt.Errorf("Harbor's chart holds a document that is not YAML: %w", err)
+		}
+		if readsScannerSecret(&root) {
+			return "", nil, fmt.Errorf("Harbor's chart still reads the Secret %s, which the cluster repository cannot hold, "+
+				"from a place other than the scanner's environment", harborScannerName)
+		}
+	}
 	hosts, err := scannerHosts(env)
 	if err != nil {
 		return "", nil, err
 	}
-	return strings.Join(slices.Delete(docs, secret, secret+1), "---\n"), hosts, nil
+	return strings.Join(docs, "---\n"), hosts, nil
+}
+
+// readsScannerSecret says whether n holds a reference to the scanner's Secret, by a secretKeyRef or secretRef naming it
+// or a volume's secretName.
+func readsScannerSecret(n *yaml.Node) bool {
+	if n.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			key, value := n.Content[i].Value, n.Content[i+1]
+			if key == "secretName" && value.Value == harborScannerName {
+				return true
+			}
+			name := mappingValue(value, "name")
+			if (key == "secretKeyRef" || key == "secretRef") && name != nil && name.Value == harborScannerName {
+				return true
+			}
+		}
+	}
+	return slices.ContainsFunc(n.Content, readsScannerSecret)
 }
 
 // secretSettings are the decoded values of the Secret document doc.
@@ -158,6 +187,10 @@ func scannerHosts(env map[string]string) ([]string, error) {
 		}
 		for _, repository := range strings.Split(env[setting], ",") {
 			host, _, _ := strings.Cut(strings.TrimSpace(repository), "/")
+			if !hostName.MatchString(host) {
+				return nil, fmt.Errorf("the scanner's setting %s names the registry %q, whose host %q is no DNS name",
+					setting, repository, host)
+			}
 			hosts = append(hosts, host)
 			hosts = append(hosts, layerHosts[host]...)
 		}

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Keeps OpenBao's Harbor engine on a robot account of its own: creates each listed project Harbor lacks, has each
-# listed project scan each image pushed to it, makes the account for the listed projects unless OpenBao holds it and Harbor takes it, and deletes the engine's other accounts,
-# every one of them once no project is listed.
+# listed project scan each image pushed to it, makes the account for the listed projects unless OpenBao holds it and
+# Harbor takes it, and deletes the engine's other accounts, every one of them once no project is listed.
 # Usage: HARBOR_API=<Harbor's core URL> HARBOR_ADMIN_PASSWORD_FILE=<file> MITSTACK_HARBOR_PROJECTS=<JSON list of projects>
 #   MITSTACK_OPENBAO_ADDR=<URL> MITSTACK_OPENBAO_CA=<file> MITSTACK_OPENBAO_JWT_FILE=<file> MITSTACK_OPENBAO_ROLE=<role>
 #   engine-account.sh

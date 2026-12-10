@@ -304,19 +304,11 @@ func (c cluster) mounted(t *testing.T) string {
 	return ""
 }
 
-// runningTalos has each named node run Talos version until an upgrade changes it.
-func (c cluster) runningTalos(t *testing.T, version string, names ...string) {
+// running has each named node run version of talos, until an upgrade changes it, or of kubelet, until an apply moves it.
+func (c cluster) running(t *testing.T, program, version string, names ...string) {
 	t.Helper()
 	for _, name := range names {
-		require.NoError(t, os.WriteFile(filepath.Join(c.state, name+".talos"), []byte(version+"\n"), 0o600))
-	}
-}
-
-// runningKubelet has each named node's kubelet run Kubernetes version until an apply moves it.
-func (c cluster) runningKubelet(t *testing.T, version string, names ...string) {
-	t.Helper()
-	for _, name := range names {
-		require.NoError(t, os.WriteFile(filepath.Join(c.state, name+".kubelet"), []byte(version+"\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(c.state, name+"."+program), []byte(version+"\n"), 0o600))
 	}
 }
 
@@ -738,7 +730,7 @@ func TestJob_RendersNoRolloutOfAZoneWhoseJobNameIsLongerThanKubernetesTakes(t *t
 func TestJob_GivesANodeWhoseKubeletRunsAnotherPatchReleaseThePinnedKubernetesThroughItsConfigurationAndWaitsForIt(t *testing.T) {
 	pinned := tools.Pin("KUBERNETES_VERSION")
 	c := newCluster(t, threeNodes, "poc-cp1", "poc-cp2", "poc-worker1")
-	c.runningKubelet(t, pinned[:strings.LastIndex(pinned, ".")]+".99", "poc-cp2")
+	c.running(t, "kubelet", pinned[:strings.LastIndex(pinned, ".")]+".99", "poc-cp2")
 
 	out, err := c.run(t)
 
@@ -752,7 +744,7 @@ func TestJob_GivesANodeWhoseKubeletRunsAnotherPatchReleaseThePinnedKubernetesThr
 func TestJob_StopsTheZoneAtANodeWhoseKubeletDoesNotRunThePinnedKubernetesAfterItsConfigurationAndChangesNoOtherNode(t *testing.T) {
 	pinned := tools.Pin("KUBERNETES_VERSION")
 	c := newCluster(t, threeNodes, "poc-cp1", "poc-cp2", "poc-worker1")
-	c.runningKubelet(t, pinned[:strings.LastIndex(pinned, ".")]+".99", "poc-cp1", "poc-cp2")
+	c.running(t, "kubelet", pinned[:strings.LastIndex(pinned, ".")]+".99", "poc-cp1", "poc-cp2")
 
 	out, err := c.run(t, "FAKE_KUBELET_STUCK=10.0.0.4")
 
@@ -918,7 +910,7 @@ func TestJob_UpgradesANodeCarryingCrunThroughItsPlatformsCrunInstallerAndAPlainN
 	require.NoError(t, err)
 	talos := tools.Pin("TALOS_VERSION")
 	c := newCluster(t, "poc-cp1:10.0.0.4:control:fsn1 poc-worker1:10.0.1.4:worker:fsn1:hcloud:crun", "poc-cp1", "poc-worker1")
-	c.runningTalos(t, "v1.13.4", "poc-cp1", "poc-worker1")
+	c.running(t, "talos", "v1.13.4", "poc-cp1", "poc-worker1")
 
 	out, err := c.run(t)
 
@@ -929,18 +921,23 @@ func TestJob_UpgradesANodeCarryingCrunThroughItsPlatformsCrunInstallerAndAPlainN
 	}, upgrades(c.calls(t)), "each node keeps the extensions it runs")
 }
 
-func TestJob_ChangesNoNodeOfAZoneHoldingANodeCarryingCrunOnAPlatformNoCrunInstallerIsPinnedFor(t *testing.T) {
-	c := newCluster(t, "poc-cp1:10.0.0.4:control:fsn1 poc-worker1:10.0.1.4:worker:fsn1:metal:crun")
-	c.runningTalos(t, "v1.13.4", "poc-cp1", "poc-worker1")
+func TestJob_ChangesNoNodeOfAZoneHoldingANodeOnAPlatformOrWithAnExtensionNoInstallerIsPinnedFor(t *testing.T) {
+	for worker, refusal := range map[string]string{
+		"poc-worker1:10.0.1.4:worker:fsn1:aws":        `poc-worker1 at 10.0.1.4 runs on the platform "aws", for which the kit pins no installer`,
+		"poc-worker1:10.0.1.4:worker:fsn1:metal:crun": `poc-worker1 at 10.0.1.4 runs on the platform "metal" with the crun extension, for which the kit pins no installer`,
+	} {
+		c := newCluster(t, "poc-cp1:10.0.0.4:control:fsn1 "+worker)
+		c.running(t, "talos", "v1.13.4", "poc-cp1", "poc-worker1")
 
-	out, err := c.run(t)
+		out, err := c.run(t)
 
-	var exit *exec.ExitError
-	require.ErrorAs(t, err, &exit)
-	assert.Equal(t, 3, exit.ExitCode(), "a refusal the Job's pod failure policy fails the Job on without a retry")
-	assert.Empty(t, applies(c.calls(t)), "a node's configuration changed")
-	assert.Empty(t, upgrades(c.calls(t)), "a node's Talos changed")
-	assert.Contains(t, out, `poc-worker1 at 10.0.1.4 runs on the platform "metal" with the crun extension, for which the kit pins no installer`)
+		var exit *exec.ExitError
+		require.ErrorAs(t, err, &exit, worker)
+		assert.Equal(t, 3, exit.ExitCode(), "a refusal the Job's pod failure policy fails the Job on without a retry")
+		assert.Empty(t, applies(c.calls(t)), "a node's configuration changed")
+		assert.Empty(t, upgrades(c.calls(t)), "a node's Talos changed")
+		assert.Contains(t, out, refusal)
+	}
 }
 
 func TestJob_RendersNoRolloutOfAZoneThatIsNoLabelValue(t *testing.T) {
@@ -959,7 +956,7 @@ func TestJob_UpgradesEachNodeOfItsZoneThroughItsPlatformsInstallerOnceItsConfigu
 	installers, err := tools.Installers()
 	require.NoError(t, err)
 	c := newCluster(t, "poc-worker1:10.0.1.4:worker:fsn1:metal poc-cp2:10.0.0.5:control:nbg1 poc-cp1:10.0.0.4:control:fsn1", "poc-worker1")
-	c.runningTalos(t, "v1.13.4", "poc-cp1", "poc-cp2", "poc-worker1")
+	c.running(t, "talos", "v1.13.4", "poc-cp1", "poc-cp2", "poc-worker1")
 	talos := tools.Pin("TALOS_VERSION")
 
 	out, err := c.run(t)
@@ -1007,20 +1004,6 @@ func TestJob_UpgradesEachNodeOfItsZoneThroughItsPlatformsInstallerOnceItsConfigu
 		"own pod, and is marked before Talos reboots it and uncordoned once it runs the release, and the node of the other zone is left alone")
 }
 
-func TestJob_ChangesNoNodeOfAZoneHoldingANodeOnAPlatformNoInstallerIsPinnedFor(t *testing.T) {
-	c := newCluster(t, "poc-cp1:10.0.0.4:control:fsn1 poc-worker1:10.0.1.4:worker:fsn1:aws")
-	c.runningTalos(t, "v1.13.4", "poc-cp1", "poc-worker1")
-
-	out, err := c.run(t)
-
-	var exit *exec.ExitError
-	require.ErrorAs(t, err, &exit)
-	assert.Equal(t, 3, exit.ExitCode(), "a refusal the Job's pod failure policy fails the Job on without a retry")
-	assert.Empty(t, applies(c.calls(t)), "a node's configuration changed")
-	assert.Empty(t, upgrades(c.calls(t)), "a node's Talos changed")
-	assert.Contains(t, out, `poc-worker1 at 10.0.1.4 runs on the platform "aws", for which the kit pins no installer`)
-}
-
 func TestJob_StopsTheZoneAtANodeThatCannotPullItsInstallerOrDoesNotComeUpAtThePinnedTalosRelease(t *testing.T) {
 	installer := "factory.talos.dev/hcloud-installer/" + strings.Repeat("3", 64) + ":v1.14.7@sha256:" + strings.Repeat("5", 64)
 	pull := "error: failed to pull image " + strings.Replace(installer, ":v1.14.7@", "@", 1) + ": dial tcp: i/o timeout"
@@ -1037,7 +1020,7 @@ func TestJob_StopsTheZoneAtANodeThatCannotPullItsInstallerOrDoesNotComeUpAtThePi
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newCluster(t, "poc-cp1:10.0.0.4:control:fsn1 poc-cp2:10.0.0.5:control:fsn1", "poc-cp1", "poc-cp2")
-			c.runningTalos(t, "v1.13.4", "poc-cp1", "poc-cp2")
+			c.running(t, "talos", "v1.13.4", "poc-cp1", "poc-cp2")
 
 			out, err := c.run(t, tc.env, "UPGRADE_WAIT_SECONDS=1", "INSTALLERS=hcloud="+installer)
 
@@ -1054,7 +1037,7 @@ func TestJob_StopsTheZoneAtANodeThatCannotPullItsInstallerOrDoesNotComeUpAtThePi
 
 func TestJob_UpgradesThroughAnInstallerOnARegistryWithAPortByItsDigestAloneAndThroughOneWithNoDigestAsPinned(t *testing.T) {
 	c := newCluster(t, "poc-cp1:10.0.0.4:control:fsn1 poc-worker1:10.0.1.4:worker:fsn1:metal", "poc-cp1", "poc-worker1")
-	c.runningTalos(t, "v1.13.4", "poc-cp1", "poc-worker1")
+	c.running(t, "talos", "v1.13.4", "poc-cp1", "poc-worker1")
 
 	out, err := c.run(t, "INSTALLERS=hcloud=registry.local:5000/installer:v1.14.7@sha256:"+strings.Repeat("5", 64)+" metal=registry.local:5000/installer:v1.14.7")
 
@@ -1073,7 +1056,7 @@ func TestJob_FinishesTheTalosUpgradeOfASoleControlPlaneNodeItsOwnPodRunsOnAndLea
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newCluster(t, "poc-cp1:10.0.0.4:control", "poc-cp1")
-			c.runningTalos(t, "v1.13.4", "poc-cp1")
+			c.running(t, "talos", "v1.13.4", "poc-cp1")
 			if tc.cordoned {
 				c.cordoned(t, "poc-cp1")
 			}
@@ -1102,7 +1085,7 @@ func TestJob_DrainsAndUpgradesEachNodeOfItsZoneOnceWhetherItsPodRunsOnANodeItUpg
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newCluster(t, tc.nodes, slices.Concat(tc.zone, tc.outside)...)
-			c.runningTalos(t, "v1.13.4", tc.zone...)
+			c.running(t, "talos", "v1.13.4", tc.zone...)
 
 			pods, err := c.runPods(t, tc.on)
 
@@ -1121,7 +1104,7 @@ func TestJob_DrainsAndUpgradesEachNodeOfItsZoneOnceWhetherItsPodRunsOnANodeItUpg
 
 func TestJob_WaitsForANodeAnEarlierPodLeftRebootingIntoThePinnedTalosAndUncordonsItWithoutAnotherDrain(t *testing.T) {
 	c := newCluster(t, "poc-cp9:10.0.9.4:control:nbg1 poc-cp1:10.0.0.4:control", "poc-cp9", "poc-cp1")
-	c.runningTalos(t, "v1.13.4", "poc-cp1")
+	c.running(t, "talos", "v1.13.4", "poc-cp1")
 	c.marked(t, "poc-cp1")
 
 	out, err := c.run(t, "FAKE_REBOOTING=poc-cp1")
@@ -1133,7 +1116,7 @@ func TestJob_WaitsForANodeAnEarlierPodLeftRebootingIntoThePinnedTalosAndUncordon
 
 func TestJob_UncordonsAndUnmarksANodeWhoseUpgradeAnEarlierPodNeverStartedSoTheNextAttemptUpgradesItAfresh(t *testing.T) {
 	c := newCluster(t, "poc-cp1:10.0.0.4:control", "poc-cp1")
-	c.runningTalos(t, "v1.13.4", "poc-cp1")
+	c.running(t, "talos", "v1.13.4", "poc-cp1")
 	c.marked(t, "poc-cp1")
 
 	out, err := c.run(t, "UPGRADE_WAIT_SECONDS=1")
@@ -1159,7 +1142,7 @@ func TestJob_StopsTheZoneAtANodeItsDrainCannotEmptyAndLeavesItAsSchedulableAsItF
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newCluster(t, "poc-cp1:10.0.0.4:control poc-cp2:10.0.0.5:control", "poc-cp1", "poc-cp2")
-			c.runningTalos(t, "v1.13.4", "poc-cp1", "poc-cp2")
+			c.running(t, "talos", "v1.13.4", "poc-cp1", "poc-cp2")
 			if tc.cordoned {
 				c.cordoned(t, "poc-cp1")
 			}
@@ -1202,7 +1185,7 @@ func TestJob_SparesItsOwnPodFromTheDrainAndToleratesTheCordonSoItsNextPodFinishe
 
 func TestJob_LeavesANodeOfItsZoneAlreadyAtTheReleaseAndThePinnedTalosAsItIs(t *testing.T) {
 	c := newCluster(t, "poc-cp1:10.0.0.4:control:fsn1 poc-cp2:10.0.0.5:control:nbg1", "poc-cp1")
-	c.runningTalos(t, "v1.13.4", "poc-cp2")
+	c.running(t, "talos", "v1.13.4", "poc-cp2")
 
 	out, err := c.run(t)
 
@@ -1212,7 +1195,7 @@ func TestJob_LeavesANodeOfItsZoneAlreadyAtTheReleaseAndThePinnedTalosAsItIs(t *t
 
 func TestJob_StopsAZoneNoNodeCarriesNamingTheZoneAndChangesNoNode(t *testing.T) {
 	c := newCluster(t, "poc-cp1:10.0.0.4:control:nbg1 poc-cp2:10.0.0.5:control:hel1")
-	c.runningTalos(t, "v1.13.4", "poc-cp1", "poc-cp2")
+	c.running(t, "talos", "v1.13.4", "poc-cp1", "poc-cp2")
 
 	out, err := c.run(t)
 
@@ -1225,7 +1208,7 @@ func TestJob_StopsAZoneNoNodeCarriesNamingTheZoneAndChangesNoNode(t *testing.T) 
 
 func TestJob_StopsTheZoneAtANodeWhoseTalosReleaseCannotBeReadAndUpgradesNoNode(t *testing.T) {
 	c := newCluster(t, "poc-cp1:10.0.0.4:control:fsn1 poc-cp2:10.0.0.5:control:fsn1", "poc-cp1", "poc-cp2")
-	c.runningTalos(t, "v1.13.4", "poc-cp1", "poc-cp2")
+	c.running(t, "talos", "v1.13.4", "poc-cp1", "poc-cp2")
 
 	out, err := c.run(t, "FAKE_FAIL=get node/poc-cp1 -o jsonpath={.status.nodeInfo.osImage}")
 
@@ -1238,7 +1221,7 @@ func TestJob_StopsTheZoneAtANodeWhoseTalosReleaseCannotBeReadAndUpgradesNoNode(t
 
 func TestJob_StopsTheZoneAtANodeThatDoesNotReadReadyAfterItsUpgradeAndUpgradesNoOtherNode(t *testing.T) {
 	c := newCluster(t, "poc-cp1:10.0.0.4:control:fsn1 poc-cp2:10.0.0.5:control:fsn1", "poc-cp1", "poc-cp2")
-	c.runningTalos(t, "v1.13.4", "poc-cp1", "poc-cp2")
+	c.running(t, "talos", "v1.13.4", "poc-cp1", "poc-cp2")
 
 	out, err := c.run(t, "FAKE_DOWN_AFTER_UPGRADE=poc-cp1")
 

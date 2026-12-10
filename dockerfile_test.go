@@ -28,12 +28,15 @@ func TestToolsDockerfile_BuildsMachineConfigWithTheGoReleaseTheModuleNamesPinned
 	assert.Equal(t, string(goDirective[1]), string(builder[1]), "the golang stage runs the Go release go.mod names")
 }
 
-func TestToolsDockerfile_BuildsPackageCacheInTheGoStageAndInstallsItOnThePath(t *testing.T) {
+// Each cache's pod runs package-cache, and the worker image Job worker-image, by its name.
+func TestToolsDockerfile_BuildsPackageCacheAndWorkerImageInTheGoStageAndInstallsThemOnThePath(t *testing.T) {
 	dockerfile, err := os.ReadFile("tools/Dockerfile")
 	require.NoError(t, err)
 
-	assert.Regexp(t, `(?m)^RUN .*go build .*-o /package-cache \./cmd/package-cache$`, string(dockerfile), "the golang stage builds package-cache from the kit's source")
-	assert.Regexp(t, `(?m)^COPY --from=machine-config /package-cache /usr/local/bin/package-cache$`, string(dockerfile), "the image runs package-cache by its name, as each cache's pod does")
+	for _, binary := range []string{"package-cache", "worker-image"} {
+		assert.Regexp(t, `(?m)^RUN .*go build .*-o /`+binary+` \./cmd/`+binary+`$`, string(dockerfile), "the golang stage builds %s from the kit's source", binary)
+		assert.Regexp(t, `(?m)^COPY --from=machine-config /`+binary+` /usr/local/bin/`+binary+`$`, string(dockerfile), "the image runs %s by its name", binary)
+	}
 }
 
 func TestToolsDockerfile_LetsInAndCopiesEverySourceAndEmbeddedFileOfTheKitsPackagesEachBinaryOfTheGoStageImports(t *testing.T) {
@@ -67,14 +70,6 @@ func TestToolsDockerfile_LetsInAndCopiesEverySourceAndEmbeddedFileOfTheKitsPacka
 		}
 	}
 	assert.Equal(t, 4, builds, "the stage builds machine-config, package-cache, process-list and worker-image")
-}
-
-func TestToolsDockerfile_BuildsWorkerImageInTheGoStageAndInstallsItOnThePath(t *testing.T) {
-	dockerfile, err := os.ReadFile("tools/Dockerfile")
-	require.NoError(t, err)
-
-	assert.Regexp(t, `(?m)^RUN .*go build .*-o /worker-image \./cmd/worker-image$`, string(dockerfile), "the golang stage builds worker-image from the kit's source")
-	assert.Regexp(t, `(?m)^COPY --from=machine-config /worker-image /usr/local/bin/worker-image$`, string(dockerfile), "the worker image Job runs worker-image by its name")
 }
 
 // kitFiles lists each Go source and embedded file of the kit's own packages that the package in dir imports, itself

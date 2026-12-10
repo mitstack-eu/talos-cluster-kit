@@ -24,6 +24,7 @@ const (
 var firstKitWithPollingCheck = []int{0, 49, 1}
 
 type ciStep struct {
+	ID               string            `yaml:"id"`
 	Uses             string            `yaml:"uses"`
 	With             map[string]any    `yaml:"with"`
 	If               string            `yaml:"if"`
@@ -161,20 +162,26 @@ func ciJobSteps(t *testing.T, job string) []ciStep {
 	return steps
 }
 
-// The root's go test never reaches a nested module, so the test job vets and tests the operator module from its own directory.
-func TestCI_TestJobVetsAndTestsTheOperatorModule(t *testing.T) {
+// The root's ./... reaches no nested module, and the operator module's skips the robot cluster module nested in it, so the
+// test job vets and tests each from its own directory.
+func TestCI_TestJobVetsAndTestsEachNestedModuleFromItsOwnDirectory(t *testing.T) {
 	steps := ciJobSteps(t, "test")
 
-	for _, run := range []string{"go vet ./...", "go test -race -timeout 25m ./..."} {
-		at := slices.IndexFunc(steps, func(s ciStep) bool { return s.Run == run && s.WorkingDirectory == "operator" })
+	for dir, test := range map[string]string{
+		"operator": "go test -race -timeout 25m ./...", "operator/robotcluster": "go test -race -timeout 25m ./...", "cmd/scratch-cluster": "go test -race ./...",
+	} {
+		for _, run := range []string{"go vet ./...", test} {
+			at := slices.IndexFunc(steps, func(s ciStep) bool { return s.Run == run && s.WorkingDirectory == dir })
 
-		require.GreaterOrEqual(t, at, 0, "the test job runs `%s` in the operator module", run)
-		assert.Nil(t, steps[at].ContinueOnError, "a failed `%s` fails the job", run)
+			require.GreaterOrEqual(t, at, 0, "the test job runs `%s` in %s", run, dir)
+			assert.Nil(t, steps[at].ContinueOnError, "a failed `%s` in %s fails the job", run, dir)
+		}
 	}
 }
 
-// A block requires the operator module by its own tag, so each release tags it at the commit the kit's tag names.
-func TestCI_ReleaseTagsTheOperatorModuleAtTheKitsReleaseCommit(t *testing.T) {
+// A block requires the operator module, and an operator the robot cluster module, by its own tag, so each release tags
+// both at the commit the kit's tag names.
+func TestCI_ReleaseTagsTheOperatorAndRobotClusterModulesInTheSameAtomicPushAsTheKit(t *testing.T) {
 	steps := ciJobSteps(t, "release")
 
 	at := slices.IndexFunc(steps, func(s ciStep) bool { return strings.Contains(s.Run, `git tag "$TAG"`) })
@@ -182,41 +189,6 @@ func TestCI_ReleaseTagsTheOperatorModuleAtTheKitsReleaseCommit(t *testing.T) {
 	require.GreaterOrEqual(t, at, 0, "the release job tags the kit's release")
 	run := steps[at].Run
 	assert.Contains(t, run, `git tag "operator/$TAG"`, "the release tags the operator module beside the kit")
-	assert.Contains(t, run, `git push --atomic origin "refs/tags/$TAG" "refs/tags/operator/$TAG"`, "one atomic push carries both tags, so a rerun finds neither when the push failed")
-}
-
-// The robot cluster module is nested in the operator module, whose ./... skips it, so the test job vets and tests it from its own directory.
-func TestCI_TestJobVetsAndTestsTheRobotClusterModule(t *testing.T) {
-	steps := ciJobSteps(t, "test")
-
-	for _, run := range []string{"go vet ./...", "go test -race -timeout 25m ./..."} {
-		at := slices.IndexFunc(steps, func(s ciStep) bool { return s.Run == run && s.WorkingDirectory == "operator/robotcluster" })
-
-		require.GreaterOrEqual(t, at, 0, "the test job runs `%s` in the robot cluster module", run)
-		assert.Nil(t, steps[at].ContinueOnError, "a failed `%s` fails the job", run)
-	}
-}
-
-// The scratch cluster command is a module of its own, which the root's ./... skips, so the test job vets and tests it from its own directory.
-func TestCI_TestJobVetsAndTestsTheScratchClusterCommand(t *testing.T) {
-	steps := ciJobSteps(t, "test")
-
-	for _, run := range []string{"go vet ./...", "go test -race ./..."} {
-		at := slices.IndexFunc(steps, func(s ciStep) bool { return s.Run == run && s.WorkingDirectory == "cmd/scratch-cluster" })
-
-		require.GreaterOrEqual(t, at, 0, "the test job runs `%s` in the scratch cluster command's module", run)
-		assert.Nil(t, steps[at].ContinueOnError, "a failed `%s` fails the job", run)
-	}
-}
-
-// An operator requires the robot cluster module by its own tag, so each release tags it in the same atomic push as the kit.
-func TestCI_ReleaseTagsTheRobotClusterModuleInTheSamePushAsTheKit(t *testing.T) {
-	steps := ciJobSteps(t, "release")
-
-	at := slices.IndexFunc(steps, func(s ciStep) bool { return strings.Contains(s.Run, `git tag "$TAG"`) })
-
-	require.GreaterOrEqual(t, at, 0, "the release job tags the kit's release")
-	run := steps[at].Run
 	assert.Contains(t, run, `git tag "operator/robotcluster/$TAG"`, "the release tags the robot cluster module beside the kit")
 	assert.Contains(t, run, `git push --atomic origin "refs/tags/$TAG" "refs/tags/operator/$TAG" "refs/tags/operator/robotcluster/$TAG"`,
 		"one atomic push carries all three tags, so a rerun finds none when the push failed")

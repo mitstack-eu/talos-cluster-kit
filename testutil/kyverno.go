@@ -9,13 +9,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// KyvernoBackgroundControllerRelease returns the Kyverno release whose official background controller image the Dockerfile at path builds on.
-func KyvernoBackgroundControllerRelease(t *testing.T, path string) string {
+// OfficialRelease returns the release of the official image, pinned by its digest, that the patched image's Dockerfile at path builds on.
+func OfficialRelease(t *testing.T, path, image string) string {
 	t.Helper()
 	raw, err := os.ReadFile(path)
 	require.NoError(t, err)
-	base := regexp.MustCompile(`(?m)^FROM ghcr\.io/kyverno/background-controller:(v\d+\.\d+\.\d+)@sha256:[0-9a-f]{64}$`).FindStringSubmatch(string(raw))
-	require.NotNil(t, base, "%s builds on the official background controller of a Kyverno release, pinned by its digest", path)
+	base := regexp.MustCompile(`(?m)^FROM ` + regexp.QuoteMeta(image) + `:(v\d+\.\d+\.\d+)@sha256:[0-9a-f]{64}$`).FindStringSubmatch(string(raw))
+	require.NotNil(t, base, "%s builds on the official %s image of a release, pinned by its digest", path, image)
 	return base[1]
 }
 

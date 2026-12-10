@@ -7957,6 +7957,96 @@ it once `--max-node-provision-time` has passed. The kit sets that flag and
 the retirer uses, so the autoscaler counts a registered worker as still
 starting for no longer than the retirer waits before it removes it.
 
+### Why the cluster autoscaler is the kit's own build
+
+The cluster autoscaler is the Kubernetes program that adds a server to a
+cluster when pods are waiting for room, and removes one that sits idle. Its
+Hetzner provider is the part that orders and deletes Hetzner Cloud servers.
+The kit builds its own image of autoscaler version 1.37.0 with a changed
+Hetzner provider, and publishes it as
+`ghcr.io/mitstack-eu/talos-cluster-kit-cluster-autoscaler`.
+
+`components.AutoscalerImage` names the image a cluster runs, and it still
+names the official 1.37.0 image. The kit's build takes its place there only
+after a scratch cluster has run it, as
+[How you prove a component change on a scratch cluster](#how-you-prove-a-component-change-on-a-scratch-cluster)
+asks of every component change.
+
+The autoscaler checks for waiting pods every few seconds, and each check is
+one pass. When a pass finds pods with no room, it asks the provider to grow a
+group of servers, which is a scale-up. The official provider holds each
+scale-up until Hetzner has created and started every server it ordered.
+Creating and starting a server takes tens of seconds, and no new pass runs the
+whole time. A pod that starts waiting during that time gets its server ordered
+only once the wait ends.
+
+With the kit's build, a scale-up works as follows.
+
+1. The provider sends one create request for each server and returns once
+   Hetzner has accepted or refused each of them. A refused request, for
+   instance for a server type Hetzner has sold out of, is still an error. The
+   autoscaler then backs off the group, as it does with the official
+   provider, and orders from another group that fits the pods. A back-off
+   lasts five minutes after a first failure and up to thirty after repeated
+   ones. Those are the defaults of `--initial-node-group-backoff-duration` and
+   `--max-node-group-backoff-duration`, which the kit keeps.
+2. Hetzner answers a create request at once, and then creates and starts the
+   server in the background as one or more actions. The provider now waits
+   for those actions in the background too, so the next pass runs meanwhile.
+   A create request names no subnet, a smaller range of addresses inside the
+   cluster's private network. A server meant for a subnet is therefore
+   created switched off. Once its actions finish, the provider attaches it to
+   the subnet and then powers it on, as the official provider does.
+3. A server whose create, attach or power on fails is deleted, as the
+   official provider does. The provider keeps reporting it as an instance,
+   which is the autoscaler's record of one server in a group, until the
+   autoscaler removes it. The instance reads as still being created and
+   counts toward the group's size. Once the delete has returned, the instance
+   also carries the error code `server-start-failed`.
+4. The autoscaler reads a group's instances again at most two minutes later.
+   It then backs off the group and removes the instance. Without the error it
+   would wait out `--max-node-provision-time`, the time a new server gets to
+   join, which [What the autoscaler runs with](#what-the-autoscaler-runs-with)
+   sets. If Hetzner refused the first delete, the provider deletes the server
+   again when the autoscaler removes the instance, and keeps the instance
+   while Hetzner refuses that delete too. A server already gone counts as
+   deleted.
+
+For example, pods for three new servers start waiting, and the autoscaler
+orders three servers. The provider returns once Hetzner has answered the
+three create requests. Two more pods start waiting a few seconds later, and
+the next pass orders their servers while the first three are still starting.
+
+Three patches in `cluster-autoscaler/` make the change, and each is written so
+it can be offered to the autoscaler's own repository as it is. The first adds
+the provider's tests, which run against a fake Hetzner Cloud API. The second
+changes the provider and holds every step above. The third raises
+OpenTelemetry, `golang.org/x/net` and `golang.org/x/crypto` to releases that
+fix what the kit's image scan finds in them. That scan is Trivy, run by
+block-kit's `scan-image.sh`, and it reads the modules autoscaler 1.37.0 is
+built from.
+
+`cluster-autoscaler/Dockerfile` fetches the release tag
+`cluster-autoscaler-1.37.0`, applies the patches and runs the provider's
+tests. It then builds the binary stripped of debug symbols and stamped with
+version 1.37.0. The binary replaces the one in the official
+`registry.k8s.io/autoscaling/cluster-autoscaler:v1.37.0` image. The image's
+tag is the release followed by the first twelve characters of the Git hash of
+`cluster-autoscaler/`, such as `v1.37.0-5d158ad0edfc`, so any change to the
+directory gives a new tag.
+
+CI builds and scans the image for every pull request, every push to main and
+every manual run of the workflow, as
+[the CI table in docs/development.md](docs/development.md#what-ci-runs) says.
+A kit release publishes the image and signs it with the kit's CI identity, as
+[How a cluster checks who signed an image](#how-a-cluster-checks-who-signed-an-image)
+explains.
+
+The kit's own build goes once an autoscaler release carries the change. The
+kit then pins that release's official image in `components.AutoscalerImage`
+and deletes `cluster-autoscaler/`, `scripts/cluster-autoscaler-image.sh` and
+the CI job and release step that run that script.
+
 ### How the token reaches the cluster
 
 The token is the Hetzner connection's own `api_token`, held in one Secret.

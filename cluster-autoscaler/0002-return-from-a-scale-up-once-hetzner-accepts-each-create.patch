@@ -1,0 +1,333 @@
+From b4549ab4b158be0e6e4193702bb1c308d458fe15
+Subject: fix(hetzner): return from a scale-up once Hetzner accepts each create request
+
+IncreaseSize waited for every server's create, attach and power-on actions
+while it held the lock every node group shares. A scale-up for pods that
+arrived during that wait could not start until it ended, and the
+autoscaler's loop stalled with it.
+
+IncreaseSize now returns once Hetzner Cloud accepted or refused each create
+request, and a refused request is still returned as an error. The waits run
+in the background. A server whose start fails is deleted, as before, and
+Nodes reports it as a creating instance with an error until the autoscaler
+removes it through DeleteNodes. The autoscaler backs the node group off and
+removes the instance well before max-node-provision-time, which it would
+otherwise wait out. A failed delete is retried on that removal, and a server
+already gone counts as deleted. The errors of the creates, and of the
+deletes in DeleteNodes, are now counted after they all returned, which also
+ends a data race on the size the target falls back to. The target size reads
+the failed starts once, so a start failing meanwhile is counted.
+
+
+diff --git a/cluster-autoscaler/cloudprovider/hetzner/hetzner_node_group.go b/cluster-autoscaler/cloudprovider/hetzner/hetzner_node_group.go
+index eb03268..f064644 100644
+--- a/cluster-autoscaler/cloudprovider/hetzner/hetzner_node_group.go
++++ b/cluster-autoscaler/cloudprovider/hetzner/hetzner_node_group.go
+@@ -52,6 +52,20 @@ type hetznerNodeGroup struct {
+ 	placementGroup     *hcloud.PlacementGroup
+ 	subnetIPRange      *net.IPNet
+ 	firewalls          []*hcloud.ServerCreateFirewall
++
++	// failedStarts holds each server whose start failed after IncreaseSize returned, keyed by server ID, until
++	// cluster-autoscaler removes its errored instance through DeleteNodes.
++	failedStartsMutex sync.Mutex
++	failedStarts      map[int64]*failedStart
++}
++
++// failedStart is a server whose create or start failed in the background, and which is deleted as a result.
++type failedStart struct {
++	server *hcloud.Server
++	err    error
++	// deleting is true until the delete of the server returned, and deleted says whether it succeeded.
++	deleting bool
++	deleted  bool
+ }
+
+ type hetznerNodeGroupSpec struct {
+@@ -130,6 +144,10 @@ func (n *hetznerNodeGroup) IncreaseSize(ctx context.Context, delta int) error {
+ 	// because of quotas, rate limiting or server type availability. We need to
+ 	// collect the errors and inform cluster-autoscaler about this, so it can
+ 	// try other node groups if configured.
++	// IncreaseSize returns once Hetzner Cloud accepted or refused each create
++	// request. Each accepted server starts in the background, and a server
++	// whose start fails is deleted and reported by Nodes as an errored
++	// instance.
+ 	waitGroup := sync.WaitGroup{}
+ 	errsCh := make(chan error, delta)
+ 	for i := 0; i < delta; i++ {
+@@ -138,7 +156,6 @@ func (n *hetznerNodeGroup) IncreaseSize(ctx context.Context, delta int) error {
+ 			defer waitGroup.Done()
+ 			err := createServer(n)
+ 			if err != nil {
+-				actualDelta--
+ 				errsCh <- err
+ 			}
+ 		}()
+@@ -150,6 +167,7 @@ func (n *hetznerNodeGroup) IncreaseSize(ctx context.Context, delta int) error {
+ 	for err = range errsCh {
+ 		errs = append(errs, err)
+ 	}
++	actualDelta -= len(errs)
+ 	if len(errs) > 0 {
+ 		return fmt.Errorf("failed to create all servers: %w", errors.Join(errs...))
+ 	}
+@@ -172,7 +190,9 @@ func (n *hetznerNodeGroup) DeleteNodes(ctx context.Context, nodes []*apiv1.Node)
+
+ 	delta := len(nodes)
+
+-	targetSize := n.targetSize - delta
++	// Removing the instance of a server whose start failed deletes no server, so only the other nodes count
++	// against the minimum size.
++	targetSize := n.targetSize - delta + n.countFailedStarts(nodes)
+ 	if targetSize < n.MinSize(context.TODO()) {
+ 		return fmt.Errorf("size decrease is too large. current: %d desired: %d min: %d", n.targetSize, targetSize, n.MinSize(context.TODO()))
+ 	}
+@@ -195,9 +215,8 @@ func (n *hetznerNodeGroup) DeleteNodes(ctx context.Context, nodes []*apiv1.Node)
+ 		go func(node *apiv1.Node) {
+ 			klog.Infof("Evicting server %s", node.Name)
+
+-			err := n.manager.deleteByNode(node)
++			err := n.deleteNode(node)
+ 			if err != nil {
+-				actualDelta--
+ 				errsCh <- fmt.Errorf("failed to delete server for node %q: %w", node.Name, err)
+ 			}
+
+@@ -211,6 +230,7 @@ func (n *hetznerNodeGroup) DeleteNodes(ctx context.Context, nodes []*apiv1.Node)
+ 	for err := range errsCh {
+ 		errs = append(errs, err)
+ 	}
++	actualDelta -= len(errs)
+ 	if len(errs) > 0 {
+ 		return fmt.Errorf("failed to delete all nodes: %w", errors.Join(errs...))
+ 	}
+@@ -252,10 +272,17 @@ func (n *hetznerNodeGroup) Nodes(ctx context.Context) ([]cloudprovider.Instance,
+ 		return nil, fmt.Errorf("failed to get servers for hcloud: %v", err)
+ 	}
+
+-	instances := make([]cloudprovider.Instance, 0, len(servers))
++	failed := n.failedStartInstances()
++	instances := make([]cloudprovider.Instance, 0, len(servers)+len(failed))
+ 	for _, vm := range servers {
++		if _, ok := failed[toProviderID(vm.ID)]; ok {
++			continue
++		}
+ 		instances = append(instances, toInstance(vm))
+ 	}
++	for _, instance := range failed {
++		instances = append(instances, instance)
++	}
+
+ 	return instances, nil
+ }
+@@ -379,6 +406,9 @@ func toInstanceStatus(status hcloud.ServerStatus) *cloudprovider.InstanceStatus
+ 	return st
+ }
+
++// failedStartErrorCode is the error code of the instance of a server whose start failed.
++const failedStartErrorCode = "server-start-failed"
++
+ func newNodeName(n *hetznerNodeGroup) string {
+ 	return fmt.Sprintf("%s-%x", n.id, rand.Int63())
+ }
+@@ -532,14 +562,45 @@ func createServer(n *hetznerNodeGroup) error {
+ 		return fmt.Errorf("could not create server type %s in region %s: %v", n.instanceType, n.region, err)
+ 	}
+
+-	server := serverCreateResult.Server
++	go n.startServer(serverCreateResult, StartAfterCreate)
+
+-	actions := append(serverCreateResult.NextActions, serverCreateResult.Action)
++	return nil
++}
+
+-	// Delete the server if any action (most importantly create_server & start_server) fails
+-	err = n.manager.client.Action.WaitFor(ctx, actions...)
+-	if err != nil {
+-		_ = n.manager.deleteServer(server)
++// startServer waits until Hetzner Cloud created and started the server of
++// created, and deletes the server when that fails, so Nodes reports its
++// instance as errored until cluster-autoscaler removes it.
++func (n *hetznerNodeGroup) startServer(created hcloud.ServerCreateResult, startedByCreate bool) {
++	ctx, cancel := context.WithTimeout(n.manager.apiCallContext, n.manager.createTimeout)
++	defer cancel()
++
++	err := n.waitForStart(ctx, created, startedByCreate)
++	if err == nil {
++		return
++	}
++	klog.Errorf("Deleting server %s of node group %s: %v", created.Server.Name, n.id, err)
++
++	n.recordFailedStart(created.Server, err)
++	deleteErr := n.manager.deleteServer(created.Server)
++	deleted := deleteErr == nil || hcloud.IsError(deleteErr, hcloud.ErrorCodeNotFound)
++	if !deleted {
++		klog.Errorf("failed to delete server %s whose start failed, it is deleted again once cluster-autoscaler removes its instance: %v", created.Server.Name, deleteErr)
++	}
++	n.settleFailedStart(created.Server.ID, deleted)
++
++	if _, err := n.manager.cachedServers.servers(); err != nil {
++		klog.Errorf("failed to update servers cache: %v", err)
++	}
++}
++
++// waitForStart waits for every action of the create, then attaches the server
++// to its subnet and powers it on when the create did not start it.
++func (n *hetznerNodeGroup) waitForStart(ctx context.Context, created hcloud.ServerCreateResult, startedByCreate bool) error {
++	server := created.Server
++	actions := append(created.NextActions, created.Action)
++
++	// Any action failing, most importantly create_server and start_server, fails the start
++	if err := n.manager.client.Action.WaitFor(ctx, actions...); err != nil {
+ 		return fmt.Errorf("failed to start server %s error: %v", server.Name, err)
+ 	}
+
+@@ -550,23 +611,19 @@ func createServer(n *hetznerNodeGroup) error {
+ 			IPRange: n.subnetIPRange,
+ 		})
+ 		if err != nil {
+-			_ = n.manager.deleteServer(server)
+ 			return fmt.Errorf("failed to attach server %s to network %s with IP range %s error: %v", server.Name, n.manager.network.Name, n.subnetIPRange.String(), err)
+ 		}
+ 		if err = n.manager.client.Action.WaitFor(ctx, attachAction); err != nil {
+-			_ = n.manager.deleteServer(server)
+ 			return fmt.Errorf("failed waiting for network action for server %s error: %v", server.Name, err)
+ 		}
+ 	}
+
+-	if !StartAfterCreate {
++	if !startedByCreate {
+ 		powerOnAction, _, err := n.manager.client.Server.Poweron(ctx, server)
+ 		if err != nil {
+-			_ = n.manager.deleteServer(server)
+ 			return fmt.Errorf("failed to power on server %s error: %v", server.Name, err)
+ 		}
+ 		if err = n.manager.client.Action.WaitFor(ctx, powerOnAction); err != nil {
+-			_ = n.manager.deleteServer(server)
+ 			return fmt.Errorf("failed waiting for power on action for server %s error: %v", server.Name, err)
+ 		}
+ 	}
+@@ -574,6 +631,84 @@ func createServer(n *hetznerNodeGroup) error {
+ 	return nil
+ }
+
++// recordFailedStart records server as failed to start while its delete runs.
++func (n *hetznerNodeGroup) recordFailedStart(server *hcloud.Server, err error) {
++	n.failedStartsMutex.Lock()
++	defer n.failedStartsMutex.Unlock()
++	if n.failedStarts == nil {
++		n.failedStarts = make(map[int64]*failedStart)
++	}
++	n.failedStarts[server.ID] = &failedStart{server: server, err: err, deleting: true}
++}
++
++// settleFailedStart records that the delete of the server whose start failed returned.
++func (n *hetznerNodeGroup) settleFailedStart(serverID int64, deleted bool) {
++	n.failedStartsMutex.Lock()
++	defer n.failedStartsMutex.Unlock()
++	if start, ok := n.failedStarts[serverID]; ok {
++		start.deleting = false
++		start.deleted = deleted
++	}
++}
++
++// failedStartInstances returns the instance of each server whose start failed, keyed by provider ID. The instance
++// is creating, and once the server's delete returned it carries the error, so cluster-autoscaler backs off the node
++// group and removes the instance.
++func (n *hetznerNodeGroup) failedStartInstances() map[string]cloudprovider.Instance {
++	n.failedStartsMutex.Lock()
++	defer n.failedStartsMutex.Unlock()
++
++	instances := make(map[string]cloudprovider.Instance, len(n.failedStarts))
++	for id, start := range n.failedStarts {
++		status := &cloudprovider.InstanceStatus{State: cloudprovider.InstanceCreating}
++		if !start.deleting {
++			status.ErrorInfo = &cloudprovider.InstanceErrorInfo{
++				ErrorClass:   cloudprovider.OtherErrorClass,
++				ErrorCode:    failedStartErrorCode,
++				ErrorMessage: start.err.Error(),
++			}
++		}
++		instances[toProviderID(id)] = cloudprovider.Instance{Id: toProviderID(id), Status: status}
++	}
++	return instances
++}
++
++// deleteNode deletes the server of node, or removes the instance of a server
++// whose start failed and deletes that server when its earlier delete failed.
++func (n *hetznerNodeGroup) deleteNode(node *apiv1.Node) error {
++	start := n.takeFailedStart(node.Spec.ProviderID)
++	if start == nil {
++		return n.manager.deleteByNode(node)
++	}
++	if start.deleted {
++		return nil
++	}
++
++	err := n.manager.deleteServer(start.server)
++	if err != nil && !hcloud.IsError(err, hcloud.ErrorCodeNotFound) {
++		n.failedStartsMutex.Lock()
++		// This delete returned, and the earlier one may have settled while the instance was taken, so it carries the error.
++		start.deleting = false
++		n.failedStarts[start.server.ID] = start
++		n.failedStartsMutex.Unlock()
++		return fmt.Errorf("failed to delete server %s whose start failed: %w", start.server.Name, err)
++	}
++	return nil
++}
++
++// takeFailedStart removes and returns the failed start whose instance has providerID, or nil when there is none.
++func (n *hetznerNodeGroup) takeFailedStart(providerID string) *failedStart {
++	n.failedStartsMutex.Lock()
++	defer n.failedStartsMutex.Unlock()
++	for id, start := range n.failedStarts {
++		if toProviderID(id) == providerID {
++			delete(n.failedStarts, id)
++			return start
++		}
++	}
++	return nil
++}
++
+ // findImage searches for an image ID corresponding to the supplied
+ // HCLOUD_IMAGE env variable. This value can either be an image ID itself (an
+ // int), a name (e.g. "ubuntu-20.04"), or a label selector associated with an
+@@ -631,13 +766,36 @@ func findImage(n *hetznerNodeGroup, serverType *hcloud.ServerType) (*hcloud.Imag
+ 	return images[0], nil
+ }
+
++// resetTargetSize sets the target size to the node group's servers and the
++// servers whose start failed, which count until cluster-autoscaler removes
++// their instances.
+ func (n *hetznerNodeGroup) resetTargetSize(expectedDelta int) {
+ 	servers, err := n.manager.allServers(n.id)
+ 	if err != nil {
+ 		klog.Warningf("failed to set node pool %s size, using delta %d error: %v", n.id, expectedDelta, err)
+ 		n.targetSize = n.targetSize + expectedDelta
+ 	} else {
+-		klog.Infof("Set node group %s size from %d to %d, expected delta %d", n.id, n.targetSize, len(servers), expectedDelta)
+-		n.targetSize = len(servers)
++		// One snapshot, since a start failing in the background between two reads would count its server in neither.
++		failed := n.failedStartInstances()
++		size := len(failed)
++		for _, server := range servers {
++			if _, ok := failed[toProviderID(server.ID)]; !ok {
++				size++
++			}
++		}
++		klog.Infof("Set node group %s size from %d to %d, expected delta %d", n.id, n.targetSize, size, expectedDelta)
++		n.targetSize = size
++	}
++}
++
++// countFailedStarts returns how many of nodes are the instances of servers whose start failed.
++func (n *hetznerNodeGroup) countFailedStarts(nodes []*apiv1.Node) int {
++	failed := n.failedStartInstances()
++	count := 0
++	for _, node := range nodes {
++		if _, ok := failed[node.Spec.ProviderID]; ok {
++			count++
++		}
+ 	}
++	return count
+ }

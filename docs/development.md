@@ -975,9 +975,43 @@ which is free for a public repository.
 | `tools image` | The tools image builds from the repository root, each of its commands runs, and it holds the report's, its outside probe's, the labeller's, the cluster tokens' and the handover's scripts byte for byte as the repository does. The outside probe and the security scan then write their ConfigMaps through a real API server, the scan's kube-bench step reading a stand-in control plane. A component's handover takes Talos's fields off Cilium's objects through that API server. A gateway's preparation then copies talosctl, kubectl and every served manifest out of it with their pins, and its `machine-config` renders a running node's configuration, as [the section on the tests](#how-the-tests-run-the-scripts) describes |
 | `runner image` | The runner image builds from `runner/`, runs as `runner`, runs the check of each tool `runner/tools.txt` lists, and runs the AWS CLI release `runner/awscli.env` pins, and `components.RunnerImage` names the runner package by tag and digest, as [the runner services doc](runner-services.md#the-kits-runner-image) describes |
 | `kyverno background controller image` | The kit carries its own build of Kyverno's background controller, because the official one stops watching generated objects for good after the API server answers 410 Expired, and no Kyverno release carries the fix yet. `scripts/kyverno-background-controller-image.sh build` builds the image from `kyverno-background-controller/`, prints the Go release, commit and modules of its binary, and runs block-kit's `scan-image.sh` at the release `ci/go.mod` names. That scan fails when Trivy, the scanner it runs, finds anything with a fixed version. The job pushes nothing |
+| `cluster autoscaler image` | The kit carries its own build of the cluster autoscaler, the program that adds servers to a cluster when pods wait for room. Its official Hetzner provider holds every scale-up, the request to grow a group of servers, until Hetzner has created and started each server it ordered, as [the README](../README.md#why-the-cluster-autoscaler-is-the-kits-own-build) explains. `scripts/cluster-autoscaler-image.sh build` builds the image from `cluster-autoscaler/`, whose Dockerfile runs the patched provider's tests before it builds the binary. The script then prints the Go release, commit and modules of the binary and runs block-kit's `scan-image.sh`, which fails when Trivy finds anything with a fixed version. The job pushes nothing |
 | `pr key gate` | The pull request's title and at least one of its commits each name a board key, the `MIT-` number of an issue on Plain, mitstack's board. A key counts when it opens the subject followed by a colon, as in `MIT-123: fix the thing`, which delivers the issue, or when it closes the subject as `(refs MIT-123)`, which only names the issue and is the form the kit's commits and titles use. A change with no issue has no key to name, so the job fails it, and the issue is filed on the board first |
-| `release` | On a push to `main` with a new version in `.github/version`, and only after `test`, `components`, `tools image`, `runner image` and `kyverno background controller image` pass, it pushes and signs the tools image and the runner image. It builds, scans, pushes and signs the Kyverno background controller image only while the tag `scripts/kyverno-background-controller-image.sh tag` prints is missing from `ghcr.io/mitstack-eu/talos-cluster-kit-kyverno-background-controller` or its signature fails to verify. It verifies each image's signature against `KIT_CI_IDENTITY`, the kit's own CI workflow on `main`, and pulls each image with no login. It then tags a commit on top that pins them in `tools.Image` and `components.RunnerImage`, and tags the same commit `operator/` followed by the version for the operator module and `operator/robotcluster/` followed by the version for the robot cluster module, and pushes all three tags in one atomic push, so all of them land or none does, as [the README](../README.md#how-a-release-is-versioned) describes. That commit pins only the tools and runner images. The Kyverno background controller image is named by digest in `components/render/kyverno-values.yaml`, which a later change updates once the release has published the image |
+| `release` | On a push to `main` with a new version in `.github/version`, once the tests and every image job pass, it publishes and signs the kit's images and tags the release, as [What the release job does](#what-the-release-job-does) sets out |
 | `record delivery` | On a push to `main`, records on Plain each issue a commit of the push delivers, which means a subject that opens with `MIT-123:`. A subject that only ends with `(refs MIT-123)` records nothing |
+
+### What the release job does
+
+The `release` job runs on a push to `main` whose `.github/version` names a
+version with no tag yet. It starts once `test`, `components`, `tools image`,
+`runner image`, `kyverno background controller image` and
+`cluster autoscaler image` pass, and takes these steps.
+
+1. It reads the tag of each image the kit patches, the Kyverno background
+   controller and the cluster autoscaler, from the `tag` command of the
+   image's script in `scripts/`. When that tag is missing from the image's
+   package on `ghcr.io`, or its signature fails to verify, the job builds,
+   scans, pushes and signs the image.
+2. It builds, pushes and signs the tools image and the runner image, each
+   tagged with the version.
+3. It verifies every image's signature against `KIT_CI_IDENTITY`, the kit's
+   own CI workflow on `main`. It prints each package's visibility and pulls
+   each image with no login, because a cluster's gateway copies the images
+   with no credential.
+4. It commits the digests of the tools image to `tools.Image` and of the
+   runner image to `components.RunnerImage`, on top of the pushed commit. It
+   tags that commit with the version, with `operator/` before the version for
+   the operator module, and with `operator/robotcluster/` before it for the
+   robot cluster module. One atomic push sends all three tags, so all of them
+   land or none does, as
+   [the README](../README.md#how-a-release-is-versioned) describes.
+
+The release's commit names only the tools and runner images by digest. A
+cluster runs a patched image once a later pull request names its published
+digest. That is `components/render/kyverno-values.yaml` for the Kyverno
+background controller and `components.AutoscalerImage` for the cluster
+autoscaler. The author of a change to either image opens that pull request
+after the release, with a scratch cluster run as its proof.
 
 ## What the kit leaves to its blocks
 

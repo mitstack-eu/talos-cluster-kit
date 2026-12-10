@@ -196,14 +196,19 @@ func TestHarbor_TheScannerReachesOnlyTheHostsItsDatabasesDownloadFromAndScansOff
 // rule naming a host no download comes from.
 func TestHarbor_TheRenderRefusesAChartItCannotServeTheScannerFrom(t *testing.T) {
 	databases := "mirror.gcr.io/aquasec/trivy-db,ghcr.io/aquasecurity/trivy-db"
+	logLevel := "            - name: \"SCANNER_LOG_LEVEL\"\n              value: \"info\"\n"
+	pod := components.HarborChart + "---\napiVersion: v1\nkind: Pod\nmetadata: {name: other}\nspec:\n  volumes:\n  - name: settings\n"
 	for _, tc := range []struct{ name, chart, refusal string }{
-		{"another object reads the scanner's Secret", components.HarborChart + "---\napiVersion: v1\nkind: Pod\nmetadata: {name: other}\n" +
-			"spec:\n  volumes:\n  - name: settings\n    secret: {secretName: harbor-trivy}\n", "still reads the Secret harbor-trivy"},
+		{"another object reads the scanner's Secret", pod + "    secret: {secretName: harbor-trivy}\n", "still reads the Secret harbor-trivy"},
+		{"another object projects the scanner's Secret", pod + "    projected:\n      sources:\n      - secret: {name: harbor-trivy}\n",
+			"still reads the Secret harbor-trivy"},
+		{"a scanner setting with no name", strings.Replace(components.HarborChart, logLevel, "            - value: \"info\"\n", 1), "with no name"},
 		{"a database registry named with its scheme", strings.Replace(components.HarborChart, databases, "https://"+databases, 1), `"https:" is no DNS name`},
 		{"a database list ending in a comma", strings.Replace(components.HarborChart, databases, databases+",", 1), `"" is no DNS name`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Contains(t, components.HarborChart, databases, "the chart's database registries")
+			require.Contains(t, components.HarborChart, logLevel, "the scanner's log level setting")
 
 			_, _, err := components.HarborScanner(tc.chart)
 

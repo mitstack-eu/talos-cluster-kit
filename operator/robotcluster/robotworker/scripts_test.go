@@ -26,8 +26,7 @@ const (
 	buildRunLimit = 30 * time.Second
 )
 
-// buildRun is one run of the build script: the router already leased, a registry that answers, an imager that writes
-// the compressed image, and a sleep that fails. overrides replaces any of those fakes.
+// buildRun runs the build script with fakes for a leased router, an answering registry, the imager and a failing sleep, any of which overrides replaces.
 type buildRun struct {
 	tools       *testutil.Tools
 	config, out string

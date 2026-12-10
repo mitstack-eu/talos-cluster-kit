@@ -82,12 +82,10 @@ func (h *rescueHost) disk(t *testing.T, name string) string {
 	return string(data)
 }
 
-// fakeCloud runs the serve program from the image server's user data on 127.0.0.1, serving an image that embeds the
-// worker configuration the user data carries, with otherKey a TLS key other than the pinned one, and with silent none.
-// With dropFirst, the server's port closes its first connection unanswered, as an image server still building its
-// image answers the rescue system's first ask with nothing, and only then starts the serve program.
+// fakeCloud serves the user data's image on 127.0.0.1 with another key (otherKey), never (silent), or after one unanswered ask (dropFirst).
 type fakeCloud struct {
 	t         *testing.T
+	port      int
 	otherKey  bool
 	silent    bool
 	dropFirst bool
@@ -125,7 +123,7 @@ func (c *fakeCloud) CreateServer(_ context.Context, s robot.ShortLivedServer) (i
 		return int64(len(c.created)), nil
 	}
 	var err error
-	c.first, err = net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(servePort))
+	c.first, err = net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(c.port))
 	require.NoError(c.t, err)
 	go func() {
 		if conn, err := c.first.Accept(); err == nil {
@@ -142,7 +140,7 @@ func (c *fakeCloud) CreateServer(_ context.Context, s robot.ShortLivedServer) (i
 
 func (c *fakeCloud) start() {
 	defer close(c.started)
-	serve := exec.Command("python3", "-I", filepath.Join(c.dir, "serve.py"), "127.0.0.1", strconv.Itoa(servePort),
+	serve := exec.Command("python3", "-I", filepath.Join(c.dir, "serve.py"), "127.0.0.1", strconv.Itoa(c.port),
 		filepath.Join(c.dir, "tls.crt"), filepath.Join(c.dir, "tls.key"), filepath.Join(c.dir, "image.raw"))
 	if err := serve.Start(); err != nil {
 		c.t.Errorf("starting the serve program: %v", err)

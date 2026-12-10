@@ -30,13 +30,13 @@ func newHarness(t *testing.T, dc string) *harness {
 	fake := robottest.New(t)
 	fake.AddServer(robottest.Server{Number: testServer, IP: "203.0.113.10", DC: dc})
 	rescue := newRescueHost(t, fake, testServer)
-	cloud := &fakeCloud{t: t}
-	servePort = freePort(t)
+	port := freePort(t)
+	cloud := &fakeCloud{t: t, port: port}
 	return &harness{
 		robot: fake, rescue: rescue, cloud: cloud,
 		installer: Installer{
 			Robot: fake.Client(), Cloud: cloud, Cluster: testutil.NewCluster(t), From: netip.MustParseAddr("198.51.100.7"),
-			RescueAddress: func(string) string { return rescue.Addr }, DialInterval: 10 * time.Millisecond,
+			RescueAddress: func(string) string { return rescue.Addr }, DialInterval: 10 * time.Millisecond, Port: port,
 		},
 		worker: Worker{Server: testServer, Name: "mitstack-shop-wk1", VSwitch: "mitstack-shop", Hostname: "shop-wk1", Address: netip.MustParsePrefix("10.0.1.2/24")},
 	}

@@ -1,4 +1,4 @@
-From b4549ab4b158be0e6e4193702bb1c308d458fe15
+From 772a15345f71bb6f6061231c5dad00cf5ecdd528
 Subject: fix(hetzner): return from a scale-up once Hetzner accepts each create request
 
 IncreaseSize waited for every server's create, attach and power-on actions
@@ -20,7 +20,7 @@ the failed starts once, so a start failing meanwhile is counted.
 
 
 diff --git a/cluster-autoscaler/cloudprovider/hetzner/hetzner_node_group.go b/cluster-autoscaler/cloudprovider/hetzner/hetzner_node_group.go
-index eb03268..f064644 100644
+index eb03268..ca9d806 100644
 --- a/cluster-autoscaler/cloudprovider/hetzner/hetzner_node_group.go
 +++ b/cluster-autoscaler/cloudprovider/hetzner/hetzner_node_group.go
 @@ -52,6 +52,20 @@ type hetznerNodeGroup struct {
@@ -207,7 +207,7 @@ index eb03268..f064644 100644
  			return fmt.Errorf("failed waiting for power on action for server %s error: %v", server.Name, err)
  		}
  	}
-@@ -574,6 +631,84 @@ func createServer(n *hetznerNodeGroup) error {
+@@ -574,6 +631,83 @@ func createServer(n *hetznerNodeGroup) error {
  	return nil
  }
 
@@ -231,9 +231,8 @@ index eb03268..f064644 100644
 +	}
 +}
 +
-+// failedStartInstances returns the instance of each server whose start failed, keyed by provider ID. The instance
-+// is creating, and once the server's delete returned it carries the error, so cluster-autoscaler backs off the node
-+// group and removes the instance.
++// failedStartInstances returns the creating instance of each server whose start failed, keyed by provider ID, with
++// the error once the server's delete returned.
 +func (n *hetznerNodeGroup) failedStartInstances() map[string]cloudprovider.Instance {
 +	n.failedStartsMutex.Lock()
 +	defer n.failedStartsMutex.Unlock()
@@ -292,7 +291,7 @@ index eb03268..f064644 100644
  // findImage searches for an image ID corresponding to the supplied
  // HCLOUD_IMAGE env variable. This value can either be an image ID itself (an
  // int), a name (e.g. "ubuntu-20.04"), or a label selector associated with an
-@@ -631,13 +766,36 @@ func findImage(n *hetznerNodeGroup, serverType *hcloud.ServerType) (*hcloud.Imag
+@@ -631,13 +765,36 @@ func findImage(n *hetznerNodeGroup, serverType *hcloud.ServerType) (*hcloud.Imag
  	return images[0], nil
  }
 

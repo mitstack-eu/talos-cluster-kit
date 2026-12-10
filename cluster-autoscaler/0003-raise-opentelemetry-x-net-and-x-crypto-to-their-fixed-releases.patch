@@ -1,4 +1,4 @@
-From 8c41109251e0a522df1912c30b1f5008d4e3a9e1
+From eebb7d0e12f5ecff370251a04c93715f74f40cd0
 Subject: build: raise OpenTelemetry, x/net and x/crypto to their fixed releases
 
 The 1.37.0 release's binary carries OpenTelemetry's OTLP trace exporter

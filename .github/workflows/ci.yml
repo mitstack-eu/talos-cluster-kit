@@ -273,7 +273,7 @@ jobs:
           go-version: '1.26.10'
 
       - name: Build the Kyverno background controller image, print its binary's build information and scan it
-        run: scripts/kyverno-background-controller-image.sh build kyverno-background-controller:ci
+        run: scripts/patched-image.sh build kyverno-background-controller kyverno-background-controller:ci
 
   cluster-autoscaler-image:
     name: cluster autoscaler image
@@ -288,7 +288,7 @@ jobs:
           go-version: '1.26.10'
 
       - name: Build the cluster autoscaler image after its provider's tests, print its binary's build information and scan it
-        run: scripts/cluster-autoscaler-image.sh build cluster-autoscaler:ci
+        run: scripts/patched-image.sh build cluster-autoscaler cluster-autoscaler:ci
 
   # A scratch cluster run proves an unmerged commit, whose tools image this job pushes with the workflow's own token, so
   # no person's login needs to write packages. A fork's pull request never dispatches a workflow.
@@ -423,8 +423,8 @@ jobs:
         run: |
           set -euo pipefail
           publish() {
-            local output=$1 package=$2 script=$3 tag digest ref
-            tag=$("$script" tag)
+            local output=$1 package=$2 dir=$3 tag digest ref
+            tag=$(scripts/patched-image.sh tag "$dir")
             if ! digest=$(gh api --paginate "orgs/mitstack-eu/packages/container/${package##*/}/versions" \
               --jq ".[] | select(.metadata.container.tags | index(\"$tag\")) | .name" 2> "$RUNNER_TEMP/probe.err"); then
               if ! grep -qF '(HTTP 404)' "$RUNNER_TEMP/probe.err"; then
@@ -444,7 +444,7 @@ jobs:
               echo "already published: $ref"
             else
               echo "$package:$tag is not published yet"
-              "$script" build "$package:$tag"
+              scripts/patched-image.sh build "$dir" "$package:$tag"
               echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
               docker push "$package:$tag"
               ref="$package:$tag@$(docker buildx imagetools inspect "$package:$tag" --format '{{json .Manifest.Digest}}' | jq -r .)"
@@ -454,8 +454,8 @@ jobs:
             fi
             echo "$output=$ref" >> "$GITHUB_OUTPUT"
           }
-          publish kyverno-ref "$KYVERNO_PACKAGE" scripts/kyverno-background-controller-image.sh
-          publish autoscaler-ref "$AUTOSCALER_PACKAGE" scripts/cluster-autoscaler-image.sh
+          publish kyverno-ref "$KYVERNO_PACKAGE" kyverno-background-controller
+          publish autoscaler-ref "$AUTOSCALER_PACKAGE" cluster-autoscaler
 
       - name: Push the tools image and sign its digest
         id: image

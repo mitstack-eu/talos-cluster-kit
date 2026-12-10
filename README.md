@@ -2442,7 +2442,9 @@ has published the new image.
 The kit's own build goes once a Kyverno release carries the fix in its own
 images and those images pass the scan. The kit then pins that release's
 official background controller and deletes `kyverno-background-controller/`,
-`scripts/kyverno-background-controller-image.sh` and the CI steps that run it.
+its CI job and its line in the release step. `scripts/patched-image.sh`, which
+builds every patched image from its directory, goes with the last patched
+image.
 
 ### How the image rules judge a debug container
 
@@ -7968,7 +7970,9 @@ Hetzner provider, and publishes it as
 
 `components.AutoscalerImage` names the image a cluster runs, and it still
 names the official 1.37.0 image. The kit's build takes its place there only
-after a scratch cluster has run it, as
+after a scratch cluster has run it. A scratch cluster is a short-lived test
+cluster that `cmd/scratch-cluster` builds from a kit commit and deletes again,
+as
 [How you prove a component change on a scratch cluster](#how-you-prove-a-component-change-on-a-scratch-cluster)
 asks of every component change.
 
@@ -7986,7 +7990,8 @@ With the kit's build, a scale-up works as follows.
    Hetzner has accepted or refused each of them. A refused request, for
    instance for a server type Hetzner has sold out of, is still an error. The
    autoscaler then backs off the group, as it does with the official
-   provider, and orders from another group that fits the pods. A back-off
+   provider: it orders no server from that group for a while, and orders
+   from another group that fits the pods instead. A back-off
    lasts five minutes after a first failure and up to thirty after repeated
    ones. Those are the defaults of `--initial-node-group-backoff-duration` and
    `--max-node-group-backoff-duration`, which the kit keeps.
@@ -8022,17 +8027,18 @@ it can be offered to the autoscaler's own repository as it is. The first adds
 the provider's tests, which run against a fake Hetzner Cloud API. The second
 changes the provider and holds every step above. The third raises
 OpenTelemetry, `golang.org/x/net` and `golang.org/x/crypto` to releases that
-fix what the kit's image scan finds in them. That scan is Trivy, run by
-block-kit's `scan-image.sh`, and it reads the modules autoscaler 1.37.0 is
-built from.
+fix what this repository's CI finds in them when it scans the image. That
+scan is Trivy, a vulnerability scanner, run by block-kit's `scan-image.sh`,
+and it reads the modules autoscaler 1.37.0 is built from.
 
 `cluster-autoscaler/Dockerfile` fetches the release tag
-`cluster-autoscaler-1.37.0`, applies the patches and runs the provider's
+`cluster-autoscaler-1.37.0` from the autoscaler's own repository,
+`github.com/kubernetes/autoscaler`, applies the patches and runs the provider's
 tests. It then builds the binary stripped of debug symbols and stamped with
 version 1.37.0. The binary replaces the one in the official
 `registry.k8s.io/autoscaling/cluster-autoscaler:v1.37.0` image. The image's
 tag is the release followed by the first twelve characters of the Git hash of
-`cluster-autoscaler/`, such as `v1.37.0-5d158ad0edfc`, so any change to the
+`cluster-autoscaler/`, such as `v1.37.0-51c4ed317663`, so any change to the
 directory gives a new tag.
 
 CI builds and scans the image for every pull request, every push to main and
@@ -8042,10 +8048,12 @@ A kit release publishes the image and signs it with the kit's CI identity, as
 [How a cluster checks who signed an image](#how-a-cluster-checks-who-signed-an-image)
 explains.
 
-The kit's own build goes once an autoscaler release carries the change. The
-kit then pins that release's official image in `components.AutoscalerImage`
-and deletes `cluster-autoscaler/`, `scripts/cluster-autoscaler-image.sh` and
-the CI job and release step that run that script.
+The patches have not been offered to the autoscaler's repository yet, so no
+autoscaler release carries the change. The kit's own build goes once one
+does. The kit then pins that release's official image in
+`components.AutoscalerImage` and deletes `cluster-autoscaler/`, its CI job and
+its line in the release step. `scripts/patched-image.sh`, which builds every
+patched image from its directory, goes with the last patched image.
 
 ### How the token reaches the cluster
 

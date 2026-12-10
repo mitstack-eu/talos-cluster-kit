@@ -519,9 +519,13 @@ func (h *fakeHarbor) openBao(w http.ResponseWriter, r *http.Request, body []byte
 	case route == "GET harbor/config" && h.engineConfig != nil:
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]string{"url": h.engineConfig["url"], "username": h.engineConfig["username"]}})
 	case route == "POST harbor/config" && !h.refuseConfig:
+		// Unmarshalling into the held map keeps the password the engine held when the write names none, as the engine does.
 		_ = json.Unmarshal(body, &h.engineConfig)
+		accepted := slices.ContainsFunc(h.robots, func(robot harborRobot) bool {
+			return robot.Name == h.engineConfig["username"] && robot.secret == h.engineConfig["password"]
+		})
 		// The engine stores the account before it checks it against Harbor, and answers a failed check with 400.
-		if h.pingFails {
+		if h.pingFails || !accepted {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -1081,6 +1085,25 @@ func TestHarbor_TheEngineAccountJobKeepsACurrentAccountReplacesAStaleOneAndDelet
 			require.NoError(t, run.err, run.out)
 			assert.Equal(t, robots[:1], harbor.robots, "the stale account is deleted and the current one stays")
 			assert.Equal(t, config, harbor.engineConfig, "OpenBao's account is left as it was")
+		}},
+		{name: "OpenBao holds the current account under a secret Harbor no longer takes", prepare: func(t *testing.T, harbor *fakeHarbor) {
+			current(t, harbor)
+			harbor.robots[0].secret = "SecretRefreshedElsewhere"
+		}, check: func(t *testing.T, harbor *fakeHarbor, run harborRun, _ []harborRobot, _ map[string]string) {
+			require.NoError(t, run.err, run.out)
+			require.Len(t, harbor.robots, 1, "the refused account is replaced by one")
+			assert.NotEqual(t, "SecretRefreshedElsewhere", harbor.robots[0].secret, "the refused account is deleted")
+			assert.Equal(t, map[string]string{"url": run.api, "username": harbor.robots[0].Name, "password": harbor.robots[0].secret}, harbor.engineConfig,
+				"OpenBao holds the account Harbor takes")
+		}},
+		{name: "OpenBao holds the current account and Harbor keeps refusing it", prepare: func(t *testing.T, harbor *fakeHarbor) {
+			current(t, harbor)
+			harbor.pingFails = true
+		}, check: func(t *testing.T, harbor *fakeHarbor, run harborRun, _ []harborRobot, _ map[string]string) {
+			require.Error(t, run.err, run.out)
+			assert.Contains(t, run.out, "against Harbor")
+			require.Len(t, harbor.robots, 1, "the account OpenBao holds stays")
+			assert.Equal(t, harbor.robots[0].Name, harbor.engineConfig["username"])
 		}},
 		{name: "OpenBao holds an account written for other projects", prepare: func(_ *testing.T, harbor *fakeHarbor) {
 			heldStale(harbor)

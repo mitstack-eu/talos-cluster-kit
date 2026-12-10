@@ -5,6 +5,7 @@ package openbaoinit_test
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -134,12 +135,12 @@ func recoveryPart(t *testing.T, file string) string {
 	return file[at:]
 }
 
-// held lists the method and path of each call the token named holder carried.
+// held lists the method, path and query of each call the token named holder carried.
 func held(calls []call, holder string) []string {
 	var out []string
 	for _, c := range calls {
 		if c.holder == holder {
-			out = append(out, c.method+" "+strings.TrimPrefix(c.path, "/v1/"))
+			out = append(out, strings.TrimSuffix(c.method+" "+strings.TrimPrefix(c.path, "/v1/")+"?"+c.query, "?"))
 		}
 	}
 	return out
@@ -194,9 +195,7 @@ func TestSetup_AfterTheFirstInitTheJobLogsInAsItsServiceAccountAndWritesTheDecla
 		"POST auth/kubernetes/role/" + components.OpenBaoSnapshotRole,
 		"POST auth/kubernetes/role/" + openbaoinit.SetupRole,
 	}, held(calls, "setup"), "the setup Job read the accessor, then wrote every declared policy and role")
-	gotPolicies, gotRoles := f.state()
-	assert.Equal(t, policies, gotPolicies, "the policies the setup Job left, against those the first init wrote")
-	assert.Equal(t, roles, gotRoles, "the roles the setup Job left, against those the first init wrote")
+	f.assertHolds(t, policies, roles)
 	for _, secret := range []string{fakeSetupJWT, fakeSetupToken, fakeRootToken} {
 		assert.NotContains(t, out, secret, "the setup Job or a fake logged a token")
 	}
@@ -228,8 +227,7 @@ func assertJSON(t *testing.T, want map[string]any, got, what string) {
 	assert.Equal(t, want, decoded, what)
 }
 
-// A listed repository: GitHub's login takes a token of a push to that repository's main branch addressed to Harbor's
-// host, and the engine, registered at the pinned hash, makes a robot pushing to its project for ten minutes.
+// GitHub's login takes only a token addressed to Harbor's host, and the engine is registered at the pinned hash.
 func TestSetup_AListedRepositoryGetsALoginBoundToPushesToItsMainBranchAndAHarborRoleThatPushesToItsProjectForTenMinutes(t *testing.T) {
 	_, recipient := testutil.Recipient(t)
 	f := setUpWith(t, recipient, nil)
@@ -263,50 +261,51 @@ func TestSetup_ADroppedRepositoryLosesItsRolesAndAnEmptiedListOrHarborSwitchedOf
 	everything := []string{"auth/jwt/config", "auth/jwt/role/github-123456789", "harbor/roles/github-123456789", "sys/auth/jwt",
 		"sys/mounts/harbor", "sys/plugins/catalog/secret/vault-plugin-secrets-harbor"}
 	for _, tc := range []struct {
-		name     string
-		then     *components.HarborInputs
-		stored   []string
-		policies []string
+		name, running             string
+		stored, policies, catalog []string
+		then                      *components.HarborInputs
+		endsAtUnmount             bool
 	}{
 		{name: "one of two repositories dropped", then: pushing(shopPusher), stored: everything,
-			policies: []string{components.HarborEngineRole, "harbor-push-123456789"}},
+			policies: []string{components.HarborEngineRole, "harbor-push-123456789"}, catalog: []string{"v1.4.1"}},
 		{name: "the list emptied", then: pushing()},
 		{name: "Harbor switched off"},
+		{name: "the list emptied while the engine runs an earlier version than the one registered", then: pushing(), running: "v1.4.0"},
+		{name: "the list emptied after a run ended at the engine's unmount", then: pushing(), running: "v1.4.0", endsAtUnmount: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setUpWith(t, recipient, pushing(shopPusher, toolsPusher))
-			before := len(f.callsSoFar())
+			if tc.running != "" {
+				f.engineAt(tc.running)
+			}
 			f.harbor = tc.then
+			if tc.endsAtUnmount {
+				f.refuse, f.status = "DELETE sys/mounts/harbor", http.StatusInternalServerError
+				out, err := f.runSetup(t, recipient)
+				require.Error(t, err, out)
+				f.refuse = ""
+			}
+			before := len(f.callsSoFar())
 
 			out, err := f.runSetup(t, recipient)
 
 			require.NoError(t, err, out)
 			assertSetUpWithTheSetupTokenAlone(t, f.callsSoFar()[before:])
-			var left []string
-			for path := range f.stored {
-				if storedPath(path) || path == "sys/auth/jwt" || path == "sys/mounts/harbor" {
-					left = append(left, path)
-				}
-			}
-			slices.Sort(left)
-			assert.Equal(t, tc.stored, left, "the login's and the engine's paths left")
+			assert.ElementsMatch(t, tc.stored, slices.DeleteFunc(slices.Collect(maps.Keys(f.stored)), func(path string) bool {
+				return !storedPath(path) && path != "sys/auth/jwt" && path != "sys/mounts/harbor"
+			}), "the login's and the engine's paths left")
+			assert.ElementsMatch(t, tc.catalog, slices.Collect(maps.Keys(f.catalog)), "the engine's catalog entries left")
 			policies, roles := f.state()
-			var harborPolicies []string
-			for name := range policies {
-				if strings.HasPrefix(name, "harbor-") {
-					harborPolicies = append(harborPolicies, name)
-				}
-			}
-			slices.Sort(harborPolicies)
-			assert.Equal(t, tc.policies, harborPolicies, "the Harbor policies left")
+			assert.ElementsMatch(t, tc.policies, slices.DeleteFunc(slices.Collect(maps.Keys(policies)), func(name string) bool {
+				return !strings.HasPrefix(name, "harbor-")
+			}), "the Harbor policies left")
 			_, engineRole := roles[components.HarborEngineRole]
 			assert.Equal(t, tc.then != nil && len(tc.then.Pushers) > 0, engineRole, "the engine account Job's role stays while a repository pushes")
 		})
 	}
 }
 
-// A run that ends before GitHub's login is enabled registers no engine, since only an enabled login has the next run
-// with an emptied list remove the engine.
+// Only an enabled login has a later run with an emptied list remove the engine, so a refused login registers none.
 func TestSetup_ARefusedGitHubLoginLeavesTheHarborEngineUnregistered(t *testing.T) {
 	_, recipient := testutil.Recipient(t)
 	f := setUpWith(t, recipient, nil)
@@ -320,23 +319,52 @@ func TestSetup_ARefusedGitHubLoginLeavesTheHarborEngineUnregistered(t *testing.T
 	assert.NotContains(t, f.stored, "sys/mounts/harbor", "the engine's mount")
 }
 
+// engineAt has OpenBao hold the Harbor engine mounted at version and its catalog register it, empty meaning none.
+func (f *fakes) engineAt(version string) {
+	f.stored["sys/mounts/harbor"] = fmt.Sprintf(`{"type":%q,"plugin_version":%q}`, components.HarborEngine, version)
+	f.catalog[version] = true
+}
+
+func TestSetup_AnEngineMountedAtAnotherVersionOrNoneIsTunedToThePinnedOneAndReloadedInPlace(t *testing.T) {
+	_, recipient := testutil.Recipient(t)
+	for _, from := range []string{"v1.4.0", ""} {
+		t.Run("from "+cmp.Or(from, "no version"), func(t *testing.T) {
+			f := setUpWith(t, recipient, pushing(shopPusher))
+			f.engineAt(from)
+			moved, left := []string{"POST sys/mounts/harbor/tune", "POST sys/plugins/reload/backend"}, []string{"", "v1.4.1"}
+			if from != "" {
+				moved, left = append(moved, "DELETE "+engineCatalog+"?version="+from), left[1:]
+			}
+			for run, want := range [][]string{moved, {}} {
+				before := len(f.callsSoFar())
+				out, err := f.runSetup(t, recipient)
+				require.NoError(t, err, out)
+				assertSetUpWithTheSetupTokenAlone(t, f.callsSoFar()[before:])
+				assert.Equal(t, want, slices.DeleteFunc(held(f.callsSoFar()[before:], "setup"), func(c string) bool {
+					return !strings.HasPrefix(c, "POST sys/mounts/harbor") && !strings.HasPrefix(c, "POST sys/plugins/reload/") && !strings.HasPrefix(c, "DELETE "+engineCatalog)
+				}), "run %d's engine mount, reload and catalog calls", run+1)
+			}
+			assert.Equal(t, "v1.4.1", f.mountedVersion(), "the version the engine is mounted at")
+			assert.ElementsMatch(t, left, slices.Collect(maps.Keys(f.catalog)), "the engine's catalog entries")
+		})
+	}
+}
+
 func TestSetup_KeepsOpenBaoAtTheDeclaredSetAndLeavesEveryRoleTheKitNeverDeclared(t *testing.T) {
 	_, recipient := testutil.Recipient(t)
 	declaredPolicies, declaredRoles := declaredState(t)
 	const legacy, undeclared = "app-secrets-legacy", "shop-reports"
 	cases := []struct {
-		name         string
-		change       func(policies, roles map[string]string)
-		declared     string
-		wantPolicies func(map[string]string)
-		wantRoles    func(map[string]string)
-		deleted      []string
+		name, declared            string
+		change                    func(policies, roles map[string]string)
+		extraPolicies, extraRoles map[string]string
+		deleted                   []string
 	}{
 		{name: "a store already holding every declared policy and role, and a role the kit never declared, stays unchanged",
 			change: func(policies, roles map[string]string) {
 				policies[undeclared], roles[undeclared] = "its own", `{"its":"own"}`
 			},
-			wantPolicies: func(p map[string]string) { p[undeclared] = "its own" }, wantRoles: func(r map[string]string) { r[undeclared] = `{"its":"own"}` }},
+			extraPolicies: map[string]string{undeclared: "its own"}, extraRoles: map[string]string{undeclared: `{"its":"own"}`}},
 		{name: "a store missing a declared policy and role reaches the declared set",
 			change: func(policies, roles map[string]string) {
 				delete(policies, "app-secrets-writer")
@@ -346,9 +374,9 @@ func TestSetup_KeepsOpenBaoAtTheDeclaredSetAndLeavesEveryRoleTheKitNeverDeclared
 			change: func(policies, roles map[string]string) {
 				policies[legacy], roles[legacy], roles[undeclared] = "retired", `{"retired":true}`, `{"its":"own"}`
 			},
-			declared:  declaration(t, []string{legacy}, []string{legacy}),
-			wantRoles: func(r map[string]string) { r[undeclared] = `{"its":"own"}` },
-			deleted:   []string{"DELETE sys/policies/acl/" + legacy, "DELETE auth/kubernetes/role/" + legacy}},
+			declared:   declaration(t, []string{legacy}, []string{legacy}),
+			extraRoles: map[string]string{undeclared: `{"its":"own"}`},
+			deleted:    []string{"DELETE sys/policies/acl/" + legacy, "DELETE auth/kubernetes/role/" + legacy}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -357,21 +385,15 @@ func TestSetup_KeepsOpenBaoAtTheDeclaredSetAndLeavesEveryRoleTheKitNeverDeclared
 			f.enabled["/v1/sys/mounts/kv"], f.enabled["/v1/sys/auth/kubernetes"] = true, true
 			tc.change(f.policies, f.roles)
 			wantPolicies, wantRoles := maps.Clone(declaredPolicies), maps.Clone(declaredRoles)
-			if tc.wantPolicies != nil {
-				tc.wantPolicies(wantPolicies)
-			}
-			if tc.wantRoles != nil {
-				tc.wantRoles(wantRoles)
-			}
+			maps.Copy(wantPolicies, tc.extraPolicies)
+			maps.Copy(wantRoles, tc.extraRoles)
 
 			out, err := f.runSetup(t, recipient)
 
 			require.NoError(t, err, out)
 			calls := f.callsSoFar()
 			assertSetUpWithTheSetupTokenAlone(t, calls)
-			gotPolicies, gotRoles := f.state()
-			assert.Equal(t, wantPolicies, gotPolicies, "the policies OpenBao holds after the setup Job")
-			assert.Equal(t, wantRoles, gotRoles, "the roles OpenBao holds after the setup Job")
+			f.assertHolds(t, wantPolicies, wantRoles)
 			deletes := slices.DeleteFunc(held(calls, "setup"), func(c string) bool { return !strings.HasPrefix(c, http.MethodDelete) })
 			assert.ElementsMatch(t, tc.deleted, deletes, "the policies and roles the setup Job deleted")
 		})
@@ -398,9 +420,7 @@ func TestSetup_OnAStoreAnEarlierReleaseInitialisedWithNeitherTheRoleNorASealedFi
 				assert.True(t, c.method == http.MethodGet || c.path == loginPath, "the setup Job sent %s %s", c.method, c.path)
 			}
 			assert.Equal(t, before, f.head(), "the setup Job committed to the repository")
-			gotPolicies, gotRoles := f.state()
-			assert.Equal(t, policies, gotPolicies, "the policies OpenBao holds")
-			assert.Equal(t, roles, gotRoles, "the roles OpenBao holds")
+			f.assertHolds(t, policies, roles)
 		})
 	}
 }
@@ -449,9 +469,7 @@ func TestSetup_WithTheSealedRootTokenWritesTheRoleReplacesTheRootPartKeepsTheRec
 	assert.False(t, sealed, "the sealed root token is still committed")
 	assertSetUpWithTheSetupTokenAlone(t, slices.DeleteFunc(slices.Clone(calls), func(c call) bool { return c.holder == "root" || c.holder == "fresh" }))
 	policies, roles := declaredState(t)
-	gotPolicies, gotRoles := f.state()
-	assert.Equal(t, policies, gotPolicies, "the policies OpenBao holds after the setup Job")
-	assert.Equal(t, roles, gotRoles, "the roles OpenBao holds after the setup Job")
+	f.assertHolds(t, policies, roles)
 	history := testutil.Git(t, "", "--git-dir", f.repo, "log", "--format=%B", defaultBranch)
 	for _, secret := range []string{fakeRootToken, fresh, fakeSetupToken, fakeRecoveryKey} {
 		assert.NotContains(t, out, secret, "the setup Job or a fake logged a key")
@@ -680,9 +698,7 @@ func TestSetup_ASealedFileTheJobCannotUseFailsNamingItAndWritesNothing(t *testin
 				assert.Equal(t, http.MethodGet, c.method, "the setup Job sent %s %s", c.method, c.path)
 			}
 			assert.Equal(t, before, f.head(), "the setup Job committed to the repository")
-			gotPolicies, gotRoles := f.state()
-			assert.Equal(t, policies, gotPolicies, "the policies OpenBao holds")
-			assert.Equal(t, roles, gotRoles, "the roles OpenBao holds")
+			f.assertHolds(t, policies, roles)
 			assert.Empty(t, f.mintedSoFar(), "the setup Job minted a root token")
 		})
 	}
@@ -706,9 +722,7 @@ func TestSetup_ASealedTokenAnEarlierRunRevokedHasTheSealedFileRemovedAndTheDecla
 	assert.False(t, sealed, "the sealed root token is still committed")
 	file, _ := f.file()
 	assert.Equal(t, earlier, file, "the init file changed")
-	gotPolicies, gotRoles := f.state()
-	assert.Equal(t, policies, gotPolicies, "the policies OpenBao holds after the setup Job")
-	assert.Equal(t, roles, gotRoles, "the roles OpenBao holds after the setup Job")
+	f.assertHolds(t, policies, roles)
 }
 
 func TestDeclared_EachRoleNamesADeclaredPolicyAndNoRetiredNameIsDeclared(t *testing.T) {

@@ -46,7 +46,7 @@ const (
 // call is one request OpenBao received, with which token it carried and what the repository's init file held when it
 // arrived.
 type call struct {
-	method, path, body, log string
+	method, path, query, body, log string
 	// holder names the token the call carried: root, fresh, setup, or empty for none OpenBao issued.
 	holder          string
 	root, committed bool
@@ -93,16 +93,28 @@ type fakes struct {
 	// opened is the root token Sealed Secrets opened into the setup Job's Secret, and declared the declaration the Job
 	// reads in place of the kit's own; each is unset when empty.
 	opened, declared string
-	// stored holds the body last written to each path of an auth method or engine the setup Job enables, and to the
-	// enabling path itself; harbor is the Harbor the setup Job is rendered for.
+	// stored holds the body last written to each enabling path and each path under the login or engine it enables.
 	stored map[string]string
 	harbor *components.HarborInputs
+	// catalog holds each version of the Harbor engine OpenBao's catalog registers, the empty one meaning none.
+	catalog map[string]bool
+}
+
+const engineCatalog = "sys/plugins/catalog/secret/" + components.HarborEngine
+
+// mountedVersion is the plugin_version the Harbor engine's mount was written or last tuned with, empty for none.
+func (f *fakes) mountedVersion() string {
+	var mount struct {
+		PluginVersion string `json:"plugin_version"`
+	}
+	_ = json.Unmarshal([]byte(f.stored["sys/mounts/harbor"]), &mount)
+	return mount.PluginVersion
 }
 
 func newFakes(t *testing.T) *fakes {
 	t.Helper()
 	f := &fakes{t: t, enabled: map[string]bool{}, policies: map[string]string{}, roles: map[string]string{}, tokens: map[string]*fakeToken{},
-		stored:       map[string]string{},
+		stored: map[string]string{}, catalog: map[string]bool{},
 		loginRefusal: http.StatusBadRequest, repo: filepath.Join(t.TempDir(), "shop-cluster.git"), patience: time.Minute}
 	testutil.Git(t, "", "init", "--quiet", "--bare", "--initial-branch="+defaultBranch, f.repo)
 	testutil.Git(t, f.repo, "config", "uploadpack.allowFilter", "true") // as GitHub serves every repository
@@ -155,7 +167,7 @@ func (f *fakes) record(r *http.Request) call {
 	headers := r.Header.Clone()
 	headers.Del("X-Vault-Token")
 	initFile, committed := f.file()
-	c := call{method: r.Method, path: r.URL.Path, body: string(raw), root: r.Header.Get("X-Vault-Token") == fakeRootToken, committed: committed,
+	c := call{method: r.Method, path: r.URL.Path, query: r.URL.RawQuery, body: string(raw), root: r.Header.Get("X-Vault-Token") == fakeRootToken, committed: committed,
 		initFile: initFile, log: fmt.Sprintf("%s %s %v %s", r.Method, r.URL.RequestURI(), headers, raw)}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -233,10 +245,8 @@ func (f *fakes) exists(path string) bool {
 		_, found := f.roles[name]
 		return found
 	}
-	if _, found := f.stored[path]; found || !storedPath(path) {
-		return true
-	}
-	return false
+	_, found := f.stored[path]
+	return found || !storedPath(path)
 }
 
 // storedPath is a path of the GitHub login or the Harbor engine, which the fake keeps in stored.
@@ -244,15 +254,13 @@ func storedPath(path string) bool {
 	return slices.ContainsFunc([]string{"auth/jwt/", "harbor/", "sys/plugins/catalog/"}, func(prefix string) bool { return strings.HasPrefix(path, prefix) })
 }
 
-// serves is whether a path of the GitHub login or the Harbor engine has its auth method or engine enabled, the
-// engine's mount also needing its catalog entry as OpenBao does.
+// serves is whether a login or engine path is enabled, the engine also needing its running version in the catalog.
 func (f *fakes) serves(path string) bool {
 	switch {
 	case strings.HasPrefix(path, "auth/jwt/"):
 		return f.enabled["/v1/sys/auth/jwt"]
 	case strings.HasPrefix(path, "harbor/"):
-		_, registered := f.stored["sys/plugins/catalog/secret/vault-plugin-secrets-harbor"]
-		return f.enabled["/v1/sys/mounts/harbor"] && registered
+		return f.enabled["/v1/sys/mounts/harbor"] && f.catalog[f.mountedVersion()]
 	}
 	return true
 }
@@ -272,7 +280,7 @@ func (f *fakes) listing(path string) string {
 		if !f.enabled["/v1/"+path+"/"+name] {
 			continue
 		}
-		entry := map[string]any{}
+		entry := map[string]any{"plugin_version": ""}
 		_ = json.Unmarshal([]byte(f.stored[path+"/"+name]), &entry)
 		if name == "kubernetes" {
 			entry["accessor"] = fakeAccessor
@@ -308,6 +316,22 @@ func (f *fakes) serveAuthorised(w http.ResponseWriter, c call, token *fakeToken)
 	switch {
 	case c.method == http.MethodGet && (path == "sys/mounts" || path == "sys/auth"):
 		reply(w, http.StatusOK, f.listing(path))
+	case c.method == http.MethodPost && path == "sys/mounts/harbor/tune":
+		f.stored["sys/mounts/harbor"] = fmt.Sprintf(`{"type":%q,%s`, components.HarborEngine, strings.TrimPrefix(c.body, "{"))
+		w.WriteHeader(http.StatusNoContent)
+	case c.method == http.MethodPost && path == "sys/plugins/reload/backend" && (c.body != `{"mounts":["harbor/"]}` || !f.catalog[f.mountedVersion()]):
+		reply(w, http.StatusBadRequest, `{"errors":["cannot reload plugin on \"harbor/\": plugin not found in the catalog"]}`)
+	case c.method == http.MethodPost && path == engineCatalog:
+		var entry struct{ Version string }
+		require.NoError(f.t, json.Unmarshal([]byte(c.body), &entry), "the body of %s %s", c.method, c.path)
+		f.catalog[entry.Version], f.stored[path] = true, c.body
+		w.WriteHeader(http.StatusNoContent)
+	case c.method == http.MethodDelete && path == engineCatalog:
+		delete(f.catalog, strings.TrimPrefix(c.query, "version="))
+		if len(f.catalog) == 0 {
+			delete(f.stored, path)
+		}
+		w.WriteHeader(http.StatusNoContent)
 	case c.method == http.MethodPost && enabling && f.enabled[c.path]:
 		reply(w, http.StatusBadRequest, `{"errors":["path is already in use"]}`)
 	case c.method == http.MethodPost && enabling:
@@ -431,6 +455,14 @@ func (f *fakes) callsSoFar() []call {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.calls)
+}
+
+// assertHolds checks OpenBao holds exactly the policies and roles given.
+func (f *fakes) assertHolds(t *testing.T, policies, roles map[string]string) {
+	t.Helper()
+	gotPolicies, gotRoles := f.state()
+	assert.Equal(t, policies, gotPolicies, "the policies OpenBao holds")
+	assert.Equal(t, roles, gotRoles, "the roles OpenBao holds")
 }
 
 // state is a copy of the policies and roles OpenBao holds.

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -128,9 +129,8 @@ func standInJournal(cursor string, follow bool) string {
 	return command
 }
 
-// awaitStandIn follows the stand-in's log from cursor until it serves, or names the line it stopped on. A follow that
-// ends without either says how ssh ended and what the log holds read once, which tells a stand-in that logged nothing
-// from a follow that delivered nothing.
+// awaitStandIn follows the stand-in's log from cursor until it serves, else names the line it stopped on or how the
+// follow ended and what the log holds read once.
 func awaitStandIn(ctx context.Context, ssh []string, remote, cursor string) error {
 	waitCtx, cancel := context.WithTimeout(ctx, standInStart)
 	defer cancel()
@@ -159,10 +159,16 @@ func awaitStandIn(ctx context.Context, ssh []string, remote, cursor string) erro
 			return fmt.Errorf("the stand-in stopped: %s", line)
 		}
 	}
+	scanErr := lines.Err()
+	if scanErr != nil {
+		_ = follow.Process.Kill()
+	}
 	ended := follow.Wait()
 	var how string
 	switch {
-	case waitCtx.Err() != nil:
+	case scanErr != nil:
+		how = fmt.Sprintf("reading the followed log failed: %v", scanErr)
+	case errors.Is(waitCtx.Err(), context.DeadlineExceeded):
 		how = fmt.Sprintf("its log, followed for %s, showed no line saying it serves", standInStart)
 	case ended != nil:
 		how = fmt.Sprintf("following its log ended before it served, ssh exiting with %v: %s", ended, bytes.TrimSpace(followErr.Bytes()))

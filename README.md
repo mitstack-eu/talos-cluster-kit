@@ -3807,14 +3807,17 @@ by digest, which every gateway mirrors, in three copies:
 | `mitstack-telemetry-cluster` | A Deployment of one replica on a control-plane node, since a second would send each event twice | The API server's events, the cluster's metrics, among them each node's `Ready` condition, and what it [scrapes from Argo CD and OpenBao](#what-the-cluster-copy-scrapes) |
 | `mitstack-telemetry-host` | A DaemonSet on every node's own network, the control plane included, with no service-account token | The lines of each Talos service, such as etcd, machined, the kubelet, apid, containerd and trustd, and the kernel's lines as the service `kernel`, all on `127.0.0.1:5170` |
 
-Talos writes each line in plain text to the node's loopback, which only a pod
+Talos writes each line as unencrypted JSON to the node's loopback, which only a pod
 on the node's own network reaches. The host copy therefore runs there, and the
 lines never cross a network unencrypted. It is a copy of its own, apart from
 the node copy, so the node copy keeps listening in its pod's network for what
 the pods push. The host copy takes each line's message as the record's body,
 its time and level as the record's, and every other field Talos wrote, such as
-etcd's `caller` or the kernel's `facility`, as the record's attributes. It
-tags the record with `service.name`, the Talos service or `kernel`, and
+etcd's `caller`, as the record's attributes. A kernel line comes with no other
+field, and its body starts with the line's facility, level and kernel time, as
+in `kern: info: [<time>]: <text>`. A line the kernel adds below a message,
+such as `SUBSYSTEM=acpi`, comes as a record of its own. The host copy tags the
+record with `service.name`, the Talos service or `kernel`, and
 `k8s.node.name`. Each record then passes the same masking and subscription tag
 as a container's line, and leaves through the same logs exporter.
 
@@ -9030,11 +9033,15 @@ they run, and reads the lines back from the host copy's own output. It needs no
 telemetry backend. Run it before a kit release that changes the log destination
 or the host copy. The servers cost a few cents an hour.
 
-Work in the shell, and with the tools, that
+Work from the kit's root, in the shell and with the tools that
 [How you prove a component's rights on a real cluster](#how-you-prove-a-components-rights-on-a-real-cluster)
 sets out, plus `python3` with PyYAML. Set `component` to `logs` and run the block
-at the top of that section. Then run its step 1 up to the line that deletes the
-builder, so `$image` holds the Talos snapshot and `$dir` the run's directory.
+at the top of that section. Then run the first three blocks of its step 1: the
+one that makes the builder, the one that waits for `builder off`, and the one
+that takes the snapshot and deletes the builder. `$image` then holds the Talos
+snapshot and `$dir` the run's directory. Skip the rest of that step, whose
+firewall, address and patches are for one server with Cilium. This run makes
+its own below and keeps Talos's default network.
 
 1. Set `me` to your own IPv4 address with `/32` behind it. These make the two
    primary IPs and a firewall that takes Talos's and Kubernetes's ports from your
@@ -9068,8 +9075,11 @@ builder, so `$image` holds the Talos snapshot and `$dir` the run's directory.
 3. This puts the host copy on the cluster as the kit renders it, from the golden
    file the components tests hold your checkout's render to, with one change.
    Its exporter becomes `debug`, which prints each record it receives, with the
-   record's tags, to the pod's own log. The token Secret holds a placeholder,
-   since no record leaves the cluster:
+   record's tags, to the pod's own log. The script reads the golden file by its
+   path in the checkout, so run it from the kit's root. The pod mounts the token
+   Secret and its token reader opens the file at start, so the Secret must
+   exist. A placeholder is enough, because the `debug` exporter sends no record
+   anywhere and never uses the token:
 
    ```bash
    python3 -c '
@@ -9118,7 +9128,8 @@ builder, so `$image` holds the Talos snapshot and `$dir` the run's directory.
    node, and kubelet, machined and kernel show on both. The second prints each
    probe line with its node, service and subscription. Each probe comes once,
    from its own node, tagged with the service `kernel`, and its password shows as
-   `****`:
+   `****`. The subscription is `sub_0123456789ab`, the test subscription the
+   golden file renders, since this run binds the cluster to no real one:
 
    ```bash
    for pod in $(kubectl -n kube-system get pods -l app.kubernetes.io/name=mitstack-telemetry-host -o name); do

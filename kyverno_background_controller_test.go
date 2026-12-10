@@ -120,7 +120,7 @@ func TestCI_ReleasePushesTheKyvernoBackgroundControllerImageOnlyWhileItsTagIsMis
 	assert.Less(t, strings.Index(steps[push].Run, kyvernoBuild), strings.Index(steps[push].Run, "docker push"), "the scan runs before any push")
 	assert.Less(t, strings.Index(steps[push].Run, "docker push"), strings.Index(steps[push].Run, `cosign sign --yes "$ref"`), "the pushed digest is signed")
 	assert.Equal(t, "${{ steps.kyverno-push.outputs.ref || steps.kyverno-image.outputs.ref }}", steps[pull].Env["KYVERNO_REF"], "the pull reads the digest pushed now or found published")
-	assert.Contains(t, steps[pull].Run, `for ref in "$TOOLS_REF" "$RUNNER_REF" "$KYVERNO_REF"; do`, "the image verifies and pulls beside the tools and runner images")
+	assert.Contains(t, steps[pull].Run, `for ref in "$TOOLS_REF" "$RUNNER_REF" "$KYVERNO_REF" "$AUTOSCALER_REF"; do`, "the image verifies and pulls beside the kit's other images")
 	assert.Contains(t, steps[pull].Run, identity)
 	assert.Contains(t, steps[pull].Run, `if docker image inspect "${ref%@*}" > /dev/null 2>&1; then`, "an image this run did not push has no local copy to remove")
 	assert.NotContains(t, steps[pull].Run, "docker login", "the pull runs with no login")

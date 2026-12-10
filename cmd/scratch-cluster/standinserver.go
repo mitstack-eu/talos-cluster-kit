@@ -122,11 +122,7 @@ func ensureStandIn(ctx context.Context, in inputs) (string, error) {
 // certificateCacheDir keeps host's certificate outside every label's state, so a teardown leaves it for the next
 // server Hetzner gives that address, since Let's Encrypt issues five certificates for one address a week.
 func certificateCacheDir(host string) string {
-	base, err := os.UserCacheDir()
-	if err != nil {
-		base = os.TempDir()
-	}
-	return filepath.Join(base, "scratch-cluster-certificates", host)
+	return filepath.Join(cacheBase(), "scratch-cluster-certificates", host)
 }
 
 // seedCertificate copies the certificate cached in cache onto the stand-in while it lasts past certificateMargin, and

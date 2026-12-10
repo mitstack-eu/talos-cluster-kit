@@ -49,6 +49,10 @@ func (k *Cluster) PlanReplacements(ctx context.Context, d contract.Desired) ([]s
 		if _, err := k.readPool(d); err != nil {
 			return nil, err
 		}
+	} else if d.Params[ParamRobotServer] != "" {
+		if _, err := k.robotLogin(d); err != nil {
+			return nil, err
+		}
 	}
 	locs, keys := namedNodes(d.Replace), namedWorkers(d.Replace)
 	_, err = requestedServerTypes(d)

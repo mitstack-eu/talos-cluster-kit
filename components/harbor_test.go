@@ -482,6 +482,8 @@ type fakeHarbor struct {
 	refuseRobots bool
 	revoked      bool
 	openBaoCalls int
+	// updated names each project an update request wrote, in order.
+	updated []string
 }
 
 func newFakeHarbor() *fakeHarbor {
@@ -553,6 +555,7 @@ func (h *fakeHarbor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Harbor keeps each metadata key an update leaves out.
 		var p struct{ Metadata map[string]string }
 		_ = json.Unmarshal(body, &p)
+		h.updated = append(h.updated, h.project(r).name)
 		if public, ok := p.Metadata["public"]; ok {
 			h.project(r).public = public == "true"
 		}
@@ -1153,6 +1156,17 @@ func TestHarbor_TheEngineAccountJobHasEachListedProjectScanEachImagePushedToIt(t
 		assert.False(t, p.public, "project %s is private", p.name)
 	}
 	assert.Equal(t, map[string]bool{"shop": true, "tools": true, "unlisted": false}, scanning, "whether each project scans on push")
+}
+
+// A listed project that already scans each image pushed to it gets no update, so an hourly run writes nothing to it.
+func TestHarbor_TheEngineAccountJobLeavesAListedProjectAlreadyScanningOnPushUnwritten(t *testing.T) {
+	harbor := newFakeHarbor()
+	harbor.projects[1], harbor.projects[2] = &harborProject{name: "shop", autoScan: true}, &harborProject{name: "tools"}
+
+	run := runHarborJob(t, components.HarborEngineJob, harbor, harborRobot{})
+
+	require.NoError(t, run.err, run.out)
+	assert.Equal(t, []string{"tools"}, harbor.updated, "the projects the run updated")
 }
 
 func TestHarbor_TheEngineAccountJobKeepsACurrentAccountReplacesAStaleOneAndDeletesANewOneOpenBaoRefuses(t *testing.T) {

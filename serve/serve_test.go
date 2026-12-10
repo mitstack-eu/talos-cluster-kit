@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"net/netip"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -83,46 +82,29 @@ func TestUserData_RefusesUserDataOverHetznersLimit(t *testing.T) {
 func TestProgram_ServesTheFileOnceToItsClientOverTLS13AndRemovesTheFileAndTheKey(t *testing.T) {
 	key, err := serve.NewKey("a serving server", time.Now())
 	require.NoError(t, err)
-	dir := t.TempDir()
-	paths := map[string]string{"cert": filepath.Join(dir, "tls.crt"), "key": filepath.Join(dir, "tls.key"), "file": filepath.Join(dir, "hosting.yaml"), "program": filepath.Join(dir, "serve.py")}
-	for name, content := range map[string]string{"cert": key.CertPEM, "key": key.KeyPEM, "file": "the hosting set", "program": serve.Program} {
-		require.NoError(t, os.WriteFile(paths[name], []byte(content), 0o600))
-	}
+	served := testutil.ServeDir(t, key, "hosting.yaml", "the hosting set")
 	port := testutil.FreePort(t)
-	server := exec.Command("python3", "-I", paths["program"], "127.0.0.1", strconv.Itoa(port), paths["cert"], paths["key"], paths["file"])
-	output := &strings.Builder{}
-	server.Stdout, server.Stderr = output, output
-	require.NoError(t, server.Start())
-	exited := make(chan error, 1)
-	go func() { exited <- server.Wait() }()
-	t.Cleanup(func() { _ = server.Process.Kill() })
+	require.NoError(t, served.Start(port))
 	url := "https://127.0.0.1:" + strconv.Itoa(port) + "/hosting.yaml"
 
 	first := fetch(t, url, key.Pin)
 	select {
-	case err := <-exited:
-		require.NoError(t, err, output.String())
+	case err := <-served.Exited:
+		require.NoError(t, err, served.Output.String())
 	case <-time.After(10 * time.Second):
-		t.Fatalf("the serving program still runs after serving once:\n%s", output.String())
+		t.Fatalf("the serving program still runs after serving once:\n%s", served.Output.String())
 	}
 
 	assert.Equal(t, "the hosting set", first)
-	assert.NoFileExists(t, paths["file"], "the file outlives its one fetch")
-	assert.NoFileExists(t, paths["key"], "the TLS key outlives the program's start")
+	assert.NoFileExists(t, filepath.Join(served.Dir, "hosting.yaml"), "the file outlives its one fetch")
+	assert.NoFileExists(t, filepath.Join(served.Dir, "tls.key"), "the TLS key outlives the program's start")
 }
 
 func TestProgram_AnswersNotFoundForAnyOtherPathAndKeepsServing(t *testing.T) {
 	key, err := serve.NewKey("a serving server", time.Now())
 	require.NoError(t, err)
-	dir := t.TempDir()
-	for name, content := range map[string]string{"tls.crt": key.CertPEM, "tls.key": key.KeyPEM, "hosting.yaml": "the hosting set", "serve.py": serve.Program} {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600))
-	}
 	port := testutil.FreePort(t)
-	server := exec.Command("python3", "-I", filepath.Join(dir, "serve.py"), "127.0.0.1", strconv.Itoa(port),
-		filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key"), filepath.Join(dir, "hosting.yaml"))
-	require.NoError(t, server.Start())
-	t.Cleanup(func() { _ = server.Process.Kill(); _ = server.Wait() })
+	require.NoError(t, testutil.ServeDir(t, key, "hosting.yaml", "the hosting set").Start(port))
 	base := "https://127.0.0.1:" + strconv.Itoa(port)
 
 	status := curlStatus(t, base+"/image.raw", key.Pin)

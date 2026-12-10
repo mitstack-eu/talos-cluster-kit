@@ -15,6 +15,7 @@ import (
 	"maps"
 	"mime"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/mail"
@@ -67,6 +68,9 @@ const (
 	TalosSecretsFile    = robotcluster.TalosSecretsFile
 	TalosSecretsMessage = "-----BEGIN PGP MESSAGE-----\n\ntalos secrets\n-----END PGP MESSAGE-----\n"
 )
+
+// WorkerCardDefault is the card the dedicated server's rescue system reads unless a test sets Env.WorkerCard.
+const WorkerCardDefault = "02:00:5e:10:00:01"
 
 // Start is the fake clock's time when a test begins.
 var Start = time.Date(2026, 11, 18, 9, 0, 0, 0, time.UTC)
@@ -135,13 +139,20 @@ type Env struct {
 	// HetznerToken is the token the request's Hetzner connection carries.
 	HetznerToken string
 	// SealingKeyPEM and SealingCertPEM are the pair the cluster's own Sealed Secrets controller makes, whose
-	// certificate each report of a cluster whose autoscaler is on carries, unless NoSealingCert leaves it out.
+	// certificate each report of a cluster whose autoscaler is on, or whose node report asks for it, carries, unless
+	// NoSealingCert leaves it out.
 	SealingKeyPEM, SealingCertPEM []byte
 	NoSealingCert                 bool
+	// WorkerCard is the card the dedicated server's rescue system reads, WorkerCardDefault while empty.
+	WorkerCard string
+	// WorkerReadFails is why the hardware read of the dedicated server fails, which none does while empty.
+	WorkerReadFails string
 
 	mu       sync.Mutex
 	queued   []func()
 	installs int
+	reads    int
+	written  bool
 	// validates counts the validates Validate sent, so each carries its own idempotency key.
 	validates int
 	events    []string
@@ -168,7 +179,8 @@ func WithParams(params map[string]string) Option {
 	return func(e *Env) { maps.Copy(e.Params, params) }
 }
 
-// WithOperator builds from an operator's own Config, its clients faked and its InstallWorker kept; it replaces earlier options.
+// WithOperator builds from an operator's own Config, its clients faked and its ReadWorker and InstallWorker kept; it
+// replaces earlier options.
 func WithOperator(cfg robotcluster.Config) Option {
 	return func(e *Env) { e.Config = e.faked(cfg) }
 }
@@ -188,7 +200,7 @@ func New(t *testing.T, sub string, opts ...Option) *Env {
 	if os.Getenv(robotcluster.EgressEnv) != Egress {
 		t.Setenv(robotcluster.EgressEnv, Egress)
 	}
-	e.Config = e.faked(robotcluster.Config{Block: Block, Boundary: "test-boundary", InstallWorker: e.install, DeclaredSize: 3})
+	e.Config = e.faked(robotcluster.Config{Block: Block, Boundary: "test-boundary", ReadWorker: e.read, InstallWorker: e.install, DeclaredSize: 3})
 	for _, opt := range opts {
 		opt(e)
 	}
@@ -206,7 +218,6 @@ func (e *Env) faked(cfg robotcluster.Config) robotcluster.Config {
 	cfg.NodeReports = e.nodeReports
 	cfg.EnrolledAt = e.enrolledAt
 	cfg.StartJob = func(run func()) { with(&e.mu, func() { e.queued = append(e.queued, run) }) }
-	cfg.ImageServerPoll = func() time.Duration { return time.Millisecond }
 	cfg.MintSecrets = testutil.SharedSecrets
 	cfg.EmitProgress = func(_ context.Context, detail string) error {
 		with(&e.mu, func() { e.events = append(e.events, detail) })
@@ -343,28 +354,58 @@ func (e *Env) gatewayHolds() bool {
 	return err == nil && len(gw) == 1 && len(networks) == 1 && gw[0].PrivateIPs[networks[0].ID] == controlplane.GatewayAddress
 }
 
-func (e *Env) install(ctx context.Context, in robotcluster.WorkerInstall) error {
-	with(&e.mu, func() { e.installs++ })
+// prepare adopts the dedicated server, couples it to its vSwitch and writes its firewall, as each Robot install does
+// before the rescue system boots.
+func (e *Env) prepare(ctx context.Context, in robotcluster.WorkerInstall) (robot.Server, robot.VSwitch, error) {
 	w := in.Worker
 	server, err := in.Robot.Adopt(ctx, w.Server, w.Name)
 	if err != nil {
-		return err
+		return robot.Server{}, robot.VSwitch{}, err
 	}
-	with(&e.mu, func() { e.workerZone = server.Location() })
-	if _, err := in.Robot.Couple(ctx, w.VSwitch, w.Server); err != nil {
-		return err
+	vswitch, err := in.Robot.Couple(ctx, w.VSwitch, w.Server)
+	if err != nil {
+		return robot.Server{}, robot.VSwitch{}, err
 	}
-	if err := in.Robot.WriteFirewall(ctx, w.Server, robotcluster.WorkerFirewall(in.Cluster.Network, w)); err != nil {
-		return err
+	return server, vswitch, in.Robot.WriteFirewall(ctx, w.Server, robotcluster.WorkerFirewall(in.Network, w))
+}
+
+func (e *Env) card() string { return cmp.Or(e.WorkerCard, WorkerCardDefault) }
+
+func (e *Env) read(ctx context.Context, in robotcluster.WorkerInstall) (robot.Reading, error) {
+	with(&e.mu, func() { e.reads++ })
+	server, vswitch, err := e.prepare(ctx, in)
+	if err != nil {
+		return robot.Reading{}, err
 	}
-	id, err := in.Cloud.CreateServer(ctx, robot.ShortLivedServer{Name: w.Name + "-image", Location: server.Location(), Image: "ubuntu-24.04"})
+	if e.WorkerReadFails != "" {
+		return robot.Reading{}, errors.New(e.WorkerReadFails)
+	}
+	mac, err := net.ParseMAC(e.card())
+	if err != nil {
+		return robot.Reading{}, err
+	}
+	return robot.Reading{Hardware: robot.Hardware{EFI: true, MAC: mac, Disk: "S000TESTDISK1"}, VLAN: vswitch.VLAN, Location: server.Location()}, nil
+}
+
+// install writes the worker from the image server that stands, which it deletes, and refuses a card other than the
+// one the image server's configuration names, as the Robot install does.
+func (e *Env) install(ctx context.Context, in robotcluster.WorkerInstall) error {
+	with(&e.mu, func() { e.installs++ })
+	server, _, err := e.prepare(ctx, in)
 	if err != nil {
 		return err
 	}
-	if _, err := in.Cloud.ServerAddress(ctx, id); err != nil {
+	if _, err := in.Cloud.ServerAddress(ctx, in.ImageServer); err != nil {
 		return err
 	}
-	return in.Cloud.DeleteServer(ctx, id)
+	if in.MAC.String() != e.card() {
+		return errors.Join(fmt.Errorf("the server's card reads %s now and %s when the image was built for it", e.card(), in.MAC), in.Cloud.DeleteServer(ctx, in.ImageServer))
+	}
+	if err := in.Cloud.DeleteServer(ctx, in.ImageServer); err != nil {
+		return err
+	}
+	with(&e.mu, func() { e.workerZone, e.written = server.Location(), true })
+	return nil
 }
 
 // Installed counts the installs of the dedicated server.
@@ -372,6 +413,20 @@ func (e *Env) Installed() int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.installs
+}
+
+// Reads counts the hardware reads of the dedicated server.
+func (e *Env) Reads() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.reads
+}
+
+// workerWritten is whether an install wrote the dedicated server's worker, which then runs as a node.
+func (e *Env) workerWritten() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.written
 }
 
 func (e *Env) syncArgo() {
@@ -431,7 +486,8 @@ func (e *Env) syncArgo() {
 func (e *Env) runWorkerImageJobs(files map[string][]byte) {
 	held := map[string]bool{}
 	for path, content := range files {
-		if !workerimage.IsPath(path) || content == nil {
+		dedicated := workerimage.IsDedicatedPath(path)
+		if !workerimage.IsPath(path) && !dedicated || content == nil {
 			continue
 		}
 		docs := testutil.Documents(e.T, content)
@@ -445,6 +501,14 @@ func (e *Env) runWorkerImageJobs(files map[string][]byte) {
 		}
 		pod := testutil.Field(e.T, testutil.Kind(docs, "Job")[0], "spec", "template", "spec").(map[string]any)
 		render, create := containerEnv(pod, "initContainers"), containerEnv(pod, "containers")
+		if dedicated {
+			userData, pin, err := workerimage.RenderDedicated(e.controlPlaneConfiguration(), render["RELEASE"], render["PROFILE"], render["BOX"], e.Now)
+			require.NoError(e.T, err, "the image server Job's render")
+			_, err = workerimage.CreateImageServer(context.Background(), e.Cloud, create["ORDER"], userData, pin)
+			require.NoError(e.T, err, "the image server Job's create")
+			held[name] = true
+			continue
+		}
 		userData, err := workerimage.Render(e.controlPlaneConfiguration(), render["RELEASE"], render["PROFILE"])
 		require.NoError(e.T, err, "the worker image Job's render")
 		_, err = workerimage.Create(context.Background(), e.Cloud, create["ORDER"], userData)
@@ -506,7 +570,7 @@ func (e *Env) zones() map[string][]string {
 			zones[s.Location] = append(zones[s.Location], s.Name)
 		}
 	}
-	if e.Installed() > 0 {
+	if e.workerWritten() {
 		zones[e.workerZone] = append(zones[e.workerZone], e.Plane().Name("worker"))
 	}
 	return zones
@@ -652,7 +716,7 @@ func (e *Env) Report() map[string]any {
 			add(s.Name, s.Location, s.Status == controlplane.ServerRunning)
 		}
 	}
-	if e.Installed() > 0 {
+	if e.workerWritten() {
 		add(e.Plane().Name("worker"), e.workerZone, true)
 	}
 	network := e.Cloud.OnlyNetwork(e.T, e.Plane().Selector())
@@ -676,7 +740,7 @@ func (e *Env) Report() map[string]any {
 	if e.Images != nil {
 		report["images"] = e.Images
 	}
-	if e.Config.Autoscaler && !e.NoSealingCert {
+	if (e.Config.Autoscaler || e.readsSealingCertificate()) && !e.NoSealingCert {
 		report["sealingCertificate"] = string(e.SealingCertPEM)
 	}
 	pods := e.WaitingPods
@@ -704,6 +768,16 @@ func (e *Env) Report() map[string]any {
 		report["pods"] = pods
 	}
 	return report
+}
+
+// readsSealingCertificate is whether Argo CD holds a node report that asks for the Sealed Secrets certificate.
+func (e *Env) readsSealingCertificate() bool {
+	for _, content := range e.GitHub.RepoFiles(e.Repo()) {
+		if strings.Contains(content, "READ_SEALING_CERTIFICATE") {
+			return true
+		}
+	}
+	return false
 }
 
 // isWorkerImageJob is whether Argo CD holds the worker image Job called name.

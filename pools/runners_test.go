@@ -84,3 +84,19 @@ func TestRunnerRoom_IsADedicatedNodesAloneWithNoCloudPool(t *testing.T) {
 	assert.Zero(t, room.CloudPoolMax, "the Cloud pool's maximum of a cluster without one")
 	assert.Equal(t, []string{"robot-3041839"}, roomNames(room.DedicatedNodes))
 }
+
+func TestRunnerRoom_CountsADedicatedServerByTheNodeNameItsEntryGivesBesideTheCloudPool(t *testing.T) {
+	s := newSite(t)
+	pool := pools.Pools{
+		Dedicated: []pools.Dedicated{{ServerNumber: 1000001, Node: "shop-worker"}},
+		Cloud:     pools.CloudPool{ServerTypes: []string{"cx33"}, Locations: []string{"fsn1"}, Max: 4},
+	}
+	read := reported(t, offering("shop-worker", "23950m", "60Gi"), offering("robot-1000001", "1950m", "3Gi"))
+
+	room, err := pools.RunnerRoom(context.Background(), s.plane, pool, nil, &read)
+
+	require.NoError(t, err)
+	require.Equal(t, []string{"shop-worker"}, roomNames(room.DedicatedNodes), "the node the entry names, not the one its server number would")
+	assert.Equal(t, int64(23), room.DedicatedNodes[0].WholeCores)
+	assert.Equal(t, []string{"cx33"}, roomNames(room.CloudPoolTypes), "the Cloud pool beside it")
+}

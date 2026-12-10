@@ -49,7 +49,7 @@ func TestObserve_OfAClusterThatHostsThePlatformNamesWhyTheReleaseDoesNotReadBack
 var talosSecretsGap = "holds no " + robotclustertest.TalosSecretsFile + " yet"
 
 // waitingOnTheTalosSecretsFile subscribes a cluster that hosts the platform whose CronJobs commit no Talos secrets file,
-// until its observe names the missing file.
+// until its observe names the missing file and leaves the subscribe no step.
 func waitingOnTheTalosSecretsFile(t *testing.T) (*robotclustertest.Env, contract.Observation) {
 	t.Helper()
 	_, recipient := testutil.Recipient(t)
@@ -64,10 +64,11 @@ func waitingOnTheTalosSecretsFile(t *testing.T) (*robotclustertest.Env, contract
 		_ = e.Ensure()
 		e.Now = e.Now.Add(time.Minute)
 		e.Progress()
-		if waiting = e.Observe(); strings.Contains(waiting.StatusDetail, talosSecretsGap) {
+		if waiting = e.Observe(); strings.Contains(waiting.StatusDetail, talosSecretsGap) && !waiting.Redrive {
 			break
 		}
 	}
 	require.Contains(t, waiting.StatusDetail, talosSecretsGap, "the observe never named the missing file")
+	require.False(t, waiting.Redrive, "the observe still names a step the subscribe has left: %s", waiting.StatusDetail)
 	return e, waiting
 }

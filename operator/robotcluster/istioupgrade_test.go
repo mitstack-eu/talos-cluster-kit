@@ -383,11 +383,17 @@ func TestEnsure_CommitsEveryComponentOfAFirstBuildIstioIncludedInOneCommit(t *te
 			carrying = append(carrying, commit)
 		}
 	}
-	require.Len(t, carrying, 1, "the first build commits istiod once")
+	require.NotEmpty(t, carrying, "the first build commits istiod")
 	for _, name := range components.IstioRunners {
 		assert.Contains(t, carrying[0], rollout.ComponentFile(name), "the first build's one commit carries %s beside istiod", name)
 	}
 	assert.Contains(t, carrying[0], rollout.ComponentFile("cilium"), "the first build's one commit carries the other components beside Istio")
+	for _, later := range carrying[1:] {
+		for _, name := range components.IstioRunners[1:] {
+			assert.NotContains(t, later, rollout.ComponentFile(name),
+				"istiod leaves the control plane once the dedicated server's worker is written, which moves no Istio node agent")
+		}
+	}
 }
 
 // newestCreated is when the cluster's newest server was created.

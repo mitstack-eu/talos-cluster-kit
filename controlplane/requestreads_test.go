@@ -87,6 +87,12 @@ var everyWrite = []struct {
 	{"AttachServerToNetwork", func(ctx context.Context, api controlplane.API, s seeded) error {
 		return api.AttachServerToNetwork(ctx, s.server, s.network, "")
 	}},
+	{"DetachServerFromNetwork", func(ctx context.Context, api controlplane.API, s seeded) error {
+		return api.DetachServerFromNetwork(ctx, s.server, s.network)
+	}},
+	{"SetAliasIPs", func(ctx context.Context, api controlplane.API, s seeded) error {
+		return api.SetAliasIPs(ctx, s.server, s.network, []string{controlplane.GatewayStandbys[0]})
+	}},
 	{"PowerOnServer", func(ctx context.Context, api controlplane.API, s seeded) error {
 		return api.PowerOnServer(ctx, s.server)
 	}},
@@ -241,6 +247,12 @@ func (refusesEveryWrite) CreateServers(context.Context, ...controlplane.ServerSp
 	return nil, errRefused
 }
 func (refusesEveryWrite) AttachServerToNetwork(context.Context, int64, int64, string) error {
+	return errRefused
+}
+func (refusesEveryWrite) DetachServerFromNetwork(context.Context, int64, int64) error {
+	return errRefused
+}
+func (refusesEveryWrite) SetAliasIPs(context.Context, int64, int64, []string) error {
 	return errRefused
 }
 func (refusesEveryWrite) PowerOnServer(context.Context, int64) error  { return errRefused }

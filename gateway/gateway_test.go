@@ -191,12 +191,49 @@ func TestRender_RefusesInputsItCannotServe(t *testing.T) {
 		"the list does not mirror the tools image":               func(in *gateway.Inputs) { in.Tools.Digest = "sha256:" + strings.Repeat("f", 64) },
 		"egress port 0 is outside 1 to 65535":                    func(in *gateway.Inputs) { in.EgressPorts = []int{80, 0} },
 		"egress port 70000 is outside 1 to 65535":                func(in *gateway.Inputs) { in.EgressPorts = []int{70000, 443} },
+		"standby address 192.168.0.240 is not inside network":    func(in *gateway.Inputs) { in.Standby = netip.MustParseAddr("192.168.0.240") },
+		"standby address 10.0.0.2 is the gateway's own address":  func(in *gateway.Inputs) { in.Standby = in.Address },
 	} {
 		in := valid
 		change(&in)
 		_, err := gateway.Render(in)
 		assert.ErrorContains(t, err, want)
 	}
+}
+
+func standbyInputs(t *testing.T) gateway.Inputs {
+	in := inputs(t)
+	in.Standby = netip.MustParseAddr("10.0.0.240")
+	return in
+}
+
+func TestRender_AGatewayAtAStandbyAddressHoldsTheRoutedAddressOnTheInterfaceHetznerGaveTheStandbyOnBeforeCaddyStarts(t *testing.T) {
+	held := writtenFileOf(t, standbyInputs(t), "/etc/systemd/system/mitstack-gateway-address.service")
+	tools := testutil.NewTools(t, map[string]string{"ip": `[ "$*" != "-4 -o addr show to 10.0.0.240/32" ] ||
+  echo '3: enp7s0    inet 10.0.0.240/32 brd 10.0.0.240 scope global dynamic enp7s0\       valid_lft 86393sec'`})
+	command := strings.Trim(strings.TrimPrefix(execStart(t, held), "/bin/sh -c "), "'\n")
+
+	cmd := exec.Command("sh", "-c", strings.ReplaceAll(command, "$$", "$"))
+	cmd.Env = []string{"PATH=" + tools.Dir + ":" + os.Getenv("PATH")}
+	out, err := cmd.CombinedOutput()
+
+	require.NoError(t, err, string(out))
+	assert.Equal(t, []string{"ip -4 -o addr show to 10.0.0.240/32", "ip addr replace 10.0.0.2/32 dev enp7s0"}, tools.Calls(t))
+	assert.Contains(t, held, "Before=mitstack-caddy.service", "the unit runs before the TLS server binds the address")
+	rendered, err := gateway.Render(standbyInputs(t))
+	require.NoError(t, err)
+	assert.Contains(t, string(rendered), "mitstack-gateway-address, ", "the cloud-config enables the unit, so it runs on every boot")
+	unset, err := gateway.Render(inputs(t))
+	require.NoError(t, err)
+	assert.NotContains(t, string(unset), "mitstack-gateway-address", "a gateway at the routed address itself")
+}
+
+func TestRender_AGatewayAtAStandbyAddressServesTheMirrorAtTheRoutedAddressAndTheStandbyAlike(t *testing.T) {
+	in := standbyInputs(t)
+
+	assert.Contains(t, writtenFileOf(t, in, "/etc/mitstack-gateway/Caddyfile"), "bind 10.0.0.2 10.0.0.240\n", "the TLS server's addresses")
+	assert.Contains(t, writtenFileOf(t, in, "/etc/nftables.conf"), "ip daddr { 10.0.0.2, 10.0.0.240 } tcp dport 443 accept",
+		"the firewall's rule for the mirror")
 }
 
 func TestRender_LeavesTheFirewallToNftablesAndRunsEveryContainerOnTheHostNetwork(t *testing.T) {

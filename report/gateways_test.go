@@ -196,6 +196,50 @@ func TestReport_ReadsEveryGatewayFailedWithTheReasonWhenTheOutsideProbesResultCa
 	}
 }
 
+func TestOutsideProbe_ReadsAStandbyEntryAtItsOwnAddressUnderTheGatewayAddressItsCertificateNamesAndTheReportNamesItThere(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.2:0")
+	require.NoError(t, err)
+	standby := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "127.0.0.1", strings.Split(r.Host, ":")[0], "the host the probe asked the standby for")
+	}))
+	require.NoError(t, standby.Listener.Close())
+	standby.Listener = listener
+	standby.StartTLS()
+	t.Cleanup(standby.Close)
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	require.NoError(t, err)
+	entry := "127.0.0.2@127.0.0.1:" + port
+
+	probed := probeGateways(t, entry, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: standby.Certificate().Raw}))
+	_, posted, out, err := runReport(t, configMap("cat "+probed), "GATEWAYS="+entry)
+
+	require.NoError(t, err, out)
+	assert.Equal(t, map[string][]any{"127.0.0.2": {true, "served", "", "2026-10-23T15:45:00Z"}}, connections(posted.body["gateways"]))
+}
+
+func TestManifests_LetTheOutsideProbeReachEachStandbyAddressOn443AndNameItBesideTheGatewayAddress(t *testing.T) {
+	ca, err := gateway.NewCA(time.Now(), time.Hour, []netip.Addr{netip.MustParseAddr("10.0.0.2")})
+	require.NoError(t, err)
+	in := inputs(reportURL)
+	in.Gateways, in.GatewayCA = []netip.Addr{netip.MustParseAddr("10.0.0.2")}, ca.Cert
+	in.Standbys = []report.Standby{
+		{At: netip.MustParseAddr("10.0.0.240"), Of: netip.MustParseAddr("10.0.0.2")},
+		{At: netip.MustParseAddr("10.0.0.241"), Of: netip.MustParseAddr("10.0.0.2")},
+	}
+
+	rendered, err := report.Manifests(in)
+
+	require.NoError(t, err)
+	job, labels, container := cronJob(t, rendered, "mitstack-mesh-probe")
+	assert.Equal(t, "10.0.0.2 10.0.0.240@10.0.0.2 10.0.0.241@10.0.0.2", testutil.ContainerEnv(t, container)["GATEWAYS"])
+	namespace := testutil.Field(t, job, "metadata", "namespace").(string)
+	policy := testutil.Kind(testutil.Documents(t, rendered), "CiliumClusterwideNetworkPolicy")[0]
+	grants := testutil.Grants(t, policy, map[string]testutil.CiliumEndpoint{"probe": testutil.Endpoint(namespace, nil, labels)}, "probe")
+	cidrs := slices.DeleteFunc(grants, func(g string) bool { return !strings.Contains(g, "CIDR") })
+	assert.Equal(t, []string{"egress to CIDR 10.0.0.2/32 on 443/TCP", "egress to CIDR 10.0.0.240/32 on 443/TCP", "egress to CIDR 10.0.0.241/32 on 443/TCP"},
+		cidrs, "the outside probe reaches no address but the gateway's and the standbys'")
+}
+
 func TestReport_NamesNoGatewayWhenTheClusterHasNone(t *testing.T) {
 	_, posted, out, err := runReport(t, nil, "GATEWAYS=")
 	require.NoError(t, err, out)

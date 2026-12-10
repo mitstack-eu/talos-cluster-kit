@@ -732,3 +732,218 @@ spec:
                 secretName: {{ .PullSecret }}
                 defaultMode: 0440
                 optional: true
+{{- if .Pushing }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .PublicName }}
+  namespace: {{ .OpenBaoNamespace }}
+  annotations:
+    traefik.ingress.kubernetes.io/service.serversscheme: https
+    traefik.ingress.kubernetes.io/service.serverstransport: {{ .OpenBaoNamespace }}-{{ .PublicName }}@kubernetescrd
+spec:
+  selector:
+{{- range $key, $value := .ActiveSelector }}
+    {{ $key }}: {{ printf "%q" $value }}
+{{- end }}
+  ports:
+    - name: https
+      port: 8200
+      targetPort: 8200
+---
+apiVersion: traefik.io/v1alpha1
+kind: ServersTransport
+metadata:
+  name: {{ .PublicName }}
+  namespace: {{ .OpenBaoNamespace }}
+spec:
+  serverName: {{ .ActiveHost }}
+  rootCAs:
+    - configMap: openbao-ca
+---
+# A run logs in, reads its robot and revokes its token at Harbor's host, and no other OpenBao path is routed. The
+# router takes the certificate Harbor's Ingress loads for the host, since Traefik picks a certificate by the name asked.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .PublicName }}
+  namespace: {{ .OpenBaoNamespace }}
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: {{ .Host }}
+      http:
+        paths:
+{{- range .PublicPaths }}
+          - path: {{ .Path }}
+            pathType: {{ .Type }}
+            backend:
+              service:
+                name: {{ $.PublicName }}
+                port:
+                  number: 8200
+{{- end }}
+---
+apiVersion: cilium.io/v2
+kind: CiliumClusterwideNetworkPolicy
+metadata:
+  name: {{ .FlowsName }}
+specs:
+- description: "OpenBao takes Traefik's and the engine account Job's calls, checks a run's token against GitHub's issuer, and its engine calls Harbor's core."
+  endpointSelector:
+    matchLabels:
+      k8s:io.kubernetes.pod.namespace: {{ .OpenBaoNamespace }}
+      k8s:app.kubernetes.io/name: openbao
+  ingress:
+  - fromEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: traefik
+        k8s:app.kubernetes.io/name: traefik
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: {{ .Namespace }}
+        k8s:app.kubernetes.io/name: {{ .EngineJob }}
+    toPorts:
+    - ports: [{port: "8200", protocol: TCP}, {port: "15008", protocol: TCP}]
+  egress:
+  - toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: kube-system
+        k8s:k8s-app: kube-dns
+    toPorts:
+    - ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]
+      rules:
+        dns:
+        - matchPattern: "*"
+  - toFQDNs:
+    - matchName: {{ .IssuerHost }}
+    toPorts:
+    - ports: [{port: "443", protocol: TCP}]
+  - toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: {{ .Namespace }}
+        k8s:component: core
+    toPorts:
+    - ports: [{port: "8080", protocol: TCP}, {port: "15008", protocol: TCP}]
+- description: "Traefik reaches OpenBao's API for the three routed paths."
+  endpointSelector:
+    matchLabels:
+      k8s:io.kubernetes.pod.namespace: traefik
+      k8s:app.kubernetes.io/name: traefik
+  egress:
+  - toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: {{ .OpenBaoNamespace }}
+        k8s:app.kubernetes.io/name: openbao
+    toPorts:
+    - ports: [{port: "8200", protocol: TCP}, {port: "15008", protocol: TCP}]
+- description: "Harbor's core takes the engine's calls from OpenBao."
+  endpointSelector:
+    matchLabels:
+      k8s:io.kubernetes.pod.namespace: {{ .Namespace }}
+      k8s:component: core
+  ingress:
+  - fromEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: {{ .OpenBaoNamespace }}
+        k8s:app.kubernetes.io/name: openbao
+    toPorts:
+    - ports: [{port: "8080", protocol: TCP}, {port: "15008", protocol: TCP}]
+- description: "The engine account Job writes the engine's account to OpenBao."
+  endpointSelector:
+    matchLabels:
+      k8s:io.kubernetes.pod.namespace: {{ .Namespace }}
+      k8s:app.kubernetes.io/name: {{ .EngineJob }}
+  egress:
+  - toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: {{ .OpenBaoNamespace }}
+        k8s:app.kubernetes.io/name: openbao
+    toPorts:
+    - ports: [{port: "8200", protocol: TCP}, {port: "15008", protocol: TCP}]
+{{- end }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .EngineJob }}
+  namespace: {{ .Namespace }}
+automountServiceAccountToken: false
+---
+# Half past each hour, after the hourly OpenBao setup has written the role this Job logs in through. It is no sync
+# hook, since a sync before that first setup run would fail on the missing role.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ .EngineJob }}
+  namespace: {{ .Namespace }}
+  labels:
+    mitstack.dev/subscription: {{ .Subscription }}
+spec:
+  schedule: "30 * * * *"
+{{- template "jobSpec" . }}
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: {{ .EngineJob }}
+            mitstack.dev/app: {{ .EngineJob }}
+        spec:
+          serviceAccountName: {{ .EngineJob }}
+          automountServiceAccountToken: false
+{{- template "podSecurity" . }}
+{{- template "offBurstNodes" . }}
+          containers:
+            - name: engine-account
+{{- template "container" . }}
+              command:
+                - bash
+                - -c
+                - |
+{{ indent 20 .EngineScript }}
+              env:
+                - name: HARBOR_API
+                  value: {{ .API }}
+                - name: HARBOR_ADMIN_PASSWORD_FILE
+                  value: /var/run/harbor-admin/HARBOR_ADMIN_PASSWORD
+                - name: MITSTACK_HARBOR_PROJECTS
+                  value: {{ printf "%q" .Projects }}
+                - name: MITSTACK_OPENBAO_ADDR
+                  value: {{ .OpenBaoAddress }}
+                - name: MITSTACK_OPENBAO_CA
+                  value: /etc/mitstack/openbao-ca/ca.crt
+                - name: MITSTACK_OPENBAO_JWT_FILE
+                  value: /var/run/secrets/openbao/token
+                - name: MITSTACK_OPENBAO_ROLE
+                  value: {{ .EngineRole }}
+                - name: HOME
+                  value: /tmp
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+                - name: harbor-admin
+                  mountPath: /var/run/harbor-admin
+                  readOnly: true
+                - name: openbao-ca
+                  mountPath: /etc/mitstack/openbao-ca
+                  readOnly: true
+                - name: openbao-token
+                  mountPath: /var/run/secrets/openbao
+                  readOnly: true
+          volumes:
+{{- template "tmp" . }}
+            - name: harbor-admin
+              secret:
+                secretName: harbor-admin
+                defaultMode: 0440
+            - name: openbao-ca
+              configMap:
+                name: openbao-ca
+            - name: openbao-token
+              projected:
+                sources:
+                  - serviceAccountToken:
+                      path: token
+                      expirationSeconds: 600

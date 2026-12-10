@@ -117,7 +117,11 @@ armor() {
 kubernetes_accessor() {
   local listed
   listed=$(bao GET sys/auth) || return
-  printf '%s' "$listed" |
+  accessor_in "$listed"
+}
+
+accessor_in() {
+  printf '%s' "$1" |
     jq -er '(.data // .)["kubernetes/"].accessor // empty | select(test("^[A-Za-z0-9_-]+$"))' || return 1
 }
 

@@ -134,6 +134,24 @@ spec:
                   value: {{ .CertificatePath }}
                 - name: MITSTACK_SEALED_TO_ANNOTATION
                   value: {{ .SealedToAnnotation }}
+                - name: MITSTACK_HARBOR_PUSHERS
+                  value: {{ printf "%q" .Pushers }}
+                - name: MITSTACK_HARBOR_AUDIENCE
+                  value: {{ printf "%q" .Audience }}
+                - name: MITSTACK_HARBOR_ISSUER
+                  value: {{ .Issuer }}
+                - name: MITSTACK_HARBOR_ENGINE
+                  value: {{ .Engine }}
+                - name: MITSTACK_HARBOR_ENGINE_SHA256
+                  value: {{ printf "%q" .EngineSHA256 }}
+                - name: MITSTACK_HARBOR_ENGINE_VERSION
+                  value: {{ .EngineVersion }}
+                - name: MITSTACK_HARBOR_ENGINE_ACCOUNT
+                  value: {{ .EngineAccount }}
+                - name: MITSTACK_HARBOR_ENGINE_ROLE
+                  value: {{ .EngineRole }}
+                - name: MITSTACK_HARBOR_NAMESPACE
+                  value: {{ .HarborNamespace }}
                 - name: GNUPGHOME
                   value: /tmp/gnupg
                 - name: HOME

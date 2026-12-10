@@ -9,7 +9,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -37,7 +39,12 @@ const (
 	harborAdmin        = "AdminPassword0123456789"
 	harborCheckRepo    = "mitstack-check/probe"
 	harborKeyExpiry    = "2026-12-04T22:00:00Z"
+	harborJWT          = "eyJhbGciOiJSUzI1NiJ9.engine-account.signature"
 )
+
+// harborPushers lists three repositories, two of them pushing to shop, so a project is created and granted once.
+var harborPushers = []components.HarborPusher{{Repository: "123456789", Project: "shop"}, {Repository: "987654321", Project: "tools"},
+	{Repository: "555", Project: "shop"}}
 
 func harborInputs() components.HarborInputs {
 	return components.HarborInputs{Host: harborHost, Bucket: "registry-layers", Region: "nl-ams",
@@ -279,6 +286,15 @@ func TestHarbor_RefusesInputsItCannotRunWith(t *testing.T) {
 		{name: "a subscription no prefix can hold", subscription: "cluster/../other", says: "subscription"},
 		{name: "a tools image that is not named by digest", image: "ghcr.io/mitstack-eu/talos-tools:v0.1.0", says: "tools image"},
 		{name: "a set without the ingress and certificates Harbor is served through", set: components.Default(), says: "hosting"},
+		{name: "a pushing repository named by its name rather than GitHub's id", change: func(in *components.HarborInputs) {
+			in.Pushers = []components.HarborPusher{{Repository: "shop/web", Project: "shop"}}
+		}, says: "repository"},
+		{name: "a project name Harbor refuses", change: func(in *components.HarborInputs) {
+			in.Pushers = []components.HarborPusher{{Repository: "123456789", Project: "Shop Images"}}
+		}, says: "project"},
+		{name: "a repository listed twice", change: func(in *components.HarborInputs) {
+			in.Pushers = []components.HarborPusher{{Repository: "123456789", Project: "shop"}, {Repository: "123456789", Project: "tools"}}
+		}, says: "twice"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in, set := harborInputs(), tc.set
@@ -386,6 +402,18 @@ type fakeHarbor struct {
 	manifests      map[string][]byte
 	pulledBy       []string
 	anonymousPulls bool
+	// engineConfig is what OpenBao's Harbor engine holds at harbor/config, refuseConfig and refuseRead have OpenBao
+	// refuse writing or reading it, pingFails has the engine store a written account and then refuse it, noSecret has
+	// Harbor answer a new robot without its secret, refuseRobots has Harbor refuse listing robots, revoked records the
+	// engine account Job's token revoked, and openBaoCalls counts the calls OpenBao took.
+	engineConfig map[string]string
+	refuseConfig bool
+	pingFails    bool
+	refuseRead   bool
+	noSecret     bool
+	refuseRobots bool
+	revoked      bool
+	openBaoCalls int
 }
 
 func newFakeHarbor() *fakeHarbor {
@@ -412,6 +440,8 @@ func (h *fakeHarbor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	route := r.Method + " " + r.URL.Path
 	id, _ := strconv.Atoi(r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:])
 	switch {
+	case strings.HasPrefix(r.URL.Path, "/v1/"):
+		h.openBao(w, r, body)
 	case route == "GET /service/token":
 		_ = json.NewEncoder(w).Encode(map[string]string{"token": h.identity(r)})
 	case strings.HasPrefix(r.URL.Path, "/v2/"):
@@ -419,19 +449,29 @@ func (h *fakeHarbor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case h.identity(r) != "admin":
 		w.WriteHeader(http.StatusUnauthorized)
 	case route == "GET /api/v2.0/projects":
+		// Harbor matches name as a substring and answers a page of at most page_size projects, ten unless asked otherwise.
+		q := r.URL.Query()
 		list := []map[string]any{}
-		for id, p := range h.projects {
-			if p.public || r.URL.Query().Get("public") != "true" {
+		for _, id := range slices.Sorted(maps.Keys(h.projects)) {
+			if p := h.projects[id]; (p.public || q.Get("public") != "true") && strings.Contains(p.name, q.Get("name")) {
 				list = append(list, map[string]any{"project_id": id, "name": p.name})
 			}
 		}
-		_ = json.NewEncoder(w).Encode(list)
+		page, _ := strconv.Atoi(cmp.Or(q.Get("page"), "1"))
+		size, _ := strconv.Atoi(cmp.Or(q.Get("page_size"), "10"))
+		_ = json.NewEncoder(w).Encode(list[min((page-1)*size, len(list)):min(page*size, len(list))])
+	case route == "HEAD /api/v2.0/projects":
+		w.WriteHeader(cmp.Or(h.projectStatus(r.URL.Query().Get("project_name")), http.StatusOK))
 	case route == "POST /api/v2.0/projects":
 		var p struct {
 			Name     string            `json:"project_name"`
 			Metadata map[string]string `json:"metadata"`
 		}
 		_ = json.Unmarshal(body, &p)
+		if h.projectStatus(p.Name) == 0 {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
 		h.projects[len(h.projects)+1] = &harborProject{name: p.Name, public: p.Metadata["public"] == "true"}
 		w.WriteHeader(http.StatusCreated)
 	case strings.HasPrefix(route, "PUT /api/v2.0/projects/") && h.projects[id] != nil:
@@ -440,20 +480,74 @@ func (h *fakeHarbor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.projects[id].public = p.Metadata["public"] == "true"
 	case strings.HasPrefix(route, "DELETE /api/v2.0/projects/") && r.Header.Get("X-Is-Resource-Name") == "true":
 		w.WriteHeader(h.deleteProject(path.Base(r.URL.Path)))
+	case route == "GET /api/v2.0/robots" && h.refuseRobots:
+		w.WriteHeader(http.StatusServiceUnavailable)
 	case route == "GET /api/v2.0/robots":
-		_ = json.NewEncoder(w).Encode(h.robots)
+		// Harbor answers a page of at most page_size robots, ten unless asked otherwise.
+		page, _ := strconv.Atoi(cmp.Or(r.URL.Query().Get("page"), "1"))
+		size, _ := strconv.Atoi(cmp.Or(r.URL.Query().Get("page_size"), "10"))
+		_ = json.NewEncoder(w).Encode(h.robots[min((page-1)*size, len(h.robots)):min(page*size, len(h.robots))])
 	case route == "POST /api/v2.0/robots":
 		_ = json.Unmarshal(body, &h.robotRequest)
 		robot := harborRobot{ID: 100 + len(h.robots), Name: "robot$" + h.robotRequest["name"].(string), ExpiresAt: time.Now().Add(day).Unix()}
 		robot.secret = "RobotSecret" + strconv.Itoa(robot.ID)
 		h.robots = append(h.robots, robot)
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(map[string]any{"id": robot.ID, "name": robot.Name, "secret": robot.secret, "expires_at": robot.ExpiresAt})
+		answer := map[string]any{"id": robot.ID, "name": robot.Name, "secret": robot.secret, "expires_at": robot.ExpiresAt}
+		if h.noSecret {
+			delete(answer, "secret")
+		}
+		_ = json.NewEncoder(w).Encode(answer)
 	case strings.HasPrefix(route, "DELETE /api/v2.0/robots/"):
 		h.robots = slices.DeleteFunc(h.robots, func(robot harborRobot) bool { return robot.ID == id })
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
+}
+
+// openBao answers the engine account Job's calls as OpenBao does, issuing its token to the engine's login role alone.
+func (h *fakeHarbor) openBao(w http.ResponseWriter, r *http.Request, body []byte) {
+	const token = "s.engine-account-token"
+	h.openBaoCalls++
+	route := r.Method + " " + strings.TrimPrefix(r.URL.Path, "/v1/")
+	var login struct{ Role, JWT string }
+	switch {
+	case route == "POST auth/kubernetes/login" && json.Unmarshal(body, &login) == nil && login.Role == components.HarborEngineRole && login.JWT == harborJWT:
+		_ = json.NewEncoder(w).Encode(map[string]any{"auth": map[string]string{"client_token": token}})
+	case r.Header.Get("X-Vault-Token") != token || h.revoked || (route == "GET harbor/config" && h.refuseRead):
+		w.WriteHeader(http.StatusForbidden)
+	case route == "GET harbor/config" && h.engineConfig != nil:
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]string{"url": h.engineConfig["url"], "username": h.engineConfig["username"]}})
+	case route == "POST harbor/config" && !h.refuseConfig:
+		// Unmarshalling into the held map keeps the password the engine held when the write names none, as the engine does.
+		_ = json.Unmarshal(body, &h.engineConfig)
+		accepted := slices.ContainsFunc(h.robots, func(robot harborRobot) bool {
+			return robot.Name == h.engineConfig["username"] && robot.secret == h.engineConfig["password"]
+		})
+		// The engine stores the account before it checks it against Harbor, and answers a failed check with 400.
+		if h.pingFails || !accepted {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	case route == "POST harbor/config":
+		w.WriteHeader(http.StatusForbidden)
+	case route == "POST auth/token/revoke-self":
+		h.revoked = true
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+// projectStatus is 0 when a project of that name exists, and 404 otherwise.
+func (h *fakeHarbor) projectStatus(name string) int {
+	for _, p := range h.projects {
+		if p.name == name {
+			return 0
+		}
+	}
+	return http.StatusNotFound
 }
 
 // deleteProject answers as Harbor does: a project holding repositories stays, and a name no project has is not found.
@@ -518,9 +612,11 @@ func sha256Digest(b []byte) string {
 // harborRun is one run of a Harbor Job's script, with the files its pod mounts in dir.
 type harborRun struct {
 	tools *testutil.Tools
-	dir   string
-	out   string
-	err   error
+	// api is the address the run reached Harbor at.
+	api string
+	dir string
+	out string
+	err error
 }
 
 // runHarborJob runs the script of job's container against harbor, with the admin's password, robot's pull config and a
@@ -528,19 +624,27 @@ type harborRun struct {
 // names by kind and name, and each of setup changing those files first.
 func runHarborJob(t *testing.T, job string, harbor *fakeHarbor, robot harborRobot, setup ...func(dir string)) harborRun {
 	t.Helper()
+	in := harborInputs()
+	in.Pushers = harborPushers
+	return runHarborJobWith(t, in, job, harbor, robot, setup...)
+}
+
+// runHarborJobWith is runHarborJob on the Jobs Harbor renders for in.
+func runHarborJobWith(t *testing.T, in components.HarborInputs, job string, harbor *fakeHarbor, robot harborRobot, setup ...func(dir string)) harborRun {
+	t.Helper()
 	server := httptest.NewTLSServer(harbor)
 	t.Cleanup(server.Close)
 	address, err := url.Parse(server.URL)
 	require.NoError(t, err)
-	container := testutil.Field(t, harborPod(t, harborDocs(t, harborInputs()), job), "containers", "0")
-	run := harborRun{dir: t.TempDir()}
+	container := testutil.Field(t, harborPod(t, harborDocs(t, in), job), "containers", "0")
+	run := harborRun{api: server.URL, dir: t.TempDir()}
 	pull, err := json.Marshal(map[string]any{"auths": map[string]any{address.Host: map[string]string{
 		"auth": base64.StdEncoding.EncodeToString([]byte(robot.Name + ":" + robot.secret))}}})
 	require.NoError(t, err)
 	require.NoError(t, os.Mkdir(filepath.Join(run.dir, "bucket-key"), 0o700))
 	for name, content := range map[string]string{"ca.crt": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})),
 		"admin": harborAdmin, "pull.json": string(pull), "bucket-key/accessKey": snapshotAccessKey, "bucket-key/secretKey": snapshotSecretKey,
-		"bucket-key/expiresAt": harborKeyExpiry} {
+		"bucket-key/expiresAt": harborKeyExpiry, "jwt": harborJWT} {
 		require.NoError(t, os.WriteFile(filepath.Join(run.dir, name), []byte(content), 0o600))
 	}
 	for _, change := range setup {
@@ -554,7 +658,8 @@ func runHarborJob(t *testing.T, job string, harbor *fakeHarbor, robot harborRobo
 	}
 	env = append(env, "TMPDIR="+run.dir, "CURL_CA_BUNDLE="+filepath.Join(run.dir, "ca.crt"), "HARBOR_API="+server.URL,
 		"HARBOR_ADMIN_PASSWORD_FILE="+filepath.Join(run.dir, "admin"), "MITSTACK_PULL_CONFIG="+filepath.Join(run.dir, "pull.json"),
-		"MITSTACK_TERMINATION_LOG="+filepath.Join(run.dir, "termination-log"), "MITSTACK_BUCKET_KEY_DIR="+filepath.Join(run.dir, "bucket-key"))
+		"MITSTACK_TERMINATION_LOG="+filepath.Join(run.dir, "termination-log"), "MITSTACK_BUCKET_KEY_DIR="+filepath.Join(run.dir, "bucket-key"),
+		"MITSTACK_OPENBAO_ADDR="+server.URL, "MITSTACK_OPENBAO_CA="+filepath.Join(run.dir, "ca.crt"), "MITSTACK_OPENBAO_JWT_FILE="+filepath.Join(run.dir, "jwt"))
 	// The check reaches Harbor at its host, where the pull account only names it.
 	if job == components.HarborCheckJob {
 		env = append(env, "MITSTACK_REGISTRY_HOST="+address.Host)
@@ -750,4 +855,292 @@ func TestHarborCheck_FailsNamingAProjectThatReadsPublic(t *testing.T) {
 	require.Error(t, run.err, run.out)
 	assert.Contains(t, run.out, "public project apps")
 	assert.True(t, harbor.projects[1].public, "the check changes no project")
+}
+
+func harborPushingDocs(t *testing.T) []map[string]any {
+	t.Helper()
+	in := harborInputs()
+	in.Pushers = harborPushers
+	return harborDocs(t, in)
+}
+
+// A listed repository's run reaches OpenBao at Harbor's host on three paths alone, through Traefik to the active
+// member over TLS checked against the cluster's CA, and OpenBao reaches GitHub's issuer and Harbor's core.
+func TestHarbor_AListedRepositoryReachesOnlyOpenBaosLoginCredsAndRevokePathsAtHarborsHost(t *testing.T) {
+	docs := harborPushingDocs(t)
+	openBao := testutil.Documents(t, testutil.Manifest(t, "openbao", components.HostingServed().Served).Bytes)
+	pods := map[string]testutil.CiliumEndpoint{
+		"openbao":     testutil.Endpoint("openbao", nil, map[string]string{"app.kubernetes.io/name": "openbao"}),
+		"traefik":     testutil.Endpoint("traefik", nil, map[string]string{"app.kubernetes.io/name": "traefik"}),
+		"harbor core": testutil.Endpoint(components.HarborNamespace, nil, map[string]string{"component": "core"}),
+		"the engine account Job": testutil.Endpoint(components.HarborNamespace, nil,
+			map[string]string{"app.kubernetes.io/name": components.HarborEngineJob}),
+		"kube-dns": testutil.Endpoint("kube-system", nil, map[string]string{"k8s-app": "kube-dns"}),
+	}
+	mesh := "8200/TCP 15008/TCP"
+
+	ingress := testutil.Named(t, docs, "Ingress", components.OpenBaoPublicName)
+	service := testutil.Named(t, docs, "Service", components.OpenBaoPublicName)
+	transport := testutil.Named(t, docs, "ServersTransport", components.OpenBaoPublicName)
+	flows := testutil.Named(t, docs, "CiliumClusterwideNetworkPolicy", components.HarborOpenBaoFlows)
+
+	assert.Equal(t, "openbao", testutil.Field(t, ingress, "metadata", "namespace"))
+	assert.Equal(t, map[string]any{"traefik.ingress.kubernetes.io/router.entrypoints": "websecure",
+		"traefik.ingress.kubernetes.io/router.tls": "true"}, testutil.Field(t, ingress, "metadata", "annotations"))
+	assert.Equal(t, "traefik", testutil.Field(t, ingress, "spec", "ingressClassName"))
+	require.Len(t, testutil.Field(t, ingress, "spec", "rules"), 1, "the one host OpenBao is reached at")
+	assert.Equal(t, harborHost, testutil.Field(t, ingress, "spec", "rules", "0", "host"))
+	var paths []string
+	for _, p := range testutil.Field(t, ingress, "spec", "rules", "0", "http", "paths").([]any) {
+		paths = append(paths, fmt.Sprintf("%v %v to %v:%v", testutil.Field(t, p, "pathType"), testutil.Field(t, p, "path"),
+			testutil.Field(t, p, "backend", "service", "name"), testutil.Field(t, p, "backend", "service", "port", "number")))
+	}
+	backend := components.OpenBaoPublicName + ":8200"
+	assert.Equal(t, []string{"Exact /v1/auth/jwt/login to " + backend, "Prefix /v1/harbor/creds/ to " + backend,
+		"Exact /v1/auth/token/revoke-self to " + backend}, paths)
+	assert.Equal(t, testutil.Field(t, testutil.Named(t, openBao, "Service", "openbao-active"), "spec", "selector"),
+		testutil.Field(t, service, "spec", "selector"), "the route reaches the active member alone")
+	assert.Equal(t, map[string]any{"traefik.ingress.kubernetes.io/service.serversscheme": "https",
+		"traefik.ingress.kubernetes.io/service.serverstransport": "openbao-" + components.OpenBaoPublicName + "@kubernetescrd"},
+		testutil.Field(t, service, "metadata", "annotations"))
+	tls := testutil.Documents(t, testutil.Manifest(t, "mitstack-hosting-tls", components.HostingServed().Served).Bytes)
+	assert.Contains(t, testutil.Field(t, testutil.Named(t, tls, "Certificate", "openbao-tls"), "spec", "dnsNames"),
+		testutil.Field(t, transport, "spec", "serverName"), "Traefik checks OpenBao's certificate for a name it carries")
+	assert.Equal(t, []any{map[string]any{"configMap": "openbao-ca"}}, testutil.Field(t, transport, "spec", "rootCAs"))
+	assert.ElementsMatch(t, []string{"ingress with traefik on " + mesh, "ingress with the engine account Job on " + mesh,
+		"egress with kube-dns on 53/UDP 53/TCP through the DNS proxy", "egress to token.actions.githubusercontent.com on 443/TCP",
+		"egress with harbor core on 8080/TCP 15008/TCP"}, testutil.Grants(t, flows, pods, "openbao"))
+	assert.Equal(t, []string{"egress with openbao on " + mesh}, testutil.Grants(t, flows, pods, "traefik"))
+	assert.Equal(t, []string{"ingress with openbao on 8080/TCP 15008/TCP"}, testutil.Grants(t, flows, pods, "harbor core"))
+	assert.Equal(t, []string{"egress with openbao on " + mesh}, testutil.Grants(t, flows, pods, "the engine account Job"))
+}
+
+// A running cluster with Harbor on and no list, and one switching Harbor off: nothing reaches OpenBao from outside, the
+// engine account Job lists no project, and OpenBao's members keep the configuration they run.
+func TestHarbor_NoListedRepositoryRendersNoOpenBaoRouteAnEngineAccountJobListingNoProjectAndLeavesOpenBaoAsServed(t *testing.T) {
+	docs := harborDocs(t, harborInputs())
+	set := components.HostingServed()
+	unlisted := harborInputs()
+
+	for _, in := range []*components.HarborInputs{nil, &unlisted} {
+		patched, err := set.RunningHarborEngine(in, testutil.ToolsImage)
+
+		require.NoError(t, err)
+		assert.Equal(t, set.Served, patched.Served, "OpenBao's members are served as they are for %+v", in)
+	}
+	for _, doc := range docs {
+		assert.NotEqual(t, "openbao", testutil.Field(t, doc, "metadata").(map[string]any)["namespace"], "%v %v reaches into OpenBao's namespace",
+			doc["kind"], testutil.Field(t, doc, "metadata", "name"))
+	}
+	engine := testutil.Field(t, harborPod(t, docs, components.HarborEngineJob), "containers", "0")
+	assert.Equal(t, "[]", testutil.ContainerEnv(t, engine)["MITSTACK_HARBOR_PROJECTS"], "the projects the engine account Job keeps an account for")
+}
+
+// Harbor's project list matches names by substring, so the Job finds a listed project past a page of others holding it.
+func TestHarbor_TheEngineAccountJobFindsAListedProjectAmongMoreThanAPageOfProjectsWhoseNamesHoldIt(t *testing.T) {
+	harbor := newFakeHarbor()
+	for i := range 100 {
+		harbor.projects[i+1] = &harborProject{name: fmt.Sprintf("shop-%d", i)}
+	}
+	harbor.projects[101] = &harborProject{name: "shop"}
+
+	run := runHarborJob(t, components.HarborEngineJob, harbor, harborRobot{})
+
+	require.NoError(t, run.err, run.out)
+	assert.Len(t, harbor.projects, 102, "the projects Harbor holds once tools is created")
+}
+
+// Once no repository is listed, the engine account Job deletes each account the engine was given, whose secret OpenBao
+// no longer holds, and leaves every other robot and OpenBao alone.
+func TestHarbor_WithNoListedRepositoryTheEngineAccountJobDeletesTheEnginesAccountsAndCallsNoOpenBao(t *testing.T) {
+	harbor := newFakeHarbor()
+	pull := harborRobot{ID: 3, Name: "robot$mitstack-pull-20260101000000"}
+	harbor.robots = []harborRobot{{ID: 7, Name: "robot$mitstack-engine-000000000000"}, pull, {ID: 9, Name: "robot$mitstack-engine-111111111111"}}
+
+	run := runHarborJobWith(t, harborInputs(), components.HarborEngineJob, harbor, harborRobot{})
+
+	require.NoError(t, run.err, run.out)
+	assert.Equal(t, []harborRobot{pull}, harbor.robots, "the robots Harbor keeps")
+	assert.Zero(t, harbor.openBaoCalls, "the calls OpenBao took")
+
+	orphan := harborRobot{ID: 7, Name: "robot$mitstack-engine-000000000000"}
+	harbor.robots, harbor.refuseRobots = []harborRobot{orphan}, true
+	refused := runHarborJobWith(t, harborInputs(), components.HarborEngineJob, harbor, harborRobot{})
+
+	require.Error(t, refused.err, "a run Harbor refused its robots reports success: %s", refused.out)
+	assert.Contains(t, refused.out, "Harbor refused GET /robots")
+	assert.Equal(t, []harborRobot{orphan}, harbor.robots, "the robots Harbor keeps when it refuses the list")
+}
+
+// A listed repository: each OpenBao member copies the engine from the tools image into the plugin directory its
+// configuration names, reading it there alone, and the changed configuration's checksum makes it a new revision.
+func TestHarbor_AListedRepositoryRunsTheEngineFromTheToolsImageInOpenBaosPluginDirectory(t *testing.T) {
+	in := harborInputs()
+	in.Pushers = harborPushers
+	set := components.HostingServed()
+	sum := func(s components.Set) (pod, config any) {
+		openBao := testutil.Manifest(t, "openbao", s.Served)
+		return testutil.Field(t, namedDocument(t, openBao, "StatefulSet", "openbao"), "spec", "template", "metadata", "annotations",
+				"openbao.hashicorp.com/config-checksum"),
+			testutil.Field(t, namedDocument(t, openBao, "ConfigMap", "openbao-config"), "metadata", "annotations", "vault.hashicorp.com/config-checksum")
+	}
+
+	patched, err := set.RunningHarborEngine(&in, testutil.ToolsImage)
+
+	require.NoError(t, err)
+	assert.Equal(t, "/openbao/plugins", hclString(t, openBaoConfig(t, patched), "plugin_directory"))
+	pod := testutil.Field(t, namedDocument(t, testutil.Manifest(t, "openbao", patched.Served), "StatefulSet", "openbao"), "spec", "template", "spec")
+	copier := testutil.Item(t, pod, "harbor-engine", "initContainers")
+	assert.Equal(t, testutil.ToolsImage, copier["image"])
+	assert.Equal(t, []any{"cp", "/usr/local/lib/mitstack/vault-plugin-secrets-harbor", "/openbao/plugins/"}, copier["command"])
+	assert.Equal(t, map[string]any{"name": "plugins", "mountPath": "/openbao/plugins"}, testutil.Item(t, copier, "plugins", "volumeMounts"))
+	assert.Equal(t, map[string]any{"name": "plugins", "mountPath": "/openbao/plugins", "readOnly": true},
+		testutil.Item(t, testutil.Item(t, pod, "openbao", "containers"), "plugins", "volumeMounts"))
+	assert.Equal(t, map[string]any{"name": "plugins", "emptyDir": map[string]any{}}, testutil.Item(t, pod, "plugins", "volumes"))
+	podSum, configSum := sum(patched)
+	servedSum, _ := sum(set)
+	assert.Equal(t, configSum, podSum, "the pod template carries the checksum of the configuration it runs")
+	assert.NotEqual(t, servedSum, podSum, "the configuration naming the plugin directory is a new revision")
+
+	renamed := components.HostingServed()
+	renamed.Served = slices.Clone(renamed.Served)
+	for i, m := range renamed.Served {
+		if m.Name == "openbao" {
+			renamed.Served[i].Bytes = []byte(strings.ReplaceAll(string(m.Bytes), "extraconfig-from-values.hcl:", "config.hcl:"))
+		}
+	}
+	_, err = renamed.RunningHarborEngine(&in, testutil.ToolsImage)
+	assert.ErrorContains(t, err, "extraconfig-from-values.hcl", "a configuration the chart keeps under another key")
+}
+
+// The engine account Job's first run: each listed project exists, private, and OpenBao holds a robot account that
+// lists robots and creates and deletes them, pulling and pushing, in the listed projects alone.
+func TestHarbor_TheEngineAccountJobCreatesEachListedProjectAndWritesOpenBaoAnAccountManagingRobotsInThemAlone(t *testing.T) {
+	harbor := newFakeHarbor()
+
+	run := runHarborJob(t, components.HarborEngineJob, harbor, harborRobot{})
+
+	require.NoError(t, run.err, run.out)
+	var projects []string
+	for _, p := range harbor.projects {
+		projects = append(projects, p.name)
+		assert.False(t, p.public, "project %s is private", p.name)
+	}
+	assert.ElementsMatch(t, []string{"shop", "tools"}, projects)
+	require.Len(t, harbor.robots, 1, "the engine's robot accounts")
+	assert.Regexp(t, `^mitstack-engine-[0-9a-f]{12}$`, harbor.robotRequest["name"])
+	manages := func(project string) any {
+		return map[string]any{"kind": "project", "namespace": project, "access": []any{
+			map[string]any{"resource": "robot", "action": "create"}, map[string]any{"resource": "robot", "action": "delete"},
+			map[string]any{"resource": "repository", "action": "pull"}, map[string]any{"resource": "repository", "action": "push"}}}
+	}
+	assert.Equal(t, map[string]any{"name": harbor.robotRequest["name"], "level": "system", "duration": float64(-1), "permissions": []any{
+		map[string]any{"kind": "system", "namespace": "/", "access": []any{map[string]any{"resource": "robot", "action": "list"}}},
+		manages("shop"), manages("tools")}}, harbor.robotRequest)
+	assert.Equal(t, map[string]string{"url": run.api, "username": harbor.robots[0].Name, "password": harbor.robots[0].secret}, harbor.engineConfig)
+	assert.True(t, harbor.revoked, "the Job revoked its OpenBao token")
+	assert.NotContains(t, run.out, harbor.robots[0].secret, "the Job logged the account's secret")
+}
+
+func TestHarbor_TheEngineAccountJobKeepsACurrentAccountReplacesAStaleOneAndDeletesANewOneOpenBaoRefuses(t *testing.T) {
+	stale := harborRobot{ID: 7, Name: "robot$mitstack-engine-000000000000", secret: "StaleSecret"}
+	current := func(t *testing.T, harbor *fakeHarbor) {
+		first := runHarborJob(t, components.HarborEngineJob, harbor, harborRobot{})
+		require.NoError(t, first.err, first.out)
+		harbor.revoked = false
+	}
+	heldStale := func(harbor *fakeHarbor) {
+		harbor.robots = append(harbor.robots, stale)
+		harbor.engineConfig = map[string]string{"url": "http://harbor-core.harbor.svc", "username": stale.Name, "password": stale.secret}
+	}
+	replaced := func(t *testing.T, harbor *fakeHarbor, run harborRun, robots []harborRobot, _ map[string]string) {
+		require.NoError(t, run.err, run.out)
+		assert.Len(t, harbor.robots, len(robots), "the stale account is replaced by one")
+		assert.NotContains(t, harbor.robots, stale, "the stale account is deleted once OpenBao holds the new one")
+		assert.Equal(t, harbor.robots[len(harbor.robots)-1].Name, harbor.engineConfig["username"])
+	}
+	refused := func(said string) func(*testing.T, *fakeHarbor, harborRun, []harborRobot, map[string]string) {
+		return func(t *testing.T, harbor *fakeHarbor, run harborRun, robots []harborRobot, config map[string]string) {
+			require.Error(t, run.err, run.out)
+			assert.Contains(t, run.out, said)
+			assert.ElementsMatch(t, robots, harbor.robots, "Harbor's accounts are left as they were")
+			assert.Equal(t, config, harbor.engineConfig, "OpenBao's account is left as it was")
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		prepare func(t *testing.T, harbor *fakeHarbor)
+		check   func(t *testing.T, harbor *fakeHarbor, run harborRun, robots []harborRobot, config map[string]string)
+	}{
+		{name: "OpenBao holds the account a run wrote for the listed projects", prepare: current,
+			check: func(t *testing.T, harbor *fakeHarbor, run harborRun, robots []harborRobot, config map[string]string) {
+				require.NoError(t, run.err, run.out)
+				assert.Equal(t, robots, harbor.robots, "the current account stays")
+				assert.Equal(t, config, harbor.engineConfig, "OpenBao's account is left as it was")
+			}},
+		{name: "OpenBao holds the current account and a run that failed deleting a stale one left it", prepare: func(t *testing.T, harbor *fakeHarbor) {
+			current(t, harbor)
+			harbor.robots = append(harbor.robots, stale)
+		}, check: func(t *testing.T, harbor *fakeHarbor, run harborRun, robots []harborRobot, config map[string]string) {
+			require.NoError(t, run.err, run.out)
+			assert.Equal(t, robots[:1], harbor.robots, "the stale account is deleted and the current one stays")
+			assert.Equal(t, config, harbor.engineConfig, "OpenBao's account is left as it was")
+		}},
+		{name: "OpenBao holds the current account under a secret Harbor no longer takes", prepare: func(t *testing.T, harbor *fakeHarbor) {
+			current(t, harbor)
+			harbor.robots[0].secret = "SecretRefreshedElsewhere"
+		}, check: func(t *testing.T, harbor *fakeHarbor, run harborRun, _ []harborRobot, _ map[string]string) {
+			require.NoError(t, run.err, run.out)
+			require.Len(t, harbor.robots, 1, "the refused account is replaced by one")
+			assert.NotEqual(t, "SecretRefreshedElsewhere", harbor.robots[0].secret, "the refused account is deleted")
+			assert.Equal(t, map[string]string{"url": run.api, "username": harbor.robots[0].Name, "password": harbor.robots[0].secret}, harbor.engineConfig,
+				"OpenBao holds the account Harbor takes")
+		}},
+		{name: "OpenBao holds the current account and Harbor keeps refusing it", prepare: func(t *testing.T, harbor *fakeHarbor) {
+			current(t, harbor)
+			harbor.pingFails = true
+		}, check: func(t *testing.T, harbor *fakeHarbor, run harborRun, _ []harborRobot, _ map[string]string) {
+			require.Error(t, run.err, run.out)
+			assert.Contains(t, run.out, "against Harbor")
+			require.Len(t, harbor.robots, 1, "the account OpenBao holds stays")
+			assert.Equal(t, harbor.robots[0].Name, harbor.engineConfig["username"])
+		}},
+		{name: "OpenBao holds an account written for other projects", prepare: func(_ *testing.T, harbor *fakeHarbor) {
+			heldStale(harbor)
+		}, check: replaced},
+		{name: "Harbor lists the stale account past its first page", prepare: func(_ *testing.T, harbor *fakeHarbor) {
+			for i := range 100 {
+				harbor.robots = append(harbor.robots, harborRobot{ID: 1000 + i, Name: fmt.Sprintf("robot$mitstack-pull-%d", i)})
+			}
+			heldStale(harbor)
+		}, check: replaced},
+		{name: "OpenBao refuses reading the account it holds", prepare: func(t *testing.T, harbor *fakeHarbor) {
+			current(t, harbor)
+			harbor.refuseRead = true
+		}, check: refused("OpenBao answered 403")},
+		{name: "OpenBao refuses the account", prepare: func(_ *testing.T, harbor *fakeHarbor) {
+			harbor.refuseConfig = true
+		}, check: refused("OpenBao")},
+		{name: "OpenBao stores the account and then refuses it, failing its check against Harbor", prepare: func(_ *testing.T, harbor *fakeHarbor) {
+			harbor.pingFails = true
+		}, check: func(t *testing.T, harbor *fakeHarbor, run harborRun, _ []harborRobot, _ map[string]string) {
+			require.Error(t, run.err, run.out)
+			assert.Contains(t, run.out, "OpenBao")
+			require.Len(t, harbor.robots, 1, "the account OpenBao holds stays")
+			assert.Equal(t, harbor.robots[0].Name, harbor.engineConfig["username"])
+		}},
+		{name: "Harbor answers the new account without its secret", prepare: func(_ *testing.T, harbor *fakeHarbor) {
+			harbor.noSecret = true
+		}, check: refused("secret")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			harbor := newFakeHarbor()
+			tc.prepare(t, harbor)
+			config, robots := maps.Clone(harbor.engineConfig), slices.Clone(harbor.robots)
+
+			run := runHarborJob(t, components.HarborEngineJob, harbor, harborRobot{})
+
+			tc.check(t, harbor, run, robots, config)
+		})
+	}
 }

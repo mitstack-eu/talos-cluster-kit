@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	_ "embed"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -48,12 +49,85 @@ const (
 	harborAPI        = "http://harbor-core." + HarborNamespace + ".svc"
 	// harborKeySecret is the Secret in HarborNamespace the registry reads its bucket key from.
 	harborKeySecret = "harbor-bucket-key"
+	// HarborEngineJob keeps OpenBao's Harbor engine on a robot account, and names its service account.
+	HarborEngineJob = "mitstack-harbor-engine-account"
+	// HarborEngineRole names the OpenBao role and policy the engine account Job logs in through.
+	HarborEngineRole = "harbor-engine-account"
+	// OpenBaoPublicName names the route, Service and transport that reach OpenBao's active member at Harbor's host.
+	OpenBaoPublicName = "openbao-public"
+	// HarborOpenBaoFlows names the flows a pushing repository's login and robot take through OpenBao.
+	HarborOpenBaoFlows = "mitstack-harbor-openbao-flows"
+	// HarborLoginMethod is how a listed repository's run logs in to Harbor: GitHub's token, exchanged at OpenBao.
+	HarborLoginMethod = "openbao-jwt"
+	// GitHubActionsIssuer issues the token a GitHub Actions run logs in to OpenBao with.
+	GitHubActionsIssuer = "https://token.actions.githubusercontent.com"
 )
 
-// HarborInputs switch Harbor on: the DNS name it serves at, the bucket it stores layers in, and the required resource
-// its key Job leases the bucket's key from, which may be the snapshots' own or another.
+// HarborInputs switch Harbor on: the DNS name it serves at, the bucket it stores layers in, the required resource its
+// key Job leases the bucket's key from, which may be the snapshots' own or another, and the repositories that push.
 type HarborInputs struct {
 	Host, Bucket, Region, Endpoint, LeaseResource string
+	Pushers                                       []HarborPusher
+}
+
+// HarborPusher is a GitHub repository, by its numeric id, whose main branch pushes to a Harbor project.
+type HarborPusher struct {
+	Repository string `json:"repository"`
+	Project    string `json:"project"`
+}
+
+// LoginAddress is where a listed repository's run logs in: OpenBao, reached at Harbor's host.
+func (in HarborInputs) LoginAddress() string {
+	return "https://" + in.Host
+}
+
+// PushPaths is the Harbor project each listed repository pushes to, as a JSON object keyed by the repository's id.
+func (in HarborInputs) PushPaths() (string, error) {
+	paths := make(map[string]string, len(in.Pushers))
+	for _, p := range in.Pushers {
+		paths[p.Repository] = p.Project
+	}
+	encoded, err := json.Marshal(paths)
+	return string(encoded), err
+}
+
+var (
+	repositoryID      = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
+	harborProjectName = regexp.MustCompile(`^[a-z0-9]+([._-][a-z0-9]+)*$`)
+)
+
+// CheckHarborPushers refuses a list Harbor's login cannot serve: a repository by name, a project name Harbor refuses,
+// or a repository listed twice.
+func CheckHarborPushers(pushers []HarborPusher) error {
+	return errors.Join(checkPushers(pushers)...)
+}
+
+func checkPushers(pushers []HarborPusher) []error {
+	var errs []error
+	seen := map[string]bool{}
+	for _, p := range pushers {
+		if !repositoryID.MatchString(p.Repository) {
+			errs = append(errs, fmt.Errorf("the pushing repository %q is no GitHub repository id, which outlives a rename", p.Repository))
+		}
+		if !harborProjectName.MatchString(p.Project) || len(p.Project) > 255 {
+			errs = append(errs, fmt.Errorf("the project %q is no name Harbor takes for a project", p.Project))
+		}
+		if seen[p.Repository] {
+			errs = append(errs, fmt.Errorf("the repository %s is listed twice, and pushes to one project", p.Repository))
+		}
+		seen[p.Repository] = true
+	}
+	return errs
+}
+
+func (in HarborInputs) projects() (string, error) {
+	names := []string{}
+	for _, p := range in.Pushers {
+		names = append(names, p.Project)
+	}
+	slices.Sort(names)
+	listed, err := json.Marshal(slices.Compact(names))
+	return string(listed), err
 }
 
 var hostName = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -84,6 +158,7 @@ func (in HarborInputs) validate(s Set, subscription, toolsImage string) error {
 			errs = append(errs, fmt.Errorf("Harbor runs on the hosting set, and the set holds no %s", needed))
 		}
 	}
+	errs = append(errs, checkPushers(in.Pushers)...)
 	return errors.Join(errs...)
 }
 
@@ -100,7 +175,17 @@ var (
 	harborCheckScript string
 	//go:embed harbor/scripts/library.sh
 	harborLibraryScript string
+	//go:embed harbor/scripts/engine-account.sh
+	harborEngineScript string
 )
+
+// openBaoPublicPath is a path OpenBao's route at Harbor's host forwards.
+type openBaoPublicPath struct{ Path, Type string }
+
+// openBaoPublicPaths are the calls a pushing run makes: its login, its robot's read, and its token's revocation.
+var openBaoPublicPaths = []openBaoPublicPath{
+	{"/v1/auth/jwt/login", "Exact"}, {"/v1/harbor/creds/", "Prefix"}, {"/v1/auth/token/revoke-self", "Exact"},
+}
 
 var harborSetup = tmpl.Must("Harbor's setup", harborSetupTemplate)
 
@@ -136,9 +221,8 @@ func HarborImages() []string {
 	return slices.Compact(refs)
 }
 
-// Harbor renders Harbor at in.Host, storing its layers in in's bucket under a prefix naming subscription, with three
-// copies of each part spread over the locations and the Jobs that keep its bucket key and pull account fresh and check
-// a push and a pull every hour. A nil in leaves Harbor off, and the release then holds none of it.
+// Harbor renders Harbor at in.Host with its bucket, its Jobs and, while in lists a pushing repository, the route to
+// OpenBao, and a nil in leaves it off.
 func (s Set) Harbor(in *HarborInputs, subscription, toolsImage, platformURL string) ([]Manifest, error) {
 	if in == nil {
 		return nil, nil
@@ -163,6 +247,20 @@ func (s Set) Harbor(in *HarborInputs, subscription, toolsImage, platformURL stri
 		return nil, err
 	}
 	endpoint, err := url.Parse(in.Endpoint)
+	if err != nil {
+		return nil, err
+	}
+	projects, err := in.projects()
+	if err != nil {
+		return nil, err
+	}
+	var activeSelector map[string]string
+	if len(in.Pushers) > 0 {
+		if activeSelector, err = openBaoActiveSelector(s); err != nil {
+			return nil, err
+		}
+	}
+	issuer, err := url.Parse(GitHubActionsIssuer)
 	if err != nil {
 		return nil, err
 	}
@@ -203,6 +301,21 @@ func (s Set) Harbor(in *HarborInputs, subscription, toolsImage, platformURL stri
 		"PullScript":    harborPullScript,
 		"CheckScript":   harborCheckScript,
 		"LibraryScript": harborLibraryScript,
+		// The route to OpenBao renders while a repository pushes, and the engine account Job with Harbor, so that once no
+		// repository pushes it deletes the engine's accounts.
+		"Pushing":          len(in.Pushers) > 0,
+		"Projects":         projects,
+		"PublicName":       OpenBaoPublicName,
+		"PublicPaths":      openBaoPublicPaths,
+		"OpenBaoNamespace": OpenBaoName,
+		"ActiveSelector":   activeSelector,
+		"ActiveHost":       openBaoActiveHost(),
+		"OpenBaoAddress":   OpenBaoActiveAddress,
+		"FlowsName":        HarborOpenBaoFlows,
+		"IssuerHost":       issuer.Hostname(),
+		"EngineJob":        HarborEngineJob,
+		"EngineRole":       HarborEngineRole,
+		"EngineScript":     harborEngineScript,
 	}
 	// A sync's Jobs run their CronJobs' pods, writing only what is missing.
 	sync := maps.Clone(data)

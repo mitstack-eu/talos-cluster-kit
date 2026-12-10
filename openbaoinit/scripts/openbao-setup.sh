@@ -219,11 +219,146 @@ log_in() {
     fail "OpenBao's answer to the login holds no token, so this Job wrote nothing"
 }
 
+# policy_named builds the request of a policy granting capabilities on path, in the form write_declared writes.
+policy_named() {
+  local entry
+  entry=$(jq -cn --arg path "$1" --argjson capabilities "$2" '{paths: [{path: $path, capabilities: $capabilities}]}') || return
+  policy_request "$entry" ""
+}
+
+check_pushers() {
+  printf '%s' "$MITSTACK_HARBOR_PUSHERS" | jq -e 'type == "array"
+    and all(.[]; (.repository | type == "string" and test("^[1-9][0-9]{0,19}$"))
+      and (.project | type == "string" and test("^[a-z0-9]+([._-][a-z0-9]+)*$")))
+    and (map(.repository) | length == (unique | length))' > /dev/null ||
+    fail "MITSTACK_HARBOR_PUSHERS is no list of GitHub repository ids and Harbor projects, so this Job wrote no GitHub login"
+}
+
+# mounted_engine prints the version the Harbor engine is mounted at, unversioned for a mount OpenBao lists with an
+# empty or no plugin_version, and nothing when the engine is not mounted.
+mounted_engine() {
+  local mounts
+  mounts=$(bao GET sys/mounts) || return
+  printf '%s' "$mounts" | jq -r '(.data // .)["harbor/"] | if . == null then "" elif (.plugin_version // "") == "" then "unversioned" else .plugin_version end'
+}
+
+keep_engine() {
+  local catalog=sys/plugins/catalog/secret/$MITSTACK_HARBOR_ENGINE running
+  step "registering the Harbor engine $MITSTACK_HARBOR_ENGINE_VERSION" bao POST "$catalog" "$(jq -cn --arg sha256 "$MITSTACK_HARBOR_ENGINE_SHA256" \
+    --arg command "$MITSTACK_HARBOR_ENGINE" --arg version "$MITSTACK_HARBOR_ENGINE_VERSION" '{sha256: $sha256, command: $command, version: $version}')" > /dev/null
+  running=$(step "reading the Harbor engine's mount from OpenBao's secrets engines" mounted_engine) || exit 1
+  if [ -z "$running" ]; then
+    step "mounting the Harbor engine" bao POST sys/mounts/harbor "$(jq -cn --arg type "$MITSTACK_HARBOR_ENGINE" \
+      --arg version "$MITSTACK_HARBOR_ENGINE_VERSION" '{type: $type, plugin_version: $version}')" > /dev/null
+  elif [ "$running" != "$MITSTACK_HARBOR_ENGINE_VERSION" ]; then
+    step "moving the Harbor engine to $MITSTACK_HARBOR_ENGINE_VERSION" bao POST sys/mounts/harbor/tune \
+      "$(jq -cn --arg version "$MITSTACK_HARBOR_ENGINE_VERSION" '{plugin_version: $version}')" > /dev/null
+    step "reloading the Harbor engine" bao POST sys/plugins/reload/backend '{"mounts":["harbor/"]}' > /dev/null
+    if [ "$running" != unversioned ]; then
+      step "deleting the Harbor engine $running from the catalog" delete_absent "$catalog?version=$running"
+    fi
+    say "moved the Harbor engine from $running to $MITSTACK_HARBOR_ENGINE_VERSION"
+  fi
+}
+
+keep_github_login() {
+  local auths=$1 request
+  if ! printf '%s' "$auths" | jq -e '(.data // .) | has("jwt/")' > /dev/null; then
+    step "enabling GitHub's login" bao POST sys/auth/jwt '{"type":"jwt"}' > /dev/null
+  fi
+  step "writing GitHub's issuer" bao POST auth/jwt/config "$(jq -cn --arg issuer "$MITSTACK_HARBOR_ISSUER" \
+    '{oidc_discovery_url: $issuer, bound_issuer: $issuer}')" > /dev/null
+  request=$(policy_named harbor/config '["create", "update", "read"]') || fail "building the policy $MITSTACK_HARBOR_ENGINE_ROLE failed"
+  step "writing the policy $MITSTACK_HARBOR_ENGINE_ROLE" bao POST "sys/policies/acl/$MITSTACK_HARBOR_ENGINE_ROLE" "$request" > /dev/null
+  step "writing the role $MITSTACK_HARBOR_ENGINE_ROLE" bao POST "auth/kubernetes/role/$MITSTACK_HARBOR_ENGINE_ROLE" "$(jq -cn \
+    --arg account "$MITSTACK_HARBOR_ENGINE_ACCOUNT" --arg namespace "$MITSTACK_HARBOR_NAMESPACE" --arg role "$MITSTACK_HARBOR_ENGINE_ROLE" \
+    '{bound_service_account_names: [$account], bound_service_account_namespaces: [$namespace], token_policies: [$role], token_ttl: "5m"}')" > /dev/null
+}
+
+write_pusher() {
+  local id=$1 project=$2 request
+  request=$(policy_named "harbor/creds/github-$id" '["read"]') || fail "building the policy harbor-push-$id failed"
+  step "writing the policy harbor-push-$id" bao POST "sys/policies/acl/harbor-push-$id" "$request" > /dev/null
+  step "writing the Harbor role github-$id" bao POST "harbor/roles/github-$id" "$(jq -cn --arg project "$project" \
+    '{project: $project, push: true, ttl: "10m", max_ttl: "10m"}')" > /dev/null
+  step "writing the GitHub login role github-$id" bao POST "auth/jwt/role/github-$id" "$(jq -cn --arg id "$id" --arg audience "$MITSTACK_HARBOR_AUDIENCE" \
+    '{role_type: "jwt", user_claim: "repository", bound_audiences: [$audience], bound_claims: {repository_id: $id, ref: "refs/heads/main", event_name: "push"},
+      token_policies: ["harbor-push-\($id)"], token_ttl: "15m", token_max_ttl: "15m"}')" > /dev/null
+}
+
+login_roles() {
+  local listed refused=0
+  listed=$(bao LIST auth/jwt/role/) || refused=$?
+  [ "$refused" -ne "$MISSING" ] || return 0
+  [ "$refused" -eq 0 ] || return "$refused"
+  printf '%s' "$listed" | jq -r '.data.keys[] | select(test("^github-[0-9]+$")) | ltrimstr("github-")'
+}
+
+# drop_pusher deletes the repository's policy first and its login role last, so a run that ends between them leaves the
+# role the next run lists and finishes it from.
+drop_pusher() {
+  local id=$1 harbor_mounted=$2
+  step "deleting the policy harbor-push-$id" delete_absent "sys/policies/acl/harbor-push-$id"
+  if [ "$harbor_mounted" = true ]; then
+    step "deleting the Harbor role github-$id" delete_absent "harbor/roles/github-$id"
+  fi
+  step "deleting the GitHub login role github-$id" delete_absent "auth/jwt/role/github-$id"
+  say "removed the GitHub login of repository $id"
+}
+
+# drop_engine deletes the catalog entries of the version the engine runs and of the pinned one before it unmounts the
+# engine, which OpenBao allows, so a run that ends between them leaves the mount the next run reads that version from.
+drop_engine() {
+  local catalog=sys/plugins/catalog/secret/$MITSTACK_HARBOR_ENGINE running
+  running=$(step "reading the Harbor engine's mount from OpenBao's secrets engines" mounted_engine) || exit 1
+  if [ -n "$running" ] && [ "$running" != unversioned ] && [ "$running" != "$MITSTACK_HARBOR_ENGINE_VERSION" ]; then
+    step "deleting the Harbor engine $running from the catalog" delete_absent "$catalog?version=$running"
+  fi
+  step "deleting the Harbor engine $MITSTACK_HARBOR_ENGINE_VERSION from the catalog" delete_absent "$catalog?version=$MITSTACK_HARBOR_ENGINE_VERSION"
+  step "unmounting the Harbor engine" delete_absent sys/mounts/harbor
+}
+
+# keep_harbor_logins keeps a GitHub login and a Harbor robot role for each listed repository, dropping a repository no
+# longer listed. Once none is listed it removes the login and the engine, disabling the login last, so a run that ends
+# before then leaves the login the next run finds and finishes the removal from.
+keep_harbor_logins() {
+  local auths=$1 listed roles id project
+  check_pushers
+  listed=$(printf '%s' "$MITSTACK_HARBOR_PUSHERS" | jq -r '.[] | "\(.repository) \(.project)"') || fail "reading MITSTACK_HARBOR_PUSHERS failed"
+  if [ -z "$listed" ]; then
+    printf '%s' "$auths" | jq -e '(.data // .) | has("jwt/")' > /dev/null || return 0
+    roles=$(step "listing the GitHub login roles" login_roles) || exit 1
+    for id in $roles; do
+      drop_pusher "$id" false
+    done
+    drop_engine
+    step "deleting the role $MITSTACK_HARBOR_ENGINE_ROLE" delete_absent "auth/kubernetes/role/$MITSTACK_HARBOR_ENGINE_ROLE"
+    step "deleting the policy $MITSTACK_HARBOR_ENGINE_ROLE" delete_absent "sys/policies/acl/$MITSTACK_HARBOR_ENGINE_ROLE"
+    step "disabling GitHub's login" delete_absent sys/auth/jwt
+    say "removed GitHub's login and the Harbor engine, since no repository pushes to Harbor"
+    return
+  fi
+  [ -n "$MITSTACK_HARBOR_AUDIENCE" ] || fail "MITSTACK_HARBOR_AUDIENCE is not set, so this Job wrote no GitHub login"
+  # The login comes first, since only an enabled login has a run with an emptied list remove the engine.
+  keep_github_login "$auths"
+  keep_engine
+  while read -r id project; do
+    write_pusher "$id" "$project"
+  done <<< "$listed"
+  roles=$(step "listing the GitHub login roles" login_roles) || exit 1
+  for id in $roles; do
+    printf '%s\n' "$listed" | grep -qx "$id .*" || drop_pusher "$id" true
+  done
+  say "kept the GitHub login of each repository that pushes to Harbor"
+}
+
 main() {
-  local name accessor
+  local name auths accessor
   for name in MITSTACK_OPENBAO_ADDR MITSTACK_OPENBAO_CA MITSTACK_OPENBAO_JWT_FILE MITSTACK_OPENBAO_SETUP_ROLE \
     MITSTACK_REPOSITORY_URL MITSTACK_RECIPIENT_FILE MITSTACK_KNOWN_HOSTS_FILE MITSTACK_DEPLOY_KEY_FILE \
-    MITSTACK_ROOT_TOKEN_PATH MITSTACK_ROOT_TOKEN_FILE MITSTACK_CERTIFICATE_PATH MITSTACK_SEALED_TO_ANNOTATION GNUPGHOME; do
+    MITSTACK_ROOT_TOKEN_PATH MITSTACK_ROOT_TOKEN_FILE MITSTACK_CERTIFICATE_PATH MITSTACK_SEALED_TO_ANNOTATION GNUPGHOME \
+    MITSTACK_HARBOR_PUSHERS MITSTACK_HARBOR_ISSUER MITSTACK_HARBOR_ENGINE MITSTACK_HARBOR_ENGINE_SHA256 \
+    MITSTACK_HARBOR_ENGINE_VERSION MITSTACK_HARBOR_ENGINE_ACCOUNT MITSTACK_HARBOR_ENGINE_ROLE MITSTACK_HARBOR_NAMESPACE; do
     [ -n "${!name:-}" ] || fail "$name is not set"
   done
   check_declaration
@@ -240,10 +375,12 @@ main() {
     adopt
   fi
   log_in
-  accessor=$(step "reading the Kubernetes auth accessor" kubernetes_accessor) || exit 1
+  auths=$(step "reading OpenBao's auth methods" bao GET sys/auth) || exit 1
+  accessor=$(step "reading the Kubernetes auth accessor" accessor_in "$auths") || exit 1
   write_declared "$accessor"
   delete_retired
   say "wrote every declared policy and role, and deleted every retired one"
+  keep_harbor_logins "$auths"
 }
 
 main "$@"

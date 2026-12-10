@@ -2,6 +2,8 @@ package robotcluster
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
@@ -18,12 +20,17 @@ const (
 	// The outputs of Harbor's registry: the host it serves at, and the Secret its current pull account is written to.
 	outputRegistryHost = "registryHost"
 	outputPullSecret   = "pullSecret"
+	// While a repository pushes, how its run logs in to the registry, where, and the project each repository pushes to.
+	outputLoginMethod  = "loginMethod"
+	outputLoginAddress = "loginAddress"
+	outputPushPaths    = "pushPaths"
 )
 
-// HarborRequest switches Harbor on: the DNS name it serves at, and the requirement whose binding is the bucket it
-// stores layers in, which its key Job also leases the bucket's key from.
+// HarborRequest switches Harbor on: the DNS name it serves at, the requirement whose binding is the bucket it stores
+// layers in, which its key Job also leases the bucket's key from, and the GitHub repositories that push to it.
 type HarborRequest struct {
 	Host, Requirement string
+	Pushers           []components.HarborPusher
 }
 
 // harborFor is the Harbor Config.Harbor switches on for d, or, while its bucket is unbound, nil and the requirement to
@@ -43,7 +50,7 @@ func (k *Cluster) harborFor(d contract.Desired) (in *components.HarborInputs, un
 		return nil, "", handler.Refuse(refusedHarborRequest, "the block switches Harbor on with its bucket bound by the %q requirement, "+
 			"and Harbor runs behind the hosting set's ingress, so only a cluster that hosts the platform runs it", req.Requirement)
 	}
-	if err := components.CheckHarborHost(req.Host); err != nil {
+	if err := errors.Join(components.CheckHarborHost(req.Host), components.CheckHarborPushers(req.Pushers)); err != nil {
 		return nil, "", handler.Refuse(refusedHarborRequest, "the block switches Harbor on with its bucket bound by the %q requirement: %v",
 			req.Requirement, err)
 	}
@@ -57,7 +64,7 @@ func (k *Cluster) harborFor(d contract.Desired) (in *components.HarborInputs, un
 			req.Requirement, err)
 	}
 	return &components.HarborInputs{Host: req.Host, Bucket: b.bucket, Region: b.region, Endpoint: b.endpoint,
-		LeaseResource: req.Requirement}, "", nil
+		LeaseResource: req.Requirement, Pushers: req.Pushers}, "", nil
 }
 
 // registryCreated reports Harbor's registry while the request runs Harbor and the block declares the registry.
@@ -100,9 +107,28 @@ func (o registryObserver) ObserveResource(ctx context.Context, r contract.Resour
 	case contract.Unknown:
 		return operator.Unknown("Harbor's objects are not read as standing, since the cluster reads unknown: " + cluster.StatusDetail), nil
 	}
-	return contract.Observation{State: contract.Present,
-		Outputs:      map[string]string{outputRegistryHost: in.Host, outputPullSecret: components.HarborPullSecret},
+	outputs, err := registryOutputs(in)
+	if err != nil {
+		return contract.Observation{}, err
+	}
+	return contract.Observation{State: contract.Present, Outputs: outputs,
 		StatusDetail: "Harbor serves at " + in.Host + ", and Argo CD holds its objects as the cluster's release states them"}, nil
+}
+
+// registryOutputs are the outputs of Harbor's registry, with how, where and to which project a run pushes only while a
+// repository is listed.
+func registryOutputs(in *components.HarborInputs) (map[string]string, error) {
+	outputs := map[string]string{outputRegistryHost: in.Host, outputPullSecret: components.HarborPullSecret}
+	if len(in.Pushers) == 0 {
+		return outputs, nil
+	}
+	pushPaths, err := in.PushPaths()
+	if err != nil {
+		return nil, fmt.Errorf("the project each repository on Harbor %s pushes to cannot be written: %w", in.Host, err)
+	}
+	outputs[outputLoginMethod], outputs[outputLoginAddress] = components.HarborLoginMethod, in.LoginAddress()
+	outputs[outputPushPaths] = pushPaths
+	return outputs, nil
 }
 
 type clusterReadingKey struct{ subscription string }

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -26,12 +27,21 @@ var (
 )
 
 // OpenBaoSetup renders the hourly Job that logs in to OpenBao through its own role and writes the declared policies
-// and roles, and once adopts the root token an owner sealed into repository; a set running no OpenBao renders none.
-func (s Set) OpenBaoSetup(subscription, repository, toolsImage string) ([]Manifest, error) {
+// and roles, and the GitHub login and Harbor engine roles of each repository harbor lists, and once adopts the root
+// token an owner sealed into repository; a set running no OpenBao renders none.
+func (s Set) OpenBaoSetup(subscription, repository, toolsImage string, harbor *HarborInputs) ([]Manifest, error) {
 	if s.openBaoMembers() == nil {
 		return nil, nil
 	}
-	var errs []error
+	pushers, audience := []HarborPusher{}, ""
+	if harbor != nil && len(harbor.Pushers) > 0 {
+		pushers, audience = harbor.Pushers, harbor.LoginAddress()
+	}
+	listed, err := json.Marshal(pushers)
+	if err != nil {
+		return nil, err
+	}
+	errs := checkPushers(pushers)
 	if !subscriptionKey.MatchString(subscription) {
 		errs = append(errs, fmt.Errorf("the subscription %q cannot label the OpenBao setup Job", subscription))
 	}
@@ -65,6 +75,15 @@ func (s Set) OpenBaoSetup(subscription, repository, toolsImage string) ([]Manife
 		"RootTokenItem":      openbaoinit.RootTokenItem,
 		"CertificatePath":    openbaoinit.CertificateFile,
 		"SealedToAnnotation": openbaoinit.SealedToAnnotation,
+		"Pushers":            string(listed),
+		"Audience":           audience,
+		"Issuer":             GitHubActionsIssuer,
+		"Engine":             HarborEngine,
+		"EngineSHA256":       HarborEngineSHA256(),
+		"EngineVersion":      HarborEngineVersion(),
+		"EngineAccount":      HarborEngineJob,
+		"EngineRole":         HarborEngineRole,
+		"HarborNamespace":    HarborNamespace,
 	})
 	if err != nil {
 		return nil, err

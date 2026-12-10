@@ -75,6 +75,7 @@ type fakeStore struct {
 	status   int
 	body     string
 	hangs    bool
+	stalls   bool
 	redirect string
 	raw      string
 	released chan struct{}
@@ -95,7 +96,7 @@ func (s *fakeStore) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.queries = append(s.queries, r.URL.Query())
 	s.headers = append(s.headers, r.Header.Clone())
-	status, body, hangs, redirect, raw := s.status, s.body, s.hangs, s.redirect, s.raw
+	status, body, hangs, stalls, redirect, raw := s.status, s.body, s.hangs, s.stalls, s.redirect, s.raw
 	s.mu.Unlock()
 
 	if r.Method != http.MethodGet || r.URL.Path != queryPath {
@@ -106,7 +107,11 @@ func (s *fakeStore) serve(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, redirect+queryPath, http.StatusTemporaryRedirect)
 		return
 	}
-	if hangs {
+	if hangs || stalls {
+		if stalls {
+			_, _ = fmt.Fprint(w, `{"data":{"resultType":"streams","result":[`)
+			w.(http.Flusher).Flush()
+		}
 		select {
 		case <-r.Context().Done():
 		case <-s.released:
@@ -447,6 +452,35 @@ func TestLogsReader_ARequestEndingBeforeTheStoreAnswersIsNotBlamedOnTheStore(t *
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "did not answer within 5s", "the request's own deadline ended the read")
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+func TestLogsReader_AStoreStallingMidAnswerNamesTheTimeoutAndOnlyTheReadersOwnIsTheStores(t *testing.T) {
+	for name, tc := range map[string]struct {
+		readerTimeout, callerTimeout time.Duration
+		wantStore                    bool
+	}{
+		"the reader's own timeout": {50 * time.Millisecond, time.Minute, true},
+		"the caller's deadline":    {5 * time.Second, 50 * time.Millisecond, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := newFakeStore(t)
+			store.stalls = true
+			reader := readerFor(store, ownShop)
+			reader.Timeout = tc.readerTimeout
+			ctx, cancel := context.WithTimeout(context.Background(), tc.callerTimeout)
+			defer cancel()
+
+			_, err := reader.Read(ctx, logsRequest(store, contract.LogsFilters{}))
+
+			require.Error(t, err)
+			assert.ErrorIs(t, err, context.DeadlineExceeded)
+			var marked *handler.StoreFailure
+			assert.Equal(t, tc.wantStore, errors.As(err, &marked), "whether %q is marked as the store's failure", err)
+			if tc.wantStore {
+				assert.Contains(t, err.Error(), "did not answer within 50ms; narrow the window or the filters and retry")
+			}
+		})
+	}
 }
 
 func TestLogsReader_AStoreAnswerTheReaderCannotUseIsAnErrorNamingWhatIsWrong(t *testing.T) {

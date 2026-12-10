@@ -8959,8 +8959,11 @@ the control plane, since the cluster may have no other node for them yet.
 
 A read or a write lost with the operator's process starts again on the next
 subscribe, which finds the network's labels recording a step begun that no
-running process holds. A lost read reads again, and a lost write orders a new
-image server under a new key. A Job that fails is refused with
+running process holds. A lost read reads again. A lost write is recorded
+`lost`, and the first node report received after that decides it: a report
+that lists the worker's node records the worker written, without a second
+write, and one that does not orders a new image server under a new key. Until
+that report comes, the install waits on it. A Job that fails is refused with
 `worker-image-server-failed` and stays in the cluster repository, so its
 failure stays readable. Unsubscribing and subscribing again orders it anew.
 

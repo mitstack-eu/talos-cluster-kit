@@ -366,23 +366,36 @@ func (r LogsReader) fetch(ctx context.Context, lease storeLease, params url.Valu
 
 	resp, err := r.client().Do(req)
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			if errors.Is(context.Cause(ctx), errReadTimedOut) {
-				return nil, handler.StoreFailed(fmt.Errorf("the Cockpit logs store did not answer within %s; narrow the window or the filters and retry: %w", r.timeout(), ctxErr))
-			}
-			return nil, fmt.Errorf("the logs request ended before the Cockpit logs store answered: %w", ctxErr)
+		if ended := r.ended(ctx); ended != nil {
+			return nil, ended
 		}
 		return nil, handler.StoreFailed(fmt.Errorf("querying the Cockpit logs store: %w", withoutURL(err)))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := bounded.Read(resp, "the Cockpit logs query", maxStoreAnswerBytes)
 	if err != nil {
+		if ended := r.ended(ctx); ended != nil {
+			return nil, ended
+		}
 		return nil, handler.StoreFailed(err)
 	}
 	if err := storeRefusal(resp.StatusCode, raw, secrets); err != nil {
 		return nil, handler.StoreFailed(err)
 	}
 	return raw, nil
+}
+
+// ended answers why the read stopped once its context is done, blaming the store only when the reader's own timeout
+// passed, and nil while the context is live.
+func (r LogsReader) ended(ctx context.Context) error {
+	ctxErr := ctx.Err()
+	if ctxErr == nil {
+		return nil
+	}
+	if errors.Is(context.Cause(ctx), errReadTimedOut) {
+		return handler.StoreFailed(fmt.Errorf("the Cockpit logs store did not answer within %s; narrow the window or the filters and retry: %w", r.timeout(), ctxErr))
+	}
+	return fmt.Errorf("the logs request ended before the Cockpit logs store answered: %w", ctxErr)
 }
 
 // withoutURL drops the address a client error names, which holds the query and adds nothing to the cause.

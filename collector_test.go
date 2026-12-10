@@ -245,7 +245,7 @@ func startPushRig(t *testing.T, shopIsTheHost bool) pushRig {
 	t.Helper()
 	server := startAPIServer(t)
 	rig := pushRig{server: server, pushToken: rand.Text()}
-	host, node := bridgeGateway(t, server.etcd), containerAddress(t, server.etcd)
+	host, node := networkAddress(t, server.etcd, "Gateway"), networkAddress(t, server.etcd, "IPAddress")
 	rig.backend = startOTLPBackend(t, host)
 	export := testutil.TelemetryExport()
 	export.MetricsEndpoint, export.LogsEndpoint = rig.backend.url+"/otlp/v1/metrics", rig.backend.url+"/otlp/v1/logs"
@@ -317,13 +317,14 @@ func receivedUntil[T any](t *testing.T, from <-chan T, collector *followedContai
 	}
 }
 
-// containerAddress is container's own address on its network, which a pod sharing its network listens on.
-func containerAddress(t *testing.T, container string) netip.Addr {
+// networkAddress is field of container's network: IPAddress, its own address, which a pod sharing its network listens on,
+// or Gateway, the address at which a container on that network reaches this host.
+func networkAddress(t *testing.T, container, field string) netip.Addr {
 	t.Helper()
-	out, err := exec.Command("docker", "inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", container).CombinedOutput()
+	out, err := exec.Command("docker", "inspect", "--format", "{{range .NetworkSettings.Networks}}{{."+field+"}}{{end}}", container).CombinedOutput()
 	require.NoError(t, err, "%s", out)
 	address, err := netip.ParseAddr(strings.TrimSpace(string(out)))
-	require.NoError(t, err, "the address of %s", container)
+	require.NoError(t, err, "the %s of %s's network", field, container)
 	return address
 }
 
@@ -471,7 +472,7 @@ func TestCollector_ReadsTheLevelAKlogLineOpensWithAndLeavesEachLineWholeAndEvery
 
 func TestCollector_TheClusterCopyShipsEachEventOnceUnderTheEventsServiceNameAtTheLevelItsTypeNames(t *testing.T) {
 	server := startAPIServer(t)
-	backend := startOTLPBackend(t, bridgeGateway(t, server.etcd))
+	backend := startOTLPBackend(t, networkAddress(t, server.etcd, "Gateway"))
 	export := testutil.TelemetryExport()
 	export.MetricsEndpoint, export.LogsEndpoint = backend.url+"/otlp/v1/metrics", backend.url+"/otlp/v1/logs"
 	rendered := renderedCollector(t, components.Default(), export)
@@ -581,7 +582,7 @@ func TestCollector_AnOpenBaoMemberAnswersTheClusterCopysScrapeWithItsSealStateWi
 
 func TestCollector_TheClusterCopySendsUpAtZeroForEachTargetItCannotScrapeThoughItsJobsKeepOneSeriesEach(t *testing.T) {
 	server := startAPIServer(t)
-	backend := startOTLPBackend(t, bridgeGateway(t, server.etcd))
+	backend := startOTLPBackend(t, networkAddress(t, server.etcd, "Gateway"))
 	export := testutil.TelemetryExport()
 	export.MetricsEndpoint, export.LogsEndpoint = backend.url+"/otlp/v1/metrics", backend.url+"/otlp/v1/logs"
 	rendered := renderedCollector(t, components.HostingServed(), export)
@@ -690,7 +691,7 @@ type kubeletRig struct {
 func startKubeletRig(t *testing.T, certificate func(*apiServer) kubeletCertificate) kubeletRig {
 	t.Helper()
 	server := startAPIServer(t)
-	backend := startOTLPBackend(t, bridgeGateway(t, server.etcd))
+	backend := startOTLPBackend(t, networkAddress(t, server.etcd, "Gateway"))
 	export := testutil.TelemetryExport()
 	export.MetricsEndpoint, export.LogsEndpoint = backend.url+"/otlp/v1/metrics", backend.url+"/otlp/v1/logs"
 	rendered := renderedCollector(t, components.Default(), export)
@@ -766,7 +767,7 @@ func shipContainerLogLine(t *testing.T, message string) shipped {
 func shipContainerLogLines(t *testing.T, podLogsDir string, messages ...string) []shipped {
 	t.Helper()
 	server := startAPIServer(t)
-	backend := startOTLPBackend(t, bridgeGateway(t, server.etcd))
+	backend := startOTLPBackend(t, networkAddress(t, server.etcd, "Gateway"))
 	export := testutil.TelemetryExport()
 	export.MetricsEndpoint, export.LogsEndpoint = backend.url+"/otlp/v1/metrics", backend.url+"/otlp/v1/logs"
 	rendered := renderedCollector(t, components.Default(), export)
@@ -941,16 +942,6 @@ func get(t *testing.T, client *http.Client, address string) (int, string) {
 	body, err := io.ReadAll(response.Body)
 	require.NoError(t, err)
 	return response.StatusCode, string(body)
-}
-
-// bridgeGateway is the address at which a container on container's network reaches this host.
-func bridgeGateway(t *testing.T, container string) netip.Addr {
-	t.Helper()
-	out, err := exec.Command("docker", "inspect", "--format", "{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}", container).CombinedOutput()
-	require.NoError(t, err, "%s", out)
-	address, err := netip.ParseAddr(strings.TrimSpace(string(out)))
-	require.NoError(t, err, "the gateway of %s's network", container)
-	return address
 }
 
 type otlpBackend struct {
@@ -1130,7 +1121,7 @@ func startCollector(t *testing.T, server *apiServer, docs []map[string]any, whic
 	return runCollector(t, docs, which, server.etcd+"-collector-"+which, standIns, caDir, pushToken, "--network", "container:"+server.etcd,
 		"-v", server.serviceAccount(t, "kube-system", account)+":"+serviceAccountDir+":ro",
 		"-e", "KUBERNETES_SERVICE_HOST=127.0.0.1", "-e", "KUBERNETES_SERVICE_PORT="+apiServerPort,
-		"-e", "K8S_NODE_IP=127.0.0.1", "-e", "K8S_POD_IP="+containerAddress(t, server.etcd).String())
+		"-e", "K8S_NODE_IP=127.0.0.1", "-e", "K8S_POD_IP="+networkAddress(t, server.etcd, "IPAddress").String())
 }
 
 // runCollector runs the which copy's container as name on the node shop-node-fsn1, with docker's further run arguments.

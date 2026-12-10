@@ -176,18 +176,18 @@ func jobStatusFrom(t *testing.T, raw string) jobStatus {
 	return status
 }
 
-func TestJobEnded_WaitsWhileAFailedPodLeavesRetriesLeft(t *testing.T) {
-	ended, err := jobEnded(jobStatusFrom(t, `{"failed":1,"conditions":[]}`))
+// A failed pod with retries left and a condition that is not true both leave the Job running.
+func TestJobEnded_EndsWithNoErrorOnlyOnATrueCompleteCondition(t *testing.T) {
+	for status, ended := range map[string]bool{
+		`{"failed":1,"conditions":[]}`:                                                  false,
+		`{"conditions":[{"type":"Failed","status":"False"}]}`:                           false,
+		`{"succeeded":1,"failed":1,"conditions":[{"type":"Complete","status":"True"}]}`: true,
+	} {
+		got, err := jobEnded(jobStatusFrom(t, status))
 
-	assert.False(t, ended, "a Job with one failed pod and no end condition")
-	assert.NoError(t, err, "a Job still running")
-}
-
-func TestJobEnded_EndsOnTheCompleteCondition(t *testing.T) {
-	ended, err := jobEnded(jobStatusFrom(t, `{"succeeded":1,"failed":1,"conditions":[{"type":"Complete","status":"True"}]}`))
-
-	assert.True(t, ended, "a complete Job")
-	assert.NoError(t, err, "a Job that succeeded after a retry")
+		assert.Equal(t, ended, got, "whether the Job with status %s ended", status)
+		assert.NoError(t, err, "the Job with status %s", status)
+	}
 }
 
 func TestJobEnded_FailsOnTheFailedConditionQuotingItsReason(t *testing.T) {
@@ -197,11 +197,4 @@ func TestJobEnded_FailsOnTheFailedConditionQuotingItsReason(t *testing.T) {
 	assert.True(t, ended, "a failed Job")
 	require.Error(t, err, "a failed Job")
 	assert.Contains(t, err.Error(), "BackoffLimitExceeded: Job has reached the specified backoff limit", "the Job's own reason")
-}
-
-func TestJobEnded_IgnoresAConditionThatIsNotTrue(t *testing.T) {
-	ended, err := jobEnded(jobStatusFrom(t, `{"conditions":[{"type":"Failed","status":"False"}]}`))
-
-	assert.False(t, ended, "a Failed condition reading False")
-	assert.NoError(t, err, "a Job still running")
 }

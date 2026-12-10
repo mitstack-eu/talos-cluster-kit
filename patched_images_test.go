@@ -19,24 +19,25 @@ import (
 
 const kitCIIdentity, kitCIIdentityFlag = "https://github.com/mitstack-eu/talos-cluster-kit/.github/workflows/ci.yml@refs/heads/main", `--certificate-identity "$KIT_CI_IDENTITY"`
 
+const patchedImageScript = "scripts/patched-image.sh"
+
 // patchedImage is one image the kit builds from an official release's tag with its own patches.
 type patchedImage struct {
-	dir, script, binary, ciJob string
+	dir, ciJob, official string
 	// pkg prefixes the release job's environment variables naming the image's package and ref, and step its output.
 	pkg, step string
 	// dockerfileLines returns the Dockerfile's lines, as patterns, for the official release the Dockerfile builds on.
-	dockerfileLines func(t *testing.T, dockerfile string) []string
+	dockerfileLines func(release string) []string
 	// buildOrder matches the Dockerfile's commands in the order they run.
 	buildOrder string
 }
 
 var patchedImages = map[string]patchedImage{
 	"kyverno's background controller": {
-		dir: "kyverno-background-controller", script: "scripts/kyverno-background-controller-image.sh",
-		binary: "/ko-app/background-controller", ciJob: "kyverno-background-controller-image",
-		pkg: "KYVERNO", step: "kyverno",
-		dockerfileLines: func(t *testing.T, _ string) []string {
-			release := regexp.QuoteMeta(testutil.KyvernoBackgroundControllerRelease(t, filepath.Join("kyverno-background-controller", "Dockerfile")))
+		dir: "kyverno-background-controller", ciJob: "kyverno-background-controller-image", pkg: "KYVERNO", step: "kyverno",
+		official: "ghcr.io/kyverno/background-controller",
+		dockerfileLines: func(release string) []string {
+			release = regexp.QuoteMeta(release)
 			return []string{
 				` && git fetch -q --depth 1 https://github\.com/kyverno/kyverno tag ` + release + ` \\`,
 				` && git checkout -q ` + release + ` \\`,
@@ -48,13 +49,12 @@ var patchedImages = map[string]patchedImage{
 		buildOrder: `(?s)git apply.*go build`,
 	},
 	"the cluster autoscaler, whose provider's tests run before the build": {
-		dir: "cluster-autoscaler", script: "scripts/cluster-autoscaler-image.sh",
-		binary: "/cluster-autoscaler", ciJob: "cluster-autoscaler-image",
-		pkg: "AUTOSCALER", step: "autoscaler",
-		dockerfileLines: func(t *testing.T, dockerfile string) []string {
-			base := regexp.MustCompile(`(?m)^FROM registry\.k8s\.io/autoscaling/cluster-autoscaler:v(\d+\.\d+\.\d+)@sha256:[0-9a-f]{64}$`).FindStringSubmatch(dockerfile)
-			require.NotNil(t, base, "the Dockerfile builds on the official cluster autoscaler image of a release, pinned by its digest")
-			release, tag := regexp.QuoteMeta(base[1]), regexp.QuoteMeta("cluster-autoscaler-"+base[1])
+		dir: "cluster-autoscaler", ciJob: "cluster-autoscaler-image", pkg: "AUTOSCALER", step: "autoscaler",
+		official: "registry.k8s.io/autoscaling/cluster-autoscaler",
+		dockerfileLines: func(release string) []string {
+			release = strings.TrimPrefix(release, "v")
+			tag := regexp.QuoteMeta("cluster-autoscaler-" + release)
+			release = regexp.QuoteMeta(release)
 			return []string{
 				` && git fetch -q --depth 1 https://github\.com/kubernetes/autoscaler tag ` + tag + ` \\`,
 				` && git checkout -q ` + tag + ` \\`,
@@ -88,7 +88,7 @@ func TestPatchedImageDockerfile_BuildsTheOfficialReleaseFromItsTagWithEveryPatch
 			`COPY \*\.patch /tmp/patches/`,
 			` && test "\$\(git rev-parse HEAD\)" = [0-9a-f]{40} \\`,
 			` && git apply /tmp/patches/\*\.patch \\`,
-		}, image.dockerfileLines(t, dockerfile)...) {
+		}, image.dockerfileLines(testutil.OfficialRelease(t, filepath.Join(image.dir, "Dockerfile"), image.official))...) {
 			assert.Regexp(t, `(?m)^`+line+`$`, dockerfile)
 		}
 		assert.Regexp(t, image.buildOrder, dockerfile, "the patches apply before the build and anything that must pass first")
@@ -118,7 +118,7 @@ func TestPatchedImageScript_TagsTheImageWithItsReleaseAndTheDirectorysCommittedC
 	forEachPatchedImage(t, func(t *testing.T, image patchedImage) {
 		tree, err := exec.Command("git", "rev-parse", "HEAD:"+image.dir).Output()
 		require.NoError(t, err, "the directory is committed")
-		tag, err := exec.Command("bash", image.script, "tag").Output()
+		tag, err := exec.Command("bash", patchedImageScript, "tag", image.dir).Output()
 		require.NoError(t, err)
 
 		assert.Regexp(t, `^v\d+\.\d+\.\d+-`+string(tree[:12])+"\n$", string(tag), "the tag is the release and the first 12 hex digits of the directory's tree")
@@ -126,24 +126,19 @@ func TestPatchedImageScript_TagsTheImageWithItsReleaseAndTheDirectorysCommittedC
 }
 
 func TestPatchedImageScript_BuildPrintsTheBinarysBuildInformationThenScansTheImage(t *testing.T) {
-	forEachPatchedImage(t, func(t *testing.T, image patchedImage) {
-		raw, err := os.ReadFile(image.script)
-		require.NoError(t, err)
-		script := string(raw)
-		modules := strings.Index(script, `go version -m "$bin"`)
-		scan := strings.Index(script, `bash "$kit/scripts/scan-image.sh" "$image"`)
+	raw, err := os.ReadFile(patchedImageScript)
+	require.NoError(t, err)
+	script := string(raw)
 
-		assert.Contains(t, script, `docker cp "$id:`+image.binary+`" "$bin"`, "the binary read is the one the image runs")
-		assert.Contains(t, script, "kit=$(cd ci && go mod download -json github.com/mitstack-eu/block-kit | jq -r .Dir)", "the scanner is the one the ci module's block-kit release ships")
-		require.GreaterOrEqual(t, modules, 0, "the build prints the Go release, commit and modules of the binary")
-		assert.Less(t, modules, scan, "the build information prints even when the scan refuses the image")
-	})
+	assert.Contains(t, script, `docker image inspect --format '{{if .Config.Entrypoint}}{{index .Config.Entrypoint 0}}{{else}}{{index .Config.Cmd 0}}{{end}}' "$image"`, "the binary read is the program the image runs")
+	assert.Contains(t, script, "kit=$(cd ci && go mod download -json github.com/mitstack-eu/block-kit | jq -r .Dir)", "the scanner is the one the ci module's block-kit release ships")
+	assert.Regexp(t, `(?s)docker cp "\$id:\$binary" "\$bin".*go version -m "\$bin".*bash "\$kit/scripts/scan-image\.sh" "\$image"`, script, "the build information prints even when the scan refuses the image")
 }
 
 func TestCI_PatchedImageJobBuildsAndScansTheImageOnEveryEventAndPushesNothing(t *testing.T) {
 	forEachPatchedImage(t, func(t *testing.T, image patchedImage) {
 		steps := ciJobSteps(t, image.ciJob)
-		at := slices.IndexFunc(steps, func(s ciStep) bool { return s.Run == image.script+" build "+image.dir+":ci" })
+		at := slices.IndexFunc(steps, func(s ciStep) bool { return s.Run == patchedImageScript+" build "+image.dir+" "+image.dir+":ci" })
 
 		require.GreaterOrEqual(t, at, 0, "the job builds and scans the image")
 		assert.Empty(t, steps[at].If, "every event builds and scans the image")
@@ -178,19 +173,21 @@ func TestCI_ReleasePushesEachPatchedImageOnlyWhileItsTagIsMissingOrUnsignedAndPu
 	assert.Contains(t, run, `"orgs/mitstack-eu/packages/container/${package##*/}/versions"`, "the probe reads the image's own package")
 	assert.Contains(t, run, "(HTTP 404)", "only a missing package reads as a missing tag, and any other failed probe fails the release")
 	assert.Contains(t, run, kitCIIdentityFlag, "a tag whose signature does not verify reads as missing, so a re-run signs it")
-	assert.Less(t, strings.Index(run, `"$script" build "$package:$tag"`), strings.Index(run, `docker push "$package:$tag"`), "the scan runs before any push")
-	assert.Less(t, strings.Index(run, "docker push"), strings.Index(run, `cosign sign --yes "$ref"`), "the pushed digest is signed")
+	missing := regexp.MustCompile(`(?m)^ *if \[ -n "\$digest" \]; then\n *echo "already published: \$ref"\n *else\n((?:.*\n)*?) *fi\n`).FindStringSubmatch(run)
+	require.NotNil(t, missing, "a tag found published and signed is only reported")
+	assert.Equal(t, 1, strings.Count(run, "docker push"), "only a missing or unsigned tag is pushed")
+	assert.Regexp(t, `(?s)`+regexp.QuoteMeta(patchedImageScript+` build "$dir" "$package:$tag"`)+`.*docker push "\$package:\$tag".*cosign sign --yes "\$ref"`, missing[1], "a missing or unsigned tag is scanned before its push, and the pushed digest is signed")
 	assert.Nil(t, steps[publish].ContinueOnError, "a failed probe, scan, push or signature fails the release")
 	forEachPatchedImage(t, func(t *testing.T, image patchedImage) {
 		assert.Contains(t, release.Needs, image.ciJob, "a release runs only once the image's build and scan pass")
 		assert.Equal(t, "ghcr.io/mitstack-eu/talos-cluster-kit-"+image.dir, release.Env[image.pkg+"_PACKAGE"])
-		assert.Contains(t, run, "\n"+`publish `+image.step+`-ref "$`+image.pkg+`_PACKAGE" `+image.script+"\n", "the release publishes the image from its own package and script")
+		assert.Contains(t, run, "\n"+`publish `+image.step+`-ref "$`+image.pkg+`_PACKAGE" `+image.dir+"\n", "the release publishes the image from its own package and directory")
 		assert.Equal(t, "${{ steps.patched-images.outputs."+image.step+"-ref }}", steps[pull].Env[image.pkg+"_REF"], "the pull reads the digest pushed now or found published")
 	})
 }
 
 func TestCI_ComponentsJobJudgesTheAdmissionPoliciesWithTheKyvernoCLIOfTheReleaseTheBackgroundControllerIsBuiltFrom(t *testing.T) {
-	release := testutil.KyvernoBackgroundControllerRelease(t, filepath.Join("kyverno-background-controller", "Dockerfile"))
+	release := testutil.OfficialRelease(t, filepath.Join("kyverno-background-controller", "Dockerfile"), "ghcr.io/kyverno/background-controller")
 	cli := "https://github.com/kyverno/kyverno/releases/download/" + release + "/kyverno-cli_" + release + "_linux_x86_64.tar.gz"
 	checked := regexp.MustCompile(`(?m)^echo "[0-9a-f]{64}  kyverno-cli\.tar\.gz" \| sha256sum -c -$`)
 

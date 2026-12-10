@@ -1,4 +1,4 @@
-From f8eeaa20341259b345d2ca847285082feaf03cb1
+From 92961cd4a586ab8d26014ff0d766752f1275a50e
 Subject: test(hetzner): a scale-up must return once Hetzner accepts each create request
 
 A fake Hetzner Cloud API holds every action of a create running. IncreaseSize
@@ -12,11 +12,14 @@ A failed start covers a refused attach to the subnet and a refused power on.
 While the server's delete runs, its instance carries no error, so the
 autoscaler does not remove it twice. When Hetzner refuses that delete,
 DeleteNodes deletes the server again, and keeps the errored instance while
-that delete is refused too. A server already gone by then counts as deleted.
+that delete is refused too. A server already gone by then counts as deleted,
+also when it is gone at the first delete. When the autoscaler removes the
+instance while the first delete runs and both deletes are refused, the
+instance carries the error once both returned.
 
 
 diff --git a/cluster-autoscaler/cloudprovider/hetzner/hetzner_node_group_test.go b/cluster-autoscaler/cloudprovider/hetzner/hetzner_node_group_test.go
-index 5a32712..7822ce6 100644
+index 5a32712..f31937e 100644
 --- a/cluster-autoscaler/cloudprovider/hetzner/hetzner_node_group_test.go
 +++ b/cluster-autoscaler/cloudprovider/hetzner/hetzner_node_group_test.go
 @@ -17,11 +17,24 @@ limitations under the License.
@@ -44,7 +47,7 @@ index 5a32712..7822ce6 100644
  )
 
  func TestBuildServerCreateFirewalls(t *testing.T) {
-@@ -206,3 +219,621 @@ func TestImageSelectionLogic(t *testing.T) {
+@@ -206,3 +219,692 @@ func TestImageSelectionLogic(t *testing.T) {
  		assert.Equal(t, "global-amd64-image", imagesForArch.Amd64)
  	})
  }
@@ -221,7 +224,7 @@ index 5a32712..7822ce6 100644
 +	api := newFakeHcloudAPI(t)
 +	group := newTestNodeGroup(t, api, nil)
 +	require.NoError(t, group.IncreaseSize(context.Background(), 1))
-+	api.refuseDeletes(serverLocked, schema.Error{Code: string(hcloud.ErrorCodeNotFound), Message: "server not found"})
++	api.refuseDeletes(serverLocked, serverNotFound)
 +	api.finishActions(serverStartFailed)
 +	errored := waitForErroredInstance(t, group)
 +
@@ -232,6 +235,53 @@ index 5a32712..7822ce6 100644
 +	require.NoError(t, err)
 +	assert.Empty(t, instances)
 +	assert.Equal(t, 0, mustTargetSize(t, group))
++}
++
++func TestDeleteNodesDeletesNoMoreTheServerOfAFailedStartThatWasAlreadyGone(t *testing.T) {
++	api := newFakeHcloudAPI(t)
++	group := newTestNodeGroup(t, api, nil)
++	require.NoError(t, group.IncreaseSize(context.Background(), 1))
++	api.refuseDeletes(serverNotFound)
++	api.finishActions(serverStartFailed)
++	errored := waitForErroredInstance(t, group)
++
++	err := group.DeleteNodes(context.Background(), []*apiv1.Node{nodeOf(errored)})
++
++	require.NoError(t, err)
++	assert.Equal(t, 1, api.deletesRequested(), "a server already gone when its start failed counts as deleted")
++	instances, err := group.Nodes(context.Background())
++	require.NoError(t, err)
++	assert.Empty(t, instances)
++	assert.Equal(t, 0, mustTargetSize(t, group))
++}
++
++func TestDeleteNodesReportsAsErroredAFailedStartWhoseTwoConcurrentDeletesAreRefused(t *testing.T) {
++	api := newFakeHcloudAPI(t)
++	group := newTestNodeGroup(t, api, nil)
++	require.NoError(t, group.IncreaseSize(context.Background(), 1))
++	api.holdDeletes()
++	api.refuseDeletes(serverLocked, serverLocked)
++	api.finishActions(serverStartFailed)
++	require.Eventually(t, func() bool { return api.deletesRequested() == 1 }, 10*time.Second, 5*time.Millisecond,
++		"the server whose start failed is being deleted")
++	instances, err := group.Nodes(context.Background())
++	require.NoError(t, err)
++	require.Len(t, instances, 1)
++
++	removed := make(chan error, 1)
++	go func() { removed <- group.DeleteNodes(context.Background(), []*apiv1.Node{nodeOf(instances[0])}) }()
++	require.Eventually(t, func() bool { return api.deletesRequested() == 2 }, 10*time.Second, 5*time.Millisecond,
++		"removing the instance deletes the server while the first delete runs")
++	lists := api.serverListsRequested()
++	api.releaseFirstDelete()
++	require.Eventually(t, func() bool { return api.serverListsRequested() > lists }, 10*time.Second, 5*time.Millisecond,
++		"the first delete returned, and the servers are listed again after it")
++	api.releaseDeletes()
++
++	require.Error(t, <-removed, "the refused delete is returned")
++	errored := waitForErroredInstance(t, group)
++	assert.Equal(t, instances[0].Id, errored.Id, "once both deletes returned, the instance carries the error")
++	assert.Equal(t, 1, mustTargetSize(t, group))
 +}
 +
 +func TestIncreaseSizeDeletesAServerInASubnetWhoseAttachOrPowerOnIsRefused(t *testing.T) {
@@ -314,6 +364,7 @@ index 5a32712..7822ce6 100644
 +var (
 +	serverStartFailed = &schema.ActionError{Code: "server_start_failed", Message: "the host could not start the server"}
 +	serverLocked      = schema.Error{Code: string(hcloud.ErrorCodeLocked), Message: "another action is running on the server"}
++	serverNotFound    = schema.Error{Code: string(hcloud.ErrorCodeNotFound), Message: "server not found"}
 +)
 +
 +// waitForErroredInstance waits until group reports one errored instance, and returns it.
@@ -375,8 +426,11 @@ index 5a32712..7822ce6 100644
 +
 +	actionRefusals map[string]schema.Error
 +	deleteRefusals []schema.Error
-+	deleteGate     chan struct{}
++	// heldDeletes holds one channel per server delete waiting for its release, in the order the deletes arrived.
++	holdingDeletes bool
++	heldDeletes    []chan struct{}
 +	deleteRequests int
++	serverLists    int
 +}
 +
 +func newFakeHcloudAPI(t *testing.T) *fakeHcloudAPI {
@@ -423,6 +477,7 @@ index 5a32712..7822ce6 100644
 +	case r.Method == http.MethodPost && path == "servers":
 +		api.create(w, r)
 +	case r.Method == http.MethodGet && path == "servers":
++		api.serverLists++
 +		servers := make([]schema.Server, 0, len(api.servers))
 +		for _, server := range api.servers {
 +			servers = append(servers, *server)
@@ -470,10 +525,14 @@ index 5a32712..7822ce6 100644
 +func (api *fakeHcloudAPI) deleteServer(w http.ResponseWriter, r *http.Request) {
 +	api.mu.Lock()
 +	api.deleteRequests++
-+	gate := api.deleteGate
++	var held chan struct{}
++	if api.holdingDeletes {
++		held = make(chan struct{})
++		api.heldDeletes = append(api.heldDeletes, held)
++	}
 +	api.mu.Unlock()
-+	if gate != nil {
-+		<-gate
++	if held != nil {
++		<-held
 +	}
 +
 +	api.mu.Lock()
@@ -586,22 +645,37 @@ index 5a32712..7822ce6 100644
 +func (api *fakeHcloudAPI) holdDeletes() {
 +	api.mu.Lock()
 +	defer api.mu.Unlock()
-+	api.deleteGate = make(chan struct{})
++	api.holdingDeletes = true
 +}
 +
 +func (api *fakeHcloudAPI) releaseDeletes() {
 +	api.mu.Lock()
 +	defer api.mu.Unlock()
-+	if api.deleteGate != nil {
-+		close(api.deleteGate)
-+		api.deleteGate = nil
++	api.holdingDeletes = false
++	for _, held := range api.heldDeletes {
++		close(held)
 +	}
++	api.heldDeletes = nil
++}
++
++// releaseFirstDelete lets the earliest held server delete run, and keeps holding the others.
++func (api *fakeHcloudAPI) releaseFirstDelete() {
++	api.mu.Lock()
++	defer api.mu.Unlock()
++	close(api.heldDeletes[0])
++	api.heldDeletes = api.heldDeletes[1:]
 +}
 +
 +func (api *fakeHcloudAPI) deletesRequested() int {
 +	api.mu.Lock()
 +	defer api.mu.Unlock()
 +	return api.deleteRequests
++}
++
++func (api *fakeHcloudAPI) serverListsRequested() int {
++	api.mu.Lock()
++	defer api.mu.Unlock()
++	return api.serverLists
 +}
 +
 +func (api *fakeHcloudAPI) created() int {

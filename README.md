@@ -8918,7 +8918,7 @@ keys reach the disk inside the image, which the rescue system fetches with
 the install generated for this run.
 
 Each wait in the install's two scripts proceeds on a signal or on curl's own
-retries, and none runs a timer of its own:
+retries, and none runs a `sleep` loop of its own:
 
 | Wait | Script | What it waits on |
 |---|---|---|
@@ -8956,9 +8956,10 @@ network is:
    image server's key as the pin. It then serves its log, and nothing else, to
    your own public address.
 
-The run shows each wait ending on its signal on real servers. The image server
-has no public address, so the imager it pulls reaches it only through its
-lease's route and the gateway. The stand-in's curl retries carry it through the
+The run shows the install's waits ending on real servers. The image server has
+no public address, so its pull of the imager can reach the registry only once
+its lease has routed it through the gateway, and the image it serves shows
+both of its waits ended. The stand-in's log shows its curl retries carry it through the
 build until the image server answers with the pinned key. At the end, the
 stand-in holds a disk image whose partitions are Talos's. The run costs a few
 cents and takes about ten minutes. Its last step deletes everything it
@@ -8967,9 +8968,11 @@ made and lists the run's label empty.
 Run each step from the kit's root, in one bash shell that has `curl`, `jq` and
 `openssl`. Before step 1, export two values in that shell.
 `WORKSPACE` is any mitstack workspace checkout whose `.env` holds
-`HCLOUD_SCRATCH_TOKEN`, the API token of the Hetzner scratch project, as
+`HCLOUD_SCRATCH_TOKEN`, the API token of the Hetzner scratch project. The
+owner creates that token in the scratch project's Hetzner console and keeps it
+in the workspace's `.env`, as
 [the scratch cluster's run](#how-you-prove-a-component-change-on-a-scratch-cluster)
-describes. `loop` is the run's name, which no other scratch run is
+also uses it. `loop` is the run's name, which no other scratch run is
 using:
 
 ```bash
@@ -9113,7 +9116,9 @@ export loop=robot-image
    `rescue:` line saying what failed.
 
 7. Delete everything that carries the run's label, then list the label empty.
-   This step is safe after any outcome, including a run stopped part way.
+   This step is safe after any outcome, including a run stopped part way, as
+   long as it runs in the shell that ran steps 1 and 2, which define `hcloud`,
+   `act` and `work`.
 
    ```bash
    for id in $(hcloud GET "/servers?label_selector=mitstack.dev/loop==$loop" | jq -r '.servers[].id'); do

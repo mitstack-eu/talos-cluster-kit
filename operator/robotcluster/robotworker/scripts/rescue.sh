@@ -64,7 +64,7 @@ read_hardware() {
   done
 }
 
-# clear_disks stops every array and volume group and wipes every signature, as the trial did before its write.
+# clear_disks stops every array and volume group and wipes every signature, so no old RAID or LVM claims a disk after the write.
 clear_disks() {
   local d part md vg
   for vg in $(vgs --noheadings -o vg_name 2> /dev/null || true); do
@@ -108,7 +108,6 @@ refuse_other_key() {
 }
 
 # await_image_server asks for the image's headers through curl's retries until the server answers with the pinned key.
-# curl retries a refused key as it retries every error, and no data is read from a server with another key.
 await_image_server() {
   local url=$1 pin=$2 status=0
   curl --silent --show-error --fail --insecure --pinnedpubkey "$pin" --connect-timeout 10 \

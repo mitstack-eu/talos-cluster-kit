@@ -8909,8 +8909,9 @@ var cluster = robotcluster.New(robotcluster.Config{
 
 The install boots the server into Hetzner's rescue system, a small Linux that
 Robot starts over the network. A short-lived Cloud server, the image server,
-builds the image and serves it over the cluster's vSwitch to that server
-alone. The rescue system then writes the image onto the disk whose serial sorts
+builds the image and serves it over the cluster's vSwitch, the private Hetzner
+switch that joins a dedicated server to the cluster's Cloud network, to that
+server alone. The rescue system then writes the image onto the disk whose serial sorts
 first. The SSH session to the rescue system carries no secret. The cluster's
 keys reach the disk inside the image, which the rescue system fetches with
 `curl --pinnedpubkey`, so it accepts only the image server holding the key
@@ -8921,8 +8922,8 @@ retries, and none runs a timer of its own:
 
 | Wait | Script | What it waits on |
 |---|---|---|
-| The image server's DHCP lease on its private network | `scripts/build-and-serve.sh` | The kernel's route events, read through `ip monitor route`, until the private interface routes to the network's router, for at most `SERVE_ADDRESS_WAIT` seconds, 120 by default |
-| imager's registry, before the one `docker pull` | `scripts/build-and-serve.sh` | curl's retries against the registry's `/v2/`, `SERVE_PULL_ATTEMPTS` of them, 30 by default, `SERVE_PULL_DELAY` seconds apart, 10 by default, since a registry sends no signal once it answers |
+| The image server's address on its private network, which Hetzner hands out by DHCP | `scripts/build-and-serve.sh` | The kernel's route events, read through `ip monitor route`, until the private interface routes to the network's router, for at most `SERVE_ADDRESS_WAIT` seconds, 120 by default |
+| The registry of imager, the Talos container that builds the image, before the one `docker pull` | `scripts/build-and-serve.sh` | curl's retries against the registry's `/v2/`, `SERVE_PULL_ATTEMPTS` of them, 30 by default, `SERVE_PULL_DELAY` seconds apart, 10 by default, since a registry sends no signal once it answers. The pull then runs once, because Docker retries each layer's download itself, five times by default |
 | The image server, while it builds the image | `scripts/rescue.sh` | curl's retries of a `HEAD` request with the pinned key, `RESCUE_FETCH_ATTEMPTS` of them, 90 by default, `RESCUE_FETCH_DELAY` seconds apart, 10 by default. The image then streams onto the disk once, since curl's retries would append to a disk |
 
 The rescue system clears no disk until the image server has answered with the
@@ -8966,7 +8967,9 @@ made and lists the run's label empty.
 Run each step from the kit's root, in one bash shell that has `curl`, `jq` and
 `openssl`. Before step 1, export two values in that shell.
 `WORKSPACE` is any mitstack workspace checkout whose `.env` holds
-`HCLOUD_SCRATCH_TOKEN`. `loop` is the run's name, which no other scratch run is
+`HCLOUD_SCRATCH_TOKEN`, the API token of the Hetzner scratch project, as
+[the scratch cluster's run](#how-you-prove-a-component-change-on-a-scratch-cluster)
+describes. `loop` is the run's name, which no other scratch run is
 using:
 
 ```bash
@@ -9105,9 +9108,12 @@ export loop=robot-image
    A passing run prints the fetch's `answered` time minutes after its
    `started` time, then `written`, the image's partition table and `exit 0`.
    The partition table names Talos's `EFI`, `BIOS`, `BOOT` and `META`
-   partitions.
+   partitions. Any other log shows where the run stopped: no `answered` line
+   means the image server never served, and an exit other than 0 follows a
+   `rescue:` line saying what failed.
 
 7. Delete everything that carries the run's label, then list the label empty.
+   This step is safe after any outcome, including a run stopped part way.
 
    ```bash
    for id in $(hcloud GET "/servers?label_selector=mitstack.dev/loop==$loop" | jq -r '.servers[].id'); do

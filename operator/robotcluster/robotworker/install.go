@@ -14,6 +14,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
+	"github.com/mitstack-eu/talos-cluster-kit/serve"
 )
 
 //go:embed scripts/rescue.sh
@@ -31,6 +32,8 @@ type Installer struct {
 	From          netip.Addr
 	RescueAddress func(ip string) string
 	DialInterval  time.Duration
+	// Port is the image server's TLS port, serve.DefaultPort when zero.
+	Port int
 }
 
 // Install runs block-kit's Robot install with the image server, which holds every key of the cluster, as its hand-off.
@@ -50,7 +53,7 @@ func (i Installer) dial(ctx context.Context, addr string, key robot.RescueKey, s
 	return session, nil
 }
 
-// imageServer refuses a server that did not boot by UEFI, the only boot the trial proved.
+// imageServer refuses a server that did not boot by UEFI, since Talos's unified kernel image boots only by UEFI.
 func (i Installer) imageServer(w Worker, hw robot.Hardware, vlan int, location string) (robot.HandOff, error) {
 	if !hw.EFI {
 		return robot.HandOff{}, handler.Refuse("firmware-not-uefi", "the server's firmware did not boot the rescue system by UEFI, and Talos's unified kernel image is written only for a UEFI boot")
@@ -66,10 +69,18 @@ func (i Installer) imageServer(w Worker, hw robot.Hardware, vlan int, location s
 	if err != nil {
 		return robot.HandOff{}, err
 	}
-	userData, err := imageServerUserData(config, key, i.Cluster.Network, w.Address.Addr())
+	port := i.port()
+	userData, err := imageServerUserData(config, key, i.Cluster.Network, w.Address.Addr(), port)
 	if err != nil {
 		return robot.HandOff{}, err
 	}
 	server := robot.ShortLivedServer{Name: w.Name + "-image", Location: location, Image: ImageServerImage, UserData: userData}
-	return robot.HandOff{Server: server, Port: servePort, Pin: key.Pin}, nil
+	return robot.HandOff{Server: server, Port: port, Pin: key.Pin}, nil
+}
+
+func (i Installer) port() int {
+	if i.Port == 0 {
+		return serve.DefaultPort
+	}
+	return i.Port
 }

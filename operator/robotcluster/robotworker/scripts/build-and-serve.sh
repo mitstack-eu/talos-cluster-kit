@@ -40,8 +40,7 @@ routes_through() {
   ip -4 -o route get "$1" 2> /dev/null | grep -q " dev $2 "
 }
 
-# await_lease reads the kernel's IPv4 route events until the private interface routes to the router. Its last check
-# runs once the events end, so a lease that lands before the watch subscribes is still seen.
+# await_lease checks once more after the route events end, so a lease that lands before the watch subscribes is still seen.
 await_lease() {
   local router=$1 link=$2 events watch
   exec {events}< <(exec timeout "$address_wait" ip -4 -o monitor route)

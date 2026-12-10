@@ -24,6 +24,7 @@ const (
 var firstKitWithPollingCheck = []int{0, 49, 1}
 
 type ciStep struct {
+	ID               string            `yaml:"id"`
 	Uses             string            `yaml:"uses"`
 	With             map[string]any    `yaml:"with"`
 	If               string            `yaml:"if"`

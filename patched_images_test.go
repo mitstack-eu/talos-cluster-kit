@@ -22,7 +22,7 @@ const kitCIIdentity, kitCIIdentityFlag = "https://github.com/mitstack-eu/talos-c
 // patchedImage is one image the kit builds from an official release's tag with its own patches.
 type patchedImage struct {
 	dir, script, binary, ciJob string
-	// pkg is the release job's environment variable naming the image's package, and step the prefix of its step ids.
+	// pkg prefixes the release job's environment variables naming the image's package and ref, and step its output.
 	pkg, step string
 	// dockerfileLines returns the Dockerfile's lines, as patterns, for the official release the Dockerfile builds on.
 	dockerfileLines func(t *testing.T, dockerfile string) []string
@@ -161,8 +161,8 @@ func TestCI_ReleasePushesEachPatchedImageOnlyWhileItsTagIsMissingOrUnsignedAndPu
 	find := func(s string) int {
 		return slices.IndexFunc(steps, func(st ciStep) bool { return strings.Contains(st.Run, s) })
 	}
-	pull := find(`docker pull "$ref"`)
-	require.GreaterOrEqual(t, pull, 0, "the release job pulls the images")
+	pull, publish := find(`docker pull "$ref"`), find("publish() {")
+	require.True(t, pull >= 0 && publish >= 0, "one release step publishes every patched image, and a later one pulls the images")
 
 	assert.Equal(t, kitCIIdentity, release.Env["KIT_CI_IDENTITY"], "signatures verify against the kit's own CI on main")
 	assert.Contains(t, steps[pull].Run, `for ref in "$TOOLS_REF" "$RUNNER_REF" "$KYVERNO_REF" "$AUTOSCALER_REF"; do`, "every patched image verifies and pulls beside the tools and runner images")
@@ -170,24 +170,22 @@ func TestCI_ReleasePushesEachPatchedImageOnlyWhileItsTagIsMissingOrUnsignedAndPu
 	assert.Contains(t, steps[pull].Run, `if docker image inspect "${ref%@*}" > /dev/null 2>&1; then`, "an image this run did not push has no local copy to remove")
 	assert.NotContains(t, steps[pull].Run, "docker login", "the pull runs with no login")
 	assert.Nil(t, steps[pull].ContinueOnError, "a failed signature or pull fails the release")
-	forEachPatchedImage(t, func(t *testing.T, image patchedImage) {
-		probe, push := find(image.script+" tag"), find(image.script+` build "$image"`)
-		require.True(t, probe >= 0 && push >= 0, "the release job probes the tag and pushes the image")
-		pkg := image.pkg + "_PACKAGE"
 
+	run := steps[publish].Run
+	assert.Equal(t, "patched-images", steps[publish].ID)
+	assert.Less(t, publish, pull, "the pull reads what the publish step found or pushed")
+	assert.Equal(t, "steps.version.outputs.release == 'true'", steps[publish].If, "each kit release probes every tag")
+	assert.Contains(t, run, `"orgs/mitstack-eu/packages/container/${package##*/}/versions"`, "the probe reads the image's own package")
+	assert.Contains(t, run, "(HTTP 404)", "only a missing package reads as a missing tag, and any other failed probe fails the release")
+	assert.Contains(t, run, kitCIIdentityFlag, "a tag whose signature does not verify reads as missing, so a re-run signs it")
+	assert.Less(t, strings.Index(run, `"$script" build "$package:$tag"`), strings.Index(run, `docker push "$package:$tag"`), "the scan runs before any push")
+	assert.Less(t, strings.Index(run, "docker push"), strings.Index(run, `cosign sign --yes "$ref"`), "the pushed digest is signed")
+	assert.Nil(t, steps[publish].ContinueOnError, "a failed probe, scan, push or signature fails the release")
+	forEachPatchedImage(t, func(t *testing.T, image patchedImage) {
 		assert.Contains(t, release.Needs, image.ciJob, "a release runs only once the image's build and scan pass")
-		assert.Equal(t, "ghcr.io/mitstack-eu/talos-cluster-kit-"+image.dir, release.Env[pkg])
-		assert.Equal(t, "steps.version.outputs.release == 'true'", steps[probe].If, "each kit release probes the tag")
-		assert.Contains(t, steps[probe].Run, "${"+pkg+"##*/}", "the probe reads the image's own package")
-		assert.Contains(t, steps[probe].Run, "(HTTP 404)", "only a missing package reads as a missing tag, and any other failed probe fails the release")
-		assert.Contains(t, steps[probe].Run, kitCIIdentityFlag, "a tag whose signature does not verify reads as missing, so a re-run signs it")
-		assert.Nil(t, steps[probe].ContinueOnError, "a failed probe fails the release")
-		assert.Equal(t, "steps.version.outputs.release == 'true' && steps."+image.step+"-image.outputs.published == 'false'", steps[push].If)
-		assert.Contains(t, steps[push].Run, `image="$`+pkg+`:$TAG"`)
-		assert.Less(t, strings.Index(steps[push].Run, image.script+" build"), strings.Index(steps[push].Run, "docker push"), "the scan runs before any push")
-		assert.Less(t, strings.Index(steps[push].Run, "docker push"), strings.Index(steps[push].Run, `cosign sign --yes "$ref"`), "the pushed digest is signed")
-		assert.Nil(t, steps[push].ContinueOnError, "a failed scan, push or signature fails the release")
-		assert.Equal(t, "${{ steps."+image.step+"-push.outputs.ref || steps."+image.step+"-image.outputs.ref }}", steps[pull].Env[image.pkg+"_REF"], "the pull reads the digest pushed now or found published")
+		assert.Equal(t, "ghcr.io/mitstack-eu/talos-cluster-kit-"+image.dir, release.Env[image.pkg+"_PACKAGE"])
+		assert.Contains(t, run, "\n"+`publish `+image.step+`-ref "$`+image.pkg+`_PACKAGE" `+image.script+"\n", "the release publishes the image from its own package and script")
+		assert.Equal(t, "${{ steps.patched-images.outputs."+image.step+"-ref }}", steps[pull].Env[image.pkg+"_REF"], "the pull reads the digest pushed now or found published")
 	})
 }
 

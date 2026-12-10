@@ -46,6 +46,8 @@ const (
 
 	namespaceLabel    = "k8s_namespace_name"
 	podLabel          = "k8s_pod_name"
+	nodeLabel         = "k8s_node_name"
+	serviceLabel      = "service_name"
 	subscriptionLabel = "mitstack_subscription_id"
 )
 
@@ -78,7 +80,7 @@ type HostedApp struct {
 }
 
 // LogsReader answers a cluster's logs request from the Cockpit the cluster is bound to, with the read token the
-// engine leased for that request; its Read is a handler.Config's SubscriptionLogs.
+// engine leased for that request; its Read is a handler.Config's SubscriptionLogs and its Values the SubscriptionLogValues.
 type LogsReader struct {
 	// HostedApps lists the apps the cluster hosts from the block's own records; nil answers the system namespaces alone.
 	HostedApps func(ctx context.Context, d contract.Desired) ([]HostedApp, error)
@@ -98,22 +100,19 @@ type storeLease struct {
 type logEntry struct {
 	at                           time.Time
 	subscription, namespace, pod string
+	node, service                string
 	text                         string
 }
 
 // Read answers the lines of d's cluster subscription that its filters ask for, newest first, from the namespaces the
-// requesting org may see.
+// requesting org may see and, on a read naming no namespace or pod, from the cluster's nodes.
 func (r LogsReader) Read(ctx context.Context, d contract.Desired) ([]string, error) {
 	now := r.now()
-	if err := d.LogsFilters.Check(now, webhook.ReplaySkew); err != nil {
+	f := d.LogsFilters
+	if err := f.Check(now, webhook.ReplaySkew); err != nil {
 		return nil, handler.Refuse("invalid-filter", "%v", err)
 	}
-	if _, bound := d.Bindings[LogStoreRequirement]; !bound {
-		return nil, handler.Refuse("logs-store-unbound",
-			"the cluster keeps no logs mitstack can read: it is bound to no %s, so its lines stay on its nodes; bind the app to a Cockpit to read them here",
-			LogStoreRequirement)
-	}
-	lease, err := readLease(d.Secrets[leaseSecretPrefix+LogStoreRequirement])
+	lease, err := leaseFor(d)
 	if err != nil {
 		return nil, err
 	}
@@ -125,19 +124,110 @@ func (r LogsReader) Read(ctx context.Context, d contract.Desired) ([]string, err
 	if err != nil {
 		return nil, err
 	}
-	namespaces, readable := narrowTo(visible, d.LogsFilters.Namespace)
+	namespaces, readable := narrowTo(visible, f.Namespace)
 	if !readable {
 		// The answer matches an empty namespace's, so it reveals nothing of another org's namespaces.
 		return []string{}, nil
 	}
+	if f.Service != "" && !readsNodeLines(f) {
+		// A node runs a service outside any namespace or pod, so no line meets both filters.
+		return []string{}, nil
+	}
 
-	entries, err := r.query(ctx, lease, d, namespaces, now, secrets)
+	since, until := f.Window(now)
+	raw, err := r.fetch(ctx, lease, url.Values{
+		"query":     {logQuery(namespaces, d.SubscriptionID, f)},
+		"start":     {unixNanos(since)},
+		"end":       {unixNanos(until)},
+		"limit":     {strconv.Itoa(f.Lines())},
+		"direction": {"backward"},
+	}, secrets)
 	if err != nil {
 		return nil, err
 	}
-	kept := keepVisible(entries, namespaces, d.SubscriptionID)
+	entries, err := parseStoreAnswer(raw)
+	if err != nil {
+		return nil, handler.StoreFailed(err)
+	}
+	kept := keepVisible(entries, namespaces, d.SubscriptionID, f)
 	slices.SortStableFunc(kept, func(a, b logEntry) int { return b.at.Compare(a.at) })
-	return answerLines(kept, d.LogsFilters.Lines(), secrets), nil
+	return answerLines(kept, f.Lines(), secrets), nil
+}
+
+// Values answers the nodes or services, as d.LogValues names, that the lines Read could answer for d's cluster
+// subscription name in the window, so a person picks a filter value that has lines.
+func (r LogsReader) Values(ctx context.Context, d contract.Desired) ([]string, error) {
+	now := r.now()
+	if err := d.LogsFilters.Check(now, webhook.ReplaySkew); err != nil {
+		return nil, handler.Refuse("invalid-filter", "%v", err)
+	}
+	label, err := valuesLabel(d)
+	if err != nil {
+		return nil, err
+	}
+	lease, err := leaseFor(d)
+	if err != nil {
+		return nil, err
+	}
+	secrets := d.SecretValues().All()
+
+	ctx, cancel := context.WithTimeoutCause(ctx, r.timeout(), errReadTimedOut)
+	defer cancel()
+	visible, err := r.visibleNamespaces(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+
+	since, until := d.LogsFilters.Window(now)
+	// Loki refuses a step of zero, which a window shorter than a millisecond would give.
+	span := max(until.Sub(since).Milliseconds(), 1)
+	raw, err := r.fetch(ctx, lease, url.Values{
+		"query": {valuesQuery(d.LogValues, visible, d.SubscriptionID, span)},
+		"start": {unixNanos(until)},
+		"end":   {unixNanos(until)},
+		"step":  {fmt.Sprintf("%dms", span)},
+	}, secrets)
+	if err != nil {
+		return nil, err
+	}
+	series, err := parseValuesAnswer(raw)
+	if err != nil {
+		return nil, handler.StoreFailed(err)
+	}
+	return valuesOf(series, d.LogValues, label, visible, d.SubscriptionID), nil
+}
+
+func valuesLabel(d contract.Desired) (string, error) {
+	f := d.LogsFilters
+	if f.Namespace != "" || f.Pod != "" || f.Node != "" || f.Service != "" || f.Contains != "" || f.Limit != 0 {
+		return "", handler.Refuse("invalid-filter", "a log-values request takes no filter but since and until")
+	}
+	switch d.LogValues {
+	case contract.LogValuesNode:
+		return nodeLabel, nil
+	case contract.LogValuesService:
+		return serviceLabel, nil
+	}
+	return "", handler.Refuse("invalid-filter", "a log-values request names %s or %s as the filter whose values it lists",
+		contract.LogValuesNode, contract.LogValuesService)
+}
+
+func leaseFor(d contract.Desired) (storeLease, error) {
+	if _, bound := d.Bindings[LogStoreRequirement]; !bound {
+		return storeLease{}, handler.Refuse("logs-store-unbound",
+			"the cluster keeps no logs mitstack can read: it is bound to no %s, so its lines stay on its nodes; bind the app to a Cockpit to read them here",
+			LogStoreRequirement)
+	}
+	return readLease(d.Secrets[leaseSecretPrefix+LogStoreRequirement])
+}
+
+// readsNodeLines is whether a read admits a node's own lines, which carry no namespace or pod.
+func readsNodeLines(f contract.LogsFilters) bool {
+	return f.Namespace == "" && f.Pod == ""
+}
+
+func unixNanos(t time.Time) string {
+	return strconv.FormatInt(t.UnixNano(), 10)
 }
 
 func (r LogsReader) now() time.Time {
@@ -221,14 +311,22 @@ func isNamespaceName(name string) bool {
 // as a quoted line filter, never as a pattern.
 func logQuery(namespaces []string, subscriptionID string, f contract.LogsFilters) string {
 	var q strings.Builder
-	if len(namespaces) == 1 {
+	switch {
+	case f.Service != "":
+		fmt.Fprintf(&q, "{%s=%s, %s=%s}", serviceLabel, strconv.Quote(f.Service), namespaceLabel, strconv.Quote(""))
+	case readsNodeLines(f):
+		q.WriteString(nodeLinesSelector(namespaces))
+	case len(namespaces) == 1:
 		fmt.Fprintf(&q, "{%s=%s}", namespaceLabel, strconv.Quote(namespaces[0]))
-	} else {
+	default:
 		fmt.Fprintf(&q, "{%s=~%s}", namespaceLabel, strconv.Quote(strings.Join(namespaces, "|")))
 	}
 	fmt.Fprintf(&q, " | %s=%s", subscriptionLabel, strconv.Quote(subscriptionID))
 	if f.Pod != "" {
 		fmt.Fprintf(&q, " | %s=%s", podLabel, strconv.Quote(f.Pod))
+	}
+	if f.Node != "" {
+		fmt.Fprintf(&q, " | %s=%s", nodeLabel, strconv.Quote(f.Node))
 	}
 	if f.Contains != "" {
 		fmt.Fprintf(&q, " |= %s", strconv.Quote(f.Contains))
@@ -236,16 +334,30 @@ func logQuery(namespaces []string, subscriptionID string, f contract.LogsFilters
 	return q.String()
 }
 
-func (r LogsReader) query(ctx context.Context, lease storeLease, d contract.Desired, namespaces []string, now time.Time, secrets []string) ([]logEntry, error) {
-	since, until := d.LogsFilters.Window(now)
+// nodeLinesSelector admits the namespaces' lines and a node's own, which carry no namespace; the service matcher, which
+// every stream meets, is there because Loki refuses a selector whose every matcher matches an empty value.
+func nodeLinesSelector(namespaces []string) string {
+	admitted := strings.Join(append(slices.Clone(namespaces), ""), "|")
+	return fmt.Sprintf("{%s=~%s, %s=~%s}", serviceLabel, strconv.Quote(".+"), namespaceLabel, strconv.Quote(admitted))
+}
+
+// valuesQuery counts the subscription's lines over the span by every label valuesOf checks a value against, so one
+// count at the window's end lists each value with the lines behind it; service values come from node lines alone.
+func valuesQuery(of string, visible []string, subscriptionID string, spanMillis int64) string {
+	namespaces := visible
+	if of == contract.LogValuesService {
+		namespaces = nil
+	}
+	lines := fmt.Sprintf("%s | %s=%s", nodeLinesSelector(namespaces), subscriptionLabel, strconv.Quote(subscriptionID))
+	return fmt.Sprintf("sum by (%s, %s, %s, %s) (count_over_time(%s [%dms]))",
+		nodeLabel, serviceLabel, subscriptionLabel, namespaceLabel, lines, spanMillis)
+}
+
+// fetch runs one query_range query against the leased store and answers its body, marking each failure the store
+// caused as the store's.
+func (r LogsReader) fetch(ctx context.Context, lease storeLease, params url.Values, secrets []string) ([]byte, error) {
 	target := *lease.queryURL
-	target.RawQuery = url.Values{
-		"query":     {logQuery(namespaces, d.SubscriptionID, d.LogsFilters)},
-		"start":     {strconv.FormatInt(since.UnixNano(), 10)},
-		"end":       {strconv.FormatInt(until.UnixNano(), 10)},
-		"limit":     {strconv.Itoa(d.LogsFilters.Lines())},
-		"direction": {"backward"},
-	}.Encode()
+	target.RawQuery = params.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
 		return nil, fmt.Errorf("building the Cockpit logs query: %w", err)
@@ -256,21 +368,21 @@ func (r LogsReader) query(ctx context.Context, lease storeLease, d contract.Desi
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			if errors.Is(context.Cause(ctx), errReadTimedOut) {
-				return nil, fmt.Errorf("the Cockpit logs store did not answer within %s; narrow the window or the filters and retry: %w", r.timeout(), ctxErr)
+				return nil, handler.StoreFailed(fmt.Errorf("the Cockpit logs store did not answer within %s; narrow the window or the filters and retry: %w", r.timeout(), ctxErr))
 			}
 			return nil, fmt.Errorf("the logs request ended before the Cockpit logs store answered: %w", ctxErr)
 		}
-		return nil, fmt.Errorf("querying the Cockpit logs store: %w", withoutURL(err))
+		return nil, handler.StoreFailed(fmt.Errorf("querying the Cockpit logs store: %w", withoutURL(err)))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := bounded.Read(resp, "the Cockpit logs query", maxStoreAnswerBytes)
 	if err != nil {
-		return nil, err
+		return nil, handler.StoreFailed(err)
 	}
 	if err := storeRefusal(resp.StatusCode, raw, secrets); err != nil {
-		return nil, err
+		return nil, handler.StoreFailed(err)
 	}
-	return parseStoreAnswer(raw)
+	return raw, nil
 }
 
 // withoutURL drops the address a client error names, which holds the query and adds nothing to the cause.
@@ -319,10 +431,12 @@ func parseStoreAnswer(raw []byte) ([]logEntry, error) {
 		if len(stream.Values) == 0 {
 			continue
 		}
-		for _, label := range []string{subscriptionLabel, namespaceLabel} {
-			if stream.Stream[label] == "" {
-				return nil, fmt.Errorf("the Cockpit logs store answered lines without their %s label, so mitstack cannot tell whose lines they are", label)
-			}
+		if stream.Stream[subscriptionLabel] == "" {
+			return nil, fmt.Errorf("the Cockpit logs store answered lines without their %s label, so mitstack cannot tell whose lines they are", subscriptionLabel)
+		}
+		if stream.Stream[namespaceLabel] == "" && stream.Stream[serviceLabel] == "" {
+			// Neither a pod's line nor a node's own, so no reader can be told where it came from.
+			continue
 		}
 		for _, row := range stream.Values {
 			at, text, err := parseStoreRow(row)
@@ -334,6 +448,8 @@ func parseStoreAnswer(raw []byte) ([]logEntry, error) {
 				subscription: stream.Stream[subscriptionLabel],
 				namespace:    stream.Stream[namespaceLabel],
 				pod:          stream.Stream[podLabel],
+				node:         stream.Stream[nodeLabel],
+				service:      stream.Stream[serviceLabel],
 				text:         text,
 			})
 		}
@@ -369,15 +485,85 @@ func cutText(s string, n int) string {
 	return s[:n]
 }
 
-// keepVisible drops a line of another subscription or namespace, should the store answer one the query did not ask for.
-func keepVisible(entries []logEntry, namespaces []string, subscriptionID string) []logEntry {
-	var kept []logEntry
-	for _, e := range entries {
-		if e.subscription == subscriptionID && slices.Contains(namespaces, e.namespace) {
-			kept = append(kept, e)
+// storeValuesAnswer is the part of a Loki query_range answer to a count of lines the reader uses: each series' labels.
+type storeValuesAnswer struct {
+	Data struct {
+		ResultType string `json:"resultType"`
+		Result     []struct {
+			Metric map[string]string `json:"metric"`
+		} `json:"result"`
+	} `json:"data"`
+}
+
+func parseValuesAnswer(raw []byte) ([]map[string]string, error) {
+	var answer storeValuesAnswer
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		return nil, fmt.Errorf("the Cockpit logs store's answer is not a query_range answer: %w", err)
+	}
+	if answer.Data.ResultType != "matrix" {
+		return nil, fmt.Errorf("the Cockpit logs store answered a count of lines with a %s result, want matrix", storeValue(answer.Data.ResultType))
+	}
+	series := make([]map[string]string, 0, len(answer.Data.Result))
+	for _, s := range answer.Data.Result {
+		series = append(series, s.Metric)
+	}
+	return series, nil
+}
+
+// valuesOf keeps a series' value only when Read could answer its lines to this org, and only when its filter would
+// take it, so every value listed is one a person can read lines by.
+func valuesOf(series []map[string]string, of, label string, visible []string, subscriptionID string) []string {
+	values := []string{}
+	for _, labels := range series {
+		if labels[subscriptionLabel] != subscriptionID {
+			continue
+		}
+		nodeLine := labels[namespaceLabel] == "" && labels[serviceLabel] != ""
+		if !nodeLine && (of == contract.LogValuesService || !slices.Contains(visible, labels[namespaceLabel])) {
+			continue
+		}
+		if value := labels[label]; value != "" && filterTakes(of, value) {
+			values = append(values, value)
 		}
 	}
+	slices.Sort(values)
+	return slices.Compact(values)
+}
+
+func filterTakes(of, value string) bool {
+	f := contract.LogsFilters{Node: value}
+	if of == contract.LogValuesService {
+		f = contract.LogsFilters{Service: value}
+	}
+	return f.Check(time.Time{}, 0) == nil
+}
+
+// keepVisible drops a line of another subscription, of a namespace the org may not see, or outside the node and service
+// filters, should the store answer one the query did not ask for; a node's own line joins only a read naming no
+// namespace or pod.
+func keepVisible(entries []logEntry, namespaces []string, subscriptionID string, f contract.LogsFilters) []logEntry {
+	var kept []logEntry
+	for _, e := range entries {
+		if e.subscription != subscriptionID || (f.Node != "" && e.node != f.Node) {
+			continue
+		}
+		if e.namespace == "" {
+			if !readsNodeLines(f) || (f.Service != "" && e.service != f.Service) {
+				continue
+			}
+		} else if f.Service != "" || !slices.Contains(namespaces, e.namespace) {
+			continue
+		}
+		kept = append(kept, e)
+	}
 	return kept
+}
+
+func (e logEntry) source() string {
+	if e.namespace == "" {
+		return "node/" + e.node + "/" + e.service
+	}
+	return e.namespace + "/" + e.pod
 }
 
 // answerLines writes the newest lines up to limit that fit in what the engine reads, each with every request secret
@@ -389,7 +575,7 @@ func answerLines(entries []logEntry, limit int, secrets []string) []string {
 		if len(lines) == limit {
 			break
 		}
-		line := fmt.Sprintf("%s %s/%s %s", e.at.Format(time.RFC3339Nano), e.namespace, e.pod, safe.Scrub(e.text, secrets...))
+		line := fmt.Sprintf("%s %s %s", e.at.Format(time.RFC3339Nano), e.source(), safe.Scrub(e.text, secrets...))
 		size := encodedLen(line)
 		if len(lines) > 0 {
 			size++

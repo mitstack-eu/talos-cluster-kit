@@ -8930,6 +8930,200 @@ pinned key. An image server that never answers, or answers with another key,
 leaves the disks as they were, and the install deletes the image server and
 its one-time key either way.
 
+#### How you prove the image server and the fetch on real Hetzner servers
+
+The unit tests fake Hetzner, and a fake shows only what we believe Hetzner
+does. This run starts the image server's half of an install on real servers in
+the Hetzner scratch project, the account kept for testing apart from
+mitstack's own. Hetzner offers no scratch account for Robot, so a Cloud server
+stands in for the rescue system, and it writes the image to a file in place of
+a disk.
+
+The run starts three servers on one private network, laid out as an install's
+network is:
+
+1. A NAT gateway at the gateway address `controlplane/plane.go` sets. The
+   network sends the internet through it, as it does through a cluster's
+   gateway.
+2. The image server, with no public address, from Hetzner's `docker-ce`
+   image. Its cloud-config writes the same files and runs the same command as
+   `robotworker` writes them, with a fixture worker configuration from
+   `nodeconfig/testdata/golden/` and a fresh key. It serves one address alone,
+   the stand-in's.
+3. The stand-in for the rescue system. As it boots, it runs `rescue.sh`'s own
+   `await_image_server` and `stream_image` against the image server, with the
+   image server's key as the pin. It then serves its log, and nothing else, to
+   your own public address.
+
+The run shows each wait ending on its signal on real servers. The image server
+has no public address, so the imager it pulls reaches it only through its
+lease's route and the gateway. The stand-in's curl retries carry it through the
+build until the image server answers with the pinned key. At the end, the
+stand-in holds a disk image whose partitions are Talos's. The run costs a few
+cents and takes about ten minutes. Its last step deletes everything it
+made and lists the run's label empty.
+
+Run each step from the kit's root, in one bash shell that has `curl`, `jq` and
+`openssl`. Before step 1, export two values in that shell.
+`WORKSPACE` is any mitstack workspace checkout whose `.env` holds
+`HCLOUD_SCRATCH_TOKEN`. `loop` is the run's name, which no other scratch run is
+using:
+
+```bash
+export WORKSPACE="$HOME/AppsMitstack/mitstack-workspace"
+export loop=robot-image
+```
+
+1. Read the token without printing it, and read each address, path and the
+   imager image from the files that set them. `hcloud` calls the Hetzner Cloud
+   API with the token, and `act` waits for the Hetzner action whose JSON it
+   reads to finish.
+
+   ```bash
+   loop=${loop:?name the run, such as the ticket it proves}
+   . "$WORKSPACE/scripts/lib-dotenv.sh" && dotenv_load HCLOUD_SCRATCH_TOKEN > /dev/null
+   auth=$(mktemp -p /dev/shm) && chmod 600 "$auth"
+   printf 'header = "Authorization: Bearer %s"\n' "$HCLOUD_SCRATCH_TOKEN" > "$auth"
+   hcloud() { curl -sS -K "$auth" -X "$1" -H 'Content-Type: application/json' ${3:+--data "$3"} "https://api.hetzner.cloud/v1$2"; }
+   act() {
+     local id s
+     id=$(jq -er .action.id) || return 1
+     while s=$(hcloud GET "/actions/$id" | jq -r .action.status); [ "$s" = running ]; do sleep 3; done
+     [ "$s" = success ]
+   }
+   label=$(jq -nc --arg l "$loop" '{"mitstack.dev/loop": $l}')
+   location=${location:-fsn1} type=${type:-cx23}
+   imager=$(grep -o -m1 'ghcr.io/siderolabs/imager:[^"]*' image/image.go)
+   network=$(sed -n 's/^\tNetworkIPRange = "\(.*\)"$/\1/p' controlplane/plane.go)
+   subnet=$(sed -n 's/^\tsubnetIPRange  *= "\(.*\)"$/\1/p' controlplane/plane.go)
+   gateway=$(sed -n 's/^\tGatewayAddress = "\(.*\)"$/\1/p' controlplane/plane.go)
+   router=${network%.0.0/16}.0.1 standin=${subnet%.0/24}.20 logport=8080
+   port=$(sed -n 's/^\tDefaultPort = \([0-9]*\)$/\1/p' serve/serve.go)
+   dir=$(sed -n 's/^\tDir  *= "\(.*\)"$/\1/p' serve/serve.go)
+   program=$(sed -n 's/^\tProgramPath = "\(.*\)"$/\1/p' serve/serve.go)
+   script=$(sed -n 's/^\tserveScriptPath = "\(.*\)"$/\1/p' operator/robotcluster/robotworker/imageserver.go)
+   served=$(sed -n 's/^\tservedImage  *= "\(.*\)"$/\1/p' operator/robotcluster/robotworker/imageserver.go)
+   echo "imager $imager, network $network, router $router, gateway $gateway, port $port, image $served"
+   ```
+
+2. Make the image server's TLS key, then the network, its route through the
+   gateway, and two firewalls. One firewall admits nothing, and the other
+   admits the stand-in's log port from your own public address alone.
+
+   ```bash
+   work=$(mktemp -d -p /dev/shm)
+   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
+     -subj '/CN=mitstack Robot worker image' -keyout "$work/tls.key" -out "$work/tls.crt" 2> /dev/null
+   pin=sha256//$(openssl pkey -in "$work/tls.key" -pubout -outform DER | openssl dgst -sha256 -binary | base64)
+   egress=$(curl -sS -4 https://api.ipify.org)
+   net_id=$(hcloud POST /networks "$(jq -nc --arg n "$loop" --arg r "$network" --argjson l "$label" '{name: $n, ip_range: $r, labels: $l}')" | jq -er .network.id)
+   hcloud POST "/networks/$net_id/actions/add_subnet" "$(jq -nc --arg r "$subnet" '{type: "cloud", network_zone: "eu-central", ip_range: $r}')" | act
+   hcloud POST "/networks/$net_id/actions/add_route" "$(jq -nc --arg g "$gateway" '{destination: "0.0.0.0/0", gateway: $g}')" | act
+   closed_id=$(hcloud POST /firewalls "$(jq -nc --arg n "$loop-closed" --argjson l "$label" '{name: $n, labels: $l}')" | jq -er .firewall.id)
+   log_id=$(hcloud POST /firewalls "$(jq -nc --arg n "$loop-log" --arg ip "$egress/32" --arg p "$logport" --argjson l "$label" \
+     '{name: $n, labels: $l, rules: [{direction: "in", protocol: "tcp", port: $p, source_ips: [$ip]}]}')" | jq -er .firewall.id)
+   ```
+
+3. Start the gateway, which forwards and masquerades the network's traffic. It
+   is ordered stopped and joins the network at the gateway address before it
+   first boots, so its first boot already has the private interface.
+
+   ```bash
+   gw_id=$(hcloud POST /servers "$(jq -nc --arg n "$loop-gateway" --arg t "$type" --arg loc "$location" --argjson l "$label" --argjson fw "$closed_id" --arg r "$network" '{
+     name: $n, server_type: $t, location: $loc, image: "ubuntu-24.04", labels: $l, firewalls: [{firewall: $fw}], start_after_create: false,
+     user_data: ("#cloud-config\nruncmd:\n- [sysctl, -w, net.ipv4.ip_forward=1]\n- [iptables, -t, nat, -A, POSTROUTING, -s, " + $r + ", -o, eth0, -j, MASQUERADE]\n")}')" | jq -er .server.id)
+   hcloud POST "/servers/$gw_id/actions/attach_to_network" "$(jq -nc --argjson n "$net_id" --arg ip "$gateway" '{network: $n, ip: $ip}')" | act
+   hcloud POST "/servers/$gw_id/actions/poweron" | act
+   ```
+
+4. Start the image server with no public address. It waits for its lease,
+   pulls imager, builds the metal image, and serves it to the stand-in's
+   address alone.
+
+   ```bash
+   config=$(gzip -9c nodeconfig/testdata/golden/metal-3-worker-wk-fsn1.yaml | base64 -w0)
+   image_user_data=$(jq -nr --arg dir "$dir" --arg program "$program" --arg script "$script" --arg served "$served" \
+     --arg imager "$imager" --arg router "$router" --arg client "$standin" --arg port "$port" --arg config "$config" \
+     --rawfile crt "$work/tls.crt" --rawfile key "$work/tls.key" --rawfile py serve/scripts/serve.py \
+     --rawfile sh operator/robotcluster/robotworker/scripts/build-and-serve.sh '"#cloud-config\n" + ({
+     write_files: [
+       {path: ($dir + "/tls.crt"), permissions: "0600", content: $crt},
+       {path: ($dir + "/tls.key"), permissions: "0600", content: $key},
+       {path: $program, permissions: "0755", content: $py},
+       {path: ($dir + "/config.yaml"), permissions: "0600", content: $config, encoding: "gz+b64"},
+       {path: $script, permissions: "0755", content: $sh}],
+     runcmd: [[$script, $imager, ($dir + "/config.yaml"), $router,
+       "python3", "-I", $program, $client, $port, ($dir + "/tls.crt"), ($dir + "/tls.key"), $served]]
+   } | tojson)')
+   img_id=$(hcloud POST /servers "$(jq -nc --arg n "$loop-image" --arg t "$type" --arg loc "$location" --argjson l "$label" \
+     --argjson net "$net_id" --arg u "$image_user_data" '{
+     name: $n, server_type: $t, location: $loc, image: "docker-ce", labels: $l, networks: [$net],
+     public_net: {enable_ipv4: false, enable_ipv6: false}, user_data: $u}')" | jq -er .server.id)
+   image_ip=$(hcloud GET "/servers/$img_id" | jq -er '.server.private_net[0].ip')
+   echo "image server at $image_ip, ordered $(date -u +%T)"
+   ```
+
+5. Start the stand-in, ordered stopped and joined to the network at the
+   address the image server admits before it first boots. Its cloud-config
+   runs the rescue script's own functions against the image server, logs each
+   step, and then serves that log.
+
+   ```bash
+   url=https://$image_ip:$port/image.raw
+   fetch=$(cat << EOF
+   set -euo pipefail
+   . <(sed '/^case /,\$d' /root/rescue.sh)
+   echo "started \$(date -u +%T)"
+   await_image_server $url '$pin'
+   echo "answered \$(date -u +%T)"
+   stream_image $url '$pin' /root/image.raw
+   echo "written \$(date -u +%T), \$(stat -c %s /root/image.raw) bytes"
+   sfdisk -d /root/image.raw
+   EOF
+   )
+   standin_user_data=$(jq -nr --rawfile rescue operator/robotcluster/robotworker/scripts/rescue.sh --arg fetch "$fetch" --arg p "$logport" '"#cloud-config\n" + ({
+     write_files: [{path: "/root/rescue.sh", permissions: "0755", content: $rescue}, {path: "/root/fetch.sh", permissions: "0755", content: $fetch}],
+     runcmd: [["bash", "-c", ("mkdir -p /root/log; bash /root/fetch.sh > /root/log/fetch.log 2>&1; echo \"exit $?\" >> /root/log/fetch.log; exec python3 -m http.server " + $p + " --directory /root/log")]]
+   } | tojson)')
+   si_id=$(hcloud POST /servers "$(jq -nc --arg n "$loop-standin" --arg t "$type" --arg loc "$location" --argjson l "$label" \
+     --argjson fw "$log_id" --arg u "$standin_user_data" '{
+     name: $n, server_type: $t, location: $loc, image: "ubuntu-24.04", labels: $l, firewalls: [{firewall: $fw}],
+     start_after_create: false, user_data: $u}')" | jq -er .server.id)
+   hcloud POST "/servers/$si_id/actions/attach_to_network" "$(jq -nc --argjson n "$net_id" --arg ip "$standin" '{network: $n, ip: $ip}')" | act
+   hcloud POST "/servers/$si_id/actions/poweron" | act
+   standin_public=$(hcloud GET "/servers/$si_id" | jq -er .server.public_net.ipv4.ip)
+   echo "stand-in at $standin, started $(date -u +%T)"
+   ```
+
+6. Read the stand-in's log once it serves it. curl's own retries wait through
+   the build and the fetch, for at most twenty minutes.
+
+   ```bash
+   curl -sS --fail --retry 120 --retry-delay 10 --retry-all-errors "http://$standin_public:$logport/fetch.log"
+   ```
+
+   A passing run prints the fetch's `answered` time minutes after its
+   `started` time, then `written`, the image's partition table and `exit 0`.
+   The partition table names Talos's `EFI`, `BIOS`, `BOOT` and `META`
+   partitions.
+
+7. Delete everything that carries the run's label, then list the label empty.
+
+   ```bash
+   for id in $(hcloud GET "/servers?label_selector=mitstack.dev/loop==$loop" | jq -r '.servers[].id'); do
+     hcloud DELETE "/servers/$id" | act
+   done
+   for kind in networks firewalls; do
+     for id in $(hcloud GET "/$kind?label_selector=mitstack.dev/loop==$loop" | jq -r ".${kind}[].id"); do
+       hcloud DELETE "/$kind/$id"
+     done
+   done
+   for kind in servers networks firewalls; do
+     echo "$kind left: $(hcloud GET "/$kind?label_selector=mitstack.dev/loop==$loop" | jq ".${kind} | length")"
+   done
+   rm -f "$auth" "$work/tls.key" "$work/tls.crt" && rmdir "$work"
+   ```
+
 ## How you change the module
 
 The tests compare each rendered configuration and the gateway's cloud-config

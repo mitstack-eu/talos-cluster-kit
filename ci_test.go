@@ -2,6 +2,7 @@ package talosclusterkit
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -133,10 +134,12 @@ func TestCI_RunsEachBoardCommandFromPlainDeliveryAtAReleaseTag(t *testing.T) {
 }
 
 type ciJob struct {
-	RunsOn any               `yaml:"runs-on"`
-	Needs  []string          `yaml:"needs"`
-	Env    map[string]string `yaml:"env"`
-	Steps  []ciStep          `yaml:"steps"`
+	RunsOn      any               `yaml:"runs-on"`
+	If          string            `yaml:"if"`
+	Needs       []string          `yaml:"needs"`
+	Permissions map[string]string `yaml:"permissions"`
+	Env         map[string]string `yaml:"env"`
+	Steps       []ciStep          `yaml:"steps"`
 }
 
 func ciJobs(t *testing.T) map[string]ciJob {
@@ -194,6 +197,18 @@ func TestCI_TestJobVetsAndTestsTheRobotClusterModule(t *testing.T) {
 	}
 }
 
+// The scratch cluster command is a module of its own, which the root's ./... skips, so the test job vets and tests it from its own directory.
+func TestCI_TestJobVetsAndTestsTheScratchClusterCommand(t *testing.T) {
+	steps := ciJobSteps(t, "test")
+
+	for _, run := range []string{"go vet ./...", "go test -race ./..."} {
+		at := slices.IndexFunc(steps, func(s ciStep) bool { return s.Run == run && s.WorkingDirectory == "cmd/scratch-cluster" })
+
+		require.GreaterOrEqual(t, at, 0, "the test job runs `%s` in the scratch cluster command's module", run)
+		assert.Nil(t, steps[at].ContinueOnError, "a failed `%s` fails the job", run)
+	}
+}
+
 // An operator requires the robot cluster module by its own tag, so each release tags it in the same atomic push as the kit.
 func TestCI_ReleaseTagsTheRobotClusterModuleInTheSamePushAsTheKit(t *testing.T) {
 	steps := ciJobSteps(t, "release")
@@ -218,4 +233,162 @@ func TestOperatorModule_RequiresBlockKitAtTheFirstReleaseWithLogValuesAndTheStor
 	assert.Equal(t, "v0.92.0", string(required[1]), "the block-kit release operator/go.mod requires")
 	assert.NotRegexp(t, `github\.com/mitstack-eu/talos-cluster-kit\s+v`, string(mod),
 		"the operator module requires no release of the kit, so requiring it moves no block's kit")
+}
+
+const (
+	scratchToolsJob     = "scratch-tools-image"
+	scratchCommit       = "bb5dd48190a03ab21ee8e357951686313f2761e7"
+	scratchImageDigest  = "sha256:a2337af9d3fc2a76595681ab6f3dfef2cbaa8fab681dc751ab52f27f60199897"
+	singleImageManifest = "application/vnd.oci.image.manifest.v1+json"
+	imageIndex          = "application/vnd.oci.image.index.v1+json"
+)
+
+type ciWorkflow struct {
+	On struct {
+		WorkflowDispatch struct {
+			Inputs map[string]struct {
+				Type     string `yaml:"type"`
+				Required bool   `yaml:"required"`
+			} `yaml:"inputs"`
+		} `yaml:"workflow_dispatch"`
+	} `yaml:"on"`
+	Permissions map[string]string `yaml:"permissions"`
+	Env         map[string]string `yaml:"env"`
+}
+
+func ciWorkflowFile(t *testing.T) ciWorkflow {
+	t.Helper()
+	raw, err := os.ReadFile(".github/workflows/ci.yml")
+	require.NoError(t, err)
+	var ci ciWorkflow
+	require.NoError(t, yaml.Unmarshal(raw, &ci))
+	return ci
+}
+
+// A fork's pull request never dispatches a workflow, so only someone with write access to the kit starts a job that can write a package.
+func TestCI_ScratchToolsImageJobRunsOnADispatchNamingARunLabelAloneWithPackageWrite(t *testing.T) {
+	ci := ciWorkflowFile(t)
+	job := ciJobs(t)[scratchToolsJob]
+
+	input, declared := ci.On.WorkflowDispatch.Inputs["scratch_label"]
+	push := scratchPushStep(t)
+
+	require.True(t, declared, "a dispatch of the CI workflow takes a scratch_label input")
+	assert.Equal(t, "string", input.Type, "scratch_label's type")
+	assert.False(t, input.Required, "a dispatch with no scratch_label runs the CI alone")
+	assert.Equal(t, "github.event_name == 'workflow_dispatch' && inputs.scratch_label != ''", job.If,
+		"the job runs on a dispatch that names a scratch run's label alone")
+	assert.Equal(t, map[string]string{"contents": "read", "packages": "write"}, job.Permissions,
+		"the job's token reads the code and writes packages, and nothing else")
+	assert.Equal(t, map[string]string{"contents": "read"}, ci.Permissions, "every other job's token reads the code alone")
+	assert.Equal(t, "${{ inputs.scratch_label }}", push.Env["SCRATCH_LABEL"], "the label reaches the script through the environment")
+	assert.Equal(t, "${{ github.token }}", push.Env["REGISTRY_TOKEN"], "the push logs in with the workflow's own token")
+}
+
+func TestCI_ScratchToolsImageJobPushesOneImageManifestUnderTheRunsLabelAndCommit(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		label      string
+		pushedType string
+		pushed     bool
+	}{
+		{"a run's label pushes one image manifest tagged with the label and the commit's first 12 characters",
+			"mit7286", singleImageManifest, true},
+		{"a label that is no scratch run's name fails", "Mit 7286;id", singleImageManifest, false},
+		{"a push that leaves an index, whose untagged children teardown cannot tell apart from a release's, fails",
+			"mit7286", imageIndex, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ci := ciWorkflowFile(t)
+			require.Equal(t, "ghcr.io/mitstack-eu/talos-cluster-kit-tools", ci.Env["TOOLS_PACKAGE"],
+				"the workflow names the tools package once, for the release and the scratch push")
+			image := ci.Env["TOOLS_PACKAGE"] + ":mit7286.bb5dd48190a0"
+			work := t.TempDir()
+			push := scratchPush(t, work, "SCRATCH_LABEL="+tc.label, "STUB_MEDIA_TYPE="+tc.pushedType,
+				"TOOLS_PACKAGE="+ci.Env["TOOLS_PACKAGE"])
+
+			out, err := push.CombinedOutput()
+
+			recorded, _ := os.ReadFile(filepath.Join(work, "summary.md"))
+			if !tc.pushed {
+				assert.Error(t, err, "the push step with label %q and a pushed %s succeeded; output: %s", tc.label, tc.pushedType, out)
+				assert.NotContains(t, string(recorded), image+"@", "the summary names no image for the run")
+				return
+			}
+			require.NoError(t, err, "the push step with label %q; output: %s", tc.label, out)
+			build := dockerCall(t, work, "buildx", "build")
+			for _, arg := range []string{"--push", "--provenance=false", "--sbom=false", image} {
+				assert.Contains(t, build, arg, "docker buildx build %v", build)
+			}
+			assert.Contains(t, string(recorded), image+"@"+scratchImageDigest, "the summary names the pushed image by its digest")
+		})
+	}
+}
+
+func TestCI_ScratchToolsImageJobRunsNoDockerForALabelThatIsNoRunsName(t *testing.T) {
+	work := t.TempDir()
+	push := scratchPush(t, work, "SCRATCH_LABEL=$(id)", "STUB_MEDIA_TYPE="+singleImageManifest,
+		"TOOLS_PACKAGE=ghcr.io/kit-owner/talos-cluster-kit-tools")
+
+	out, err := push.CombinedOutput()
+
+	assert.Error(t, err, "the push step with the label $(id); output: %s", out)
+	_, statErr := os.Stat(filepath.Join(work, "docker-calls"))
+	assert.True(t, os.IsNotExist(statErr), "docker ran for a label that is no run's name")
+}
+
+func scratchPushStep(t *testing.T) ciStep {
+	t.Helper()
+	steps := ciJobSteps(t, scratchToolsJob)
+	at := slices.IndexFunc(steps, func(s ciStep) bool { return s.Env["SCRATCH_LABEL"] != "" })
+	require.GreaterOrEqual(t, at, 0, "the %s job has a step that reads SCRATCH_LABEL", scratchToolsJob)
+	return steps[at]
+}
+
+// scratchPush runs the push step's script as the runner does, with a stub docker that records its calls in work.
+func scratchPush(t *testing.T, work string, env ...string) *exec.Cmd {
+	t.Helper()
+	push := exec.Command("bash", "-c", scratchPushStep(t).Run)
+	push.Env = append(os.Environ(), "PATH="+stubDocker(t)+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"DOCKER_CALLS="+filepath.Join(work, "docker-calls"), "STUB_DIGEST="+scratchImageDigest, "REGISTRY_TOKEN=workflow-token",
+		"GITHUB_SHA="+scratchCommit, "GITHUB_ACTOR=github-actions[bot]", "GITHUB_REPOSITORY=kit-owner/talos-cluster-kit",
+		"RUNNER_TEMP="+work, "GITHUB_STEP_SUMMARY="+filepath.Join(work, "summary.md"))
+	push.Env = append(push.Env, env...)
+	return push
+}
+
+// stubDocker stands in for docker: it records each call, writes the build's digest where --metadata-file names, and
+// answers an inspect with a manifest of STUB_MEDIA_TYPE.
+func stubDocker(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	script := `#!/usr/bin/env bash
+set -euo pipefail
+(IFS=$'\x1f'; printf '%s\n' "$*") >> "$DOCKER_CALLS"
+case "$1 ${2:-}" in
+  "login "*) cat > /dev/null ;;
+  "buildx build")
+    while [ $# -gt 0 ]; do
+      if [ "$1" = --metadata-file ]; then printf '{"containerimage.digest":"%s"}' "$STUB_DIGEST" > "$2"; fi
+      shift
+    done ;;
+  "buildx imagetools") printf '{"schemaVersion":2,"mediaType":"%s"}' "$STUB_MEDIA_TYPE" ;;
+esac
+`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755))
+	return dir
+}
+
+func dockerCall(t *testing.T, work string, command ...string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(work, "docker-calls"))
+	require.NoError(t, err, "docker ran")
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		args := strings.Split(line, "\x1f")
+		if len(args) >= len(command) && slices.Equal(args[:len(command)], command) {
+			return args
+		}
+	}
+	require.Failf(t, "no docker call", "docker %v never ran; calls:\n%s", command, raw)
+	return nil
 }

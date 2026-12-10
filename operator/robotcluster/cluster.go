@@ -24,6 +24,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/tools"
 )
 
+// PlatformURL is mitstack's own platform, which a Config naming no platform calls.
 const PlatformURL = "https://api.mitstack.dev"
 
 const defaultImageServerPoll = 15 * time.Second
@@ -53,6 +54,8 @@ type Config struct {
 	// Autoscaler hands a Cloud pool that may hold a worker to the cluster autoscaler on the control plane, which orders
 	// and deletes its servers with the Hetzner connection's token, so the operator orders none.
 	Autoscaler bool
+	// PlatformURL is the platform the cluster's nodes enrol with, report to and lease keys from; empty takes PlatformURL.
+	PlatformURL string
 
 	Now func() time.Time
 	// MintSecrets mints each install's cluster keys; nil leaves the control plane minting new ones.
@@ -130,6 +133,9 @@ func (cfg Config) withDefaults() Config {
 	if cfg.ClusterType == "" {
 		cfg.ClusterType = ResourceCluster
 	}
+	if cfg.PlatformURL == "" {
+		cfg.PlatformURL = PlatformURL
+	}
 	return cfg
 }
 
@@ -141,7 +147,7 @@ func (k *Cluster) NewPlane(api controlplane.API, subID, appName string) controlp
 		AppName:            appName,
 		ServerTypes:        []string{controlplane.DefaultServerType},
 		Boundary:           k.cfg.Boundary,
-		PlatformURL:        PlatformURL,
+		PlatformURL:        k.cfg.PlatformURL,
 		ReportProofScript:  reportproof.TokenRequestScript,
 		Now:                k.cfg.Now,
 		MintSecrets:        k.cfg.MintSecrets,

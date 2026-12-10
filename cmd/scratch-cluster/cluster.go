@@ -1,0 +1,414 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"math/big"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+
+	"github.com/ProtonMail/go-crypto/openpgp"
+	"github.com/ProtonMail/go-crypto/openpgp/armor"
+	"github.com/mitstack-eu/block-kit/contract"
+	"github.com/mitstack-eu/block-kit/handler"
+	"github.com/mitstack-eu/block-kit/helpers/callhold"
+	"github.com/mitstack-eu/block-kit/helpers/events"
+	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
+	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
+	"github.com/siderolabs/talos/pkg/machinery/config/generate/secrets"
+	"go.yaml.in/yaml/v4"
+)
+
+const (
+	scalewayRegion    = "fr-par"
+	scalewayEndpoint  = "https://s3.fr-par.scw.cloud"
+	harborRequirement = "harbor-bucket"
+	// The Cloud pool is one worker, which the cluster's apps run on.
+	poolServerType = "cpx32"
+	poolLocation   = "fsn1"
+	// Harbor needs a cluster that hosts the platform, and the kit refuses one control-plane node for such a cluster.
+	controlPlaneSize = 3
+	// The control plane and the image builder take the first type Hetzner sells in their location: the kit's default,
+	// then one of the same 4 cores and 8 GB, so one type out of stock does not stop a run.
+	controlPlaneServerTypes = "cx33,cpx32"
+
+	adminCertificateLifetime = 8 * time.Hour
+	firstAsk                 = 15 * time.Second
+	longestAsk               = 2 * time.Minute
+	ensureDeadline           = 90 * time.Minute
+	// redrivesAtOnce bounds the asks in a row with no wait that read the cluster the same, so a kit that reads the same
+	// step ready each time cannot spend the rate limit in a tight loop.
+	redrivesAtOnce = 3
+)
+
+// scratchConfig is a Cloud-only operator under the scratch block id whose cluster calls the run's stand-in in place of
+// the platform.
+func scratchConfig(in inputs, toolsImage string) robotcluster.Config {
+	cfg := robotcluster.Config{
+		Block:    scratchBlock,
+		Boundary: "mitstack-scratch-cluster-boundary",
+		InstallWorker: func(context.Context, robotcluster.WorkerInstall) error {
+			return errors.New("a Cloud-only scratch cluster installs no dedicated server")
+		},
+		DeclaredSize:            controlPlaneSize,
+		DedicatedServerOptional: true,
+		PlatformURL:             in.platform,
+		ToolsImage:              func() string { return toolsImage },
+		MintSecrets:             func(now time.Time) (*nodeconfig.Secrets, error) { return keptSecrets(in.label, now) },
+		EmitProgress: func(_ context.Context, detail string) error {
+			say("%s", detail)
+			return nil
+		},
+	}
+	if in.harbor {
+		cfg.Harbor = func(contract.Desired) (*robotcluster.HarborRequest, error) {
+			return &robotcluster.HarborRequest{Host: "harbor." + string(in.label) + ".scratch.invalid", Requirement: harborRequirement}, nil
+		}
+	}
+	return cfg
+}
+
+// scratchContext carries the events callback the platform would send, naming the stand-in, so the kit reads the node
+// reports back from it.
+func scratchContext(ctx context.Context, in inputs) context.Context {
+	return events.WithEnvelope(ctx, events.Envelope{SubscriptionID: in.label.subscription(),
+		Callback: &events.Callback{URL: in.platform + robotcluster.OperatorEventsPath, Token: mintToken()}})
+}
+
+// operationSubscribe is the operation of the platform's call that builds a subscription or carries it on.
+const operationSubscribe = "subscribe"
+
+// askOperation makes the run's first call to a cluster the kit already reads an upgrade, as the platform's is when a
+// running subscription's kit changes, since only an upgrade replaces gateways built from an earlier tools image.
+func askOperation(first bool, read contract.State) string {
+	if first && read != contract.Absent {
+		return robotcluster.OperationUpgrade
+	}
+	return operationSubscribe
+}
+
+// withOperation is ctx with its envelope's operation set to op.
+func withOperation(ctx context.Context, op string) context.Context {
+	env, _ := events.EnvelopeFrom(ctx)
+	env.Operation = op
+	return events.WithEnvelope(ctx, env)
+}
+
+// scratchRequest is the request the platform would send for the run's subscription, with Harbor's bucket bound to the
+// one the run asks Scaleway for, whether or not Scaleway made it.
+func scratchRequest(in inputs, recipient []byte, own map[string]string) contract.Desired {
+	d := contract.Desired{
+		Identity: contract.Identity{SubscriptionID: in.label.subscription(), BlockID: scratchBlock},
+		Params: map[string]string{
+			"appName": string(in.label), "controlPlaneSize": strconv.Itoa(controlPlaneSize), "serverType": controlPlaneServerTypes,
+			"cloudPoolServerTypes": poolServerType, "cloudPoolLocations": poolLocation,
+			"cloudPoolMin": "1", "cloudPoolMax": "1", "cloudPoolIdleMinutes": "15",
+			robotcluster.ParamHostsPlatform: "true", robotcluster.ParamRecipient: string(recipient),
+		},
+		Secrets: map[string]map[string]string{
+			"hetzner": {"api_token": in.hetznerToken},
+			"github":  {"token": in.githubToken, "owner": in.githubOwner},
+		},
+		OwnSecrets: own,
+	}
+	if in.harbor {
+		d.Params["harbor"] = "true"
+		d.Bindings = map[string]map[string]string{harborRequirement: {
+			"bucket": in.label.harborBucket(), "bucketRegion": scalewayRegion, "bucketEndpoint": scalewayEndpoint}}
+	}
+	return d
+}
+
+// buildCluster stops waiting for the cluster after ensureDeadline and still runs the checks, so a stuck build shows
+// which component held it, then fails.
+func buildCluster(ctx context.Context, in inputs) error {
+	dir := stateDir(in.label)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	recipient, err := keptRecipient(dir)
+	if err != nil {
+		return err
+	}
+	ownFile := filepath.Join(dir, "own-secrets.json")
+	own, err := readJSON[map[string]string](ownFile)
+	if err != nil {
+		return err
+	}
+	if in.platform, err = ensureStandIn(ctx, in); err != nil {
+		return fmt.Errorf("the stand-in for the platform: %w", err)
+	}
+	defer sayStandInLog(ctx, in)
+	ctx = scratchContext(ctx, in)
+	cluster := robotcluster.New(scratchConfig(in, in.toolsImage))
+	before, err := cluster.Observe(withOperation(ctx, operationSubscribe), scratchRequest(in, recipient, own))
+	if err != nil {
+		return fmt.Errorf("the kit's Observe before the first call: %w", err)
+	}
+	deadline := time.Now().Add(ensureDeadline)
+	var unfinished error
+	unanswered, atOnce, reading, first := 0, 0, "", true
+	for {
+		d := scratchRequest(in, recipient, own)
+		op := askOperation(first, before.State)
+		if op == robotcluster.OperationUpgrade {
+			say("the kit reads the cluster %s already, so the first call is an upgrade, which replaces any gateway built from an earlier tools image",
+				before.State)
+		}
+		first = false
+		kept, err := cluster.EnsureOwning(withOperation(ctx, op), d)
+		if len(kept) > 0 {
+			own = kept
+			if err := writeJSON(ownFile, own); err != nil {
+				return err
+			}
+		}
+		var waiting *handler.Waiting
+		if err != nil && !errors.As(err, &waiting) {
+			return fmt.Errorf("the kit's Ensure: %w", err)
+		}
+		redrive := false
+		if err == nil {
+			obs, err := cluster.Observe(withOperation(ctx, operationSubscribe), scratchRequest(in, recipient, own))
+			if err != nil {
+				return fmt.Errorf("the kit's Observe: %w", err)
+			}
+			if obs.State == contract.Present {
+				say("the cluster stands: %s", obs.StatusDetail)
+				break
+			}
+			say("the cluster reads %s: %s", obs.State, obs.StatusDetail)
+			redrive = obs.Redrive
+			if redrive {
+				atOnce, reading = sameReadingInARow(atOnce, reading, obs.StatusDetail), obs.StatusDetail
+			}
+		} else {
+			say("waiting: %v", err)
+		}
+		if !redrive {
+			atOnce, reading = 0, ""
+		}
+		if time.Now().After(deadline) {
+			say("the cluster did not read present within %s; the checks run on what stands", ensureDeadline)
+			unfinished = fmt.Errorf("the kit never read the cluster present within %s", ensureDeadline)
+			break
+		}
+		if err := askAgain(ctx, askDelay(err, redrive, unanswered, atOnce)); err != nil {
+			return err
+		}
+		if redrive {
+			unanswered = 0
+		} else {
+			unanswered++
+		}
+	}
+	access, err := openAccess(ctx, in)
+	if err != nil {
+		return errors.Join(unfinished, err)
+	}
+	defer access.close()
+	unfinished = errors.Join(unfinished, refuseMentions(ctx, access))
+	if in.harbor {
+		return errors.Join(unfinished, checkHarbor(ctx, in, access))
+	}
+	return errors.Join(unfinished, checkApplications(ctx, access))
+}
+
+// sameReadingInARow counts the asks in a row on which the kit read the cluster the same, so a step that moves the
+// cluster on starts the count again.
+func sameReadingInARow(count int, last, now string) int {
+	if now != last {
+		return 0
+	}
+	return count + 1
+}
+
+// askDelay re-drives at once on Redrive as the engine does, up to redrivesAtOnce asks in a row that read the cluster
+// the same, and otherwise spaces the asks, since each spends calls of the scratch account's rate limit.
+func askDelay(err error, redrive bool, unanswered, atOnce int) time.Duration {
+	if redrive {
+		if atOnce < redrivesAtOnce {
+			return 0
+		}
+		return callhold.Grow(firstAsk, longestAsk, atOnce-redrivesAtOnce)
+	}
+	var waiting *handler.Waiting
+	if errors.As(err, &waiting) && !waiting.LookAgainAt.IsZero() {
+		return time.Until(waiting.LookAgainAt)
+	}
+	return callhold.Grow(firstAsk, longestAsk, unanswered)
+}
+
+// askAgain waits wait, or until ctx ends.
+func askAgain(ctx context.Context, wait time.Duration) error {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+// keptSecrets mints the cluster's keys once and keeps them, so the run can sign its own admin kubeconfig.
+func keptSecrets(label runLabel, now time.Time) (*nodeconfig.Secrets, error) {
+	file := filepath.Join(stateDir(label), "talos-secrets.yaml")
+	if data, err := os.ReadFile(file); err == nil {
+		return nodeconfig.ParseSecrets(data)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	minted, err := nodeconfig.NewSecrets(now)
+	if err != nil {
+		return nil, err
+	}
+	data, err := minted.Bytes()
+	if err != nil {
+		return nil, err
+	}
+	return minted, os.WriteFile(file, data, 0o600)
+}
+
+// keptRecipient is the public half of a PGP key the run keeps, which the cluster encrypts its recovery files to.
+func keptRecipient(dir string) ([]byte, error) {
+	public := filepath.Join(dir, "recipient.asc")
+	if data, err := os.ReadFile(public); !errors.Is(err, os.ErrNotExist) {
+		return data, err
+	}
+	entity, err := openpgp.NewEntity("scratch-cluster", "", "scratch-cluster@scratch.invalid", nil)
+	if err != nil {
+		return nil, err
+	}
+	var private, pub bytes.Buffer
+	for _, out := range []struct {
+		buf       *bytes.Buffer
+		blockType string
+		write     func(io.Writer) error
+	}{
+		{&private, openpgp.PrivateKeyType, func(w io.Writer) error { return entity.SerializePrivate(w, nil) }},
+		{&pub, openpgp.PublicKeyType, func(w io.Writer) error { return entity.Serialize(w) }},
+	} {
+		w, err := armor.Encode(out.buf, out.blockType, nil)
+		if err != nil {
+			return nil, err
+		}
+		if err := out.write(w); err != nil {
+			return nil, err
+		}
+		if err := w.Close(); err != nil {
+			return nil, err
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "recovery-key.asc"), private.Bytes(), 0o600); err != nil {
+		return nil, err
+	}
+	return pub.Bytes(), os.WriteFile(public, pub.Bytes(), 0o600)
+}
+
+// adminKubeconfig signs a short-lived system:masters certificate with the cluster's Kubernetes CA, for server reached
+// through the tunnel and checked under serverName.
+func adminKubeconfig(bundle []byte, server, serverName string, now time.Time) ([]byte, error) {
+	var b secrets.Bundle
+	if err := yaml.Unmarshal(bundle, &b); err != nil {
+		return nil, fmt.Errorf("reading the cluster's secrets: %w", err)
+	}
+	if b.Certs == nil || b.Certs.K8s == nil || len(b.Certs.K8s.Crt) == 0 {
+		return nil, errors.New("the cluster's secrets hold no Kubernetes CA")
+	}
+	caBlock, _ := pem.Decode(b.Certs.K8s.Crt)
+	keyBlock, _ := pem.Decode(b.Certs.K8s.Key)
+	if caBlock == nil || keyBlock == nil {
+		return nil, errors.New("the Kubernetes CA is no PEM certificate and key")
+	}
+	ca, err := x509.ParseCertificate(caBlock.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	caKey, err := parsePrivateKey(keyBlock.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
+	if err != nil {
+		return nil, err
+	}
+	template := &x509.Certificate{
+		SerialNumber: serial,
+		Subject:      pkix.Name{CommonName: "scratch-cluster-admin", Organization: []string{"system:masters"}},
+		NotBefore:    now.Add(-time.Minute),
+		NotAfter:     now.Add(adminCertificateLifetime),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, ca, key.Public(), caKey)
+	if err != nil {
+		return nil, err
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return nil, err
+	}
+	const name = "scratch-cluster"
+	return json.Marshal(map[string]any{
+		"apiVersion": "v1", "kind": "Config", "current-context": name,
+		"clusters": []any{map[string]any{"name": name, "cluster": map[string]any{
+			"server": server, "tls-server-name": serverName, "certificate-authority-data": b.Certs.K8s.Crt}}},
+		"users": []any{map[string]any{"name": name, "user": map[string]any{
+			"client-certificate-data": pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+			"client-key-data":         pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})}}},
+		"contexts": []any{map[string]any{"name": name, "context": map[string]any{"cluster": name, "user": name}}},
+	})
+}
+
+func parsePrivateKey(der []byte) (crypto.Signer, error) {
+	if key, err := x509.ParsePKCS8PrivateKey(der); err == nil {
+		if signer, ok := key.(crypto.Signer); ok {
+			return signer, nil
+		}
+	}
+	if key, err := x509.ParseECPrivateKey(der); err == nil {
+		return key, nil
+	}
+	if key, err := x509.ParsePKCS1PrivateKey(der); err == nil {
+		return key, nil
+	}
+	return nil, errors.New("the Kubernetes CA's key is no PKCS#8, EC or PKCS#1 key")
+}
+
+func readJSON[T any](file string) (T, error) {
+	var v T
+	data, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return v, nil
+	}
+	if err != nil {
+		return v, err
+	}
+	return v, json.Unmarshal(data, &v)
+}
+
+func writeJSON(file string, v any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(file, data, 0o600)
+}

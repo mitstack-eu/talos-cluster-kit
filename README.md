@@ -8651,6 +8651,273 @@ go test -race ./...
 go test ./nodeconfig/ ./gateway/ -update
 ```
 
+### How you prove a component change on a scratch cluster
+
+A change that adds or changes a component is proven on a real cluster before a
+release carries it, and the pull request's `## Evidence` quotes that run. The
+command `cmd/scratch-cluster` builds the cluster from a kit commit you name,
+runs the component's own checks, and deletes everything it made when you ask.
+A component's own checks are the Jobs it ships to test itself, such as
+Harbor's hourly check that pushes and pulls a test image.
+
+A run passes when the command exits with status 0. Quote in `## Evidence` the
+commit it built, the checks' output it printed, the stand-in's call counts it
+printed last, described below, and the exit status. Quote the teardown's
+closing count lines too, each of which must read zero.
+
+The cluster runs on Hetzner Cloud alone, with three control-plane nodes and
+one worker, in the Hetzner scratch account kept for testing apart from
+mitstack's own. It is built the way a cluster that runs mitstack's own
+platform is, so the setup of OpenBao, the store that holds the cluster's
+secrets, runs on it too. The kit runs such a cluster on three control-plane
+nodes alone, since OpenBao's data on a single node has no tested restore.
+Each control-plane node and the server that builds the cluster's image take
+`cx33`, or `cpx32` of the same size while Hetzner sells no `cx33` in their
+location.
+
+The cluster's own repository is made private, in the GitHub organisation
+`GITHUB_SCRATCH_OWNER` names. Harbor is the one component the command can
+switch on today, with `-harbor`; any other change is judged by Argo CD alone,
+as described below. A change to any other component still reaches the cluster,
+because the cluster is built from the commit you name, with every component
+that commit carries.
+
+The command reads six values from the environment and refuses to start, naming
+each one missing, before it makes anything. It never prints a key's value.
+
+| Key | What it holds |
+|---|---|
+| `HCLOUD_SCRATCH_TOKEN` | The API token of the Hetzner scratch project |
+| `GITHUB_SCRATCH_OWNER` | The GitHub organisation the cluster's private repository is made in |
+| `GITHUB_SCRATCH_TOKEN` | A token of that organisation, with the scopes `repo`, `delete_repo`, `read:packages`, `delete:packages` and `read:org` |
+| `SCW_SCRATCH_ACCESS_KEY` | The access key of the Scaleway scratch project |
+| `SCW_SCRATCH_SECRET_KEY` | Its secret key |
+| `MITSTACK_EGRESS_IPV4` | Your workstation's public IPv4 address, the only address the run's jump host admits SSH from |
+
+The values live in the `.env` file at the root of your mitstack workspace
+checkout. The owner issues the five keys, so ask the owner when that `.env` lacks one. Set
+`MITSTACK_EGRESS_IPV4` yourself, either in `.env` or exported in your shell,
+where an exported value wins over `.env`. `curl -4 https://ifconfig.me` prints
+your public IPv4 address.
+
+Before it writes anything, the command reads the organisation's repositories.
+The kit names the run's repository `<label>-cluster`, where `<label>` is the
+run's name you choose below. The run marks that repository as its own with two
+GitHub topics, `mitstack-scratch-cluster` and `mitstack-sub-<label>`. When the
+organisation already holds a repository of that name without both topics, the
+command refuses, since the kit would write into it. Every other repository in
+the organisation is left alone, and the teardown deletes only the repository
+carrying both topics.
+The token's `delete_repo` and `delete:packages` scopes still reach every
+repository and package of the organisation, so an organisation that holds
+real work trusts the command's own filters alone.
+
+The nodes run the kit's tools image, the container holding the kit's own setup
+programs. The kit names that image by its digest, a hash of its exact content,
+and the nodes fetch it only by that digest. A commit you name therefore needs
+a tools image built from that commit. The kit's own CI builds and pushes it
+with the workflow's own token, so your login needs no right to write packages.
+Push your branch, then dispatch the CI workflow on it with the input
+`scratch_label` set to your run's label. Its job `scratch tools image` pushes
+the image to the kit's `talos-cluster-kit-tools` package under the tag
+`<label>.<the commit's first 12 characters>`, and its log names the image by
+its digest on the line that starts with `pushed`. Only someone with write
+access to the kit can dispatch it, so a fork's pull request never pushes one.
+
+The command takes that image as `-tools-image` and refuses any other: another
+run's tag, another commit's, one named without its digest, or one outside the
+`talos-cluster-kit-tools` package of the organisation `GITHUB_SCRATCH_OWNER`
+names, since the teardown deletes the run's version there alone. The CI pushes
+to the kit's own organisation, so the command takes its image only while
+`GITHUB_SCRATCH_OWNER` names that organisation. The nodes pull the image with
+no login, so the command also refuses one it cannot read with none.
+
+Work from the kit's root in a bash shell that has `go`, `git`, `gh`, `docker`
+with `buildx`, `ssh` and `curl`, and that runs on a host with `/dev/shm`, where
+the run keeps its Scaleway signing file. Set two shell variables first.
+`WORKSPACE` is the path of your mitstack workspace checkout, whose
+`scripts/lib-dotenv.sh` loads the named keys from its `.env` without printing
+them. `label` names your run, in lowercase letters, digits and dashes. Every
+resource the run makes carries it, so pick one no other session uses. Then
+run the command on your pushed branch's head, with the component you prove
+switched on, since the CI builds the tools image from the commit GitHub holds.
+
+```bash
+WORKSPACE=~/AppsMitstack/mitstack-workspace
+label=harbor-proof
+. "$WORKSPACE/scripts/lib-dotenv.sh"
+dotenv_load HCLOUD_SCRATCH_TOKEN GITHUB_SCRATCH_OWNER GITHUB_SCRATCH_TOKEN \
+  SCW_SCRATCH_ACCESS_KEY SCW_SCRATCH_SECRET_KEY MITSTACK_EGRESS_IPV4 > /dev/null
+gh workflow run ci.yml --ref "$(git branch --show-current)" -f scratch_label="$label"
+run=$(gh run list --workflow ci.yml --event workflow_dispatch --commit "$(git rev-parse HEAD)" --limit 1 \
+  --json databaseId --jq '.[0].databaseId')
+gh run watch "$run" --exit-status > /dev/null
+tools_image=$(gh run view "$run" --log | sed -n 's/.*pushed \(ghcr\.io[^ ]*\)$/\1/p')
+(cd cmd/scratch-cluster && go run . -label "$label" -commit "$(git rev-parse HEAD)" -tools-image "$tools_image" -harbor)
+```
+
+`gh run list` can name the run only once GitHub has queued it, a few seconds
+after the dispatch, so rerun the `run=$(gh run list ...)` line when `run` is
+empty. `gh run watch`
+waits for the whole CI run, about 25 minutes, since GitHub serves a run's log
+only once every job in it has ended. It exits non-zero when any job failed,
+and then the commit is not worth a cluster until its own tests pass.
+
+The run checks the commit out in its own copy of the kit, at
+`~/.cache/scratch-cluster/<label>/kit`. A rerun with the same label on a newer
+commit moves that copy and the same cluster to that commit. When the kit
+already reads the cluster, whole or part built, the rerun's first call is an
+upgrade, as the platform's is when a subscription's kit changes. Only an
+upgrade replaces each gateway built from the earlier tools image, and the kit
+carries the newer release only once every gateway serves it. The run also keeps
+the cluster's keys and the admin kubeconfig in
+`~/.cache/scratch-cluster/<label>/`, readable by you alone. Beside them is
+`recovery-key.asc`, a PGP key the run makes. The cluster encrypts OpenBao's seal
+key to it before storing that key in the cluster repository, so this file
+alone can read it back.
+
+The cluster's API answers on its private network alone. The run therefore
+makes a small jump host on that network and reaches the API over an SSH tunnel
+to a free local port. The jump host's firewall admits SSH from
+`MITSTACK_EGRESS_IPV4` alone, with key login alone.
+
+The jump host and the stand-in's server, described below, take `cx23`, or
+`cpx22` of the same size while Hetzner sells no `cx23` in `fsn1`, its
+Falkenstein location. A rerun
+reuses each of them, their firewalls and the run's SSH key only when it
+carries the label `mitstack.dev/loop=<label>`. A resource of the same name
+without that label stops the run, which names it, since the teardown would
+leave it.
+
+A cluster calls mitstack's platform in four places, and a scratch cluster must
+reach none of them at `https://api.mitstack.dev`:
+
+- each node's report of its own state;
+- the enrolment, the cluster's first call, which hands it its tokens;
+- Argo CD's webhook, which tells the platform each deployment's outcome;
+- Harbor's key Job, which leases the storage bucket's key.
+
+The run therefore starts a stand-in for the platform before it builds. The
+stand-in is a small server named `<label>-platform`, running this same
+command in its `stand-in` mode. The run hands its address to the kit as the `PlatformURL` field of
+`robotcluster.Config`, in `operator/robotcluster/cluster.go`, and the cluster
+calls that address in all four places. The stand-in's firewall admits SSH from
+`MITSTACK_EGRESS_IPV4` alone. It admits HTTP and HTTPS from anywhere, since
+Let's Encrypt checks the server on port 80 before it issues the server's
+certificate. The nodes call it on port 443.
+
+The platform knows each cluster by a subscription id. A scratch run's is
+`sub_<label>`, and the repository's topic `mitstack-sub-<label>` carries the
+same label. Enrolment is how a new cluster registers
+that subscription with the platform and receives the tokens it calls with
+afterwards.
+
+The stand-in answers each call in the platform's place and logs each one with
+its answer:
+
+- It enrols `sub_<label>` once, handing out fresh tokens, and refuses every
+  later enrolment with 409, as the platform does. It enrols no other
+  subscription.
+- It keeps a node report only under the report token that enrolment handed
+  out, and the run reads the reports back to see the nodes Ready. It keeps the
+  newest 50 on its disk, so a rerun that restarts it still reads the reports
+  the cluster sent before, as it reads them from the platform. The stand-in
+  accepts the first enrolment from any address, so a stranger who enrols
+  before the cluster does holds the token. The cluster's own enrolment is then
+  refused, and so is each report it sends.
+- It takes Argo CD's webhook and keeps nothing from it.
+- It refuses every key lease, so Harbor's key Job never gets the bucket's key
+  on a scratch run.
+
+What the platform itself answers to the enrolment, the report and the lease
+stays unproven by a scratch run.
+
+Once the cluster stands, the run counts each mention of `api.mitstack.dev` in
+the cluster's workloads, Jobs and config maps, and fails unless every count is
+zero. The run ends by printing each distinct call the stand-in logged, with
+how often it came. The run reads the stand-in's log from where its latest
+start began, so neither the wait for the stand-in nor these counts take a
+line from an earlier start.
+
+The command builds against the kit of the commit you name, so that commit must
+have the `PlatformURL` field. `git grep -n 'PlatformURL string' <commit> --
+operator/robotcluster/cluster.go` prints the field when it does. With an
+older commit, the run stops on Go's `unknown field PlatformURL` error before it
+makes any server. That commit's cluster would call `api.mitstack.dev`. The
+teardown still deletes the tools image the CI pushed for that commit.
+
+The run asks the kit for one build step at a time, as the platform does. When
+the kit's read of the cluster says the next step is ready, the run asks again
+at once. When the kit reads the cluster the same way on more than three asks
+in a row, the run spaces its asks as below until that reading changes or the
+kit reads a step that is not ready. When the kit says to wait until a
+given time, the run asks then.
+Otherwise it waits 15 seconds, doubling up to 2 minutes, since each ask spends
+calls from the scratch account's hourly limit at Hetzner.
+
+The run waits up to 90 minutes for the kit to report the cluster built. When
+it does not, the run still runs the checks, so their output shows which
+component held the build, and then fails.
+
+Without `-harbor`, the components the run switches on ship no check of their
+own, so Argo CD judges them. The run says so, prints each Application with its
+sync and health status, and fails unless Argo CD lists at least one and reads
+every one Synced and Healthy.
+
+With `-harbor`, the run judges Harbor's three setup Jobs before any storage
+step. Argo CD runs `mitstack-harbor-bucket-key-sync`, which fetches the
+storage bucket's key, before the rest of Harbor syncs. It runs
+`mitstack-harbor-pull-account-sync` and `mitstack-harbor-library` after.
+
+The run reads each Job from the cluster repository and its start time from the
+cluster. It fails, naming each Job missing from either or out of order, before
+it goes on. Argo CD deletes some of these Jobs once they succeed, so the run
+reads their start from the cluster's Events instead. Kubernetes keeps Events
+for about an hour, so judge the Jobs on a run whose sync happened within that
+hour. A Job whose sync is older reads as leaving nothing, so tear the cluster
+down and build it again to judge it.
+
+The run then asks Scaleway to create the bucket `<label>-harbor` and prints
+Scaleway's answer word for word. A refusal does not fail the run, which goes
+on without storage. The run tags a bucket Scaleway makes with
+`mitstack.dev/loop=<label>`, the proof the teardown asks for. When Scaleway
+refuses the tag, the run deletes the bucket again and fails. It runs Harbor's
+check and prints the check's log whole, a failed check's included. A failed
+check, like a failed Job judgement, makes the run exit non-zero. Since the
+stand-in refuses the key lease, the check's push into the bucket stays
+unproven by a scratch run.
+
+When you are done, delete everything the run made. The teardown needs the same
+label and keys as the run, so in a new shell set `WORKSPACE` and `label` and
+load the keys again first, as above:
+
+```bash
+(cd cmd/scratch-cluster && go run . -label "$label" -teardown)
+```
+
+The teardown has the kit delete its cluster, then deletes what else carries
+the label. At Hetzner it deletes by the label `mitstack.dev/loop` and by the
+cluster's own labels. In GitHub it deletes the repository marked with the
+run's subscription id `sub_<label>`, and each tools image version whose every
+tag is the run's. A version that also carries another tag, such as a release,
+stays, and the teardown names it. The teardown deletes the whole package only
+when every version in it is the run's. At Scaleway it empties the bucket
+`<label>-harbor`, then deletes it, but only when the bucket carries the tag
+`mitstack.dev/loop=<label>`. A bucket of that name without the tag stays, and
+the teardown fails naming it. It leaves every other run's resources alone.
+
+Hetzner can count a firewall as in use for some minutes after the server it
+guards is deleted. The teardown then asks Hetzner to detach the firewall,
+waits for Hetzner's own actions on it to finish, and deletes it, up to five
+times. When Hetzner runs no such action, the teardown fails naming the
+firewall, and a later teardown asks again. Its last lines read
+each provider by the label and print each count, which must be zero.
+
+When a count is not zero, the teardown fails and keeps
+`~/.cache/scratch-cluster/<label>/`, since the kit needs the keys there to
+delete the cluster. Read the error, fix what it names, and run the teardown
+again with the same label until every count reads zero.
+
 ### How you prove Traefik's PROXY trust on real Hetzner resources
 
 A test's fake load balancer shows only what we believe Hetzner's does. This

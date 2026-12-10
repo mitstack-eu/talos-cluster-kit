@@ -25,6 +25,9 @@
 # A digest cannot sit in the commit its image is built from, so the job tags
 # a commit on top of main's that writes the references into tools.Image and
 # components.RunnerImage, and main's values name no published image.
+# A dispatch naming a scratch_label pushes the dispatched commit's tools image
+# to the same package as <label>.<the commit's first 12 characters>, unsigned,
+# for the scratch cluster run the README describes, whose teardown deletes it.
 name: Module CI
 
 on:
@@ -32,9 +35,17 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      scratch_label:
+        description: A scratch cluster run's label, which pushes the tools image of the dispatched commit for that run
+        type: string
+        required: false
 
 permissions:
   contents: read
+
+env:
+  TOOLS_PACKAGE: ghcr.io/mitstack-eu/talos-cluster-kit-tools
 
 # Every job runs on GitHub's hosted ubuntu-latest, which is free for a public repository.
 jobs:
@@ -89,6 +100,17 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: operator/robotcluster
         run: go test -race -timeout 25m ./...
+
+      # The scratch cluster command is a module of its own, which the root's ./... never reaches.
+      - name: go vet the scratch cluster command
+        if: ${{ !cancelled() }}
+        working-directory: cmd/scratch-cluster
+        run: go vet ./...
+
+      - name: go test the scratch cluster command
+        if: ${{ !cancelled() }}
+        working-directory: cmd/scratch-cluster
+        run: go test -race ./...
 
       # It pulls trust-manager from quay.io into the gateway's registry image through Docker, so it runs here alone.
       - name: mirror check
@@ -251,6 +273,51 @@ jobs:
       - name: Build the Kyverno background controller image, print its binary's build information and scan it
         run: scripts/kyverno-background-controller-image.sh build kyverno-background-controller:ci
 
+  # A scratch cluster run proves an unmerged commit, whose tools image this job pushes with the workflow's own token, so
+  # no person's login needs to write packages. A fork's pull request never dispatches a workflow.
+  scratch-tools-image:
+    name: scratch tools image
+    if: github.event_name == 'workflow_dispatch' && inputs.scratch_label != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # checks the commit out
+      packages: write # pushes the run's tools image
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The tag carries the run's label, so the run's teardown deletes this version. One image manifest makes one package
+      # version, where an index adds untagged children the teardown cannot tell apart from a release's. The inspect runs
+      # after the logout, so it also proves a node pulls the image with no login.
+      - name: Push the tools image under the run's label and the commit, as one image manifest
+        env:
+          SCRATCH_LABEL: ${{ inputs.scratch_label }}
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$SCRATCH_LABEL" =~ ^[a-z][a-z0-9-]{2,29}$ ]]; then
+            echo "::error::scratch_label takes a scratch run's label: 3 to 30 lowercase letters, digits and dashes, starting with a letter"
+            exit 1
+          fi
+          image="$TOOLS_PACKAGE:$SCRATCH_LABEL.${GITHUB_SHA:0:12}"
+          echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx build --push --provenance=false --sbom=false \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            -t "$image" --metadata-file "$RUNNER_TEMP/scratch-build.json" -f tools/Dockerfile .
+          docker logout ghcr.io
+          ref="$image@$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/scratch-build.json")"
+          media_type=$(docker buildx imagetools inspect --raw "$ref" | jq -r .mediaType)
+          case "$media_type" in
+            application/vnd.oci.image.manifest.v1+json | application/vnd.docker.distribution.manifest.v2+json) ;;
+            *)
+              echo "::error::$ref is a $media_type, whose untagged children the run's teardown would leave behind"
+              exit 1
+              ;;
+          esac
+          echo "pushed $ref"
+          echo "The scratch run's tools image: \`$ref\`" >> "$GITHUB_STEP_SUMMARY"
+
   pr-key-gate:
     name: pr key gate
     if: github.event_name == 'pull_request'
@@ -286,7 +353,6 @@ jobs:
       group: release
       cancel-in-progress: false
     env:
-      TOOLS_PACKAGE: ghcr.io/mitstack-eu/talos-cluster-kit-tools
       RUNNER_PACKAGE: ghcr.io/mitstack-eu/talos-cluster-kit-runner
       KYVERNO_PACKAGE: ghcr.io/mitstack-eu/talos-cluster-kit-kyverno-background-controller
       KIT_CI_IDENTITY: https://github.com/mitstack-eu/talos-cluster-kit/.github/workflows/ci.yml@refs/heads/main

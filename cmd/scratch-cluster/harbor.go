@@ -1,0 +1,447 @@
+package main
+
+import (
+	"context"
+	"crypto/md5"
+	"encoding/base64"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/mitstack-eu/talos-cluster-kit/components"
+)
+
+const (
+	harborKeySyncJob     = components.HarborBucketKeySyncJob
+	harborLibraryJob     = components.HarborLibraryJob
+	harborPullAccountJob = components.HarborPullAccountSyncJob
+	checkJobWait         = 10 * time.Minute
+)
+
+// setupJobs are Harbor's setup Jobs in their sync order: the key Job is a Sync hook at wave -1, the other two PostSync.
+var setupJobs = []string{harborKeySyncJob, harborLibraryJob, harborPullAccountJob}
+
+// judgeSetupJobs returns each Job's start time in sync order, with an error naming each Job missing from the repository
+// or the cluster and each PostSync Job that started before the key Job.
+func judgeSetupJobs(inRepository map[string]bool, started map[string]time.Time) ([]string, error) {
+	var lines, problems []string
+	for _, job := range setupJobs {
+		at, ran := started[job]
+		switch {
+		case !inRepository[job] && !ran:
+			problems = append(problems, job+" is missing from the cluster repository and from the cluster")
+		case !ran:
+			problems = append(problems, job+" is in the cluster repository and left no Job or Event on the cluster"+
+				" (Kubernetes keeps Events for about an hour, so a sync older than that reads the same)")
+		case !inRepository[job]:
+			problems = append(problems, job+" started on the cluster and is missing from the cluster repository")
+		}
+		if ran {
+			lines = append(lines, job+" started at "+at.UTC().Format(time.RFC3339))
+		}
+	}
+	if key, ran := started[harborKeySyncJob]; ran {
+		for _, job := range setupJobs[1:] {
+			if at, ok := started[job]; ok && at.Before(key) {
+				problems = append(problems, fmt.Sprintf("%s started at %s, before %s at %s", job, at.UTC().Format(time.RFC3339),
+					harborKeySyncJob, key.UTC().Format(time.RFC3339)))
+			}
+		}
+	}
+	if len(problems) > 0 {
+		return lines, errors.New(strings.Join(problems, "; "))
+	}
+	return lines, nil
+}
+
+// readBucketAnswer counts BucketAlreadyOwnedByYou as made, so a rerun reuses its bucket.
+func readBucketAnswer(status int, body []byte) (created bool, refusal string) {
+	if status >= 200 && status < 300 {
+		return true, ""
+	}
+	var doc struct {
+		Code    string `xml:"Code"`
+		Message string `xml:"Message"`
+	}
+	if err := xml.Unmarshal(body, &doc); err != nil || doc.Code == "" {
+		return false, fmt.Sprintf("HTTP %d: %s", status, strings.TrimSpace(string(body)))
+	}
+	if doc.Code == "BucketAlreadyOwnedByYou" {
+		return true, ""
+	}
+	return false, fmt.Sprintf("HTTP %d %s: %s", status, doc.Code, doc.Message)
+}
+
+// checkHarbor judges the setup Jobs before it asks Scaleway for the bucket, so a missing Job fails the run before any
+// storage exists.
+func checkHarbor(ctx context.Context, in inputs, a *access) error {
+	inRepository, err := setupJobsInRepository(ctx, newGitHub(in), string(in.label)+"-cluster")
+	if err != nil {
+		return err
+	}
+	started, err := setupJobsStarted(ctx, a)
+	if err != nil {
+		return err
+	}
+	lines, judged := judgeSetupJobs(inRepository, started)
+	for _, line := range lines {
+		say("%s", line)
+	}
+	if judged != nil {
+		return fmt.Errorf("Harbor's setup Jobs: %w", judged)
+	}
+	created, refusal, err := askForBucket(ctx, in)
+	if err != nil {
+		return err
+	}
+	if created {
+		say("Scaleway made the bucket %s", in.label.harborBucket())
+	} else {
+		say("Scaleway refused the bucket %s: %s; the run goes on without storage", in.label.harborBucket(), refusal)
+	}
+	log, err := runCheck(ctx, a, in)
+	if log != "" {
+		say("the Harbor check's log:\n%s", log)
+	}
+	return err
+}
+
+func setupJobsInRepository(ctx context.Context, g gitHub, repo string) (map[string]bool, error) {
+	base := "/repos/" + url.PathEscape(g.owner) + "/" + url.PathEscape(repo)
+	var tree struct {
+		Tree []struct {
+			Path string `json:"path"`
+			Type string `json:"type"`
+		} `json:"tree"`
+	}
+	if _, err := g.call(ctx, http.MethodGet, base+"/git/trees/HEAD?recursive=1", &tree); err != nil {
+		return nil, fmt.Errorf("reading the cluster repository: %w", err)
+	}
+	found := map[string]bool{}
+	for _, entry := range tree.Tree {
+		if entry.Type != "blob" || !strings.Contains(entry.Path, "harbor") {
+			continue
+		}
+		var content string
+		req := base + "/contents/" + entry.Path
+		if err := g.raw(ctx, req, &content); err != nil {
+			return nil, err
+		}
+		for _, job := range setupJobs {
+			if strings.Contains(content, "name: "+job+"\n") {
+				found[job] = true
+			}
+		}
+	}
+	return found, nil
+}
+
+// setupJobsStarted reads each setup Job's start from the Jobs still standing and from the events of those a hook
+// deleted on success.
+func setupJobsStarted(ctx context.Context, a *access) (map[string]time.Time, error) {
+	started := map[string]time.Time{}
+	var jobs struct {
+		Items []struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+			Status struct {
+				StartTime time.Time `json:"startTime"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if err := a.get(ctx, "/apis/batch/v1/jobs", &jobs); err != nil {
+		return nil, err
+	}
+	for _, j := range jobs.Items {
+		if !j.Status.StartTime.IsZero() {
+			started[j.Metadata.Name] = j.Status.StartTime
+		}
+	}
+	var events struct {
+		Items []struct {
+			InvolvedObject struct {
+				Kind, Name string
+			} `json:"involvedObject"`
+			Reason         string    `json:"reason"`
+			FirstTimestamp time.Time `json:"firstTimestamp"`
+		} `json:"items"`
+	}
+	if err := a.get(ctx, "/api/v1/events?fieldSelector=involvedObject.kind%3DJob", &events); err != nil {
+		return nil, err
+	}
+	for _, e := range events.Items {
+		at, seen := started[e.InvolvedObject.Name]
+		if e.Reason == "SuccessfulCreate" && !e.FirstTimestamp.IsZero() && (!seen || e.FirstTimestamp.Before(at)) {
+			started[e.InvolvedObject.Name] = e.FirstTimestamp
+		}
+	}
+	return started, nil
+}
+
+// runCheck returns the newest pod's log whether or not the Job failed, since a failed check's log says why.
+func runCheck(ctx context.Context, a *access, in inputs) (string, error) {
+	ns := "/apis/batch/v1/namespaces/" + components.HarborNamespace
+	var cron struct {
+		Spec struct {
+			JobTemplate struct {
+				Spec map[string]any `json:"spec"`
+			} `json:"jobTemplate"`
+		} `json:"spec"`
+	}
+	if err := a.get(ctx, ns+"/cronjobs/"+components.HarborCheckJob, &cron); err != nil {
+		return "", fmt.Errorf("reading Harbor's check: %w", err)
+	}
+	name := components.HarborCheckJob + "-" + string(in.label) + "-" + strconv.FormatInt(time.Now().Unix(), 36)
+	job := map[string]any{"apiVersion": "batch/v1", "kind": "Job",
+		"metadata": map[string]any{"name": name, "labels": map[string]string{loopLabel: string(in.label)}},
+		"spec":     cron.Spec.JobTemplate.Spec}
+	if err := a.do(ctx, http.MethodPost, ns+"/jobs", job, nil); err != nil {
+		return "", fmt.Errorf("starting Harbor's check: %w", err)
+	}
+	say("started the Harbor check as the Job %s", name)
+	watched := a.watchJob(ctx, components.HarborNamespace, name, checkJobWait)
+	var pods struct {
+		Items []struct {
+			Metadata struct {
+				Name              string    `json:"name"`
+				CreationTimestamp time.Time `json:"creationTimestamp"`
+			} `json:"metadata"`
+		} `json:"items"`
+	}
+	podsPath := "/api/v1/namespaces/" + components.HarborNamespace + "/pods"
+	if err := a.get(ctx, podsPath+"?labelSelector=job-name%3D"+name, &pods); err != nil || len(pods.Items) == 0 {
+		return "", errors.Join(watched, fmt.Errorf("finding the check's pod: %d found, %v", len(pods.Items), err))
+	}
+	newest := pods.Items[0].Metadata
+	for _, p := range pods.Items[1:] {
+		if p.Metadata.CreationTimestamp.After(newest.CreationTimestamp) {
+			newest = p.Metadata
+		}
+	}
+	var log string
+	read := a.get(ctx, podsPath+"/"+newest.Name+"/log", &log)
+	return log, errors.Join(watched, read)
+}
+
+// bucketObjects reads one page of a ListObjectsV2 answer, with the token of the next page when there is one.
+func bucketObjects(body []byte) (keys []string, next string, err error) {
+	var page struct {
+		Contents []struct {
+			Key string `xml:"Key"`
+		} `xml:"Contents"`
+		NextContinuationToken string `xml:"NextContinuationToken"`
+	}
+	if err := xml.Unmarshal(body, &page); err != nil {
+		return nil, "", fmt.Errorf("reading Scaleway's object list: %w", err)
+	}
+	for _, c := range page.Contents {
+		keys = append(keys, c.Key)
+	}
+	return keys, page.NextContinuationToken, nil
+}
+
+// bucketDeleteAnswer takes a bucket Scaleway deleted or never had, and quotes any other answer.
+func bucketDeleteAnswer(status int, body []byte) error {
+	if (status >= 200 && status < 300) || status == http.StatusNotFound {
+		return nil
+	}
+	return fmt.Errorf("Scaleway kept the bucket, answering HTTP %d: %s", status, strings.TrimSpace(string(body)))
+}
+
+func bucketAddress(in inputs) string {
+	return "https://" + in.label.harborBucket() + ".s3." + scalewayRegion + ".scw.cloud/"
+}
+
+// deleteBucket deletes the bucket of the run's name only when it carries the run's tag, since the name alone proves
+// nothing.
+func deleteBucket(ctx context.Context, in inputs) error {
+	status, body, err := scaleway(ctx, in, http.MethodGet, bucketAddress(in)+"?tagging")
+	if err != nil {
+		return err
+	}
+	ours, err := bucketToDelete(in.label, status, body)
+	if err != nil || !ours {
+		return err
+	}
+	return removeBucket(ctx, in)
+}
+
+// removeBucket empties the bucket first, since S3 refuses to delete a bucket that holds objects.
+func removeBucket(ctx context.Context, in inputs) error {
+	next := ""
+	for {
+		query := url.Values{"list-type": {"2"}}
+		if next != "" {
+			query.Set("continuation-token", next)
+		}
+		status, body, err := scaleway(ctx, in, http.MethodGet, bucketAddress(in)+"?"+query.Encode())
+		if err != nil {
+			return err
+		}
+		if status == http.StatusNotFound {
+			return nil
+		}
+		if status != http.StatusOK {
+			return fmt.Errorf("listing the bucket's objects answered HTTP %d: %s", status, strings.TrimSpace(string(body)))
+		}
+		keys, token, err := bucketObjects(body)
+		if err != nil {
+			return err
+		}
+		for _, key := range keys {
+			status, body, err := scaleway(ctx, in, http.MethodDelete, bucketAddress(in)+objectPath(key))
+			if err != nil {
+				return err
+			}
+			if status/100 != 2 && status != http.StatusNotFound {
+				return fmt.Errorf("deleting the object %s answered HTTP %d: %s", key, status, strings.TrimSpace(string(body)))
+			}
+		}
+		if token == "" {
+			break
+		}
+		next = token
+	}
+	status, body, err := scaleway(ctx, in, http.MethodDelete, bucketAddress(in))
+	if err != nil {
+		return err
+	}
+	return bucketDeleteAnswer(status, body)
+}
+
+// objectPath escapes each segment of a key alone, since its slashes are part of the object's address.
+func objectPath(key string) string {
+	parts := strings.Split(key, "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	return strings.Join(parts, "/")
+}
+
+// askForBucket tags a bucket Scaleway makes now with the run's label, which teardown asks for before it deletes it, and
+// deletes the bucket again when Scaleway refuses the tag.
+func askForBucket(ctx context.Context, in inputs) (created bool, refusal string, err error) {
+	status, body, err := scaleway(ctx, in, http.MethodPut, bucketAddress(in))
+	if err != nil {
+		return false, "", err
+	}
+	created, refusal = readBucketAnswer(status, body)
+	if status/100 == 2 {
+		if err := tagBucket(ctx, in); err != nil {
+			return false, "", errors.Join(err, removeBucket(ctx, in))
+		}
+	}
+	return created, refusal, nil
+}
+
+func tagBucket(ctx context.Context, in inputs) error {
+	status, body, err := scalewaySend(ctx, in, http.MethodPut, bucketAddress(in)+"?tagging", bucketTagging(in.label))
+	if err != nil {
+		return err
+	}
+	if status/100 != 2 {
+		return fmt.Errorf("tagging the bucket %s with the run's label answered HTTP %d: %s", in.label.harborBucket(), status,
+			strings.TrimSpace(string(body)))
+	}
+	return nil
+}
+
+type bucketTags struct {
+	XMLName xml.Name    `xml:"Tagging"`
+	Tags    []bucketTag `xml:"TagSet>Tag"`
+}
+
+type bucketTag struct {
+	Key   string `xml:"Key"`
+	Value string `xml:"Value"`
+}
+
+// bucketTagging is the tag set that proves a bucket the run's, since a bucket carries no labels.
+func bucketTagging(l runLabel) []byte {
+	doc, err := xml.Marshal(bucketTags{Tags: []bucketTag{{Key: loopLabel, Value: string(l)}}})
+	if err != nil {
+		panic(err)
+	}
+	return doc
+}
+
+// bucketToDelete reads Scaleway's answer to the bucket's tags: the run's bucket is deleted, a bucket that is gone is
+// nothing to delete, and any other bucket of its name is kept with an error naming it.
+func bucketToDelete(l runLabel, status int, body []byte) (bool, error) {
+	if status == http.StatusOK {
+		var doc bucketTags
+		if err := xml.Unmarshal(body, &doc); err != nil {
+			return false, fmt.Errorf("reading the tags of the bucket %s: %w", l.harborBucket(), err)
+		}
+		for _, tag := range doc.Tags {
+			if tag.Key == loopLabel && tag.Value == string(l) {
+				return true, nil
+			}
+		}
+		return false, fmt.Errorf("the bucket %s carries no tag %s=%s, so no run labelled %s made it, and teardown keeps it",
+			l.harborBucket(), loopLabel, l, l)
+	}
+	var answer struct {
+		Code string `xml:"Code"`
+	}
+	if status == http.StatusNotFound && xml.Unmarshal(body, &answer) == nil && answer.Code == "NoSuchBucket" {
+		return false, nil
+	}
+	return false, fmt.Errorf("Scaleway answered the tags of the bucket %s with HTTP %d: %s, and teardown keeps a bucket it "+
+		"cannot prove the run's", l.harborBucket(), status, strings.TrimSpace(string(body)))
+}
+
+func scaleway(ctx context.Context, in inputs, method, address string) (int, []byte, error) {
+	return scalewaySend(ctx, in, method, address, nil)
+}
+
+// scalewaySend has curl sign the request from a config file in memoryDir, so neither key reaches a command line, and
+// sends payload with the Content-MD5 S3 asks of a request that carries one.
+func scalewaySend(ctx context.Context, in inputs, method, address string, payload []byte) (int, []byte, error) {
+	config, err := os.CreateTemp(memoryDir, "scratch-scw-")
+	if err != nil {
+		return 0, nil, err
+	}
+	defer os.Remove(config.Name())
+	fmt.Fprintf(config, "user = \"%s:%s\"\naws-sigv4 = \"aws:amz:%s:s3\"\n", in.scaleway.access, in.scaleway.secret, scalewayRegion)
+	if err := config.Close(); err != nil {
+		return 0, nil, err
+	}
+	out := filepath.Join(filepath.Dir(config.Name()), filepath.Base(config.Name())+".body")
+	defer os.Remove(out)
+	send := []string{"-H", "Content-Length: 0"}
+	if payload != nil {
+		file := filepath.Join(filepath.Dir(config.Name()), filepath.Base(config.Name())+".payload")
+		if err := os.WriteFile(file, payload, 0o600); err != nil {
+			return 0, nil, err
+		}
+		defer os.Remove(file)
+		sum := md5.Sum(payload)
+		send = []string{"-H", "Content-MD5: " + base64.StdEncoding.EncodeToString(sum[:]), "-H", "Content-Type: application/xml",
+			"--data-binary", "@" + file}
+	}
+	args := append([]string{"-q", "-sS", "--proto", "=https", "-K", config.Name(), "-X", method}, send...)
+	cmd := exec.CommandContext(ctx, "curl", append(args, "-o", out, "-w", "%{http_code}", address)...)
+	code, err := cmd.Output()
+	if err != nil {
+		return 0, nil, fmt.Errorf("asking Scaleway %s %s: %w", method, address, err)
+	}
+	status, err := strconv.Atoi(strings.TrimSpace(string(code)))
+	if err != nil {
+		return 0, nil, err
+	}
+	body, err := os.ReadFile(out)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return 0, nil, err
+	}
+	return status, body, nil
+}

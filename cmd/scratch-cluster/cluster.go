@@ -88,6 +88,25 @@ func scratchContext(ctx context.Context, in inputs) context.Context {
 		Callback: &events.Callback{URL: in.platform + robotcluster.OperatorEventsPath, Token: mintToken()}})
 }
 
+// operationSubscribe is the operation of the platform's call that builds a subscription or carries it on.
+const operationSubscribe = "subscribe"
+
+// askOperation makes the run's first call to a cluster the kit already reads an upgrade, as the platform's is when a
+// running subscription's kit changes, since only an upgrade replaces gateways built from an earlier tools image.
+func askOperation(first bool, read contract.State) string {
+	if first && read != contract.Absent {
+		return robotcluster.OperationUpgrade
+	}
+	return operationSubscribe
+}
+
+// withOperation is ctx with its envelope's operation set to op.
+func withOperation(ctx context.Context, op string) context.Context {
+	env, _ := events.EnvelopeFrom(ctx)
+	env.Operation = op
+	return events.WithEnvelope(ctx, env)
+}
+
 // scratchRequest is the request the platform would send for the run's subscription, with Harbor's bucket bound to the
 // one the run asks Scaleway for, whether or not Scaleway made it.
 func scratchRequest(in inputs, recipient []byte, own map[string]string) contract.Desired {
@@ -135,12 +154,22 @@ func buildCluster(ctx context.Context, in inputs) error {
 	defer sayStandInLog(ctx, in)
 	ctx = scratchContext(ctx, in)
 	cluster := robotcluster.New(scratchConfig(in, in.toolsImage))
+	before, err := cluster.Observe(withOperation(ctx, operationSubscribe), scratchRequest(in, recipient, own))
+	if err != nil {
+		return fmt.Errorf("the kit's Observe before the first call: %w", err)
+	}
 	deadline := time.Now().Add(ensureDeadline)
 	var unfinished error
-	unanswered, atOnce, reading := 0, 0, ""
+	unanswered, atOnce, reading, first := 0, 0, "", true
 	for {
 		d := scratchRequest(in, recipient, own)
-		kept, err := cluster.EnsureOwning(ctx, d)
+		op := askOperation(first, before.State)
+		if op == robotcluster.OperationUpgrade {
+			say("the kit reads the cluster %s already, so the first call is an upgrade, which replaces any gateway built from an earlier tools image",
+				before.State)
+		}
+		first = false
+		kept, err := cluster.EnsureOwning(withOperation(ctx, op), d)
 		if len(kept) > 0 {
 			own = kept
 			if err := writeJSON(ownFile, own); err != nil {
@@ -153,7 +182,7 @@ func buildCluster(ctx context.Context, in inputs) error {
 		}
 		redrive := false
 		if err == nil {
-			obs, err := cluster.Observe(ctx, scratchRequest(in, recipient, own))
+			obs, err := cluster.Observe(withOperation(ctx, operationSubscribe), scratchRequest(in, recipient, own))
 			if err != nil {
 				return fmt.Errorf("the kit's Observe: %w", err)
 			}

@@ -8763,7 +8763,11 @@ and then the commit is not worth a cluster until its own tests pass.
 
 The run checks the commit out in its own copy of the kit, at
 `~/.cache/scratch-cluster/<label>/kit`. A rerun with the same label on a newer
-commit moves that copy and the same cluster to that commit. The run also keeps
+commit moves that copy and the same cluster to that commit. When the kit
+already reads the cluster, whole or part built, the rerun's first call is an
+upgrade, as the platform's is when a subscription's kit changes. Only an
+upgrade replaces each gateway built from the earlier tools image, and the kit
+carries the newer release only once every gateway serves it. The run also keeps
 the cluster's keys and the admin kubeconfig in
 `~/.cache/scratch-cluster/<label>/`, readable by you alone. Beside them is
 `recovery-key.asc`, a PGP key the run makes. The cluster encrypts OpenBao's seal

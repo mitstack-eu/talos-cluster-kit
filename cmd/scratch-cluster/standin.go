@@ -54,6 +54,8 @@ type standIn struct {
 	mux          *http.ServeMux
 	// keep holds the report token the stand-in mints where its next start reads it back; nil keeps none.
 	keep func(token string) error
+	// keepReports holds the reports the stand-in keeps where its next start reads them back; nil keeps none.
+	keepReports func(reports []storedReport) error
 
 	mu           sync.Mutex
 	reports      []storedReport
@@ -199,12 +201,55 @@ func (s *standIn) takeReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.reports = append(s.reports, storedReport{ReceivedAt: s.now().UTC(), Body: body})
 	if extra := len(s.reports) - keptReports; extra > 0 {
 		s.reports = append([]storedReport(nil), s.reports[extra:]...)
 	}
-	s.mu.Unlock()
+	if s.keepReports != nil {
+		if err := s.keepReports(s.reports); err != nil {
+			s.logf("keeping the node reports: %v", err)
+			answer(w, http.StatusInternalServerError, map[string]string{"error": "the stand-in cannot keep the report"})
+			return
+		}
+	}
 	w.WriteHeader(http.StatusAccepted)
+}
+
+// restore serves reports, the ones an earlier start kept, as taken.
+func (s *standIn) restore(reports []storedReport) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reports = append([]storedReport(nil), reports...)
+}
+
+// readReports reads the reports keepReports kept in file, and none when the file does not exist yet.
+func readReports(file string) ([]storedReport, error) {
+	kept, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var reports []storedReport
+	return reports, json.Unmarshal(kept, &reports)
+}
+
+// keepReports replaces file with the reports it is handed, readable by the stand-in alone, where its next start reads
+// them back.
+func keepReports(file string) func(reports []storedReport) error {
+	return func(reports []storedReport) error {
+		data, err := json.Marshal(reports)
+		if err != nil {
+			return err
+		}
+		next := file + ".next"
+		if err := os.WriteFile(next, data, 0o600); err != nil {
+			return err
+		}
+		return os.Rename(next, file)
+	}
 }
 
 func (s *standIn) listReports(w http.ResponseWriter, r *http.Request) {
@@ -278,6 +323,14 @@ func serveStandIn(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 	handler.accept(kept...)
 	handler.keep = keepReportToken(tokensFile)
+	reportsFile := filepath.Join(state, "reports.json")
+	reports, err := readReports(reportsFile)
+	if err != nil {
+		logf("the stand-in's kept node reports: %v", err)
+		return exitFailed
+	}
+	handler.restore(reports)
+	handler.keepReports = keepReports(reportsFile)
 	server := &http.Server{
 		Addr: ":443", Handler: handler, ReadHeaderTimeout: 10 * time.Second,
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12},

@@ -8817,7 +8817,9 @@ its answer:
   later enrolment with 409, as the platform does. It enrols no other
   subscription.
 - It keeps a node report only under the report token that enrolment handed
-  out, and the run reads the reports back to see the nodes Ready. The stand-in
+  out, and the run reads the reports back to see the nodes Ready. It keeps the
+  newest 50 on its disk, so a rerun that restarts it still reads the reports
+  the cluster sent before, as it reads them from the platform. The stand-in
   accepts the first enrolment from any address, so a stranger who enrols
   before the cluster does holds the token. The cluster's own enrolment is then
   refused, and so is each report it sends.

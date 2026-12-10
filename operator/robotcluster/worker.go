@@ -42,8 +42,10 @@ const (
 	WorkerReading     = "reading"
 	WorkerRead        = "read"
 	WorkerRunning     = "running"
-	WorkerWritten     = "written"
-	WorkerFailed      = "failed"
+	// WorkerLost marks a write no running process holds, until a node report received since tells whether it landed.
+	WorkerLost    = "lost"
+	WorkerWritten = "written"
+	WorkerFailed  = "failed"
 )
 
 const (
@@ -290,6 +292,19 @@ func (c convergence) workerStep(ctx context.Context, network controlplane.Networ
 		return controlplane.Step{What: fmt.Sprintf("read the hardware of dedicated server %d from its rescue system", server), Run: func(ctx context.Context) error {
 			return c.startWorkerRead(ctx, network)
 		}}, true, nil
+	case progress == WorkerRunning:
+		// A write may have landed before its process died, and a worker that joined must not be written again.
+		return controlplane.Step{What: fmt.Sprintf("record the write of dedicated server %d lost, for the next node report to judge", server), Run: func(ctx context.Context) error {
+			return setWorkerProgress(ctx, c.plane, network.ID, WorkerLost, nil)
+		}}, true, nil
+	case progress == WorkerLost:
+		joined, reported, err := c.workerJoined(ctx, network)
+		switch {
+		case err != nil || !reported:
+			return controlplane.Step{}, false, err
+		case joined:
+			return c.recordWritten(network), true, nil
+		}
 	}
 	box, ok := readBox(network, c.plane)
 	if !ok {
@@ -314,8 +329,8 @@ func (c convergence) workerStep(ctx context.Context, network controlplane.Networ
 		return controlplane.Step{What: fmt.Sprintf("write the worker onto dedicated server %d from image server %d", server, standing.ID), Run: func(ctx context.Context) error {
 			return c.startWorkerWrite(ctx, network, standing, box, pin)
 		}}, true, nil
-	case progress == WorkerRunning:
-		return c.readAgain(network, "the write this process ran was lost with its image server"), true, nil
+	case progress == WorkerLost:
+		return c.readAgain(network, "the write this process ran was lost with its image server, and no node report since lists the worker"), true, nil
 	case !slices.Contains(slices.Collect(maps.Values(network.VSwitchSubnets)), workerSubnet):
 		return controlplane.Step{What: fmt.Sprintf("couple vSwitch %s's subnet %s to the cluster network", RobotName(c.req.subID), workerSubnet), Run: func(ctx context.Context) error {
 			return c.coupleSubnet(ctx, network.ID)
@@ -326,6 +341,38 @@ func (c convergence) workerStep(ctx context.Context, network controlplane.Networ
 		return controlplane.Step{}, false, nil
 	}
 	return c.imageServerJobStep(ctx, network, box)
+}
+
+// workerJoined is whether the newest node report received after the write was recorded lost lists the worker, and
+// reported false while no report has come since.
+func (c convergence) workerJoined(ctx context.Context, network controlplane.Network) (joined, reported bool, err error) {
+	at, err := strconv.ParseInt(network.Labels[KeyWorkerInstallAt], 10, 64)
+	if err != nil {
+		return false, false, fmt.Errorf("the cluster network records the lost write at %q, which is no time", network.Labels[KeyWorkerInstallAt])
+	}
+	// The label holds whole seconds, so a report from the second the write was recorded lost may predate the record.
+	read, err := c.req.reports.newest(ctx, true, time.Unix(at+1, 0))
+	if err != nil || read == nil {
+		return false, false, err
+	}
+	listed, err := read.ListedNodes()
+	if err != nil {
+		return false, false, err
+	}
+	name := c.plane.Name("worker")
+	return slices.ContainsFunc(listed, func(m report.Member) bool { return m.Name == name }), true, nil
+}
+
+// recordWritten records the worker a node report lists as written, deleting any image server its lost write left.
+func (c convergence) recordWritten(network controlplane.Network) controlplane.Step {
+	return controlplane.Step{What: "record the worker written, since a node report lists it joined", Run: func(ctx context.Context) error {
+		for _, s := range c.state.Servers[RoleImageServer] {
+			if err := c.plane.API.DeleteServer(ctx, s.ID); err != nil {
+				return fmt.Errorf("deleting image server %d: %w", s.ID, err)
+			}
+		}
+		return setWorkerProgress(ctx, c.plane, network.ID, WorkerWritten, nil)
+	}}
 }
 
 // readAgain records the read anew, so the next Job under a new key orders the image server again.

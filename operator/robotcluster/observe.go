@@ -127,16 +127,24 @@ func (o gatewayObserver) ObserveResource(ctx context.Context, r contract.Resourc
 	if err != nil {
 		return contract.Observation{}, err
 	}
-	gateways := controlplane.ServersIn(st.Servers[controlplane.RoleGateway], o.loc)
-	obs := judgeLabelled(o.loc+" gateway", controlplane.IDs(gateways, controlplane.ServerID))
+	// A gateway and the successor built to take its address read as the one that holds it.
+	gw, one := st.GatewayIn(o.loc)
+	ids := []int64{gw.ID}
+	if !one {
+		ids = controlplane.IDs(controlplane.ServersIn(st.Servers[controlplane.RoleGateway], o.loc), controlplane.ServerID)
+	}
+	obs := judgeLabelled(o.loc+" gateway", ids)
 	if obs.State != contract.Present {
 		return obs, nil
 	}
-	gw := gateways[0]
 	network, _ := st.Network()
+	privateIP := gw.PrivateIPs[network.ID]
+	if address := controlplane.GatewayAddresses[o.loc]; gw.Holds(network.ID, address) {
+		privateIP = address
+	}
 	obs.Outputs = withoutEmpty(map[string]string{
 		outputPublicIP:  gw.PublicIPv4,
-		"privateIp":     gw.PrivateIPs[network.ID],
+		"privateIp":     privateIP,
 		"imageList":     gw.Labels[controlplane.KeyGatewayList],
 		"caCertificate": r.Desired.OwnSecrets[OwnGatewayCACert],
 	})

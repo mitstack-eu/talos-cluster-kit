@@ -29,14 +29,25 @@ connection_of() {
   esac
 }
 
+# probe_gateway reads one GATEWAYS entry: an address, address=url, or standby@host[:port], which asks the standby
+# address for the mirror under the host its certificate names.
 probe_gateway() {
-  local err=$work/gw-$1.err status=0 code url=https://${2#https://}
+  local address=$1 target=$1 port connect=() err status=0 code
+  case $1 in
+    *@*)
+      address=${1%%@*} target=${1#*@} port=443
+      [ "${target##*:}" = "$target" ] || port=${target##*:}
+      connect=(--connect-to "${target%:*}:$port:$address:$port")
+      ;;
+    *=*) address=${1%%=*} target=${1#*=} ;;
+  esac
+  err=$work/gw-$address.err
   code=$(timeout -k 5 10 curl -q -sS --proto '=https' --cacert "$work/ca.pem" --max-time 5 -o /dev/null \
-    -w '%{http_code}' "$url/v2/" 2> "$err") || status=$?
-  jq -n --arg address "$1" --arg connection "$(connection_of "$status" "$code" "$err")" --argjson status "$status" \
+    "${connect[@]}" -w '%{http_code}' "https://${target#https://}/v2/" 2> "$err") || status=$?
+  jq -n --arg address "$address" --arg connection "$(connection_of "$status" "$code" "$err")" --argjson status "$status" \
     --arg code "$code" --rawfile stderr "$err" \
     '{address: $address, connection: $connection, exitStatus: $status, httpCode: $code, stderr: $stderr[-512:]}' \
-    > "$work/gw-$1.json"
+    > "$work/gw-$address.json"
 }
 
 # curl writes no output file for a call that brought nothing back, so the answer starts empty.
@@ -58,7 +69,7 @@ openssl x509 -noout -serial -startdate -enddate -dateopt iso_8601 -ext subjectAl
 at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 printf '%s\n' "${GATEWAY_CA:-}" > "$work/ca.pem"
 for gateway in ${GATEWAYS:-}; do
-  probe_gateway "${gateway%%=*}" "${gateway#*=}" &
+  probe_gateway "$gateway" &
 done
 wait
 jq -s . /dev/null "$work"/gw-*.json > "$work/gateways.json"

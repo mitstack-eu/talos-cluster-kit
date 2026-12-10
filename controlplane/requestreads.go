@@ -175,6 +175,16 @@ func (w *readOncePerRequest) AttachServerToNetwork(ctx context.Context, serverID
 	return w.api.AttachServerToNetwork(ctx, serverID, networkID, ip)
 }
 
+func (w *readOncePerRequest) DetachServerFromNetwork(ctx context.Context, serverID, networkID int64) error {
+	defer w.writing(ctx)()
+	return w.api.DetachServerFromNetwork(ctx, serverID, networkID)
+}
+
+func (w *readOncePerRequest) SetAliasIPs(ctx context.Context, serverID, networkID int64, ips []string) error {
+	defer w.writing(ctx)()
+	return w.api.SetAliasIPs(ctx, serverID, networkID, ips)
+}
+
 func (w *readOncePerRequest) PowerOnServer(ctx context.Context, id int64) error {
 	defer w.writing(ctx)()
 	return w.api.PowerOnServer(ctx, id)
@@ -350,6 +360,13 @@ func cloneByRole[T any](byRole map[Role][]T, clone func(T) T) map[Role][]T {
 
 func (s Server) clone() Server {
 	s.Labels, s.PrivateIPs, s.FirewallIDs = maps.Clone(s.Labels), maps.Clone(s.PrivateIPs), slices.Clone(s.FirewallIDs)
+	if s.AliasIPs != nil {
+		aliases := make(map[int64][]string, len(s.AliasIPs))
+		for network, ips := range s.AliasIPs {
+			aliases[network] = slices.Clone(ips)
+		}
+		s.AliasIPs = aliases
+	}
 	return s
 }
 

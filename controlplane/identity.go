@@ -24,6 +24,8 @@ const (
 	KeyIssuerBucket    = "mitstack.dev/issuer-bucket"
 	// KeyGatewayList is the mark of the pinned list and egress ports a gateway was built from, as gateway.List.Mark gives it.
 	KeyGatewayList = "mitstack.dev/gateway-list"
+	// KeyGatewaySucceeds is the id of the gateway a successor is built to take the address of.
+	KeyGatewaySucceeds = "mitstack.dev/gateway-succeeds"
 	// KeyPoweredOnAt is when the plane last powered a gateway back on, in Unix seconds, so it does so once an outage.
 	KeyPoweredOnAt = "mitstack.dev/powered-on-at"
 	// KeyWorkerConfig is the fingerprint of the worker configuration a worker builder and its image were built with.

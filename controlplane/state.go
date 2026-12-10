@@ -108,9 +108,40 @@ func (st State) WorkerSnapshot() (Snapshot, bool) {
 	return onlyOne(st.WorkerSnapshots)
 }
 
-// GatewayIn is the gateway Hetzner records in loc.
+// GatewayIn is the gateway Hetzner records in loc; of a gateway and its successor, the one holding loc's address.
 func (st State) GatewayIn(loc string) (Server, bool) {
+	if old, successor, ok := st.SuccessionIn(loc); ok && old.ID != 0 {
+		network, _ := st.Network()
+		if successor.Holds(network.ID, GatewayAddresses[loc]) {
+			return successor, true
+		}
+		return old, true
+	}
 	return onlyOne(ServersIn(st.Servers[RoleGateway], loc))
+}
+
+// SuccessionIn is loc's gateway and the successor built to take its address, until the successor holds it and the
+// gateway is gone; old is the zero Server once the gateway is gone before the successor took its address.
+func (st State) SuccessionIn(loc string) (old, successor Server, ok bool) {
+	gateways := ServersIn(st.Servers[RoleGateway], loc)
+	switch len(gateways) {
+	case 1:
+		network, _ := st.Network()
+		lone := gateways[0]
+		return Server{}, lone, lone.Labels[KeyGatewaySucceeds] != "" && !lone.Holds(network.ID, GatewayAddresses[loc])
+	case 2:
+		for i, gw := range gateways {
+			if other := gateways[1-i]; gw.Labels[KeyGatewaySucceeds] == strconv.FormatInt(other.ID, 10) {
+				return other, gw, true
+			}
+		}
+	}
+	return Server{}, Server{}, false
+}
+
+// Holds reports whether the server holds addr on the network, as its own address or an alias.
+func (s Server) Holds(networkID int64, addr string) bool {
+	return s.PrivateIPs[networkID] == addr || slices.Contains(s.AliasIPs[networkID], addr)
 }
 
 // SharedGateway is the first location's gateway that exists, whose labels stand for every gateway's.
@@ -205,7 +236,9 @@ func (st State) Duplicates() []string {
 		add(string(r)+" server", IDs(st.Servers[r], ServerID))
 	}
 	for _, loc := range Locations {
-		add(loc+" gateway server", IDs(ServersIn(st.Servers[RoleGateway], loc), ServerID))
+		if _, _, succession := st.SuccessionIn(loc); !succession {
+			add(loc+" gateway server", IDs(ServersIn(st.Servers[RoleGateway], loc), ServerID))
+		}
 		add(loc+" node server", IDs(ServersIn(st.Servers[RoleNode], loc), ServerID))
 	}
 	for _, r := range []Role{RoleAPI, RoleIngress} {

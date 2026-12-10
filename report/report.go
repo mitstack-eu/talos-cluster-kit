@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -120,6 +121,9 @@ type Inputs struct {
 	ProofScript string
 	// Gateways are the gateways' private addresses, whose mirrors the outside probe reads under GatewayCA.
 	Gateways []netip.Addr
+	// Standbys are the addresses a gateway's successor serves at before it takes a gateway's address, which the outside
+	// probe reads under that gateway's address, as its certificate names it.
+	Standbys []Standby
 	// GatewayCA is the PEM certificate of the CA that signs every gateway's certificate, without its key.
 	GatewayCA []byte
 	// Runners, when set, has the report remove each runner of each size's scale set that GitHub lists offline with no pod.
@@ -144,11 +148,28 @@ const egressURL = "https://acme-v02.api.letsencrypt.org/directory"
 // gateways lists each gateway's address, where its mirror answers on https, since every byte of an inline manifest
 // counts against a builder's user data limit.
 func (in Inputs) gateways() string {
-	named := make([]string, 0, len(in.Gateways))
+	named := make([]string, 0, len(in.Gateways)+len(in.Standbys))
 	for _, addr := range in.Gateways {
 		named = append(named, addr.String())
 	}
+	for _, s := range in.Standbys {
+		named = append(named, s.At.String()+"@"+s.Of.String())
+	}
 	return strings.Join(named, " ")
+}
+
+// Standby is an address At a gateway's successor serves at, under the gateway address Of its certificate names.
+type Standby struct {
+	At, Of netip.Addr
+}
+
+// gatewayAddrs are the addresses the outside probe reaches on 443: each gateway's and each standby address.
+func (in Inputs) gatewayAddrs() []netip.Addr {
+	out := slices.Clone(in.Gateways)
+	for _, s := range in.Standbys {
+		out = append(out, s.At)
+	}
+	return out
 }
 
 var subscriptionIDRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,63}$`)
@@ -233,7 +254,7 @@ func Manifests(in Inputs) ([]byte, error) {
 		"UnadmittedPort":    components.MeshProbeUnadmittedPort,
 		"TargetNamespace":   components.MeshProbeNamespace,
 		"Gateways":          in.gateways(),
-		"GatewayAddrs":      in.Gateways,
+		"GatewayAddrs":      in.gatewayAddrs(),
 		"GatewayCA":         string(in.GatewayCA),
 		"ControlPlaneLabel": components.ControlPlaneLabel,
 	})

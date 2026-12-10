@@ -1140,8 +1140,32 @@ gateway. An upgrade's replacement and a failed gateway's refuse with class
 `server-unavailable`.
 
 A plane in one location has one gateway, which is the cluster's only way out
-of its network. Each of these replacements therefore cuts the cluster off
-until the successor serves. The plane asks the redundancy guard for no
+of its network. An upgrade or a renewal there builds the successor beside the
+gateway instead of after it, once a node report reads a standby address. The
+standby addresses are `controlplane.GatewayStandbys`, 10.0.0.240 and
+10.0.0.241. The successor joins the network at the standby its gateway does
+not hold, labelled `mitstack.dev/gateway-succeeds` with the gateway's ID. It
+holds the gateway address on its loopback interface and serves the mirror at
+both addresses, while the gateway keeps serving at 10.0.0.2. Hetzner routes
+that address to whichever server holds it as an alias, and Linux accepts a
+packet for any of its own addresses, so the successor needs no step once the
+address moves. The node report's
+outside probe reads each standby under the gateway address its certificate
+names. Once a report reads the successor serving at its standby, the plane
+takes 10.0.0.2 off the gateway and gives it to the successor as an alias
+address. Then it deletes the gateway, with an event that names no outage. The
+default route never moves, and the nodes reach nothing outside the network
+only for the few seconds Hetzner takes to move the address. A successor that
+no report reads serving by its deadline is deleted, the gateway keeps
+serving, and the next call builds another.
+
+A cluster's first upgrade onto a release with standby addresses still
+replaces its gateway as below, since its node report names no standby until
+the gateways serve that release. A failed gateway is replaced as below too,
+since it serves nothing to build beside.
+
+Otherwise a replacement cuts the cluster off until the successor serves. The
+plane asks the redundancy guard for no
 redundancy, `redundant.NoRedundancy`, which lets it delete the only gateway
 without waiting on another to serve. The deletion's event says an outage
 begins and names how long it lasts at most. The nodes pull no image and reach

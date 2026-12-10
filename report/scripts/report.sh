@@ -1294,7 +1294,7 @@ body() {
       end;
     # gateway_readings is the reading of each gateway in the result of the outside probe, with the time it was taken.
     def gateway_readings($probe):
-      [$gateways | splits(" +") | select(. != "")] as $addresses
+      [$gateways | splits(" +") | select(. != "") | sub("@.*$"; "")] as $addresses
       | try [$addresses[] as $address
           | if $probe.error then {address: $address, passed: false, reason: $probe.error}
             else ([$probe.gateways[]? | select(.address == $address)] | first) as $read

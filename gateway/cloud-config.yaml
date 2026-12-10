@@ -30,7 +30,7 @@ write_files:
           type filter hook input priority filter; policy drop;
           iif lo accept
           ct state established,related accept
-          ip saddr {{ .Network }} ip daddr {{ .Address }} tcp dport 443 accept
+          ip saddr {{ .Network }} ip daddr {{ .Served }} tcp dport 443 accept
           ip saddr {{ .Network }} icmp type echo-request accept
         }
         chain forward {
@@ -67,7 +67,7 @@ write_files:
         auto_https off
       }
       https://{{ .Address }}:443 {
-        bind {{ .Address }}
+        bind {{ .Binds }}
         tls /etc/mitstack-gateway/tls.crt /etc/mitstack-gateway/tls.key
         @pull method GET HEAD
         # route runs its directives as written, where handle would run respond before reverse_proxy.
@@ -110,11 +110,24 @@ write_files:
       Restart=always
       [Install]
       WantedBy=multi-user.target
+{{- if .Standby }}
+  - path: /etc/systemd/system/mitstack-gateway-address.service
+    content: |
+      [Unit]
+      Description=Holds the gateway address on the loopback, so the gateway accepts it once Hetzner routes it here as an alias
+      Before=mitstack-caddy.service
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=ip addr replace {{ .Address }}/32 dev lo
+      [Install]
+      WantedBy=multi-user.target
+{{- end }}
   - path: /etc/systemd/system/mitstack-caddy.service
     content: |
       [Unit]
       Description=TLS for the mirror and the served manifests on the private network
-      After=docker.service mitstack-registry.service
+      After=docker.service mitstack-registry.service{{ if .Standby }} mitstack-gateway-address.service{{ end }}
       Requires=docker.service
       ConditionPathExists=/var/lib/mitstack-gateway/mirror-complete
       [Service]
@@ -174,7 +187,7 @@ runcmd:
   - [sysctl, --system]
   - [systemctl, enable, --now, nftables]
   - [systemctl, daemon-reload]
-  - [systemctl, enable, --now, mitstack-record-dns-ntp, mitstack-record-flows, mitstack-registry, mitstack-caddy, mitstack-gateway-serve]
+  - [systemctl, enable, --now, {{ if .Standby }}mitstack-gateway-address, {{ end }}mitstack-record-dns-ntp, mitstack-record-flows, mitstack-registry, mitstack-caddy, mitstack-gateway-serve]
   - [systemctl, start, mitstack-gateway-prepare]
   - [systemctl, start, mitstack-caddy]
   - [systemctl, start, mitstack-gateway-serve]

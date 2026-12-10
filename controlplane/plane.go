@@ -188,6 +188,10 @@ var GatewayLocation = Locations[0]
 // high in the subnet, above any address Hetzner gives a server joining with none.
 var GatewayAddresses = map[string]string{"fsn1": GatewayAddress, "nbg1": "10.0.0.248", "hel1": "10.0.0.249"}
 
+// GatewayStandbys are where a successor to the only gateway of a plane in one location joins the network, the one its
+// gateway's own address is not, so it serves there before it takes the gateway address as an alias.
+var GatewayStandbys = [2]string{"10.0.0.240", "10.0.0.241"}
+
 func (p Plane) notify(ctx context.Context, format string, args ...any) {
 	if p.Notify != nil {
 		p.Notify(ctx, fmt.Sprintf(format, args...))

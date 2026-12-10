@@ -18,15 +18,15 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 )
 
-// staleOnlyGateway is a plane in one location whose report reads each standby address, with its only gateway built from
-// an earlier list, and the gateway as it was before.
+// staleOnlyGateway is a plane in one location reading each standby, and its only gateway, built by the release before.
 func staleOnlyGateway(t *testing.T) (*harness, controlplane.Server) {
 	t.Helper()
-	h := newHarness(t, probingStandbys)
+	controlplane.SwapToolsImage(t, earlierToolsImage)
+	h := newHarness(t, sequential, probingStandbys)
 	h.built()
 	old := h.gatewayIn(controlplane.GatewayLocation)
-	h.relabelGateways("an-earlier-list")
-	h.images = []report.ImageRef{earlierTools}
+	controlplane.SwapToolsImage(t, recordedToolsImage)
+	h.images = []report.ImageRef{{Image: earlierToolsImage, Digest: earlierRelease}}
 	return h, old
 }
 
@@ -62,7 +62,7 @@ func (h *harness) successorOf(old controlplane.Server) (controlplane.Server, boo
 	return controlplane.Server{}, false
 }
 
-func TestPlane_AnUpgradeOfAPlaneInOneLocationWhoseReportReadsTheStandbyKeepsARunningGatewayAtTheRoutedAddressThroughoutAndNamesNoOutage(t *testing.T) {
+func TestPlane_AnUpgradeOntoAnotherToolsImageOfAPlaneInOneLocationWhoseReportReadsTheStandbySucceedsItsGatewayKeepingTheRoutedAddressServedAndNamesNoOutage(t *testing.T) {
 	h, old := staleOnlyGateway(t)
 	from := len(h.events)
 
@@ -70,7 +70,7 @@ func TestPlane_AnUpgradeOfAPlaneInOneLocationWhoseReportReadsTheStandbyKeepsARun
 
 	deleted := h.deletedGateways(from)
 	require.Len(t, deleted, 1, "gateways deleted")
-	assert.True(t, strings.HasPrefix(deleted[0], fmt.Sprintf("deleted gateway %d in fsn1, ", old.ID)), "the deletion: %s", deleted[0])
+	assert.True(t, strings.HasPrefix(deleted[0], fmt.Sprintf("deleted gateway %d in fsn1, succeeded by gateway ", old.ID)), "the deletion: %s", deleted[0])
 	assert.NotContains(t, deleted[0], "outage", "the deletion of a gateway whose successor holds its address")
 	assert.NotContains(t, h.network().Labels, controlplane.KeyGatewayUpgrade, "the network's labels once the upgrade ends")
 }
@@ -93,7 +93,7 @@ func TestPlane_AnUpgradeOfAPlaneInOneLocationBuildsTheSuccessorAtAStandbyAddress
 	require.GreaterOrEqual(t, succeeded, 0, "the gateway the successor succeeds is gone while no report reads it serving")
 	assert.Equal(t, controlplane.GatewayAddress, h.gatewaysIn(controlplane.GatewayLocation)[succeeded].PrivateIPs[network.ID],
 		"the address of the gateway the successor succeeds, meanwhile")
-	assert.Equal(t, old.Labels[controlplane.KeyGatewayList], built.Labels[controlplane.KeyGatewayList], "the successor's list")
+	assert.Equal(t, network.Labels[controlplane.KeyGatewayUpgrade], built.Labels[controlplane.KeyGatewayList], "the successor's list")
 	assert.NotEqual(t, old.Name, built.Name, "the successor's name beside the gateway it succeeds")
 
 	h.failing = nil

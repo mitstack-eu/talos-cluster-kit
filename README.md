@@ -8922,9 +8922,9 @@ retries, and none runs a `sleep` loop of its own:
 
 | Wait | Script | What it waits on |
 |---|---|---|
-| The image server's address on its private network, which Hetzner hands out by DHCP | `scripts/build-and-serve.sh` | The kernel's route events, read through `ip monitor route`, until the private interface routes to the network's router, for at most `SERVE_ADDRESS_WAIT` seconds, 120 by default |
-| The registry of imager, the Talos container that builds the image, before the one `docker pull` | `scripts/build-and-serve.sh` | curl's retries against the registry's `/v2/`, `SERVE_PULL_ATTEMPTS` of them, 30 by default, `SERVE_PULL_DELAY` seconds apart, 10 by default, since a registry sends no signal once it answers. The pull then runs once, because Docker retries each layer's download itself, five times by default |
-| The image server, while it builds the image | `scripts/rescue.sh` | curl's retries of a `HEAD` request with the pinned key, `RESCUE_FETCH_ATTEMPTS` of them, 90 by default, `RESCUE_FETCH_DELAY` seconds apart, 10 by default. The image then streams onto the disk once, since curl's retries would append to a disk |
+| The image server's address on its private network, which Hetzner hands out by DHCP | `operator/robotcluster/robotworker/scripts/build-and-serve.sh` | The kernel's route events, read through `ip monitor route`, until the private interface routes to the network's router, for at most `SERVE_ADDRESS_WAIT` seconds, 120 by default |
+| The registry of imager, the Talos container that builds the image, before the one `docker pull` | `operator/robotcluster/robotworker/scripts/build-and-serve.sh` | curl's retries against the registry's `/v2/`, `SERVE_PULL_ATTEMPTS` of them, 30 by default, `SERVE_PULL_DELAY` seconds apart, 10 by default, since a registry sends no signal once it answers. The pull then runs once, because Docker retries each layer's download itself, five times by default |
+| The image server, while it builds the image | `operator/robotcluster/robotworker/scripts/rescue.sh` | curl's retries of a `HEAD` request with the pinned key, `RESCUE_FETCH_ATTEMPTS` of them, 90 by default, `RESCUE_FETCH_DELAY` seconds apart, 10 by default. The image then streams onto the disk once, since curl's retries would append to a disk |
 
 The rescue system clears no disk until the image server has answered with the
 pinned key. An image server that never answers, or answers with another key,
@@ -8958,9 +8958,11 @@ network is:
 
 The run shows the install's waits ending on real servers. The image server has
 no public address, so its pull of the imager can reach the registry only once
-its lease has routed it through the gateway, and the image it serves shows
-both of its waits ended. The stand-in's log shows its curl retries carry it through the
-build until the image server answers with the pinned key. At the end, the
+its lease has routed it through the gateway, and it builds the image only
+after that pull. The stand-in's log shows its curl retries carry it through the
+build until the image server answers with the pinned key. That answer comes
+only once the image is built, so it also shows that both of the image
+server's waits ended. At the end, the
 stand-in holds a disk image whose partitions are Talos's. The run costs a few
 cents and takes about ten minutes. Its last step deletes everything it
 made and lists the run's label empty.
@@ -9116,9 +9118,12 @@ export loop=robot-image
    `rescue:` line saying what failed.
 
 7. Delete everything that carries the run's label, then list the label empty.
-   This step is safe after any outcome, including a run stopped part way, as
-   long as it runs in the shell that ran steps 1 and 2, which define `hcloud`,
-   `act` and `work`.
+   This step is safe after any outcome, including a run stopped part way. It
+   needs `hcloud` and `act`, which step 1 defines. If you lost the shell that
+   ran step 1, open a new one, export the same `WORKSPACE` and `loop`, and run
+   step 1 again before this step, since every resource is found by the
+   run's label alone. The last line removes the key files of step 2 only when
+   that shell made them.
 
    ```bash
    for id in $(hcloud GET "/servers?label_selector=mitstack.dev/loop==$loop" | jq -r '.servers[].id'); do
@@ -9132,7 +9137,8 @@ export loop=robot-image
    for kind in servers networks firewalls; do
      echo "$kind left: $(hcloud GET "/$kind?label_selector=mitstack.dev/loop==$loop" | jq ".${kind} | length")"
    done
-   rm -f "$auth" "$work/tls.key" "$work/tls.crt" && rmdir "$work"
+   if [ -n "${work:-}" ]; then rm -f "$work/tls.key" "$work/tls.crt" && rmdir "$work"; fi
+   rm -f "$auth"
    ```
 
 ## How you change the module

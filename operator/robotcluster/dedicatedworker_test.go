@@ -171,6 +171,24 @@ func TestDedicatedWorker_ACardOtherThanTheOneReadRecordsTheInstallFailedAndDelet
 	assert.Empty(t, e.ByRole(robotcluster.RoleImageServer), "the image server built for the other card")
 }
 
+func TestDedicatedWorker_AnImageServerStandingWithoutAPinIsDeletedSoTheJobOrdersOneAndTheWorkerIsWritten(t *testing.T) {
+	t.Parallel()
+	e := newDedicated(t)
+	untilImageServerJob(t, e)
+	network := e.Cloud.OnlyNetwork(t, e.Plane().Selector())
+	leftover, err := e.Cloud.CreateServers(context.Background(), controlplane.ServerSpec{
+		Name: "leftover-image", ServerType: "cx23", Location: "fsn1", Labels: e.Plane().Labels(robotcluster.RoleImageServer), NetworkIDs: []int64{network.ID},
+	})
+	require.NoError(t, err)
+
+	obs, err := e.Settle()
+
+	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
+	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server")
+	assert.NotContains(t, slices.Collect(maps.Keys(e.Cloud.Servers)), leftover[0].ID, "the image server that carries no pin")
+}
+
 func TestDedicatedWorker_AReadTheOperatorLostIsReadAgainAndTheWorkerWritten(t *testing.T) {
 	t.Parallel()
 	e := newDedicated(t)

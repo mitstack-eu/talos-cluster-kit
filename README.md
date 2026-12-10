@@ -1156,7 +1156,9 @@ Hetzner lets a server on a network hold more private addresses than its own.
 These are alias addresses, and Hetzner routes each one to the server that
 holds it. The node report's outside probe asks each standby address for the
 mirror, under the name 10.0.0.2 its certificate carries, and records whether
-it answered. The plane starts a successor only once a report holds that
+it answered. A call to an address sends no server name, so the gateway answers
+any such call with the certificate for 10.0.0.2, whichever address it came in
+on. The plane starts a successor only once a report holds that
 record for the standby, since only then can a report show the successor
 serving. Once a report shows the successor serving at its standby, the plane
 takes 10.0.0.2 off the gateway and gives it to the successor as an alias

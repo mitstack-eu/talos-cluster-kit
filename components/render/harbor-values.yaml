@@ -136,7 +136,20 @@ registry:
   credentials:
     existingSecret: harbor-registry-credentials
 trivy:
-  enabled: false
+  enabled: true
+  podLabels:
+    mitstack.dev/app: harbor-trivy
+  image:
+    repository: docker.io/goharbor/trivy-adapter-photon
+    tag: v2.15.4@sha256:813ca81b4a4ea0f44f5fa81cca2645eeb58d4b1f6c66b428df9d506174bb71d9
+  replicas: 3
+  topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: topology.kubernetes.io/zone
+    nodeTaintsPolicy: Honor
+    whenUnsatisfiable: DoNotSchedule
+  # The scanner reaches its database hosts alone, so it asks no other host about a package.
+  offlineScan: true
 database:
   type: external
   external:

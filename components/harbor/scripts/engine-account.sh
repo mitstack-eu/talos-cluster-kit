@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Keeps OpenBao's Harbor engine on a robot account of its own: creates each listed project Harbor lacks, makes the
-# account for the listed projects unless OpenBao holds it and Harbor takes it, and deletes the engine's other accounts,
+# Keeps OpenBao's Harbor engine on a robot account of its own: creates each listed project Harbor lacks, has each
+# listed project scan each image pushed to it, makes the account for the listed projects unless OpenBao holds it and Harbor takes it, and deletes the engine's other accounts,
 # every one of them once no project is listed.
 # Usage: HARBOR_API=<Harbor's core URL> HARBOR_ADMIN_PASSWORD_FILE=<file> MITSTACK_HARBOR_PROJECTS=<JSON list of projects>
 #   MITSTACK_OPENBAO_ADDR=<URL> MITSTACK_OPENBAO_CA=<file> MITSTACK_OPENBAO_JWT_FILE=<file> MITSTACK_OPENBAO_ROLE=<role>
@@ -30,10 +30,12 @@ readonly prefix=mitstack-engine-
 password=$(<"$HARBOR_ADMIN_PASSWORD_FILE") || fail "the admin password cannot be read"
 [[ $password =~ ^[A-Za-z0-9]+$ ]] || fail "the admin password holds a character a curl config line cannot carry"
 
-# harbor <method> <path> [body] calls Harbor's API as its admin, whose password reaches curl on its standard input.
+# harbor <method> <path> [body] [header] calls Harbor's API as its admin, whose password reaches curl on its standard
+# input.
 harbor() {
   local args=(-sSf --config - -X "$1" -H 'Content-Type: application/json')
   [ -z "${3:-}" ] || args+=(--data "$3")
+  [ -z "${4:-}" ] || args+=(-H "$4")
   printf 'user = "admin:%s"\n' "$password" | curl "${args[@]}" "$HARBOR_API/api/v2.0$2" || fail "Harbor refused $1 $2"
 }
 
@@ -79,12 +81,26 @@ project_exists() {
   esac
 }
 
-create_missing_projects() {
+# scan_on_push has Harbor scan each image pushed to the project, unless it does already. Harbor reads a project's
+# name as its id unless the header says it is a name, and keeps each metadata key the update leaves out.
+scan_on_push() {
+  local by_name='X-Is-Resource-Name: true' scanning
+  scanning=$(harbor GET "/projects/$1" "" "$by_name" | jq -r '.metadata.auto_scan // "false"') ||
+    fail "reading whether the project $1 scans on push failed"
+  [ "$scanning" != true ] || return 0
+  harbor PUT "/projects/$1" '{"metadata":{"auto_scan":"true"}}' "$by_name" >/dev/null
+  say "the project $1 scans each image pushed to it"
+}
+
+keep_listed_projects() {
   local project
   for project in $(jq -r 'unique | .[]' <<<"$MITSTACK_HARBOR_PROJECTS"); do
-    ! project_exists "$project" || continue
-    harbor POST /projects "$(jq -cn --arg project "$project" '{project_name: $project, metadata: {public: "false"}}')" >/dev/null
-    say "created the private project $project"
+    if project_exists "$project"; then
+      scan_on_push "$project"
+      continue
+    fi
+    harbor POST /projects "$(jq -cn --arg project "$project" '{project_name: $project, metadata: {public: "false", auto_scan: "true"}}')" >/dev/null
+    say "created the private project $project, which scans each image pushed to it"
   done
 }
 
@@ -156,7 +172,7 @@ main() {
   # The account's name follows the listed projects, so a changed list makes a new account.
   name=$prefix$(jq -cj unique <<<"$MITSTACK_HARBOR_PROJECTS" | sha256sum | cut -c1-12)
   log_in
-  create_missing_projects
+  keep_listed_projects
   robots=$(list_robots)
   held=$(held_account)
   if [ "$held" = "robot\$$name" ] && jq -e --arg held "$held" 'any(.[]; .name == $held)' <<<"$robots" >/dev/null; then

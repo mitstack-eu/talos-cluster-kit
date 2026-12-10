@@ -71,10 +71,8 @@ type Worker struct {
 	Rules   []robot.Rule
 }
 
-// WorkerInstall is what a read or a write of the worker is handed: Robot, the Cloud the image server runs in, the
-// cluster's network, and the public IPv4 address its rescue session leaves from, the one address the firewall admits
-// SSH from. A write also names the image server that stands, the port it serves on, its TLS key's pin, and the card the
-// read found, which the write's own read must find again.
+// WorkerInstall is what a read or a write of the worker is handed, From being the one address the firewall admits SSH
+// from and MAC the card the read found, which the write's own read must find again.
 type WorkerInstall struct {
 	Robot       *robot.Client
 	Cloud       robot.Cloud
@@ -280,9 +278,8 @@ func (c convergence) workerRefusal(ctx context.Context) error {
 	return nil
 }
 
-// workerStep is the install's next step once the control plane has none: read the server's hardware, couple the
-// vSwitch's subnet to the network, commit the Job that orders the image server, and write the worker from the image
-// server once it stands; a read or a write this process lost starts again, as each leaves the server booting its disk.
+// workerStep is the install's next step once the control plane has none, starting again a read or a write this process
+// lost, since each leaves the server booting its disk.
 func (c convergence) workerStep(ctx context.Context, network controlplane.Network) (controlplane.Step, bool, error) {
 	server := c.req.params.robotServer
 	progress := workerProgress(network)
@@ -301,7 +298,18 @@ func (c convergence) workerStep(ctx context.Context, network controlplane.Networ
 		}}, true, nil
 	}
 	standing, pin, stands := c.imageServer()
+	unpinned := slices.IndexFunc(c.state.Servers[RoleImageServer], func(s controlplane.Server) bool {
+		_, pinned := workerimage.PinOf(s.Labels)
+		return !pinned
+	})
 	switch {
+	case unpinned >= 0:
+		// The Job orders no image server while one of the role stands, and a server without a pin serves no key the
+		// write can trust.
+		leftover := c.state.Servers[RoleImageServer][unpinned]
+		return controlplane.Step{What: fmt.Sprintf("delete image server %d, which carries no pin", leftover.ID), Run: func(ctx context.Context) error {
+			return c.plane.API.DeleteServer(ctx, leftover.ID)
+		}}, true, nil
 	case stands:
 		return controlplane.Step{What: fmt.Sprintf("write the worker onto dedicated server %d from image server %d", server, standing.ID), Run: func(ctx context.Context) error {
 			return c.startWorkerWrite(ctx, network, standing, box, pin)
@@ -370,8 +378,7 @@ func workerKey(network controlplane.Network, server int64) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// imageServerJobStep commits the Job that orders the read's image server once main holds the sealed token it orders
-// with, taking out any other read's, and once it ran without an image server standing, records the read anew.
+// imageServerJobStep commits the read's image-server Job only once main holds the sealed token the Job orders with.
 func (c convergence) imageServerJobStep(ctx context.Context, network controlplane.Network, box workerimage.Box) (controlplane.Step, bool, error) {
 	key := workerKey(network, c.req.params.robotServer)
 	path, name := workerimage.DedicatedPath(key), workerimage.DedicatedJobName(key)

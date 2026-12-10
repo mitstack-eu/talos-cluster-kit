@@ -174,11 +174,16 @@ func output(ctx context.Context, dir, name string, args ...string) (string, erro
 
 // stateDir holds the run's worktree, its cluster keys and its kubeconfig, readable by the user alone.
 func stateDir(label runLabel) string {
+	return filepath.Join(cacheBase(), "scratch-cluster", string(label))
+}
+
+// cacheBase is the user's cache directory, where every directory the run keeps on the workstation lies.
+func cacheBase() string {
 	base, err := os.UserCacheDir()
 	if err != nil {
-		base = os.TempDir()
+		return os.TempDir()
 	}
-	return filepath.Join(base, "scratch-cluster", string(label))
+	return base
 }
 
 // memoryDir holds the Scaleway signing config in memory; the cluster's keys stay in stateDir, which only the user can

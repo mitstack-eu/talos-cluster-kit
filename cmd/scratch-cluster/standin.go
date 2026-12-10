@@ -40,6 +40,10 @@ const (
 	// certificateStepLimit bounds one step's wait on Let's Encrypt, which answers in seconds, so a step that stalls, or
 	// that the library retries on a rate limit, stops the stand-in naming it while the run still reads its log.
 	certificateStepLimit = 3 * time.Minute
+	// certificateName and certificateKeyName are the stand-in's certificate and key in its state directory, which the
+	// workstation's cache keeps under the same names.
+	certificateName    = "certificate.pem"
+	certificateKeyName = "key.pem"
 )
 
 // certificateAuthority is the ACME directory the stand-in orders its certificate from, and how long one call may take.
@@ -357,7 +361,7 @@ func serveStandIn(ctx context.Context, args []string, stderr io.Writer) int {
 // HTTP challenge through challenges, and keeps it, since Let's Encrypt issues few for one address a week.
 func keptCertificate(ctx context.Context, ca certificateAuthority, address netip.Addr, dir string, challenges *sync.Map,
 	logf func(string, ...any)) (tls.Certificate, error) {
-	certFile, keyFile := filepath.Join(dir, "certificate.pem"), filepath.Join(dir, "key.pem")
+	certFile, keyFile := filepath.Join(dir, certificateName), filepath.Join(dir, certificateKeyName)
 	if kept, err := os.ReadFile(certFile); err == nil && certificateLasts(kept, time.Now()) {
 		return tls.LoadX509KeyPair(certFile, keyFile)
 	}

@@ -167,7 +167,7 @@ main() {
     fi
     say "Harbor refused the account $held OpenBao's engine holds, so this Job replaces it"
   fi
-  # An account of this name that OpenBao does not hold is left from a run that ended before writing it.
+  # An account of this name here is one Harbor refused, or one left by a run that ended before writing it.
   for id in $(jq -r --arg name "robot\$$name" '.[] | select(.name == $name) | .id' <<<"$robots"); do
     harbor DELETE "/robots/$id" >/dev/null
   done

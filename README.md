@@ -107,13 +107,15 @@ to 65535.
 
 The ports also decide when a gateway is replaced. Each gateway is built from a
 gateway list, the images it mirrors and the manifests it serves to the nodes,
-which the kit release pins. `gateway.List.Mark` gives the gateway's
+which the kit release pins. Those images include the tools image each kit
+release publishes under its own tag, so an upgrade onto any new kit release
+replaces each gateway. `gateway.List.Mark` gives the gateway's
 `mitstack.dev/gateway-list` label from that list and the ports. With no port
-beyond 443 the label is the list's digest, the label every gateway already
-carries, so a block that leaves the field unset keeps its gateways. A change of
-the ports beyond 443 changes the label. The block's next upgrade brings a running
-cluster to the kit release the block pins, and it replaces each gateway with one
-that forwards the new ports.
+beyond 443 the label is the list's digest alone, so a block that leaves
+`GatewayEgressPorts` unset adds nothing to it. A change of the ports beyond
+443 changes the label. The block's next upgrade brings a running cluster to
+the kit release the block pins, and it replaces each gateway with one that
+forwards the new ports.
 
 A Cloud cluster renders once with an empty `Node`, because every node boots
 from one snapshot and takes its name from Hetzner's metadata service. A
@@ -1179,19 +1181,19 @@ its alias. The next succession builds at the other standby and takes 10.0.0.2
 off the gateway's aliases instead of detaching it from the network.
 
 A cluster's first upgrade onto a release with standby addresses still
-replaces its gateway the way the next paragraphs describe, since its node
+replaces its gateway the way the next paragraph describes, since its node
 report names no standby until the gateways serve that release. A failed
 gateway is replaced that way too, since it serves nothing to build beside.
 
 Otherwise a replacement cuts the cluster off until the successor serves. The
-plane asks the redundancy guard for no
-redundancy, `redundant.NoRedundancy`, which lets it delete the only gateway
-without waiting on another to serve. The deletion's event says an outage
-begins and names how long it lasts at most. The nodes pull no image and reach
-nothing outside the network until the successor serves, within its deadline,
-`gateway.Deadline`, of 77 minutes from the successor's creation. A plane in three locations
-asks the guard to keep every gateway but the one removed serving, so it never
-deletes the last gateway that serves.
+plane asks the redundancy guard for no redundancy, `redundant.NoRedundancy`,
+which lets it delete the only gateway without waiting on another to serve.
+The deletion's event says an outage begins and names how long it lasts at
+most. The nodes pull no image and reach nothing outside the network until the
+successor serves, within its deadline, `gateway.Deadline`, of 77 minutes from
+the successor's creation. A plane in three locations asks the guard to keep
+every gateway but the one removed serving, so it never deletes the last
+gateway that serves.
 
 Before it deletes the only gateway, a plane in one location checks that it
 could build the successor. It refuses with class `gateway-images-unread`

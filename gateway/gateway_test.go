@@ -201,9 +201,8 @@ func TestRender_RefusesInputsItCannotServe(t *testing.T) {
 	}
 }
 
-func standbyInputs(t *testing.T) gateway.Inputs {
-	in := inputs(t)
-	in.Standby = netip.MustParseAddr("10.0.0.240")
+func standbyInputs(t *testing.T) (in gateway.Inputs) {
+	in, in.Standby = inputs(t), netip.MustParseAddr("10.0.0.240")
 	return in
 }
 
@@ -228,6 +227,7 @@ func enabledUnits(t *testing.T, in gateway.Inputs) (units []any) {
 
 func TestRender_AGatewayAtAStandbyAddressServesTheMirrorAtTheRoutedAddressAndTheStandbyAlike(t *testing.T) {
 	assert.Contains(t, writtenFileOf(t, standbyInputs(t), "/etc/mitstack-gateway/Caddyfile"), "bind 10.0.0.2 10.0.0.240\n", "the TLS server's addresses")
+	assert.Contains(t, writtenFileOf(t, standbyInputs(t), "/etc/mitstack-gateway/Caddyfile"), "  default_sni 10.0.0.2\n", "a call dialled at the standby names no server, so Caddy would seek a certificate for the standby")
 	assert.Contains(t, writtenFileOf(t, standbyInputs(t), "/etc/nftables.conf"), "ip daddr { 10.0.0.2, 10.0.0.240 } tcp dport 443 accept", "the mirror's rule")
 }
 

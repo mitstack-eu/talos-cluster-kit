@@ -85,12 +85,14 @@ func readCalls(t *testing.T, calls string) string {
 }
 
 func TestCertificateCacheDir_LiesOutsideEveryLabelsStateSoATeardownKeepsIt(t *testing.T) {
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	userCache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", userCache)
 
 	dir := certificateCacheDir("203.0.113.7")
 
 	assert.Equal(t, "203.0.113.7", filepath.Base(dir), "one directory per address")
-	runs := filepath.Dir(stateDir(runLabel("mit7387-worker")))
+	assert.True(t, strings.HasPrefix(dir, userCache+string(filepath.Separator)), "%s lies under the user's cache %s", dir, userCache)
+	runs := filepath.Dir(stateDir(runLabel("worker")))
 	assert.False(t, strings.HasPrefix(dir, runs+string(filepath.Separator)), "%s lies under the runs' states in %s", dir, runs)
 }
 

@@ -85,8 +85,8 @@ func harborScanner(chart string) (string, []string, error) {
 	return strings.Join(docs, "---\n"), hosts, nil
 }
 
-// readsScannerSecret says whether n holds a reference to the scanner's Secret, by a secretKeyRef or secretRef naming it
-// or a volume's secretName.
+// readsScannerSecret says whether n holds a reference to the scanner's Secret: a secretKeyRef, secretRef or projected
+// volume's secret naming it, or a volume's secretName.
 func readsScannerSecret(n *yaml.Node) bool {
 	if n.Kind == yaml.MappingNode {
 		for i := 0; i+1 < len(n.Content); i += 2 {
@@ -95,7 +95,7 @@ func readsScannerSecret(n *yaml.Node) bool {
 				return true
 			}
 			name := mappingValue(value, "name")
-			if (key == "secretKeyRef" || key == "secretRef") && name != nil && name.Value == harborScannerName {
+			if slices.Contains([]string{"secretKeyRef", "secretRef", "secret"}, key) && name != nil && name.Value == harborScannerName {
 				return true
 			}
 		}
@@ -137,7 +137,11 @@ func withSettingsInline(doc string, settings map[string]string) (string, map[str
 	}
 	env := map[string]string{}
 	for _, item := range vars.Content {
-		name := mappingValue(item, "name").Value
+		named := mappingValue(item, "name")
+		if named == nil {
+			return "", nil, fmt.Errorf("the scanner's StatefulSet %s sets an environment variable with no name", harborScannerName)
+		}
+		name := named.Value
 		if err := setInline(item, settings); err != nil {
 			return "", nil, fmt.Errorf("the scanner's setting %s: %w", name, err)
 		}

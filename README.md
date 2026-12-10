@@ -4518,8 +4518,10 @@ other groups'.
      this part, and "Harbor" means the whole install.
    - The job service runs Harbor's background tasks.
    - The scanner is Trivy, the vulnerability scanner Harbor ships. It runs
-     under the StatefulSet `harbor-trivy`, and Harbor's core service registers
-     it as Harbor's default scanner at each start.
+     under the StatefulSet `harbor-trivy`, the Kubernetes object that keeps a
+     set number of pods running, each with its own name and its own scratch
+     space. Harbor's core service registers it as Harbor's default scanner at
+     each start.
 
    The copies spread over the locations, the Hetzner sites in
    `controlplane.Locations` that the cluster's nodes run in. Each part's
@@ -4543,12 +4545,13 @@ other groups'.
    plain values in the scanner's environment.
 5. The scanner downloads its vulnerability databases from the registries the
    chart names in its settings `SCANNER_TRIVY_DB_REPOSITORY` and
-   `SCANNER_TRIVY_JAVA_DB_REPOSITORY`. The Cilium policy
-   `mitstack-harbor-flows` lets it reach each of those registries on port 443,
-   and `pkg-containers.githubusercontent.com`, the host `ghcr.io` sends a
-   layer's download to. It reaches no other host, so it scans offline: it
-   checks an image against the databases it holds and asks no outside service
-   about a package.
+   `SCANNER_TRIVY_JAVA_DB_REPOSITORY`. Cilium, the cluster's network layer,
+   lets a pod reach only what a Cilium policy allows it. The policy
+   `mitstack-harbor-flows` lets the scanner reach each of those registries on
+   port 443, and `pkg-containers.githubusercontent.com`, the host `ghcr.io`
+   sends a layer's download to. It reaches no other host, so it scans offline:
+   it checks an image against the databases it holds and asks no outside
+   service about a package.
 6. Its image layers sit in the bucket under the prefix
    `harbor/<subscription>/`, where `<subscription>` is the cluster's
    subscription id, the plane's field `Plane.Subscription` that the block
@@ -4835,7 +4838,7 @@ The pieces in the cluster, and what keeps each:
 | The engine binary | The tools image, the kit's image that carries the programs its Jobs run, builds it from the source commit `tools/harbor-engine.env` pins, and the build fails unless its sha256 is the one pinned beside it. Each OpenBao member copies it from the tools image into its plugin directory `/openbao/plugins` before it starts, through the init container `harbor-engine`. |
 | The engine's registration and mount | The OpenBao setup Job, which writes OpenBao's policies and roles every hour, registers the engine in OpenBao's catalog by the pinned hash and version and mounts it at `harbor/`. A mount running another version, or one made with no version, is moved to the pinned one. The earlier version's catalog entry is deleted, but a mount made with no version keeps its unversioned catalog entry, since the Job did not register it. |
 | GitHub's login | The setup Job enables OpenBao's `jwt` login, trusting GitHub's issuer, and writes for each listed repository the login role `github-<id>`, the policy `harbor-push-<id>` that reads only `harbor/creds/github-<id>`, and the engine role `github-<id>`. It deletes the three for a repository no longer listed. |
-| The engine's own Harbor account, which the engine makes each run's robot account with | The engine account CronJob, `mitstack-harbor-engine-account` in namespace `harbor`, which runs at half past each hour. Its run creates each listed project Harbor lacks, as a private project. It has each listed project scan each image pushed to it, through the project setting `auto_scan`, and sets that setting on a listed project an earlier run created without it. It then makes the robot account `mitstack-engine-<hash>`, named by a hash of the listed projects, and writes it to OpenBao's `harbor/config`, unless OpenBao already holds that account and Harbor still takes it. The run asks the engine to check the account it holds against Harbor, and replaces an account Harbor refuses. The engine gives the same refusal when it cannot reach Harbor, so a run then replaces the account each hour and ends red until Harbor is reachable again. The account may list Harbor's robots, and create and delete robots only in the listed projects. Each run deletes the engine's other accounts. With an empty list, the run deletes all of the engine's accounts and never calls OpenBao. |
+| The engine's own Harbor account, which the engine makes each run's robot account with | The engine account CronJob, `mitstack-harbor-engine-account` in namespace `harbor`, which runs at half past each hour. Its run creates each listed project Harbor lacks, as a private project. The listed projects are the Harbor projects the field `Pushers` names, as [How a listed repository pushes to Harbor](#how-a-listed-repository-pushes-to-harbor) sets out. The run has Harbor scan each image pushed to a listed project, through Harbor's project setting `auto_scan`, and turns that setting on for a listed project an earlier run created without it. It then makes the robot account `mitstack-engine-<hash>`, named by a hash of the listed projects, and writes it to OpenBao's `harbor/config`, unless OpenBao already holds that account and Harbor still takes it. The run asks the engine to check the account it holds against Harbor, and replaces an account Harbor refuses. The engine gives the same refusal when it cannot reach Harbor, so a run then replaces the account each hour and ends red until Harbor is reachable again. The account may list Harbor's robots, and create and delete robots only in the listed projects. Each run deletes the engine's other accounts. With an empty list, the run deletes all of the engine's accounts and never calls OpenBao. |
 
 The engine account CronJob logs in to OpenBao through the Kubernetes role
 `harbor-engine-account`, whose policy reads and writes `harbor/config` alone.

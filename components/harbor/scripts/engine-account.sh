@@ -81,8 +81,8 @@ project_exists() {
   esac
 }
 
-# scan_on_push has Harbor scan each image pushed to the project, unless it does already. Harbor reads a project's
-# name as its id unless the header says it is a name, and keeps each metadata key the update leaves out.
+# scan_on_push has Harbor scan each image pushed to the project, naming it by the header without which Harbor reads a
+# name as an id; Harbor keeps each metadata key the update leaves out.
 scan_on_push() {
   local by_name='X-Is-Resource-Name: true' scanning
   scanning=$(harbor GET "/projects/$1" "" "$by_name" | jq -r '.metadata.auto_scan // "false"') ||

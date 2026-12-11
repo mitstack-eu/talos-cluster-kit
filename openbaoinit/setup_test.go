@@ -307,7 +307,7 @@ func TestSetup_DeletesNoSecretOfAnAppThatIsLiveOrMissingForAMomentOrWhoseRemoval
 		{"a live app", func(*fakes) {}, namespaceList("app-shop", "kube-system"), ""},
 		{"an app whose namespace is missing while the repository declares it, as during a rebuild", func(*fakes) {}, "", ""},
 		{"an app the repository dropped whose namespace still stands", removedAWeekAgo, namespaceList("app-shop", "kube-system"), ""},
-		{"an app the repository dropped within the day", func(f *fakes) { f.removeApp("app-shop", 23*time.Hour) }, "", ""},
+		{"an app dropped a week ago, declared again and dropped within the day", func(f *fakes) { removedAWeekAgo(f); f.declareApp("app-shop"); f.removeApp("app-shop", 23*time.Hour) }, "", ""},
 		{"an app dropped and declared again", func(f *fakes) { removedAWeekAgo(f); f.declareApp("app-shop") }, "", ""},
 		{"an app whose file moved to another folder", func(f *fakes) {
 			f.commitAged(aWeek, "mv "+declaringFile("app-shop")+" app-shop-namespace.json", "commit -m Move")

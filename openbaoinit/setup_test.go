@@ -280,10 +280,7 @@ func TestSetup_ARemovedAppHoldingASecretBelowASecretKeepsItsOwnAndFailsTheRunOnc
 func TestSetup_DeletesNoSecretOfAnAppThatIsLiveOrMissingForAMomentOrWhoseRemovalItCannotProve(t *testing.T) {
 	_, recipient := testutil.Recipient(t)
 	removedAWeekAgo := func(f *fakes) { f.removeApp("app-shop", aWeek) }
-	unlisted := func(f *fakes) {
-		removedAWeekAgo(f)
-		f.refuse, f.status = "LIST "+appSecrets, http.StatusInternalServerError
-	}
+	unlisted := func(f *fakes) { removedAWeekAgo(f); f.refuse, f.status = "LIST "+appSecrets, 500 }
 	// The fake kubectl has the repository declare the app again after the Job cloned it.
 	returning := `(cd "$(mktemp -d)" && git clone "$FAKE_REPO" . && git -c user.name=o -c user.email=o@example.com revert --no-edit HEAD && git push) > /dev/null 2>&1
 ` + namespaceList("kube-system")

@@ -9332,10 +9332,22 @@ Each control-plane node and the server that builds the cluster's image take
 location.
 
 The cluster's own repository is made private, in the GitHub organisation
-`GITHUB_SCRATCH_OWNER` names. Two components are off unless you switch them
-on: Harbor with `-harbor`, and the cluster autoscaler with `-autoscaler`. With
-`-autoscaler` the worker pool keeps one worker and may grow to two, which
-leaves the autoscaler room to order one server.
+`GITHUB_SCRATCH_OWNER` names. Three components are off unless you switch them
+on:
+
+- Harbor, with `-harbor`.
+- The cluster autoscaler, with `-autoscaler`. The worker pool may then grow by
+  one worker, which leaves the autoscaler room to order one server.
+- The runner services, which run GitHub Actions jobs on the cluster, with
+  `-runner-image` and `-docker-image` together. The first names a runner image
+  a release of the kit published. The second names the image a job's Docker
+  daemon runs in. Name each by its digest, as `<image>@sha256:<digest>`; the
+  run refuses an image named by its tag alone. The kit in a commit that is no
+  release names no runner image that exists, so the run cannot choose one
+  itself. Each job's pod runs in its own user namespace, as it does in a pool
+  whose jobs are isolated. The pool then keeps a second worker, since on a lone
+  cpx32 worker the scheduler found too little room for a job pod beside the
+  cluster's own services.
 
 The kit refuses to run the autoscaler while the Hetzner project holds any
 server the cluster does not own, since the autoscaler's token could delete it,
@@ -9347,7 +9359,7 @@ prints the kit's refusal, which opens `refused:project-shared` and lists each
 of those servers, and exits with status 1, so the run is no pass. Tear it down
 as any other.
 
-A change to a component neither flag switches on is judged by Argo CD, the
+A change to a component no flag switches on is judged by Argo CD, the
 tool that applies the cluster's repository to the cluster, as described below.
 Such a change still reaches the cluster, because the cluster is built from the
 commit you name, with every component that commit carries.
@@ -9529,8 +9541,32 @@ The run waits up to 90 minutes for the kit to report the cluster built. When
 it does not, the run still runs the checks, so their output shows which
 component held the build, and then fails.
 
-Without `-harbor`, the components the run switches on ship no check of their
-own, so Argo CD judges them. The run says so, prints each Application with its
+With `-runner-image` and `-docker-image`, the run starts three job pods one
+after another, each as a Job made from the pod template of the cluster's own
+runner scale set. It first deletes the check Jobs an earlier run under the
+same label left, since their waiting pods would take the room of the new ones.
+The run changes one thing in that template: the runner
+container runs `docker info` in place of the GitHub runner. The stand-in
+refuses the lease of the GitHub token, so GitHub never hears of the scale set
+and sends it no job. A pod's server pulls the images the first time a pod
+lands on it, so a later pod on the same server finds them there.
+
+For each pod the run prints how long each step before the runner took and its
+CPU limit. For the Docker daemon it prints how often Kubernetes asks whether
+it is ready, and the time from the daemon's start to the runner's. The runner
+starts only once the daemon has answered, so that time shows the daemon
+becoming ready. Kubernetes records these times in whole seconds. The run fails
+when no server takes a pod, when a step never ends or fails, when the daemon
+never starts or never becomes ready, when the runner never starts, or when
+`docker info` gets no answer from the daemon. Each failure names its container:
+`dind never started`, `dind never became ready, so the runner never ran`,
+`runner never started`, `<step> never ended` or `<container> exited <code>`.
+For such a pod it prints the scheduler's answer, why each waiting container
+waits, and the pod's events, so the output alone names what held it. How GitHub hands a
+job to a runner stays unproven by a scratch run.
+
+Without `-harbor`, the other components the run switches on ship no check of
+their own, so Argo CD judges them. The run says so, prints each Application with its
 sync and health status, and fails unless Argo CD lists at least one and reads
 every one Synced and Healthy.
 

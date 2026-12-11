@@ -27,6 +27,7 @@ import (
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/callhold"
 	"github.com/mitstack-eu/block-kit/helpers/events"
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/siderolabs/talos/pkg/machinery/config/generate/secrets"
@@ -83,6 +84,9 @@ func scratchConfig(in inputs, toolsImage string) robotcluster.Config {
 			return &robotcluster.HarborRequest{Host: "harbor." + string(in.label) + ".scratch.invalid", Requirement: harborRequirement}, nil
 		}
 	}
+	if in.runnerImage != "" {
+		cfg.Runners = func(contract.Desired) (*components.RunnerInputs, error) { return runnerServices(in), nil }
+	}
 	return cfg
 }
 
@@ -119,8 +123,7 @@ func scratchRequest(in inputs, recipient []byte, own map[string]string) contract
 		Identity: contract.Identity{SubscriptionID: in.label.subscription(), BlockID: scratchBlock},
 		Params: map[string]string{
 			"appName": string(in.label), "controlPlaneSize": strconv.Itoa(controlPlaneSize), "serverType": controlPlaneServerTypes,
-			"cloudPoolServerTypes": poolServerType, "cloudPoolLocations": poolLocation,
-			"cloudPoolMin": "1", "cloudPoolMax": "1", "cloudPoolIdleMinutes": "15",
+			"cloudPoolServerTypes": poolServerType, "cloudPoolLocations": poolLocation, "cloudPoolIdleMinutes": "15",
 			robotcluster.ParamHostsPlatform: "true", robotcluster.ParamRecipient: string(recipient),
 		},
 		Secrets: map[string]map[string]string{
@@ -134,9 +137,15 @@ func scratchRequest(in inputs, recipient []byte, own map[string]string) contract
 		d.Bindings = map[string]map[string]string{harborRequirement: {
 			"bucket": in.label.harborBucket(), "bucketRegion": scalewayRegion, "bucketEndpoint": scalewayEndpoint}}
 	}
+	workers := 1
+	if in.runnerImage != "" {
+		// On a lone cpx32 worker the scheduler found too little room for a job pod beside the cluster's own services.
+		workers = 2
+	}
+	d.Params["cloudPoolMin"], d.Params["cloudPoolMax"] = strconv.Itoa(workers), strconv.Itoa(workers)
 	if in.autoscaler {
 		// A pool whose maximum equals its minimum gives the autoscaler no server to order for a waiting pod.
-		d.Params["cloudPoolMax"] = "2"
+		d.Params["cloudPoolMax"] = strconv.Itoa(workers + 1)
 	}
 	return d
 }
@@ -230,6 +239,9 @@ func buildCluster(ctx context.Context, in inputs) error {
 	}
 	defer access.close()
 	unfinished = errors.Join(unfinished, refuseMentions(ctx, access))
+	if in.runnerImage != "" {
+		unfinished = errors.Join(unfinished, checkRunners(ctx, in, access))
+	}
 	if in.harbor {
 		return errors.Join(unfinished, checkHarbor(ctx, in, access))
 	}

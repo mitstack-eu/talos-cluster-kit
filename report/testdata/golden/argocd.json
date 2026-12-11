@@ -51,6 +51,23 @@
           "name": "shop-runtime",
           "sync": "Synced",
           "health": null
+        },
+        {
+          "group": "batch",
+          "kind": "CronJob",
+          "namespace": "kube-system",
+          "name": "failed-last-time",
+          "sync": "Synced",
+          "health": "Healthy",
+          "message": "The last scheduled run did not succeed"
+        },
+        {
+          "group": "batch",
+          "kind": "CronJob",
+          "namespace": "kube-system",
+          "name": "succeeded-last-time",
+          "sync": "Synced",
+          "health": "Healthy"
         }
       ]
     },

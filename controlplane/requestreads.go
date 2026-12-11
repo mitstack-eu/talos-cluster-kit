@@ -238,6 +238,11 @@ func (w *readOncePerRequest) AddVSwitchSubnet(ctx context.Context, networkID, vs
 	return w.api.AddVSwitchSubnet(ctx, networkID, vswitchID, ipRange)
 }
 
+func (w *readOncePerRequest) DeleteSubnet(ctx context.Context, networkID int64, ipRange string) error {
+	defer w.writing(ctx)()
+	return w.api.DeleteSubnet(ctx, networkID, ipRange)
+}
+
 func (w *readOncePerRequest) DeleteNetwork(ctx context.Context, id int64) error {
 	defer w.writing(ctx)()
 	return w.api.DeleteNetwork(ctx, id)
@@ -289,6 +294,11 @@ func (w *readOncePerRequest) AddLoadBalancerTarget(ctx context.Context, id int64
 func (w *readOncePerRequest) AddLoadBalancerIPTarget(ctx context.Context, id int64, ip string) error {
 	defer w.writing(ctx)()
 	return w.api.AddLoadBalancerIPTarget(ctx, id, ip)
+}
+
+func (w *readOncePerRequest) RemoveLoadBalancerIPTarget(ctx context.Context, id int64, ip string) error {
+	defer w.writing(ctx)()
+	return w.api.RemoveLoadBalancerIPTarget(ctx, id, ip)
 }
 
 func (w *readOncePerRequest) RemoveLoadBalancerTarget(ctx context.Context, id int64, labelSelector string) error {

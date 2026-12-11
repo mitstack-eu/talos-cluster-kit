@@ -191,16 +191,33 @@ func TestSetup_AfterTheFirstInitTheJobLogsInAsItsServiceAccountAndWritesTheDecla
 		"POST sys/policies/acl/app-secrets-writer",
 		"POST sys/policies/acl/" + components.OpenBaoSnapshotRole,
 		"POST sys/policies/acl/" + openbaoinit.SetupRole,
+		"POST sys/policies/acl/" + openbaoinit.KnownValueRole,
 		"POST auth/kubernetes/role/app-secrets-reader",
 		"POST auth/kubernetes/role/app-secrets-writer",
 		"POST auth/kubernetes/role/" + components.OpenBaoSnapshotRole,
 		"POST auth/kubernetes/role/" + openbaoinit.SetupRole,
+		"POST auth/kubernetes/role/" + openbaoinit.KnownValueRole,
+		"GET kv/metadata/" + openbaoinit.KnownValuePath,
+		"POST kv/data/" + openbaoinit.KnownValuePath,
 		"LIST kv/metadata/apps/",
-	}, held(calls, "setup"), "the setup Job read the accessor, wrote every declared policy and role, then asked which apps hold secrets")
+	}, held(calls, "setup"), "the setup Job read the accessor, wrote every declared policy and role and the known value, then asked which apps hold secrets")
 	f.assertHolds(t, policies, roles)
 	for _, secret := range []string{fakeSetupJWT, fakeSetupToken, fakeRootToken} {
 		assert.NotContains(t, out, secret, "the setup Job or a fake logged a token")
 	}
+}
+
+func TestSetup_WritesTheKnownValueOnceAndAnHourLaterWritesNoSecondVersionOfIt(t *testing.T) {
+	_, recipient := testutil.Recipient(t)
+	f := setUpWith(t, recipient, nil)
+
+	out, err := f.runSetup(t, recipient)
+
+	require.NoError(t, err, out)
+	writes := slices.DeleteFunc(f.callsSoFar(), func(c call) bool { return !strings.HasPrefix(c.path, "/v1/kv/data/") })
+	require.Len(t, writes, 1, "the values two setup runs wrote")
+	assert.Equal(t, http.MethodPost+" /v1/kv/data/"+openbaoinit.KnownValuePath, writes[0].method+" "+writes[0].path)
+	assert.JSONEq(t, `{"data":{"value":"`+openbaoinit.KnownValue+`"},"options":{"cas":0}}`, writes[0].body, "a write that OpenBao refuses once a version exists")
 }
 
 const appSecrets, aWeek = "kv/metadata/apps/", 7 * 24 * time.Hour

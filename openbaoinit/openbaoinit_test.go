@@ -252,9 +252,9 @@ func (f *fakes) exists(path string) bool {
 	return found || !storedPath(path)
 }
 
-// storedPath is a path of the GitHub login, the Harbor engine or a secret's metadata, which the fake keeps in stored.
+// storedPath is a path of the GitHub login, the Harbor engine or a secret, which the fake keeps in stored.
 func storedPath(path string) bool {
-	return slices.ContainsFunc([]string{"auth/jwt/", "harbor/", "sys/plugins/catalog/", "kv/metadata/"}, func(prefix string) bool { return strings.HasPrefix(path, prefix) })
+	return slices.ContainsFunc([]string{"auth/jwt/", "harbor/", "sys/plugins/catalog/", "kv/"}, func(prefix string) bool { return strings.HasPrefix(path, prefix) })
 }
 
 // serves is whether a login or engine path is enabled, the engine also needing its running version in the catalog.
@@ -344,8 +344,11 @@ func (f *fakes) serveAuthorised(w http.ResponseWriter, c call, token *fakeToken)
 		delete(f.stored, path)
 		w.WriteHeader(http.StatusNoContent)
 	case storedPath(path) && c.method == http.MethodPost:
+		f.stored[strings.Replace(path, "kv/data/", "kv/metadata/", 1)] = "{}" // a secret's first version brings its metadata
 		f.stored[path] = c.body
 		w.WriteHeader(http.StatusNoContent)
+	case c.method == http.MethodGet && strings.HasPrefix(path, "kv/metadata/") && f.exists(path):
+		reply(w, http.StatusOK, `{"data":{}}`)
 	case c.method == http.MethodGet && path == "auth/token/lookup-self":
 		var expires any
 		if token.ttl > 0 {
@@ -606,17 +609,21 @@ func TestInit_CommitsTheKeysAsPGPMessagesBeforeAnyRequestCarriesTheRootTokenThen
 		"POST /v1/sys/policies/acl/app-secrets-writer " + string(writer),
 		"POST /v1/sys/policies/acl/" + components.OpenBaoSnapshotRole + ` {"policy":"path \"sys/storage/raft/snapshot\" {\n  capabilities = [\"read\"]\n}\n"}`,
 		"POST /v1/sys/policies/acl/" + openbaoinit.SetupRole + " " + setupPolicyBody,
+		"POST /v1/sys/policies/acl/" + openbaoinit.KnownValueRole + ` {"policy":"path \"kv/data/` + openbaoinit.KnownValuePath + `\" {\n  capabilities = [\"read\"]\n}\n"}`,
 		`POST /v1/auth/kubernetes/role/app-secrets-reader {"bound_service_account_names":["app-secrets-reader"],"bound_service_account_namespaces":["app-*"],"token_policies":["app-secrets-reader"],"token_ttl":"15m"}`,
 		`POST /v1/auth/kubernetes/role/app-secrets-writer {"bound_service_account_names":["app-secrets-writer"],"bound_service_account_namespaces":["app-*"],"token_policies":["app-secrets-writer"],"token_ttl":"5m"}`,
 		"POST /v1/auth/kubernetes/role/" + components.OpenBaoSnapshotRole + ` {"bound_service_account_names":["` + components.OpenBaoSnapshotJob +
 			`"],"bound_service_account_namespaces":["` + components.SnapshotNamespace + `"],"token_policies":["cluster-snapshot"],"token_ttl":"5m"}`,
 		"POST /v1/auth/kubernetes/role/" + openbaoinit.SetupRole + " " + setupRoleBody,
+		"POST /v1/auth/kubernetes/role/" + openbaoinit.KnownValueRole + ` {"bound_service_account_names":["mitstack-node-report"],"bound_service_account_namespaces":["mitstack-node"],` +
+			`"token_policies":["` + openbaoinit.KnownValueRole + `"],"token_ttl":"1m","token_type":"batch"}`,
 	}, setUp, "the init wrote every declared policy, then every declared role, with the root token at first init")
 }
 
 // setupPolicyBody grants the setup Job's token the writes of policies and roles, the read of the auth methods' list for
 // the accessor the app policies name, GitHub's login, the Harbor engine's catalog entry and mount, each pushing
-// repository's login and robot roles, the names and deletion of the apps' secrets, and nothing else.
+// repository's login and robot roles, the names and deletion of the apps' secrets, the known value's first write, and
+// nothing else.
 const setupPolicyBody = `{"policy":"path \"sys/policies/acl/*\" {\n  capabilities = [\"create\", \"update\", \"delete\"]\n}\n` +
 	`path \"auth/kubernetes/role/*\" {\n  capabilities = [\"create\", \"update\", \"delete\"]\n}\n` +
 	`path \"sys/auth\" {\n  capabilities = [\"read\"]\n}\n` +
@@ -631,7 +638,9 @@ const setupPolicyBody = `{"policy":"path \"sys/policies/acl/*\" {\n  capabilitie
 	`path \"harbor/roles/*\" {\n  capabilities = [\"create\", \"update\", \"delete\"]\n}\n` +
 	`path \"kv/metadata/apps/\" {\n  capabilities = [\"list\"]\n}\n` +
 	`path \"kv/metadata/apps/+/\" {\n  capabilities = [\"list\"]\n}\n` +
-	`path \"kv/metadata/apps/+/+\" {\n  capabilities = [\"delete\"]\n}\n"}`
+	`path \"kv/metadata/apps/+/+\" {\n  capabilities = [\"delete\"]\n}\n` +
+	`path \"kv/metadata/` + openbaoinit.KnownValuePath + `\" {\n  capabilities = [\"read\"]\n}\n` +
+	`path \"kv/data/` + openbaoinit.KnownValuePath + `\" {\n  capabilities = [\"create\"]\n}\n"}`
 
 // setupRoleBody binds the setup Job's service account in its namespace to the setup policy.
 const setupRoleBody = `{"bound_service_account_names":["mitstack-openbao-setup"],"bound_service_account_namespaces":["mitstack-node"],` +

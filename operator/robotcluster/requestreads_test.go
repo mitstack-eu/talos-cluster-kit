@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot/robottest"
 	"github.com/mitstack-eu/block-kit/contract"
+	"github.com/mitstack-eu/block-kit/helpers/events"
 	"github.com/mitstack-eu/block-kit/helpers/reqcache"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane/cloudtest"
@@ -273,4 +275,177 @@ func TestPool_AQuietPoolSendsHetznerNoWriteAndListsNoServerTypeInAnHourOfReports
 		assert.Zero(t, created, "the members the subscribe after report %d created", i)
 		assert.Zero(t, reads["AvailableServerTypes"], "the server-type listings of the subscribe after report %d", i)
 	}
+}
+
+const (
+	firstCheck = "chk_0123456789abcdef"
+	nextCheck  = "chk_fedcba9876543210"
+)
+
+// verdict is what the engine reads of one resource's validate: its state and, when unhealthy, the cause.
+type verdict struct {
+	State     contract.State
+	Unhealthy string
+}
+
+func verdictOf(obs contract.Observation) verdict {
+	v := verdict{State: obs.State}
+	if obs.Unhealthy != nil {
+		v.Unhealthy = obs.Unhealthy.Cause
+	}
+	return v
+}
+
+// requestOf is the context block-kit's handler gives one request of operation for resource, carrying checkID, which
+// only a health check's validate sets.
+func requestOf(e *robotclustertest.Env, operation, resource, checkID string) context.Context {
+	ctx := reqcache.With(context.Background())
+	if operation == robotcluster.OperationValidate {
+		ctx = contract.WithReadOnly(ctx)
+	}
+	return events.WithEnvelope(ctx, events.Envelope{
+		SubscriptionID: e.Desired().SubscriptionID, Resource: resource, CheckID: checkID, Operation: operation,
+	})
+}
+
+// validateOne sends one validate of the resource name, carrying checkID, and returns its verdict.
+func validateOne(t *testing.T, e *robotclustertest.Env, name, checkID string) verdict {
+	t.Helper()
+	d := e.Desired()
+	obs, err := e.Cluster.Observers()[name].ObserveResource(requestOf(e, robotcluster.OperationValidate, name, checkID),
+		contract.ResourceRef{Name: name, Type: name, Desired: d})
+	require.NoError(t, err, "the validate of %s", name)
+	return verdictOf(obs)
+}
+
+// checkEvery validates every resource the cluster observes in a request of its own, each carrying checkID as the
+// engine's health check sends them, and returns each verdict and the Cloud reads of the check.
+func checkEvery(t *testing.T, e *robotclustertest.Env, checkID string) (map[string]verdict, cloudtest.Reads) {
+	t.Helper()
+	before := e.Cloud.Reads()
+	verdicts := map[string]verdict{}
+	for _, name := range slices.Sorted(maps.Keys(e.Cluster.Observers())) {
+		verdicts[name] = validateOne(t, e, name, checkID)
+	}
+	return verdicts, e.Cloud.Reads().Since(before)
+}
+
+func settledOnDedicatedServer(t *testing.T) *robotclustertest.Env {
+	t.Helper()
+	e := onDedicatedServer(t)
+	obs, err := e.Settle()
+	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	return e
+}
+
+func TestValidate_AHealthCheckOfEveryResourceListsEachCloudKindOnceAndReadsTheVerdictsOfRequestsOfTheirOwn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		settled func(t *testing.T) *robotclustertest.Env
+	}{
+		{"a settled cluster beside a dedicated server", settledOnDedicatedServer},
+		{"a settled runner cluster", func(t *testing.T) *robotclustertest.Env { return settledRunners(t) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := tc.settled(t)
+			want, _ := checkEvery(t, e, "")
+
+			got, made := checkEvery(t, e, firstCheck)
+
+			assertEachKindListedOnce(t, "one health check of every resource", made)
+			assert.Equal(t, want, got, "each resource's verdict in the check, against its verdict with no check id")
+		})
+	}
+}
+
+func TestValidate_TheNextHealthCheckListsAfreshAndReadsALoadBalancerDeletedSinceTheLastCheckAbsent(t *testing.T) {
+	t.Parallel()
+	e := settledOnDedicatedServer(t)
+	ingress := robotcluster.Located(robotcluster.ResourceIngressLoadBalancer, controlplane.GatewayLocation)
+	first, _ := checkEvery(t, e, firstCheck)
+	require.Equal(t, contract.Present, first[ingress].State, "the ingress load balancer in the first check")
+	deleteIngressLoadBalancer(t, e)
+
+	got, made := checkEvery(t, e, nextCheck)
+
+	want, _ := checkEvery(t, e, "")
+	assertEachKindListedOnce(t, "the next health check", made)
+	assert.Equal(t, contract.Absent, got[ingress].State, "the ingress load balancer deleted outside mitstack between the checks")
+	assert.Equal(t, want, got, "each resource's verdict in the next check, against its verdict with no check id")
+}
+
+// deleteIngressLoadBalancer deletes the cluster's ingress load balancer outside mitstack.
+func deleteIngressLoadBalancer(t *testing.T, e *robotclustertest.Env) {
+	t.Helper()
+	p, err := e.Cluster.PlaneFor(e.Cloud, e.Desired())
+	require.NoError(t, err, "the cluster's plane")
+	st, err := p.Read(context.Background())
+	require.NoError(t, err, "the cluster's state")
+	lbs := st.LoadBalancers[controlplane.RoleIngress]
+	require.Len(t, lbs, 1, "the cluster's ingress load balancers")
+	require.NoError(t, e.Cloud.DeleteLoadBalancer(context.Background(), lbs[0].ID), "deleting the ingress load balancer")
+}
+
+func TestValidate_ADedicatedServerNodeThatReadsUnhealthyInAHealthCheckHidesNoOtherResourcesVerdict(t *testing.T) {
+	t.Parallel()
+	e := settledOnDedicatedServer(t)
+	recordInstallFailed(t, e)
+	want, _ := checkEvery(t, e, "")
+
+	got, made := checkEvery(t, e, firstCheck)
+
+	assertEachKindListedOnce(t, "one health check with an unhealthy dedicated server", made)
+	assert.Equal(t, contract.Present, got[robotcluster.ResourceDedicatedServer].State, "the dedicated server's state")
+	assert.NotEmpty(t, got[robotcluster.ResourceDedicatedServer].Unhealthy, "the dedicated server's health after its install failed")
+	assert.Equal(t, want, got, "each resource's verdict in the check, against its verdict with no check id")
+}
+
+// recordInstallFailed labels the cluster's network with the dedicated server's install failed, as the install records it.
+func recordInstallFailed(t *testing.T, e *robotclustertest.Env) {
+	t.Helper()
+	p, err := e.Cluster.PlaneFor(e.Cloud, e.Desired())
+	require.NoError(t, err, "the cluster's plane")
+	st, err := p.Read(context.Background())
+	require.NoError(t, err, "the cluster's state")
+	network, ok := st.Network()
+	require.True(t, ok, "the cluster's network")
+	labels := maps.Clone(network.Labels)
+	labels[robotcluster.KeyWorkerInstall] = robotcluster.WorkerFailed
+	require.NoError(t, e.Cloud.SetNetworkLabels(context.Background(), network.ID, labels), "recording the failed install")
+}
+
+func TestValidate_ValidatesWithNoCheckIDEachListTheCloudInTheirOwnRequest(t *testing.T) {
+	t.Parallel()
+	e := settledOnDedicatedServer(t)
+	before := e.Cloud.Reads()
+
+	validateOne(t, e, robotcluster.ResourceNetwork, "")
+	validateOne(t, e, robotcluster.ResourceNetwork, "")
+
+	made := e.Cloud.Reads().Since(before)
+	for _, list := range []string{"ListServers", "ListLoadBalancers", "ListNetworks", "ListFirewalls", "ListSnapshots"} {
+		assert.Equal(t, 2, made[list], "the %s calls of two validates with no check id, among their reads %v", list, made)
+	}
+}
+
+func TestValidate_AHealthCheckRequestAfterAnUpdatesWriteListsTheServerTheUpdateCreated(t *testing.T) {
+	t.Parallel()
+	e := settledOnDedicatedServer(t)
+	d := e.Desired()
+	p := e.Cluster.NewPlane(e.Cloud, d.SubscriptionID, d.Params["appName"])
+	_, err := p.Read(requestOf(e, robotcluster.OperationValidate, robotcluster.ResourceNetwork, firstCheck))
+	require.NoError(t, err, "the check's first read")
+
+	created, err := p.API.CreateServers(requestOf(e, robotcluster.OperationUpgrade, "", ""), controlplane.ServerSpec{
+		Name: "cloud-worker-new", ServerType: controlplane.DefaultServerType, Location: controlplane.Locations[0],
+		Labels: p.Labels(controlplane.RoleCloudWorker),
+	})
+	require.NoError(t, err, "the Update's create")
+	st, err := p.Read(requestOf(e, robotcluster.OperationValidate, robotcluster.ResourceNetwork, firstCheck))
+	require.NoError(t, err, "the check's read after the Update's create")
+
+	assert.Subset(t, controlplane.IDs(st.Servers[controlplane.RoleCloudWorker], controlplane.ServerID),
+		controlplane.IDs(created, controlplane.ServerID), "the Cloud workers the check's read after the Update's create lists")
 }

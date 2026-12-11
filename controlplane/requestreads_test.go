@@ -1,6 +1,7 @@
 package controlplane_test
 
-// Within one request a plane lists each kind of resource once, lists again after any write, and keeps nothing past it.
+// Within one request, or the requests of one health check, a plane lists each kind of resource once, lists again after
+// any write, and keeps nothing past it.
 
 import (
 	"context"
@@ -789,4 +790,116 @@ func TestReadOncePerRequest_SortsEachAPIMethodIntoAReadOrAWrite(t *testing.T) {
 	}
 
 	assert.ElementsMatch(t, methods, sorted, "the API's methods against the reads and the writes these tests name")
+}
+
+const (
+	firstCheck = "chk_0123456789abcdef"
+	nextCheck  = "chk_fedcba9876543210"
+	otherSub   = "sub_ba9876543210"
+)
+
+// inCheck is a request of subscription in the health check checkID, or in no check when checkID is empty, holding the
+// reads checks hands it.
+func inCheck(checks *controlplane.CheckReads, subscription, checkID string) context.Context {
+	return context.WithValue(context.Background(), requestReadsKey{}, checks.For(subscription, checkID))
+}
+
+func TestCheckReads_ListsEachKindOnceAcrossTheRequestsOfOneCheck(t *testing.T) {
+	h := newHarness(t, readingOncePerRequest)
+	h.seed()
+	var checks controlplane.CheckReads
+	before := h.cloud.Reads()
+
+	for range 3 {
+		h.readIn(inCheck(&checks, testSub, firstCheck))
+	}
+
+	assert.Equal(t, lists(1), h.cloud.Reads().Since(before), "the reads of three requests of one check")
+}
+
+func TestCheckReads_ANewCheckListsAfreshAndFindsALoadBalancerDeletedSinceTheLastCheckAbsent(t *testing.T) {
+	h := newHarness(t, readingOncePerRequest)
+	s := h.seed()
+	var checks controlplane.CheckReads
+	first := h.readIn(inCheck(&checks, testSub, firstCheck))
+	require.NotEmpty(t, first.LoadBalancers[controlplane.RoleAPI], "the API load balancer the first check reads")
+	delete(h.cloud.LoadBalancers, s.loadBalancer)
+	before := h.cloud.Reads()
+
+	st := h.readIn(inCheck(&checks, testSub, nextCheck))
+	h.readIn(inCheck(&checks, testSub, nextCheck))
+
+	assert.Equal(t, lists(1), h.cloud.Reads().Since(before), "the reads of two requests of the next check")
+	assert.Empty(t, st.LoadBalancers[controlplane.RoleAPI], "the API load balancer deleted outside mitstack between the checks")
+}
+
+func TestCheckReads_ARequestWithNoCheckIDListsAsItsOwnRequest(t *testing.T) {
+	h := newHarness(t, readingOncePerRequest)
+	h.seed()
+	var checks controlplane.CheckReads
+	before := h.cloud.Reads()
+
+	for range 2 {
+		request := inCheck(&checks, testSub, "")
+		h.readIn(request)
+		h.readIn(request)
+	}
+
+	assert.Equal(t, lists(2), h.cloud.Reads().Since(before), "the reads of two requests with no check id, each reading twice")
+}
+
+func TestCheckReads_KeepsEachSubscriptionsCheckApart(t *testing.T) {
+	h := newHarness(t, readingOncePerRequest)
+	h.seed()
+	var checks controlplane.CheckReads
+	h.readIn(inCheck(&checks, testSub, firstCheck))
+	before := h.cloud.Reads()
+
+	h.readIn(inCheck(&checks, otherSub, firstCheck))
+	h.readIn(inCheck(&checks, testSub, firstCheck))
+
+	assert.Equal(t, lists(1), h.cloud.Reads().Since(before),
+		"the reads of another subscription's request carrying the same check id, then of this subscription's next request")
+}
+
+func TestCheckReads_ARequestOfTheCheckListsWhatAWriteCreated(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// write creates a server in a request it opens, before or after the check's first request as its name says.
+		write func(h *harness, checks *controlplane.CheckReads) []controlplane.Server
+	}{
+		{"a write in a request of the same check", func(h *harness, checks *controlplane.CheckReads) []controlplane.Server {
+			h.readIn(inCheck(checks, testSub, firstCheck))
+			return h.create(inCheck(checks, testSub, firstCheck))
+		}},
+		{"an Update's write, with no check id, after the check's first request", func(h *harness, checks *controlplane.CheckReads) []controlplane.Server {
+			h.readIn(inCheck(checks, testSub, firstCheck))
+			return h.create(inCheck(checks, testSub, ""))
+		}},
+		{"a write of an Update that began before the check, made after the check's first request", func(h *harness, checks *controlplane.CheckReads) []controlplane.Server {
+			update := inCheck(checks, testSub, "")
+			h.readIn(inCheck(checks, testSub, firstCheck))
+			return h.create(update)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, readingOncePerRequest)
+			h.seed()
+			var checks controlplane.CheckReads
+
+			created := tc.write(h, &checks)
+			st := h.readIn(inCheck(&checks, testSub, firstCheck))
+
+			assert.Equal(t, controlplane.IDs(created, controlplane.ServerID),
+				controlplane.IDs(st.Servers[controlplane.RoleCloudWorker], controlplane.ServerID), "the Cloud workers the check's next request lists")
+		})
+	}
+}
+
+// create creates a Cloud worker through the plane's API in ctx.
+func (h *harness) create(ctx context.Context) []controlplane.Server {
+	h.t.Helper()
+	created, err := h.plane.API.CreateServers(ctx, h.cloudWorkerSpec())
+	require.NoError(h.t, err, "creating a Cloud worker")
+	return created
 }

@@ -957,7 +957,6 @@ body() {
     };
     # A message is cut to 256 bytes, never inside a character.
     def at_most_256_bytes: if type == "string" and utf8bytelength > 256 then .[0:256] | until(utf8bytelength <= 256; .[0:-1]) else . end;
-    # The kit's Argo CD reads a CronJob as Healthy after a failed run, so failedSinceSuccess is where the report shows one.
     def scheduled_failure: [.status.conditions[]? | select(.type == "Failed" and .status == "True")
       | {at: (.lastTransitionTime // null), reason: (.reason // null), message: (.message // null | at_most_256_bytes)}] | .[0];
     def scheduled_owner: .metadata.namespace as $ns | [.metadata.ownerReferences[]? | select(.kind == "CronJob") | "\($ns)/\(.name)"] | .[0];
@@ -1151,11 +1150,13 @@ body() {
         elif ($templated | type) != "array" then $templated + {read: "workloads"}
         else images($ran + $templated) end;
     # Only identity, sync and health leave the cluster, so no Secret's contents do. Health is left out when Argo CD
-    # keeps it off the Application, so a reader never takes an unread health for none.
+    # keeps it off the Application, so a reader never takes an unread health for none. The kit's Argo CD reads a CronJob as
+    # Healthy after a failed run and says so in its message alone, so a Healthy CronJob's message leaves too.
     def applied($health_inline):
       {group: (.group // ""), kind: .kind, namespace: (.namespace // null), name: .name, sync: (.status // "Unknown")}
       + if $health_inline | not then {}
-        elif .health.status == null or .health.status == "Healthy" then {health: (.health.status // null)}
+        elif .health.status == null or (.health.status == "Healthy" and (.kind != "CronJob" or (.health.message // "") == ""))
+        then {health: (.health.status // null)}
         else {health: .health.status, message: (.health.message // null | at_most_256)} end;
     # The phase of Argo CD's last sync of an Application, with its message unless it succeeded, or null before its first.
     def last_sync: if . == null then null

@@ -312,8 +312,15 @@ func assertSpread(t *testing.T, controllers []zoneSpread, built, spread componen
 
 		assert.Equal(t, c.copies, testutil.Field(t, after, "spec", "replicas"), "the copies of %s", c.deployment)
 		assert.Equal(t, c.strategy, testutil.Field(t, after, "spec", "strategy"), "the update strategy of %s", c.deployment)
-		assert.Equal(t, withZoneLabel(t, testutil.Field(t, before, "spec", "template", "spec")), testutil.Field(t, pod, "affinity", "nodeAffinity"),
-			"the node rule of %s, which keeps it off burst members and off a node the labeller has not given a zone yet", c.deployment)
+		nodeRule := withZoneLabel(t, testutil.Field(t, before, "spec", "template", "spec"))
+		if c.deployment == ciliumOperator.deployment {
+			// The labeller reaches the API server over a pod network that starts with Cilium's operator.
+			nodeRule = testutil.DeepCopy(testutil.Field(t, before, "spec", "template", "spec", "affinity", "nodeAffinity").(map[string]any))
+			nodeRule.(map[string]any)["preferredDuringSchedulingIgnoredDuringExecution"] = []any{map[string]any{"weight": 100,
+				"preference": map[string]any{"matchExpressions": []any{map[string]any{"key": "topology.kubernetes.io/zone", "operator": "Exists"}}}}}
+		}
+		assert.Equal(t, nodeRule, testutil.Field(t, pod, "affinity", "nodeAffinity"),
+			"the node rule of %s, which keeps it off burst members and off a node the labeller has not given a zone yet, and Cilium's operator off no node", c.deployment)
 		if c.evenly {
 			assert.Equal(t, []any{map[string]any{"maxSkew": 1, "topologyKey": "topology.kubernetes.io/zone", "whenUnsatisfiable": "DoNotSchedule",
 				"nodeTaintsPolicy": "Honor", "labelSelector": selector, "matchLabelKeys": []any{"pod-template-hash"}}}, pod["topologySpreadConstraints"],

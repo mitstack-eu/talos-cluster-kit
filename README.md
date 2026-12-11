@@ -876,78 +876,95 @@ check from the request's first list, so the loop would never see the change.
 ### How a health check reads the Cloud once
 
 This section builds on
-[How a request reads the Cloud once](#how-a-request-reads-the-cloud-once),
-and uses its words. mitstack is the platform whose engine, the service that
-calls every block, sends each request. A block is the program that builds and
-runs one kind of thing, here a cluster, and block-kit is the library a block
-is built on. A plane is the cluster's control plane on Hetzner Cloud, the
-`controlplane.Plane` the block reads and changes. A read is a `Plane.Read`,
-which lists the five kinds of Cloud resource: servers, load balancers,
-networks, firewalls and snapshots. A `RequestReads` keeps those lists so the
-next read can reuse them. A write is a Cloud call that creates, changes or
+[How a request reads the Cloud once](#how-a-request-reads-the-cloud-once).
+A request is one call from mitstack's engine to a block, such as one validate
+or one subscribe. A kind is one of the five sorts of Hetzner Cloud resource a
+plane lists: servers, load balancers, networks, firewalls and snapshots.
+
+mitstack is the platform. Its engine is the service that sends each request to
+a block. A block is the program that builds and runs one sort of
+thing, here a cluster, and block-kit is the library a block is built on. A
+plane is the cluster's control plane on Hetzner Cloud, the
+`controlplane.Plane` a block reads and changes. A read is a `Plane.Read`,
+which lists each kind once. A `RequestReads` keeps those lists so the next
+read can reuse them. A write is a Hetzner Cloud call that creates, changes or
 deletes a resource, such as creating a server. A write overlaps a list when it
-starts or ends while the list is being fetched, and an overlapped list is
-never kept, since it may miss what the write changed.
+starts or ends while the list is being fetched. An overlapped list is never
+kept, since it may miss what the write changed.
 
 A subscription is one cluster a user subscribed to, named by its subscription
-id. The engine checks it part by part, such as a Cloud server, a network, or a
-dedicated server, which is a Hetzner Robot machine rather than a Cloud server.
-The engine sends the block one validate request per part. A validate asks what
-the block would do before it writes anything, so it writes nothing, and the
-engine reads each answer as that part's health. It creates a check id for each health check and puts it on
-every request of that check. block-kit hands the id to the block in
-`events.Envelope`, the record of which subscription, part and operation a
-request is for, as `CheckID`. Only the requests of a health check carry a check
-id; a subscribe, which builds or changes a cluster, an update, which changes a
-built one, and an unsubscribe, which deletes it, carry none. With reads kept
-per request, a check would list each kind once for every part it checks.
+id. Its resources include its Hetzner Cloud servers, its network, and any
+dedicated server, which is a Hetzner Robot machine rather than a Hetzner Cloud
+server. The engine checks a subscription's health by sending the block one
+validate request per resource. A validate asks what the block would do before
+it writes anything, so it writes nothing, and the engine reads each answer as
+that resource's health. The engine creates a check id for each health check
+and puts it on every request of that check. block-kit hands the id to the
+block in `events.Envelope`, the record of which subscription, resource and
+operation a request is for, as `CheckID`. Only the requests of a health check
+carry a check id; a subscribe, which builds or changes a cluster, an update,
+which changes a built one, and an unsubscribe, which deletes it, carry none.
+With reads kept per request, a check would list each kind once for every
+resource it checks.
 
 `controlplane.CheckReads` lets the requests of one check share one
 `RequestReads`. For each subscription it keeps the reads of one check, called
-the subscription's kept check: the check whose request it saw last. Its method
+the subscription's kept check: the check whose request `CheckReads` saw most
+recently for that subscription. Its method
 `For(subscription, checkID)` takes a subscription id and a check id, and
 returns the reads a request uses, in three cases.
 
 1. A request whose check id matches the subscription's kept check gets that
    check's reads, so it lists nothing the check has already listed.
 2. A request with a new check id gets fresh reads, which replace the kept
-   check's. So the next check lists afresh, and no list outlives its check.
+   check's. So the new check lists afresh, the old check's lists are gone, and
+   no list outlives its check.
 3. A request with no check id gets reads of its own and drops the
    subscription's kept check, so the next request of any check starts with
    fresh reads. A context that carries no request, such as a background
    job's, counts as a request with no check id.
 
-The cluster block in `operator/robotcluster`, the Go package that builds a
-cluster on Hetzner Cloud with any dedicated servers it names, wires this in through the `readsOf` function
-that `ReadOncePerRequest` takes. Each plane it builds knows the subscription id
-it was built for. The first time a request calls `readsOf`, the function calls
-`For` with that subscription id and the request's `CheckID`, and every later
-call in the request returns the same reads.
+The `operator/robotcluster` package of this repository, which builds a cluster on
+Hetzner Cloud with any dedicated servers it names, wires this in through
+`ReadOncePerRequest`. `ReadOncePerRequest` wraps the plane's Hetzner Cloud API
+so the plane's lists are kept. It takes a function, `readsOf`, that the
+wrapper calls to find the current request's reads. Each plane the package
+builds knows the subscription id it was built for. The first time a request
+calls `readsOf`, the function calls `For` with that subscription id and the
+request's `CheckID`. The function remembers that result in the request's
+context, so every later call in the same request returns the same reads. A
+context that carries no request remembers nothing, so each call there counts
+as a new request with no check id.
 
-Every write, whichever request makes it, clears the lists of the
-subscription's kept check at the write's start and again at its end. A write
-inside the check clears the check's reads, and a write from a request with no
-check id drops the kept check, which has the same effect. So if an update creates a server
-while a health check runs, that check's next request lists afresh and finds the
-new server. Each subscription keeps its own check, so two subscriptions never
-share a list, even with the same check id. The engine sends a check's requests
-one at a time, but `CheckReads` does not enforce it. If two requests of one
-check run at the same time, each may list, since neither waits for the other's
-lists.
+Writes come from requests such as an update, or from a background job, while
+a validate writes nothing. Every write, whichever request makes it, clears the
+lists of the subscription's kept check at the write's start and again at its
+end, the kept network list included. So if an update
+creates a server while a health check runs, that check's next request lists
+afresh and finds the new server. Each subscription keeps its own check, so two
+subscriptions never share a list, even with the same check id. The engine
+sends a check's requests one at a time, but `CheckReads` does not enforce it.
+If two requests of one check run at the same time, each may list, since
+neither waits for the other's lists. An idle subscription's last check keeps
+its lists in memory until the subscription's next request or its unsubscribe,
+and they are served only to requests that carry that check's id.
 
-Some checks need only the network. The check of a dedicated server reads the
-labels of the cluster's network, which name the dedicated server the cluster
-runs, and reads no other kind. It reads through `Plane.ReadNetworks`, which
-lists the networks alone and keeps that list in the same `RequestReads`,
-unless a write overlaps it. A later `Plane.Read` in the same request or check
-reuses that kept network list instead of listing networks again, and a later
-`ReadNetworks` reuses a network list that a whole `Plane.Read` kept.
+Some checks need only the network. The cluster records which dedicated server
+it runs in labels on its Hetzner Cloud network, since the network is what
+joins that server to the cluster. So the check of a dedicated server reads
+those labels and no other kind. For such a check, `controlplane.Plane` offers
+`Plane.ReadNetworks`, a narrower read beside `Plane.Read` that lists the
+networks alone.
 
-The network list that `ReadNetworks` kept was kept by that separate call, so
-a later `Plane.Read` that fails on servers or snapshots leaves it in place,
-while it stores none of the lists it fetched itself. The dedicated server's
-check reads nothing but the network list, so while Hetzner fails to list
-servers or snapshots it gives the same verdict as when every list answers.
+A whole `Plane.Read` keeps its lists only when every list answers and no write
+overlaps them. `ReadNetworks` keeps its own network list apart from those
+lists, in the same `RequestReads`, unless a write overlaps it. A later
+`Plane.Read` in the same request or check takes that kept network list instead
+of listing networks again. If any other list of that `Plane.Read` fails, it
+keeps none of its own lists, but the network list that `ReadNetworks` kept is
+not discarded. So the dedicated server's check gets the same answer it would
+get if no other list had failed, and a failed server or snapshot list never
+turns its verdict unknown.
 
 ### How many control-plane nodes a plane runs
 
@@ -8612,10 +8629,11 @@ Cloud resource once, as
 [How a request reads the Cloud once](#how-a-request-reads-the-cloud-once)
 describes. The module keeps the call's `RequestReads` in block-kit's `reqcache`
 package, the store the block's handler opens for each call it serves, and a
-context without that store lists on every `Plane.Read`. Each plane takes its
-`RequestReads` from the cluster's `controlplane.CheckReads`, keyed by the
-plane's own subscription and the check id the call carries. So the validates
-of one health check list each kind once between them, and a background job's
+context without that store lists on every `Plane.Read`. The `Cluster` type
+keeps a `controlplane.CheckReads`, and each plane takes its `RequestReads` from
+it, keyed by the plane's own subscription and the check id the request
+carries. So the validate requests of one health check list each kind once
+between them, and a background job's
 write through the plane ends the check, as
 [How a health check reads the Cloud once](#how-a-health-check-reads-the-cloud-once)
 describes.

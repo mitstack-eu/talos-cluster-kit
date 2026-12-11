@@ -6639,8 +6639,11 @@ The Job deletes an app's secrets only when all of these hold:
 
 - The cluster's Kubernetes API answers with its namespaces, and the app's
   namespace is not among them.
-- The cluster repository's default branch holds no file of the app: none named
-  after its namespace and no folder of that name.
+- The cluster repository's default branch holds no file of the app: no folder
+  named after its namespace, and no file whose name is the namespace, alone or
+  followed by a dot or a dash, such as `app-shop-quota.json`. A file that
+  starts with the name of another app the branch declares, such as
+  `app-shop-api-quota.json`, belongs to that other app.
 - The branch's history holds a commit that dropped
   `cluster/<namespace>-namespace.json`, the file that declares the namespace.
 - That commit is more than 24 hours old.
@@ -6648,7 +6651,9 @@ The Job deletes an app's secrets only when all of these hold:
 A merge, a squash and a commit made through GitHub's API carry the time they
 reached the default branch. A commit you push straight onto that branch
 carries the time you made it, so a removal you committed yesterday and push
-today gets no 24 hours. Merge the removal of an app you may still want back.
+today gets no 24 hours. The same happens when Argo CD removes the namespace
+more than a day after the commit, because its sync was paused or failing. Merge
+the removal of an app you may still want back, and keep its sync running.
 
 A missing namespace proves nothing on its own. During a rebuild it is gone
 for a while, and the repository still declares it then. The history rules out
@@ -6659,11 +6664,12 @@ name, with its secrets still there.
 A read that fails ends the run with nothing further deleted, and the next
 hourly run starts over. The Job reads OpenBao's list of apps and the cluster's
 namespaces before it deletes anything, so a failure there leaves every secret
-in place. It then clones the repository again, which shows it an app you added
-back while it runs. The Job also refuses a list of namespaces without
-`kube-system`, which every cluster has. When an app's namespace is missing and
-the repository gives no proof of its removal, the Job keeps the secrets and
-says so in its log. It looks only at names that begin with `app-`, the names
+in place. It then clones the repository again before it judges each app, which
+shows it an app you added back while it runs. The Job also refuses a list of
+namespaces without `kube-system`, which every cluster has. When an app's
+namespace is missing and the repository gives no proof of its removal, the Job
+keeps the secrets and says why in its log, naming the first file of the app
+that is left. It looks only at names that begin with `app-`, the names
 OpenBao's roles let an app log in under.
 
 A removed app may hold a value below a secret's own path, such as

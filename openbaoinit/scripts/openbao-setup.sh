@@ -363,13 +363,22 @@ keep_harbor_logins() {
   say "kept the GitHub login of each repository that pushes to Harbor"
 }
 
-# removed_at prints when the default branch took the commit that dropped the app's namespace, or nothing while the branch
-# still holds a file of the app or never held its namespace, as a repository made anew never did.
+# files_of prints each file of the app the default branch holds. A file named for app-shop-api is none of app-shop's while
+# the branch declares app-shop-api's namespace.
+files_of() {
+  local repository=$work/repository longer name others=()
+  longer=$(git -C "$repository" ls-files -- ":(glob)**/$1-*-namespace.*") || return
+  while IFS= read -r name; do
+    name=${name##*/}
+    [ -z "$name" ] || others+=(":(exclude,glob)**/${name%-namespace.*}-*")
+  done <<< "$longer"
+  git -C "$repository" ls-files -- ":(glob)**/$1/**" ":(glob)**/$1[.-]*" "${others[@]}"
+}
+
+# removed_at prints when the default branch took the commit that dropped the app's namespace, or nothing when it never
+# held the namespace, as a repository made anew never did.
 removed_at() {
-  local repository=$work/repository kept
-  kept=$(git -C "$repository" ls-files -- ":(glob)**/$1-namespace.*" ":(glob)**/$1/**" ":(glob)**/$1.*") || return
-  [ -z "$kept" ] || return 0
-  git -C "$repository" log -1 --first-parent --diff-merges=first-parent --no-patch --no-renames --diff-filter=D \
+  git -C "$work/repository" log -1 --first-parent --diff-merges=first-parent --no-patch --no-renames --diff-filter=D \
     --format=%ct HEAD -- "cluster/$1-namespace.json"
 }
 
@@ -391,10 +400,10 @@ drop_secrets() {
   say "deleted every secret of the removed app $app"
 }
 
-# drop_removed_apps reads the namespaces after the apps, and the repository after both, so an app added between two of
-# the reads shows in a later one.
+# drop_removed_apps reads the namespaces after the apps, and the repository afresh before it judges each missing app, so
+# an app added while the Job runs shows in a later read.
 drop_removed_apps() {
-  local apps app namespaces removed now fetched='' kept=''
+  local apps app namespaces files removed now kept=''
   apps=$(step "listing the apps that hold secrets" children "$APP_SECRETS/") || exit 1
   [ -n "$apps" ] || return 0
   namespaces=$(step "reading the cluster's namespaces" kubectl get namespaces --output name) || exit 1
@@ -408,8 +417,12 @@ drop_removed_apps() {
     # OpenBao's roles take a login from an app- namespace alone, so another name is no app's.
     [[ $app =~ ^app-[a-z0-9-]+$ ]] || continue
     [[ $namespaces != *$'\n'"namespace/$app"$'\n'* ]] || continue
-    [ -n "$fetched" ] || step "cloning the cluster repository again" fetch "$INIT_FILE"
-    fetched=true
+    step "cloning the cluster repository again" fetch "$INIT_FILE"
+    files=$(step "reading which files of $app the cluster repository holds" files_of "$app") || exit 1
+    if [ -n "$files" ]; then
+      say "kept the secrets of $app, whose namespace is missing, since the cluster repository still holds ${files%%$'\n'*}"
+      continue
+    fi
     removed=$(step "reading from the cluster repository whether $app was removed" removed_at "$app") || exit 1
     if [ -z "$removed" ] || [ "$((now - removed))" -lt "$REMOVED_FOR" ]; then
       say "kept the secrets of $app, whose namespace is missing, since the cluster repository did not drop the app more than a day ago"

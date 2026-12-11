@@ -459,3 +459,39 @@ func TestValidate_AHealthCheckRequestAfterAWriteOutsideTheCheckListsTheServerThe
 		})
 	}
 }
+
+func TestValidate_AHealthCheckWhoseServerListFailsReadsEachRobotResourceAsWithoutTheFailureFromOneNetworkList(t *testing.T) {
+	t.Parallel()
+	e := settledRunners(t)
+	robot := []string{robotcluster.ResourceDedicatedServer, robotcluster.ResourceVSwitch, robotcluster.ResourceRobotFirewall}
+	want := map[string]verdict{}
+	for _, name := range robot {
+		want[name] = validateOne(t, e, name, "")
+	}
+	e.Cloud.FailNext = errors.New("hetzner answers 503")
+	before := e.Cloud.Reads()
+
+	got := map[string]verdict{}
+	for _, name := range robot {
+		got[name] = validateOne(t, e, name, firstCheck)
+	}
+
+	made := e.Cloud.Reads().Since(before)
+	assert.Equal(t, want, got, "each Robot resource's verdict while the check's server list fails, against its verdict without the failure")
+	assert.Equal(t, 1, made["ListNetworks"], "the network lists of the check, among its reads %v", made)
+}
+
+func TestDelete_AnUnsubscribeEndsItsSubscriptionsHealthCheckSoAValidateAfterItListsAfresh(t *testing.T) {
+	t.Parallel()
+	e := settledOnDedicatedServer(t)
+	validateOne(t, e, robotcluster.ResourceNetwork, firstCheck)
+	_, err := e.Cluster.Delete(requestOf(e, "unsubscribe", "", ""), e.Desired())
+	require.NoError(t, err, "the unsubscribe")
+	before := e.Cloud.Reads()
+
+	got := validateOne(t, e, robotcluster.ResourceNetwork, firstCheck)
+
+	made := e.Cloud.Reads().Since(before)
+	assert.Equal(t, contract.Absent, got.State, "the network the unsubscribe deleted")
+	assert.Equal(t, 1, made["ListNetworks"], "the network lists of the validate after the unsubscribe, among its reads %v", made)
+}

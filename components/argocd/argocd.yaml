@@ -441,7 +441,7 @@ metadata:
     app.kubernetes.io/part-of: argocd
     app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 data:
-  applicationsetcontroller.enable.leader.election: "false"
+  applicationsetcontroller.enable.leader.election: "true"
   applicationsetcontroller.log.format: text
   applicationsetcontroller.log.level: info
   commitserver.log.format: text
@@ -32118,7 +32118,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/cmd-params: 07dc7f5eb2a1ecee837256e42c8d0758f503a430ec4af74498f23f0d2f47e232
+        checksum/cmd-params: ec8204b1d7415920f2ce9a904e80a0d5c57e67ca5dd7871ea7374b10e99accdd
       labels:
         helm.sh/chart: argo-cd-10.10.5
         app.kubernetes.io/name: argocd-applicationset-controller
@@ -32437,7 +32437,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/cmd-params: 07dc7f5eb2a1ecee837256e42c8d0758f503a430ec4af74498f23f0d2f47e232
+        checksum/cmd-params: ec8204b1d7415920f2ce9a904e80a0d5c57e67ca5dd7871ea7374b10e99accdd
       labels:
         helm.sh/chart: argo-cd-10.10.5
         app.kubernetes.io/name: argocd-notifications-controller
@@ -32587,7 +32587,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/cmd-params: 07dc7f5eb2a1ecee837256e42c8d0758f503a430ec4af74498f23f0d2f47e232
+        checksum/cmd-params: ec8204b1d7415920f2ce9a904e80a0d5c57e67ca5dd7871ea7374b10e99accdd
         checksum/cm: a20053d7b376388fd237d964b4f4b67c76e97f6412d15f754f5c9f2abbd8bc67
       labels:
         helm.sh/chart: argo-cd-10.10.5
@@ -33037,7 +33037,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/cmd-params: 07dc7f5eb2a1ecee837256e42c8d0758f503a430ec4af74498f23f0d2f47e232
+        checksum/cmd-params: ec8204b1d7415920f2ce9a904e80a0d5c57e67ca5dd7871ea7374b10e99accdd
         checksum/cm: a20053d7b376388fd237d964b4f4b67c76e97f6412d15f754f5c9f2abbd8bc67
       labels:
         helm.sh/chart: argo-cd-10.10.5
@@ -33628,7 +33628,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/cmd-params: 07dc7f5eb2a1ecee837256e42c8d0758f503a430ec4af74498f23f0d2f47e232
+        checksum/cmd-params: ec8204b1d7415920f2ce9a904e80a0d5c57e67ca5dd7871ea7374b10e99accdd
         checksum/cm: a20053d7b376388fd237d964b4f4b67c76e97f6412d15f754f5c9f2abbd8bc67
       labels:
         helm.sh/chart: argo-cd-10.10.5

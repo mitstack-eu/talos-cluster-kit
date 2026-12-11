@@ -19,6 +19,8 @@ type RequestReads struct {
 	writing int
 	// types is the server types each location offers, which no write of the project's changes, so no write drops it.
 	types map[string][]ServerType
+	// keptNetworks is each selector's network list, apart from kept so a failed list of another kind keeps it too.
+	keptNetworks map[string][]Network
 	// onWrite, when set, ends a subscription's health check as each write starts and ends, since a write may change what
 	// the check kept.
 	onWrite func()
@@ -91,6 +93,31 @@ func (r *RequestReads) read(ctx context.Context, p Plane) (State, error) {
 	return st, nil
 }
 
+// networks is the selector's networks as the request first listed them, a copy each caller may change.
+func (r *RequestReads) networks(ctx context.Context, p Plane) ([]Network, error) {
+	sel := p.Selector()
+	r.mu.Lock()
+	kept, ok := r.keptNetworks[sel]
+	drops := r.drops
+	r.mu.Unlock()
+	if ok {
+		return cloneEach(kept, Network.clone), nil
+	}
+	networks, err := p.API.ListNetworks(ctx, sel)
+	if err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.drops == drops && r.writing == 0 {
+		if r.keptNetworks == nil {
+			r.keptNetworks = map[string][]Network{}
+		}
+		r.keptNetworks[sel] = cloneEach(networks, Network.clone)
+	}
+	return networks, nil
+}
+
 // serverTypes is the server types api offers in location as the request first listed them, a copy each caller may change.
 func (r *RequestReads) serverTypes(ctx context.Context, api API, location string) ([]ServerType, error) {
 	r.mu.Lock()
@@ -138,6 +165,7 @@ func (r *RequestReads) wrote() {
 // drop needs r.mu held.
 func (r *RequestReads) drop() {
 	clear(r.kept)
+	clear(r.keptNetworks)
 	r.drops++
 }
 
@@ -177,6 +205,14 @@ func (w *readOncePerRequest) read(ctx context.Context, p Plane) (State, error) {
 		return p.list(ctx)
 	}
 	return reads.read(ctx, p)
+}
+
+func (w *readOncePerRequest) networks(ctx context.Context, p Plane) ([]Network, error) {
+	reads := w.requestReads(ctx)
+	if reads == nil {
+		return w.api.ListNetworks(ctx, p.Selector())
+	}
+	return reads.networks(ctx, p)
 }
 
 // writing marks a write as running in the request's reads and returns what marks it ended.

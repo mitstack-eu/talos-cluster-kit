@@ -30,6 +30,15 @@ func (p Plane) Read(ctx context.Context) (State, error) {
 	return p.list(ctx)
 }
 
+// ReadNetworks lists the subscription's networks alone, so no other kind's failed list reaches its caller, and shares
+// one network list with the request's Plane.Read when its API is ReadOncePerRequest's own.
+func (p Plane) ReadNetworks(ctx context.Context) ([]Network, error) {
+	if once, ok := p.API.(*readOncePerRequest); ok {
+		return once.networks(ctx, p)
+	}
+	return p.API.ListNetworks(ctx, p.Selector())
+}
+
 // listServers lists the subscription's servers, picked under the autoscaler from one listing of the whole project that
 // it keeps in st for the project guard.
 func (p Plane) listServers(ctx context.Context, st *State) ([]Server, error) {
@@ -65,7 +74,7 @@ func (p Plane) list(ctx context.Context) (State, error) {
 	for _, lb := range lbs {
 		st.LoadBalancers[Role(lb.Labels[KeyRole])] = append(st.LoadBalancers[Role(lb.Labels[KeyRole])], lb)
 	}
-	if st.Networks, err = p.API.ListNetworks(ctx, sel); err != nil {
+	if st.Networks, err = p.ReadNetworks(ctx); err != nil {
 		return st, fmt.Errorf("listing the subscription's networks: %w", err)
 	}
 	if st.Firewalls, err = p.API.ListFirewalls(ctx, sel); err != nil {

@@ -24,7 +24,7 @@ const (
 	dockerContainer = "dind"
 )
 
-// runnerServices switches the runner services on with the images the run names. GitHub never sees the scale set, since
+// runnerServices switches the runner services on with the images the run names, in a scale set GitHub never sees, since
 // the stand-in refuses the lease of the token the set registers with.
 func runnerServices(in inputs) *components.RunnerInputs {
 	return &components.RunnerInputs{Organization: in.githubOwner, Group: string(in.label), ScaleSet: string(in.label),
@@ -113,8 +113,8 @@ func podEventLines(events podEvents) []string {
 	return lines
 }
 
-// runnerCheckJob is a Job of the scale set's own pod template, changed in its runner's command alone, since the
-// runner program needs a registration GitHub gives. The command asks the pod's Docker daemon, so it fails with it.
+// runnerCheckJob is a Job of the scale set's own pod template whose runner asks the pod's Docker daemon in place of
+// the runner program, which needs a registration GitHub gives.
 func runnerCheckJob(name string, label runLabel, template map[string]any) (map[string]any, error) {
 	data, err := json.Marshal(template)
 	if err != nil {
@@ -140,7 +140,7 @@ func runnerCheckJob(name string, label runLabel, template map[string]any) (map[s
 }
 
 // judgeJobPod returns how long each step of the pod's start took, to the second Kubernetes records, with an error
-// naming each container that did not end well. The runner starts only once the Docker daemon's startup probe passes.
+// naming each container that did not end well.
 func judgeJobPod(pod jobPod) ([]string, error) {
 	lines := []string{"job pod " + pod.Metadata.Name + " on " + pod.Spec.NodeName}
 	var problems []string
@@ -172,6 +172,7 @@ func judgeJobPod(pod jobPod) ([]string, error) {
 			if c.StartupProbe != nil {
 				period = c.StartupProbe.PeriodSeconds
 			}
+			// The runner starts only once the Docker daemon's startup probe passes, so its start marks the daemon ready.
 			runner := ended[runnerContainer].State.Terminated
 			if runner == nil {
 				problems = append(problems, c.Name+" never became ready, so the runner never ran")

@@ -892,7 +892,9 @@ request uses, in three cases.
    check's. So the next check lists afresh, and no list outlives its check.
 3. A request with no check id gets reads of its own and ends the
    subscription's kept check. Each write it makes ends the check again, so a
-   check's next request lists what an update created.
+   check's next request lists what an update created. A context that carries
+   no request, such as a background job's, counts as a request with no check
+   id.
 
 Every write inside a check drops what the check kept, as a write does in one
 request. Each subscription keeps its own check, so two subscriptions never
@@ -8562,10 +8564,11 @@ Cloud resource once, as
 [How a request reads the Cloud once](#how-a-request-reads-the-cloud-once)
 describes. The module keeps the call's `RequestReads` in block-kit's `reqcache`
 package, the store the block's handler opens for each call it serves, and a
-context without that store lists on every `Plane.Read`. A call that names its
-subscription takes its `RequestReads` from the cluster's
-`controlplane.CheckReads`, so the validates of one health check list each kind
-once between them, as
+context without that store lists on every `Plane.Read`. Each plane takes its
+`RequestReads` from the cluster's `controlplane.CheckReads`, keyed by the
+plane's own subscription and the check id the call carries. So the validates
+of one health check list each kind once between them, and a background job's
+write through the plane ends the check, as
 [How a health check reads the Cloud once](#how-a-health-check-reads-the-cloud-once)
 describes.
 

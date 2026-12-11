@@ -19,7 +19,8 @@ type RequestReads struct {
 	writing int
 	// types is the server types each location offers, which no write of the project's changes, so no write drops it.
 	types map[string][]ServerType
-	// onWrite, when set, runs as each write starts and ends.
+	// onWrite, when set, ends a subscription's health check as each write starts and ends, since a write may change what
+	// the check kept.
 	onWrite func()
 }
 
@@ -39,9 +40,8 @@ type checkReads struct {
 	reads *RequestReads
 }
 
-// For is the reads a request of subscription in the health check checkID shares with the rest of that check, and a new
-// check's reads end the last check's. A request with no check id gets reads of its own, and it and each of its writes
-// end the subscription's check, so the check's next request lists afresh.
+// For is the reads the requests of subscription's health check checkID share, which a new check, or a request with no
+// check id and each write it makes, ends so the check's next request lists afresh.
 func (c *CheckReads) For(subscription, checkID string) *RequestReads {
 	c.mu.Lock()
 	defer c.mu.Unlock()

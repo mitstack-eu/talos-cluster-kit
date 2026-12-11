@@ -123,8 +123,7 @@ func scratchRequest(in inputs, recipient []byte, own map[string]string) contract
 		Identity: contract.Identity{SubscriptionID: in.label.subscription(), BlockID: scratchBlock},
 		Params: map[string]string{
 			"appName": string(in.label), "controlPlaneSize": strconv.Itoa(controlPlaneSize), "serverType": controlPlaneServerTypes,
-			"cloudPoolServerTypes": poolServerType, "cloudPoolLocations": poolLocation,
-			"cloudPoolMin": "1", "cloudPoolMax": "1", "cloudPoolIdleMinutes": "15",
+			"cloudPoolServerTypes": poolServerType, "cloudPoolLocations": poolLocation, "cloudPoolIdleMinutes": "15",
 			robotcluster.ParamHostsPlatform: "true", robotcluster.ParamRecipient: string(recipient),
 		},
 		Secrets: map[string]map[string]string{
@@ -140,7 +139,7 @@ func scratchRequest(in inputs, recipient []byte, own map[string]string) contract
 	}
 	workers := 1
 	if in.runnerImage != "" {
-		// The first worker's free room, beside the cluster's own services, is smaller than one job pod.
+		// On a lone cpx32 worker the scheduler found too little room for a job pod beside the cluster's own services.
 		workers = 2
 	}
 	d.Params["cloudPoolMin"], d.Params["cloudPoolMax"] = strconv.Itoa(workers), strconv.Itoa(workers)

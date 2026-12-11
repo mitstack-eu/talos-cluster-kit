@@ -6643,7 +6643,12 @@ The Job deletes an app's secrets only when all of these hold:
   after its namespace and no folder of that name.
 - The branch's history holds a commit that dropped
   `cluster/<namespace>-namespace.json`, the file that declares the namespace.
-- That commit reached the default branch more than 24 hours ago.
+- That commit is more than 24 hours old.
+
+A merge, a squash and a commit made through GitHub's API carry the time they
+reached the default branch. A commit you push straight onto that branch
+carries the time you made it, so a removal you committed yesterday and push
+today gets no 24 hours. Merge the removal of an app you may still want back.
 
 A missing namespace proves nothing on its own. During a rebuild it is gone
 for a while, and the repository still declares it then. The history rules out
@@ -6653,9 +6658,15 @@ name, with its secrets still there.
 
 A read that fails ends the run with nothing deleted, and the next hourly run
 starts over. That covers OpenBao's list, the namespaces and the clone of the
-repository. The Job also refuses a list of namespaces without `kube-system`,
+repository, which the Job makes again after it read the namespaces, so an app
+you add back while it runs is seen. The Job also refuses a list of namespaces without `kube-system`,
 which every cluster has. When an app's namespace is missing and the repository
 gives no proof of its removal, the Job keeps the secrets and says so in its log.
+
+A removed app may hold a value below a secret's own path, such as
+`apps/app-shop/folder/key`, which the Job's policy cannot reach. The Job then
+keeps all of that app's secrets, deletes those of every other removed app, and
+ends with exit 1 naming the app. A person deletes them with a root token.
 
 The Job deletes each secret's metadata, which takes every version with it, so
 the values are gone from OpenBao for good. The cluster's OpenBao snapshots

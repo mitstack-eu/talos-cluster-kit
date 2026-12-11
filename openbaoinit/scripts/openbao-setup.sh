@@ -373,14 +373,17 @@ removed_at() {
     --format=%ct HEAD -- "cluster/$1-namespace.json"
 }
 
-# drop_secrets deletes the metadata of each secret the app holds, which removes every version of the secret.
+# drop_secrets deletes the metadata of each secret the app holds, which removes every version of the secret. It returns 1
+# and deletes none when the app holds a path below a secret, which the Job's policy cannot reach.
 drop_secrets() {
   local app=$1 secrets secret
   secrets=$(step "listing the secrets of the removed app $app" children "$APP_SECRETS/$app/") || exit 1
   [ -n "$secrets" ] || return 0
   while IFS= read -r secret; do
-    [[ $secret =~ ^\.?[A-Za-z0-9_-][A-Za-z0-9._-]*$ ]] ||
-      fail "the removed app $app holds a path that is no secret's name, so this Job deleted none of its secrets"
+    if [[ ! $secret =~ ^\.?[A-Za-z0-9_-][A-Za-z0-9._-]*$ ]]; then
+      say "the removed app $app holds a path that is no secret's name, so this Job deleted none of its secrets"
+      return 1
+    fi
   done <<< "$secrets"
   while IFS= read -r secret; do
     step "deleting a secret of the removed app $app" delete_absent "$APP_SECRETS/$app/$secret"
@@ -388,9 +391,10 @@ drop_secrets() {
   say "deleted every secret of the removed app $app"
 }
 
-# drop_removed_apps reads the namespaces after the apps, so an app added between the two reads has its namespace listed.
+# drop_removed_apps reads the namespaces after the apps, and the repository after both, so an app added between two of
+# the reads shows in a later one.
 drop_removed_apps() {
-  local apps app namespaces removed now
+  local apps app namespaces removed now fetched='' kept=''
   apps=$(step "listing the apps that hold secrets" children "$APP_SECRETS/") || exit 1
   [ -n "$apps" ] || return 0
   namespaces=$(step "reading the cluster's namespaces" kubectl get namespaces --output name) || exit 1
@@ -404,13 +408,16 @@ drop_removed_apps() {
     # The app policies write below a namespace's name alone, so another name is no app's.
     [[ $app =~ ^[a-z0-9-]+$ ]] || continue
     [[ $namespaces != *$'\n'"namespace/$app"$'\n'* ]] || continue
+    [ -n "$fetched" ] || step "cloning the cluster repository again" fetch "$INIT_FILE"
+    fetched=true
     removed=$(step "reading from the cluster repository whether $app was removed" removed_at "$app") || exit 1
     if [ -z "$removed" ] || [ "$((now - removed))" -lt "$REMOVED_FOR" ]; then
       say "kept the secrets of $app, whose namespace is missing, since the cluster repository did not drop the app more than a day ago"
       continue
     fi
-    drop_secrets "$app"
+    drop_secrets "$app" || kept+=" $app"
   done <<< "$apps"
+  [ -z "$kept" ] || fail "a person has to delete the secrets of these removed apps:$kept"
 }
 
 main() {

@@ -405,8 +405,8 @@ drop_removed_apps() {
   now=$(date +%s)
   while IFS= read -r app; do
     app=${app%/}
-    # The app policies write below a namespace's name alone, so another name is no app's.
-    [[ $app =~ ^[a-z0-9-]+$ ]] || continue
+    # OpenBao's roles take a login from an app- namespace alone, so another name is no app's.
+    [[ $app =~ ^app-[a-z0-9-]+$ ]] || continue
     [[ $namespaces != *$'\n'"namespace/$app"$'\n'* ]] || continue
     [ -n "$fetched" ] || step "cloning the cluster repository again" fetch "$INIT_FILE"
     fetched=true

@@ -6656,17 +6656,21 @@ a repository made anew, which declares no app and never dropped one. The 24
 hours leave you time to revert a removal, or to add an app again under its old
 name, with its secrets still there.
 
-A read that fails ends the run with nothing deleted, and the next hourly run
-starts over. That covers OpenBao's list, the namespaces and the clone of the
-repository, which the Job makes again after it read the namespaces, so an app
-you add back while it runs is seen. The Job also refuses a list of namespaces without `kube-system`,
-which every cluster has. When an app's namespace is missing and the repository
-gives no proof of its removal, the Job keeps the secrets and says so in its log.
+A read that fails ends the run with nothing further deleted, and the next
+hourly run starts over. The Job reads OpenBao's list of apps and the cluster's
+namespaces before it deletes anything, so a failure there leaves every secret
+in place. It then clones the repository again, which shows it an app you added
+back while it runs. The Job also refuses a list of namespaces without
+`kube-system`, which every cluster has. When an app's namespace is missing and
+the repository gives no proof of its removal, the Job keeps the secrets and
+says so in its log. It looks only at names that begin with `app-`, the names
+OpenBao's roles let an app log in under.
 
 A removed app may hold a value below a secret's own path, such as
-`apps/app-shop/folder/key`, which the Job's policy cannot reach. The Job then
-keeps all of that app's secrets, deletes those of every other removed app, and
-ends with exit 1 naming the app. A person deletes them with a root token.
+`apps/app-shop/folder/key`, which the Job's policy cannot reach, or a secret
+whose name holds a space or another character no Kubernetes key has. The Job
+then keeps all of that app's secrets, deletes those of every other removed app,
+and ends with exit 1 naming the app. A person deletes them with a root token.
 
 The Job deletes each secret's metadata, which takes every version with it, so
 the values are gone from OpenBao for good. The cluster's OpenBao snapshots

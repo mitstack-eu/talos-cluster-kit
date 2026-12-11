@@ -56,6 +56,8 @@ type API interface {
 	// to it, so a dedicated server on the vSwitch routes through the network's gateway. A vSwitch already coupled at
 	// ipRange counts as coupled, so a retry finishes what an earlier call began.
 	AddVSwitchSubnet(ctx context.Context, networkID, vswitchID int64, ipRange string) error
+	// DeleteSubnet takes the subnet of ipRange off the network, which for a vSwitch's subnet also uncouples the vSwitch.
+	DeleteSubnet(ctx context.Context, networkID int64, ipRange string) error
 	DeleteNetwork(ctx context.Context, id int64) error
 	ListFirewalls(ctx context.Context, labelSelector string) ([]Firewall, error)
 	CreateFirewall(ctx context.Context, spec FirewallSpec) (Firewall, error)
@@ -71,6 +73,7 @@ type API interface {
 	// AddLoadBalancerIPTarget reaches ip over the load balancer's network, which Hetzner allows for an address inside
 	// one of that network's vSwitch subnets.
 	AddLoadBalancerIPTarget(ctx context.Context, id int64, ip string) error
+	RemoveLoadBalancerIPTarget(ctx context.Context, id int64, ip string) error
 	RemoveLoadBalancerTarget(ctx context.Context, id int64, labelSelector string) error
 	DeleteLoadBalancer(ctx context.Context, id int64) error
 	ListSnapshots(ctx context.Context, labelSelector string) ([]Snapshot, error)
@@ -612,6 +615,18 @@ func (a *hcloudAPI) AddVSwitchSubnet(ctx context.Context, networkID, vswitchID i
 	return nil
 }
 
+func (a *hcloudAPI) DeleteSubnet(ctx context.Context, networkID int64, ipRange string) error {
+	subnetRange, err := parseCIDR(ipRange)
+	if err != nil {
+		return err
+	}
+	action, _, err := a.client.Network.DeleteSubnet(ctx, &hcloud.Network{ID: networkID}, hcloud.NetworkDeleteSubnetOpts{Subnet: hcloud.NetworkSubnet{IPRange: subnetRange}})
+	if err != nil {
+		return fmt.Errorf("deleting subnet %s of network %d: %w", ipRange, networkID, err)
+	}
+	return a.wait(ctx, action, fmt.Sprintf("network %d to delete subnet %s", networkID, ipRange))
+}
+
 func (a *hcloudAPI) DeleteNetwork(ctx context.Context, id int64) error {
 	_, err := a.client.Network.Delete(ctx, &hcloud.Network{ID: id})
 	if err != nil && !hcloud.IsError(err, hcloud.ErrorCodeNotFound) {
@@ -761,6 +776,14 @@ func (a *hcloudAPI) AddLoadBalancerIPTarget(ctx context.Context, id int64, ip st
 		return fmt.Errorf("adding %s as a target of load balancer %d: %w", ip, id, err)
 	}
 	return a.wait(ctx, action, fmt.Sprintf("load balancer %d to target %s", id, ip))
+}
+
+func (a *hcloudAPI) RemoveLoadBalancerIPTarget(ctx context.Context, id int64, ip string) error {
+	action, _, err := a.client.LoadBalancer.RemoveIPTarget(ctx, &hcloud.LoadBalancer{ID: id}, net.ParseIP(ip))
+	if err != nil {
+		return fmt.Errorf("removing the target %s from load balancer %d: %w", ip, id, err)
+	}
+	return a.wait(ctx, action, fmt.Sprintf("load balancer %d to stop targeting %s", id, ip))
 }
 
 func (a *hcloudAPI) RemoveLoadBalancerTarget(ctx context.Context, id int64, labelSelector string) error {

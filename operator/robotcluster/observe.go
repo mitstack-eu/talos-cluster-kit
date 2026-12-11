@@ -30,7 +30,7 @@ func (k *Cluster) Observers() map[string]handler.Observer {
 		ResourceSeedCommit:                       clusterrepo.SeedObserver{Dial: k.dialRepository},
 		k.cfg.ClusterType:                        operator.ObserverFunc(k.clusterWithRoll),
 		ResourceCloudWorker:                      cloudWorkerObserver{k: k},
-		ResourceDedicatedServer:                  robotObserver{k: k, judge: judgeDedicatedServer},
+		ResourceDedicatedServer:                  dedicatedServerObserver{robotObserver{k: k, judge: judgeDedicatedServer}},
 		ResourceVSwitch:                          robotObserver{k: k, judge: judgeVSwitch},
 		ResourceRobotFirewall:                    robotObserver{k: k, judge: judgeRobotFirewall},
 	}
@@ -180,6 +180,35 @@ func (o robotObserver) ObserveResource(ctx context.Context, r contract.ResourceR
 	return o.judge(t, st), nil
 }
 
+// causeInstallFailed is the cause the platform's catalogue lists for hetzner.dedicated-server, word for word.
+const causeInstallFailed = "the install in the rescue system failed or did not finish in time"
+
+// dedicatedServerObserver also reads the cluster network's record of the install, since Robot shows a server whose
+// install failed as it shows any other.
+type dedicatedServerObserver struct{ robotObserver }
+
+func (o dedicatedServerObserver) ObserveResource(ctx context.Context, r contract.ResourceRef) (contract.Observation, error) {
+	obs, err := o.robotObserver.ObserveResource(ctx, r)
+	if err != nil || obs.State != contract.Present {
+		return obs, err
+	}
+	p, refused, ok := o.k.hetznerReader(r.Desired)
+	if !ok {
+		return refused, nil
+	}
+	st, err := p.Read(ctx)
+	if err != nil {
+		return contract.Observation{}, err
+	}
+	for _, n := range st.Networks {
+		if workerProgress(n) == WorkerFailed {
+			obs.Unhealthy = &contract.Unhealthy{Cause: causeInstallFailed, Detail: fmt.Sprintf("the install of dedicated server %s failed at %s, and the operator's log says why",
+				cmpOr(n.Labels[KeyWorkerServer], r.Desired.Params[ParamRobotServer]), workerProgressAt(n))}
+		}
+	}
+	return obs, nil
+}
+
 func judgeDedicatedServer(t robotTarget, st robotState) contract.Observation {
 	if st.server.Name != t.name {
 		return contract.Observation{State: contract.Absent, StatusDetail: fmt.Sprintf("dedicated server %d is named %q, not %s", t.server, st.server.Name, t.name)}
@@ -209,42 +238,47 @@ func judgeRobotFirewall(t robotTarget, st robotState) contract.Observation {
 	return contract.Observation{State: contract.Present, StatusDetail: fmt.Sprintf("the firewall of dedicated server %d is active and admits the cluster's network", t.server)}
 }
 
-// robotReader answers Absent for a cluster with no dedicated server, and Unknown for a request the worker's Robot
-// resources cannot be read with, or one that names no server while the cluster network records a server's install.
+// robotReader reads the server the request names, or for a request that names none the unwritten one the cluster network
+// records. It answers Absent for a cluster with neither, and Unknown for a request the worker's Robot resources cannot be
+// read with, or one that names no server while the network records a written one.
 func (k *Cluster) robotReader(ctx context.Context, d contract.Desired) (robotTarget, contract.Observation, bool) {
+	server := d.Params[ParamRobotServer]
 	if k.cloudOnly(d) {
-		return robotTarget{}, k.noServerReading(ctx, d), false
-	}
-	rb, err := k.robotLogin(d)
-	if err != nil {
-		return robotTarget{}, operator.Unknown("the dedicated server cannot be read: " + operator.RefusalDetail(err)), false
-	}
-	number, err := robotServerNumber(d)
-	if err != nil {
-		return robotTarget{}, operator.Unknown("the dedicated server cannot be named: " + operator.RefusalDetail(err)), false
+		var none contract.Observation
+		if server, none = k.recordedServer(ctx, d); server == "" {
+			return robotTarget{}, none, false
+		}
 	}
 	if !controlplane.ValidLabelValue(d.SubscriptionID) {
 		return robotTarget{}, operator.Unknown("the subscription id is not a valid label value, so the worker's Robot names cannot be formed"), false
 	}
-	p := k.readPlane(nil, d)
-	return robotTarget{robot: rb, server: number, name: RobotName(d.SubscriptionID), plane: p}, contract.Observation{}, true
+	t, err := k.recordedTarget(d, server)
+	if err != nil {
+		return robotTarget{}, operator.Unknown("the dedicated server cannot be read: " + operator.RefusalDetail(err)), false
+	}
+	return t, contract.Observation{}, true
 }
 
-func (k *Cluster) noServerReading(ctx context.Context, d contract.Desired) contract.Observation {
+// recordedServer is the number of the unwritten server the cluster network records, or the reading of a cluster with no
+// server to read in Robot.
+func (k *Cluster) recordedServer(ctx context.Context, d contract.Desired) (string, contract.Observation) {
 	p, refused, ok := k.hetznerReader(d)
 	if !ok {
-		return refused
+		return "", refused
 	}
 	networks, err := p.API.ListNetworks(ctx, p.Selector())
 	if err != nil {
-		return operator.Unknown("the cluster network cannot be read, so whether it records a dedicated server is not known: " + err.Error())
+		return "", operator.Unknown("the cluster network cannot be read, so whether it records a dedicated server is not known: " + err.Error())
 	}
 	for _, n := range networks {
+		if server := unwrittenServer(n.Labels); server != "" {
+			return server, contract.Observation{}
+		}
 		if detail := serverDropped(n); detail != "" {
-			return operator.Unknown(detail)
+			return "", operator.Unknown(detail)
 		}
 	}
-	return contract.Observation{State: contract.Absent, StatusDetail: "the cluster has no dedicated server, as its request names none"}
+	return "", contract.Observation{State: contract.Absent, StatusDetail: "the cluster has no dedicated server, as its request names none"}
 }
 
 func deployKeyCheck(ctx context.Context, d contract.Desired, a *clusterrepo.Access) ([]string, error) {
@@ -337,7 +371,9 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 	if k.cloudOnly(d) {
 		worker = ""
 		if network, ok := st.Network(); ok {
-			if dropped := serverDropped(network); dropped != "" {
+			if dropped := serverDropped(network); releaseAsked(network) {
+				problems = append(problems, releaseDetail(network))
+			} else if dropped != "" {
 				problems = append(problems, dropped)
 			}
 		}

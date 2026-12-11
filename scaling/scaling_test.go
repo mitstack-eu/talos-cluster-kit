@@ -37,14 +37,13 @@ func burst(id int64, key string, created time.Time) controlplane.Server {
 }
 
 type pod struct {
-	Namespace     string     `json:"namespace"`
-	Name          string     `json:"name"`
-	Node          *string    `json:"node"`
-	Phase         string     `json:"phase"`
-	OwnerKind     *string    `json:"ownerKind"`
-	Unschedulable bool       `json:"unschedulable"`
-	WaitingSince  *time.Time `json:"waitingSince,omitempty"`
-	Placement     any        `json:"placement,omitempty"`
+	Namespace     string  `json:"namespace"`
+	Name          string  `json:"name"`
+	Node          *string `json:"node"`
+	Phase         string  `json:"phase"`
+	OwnerKind     *string `json:"ownerKind"`
+	Unschedulable bool    `json:"unschedulable"`
+	Placement     any     `json:"placement,omitempty"`
 }
 
 func ptr(s string) *string { return &s }
@@ -298,47 +297,4 @@ func TestDecide_FailsOnAReportThatIsNotTheNodeReportsJSON(t *testing.T) {
 
 	require.Error(t, err)
 	assert.ErrorContains(t, err, start.Format(time.RFC3339), "the error names the report it could not read")
-}
-
-// arriving is twenty builder's pods whose waits began evenly from oldest to newest, untimed when oldest is zero.
-func arriving(oldest, newest time.Time) []pod {
-	pods := make([]pod, 0, 20)
-	for i := range 20 {
-		p, since := waiting("runner-"+strconv.Itoa(i)), oldest.Add(newest.Sub(oldest)*time.Duration(i)/19)
-		if !oldest.IsZero() {
-			p.WaitingSince = &since
-		}
-		pods = append(pods, p)
-	}
-	return pods
-}
-
-func TestDecide_HoldsWhilePodsStillArriveForAReadyWatcherAndGrowsForAllOfThemOnceAQuietSecondPassesOrTheOldestHasWaitedTenSeconds(t *testing.T) {
-	joined, at := member(1, "fsn1-1", start), start.Add(5*time.Minute)
-	grows := scaling.Decision{Want: 21, Detail: "20 pods wait for a node, so the Cloud pool grows from 1 to 21 of at most 24"}
-	ready, stopped := `,"watcher":{"ready":true}`, `,"watcher":{"ready":false}`
-	cases := map[string]struct {
-		pods    []pod
-		watcher string
-		want    scaling.Decision
-	}{
-		"a report made in the second the twentieth pod began waiting holds":                     {arriving(at.Add(-5*time.Second), at), ready, scaling.Decision{Want: 1}},
-		"a report made a quiet second after the twentieth grows for all twenty":                 {arriving(at.Add(-6*time.Second), at.Add(-time.Second)), ready, grows},
-		"a report made once the oldest has waited ten seconds grows though pods still arrive":   {arriving(at.Add(-10*time.Second), at), ready, grows},
-		"a report that names no time a pod began waiting grows as before":                       {arriving(time.Time{}, time.Time{}), ready, grows},
-		"a report reading the watcher with no ready pod grows, since no watcher report follows": {arriving(at.Add(-5*time.Second), at), stopped, grows},
-		"a report from a cluster with no watcher grows, since no watcher report follows":        {arriving(at.Add(-5*time.Second), at), "", grows},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			var asked []string
-			r := read(t, at, []controlplane.Server{joined}, append(tc.pods, job("busy", joined))...)
-			r.Body = append(r.Body[:len(r.Body)-1], tc.watcher+"}"...)
-			got, err := scaling.Decide(scaled(0, 24), []controlplane.Server{joined}, []report.Read{r}, asking(&asked))
-
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, judged(got), "the pool's decision")
-			assert.True(t, tc.want.Detail != "" || len(asked) == 0, "a held decision asks Hetzner for no server type: %v", asked)
-		})
-	}
 }

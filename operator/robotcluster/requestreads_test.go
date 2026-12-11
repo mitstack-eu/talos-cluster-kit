@@ -1,8 +1,7 @@
 package robotcluster_test
 
 // Within one request the cluster lists each kind of Cloud resource once, and the server types once however many pods
-// wait or for its runners' room, pods arriving together send one decision's calls and a quiet pool none, and its worker
-// install reads the Cloud afresh.
+// wait or for its runners' room, a quiet pool writes nothing, and its worker install reads the Cloud afresh.
 
 import (
 	"context"
@@ -193,35 +192,6 @@ func readsAfresh(ctx context.Context, e *robotclustertest.Env) (bool, error) {
 	return relabelled.Labels["probe"] == "taken", e.Cloud.SetNetworkLabels(context.Background(), network.ID, network.Labels)
 }
 
-// twentyWaiting is twenty runner pods that each began waiting at since.
-func twentyWaiting(since time.Time) []map[string]any {
-	pods := make([]map[string]any, 0, 20)
-	for i := range 20 {
-		pod := runnerAsking(fmt.Sprintf("runner-%d", i), "250m", "512Mi")
-		pod["waitingSince"] = since.UTC().Format(time.RFC3339)
-		pods = append(pods, pod)
-	}
-	return pods
-}
-
-// reportWatched sends the report now with the watcher member watcher, or with none when watcher is nil.
-func reportWatched(e *robotclustertest.Env, watcher map[string]any) {
-	r := e.Report()
-	if watcher != nil {
-		r["watcher"] = watcher
-	}
-	e.SendReport(r)
-}
-
-// twentyArrive brings e's settled pool a minute on to a report made in the second twenty runner pods began waiting.
-func twentyArrive(e *robotclustertest.Env, watcher map[string]any) {
-	settleWith(e, "1", "24")
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
-	e.WaitingPods = twentyWaiting(e.Now)
-	reportWatched(e, watcher)
-}
-
 // subscribeCalls is the Cloud reads and writes of one subscribe and its observe, and the members it created.
 func subscribeCalls(t *testing.T, e *robotclustertest.Env) (reads cloudtest.Reads, writes, created int) {
 	t.Helper()
@@ -232,31 +202,6 @@ func subscribeCalls(t *testing.T, e *robotclustertest.Env) (reads cloudtest.Read
 		observeEach(t, ctx, e, e.Desired())
 	})
 	return reads, e.Cloud.Writes() - before, len(e.ByRole(controlplane.RoleCloudWorker)) - members
-}
-
-func TestPool_TwentyPodsArrivingTogetherHoldUntilAQuietSecondAndThenSendTheCloudCallsOfTheOneDecisionTheySentBefore(t *testing.T) {
-	t.Parallel()
-	ready := map[string]any{"ready": true}
-	before := robotclustertest.New(t, cloudOnlySub, cloudOnly)
-	twentyArrive(before, nil)
-	wantReads, wantWrites, wantCreated := subscribeCalls(t, before)
-	require.Equal(t, 20, wantCreated, "a report from a cluster with no watcher grows the pool for all twenty in one decision, as before")
-
-	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
-	twentyArrive(e, ready)
-	reads, writes, created := subscribeCalls(t, e)
-
-	assert.Zero(t, created, "a report made in the second the twentieth pod began waiting, while the watcher runs, creates no member")
-	assert.Zero(t, writes, "and sends Hetzner no write")
-	assert.Zero(t, reads["AvailableServerTypes"], "and lists no server type")
-
-	e.Now = e.Now.Add(2 * time.Second)
-	reportWatched(e, ready)
-	reads, writes, created = subscribeCalls(t, e)
-
-	assert.Equal(t, wantCreated, created, "the report a quiet second later grows the pool for all twenty")
-	assert.Equal(t, wantWrites, writes, "with the Hetzner writes of the one decision before")
-	assert.Equal(t, wantReads, reads, "and its Hetzner reads")
 }
 
 func TestPool_AQuietPoolSendsHetznerNoWriteAndListsNoServerTypeInAnHourOfReports(t *testing.T) {

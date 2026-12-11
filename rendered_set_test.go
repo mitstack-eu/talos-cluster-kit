@@ -784,7 +784,7 @@ func TestManifests_EveryPodThatMountsTheRunnerSweepsCopyOfTheRunnerTokenRunsOnTh
 			}
 		}
 	}
-	assert.Len(t, mounts, 2, "the node report's pod alone mounts the copy, as its CronJob and its watcher run it, which shows the search finds a mount: %v", mounts)
+	assert.Len(t, mounts, 1, "the node report's pod alone mounts the copy, which shows the search finds a mount: %v", mounts)
 }
 
 func TestManifests_TheRunnerCachesRunAsDeploymentsKeptOffBurstMembersSoTheirEntriesOutliveTheBurstMembersThatCome(t *testing.T) {

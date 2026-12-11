@@ -237,17 +237,11 @@ func meshTarget(t *testing.T) string {
 
 func runReport(t *testing.T, fakes map[string]string, env ...string) (*testutil.Tools, *postedReport, string, error) {
 	t.Helper()
-	return runScript(t, fakes, nil, env...)
+	return runReportClosing(t, 0, fakes, env...)
 }
 
-// runScript runs the report's script with args as its CronJob's container would, against the fakes and a fake platform.
-func runScript(t *testing.T, fakes map[string]string, args []string, env ...string) (*testutil.Tools, *postedReport, string, error) {
-	t.Helper()
-	return runScriptClosing(t, 0, fakes, args, env...)
-}
-
-// runScriptClosing is runScript against a platform that closes its first unanswered posts without an answer.
-func runScriptClosing(t *testing.T, unanswered int, fakes map[string]string, args []string, env ...string) (*testutil.Tools, *postedReport, string, error) {
+// runReportClosing is runReport against a platform that closes its first unanswered posts without an answer.
+func runReportClosing(t *testing.T, unanswered int, fakes map[string]string, env ...string) (*testutil.Tools, *postedReport, string, error) {
 	t.Helper()
 	server, posted := fakePlatform(t, unanswered)
 	all := map[string]string{"talosctl": fakeTalosctl, "kubectl": fakeKubectl}
@@ -268,7 +262,7 @@ func runScriptClosing(t *testing.T, unanswered int, fakes map[string]string, arg
 		"REPORT_TOKEN_FILE=" + token, "CURL_CA_BUNDLE=" + ca, "MESH_PROBE_URL=" + meshTarget(t),
 		"MESH_PROBE_ANSWER=" + rendered["MESH_PROBE_ANSWER"], "MESH_PROBE_IDENTITY=" + rendered["MESH_PROBE_IDENTITY"],
 		"MESH_PROBE_CONFIGMAP=" + rendered["MESH_PROBE_CONFIGMAP"], "OPENBAO_MEMBERS=" + openBao(t, healthyOpenBao...),
-		"OPENBAO_CA_FILE=" + ca, "ARGOCD_URL=" + argoCD(t, signedOut, http.StatusOK, loginsOff)}, env...)...), args...)
+		"OPENBAO_CA_FILE=" + ca, "ARGOCD_URL=" + argoCD(t, signedOut, http.StatusOK, loginsOff)}, env...)...))
 	posted.mu.Lock()
 	defer posted.mu.Unlock()
 	return tools, posted, out, err
@@ -704,7 +698,7 @@ func TestReport_PostsEachMemberItReadsFromAHealthyCluster(t *testing.T) {
 		member, msg string
 		want        any
 	}{
-		"every pod with its namespace, node, phase, controller kind, whether no node can take it, its placement and since when when none can, and containers": {"pods", "", readJSON(t, "testdata", "golden", "pods.json")},
+		"every pod with its namespace, node, phase, controller kind, whether no node can take it, its placement when none can, and containers": {"pods", "", readJSON(t, "testdata", "golden", "pods.json")},
 		"each node's state and ephemeral volume with its encryption": {"systemVolumes", "",
 			readJSON(t, "testdata", "golden", "system-volumes.json")},
 		"the key set the API server signs service account tokens with, under jwks": {"jwks",
@@ -1714,7 +1708,7 @@ func imageJq(t *testing.T) string {
 }
 
 func TestReport_PostsAgainWhenThePlatformClosesTheConnectionUnansweredAndThePlatformTakesTheReport(t *testing.T) {
-	_, posted, out, err := runScriptClosing(t, 1, nil, nil, "REPORT_READ_SECONDS=1")
+	_, posted, out, err := runReportClosing(t, 1, nil, "REPORT_READ_SECONDS=1")
 
 	require.NoError(t, err, "a report whose first post met no answer:\n%s", out)
 	assert.Equal(t, 1, posted.closed, "the posts closed unanswered")
@@ -1728,7 +1722,7 @@ func TestReport_StopsPostingOnceWhatTheReadsLeftOfTheRunsBudgetIsSpentAndFailsNa
 	const budget = 84 * time.Second
 	start := time.Now()
 
-	_, posted, out, err := runScriptClosing(t, 1000, nil, nil, "REPORT_READ_SECONDS=1")
+	_, posted, out, err := runReportClosing(t, 1000, nil, "REPORT_READ_SECONDS=1")
 
 	took := time.Since(start)
 	require.Error(t, err, "a report the platform never answered passed:\n%s", out)

@@ -34,9 +34,6 @@ const controlPlaneRole = constants.LabelNodeRoleControlPlane
 // cordonTaint is the taint Kubernetes puts on a cordoned node.
 const cordonTaint = "node.kubernetes.io/unschedulable"
 
-// runnerReportSource names what a runner cluster's node report adds to any other's, its watcher among it.
-const runnerReportSource = "report with runners"
-
 // sharedManifests is what renderedManifests renders once for the process and hands out only as copies.
 var sharedManifests map[string][]byte
 
@@ -89,7 +86,7 @@ func renderManifests(t *testing.T) map[string][]byte {
 	runnerReport, err := report.Manifests(report.Inputs{URL: "https://api.mitstack.dev/v1/cluster-reports", SubscriptionID: "sub_0123456789ab",
 		ToolsImage: testutil.ToolsImage, ProofScript: "echo report-proof\n", Runners: &reportRunners})
 	require.NoError(t, err)
-	out[runnerReportSource] = documentsBeyond(t, testutil.Documents(t, reportManifests), runnerReport)
+	out["report with runners"] = documentsBeyond(t, testutil.Documents(t, reportManifests), runnerReport)
 	began := time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)
 	healthy := report.Read{At: began, Body: []byte(`{"etcd":{"members":[{"hostname":"shop-node-fsn1","healthy":true},{"hostname":"shop-node-nbg1","healthy":false},{"hostname":"shop-node-hel1","healthy":true}]}}`)}
 	removeMember, err := etcd.RemoveMemberJob(etcd.RemoveMember{Hostname: "shop-node-nbg1", ToolsImage: testutil.ToolsImage, Report: healthy, StepStart: began, Guard: redundanttest.Guard})
@@ -393,6 +390,5 @@ func TestManifests_ALongRunningPodThatSelectsControlPlaneNodesWaitsForTheCordonT
 			"%s tolerates %s:NoSchedule, so the pod a drain evicts may be placed back on the node it empties, which Talos then reboots", where, cordonTaint)
 	}
 
-	assert.Contains(t, longRunning, runnerReportSource+": Deployment mitstack-node-report-watch.spec.template.spec", "the long-running pods that select control-plane nodes")
 	assert.Contains(t, longRunning, "telemetry/mitstack-telemetry: Deployment mitstack-telemetry-cluster.spec.template.spec", "the long-running pods that select control-plane nodes")
 }

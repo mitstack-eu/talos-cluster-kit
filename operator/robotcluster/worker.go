@@ -297,7 +297,7 @@ func (c convergence) workerStep(ctx context.Context, network controlplane.Networ
 		}}, true, nil
 	case progress == WorkerRunning:
 		// A write may have landed before its process died, and a worker that joined must not be written again.
-		return controlplane.Step{What: fmt.Sprintf("record the write of dedicated server %d lost, for the next node report to judge", server), Run: func(ctx context.Context) error {
+		return controlplane.Step{What: fmt.Sprintf("record the write of dedicated server %d lost, for the node reports of the next 15 minutes to judge", server), Run: func(ctx context.Context) error {
 			return setWorkerProgress(ctx, c.plane, network.ID, WorkerLost, nil)
 		}}, true, nil
 	case progress == WorkerLost:

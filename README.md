@@ -8975,8 +8975,8 @@ retries, and none runs a `sleep` loop of its own:
 
 | Wait | Script | What it waits on |
 |---|---|---|
-| The image server's address on its private network, which Hetzner hands out by DHCP | `operator/robotcluster/robotworker/scripts/build-and-serve.sh` | The kernel's route events, read through `ip monitor route`, until the private interface routes to the network's router, for at most `SERVE_ADDRESS_WAIT` seconds, 120 by default |
-| The registry of imager, the Talos container that builds the image, before the one `docker pull` | `operator/robotcluster/robotworker/scripts/build-and-serve.sh` | curl's retries against the registry's `/v2/`, `SERVE_PULL_ATTEMPTS` of them, 30 by default, `SERVE_PULL_DELAY` seconds apart, 10 by default, since a registry sends no signal once it answers. The pull then runs once, because Docker retries each layer's download itself, five times by default |
+| The image server's address on its private network, which Hetzner hands out by DHCP | `workerimage/scripts/build-and-serve.sh` | The kernel's route events, read through `ip monitor route`, until the private interface routes to the network's router, for at most `SERVE_ADDRESS_WAIT` seconds, 120 by default |
+| The registry of imager, the Talos container that builds the image, before the one `docker pull` | `workerimage/scripts/build-and-serve.sh` | curl's retries against the registry's `/v2/`, `SERVE_PULL_ATTEMPTS` of them, 30 by default, `SERVE_PULL_DELAY` seconds apart, 10 by default, since a registry sends no signal once it answers. The pull then runs once, because Docker retries each layer's download itself, five times by default |
 | The image server, while it builds the image | `operator/robotcluster/robotworker/scripts/rescue.sh` | curl's retries of a `HEAD` request with the pinned key, `RESCUE_FETCH_ATTEMPTS` of them, 90 by default, `RESCUE_FETCH_DELAY` seconds apart, 10 by default. The image then streams onto the disk once, since curl's retries would append to a disk |
 
 The rescue system clears no disk until the image server has answered with the

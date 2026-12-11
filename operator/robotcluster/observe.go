@@ -451,7 +451,7 @@ func workerDetail(network controlplane.Network) string {
 		return "the Robot worker's install has run since " + workerProgressAt(network)
 	case WorkerLost:
 		return "the Robot worker's install was lost with the operator's process at " + workerProgressAt(network) +
-			", and the next node report tells whether the worker joined"
+			", and a node report listing the worker, or one 15 minutes after that leaving it out, tells whether the worker joined"
 	case WorkerFailed:
 		return "the Robot worker's install failed at " + workerProgressAt(network)
 	}

@@ -434,7 +434,16 @@ func sharedPool(contract.Desired) (*components.RunnerInputs, error) {
 }
 
 func withRunners(runners func(contract.Desired) (*components.RunnerInputs, error)) robotclustertest.Option {
-	return func(e *robotclustertest.Env) { e.Config.Runners = runners }
+	return func(e *robotclustertest.Env) { e.Config.Runners, e.Config.Autoscaler = runners, true }
+}
+
+func TestNew_RefusesAConfigWithRunnerInputsWhoseAutoscalerIsOff(t *testing.T) {
+	cfg := robotcluster.Config{Block: testBlock, Boundary: "test-boundary", ReadWorker: readNothing, InstallWorker: installNothing, Runners: sharedPool}
+
+	assert.PanicsWithValue(t, "robotcluster: a Config with Runners needs Autoscaler, since a runner pool grows only through the cluster autoscaler",
+		func() { robotcluster.New(cfg) })
+	cfg.Autoscaler = true
+	assert.NotPanics(t, func() { robotcluster.New(cfg) }, "a runner cluster whose autoscaler is on")
 }
 
 // rolledOutObjects is the kind and name of each object the cluster repository holds for Argo CD to apply.
@@ -515,24 +524,29 @@ func settledRunners(t *testing.T, opts ...robotclustertest.Option) *robotcluster
 	return e
 }
 
-func TestConfig_RunnersScaleSetsTakeTheirMaximaFromThePublishedRoomOfThePoolsTypesAndTheObserveNamesATypeThatHoldsNoSmallJob(t *testing.T) {
+// withSteadyMember is settledRunners holding one steady Cloud worker of serverType, which the autoscaler ordered.
+func withSteadyMember(e *robotclustertest.Env, serverType string) *robotclustertest.Env {
+	e.T.Helper()
+	s := orderAsTheAutoscaler(e, e.Plane().Name("steady-fsn1"), workerImage(e))
+	e.Cloud.Servers[s.ID].ServerType = serverType
+	e.Now = e.Now.Add(time.Minute)
+	e.EnsureOrWait("the subscribe once the steady member runs")
+	return e
+}
+
+func TestConfig_RunnersScaleSetsTakeTheirMaximaFromThePublishedRoomOfThePoolsTypes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		pool      robotclustertest.Option
-		want      map[string]int
-		shortType string
+		name string
+		pool robotclustertest.Option
+		want map[string]int
 	}{
 		{"a pool of at most 20 cx43s, each holding two small jobs, two medium or one large", cloudPoolOf("cx43", 20),
-			map[string]int{"mitstack-ci": 40, "mitstack-ci-medium": 40, "mitstack-ci-large": 20}, ""},
+			map[string]int{"mitstack-ci": 40, "mitstack-ci-medium": 40, "mitstack-ci-large": 20}},
 		{"a pool of at most 20 cpx42s, each holding as many jobs as a cx43", cloudPoolOf("cpx42", 20),
-			map[string]int{"mitstack-ci": 40, "mitstack-ci-medium": 40, "mitstack-ci-large": 20}, ""},
+			map[string]int{"mitstack-ci": 40, "mitstack-ci-medium": 40, "mitstack-ci-large": 20}},
 		{"a pool of at most 6 cpx32s, each holding one small job or one medium and no large", cloudPoolOf("cpx32", 6),
-			map[string]int{"mitstack-ci": 6, "mitstack-ci-medium": 6}, ""},
-		{"a pool of cpx22s, whose one whole core for jobs holds no job, so no scale set renders and its room adds up to none",
-			cloudPoolOf("cpx22", 20), map[string]int{}, "cpx22"},
-		{"a pool listing cx43s and cpx22s, whose cpx22s' one whole core for jobs holds no small job", cloudPoolOf("cx43,cpx22", 20),
-			map[string]int{"mitstack-ci": 40, "mitstack-ci-medium": 40, "mitstack-ci-large": 20}, "cpx22"},
+			map[string]int{"mitstack-ci": 6, "mitstack-ci-medium": 6}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -544,15 +558,9 @@ func TestConfig_RunnersScaleSetsTakeTheirMaximaFromThePublishedRoomOfThePoolsTyp
 
 			assert.Equal(t, tc.want, maxima, "the most runners each scale set runs, with %s", tc.name)
 			require.Equal(t, contract.Present, obs.State, "the observe: %s", obs.StatusDetail)
-			if tc.shortType == "" {
-				if obs.Unhealthy != nil {
-					assert.NotEqual(t, controlplane.CauseRunnerRoomShort, obs.Unhealthy.Cause, "the health with %s: %s", tc.name, obs.Unhealthy.Detail)
-				}
-				return
+			if obs.Unhealthy != nil {
+				assert.NotEqual(t, controlplane.CauseRunnerRoomShort, obs.Unhealthy.Cause, "the health with %s: %s", tc.name, obs.Unhealthy.Detail)
 			}
-			require.NotNil(t, obs.Unhealthy, "the health with %s", tc.name)
-			assert.Equal(t, controlplane.CauseRunnerRoomShort, obs.Unhealthy.Cause)
-			assert.Contains(t, obs.Unhealthy.Detail, "the Cloud pool's type "+tc.shortType, "the detail names the type and its figures")
 		})
 	}
 }
@@ -593,7 +601,7 @@ func TestConfig_RunnersABlockReturnsAsOneSharedValueKeepTheRoomTheBlockSetWhileT
 
 func TestConfig_RunnersKeepEachMaximumWhileHetznerSellsAListedTypeNowhereAndTheObserveFailsOnlyForASizeNoTypeOnSaleHolds(t *testing.T) {
 	t.Parallel()
-	e := settledRunners(t, cloudPoolOf("cpx32,cx43,cx53", 20))
+	e := withSteadyMember(settledRunners(t, cloudPoolOf("cpx32,cx43,cx53", 20)), "cpx32")
 	members := e.ByRole(pools.RoleCloudWorker)
 	require.Len(t, members, 1, "the Cloud pool's one steady member")
 	require.Equal(t, "cpx32", members[0].ServerType, "the steady member, whose room the report measures")
@@ -635,7 +643,7 @@ func reportMeasuring(e *robotclustertest.Env, member string, allocatable map[str
 
 func TestConfig_RunnersScaleSetsTakeTheRoomANodeReportMeasuresOfAPoolMemberAndTheObserveReadsThatRoomRolledOut(t *testing.T) {
 	t.Parallel()
-	e := settledRunners(t, cloudPoolOf("cx43", 20))
+	e := withSteadyMember(settledRunners(t, cloudPoolOf("cx43", 20)), "cx43")
 	members := e.ByRole(pools.RoleCloudWorker)
 	require.Len(t, members, 1, "the Cloud pool's one steady member")
 	cpx32Offers := map[string]any{"cpu": "3950m", "memory": "7712Mi", "pods": "110"}

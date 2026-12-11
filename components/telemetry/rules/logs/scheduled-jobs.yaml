@@ -1,0 +1,13 @@
+name: mitstack-scheduled-jobs
+interval: 5m
+rules:
+  # A CronJob names each Job by its own name and the run's scheduled minute, eight digits, which tells a scheduled run from any other Job.
+  - alert: ScheduledRunFailed
+    expr: |
+      sum by (mitstack_subscription_id, job_namespace, cronjob) (count_over_time({service_name=~"unknown_service|kubernetes-events"} | event_domain="k8s" | json watch="type", reason="object.reason", job_namespace="object.regarding.namespace", job="object.regarding.name" | watch!="DELETED" | reason=~"BackoffLimitExceeded|DeadlineExceeded|PodFailurePolicy" | job=~".+-[0-9]{8}" | label_format cronjob=`{{ regexReplaceAll "-[0-9]{8}$" .job "" }}` [30m]))
+      unless
+      sum by (mitstack_subscription_id, job_namespace, cronjob) (count_over_time({service_name=~"unknown_service|kubernetes-events"} | event_domain="k8s" | json watch="type", reason="object.reason", job_namespace="object.regarding.namespace", job="object.regarding.name" | watch!="DELETED" | reason="Completed" | job=~".+-[0-9]{8}" | label_format cronjob=`{{ regexReplaceAll "-[0-9]{8}$" .job "" }}` [10m]))
+    for: 10m
+    annotations:
+      title: Scheduled run failed
+      summary: "The last scheduled run of CronJob {{ $labels.job_namespace }}/{{ $labels.cronjob }} on cluster {{ $labels.mitstack_subscription_id }} failed and no later run has completed"

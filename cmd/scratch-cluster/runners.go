@@ -46,12 +46,16 @@ type resourceLimits struct {
 }
 
 type containerStatus struct {
-	Name  string `json:"name"`
-	State struct {
+	Name    string `json:"name"`
+	Started *bool  `json:"started"`
+	State   struct {
 		Waiting *struct {
 			Reason  string `json:"reason"`
 			Message string `json:"message"`
 		} `json:"waiting"`
+		Running *struct {
+			StartedAt time.Time `json:"startedAt"`
+		} `json:"running"`
 		Terminated *struct {
 			ExitCode   int       `json:"exitCode"`
 			Reason     string    `json:"reason"`
@@ -59,6 +63,27 @@ type containerStatus struct {
 			FinishedAt time.Time `json:"finishedAt"`
 		} `json:"terminated"`
 	} `json:"state"`
+}
+
+func (s containerStatus) startedAt() (time.Time, bool) {
+	switch {
+	case s.State.Running != nil:
+		return s.State.Running.StartedAt, true
+	case s.State.Terminated != nil:
+		return s.State.Terminated.StartedAt, true
+	}
+	return time.Time{}, false
+}
+
+func (s containerStatus) waitingFor() string {
+	w := s.State.Waiting
+	if w == nil {
+		return ""
+	}
+	if w.Message == "" {
+		return ": " + w.Reason
+	}
+	return ": " + w.Reason + ": " + w.Message
 }
 
 type jobPod struct {
@@ -83,10 +108,19 @@ type jobPod struct {
 
 type podEvent struct {
 	LastTimestamp time.Time `json:"lastTimestamp"`
+	EventTime     time.Time `json:"eventTime"`
 	Type          string    `json:"type"`
 	Reason        string    `json:"reason"`
 	Message       string    `json:"message"`
 	Count         int       `json:"count"`
+}
+
+// when is the event's time, which an event written through the events.k8s.io API may carry in eventTime alone.
+func (e podEvent) when() time.Time {
+	if e.LastTimestamp.IsZero() {
+		return e.EventTime
+	}
+	return e.LastTimestamp
 }
 
 type podEvents struct {
@@ -101,14 +135,14 @@ func podEventsPath(pod string) string {
 // podEventLines quotes the pod's events oldest first, so a pod that never started shows what held it.
 func podEventLines(events podEvents) []string {
 	items := slices.Clone(events.Items)
-	slices.SortStableFunc(items, func(a, b podEvent) int { return a.LastTimestamp.Compare(b.LastTimestamp) })
+	slices.SortStableFunc(items, func(a, b podEvent) int { return a.when().Compare(b.when()) })
 	lines := make([]string, 0, len(items))
 	for _, e := range items {
 		times := ""
 		if e.Count > 1 {
 			times = fmt.Sprintf(" (%d times)", e.Count)
 		}
-		lines = append(lines, fmt.Sprintf("event %s %s %s%s: %s", e.LastTimestamp.UTC().Format(time.RFC3339), e.Type, e.Reason, times, e.Message))
+		lines = append(lines, fmt.Sprintf("event %s %s %s%s: %s", e.when().UTC().Format(time.RFC3339), e.Type, e.Reason, times, e.Message))
 	}
 	return lines
 }
@@ -157,29 +191,34 @@ func judgeJobPod(pod jobPod) ([]string, error) {
 	for _, s := range slices.Concat(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses) {
 		ended[s.Name] = s
 	}
+	runnerStarted, runnerRan := ended[runnerContainer].startedAt()
+	// held is set once an earlier step explains why the runner never ran, so the runner's own wait adds nothing.
+	held := false
 	for _, c := range pod.Spec.InitContainers {
-		state := ended[c.Name].State.Terminated
-		if state == nil {
-			problem := c.Name + " never ended"
-			if waiting := ended[c.Name].State.Waiting; waiting != nil {
-				problem += ": " + waiting.Reason + ": " + waiting.Message
-			}
-			problems = append(problems, problem)
-			continue
-		}
+		status := ended[c.Name]
 		if c.Name == dockerContainer {
 			period := 0
 			if c.StartupProbe != nil {
 				period = c.StartupProbe.PeriodSeconds
 			}
-			// The runner starts only once the Docker daemon's startup probe passes, so its start marks the daemon ready.
-			runner := ended[runnerContainer].State.Terminated
-			if runner == nil {
-				problems = append(problems, c.Name+" never became ready, so the runner never ran")
-				continue
+			daemonStarted, daemonRan := status.startedAt()
+			switch {
+			case !daemonRan:
+				problems, held = append(problems, c.Name+" never started"+status.waitingFor()), true
+			case runnerRan:
+				// The runner starts only once the Docker daemon's startup probe passes, so its start marks the daemon ready.
+				lines = append(lines, fmt.Sprintf("%s: CPU limit %s, probed every %ds, ready and the runner started %s after it started",
+					c.Name, c.Resources.Limits.CPU, period, runnerStarted.Sub(daemonStarted)))
+			case status.Started != nil && *status.Started:
+				lines = append(lines, fmt.Sprintf("%s: CPU limit %s, probed every %ds, ready", c.Name, c.Resources.Limits.CPU, period))
+			default:
+				problems, held = append(problems, c.Name+" never became ready, so the runner never ran"), true
 			}
-			lines = append(lines, fmt.Sprintf("%s: CPU limit %s, probed every %ds, ready and the runner started %s after it started",
-				c.Name, c.Resources.Limits.CPU, period, runner.StartedAt.Sub(state.StartedAt)))
+			continue
+		}
+		state := status.State.Terminated
+		if state == nil {
+			problems, held = append(problems, c.Name+" never ended"+status.waitingFor()), true
 			continue
 		}
 		lines = append(lines, fmt.Sprintf("%s: CPU limit %s, took %s, exit %d", c.Name, c.Resources.Limits.CPU,
@@ -187,6 +226,9 @@ func judgeJobPod(pod jobPod) ([]string, error) {
 		if state.ExitCode != 0 {
 			problems = append(problems, fmt.Sprintf("%s exited %d: %s", c.Name, state.ExitCode, state.Reason))
 		}
+	}
+	if !runnerRan && !held {
+		problems = append(problems, runnerContainer+" never started"+ended[runnerContainer].waitingFor())
 	}
 	if runner := ended[runnerContainer].State.Terminated; runner != nil && runner.ExitCode != 0 {
 		problems = append(problems, fmt.Sprintf("%s exited %d: %s", runnerContainer, runner.ExitCode, runner.Reason))
@@ -234,8 +276,11 @@ func checkRunners(ctx context.Context, in inputs, a *access) error {
 			Items []jobPod `json:"items"`
 		}
 		path := "/api/v1/namespaces/" + components.RunnersNamespace + "/pods?labelSelector=job-name%3D" + name
-		if err := a.get(ctx, path, &pods); err != nil || len(pods.Items) != 1 {
-			return errors.Join(watched, fmt.Errorf("finding the pod of %s: %d found, %v", name, len(pods.Items), err))
+		if err := a.get(ctx, path, &pods); err != nil {
+			return errors.Join(watched, fmt.Errorf("finding the pod of %s: %w", name, err))
+		}
+		if len(pods.Items) != 1 {
+			return errors.Join(watched, fmt.Errorf("finding the pod of %s: %d found", name, len(pods.Items)))
 		}
 		lines, judged := judgeJobPod(pods.Items[0])
 		if judged != nil {

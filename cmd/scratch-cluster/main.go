@@ -105,6 +105,11 @@ func cli(args []string, getenv func(string) string, stderr io.Writer, start func
 		refusals = append(refusals, "-tools-image is unset: dispatch the kit's CI on the commit with the input scratch_label "+
 			"set to the run's label, and pass the image its scratch tools image job prints")
 	}
+	for _, named := range []struct{ flag, image string }{{"-runner-image", in.runnerImage}, {"-docker-image", in.dockerImage}} {
+		if _, digest, _ := strings.Cut(named.image, "@"); named.image != "" && !digestPattern.MatchString(digest) {
+			refusals = append(refusals, named.flag+" takes <image>@sha256:<digest>, since a tag can move between the run's pods")
+		}
+	}
 	if (in.runnerImage == "") != (in.dockerImage == "") {
 		refusals = append(refusals, "-runner-image and -docker-image go together, since a job's pod runs both")
 	}

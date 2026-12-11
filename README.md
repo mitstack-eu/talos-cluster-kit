@@ -9341,7 +9341,8 @@ on:
 - The runner services, which run GitHub Actions jobs on the cluster, with
   `-runner-image` and `-docker-image` together. The first names a runner image
   a release of the kit published. The second names the image a job's Docker
-  daemon runs in. Name each by its digest. The kit in a commit that is no
+  daemon runs in. Name each by its digest, as `<image>@sha256:<digest>`; the
+  run refuses an image named by its tag alone. The kit in a commit that is no
   release names no runner image that exists, so the run cannot choose one
   itself. Each job's pod runs in its own user namespace, as it does in a pool
   whose jobs are isolated. The pool then keeps a second worker, since on a lone
@@ -9547,8 +9548,8 @@ same label left, since their waiting pods would take the room of the new ones.
 The run changes one thing in that template: the runner
 container runs `docker info` in place of the GitHub runner. The stand-in
 refuses the lease of the GitHub token, so GitHub never hears of the scale set
-and sends it no job. The first pod's server may still have to pull the images,
-and the later two find them there.
+and sends it no job. A pod's server pulls the images the first time a pod
+lands on it, so a later pod on the same server finds them there.
 
 For each pod the run prints how long each step before the runner took and its
 CPU limit. For the Docker daemon it prints how often Kubernetes asks whether
@@ -9556,9 +9557,12 @@ it is ready, and the time from the daemon's start to the runner's. The runner
 starts only once the daemon has answered, so that time shows the daemon
 becoming ready. Kubernetes records these times in whole seconds. The run fails
 when no server takes a pod, when a step never ends or fails, when the daemon
-never becomes ready, or when `docker info` gets no answer from it. For such a
-pod it prints the scheduler's answer, why each waiting container waits, and
-the pod's events, so the output alone names what held it. How GitHub hands a
+never starts or never becomes ready, when the runner never starts, or when
+`docker info` gets no answer from the daemon. Each failure names its container:
+`dind never started`, `dind never became ready, so the runner never ran`,
+`runner never started`, `<step> never ended` or `<container> exited <code>`.
+For such a pod it prints the scheduler's answer, why each waiting container
+waits, and the pod's events, so the output alone names what held it. How GitHub hands a
 job to a runner stays unproven by a scratch run.
 
 Without `-harbor`, the other components the run switches on ship no check of

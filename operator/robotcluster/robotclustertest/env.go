@@ -153,6 +153,8 @@ type Env struct {
 	installs int
 	reads    int
 	written  bool
+	// joinsAt is when the written worker's node first joins, the zero time joining as it is written.
+	joinsAt time.Time
 	// validates counts the validates Validate sent, so each carries its own idempotency key.
 	validates int
 	events    []string
@@ -422,11 +424,17 @@ func (e *Env) Reads() int {
 	return e.reads
 }
 
-// workerWritten is whether an install wrote the dedicated server's worker, which then runs as a node.
+// workerWritten is whether an install wrote the dedicated server's worker and it has booted, so it runs as a node.
 func (e *Env) workerWritten() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.written
+	return e.written && !e.Now.Before(e.joinsAt)
+}
+
+// WorkerJoinsIn has the written worker boot for d from now, as a server does after its write, so no report before then
+// lists it.
+func (e *Env) WorkerJoinsIn(d time.Duration) {
+	with(&e.mu, func() { e.joinsAt = e.Now.Add(d) })
 }
 
 // LoseWrite leaves the dedicated server's worker unwritten, as a write that died before its image reached the disk

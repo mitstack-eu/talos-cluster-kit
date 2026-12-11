@@ -47,7 +47,7 @@ func reportOfRunners(t *testing.T, at time.Time, runners any) observe.NodeReport
 // sweepingCluster is a cluster running the runner services runners names, or failing to read them with runnersErr,
 // read ten minutes after sweptAt, whose node reports are reports, or the read's err.
 func sweepingCluster(runners *components.RunnerInputs, runnersErr error, reports []observe.NodeReport, err error) *robotcluster.Cluster {
-	return robotcluster.New(robotcluster.Config{Block: testBlock, Boundary: "test-boundary", InstallWorker: installNothing,
+	return robotcluster.New(robotcluster.Config{Block: testBlock, Boundary: "test-boundary", ReadWorker: readNothing, InstallWorker: installNothing,
 		Runners:     func(contract.Desired) (*components.RunnerInputs, error) { return runners, runnersErr },
 		Now:         func() time.Time { return sweptAt.Add(10 * time.Minute) },
 		NodeReports: func(context.Context, contract.Desired, string) ([]observe.NodeReport, error) { return reports, err }})

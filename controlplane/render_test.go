@@ -5,7 +5,6 @@ package controlplane_test
 import (
 	"bytes"
 	"cmp"
-	"compress/gzip"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
@@ -32,6 +31,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/image"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
+	"github.com/mitstack-eu/talos-cluster-kit/serve"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 	"github.com/mitstack-eu/talos-cluster-kit/tools"
 	"github.com/stretchr/testify/assert"
@@ -45,16 +45,9 @@ type mergeRule struct {
 }
 
 type renderedCloudConfig struct {
-	MergeHow   []mergeRule    `yaml:"merge_how"`
-	WriteFiles []renderedFile `yaml:"write_files"`
-	RunCmd     [][]string     `yaml:"runcmd"`
-}
-
-type renderedFile struct {
-	Path        string `yaml:"path"`
-	Permissions string `yaml:"permissions"`
-	Content     string `yaml:"content"`
-	Encoding    string `yaml:"encoding"`
+	MergeHow   []mergeRule  `yaml:"merge_how"`
+	WriteFiles []serve.File `yaml:"write_files"`
+	RunCmd     [][]string   `yaml:"runcmd"`
 }
 
 func decodeCloudConfig(t *testing.T, data string) renderedCloudConfig {
@@ -65,29 +58,16 @@ func decodeCloudConfig(t *testing.T, data string) renderedCloudConfig {
 	return c
 }
 
-func (c renderedCloudConfig) file(t *testing.T, path string) renderedFile {
+func (c renderedCloudConfig) file(t *testing.T, path string) serve.File {
 	t.Helper()
 	for _, f := range c.WriteFiles {
-		if f.Path != path {
-			continue
+		if f.Path == path {
+			f.Content, f.Encoding = testutil.FileContent(t, f), ""
+			return f
 		}
-		switch f.Encoding {
-		case "":
-		case "gz+b64":
-			zipped, err := base64.StdEncoding.DecodeString(f.Content)
-			require.NoError(t, err, "the base64 of %s", path)
-			r, err := gzip.NewReader(bytes.NewReader(zipped))
-			require.NoError(t, err, "the gzip of %s", path)
-			plain, err := io.ReadAll(r)
-			require.NoError(t, err, "the gzip of %s", path)
-			f.Content, f.Encoding = string(plain), ""
-		default:
-			require.Failf(t, "unknown encoding", "%s is in the encoding %q, which this test does not decode", path, f.Encoding)
-		}
-		return f
 	}
 	require.Failf(t, "no such file", "the cloud-config writes no %s", path)
-	return renderedFile{}
+	return serve.File{}
 }
 
 // gatewayParts splits the gateway's MIME user data into its cloud-config parts, in order, each gzipped one decompressed
@@ -111,12 +91,7 @@ func gatewayParts(t *testing.T, data string) []string {
 		require.NoError(t, err)
 		if part.Header.Get("Content-Type") == "application/gzip" {
 			require.Equal(t, "base64", part.Header.Get("Content-Transfer-Encoding"), "a gzipped part's transfer encoding")
-			zipped, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(string(body), "\n", ""))
-			require.NoError(t, err, "the base64 of a gzipped part")
-			r, err := gzip.NewReader(bytes.NewReader(zipped))
-			require.NoError(t, err, "the gzip of a gzipped part")
-			body, err = io.ReadAll(r)
-			require.NoError(t, err, "the gzip of a gzipped part")
+			body = []byte(testutil.FileContent(t, serve.File{Path: "a gzipped part", Content: strings.ReplaceAll(string(body), "\n", ""), Encoding: serve.GzipBase64}))
 		} else {
 			assert.Equal(t, `text/cloud-config; charset="us-ascii"`, part.Header.Get("Content-Type"))
 		}

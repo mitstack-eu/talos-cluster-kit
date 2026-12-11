@@ -11,7 +11,6 @@ add port 80 to the ingress load balancer in fsn1 (took)
 add port 443 to the ingress load balancer in fsn1 (took)
 create the gateway and the builders (took)
 attach the gateway in fsn1 to the network at its fixed address before its first boot (took)
-target the worker at 10.0.1.2 from the ingress load balancer in fsn1 (took)
 attach the gateway in nbg1 to the network at its fixed address before its first boot (took)
 attach the gateway in hel1 to the network at its fixed address before its first boot (took)
 attach the builder to the network at its fixed address (took)
@@ -21,6 +20,9 @@ power on the gateway in hel1 (took)
 power on the builder (took)
 attach the worker builder to the network at its fixed address (took)
 power on the worker builder (took)
+read the hardware of dedicated server 1000042 from its rescue system (took)
+couple vSwitch mitstack-sub-a1b2c3d4e5f6's subnet 10.0.1.0/24 to the cluster network (took)
+target the worker at 10.0.1.2 from the ingress load balancer in fsn1 (took)
 start the snapshot of the builder's disk (took)
 start the snapshot of the worker builder's disk (took)
 delete the builder, whose disk holds every key of the cluster, beside its snapshot (took)
@@ -28,257 +30,214 @@ create the node in fsn1 from the snapshot (took)
 create the node in nbg1 from the snapshot (took)
 create the node in hel1 from the snapshot (took)
 delete the worker builder beside its snapshot (took)
+commit Job mitstack-robot-image-9303ec5e449d, which orders the worker's image server, to acme/shop-cluster (took)
+write the worker onto dedicated server 1000042 from image server 1015 (took)
+take out the image server Job of the written worker from acme/shop-cluster (took)
 
 ## created
 api-load-balancer-fsn1 hetzner.load-balancer loadBalancerId=1003
-dedicated-server hetzner.dedicated-server serverNumber=3041839
+dedicated-server hetzner.dedicated-server serverNumber=1000042
 gateway-fsn1 hetzner.server serverId=1005
 gateway-hel1 hetzner.server serverId=1007
 gateway-nbg1 hetzner.server serverId=1006
 github.gitops-commit github.gitops-commit repo=acme/shop-cluster
 github.repository github.gitops-repository repo=acme/shop-cluster
 hetzner.firewall hetzner.firewall firewallId=1002
-hetzner.kubernetes-cluster hetzner.kubernetes-cluster subscriptionId=sub_0466391a571e
+hetzner.kubernetes-cluster hetzner.kubernetes-cluster subscriptionId=sub_a1b2c3d4e5f6
 hetzner.network hetzner.network networkId=1001
 ingress-load-balancer-fsn1 hetzner.load-balancer loadBalancerId=1004
-node-fsn1 hetzner.server serverId=1013
-node-hel1 hetzner.server serverId=1015
-node-nbg1 hetzner.server serverId=1014
-robot-firewall hetzner.robot-firewall serverNumber=3041839
+node-fsn1 hetzner.server serverId=1012
+node-hel1 hetzner.server serverId=1014
+node-nbg1 hetzner.server serverId=1013
+robot-firewall hetzner.robot-firewall serverNumber=1000042
 vswitch hetzner.vswitch vswitchId=87417
 
 ## observed
-present: nodes 1013 in fsn1 at 10.0.0.5, 1014 in nbg1 at 10.0.0.6, 1015 in hel1 at 10.0.0.7 are on network 1001 behind gateways 1005 in fsn1, 1006 in nbg1, 1007 in hel1, its default route via 10.0.0.2, and an API load balancer in fsn1 reaches them, and its ingress load balancer the workers at 10.0.1.2, the Robot worker is written, and the newest node report reads every node Ready, and every node runs the release's machine configuration, and Argo CD's component Applications hold each of the release's 334 objects
+present: nodes 1012 in fsn1 at 10.0.0.5, 1013 in nbg1 at 10.0.0.6, 1014 in hel1 at 10.0.0.7 are on network 1001 behind gateways 1005 in fsn1, 1006 in nbg1, 1007 in hel1, its default route via 10.0.0.2, and an API load balancer in fsn1 reaches them, and its ingress load balancer the workers at 10.0.1.2, the Robot worker is written, and the newest node report reads every node Ready, and every node runs the release's machine configuration, and Argo CD's component Applications hold each of the release's 334 objects
 
 ## robot requests
-GET /server/3041839
-GET /server/3041839
+GET /server/1000042
+GET /server/1000042
 GET /vswitch
-GET /server/3041839
-GET /server/3041839
-GET /server/3041839
+GET /server/1000042
+GET /server/1000042
+GET /server/1000042
 GET /vswitch
-GET /server/3041839
-GET /server/3041839
-GET /server/3041839
+GET /server/1000042
+GET /server/1000042
+GET /server/1000042
 GET /vswitch
-GET /server/3041839
-GET /server/3041839
-GET /server/3041839
+GET /server/1000042
+GET /server/1000042
+GET /server/1000042
 GET /vswitch
-GET /server/3041839
-GET /server/3041839
-GET /server/3041839
+GET /server/1000042
+GET /server/1000042
+GET /server/1000042
 GET /vswitch
-GET /server/3041839
-GET /server/3041839
-GET /server/3041839
+GET /server/1000042
+GET /server/1000042
+GET /server/1000042
 GET /vswitch
-GET /server/3041839
-GET /server/3041839
-GET /server/3041839
+GET /server/1000042
+GET /server/1000042
+GET /server/1000042
 GET /vswitch
-GET /server/3041839
-GET /server/3041839
-GET /server/3041839
+GET /server/1000042
+GET /server/1000042
+GET /server/1000042
 GET /vswitch
-GET /server/3041839
-GET /server/3041839
-GET /server/3041839
+GET /server/1000042
+GET /server/1000042
+GET /server/1000042
 GET /vswitch
-GET /server/3041839
-GET /server/3041839
-GET /server/3041839
+GET /server/1000042
+GET /server/1000042
+GET /server/1000042
 GET /vswitch
-GET /server/3041839
-GET /server/3041839
-GET /server/3041839
+GET /server/1000042
+GET /server/1000042
+GET /server/1000042
 GET /vswitch
-GET /server/3041839
+GET /server/1000042
+GET /server/1000042
+GET /server/1000042
 GET /vswitch
-GET /server/3041839
-GET /firewall/3041839
-POST /server/3041839 server_name=mitstack-sub-0466391a571e
-GET /server/3041839
+GET /server/1000042
+GET /server/1000042
+GET /server/1000042
 GET /vswitch
-POST /vswitch name=mitstack-sub-0466391a571e&vlan=4000
+GET /server/1000042
+GET /server/1000042
+GET /server/1000042
+GET /vswitch
+GET /server/1000042
+GET /server/1000042
+GET /server/1000042
+GET /vswitch
+GET /server/1000042
+GET /server/1000042
+GET /server/1000042
+GET /vswitch
+GET /server/1000042
+GET /server/1000042
+GET /server/1000042
+GET /vswitch
+GET /server/1000042
+GET /server/1000042
+GET /server/1000042
+GET /vswitch
+GET /server/1000042
+GET /server/1000042
+GET /server/1000042
+GET /vswitch
+GET /server/1000042
+GET /server/1000042
+GET /server/1000042
+GET /vswitch
+GET /server/1000042
+GET /server/1000042
+GET /server/1000042
+GET /vswitch
+GET /server/1000042
+GET /server/1000042
+GET /server/1000042
+GET /vswitch
+GET /server/1000042
+GET /firewall/1000042
+POST /server/1000042 server_name=mitstack-sub-a1b2c3d4e5f6
+GET /server/1000042
+GET /vswitch
+POST /vswitch name=mitstack-sub-a1b2c3d4e5f6&vlan=4000
 GET /vswitch/87417
-POST /vswitch/87417/server server%5B%5D=3041839
+POST /vswitch/87417/server server%5B%5D=1000042
 GET /vswitch/87417
 GET /vswitch/87417
-GET /firewall/3041839
-POST /firewall/3041839 filter_ipv6=true&rules%5Binput%5D%5B0%5D%5Baction%5D=accept&rules%5Binput%5D%5B0%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B0%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B0%5D%5Bname%5D=tcp+replies+v4&rules%5Binput%5D%5B0%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B0%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B1%5D%5Baction%5D=accept&rules%5Binput%5D%5B1%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B1%5D%5Bip_version%5D=ipv6&rules%5Binput%5D%5B1%5D%5Bname%5D=tcp+replies+v6&rules%5Binput%5D%5B1%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B1%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B2%5D%5Baction%5D=accept&rules%5Binput%5D%5B2%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B2%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B2%5D%5Bname%5D=dns+replies+v4&rules%5Binput%5D%5B2%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B2%5D%5Bsrc_port%5D=53&rules%5Binput%5D%5B3%5D%5Baction%5D=accept&rules%5Binput%5D%5B3%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B3%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B3%5D%5Bname%5D=ntp+replies+v4&rules%5Binput%5D%5B3%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B3%5D%5Bsrc_port%5D=123&rules%5Binput%5D%5B4%5D%5Baction%5D=accept&rules%5Binput%5D%5B4%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B4%5D%5Bname%5D=icmp+from+network&rules%5Binput%5D%5B4%5D%5Bprotocol%5D=icmp&rules%5Binput%5D%5B4%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Binput%5D%5B5%5D%5Baction%5D=accept&rules%5Binput%5D%5B5%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B5%5D%5Bname%5D=cluster+network&rules%5Binput%5D%5B5%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Boutput%5D%5B0%5D%5Baction%5D=accept&rules%5Boutput%5D%5B0%5D%5Bname%5D=Allow+all&status=active&whitelist_hos=true
-GET /firewall/3041839
-GET /firewall/3041839
+GET /firewall/1000042
+POST /firewall/1000042 filter_ipv6=true&rules%5Binput%5D%5B0%5D%5Baction%5D=accept&rules%5Binput%5D%5B0%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B0%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B0%5D%5Bname%5D=tcp+replies+v4&rules%5Binput%5D%5B0%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B0%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B1%5D%5Baction%5D=accept&rules%5Binput%5D%5B1%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B1%5D%5Bip_version%5D=ipv6&rules%5Binput%5D%5B1%5D%5Bname%5D=tcp+replies+v6&rules%5Binput%5D%5B1%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B1%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B2%5D%5Baction%5D=accept&rules%5Binput%5D%5B2%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B2%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B2%5D%5Bname%5D=dns+replies+v4&rules%5Binput%5D%5B2%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B2%5D%5Bsrc_port%5D=53&rules%5Binput%5D%5B3%5D%5Baction%5D=accept&rules%5Binput%5D%5B3%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B3%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B3%5D%5Bname%5D=ntp+replies+v4&rules%5Binput%5D%5B3%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B3%5D%5Bsrc_port%5D=123&rules%5Binput%5D%5B4%5D%5Baction%5D=accept&rules%5Binput%5D%5B4%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B4%5D%5Bname%5D=icmp+from+network&rules%5Binput%5D%5B4%5D%5Bprotocol%5D=icmp&rules%5Binput%5D%5B4%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Binput%5D%5B5%5D%5Baction%5D=accept&rules%5Binput%5D%5B5%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B5%5D%5Bname%5D=cluster+network&rules%5Binput%5D%5B5%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Boutput%5D%5B0%5D%5Baction%5D=accept&rules%5Boutput%5D%5B0%5D%5Bname%5D=Allow+all&status=active&whitelist_hos=true
+GET /firewall/1000042
+GET /firewall/1000042
 GET /vswitch
-GET /server/3041839
-GET /vswitch
-GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
-GET /vswitch
-GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
-GET /vswitch
-GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
-GET /vswitch
-GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
-GET /vswitch
-GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
-GET /vswitch
-GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
-GET /vswitch
-GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
-GET /vswitch
-GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
-GET /vswitch
-GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
-GET /vswitch
-GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
-GET /vswitch
-GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
+GET /server/1000042
 GET /vswitch
 GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
+GET /firewall/1000042
+GET /server/1000042
 GET /vswitch
 GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
+GET /firewall/1000042
+GET /server/1000042
 GET /vswitch
 GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
+GET /firewall/1000042
+GET /server/1000042
 GET /vswitch
 GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
+GET /firewall/1000042
+GET /server/1000042
 GET /vswitch
 GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
+GET /firewall/1000042
+GET /server/1000042
 GET /vswitch
 GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
+GET /firewall/1000042
+GET /server/1000042
 GET /vswitch
 GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
+GET /firewall/1000042
+GET /server/1000042
 GET /vswitch
 GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
+GET /firewall/1000042
+GET /server/1000042
 GET /vswitch
 GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
+GET /firewall/1000042
+GET /server/1000042
 GET /vswitch
 GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
+GET /firewall/1000042
+GET /server/1000042
 GET /vswitch
 GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
+GET /firewall/1000042
+GET /server/1000042
 GET /vswitch
 GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
+GET /firewall/1000042
+GET /server/1000042
 GET /vswitch
 GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
+GET /firewall/1000042
+GET /server/1000042
 GET /vswitch
 GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
+GET /firewall/1000042
+GET /server/1000042
 GET /vswitch
 GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
+GET /firewall/1000042
+GET /server/1000042
 GET /vswitch
 GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
+GET /firewall/1000042
+GET /server/1000042
+GET /firewall/1000042
 GET /vswitch
 GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
+GET /firewall/1000042
+POST /firewall/1000042 filter_ipv6=true&rules%5Binput%5D%5B0%5D%5Baction%5D=accept&rules%5Binput%5D%5B0%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B0%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B0%5D%5Bname%5D=tcp+replies+v4&rules%5Binput%5D%5B0%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B0%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B1%5D%5Baction%5D=accept&rules%5Binput%5D%5B1%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B1%5D%5Bip_version%5D=ipv6&rules%5Binput%5D%5B1%5D%5Bname%5D=tcp+replies+v6&rules%5Binput%5D%5B1%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B1%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B2%5D%5Baction%5D=accept&rules%5Binput%5D%5B2%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B2%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B2%5D%5Bname%5D=dns+replies+v4&rules%5Binput%5D%5B2%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B2%5D%5Bsrc_port%5D=53&rules%5Binput%5D%5B3%5D%5Baction%5D=accept&rules%5Binput%5D%5B3%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B3%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B3%5D%5Bname%5D=ntp+replies+v4&rules%5Binput%5D%5B3%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B3%5D%5Bsrc_port%5D=123&rules%5Binput%5D%5B4%5D%5Baction%5D=accept&rules%5Binput%5D%5B4%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B4%5D%5Bname%5D=icmp+from+network&rules%5Binput%5D%5B4%5D%5Bprotocol%5D=icmp&rules%5Binput%5D%5B4%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Binput%5D%5B5%5D%5Baction%5D=accept&rules%5Binput%5D%5B5%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B5%5D%5Bname%5D=cluster+network&rules%5Binput%5D%5B5%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Boutput%5D%5B0%5D%5Baction%5D=accept&rules%5Boutput%5D%5B0%5D%5Bname%5D=Allow+all&status=active&whitelist_hos=true
+GET /firewall/1000042
+GET /firewall/1000042
+GET /server/1000042
 GET /vswitch
 GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
+GET /firewall/1000042
+GET /server/1000042
 GET /vswitch
 GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
-GET /vswitch
-GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
-GET /vswitch
-GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
-GET /vswitch
-GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
-GET /vswitch
-GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
-GET /vswitch
-GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
-GET /vswitch
-GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
-GET /vswitch
-GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
-GET /vswitch
-GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
-GET /vswitch
-GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
-GET /vswitch
-GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
-GET /vswitch
-GET /vswitch/87417
-GET /firewall/3041839
-GET /server/3041839
-GET /vswitch
-GET /vswitch/87417
-GET /firewall/3041839
+GET /firewall/1000042
 
 ## progress
 issued the certificate of the gateway in fsn1 at 10.0.0.2: serial <random>, valid from 2026-11-18T09:10:00Z until 2027-11-18T09:10:00Z, renewed by replacing the gateway from 2027-10-19T09:10:00Z
@@ -291,19 +250,19 @@ issued the certificate of the gateway in hel1 at 10.0.0.249: serial <random>, va
 ## robot requests to absent
 GET /vswitch
 GET /vswitch/87417
-DELETE /vswitch/87417/server server%5B%5D=3041839
+DELETE /vswitch/87417/server server%5B%5D=1000042
 GET /vswitch/87417
 GET /vswitch/87417
 GET /vswitch/87417
 DELETE /vswitch/87417 cancellation_date=now
-GET /server/3041839
-DELETE /boot/3041839/rescue
+GET /server/1000042
+DELETE /boot/1000042/rescue
 GET /key
-GET /firewall/3041839
-POST /firewall/3041839 filter_ipv6=false&rules%5Binput%5D%5B0%5D%5Baction%5D=accept&rules%5Binput%5D%5B0%5D%5Bname%5D=allow+all&rules%5Boutput%5D%5B0%5D%5Baction%5D=accept&rules%5Boutput%5D%5B0%5D%5Bname%5D=Allow+all&status=active&whitelist_hos=true
-GET /firewall/3041839
-GET /firewall/3041839
-POST /server/3041839 server_name=
+GET /firewall/1000042
+POST /firewall/1000042 filter_ipv6=false&rules%5Binput%5D%5B0%5D%5Baction%5D=accept&rules%5Binput%5D%5B0%5D%5Bname%5D=allow+all&rules%5Boutput%5D%5B0%5D%5Baction%5D=accept&rules%5Boutput%5D%5B0%5D%5Bname%5D=Allow+all&status=active&whitelist_hos=true
+GET /firewall/1000042
+GET /firewall/1000042
+POST /server/1000042 server_name=
 
 ## progress to absent
 stopping the dedicated server's install, if one runs

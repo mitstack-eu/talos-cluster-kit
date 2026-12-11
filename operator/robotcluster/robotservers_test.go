@@ -44,6 +44,39 @@ func TestRobotServerList_RefusesAServerItDoesNotNameInEveryVerbWithNoRobotCall(t
 	assert.Empty(t, e.Robot.Requests(), "the Robot calls made for a server the list does not name")
 }
 
+func TestPlanReplacements_RefusesADedicatedServerItsLoginMayNotBeUsedForWithNoRobotCall(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, list, class, names string
+		required, noLogin        bool
+	}{
+		{name: "a server outside the list", list: "2345679,2345680", class: "robot-server-not-listed", names: "2345678"},
+		{name: "a login with no list where one is required", required: true, class: "missing-robot-server-list", names: "robot_servers"},
+		{name: "no Robot login", list: "2345678", noLogin: true, class: "missing-robot-access", names: "Robot"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := onListedServer(t, tc.list, func(e *robotclustertest.Env) { e.Config.RobotServerListRequired = tc.required })
+			e.NoRobotLogin = tc.noLogin
+
+			_, err := e.Cluster.PlanReplacements(context.Background(), e.Desired())
+
+			assert.Contains(t, refusedAs(t, err, tc.class).Detail, tc.names, "what the refusal names")
+			assert.Empty(t, e.Robot.Requests(), "the Robot calls of the plan")
+		})
+	}
+}
+
+func TestPlanReplacements_PlansAServerItsConnectionListsWithNoRobotCall(t *testing.T) {
+	t.Parallel()
+	e := onListedServer(t, "2345678", func(e *robotclustertest.Env) { e.Config.RobotServerListRequired = true })
+
+	_, err := e.Cluster.PlanReplacements(context.Background(), e.Desired())
+
+	require.NoError(t, err, "the plan of a listed server")
+	assert.Empty(t, e.Robot.Requests(), "the Robot calls of the plan")
+}
+
 func TestRobotServerList_AdoptsAServerItNames(t *testing.T) {
 	t.Parallel()
 	e := onListedServer(t, "2345679, 2345678 ")

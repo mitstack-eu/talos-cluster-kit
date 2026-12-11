@@ -139,6 +139,62 @@ func TestRun_CreateFailsNamingWhyWhenItCannotReachHetzner(t *testing.T) {
 	assert.Contains(t, stderr.String(), "HCLOUD_TOKEN")
 }
 
+const box = `{"hostname":"shop-worker","mac":"9c:6b:00:55:d8:f5","vlan":4000,"address":"10.0.1.2/24","location":"nbg1","port":8443}`
+
+func TestRun_RenderDedicatedPrintsTheImageServersUserDataAndWritesThePinOfTheKeyItServes(t *testing.T) {
+	config, err := nodeconfig.Render(testutil.NewCluster(t), nodeconfig.Node{})
+	require.NoError(t, err)
+	pinFile := filepath.Join(t.TempDir(), "pin")
+	var stdout, stderr bytes.Buffer
+
+	code := run([]string{"render-dedicated", "--release", release, "--profile", profile, "--box", box, "--pin-file", pinFile},
+		bytes.NewReader(config), &stdout, &stderr, noCloud)
+
+	require.Equal(t, 0, code, stderr.String())
+	assert.Empty(t, stderr.String())
+	pin, err := os.ReadFile(pinFile)
+	require.NoError(t, err)
+	assert.Regexp(t, `^sha256//[A-Za-z0-9+/]{43}=$`, string(pin))
+	assert.Contains(t, stdout.String(), "#cloud-config")
+	assert.Contains(t, stdout.String(), workerimage.ServeConfigPath)
+}
+
+func TestRun_CreateWithAPinFileLabelsTheImageServerWithThePin(t *testing.T) {
+	cloud := cloudtest.New(func() time.Time { return time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC) })
+	dir := t.TempDir()
+	userData, pinFile := filepath.Join(dir, "user-data"), filepath.Join(dir, "pin")
+	require.NoError(t, os.WriteFile(userData, []byte("#cloud-config\n"), 0o600))
+	pin := "sha256//" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0xab}, 32))
+	require.NoError(t, os.WriteFile(pinFile, []byte(pin), 0o600))
+	var stdout, stderr bytes.Buffer
+
+	code := run([]string{"create", "--order", encoded(t, order), "--user-data", userData, "--pin-file", pinFile}, strings.NewReader(""), &stdout, &stderr,
+		func() (controlplane.API, error) { return cloud, nil })
+
+	require.Equal(t, 0, code, stderr.String())
+	require.Len(t, cloud.ServerSpecs, 1)
+	got, ok := workerimage.PinOf(cloud.ServerSpecs[0].Labels)
+	assert.True(t, ok, "the image server's labels hold a pin: %v", cloud.ServerSpecs[0].Labels)
+	assert.Equal(t, pin, got)
+	assert.Equal(t, string(controlplane.RoleWorkerBuilder), cloud.ServerSpecs[0].Labels[controlplane.KeyRole], "the order's own labels stay")
+}
+
+func TestRun_RenderDedicatedRefusesAWrongCallWithTheUsageExitCode(t *testing.T) {
+	for name, args := range map[string][]string{
+		"no box":      {"render-dedicated", "--release", release, "--profile", profile, "--pin-file", "/work/pin"},
+		"no pin file": {"render-dedicated", "--release", release, "--profile", profile, "--box", box},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+
+			code := run(args, strings.NewReader(""), &stdout, &stderr, noCloud)
+
+			assert.Equal(t, exitUsage, code, stderr.String())
+			assert.Empty(t, stdout.String())
+		})
+	}
+}
+
 func TestJob_HandsWorkerImageTheConfigurationAndTheTokenAndPrintsNeitherNorTheUserData(t *testing.T) {
 	const config, token, userData = "control-plane-configuration-holding-every-ca-key", "hcloud-token-of-the-autoscaler", "user-data-holding-the-join-keys"
 	tools := testutil.NewTools(t, map[string]string{

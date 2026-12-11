@@ -1,4 +1,4 @@
-package robotworker
+package workerimage
 
 // The image server's build script, run with bash against fake commands and the real zstd.
 
@@ -43,13 +43,13 @@ for a in "$@"; do
   case $a in *:/out) printf 'metal image' | zstd -q -o "${a%:/out}/metal-amd64.raw.zst" ;; esac
 done`,
 		"python3": `cp "$7" "$HOME/served"`,
-		"sleep":   failingSleep,
+		"sleep":   testutil.FailingSleep,
 	}
 	maps.Copy(fakes, overrides)
 	tools := testutil.NewTools(t, fakes)
 	dir := t.TempDir()
 	r := &buildRun{tools: tools, config: filepath.Join(dir, "config.yaml"), out: filepath.Join(dir, "out")}
-	writeFile(t, r.config, "a worker configuration")
+	testutil.WriteFile(t, r.config, "a worker configuration")
 	netClass := filepath.Join(dir, "net")
 	require.NoError(t, os.MkdirAll(filepath.Join(netClass, "enp7s0"), 0o755))
 	r.env = tools.Env(append([]string{"SERVE_OUT_DIR=" + r.out, "SERVE_RESOLV_CONF=" + filepath.Join(dir, "resolv.conf"), "SERVE_NET_CLASS=" + netClass}, env...)...)

@@ -23,8 +23,8 @@ import (
 )
 
 const (
-	productionSub    = "sub_0466391a571e"
-	productionServer = 3041839
+	productionSub    = "sub_a1b2c3d4e5f6"
+	productionServer = 1000042
 )
 
 func TestDedicatedServerCluster_TakesTheStepsAndRobotCallsItsGoldenRecords(t *testing.T) {

@@ -72,7 +72,7 @@ func TestCloudOnlyCluster_BuildsTheWorkerImageAndOnePoolWorkerTheIngressTargetsW
 func TestCloudOnlyCluster_OfAnOperatorsOwnConfigSettlesOnTheFakesUnderItsBlockID(t *testing.T) {
 	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly, robotclustertest.WithOperator(robotcluster.Config{
-		Block: "test-runner-cluster", Boundary: "test-boundary", InstallWorker: installNothing, DeclaredSize: 1, DedicatedServerOptional: true,
+		Block: "test-runner-cluster", Boundary: "test-boundary", ReadWorker: readNothing, InstallWorker: installNothing, DeclaredSize: 1, DedicatedServerOptional: true,
 	}))
 
 	obs, err := e.Settle()
@@ -90,7 +90,7 @@ func TestCloudOnlyCluster_OfAnOperatorNamingItsClusterTypeReportsAndObservesTheC
 	t.Parallel()
 	const runnerCluster = "github.runner-cluster"
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly, robotclustertest.WithOperator(robotcluster.Config{
-		Block: "test-runner-cluster", Boundary: "test-boundary", InstallWorker: installNothing, DeclaredSize: 1, DedicatedServerOptional: true,
+		Block: "test-runner-cluster", Boundary: "test-boundary", ReadWorker: readNothing, InstallWorker: installNothing, DeclaredSize: 1, DedicatedServerOptional: true,
 		ClusterType: runnerCluster,
 	}))
 

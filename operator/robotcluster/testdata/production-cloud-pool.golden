@@ -12,7 +12,6 @@ add port 443 to the ingress load balancer in fsn1 (took)
 target the nodes from the ingress load balancer in fsn1 (took)
 create the gateway and the builders (took)
 attach the gateway in fsn1 to the network at its fixed address before its first boot (took)
-target the worker at 10.0.1.2 from the ingress load balancer in fsn1 (took)
 attach the gateway in nbg1 to the network at its fixed address before its first boot (took)
 attach the gateway in hel1 to the network at its fixed address before its first boot (took)
 attach the builder to the network at its fixed address (took)
@@ -22,6 +21,9 @@ power on the gateway in hel1 (took)
 power on the builder (took)
 attach the worker builder to the network at its fixed address (took)
 power on the worker builder (took)
+read the hardware of dedicated server 1000042 from its rescue system (took)
+couple vSwitch mitstack-sub-a1b2c3d4e5f6's subnet 10.0.1.0/24 to the cluster network (took)
+target the worker at 10.0.1.2 from the ingress load balancer in fsn1 (took)
 start the snapshot of the builder's disk (took)
 start the snapshot of the worker builder's disk (took)
 delete the builder, whose disk holds every key of the cluster, beside its snapshot (took)
@@ -29,10 +31,13 @@ create the node in fsn1 from the snapshot (took)
 create the node in nbg1 from the snapshot (took)
 create the node in hel1 from the snapshot (took)
 delete the worker builder beside its snapshot (took)
-create the Cloud pool's workers shop-sub-0466-cloud-worker-fsn1-1 as cpx32 in fsn1 (took)
+commit Job mitstack-robot-image-28105a70fe7c, which orders the worker's image server, to acme/shop-cluster (took)
+write the worker onto dedicated server 1000042 from image server 1015 (took)
+take out the image server Job of the written worker from acme/shop-cluster (took)
+create the Cloud pool's workers shop-sub-a1b2-cloud-worker-fsn1-1 as cpx32 in fsn1 (took)
 
 ## cloud pool members
-shop-sub-0466-cloud-worker-fsn1-1: mitstack.dev/block=test-robot-cluster,mitstack.dev/member=fsn1-1,mitstack.dev/role=cloud-worker,mitstack.dev/subscription=sub_0466391a571e
+shop-sub-a1b2-cloud-worker-fsn1-1: mitstack.dev/block=test-robot-cluster,mitstack.dev/member=fsn1-1,mitstack.dev/role=cloud-worker,mitstack.dev/subscription=sub_a1b2c3d4e5f6
 
 ## labeller burst nodes
 
@@ -40,5 +45,5 @@ shop-sub-0466-cloud-worker-fsn1-1: mitstack.dev/block=test-robot-cluster,mitstac
 ## steps of further subscribes
 
 ## observed
-present: nodes 1013 in fsn1 at 10.0.0.5, 1014 in nbg1 at 10.0.0.6, 1015 in hel1 at 10.0.0.7 are on network 1001 behind gateways 1005 in fsn1, 1006 in nbg1, 1007 in hel1, its default route via 10.0.0.2, and an API load balancer in fsn1 reaches them, and its ingress load balancer the Cloud pool's workers and the workers at 10.0.1.2, the Robot worker is written, and the newest node report reads every node Ready, and every node runs the release's machine configuration, and Argo CD's component Applications hold each of the release's 335 objects
+present: nodes 1012 in fsn1 at 10.0.0.5, 1013 in nbg1 at 10.0.0.6, 1014 in hel1 at 10.0.0.7 are on network 1001 behind gateways 1005 in fsn1, 1006 in nbg1, 1007 in hel1, its default route via 10.0.0.2, and an API load balancer in fsn1 reaches them, and its ingress load balancer the Cloud pool's workers and the workers at 10.0.1.2, the Robot worker is written, and the newest node report reads every node Ready, and every node runs the release's machine configuration, and Argo CD's component Applications hold each of the release's 335 objects
 

@@ -48,7 +48,7 @@ type requestReleases struct {
 // releaseOf is p's release for repo from st, rendered once within a request for the same plane, state, hosting and
 // repository however many of its reads judge it; a context outside any request renders it each time.
 func (k *Cluster) releaseOf(ctx context.Context, p controlplane.Plane, st controlplane.State, hosting bool, repo clusterrepo.Repo) (*heldRelease, error) {
-	p = releasePlane(p, hosting, repo)
+	p = awaitingWorker(releasePlane(p, hosting, repo), st)
 	held, err := reqcache.Immutable(ctx, releasesKey{k}, func() (*requestReleases, error) {
 		return &requestReleases{held: map[renderingID]*heldRelease{}}, nil
 	})

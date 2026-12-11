@@ -4978,6 +4978,7 @@ requirement. Both types are defined in `operator/robotcluster`, `Config` in
 var cluster = robotcluster.New(robotcluster.Config{
 	Block:         "example-cluster-block",
 	Boundary:      "example-cluster-block-boundary",
+	ReadWorker:    readWorker,
 	InstallWorker: installWorker,
 	DeclaredSize:  3,
 	// Harbor runs while the request's input harbor is "true", and nil runs none.
@@ -8436,9 +8437,9 @@ one itself.
 An operator builds one `Cluster` with `robotcluster.New`, handing it a
 `Config`. `Config` names the block's id, which labels every Cloud resource,
 the boundary that separates the parts of a Cloud server's start-up data, and
-the function that writes the worker's disk image onto the Robot server. The
-package `operator/robotcluster/robotworker` holds that function as
-`robotworker.Installer`, which
+the two functions that read the Robot server's hardware and write the worker's
+disk image onto it. The package `operator/robotcluster/robotworker` holds them
+as `robotworker.Installer`'s `Read` and `Install`, which
 [How the kit installs a Robot worker](#how-the-kit-installs-a-robot-worker)
 describes. Every other field is a
 client the cluster calls, such as the clock or the Hetzner Cloud API. A field
@@ -8587,16 +8588,13 @@ It then names any drift it also reads, such as a load balancer still targeting
 the servers the refused change would move it off. The refusal comes first
 because the subscribe that would clear that drift is the one refused.
 
-The worker install, the background job that writes the worker's disk image
-onto the Robot server, runs under `controlplane.WithoutRequestReads`. Before
-the install creates its image server, the short-lived Cloud server that builds
-and serves the worker's image, it waits for the gateway in `fsn1` to take its
-address on the cluster's network. The image server is created behind the
-subscription's firewall, and the create names that firewall by its ID, which
-the wait hands back. So each check of the wait lists the subscription's
-firewalls until it finds that firewall. From then on, each check lists only
-the gateways, until the one in `fsn1` holds its address. Neither the install
-nor the wait answers from what the subscribe that started the install kept.
+The hardware read and the write of the Robot worker each run as a background
+job under `controlplane.WithoutRequestReads`, so neither answers from what the
+subscribe that started it kept. Neither waits on anything. The image server,
+the short-lived Cloud server that builds and serves the worker's image, is
+ordered by a Job in the cluster, which a subscribe commits only once it reads
+the gateway in `fsn1` holding its address on the cluster's network. The write
+starts on the first subscribe that reads the image server standing.
 
 | Part | What it does | Main entry points |
 |---|---|---|
@@ -8648,6 +8646,7 @@ and serves its calls from it:
 var cluster = robotcluster.New(robotcluster.Config{
     Block:         "hcloud-hrobot-talos-cluster",
     Boundary:      "mitstack-hcloud-hrobot-talos-cluster",
+    ReadWorker:    readWorker,    // the operator's own read of the dedicated server's hardware
     InstallWorker: installWorker, // the operator's own install of the worker image
     DeclaredSize:  3,             // the manifest lists a node and a gateway in each of three locations
 })
@@ -8899,37 +8898,90 @@ of the account when the list is absent.
 
 ### How the kit installs a Robot worker
 
-`robotworker.Installer`, in `operator/robotcluster/robotworker`, writes the
-worker's Talos image onto the dedicated server. An operator hands it to the
-module as its `InstallWorker`:
+`robotworker.Installer`, in `operator/robotcluster/robotworker`, reads the
+dedicated server's hardware and writes the worker's Talos image onto it. An
+operator hands its two methods to the module:
 
 ```go
 var cluster = robotcluster.New(robotcluster.Config{
-	Block:    "example-cluster-block",
-	Boundary: "example-cluster-block-boundary",
-	InstallWorker: func(ctx context.Context, in robotcluster.WorkerInstall) error {
-		return robotworker.Installer{Robot: in.Robot, Cloud: in.Cloud, Cluster: in.Cluster, From: in.From}.Install(ctx, in.Worker)
-	},
+	Block:         "example-cluster-block",
+	Boundary:      "example-cluster-block-boundary",
+	ReadWorker:    robotworker.Installer{}.Read,
+	InstallWorker: robotworker.Installer{}.Install,
 })
 ```
 
-The install boots the server into Hetzner's rescue system, a small Linux that
-Robot starts over the network. A short-lived Cloud server, the image server,
-builds the image and serves it over the cluster's vSwitch, the private Hetzner
-switch that joins a dedicated server to the cluster's Cloud network, to that
-server alone. The rescue system then writes the image onto the disk whose serial sorts
-first. The SSH session to the rescue system carries no secret. The cluster's
-keys reach the disk inside the image, which the rescue system fetches with
-`curl --pinnedpubkey`, so it accepts only the image server holding the key
-the install generated for this run.
+An operator that installs its own way supplies two functions of these
+signatures, with `robot` being block-kit's `capabilities/hetzner/robot`:
+
+| Field | Signature | What it does |
+|---|---|---|
+| `ReadWorker` | `func(context.Context, robotcluster.WorkerInstall) (robot.Reading, error)` | Returns the server's firmware, its public card's MAC and its disks in `Hardware`, with its vSwitch's `VLAN` and its `Location` |
+| `InstallWorker` | `func(context.Context, robotcluster.WorkerInstall) error` | Writes the image from the image server `WorkerInstall.ImageServer` names, served on `Port` under the key `Pin` names, onto a server whose card is still `MAC` |
+
+`robotcluster.New` panics on a `Config` that leaves either function out, since
+a cluster without them could never write a dedicated server it is given.
+
+The install runs in four steps. Each starts on a subscribe that reads the step
+before it done, and none waits on a timer:
+
+1. The read boots the server into Hetzner's rescue system, a small Linux that
+   Robot starts over the network. It reads the firmware, the public card's MAC
+   and the disks, and leaves every disk as it was. A server that did not boot
+   its rescue system by UEFI is refused with `firmware-not-uefi`. The cluster
+   network's labels record the card, the vSwitch's VLAN and the server's
+   location, none of them secret.
+2. The subscribe couples the vSwitch's subnet to the cluster's network. The
+   vSwitch is the private Hetzner switch that joins a dedicated server to the
+   cluster's Cloud network.
+3. Once the gateway in `fsn1` holds its address on the cluster's network,
+   the subscribe commits a Job to the cluster repository. The gateway comes
+   first because the image server joins the same network and would otherwise
+   take the gateway's address. Inside the cluster,
+   the Job renders the worker's configuration from a control-plane node's
+   running one, makes a one-time TLS key and orders the image server, a
+   short-lived Cloud server that builds the image and serves it over the
+   vSwitch to that server alone. The cluster's keys never leave the cluster
+   except inside that image.
+4. The write starts on the first subscribe that reads the image server
+   standing, which is a Cloud server of the subscription's image-server role
+   whose labels carry the pin of the Job's key. One of that role without a pin
+   is deleted first, since the Job orders none while it stands. It boots the rescue system again and refuses with
+   `worker-card-changed` a card other than the one the image was built for.
+   The rescue system then writes the image onto the disk whose serial sorts
+   first, fetching it with `curl --pinnedpubkey`, so it accepts only the image
+   server holding the Job's key. The write deletes the image server either
+   way.
+
+The Job orders the image server with the Cloud API token of the request's
+Hetzner connection, the same token the autoscaler uses. A cluster whose
+autoscaler runs holds that token already. A cluster without one holds it,
+sealed to its own Sealed Secrets controller, from the first release after the
+request names the server until the write is recorded. The write is recorded as `written` in the
+cluster network's labels, and the first subscribe that reads it there takes
+the token, the controller and the Job out of the cluster repository. While the
+worker is awaited, Argo CD, istiod and the Sealed Secrets controller run on
+the control plane, since the cluster may have no other node for them yet.
+
+A read or a write lost with the operator's process starts again on the next
+subscribe, which finds the network's labels recording a step begun that no
+running process holds. A lost read reads again. A lost write is recorded
+`lost`, and the node reports received after that decide it. A report that
+lists the worker's node records the worker written, without a second write. A
+written server boots its firmware and Talos for minutes before it joins, so a
+report that leaves the worker out decides only once it comes 15 minutes after
+the record. That report orders a new image server under a new key. Until it
+comes, the install waits. A Job that fails is refused with
+`worker-image-server-failed` and stays in the cluster repository, so its
+failure stays readable. Unsubscribing and subscribing again orders it anew.
 
 Each wait in the install's two scripts proceeds on a signal or on curl's own
 retries, and none runs a `sleep` loop of its own:
 
 | Wait | Script | What it waits on |
 |---|---|---|
-| The image server's address on its private network, which Hetzner hands out by DHCP | `operator/robotcluster/robotworker/scripts/build-and-serve.sh` | The kernel's route events, read through `ip monitor route`, until the private interface routes to the network's router, for at most `SERVE_ADDRESS_WAIT` seconds, 120 by default |
-| The registry of imager, the Talos container that builds the image, before the one `docker pull` | `operator/robotcluster/robotworker/scripts/build-and-serve.sh` | curl's retries against the registry's `/v2/`, `SERVE_PULL_ATTEMPTS` of them, 30 by default, `SERVE_PULL_DELAY` seconds apart, 10 by default, since a registry sends no signal once it answers. The pull then runs once, because Docker retries each layer's download itself, five times by default |
+| The image server's address on its private network, which Hetzner hands out by DHCP | `workerimage/scripts/build-and-serve.sh` | The kernel's route events, read through `ip monitor route`, until the private interface routes to the network's router, for at most `SERVE_ADDRESS_WAIT` seconds, 120 by default |
+| The registry of imager, the Talos container that builds the image, before the one `docker pull` | `workerimage/scripts/build-and-serve.sh` | curl's retries against the registry's `/v2/`, `SERVE_PULL_ATTEMPTS` of them, 30 by default, `SERVE_PULL_DELAY` seconds apart, 10 by default, since a registry sends no signal once it answers. The pull then runs once, because Docker retries each layer's download itself, five times by default |
 | The image server, while it builds the image | `operator/robotcluster/robotworker/scripts/rescue.sh` | curl's retries of a `HEAD` request with the pinned key, `RESCUE_FETCH_ATTEMPTS` of them, 90 by default, `RESCUE_FETCH_DELAY` seconds apart, 10 by default. The image then streams onto the disk once, since curl's retries would append to a disk |
 
 The rescue system clears no disk until the image server has answered with the
@@ -8954,7 +9006,7 @@ network is:
    gateway.
 2. The image server, with no public address, from Hetzner's `docker-ce`
    image. Its cloud-config writes the same files and runs the same command as
-   `robotworker` writes them, with a fixture worker configuration from
+   `workerimage` writes them, with a fixture worker configuration from
    `nodeconfig/testdata/golden/` and a fresh key. It serves one address alone,
    the stand-in's.
 3. The stand-in for the rescue system. As it boots, it runs `rescue.sh`'s own
@@ -9015,8 +9067,8 @@ export loop=robot-image
    port=$(sed -n 's/^\tDefaultPort = \([0-9]*\)$/\1/p' serve/serve.go)
    dir=$(sed -n 's/^\tDir  *= "\(.*\)"$/\1/p' serve/serve.go)
    program=$(sed -n 's/^\tProgramPath = "\(.*\)"$/\1/p' serve/serve.go)
-   script=$(sed -n 's/^\tserveScriptPath = "\(.*\)"$/\1/p' operator/robotcluster/robotworker/imageserver.go)
-   served=$(sed -n 's/^\tservedImage  *= "\(.*\)"$/\1/p' operator/robotcluster/robotworker/imageserver.go)
+   script=$(sed -n 's/^\tserveScriptPath = "\(.*\)"$/\1/p' workerimage/imageserver.go)
+   served=$(sed -n 's/^\tservedImage  *= "\(.*\)"$/\1/p' workerimage/imageserver.go)
    echo "imager $imager, network $network, router $router, gateway $gateway, port $port, image $served"
    ```
 
@@ -9059,7 +9111,7 @@ export loop=robot-image
    image_user_data=$(jq -nr --arg dir "$dir" --arg program "$program" --arg script "$script" --arg served "$served" \
      --arg imager "$imager" --arg router "$router" --arg client "$standin" --arg port "$port" --arg config "$config" \
      --rawfile crt "$work/tls.crt" --rawfile key "$work/tls.key" --rawfile py serve/scripts/serve.py \
-     --rawfile sh operator/robotcluster/robotworker/scripts/build-and-serve.sh '"#cloud-config\n" + ({
+     --rawfile sh workerimage/scripts/build-and-serve.sh '"#cloud-config\n" + ({
      write_files: [
        {path: ($dir + "/tls.crt"), permissions: "0600", content: $crt},
        {path: ($dir + "/tls.key"), permissions: "0600", content: $key},

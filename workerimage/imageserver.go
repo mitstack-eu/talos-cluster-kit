@@ -1,4 +1,4 @@
-package robotworker
+package workerimage
 
 import (
 	_ "embed"
@@ -14,13 +14,14 @@ import (
 var buildAndServeScript string
 
 const (
-	serveConfigPath = serve.Dir + "/config.yaml"
+	// ServeConfigPath is where the image server holds the configuration its image embeds.
+	ServeConfigPath = serve.Dir + "/config.yaml"
 	serveScriptPath = "/usr/local/bin/mitstack-build-and-serve"
 	servedImage     = "/var/lib/mitstack-image/image.raw"
 )
 
-func newServeKey() (serve.Key, error) {
-	return serve.NewKey("mitstack Robot worker image", time.Now())
+func newServeKey(now time.Time) (serve.Key, error) {
+	return serve.NewKey("mitstack Robot worker image", now)
 }
 
 // imageServerUserData reaches the image server over the Cloud API, the one path into the install that an on-path
@@ -32,10 +33,10 @@ func imageServerUserData(config []byte, key serve.Key, network netip.Prefix, wor
 	}
 	router := network.Masked().Addr().Next()
 	files := append(key.Files(),
-		serve.File{Path: serveConfigPath, Permissions: "0600", Content: zipped, Encoding: serve.GzipBase64},
+		serve.File{Path: ServeConfigPath, Permissions: "0600", Content: zipped, Encoding: serve.GzipBase64},
 		serve.File{Path: serveScriptPath, Permissions: "0755", Content: buildAndServeScript},
 	)
-	build := append([]string{serveScriptPath, image.PinnedImager, serveConfigPath, router.String()}, serve.Command(worker, port, servedImage)...)
+	build := append([]string{serveScriptPath, image.PinnedImager, ServeConfigPath, router.String()}, serve.Command(worker, port, servedImage)...)
 	userData, err := serve.UserData(files, build)
 	if err != nil {
 		return "", fmt.Errorf("the image server: %w", err)

@@ -42,7 +42,7 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 	if set, err = set.RunningHarborEngine(p.Harbor, toolsImage()); err != nil {
 		return rollout.Release{}, err
 	}
-	if !p.autoscalerOrdersEveryWorker() {
+	if !p.awaitsEveryWorker() {
 		if set, err = set.KeepOffControlPlane(); err != nil {
 			return rollout.Release{}, err
 		}
@@ -107,10 +107,10 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 	}, nil
 }
 
-// autoscalerOrdersEveryWorker is whether a new cluster of the plane has no node but its tainted control plane until the
-// release brings the autoscaler, so Argo CD and istiod must stay able to run there.
-func (p Plane) autoscalerOrdersEveryWorker() bool {
-	return p.AppsOnWorkers && p.Autoscaler != nil && len(p.WorkerAddresses) == 0
+// awaitsEveryWorker is whether the plane's cluster has no node but its tainted control plane until the release brings
+// the autoscaler or a worker outside Hetzner Cloud is installed, so Argo CD and istiod must stay able to run there.
+func (p Plane) awaitsEveryWorker() bool {
+	return p.AppsOnWorkers && (p.Autoscaler != nil && len(p.WorkerAddresses) == 0 || p.AwaitsWorker)
 }
 
 // podNodes holds the location of each node a kit pod without a toleration may run on: the control-plane nodes unless

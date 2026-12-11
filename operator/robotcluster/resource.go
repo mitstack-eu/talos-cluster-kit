@@ -271,12 +271,7 @@ func (req ensureRequest) plane(ctx context.Context, api controlplane.API) contro
 	if req.params.hosting {
 		p.Hosting = req.hosting()
 	}
-	p.Installed = func(ctx context.Context, network controlplane.Network, cluster nodeconfig.Cluster, ca gateway.CA) error {
-		if !req.params.cloudOnly {
-			if err := req.k.startWorkerInstall(ctx, req, p, network, cluster); err != nil {
-				return err
-			}
-		}
+	p.Installed = func(_ context.Context, _ controlplane.Network, _ nodeconfig.Cluster, ca gateway.CA) error {
 		*req.minted = ca
 		return nil
 	}
@@ -374,7 +369,7 @@ func readConvergence(ctx context.Context, plane controlplane.Plane, req ensureRe
 	if err != nil {
 		return convergence{}, err
 	}
-	c := convergence{plane: plane, state: st, installing: installing, req: req, repo: repo}
+	c := convergence{plane: awaitingWorker(plane, st), state: st, installing: installing, req: req, repo: repo}
 	return c, c.refusal(ctx)
 }
 
@@ -400,15 +395,22 @@ func (c convergence) refusal(ctx context.Context) error {
 	return c.poolRefusal(ctx)
 }
 
-// nextStep is the control plane's next step, and once the worker is written or the cluster has none, the step that puts
-// back a lost Robot resource on a cluster with a dedicated server, then a Cloud worker's next replacement stage, then the
-// one that creates the Cloud pool's missing workers, which under the autoscaler the cluster orders and retires itself.
+// nextStep is the control plane's next step, then the dedicated server's install step until its worker is written, and
+// once it is or the cluster has none, the step that takes out the image server's Job and puts back a lost Robot resource
+// on a cluster with a dedicated server, then a Cloud worker's next replacement stage, then the one that creates the
+// Cloud pool's missing workers, which under the autoscaler the cluster orders and retires itself.
 func (c convergence) nextStep(ctx context.Context, network controlplane.Network) (controlplane.Step, bool, error) {
 	s, ok, err := c.plane.NextStep(ctx, c.state, network)
-	if err != nil || ok || !c.workerDone(network) {
+	if err != nil || ok {
 		return s, ok, refusal(err)
 	}
+	if !c.workerDone(network) {
+		return c.workerStep(ctx, network)
+	}
 	if !c.req.params.cloudOnly {
+		if out, outs, err := c.takeOutImageServerJobs(ctx); err != nil || outs {
+			return out, outs, err
+		}
 		if repair, repairs, err := c.robotTarget().repairStep(ctx); err != nil || repairs {
 			return repair, repairs, err
 		}

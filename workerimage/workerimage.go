@@ -23,7 +23,7 @@ import (
 //go:embed job.yaml
 var jobTemplate string
 
-var job = tmpl.Must("the worker image Job", jobTemplate)
+var jobTmpl = tmpl.Must("the worker image Job", jobTemplate)
 
 // ExitRefused is worker-image's exit code for a control-plane configuration or an order refused alike on a retry, which
 // fails the Job at once.
@@ -68,29 +68,35 @@ func IsPath(path string) bool {
 
 // Job renders the objects that build b's worker image.
 func Job(b Build) ([]byte, error) {
-	release, err := noderollout.Release(b.ToolsImage)
-	if err != nil {
-		return nil, err
-	}
 	if b.Fingerprint == "" {
 		return nil, errors.New("the worker image Job names no configuration fingerprint")
 	}
-	profile, err := json.Marshal(b.Profile)
+	return job(b.ToolsImage, JobName(b.Fingerprint), b.Fingerprint, b.Profile, b.Order, "")
+}
+
+// job renders a Job that builds a Cloud pool's worker image, or the image server of the box JSON names when box is set.
+func job(toolsImage, name, fingerprint string, p nodeconfig.WorkerProfile, o controlplane.WorkerBuilderOrder, box string) ([]byte, error) {
+	release, err := noderollout.Release(toolsImage)
 	if err != nil {
 		return nil, err
 	}
-	order, err := json.Marshal(b.Order)
+	profile, err := json.Marshal(p)
 	if err != nil {
 		return nil, err
 	}
-	return tmpl.Execute(job, map[string]string{
-		"Name":           JobName(b.Fingerprint),
+	order, err := json.Marshal(o)
+	if err != nil {
+		return nil, err
+	}
+	return tmpl.Execute(jobTmpl, map[string]string{
+		"Name":           name,
+		"Box":            box,
 		"Namespace":      nodeconfig.TalosAPINamespace,
-		"Fingerprint":    b.Fingerprint,
+		"Fingerprint":    fingerprint,
 		"TokenNamespace": components.AutoscalerNamespace,
 		"TokenSecret":    components.AutoscalerSecret,
 		"TokenItem":      components.AutoscalerTokenItem,
-		"Image":          b.ToolsImage,
+		"Image":          toolsImage,
 		"Release":        release,
 		"Profile":        string(profile),
 		"Order":          string(order),

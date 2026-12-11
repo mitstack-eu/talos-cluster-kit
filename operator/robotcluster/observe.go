@@ -288,6 +288,7 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 	if err != nil {
 		return contract.Observation{}, err
 	}
+	p = awaitingWorker(p, st)
 	repo, err := k.observeRepo(ctx, d)
 	if err != nil {
 		return contract.Observation{}, err
@@ -442,8 +443,15 @@ func roomUnread(err error) (contract.Observation, error) {
 
 func workerDetail(network controlplane.Network) string {
 	switch workerProgress(network) {
+	case WorkerReading:
+		return "the Robot worker's hardware read has run since " + workerProgressAt(network)
+	case WorkerRead:
+		return "the Robot worker's hardware was read at " + workerProgressAt(network) + ", and its image server is being ordered"
 	case WorkerRunning:
 		return "the Robot worker's install has run since " + workerProgressAt(network)
+	case WorkerLost:
+		return "the Robot worker's install was lost with the operator's process at " + workerProgressAt(network) +
+			", and a node report listing the worker, or one 15 minutes after that leaving it out, tells whether the worker joined"
 	case WorkerFailed:
 		return "the Robot worker's install failed at " + workerProgressAt(network)
 	}
@@ -518,7 +526,7 @@ func (k *Cluster) stepLeft(ctx context.Context, d contract.Desired, st controlpl
 	}
 	// The observe's own access holds the listing of main the read-back took, and its runners the room it read.
 	req.gh, req.runners = repo.gh, runners
-	c := convergence{plane: req.plane(ctx, k.cfg.CloudAPI(req.token)), state: st, installing: installing, req: req, repo: clusterrepo.Read{Exists: repo.State != clusterrepo.Gone, Marked: repo.State == clusterrepo.Present}}
+	c := convergence{plane: awaitingWorker(req.plane(ctx, k.cfg.CloudAPI(req.token)), st), state: st, installing: installing, req: req, repo: clusterrepo.Read{Exists: repo.State != clusterrepo.Gone, Marked: repo.State == clusterrepo.Present}}
 	network, ok := st.Network()
 	var refused *handler.Refused
 	if err := c.refusal(ctx); errors.Is(err, robot.ErrRateLimited) {

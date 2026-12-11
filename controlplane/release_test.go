@@ -657,6 +657,33 @@ func TestRelease_SpreadsTheDatabaseOperatorsOverTheZonesOfTheNodesAPodWithoutATo
 	}
 }
 
+func TestRelease_KeepsArgoCDOnTheControlPlaneAndCarriesTheSealedSecretsControllerOnlyWhileTheWorkerOutsideHetznerCloudIsAwaited(t *testing.T) {
+	h := newHarness(t, appsOnWorkers)
+	h.built()
+	plane, err := h.plane.WithGatewayCA()
+	require.NoError(t, err)
+	kept, err := components.Default().KeepOffControlPlane()
+	require.NoError(t, err)
+	_, controller, err := components.Default().SealedSecretsOnControlPlane()
+	require.NoError(t, err)
+
+	plane.AwaitsWorker = true
+	awaited := h.releaseOf(plane)
+	plane.AwaitsWorker = false
+	running := h.releaseOf(plane)
+
+	assert.Equal(t, testutil.Manifest(t, "argocd", components.Default().Served), testutil.Manifest(t, "argocd", awaited.Components), "Argo CD keeps the control-plane toleration while the only worker is awaited")
+	assert.Equal(t, testutil.Manifest(t, "argocd", kept.Served), testutil.Manifest(t, "argocd", running.Components), "Argo CD once the worker runs")
+	assert.False(t, plane.SealsCloudToken(), "a plane with no autoscaler and its worker installed seals no token")
+	assert.Equal(t, controller, []components.Manifest{testutil.Manifest(t, "sealed-secrets", awaited.Components)}, "the controller on the control plane while the worker is awaited")
+	assert.NotContains(t, manifestNames(running.Components), "sealed-secrets", "the controller once the worker is installed")
+	nodeReport := func(r rollout.Release) string {
+		return string(testutil.Manifest(t, "mitstack-node-report", r.Components).Bytes)
+	}
+	assert.Contains(t, nodeReport(awaited), "READ_SEALING_CERTIFICATE", "the node report reads the certificate the token is sealed to while the worker is awaited")
+	assert.NotContains(t, nodeReport(running), "READ_SEALING_CERTIFICATE", "the node report reads no certificate once the worker is installed")
+}
+
 func TestRelease_SpreadsTheDatabaseOperatorsOnceTheCloudPoolGainsAWorkerInASecondZone(t *testing.T) {
 	h := newHarness(t, appsOnWorkers)
 	h.built()

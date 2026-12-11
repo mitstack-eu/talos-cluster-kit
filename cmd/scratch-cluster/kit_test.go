@@ -31,6 +31,29 @@ const ScriptDir = "/usr/local/lib/mitstack"
 	assert.Equal(t, want, string(got), "tools.go with the run's image pinned")
 }
 
+func TestCommitRunArgs_PassesEachSwitchedOnComponentToTheRunInsideTheCommitsTree(t *testing.T) {
+	base := []string{"run", ".", "-label", "mit7286", "-commit", "bb5dd48190a03ab21ee8e357951686313f2761e7",
+		"-tools-image", testToolsImage, "-in-commit-tree"}
+	for name, c := range map[string]struct {
+		harbor, autoscaler bool
+		want               []string
+	}{
+		"neither switched on":          {want: base},
+		"Harbor on":                    {harbor: true, want: append(append([]string{}, base...), "-harbor")},
+		"the autoscaler on":            {autoscaler: true, want: append(append([]string{}, base...), "-autoscaler")},
+		"Harbor and the autoscaler on": {harbor: true, autoscaler: true, want: append(append([]string{}, base...), "-harbor", "-autoscaler")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := inputs{label: "mit7286", commit: "bb5dd48190a03ab21ee8e357951686313f2761e7", toolsImage: testToolsImage,
+				harbor: c.harbor, autoscaler: c.autoscaler}
+
+			got := commitRunArgs(in)
+
+			assert.Equal(t, c.want, got, "commitRunArgs(harbor %v, autoscaler %v)", c.harbor, c.autoscaler)
+		})
+	}
+}
+
 func TestPinToolsImage_RefusesASourceWithNoImageLine(t *testing.T) {
 	_, err := pinToolsImage([]byte("package tools\n"), testToolsImage)
 

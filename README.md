@@ -7969,13 +7969,18 @@ The kit builds its own image of autoscaler version 1.37.0 with a changed
 Hetzner provider, and publishes it as
 `ghcr.io/mitstack-eu/talos-cluster-kit-cluster-autoscaler`.
 
-`components.AutoscalerImage` names the image a cluster runs, and it still
-names the official 1.37.0 image. The kit's build takes its place there only
-after a scratch cluster has run it. A scratch cluster is a short-lived test
-cluster that `cmd/scratch-cluster` builds from a kit commit and deletes again,
-as
+`components.AutoscalerImage` names the image a cluster runs, and that is this
+build, by the digest the release job published. A change to
+`cluster-autoscaler/` gives the image a new tag, which a later pull request
+pins once a release has published it, with a scratch cluster run as its proof.
+A scratch cluster is a short-lived test cluster that `cmd/scratch-cluster`
+builds from a kit commit and deletes again, as
 [How you prove a component change on a scratch cluster](#how-you-prove-a-component-change-on-a-scratch-cluster)
 asks of every component change.
+`TestAutoscaler_RunsOnTheControlPlaneServerOnlyAndReadsItsTokenFromItsOneSecret`
+in `components/autoscaler_test.go` fails while the pin names another image
+than the kit's build of the release `cluster-autoscaler/Dockerfile` builds
+from, or that release is of another Kubernetes minor than the cluster's.
 
 The autoscaler checks for waiting pods every few seconds, and each check is
 one pass. When a pass finds pods with no room, it asks the provider to grow a
@@ -9222,8 +9227,8 @@ commit it built, the checks' output it printed, the stand-in's call counts it
 printed last, described below, and the exit status. Quote the teardown's
 closing count lines too, each of which must read zero.
 
-The cluster runs on Hetzner Cloud alone, with three control-plane nodes and
-one worker, in the Hetzner scratch account kept for testing apart from
+The cluster runs on Hetzner Cloud alone, with three control-plane nodes and a
+pool of one Cloud worker, in the Hetzner scratch account kept for testing apart from
 mitstack's own. It is built the way a cluster that runs mitstack's own
 platform is, so the setup of OpenBao, the store that holds the cluster's
 secrets, runs on it too. The kit runs such a cluster on three control-plane
@@ -9233,11 +9238,25 @@ Each control-plane node and the server that builds the cluster's image take
 location.
 
 The cluster's own repository is made private, in the GitHub organisation
-`GITHUB_SCRATCH_OWNER` names. Harbor is the one component the command can
-switch on today, with `-harbor`; any other change is judged by Argo CD alone,
-as described below. A change to any other component still reaches the cluster,
-because the cluster is built from the commit you name, with every component
-that commit carries.
+`GITHUB_SCRATCH_OWNER` names. Two components are off unless you switch them
+on: Harbor with `-harbor`, and the cluster autoscaler with `-autoscaler`. With
+`-autoscaler` the worker pool keeps one worker and may grow to two, which
+leaves the autoscaler room to order one server.
+
+The kit refuses to run the autoscaler while the Hetzner project holds any
+server the cluster does not own, since the autoscaler's token could delete it,
+as [Why the project must hold the cluster alone](#why-the-project-must-hold-the-cluster-alone)
+explains. The run's own stand-in for the platform is such a server, and so is
+any server another run keeps in the scratch project. A run with `-autoscaler`
+in the scratch project therefore ends before the kit builds anything. It
+prints the kit's refusal, which opens `refused:project-shared` and lists each
+of those servers, and exits with status 1, so the run is no pass. Tear it down
+as any other.
+
+A change to a component neither flag switches on is judged by Argo CD, the
+tool that applies the cluster's repository to the cluster, as described below.
+Such a change still reaches the cluster, because the cluster is built from the
+commit you name, with every component that commit carries.
 
 The command reads six values from the environment and refuses to start, naming
 each one missing, before it makes anything. It never prints a key's value.

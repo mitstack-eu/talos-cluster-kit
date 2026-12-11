@@ -220,7 +220,6 @@ func (w *readOncePerRequest) read(ctx context.Context, p Plane) (State, error) {
 	return reads.read(ctx, p)
 }
 
-// keptNetworks is the network list the request kept for p, if any.
 func (w *readOncePerRequest) keptNetworks(ctx context.Context, p Plane) ([]Network, bool) {
 	reads := w.requestReads(ctx)
 	if reads == nil {

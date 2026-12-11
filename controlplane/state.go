@@ -30,8 +30,8 @@ func (p Plane) Read(ctx context.Context) (State, error) {
 	return p.list(ctx)
 }
 
-// ReadNetworks lists the subscription's networks alone, so no other kind's failed list reaches its caller, and shares
-// one network list with the request's Plane.Read when its API is ReadOncePerRequest's own.
+// ReadNetworks lists only the subscription's networks, so no other kind's failed list reaches its caller, and keeps that
+// list for the request's Plane.Read unless a write overlapped it.
 func (p Plane) ReadNetworks(ctx context.Context) ([]Network, error) {
 	if once, ok := p.API.(*readOncePerRequest); ok {
 		return once.networks(ctx, p)
@@ -39,7 +39,7 @@ func (p Plane) ReadNetworks(ctx context.Context) ([]Network, error) {
 	return p.API.ListNetworks(ctx, p.Selector())
 }
 
-// listNetworks takes the network list a ReadNetworks of the request kept, and otherwise lists without keeping, since
+// listNetworks takes the network list the request kept, and otherwise lists without keeping, since
 // Plane.Read keeps its lists only when every one of them answers and no write overlaps them.
 func (p Plane) listNetworks(ctx context.Context) ([]Network, error) {
 	if once, ok := p.API.(*readOncePerRequest); ok {

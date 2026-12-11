@@ -901,8 +901,8 @@ request. Each subscription keeps its own check, so two subscriptions never
 share a list, even with the same check id. Two requests of one check that run
 at the same time may each list, as two `Plane.Read` calls in one request may.
 
-`Plane.ReadNetworks` lists the subscription's networks alone. It shares one
-network list with `Plane.Read` in a request or a check, and it keeps that list
+`Plane.ReadNetworks` lists the subscription's networks alone. Unless a write
+overlaps it, it keeps that list for `Plane.Read` in the same request or check,
 even when another kind's list fails. So a reader that needs only the network,
 such as the check for a dedicated server the network records, reads the same
 verdict while Hetzner fails to list servers or snapshots. A `Plane.Read` that

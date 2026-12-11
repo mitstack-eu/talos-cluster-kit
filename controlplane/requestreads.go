@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// RequestReads holds what each plane read within one request, so the request lists each kind of resource once; its
-// zero value is ready to use.
+// RequestReads holds what each plane read within one request, or within the requests of one health check that
+// CheckReads hands it to, so they list each kind of resource once; its zero value is ready to use.
 type RequestReads struct {
 	mu   sync.Mutex
 	kept map[string]State
@@ -19,10 +19,53 @@ type RequestReads struct {
 	writing int
 	// types is the server types each location offers, which no write of the project's changes, so no write drops it.
 	types map[string][]ServerType
+	// onWrite, when set, runs as each write starts and ends.
+	onWrite func()
 }
 
 func NewRequestReads() *RequestReads {
 	return &RequestReads{kept: map[string]State{}}
+}
+
+// CheckReads keeps each subscription's reads for the health check its requests carry the id of, so the check's
+// requests list each kind of resource once between them; its zero value is ready to use.
+type CheckReads struct {
+	mu     sync.Mutex
+	checks map[string]checkReads
+}
+
+type checkReads struct {
+	id    string
+	reads *RequestReads
+}
+
+// For is the reads a request of subscription in the health check checkID shares with the rest of that check, and a new
+// check's reads end the last check's. A request with no check id gets reads of its own, and it and each of its writes
+// end the subscription's check, so the check's next request lists afresh.
+func (c *CheckReads) For(subscription, checkID string) *RequestReads {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if checkID == "" {
+		delete(c.checks, subscription)
+		reads := NewRequestReads()
+		reads.onWrite = func() { c.end(subscription) }
+		return reads
+	}
+	if kept, ok := c.checks[subscription]; ok && kept.id == checkID {
+		return kept.reads
+	}
+	if c.checks == nil {
+		c.checks = map[string]checkReads{}
+	}
+	reads := NewRequestReads()
+	c.checks[subscription] = checkReads{id: checkID, reads: reads}
+	return reads
+}
+
+func (c *CheckReads) end(subscription string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.checks, subscription)
 }
 
 func (r *RequestReads) read(ctx context.Context, p Plane) (State, error) {
@@ -71,16 +114,25 @@ func (r *RequestReads) serverTypes(ctx context.Context, api API, location string
 
 func (r *RequestReads) startWrite() {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.writing++
 	r.drop()
+	r.mu.Unlock()
+	r.wrote()
 }
 
 func (r *RequestReads) endWrite() {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.writing--
 	r.drop()
+	r.mu.Unlock()
+	r.wrote()
+}
+
+// wrote runs onWrite without r.mu held, since onWrite takes a lock of its own.
+func (r *RequestReads) wrote() {
+	if r.onWrite != nil {
+		r.onWrite()
+	}
 }
 
 // drop needs r.mu held.

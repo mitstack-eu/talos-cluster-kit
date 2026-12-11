@@ -74,12 +74,15 @@ type Config struct {
 	EmitProgress func(ctx context.Context, detail string) error
 }
 
-// Cluster keeps no state between calls but the worker installs its process runs and the renderings it has hashed.
+// Cluster keeps no state between calls but the worker installs its process runs, the renderings it has hashed and the
+// Cloud reads of each subscription's current health check.
 type Cluster struct {
 	cfg        Config
 	jobs       installJobs
 	renderings renderingCache
 	renders    renderCounts
+	// checks keeps the Cloud reads of each subscription's health check while its requests arrive.
+	checks controlplane.CheckReads
 }
 
 var (
@@ -141,7 +144,7 @@ func (cfg Config) withDefaults() Config {
 
 func (k *Cluster) NewPlane(api controlplane.API, subID, appName string) controlplane.Plane {
 	return controlplane.Plane{
-		API:                controlplane.ReadOncePerRequest(api, requestReads),
+		API:                controlplane.ReadOncePerRequest(api, k.requestReads),
 		Block:              k.cfg.Block,
 		Subscription:       subID,
 		AppName:            appName,
@@ -164,13 +167,22 @@ type requestReadsKey struct{}
 // requestReadsMu gives the first calls of one request a single holder, since reqcache looks up and stores in two steps.
 var requestReadsMu sync.Mutex
 
-func requestReads(ctx context.Context) *controlplane.RequestReads {
+func (k *Cluster) requestReads(ctx context.Context) *controlplane.RequestReads {
 	requestReadsMu.Lock()
 	defer requestReadsMu.Unlock()
 	reads, _ := reqcache.Immutable(ctx, requestReadsKey{}, func() (*controlplane.RequestReads, error) {
-		return controlplane.NewRequestReads(), nil
+		return k.readsOf(ctx), nil
 	})
 	return reads
+}
+
+// readsOf is the reads of the health check ctx's request belongs to, or reads of its own when it names no subscription.
+func (k *Cluster) readsOf(ctx context.Context) *controlplane.RequestReads {
+	env, ok := events.EnvelopeFrom(ctx)
+	if !ok || env.SubscriptionID == "" {
+		return controlplane.NewRequestReads()
+	}
+	return k.checks.For(env.SubscriptionID, env.CheckID)
 }
 
 // PlaneFor is d's plane with the runner services Config.Runners names for it and the Harbor Config.Harbor switches on,

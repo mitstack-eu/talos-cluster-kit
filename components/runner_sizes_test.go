@@ -113,6 +113,22 @@ func TestWithRunners_GivesEachSizesRunnerWholeCoresAndItsDockerDaemonTheCPUAndMe
 	}
 }
 
+func TestWithRunners_CopiesTheRunnersFilesForDockerAtOneCoresSpeedFromTheSharedPoolWithinWhatEachJobReserves(t *testing.T) {
+	sets := scaleSets(t, runnerSet(t, withRoom(testutil.RunnerRoom(4, testutil.CX43Room))))
+
+	for name, set := range sets {
+		cpu, memory := jobResources(t, set, "init-dind-externals")
+		reservedCPU, reservedMemory := jobResources(t, set, "runner")
+		dindCPU, dindMemory := jobResources(t, set, "dind")
+		reservedCPU.Add(dindCPU)
+		reservedMemory.Add(dindMemory)
+		assert.GreaterOrEqual(t, cpu.MilliValue(), int64(1000), "the %s copy's CPU %s; cp runs on one core at most, and a lower limit holds it back", name, &cpu)
+		assert.NotZero(t, cpu.MilliValue()%1000, "the %s copy's CPU %s; the static CPU manager takes whole cores out of the shared pool", name, &cpu)
+		assert.LessOrEqual(t, cpu.Cmp(reservedCPU), 0, "the %s copy's CPU %s, want at most the %s the job reserves, so its server still holds as many jobs", name, &cpu, &reservedCPU)
+		assert.LessOrEqual(t, memory.Cmp(reservedMemory), 0, "the %s copy's memory %s, want at most the %s the job reserves, so its server still holds as many jobs", name, &memory, &reservedMemory)
+	}
+}
+
 func TestWithRunners_GivesTheMediumRunnerRoomForOpenTofuVerifysPeakAboveTheRunnersBaseline(t *testing.T) {
 	// The medium size must hold a tofu verify step, whose anonymous memory peaks at 2500MiB.
 	const verifyPeak = 2500 << 20

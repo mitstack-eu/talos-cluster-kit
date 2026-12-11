@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -140,8 +141,18 @@ func judgeJobPod(pod jobPod) ([]string, error) {
 	return lines, nil
 }
 
+// earlierRunnerChecks selects the check Jobs an earlier run on the cluster left, whose waiting pods would take the room
+// of the new ones.
+func earlierRunnerChecks(label runLabel) string {
+	return "/apis/batch/v1/namespaces/" + components.RunnersNamespace + "/jobs?" + url.Values{
+		"labelSelector": {loopLabel + "=" + string(label)}, "propagationPolicy": {"Background"}}.Encode()
+}
+
 // checkRunners starts job pods of the cluster's own scale set and judges each.
 func checkRunners(ctx context.Context, in inputs, a *access) error {
+	if err := a.do(ctx, http.MethodDelete, earlierRunnerChecks(in.label), nil, nil); err != nil {
+		return fmt.Errorf("deleting the runner checks of an earlier run: %w", err)
+	}
 	var set struct {
 		Spec struct {
 			Template map[string]any `json:"template"`

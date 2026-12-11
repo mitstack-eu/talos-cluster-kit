@@ -2112,7 +2112,7 @@ behind it supports the replicas.
 | `kyverno` | The admission controller, which answers the API server for every new pod | 3 | All of them | Kyverno's [high-availability guide](https://kyverno.io/docs/guides/high-availability/), which supports no fewer than three |
 | `kyverno` | The background, cleanup and reports controllers | 2 each | The one that holds the Lease | The same guide |
 | `argocd` | The server, the repo server and the ApplicationSet controller | 2 each | All of them, except that one ApplicationSet controller holds the Lease | The high-availability values in the [chart's README](https://github.com/argoproj/argo-helm/blob/argo-cd-10.10.5/charts/argo-cd/README.md#high-availability) |
-| `cilium` | Cilium's operator, which hands each new node its pod addresses | 2 | The one that holds the Lease | Its [chart's values](https://github.com/cilium/cilium/blob/v1.19.9/install/kubernetes/cilium/values.yaml), which run two unless told otherwise |
+| `cilium` | Cilium's operator, which clears away the records that lost nodes and pods leave behind | 2 | The one that holds the Lease | Its [chart's values](https://github.com/cilium/cilium/blob/v1.19.9/install/kubernetes/cilium/values.yaml), which run two unless told otherwise |
 | `cloudnative-pg` | The operator | 2 | The one that holds the Lease | Its [installation guide](https://github.com/cloudnative-pg/cloudnative-pg/blob/v1.30.1/docs/src/installation_upgrade.md) |
 | `kubelet-serving-cert-approver` | The approver of each kubelet's certificate | 2 | The one that holds the Lease | Its [high-availability install](https://github.com/alex1989hu/kubelet-serving-cert-approver/blob/v0.12.1/deploy/ha-install.yaml) |
 | `cert-manager` | The controller, the CA injector and the webhook | 2 each | The one that holds the Lease, and every webhook | Its [best-practice guide](https://cert-manager.io/docs/installation/best-practice/#high-availability) |
@@ -2153,6 +2153,11 @@ one Service `barman-cloud`.
 The six minutes are two Kubernetes defaults. A node counts as lost once it has
 been silent for 50 seconds, and a pod on it is replaced 300 seconds later.
 
+Two parts that only some clusters run also keep one replica, the controller of
+GitHub's runners and the cluster autoscaler. Their projects support a second
+replica and the kit does not use it. Each starts on another node after the
+same six minutes, and until then no new runner starts and no server is ordered.
+
 ### How the release counts the zones
 
 `Plane.Release` in `controlplane/release.go` renders the
@@ -2188,7 +2193,7 @@ changes, and these are the fields it sets:
 | `replicas` | 2, and 3 for Kyverno's admission controller | One replica carries on when a zone is lost |
 | `podAntiAffinity`, for two replicas | Required over `topology.kubernetes.io/zone`, counting the Deployment's own pods | The scheduler never places both replicas in one zone |
 | `topologySpreadConstraints`, for three replicas | At most one replica more in one zone than in another, leaving out the zone of a lost node | Three replicas start on two zones as well, and the third replica starts in a zone that is left when its own is lost |
-| `nodeAffinity` | The chart's rule, such as the refusal of a burst member, and the label `topology.kubernetes.io/zone` as a requirement | The scheduler skips the zone rule on a node without the label, which the labeller adds to a new Cloud node only on its next run, up to five minutes after the node joins |
+| `nodeAffinity` | The chart's rule, such as the refusal of a burst member, and the label `topology.kubernetes.io/zone` as a requirement | The scheduler skips the zone rule on a node without the label, which the labeller adds to a new Cloud node only on its next run, up to five minutes after the node joins. Cilium's operator prefers such a node and does not require it, since the pod network the labeller works over starts with that operator. Two of its replicas may therefore share a zone if both started before any node had its label |
 | `strategy` | `RollingUpdate` with `maxSurge: 0` and `maxUnavailable: 1` | A rollout stops one replica before it starts the next, so the new one finds a zone free |
 
 Two Deployments keep the `strategy` of their chart. Kyverno's admission
@@ -2217,6 +2222,12 @@ that is left. A drain of that replica's node waits, as
 describes, and a Cloud worker's replacement gives up after about an hour with
 `worker-drain-failed`. The replica that is left keeps running until the zone
 returns. With three zones, the lost replica starts again in the third one.
+
+A pool that scales itself can reach the same state with no zone down. The
+release assumes its steady members stand evenly over the pool's locations, and
+does not read where they are. If one of two locations is sold out when the pool
+starts and both members land in the other, every second replica waits as
+Pending until a worker stands in the second location.
 
 The [gateways](#how-the-gateways-are-kept), one server in each location that
 serves the cluster's images and manifests to its nodes, serve the set as the
@@ -9292,7 +9303,7 @@ on: Harbor with `-harbor`, and the cluster autoscaler with `-autoscaler`. With
 leaves the autoscaler room to order one server.
 
 With `-every-location` the pool keeps one worker in each of the three
-locations. Use it for a change to where the cluster's controllers run, since
+locations, and with both flags it keeps three and may grow to four. Use it for a change to where the cluster's controllers run, since
 [a release spreads them](#how-the-controllers-keep-a-replica-in-a-second-zone)
 only once their workers stand in two locations or more.
 

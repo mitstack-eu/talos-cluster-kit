@@ -68,6 +68,9 @@ type spreadDeployment struct {
 	// keepsRollout keeps the chart's update strategy, which any other Deployment loses for one that stops a copy before
 	// it starts the next, since a new copy finds no free zone beside two old ones.
 	keepsRollout bool
+	// beforeZones prefers a node with a zone label where any other Deployment requires one, since the labeller reaches
+	// the API server over a pod network that starts with this one.
+	beforeZones bool
 }
 
 func twoCopies(names ...string) []spreadDeployment {
@@ -79,7 +82,8 @@ func twoCopies(names ...string) []spreadDeployment {
 }
 
 var spreadManifests = []spreadManifest{
-	{name: ciliumManifestName, runsOn: everyNode, deployments: twoCopies("cilium-operator")},
+	{name: ciliumManifestName, runsOn: everyNode,
+		deployments: []spreadDeployment{{name: "cilium-operator", copies: controllerCopies, beforeZones: true}}},
 	{name: "argocd", deployments: twoCopies("argocd-server", "argocd-repo-server", "argocd-applicationset-controller")},
 	{name: "kyverno", deployments: append(
 		twoCopies("kyverno-background-controller", "kyverno-cleanup-controller", "kyverno-reports-controller"),
@@ -196,7 +200,11 @@ func (d spreadDeployment) spread(root *yaml.Node) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := requireZoneLabel(affinity); err != nil {
+	askForZone := requireZoneLabel
+	if d.beforeZones {
+		askForZone = preferZoneLabel
+	}
+	if err := askForZone(affinity); err != nil {
 		return nil, err
 	}
 	if err := d.keepApart(pod, affinity, built.Spec.Selector); err != nil {
@@ -228,7 +236,7 @@ func (d spreadDeployment) keepApart(pod, affinity *yaml.Node, selector map[strin
 // requireZoneLabel adds the zone label to the node rule of affinity, since the scheduler skips a zone rule on a node
 // without the label, which the topology labeller gives a Cloud node only on its next run.
 func requireZoneLabel(affinity *yaml.Node) error {
-	zoneLabel := map[string]any{"key": ZoneLabel, "operator": "Exists"}
+	zoneLabel := hasZoneLabel()
 	nodeAffinity, err := mappingUnder(affinity, "nodeAffinity")
 	if err != nil {
 		return err
@@ -252,6 +260,18 @@ func requireZoneLabel(affinity *yaml.Node) error {
 	}
 	expressions.Content = append(expressions.Content, &node)
 	return nil
+}
+
+func hasZoneLabel() map[string]any { return map[string]any{"key": ZoneLabel, "operator": "Exists"} }
+
+// preferZoneLabel has the scheduler take a node with the zone label first, and one without it where no other is free.
+func preferZoneLabel(affinity *yaml.Node) error {
+	nodeAffinity, err := mappingUnder(affinity, "nodeAffinity")
+	if err != nil {
+		return err
+	}
+	return setValue(nodeAffinity, "preferredDuringSchedulingIgnoredDuringExecution", []map[string]any{{
+		"weight": 100, "preference": map[string]any{"matchExpressions": []map[string]any{hasZoneLabel()}}}})
 }
 
 // mappingUnder is the mapping under key in the mapping n, added empty where n holds none.

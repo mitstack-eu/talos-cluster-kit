@@ -111,6 +111,19 @@ func TestRunnerCheckJob_ChangesOnlyTheRunnersCommandInTheScaleSetsPod(t *testing
 		"the scale set's own template is left as it was")
 }
 
+func TestRunnerCheckJob_CarriesTheRunsLabelTheNextRunDeletesBy(t *testing.T) {
+	template := map[string]any{"spec": map[string]any{"containers": []any{map[string]any{"name": "runner"}}}}
+
+	job, err := runnerCheckJob("check", "mit7286", template)
+
+	require.NoError(t, err, "the check's Job")
+	got, err := json.Marshal(job["metadata"])
+	require.NoError(t, err, "the Job's metadata")
+	assert.JSONEq(t, `{"name":"check","labels":{"mitstack.dev/loop":"mit7286"}}`, string(got), "the Job's name and labels")
+	assert.Contains(t, earlierRunnerChecks("mit7286"), "labelSelector=mitstack.dev%2Floop%3Dmit7286",
+		"the next run selects the Job by the same label")
+}
+
 func TestEarlierRunnerChecks_DeletesOnlyTheRunsOwnJobsAndTheirPods(t *testing.T) {
 	assert.Equal(t, "/apis/batch/v1/namespaces/mitstack-runners/jobs?labelSelector=mitstack.dev%2Floop%3Dmit7286&propagationPolicy=Background",
 		earlierRunnerChecks("mit7286"), "the Jobs an earlier run on the cluster left")

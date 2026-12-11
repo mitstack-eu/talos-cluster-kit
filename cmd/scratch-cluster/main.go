@@ -3,6 +3,7 @@
 // down what carries its label.
 //
 // Usage, from cmd/scratch-cluster, its own module: go run . -label <run> -tools-image <ref> [-commit <sha>] [-harbor] [-autoscaler]
+// [-runner-image <ref> -docker-image <ref>]
 // or go run . -label <run> -teardown
 //
 // It exists so a change to a component is proven on a real cluster before a release carries it.
@@ -52,6 +53,9 @@ type inputs struct {
 	teardown   bool
 	// toolsImage is the image the kit's CI pushed for the commit under the run's label, named by its digest.
 	toolsImage string
+	// runnerImage and dockerImage, named by their digests, switch the runner services on; the kit's own runner image is a
+	// placeholder outside a release, and the block that runs the services names the Docker image.
+	runnerImage, dockerImage string
 	// inCommitTree is set when the run already stands in the named commit's tree with its tools image pinned.
 	inCommitTree bool
 	hetznerToken string
@@ -87,6 +91,8 @@ func cli(args []string, getenv func(string) string, stderr io.Writer, start func
 	flags.StringVar(&in.commit, "commit", "", "the full sha of the kit commit to build; empty builds the checkout's HEAD")
 	flags.BoolVar(&in.harbor, "harbor", false, "switch Harbor on and run its checks")
 	flags.BoolVar(&in.autoscaler, "autoscaler", false, "switch the cluster autoscaler on, on a pool that may grow by one worker")
+	flags.StringVar(&in.runnerImage, "runner-image", "", "a released runner image, which with -docker-image switches the runner services on and runs their check")
+	flags.StringVar(&in.dockerImage, "docker-image", "", "the image a job pod's Docker daemon runs in")
 	flags.BoolVar(&in.teardown, "teardown", false, "delete everything carrying the label instead of building")
 	flags.StringVar(&in.toolsImage, "tools-image", "", "the tools image the kit's CI pushed for the commit under the run's label")
 	flags.BoolVar(&in.inCommitTree, "in-commit-tree", false, "set by the run itself when it builds inside the named commit")
@@ -105,6 +111,9 @@ func cli(args []string, getenv func(string) string, stderr io.Writer, start func
 	if !in.teardown && in.toolsImage == "" {
 		refusals = append(refusals, "-tools-image is unset: dispatch the kit's CI on the commit with the input scratch_label "+
 			"set to the run's label, and pass the image its scratch tools image job prints")
+	}
+	if (in.runnerImage == "") != (in.dockerImage == "") {
+		refusals = append(refusals, "-runner-image and -docker-image go together, since a job's pod runs both")
 	}
 	keys := map[string]*string{
 		keyHetznerToken: &in.hetznerToken, keyGitHubOwner: &in.githubOwner, keyGitHubToken: &in.githubToken,

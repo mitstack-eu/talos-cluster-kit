@@ -89,6 +89,9 @@ func commitRunArgs(in inputs) []string {
 	if in.autoscaler {
 		args = append(args, "-autoscaler")
 	}
+	if in.runnerImage != "" {
+		args = append(args, "-runner-image", in.runnerImage, "-docker-image", in.dockerImage)
+	}
 	return args
 }
 

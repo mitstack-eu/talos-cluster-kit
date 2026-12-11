@@ -27,6 +27,7 @@ import (
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/callhold"
 	"github.com/mitstack-eu/block-kit/helpers/events"
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/siderolabs/talos/pkg/machinery/config/generate/secrets"
@@ -82,6 +83,9 @@ func scratchConfig(in inputs, toolsImage string) robotcluster.Config {
 		cfg.Harbor = func(contract.Desired) (*robotcluster.HarborRequest, error) {
 			return &robotcluster.HarborRequest{Host: "harbor." + string(in.label) + ".scratch.invalid", Requirement: harborRequirement}, nil
 		}
+	}
+	if in.runnerImage != "" {
+		cfg.Runners = func(contract.Desired) (*components.RunnerInputs, error) { return runnerServices(in), nil }
 	}
 	return cfg
 }
@@ -230,6 +234,9 @@ func buildCluster(ctx context.Context, in inputs) error {
 	}
 	defer access.close()
 	unfinished = errors.Join(unfinished, refuseMentions(ctx, access))
+	if in.runnerImage != "" {
+		unfinished = errors.Join(unfinished, checkRunners(ctx, in, access))
+	}
 	if in.harbor {
 		return errors.Join(unfinished, checkHarbor(ctx, in, access))
 	}

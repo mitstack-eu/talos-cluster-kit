@@ -177,6 +177,27 @@ func TestTelemetryRules_HoldOneNamedGroupPerFileUnderTheKindThatEvaluatesIt(t *t
 	assert.Contains(t, named, "metrics/mitstack-cluster", "the cluster rule group")
 }
 
+func TestTelemetryRules_AScheduledRunThatFailedFiresAnAlertNamingItsCronJobUntilALaterRunCompletes(t *testing.T) {
+	group := readRuleGroup(t, "logs/scheduled-jobs.yaml")
+
+	assert.Equal(t, "mitstack-scheduled-jobs", group.Name)
+	require.Len(t, group.Rules, 1)
+	failed := group.Rules[0]
+	assert.Equal(t, "ScheduledRunFailed", failed.Alert)
+	assert.Equal(t, "10m", failed.For, "a CronJob that runs every few minutes gets its next run before one failure alerts")
+	failures, completions, found := strings.Cut(failed.Expr, "unless")
+	require.True(t, found, "a later run that completed ends the alert; the rule reads %s", failed.Expr)
+	assert.Contains(t, failures, `reason=~"BackoffLimitExceeded|DeadlineExceeded|PodFailurePolicy"`, "a run fails by its retries, by its time limit or by its pod failure policy")
+	assert.Contains(t, completions, `reason="Completed"`)
+	for _, side := range []string{failures, completions} {
+		assert.Contains(t, side, `service_name=~"unknown_service|kubernetes-events"`, "the events of a Collector that names their service and of one that does not")
+		assert.Contains(t, side, `watch!="DELETED"`, "an event Kubernetes expires is no second one")
+	}
+	for _, label := range []string{"job_namespace", "cronjob", "mitstack_subscription_id"} {
+		assert.Contains(t, failed.Annotations["summary"], "{{ $labels."+label+" }}", "the summary names where to look")
+	}
+}
+
 func answersDifferences(golden exportedAnswers, coded codedAnswers) []string {
 	return append(panelDifferences(golden, coded.dashboard), ruleDifferences(golden, coded.groups)...)
 }

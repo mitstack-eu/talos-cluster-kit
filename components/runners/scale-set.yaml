@@ -188,11 +188,11 @@ spec:
           args: ["-r", "/home/runner/externals/.", "/home/runner/tmpDir/"]
           resources:
             requests:
-              cpu: {{ $.InitSize.CPU }}
-              memory: {{ $.InitSize.Memory }}
+              cpu: {{ $.CopySize.CPU }}
+              memory: {{ $.CopySize.Memory }}
             limits:
-              cpu: {{ $.InitSize.CPU }}
-              memory: {{ $.InitSize.Memory }}
+              cpu: {{ $.CopySize.CPU }}
+              memory: {{ $.CopySize.Memory }}
           volumeMounts:
             - name: dind-externals
               mountPath: /home/runner/tmpDir
@@ -284,8 +284,8 @@ spec:
                 - docker
                 - info
             initialDelaySeconds: 0
-            failureThreshold: 24
-            periodSeconds: 5
+            failureThreshold: 120
+            periodSeconds: 1
           volumeMounts:
             - name: work
               mountPath: /home/runner/_work

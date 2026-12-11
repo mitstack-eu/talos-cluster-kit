@@ -68,10 +68,10 @@ type RunnerRoom struct {
 	NotOffered []string
 }
 
-// jobPod is what the scheduler reserves for a job pod of the size: its runner beside the dind sidecar, or an init
-// container while it runs, whichever asks more.
+// jobPod is what the scheduler reserves for a job pod of the size: its runner beside the dind sidecar, or its largest
+// init container, the copy, while that runs, whichever asks more.
 func (s RunnerSize) jobPod() (milliCPU, memory int64) {
-	runner, dind, init := quantities(s.runner), quantities(s.dind), quantities(jobInitSize)
+	runner, dind, init := quantities(s.runner), quantities(s.dind), quantities(jobCopySize)
 	return max(runner.milliCPU+dind.milliCPU, init.milliCPU), max(runner.memory+dind.memory, init.memory)
 }
 

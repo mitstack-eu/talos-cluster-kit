@@ -261,6 +261,22 @@ func TestSetup_DeletesEverySecretOfAnAppTheRepositoryDroppedMoreThanADayAgoAndNo
 	assert.Contains(t, out, "app-shop", "the Job names the app whose secrets it deleted")
 }
 
+func TestSetup_ARemovedAppHoldingASecretBelowASecretKeepsItsOwnAndFailsTheRunOnceTheNextAppsSecretsAreDeleted(t *testing.T) {
+	_, recipient := testutil.Recipient(t)
+	f := setUpWith(t, recipient, nil)
+	f.declareApp("app-attic", "key", ".folder/key")
+	f.declareApp("app-shop", "shop-db-password")
+	f.removeApp("app-attic", aWeek)
+	f.removeApp("app-shop", aWeek)
+	f.tools = map[string]string{"kubectl": namespaceList("kube-system")}
+
+	out, err := f.runSetup(t, recipient)
+
+	require.Error(t, err, out)
+	assert.Equal(t, []string{appSecrets + "app-attic/.folder/key", appSecrets + "app-attic/key"}, f.secretsLeft(), "the secrets OpenBao still holds:\n%s", out)
+	assert.Contains(t, out, "app-attic", "the Job names the app whose secrets it kept")
+}
+
 func TestSetup_DeletesNoSecretOfAnAppThatIsLiveOrMissingForAMomentOrWhoseRemovalItCannotProve(t *testing.T) {
 	_, recipient := testutil.Recipient(t)
 	removedAWeekAgo := func(f *fakes) { f.removeApp("app-shop", aWeek) }
@@ -268,7 +284,9 @@ func TestSetup_DeletesNoSecretOfAnAppThatIsLiveOrMissingForAMomentOrWhoseRemoval
 		removedAWeekAgo(f)
 		f.refuse, f.status = "LIST "+appSecrets, http.StatusInternalServerError
 	}
-	nested := func(f *fakes) { removedAWeekAgo(f); f.stored[appSecrets+"app-shop/.folder/key"] = "{}" }
+	// The fake kubectl has the repository declare the app again after the Job cloned it.
+	returning := `(cd "$(mktemp -d)" && git clone "$FAKE_REPO" . && git -c user.name=o -c user.email=o@example.com revert --no-edit HEAD && git push) > /dev/null 2>&1
+` + namespaceList("kube-system")
 	for _, tc := range []struct {
 		name    string
 		arrange func(f *fakes)
@@ -291,7 +309,7 @@ func TestSetup_DeletesNoSecretOfAnAppThatIsLiveOrMissingForAMomentOrWhoseRemoval
 		{"a cluster whose namespaces cannot be read", removedAWeekAgo, "echo 'Unable to connect to the server' >&2\nexit 1", "namespaces"},
 		{"a cluster that answers with no namespace at all", removedAWeekAgo, "exit 0", "namespaces"},
 		{"a store that does not answer which apps hold secrets", unlisted, "", "LIST " + appSecrets},
-		{"a removed app holding a path no app policy writes", nested, "", "app-shop"},
+		{"an app declared again while the Job runs", removedAWeekAgo, returning, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setUpWith(t, recipient, nil)

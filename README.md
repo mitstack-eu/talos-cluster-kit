@@ -8910,11 +8910,16 @@ Its apps run on the Cloud pool alone, so such a request must set
 `invalid-param` before it changes anything, and the dry run of an upgrade
 refuses it too.
 
-A cluster built on a dedicated server keeps it. A later request that leaves
-`robotServerNumber` empty is refused with `dedicated-server-removed`. If such
-a request removes the cluster, the module deletes its Cloud resources, keeps
-the server and its vSwitch, and then refuses with `robot-left-in-place`. A
-later removal that sets `robotServerNumber` again releases the server.
+A cluster whose worker was written onto a dedicated server keeps that server.
+A later request that leaves `robotServerNumber` empty is refused with
+`dedicated-server-removed`. If such a request removes the cluster, the module
+deletes its Cloud resources, keeps the server and its vSwitch, and then
+refuses with `robot-left-in-place`. A later removal that sets
+`robotServerNumber` again releases the server.
+
+A server whose install failed can still leave a running cluster.
+[How a failed install is tried again or given up](#how-a-failed-install-is-tried-again-or-given-up)
+describes how.
 
 ### Which dedicated servers a Robot login may reach
 
@@ -8933,7 +8938,8 @@ It refuses before it builds a Robot client. So a subscribe, an observe and an
 unsubscribe of such a request each make no Robot call. An unsubscribe
 deletes the cluster's Cloud resources and then refuses with
 `robot-left-in-place`, which means the dedicated server is left exactly as it
-is.
+is. Giving up a server whose install failed follows the same rule, and its
+refusal names the number to enter in `robot_servers`.
 
 A block's operator, the program built on this module, may set
 `Config.RobotServerListRequired` in Go. A request whose connection then lists
@@ -9018,7 +9024,7 @@ report that leaves the worker out decides only once it comes 15 minutes after
 the record. That report orders a new image server under a new key. Until it
 comes, the install waits. A Job that fails is refused with
 `worker-image-server-failed` and stays in the cluster repository, so its
-failure stays readable. Unsubscribing and subscribing again orders it anew.
+failure stays readable until an Update starts the install over.
 
 Each wait in the install's two scripts proceeds on a signal or on curl's own
 retries, and none runs a `sleep` loop of its own:
@@ -9033,6 +9039,49 @@ The rescue system clears no disk until the image server has answered with the
 pinned key. An image server that never answers, or answers with another key,
 leaves the disks as they were, and the install deletes the image server and
 its one-time key either way.
+
+#### How a failed install is tried again or given up
+
+An install can fail, for example because the server never boots its rescue
+system. The dedicated server then reads unhealthy, and its detail names the
+server and when the install failed. A running cluster keeps its Cloud workers.
+You choose what happens next with one Update of the cluster:
+
+| What the Update sets `robotServerNumber` to | What the module does |
+|---|---|
+| The same number | It starts the install over from its first step |
+| Empty | It gives the server up, and the cluster goes on with its Cloud workers alone |
+| Another server's number | It refuses with `dedicated-server-changed` and names the server it holds. Give that one up first, then name the other |
+
+Suppose the install of server `2345678` failed. Sending an Update with
+`robotServerNumber` set to `2345678` installs it again. Only a new Update
+does that. The platform's own retries of the failed Update keep the refusal
+`worker-install-failed`, so a server that cannot boot is not rebooted over and
+over. The network label `mitstack.dev/worker-job` records which Update asked
+for the install, and the module compares it with the Update's job id.
+
+Giving the server up takes out the install's Job, the image server, the load
+balancer's address for the worker and the vSwitch's subnet. It then puts back
+the server's firewall, boot setting and name, and cancels its vSwitch. No step
+restarts the server, so one that stands in its rescue system stays there until
+its next boot.
+
+A write that failed or was lost may still have reached the disk. The module
+therefore waits for a node report that comes at least 15 minutes after the
+write ended. A report that lists the worker records it as written, and the
+cluster keeps the server. A report that leaves it out lets the module give
+the server up. An Update that starts such an install over waits for the same
+report.
+
+Two clusters cannot give a server up this way:
+
+1. A cluster whose first subscribe never finished takes no Update, so you
+   unsubscribe it. That releases the server as well.
+2. A cluster whose block requires a dedicated server has no other worker to go
+   on with, so it can only install the server again or be unsubscribed.
+
+The code is `recordServerChange`, `releaseStep` and `droppedRefusal` in
+`operator/robotcluster/workerrelease.go`.
 
 #### How you prove the image server and the fetch on real Hetzner servers
 

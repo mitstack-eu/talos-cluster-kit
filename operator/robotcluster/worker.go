@@ -39,9 +39,13 @@ const (
 	KeyWorkerMAC      = "mitstack.dev/worker-mac"
 	KeyWorkerVLAN     = "mitstack.dev/worker-vlan"
 	KeyWorkerLocation = "mitstack.dev/worker-location"
-	WorkerReading     = "reading"
-	WorkerRead        = "read"
-	WorkerRunning     = "running"
+	KeyWorkerServer   = "mitstack.dev/worker-server"
+	// KeyWorkerJob holds the job of the Update that asked for the install, so only another Update starts it over.
+	KeyWorkerJob     = "mitstack.dev/worker-job"
+	KeyWorkerRelease = "mitstack.dev/worker-release"
+	WorkerReading    = "reading"
+	WorkerRead       = "read"
+	WorkerRunning    = "running"
 	// WorkerLost marks a write no running process holds, until a node report received since tells whether it landed.
 	WorkerLost    = "lost"
 	WorkerWritten = "written"
@@ -162,7 +166,8 @@ func (c convergence) workerInstall() WorkerInstall {
 // mark, then records what run returns: its labels beside done, or failed.
 func (c convergence) runWorkerJob(ctx context.Context, network controlplane.Network, status, done, what string, run func(ctx context.Context) (map[string]string, error)) error {
 	k, req, p := c.req.k, c.req, c.plane
-	if err := setWorkerProgress(ctx, p, network.ID, status, nil); err != nil {
+	server := req.params.robotServer
+	if err := setWorkerProgress(ctx, p, network.ID, status, map[string]string{KeyWorkerServer: strconv.FormatInt(server, 10)}); err != nil {
 		return err
 	}
 	jobCtx, cancel := context.WithTimeout(controlplane.WithoutRequestReads(context.WithoutCancel(ctx)), workerInstallTimeout)
@@ -170,7 +175,6 @@ func (c convergence) runWorkerJob(ctx context.Context, network controlplane.Netw
 	k.jobs.Lock()
 	k.jobs.running[req.subID] = j
 	k.jobs.Unlock()
-	server := req.params.robotServer
 	k.cfg.StartJob(func() {
 		defer close(j.done)
 		defer cancel()
@@ -221,6 +225,18 @@ func (c convergence) startWorkerWrite(ctx context.Context, network controlplane.
 
 // setWorkerProgress records status and when, with labels beside it; a read keeps the labels an earlier one recorded.
 func setWorkerProgress(ctx context.Context, p controlplane.Plane, networkID int64, status string, extra map[string]string) error {
+	err := setNetworkLabels(ctx, p, networkID, func(labels map[string]string) {
+		labels[KeyWorkerInstall], labels[KeyWorkerInstallAt] = status, strconv.FormatInt(p.Now().Unix(), 10)
+		maps.Copy(labels, extra)
+	})
+	if err != nil {
+		return fmt.Errorf("recording the worker install as %s: %w", status, err)
+	}
+	return nil
+}
+
+// setNetworkLabels writes the labels change leaves, starting from those the network holds at the write.
+func setNetworkLabels(ctx context.Context, p controlplane.Plane, networkID int64, change func(labels map[string]string)) error {
 	networks, err := p.API.ListNetworks(ctx, p.Selector())
 	if err != nil {
 		return fmt.Errorf("reading the cluster network: %w", err)
@@ -230,12 +246,8 @@ func setWorkerProgress(ctx context.Context, p controlplane.Plane, networkID int6
 		return fmt.Errorf("the cluster network %d carries this subscription's labels no more", networkID)
 	}
 	labels := maps.Clone(networks[i].Labels)
-	labels[KeyWorkerInstall], labels[KeyWorkerInstallAt] = status, strconv.FormatInt(p.Now().Unix(), 10)
-	maps.Copy(labels, extra)
-	if err := p.API.SetNetworkLabels(ctx, networkID, labels); err != nil {
-		return fmt.Errorf("recording the worker install as %s: %w", status, err)
-	}
-	return nil
+	change(labels)
+	return p.API.SetNetworkLabels(ctx, networkID, labels)
 }
 
 func workerProgress(n controlplane.Network) string { return n.Labels[KeyWorkerInstall] }
@@ -245,6 +257,10 @@ func workerProgress(n controlplane.Network) string { return n.Labels[KeyWorkerIn
 func serverDropped(n controlplane.Network) string {
 	if workerProgress(n) == "" {
 		return ""
+	}
+	if server := unwrittenServer(n.Labels); server != "" {
+		return fmt.Sprintf(`the cluster network records the install of dedicated server %s as %s, but params["robotServerNumber"] is empty; `+
+			"an Update that leaves it empty releases the server and its vSwitch, and an Update that names the server installs it again", server, workerProgress(n))
 	}
 	return fmt.Sprintf(`the cluster network records the install of a dedicated server as %s, but params["robotServerNumber"] is empty, `+
 		"so the server and its vSwitch would be left outside the cluster; name the server again, or unsubscribe with it named to release it",
@@ -263,24 +279,35 @@ func workerProgressAt(n controlplane.Network) string {
 	return time.Unix(at, 0).UTC().Format(time.RFC3339)
 }
 
-// workerRefusal refuses an install that failed, and before the install a dedicated server the worker cannot run on.
+// workerRefusal refuses a server the network does not record, a failed install, or a server the worker cannot run on.
 func (c convergence) workerRefusal(ctx context.Context) error {
 	network, _ := c.state.Network()
 	if c.req.params.cloudOnly {
-		if detail := serverDropped(network); detail != "" {
-			return handler.Refuse("dedicated-server-removed", "%s", detail)
-		}
-		return nil
+		return c.droppedRefusal(network)
 	}
-	switch workerProgress(network) {
-	case WorkerFailed:
+	server, progress := c.req.params.robotServer, workerProgress(network)
+	if recorded := network.Labels[KeyWorkerServer]; recorded != "" && recorded != strconv.FormatInt(server, 10) {
+		return handler.Refuse("dedicated-server-changed",
+			"the request names dedicated server %d, and the cluster network records the install of dedicated server %s as %s, so nothing was changed; name server %s again, %s",
+			server, recorded, progress, recorded, c.leaveServer(network))
+	}
+	if progress == WorkerFailed && !c.startsOver(network.Labels) {
 		return handler.Refuse("worker-install-failed",
-			"the install of dedicated server %d as the cluster's worker failed at %s, and the operator's log says why; unsubscribe and subscribe again",
-			c.req.params.robotServer, workerProgressAt(network))
-	case "":
+			"the install of dedicated server %d as the cluster's worker failed at %s, and the operator's log says why; send an Update that names the server to install it again, %s",
+			server, workerProgressAt(network), c.leaveServer(network))
+	}
+	if progress == WorkerFailed || progress == "" {
 		return c.robotTarget().admits(ctx)
 	}
 	return nil
+}
+
+// leaveServer tells how a cluster gives up the server its network records.
+func (c convergence) leaveServer(network controlplane.Network) string {
+	if c.req.k.cfg.DedicatedServerOptional && unwrittenServer(network.Labels) != "" {
+		return `or an Update with params["robotServerNumber"] empty to release it; a cluster whose first subscribe never finished takes no Update, so unsubscribe that one`
+	}
+	return "or unsubscribe to release it"
 }
 
 // workerStep is the install's next step once the control plane has none, starting again a read or a write this process
@@ -296,10 +323,7 @@ func (c convergence) workerStep(ctx context.Context, network controlplane.Networ
 			return c.startWorkerRead(ctx, network)
 		}}, true, nil
 	case progress == WorkerRunning:
-		// A write may have landed before its process died, and a worker that joined must not be written again.
-		return controlplane.Step{What: fmt.Sprintf("record the write of dedicated server %d lost, for the node reports of the next 15 minutes to judge", server), Run: func(ctx context.Context) error {
-			return setWorkerProgress(ctx, c.plane, network.ID, WorkerLost, nil)
-		}}, true, nil
+		return c.recordLost(network, strconv.FormatInt(server, 10)), true, nil
 	case progress == WorkerLost:
 		joined, reported, err := c.workerJoined(ctx, network)
 		switch {
@@ -346,12 +370,19 @@ func (c convergence) workerStep(ctx context.Context, network controlplane.Networ
 	return c.imageServerJobStep(ctx, network, box)
 }
 
-// workerJoined is whether the newest node report received after the write was recorded lost lists the worker, and
+// recordLost records lost a write no process runs, since it may have landed before its process died.
+func (c convergence) recordLost(network controlplane.Network, server string) controlplane.Step {
+	return controlplane.Step{What: "record the write of dedicated server " + server + " lost, for the node reports of the next 15 minutes to judge", Run: func(ctx context.Context) error {
+		return setWorkerProgress(ctx, c.plane, network.ID, WorkerLost, nil)
+	}}
+}
+
+// workerJoined is whether the newest node report received after the write was recorded lost or failed lists the worker, and
 // reported false while no report has come since, or while every report that leaves it out came within workerJoinWindow.
 func (c convergence) workerJoined(ctx context.Context, network controlplane.Network) (joined, reported bool, err error) {
 	at, err := strconv.ParseInt(network.Labels[KeyWorkerInstallAt], 10, 64)
 	if err != nil {
-		return false, false, fmt.Errorf("the cluster network records the lost write at %q, which is no time", network.Labels[KeyWorkerInstallAt])
+		return false, false, fmt.Errorf("the cluster network records the write's end at %q, which is no time", network.Labels[KeyWorkerInstallAt])
 	}
 	// The label holds whole seconds, so a report from the second the write was recorded lost may predate the record.
 	read, err := c.req.reports.newest(ctx, true, time.Unix(at+1, 0))
@@ -498,8 +529,8 @@ func (c convergence) imageServerOrder(network controlplane.Network, box workerim
 	}, nil
 }
 
-// takeOutImageServerJobs takes out every image server Job main holds once the worker is written.
-func (c convergence) takeOutImageServerJobs(ctx context.Context) (controlplane.Step, bool, error) {
+// takeOutImageServerJobs takes out every image server Job main holds once the worker is written or released, as ended says.
+func (c convergence) takeOutImageServerJobs(ctx context.Context, ended string) (controlplane.Step, bool, error) {
 	gh := c.req.gh
 	head, err := gh.Client.HeadCommit(ctx, gh.Repo.FullName())
 	if err != nil || head == "" {
@@ -518,8 +549,8 @@ func (c convergence) takeOutImageServerJobs(ctx context.Context) (controlplane.S
 	if len(changes) == 0 {
 		return controlplane.Step{}, false, nil
 	}
-	message := "Take out the image server Job of the written worker\n\n" + observe.GitHubSubscriptionTrailer(gh.SubscriptionID())
-	return controlplane.Step{What: "take out the image server Job of the written worker from " + gh.Repo.FullName(), Run: func(ctx context.Context) error {
+	message := "Take out the image server Job of the " + ended + " worker\n\n" + observe.GitHubSubscriptionTrailer(gh.SubscriptionID())
+	return controlplane.Step{What: "take out the image server Job of the " + ended + " worker from " + gh.Repo.FullName(), Run: func(ctx context.Context) error {
 		_, err := gh.Client.CommitChanges(ctx, gh.Repo.FullName(), head, message, changes)
 		return err
 	}}, true, nil

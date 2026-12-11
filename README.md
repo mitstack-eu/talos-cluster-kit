@@ -9175,8 +9175,8 @@ commit it built, the checks' output it printed, the stand-in's call counts it
 printed last, described below, and the exit status. Quote the teardown's
 closing count lines too, each of which must read zero.
 
-The cluster runs on Hetzner Cloud alone, with three control-plane nodes and
-one worker, in the Hetzner scratch account kept for testing apart from
+The cluster runs on Hetzner Cloud alone, with three control-plane nodes and a
+pool of one Cloud worker, in the Hetzner scratch account kept for testing apart from
 mitstack's own. It is built the way a cluster that runs mitstack's own
 platform is, so the setup of OpenBao, the store that holds the cluster's
 secrets, runs on it too. The kit runs such a cluster on three control-plane
@@ -9188,11 +9188,20 @@ location.
 The cluster's own repository is made private, in the GitHub organisation
 `GITHUB_SCRATCH_OWNER` names. Two components are off unless you switch them
 on: Harbor with `-harbor`, and the cluster autoscaler with `-autoscaler`. With
-`-autoscaler` the pool keeps one worker and may grow to two, so a pod no worker
-has room for makes the autoscaler order a server. The kit refuses to run the
-autoscaler while the project holds a server the cluster does not own, as
+`-autoscaler` the worker pool keeps one worker and may grow to two, so a pod no
+worker has room for makes the autoscaler order a server.
+
+The kit refuses to run the autoscaler while the Hetzner project holds a server
+the cluster does not own, as
 [Why the project must hold the cluster alone](#why-the-project-must-hold-the-cluster-alone)
-explains, and the run then prints that refusal. Any other change is judged by
+explains. The run's own stand-in for the platform is such a server, so a run
+with `-autoscaler` in the scratch project ends before the kit builds anything.
+It prints the kit's refusal, which opens `refused:project-shared` and lists
+each server the cluster does not own, and exits with status 1. That run is no
+pass. Quote its refusal in `## Evidence` as the reason the autoscaler did not
+run there, and tear the run down as any other.
+
+Any other change is judged by
 Argo CD alone, as described below. A change to any other component still
 reaches the cluster, because the cluster is built from the commit you name, with
 every component that commit carries.

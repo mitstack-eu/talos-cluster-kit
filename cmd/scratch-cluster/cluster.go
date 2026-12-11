@@ -36,7 +36,7 @@ const (
 	scalewayRegion    = "fr-par"
 	scalewayEndpoint  = "https://s3.fr-par.scw.cloud"
 	harborRequirement = "harbor-bucket"
-	// The Cloud pool is one worker, which the cluster's apps run on.
+	// The Cloud pool keeps one worker, which the cluster's apps run on, and the autoscaler may add a second.
 	poolServerType = "cpx32"
 	poolLocation   = "fsn1"
 	// Harbor needs a cluster that hosts the platform, and the kit refuses one control-plane node for such a cluster.

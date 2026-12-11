@@ -1212,6 +1212,32 @@ func TestReport_LeavesOutTheOldestMeshLinesOfEachRunFirstAndCountsThemWhenTheBod
 	}
 }
 
+func TestReport_PaysForADrillsReadingsWithTheOldestMeshLinesAloneAndKeepsThemWholeInTheFullestBody(t *testing.T) {
+	manyLines := map[string]string{meshLogRead("ztunnel-h3j6k", "container=istio-proxy"): `seq -f '2026-11-28T11:00:00Z info access connection complete %g' 8000`}
+	manyObjects := `jq '.items[0].status.resources = [range(4000) | {version: "v1", kind: "ConfigMap", name: "settings-\(.)", status: "Synced"}]' testdata/applications.json`
+	crowded, _ := crowdedPods(t)
+	posts := func(answers map[string]string, env ...string) map[string]any {
+		all := maps.Clone(meshAnswers)
+		maps.Copy(all, answers)
+		_, posted, out, err := runReport(t, map[string]string{"kubectl": kubectlAnswering(all), "date": reportAt}, env...)
+		require.NoError(t, err, out)
+		require.LessOrEqual(t, len(posted.raw), 256<<10, "the body fits the platform's limit")
+		return posted.body
+	}
+	leftOut := func(body map[string]any) float64 {
+		return body["nodeMesh"].([]any)[0].(map[string]any)["logs"].([]any)[3].(map[string]any)["linesLeftOut"].(float64)
+	}
+
+	roomy, without, with := posts(nil), posts(manyLines, "SERVICE_PROBE_NAMESPACE=", "OPENBAO_MEMBERS="), posts(manyLines)
+	fullest := posts(map[string]string{applicationsRead: manyObjects, podsRead: "cat " + crowded})
+
+	assert.Greater(t, leftOut(with), leftOut(without), "the readings take their room from the mesh lines")
+	assert.Subset(t, fullest, map[string]any{"openbao": roomy["openbao"], "serviceProbe": roomy["serviceProbe"], "cloudNativePG": roomy["cloudNativePG"],
+		"argocd": readJSON(t, "testdata", "golden", "argocd-without-applied.json")}, "the readings outlast every Application's objects")
+	delete(roomy, "nodeMesh")
+	assert.Subset(t, with, roomy, "nothing but mesh lines is left out")
+}
+
 func TestReport_ReadsAtMost8MeshLogsAtOnceAndNoneOnceTheReadsHaveRunOneLimit(t *testing.T) {
 	ended := filepath.Join(t.TempDir(), "a read ended")
 	readsTheClock := `if [ "$*" != +%s ]; then PATH=${PATH#*:} exec date "$@"; elif [ -e '` + ended + `' ]; then echo 1060; else echo 1000; fi`

@@ -8026,8 +8026,9 @@ Three patches in `cluster-autoscaler/` make the change, and each is written so
 it can be offered to the autoscaler's own repository as it is. The first adds
 the provider's tests, which run against a fake Hetzner Cloud API. The second
 changes the provider and holds every step above. The third raises
-OpenTelemetry, `golang.org/x/net` and `golang.org/x/crypto` to releases that
-fix what this repository's CI finds in them when it scans the image. That
+OpenTelemetry, `golang.org/x/net`, `golang.org/x/crypto` and
+`github.com/klauspost/compress` to releases that fix what this repository's CI
+finds in them when it scans the image. That
 scan is Trivy, a vulnerability scanner, run by block-kit's `scan-image.sh`,
 and it reads the modules autoscaler 1.37.0 is built from.
 

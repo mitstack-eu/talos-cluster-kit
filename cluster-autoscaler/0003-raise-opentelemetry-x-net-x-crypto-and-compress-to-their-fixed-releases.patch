@@ -1,14 +1,16 @@
-From eebb7d0e12f5ecff370251a04c93715f74f40cd0
-Subject: build: raise OpenTelemetry, x/net and x/crypto to their fixed releases
+From 11e14df86d92ed9be89141c6634d1f31fbd39db3
+Subject: build: raise OpenTelemetry, x/net, x/crypto and klauspost/compress to their fixed releases
 
 The 1.37.0 release's binary carries OpenTelemetry's OTLP trace exporter
-1.44.0 and SDK 1.46.0, x/net 0.61.0 and x/crypto 0.58.0, each of which has a
-known vulnerability fixed in a later release. Raising them to OpenTelemetry
-1.47.0, x/net 0.64.0 and x/crypto 0.60.0 pulls the modules they require up
-with them.
+1.44.0 and SDK 1.46.0, x/net 0.61.0, x/crypto 0.58.0 and
+klauspost/compress 1.20.1, each of which has a known vulnerability fixed in a
+later release. Raising them to OpenTelemetry 1.47.0, x/net 0.64.0,
+x/crypto 0.60.0 and klauspost/compress 1.20.2 pulls the modules they require
+up with them.
+
 
 diff --git a/cluster-autoscaler/go.mod b/cluster-autoscaler/go.mod
-index a7774d1..9fb0a7a 100644
+index a7774d1..a0d7bce 100644
 --- a/cluster-autoscaler/go.mod
 +++ b/cluster-autoscaler/go.mod
 @@ -38,10 +38,10 @@ require (
@@ -56,7 +58,7 @@ index a7774d1..9fb0a7a 100644
  	github.com/go-task/slim-sprig/v3 v3.0.0 // indirect
  	github.com/goccy/go-json v0.10.6 // indirect
  	github.com/godbus/dbus/v5 v5.2.2 // indirect
-@@ -164,7 +164,7 @@ require (
+@@ -164,12 +164,12 @@ require (
  	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674 // indirect
  	github.com/grpc-ecosystem/go-grpc-middleware/providers/prometheus v1.1.0 // indirect
  	github.com/grpc-ecosystem/go-grpc-middleware/v2 v2.3.3 // indirect
@@ -65,6 +67,12 @@ index a7774d1..9fb0a7a 100644
  	github.com/hashicorp/go-cleanhttp v0.5.2 // indirect
  	github.com/hashicorp/go-retryablehttp v0.7.7 // indirect
  	github.com/inconshreveable/mousetrap v1.1.0 // indirect
+ 	github.com/jessevdk/go-flags v1.6.1 // indirect
+-	github.com/klauspost/compress v1.20.1 // indirect
++	github.com/klauspost/compress v1.20.2 // indirect
+ 	github.com/klauspost/cpuid/v2 v2.4.0 // indirect
+ 	github.com/kylelemons/godebug v1.1.0 // indirect
+ 	github.com/mitchellh/hashstructure/v2 v2.0.2 // indirect
 @@ -206,31 +206,32 @@ require (
  	go.etcd.io/etcd/client/v3 v3.7.0 // indirect
  	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
@@ -116,7 +124,7 @@ index a7774d1..9fb0a7a 100644
  	gopkg.in/evanphx/json-patch.v4 v4.13.0 // indirect
  	gopkg.in/inf.v0 v0.9.1 // indirect
 diff --git a/cluster-autoscaler/go.sum b/cluster-autoscaler/go.sum
-index bd757b1..6d159c5 100644
+index bd757b1..2cd83d4 100644
 --- a/cluster-autoscaler/go.sum
 +++ b/cluster-autoscaler/go.sum
 @@ -222,32 +222,32 @@ github.com/go-openapi/jsonpointer v1.0.0 h1:kR9tHqY0CtZaOPVFm622dPVNhrvYpwr4uCxg
@@ -189,6 +197,17 @@ index bd757b1..6d159c5 100644
  github.com/hashicorp/go-cleanhttp v0.5.2 h1:035FKYIWjmULyFRBKPs8TBQoi0x6d9G4xc9neXJWAZQ=
  github.com/hashicorp/go-cleanhttp v0.5.2/go.mod h1:kO/YDlP8L1346E6Sodw+PrpBSV4/SoxCXGY6BqNFT48=
  github.com/hashicorp/go-hclog v1.6.3 h1:Qr2kF+eVWjTiYmU7Y31tYlP1h0q/X3Nl3tPGdaB11/k=
+@@ -326,8 +326,8 @@ github.com/json-iterator/go v1.1.12 h1:PV8peI4a0ysnczrg+LtxykD8LfKY9ML6u2jnxaEnr
+ github.com/json-iterator/go v1.1.12/go.mod h1:e30LSqwooZae/UwlEbR2852Gd8hjQvJoHmT4TnhNGBo=
+ github.com/keybase/go-keychain v0.0.1 h1:way+bWYa6lDppZoZcgMbYsvC7GxljxrskdNInRtuthU=
+ github.com/keybase/go-keychain v0.0.1/go.mod h1:PdEILRW3i9D8JcdM+FmY6RwkHGnhHxXwkPPMeUgOK1k=
+-github.com/klauspost/compress v1.20.1 h1:T7kKElXUMXrUJ2E9QhQhxFtcK5rPyLdsGZvdbLMPdiQ=
+-github.com/klauspost/compress v1.20.1/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
++github.com/klauspost/compress v1.20.2 h1:v5tiZvm1KGLyg5d5oXdXe3lsSPrbEUiKoXGia//I7Qo=
++github.com/klauspost/compress v1.20.2/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
+ github.com/klauspost/cpuid/v2 v2.4.0 h1:S6Hrbc7+ywsr0r+RLapfGBHfyefhCTwEh3A0tV913Dw=
+ github.com/klauspost/cpuid/v2 v2.4.0/go.mod h1:19jmZ9mjzoF//ddRSUsv0zfBTJWh3QJh9FNxZTMrGxU=
+ github.com/kr/pretty v0.3.1 h1:flRD4NNwYAUpkphVc1HcthR4KEIFJ65n8Mw5qdRn3LE=
 @@ -463,34 +463,36 @@ go.opentelemetry.io/auto/sdk v1.2.1 h1:jXsnJ4Lmnqd11kwkBV2LgLoFMZKizbCi5fNZ/ipaZ
  go.opentelemetry.io/auto/sdk v1.2.1/go.mod h1:KRTj+aOaElaLi+wW1kO/DZRXwkF4C5xPbEe3ZiIhN7Y=
  go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful v0.69.0 h1:GwgkQ+Ucm8Bx9LRrrix54FPksT775nYDN+9M20SI3XU=

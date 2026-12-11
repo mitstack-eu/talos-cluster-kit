@@ -70,6 +70,31 @@ func TestScratchRequest_IsOneTheKitsEnsureTakesWithTheRunnerServicesOn(t *testin
 	}
 }
 
+func TestScratchRequest_KeepsASecondWorkerForTheJobPodsWhileTheRunnerServicesAreOn(t *testing.T) {
+	for name, c := range map[string]struct {
+		runners, autoscaler bool
+		min, max            string
+	}{
+		"runners alone":            {runners: true, min: "2", max: "2"},
+		"runners and autoscaler":   {runners: true, autoscaler: true, min: "2", max: "3"},
+		"neither keeps one worker": {min: "1", max: "1"},
+		"the autoscaler alone":     {autoscaler: true, min: "1", max: "2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := scratchInputs(false)
+			in.autoscaler = c.autoscaler
+			if c.runners {
+				in.runnerImage, in.dockerImage = testRunnerImage, testDockerImage
+			}
+
+			d := scratchRequest(in, []byte("recipient"), nil)
+
+			assert.Equal(t, c.min, d.Params["cloudPoolMin"], "the pool's minimum")
+			assert.Equal(t, c.max, d.Params["cloudPoolMax"], "the pool's maximum")
+		})
+	}
+}
+
 func TestRunnerCheckJob_ChangesOnlyTheRunnersCommandInTheScaleSetsPod(t *testing.T) {
 	var template map[string]any
 	require.NoError(t, json.Unmarshal([]byte(`{"metadata":{"labels":{"a":"b"}},"spec":{"hostUsers":false,"initContainers":[{"name":"dind","image":"d"}],

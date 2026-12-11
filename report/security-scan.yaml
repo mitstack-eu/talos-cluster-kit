@@ -137,7 +137,7 @@ metadata:
   name: mitstack-security-scan
   namespace: {{ .Namespace }}
   annotations:
-    mitstack.dev/resync-proof: "1"
+    mitstack.dev/resync-proof: "2"
 spec:
   schedule: "0 3 * * *"
   concurrencyPolicy: Replace

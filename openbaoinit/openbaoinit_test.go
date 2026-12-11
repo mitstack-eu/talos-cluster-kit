@@ -126,7 +126,10 @@ func newFakes(t *testing.T) *fakes {
 }
 
 // commit puts a file on the repository's default branch as another writer would.
-func (f *fakes) commit(name, content string) { f.commitBy("test@example.com", name, content) }
+func (f *fakes) commit(name, content string) {
+	f.t.Helper()
+	f.commitBy("test@example.com", name, content)
+}
 
 func (f *fakes) commitBy(email, name, content string) {
 	f.t.Helper()

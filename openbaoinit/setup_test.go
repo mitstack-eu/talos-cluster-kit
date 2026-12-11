@@ -245,6 +245,7 @@ func TestSetup_DeletesEverySecretOfAnAppTheRepositoryDroppedMoreThanADayAgoAndNo
 	f := setUpWith(t, recipient, nil)
 	f.declareApp("app-shop", ".npmrc", "API_TOKEN", "shop-db-password")
 	f.declareApp("app-shop-api", "api-key")
+	f.commit("cluster/app-shop-api-quota.json", "{}")
 	f.declareApp("app-bakery", "bakery-db-password")
 	f.removeApp("app-shop", 25*time.Hour)
 	f.tools = map[string]string{"kubectl": namespaceList("app-bakery", "app-shop-api", "kube-system")}
@@ -276,13 +277,27 @@ func TestSetup_ARemovedAppHoldingASecretBelowASecretKeepsItsOwnAndFailsTheRunOnc
 	assert.Contains(t, out, "app-attic", "the Job names the app whose secrets it kept")
 }
 
+func TestSetup_NamesTheFileForWhichItKeepsTheSecretsOfARemovedApp(t *testing.T) {
+	_, recipient := testutil.Recipient(t)
+	f := setUpWith(t, recipient, nil)
+	f.declareApp("app-shop", "shop-db-password")
+	f.commit("docs/app-shop.md", "# Shop\n")
+	f.removeApp("app-shop", aWeek)
+	f.tools = map[string]string{"kubectl": namespaceList("kube-system")}
+
+	out, err := f.runSetup(t, recipient)
+
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "docs/app-shop.md", "the log of a run that kept app-shop's secrets")
+}
+
 func TestSetup_DeletesNoSecretOfAnAppThatIsLiveOrMissingForAMomentOrWhoseRemovalItCannotProve(t *testing.T) {
 	_, recipient := testutil.Recipient(t)
 	removedAWeekAgo := func(f *fakes) { f.removeApp("app-shop", aWeek) }
 	unlisted := func(f *fakes) { removedAWeekAgo(f); f.refuse, f.status = "LIST "+appSecrets, 500 }
-	// The fake kubectl has the repository declare the app again after the Job cloned it.
-	returning := `(cd "$(mktemp -d)" && git clone "$FAKE_REPO" . && git -c user.name=o -c user.email=o@example.com revert --no-edit HEAD && git push) > /dev/null 2>&1
-` + namespaceList("kube-system")
+	// returning has the repository declare the app again, from the fake command it is part of.
+	returning := `(cd "$(mktemp -d)" && git clone "$FAKE_REPO" . && git -c user.name=o -c user.email=o@example.com revert --no-edit HEAD && git push) > /dev/null 2>&1 < /dev/null`
+	returnsAfterTheAttic := `case " $* " in *" LIST "*/app-attic/*) ` + returning + " ;; esac\nPATH=${PATH#*:} exec curl \"$@\""
 	for _, tc := range []struct {
 		name    string
 		arrange func(f *fakes)
@@ -299,6 +314,7 @@ func TestSetup_DeletesNoSecretOfAnAppThatIsLiveOrMissingForAMomentOrWhoseRemoval
 		}, "", ""},
 		{"an app whose folder still stands", func(f *fakes) { removedAWeekAgo(f); f.commit("apps/app-shop/site.yaml", "{}") }, "", ""},
 		{"an app whose Application still stands", func(f *fakes) { removedAWeekAgo(f); f.commit("apps/app-shop.json", "{}") }, "", ""},
+		{"an app whose quota still stands", func(f *fakes) { removedAWeekAgo(f); f.commit("cluster/app-shop-quota.json", "{}") }, "", ""},
 		{"a removed name outside the apps' own", func(f *fakes) { f.declareApp("tools", "key"); f.removeApp("tools", aWeek) }, "", ""},
 		{"an app whose week-old removal reached the default branch within the day", func(f *fakes) {
 			f.commitAged(aWeek, "branch declared", "rm --quiet "+declaringFile("app-shop"), "commit --quiet -m Remove", "push --quiet origin HEAD:removal declared")
@@ -308,13 +324,19 @@ func TestSetup_DeletesNoSecretOfAnAppThatIsLiveOrMissingForAMomentOrWhoseRemoval
 		{"a cluster whose namespaces cannot be read", removedAWeekAgo, "echo 'Unable to connect to the server' >&2\nexit 1", "namespaces"},
 		{"a cluster that answers with no namespace at all", removedAWeekAgo, "exit 0", "namespaces"},
 		{"a store that does not answer which apps hold secrets", unlisted, "", "LIST " + appSecrets},
-		{"an app declared again while the Job runs", removedAWeekAgo, returning, ""},
+		{"an app declared again while the Job runs", removedAWeekAgo, returning + "\n" + namespaceList("kube-system"), ""},
+		{"an app declared again while the Job goes through another's secrets", func(f *fakes) {
+			f.declareApp("app-attic", "nested/key")
+			f.removeApp("app-attic", aWeek)
+			removedAWeekAgo(f)
+			f.tools["curl"] = returnsAfterTheAttic
+		}, "", "app-attic"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setUpWith(t, recipient, nil)
 			f.declareApp("app-shop", "shop-db-password")
-			tc.arrange(f)
 			f.tools = map[string]string{"kubectl": cmp.Or(tc.kubectl, namespaceList("kube-system"))}
+			tc.arrange(f)
 			want := f.secretsLeft()
 
 			out, err := f.runSetup(t, recipient)

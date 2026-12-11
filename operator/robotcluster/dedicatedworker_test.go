@@ -278,7 +278,7 @@ func TestDedicatedWorker_AddingTheServerToARunningCloudPoolWritesItsWorkerAndKee
 
 func TestDedicatedWorker_TheRunnersRoomCountsTheWrittenWorkerBesideTheCloudPool(t *testing.T) {
 	t.Parallel()
-	e := newDedicated(t, withRunners(sharedPool), cloudPoolOf("cpx32", 6), func(e *robotclustertest.Env) {
+	e := newDedicated(t, withRunners(sharedPool), cloudPoolOf("cx43", 6), func(e *robotclustertest.Env) {
 		e.Params["cloudPoolLocations"], e.Params["cloudPoolMin"], e.Params["cloudPoolIdleMinutes"] = "fsn1", "1", "15"
 	})
 	obs, err := e.Settle()
@@ -297,9 +297,10 @@ func TestDedicatedWorker_TheRunnersRoomCountsTheWrittenWorkerBesideTheCloudPool(
 	e.EnsureOrWait("the subscribe that reads the worker's room")
 
 	withWorker := scaleSetMaxima(t, e)
-	assert.Equal(t, map[string]int{"mitstack-ci": 6, "mitstack-ci-medium": 6}, cloudAlone, "the scale sets before a report reads the worker's room")
+	assert.Equal(t, map[string]int{"mitstack-ci": 12, "mitstack-ci-medium": 12, "mitstack-ci-large": 6}, cloudAlone,
+		"the scale sets before a report reads the worker's room")
 	assert.Greater(t, withWorker["mitstack-ci"], cloudAlone["mitstack-ci"], "the small scale set once the worker's room is read")
-	assert.Contains(t, withWorker, "mitstack-ci-large", "the worker holds a large job no cpx32 does")
+	assert.Greater(t, withWorker["mitstack-ci-large"], cloudAlone["mitstack-ci-large"], "the large scale set once the worker's room is read")
 }
 
 // numberLabel is spelled out, since a network an operator labelled must stay readable to every later release.

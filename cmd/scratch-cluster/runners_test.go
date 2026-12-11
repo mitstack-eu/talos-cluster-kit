@@ -146,6 +146,26 @@ func TestJudgeJobPod_ReadsTheCopysCPUAndTimeAndTheDockerDaemonsProbeAndStart(t *
 		"dind: CPU limit 1400m, probed every 1s, ready and the runner started 2s after it started"}, lines, "the pod's start")
 }
 
+func TestJudgeJobPod_QuotesTheSchedulersAnswerForAPodNoServerTook(t *testing.T) {
+	pod := podFrom(t, `{"metadata":{"name":"check-x"},"spec":{"initContainers":[{"name":"init-dind-externals"}]},
+		"status":{"phase":"Pending","conditions":[{"type":"PodScheduled","status":"False","reason":"Unschedulable",
+		"message":"0/4 nodes are available: 1 Insufficient cpu."}]}}`)
+
+	_, err := judgeJobPod(pod)
+
+	assert.ErrorContains(t, err, "no server took the pod: Unschedulable: 0/4 nodes are available: 1 Insufficient cpu.", "the pod's verdict")
+}
+
+func TestJudgeJobPod_QuotesWhyAPlacedContainerWaits(t *testing.T) {
+	pod := podFrom(t, `{"metadata":{"name":"check-x"},"spec":{"nodeName":"worker-1","initContainers":[{"name":"init-dind-externals"}]},
+		"status":{"initContainerStatuses":[{"name":"init-dind-externals","state":{"waiting":{"reason":"ErrImagePull",
+		"message":"pull refused"}}}]}}`)
+
+	_, err := judgeJobPod(pod)
+
+	assert.ErrorContains(t, err, "init-dind-externals never ended: ErrImagePull: pull refused", "the pod's verdict")
+}
+
 func TestJudgeJobPod_NamesEachContainerThatDidNotEndWell(t *testing.T) {
 	for name, c := range map[string]struct{ old, new, want string }{
 		"a failed copy":                    {`"init-dind-externals","state":{"terminated":{"exitCode":0`, `"init-dind-externals","state":{"terminated":{"exitCode":1`, "init-dind-externals exited 1"},

@@ -107,6 +107,16 @@ configs:
     # Nothing signs in as the local admin, and Argo CD generates its password only while the account is on.
     admin.enabled: false
     resource.customizations.health.argoproj.io_Application: 'local h=obj.status and obj.status.health or {} return {status=h.status or "Progressing",message=h.message or ""}'
+    # Argo CD's built-in check reads a run that failed after an earlier success as Degraded, and a Degraded object fails
+    # every sync of its Application until a later run succeeds, so here a failed run shows in the message alone.
+    resource.customizations.health.batch_CronJob: |
+      local status = obj.status or {}
+      local running = next(status.active or {}) ~= nil
+      local succeeded = status.lastScheduleTime == nil or (status.lastSuccessfulTime ~= nil and status.lastSuccessfulTime >= status.lastScheduleTime)
+      if running or succeeded then
+        return {status = "Healthy", message = ""}
+      end
+      return {status = "Healthy", message = "The last scheduled run did not succeed"}
     # Argo CD's built-in check reads a switchover, a failover, an upgrade and a configuration change as Degraded,
     # though CloudNativePG passes through each on its own, so here they read Progressing.
     resource.customizations.health.postgresql.cnpg.io_Cluster: |

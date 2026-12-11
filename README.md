@@ -2552,15 +2552,16 @@ Argo CD's built-in health check reads a Postgres switchover, failover,
 upgrade or configuration change as Degraded. The kit's `argocd-cm` reads each
 of those as Progressing, since CloudNativePG passes through them on its own.
 
-Argo CD's built-in health check also reads a CronJob as Degraded after a run
-that failed, until a later run succeeds. A sync that carries a Degraded object
-fails, so one failed run would hold back every release of that component, and
-the fix for the failing job with it. The kit's `argocd-cm` therefore reads a
-CronJob as Healthy whatever its last run did, for the kit's own CronJobs and
-for an app's. The health message says when the last run did not succeed. A
-failed run shows in the node report, in `scheduledJobs` for a CronJob that
-names its subscription and in `securityScans` for the security scan. The alert
-`ScheduledRunFailed` covers every CronJob on the cluster, as
+Once a CronJob has succeeded, Argo CD's built-in health check reads it as
+Degraded after a run that failed, until a later run succeeds. A sync that
+carries a Degraded object fails. A release of that component would then wait
+for the job's next good run, which for a daily job is a day away. The kit's
+`argocd-cm` therefore reads a CronJob as Healthy whatever its last run did,
+for the kit's own CronJobs and for an app's. The health message says when the
+last run did not succeed. A failed run shows in the node report, in
+`scheduledJobs` for a CronJob labelled `mitstack.dev/subscription` and in
+`securityScans` for the security scan. The alert `ScheduledRunFailed` covers
+every CronJob on the cluster, as
 [the section on the alert rules](#the-dashboards-and-alert-rules-the-kit-keeps)
 explains.
 

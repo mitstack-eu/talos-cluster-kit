@@ -80,7 +80,7 @@ func buildInCommit(ctx context.Context, in inputs) error {
 	return cmd.Run()
 }
 
-// commitRunArgs are the go arguments of the run inside the named commit's tree, with each component switched on here.
+// commitRunArgs are the go arguments of the run inside the named commit's tree, which takes -harbor and -autoscaler as set here.
 func commitRunArgs(in inputs) []string {
 	args := []string{"run", ".", "-label", string(in.label), "-commit", in.commit, "-tools-image", in.toolsImage, "-in-commit-tree"}
 	if in.harbor {

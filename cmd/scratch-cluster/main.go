@@ -45,10 +45,9 @@ type scalewayKeys struct {
 }
 
 type inputs struct {
-	label  runLabel
-	commit string
-	harbor bool
-	// autoscaler runs the cluster autoscaler on a Cloud pool of one worker that may grow by one.
+	label      runLabel
+	commit     string
+	harbor     bool
 	autoscaler bool
 	teardown   bool
 	// toolsImage is the image the kit's CI pushed for the commit under the run's label, named by its digest.

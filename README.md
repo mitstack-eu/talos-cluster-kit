@@ -9188,23 +9188,23 @@ location.
 The cluster's own repository is made private, in the GitHub organisation
 `GITHUB_SCRATCH_OWNER` names. Two components are off unless you switch them
 on: Harbor with `-harbor`, and the cluster autoscaler with `-autoscaler`. With
-`-autoscaler` the worker pool keeps one worker and may grow to two, so a pod no
-worker has room for makes the autoscaler order a server.
+`-autoscaler` the worker pool keeps one worker and may grow to two, which
+leaves the autoscaler room to order one server.
 
-The kit refuses to run the autoscaler while the Hetzner project holds a server
-the cluster does not own, as
-[Why the project must hold the cluster alone](#why-the-project-must-hold-the-cluster-alone)
-explains. The run's own stand-in for the platform is such a server, so a run
-with `-autoscaler` in the scratch project ends before the kit builds anything.
-It prints the kit's refusal, which opens `refused:project-shared` and lists
-each server the cluster does not own, and exits with status 1. That run is no
-pass. Quote its refusal in `## Evidence` as the reason the autoscaler did not
-run there, and tear the run down as any other.
+The kit refuses to run the autoscaler while the Hetzner project holds any
+server the cluster does not own, since the autoscaler's token could delete it,
+as [Why the project must hold the cluster alone](#why-the-project-must-hold-the-cluster-alone)
+explains. The run's own stand-in for the platform is such a server, and so is
+any server another run keeps in the scratch project. A run with `-autoscaler`
+in the scratch project therefore ends before the kit builds anything. It
+prints the kit's refusal, which opens `refused:project-shared` and lists each
+of those servers, and exits with status 1, so the run is no pass. Tear it down
+as any other.
 
-Any other change is judged by
-Argo CD alone, as described below. A change to any other component still
-reaches the cluster, because the cluster is built from the commit you name, with
-every component that commit carries.
+A change to a component neither flag switches on is judged by Argo CD, the
+tool that applies the cluster's repository to the cluster, as described below.
+Such a change still reaches the cluster, because the cluster is built from the
+commit you name, with every component that commit carries.
 
 The command reads six values from the environment and refuses to start, naming
 each one missing, before it makes anything. It never prints a key's value.

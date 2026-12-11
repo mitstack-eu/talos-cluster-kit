@@ -1348,7 +1348,7 @@ func TestReport_NamesAFailedVolumeCloudNativePGStorageOrServiceReadInlineWithIts
 			map[string]any{"cloudNativePGObjectStores": noObjectStores, "cloudNativePGPlugins": []any{}, "cloudNativePG.0.kind": "Cluster"}},
 		"the workload read is forbidden, so no CronJob or Job is listed": {kubectlWith(workloadsRead, `printf 'Error from server (Forbidden): cronjobs.batch is forbidden: User cannot list resource "cronjobs"\n' >&2; exit 1`),
 			map[string]any{"scheduledJobs": failed(1, "Error from server (Forbidden): cronjobs.batch is forbidden: User cannot list resource \"cronjobs\"\n")}},
-		"the service probe read times out": {kubectlWith(serviceProbeRead, "sleep 10"), map[string]any{"serviceProbe": timedOut}},
+		"the service probe read times out": {kubectlWith(serviceProbeRead, "exec tail -f /dev/null"), map[string]any{"serviceProbe": timedOut}},
 		"the service probe read prints no JSON": {kubectlWith(serviceProbeRead, "echo 'not json'"),
 			map[string]any{"serviceProbe": failed(0, "kubectl exited 0, and its output is not the service probe's objects")}},
 		"the ObjectStore read prints no JSON": {kubectlWith(objectStoresRead, "echo 'not json'"), map[string]any{"cloudNativePGObjectStores": notObjectStores}},

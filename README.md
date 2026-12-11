@@ -9291,6 +9291,11 @@ on: Harbor with `-harbor`, and the cluster autoscaler with `-autoscaler`. With
 `-autoscaler` the worker pool keeps one worker and may grow to two, which
 leaves the autoscaler room to order one server.
 
+With `-every-location` the pool keeps one worker in each of the three
+locations. Use it for a change to where the cluster's controllers run, since
+[a release spreads them](#how-the-controllers-keep-a-replica-in-a-second-zone)
+only once their workers stand in two locations or more.
+
 The kit refuses to run the autoscaler while the Hetzner project holds any
 server the cluster does not own, since the autoscaler's token could delete it,
 as [Why the project must hold the cluster alone](#why-the-project-must-hold-the-cluster-alone)

@@ -791,11 +791,7 @@ func TestReadOncePerRequest_SortsEachAPIMethodIntoAReadOrAWrite(t *testing.T) {
 	assert.ElementsMatch(t, methods, sorted, "the API's methods against the reads and the writes these tests name")
 }
 
-const (
-	firstCheck = "chk_0123456789abcdef"
-	nextCheck  = "chk_fedcba9876543210"
-	otherSub   = "sub_ba9876543210"
-)
+const firstCheck, nextCheck = "chk_0123456789abcdef", "chk_fedcba9876543210"
 
 // inCheck is a request of subscription in the health check checkID, or in none when checkID is empty.
 func inCheck(checks *controlplane.CheckReads, subscription, checkID string) context.Context {
@@ -825,7 +821,7 @@ func TestCheckReads_KeepsEachSubscriptionsCheckApart(t *testing.T) {
 	h.readIn(inCheck(&checks, testSub, firstCheck))
 	before := h.cloud.Reads()
 
-	h.readIn(inCheck(&checks, otherSub, firstCheck))
+	h.readIn(inCheck(&checks, "sub_ba9876543210", firstCheck))
 	h.readIn(inCheck(&checks, testSub, firstCheck))
 
 	assert.Equal(t, lists(1), h.cloud.Reads().Since(before),

@@ -30,10 +30,6 @@ const (
 // burst member, which only a steady member takes.
 const CauseHeldForSteady = "the Cloud pool holds while pods wait whose placement refuses every burst member; raise cloudPoolMin so a steady member takes them"
 
-// CauseWatcherStopped is the resource-health cause of a pool whose node report watcher has no ready pod, so a pod no
-// node can take waits for the scheduled report before the pool grows.
-const CauseWatcherStopped = "the node report's watcher has no ready pod, so a pod no node can take waits up to five minutes for the scheduled report before the Cloud pool grows"
-
 // CauseLabellerFailed is the resource-health cause of a pool whose node labeller's newest finished run failed, with the
 // run's last line, which names a pod a disruption budget holds on a burst member and the budget, as its detail.
 const CauseLabellerFailed = "the node labeller's newest run failed, so a pod whose placement refuses every burst member may still run on one"
@@ -207,7 +203,7 @@ func (c convergence) scaling(ctx context.Context) (scaling.Decision, error) {
 
 // poolHold names the cluster resource's health cause for a pool at its maximum while pods wait, for pods no listed type
 // holds, for a pool held for want of a steady member, or for a pool whose node labeller's newest run failed other than
-// by waiting for a node to join, or whose report watcher has no ready pod.
+// by waiting for a node to join.
 func poolHold(ctx context.Context, d contract.Desired, p controlplane.Plane, st controlplane.State, reports *GatewayReports) (cause, detail string, err error) {
 	if p.Autoscaler != nil {
 		return autoscalerHold(ctx, p, st, reports)
@@ -246,11 +242,7 @@ func poolHold(ctx context.Context, d contract.Desired, p controlplane.Plane, st 
 			return CauseLabellerFailed, last, nil
 		}
 	}
-	stopped, err := newest.WatcherStopped()
-	if err != nil || !stopped {
-		return "", "", err
-	}
-	return CauseWatcherStopped, "the newest node report reads the report watcher's Deployment with no ready pod", nil
+	return "", "", nil
 }
 
 func describeCreations(specs []controlplane.ServerSpec) string {

@@ -511,7 +511,7 @@ func TestManifests_ARunnerClustersNodeReportRunsOnlyTheScheduledJobsOfEveryOther
 
 	want := []string{"CronJob mitstack-node-report", "CronJob mitstack-mesh-probe", "CronJob mitstack-security-scan"}
 	assert.Equal(t, want, workloads(manifests(t, reportURL)), "the workloads of a report without runner inputs")
-	assert.Equal(t, want, workloads(rendered), "the workloads of a runner cluster's report, whose autoscaler sees each pod that waits by itself")
+	assert.Equal(t, want, workloads(rendered), "the workloads of a runner cluster's report")
 }
 
 func TestManifests_GrantsTheReportOnlyAListOfARCsEphemeralRunnersBeyondItsRightsWithoutRunnerInputs(t *testing.T) {

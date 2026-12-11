@@ -203,7 +203,7 @@ func (c convergence) scaling(ctx context.Context) (scaling.Decision, error) {
 
 // poolHold names the cluster resource's health cause for a pool at its maximum while pods wait, for pods no listed type
 // holds, for a pool held for want of a steady member, or for a pool whose node labeller's newest run failed other than
-// by waiting for a node to join.
+// by waiting for a node to join; a cluster whose autoscaler is on takes the autoscaler's cause instead.
 func poolHold(ctx context.Context, d contract.Desired, p controlplane.Plane, st controlplane.State, reports *GatewayReports) (cause, detail string, err error) {
 	if p.Autoscaler != nil {
 		return autoscalerHold(ctx, p, st, reports)

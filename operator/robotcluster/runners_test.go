@@ -49,6 +49,7 @@ func reportOfRunners(t *testing.T, at time.Time, runners any) observe.NodeReport
 func sweepingCluster(runners *components.RunnerInputs, runnersErr error, reports []observe.NodeReport, err error) *robotcluster.Cluster {
 	return robotcluster.New(robotcluster.Config{Block: testBlock, Boundary: "test-boundary", ReadWorker: readNothing, InstallWorker: installNothing,
 		Runners:     func(contract.Desired) (*components.RunnerInputs, error) { return runners, runnersErr },
+		Autoscaler:  true,
 		Now:         func() time.Time { return sweptAt.Add(10 * time.Minute) },
 		NodeReports: func(context.Context, contract.Desired, string) ([]observe.NodeReport, error) { return reports, err }})
 }

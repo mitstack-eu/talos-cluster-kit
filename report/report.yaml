@@ -15,7 +15,6 @@
 # templates name each repository credential the cluster declares and whose data is ciphertext sealed to the cluster.
 # A third lets it read the logs of istio-system's pods, whose ztunnel lines tell which pods each node's mesh holds;
 # get on pods/log reads a log through the API server's raw path with no right on the pods themselves.
-# With runner inputs, the same pod also runs as a Deployment that watches the runner pods.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -180,9 +179,6 @@ rules:
   - apiGroups: [actions.github.com]
     resources: [ephemeralrunners]
     verbs: [list]
-  - apiGroups: [""]
-    resources: [pods]
-    verbs: [watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -251,46 +247,19 @@ spec:
             app.kubernetes.io/name: mitstack-node-report
         spec:
 {{ indent 10 .Pod }}
-{{- if .Runners }}
----
-# The watcher runs the report's own pod with the watch argument, so a pod in the runner namespace that no node can
-# take is reported within seconds of its arrival instead of at the next scheduled run.
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: mitstack-node-report-watch
-  namespace: {{ .Namespace }}
-spec:
-  replicas: 1
-  strategy:
-    type: Recreate
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: mitstack-node-report
-      app.kubernetes.io/component: watcher
-  template:
-    metadata:
-      labels:
-        app.kubernetes.io/name: mitstack-node-report
-        app.kubernetes.io/component: watcher
-    spec:
-{{ indent 6 .WatcherPod }}
-{{- end }}
 {{- define "pod" -}}
 serviceAccountName: mitstack-node-report
-restartPolicy: {{ .RestartPolicy }}
+restartPolicy: Never
 nodeSelector:
   node-role.kubernetes.io/control-plane: ""
 tolerations:
   - key: node-role.kubernetes.io/control-plane
     operator: Exists
     effect: NoSchedule
-{{- /* A sole control-plane node stays cordoned until a fresh report lets its rollout run; the watcher waits it out. */}}
-{{- if not .Watch }}
+{{- /* A sole control-plane node stays cordoned until a fresh report lets its rollout run. */}}
   - key: node.kubernetes.io/unschedulable
     operator: Exists
     effect: NoSchedule
-{{- end }}
 securityContext:
   runAsNonRoot: true
   runAsUser: 65532
@@ -301,7 +270,7 @@ containers:
   - name: report
     image: {{ .Image }}
     terminationMessagePolicy: FallbackToLogsOnError
-    command: [bash, {{ .Script }}{{ if .Watch }}, watch{{ end }}]
+    command: [bash, {{ .Script }}]
     env:
       - name: REPORT_URL
         value: {{ printf "%q" .ReportURL }}
@@ -361,10 +330,6 @@ containers:
         value: /var/run/mitstack-runner/github_token
       - name: GITHUB_API_URL
         value: {{ printf "%q" .GitHubAPI }}
-      - name: REPORT_GATHER_QUIET_SECONDS
-        value: "{{ .GatherQuiet }}"
-      - name: REPORT_GATHER_MOST_SECONDS
-        value: "{{ .GatherMost }}"
 {{- end }}
     securityContext:
       allowPrivilegeEscalation: false

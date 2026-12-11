@@ -6,7 +6,7 @@
 # objects with each cluster's primary, archiving and last backup, whether each instance is the primary and whether its
 # WAL receiver streams as its instance manager answers, the plugins it finds and each ObjectStore's recovery windows,
 # each CronJob a block labels with its last success and newest failure since, every pod's node, phase,
-# controller's kind, whether no node can take it and since when, its start and mesh redirection, and container states
+# controller's kind, whether no node can take it, its start and mesh redirection, and container states
 # with the message of each failed container in the newest failed pod of each Job the kit renders, the last failed exit
 # of each runner pod's containers with an init container's message, and the restarts and
 # newest start of each container of Traefik, istio-cni and ztunnel, what each node's Traefik answers each Ingress host
@@ -26,16 +26,12 @@
 # group RUNNER_GROUP that GitHub lists offline with no pod or EphemeralRunner behind it in RUNNERS_NAMESPACE, with the
 # leased token in RUNNER_TOKEN_FILE, and its runners member names each removal and each refusal in one entry for each
 # scale set.
-# Its watcher member says whether the watcher's Deployment has a ready pod.
 # With READ_SEALING_CERTIFICATE=true, its sealingCertificate member is the Sealed Secrets controller's public certificate,
 # or its sealingCertificateUnread member says why the read gave none.
-# With the argument watch, it watches the pods in RUNNERS_NAMESPACE and posts one report a quiet
-# REPORT_GATHER_QUIET_SECONDS after a pod no node can take, gathering those that arrive together for at most
-# REPORT_GATHER_MOST_SECONDS, opens the watch again when it ends cleanly, and exits when the watch or a report fails.
 # When a read, the body or the token request fails or times out, it posts an unsigned report whose error names it
 # instead, then exits non-zero. Once a report is posted, it gives its own CronJob's finished Jobs without a TTL the
 # one-day TTL, and exits non-zero when it cannot.
-# Usage: REPORT_URL=<https url> SUBSCRIPTION_ID=<id> HOST_IP=<this pod's node> REPORT_PROOF_SCRIPT=<script> MESH_PROBE_URL=<target's url> MESH_PROBE_ANSWER=<its answer> MESH_PROBE_IDENTITY=<its SPIFFE id> MESH_PROBE_CONFIGMAP=<namespace/name> OPENBAO_MEMBERS="<name>=<https url> ..." OPENBAO_CA_FILE=<pem> [DATABASE_CA_FILE=<pem>] ARGOCD_URL=<https url> GATEWAYS="<address> ..." EGRESS_URL=<https url> [POD_NAMESPACE=mitstack-node] [REPORT_TOKEN_FILE=/var/run/mitstack/token] [REPORT_READ_SECONDS=21] [RUNNERS_ORGANIZATION=<org> RUNNER_GROUP=<name> RUNNER_SCALE_SETS="<name> ..." RUNNERS_NAMESPACE=<namespace> RUNNER_TOKEN_FILE=<file> GITHUB_API_URL=<https url>] [READ_SEALING_CERTIFICATE=true] [REPORT_GATHER_QUIET_SECONDS=1] [REPORT_GATHER_MOST_SECONDS=10] report.sh [watch]
+# Usage: REPORT_URL=<https url> SUBSCRIPTION_ID=<id> HOST_IP=<this pod's node> REPORT_PROOF_SCRIPT=<script> MESH_PROBE_URL=<target's url> MESH_PROBE_ANSWER=<its answer> MESH_PROBE_IDENTITY=<its SPIFFE id> MESH_PROBE_CONFIGMAP=<namespace/name> OPENBAO_MEMBERS="<name>=<https url> ..." OPENBAO_CA_FILE=<pem> [DATABASE_CA_FILE=<pem>] ARGOCD_URL=<https url> GATEWAYS="<address> ..." EGRESS_URL=<https url> [POD_NAMESPACE=mitstack-node] [REPORT_TOKEN_FILE=/var/run/mitstack/token] [REPORT_READ_SECONDS=21] [RUNNERS_ORGANIZATION=<org> RUNNER_GROUP=<name> RUNNER_SCALE_SETS="<name> ..." RUNNERS_NAMESPACE=<namespace> RUNNER_TOKEN_FILE=<file> GITHUB_API_URL=<https url>] [READ_SEALING_CERTIFICATE=true] report.sh
 # It exists so the platform sees a cluster it never dials into, as ADR 0072 requires, with os:reader and no Secret right.
 set -euo pipefail
 
@@ -110,11 +106,6 @@ argocd_routes=(/api/v1/session/userinfo /api/v1/account /api/v1/applications /ap
   /api/v1/clusters /api/v1/gpgkeys /api/v1/notifications/services /api/v1/notifications/templates
   /api/v1/notifications/triggers /api/v1/projects /api/v1/repocreds /api/v1/repositories /api/v1/settings
   /api/v1/settings/plugins /api/v1/write-repocreds /api/v1/write-repositories)
-# The watcher's Deployment, which the report reads to say whether a pod no node can take is reported within seconds.
-watcher_deployment=mitstack-node-report-watch
-# The watcher's pod sets both spans from the ones the operator's scaling holds for; these defaults serve any other run.
-gather_quiet_seconds=${REPORT_GATHER_QUIET_SECONDS:-1}
-gather_most_seconds=${REPORT_GATHER_MOST_SECONDS:-10}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -907,9 +898,6 @@ body() {
     --rawfile scan_events_err "$work/security-scan-events.err" \
     --argjson scan_events_status "$(cat "$work/security-scan-events.status")" \
     --slurpfile runners "$work/runners.json" \
-    --arg report_namespace "${POD_NAMESPACE:-mitstack-node}" \
-    --arg watcher_deployment "$watcher_deployment" \
-    --argjson runs_watcher "$([ -n "${RUNNERS_NAMESPACE:-}" ] && echo true || echo false)" \
     --arg runners_namespace "${RUNNERS_NAMESPACE:-}" \
     --rawfile sealing_certificate "$work/sealing-certificate.out" \
     --rawfile sealing_certificate_err "$work/sealing-certificate.err" \
@@ -1029,20 +1017,17 @@ body() {
     # requests is the CPU and memory each container asks, which the operator sums for a waiting pod as the scheduler does.
     def requests: def asks: {resources: {requests: ((.resources.requests // {}) | with_entries(select(.key == "cpu" or .key == "memory")))}};
       {initContainers: [.spec.initContainers[]? | {restartPolicy: (.restartPolicy // null)} + asks], containers: [.spec.containers[]? | asks]};
-    def unschedulable_condition: [.status.conditions[]?
-      | select(.type == "PodScheduled" and .status == "False" and .reason == "Unschedulable")] | .[0];
-    # waitingSince is when the scheduler first found no node for the pod, so the operator can tell pods still arriving.
     def pod($carried): $carried[qualified_name] as $carries | restarts_watched as $restarts | placement as $placement
-      | requests as $requests | unschedulable_condition as $waits | runs_a_job as $runner
+      | requests as $requests | runs_a_job as $runner
       | def entry: container + (if $carries then failed_message else {} end) + if $restarts then restarts else {} end; {
       namespace: .metadata.namespace, name: .metadata.name, node: (.spec.nodeName // null), phase: (.status.phase // null),
       ownerKind: ([.metadata.ownerReferences[]? | select(.controller == true) | .kind] | .[0]),
-      unschedulable: ($waits != null), startedAt: (.status.startTime // null),
+      unschedulable: any(.status.conditions[]?; .type == "PodScheduled" and .status == "False" and .reason == "Unschedulable"),
+      startedAt: (.status.startTime // null),
       meshRedirection: (.metadata.annotations["ambient.istio.io/redirection"] // null),
       containers: [((.status.initContainerStatuses // [])[] | entry + if $runner then kit_container_failure else {} end),
         ((.status.containerStatuses // [])[] | entry + if $runner then job_container_failure else {} end)]
-    } | if .unschedulable then . + {placement: $placement, requests: $requests}
-        + if $waits.lastTransitionTime then {waitingSince: $waits.lastTransitionTime} else {} end else . end;
+    } | if .unschedulable then . + {placement: $placement, requests: $requests} else . end;
     # node_mesh is, for each node, its newest ztunnel, a running one before any other, with the pods its lines hold and
     # each running pod off the host network they do not, null where its lines were not read, beside each mesh run's
     # lines or failed read.
@@ -1086,13 +1071,6 @@ body() {
               | .linesLeftOut += ((.lines | length) - ($kept | length)) | .lines = $kept)
           | .left -= $given)
       | .body;
-    # watcher is whether the report's watcher has a ready pod, none on a cluster that runs one and lacks its Deployment,
-    # and carried only once the workloads were read.
-    def watcher: if $workloads_status != 0 then {} else
-      try ([$workloads | fromjson | .items[] | select(.kind == "Deployment" and .metadata.namespace == $report_namespace
-        and .metadata.name == $watcher_deployment) | {watcher: {ready: ((.status.readyReplicas // 0) > 0)}}]
-        | .[0] // if $runs_watcher then {watcher: {ready: false}} else {} end)
-      catch {} end;
     def etcd_status_rows: [$etcd_status | split("\n") | .[1:][] | sub("\\s+$"; "") | select(test("\\S"))
       | [splits("\\s{2,}")] | {member: .[1], leader: .[4], errors: (.[11] // "")}];
     # etcd is each member with whether its node answered with no error, the leader the answers name, and the status
@@ -1400,7 +1378,7 @@ body() {
         else failed("the TLS connection to \($egress_url) ended with curl exit status \($egress_status): \($egress_err[-512:])") end),
       checks: {contract: "node-report/v1", names: ["routes", "exposure", "credentials", "version", "advisories", "admission",
         "default-deny", "cis-benchmark", "nsa-scan"]}
-    } + (if $runners == [] then {} else {runners: $runners[0]} end) + watcher
+    } + (if $runners == [] then {} else {runners: $runners[0]} end)
       + (if $sealing_certificate | test("^-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE-----\n?$")
           then {sealingCertificate: $sealing_certificate}
         elif $sealing_certificate_asked != "true" then {}
@@ -1514,99 +1492,4 @@ set_day_long_ttl() {
   esac
 }
 
-now_us() {
-  echo "${EPOCHREALTIME//[.,]/}"
-}
-
-# next_wait reads the pod stream until a wait it has not seen, until the microsecond time $1 when given. It returns 1
-# when the stream ends and 2 when the time runs out.
-next_wait() {
-  local deadline=${1:-} key left timeout status
-  while :; do
-    status=0
-    if [ -z "$deadline" ]; then
-      read -r -u "$stream" key || status=$?
-    else
-      left=$((deadline - $(now_us)))
-      [ "$left" -gt 0 ] || return 2
-      printf -v timeout '%d.%06d' $((left / 1000000)) $((left % 1000000))
-      read -r -u "$stream" -t "$timeout" key || status=$?
-    fi
-    if [ "$status" -gt 128 ]; then
-      return 2
-    elif [ "$status" -ne 0 ]; then
-      return 1
-    elif [ -z "${seen[$key]:-}" ]; then
-      seen[$key]=1
-      return 0
-    fi
-  done
-}
-
-# report_once runs one report in a subshell with its own work directory, and exits the watcher when it fails, since
-# the waits it carried are marked seen and only a new watcher lists them again.
-report_once() {
-  local status=0
-  (
-    work=$(mktemp -d)
-    trap 'rm -rf "$work"' EXIT
-    main
-  ) &
-  wait $! || status=$?
-  if [ "$status" -ne 0 ]; then
-    echo "report: the report the waiting pods started exited $status, so the watcher exits for its Deployment to start it again" >&2
-    exit "$status"
-  fi
-}
-
-# watch starts a report for the pods in RUNNERS_NAMESPACE that no node can take, each wait once, opening the pod
-# watch again when the API server ends it, and exits as a failed pod watch does, so its Deployment starts it again.
-watch() {
-  : "${RUNNERS_NAMESPACE:?names the namespace whose pods the watcher reads}"
-  local watch_status=0
-  local -A seen=()
-  while [ "$watch_status" -eq 0 ]; do
-    watch_once
-  done
-  echo "report: the pod watch ended with status $watch_status" >&2
-  exit "$watch_status"
-}
-
-# watch_once reads one pod watch to its end and sets watch_status to its status, which it does not return, since a
-# caller testing it would turn off errexit in each report it starts.
-watch_once() {
-  local quiet=$((gather_quiet_seconds * 1000000)) most=$((gather_most_seconds * 1000000))
-  local stream watching first last status ended=0
-  exec {stream}< <(kubectl get pods -n "$RUNNERS_NAMESPACE" --watch --output-watch-events -o json | jq --unbuffered -r '
-    select(.type != "DELETED") | .object | select(.status.phase != "Succeeded" and .status.phase != "Failed")
-    | (.status.conditions[]? | select(.type == "PodScheduled" and .status == "False" and .reason == "Unschedulable")) as $waits
-    | "\(.metadata.uid)/\($waits.lastTransitionTime)"')
-  watching=$!
-  while [ "$ended" -eq 0 ]; do
-    next_wait || break
-    first=$(now_us)
-    last=$first
-    while :; do
-      status=0
-      next_wait "$((last + quiet < first + most ? last + quiet : first + most))" || status=$?
-      case $status in
-        0) last=$(now_us) ;;
-        2) break ;;
-        *)
-          ended=1
-          break
-          ;;
-      esac
-    done
-    report_once
-  done
-  exec {stream}<&-
-  watch_status=0
-  wait "$watching" || watch_status=$?
-}
-
-case ${1:-} in
-  watch) watch ;;
-  "") main ;;
-  *) fail "the only argument report.sh takes is watch, not $1" ;;
-esac
+main

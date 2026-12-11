@@ -7707,8 +7707,7 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. A block that sets
 `Runners` must switch it on too, since a runner pool grows only through the
 autoscaler, and `robotcluster.New` panics on a `Config` that does not. The
 plane's `Autoscaler` field carries the pool, and `controlplane.Plane.Release`
-adds the
-`cluster-autoscaler` component:
+adds the `cluster-autoscaler` component:
 
 1. The autoscaler's Deployment runs one replica on the control plane only,
    with the Hetzner provider and these flags:

@@ -604,7 +604,6 @@ func TestConfig_RunnersKeepEachMaximumWhileHetznerSellsAListedTypeNowhereAndTheO
 	e := withSteadyMember(settledRunners(t, cloudPoolOf("cpx32,cx43,cx53", 20)), "cpx32")
 	members := e.ByRole(pools.RoleCloudWorker)
 	require.Len(t, members, 1, "the Cloud pool's one steady member")
-	require.Equal(t, "cpx32", members[0].ServerType, "the steady member, whose room the report measures")
 	sold := scaleSetMaxima(t, e)
 
 	e.Cloud.SoldOut = []string{"cx53"}

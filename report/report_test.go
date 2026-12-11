@@ -843,6 +843,17 @@ func TestReport_NamesEachAppliedObjectsArgoCDHealthAndEachContainersStateButNoTe
 	}
 }
 
+func TestReport_CarriesAHealthyCronJobsMessageWhichSaysItsLastRunFailedAndNoMemberWhenItHoldsNone(t *testing.T) {
+	cronJobs := `jq '.items[0].status.resources = [("The last scheduled run did not succeed", "") | {group: "batch", kind: "CronJob", namespace: "kube-system", name: "lease", status: "Synced", health: {status: "Healthy", message: .}}]' testdata/applications.json`
+
+	_, posted, out, err := runReport(t, kubectlWith(applicationsRead, cronJobs))
+
+	require.NoError(t, err, out)
+	resources := testutil.Field(t, posted.body, "argocd", "applications", "0", "resources").([]any)
+	assert.Equal(t, "The last scheduled run did not succeed", resources[0].(map[string]any)["message"], "the one place a failed run shows for a CronJob that names no subscription")
+	assert.NotContains(t, resources[1], "message")
+}
+
 func TestReport_CarriesEachFailedContainersMessageCutTo256BytesFromTheNewestFailedPodOfEachJobTheKitRendersAndNoneOfAnAppsJob(t *testing.T) {
 	_, posted, out, err := runReport(t, map[string]string{"kubectl": kubectlAnswering(map[string]string{podsRead: `jq --rawfile stop ../noderollout/testdata/upgrade-stop/an-installer-the-node-cannot-pull.log '(.items[].status.containerStatuses[] | select(.name == "apply-machine-config") | .state.terminated.message) = $stop' testdata/failed-job-pods.json`, workloadsRead: "cat testdata/failed-jobs.json"})})
 

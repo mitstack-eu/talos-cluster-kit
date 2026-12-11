@@ -185,14 +185,12 @@ func TestTelemetryRules_AScheduledRunThatFailedFiresAnAlertNamingItsCronJobUntil
 	failed := group.Rules[0]
 	assert.Equal(t, "ScheduledRunFailed", failed.Alert)
 	assert.Equal(t, "10m", failed.For, "a CronJob that runs every few minutes gets its next run before one failure alerts")
-	failures, completions, found := strings.Cut(failed.Expr, "unless")
-	require.True(t, found, "a later run that completed ends the alert; the rule reads %s", failed.Expr)
-	assert.Contains(t, failures, `reason=~"BackoffLimitExceeded|DeadlineExceeded|PodFailurePolicy"`, "a run fails by its retries, by its time limit or by its pod failure policy")
-	assert.Contains(t, completions, `reason="Completed"`)
-	for _, side := range []string{failures, completions} {
-		assert.Contains(t, side, `service_name=~"unknown_service|kubernetes-events"`, "the events of a Collector that names their service and of one that does not")
-		assert.Contains(t, side, `watch!="DELETED"`, "an event Kubernetes expires is no second one")
-	}
+	assert.Contains(t, failed.Expr, "last_over_time(", "the newest run alone decides, so a run that completed a minute after the failure ends the alert for good")
+	assert.Contains(t, failed.Expr, `reason=~"BackoffLimitExceeded|DeadlineExceeded|PodFailurePolicy|FailedIndexes|MaxFailedIndexesExceeded|Completed"`, "every reason Kubernetes fails a Job by, beside the one a Job completes by")
+	assert.Contains(t, failed.Expr, "failed=`{{ if eq .reason \"Completed\" }}0{{ else }}1{{ end }}` | unwrap failed [2h]) by (mitstack_subscription_id, job_namespace, cronjob) > 0", "two hours keep an hourly job that fails every time as one alert")
+	assert.Contains(t, failed.Expr, `job=~".+-(29|3[0-9])[0-9]{6}"`, "a Job named for a date, such as migrate-20261211, is no scheduled run")
+	assert.Contains(t, failed.Expr, `service_name=~"unknown_service|kubernetes-events"`, "the events of a Collector that names their service and of one that does not")
+	assert.Contains(t, failed.Expr, `watch!="DELETED"`, "an event Kubernetes expires is no second one")
 	for _, label := range []string{"job_namespace", "cronjob", "mitstack_subscription_id"} {
 		assert.Contains(t, failed.Annotations["summary"], "{{ $labels."+label+" }}", "the summary names where to look")
 	}

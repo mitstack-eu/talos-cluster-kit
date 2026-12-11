@@ -1,4 +1,4 @@
-// The run asks the kit's robot cluster module for a Cloud-only cluster that hosts the platform, with Harbor on when asked.
+// The run asks the kit's robot cluster module for a Cloud-only cluster that hosts the platform, with Harbor or the autoscaler on when asked.
 package main
 
 import (
@@ -14,6 +14,7 @@ import (
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/events"
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
@@ -48,10 +49,15 @@ func TestScratchRequest_AsksForACloudOnlyClusterThatHostsThePlatformInTheTestOrg
 	assert.Empty(t, d.Bindings, "no bucket is bound")
 }
 
-func TestScratchRequest_IsOneTheKitsEnsureTakesWithHarborOnOrOff(t *testing.T) {
-	for _, harbor := range []bool{true, false} {
-		t.Run(map[bool]string{true: "Harbor on", false: "Harbor off"}[harbor], func(t *testing.T) {
-			in := scratchInputs(harbor)
+func TestScratchRequest_IsOneTheKitsEnsureTakesWithHarborOrTheAutoscalerOnOrBothOff(t *testing.T) {
+	withAutoscaler := scratchInputs(false)
+	withAutoscaler.autoscaler = true
+	for name, in := range map[string]inputs{
+		"Harbor on":         scratchInputs(true),
+		"Harbor off":        scratchInputs(false),
+		"the autoscaler on": withAutoscaler,
+	} {
+		t.Run(name, func(t *testing.T) {
 			recipient, err := keptRecipient(t.TempDir())
 			require.NoError(t, err, "the run's recovery key")
 			d := scratchRequest(in, recipient, nil)
@@ -112,6 +118,28 @@ func TestScratchCluster_RendersHarborOnTheRunsBucketWhenHarborIsOn(t *testing.T)
 	assert.Equal(t, "mit7286-harbor", plane.Harbor.Bucket, "Harbor's bucket is the one the run asks Scaleway for")
 	assert.Equal(t, scalewayEndpoint, plane.Harbor.Endpoint, "Harbor's bucket endpoint")
 	assert.Equal(t, scalewayRegion, plane.Harbor.Region, "Harbor's bucket region")
+}
+
+func TestScratchCluster_RunsTheAutoscalerOnAPoolThatMayGrowByOneServerOnlyWhenItIsOn(t *testing.T) {
+	on := scratchInputs(false)
+	on.autoscaler = true
+	for name, c := range map[string]struct {
+		in   inputs
+		want *components.AutoscalerPool
+	}{
+		"the autoscaler on keeps one worker and may order a second": {in: on,
+			want: &components.AutoscalerPool{Min: 1, Max: 2, ServerTypes: []string{poolServerType}, Locations: []string{poolLocation}, IdleMinutes: 15}},
+		"the autoscaler off runs none": {in: scratchInputs(false)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cluster := robotcluster.New(scratchConfig(c.in, testToolsImage))
+
+			plane, err := cluster.PlaneFor(nil, scratchRequest(c.in, []byte("recipient"), nil))
+
+			require.NoError(t, err, "the plane of the run's request")
+			assert.Equal(t, c.want, plane.Autoscaler, "the autoscaler's pool")
+		})
+	}
 }
 
 func TestAskDelay_AsksAtOnceForAStepTheKitHasReadyAndOtherwiseAtItsLookAgainAtOrAGrowingWait(t *testing.T) {

@@ -73,15 +73,23 @@ func buildInCommit(ctx context.Context, in inputs) error {
 	if err := copyCommand(filepath.Join(root, "cmd", "scratch-cluster"), command); err != nil {
 		return err
 	}
+	say("building the cluster from %s with the tools image %s", in.commit, in.toolsImage)
+	cmd := exec.CommandContext(ctx, filepath.Join(runtime.GOROOT(), "bin", "go"), commitRunArgs(in)...)
+	cmd.Dir, cmd.Stdout, cmd.Stderr = command, os.Stdout, os.Stderr
+	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod")
+	return cmd.Run()
+}
+
+// commitRunArgs are the go arguments of the run inside the named commit's tree.
+func commitRunArgs(in inputs) []string {
 	args := []string{"run", ".", "-label", string(in.label), "-commit", in.commit, "-tools-image", in.toolsImage, "-in-commit-tree"}
 	if in.harbor {
 		args = append(args, "-harbor")
 	}
-	say("building the cluster from %s with the tools image %s", in.commit, in.toolsImage)
-	cmd := exec.CommandContext(ctx, filepath.Join(runtime.GOROOT(), "bin", "go"), args...)
-	cmd.Dir, cmd.Stdout, cmd.Stderr = command, os.Stdout, os.Stderr
-	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod")
-	return cmd.Run()
+	if in.autoscaler {
+		args = append(args, "-autoscaler")
+	}
+	return args
 }
 
 // checkoutCommit keeps one worktree per label, so a rerun on a newer commit moves the same tree and reuses the cluster.

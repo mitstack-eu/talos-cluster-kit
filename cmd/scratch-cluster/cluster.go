@@ -36,7 +36,7 @@ const (
 	scalewayRegion    = "fr-par"
 	scalewayEndpoint  = "https://s3.fr-par.scw.cloud"
 	harborRequirement = "harbor-bucket"
-	// The Cloud pool is one worker, which the cluster's apps run on.
+	// Every Cloud pool worker takes this type in this location.
 	poolServerType = "cpx32"
 	poolLocation   = "fsn1"
 	// Harbor needs a cluster that hosts the platform, and the kit refuses one control-plane node for such a cluster.
@@ -65,6 +65,7 @@ func scratchConfig(in inputs, toolsImage string) robotcluster.Config {
 		},
 		DeclaredSize:            controlPlaneSize,
 		DedicatedServerOptional: true,
+		Autoscaler:              in.autoscaler,
 		PlatformURL:             in.platform,
 		ToolsImage:              func() string { return toolsImage },
 		MintSecrets:             func(now time.Time) (*nodeconfig.Secrets, error) { return keptSecrets(in.label, now) },
@@ -128,6 +129,10 @@ func scratchRequest(in inputs, recipient []byte, own map[string]string) contract
 		d.Params["harbor"] = "true"
 		d.Bindings = map[string]map[string]string{harborRequirement: {
 			"bucket": in.label.harborBucket(), "bucketRegion": scalewayRegion, "bucketEndpoint": scalewayEndpoint}}
+	}
+	if in.autoscaler {
+		// A pool whose maximum equals its minimum gives the autoscaler no server to order for a waiting pod.
+		d.Params["cloudPoolMax"] = "2"
 	}
 	return d
 }

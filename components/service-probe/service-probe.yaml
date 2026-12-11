@@ -93,7 +93,7 @@ spec:
         serviceAccount:
           name: certificate-reader
 ---
-# Only the certificate's public half is copied, so the probe handles no secret value.
+# Only the certificate's public half is copied, and nothing trusts the test key External Secrets reads beside it.
 apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:

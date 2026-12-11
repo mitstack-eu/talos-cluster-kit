@@ -204,7 +204,7 @@ read_cluster() {
 # or the read that failed. Each token passes through a file, since a command line shows in the node's process list.
 read_known_value() {
   local name=openbao/$1.known-value url=$2 file=$work/openbao/$1.known-value read=auth/kubernetes/login hash=
-  if known_value_login && read=kv/data/$KNOWN_VALUE_PATH && kept "$name" curl -q -sS --fail --proto '=https' \
+  if known_value_login "$name" "$url/v1/$read" && read=kv/data/$KNOWN_VALUE_PATH && kept "$name" curl -q -sS --fail --proto '=https' \
     --cacert "$OPENBAO_CA_FILE" --max-time 5 -H @"$file.headers" "$url/v1/$read"; then
     hash=$(jq -ej '.data.data.value | strings' "$file.out" 2> /dev/null | sha256sum) || hash=
   fi
@@ -214,15 +214,16 @@ read_known_value() {
       stderr: (if $status == 0 then "the answer holds no known value" else $stderr[-512:] end)}} end' > "$file.json"
 }
 
-# known_value_login leaves the token of read_known_value's login in a header file.
+# known_value_login logs in at the URL $2 under the name $1 and leaves the token it gets in that name's header file.
 known_value_login() {
+  local name=$1 url=$2 file=$work/$1
   # shellcheck disable=SC2016 # jq expands its own arguments
   kept "$name" jq -c -n --arg role "$KNOWN_VALUE_ROLE" \
     --rawfile jwt "${ACCOUNT_TOKEN_FILE:-/var/run/secrets/kubernetes.io/serviceaccount/token}" \
     '{role: $role, jwt: ($jwt | rtrimstr("\n"))}' || return 1
   mv "$file.out" "$file.login"
   kept "$name" curl -q -sS --fail --proto '=https' --cacert "$OPENBAO_CA_FILE" --max-time 5 \
-    -H 'Content-Type: application/json' --data-binary @"$file.login" "$url/v1/$read" || return 1
+    -H 'Content-Type: application/json' --data-binary @"$file.login" "$url" || return 1
   mv "$file.out" "$file.answer"
   kept "$name" jq -r '"X-Vault-Token: " + ((.auth.client_token | strings) // error("the answer holds no client token"))' \
     "$file.answer" || return 1

@@ -40,8 +40,7 @@ const (
 	scalewayRegion    = "fr-par"
 	scalewayEndpoint  = "https://s3.fr-par.scw.cloud"
 	harborRequirement = "harbor-bucket"
-	// noRepositoryID is listed as pushing to Harbor, since the engine account Job keeps an account only while one is. It
-	// lies far above GitHub's ids, so no repository's token logs in to the run's OpenBao with it.
+	// noRepositoryID is no repository's, and is listed as pushing since the engine account Job keeps an account only then.
 	noRepositoryID = "999999999999999999"
 	// Every Cloud pool worker takes this type, in poolLocation unless the run asks for one in every location.
 	poolServerType = "cpx32"

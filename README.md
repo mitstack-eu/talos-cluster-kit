@@ -875,48 +875,79 @@ check from the request's first list, so the loop would never see the change.
 
 ### How a health check reads the Cloud once
 
-A subscription is one cluster a user subscribed to, and each server, network or load
-balancer it is made of is one of its resources. mitstack's engine checks a
-subscription's health with one validate request per resource. It creates a
-check id for each health check and puts it on every request of that check.
-block-kit hands the id to the block in `events.Envelope`, the record of which
-subscription, resource and operation a request is for, as `CheckID`. A
-subscribe, an update or an unsubscribe carries no check id. With reads kept per
-request, a check would list each kind of Cloud resource, such as servers or
-networks, once for every resource it checks.
+This section builds on
+[How a request reads the Cloud once](#how-a-request-reads-the-cloud-once),
+and uses its words. mitstack is the platform whose engine, the service that
+calls every block, sends each request. A block is the program that builds and
+runs one kind of thing, here a cluster, and block-kit is the library a block
+is built on. A plane is the cluster's control plane on Hetzner Cloud, the
+`controlplane.Plane` the block reads and changes. A read is a `Plane.Read`,
+which lists the five kinds of Cloud resource: servers, load balancers,
+networks, firewalls and snapshots. A `RequestReads` keeps those lists so the
+next read can reuse them. A write is a Cloud call that creates, changes or
+deletes a resource, such as creating a server. A write overlaps a list when it
+starts or ends while the list is being fetched, and an overlapped list is
+never kept, since it may miss what the write changed.
+
+A subscription is one cluster a user subscribed to, named by its subscription
+id. The engine checks it part by part, such as a Cloud server, a network, or a
+dedicated server, which is a Hetzner Robot machine rather than a Cloud server.
+The engine sends the block one validate request per part. A validate asks what
+the block would do before it writes anything, so it writes nothing, and the
+engine reads each answer as that part's health. It creates a check id for each health check and puts it on
+every request of that check. block-kit hands the id to the block in
+`events.Envelope`, the record of which subscription, part and operation a
+request is for, as `CheckID`. Only the requests of a health check carry a check
+id; a subscribe, which builds or changes a cluster, an update, which changes a
+built one, and an unsubscribe, which deletes it, carry none. With reads kept
+per request, a check would list each kind once for every part it checks.
 
 `controlplane.CheckReads` lets the requests of one check share one
-`RequestReads`. For each subscription it keeps the reads of one check, the
-subscription's kept check, which is the check whose requests it saw last. Its
-method `For(subscription, checkID)` returns the reads a request uses, in three
-cases.
+`RequestReads`. For each subscription it keeps the reads of one check, called
+the subscription's kept check: the check whose request it saw last. Its method
+`For(subscription, checkID)` takes a subscription id and a check id, and
+returns the reads a request uses, in three cases.
 
 1. A request whose check id matches the subscription's kept check gets that
    check's reads, so it lists nothing the check has already listed.
 2. A request with a new check id gets fresh reads, which replace the kept
    check's. So the next check lists afresh, and no list outlives its check.
 3. A request with no check id gets reads of its own and drops the
-   subscription's kept check. Each write it makes, at its start and at its end,
-   drops the subscription's kept check again. So if a health check is running
-   while an update creates a server, that check's next request lists afresh
-   and finds the new server. A context that carries no request, such as a
-   background job's, counts as a request with no check id.
+   subscription's kept check, so the next request of any check starts with
+   fresh reads. A context that carries no request, such as a background
+   job's, counts as a request with no check id.
 
-Every write inside a check drops what the check kept, as a write does in one
-request. Each subscription keeps its own check, so two subscriptions never
+The cluster block in `operator/robotcluster`, the Go package that builds a
+cluster on Hetzner Cloud with any dedicated servers it names, wires this in through the `readsOf` function
+that `ReadOncePerRequest` takes. Each plane it builds knows the subscription id
+it was built for. The first time a request calls `readsOf`, the function calls
+`For` with that subscription id and the request's `CheckID`, and every later
+call in the request returns the same reads.
+
+Every write, whichever request makes it, clears the lists of the
+subscription's kept check at the write's start and again at its end. A write
+inside the check clears the check's reads, and a write from a request with no
+check id drops the kept check, which has the same effect. So if an update creates a server
+while a health check runs, that check's next request lists afresh and finds the
+new server. Each subscription keeps its own check, so two subscriptions never
 share a list, even with the same check id. The engine sends a check's requests
-one at a time, but nothing here enforces it. Two requests of one check that
-run at the same time may each list, as two `Plane.Read` calls in one request
-may.
+one at a time, but `CheckReads` does not enforce it. If two requests of one
+check run at the same time, each may list, since neither waits for the other's
+lists.
 
-`Plane.ReadNetworks` lists the subscription's networks alone and keeps that
-list, unless a write overlaps it. The list it kept survives a later
-`Plane.Read` of the same request or check that fails on another kind, and that
-`Plane.Read` takes its networks from it. So a reader that needs only the
-network, such as the check for a dedicated server the network records, reads
-the same verdict while Hetzner fails to list servers or snapshots. A
-`Plane.Read` that fails, or that a write overlaps, adds no list of its own,
-not even its network list.
+Some checks need only the network. The check of a dedicated server reads the
+labels of the cluster's network, which name the dedicated server the cluster
+runs, and reads no other kind. It reads through `Plane.ReadNetworks`, which
+lists the networks alone and keeps that list in the same `RequestReads`,
+unless a write overlaps it. A later `Plane.Read` in the same request or check
+reuses that kept network list instead of listing networks again, and a later
+`ReadNetworks` reuses a network list that a whole `Plane.Read` kept.
+
+The network list that `ReadNetworks` kept was kept by that separate call, so
+a later `Plane.Read` that fails on servers or snapshots leaves it in place,
+while it stores none of the lists it fetched itself. The dedicated server's
+check reads nothing but the network list, so while Hetzner fails to list
+servers or snapshots it gives the same verdict as when every list answers.
 
 ### How many control-plane nodes a plane runs
 

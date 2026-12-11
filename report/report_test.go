@@ -362,24 +362,18 @@ func meshTarget(t *testing.T) string {
 
 func runReport(t *testing.T, fakes map[string]string, env ...string) (*testutil.Tools, *postedReport, string, error) {
 	t.Helper()
-	return runScript(t, fakes, nil, env...)
+	return runReportClosing(t, 0, fakes, env...)
 }
 
-// runScript runs the report's script with args as its CronJob's container would, against the fakes and a fake platform.
-func runScript(t *testing.T, fakes map[string]string, args []string, env ...string) (*testutil.Tools, *postedReport, string, error) {
-	t.Helper()
-	return runScriptClosing(t, 0, fakes, args, env...)
-}
-
-// runScriptClosing is runScript against a platform that closes its first unanswered posts without an answer.
-func runScriptClosing(t *testing.T, unanswered int, fakes map[string]string, args []string, env ...string) (*testutil.Tools, *postedReport, string, error) {
+// runReportClosing is runReport against a platform that closes its first unanswered posts without an answer.
+func runReportClosing(t *testing.T, unanswered int, fakes map[string]string, env ...string) (*testutil.Tools, *postedReport, string, error) {
 	t.Helper()
 	server, posted := fakePlatform(t, unanswered)
-	return runScriptOn(t, server, posted, fakes, args, env...)
+	return runScriptOn(t, server, posted, fakes, env...)
 }
 
 // runScriptOn runs the report's script against the fakes and the fake platform server serving posted.
-func runScriptOn(t *testing.T, server *httptest.Server, posted *postedReport, fakes map[string]string, args []string, env ...string) (*testutil.Tools, *postedReport, string, error) {
+func runScriptOn(t *testing.T, server *httptest.Server, posted *postedReport, fakes map[string]string, env ...string) (*testutil.Tools, *postedReport, string, error) {
 	t.Helper()
 	all := map[string]string{"talosctl": fakeTalosctl, "kubectl": fakeKubectl}
 	maps.Copy(all, fakes)
@@ -401,7 +395,7 @@ func runScriptOn(t *testing.T, server *httptest.Server, posted *postedReport, fa
 		"MESH_PROBE_ANSWER=" + rendered["MESH_PROBE_ANSWER"], "MESH_PROBE_IDENTITY=" + rendered["MESH_PROBE_IDENTITY"],
 		"MESH_PROBE_CONFIGMAP=" + rendered["MESH_PROBE_CONFIGMAP"], "OPENBAO_MEMBERS=" + openBao(t, healthyOpenBao...),
 		"OPENBAO_CA_FILE=" + ca, "KNOWN_VALUE_ROLE=" + rendered["KNOWN_VALUE_ROLE"], "KNOWN_VALUE_PATH=" + rendered["KNOWN_VALUE_PATH"],
-		"ACCOUNT_TOKEN_FILE=" + account, "SERVICE_PROBE_NAMESPACE=" + components.ServiceProbeNamespace, "ARGOCD_URL=" + argoCD(t, signedOut, http.StatusOK, loginsOff), "ARGOCD_COMPONENT_PREFIX=" + rendered["ARGOCD_COMPONENT_PREFIX"]}, env...)...), args...)
+		"ACCOUNT_TOKEN_FILE=" + account, "SERVICE_PROBE_NAMESPACE=" + components.ServiceProbeNamespace, "ARGOCD_URL=" + argoCD(t, signedOut, http.StatusOK, loginsOff), "ARGOCD_COMPONENT_PREFIX=" + rendered["ARGOCD_COMPONENT_PREFIX"]}, env...)...))
 	posted.mu.Lock()
 	defer posted.mu.Unlock()
 	posted.joinLists(t)
@@ -807,7 +801,7 @@ func TestReport_SendsEachListThePlatformWantsOnceUnderTheReportTokenAndNoListItH
 	posted.lists[clusterRootList] = json.RawMessage(`[]`)
 
 	_, _, out, err := runScriptOn(t, server, posted, kubectlWith(applicationsRead,
-		`jq '.items += [.items[-1] | .metadata.name = "shop-copy"]' testdata/applications.json`), nil)
+		`jq '.items += [.items[-1] | .metadata.name = "shop-copy"]' testdata/applications.json`))
 
 	require.NoError(t, err, out)
 	assert.Equal(t, map[string]any{"cluster-root": clusterRootList, "repository-credentials": repositoryCredentialsList,
@@ -817,12 +811,12 @@ func TestReport_SendsEachListThePlatformWantsOnceUnderTheReportTokenAndNoListItH
 	assert.ElementsMatch(t, []string{repositoryCredentialsList, shopList}, sentDigests(t, posted),
 		"a list two Applications share goes once, and the list the platform holds stays home")
 
-	_, _, out, err = runScriptOn(t, server, posted, nil, nil)
+	_, _, out, err = runScriptOn(t, server, posted, nil)
 	require.NoError(t, err, "a report the platform answers 204, holding each list it names, failed:\n%s", out)
 	assert.Len(t, posted.listPosts, 1, "a report whose lists the platform holds sends none")
 
 	posted.reportAnswer = `{}`
-	_, _, out, err = runScriptOn(t, server, posted, nil, nil)
+	_, _, out, err = runScriptOn(t, server, posted, nil)
 	require.NoError(t, err, "a report the platform answers 200 without listsWanted failed:\n%s", out)
 	assert.Len(t, posted.listPosts, 1, "an answer without listsWanted wants no list")
 }
@@ -874,7 +868,7 @@ func TestReport_ThatCannotSendItsListsStillSetsTheDayLongTTLAndExitsNonZeroNamin
 			fakes := map[string]string{"kubectl": kubectlAnswering(map[string]string{workloadsRead: withJobs(failed), "patch jobs.batch": "echo patched"})}
 			maps.Copy(fakes, tc.fakes)
 
-			tools, _, out, err := runScriptOn(t, server, posted, fakes, nil)
+			tools, _, out, err := runScriptOn(t, server, posted, fakes)
 
 			require.Error(t, err, "a run whose lists the platform did not store passed:\n%s", out)
 			assert.Contains(t, out, tc.says)
@@ -951,7 +945,7 @@ func TestReport_CarriesEachListInlineToAPlatformWithoutTheListsRouteAsFarAsItsLi
 				server, posted := fakePlatform(t, 0)
 				posted.withoutListsRoute, posted.reportStatus, posted.reportAnswer = true, reply.status, reply.body
 
-				_, _, out, err := runScriptOn(t, server, posted, kubectlWith(applicationsRead, "jq -n --argjson lists '"+tc.lists+`' '{items: [$lists | to_entries[] | .key as $app | {metadata: {name: $app, namespace: "argocd"}, status: {health: {status: "Healthy"}, sync: {status: "Synced"}, resources: [range(.value) | {group: "apps", kind: "Deployment", namespace: "app-shop", name: "\($app)-\(10000 + . | tostring | .[1:])", status: "Synced", health: {status: "Degraded", message: ("x" * 200)}}]}}]}'`), nil)
+				_, _, out, err := runScriptOn(t, server, posted, kubectlWith(applicationsRead, "jq -n --argjson lists '"+tc.lists+`' '{items: [$lists | to_entries[] | .key as $app | {metadata: {name: $app, namespace: "argocd"}, status: {health: {status: "Healthy"}, sync: {status: "Synced"}, resources: [range(.value) | {group: "apps", kind: "Deployment", namespace: "app-shop", name: "\($app)-\(10000 + . | tostring | .[1:])", status: "Synced", health: {status: "Degraded", message: ("x" * 200)}}]}}]}'`))
 
 				require.NoError(t, err, out)
 				assert.Equal(t, []int{1, 1, 0}, []int{posted.posts, posted.probes, len(posted.listPosts)}, "the report the platform took, the post of no list that found no route, and the posts of lists")
@@ -972,7 +966,7 @@ func TestReport_LogsTheFirst256BytesOfAProbeAnswerThatSwitchesNothingAndCarriesE
 	server, posted := fakePlatform(t, 0)
 	posted.probeAnswer = `{"stored":"` + strings.Repeat("x", 300) + `"}`
 
-	_, _, out, err := runScriptOn(t, server, posted, nil, nil)
+	_, _, out, err := runScriptOn(t, server, posted, nil)
 
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "report: the post of no list ended with curl exit status 0, and the platform answered: "+posted.probeAnswer[:256]+"\n")
@@ -1081,7 +1075,7 @@ func TestReport_PostsEachMemberItReadsFromAHealthyCluster(t *testing.T) {
 		member, msg string
 		want        any
 	}{
-		"every pod with its namespace, node, phase, controller kind, whether no node can take it, its placement and since when when none can, and containers": {"pods", "", readJSON(t, "testdata", "golden", "pods.json")},
+		"every pod with its namespace, node, phase, controller kind, whether no node can take it, its placement when none can, and containers": {"pods", "", readJSON(t, "testdata", "golden", "pods.json")},
 		"each node's state and ephemeral volume with its encryption": {"systemVolumes", "",
 			readJSON(t, "testdata", "golden", "system-volumes.json")},
 		"the key set the API server signs service account tokens with, under jwks": {"jwks",
@@ -2049,7 +2043,7 @@ func TestReport_PostsAgainAfterAClosedConnectionAndSpendsOnAListPostThePlatformN
 	posted.listsUnanswered = true
 	start := time.Now()
 
-	_, _, out, err := runScriptOn(t, server, posted, kubectlWith(applicationsRead, twoHundredApplications), nil, "REPORT_READ_SECONDS=1")
+	_, _, out, err := runScriptOn(t, server, posted, kubectlWith(applicationsRead, twoHundredApplications), "REPORT_READ_SECONDS=1")
 
 	require.Error(t, err, "a run that sent no list the platform wants passed:\n%s", out)
 	assert.Equal(t, []int{1, 1}, []int{posted.closed, posted.posts}, "the posts closed unanswered and the posts the platform took")
@@ -2065,7 +2059,7 @@ func TestReport_StopsPostingOnceWhatTheReadsLeftOfTheRunsBudgetIsSpentAndFailsNa
 	const budget = 84 * time.Second
 	start := time.Now()
 
-	_, posted, out, err := runScriptClosing(t, 1000, nil, nil, "REPORT_READ_SECONDS=1")
+	_, posted, out, err := runReportClosing(t, 1000, nil, "REPORT_READ_SECONDS=1")
 
 	took := time.Since(start)
 	require.Error(t, err, "a report the platform never answered passed:\n%s", out)

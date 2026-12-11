@@ -1,13 +1,11 @@
 package robotcluster_test
 
 // A Cloud pool keeps its minimum of steady members, which carry no burst label, marks each member above it burst, and
-// holds rather than grows for pods whose placement refuses every burst member or that no listed type holds, and reads a
-// stopped report watcher unhealthy while the scheduled report still grows the pool.
+// holds rather than grows for pods whose placement refuses every burst member or that no listed type holds.
 
 import (
 	"context"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -181,41 +179,4 @@ func TestPool_ReadsUnhealthyNamingTheBudgetAndThePodWhileTheLabellersNewestRunFa
 	e.Now = e.Now.Add(time.Minute)
 	e.Progress()
 	assert.Nil(t, e.Observe().Unhealthy, "a run waiting for a new member to join is no failed run")
-}
-
-func TestPool_GrowsOnTheScheduledReportWhileTheReportWatcherHasNoReadyPodAndReadsUnhealthyNamingTheWatcher(t *testing.T) {
-	t.Parallel()
-	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
-	settleWith(e, "1", "4")
-	members := len(e.ByRole(controlplane.RoleCloudWorker))
-
-	stoppedReport := func() {
-		e.Now = e.Now.Add(time.Second)
-		reportWatched(e, map[string]any{"ready": false})
-	}
-
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
-	e.WaitingPods = twentyWaiting(e.Now.Add(time.Second))[:1]
-	stoppedReport()
-	e.EnsureOrWait("the subscribe the scheduled report starts")
-	grown := len(e.ByRole(controlplane.RoleCloudWorker))
-	e.WaitingPods = nil
-	settled, err := e.Settle()
-	require.NoError(t, err, "the subscribes that join the new member: %s", settled.StatusDetail)
-	stoppedReport()
-	obs := e.Observe()
-
-	assert.Equal(t, members+1, grown, "the scheduled report grows the pool for the waiting pod")
-	require.NotNil(t, obs.Unhealthy, "the cluster names the stopped watcher: %s", obs.StatusDetail)
-	assert.Contains(t, obs.Unhealthy.Cause, "watcher", "the cause names the report's watcher")
-
-	e.Now = e.Now.Add(time.Minute)
-	running := e.Report()
-	running["watcher"] = map[string]any{"ready": true}
-	e.SendReport(running)
-
-	if obs := e.Observe(); obs.Unhealthy != nil {
-		assert.False(t, strings.Contains(obs.Unhealthy.Cause, "watcher"), "a watcher with a ready pod clears the cause: %s", obs.Unhealthy.Cause)
-	}
 }

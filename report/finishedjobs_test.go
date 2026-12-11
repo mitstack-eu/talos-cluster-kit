@@ -164,8 +164,8 @@ func TestReport_EndsWithinItsBudgetWhenACallOfItsTTLStepHangsAfterALatePost(t *t
 			t.Parallel()
 			start := time.Now()
 
-			_, posted, out, err := runScriptClosing(t, 8, map[string]string{"kubectl": kubectlAnswering(map[string]string{workloadsRead: withJobs(jobs),
-				"patch jobs.batch": "echo patched", tc.hangs: "exec sleep 120"})}, nil, "REPORT_READ_SECONDS=1")
+			_, posted, out, err := runReportClosing(t, 8, map[string]string{"kubectl": kubectlAnswering(map[string]string{workloadsRead: withJobs(jobs),
+				"patch jobs.batch": "echo patched", tc.hangs: "exec sleep 120"})}, "REPORT_READ_SECONDS=1")
 
 			took := time.Since(start)
 			require.Error(t, err, "a run whose %s never answered passed:\n%s", tc.name, out)

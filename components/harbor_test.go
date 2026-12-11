@@ -758,20 +758,16 @@ func runHarborJobWith(t *testing.T, in components.HarborInputs, job string, harb
 	}
 	run.tools = testutil.NewTools(t, map[string]string{"kubectl": `[[ $3 != get ]] || { grep -sx "$4/$5" "` + run.dir + `/live" || true; exit 0; }
 [[ "$*" != *" -f -"* && "$*" != *--patch-file* ]] || cat > "` + run.dir + `/applied.json"`})
-	var env []string
-	for name, value := range testutil.ContainerEnv(t, container) {
-		env = append(env, name+"="+value)
-	}
-	env = append(env, "TMPDIR="+run.dir, "CURL_CA_BUNDLE="+filepath.Join(run.dir, "ca.crt"), "HARBOR_API="+server.URL,
-		"HARBOR_ADMIN_PASSWORD_FILE="+filepath.Join(run.dir, "admin"), "MITSTACK_PULL_CONFIG="+filepath.Join(run.dir, "pull.json"),
-		"MITSTACK_TERMINATION_LOG="+filepath.Join(run.dir, "termination-log"), "MITSTACK_BUCKET_KEY_DIR="+filepath.Join(run.dir, "bucket-key"),
-		"MITSTACK_OPENBAO_ADDR="+server.URL, "MITSTACK_OPENBAO_CA="+filepath.Join(run.dir, "ca.crt"), "MITSTACK_OPENBAO_JWT_FILE="+filepath.Join(run.dir, "jwt"))
+	env := []string{"TMPDIR=" + run.dir, "CURL_CA_BUNDLE=" + filepath.Join(run.dir, "ca.crt"), "HARBOR_API=" + server.URL,
+		"HARBOR_ADMIN_PASSWORD_FILE=" + filepath.Join(run.dir, "admin"), "MITSTACK_PULL_CONFIG=" + filepath.Join(run.dir, "pull.json"),
+		"MITSTACK_TERMINATION_LOG=" + filepath.Join(run.dir, "termination-log"), "MITSTACK_BUCKET_KEY_DIR=" + filepath.Join(run.dir, "bucket-key"),
+		"MITSTACK_OPENBAO_ADDR=" + server.URL, "MITSTACK_OPENBAO_CA=" + filepath.Join(run.dir, "ca.crt"), "MITSTACK_OPENBAO_JWT_FILE=" + filepath.Join(run.dir, "jwt")}
 	// The check reaches Harbor at its host, where the pull account only names it.
 	if job == components.HarborCheckJob {
 		env = append(env, "MITSTACK_REGISTRY_HOST="+address.Host)
 	}
 
-	run.out, run.err = testutil.RunBash(t, testutil.KubeletCommand(t, container)[2], run.tools.Env(env...))
+	run.out, run.err = run.tools.RunContainer(t, container, env...)
 	return run
 }
 

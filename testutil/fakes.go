@@ -301,8 +301,8 @@ func ContainerEnv(t *testing.T, container any) map[string]string {
 // kubeletReference matches each $ the kubelet reads in a container's command, with the (NAME) or the character after it.
 var kubeletReference = regexp.MustCompile(`(?s)\$(?:\([^)]*\)|.)`)
 
-// KubeletCommand is container's command and arguments as the kubelet hands them over: each $(NAME) its environment holds
-// filled in, every other $(text) kept whole, and each $$ beyond those turned into $.
+// KubeletCommand is container's command and arguments as the kubelet hands them over: each $(NAME) its environment
+// gives a plain value filled in, every $(text) it names no variable for kept whole, and each $$ beyond those turned into $.
 func KubeletCommand(t *testing.T, container any) []string {
 	t.Helper()
 	filled := map[string]string{"$$": "$"}
@@ -319,6 +319,17 @@ func KubeletCommand(t *testing.T, container any) []string {
 		}))
 	}
 	return command
+}
+
+// RunContainer runs container's shell script as the kubelet hands it over, in an environment whose PATH finds the fakes
+// first and whose other variables are the container's, each replaced by the one of its name in env.
+func (tools *Tools) RunContainer(t *testing.T, container any, env ...string) (string, error) {
+	t.Helper()
+	var given []string
+	for name, value := range ContainerEnv(t, container) {
+		given = append(given, name+"="+value)
+	}
+	return RunBash(t, KubeletCommand(t, container)[2], tools.Env(append(given, env...)...))
 }
 
 // FreePort is a TCP port on the loopback address that nothing listens on.

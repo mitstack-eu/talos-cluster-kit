@@ -311,15 +311,8 @@ func runSnapshot(t *testing.T, cronJob string, bucket *fakeBucket) (*testutil.To
 		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 	}
 	tools := testutil.NewTools(t, map[string]string{"talosctl": `printf '%s' '` + etcdSnapshotBytes + `' > "${@: -1}"`})
-	var env []string
-	for name, value := range testutil.ContainerEnv(t, container) {
-		env = append(env, name+"="+value)
-	}
-	env = append(env, "HOST_IP=10.0.0.2", "TMPDIR="+dir, "CURL_CA_BUNDLE="+ca, "MITSTACK_BUCKET_ENDPOINT="+s3.URL,
+	out, err := tools.RunContainer(t, container, "HOST_IP=10.0.0.2", "TMPDIR="+dir, "CURL_CA_BUNDLE="+ca, "MITSTACK_BUCKET_ENDPOINT="+s3.URL,
 		"MITSTACK_BUCKET_KEY_DIR="+keys, "MITSTACK_OPENBAO_ADDR="+bao.URL, "MITSTACK_OPENBAO_CA="+ca, "MITSTACK_OPENBAO_JWT_FILE="+jwt)
-	script := testutil.Field(t, container, "command", "2").(string)
-
-	out, err := testutil.RunBash(t, script, tools.Env(env...))
 	return tools, out, err
 }
 

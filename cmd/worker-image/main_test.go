@@ -212,11 +212,7 @@ esac`,
 
 	var output string
 	for _, c := range []map[string]any{testutil.Item(t, pod, "render-worker-configuration", "initContainers"), testutil.Item(t, pod, "create-worker-builder", "containers")} {
-		var env []string
-		for name, value := range testutil.ContainerEnv(t, c) {
-			env = append(env, name+"="+value)
-		}
-		out, err := testutil.RunBash(t, testutil.KubeletCommand(t, c)[2], append(env, tools.Env("HOST_IP=10.0.0.3", "WORK="+work)...))
+		out, err := tools.RunContainer(t, c, "HOST_IP=10.0.0.3", "WORK="+work)
 		require.NoError(t, err, "the %s container: %s", c["name"], out)
 		output += out
 	}

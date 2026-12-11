@@ -68,13 +68,8 @@ func runJob(t *testing.T, rendered []byte, node string, fakes ...string) (string
 	tools.AddImageJq(t)
 	account := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(account, "token"), []byte("token-of-the-job"), 0o600))
-	var env []string
-	for name, value := range testutil.ContainerEnv(t, container) {
-		env = append(env, name+"="+value)
-	}
-	env = append(env, "HOME="+tools.Dir, "NODE_NAME="+node, "JOB_NAMESPACE=mitstack-node", "SERVICE_ACCOUNT_DIR="+account,
-		"KUBERNETES_SERVICE_HOST=10.96.0.1", "KUBERNETES_SERVICE_PORT=443")
-	out, err := testutil.RunBash(t, testutil.KubeletCommand(t, container)[2], tools.Env(append(env, fakes...)...))
+	out, err := tools.RunContainer(t, container, append([]string{"NODE_NAME=" + node, "JOB_NAMESPACE=mitstack-node", "SERVICE_ACCOUNT_DIR=" + account,
+		"KUBERNETES_SERVICE_HOST=10.96.0.1", "KUBERNETES_SERVICE_PORT=443"}, fakes...)...)
 	return out, err, tools.Calls(t)
 }
 

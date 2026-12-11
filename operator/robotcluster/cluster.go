@@ -74,12 +74,14 @@ type Config struct {
 	EmitProgress func(ctx context.Context, detail string) error
 }
 
-// Cluster keeps no state between calls but the worker installs its process runs and the renderings it has hashed.
+// Cluster keeps no state between calls but the worker installs its process runs, the renderings it has hashed and the
+// Cloud reads of each subscription's current health check.
 type Cluster struct {
 	cfg        Config
 	jobs       installJobs
 	renderings renderingCache
 	renders    renderCounts
+	checks     controlplane.CheckReads
 }
 
 var (
@@ -141,7 +143,7 @@ func (cfg Config) withDefaults() Config {
 
 func (k *Cluster) NewPlane(api controlplane.API, subID, appName string) controlplane.Plane {
 	return controlplane.Plane{
-		API:                controlplane.ReadOncePerRequest(api, requestReads),
+		API:                controlplane.ReadOncePerRequest(api, k.requestReadsOf(subID)),
 		Block:              k.cfg.Block,
 		Subscription:       subID,
 		AppName:            appName,
@@ -159,18 +161,26 @@ func (k *Cluster) NewPlane(api controlplane.API, subID, appName string) controlp
 	}
 }
 
-type requestReadsKey struct{}
+type requestReadsKey struct{ subscription string }
 
 // requestReadsMu gives the first calls of one request a single holder, since reqcache looks up and stores in two steps.
 var requestReadsMu sync.Mutex
 
-func requestReads(ctx context.Context) *controlplane.RequestReads {
-	requestReadsMu.Lock()
-	defer requestReadsMu.Unlock()
-	reads, _ := reqcache.Immutable(ctx, requestReadsKey{}, func() (*controlplane.RequestReads, error) {
-		return controlplane.NewRequestReads(), nil
-	})
-	return reads
+// requestReadsOf keys the reads by the plane's own subscription, so a write through a context that carries no request,
+// such as a background job's, still ends that subscription's health check.
+func (k *Cluster) requestReadsOf(subscription string) func(context.Context) *controlplane.RequestReads {
+	return func(ctx context.Context) *controlplane.RequestReads {
+		requestReadsMu.Lock()
+		defer requestReadsMu.Unlock()
+		reads, _ := reqcache.Immutable(ctx, requestReadsKey{subscription}, func() (*controlplane.RequestReads, error) {
+			if subscription == "" {
+				return controlplane.NewRequestReads(), nil
+			}
+			env, _ := events.EnvelopeFrom(ctx)
+			return k.checks.For(subscription, env.CheckID), nil
+		})
+		return reads
+	}
 }
 
 // PlaneFor is d's plane with the runner services Config.Runners names for it and the Harbor Config.Harbor switches on,

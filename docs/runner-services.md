@@ -191,8 +191,9 @@ one after another before the runner starts, and Kubernetes already reserves
 more than 1100m for the runner and the Docker daemon together at every size.
 
 The runner then starts at the first check that finds the Docker daemon ready.
-The daemon answers within two seconds of its start, so the kubelet checks it
-every second, and it gives a slow one two minutes before the pod fails.
+On a workstation the daemon answered within two seconds of its start, which no
+cluster run has timed yet. The kubelet therefore checks it every second, and it
+gives a slow one two minutes before the pod fails.
 
 Everything a job asks the Docker daemon to run, such as the instructions of a
 `docker build`, a `docker run` container or a service container, runs inside

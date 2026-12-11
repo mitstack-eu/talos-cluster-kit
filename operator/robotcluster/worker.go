@@ -56,8 +56,11 @@ const (
 	// workerSubnet is the network's subnet on the vSwitch, whose first address is Hetzner's vSwitch gateway.
 	workerSubnet         = "10.0.1.0/24"
 	workerInstallTimeout = time.Hour
-	progressTimeout      = time.Minute
-	imageServerFailed    = "worker-image-server-failed"
+	// workerJoinWindow is how long a written worker may take to boot and join, since a dedicated server's firmware and
+	// Talos boot run for minutes after the write, so a report before then that leaves it out proves no lost write.
+	workerJoinWindow  = 15 * time.Minute
+	progressTimeout   = time.Minute
+	imageServerFailed = "worker-image-server-failed"
 )
 
 var workerAddress = netip.MustParsePrefix("10.0.1.2/24")
@@ -344,7 +347,7 @@ func (c convergence) workerStep(ctx context.Context, network controlplane.Networ
 }
 
 // workerJoined is whether the newest node report received after the write was recorded lost lists the worker, and
-// reported false while no report has come since.
+// reported false while no report has come since, or while every report that leaves it out came within workerJoinWindow.
 func (c convergence) workerJoined(ctx context.Context, network controlplane.Network) (joined, reported bool, err error) {
 	at, err := strconv.ParseInt(network.Labels[KeyWorkerInstallAt], 10, 64)
 	if err != nil {
@@ -360,7 +363,10 @@ func (c convergence) workerJoined(ctx context.Context, network controlplane.Netw
 		return false, false, err
 	}
 	name := c.plane.Name("worker")
-	return slices.ContainsFunc(listed, func(m report.Member) bool { return m.Name == name }), true, nil
+	if slices.ContainsFunc(listed, func(m report.Member) bool { return m.Name == name }) {
+		return true, true, nil
+	}
+	return false, !read.At.Before(time.Unix(at, 0).Add(workerJoinWindow)), nil
 }
 
 // recordWritten records the worker a node report lists as written, deleting any image server its lost write left.

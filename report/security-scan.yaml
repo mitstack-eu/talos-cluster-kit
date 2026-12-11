@@ -136,8 +136,10 @@ kind: CronJob
 metadata:
   name: mitstack-security-scan
   namespace: {{ .Namespace }}
+  annotations:
+    mitstack.dev/resync-proof: "1"
 spec:
-  schedule: "*/5 * * * *"
+  schedule: "1-59/5 * * * *"
   concurrencyPolicy: Replace
   successfulJobsHistoryLimit: 1
   failedJobsHistoryLimit: 3

@@ -1,12 +1,8 @@
-// Command scratch-cluster builds a small kit cluster on the Hetzner scratch account from a named kit commit, with its
-// repository in a GitHub organisation and its own stand-in for the platform, runs a component's own checks, and tears
-// down what carries its label.
+// Command scratch-cluster builds a small kit cluster on the Hetzner scratch account from a named commit, checks its
+// components and tears it down, so a change to a component is proven on a real cluster before a release carries it.
 //
-// Usage, from cmd/scratch-cluster, its own module: go run . -label <run> -tools-image <ref> [-commit <sha>] [-harbor] [-autoscaler]
-// [-runner-image <ref> -docker-image <ref>]
-// or go run . -label <run> -teardown
-//
-// It exists so a change to a component is proven on a real cluster before a release carries it.
+// Usage, from cmd/scratch-cluster: go run . -label <run> -tools-image <ref> [-commit <sha>] [-harbor] [-autoscaler]
+// [-runner-image <ref> -docker-image <ref>], or go run . -label <run> -teardown
 package main
 
 import (
@@ -51,10 +47,8 @@ type inputs struct {
 	harbor     bool
 	autoscaler bool
 	teardown   bool
-	// toolsImage is the image the kit's CI pushed for the commit under the run's label, named by its digest.
 	toolsImage string
-	// runnerImage and dockerImage, named by their digests, switch the runner services on; the kit's own runner image is a
-	// placeholder outside a release, and the block that runs the services names the Docker image.
+	// runnerImage is named by the caller, since the kit's own runner image is a placeholder outside a release.
 	runnerImage, dockerImage string
 	// inCommitTree is set when the run already stands in the named commit's tree with its tools image pinned.
 	inCommitTree bool
@@ -80,8 +74,7 @@ func main() {
 	os.Exit(code)
 }
 
-// cli reads the flags, the five scratch keys and the egress address, refusing before start while any is missing or
-// malformed; a refusal names each key and never its value.
+// cli refuses before start while a flag or key is missing or malformed, naming each key and never its value.
 func cli(args []string, getenv func(string) string, stderr io.Writer, start func(context.Context, inputs) error) int {
 	flags := flag.NewFlagSet("scratch-cluster", flag.ContinueOnError)
 	flags.SetOutput(stderr)

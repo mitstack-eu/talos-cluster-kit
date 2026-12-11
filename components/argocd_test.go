@@ -42,6 +42,33 @@ func TestArgoCD_ReadsACloudNativePGClusterPassingThroughAPhaseAsProgressingAStuc
 	}
 }
 
+func TestArgoCD_ReadsACronJobAsHealthyWhateverItsLastRunDidAndSaysInItsMessageWhenThatRunFailed(t *testing.T) {
+	cm := namedDocument(t, manifest(t, "argocd"), "ConfigMap", "argocd-cm")
+	check, ok := testutil.Field(t, cm, "data", "resource.customizations.health.batch_CronJob").(string)
+	require.True(t, ok, "argocd-cm holds no health check for batch/CronJob, so Argo CD's built-in one reads a failed run as Degraded and fails the sync that carries the CronJob")
+	const failed = "The last scheduled run did not succeed"
+	for _, tc := range []struct{ name, status, message string }{
+		{"a run that failed after an earlier success", `{lastScheduleTime = "2026-01-02T03:17:00Z", lastSuccessfulTime = "2026-01-01T03:30:15Z"}`, failed},
+		{"a run that failed with no success before it", `{lastScheduleTime = "2026-01-02T03:17:00Z"}`, failed},
+		{"a run that succeeded", `{lastScheduleTime = "2026-01-02T03:17:00Z", lastSuccessfulTime = "2026-01-02T03:30:15Z"}`, ""},
+		{"a run still active after a failed one", `{lastScheduleTime = "2026-01-02T03:17:00Z", lastSuccessfulTime = "2026-01-01T03:30:15Z", active = {{name = "run"}}}`, ""},
+		{"a CronJob that has not started a run", "{}", ""},
+		{"a CronJob whose status Kubernetes has not written", "nil", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := lua.NewState()
+			defer l.Close()
+			require.NoError(t, l.DoString(`obj = {status = `+tc.status+`}`))
+
+			require.NoError(t, l.DoString(check))
+
+			health := l.Get(-1).(*lua.LTable)
+			assert.Equal(t, "Healthy", health.RawGetString("status").String(), "one run's outcome is no property of the release that carries the CronJob")
+			assert.Equal(t, tc.message, health.RawGetString("message").String())
+		})
+	}
+}
+
 func TestArgoCD_KeepsEachObjectsHealthOnItsApplicationAndEndsASyncOperationAfterAnHour(t *testing.T) {
 	cm := namedDocument(t, manifest(t, "argocd"), "ConfigMap", "argocd-cmd-params-cm")
 

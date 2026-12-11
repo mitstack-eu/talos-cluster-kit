@@ -287,6 +287,14 @@ data:
   exec.enabled: "false"
   resource.customizations.health.argoproj.io_Application: local h=obj.status and obj.status.health or {} return {status=h.status or "Progressing",message=h.message
     or ""}
+  resource.customizations.health.batch_CronJob: |
+    local status = obj.status or {}
+    local running = next(status.active or {}) ~= nil
+    local succeeded = status.lastScheduleTime == nil or (status.lastSuccessfulTime ~= nil and status.lastSuccessfulTime >= status.lastScheduleTime)
+    if running or succeeded then
+      return {status = "Healthy", message = ""}
+    end
+    return {status = "Healthy", message = "The last scheduled run did not succeed"}
   resource.customizations.health.postgresql.cnpg.io_Cluster: |
     local phases = {
       ["Cluster in healthy state"] = "Healthy",
@@ -32588,7 +32596,7 @@ spec:
     metadata:
       annotations:
         checksum/cmd-params: ec8204b1d7415920f2ce9a904e80a0d5c57e67ca5dd7871ea7374b10e99accdd
-        checksum/cm: a20053d7b376388fd237d964b4f4b67c76e97f6412d15f754f5c9f2abbd8bc67
+        checksum/cm: e12f7522f0c5382a75e707f53da3b818106396edb75e9a47810be4ffea6d3e91
       labels:
         helm.sh/chart: argo-cd-10.10.5
         app.kubernetes.io/name: argocd-repo-server
@@ -33038,7 +33046,7 @@ spec:
     metadata:
       annotations:
         checksum/cmd-params: ec8204b1d7415920f2ce9a904e80a0d5c57e67ca5dd7871ea7374b10e99accdd
-        checksum/cm: a20053d7b376388fd237d964b4f4b67c76e97f6412d15f754f5c9f2abbd8bc67
+        checksum/cm: e12f7522f0c5382a75e707f53da3b818106396edb75e9a47810be4ffea6d3e91
       labels:
         helm.sh/chart: argo-cd-10.10.5
         app.kubernetes.io/name: argocd-server
@@ -33629,7 +33637,7 @@ spec:
     metadata:
       annotations:
         checksum/cmd-params: ec8204b1d7415920f2ce9a904e80a0d5c57e67ca5dd7871ea7374b10e99accdd
-        checksum/cm: a20053d7b376388fd237d964b4f4b67c76e97f6412d15f754f5c9f2abbd8bc67
+        checksum/cm: e12f7522f0c5382a75e707f53da3b818106396edb75e9a47810be4ffea6d3e91
       labels:
         helm.sh/chart: argo-cd-10.10.5
         app.kubernetes.io/name: argocd-application-controller

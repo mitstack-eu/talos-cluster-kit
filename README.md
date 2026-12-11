@@ -9656,6 +9656,13 @@ for about an hour, so judge the Jobs on a run whose sync happened within that
 hour. A Job whose sync is older reads as leaving nothing, so tear the cluster
 down and build it again to judge it.
 
+With `-harbor`, the run lists one repository that pushes to Harbor, by an id
+no GitHub repository has. OpenBao's engine then holds an account at Harbor,
+which the CronJob `mitstack-harbor-engine-account` checks at half past each
+hour. The run does not judge that CronJob. Read its log yourself, where each
+run names the account it kept or made. The name stays the same when a run
+replaces the account, so compare the account's `id` in Harbor's API too.
+
 The run then asks Scaleway to create the bucket `<label>-harbor` and prints
 Scaleway's answer word for word. A refusal does not fail the run, which goes
 on without storage. The run tags a bucket Scaleway makes with

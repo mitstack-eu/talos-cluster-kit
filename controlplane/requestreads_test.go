@@ -121,6 +121,12 @@ var everyWrite = []struct {
 	{"AddVSwitchSubnet", func(ctx context.Context, api controlplane.API, s seeded) error {
 		return api.AddVSwitchSubnet(ctx, s.network, 1, "10.0.1.0/24")
 	}},
+	{"DeleteSubnet", func(ctx context.Context, api controlplane.API, s seeded) error {
+		return api.DeleteSubnet(ctx, s.network, "10.0.1.0/24")
+	}},
+	{"RemoveLoadBalancerIPTarget", func(ctx context.Context, api controlplane.API, s seeded) error {
+		return api.RemoveLoadBalancerIPTarget(ctx, s.loadBalancer, "10.0.1.2")
+	}},
 	{"DeleteNetwork", func(ctx context.Context, api controlplane.API, s seeded) error {
 		return api.DeleteNetwork(ctx, s.network)
 	}},
@@ -274,6 +280,10 @@ func (refusesEveryWrite) SetServerLabels(context.Context, int64, map[string]stri
 	return errRefused
 }
 func (refusesEveryWrite) AddVSwitchSubnet(context.Context, int64, int64, string) error {
+	return errRefused
+}
+func (refusesEveryWrite) DeleteSubnet(context.Context, int64, string) error { return errRefused }
+func (refusesEveryWrite) RemoveLoadBalancerIPTarget(context.Context, int64, string) error {
 	return errRefused
 }
 func (refusesEveryWrite) DeleteNetwork(context.Context, int64) error { return errRefused }

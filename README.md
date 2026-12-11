@@ -905,7 +905,9 @@ at the same time may each list, as two `Plane.Read` calls in one request may.
 network list with `Plane.Read` in a request or a check, and it keeps that list
 even when another kind's list fails. So a reader that needs only the network,
 such as the check for a dedicated server the network records, reads the same
-verdict while Hetzner fails to list servers or snapshots.
+verdict while Hetzner fails to list servers or snapshots. A `Plane.Read` that
+fails, or that a write overlaps, keeps no list of its own, its network list
+included.
 
 ### How many control-plane nodes a plane runs
 

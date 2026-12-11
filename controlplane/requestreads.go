@@ -89,6 +89,7 @@ func (r *RequestReads) read(ctx context.Context, p Plane) (State, error) {
 			r.kept = map[string]State{}
 		}
 		r.kept[p.readKey()] = st.clone()
+		r.keepNetworks(p.Selector(), st.Networks)
 	}
 	return st, nil
 }
@@ -110,12 +111,24 @@ func (r *RequestReads) networks(ctx context.Context, p Plane) ([]Network, error)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.drops == drops && r.writing == 0 {
-		if r.keptNetworks == nil {
-			r.keptNetworks = map[string][]Network{}
-		}
-		r.keptNetworks[sel] = cloneEach(networks, Network.clone)
+		r.keepNetworks(sel, networks)
 	}
 	return networks, nil
+}
+
+// keptNetworksOf is the selector's kept network list, a copy each caller may change.
+func (r *RequestReads) keptNetworksOf(sel string) ([]Network, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	kept, ok := r.keptNetworks[sel]
+	return cloneEach(kept, Network.clone), ok
+}
+
+func (r *RequestReads) keepNetworks(sel string, networks []Network) {
+	if r.keptNetworks == nil {
+		r.keptNetworks = map[string][]Network{}
+	}
+	r.keptNetworks[sel] = cloneEach(networks, Network.clone)
 }
 
 // serverTypes is the server types api offers in location as the request first listed them, a copy each caller may change.
@@ -205,6 +218,15 @@ func (w *readOncePerRequest) read(ctx context.Context, p Plane) (State, error) {
 		return p.list(ctx)
 	}
 	return reads.read(ctx, p)
+}
+
+// keptNetworks is the network list the request kept for p, if any.
+func (w *readOncePerRequest) keptNetworks(ctx context.Context, p Plane) ([]Network, bool) {
+	reads := w.requestReads(ctx)
+	if reads == nil {
+		return nil, false
+	}
+	return reads.keptNetworksOf(p.Selector())
 }
 
 func (w *readOncePerRequest) networks(ctx context.Context, p Plane) ([]Network, error) {

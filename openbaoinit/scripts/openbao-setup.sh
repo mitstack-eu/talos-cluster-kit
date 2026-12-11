@@ -472,8 +472,8 @@ main() {
   write_declared "$accessor"
   delete_retired
   say "wrote every declared policy and role, and deleted every retired one"
-  step "keeping the known value the node report reads" keep_known_value
   keep_harbor_logins "$auths"
+  step "keeping the known value the node report reads" keep_known_value
   drop_removed_apps
 }
 

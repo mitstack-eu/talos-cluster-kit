@@ -3328,14 +3328,23 @@ minutes, and an ExternalSecret copies its public half every five minutes. No
 app uses either one. Argo CD ignores the health of both, so a probe that fails
 shows in the report and leaves the release's own health as it is. An empty
 `externalSecrets` or `certificates` list means the object is not on the
-cluster, as before Argo CD's first sync of this release, so count it as a
-failed reading. An entry with no time means its controller never finished.
+cluster, so count it as a failed reading. An entry with no time means its
+controller never finished. Until Argo CD has first synced this release, the
+report may not read the namespace, so `serviceProbe` holds the failed read's
+`exitStatus` and `stderr` in place of the lists.
+
+The setup Job writes the known value only while OpenBao holds no record of it.
+Someone who deletes the value with a root token therefore deletes its metadata
+too, with `bao kv metadata delete kv/probe/known`, and the next hourly run
+writes it again.
 
 To test Sealed Secrets, seal any made-up value for the namespace
 `mitstack-service-probe` with `kubeseal`, under a name you have not used
 before. Commit the file to the cluster repository while the location is off.
 The report then lists it with its `createdAt`, and `syncedAt` names when the
-controller opened it. Remove the file after the drill.
+controller opened it. A file the controller refused, such as one sealed for
+another cluster, reads `synced` `false` with no `syncedAt`. Remove the file
+after the drill.
 
 The report counts no rows of a database. Whether a takeover lost a write is a
 question for the block that runs the database, which can count rows before and

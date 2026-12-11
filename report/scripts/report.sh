@@ -1190,7 +1190,8 @@ body() {
         revision: .status.revision, ready: ready}],
       sealedSecrets: [$of.SealedSecret[]? | (.status.conditions // [] | map(select(.type == "Synced"))[0]) as $synced
         | {name: .metadata.name, createdAt: .metadata.creationTimestamp, generation: .metadata.generation,
-          observedGeneration: .status.observedGeneration, synced: ($synced.status == "True"), syncedAt: $synced.lastUpdateTime}]};
+          observedGeneration: .status.observedGeneration}
+          + if $synced.status == "True" then {synced: true, syncedAt: $synced.lastUpdateTime} else {synced: false, syncedAt: null} end]};
     # Of an Ingress's status only each address leaves the cluster, and its class is cut, so its size has a bound.
     def ingress: {
       namespace: .metadata.namespace, name: .metadata.name,

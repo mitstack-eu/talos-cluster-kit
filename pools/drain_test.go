@@ -74,7 +74,7 @@ func runJob(t *testing.T, rendered []byte, node string, fakes ...string) (string
 	}
 	env = append(env, "HOME="+tools.Dir, "NODE_NAME="+node, "JOB_NAMESPACE=mitstack-node", "SERVICE_ACCOUNT_DIR="+account,
 		"KUBERNETES_SERVICE_HOST=10.96.0.1", "KUBERNETES_SERVICE_PORT=443")
-	out, err := testutil.RunBash(t, testutil.Field(t, container, "command", "2").(string), tools.Env(append(env, fakes...)...))
+	out, err := testutil.RunBash(t, testutil.KubeletCommand(t, container)[2], tools.Env(append(env, fakes...)...))
 	return out, err, tools.Calls(t)
 }
 

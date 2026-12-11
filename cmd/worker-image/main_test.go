@@ -216,7 +216,7 @@ esac`,
 		for name, value := range testutil.ContainerEnv(t, c) {
 			env = append(env, name+"="+value)
 		}
-		out, err := testutil.RunBash(t, testutil.Field(t, c, "command", "2").(string), append(env, tools.Env("HOST_IP=10.0.0.3", "WORK="+work)...))
+		out, err := testutil.RunBash(t, testutil.KubeletCommand(t, c)[2], append(env, tools.Env("HOST_IP=10.0.0.3", "WORK="+work)...))
 		require.NoError(t, err, "the %s container: %s", c["name"], out)
 		output += out
 	}

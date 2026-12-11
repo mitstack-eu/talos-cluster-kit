@@ -1276,6 +1276,23 @@ func podContainers(t *testing.T, pod renderedPod) map[string]map[string]any {
 	return containers
 }
 
+// A script the kubelet changes runs as another script than the kit holds.
+func TestManifests_TheKubeletHandsEachContainerTheShellScriptTheKitRendersForIt(t *testing.T) {
+	scripts := 0
+	for _, pod := range renderedPods(t) {
+		for name, container := range podContainers(t, pod) {
+			command := slices.Concat(testutil.ListOf(container["command"]), testutil.ListOf(container["args"]))
+			script := 1 + slices.IndexFunc(command, func(word any) bool { return word == "-c" || word == "-ec" })
+			if script == 0 {
+				continue
+			}
+			scripts++
+			assert.Equal(t, command[script], testutil.KubeletCommand(t, container)[script], "%s: the script of %s", pod.where, name)
+		}
+	}
+	assert.NotZero(t, scripts, "no container runs a shell script")
+}
+
 func containerFaults(name string, container map[string]any, want []string) []string {
 	context, _ := container["securityContext"].(map[string]any)
 	capabilities, _ := context["capabilities"].(map[string]any)

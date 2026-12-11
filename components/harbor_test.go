@@ -465,6 +465,7 @@ type fakeHarbor struct {
 	mu             sync.Mutex
 	projects       map[int]*harborProject
 	robots         []harborRobot
+	robotsMade     int
 	robotRequest   map[string]any
 	blobs          map[string][]byte
 	manifests      map[string][]byte
@@ -573,7 +574,9 @@ func (h *fakeHarbor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(h.robots[min((page-1)*size, len(h.robots)):min(page*size, len(h.robots))])
 	case route == "POST /api/v2.0/robots":
 		_ = json.Unmarshal(body, &h.robotRequest)
-		robot := harborRobot{ID: 100 + len(h.robots), Name: "robot$" + h.robotRequest["name"].(string), ExpiresAt: time.Now().Add(day).Unix()}
+		// Harbor gives no robot the id of one it deleted.
+		h.robotsMade++
+		robot := harborRobot{ID: 100 + h.robotsMade, Name: "robot$" + h.robotRequest["name"].(string), ExpiresAt: time.Now().Add(day).Unix()}
 		robot.secret = "RobotSecret" + strconv.Itoa(robot.ID)
 		h.robots = append(h.robots, robot)
 		w.WriteHeader(http.StatusCreated)
@@ -583,7 +586,11 @@ func (h *fakeHarbor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(answer)
 	case strings.HasPrefix(route, "DELETE /api/v2.0/robots/"):
+		held := len(h.robots)
 		h.robots = slices.DeleteFunc(h.robots, func(robot harborRobot) bool { return robot.ID == id })
+		if len(h.robots) == held {
+			w.WriteHeader(http.StatusNotFound)
+		}
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
@@ -764,7 +771,7 @@ func runHarborJobWith(t *testing.T, in components.HarborInputs, job string, harb
 		env = append(env, "MITSTACK_REGISTRY_HOST="+address.Host)
 	}
 
-	run.out, run.err = testutil.RunBash(t, testutil.Field(t, container, "command", "2").(string), run.tools.Env(env...))
+	run.out, run.err = testutil.RunBash(t, testutil.KubeletCommand(t, container)[2], run.tools.Env(env...))
 	return run
 }
 

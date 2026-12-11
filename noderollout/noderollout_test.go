@@ -329,7 +329,7 @@ func (c cluster) runZone(t *testing.T, zone string, extra ...string) (string, er
 		given = append(given, name+"="+jobEnv[name])
 	}
 	env := slices.Concat(given, c.env, extra)
-	return testutil.RunBash(t, testutil.Field(t, container, "command", "2").(string), c.tools.Env(env...))
+	return testutil.RunBash(t, testutil.KubeletCommand(t, container)[2], c.tools.Env(env...))
 }
 
 // upgrades are the calls that start a node's Talos upgrade.

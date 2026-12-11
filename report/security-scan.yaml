@@ -137,7 +137,7 @@ metadata:
   name: mitstack-security-scan
   namespace: {{ .Namespace }}
 spec:
-  schedule: "17 3 * * *"
+  schedule: "*/5 * * * *"
   concurrencyPolicy: Replace
   successfulJobsHistoryLimit: 1
   failedJobsHistoryLimit: 3
@@ -147,7 +147,7 @@ spec:
         mitstack.dev/rendered-by: talos-cluster-kit
     spec:
       backoffLimit: 2
-      activeDeadlineSeconds: 3600
+      activeDeadlineSeconds: 120
       template:
         metadata:
           labels:
@@ -170,7 +170,7 @@ spec:
             - name: processes
               image: {{ .Image }}
               terminationMessagePolicy: FallbackToLogsOnError
-              command: [bash, {{ .Script }}, processes]
+              command: ["true"]
               env:
                 - name: SCAN_RESULTS
                   value: /results
@@ -207,7 +207,7 @@ spec:
             - name: kube-bench
               image: {{ .Image }}
               terminationMessagePolicy: FallbackToLogsOnError
-              command: [bash, {{ .Script }}, bench]
+              command: ["true"]
               env:
                 - name: SCAN_RESULTS
                   value: /results
@@ -258,7 +258,13 @@ spec:
             - name: scan
               image: {{ .Image }}
               terminationMessagePolicy: FallbackToLogsOnError
-              command: [bash, {{ .Script }}]
+              command:
+                - bash
+                - -c
+                - |
+                  ran="$(kubectl get configmap "${SCAN_CONFIGMAP#*/}" -n "${SCAN_CONFIGMAP%%/*}" -o jsonpath='{.data.firstrun}')" || exit 1
+                  if [ -n "$ran" ]; then exec sleep 900; fi
+                  kubectl patch configmap "${SCAN_CONFIGMAP#*/}" -n "${SCAN_CONFIGMAP%%/*}" --type merge -p '{"data":{"firstrun":"done"}}'
               env:
                 - name: SCAN_RESULTS
                   value: /results

@@ -9186,11 +9186,16 @@ Each control-plane node and the server that builds the cluster's image take
 location.
 
 The cluster's own repository is made private, in the GitHub organisation
-`GITHUB_SCRATCH_OWNER` names. Harbor is the one component the command can
-switch on today, with `-harbor`; any other change is judged by Argo CD alone,
-as described below. A change to any other component still reaches the cluster,
-because the cluster is built from the commit you name, with every component
-that commit carries.
+`GITHUB_SCRATCH_OWNER` names. Two components are off unless you switch them
+on: Harbor with `-harbor`, and the cluster autoscaler with `-autoscaler`. With
+`-autoscaler` the pool keeps one worker and may grow to two, so a pod no worker
+has room for makes the autoscaler order a server. The kit refuses to run the
+autoscaler while the project holds a server the cluster does not own, as
+[Why the project must hold the cluster alone](#why-the-project-must-hold-the-cluster-alone)
+explains, and the run then prints that refusal. Any other change is judged by
+Argo CD alone, as described below. A change to any other component still
+reaches the cluster, because the cluster is built from the commit you name, with
+every component that commit carries.
 
 The command reads six values from the environment and refuses to start, naming
 each one missing, before it makes anything. It never prints a key's value.

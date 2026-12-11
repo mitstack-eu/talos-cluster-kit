@@ -65,6 +65,7 @@ func scratchConfig(in inputs, toolsImage string) robotcluster.Config {
 		},
 		DeclaredSize:            controlPlaneSize,
 		DedicatedServerOptional: true,
+		Autoscaler:              in.autoscaler,
 		PlatformURL:             in.platform,
 		ToolsImage:              func() string { return toolsImage },
 		MintSecrets:             func(now time.Time) (*nodeconfig.Secrets, error) { return keptSecrets(in.label, now) },
@@ -128,6 +129,10 @@ func scratchRequest(in inputs, recipient []byte, own map[string]string) contract
 		d.Params["harbor"] = "true"
 		d.Bindings = map[string]map[string]string{harborRequirement: {
 			"bucket": in.label.harborBucket(), "bucketRegion": scalewayRegion, "bucketEndpoint": scalewayEndpoint}}
+	}
+	if in.autoscaler {
+		// A pool whose maximum equals its minimum gives the autoscaler no server to order for a waiting pod.
+		d.Params["cloudPoolMax"] = "2"
 	}
 	return d
 }

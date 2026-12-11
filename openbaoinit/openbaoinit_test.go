@@ -236,8 +236,7 @@ func (f *fakes) allows(token *fakeToken, c call) bool {
 
 // covers matches path as a policy path does, a trailing * standing for any rest and a + for exactly one segment.
 func covers(glob, path string) bool {
-	pattern := strings.NewReplacer(`/\+`, `/[^/]+`, `\*`, `.*`).Replace(regexp.QuoteMeta(glob))
-	return regexp.MustCompile("^" + pattern + "$").MatchString(path)
+	return regexp.MustCompile("^" + strings.NewReplacer(`/\+`, `/[^/]+`, `\*`, `.*`).Replace(regexp.QuoteMeta(glob)) + "$").MatchString(path)
 }
 
 func (f *fakes) exists(path string) bool {
@@ -287,17 +286,12 @@ func (f *fakes) listing(path string) string {
 	return string(data)
 }
 
-// keys answers a LIST of path with the names stored directly under it, a folder's ending in a slash, and OpenBao's 404
-// when it holds none.
+// keys answers a LIST of path with the names directly under it, a folder's ending in a slash, or OpenBao's 404 for none.
 func (f *fakes) keys(w http.ResponseWriter, path string) {
 	names := map[string]bool{}
 	for stored := range f.stored {
 		if below, ok := strings.CutPrefix(stored, strings.TrimSuffix(path, "/")+"/"); ok && below != "" {
-			name, _, folder := strings.Cut(below, "/")
-			if folder {
-				name += "/"
-			}
-			names[name] = true
+			names[strings.SplitAfterN(below, "/", 2)[0]] = true
 		}
 	}
 	if len(names) == 0 {
@@ -620,10 +614,9 @@ func TestInit_CommitsTheKeysAsPGPMessagesBeforeAnyRequestCarriesTheRootTokenThen
 	}, setUp, "the init wrote every declared policy, then every declared role, with the root token at first init")
 }
 
-// setupPolicyBody grants the setup Job's token the writes of policies and roles and the read of the auth methods'
-// list, whose Kubernetes entry carries the accessor that the app policies name, then GitHub's login, the Harbor
-// engine's catalog entry and mount, each pushing repository's login and robot roles, and the names and deletion of the
-// apps' secrets, and nothing else.
+// setupPolicyBody grants the setup Job's token the writes of policies and roles, the read of the auth methods' list for
+// the accessor the app policies name, GitHub's login, the Harbor engine's catalog entry and mount, each pushing
+// repository's login and robot roles, the names and deletion of the apps' secrets, and nothing else.
 const setupPolicyBody = `{"policy":"path \"sys/policies/acl/*\" {\n  capabilities = [\"create\", \"update\", \"delete\"]\n}\n` +
 	`path \"auth/kubernetes/role/*\" {\n  capabilities = [\"create\", \"update\", \"delete\"]\n}\n` +
 	`path \"sys/auth\" {\n  capabilities = [\"read\"]\n}\n` +

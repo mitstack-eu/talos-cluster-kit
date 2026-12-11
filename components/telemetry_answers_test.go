@@ -177,6 +177,25 @@ func TestTelemetryRules_HoldOneNamedGroupPerFileUnderTheKindThatEvaluatesIt(t *t
 	assert.Contains(t, named, "metrics/mitstack-cluster", "the cluster rule group")
 }
 
+func TestTelemetryRules_AScheduledRunThatFailedFiresAnAlertNamingItsCronJobUntilALaterRunCompletes(t *testing.T) {
+	group := readRuleGroup(t, "logs/scheduled-jobs.yaml")
+
+	assert.Equal(t, "mitstack-scheduled-jobs", group.Name)
+	require.Len(t, group.Rules, 1)
+	failed := group.Rules[0]
+	assert.Equal(t, "ScheduledRunFailed", failed.Alert)
+	assert.Equal(t, "10m", failed.For, "a CronJob that runs every few minutes gets its next run before one failure alerts")
+	assert.Contains(t, failed.Expr, "last_over_time(", "the newest run alone decides, so a run that completed a minute after the failure ends the alert for good")
+	assert.Contains(t, failed.Expr, `reason=~"BackoffLimitExceeded|DeadlineExceeded|PodFailurePolicy|FailedIndexes|MaxFailedIndexesExceeded|Completed"`, "every reason Kubernetes fails a Job by, beside the one a Job completes by")
+	assert.Contains(t, failed.Expr, "failed=`{{ if eq .reason \"Completed\" }}0{{ else }}1{{ end }}` | unwrap failed [2h]) by (mitstack_subscription_id, job_namespace, cronjob) > 0", "two hours keep an hourly job that fails every time as one alert")
+	assert.Contains(t, failed.Expr, `job=~".+-(29|3[0-9])[0-9]{6}"`, "a Job named for a date, such as migrate-20261211, is no scheduled run")
+	assert.Contains(t, failed.Expr, `service_name=~"unknown_service|kubernetes-events"`, "the events of a Collector that names their service and of one that does not")
+	assert.Contains(t, failed.Expr, `watch!="DELETED"`, "an event Kubernetes expires is no second one")
+	for _, label := range []string{"job_namespace", "cronjob", "mitstack_subscription_id"} {
+		assert.Contains(t, failed.Annotations["summary"], "{{ $labels."+label+" }}", "the summary names where to look")
+	}
+}
+
 func answersDifferences(golden exportedAnswers, coded codedAnswers) []string {
 	return append(panelDifferences(golden, coded.dashboard), ruleDifferences(golden, coded.groups)...)
 }

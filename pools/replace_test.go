@@ -29,7 +29,7 @@ import (
 )
 
 const (
-	robot      = "robot-3041839"
+	robot      = "robot-1234567"
 	drainPath  = "cluster/mitstack-drain-fsn1-1.yaml"
 	removePath = "cluster/mitstack-remove-node-fsn1-1.yaml"
 	budget     = "drain: pod shop/web-0 waits on a disruption budget in namespace shop: The disruption budget web needs 1 healthy pods and has 1 currently"

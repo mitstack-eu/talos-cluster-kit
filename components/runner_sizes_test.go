@@ -17,7 +17,7 @@ import (
 )
 
 // tenSmallJobs is a dedicated node that holds ten small job pods, its CPU the tightest of the three.
-var tenSmallJobs = components.ServerRoom{Name: "robot-3041839", MilliCPU: 35000, Memory: 70000 << 20, WholeCores: 34}
+var tenSmallJobs = components.ServerRoom{Name: "robot-1234567", MilliCPU: 35000, Memory: 70000 << 20, WholeCores: 34}
 
 func withRoom(room components.RunnerRoom) func(*components.RunnerInputs) {
 	return func(in *components.RunnerInputs) { in.Room = room }

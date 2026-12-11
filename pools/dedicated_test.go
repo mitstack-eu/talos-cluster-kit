@@ -34,7 +34,7 @@ func TestDedicated_RendersAWorkerConfigurationOnItsVSwitchWithNoEtcdAuthorityKey
 	controlPlane, err := nodeconfig.Render(cluster, nodeconfig.Node{})
 	require.NoError(t, err)
 	require.NotEmpty(t, etcdAuthorityKey(t, controlPlane), "the search misses the key a control-plane node holds")
-	entry := pools.Dedicated{ServerNumber: 3041839, RobotAccount: robotAccount}
+	entry := pools.Dedicated{ServerNumber: 1234567, RobotAccount: robotAccount}
 
 	got, err := entry.RenderWorker(cluster, vswitch(t, "10.0.9.2/24"))
 
@@ -42,14 +42,14 @@ func TestDedicated_RendersAWorkerConfigurationOnItsVSwitchWithNoEtcdAuthorityKey
 	docs := testutil.Documents(t, got)
 	assert.Equal(t, "worker", testutil.Field(t, docs[0], "machine", "type"), "the machine type")
 	assert.Empty(t, etcdAuthorityKey(t, got), "the worker could issue etcd certificates")
-	assert.Equal(t, []map[string]any{{"apiVersion": "v1alpha1", "kind": "HostnameConfig", "hostname": "robot-3041839"}}, testutil.Kind(docs, "HostnameConfig"))
+	assert.Equal(t, []map[string]any{{"apiVersion": "v1alpha1", "kind": "HostnameConfig", "hostname": "robot-1234567"}}, testutil.Kind(docs, "HostnameConfig"))
 	assert.Len(t, testutil.Kind(docs, "VLANConfig"), 1, "the worker's vSwitch")
 }
 
 func TestDedicated_TwoEntriesRenderWorkersNamedByTheirServerNumbers(t *testing.T) {
 	cluster := testutil.NewCluster(t)
 	hostnames := map[string]bool{}
-	for i, number := range []int64{3041839, 3052000} {
+	for i, number := range []int64{1234567, 3052000} {
 		entry := pools.Dedicated{ServerNumber: number, RobotAccount: robotAccount}
 
 		got, err := entry.RenderWorker(cluster, vswitch(t, []string{"10.0.9.2/24", "10.0.9.3/24"}[i]))
@@ -58,11 +58,11 @@ func TestDedicated_TwoEntriesRenderWorkersNamedByTheirServerNumbers(t *testing.T
 		hostnames[testutil.Kind(testutil.Documents(t, got), "HostnameConfig")[0]["hostname"].(string)] = true
 	}
 
-	assert.Equal(t, map[string]bool{"robot-3041839": true, "robot-3052000": true}, hostnames)
+	assert.Equal(t, map[string]bool{"robot-1234567": true, "robot-3052000": true}, hostnames)
 }
 
 func TestDedicated_RefusesAVSwitchAddressOutsideTheClusterNetwork(t *testing.T) {
-	entry := pools.Dedicated{ServerNumber: 3041839, RobotAccount: robotAccount}
+	entry := pools.Dedicated{ServerNumber: 1234567, RobotAccount: robotAccount}
 
 	_, err := entry.RenderWorker(testutil.NewCluster(t), vswitch(t, "192.168.9.2/24"))
 

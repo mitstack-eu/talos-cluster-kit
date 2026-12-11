@@ -43,15 +43,15 @@ func TestRunnerRoom_TakesEachListedTypesPublishedSizeLessItsDaemonSetsBeforeAnyR
 func TestRunnerRoom_TakesAMeasuredTypesRoomAndEachReportedDedicatedNodeAndNoneOfADedicatedServerNoReportNames(t *testing.T) {
 	s := newSite(t)
 	pool := pools.Pools{
-		Dedicated: []pools.Dedicated{{ServerNumber: 3041839, RobotAccount: "robot"}, {ServerNumber: 2999999, RobotAccount: "robot"}},
+		Dedicated: []pools.Dedicated{{ServerNumber: 1234567, RobotAccount: "robot"}, {ServerNumber: 2999999, RobotAccount: "robot"}},
 		Cloud:     pools.CloudPool{ServerTypes: []string{"cx33"}, Locations: []string{"fsn1"}, Max: 4},
 	}
-	read := reported(t, offering("w1", "3950m", "7243Mi"), offering("robot-3041839", "23950m", "60Gi"))
+	read := reported(t, offering("w1", "3950m", "7243Mi"), offering("robot-1234567", "23950m", "60Gi"))
 
 	room, err := pools.RunnerRoom(context.Background(), s.plane, pool, []controlplane.Server{poolMember("w1", "cx33")}, &read)
 
 	require.NoError(t, err)
-	require.Equal(t, []string{"robot-3041839"}, roomNames(room.DedicatedNodes), "the dedicated nodes a report names, and none of a server that has not joined")
+	require.Equal(t, []string{"robot-1234567"}, roomNames(room.DedicatedNodes), "the dedicated nodes a report names, and none of a server that has not joined")
 	assert.Equal(t, int64(23), room.DedicatedNodes[0].WholeCores, "the dedicated node's whole cores")
 	assert.Less(t, room.DedicatedNodes[0].MilliCPU, int64(23950), "the dedicated node's CPU beside the DaemonSets that run on it")
 	require.Len(t, room.CloudPoolTypes, 1)
@@ -76,13 +76,13 @@ func TestRunnerRoom_CountsATypeNoLocationOfThePoolSellsNowByItsPublishedSizeLeav
 
 func TestRunnerRoom_IsADedicatedNodesAloneWithNoCloudPool(t *testing.T) {
 	s := newSite(t)
-	read := reported(t, offering("robot-3041839", "23950m", "60Gi"))
+	read := reported(t, offering("robot-1234567", "23950m", "60Gi"))
 
-	room, err := pools.RunnerRoom(context.Background(), s.plane, pools.Pools{Dedicated: []pools.Dedicated{{ServerNumber: 3041839}}}, nil, &read)
+	room, err := pools.RunnerRoom(context.Background(), s.plane, pools.Pools{Dedicated: []pools.Dedicated{{ServerNumber: 1234567}}}, nil, &read)
 
 	require.NoError(t, err)
 	assert.Zero(t, room.CloudPoolMax, "the Cloud pool's maximum of a cluster without one")
-	assert.Equal(t, []string{"robot-3041839"}, roomNames(room.DedicatedNodes))
+	assert.Equal(t, []string{"robot-1234567"}, roomNames(room.DedicatedNodes))
 }
 
 func TestRunnerRoom_CountsADedicatedServerByTheNodeNameItsEntryGivesBesideTheCloudPool(t *testing.T) {

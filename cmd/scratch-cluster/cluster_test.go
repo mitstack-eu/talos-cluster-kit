@@ -18,6 +18,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
+	"github.com/mitstack-eu/talos-cluster-kit/pools"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -49,13 +50,35 @@ func TestScratchRequest_AsksForACloudOnlyClusterThatHostsThePlatformInTheTestOrg
 	assert.Empty(t, d.Bindings, "no bucket is bound")
 }
 
-func TestScratchRequest_IsOneTheKitsEnsureTakesWithHarborOrTheAutoscalerOnOrBothOff(t *testing.T) {
-	withAutoscaler := scratchInputs(false)
-	withAutoscaler.autoscaler = true
+func TestScratchRequest_KeepsOneWorkerInEachLocationOnlyWhenAsked(t *testing.T) {
+	one, spread := scratchInputs(false), scratchInputs(false)
+	spread.everyLocation = true
+	for name, c := range map[string]struct {
+		in        inputs
+		locations []string
+	}{
+		"a run with -every-location": {in: spread, locations: []string{"fsn1", "nbg1", "hel1"}},
+		"a run without it":           {in: one, locations: []string{"fsn1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			asked, err := pools.Parse(scratchRequest(c.in, []byte("recipient"), nil).Params)
+
+			require.NoError(t, err, "the pool the run asks the kit for")
+			assert.ElementsMatch(t, c.locations, asked.Cloud.Locations, "the workers' locations")
+			assert.Equal(t, len(c.locations), asked.Cloud.Min, "the workers the pool keeps")
+			assert.Equal(t, len(c.locations), asked.Cloud.Max, "the most workers the pool holds")
+		})
+	}
+}
+
+func TestScratchRequest_IsOneTheKitsEnsureTakesWithEachSwitchOnOrAllOff(t *testing.T) {
+	withAutoscaler, spread := scratchInputs(false), scratchInputs(false)
+	withAutoscaler.autoscaler, spread.everyLocation = true, true
 	for name, in := range map[string]inputs{
-		"Harbor on":         scratchInputs(true),
-		"Harbor off":        scratchInputs(false),
-		"the autoscaler on": withAutoscaler,
+		"Harbor on":                  scratchInputs(true),
+		"Harbor off":                 scratchInputs(false),
+		"the autoscaler on":          withAutoscaler,
+		"a worker in every location": spread,
 	} {
 		t.Run(name, func(t *testing.T) {
 			recipient, err := keptRecipient(t.TempDir())

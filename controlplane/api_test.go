@@ -413,6 +413,19 @@ func TestHetznerAdapter_AVSwitchAlreadyCoupledOnlyHasTheNetworksRoutesExposedToI
 	assert.Equal(t, true, bodies["PUT /networks/3"]["expose_routes_to_vswitch"], "the network exposes its routes to the vSwitch")
 }
 
+func TestHetznerAdapter_DeletesASubnetAndAnAddressTargetByTheirAddresses(t *testing.T) {
+	const deleteSubnet, removeTarget = "POST /networks/3/actions/delete_subnet", "POST /load_balancers/9/actions/remove_target"
+	api, bodies := recordHetzner(t, map[string]string{
+		deleteSubnet: `{"action": ` + finishedAction + `}`, removeTarget: `{"action": ` + finishedAction + `}`,
+	})
+
+	require.NoError(t, api.DeleteSubnet(context.Background(), 3, "10.0.1.0/24"))
+	require.NoError(t, api.RemoveLoadBalancerIPTarget(context.Background(), 9, "10.0.1.2"))
+
+	assert.Equal(t, map[string]any{"ip_range": "10.0.1.0/24"}, bodies[deleteSubnet], "the subnet deleted")
+	assert.Equal(t, map[string]any{"type": "ip", "ip": map[string]any{"ip": "10.0.1.2"}}, bodies[removeTarget], "the address target removed")
+}
+
 func TestHetznerAdapter_ReadsANetworksVSwitchSubnetsAndReplacesItsLabels(t *testing.T) {
 	api, bodies := recordHetzner(t, map[string]string{
 		"GET /networks": `{"networks": [{"id": 3, "name": "net", "ip_range": "10.0.0.0/16", "expose_routes_to_vswitch": true, "subnets": [

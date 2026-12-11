@@ -9341,13 +9341,12 @@ on:
 - The runner services, which run GitHub Actions jobs on the cluster, with
   `-runner-image` and `-docker-image` together. The first names a runner image
   a release of the kit published. The second names the image a job's Docker
-  daemon runs in, which the `hcloud-talos-runner-cluster` block sets as
-  `dindImage` in its `runners.go`. Name each by its digest. The kit in a
-  commit that is no release names no runner image that exists, so the run
-  cannot choose one itself. Each job's pod runs in its own user namespace, as
-  it does in a pool whose jobs are isolated. The pool then keeps a second
-  worker, since a job pod needs more room than the first worker has beside
-  the cluster's own services.
+  daemon runs in. Name each by its digest. The kit in a commit that is no
+  release names no runner image that exists, so the run cannot choose one
+  itself. Each job's pod runs in its own user namespace, as it does in a pool
+  whose jobs are isolated. The pool then keeps a second worker, since on a lone
+  cpx32 worker the scheduler found too little room for a job pod beside the
+  cluster's own services.
 
 The kit refuses to run the autoscaler while the Hetzner project holds any
 server the cluster does not own, since the autoscaler's token could delete it,

@@ -308,7 +308,6 @@ func requestOf(e *robotclustertest.Env, operation, resource, checkID string) con
 	})
 }
 
-// validateOne sends one validate of the resource name, carrying checkID, and returns its verdict.
 func validateOne(t *testing.T, e *robotclustertest.Env, name, checkID string) verdict {
 	t.Helper()
 	d := e.Desired()
@@ -318,8 +317,7 @@ func validateOne(t *testing.T, e *robotclustertest.Env, name, checkID string) ve
 	return verdictOf(obs)
 }
 
-// checkEvery validates every resource the cluster observes in a request of its own, each carrying checkID as the
-// engine's health check sends them, and returns each verdict and the Cloud reads of the check.
+// checkEvery sends each resource's validate in a request of its own, as the engine's health check does.
 func checkEvery(t *testing.T, e *robotclustertest.Env, checkID string) (map[string]verdict, cloudtest.Reads) {
 	t.Helper()
 	before := e.Cloud.Reads()
@@ -376,7 +374,6 @@ func TestValidate_TheNextHealthCheckListsAfreshAndReadsALoadBalancerDeletedSince
 	assert.Equal(t, want, got, "each resource's verdict in the next check, against its verdict with no check id")
 }
 
-// deleteIngressLoadBalancer deletes the cluster's ingress load balancer outside mitstack.
 func deleteIngressLoadBalancer(t *testing.T, e *robotclustertest.Env) {
 	t.Helper()
 	p, err := e.Cluster.PlaneFor(e.Cloud, e.Desired())
@@ -430,22 +427,35 @@ func TestValidate_ValidatesWithNoCheckIDEachListTheCloudInTheirOwnRequest(t *tes
 	}
 }
 
-func TestValidate_AHealthCheckRequestAfterAnUpdatesWriteListsTheServerTheUpdateCreated(t *testing.T) {
+func TestValidate_AHealthCheckRequestAfterAWriteOutsideTheCheckListsTheServerTheWriteCreated(t *testing.T) {
 	t.Parallel()
-	e := settledOnDedicatedServer(t)
-	d := e.Desired()
-	p := e.Cluster.NewPlane(e.Cloud, d.SubscriptionID, d.Params["appName"])
-	_, err := p.Read(requestOf(e, robotcluster.OperationValidate, robotcluster.ResourceNetwork, firstCheck))
-	require.NoError(t, err, "the check's first read")
+	for _, tc := range []struct {
+		name  string
+		write func(e *robotclustertest.Env) context.Context
+	}{
+		{"an Update's write", func(e *robotclustertest.Env) context.Context {
+			return requestOf(e, robotcluster.OperationUpgrade, "", "")
+		}},
+		{"a background job's write outside any request", func(*robotclustertest.Env) context.Context { return context.Background() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := settledOnDedicatedServer(t)
+			d := e.Desired()
+			p := e.Cluster.NewPlane(e.Cloud, d.SubscriptionID, d.Params["appName"])
+			_, err := p.Read(requestOf(e, robotcluster.OperationValidate, robotcluster.ResourceNetwork, firstCheck))
+			require.NoError(t, err, "the check's first read")
 
-	created, err := p.API.CreateServers(requestOf(e, robotcluster.OperationUpgrade, "", ""), controlplane.ServerSpec{
-		Name: "cloud-worker-new", ServerType: controlplane.DefaultServerType, Location: controlplane.Locations[0],
-		Labels: p.Labels(controlplane.RoleCloudWorker),
-	})
-	require.NoError(t, err, "the Update's create")
-	st, err := p.Read(requestOf(e, robotcluster.OperationValidate, robotcluster.ResourceNetwork, firstCheck))
-	require.NoError(t, err, "the check's read after the Update's create")
+			created, err := p.API.CreateServers(tc.write(e), controlplane.ServerSpec{
+				Name: "cloud-worker-new", ServerType: controlplane.DefaultServerType, Location: controlplane.Locations[0],
+				Labels: p.Labels(controlplane.RoleCloudWorker),
+			})
+			require.NoError(t, err, "the create")
+			st, err := p.Read(requestOf(e, robotcluster.OperationValidate, robotcluster.ResourceNetwork, firstCheck))
+			require.NoError(t, err, "the check's read after the create")
 
-	assert.Subset(t, controlplane.IDs(st.Servers[controlplane.RoleCloudWorker], controlplane.ServerID),
-		controlplane.IDs(created, controlplane.ServerID), "the Cloud workers the check's read after the Update's create lists")
+			assert.Subset(t, controlplane.IDs(st.Servers[controlplane.RoleCloudWorker], controlplane.ServerID),
+				controlplane.IDs(created, controlplane.ServerID), "the Cloud workers the check's read after the create lists")
+		})
+	}
 }

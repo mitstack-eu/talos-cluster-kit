@@ -223,8 +223,7 @@ func TestSetup_WritesTheKnownValueOnceAndAnHourLaterWritesNoSecondVersionOfIt(t 
 func TestSetup_ARefusedReadOfTheKnownValueFailsTheRunOnceAListedRepositoryHoldsItsHarborRole(t *testing.T) {
 	_, recipient := testutil.Recipient(t)
 	f := setUpWith(t, recipient, nil)
-	f.harbor = pushing(shopPusher)
-	f.refuse, f.status = "GET kv/metadata/"+openbaoinit.KnownValuePath, http.StatusForbidden
+	f.harbor, f.refuse, f.status = pushing(shopPusher), "GET kv/metadata/"+openbaoinit.KnownValuePath, http.StatusForbidden
 
 	out, err := f.runSetup(t, recipient)
 

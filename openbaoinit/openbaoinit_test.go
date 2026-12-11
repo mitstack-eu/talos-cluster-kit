@@ -615,8 +615,7 @@ func TestInit_CommitsTheKeysAsPGPMessagesBeforeAnyRequestCarriesTheRootTokenThen
 		"POST /v1/auth/kubernetes/role/" + components.OpenBaoSnapshotRole + ` {"bound_service_account_names":["` + components.OpenBaoSnapshotJob +
 			`"],"bound_service_account_namespaces":["` + components.SnapshotNamespace + `"],"token_policies":["cluster-snapshot"],"token_ttl":"5m"}`,
 		"POST /v1/auth/kubernetes/role/" + openbaoinit.SetupRole + " " + setupRoleBody,
-		"POST /v1/auth/kubernetes/role/" + openbaoinit.KnownValueRole + ` {"bound_service_account_names":["mitstack-node-report"],"bound_service_account_namespaces":["mitstack-node"],` +
-			`"token_policies":["` + openbaoinit.KnownValueRole + `"],"token_ttl":"1m","token_type":"batch"}`,
+		"POST /v1/auth/kubernetes/role/" + openbaoinit.KnownValueRole + ` {"bound_service_account_names":["mitstack-node-report"],"bound_service_account_namespaces":["mitstack-node"],"token_policies":["` + openbaoinit.KnownValueRole + `"],"token_ttl":"1m","token_type":"batch"}`,
 	}, setUp, "the init wrote every declared policy, then every declared role, with the root token at first init")
 }
 

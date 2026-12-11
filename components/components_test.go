@@ -320,7 +320,7 @@ func assertSpread(t *testing.T, controllers []zoneSpread, built, spread componen
 				"preference": map[string]any{"matchExpressions": []any{map[string]any{"key": "topology.kubernetes.io/zone", "operator": "Exists"}}}}}
 		}
 		assert.Equal(t, nodeRule, testutil.Field(t, pod, "affinity", "nodeAffinity"),
-			"the node rule of %s, which keeps it off burst members and off a node the labeller has not given a zone yet, and Cilium's operator off no node", c.deployment)
+			"the node rule of %s, which keeps it off burst members and off a node with no zone yet, which Cilium's operator alone may still take", c.deployment)
 		if c.evenly {
 			assert.Equal(t, []any{map[string]any{"maxSkew": 1, "topologyKey": "topology.kubernetes.io/zone", "whenUnsatisfiable": "DoNotSchedule",
 				"nodeTaintsPolicy": "Honor", "labelSelector": selector, "matchLabelKeys": []any{"pod-template-hash"}}}, pod["topologySpreadConstraints"],

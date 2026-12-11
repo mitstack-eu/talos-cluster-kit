@@ -6633,10 +6633,10 @@ image, after the steps it shares with the init Job in `openbao-lib.sh`:
 4. It deletes each retired role, then each retired policy. A policy or role
    the file neither declares nor retires stays as it is, since a person may
    have written it.
-5. It writes the known value that the node report reads, only while OpenBao
-   holds none, as [How a drill reads what a cluster still serves](#how-a-drill-reads-what-a-cluster-still-serves)
+5. It keeps Harbor's login and engine, as [How a listed repository pushes to Harbor](#how-a-listed-repository-pushes-to-harbor)
    describes.
-6. It keeps Harbor's login and engine, as [How a listed repository pushes to Harbor](#how-a-listed-repository-pushes-to-harbor)
+6. It writes the known value that the node report reads, only while OpenBao
+   holds none, as [How a drill reads what a cluster still serves](#how-a-drill-reads-what-a-cluster-still-serves)
    describes.
 7. It deletes the secrets of each app removed from the cluster, as
    [How a removed app's secrets leave OpenBao](#how-a-removed-apps-secrets-leave-openbao)

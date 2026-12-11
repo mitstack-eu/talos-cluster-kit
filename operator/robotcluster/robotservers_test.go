@@ -44,6 +44,28 @@ func TestRobotServerList_RefusesAServerItDoesNotNameInEveryVerbWithNoRobotCall(t
 	assert.Empty(t, e.Robot.Requests(), "the Robot calls made for a server the list does not name")
 }
 
+func TestRobotServerList_AnUpdateThatReleasesAServerItNoLongerNamesIsRefusedNamingWhatToEnterWithNoRobotCall(t *testing.T) {
+	t.Parallel()
+	e := addingServer(t)
+	failRead(t, e)
+	e.Params[robotcluster.ParamRobotServer] = ""
+	requests := len(e.Robot.Requests())
+	e.RobotServers = "2345679"
+
+	unlisted := sendUpdate(e, "job_unlisted")
+	reading := robotReading(t, e, robotcluster.ResourceDedicatedServer)
+	e.RobotServers, e.NoRobotLogin = "", true
+	noLogin := sendUpdate(e, "job_no_login")
+
+	detail := refusedAs(t, unlisted, "robot-server-not-listed").Detail
+	assert.Contains(t, detail, fmt.Sprint(dedicatedServer), "the number to enter")
+	assert.Contains(t, detail, "robot_servers", "where to enter it")
+	assert.Equal(t, contract.Unknown, reading.State, "the dedicated server: %s", reading.StatusDetail)
+	assert.Contains(t, refusedAs(t, noLogin, "missing-robot-access").Detail, fmt.Sprint(dedicatedServer), "the server the login is for")
+	assert.Equal(t, robotcluster.WorkerFailed, workerLabels(e)[robotcluster.KeyWorkerInstall], "the record of the install")
+	assert.Len(t, e.Robot.Requests(), requests, "the requests Robot received")
+}
+
 func TestPlanReplacements_RefusesADedicatedServerItsLoginMayNotBeUsedForWithNoRobotCall(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -94,5 +116,6 @@ func TestRobotServerListRequired_RefusesALoginWithNoServerListWithNoRobotCall(t 
 	refused := refusedAs(t, e.Cluster.Ensure(context.Background(), e.Desired()), "missing-robot-server-list")
 
 	assert.Contains(t, refused.Detail, "robot_servers", "the refusal names the connection field")
+	assert.Contains(t, refused.Detail, fmt.Sprint(listedServer), "the refusal names the number to enter")
 	assert.Empty(t, e.Robot.Requests(), "the Robot calls made with no server list")
 }

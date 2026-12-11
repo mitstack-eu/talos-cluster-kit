@@ -138,9 +138,15 @@ func scratchRequest(in inputs, recipient []byte, own map[string]string) contract
 		d.Bindings = map[string]map[string]string{harborRequirement: {
 			"bucket": in.label.harborBucket(), "bucketRegion": scalewayRegion, "bucketEndpoint": scalewayEndpoint}}
 	}
+	workers := 1
+	if in.runnerImage != "" {
+		// The first worker's free room, beside the cluster's own services, is smaller than one job pod.
+		workers = 2
+	}
+	d.Params["cloudPoolMin"], d.Params["cloudPoolMax"] = strconv.Itoa(workers), strconv.Itoa(workers)
 	if in.autoscaler {
 		// A pool whose maximum equals its minimum gives the autoscaler no server to order for a waiting pod.
-		d.Params["cloudPoolMax"] = "2"
+		d.Params["cloudPoolMax"] = strconv.Itoa(workers + 1)
 	}
 	return d
 }

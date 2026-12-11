@@ -1467,21 +1467,15 @@ not tolerate the cordon would leave the node cordoned for good:
    nowhere to run.
 5. No report would arrive, so no rollout Job would come to uncordon the node.
 
-Two Deployments also run on control-plane nodes and do not tolerate the
-cordon:
-
-- The report's watcher, which on a cluster with runners reports each runner
-  pod that no node can take, as
-  [How the watcher reports a pod no node can take](#how-the-watcher-reports-a-pod-no-node-can-take)
-  describes.
-- `mitstack-telemetry-cluster`, the Collector's cluster copy, which
-  [What the Collector reads](#what-the-collector-reads) describes.
+One Deployment also runs on a control-plane node and does not tolerate the
+cordon: `mitstack-telemetry-cluster`, the Collector's cluster copy, which
+[What the Collector reads](#what-the-collector-reads) describes.
 
 A Job's pod finishes and leaves the node, but a Deployment's pod keeps
-running. If one of these tolerated the cordon, the scheduler could place it
+running. If this one tolerated the cordon, the scheduler could place it
 straight back on the node a drain had just emptied, which Talos then reboots.
-Without the toleration, a drain moves them to another control-plane node. On a
-sole control-plane node they wait Pending until the uncordon.
+Without the toleration, a drain moves it to another control-plane node. On a
+sole control-plane node it waits Pending until the uncordon.
 
 On a cluster with several control-plane nodes, a Job's pod may land on a node
 a drain has just emptied, and the reboot stops it. A CronJob's next run
@@ -3118,11 +3112,8 @@ plane, signed that certificate.
 The node report is a CronJob in `mitstack-node`. Each run reads the cluster
 through the API server and the Talos API and posts one body to the platform.
 The platform judges that body on nine named checks, and the result is the
-cluster's verdict. On a plane with runner inputs, a watcher also posts a
-report within seconds of a runner pod that no node can take, as
-[the section on the watcher](#how-the-watcher-reports-a-pod-no-node-can-take)
-describes. This section is for you if you read a report's body or change
-`report/scripts/report.sh`.
+cluster's verdict. This section is for you if you read a report's body or
+change `report/scripts/report.sh`.
 
 ### The members of a report
 
@@ -3133,7 +3124,7 @@ describes. This section is for you if you read a report's body or change
 | `systemVolumes` | How each node's `STATE` and `EPHEMERAL` volumes are encrypted | `talosctl get volumestatus` |
 | `argocd` | Each Application's health, sync, `revision`, the `operation` of its last sync and its applied objects, each object with Argo CD's health of it, as [the section on the revision](#how-the-report-names-the-revision-each-application-was-compared-against) and [the section on object health](#how-the-report-shows-each-objects-health-and-each-containers-state) describe, under `routes` the answer each of 17 routes gives a caller with no session, and the `argocd` namespace's Services and Ingresses. The settings route's entry also says [whether any account can sign in with a password](#how-the-report-shows-whether-a-password-signs-in-to-argo-cd) | The Applications, `ARGOCD_URL` and the Ingress read |
 | `kubernetes.argocdPods` | Each pod in `argocd` with its containers' images | The pod read |
-| `pods` | Every pod's namespace, name, node or `null`, phase, `ownerKind`, the kind of its controller or `null`, `unschedulable`, whether the scheduler found no node to take it, `startedAt`, its `status.startTime` or `null`, `meshRedirection`, its `ambient.istio.io/redirection` annotation, which Istio's node agent `istio-cni` sets once it sends the pod's traffic through the mesh, or `null`, and `containers`, each init and app container with its state and reason. Each container of a pod of the DaemonSets `traefik/traefik`, `istio-system/istio-cni-node` and `istio-system/ztunnel` also gives its `restartCount` and `startedAt`, the time its newest run started, from `state.running.startedAt` or `state.terminated.startedAt`, or `null` while it waits. Compared with the same fields of the Traefik pod on the same node, these tell whether that node's mesh agents, `istio-cni` and `ztunnel`, started before its Traefik. An unschedulable pod also gives its `placement`: its `nodeSelector` and the `nodeSelectorTerms` of its required node affinity, each `null` when it sets none. It gives its `requests` too: each init container with its `restartPolicy` or `null`, and each app container, each with the `cpu` and `memory` its `resources.requests` name. It gives `waitingSince` as well, the time the scheduler first found no node for it, which is the `lastTransitionTime` of its `PodScheduled` condition, left out when that condition names none. The newest failed pod of each Job the kit renders also gives each container that exited non-zero its `message`, as [the section on a failed kit Job](#how-the-report-carries-the-reason-a-kit-job-failed) describes. Each container of a runner pod that exited non-zero, now or in its previous run, gives its `lastFailure`, as [the section on a runner pod](#how-the-report-carries-why-a-runner-pods-container-failed) describes | `kubectl get pods -A`, and the Jobs of the workload read |
+| `pods` | Every pod's namespace, name, node or `null`, phase, `ownerKind`, the kind of its controller or `null`, `unschedulable`, whether the scheduler found no node to take it, `startedAt`, its `status.startTime` or `null`, `meshRedirection`, its `ambient.istio.io/redirection` annotation, which Istio's node agent `istio-cni` sets once it sends the pod's traffic through the mesh, or `null`, and `containers`, each init and app container with its state and reason. Each container of a pod of the DaemonSets `traefik/traefik`, `istio-system/istio-cni-node` and `istio-system/ztunnel` also gives its `restartCount` and `startedAt`, the time its newest run started, from `state.running.startedAt` or `state.terminated.startedAt`, or `null` while it waits. Compared with the same fields of the Traefik pod on the same node, these tell whether that node's mesh agents, `istio-cni` and `ztunnel`, started before its Traefik. An unschedulable pod also gives its `placement`: its `nodeSelector` and the `nodeSelectorTerms` of its required node affinity, each `null` when it sets none. It gives its `requests` too: each init container with its `restartPolicy` or `null`, and each app container, each with the `cpu` and `memory` its `resources.requests` name. The newest failed pod of each Job the kit renders also gives each container that exited non-zero its `message`, as [the section on a failed kit Job](#how-the-report-carries-the-reason-a-kit-job-failed) describes. Each container of a runner pod that exited non-zero, now or in its previous run, gives its `lastFailure`, as [the section on a runner pod](#how-the-report-carries-why-a-runner-pods-container-failed) describes | `kubectl get pods -A`, and the Jobs of the workload read |
 | `ingressAnswers` | One entry for each pair of a node that runs a pod of the DaemonSet `traefik/traefik` and a host the Ingresses name, sorted by node and then host. Each entry has its `node`, the node's `InternalIP` as `address`, the `host`, and the node's Traefik pod as `pod`, its `name` and `address`. A running pod is chosen before any other on the same node. `nodePort` is the answer to `https://<host>:30081/` at the node's address, 30081 being the NodePort the ingress load balancer sends HTTPS to. `podAddress` is the answer to `https://<host>:<port>/` at the pod's address, where the port is the one the pod's container names `websecure`, Traefik's HTTPS port. Each call starts with the PROXY header, the line naming the original caller that the load balancer sends before the TLS handshake, and ends within 5 seconds. Since each call goes to one address, each answer comes from the one Traefik at that address. Each answer holds either `status`, the HTTP status, or `error`, curl's `exitStatus` and its `message` cut to 256 characters. When the report makes no call, `error` has `exitStatus` `null` and a `message` naming why: the node has no InternalIP, the pod has no address, the pod names no `websecure` port, or the report ran out of time for the calls. A host that is not a plain DNS name, such as a wildcard, gets no entry. The member is `null` when the pods or Ingresses could not be read, which the `pods` and `ingresses` members then show. It is also `null` when the report could not write down the answer of some call, which a line of the report pod's log names | `kubectl get pods -A`, `kubectl get ingresses -A`, `kubectl get nodes`, and one curl call for each answer |
 | `nodeMesh` | One entry for each node, with the pods its mesh proxy holds, each running pod it does not hold, and the log lines of each mesh container on the node, as [the section on the mesh's pods](#how-the-report-shows-which-pods-each-nodes-mesh-holds) sets out. The member is `null` when the pods could not be read, or when the report could not write down a log read, which a line of the report pod's log names | `kubectl get pods -A`, and `kubectl get --raw` of each container's log in `istio-system`, which the Role `mitstack-node-report-mesh-logs` allows with `get` on `pods/log` alone |
 | `images` | Each image reference a pod or the pod template of a Deployment, StatefulSet, DaemonSet, Job or CronJob names, once, as `image` with the `digest` it names or that a pod's status reports it runs by, and otherwise `null`. A failed read leaves `{exitStatus, stderr}` with `read` naming `pods` or `workloads`, in place of a partial list | The pod read and `kubectl get deployments,statefulsets,daemonsets,jobs,cronjobs -A` |
@@ -3155,7 +3146,6 @@ describes. This section is for you if you read a report's body or change
 | `admission` | Each fixture in the `admission-fixtures` ConfigMap of `mitstack-admission-probe` whose key names a rule, with the `rule`, the `fixture` up to 4 KiB, the dry run's `exitStatus` and the API server's `message` up to 2 KiB | `kubectl create --dry-run=server` in the probe namespace, [described below](#how-the-report-tries-each-admission-rule) |
 | `securityScans` | The scan CronJob's last start and success as `runner`, with that CronJob's newest Job as `runner.job` (its counts and conditions) and the newest 20 events of that Job and its pods as `runner.events`, so a scan that never succeeds names its cause, the scan's outcome as `lastRun`, and the summaries it kept as `kubeBench` and `kubescape`. A summary that is not one JSON object within 16 KiB reads `unreadable` | The `mitstack-security-scans` ConfigMap and the `mitstack-security-scan` CronJob in `kube-system`, [described below](#how-the-security-scan-runs) |
 | `runners` | Only on a plane with runner inputs: what the runner sweep did, which removes each dead runner, one GitHub still lists offline after ARC has let it go. `scaleSet` names the scale set, the runners ARC registers for the cluster, `listed` counts the runner group's runners that carry ARC's name for it, `removed` names each runner GitHub removed or answered 404 for, `unremoved` holds each refusal with GitHub's status and message, `busy` names each dead runner GitHub still reads busy, which the sweep leaves for a later run, `deferred` counts the runners left for a later run, and `unlisted` counts the runners past the third page. A run whose sweep could not tell which runners to remove, or stopped before it finished, carries `unread` in place of the counts, and a run with no leased token yet carries `skipped`, each naming why. [The runner doc's field list](docs/runner-services.md#how-a-dead-runner-is-removed) gives each in full, and [its terms](docs/runner-services.md#the-terms-this-page-uses) gloss the runner group and the lease | GitHub's list of runner groups and of the group's runners, with the leased token, and `kubectl get pods,ephemeralrunners.actions.github.com -n mitstack-runners` |
-| `watcher` | Only on a plane with runner inputs, once the workload read succeeded: `ready`, whether the watcher's Deployment has a ready pod, false while that Deployment is missing, as [the section on the watcher](#how-the-watcher-reports-a-pod-no-node-can-take) describes | The Deployment `mitstack-node-report-watch` in `mitstack-node`, from the workload read |
 | `sealingCertificate` and `sealingCertificateUnread` | Only on a plane with the autoscaler on: the Sealed Secrets controller's public certificate, to which the block seals the Hetzner token, or, when the read gave none, why: the read's exit status with the end of kubectl's error output, or that kubectl's answer was not one PEM certificate. The answer itself is never copied | `kubectl get --raw` through the API server's proxy to `http:sealed-secrets-controller:http`, as [How the token reaches the cluster](#how-the-token-reaches-the-cluster) explains |
 | `checks` | Contract `node-report/v1` and the nine checks the report declares | Fixed text in `report.sh` |
 
@@ -3171,39 +3161,6 @@ in `bytes`. Argo CD answers two of the routes for such a caller, userinfo and
 settings, and the report keeps one boolean of each:
 [the section on the local login](#how-the-report-shows-whether-a-password-signs-in-to-argo-cd)
 describes both.
-
-### How the watcher reports a pod no node can take
-
-On a plane with runner inputs, the Deployment `mitstack-node-report-watch` in
-`mitstack-node` runs the report's own pod with the argument `watch`. It exists
-so that a CI job's pod no node can take reaches the Cloud pool's decision
-within seconds, rather than at the next run of the five-minute CronJob.
-
-The watcher watches the pods in `mitstack-runners`. Once a pod reads its
-`PodScheduled` condition false with reason `Unschedulable`, the watcher waits
-for a quiet second, one in which no further such pod arrives, and then posts
-one report. It waits no longer than ten seconds after the first pod, so a
-steady stream of pods still gets reported. The watcher reports each wait once,
-so a pod read again while it still waits starts no second report, and a pod
-that is scheduled, finished or deleted starts none. The watcher's pod sets
-`REPORT_GATHER_QUIET_SECONDS` and `REPORT_GATHER_MOST_SECONDS` from
-`report.GatherQuiet` and `report.GatherMost`, the two spans the pool's
-decision holds for too.
-
-A report the watcher posts is a whole report, read the way the CronJob reads
-it, with the runner sweep included. When the API server ends the pod watch,
-as it does every 30 to 60 minutes by default, the watcher opens it again and reports only
-the waits it has not reported. A pod watch or a report that fails makes the
-watcher exit with its status, once it has posted any pod it gathered. The
-Deployment then starts it again, and the new watcher reports each pod that
-still waits.
-
-On a plane with runner inputs, each report carries the `watcher` member, which
-says whether the watcher's Deployment has a ready pod, and reads a missing
-Deployment as one with none. While it has none, the robot cluster module
-shows `robotcluster.CauseWatcherStopped` in the cluster resource's health. The
-scheduled report then grows the pool at once, so a waiting pod waits up to
-five minutes for it.
 
 ### How two reports show whether a node rebooted
 
@@ -7515,16 +7472,7 @@ decision answers a `Decision`:
    creation, the pool holds its size, so a burst creates no second wave while
    the first joins. It also holds while `PlanCloud` removes a member for a
    lowered maximum or a dropped type or location, which
-   `pools.RemovalUnderWay` reads. It holds as well while pods still arrive
-   and the newest report reads the watcher with a ready pod, since that
-   watcher is sure to send the report that ends the hold. Pods still arrive
-   while the newest pod a burst member meets began waiting less than
-   `report.GatherQuiet`, one second, before the report was made, and the
-   oldest less than `report.GatherMost`, ten seconds. The watcher waits for
-   the same two spans, so pods that arrive together lead to one decision,
-   which its report a quiet second later takes. A report that reads no ready
-   watcher, or does not say when a pod began waiting, as one from an older
-   kit release sends, grows the pool at once.
+   `pools.RemovalUnderWay` reads.
 3. Each pod the newest report reads `unschedulable`, and whose placement a
    burst member meets, adds one member to the pool. The pool grows to whichever
    is larger, its members plus one for each such pod, or its burst members

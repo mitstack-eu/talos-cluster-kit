@@ -228,7 +228,7 @@ type zoneSpread struct {
 
 var (
 	oneAtATime = map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": 0, "maxUnavailable": 1}}
-	// The plugin keeps its chart's Recreate strategy, which its installation guide keeps so no two versions serve at once.
+	// The plugin keeps its manifest's Recreate strategy, since the operator does not support its rolling update.
 	recreate = map[string]any{"type": "Recreate"}
 	// Kyverno's chart replaces at most 40% of the copies at once, which of three is one.
 	kyvernoChart = map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": 1, "maxUnavailable": "40%"}}

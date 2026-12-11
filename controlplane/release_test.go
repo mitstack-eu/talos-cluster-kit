@@ -1,6 +1,6 @@
 package controlplane_test
 
-// The release a running cluster takes through its repository is the set its build applied, but what holds its keys, the database operators' zone spread and istiod's copies.
+// The release a running cluster takes through its repository is the set its build applied, but for what holds its keys, its controllers' spread over the zones and istiod's copies.
 
 import (
 	"context"

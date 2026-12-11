@@ -55,6 +55,14 @@ const (
 	SetupServiceAccount = "mitstack-openbao-setup"
 )
 
+// The secret the setup Job writes once so the node report can tell that each OpenBao member serves a secret, public in
+// its text and read through KnownValueRole.
+const (
+	KnownValueRole = "known-value-reader"
+	KnownValuePath = "probe/known"
+	KnownValue     = "openbao serves this value"
+)
+
 // The root token an owner seals once into the cluster repository, which the setup Job replaces with one only the
 // recipient key opens, and the Secret Sealed Secrets opens it into.
 const (

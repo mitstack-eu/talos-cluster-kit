@@ -1,0 +1,142 @@
+# What cert-manager and External Secrets keep renewing here tells the node report that each works. An operator who adds
+# a sealed file to this namespace learns from the same report whether Sealed Secrets opened it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Namespace }}
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+# A failing probe shows in the report, so Argo CD leaves it out of the release's health and the cluster still settles.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: self-signed
+  namespace: {{ .Namespace }}
+  annotations:
+    argocd.argoproj.io/ignore-healthcheck: "true"
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: test-certificate
+  namespace: {{ .Namespace }}
+  annotations:
+    argocd.argoproj.io/ignore-healthcheck: "true"
+spec:
+  secretName: test-certificate
+  dnsNames: [test-certificate.invalid]
+  # cert-manager accepts no certificate shorter than an hour, so renewing at a quarter keeps the wait short.
+  duration: 1h
+  renewBefore: 45m
+  revisionHistoryLimit: 1
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    kind: Issuer
+    name: self-signed
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: certificate-reader
+  namespace: {{ .Namespace }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: certificate-reader
+  namespace: {{ .Namespace }}
+rules:
+- apiGroups: [""]
+  resources: [secrets]
+  resourceNames: [test-certificate]
+  verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: certificate-reader
+  namespace: {{ .Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: certificate-reader
+subjects:
+- kind: ServiceAccount
+  name: certificate-reader
+  namespace: {{ .Namespace }}
+---
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: certificate-copy
+  namespace: {{ .Namespace }}
+  annotations:
+    argocd.argoproj.io/ignore-healthcheck: "true"
+spec:
+  provider:
+    kubernetes:
+      remoteNamespace: {{ .Namespace }}
+      server:
+        caProvider:
+          type: ConfigMap
+          name: kube-root-ca.crt
+          key: ca.crt
+      auth:
+        serviceAccount:
+          name: certificate-reader
+---
+# Only the certificate's public half is copied, so the probe handles no secret value.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: certificate-copy
+  namespace: {{ .Namespace }}
+  annotations:
+    argocd.argoproj.io/ignore-healthcheck: "true"
+spec:
+  refreshInterval: 5m
+  secretStoreRef:
+    kind: SecretStore
+    name: certificate-copy
+  target:
+    name: certificate-copy
+  data:
+  - secretKey: tls.crt
+    remoteRef:
+      key: test-certificate
+      property: tls.crt
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mitstack-node-report
+  namespace: {{ .Namespace }}
+rules:
+- apiGroups: [cert-manager.io]
+  resources: [certificates]
+  verbs: [list]
+- apiGroups: [bitnami.com]
+  resources: [sealedsecrets]
+  verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mitstack-node-report
+  namespace: {{ .Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mitstack-node-report
+subjects:
+- kind: ServiceAccount
+  name: mitstack-node-report
+  namespace: mitstack-node

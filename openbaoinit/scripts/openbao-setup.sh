@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Keeps a hosting cluster's OpenBao at the declared policies and roles, logged in through its own role, and once
 # adopts a root token its owner sealed into the cluster repository: it writes that role with it, commits a fresh root
-# token in its place, then revokes it. Last it deletes the secrets of each app removed from the cluster.
+# token in its place, then revokes it. It writes the known value the node report reads when OpenBao holds none, and last
+# it deletes the secrets of each app removed from the cluster.
 # Usage: openbao-setup.sh after openbao-lib.sh, with the variables main names set as the CronJob mitstack-openbao-setup sets them.
 # It exists so a kit release changes OpenBao's policies and roles on a running cluster, as ADR 0135 records, and so a
 # removed app leaves no secret behind, which no app's own policy may delete.
@@ -223,6 +224,16 @@ log_in() {
     fail "OpenBao's answer to the login holds no token, so this Job wrote nothing"
 }
 
+# keep_known_value has OpenBao refuse the write once a version exists, so no run replaces the value.
+keep_known_value() {
+  local refused=0
+  bao GET "kv/metadata/$MITSTACK_KNOWN_VALUE_PATH" > /dev/null || refused=$?
+  [ "$refused" -ne 0 ] || return 0
+  [ "$refused" -eq "$MISSING" ] || return "$refused"
+  bao POST "kv/data/$MITSTACK_KNOWN_VALUE_PATH" \
+    "$(jq -cn --arg value "$MITSTACK_KNOWN_VALUE" '{data: {value: $value}, options: {cas: 0}}')" > /dev/null
+}
+
 # policy_named builds the request of a policy granting capabilities on path, in the form write_declared writes.
 policy_named() {
   local entry
@@ -438,7 +449,7 @@ main() {
   for name in MITSTACK_OPENBAO_ADDR MITSTACK_OPENBAO_CA MITSTACK_OPENBAO_JWT_FILE MITSTACK_OPENBAO_SETUP_ROLE \
     MITSTACK_REPOSITORY_URL MITSTACK_RECIPIENT_FILE MITSTACK_KNOWN_HOSTS_FILE MITSTACK_DEPLOY_KEY_FILE \
     MITSTACK_ROOT_TOKEN_PATH MITSTACK_ROOT_TOKEN_FILE MITSTACK_CERTIFICATE_PATH MITSTACK_SEALED_TO_ANNOTATION GNUPGHOME \
-    MITSTACK_HARBOR_PUSHERS MITSTACK_HARBOR_ISSUER MITSTACK_HARBOR_ENGINE MITSTACK_HARBOR_ENGINE_SHA256 \
+    MITSTACK_KNOWN_VALUE_PATH MITSTACK_KNOWN_VALUE MITSTACK_HARBOR_PUSHERS MITSTACK_HARBOR_ISSUER MITSTACK_HARBOR_ENGINE MITSTACK_HARBOR_ENGINE_SHA256 \
     MITSTACK_HARBOR_ENGINE_VERSION MITSTACK_HARBOR_ENGINE_ACCOUNT MITSTACK_HARBOR_ENGINE_ROLE MITSTACK_HARBOR_NAMESPACE; do
     [ -n "${!name:-}" ] || fail "$name is not set"
   done
@@ -461,6 +472,7 @@ main() {
   write_declared "$accessor"
   delete_retired
   say "wrote every declared policy and role, and deleted every retired one"
+  step "keeping the known value the node report reads" keep_known_value
   keep_harbor_logins "$auths"
   drop_removed_apps
 }

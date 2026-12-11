@@ -6,6 +6,29 @@ metadata:
   namespace: {{ .Namespace }}
 automountServiceAccountToken: false
 ---
+# The names of the namespaces tell the Job which apps run, whose secrets it keeps.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Name }}
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Name }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ .ServiceAccount }}
+    namespace: {{ .Namespace }}
+---
 # OpenBao takes the setup Job's calls on its API port and the mesh's port, beside the flows the hosting set allows it.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
@@ -50,6 +73,7 @@ spec:
             k8s:app.kubernetes.io/name: openbao
       toPorts:
         - ports: [{port: "8200", protocol: TCP}, {port: "15008", protocol: TCP}]
+    - toEntities: [kube-apiserver]
     - toFQDNs:
         - matchName: ssh.github.com
       toPorts:
@@ -186,6 +210,9 @@ spec:
                 - name: openbao-token
                   mountPath: /var/run/secrets/openbao
                   readOnly: true
+                - name: kubernetes-token
+                  mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+                  readOnly: true
           volumes:
             - name: tmp
               emptyDir:
@@ -213,3 +240,19 @@ spec:
                   - serviceAccountToken:
                       path: token
                       expirationSeconds: 600
+            - name: kubernetes-token
+              projected:
+                sources:
+                  - serviceAccountToken:
+                      path: token
+                      expirationSeconds: 3600
+                  - configMap:
+                      name: kube-root-ca.crt
+                      items:
+                        - key: ca.crt
+                          path: ca.crt
+                  - downwardAPI:
+                      items:
+                        - path: namespace
+                          fieldRef:
+                            fieldPath: metadata.namespace

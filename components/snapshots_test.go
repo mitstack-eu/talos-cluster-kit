@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	snapshotSubscription = "sub_0466391a571e"
+	snapshotSubscription = "sub_000000000000"
 	snapshotBucket       = "mitstack-backups"
 	snapshotRegion       = "fr-par"
 	snapshotEndpoint     = "https://s3.fr-par.scw.cloud"

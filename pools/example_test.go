@@ -8,7 +8,7 @@ import (
 
 func ExampleParse() {
 	p, err := pools.Parse(map[string]string{
-		"dedicatedPool":        `[{"serverNumber": "3041839", "robotAccount": "inst_robot_main"}]`,
+		"dedicatedPool":        `[{"serverNumber": "1234567", "robotAccount": "inst_robot_main"}]`,
 		"cloudPoolServerTypes": "cpx32, cx43",
 		"cloudPoolLocations":   "fsn1, nbg1",
 		"cloudPoolMin":         "2",

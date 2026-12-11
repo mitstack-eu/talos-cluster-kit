@@ -17,7 +17,7 @@ const robotAccount = "inst_robot_main"
 // params is a valid pair of pools, changed by edit.
 func params(edit map[string]string) map[string]string {
 	p := map[string]string{
-		"dedicatedPool":        `[{"serverNumber":"3041839","robotAccount":"` + robotAccount + `"}]`,
+		"dedicatedPool":        `[{"serverNumber":"1234567","robotAccount":"` + robotAccount + `"}]`,
 		"cloudPoolServerTypes": "cpx32, cx43",
 		"cloudPoolLocations":   "fsn1, nbg1",
 		"cloudPoolMin":         "2",
@@ -32,7 +32,7 @@ func TestParse_ReadsBothPoolsAsTheCataloguePassesThem(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, pools.Pools{
-		Dedicated: []pools.Dedicated{{ServerNumber: 3041839, RobotAccount: robotAccount}},
+		Dedicated: []pools.Dedicated{{ServerNumber: 1234567, RobotAccount: robotAccount}},
 		Cloud:     pools.CloudPool{ServerTypes: []string{"cpx32", "cx43"}, Locations: []string{"fsn1", "nbg1"}, Min: 2, Max: 2},
 	}, got)
 }
@@ -87,10 +87,10 @@ func TestParse_RefusesEachInvalidPoolNamingTheInput(t *testing.T) {
 		{"an idle window of no minutes", map[string]string{"cloudPoolMin": "0", "cloudPoolMax": "3", "cloudPoolIdleMinutes": "0"}, `cloudPoolIdleMinutes: "0"`},
 		{"an idle window past the reports the platform keeps", map[string]string{"cloudPoolMin": "0", "cloudPoolMax": "3", "cloudPoolIdleMinutes": "121"}, `cloudPoolIdleMinutes: "121"`},
 		{"an idle window that is no number", map[string]string{"cloudPoolMin": "0", "cloudPoolMax": "3", "cloudPoolIdleMinutes": "ten"}, `cloudPoolIdleMinutes: "ten"`},
-		{"a dedicated pool that is no list", map[string]string{"dedicatedPool": `{"serverNumber":"3041839"}`}, "dedicatedPool: "},
+		{"a dedicated pool that is no list", map[string]string{"dedicatedPool": `{"serverNumber":"1234567"}`}, "dedicatedPool: "},
 		{"a dedicated entry with no server number", map[string]string{"dedicatedPool": `[{"robotAccount":"inst_robot_main"}]`}, "dedicatedPool entry 1: serverNumber is required"},
 		{"a dedicated entry with a server number of zero", map[string]string{"dedicatedPool": `[{"serverNumber":"0","robotAccount":"inst_robot_main"}]`}, `dedicatedPool entry 1: serverNumber "0"`},
-		{"a dedicated entry with no Robot account", map[string]string{"dedicatedPool": `[{"serverNumber":"3041839"}]`}, "dedicatedPool entry 1: robotAccount is required"},
+		{"a dedicated entry with no Robot account", map[string]string{"dedicatedPool": `[{"serverNumber":"1234567"}]`}, "dedicatedPool entry 1: robotAccount is required"},
 		{"a server listed twice", map[string]string{"dedicatedPool": `[{"serverNumber":"7","robotAccount":"a"},{"serverNumber":"7","robotAccount":"b"}]`}, "dedicatedPool entry 2: server 7 is listed twice"},
 	}
 	for _, tc := range cases {

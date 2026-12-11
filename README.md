@@ -4357,7 +4357,7 @@ times.
 | `mitstack-openbao-snapshot` | Logs in to OpenBao with its own service account through the `cluster-snapshot` role and reads a raft snapshot, the copy of OpenBao's storage. Only a cluster that runs OpenBao renders it | `openbao/<subscription>/` |
 
 Each Job writes its snapshot as `<prefix><time>.snapshot`, such as
-`etcd/sub_0466391a571e/20261201T150500Z.snapshot`, signed with the bucket's
+`etcd/sub_000000000000/20261201T150500Z.snapshot`, signed with the bucket's
 key. Once the write succeeds, it deletes its own snapshots older than 90 days
 and leaves every other object alone. The kit does not check the bucket's
 versioning. A `scaleway.backup-bucket` turns it on, so a deleted snapshot stays
@@ -4371,7 +4371,7 @@ commits as `openbao-seal-key.asc`.
 
 A write the bucket refuses fails the Job. The last line of its log names the
 bucket's status and error code, such as
-`the bucket answered 403 to PUT etcd/sub_0466391a571e/20261201T150500Z.snapshot: AccessDenied`,
+`the bucket answered 403 to PUT etcd/sub_000000000000/20261201T150500Z.snapshot: AccessDenied`,
 and the node report carries that line as the CronJob's newest failure.
 
 OpenBao's init Job writes the `cluster-snapshot` policy and role when it first
@@ -7181,7 +7181,7 @@ four hours of node reports, and the window must fit inside them.
 
 ```go
 p, err := pools.Parse(map[string]string{
-	"dedicatedPool":        `[{"serverNumber": "3041839", "robotAccount": "inst_robot_main"}]`,
+	"dedicatedPool":        `[{"serverNumber": "1234567", "robotAccount": "inst_robot_main"}]`,
 	"cloudPoolServerTypes": "cpx32, cx43",
 	"cloudPoolLocations":   "fsn1, nbg1",
 	"cloudPoolMin":         "2",

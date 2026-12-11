@@ -28,7 +28,7 @@ import (
 )
 
 const (
-	setupSubscription = "sub_0466391a571e"
+	setupSubscription = "sub_000000000000"
 	recoveryHeading   = "OpenBao recovery key:"
 )
 

@@ -166,6 +166,21 @@ func TestJudgeJobPod_QuotesWhyAPlacedContainerWaits(t *testing.T) {
 	assert.ErrorContains(t, err, "init-dind-externals never ended: ErrImagePull: pull refused", "the pod's verdict")
 }
 
+func TestPodEventLines_QuotesEachEventOfThePodInTheOrderItHappened(t *testing.T) {
+	var events podEvents
+	require.NoError(t, json.Unmarshal([]byte(`{"items":[
+		{"lastTimestamp":"2026-12-11T18:55:04Z","type":"Warning","reason":"FailedScheduling","message":"0/4 nodes are available","count":2},
+		{"lastTimestamp":"2026-12-11T18:53:42Z","type":"Normal","reason":"Scheduled","message":"assigned to worker-1"}]}`), &events), "the events")
+
+	assert.Equal(t, []string{"event 2026-12-11T18:53:42Z Normal Scheduled: assigned to worker-1",
+		"event 2026-12-11T18:55:04Z Warning FailedScheduling (2 times): 0/4 nodes are available"}, podEventLines(events), "the pod's events")
+}
+
+func TestPodEventsPath_SelectsTheEventsOfOnePod(t *testing.T) {
+	assert.Equal(t, "/api/v1/namespaces/mitstack-runners/events?fieldSelector=involvedObject.name%3Dcheck-x",
+		podEventsPath("check-x"), "the pod's events")
+}
+
 func TestJudgeJobPod_NamesEachContainerThatDidNotEndWell(t *testing.T) {
 	for name, c := range map[string]struct{ old, new, want string }{
 		"a failed copy":                    {`"init-dind-externals","state":{"terminated":{"exitCode":0`, `"init-dind-externals","state":{"terminated":{"exitCode":1`, "init-dind-externals exited 1"},

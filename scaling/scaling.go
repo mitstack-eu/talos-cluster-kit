@@ -1,6 +1,5 @@
-// Package scaling decides how a Cloud pool whose minimum is below its maximum follows its cluster's load, from the
-// node reports alone, so the block's operator, which alone holds the Hetzner token, changes the pool and nothing in the
-// cluster does.
+// Package scaling decides how a Cloud pool whose minimum is below its maximum follows its cluster's load on a cluster
+// whose autoscaler is off, from the node reports alone, since only the block's operator then holds the Hetzner token.
 package scaling
 
 import (

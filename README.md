@@ -2614,6 +2614,25 @@ Argo CD's built-in health check reads a Postgres switchover, failover,
 upgrade or configuration change as Degraded. The kit's `argocd-cm` reads each
 of those as Progressing, since CloudNativePG passes through them on its own.
 
+Once a CronJob has succeeded, Argo CD's built-in health check reads it as
+Degraded after a run that failed, until a later run succeeds. Argo CD fails
+every sync that carries a Degraded object. An Update that changes the
+Application holding that CronJob would then wait for the job's next good run,
+which for a daily job is a day away. The kit's `argocd-cm` therefore reads a
+CronJob as Healthy whatever its last run did, for the kit's own CronJobs and
+for an app's. A failed run shows in these places instead:
+
+- The CronJob's health message says that the last run did not succeed. The
+  node report carries it for every CronJob an Application applied.
+- The report's `scheduledJobs` names the failed run of a CronJob labelled
+  `mitstack.dev/subscription`.
+- The report's `securityScans` says how
+  [the security scan](#how-the-security-scan-runs) ended.
+- The alert `ScheduledRunFailed` reads the runs of every CronJob on the
+  cluster, once a backend holds it, as
+  [the section on the alert rules](#the-dashboards-and-alert-rules-the-kit-keeps)
+  explains.
+
 ### How a cluster checks who signed an image
 
 A digest says which image runs. It does not say who built it. A block can
@@ -3183,7 +3202,7 @@ describes. This section is for you if you read a report's body or change
 | `cloudNativePG` | Each Cluster with its phase, instance counts and `currentPrimary`, and each Database and DatabaseRole with whether it applied. A Cluster also carries `continuousArchiving` and `lastBackup`, its conditions `ContinuousArchiving` and `LastBackupSucceeded`, each as `{status, reason, message}` with the message cut to 256 characters, or `null` while the Cluster holds no such condition. A Cluster's `instanceStatus` lists each of its instance pods by `name`, with the pod's `cnpg.io/instanceRole` label as `role`, `primary`, `replica` or `null`, and whether the pod is `ready`. Both come from the pod read, so they stand even when the instance itself could not be read. Each also carries `isPrimary` and `isWalReceiverActive` as the pod's instance manager, the CloudNativePG process inside each Postgres pod, answers them on its route `/pg/status`, on the status port the pod names. A standby whose `isWalReceiverActive` is `false` has no WAL receiver running, the Postgres process that streams the primary's write-ahead log. The block postgres-db-kube runs a Postgres server for each app, and the database CA is the authority that signs that server's certificate. The hosting set, the manifests a cluster that hosts the platform adds, creates the database CA, as [the section on the two authorities](#how-the-two-authorities-reach-every-namespace) explains. The report reads that route only over TLS, and trusts the answer only when the certificate is one the database CA signed for the Cluster's read-write Service, `<cluster>-rw.<namespace>.svc`. The report checks the certificate against the `mitstack-database-ca` ConfigMap, the copy of the database CA that trust-manager, cert-manager's companion, writes in every namespace. An instance the report could not read carries `unreadable` in place of the two flags, with the reason, such as `the call timed out`, `curl exit 7` or `HTTP 500`. Three reasons come from that check: `the certificate is not one the database CA signed for <cluster>-rw.<namespace>.svc`, `the instance manager serves its status without TLS`, and, on a cluster without the hosting set, `the report holds no database CA to check the certificate with`. A Cluster whose certificate comes from CloudNativePG's own CA, rather than the database CA that postgres-db-kube asks for, therefore reads each instance `unreadable`. `instanceStatus` is `null` when the report could not read the pods through `kubectl get pods -A`, or could not keep one instance's answer. The report cuts no entry from this list: it holds every object the read returned, or the read's failure in the list's place | CloudNativePG's objects, and each instance manager's status route |
 | `cloudNativePGPlugins` | The name of each plugin CloudNativePG can find, sorted: the `cnpg.io/pluginName` label of each Service in `cnpg-system`. A cluster with no plugin carries an empty list | The read of claims, StorageClasses and Services |
 | `cloudNativePGObjectStores` | Each ObjectStore of the Barman Cloud plugin with its `namespace`, `name` and `subscription` label, and under `recoveryWindows` one entry per server that writes to it, holding `firstRecoverabilityPoint`, `lastSuccessfulBackupTime` and `lastFailedBackupTime`, each a time or `null`. A cluster without the plugin serves no ObjectStore, so the member holds that read's failure | `kubectl get objectstores.barmancloud.cnpg.io -A` |
-| `scheduledJobs` | Each CronJob a block labels `mitstack.dev/subscription`, in one list sorted by namespace and name, with its `namespace`, `name`, `subscription`, `schedule`, whether it is `suspended`, when it last started (`lastScheduleTime`) and when it last succeeded (`lastSuccessfulTime`), each a time or `null`. A CronJob whose Job failed after its last success, or has failed while it has no success yet, also carries `failedSinceSuccess`: that newest failed Job's `job` name, the time `at` it failed, its `reason` and its `message` cut to 256 bytes without splitting a character. Of two failures at one time the greater Job name is named, and a Job whose `Failed` condition is not true, or that only counts failures, names nothing. A CronJob with no such failure has no `failedSinceSuccess`, and a Job that is still running does not hide an older failure. Argo CD gives a CronJob no health, so this member is where a failed scheduled run shows; a Job runs once and is judged by Argo CD. The list holds at most 100 CronJobs: `cut` is true when more were read, and `found` counts the CronJobs read. A failed read leaves `{exitStatus, stderr}` in place of the member | The report's workload read, `kubectl get deployments,statefulsets,daemonsets,jobs,cronjobs -A` |
+| `scheduledJobs` | Each CronJob a block labels `mitstack.dev/subscription`, in one list sorted by namespace and name, with its `namespace`, `name`, `subscription`, `schedule`, whether it is `suspended`, when it last started (`lastScheduleTime`) and when it last succeeded (`lastSuccessfulTime`), each a time or `null`. A CronJob whose Job failed after its last success, or has failed while it has no success yet, also carries `failedSinceSuccess`: that newest failed Job's `job` name, the time `at` it failed, its `reason` and its `message` cut to 256 bytes without splitting a character. Of two failures at one time the greater Job name is named, and a Job whose `Failed` condition is not true, or that only counts failures, names nothing. A CronJob with no such failure has no `failedSinceSuccess`, and a Job that is still running does not hide an older failure. The kit's Argo CD reads a CronJob as Healthy whatever its last run did, so this member is what names the run that failed; a Job runs once and is judged by Argo CD. A CronJob without that label has no entry here. The list holds at most 100 CronJobs: `cut` is true when more were read, and `found` counts the CronJobs read. A failed read leaves `{exitStatus, stderr}` in place of the member | The report's workload read, `kubectl get deployments,statefulsets,daemonsets,jobs,cronjobs -A` |
 | `openbao` | Each member's `initialized`, `sealed` and `active`, and the active member's name as `leader`. `knownValue` holds the `sha256` of the known value the member serves, or an `error` naming the read that failed, as [the section on a drill](#how-a-drill-reads-what-a-cluster-still-serves) describes | `sys/seal-status` and `sys/leader` on each member in `OPENBAO_MEMBERS`, then a login and the read of one secret, all verified against `OPENBAO_CA_FILE`. On a cluster that runs no OpenBao, `OPENBAO_MEMBERS` names no member and the list is empty |
 | `serviceProbe` | Only on a cluster that runs OpenBao: the test objects whose status tells whether External Secrets, cert-manager and Sealed Secrets work, as [the section on a drill](#how-a-drill-reads-what-a-cluster-still-serves) describes | `kubectl get externalsecrets,certificates,sealedsecrets -n mitstack-service-probe`, each by its full resource name |
 | `storage` and `services` | Each claim with its storage class, phase, `requestedSize` (what it asks for) and `capacity` (what is bound, `null` while it is Pending), the default storage classes, and every Service with its type | One read of claims, StorageClasses and Services |
@@ -3393,8 +3412,10 @@ revision for `cluster-root` and none for `shop`:
 A failed deploy needs the object that failed and the reason, which an
 Application's own health cannot give. So each object an Application applied
 carries Argo CD's `health` of it. An object with any health but `Healthy` also
-carries Argo CD's `message`, cut to 256 characters. A kind Argo CD runs no
-health check for, such as a ServiceAccount, reads `"health": null`.
+carries Argo CD's `message`, cut to 256 characters. A Healthy CronJob carries
+one too while Argo CD holds one for it, such as
+`The last scheduled run did not succeed`. A kind Argo CD runs no health check
+for, such as a ServiceAccount, reads `"health": null`.
 
 Argo CD 3 keeps an object's health on its Application only while
 `controller.resource.health.persist` is `"true"` in `argocd-cmd-params-cm`.
@@ -4320,6 +4341,7 @@ into its ruler, the backend service that evaluates alert rules on a schedule.
 | `components/telemetry/rules/metrics/cluster.yaml` | The group `mitstack-cluster`, evaluated every minute: silent nodes and clusters, full disks and volumes, Argo CD drift, and OpenBao |
 | `components/telemetry/rules/metrics/answers.yaml` | The five metric rules of the group `mitstack-cluster-answers`, evaluated every 5 minutes |
 | `components/telemetry/rules/logs/answers.yaml` | The seven log rules of the same group |
+| `components/telemetry/rules/logs/scheduled-jobs.yaml` | The group `mitstack-scheduled-jobs`, evaluated every 5 minutes: the alert `ScheduledRunFailed` |
 
 A dashboard's file name holds lower-case letters and digits only, so a block
 can build the dashboard's Grafana uid, its unique id, from the name. A
@@ -4352,6 +4374,29 @@ than compare a query with a threshold:
   minutes. It also fires through `absent_over_time`, which returns a value
   when no matching line arrives at all, because a count over no lines returns
   nothing and so never fires. No live Loki ruler has run it yet.
+
+`ScheduledRunFailed` tells you that a scheduled run failed, such as the
+nightly security scan reaching its time limit. The alert
+`ArgoCDApplicationDrift` no longer fires for a failed run, since it reads an
+Application's health, which a failed run leaves Healthy. So a backend tells
+you of a failed run only once its ruler holds `ScheduledRunFailed`.
+
+The rule reads the cluster's Kubernetes events, which the kit's Collector
+sends as logs, and names the CronJob, its namespace and the cluster. A run
+has failed when its Job's event gives the reason `BackoffLimitExceeded`,
+`DeadlineExceeded`, `PodFailurePolicy`, `FailedIndexes` or
+`MaxFailedIndexesExceeded`. The newest run that ended decides, so a run that
+completes ends the alert. The alert waits 10 minutes after the failure, so a
+job that runs every few minutes gets its next run first. It also ends two
+hours after the last failure, which for a nightly job does not mean that a run
+has succeeded since.
+
+A run that hangs raises no alert while its Job has not failed. A Job's time
+limit, `activeDeadlineSeconds`, is what makes a hung run fail. A CronJob
+without one whose `concurrencyPolicy` is `Replace` deletes the hung Job when
+its next run starts, so its hung runs never raise an alert. The query has run
+against a Loki server with made-up events. No live Loki ruler has run the rule
+yet.
 
 `components/telemetry_answers_test.go` proves that "Cluster answers" and its
 two rule files say what the hand-made originals in Grafana said. The one

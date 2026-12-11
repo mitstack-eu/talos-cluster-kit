@@ -111,6 +111,11 @@ func TestRunnerCheckJob_ChangesOnlyTheRunnersCommandInTheScaleSetsPod(t *testing
 		"the scale set's own template is left as it was")
 }
 
+func TestEarlierRunnerChecks_DeletesOnlyTheRunsOwnJobsAndTheirPods(t *testing.T) {
+	assert.Equal(t, "/apis/batch/v1/namespaces/mitstack-runners/jobs?labelSelector=mitstack.dev%2Floop%3Dmit7286&propagationPolicy=Background",
+		earlierRunnerChecks("mit7286"), "the Jobs an earlier run on the cluster left")
+}
+
 func TestRunnerCheckJob_RefusesATemplateWithNoRunner(t *testing.T) {
 	_, err := runnerCheckJob("check", "mit7286", map[string]any{"spec": map[string]any{"containers": []any{}}})
 

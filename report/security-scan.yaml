@@ -139,7 +139,7 @@ metadata:
   annotations:
     mitstack.dev/resync-proof: "1"
 spec:
-  schedule: "1-59/5 * * * *"
+  schedule: "0 3 * * *"
   concurrencyPolicy: Replace
   successfulJobsHistoryLimit: 1
   failedJobsHistoryLimit: 3

@@ -183,6 +183,18 @@ image into a shared volume, `npmrc` writes the npm configuration that names the 
 describes. The Docker daemon and these three therefore run in the shared pool,
 beside the node's other pods.
 
+The job waits for `init-dind-externals` on every start, since it copies about
+600 MB in some 9,000 files. It therefore asks for 1100m of CPU, while the
+other two ask for 100m. The copy runs on one core at most, so a limit just over
+one core never slows it. The larger request costs a job nothing: the three run
+one after another before the runner starts, and Kubernetes already reserves
+more than 1100m for the runner and the Docker daemon together at every size.
+
+The runner then starts at the first check that finds the Docker daemon ready.
+On a workstation the daemon answered within two seconds of its start, which no
+cluster run has timed yet. The kubelet therefore checks it every second, and it
+gives a slow one two minutes before the pod fails.
+
 Everything a job asks the Docker daemon to run, such as the instructions of a
 `docker build`, a `docker run` container or a service container, runs inside
 the daemon's own container. That work therefore never gets the runner
@@ -1005,8 +1017,7 @@ same rules Istio wrote. On the test cluster, the `dind` container's
 `iptables -t nat -S OUTPUT` listed both rules ahead of `-j ISTIO_OUTPUT`.
 `docker-bridge-bypass` runs with a read-only root filesystem and only the
 Linux permission `NET_ADMIN`, which lets a container change the pod's network
-rules, and asks for 100m of CPU and 128Mi of memory, as the pod's other init
-containers do.
+rules, and asks for 100m of CPU and 128Mi of memory, as `npmrc` does.
 
 The rules match IPv4 packets alone. The kit sets no Docker `ipv6` option, so
 the default bridge and every network a job creates without `--ipv6` carry IPv4

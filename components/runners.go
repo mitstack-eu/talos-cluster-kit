@@ -52,8 +52,12 @@ var scaleSet = tmpl.Must("the runner scale set", scaleSetTemplate)
 // containerSize is the CPU and memory a container requests and is limited to, equal so its pod is Guaranteed.
 type containerSize struct{ CPU, Memory string }
 
-// jobInitSize is the size of a job pod's init containers, the same for every block and every RunnerSize.
-var jobInitSize = containerSize{CPU: "100m", Memory: "128Mi"}
+// jobCopySize is the size of every job pod's copy, which runs on one core at most and asks for no whole number of
+// them, so it stays in the shared pool; jobInitSize is the size of its other init containers.
+var (
+	jobInitSize = containerSize{CPU: "100m", Memory: "128Mi"}
+	jobCopySize = containerSize{CPU: "1100m", Memory: "128Mi"}
+)
 
 // dockerBridges are Docker's default bridge and the pattern matching each custom network's bridge, whose traffic
 // Istio's ambient redirect would catch both ways: Istio reroutes what enters from them, and the bypass init container
@@ -219,6 +223,7 @@ func (s Set) WithRunners(in RunnerInputs, cacheImage string) (Set, error) {
 		"BurstLabel":        BurstLabel,
 		"ControlPlaneLabel": ControlPlaneLabel,
 		"InitSize":          jobInitSize,
+		"CopySize":          jobCopySize,
 		"IsolateJobs":       in.IsolateJobs,
 		"DockerBridges":     strings.Join(dockerBridges, ","),
 		"DockerBridgeList":  dockerBridges,

@@ -159,6 +159,15 @@ func TestWithRunners_ReservesEachJobContainersCPUAndMemoryAsItsLimitAndWholeCore
 	assert.True(t, cpu.MilliValue() > 0 && cpu.MilliValue()%1000 == 0, "the runner's CPU %s; the static CPU manager gives a container cores of its own only for whole cores", &cpu)
 }
 
+func TestWithRunners_AsksTheDockerDaemonEverySecondForTwoMinutesWhetherItIsReady(t *testing.T) {
+	containers := jobContainers(t, testutil.Field(t, scaleSetIn(t, runnerSet(t)), "spec", "template", "spec"))
+
+	probe := testutil.Field(t, containers["dind"], "startupProbe")
+
+	assert.EqualValues(t, 1, testutil.Field(t, probe, "periodSeconds"), "the seconds between two checks of a daemon that is ready in under two; a job starts at the first check that passes")
+	assert.EqualValues(t, 120, testutil.Field(t, probe, "failureThreshold"), "the failed checks, one a second, a slow daemon is allowed")
+}
+
 func TestWithRunners_KeepsTheListenerOffBurstMembersAndLabelsIt(t *testing.T) {
 	listener := testutil.Field(t, scaleSetIn(t, runnerSet(t)), "spec", "listenerTemplate")
 

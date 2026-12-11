@@ -622,8 +622,7 @@ func TestInit_CommitsTheKeysAsPGPMessagesBeforeAnyRequestCarriesTheRootTokenThen
 
 // setupPolicyBody grants the setup Job's token the writes of policies and roles, the read of the auth methods' list for
 // the accessor the app policies name, GitHub's login, the Harbor engine's catalog entry and mount, each pushing
-// repository's login and robot roles, the names and deletion of the apps' secrets, the known value's metadata and first
-// write, and nothing else.
+// repository's login and robot roles, the names and deletion of the apps' secrets, the known value, and nothing else.
 const setupPolicyBody = `{"policy":"path \"sys/policies/acl/*\" {\n  capabilities = [\"create\", \"update\", \"delete\"]\n}\n` +
 	`path \"auth/kubernetes/role/*\" {\n  capabilities = [\"create\", \"update\", \"delete\"]\n}\n` +
 	`path \"sys/auth\" {\n  capabilities = [\"read\"]\n}\n` +

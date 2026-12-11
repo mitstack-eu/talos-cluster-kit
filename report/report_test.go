@@ -826,6 +826,8 @@ func TestReport_PostsEachMemberItReadsFromAHealthyCluster(t *testing.T) {
 				map[string]any{"name": "drill-2", "createdAt": "2026-10-23T15:40:00Z", "generation": float64(1), "observedGeneration": float64(1),
 					"synced": true, "syncedAt": "2026-10-23T15:40:02Z"},
 				map[string]any{"name": "drill-3", "createdAt": "2026-10-23T15:44:58Z", "generation": float64(1), "observedGeneration": nil,
+					"synced": false, "syncedAt": nil},
+				map[string]any{"name": "drill-4", "createdAt": "2026-10-23T15:41:00Z", "generation": float64(1), "observedGeneration": float64(1),
 					"synced": false, "syncedAt": nil}}}},
 		"each sealed repository credential's name, secret type, project and URL, from its template alone": {"repositorySecrets", "", []any{
 			map[string]any{"name": "cluster-repository", "secretType": "repository", "project": "",

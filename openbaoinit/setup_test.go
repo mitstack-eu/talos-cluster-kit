@@ -220,6 +220,18 @@ func TestSetup_WritesTheKnownValueOnceAndAnHourLaterWritesNoSecondVersionOfIt(t 
 	assert.JSONEq(t, `{"data":{"value":"`+openbaoinit.KnownValue+`"},"options":{"cas":0}}`, writes[0].body, "a write that OpenBao refuses once a version exists")
 }
 
+func TestSetup_ARefusedReadOfTheKnownValueFailsTheRunOnceAListedRepositoryHoldsItsHarborRole(t *testing.T) {
+	_, recipient := testutil.Recipient(t)
+	f := setUpWith(t, recipient, nil)
+	f.harbor = pushing(shopPusher)
+	f.refuse, f.status = "GET kv/metadata/"+openbaoinit.KnownValuePath, http.StatusForbidden
+
+	out, err := f.runSetup(t, recipient)
+
+	require.Error(t, err, out)
+	assert.Contains(t, f.stored, "harbor/roles/github-123456789", "what OpenBao holds after the failed run")
+}
+
 const appSecrets, aWeek = "kv/metadata/apps/", 7 * 24 * time.Hour
 
 // namespaceList is a fake kubectl that lists the cluster's namespaces as kubectl names them.

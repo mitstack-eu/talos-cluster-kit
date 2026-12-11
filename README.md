@@ -2178,8 +2178,9 @@ counts:
 A Robot worker never counts toward the two zones the spread needs. It can
 still carry a zone label, which Talos sets from the machine's configuration.
 On such a worker the scheduler may still place a replica, and keeps the two
-replicas apart by its zone. A Robot worker without the label takes neither replica,
-since the node rule below requires it. A Cloud worker counts once Hetzner
+replicas apart by its zone. A Robot worker without the label takes a replica of
+Cilium's operator alone, since the node rule below requires the label of every
+other Deployment. A Cloud worker counts once Hetzner
 reports its server running, which comes before its node joins the cluster,
 so the second replica can wait Pending until the node joins.
 

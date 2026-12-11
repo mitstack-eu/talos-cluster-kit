@@ -170,16 +170,13 @@ func (k *Cluster) robotLogin(d contract.Desired) (*robot.Client, error) {
 // leaving a number that does not parse to its caller, which refuses it before any Robot call.
 func (k *Cluster) refuseUnlistedServer(d contract.Desired) error {
 	list := d.Instances["hetzner"].Config[ConnectionRobotServers]
-	if list == "" {
-		if k.cfg.RobotServerListRequired {
-			return handler.Refuse("missing-robot-server-list",
-				"the Hetzner connection lists no dedicated server for its Robot login: %s is empty, and this block uses the login only for a server it names; add the server's number to it and retry", ConnectionRobotServers)
-		}
+	number, err := robotServerNumber(d)
+	if err != nil || list == "" && !k.cfg.RobotServerListRequired {
 		return nil
 	}
-	number, err := robotServerNumber(d)
-	if err != nil {
-		return nil
+	if list == "" {
+		return handler.Refuse("missing-robot-server-list",
+			"the Hetzner connection lists no dedicated server for its Robot login: %s is empty, and this block uses the login only for a server it names; add %d to it and retry", ConnectionRobotServers, number)
 	}
 	listed := slices.ContainsFunc(strings.Split(list, ","), func(entry string) bool {
 		return strings.TrimSpace(entry) == strconv.FormatInt(number, 10)
@@ -217,6 +214,8 @@ type ensureRequest struct {
 	egress       netip.Addr
 	secrets      []string
 	d            contract.Desired
+	// job is the Update's job on that Update's own call, and empty on every other.
+	job string
 	// minted receives the gateway CA the call's install mints, which the answer keeps as the block's own secret.
 	minted *gateway.CA
 	// reports are the call's node reports, read once for the plane's removals and the Cloud pool's scaling.
@@ -314,6 +313,7 @@ func (k *Cluster) ensure(ctx context.Context, d contract.Desired) (map[string]st
 	if err != nil {
 		return nil, err
 	}
+	req.job = updateJob(ctx)
 	c, err := readConvergence(ctx, req.plane(ctx, k.cfg.CloudAPI(req.token)), req)
 	if err != nil {
 		return nil, err
@@ -322,7 +322,7 @@ func (k *Cluster) ensure(ctx context.Context, d contract.Desired) (map[string]st
 		return nil, err
 	}
 	c.plane.ReplaceNodes = namedNodes(d.Replace)
-	c.plane.Records = []controlplane.Record{pools.ReplaceWorkers(req.params.cloud, namedWorkers(d.Replace))}
+	c.plane.Records = []controlplane.Record{pools.ReplaceWorkers(req.params.cloud, namedWorkers(d.Replace)), c.recordServerChange}
 	network, err := c.plane.EnsureNetwork(ctx, c.state)
 	if err != nil {
 		return nil, err
@@ -395,10 +395,8 @@ func (c convergence) refusal(ctx context.Context) error {
 	return c.poolRefusal(ctx)
 }
 
-// nextStep is the control plane's next step, then the dedicated server's install step until its worker is written, and
-// once it is or the cluster has none, the step that takes out the image server's Job and puts back a lost Robot resource
-// on a cluster with a dedicated server, then a Cloud worker's next replacement stage, then the one that creates the
-// Cloud pool's missing workers, which under the autoscaler the cluster orders and retires itself.
+// nextStep is the control plane's next step, then the dedicated server's, then a Cloud worker's next replacement stage,
+// then the one that creates the Cloud pool's missing workers, which under the autoscaler the cluster orders itself.
 func (c convergence) nextStep(ctx context.Context, network controlplane.Network) (controlplane.Step, bool, error) {
 	s, ok, err := c.plane.NextStep(ctx, c.state, network)
 	if err != nil || ok {
@@ -407,13 +405,8 @@ func (c convergence) nextStep(ctx context.Context, network controlplane.Network)
 	if !c.workerDone(network) {
 		return c.workerStep(ctx, network)
 	}
-	if !c.req.params.cloudOnly {
-		if out, outs, err := c.takeOutImageServerJobs(ctx); err != nil || outs {
-			return out, outs, err
-		}
-		if repair, repairs, err := c.robotTarget().repairStep(ctx); err != nil || repairs {
-			return repair, repairs, err
-		}
+	if s, ok, err := c.settledServerStep(ctx, network); err != nil || ok {
+		return s, ok, err
 	}
 	if pools.ChangeUnderWay(c.state) {
 		if replace, replaces, err := pools.ReplaceStep(ctx, c.plane, c.req.params.cloud); err != nil || replaces {
@@ -424,6 +417,22 @@ func (c convergence) nextStep(ctx context.Context, network controlplane.Network)
 		return controlplane.Step{}, false, nil
 	}
 	return c.poolStep(ctx)
+}
+
+// settledServerStep takes out a written worker's image server Job and puts back a Robot resource it lost, and on a
+// cluster whose request names no server releases the one its network records and deletes an image server left over.
+func (c convergence) settledServerStep(ctx context.Context, network controlplane.Network) (controlplane.Step, bool, error) {
+	if !c.req.params.cloudOnly {
+		if out, outs, err := c.takeOutImageServerJobs(ctx, "written"); err != nil || outs {
+			return out, outs, err
+		}
+		return c.robotTarget().repairStep(ctx)
+	}
+	if releaseAsked(network) {
+		return c.releaseStep(ctx, network)
+	}
+	step, ok := c.deleteImageServerStep()
+	return step, ok, nil
 }
 
 // refusal answers the plane's refusal as the block framework's, keeping its class, unless another failure joins it.

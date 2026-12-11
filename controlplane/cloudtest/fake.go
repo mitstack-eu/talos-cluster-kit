@@ -744,6 +744,25 @@ func (f *Fake) AddVSwitchSubnet(_ context.Context, networkID, vswitchID int64, i
 	return nil
 }
 
+// DeleteSubnet refuses a vSwitch subnet a load balancer still targets an address in, so a caller that leaves the target
+// to a deleted subnet fails its test.
+func (f *Fake) DeleteSubnet(_ context.Context, networkID int64, ipRange string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n, ok := f.Networks[networkID]
+	if !ok || !slices.Contains(slices.Collect(maps.Values(n.VSwitchSubnets)), ipRange) {
+		return fmt.Errorf("deleting subnet %s of network %d: not_found", ipRange, networkID)
+	}
+	for _, lb := range f.LoadBalancers {
+		if slices.ContainsFunc(lb.TargetIPs, n.InVSwitchSubnet) {
+			return fmt.Errorf("deleting subnet %s of network %d: load balancer %d targets an address in it", ipRange, networkID, lb.ID)
+		}
+	}
+	f.write(true)
+	maps.DeleteFunc(n.VSwitchSubnets, func(_ int64, r string) bool { return r == ipRange })
+	return nil
+}
+
 func (f *Fake) DeleteNetwork(_ context.Context, id int64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -903,6 +922,21 @@ func (f *Fake) AddLoadBalancerIPTarget(_ context.Context, id int64, ip string) e
 		return fmt.Errorf("target_already_defined: load balancer %d", id)
 	}
 	lb.TargetIPs = append(lb.TargetIPs, ip)
+	return nil
+}
+
+func (f *Fake) RemoveLoadBalancerIPTarget(_ context.Context, id int64, ip string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	lb, err := f.lbStep("remove-ip-target", id)
+	if err != nil {
+		return err
+	}
+	i := slices.Index(lb.TargetIPs, ip)
+	if i < 0 {
+		return fmt.Errorf("target_not_found: load balancer %d", id)
+	}
+	lb.TargetIPs = slices.Delete(lb.TargetIPs, i, i+1)
 	return nil
 }
 

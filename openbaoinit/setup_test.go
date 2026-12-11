@@ -264,16 +264,15 @@ func TestSetup_DeletesEverySecretOfAnAppTheRepositoryDroppedMoreThanADayAgoAndNo
 func TestSetup_ARemovedAppHoldingASecretBelowASecretKeepsItsOwnAndFailsTheRunOnceTheNextAppsSecretsAreDeleted(t *testing.T) {
 	_, recipient := testutil.Recipient(t)
 	f := setUpWith(t, recipient, nil)
-	f.declareApp("app-attic", "key", ".folder/key")
+	f.declareApp("app-attic", "key", "nested/key")
 	f.declareApp("app-shop", "shop-db-password")
-	f.removeApp("app-attic", aWeek)
-	f.removeApp("app-shop", aWeek)
+	f.commitAged(aWeek, "rm --quiet "+declaringFile("app-attic")+" "+declaringFile("app-shop"), "commit --quiet -m Remove")
 	f.tools = map[string]string{"kubectl": namespaceList("kube-system")}
 
 	out, err := f.runSetup(t, recipient)
 
 	require.Error(t, err, out)
-	assert.Equal(t, []string{appSecrets + "app-attic/.folder/key", appSecrets + "app-attic/key"}, f.secretsLeft(), "the secrets OpenBao still holds:\n%s", out)
+	assert.Equal(t, []string{appSecrets + "app-attic/key", appSecrets + "app-attic/nested/key"}, f.secretsLeft(), "the secrets OpenBao still holds:\n%s", out)
 	assert.Contains(t, out, "app-attic", "the Job names the app whose secrets it kept")
 }
 
@@ -298,6 +297,9 @@ func TestSetup_DeletesNoSecretOfAnAppThatIsLiveOrMissingForAMomentOrWhoseRemoval
 		{"an app whose file moved to another folder", func(f *fakes) {
 			f.commitAged(aWeek, "mv "+declaringFile("app-shop")+" app-shop-namespace.json", "commit -m Move")
 		}, "", ""},
+		{"an app whose folder still stands", func(f *fakes) { removedAWeekAgo(f); f.commit("apps/app-shop/site.yaml", "{}") }, "", ""},
+		{"an app whose Application still stands", func(f *fakes) { removedAWeekAgo(f); f.commit("apps/app-shop.json", "{}") }, "", ""},
+		{"a removed name outside the apps' own", func(f *fakes) { f.declareApp("tools", "key"); f.removeApp("tools", aWeek) }, "", ""},
 		{"an app whose week-old removal reached the default branch within the day", func(f *fakes) {
 			f.commitAged(aWeek, "branch declared", "rm --quiet "+declaringFile("app-shop"), "commit --quiet -m Remove", "push --quiet origin HEAD:removal declared")
 			f.commitAged(time.Hour, "reset --quiet --hard origin/declared", "merge --quiet --no-ff -m Merge origin/removal")

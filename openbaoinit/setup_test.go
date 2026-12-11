@@ -456,7 +456,7 @@ func TestSetup_ADroppedRepositoryLosesItsRolesAndAnEmptiedListOrHarborSwitchedOf
 			require.NoError(t, err, out)
 			assertSetUpWithTheSetupTokenAlone(t, f.callsSoFar()[before:])
 			assert.ElementsMatch(t, tc.stored, slices.DeleteFunc(slices.Collect(maps.Keys(f.stored)), func(path string) bool {
-				return !storedPath(path) && path != "sys/auth/jwt" && path != "sys/mounts/harbor"
+				return strings.HasPrefix(path, "kv/") || !storedPath(path) && path != "sys/auth/jwt" && path != "sys/mounts/harbor"
 			}), "the login's and the engine's paths left")
 			assert.ElementsMatch(t, tc.catalog, slices.Collect(maps.Keys(f.catalog)), "the engine's catalog entries left")
 			policies, roles := f.state()

@@ -26,6 +26,9 @@ done
 jq -e 'type == "array" and all(.[]; type == "string" and test("^[a-z0-9]+([._-][a-z0-9]+)*$"))' \
   <<<"$MITSTACK_HARBOR_PROJECTS" >/dev/null || fail "MITSTACK_HARBOR_PROJECTS is no list of Harbor project names"
 readonly prefix=mitstack-engine-
+# Harbor names a robot robot$<name>. The kubelet turns two dollar signs in a row in this script into one, so the sign
+# never stands directly before a variable here.
+readonly robot_prefix='robot$'
 
 password=$(<"$HARBOR_ADMIN_PASSWORD_FILE") || fail "the admin password cannot be read"
 [[ $password =~ ^[A-Za-z0-9]+$ ]] || fail "the admin password holds a character a curl config line cannot carry"
@@ -154,14 +157,14 @@ harbor_takes() {
 # delete_engine_accounts deletes each of the engine's accounts in robots but keep.
 delete_engine_accounts() {
   local robots=$1 keep=$2 id
-  for id in $(jq -r --arg prefix "robot\$$prefix" --arg keep "$keep" '.[] | select((.name | startswith($prefix)) and .name != $keep) | .id' <<<"$robots"); do
+  for id in $(jq -r --arg prefix "$robot_prefix$prefix" --arg keep "$keep" '.[] | select((.name | startswith($prefix)) and .name != $keep) | .id' <<<"$robots"); do
     harbor DELETE "/robots/$id" >/dev/null
     say "deleted the engine's earlier account $id"
   done
 }
 
 main() {
-  local name robots held robot config id
+  local name account robots held robot config id
   if jq -e 'length == 0' <<<"$MITSTACK_HARBOR_PROJECTS" >/dev/null; then
     # Assigned apart, since a failure inside a substitution passed as an argument does not end the script.
     robots=$(list_robots)
@@ -171,11 +174,12 @@ main() {
   fi
   # The account's name follows the listed projects, so a changed list makes a new account.
   name=$prefix$(jq -cj unique <<<"$MITSTACK_HARBOR_PROJECTS" | sha256sum | cut -c1-12)
+  account=$robot_prefix$name
   log_in
   keep_listed_projects
   robots=$(list_robots)
   held=$(held_account)
-  if [ "$held" = "robot\$$name" ] && jq -e --arg held "$held" 'any(.[]; .name == $held)' <<<"$robots" >/dev/null; then
+  if [ "$held" = "$account" ] && jq -e --arg held "$held" 'any(.[]; .name == $held)' <<<"$robots" >/dev/null; then
     if harbor_takes "$held"; then
       say "OpenBao's engine holds the account $held made for the listed projects, and Harbor takes it"
       delete_engine_accounts "$robots" "$held"
@@ -184,7 +188,7 @@ main() {
     say "Harbor refused the account $held OpenBao's engine holds, so this Job replaces it"
   fi
   # An account of this name here is one Harbor refused, or one left by a run that ended before writing it.
-  for id in $(jq -r --arg name "robot\$$name" '.[] | select(.name == $name) | .id' <<<"$robots"); do
+  for id in $(jq -r --arg account "$account" '.[] | select(.name == $account) | .id' <<<"$robots"); do
     harbor DELETE "/robots/$id" >/dev/null
   done
   robot=$(harbor POST /robots "$(account_request "$name")")
@@ -196,14 +200,14 @@ main() {
   if ! bao POST harbor/config "$config" >/dev/null; then
     # The engine stores an account before it checks it against Harbor, so a refused write may still have stored it.
     held=$(held_account)
-    if [ "$held" = "robot\$$name" ]; then
+    if [ "$held" = "$account" ]; then
       fail "OpenBao stored the engine's account $held but its check against Harbor failed, so the account stays for the next run"
     fi
     harbor DELETE "/robots/$(jq -r .id <<<"$robot")" >/dev/null
     fail "OpenBao refused the engine's account $(jq -r .name <<<"$robot"), so this Job deleted it and the engine keeps the account it held"
   fi
   say "OpenBao's engine holds the account $(jq -r .name <<<"$robot") for the listed projects"
-  delete_engine_accounts "$robots" "robot\$$name"
+  delete_engine_accounts "$robots" "$account"
 }
 
 main "$@"

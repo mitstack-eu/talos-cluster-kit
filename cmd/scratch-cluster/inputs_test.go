@@ -105,13 +105,14 @@ func TestCLI_StartsWithTheOwnerAndTokensReadFromTheEnvironment(t *testing.T) {
 	assert.Equal(t, "203.0.113.7", got.egress.String(), "the address the jump host admits SSH from")
 }
 
-func TestCLI_SwitchesTheAutoscalerOnOnlyWhenAsked(t *testing.T) {
+func TestCLI_TakesTheAutoscalerAndEveryLocationOnlyWhenAsked(t *testing.T) {
 	for name, c := range map[string]struct {
-		flags []string
-		want  bool
+		flags                     []string
+		autoscaler, everyLocation bool
 	}{
-		"a run with -autoscaler switches it on": {flags: []string{"-autoscaler"}, want: true},
-		"a run without the flag leaves it off":  {want: false},
+		"a run with -autoscaler":     {flags: []string{"-autoscaler"}, autoscaler: true},
+		"a run with -every-location": {flags: []string{"-every-location"}, everyLocation: true},
+		"a run with neither flag":    {},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var stderr bytes.Buffer
@@ -124,7 +125,8 @@ func TestCLI_SwitchesTheAutoscalerOnOnlyWhenAsked(t *testing.T) {
 			})
 
 			require.Equal(t, exitOK, code, "the exit code; stderr: %s", stderr.String())
-			assert.Equal(t, c.want, got.autoscaler, "cli(%v) autoscaler = %v; want %v", c.flags, got.autoscaler, c.want)
+			assert.Equal(t, c.autoscaler, got.autoscaler, "the autoscaler after cli(%v)", c.flags)
+			assert.Equal(t, c.everyLocation, got.everyLocation, "a worker in every location after cli(%v)", c.flags)
 		})
 	}
 }

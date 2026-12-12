@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ProtonMail/go-crypto/openpgp"
@@ -27,6 +28,7 @@ import (
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/callhold"
 	"github.com/mitstack-eu/block-kit/helpers/events"
+	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/siderolabs/talos/pkg/machinery/config/generate/secrets"
@@ -37,7 +39,7 @@ const (
 	scalewayRegion    = "fr-par"
 	scalewayEndpoint  = "https://s3.fr-par.scw.cloud"
 	harborRequirement = "harbor-bucket"
-	// Every Cloud pool worker takes this type in this location.
+	// Every Cloud pool worker takes this type, in poolLocation unless the run asks for one in every location.
 	poolServerType = "cpx32"
 	poolLocation   = "fsn1"
 	// Harbor needs a cluster that hosts the platform, and the kit refuses one control-plane node for such a cluster.
@@ -115,12 +117,22 @@ func withOperation(ctx context.Context, op string) context.Context {
 // scratchRequest is the request the platform would send for the run's subscription, with Harbor's bucket bound to the
 // one the run asks Scaleway for, whether or not Scaleway made it.
 func scratchRequest(in inputs, recipient []byte, own map[string]string) contract.Desired {
+	locations := []string{poolLocation}
+	if in.everyLocation {
+		locations = controlplane.Locations
+	}
+	workers := len(locations)
+	mostWorkers := workers
+	if in.autoscaler {
+		// A pool whose maximum equals its minimum gives the autoscaler no server to order for a waiting pod.
+		mostWorkers++
+	}
 	d := contract.Desired{
 		Identity: contract.Identity{SubscriptionID: in.label.subscription(), BlockID: scratchBlock},
 		Params: map[string]string{
 			"appName": string(in.label), "controlPlaneSize": strconv.Itoa(controlPlaneSize), "serverType": controlPlaneServerTypes,
-			"cloudPoolServerTypes": poolServerType, "cloudPoolLocations": poolLocation,
-			"cloudPoolMin": "1", "cloudPoolMax": "1", "cloudPoolIdleMinutes": "15",
+			"cloudPoolServerTypes": poolServerType, "cloudPoolLocations": strings.Join(locations, ","),
+			"cloudPoolMin": strconv.Itoa(workers), "cloudPoolMax": strconv.Itoa(mostWorkers), "cloudPoolIdleMinutes": "15",
 			robotcluster.ParamHostsPlatform: "true", robotcluster.ParamRecipient: string(recipient),
 		},
 		Secrets: map[string]map[string]string{
@@ -133,10 +145,6 @@ func scratchRequest(in inputs, recipient []byte, own map[string]string) contract
 		d.Params["harbor"] = "true"
 		d.Bindings = map[string]map[string]string{harborRequirement: {
 			"bucket": in.label.harborBucket(), "bucketRegion": scalewayRegion, "bucketEndpoint": scalewayEndpoint}}
-	}
-	if in.autoscaler {
-		// A pool whose maximum equals its minimum gives the autoscaler no server to order for a waiting pod.
-		d.Params["cloudPoolMax"] = "2"
 	}
 	return d
 }

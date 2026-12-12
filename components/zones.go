@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
+	"strings"
 
 	"go.yaml.in/yaml/v4"
-
-	"github.com/mitstack-eu/talos-cluster-kit/internal/tmpl"
 )
 
 // distinctZones are the zones of locations, each once in sorted order, so a cluster spreads by how many zones it spans.
@@ -17,60 +17,288 @@ func distinctZones(locations []string) []string {
 	return slices.Compact(slices.Sorted(slices.Values(locations)))
 }
 
-// databaseOperatorReplicas is one standby beside the replica that holds the lease, which a third would add nothing to,
-// since only the lease holder acts.
-const databaseOperatorReplicas = 2
-
 // ZoneLabel is the label naming the zone a node runs in, which every zone spread counts by.
 const ZoneLabel = "topology.kubernetes.io/zone"
 
+const yamlIndent = 2
+
+// fewestSpreadZones is how many zones a cluster needs for a second copy to outlive one of them.
+const fewestSpreadZones = 2
+
 const (
-	yamlIndent = 2
-	// zoneTermIndent places the zone term under the pod template's requiredDuringSchedulingIgnoredDuringExecution.
-	zoneTermIndent = 12
+	// controllerCopies is the fewest of which one outlives the loss of a zone.
+	controllerCopies = 2
+	// admissionCopies is the least Kyverno's high-availability guide supports for its admission controller, whose copies
+	// all answer.
+	admissionCopies = 3
 )
 
-// databaseOperator is a Deployment the release runs twice once its pods may run in two zones, named as its manifest is.
-type databaseOperator struct {
+// spreadManifest is a manifest whose Deployments the release runs as copies in distinct zones.
+type spreadManifest struct {
 	name string
-	// The Barman Cloud plugin keeps its chart's Recreate, which its installation guide keeps so no two versions of the
-	// plugin serve the operator at once.
-	rollsOneAtATime bool
-	// servedWith is the manifest a set must serve for it to carry the operator, since the Barman Cloud plugin needs
-	// cert-manager; an empty one means every set carries it.
-	servedWith string
+	// servedWith is the manifest a set must serve for it to carry this one, and an empty one means every set does.
+	servedWith  string
+	runsOn      runsOn
+	deployments []spreadDeployment
 }
 
-var databaseOperators = []databaseOperator{
-	{name: "cloudnative-pg", rollsOneAtATime: true},
-	{name: "plugin-barman-cloud", servedWith: "cert-manager"},
-}
+// runsOn is which nodes take the pods of a manifest, whose zones its spread counts.
+type runsOn int
 
-// DatabaseOperatorsAcrossZones runs the database operators as two replicas in distinct zones under a disruption budget
-// of one, so losing a zone leaves one to promote a standby, and leaves the set as it is for fewer than two zones,
-// since a second replica could never schedule.
-func (s Set) DatabaseOperatorsAcrossZones(zones []string) (Set, error) {
-	distinct := distinctZones(zones)
-	if len(distinct) < databaseOperatorReplicas {
-		return s, nil
+const (
+	appNodes runsOn = iota
+	controlPlaneNodes
+	everyNode
+)
+
+func (r runsOn) zones(podZones, controlPlaneZones []string) []string {
+	switch r {
+	case controlPlaneNodes:
+		return distinctZones(controlPlaneZones)
+	case everyNode:
+		return distinctZones(slices.Concat(podZones, controlPlaneZones))
+	default:
+		return distinctZones(podZones)
 	}
+}
+
+type spreadDeployment struct {
+	name   string
+	copies int
+	// keepsRollout keeps the chart's update strategy, which any other Deployment loses for one that stops a copy before
+	// it starts the next, since a new copy finds no free zone beside two old ones.
+	keepsRollout bool
+	// beforeZones prefers a node with a zone label where any other Deployment requires one, since the labeller reaches
+	// the API server over a pod network that starts with this one.
+	beforeZones bool
+}
+
+func twoCopies(names ...string) []spreadDeployment {
+	var deployments []spreadDeployment
+	for _, name := range names {
+		deployments = append(deployments, spreadDeployment{name: name, copies: controllerCopies})
+	}
+	return deployments
+}
+
+var spreadManifests = []spreadManifest{
+	{name: ciliumManifestName, runsOn: everyNode,
+		deployments: []spreadDeployment{{name: "cilium-operator", copies: controllerCopies, beforeZones: true}}},
+	{name: "argocd", deployments: twoCopies("argocd-server", "argocd-repo-server", "argocd-applicationset-controller")},
+	{name: "kyverno", deployments: append(
+		twoCopies("kyverno-background-controller", "kyverno-cleanup-controller", "kyverno-reports-controller"),
+		spreadDeployment{name: "kyverno-admission-controller", copies: admissionCopies, keepsRollout: true})},
+	{name: "cloudnative-pg", deployments: twoCopies("cloudnative-pg")},
+	{name: kubeletServingCertApproverName, runsOn: controlPlaneNodes, deployments: twoCopies("kubelet-serving-cert-approver")},
+	{name: "cert-manager", servedWith: "trust-manager", deployments: twoCopies("cert-manager", "cert-manager-cainjector", "cert-manager-webhook")},
+	{name: "trust-manager", servedWith: "cert-manager", deployments: twoCopies("trust-manager")},
+	{name: "external-secrets", servedWith: "cert-manager", deployments: twoCopies("external-secrets", "external-secrets-webhook")},
+	// The plugin's manifest keeps Recreate, since the operator does not support its rolling update.
+	{name: "plugin-barman-cloud", servedWith: "cert-manager",
+		deployments: []spreadDeployment{{name: "plugin-barman-cloud", copies: controllerCopies, keepsRollout: true}}},
+}
+
+// ControllersAcrossZones runs each controller of which another copy can take over as copies in distinct zones of the
+// nodes its pods run on, under a disruption budget of one, and leaves it as it is for fewer than two zones, since a
+// second copy could never schedule.
+func (s Set) ControllersAcrossZones(podZones, controlPlaneZones []string) (Set, error) {
 	served := slices.Clone(s.Served)
-	for _, op := range databaseOperators {
-		if op.servedWith != "" && !slices.ContainsFunc(served, func(m Manifest) bool { return m.Name == op.servedWith }) {
+	for _, m := range spreadManifests {
+		zones := m.runsOn.zones(podZones, controlPlaneZones)
+		if len(zones) < fewestSpreadZones || m.servedWith != "" && !servesManifest(served, m.servedWith) {
 			continue
 		}
-		i := slices.IndexFunc(served, func(m Manifest) bool { return m.Name == op.name })
+		i := slices.IndexFunc(served, func(held Manifest) bool { return held.Name == m.name })
 		if i < 0 {
-			return Set{}, fmt.Errorf("the set serves no %s manifest to spread over the zones %v", op.name, distinct)
+			return Set{}, fmt.Errorf("the set serves no %s manifest to spread over the zones %v", m.name, zones)
 		}
-		spread, err := op.spread(served[i].Bytes)
+		spread, err := m.spread(served[i].Bytes)
 		if err != nil {
-			return Set{}, fmt.Errorf("spreading %s over the zones %v: %w", op.name, distinct, err)
+			return Set{}, fmt.Errorf("spreading %s over the zones %v: %w", m.name, zones, err)
 		}
 		served[i].Bytes = spread
 	}
 	s.Served = served
 	return s, nil
+}
+
+func servesManifest(served []Manifest, name string) bool {
+	return slices.ContainsFunc(served, func(m Manifest) bool { return m.Name == name })
+}
+
+// deploymentRe finds a Deployment without decoding the document, since the custom resource definitions beside it are
+// large and a cluster renders its release on every reconcile.
+var deploymentRe = regexp.MustCompile(`(?m)^kind: Deployment[ \t]*$`)
+
+// spread is manifest with each Deployment of m rewritten, every other document as it was, and a disruption budget for
+// each at the end.
+func (m spreadManifest) spread(manifest []byte) ([]byte, error) {
+	docs := documentSeparatorRe.Split(string(manifest), -1)
+	var budgets []string
+	for _, d := range m.deployments {
+		i, root, err := deploymentIn(docs, d.name)
+		if err != nil {
+			return nil, err
+		}
+		budget, err := d.spread(root)
+		if err != nil {
+			return nil, fmt.Errorf("the Deployment %s: %w", d.name, err)
+		}
+		spread, err := marshal(root)
+		if err != nil {
+			return nil, err
+		}
+		docs[i] = string(spread)
+		budgets = append(budgets, string(budget))
+	}
+	last := len(docs) - 1
+	docs[last] = strings.TrimRight(docs[last], "\n") + "\n"
+	return []byte(strings.Join(append(docs, budgets...), "---\n")), nil
+}
+
+// deploymentIn is the place in docs of the Deployment name, and the Deployment decoded.
+func deploymentIn(docs []string, name string) (int, *yaml.Node, error) {
+	for i, doc := range docs {
+		if !deploymentRe.MatchString(doc) {
+			continue
+		}
+		var root yaml.Node
+		if err := yaml.Unmarshal([]byte(doc), &root); err != nil {
+			return 0, nil, fmt.Errorf("decoding the manifest for the Deployment %s: %w", name, err)
+		}
+		if named := mappingValue(mappingValue(root.Content[0], "metadata"), "name"); named != nil && named.Value == name {
+			return i, root.Content[0], nil
+		}
+	}
+	return 0, nil, fmt.Errorf("the manifest holds no Deployment %s", name)
+}
+
+// spread sets the copies, the rollout and the placement of the decoded Deployment root, and returns its disruption
+// budget.
+func (d spreadDeployment) spread(root *yaml.Node) ([]byte, error) {
+	var built deployment
+	if err := root.Decode(&built); err != nil {
+		return nil, fmt.Errorf("decoding: %w", err)
+	}
+	if len(built.Spec.Selector) == 0 {
+		return nil, errors.New("it selects no pods")
+	}
+	spec, pod := mappingValue(root, "spec"), podTemplateSpec(root)
+	if pod == nil {
+		return nil, errors.New("it holds no pod template")
+	}
+	if err := setValue(spec, "replicas", d.copies); err != nil {
+		return nil, err
+	}
+	if !d.keepsRollout {
+		oneAtATime := map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": 0, "maxUnavailable": 1}}
+		if err := setValue(spec, "strategy", oneAtATime); err != nil {
+			return nil, err
+		}
+	}
+	affinity, err := mappingUnder(pod, "affinity")
+	if err != nil {
+		return nil, err
+	}
+	askForZone := requireZoneLabel
+	if d.beforeZones {
+		askForZone = preferZoneLabel
+	}
+	if err := askForZone(affinity); err != nil {
+		return nil, err
+	}
+	if err := d.keepApart(pod, affinity, built.Spec.Selector); err != nil {
+		return nil, err
+	}
+	return disruptionBudget(built)
+}
+
+const requiredToSchedule = "requiredDuringSchedulingIgnoredDuringExecution"
+
+// keepApart places no two copies in one zone, or, for more copies than the fewest zones a cluster spreads over, as
+// evenly as the zones allow.
+func (d spreadDeployment) keepApart(pod, affinity *yaml.Node, selector map[string]any) error {
+	if d.copies <= fewestSpreadZones {
+		antiAffinity, err := mappingUnder(affinity, "podAntiAffinity")
+		if err != nil {
+			return err
+		}
+		return setValue(antiAffinity, requiredToSchedule, []map[string]any{{"labelSelector": selector, "topologyKey": ZoneLabel}})
+	}
+	// Honor leaves out the zone of a lost or tainted node, whose empty count would otherwise keep a third copy Pending,
+	// and the template hash leaves out the copies a rollout is about to stop.
+	return setValue(pod, "topologySpreadConstraints", []map[string]any{{
+		"maxSkew": 1, "topologyKey": ZoneLabel, "whenUnsatisfiable": "DoNotSchedule", "nodeTaintsPolicy": "Honor",
+		"labelSelector": selector, "matchLabelKeys": []string{"pod-template-hash"},
+	}})
+}
+
+// requireZoneLabel adds the zone label to the node rule of affinity, since the scheduler skips a zone rule on a node
+// without the label, which the topology labeller gives a Cloud node only on its next run.
+func requireZoneLabel(affinity *yaml.Node) error {
+	zoneLabel := hasZoneLabel()
+	nodeAffinity, err := mappingUnder(affinity, "nodeAffinity")
+	if err != nil {
+		return err
+	}
+	rule := mappingValue(nodeAffinity, requiredToSchedule)
+	if rule == nil {
+		return setValue(nodeAffinity, requiredToSchedule, map[string]any{
+			"nodeSelectorTerms": []map[string]any{{"matchExpressions": []map[string]any{zoneLabel}}}})
+	}
+	terms := mappingValue(rule, "nodeSelectorTerms")
+	if terms == nil || len(terms.Content) != 1 {
+		return errors.New("its node rule holds no single term the zone label can join")
+	}
+	expressions := mappingValue(terms.Content[0], "matchExpressions")
+	if expressions == nil {
+		return errors.New("its node rule's term matches no label")
+	}
+	var node yaml.Node
+	if err := node.Encode(zoneLabel); err != nil {
+		return fmt.Errorf("encoding %v: %w", zoneLabel, err)
+	}
+	expressions.Content = append(expressions.Content, &node)
+	return nil
+}
+
+func hasZoneLabel() map[string]any { return map[string]any{"key": ZoneLabel, "operator": "Exists"} }
+
+// preferZoneLabel has the scheduler take a node with the zone label first, and one without it where no other is free.
+func preferZoneLabel(affinity *yaml.Node) error {
+	nodeAffinity, err := mappingUnder(affinity, "nodeAffinity")
+	if err != nil {
+		return err
+	}
+	return setValue(nodeAffinity, "preferredDuringSchedulingIgnoredDuringExecution", []map[string]any{{
+		"weight": 100, "preference": map[string]any{"matchExpressions": []map[string]any{hasZoneLabel()}}}})
+}
+
+// mappingUnder is the mapping under key in the mapping n, added empty where n holds none.
+func mappingUnder(n *yaml.Node, key string) (*yaml.Node, error) {
+	under := mappingValue(n, key)
+	if under == nil {
+		under = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		n.Content = append(n.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, under)
+	}
+	if under.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("its %s is no mapping", key)
+	}
+	return under, nil
+}
+
+// setValue sets key in the mapping n to v, in the place of the value it holds or at the end.
+func setValue(n *yaml.Node, key string, v any) error {
+	var value yaml.Node
+	if err := value.Encode(v); err != nil {
+		return fmt.Errorf("encoding %s: %w", key, err)
+	}
+	if held := mappingValue(n, key); held != nil {
+		*held = value
+		return nil
+	}
+	n.Content = append(n.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, &value)
+	return nil
 }
 
 // deployment holds the parts of a rendered Deployment the spread selects its pods by.
@@ -83,52 +311,6 @@ type deployment struct {
 	Spec struct {
 		Selector map[string]any `yaml:"selector"`
 	} `yaml:"spec"`
-}
-
-// spread rewrites the Deployment's replicas and affinity in place, so every other byte stays as the chart rendered it,
-// and appends a disruption budget over the Deployment's own pod selector.
-func (op databaseOperator) spread(manifest []byte) ([]byte, error) {
-	d, err := op.deployment(manifest)
-	if err != nil {
-		return nil, err
-	}
-	replicas := fmt.Sprintf("  replicas: %d\n", databaseOperatorReplicas)
-	if op.rollsOneAtATime {
-		replicas += "  strategy:\n    type: RollingUpdate\n    rollingUpdate:\n      maxSurge: 0\n      maxUnavailable: 1\n"
-	}
-	zoneTerm, err := marshal([]map[string]any{{"labelSelector": d.Spec.Selector, "topologyKey": ZoneLabel}})
-	if err != nil {
-		return nil, err
-	}
-	affinity := "      affinity:\n        podAntiAffinity:\n          requiredDuringSchedulingIgnoredDuringExecution:\n" +
-		tmpl.Indent(zoneTermIndent, string(zoneTerm)) + "\n"
-	// The scheduler skips a required zone term on a node without the zone label, which the topology labeller gives a
-	// Cloud node only on its next run, so a node rule requires the label beside the chart's rule against burst members.
-	burstRule := "\n                  - key: " + BurstLabel + "\n                    operator: DoesNotExist\n"
-	zoneLabelRule := "                  - key: " + ZoneLabel + "\n                    operator: Exists\n"
-	out := manifest
-	for _, edit := range []struct{ field, anchor, replacement string }{
-		{"replicas", "\n  replicas: 1\n", "\n" + replicas},
-		{"affinity", "\n      affinity:\n", "\n" + affinity},
-		{"node rule against burst members", burstRule, burstRule + zoneLabelRule},
-	} {
-		if n := bytes.Count(out, []byte(edit.anchor)); n != 1 {
-			return nil, fmt.Errorf("the manifest holds a Deployment's %s %d times, want once", edit.field, n)
-		}
-		out = bytes.Replace(out, []byte(edit.anchor), []byte(edit.replacement), 1)
-	}
-	budget, err := disruptionBudget(d)
-	if err != nil {
-		return nil, err
-	}
-	if !bytes.HasSuffix(out, []byte("\n")) {
-		out = append(out, '\n')
-	}
-	return append(append(out, "---\n"...), budget...), nil
-}
-
-func (op databaseOperator) deployment(manifest []byte) (deployment, error) {
-	return deploymentNamed(manifest, op.name)
 }
 
 // deploymentNamed is the Deployment name in manifest, which must select its pods.
@@ -152,7 +334,7 @@ func deploymentNamed(manifest []byte, name string) (deployment, error) {
 	}
 }
 
-// disruptionBudget lets one of the Deployment's pods be evicted at a time, so a node drain never takes both.
+// disruptionBudget lets one of the Deployment's pods be evicted at a time, so a node drain never takes two at once.
 func disruptionBudget(d deployment) ([]byte, error) {
 	return marshal(map[string]any{
 		"apiVersion": "policy/v1",

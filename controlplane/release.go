@@ -19,8 +19,8 @@ var ErrNoIngressAddress = errors.New("the release's Traefik has no ingress addre
 // Application, through which the carriage runs, with the credentials rendered without the enrolment token, Traefik
 // publishing the address st holds for the ingress load balancer and the labeller naming each Cloud pool worker st
 // holds, plus what the build cannot apply: the telemetry Collector of a plane that names a backend, Talos's CoreDNS
-// spread over the plane's node locations, the database operators spread over the zones their pods may run in, Argo CD
-// and istiod kept off the control plane of a plane with workers of its own, istiod's copies over the nodes it may run
+// spread over the plane's node locations, the controllers spread over the zones their pods may run in, Argo CD and
+// istiod kept off the control plane of a plane with workers of its own, istiod's copies over the nodes it may run
 // on, the Talos secrets CronJobs of a plane that hosts the platform, the snapshot Jobs of a plane that names a backup
 // bucket, and the Job keeping a hosting plane's OpenBao at its declared policies and roles.
 func (p Plane) Release(st State) (rollout.Release, error) {
@@ -55,7 +55,7 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 		poolWorkers, labelled = p.steadyMembers(), nil
 	}
 	nodes := p.podNodes(poolWorkers)
-	if set, err = set.DatabaseOperatorsAcrossZones(podZones(nodes)); err != nil {
+	if set, err = set.ControllersAcrossZones(podZones(nodes), p.NodeLocations()); err != nil {
 		return rollout.Release{}, err
 	}
 	if set, err = set.IstiodAcrossNodes(len(nodes)); err != nil {

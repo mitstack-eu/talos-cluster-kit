@@ -103,6 +103,8 @@ configs:
     # A retry keeps the retry settings its operation began with, so one that began before retry.refresh reached its
     # Application retries its first commit without end. An hour ends it, and the next sync takes the newest commit.
     controller.sync.timeout.seconds: "3600"
+    # The chart turns this on only for a render of two copies, and the release runs two where the cluster spans two zones.
+    applicationsetcontroller.enable.leader.election: "true"
   cm:
     # Nothing signs in as the local admin, and Argo CD generates its password only while the account is on.
     admin.enabled: false

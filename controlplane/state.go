@@ -30,6 +30,26 @@ func (p Plane) Read(ctx context.Context) (State, error) {
 	return p.list(ctx)
 }
 
+// ReadNetworks lists only the subscription's networks, so no other kind's failed list reaches its caller, and keeps that
+// list for the request's Plane.Read unless a write overlapped it.
+func (p Plane) ReadNetworks(ctx context.Context) ([]Network, error) {
+	if once, ok := p.API.(*readOncePerRequest); ok {
+		return once.networks(ctx, p)
+	}
+	return p.API.ListNetworks(ctx, p.Selector())
+}
+
+// listNetworks takes the network list the request kept, and otherwise lists without keeping, since
+// Plane.Read keeps its lists only when every one of them answers and no write overlaps them.
+func (p Plane) listNetworks(ctx context.Context) ([]Network, error) {
+	if once, ok := p.API.(*readOncePerRequest); ok {
+		if kept, ok := once.keptNetworks(ctx, p); ok {
+			return kept, nil
+		}
+	}
+	return p.API.ListNetworks(ctx, p.Selector())
+}
+
 // listServers lists the subscription's servers, picked under the autoscaler from one listing of the whole project that
 // it keeps in st for the project guard.
 func (p Plane) listServers(ctx context.Context, st *State) ([]Server, error) {
@@ -65,7 +85,7 @@ func (p Plane) list(ctx context.Context) (State, error) {
 	for _, lb := range lbs {
 		st.LoadBalancers[Role(lb.Labels[KeyRole])] = append(st.LoadBalancers[Role(lb.Labels[KeyRole])], lb)
 	}
-	if st.Networks, err = p.API.ListNetworks(ctx, sel); err != nil {
+	if st.Networks, err = p.listNetworks(ctx); err != nil {
 		return st, fmt.Errorf("listing the subscription's networks: %w", err)
 	}
 	if st.Firewalls, err = p.API.ListFirewalls(ctx, sel); err != nil {

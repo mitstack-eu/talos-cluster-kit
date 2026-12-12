@@ -1244,6 +1244,19 @@ func (gh *GitHub) RepoFiles(repo string) map[string]string {
 	return gh.contentsOf(repo)
 }
 
+// Files is every file the fake holds, keyed by its repository and path.
+func (gh *GitHub) Files() map[string]string {
+	gh.mu.Lock()
+	defer gh.mu.Unlock()
+	out := map[string]string{}
+	for key, content := range gh.files {
+		if repo, path, ok := strings.Cut(key, "/contents/"); ok {
+			out[repo+"/"+path] = content
+		}
+	}
+	return out
+}
+
 func (gh *GitHub) contentsOf(repo string) map[string]string {
 	out := map[string]string{}
 	for path, content := range gh.files {

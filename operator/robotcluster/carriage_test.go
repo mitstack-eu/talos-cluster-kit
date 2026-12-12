@@ -33,8 +33,8 @@ import (
 )
 
 const (
-	traefikFile = "components/traefik/manifest.yaml"
-	v0521Tools  = "ghcr.io/mitstack-eu/talos-cluster-kit-tools:v0.52.1@sha256:165b4c7cd1f68c569ba3d7c30ffa844cb9ae64715f530de419b86d9aa24ec99e"
+	traefikFile  = "components/traefik/manifest.yaml"
+	carriedTools = "ghcr.io/mitstack-eu/talos-cluster-kit-tools:v0.52.1@sha256:165b4c7cd1f68c569ba3d7c30ffa844cb9ae64715f530de419b86d9aa24ec99e"
 )
 
 var (
@@ -75,13 +75,13 @@ func sortedReleasePaths(e *robotclustertest.Env) []string {
 	return slices.Sorted(slices.Values(releasePaths(e)))
 }
 
-// builtOnV0130 is a hosting cluster as block 0.13.0 left it: without the release's files, its gateways built from
-// another list, and holding the legacy hosting files.
-func builtOnV0130(t *testing.T, opts ...robotclustertest.Option) *robotclustertest.Env {
+// builtHoldingLegacyFiles is a hosting cluster without the release's files, its gateways built from another list, and
+// holding rollout's legacy hosting files.
+func builtHoldingLegacyFiles(t *testing.T, opts ...robotclustertest.Option) *robotclustertest.Env {
 	t.Helper()
 	e := builtBefore(subscribedOnHel1(t, append([]robotclustertest.Option{hostsPlatform(t)}, opts...)...))
 	for _, path := range rollout.LegacyFiles {
-		data, err := os.ReadFile(filepath.Join("testdata", "v0.13.0", path))
+		data, err := os.ReadFile(filepath.Join("testdata", "legacy-hosting", path))
 		require.NoError(t, err)
 		e.GitHub.Plant(e.Repo(), path, string(data))
 	}
@@ -89,14 +89,15 @@ func builtOnV0130(t *testing.T, opts ...robotclustertest.Option) *robotclusterte
 	return e
 }
 
-// builtOnV0521 holds each release file that names the tools image as block 0.16.0 carried it, and returns their paths.
-func builtOnV0521(t *testing.T) (*robotclustertest.Env, []string) {
+// builtOnCarriedTools holds each release file that names the tools image naming carriedTools instead, and returns
+// their paths.
+func builtOnCarriedTools(t *testing.T) (*robotclustertest.Env, []string) {
 	t.Helper()
 	e := subscribedOnHel1(t)
 	held := e.GitHub.RepoFiles(e.Repo())
 	var changed []string
 	for _, path := range releasePaths(e) {
-		if before := toolsImagePattern.ReplaceAllString(held[path], v0521Tools); before != held[path] {
+		if before := toolsImagePattern.ReplaceAllString(held[path], carriedTools); before != held[path] {
 			e.GitHub.Plant(e.Repo(), path, before)
 			changed = append(changed, path)
 		}
@@ -276,9 +277,9 @@ func TestUpgrade_CommitsTheComponentSetOnlyOnceEveryZonesGatewayIsBuiltFromTheNe
 	assert.Len(t, e.EventsWith("deleted gateway"), len(controlplane.Locations), "the gateways the upgrade replaced first")
 }
 
-func TestUpgrade_GivesAHostingClusterBlock0130BuiltEachComponentsApplicationTheBarmanCloudPluginsAmongThemAndTakesOutItsHostingFilesInTheSameCommit(t *testing.T) {
+func TestUpgrade_GivesAHostingClusterHoldingTheLegacyHostingFilesEachComponentsApplicationTheBarmanCloudPluginsAmongThemAndTakesOutItsHostingFilesInTheSameCommit(t *testing.T) {
 	t.Parallel()
-	e := builtOnV0130(t)
+	e := builtHoldingLegacyFiles(t)
 	from := commitCount(e)
 
 	commit := carriedCommit(e)
@@ -442,7 +443,7 @@ func TestUpgrade_CommitsNothingOverAFileListingItCannotReadWhole(t *testing.T) {
 
 func TestUpgrade_OnlyReplacesTheGatewaysOfARunningClusterAndGivesEachZoneInTurnTheReleasesMachineConfigurationThroughItsOwnRolloutJob(t *testing.T) {
 	t.Parallel()
-	e := builtOnV0130(t, trackMembers)
+	e := builtHoldingLegacyFiles(t, trackMembers)
 	onEarlierRelease(e)
 	cloud, robotWrites, installs := e.Cloud.Resources(), len(e.Robot.Writes()), e.Installed()
 	reads, imageServerRuns := e.Reads(), len(e.ImageServerRuns())
@@ -535,7 +536,7 @@ func TestUpgrade_ARunningClusterOfTheReleaseBeforeTakesTheKubeletServingApprover
 
 func TestUpgrade_CommitsNoKeyOfTheClustersSecretsToTheClusterRepositoryInAnyFileItWrites(t *testing.T) {
 	t.Parallel()
-	e := builtOnV0130(t, trackMembers)
+	e := builtHoldingLegacyFiles(t, trackMembers)
 	onEarlierRelease(e)
 	from := commitCount(e)
 
@@ -607,7 +608,7 @@ func TestUpgrade_ARunningCx23ClusterTakesTheListCx23Cpx22AndCreatesAndDeletesNoS
 
 func TestValidate_AClusterWhoseRepositoryHoldsNoComponentSetReadsPresentAndAsksForNoRedrive(t *testing.T) {
 	t.Parallel()
-	e := builtOnV0130(t)
+	e := builtHoldingLegacyFiles(t)
 	from := commitCount(e)
 	reportGateways(e)
 
@@ -638,12 +639,12 @@ func TestRenderingOf_RendersAgainAReleaseWhoseHandoverJobsRunAnotherToolsImage(t
 	k := onHel1Server(t).Cluster
 	repo := clusterrepo.For(robotclustertest.Owner, robotclustertest.App)
 
-	earlier, err := k.RenderingOf(rollout.Release{Components: components.HostingPolicies(), ToolsImage: v0521Tools, RepoURL: repo.URL()}, repo.FullName())
+	earlier, err := k.RenderingOf(rollout.Release{Components: components.HostingPolicies(), ToolsImage: carriedTools, RepoURL: repo.URL()}, repo.FullName())
 	require.NoError(t, err)
 	current, err := k.RenderingOf(rollout.Release{Components: components.HostingPolicies(), ToolsImage: tools.Image, RepoURL: repo.URL()}, repo.FullName())
 	require.NoError(t, err)
 
-	assert.NotEqual(t, earlier.Blobs(), current.Blobs(), "the files of one component set whose handover Jobs run %s and then %s", v0521Tools, tools.Image)
+	assert.NotEqual(t, earlier.Blobs(), current.Blobs(), "the files of one component set whose handover Jobs run %s and then %s", carriedTools, tools.Image)
 }
 
 func TestSubscribe_CommitsForAComponentThatStatesAResourceDefinitionAHandoverJobThatWaitsOnArgoCDsFieldManagerAndNamesNoAnnotation(t *testing.T) {
@@ -659,7 +660,7 @@ func TestSubscribe_CommitsForAComponentThatStatesAResourceDefinitionAHandoverJob
 
 func TestUpgrade_OfAClusterTheReleaseBeforeUpgradedChangesNothingOnASubscribeAndCommitsOnlyTheFilesThisReleaseChangesOrAdds(t *testing.T) {
 	t.Parallel()
-	e, changed := builtOnV0521(t)
+	e, changed := builtOnCarriedTools(t)
 	gateways := gatewayServerIDs(e)
 	before, from := e.Changes(), commitCount(e)
 

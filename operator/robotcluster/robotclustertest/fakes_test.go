@@ -120,6 +120,17 @@ func TestGitHub_AnswersAFileLargerThanTheContentsLimitWithoutItsContent(t *testi
 	assert.NotEmpty(t, read("small.yaml")["content"], "the content of a file at the limit")
 }
 
+func TestGitHub_FilesIsEveryFileOfEveryRepositoryTheFakeStillHolds(t *testing.T) {
+	e := robotclustertest.New(t, sub, cloudOnly)
+	e.GitHub.Plant(e.Repo(), "cluster/a.yaml", "a")
+	e.GitHub.Plant(robotclustertest.Owner+"/another", "b.yaml", "b")
+	e.GitHub.Plant(robotclustertest.Owner+"/removed", "c.yaml", "c")
+	e.GitHub.Remove(robotclustertest.Owner + "/removed")
+
+	assert.Equal(t, map[string]string{e.Repo() + "/cluster/a.yaml": "a", robotclustertest.Owner + "/another/b.yaml": "b"}, e.GitHub.Files(),
+		"the files keyed by repository and path")
+}
+
 func TestEnv_ArgoBehindHoldsArgoCDOnWhatItLastSynced(t *testing.T) {
 	e := settled(t)
 	cronJob := testutil.ObjectRef{Group: "batch", Kind: "CronJob", Namespace: "mitstack-node", Name: "mitstack-node-report"}

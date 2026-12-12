@@ -629,60 +629,17 @@ func TestManifests_TheRunnerServicesRunEveryPodThatHoldsTheRunnerTokenOnTheContr
 	}
 }
 
-// secretReaders are the subjects, as namespace/name for a service account, group:name for a group and user:name for a
-// user, that a binding of docs lets get, list or watch the Secret named secret in namespace.
-func secretReaders(t *testing.T, docs []renderedDoc, namespace, secret string) []string {
+func secretReaders(t *testing.T, namespace, secret string) []string {
 	t.Helper()
-	rules := map[string][]any{}
-	for _, d := range docs {
-		if d.doc["kind"] == "Role" || d.doc["kind"] == "ClusterRole" {
-			ns, _ := testutil.Field(t, d.doc, "metadata", "namespace").(string)
-			key := fmt.Sprintf("%v/%s/%v", d.doc["kind"], ns, testutil.Field(t, d.doc, "metadata", "name"))
-			rules[key] = slices.Concat(rules[key], testutil.ListOf(d.doc["rules"]))
-		}
+	var docs []map[string]any
+	for _, d := range renderedDocs(t) {
+		docs = append(docs, d.doc)
 	}
-	readers := map[string]bool{}
-	for _, d := range docs {
-		ns, _ := testutil.Field(t, d.doc, "metadata", "namespace").(string)
-		bindingNamespace := ""
-		switch {
-		// Argo CD applies a Role or RoleBinding rendered without a namespace to its Application's, which may be namespace.
-		case d.doc["kind"] == "RoleBinding" && (ns == namespace || ns == ""):
-			bindingNamespace = namespace
-		case d.doc["kind"] != "ClusterRoleBinding":
-			continue
-		}
-		ref, _ := d.doc["roleRef"].(map[string]any)
-		// A ClusterRole's key has no namespace, and a Role rendered without one counts as one in the binding's.
-		granted := rules[fmt.Sprintf("%v//%v", ref["kind"], ref["name"])]
-		if ref["kind"] == "Role" {
-			granted = slices.Concat(rules[fmt.Sprintf("Role/%s/%v", bindingNamespace, ref["name"])], granted)
-		}
-		if !grantsSecretRead(granted, secret) {
-			continue
-		}
-		for _, raw := range testutil.ListOf(d.doc["subjects"]) {
-			subject, _ := raw.(map[string]any)
-			switch subject["kind"] {
-			case "Group":
-				readers[fmt.Sprintf("group:%v", subject["name"])] = true
-			case "User":
-				readers[fmt.Sprintf("user:%v", subject["name"])] = true
-			default:
-				// The API server reads a service account subject with no namespace as one in its binding's namespace.
-				subjectNamespace, _ := subject["namespace"].(string)
-				if subjectNamespace == "" {
-					subjectNamespace = bindingNamespace
-				}
-				readers[fmt.Sprintf("%s/%v", subjectNamespace, subject["name"])] = true
-			}
-		}
-	}
-	return slices.Sorted(maps.Keys(readers))
+	return testutil.SecretReaders(t, docs, namespace, secret)
 }
 
 func TestManifests_OnlyTheComponentsThatServeEveryNamespacesSecretsReadThem(t *testing.T) {
-	assert.Equal(t, []string{"argocd/argocd-application-controller", "cert-manager/cert-manager", "cert-manager/cert-manager-cainjector", "cnpg-system/cloudnative-pg", "cnpg-system/plugin-barman-cloud", "external-secrets/external-secrets", "istio-system/istiod", "kube-system/sealed-secrets-controller", "traefik/traefik"}, secretReaders(t, renderedDocs(t), "app-shop", "shop-database"), "no manifest names app-shop, so only a right over every namespace's Secrets reads one there")
+	assert.Equal(t, []string{"argocd/argocd-application-controller", "cert-manager/cert-manager", "cert-manager/cert-manager-cainjector", "cnpg-system/cloudnative-pg", "cnpg-system/plugin-barman-cloud", "external-secrets/external-secrets", "istio-system/istiod", "kube-system/sealed-secrets-controller", "traefik/traefik"}, secretReaders(t, "app-shop", "shop-database"), "no manifest names app-shop, so only a right over every namespace's Secrets reads one there")
 }
 
 func TestManifests_KyvernosControllersReadOnlyTheKindsTheKitsPoliciesMatchOrGenerate(t *testing.T) {
@@ -700,22 +657,6 @@ func TestManifests_KyvernosControllersReadOnlyTheKindsTheKitsPoliciesMatchOrGene
 	assert.Equal(t, []any{reads("networking.k8s.io", "networkpolicies")}, testutil.Field(t, testutil.Named(t, docs, "ClusterRole", "kyverno:background-controller:additional"), "rules"))
 }
 
-// grantsSecretRead is whether a rule of rules lets its holder get, list or watch the Secret named secret.
-func grantsSecretRead(rules []any, secret string) bool {
-	for _, raw := range rules {
-		rule, _ := raw.(map[string]any)
-		groups, resources, verbs, names := testutil.ListOf(rule["apiGroups"]), testutil.ListOf(rule["resources"]), testutil.ListOf(rule["verbs"]), testutil.ListOf(rule["resourceNames"])
-		core := slices.Contains(groups, any("")) || slices.Contains(groups, any("*"))
-		onSecrets := slices.Contains(resources, any("secrets")) || slices.Contains(resources, any("*"))
-		reads := slices.ContainsFunc(verbs, func(v any) bool { return v == "get" || v == "list" || v == "watch" || v == "*" })
-		named := len(names) == 0 || slices.Contains(names, any(secret))
-		if core && onSecrets && reads && named {
-			return true
-		}
-	}
-	return false
-}
-
 func TestManifests_NoRoleBindingLetsARunnerJobsServiceAccountReadTheRunnerTokenOrTheSweepsCopyOfIt(t *testing.T) {
 	var accounts []string
 	for _, scaleSet := range slices.Sorted(maps.Keys(smallestServerOf)) {
@@ -727,10 +668,9 @@ func TestManifests_NoRoleBindingLetsARunnerJobsServiceAccountReadTheRunnerTokenO
 		"the copy the report's sweep removes dead runners with, which the report's namespace holds": {nodeconfig.TalosAPINamespace,
 			components.RunnerSweepTokenSecret, "argocd/argocd-application-controller"},
 	}
-	docs := renderedDocs(t)
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			readers := secretReaders(t, docs, tc.namespace, tc.secret)
+			readers := secretReaders(t, tc.namespace, tc.secret)
 
 			assert.Contains(t, readers, tc.witness, "a reader the cluster needs, which shows the search finds one")
 			for _, account := range accounts {
@@ -1274,6 +1214,22 @@ func podContainers(t *testing.T, pod renderedPod) map[string]map[string]any {
 		}
 	}
 	return containers
+}
+
+func TestManifests_TheKubeletHandsEachContainerTheShellScriptTheKitRendersForIt(t *testing.T) {
+	scripts := 0
+	for _, pod := range renderedPods(t) {
+		for name, container := range podContainers(t, pod) {
+			command := slices.Concat(testutil.ListOf(container["command"]), testutil.ListOf(container["args"]))
+			script := 1 + slices.IndexFunc(command, func(word any) bool { return word == "-c" || word == "-ec" })
+			if script == 0 {
+				continue
+			}
+			scripts++
+			assert.Equal(t, command[script], testutil.KubeletCommand(t, container)[script], "%s: the script of %s", pod.where, name)
+		}
+	}
+	assert.NotZero(t, scripts, "no container runs a shell script")
 }
 
 func containerFaults(name string, container map[string]any, want []string) []string {

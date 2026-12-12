@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -295,6 +296,40 @@ func ContainerEnv(t *testing.T, container any) map[string]string {
 		env[Field(t, e, "name").(string)] = fmt.Sprint(Field(t, e, "value"))
 	}
 	return env
+}
+
+// kubeletReference matches each $ the kubelet reads in a container's command, with the (NAME) or the character after it.
+var kubeletReference = regexp.MustCompile(`(?s)\$(?:\([^)]*\)|.)`)
+
+// KubeletCommand is container's command and arguments as the kubelet hands them over: each $(NAME) its environment
+// gives a plain value filled in, every $(text) it names no variable for kept whole, and each $$ beyond those turned into $.
+func KubeletCommand(t *testing.T, container any) []string {
+	t.Helper()
+	filled := map[string]string{"$$": "$"}
+	for _, e := range ListOf(Field(t, container, "env")) {
+		filled[fmt.Sprintf("$(%v)", Field(t, e, "name"))] = fmt.Sprint(Field(t, e, "value"))
+	}
+	var command []string
+	for _, word := range slices.Concat(ListOf(Field(t, container, "command")), ListOf(Field(t, container, "args"))) {
+		command = append(command, kubeletReference.ReplaceAllStringFunc(word.(string), func(reference string) string {
+			if value, ok := filled[reference]; ok {
+				return value
+			}
+			return reference
+		}))
+	}
+	return command
+}
+
+// RunContainer runs container's shell script as the kubelet hands it over, in an environment whose PATH finds the fakes
+// first and whose other variables are the container's, each replaced by the one of its name in env.
+func (tools *Tools) RunContainer(t *testing.T, container any, env ...string) (string, error) {
+	t.Helper()
+	var given []string
+	for name, value := range ContainerEnv(t, container) {
+		given = append(given, name+"="+value)
+	}
+	return RunBash(t, KubeletCommand(t, container)[2], tools.Env(append(given, env...)...))
 }
 
 // FreePort is a TCP port on the loopback address that nothing listens on.

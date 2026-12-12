@@ -158,55 +158,10 @@ func TestAutoscaler_TheSealedSecretsControllerThatOpensTheTokenRunsOnTheControlP
 	}
 }
 
-// secretReaders names, as namespace/name, each subject a binding in docs lets read the Secret namespace/name.
-func secretReaders(t *testing.T, docs []map[string]any, namespace, name string) []string {
-	t.Helper()
-	grants := func(role map[string]any) bool {
-		rules, _ := role["rules"].([]any)
-		for _, r := range rules {
-			rule := r.(map[string]any)
-			if !anyOf(rule["apiGroups"], "") || !anyOf(rule["resources"], "secrets") || !slices.ContainsFunc([]string{"get", "list", "watch", "*"}, func(v string) bool { return anyOf(rule["verbs"], v) }) {
-				continue
-			}
-			names, _ := rule["resourceNames"].([]any)
-			if len(names) == 0 || slices.Contains(names, any(name)) {
-				return true
-			}
-		}
-		return false
-	}
-	var readers []string
-	for _, kind := range []string{"RoleBinding", "ClusterRoleBinding"} {
-		for _, binding := range testutil.Kind(docs, kind) {
-			if kind == "RoleBinding" && testutil.Field(t, binding, "metadata", "namespace") != namespace {
-				continue
-			}
-			ref := testutil.Field(t, binding, "roleRef").(map[string]any)
-			role := testutil.Named(t, docs, ref["kind"].(string), ref["name"].(string))
-			if !grants(role) {
-				continue
-			}
-			for _, s := range binding["subjects"].([]any) {
-				subject := s.(map[string]any)
-				ns, _ := subject["namespace"].(string)
-				readers = append(readers, ns+"/"+subject["name"].(string))
-			}
-		}
-	}
-	slices.Sort(readers)
-	return slices.Compact(readers)
-}
-
-func anyOf(list any, want string) bool {
-	items, _ := list.([]any)
-	return slices.Contains(items, any(want))
-}
-
 func TestAutoscaler_OnlyTheAutoscalerAndItsUnsealerMayReadTheTokensSecret(t *testing.T) {
 	_, manifests := autoscalerManifests(t, components.Default(), autoscalerInputs())
-	docs := manifestDocs(t, manifests)
 
-	readers := secretReaders(t, docs, components.AutoscalerNamespace, components.AutoscalerSecret)
+	readers := testutil.SecretReaders(t, manifestDocs(t, manifests), components.AutoscalerNamespace, components.AutoscalerSecret)
 
 	assert.Equal(t, []string{
 		components.AutoscalerNamespace + "/" + components.AutoscalerName,
@@ -528,7 +483,7 @@ func TestAutoscaler_TheRankerRunsInTheAutoscalersPodAndAloneRewritesThePriorityO
 	assert.Equal(t, "60", env["READ_EVERY_SECONDS"], "one read a minute, a sixtieth of the 3,600 an hour Hetzner allows a project")
 	rules := testutil.Field(t, testutil.Named(t, docs, "Role", components.AutoscalerName), "rules").([]any)
 	assert.Equal(t, []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"configmaps"}, "resourceNames": []any{"cluster-autoscaler-priority-expander"},
-		"verbs": []any{"patch"}}}, slices.DeleteFunc(rules, func(r any) bool { return !anyOf(testutil.Field(t, r, "verbs"), "patch") }),
+		"verbs": []any{"patch"}}}, slices.DeleteFunc(rules, func(r any) bool { return !slices.Contains(r.(map[string]any)["verbs"].([]any), any("patch")) }),
 		"the ranker patches the priority ConfigMap and no other object in the namespace")
 	assert.Equal(t, []components.LiveField{{Kind: "ConfigMap", Namespace: components.AutoscalerNamespace, Name: "cluster-autoscaler-priority-expander",
 		JSONPointer: "/data/priorities"}}, manifests[len(manifests)-1].LiveFields, "Argo CD creates the ConfigMap with the pool's order and never puts it back over the ranker's")

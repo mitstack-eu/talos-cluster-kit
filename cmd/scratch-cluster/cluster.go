@@ -28,6 +28,7 @@ import (
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/callhold"
 	"github.com/mitstack-eu/block-kit/helpers/events"
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
@@ -39,6 +40,8 @@ const (
 	scalewayRegion    = "fr-par"
 	scalewayEndpoint  = "https://s3.fr-par.scw.cloud"
 	harborRequirement = "harbor-bucket"
+	// noRepositoryID is no repository's, and is listed as pushing since the engine account Job keeps an account only then.
+	noRepositoryID = "999999999999999999"
 	// Every Cloud pool worker takes this type, in poolLocation unless the run asks for one in every location.
 	poolServerType = "cpx32"
 	poolLocation   = "fsn1"
@@ -82,7 +85,8 @@ func scratchConfig(in inputs, toolsImage string) robotcluster.Config {
 	}
 	if in.harbor {
 		cfg.Harbor = func(contract.Desired) (*robotcluster.HarborRequest, error) {
-			return &robotcluster.HarborRequest{Host: "harbor." + string(in.label) + ".scratch.invalid", Requirement: harborRequirement}, nil
+			return &robotcluster.HarborRequest{Host: "harbor." + string(in.label) + ".scratch.invalid", Requirement: harborRequirement,
+				Pushers: []components.HarborPusher{{Repository: noRepositoryID, Project: string(in.label)}}}, nil
 		}
 	}
 	return cfg

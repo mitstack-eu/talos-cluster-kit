@@ -51,6 +51,7 @@ func TestOpenBaoSetup_ASetRunningOpenBaoRendersAnHourlyJobLoggingInAsItsServiceA
 	assert.Equal(t, components.RepositorySSHURL(testutil.InitRepository), env["MITSTACK_REPOSITORY_URL"])
 	assert.Equal(t, openbaoinit.RootTokenFile, env["MITSTACK_ROOT_TOKEN_PATH"])
 	assert.Equal(t, openbaoinit.CertificateFile, env["MITSTACK_CERTIFICATE_PATH"])
+	assert.Equal(t, openbaoinit.KnownValuePath+" "+openbaoinit.KnownValue, env["MITSTACK_KNOWN_VALUE_PATH"]+" "+env["MITSTACK_KNOWN_VALUE"])
 	mounted := testutil.MountedFrom(t, pod, container)
 	for variable, want := range map[string]string{
 		"MITSTACK_DEPLOY_KEY_FILE":  "secret " + openbaoinit.DeployKeySecret + "/" + openbaoinit.DeployKeyItem,

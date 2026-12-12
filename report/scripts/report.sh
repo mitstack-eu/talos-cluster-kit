@@ -3,8 +3,8 @@
 # health and the leader, each node's addresses with their types and its STATE and EPHEMERAL encryption, Argo CD's health
 # of each Application and each object it applied, what each Argo CD route answers a caller without a session, Argo CD's
 # Services, Ingresses and pod images, every Ingress with its class and the addresses its status holds, CloudNativePG's
-# objects with each cluster's primary, archiving and last backup, whether each instance is the primary and whether its
-# WAL receiver streams as its instance manager answers, the plugins it finds and each ObjectStore's recovery windows,
+# objects with each cluster's primary, archiving and last backup, each instance pod's role label and readiness, whether
+# it is the primary and whether its WAL receiver streams as its instance manager answers, the plugins it finds and each ObjectStore's recovery windows,
 # each CronJob a block labels with its last success and newest failure since, every pod's node, phase,
 # controller's kind, whether no node can take it and since when, its start and mesh redirection, and container states
 # with the message of each failed container in the newest failed pod of each Job the kit renders, the last failed exit
@@ -13,8 +13,8 @@
 # through its NodePort and at its pod's address, the pods each node's ztunnel holds by its current run's lines and each
 # running pod off the host network they do not, with the lines of each istio-cni and ztunnel container's current and
 # previous run, each
-# image reference the pods and the workloads' pod templates name, each OpenBao member's seal state and the active one,
-# each claim with its size and the default storage classes, every Service's type, each default-deny NetworkPolicy,
+# image reference the pods and the workloads' pod templates name, each OpenBao member's seal state, the active one and the
+# SHA-256 of the known value each serves, each claim with its size and the default storage classes, every Service's type, each default-deny NetworkPolicy,
 # the objects labelled mitstack.dev/subscription, the API server's key set, the mesh probe's
 # results, the outside probe's reading of each gateway's mirror, whether a TLS connection to Let's Encrypt's ACME API
 # opens through the network's default route, each repository credential Argo CD's SealedSecrets declare with each
@@ -29,20 +29,22 @@
 # Its watcher member says whether the watcher's Deployment has a ready pod.
 # With READ_SEALING_CERTIFICATE=true, its sealingCertificate member is the Sealed Secrets controller's public certificate,
 # or its sealingCertificateUnread member says why the read gave none.
+# With SERVICE_PROBE_NAMESPACE set, its serviceProbe member says when External Secrets last refreshed each secret there,
+# when cert-manager last issued each certificate and whether Sealed Secrets opened each sealed file.
 # With the argument watch, it watches the pods in RUNNERS_NAMESPACE and posts one report a quiet
 # REPORT_GATHER_QUIET_SECONDS after a pod no node can take, gathering those that arrive together for at most
 # REPORT_GATHER_MOST_SECONDS, opens the watch again when it ends cleanly, and exits when the watch or a report fails.
 # When a read, the body or the token request fails or times out, it posts an unsigned report whose error names it
 # instead, then exits non-zero. Once a report is posted, it gives its own CronJob's finished Jobs without a TTL the
 # one-day TTL, and exits non-zero when it cannot.
-# Usage: REPORT_URL=<https url> SUBSCRIPTION_ID=<id> HOST_IP=<this pod's node> REPORT_PROOF_SCRIPT=<script> MESH_PROBE_URL=<target's url> MESH_PROBE_ANSWER=<its answer> MESH_PROBE_IDENTITY=<its SPIFFE id> MESH_PROBE_CONFIGMAP=<namespace/name> OPENBAO_MEMBERS="<name>=<https url> ..." OPENBAO_CA_FILE=<pem> [DATABASE_CA_FILE=<pem>] ARGOCD_URL=<https url> GATEWAYS="<address> ..." EGRESS_URL=<https url> [POD_NAMESPACE=mitstack-node] [REPORT_TOKEN_FILE=/var/run/mitstack/token] [REPORT_READ_SECONDS=21] [RUNNERS_ORGANIZATION=<org> RUNNER_GROUP=<name> RUNNER_SCALE_SETS="<name> ..." RUNNERS_NAMESPACE=<namespace> RUNNER_TOKEN_FILE=<file> GITHUB_API_URL=<https url>] [READ_SEALING_CERTIFICATE=true] [REPORT_GATHER_QUIET_SECONDS=1] [REPORT_GATHER_MOST_SECONDS=10] report.sh [watch]
+# Usage: REPORT_URL=<https url> SUBSCRIPTION_ID=<id> HOST_IP=<this pod's node> REPORT_PROOF_SCRIPT=<script> MESH_PROBE_URL=<target's url> MESH_PROBE_ANSWER=<its answer> MESH_PROBE_IDENTITY=<its SPIFFE id> MESH_PROBE_CONFIGMAP=<namespace/name> OPENBAO_MEMBERS="<name>=<https url> ..." OPENBAO_CA_FILE=<pem> KNOWN_VALUE_ROLE=<role> KNOWN_VALUE_PATH=<path in kv> [ACCOUNT_TOKEN_FILE=<file>] [SERVICE_PROBE_NAMESPACE=<namespace>] [DATABASE_CA_FILE=<pem>] ARGOCD_URL=<https url> GATEWAYS="<address> ..." EGRESS_URL=<https url> [POD_NAMESPACE=mitstack-node] [REPORT_TOKEN_FILE=/var/run/mitstack/token] [REPORT_READ_SECONDS=21] [RUNNERS_ORGANIZATION=<org> RUNNER_GROUP=<name> RUNNER_SCALE_SETS="<name> ..." RUNNERS_NAMESPACE=<namespace> RUNNER_TOKEN_FILE=<file> GITHUB_API_URL=<https url>] [READ_SEALING_CERTIFICATE=true] [REPORT_GATHER_QUIET_SECONDS=1] [REPORT_GATHER_MOST_SECONDS=10] report.sh [watch]
 # It exists so the platform sees a cluster it never dials into, as ADR 0072 requires, with os:reader and no Secret right.
 set -euo pipefail
 
 # Nine limits of 21 seconds, the token request's 5, each with a 5-second kill grace, and the post's 20 make 264, which
 # leaves 16 seconds of the Job's activeDeadlineSeconds of 280 for the tools to start. The workload, Argo CD,
-# default-deny, credential, ObjectStore, scan, OpenBao, etcd status and egress reads run beside them, each within one limit,
-# and the mesh probe's call and the read of its outside result, which holds each gateway's reading, the admission
+# default-deny, credential, ObjectStore, scan, OpenBao state, service probe, etcd status and egress reads run beside them,
+# each within one limit, and OpenBao's login and the read of its known value, the mesh probe's call and the read of its outside result, which holds each gateway's reading, the admission
 # fixtures' read and their dry runs, and the pod and Ingress reads with the instance managers' calls, each within two,
 # the pod and Ingress reads with Traefik's calls within two and 5 seconds, the pod and Ingress reads with the mesh log
 # reads within two, and the runner sweep within five, all after the node read.
@@ -180,6 +182,7 @@ read_cluster() {
   read_beside sealed-secrets kubectl get sealedsecrets.bitnami.com -n argocd -o json &
   read_sealing_certificate &
   read_autoscaler_status &
+  read_service_probe &
   read_beside app-projects kubectl get appprojects.argoproj.io -n argocd -o json &
   read_beside object-stores kubectl get objectstores.barmancloud.cnpg.io -A -o json &
   read_beside security-scans kubectl get configmap "${scans_configmap#*/}" -n "${scans_configmap%%/*}" -o json &
@@ -192,8 +195,45 @@ read_cluster() {
       --max-time 5 "${member#*=}/v1/sys/seal-status" &
     read_beside "openbao/${member%%=*}.leader" curl -sS --fail --proto '=https' --cacert "$OPENBAO_CA_FILE" \
       --max-time 5 "${member#*=}/v1/sys/leader" &
+    read_known_value "${member%%=*}" "${member#*=}" &
   done
   wait
+}
+
+# read_known_value logs in to one OpenBao member as the pod's own account and keeps the SHA-256 of the value it serves,
+# or the read that failed. Each token passes through a file, since a command line shows in the node's process list.
+read_known_value() {
+  local name=openbao/$1.known-value url=$2 file=$work/openbao/$1.known-value read=auth/kubernetes/login hash=
+  if known_value_login "$name" "$url/v1/$read" && read=kv/data/$KNOWN_VALUE_PATH && kept "$name" curl -q -sS --fail --proto '=https' \
+    --cacert "$OPENBAO_CA_FILE" --max-time 5 -H @"$file.headers" "$url/v1/$read"; then
+    hash=$(jq -ej '.data.data.value | strings' "$file.out" 2> /dev/null | sha256sum) || hash=
+  fi
+  jq -c -n --arg read "$read" --arg hash "${hash%% *}" --argjson status "$(cat "$file.status")" --rawfile stderr "$file.err" '
+    if $hash != "" then {sha256: $hash}
+    else {error: {read: $read, exitStatus: $status,
+      stderr: (if $status == 0 then "the answer holds no known value" else $stderr[-512:] end)}} end' > "$file.json"
+}
+
+# known_value_login logs in at the URL $2 under the name $1 and leaves the token it gets in that name's header file.
+known_value_login() {
+  local name=$1 url=$2 file=$work/$1
+  # shellcheck disable=SC2016 # jq expands its own arguments
+  kept "$name" jq -c -n --arg role "$KNOWN_VALUE_ROLE" \
+    --rawfile jwt "${ACCOUNT_TOKEN_FILE:-/var/run/secrets/kubernetes.io/serviceaccount/token}" \
+    '{role: $role, jwt: ($jwt | rtrimstr("\n"))}' || return 1
+  mv "$file.out" "$file.login"
+  kept "$name" curl -q -sS --fail --proto '=https' --cacert "$OPENBAO_CA_FILE" --max-time 5 \
+    -H 'Content-Type: application/json' --data-binary @"$file.login" "$url" || return 1
+  mv "$file.out" "$file.answer"
+  kept "$name" jq -r '"X-Vault-Token: " + ((.auth.client_token | strings) // error("the answer holds no client token"))' \
+    "$file.answer" || return 1
+  mv "$file.out" "$file.headers"
+}
+
+# kept makes one read as read_beside does, and fails when the read did.
+kept() {
+  read_beside "$@"
+  [ "$(cat "$work/$1.status")" = 0 ]
 }
 
 # read_sealing_certificate reads the Sealed Secrets controller's public certificate through the API server's Service
@@ -214,6 +254,16 @@ read_autoscaler_status() {
   printf 1 > "$work/autoscaler-status.status"
   [ "${READ_AUTOSCALER_STATUS:-}" = true ] || return 0
   read_beside autoscaler-status kubectl get configmap cluster-autoscaler-status --namespace kube-system --output 'jsonpath={.data.status}'
+}
+
+# read_service_probe reads the objects of SERVICE_PROBE_NAMESPACE, only when it names one.
+read_service_probe() {
+  : > "$work/service-probe.out"
+  : > "$work/service-probe.err"
+  printf 0 > "$work/service-probe.status"
+  [ -n "${SERVICE_PROBE_NAMESPACE:-}" ] || return 0
+  read_beside service-probe kubectl get externalsecrets.external-secrets.io,certificates.cert-manager.io,sealedsecrets.bitnami.com \
+    -n "$SERVICE_PROBE_NAMESPACE" -o json
 }
 
 # sweep_runners removes nothing once a read fails, since it then cannot tell a dead runner from one ARC still holds.
@@ -395,7 +445,9 @@ read_instance_status() {
     | ([.spec.containers[]? | select(.name == "postgres")][0] // {}) as $postgres
     | ([$postgres.ports[]? | select(.name == "status") | .containerPort][0] // null) as $port
     | (if ($postgres.command // []) | index("--status-port-tls") then "https" else "http" end) as $scheme
-    | [({namespace: .metadata.namespace, cluster: (.metadata.labels["cnpg.io/cluster"] // null), name: .metadata.name} | tojson),
+    | [({namespace: .metadata.namespace, cluster: (.metadata.labels["cnpg.io/cluster"] // null), name: .metadata.name,
+        role: (.metadata.labels["cnpg.io/instanceRole"] // null),
+        ready: ([.status.conditions[]? | select(.type == "Ready") | .status == "True"] | any)} | tojson),
       $scheme, (if .status.podIP and $port
         then "\(.metadata.labels["cnpg.io/cluster"])-rw.\(.metadata.namespace).svc:\($port):\(.status.podIP)" else "" end)] | @tsv' \
     "$work/pods.out" > "$dir/instances" 2> /dev/null || return 0
@@ -720,7 +772,8 @@ argocd_route() {
     end' > "$out.json"
 }
 
-# openbao_members prints one entry per OpenBao member: its seal state and whether it is active, or the read that failed.
+# openbao_members prints one entry per OpenBao member: its seal state, whether it is active and the known value's hash, or
+# each read that failed.
 openbao_members() {
   local member name dir=$work/openbao
   for member in $OPENBAO_MEMBERS; do
@@ -729,18 +782,19 @@ openbao_members() {
       --rawfile seal "$dir/$name.seal-status.out" --rawfile seal_err "$dir/$name.seal-status.err" \
       --argjson seal_status "$(cat "$dir/$name.seal-status.status")" \
       --rawfile leader "$dir/$name.leader.out" --rawfile leader_err "$dir/$name.leader.err" \
-      --argjson leader_status "$(cat "$dir/$name.leader.status")" '
+      --argjson leader_status "$(cat "$dir/$name.leader.status")" \
+      --slurpfile known "$dir/$name.known-value.json" '
       def failed($read; $status; $stderr): {read: $read, exitStatus: $status, stderr: $stderr[-512:]};
       def unread: {name: $name, initialized: null, sealed: null, active: null};
       ((try ($seal | fromjson) catch null) | if type == "object" then . else {} end) as $s
       | ((try ($leader | fromjson) catch null) | if type == "object" then . else {} end) as $l
-      | if $seal_status != 0 then unread + {error: failed("sys/seal-status"; $seal_status; $seal_err)}
+      | (if $seal_status != 0 then unread + {error: failed("sys/seal-status"; $seal_status; $seal_err)}
         elif ($s.sealed | type) != "boolean" then unread + {error: failed("sys/seal-status"; 0; "the answer names no seal state")}
         else {name: $name, initialized: $s.initialized, sealed: $s.sealed}
           + if $leader_status != 0 then {active: null, error: failed("sys/leader"; $leader_status; $leader_err)}
             elif ($l.is_self | type) != "boolean" then {active: null, error: failed("sys/leader"; 0; "the answer names no is_self")}
             else {active: $l.is_self} end
-        end'
+        end) + {knownValue: $known[0]}'
   done
 }
 
@@ -848,6 +902,10 @@ body() {
     --rawfile default_deny_err "$work/default-deny.err" \
     --argjson default_deny_status "$(cat "$work/default-deny.status")" \
     --slurpfile openbao "$work/openbao.json" \
+    --arg service_probe_namespace "${SERVICE_PROBE_NAMESPACE:-}" \
+    --rawfile service_probe "$work/service-probe.out" \
+    --rawfile service_probe_err "$work/service-probe.err" \
+    --argjson service_probe_status "$(cat "$work/service-probe.status")" \
     --rawfile cnpg "$work/cloudnative-pg.out" \
     --rawfile cnpg_err "$work/cloudnative-pg.err" \
     --argjson cnpg_status "$(cat "$work/cloudnative-pg.status")" \
@@ -1122,6 +1180,16 @@ body() {
       if $status != 0 then {exitStatus: $status, stderr: $stderr[-1024:]}
       else try read catch {exitStatus: 0, stderr: $refusal}
       end;
+    # A refresh or an issue that happened again shows in its time, and a controller that answered a sealed file in its
+    # Synced condition. No data leaves the cluster.
+    def service_probe: (.items | group_by(.kind) | map({key: .[0].kind, value: .}) | from_entries) as $of | {
+      externalSecrets: [$of.ExternalSecret[]? | {name: .metadata.name, refreshedAt: .status.refreshTime, ready: ready}],
+      certificates: [$of.Certificate[]? | {name: .metadata.name, issuedAt: .status.notBefore, renewalAt: .status.renewalTime,
+        revision: .status.revision, ready: ready}],
+      sealedSecrets: [$of.SealedSecret[]? | (.status.conditions // [] | map(select(.type == "Synced"))[0]) as $synced
+        | {name: .metadata.name, createdAt: .metadata.creationTimestamp, generation: .metadata.generation,
+          observedGeneration: .status.observedGeneration}
+          + if $synced.status == "True" then {synced: true, syncedAt: $synced.lastUpdateTime} else {synced: false, syncedAt: null} end]};
     # Of an Ingress's status only each address leaves the cluster, and its class is cut, so its size has a bound.
     def ingress: {
       namespace: .metadata.namespace, name: .metadata.name,
@@ -1375,6 +1443,8 @@ body() {
       nodeMesh: node_mesh,
       images: image_list,
       openbao: {members: $openbao, leader: ([$openbao[] | select(.active == true) | .name] | .[0])},
+      serviceProbe: beside($service_probe_status; $service_probe_err; "kubectl exited 0, and its output is not the service probe's objects";
+        $service_probe | fromjson | service_probe),
       storage: beside($storage_status; $storage_err;
         "kubectl exited 0, and its output is not the claims, storage classes and Services this report reads";
         $storage | fromjson | storage),
@@ -1409,6 +1479,7 @@ body() {
         else {sealingCertificateUnread: "kubectl exited 0, and its answer is not one PEM certificate alone"} end)
       + ($autoscaler_status | rtrimstr("\n") | if $autoscaler_status_code == 0 and length > 0 and utf8bytelength <= 32768
           then {autoscalerStatus: .} else {} end)
+    | if $service_probe_namespace == "" then del(.serviceProbe) else . end
     # The mesh's oldest lines go first, before any reading the platform judges.
     | if (tojson | utf8bytelength) < 256 * 1024 or (.nodeMesh | type) != "array" then . else mesh_lines_within_limit end
     | if tojson | utf8bytelength < 256 * 1024 then . else del(.argocd.applications[].resources) end
@@ -1453,6 +1524,7 @@ main() {
   : "${MESH_PROBE_URL:?names the target of the mesh probe}" "${MESH_PROBE_ANSWER:?names what the target answers}"
   : "${MESH_PROBE_IDENTITY:?names the SPIFFE identity of the target}" "${MESH_PROBE_CONFIGMAP:?names the ConfigMap of the outside probe}"
   : "${OPENBAO_MEMBERS?names each OpenBao member and its URL, or none on a cluster that runs no OpenBao}" "${OPENBAO_CA_FILE:?names the authority that signs the OpenBao certificate}"
+  : "${KNOWN_VALUE_ROLE:?names the OpenBao role that reads the known value}" "${KNOWN_VALUE_PATH:?names where OpenBao holds it}"
   : "${ARGOCD_URL:?names the URL of the Argo CD server}" "${EGRESS_URL:?names where the egress reading opens a TLS connection}"
   : "${GATEWAYS?names the address of each gateway}"
   local token_file=${REPORT_TOKEN_FILE:-/var/run/mitstack/token} status=0

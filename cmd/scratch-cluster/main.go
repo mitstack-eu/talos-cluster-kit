@@ -2,7 +2,7 @@
 // repository in a GitHub organisation and its own stand-in for the platform, runs a component's own checks, and tears
 // down what carries its label.
 //
-// Usage, from cmd/scratch-cluster, its own module: go run . -label <run> -tools-image <ref> [-commit <sha>] [-harbor] [-autoscaler]
+// Usage, from cmd/scratch-cluster, its own module: go run . -label <run> -tools-image <ref> [-commit <sha>] [-harbor] [-autoscaler] [-every-location]
 // or go run . -label <run> -teardown
 //
 // It exists so a change to a component is proven on a real cluster before a release carries it.
@@ -49,7 +49,9 @@ type inputs struct {
 	commit     string
 	harbor     bool
 	autoscaler bool
-	teardown   bool
+	// everyLocation keeps one worker in each location, so the cluster spreads its controllers as a large one does.
+	everyLocation bool
+	teardown      bool
 	// toolsImage is the image the kit's CI pushed for the commit under the run's label, named by its digest.
 	toolsImage string
 	// inCommitTree is set when the run already stands in the named commit's tree with its tools image pinned.
@@ -87,6 +89,7 @@ func cli(args []string, getenv func(string) string, stderr io.Writer, start func
 	flags.StringVar(&in.commit, "commit", "", "the full sha of the kit commit to build; empty builds the checkout's HEAD")
 	flags.BoolVar(&in.harbor, "harbor", false, "switch Harbor on and run its checks")
 	flags.BoolVar(&in.autoscaler, "autoscaler", false, "switch the cluster autoscaler on, on a pool that may grow by one worker")
+	flags.BoolVar(&in.everyLocation, "every-location", false, "keep one worker in each location instead of one worker in all")
 	flags.BoolVar(&in.teardown, "teardown", false, "delete everything carrying the label instead of building")
 	flags.StringVar(&in.toolsImage, "tools-image", "", "the tools image the kit's CI pushed for the commit under the run's label")
 	flags.BoolVar(&in.inCommitTree, "in-commit-tree", false, "set by the run itself when it builds inside the named commit")

@@ -35,6 +35,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/openbaoinit"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 	"github.com/mitstack-eu/talos-cluster-kit/tools"
@@ -63,6 +64,7 @@ const (
 	scansRead         = "get configmap mitstack-security-scans -n kube-system -o json"
 	scanCronJobRead   = "get cronjob.batch mitstack-security-scan -n kube-system -o json"
 	scanEventsRead    = "get events -n kube-system -o json"
+	serviceProbeRead  = "get externalsecrets.external-secrets.io,certificates.cert-manager.io,sealedsecrets.bitnami.com -n mitstack-service-probe -o json"
 	selfCheck         = "auth can-i patch jobs.batch --namespace mitstack-node"
 	// dryRunAnswer refuses the app-label and Pod Security fixtures as Kyverno and the API server word it, and admits the rest.
 	dryRunAnswer = `case "$(cat "${@: -1}")" in
@@ -74,10 +76,10 @@ const (
   exit 1 ;;
 *) echo 'deployment.apps/refused-require-image-digest created (server dry run)' ;;
 esac`
-	tokenRequest      = "create token mitstack-node-report -n mitstack-node "
-	reportProof       = "report-proof-fixture"
-	proofScript       = `exec kubectl create token "$4" -n "$3" --for "$2" --body-sha256 "$(sha256sum < "$1" | cut -d ' ' -f 1)"`
-	failedRead        = `head -c 2000 /dev/zero | tr '\0' x >&2; printf '\nerror: the server is gone\n' >&2
+	tokenRequest = "create token mitstack-node-report -n mitstack-node "
+	reportProof  = "report-proof-fixture"
+	proofScript  = `exec kubectl create token "$4" -n "$3" --for "$2" --body-sha256 "$(sha256sum < "$1" | cut -d ' ' -f 1)"`
+	failedRead   = `head -c 2000 /dev/zero | tr '\0' x >&2; printf '\nerror: the server is gone\n' >&2
 printf 'token ` + reportToken + `\nAuthorization: Bearer abc.def\nsigned eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln\n\0' >&2
 exit 3`
 )
@@ -120,7 +122,8 @@ func kubectlAnswering(overrides map[string]string) string {
 		ingressesRead: `echo '{"apiVersion": "v1", "kind": "List", "items": []}'`, defaultDenyRead: "cat testdata/default-deny.json",
 		sealedSecretsRead: "cat testdata/sealed-secrets.json", appProjectsRead: "cat testdata/app-projects.json", objectStoresRead: "cat testdata/object-stores.json",
 		fixturesRead: "cat testdata/admission-fixtures.json", dryRun: dryRunAnswer, scansRead: "cat testdata/security-scans.json",
-		scanCronJobRead: "cat testdata/security-scan-cronjob.json", scanEventsRead: `echo '{"items": []}'`, selfCheck: "echo yes"}
+		scanCronJobRead: "cat testdata/security-scan-cronjob.json", scanEventsRead: `echo '{"items": []}'`, selfCheck: "echo yes",
+		serviceProbeRead: "cat testdata/service-probe.json"}
 	for _, kind := range subscriptionKinds {
 		answers[subscriptionRead(kind)] = "cat testdata/subscription-resources/" + kind + ".json"
 	}
@@ -256,8 +259,9 @@ func runScriptClosing(t *testing.T, unanswered int, fakes map[string]string, arg
 	if _, ok := all["jq"]; !ok {
 		tools.AddImageJq(t)
 	}
-	token := filepath.Join(t.TempDir(), "token")
+	token, account := filepath.Join(t.TempDir(), "token"), filepath.Join(t.TempDir(), "account")
 	require.NoError(t, os.WriteFile(token, []byte(reportToken), 0o600))
+	require.NoError(t, os.WriteFile(account, []byte(accountToken+"\n"), 0o600))
 
 	script, rendered := renderedScript(t, server.URL, "mitstack-node-report")
 
@@ -268,7 +272,8 @@ func runScriptClosing(t *testing.T, unanswered int, fakes map[string]string, arg
 		"REPORT_TOKEN_FILE=" + token, "CURL_CA_BUNDLE=" + ca, "MESH_PROBE_URL=" + meshTarget(t),
 		"MESH_PROBE_ANSWER=" + rendered["MESH_PROBE_ANSWER"], "MESH_PROBE_IDENTITY=" + rendered["MESH_PROBE_IDENTITY"],
 		"MESH_PROBE_CONFIGMAP=" + rendered["MESH_PROBE_CONFIGMAP"], "OPENBAO_MEMBERS=" + openBao(t, healthyOpenBao...),
-		"OPENBAO_CA_FILE=" + ca, "ARGOCD_URL=" + argoCD(t, signedOut, http.StatusOK, loginsOff)}, env...)...), args...)
+		"OPENBAO_CA_FILE=" + ca, "KNOWN_VALUE_ROLE=" + rendered["KNOWN_VALUE_ROLE"], "KNOWN_VALUE_PATH=" + rendered["KNOWN_VALUE_PATH"],
+		"ACCOUNT_TOKEN_FILE=" + account, "SERVICE_PROBE_NAMESPACE=" + components.ServiceProbeNamespace, "ARGOCD_URL=" + argoCD(t, signedOut, http.StatusOK, loginsOff)}, env...)...), args...)
 	posted.mu.Lock()
 	defer posted.mu.Unlock()
 	return tools, posted, out, err
@@ -313,10 +318,29 @@ func argoCD(t *testing.T, userinfo string, settingsStatus int, settings string) 
 type openBaoMember struct {
 	sealed, active, down bool
 	delay                time.Duration
-	seal                 string
+	seal, known          string
 }
 
+const accountToken, clientToken = "account-token-fixture", "b.client-token-fixture"
+
 var healthyOpenBao = []openBaoMember{{active: true}, {}, {}}
+
+// serveKnownValue answers the known value as OpenBao does, only to the role that logs in with the pod's account.
+func (m openBaoMember) serveKnownValue(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	login, err := io.ReadAll(r.Body)
+	assert.NoError(t, err)
+	switch {
+	case m.sealed:
+		http.Error(w, `{"errors":["Vault is sealed"]}`, http.StatusServiceUnavailable)
+	case r.URL.Path == "/v1/auth/kubernetes/login":
+		assert.JSONEq(t, `{"role":"`+openbaoinit.KnownValueRole+`","jwt":"`+accountToken+`"}`, string(login), "the login of the report")
+		_, _ = io.WriteString(w, `{"auth":{"client_token":"`+clientToken+`"}}`)
+	case r.URL.Path == "/v1/kv/data/"+openbaoinit.KnownValuePath && r.Header.Get("X-Vault-Token") == clientToken:
+		_, _ = io.WriteString(w, cmp.Or(m.known, `{"data":{"data":{"value":"`+openbaoinit.KnownValue+`"}}}`))
+	default:
+		http.NotFound(w, r)
+	}
+}
 
 func openBao(t *testing.T, members ...openBaoMember) string {
 	t.Helper()
@@ -334,7 +358,7 @@ func openBao(t *testing.T, members ...openBaoMember) string {
 			case "/v1/sys/leader":
 				_, _ = fmt.Fprintf(w, `{"ha_enabled":true,"is_self":%t,"leader_address":"https://openbao-0.openbao-internal:8200"}`, m.active)
 			default:
-				http.NotFound(w, r)
+				m.serveKnownValue(t, w, r)
 			}
 		}))
 		t.Cleanup(server.Close)
@@ -386,7 +410,7 @@ func TestReport_PostsEachNodeWithItsTalosVersionAndAllocatableTheEtcdMembershipA
 	require.NotEmpty(t, calls)
 	beside := []string{"kubectl " + meshProbeRead, "kubectl " + podsRead, "kubectl " + workloadsRead, "kubectl " + ingressesRead, "kubectl " + defaultDenyRead,
 		"talosctl " + etcdStatusRead, "kubectl " + sealedSecretsRead, "kubectl " + appProjectsRead, "kubectl " + fixturesRead,
-		"kubectl " + objectStoresRead,
+		"kubectl " + objectStoresRead, "kubectl " + serviceProbeRead,
 		"kubectl " + scansRead, "kubectl " + scanCronJobRead, "kubectl " + scanEventsRead}
 	for _, read := range beside {
 		assert.Contains(t, calls[:len(calls)-1], read, "a read beside the others ends before the proof")
@@ -484,13 +508,18 @@ func TestReport_NamesEachEtcdMembersHealthTheLeaderAndTheStatusReadThatFailed(t 
 	}
 }
 
-func TestReport_NamesEachOpenBaoMembersSealStateTheActiveOneAndEachReadThatFailed(t *testing.T) {
-	member := func(name string, sealed, active bool) map[string]any {
-		return map[string]any{"name": name, "initialized": true, "sealed": sealed, "active": active}
+func TestReport_NamesEachOpenBaoMembersSealStateTheActiveOneTheHashOfTheKnownValueItServesAndEachReadThatFailed(t *testing.T) {
+	failed := func(read string, status float64) map[string]any {
+		return map[string]any{"error": map[string]any{"read": read, "exitStatus": status}}
 	}
-	unread := func(name string, status float64) map[string]any {
-		return map[string]any{"name": name, "initialized": nil, "sealed": nil, "active": nil,
-			"error": map[string]any{"read": "sys/seal-status", "exitStatus": status}}
+	refusedLogin := func(status float64) map[string]any { return failed("auth/kubernetes/login", status) }
+	serves := map[string]any{"sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(openbaoinit.KnownValue)))}
+	member := func(name string, sealed, active bool, known ...map[string]any) map[string]any {
+		return map[string]any{"name": name, "initialized": true, "sealed": sealed, "active": active, "knownValue": append(known, serves)[0]}
+	}
+	unread := func(name string, status float64, known map[string]any) map[string]any {
+		return map[string]any{"name": name, "initialized": nil, "sealed": nil, "active": nil, "knownValue": known,
+			"error": failed("sys/seal-status", status)["error"]}
 	}
 	cases := map[string]struct {
 		members []openBaoMember
@@ -500,13 +529,15 @@ func TestReport_NamesEachOpenBaoMembersSealStateTheActiveOneAndEachReadThatFaile
 		"every member is unsealed": {healthyOpenBao,
 			[]any{member("openbao-0", false, true), member("openbao-1", false, false), member("openbao-2", false, false)}, "openbao-0"},
 		"one member is sealed": {[]openBaoMember{{active: true}, {sealed: true}, {}},
-			[]any{member("openbao-0", false, true), member("openbao-1", true, false), member("openbao-2", false, false)}, "openbao-0"},
+			[]any{member("openbao-0", false, true), member("openbao-1", true, false, refusedLogin(22)), member("openbao-2", false, false)}, "openbao-0"},
 		"the active member does not answer": {[]openBaoMember{{down: true}, {}},
-			[]any{unread("openbao-0", 7), member("openbao-1", false, false)}, nil},
+			[]any{unread("openbao-0", 7, refusedLogin(7)), member("openbao-1", false, false)}, nil},
 		"one member answers too late": {[]openBaoMember{{active: true}, {delay: 3 * time.Second}},
-			[]any{member("openbao-0", false, true), unread("openbao-1", 124)}, "openbao-0"},
+			[]any{member("openbao-0", false, true), unread("openbao-1", 124, refusedLogin(124))}, "openbao-0"},
 		"one member answers JSON that is not an object": {[]openBaoMember{{active: true}, {seal: "[1]"}},
-			[]any{member("openbao-0", false, true), unread("openbao-1", 0)}, "openbao-0"},
+			[]any{member("openbao-0", false, true), unread("openbao-1", 0, serves)}, "openbao-0"},
+		"one member's answer holds no known value": {[]openBaoMember{{active: true}, {known: `{"data":{"data":{}}}`}},
+			[]any{member("openbao-0", false, true), member("openbao-1", false, false, failed("kv/data/"+openbaoinit.KnownValuePath, 0))}, "openbao-0"},
 		"the cluster runs no OpenBao": {nil, []any{}, nil},
 	}
 	for name, tc := range cases {
@@ -517,14 +548,41 @@ func TestReport_NamesEachOpenBaoMembersSealStateTheActiveOneAndEachReadThatFaile
 			openbao, ok := posted.body["openbao"].(map[string]any)
 			require.True(t, ok, "the report carries no openbao member")
 			for _, got := range openbao["members"].([]any) {
-				if failed, ok := got.(map[string]any)["error"].(map[string]any); ok {
-					assert.IsType(t, "", failed["stderr"], "the failed read carries curl's stderr")
-					delete(failed, "stderr")
+				for _, read := range []any{got, testutil.Field(t, got, "knownValue")} {
+					if failed, ok := read.(map[string]any)["error"].(map[string]any); ok {
+						assert.IsType(t, "", failed["stderr"], "the failed read carries curl's stderr")
+						delete(failed, "stderr")
+					}
 				}
 			}
 			assert.Equal(t, map[string]any{"members": tc.want, "leader": tc.leader}, openbao)
 		})
 	}
+}
+
+func TestReport_PostsNoKnownValueAndPutsNoTokenOnACommandLine(t *testing.T) {
+	curl, err := exec.LookPath("curl")
+	require.NoError(t, err)
+
+	tools, posted, out, err := runReport(t, map[string]string{"curl": "exec '" + curl + `' "$@"`})
+
+	require.NoError(t, err, out)
+	calls := strings.Join(tools.Calls(t), "\n")
+	require.Contains(t, calls, "/v1/kv/data/"+openbaoinit.KnownValuePath, "the read of the known value")
+	for _, secret := range []string{openbaoinit.KnownValue, accountToken, clientToken} {
+		assert.NotContains(t, string(posted.raw)+out+calls, secret, "the report, its log or a command line")
+	}
+}
+
+func TestReport_ReadsNoServiceProbeOnAClusterThatRunsNoOpenBao(t *testing.T) {
+	_, env := renderedScript(t, reportURL, "mitstack-node-report")
+	require.Empty(t, env["SERVICE_PROBE_NAMESPACE"], "the manifests of a cluster that runs no OpenBao name none")
+
+	tools, posted, out, err := runReport(t, nil, "SERVICE_PROBE_NAMESPACE=")
+
+	require.NoError(t, err, out)
+	assert.NotContains(t, posted.body, "serviceProbe")
+	assert.NotContains(t, tools.Calls(t), "kubectl "+serviceProbeRead)
 }
 
 func TestManifests_PointsTheReportAtEachOpenBaoPodByANameItsCertificateHoldsTrustsItsAuthorityAndOpenBaoTakesItsCallsOnItsAPIPort(t *testing.T) {
@@ -553,6 +611,8 @@ func TestManifests_PointsTheReportAtEachOpenBaoPodByANameItsCertificateHoldsTrus
 		want = append(want, fmt.Sprintf("%s=https://%s.%s:8200", pod, pod, domain))
 	}
 	assert.Equal(t, strings.Join(want, " "), env["OPENBAO_MEMBERS"])
+	assert.Equal(t, []string{openbaoinit.KnownValueRole, openbaoinit.KnownValuePath, components.ServiceProbeNamespace},
+		[]string{env["KNOWN_VALUE_ROLE"], env["KNOWN_VALUE_PATH"], env["SERVICE_PROBE_NAMESPACE"]}, "what the report reads on a cluster that runs OpenBao")
 	assert.Contains(t, testutil.Field(t, testutil.Named(t, tls, "Certificate", "openbao-tls"), "spec", "dnsNames"), "*."+domain)
 
 	bundle := testutil.Named(t, tls, "Bundle", "openbao-ca")
@@ -758,6 +818,17 @@ func TestReport_PostsEachMemberItReadsFromAHealthyCluster(t *testing.T) {
 				"policyTypes": []any{"Ingress", "Egress"}, "ingressRules": float64(0), "egressRules": float64(0), "managedBy": "kyverno"},
 			map[string]any{"namespace": "app-pg", "name": "mitstack-default-deny", "podSelector": map[string]any{"matchLabels": map[string]any{"app": "pg"}},
 				"policyTypes": []any{"Ingress"}, "ingressRules": float64(1), "egressRules": float64(0), "managedBy": nil}}},
+		"when the service probe's secret was last refreshed, its certificate last issued and each sealed file last opened": {"serviceProbe", "", map[string]any{
+			"externalSecrets": []any{map[string]any{"name": "certificate-copy", "refreshedAt": "2026-10-23T15:41:07Z", "ready": true}},
+			"certificates": []any{map[string]any{"name": "test-certificate", "issuedAt": "2026-10-23T15:32:10Z",
+				"renewalAt": "2026-10-23T15:47:10Z", "revision": float64(9), "ready": true}},
+			"sealedSecrets": []any{
+				map[string]any{"name": "drill-2", "createdAt": "2026-10-23T15:40:00Z", "generation": float64(1), "observedGeneration": float64(1),
+					"synced": true, "syncedAt": "2026-10-23T15:40:02Z"},
+				map[string]any{"name": "drill-3", "createdAt": "2026-10-23T15:44:58Z", "generation": float64(1), "observedGeneration": nil,
+					"synced": false, "syncedAt": nil},
+				map[string]any{"name": "drill-4", "createdAt": "2026-10-23T15:41:00Z", "generation": float64(1), "observedGeneration": float64(1),
+					"synced": false, "syncedAt": nil}}}},
 		"each sealed repository credential's name, secret type, project and URL, from its template alone": {"repositorySecrets", "", []any{
 			map[string]any{"name": "cluster-repository", "secretType": "repository", "project": "",
 				"url": "ssh://git@ssh.github.com:443/mitstack-eu/poc-talos4-cluster.git"},
@@ -1141,6 +1212,32 @@ func TestReport_LeavesOutTheOldestMeshLinesOfEachRunFirstAndCountsThemWhenTheBod
 	}
 }
 
+func TestReport_PaysForADrillsReadingsWithTheOldestMeshLinesAloneAndKeepsThemWholeInTheFullestBody(t *testing.T) {
+	manyLines := map[string]string{meshLogRead("ztunnel-h3j6k", "container=istio-proxy"): `seq -f '2026-11-28T11:00:00Z info access connection complete %g' 8000`}
+	manyObjects := `jq '.items[0].status.resources = [range(4000) | {version: "v1", kind: "ConfigMap", name: "settings-\(.)", status: "Synced"}]' testdata/applications.json`
+	crowded, _ := crowdedPods(t)
+	posts := func(answers map[string]string, env ...string) map[string]any {
+		all := maps.Clone(meshAnswers)
+		maps.Copy(all, answers)
+		_, posted, out, err := runReport(t, map[string]string{"kubectl": kubectlAnswering(all), "date": reportAt}, env...)
+		require.NoError(t, err, out)
+		require.LessOrEqual(t, len(posted.raw), 256<<10, "the body fits the platform's limit")
+		return posted.body
+	}
+	leftOut := func(body map[string]any) float64 {
+		return body["nodeMesh"].([]any)[0].(map[string]any)["logs"].([]any)[3].(map[string]any)["linesLeftOut"].(float64)
+	}
+
+	roomy, without, with := posts(nil), posts(manyLines, "SERVICE_PROBE_NAMESPACE=", "OPENBAO_MEMBERS="), posts(manyLines)
+	fullest := posts(map[string]string{applicationsRead: manyObjects, podsRead: "cat " + crowded})
+
+	assert.Greater(t, leftOut(with), leftOut(without), "the readings take their room from the mesh lines")
+	assert.Subset(t, fullest, map[string]any{"openbao": roomy["openbao"], "serviceProbe": roomy["serviceProbe"], "cloudNativePG": roomy["cloudNativePG"],
+		"argocd": readJSON(t, "testdata", "golden", "argocd-without-applied.json")}, "the readings outlast every Application's objects")
+	delete(roomy, "nodeMesh")
+	assert.Subset(t, with, roomy, "nothing but mesh lines is left out")
+}
+
 func TestReport_ReadsAtMost8MeshLogsAtOnceAndNoneOnceTheReadsHaveRunOneLimit(t *testing.T) {
 	ended := filepath.Join(t.TempDir(), "a read ended")
 	readsTheClock := `if [ "$*" != +%s ]; then PATH=${PATH#*:} exec date "$@"; elif [ -e '` + ended + `' ]; then echo 1060; else echo 1000; fi`
@@ -1270,6 +1367,9 @@ func TestReport_NamesAFailedVolumeCloudNativePGStorageOrServiceReadInlineWithIts
 			map[string]any{"cloudNativePGObjectStores": noObjectStores, "cloudNativePGPlugins": []any{}, "cloudNativePG.0.kind": "Cluster"}},
 		"the workload read is forbidden, so no CronJob or Job is listed": {kubectlWith(workloadsRead, `printf 'Error from server (Forbidden): cronjobs.batch is forbidden: User cannot list resource "cronjobs"\n' >&2; exit 1`),
 			map[string]any{"scheduledJobs": failed(1, "Error from server (Forbidden): cronjobs.batch is forbidden: User cannot list resource \"cronjobs\"\n")}},
+		"the service probe read times out": {kubectlWith(serviceProbeRead, "exec tail -f /dev/null"), map[string]any{"serviceProbe": timedOut}},
+		"the service probe read prints no JSON": {kubectlWith(serviceProbeRead, "echo 'not json'"),
+			map[string]any{"serviceProbe": failed(0, "kubectl exited 0, and its output is not the service probe's objects")}},
 		"the ObjectStore read prints no JSON": {kubectlWith(objectStoresRead, "echo 'not json'"), map[string]any{"cloudNativePGObjectStores": notObjectStores}},
 	}
 	for name, tc := range cases {
@@ -1537,7 +1637,7 @@ func databasePod(t *testing.T, namespace, name string, labels map[string]any, ip
 	require.NoError(t, err)
 	status := map[string]any{"phase": "Running"}
 	if ip != "" {
-		status["podIP"] = ip
+		status["podIP"], status["conditions"] = ip, []any{map[string]any{"type": "Ready", "status": "True"}}
 	}
 	return map[string]any{
 		"metadata": map[string]any{"name": name, "namespace": namespace, "labels": labels},
@@ -1551,7 +1651,14 @@ func databasePod(t *testing.T, namespace, name string, labels map[string]any, ip
 
 func instancePod(t *testing.T, namespace, cluster, name, ip string, manager instanceManager) map[string]any {
 	t.Helper()
-	return databasePod(t, namespace, name, map[string]any{"cnpg.io/cluster": cluster, "cnpg.io/podRole": "instance"}, ip, manager)
+	labels := map[string]any{"cnpg.io/cluster": cluster, "cnpg.io/podRole": "instance"}
+	switch {
+	case strings.HasSuffix(name, "-1"):
+		labels["cnpg.io/instanceRole"] = "primary"
+	case ip != "":
+		labels["cnpg.io/instanceRole"] = "replica"
+	}
+	return databasePod(t, namespace, name, labels, ip, manager)
 }
 
 func readingInstances(podsFile string, fakes map[string]string) map[string]string {
@@ -1671,7 +1778,7 @@ func TestReport_ReadsEachDatabaseInstanceUnreadableAndCallsNoneWhenItHoldsNoData
 			require.True(t, ok && len(clusters) > 0, "the report names no CloudNativePG object: %v", posted.body["cloudNativePG"])
 			shared := clusters[0].(map[string]any)
 			require.Equal(t, "shared", shared["name"], "the fixture's first object")
-			assert.Equal(t, []any{map[string]any{"name": "shared-1", "unreadable": "the report holds no database CA to check the certificate with"}},
+			assert.Equal(t, []any{map[string]any{"name": "shared-1", "role": "primary", "ready": true, "unreadable": "the report holds no database CA to check the certificate with"}},
 				shared["instanceStatus"])
 			assert.Zero(t, calls.Load(), "a call to an instance manager whose certificate the report cannot check")
 		})

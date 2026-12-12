@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// RequestReads holds what each plane read within one request, so the request lists each kind of resource once; its
-// zero value is ready to use.
+// RequestReads holds what each plane read within one request, or within the requests of one health check that
+// CheckReads hands it to, so they list each kind of resource once; its zero value is ready to use.
 type RequestReads struct {
 	mu   sync.Mutex
 	kept map[string]State
@@ -19,10 +19,55 @@ type RequestReads struct {
 	writing int
 	// types is the server types each location offers, which no write of the project's changes, so no write drops it.
 	types map[string][]ServerType
+	// keptNetworks is each selector's network list, apart from kept so a failed list of another kind keeps it too.
+	keptNetworks map[string][]Network
+	// onWrite, when set, ends a subscription's health check as each write starts and ends, since a write may change what
+	// the check kept.
+	onWrite func()
 }
 
 func NewRequestReads() *RequestReads {
 	return &RequestReads{kept: map[string]State{}}
+}
+
+// CheckReads keeps each subscription's reads for the health check its requests carry the id of, so the check's
+// requests list each kind of resource once between them; its zero value is ready to use.
+type CheckReads struct {
+	mu     sync.Mutex
+	checks map[string]checkReads
+}
+
+type checkReads struct {
+	id    string
+	reads *RequestReads
+}
+
+// For is the reads the requests of subscription's health check checkID share, which a new check, or a request with no
+// check id and each write it makes, ends so the check's next request lists afresh.
+func (c *CheckReads) For(subscription, checkID string) *RequestReads {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if checkID == "" {
+		delete(c.checks, subscription)
+		reads := NewRequestReads()
+		reads.onWrite = func() { c.end(subscription) }
+		return reads
+	}
+	if kept, ok := c.checks[subscription]; ok && kept.id == checkID {
+		return kept.reads
+	}
+	if c.checks == nil {
+		c.checks = map[string]checkReads{}
+	}
+	reads := NewRequestReads()
+	c.checks[subscription] = checkReads{id: checkID, reads: reads}
+	return reads
+}
+
+func (c *CheckReads) end(subscription string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.checks, subscription)
 }
 
 func (r *RequestReads) read(ctx context.Context, p Plane) (State, error) {
@@ -44,8 +89,46 @@ func (r *RequestReads) read(ctx context.Context, p Plane) (State, error) {
 			r.kept = map[string]State{}
 		}
 		r.kept[p.readKey()] = st.clone()
+		r.keepNetworks(p.Selector(), st.Networks)
 	}
 	return st, nil
+}
+
+// networks is the selector's networks as the request first listed them, a copy each caller may change.
+func (r *RequestReads) networks(ctx context.Context, p Plane) ([]Network, error) {
+	sel := p.Selector()
+	r.mu.Lock()
+	kept, ok := r.keptNetworks[sel]
+	drops := r.drops
+	r.mu.Unlock()
+	if ok {
+		return cloneEach(kept, Network.clone), nil
+	}
+	networks, err := p.API.ListNetworks(ctx, sel)
+	if err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.drops == drops && r.writing == 0 {
+		r.keepNetworks(sel, networks)
+	}
+	return networks, nil
+}
+
+// keptNetworksOf is the selector's kept network list, a copy each caller may change.
+func (r *RequestReads) keptNetworksOf(sel string) ([]Network, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	kept, ok := r.keptNetworks[sel]
+	return cloneEach(kept, Network.clone), ok
+}
+
+func (r *RequestReads) keepNetworks(sel string, networks []Network) {
+	if r.keptNetworks == nil {
+		r.keptNetworks = map[string][]Network{}
+	}
+	r.keptNetworks[sel] = cloneEach(networks, Network.clone)
 }
 
 // serverTypes is the server types api offers in location as the request first listed them, a copy each caller may change.
@@ -71,21 +154,31 @@ func (r *RequestReads) serverTypes(ctx context.Context, api API, location string
 
 func (r *RequestReads) startWrite() {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.writing++
 	r.drop()
+	r.mu.Unlock()
+	r.wrote()
 }
 
 func (r *RequestReads) endWrite() {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.writing--
 	r.drop()
+	r.mu.Unlock()
+	r.wrote()
+}
+
+// wrote runs onWrite without r.mu held, since onWrite takes a lock of its own.
+func (r *RequestReads) wrote() {
+	if r.onWrite != nil {
+		r.onWrite()
+	}
 }
 
 // drop needs r.mu held.
 func (r *RequestReads) drop() {
 	clear(r.kept)
+	clear(r.keptNetworks)
 	r.drops++
 }
 
@@ -125,6 +218,22 @@ func (w *readOncePerRequest) read(ctx context.Context, p Plane) (State, error) {
 		return p.list(ctx)
 	}
 	return reads.read(ctx, p)
+}
+
+func (w *readOncePerRequest) keptNetworks(ctx context.Context, p Plane) ([]Network, bool) {
+	reads := w.requestReads(ctx)
+	if reads == nil {
+		return nil, false
+	}
+	return reads.keptNetworksOf(p.Selector())
+}
+
+func (w *readOncePerRequest) networks(ctx context.Context, p Plane) ([]Network, error) {
+	reads := w.requestReads(ctx)
+	if reads == nil {
+		return w.api.ListNetworks(ctx, p.Selector())
+	}
+	return reads.networks(ctx, p)
 }
 
 // writing marks a write as running in the request's reads and returns what marks it ended.

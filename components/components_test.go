@@ -217,98 +217,215 @@ func TestCoreDNS_RunsTalossDeploymentWithOneReplicaInEachLocationAndLeavesAClust
 	}
 }
 
-// databaseOperator is one Deployment the spread runs twice, with the update strategy it is replaced under.
-type databaseOperator struct {
-	manifest, deployment string
-	strategy             map[string]any
+// zoneSpread is a Deployment the release runs as copies in distinct zones, under the update strategy it is replaced by.
+type zoneSpread struct {
+	manifest, namespace, deployment string
+	copies                          int
+	strategy                        map[string]any
+	// evenly is a spread that still places every copy where the zones are fewer than the copies.
+	evenly bool
 }
 
-// The plugin keeps its chart's Recreate strategy, which its installation guide keeps so no two versions serve at once.
-var databaseOperators = []databaseOperator{
-	{"cloudnative-pg", "cloudnative-pg", map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": 0, "maxUnavailable": 1}}},
-	{"plugin-barman-cloud", "plugin-barman-cloud", map[string]any{"type": "Recreate"}},
+var (
+	oneAtATime = map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": 0, "maxUnavailable": 1}}
+	// The plugin keeps its manifest's Recreate strategy, since the operator does not support its rolling update.
+	recreate = map[string]any{"type": "Recreate"}
+	// Kyverno's chart replaces at most 40% of the copies at once, which of three is one.
+	kyvernoChart = map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": 1, "maxUnavailable": "40%"}}
+)
+
+var defaultControllers = []zoneSpread{
+	{"argocd", "argocd", "argocd-server", 2, oneAtATime, false},
+	{"argocd", "argocd", "argocd-repo-server", 2, oneAtATime, false},
+	{"argocd", "argocd", "argocd-applicationset-controller", 2, oneAtATime, false},
+	{"kyverno", "kyverno", "kyverno-admission-controller", 3, kyvernoChart, true},
+	{"kyverno", "kyverno", "kyverno-background-controller", 2, oneAtATime, false},
+	{"kyverno", "kyverno", "kyverno-cleanup-controller", 2, oneAtATime, false},
+	{"kyverno", "kyverno", "kyverno-reports-controller", 2, oneAtATime, false},
+	{"cloudnative-pg", "cnpg-system", "cloudnative-pg", 2, oneAtATime, false},
 }
 
-func TestDatabaseOperatorsAcrossZones_RunTwoReplicasInDistinctZonesUnderADisruptionBudgetOfOneAndLeaveOneZoneAsBuilt(t *testing.T) {
-	built := components.HostingServed()
+var hostingControllers = []zoneSpread{
+	{"cert-manager", "cert-manager", "cert-manager", 2, oneAtATime, false},
+	{"cert-manager", "cert-manager", "cert-manager-cainjector", 2, oneAtATime, false},
+	{"cert-manager", "cert-manager", "cert-manager-webhook", 2, oneAtATime, false},
+	{"trust-manager", "cert-manager", "trust-manager", 2, oneAtATime, false},
+	{"external-secrets", "external-secrets", "external-secrets", 2, oneAtATime, false},
+	{"external-secrets", "external-secrets", "external-secrets-webhook", 2, oneAtATime, false},
+	{"plugin-barman-cloud", "cnpg-system", "plugin-barman-cloud", 2, recreate, false},
+}
+
+var (
+	// The approver runs on the control-plane nodes alone, so their zones spread it.
+	certApprover = zoneSpread{"kubelet-serving-cert-approver", "kube-system", "kubelet-serving-cert-approver", 2, oneAtATime, false}
+	// Cilium's operator runs on every node, so the zones of workers and control-plane nodes together spread it.
+	ciliumOperator = zoneSpread{"cilium", "kube-system", "cilium-operator", 2, oneAtATime, false}
+)
+
+func TestControllersAcrossZones_RunsCopiesInDistinctZonesUnderADisruptionBudgetOfOneAndLeavesOneZoneAsBuilt(t *testing.T) {
+	three := []string{"fsn1", "nbg1", "hel1"}
+	hosting := slices.Concat(defaultControllers, hostingControllers)
 	for _, tc := range []struct {
-		name    string
-		zones   []string
-		spreads bool
+		name               string
+		set                components.Set
+		pods, controlPlane []string
+		spreads            []zoneSpread
 	}{
-		{"workers in three zones run two replicas of each, no two in one zone", []string{"fsn1", "nbg1", "hel1"}, true},
-		{"workers in two zones, one named twice, run two replicas of each, one in each zone", []string{"nbg1", "fsn1", "nbg1"}, true},
-		{"workers in one zone keep one replica of each and no disruption budget", []string{"hel1", "hel1"}, false},
-		{"a cluster that names no worker zone keeps the set as built", nil, false},
+		{"a hosting cluster with workers and control-plane nodes in three zones", components.HostingServed(), three, three, append(slices.Clone(hosting), certApprover, ciliumOperator)},
+		{"a hosting cluster with workers in two zones, one named twice", components.HostingServed(), []string{"nbg1", "fsn1", "nbg1"}, three, append(slices.Clone(hosting), certApprover, ciliumOperator)},
+		{"a cluster that hosts no platform", components.Default(), three, three, append(slices.Clone(defaultControllers), certApprover, ciliumOperator)},
+		{"a cluster whose workers sit in one zone below a control plane in three", components.HostingServed(), []string{"hel1", "hel1"}, three, []zoneSpread{certApprover, ciliumOperator}},
+		{"a cluster whose workers sit in two zones below one control-plane node", components.HostingServed(), []string{"fsn1", "nbg1"}, []string{"fsn1"}, append(slices.Clone(hosting), ciliumOperator)},
+		{"a cluster whose worker sits in another zone than its one control-plane node", components.HostingServed(), []string{"nbg1"}, []string{"fsn1"}, []zoneSpread{ciliumOperator}},
+		{"a cluster of one node", components.HostingServed(), []string{"hel1"}, []string{"hel1"}, nil},
+		{"a cluster that names no zone", components.HostingServed(), nil, nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			set, err := built.DatabaseOperatorsAcrossZones(tc.zones)
+			set, err := tc.set.ControllersAcrossZones(tc.pods, tc.controlPlane)
 
 			require.NoError(t, err)
-			if !tc.spreads {
-				assert.Equal(t, built, set, "the set of a cluster whose workers sit in %v", tc.zones)
-				return
+			spread := map[string][]zoneSpread{}
+			for _, c := range tc.spreads {
+				spread[c.manifest] = append(spread[c.manifest], c)
 			}
-			for _, op := range databaseOperators {
-				assertSpread(t, op, testutil.Manifest(t, op.manifest, built.Served), testutil.Manifest(t, op.manifest, set.Served))
+			for _, m := range tc.set.Served {
+				got := testutil.Manifest(t, m.Name, set.Served)
+				if controllers := spread[m.Name]; controllers != nil {
+					assertSpread(t, controllers, m, got)
+				} else {
+					assert.Equal(t, m, got, "the %s manifest as built, for pods in %v and control-plane nodes in %v", m.Name, tc.pods, tc.controlPlane)
+				}
 			}
 		})
 	}
 }
 
-func assertSpread(t *testing.T, op databaseOperator, built, spread components.Manifest) {
+func assertSpread(t *testing.T, controllers []zoneSpread, built, spread components.Manifest) {
 	t.Helper()
 	builtDocs, spreadDocs := testutil.Documents(t, built.Bytes), testutil.Documents(t, spread.Bytes)
-	before := testutil.Named(t, builtDocs, "Deployment", op.deployment)
-	after := testutil.Named(t, spreadDocs, "Deployment", op.deployment)
-	selector := testutil.Field(t, before, "spec", "selector")
-	affinity := testutil.Field(t, after, "spec", "template", "spec", "affinity")
+	require.Len(t, testutil.Kind(spreadDocs, "PodDisruptionBudget"), len(controllers), "the disruption budgets of %s", built.Name)
+	for _, c := range controllers {
+		before := testutil.Named(t, builtDocs, "Deployment", c.deployment)
+		after := testutil.Named(t, spreadDocs, "Deployment", c.deployment)
+		selector := testutil.Field(t, before, "spec", "selector")
+		pod := testutil.Field(t, after, "spec", "template", "spec").(map[string]any)
 
-	assert.Equal(t, 2, testutil.Field(t, after, "spec", "replicas"), "the replicas of %s", op.deployment)
-	assert.Equal(t, []any{map[string]any{"labelSelector": selector, "topologyKey": "topology.kubernetes.io/zone"}},
-		testutil.Field(t, affinity, "podAntiAffinity", "requiredDuringSchedulingIgnoredDuringExecution"), "the zone rule of %s", op.deployment)
-	assert.Equal(t, withZoneLabel(t, testutil.Field(t, before, "spec", "template", "spec", "affinity", "nodeAffinity")), testutil.Field(t, affinity, "nodeAffinity"),
-		"the node rule of %s, which keeps it off burst members and off a node the labeller has not given a zone yet", op.deployment)
-	assert.Equal(t, op.strategy, testutil.Field(t, after, "spec", "strategy"), "the update strategy of %s", op.deployment)
-	budget := testutil.Named(t, spreadDocs, "PodDisruptionBudget", op.deployment)
-	assert.Equal(t, "cnpg-system", testutil.Field(t, budget, "metadata", "namespace"), "the namespace of %s's disruption budget", op.deployment)
-	assert.Equal(t, map[string]any{"maxUnavailable": 1, "selector": selector}, budget["spec"], "the disruption budget of %s", op.deployment)
-	assert.Equal(t, withoutDeployment(builtDocs, op.deployment), withoutDeployment(withoutKind(spreadDocs, "PodDisruptionBudget"), op.deployment),
-		"every other document of %s as built", op.manifest)
+		assert.Equal(t, c.copies, testutil.Field(t, after, "spec", "replicas"), "the copies of %s", c.deployment)
+		assert.Equal(t, c.strategy, testutil.Field(t, after, "spec", "strategy"), "the update strategy of %s", c.deployment)
+		nodeRule := withZoneLabel(t, testutil.Field(t, before, "spec", "template", "spec"))
+		if c.deployment == ciliumOperator.deployment {
+			// The labeller reaches the API server over a pod network that starts with Cilium's operator.
+			nodeRule = testutil.DeepCopy(testutil.Field(t, before, "spec", "template", "spec", "affinity", "nodeAffinity").(map[string]any))
+			nodeRule.(map[string]any)["preferredDuringSchedulingIgnoredDuringExecution"] = []any{map[string]any{"weight": 100,
+				"preference": map[string]any{"matchExpressions": []any{map[string]any{"key": "topology.kubernetes.io/zone", "operator": "Exists"}}}}}
+		}
+		assert.Equal(t, nodeRule, testutil.Field(t, pod, "affinity", "nodeAffinity"),
+			"the node rule of %s, which keeps it off burst members and off a node with no zone yet, which Cilium's operator alone may still take", c.deployment)
+		if c.evenly {
+			assert.Equal(t, []any{map[string]any{"maxSkew": 1, "topologyKey": "topology.kubernetes.io/zone", "whenUnsatisfiable": "DoNotSchedule",
+				"nodeTaintsPolicy": "Honor", "labelSelector": selector, "matchLabelKeys": []any{"pod-template-hash"}}}, pod["topologySpreadConstraints"],
+				"the zone spread of %s, which counts neither a tainted control-plane node's zone nor a lost one", c.deployment)
+		} else {
+			assert.Equal(t, []any{map[string]any{"labelSelector": selector, "topologyKey": "topology.kubernetes.io/zone"}},
+				testutil.Field(t, pod, "affinity", "podAntiAffinity", "requiredDuringSchedulingIgnoredDuringExecution"), "the zone rule of %s", c.deployment)
+		}
+		budget := testutil.Named(t, spreadDocs, "PodDisruptionBudget", c.deployment)
+		assert.Equal(t, c.namespace, testutil.Field(t, budget, "metadata", "namespace"), "the namespace of %s's disruption budget", c.deployment)
+		assert.Equal(t, map[string]any{"maxUnavailable": 1, "selector": selector}, budget["spec"], "the disruption budget of %s", c.deployment)
+		assert.Equal(t, testutil.Field(t, before, "spec", "template", "spec", "containers"), pod["containers"], "the containers of %s as built", c.deployment)
+		builtDocs, spreadDocs = withoutDeployment(builtDocs, c.deployment), withoutDeployment(spreadDocs, c.deployment)
+	}
+	assert.Equal(t, builtDocs, withoutKind(spreadDocs, "PodDisruptionBudget"), "every other document of %s as built", built.Name)
 }
 
-// withZoneLabel is nodeAffinity's one node term with a zone label required, since the scheduler skips a zone rule on a
-// node without one.
-func withZoneLabel(t *testing.T, nodeAffinity any) map[string]any {
+// withZoneLabel is the node rule of pod with a zone label required too, since the scheduler skips a zone rule on a node
+// without one.
+func withZoneLabel(t *testing.T, pod any) any {
 	t.Helper()
-	terms, ok := testutil.Field(t, nodeAffinity, "requiredDuringSchedulingIgnoredDuringExecution", "nodeSelectorTerms").([]any)
-	require.True(t, ok && len(terms) == 1, "the chart's node rule holds one term: %v", nodeAffinity)
-	expressions, ok := testutil.Field(t, terms[0], "matchExpressions").([]any)
-	require.True(t, ok, "the chart's node term matches expressions: %v", terms[0])
-	zoned := append(slices.Clone(expressions), map[string]any{"key": "topology.kubernetes.io/zone", "operator": "Exists"})
-	return map[string]any{"requiredDuringSchedulingIgnoredDuringExecution": map[string]any{
-		"nodeSelectorTerms": []any{map[string]any{"matchExpressions": zoned}}}}
+	zone := map[string]any{"key": "topology.kubernetes.io/zone", "operator": "Exists"}
+	affinity, ok := pod.(map[string]any)["affinity"].(map[string]any)
+	if !ok {
+		return map[string]any{"requiredDuringSchedulingIgnoredDuringExecution": map[string]any{
+			"nodeSelectorTerms": []any{map[string]any{"matchExpressions": []any{zone}}}}}
+	}
+	zoned := testutil.DeepCopy(affinity["nodeAffinity"].(map[string]any))
+	terms, ok := testutil.Field(t, zoned, "requiredDuringSchedulingIgnoredDuringExecution", "nodeSelectorTerms").([]any)
+	require.True(t, ok && len(terms) == 1, "the chart's node rule holds one term: %v", zoned)
+	term := terms[0].(map[string]any)
+	term["matchExpressions"] = append(slices.Clone(term["matchExpressions"].([]any)), zone)
+	return zoned
 }
 
-func TestDatabaseOperatorsAcrossZones_RefusesASetThatLacksAnOperatorItMustSpread(t *testing.T) {
+func TestControllersAcrossZones_RefusesASetThatLacksAControllerItMustSpread(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		set     components.Set
 		missing string
 	}{
 		{"the default set without its CloudNativePG operator", components.Default(), "cloudnative-pg"},
-		{"the hosting set without its CloudNativePG operator", components.HostingServed(), "cloudnative-pg"},
+		{"the default set without Kyverno", components.Default(), "kyverno"},
+		{"the hosting set without Argo CD", components.HostingServed(), "argocd"},
+		{"the hosting set without the approver of the kubelets' certificates", components.HostingServed(), "kubelet-serving-cert-approver"},
 		{"the hosting set, which serves cert-manager, without its Barman Cloud plugin", components.HostingServed(), "plugin-barman-cloud"},
+		{"the hosting set, which serves cert-manager, without External Secrets", components.HostingServed(), "external-secrets"},
+		{"the hosting set, which serves cert-manager, without trust-manager", components.HostingServed(), "trust-manager"},
+		{"the hosting set, which serves trust-manager, without cert-manager", components.HostingServed(), "cert-manager"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			set := tc.set
 			set.Served = slices.DeleteFunc(slices.Clone(set.Served), func(m components.Manifest) bool { return m.Name == tc.missing })
 
-			_, err := set.DatabaseOperatorsAcrossZones([]string{"fsn1", "nbg1"})
+			_, err := set.ControllersAcrossZones([]string{"fsn1", "nbg1"}, []string{"fsn1", "nbg1"})
 
 			assert.ErrorContains(t, err, tc.missing, "the spread of %s over two zones", tc.name)
 		})
 	}
+}
+
+func TestControllersAcrossZones_RefusesADeploymentItCannotSpreadAndNamesIt(t *testing.T) {
+	for _, tc := range []struct{ name, old, new, want string }{
+		{"a manifest that holds no such Deployment", "name: cloudnative-pg\n", "name: renamed\n", "no Deployment cloudnative-pg"},
+		{"a Deployment whose node rule holds no term for the zone label to join", "nodeSelectorTerms:", "otherTerms:", "cloudnative-pg"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			set := components.Default()
+			set.Served = slices.Clone(set.Served)
+			i := slices.IndexFunc(set.Served, func(m components.Manifest) bool { return m.Name == "cloudnative-pg" })
+			set.Served[i].Bytes = []byte(strings.ReplaceAll(string(set.Served[i].Bytes), tc.old, tc.new))
+
+			_, err := set.ControllersAcrossZones([]string{"fsn1", "nbg1"}, []string{"fsn1"})
+
+			assert.ErrorContains(t, err, tc.want, "the spread of %s", tc.name)
+		})
+	}
+}
+
+func TestSets_ElectALeaderInEachControllerOfWhichOneCopyAloneMayAct(t *testing.T) {
+	served := components.HostingServed().Served
+	for _, tc := range []struct{ name, flag, namespace, role string }{
+		{"external-secrets", "--enable-leader-election=true", "external-secrets", "external-secrets-leaderelection"},
+		{"kubelet-serving-cert-approver", "--enable-leader-election", "kube-system", "leader-election:kubelet-serving-cert-approver"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			docs := testutil.Documents(t, testutil.Manifest(t, tc.name, served).Bytes)
+
+			pod := testutil.Field(t, testutil.Named(t, docs, "Deployment", tc.name), "spec", "template", "spec")
+			role := testutil.Named(t, docs, "Role", tc.role)
+			binding := testutil.Named(t, docs, "RoleBinding", tc.role)
+
+			assert.Contains(t, testutil.Field(t, pod, "containers", "0", "args"), tc.flag, "the arguments of %s", tc.name)
+			assert.Equal(t, tc.namespace, testutil.Field(t, role, "metadata", "namespace"), "the namespace of the Lease %s holds", tc.name)
+			leases := slices.IndexFunc(testutil.ListOf(role["rules"]), func(rule any) bool {
+				return slices.Contains(testutil.ListOf(testutil.Field(t, rule, "resources")), any("leases"))
+			})
+			require.GreaterOrEqual(t, leases, 0, "the rule on Leases of the Role %s", tc.role)
+			assert.Subset(t, testutil.Field(t, role, "rules", fmt.Sprint(leases), "verbs"), []any{"get", "create", "update"}, "what %s may do to its Lease", tc.name)
+			assert.Equal(t, testutil.Field(t, pod, "serviceAccountName"), testutil.Field(t, binding, "subjects", "0", "name"), "the account the Role %s is bound to", tc.role)
+		})
+	}
+
+	params := namedDocument(t, testutil.Manifest(t, "argocd", served), "ConfigMap", "argocd-cmd-params-cm")
+	assert.Equal(t, "true", testutil.Field(t, params, "data", "applicationsetcontroller.enable.leader.election"), "the leader election of Argo CD's ApplicationSet controller")
 }
 
 func TestIstiodAcrossNodes_RunsTwoCopiesUnderADisruptionBudgetOfOneWhereTwoNodesMayTakeThemAndOneCopyElse(t *testing.T) {

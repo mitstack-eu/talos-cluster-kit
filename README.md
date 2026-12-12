@@ -50,7 +50,7 @@ the order a block uses them.
 
 | Package | What it does | Main entry points |
 |---|---|---|
-| `components` | Holds the pinned component set: Cilium, the custom resource definition (CRD) of Cilium's cluster-wide policy, Argo CD, the policy that keeps pods from Hetzner's metadata service at `169.254.169.254`, Istio's ambient mesh with its mesh-wide mutual TLS policy and the mesh probe's target, Kyverno with the admission policies [How a cluster isolates each app](#how-a-cluster-isolates-each-app) lists, the CloudNativePG operator with the database-slice policy, the local path provisioner behind the default StorageClass, and the approver of each kubelet's serving certificate. It also holds the boot set of a cluster that hosts the platform, and the telemetry Collector of a cluster that requires an OTLP backend, which [ships its events, metrics and app logs](#how-a-cluster-ships-its-events-metrics-and-app-logs). It also holds the [dashboards and alert rules](#the-dashboards-and-alert-rules-the-kit-keeps) that such a backend shows for every cluster. It renders the CoreDNS Deployment that [keeps a replica in each location](#how-coredns-keeps-a-replica-in-each-location), and the Jobs that [save the cluster's etcd and OpenBao snapshots](#how-a-cluster-saves-its-etcd-and-openbao-snapshots) to a backup bucket. It renders OpenBao's setup Job, an hourly CronJob that [keeps OpenBao's policies and roles](#how-openbaos-policies-and-roles-are-kept) at the declared set. It also seals the root token an owner hands that Job once, OpenBao's token that holds every right, to the cluster's Sealed Secrets certificate, so only the cluster can open it. It exports the address of OpenBao's active member, the one member that writes, for [each SecretStore to name](#how-a-secretstore-reaches-openbao) | `Default`, `Hosting`, `HostingServed`, `Set.PublishingIngress`, `Manifest` (whose `Name` is a component's name), `Set.Images`, `Set.TelemetryCollector`, `ServiceLogPort`, `TelemetryExport`, `TelemetryDashboards`, `TelemetryRules`, `CoreDNS`, `TalosSecrets`, `ParseImage`, `Set.Snapshots`, `SnapshotTarget`, `Lease`, `CheckBucket`, `Set.OpenBaoSetup`, `SealRootToken`, `OpenBaoActiveAddress` |
+| `components` | Holds the pinned component set: Cilium, the custom resource definition (CRD) of Cilium's cluster-wide policy, Argo CD, the policy that keeps pods from Hetzner's metadata service at `169.254.169.254`, Istio's ambient mesh with its mesh-wide mutual TLS policy and the mesh probe's target, Kyverno with the admission policies [How a cluster isolates each app](#how-a-cluster-isolates-each-app) lists, the CloudNativePG operator with the database-slice policy, the local path provisioner behind the default StorageClass, and the approver of each kubelet's serving certificate. It also holds the boot set of a cluster that hosts the platform, and the telemetry Collector of a cluster that requires an OTLP backend, which [ships its events, metrics and app logs](#how-a-cluster-ships-its-events-metrics-and-app-logs). It also holds the [dashboards and alert rules](#the-dashboards-and-alert-rules-the-kit-keeps) that such a backend shows for every cluster. It renders the CoreDNS Deployment that [keeps a replica in each location](#how-coredns-keeps-a-replica-in-each-location), and the Jobs that [save the cluster's etcd and OpenBao snapshots](#how-a-cluster-saves-its-etcd-and-openbao-snapshots) to a backup bucket. It renders OpenBao's setup Job, an hourly CronJob that [keeps OpenBao's policies and roles](#how-openbaos-policies-and-roles-are-kept) at the declared set. It also seals the root token an owner hands that Job once, OpenBao's token that holds every right, to the cluster's Sealed Secrets certificate, so only the cluster can open it. It exports the address of OpenBao's active member, the one member that writes, for [each SecretStore to name](#how-a-secretstore-reaches-openbao) | `Default`, `Hosting`, `HostingServed`, `Set.PublishingIngress`, `Manifest` (whose `Name` is a component's name), `Set.Images`, `Set.TelemetryCollector`, `ServiceLogPort`, `TelemetryExport`, `TelemetryDashboards`, `TelemetryRules`, `CoreDNS`, `TalosSecrets`, `ParseImage`, `Set.Snapshots`, `SnapshotTarget`, `Lease`, `CheckBucket`, `Set.OpenBaoSetup`, `Set.ServiceProbe`, `ServiceProbeNamespace`, `SealRootToken`, `OpenBaoActiveAddress` |
 | `nodeconfig` | Renders a control-plane node's or a worker node's machine configuration with Talos's own `machinery` module and validates it against Talos's schema | `Render`, `RenderWorker`, `Rerender`, `Cluster`, `Node`, `NewSecrets`, `ParseSecrets`, `Secrets.AdminTalosconfig` |
 | `image` | Runs imager, Sidero Labs' open-source image builder, with the `hcloud` or the `metal` profile, and discards its output | `Run`, `Build` |
 | `mirror` | Lists every image the nodes pull, each by digest | `List`, `Render` |
@@ -59,10 +59,10 @@ the order a block uses them.
 | `noderollout` | Renders the Job that gives each running node of one zone the machine configuration a release renders for it, without a reboot, and the Talos release the kit pins, one node at a time. It also holds the gate a zone must pass before the next zone starts, as [How the rollout Job gives each node the release](#how-the-rollout-job-gives-each-node-the-release) explains | `Job`, `Rollout`, `Release`, `Path`, `IsPath`, `JobName`, `Baseline`, `ReadBaseline`, `RecordedBaseline` |
 | `report` | Renders the node report, a CronJob that reads the cluster and posts what it read to the platform, signed for its exact body. [What the node report carries](#what-the-node-report-carries) lists its members, the nine checks it names and what happens when a read fails. It also renders the outside probe, a CronJob in `kube-system` that calls the mesh probe's target with no workload identity and reads each gateway's mirror from outside the mesh, the admission probe namespace and the daily security scan. The report holds no right on Secrets | `Manifests`, `Interval` |
 | `topology` | Renders the topology labeller, a CronJob that labels each Cloud node with its zone and region, labels each burst member of a Cloud pool, a member above the pool's minimum, `mitstack.dev/burst=true`, and holds the zone and region label names | `Manifests`, `Labels`, `ZoneLabel`, `RegionLabel`, `FieldManager` |
-| `openbaoinit` | Renders OpenBao's init Job, which the hosting set carries. On a hosting cluster, a cluster that runs mitstack's own control plane, it initialises OpenBao once, commits the root token and recovery key to the cluster repository as PGP messages, encrypted to the owner's OpenPGP key, then writes every policy and role `openbaoinit/declared.json` declares, such as the policy that External Secrets reads with in each slice, the namespace a block gives one app. It also holds the script of OpenBao's setup Job, which [How OpenBao's policies and roles are kept](#how-openbaos-policies-and-roles-are-kept) describes, and `cmd/openbao-seal-root` seals a root token for that Job | `Manifests`, `Inputs`, `InitFile`, `Declared`, `SetupScript`, `SetupRole`, `RootTokenFile` |
+| `openbaoinit` | Renders OpenBao's init Job, which the hosting set carries. On a hosting cluster, a cluster that runs mitstack's own control plane, it initialises OpenBao once, commits the root token and recovery key to the cluster repository as PGP messages, encrypted to the owner's OpenPGP key, then writes every policy and role `openbaoinit/declared.json` declares, such as the policy that External Secrets reads with in each slice, the namespace a block gives one app. It also holds the script of OpenBao's setup Job, which [How OpenBao's policies and roles are kept](#how-openbaos-policies-and-roles-are-kept) describes, and `cmd/openbao-seal-root` seals a root token for that Job | `Manifests`, `Inputs`, `InitFile`, `Declared`, `SetupScript`, `SetupRole`, `RootTokenFile`, `KnownValue`, `KnownValuePath`, `KnownValueRole` |
 | `talossecrets` | Renders the two CronJobs that commit a hosting cluster's Talos secrets bundle to the cluster repository as a PGP message to the recipient key, which only a release carries, as [How the Talos secrets bundle reaches the owner](#how-the-talos-secrets-bundle-reaches-the-owner) explains | `Manifests`, `Inputs`, `File` |
 | `rollout` | Gives a running cluster a release's component set, the manifests one kit release carries; [How a running cluster takes a release's components](#how-a-running-cluster-takes-a-releases-components) defines each term. A block commits the set's files to the cluster repository, where Argo CD applies each component through an Application of its own, which is Argo CD's record of one repository directory it keeps applied to the cluster. Files that an earlier release committed and this release no longer states are retired, which means deleted. Each component's sync runs a handover Job, which has Talos give up the fields it set when it created the component's objects, so they hold only what the release states. After OpenBao's sync, OpenBao's rollout Job moves each member onto the StatefulSet's new revision, as [How OpenBao's members take a new revision](#how-openbaos-members-take-a-new-revision) explains, which also says what a member, a StatefulSet and a revision are. Every Application reads the cluster repository at `Release.RepoURL`, the one address the cluster holds a credential for. The read-back then checks from the node report that the cluster runs each component as the release states it. A component's Job or Argo CD hook reaches the repository only as a hook the kit renders to run at every sync, or stays with the build when it is on [the list of documents Talos creates once](#how-a-running-cluster-takes-a-releases-components), at the cluster's first build. A release refuses a component that renders any other Job or hook | `Release.Files`, `Release.Retired`, `Release.ReadBack`, `Release.ToolsImage`, `Release.RepoURL`, `LegacyFiles` |
-| `controlplane` | Builds and deletes a Talos control plane on Hetzner Cloud: a network, a firewall, a builder that makes the cluster's own snapshot, one or three nodes with a gateway beside each, and an API and an ingress load balancer. Three nodes run in `fsn1`, `nbg1` and `hel1`, and one node runs in `fsn1`. Each call reads the resources by their labels and takes the one change still missing, and [How a request reads the Cloud once](#how-a-request-reads-the-cloud-once) says how one request lists each kind once. A refusal is a `*Refusal` with a `Class` and a `Message`, which the block answers as its own framework's refusal | `Plane`, `Plane.NodeLocations`, `DefaultSize`, `KeySize`, `Plane.Read`, `ReadOncePerRequest`, `RequestReads`, `NewRequestReads`, `WithoutRequestReads`, `Plane.EnsureNetwork`, `Plane.SizeRefusal`, `Plane.NextStep`, `Plane.Problems`, `Plane.Unhealthy`, `Plane.Outputs`, `Plane.CopyIdentityStep`, `State.IngressAddresses`, `Plane.Release`, `ErrNoIngressAddress`, `Plane.GatewaysAwaitRelease`, `Plane.GatewaysServeRelease`, `Plane.Delete`, `Plane.Busy`, `Plane.Unsettled`, `NewAPI`, `Calls`, `Refusal`, `TopologyLabels`, `GatewayUpgradeBound`, `GatewayCertRenewBefore`, `KeyGatewayCertExpires` |
+| `controlplane` | Builds and deletes a Talos control plane on Hetzner Cloud: a network, a firewall, a builder that makes the cluster's own snapshot, one or three nodes with a gateway beside each, and an API and an ingress load balancer. Three nodes run in `fsn1`, `nbg1` and `hel1`, and one node runs in `fsn1`. Each call reads the resources by their labels and takes the one change still missing, and [How a request reads the Cloud once](#how-a-request-reads-the-cloud-once) says how one request lists each kind once, and [How a health check reads the Cloud once](#how-a-health-check-reads-the-cloud-once) says how one health check does. A refusal is a `*Refusal` with a `Class` and a `Message`, which the block answers as its own framework's refusal | `Plane`, `Plane.NodeLocations`, `DefaultSize`, `KeySize`, `Plane.Read`, `Plane.ReadNetworks`, `ReadOncePerRequest`, `RequestReads`, `NewRequestReads`, `CheckReads`, `WithoutRequestReads`, `Plane.EnsureNetwork`, `Plane.SizeRefusal`, `Plane.NextStep`, `Plane.Problems`, `Plane.Unhealthy`, `Plane.Outputs`, `Plane.CopyIdentityStep`, `State.IngressAddresses`, `Plane.Release`, `ErrNoIngressAddress`, `Plane.GatewaysAwaitRelease`, `Plane.GatewaysServeRelease`, `Plane.Delete`, `Plane.Busy`, `Plane.Unsettled`, `NewAPI`, `Calls`, `Refusal`, `TopologyLabels`, `GatewayUpgradeBound`, `GatewayCertRenewBefore`, `KeyGatewayCertExpires` |
 | `tools` | Holds `tools/tools.env`, which pins the talosctl and kubectl that the tools image carries and the gateway copies out of it, and, by tag and digest, each installer, the image a Talos upgrade writes to a node's disk to boot the new release. Sidero Labs' Image Factory builds one for each platform Talos runs on, `hcloud` for a Hetzner Cloud server and `metal` for a dedicated server, and the kit pins the plain build, with no Talos add-on. `Installer` takes the platform Talos reports for a node, `hcloud` or `metal`, returns its installer, and refuses any other. `Installers` lists the installer of every platform, which the rollout Job and the gateways' mirror take. Beside them the package holds `tools/jq.env`, which pins the tools image's jq, and `tools/kube-bench-talos.yaml`, the settings kube-bench reads over its own on Talos. Its Dockerfile builds `cmd/machine-config`, `cmd/package-cache` and `cmd/process-list` into the tools image. `cmd/process-list` asks a node's Talos API for its process list and writes each control-plane component's command line into a file, which the security scan's kube-bench reads in place of the node's processes. It names the tools image a release published and the directory in that image that holds the node report's, its outside probe's, the labeller's, the retirer's, the cluster tokens', the handover's and OpenBao's rollout's scripts, and where in that image each served manifest sits | `Env`, `Pin`, `Installer`, `Installers`, `Image`, `ScriptDir`, `ManifestPath` |
 | `redundant` | Carries a removal's redundant set, each member with its reading, to the guard the block passes, block-kit's `redundancy.Set.AllowRemoval`, which this module does not import. A set's `Minimum` is how many members it keeps serving: `Majority`, `AllButOne`, or `NoRedundancy`, which lets the one member of a set of one go | `Set`, `Guard`, `Held`, `Minimum` |
 | `scaling` | Decides from the node reports alone how a Cloud pool whose minimum is below its maximum follows its cluster's load, so only the block's operator, which holds the Hetzner token, changes the pool. [How a Cloud pool scales with the load](#how-a-cloud-pool-scales-with-the-load) gives the rules | `Decide`, `Decision`, `CauseAtMaximum`, `CauseNoTypeHolds` |
@@ -872,6 +872,99 @@ to take its address, calls an API list method on each check, such as
 `ListServers`. The wrapper keeps nothing such a call returns, so each check
 sees the Cloud as it stands then. A `Plane.Read` in the loop could answer every
 check from the request's first list, so the loop would never see the change.
+
+### How a health check reads the Cloud once
+
+This section builds on
+[How a request reads the Cloud once](#how-a-request-reads-the-cloud-once).
+A request is one call from mitstack's engine to a block, such as one validate
+or one subscribe. A kind is one of the five sorts of Hetzner Cloud resource a
+plane lists: servers, load balancers, networks, firewalls and snapshots.
+
+mitstack is the platform. Its engine is the service that sends each request to
+a block. A block is the program that builds and runs one sort of
+thing, here a cluster, and block-kit is the library a block is built on. A
+plane is the cluster's control plane on Hetzner Cloud, the
+`controlplane.Plane` a block reads and changes. A read is a `Plane.Read`,
+which lists each kind once. A `RequestReads` keeps those lists so the next
+read can reuse them. A write is a Hetzner Cloud call that creates, changes or
+deletes a resource, such as creating a server. A write overlaps a list when it
+starts or ends while the list is being fetched. An overlapped list is never
+kept, since it may miss what the write changed.
+
+A subscription is one cluster a user subscribed to, named by its subscription
+id. Its resources include its Hetzner Cloud servers, its network, and any
+dedicated server, which is a Hetzner Robot machine rather than a Hetzner Cloud
+server. The engine checks a subscription's health by sending the block one
+validate request per resource. A validate asks what the block would do before
+it writes anything, so it writes nothing, and the engine reads each answer as
+that resource's health. The engine creates a check id for each health check
+and puts it on every request of that check. block-kit hands the id to the
+block in `events.Envelope`, the record of which subscription, resource and
+operation a request is for, as `CheckID`. Only the requests of a health check
+carry a check id; a subscribe, which builds or changes a cluster, an update,
+which changes a built one, and an unsubscribe, which deletes it, carry none.
+With reads kept per request, a check would list each kind once for every
+resource it checks.
+
+`controlplane.CheckReads` lets the requests of one check share one
+`RequestReads`. For each subscription it keeps the reads of one check, called
+the subscription's kept check: the check whose request `CheckReads` saw most
+recently for that subscription. Its method
+`For(subscription, checkID)` takes a subscription id and a check id, and
+returns the reads a request uses, in three cases.
+
+1. A request whose check id matches the subscription's kept check gets that
+   check's reads, so it lists nothing the check has already listed.
+2. A request with a new check id gets fresh reads, which replace the kept
+   check's. So the new check lists afresh, the old check's lists are gone, and
+   no list outlives its check.
+3. A request with no check id gets reads of its own and drops the
+   subscription's kept check, so the next request of any check starts with
+   fresh reads. A context that carries no request, such as a background
+   job's, counts as a request with no check id.
+
+The `operator/robotcluster` package of this repository, which builds a cluster on
+Hetzner Cloud with any dedicated servers it names, wires this in through
+`ReadOncePerRequest`. `ReadOncePerRequest` wraps the plane's Hetzner Cloud API
+so the plane's lists are kept. It takes a function, `readsOf`, that the
+wrapper calls to find the current request's reads. Each plane the package
+builds knows the subscription id it was built for. The first time a request
+calls `readsOf`, the function calls `For` with that subscription id and the
+request's `CheckID`. The function remembers that result in the request's
+context, so every later call in the same request returns the same reads. A
+context that carries no request remembers nothing, so each call there counts
+as a new request with no check id.
+
+Writes come from requests such as an update, or from a background job, while
+a validate writes nothing. Every write, whichever request makes it, clears the
+lists of the subscription's kept check at the write's start and again at its
+end, the kept network list included. So if an update
+creates a server while a health check runs, that check's next request lists
+afresh and finds the new server. Each subscription keeps its own check, so two
+subscriptions never share a list, even with the same check id. The engine
+sends a check's requests one at a time, but `CheckReads` does not enforce it.
+If two requests of one check run at the same time, each may list, since
+neither waits for the other's lists. An idle subscription's last check keeps
+its lists in memory until the subscription's next request or its unsubscribe,
+and they are served only to requests that carry that check's id.
+
+Some checks need only the network. The cluster records which dedicated server
+it runs in labels on its Hetzner Cloud network, since the network is what
+joins that server to the cluster. So the check of a dedicated server reads
+those labels and no other kind. For such a check, `controlplane.Plane` offers
+`Plane.ReadNetworks`, a narrower read beside `Plane.Read` that lists the
+networks alone.
+
+A whole `Plane.Read` keeps its lists only when every list answers and no write
+overlaps them. `ReadNetworks` keeps its own network list apart from those
+lists, in the same `RequestReads`, unless a write overlaps it. A later
+`Plane.Read` in the same request or check takes that kept network list instead
+of listing networks again. If any other list of that `Plane.Read` fails, it
+keeps none of its own lists, but the network list that `ReadNetworks` kept is
+not discarded. So the dedicated server's check gets the same answer it would
+get if no other list had failed, and a failed server or snapshot list never
+turns its verdict unknown.
 
 ### How many control-plane nodes a plane runs
 
@@ -2088,98 +2181,156 @@ in `controlplane/release_test.go` finds in a release the Deployment that
 in `components/components_test.go` compares the render for two and three
 locations with those recordings byte for byte, and finds none for one.
 
-## How the database operators keep a replica in a second zone
+## How the controllers keep a replica in a second zone
 
 This section is for an engineer who changes where the pods talos-cluster-kit
-installs on a cluster run. Two of those pods matter here, each run by one
-Deployment. The CloudNativePG operator is the Kubernetes controller that runs
-every Postgres database on a cluster. On a cluster that hosts the platform,
-the [Barman Cloud plugin](#how-a-postgres-cluster-backs-up) backs those
-databases up. When the nodes their pods may run on span two zones or more,
-each runs two replicas in two different zones, so losing one zone leaves the
-other replica to promote a Postgres standby. This section calls that change
-the spread. A zone here is a Hetzner location such as `fsn1`, which each node
-carries as its label `topology.kubernetes.io/zone`, as
+installs on a cluster run. A controller is a program that keeps one kind of
+Kubernetes object as it was asked for, such as the CloudNativePG operator,
+which runs every Postgres database on a cluster. When the nodes a controller
+may run on span two zones or more, the release runs it as two replicas or more
+in different zones, so losing one zone leaves another replica to carry on.
+This section calls that change the spread. A zone here is a Hetzner location
+such as `fsn1`, which each node carries as its label
+`topology.kubernetes.io/zone`, as
 [the section on node labels](#how-each-node-is-labelled-with-its-zone)
 describes.
 
-Only one replica of each acts at a time. Both programs elect a leader through
-a Kubernetes Lease, the lock object each replica tries to hold. Only the
-holder of the Lease reconciles, which means it acts on the Postgres resources
-to make them match what they ask for. The other replica takes the Lease over
-within its 15-second lease duration once the holder stops renewing it.
-CloudNativePG documents multiple replicas under its
-[installation guide](https://github.com/cloudnative-pg/cloudnative-pg/blob/v1.30.1/docs/src/installation_upgrade.md).
-Every replica serves the operator's admission webhook, the check the
+### The controllers the release spreads
+
+Each row is one manifest of the kit. The last column names where the project
+behind it supports the replicas. Where only one replica acts, the replicas
+share a Lease, a Kubernetes lock object, and the one that holds it acts.
+
+| Manifest | Deployments | Replicas | Which replica acts | Source |
+|---|---|---|---|---|
+| `kyverno` | The admission controller, which answers the API server for every new pod | 3 | All of them | Kyverno's [high-availability guide](https://kyverno.io/docs/guides/high-availability/), which supports no fewer than three |
+| `kyverno` | The background, cleanup and reports controllers | 2 each | The one that holds the Lease | The same guide |
+| `argocd` | The server, the repo server and the ApplicationSet controller | 2 each | All of them, except that one ApplicationSet controller holds the Lease | The high-availability values in the [chart's README](https://github.com/argoproj/argo-helm/blob/argo-cd-10.10.5/charts/argo-cd/README.md#high-availability) |
+| `cilium` | Cilium's operator, which clears away the records that lost nodes and pods leave behind | 2 | The one that holds the Lease | Its [chart's values](https://github.com/cilium/cilium/blob/v1.19.9/install/kubernetes/cilium/values.yaml), which run two unless told otherwise |
+| `cloudnative-pg` | The operator | 2 | The one that holds the Lease | Its [installation guide](https://github.com/cloudnative-pg/cloudnative-pg/blob/v1.30.1/docs/src/installation_upgrade.md) |
+| `kubelet-serving-cert-approver` | The approver, which signs off the certificate each node's kubelet asks for | 2 | The one that holds the Lease | Its [high-availability install](https://github.com/alex1989hu/kubelet-serving-cert-approver/blob/v0.12.1/deploy/ha-install.yaml) |
+| `cert-manager` | The controller, the CA injector and the webhook | 2 each | The one that holds the Lease, and every webhook | Its [best-practice guide](https://cert-manager.io/docs/installation/best-practice/#high-availability) |
+| `trust-manager` | trust-manager | 2 | The one that holds the Lease, and every webhook | Its [chart's values](https://github.com/cert-manager/trust-manager/blob/v0.25.0/deploy/charts/trust-manager/values.yaml) |
+| `external-secrets` | The controller and the webhook | 2 each | The one that holds the Lease, and every webhook | Its [chart's values](https://github.com/external-secrets/external-secrets/blob/v2.11.0/deploy/charts/external-secrets/values.yaml), `replicaCount` with `leaderElect` |
+| `plugin-barman-cloud` | The [Barman Cloud plugin](#how-a-postgres-cluster-backs-up), which backs each database up | 2 | All of them | The [plugin's guide](https://github.com/cloudnative-pg/plugin-barman-cloud/blob/v0.16.0/web/docs/installation.mdx), under "Running Multiple Replicas" |
+
+Only the holder of the Lease reconciles, which means it changes the cluster to
+match what an object asks for. Another replica takes the Lease over once the
+holder stops renewing it, within 15 seconds for the CloudNativePG operator. External Secrets, the
+ApplicationSet controller and the approver elect a leader only when told to.
+The kit therefore sets that in `components/render/external-secrets-values.yaml`,
+`components/render/argocd-values.yaml` and
+`components/kubelet-serving-cert-approver/approver.yaml` for every cluster,
+since it does no harm to a single replica.
+
+Every replica of the CloudNativePG operator serves its admission webhook, the check the
 Kubernetes API runs before it stores a Postgres resource, with the certificate
 in the one Secret `cnpg-webhook-cert`. The plugin answers the operator's
 backup calls from every replica, since the part that serves them needs no
-leader, as the
-[plugin's guide](https://github.com/cloudnative-pg/plugin-barman-cloud/blob/v0.16.0/web/docs/installation.mdx)
-describes under "Running Multiple Replicas". Both of its replicas read their
-certificates from the cert-manager Secrets `barman-cloud-server` and
-`barman-cloud-client`, and answer behind the one Service `barman-cloud`.
+leader. Both of its replicas read their certificates from the cert-manager
+Secrets `barman-cloud-server` and `barman-cloud-client`, and answer behind the
+one Service `barman-cloud`.
+
+### The parts that keep one replica
+
+| Part | Why it keeps one | What happens when its node is lost |
+|---|---|---|
+| Argo CD's application controller | It is a StatefulSet, and a second replica of one takes a share of the clusters in place of standing by. The chart's Deployment form needs dynamic cluster distribution, which Argo CD marks as alpha | It does not come back until its node answers again, because Kubernetes [starts no second pod of a StatefulSet](https://kubernetes.io/docs/concepts/cluster-administration/node-shutdown/#non-graceful-node-shutdown) while it cannot tell whether the first still runs. What runs goes on running, and no new commit is applied |
+| Argo CD's Redis and notifications controller | Redis holds a cache Argo CD can rebuild, and the notifications controller has no leader election | Each starts on another node about six minutes after the loss |
+| Sealed Secrets, which opens the encrypted secrets a repository holds | Its chart fixes one replica and its controller has no leader election | It starts on another node about six minutes after the loss, and a new sealed file waits until then |
+| The local path provisioner, which makes a volume on a node's own disk | Its program turns leader election off | It starts on another node about six minutes after the loss, and a new volume waits until then |
+| The telemetry Collector's cluster copy, `mitstack-telemetry-cluster` | It reads what the whole cluster reports, so a second one would send every event and metric twice | It starts on another control-plane node about six minutes after the loss |
+| The mesh probe's target, `mitstack-mesh-probe` | It answers the probe of the [node report](#what-the-node-report-carries), the record a cluster sends of its own state, and serves nothing else | It starts on another node about six minutes after the loss, and the report's mesh reading fails until then |
+| Harbor's Redis | Harbor's chart [handles no high availability of Redis](https://github.com/goharbor/harbor-helm/blob/v1.19.4/docs/High%20Availability.md) and runs its own as a StatefulSet of one | It does not come back until its node answers again, for the reason in the first row |
+
+The six minutes are two Kubernetes defaults. A node counts as lost once it has
+been silent for 50 seconds, and a pod on it is replaced 300 seconds later.
+
+Two parts that only some clusters run also keep one replica, the controller of
+GitHub's runners and the cluster autoscaler. Their projects support a second
+replica and the kit does not use it. Each starts on another node after the
+same six minutes, and until then no new runner starts and no server is ordered.
+
+### How the release counts the zones
 
 `Plane.Release` in `controlplane/release.go` renders the
 [release](#how-a-running-cluster-takes-a-releases-components), the components
-a running cluster takes from its repository. It counts the zones from the
-nodes a pod of either Deployment may run on:
+a running cluster takes from its repository. The approver runs on the
+control-plane nodes alone, so the zones of those nodes count for it. Cilium's
+operator runs on any node, so for it the zones of every control-plane node
+always count, together with those of the workers the table below counts. For
+every other controller, the release counts the zones of the nodes this table
+counts:
 
 | Node | Counts when | Why |
 |---|---|---|
-| A control-plane node | The plane keeps apps on its control-plane nodes | A plane that runs apps on workers gives these nodes a taint, a mark that keeps off every pod without a matching toleration, and neither Deployment carries one |
+| A control-plane node | The plane keeps apps on its control-plane nodes | A plane that runs apps on workers gives these nodes a taint, a mark that keeps off every pod without a matching toleration, and of the controllers only the approver and Cilium's operator carry one |
 | A worker of a [Cloud pool](#how-a-block-takes-node-pools) | Its server is running, and it is not a [burst member](#steady-and-burst-members) | A server that is off holds no node a pod could use, and every kit pod refuses a burst member, which the pool removes once it is idle |
 | A [Robot worker](#the-robot-cluster-module-for-a-cluster-with-a-robot-worker), a dedicated server | Never | The plane's state lists Hetzner Cloud servers alone, so it holds no record of the worker |
 
 A Robot worker never counts toward the two zones the spread needs. It can
-still carry a zone label: the node report of mitstack's own cluster shows its
-hel1 worker labelled `hel1`, with Talos as the label's manager. On such a
-worker the scheduler may still place a replica, and keeps the two replicas
-apart by its zone. A Robot worker without the label takes neither replica,
-since the node rule below requires it. A Cloud worker counts once Hetzner
+still carry a zone label, which Talos sets from the machine's configuration.
+On such a worker the scheduler may still place a replica, and keeps the two
+replicas apart by its zone. A Robot worker without the label takes a replica of
+Cilium's operator alone, since the node rule below requires the label of every
+other Deployment. A Cloud worker counts once Hetzner
 reports its server running, which comes before its node joins the cluster,
 so the second replica can wait Pending until the node joins.
 
-For two zones or more, `Set.DatabaseOperatorsAcrossZones` in
-`components/zones.go` makes the spread. It changes each Deployment of the
-manifest the kit ships for it, which the CloudNativePG Helm chart or the
-Barman Cloud plugin's Helm chart rendered:
+### What the spread changes in a Deployment
 
-| Field | As the chart renders it | As the release carries it | Why |
-|---|---|---|---|
-| `replicas` | 1 | 2 | One replica holds the Lease and the other waits in another zone |
-| `podAntiAffinity` | None | Required over `topology.kubernetes.io/zone`, counting the Deployment's own pods | The scheduler never places both replicas in one zone |
-| `nodeAffinity` | Refuses a burst member | Refuses a burst member, and requires the label `topology.kubernetes.io/zone` | The scheduler skips the zone rule on a node without the label, which the labeller adds to a new Cloud node only on its next run, up to five minutes after the node joins |
-| `strategy` of the operator | Unset, which Kubernetes reads as a rolling update of 25 percent | `RollingUpdate` with `maxSurge: 0` and `maxUnavailable: 1` | A rollout stops one replica before it starts the next, so the new one finds a zone free |
-| `strategy` of the plugin | `Recreate` | `Recreate` | The plugin's guide keeps it, so no two versions of the plugin serve the operator at once |
+For two zones or more, `Set.ControllersAcrossZones` in `components/zones.go`
+makes the spread. The table `spreadManifests` there names every Deployment it
+changes, and these are the fields it sets:
+
+| Field | As the release carries it | Why |
+|---|---|---|
+| `replicas` | 2, and 3 for Kyverno's admission controller | One replica carries on when a zone is lost |
+| `podAntiAffinity`, for two replicas | Required over `topology.kubernetes.io/zone`, counting the Deployment's own pods | The scheduler never places both replicas in one zone |
+| `topologySpreadConstraints`, for three replicas | At most one replica more in one zone than in another. `nodeTaintsPolicy: Honor` leaves out the zone of a lost node, since Kubernetes taints a node that stops answering | Three replicas start on two zones as well, and the third replica starts in a zone that is left when its own is lost |
+| `nodeAffinity` | The chart's rule, such as the refusal of a burst member, and the label `topology.kubernetes.io/zone` as a requirement | The scheduler skips the zone rule on a node without the label, which the labeller adds to a new Cloud node only on its next run, up to five minutes after the node joins. Cilium's operator prefers such a node and does not require it, since the pod network the labeller works over starts with that operator. Two of its replicas may therefore share a zone if both started before any node had its label |
+| `strategy` | `RollingUpdate` with `maxSurge: 0` and `maxUnavailable: 1` | A rollout stops one replica before it starts the next, so the new one finds a zone free |
+
+Two Deployments keep the `strategy` of their chart. Kyverno's admission
+controller starts a new replica before it stops an old one, so enough of them
+answer throughout. The Barman Cloud plugin keeps `Recreate`, since its own
+manifest says the CloudNativePG operator does not support a rolling update of
+the plugin yet.
 
 Each Deployment also gets a PodDisruptionBudget of the same name with
 `maxUnavailable: 1`. That budget limits how many of the Deployment's pods an
 eviction may take at once, so a node drain, which evicts every pod from a node
 before the node is replaced or upgraded, evicts one replica at a time. For one
-zone, the set stays as the chart renders it, with one replica and no budget,
+zone, the set stays as the kit ships it, with one replica and no budget,
 since the zone rule would leave a second replica Pending.
 
-The spread refuses a set that lacks the CloudNativePG operator, or that serves
-cert-manager without the plugin, so a renamed manifest fails the release
-rather than shipping one replica. A set without cert-manager carries no
-plugin, and the spread leaves the plugin out.
+The spread refuses a set that lacks a manifest it must spread, or a manifest
+that lacks one of its Deployments. A renamed one therefore fails the release
+in place of shipping one replica. cert-manager, trust-manager, External Secrets
+and the plugin come only with a cluster that hosts the platform, so a set that
+serves neither cert-manager nor trust-manager passes without them.
 
-While one of two zones is down, its replica cannot start again, since the zone
-rule keeps it out of the zone that is left. The budget then counts that
-replica as the one it allows, and refuses to evict the replica that is left.
-A drain of that replica's node waits, as
+While one of two zones is down, the second of two replicas cannot start again,
+since the zone rule keeps it out of the zone that is left. The budget then
+counts that replica as the one it allows, and refuses to evict the replica
+that is left. A drain of that replica's node waits, as
 [the drain's own section](#how-the-drain-waits-on-a-disruption-budget)
-describes, and a Cloud worker's replacement gives up after about an hour with
-`worker-drain-failed`. The operator that is left keeps running until the zone
-returns.
+describes, and a Cloud worker's replacement gives up after about an hour. It
+then refuses with the class `worker-drain-failed` and keeps the old server.
+The replica that is left keeps running until the zone
+returns. With three zones, the lost replica starts again in the third one.
 
-The [gateways](#how-the-gateways-are-kept), one server in each location that
-serves the cluster's images and manifests to its nodes, serve the set as the
-chart renders it, and
-the release alone carries the change. What the gateways serve therefore does
-not change with a cluster's zones. A cluster whose Cloud pool gains a worker
-in a second zone takes the spread at its next release.
+A pool that scales itself can reach the same state with no zone down. The
+release assumes its steady members stand evenly over the pool's locations, and
+does not read where they are. If one of two locations is sold out when the pool
+starts and both members land in the other, every second replica waits as
+Pending until a worker stands in the second location.
+
+The spread reaches a cluster through its release alone. The
+[gateways](#how-the-gateways-are-kept) are one server in each location that
+gives the nodes their images and manifests. They hold the manifests without
+the spread, so a cluster's zones never change a gateway. A cluster whose Cloud
+pool gains a worker in a second zone takes the spread at its next release.
 
 When the plugin rolls, both of its replicas stop before the new ones start,
 so for the time a pod takes to start the operator finds no plugin. A
@@ -2187,14 +2338,18 @@ CloudNativePG Cluster, the Kubernetes object that describes one Postgres
 database, that names the plugin for its backups then fails its reconcile and
 is retried.
 
-`TestDatabaseOperatorsAcrossZones_RunTwoReplicasInDistinctZonesUnderADisruptionBudgetOfOneAndLeaveOneZoneAsBuilt`
+`TestControllersAcrossZones_RunsCopiesInDistinctZonesUnderADisruptionBudgetOfOneAndLeavesOneZoneAsBuilt`
 in `components/components_test.go` checks each field above for two and three
 zones, and the unchanged set for one.
-`TestDatabaseOperatorsAcrossZones_RefusesASetThatLacksAnOperatorItMustSpread`
-checks the refusals.
-`TestRelease_SpreadsTheDatabaseOperatorsOverTheZonesOfTheNodesAPodWithoutATolerationRunsOn`
-and `TestRelease_CountsNoZoneForACloudWorkerThatIsOff` in
+`TestControllersAcrossZones_RefusesASetThatLacksAControllerItMustSpread` and
+`TestControllersAcrossZones_RefusesADeploymentItCannotSpreadAndNamesIt` check
+the refusals.
+`TestRelease_SpreadsEachControllerOverTheZonesOfTheNodesItsPodsRunOn` and
+`TestRelease_CountsNoZoneForACloudWorkerThatIsOff` in
 `controlplane/release_test.go` check which nodes count.
+`TestAPIServer_EachControllerTheReleaseSpreadsServesThroughALostZoneAndItsLostCopyStartsAgainWhereAnotherZoneIsFree`
+in `apiserver_istiod_test.go` at the root applies the spread Deployments to a real
+Kubernetes scheduler and controller manager, and takes a zone away.
 
 ## How AWS comes to trust a cluster's tokens
 
@@ -2925,7 +3080,7 @@ ambient mode, and `mitstack-require-mesh` refuses a pod that claims one.
 ztunnel asks istiod for each new pod's workload identity, so a new pod on any
 node waits while no copy of istiod runs. `Plane.Release` therefore runs istiod
 as two copies when two nodes or more may take it, one copy to a node. It counts
-those nodes with the same function that counts the database operators' zones,
+those nodes with the same function that counts the controllers' zones,
 `podNodes` in `controlplane/release.go`, which also counts each Robot worker
 the plane names in `WorkerAddresses`. `Set.IstiodAcrossNodes` in
 `components/istiod.go` then changes the istiod Deployment:
@@ -3137,11 +3292,12 @@ describes. This section is for you if you read a report's body or change
 | `ingressAnswers` | One entry for each pair of a node that runs a pod of the DaemonSet `traefik/traefik` and a host the Ingresses name, sorted by node and then host. Each entry has its `node`, the node's `InternalIP` as `address`, the `host`, and the node's Traefik pod as `pod`, its `name` and `address`. A running pod is chosen before any other on the same node. `nodePort` is the answer to `https://<host>:30081/` at the node's address, 30081 being the NodePort the ingress load balancer sends HTTPS to. `podAddress` is the answer to `https://<host>:<port>/` at the pod's address, where the port is the one the pod's container names `websecure`, Traefik's HTTPS port. Each call starts with the PROXY header, the line naming the original caller that the load balancer sends before the TLS handshake, and ends within 5 seconds. Since each call goes to one address, each answer comes from the one Traefik at that address. Each answer holds either `status`, the HTTP status, or `error`, curl's `exitStatus` and its `message` cut to 256 characters. When the report makes no call, `error` has `exitStatus` `null` and a `message` naming why: the node has no InternalIP, the pod has no address, the pod names no `websecure` port, or the report ran out of time for the calls. A host that is not a plain DNS name, such as a wildcard, gets no entry. The member is `null` when the pods or Ingresses could not be read, which the `pods` and `ingresses` members then show. It is also `null` when the report could not write down the answer of some call, which a line of the report pod's log names | `kubectl get pods -A`, `kubectl get ingresses -A`, `kubectl get nodes`, and one curl call for each answer |
 | `nodeMesh` | One entry for each node, with the pods its mesh proxy holds, each running pod it does not hold, and the log lines of each mesh container on the node, as [the section on the mesh's pods](#how-the-report-shows-which-pods-each-nodes-mesh-holds) sets out. The member is `null` when the pods could not be read, or when the report could not write down a log read, which a line of the report pod's log names | `kubectl get pods -A`, and `kubectl get --raw` of each container's log in `istio-system`, which the Role `mitstack-node-report-mesh-logs` allows with `get` on `pods/log` alone |
 | `images` | Each image reference a pod or the pod template of a Deployment, StatefulSet, DaemonSet, Job or CronJob names, once, as `image` with the `digest` it names or that a pod's status reports it runs by, and otherwise `null`. A failed read leaves `{exitStatus, stderr}` with `read` naming `pods` or `workloads`, in place of a partial list | The pod read and `kubectl get deployments,statefulsets,daemonsets,jobs,cronjobs -A` |
-| `cloudNativePG` | Each Cluster with its phase, instance counts and `currentPrimary`, and each Database and DatabaseRole with whether it applied. A Cluster also carries `continuousArchiving` and `lastBackup`, its conditions `ContinuousArchiving` and `LastBackupSucceeded`, each as `{status, reason, message}` with the message cut to 256 characters, or `null` while the Cluster holds no such condition. A Cluster's `instanceStatus` lists each of its instance pods by `name`, with `isPrimary` and `isWalReceiverActive` as the pod's instance manager, the CloudNativePG process inside each Postgres pod, answers them on its route `/pg/status`, on the status port the pod names. A standby whose `isWalReceiverActive` is `false` has no WAL receiver running, the Postgres process that streams the primary's write-ahead log. The block postgres-db-kube runs a Postgres server for each app, and the database CA is the authority that signs that server's certificate. The hosting set, the manifests a cluster that hosts the platform adds, creates the database CA, as [the section on the two authorities](#how-the-two-authorities-reach-every-namespace) explains. The report reads that route only over TLS, and trusts the answer only when the certificate is one the database CA signed for the Cluster's read-write Service, `<cluster>-rw.<namespace>.svc`. The report checks the certificate against the `mitstack-database-ca` ConfigMap, the copy of the database CA that trust-manager, cert-manager's companion, writes in every namespace. An instance the report could not read carries `unreadable` in place of the two flags, with the reason, such as `the call timed out`, `curl exit 7` or `HTTP 500`. Three reasons come from that check: `the certificate is not one the database CA signed for <cluster>-rw.<namespace>.svc`, `the instance manager serves its status without TLS`, and, on a cluster without the hosting set, `the report holds no database CA to check the certificate with`. A Cluster whose certificate comes from CloudNativePG's own CA, rather than the database CA that postgres-db-kube asks for, therefore reads each instance `unreadable`. `instanceStatus` is `null` when the report could not read the pods through `kubectl get pods -A`, or could not keep one instance's answer. The report cuts no entry from this list: it holds every object the read returned, or the read's failure in the list's place | CloudNativePG's objects, and each instance manager's status route |
+| `cloudNativePG` | Each Cluster with its phase, instance counts and `currentPrimary`, and each Database and DatabaseRole with whether it applied. A Cluster also carries `continuousArchiving` and `lastBackup`, its conditions `ContinuousArchiving` and `LastBackupSucceeded`, each as `{status, reason, message}` with the message cut to 256 characters, or `null` while the Cluster holds no such condition. A Cluster's `instanceStatus` lists each of its instance pods by `name`, with the pod's `cnpg.io/instanceRole` label as `role`, `primary`, `replica` or `null`, and whether the pod is `ready`. Both come from the pod read, so they stand even when the instance itself could not be read. Each also carries `isPrimary` and `isWalReceiverActive` as the pod's instance manager, the CloudNativePG process inside each Postgres pod, answers them on its route `/pg/status`, on the status port the pod names. A standby whose `isWalReceiverActive` is `false` has no WAL receiver running, the Postgres process that streams the primary's write-ahead log. The block postgres-db-kube runs a Postgres server for each app, and the database CA is the authority that signs that server's certificate. The hosting set, the manifests a cluster that hosts the platform adds, creates the database CA, as [the section on the two authorities](#how-the-two-authorities-reach-every-namespace) explains. The report reads that route only over TLS, and trusts the answer only when the certificate is one the database CA signed for the Cluster's read-write Service, `<cluster>-rw.<namespace>.svc`. The report checks the certificate against the `mitstack-database-ca` ConfigMap, the copy of the database CA that trust-manager, cert-manager's companion, writes in every namespace. An instance the report could not read carries `unreadable` in place of the two flags, with the reason, such as `the call timed out`, `curl exit 7` or `HTTP 500`. Three reasons come from that check: `the certificate is not one the database CA signed for <cluster>-rw.<namespace>.svc`, `the instance manager serves its status without TLS`, and, on a cluster without the hosting set, `the report holds no database CA to check the certificate with`. A Cluster whose certificate comes from CloudNativePG's own CA, rather than the database CA that postgres-db-kube asks for, therefore reads each instance `unreadable`. `instanceStatus` is `null` when the report could not read the pods through `kubectl get pods -A`, or could not keep one instance's answer. The report cuts no entry from this list: it holds every object the read returned, or the read's failure in the list's place | CloudNativePG's objects, and each instance manager's status route |
 | `cloudNativePGPlugins` | The name of each plugin CloudNativePG can find, sorted: the `cnpg.io/pluginName` label of each Service in `cnpg-system`. A cluster with no plugin carries an empty list | The read of claims, StorageClasses and Services |
 | `cloudNativePGObjectStores` | Each ObjectStore of the Barman Cloud plugin with its `namespace`, `name` and `subscription` label, and under `recoveryWindows` one entry per server that writes to it, holding `firstRecoverabilityPoint`, `lastSuccessfulBackupTime` and `lastFailedBackupTime`, each a time or `null`. A cluster without the plugin serves no ObjectStore, so the member holds that read's failure | `kubectl get objectstores.barmancloud.cnpg.io -A` |
 | `scheduledJobs` | Each CronJob a block labels `mitstack.dev/subscription`, in one list sorted by namespace and name, with its `namespace`, `name`, `subscription`, `schedule`, whether it is `suspended`, when it last started (`lastScheduleTime`) and when it last succeeded (`lastSuccessfulTime`), each a time or `null`. A CronJob whose Job failed after its last success, or has failed while it has no success yet, also carries `failedSinceSuccess`: that newest failed Job's `job` name, the time `at` it failed, its `reason` and its `message` cut to 256 bytes without splitting a character. Of two failures at one time the greater Job name is named, and a Job whose `Failed` condition is not true, or that only counts failures, names nothing. A CronJob with no such failure has no `failedSinceSuccess`, and a Job that is still running does not hide an older failure. The kit's Argo CD reads a CronJob as Healthy whatever its last run did, so this member is what names the run that failed; a Job runs once and is judged by Argo CD. A CronJob without that label has no entry here. The list holds at most 100 CronJobs: `cut` is true when more were read, and `found` counts the CronJobs read. A failed read leaves `{exitStatus, stderr}` in place of the member | The report's workload read, `kubectl get deployments,statefulsets,daemonsets,jobs,cronjobs -A` |
-| `openbao` | Each member's `initialized`, `sealed` and `active`, and the active member's name as `leader` | `sys/seal-status` and `sys/leader` on each member in `OPENBAO_MEMBERS`, verified against `OPENBAO_CA_FILE`. On a cluster that runs no OpenBao, `OPENBAO_MEMBERS` names no member and the list is empty |
+| `openbao` | Each member's `initialized`, `sealed` and `active`, and the active member's name as `leader`. `knownValue` holds the `sha256` of the known value the member serves, or an `error` naming the read that failed, as [the section on a drill](#how-a-drill-reads-what-a-cluster-still-serves) describes | `sys/seal-status` and `sys/leader` on each member in `OPENBAO_MEMBERS`, then a login and the read of one secret, all verified against `OPENBAO_CA_FILE`. On a cluster that runs no OpenBao, `OPENBAO_MEMBERS` names no member and the list is empty |
+| `serviceProbe` | Only on a cluster that runs OpenBao: the test objects whose status tells whether External Secrets, cert-manager and Sealed Secrets work, as [the section on a drill](#how-a-drill-reads-what-a-cluster-still-serves) describes | `kubectl get externalsecrets,certificates,sealedsecrets -n mitstack-service-probe`, each by its full resource name |
 | `storage` and `services` | Each claim with its storage class, phase, `requestedSize` (what it asks for) and `capacity` (what is bound, `null` while it is Pending), the default storage classes, and every Service with its type | One read of claims, StorageClasses and Services |
 | `ingresses` | Every Ingress in every namespace with its `namespace`, `name` and `class`, and under `status.loadBalancer.ingress` each address its controller wrote, as an `ip` or a `hostname`. The class is the Ingress's `ingressClassName`, or else its `kubernetes.io/ingress.class` annotation cut to 256 characters, or `null`. An Ingress no controller serves carries an empty list, which is how Argo CD reads it as still starting | `kubectl get ingresses -A`, the read `argocd` takes its own Ingresses from |
 | `defaultDenyPolicies` | Each NetworkPolicy named `mitstack-default-deny`, with its pod selector, policy types, rule counts and `managedBy` label | The NetworkPolicy read |
@@ -3252,6 +3408,62 @@ earlier than the Update began and `after` is later than it ended. Under
 `nodes`, a node that answers `"rebooted": false` kept its boot ID across the
 two reports, `true` booted between them, and `null` listed no boot ID in one
 of them. A node in only one of the two reports is left out.
+
+### How a drill reads what a cluster still serves
+
+This section is for you if you switch a node or a location off to learn what a
+cluster loses, which this page calls a drill. Each signed report on a cluster
+that runs OpenBao answers five questions, so you compare a report from before
+the loss with one from during it and one from after.
+
+| What you ask | Where the report answers | What a working service shows |
+|---|---|---|
+| Does each OpenBao member serve secrets? | `openbao.members[].knownValue.sha256` | The same hash on each unsealed member, `c7ee9520c858ba72e847d49aeea81ed799689a6bbe7a4418b45851ebdcf265d4` |
+| Does External Secrets still refresh? | `serviceProbe.externalSecrets[].refreshedAt` | A time at most about five minutes older than the report |
+| Does cert-manager still renew? | `serviceProbe.certificates[].issuedAt` and `revision` | A time at most about fifteen minutes older than the report, and a `revision` that grows |
+| Does Sealed Secrets still open a file? | `serviceProbe.sealedSecrets[]` | An entry with `synced` `true` for a file you commit during the loss |
+| Which database instance leads, and is each up? | `cloudNativePG[].instanceStatus[]` | One instance with the `role` `primary`, the others `replica`, each `ready` |
+
+The known value is the text `openbao serves this value`, which OpenBao's
+setup Job writes once at `kv/probe/known`. The text is public, so it protects
+nothing. The report carries only its SHA-256, which you can compute from the
+text yourself. To read it, the report logs in to each member as its own
+service account, through the role `known-value-reader`, whose policy reads that
+one secret. OpenBao stores no trace of these logins, since the role hands out
+batch tokens, the kind a member checks without writing anything. A standby, a
+member that is not active, may pass the login or the read on to the active
+one. A hash on a standby therefore proves that you get an answer through it,
+and a cluster whose active member is gone shows an `error` there until
+another takes over.
+
+The objects behind `serviceProbe` live in the namespace
+`mitstack-service-probe`, which `components.Set.ServiceProbe` renders. A
+self-signed test certificate there lasts an hour and is renewed every fifteen
+minutes, and an ExternalSecret copies its public half every five minutes. No
+app uses either one. Argo CD ignores the health of both, so a probe that fails
+shows in the report and leaves the release's own health as it is. An empty
+`externalSecrets` or `certificates` list means the object is not on the
+cluster, so count it as a failed reading. An entry with no time means its
+controller never finished. Until Argo CD has first synced this release, the
+report may not read the namespace, so `serviceProbe` holds the failed read's
+`exitStatus` and `stderr` in place of the lists.
+
+The setup Job writes the known value only while OpenBao holds no record of it.
+Someone who deletes the value with a root token therefore deletes its metadata
+too, with `bao kv metadata delete kv/probe/known`, and the next hourly run
+writes it again.
+
+To test Sealed Secrets, seal any made-up value for the namespace
+`mitstack-service-probe` with `kubeseal`, under a name you have not used
+before. Commit the file to the cluster repository while the location is off.
+The report then lists it with its `createdAt`, and `syncedAt` names when the
+controller opened it. A file the controller refused, such as one sealed for
+another cluster, reads `synced` `false` with no `syncedAt`. Remove the file
+after the drill.
+
+The report counts no rows of a database. Whether a takeover lost a write is a
+question for the block that runs the database, which can count rows before and
+after through a connection of its own.
 
 ### How the report names the revision each Application was compared against
 
@@ -6562,6 +6774,14 @@ image, after the steps it shares with the init Job in `openbao-lib.sh`:
 4. It deletes each retired role, then each retired policy. A policy or role
    the file neither declares nor retires stays as it is, since a person may
    have written it.
+5. It keeps Harbor's login and engine, as [How a listed repository pushes to Harbor](#how-a-listed-repository-pushes-to-harbor)
+   describes.
+6. It writes the known value that the node report reads, only while OpenBao
+   holds none, as [How a drill reads what a cluster still serves](#how-a-drill-reads-what-a-cluster-still-serves)
+   describes.
+7. It deletes the secrets of each app removed from the cluster, as
+   [How a removed app's secrets leave OpenBao](#how-a-removed-apps-secrets-leave-openbao)
+   describes.
 
 The Job tries each request once. A failure ends the run with exit 1, and the
 CronJob's next hourly run starts over, so the Job waits on no timer. The one
@@ -6570,7 +6790,8 @@ while it takes over a root token, as the next sections describe: a push that fai
 three tries in all. Each clone fetches only the files the Job uses, as
 [How OpenBao is initialised](#how-openbao-is-initialised) explains.
 
-The `cluster-setup` policy holds exactly these paths:
+Beside the paths of Harbor's login and engine, which `declared.json` lists, the
+`cluster-setup` policy holds these:
 
 ```hcl
 path "sys/policies/acl/*" {
@@ -6582,11 +6803,30 @@ path "auth/kubernetes/role/*" {
 path "sys/auth" {
   capabilities = ["read"]
 }
+path "kv/metadata/apps/" {
+  capabilities = ["list"]
+}
+path "kv/metadata/apps/+/" {
+  capabilities = ["list"]
+}
+path "kv/metadata/apps/+/+" {
+  capabilities = ["delete"]
+}
+path "kv/metadata/probe/known" {
+  capabilities = ["read"]
+}
+path "kv/data/probe/known" {
+  capabilities = ["create"]
+}
 ```
 
 The first two paths let the Job write and delete policies and Kubernetes auth
-roles. It cannot read a policy, read or write a secret, enable a mount, or
-mint a token. The `read` on `sys/auth` lets it read the accessor the slice
+roles. The three under `kv/metadata/apps/` let it list the apps' names and
+their secrets' names, and delete a secret with all its versions. A `+` stands
+for one part of a path, so the Job reaches no other app path and nothing
+nested below a secret. The last two let it see whether the known value exists
+and create it, and OpenBao refuses a second write. It cannot read a policy,
+read or write an app's secret value, or mint a token. The `read` on `sys/auth` lets it read the accessor the slice
 policies name. It needs no `sudo` there, the capability OpenBao asks for on
 the paths it guards most. OpenBao 2.7.1 lists `auth/*` among
 its system backend's root paths, which need `sudo`, in
@@ -6597,6 +6837,60 @@ a pod as `mitstack-openbao-setup` in `mitstack-node` can reach every secret.
 That grant is acceptable for the reason the topology labeller's is: the right
 to create pods in `mitstack-node` already reaches further, since a pod there
 can mount any Secret in the namespace.
+
+#### How a removed app's secrets leave OpenBao
+
+This section is for you if you remove an app, or want to know what protects a
+live app's secrets from this step. No app's own policy can delete a secret, so
+a removed app leaves its values in OpenBao until the setup Job deletes them.
+The Job deletes an app's secrets only when all of these hold:
+
+- The cluster's Kubernetes API answers with its namespaces, and the app's
+  namespace is not among them.
+- The cluster repository's default branch holds no file of the app: no folder
+  named after its namespace, and no file whose name is the namespace, alone or
+  followed by a dot or a dash, such as `app-shop-quota.json`. A file that
+  starts with the name of another app the branch declares, such as
+  `app-shop-api-quota.json`, belongs to that other app.
+- The branch's history holds a commit that dropped
+  `cluster/<namespace>-namespace.json`, the file that declares the namespace.
+- That commit is more than 24 hours old.
+
+A merge, a squash and a commit made through GitHub's API carry the time they
+reached the default branch. A commit you push straight onto that branch
+carries the time you made it, so a removal you committed yesterday and push
+today gets no 24 hours. The same happens when Argo CD removes the namespace
+more than a day after the commit, because its sync was paused or failing. Merge
+the removal of an app you may still want back, and keep its sync running.
+
+A missing namespace proves nothing on its own. During a rebuild it is gone
+for a while, and the repository still declares it then. The history rules out
+a repository made anew, which declares no app and never dropped one. The 24
+hours leave you time to revert a removal, or to add an app again under its old
+name, with its secrets still there.
+
+A read that fails ends the run with nothing further deleted, and the next
+hourly run starts over. The Job reads OpenBao's list of apps and the cluster's
+namespaces before it deletes anything, so a failure there leaves every secret
+in place. It then clones the repository again before it judges each app, which
+shows it an app you added back while it runs. The Job also refuses a list of
+namespaces without `kube-system`, which every cluster has. When an app's
+namespace is missing and the repository gives no proof of its removal, the Job
+keeps the secrets and says why in its log, naming the first file of the app
+that is left. It looks only at names that begin with `app-`, the names
+OpenBao's roles let an app log in under.
+
+A removed app may hold a value below a secret's own path, such as
+`apps/app-shop/folder/key`, which the Job's policy cannot reach, or a secret
+whose name holds a space or another character no Kubernetes key has. The Job
+then keeps all of that app's secrets, deletes those of every other removed app,
+and ends with exit 1 naming the app. A person deletes them with a root token.
+
+The Job deletes each secret's metadata, which takes every version with it, so
+the values are gone from OpenBao for good. The cluster's OpenBao snapshots
+still hold them until each snapshot expires, as
+[How a cluster saves its etcd and OpenBao snapshots](#how-a-cluster-saves-its-etcd-and-openbao-snapshots)
+explains.
 
 #### How an earlier store gets the setup role
 
@@ -7840,7 +8134,7 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
    default priority of 0. Their annotation
    `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` keeps the
    autoscaler from removing a worker an anchor runs on.
-   The kit spreads its database operators over the locations as though the
+   The kit spreads its controllers over the locations as though the
    steady members sat evenly in them. That holds while the first type has
    stock. A fallback to another type can leave them in fewer locations.
 4. Every server the autoscaler orders boots the cluster's worker snapshot,
@@ -8536,7 +8830,14 @@ Cloud resource once, as
 [How a request reads the Cloud once](#how-a-request-reads-the-cloud-once)
 describes. The module keeps the call's `RequestReads` in block-kit's `reqcache`
 package, the store the block's handler opens for each call it serves, and a
-context without that store lists on every `Plane.Read`.
+context without that store lists on every `Plane.Read`. The `Cluster` type
+keeps a `controlplane.CheckReads`, and each plane takes its `RequestReads` from
+it, keyed by the plane's own subscription and the check id the request
+carries. So the validate requests of one health check list each kind once
+between them, and a background job's
+write through the plane ends the check, as
+[How a health check reads the Cloud once](#how-a-health-check-reads-the-cloud-once)
+describes.
 
 One call also renders the cluster's release once, the component set it
 commits to the cluster repository. A subscribe judges the release when it
@@ -9337,6 +9638,12 @@ on: Harbor with `-harbor`, and the cluster autoscaler with `-autoscaler`. With
 `-autoscaler` the worker pool keeps one worker and may grow to two, which
 leaves the autoscaler room to order one server.
 
+With `-every-location` the pool keeps one worker in each of the three
+locations. Together with `-autoscaler` it may grow to a fourth, which leaves
+the autoscaler room to order one server. Use `-every-location` for a change to
+where the cluster's controllers run, since [a release spreads them](#how-the-controllers-keep-a-replica-in-a-second-zone)
+only once their workers stand in two locations or more.
+
 The kit refuses to run the autoscaler while the Hetzner project holds any
 server the cluster does not own, since the autoscaler's token could delete it,
 as [Why the project must hold the cluster alone](#why-the-project-must-hold-the-cluster-alone)
@@ -9546,6 +9853,13 @@ reads their start from the cluster's Events instead. Kubernetes keeps Events
 for about an hour, so judge the Jobs on a run whose sync happened within that
 hour. A Job whose sync is older reads as leaving nothing, so tear the cluster
 down and build it again to judge it.
+
+With `-harbor`, the run lists one repository that pushes to Harbor, by an id
+no GitHub repository has. OpenBao's engine then holds an account at Harbor,
+which the CronJob `mitstack-harbor-engine-account` checks at half past each
+hour. The run does not judge that CronJob. Read its log yourself, where each
+run names the account it kept or made. The name stays the same when a run
+replaces the account, so compare the account's `id` in Harbor's API too.
 
 The run then asks Scaleway to create the bucket `<label>-harbor` and prints
 Scaleway's answer word for word. A refusal does not fail the run, which goes

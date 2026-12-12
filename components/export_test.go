@@ -9,6 +9,12 @@ var HarborChart = string(harborChart)
 // HarborScanner is chart with its scanner reading its settings from its environment, and the hosts it downloads from.
 var HarborScanner = harborScanner
 
+// SplitDocuments is manifest split into its YAML documents.
+var SplitDocuments = splitDocuments
+
+// DeclaresDeployment reports whether doc is a Deployment.
+var DeclaresDeployment = declaresDeployment
+
 // ManifestImageSlots is how many manifests the image scan currently remembers.
 func ManifestImageSlots() int {
 	n := 0

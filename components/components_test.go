@@ -400,6 +400,74 @@ func TestControllersAcrossZones_RefusesADeploymentItCannotSpreadAndNamesIt(t *te
 	}
 }
 
+func TestControllersAcrossZones_SpreadsEveryManifestByteForByteAsBefore(t *testing.T) {
+	three := []string{"fsn1", "nbg1", "hel1"}
+	for _, tc := range []struct {
+		name, golden       string
+		pods, controlPlane []string
+	}{
+		{"a hosting cluster with workers and control-plane nodes in three zones", "hosting-served-spread-over-three-zones.txt", three, three},
+		{"a hosting cluster whose workers sit in two zones below one control-plane node", "hosting-served-spread-below-one-control-plane-node.txt",
+			[]string{"fsn1", "nbg1"}, []string{"fsn1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			set, err := components.HostingServed().ControllersAcrossZones(tc.pods, tc.controlPlane)
+
+			require.NoError(t, err)
+			testutil.Golden(t, filepath.Join("testdata", "golden", tc.golden), manifestSums(set))
+		})
+	}
+}
+
+func TestSplitDocuments_SplitsAtEachWholeLineOfThreeDashesAndBlanks(t *testing.T) {
+	for _, tc := range []struct {
+		name, manifest string
+		want           []string
+	}{
+		{"an empty manifest", "", []string{""}},
+		{"two documents", "a: 1\n---\nb: 2\n", []string{"a: 1\n", "b: 2\n"}},
+		{"a separator followed by blanks", "a: 1\n--- \t\nb: 2\n", []string{"a: 1\n", "b: 2\n"}},
+		{"a manifest that opens and ends with a separator", "---\na: 1\n---\n", []string{"", "a: 1\n", ""}},
+		{"two separators in a row", "a: 1\n---\n---\nb: 2\n", []string{"a: 1\n", "", "b: 2\n"}},
+		{"dashes that are no whole separator line", "a: |\n  ---\n----\n--- x\n---\r\n---", []string{"a: |\n  ---\n----\n--- x\n---\r\n---"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			docs := components.SplitDocuments(tc.manifest)
+
+			assert.Equal(t, tc.want, docs, "SplitDocuments(%q)", tc.manifest)
+		})
+	}
+}
+
+func TestDeclaresDeployment_ReadsOnlyATopLevelKindLineOfDeployment(t *testing.T) {
+	for _, tc := range []struct {
+		name, doc string
+		want      bool
+	}{
+		{"a Deployment", "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: a\n", true},
+		{"a Deployment whose kind line ends the document with blanks", "apiVersion: apps/v1\nkind: Deployment \t", true},
+		{"a Deployment named after an indented mention of one", "data:\n  kind: Deployment\nkind: Deployment\n", true},
+		{"a ConfigMap that mentions a Deployment indented", "kind: ConfigMap\ndata:\n  kind: Deployment\n", false},
+		{"a kind that only opens with Deployment", "kind: DeploymentList\n", false},
+		{"a kind line ending in a carriage return", "kind: Deployment\r\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			declares := components.DeclaresDeployment(tc.doc)
+
+			assert.Equal(t, tc.want, declares, "DeclaresDeployment(%q)", tc.doc)
+		})
+	}
+}
+
+func BenchmarkControllersAcrossZones_AHostingClusterInThreeZones(b *testing.B) {
+	set, three := components.HostingServed(), []string{"fsn1", "nbg1", "hel1"}
+	for b.Loop() {
+		if _, err := set.ControllersAcrossZones(three, three); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func TestSets_ElectALeaderInEachControllerOfWhichOneCopyAloneMayAct(t *testing.T) {
 	served := components.HostingServed().Served
 	for _, tc := range []struct{ name, flag, namespace, role string }{

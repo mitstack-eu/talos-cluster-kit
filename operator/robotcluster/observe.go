@@ -266,7 +266,7 @@ func (k *Cluster) recordedServer(ctx context.Context, d contract.Desired) (strin
 	if !ok {
 		return "", refused
 	}
-	networks, err := p.API.ListNetworks(ctx, p.Selector())
+	networks, err := p.ReadNetworks(ctx)
 	if err != nil {
 		return "", operator.Unknown("the cluster network cannot be read, so whether it records a dedicated server is not known: " + err.Error())
 	}

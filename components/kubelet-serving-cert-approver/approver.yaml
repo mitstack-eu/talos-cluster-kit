@@ -1,4 +1,4 @@
-# Upstream's v0.12.1 standalone install, moved into kube-system and onto the control plane, without the unscraped metrics Service.
+# Upstream's v0.12.1 install with its leader election, moved into kube-system and onto the control plane, without the unscraped metrics Service.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -94,6 +94,48 @@ subjects:
     name: kubelet-serving-cert-approver
     namespace: kube-system
 ---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/instance: kubelet-serving-cert-approver
+    app.kubernetes.io/name: kubelet-serving-cert-approver
+  name: leader-election:kubelet-serving-cert-approver
+  namespace: kube-system
+rules:
+  - apiGroups:
+      - coordination.k8s.io
+    resources:
+      - leases
+    verbs:
+      - create
+      - get
+      - update
+  - apiGroups:
+      - ""
+    resources:
+      - events
+    verbs:
+      - create
+      - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/instance: kubelet-serving-cert-approver
+    app.kubernetes.io/name: kubelet-serving-cert-approver
+  name: leader-election:kubelet-serving-cert-approver
+  namespace: kube-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: leader-election:kubelet-serving-cert-approver
+subjects:
+  - kind: ServiceAccount
+    name: kubelet-serving-cert-approver
+    namespace: kube-system
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -117,6 +159,7 @@ spec:
       containers:
         - args:
             - serve
+            - --enable-leader-election
           env:
             - name: NAMESPACE
               valueFrom:

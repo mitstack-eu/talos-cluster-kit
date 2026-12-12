@@ -1,6 +1,6 @@
 package controlplane_test
 
-// The release a running cluster takes through its repository is the set its build applied, but what holds its keys, the database operators' zone spread and istiod's copies.
+// The release a running cluster takes through its repository is the set its build applied, but for what holds its keys, its controllers' spread over the zones and istiod's copies.
 
 import (
 	"context"
@@ -231,7 +231,7 @@ func TestRelease_CarriesWhatTheBuildAppliedButTheHostingKeysTheEnrolmentTokenAnd
 					carriedAtBuild = append(carriedAtBuild, m)
 				}
 			}
-			spreadAtBuild, err := components.Set{Served: carriedAtBuild}.DatabaseOperatorsAcrossZones(controlplane.Locations)
+			spreadAtBuild, err := components.Set{Served: carriedAtBuild}.ControllersAcrossZones(controlplane.Locations, controlplane.Locations)
 			require.NoError(t, err)
 			spreadAtBuild, err = spreadAtBuild.KeepOffControlPlane()
 			require.NoError(t, err)
@@ -600,18 +600,20 @@ func TestRelease_AClusterInFsn1Nbg1AndHel1RunsThreeCoreDNSReplicasWithASpreadTha
 	assert.Equal(t, want, []components.Manifest{testutil.Manifest(t, "coredns", release.Components)}, "the Deployment the golden coredns-3-locations.yaml pins")
 }
 
-// spreadOver is the manifest of set named name once its database operators are spread over zones.
+// steadyAndBurst grows h's Cloud pool to one steady member and one burst member.
+func steadyAndBurst(h *harness) []controlplane.Server {
+	return h.grow(pools.CloudPool{ServerTypes: []string{controlplane.DefaultServerType}, Locations: []string{"fsn1", "nbg1"}, Min: 1, Max: 2})
+}
+
+// spreadOver is the manifest of set named name once its controllers are spread over zones, the approver's over the control plane's.
 func spreadOver(t *testing.T, set components.Set, name string, zones ...string) components.Manifest {
 	t.Helper()
-	spread, err := set.DatabaseOperatorsAcrossZones(zones)
+	spread, err := set.ControllersAcrossZones(zones, controlplane.Locations)
 	require.NoError(t, err)
 	return testutil.Manifest(t, name, spread.Served)
 }
 
-func TestRelease_SpreadsTheDatabaseOperatorsOverTheZonesOfTheNodesAPodWithoutATolerationRunsOn(t *testing.T) {
-	steadyAndBurst := func(h *harness) []controlplane.Server {
-		return h.grow(pools.CloudPool{ServerTypes: []string{controlplane.DefaultServerType}, Locations: []string{"fsn1", "nbg1"}, Min: 1, Max: 2})
-	}
+func TestRelease_SpreadsEachControllerOverTheZonesOfTheNodesItsPodsRunOn(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		opts  []func(*harness)
@@ -619,7 +621,7 @@ func TestRelease_SpreadsTheDatabaseOperatorsOverTheZonesOfTheNodesAPodWithoutATo
 		set   components.Set
 		zones []string
 	}{
-		{"a hosting plane whose apps run on workers and whose Cloud pool sits in fsn1 and nbg1 runs both operators in those two",
+		{"a hosting plane whose apps run on workers and whose Cloud pool sits in fsn1 and nbg1 runs each controller in those two",
 			[]func(*harness){hosting, appsOnWorkers}, func(h *harness) []controlplane.Server { return h.poolWorkers(2, "fsn1", "nbg1") },
 			components.HostingServed(), []string{"fsn1", "nbg1"}},
 		{"a plane whose apps run on workers in fsn1 alone keeps one replica, since its control-plane nodes are tainted",
@@ -645,11 +647,14 @@ func TestRelease_SpreadsTheDatabaseOperatorsOverTheZonesOfTheNodesAPodWithoutATo
 			}
 			require.Len(t, locations, len(workers), "the Cloud pool's workers %v each sit in their own location", workers)
 
+			set, err := tc.set.KeepOffControlPlane()
+			require.NoError(t, err)
+
 			release := h.releaseOf(plane)
 
-			for _, m := range tc.set.Served {
-				if m.Name == "cloudnative-pg" || m.Name == "plugin-barman-cloud" {
-					assert.Equal(t, spreadOver(t, tc.set, m.Name, tc.zones...), testutil.Manifest(t, m.Name, release.Components),
+			for _, m := range set.Served {
+				if slices.Contains([]string{"cilium", "argocd", "kyverno", "cloudnative-pg", "kubelet-serving-cert-approver", "cert-manager", "trust-manager", "external-secrets", "plugin-barman-cloud"}, m.Name) {
+					assert.Equal(t, spreadOver(t, set, m.Name, tc.zones...), testutil.Manifest(t, m.Name, release.Components),
 						"the %s manifest of a cluster whose pods may run in %v", m.Name, tc.zones)
 				}
 			}
@@ -684,7 +689,7 @@ func TestRelease_KeepsArgoCDOnTheControlPlaneAndCarriesTheSealedSecretsControlle
 	assert.NotContains(t, nodeReport(running), "READ_SEALING_CERTIFICATE", "the node report reads no certificate once the worker is installed")
 }
 
-func TestRelease_SpreadsTheDatabaseOperatorsOnceTheCloudPoolGainsAWorkerInASecondZone(t *testing.T) {
+func TestRelease_SpreadsTheControllersOnceTheCloudPoolGainsAWorkerInASecondZone(t *testing.T) {
 	h := newHarness(t, appsOnWorkers)
 	h.built()
 	plane, err := h.plane.WithGatewayCA()
@@ -716,9 +721,6 @@ func TestRelease_RunsIstiodAsTwoCopiesUnderABudgetWhereTwoNodesMayTakeItAndAsOne
 		return func(h *harness) []controlplane.Server { return h.poolWorkers(size, locations...) }
 	}
 	noPool := func(*harness) []controlplane.Server { return nil }
-	steadyAndBurst := func(h *harness) []controlplane.Server {
-		return h.grow(pools.CloudPool{ServerTypes: []string{controlplane.DefaultServerType}, Locations: []string{"fsn1", "nbg1"}, Min: 1, Max: 2})
-	}
 	for _, tc := range []struct {
 		name  string
 		opts  []func(*harness)

@@ -1,7 +1,7 @@
 //go:build apiserver
 
-// istiod's copies, as the kit renders them, keep the mesh's control service up through a drained or lost node under the
-// scheduler and controllers of the Kubernetes release the kit pins.
+// istiod's copies and those of the cluster's controllers, as the kit renders them, serve through a drained node, a lost
+// node or a lost zone under the scheduler and controllers of the Kubernetes release the kit pins.
 package talosclusterkit
 
 import (
@@ -25,27 +25,30 @@ import (
 
 const istioSystem = "istio-system"
 
-// fakeKubelet stands in for the kubelet of each node its stopped file does not name: it marks a pod in istio-system
-// Ready once the scheduler binds it there, and removes an evicted one, as a kubelet does once its containers stop.
+var nodeZones = []string{"fsn1", "nbg1", "hel1"}
+
+// fakeKubelet stands in for the kubelet of each node its stopped file does not name: it marks a pod Ready
+// once the scheduler binds it there, and removes an evicted one, as a kubelet does once its containers stop.
 const fakeKubelet = `set -euo pipefail
-kubectl get pods -n istio-system --watch --output-watch-events -o json |
+kubectl get pods --all-namespaces --watch --output-watch-events -o json |
   jq --unbuffered -r 'select(.type != "DELETED") | .object | select(.spec.nodeName != null)
-    | [.metadata.name, .spec.nodeName, (.metadata.deletionTimestamp != null),
+    | [.metadata.namespace, .metadata.name, .spec.nodeName, (.metadata.deletionTimestamp != null),
        any(.status.conditions[]?; .type == "Ready" and .status == "True")] | @tsv' |
-  while IFS=$'\t' read -r pod node evicted ready; do
+  while IFS=$'\t' read -r namespace pod node evicted ready; do
     if grep -qxF "$node" /stopped/nodes; then
       continue
     fi
     if [ "$evicted" = true ]; then
-      kubectl delete pod -n istio-system "$pod" --grace-period=0 --force --wait=false || true
+      kubectl delete pod -n "$namespace" "$pod" --grace-period=0 --force --wait=false || true
     elif [ "$ready" = false ]; then
-      kubectl patch pod -n istio-system "$pod" --subresource=status \
+      kubectl patch pod -n "$namespace" "$pod" --subresource=status \
         -p '{"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"},{"type":"ContainersReady","status":"True"}]}}' || true
     fi
   done`
 
 // meshNodes is an API server with a scheduler, the controllers a Deployment, its budget and a lost node need, and a
-// stand-in kubelet, over three control-plane nodes tainted against apps, a burst member and workers worker-1 onward.
+// stand-in kubelet, over control-plane nodes cp-1 to cp-3 tainted against apps, a burst member and workers worker-1
+// onward. Each node but the burst member sits in the zone of nodeZones its number names.
 type meshNodes struct {
 	*apiServer
 	stopped string
@@ -66,13 +69,13 @@ func startMeshNodes(t *testing.T, workers int) *meshNodes {
 	m.run(t, "kubelet", m.toolsImage, "-e", "KUBECONFIG=/keys/admin.kubeconfig", "-v", m.stopped+":/stopped:ro", "--entrypoint", "bash", "--",
 		"-c", fakeKubelet)
 
-	controlPlane := []map[string]any{{"key": "node-role.kubernetes.io/control-plane", "effect": "NoSchedule"}}
-	nodes := []any{
-		meshNode("cp-1", nil, controlPlane), meshNode("cp-2", nil, controlPlane), meshNode("cp-3", nil, controlPlane),
-		meshNode("burst-1", map[string]string{components.BurstLabel: components.BurstValue}, nil),
+	nodes := []any{meshNode("burst-1", map[string]string{components.BurstLabel: components.BurstValue}, nil)}
+	for i, zone := range nodeZones {
+		nodes = append(nodes, meshNode(fmt.Sprintf("cp-%d", i+1), map[string]string{components.ControlPlaneLabel: "", components.ZoneLabel: zone},
+			[]map[string]any{{"key": components.ControlPlaneLabel, "effect": "NoSchedule"}}))
 	}
-	for i := 1; i <= workers; i++ {
-		nodes = append(nodes, meshNode(fmt.Sprintf("worker-%d", i), nil, nil))
+	for i, zone := range nodeZones[:workers] {
+		nodes = append(nodes, meshNode(fmt.Sprintf("worker-%d", i+1), map[string]string{components.ZoneLabel: zone}, nil))
 	}
 	m.admin(t, jsonOf(t, map[string]any{"apiVersion": "v1", "kind": "List", "items": nodes}), "create", "-f", "-")
 	for _, node := range nodes {
@@ -115,11 +118,13 @@ func (m *meshNodes) setReady(t *testing.T, node, status string) {
 	}})))
 }
 
-// lose stops node's kubelet and marks the node unreachable, as a powered-off node is.
-func (m *meshNodes) lose(t *testing.T, node string) {
+// lose stops the kubelet of each of nodes and marks the node unreachable, as a powered-off node is.
+func (m *meshNodes) lose(t *testing.T, nodes ...string) {
 	t.Helper()
-	writeFiles(t, m.stopped, map[string][]byte{"nodes": []byte(node + "\n")})
-	m.setReady(t, node, "Unknown")
+	writeFiles(t, m.stopped, map[string][]byte{"nodes": []byte(strings.Join(nodes, "\n") + "\n")})
+	for _, node := range nodes {
+		m.setReady(t, node, "Unknown")
+	}
 }
 
 // applyIstiod applies istiod's Deployment, its service account and its disruption budget where the set renders one, as
@@ -130,27 +135,45 @@ func (m *meshNodes) applyIstiod(t *testing.T, nodes int) {
 	require.NoError(t, err)
 	set, err = set.IstiodAcrossNodes(nodes)
 	require.NoError(t, err)
+	m.applyPods(t, testutil.Documents(t, testutil.Manifest(t, "istiod", set.Served).Bytes))
+}
+
+// applyPods applies the Deployments in docs, their service accounts and disruption budgets, and the namespaces these
+// live in.
+func (m *meshNodes) applyPods(t *testing.T, docs []map[string]any) {
+	t.Helper()
 	var out bytes.Buffer
-	out.WriteString("apiVersion: v1\nkind: Namespace\nmetadata: {name: " + istioSystem + "}\n")
-	for _, doc := range testutil.Documents(t, testutil.Manifest(t, "istiod", set.Served).Bytes) {
-		if slices.Contains([]string{"ServiceAccount", "Deployment", "PodDisruptionBudget"}, doc["kind"].(string)) {
-			data, err := yaml.Marshal(doc)
-			require.NoError(t, err)
-			out.WriteString("---\n")
-			out.Write(data)
+	namespaces := []string{"kube-system"}
+	for _, doc := range docs {
+		if !slices.Contains([]string{"ServiceAccount", "Deployment", "PodDisruptionBudget"}, doc["kind"].(string)) {
+			continue
 		}
+		if namespace := testutil.Field(t, doc, "metadata", "namespace").(string); !slices.Contains(namespaces, namespace) {
+			namespaces = append(namespaces, namespace)
+			m.admin(t, nil, "create", "namespace", namespace)
+		}
+		data, err := yaml.Marshal(doc)
+		require.NoError(t, err)
+		out.WriteString("---\n")
+		out.Write(data)
 	}
 	m.admin(t, out.Bytes(), "create", "-f", "-")
 }
 
-type istiodCopy struct {
+type podCopy struct {
 	name, uid, node string
 	ready, evicted  bool
 	unschedulable   bool
 }
 
 // copies are istiod's pods as the API server holds them.
-func (m *meshNodes) copies(t *testing.T) []istiodCopy {
+func (m *meshNodes) copies(t *testing.T) []podCopy {
+	t.Helper()
+	return m.pods(t, "-n", istioSystem, "-l", "istio=pilot")
+}
+
+// pods are the pods kubectl's selection holds.
+func (m *meshNodes) pods(t *testing.T, selection ...string) []podCopy {
 	t.Helper()
 	var list struct {
 		Items []struct {
@@ -164,10 +187,10 @@ func (m *meshNodes) copies(t *testing.T) []istiodCopy {
 			}
 		}
 	}
-	require.NoError(t, json.Unmarshal(m.admin(t, nil, "get", "pods", "-n", istioSystem, "-l", "istio=pilot", "-o", "json"), &list))
-	var copies []istiodCopy
+	require.NoError(t, json.Unmarshal(m.admin(t, nil, append([]string{"get", "pods", "-o", "json"}, selection...)...), &list))
+	var copies []podCopy
 	for _, pod := range list.Items {
-		c := istiodCopy{name: pod.Metadata.Name, uid: pod.Metadata.UID, node: pod.Spec.NodeName, evicted: pod.Metadata.DeletionTimestamp != nil}
+		c := podCopy{name: pod.Metadata.Name, uid: pod.Metadata.UID, node: pod.Spec.NodeName, evicted: pod.Metadata.DeletionTimestamp != nil}
 		for _, condition := range pod.Status.Conditions {
 			c.ready = c.ready || condition.Type == "Ready" && condition.Status == "True"
 			c.unschedulable = c.unschedulable || condition.Type == "PodScheduled" && condition.Reason == "Unschedulable"
@@ -178,7 +201,7 @@ func (m *meshNodes) copies(t *testing.T) []istiodCopy {
 }
 
 // servingOn is the node of each Ready copy no eviction removes, by name.
-func servingOn(copies []istiodCopy) map[string]string {
+func servingOn(copies []podCopy) map[string]string {
 	on := map[string]string{}
 	for _, c := range copies {
 		if c.ready && !c.evicted {
@@ -196,10 +219,16 @@ func (m *meshNodes) waitServing(t *testing.T, want []string, why string) map[str
 		on = servingOn(m.copies(t))
 		return slices.Equal(slices.Sorted(maps.Values(on)), want)
 	}
-	if !assert.Eventually(t, serving, 3*time.Minute, time.Second, why) {
-		require.FailNow(t, "istiod's copies never came to serve on "+strings.Join(want, ", "), "serving: %v\nall: %+v\n%s", on, m.copies(t), m.logs())
-	}
+	m.await(t, serving, "istiod's copies on "+strings.Join(want, ", ")+": "+why)
 	return on
+}
+
+// await waits until done, and fails with what and every pod once three minutes pass.
+func (m *meshNodes) await(t *testing.T, done func() bool, what string) {
+	t.Helper()
+	if !assert.Eventually(t, done, 3*time.Minute, time.Second, what) {
+		require.FailNow(t, "never came: "+what, "all pods: %+v\n%s", m.pods(t, "--all-namespaces"), m.logs())
+	}
 }
 
 // drain runs the drain the kit's node replacement runs, and returns its exit and output.
@@ -271,4 +300,93 @@ func TestAPIServer_IstiodRunsOneCopyWhereOneNodeMayTakeItAndADrainOfThatNodeComp
 	}
 	assert.Eventually(t, waiting, time.Minute, time.Second,
 		"the one copy's replacement waits, since no other node may take it: %+v", m.copies(t))
+}
+
+func TestAPIServer_EachControllerTheReleaseSpreadsServesThroughALostZoneAndItsLostCopyStartsAgainWhereAnotherZoneIsFree(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		workers int
+	}{
+		{"workers in three zones, which leave each controller two zones for its two copies", 3},
+		{"workers in two zones, which leave each controller one zone for one copy, and for every copy of Kyverno's admission controller", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := startMeshNodes(t, tc.workers)
+			workers, controlPlane := []string{"worker-1", "worker-2", "worker-3"}[:tc.workers], []string{"cp-1", "cp-2", "cp-3"}
+			lost := tc.workers - 1
+			copies := m.applySpread(t, nodeZones[:tc.workers])
+			m.await(t, func() bool { return m.serveApart(t, copies, workers, controlPlane) }, "each copy Ready, two of one controller never in one zone")
+
+			m.lose(t, workers[lost], controlPlane[lost])
+
+			m.await(t, func() bool {
+				return m.serveApart(t, copies, workers[:lost], slices.Delete(slices.Clone(controlPlane), lost, lost+1))
+			},
+				"each copy lost with "+nodeZones[lost]+" Ready again where another zone is free")
+		})
+	}
+}
+
+// applySpread applies each manifest the release of a cluster with workers in workerZones spreads, and returns how many
+// copies each Deployment under a disruption budget asks for.
+func (m *meshNodes) applySpread(t *testing.T, workerZones []string) map[string]int {
+	t.Helper()
+	built, err := components.HostingServed().KeepOffControlPlane()
+	require.NoError(t, err)
+	spread, err := built.ControllersAcrossZones(workerZones, nodeZones)
+	require.NoError(t, err)
+	copies := map[string]int{}
+	var docs []map[string]any
+	for i, manifest := range spread.Served {
+		if bytes.Equal(manifest.Bytes, built.Served[i].Bytes) {
+			continue
+		}
+		rendered := testutil.Documents(t, manifest.Bytes)
+		docs = append(docs, rendered...)
+		for _, budget := range testutil.Kind(rendered, "PodDisruptionBudget") {
+			name := testutil.Field(t, budget, "metadata", "name").(string)
+			copies[name] = testutil.Field(t, testutil.Named(t, rendered, "Deployment", name), "spec", "replicas").(int)
+		}
+	}
+	m.applyPods(t, docs)
+	return copies
+}
+
+// serveApart is whether each Deployment of copies serves with each copy in a zone of its own, a third copy beside
+// another where no zone is free and a second one nowhere.
+func (m *meshNodes) serveApart(t *testing.T, copies map[string]int, workers, controlPlane []string) bool {
+	t.Helper()
+	on := map[string][]string{}
+	for pod, node := range servingOn(m.pods(t, "--all-namespaces")) {
+		name := strings.Split(pod, "-")
+		deployment := strings.Join(name[:len(name)-2], "-")
+		on[deployment] = append(on[deployment], node)
+	}
+	for deployment, want := range copies {
+		nodes := workers
+		switch deployment {
+		case "kubelet-serving-cert-approver":
+			nodes = controlPlane
+		case "cilium-operator":
+			nodes = slices.Concat(workers, controlPlane)
+		}
+		free := len(zonesOf(nodes))
+		if want <= 2 {
+			want = min(want, free)
+		}
+		if len(on[deployment]) != want || len(zonesOf(on[deployment])) != min(want, free) ||
+			slices.ContainsFunc(on[deployment], func(node string) bool { return !slices.Contains(nodes, node) }) {
+			return false
+		}
+	}
+	return true
+}
+
+// zonesOf are the numbers the names of nodes end in, each once, since the number names a node's zone.
+func zonesOf(nodes []string) []string {
+	var zones []string
+	for _, node := range nodes {
+		zones = append(zones, node[strings.LastIndex(node, "-")+1:])
+	}
+	return slices.Compact(slices.Sorted(slices.Values(zones)))
 }

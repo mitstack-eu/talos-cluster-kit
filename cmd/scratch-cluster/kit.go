@@ -89,6 +89,9 @@ func commitRunArgs(in inputs) []string {
 	if in.autoscaler {
 		args = append(args, "-autoscaler")
 	}
+	if in.everyLocation {
+		args = append(args, "-every-location")
+	}
 	return args
 }
 

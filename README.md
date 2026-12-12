@@ -2181,98 +2181,156 @@ in `controlplane/release_test.go` finds in a release the Deployment that
 in `components/components_test.go` compares the render for two and three
 locations with those recordings byte for byte, and finds none for one.
 
-## How the database operators keep a replica in a second zone
+## How the controllers keep a replica in a second zone
 
 This section is for an engineer who changes where the pods talos-cluster-kit
-installs on a cluster run. Two of those pods matter here, each run by one
-Deployment. The CloudNativePG operator is the Kubernetes controller that runs
-every Postgres database on a cluster. On a cluster that hosts the platform,
-the [Barman Cloud plugin](#how-a-postgres-cluster-backs-up) backs those
-databases up. When the nodes their pods may run on span two zones or more,
-each runs two replicas in two different zones, so losing one zone leaves the
-other replica to promote a Postgres standby. This section calls that change
-the spread. A zone here is a Hetzner location such as `fsn1`, which each node
-carries as its label `topology.kubernetes.io/zone`, as
+installs on a cluster run. A controller is a program that keeps one kind of
+Kubernetes object as it was asked for, such as the CloudNativePG operator,
+which runs every Postgres database on a cluster. When the nodes a controller
+may run on span two zones or more, the release runs it as two replicas or more
+in different zones, so losing one zone leaves another replica to carry on.
+This section calls that change the spread. A zone here is a Hetzner location
+such as `fsn1`, which each node carries as its label
+`topology.kubernetes.io/zone`, as
 [the section on node labels](#how-each-node-is-labelled-with-its-zone)
 describes.
 
-Only one replica of each acts at a time. Both programs elect a leader through
-a Kubernetes Lease, the lock object each replica tries to hold. Only the
-holder of the Lease reconciles, which means it acts on the Postgres resources
-to make them match what they ask for. The other replica takes the Lease over
-within its 15-second lease duration once the holder stops renewing it.
-CloudNativePG documents multiple replicas under its
-[installation guide](https://github.com/cloudnative-pg/cloudnative-pg/blob/v1.30.1/docs/src/installation_upgrade.md).
-Every replica serves the operator's admission webhook, the check the
+### The controllers the release spreads
+
+Each row is one manifest of the kit. The last column names where the project
+behind it supports the replicas. Where only one replica acts, the replicas
+share a Lease, a Kubernetes lock object, and the one that holds it acts.
+
+| Manifest | Deployments | Replicas | Which replica acts | Source |
+|---|---|---|---|---|
+| `kyverno` | The admission controller, which answers the API server for every new pod | 3 | All of them | Kyverno's [high-availability guide](https://kyverno.io/docs/guides/high-availability/), which supports no fewer than three |
+| `kyverno` | The background, cleanup and reports controllers | 2 each | The one that holds the Lease | The same guide |
+| `argocd` | The server, the repo server and the ApplicationSet controller | 2 each | All of them, except that one ApplicationSet controller holds the Lease | The high-availability values in the [chart's README](https://github.com/argoproj/argo-helm/blob/argo-cd-10.10.5/charts/argo-cd/README.md#high-availability) |
+| `cilium` | Cilium's operator, which clears away the records that lost nodes and pods leave behind | 2 | The one that holds the Lease | Its [chart's values](https://github.com/cilium/cilium/blob/v1.19.9/install/kubernetes/cilium/values.yaml), which run two unless told otherwise |
+| `cloudnative-pg` | The operator | 2 | The one that holds the Lease | Its [installation guide](https://github.com/cloudnative-pg/cloudnative-pg/blob/v1.30.1/docs/src/installation_upgrade.md) |
+| `kubelet-serving-cert-approver` | The approver, which signs off the certificate each node's kubelet asks for | 2 | The one that holds the Lease | Its [high-availability install](https://github.com/alex1989hu/kubelet-serving-cert-approver/blob/v0.12.1/deploy/ha-install.yaml) |
+| `cert-manager` | The controller, the CA injector and the webhook | 2 each | The one that holds the Lease, and every webhook | Its [best-practice guide](https://cert-manager.io/docs/installation/best-practice/#high-availability) |
+| `trust-manager` | trust-manager | 2 | The one that holds the Lease, and every webhook | Its [chart's values](https://github.com/cert-manager/trust-manager/blob/v0.25.0/deploy/charts/trust-manager/values.yaml) |
+| `external-secrets` | The controller and the webhook | 2 each | The one that holds the Lease, and every webhook | Its [chart's values](https://github.com/external-secrets/external-secrets/blob/v2.11.0/deploy/charts/external-secrets/values.yaml), `replicaCount` with `leaderElect` |
+| `plugin-barman-cloud` | The [Barman Cloud plugin](#how-a-postgres-cluster-backs-up), which backs each database up | 2 | All of them | The [plugin's guide](https://github.com/cloudnative-pg/plugin-barman-cloud/blob/v0.16.0/web/docs/installation.mdx), under "Running Multiple Replicas" |
+
+Only the holder of the Lease reconciles, which means it changes the cluster to
+match what an object asks for. Another replica takes the Lease over once the
+holder stops renewing it, within 15 seconds for the CloudNativePG operator. External Secrets, the
+ApplicationSet controller and the approver elect a leader only when told to.
+The kit therefore sets that in `components/render/external-secrets-values.yaml`,
+`components/render/argocd-values.yaml` and
+`components/kubelet-serving-cert-approver/approver.yaml` for every cluster,
+since it does no harm to a single replica.
+
+Every replica of the CloudNativePG operator serves its admission webhook, the check the
 Kubernetes API runs before it stores a Postgres resource, with the certificate
 in the one Secret `cnpg-webhook-cert`. The plugin answers the operator's
 backup calls from every replica, since the part that serves them needs no
-leader, as the
-[plugin's guide](https://github.com/cloudnative-pg/plugin-barman-cloud/blob/v0.16.0/web/docs/installation.mdx)
-describes under "Running Multiple Replicas". Both of its replicas read their
-certificates from the cert-manager Secrets `barman-cloud-server` and
-`barman-cloud-client`, and answer behind the one Service `barman-cloud`.
+leader. Both of its replicas read their certificates from the cert-manager
+Secrets `barman-cloud-server` and `barman-cloud-client`, and answer behind the
+one Service `barman-cloud`.
+
+### The parts that keep one replica
+
+| Part | Why it keeps one | What happens when its node is lost |
+|---|---|---|
+| Argo CD's application controller | It is a StatefulSet, and a second replica of one takes a share of the clusters in place of standing by. The chart's Deployment form needs dynamic cluster distribution, which Argo CD marks as alpha | It does not come back until its node answers again, because Kubernetes [starts no second pod of a StatefulSet](https://kubernetes.io/docs/concepts/cluster-administration/node-shutdown/#non-graceful-node-shutdown) while it cannot tell whether the first still runs. What runs goes on running, and no new commit is applied |
+| Argo CD's Redis and notifications controller | Redis holds a cache Argo CD can rebuild, and the notifications controller has no leader election | Each starts on another node about six minutes after the loss |
+| Sealed Secrets, which opens the encrypted secrets a repository holds | Its chart fixes one replica and its controller has no leader election | It starts on another node about six minutes after the loss, and a new sealed file waits until then |
+| The local path provisioner, which makes a volume on a node's own disk | Its program turns leader election off | It starts on another node about six minutes after the loss, and a new volume waits until then |
+| The telemetry Collector's cluster copy, `mitstack-telemetry-cluster` | It reads what the whole cluster reports, so a second one would send every event and metric twice | It starts on another control-plane node about six minutes after the loss |
+| The mesh probe's target, `mitstack-mesh-probe` | It answers the probe of the [node report](#what-the-node-report-carries), the record a cluster sends of its own state, and serves nothing else | It starts on another node about six minutes after the loss, and the report's mesh reading fails until then |
+| Harbor's Redis | Harbor's chart [handles no high availability of Redis](https://github.com/goharbor/harbor-helm/blob/v1.19.4/docs/High%20Availability.md) and runs its own as a StatefulSet of one | It does not come back until its node answers again, for the reason in the first row |
+
+The six minutes are two Kubernetes defaults. A node counts as lost once it has
+been silent for 50 seconds, and a pod on it is replaced 300 seconds later.
+
+Two parts that only some clusters run also keep one replica, the controller of
+GitHub's runners and the cluster autoscaler. Their projects support a second
+replica and the kit does not use it. Each starts on another node after the
+same six minutes, and until then no new runner starts and no server is ordered.
+
+### How the release counts the zones
 
 `Plane.Release` in `controlplane/release.go` renders the
 [release](#how-a-running-cluster-takes-a-releases-components), the components
-a running cluster takes from its repository. It counts the zones from the
-nodes a pod of either Deployment may run on:
+a running cluster takes from its repository. The approver runs on the
+control-plane nodes alone, so the zones of those nodes count for it. Cilium's
+operator runs on any node, so for it the zones of every control-plane node
+always count, together with those of the workers the table below counts. For
+every other controller, the release counts the zones of the nodes this table
+counts:
 
 | Node | Counts when | Why |
 |---|---|---|
-| A control-plane node | The plane keeps apps on its control-plane nodes | A plane that runs apps on workers gives these nodes a taint, a mark that keeps off every pod without a matching toleration, and neither Deployment carries one |
+| A control-plane node | The plane keeps apps on its control-plane nodes | A plane that runs apps on workers gives these nodes a taint, a mark that keeps off every pod without a matching toleration, and of the controllers only the approver and Cilium's operator carry one |
 | A worker of a [Cloud pool](#how-a-block-takes-node-pools) | Its server is running, and it is not a [burst member](#steady-and-burst-members) | A server that is off holds no node a pod could use, and every kit pod refuses a burst member, which the pool removes once it is idle |
 | A [Robot worker](#the-robot-cluster-module-for-a-cluster-with-a-robot-worker), a dedicated server | Never | The plane's state lists Hetzner Cloud servers alone, so it holds no record of the worker |
 
 A Robot worker never counts toward the two zones the spread needs. It can
-still carry a zone label: the node report of mitstack's own cluster shows its
-hel1 worker labelled `hel1`, with Talos as the label's manager. On such a
-worker the scheduler may still place a replica, and keeps the two replicas
-apart by its zone. A Robot worker without the label takes neither replica,
-since the node rule below requires it. A Cloud worker counts once Hetzner
+still carry a zone label, which Talos sets from the machine's configuration.
+On such a worker the scheduler may still place a replica, and keeps the two
+replicas apart by its zone. A Robot worker without the label takes a replica of
+Cilium's operator alone, since the node rule below requires the label of every
+other Deployment. A Cloud worker counts once Hetzner
 reports its server running, which comes before its node joins the cluster,
 so the second replica can wait Pending until the node joins.
 
-For two zones or more, `Set.DatabaseOperatorsAcrossZones` in
-`components/zones.go` makes the spread. It changes each Deployment of the
-manifest the kit ships for it, which the CloudNativePG Helm chart or the
-Barman Cloud plugin's Helm chart rendered:
+### What the spread changes in a Deployment
 
-| Field | As the chart renders it | As the release carries it | Why |
-|---|---|---|---|
-| `replicas` | 1 | 2 | One replica holds the Lease and the other waits in another zone |
-| `podAntiAffinity` | None | Required over `topology.kubernetes.io/zone`, counting the Deployment's own pods | The scheduler never places both replicas in one zone |
-| `nodeAffinity` | Refuses a burst member | Refuses a burst member, and requires the label `topology.kubernetes.io/zone` | The scheduler skips the zone rule on a node without the label, which the labeller adds to a new Cloud node only on its next run, up to five minutes after the node joins |
-| `strategy` of the operator | Unset, which Kubernetes reads as a rolling update of 25 percent | `RollingUpdate` with `maxSurge: 0` and `maxUnavailable: 1` | A rollout stops one replica before it starts the next, so the new one finds a zone free |
-| `strategy` of the plugin | `Recreate` | `Recreate` | The plugin's guide keeps it, so no two versions of the plugin serve the operator at once |
+For two zones or more, `Set.ControllersAcrossZones` in `components/zones.go`
+makes the spread. The table `spreadManifests` there names every Deployment it
+changes, and these are the fields it sets:
+
+| Field | As the release carries it | Why |
+|---|---|---|
+| `replicas` | 2, and 3 for Kyverno's admission controller | One replica carries on when a zone is lost |
+| `podAntiAffinity`, for two replicas | Required over `topology.kubernetes.io/zone`, counting the Deployment's own pods | The scheduler never places both replicas in one zone |
+| `topologySpreadConstraints`, for three replicas | At most one replica more in one zone than in another. `nodeTaintsPolicy: Honor` leaves out the zone of a lost node, since Kubernetes taints a node that stops answering | Three replicas start on two zones as well, and the third replica starts in a zone that is left when its own is lost |
+| `nodeAffinity` | The chart's rule, such as the refusal of a burst member, and the label `topology.kubernetes.io/zone` as a requirement | The scheduler skips the zone rule on a node without the label, which the labeller adds to a new Cloud node only on its next run, up to five minutes after the node joins. Cilium's operator prefers such a node and does not require it, since the pod network the labeller works over starts with that operator. Two of its replicas may therefore share a zone if both started before any node had its label |
+| `strategy` | `RollingUpdate` with `maxSurge: 0` and `maxUnavailable: 1` | A rollout stops one replica before it starts the next, so the new one finds a zone free |
+
+Two Deployments keep the `strategy` of their chart. Kyverno's admission
+controller starts a new replica before it stops an old one, so enough of them
+answer throughout. The Barman Cloud plugin keeps `Recreate`, since its own
+manifest says the CloudNativePG operator does not support a rolling update of
+the plugin yet.
 
 Each Deployment also gets a PodDisruptionBudget of the same name with
 `maxUnavailable: 1`. That budget limits how many of the Deployment's pods an
 eviction may take at once, so a node drain, which evicts every pod from a node
 before the node is replaced or upgraded, evicts one replica at a time. For one
-zone, the set stays as the chart renders it, with one replica and no budget,
+zone, the set stays as the kit ships it, with one replica and no budget,
 since the zone rule would leave a second replica Pending.
 
-The spread refuses a set that lacks the CloudNativePG operator, or that serves
-cert-manager without the plugin, so a renamed manifest fails the release
-rather than shipping one replica. A set without cert-manager carries no
-plugin, and the spread leaves the plugin out.
+The spread refuses a set that lacks a manifest it must spread, or a manifest
+that lacks one of its Deployments. A renamed one therefore fails the release
+in place of shipping one replica. cert-manager, trust-manager, External Secrets
+and the plugin come only with a cluster that hosts the platform, so a set that
+serves neither cert-manager nor trust-manager passes without them.
 
-While one of two zones is down, its replica cannot start again, since the zone
-rule keeps it out of the zone that is left. The budget then counts that
-replica as the one it allows, and refuses to evict the replica that is left.
-A drain of that replica's node waits, as
+While one of two zones is down, the second of two replicas cannot start again,
+since the zone rule keeps it out of the zone that is left. The budget then
+counts that replica as the one it allows, and refuses to evict the replica
+that is left. A drain of that replica's node waits, as
 [the drain's own section](#how-the-drain-waits-on-a-disruption-budget)
-describes, and a Cloud worker's replacement gives up after about an hour with
-`worker-drain-failed`. The operator that is left keeps running until the zone
-returns.
+describes, and a Cloud worker's replacement gives up after about an hour. It
+then refuses with the class `worker-drain-failed` and keeps the old server.
+The replica that is left keeps running until the zone
+returns. With three zones, the lost replica starts again in the third one.
 
-The [gateways](#how-the-gateways-are-kept), one server in each location that
-serves the cluster's images and manifests to its nodes, serve the set as the
-chart renders it, and
-the release alone carries the change. What the gateways serve therefore does
-not change with a cluster's zones. A cluster whose Cloud pool gains a worker
-in a second zone takes the spread at its next release.
+A pool that scales itself can reach the same state with no zone down. The
+release assumes its steady members stand evenly over the pool's locations, and
+does not read where they are. If one of two locations is sold out when the pool
+starts and both members land in the other, every second replica waits as
+Pending until a worker stands in the second location.
+
+The spread reaches a cluster through its release alone. The
+[gateways](#how-the-gateways-are-kept) are one server in each location that
+gives the nodes their images and manifests. They hold the manifests without
+the spread, so a cluster's zones never change a gateway. A cluster whose Cloud
+pool gains a worker in a second zone takes the spread at its next release.
 
 When the plugin rolls, both of its replicas stop before the new ones start,
 so for the time a pod takes to start the operator finds no plugin. A
@@ -2280,14 +2338,18 @@ CloudNativePG Cluster, the Kubernetes object that describes one Postgres
 database, that names the plugin for its backups then fails its reconcile and
 is retried.
 
-`TestDatabaseOperatorsAcrossZones_RunTwoReplicasInDistinctZonesUnderADisruptionBudgetOfOneAndLeaveOneZoneAsBuilt`
+`TestControllersAcrossZones_RunsCopiesInDistinctZonesUnderADisruptionBudgetOfOneAndLeavesOneZoneAsBuilt`
 in `components/components_test.go` checks each field above for two and three
 zones, and the unchanged set for one.
-`TestDatabaseOperatorsAcrossZones_RefusesASetThatLacksAnOperatorItMustSpread`
-checks the refusals.
-`TestRelease_SpreadsTheDatabaseOperatorsOverTheZonesOfTheNodesAPodWithoutATolerationRunsOn`
-and `TestRelease_CountsNoZoneForACloudWorkerThatIsOff` in
+`TestControllersAcrossZones_RefusesASetThatLacksAControllerItMustSpread` and
+`TestControllersAcrossZones_RefusesADeploymentItCannotSpreadAndNamesIt` check
+the refusals.
+`TestRelease_SpreadsEachControllerOverTheZonesOfTheNodesItsPodsRunOn` and
+`TestRelease_CountsNoZoneForACloudWorkerThatIsOff` in
 `controlplane/release_test.go` check which nodes count.
+`TestAPIServer_EachControllerTheReleaseSpreadsServesThroughALostZoneAndItsLostCopyStartsAgainWhereAnotherZoneIsFree`
+in `apiserver_istiod_test.go` at the root applies the spread Deployments to a real
+Kubernetes scheduler and controller manager, and takes a zone away.
 
 ## How AWS comes to trust a cluster's tokens
 
@@ -3018,7 +3080,7 @@ ambient mode, and `mitstack-require-mesh` refuses a pod that claims one.
 ztunnel asks istiod for each new pod's workload identity, so a new pod on any
 node waits while no copy of istiod runs. `Plane.Release` therefore runs istiod
 as two copies when two nodes or more may take it, one copy to a node. It counts
-those nodes with the same function that counts the database operators' zones,
+those nodes with the same function that counts the controllers' zones,
 `podNodes` in `controlplane/release.go`, which also counts each Robot worker
 the plane names in `WorkerAddresses`. `Set.IstiodAcrossNodes` in
 `components/istiod.go` then changes the istiod Deployment:
@@ -7933,7 +7995,7 @@ then runs it for any pool whose `cloudPoolMax` is 1 or more. The plane's
    default priority of 0. Their annotation
    `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` keeps the
    autoscaler from removing a worker an anchor runs on.
-   The kit spreads its database operators over the locations as though the
+   The kit spreads its controllers over the locations as though the
    steady members sat evenly in them. That holds while the first type has
    stock. A fallback to another type can leave them in fewer locations.
 4. Every server the autoscaler orders boots the cluster's worker snapshot,
@@ -9436,6 +9498,12 @@ The cluster's own repository is made private, in the GitHub organisation
 on: Harbor with `-harbor`, and the cluster autoscaler with `-autoscaler`. With
 `-autoscaler` the worker pool keeps one worker and may grow to two, which
 leaves the autoscaler room to order one server.
+
+With `-every-location` the pool keeps one worker in each of the three
+locations. Together with `-autoscaler` it may grow to a fourth, which leaves
+the autoscaler room to order one server. Use `-every-location` for a change to
+where the cluster's controllers run, since [a release spreads them](#how-the-controllers-keep-a-replica-in-a-second-zone)
+only once their workers stand in two locations or more.
 
 The kit refuses to run the autoscaler while the Hetzner project holds any
 server the cluster does not own, since the autoscaler's token could delete it,

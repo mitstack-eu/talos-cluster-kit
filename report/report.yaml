@@ -4,7 +4,8 @@
 # block labels with its subscription, never a Secret, and posts the result to
 # the platform. It verifies OpenBao against the openbao-ca bundle, and each
 # database instance manager against the mitstack-database-ca bundle, both of
-# which trust-manager copies into every namespace, and asks Argo CD's server its
+# which trust-manager copies into every namespace, logs in to each OpenBao member
+# through a role that reads the known value alone, and asks Argo CD's server its
 # routes with no session. It carries what the outside probe last read of each
 # gateway's mirror, and opens a TLS connection to Let's Encrypt's ACME API
 # through the network's default route, which needs no rule here. It also creates the one namespace
@@ -330,6 +331,14 @@ containers:
         value: {{ printf "%q" .OpenBaoMembers }}
       - name: OPENBAO_CA_FILE
         value: /var/run/openbao-ca/ca.crt
+      - name: KNOWN_VALUE_ROLE
+        value: {{ .KnownValueRole }}
+      - name: KNOWN_VALUE_PATH
+        value: {{ .KnownValuePath }}
+{{- if .OpenBao }}
+      - name: SERVICE_PROBE_NAMESPACE
+        value: {{ .ServiceProbe }}
+{{- end }}
 {{- if .SealingCertificate }}
       - name: READ_SEALING_CERTIFICATE
         value: "true"

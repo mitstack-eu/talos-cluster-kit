@@ -141,6 +141,8 @@ func TestScratchCluster_RendersHarborOnTheRunsBucketWhenHarborIsOn(t *testing.T)
 	assert.Equal(t, "mit7286-harbor", plane.Harbor.Bucket, "Harbor's bucket is the one the run asks Scaleway for")
 	assert.Equal(t, scalewayEndpoint, plane.Harbor.Endpoint, "Harbor's bucket endpoint")
 	assert.Equal(t, scalewayRegion, plane.Harbor.Region, "Harbor's bucket region")
+	assert.Equal(t, []components.HarborPusher{{Repository: "999999999999999999", Project: "mit7286"}}, plane.Harbor.Pushers,
+		"one listed repository, without which the engine account Job holds no account")
 }
 
 func TestScratchCluster_RunsTheAutoscalerOnAPoolThatMayGrowByOneServerOnlyWhenItIsOn(t *testing.T) {

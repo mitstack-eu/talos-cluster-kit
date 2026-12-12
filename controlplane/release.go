@@ -22,7 +22,8 @@ var ErrNoIngressAddress = errors.New("the release's Traefik has no ingress addre
 // spread over the plane's node locations, the controllers spread over the zones their pods may run in, Argo CD and
 // istiod kept off the control plane of a plane with workers of its own, istiod's copies over the nodes it may run
 // on, the Talos secrets CronJobs of a plane that hosts the platform, the snapshot Jobs of a plane that names a backup
-// bucket, and the Job keeping a hosting plane's OpenBao at its declared policies and roles.
+// bucket, and the Job keeping a hosting plane's OpenBao at its declared policies and roles with the service probe its
+// node report reads.
 func (p Plane) Release(st State) (rollout.Release, error) {
 	address, _ := p.repositoryAccess()
 	if address == "" {
@@ -95,13 +96,17 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 			return rollout.Release{}, err
 		}
 	}
+	serviceProbe, err := set.ServiceProbe()
+	if err != nil {
+		return rollout.Release{}, err
+	}
 	harbor, err := set.Harbor(p.Harbor, p.Subscription, toolsImage(), p.PlatformURL)
 	if err != nil {
 		return rollout.Release{}, err
 	}
 	return rollout.Release{
 		Components: slices.Concat(set.Served, set.Inline, own, signatures, telemetry, coreDNS, escrow, snapshots, openBaoSetup,
-			harbor, autoscaler),
+			serviceProbe, harbor, autoscaler),
 		ToolsImage: toolsImage(),
 		RepoURL:    address,
 	}, nil

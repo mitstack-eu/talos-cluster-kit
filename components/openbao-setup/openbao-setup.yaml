@@ -158,6 +158,10 @@ spec:
                   value: {{ .CertificatePath }}
                 - name: MITSTACK_SEALED_TO_ANNOTATION
                   value: {{ .SealedToAnnotation }}
+                - name: MITSTACK_KNOWN_VALUE_PATH
+                  value: {{ .KnownValuePath }}
+                - name: MITSTACK_KNOWN_VALUE
+                  value: {{ printf "%q" .KnownValue }}
                 - name: MITSTACK_HARBOR_PUSHERS
                   value: {{ printf "%q" .Pushers }}
                 - name: MITSTACK_HARBOR_AUDIENCE

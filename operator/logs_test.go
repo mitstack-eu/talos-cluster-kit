@@ -588,6 +588,7 @@ func TestLogsReader_ASharedClusterAnswersNoLineOfASecondOrgsApp(t *testing.T) {
 		assert.Equal(t, []string{"2026-11-30T11:56:00Z kube-system/coredns-1 coredns ready"}, lines)
 		q := parseQuery(t, store.onlyQuery(t).Get("query"))
 		assert.ElementsMatch(t, append(slices.Clone(operator.SystemNamespaces), ""), q.namespaces)
+		assert.Contains(t, q.namespaces, "mitstack-service-probe")
 	})
 }
 

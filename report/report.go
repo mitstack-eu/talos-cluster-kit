@@ -23,6 +23,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/internal/check"
 	"github.com/mitstack-eu/talos-cluster-kit/internal/tmpl"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
+	"github.com/mitstack-eu/talos-cluster-kit/openbaoinit"
 	"github.com/mitstack-eu/talos-cluster-kit/tools"
 )
 
@@ -128,7 +129,7 @@ type Inputs struct {
 	GatewayCA []byte
 	// Runners, when set, has the report remove each runner of each size's scale set that GitHub lists offline with no pod.
 	Runners *components.RunnerInputs
-	// OpenBao is whether the cluster runs OpenBao, whose members the report reads only then.
+	// OpenBao is whether the cluster runs OpenBao, whose members and the service probe beside it the report reads only then.
 	OpenBao bool
 	// SealingCertificate is whether the report carries the Sealed Secrets controller's public certificate, which a
 	// cluster that holds a token sealed to it needs.
@@ -219,6 +220,10 @@ func Manifests(in Inputs) ([]byte, error) {
 		"MeshProbeIdentity":  components.MeshProbeIdentity,
 		"MeshProbeConfigMap": outsideProbeNamespace + "/" + outsideProbeConfigMap,
 		"OpenBaoMembers":     in.openBaoMembers(),
+		"KnownValueRole":     openbaoinit.KnownValueRole,
+		"KnownValuePath":     openbaoinit.KnownValuePath,
+		"OpenBao":            in.OpenBao,
+		"ServiceProbe":       components.ServiceProbeNamespace,
 		"SealingCertificate": in.SealingCertificate,
 		"AutoscalerStatus":   in.AutoscalerStatus,
 		"Gateways":           in.gateways(),

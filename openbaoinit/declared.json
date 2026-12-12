@@ -23,7 +23,7 @@
     },
     {
       "name": "cluster-setup",
-      "why": "The setup Job writes and deletes policies and roles by name, and reads the list of auth methods for the accessor the app policies name. While a repository pushes to Harbor it enables GitHub's login and registers, mounts and moves the Harbor engine, which OpenBao lets only a sudo grant do, and writes and lists each repository's login and robot roles. It lists the names of the apps' secrets, whose values it cannot read, and deletes the metadata of a removed app's secrets, which takes every version along.",
+      "why": "The setup Job writes and deletes policies and roles by name, and reads the list of auth methods for the accessor the app policies name. While a repository pushes to Harbor it enables GitHub's login and registers, mounts and moves the Harbor engine, which OpenBao lets only a sudo grant do, and writes and lists each repository's login and robot roles. It lists the names of the apps' secrets, whose values it cannot read, and deletes the metadata of a removed app's secrets, which takes every version along. It creates the known value the node report reads once it finds none, and may not change it.",
       "paths": [
         {"path": "sys/policies/acl/*", "capabilities": ["create", "update", "delete"]},
         {"path": "auth/kubernetes/role/*", "capabilities": ["create", "update", "delete"]},
@@ -39,7 +39,15 @@
         {"path": "harbor/roles/*", "capabilities": ["create", "update", "delete"]},
         {"path": "kv/metadata/apps/", "capabilities": ["list"]},
         {"path": "kv/metadata/apps/+/", "capabilities": ["list"]},
-        {"path": "kv/metadata/apps/+/+", "capabilities": ["delete"]}
+        {"path": "kv/metadata/apps/+/+", "capabilities": ["delete"]},
+        {"path": "kv/metadata/probe/known", "capabilities": ["read"]},
+        {"path": "kv/data/probe/known", "capabilities": ["create"]}
+      ]
+    },
+    {
+      "name": "known-value-reader",
+      "paths": [
+        {"path": "kv/data/probe/known", "capabilities": ["read"]}
       ]
     }
   ],
@@ -59,6 +67,11 @@
     {
       "name": "cluster-setup",
       "role": {"bound_service_account_names": ["mitstack-openbao-setup"], "bound_service_account_namespaces": ["mitstack-node"], "token_policies": ["cluster-setup"], "token_ttl": "5m"}
+    },
+    {
+      "name": "known-value-reader",
+      "why": "The node report logs in to every member each run, and OpenBao stores no batch token.",
+      "role": {"bound_service_account_names": ["mitstack-node-report"], "bound_service_account_namespaces": ["mitstack-node"], "token_policies": ["known-value-reader"], "token_ttl": "1m", "token_type": "batch"}
     }
   ],
   "retired": {

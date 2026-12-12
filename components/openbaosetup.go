@@ -75,6 +75,8 @@ func (s Set) OpenBaoSetup(subscription, repository, toolsImage string, harbor *H
 		"RootTokenItem":      openbaoinit.RootTokenItem,
 		"CertificatePath":    openbaoinit.CertificateFile,
 		"SealedToAnnotation": openbaoinit.SealedToAnnotation,
+		"KnownValuePath":     openbaoinit.KnownValuePath,
+		"KnownValue":         openbaoinit.KnownValue,
 		"Pushers":            string(listed),
 		"Audience":           audience,
 		"Issuer":             GitHubActionsIssuer,

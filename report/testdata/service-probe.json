@@ -1,0 +1,22 @@
+{"apiVersion": "v1", "kind": "List", "items": [
+  {"apiVersion": "external-secrets.io/v1", "kind": "ExternalSecret", "metadata": {"name": "certificate-copy", "namespace": "mitstack-service-probe"},
+   "spec": {"refreshInterval": "5m"},
+   "status": {"refreshTime": "2026-10-23T15:41:07Z", "syncedResourceVersion": "1-9d2b",
+     "conditions": [{"type": "Ready", "status": "True", "reason": "SecretSynced", "lastTransitionTime": "2026-10-20T09:00:00Z"}]}},
+  {"apiVersion": "cert-manager.io/v1", "kind": "Certificate", "metadata": {"name": "test-certificate", "namespace": "mitstack-service-probe"},
+   "spec": {"duration": "1h", "renewBefore": "45m", "secretName": "test-certificate"},
+   "status": {"notBefore": "2026-10-23T15:32:10Z", "notAfter": "2026-10-23T16:32:10Z", "renewalTime": "2026-10-23T15:47:10Z", "revision": 9,
+     "conditions": [{"type": "Ready", "status": "True", "reason": "Ready"}, {"type": "Issuing", "status": "False", "reason": "Issued"}]}},
+  {"apiVersion": "bitnami.com/v1alpha1", "kind": "SealedSecret", "metadata": {"name": "drill-2", "namespace": "mitstack-service-probe",
+     "creationTimestamp": "2026-10-23T15:40:00Z", "generation": 1},
+   "spec": {"encryptedData": {"value": "AgDRILLCIPHERTEXT"}},
+   "status": {"observedGeneration": 1, "conditions": [{"type": "Synced", "status": "True", "lastUpdateTime": "2026-10-23T15:40:02Z"}]}},
+  {"apiVersion": "bitnami.com/v1alpha1", "kind": "SealedSecret", "metadata": {"name": "drill-3", "namespace": "mitstack-service-probe",
+     "creationTimestamp": "2026-10-23T15:44:58Z", "generation": 1},
+   "spec": {"encryptedData": {"value": "AgDRILLCIPHERTEXT"}}},
+  {"apiVersion": "bitnami.com/v1alpha1", "kind": "SealedSecret", "metadata": {"name": "drill-4", "namespace": "mitstack-service-probe",
+     "creationTimestamp": "2026-10-23T15:41:00Z", "generation": 1},
+   "spec": {"encryptedData": {"value": "AgOTHERKEYSCIPHERTEXT"}},
+   "status": {"observedGeneration": 1, "conditions": [{"type": "Synced", "status": "False", "lastUpdateTime": "2026-10-23T15:41:02Z",
+     "message": "no key could decrypt secret (value)"}]}}
+]}

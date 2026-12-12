@@ -62,7 +62,7 @@ the order a block uses them.
 | `openbaoinit` | Renders OpenBao's init Job, which the hosting set carries. On a hosting cluster, a cluster that runs mitstack's own control plane, it initialises OpenBao once, commits the root token and recovery key to the cluster repository as PGP messages, encrypted to the owner's OpenPGP key, then writes every policy and role `openbaoinit/declared.json` declares, such as the policy that External Secrets reads with in each slice, the namespace a block gives one app. It also holds the script of OpenBao's setup Job, which [How OpenBao's policies and roles are kept](#how-openbaos-policies-and-roles-are-kept) describes, and `cmd/openbao-seal-root` seals a root token for that Job | `Manifests`, `Inputs`, `InitFile`, `Declared`, `SetupScript`, `SetupRole`, `RootTokenFile`, `KnownValue`, `KnownValuePath`, `KnownValueRole` |
 | `talossecrets` | Renders the two CronJobs that commit a hosting cluster's Talos secrets bundle to the cluster repository as a PGP message to the recipient key, which only a release carries, as [How the Talos secrets bundle reaches the owner](#how-the-talos-secrets-bundle-reaches-the-owner) explains | `Manifests`, `Inputs`, `File` |
 | `rollout` | Gives a running cluster a release's component set, the manifests one kit release carries; [How a running cluster takes a release's components](#how-a-running-cluster-takes-a-releases-components) defines each term. A block commits the set's files to the cluster repository, where Argo CD applies each component through an Application of its own, which is Argo CD's record of one repository directory it keeps applied to the cluster. Files that an earlier release committed and this release no longer states are retired, which means deleted. Each component's sync runs a handover Job, which has Talos give up the fields it set when it created the component's objects, so they hold only what the release states. After OpenBao's sync, OpenBao's rollout Job moves each member onto the StatefulSet's new revision, as [How OpenBao's members take a new revision](#how-openbaos-members-take-a-new-revision) explains, which also says what a member, a StatefulSet and a revision are. Every Application reads the cluster repository at `Release.RepoURL`, the one address the cluster holds a credential for. The read-back then checks from the node report that the cluster runs each component as the release states it. A component's Job or Argo CD hook reaches the repository only as a hook the kit renders to run at every sync, or stays with the build when it is on [the list of documents Talos creates once](#how-a-running-cluster-takes-a-releases-components), at the cluster's first build. A release refuses a component that renders any other Job or hook | `Release.Files`, `Release.Retired`, `Release.ReadBack`, `Release.ToolsImage`, `Release.RepoURL`, `LegacyFiles` |
-| `controlplane` | Builds and deletes a Talos control plane on Hetzner Cloud: a network, a firewall, a builder that makes the cluster's own snapshot, one or three nodes with a gateway beside each, and an API and an ingress load balancer. Three nodes run in `fsn1`, `nbg1` and `hel1`, and one node runs in `fsn1`. Each call reads the resources by their labels and takes the one change still missing, and [How a request reads the Cloud once](#how-a-request-reads-the-cloud-once) says how one request lists each kind once. A refusal is a `*Refusal` with a `Class` and a `Message`, which the block answers as its own framework's refusal | `Plane`, `Plane.NodeLocations`, `DefaultSize`, `KeySize`, `Plane.Read`, `ReadOncePerRequest`, `RequestReads`, `NewRequestReads`, `WithoutRequestReads`, `Plane.EnsureNetwork`, `Plane.SizeRefusal`, `Plane.NextStep`, `Plane.Problems`, `Plane.Unhealthy`, `Plane.Outputs`, `Plane.CopyIdentityStep`, `State.IngressAddresses`, `Plane.Release`, `ErrNoIngressAddress`, `Plane.GatewaysAwaitRelease`, `Plane.GatewaysServeRelease`, `Plane.Delete`, `Plane.Busy`, `Plane.Unsettled`, `NewAPI`, `Calls`, `Refusal`, `TopologyLabels`, `GatewayUpgradeBound`, `GatewayCertRenewBefore`, `KeyGatewayCertExpires` |
+| `controlplane` | Builds and deletes a Talos control plane on Hetzner Cloud: a network, a firewall, a builder that makes the cluster's own snapshot, one or three nodes with a gateway beside each, and an API and an ingress load balancer. Three nodes run in `fsn1`, `nbg1` and `hel1`, and one node runs in `fsn1`. Each call reads the resources by their labels and takes the one change still missing, and [How a request reads the Cloud once](#how-a-request-reads-the-cloud-once) says how one request lists each kind once, and [How a health check reads the Cloud once](#how-a-health-check-reads-the-cloud-once) says how one health check does. A refusal is a `*Refusal` with a `Class` and a `Message`, which the block answers as its own framework's refusal | `Plane`, `Plane.NodeLocations`, `DefaultSize`, `KeySize`, `Plane.Read`, `Plane.ReadNetworks`, `ReadOncePerRequest`, `RequestReads`, `NewRequestReads`, `CheckReads`, `WithoutRequestReads`, `Plane.EnsureNetwork`, `Plane.SizeRefusal`, `Plane.NextStep`, `Plane.Problems`, `Plane.Unhealthy`, `Plane.Outputs`, `Plane.CopyIdentityStep`, `State.IngressAddresses`, `Plane.Release`, `ErrNoIngressAddress`, `Plane.GatewaysAwaitRelease`, `Plane.GatewaysServeRelease`, `Plane.Delete`, `Plane.Busy`, `Plane.Unsettled`, `NewAPI`, `Calls`, `Refusal`, `TopologyLabels`, `GatewayUpgradeBound`, `GatewayCertRenewBefore`, `KeyGatewayCertExpires` |
 | `tools` | Holds `tools/tools.env`, which pins the talosctl and kubectl that the tools image carries and the gateway copies out of it, and, by tag and digest, each installer, the image a Talos upgrade writes to a node's disk to boot the new release. Sidero Labs' Image Factory builds one for each platform Talos runs on, `hcloud` for a Hetzner Cloud server and `metal` for a dedicated server, and the kit pins the plain build, with no Talos add-on. `Installer` takes the platform Talos reports for a node, `hcloud` or `metal`, returns its installer, and refuses any other. `Installers` lists the installer of every platform, which the rollout Job and the gateways' mirror take. Beside them the package holds `tools/jq.env`, which pins the tools image's jq, and `tools/kube-bench-talos.yaml`, the settings kube-bench reads over its own on Talos. Its Dockerfile builds `cmd/machine-config`, `cmd/package-cache` and `cmd/process-list` into the tools image. `cmd/process-list` asks a node's Talos API for its process list and writes each control-plane component's command line into a file, which the security scan's kube-bench reads in place of the node's processes. It names the tools image a release published and the directory in that image that holds the node report's, its outside probe's, the labeller's, the retirer's, the cluster tokens', the handover's and OpenBao's rollout's scripts, and where in that image each served manifest sits | `Env`, `Pin`, `Installer`, `Installers`, `Image`, `ScriptDir`, `ManifestPath` |
 | `redundant` | Carries a removal's redundant set, each member with its reading, to the guard the block passes, block-kit's `redundancy.Set.AllowRemoval`, which this module does not import. A set's `Minimum` is how many members it keeps serving: `Majority`, `AllButOne`, or `NoRedundancy`, which lets the one member of a set of one go | `Set`, `Guard`, `Held`, `Minimum` |
 | `scaling` | Decides from the node reports alone how a Cloud pool whose minimum is below its maximum follows its cluster's load, so only the block's operator, which holds the Hetzner token, changes the pool. [How a Cloud pool scales with the load](#how-a-cloud-pool-scales-with-the-load) gives the rules | `Decide`, `Decision`, `CauseAtMaximum`, `CauseNoTypeHolds` |
@@ -872,6 +872,99 @@ to take its address, calls an API list method on each check, such as
 `ListServers`. The wrapper keeps nothing such a call returns, so each check
 sees the Cloud as it stands then. A `Plane.Read` in the loop could answer every
 check from the request's first list, so the loop would never see the change.
+
+### How a health check reads the Cloud once
+
+This section builds on
+[How a request reads the Cloud once](#how-a-request-reads-the-cloud-once).
+A request is one call from mitstack's engine to a block, such as one validate
+or one subscribe. A kind is one of the five sorts of Hetzner Cloud resource a
+plane lists: servers, load balancers, networks, firewalls and snapshots.
+
+mitstack is the platform. Its engine is the service that sends each request to
+a block. A block is the program that builds and runs one sort of
+thing, here a cluster, and block-kit is the library a block is built on. A
+plane is the cluster's control plane on Hetzner Cloud, the
+`controlplane.Plane` a block reads and changes. A read is a `Plane.Read`,
+which lists each kind once. A `RequestReads` keeps those lists so the next
+read can reuse them. A write is a Hetzner Cloud call that creates, changes or
+deletes a resource, such as creating a server. A write overlaps a list when it
+starts or ends while the list is being fetched. An overlapped list is never
+kept, since it may miss what the write changed.
+
+A subscription is one cluster a user subscribed to, named by its subscription
+id. Its resources include its Hetzner Cloud servers, its network, and any
+dedicated server, which is a Hetzner Robot machine rather than a Hetzner Cloud
+server. The engine checks a subscription's health by sending the block one
+validate request per resource. A validate asks what the block would do before
+it writes anything, so it writes nothing, and the engine reads each answer as
+that resource's health. The engine creates a check id for each health check
+and puts it on every request of that check. block-kit hands the id to the
+block in `events.Envelope`, the record of which subscription, resource and
+operation a request is for, as `CheckID`. Only the requests of a health check
+carry a check id; a subscribe, which builds or changes a cluster, an update,
+which changes a built one, and an unsubscribe, which deletes it, carry none.
+With reads kept per request, a check would list each kind once for every
+resource it checks.
+
+`controlplane.CheckReads` lets the requests of one check share one
+`RequestReads`. For each subscription it keeps the reads of one check, called
+the subscription's kept check: the check whose request `CheckReads` saw most
+recently for that subscription. Its method
+`For(subscription, checkID)` takes a subscription id and a check id, and
+returns the reads a request uses, in three cases.
+
+1. A request whose check id matches the subscription's kept check gets that
+   check's reads, so it lists nothing the check has already listed.
+2. A request with a new check id gets fresh reads, which replace the kept
+   check's. So the new check lists afresh, the old check's lists are gone, and
+   no list outlives its check.
+3. A request with no check id gets reads of its own and drops the
+   subscription's kept check, so the next request of any check starts with
+   fresh reads. A context that carries no request, such as a background
+   job's, counts as a request with no check id.
+
+The `operator/robotcluster` package of this repository, which builds a cluster on
+Hetzner Cloud with any dedicated servers it names, wires this in through
+`ReadOncePerRequest`. `ReadOncePerRequest` wraps the plane's Hetzner Cloud API
+so the plane's lists are kept. It takes a function, `readsOf`, that the
+wrapper calls to find the current request's reads. Each plane the package
+builds knows the subscription id it was built for. The first time a request
+calls `readsOf`, the function calls `For` with that subscription id and the
+request's `CheckID`. The function remembers that result in the request's
+context, so every later call in the same request returns the same reads. A
+context that carries no request remembers nothing, so each call there counts
+as a new request with no check id.
+
+Writes come from requests such as an update, or from a background job, while
+a validate writes nothing. Every write, whichever request makes it, clears the
+lists of the subscription's kept check at the write's start and again at its
+end, the kept network list included. So if an update
+creates a server while a health check runs, that check's next request lists
+afresh and finds the new server. Each subscription keeps its own check, so two
+subscriptions never share a list, even with the same check id. The engine
+sends a check's requests one at a time, but `CheckReads` does not enforce it.
+If two requests of one check run at the same time, each may list, since
+neither waits for the other's lists. An idle subscription's last check keeps
+its lists in memory until the subscription's next request or its unsubscribe,
+and they are served only to requests that carry that check's id.
+
+Some checks need only the network. The cluster records which dedicated server
+it runs in labels on its Hetzner Cloud network, since the network is what
+joins that server to the cluster. So the check of a dedicated server reads
+those labels and no other kind. For such a check, `controlplane.Plane` offers
+`Plane.ReadNetworks`, a narrower read beside `Plane.Read` that lists the
+networks alone.
+
+A whole `Plane.Read` keeps its lists only when every list answers and no write
+overlaps them. `ReadNetworks` keeps its own network list apart from those
+lists, in the same `RequestReads`, unless a write overlaps it. A later
+`Plane.Read` in the same request or check takes that kept network list instead
+of listing networks again. If any other list of that `Plane.Read` fails, it
+keeps none of its own lists, but the network list that `ReadNetworks` kept is
+not discarded. So the dedicated server's check gets the same answer it would
+get if no other list had failed, and a failed server or snapshot list never
+turns its verdict unknown.
 
 ### How many control-plane nodes a plane runs
 
@@ -8737,7 +8830,14 @@ Cloud resource once, as
 [How a request reads the Cloud once](#how-a-request-reads-the-cloud-once)
 describes. The module keeps the call's `RequestReads` in block-kit's `reqcache`
 package, the store the block's handler opens for each call it serves, and a
-context without that store lists on every `Plane.Read`.
+context without that store lists on every `Plane.Read`. The `Cluster` type
+keeps a `controlplane.CheckReads`, and each plane takes its `RequestReads` from
+it, keyed by the plane's own subscription and the check id the request
+carries. So the validate requests of one health check list each kind once
+between them, and a background job's
+write through the plane ends the check, as
+[How a health check reads the Cloud once](#how-a-health-check-reads-the-cloud-once)
+describes.
 
 One call also renders the cluster's release once, the component set it
 commits to the cluster repository. A subscribe judges the release when it

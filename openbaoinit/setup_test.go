@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ProtonMail/go-crypto/openpgp"
 	"github.com/ProtonMail/go-crypto/openpgp/armor"
@@ -194,10 +195,156 @@ func TestSetup_AfterTheFirstInitTheJobLogsInAsItsServiceAccountAndWritesTheDecla
 		"POST auth/kubernetes/role/app-secrets-writer",
 		"POST auth/kubernetes/role/" + components.OpenBaoSnapshotRole,
 		"POST auth/kubernetes/role/" + openbaoinit.SetupRole,
-	}, held(calls, "setup"), "the setup Job read the accessor, then wrote every declared policy and role")
+		"LIST kv/metadata/apps/",
+	}, held(calls, "setup"), "the setup Job read the accessor, wrote every declared policy and role, then asked which apps hold secrets")
 	f.assertHolds(t, policies, roles)
 	for _, secret := range []string{fakeSetupJWT, fakeSetupToken, fakeRootToken} {
 		assert.NotContains(t, out, secret, "the setup Job or a fake logged a token")
+	}
+}
+
+const appSecrets, aWeek = "kv/metadata/apps/", 7 * 24 * time.Hour
+
+// namespaceList is a fake kubectl that lists the cluster's namespaces as kubectl names them.
+func namespaceList(names ...string) string {
+	return `[ "$1 $2" = "get namespaces" ] || exit 1
+printf 'namespace/%s\n' ` + strings.Join(names, " ")
+}
+
+// declaringFile is the file through which the cluster repository declares an app's namespace.
+func declaringFile(namespace string) string { return "cluster/" + namespace + "-namespace.json" }
+
+// declareApp commits the file that declares the app's namespace and has OpenBao hold the app's secrets.
+func (f *fakes) declareApp(namespace string, secrets ...string) {
+	f.commit(declaringFile(namespace), `{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"`+namespace+`"}}`)
+	for _, secret := range secrets {
+		f.stored[appSecrets+namespace+"/"+secret] = "{}"
+	}
+}
+
+// commitAged runs each git command in one clone, its commits as old as age, and pushes the default branch.
+func (f *fakes) commitAged(age time.Duration, commands ...string) {
+	work := f.t.TempDir()
+	testutil.Git(f.t, work, "clone", "--quiet", f.repo, ".")
+	f.t.Setenv("GIT_COMMITTER_DATE", fmt.Sprintf("@%d +0000", time.Now().Add(-age).Unix()))
+	for _, command := range append(commands, "push --quiet --force origin HEAD:"+defaultBranch) {
+		testutil.Git(f.t, work, strings.Fields(command)...)
+	}
+}
+
+func (f *fakes) removeApp(namespace string, age time.Duration) {
+	f.commitAged(age, "rm --quiet "+declaringFile(namespace), "commit --quiet -m Remove")
+}
+
+func (f *fakes) secretsLeft() []string {
+	return slices.DeleteFunc(slices.Sorted(maps.Keys(f.stored)), func(path string) bool { return !strings.HasPrefix(path, appSecrets) })
+}
+
+func TestSetup_DeletesEverySecretOfAnAppTheRepositoryDroppedMoreThanADayAgoAndNoneOfItsNeighbours(t *testing.T) {
+	_, recipient := testutil.Recipient(t)
+	f := setUpWith(t, recipient, nil)
+	f.declareApp("app-shop", ".npmrc", "API_TOKEN", "shop-db-password")
+	f.declareApp("app-shop-api", "api-key")
+	f.commit("cluster/app-shop-api-quota.json", "{}")
+	f.declareApp("app-bakery", "bakery-db-password")
+	f.removeApp("app-shop", 25*time.Hour)
+	f.tools = map[string]string{"kubectl": namespaceList("app-bakery", "app-shop-api", "kube-system")}
+	before := len(f.callsSoFar())
+
+	out, err := f.runSetup(t, recipient)
+
+	require.NoError(t, err, out)
+	calls := f.callsSoFar()[before:]
+	assertSetUpWithTheSetupTokenAlone(t, calls)
+	assert.Equal(t, []string{appSecrets + "app-bakery/bakery-db-password", appSecrets + "app-shop-api/api-key"}, f.secretsLeft(), "the secrets OpenBao holds once app-shop is gone:\n%s", out)
+	assert.Equal(t, []string{"DELETE kv/metadata/apps/app-shop/.npmrc", "DELETE kv/metadata/apps/app-shop/API_TOKEN", "DELETE kv/metadata/apps/app-shop/shop-db-password"},
+		slices.DeleteFunc(held(calls, "setup"), func(c string) bool { return !strings.HasPrefix(c, http.MethodDelete) }), "each delete names a secret's metadata, which removes every version")
+	assert.Contains(t, out, "app-shop", "the Job names the app whose secrets it deleted")
+}
+
+func TestSetup_ARemovedAppHoldingASecretBelowASecretKeepsItsOwnAndFailsTheRunOnceTheNextAppsSecretsAreDeleted(t *testing.T) {
+	_, recipient := testutil.Recipient(t)
+	f := setUpWith(t, recipient, nil)
+	f.declareApp("app-attic", "key", "nested/key")
+	f.declareApp("app-shop", "shop-db-password")
+	f.commitAged(aWeek, "rm --quiet "+declaringFile("app-attic")+" "+declaringFile("app-shop"), "commit --quiet -m Remove")
+	f.tools = map[string]string{"kubectl": namespaceList("kube-system")}
+
+	out, err := f.runSetup(t, recipient)
+
+	require.Error(t, err, out)
+	assert.Equal(t, []string{appSecrets + "app-attic/key", appSecrets + "app-attic/nested/key"}, f.secretsLeft(), "the secrets OpenBao still holds:\n%s", out)
+	assert.Contains(t, out, "app-attic", "the Job names the app whose secrets it kept")
+}
+
+func TestSetup_NamesTheFileForWhichItKeepsTheSecretsOfARemovedApp(t *testing.T) {
+	_, recipient := testutil.Recipient(t)
+	f := setUpWith(t, recipient, nil)
+	f.declareApp("app-shop", "shop-db-password")
+	f.commit("docs/app-shop.md", "# Shop\n")
+	f.removeApp("app-shop", aWeek)
+	f.tools = map[string]string{"kubectl": namespaceList("kube-system")}
+
+	out, err := f.runSetup(t, recipient)
+
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "docs/app-shop.md", "the log of a run that kept app-shop's secrets")
+}
+
+func TestSetup_DeletesNoSecretOfAnAppThatIsLiveOrMissingForAMomentOrWhoseRemovalItCannotProve(t *testing.T) {
+	_, recipient := testutil.Recipient(t)
+	removedAWeekAgo := func(f *fakes) { f.removeApp("app-shop", aWeek) }
+	unlisted := func(f *fakes) { removedAWeekAgo(f); f.refuse, f.status = "LIST "+appSecrets, 500 }
+	// returning has the repository declare the app again, from the fake command it is part of.
+	returning := `(cd "$(mktemp -d)" && git clone "$FAKE_REPO" . && git -c user.name=o -c user.email=o@example.com revert --no-edit HEAD && git push) > /dev/null 2>&1 < /dev/null`
+	returnsAfterTheAttic := `case " $* " in *" LIST "*/app-attic/*) ` + returning + " ;; esac\nPATH=${PATH#*:} exec curl \"$@\""
+	for _, tc := range []struct {
+		name    string
+		arrange func(f *fakes)
+		// An empty kubectl lists no app's namespace, and fails is what the Job says of a state it cannot read.
+		kubectl, fails string
+	}{
+		{"a live app", func(*fakes) {}, namespaceList("app-shop", "kube-system"), ""},
+		{"an app whose namespace is missing while the repository declares it, as during a rebuild", func(*fakes) {}, "", ""},
+		{"an app the repository dropped whose namespace still stands", removedAWeekAgo, namespaceList("app-shop", "kube-system"), ""},
+		{"an app dropped a week ago, declared again and dropped within the day", func(f *fakes) { removedAWeekAgo(f); f.declareApp("app-shop"); f.removeApp("app-shop", 23*time.Hour) }, "", ""},
+		{"an app dropped and declared again", func(f *fakes) { removedAWeekAgo(f); f.declareApp("app-shop") }, "", ""},
+		{"an app whose file moved to another folder", func(f *fakes) {
+			f.commitAged(aWeek, "mv "+declaringFile("app-shop")+" app-shop-namespace.json", "commit -m Move")
+		}, "", ""},
+		{"an app whose folder still stands", func(f *fakes) { removedAWeekAgo(f); f.commit("apps/app-shop/site.yaml", "{}") }, "", ""},
+		{"an app whose Application still stands", func(f *fakes) { removedAWeekAgo(f); f.commit("apps/app-shop.json", "{}") }, "", ""},
+		{"an app whose quota still stands", func(f *fakes) { removedAWeekAgo(f); f.commit("cluster/app-shop-quota.json", "{}") }, "", ""},
+		{"a removed name outside the apps' own", func(f *fakes) { f.declareApp("tools", "key"); f.removeApp("tools", aWeek) }, "", ""},
+		{"an app whose week-old removal reached the default branch within the day", func(f *fakes) {
+			f.commitAged(aWeek, "branch declared", "rm --quiet "+declaringFile("app-shop"), "commit --quiet -m Remove", "push --quiet origin HEAD:removal declared")
+			f.commitAged(time.Hour, "reset --quiet --hard origin/declared", "merge --quiet --no-ff -m Merge origin/removal")
+		}, "", ""},
+		{"an app a repository made anew never declared", func(f *fakes) { f.stored[appSecrets+"app-orphan/key"] = "{}" }, "", ""},
+		{"a cluster whose namespaces cannot be read", removedAWeekAgo, "echo 'Unable to connect to the server' >&2\nexit 1", "namespaces"},
+		{"a cluster that answers with no namespace at all", removedAWeekAgo, "exit 0", "namespaces"},
+		{"a store that does not answer which apps hold secrets", unlisted, "", "LIST " + appSecrets},
+		{"an app declared again while the Job runs", removedAWeekAgo, returning + "\n" + namespaceList("kube-system"), ""},
+		{"an app declared again while the Job goes through another's secrets", func(f *fakes) {
+			f.declareApp("app-attic", "nested/key")
+			f.removeApp("app-attic", aWeek)
+			removedAWeekAgo(f)
+			f.tools["curl"] = returnsAfterTheAttic
+		}, "", "app-attic"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setUpWith(t, recipient, nil)
+			f.declareApp("app-shop", "shop-db-password")
+			f.tools = map[string]string{"kubectl": cmp.Or(tc.kubectl, namespaceList("kube-system"))}
+			tc.arrange(f)
+			want := f.secretsLeft()
+
+			out, err := f.runSetup(t, recipient)
+
+			assert.Equal(t, tc.fails == "", err == nil, "the setup Job ended with %v, and only a state it cannot read fails it:\n%s", err, out)
+			assert.Contains(t, out, tc.fails, "the reason the Job ends with")
+			assert.Equal(t, want, f.secretsLeft(), "the secrets OpenBao holds after the Job met %s:\n%s", tc.name, out)
+		})
 	}
 }
 

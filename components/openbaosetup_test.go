@@ -70,6 +70,30 @@ func TestOpenBaoSetup_ASetRunningOpenBaoRendersAnHourlyJobLoggingInAsItsServiceA
 	assert.Empty(t, testutil.Kind(docs, "ConfigMap"), "the setup reads the init Job's ConfigMap and renders none")
 }
 
+func TestOpenBaoSetup_LetsTheJobListTheNamespacesOverTheAPIServerAndReadNothingElseOfTheCluster(t *testing.T) {
+	docs := setupDocs(t)
+
+	role := testutil.Named(t, docs, "ClusterRole", components.OpenBaoSetupName)
+	assert.Equal(t, []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"namespaces"}, "verbs": []any{"list"}}}, role["rules"],
+		"what the setup Job's account may do in the cluster")
+	binding := testutil.Named(t, docs, "ClusterRoleBinding", components.OpenBaoSetupName)
+	assert.Equal(t, components.OpenBaoSetupName, testutil.Field(t, binding, "roleRef", "name"), "the role bound")
+	assert.Equal(t, []any{map[string]any{"kind": "ServiceAccount", "name": openbaoinit.SetupServiceAccount, "namespace": openbaoinit.DeployKeyNamespace}},
+		binding["subjects"], "the accounts the role is bound to")
+	pod := testutil.Field(t, testutil.Named(t, docs, "CronJob", components.OpenBaoSetupName), "spec", "jobTemplate", "spec", "template")
+	token := testutil.Item(t, pod, "kubernetes-token", "spec", "volumes")
+	assert.Equal(t, "token", testutil.Field(t, token, "projected", "sources", "0", "serviceAccountToken", "path"), "the token kubectl reads")
+	assert.Equal(t, "kube-root-ca.crt", testutil.Field(t, token, "projected", "sources", "1", "configMap", "name"), "the authority kubectl trusts")
+	mount := testutil.Item(t, pod, "kubernetes-token", "spec", "containers", "0", "volumeMounts")
+	assert.Equal(t, "/var/run/secrets/kubernetes.io/serviceaccount", mount["mountPath"], "where kubectl looks for its account")
+	var flows []string
+	job := map[string]testutil.CiliumEndpoint{"the Job": testutil.Endpoint(openbaoinit.DeployKeyNamespace, nil, testutil.Labels(t, pod, "metadata", "labels"))}
+	for _, policy := range testutil.Kind(docs, "CiliumNetworkPolicy") {
+		flows = append(flows, testutil.Grants(t, policy, job, "the Job")...)
+	}
+	assert.Contains(t, flows, "egress to entity kube-apiserver", "the flows the setup Job has")
+}
+
 func TestOpenBaoSetup_ASetRunningNoOpenBaoRendersNoSetupJob(t *testing.T) {
 	manifests, err := components.Default().OpenBaoSetup(snapshotSubscription, testutil.InitRepository, testutil.ToolsImage, nil)
 

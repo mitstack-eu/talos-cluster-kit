@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
 # Keeps a hosting cluster's OpenBao at the declared policies and roles, logged in through its own role, and once
 # adopts a root token its owner sealed into the cluster repository: it writes that role with it, commits a fresh root
-# token in its place, then revokes it.
+# token in its place, then revokes it. Last it deletes the secrets of each app removed from the cluster.
 # Usage: openbao-setup.sh after openbao-lib.sh, with the variables main names set as the CronJob mitstack-openbao-setup sets them.
-# It exists so a kit release changes OpenBao's policies and roles on a running cluster, as ADR 0135 records.
+# It exists so a kit release changes OpenBao's policies and roles on a running cluster, as ADR 0135 records, and so a
+# removed app leaves no secret behind, which no app's own policy may delete.
 set -euo pipefail
 
 # shellcheck disable=SC2034 # openbao-lib.sh, rendered in front of this script, reads it
 WHO=openbao-setup
 # A push a concurrent commit refused succeeds from a fresh clone, so a push is tried again at once.
 readonly PUSH_TRIES=3
+readonly APP_SECRETS=kv/metadata/apps
+# A day leaves time to revert a removal, or to add an app under its old name, before its secrets go for good.
+readonly REMOVED_FOR=86400
 # fresh_pending is set while the token held is a root token this run minted that no commit is known to record, and
 # replacement is the init file that would record it once this run has built it.
 fresh_pending=""
@@ -286,12 +290,19 @@ write_pusher() {
       token_policies: ["harbor-push-\($id)"], token_ttl: "15m", token_max_ttl: "15m"}')" > /dev/null
 }
 
-login_roles() {
+# children prints each name OpenBao lists under the path, and nothing for a path it holds nothing under.
+children() {
   local listed refused=0
-  listed=$(bao LIST auth/jwt/role/) || refused=$?
+  listed=$(bao LIST "$1") || refused=$?
   [ "$refused" -ne "$MISSING" ] || return 0
   [ "$refused" -eq 0 ] || return "$refused"
-  printf '%s' "$listed" | jq -r '.data.keys[] | select(test("^github-[0-9]+$")) | ltrimstr("github-")'
+  printf '%s' "$listed" | jq -r '.data.keys[]'
+}
+
+login_roles() {
+  local names
+  names=$(children auth/jwt/role/) || return
+  printf '%s' "$names" | jq -Rr 'select(test("^github-[0-9]+$")) | ltrimstr("github-")'
 }
 
 # drop_pusher deletes the repository's policy first and its login role last, so a run that ends between them leaves the
@@ -352,6 +363,76 @@ keep_harbor_logins() {
   say "kept the GitHub login of each repository that pushes to Harbor"
 }
 
+# files_of prints each file of the app the default branch holds. A file named for app-shop-api is none of app-shop's while
+# the branch declares app-shop-api's namespace.
+files_of() {
+  local repository=$work/repository longer name others=()
+  longer=$(git -C "$repository" ls-files -- ":(glob)**/$1-*-namespace.*") || return
+  while IFS= read -r name; do
+    name=${name##*/}
+    [ -z "$name" ] || others+=(":(exclude,glob)**/${name%-namespace.*}-*")
+  done <<< "$longer"
+  git -C "$repository" ls-files -- ":(glob)**/$1/**" ":(glob)**/$1[.-]*" "${others[@]}"
+}
+
+# removed_at prints when the default branch took the commit that dropped the app's namespace, or nothing when it never
+# held the namespace, as a repository made anew never did.
+removed_at() {
+  git -C "$work/repository" log -1 --first-parent --diff-merges=first-parent --no-patch --no-renames --diff-filter=D \
+    --format=%ct HEAD -- "cluster/$1-namespace.json"
+}
+
+# drop_secrets deletes the metadata of each secret the app holds, which removes every version of the secret. It returns 1
+# and deletes none when the app holds a path below a secret, which the Job's policy cannot reach.
+drop_secrets() {
+  local app=$1 secrets secret
+  secrets=$(step "listing the secrets of the removed app $app" children "$APP_SECRETS/$app/") || exit 1
+  [ -n "$secrets" ] || return 0
+  while IFS= read -r secret; do
+    if [[ ! $secret =~ ^\.?[A-Za-z0-9_-][A-Za-z0-9._-]*$ ]]; then
+      say "the removed app $app holds a path that is no secret's name, so this Job deleted none of its secrets"
+      return 1
+    fi
+  done <<< "$secrets"
+  while IFS= read -r secret; do
+    step "deleting a secret of the removed app $app" delete_absent "$APP_SECRETS/$app/$secret"
+  done <<< "$secrets"
+  say "deleted every secret of the removed app $app"
+}
+
+# drop_removed_apps reads the namespaces after the apps, and the repository afresh before it judges each missing app, so
+# an app added while the Job runs shows in a later read.
+drop_removed_apps() {
+  local apps app namespaces files removed now kept=''
+  apps=$(step "listing the apps that hold secrets" children "$APP_SECRETS/") || exit 1
+  [ -n "$apps" ] || return 0
+  namespaces=$(step "reading the cluster's namespaces" kubectl get namespaces --output name) || exit 1
+  namespaces=$'\n'$namespaces$'\n'
+  # Every cluster has kube-system, so a list without it tells nothing about an app.
+  [[ $namespaces == *$'\nnamespace/kube-system\n'* ]] ||
+    fail "the cluster's list of namespaces lacks kube-system, so this Job deleted no app's secrets"
+  now=$(date +%s)
+  while IFS= read -r app; do
+    app=${app%/}
+    # OpenBao's roles take a login from an app- namespace alone, so another name is no app's.
+    [[ $app =~ ^app-[a-z0-9-]+$ ]] || continue
+    [[ $namespaces != *$'\n'"namespace/$app"$'\n'* ]] || continue
+    step "cloning the cluster repository again" fetch "$INIT_FILE"
+    files=$(step "reading which files of $app the cluster repository holds" files_of "$app") || exit 1
+    if [ -n "$files" ]; then
+      say "kept the secrets of $app, whose namespace is missing, since the cluster repository still holds ${files%%$'\n'*}"
+      continue
+    fi
+    removed=$(step "reading from the cluster repository whether $app was removed" removed_at "$app") || exit 1
+    if [ -z "$removed" ] || [ "$((now - removed))" -lt "$REMOVED_FOR" ]; then
+      say "kept the secrets of $app, whose namespace is missing, since the cluster repository did not drop the app more than a day ago"
+      continue
+    fi
+    drop_secrets "$app" || kept+=" $app"
+  done <<< "$apps"
+  [ -z "$kept" ] || fail "a person has to delete the secrets of these removed apps:$kept"
+}
+
 main() {
   local name auths accessor
   for name in MITSTACK_OPENBAO_ADDR MITSTACK_OPENBAO_CA MITSTACK_OPENBAO_JWT_FILE MITSTACK_OPENBAO_SETUP_ROLE \
@@ -381,6 +462,7 @@ main() {
   delete_retired
   say "wrote every declared policy and role, and deleted every retired one"
   keep_harbor_logins "$auths"
+  drop_removed_apps
 }
 
 main "$@"

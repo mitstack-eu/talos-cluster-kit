@@ -226,14 +226,17 @@ func (f *fakes) allows(token *fakeToken, c call) bool {
 	}
 	for _, name := range token.policies {
 		for _, rule := range policyRule.FindAllStringSubmatch(f.policies[name], -1) {
-			glob, capabilities := rule[1], strings.Split(strings.ReplaceAll(rule[2], `"`, ""), ", ")
-			prefix, isPrefix := strings.CutSuffix(glob, "*")
-			if (path == glob || isPrefix && strings.HasPrefix(path, prefix)) && slices.Contains(capabilities, need) {
+			if covers(rule[1], path) && slices.Contains(strings.Split(strings.ReplaceAll(rule[2], `"`, ""), ", "), need) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// covers matches path as a policy path does, a trailing * standing for any rest and a + for exactly one segment.
+func covers(glob, path string) bool {
+	return regexp.MustCompile("^" + strings.NewReplacer(`/\+`, `/[^/]+`, `\*`, `.*`).Replace(regexp.QuoteMeta(glob)) + "$").MatchString(path)
 }
 
 func (f *fakes) exists(path string) bool {
@@ -249,9 +252,9 @@ func (f *fakes) exists(path string) bool {
 	return found || !storedPath(path)
 }
 
-// storedPath is a path of the GitHub login or the Harbor engine, which the fake keeps in stored.
+// storedPath is a path of the GitHub login, the Harbor engine or a secret's metadata, which the fake keeps in stored.
 func storedPath(path string) bool {
-	return slices.ContainsFunc([]string{"auth/jwt/", "harbor/", "sys/plugins/catalog/"}, func(prefix string) bool { return strings.HasPrefix(path, prefix) })
+	return slices.ContainsFunc([]string{"auth/jwt/", "harbor/", "sys/plugins/catalog/", "kv/metadata/"}, func(prefix string) bool { return strings.HasPrefix(path, prefix) })
 }
 
 // serves is whether a login or engine path is enabled, the engine also needing its running version in the catalog.
@@ -283,20 +286,19 @@ func (f *fakes) listing(path string) string {
 	return string(data)
 }
 
-// keys answers a LIST of path with the names stored directly under it, and OpenBao's 404 when it holds none.
+// keys answers a LIST of path with the names directly under it, a folder's ending in a slash, or OpenBao's 404 for none.
 func (f *fakes) keys(w http.ResponseWriter, path string) {
-	var keys []string
+	names := map[string]bool{}
 	for stored := range f.stored {
-		if name, ok := strings.CutPrefix(stored, strings.TrimSuffix(path, "/")+"/"); ok && name != "" && !strings.Contains(name, "/") {
-			keys = append(keys, name)
+		if below, ok := strings.CutPrefix(stored, strings.TrimSuffix(path, "/")+"/"); ok && below != "" {
+			names[strings.SplitAfterN(below, "/", 2)[0]] = true
 		}
 	}
-	if len(keys) == 0 {
+	if len(names) == 0 {
 		reply(w, http.StatusNotFound, `{"errors":[]}`)
 		return
 	}
-	slices.Sort(keys)
-	data, _ := json.Marshal(map[string]any{"data": map[string]any{"keys": keys}})
+	data, _ := json.Marshal(map[string]any{"data": map[string]any{"keys": slices.Sorted(maps.Keys(names))}})
 	reply(w, http.StatusOK, string(data))
 }
 
@@ -524,7 +526,7 @@ func (f *fakes) run(t *testing.T, recipient []byte) (string, error) {
 // variable of set, which the container must name, set as given.
 func (f *fakes) runContainer(t *testing.T, container any, name string, recipient []byte, set map[string]string) (string, error) {
 	t.Helper()
-	commands := map[string]string{"ssh": fakeSSH}
+	commands := map[string]string{"ssh": fakeSSH, "kubectl": namespaceList("kube-system", openbaoinit.DeployKeyNamespace)}
 	maps.Copy(commands, f.tools)
 	tools := testutil.NewTools(t, commands)
 	dir := t.TempDir()
@@ -612,9 +614,9 @@ func TestInit_CommitsTheKeysAsPGPMessagesBeforeAnyRequestCarriesTheRootTokenThen
 	}, setUp, "the init wrote every declared policy, then every declared role, with the root token at first init")
 }
 
-// setupPolicyBody grants the setup Job's token the writes of policies and roles and the read of the auth methods'
-// list, whose Kubernetes entry carries the accessor that the app policies name, then GitHub's login, the Harbor
-// engine's catalog entry and mount, and each pushing repository's login and robot roles, and nothing else.
+// setupPolicyBody grants the setup Job's token the writes of policies and roles, the read of the auth methods' list for
+// the accessor the app policies name, GitHub's login, the Harbor engine's catalog entry and mount, each pushing
+// repository's login and robot roles, the names and deletion of the apps' secrets, and nothing else.
 const setupPolicyBody = `{"policy":"path \"sys/policies/acl/*\" {\n  capabilities = [\"create\", \"update\", \"delete\"]\n}\n` +
 	`path \"auth/kubernetes/role/*\" {\n  capabilities = [\"create\", \"update\", \"delete\"]\n}\n` +
 	`path \"sys/auth\" {\n  capabilities = [\"read\"]\n}\n` +
@@ -626,7 +628,10 @@ const setupPolicyBody = `{"policy":"path \"sys/policies/acl/*\" {\n  capabilitie
 	`path \"sys/mounts\" {\n  capabilities = [\"read\"]\n}\n` +
 	`path \"sys/mounts/harbor\" {\n  capabilities = [\"create\", \"update\", \"delete\"]\n}\n` +
 	`path \"sys/mounts/harbor/tune\" {\n  capabilities = [\"update\"]\n}\n` +
-	`path \"harbor/roles/*\" {\n  capabilities = [\"create\", \"update\", \"delete\"]\n}\n"}`
+	`path \"harbor/roles/*\" {\n  capabilities = [\"create\", \"update\", \"delete\"]\n}\n` +
+	`path \"kv/metadata/apps/\" {\n  capabilities = [\"list\"]\n}\n` +
+	`path \"kv/metadata/apps/+/\" {\n  capabilities = [\"list\"]\n}\n` +
+	`path \"kv/metadata/apps/+/+\" {\n  capabilities = [\"delete\"]\n}\n"}`
 
 // setupRoleBody binds the setup Job's service account in its namespace to the setup policy.
 const setupRoleBody = `{"bound_service_account_names":["mitstack-openbao-setup"],"bound_service_account_namespaces":["mitstack-node"],` +

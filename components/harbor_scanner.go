@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/base64"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -21,7 +20,30 @@ var harborScannerDatabases = []string{"SCANNER_TRIVY_DB_REPOSITORY", "SCANNER_TR
 // layerHosts are the hosts a registry sends a layer's download to, for a registry that serves layers from elsewhere.
 var layerHosts = map[string][]string{"ghcr.io": {"pkg-containers.githubusercontent.com"}}
 
-var documentSeparatorRe = regexp.MustCompile(`(?m)^---[ \t]*\n`)
+// documentSeparator opens the line between two documents of a manifest, which only blanks may follow.
+const documentSeparator = "---"
+
+// splitDocuments is the documents of manifest, split at each whole separator line found line by line, since a regular
+// expression over the megabytes of custom resource definitions a manifest holds costs a release render most of its time.
+func splitDocuments(manifest string) []string {
+	var docs []string
+	start := 0
+	for line := 0; line < len(manifest); {
+		end := strings.IndexByte(manifest[line:], '\n')
+		if end < 0 {
+			break
+		}
+		end += line
+		if rest, ok := strings.CutPrefix(manifest[line:end], documentSeparator); ok && onlyBlanks(rest) {
+			docs = append(docs, manifest[start:line])
+			start = end + 1
+		}
+		line = end + 1
+	}
+	return append(docs, manifest[start:])
+}
+
+func onlyBlanks(s string) bool { return strings.Trim(s, " \t") == "" }
 
 // servedHarborChart is Harbor's chart as a cluster runs it, read once from the embedded render.
 var servedHarborChart = sync.OnceValues(func() (scannedChart, error) {
@@ -37,7 +59,7 @@ type scannedChart struct {
 // harborScanner is Harbor's chart with its scanner reading its settings from its environment, since the cluster
 // repository holds no Secret with data, and the hosts outside the cluster the scanner downloads its databases from.
 func harborScanner(chart string) (string, []string, error) {
-	docs := documentSeparatorRe.Split(chart, -1)
+	docs := splitDocuments(chart)
 	secret, scanner := -1, -1
 	for i, doc := range docs {
 		var head struct {

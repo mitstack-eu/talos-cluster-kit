@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -126,17 +125,45 @@ func servesManifest(served []Manifest, name string) bool {
 	return slices.ContainsFunc(served, func(m Manifest) bool { return m.Name == name })
 }
 
-// deploymentRe finds a Deployment without decoding the document, since the custom resource definitions beside it are
-// large and a cluster renders its release on every reconcile.
-var deploymentRe = regexp.MustCompile(`(?m)^kind: Deployment[ \t]*$`)
+// deploymentKind is the top-level line that makes a document a Deployment, which only blanks may follow.
+const deploymentKind = "kind: Deployment"
+
+// declaresDeployment reports whether doc holds the kind line of a Deployment, found without decoding the document, since
+// the custom resource definitions beside a Deployment are large and a cluster renders its release on every reconcile.
+func declaresDeployment(doc string) bool {
+	for from := 0; ; {
+		at := strings.Index(doc[from:], deploymentKind)
+		if at < 0 {
+			return false
+		}
+		start, end := from+at, from+at+len(deploymentKind)
+		rest, _, _ := strings.Cut(doc[end:], "\n")
+		if (start == 0 || doc[start-1] == '\n') && onlyBlanks(rest) {
+			return true
+		}
+		from = end
+	}
+}
+
+// deploymentPlaces are the places in docs of the documents that declare a Deployment.
+func deploymentPlaces(docs []string) []int {
+	var places []int
+	for i, doc := range docs {
+		if declaresDeployment(doc) {
+			places = append(places, i)
+		}
+	}
+	return places
+}
 
 // spread is manifest with each Deployment of m rewritten, every other document as it was, and a disruption budget for
 // each at the end.
 func (m spreadManifest) spread(manifest []byte) ([]byte, error) {
-	docs := documentSeparatorRe.Split(string(manifest), -1)
+	docs := splitDocuments(string(manifest))
+	places := deploymentPlaces(docs)
 	var budgets []string
 	for _, d := range m.deployments {
-		i, root, err := deploymentIn(docs, d.name)
+		i, root, err := deploymentIn(docs, places, d.name)
 		if err != nil {
 			return nil, err
 		}
@@ -156,14 +183,12 @@ func (m spreadManifest) spread(manifest []byte) ([]byte, error) {
 	return []byte(strings.Join(append(docs, budgets...), "---\n")), nil
 }
 
-// deploymentIn is the place in docs of the Deployment name, and the Deployment decoded.
-func deploymentIn(docs []string, name string) (int, *yaml.Node, error) {
-	for i, doc := range docs {
-		if !deploymentRe.MatchString(doc) {
-			continue
-		}
+// deploymentIn is the place in docs of the Deployment name, looked for at the places that declare a Deployment, and the
+// Deployment decoded.
+func deploymentIn(docs []string, places []int, name string) (int, *yaml.Node, error) {
+	for _, i := range places {
 		var root yaml.Node
-		if err := yaml.Unmarshal([]byte(doc), &root); err != nil {
+		if err := yaml.Unmarshal([]byte(docs[i]), &root); err != nil {
 			return 0, nil, fmt.Errorf("decoding the manifest for the Deployment %s: %w", name, err)
 		}
 		if named := mappingValue(mappingValue(root.Content[0], "metadata"), "name"); named != nil && named.Value == name {

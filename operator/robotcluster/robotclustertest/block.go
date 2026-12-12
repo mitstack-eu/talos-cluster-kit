@@ -139,7 +139,7 @@ func (p provider) Lose(ctx context.Context, r contract.CreatedResource) error {
 	switch r.Type {
 	case robotcluster.TypeRepository, robotcluster.ResourceSeedCommit:
 		// The contents fake serves no delete, so the seed commit is lost with its repository.
-		return p.e.Config.GitHubClient("", githubToken).DeleteRepo(ctx, Owner, App+"-cluster")
+		return p.e.Config.GitHubClient("", GitHubToken).DeleteRepo(ctx, Owner, App+"-cluster")
 	case p.e.clusterType():
 		snaps, err := c.ListSnapshots(ctx, p.e.Plane().Selector())
 		if err == nil && len(snaps) == 0 {

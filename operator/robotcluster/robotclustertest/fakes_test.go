@@ -3,6 +3,7 @@ package robotclustertest_test
 // The fakes play what a test asks of GitHub, Argo CD and the node report.
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -149,6 +150,23 @@ func TestEnv_ArgoBehindHoldsArgoCDOnWhatItLastSynced(t *testing.T) {
 
 	assert.NotNil(t, behind, "the node report while Argo CD is behind main")
 	assert.Nil(t, e.Argo.Object(cronJob), "the node report once Argo CD synced main")
+}
+
+func TestEnv_TheClusterReadsOnlyTheNewestReportsThePlatformKeepsOldestFirst(t *testing.T) {
+	e := robotclustertest.New(t, sub, cloudOnly)
+	for i := range robotclustertest.ReportsKept + 10 {
+		e.SendReport(map[string]any{"sent": i})
+	}
+
+	reports, err := e.Config.NodeReports(t.Context(), e.Desired(), sub)
+
+	require.NoError(t, err)
+	require.Len(t, reports, robotclustertest.ReportsKept, "the reports the cluster reads")
+	for i, r := range reports {
+		var body struct{ Sent int }
+		require.NoError(t, json.Unmarshal(r.Body, &body))
+		assert.Equal(t, i+10, body.Sent, "report %d the cluster reads", i)
+	}
 }
 
 func TestEnv_ReportReadsTheNodesNotReadyTheGatewaysFailingAndWhatEditReportChanges(t *testing.T) {

@@ -1152,3 +1152,123 @@ func TestValidate_AnswersAnErrorNamingTheFailedReadNeverAnEmptyPlanWhenTheNodesR
 	assert.Contains(t, observed.Error, "the platform answered 502 to the node reports", "the observe names the failed read")
 	assert.Empty(t, observed.Findings, "no plan is answered beside the failed read")
 }
+
+// reportedZones is the nodes the newest report reads in each zone.
+func reportedZones(e *robotclustertest.Env) map[string][]string {
+	zones := map[string][]string{}
+	for _, node := range e.Report()["nodes"].([]map[string]any) {
+		zones[node["zone"].(string)] = append(zones[node["zone"].(string)], node["name"].(string))
+	}
+	return zones
+}
+
+// rolloutsLanded is each rollout a commit to main wrote, in the order they landed.
+func rolloutsLanded(e *robotclustertest.Env) []string {
+	var paths []string
+	for _, commit := range e.GitHub.Landed(e.Repo()) {
+		for _, path := range commit {
+			if noderollout.IsPath(path) && !slices.Contains(paths, path) {
+				paths = append(paths, path)
+			}
+		}
+	}
+	return paths
+}
+
+// zoneUpgrade is a cluster built through the hooks whose every node reads another Talos patch release than the kit pins,
+// so an upgrade gives each zone in turn the pinned release; after runs once a zone's rollout Job ran.
+func zoneUpgrade(t *testing.T, apps map[string]robotclustertest.AppState, after func(e *robotclustertest.Env, zone string)) *robotclustertest.Env {
+	t.Helper()
+	e := subscribedOnHel1(t)
+	e.Apps, e.EarlierTalos = apps, map[string]string{}
+	for _, nodes := range reportedZones(e) {
+		for _, node := range nodes {
+			e.EarlierTalos[node] = earlierTalos
+		}
+	}
+	e.OnZoneRan = func(zone string) { after(e, zone) }
+	return e
+}
+
+// heldAfterTheFirstZone is the outcome every gate case shares, in which only the first zone moved.
+func heldAfterTheFirstZone(t *testing.T, e *robotclustertest.Env, last robotclustertest.Answer, check string) {
+	t.Helper()
+	require.NoError(t, last.Err(), "the upgrade drive's last answer")
+	assert.True(t, last.Pending, "the upgrade drive's last answer waits on the gate: %s", last.Detail)
+	require.NotNil(t, last.Observed(robotcluster.ResourceCluster), "the last answer's observe of the cluster")
+	waiting := last.Observed(robotcluster.ResourceCluster).StatusDetail
+	assert.Contains(t, waiting, "every node of zone "+first+" runs the release's machine configuration", "the cluster's detail names the zone the gate follows")
+	assert.Contains(t, waiting, "the next zone waits for the gate after it: "+check, "the cluster's detail names the check the gate fails")
+	assert.Equal(t, []string{first}, e.ZonesRun(), "the zones whose rollout Job ran")
+	assert.Equal(t, []string{noderollout.Path(e.Release(), first)}, rolloutsLanded(e), "the rollouts the upgrade wrote")
+	for zone, nodes := range reportedZones(e) {
+		for _, node := range nodes {
+			if zone == first {
+				assert.NotContains(t, e.EarlierTalos, node, "the Talos of %s in %s, which the upgrade moved first", node, zone)
+				continue
+			}
+			assert.Equal(t, earlierTalos, e.EarlierTalos[node], "the Talos of %s in %s, which the upgrade holds", node, zone)
+		}
+	}
+}
+
+func TestUpgrade_HoldsTheNextZoneNamingTheZoneAndTheCheckWhileAnAppApplicationHealthyAsTheFirstZoneStartedReadsDegradedAfterIt(t *testing.T) {
+	t.Parallel()
+	e := zoneUpgrade(t, map[string]robotclustertest.AppState{"shop": {Health: "Healthy", Sync: "Synced"}}, func(e *robotclustertest.Env, zone string) {
+		if zone == first {
+			e.Apps["shop"] = robotclustertest.AppState{Health: "Degraded", Sync: "Synced"}
+		}
+	})
+
+	_, last := e.Driven("upgrade")
+
+	heldAfterTheFirstZone(t, e, last, "the Application shop (Degraded) read Healthy as the zone started and does not now")
+}
+
+func TestUpgrade_SentAgainAfterItStoppedAtTheSecondZoneGivesTheOtherZonesTheReleaseAndRunsTheFirstZonesJobNoSecondTime(t *testing.T) {
+	t.Parallel()
+	e := zoneUpgrade(t, map[string]robotclustertest.AppState{}, func(e *robotclustertest.Env, zone string) {
+		if zone == first {
+			e.Apps["component-cilium"] = robotclustertest.AppState{Health: "Healthy", Sync: "OutOfSync"}
+		}
+	})
+	e.Earlier = map[string]string{}
+	for _, nodes := range reportedZones(e) {
+		for _, node := range nodes {
+			e.Earlier[node] = earlierRelease
+		}
+	}
+	_, stopped := e.Driven("upgrade")
+	heldAfterTheFirstZone(t, e, stopped, "the kit component Application component-cilium (Healthy, OutOfSync) does not read Healthy and Synced")
+	for _, node := range reportedZones(e)[first] {
+		require.NotContains(t, e.Earlier, node, "the machine configuration of %s, which the stopped upgrade moved", node)
+	}
+	require.NotEmpty(t, e.Earlier, "the nodes the stopped upgrade left on the earlier machine configuration")
+	e.Apps, e.OnZoneRan = nil, nil
+
+	_, settled := e.Driven("upgrade")
+
+	assert.False(t, settled.Pending, "the settle check once the upgrade is sent again: %s", settled.Detail)
+	assert.Equal(t, controlplane.Locations, e.ZonesRun(), "the zones whose rollout Job ran, the first once")
+	assert.Empty(t, e.Earlier, "the nodes the newest report reads on an earlier machine configuration")
+}
+
+func TestUpgrade_GivesEveryZoneThePinnedTalosWhileAnOpenBaoMemberReadsSealedOnAClusterThatHostsNoPlatform(t *testing.T) {
+	t.Parallel()
+	e := zoneUpgrade(t, nil, func(e *robotclustertest.Env, zone string) {
+		if zone == first {
+			e.EditReport = func(report map[string]any) {
+				var members []map[string]any
+				for i := range 3 {
+					members = append(members, map[string]any{"name": fmt.Sprintf("openbao-%d", i), "initialized": true, "sealed": i == 1})
+				}
+				report["openbao"] = map[string]any{"members": members}
+			}
+		}
+	})
+
+	e.SettledUpgrade()
+
+	assert.Equal(t, controlplane.Locations, e.ZonesRun(), "the zones whose rollout Job ran, in turn")
+	assert.Empty(t, e.EarlierTalos, "the nodes the newest report reads on another Talos release")
+}

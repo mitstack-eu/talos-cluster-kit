@@ -8,10 +8,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot"
+	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot/robottest"
+	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/reqcache"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane/cloudtest"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
+	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -47,4 +51,72 @@ func assertHeldUntil(t *testing.T, call string, err error, reset time.Time) {
 	require.ErrorAs(t, err, &w, "%s returned %v", call, err)
 	assert.True(t, w.LookAgainAt.Equal(reset), "%s looks again at %s, not at the reset %s", call, w.LookAgainAt, reset)
 	assert.Contains(t, w.Detail, reset.UTC().Format(time.RFC3339), call)
+}
+
+func TestSubscribe_ARateLimitedRobotReadAnswersProgressAndWritesNothingToRobot(t *testing.T) {
+	t.Parallel()
+	for name, before := range map[string]func(e *robotclustertest.Env){
+		"before the worker's install": func(*robotclustertest.Env) {},
+		"after the worker is written and has lost its name": func(e *robotclustertest.Env) {
+			presentThroughHooks(e.T, e)
+			e.Robot.EditServer(hel1Server, func(_ *robottest.Server, st *robottest.State) { st.Name = "" })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := onHel1Server(t)
+			before(e)
+			writes := len(e.Robot.Writes())
+			e.Robot.SetRateLimited(true)
+
+			sub, val := e.Post("subscribe"), e.Post("validate")
+
+			assert.Equal(t, http.StatusOK, sub.Status, "the subscribe: %s", sub.Detail)
+			assert.True(t, sub.Pending, "the subscribe answered settled: %s", sub.Detail)
+			assert.Contains(t, sub.Detail, "request limit", "the subscribe's detail")
+			assert.Equal(t, http.StatusOK, val.Status, "the validate: %s", val.Detail)
+			assert.False(t, val.Redrive, "the validate asked for a subscribe while Robot's limit holds")
+			for _, resource := range []string{robotcluster.ResourceDedicatedServer, robotcluster.ResourceVSwitch, robotcluster.ResourceRobotFirewall} {
+				obs := robotReading(t, e, resource)
+				assert.Equal(t, contract.Unknown, obs.State, "the %s observe", resource)
+				assert.Contains(t, obs.StatusDetail, "request limit", "the %s observe's detail", resource)
+			}
+			assert.Len(t, e.Robot.Writes(), writes, "Robot writes while its limit holds")
+		})
+	}
+}
+
+func TestSubscribe_ARateLimitedReadAfterTheStepAnswersProgressAndWritesNothingToRobot(t *testing.T) {
+	t.Parallel()
+	e := onHel1Server(t)
+	limited := robottest.New(t)
+	limited.SetRateLimited(true)
+	logins := 0
+	e.Config.RobotClient = func(string, string) *robot.Client {
+		if logins++; logins == 1 {
+			return e.Robot.Client()
+		}
+		return limited.Client()
+	}
+	e.Restart()
+
+	sub := e.Post("subscribe")
+
+	require.Equal(t, 2, logins, "the Robot logins the subscribe made: the step's, then the read of what it converged")
+	assert.Equal(t, http.StatusOK, sub.Status, "the subscribe: %s", sub.Detail)
+	assert.True(t, sub.Pending, "the subscribe answered settled: %s", sub.Detail)
+	assert.Contains(t, sub.Detail, "request limit", "the subscribe's detail")
+	assert.Empty(t, e.Robot.Writes(), "Robot writes")
+	assert.Empty(t, limited.Writes(), "Robot writes while its limit holds")
+}
+
+func TestObserve_TheClusterIsUnknownNamingRobotsRequestLimitWhileItHolds(t *testing.T) {
+	t.Parallel()
+	e := subscribedOnHel1(t)
+	e.Robot.SetRateLimited(true)
+
+	obs := e.Observe()
+
+	assert.Equal(t, contract.Unknown, obs.State, "the cluster: %s", obs.StatusDetail)
+	assert.Contains(t, obs.StatusDetail, "request limit")
+	assert.False(t, obs.Redrive, "the observe asked for a subscribe while Robot's limit holds")
 }

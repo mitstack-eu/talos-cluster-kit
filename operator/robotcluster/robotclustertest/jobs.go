@@ -27,7 +27,11 @@ func (e *Env) ReleaseJobs() {
 		})
 	}
 	for _, run := range e.takeJobs() {
-		go run()
+		e.running.Add(1)
+		go func() {
+			defer e.running.Add(-1)
+			run()
+		}()
 	}
 }
 

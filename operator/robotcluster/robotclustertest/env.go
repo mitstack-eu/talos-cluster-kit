@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -182,6 +183,8 @@ type Env struct {
 
 	hooks    *hooks
 	released bool
+	// running counts the released jobs still running, which may outlive their test.
+	running  atomic.Int32
 	mu       sync.Mutex
 	queued   []func()
 	installs []InstallCall
@@ -263,8 +266,13 @@ func New(t *testing.T, sub string, opts ...Option) *Env {
 }
 
 // forget drops all the Env holds once every other cleanup of its test has run, since Go keeps a parallel test and its
-// cleanups until the package's last test ends.
-func (e *Env) forget() { *e = Env{} }
+// cleanups until the package's last test ends. It keeps the Env while a released job still runs on it.
+func (e *Env) forget() {
+	if e.running.Load() > 0 {
+		return
+	}
+	*e = Env{}
+}
 
 func (e *Env) faked(cfg robotcluster.Config) robotcluster.Config {
 	cfg.Now = func() time.Time { return e.Now }

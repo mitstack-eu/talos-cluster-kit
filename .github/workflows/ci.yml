@@ -97,11 +97,11 @@ jobs:
         working-directory: operator/robotcluster
         run: go vet ./...
 
-      # On a slow runner the robot cluster suite runs past go test's default ten-minute timeout.
+      # On four cores the robot cluster suite's race run takes more than 25 minutes.
       - name: go test the robot cluster module
         if: ${{ !cancelled() }}
         working-directory: operator/robotcluster
-        run: go test -race -timeout 25m ./...
+        run: go test -race -timeout 45m ./...
 
       # The scratch cluster command is a module of its own, which the root's ./... never reaches.
       - name: go vet the scratch cluster command

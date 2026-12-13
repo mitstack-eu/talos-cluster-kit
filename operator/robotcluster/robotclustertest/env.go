@@ -242,6 +242,7 @@ func WithOperator(cfg robotcluster.Config) Option {
 func New(t *testing.T, sub string, opts ...Option) *Env {
 	t.Helper()
 	e := &Env{T: t, Now: Start, Sub: sub, Params: map[string]string{"appName": App}, HetznerToken: hetznerToken}
+	t.Cleanup(e.forget)
 	var err error
 	e.SealingKeyPEM, e.SealingCertPEM, err = components.NewSealedSecretsKeyPair(Start)
 	require.NoError(t, err)
@@ -260,6 +261,10 @@ func New(t *testing.T, sub string, opts ...Option) *Env {
 	e.Cluster = robotcluster.New(e.Config)
 	return e
 }
+
+// forget drops all the Env holds once every other cleanup of its test has run, since Go keeps a parallel test and its
+// cleanups until the package's last test ends.
+func (e *Env) forget() { *e = Env{} }
 
 func (e *Env) faked(cfg robotcluster.Config) robotcluster.Config {
 	cfg.Now = func() time.Time { return e.Now }
@@ -1087,6 +1092,8 @@ func (l *StepLog) Steps() []string {
 type GitHub struct {
 	t      *testing.T
 	server *httptest.Server
+	// gitTest is the handle each git fake registers its cleanup on.
+	gitTest *ownedCleanups
 
 	mu      sync.Mutex
 	repos   map[string][]string
@@ -1123,12 +1130,34 @@ func (gh *GitHub) MoveMainOnRead(repo string, files map[string]string) {
 }
 
 func newGitHub(t *testing.T, now func() time.Time) *GitHub {
-	gh := &GitHub{t: t, repos: map[string][]string{}, files: map[string]string{}, keys: map[string][]robotcluster.DeployKey{},
-		nextKey: 100, git: map[string]*landingtest.Fake{}, commits: map[string][]Commit{},
+	gitTest := &ownedCleanups{TB: t}
+	gh := &GitHub{t: t, gitTest: gitTest, repos: map[string][]string{}, files: map[string]string{},
+		keys: map[string][]robotcluster.DeployKey{}, nextKey: 100, git: map[string]*landingtest.Fake{}, commits: map[string][]Commit{},
 		now: now, planted: map[string]time.Time{}, stamped: map[string]time.Time{}}
-	gh.server = httptest.NewServer(http.HandlerFunc(gh.serve))
-	t.Cleanup(gh.server.Close)
+	server := httptest.NewServer(http.HandlerFunc(gh.serve))
+	gh.server = server
+	// The kept cleanup reaches the fake only through the server's handler and the git fakes' cleanups.
+	t.Cleanup(func() { server.Close(); server.Config.Handler = nil; gitTest.run() })
 	return gh
+}
+
+// ownedCleanups is a test handle whose cleanups its owner runs and then drops, so a fake that registers one does not
+// outlive the test that made it.
+type ownedCleanups struct {
+	testing.TB
+	mu    sync.Mutex
+	funcs []func()
+}
+
+func (o *ownedCleanups) Cleanup(f func()) { with(&o.mu, func() { o.funcs = append(o.funcs, f) }) }
+
+// run calls each cleanup, the last registered first, as the testing package does.
+func (o *ownedCleanups) run() {
+	var funcs []func()
+	with(&o.mu, func() { funcs, o.funcs = o.funcs, nil })
+	for _, f := range slices.Backward(funcs) {
+		f()
+	}
 }
 
 func (gh *GitHub) serve(w http.ResponseWriter, r *http.Request) {
@@ -1282,7 +1311,7 @@ func (gh *GitHub) Head(repo string) string {
 func (gh *GitHub) seeded(repo string) *landingtest.Fake {
 	f, ok := gh.git[repo]
 	if !ok {
-		f = landingtest.New(gh.t, repo)
+		f = landingtest.New(gh.gitTest, repo)
 		f.BeforeWrite(func(method, _ string) error {
 			if method == http.MethodPatch && gh.RefuseRefUpdates > 0 {
 				gh.RefuseRefUpdates--

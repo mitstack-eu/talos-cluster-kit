@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot/robottest"
@@ -167,6 +169,26 @@ func TestEnv_TheClusterReadsOnlyTheNewestReportsThePlatformKeepsOldestFirst(t *t
 		require.NoError(t, json.Unmarshal(r.Body, &body))
 		assert.Equal(t, i+10, body.Sent, "report %d the cluster reads", i)
 	}
+}
+
+// Go keeps a parallel test until its parent ends, with every cleanup it registered, so a fake a cleanup reaches would
+// stay in memory for the rest of the package's run.
+func TestEnv_AParallelTestThatEndedLeavesItsArgoCDAndGitHubFakesToTheCollector(t *testing.T) {
+	t.Setenv(robotcluster.EgressEnv, robotclustertest.Egress)
+	var argo weak.Pointer[testutil.Cluster]
+	var gitHub weak.Pointer[robotclustertest.GitHub]
+	t.Cleanup(func() {
+		runtime.GC()
+
+		assert.True(t, argo.Value() == nil, "the Argo CD fake of a parallel test that ended is still held")
+		assert.True(t, gitHub.Value() == nil, "the GitHub fake of a parallel test that ended is still held")
+	})
+
+	t.Run("a settled cluster", func(t *testing.T) {
+		t.Parallel()
+		e := settled(t)
+		argo, gitHub = weak.Make(e.Argo), weak.Make(e.GitHub)
+	})
 }
 
 func TestEnv_ReportReadsTheNodesNotReadyTheGatewaysFailingAndWhatEditReportChanges(t *testing.T) {

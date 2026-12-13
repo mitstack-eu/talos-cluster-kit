@@ -46,13 +46,20 @@ func nodeIn(e *robotclustertest.Env, loc string) controlplane.Server {
 }
 
 // removalCommits is each write and take-out of an etcd member's removal, in commit order.
-func removalCommits(e *robotclustertest.Env) (out []string) {
+func removalCommits(e *robotclustertest.Env) []string { return commitsOf(e, etcd.IsRemovalPath) }
+
+// commitsOf is each write and take-out of a path kept selects, in commit order.
+func commitsOf(e *robotclustertest.Env, kept func(string) bool) (out []string) {
 	for _, c := range e.GitHub.Commits(e.Repo()) {
-		for _, path := range slices.DeleteFunc(slices.Clone(c.Written), func(path string) bool { return !etcd.IsRemovalPath(path) }) {
-			out = append(out, "write "+path)
+		for _, path := range c.Written {
+			if kept(path) {
+				out = append(out, "write "+path)
+			}
 		}
-		for _, path := range slices.DeleteFunc(slices.Clone(c.TakenOut), func(path string) bool { return !etcd.IsRemovalPath(path) }) {
-			out = append(out, "delete "+path)
+		for _, path := range c.TakenOut {
+			if kept(path) {
+				out = append(out, "delete "+path)
+			}
 		}
 	}
 	return out

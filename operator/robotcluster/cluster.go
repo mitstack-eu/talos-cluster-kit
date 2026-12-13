@@ -31,10 +31,6 @@ const PlatformURL = "https://api.mitstack.dev"
 type Config struct {
 	Block    string
 	Boundary string
-	// ReadWorker reads the dedicated server's hardware the worker's image is built for, and InstallWorker writes the
-	// image from the image server that stands.
-	ReadWorker    func(ctx context.Context, install WorkerInstall) (robot.Reading, error)
-	InstallWorker func(ctx context.Context, install WorkerInstall) error
 	// DeclaredSize is the one control-plane size the manifest lists servers for, since the platform waits on each; zero takes 1 or 3.
 	DeclaredSize int
 	// DedicatedServerOptional lets a request naming no robotServerNumber run on Hetzner Cloud alone, its apps on the Cloud pool.
@@ -70,15 +66,15 @@ type Config struct {
 	ToolsImage   func() string
 	NodeReports  func(ctx context.Context, d contract.Desired, subscriptionID string) ([]observe.NodeReport, error)
 	EnrolledAt   func(ctx context.Context, d contract.Desired, subscriptionID string) (*time.Time, error)
-	StartJob     func(run func())
+	// Mailboxes are the platform mailboxes a dedicated server's helper deposits each step's output in.
+	Mailboxes    func(ctx context.Context, subID string) (robot.Mailboxes, error)
 	EmitProgress func(ctx context.Context, detail string) error
 }
 
-// Cluster keeps no state between calls but the worker installs its process runs, the renderings it has hashed and the
-// Cloud reads of each subscription's current health check.
+// Cluster keeps no state between calls but the renderings it has hashed and the Cloud reads of each subscription's
+// current health check.
 type Cluster struct {
 	cfg        Config
-	jobs       installJobs
 	renderings renderingCache
 	renders    renderCounts
 	checks     controlplane.CheckReads
@@ -89,12 +85,12 @@ var (
 	_ handler.ReplacementPlanner = (*Cluster)(nil)
 )
 
-// New panics on a Config without a block id, a boundary or a worker read and install, since no operator can run without them.
+// New panics on a Config without a block id or a boundary, since no operator can run without them.
 func New(cfg Config) *Cluster {
-	if cfg.Block == "" || cfg.Boundary == "" || cfg.ReadWorker == nil || cfg.InstallWorker == nil {
-		panic("robotcluster: a Config needs its Block, its Boundary, its ReadWorker and its InstallWorker")
+	if cfg.Block == "" || cfg.Boundary == "" {
+		panic("robotcluster: a Config needs its Block and its Boundary")
 	}
-	return &Cluster{cfg: cfg.withDefaults(), jobs: installJobs{running: map[string]*workerJob{}}, renderings: renderingCache{kept: map[renderingID]*Rendering{}}}
+	return &Cluster{cfg: cfg.withDefaults(), renderings: renderingCache{kept: map[renderingID]*Rendering{}}}
 }
 
 // CloudAPIAt is a released operator's Cloud API at endpoint, whose calls go through block-kit's client, which holds a
@@ -126,8 +122,8 @@ func (cfg Config) withDefaults() Config {
 	if cfg.EnrolledAt == nil {
 		cfg.EnrolledAt = PlatformReports{}.EnrolledAt
 	}
-	if cfg.StartJob == nil {
-		cfg.StartJob = func(run func()) { go run() }
+	if cfg.Mailboxes == nil {
+		cfg.Mailboxes = PlatformMailboxes
 	}
 	if cfg.EmitProgress == nil {
 		cfg.EmitProgress = events.EmitProgress
@@ -259,10 +255,4 @@ func RobotName(subID string) string {
 		}
 		return '-'
 	}, strings.ToLower(subID))
-}
-
-// installJobs lets an unsubscribe stop a running install and a later call tell one running from one a restart lost.
-type installJobs struct {
-	sync.Mutex
-	running map[string]*workerJob
 }

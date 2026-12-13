@@ -25,6 +25,7 @@ import (
 	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
+	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotworker"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/mitstack-eu/talos-cluster-kit/rollout"
 	"github.com/mitstack-eu/talos-cluster-kit/serve"
@@ -58,13 +59,17 @@ const (
 	// ImageServerImage is the Cloud image the image server boots, which runs the build in Docker.
 	ImageServerImage = "docker-ce"
 	// workerSubnet is the network's subnet on the vSwitch, whose first address is Hetzner's vSwitch gateway.
-	workerSubnet         = "10.0.1.0/24"
-	workerInstallTimeout = time.Hour
+	workerSubnet = "10.0.1.0/24"
 	// workerJoinWindow is how long a written worker may take to boot and join, since a dedicated server's firmware and
 	// Talos boot run for minutes after the write, so a report before then that leaves it out proves no lost write.
 	workerJoinWindow  = 15 * time.Minute
-	progressTimeout   = time.Minute
 	imageServerFailed = "worker-image-server-failed"
+	// helperReadTakes and helperWriteTakes are how long a helper's read and write take, from the helper's boot through
+	// the server's rescue boot to the deposit, so a call looks for the answer only once that has passed.
+	helperReadTakes  = 4 * time.Minute
+	helperWriteTakes = 10 * time.Minute
+	// imageServerPatience is how long a write is begun again while the image server it streams from gives no answer.
+	imageServerPatience = time.Hour
 )
 
 var workerAddress = netip.MustParsePrefix("10.0.1.2/24")
@@ -80,62 +85,10 @@ type Worker struct {
 	Rules   []robot.Rule
 }
 
-// WorkerInstall is what a read or a write of the worker is handed, From being the one address the firewall admits SSH
-// from and MAC the card the read found, which the write's own read must find again.
-type WorkerInstall struct {
-	Robot       *robot.Client
-	Cloud       robot.Cloud
-	Network     netip.Prefix
-	From        netip.Addr
-	Worker      Worker
-	ImageServer int64
-	Port        int
-	Pin         string
-	MAC         net.HardwareAddr
-}
-
 // WorkerFirewall is the worker's Robot firewall: replies, ping from the cluster's network, and the worker's own rules.
 func WorkerFirewall(network netip.Prefix, w Worker) robot.Firewall {
 	rules := append(robot.ReplyRules(), robot.Rule{Name: "icmp from network", IPVersion: "ipv4", SrcIP: network.String(), Protocol: "icmp", Action: "accept"})
 	return robot.Firewall{Status: "active", FilterIPv6: true, WhitelistHOS: true, Input: append(rules, w.Rules...)}
-}
-
-type workerJob struct {
-	cancel context.CancelFunc
-	done   chan struct{}
-}
-
-// JobRunning is whether this process runs the subscription's worker read or install.
-func (k *Cluster) JobRunning(subID string) bool {
-	k.jobs.Lock()
-	defer k.jobs.Unlock()
-	return k.jobs.running[subID] != nil
-}
-
-// readCluster reads the cluster and whether this process runs its read or install, asked on both sides of the read,
-// since one that ends during the read records its outcome only before it leaves jobs.
-func (k *Cluster) readCluster(ctx context.Context, p controlplane.Plane, subID string) (controlplane.State, bool, error) {
-	installing := k.JobRunning(subID)
-	st, err := p.Read(ctx)
-	return st, installing || k.JobRunning(subID), err
-}
-
-// StopJob cancels the subscription's read or install and waits for its clean-up, which returns the server's firewall
-// and boot.
-func (k *Cluster) StopJob(ctx context.Context, subID string) error {
-	k.jobs.Lock()
-	j := k.jobs.running[subID]
-	k.jobs.Unlock()
-	if j == nil {
-		return nil
-	}
-	j.cancel()
-	select {
-	case <-j.done:
-		return nil
-	case <-ctx.Done():
-		return fmt.Errorf("the Robot worker's install is still cleaning up, so nothing was deleted: %w", ctx.Err())
-	}
 }
 
 func workerFor(p controlplane.Plane, server int64) Worker {
@@ -153,74 +106,231 @@ func awaitingWorker(p controlplane.Plane, st controlplane.State) controlplane.Pl
 	return p
 }
 
-func (c convergence) workerInstall() WorkerInstall {
-	network, _ := c.state.Network()
-	return WorkerInstall{
-		Robot: c.req.robot, From: c.req.egress, Network: netip.MustParsePrefix(controlplane.NetworkIPRange),
-		Cloud:  imageCloud{plane: c.plane, network: network.ID},
-		Worker: workerFor(c.plane, c.req.params.robotServer),
-	}
-}
-
-// runWorkerJob records status before it starts run in the background, so a process that dies during it leaves the
-// mark, then records what run returns: its labels beside done, or failed.
-func (c convergence) runWorkerJob(ctx context.Context, network controlplane.Network, status, done, what string, run func(ctx context.Context) (map[string]string, error)) error {
-	k, req, p := c.req.k, c.req, c.plane
-	server := req.params.robotServer
-	if err := setWorkerProgress(ctx, p, network.ID, status, map[string]string{KeyWorkerServer: strconv.FormatInt(server, 10)}); err != nil {
-		return err
-	}
-	jobCtx, cancel := context.WithTimeout(controlplane.WithoutRequestReads(context.WithoutCancel(ctx)), workerInstallTimeout)
-	j := &workerJob{cancel: cancel, done: make(chan struct{})}
-	k.jobs.Lock()
-	k.jobs.running[req.subID] = j
-	k.jobs.Unlock()
-	k.cfg.StartJob(func() {
-		defer close(j.done)
-		defer cancel()
-		outcome := done
-		labels, err := run(jobCtx)
+// beginStep begins a read or a write on a helper, after deleting any helper a lost step left, and records it under
+// status, or records a helper whose clean-up failed for the next call to delete.
+func (c convergence) beginStep(network controlplane.Network, what, status string, args []string) controlplane.Step {
+	server := c.req.params.robotServer
+	return controlplane.Step{What: fmt.Sprintf("%s dedicated server %d from a helper in its rescue system", what, server), Run: func(ctx context.Context) error {
+		h, err := c.req.k.Helper(ctx, c.plane, c.req.robot)
 		if err != nil {
-			outcome, labels = WorkerFailed, nil
-			log.Print(safe.LogSafe(fmt.Sprintf("%s: subscription %s: the %s of dedicated server %d failed: %v", k.cfg.Block, req.subID, what, server, err), req.secrets...))
+			return err
 		}
-		pctx, pcancel := context.WithTimeout(context.Background(), progressTimeout)
-		defer pcancel()
-		if err := setWorkerProgress(pctx, p, network.ID, outcome, labels); err != nil {
-			log.Print(safe.LogSafe(fmt.Sprintf("%s: subscription %s: recording the worker install %s: %v", k.cfg.Block, req.subID, outcome, err), req.secrets...))
+		if err := c.req.k.helperCloud(c.plane).sweep(ctx, func(controlplane.Server) bool { return false }); err != nil {
+			return err
 		}
-		k.jobs.Lock()
-		delete(k.jobs.running, req.subID)
-		k.jobs.Unlock()
-	})
-	return nil
-}
-
-// startWorkerRead reads the dedicated server's hardware from its rescue system, and leaves it booting its disk.
-func (c convergence) startWorkerRead(ctx context.Context, network controlplane.Network) error {
-	install := c.workerInstall()
-	return c.runWorkerJob(ctx, network, WorkerReading, WorkerRead, "hardware read", func(ctx context.Context) (map[string]string, error) {
-		read, err := c.req.k.cfg.ReadWorker(ctx, install)
+		p, err := h.Begin(ctx, c.robotTarget().target(), args...)
+		if err != nil && !cleanUpFailed(err) {
+			return err
+		}
+		labels, labelErr := pendingLabels(p)
+		if labelErr != nil {
+			return errors.Join(err, labelErr, h.Abandon(ctx, c.robotTarget().target(), p))
+		}
 		if err != nil {
-			return nil, err
+			// A read begun again records no status, so the next call abandons this helper rather than waiting on it.
+			return errors.Join(err, setNetworkLabels(ctx, c.plane, network.ID, func(l map[string]string) {
+				if l[KeyWorkerInstall] == WorkerReading {
+					delete(l, KeyWorkerInstall)
+				}
+				maps.Copy(l, labels)
+			}))
 		}
-		return map[string]string{
-			KeyWorkerMAC: hex.EncodeToString(read.Hardware.MAC), KeyWorkerVLAN: strconv.Itoa(read.VLAN), KeyWorkerLocation: read.Location,
-		}, nil
-	})
+		labels[KeyWorkerServer] = strconv.FormatInt(server, 10)
+		return setWorkerProgress(ctx, c.plane, network.ID, status, labels)
+	}}
 }
 
-// startWorkerWrite writes the worker's image from the image server that stands, which the write deletes once it ends.
-func (c convergence) startWorkerWrite(ctx context.Context, network controlplane.Network, server controlplane.Server, box workerimage.Box, pin string) error {
-	install := c.workerInstall()
-	mac, err := net.ParseMAC(box.MAC)
+// taking is whether the labels record a step a helper runs, whose answer the next call takes.
+func taking(labels map[string]string) bool {
+	_, pending := pendingStep(labels)
+	progress := labels[KeyWorkerInstall]
+	return pending && (progress == WorkerReading || progress == WorkerRunning)
+}
+
+// takeStep takes the helper's answer, waiting until the time the step takes has passed while the mailbox is empty.
+func (c convergence) takeStep(network controlplane.Network, p robot.Pending) controlplane.Step {
+	server, progress := c.req.params.robotServer, workerProgress(network)
+	what := "hardware read"
+	if progress == WorkerRunning {
+		what = "write"
+	}
+	return controlplane.Step{What: fmt.Sprintf("take the answer of the helper running dedicated server %d's %s", server, what), Run: func(ctx context.Context) error {
+		h, err := c.req.k.Helper(ctx, c.plane, c.req.robot)
+		if err != nil {
+			return err
+		}
+		out, done, err := h.Finish(ctx, c.robotTarget().target(), p)
+		switch {
+		case !done && err != nil:
+			return err
+		case !done:
+			return &handler.Waiting{Detail: fmt.Sprintf("the helper running dedicated server %d's %s has not answered since %s", server, what, workerProgressAt(network)),
+				Redrive: true, LookAgainAt: c.lookAgainAt(network)}
+		}
+		var labels map[string]string
+		var status string
+		if progress == WorkerReading {
+			status, labels, err = c.readTaken(ctx, network, out, err)
+		} else {
+			status, labels, err = c.writeTaken(ctx, network, err)
+		}
+		if err := c.recordTaken(ctx, network, status, labels, err); err != nil || status != WorkerFailed {
+			return err
+		}
+		return c.failedRefusal(network, c.plane.Now().UTC().Format(time.RFC3339))
+	}}
+}
+
+// lookAgainAt is when the step's helper should have answered, a minute from now once that has passed.
+func (c convergence) lookAgainAt(network controlplane.Network) time.Time {
+	begun, err := strconv.ParseInt(network.Labels[KeyWorkerInstallAt], 10, 64)
+	takes := helperReadTakes
+	if workerProgress(network) == WorkerRunning {
+		takes = helperWriteTakes
+	}
+	now := c.plane.Now()
+	if at := time.Unix(begun, 0).Add(takes); err == nil && at.After(now) {
+		return at
+	}
+	return now.Add(time.Minute)
+}
+
+// readTaken records a read's card, VLAN and location, refuses a server that booted without UEFI, and begins a read
+// whose helper never answered again until emptyReadsAllowed reads went unanswered.
+func (c convergence) readTaken(ctx context.Context, network controlplane.Network, out string, finished error) (string, map[string]string, error) {
+	stepErr, left := splitFinish(finished)
+	var failed *robot.StepFailed
+	switch {
+	case errors.As(stepErr, &failed):
+		return WorkerFailed, nil, c.logFailure("hardware read", stepErr, left)
+	case stepErr != nil:
+		empty, _ := strconv.Atoi(network.Labels[KeyWorkerEmpty])
+		if empty+1 >= emptyReadsAllowed {
+			return WorkerFailed, nil, c.logFailure(fmt.Sprintf("hardware read, after %d reads,", empty+1), stepErr, left)
+		}
+		c.logWarning("hardware read", stepErr)
+		return WorkerReading, map[string]string{KeyWorkerEmpty: strconv.Itoa(empty + 1)}, left
+	}
+	hw, err := robot.ParseHardware(out)
+	if err == nil && !hw.EFI {
+		err = errors.New("the server booted its rescue system by legacy BIOS, and the worker's image boots by UEFI alone; switch the server to UEFI in its firmware and send an Update that names it")
+	}
 	if err != nil {
-		return err
+		return WorkerFailed, nil, c.logFailure("hardware read", err, left)
 	}
-	install.ImageServer, install.Port, install.Pin, install.MAC = server.ID, box.Port, pin, mac
-	return c.runWorkerJob(ctx, network, WorkerRunning, WorkerWritten, "install", func(ctx context.Context) (map[string]string, error) {
-		return nil, c.req.k.cfg.InstallWorker(ctx, install)
+	st, err := c.robotTarget().read(ctx)
+	if err != nil {
+		return "", nil, errors.Join(err, left)
+	}
+	if st.vswitches != 1 {
+		return "", nil, errors.Join(fmt.Errorf("%d vSwitches are named %s, so the read's VLAN is unknown", st.vswitches, RobotName(c.req.subID)), left)
+	}
+	return WorkerRead, map[string]string{
+		KeyWorkerMAC: hex.EncodeToString(hw.MAC), KeyWorkerVLAN: strconv.Itoa(st.vswitch.VLAN), KeyWorkerLocation: st.server.Location(),
+	}, left
+}
+
+// writeTaken records a write written, lost when its helper never answered, read again while the image server is young
+// and did not answer, and failed otherwise, deleting the image server once the write is written or failed.
+func (c convergence) writeTaken(ctx context.Context, network controlplane.Network, finished error) (string, map[string]string, error) {
+	stepErr, left := splitFinish(finished)
+	var failed *robot.StepFailed
+	status := WorkerWritten
+	switch {
+	case errors.As(stepErr, &failed) && failed.Status == robotworker.StatusImageServerSilent && !c.imageServerOld():
+		c.logWarning("write", stepErr)
+		return WorkerRead, nil, left
+	case errors.As(stepErr, &failed):
+		status, left = WorkerFailed, c.logFailure("write", stepErr, left)
+	case stepErr != nil:
+		c.logWarning("write", stepErr)
+		return WorkerLost, nil, left
+	}
+	for _, s := range c.state.Servers[RoleImageServer] {
+		if err := c.plane.API.DeleteServer(ctx, s.ID); err != nil {
+			return "", nil, errors.Join(fmt.Errorf("deleting image server %d: %w", s.ID, err), left)
+		}
+	}
+	return status, nil, left
+}
+
+// imageServerOld is whether the image server stood for imageServerPatience, after which its silence fails the write.
+func (c convergence) imageServerOld() bool {
+	standing, _, ok := c.imageServer()
+	return !ok || !standing.Created.After(c.plane.Now().Add(-imageServerPatience))
+}
+
+// recordTaken records the step's outcome, keeping the helper's labels while left holds a clean-up that failed.
+func (c convergence) recordTaken(ctx context.Context, network controlplane.Network, status string, labels map[string]string, left error) error {
+	if status == "" {
+		return left
+	}
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	err := setNetworkLabels(ctx, c.plane, network.ID, func(l map[string]string) {
+		if !cleanUpFailed(left) {
+			delete(l, KeyWorkerHelper)
+			delete(l, KeyWorkerMailbox)
+		}
+		if status != WorkerReading {
+			delete(l, KeyWorkerEmpty)
+		}
+		l[KeyWorkerInstall], l[KeyWorkerInstallAt] = status, strconv.FormatInt(c.plane.Now().Unix(), 10)
+		maps.Copy(l, labels)
 	})
+	if err != nil {
+		err = fmt.Errorf("recording the worker install as %s: %w", status, err)
+	}
+	return errors.Join(err, left)
+}
+
+// splitFinish parts what Finish answered into the step's own failure and a clean-up that failed after it.
+func splitFinish(err error) (step, left error) {
+	var failed *robot.CleanUpFailed
+	if !errors.As(err, &failed) {
+		return err, nil
+	}
+	var rest []error
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, e := range joined.Unwrap() {
+			if !errors.As(e, new(*robot.CleanUpFailed)) {
+				rest = append(rest, e)
+			}
+		}
+	}
+	return errors.Join(rest...), failed
+}
+
+// logFailure logs why the step failed, since the refusal on later calls points at the operator's log.
+func (c convergence) logFailure(what string, err, left error) error {
+	log.Print(safe.LogSafe(fmt.Sprintf("%s: subscription %s: the %s of dedicated server %d failed: %v", c.req.k.cfg.Block, c.req.subID, what, c.req.params.robotServer, err), c.req.secrets...))
+	return left
+}
+
+func (c convergence) logWarning(what string, err error) {
+	log.Print(safe.LogSafe(fmt.Sprintf("%s: subscription %s: the %s of dedicated server %d left no answer: %v", c.req.k.cfg.Block, c.req.subID, what, c.req.params.robotServer, err), c.req.secrets...))
+}
+
+// abandonStep deletes the helper and mailbox the labels name and returns the server's firewall and boot, recording an
+// abandoned write lost, since it may have landed.
+func (c convergence) abandonStep(network controlplane.Network, t robotTarget) controlplane.Step {
+	return controlplane.Step{What: fmt.Sprintf("delete the helper of dedicated server %d and return its firewall and boot", t.server), Run: func(ctx context.Context) error {
+		h, err := c.req.k.Helper(ctx, c.plane, t.robot)
+		if err != nil {
+			return err
+		}
+		if err := h.Abandon(ctx, t.target(), leftPending(network.Labels)); err != nil {
+			return err
+		}
+		return setNetworkLabels(ctx, c.plane, network.ID, func(l map[string]string) {
+			delete(l, KeyWorkerHelper)
+			delete(l, KeyWorkerMailbox)
+			if l[KeyWorkerInstall] == WorkerRunning {
+				l[KeyWorkerInstall], l[KeyWorkerInstallAt] = WorkerLost, strconv.FormatInt(c.plane.Now().Unix(), 10)
+			}
+		})
+	}}
 }
 
 // setWorkerProgress records status and when, with labels beside it; a read keeps the labels an earlier one recorded.
@@ -292,14 +402,18 @@ func (c convergence) workerRefusal(ctx context.Context) error {
 			server, recorded, progress, recorded, c.leaveServer(network))
 	}
 	if progress == WorkerFailed && !c.startsOver(network.Labels) {
-		return handler.Refuse("worker-install-failed",
-			"the install of dedicated server %d as the cluster's worker failed at %s, and the operator's log says why; send an Update that names the server to install it again, %s",
-			server, workerProgressAt(network), c.leaveServer(network))
+		return c.failedRefusal(network, workerProgressAt(network))
 	}
 	if progress == WorkerFailed || progress == "" {
 		return c.robotTarget().admits(ctx)
 	}
 	return nil
+}
+
+func (c convergence) failedRefusal(network controlplane.Network, at string) error {
+	return handler.Refuse("worker-install-failed",
+		"the install of dedicated server %d as the cluster's worker failed at %s, and the operator's log says why; send an Update that names the server to install it again, %s",
+		c.req.params.robotServer, at, c.leaveServer(network))
 }
 
 // leaveServer tells how a cluster gives up the server its network records.
@@ -315,13 +429,14 @@ func (c convergence) leaveServer(network controlplane.Network) string {
 func (c convergence) workerStep(ctx context.Context, network controlplane.Network) (controlplane.Step, bool, error) {
 	server := c.req.params.robotServer
 	progress := workerProgress(network)
+	if p, ok := pendingStep(network.Labels); ok && taking(network.Labels) {
+		return c.takeStep(network, p), true, nil
+	}
 	switch {
-	case c.installing || progress == WorkerFailed:
+	case progress == WorkerFailed:
 		return controlplane.Step{}, false, nil
 	case progress == "" || progress == WorkerReading:
-		return controlplane.Step{What: fmt.Sprintf("read the hardware of dedicated server %d from its rescue system", server), Run: func(ctx context.Context) error {
-			return c.startWorkerRead(ctx, network)
-		}}, true, nil
+		return c.beginStep(network, "read the hardware of", WorkerReading, robotworker.ReadArgs()), true, nil
 	case progress == WorkerRunning:
 		return c.recordLost(network, strconv.FormatInt(server, 10)), true, nil
 	case progress == WorkerLost:
@@ -335,9 +450,9 @@ func (c convergence) workerStep(ctx context.Context, network controlplane.Networ
 	}
 	box, ok := readBox(network, c.plane)
 	if !ok {
-		return controlplane.Step{What: fmt.Sprintf("read the hardware of dedicated server %d again, since the network holds no whole read", server), Run: func(ctx context.Context) error {
-			return c.startWorkerRead(ctx, network)
-		}}, true, nil
+		step := c.beginStep(network, "read the hardware of", WorkerReading, robotworker.ReadArgs())
+		step.What += ", since the network holds no whole read"
+		return step, true, nil
 	}
 	standing, pin, stands := c.imageServer()
 	unpinned := slices.IndexFunc(c.state.Servers[RoleImageServer], func(s controlplane.Server) bool {
@@ -353,9 +468,13 @@ func (c convergence) workerStep(ctx context.Context, network controlplane.Networ
 			return c.plane.API.DeleteServer(ctx, leftover.ID)
 		}}, true, nil
 	case stands:
-		return controlplane.Step{What: fmt.Sprintf("write the worker onto dedicated server %d from image server %d", server, standing.ID), Run: func(ctx context.Context) error {
-			return c.startWorkerWrite(ctx, network, standing, box, pin)
-		}}, true, nil
+		args, err := c.writeArgs(network, standing, box, pin)
+		if err != nil {
+			return controlplane.Step{}, false, err
+		}
+		step := c.beginStep(network, "write the worker onto", WorkerRunning, args)
+		step.What += fmt.Sprintf(", streaming from image server %d", standing.ID)
+		return step, true, nil
 	case progress == WorkerLost:
 		return c.readAgain(network, "the write this process ran was lost with its image server, and no node report since lists the worker"), true, nil
 	case !slices.Contains(slices.Collect(maps.Values(network.VSwitchSubnets)), workerSubnet):
@@ -368,6 +487,19 @@ func (c convergence) workerStep(ctx context.Context, network controlplane.Networ
 		return controlplane.Step{}, false, nil
 	}
 	return c.imageServerJobStep(ctx, network, box)
+}
+
+// leftHelperStep deletes a helper whose clean-up failed, through the Robot login of the server the network records
+// when the request names none.
+func (c convergence) leftHelperStep(network controlplane.Network) (controlplane.Step, bool, error) {
+	if !c.req.params.cloudOnly {
+		return c.abandonStep(network, c.robotTarget()), true, nil
+	}
+	t, err := c.req.k.recordedTarget(c.req.d, network.Labels[KeyWorkerServer])
+	if err != nil {
+		return controlplane.Step{}, false, err
+	}
+	return c.abandonStep(network, t), true, nil
 }
 
 // recordLost records lost a write no process runs, since it may have landed before its process died.
@@ -440,6 +572,19 @@ func (c convergence) imageServer() (controlplane.Server, string, bool) {
 		}
 	}
 	return controlplane.Server{}, "", false
+}
+
+// writeArgs are the write's arguments: the read's VLAN and card, and the image server's address in the network.
+func (c convergence) writeArgs(network controlplane.Network, standing controlplane.Server, box workerimage.Box, pin string) ([]string, error) {
+	address, err := netip.ParseAddr(standing.PrivateIPs[network.ID])
+	if err != nil {
+		return nil, fmt.Errorf("image server %d holds no address in network %d: %w", standing.ID, network.ID, err)
+	}
+	mac, err := net.ParseMAC(box.MAC)
+	if err != nil {
+		return nil, err
+	}
+	return robotworker.WriteArgs(robotworker.Write{VLAN: int(box.VLAN), Address: box.Address, ImageServer: address, Port: box.Port, Pin: pin, MAC: mac})
 }
 
 func (c convergence) coupleSubnet(ctx context.Context, networkID int64) error {
@@ -642,6 +787,11 @@ func (t robotTarget) read(ctx context.Context) (robotState, error) {
 
 func (t robotTarget) firewall() robot.Firewall { return WorkerFirewallFor(t.plane, t.server) }
 
+// target is the server as the helper sees it, holding the worker's firewall before and after each step.
+func (t robotTarget) target() robot.Target {
+	return robot.Target{Server: t.server, Name: t.name, VSwitch: t.name, Address: workerAddress, Firewall: t.firewall()}
+}
+
 // WorkerFirewallFor is the firewall the worker on dedicated server number server holds in the cluster of plane p.
 func WorkerFirewallFor(p controlplane.Plane, server int64) robot.Firewall {
 	return WorkerFirewall(netip.MustParsePrefix(controlplane.NetworkIPRange), workerFor(p, server))
@@ -714,29 +864,3 @@ func (t robotTarget) release(ctx context.Context) error {
 	return t.robot.Release(ctx, t.server, t.name)
 }
 
-// imageCloud is the cluster's Cloud as the install sees it: the image server a Job ordered stands already, so the
-// install only reads its address and deletes it.
-type imageCloud struct {
-	plane   controlplane.Plane
-	network int64
-}
-
-func (c imageCloud) CreateServer(context.Context, robot.ShortLivedServer) (int64, error) {
-	return 0, errors.New("the image server is ordered by a Job inside the cluster, which alone holds the keys it serves, so the install orders none")
-}
-
-func (c imageCloud) ServerAddress(ctx context.Context, id int64) (netip.Addr, error) {
-	servers, err := c.plane.API.ListServers(ctx, c.plane.RoleSelector(RoleImageServer))
-	if err != nil {
-		return netip.Addr{}, err
-	}
-	i := slices.IndexFunc(servers, func(s controlplane.Server) bool { return s.ID == id })
-	if i < 0 {
-		return netip.Addr{}, fmt.Errorf("image server %d carries this subscription's labels no more", id)
-	}
-	return netip.ParseAddr(servers[i].PrivateIPs[c.network])
-}
-
-func (c imageCloud) DeleteServer(ctx context.Context, id int64) error {
-	return c.plane.API.DeleteServer(ctx, id)
-}

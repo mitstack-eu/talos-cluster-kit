@@ -40,7 +40,11 @@ func (c convergence) projectRefusal() error {
 	if c.plane.Autoscaler == nil {
 		return nil
 	}
-	return refusal(c.plane.GuardProject(c.state.Project))
+	// The cluster's own helpers carry no subscription label, yet belong to it.
+	own := slices.DeleteFunc(slices.Clone(c.state.Project), func(s controlplane.Server) bool {
+		return s.Labels[controlplane.KeyBlock] == c.req.k.cfg.Block && s.Labels[KeyHelperOf] == c.req.subID
+	})
+	return refusal(c.plane.GuardProject(own))
 }
 
 // autoscalerTypeRefusal refuses before any change a pool type whose disk cannot hold the worker image, as Hetzner would

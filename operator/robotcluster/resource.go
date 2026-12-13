@@ -3,8 +3,6 @@ package robotcluster
 import (
 	"context"
 	"errors"
-	"net/netip"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -52,8 +50,6 @@ const (
 	OperationUpgrade = "upgrade"
 	// OperationValidate is the operation of the platform's dry run, on which the cluster's reading also names the roll.
 	OperationValidate = "validate"
-	// EgressEnv names the operator's public IPv4 address, the one address the rescue session's firewall window admits.
-	EgressEnv = "MITSTACK_EGRESS_IPV4"
 )
 
 type clusterParams struct {
@@ -196,22 +192,12 @@ func subscriptionID(d contract.Desired) (string, error) {
 	return d.SubscriptionID, nil
 }
 
-func egressAddress() (netip.Addr, error) {
-	addr, err := netip.ParseAddr(os.Getenv(EgressEnv))
-	if err != nil || !addr.Is4() {
-		return netip.Addr{}, handler.Refuse("egress-address-unset",
-			"the operator's %s holds no IPv4 address, and the dedicated server's firewall admits the rescue session from that address alone, so nothing was changed; the operator's host must set it", EgressEnv)
-	}
-	return addr, nil
-}
-
 type ensureRequest struct {
 	k            *Cluster
 	token, subID string
 	params       clusterParams
 	gh           *githubAccess
 	robot        *robot.Client
-	egress       netip.Addr
 	secrets      []string
 	d            contract.Desired
 	// job is the Update's job on that Update's own call, and empty on every other.
@@ -252,9 +238,6 @@ func (k *Cluster) readEnsureRequest(d contract.Desired) (ensureRequest, error) {
 		if req.robot, err = k.robotLogin(d); err != nil {
 			return req, err
 		}
-		if req.egress, err = egressAddress(); err != nil {
-			return req, err
-		}
 	}
 	req.gh, err = k.dialGitHub(d, req.params.appName)
 	return req, err
@@ -287,10 +270,8 @@ func (req ensureRequest) ownSecrets() map[string]string {
 type convergence struct {
 	plane controlplane.Plane
 	state controlplane.State
-	// installing is whether this process ran the subscription's install while state was read.
-	installing bool
-	req        ensureRequest
-	repo       clusterrepo.Read
+	req   ensureRequest
+	repo  clusterrepo.Read
 }
 
 // Ensure takes one step that waits on Hetzner, so each call ends well inside the platform's two-minute verb timeout, and
@@ -358,7 +339,7 @@ func (k *Cluster) ensure(ctx context.Context, d contract.Desired) (map[string]st
 }
 
 func readConvergence(ctx context.Context, plane controlplane.Plane, req ensureRequest) (convergence, error) {
-	st, installing, err := req.k.readCluster(ctx, plane, req.subID)
+	st, err := plane.Read(ctx)
 	if err != nil {
 		return convergence{}, err
 	}
@@ -369,7 +350,7 @@ func readConvergence(ctx context.Context, plane controlplane.Plane, req ensureRe
 	if err != nil {
 		return convergence{}, err
 	}
-	c := convergence{plane: awaitingWorker(plane, st), state: st, installing: installing, req: req, repo: repo}
+	c := convergence{plane: awaitingWorker(plane, st), state: st, req: req, repo: repo}
 	return c, c.refusal(ctx)
 }
 
@@ -401,6 +382,9 @@ func (c convergence) nextStep(ctx context.Context, network controlplane.Network)
 	s, ok, err := c.plane.NextStep(ctx, c.state, network)
 	if err != nil || ok {
 		return s, ok, refusal(err)
+	}
+	if leftHelper(network.Labels) {
+		return c.leftHelperStep(network)
 	}
 	if !c.workerDone(network) {
 		return c.workerStep(ctx, network)

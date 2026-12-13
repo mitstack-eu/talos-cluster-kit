@@ -25,6 +25,7 @@ import (
 
 	"github.com/hetznercloud/hcloud-go/v2/hcloud"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
+	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -57,6 +58,12 @@ func clusterSelector(in inputs) string {
 }
 
 func loopSelector(in inputs) string { return loopLabel + "=" + string(in.label) }
+
+// runSelectors find everything of the run: the kit's cluster, the run's own resources, and the kit's helpers, which
+// carry no subscription label.
+func runSelectors(in inputs) []string {
+	return []string{clusterSelector(in), loopSelector(in), robotcluster.HelperSelector(scratchBlock, in.label.subscription())}
+}
 
 func accessName(in inputs) string { return string(in.label) + "-access" }
 

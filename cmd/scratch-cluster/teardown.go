@@ -39,7 +39,7 @@ func teardown(ctx context.Context, in inputs) error {
 	if err := deleteCluster(ctx, in); err != nil {
 		return err
 	}
-	for _, selector := range []string{clusterSelector(in), loopSelector(in)} {
+	for _, selector := range runSelectors(in) {
 		if err := sweepHetzner(ctx, in, kinds, selector); err != nil {
 			return err
 		}
@@ -171,7 +171,7 @@ func sayShared(shared []packageVersion) {
 
 func readLabelled(ctx context.Context, in inputs, kinds []hetznerKind, gh gitHub) (int, error) {
 	total := 0
-	for _, selector := range []string{clusterSelector(in), loopSelector(in)} {
+	for _, selector := range runSelectors(in) {
 		for _, kind := range kinds {
 			found, err := kind.list(ctx, selector)
 			if err != nil {

@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mitstack-eu/block-kit/helpers/mailbox/mailboxtest"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"golang.org/x/crypto/acme"
 )
@@ -44,6 +45,9 @@ const (
 	// workstation's cache keeps under the same names.
 	certificateName    = "certificate.pem"
 	certificateKeyName = "key.pem"
+	// mailboxTokenName is the token the run's operator opens the helpers' mailboxes under, in the stand-in's state
+	// directory.
+	mailboxTokenName = "mailbox-token"
 )
 
 // certificateAuthority is the ACME directory the stand-in orders its certificate from, and how long one call may take.
@@ -93,6 +97,34 @@ func newStandIn(subscription string, run netip.Addr, logf func(format string, ar
 	s.mux.HandleFunc("POST /v1/gitops-notifications", taken)
 	s.mux.HandleFunc("POST "+robotcluster.OperatorEventsPath, taken)
 	return s
+}
+
+// serveMailboxes opens the platform's mailbox routes for the run's subscription under token, so a helper deposits a
+// dedicated server's step in a mailbox the run's operator takes.
+func (s *standIn) serveMailboxes(token string) {
+	boxes := mailboxtest.NewHandler(s.subscription, token)
+	s.mux.Handle("PUT /v1/mailboxes/{id}", boxes)
+	s.mux.Handle("POST /v1/subscriptions/{subscription}/mailboxes", boxes)
+	s.mux.Handle("POST /v1/subscriptions/{subscription}/mailboxes/{id}/take", boxes)
+	s.mux.Handle("DELETE /v1/subscriptions/{subscription}/mailboxes/{id}", boxes)
+}
+
+// keptMailboxToken reads the mailbox token kept in file, minting one readable by the stand-in alone on its first start,
+// so a restart serves the token the run already read.
+func keptMailboxToken(file string) (string, error) {
+	kept, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		token := mintToken()
+		return token, os.WriteFile(file, []byte(token+"\n"), 0o600)
+	}
+	if err != nil {
+		return "", err
+	}
+	token := strings.TrimSpace(string(kept))
+	if token == "" {
+		return "", fmt.Errorf("the mailbox token file %s holds no token", file)
+	}
+	return token, nil
 }
 
 type statusWriter struct {
@@ -348,6 +380,12 @@ func serveStandIn(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 	handler.restore(reports)
 	handler.keepReports = keepReports(reportsFile)
+	mailboxToken, err := keptMailboxToken(filepath.Join(state, mailboxTokenName))
+	if err != nil {
+		logf("the stand-in's mailbox token: %v", err)
+		return exitFailed
+	}
+	handler.serveMailboxes(mailboxToken)
 	server := &http.Server{
 		Addr: ":443", Handler: handler, ReadHeaderTimeout: 10 * time.Second,
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12},

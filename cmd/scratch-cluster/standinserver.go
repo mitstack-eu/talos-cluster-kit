@@ -48,9 +48,27 @@ var platformKinds = map[string]string{
 
 func standInName(in inputs) string { return string(in.label) + "-platform" }
 
-// ensureStandIn makes the stand-in's server once per label, starts this command on it as the stand-in, and returns its
+// ensureStandIn starts the stand-in and returns its https origin with the token the operator opens the helpers'
+// mailboxes under, which the stand-in keeps and the run reads into memory alone.
+func ensureStandIn(ctx context.Context, in inputs) (origin, token string, err error) {
+	if origin, err = startStandIn(ctx, in); err != nil {
+		return "", "", err
+	}
+	dir := stateDir(in.label)
+	ssh := sshOptions(filepath.Join(dir, "access_ed25519"), filepath.Join(dir, "known_hosts"))
+	remote := "root@" + strings.TrimPrefix(origin, "https://")
+	if token, err = output(ctx, "", "ssh", append(ssh, remote, "cat "+standInState+"/"+mailboxTokenName)...); err != nil {
+		return "", "", fmt.Errorf("reading the stand-in's mailbox token: %w", err)
+	}
+	if token == "" {
+		return "", "", errors.New("the stand-in keeps an empty mailbox token")
+	}
+	return origin, token, nil
+}
+
+// startStandIn makes the stand-in's server once per label, starts this command on it as the stand-in, and returns its
 // https origin once it serves under a certificate the nodes trust.
-func ensureStandIn(ctx context.Context, in inputs) (string, error) {
+func startStandIn(ctx context.Context, in inputs) (string, error) {
 	hc := hetzner(in)
 	dir := stateDir(in.label)
 	keyFile := filepath.Join(dir, "access_ed25519")

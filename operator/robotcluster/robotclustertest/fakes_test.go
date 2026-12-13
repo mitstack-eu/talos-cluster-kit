@@ -41,7 +41,7 @@ func settled(t *testing.T, opts ...robotclustertest.Option) *robotclustertest.En
 	return e
 }
 
-func TestWithOperator_InstallsTheDedicatedServerThroughTheFakesWhereTheOperatorsConfigLeavesItsInstallNil(t *testing.T) {
+func TestWithOperator_PlaysTheHelpersOfTheOperatorsOwnBlockSoItsDedicatedServerInstalls(t *testing.T) {
 	const server = 2345678
 	e := robotclustertest.New(t, sub, robotclustertest.WithOperator(robotcluster.Config{Block: "other-robot-cluster", Boundary: "other-boundary"}),
 		robotclustertest.WithParams(map[string]string{robotcluster.ParamRobotServer: fmt.Sprint(server), "controlPlaneSize": "1"}))
@@ -174,7 +174,6 @@ func TestEnv_TheClusterReadsOnlyTheNewestReportsThePlatformKeepsOldestFirst(t *t
 // Go keeps a parallel test until its parent ends, with every cleanup it registered, so a fake a cleanup reaches would
 // stay in memory for the rest of the package's run.
 func TestEnv_AParallelTestThatEndedLeavesItsArgoCDAndGitHubFakesToTheCollector(t *testing.T) {
-	t.Setenv(robotcluster.EgressEnv, robotclustertest.Egress)
 	var argo weak.Pointer[testutil.Cluster]
 	var gitHub weak.Pointer[robotclustertest.GitHub]
 	t.Cleanup(func() {
@@ -189,23 +188,6 @@ func TestEnv_AParallelTestThatEndedLeavesItsArgoCDAndGitHubFakesToTheCollector(t
 		e := settled(t)
 		argo, gitHub = weak.Make(e.Argo), weak.Make(e.GitHub)
 	})
-}
-
-// A job of a cluster a restart replaced, or one that outlived its stop's wait, still runs on the Env when its test ends.
-func TestEnv_AReleasedJobThatOutlivesItsTestKeepsTheEnvItRunsOn(t *testing.T) {
-	t.Setenv(robotcluster.EgressEnv, robotclustertest.Egress)
-	gate, ended := make(chan struct{}), make(chan struct{})
-	var e *robotclustertest.Env
-
-	t.Run("a test whose released job still runs when it ends", func(t *testing.T) {
-		e = settled(t)
-		e.Config.StartJob(func() { <-gate; close(ended) })
-		e.ReleaseJobs()
-	})
-	close(gate)
-	<-ended
-
-	assert.True(t, e.Cloud != nil, "the Cloud fake of the Env a running job still uses")
 }
 
 func nodeNames(report map[string]any) []string {

@@ -15,16 +15,13 @@ import (
 	"maps"
 	"mime"
 	"mime/multipart"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/mail"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,6 +32,8 @@ import (
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot/robottest"
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
+	"github.com/mitstack-eu/block-kit/helpers/mailbox"
+	"github.com/mitstack-eu/block-kit/helpers/mailbox/mailboxtest"
 	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
@@ -58,9 +57,7 @@ const (
 	Block = "test-robot-cluster"
 	// App is the app the request names, whose cluster repository is Owner's App-cluster.
 	App   = "shop"
-	Owner = "acme"
-	// Egress is the operator's own public address, which its environment holds as robotcluster.EgressEnv.
-	Egress       = "198.51.100.7"
+	Owner        = "acme"
 	hetznerToken = "hetzner-token-for-tests"
 	// GitHubToken is the token the request's GitHub connection carries.
 	GitHubToken = "github-token-for-tests"
@@ -88,6 +85,8 @@ type Env struct {
 	Config  robotcluster.Config
 	Cloud   *cloudtest.Fake
 	Robot   *robottest.Fake
+	// Mail is the platform's mailboxes of the subscription, which each helper deposits its step's output in.
+	Mail    *mailboxtest.Fake
 	GitHub  *GitHub
 	Argo    *testutil.Cluster
 	Now     time.Time
@@ -171,8 +170,14 @@ type Env struct {
 	WorkerCard string
 	// WorkerReadFails is why the hardware read of the dedicated server fails, which none does while empty.
 	WorkerReadFails string
-	// InstallFails, when set, fails each install of the dedicated server once it has deleted its image server.
+	// InstallFails, when set, fails each write of the dedicated server after its card matched.
 	InstallFails error
+	// ImageServerSilent has each write find no answer from its image server, before it touches a disk.
+	ImageServerSilent bool
+	// HelperSilent has each helper deposit nothing, as one that died before its step ended.
+	HelperSilent bool
+	// LegacyBIOS has each read find the rescue system booted by legacy BIOS rather than UEFI.
+	LegacyBIOS bool
 	// Hooks is the handler config of the operator Post sends hooks through, its signing keys the harness's own; while it
 	// names no manifest, Post serves the dedicated-server manifest over the cluster.
 	Hooks handler.Config
@@ -181,12 +186,10 @@ type Env struct {
 	// ArgoBehind holds Argo CD on what it last synced, as one that has not yet read main.
 	ArgoBehind bool
 
-	hooks    *hooks
-	released bool
-	// running counts the released jobs still running, which may outlive their test.
-	running  atomic.Int32
-	mu       sync.Mutex
-	queued   []func()
+	hooks *hooks
+	mu    sync.Mutex
+	// played holds each helper whose step Progress has run.
+	played   map[int64]bool
 	installs []InstallCall
 	runs     []ImageServerRun
 	reads    int
@@ -227,37 +230,25 @@ func WithParams(params map[string]string) Option {
 	return func(e *Env) { maps.Copy(e.Params, params) }
 }
 
-// WithOperator builds from an operator's own Config, its clients faked and its ReadWorker and InstallWorker kept, or the
-// harness's own where it leaves one nil; it replaces earlier options.
+// WithOperator builds from an operator's own Config, its clients faked; it replaces earlier options.
 func WithOperator(cfg robotcluster.Config) Option {
-	return func(e *Env) {
-		if cfg.ReadWorker == nil {
-			cfg.ReadWorker = e.read
-		}
-		if cfg.InstallWorker == nil {
-			cfg.InstallWorker = e.install
-		}
-		e.Config = e.faked(cfg)
-	}
+	return func(e *Env) { e.Config = e.faked(cfg) }
 }
 
 // New is subscription sub's Env, its cluster installing the dedicated server through the fakes.
 func New(t *testing.T, sub string, opts ...Option) *Env {
 	t.Helper()
-	e := &Env{T: t, Now: Start, Sub: sub, Params: map[string]string{"appName": App}, HetznerToken: hetznerToken}
+	e := &Env{T: t, Now: Start, Sub: sub, Params: map[string]string{"appName": App}, HetznerToken: hetznerToken, played: map[int64]bool{}}
 	t.Cleanup(e.forget)
 	var err error
 	e.SealingKeyPEM, e.SealingCertPEM, err = components.NewSealedSecretsKeyPair(Start)
 	require.NoError(t, err)
 	e.Cloud = cloudtest.New(func() time.Time { return e.Now })
 	e.Robot = robottest.New(t)
+	e.Mail = mailboxtest.New(t, sub)
 	e.GitHub = newGitHub(t, func() time.Time { return e.Now })
 	e.Argo = testutil.BuildCluster(t, components.HostingPolicies()[0].Bytes)
-	// t.Setenv panics in a parallel test, so a package that runs New in parallel sets the address in its TestMain.
-	if os.Getenv(robotcluster.EgressEnv) != Egress {
-		t.Setenv(robotcluster.EgressEnv, Egress)
-	}
-	e.Config = e.faked(robotcluster.Config{Block: Block, Boundary: "test-boundary", ReadWorker: e.read, InstallWorker: e.install, DeclaredSize: 3})
+	e.Config = e.faked(robotcluster.Config{Block: Block, Boundary: "test-boundary", DeclaredSize: 3})
 	for _, opt := range opts {
 		opt(e)
 	}
@@ -266,11 +257,8 @@ func New(t *testing.T, sub string, opts ...Option) *Env {
 }
 
 // forget drops all the Env holds once every other cleanup of its test has run, since Go keeps a parallel test and its
-// cleanups until the package's last test ends. It keeps the Env while a released job still runs on it.
+// cleanups until the package's last test ends.
 func (e *Env) forget() {
-	if e.running.Load() > 0 {
-		return
-	}
 	*e = Env{}
 }
 
@@ -283,7 +271,9 @@ func (e *Env) faked(cfg robotcluster.Config) robotcluster.Config {
 	}
 	cfg.NodeReports = e.nodeReports
 	cfg.EnrolledAt = e.enrolledAt
-	cfg.StartJob = func(run func()) { with(&e.mu, func() { e.queued = append(e.queued, run) }) }
+	cfg.Mailboxes = func(_ context.Context, subID string) (robot.Mailboxes, error) {
+		return mailbox.Platform{BaseURL: e.Mail.URL, Subscription: subID, Token: e.Mail.Token, HTTPClient: e.Mail.Client()}, nil
+	}
 	cfg.MintSecrets = testutil.SharedSecrets
 	cfg.EmitProgress = func(_ context.Context, detail string) error {
 		with(&e.mu, func() { e.events = append(e.events, detail) })
@@ -396,11 +386,7 @@ func (e *Env) Progress() {
 		}
 	}
 	if e.gatewayHolds() {
-		var queued []func()
-		with(&e.mu, func() { queued, e.queued = e.queued, nil })
-		for _, run := range queued {
-			run()
-		}
+		e.PlayHelpers()
 	}
 	if _, held := e.GitHub.RepoFiles(e.Repo())[robotcluster.OpenBaoInitFile]; e.Params[robotcluster.ParamHostsPlatform] == "true" && e.GitHub.Exists(e.Repo()) && !held && !e.NoOpenBaoInit {
 		e.GitHub.Plant(e.Repo(), robotcluster.OpenBaoInitFile, "-----BEGIN PGP MESSAGE-----\n\n-----END PGP MESSAGE-----\n")
@@ -430,64 +416,66 @@ func (e *Env) gatewayHolds() bool {
 	return err == nil && len(gw) == 1 && len(networks) == 1 && gw[0].PrivateIPs[networks[0].ID] == controlplane.GatewayAddress
 }
 
-// prepare adopts the dedicated server, couples it to its vSwitch and writes its firewall, as each Robot install does
-// before the rescue system boots.
-func (e *Env) prepare(ctx context.Context, in robotcluster.WorkerInstall) (robot.Server, robot.VSwitch, error) {
-	w := in.Worker
-	server, err := in.Robot.Adopt(ctx, w.Server, w.Name)
-	if err != nil {
-		return robot.Server{}, robot.VSwitch{}, err
-	}
-	vswitch, err := in.Robot.Couple(ctx, w.VSwitch, w.Server)
-	if err != nil {
-		return robot.Server{}, robot.VSwitch{}, err
-	}
-	return server, vswitch, in.Robot.WriteFirewall(ctx, w.Server, robotcluster.WorkerFirewall(in.Network, w))
-}
-
 func (e *Env) card() string { return cmp.Or(e.WorkerCard, WorkerCardDefault) }
 
-func (e *Env) read(ctx context.Context, in robotcluster.WorkerInstall) (robot.Reading, error) {
-	with(&e.mu, func() { e.reads++ })
-	server, vswitch, err := e.prepare(ctx, in)
-	if err != nil {
-		return robot.Reading{}, err
+var (
+	helperArgsRe = regexp.MustCompile(`bash -s -- ([^<\n]*) <`)
+	helperURLRe  = regexp.MustCompile(`'(https?://[^']+)'`)
+)
+
+// PlayHelpers runs the step of each helper standing that has not run, depositing what the rescue script would print in
+// its mailbox, as the helper's cloud-init does; a helper with no user data, which a test made itself, runs nothing.
+func (e *Env) PlayHelpers() {
+	e.T.Helper()
+	for _, h := range e.Helpers() {
+		if e.played[h.ID] {
+			continue
+		}
+		e.played[h.ID] = true
+		userData := e.Cloud.UserData[h.ID]
+		if e.HelperSilent || userData == "" {
+			continue
+		}
+		args := helperArgsRe.FindStringSubmatch(userData)
+		urls := helperURLRe.FindAllStringSubmatch(userData, -1)
+		require.NotNil(e.T, args, "helper %d's user data runs no rescue step", h.ID)
+		require.NotEmpty(e.T, urls, "helper %d's user data names no upload address", h.ID)
+		upload := urls[len(urls)-1][1]
+		box := upload[strings.LastIndex(upload, "/")+1:]
+		require.NoError(e.T, e.Mail.Deposit(box, []byte(e.runStep(h, strings.Fields(args[1])))), "helper %d's deposit", h.ID)
 	}
-	if e.WorkerReadFails != "" {
-		return robot.Reading{}, errors.New(e.WorkerReadFails)
-	}
-	mac, err := net.ParseMAC(e.card())
-	if err != nil {
-		return robot.Reading{}, err
-	}
-	return robot.Reading{Hardware: robot.Hardware{EFI: true, MAC: mac, Disk: "S000TESTDISK1"}, VLAN: vswitch.VLAN, Location: server.Location()}, nil
 }
 
-// install writes the worker from the image server that stands, which it deletes, and refuses a card other than the
-// one the image server's configuration names, as the Robot install does.
-func (e *Env) install(ctx context.Context, in robotcluster.WorkerInstall) error {
-	call := InstallCall{Install: in}
-	defer with(&e.mu, func() { e.installs = append(e.installs, call) })
-	server, _, err := e.prepare(ctx, in)
-	if err != nil {
-		return err
+// Helpers are the helper Cloud servers of the subscription that stand.
+func (e *Env) Helpers() []controlplane.Server {
+	return e.Cloud.Selected(e.T, robotcluster.HelperSelector(e.Config.Block, e.Sub))
+}
+
+// runStep is what the rescue script prints, after its exit status, for args run from helper h.
+func (e *Env) runStep(h controlplane.Server, args []string) string {
+	if args[0] == "read" {
+		with(&e.mu, func() { e.reads++ })
+		if e.WorkerReadFails != "" {
+			return "exit 1\nrescue: " + e.WorkerReadFails + "\n"
+		}
+		efi := "yes"
+		if e.LegacyBIOS {
+			efi = "no"
+		}
+		return "exit 0\nefi " + efi + "\nmac " + e.card() + "\ndisk nvme0n1 S000TESTDISK1 512110190592\n"
 	}
-	addr, err := in.Cloud.ServerAddress(ctx, in.ImageServer)
-	if err != nil {
-		return err
+	require.Len(e.T, args, 8, "the write's arguments")
+	with(&e.mu, func() { e.installs = append(e.installs, InstallCall{Args: args, ImageServer: args[4]}) })
+	switch {
+	case !strings.EqualFold(args[7], e.card()):
+		return fmt.Sprintf("exit 65\nrescue: the server's card reads %s now and %s when the image was built for it\n", e.card(), args[7])
+	case e.ImageServerSilent:
+		return "exit 75\nrescue: https://" + args[4] + ":" + args[5] + "/image.raw gave no answer, so no disk was touched\n"
+	case e.InstallFails != nil:
+		return "exit 1\nrescue: " + e.InstallFails.Error() + "\n"
 	}
-	call.ImageServer = addr.String()
-	if in.MAC.String() != e.card() {
-		return errors.Join(fmt.Errorf("the server's card reads %s now and %s when the image was built for it", e.card(), in.MAC), in.Cloud.DeleteServer(ctx, in.ImageServer))
-	}
-	if err := in.Cloud.DeleteServer(ctx, in.ImageServer); err != nil {
-		return err
-	}
-	if e.InstallFails != nil {
-		return e.InstallFails
-	}
-	with(&e.mu, func() { e.workerZone, e.written = server.Location(), true })
-	return nil
+	with(&e.mu, func() { e.workerZone, e.written = h.Location, true })
+	return "exit 0\nrescue: wrote the image to /dev/nvme0n1\n"
 }
 
 // Installed counts the installs of the dedicated server.
@@ -521,6 +509,11 @@ func (e *Env) WorkerJoinsIn(d time.Duration) {
 // does, so no later node report lists it.
 func (e *Env) LoseWrite() {
 	with(&e.mu, func() { e.written = false })
+}
+
+// Restart builds the cluster again from its Config, as the operator's process restarting does.
+func (e *Env) Restart() {
+	e.Cluster, e.hooks = robotcluster.New(e.Config), nil
 }
 
 // SyncArgo syncs Argo CD to the cluster repository's main and plays the Jobs it creates, as Argo CD does while the

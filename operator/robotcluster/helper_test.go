@@ -1,0 +1,238 @@
+package robotcluster_test
+
+// A helper Cloud server runs each read and write of the dedicated server, reaching only that server and its mailbox, and
+// nothing it began stands once its step ends, fails, or the cluster is unsubscribed.
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log"
+	"net/netip"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot"
+	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
+	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
+	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// untilHelper drives a subscribe until one helper stands with the network recording progress.
+func untilHelper(t *testing.T, e *robotclustertest.Env, progress string) {
+	t.Helper()
+	begun := func() bool {
+		return len(e.Helpers()) == 1 && e.Network().Labels[robotcluster.KeyWorkerInstall] == progress
+	}
+	first, last := e.DrivenUntil("subscribe", begun)
+	require.NoError(t, first.Err(), "the subscribe")
+	require.True(t, begun(), "the drive ended before a helper stood with the worker's progress %q: %s", progress, last.Detail)
+}
+
+func helperFirewalls(e *robotclustertest.Env) []*controlplane.Firewall {
+	var out []*controlplane.Firewall
+	for _, fw := range e.Cloud.Firewalls {
+		if fw.Labels[robotcluster.KeyHelperOf] != "" {
+			out = append(out, fw)
+		}
+	}
+	return out
+}
+
+// assertNothingLeft checks no helper, helper firewall, open mailbox, rescue boot or rescue key outlived the step, and
+// the server holds its worker firewall again.
+func assertNothingLeft(t *testing.T, e *robotclustertest.Env, server int64) {
+	t.Helper()
+	assert.Empty(t, e.Helpers(), "helpers standing")
+	assert.Empty(t, helperFirewalls(e), "helper firewalls standing")
+	assert.Zero(t, e.Mail.Open(), "mailboxes open")
+	assert.False(t, e.Robot.State(server).RescueActive, "the server's rescue boot")
+	for _, key := range e.Robot.Keys() {
+		assert.NotContains(t, key.Name, "rescue", "a rescue key Robot still holds")
+	}
+	assert.True(t, robotcluster.HoldsWorkerRules(e.Robot.Firewall(server), robotcluster.WorkerFirewallFor(e.Plane(), server)),
+		"the Robot firewall: %+v", e.Robot.Firewall(server))
+}
+
+func TestSubscribe_BuildsAndInstallsWithNoEgressAddressInTheOperatorsEnvironment(t *testing.T) {
+	t.Setenv("MITSTACK_EGRESS_IPV4", "")
+	require.NoError(t, os.Unsetenv("MITSTACK_EGRESS_IPV4"))
+
+	e := subscribedOnHel1(t)
+
+	assert.Equal(t, robotcluster.WorkerWritten, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress")
+	assert.Equal(t, 1, e.Installed(), "the writes of the dedicated server")
+}
+
+func TestSubscribe_TheHelperTakesNoInboundPacketAndReachesOnlyTheServersRescueSSHAndItsMailbox(t *testing.T) {
+	t.Parallel()
+	e := onHel1Server(t)
+	untilHelper(t, e, robotcluster.WorkerReading)
+
+	helper := e.Helpers()[0]
+	spec := e.Cloud.SpecFor(t, robotcluster.RoleHelper)
+	require.Len(t, spec.FirewallIDs, 1, "the helper's firewalls")
+	fw := e.Cloud.Firewalls[spec.FirewallIDs[0]]
+	mailbox := netip.MustParseAddrPort(strings.TrimPrefix(e.Mail.URL, "http://"))
+
+	assert.ElementsMatch(t, []netip.AddrPort{netip.MustParseAddrPort("203.0.113.50:22"), mailbox}, fw.Outbound, "the helper's outbound addresses")
+	assert.Zero(t, fw.RuleCount-len(fw.Outbound), "the helper firewall's inbound rules")
+	assert.Empty(t, spec.NetworkIDs, "the helper's networks, which keep it off the cluster's")
+	assert.NotContains(t, spec.Labels, controlplane.KeySubscription, "the helper's labels, which keep it outside the cluster's resources")
+	assert.Equal(t, e.Sub, spec.Labels[robotcluster.KeyHelperOf], "the subscription the helper serves")
+	var window []robot.Rule
+	for _, rule := range e.Robot.Firewall(hel1Server).Input {
+		if rule.DstPort == "22" {
+			window = append(window, rule)
+		}
+	}
+	require.Len(t, window, 1, "the Robot firewall's port 22 rules: %+v", e.Robot.Firewall(hel1Server))
+	assert.Equal(t, helper.PublicIPv4+"/32", window[0].SrcIP, "the one address the server's rescue system admits")
+}
+
+func TestSubscribe_AHelperThatFailsToStartLeavesNoHelperMailboxRescueBootOrRescueKeyAndTheWorkerFirewall(t *testing.T) {
+	t.Parallel()
+	e := onHel1Server(t, func(e *robotclustertest.Env) {
+		e.Cloud.FailCreate[robotcluster.RoleHelper] = errors.New("the location is out of capacity")
+	})
+
+	_, err := e.Settle()
+
+	require.ErrorContains(t, err, "the location is out of capacity", "the subscribe")
+	assert.Empty(t, e.Network().Labels[robotcluster.KeyWorkerHelper], "the helper the network records")
+	assertNothingLeft(t, e, hel1Server)
+	_, settled := e.Driven("subscribe")
+	require.False(t, settled.Pending, "the cluster did not settle once a helper could start: %s", settled.Detail)
+	assert.Equal(t, robotcluster.WorkerWritten, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress")
+}
+
+func TestUnsubscribe_WhileAHelperWritesDeletesTheHelperAndItsMailboxAndReturnsTheServersBoot(t *testing.T) {
+	t.Parallel()
+	e := onHel1Server(t, instantBuild)
+	untilWrite(t, e)
+
+	require.NoError(t, e.Delete())
+
+	assert.Empty(t, e.Helpers(), "helpers standing after the unsubscribe")
+	assert.Empty(t, helperFirewalls(e), "helper firewalls standing after the unsubscribe")
+	assert.Zero(t, e.Mail.Open(), "mailboxes open after the unsubscribe")
+	assert.False(t, e.Robot.State(hel1Server).RescueActive, "the server's rescue boot after the unsubscribe")
+	assert.Zero(t, e.Count(hel1Server), "Hetzner resources after the unsubscribe")
+}
+
+func TestSubscribe_DeletesAHelperOfItsSubscriptionALostCallLeftAndKeepsAnotherSubscriptionsHelper(t *testing.T) {
+	t.Parallel()
+	e := onHel1Server(t)
+	ctx := context.Background()
+	orphan := func(sub string) int64 {
+		labels := map[string]string{controlplane.KeyBlock: e.Config.Block, robotcluster.KeyHelperOf: sub, controlplane.KeyRole: string(robotcluster.RoleHelper)}
+		fw, err := e.Cloud.CreateFirewall(ctx, controlplane.FirewallSpec{Name: sub + "-helper", Labels: labels})
+		require.NoError(t, err)
+		servers, err := e.Cloud.CreateServers(ctx, controlplane.ServerSpec{Name: sub + "-helper", ServerType: "cx23", Location: "hel1",
+			Image: robotcluster.HelperImage, FirewallIDs: []int64{fw.ID}, PublicIPv4: true, Labels: labels})
+		require.NoError(t, err)
+		return servers[0].ID
+	}
+	own, other := orphan(e.Sub), orphan("sub_ffffffffffff")
+
+	obs, err := e.Settle()
+
+	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	assert.NotContains(t, e.Cloud.Servers, own, "the helper a lost call of this subscription left")
+	assert.Contains(t, e.Cloud.Servers, other, "another subscription's helper")
+	assert.Len(t, helperFirewalls(e), 1, "helper firewalls, another subscription's alone")
+}
+
+func TestSubscribe_AReadWhoseHelperNeverAnsweredBeginsAgainAndTheNextAnswerIsTaken(t *testing.T) {
+	t.Parallel()
+	e := onHel1Server(t)
+	untilHelper(t, e, robotcluster.WorkerReading)
+	first := e.Helpers()[0].ID
+	e.HelperSilent = true
+	e.PlayHelpers()
+	e.HelperSilent = false
+	e.Mail.Advance(16 * time.Minute)
+
+	again := e.Post("subscribe")
+
+	require.NoError(t, again.Err(), "the subscribe once the read's mailbox expired")
+	assert.NotContains(t, e.Cloud.Servers, first, "the silent read's helper")
+	assert.Equal(t, "1", e.Network().Labels[robotcluster.KeyWorkerEmpty], "the reads that went unanswered")
+	_, settled := e.Driven("subscribe")
+	require.False(t, settled.Pending, "the cluster did not settle after the read began again: %s", settled.Detail)
+	assert.Equal(t, 1, e.Reads(), "the reads answered")
+	assert.NotContains(t, e.Network().Labels, robotcluster.KeyWorkerEmpty, "the unanswered reads, once one was answered")
+}
+
+func TestSubscribe_ThreeReadsWhoseHelpersNeverAnsweredRecordTheInstallFailedAndLeaveNothingStanding(t *testing.T) {
+	t.Parallel()
+	e := onHel1Server(t)
+	untilHelper(t, e, robotcluster.WorkerReading)
+	e.HelperSilent = true
+
+	for i := range 3 {
+		if len(e.Helpers()) == 0 {
+			e.Post("subscribe")
+		}
+		require.Len(t, e.Helpers(), 1, "helpers standing for silent read %d", i+1)
+		e.PlayHelpers()
+		e.Mail.Advance(16 * time.Minute)
+		e.Post("subscribe")
+	}
+
+	assert.Equal(t, robotcluster.WorkerFailed, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress after three silent reads")
+	refusedAs(t, e.Ensure(), "worker-install-failed")
+	assertNothingLeft(t, e, hel1Server)
+}
+
+func TestSubscribe_AWriteWhoseImageServerGaveNoAnswerReadsAgainAndWritesFromTheSameImageServer(t *testing.T) {
+	t.Parallel()
+	e := onHel1Server(t, instantBuild)
+	untilWrite(t, e)
+	e.ImageServerSilent = true
+	e.PlayHelpers()
+	e.ImageServerSilent = false
+
+	_, settled := e.Driven("subscribe")
+
+	require.False(t, settled.Pending, "the cluster did not settle after the image server's silence: %s", settled.Detail)
+	assert.Equal(t, robotcluster.WorkerWritten, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress")
+	assert.Equal(t, 2, e.Installed(), "the writes, the silent one and the one that wrote")
+	assert.Len(t, e.ImageServerRuns(), 1, "the image server Job runs, the first image server serving the second write")
+	assertNothingLeft(t, e, hel1Server)
+}
+
+func TestSubscribe_AWriteThatFindsTheServersCardChangedIsRefusedAndDeletesTheImageServer(t *testing.T) {
+	t.Parallel()
+	e := onHel1Server(t, instantBuild)
+	untilWrite(t, e)
+	e.WorkerCard = "02:00:00:00:00:99"
+	e.PlayHelpers()
+
+	_, err := e.Settle()
+
+	refusedAs(t, err, "worker-install-failed")
+	assert.Equal(t, robotcluster.WorkerFailed, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress")
+	assert.Empty(t, e.ByRole(robotcluster.RoleImageServer), "the image server a refused write leaves")
+	assertNothingLeft(t, e, hel1Server)
+}
+
+// It sets the log's output, which no other test may write to meanwhile, so it runs alone.
+func TestSubscribe_AServerWhoseRescueSystemBootedByLegacyBIOSIsRefusedBeforeAnyImageAndTheLogSaysWhy(t *testing.T) {
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	e := onHel1Server(t, func(e *robotclustertest.Env) { e.LegacyBIOS = true })
+
+	_, err := e.Settle()
+
+	refusedAs(t, err, "worker-install-failed")
+	assert.Contains(t, logged.String(), "booted its rescue system by legacy BIOS", "the operator's log")
+	assert.Zero(t, e.Installed(), "the writes of a server the image cannot boot")
+	assert.Empty(t, e.ImageServerRuns(), "image server Job runs for a server the image cannot boot")
+	assertNothingLeft(t, e, hel1Server)
+}

@@ -242,7 +242,7 @@ func TestSubscribe_AfterARestartOnceItsEtcdMemberIsRemovedResumesTheReplacementA
 	assert.Len(t, e.EventsWith("powered off node"), 1, "the events of a power-off: %v", e.EventsSoFar())
 	assert.Len(t, removalCommits(e), 2, "the removal's commits, none after the restart: %v", removalCommits(e))
 	assert.Equal(t, creates+1, len(e.Cloud.ServerSpecs), "servers created up to the replacement's end, its successor alone")
-	assert.Equal(t, installs, e.Installed()+e.QueuedJobs(), "worker installs started or queued while the replacement ran")
+	assert.Equal(t, installs, e.Installed()+len(e.Helpers()), "worker installs run or begun on a helper while the replacement ran")
 	assert.Equal(t, robotWrites, len(e.Robot.Writes()), "Robot writes made while the replacement ran")
 }
 

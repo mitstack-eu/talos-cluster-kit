@@ -14,10 +14,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// InstallCall is one install of the dedicated server: what the cluster handed it, and the address of the image server
-// it wrote from, empty when it found none.
+// InstallCall is one write of the dedicated server: the arguments its helper ran the rescue script with, and the address
+// of the image server it wrote from.
 type InstallCall struct {
-	Install     robotcluster.WorkerInstall
+	Args        []string
 	ImageServer string
 }
 
@@ -108,12 +108,17 @@ func (e *Env) Changes() int {
 	return e.Cloud.Writes() + len(e.Robot.Writes()) + e.GitHub.Writes()
 }
 
-// Converge subscribes until a subscribe changes nothing or fails, and fails the test after 50 that each change something.
+// Converge subscribes until a subscribe changes nothing or fails, and fails the test after 50 that each change something;
+// a subscribe that changed nothing and waits on a helper's answer ends it with no error.
 func (e *Env) Converge() error {
 	e.T.Helper()
 	for range 50 {
 		before := e.Changes()
-		if err := e.Ensure(); err != nil || e.Changes() == before {
+		err := e.Ensure()
+		if e.Changes() == before && Waiting(err) {
+			return nil
+		}
+		if err != nil || e.Changes() == before {
 			return err
 		}
 	}

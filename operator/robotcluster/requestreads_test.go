@@ -148,53 +148,6 @@ func TestPool_ListsTheServerTypesOnceASubscribeWithOneWaitingPodAndWithThree(t *
 	assert.Equal(t, map[int]int{1: 1, 3: 3}, created, "the members each subscribe created, by the pods waiting")
 }
 
-func TestStartWorkerInstall_ReadsThePlaneAfterItsRequestEnded(t *testing.T) {
-	t.Parallel()
-	var probed, afresh bool
-	var probeErr error
-	e := onDedicatedServer(t, func(env *robotclustertest.Env) {
-		install := env.Config.InstallWorker
-		env.Config.InstallWorker = func(ctx context.Context, in robotcluster.WorkerInstall) error {
-			probed = true
-			afresh, probeErr = readsAfresh(ctx, env)
-			return install(ctx, in)
-		}
-	})
-
-	obs, err := e.Settle()
-
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
-	require.True(t, probed, "the dedicated server's install ran")
-	require.NoError(t, probeErr, "the install's reads")
-	assert.True(t, afresh, "the install's second read shows the label the Cloud took after its first")
-}
-
-// readsAfresh reads the plane twice in ctx through a request's reads, labelling the network on the Cloud in between.
-func readsAfresh(ctx context.Context, e *robotclustertest.Env) (bool, error) {
-	reads := controlplane.NewRequestReads()
-	p := e.Plane()
-	p.API = controlplane.ReadOncePerRequest(e.Cloud, func(context.Context) *controlplane.RequestReads { return reads })
-	first, err := p.Read(ctx)
-	if err != nil {
-		return false, err
-	}
-	network, ok := first.Network()
-	if !ok {
-		return false, errors.New("the install's first read holds no cluster network")
-	}
-	labels := maps.Clone(network.Labels)
-	labels["probe"] = "taken"
-	if err := e.Cloud.SetNetworkLabels(context.Background(), network.ID, labels); err != nil {
-		return false, err
-	}
-	second, err := p.Read(ctx)
-	if err != nil {
-		return false, err
-	}
-	relabelled, _ := second.Network()
-	return relabelled.Labels["probe"] == "taken", e.Cloud.SetNetworkLabels(context.Background(), network.ID, network.Labels)
-}
-
 // twentyWaiting is twenty runner pods that each began waiting at since.
 func twentyWaiting(since time.Time) []map[string]any {
 	pods := make([]map[string]any, 0, 20)

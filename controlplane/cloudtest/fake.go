@@ -781,7 +781,7 @@ func (f *Fake) CreateFirewall(_ context.Context, spec controlplane.FirewallSpec)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.write(true)
-	fw := &controlplane.Firewall{ID: f.id(), Name: spec.Name, Labels: maps.Clone(spec.Labels)}
+	fw := &controlplane.Firewall{ID: f.id(), Name: spec.Name, Labels: maps.Clone(spec.Labels), RuleCount: len(spec.Outbound), Outbound: slices.Clone(spec.Outbound)}
 	f.Firewalls[fw.ID] = fw
 	return *fw, nil
 }

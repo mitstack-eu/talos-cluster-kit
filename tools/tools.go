@@ -44,7 +44,7 @@ const ScriptDir = "/usr/local/lib/mitstack"
 func ManifestPath(path string) string { return ScriptDir + "/" + path }
 
 // Image is the tools image this release published and signed, which the release job writes into the commit it tags.
-const Image = "ghcr.io/mitstack-eu/talos-cluster-kit-tools:v0.88.0@sha256:1fe1a6b7fc4d6a666557390c0571ac6491179f1639756fb52a25464e176d5dbf"
+const Image = "ghcr.io/mitstack-eu/talos-cluster-kit-tools:v0.237.0@sha256:4d72bbffb41f0869989980e6c576b8d01df3614194cf5529b35d904093981948"
 
 // installerPins names, for each platform Talos reports for a node, the tools.env line pinning its Image Factory
 // installer, which writes Talos to the node's disk on an upgrade.

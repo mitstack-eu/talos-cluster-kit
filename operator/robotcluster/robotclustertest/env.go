@@ -74,6 +74,9 @@ const (
 // WorkerCardDefault is the card the dedicated server's rescue system reads unless a test sets Env.WorkerCard.
 const WorkerCardDefault = "02:00:5e:10:00:01"
 
+// ReportsKept is how many of a cluster's newest node reports the platform keeps and answers.
+const ReportsKept = 50
+
 // Start is the fake clock's time when a test begins.
 var Start = time.Date(2026, 11, 18, 9, 0, 0, 0, time.UTC)
 
@@ -952,8 +955,9 @@ func (e *Env) nodeReports(context.Context, contract.Desired, string) ([]observe.
 	if err != nil {
 		return nil, err
 	}
-	out := make([]observe.NodeReport, 0, len(e.Reports))
-	for _, r := range e.Reports {
+	kept := e.Reports[max(0, len(e.Reports)-ReportsKept):]
+	out := make([]observe.NodeReport, 0, len(kept))
+	for _, r := range kept {
 		var body map[string]json.RawMessage
 		if err := json.Unmarshal(r.Body, &body); err != nil {
 			return nil, err

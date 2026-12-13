@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,6 +45,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/pools"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/mitstack-eu/talos-cluster-kit/serve"
+	"github.com/mitstack-eu/talos-cluster-kit/talossecrets"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 	"github.com/mitstack-eu/talos-cluster-kit/tools"
 	"github.com/mitstack-eu/talos-cluster-kit/workerimage"
@@ -60,7 +62,8 @@ const (
 	// Egress is the operator's own public address, which its environment holds as robotcluster.EgressEnv.
 	Egress       = "198.51.100.7"
 	hetznerToken = "hetzner-token-for-tests"
-	githubToken  = "github-token-for-tests"
+	// GitHubToken is the token the request's GitHub connection carries.
+	GitHubToken = "github-token-for-tests"
 	// rounds bounds the subscribes a cluster gets to read present, each a minute after the last.
 	rounds = 240
 	// TalosSecretsFile is the file the Talos secrets CronJobs of a cluster that hosts the platform commit, and
@@ -71,6 +74,9 @@ const (
 
 // WorkerCardDefault is the card the dedicated server's rescue system reads unless a test sets Env.WorkerCard.
 const WorkerCardDefault = "02:00:5e:10:00:01"
+
+// ReportsKept is how many of a cluster's newest node reports the platform keeps and answers.
+const ReportsKept = 50
 
 // Start is the fake clock's time when a test begins.
 var Start = time.Date(2026, 11, 18, 9, 0, 0, 0, time.UTC)
@@ -116,6 +122,14 @@ type Env struct {
 	Boots string
 	// EtcdDown names the node whose etcd member each later report reads unhealthy.
 	EtcdDown string
+	// TrackMembers keeps each control-plane node's etcd member and Node object from when its server runs until an etcd
+	// removal Job Argo CD holds removes them, as a running cluster does, in place of reading them off the servers.
+	TrackMembers bool
+	// NotReady names each node each later report reads not Ready.
+	NotReady []string
+	// HeldDrains names each Cloud worker, by its pool key, whose drain a disruption budget holds: an attempt fails each
+	// time its timeout passes, and the Job fails once its last attempt has.
+	HeldDrains []string
 	// NoJobHealth leaves out of each report the health Argo CD keeps of what an Application applied.
 	NoJobHealth bool
 	// RolloutRefuses is the message the rollout Job's failed pod leaves as the Job refuses the release and changes no
@@ -126,6 +140,8 @@ type Env struct {
 	RolloutPastDeadline bool
 	// WorkerImageRefuses is the message the worker image Job's failed pod leaves as it orders no builder.
 	WorkerImageRefuses string
+	// NoOpenBaoInit keeps OpenBao's init Job of a cluster that hosts the platform from committing its file.
+	NoOpenBaoInit bool
 	// NoTalosSecrets keeps the Talos secrets CronJobs of a cluster that hosts the platform from committing their file.
 	NoTalosSecrets bool
 	// Sealed names the OpenBao member, of openbao-0 to openbao-2, each later report of a cluster that hosts the platform
@@ -133,6 +149,14 @@ type Env struct {
 	Sealed string
 	// AppHealth is the health each read of Argo CD gives the named Application in place of the Healthy the fake keeps.
 	AppHealth map[string]string
+	// Apps is the health and sync each read of Argo CD gives the named Application, listing one Argo CD does not apply.
+	Apps map[string]AppState
+	// OnZoneRan runs once the rollout Job of zone has run, for a test to change what later reports read.
+	OnZoneRan func(zone string)
+	// Failing is each gateway address the reports read not serving.
+	Failing []string
+	// EditReport changes each report body before ReportNodes sends it.
+	EditReport func(report map[string]any)
 	// AppRevision is the revision each read of Argo CD gives the named Application in place of main's head.
 	AppRevision map[string]string
 	Created     []contract.CreatedResource
@@ -147,10 +171,24 @@ type Env struct {
 	WorkerCard string
 	// WorkerReadFails is why the hardware read of the dedicated server fails, which none does while empty.
 	WorkerReadFails string
+	// InstallFails, when set, fails each install of the dedicated server once it has deleted its image server.
+	InstallFails error
+	// Hooks is the handler config of the operator Post sends hooks through, its signing keys the harness's own; while it
+	// names no manifest, Post serves the dedicated-server manifest over the cluster.
+	Hooks handler.Config
+	// Replace is what an upgrade Post sends names to replace, as the platform's replacement sends it.
+	Replace []string
+	// ArgoBehind holds Argo CD on what it last synced, as one that has not yet read main.
+	ArgoBehind bool
 
+	hooks    *hooks
+	released bool
+	// running counts the released jobs still running, which may outlive their test.
+	running  atomic.Int32
 	mu       sync.Mutex
 	queued   []func()
-	installs int
+	installs []InstallCall
+	runs     []ImageServerRun
 	reads    int
 	written  bool
 	// joinsAt is when the written worker's node first joins, the zero time joining as it is written.
@@ -162,10 +200,18 @@ type Env struct {
 	// as Argo CD creates it.
 	booted   map[int64]bool
 	jobsHeld map[string]bool
+	zonesRun []string
 	// workerImageJobs holds each worker image Job Argo CD holds, true once it has run.
 	workerImageJobs map[string]bool
-	// nodesRemoved holds each node whose Node object a Cloud worker's removal Job deleted, which no report lists again.
-	nodesRemoved map[string]bool
+	// nodesRemoved holds each Cloud worker server whose Node object a removal Job deleted, which no report lists again,
+	// and removedRunning whether one ran then, which a kubelet undoes.
+	nodesRemoved   map[int64]bool
+	removedRunning bool
+	members        members
+	drains         map[string]heldDrain
+	// fewestServing is the fewest etcd members any report read healthy, once servingRead.
+	fewestServing int
+	servingRead   bool
 	// workerZone is the location of the dedicated server the install adopted.
 	workerZone string
 	// rootAddress is the address the cluster's own Applications read the cluster repository at, empty until the harness
@@ -181,16 +227,25 @@ func WithParams(params map[string]string) Option {
 	return func(e *Env) { maps.Copy(e.Params, params) }
 }
 
-// WithOperator builds from an operator's own Config, its clients faked and its ReadWorker and InstallWorker kept; it
-// replaces earlier options.
+// WithOperator builds from an operator's own Config, its clients faked and its ReadWorker and InstallWorker kept, or the
+// harness's own where it leaves one nil; it replaces earlier options.
 func WithOperator(cfg robotcluster.Config) Option {
-	return func(e *Env) { e.Config = e.faked(cfg) }
+	return func(e *Env) {
+		if cfg.ReadWorker == nil {
+			cfg.ReadWorker = e.read
+		}
+		if cfg.InstallWorker == nil {
+			cfg.InstallWorker = e.install
+		}
+		e.Config = e.faked(cfg)
+	}
 }
 
 // New is subscription sub's Env, its cluster installing the dedicated server through the fakes.
 func New(t *testing.T, sub string, opts ...Option) *Env {
 	t.Helper()
 	e := &Env{T: t, Now: Start, Sub: sub, Params: map[string]string{"appName": App}, HetznerToken: hetznerToken}
+	t.Cleanup(e.forget)
 	var err error
 	e.SealingKeyPEM, e.SealingCertPEM, err = components.NewSealedSecretsKeyPair(Start)
 	require.NoError(t, err)
@@ -208,6 +263,15 @@ func New(t *testing.T, sub string, opts ...Option) *Env {
 	}
 	e.Cluster = robotcluster.New(e.Config)
 	return e
+}
+
+// forget drops all the Env holds once every other cleanup of its test has run, since Go keeps a parallel test and its
+// cleanups until the package's last test ends. It keeps the Env while a released job still runs on it.
+func (e *Env) forget() {
+	if e.running.Load() > 0 {
+		return
+	}
+	*e = Env{}
 }
 
 func (e *Env) faked(cfg robotcluster.Config) robotcluster.Config {
@@ -240,7 +304,7 @@ func (e *Env) Desired() contract.Desired {
 	if e.NoRobotLogin {
 		hetzner = map[string]string{"api_token": e.HetznerToken}
 	}
-	secrets := map[string]map[string]string{"hetzner": hetzner, "github": {"token": githubToken, "owner": Owner}}
+	secrets := map[string]map[string]string{"hetzner": hetzner, "github": {"token": GitHubToken, "owner": Owner}}
 	for reference, bound := range e.BoundSecrets {
 		secrets[reference] = maps.Clone(bound)
 	}
@@ -338,16 +402,26 @@ func (e *Env) Progress() {
 			run()
 		}
 	}
-	if _, held := e.GitHub.RepoFiles(e.Repo())[robotcluster.OpenBaoInitFile]; e.Params[robotcluster.ParamHostsPlatform] == "true" && e.GitHub.Exists(e.Repo()) && !held {
+	if _, held := e.GitHub.RepoFiles(e.Repo())[robotcluster.OpenBaoInitFile]; e.Params[robotcluster.ParamHostsPlatform] == "true" && e.GitHub.Exists(e.Repo()) && !held && !e.NoOpenBaoInit {
 		e.GitHub.Plant(e.Repo(), robotcluster.OpenBaoInitFile, "-----BEGIN PGP MESSAGE-----\n\n-----END PGP MESSAGE-----\n")
 	}
-	if _, held := e.GitHub.RepoFiles(e.Repo())[TalosSecretsFile]; e.Params[robotcluster.ParamHostsPlatform] == "true" && e.GitHub.Exists(e.Repo()) && !held && !e.NoTalosSecrets {
+	e.syncArgo()
+	if _, held := e.GitHub.RepoFiles(e.Repo())[TalosSecretsFile]; e.holdsTalosSecretsCronJobs() && !held && !e.NoTalosSecrets {
 		e.GitHub.Plant(e.Repo(), TalosSecretsFile, TalosSecretsMessage)
 	}
-	e.syncArgo()
 	if !e.Unenrolled && len(e.ByRole(controlplane.RoleNode)) == len(e.Plane().NodeLocations()) {
 		e.ReportNodes()
 	}
+}
+
+// holdsTalosSecretsCronJobs is whether Argo CD holds both Talos secrets CronJobs, which commit the Talos secrets file.
+func (e *Env) holdsTalosSecretsCronJobs() bool {
+	for _, name := range []string{talossecrets.SealName, talossecrets.PushName} {
+		if e.Argo.Object(testutil.ObjectRef{Group: "batch", Kind: "CronJob", Namespace: components.DeployKeyNamespace, Name: name}) == nil {
+			return false
+		}
+	}
+	return e.GitHub.Exists(e.Repo())
 }
 
 func (e *Env) gatewayHolds() bool {
@@ -392,19 +466,25 @@ func (e *Env) read(ctx context.Context, in robotcluster.WorkerInstall) (robot.Re
 // install writes the worker from the image server that stands, which it deletes, and refuses a card other than the
 // one the image server's configuration names, as the Robot install does.
 func (e *Env) install(ctx context.Context, in robotcluster.WorkerInstall) error {
-	with(&e.mu, func() { e.installs++ })
+	call := InstallCall{Install: in}
+	defer with(&e.mu, func() { e.installs = append(e.installs, call) })
 	server, _, err := e.prepare(ctx, in)
 	if err != nil {
 		return err
 	}
-	if _, err := in.Cloud.ServerAddress(ctx, in.ImageServer); err != nil {
+	addr, err := in.Cloud.ServerAddress(ctx, in.ImageServer)
+	if err != nil {
 		return err
 	}
+	call.ImageServer = addr.String()
 	if in.MAC.String() != e.card() {
 		return errors.Join(fmt.Errorf("the server's card reads %s now and %s when the image was built for it", e.card(), in.MAC), in.Cloud.DeleteServer(ctx, in.ImageServer))
 	}
 	if err := in.Cloud.DeleteServer(ctx, in.ImageServer); err != nil {
 		return err
+	}
+	if e.InstallFails != nil {
+		return e.InstallFails
 	}
 	with(&e.mu, func() { e.workerZone, e.written = server.Location(), true })
 	return nil
@@ -414,7 +494,7 @@ func (e *Env) install(ctx context.Context, in robotcluster.WorkerInstall) error 
 func (e *Env) Installed() int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.installs
+	return len(e.installs)
 }
 
 // Reads counts the hardware reads of the dedicated server.
@@ -443,9 +523,16 @@ func (e *Env) LoseWrite() {
 	with(&e.mu, func() { e.written = false })
 }
 
+// SyncArgo syncs Argo CD to the cluster repository's main and plays the Jobs it creates, as Argo CD does while the
+// platform waits.
+func (e *Env) SyncArgo() { e.syncArgo() }
+
 func (e *Env) syncArgo() {
 	if e.rootAddress == "" {
 		e.rootArgo()
+	}
+	if e.ArgoBehind {
+		return
 	}
 	files := map[string][]byte{}
 	for _, name := range e.Argo.Files() {
@@ -458,6 +545,7 @@ func (e *Env) syncArgo() {
 	e.Argo.Sync()
 	e.boot()
 	held := map[string]bool{}
+	var ran []string
 	for zone, nodes := range e.zones() {
 		name := noderollout.JobName(e.Release(), zone)
 		if e.Argo.Object(testutil.ObjectRef{Group: "batch", Kind: "Job", Namespace: nodeconfig.TalosAPINamespace, Name: name}) == nil {
@@ -472,9 +560,20 @@ func (e *Env) syncArgo() {
 			delete(e.EarlierTalos, node)
 			delete(e.Kubelets, node)
 		}
+		ran = append(ran, zone)
 	}
 	e.jobsHeld = held
+	for _, zone := range controlplane.Locations {
+		if slices.Contains(ran, zone) {
+			with(&e.mu, func() { e.zonesRun = append(e.zonesRun, zone) })
+			if e.OnZoneRan != nil {
+				e.OnZoneRan(zone)
+			}
+		}
+	}
 	e.runWorkerImageJobs(files)
+	e.playMembers(files)
+	e.holdDrains(files)
 	for path, content := range files {
 		if !pools.IsRemovalPath(path) || !strings.Contains(path, "remove-node") {
 			continue
@@ -484,13 +583,24 @@ func (e *Env) syncArgo() {
 			for _, rule := range rules {
 				names, _ := rule.(map[string]any)["resourceNames"].([]any)
 				for _, name := range names {
-					if e.nodesRemoved == nil {
-						e.nodesRemoved = map[string]bool{}
-					}
-					e.nodesRemoved[name.(string)] = true
+					e.removeNodeObject(name.(string))
 				}
 			}
 		}
+	}
+}
+
+// removeNodeObject deletes the Node object of each Cloud worker server called name that stands now.
+func (e *Env) removeNodeObject(name string) {
+	for _, s := range e.ByRole(pools.RoleCloudWorker) {
+		if s.Name != name || e.nodesRemoved[s.ID] {
+			continue
+		}
+		if e.nodesRemoved == nil {
+			e.nodesRemoved = map[int64]bool{}
+		}
+		e.nodesRemoved[s.ID] = true
+		e.removedRunning = e.removedRunning || s.Status == controlplane.ServerRunning
 	}
 }
 
@@ -516,6 +626,7 @@ func (e *Env) runWorkerImageJobs(files map[string][]byte) {
 		pod := testutil.Field(e.T, testutil.Kind(docs, "Job")[0], "spec", "template", "spec").(map[string]any)
 		render, create := containerEnv(pod, "initContainers"), containerEnv(pod, "containers")
 		if dedicated {
+			e.recordImageServerRun(render)
 			userData, pin, err := workerimage.RenderDedicated(e.controlPlaneConfiguration(), render["RELEASE"], render["PROFILE"], render["BOX"], e.Now)
 			require.NoError(e.T, err, "the image server Job's render")
 			_, err = workerimage.CreateImageServer(context.Background(), e.Cloud, create["ORDER"], userData, pin)
@@ -716,17 +827,27 @@ func (e *Env) ReportNodes() {
 func (e *Env) Report() map[string]any {
 	e.T.Helper()
 	e.boot()
+	e.playMembers(nil)
 	var nodes, members []map[string]any
 	add := func(name, zone string, ready bool) {
-		nodes = append(nodes, map[string]any{"name": name, "ready": ready, "machineConfig": e.machineConfigOf(name), "zone": zone,
+		nodes = append(nodes, map[string]any{"name": name, "ready": ready && !slices.Contains(e.NotReady, name), "machineConfig": e.machineConfigOf(name), "zone": zone,
 			"talosVersion": cmp.Or(e.EarlierTalos[name], tools.Pin("TALOS_VERSION")), "kubeletVersion": cmp.Or(e.Kubelets[name], tools.Pin("KUBERNETES_VERSION"))})
 	}
+	if e.TrackMembers {
+		members = e.trackedNodes(add)
+	}
 	for _, s := range e.ByRole(controlplane.RoleNode) {
-		add(s.Name, s.Location, s.Status == controlplane.ServerRunning)
-		members = append(members, map[string]any{"hostname": s.Name, "healthy": s.Status == controlplane.ServerRunning && s.Name != e.EtcdDown})
+		if !e.TrackMembers {
+			add(s.Name, s.Location, s.Status == controlplane.ServerRunning)
+			members = append(members, map[string]any{"hostname": s.Name, "healthy": s.Status == controlplane.ServerRunning && s.Name != e.EtcdDown})
+		}
+	}
+	serving := len(slices.DeleteFunc(slices.Clone(members), func(m map[string]any) bool { return m["healthy"] != true }))
+	if !e.servingRead || serving < e.fewestServing {
+		e.fewestServing, e.servingRead = serving, true
 	}
 	for _, s := range e.ByRole(controlplane.RoleCloudWorker) {
-		if !e.nodesRemoved[s.Name] {
+		if !e.nodesRemoved[s.ID] {
 			add(s.Name, s.Location, s.Status == controlplane.ServerRunning)
 		}
 	}
@@ -740,7 +861,7 @@ func (e *Env) Report() map[string]any {
 		up := slices.ContainsFunc(controlplane.ServersIn(e.ByRole(controlplane.RoleGateway), loc), func(gw controlplane.Server) bool {
 			return gw.Status == controlplane.ServerRunning && gw.PrivateIPs[network.ID] == addr
 		})
-		gateways = append(gateways, map[string]any{"address": addr, "passed": up, "reason": "no answer within 5s"})
+		gateways = append(gateways, map[string]any{"address": addr, "passed": up && !slices.Contains(e.Failing, addr), "reason": "no answer within 5s"})
 	}
 	openBao := []map[string]any{}
 	if e.Params[robotcluster.ParamHostsPlatform] == "true" {
@@ -778,8 +899,16 @@ func (e *Env) Report() map[string]any {
 			})
 		}
 	}
+	if nodes := e.ByRole(controlplane.RoleNode); len(e.drains) > 0 && len(nodes) > 0 {
+		if failed := e.failedDrainPods(nodes[0].Name); len(failed) > 0 {
+			pods = append(slices.Clone(pods), failed...)
+		}
+	}
 	if pods != nil {
 		report["pods"] = pods
+	}
+	if e.EditReport != nil {
+		e.EditReport(report)
 	}
 	return report
 }
@@ -839,8 +968,9 @@ func (e *Env) nodeReports(context.Context, contract.Desired, string) ([]observe.
 	if err != nil {
 		return nil, err
 	}
-	out := make([]observe.NodeReport, 0, len(e.Reports))
-	for _, r := range e.Reports {
+	kept := e.Reports[max(0, len(e.Reports)-ReportsKept):]
+	out := make([]observe.NodeReport, 0, len(kept))
+	for _, r := range kept {
 		var body map[string]json.RawMessage
 		if err := json.Unmarshal(r.Body, &body); err != nil {
 			return nil, err
@@ -872,6 +1002,9 @@ func (e *Env) argoCD() (json.RawMessage, error) {
 			app["health"] = health
 		}
 		app["revision"] = cmp.Or(e.AppRevision[fmt.Sprint(app["name"])], head)
+		if s, ok := e.Apps[fmt.Sprint(app["name"])]; ok {
+			app["health"], app["sync"] = s.Health, s.Sync
+		}
 		resources, _ := app["resources"].([]any)
 		for _, r := range resources {
 			object, _ := r.(map[string]any)
@@ -891,9 +1024,20 @@ func (e *Env) argoCD() (json.RawMessage, error) {
 				object["health"] = report.JobFailed
 				object["message"] = "Job was active longer than specified deadline"
 			}
+			if name, _ := object["name"].(string); object["kind"] == "Job" {
+				if health, held := e.drainHealth(name); held {
+					object["health"] = health
+				}
+			}
 			if e.NoJobHealth {
 				delete(object, "health")
 			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(e.Apps)) {
+		if !slices.ContainsFunc(state.ArgoCD.Applications, func(app map[string]any) bool { return app["name"] == name }) {
+			state.ArgoCD.Applications = append(state.ArgoCD.Applications,
+				map[string]any{"name": name, "health": e.Apps[name].Health, "sync": e.Apps[name].Sync, "revision": head, "resources": []any{}})
 		}
 	}
 	return json.Marshal(state.ArgoCD)
@@ -956,6 +1100,8 @@ func (l *StepLog) Steps() []string {
 type GitHub struct {
 	t      *testing.T
 	server *httptest.Server
+	// gitTest is the handle each git fake registers its cleanup on.
+	gitTest *ownedCleanups
 
 	mu      sync.Mutex
 	repos   map[string][]string
@@ -963,7 +1109,15 @@ type GitHub struct {
 	keys    map[string][]robotcluster.DeployKey
 	nextKey int64
 	git     map[string]*landingtest.Fake
-	landed  map[string][][]string
+	commits map[string][]Commit
+	// RefuseRefUpdates counts the next moves of a main that find a commit to MeanwhileFile landed first.
+	RefuseRefUpdates int
+	// OnCommit, when set, is called as each commit moves a main, and its answer kept as the commit's Noted.
+	OnCommit func() []string
+	// TreeListing, when set, answers every tree listing in place of the git fake.
+	TreeListing string
+	// writes counts the calls that are no read.
+	writes int
 	// moves are the files each repository's main takes just before the next read of one of them.
 	moves map[string]map[string]string
 	// now, planted and stamped are the harness clock, the last plant on each main, and each git fake commit's time.
@@ -984,18 +1138,43 @@ func (gh *GitHub) MoveMainOnRead(repo string, files map[string]string) {
 }
 
 func newGitHub(t *testing.T, now func() time.Time) *GitHub {
-	gh := &GitHub{t: t, repos: map[string][]string{}, files: map[string]string{}, keys: map[string][]robotcluster.DeployKey{},
-		nextKey: 100, git: map[string]*landingtest.Fake{}, landed: map[string][][]string{},
+	gitTest := &ownedCleanups{TB: t}
+	gh := &GitHub{t: t, gitTest: gitTest, repos: map[string][]string{}, files: map[string]string{},
+		keys: map[string][]robotcluster.DeployKey{}, nextKey: 100, git: map[string]*landingtest.Fake{}, commits: map[string][]Commit{},
 		now: now, planted: map[string]time.Time{}, stamped: map[string]time.Time{}}
-	gh.server = httptest.NewServer(http.HandlerFunc(gh.serve))
-	t.Cleanup(gh.server.Close)
+	server := httptest.NewServer(http.HandlerFunc(gh.serve))
+	gh.server = server
+	// The kept cleanup reaches the fake only through the server's handler and the git fakes' cleanups.
+	t.Cleanup(func() { server.Close(); server.Config.Handler = nil; gitTest.run() })
 	return gh
+}
+
+// ownedCleanups is a test handle whose cleanups its owner runs and then drops, so a fake that registers one does not
+// outlive the test that made it.
+type ownedCleanups struct {
+	testing.TB
+	mu    sync.Mutex
+	funcs []func()
+}
+
+func (o *ownedCleanups) Cleanup(f func()) { with(&o.mu, func() { o.funcs = append(o.funcs, f) }) }
+
+// run calls each cleanup, the last registered first, as the testing package does.
+func (o *ownedCleanups) run() {
+	var funcs []func()
+	with(&o.mu, func() { funcs, o.funcs = o.funcs, nil })
+	for _, f := range slices.Backward(funcs) {
+		f()
+	}
 }
 
 func (gh *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 	gh.mu.Lock()
 	defer gh.mu.Unlock()
 	path := strings.TrimPrefix(r.URL.Path, "/repos/")
+	if r.Method != http.MethodGet {
+		gh.writes++
+	}
 	switch {
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/orgs/"):
 		var body struct{ Name string }
@@ -1056,7 +1235,7 @@ func (gh *GitHub) serveContents(w http.ResponseWriter, r *http.Request, path str
 	}
 	content, ok := gh.files[path]
 	if r.Method == http.MethodPut {
-		var body struct{ Content, SHA string }
+		var body struct{ Content, SHA, Message string }
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		if ok && body.SHA != landing.BlobHash([]byte(content)) {
 			w.WriteHeader(http.StatusConflict)
@@ -1064,7 +1243,7 @@ func (gh *GitHub) serveContents(w http.ResponseWriter, r *http.Request, path str
 		}
 		decoded, _ := base64.StdEncoding.DecodeString(body.Content)
 		gh.files[path] = string(decoded)
-		gh.landed[repo] = append(gh.landed[repo], []string{file})
+		gh.landed(repo, Commit{Message: body.Message, Written: []string{file}, Content: map[string]string{file: string(decoded)}})
 		w.WriteHeader(http.StatusCreated)
 		return
 	}
@@ -1072,8 +1251,23 @@ func (gh *GitHub) serveContents(w http.ResponseWriter, r *http.Request, path str
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
-	_ = json.NewEncoder(w).Encode(map[string]string{"type": "file", "encoding": "base64",
-		"content": base64.StdEncoding.EncodeToString([]byte(content)), "sha": landing.BlobHash([]byte(content))})
+	answer := map[string]string{"type": "file", "encoding": "base64",
+		"content": base64.StdEncoding.EncodeToString([]byte(content)), "sha": landing.BlobHash([]byte(content))}
+	if len(content) > ContentsLimit {
+		answer["encoding"], answer["content"] = "none", ""
+	}
+	_ = json.NewEncoder(w).Encode(answer)
+}
+
+// ContentsLimit is the largest file whose content GitHub's contents API answers with.
+const ContentsLimit = 1 << 20
+
+// landed records c as the newest commit to repository repo; the caller holds gh.mu.
+func (gh *GitHub) landed(repo string, c Commit) {
+	if gh.OnCommit != nil {
+		c.Noted = gh.OnCommit()
+	}
+	gh.commits[repo] = append(gh.commits[repo], c)
 }
 
 // Plant writes content at path on repository repo's main, as a commit the cluster did not make.
@@ -1089,6 +1283,19 @@ func (gh *GitHub) RepoFiles(repo string) map[string]string {
 	gh.mu.Lock()
 	defer gh.mu.Unlock()
 	return gh.contentsOf(repo)
+}
+
+// Files is every file the fake holds, keyed by its repository and path.
+func (gh *GitHub) Files() map[string]string {
+	gh.mu.Lock()
+	defer gh.mu.Unlock()
+	out := map[string]string{}
+	for key, content := range gh.files {
+		if repo, path, ok := strings.Cut(key, "/contents/"); ok {
+			out[repo+"/"+path] = content
+		}
+	}
+	return out
 }
 
 func (gh *GitHub) contentsOf(repo string) map[string]string {
@@ -1112,7 +1319,15 @@ func (gh *GitHub) Head(repo string) string {
 func (gh *GitHub) seeded(repo string) *landingtest.Fake {
 	f, ok := gh.git[repo]
 	if !ok {
-		f = landingtest.New(gh.t, repo)
+		f = landingtest.New(gh.gitTest, repo)
+		f.BeforeWrite(func(method, _ string) error {
+			if method == http.MethodPatch && gh.RefuseRefUpdates > 0 {
+				gh.RefuseRefUpdates--
+				f.Seed(map[string]string{MeanwhileFile: MeanwhileContent})
+				gh.files[repo+"/contents/"+MeanwhileFile] = MeanwhileContent
+			}
+			return nil
+		})
 		gh.git[repo] = f
 	}
 	files, main := gh.contentsOf(repo), f.Main()
@@ -1126,13 +1341,17 @@ func (gh *GitHub) seeded(repo string) *landingtest.Fake {
 
 // serveGit keeps the git fake's main and the contents routes' files the same tree, both ways.
 func (gh *GitHub) serveGit(w http.ResponseWriter, r *http.Request, repo string) {
+	if gh.TreeListing != "" && strings.Contains(r.URL.Path, "/git/trees/") {
+		_, _ = w.Write([]byte(gh.TreeListing))
+		return
+	}
 	f := gh.seeded(repo)
 	files := gh.contentsOf(repo)
 	rec := httptest.NewRecorder()
 	f.Config.Handler.ServeHTTP(rec, r)
 	if r.Method == http.MethodPatch && rec.Code == http.StatusOK {
 		gh.stamp(f.Head(), gh.now())
-		gh.landed[repo] = append(gh.landed[repo], changedPaths(files, f.Main()))
+		gh.landed(repo, commitOf(f.Message("main"), files, f.Main()))
 		maps.DeleteFunc(gh.files, func(path, _ string) bool { return strings.HasPrefix(path, repo+"/contents/") })
 		for path, content := range f.Main() {
 			gh.files[repo+"/contents/"+path] = content
@@ -1171,27 +1390,11 @@ func (gh *GitHub) restamped(body []byte) []byte {
 
 // Landed is the paths each write the cluster made to repository repo's main changed, oldest first, whether it moved
 // the ref through the git routes or wrote one file through the contents route.
-func (gh *GitHub) Landed(repo string) [][]string {
-	gh.mu.Lock()
-	defer gh.mu.Unlock()
-	return slices.Clone(gh.landed[repo])
-}
-
-// changedPaths is each path written, changed or taken out between before and after, sorted.
-func changedPaths(before, after map[string]string) []string {
-	var paths []string
-	for path, content := range after {
-		if was, ok := before[path]; !ok || was != content {
-			paths = append(paths, path)
-		}
+func (gh *GitHub) Landed(repo string) (landed [][]string) {
+	for _, c := range gh.Commits(repo) {
+		landed = append(landed, slices.Sorted(slices.Values(slices.Concat(c.Written, c.TakenOut))))
 	}
-	for path := range before {
-		if _, kept := after[path]; !kept {
-			paths = append(paths, path)
-		}
-	}
-	slices.Sort(paths)
-	return paths
+	return landed
 }
 
 func (gh *GitHub) serveKeys(w http.ResponseWriter, r *http.Request, path string) {

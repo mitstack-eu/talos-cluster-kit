@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot"
+	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot/robottest"
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
@@ -821,4 +822,37 @@ func TestEnsure_RefusesASignerListThePolicyCannotHoldBeforeAnyChangeAndTheObserv
 			assert.Contains(t, obs.StatusDetail, tc.names, "the observe says why the policy cannot hold the list")
 		})
 	}
+}
+
+const (
+	hel1Sub    = "sub_0123456789ab"
+	hel1Server = 2100001
+)
+
+// onHel1Server is a cluster whose worker runs on hel1Server in hel1, before its first subscribe.
+func onHel1Server(t *testing.T, opts ...robotclustertest.Option) *robotclustertest.Env {
+	t.Helper()
+	e := robotclustertest.New(t, hel1Sub, append([]robotclustertest.Option{robotclustertest.WithParams(map[string]string{
+		robotcluster.ParamRobotServer: fmt.Sprint(hel1Server),
+	})}, opts...)...)
+	e.Robot.AddServer(robottest.Server{Number: hel1Server, IP: "203.0.113.50", DC: "HEL1-DC2"})
+	return e
+}
+
+// subscribedOnHel1 is onHel1Server settled through the hooks the platform sends and read present.
+func subscribedOnHel1(t *testing.T, opts ...robotclustertest.Option) *robotclustertest.Env {
+	t.Helper()
+	e := onHel1Server(t, opts...)
+	presentThroughHooks(t, e)
+	return e
+}
+
+// presentThroughHooks settles e through the hooks the platform sends and requires it to read present.
+func presentThroughHooks(t *testing.T, e *robotclustertest.Env) contract.Observation {
+	t.Helper()
+	final := e.SettleHooks(nil)
+	require.Equal(t, http.StatusOK, final.Status, "the settle's last answer: %s", final.Detail)
+	obs := e.Observe()
+	require.Equal(t, contract.Present, obs.State, "detail: %s", obs.StatusDetail)
+	return obs
 }

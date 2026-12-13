@@ -3,6 +3,8 @@ package robotcluster_test
 // A cluster bound to a backup bucket commits the hourly snapshot Jobs, each leasing the bucket's key for its own run.
 
 import (
+	"maps"
+	"strings"
 	"testing"
 
 	"github.com/mitstack-eu/block-kit/contract"
@@ -11,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
 	"github.com/mitstack-eu/talos-cluster-kit/rollout"
@@ -143,6 +146,96 @@ func TestSnapshots_AClusterThatHostsNoPlatformOrHoldsABackupBucketReadsNoSnapsho
 			if obs.Unhealthy != nil {
 				assert.NotEqual(t, noSnapshotBucket, obs.Unhealthy.Cause, "the health: %s", obs.Unhealthy.Detail)
 			}
+		})
+	}
+}
+
+var snapshotCronJobs = map[string]string{components.EtcdSnapshotJob: "etcd", components.OpenBaoSnapshotJob: "openbao"}
+
+// snapshotTarget is where a snapshot CronJob saves to, as its container's environment names it.
+func snapshotTarget(e *robotclustertest.Env, name string) map[string]string {
+	e.T.Helper()
+	job := e.Argo.Object(testutil.ObjectRef{Group: "batch", Kind: "CronJob", Namespace: components.SnapshotNamespace, Name: name})
+	require.NotNil(e.T, job, "Argo CD holds no CronJob %s", name)
+	env := testutil.ContainerEnv(e.T, testutil.Field(e.T, job, "spec", "jobTemplate", "spec", "template", "spec", "containers", "0"))
+	return map[string]string{
+		"bucket": env["MITSTACK_BUCKET"], "bucketRegion": env["MITSTACK_BUCKET_REGION"], "bucketEndpoint": env["MITSTACK_BUCKET_ENDPOINT"],
+		"prefix": env["MITSTACK_SNAPSHOT_PREFIX"],
+	}
+}
+
+func assertNoSnapshotJob(e *robotclustertest.Env, when string) {
+	e.T.Helper()
+	for path := range e.GitHub.RepoFiles(e.Repo()) {
+		assert.False(e.T, strings.HasPrefix(path, "components/snapshots/"), "the cluster repository holds the snapshot file %s %s", path, when)
+	}
+	for name := range snapshotCronJobs {
+		assert.Nil(e.T, e.Argo.Object(testutil.ObjectRef{Group: "batch", Kind: "CronJob", Namespace: components.SnapshotNamespace, Name: name}),
+			"Argo CD holds the snapshot CronJob %s %s", name, when)
+	}
+}
+
+func TestSubscribe_AHostingClusterBoundToABackupBucketRendersTheEtcdAndOpenBaoSnapshotCronJobsUnderItsRepositoryAndCommitsNoKeyOfTheBucket(t *testing.T) {
+	t.Parallel()
+	e := onHel1Server(t, hostsPlatform(t), bindBucket)
+
+	obs := presentThroughHooks(t, e)
+
+	assert.Equal(t, contract.Present, obs.State, "the cluster: %s", obs.StatusDetail)
+	assert.Contains(t, e.GitHub.RepoFiles(e.Repo()), snapshotsFile)
+	for name, of := range snapshotCronJobs {
+		want := maps.Clone(e.Bindings[backupBucket])
+		want["prefix"] = of + "/" + hel1Sub + "/"
+		assert.Equal(t, want, snapshotTarget(e, name), "where the CronJob %s saves its snapshots", name)
+	}
+	for path, content := range e.GitHub.RepoFiles(e.Repo()) {
+		for item, key := range e.BoundSecrets[backupBucket] {
+			assert.NotContains(t, content, key, "the cluster repository's %s holds the bucket's %s in the clear", path, item)
+		}
+	}
+}
+
+func TestUpgrade_AHostingClusterOfTheReleaseBeforeBoundToABackupBucketTakesTheSnapshotCronJobsAndRebuildsNothingButItsGateways(t *testing.T) {
+	t.Parallel()
+	e := builtEarlier(t, hostingOnHel1(t))
+	bindBucket(e)
+	for name := range snapshotCronJobs {
+		require.Nil(t, e.Argo.Object(testutil.ObjectRef{Group: "batch", Kind: "CronJob", Namespace: components.SnapshotNamespace, Name: name}),
+			"the cluster of the release before runs the snapshot CronJob %s", name)
+	}
+	cloud, creates, robotWrites := e.Cloud.Resources(), len(e.Cloud.ServerSpecs), len(e.Robot.Writes())
+	old := gatewayServerIDs(e)
+
+	e.SettledUpgrade()
+
+	for name, of := range snapshotCronJobs {
+		assert.Equal(t, of+"/"+hel1Sub+"/", snapshotTarget(e, name)["prefix"], "where the CronJob %s saves its snapshots", name)
+	}
+	assert.Equal(t, withoutResources(cloud, old), withoutResources(e.Cloud.Resources(), gatewayServerIDs(e)), "every Cloud resource but the gateways after the upgrade")
+	for _, loc := range controlplane.Locations {
+		assert.NotContains(t, old, gatewayIn(e, loc).ID, "the gateway in %s after the upgrade", loc)
+	}
+	assert.Equal(t, creates+len(controlplane.Locations), len(e.Cloud.ServerSpecs), "servers the upgrade created, one gateway per location")
+	assert.Equal(t, robotWrites, len(e.Robot.Writes()), "Robot writes the upgrade made")
+}
+
+func TestUpgrade_AClusterOfTheReleaseBeforeThatHostsNoPlatformUpgradesWithNothingBoundAndCommitsNoSnapshotJob(t *testing.T) {
+	t.Parallel()
+	for name, opts := range map[string][]robotclustertest.Option{
+		"hostsPlatform false":    {withParam(robotcluster.ParamHostsPlatform, "false")},
+		"hostsPlatform left out": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := builtEarlier(t, subscribedOnHel1(t, opts...))
+			assertNoSnapshotJob(e, "after the subscribe")
+
+			e.SettledUpgrade()
+
+			_, sent := e.Desired().Params[robotcluster.ParamHostsPlatform]
+			require.Equal(t, opts != nil, sent, "whether the requests sent hostsPlatform")
+			require.Empty(t, e.Desired().Bindings, "the requirements the requests bound")
+			assertNoSnapshotJob(e, "after the upgrade")
 		})
 	}
 }

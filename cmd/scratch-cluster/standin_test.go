@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/mitstack-eu/block-kit/helpers/events"
+	"github.com/mitstack-eu/block-kit/helpers/mailbox"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -335,6 +336,7 @@ func TestPlatformMentions_CountsEachKindThatNamesTheAddress(t *testing.T) {
 func TestScratchConfig_HandsTheKitTheStandInAsItsPlatformAndReadsTheReportsFromIt(t *testing.T) {
 	in := scratchInputs(false)
 	in.platform = "https://198.51.100.20"
+	in.platformToken = "the-stand-ins-kept-mailbox-token"
 
 	cfg := scratchConfig(in, testToolsImage)
 	env, ok := events.EnvelopeFrom(scratchContext(context.Background(), in))
@@ -344,7 +346,106 @@ func TestScratchConfig_HandsTheKitTheStandInAsItsPlatformAndReadsTheReportsFromI
 	require.True(t, ok, "the run's calls carry an events callback")
 	require.NotNil(t, env.Callback)
 	assert.Equal(t, "https://198.51.100.20"+robotcluster.OperatorEventsPath, env.Callback.URL, "the callback names the stand-in")
+	assert.Equal(t, in.platformToken, env.Callback.Token, "the kit opens the helpers' mailboxes under the token the stand-in kept")
 	assert.Equal(t, "sub_mit7286", env.SubscriptionID)
+}
+
+const keptMailboxTokenForTest = "kept-mailbox-token"
+
+// mailboxStandIn serves the stand-in over TLS with its mailboxes open under keptMailboxTokenForTest.
+func mailboxStandIn(t *testing.T) (*loggedStandIn, *httptest.Server) {
+	t.Helper()
+	s := newLoggedStandIn()
+	s.serveMailboxes(keptMailboxTokenForTest)
+	server := httptest.NewTLSServer(s)
+	t.Cleanup(server.Close)
+	return s, server
+}
+
+func deposit(t *testing.T, client *http.Client, box mailbox.Box, content string) int {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPut, box.UploadURL, strings.NewReader(content))
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+box.UploadToken)
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+func TestStandIn_OpensTheRunsMailboxesUnderTheTokenItKeptAndHandsAHelpersDepositBack(t *testing.T) {
+	_, server := mailboxStandIn(t)
+	boxes := mailbox.Platform{BaseURL: server.URL, Subscription: "sub_mit7286", Token: keptMailboxTokenForTest, HTTPClient: server.Client()}
+	ctx := context.Background()
+
+	box, err := boxes.Open(ctx)
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(box.UploadURL, server.URL+"/v1/mailboxes/"), "the helper deposits over https at the stand-in's own address: %s", box.UploadURL)
+	require.Less(t, deposit(t, server.Client(), box, "exit 0\nefi no\n"), 300, "the helper's deposit")
+	got, deposited, err := boxes.Take(ctx, box.ID)
+
+	require.NoError(t, err)
+	assert.True(t, deposited, "the mailbox holds the helper's deposit")
+	assert.Equal(t, "exit 0\nefi no\n", string(got))
+	require.NoError(t, boxes.Close(ctx, box.ID), "the operator closes the mailbox it took")
+}
+
+func TestStandIn_RefusesAMailboxCallUnderAnyTokenButTheOneItKept(t *testing.T) {
+	s, server := mailboxStandIn(t)
+	ctx := context.Background()
+
+	for _, token := range []string{"node-secret-token", keptMailboxTokenForTest + "x"} {
+		_, err := mailbox.Platform{BaseURL: server.URL, Subscription: "sub_mit7286", Token: token, HTTPClient: server.Client()}.Open(ctx)
+
+		var refused *mailbox.Refusal
+		require.ErrorAs(t, err, &refused, "an open under %q", token)
+		assert.Equal(t, http.StatusUnauthorized, refused.Status, "an open under %q", token)
+	}
+	for _, line := range s.lines {
+		assert.NotContains(t, line, keptMailboxTokenForTest, "the log holds no mailbox token")
+	}
+}
+
+func TestStandIn_OpensNoMailboxOfAnotherSubscription(t *testing.T) {
+	_, server := mailboxStandIn(t)
+
+	_, err := mailbox.Platform{BaseURL: server.URL, Subscription: "sub_other", Token: keptMailboxTokenForTest, HTTPClient: server.Client()}.Open(context.Background())
+
+	var refused *mailbox.Refusal
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, http.StatusForbidden, refused.Status)
+}
+
+func TestStandIn_ServesNoMailboxUntilItHoldsAToken(t *testing.T) {
+	s := newLoggedStandIn()
+
+	rec := s.callWith("", http.MethodPost, "/v1/subscriptions/sub_mit7286/mailboxes", "", otherAddress)
+
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
+
+func TestKeptMailboxToken_MintsATokenOnceReadableByTheStandInAloneAndReadsTheSameAfterARestart(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "mailbox-token")
+
+	first, err := keptMailboxToken(file)
+	require.NoError(t, err)
+	again, err := keptMailboxToken(file)
+	require.NoError(t, err)
+
+	assert.Len(t, first, 64, "a minted token is 32 random bytes in hex")
+	assert.Equal(t, first, again, "a restart serves the token the run already read")
+	info, err := os.Stat(file)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "only the stand-in reads the token")
+}
+
+func TestKeptMailboxToken_RefusesAnEmptyFileRatherThanServeUnderNoToken(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "mailbox-token")
+	require.NoError(t, os.WriteFile(file, []byte("\n"), 0o600))
+
+	_, err := keptMailboxToken(file)
+
+	assert.Error(t, err)
 }
 
 const journalCursor = "s=c71d68bd;i=26dec5a;b=c2d46dac;m=e62bf13872;t=66238db64e858;x=83355ed3"

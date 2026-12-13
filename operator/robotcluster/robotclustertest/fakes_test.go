@@ -191,6 +191,31 @@ func TestEnv_AParallelTestThatEndedLeavesItsArgoCDAndGitHubFakesToTheCollector(t
 	})
 }
 
+// A job of a cluster a restart replaced, or one that outlived its stop's wait, still runs on the Env when its test ends.
+func TestEnv_AReleasedJobThatOutlivesItsTestKeepsTheEnvItRunsOn(t *testing.T) {
+	t.Setenv(robotcluster.EgressEnv, robotclustertest.Egress)
+	gate, ended := make(chan struct{}), make(chan struct{})
+	var e *robotclustertest.Env
+
+	t.Run("a test whose released job still runs when it ends", func(t *testing.T) {
+		e = settled(t)
+		e.Config.StartJob(func() { <-gate; close(ended) })
+		e.ReleaseJobs()
+	})
+	close(gate)
+	<-ended
+
+	assert.True(t, e.Cloud != nil, "the Cloud fake of the Env a running job still uses")
+}
+
+func nodeNames(report map[string]any) []string {
+	var names []string
+	for _, n := range report["nodes"].([]map[string]any) {
+		names = append(names, n["name"].(string))
+	}
+	return names
+}
+
 func TestEnv_ReportReadsTheNodesNotReadyTheGatewaysFailingAndWhatEditReportChanges(t *testing.T) {
 	e := settled(t)
 	node := e.ByRole(controlplane.RoleNode)[0].Name
@@ -221,7 +246,8 @@ func TestEnv_TrackMembersKeepsTheMemberAndNodeObjectOfAStoppedNodeUntilAnEtcdRem
 
 	assert.Equal(t, []map[string]any{{"hostname": node.Name, "healthy": false}}, before["etcd"].(map[string]any)["members"], "the members of the stopped node before the removal")
 	assert.Empty(t, after["etcd"].(map[string]any)["members"], "the members once the removal Job ran")
-	assert.NotContains(t, after["nodes"], node.Name, "the Node objects once the removal Job ran")
+	assert.Contains(t, nodeNames(before), node.Name, "the Node objects before the removal")
+	assert.NotContains(t, nodeNames(after), node.Name, "the Node objects once the removal Job ran")
 	assert.Equal(t, []int64{node.ID}, e.RemovedStanding(), "the servers that stood while a Job removed their member")
 	assert.Equal(t, 0, e.FewestServing(), "the fewest members a report read serving")
 	assert.False(t, e.RemovedWhileRunning(), "a Cloud worker's Node object removed while its server ran")

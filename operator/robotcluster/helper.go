@@ -62,7 +62,7 @@ func (h helperCloud) CreateHelper(ctx context.Context, s robot.HelperServer) (in
 	if err != nil {
 		return 0, netip.Addr{}, err
 	}
-	// The plane's types are x86 as HelperImage is, smallest first, so one sold-out type does not stop a step.
+	// The plane's types are x86 as HelperImage is, listed by preference, so one sold-out type does not stop a step.
 	serverType, err := (&controlplane.OrderableTypes{API: h.api}).First(ctx, "helper", controlplane.ServerTypes, s.Location)
 	if err != nil {
 		return 0, netip.Addr{}, errors.Join(err, h.api.DeleteFirewall(ctx, fw.ID))

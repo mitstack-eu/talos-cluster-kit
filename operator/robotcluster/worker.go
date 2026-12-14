@@ -131,12 +131,12 @@ func (c convergence) beginStep(network controlplane.Network, what, status string
 		}
 		if err != nil {
 			// A read begun again records no status, so the next call abandons this helper rather than waiting on it.
-			return errors.Join(err, setNetworkLabels(ctx, c.plane, network.ID, func(l map[string]string) {
+			return errors.Join(err, recordStep(ctx, c.plane, network.ID, func(l map[string]string) {
 				if l[KeyWorkerInstall] == WorkerReading {
 					delete(l, KeyWorkerInstall)
 				}
 				maps.Copy(l, labels)
-			}))
+			}, err))
 		}
 		labels[KeyWorkerServer] = strconv.FormatInt(server, 10)
 		if err := setWorkerProgress(ctx, c.plane, network.ID, status, labels); err != nil {
@@ -285,7 +285,7 @@ func (c convergence) recordTaken(ctx context.Context, network controlplane.Netwo
 		return errors.Join(err, left)
 	}
 	maps.Copy(labels, stepLabels)
-	err = setNetworkLabels(ctx, c.plane, network.ID, func(l map[string]string) {
+	err = recordStep(ctx, c.plane, network.ID, func(l map[string]string) {
 		if stepLabels == nil {
 			clearStep(l)
 		}
@@ -295,11 +295,20 @@ func (c convergence) recordTaken(ctx context.Context, network controlplane.Netwo
 		delete(l, KeyWorkerFailure)
 		l[KeyWorkerInstall], l[KeyWorkerInstallAt] = status, strconv.FormatInt(c.plane.Now().Unix(), 10)
 		maps.Copy(l, labels)
-	})
+	}, left)
 	if err != nil {
 		err = fmt.Errorf("recording the worker install as %s: %w", status, err)
 	}
 	return errors.Join(err, left)
+}
+
+// recordStep writes change, and when that write fails still records what the failed clean-up in left left, since an
+// unrecorded clean-up's reset would be made again.
+func recordStep(ctx context.Context, p controlplane.Plane, networkID int64, change func(map[string]string), left error) error {
+	if err := setNetworkLabels(ctx, p, networkID, change); err != nil {
+		return errors.Join(err, recordLeft(ctx, p, networkID, left))
+	}
+	return nil
 }
 
 // splitFinish parts what Finish answered into the step's own failure and a clean-up that failed after it.

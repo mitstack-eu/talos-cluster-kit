@@ -9374,7 +9374,8 @@ or ask Hetzner to raise the limit, then subscribe again.
 
 The helper takes the first of the plane's server types, `ServerTypes` in
 `controlplane/plane.go`, that Hetzner sells in the dedicated server's location
-at that moment. Those types are x86 like the helper's image, smallest first.
+at that moment. Those types are x86 like the helper's image, in the plane's
+order of preference.
 When Hetzner sells none of them there, the subscribe refuses with the class
 `server-unavailable`, and a later subscribe tries again.
 

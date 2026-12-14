@@ -1,0 +1,113 @@
+[
+  {
+    "addresses": [
+      {
+        "address": "10.0.0.5",
+        "type": "InternalIP"
+      },
+      {
+        "address": "poc-talos4-cp1",
+        "type": "Hostname"
+      }
+    ],
+    "allocatable": {
+      "cpu": "3950m",
+      "memory": "7712Mi",
+      "pods": "110"
+    },
+    "bootID": "6f1c2a4e-8b3d-4f5a-9c7e-0d2b4a6c8e1f",
+    "internalIP": "10.0.0.5",
+    "kubeletVersion": "v1.37.1",
+    "machineConfig": "sha256:5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c",
+    "name": "poc-talos4-cp1",
+    "ready": true,
+    "region": "eu-central",
+    "serverCreatedAt": null,
+    "taints": [
+      {
+        "effect": "NoSchedule",
+        "key": "node-role.kubernetes.io/control-plane",
+        "value": null
+      }
+    ],
+    "talosVersion": "v1.14.4",
+    "unschedulable": false,
+    "zone": "fsn1",
+    "zoneLabelManagers": [
+      {
+        "manager": "mitstack-node-topology",
+        "operation": "Update",
+        "time": "2026-11-04T08:05:00Z"
+      }
+    ]
+  },
+  {
+    "addresses": [
+      {
+        "address": "10.0.0.6",
+        "type": "InternalIP"
+      }
+    ],
+    "allocatable": {
+      "cpu": "4",
+      "memory": "15622080Ki",
+      "pods": "110"
+    },
+    "bootID": "a3e5c7b9-1d2f-4a6b-8c0e-2f4a6b8c0d1e",
+    "internalIP": "10.0.0.6",
+    "kubeletVersion": "v1.37.1",
+    "machineConfig": "sha256:9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e",
+    "name": "poc-talos4-cp2",
+    "ready": true,
+    "region": null,
+    "serverCreatedAt": "2026-12-05T16:34:53+00:00",
+    "taints": [],
+    "talosVersion": "v1.14.4",
+    "unschedulable": false,
+    "zone": "nbg1",
+    "zoneLabelManagers": [
+      {
+        "manager": "kubectl-label",
+        "operation": "Update",
+        "time": "2026-11-04T08:07:00Z"
+      }
+    ]
+  },
+  {
+    "addresses": [
+      {
+        "address": "10.0.0.7",
+        "type": "InternalIP"
+      }
+    ],
+    "allocatable": {
+      "cpu": "1950m",
+      "memory": "3615Mi",
+      "pods": "110"
+    },
+    "bootID": "d4b6f8a0-2c4e-4b6d-8f0a-3c5e7a9b1d2f",
+    "internalIP": "10.0.0.7",
+    "kubeletVersion": "v1.37.1",
+    "machineConfig": null,
+    "name": "poc-talos4-cp3",
+    "ready": false,
+    "region": null,
+    "serverCreatedAt": null,
+    "taints": [
+      {
+        "effect": "NoSchedule",
+        "key": "node.kubernetes.io/unschedulable",
+        "value": null
+      },
+      {
+        "effect": "NoExecute",
+        "key": "mitstack.dev/pool",
+        "value": "db"
+      }
+    ],
+    "talosVersion": "v1.14.3",
+    "unschedulable": true,
+    "zone": null,
+    "zoneLabelManagers": []
+  }
+]

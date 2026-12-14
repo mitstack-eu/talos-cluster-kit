@@ -63,6 +63,10 @@ func TestReport_SendsEachListThePlatformWantsOnceUnderTheReportTokenAndNoListItH
 	assert.Equal(t, "Bearer "+reportToken, posted.listPosts[0].authorization)
 	assert.ElementsMatch(t, []string{repositoryCredentialsList, shopList}, sentDigests(t, posted),
 		"a list two Applications share goes once, and the list the platform holds stays home")
+
+	_, _, out, err = runScriptOn(t, server, posted, nil, nil)
+	require.NoError(t, err, "a report the platform answers 204, holding each list it names, failed:\n%s", out)
+	assert.Len(t, posted.listPosts, 1, "a report whose lists the platform holds sends none")
 }
 
 func TestReport_ThatCannotSendItsListsStillSetsTheDayLongTTLAndExitsNonZeroNamingWhy(t *testing.T) {

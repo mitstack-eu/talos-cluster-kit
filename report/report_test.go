@@ -35,8 +35,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/openbaoinit"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
+	"github.com/mitstack-eu/talos-cluster-kit/rollout"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 	"github.com/mitstack-eu/talos-cluster-kit/tools"
 )
@@ -273,7 +275,8 @@ func runScriptClosing(t *testing.T, unanswered int, fakes map[string]string, arg
 		"MESH_PROBE_ANSWER=" + rendered["MESH_PROBE_ANSWER"], "MESH_PROBE_IDENTITY=" + rendered["MESH_PROBE_IDENTITY"],
 		"MESH_PROBE_CONFIGMAP=" + rendered["MESH_PROBE_CONFIGMAP"], "OPENBAO_MEMBERS=" + openBao(t, healthyOpenBao...),
 		"OPENBAO_CA_FILE=" + ca, "KNOWN_VALUE_ROLE=" + rendered["KNOWN_VALUE_ROLE"], "KNOWN_VALUE_PATH=" + rendered["KNOWN_VALUE_PATH"],
-		"ACCOUNT_TOKEN_FILE=" + account, "SERVICE_PROBE_NAMESPACE=" + components.ServiceProbeNamespace, "ARGOCD_URL=" + argoCD(t, signedOut, http.StatusOK, loginsOff)}, env...)...), args...)
+		"ACCOUNT_TOKEN_FILE=" + account, "SERVICE_PROBE_NAMESPACE=" + components.ServiceProbeNamespace, "ARGOCD_URL=" + argoCD(t, signedOut, http.StatusOK, loginsOff),
+		"ARGOCD_COMPONENT_PREFIX=" + rendered["ARGOCD_COMPONENT_PREFIX"], "ARGOCD_KIT_READ_APPLICATIONS=" + rendered["ARGOCD_KIT_READ_APPLICATIONS"]}, env...)...), args...)
 	posted.mu.Lock()
 	defer posted.mu.Unlock()
 	return tools, posted, out, err
@@ -654,7 +657,7 @@ func proofRequest(posted *postedReport) string {
 	return fmt.Sprintf("%s--for %s --body-sha256 %x", tokenRequest, posted.origin, sha256.Sum256(posted.raw))
 }
 
-func TestReport_LeavesOutEveryApplicationsAppliedObjectsWhenCarryingThemWouldPassThePlatformsLimit(t *testing.T) {
+func TestReport_LeavesOutTheLargestApplicationsAppliedObjectsAloneWhenCarryingThemWouldPassThePlatformsLimit(t *testing.T) {
 	cases := map[string]struct {
 		answers map[string]string
 		kinds   []string
@@ -678,12 +681,105 @@ func TestReport_LeavesOutEveryApplicationsAppliedObjectsWhenCarryingThemWouldPas
 			require.NoError(t, err, out)
 			assert.LessOrEqual(t, len(posted.raw), 256<<10, "the body fits the platform's limit")
 			assert.Len(t, posted.body["ingressAnswers"], 150, "every Traefik node's answers for 50 hosts, each message cut to 256 characters, count against the limit")
-			assert.Equal(t, readJSON(t, "testdata", "golden", "argocd-without-applied.json"), posted.body["argocd"], "each Application keeps its revision and carries no list, so no observer reads a left-out object absent")
+			assert.Equal(t, argoCDWithoutApplied(t, "cluster-root"), posted.body["argocd"],
+				"the largest list is left out whole and the smaller one stays, and each Application keeps its revision, so no observer reads a left-out object absent")
 			assert.Len(t, posted.body["nodes"], 3, "the rest of the report stays whole")
 			assert.ElementsMatch(t, tc.kinds, posted.body["subscriptionResourceKinds"], "a kind whose objects would pass 1000 is left out whole")
 			assert.Len(t, posted.body["subscriptionResources"], tc.objects, "each kind listed is listed whole")
 		})
 	}
+}
+
+// leftOut stands for an Application whose applied objects the report left out.
+const leftOut = -1
+
+func TestReport_LeavesOutTheListsOfComponentsTheKitReadsNoneOfLargestFirstAndAnyOtherListOnlyOnceThoseAreGone(t *testing.T) {
+	kyverno, harbor := rollout.ApplicationPrefix+"kyverno", rollout.ApplicationPrefix+"harbor"
+	caches, removals, app := rollout.ApplicationPrefix+components.RunnerCachesName, controlplane.RemovalApplication, "app-shop"
+	crowded, _ := crowdedPods(t)
+	started := `.status.startTime = "2026-11-28T08:00:00Z" | .metadata.annotations = {"ambient.istio.io/redirection": "enabled"}`
+	crowdedStarted := `jq -s '{items: ((.[0].items | map(` + started + `)) + .[1].items)}' ` + crowded + " testdata/traefik-pods.json"
+	cases := map[string]struct {
+		lists []appliedList
+		pods  string
+		want  map[string]int
+	}{
+		"a body past the limit by less than the largest unread component's list leaves out that list alone, though a read list is larger": {
+			lists: []appliedList{{kyverno, 300}, {harbor, 150}, {caches, 20}, {removals, 340}, {app, 100}},
+			want:  map[string]int{kyverno: leftOut, harbor: 150, caches: 20, removals: 340, app: 100}},
+		"a body past the limit by more than every unread component's list leaves those out, then the largest other list": {
+			lists: []appliedList{{kyverno, 120}, {harbor, 100}, {caches, 30}, {removals, 450}, {app, 320}},
+			want:  map[string]int{kyverno: leftOut, harbor: leftOut, caches: 30, removals: leftOut, app: 320}},
+		"a body past the limit even with no list leaves out every list": {
+			lists: []appliedList{{kyverno, 100}, {caches, 20}, {removals, 100}, {app, 100}}, pods: crowdedStarted,
+			want: map[string]int{kyverno: leftOut, caches: leftOut, removals: leftOut, app: leftOut}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			answers := map[string]string{applicationsRead: applicationsApplying(t, tc.lists...)}
+			if tc.pods != "" {
+				answers[podsRead] = tc.pods
+			}
+
+			_, posted, out, err := runReport(t, map[string]string{"kubectl": kubectlAnswering(answers)})
+
+			require.NoError(t, err, out)
+			assert.LessOrEqual(t, len(posted.raw), 256<<10, "the body fits the platform's limit")
+			assert.Equal(t, tc.want, appliedCounts(t, posted.body), "the objects each Application carries, in a body of %d bytes", len(posted.raw))
+		})
+	}
+}
+
+// appliedList is an Application and how many objects it applied, each read Degraded with a 200-byte message.
+type appliedList struct {
+	name    string
+	objects int
+}
+
+// applicationsApplying writes Argo CD's list of the Applications given, and returns the command that answers its read.
+func applicationsApplying(t *testing.T, lists ...appliedList) string {
+	t.Helper()
+	items := make([]any, 0, len(lists))
+	for _, list := range lists {
+		objects := make([]any, list.objects)
+		for i := range objects {
+			objects[i] = map[string]any{"group": "apps", "kind": "Deployment", "namespace": "app-shop", "name": fmt.Sprintf("%s-%04d", list.name, i),
+				"status": "Synced", "health": map[string]any{"status": "Degraded", "message": strings.Repeat("x", 200)}}
+		}
+		items = append(items, map[string]any{"metadata": map[string]any{"name": list.name, "namespace": "argocd"},
+			"status": map[string]any{"health": map[string]any{"status": "Healthy"}, "sync": map[string]any{"status": "Synced"}, "resources": objects}})
+	}
+	data, err := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "List", "items": items})
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "applications.json")
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+	return "cat " + path
+}
+
+// appliedCounts reads how many applied objects each Application of the report carries, leftOut for one it carries no list of.
+func appliedCounts(t *testing.T, body map[string]any) map[string]int {
+	t.Helper()
+	counts := map[string]int{}
+	for _, app := range testutil.Field(t, body, "argocd", "applications").([]any) {
+		app := app.(map[string]any)
+		counts[app["name"].(string)] = leftOut
+		if resources, carried := app["resources"]; carried {
+			counts[app["name"].(string)] = len(resources.([]any))
+		}
+	}
+	return counts
+}
+
+// argoCDWithoutApplied is the golden Argo CD reading with the applied objects of each named Application left out.
+func argoCDWithoutApplied(t *testing.T, names ...string) map[string]any {
+	t.Helper()
+	argocd := readJSON(t, "testdata", "golden", "argocd.json").(map[string]any)
+	for _, app := range argocd["applications"].([]any) {
+		if slices.Contains(names, app.(map[string]any)["name"].(string)) {
+			delete(app.(map[string]any), "resources")
+		}
+	}
+	return argocd
 }
 
 func TestReport_LeavesOutTheStartAndMeshRedirectionOfEveryPodButTraefiksIstioCNIsAndZtunnelsWhenTheBodyWouldStillPassThePlatformsLimit(t *testing.T) {

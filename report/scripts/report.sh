@@ -882,9 +882,9 @@ report_failure() {
   fail "$name ended with status $status, and the report names it"
 }
 
-# body prints the report on one line, so its length is what jq measures; a member line is NODE ID HOSTNAME PEER-URLS
-# CLIENT-URLS LEARNER, and a status line's cells, split at talosctl's padding of three spaces, are NODE MEMBER DB-SIZE
-# IN-USE LEADER RAFT-INDEX RAFT-TERM RAFT-APPLIED-INDEX LEARNER PROTOCOL STORAGE ERRORS. It measures the body as name_lists leaves it.
+# body prints the report on one line and measures it as posted once name_lists swaps each list for its digest; a member
+# line is NODE ID HOSTNAME PEER-URLS CLIENT-URLS LEARNER, and a status line's cells, split at talosctl's padding of three
+# spaces, are NODE MEMBER DB-SIZE IN-USE LEADER RAFT-INDEX RAFT-TERM RAFT-APPLIED-INDEX LEARNER PROTOCOL STORAGE ERRORS.
 body() {
   limited "$limit" jq -c -n \
     --arg subscription "$SUBSCRIPTION_ID" \

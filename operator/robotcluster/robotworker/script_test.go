@@ -170,6 +170,16 @@ func TestScript_TheReadNamesAFirmwareThatDidNotBootByUEFI(t *testing.T) {
 	assert.False(t, hw.EFI)
 }
 
+func TestScript_TheReadFailsWhenItFindsNoPublicCardRatherThanNameAnEmptyOne(t *testing.T) {
+	r := newRescue(t, map[string]string{"ip": "true"})
+
+	out, status := r.run(t, ReadArgs()...)
+
+	assert.NotEqual(t, 0, status, out)
+	assert.NotContains(t, out, "mac \n", "the read names no empty card")
+	assert.Contains(t, out, "no default route", "the read says why it found no card")
+}
+
 func TestScript_TheWriteStreamsTheImageOverTheVSwitchOntoTheDiskWithTheFirstSerial(t *testing.T) {
 	r := newRescue(t, nil)
 	s := &imageServer{}

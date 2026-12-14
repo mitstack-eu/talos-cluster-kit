@@ -210,15 +210,20 @@ func TestCI_ReleaseNeedsEveryGateAndPinsTheDigestsTheTemplatePushedAndSigned(t *
 	assert.Equal(t, "${{ steps.template-images.outputs.runner-ref }}", steps[verify].Env["RUNNER_REF"])
 }
 
-// Every image from another project that a cluster pulls is scanned by digest, and a refused one stops the release.
-func TestCI_ScansEachImageTheKitInstallsWithTheScanScriptAlone(t *testing.T) {
+// Every image from another project that a cluster pulls is scanned by digest against the images the base commit installed
+// in its place, and a refused one stops the release.
+func TestCI_ScansEachImageTheKitInstallsAgainstItsPredecessorsWithTheScanScriptAlone(t *testing.T) {
 	steps := ciJobSteps(t, "installed-images")
 
+	list := slices.IndexFunc(steps, func(s ciStep) bool { return strings.Contains(s.Run, `go run ./cmd/installed-images) > "$RUNNER_TEMP/base-images"`) })
 	scan := slices.IndexFunc(steps, func(s ciStep) bool { return strings.Contains(s.Run, "scan-image.sh") })
-	require.GreaterOrEqual(t, scan, 0, "the job runs block-kit's scan-image.sh")
+	require.GreaterOrEqual(t, list, 0, "the job lists the images the base commit installed, with the base commit's own program")
+	require.Greater(t, scan, list, "the job runs block-kit's scan-image.sh once the base list is written")
+	assert.EqualValues(t, 0, steps[0].With["fetch-depth"], "the job checks out the full history, so the base commit is present")
+	assert.Equal(t, "${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}", steps[list].Env["BASE"])
 	run := steps[scan].Run
-	assert.Contains(t, run, "go run ./cmd/installed-images", "it scans the list the kit's own program prints")
-	assert.Regexp(t, `scripts/scan-image\.sh "\$image"(\s|$)`, run, "it hands the scan the image as its only argument")
+	assert.Contains(t, run, `go run ./cmd/installed-images -base "$RUNNER_TEMP/base-images"`, "it scans the list the kit's own program prints")
+	assert.Regexp(t, `scripts/scan-image\.sh "\$\{line\[@\]\}"(\s|$)`, run, "it hands the scan the image followed by its predecessors")
 	assert.Contains(t, run, "docker pull --platform linux/amd64 \"$image\"", "it pulls each image by its digest for the platform nodes run")
 }
 

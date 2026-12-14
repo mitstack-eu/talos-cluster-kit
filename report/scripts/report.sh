@@ -179,17 +179,27 @@ probe_lists_route() {
     -o "$work/lists-route.json" -w '%{http_code}' "$LISTS_URL"
 }
 
-# lists_route sets lists_apart to whether the platform answered the post of no list as one with the lists route.
+# lists_route sets lists_apart to whether the platform answered the post of no list as one with the lists route, and
+# otherwise logs curl's exit status, its first 256 bytes of error and, on a 200, the answer's first 256 bytes.
 lists_route() {
-  local status
-  status=$(cat "$work/lists-route.out" 2> /dev/null) || status=
+  local status detail said
   lists_apart=false
+  if [ ! -f "$work/lists-route.status" ]; then
+    echo "report: the run could not post no list to the platform, so the report carries each list inline as far as the platform's limit allows"
+    return
+  fi
+  status=$(cat "$work/lists-route.out" 2> /dev/null) || status=
   if [ "$status" = 200 ] &&
     jq -e '(.stored | type) == "array" and (.refused | type) == "array"' "$work/lists-route.json" > /dev/null 2>&1; then
     lists_apart=true
-  else
-    echo "report: the platform answers a post of no list with HTTP ${status:-000}, so the report carries each list inline as far as the platform's limit allows"
+    return
   fi
+  echo "report: the platform answers a post of no list with HTTP ${status:-000}, so the report carries each list inline as far as the platform's limit allows"
+  detail="report: the post of no list ended with curl exit status $(cat "$work/lists-route.status")"
+  said=$(head -c 256 "$work/lists-route.err" 2> /dev/null | tr '\n' ' ') || said=
+  [ -z "${said// /}" ] || detail+=", and curl said: ${said% }"
+  [ "$status" != 200 ] || detail+=", and the platform answered: $(head -c 256 "$work/lists-route.json" 2> /dev/null | tr '\n' ' ')"
+  echo "$detail"
 }
 
 # read_egress opens a TLS connection to EGRESS_URL. -q reads no ~/.curlrc, and without --fail any answer over a verified
@@ -1612,13 +1622,13 @@ name_lists() {
 
 # send_lists sends each list the platform's answer to the report wants, once, in posts of at most
 # lists_post_max_bytes, and sets lists_unsent when the platform did not store one, so main exits non-zero after the
-# TTL step.
+# TTL step. A platform without the lists route wants none, whatever it answers, and so does a 200 with no listsWanted.
 send_lists() {
   local digest file bytes wanted batch=() batch_bytes=0
   lists_unsent=0
-  [ "$report_status" != 204 ] || return 0
-  if [ "$report_status" != 200 ] || ! wanted=$(jq -r 'if (.listsWanted | type) == "array" then .listsWanted[]
-    else error("no listsWanted") end' "$work/post.out" 2> /dev/null | sort -u); then
+  [ "$lists_apart" = true ] && [ "$report_status" != 204 ] || return 0
+  if [ "$report_status" != 200 ] || ! wanted=$(jq -r 'if has("listsWanted") | not then empty
+    elif (.listsWanted | type) == "array" then .listsWanted[] else error("no listsWanted") end' "$work/post.out" 2> /dev/null | sort -u); then
     echo "report: the platform's answer to the report does not name the lists it wants as JSON" >&2
     lists_unsent=1
     return 0

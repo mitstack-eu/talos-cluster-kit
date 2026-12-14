@@ -167,22 +167,9 @@ write_files:
     permissions: "0755"
     content: |
       #!/usr/bin/env bash
-      # Prepares a gateway once its packages are installed: copies every image of the mirror list into the local registry by
-      # digest with the skopeo image tools.env pins, then copies talosctl, kubectl and every served manifest out of the tools
-      # image tools.env names, read from that registry by its digest, refusing a file whose sha256 differs from tools.env or
-      # the list. Only then does it write the completion file, which Caddy waits for. Each step runs within its tools.env
-      # bound. The gateway has no login, so a failure writes its stage and error to GATEWAY_CONSOLE and GATEWAY_ISSUE, then
-      # powers the gateway off.
-      # Usage: prepare.sh <tools.env> <images.txt> <manifests.txt> <manifest dir> <completion file>
-      #   images.txt holds one name:tag@sha256:digest per line, and manifests.txt
-      #   one "<file name> <sha256> <path in the tools image>" per line.
-      #   PREPARE_BIN_DIR names where the binaries go, /usr/local/bin by default.
-      # It exists so the nodes pull and fetch only from the gateway, while the
-      # gateway alone reaches the public registries, and only for pinned bytes.
       set -euo pipefail
 
       readonly registry=127.0.0.1:5000
-      # The tools container is created and never started, so nothing in the tools image runs on the gateway.
       readonly tools_container=mitstack-gateway-tools
       stage="its start"
       completion=
@@ -215,7 +202,6 @@ write_files:
       trap power_off_unless_complete EXIT
       trap 'exit 143' TERM
 
-      # check_bounded <status> <what did not happen> <bound> fails on a step's non-zero status, naming the bound it overran.
       check_bounded() {
         case $1 in
           0) ;;
@@ -224,7 +210,6 @@ write_files:
         esac
       }
 
-      # mirror_image <name:tag@digest> copies one image, its digest preserved, under its name and tag, within COPY_SECONDS.
       mirror_image() {
         local ref=$1 name_tag digest status=0
         stage="the copy of $ref"
@@ -235,7 +220,6 @@ write_files:
         check_bounded "$status" "$ref did not copy into the gateway's image mirror" "$COPY_SECONDS"
       }
 
-      # open_tools_image creates the tools container from TOOLS_IMAGE as the local registry holds it, by its digest.
       open_tools_image() {
         local name_tag=${TOOLS_IMAGE%@*} status=0
         stage="the read of $TOOLS_IMAGE from the gateway's image mirror"
@@ -244,8 +228,6 @@ write_files:
         check_bounded "$status" "$TOOLS_IMAGE did not read from the gateway's image mirror" "$EXTRACT_SECONDS"
       }
 
-      # extract_checked <path> <sha256> <dest> <mode> copies one file out of the tools container within EXTRACT_SECONDS, and
-      # writes it only once its bytes match.
       extract_checked() {
         local tmp status=0
         stage="the copy of $1 out of the tools image"
@@ -260,8 +242,6 @@ write_files:
         rm -f "$tmp"
       }
 
-      # install_from_tools_image <manifests.txt> <manifest dir> copies talosctl, kubectl and every served manifest out of the
-      # tools image, which the mirror holds by now.
       install_from_tools_image() {
         local bin_dir=${PREPARE_BIN_DIR:-/usr/local/bin} file sha256 path status=0
         open_tools_image
@@ -281,7 +261,6 @@ write_files:
       main() {
         [ "$#" -eq 5 ] || fail "usage: prepare.sh <tools.env> <images.txt> <manifests.txt> <manifest dir> <completion file>"
         completion=$5
-        # shellcheck source=/dev/null
         . "$1"
         if [ -z "${EXTRACT_SECONDS:-}" ] || [ -z "${COPY_SECONDS:-}" ]; then
           fail "tools.env names no bound for a copy"
@@ -305,16 +284,6 @@ write_files:
     permissions: "0755"
     content: |
       #!/usr/bin/env bash
-      # Starts etcd on a cluster's first control-plane node from the gateway, either
-      # empty or restored from a snapshot. After a restore it deletes every Node
-      # object outside --keep, and on every exit it deletes the admin talosconfig and
-      # the kubeconfig derived from it.
-      # Usage: bootstrap.sh --node <address> --talosconfig <file> [--recover-from <snapshot> --keep <hostname>...]
-      #   BOOTSTRAP_WAIT_ATTEMPTS and BOOTSTRAP_WAIT_SECONDS bound the wait for the
-      #   restored API server, 60 attempts 5 seconds apart by default.
-      # It exists because the bootstrap call accepts only the os:admin role, so the
-      # credential lives on the gateway for this one call and never on a node, and
-      # because a restore onto new servers stalls until the old Node objects go.
       set -euo pipefail
 
       node="" talosconfig="" snapshot="" keep=()

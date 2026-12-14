@@ -445,3 +445,68 @@ func TestSubscribe_AReadOutlivesARestartOfTheOperatorOnTheOneHelperItBeganAndIts
 	assert.NotContains(t, e.Cloud.Servers, reading, "the read's helper")
 	assertNothingLeft(t, e, hel1Server)
 }
+
+// assertOneWaitEach checks no call waited on more than one Hetzner action, which keeps each inside the platform's
+// two-minute verb timeout.
+func assertOneWaitEach(t *testing.T, answers []robotclustertest.Answer) {
+	t.Helper()
+	for _, a := range answers {
+		assert.LessOrEqual(t, a.Waits, 1, "the %s answering %q waited on %d Hetzner actions", a.Op, a.Detail, a.Waits)
+	}
+}
+
+func TestSubscribe_EachCallOfTheWorkersInstallWaitsOnOneHetznerActionAtMostAndLeavesNoImageServer(t *testing.T) {
+	t.Parallel()
+	e := onHel1Server(t)
+
+	settled := e.SettleHooks(nil)
+
+	require.NoError(t, settled.Err(), "the settle")
+	require.False(t, settled.Pending, "the cluster did not settle: %s", settled.Detail)
+	assertOneWaitEach(t, e.Answers())
+	assert.Equal(t, robotcluster.WorkerWritten, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress")
+	assert.Empty(t, e.ByRole(robotcluster.RoleImageServer), "image servers once the worker is written")
+	assertNothingLeft(t, e, hel1Server)
+}
+
+func TestSubscribe_AFailedWriteDeletesItsImageServerBeforeItsRefusalWaitingOnOneHetznerActionAtMostPerCall(t *testing.T) {
+	t.Parallel()
+	e := onHel1Server(t, instantBuild)
+	untilWrite(t, e)
+	e.WorkerCard = "02:00:00:00:00:99"
+	e.PlayHelpers()
+	before := len(e.Answers())
+
+	var refused robotclustertest.Answer
+	for range 5 {
+		if refused = e.Post("subscribe"); refused.Err() != nil {
+			break
+		}
+	}
+
+	require.Error(t, refused.Err(), "the subscribes after the failed write ended in no refusal")
+	assert.Contains(t, refused.Detail, "worker-card-changed", "the refusal")
+	assertOneWaitEach(t, e.Answers()[before:])
+	assert.Empty(t, e.ByRole(robotcluster.RoleImageServer), "the image server a refused write leaves")
+	assertNothingLeft(t, e, hel1Server)
+}
+
+func TestSubscribe_AStartThatDeletesAHelperALostCallLeftWaitsOnThatDeleteAloneAndStartsInTheNextCall(t *testing.T) {
+	t.Parallel()
+	e := onHel1Server(t)
+	labels := map[string]string{controlplane.KeyBlock: e.Config.Block, robotcluster.KeyHelperOf: e.Sub, controlplane.KeyRole: string(robotcluster.RoleHelper)}
+	ctx := context.Background()
+	fw, err := e.Cloud.CreateFirewall(ctx, controlplane.FirewallSpec{Name: e.Sub + "-helper", Labels: labels})
+	require.NoError(t, err)
+	servers, err := e.Cloud.CreateServers(ctx, controlplane.ServerSpec{Name: e.Sub + "-helper", ServerType: "cx23", Location: "hel1",
+		Image: robotcluster.HelperImage, FirewallIDs: []int64{fw.ID}, PublicIPv4: true, Labels: labels})
+	require.NoError(t, err)
+
+	settled := e.SettleHooks(nil)
+
+	require.NoError(t, settled.Err(), "the settle")
+	require.False(t, settled.Pending, "the cluster did not settle: %s", settled.Detail)
+	assertOneWaitEach(t, e.Answers())
+	assert.NotContains(t, e.Cloud.Servers, servers[0].ID, "the helper a lost call left")
+	assertNothingLeft(t, e, hel1Server)
+}

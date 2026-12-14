@@ -796,7 +796,8 @@ func (f *Fake) ListFirewalls(_ context.Context, sel string) ([]controlplane.Fire
 func (f *Fake) CreateFirewall(_ context.Context, spec controlplane.FirewallSpec) (controlplane.Firewall, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.write(true)
+	// Hetzner answers the create of a firewall applied to nothing with its rules already set, so the adapter's wait polls nothing.
+	f.write(false)
 	fw := &controlplane.Firewall{ID: f.id(), Name: spec.Name, Labels: maps.Clone(spec.Labels), RuleCount: len(spec.Outbound), Outbound: slices.Clone(spec.Outbound)}
 	f.Firewalls[fw.ID] = fw
 	return *fw, nil

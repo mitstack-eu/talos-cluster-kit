@@ -25,7 +25,7 @@ const (
 	KeyWorkerHelper  = "mitstack.dev/worker-helper"
 	KeyWorkerMailbox = "mitstack.dev/worker-mailbox"
 	// KeyWorkerPrepared and KeyWorkerBooted record whether the step adopted the server and still owes its reset; a step
-	// recorded without them is taken as both, the clean-up that leaves nothing standing.
+	// recorded without them is taken as adopted and owing its reset, since resetting once more beats skipping one.
 	KeyWorkerPrepared = "mitstack.dev/worker-prepared"
 	KeyWorkerBooted   = "mitstack.dev/worker-booted"
 	// KeyWorkerEmpty counts the reads whose mailbox expired empty, which end in failed at emptyReadsAllowed.
@@ -56,17 +56,14 @@ type helperCloud struct {
 	subID string
 }
 
-// helperServerTypes are the helper's types by preference, the smallest x86 ones first, since HelperImage is x86 and a
-// helper runs one SSH session; the list goes on so one sold-out type does not stop a step.
-var helperServerTypes = []string{"cx23", "cpx22", "cx33", "cpx32"}
-
 func (h helperCloud) CreateHelper(ctx context.Context, s robot.HelperServer) (int64, netip.Addr, error) {
 	labels := helperLabels(h.block, h.subID)
 	fw, err := h.api.CreateFirewall(ctx, controlplane.FirewallSpec{Name: s.Name, Labels: labels, Outbound: s.Outbound})
 	if err != nil {
 		return 0, netip.Addr{}, err
 	}
-	serverType, err := (&controlplane.OrderableTypes{API: h.api}).First(ctx, "helper", helperServerTypes, s.Location)
+	// The plane's types are x86 as HelperImage is, smallest first, so one sold-out type does not stop a step.
+	serverType, err := (&controlplane.OrderableTypes{API: h.api}).First(ctx, "helper", controlplane.ServerTypes, s.Location)
 	if err != nil {
 		return 0, netip.Addr{}, errors.Join(err, h.api.DeleteFirewall(ctx, fw.ID))
 	}
@@ -178,8 +175,13 @@ func pendingStep(labels map[string]string) (robot.Pending, bool) {
 	if err != nil || id <= 0 || labels[KeyWorkerMailbox] == "" {
 		return robot.Pending{}, false
 	}
+	return stepPending(id, labels), true
+}
+
+// stepPending is the step the labels record with helper id, adopted and owing its reset unless recorded otherwise.
+func stepPending(id int64, labels map[string]string) robot.Pending {
 	return robot.Pending{Helper: id, Mailbox: labels[KeyWorkerMailbox],
-		Prepared: labels[KeyWorkerPrepared] != "false", Booted: labels[KeyWorkerBooted] != "false"}, true
+		Prepared: labels[KeyWorkerPrepared] != "false", Booted: labels[KeyWorkerBooted] != "false"}
 }
 
 // leftHelper is whether the labels name a helper or mailbox no step waits on, whose clean-up failed.
@@ -196,8 +198,7 @@ func leftPending(labels map[string]string) (robot.Pending, error) {
 			return robot.Pending{}, fmt.Errorf("the cluster network records the helper %q, which is no server id", v)
 		}
 	}
-	return robot.Pending{Helper: id, Mailbox: labels[KeyWorkerMailbox],
-		Prepared: labels[KeyWorkerPrepared] != "false", Booted: labels[KeyWorkerBooted] != "false"}, nil
+	return stepPending(id, labels), nil
 }
 
 // pendingLabels records p under a helper label even when p has no helper, since that label marks a step left to clear.
@@ -223,15 +224,20 @@ func clearStep(l map[string]string) {
 
 // recordLeft records what a failed clean-up left, so the next Abandon takes it.
 func recordLeft(ctx context.Context, p controlplane.Plane, networkID int64, err error) error {
-	var failed *robot.CleanUpFailed
-	if !errors.As(err, &failed) {
-		return nil
-	}
-	labels, labelErr := pendingLabels(failed.Left)
-	if labelErr != nil {
+	labels, labelErr := leftLabels(err)
+	if labelErr != nil || labels == nil {
 		return labelErr
 	}
 	return setNetworkLabels(ctx, p, networkID, func(l map[string]string) { maps.Copy(l, labels) })
+}
+
+// leftLabels are the labels recording what a failed clean-up in err left, nil when err holds none.
+func leftLabels(err error) (map[string]string, error) {
+	var failed *robot.CleanUpFailed
+	if !errors.As(err, &failed) {
+		return nil, nil
+	}
+	return pendingLabels(failed.Left)
 }
 
 func cleanUpFailed(err error) bool {

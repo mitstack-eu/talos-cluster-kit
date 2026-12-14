@@ -9359,34 +9359,37 @@ over. The network label `mitstack.dev/worker-job` records which Update asked
 for the install, and the module compares it with the Update's job id.
 
 A write that finds the server's network card is not the one its hardware read
-found refuses with `worker-card-changed` instead. The rescue system stops
-before it touches the disk, and the clean-up puts back the server's firewall.
-The network label `mitstack.dev/worker-failure` holds `card-changed`, so the
-platform's retries keep that class. An Update that names the same server reads
-the card again before it writes.
+found refuses with the class `worker-card-changed` instead. The rescue system
+stops before it touches the disk, and the clean-up puts back the server's
+firewall. The network label `mitstack.dev/worker-failure` holds
+`card-changed`, so the platform's retries keep that class. An Update that
+names the same server reads the card again before it writes.
 
-A temporary server that Hetzner refuses because the project reached its server
-limit fails the subscribe with `server-limit-reached`, quoting Hetzner's
-message. The module creates the temporary server before it adopts, names or
-restarts the dedicated server, so that server keeps running as it stood. Delete
-a server in the project, or ask Hetzner to raise the limit, then subscribe
-again.
+Hetzner can refuse the helper because the customer's project holds as many
+servers as its limit allows. The subscribe then refuses with the class
+`server-limit-reached`, quoting Hetzner's message. The module creates the
+helper before it makes the dedicated server its own, renames it or restarts
+it, so that server keeps running as it stood. Delete a server in the project,
+or ask Hetzner to raise the limit, then subscribe again.
 
-The temporary server takes the first of `cx23`, `cpx22`, `cx33` and `cpx32`
-that Hetzner sells in the dedicated server's location at that moment. When it
-sells none of them there, the subscribe fails with `server-unavailable`, and a
-later subscribe tries again.
+The helper takes the first of the plane's server types, `ServerTypes` in
+`controlplane/plane.go`, that Hetzner sells in the dedicated server's location
+at that moment. Those types are x86 like the helper's image, smallest first.
+When Hetzner sells none of them there, the subscribe refuses with the class
+`server-unavailable`, and a later subscribe tries again.
 
-The network records the temporary server's step in four labels. The labels
-`mitstack.dev/worker-helper` and `mitstack.dev/worker-mailbox` name the
-temporary server and its mailbox. A step that failed before it made either
-records the temporary server as `0` and no mailbox, so the next call still
-clears the rescue boot it set up. The label `mitstack.dev/worker-prepared`
-says whether the step adopted the server, and `mitstack.dev/worker-booted`
-whether the server still needs a restart back into its disk. When a clean-up
-fails part way, the module records what it left in these labels, and the next
-call finishes the clean-up from there. A step recorded by an earlier version,
-without the last two labels, is taken as adopted and owing that restart.
+The network records the helper's step in four labels. The labels
+`mitstack.dev/worker-helper` and `mitstack.dev/worker-mailbox` name the helper
+and its mailbox. A step that failed before it made either records the helper
+as `0` and no mailbox, so the next call still clears the rescue boot it set
+up. The label `mitstack.dev/worker-prepared` says whether the step made the
+server its own, and `mitstack.dev/worker-booted` whether the server still
+needs a restart back into its disk. When a clean-up fails part way, the
+module records what it left in these labels, and the next call finishes the
+clean-up from there. A step whose network holds the first two labels without
+the last two is taken as one that made the server its own and still owes the
+restart, since a restart too many costs one reboot and one too few leaves the
+server in its rescue system.
 
 Giving the server up takes out the install's Job, the image server, the load
 balancer's address for the worker and the vSwitch's subnet. It then puts back

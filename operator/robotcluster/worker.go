@@ -141,7 +141,8 @@ func (c convergence) beginStep(network controlplane.Network, what, status string
 		labels[KeyWorkerServer] = strconv.FormatInt(server, 10)
 		if err := setWorkerProgress(ctx, c.plane, network.ID, status, labels); err != nil {
 			// An unrecorded step is one no later call can take or clear, so it is cleared now.
-			return errors.Join(err, h.Abandon(ctx, c.robotTarget().target(), p))
+			abandoned := h.Abandon(ctx, c.robotTarget().target(), p)
+			return errors.Join(err, abandoned, recordLeft(ctx, c.plane, network.ID, abandoned))
 		}
 		return nil
 	}}
@@ -274,21 +275,18 @@ func (c convergence) imageServerOld() bool {
 // recordTaken records the step's outcome, keeping the helper's labels while left holds a clean-up that failed.
 func (c convergence) recordTaken(ctx context.Context, network controlplane.Network, status string, labels map[string]string, left error) error {
 	if status == "" {
-		return left
+		return errors.Join(left, recordLeft(ctx, c.plane, network.ID, left))
 	}
 	if labels == nil {
 		labels = map[string]string{}
 	}
-	var failed *robot.CleanUpFailed
-	if errors.As(left, &failed) {
-		stepLabels, err := pendingLabels(failed.Left)
-		if err != nil {
-			return errors.Join(err, left)
-		}
-		maps.Copy(labels, stepLabels)
+	stepLabels, err := leftLabels(left)
+	if err != nil {
+		return errors.Join(err, left)
 	}
-	err := setNetworkLabels(ctx, c.plane, network.ID, func(l map[string]string) {
-		if failed == nil {
+	maps.Copy(labels, stepLabels)
+	err = setNetworkLabels(ctx, c.plane, network.ID, func(l map[string]string) {
+		if stepLabels == nil {
 			clearStep(l)
 		}
 		if status != WorkerReading {

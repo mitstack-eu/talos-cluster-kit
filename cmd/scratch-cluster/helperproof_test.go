@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -83,6 +84,88 @@ func TestScratch_ADedicatedServersReadRunsFromAHelperAndAnAbandonedStepLeavesNot
 	t.Logf("abandoning helper %d and mailbox %s before the helper deposits", p.Helper, p.Mailbox)
 	require.NoError(t, helper.Abandon(ctx, target, p), "the abandon")
 	rescue.assertNothingLeft(ctx, t, fake, target, p, in)
+
+	t.Run("a helper past the project's server limit leaves the dedicated server untouched", func(t *testing.T) {
+		atLimit := cloudThrough(t, func(r *http.Request) bool { return r.Method == http.MethodPost && r.URL.Path == "/v1/servers" },
+			http.StatusForbidden, `{"error":{"code":"resource_limit_exceeded","message":"server limit exceeded"}}`)
+		limited, err := k.Helper(ctx, k.NewPlane(robotcluster.CloudAPIAt(atLimit, scratchBlock)(in.hetznerToken), in.label.subscription(), string(in.label)), fake.ClientAt(proxy.URL))
+		require.NoError(t, err)
+		before, resets, firewall := fake.State(proofServer), len(fake.FirewallsAtReset(proofServer)), fake.Firewall(proofServer)
+
+		_, err = limited.Begin(ctx, target, robotworker.ReadArgs()...)
+
+		var refused *controlplane.Refusal
+		require.ErrorAs(t, err, &refused, "the Begin of a helper past the limit")
+		after := fake.State(proofServer)
+		t.Logf("Begin refused with class %s: %s", refused.Class, refused.Message)
+		t.Logf("the dedicated server before: name %q, boots %s, rescue active %v; after: name %q, boots %s, rescue active %v; resets during the Begin: %d",
+			before.Name, before.Booted, before.RescueActive, after.Name, after.Booted, after.RescueActive, len(fake.FirewallsAtReset(proofServer))-resets)
+		assert.Equal(t, "server-limit-reached", refused.Class)
+		assert.Contains(t, refused.Message, "server limit exceeded", "the refusal quotes Hetzner's limit")
+		assert.Equal(t, before, after, "the dedicated server's name and boot")
+		assert.Equal(t, resets, len(fake.FirewallsAtReset(proofServer)), "resets of the dedicated server")
+		assert.Equal(t, firewall, fake.Firewall(proofServer), "the dedicated server's firewall")
+		assertNoHelper(ctx, t, hc, in)
+	})
+
+	t.Run("a clean-up that fails halfway leaves its rest to the next Abandon, which resets nothing twice", func(t *testing.T) {
+		var refusedDelete atomic.Bool
+		flaky := cloudThrough(t, func(r *http.Request) bool {
+			return r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/servers/") && refusedDelete.CompareAndSwap(false, true)
+		}, http.StatusForbidden, `{"error":{"code":"forbidden","message":"refused by the proof"}}`)
+		halfway, err := k.Helper(ctx, k.NewPlane(robotcluster.CloudAPIAt(flaky, scratchBlock)(in.hetznerToken), in.label.subscription(), string(in.label)), fake.ClientAt(proxy.URL))
+		require.NoError(t, err)
+		p, err := halfway.Begin(ctx, target, robotworker.ReadArgs()...)
+		require.NoError(t, err, "the Begin")
+		resets := len(fake.FirewallsAtReset(proofServer))
+
+		err = halfway.Abandon(ctx, target, p)
+
+		var failed *robot.CleanUpFailed
+		require.ErrorAs(t, err, &failed, "the Abandon whose helper delete Hetzner refused")
+		t.Logf("the first Abandon failed: %v; it left helper %d, mailbox %q, prepared %v, owing a reset %v; resets it made: %d",
+			failed.Err, failed.Left.Helper, failed.Left.Mailbox, failed.Left.Prepared, failed.Left.Booted, len(fake.FirewallsAtReset(proofServer))-resets)
+		assert.Equal(t, p.Helper, failed.Left.Helper, "the helper the clean-up left")
+		assert.False(t, failed.Left.Booted, "the clean-up's own reset landed, so none is owed")
+		assert.Equal(t, resets+1, len(fake.FirewallsAtReset(proofServer)), "the clean-up's one reset")
+
+		require.NoError(t, halfway.Abandon(ctx, target, failed.Left), "the second Abandon, with what the first left")
+		t.Logf("the second Abandon succeeded; resets since the first: %d", len(fake.FirewallsAtReset(proofServer))-resets-1)
+		assert.Equal(t, resets+1, len(fake.FirewallsAtReset(proofServer)), "no second reset")
+		rescue.assertNothingLeft(ctx, t, fake, target, p, in)
+	})
+}
+
+// cloudThrough is the Cloud API's address through a proxy that answers each request refuse matches with status and body
+// in Hetzner's form, and passes every other one on.
+func cloudThrough(t *testing.T, refuse func(*http.Request) bool, status int, body string) string {
+	t.Helper()
+	upstream, err := url.Parse(strings.TrimSuffix(controlplane.Endpoint, "/v1"))
+	require.NoError(t, err)
+	forward := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(upstream) }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if refuse(r) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+			return
+		}
+		forward.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL + "/v1"
+}
+
+func assertNoHelper(ctx context.Context, t *testing.T, hc *hcloud.Client, in inputs) {
+	t.Helper()
+	selector := robotcluster.HelperSelector(scratchBlock, in.label.subscription())
+	helpers, err := hc.Server.AllWithOpts(ctx, hcloud.ServerListOpts{ListOpts: hcloud.ListOpts{LabelSelector: selector}})
+	require.NoError(t, err)
+	firewalls, err := hc.Firewall.AllWithOpts(ctx, hcloud.FirewallListOpts{ListOpts: hcloud.ListOpts{LabelSelector: selector}})
+	require.NoError(t, err)
+	t.Logf("left standing: %d helpers, %d helper firewalls", len(helpers), len(firewalls))
+	assert.Empty(t, helpers, "no helper of the subscription stands")
+	assert.Empty(t, firewalls, "no helper firewall of the subscription stands")
 }
 
 func proofInputs(t *testing.T) inputs {

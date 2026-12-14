@@ -109,7 +109,7 @@ func awaitingWorker(p controlplane.Plane, st controlplane.State) controlplane.Pl
 	return p
 }
 
-// beginStep begins a read or a write on a helper, after deleting any helper a lost step left, and records it under
+// beginStep deletes any helper a lost step left, or else begins a read or a write on a helper and records it under
 // status, or records a helper whose clean-up failed for the next call to delete.
 func (c convergence) beginStep(network controlplane.Network, what, status string, args []string) controlplane.Step {
 	server := c.req.params.robotServer
@@ -240,8 +240,8 @@ func (c convergence) readTaken(ctx context.Context, network controlplane.Network
 }
 
 // writeTaken records a write written, lost when its helper never answered, read again while the image server is young
-// and did not answer, and failed otherwise. A later call deletes the image server, since the helper's delete is this
-// call's one wait on Hetzner.
+// and did not answer, and failed otherwise, leaving a written or failed write's image server to a later call since the
+// helper's delete is this call's one wait on Hetzner.
 func (c convergence) writeTaken(finished error) (string, map[string]string, error) {
 	stepErr, left := splitFinish(finished)
 	var failed *robot.StepFailed

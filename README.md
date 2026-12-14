@@ -3479,8 +3479,8 @@ The `revision` reads `null` in two cases, and a reader takes either as no
 revision to judge. Argo CD writes no revision until it has compared the
 Application once. An Application with several sources keeps one revision per
 source in `status.sync.revisions`, which the report does not read. The
-revision stays when the report leaves out the applied objects to keep the body
-within the platform's 256 KiB.
+revision stays when an Application's applied objects are too many for the
+platform to take, as the section on the applied objects describes.
 
 Each Application also carries `operation`, the outcome of Argo CD's last sync
 of it, from `status.operationState`. Its `phase` is Argo CD's own, such as
@@ -3675,9 +3675,10 @@ runs kube-bench and then kubescape. Forty failed kit Jobs whose messages each
 fill the cut with plain text add about 11 KB: 40 messages of 256 bytes, each
 with its `"message"` key. When a body would reach the limit, the report leaves
 out the mesh's oldest log lines first, then the start and mesh redirection of
-each pod outside the watched DaemonSets, then Applications' applied objects,
-and last curl's message in each Traefik answer. The kit Jobs' messages stay
-whole.
+each pod outside the watched DaemonSets, and last curl's message in each
+Traefik answer. The kit Jobs' messages stay whole. Applications' applied
+objects never count against the limit, since they travel apart from the
+report.
 
 The kit's scripts print what they refuse and why, and write a key or a token
 only to a file. No test checks that a message holds no secret. kube-bench and
@@ -4013,19 +4014,28 @@ cut, only the pods of the DaemonSets `traefik/traefik`,
 `istio-system/istio-cni-node` and `istio-system/ztunnel` keep `startedAt` and
 `meshRedirection`. Every other pod then leaves both keys out instead of giving
 them as `null`, so a reader can tell a value left out for size from a missing
-annotation. This step comes before any applied objects go, because no reader
-of the report needs either key of another pod, while the kit's release
-read-back and the platform's settle read the applied lists.
+annotation. No reader of the report needs either key of another pod.
 
-When the body is still past the limit, the report leaves out one
-Application's applied objects at a time, whole, until the body fits. It takes
-each component's list first, which is each Application whose name starts with
-`ARGOCD_COMPONENT_PREFIX`, the prefix the kit renders from
-`rollout.ApplicationPrefix`, the largest first. Only then does it
-take any other list, again the largest first. A block's own app therefore
-keeps its list longest, and the cluster's removal Jobs keep theirs while any
-component's remains. Each Application still carries its name, health, sync and
-revision.
+Each Application's applied objects travel apart from the report. The report
+names the list by `resourcesDigest`, `sha256:` and the hex SHA-256 of the
+list's exact bytes, and measures the body with that digest in the list's
+place. The platform answers the report with `listsWanted`, the digests it does
+not yet hold. The report then posts those lists to `LISTS_URL`, under the
+report token, in posts of at most 1 MiB, and a list two Applications share
+goes once. The platform joins each list it stores back beside its digest when
+a reader asks for the reports, so the kit's release read-back and the
+platform's settle read every list whole.
+
+A list past 256 KiB, which is 262,144 bytes, is more than the platform takes
+in one. The report names no digest for it and logs
+`report: the applied objects of <name> take <n> bytes, past the 262144 the platform takes in one list, so the report names none`.
+That Application still carries its name, health, sync and revision.
+
+When the platform did not store a list it wanted, the run logs why, either
+`report: the platform did not take the lists: HTTP <status>` or
+`report: the platform refused the list <digest>: <reason>`. It still gives
+its finished Jobs the one-day TTL, and then exits non-zero. The next report
+names the list again, and the platform wants it again.
 
 When the body is past the limit even then, each answer in `ingressAnswers`
 that curl gave keeps its `exitStatus` and leaves its `message` out. The exit
@@ -6376,9 +6386,9 @@ Application with the objects it applied. `Release.ReadBack` reads the release
 back only when each component's Application reads Synced, which means the cluster matches the repository, and Healthy, which means its objects run, and
 lists exactly the objects the release states for it, each Synced. Until
 Argo CD compares the new release, its Application still lists the marker of
-the release before, so the report reads nothing back. A report that would
-reach 256 KiB leaves out components' objects before any other list, and reads
-nothing back either once it leaves one out. The report also carries
+the release before, so the report reads nothing back. A component whose list
+the platform has not yet joined, or whose list passes the 256 KiB the platform
+takes in one, lists no objects, so the report reads nothing back either. The report also carries
 `operation`, the outcome of Argo CD's last sync of each Application. That sync succeeds only once the component's handover Job
 succeeded, so the read-back also waits for a sync that reads Succeeded, and a
 release reads back only once every component is handed over.

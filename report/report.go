@@ -24,7 +24,6 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/internal/tmpl"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/openbaoinit"
-	"github.com/mitstack-eu/talos-cluster-kit/rollout"
 	"github.com/mitstack-eu/talos-cluster-kit/tools"
 )
 
@@ -115,6 +114,8 @@ const ProofScriptLimit = 2048
 type Inputs struct {
 	// URL is the platform endpoint the report posts to, over HTTPS.
 	URL string
+	// ListsURL is the platform endpoint the report sends the Argo CD object lists the platform wants to, over HTTPS.
+	ListsURL string
 	// SubscriptionID names the cluster's subscription in every report.
 	SubscriptionID string
 	// ToolsImage is the image built from tools/Dockerfile, by digest, which carries the report's and its probe's scripts.
@@ -212,6 +213,7 @@ func Manifests(in Inputs) ([]byte, error) {
 		"Namespace":          nodeconfig.TalosAPINamespace,
 		"Image":              in.ToolsImage,
 		"ReportURL":          in.URL,
+		"ListsURL":           in.ListsURL,
 		"SubscriptionID":     in.SubscriptionID,
 		"TokenSecret":        TokenSecret,
 		"Script":             tools.ScriptDir + "/report.sh",
@@ -235,7 +237,6 @@ func Manifests(in Inputs) ([]byte, error) {
 		"GitHubAPI":          sweepAPI,
 		"GatherQuiet":        int(GatherQuiet / time.Second),
 		"GatherMost":         int(GatherMost / time.Second),
-		"ComponentPrefix":    rollout.ApplicationPrefix,
 	}
 	if in.Runners != nil {
 		data["RunnerScaleSets"] = strings.Join(in.Runners.ScaleSetNames(), " ")
@@ -302,6 +303,11 @@ func Manifests(in Inputs) ([]byte, error) {
 
 // withoutComments drops each line starting with #, which YAML reads as a comment at column 0, because a machine config
 // has no reader for one and every byte of it counts against a builder's user data limit.
+func isHTTPS(address string) bool {
+	u, err := url.Parse(address)
+	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil
+}
+
 func withoutComments(manifests []byte) []byte {
 	var kept []byte
 	for line := range bytes.Lines(manifests) {
@@ -313,9 +319,11 @@ func withoutComments(manifests []byte) []byte {
 }
 
 func (in Inputs) validate() error {
-	u, err := url.Parse(in.URL)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+	if !isHTTPS(in.URL) {
 		return fmt.Errorf("report URL %q is not an https URL", in.URL)
+	}
+	if !isHTTPS(in.ListsURL) {
+		return fmt.Errorf("lists URL %q is not an https URL", in.ListsURL)
 	}
 	if !subscriptionIDRe.MatchString(in.SubscriptionID) {
 		return fmt.Errorf("subscription id %q is not a label value", in.SubscriptionID)

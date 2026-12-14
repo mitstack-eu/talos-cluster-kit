@@ -18,17 +18,26 @@ func TestRun_PrintsEachInstalledImageOnALineOfItsOwn(t *testing.T) {
 	want, err := controlplane.InstalledImages()
 	require.NoError(t, err)
 	require.NotEmpty(t, want)
-	base := filepath.Join(t.TempDir(), "base-images")
-	require.NoError(t, os.WriteFile(base, []byte(want[0]+"\n"), 0o600))
-	var stdout, stderr, withBase bytes.Buffer
+	var stdout, stderr bytes.Buffer
 
 	code := run(nil, &stdout, &stderr)
 
 	assert.Equal(t, 0, code, "stderr: %s", stderr.String())
 	assert.Equal(t, strings.Join(want, "\n")+"\n", stdout.String(), "one reference per line, which the scan job reads")
-	assert.Equal(t, 0, run([]string{"-base", base}, &withBase, &stderr), "stderr: %s", stderr.String())
-	assert.True(t, strings.HasPrefix(withBase.String(), want[0]+" "+want[0]+"\n"), "an unchanged image names itself as its predecessor")
-	assert.Equal(t, 1, run([]string{"-base", base + ".missing"}, &withBase, &stderr), "a base list it cannot read fails the job")
+}
+
+func TestRun_WithTheBaseCommitsListNamesAnUnchangedImageAsItsOwnPredecessorAndFailsOnAnUnreadableList(t *testing.T) {
+	want, err := controlplane.InstalledImages()
+	require.NoError(t, err)
+	base := filepath.Join(t.TempDir(), "base-images")
+	require.NoError(t, os.WriteFile(base, []byte(want[0]+"\n"), 0o600))
+	var stdout, stderr bytes.Buffer
+
+	code := run([]string{"-base", base}, &stdout, &stderr)
+
+	assert.Equal(t, 0, code, "stderr: %s", stderr.String())
+	assert.True(t, strings.HasPrefix(stdout.String(), want[0]+" "+want[0]+"\n"), "an unchanged image names itself as its predecessor")
+	assert.Equal(t, 1, run([]string{"-base", base + ".missing"}, &stdout, &stderr), "a base list it cannot read fails the job")
 }
 
 func TestPredecessors_NamesTheSameReferenceElseEveryBaseImageOfTheSameRepository(t *testing.T) {

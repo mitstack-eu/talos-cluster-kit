@@ -174,9 +174,8 @@ jobs:
         run: scripts/patched-image.sh build cluster-autoscaler cluster-autoscaler:ci
 
   # A cluster pulls each of these images by digest, so each is scanned as the kit's own images are, with block-kit's
-  # scan-image.sh of the release ci/go.mod requires. The kit cannot fix another project's image, so each is judged
-  # against the images the base commit installed in its place: a raised image stops on a finding none of them carried,
-  # an added one on every fixable finding, and an unchanged one never. With no base commit every image is judged as new.
+  # scan-image.sh of the release ci/go.mod requires, against the images the base commit installed in its place, since
+  # the kit cannot fix another project's image.
   installed-images:
     name: installed images
     runs-on: ubuntu-latest

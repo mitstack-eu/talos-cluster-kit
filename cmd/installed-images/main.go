@@ -1,11 +1,9 @@
 // Command installed-images prints each image from another project that a cluster the kit builds may pull, one
 // name:tag@digest reference per line, so CI scans every one of them before a release.
 //
-// Usage: go run ./cmd/installed-images [-base <file>]
+// Usage: go run ./cmd/installed-images [-base <the base commit's own list>]
 //
-// With -base, naming the list the base commit printed, each line goes on to name the images that one replaces: itself
-// when the base commit installed it unchanged, else every image of the same repository the base commit installed. A
-// scan then stops only on a finding none of them carried, and an image with none named is judged as new.
+// With -base each line goes on to name the images the base commit installed in that one's place.
 package main
 
 import (

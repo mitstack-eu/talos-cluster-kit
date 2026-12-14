@@ -223,7 +223,8 @@ func TestCI_ScansEachImageTheKitInstallsAgainstItsPredecessorsWithTheScanScriptA
 	assert.Equal(t, "${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}", steps[list].Env["BASE"])
 	run := steps[scan].Run
 	assert.Contains(t, run, `go run ./cmd/installed-images -base "$RUNNER_TEMP/base-images"`, "it scans the list the kit's own program prints")
-	assert.Regexp(t, `scripts/scan-image\.sh "\$\{line\[@\]\}"(\s|$)`, run, "it hands the scan the image followed by its predecessors")
+	assert.Regexp(t, `scripts/scan-image\.sh "\$\{line\[@\]\}" < /dev/null(\s|$)`, run, "it hands the scan the image followed by its predecessors, and no read of the loop's list")
+	assert.Contains(t, run, `[ -n "$images" ] ||`, "an empty list fails the job by name rather than scanning nothing")
 	assert.Contains(t, run, "docker pull --platform linux/amd64 \"$image\"", "it pulls each image by its digest for the platform nodes run")
 }
 

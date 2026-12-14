@@ -3674,8 +3674,10 @@ bytes. A kit Job's pod runs one container, or two for the security scan, which
 runs kube-bench and then kubescape. Forty failed kit Jobs whose messages each
 fill the cut with plain text add about 11 KB: 40 messages of 256 bytes, each
 with its `"message"` key. When a body would reach the limit, the report leaves
-out the mesh's oldest log lines first, then the start of the pods no reader
-needs it for, then Applications' applied objects, and keeps the messages.
+out the mesh's oldest log lines first, then the start and mesh redirection of
+each pod outside the watched DaemonSets, then Applications' applied objects,
+and last curl's message in each Traefik answer. The kit Jobs' messages stay
+whole.
 
 The kit's scripts print what they refuse and why, and write a key or a token
 only to a file. No test checks that a message holds no secret. kube-bench and
@@ -4017,8 +4019,9 @@ read-back and the platform's settle read the applied lists.
 
 When the body is still past the limit, the report leaves out one
 Application's applied objects at a time, whole, until the body fits. It takes
-each component's list first, which is each Application named with
-`ARGOCD_COMPONENT_PREFIX`, `component-`, the largest first. Only then does it
+each component's list first, which is each Application whose name starts with
+`ARGOCD_COMPONENT_PREFIX`, the prefix the kit renders from
+`rollout.ApplicationPrefix`, the largest first. Only then does it
 take any other list, again the largest first. A block's own app therefore
 keeps its list longest, and the cluster's removal Jobs keep theirs while any
 component's remains. Each Application still carries its name, health, sync and
@@ -4027,13 +4030,14 @@ revision.
 When the body is past the limit even then, each answer in `ingressAnswers`
 that curl gave keeps its `exitStatus` and leaves its `message` out. The exit
 status still names the kind of failure, such as 28 for a timeout, and a reason
-the report gives itself stays whole. Nothing else trims `storage`, `services`,
-`pods`, `images` or `ingressAnswers`, since a partial list would read as a
-whole one. A body still past the limit after every step is refused by the
-platform, and the run exits non-zero.
+the report gives itself stays whole. No step drops an entry from `storage`,
+`services`, `pods`, `images` or `ingressAnswers`, since a partial list would
+read as a whole one. A body still past the limit after every step is refused
+by the platform, and the run exits non-zero.
 In the report's tests, 1,000 pods naming 300 distinct images make a body of
-236,287 bytes once those two keys are left out, and 750 Traefik entries whose
-calls all failed fit once their messages are left out.
+236,287 bytes once each pod outside the three DaemonSets leaves out
+`startedAt` and `meshRedirection`, and 750 Traefik entries whose calls all
+failed fit once their messages are left out.
 
 ### How a report is signed
 
@@ -6376,8 +6380,8 @@ lists exactly the objects the release states for it, each Synced. Until
 Argo CD compares the new release, its Application still lists the marker of
 the release before, so the report reads nothing back. A report that would
 reach 256 KiB leaves out components' objects before any other list, and reads
-nothing back either once it leaves one out. The report also carries `operation`, the outcome of Argo CD's last
-sync of each Application. That sync succeeds only once the component's handover Job
+nothing back either once it leaves one out. The report also carries
+`operation`, the outcome of Argo CD's last sync of each Application. That sync succeeds only once the component's handover Job
 succeeded, so the read-back also waits for a sync that reads Succeeded, and a
 release reads back only once every component is handed over.
 

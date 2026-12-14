@@ -879,7 +879,7 @@ report_failure() {
 
 # body prints the report on one line, so its length is what jq measures; a member line is NODE ID HOSTNAME PEER-URLS
 # CLIENT-URLS LEARNER, and a status line's cells, split at talosctl's padding of three spaces, are NODE MEMBER DB-SIZE
-# IN-USE LEADER RAFT-INDEX RAFT-TERM RAFT-APPLIED-INDEX LEARNER PROTOCOL STORAGE ERRORS. Every Application's applied objects are carried only while the body fits the platform's 256 KiB.
+# IN-USE LEADER RAFT-INDEX RAFT-TERM RAFT-APPLIED-INDEX LEARNER PROTOCOL STORAGE ERRORS. Past the platform's 256 KiB the body leaves out applied objects one Application's list at a time.
 body() {
   limited "$limit" jq -c -n \
     --arg subscription "$SUBSCRIPTION_ID" \

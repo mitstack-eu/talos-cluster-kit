@@ -56,7 +56,7 @@ func TestObserve_AClusterTheNextSubscribeWouldRefuseReadsTheRefusalAheadOfItsLoa
 			assert.Equal(t, contract.Unknown, obs.State, "the cluster: %s", obs.StatusDetail)
 			assert.Regexp(t, "^the next subscribe refuses with "+tc.class+": ", obs.StatusDetail, "what the observe reads first")
 			assert.Contains(t, obs.StatusDetail, tc.drift, "the load balancer drift the observe still names")
-			refusedAs(t, e.Ensure(), tc.class)
+			assertRefused(t,e.Ensure(), tc.class)
 		})
 	}
 }

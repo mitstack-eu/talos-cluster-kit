@@ -6,6 +6,7 @@ package robotcluster_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -42,10 +43,18 @@ func noRobotLogin(e *robotclustertest.Env) { e.NoRobotLogin = true }
 
 func refusedAs(t *testing.T, err error, class string) *handler.Refused {
 	t.Helper()
+	assertRefused(t, err, class)
+	var refused *handler.Refused
+	errors.As(err, &refused)
+	return refused
+}
+
+// assertRefused checks err is a refusal of class, for a test that reads nothing more of it.
+func assertRefused(t *testing.T, err error, class string) {
+	t.Helper()
 	var refused *handler.Refused
 	require.ErrorAs(t, err, &refused, "the call's answer")
 	assert.Equal(t, class, refused.Class, "the refusal's class: %s", refused.Detail)
-	return refused
 }
 
 func TestCloudOnlyCluster_BuildsTheWorkerImageAndOnePoolWorkerTheIngressTargetsWithNoRobotCall(t *testing.T) {
@@ -317,7 +326,7 @@ func TestCloudOnlyRequest_OnAClusterBuiltOnADedicatedServerIsRefusedAndLeavesThe
 		require.NoError(t, err, name)
 		assert.Equal(t, contract.Unknown, obs.State, "%s: %s", name, obs.StatusDetail)
 	}
-	refusedAs(t, e.Delete(), "robot-left-in-place")
+	assertRefused(t, e.Delete(), "robot-left-in-place")
 	assert.Zero(t, e.Cloud.Count(), "the Cloud resources left after the unsubscribe")
 	assert.Len(t, e.Robot.Requests(), requests, "the Robot fake's calls after the number was dropped")
 }

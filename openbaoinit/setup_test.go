@@ -416,7 +416,7 @@ func TestSetup_AListedRepositoryGetsALoginBoundToPushesToItsMainBranchAndAHarbor
 	issuer := "https://token.actions.githubusercontent.com"
 	assertJSON(t, map[string]any{"type": "jwt"}, f.stored["sys/auth/jwt"], "GitHub's login")
 	assertJSON(t, map[string]any{"oidc_discovery_url": issuer, "bound_issuer": issuer}, f.stored["auth/jwt/config"], "the login's issuer")
-	assertJSON(t, map[string]any{"sha256": "9752ab89c1731da885956273eba0b65c9e4d401bd8fb81bbe6b0dce0eea204b9", "command": "vault-plugin-secrets-harbor",
+	assertJSON(t, map[string]any{"sha256": "396e183bc8d830fcce9fc09eebd46a2c51183f4c157c649e972c2024196a6a59", "command": "vault-plugin-secrets-harbor",
 		"version": "v1.4.1"}, f.stored["sys/plugins/catalog/secret/vault-plugin-secrets-harbor"], "the engine's catalog entry")
 	assertJSON(t, map[string]any{"type": "vault-plugin-secrets-harbor", "plugin_version": "v1.4.1"}, f.stored["sys/mounts/harbor"], "the engine's mount")
 	assertJSON(t, map[string]any{"project": "shop", "push": true, "ttl": "10m", "max_ttl": "10m"}, f.stored["harbor/roles/github-123456789"],

@@ -149,7 +149,7 @@ func runEngine(cases []engineCase) ([]engineResult, error) {
 	if err := os.WriteFile(casesPath, raw, 0o600); err != nil {
 		return nil, fmt.Errorf("writing the engine's cases: %w", err)
 	}
-	cmd := exec.Command(goTool(), "test", "-count=1", "-run", engineTest, ".")
+	cmd := exec.Command(goTool(), "test", "-tags", "enginecases", "-count=1", "-run", engineTest, ".")
 	cmd.Dir = engineModule
 	cmd.Env = append(os.Environ(), casesEnv+"="+casesPath, resultsEnv+"="+resultsPath)
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -218,8 +218,8 @@ func TestExternalSecretTemplates_TheEngineIsTheReleaseTheClusterRuns(t *testing.
 	var pinned string
 	for _, r := range mod.Require {
 		if r.Mod.Path == engineRuntimeModule {
-			require.NotEmpty(t, r.Syntax.Comments.Suffix, "the %s require names its release in a comment", engineRuntimeModule)
-			pinned = strings.TrimSpace(strings.TrimPrefix(r.Syntax.Comments.Suffix[0].Token, "//"))
+			require.NotEmpty(t, r.Syntax.Suffix, "the %s require names its release in a comment", engineRuntimeModule)
+			pinned = strings.TrimSpace(strings.TrimPrefix(r.Syntax.Suffix[0].Token, "//"))
 		}
 	}
 

@@ -39,7 +39,7 @@ func TestRobotServerList_RefusesAServerItDoesNotNameInEveryVerbWithNoRobotCall(t
 	obs, err := e.Cluster.Observers()[robotcluster.ResourceDedicatedServer].ObserveResource(context.Background(), contract.ResourceRef{Desired: e.Desired()})
 	require.NoError(t, err)
 	assert.Equal(t, contract.Unknown, obs.State, "the dedicated server's reading: %s", obs.StatusDetail)
-	refusedAs(t, e.Delete(), "robot-left-in-place")
+	assertRefused(t, e.Delete(), "robot-left-in-place")
 
 	assert.Empty(t, e.Robot.Requests(), "the Robot calls made for a server the list does not name")
 }

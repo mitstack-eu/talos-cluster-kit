@@ -1,4 +1,4 @@
-// Each settings exception names a finding the owner reviewed, on a file the kit still renders or probes with.
+// Each exception names a finding the owner reviewed, on a file the kit still renders, probes with or holds the defined value in.
 package talosclusterkit
 
 import (
@@ -38,6 +38,14 @@ var reviewedExceptions = [][2]string{
 	{"trivy:KSV-0017", refusedAdmissionProbe},
 }
 
+// definedValueExceptions are the findings on a value an upstream specification defines, keyed on the rule and file,
+// each with the text the file must still hold for the exception to apply.
+var definedValueExceptions = map[[2]string]string{
+	{"gitleaks:generic-api-key", "components/harbor/harbor.yaml"}:                     "checksum/secret",
+	{"semgrep:kit.security.semgrep.go.go-weak-hash", "packagecache/npm.go"}:           "dist.Shasum",
+	{"semgrep:kit.security.semgrep.go.go-weak-hash", "cmd/scratch-cluster/harbor.go"}: "Content-MD5",
+}
+
 func securityExceptions(t *testing.T) []settingsException {
 	t.Helper()
 	raw, err := os.ReadFile("security/exceptions.yaml")
@@ -62,17 +70,21 @@ func renderedPaths() []string {
 	return paths
 }
 
-func TestSecurityExceptions_HoldOnlyTheSettingsFindingsTheOwnerReviewedEachProvenUpstream(t *testing.T) {
+func TestSecurityExceptions_HoldOnlyTheFindingsTheOwnerReviewedEachProvenUpstream(t *testing.T) {
 	var held [][2]string
 	for _, e := range securityExceptions(t) {
 		held = append(held, [2]string{e.Rule, e.Object})
 		assert.NotContains(t, e.Proof, "github.com/mitstack-eu/", "%s on %s links an upstream proof, not mitstack's own", e.Rule, e.Object)
 	}
 
-	assert.ElementsMatch(t, reviewedExceptions, held, "no Go module, image or unreviewed settings finding is excepted")
+	want := slices.Clone(reviewedExceptions)
+	for key := range definedValueExceptions {
+		want = append(want, key)
+	}
+	assert.ElementsMatch(t, want, held, "no Go module, image or unreviewed finding is excepted")
 }
 
-func TestSecurityExceptions_EachNamesAFileTheKitStillRendersOrProbesWith(t *testing.T) {
+func TestSecurityExceptions_EachNamesAFileTheKitStillRendersProbesWithOrHoldsTheDefinedValueIn(t *testing.T) {
 	rendered := renderedPaths()
 	require.NotEmpty(t, rendered)
 
@@ -80,6 +92,12 @@ func TestSecurityExceptions_EachNamesAFileTheKitStillRendersOrProbesWith(t *test
 		if e.Object == refusedAdmissionProbe {
 			_, err := os.Stat(e.Object)
 			assert.NoError(t, err, "the node report's refused probe %s is still in the kit", e.Object)
+			continue
+		}
+		if value, ok := definedValueExceptions[[2]string{e.Rule, e.Object}]; ok {
+			raw, err := os.ReadFile(e.Object)
+			require.NoError(t, err, "%s on %s names a file in the kit", e.Rule, e.Object)
+			assert.Contains(t, string(raw), value, "%s on %s still holds the value its proof defines", e.Rule, e.Object)
 			continue
 		}
 		assert.Contains(t, rendered, e.Object, "%s on %s names a file a component set renders", e.Rule, e.Object)

@@ -1,6 +1,6 @@
 //go:build runnerimage
 
-// The runner image the runner image CI job builds runs as the user a job runs as, and runs every check its tool list
+// The runner image the Go template builds runs as the user a job runs as, and runs every check its tool list
 // names and the AWS CLI release its pin names, and the kit's constant names its published package.
 package talosclusterkit
 
@@ -22,7 +22,7 @@ const runnerToolList = "runner/tools.txt"
 
 func TestRunnerImage_RunsTheCheckOfEachToolItAddsAsTheRunnerUser(t *testing.T) {
 	built := os.Getenv("RUNNER_IMAGE")
-	require.NotEmpty(t, built, "RUNNER_IMAGE names the runner image to run, as the runner image CI job builds it")
+	require.NotEmpty(t, built, "RUNNER_IMAGE names the runner image to run, as the Go template's image gate passes it to scripts/image-check.sh")
 	list, err := os.ReadFile(runnerToolList)
 	require.NoError(t, err, "the runner image's tool list")
 	checks := []string{`id -un | tee /dev/stderr | grep -qx runner`, `aws --version | tee /dev/stderr | grep -q "^aws-cli/${AWSCLI_VERSION:?} "`}

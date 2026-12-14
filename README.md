@@ -4089,7 +4089,8 @@ whose `listsWanted` names the digests it does not yet hold, as in this answer:
 {"listsWanted": ["sha256:62dcee5ef135fa2701256bdd6f11dc17c992a25260a42fd34d344089a8781e98"]}
 ```
 
-A 200 with an empty body or with no `listsWanted` key wants no list, like a 204.
+A 200 whose body is empty, or is a JSON object with no `listsWanted` key,
+wants no list, like a 204.
 
 The report sends only a list it names itself. It refuses any wanted entry
 that is not `sha256:` and 64 lowercase hex characters, or that names no list

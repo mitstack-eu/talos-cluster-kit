@@ -4041,6 +4041,10 @@ failed fit once their messages are left out.
 An Application's applied objects are the Kubernetes objects Argo CD created
 for it, which Argo CD lists in the Application's `status.resources`.
 
+The kit renders two addresses into the report's CronJob. `REPORT_URL` is where
+the report itself is posted. `LISTS_URL` is the platform's lists route,
+`/v1/cluster-report-lists`, where the lists are posted when they travel apart.
+
 The kit and the platform release apart, so each run first asks the platform
 whether it takes lists apart. Beside its other reads, the report posts
 `{"lists":[]}`, a post of no list, to `LISTS_URL` under the report token. A
@@ -4049,7 +4053,13 @@ platform with the lists route answers that post with a 200 whose `stored` and
 as one without the route. Such answers include the 404 of an older platform,
 an error, or no answer within 5 seconds. The run then logs
 `report: the platform answers a post of no list with HTTP <status>, so the report carries each list inline as far as the platform's limit allows`,
-where `<status>` is `000` when no answer came.
+where `<status>` is `000` when no answer came. A second line,
+`report: the post of no list ended with curl exit status <n>`, gives curl's
+exit status. It goes on with up to 256 bytes of what curl wrote as an error,
+and on a 200 with the first 256 bytes of the platform's answer. When the run
+cannot even write the post's headers, it logs
+`report: the run could not post no list to the platform, so the report carries each list inline as far as the platform's limit allows`
+instead of both.
 
 On a platform without the route, each Application keeps its list in
 `resources`, as the release before this one sent it. When that body would
@@ -4060,9 +4070,12 @@ Application is one whose name starts with `ARGOCD_COMPONENT_PREFIX`, the prefix
 the kit renders from `rollout.ApplicationPrefix`. Only then does it take any
 other list, again the largest first. An app's own Application therefore keeps
 its list longest. Each Application still carries its name, health, sync and
-revision. Such a platform answers every report with a 204, so the run posts
-no list and passes. The platform therefore receives every list the release
-before would have sent it.
+revision. The run reads any success such a platform answers the report with,
+such as a 204, a 202 or a 200 with any body, as wanting no list. It therefore
+posts no list and passes, as the release before did on any success. The
+platform receives the same lists the release before would have sent it. A
+workstation or scratch platform built before the route existed is such a
+platform.
 
 On a platform with the route, each Application's list travels apart from the
 report, so it never counts against the report's 256 KiB. The report names the
@@ -4076,13 +4089,13 @@ whose `listsWanted` names the digests it does not yet hold, as in this answer:
 {"listsWanted": ["sha256:62dcee5ef135fa2701256bdd6f11dc17c992a25260a42fd34d344089a8781e98"]}
 ```
 
+A 200 with an empty body or with no `listsWanted` key wants no list, like a 204.
+
 The report sends only a list it names itself. It refuses any wanted entry
 that is not `sha256:` and 64 lowercase hex characters, or that names no list
 of this report, so the answer cannot point the run at any other file.
 
-The report then posts those lists to `LISTS_URL`, the platform's
-`/v1/cluster-report-lists`, which the kit renders into the report's CronJob
-beside `REPORT_URL`. The report token is the secret the enrolment Job in
+The report then posts those lists to `LISTS_URL`. The report token is the secret the enrolment Job in
 `controlplane/manifests/cluster-tokens.yaml` takes from the platform, and the
 report itself is posted under it. Each list post carries the same token in its
 `Authorization: Bearer` header. A post
@@ -4125,7 +4138,7 @@ the lines in this table. Each line begins `report: `, left out here.
 | `too little of the run's budget is left to send the lists the platform wants, so the next report sends them` | Slow posts of the report or of earlier lists have spent the run's budget, so a list post no longer fits beside the TTL step's share |
 | `the platform did not take the lists: HTTP <status>` | The platform answers a post with anything but a 200, and the line ends with the first 512 bytes of its answer when it gave one |
 | `the platform refused the list <digest>: <reason>` | The platform names the list under `refused` |
-| `the platform's answer to the report does not name the lists it wants as JSON` | The answer to the report is a success other than 204 without a `listsWanted` array |
+| `the platform's answer to the report does not name the lists it wants as JSON` | On a platform with the lists route, the answer to the report is a success other than 200 and 204, a 200 whose body is neither empty nor a JSON object, or a 200 whose `listsWanted` is not an array |
 | `the platform's answer to the lists does not name what it stored and refused as JSON arrays` | The answer to a post lacks the `stored` or the `refused` array |
 | `the platform's answer to the lists neither stores nor refuses the list <digest>` | The answer to a post leaves a list it was sent unnamed |
 

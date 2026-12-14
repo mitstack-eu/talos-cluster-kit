@@ -2,6 +2,7 @@
   "applications": [
     {
       "name": "cluster-root",
+      "resourcesDigest": "sha256:62dcee5ef135fa2701256bdd6f11dc17c992a25260a42fd34d344089a8781e98",
       "health": "Degraded",
       "sync": "Synced",
       "revision": "9b2c4e7a1f3d5c8e0a6b4d2f9e7c5a3b1d8f6e4c",
@@ -73,6 +74,7 @@
     },
     {
       "name": "repository-credentials",
+      "resourcesDigest": "sha256:e7d0b570618d6e7a64829b4b258c59384f9f2be2d218685b08415dd5652dc3f7",
       "health": "Healthy",
       "sync": "OutOfSync",
       "revision": "4e1d7a0c3b6f9e2d5a8c1b4e7f0a3d6c9b2e5f8a",
@@ -99,6 +101,7 @@
     },
     {
       "name": "shop",
+      "resourcesDigest": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
       "health": "Degraded",
       "sync": "OutOfSync",
       "revision": null,

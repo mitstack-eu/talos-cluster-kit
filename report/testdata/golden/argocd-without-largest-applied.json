@@ -12,6 +12,7 @@
     },
     {
       "name": "repository-credentials",
+      "resourcesDigest": "sha256:e7d0b570618d6e7a64829b4b258c59384f9f2be2d218685b08415dd5652dc3f7",
       "health": "Healthy",
       "sync": "OutOfSync",
       "revision": "4e1d7a0c3b6f9e2d5a8c1b4e7f0a3d6c9b2e5f8a",
@@ -38,6 +39,7 @@
     },
     {
       "name": "shop",
+      "resourcesDigest": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
       "health": "Degraded",
       "sync": "OutOfSync",
       "revision": null,

@@ -142,17 +142,104 @@ type postedReport struct {
 	proof         string
 	origin        string
 	raw           []byte
-	body          map[string]any
+	// body is the report as the platform serves it to a reader, each list it took joined beside its digest.
+	body map[string]any
 	// unanswered is how many posts the platform closes unanswered before it takes one, and closed how many it closed.
 	unanswered, closed int
+	// lists are the lists the platform took by digest, and listPosts each body that sent them with its bearer.
+	lists     map[string]json.RawMessage
+	listPosts []listsPost
+	// listsStatus, when set, is how the platform answers every list post, and refusal, when set, its reason for
+	// refusing every list it is sent.
+	listsStatus int
+	refusal     string
+}
+
+type listsPost struct {
+	authorization string
+	raw           []byte
+}
+
+const listsPath = "/v1/cluster-report-lists"
+
+// wanted is each digest the report names that the platform has not taken, in report order.
+func (p *postedReport) wanted() []string {
+	wanted := []string{}
+	for _, app := range applicationsOf(p.body) {
+		if digest, ok := app["resourcesDigest"].(string); ok && p.lists[digest] == nil && !slices.Contains(wanted, digest) {
+			wanted = append(wanted, digest)
+		}
+	}
+	return wanted
+}
+
+func applicationsOf(body map[string]any) []map[string]any {
+	argocd, _ := body["argocd"].(map[string]any)
+	apps, _ := argocd["applications"].([]any)
+	out := make([]map[string]any, 0, len(apps))
+	for _, app := range apps {
+		if m, ok := app.(map[string]any); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// joinLists serves each taken list as the resources of every application naming it, as the platform's read does.
+func (p *postedReport) joinLists(t *testing.T) {
+	t.Helper()
+	for _, app := range applicationsOf(p.body) {
+		digest, _ := app["resourcesDigest"].(string)
+		if list := p.lists[digest]; list != nil {
+			var resources any
+			require.NoError(t, json.Unmarshal(list, &resources))
+			app["resources"] = resources
+		}
+	}
+}
+
+// takeLists stores each list of a lists post under the digest of its exact bytes and answers what it stored.
+func (p *postedReport) takeLists(w http.ResponseWriter, r *http.Request) {
+	data, err := io.ReadAll(r.Body)
+	p.listPosts = append(p.listPosts, listsPost{authorization: r.Header.Get("Authorization"), raw: data})
+	if p.listsStatus != 0 {
+		w.WriteHeader(p.listsStatus)
+		return
+	}
+	var sent struct {
+		Lists []json.RawMessage `json:"lists"`
+	}
+	if err == nil {
+		err = json.Unmarshal(data, &sent)
+	}
+	if err != nil || sent.Lists == nil {
+		http.Error(w, "no lists", http.StatusBadRequest)
+		return
+	}
+	stored, refused := []string{}, []map[string]string{}
+	for _, list := range sent.Lists {
+		digest := fmt.Sprintf("sha256:%x", sha256.Sum256(list))
+		if p.refusal != "" {
+			refused = append(refused, map[string]string{"digest": digest, "reason": p.refusal})
+			continue
+		}
+		p.lists[digest] = list
+		stored = append(stored, digest)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"stored": stored, "refused": refused})
 }
 
 func fakePlatform(t *testing.T, unanswered int) (*httptest.Server, *postedReport) {
 	t.Helper()
-	posted := &postedReport{unanswered: unanswered}
+	posted := &postedReport{unanswered: unanswered, lists: map[string]json.RawMessage{}}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		posted.mu.Lock()
 		defer posted.mu.Unlock()
+		if r.URL.Path == listsPath {
+			posted.takeLists(w, r)
+			return
+		}
 		if posted.closed < posted.unanswered {
 			posted.closed++
 			conn, _, err := w.(http.Hijacker).Hijack()
@@ -174,7 +261,12 @@ func fakePlatform(t *testing.T, unanswered int) (*httptest.Server, *postedReport
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		w.WriteHeader(http.StatusAccepted)
+		if wanted := posted.wanted(); len(wanted) > 0 {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string][]string{"listsWanted": wanted})
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(server.Close)
 	return server, posted
@@ -189,10 +281,10 @@ func writeServerCA(t *testing.T, server *httptest.Server) string {
 }
 
 func inputs(url string) report.Inputs {
-	return report.Inputs{URL: url, SubscriptionID: "sub_0123456789ab", ToolsImage: testutil.ToolsImage, ProofScript: proofScript}
+	return report.Inputs{URL: url, ListsURL: listsURL, SubscriptionID: "sub_0123456789ab", ToolsImage: testutil.ToolsImage, ProofScript: proofScript}
 }
 
-const reportURL = "https://api.mitstack.dev/v1/cluster-reports"
+const reportURL, listsURL = "https://api.mitstack.dev/v1/cluster-reports", "https://api.mitstack.dev" + listsPath
 
 func manifests(t *testing.T, url string) []byte {
 	t.Helper()
@@ -253,6 +345,12 @@ func runScript(t *testing.T, fakes map[string]string, args []string, env ...stri
 func runScriptClosing(t *testing.T, unanswered int, fakes map[string]string, args []string, env ...string) (*testutil.Tools, *postedReport, string, error) {
 	t.Helper()
 	server, posted := fakePlatform(t, unanswered)
+	return runScriptOn(t, server, posted, fakes, args, env...)
+}
+
+// runScriptOn runs the report's script against the fakes and the fake platform server serving posted.
+func runScriptOn(t *testing.T, server *httptest.Server, posted *postedReport, fakes map[string]string, args []string, env ...string) (*testutil.Tools, *postedReport, string, error) {
+	t.Helper()
 	all := map[string]string{"talosctl": fakeTalosctl, "kubectl": fakeKubectl}
 	maps.Copy(all, fakes)
 	tools := testutil.NewTools(t, all)
@@ -268,14 +366,15 @@ func runScriptClosing(t *testing.T, unanswered int, fakes map[string]string, arg
 	ca := writeServerCA(t, server)
 	out, err := testutil.RunBash(t, script, tools.Env(append([]string{
 		"GATEWAYS=10.0.0.2 10.0.0.248 10.0.0.249", "EGRESS_URL=" + egressTarget(t),
-		"REPORT_URL=" + server.URL, "SUBSCRIPTION_ID=sub_0123456789ab", "HOST_IP=10.0.0.6", "REPORT_PROOF_SCRIPT=" + rendered["REPORT_PROOF_SCRIPT"],
+		"REPORT_URL=" + server.URL, "LISTS_URL=" + server.URL + listsPath, "SUBSCRIPTION_ID=sub_0123456789ab", "HOST_IP=10.0.0.6", "REPORT_PROOF_SCRIPT=" + rendered["REPORT_PROOF_SCRIPT"],
 		"REPORT_TOKEN_FILE=" + token, "CURL_CA_BUNDLE=" + ca, "MESH_PROBE_URL=" + meshTarget(t),
 		"MESH_PROBE_ANSWER=" + rendered["MESH_PROBE_ANSWER"], "MESH_PROBE_IDENTITY=" + rendered["MESH_PROBE_IDENTITY"],
 		"MESH_PROBE_CONFIGMAP=" + rendered["MESH_PROBE_CONFIGMAP"], "OPENBAO_MEMBERS=" + openBao(t, healthyOpenBao...),
 		"OPENBAO_CA_FILE=" + ca, "KNOWN_VALUE_ROLE=" + rendered["KNOWN_VALUE_ROLE"], "KNOWN_VALUE_PATH=" + rendered["KNOWN_VALUE_PATH"],
-		"ACCOUNT_TOKEN_FILE=" + account, "SERVICE_PROBE_NAMESPACE=" + components.ServiceProbeNamespace, "ARGOCD_URL=" + argoCD(t, signedOut, http.StatusOK, loginsOff), "ARGOCD_COMPONENT_PREFIX=" + rendered["ARGOCD_COMPONENT_PREFIX"]}, env...)...), args...)
+		"ACCOUNT_TOKEN_FILE=" + account, "SERVICE_PROBE_NAMESPACE=" + components.ServiceProbeNamespace, "ARGOCD_URL=" + argoCD(t, signedOut, http.StatusOK, loginsOff)}, env...)...), args...)
 	posted.mu.Lock()
 	defer posted.mu.Unlock()
+	posted.joinLists(t)
 	return tools, posted, out, err
 }
 
@@ -654,7 +753,7 @@ func proofRequest(posted *postedReport) string {
 	return fmt.Sprintf("%s--for %s --body-sha256 %x", tokenRequest, posted.origin, sha256.Sum256(posted.raw))
 }
 
-func TestReport_LeavesOutTheLargestApplicationsAppliedObjectsAloneWhenCarryingThemWouldPassThePlatformsLimit(t *testing.T) {
+func TestReport_NamesNoListForAnApplicationWhoseAppliedObjectsPassTheLimitOfOneListAndSaysSo(t *testing.T) {
 	cases := map[string]struct {
 		answers map[string]string
 		kinds   []string
@@ -678,7 +777,10 @@ func TestReport_LeavesOutTheLargestApplicationsAppliedObjectsAloneWhenCarryingTh
 			require.NoError(t, err, out)
 			assert.LessOrEqual(t, len(posted.raw), 256<<10, "the body fits the platform's limit")
 			assert.Len(t, posted.body["ingressAnswers"], 150, "every Traefik node's answers for 50 hosts, each message cut to 256 characters, count against the limit")
-			assert.Equal(t, readJSON(t, "testdata", "golden", "argocd-without-largest-applied.json"), posted.body["argocd"], "the largest list is left out whole, and each Application keeps its revision, so no observer reads a left-out object absent")
+			assert.Equal(t, readJSON(t, "testdata", "golden", "argocd-without-largest-applied.json"), posted.body["argocd"], "the list past the limit is left out whole, and each Application keeps its revision, so no observer reads a left-out object absent")
+			assert.Nil(t, namedDigests(t, posted.raw)["cluster-root"], "the report names no list the platform would refuse")
+			assert.Contains(t, out, "report: the applied objects of cluster-root take ")
+			assert.Contains(t, out, " bytes, past the 262144 the platform takes in one list, so the report names none\n")
 			assert.Len(t, posted.body["nodes"], 3, "the rest of the report stays whole")
 			assert.ElementsMatch(t, tc.kinds, posted.body["subscriptionResourceKinds"], "a kind whose objects would pass 1000 is left out whole")
 			assert.Len(t, posted.body["subscriptionResources"], tc.objects, "each kind listed is listed whole")
@@ -686,25 +788,23 @@ func TestReport_LeavesOutTheLargestApplicationsAppliedObjectsAloneWhenCarryingTh
 	}
 }
 
-func TestReport_LeavesOutTheListsOfComponentsLargestFirstAndAnyOtherListOnlyOnceThoseAreGone(t *testing.T) {
-	for name, tc := range map[string]struct {
-		lists string
-		want  map[string]int
-	}{
-		"a body past the limit by less than the largest component's list leaves out that list alone, though another list is larger": {`{"component-kyverno": 300, "component-harbor": 150, "cluster": 340, "app-shop": 100}`, map[string]int{"component-kyverno": -1, "component-harbor": 150, "cluster": 340, "app-shop": 100}},
-		"a body past the limit by more than every component's list leaves those out, then the largest other list":                   {`{"component-kyverno": 120, "component-harbor": 100, "component-cert-manager": 30, "cluster": 450, "app-shop": 340}`, map[string]int{"component-kyverno": -1, "component-harbor": -1, "component-cert-manager": -1, "cluster": -1, "app-shop": 340}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, posted, out, err := runReport(t, kubectlWith(applicationsRead, "jq -n --argjson lists '"+tc.lists+`' '{items: [$lists | to_entries[] | .key as $app | {metadata: {name: $app, namespace: "argocd"}, status: {health: {status: "Healthy"}, sync: {status: "Synced"}, resources: [range(.value) | {group: "apps", kind: "Deployment", namespace: "app-shop", name: "\($app)-\(10000 + . | tostring | .[1:])", status: "Synced", health: {status: "Degraded", message: ("x" * 200)}}]}}]}'`))
+func TestReport_SendsEveryListOf200ApplicationsWhoseListsTogetherPassThePlatformsLimitInBatchesOfAtMostOneMebibyte(t *testing.T) {
+	_, posted, out, err := runReport(t, kubectlWith(applicationsRead, `jq -n '{items: [range(200) | "app-\(.)" as $app | {metadata: {name: $app, namespace: "argocd"}, status: {health: {status: "Healthy"}, sync: {status: "Synced"}, resources: [range(20) | {group: "apps", kind: "Deployment", namespace: $app, name: "web-\(.)", status: "Synced", health: {status: "Degraded", message: ("x" * 200)}}]}}]}'`))
 
-			require.NoError(t, err, out)
-			carried := map[string]int{}
-			for _, app := range testutil.Field(t, posted.body, "argocd", "applications").([]any) {
-				resources, listed := app.(map[string]any)["resources"].([]any)
-				carried[app.(map[string]any)["name"].(string)] = map[bool]int{true: len(resources), false: -1}[listed]
-			}
-			assert.Equal(t, tc.want, carried, "the objects each Application carries, -1 for no list, in a body of %d bytes", len(posted.raw))
-		})
+	require.NoError(t, err, out)
+	assert.LessOrEqual(t, len(posted.raw), 256<<10, "the report fits the platform's limit")
+	digests := namedDigests(t, posted.raw)
+	require.Len(t, digests, 200)
+	sent := 0
+	for i, post := range posted.listPosts {
+		assert.LessOrEqual(t, len(post.raw), 1<<20, "list post %d fits the platform's limit for one post", i)
+		assert.Equal(t, "Bearer "+reportToken, post.authorization, "list post %d carries the report token", i)
+		sent += len(post.raw)
+	}
+	assert.Greater(t, sent, 256<<10, "the lists together pass the limit of one report")
+	for _, app := range applicationsOf(posted.body) {
+		assert.NotNil(t, digests[app["name"].(string)], "%s names its list", app["name"])
+		assert.Len(t, app["resources"], 20, "%s's list reached the platform whole", app["name"])
 	}
 }
 
@@ -1530,8 +1630,20 @@ func TestManifests_RefusesAReportURLThatIsNotHTTPS(t *testing.T) {
 	assert.Contains(t, err.Error(), "http://api.mitstack.dev/v1/cluster-reports")
 }
 
+func TestManifests_GivesTheReportTheListsURLAndRefusesOneThatIsNotHTTPS(t *testing.T) {
+	_, env := renderedScript(t, reportURL, "mitstack-node-report")
+	in := inputs(reportURL)
+	in.ListsURL = "http://api.mitstack.dev" + listsPath
+
+	_, err := report.Manifests(in)
+
+	assert.Equal(t, listsURL, env["LISTS_URL"])
+	assert.NotContains(t, env, "ARGOCD_COMPONENT_PREFIX", "the report leaves out no list to fit, so it ranks no Application")
+	require.ErrorContains(t, err, "lists URL \"http://api.mitstack.dev/v1/cluster-report-lists\" is not an https URL")
+}
+
 func TestManifests_RefusesInputsWithoutAProofScript(t *testing.T) {
-	_, err := report.Manifests(report.Inputs{URL: "https://api.mitstack.dev/v1/cluster-reports", SubscriptionID: "sub_0123456789ab", ToolsImage: testutil.ToolsImage})
+	_, err := report.Manifests(report.Inputs{URL: "https://api.mitstack.dev/v1/cluster-reports", ListsURL: listsURL, SubscriptionID: "sub_0123456789ab", ToolsImage: testutil.ToolsImage})
 
 	require.ErrorContains(t, err, "proof script")
 }

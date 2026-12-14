@@ -46,7 +46,7 @@ func defaultManifest(t *testing.T, name string) components.Manifest {
 // nodeReport is the node report's manifest as a release renders it, posting to url.
 func nodeReport(t *testing.T, url string) components.Manifest {
 	t.Helper()
-	out, err := report.Manifests(report.Inputs{URL: url, SubscriptionID: "sub_0123456789ab", ToolsImage: testutil.ToolsImage,
+	out, err := report.Manifests(report.Inputs{URL: url, ListsURL: "https://api.mitstack.dev/v1/cluster-report-lists", SubscriptionID: "sub_0123456789ab", ToolsImage: testutil.ToolsImage,
 		ProofScript: "echo report-proof\n", GatewayCA: testutil.GatewayTLS(t).CA})
 	require.NoError(t, err)
 	return components.Manifest{Name: "mitstack-node-report", Path: "report/report.yaml", Bytes: out}

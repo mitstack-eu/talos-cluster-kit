@@ -33,3 +33,16 @@ func Indent(n int, s string) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// WithoutCommentLines drops every comment-only line of script after the first, since each script it serves travels in
+// user data Hetzner caps; it would drop a heredoc's line too, so a script it serves holds no heredoc comment.
+func WithoutCommentLines(script string) string {
+	lines := strings.SplitAfter(script, "\n")
+	kept := []string{lines[0]}
+	for _, line := range lines[1:] {
+		if !strings.HasPrefix(strings.TrimLeft(line, " \t"), "#") {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "")
+}

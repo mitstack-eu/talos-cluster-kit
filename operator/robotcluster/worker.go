@@ -429,7 +429,11 @@ func (c convergence) workerRefusal(ctx context.Context) error {
 			"the request names dedicated server %d, and the cluster network records the install of dedicated server %s as %s, so nothing was changed; name server %s again, %s",
 			server, recorded, progress, recorded, c.leaveServer(network))
 	}
-	if progress == WorkerFailed && !c.startsOver(network.Labels) && !c.imageServerStands() {
+	if progress == WorkerFailed && !c.startsOver(network.Labels) {
+		if c.imageServerStands() {
+			// The failed write's image server goes first, whatever Robot now says of the dedicated server.
+			return nil
+		}
 		return c.failedRefusal(network, network.Labels[KeyWorkerFailure], workerProgressAt(network))
 	}
 	if progress == WorkerFailed || progress == "" {

@@ -1332,7 +1332,7 @@ func TestReport_PaysForADrillsReadingsWithTheOldestMeshLinesAloneAndKeepsThemWho
 
 	assert.Greater(t, leftOut(with), leftOut(without), "the readings take their room from the mesh lines")
 	assert.Subset(t, fullest, map[string]any{"openbao": roomy["openbao"], "serviceProbe": roomy["serviceProbe"], "cloudNativePG": roomy["cloudNativePG"],
-		"argocd": readJSON(t, "testdata", "golden", "argocd-without-applied.json")}, "the readings outlast every Application's objects")
+		"argocd": argoCDWithoutApplied(t, "cluster-root")}, "the readings outlast the largest Application's objects")
 	delete(roomy, "nodeMesh")
 	assert.Subset(t, with, roomy, "nothing but mesh lines is left out")
 }

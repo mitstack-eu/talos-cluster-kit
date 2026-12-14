@@ -9372,11 +9372,11 @@ helper before it makes the dedicated server its own, renames it or restarts
 it, so that server keeps running as it stood. Delete a server in the project,
 or ask Hetzner to raise the limit, then subscribe again.
 
-The helper takes the first of the plane's server types, `ServerTypes` in
-`controlplane/plane.go`, that Hetzner sells in the dedicated server's location
-at that moment. Those types are x86 like the helper's image, in the plane's
-order of preference.
-When Hetzner sells none of them there, the subscribe refuses with the class
+The helper takes the first type that Hetzner sells in the dedicated server's
+location at that moment from the kit's list of supported types, the package
+variable `controlplane.ServerTypes`. That list is x86 like the helper's image
+and runs in order of preference. A request's `serverType` does not change the
+helper's type. When Hetzner sells none of them there, the subscribe refuses with the class
 `server-unavailable`, and a later subscribe tries again.
 
 The network records the helper's step in four labels. The labels

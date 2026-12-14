@@ -29,7 +29,7 @@
 # Its watcher member says whether the watcher's Deployment has a ready pod.
 # A body past the platform's limit leaves out the mesh's oldest lines, then the start and mesh redirection of each pod
 # outside the watched DaemonSets, then whole lists of applied objects, first those of each Application named with
-# ARGOCD_COMPONENT_PREFIX, then any other, each the largest first.
+# ARGOCD_COMPONENT_PREFIX, then any other, each the largest first, and last curl's message in each Traefik answer.
 # With READ_SEALING_CERTIFICATE=true, its sealingCertificate member is the Sealed Secrets controller's public certificate,
 # or its sealingCertificateUnread member says why the read gave none.
 # With SERVICE_PROBE_NAMESPACE set, its serviceProbe member says when External Secrets last refreshed each secret there,

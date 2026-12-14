@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot"
+	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot/robottest"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
@@ -121,7 +122,94 @@ func TestUnsubscribe_WhileAHelperWritesDeletesTheHelperAndItsMailboxAndReturnsTh
 	assert.Empty(t, helperFirewalls(e), "helper firewalls standing after the unsubscribe")
 	assert.Zero(t, e.Mail.Open(), "mailboxes open after the unsubscribe")
 	assert.False(t, e.Robot.State(hel1Server).RescueActive, "the server's rescue boot after the unsubscribe")
+	assert.Equal(t, "disk", e.Robot.State(hel1Server).Booted, "the system the server runs after the unsubscribe")
 	assert.Zero(t, e.Count(hel1Server), "Hetzner resources after the unsubscribe")
+}
+
+func TestSubscribe_AHelperPastTheProjectsServerLimitIsRefusedNamingTheLimitAndLeavesTheServerUntouched(t *testing.T) {
+	t.Parallel()
+	limit := &controlplane.Refusal{Class: "server-limit-reached", Message: "Hetzner refused to create the server: server limit exceeded"}
+	e := onHel1Server(t, func(e *robotclustertest.Env) { e.Cloud.FailCreate[robotcluster.RoleHelper] = limit })
+	before := e.Robot.State(hel1Server)
+
+	_, err := e.Settle()
+
+	refused := refusedAs(t, err, "server-limit-reached")
+	assert.Contains(t, refused.Detail, "server limit exceeded", "the refusal names the limit")
+	after := e.Robot.State(hel1Server)
+	assert.Empty(t, e.Robot.FirewallsAtReset(hel1Server), "resets of the dedicated server")
+	assert.Equal(t, before.Booted, after.Booted, "the system the server runs")
+	assert.False(t, after.RescueActive, "the server's rescue boot")
+	assert.Empty(t, e.Helpers(), "helpers standing")
+	assert.Zero(t, e.Mail.Open(), "mailboxes open")
+	for _, key := range e.Robot.Keys() {
+		assert.NotContains(t, key.Name, "rescue", "a rescue key Robot still holds")
+	}
+}
+
+func TestSubscribe_AWriteWhoseHelperOutlivesItsCleanUpIsRecordedWrittenAndTheNextCallDeletesItWithNoFurtherReset(t *testing.T) {
+	t.Parallel()
+	e := onHel1Server(t, instantBuild)
+	untilWrite(t, e)
+	e.PlayHelpers()
+	e.Cloud.FailDelete = errors.New("Hetzner refused the delete")
+
+	_, err := e.Settle()
+
+	require.Error(t, err, "the call whose helper outlived its clean-up")
+	assert.Equal(t, robotcluster.WorkerWritten, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress")
+	resets := len(e.Robot.FirewallsAtReset(hel1Server))
+	_, settled := e.Driven("subscribe")
+	require.False(t, settled.Pending, "the cluster did not settle once the helper could be deleted: %s", settled.Detail)
+	assert.Equal(t, resets, len(e.Robot.FirewallsAtReset(hel1Server)), "resets after the write's own")
+	assert.Equal(t, 1, e.Installed(), "the writes")
+	assert.Equal(t, "disk", e.Robot.State(hel1Server).Booted, "the system the server runs")
+	assertNothingLeft(t, e, hel1Server)
+}
+
+func TestSubscribe_ARescueSystemRobotNamesNoHostKeyForGetsNoSecretFromTheHelper(t *testing.T) {
+	t.Parallel()
+	e := onHel1Server(t, instantBuild)
+	e.Robot.HostKeys = nil
+	untilWrite(t, e)
+
+	require.NotEmpty(t, e.Helpers(), "the helper of the write")
+	for _, h := range e.Helpers() {
+		for _, secret := range []string{e.HetznerToken, robotclustertest.GitHubToken, robottest.Password, e.Mail.Token} {
+			assert.NotContains(t, e.Cloud.UserData[h.ID], secret, "helper %d's user data, which holds the step it runs", h.ID)
+		}
+	}
+}
+
+func TestPendingLabels_RecordWhetherTheStepAdoptedTheServerAndStillOwesItsReset(t *testing.T) {
+	for _, p := range []robot.Pending{
+		{Helper: 7, Mailbox: "box-1", Prepared: true, Booted: true},
+		{Helper: 7, Mailbox: "box-1", Prepared: true, Booted: false},
+		{Helper: 7, Mailbox: "box-1", Prepared: false, Booted: false},
+	} {
+		labels, err := robotcluster.PendingLabels(p)
+		require.NoError(t, err)
+
+		got, ok := robotcluster.PendingStep(labels)
+		require.True(t, ok, "the step the labels %v record", labels)
+		assert.Equal(t, p, got, "the step read back from %v", labels)
+		left, err := robotcluster.LeftPending(labels)
+		require.NoError(t, err)
+		assert.Equal(t, p, left, "the step left, read back from %v", labels)
+	}
+}
+
+func TestLeftPending_TakesAStepRecordedBeforeTheseLabelsAsAdoptedAndOwingItsReset(t *testing.T) {
+	left, err := robotcluster.LeftPending(map[string]string{robotcluster.KeyWorkerHelper: "7", robotcluster.KeyWorkerMailbox: "box-1"})
+
+	require.NoError(t, err)
+	assert.Equal(t, robot.Pending{Helper: 7, Mailbox: "box-1", Prepared: true, Booted: true}, left)
+}
+
+func TestLeftPending_RefusesAHelperLabelThatIsNoServerID(t *testing.T) {
+	_, err := robotcluster.LeftPending(map[string]string{robotcluster.KeyWorkerHelper: "seven", robotcluster.KeyWorkerMailbox: "box-1"})
+
+	require.ErrorContains(t, err, "seven")
 }
 
 func TestSubscribe_DeletesAHelperOfItsSubscriptionALostCallLeftAndKeepsAnotherSubscriptionsHelper(t *testing.T) {
@@ -215,10 +303,14 @@ func TestSubscribe_AWriteThatFindsTheServersCardChangedIsRefusedAndDeletesTheIma
 
 	_, err := e.Settle()
 
-	refusedAs(t, err, "worker-install-failed")
+	refusedAs(t, err, "worker-card-changed")
 	assert.Equal(t, robotcluster.WorkerFailed, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress")
 	assert.Empty(t, e.ByRole(robotcluster.RoleImageServer), "the image server a refused write leaves")
 	assertNothingLeft(t, e, hel1Server)
+
+	_, again := e.Settle()
+
+	refusedAs(t, again, "worker-card-changed")
 }
 
 // It sets the log's output, which no other test may write to meanwhile, so it runs alone.

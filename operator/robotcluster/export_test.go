@@ -11,6 +11,13 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/rollout"
 )
 
+// PendingLabels, PendingStep and LeftPending are how the network's labels record a helper's step and read it back.
+var (
+	PendingLabels = pendingLabels
+	PendingStep   = pendingStep
+	LeftPending   = leftPending
+)
+
 // SwapNodeReportsHTTP has PlatformReports call through client until the test ends.
 func SwapNodeReportsHTTP(t testing.TB, client *http.Client) {
 	old := nodeReportsHTTP

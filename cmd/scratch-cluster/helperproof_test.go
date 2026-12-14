@@ -112,7 +112,9 @@ type rescueStandIn struct {
 
 func (r *rescueStandIn) name() string { return string(r.in.label) + "-rescue" }
 
-func (r *rescueStandIn) labels() map[string]string { return map[string]string{loopLabel: string(r.in.label)} }
+func (r *rescueStandIn) labels() map[string]string {
+	return map[string]string{loopLabel: string(r.in.label)}
+}
 
 func newRescueStandIn(ctx context.Context, t *testing.T, hc *hcloud.Client, in inputs) *rescueStandIn {
 	t.Helper()
@@ -258,8 +260,6 @@ func (r *rescueStandIn) assertNothingLeft(ctx context.Context, t *testing.T, fak
 	assert.ErrorIs(t, takeErr, mailbox.ErrMissing, "the mailbox is closed on the stand-in")
 }
 
-// assertHelperFirewall checks at Hetzner that the helper's firewall admits nothing inbound and reaches only the rescue
-// system's SSH port and the stand-in's HTTPS port.
 func assertHelperFirewall(ctx context.Context, t *testing.T, hc *hcloud.Client, in inputs, rescue netip.Addr, platform string) {
 	t.Helper()
 	firewalls, err := hc.Firewall.AllWithOpts(ctx, hcloud.FirewallListOpts{ListOpts: hcloud.ListOpts{
@@ -287,7 +287,6 @@ func assertHelperFirewall(ctx context.Context, t *testing.T, hc *hcloud.Client, 
 		"no inbound rule, and outbound only the rescue system's SSH port and the mailbox's port, at exact addresses")
 }
 
-// finish asks for the step's output until the helper deposits it or finishWithin passes.
 func finish(ctx context.Context, t *testing.T, helper robot.Helper, target robot.Target, p robot.Pending) string {
 	t.Helper()
 	deadline := time.Now().Add(finishWithin)
@@ -306,7 +305,6 @@ func finish(ctx context.Context, t *testing.T, helper robot.Helper, target robot
 	}
 }
 
-// tearDownProof deletes what carries the run's label and quotes each count, which must read zero.
 func tearDownProof(t *testing.T, in inputs) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()

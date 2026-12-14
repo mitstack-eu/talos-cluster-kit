@@ -176,6 +176,24 @@ func TestHetznerAdapter_RefusesAServerHetznerCannotPlaceNamingItsReason(t *testi
 	assert.Contains(t, refused.Message, "server type cx33 unavailable in nbg1")
 }
 
+func TestHetznerAdapter_RefusesAServerPastTheProjectsLimitNamingTheLimit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error": {"code": "resource_limit_exceeded", "message": "server limit exceeded"}}`))
+	}))
+	t.Cleanup(srv.Close)
+	api := controlplane.NewAPIAt(srv.URL, "token", "mitstack-test", callsTo(srv))
+
+	_, err := api.CreateServers(context.Background(), controlplane.ServerSpec{Name: "helper", ServerType: "cx23", Location: "fsn1", ImageID: 42})
+
+	var refused *controlplane.Refusal
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, "server-limit-reached", refused.Class)
+	assert.Contains(t, refused.Message, "server limit exceeded", "Hetzner's own words")
+	assert.Contains(t, refused.Message, "helper", "the server it could not create")
+}
+
 func TestRefusedByHetzner_IsARefusalTheSameCallMeetsAgainAndNoPassingFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

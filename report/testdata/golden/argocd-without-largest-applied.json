@@ -18,14 +18,31 @@
       "operation": {
         "phase": "Failed",
         "message": "one or more objects failed to apply, reason: Role.rbac.authorization.k8s.io \"app-repository-shop\" is invalid: rules[0].verbs: Unsupported value: \"impersonate\": supported values: \"get\", \"list\", \"watch\", \"create\", \"update\", \"patch\", \"delete\", \"deletecollecti"
-      }
+      },
+      "resources": [
+        {
+          "group": "",
+          "kind": "Secret",
+          "namespace": "app-shop",
+          "name": "app-repository-shop",
+          "sync": "Synced"
+        },
+        {
+          "group": "rbac.authorization.k8s.io",
+          "kind": "Role",
+          "namespace": "app-shop",
+          "name": "app-repository-shop",
+          "sync": "OutOfSync"
+        }
+      ]
     },
     {
       "name": "shop",
       "health": "Degraded",
       "sync": "OutOfSync",
       "revision": null,
-      "operation": null
+      "operation": null,
+      "resources": []
     }
   ],
   "routes": [

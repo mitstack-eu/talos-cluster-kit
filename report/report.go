@@ -24,6 +24,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/internal/tmpl"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/openbaoinit"
+	"github.com/mitstack-eu/talos-cluster-kit/rollout"
 	"github.com/mitstack-eu/talos-cluster-kit/tools"
 )
 
@@ -234,6 +235,7 @@ func Manifests(in Inputs) ([]byte, error) {
 		"GitHubAPI":          sweepAPI,
 		"GatherQuiet":        int(GatherQuiet / time.Second),
 		"GatherMost":         int(GatherMost / time.Second),
+		"ComponentPrefix":    rollout.ApplicationPrefix,
 	}
 	if in.Runners != nil {
 		data["RunnerScaleSets"] = strings.Join(in.Runners.ScaleSetNames(), " ")

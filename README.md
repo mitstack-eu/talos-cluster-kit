@@ -4012,8 +4012,8 @@ cut, only the pods of the DaemonSets `traefik/traefik`,
 `meshRedirection`. Every other pod then leaves both keys out instead of giving
 them as `null`, so a reader can tell a value left out for size from a missing
 annotation. This step comes before any applied objects go, because no reader
-of the report needs either key of another pod, while every Application's list
-has a reader.
+of the report needs either key of another pod, while the kit's release
+read-back and the platform's settle read the applied lists.
 
 When the body is still past the limit, the report leaves out one
 Application's applied objects at a time, whole, until the body fits. It takes

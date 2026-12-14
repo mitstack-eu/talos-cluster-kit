@@ -1497,7 +1497,7 @@ body() {
     | if (tojson | utf8bytelength) < 256 * 1024 or (.nodeMesh | type) != "array" then . else mesh_lines_within_limit end
     # A body still past the limit keeps the start and mesh redirection of the watched DaemonSets' pods alone, and every
     # other pod leaves both keys out, so no observer reads a left-out value as null. No observer reads either key of
-    # another pod, while each applied list has one.
+    # another pod, while the kit's release read-back and the platform's settle read applied lists.
     | if (tojson | utf8bytelength) < 256 * 1024 or (.pods | type) != "array" then .
       else (try ($pods | fromjson | [.items[] | select(restarts_watched) | {key: qualified_name, value: true}] | from_entries)
           catch {}) as $watched

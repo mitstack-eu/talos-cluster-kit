@@ -4069,9 +4069,11 @@ list past it and logs
 where `<name>` is the Application and `<n>` the list's size in bytes. That
 Application still carries its name, health, sync and revision.
 
-When the platform did not store a list it wanted, the run logs why. The line
+When a list the platform wanted is not stored, the run logs why. The line
 is one of these:
 
+- `report: could not size the list <digest>`, when the run cannot measure a
+  list it holds. The run still sends every other list the platform wanted.
 - `report: the platform did not take the lists: HTTP <status>`, followed by
   the first 512 bytes of the platform's answer when it gave one.
 - `report: the platform refused the list <digest>: <reason>`.

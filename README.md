@@ -9331,7 +9331,7 @@ retries, and none runs a `sleep` loop of its own:
 |---|---|---|
 | The image server's address on its private network, which Hetzner hands out by DHCP | `workerimage/scripts/build-and-serve.sh` | The kernel's route events, read through `ip monitor route`, until the private interface routes to the network's router, for at most `SERVE_ADDRESS_WAIT` seconds, 120 by default |
 | The registry of imager, the Talos container that builds the image, before the one `docker pull` | `workerimage/scripts/build-and-serve.sh` | curl's retries against the registry's `/v2/`, `SERVE_PULL_ATTEMPTS` of them, 30 by default, `SERVE_PULL_DELAY` seconds apart, 10 by default, since a registry sends no signal once it answers. The pull then runs once, because Docker retries each layer's download itself, five times by default |
-| The image server, while it builds the image | `operator/robotcluster/robotworker/scripts/rescue.sh` | curl's retries of a `HEAD` request with the pinned key, `RESCUE_FETCH_ATTEMPTS` of them, 90 by default, `RESCUE_FETCH_DELAY` seconds apart, 10 by default. The image then streams onto the disk once, since curl's retries would append to a disk |
+| The image server, while it builds the image | `operator/robotcluster/robotworker/scripts/rescue.sh` | curl's retries of a `HEAD` request with the pinned key, `RESCUE_FETCH_ATTEMPTS` of them, 36 by default, `RESCUE_FETCH_DELAY` seconds apart, 10 by default. The image then streams onto the disk once, since curl's retries would append to a disk |
 
 The rescue system clears no disk until the image server has answered with the
 pinned key. An image server that never answers, or answers with another key,
@@ -9357,6 +9357,29 @@ does that. The platform's own retries of the failed Update keep the refusal
 `worker-install-failed`, so a server that cannot boot is not rebooted over and
 over. The network label `mitstack.dev/worker-job` records which Update asked
 for the install, and the module compares it with the Update's job id.
+
+A write that finds the server's network card is not the one its hardware read
+found refuses with `worker-card-changed` instead. The rescue system stops
+before it touches the disk, and the clean-up puts back the server's firewall.
+The network label `mitstack.dev/worker-failure` holds `card-changed`, so the
+platform's retries keep that class. An Update that names the same server reads
+the card again before it writes.
+
+A temporary server that Hetzner refuses because the project reached its server
+limit fails the subscribe with `server-limit-reached`, quoting Hetzner's
+message. The module creates the temporary server before it adopts, names or
+restarts the dedicated server, so that server keeps running as it stood. Delete
+a server in the project, or ask Hetzner to raise the limit, then subscribe
+again.
+
+The network records the temporary server's step in four labels. The labels
+`mitstack.dev/worker-helper` and `mitstack.dev/worker-mailbox` name the
+temporary server and its mailbox. The label `mitstack.dev/worker-prepared`
+says whether the step adopted the server, and `mitstack.dev/worker-booted`
+whether the server still needs a restart back into its disk. When a clean-up
+fails part way, the module records what it left in these labels, and the next
+call finishes the clean-up from there. A step recorded by an earlier version,
+without the last two labels, is taken as adopted and owing that restart.
 
 Giving the server up takes out the install's Job, the image server, the load
 balancer's address for the worker and the vSwitch's subnet. It then puts back

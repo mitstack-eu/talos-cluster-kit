@@ -79,7 +79,7 @@ func (c convergence) recordServerChange(_ context.Context, p controlplane.Plane,
 	case labels[KeyWorkerInstall] != "":
 		labels[KeyWorkerInstall] = WorkerReading
 	}
-	for _, key := range []string{KeyWorkerRelease, KeyWorkerMAC, KeyWorkerVLAN, KeyWorkerLocation, KeyWorkerEmpty} {
+	for _, key := range []string{KeyWorkerRelease, KeyWorkerMAC, KeyWorkerVLAN, KeyWorkerLocation, KeyWorkerEmpty, KeyWorkerFailure} {
 		delete(labels, key)
 	}
 	return fmt.Sprintf("any unfinished install of dedicated server %d", c.req.params.robotServer), nil
@@ -157,7 +157,7 @@ func (c convergence) releaseStep(ctx context.Context, network controlplane.Netwo
 			return err
 		}
 		return setNetworkLabels(ctx, c.plane, network.ID, func(labels map[string]string) {
-			for _, key := range []string{KeyWorkerInstall, KeyWorkerInstallAt, KeyWorkerMAC, KeyWorkerVLAN, KeyWorkerLocation, KeyWorkerServer, KeyWorkerJob, KeyWorkerRelease, KeyWorkerEmpty} {
+			for _, key := range []string{KeyWorkerInstall, KeyWorkerInstallAt, KeyWorkerMAC, KeyWorkerVLAN, KeyWorkerLocation, KeyWorkerServer, KeyWorkerJob, KeyWorkerRelease, KeyWorkerEmpty, KeyWorkerFailure} {
 				delete(labels, key)
 			}
 		})

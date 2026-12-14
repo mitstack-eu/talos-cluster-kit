@@ -63,7 +63,7 @@ const (
 // the platform.
 func scratchConfig(in inputs, toolsImage string) robotcluster.Config {
 	cfg := robotcluster.Config{
-		Block:    scratchBlock,
+		Block:                   scratchBlock,
 		Boundary:                "mitstack-scratch-cluster-boundary",
 		DeclaredSize:            controlPlaneSize,
 		DedicatedServerOptional: true,

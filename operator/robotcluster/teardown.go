@@ -2,6 +2,7 @@ package robotcluster
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/mitstack-eu/block-kit/contract"
@@ -70,8 +71,12 @@ func (k *Cluster) abandonHelper(ctx context.Context, p controlplane.Plane, t rob
 		if err != nil {
 			return err
 		}
-		if err := h.Abandon(ctx, t.target(), leftPending(n.Labels)); err != nil {
-			return fmt.Errorf("deleting the helper of dedicated server %d: %w", t.server, err)
+		left, err := leftPending(n.Labels)
+		if err != nil {
+			return err
+		}
+		if err := h.Abandon(ctx, t.target(), left); err != nil {
+			return errors.Join(fmt.Errorf("deleting the helper of dedicated server %d: %w", t.server, err), recordLeft(ctx, p, n.ID, err))
 		}
 	}
 	return nil

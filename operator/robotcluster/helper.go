@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -23,15 +24,19 @@ const (
 	// KeyWorkerHelper and KeyWorkerMailbox record the helper and mailbox of the step a subscribe began.
 	KeyWorkerHelper  = "mitstack.dev/worker-helper"
 	KeyWorkerMailbox = "mitstack.dev/worker-mailbox"
+	// KeyWorkerPrepared and KeyWorkerBooted record whether the step adopted the server and still owes its reset; a step
+	// recorded without them is taken as both, since the kit before them recorded neither.
+	KeyWorkerPrepared = "mitstack.dev/worker-prepared"
+	KeyWorkerBooted   = "mitstack.dev/worker-booted"
 	// KeyWorkerEmpty counts the reads whose mailbox expired empty, which end in failed at emptyReadsAllowed.
 	KeyWorkerEmpty = "mitstack.dev/worker-empty"
 	// KeyHelperOf labels a helper and its firewall with the subscription they serve, outside the plane's selector,
 	// since the plane reads exactly one firewall of its own.
-	KeyHelperOf                          = "mitstack.dev/helper-of"
-	RoleHelper         controlplane.Role = "robot-helper"
-	HelperImage                          = "ubuntu-24.04"
-	emptyReadsAllowed                    = 3
-	helperUnreadable                     = "the helper's step left no answer the operator could read"
+	KeyHelperOf                         = "mitstack.dev/helper-of"
+	RoleHelper        controlplane.Role = "robot-helper"
+	HelperImage                         = "ubuntu-24.04"
+	emptyReadsAllowed                   = 3
+	helperUnreadable                    = "the helper's step left no answer the operator could read"
 )
 
 // HelperSelector selects the helpers, and their firewalls, of subscription subID of block.
@@ -170,7 +175,8 @@ func pendingStep(labels map[string]string) (robot.Pending, bool) {
 	if err != nil || id <= 0 || labels[KeyWorkerMailbox] == "" {
 		return robot.Pending{}, false
 	}
-	return robot.Pending{Helper: id, Mailbox: labels[KeyWorkerMailbox]}, true
+	return robot.Pending{Helper: id, Mailbox: labels[KeyWorkerMailbox],
+		Prepared: labels[KeyWorkerPrepared] != "false", Booted: labels[KeyWorkerBooted] != "false"}, true
 }
 
 // leftHelper is whether the labels name a helper or mailbox no step waits on, whose clean-up failed.
@@ -179,16 +185,44 @@ func leftHelper(labels map[string]string) bool {
 }
 
 // leftPending is what the labels name of a helper whose clean-up failed, either part possibly missing.
-func leftPending(labels map[string]string) robot.Pending {
-	id, _ := strconv.ParseInt(labels[KeyWorkerHelper], 10, 64)
-	return robot.Pending{Helper: max(id, 0), Mailbox: labels[KeyWorkerMailbox]}
+func leftPending(labels map[string]string) (robot.Pending, error) {
+	var id int64
+	if v := labels[KeyWorkerHelper]; v != "" {
+		var err error
+		if id, err = strconv.ParseInt(v, 10, 64); err != nil || id < 0 {
+			return robot.Pending{}, fmt.Errorf("the cluster network records the helper %q, which is no server id", v)
+		}
+	}
+	return robot.Pending{Helper: id, Mailbox: labels[KeyWorkerMailbox],
+		Prepared: labels[KeyWorkerPrepared] != "false", Booted: labels[KeyWorkerBooted] != "false"}, nil
 }
 
 func pendingLabels(p robot.Pending) (map[string]string, error) {
 	if !controlplane.ValidLabelValue(p.Mailbox) {
 		return nil, fmt.Errorf("the platform named the mailbox %q, which no Hetzner label can hold", p.Mailbox)
 	}
-	return map[string]string{KeyWorkerHelper: strconv.FormatInt(p.Helper, 10), KeyWorkerMailbox: p.Mailbox}, nil
+	return map[string]string{KeyWorkerHelper: strconv.FormatInt(p.Helper, 10), KeyWorkerMailbox: p.Mailbox,
+		KeyWorkerPrepared: strconv.FormatBool(p.Prepared), KeyWorkerBooted: strconv.FormatBool(p.Booted)}, nil
+}
+
+// clearStep deletes the labels that record a helper's step.
+func clearStep(l map[string]string) {
+	for _, k := range []string{KeyWorkerHelper, KeyWorkerMailbox, KeyWorkerPrepared, KeyWorkerBooted} {
+		delete(l, k)
+	}
+}
+
+// recordLeft records what a failed clean-up left, so the next Abandon takes it.
+func recordLeft(ctx context.Context, p controlplane.Plane, networkID int64, err error) error {
+	var failed *robot.CleanUpFailed
+	if !errors.As(err, &failed) {
+		return nil
+	}
+	labels, labelErr := pendingLabels(failed.Left)
+	if labelErr != nil {
+		return labelErr
+	}
+	return setNetworkLabels(ctx, p, networkID, func(l map[string]string) { maps.Copy(l, labels) })
 }
 
 func cleanUpFailed(err error) bool {

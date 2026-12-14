@@ -69,9 +69,12 @@ card_of() {
 }
 
 read_hardware() {
-  local d size
+  local d size link mac
+  link=$(public_link)
+  mac=$(card_of "$link")
+  [ -n "$mac" ] || fail "the public card $link names no address"
   if [ -d "$sys/firmware/efi" ]; then echo "efi yes"; else echo "efi no"; fi
-  echo "mac $(card_of "$(public_link)")"
+  echo "mac $mac"
   for d in $(disks); do
     size=$(cat "$sys/block/$d/size")
     echo "disk $d $(serial_of "$d") $((size * 512))"

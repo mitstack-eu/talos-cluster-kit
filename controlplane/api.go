@@ -326,6 +326,11 @@ func RefusedByHetzner(err error) bool {
 
 // createServerError refuses a create Hetzner cannot place now, naming its reason, since a retry of the same call fails alike.
 func createServerError(spec ServerSpec, err error) error {
+	if hcloud.IsError(err, hcloud.ErrorCodeResourceLimitExceeded) {
+		return refuse("server-limit-reached",
+			"Hetzner refused to create the server %s, of type %s in %s, since the project reached its server limit: %v; delete a server in the project or ask Hetzner to raise the limit, then subscribe again",
+			spec.Name, spec.ServerType, spec.Location, err)
+	}
 	if hcloud.IsError(err, hcloud.ErrorCodeResourceUnavailable) || hcloud.IsError(err, hcloud.ErrorCodePlacementError) {
 		return refuse("server-unavailable",
 			"Hetzner cannot create the server %s, of type %s in %s, now: %v; subscribe again later",

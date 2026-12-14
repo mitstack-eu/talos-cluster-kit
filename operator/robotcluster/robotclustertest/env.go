@@ -56,7 +56,7 @@ const (
 	// Block is the block id a cluster gets unless the test hands the harness an operator's own Config.
 	Block = "test-robot-cluster"
 	// App is the app the request names, whose cluster repository is Owner's App-cluster.
-	App   = "shop"
+	App          = "shop"
 	Owner        = "acme"
 	hetznerToken = "hetzner-token-for-tests"
 	// GitHubToken is the token the request's GitHub connection carries.
@@ -86,13 +86,13 @@ type Env struct {
 	Cloud   *cloudtest.Fake
 	Robot   *robottest.Fake
 	// Mail is the platform's mailboxes of the subscription, which each helper deposits its step's output in.
-	Mail    *mailboxtest.Fake
-	GitHub  *GitHub
-	Argo    *testutil.Cluster
-	Now     time.Time
-	Sub     string
-	Params  map[string]string
-	Own     map[string]string
+	Mail   *mailboxtest.Fake
+	GitHub *GitHub
+	Argo   *testutil.Cluster
+	Now    time.Time
+	Sub    string
+	Params map[string]string
+	Own    map[string]string
 	// Bindings are the outputs of each requirement the request binds, by its reference, and BoundSecrets the secrets
 	// each one hands over.
 	Bindings, BoundSecrets map[string]map[string]string

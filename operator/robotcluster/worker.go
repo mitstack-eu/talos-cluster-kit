@@ -51,6 +51,9 @@ const (
 	WorkerLost    = "lost"
 	WorkerWritten = "written"
 	WorkerFailed  = "failed"
+	// KeyWorkerFailure names why a failed install failed when its refusal has a class of its own.
+	KeyWorkerFailure   = "mitstack.dev/worker-failure"
+	failureCardChanged = "card-changed"
 )
 
 const (
@@ -177,7 +180,7 @@ func (c convergence) takeStep(network controlplane.Network, p robot.Pending) con
 		if err := c.recordTaken(ctx, network, status, labels, err); err != nil || status != WorkerFailed {
 			return err
 		}
-		return c.failedRefusal(network, c.plane.Now().UTC().Format(time.RFC3339))
+		return c.failedRefusal(network, labels[KeyWorkerFailure], c.plane.Now().UTC().Format(time.RFC3339))
 	}}
 }
 
@@ -235,11 +238,15 @@ func (c convergence) readTaken(ctx context.Context, network controlplane.Network
 func (c convergence) writeTaken(ctx context.Context, network controlplane.Network, finished error) (string, map[string]string, error) {
 	stepErr, left := splitFinish(finished)
 	var failed *robot.StepFailed
+	var labels map[string]string
 	status := WorkerWritten
 	switch {
 	case errors.As(stepErr, &failed) && failed.Status == robotworker.StatusImageServerSilent && !c.imageServerOld():
 		c.logWarning("write", stepErr)
 		return WorkerRead, nil, left
+	case errors.As(stepErr, &failed) && failed.Status == robotworker.StatusCardChanged:
+		status, left = WorkerFailed, c.logFailure("write", stepErr, left)
+		labels = map[string]string{KeyWorkerFailure: failureCardChanged}
 	case errors.As(stepErr, &failed):
 		status, left = WorkerFailed, c.logFailure("write", stepErr, left)
 	case stepErr != nil:
@@ -251,7 +258,7 @@ func (c convergence) writeTaken(ctx context.Context, network controlplane.Networ
 			return "", nil, errors.Join(fmt.Errorf("deleting image server %d: %w", s.ID, err), left)
 		}
 	}
-	return status, nil, left
+	return status, labels, left
 }
 
 // imageServerOld is whether the image server stood for imageServerPatience, after which its silence fails the write.
@@ -268,14 +275,22 @@ func (c convergence) recordTaken(ctx context.Context, network controlplane.Netwo
 	if labels == nil {
 		labels = map[string]string{}
 	}
+	var failed *robot.CleanUpFailed
+	if errors.As(left, &failed) {
+		stepLabels, err := pendingLabels(failed.Left)
+		if err != nil {
+			return errors.Join(err, left)
+		}
+		maps.Copy(labels, stepLabels)
+	}
 	err := setNetworkLabels(ctx, c.plane, network.ID, func(l map[string]string) {
-		if !cleanUpFailed(left) {
-			delete(l, KeyWorkerHelper)
-			delete(l, KeyWorkerMailbox)
+		if failed == nil {
+			clearStep(l)
 		}
 		if status != WorkerReading {
 			delete(l, KeyWorkerEmpty)
 		}
+		delete(l, KeyWorkerFailure)
 		l[KeyWorkerInstall], l[KeyWorkerInstallAt] = status, strconv.FormatInt(c.plane.Now().Unix(), 10)
 		maps.Copy(l, labels)
 	})
@@ -320,12 +335,15 @@ func (c convergence) abandonStep(network controlplane.Network, t robotTarget) co
 		if err != nil {
 			return err
 		}
-		if err := h.Abandon(ctx, t.target(), leftPending(network.Labels)); err != nil {
+		p, err := leftPending(network.Labels)
+		if err != nil {
 			return err
 		}
+		if err := h.Abandon(ctx, t.target(), p); err != nil {
+			return errors.Join(err, recordLeft(ctx, c.plane, network.ID, err))
+		}
 		return setNetworkLabels(ctx, c.plane, network.ID, func(l map[string]string) {
-			delete(l, KeyWorkerHelper)
-			delete(l, KeyWorkerMailbox)
+			clearStep(l)
 			if l[KeyWorkerInstall] == WorkerRunning {
 				l[KeyWorkerInstall], l[KeyWorkerInstallAt] = WorkerLost, strconv.FormatInt(c.plane.Now().Unix(), 10)
 			}
@@ -402,7 +420,7 @@ func (c convergence) workerRefusal(ctx context.Context) error {
 			server, recorded, progress, recorded, c.leaveServer(network))
 	}
 	if progress == WorkerFailed && !c.startsOver(network.Labels) {
-		return c.failedRefusal(network, workerProgressAt(network))
+		return c.failedRefusal(network, network.Labels[KeyWorkerFailure], workerProgressAt(network))
 	}
 	if progress == WorkerFailed || progress == "" {
 		return c.robotTarget().admits(ctx)
@@ -410,7 +428,12 @@ func (c convergence) workerRefusal(ctx context.Context) error {
 	return nil
 }
 
-func (c convergence) failedRefusal(network controlplane.Network, at string) error {
+func (c convergence) failedRefusal(network controlplane.Network, failure, at string) error {
+	if failure == failureCardChanged {
+		return handler.Refuse("worker-card-changed",
+			"the network card of dedicated server %d is not the one its hardware read found at %s, so the write stopped before it touched the disk; send an Update that names the server to read and install it again, %s",
+			c.req.params.robotServer, at, c.leaveServer(network))
+	}
 	return handler.Refuse("worker-install-failed",
 		"the install of dedicated server %d as the cluster's worker failed at %s, and the operator's log says why; send an Update that names the server to install it again, %s",
 		c.req.params.robotServer, at, c.leaveServer(network))
@@ -863,4 +886,3 @@ func (t robotTarget) release(ctx context.Context) error {
 	}
 	return t.robot.Release(ctx, t.server, t.name)
 }
-

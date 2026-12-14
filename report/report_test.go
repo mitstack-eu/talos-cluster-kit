@@ -152,12 +152,13 @@ type postedReport struct {
 	// listsStatus and listsAnswer, when set, are how the platform answers every list post, refusal, when set, its
 	// reason for refusing every list it is sent, reportStatus and reportAnswer, when either is set, how it answers every
 	// report, and listsUnanswered whether the platform holds every list post open until the run gives up on it. A post of
-	// no list counts in probes alone, and withoutListsRoute makes the platform one that answers 404 there and, unless
-	// reportStatus or reportAnswer is set, 204 to every report.
-	listsStatus, reportStatus          int
-	listsAnswer, refusal, reportAnswer string
-	listsUnanswered, withoutListsRoute bool
-	probes                             int
+	// no list counts in probes alone, probeAnswer, when set, is the 200 the platform answers it with, and
+	// withoutListsRoute makes the platform one that answers 404 there and, unless reportStatus or reportAnswer is set,
+	// 204 to every report.
+	listsStatus, reportStatus                       int
+	listsAnswer, refusal, reportAnswer, probeAnswer string
+	listsUnanswered, withoutListsRoute              bool
+	probes                                          int
 }
 
 type listsPost struct {
@@ -216,7 +217,7 @@ func (p *postedReport) takeLists(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	case string(data) == `{"lists":[]}`:
-		_, _ = io.WriteString(w, `{"stored":[],"refused":[]}`)
+		_, _ = io.WriteString(w, cmp.Or(p.probeAnswer, `{"stored":[],"refused":[]}`))
 		return
 	}
 	if p.listsUnanswered {
@@ -852,8 +853,6 @@ func TestReport_ThatCannotSendItsListsStillSetsTheDayLongTTLAndExitsNonZeroNamin
 			says: "report: the platform's answer to the lists neither stores nor refuses the list " + clusterRootList},
 		"the platform refuses each list": {refusal: "the cluster's lists pass 64 MiB",
 			says: "report: the platform refused the list " + clusterRootList + ": the cluster's lists pass 64 MiB"},
-		"the platform answers the report 200 whose listsWanted is no list": {reportAnswer: `{"listsWanted":"all"}`,
-			says: "report: the platform's answer to the report does not name the lists it wants as JSON"},
 		"the run cannot write the post of the lists": {fakes: failingOn("cat", "*/lists/*"),
 			says: "report: could not write the post of the lists the platform wants"},
 		"the run cannot write the headers of the post of the lists": {fakes: failingOn("rm", "*/lists-answer.json"),
@@ -863,6 +862,9 @@ func TestReport_ThatCannotSendItsListsStillSetsTheDayLongTTLAndExitsNonZeroNamin
 		"a well-formed digest the report does not name": "sha256:" + strings.Repeat("0", 64)} {
 		failures["the platform wants "+name] = failure{reportAnswer: `{"listsWanted":["` + digest + `"]}`,
 			says: "report: the platform wants the list " + digest + ", which this report does not name\n"}
+	}
+	for name, answer := range map[string]string{"whose listsWanted is no list": `{"listsWanted":"all"}`, "with null": `null`, "with an array": `[1]`, "with no JSON": `not json`} {
+		failures["the platform answers the report 200 "+name] = failure{reportAnswer: answer, says: "report: the platform's answer to the report does not name the lists it wants as JSON"}
 	}
 	for name, tc := range failures {
 		t.Run(name, func(t *testing.T) {
@@ -964,6 +966,17 @@ func TestReport_CarriesEachListInlineToAPlatformWithoutTheListsRouteAsFarAsItsLi
 			})
 		}
 	}
+}
+
+func TestReport_LogsTheFirst256BytesOfAProbeAnswerThatSwitchesNothingAndCarriesEachListInline(t *testing.T) {
+	server, posted := fakePlatform(t, 0)
+	posted.probeAnswer = `{"stored":"` + strings.Repeat("x", 300) + `"}`
+
+	_, _, out, err := runScriptOn(t, server, posted, nil, nil)
+
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "report: the post of no list ended with curl exit status 0, and the platform answered: "+posted.probeAnswer[:256]+"\n")
+	assert.Empty(t, posted.listPosts, "a run that carries each list inline posts none")
 }
 
 // twoHundredApplications answers 200 Applications whose lists of 20 objects each take two posts together.

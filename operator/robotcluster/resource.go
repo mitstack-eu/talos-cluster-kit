@@ -403,12 +403,16 @@ func (c convergence) nextStep(ctx context.Context, network controlplane.Network)
 	return c.poolStep(ctx)
 }
 
-// settledServerStep takes out a written worker's image server Job and puts back a Robot resource it lost, and on a
-// cluster whose request names no server releases the one its network records and deletes an image server left over.
+// settledServerStep takes out a written worker's image server Job, then deletes its image server, and puts back a Robot
+// resource it lost, and on a cluster whose request names no server releases the one its network records and deletes an
+// image server left over.
 func (c convergence) settledServerStep(ctx context.Context, network controlplane.Network) (controlplane.Step, bool, error) {
 	if !c.req.params.cloudOnly {
 		if out, outs, err := c.takeOutImageServerJobs(ctx, "written"); err != nil || outs {
 			return out, outs, err
+		}
+		if step, ok := c.deleteImageServerStep(); ok {
+			return step, true, nil
 		}
 		return c.robotTarget().repairStep(ctx)
 	}

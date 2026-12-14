@@ -118,7 +118,8 @@ func (c convergence) beginStep(network controlplane.Network, what, status string
 		if err != nil {
 			return err
 		}
-		if err := c.req.k.helperCloud(c.plane).sweep(ctx, func(controlplane.Server) bool { return false }); err != nil {
+		// A helper deleted here is this call's one wait on Hetzner, so the step begins in the next call.
+		if swept, err := c.req.k.helperCloud(c.plane).sweep(ctx); err != nil || swept > 0 {
 			return err
 		}
 		p, err := h.Begin(ctx, c.robotTarget().target(), args...)
@@ -180,9 +181,9 @@ func (c convergence) takeStep(network controlplane.Network, p robot.Pending) con
 		if progress == WorkerReading {
 			status, labels, err = c.readTaken(ctx, network, out, err)
 		} else {
-			status, labels, err = c.writeTaken(ctx, network, err)
+			status, labels, err = c.writeTaken(err)
 		}
-		if err := c.recordTaken(ctx, network, status, labels, err); err != nil || status != WorkerFailed {
+		if err := c.recordTaken(ctx, network, status, labels, err); err != nil || status != WorkerFailed || c.imageServerStands() {
 			return err
 		}
 		return c.failedRefusal(network, labels[KeyWorkerFailure], c.plane.Now().UTC().Format(time.RFC3339))
@@ -239,8 +240,9 @@ func (c convergence) readTaken(ctx context.Context, network controlplane.Network
 }
 
 // writeTaken records a write written, lost when its helper never answered, read again while the image server is young
-// and did not answer, and failed otherwise, deleting the image server once the write is written or failed.
-func (c convergence) writeTaken(ctx context.Context, network controlplane.Network, finished error) (string, map[string]string, error) {
+// and did not answer, and failed otherwise. A later call deletes the image server, since the helper's delete is this
+// call's one wait on Hetzner.
+func (c convergence) writeTaken(finished error) (string, map[string]string, error) {
 	stepErr, left := splitFinish(finished)
 	var failed *robot.StepFailed
 	var labels map[string]string
@@ -258,13 +260,10 @@ func (c convergence) writeTaken(ctx context.Context, network controlplane.Networ
 		c.logWarning("write", stepErr)
 		return WorkerLost, nil, left
 	}
-	for _, s := range c.state.Servers[RoleImageServer] {
-		if err := c.plane.API.DeleteServer(ctx, s.ID); err != nil {
-			return "", nil, errors.Join(fmt.Errorf("deleting image server %d: %w", s.ID, err), left)
-		}
-	}
 	return status, labels, left
 }
+
+func (c convergence) imageServerStands() bool { return len(c.state.Servers[RoleImageServer]) > 0 }
 
 // imageServerOld is whether the image server stood for imageServerPatience, after which its silence fails the write.
 func (c convergence) imageServerOld() bool {
@@ -430,7 +429,7 @@ func (c convergence) workerRefusal(ctx context.Context) error {
 			"the request names dedicated server %d, and the cluster network records the install of dedicated server %s as %s, so nothing was changed; name server %s again, %s",
 			server, recorded, progress, recorded, c.leaveServer(network))
 	}
-	if progress == WorkerFailed && !c.startsOver(network.Labels) {
+	if progress == WorkerFailed && !c.startsOver(network.Labels) && !c.imageServerStands() {
 		return c.failedRefusal(network, network.Labels[KeyWorkerFailure], workerProgressAt(network))
 	}
 	if progress == WorkerFailed || progress == "" {
@@ -468,7 +467,9 @@ func (c convergence) workerStep(ctx context.Context, network controlplane.Networ
 	}
 	switch {
 	case progress == WorkerFailed:
-		return controlplane.Step{}, false, nil
+		// A failed install is refused only once its image server is gone, which no step after the refusal would delete.
+		step, ok := c.deleteImageServerStep()
+		return step, ok, nil
 	case progress == "" || progress == WorkerReading:
 		return c.beginStep(network, "read the hardware of", WorkerReading, robotworker.ReadArgs()), true, nil
 	case progress == WorkerRunning:

@@ -40,7 +40,7 @@ func (k *Cluster) Delete(ctx context.Context, d contract.Desired) (map[string]st
 		return nil, err
 	}
 	// The helpers carry no subscription label, so the plane's delete leaves them.
-	if err := k.helperCloud(p).sweep(ctx, func(controlplane.Server) bool { return false }); err != nil {
+	if _, err := k.helperCloud(p).sweep(ctx); err != nil {
 		return nil, err
 	}
 	deleted := "the cluster's Hetzner Cloud resources are deleted"

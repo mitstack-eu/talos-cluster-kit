@@ -91,39 +91,32 @@ func (h helperCloud) DeleteHelper(ctx context.Context, id int64) error {
 	if err := h.api.DeleteServer(ctx, id); err != nil {
 		return fmt.Errorf("deleting helper %d: %w", id, err)
 	}
-	return h.sweep(ctx, func(controlplane.Server) bool { return false })
+	_, err := h.sweep(ctx)
+	return err
 }
 
-// sweep deletes each helper of the subscription keep refuses, then each helper firewall no kept helper holds.
-func (h helperCloud) sweep(ctx context.Context, keep func(controlplane.Server) bool) error {
+// sweep deletes each helper of the subscription, then each helper firewall, and answers how many helpers it deleted.
+func (h helperCloud) sweep(ctx context.Context) (int, error) {
 	selector := HelperSelector(h.block, h.subID)
 	servers, err := h.api.ListServers(ctx, selector)
 	if err != nil {
-		return fmt.Errorf("listing the helpers: %w", err)
+		return 0, fmt.Errorf("listing the helpers: %w", err)
 	}
-	var held []int64
-	for _, s := range servers {
-		if keep(s) {
-			held = append(held, s.FirewallIDs...)
-			continue
-		}
+	for i, s := range servers {
 		if err := h.api.DeleteServer(ctx, s.ID); err != nil {
-			return fmt.Errorf("deleting helper %d: %w", s.ID, err)
+			return i, fmt.Errorf("deleting helper %d: %w", s.ID, err)
 		}
 	}
 	firewalls, err := h.api.ListFirewalls(ctx, selector)
 	if err != nil {
-		return fmt.Errorf("listing the helpers' firewalls: %w", err)
+		return len(servers), fmt.Errorf("listing the helpers' firewalls: %w", err)
 	}
 	for _, fw := range firewalls {
-		if slices.Contains(held, fw.ID) {
-			continue
-		}
 		if err := h.api.DeleteFirewall(ctx, fw.ID); err != nil {
-			return fmt.Errorf("deleting the helper firewall %d: %w", fw.ID, err)
+			return len(servers), fmt.Errorf("deleting the helper firewall %d: %w", fw.ID, err)
 		}
 	}
-	return nil
+	return len(servers), nil
 }
 
 // standing is whether a helper or a helper firewall of the subscription stands that keep refuses.

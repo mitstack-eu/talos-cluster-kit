@@ -8,14 +8,12 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot"
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot/robottest"
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
@@ -33,33 +31,19 @@ import (
 
 const testBlock = "test-robot-cluster"
 
-// TestMain sets the operator's egress address for the whole process, since a parallel test may not set its environment.
-func TestMain(m *testing.M) {
-	if err := os.Setenv(robotcluster.EgressEnv, robotclustertest.Egress); err != nil {
-		panic(err)
-	}
-	m.Run()
-}
-
-func installNothing(context.Context, robotcluster.WorkerInstall) error { return nil }
-
-func readNothing(context.Context, robotcluster.WorkerInstall) (robot.Reading, error) {
-	return robot.Reading{}, nil
-}
-
-func TestNew_PanicsOnAConfigWithoutItsBlockItsBoundaryOrItsWorkerReadAndInstall(t *testing.T) {
-	full := robotcluster.Config{Block: testBlock, Boundary: "test-boundary", ReadWorker: readNothing, InstallWorker: installNothing}
+func TestNew_PanicsOnAConfigWithoutItsBlockOrItsBoundaryAlone(t *testing.T) {
+	full := robotcluster.Config{Block: testBlock, Boundary: "test-boundary"}
 	assert.NotPanics(t, func() { robotcluster.New(full) })
 
-	noBlock, noBoundary, noRead, noInstall := full, full, full, full
-	noBlock.Block, noBoundary.Boundary, noRead.ReadWorker, noInstall.InstallWorker = "", "", nil, nil
-	for name, cfg := range map[string]robotcluster.Config{"block": noBlock, "boundary": noBoundary, "worker read": noRead, "worker install": noInstall} {
+	noBlock, noBoundary := full, full
+	noBlock.Block, noBoundary.Boundary = "", ""
+	for name, cfg := range map[string]robotcluster.Config{"block": noBlock, "boundary": noBoundary} {
 		assert.Panics(t, func() { robotcluster.New(cfg) }, "a Config without its %s", name)
 	}
 }
 
 func TestNewPlane_MintsWithTheConfigsMinterAndLeavesMintingToTheControlPlaneWhenTheConfigSetsNone(t *testing.T) {
-	cfg := robotcluster.Config{Block: "test-block", Boundary: "test-boundary", ReadWorker: readNothing, InstallWorker: installNothing}
+	cfg := robotcluster.Config{Block: "test-block", Boundary: "test-boundary"}
 	assert.Nil(t, robotcluster.New(cfg).NewPlane(nil, "sub_0a1b2c3d4e5f", "app").MintSecrets, "a Config without a minter leaves the plane minting new keys")
 
 	keys := &nodeconfig.Secrets{}
@@ -80,7 +64,7 @@ func TestPlanReplacements_NamesOnlyTheNodesAndCloudWorkersTheRequestNamesThatThe
 	ctx := context.Background()
 	cloud := cloudtest.New(time.Now)
 	k := robotcluster.New(robotcluster.Config{
-		Block: testBlock, Boundary: "test-boundary", ReadWorker: readNothing, InstallWorker: installNothing,
+		Block: testBlock, Boundary: "test-boundary",
 		CloudAPI: func(string) controlplane.API { return cloud },
 	})
 	plane := k.NewPlane(cloud, "sub_0123456789ab", "shop")
@@ -297,7 +281,7 @@ func sizeRequest(params map[string]string) contract.Desired {
 func sizedCluster(declared int) *robotcluster.Cluster {
 	cloud := cloudtest.New(time.Now)
 	return robotcluster.New(robotcluster.Config{
-		Block: testBlock, Boundary: "test-boundary", ReadWorker: readNothing, InstallWorker: installNothing, DeclaredSize: declared,
+		Block: testBlock, Boundary: "test-boundary", DeclaredSize: declared,
 		CloudAPI: func(string) controlplane.API { return cloud },
 	})
 }
@@ -332,7 +316,7 @@ func TestPlanReplacements_RefusesAControlPlaneSizeTheBlockDeclaresNoServersForNa
 func TestEnsure_RefusesAControlPlaneSizeTheBlockDeclaresNoServersForBeforeAnyChange(t *testing.T) {
 	cloud := cloudtest.New(time.Now)
 	k := robotcluster.New(robotcluster.Config{
-		Block: testBlock, Boundary: "test-boundary", ReadWorker: readNothing, InstallWorker: installNothing, DeclaredSize: 3,
+		Block: testBlock, Boundary: "test-boundary", DeclaredSize: 3,
 		CloudAPI: func(string) controlplane.API { return cloud },
 	})
 
@@ -367,7 +351,7 @@ func TestPlanReplacements_RefusesAControlPlaneSizeOtherThanTheOneTheRunningClust
 	ctx := context.Background()
 	cloud := cloudtest.New(time.Now)
 	k := robotcluster.New(robotcluster.Config{
-		Block: testBlock, Boundary: "test-boundary", ReadWorker: readNothing, InstallWorker: installNothing,
+		Block: testBlock, Boundary: "test-boundary",
 		CloudAPI: func(string) controlplane.API { return cloud },
 	})
 	plane, err := k.PlaneFor(cloud, sizeRequest(map[string]string{}))
@@ -401,7 +385,7 @@ func (n networksFail) ListNetworks(context.Context, string) ([]controlplane.Netw
 func TestPlanReplacements_ReturnsAFailedNetworkReadRatherThanPassingTheSize(t *testing.T) {
 	failed := errors.New("hetzner answered 503")
 	k := robotcluster.New(robotcluster.Config{
-		Block: testBlock, Boundary: "test-boundary", ReadWorker: readNothing, InstallWorker: installNothing,
+		Block: testBlock, Boundary: "test-boundary",
 		CloudAPI: func(string) controlplane.API { return networksFail{cloudtest.New(time.Now), failed} },
 	})
 

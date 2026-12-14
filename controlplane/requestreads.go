@@ -495,7 +495,7 @@ func (n Network) clone() Network {
 }
 
 func (f Firewall) clone() Firewall {
-	f.Labels = maps.Clone(f.Labels)
+	f.Labels, f.Outbound = maps.Clone(f.Labels), slices.Clone(f.Outbound)
 	return f
 }
 

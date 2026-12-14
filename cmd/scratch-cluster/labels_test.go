@@ -25,6 +25,12 @@ func TestRunLabel_OwnsOnlyTheHetznerResourcesThatCarryItsLabel(t *testing.T) {
 			"mitstack.dev/block": scratchBlock, "mitstack.dev/subscription": "sub_mit7286x"}, false},
 		{"the run's subscription under another block is not the run's", map[string]string{
 			"mitstack.dev/block": "another-block", "mitstack.dev/subscription": "sub_mit7286"}, false},
+		{"the kit's helper of the run's subscription is the run's", map[string]string{
+			"mitstack.dev/block": scratchBlock, "mitstack.dev/helper-of": "sub_mit7286", "mitstack.dev/role": "robot-helper"}, true},
+		{"another subscription's helper is not the run's", map[string]string{
+			"mitstack.dev/block": scratchBlock, "mitstack.dev/helper-of": "sub_mit7286x"}, false},
+		{"a helper of the run's subscription under another block is not the run's", map[string]string{
+			"mitstack.dev/block": "another-block", "mitstack.dev/helper-of": "sub_mit7286"}, false},
 		{"an unlabelled primary IP is not the run's", map[string]string{}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -33,6 +39,16 @@ func TestRunLabel_OwnsOnlyTheHetznerResourcesThatCarryItsLabel(t *testing.T) {
 			assert.Equal(t, tc.owned, got, "ownsHetznerResource(%v)", tc.labels)
 		})
 	}
+}
+
+func TestRunSelectors_FindTheKitsClusterTheRunsOwnResourcesAndTheKitsHelpersOfTheRunsSubscription(t *testing.T) {
+	in := inputs{label: label}
+
+	assert.Equal(t, []string{
+		"mitstack.dev/block=scratch-cluster,mitstack.dev/subscription=sub_mit7286",
+		"mitstack.dev/loop=mit7286",
+		"mitstack.dev/block=scratch-cluster,mitstack.dev/helper-of=sub_mit7286",
+	}, runSelectors(in), "a helper carries no subscription label, so a teardown that missed its own selector would leave it")
 }
 
 func TestRunLabel_OwnsOnlyTheRepositoryMarkedWithItsSubscription(t *testing.T) {

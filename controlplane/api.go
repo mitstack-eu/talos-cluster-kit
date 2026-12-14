@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"time"
@@ -148,17 +149,20 @@ type Subnet struct {
 	NetworkZone, IPRange string
 }
 
-// Firewall is a firewall as the plane reads it; the plane creates every firewall with no rule.
+// Firewall is a firewall as the plane reads it; the plane creates its own with no rule.
 type Firewall struct {
 	ID        int64
 	Name      string
 	Labels    map[string]string
 	RuleCount int
+	Outbound  []netip.AddrPort
 }
 
+// FirewallSpec admits no inbound packet, and outbound only TCP to each Outbound address and port when it names any.
 type FirewallSpec struct {
-	Name   string
-	Labels map[string]string
+	Name     string
+	Labels   map[string]string
+	Outbound []netip.AddrPort
 }
 
 // LoadBalancer is a load balancer as the plane reads it, with PrivateIPs keyed by network id.
@@ -322,6 +326,11 @@ func RefusedByHetzner(err error) bool {
 
 // createServerError refuses a create Hetzner cannot place now, naming its reason, since a retry of the same call fails alike.
 func createServerError(spec ServerSpec, err error) error {
+	if hcloud.IsError(err, hcloud.ErrorCodeResourceLimitExceeded) {
+		return refuse("server-limit-reached",
+			"Hetzner refused to create the server %s, of type %s in %s, since the project reached its server limit: %v; delete a server in the project or ask Hetzner to raise the limit, then subscribe again",
+			spec.Name, spec.ServerType, spec.Location, err)
+	}
 	if hcloud.IsError(err, hcloud.ErrorCodeResourceUnavailable) || hcloud.IsError(err, hcloud.ErrorCodePlacementError) {
 		return refuse("server-unavailable",
 			"Hetzner cannot create the server %s, of type %s in %s, now: %v; subscribe again later",
@@ -642,21 +651,45 @@ func (a *hcloudAPI) ListFirewalls(ctx context.Context, labelSelector string) ([]
 	}
 	out := make([]Firewall, 0, len(firewalls))
 	for _, fw := range firewalls {
-		out = append(out, Firewall{ID: fw.ID, Name: fw.Name, Labels: fw.Labels, RuleCount: len(fw.Rules)})
+		out = append(out, firewallOf(fw))
 	}
 	return out, nil
 }
 
-// CreateFirewall sends an empty rule list, so the firewall admits no inbound packet from the internet.
+func firewallOf(fw *hcloud.Firewall) Firewall {
+	out := Firewall{ID: fw.ID, Name: fw.Name, Labels: fw.Labels, RuleCount: len(fw.Rules)}
+	for _, r := range fw.Rules {
+		if r.Direction != hcloud.FirewallRuleDirectionOut || r.Protocol != hcloud.FirewallRuleProtocolTCP || r.Port == nil || len(r.DestinationIPs) != 1 {
+			continue
+		}
+		port, err := strconv.ParseUint(*r.Port, 10, 16)
+		addr, ok := netip.AddrFromSlice(r.DestinationIPs[0].IP)
+		if ones, bits := r.DestinationIPs[0].Mask.Size(); err == nil && ok && ones == bits {
+			out.Outbound = append(out.Outbound, netip.AddrPortFrom(addr.Unmap(), uint16(port)))
+		}
+	}
+	return out
+}
+
+// CreateFirewall sends no inbound rule, so the firewall admits no inbound packet from the internet; an outbound rule
+// makes Hetzner drop every outbound packet no rule admits.
 func (a *hcloudAPI) CreateFirewall(ctx context.Context, spec FirewallSpec) (Firewall, error) {
-	res, _, err := a.client.Firewall.Create(ctx, hcloud.FirewallCreateOpts{Name: spec.Name, Labels: spec.Labels, Rules: []hcloud.FirewallRule{}})
+	rules := []hcloud.FirewallRule{}
+	for _, to := range spec.Outbound {
+		addr := to.Addr().Unmap()
+		rules = append(rules, hcloud.FirewallRule{
+			Direction: hcloud.FirewallRuleDirectionOut, Protocol: hcloud.FirewallRuleProtocolTCP, Port: hcloud.Ptr(strconv.Itoa(int(to.Port()))),
+			DestinationIPs: []net.IPNet{{IP: addr.AsSlice(), Mask: net.CIDRMask(addr.BitLen(), addr.BitLen())}},
+		})
+	}
+	res, _, err := a.client.Firewall.Create(ctx, hcloud.FirewallCreateOpts{Name: spec.Name, Labels: spec.Labels, Rules: rules})
 	if err != nil {
 		return Firewall{}, fmt.Errorf("creating firewall %s: %w", spec.Name, err)
 	}
 	if err := a.client.Action.WaitFor(ctx, res.Actions...); err != nil {
 		return Firewall{}, fmt.Errorf("waiting for firewall %s to be created: %w", spec.Name, err)
 	}
-	return Firewall{ID: res.Firewall.ID, Name: res.Firewall.Name, Labels: res.Firewall.Labels, RuleCount: len(res.Firewall.Rules)}, nil
+	return firewallOf(res.Firewall), nil
 }
 
 func (a *hcloudAPI) DeleteFirewall(ctx context.Context, id int64) error {

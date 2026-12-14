@@ -23,7 +23,6 @@ import (
 
 	"github.com/ProtonMail/go-crypto/openpgp"
 	"github.com/ProtonMail/go-crypto/openpgp/armor"
-	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot"
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/callhold"
@@ -64,14 +63,8 @@ const (
 // the platform.
 func scratchConfig(in inputs, toolsImage string) robotcluster.Config {
 	cfg := robotcluster.Config{
-		Block:    scratchBlock,
-		Boundary: "mitstack-scratch-cluster-boundary",
-		ReadWorker: func(context.Context, robotcluster.WorkerInstall) (robot.Reading, error) {
-			return robot.Reading{}, errors.New("a Cloud-only scratch cluster reads no dedicated server")
-		},
-		InstallWorker: func(context.Context, robotcluster.WorkerInstall) error {
-			return errors.New("a Cloud-only scratch cluster installs no dedicated server")
-		},
+		Block:                   scratchBlock,
+		Boundary:                "mitstack-scratch-cluster-boundary",
 		DeclaredSize:            controlPlaneSize,
 		DedicatedServerOptional: true,
 		Autoscaler:              in.autoscaler,
@@ -96,7 +89,7 @@ func scratchConfig(in inputs, toolsImage string) robotcluster.Config {
 // reports back from it.
 func scratchContext(ctx context.Context, in inputs) context.Context {
 	return events.WithEnvelope(ctx, events.Envelope{SubscriptionID: in.label.subscription(),
-		Callback: &events.Callback{URL: in.platform + robotcluster.OperatorEventsPath, Token: mintToken()}})
+		Callback: &events.Callback{URL: in.platform + robotcluster.OperatorEventsPath, Token: in.platformToken}})
 }
 
 // operationSubscribe is the operation of the platform's call that builds a subscription or carries it on.
@@ -169,7 +162,7 @@ func buildCluster(ctx context.Context, in inputs) error {
 	if err != nil {
 		return err
 	}
-	if in.platform, err = ensureStandIn(ctx, in); err != nil {
+	if in.platform, in.platformToken, err = ensureStandIn(ctx, in); err != nil {
 		return fmt.Errorf("the stand-in for the platform: %w", err)
 	}
 	defer sayStandInLog(ctx, in)

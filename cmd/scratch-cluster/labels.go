@@ -7,6 +7,7 @@ import (
 
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/clusterrepo"
+	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 )
 
 const (
@@ -31,7 +32,8 @@ func (l runLabel) ownsHetznerResource(labels map[string]string) bool {
 	if labels[loopLabel] == string(l) {
 		return true
 	}
-	return labels[controlplane.KeyBlock] == scratchBlock && labels[controlplane.KeySubscription] == l.subscription()
+	return labels[controlplane.KeyBlock] == scratchBlock &&
+		(labels[controlplane.KeySubscription] == l.subscription() || labels[robotcluster.KeyHelperOf] == l.subscription())
 }
 
 // refuseForeign refuses a Hetzner resource of a name the run gives its own that does not carry the run's label, since

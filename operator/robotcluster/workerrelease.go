@@ -64,7 +64,7 @@ func (c convergence) recordServerChange(_ context.Context, p controlplane.Plane,
 		labels[KeyWorkerRelease] = "true"
 		return "dedicated server " + server + " with the Cloud pool alone", nil
 	}
-	if c.installing || labels[KeyWorkerInstall] == WorkerWritten || !c.startsOver(labels) {
+	if taking(labels) || labels[KeyWorkerInstall] == WorkerWritten || !c.startsOver(labels) {
 		return "", nil
 	}
 	labels[KeyWorkerJob] = c.req.job
@@ -73,10 +73,13 @@ func (c convergence) recordServerChange(_ context.Context, p controlplane.Plane,
 		labels[KeyWorkerInstall], labels[KeyWorkerInstallAt] = WorkerLost, strconv.FormatInt(p.Now().Unix(), 10)
 	case writeMayStand(labels):
 		labels[KeyWorkerInstall] = WorkerLost
+	case leftHelper(labels):
+		// No status, so the helper's labels read as one to delete before the read begins again.
+		delete(labels, KeyWorkerInstall)
 	case labels[KeyWorkerInstall] != "":
 		labels[KeyWorkerInstall] = WorkerReading
 	}
-	for _, key := range []string{KeyWorkerRelease, KeyWorkerMAC, KeyWorkerVLAN, KeyWorkerLocation} {
+	for _, key := range []string{KeyWorkerRelease, KeyWorkerMAC, KeyWorkerVLAN, KeyWorkerLocation, KeyWorkerEmpty, KeyWorkerFailure} {
 		delete(labels, key)
 	}
 	return fmt.Sprintf("any unfinished install of dedicated server %d", c.req.params.robotServer), nil
@@ -113,14 +116,18 @@ func (c convergence) droppedRefusal(network controlplane.Network) error {
 	return err
 }
 
-// releaseStep is the next step of taking an unwritten dedicated server out of the cluster, and none while its install
-// still runs or a node report has yet to show that its worker never joined.
+// releaseStep is the next step of taking an unwritten dedicated server out of the cluster, which first abandons the step
+// a helper runs, and none while a node report has yet to show that its worker never joined.
 func (c convergence) releaseStep(ctx context.Context, network controlplane.Network) (controlplane.Step, bool, error) {
 	server := unwrittenServer(network.Labels)
-	switch {
-	case c.installing:
-		return controlplane.Step{}, false, nil
-	case workerProgress(network) == WorkerRunning:
+	if taking(network.Labels) {
+		target, err := c.req.k.recordedTarget(c.req.d, server)
+		if err != nil {
+			return controlplane.Step{}, false, err
+		}
+		return c.abandonStep(network, target), true, nil
+	}
+	if workerProgress(network) == WorkerRunning {
 		return c.recordLost(network, server), true, nil
 	}
 	if out, outs, err := c.takeOutImageServerJobs(ctx, "released"); err != nil || outs {
@@ -150,7 +157,7 @@ func (c convergence) releaseStep(ctx context.Context, network controlplane.Netwo
 			return err
 		}
 		return setNetworkLabels(ctx, c.plane, network.ID, func(labels map[string]string) {
-			for _, key := range []string{KeyWorkerInstall, KeyWorkerInstallAt, KeyWorkerMAC, KeyWorkerVLAN, KeyWorkerLocation, KeyWorkerServer, KeyWorkerJob, KeyWorkerRelease} {
+			for _, key := range []string{KeyWorkerInstall, KeyWorkerInstallAt, KeyWorkerMAC, KeyWorkerVLAN, KeyWorkerLocation, KeyWorkerServer, KeyWorkerJob, KeyWorkerRelease, KeyWorkerEmpty, KeyWorkerFailure} {
 				delete(labels, key)
 			}
 		})

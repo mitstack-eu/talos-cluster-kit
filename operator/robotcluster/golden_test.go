@@ -196,10 +196,22 @@ func createdLines(created []contract.CreatedResource) []string {
 	return out
 }
 
+// robotLines writes each request on a line, with the rescue key each step makes afresh, and its fingerprint, as KEY.
 func robotLines(requests []robottest.Request) []string {
 	var out []string
 	for _, r := range requests {
-		out = append(out, strings.TrimSpace(r.Method+" "+r.Path+" "+r.Form.Encode()))
+		form := maps.Clone(r.Form)
+		if _, ok := form["data"]; ok {
+			form["data"] = []string{"KEY"}
+		}
+		if _, ok := form["authorized_key[]"]; ok {
+			form["authorized_key[]"] = []string{"KEY"}
+		}
+		path := r.Path
+		if r.Method == "DELETE" && strings.HasPrefix(path, "/key/") {
+			path = "/key/KEY"
+		}
+		out = append(out, strings.TrimSpace(r.Method+" "+path+" "+form.Encode()))
 	}
 	return out
 }

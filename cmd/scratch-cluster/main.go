@@ -19,8 +19,6 @@ import (
 	"os/signal"
 	"regexp"
 	"strings"
-
-	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 )
 
 const (
@@ -29,7 +27,7 @@ const (
 	keyGitHubToken    = "GITHUB_SCRATCH_TOKEN"
 	keyScalewayAccess = "SCW_SCRATCH_ACCESS_KEY"
 	keyScalewaySecret = "SCW_SCRATCH_SECRET_KEY"
-	keyEgress         = robotcluster.EgressEnv
+	keyEgress         = "MITSTACK_EGRESS_IPV4"
 )
 
 const (
@@ -64,6 +62,8 @@ type inputs struct {
 	egress netip.Addr
 	// platform is the https origin of the run's stand-in, which the cluster's nodes call in place of the platform.
 	platform string
+	// platformToken is the token the stand-in keeps, which the kit opens the helpers' mailboxes under.
+	platformToken string
 }
 
 func main() {

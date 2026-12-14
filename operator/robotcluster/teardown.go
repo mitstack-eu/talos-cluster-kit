@@ -2,10 +2,12 @@ package robotcluster
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
+	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/operator"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/clusterrepo"
 )
@@ -24,17 +26,21 @@ func (k *Cluster) Delete(ctx context.Context, d contract.Desired) (map[string]st
 	}
 	// The reading comes before the Cloud delete, since a dropped server is told by the network the delete removes.
 	server, reading, readable := k.robotReader(ctx, d)
-	if reading.State != contract.Absent {
-		k.narrate(ctx, d, "stopping the dedicated server's install, if one runs")
-		if err := k.StopJob(ctx, subID); err != nil {
+	p := k.NewPlane(k.cfg.CloudAPI(token), subID, d.Params["appName"])
+	p.Autoscaler = k.autoscalerPool(d)
+	if reading.State != contract.Absent && readable {
+		k.narrate(ctx, d, "deleting the dedicated server's helper, if one runs")
+		if err := k.abandonHelper(ctx, p, server); err != nil {
 			return nil, err
 		}
 	}
 	k.narrate(ctx, d, "deleting the cluster's Hetzner Cloud resources")
 	gh, ghErr := clusterrepo.DialApp(d, k.cfg.Block, k.cfg.GitHubClient)
-	p := k.NewPlane(k.cfg.CloudAPI(token), subID, d.Params["appName"])
-	p.Autoscaler = k.autoscalerPool(d)
 	if err := p.Delete(ctx); err != nil {
+		return nil, err
+	}
+	// The helpers carry no subscription label, so the plane's delete leaves them.
+	if _, err := k.helperCloud(p).sweep(ctx); err != nil {
 		return nil, err
 	}
 	deleted := "the cluster's Hetzner Cloud resources are deleted"
@@ -48,6 +54,32 @@ func (k *Cluster) Delete(ctx context.Context, d contract.Desired) (map[string]st
 		return nil, handler.Refuse("repository-left-in-place", "%s, but the cluster repository was left in place: %s", deleted, operator.RefusalDetail(ghErr))
 	}
 	return nil, k.deleteMarkedRepository(ctx, gh, d)
+}
+
+// abandonHelper ends the step the cluster network records a helper running, returning the server's firewall and boot
+// and closing its mailbox, before the network that records it is deleted.
+func (k *Cluster) abandonHelper(ctx context.Context, p controlplane.Plane, t robotTarget) error {
+	networks, err := p.API.ListNetworks(ctx, p.Selector())
+	if err != nil {
+		return fmt.Errorf("reading the cluster network: %w", err)
+	}
+	for _, n := range networks {
+		if n.Labels[KeyWorkerHelper] == "" && n.Labels[KeyWorkerMailbox] == "" {
+			continue
+		}
+		h, err := k.Helper(ctx, p, t.robot)
+		if err != nil {
+			return err
+		}
+		left, err := leftPending(n.Labels)
+		if err != nil {
+			return err
+		}
+		if err := h.Abandon(ctx, t.target(), left); err != nil {
+			return errors.Join(fmt.Errorf("deleting the helper of dedicated server %d: %w", t.server, err), recordLeft(ctx, p, n.ID, err))
+		}
+	}
+	return nil
 }
 
 // releaseDedicatedServer cancels the vSwitch and releases the dedicated server, or refuses when the reading taken

@@ -2,7 +2,8 @@ package controlplane_test
 
 // The adapter on the wire: a node with no user data and no public address, a private load balancer with no public
 // interface, a server Hetzner cannot place refused, a snapshot started unwaited, a start read from its action, a
-// server's metrics read a minute a point, a worker targeted by its address, every call sent through the caller's
+// server's metrics read a minute a point, a worker targeted by its address, a firewall admitting outbound TCP to exact
+// addresses alone, every call sent through the caller's
 // client with each ask about an action on the caller's schedule, and an action that outlasts its context returning
 // the context's error.
 
@@ -13,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"slices"
 	"sync"
@@ -172,6 +174,24 @@ func TestHetznerAdapter_RefusesAServerHetznerCannotPlaceNamingItsReason(t *testi
 	require.ErrorAs(t, err, &refused)
 	assert.Equal(t, "server-unavailable", refused.Class)
 	assert.Contains(t, refused.Message, "server type cx33 unavailable in nbg1")
+}
+
+func TestHetznerAdapter_RefusesAServerPastTheProjectsLimitNamingTheLimit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error": {"code": "resource_limit_exceeded", "message": "server limit exceeded"}}`))
+	}))
+	t.Cleanup(srv.Close)
+	api := controlplane.NewAPIAt(srv.URL, "token", "mitstack-test", callsTo(srv))
+
+	_, err := api.CreateServers(context.Background(), controlplane.ServerSpec{Name: "helper", ServerType: "cx23", Location: "fsn1", ImageID: 42})
+
+	var refused *controlplane.Refusal
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, "server-limit-reached", refused.Class)
+	assert.Contains(t, refused.Message, "server limit exceeded", "Hetzner's own words")
+	assert.Contains(t, refused.Message, "helper", "the server it could not create")
 }
 
 func TestRefusedByHetzner_IsARefusalTheSameCallMeetsAgainAndNoPassingFailure(t *testing.T) {
@@ -638,4 +658,34 @@ func TestNewAPIAt_RefusesCallsWithoutAClientOrASchedule(t *testing.T) {
 			assert.Panics(t, build, "NewAPIAt with %s", tc.name)
 		})
 	}
+}
+
+func TestHetznerAdapter_CreatesAFirewallAdmittingOutboundTCPToEachExactAddressAndNothingInbound(t *testing.T) {
+	api, bodies := recordHetzner(t, map[string]string{
+		"POST /firewalls": `{"firewall": {"id": 5, "name": "helper", "labels": {}, "rules": [
+			{"direction": "out", "protocol": "tcp", "port": "22", "destination_ips": ["203.0.113.10/32"]},
+			{"direction": "out", "protocol": "tcp", "port": "443", "destination_ips": ["198.51.100.4/32"]}]}, "actions": []}`,
+	})
+
+	fw, err := api.CreateFirewall(context.Background(), controlplane.FirewallSpec{Name: "helper", Outbound: []netip.AddrPort{
+		netip.MustParseAddrPort("203.0.113.10:22"), netip.MustParseAddrPort("198.51.100.4:443"),
+	}})
+
+	require.NoError(t, err)
+	assert.Equal(t, []any{
+		map[string]any{"direction": "out", "protocol": "tcp", "port": "22", "destination_ips": []any{"203.0.113.10/32"}},
+		map[string]any{"direction": "out", "protocol": "tcp", "port": "443", "destination_ips": []any{"198.51.100.4/32"}},
+	}, bodies["POST /firewalls"]["rules"], "the firewall's rules")
+	assert.Equal(t, []netip.AddrPort{netip.MustParseAddrPort("203.0.113.10:22"), netip.MustParseAddrPort("198.51.100.4:443")}, fw.Outbound)
+}
+
+func TestHetznerAdapter_CreatesAFirewallWithNoOutboundAddressWithNoRule(t *testing.T) {
+	api, bodies := recordHetzner(t, map[string]string{
+		"POST /firewalls": `{"firewall": {"id": 5, "name": "cluster", "labels": {}, "rules": []}, "actions": []}`,
+	})
+
+	_, err := api.CreateFirewall(context.Background(), controlplane.FirewallSpec{Name: "cluster"})
+
+	require.NoError(t, err)
+	assert.Empty(t, bodies["POST /firewalls"]["rules"], "the firewall's rules")
 }

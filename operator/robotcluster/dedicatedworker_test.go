@@ -166,7 +166,7 @@ func TestDedicatedWorker_ACardOtherThanTheOneReadRecordsTheInstallFailedAndDelet
 
 	_, err := e.Settle()
 
-	refusedAs(t, err, "worker-install-failed")
+	refusedAs(t, err, "worker-card-changed")
 	assert.Equal(t, robotcluster.WorkerFailed, workerLabels(e)[robotcluster.KeyWorkerInstall])
 	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server")
 	assert.Empty(t, e.ByRole(robotcluster.RoleImageServer), "the image server built for the other card")
@@ -345,7 +345,7 @@ func failWrite(t *testing.T, e *robotclustertest.Env) {
 	untilImageServerJob(t, e)
 	e.WorkerCard = "02:00:5e:10:00:02"
 	_, err := e.Settle()
-	refusedAs(t, err, "worker-install-failed")
+	refusedAs(t, err, "worker-card-changed")
 	e.WorkerCard = ""
 }
 

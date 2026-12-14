@@ -49,6 +49,10 @@ type Fake struct {
 	FailNext error
 	// FailDelete, when set, fails the next server delete with it.
 	FailDelete error
+	// FailDeleteOf, when set, fails the next delete of a server of that role with it.
+	FailDeleteOf map[controlplane.Role]error
+	// FailLabelsHolding fails the next network label write holding one of its keys with that key's error, once.
+	FailLabelsHolding map[string]error
 	// FailRunningAction and FailGetServer, when set, fail the next read of a server's running action, or of one server,
 	// with it.
 	FailRunningAction, FailGetServer error
@@ -682,6 +686,12 @@ func (f *Fake) DeleteServer(_ context.Context, id int64) error {
 		f.FailDelete = nil
 		return err
 	}
+	if s := f.Servers[id]; s != nil {
+		if err := f.FailDeleteOf[role(s.Labels)]; err != nil {
+			delete(f.FailDeleteOf, role(s.Labels))
+			return err
+		}
+	}
 	f.write(true)
 	delete(f.Servers, id)
 	delete(f.running, id)
@@ -714,6 +724,12 @@ func (f *Fake) SetNetworkLabels(_ context.Context, id int64, labels map[string]s
 	n, ok := f.Networks[id]
 	if !ok {
 		return fmt.Errorf("labelling network %d: not_found", id)
+	}
+	for key, err := range f.FailLabelsHolding {
+		if _, holds := labels[key]; holds {
+			delete(f.FailLabelsHolding, key)
+			return err
+		}
 	}
 	f.write(false)
 	n.Labels = maps.Clone(labels)
@@ -780,8 +796,9 @@ func (f *Fake) ListFirewalls(_ context.Context, sel string) ([]controlplane.Fire
 func (f *Fake) CreateFirewall(_ context.Context, spec controlplane.FirewallSpec) (controlplane.Firewall, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.write(true)
-	fw := &controlplane.Firewall{ID: f.id(), Name: spec.Name, Labels: maps.Clone(spec.Labels)}
+	// Hetzner answers the create of a firewall applied to nothing with its rules already set, so the adapter's wait polls nothing.
+	f.write(false)
+	fw := &controlplane.Firewall{ID: f.id(), Name: spec.Name, Labels: maps.Clone(spec.Labels), RuleCount: len(spec.Outbound), Outbound: slices.Clone(spec.Outbound)}
 	f.Firewalls[fw.ID] = fw
 	return *fw, nil
 }

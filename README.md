@@ -5249,11 +5249,9 @@ requirement. Both types are defined in `operator/robotcluster`, `Config` in
 
 ```go
 var cluster = robotcluster.New(robotcluster.Config{
-	Block:         "example-cluster-block",
-	Boundary:      "example-cluster-block-boundary",
-	ReadWorker:    readWorker,
-	InstallWorker: installWorker,
-	DeclaredSize:  3,
+	Block:        "example-cluster-block",
+	Boundary:     "example-cluster-block-boundary",
+	DeclaredSize: 3,
 	// Harbor runs while the request's input harbor is "true", and nil runs none.
 	Harbor: func(d contract.Desired) (*robotcluster.HarborRequest, error) {
 		if d.Params["harbor"] != "true" {
@@ -8791,10 +8789,9 @@ one itself.
 
 An operator builds one `Cluster` with `robotcluster.New`, handing it a
 `Config`. `Config` names the block's id, which labels every Cloud resource,
-the boundary that separates the parts of a Cloud server's start-up data, and
-the two functions that read the Robot server's hardware and write the worker's
-disk image onto it. The package `operator/robotcluster/robotworker` holds them
-as `robotworker.Installer`'s `Read` and `Install`, which
+and the boundary that separates the parts of a Cloud server's start-up data.
+`robotcluster.New` panics on a `Config` that leaves either out. The cluster
+reads and writes a Robot server on its own, as
 [How the kit installs a Robot worker](#how-the-kit-installs-a-robot-worker)
 describes. Every other field is a
 client the cluster calls, such as the clock or the Hetzner Cloud API. A field
@@ -8962,7 +8959,7 @@ starts on the first subscribe that reads the image server standing.
 |---|---|---|
 | Lifecycle | Answers each call mitstack makes to the operator. `Ensure` builds or upgrades the cluster one step per call. `EnsureOwning` does the same and also returns the block's own secrets the call minted, the values mitstack keeps for the block such as the gateway CA's key. `EnsureResourcesOwning` also lists the resources the call created. `Observe` reads the whole cluster, `Observers` and `TypeObservers` read one resource by its name or by its type, and `Delete` tears the cluster down | `New`, `Config`, `Cluster.Ensure`, `Cluster.EnsureOwning`, `Cluster.EnsureResourcesOwning`, `Cluster.Observe`, `Cluster.Observers`, `Cluster.TypeObservers`, `Cluster.Delete` |
 | Control plane and gateways | Builds the one or three Cloud nodes the request's size names and the gateways in front of them through the kit's `controlplane` package, on block-kit's Cloud client and poll schedule, and reads each gateway's newest report. A gateway is the Cloud server in each node's location that the nodes route out through and pull their images from | `CloudAPIAt`, `Cluster.NewPlane`, `Cluster.PlaneFor`, `Cluster.WithGateways`, `GatewayReports`, `NewGatewayReports`, `GuardRemoval` |
-| Robot worker | Refuses a Robot server that is missing, cancelled, outside the cluster's locations or named for another subscription, before anything is written. It then joins the server to the cluster's network over a vSwitch, Hetzner's private link between Robot and Cloud servers, sets its firewall, and runs the install `Config` names in the background | `RobotName`, `Worker`, `WorkerInstall`, `WorkerFirewall`, `WorkerFirewallFor`, `HoldsWorkerRules`, `WaitOutRobotLimit`, `Cluster.JobRunning`, `Cluster.StopJob` |
+| Robot worker | Refuses a Robot server that is missing, cancelled, outside the cluster's locations or named for another subscription, before anything is written. It then joins the server to the cluster's network over a vSwitch, Hetzner's private link between Robot and Cloud servers, sets its firewall, and runs each read and write of the server on a helper Cloud server | `RobotName`, `Worker`, `WorkerFirewall`, `WorkerFirewallFor`, `HoldsWorkerRules`, `WaitOutRobotLimit`, `HelperSelector`, `PlatformMailboxes` |
 | Cloud pool and node replace | Scales the pool of Cloud workers through the kit's `pools` package, and names the control-plane nodes and Cloud workers an upgrade's request asks to replace that the cluster runs. That dry run also refuses a control-plane size other than the one the running cluster was subscribed with, as the upgrade itself would. Before it scales, it relabels each member `pools.Reclassify` names, so the pool again holds its minimum of steady members, and the labeller carries the change to the nodes at the next release. It names in the cluster's health a hold for pods only a steady member takes, and a failed labeller run other than one waiting for a node to join | `MemberName`, `Located`, `Cluster.PlanReplacements`, `CauseHeldForSteady`, `CauseLabellerFailed` |
 | Rollout | Writes a release's components to the cluster repository and reads them back from the cluster's node report. It then gives each node the release's machine configuration, as [How an Update reaches each node's configuration](#how-an-update-reaches-each-nodes-configuration) explains. It keeps the blob SHA of each file a release renders, the hash Git names a file's content by, so each release is rendered once. `Rendering.Blobs` gives those hashes | `ReleaseFor`, `Cluster.RenderingOf`, `Rendering.Blobs` |
 | Hosting | For the cluster that hosts mitstack itself, commits the keys that recover the cluster's OpenBao store and its sealed secrets to its repository. Each is encrypted with OpenPGP to the owner's public key, so only the owner's private key opens it. It also creates the two deploy keys that repository is read and written with | `HostsPlatform`, `EncryptTo`, `DeployKey` |
@@ -9006,11 +9003,9 @@ and serves its calls from it:
 
 ```go
 var cluster = robotcluster.New(robotcluster.Config{
-    Block:         "hcloud-hrobot-talos-cluster",
-    Boundary:      "mitstack-hcloud-hrobot-talos-cluster",
-    ReadWorker:    readWorker,    // the operator's own read of the dedicated server's hardware
-    InstallWorker: installWorker, // the operator's own install of the worker image
-    DeclaredSize:  3,             // the manifest lists a node and a gateway in each of three locations
+    Block:        "hcloud-hrobot-talos-cluster",
+    Boundary:     "mitstack-hcloud-hrobot-talos-cluster",
+    DeclaredSize: 3, // the manifest lists a node and a gateway in each of three locations
 })
 ```
 
@@ -9046,14 +9041,11 @@ e := robotclustertest.New(t, "sub_0c10d0a1b2c3", robotclustertest.WithOperator(c
 obs, err := e.Settle()
 ```
 
-The operator reads its own public address from the process environment
-variable `MITSTACK_EGRESS_IPV4`. `New` sets that variable to the test address
-`robotclustertest.Egress` with `t.Setenv`, until the test ends. Go refuses
-`t.Setenv` in a test marked `t.Parallel()`, because every test of the process
-shares its environment variables. A package that runs these tests in parallel
-therefore sets the variable to `robotclustertest.Egress` in its `TestMain`, the
-function Go runs before a package's first test, and `New` then changes nothing.
-The module's own tests do so in `operator/robotcluster/cluster_test.go`.
+The harness also serves the platform's mailbox routes for the subscription, at
+`e.Mail`. Each clock step plays every helper that stands: it reads the step
+the helper's user data runs and deposits what `rescue.sh` would print in the
+helper's mailbox. A test sets `e.HelperSilent` to have a helper deposit
+nothing, as one that died before its step ended does.
 
 `robotclustertest.CaptureSteps` collects the lines the operator logs, by
 replacing the log that every test of the process writes to. A test that calls
@@ -9266,39 +9258,40 @@ of the account when the list is absent.
 
 ### How the kit installs a Robot worker
 
-`robotworker.Installer`, in `operator/robotcluster/robotworker`, reads the
-dedicated server's hardware and writes the worker's Talos image onto it. An
-operator hands its two methods to the module:
+The operator never connects to the dedicated server itself. Each read and each
+write runs on a helper, a short-lived Cloud server in the customer's own
+project. The helper reaches the server's rescue system over SSH and posts what
+the step printed to a one-time mailbox on the platform. The operator's next
+call takes that answer and deletes the helper. block-kit's `robot.Helper`
+runs those steps, and `operator/robotcluster/robotworker` holds the script the
+helper runs and the arguments it takes.
 
-```go
-var cluster = robotcluster.New(robotcluster.Config{
-	Block:         "example-cluster-block",
-	Boundary:      "example-cluster-block-boundary",
-	ReadWorker:    robotworker.Installer{}.Read,
-	InstallWorker: robotworker.Installer{}.Install,
-})
-```
+The helper reaches as little as it can:
 
-An operator that installs its own way supplies two functions of these
-signatures, with `robot` being block-kit's `capabilities/hetzner/robot`:
+| What | How it is held |
+|---|---|
+| The helper's firewall | It admits no inbound packet. Outbound, it admits TCP to the server's public address on port 22 and to the mailbox's address on its port, and nothing else |
+| The server's Robot firewall | While the step runs, it admits SSH from the helper's public address alone, as one `/32` rule |
+| The rescue login | A key made for this step alone, which Robot deletes once the step ends |
+| The mailbox | It takes one deposit of at most 4 KiB, under a token that opens that mailbox alone, and expires 15 minutes after it opens |
+| The helper's labels | `mitstack.dev/helper-of` names the subscription, and the helper carries no subscription label, so the cluster never counts it among its servers |
 
-| Field | Signature | What it does |
-|---|---|---|
-| `ReadWorker` | `func(context.Context, robotcluster.WorkerInstall) (robot.Reading, error)` | Returns the server's firmware, its public card's MAC and its disks in `Hardware`, with its vSwitch's `VLAN` and its `Location` |
-| `InstallWorker` | `func(context.Context, robotcluster.WorkerInstall) error` | Writes the image from the image server `WorkerInstall.ImageServer` names, served on `Port` under the key `Pin` names, onto a server whose card is still `MAC` |
-
-`robotcluster.New` panics on a `Config` that leaves either function out, since
-a cluster without them could never write a dedicated server it is given.
+When the step ends, fails or is given up, the operator deletes the helper and
+its firewall, closes the mailbox, turns off the rescue boot and deletes the
+rescue key. It then writes the server's worker firewall back. A step that fails
+partway through cleans up the same way before the call returns. A helper of the
+subscription that a lost call left standing is deleted before the next helper
+starts, and on unsubscribe.
 
 The install runs in four steps. Each starts on a subscribe that reads the step
 before it done, and none waits on a timer:
 
 1. The read boots the server into Hetzner's rescue system, a small Linux that
-   Robot starts over the network. It reads the firmware, the public card's MAC
-   and the disks, and leaves every disk as it was. A server that did not boot
-   its rescue system by UEFI is refused with `firmware-not-uefi`. The cluster
-   network's labels record the card, the vSwitch's VLAN and the server's
-   location, none of them secret.
+   Robot starts over the network. Its helper reads the firmware, the public
+   card's MAC and the disks, and leaves every disk as it was. A server that
+   did not boot its rescue system by UEFI fails the install, and the operator's
+   log says why. The cluster network's labels record the card, the vSwitch's
+   VLAN and the server's location, none of them secret.
 2. The subscribe couples the vSwitch's subnet to the cluster's network. The
    vSwitch is the private Hetzner switch that joins a dedicated server to the
    cluster's Cloud network.
@@ -9314,12 +9307,18 @@ before it done, and none waits on a timer:
 4. The write starts on the first subscribe that reads the image server
    standing, which is a Cloud server of the subscription's image-server role
    whose labels carry the pin of the Job's key. One of that role without a pin
-   is deleted first, since the Job orders none while it stands. It boots the rescue system again and refuses with
-   `worker-card-changed` a card other than the one the image was built for.
-   The rescue system then writes the image onto the disk whose serial sorts
-   first, fetching it with `curl --pinnedpubkey`, so it accepts only the image
-   server holding the Job's key. The write deletes the image server either
-   way.
+   is deleted first, since the Job orders none while it stands. It boots the
+   rescue system again, and its helper fails the install on a card other than
+   the one the image was built for. The rescue system then writes the image
+   onto the disk whose serial sorts first, fetching it with
+   `curl --pinnedpubkey`, so it accepts only the image server holding the
+   Job's key. An image server that never answers leaves the disks as they
+   were; while it is younger than an hour the write is begun again, and after
+   that the install fails. The call that takes the write's answer deletes its
+   helper and leaves the image server, so no call waits on Hetzner for two
+   deletes. A written worker's image server goes in the call after the Job
+   leaves the cluster repository. A failed write's goes in the next call, and
+   the call after that refuses.
 
 The Job orders the image server with the Cloud API token of the request's
 Hetzner connection, the same token the autoscaler uses. A cluster whose
@@ -9331,10 +9330,11 @@ the token, the controller and the Job out of the cluster repository. While the
 worker is awaited, Argo CD, istiod and the Sealed Secrets controller run on
 the control plane, since the cluster may have no other node for them yet.
 
-A read or a write lost with the operator's process starts again on the next
-subscribe, which finds the network's labels recording a step begun that no
-running process holds. A lost read reads again. A lost write is recorded
-`lost`, and the node reports received after that decide it. A report that
+A step outlives a restart of the operator, since its helper runs it and the
+network's labels name the helper and its mailbox. A step whose mailbox expired
+empty is lost. A lost read reads again, and three lost reads in a row fail the
+install. A lost write is recorded `lost`, and the node reports received after
+that decide it. A report that
 lists the worker's node records the worker written, without a second write. A
 written server boots its firmware and Talos for minutes before it joins, so a
 report that leaves the worker out decides only once it comes 15 minutes after
@@ -9350,7 +9350,7 @@ retries, and none runs a `sleep` loop of its own:
 |---|---|---|
 | The image server's address on its private network, which Hetzner hands out by DHCP | `workerimage/scripts/build-and-serve.sh` | The kernel's route events, read through `ip monitor route`, until the private interface routes to the network's router, for at most `SERVE_ADDRESS_WAIT` seconds, 120 by default |
 | The registry of imager, the Talos container that builds the image, before the one `docker pull` | `workerimage/scripts/build-and-serve.sh` | curl's retries against the registry's `/v2/`, `SERVE_PULL_ATTEMPTS` of them, 30 by default, `SERVE_PULL_DELAY` seconds apart, 10 by default, since a registry sends no signal once it answers. The pull then runs once, because Docker retries each layer's download itself, five times by default |
-| The image server, while it builds the image | `operator/robotcluster/robotworker/scripts/rescue.sh` | curl's retries of a `HEAD` request with the pinned key, `RESCUE_FETCH_ATTEMPTS` of them, 90 by default, `RESCUE_FETCH_DELAY` seconds apart, 10 by default. The image then streams onto the disk once, since curl's retries would append to a disk |
+| The image server, while it builds the image | `operator/robotcluster/robotworker/scripts/rescue.sh` | curl's retries of a `HEAD` request with the pinned key, `RESCUE_FETCH_ATTEMPTS` of them, 36 by default, `RESCUE_FETCH_DELAY` seconds apart, 10 by default. The image then streams onto the disk once, since curl's retries would append to a disk |
 
 The rescue system clears no disk until the image server has answered with the
 pinned key. An image server that never answers, or answers with another key,
@@ -9376,6 +9376,40 @@ does that. The platform's own retries of the failed Update keep the refusal
 `worker-install-failed`, so a server that cannot boot is not rebooted over and
 over. The network label `mitstack.dev/worker-job` records which Update asked
 for the install, and the module compares it with the Update's job id.
+
+A write that finds the server's network card is not the one its hardware read
+found refuses with the class `worker-card-changed` instead. The rescue system
+stops before it touches the disk, and the clean-up puts back the server's
+firewall. The network label `mitstack.dev/worker-failure` holds
+`card-changed`, so the platform's retries keep that class. An Update that
+names the same server reads the card again before it writes.
+
+Hetzner can refuse the helper because the customer's project holds as many
+servers as its limit allows. The subscribe then refuses with the class
+`server-limit-reached`, quoting Hetzner's message. The module creates the
+helper before it makes the dedicated server its own, renames it or restarts
+it, so that server keeps running as it stood. Delete a server in the project,
+or ask Hetzner to raise the limit, then subscribe again.
+
+The helper takes the first type that Hetzner sells in the dedicated server's
+location at that moment from the kit's list of supported types, the package
+variable `controlplane.ServerTypes`. That list is x86 like the helper's image
+and runs in order of preference. A request's `serverType` does not change the
+helper's type. When Hetzner sells none of them there, the subscribe refuses with the class
+`server-unavailable`, and a later subscribe tries again.
+
+The network records the helper's step in four labels. The labels
+`mitstack.dev/worker-helper` and `mitstack.dev/worker-mailbox` name the helper
+and its mailbox. A step that failed before it made either records the helper
+as `0` and no mailbox, so the next call still clears the rescue boot it set
+up. The label `mitstack.dev/worker-prepared` says whether the step made the
+server its own, and `mitstack.dev/worker-booted` whether the server still
+needs a restart back into its disk. When a clean-up fails part way, the
+module records what it left in these labels, and the next call finishes the
+clean-up from there. A step whose network holds the first two labels without
+the last two is taken as one that made the server its own and still owes the
+restart, since a restart too many costs one reboot and one too few leaves the
+server in its rescue system.
 
 Giving the server up takes out the install's Job, the image server, the load
 balancer's address for the worker and the vSwitch's subnet. It then puts back
@@ -9821,9 +9855,14 @@ its answer:
 - It takes Argo CD's webhook and keeps nothing from it.
 - It refuses every key lease, so Harbor's key Job never gets the bucket's key
   on a scratch run.
+- It serves the one-time mailboxes a Robot worker's helper posts each step's
+  output to, for `sub_<label>` alone. The run opens them under a token the
+  stand-in mints on its first start and keeps in its state directory, which
+  the run reads over SSH into memory and hands the kit as the token of its
+  events callback.
 
-What the platform itself answers to the enrolment, the report and the lease
-stays unproven by a scratch run.
+What the platform itself answers to the enrolment, the report, the lease and
+the mailbox stays unproven by a scratch run.
 
 Once the cluster stands, the run counts each mention of `api.mitstack.dev` in
 the cluster's workloads, Jobs and config maps, and fails unless every count is
@@ -9896,8 +9935,9 @@ load the keys again first, as above:
 ```
 
 The teardown has the kit delete its cluster, then deletes what else carries
-the label. At Hetzner it deletes by the label `mitstack.dev/loop` and by the
-cluster's own labels. In GitHub it deletes the repository marked with the
+the label. At Hetzner it deletes by the label `mitstack.dev/loop`, by the
+cluster's own labels, and by the label `mitstack.dev/helper-of=sub_<label>`
+that a Robot worker's helper carries in place of a subscription label. In GitHub it deletes the repository marked with the
 run's subscription id `sub_<label>`, and each tools image version whose every
 tag is the run's. A version that also carries another tag, such as a release,
 stays, and the teardown names it. The teardown deletes the whole package only
@@ -9917,6 +9957,55 @@ When a count is not zero, the teardown fails and keeps
 `~/.cache/scratch-cluster/<label>/`, since the kit needs the keys there to
 delete the cluster. Read the error, fix what it names, and run the teardown
 again with the same label until every count reads zero.
+
+### How you prove a Robot worker's helper on the scratch account
+
+The scratch account holds no dedicated server, so this run proves the helper
+on Cloud servers alone. It runs the kit's own helper, firewall and rescue
+script against real Hetzner servers, and shows the operator never connects to
+the server it reads. The test lives in `cmd/scratch-cluster/helperproof_test.go`,
+behind the `scratch` build tag, so no other test run builds it.
+
+1. The run starts the stand-in for the platform, as the cluster run does, and
+   reads its mailbox token.
+2. It reserves a public address and starts block-kit's fake of Robot, which
+   names that address as a dedicated server's. A small proxy sits in front of
+   the fake. When the kit asks Robot to reset the server into rescue, the
+   proxy starts an Ubuntu Cloud server on that address that admits the step's
+   rescue key alone. When the kit resets it into its disk, the proxy deletes
+   that server. Each firewall write is copied onto that server's Cloud
+   firewall, one exact address and port at a time.
+3. The kit begins a hardware read. Its helper logs in to the stand-in rescue
+   system, runs the read and posts the output to the mailbox, and the kit
+   takes it. The run checks the helper's firewall at Hetzner and that nothing
+   of the step stands afterwards.
+4. The kit begins a second read and gives it up at once. The run checks again
+   that nothing stands.
+5. A proxy in front of the Cloud API answers the helper's create the way
+   Hetzner answers a project at its server limit. The run checks that the
+   refusal names the limit and that the dedicated server's name, boot,
+   firewall and reset count are as they were.
+6. The proxy refuses the first helper delete of a clean-up. The run checks
+   that the clean-up still resets the server once and reports the helper it
+   left, and that a second clean-up deletes that helper with no second reset.
+7. The run deletes everything carrying its label and prints each count, which
+   must be zero.
+
+Load the scratch keys and your public address as for the cluster run, then run
+the test under `strace`, which lists every connection the run's processes open:
+
+```bash
+cd "$WORKSPACE" && . scripts/lib-dotenv.sh && dotenv_load HCLOUD_SCRATCH_TOKEN
+export MITSTACK_EGRESS_IPV4=<your public IPv4 address>
+strace -f -qq -e trace=connect -o /tmp/connect.log scripts/go-test.sh \
+  -C <kit checkout>/cmd/scratch-cluster ./ -run TestScratch_ -tags scratch -v -count=1 -timeout 60m
+grep -c "<the rescue stand-in's address>" /tmp/connect.log
+```
+
+The test log names the rescue stand-in's address, and the last command must
+print 0. `SCRATCH_HELPER_LABEL` sets the run's label, `helper-proof` when
+unset. What a real dedicated server's rescue system, its EFI firmware and
+Robot's own key install do stays unproven until a live install.
 
 ### How you prove Traefik's PROXY trust on real Hetzner resources
 

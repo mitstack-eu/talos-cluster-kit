@@ -69,9 +69,6 @@ func (e *Env) Post(operation string) Answer {
 func (e *Env) PostWith(operation string, extra map[string]any) Answer {
 	e.T.Helper()
 	p := e.hookHandler()
-	if operation == "unsubscribe" {
-		e.ReleaseJobs()
-	}
 	p.seq++
 	d := e.Desired()
 	body := map[string]any{"operation": operation, "subscriptionId": e.Sub, "blockId": p.manifest.ID(), "blockVersion": p.manifest.Version(),

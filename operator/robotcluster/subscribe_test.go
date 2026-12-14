@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/netip"
 	"slices"
 	"testing"
 	"time"
@@ -46,14 +45,9 @@ func TestSubscribe_BuildsTheCloudControlPlaneAndInstallsTheRobotServerAsItsWorke
 	require.Len(t, installs, 1, "installs")
 	name := robotcluster.RobotName(hel1Sub)
 	assert.Equal(t, "mitstack-sub-0123456789ab", name)
-	w := installs[0].Install.Worker
-	assert.Equal(t, int64(hel1Server), w.Server, "the worker's server")
-	assert.Equal(t, name, w.Name, "the worker's Robot name")
-	assert.Equal(t, name, w.VSwitch, "the worker's vSwitch")
-	assert.Equal(t, plane.Name("worker"), w.Hostname, "the worker's hostname")
-	assert.Equal(t, netip.MustParsePrefix("10.0.1.2/24"), w.Address, "the worker's vSwitch address")
-	assert.Equal(t, []robot.Rule{{Name: "cluster network", IPVersion: "ipv4", SrcIP: "10.0.0.0/16", Action: "accept"}}, w.Rules)
-	assert.Equal(t, netip.MustParseAddr(robotclustertest.Egress), installs[0].Install.From, "the address the rescue window admits")
+	args := installs[0].Args
+	assert.Equal(t, []string{"write", "10.0.1.2/24", "10.0.1.1"}, []string{args[0], args[2], args[3]}, "the worker's vSwitch address and gateway in the write's arguments")
+	assert.Equal(t, robotclustertest.WorkerCardDefault, args[7], "the card the write expects")
 	assert.True(t, e.RenderedWorker().AppsOnWorkers, "the cluster keeps app pods off its control plane")
 	assert.NotNil(t, e.RenderedWorker().Secrets, "the cluster the worker is rendered from carries its keys")
 	assert.Equal(t, name, e.Robot.State(hel1Server).Name, "the Robot server's name")
@@ -155,8 +149,6 @@ func TestSubscribe_RefusesBeforeAnyChange(t *testing.T) {
 		{name: "a subscribe naming no app is refused", opts: []robotclustertest.Option{withParam("appName", "")}, want: "refused:missing-param", naming: `params["appName"]`},
 		{name: "a Robot server number that is no number is refused", opts: []robotclustertest.Option{withParam(robotcluster.ParamRobotServer, "ax42")}, want: "refused:invalid-param"},
 		{name: "a connection without the Robot login is refused", setup: func(_ *testing.T, e *robotclustertest.Env) { e.NoRobotLogin = true }, want: "refused:missing-robot-access"},
-		{name: "an operator without its egress address is refused", setup: func(t *testing.T, _ *robotclustertest.Env) { t.Setenv(robotcluster.EgressEnv, "") }, want: "refused:egress-address-unset"},
-		{name: "an egress address that is not IPv4 is refused", setup: func(t *testing.T, _ *robotclustertest.Env) { t.Setenv(robotcluster.EgressEnv, "2001:db8::7") }, want: "refused:egress-address-unset"},
 		{name: "a server Robot does not hold is refused", opts: []robotclustertest.Option{withParam(robotcluster.ParamRobotServer, "2100999")}, want: "refused:server-not-found"},
 		{
 			name: "a cancelled server is refused",
@@ -275,15 +267,15 @@ func TestSubscribe_RefusesARepositoryWithoutTheSubscriptionsMark(t *testing.T) {
 	assert.Zero(t, e.Count(hel1Server), "Hetzner resources after the refusal")
 }
 
-// untilWrite drives a subscribe until the worker's write waits to run with the network recording it running.
+// untilWrite drives a subscribe until the worker's write waits on its helper with the network recording it running.
 func untilWrite(t *testing.T, e *robotclustertest.Env) {
 	t.Helper()
-	writeQueued := func() bool {
-		return e.QueuedJobs() == 1 && e.Network().Labels[robotcluster.KeyWorkerInstall] == robotcluster.WorkerRunning
+	writeBegun := func() bool {
+		return len(e.Helpers()) == 1 && e.Network().Labels[robotcluster.KeyWorkerInstall] == robotcluster.WorkerRunning
 	}
-	first, last := e.DrivenUntil("subscribe", writeQueued)
+	first, last := e.DrivenUntil("subscribe", writeBegun)
 	require.NoError(t, first.Err(), "the subscribe")
-	require.True(t, writeQueued(), "the drive ended before the worker's write was queued: %s", last.Detail)
+	require.True(t, writeBegun(), "the drive ended before the worker's write began on a helper: %s", last.Detail)
 }
 
 func TestSubscribe_AnInstallThatFailedIsRefusedNamingAnUpdateOfTheSameServerOrAnUnsubscribeAndObservedSo(t *testing.T) {
@@ -291,7 +283,9 @@ func TestSubscribe_AnInstallThatFailedIsRefusedNamingAnUpdateOfTheSameServerOrAn
 	e := onHel1Server(t, instantBuild)
 	untilWrite(t, e)
 	e.InstallFails = errors.New("the rescue system never answered")
-	e.RunJobs()
+	e.PlayHelpers()
+	require.NoError(t, e.Ensure(), "the subscribe that takes the failed write's answer")
+	require.NoError(t, e.Ensure(), "the subscribe that deletes the failed write's image server")
 
 	err := e.Ensure()
 	obs := e.Observe()
@@ -306,35 +300,56 @@ func TestSubscribe_AnInstallThatFailedIsRefusedNamingAnUpdateOfTheSameServerOrAn
 	assert.True(t, obs.Redrive, "an observe that a subscribe would refuse asks for the subscribe that names the refusal")
 }
 
-func TestSubscribe_AWriteARestartLostIsRecordedLostAndWrittenFromTheStandingImageServerOnceNoNodeReportListsTheWorker(t *testing.T) {
+func TestSubscribe_AWriteOutlivesARestartOfTheOperatorSinceItsHelperRunsIt(t *testing.T) {
 	t.Parallel()
 	e := onHel1Server(t, instantBuild)
 	untilWrite(t, e)
 	e.Restart()
-	lostAt := e.Now
 
-	recorded := e.Post("subscribe")
-	require.NoError(t, recorded.Err(), "the subscribe after the restart")
-	require.Equal(t, robotcluster.WorkerLost, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress after the restart's first subscribe")
 	_, settled := e.Driven("subscribe")
 
 	require.NoError(t, settled.Err(), "the settle check after the restart")
 	require.False(t, settled.Pending, "the cluster did not settle after the restart: %s", settled.Detail)
 	assert.Equal(t, robotcluster.WorkerWritten, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress")
-	assert.Equal(t, 1, e.Installed(), "the writes, the lost one never having run")
-	assert.Equal(t, 1, e.Reads(), "the hardware reads, which a lost write takes no second of")
-	assert.Len(t, e.ImageServerRuns(), 1, "the image server Job runs, the lost write's image server serving the next")
-	assert.False(t, e.Now.Before(lostAt.Add(15*time.Minute)), "the write waited out 15 minutes of node reports, at %s after the restart", e.Now.Sub(lostAt))
+	assert.Equal(t, 1, e.Installed(), "the writes, the one begun before the restart alone")
+	assert.Empty(t, e.Helpers(), "helpers standing once the write was taken")
+	assert.Zero(t, e.Mail.Open(), "mailboxes open once the write was taken")
 }
 
-// finishDuringRead answers the cluster's network as Hetzner holds it, then lets the queued install finish before the
-// caller goes on, as an install that ends while a call reads the cluster does, once finish is set.
+func TestSubscribe_AWriteWhoseHelperNeverAnsweredIsRecordedLostAndWrittenFromTheStandingImageServerOnceNoNodeReportListsTheWorker(t *testing.T) {
+	t.Parallel()
+	e := onHel1Server(t, instantBuild)
+	untilWrite(t, e)
+	e.HelperSilent = true
+	e.PlayHelpers()
+	e.HelperSilent = false
+	e.Mail.Advance(16 * time.Minute)
+	lostAt := e.Now
+
+	recorded := e.Post("subscribe")
+	require.NoError(t, recorded.Err(), "the subscribe once the helper's mailbox expired")
+	require.Equal(t, robotcluster.WorkerLost, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress once its mailbox expired empty")
+	assert.Empty(t, e.Helpers(), "helpers standing once the write was recorded lost")
+	assert.NotEmpty(t, e.ByRole(robotcluster.RoleImageServer), "the image server a lost write keeps for the next")
+	_, settled := e.Driven("subscribe")
+
+	require.NoError(t, settled.Err(), "the settle check after the lost write")
+	require.False(t, settled.Pending, "the cluster did not settle after the lost write: %s", settled.Detail)
+	assert.Equal(t, robotcluster.WorkerWritten, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress")
+	assert.Equal(t, 1, e.Installed(), "the writes, the silent one having deposited nothing")
+	assert.Equal(t, 1, e.Reads(), "the hardware reads, which a lost write takes no second of")
+	assert.Len(t, e.ImageServerRuns(), 1, "the image server Job runs, the lost write's image server serving the next")
+	assert.False(t, e.Now.Before(lostAt.Add(15*time.Minute)), "the write waited out 15 minutes of node reports, at %s after it was lost", e.Now.Sub(lostAt))
+}
+
+// finishDuringRead answers the cluster's network as Hetzner holds it, then lets the helper's write deposit its answer
+// before the caller goes on, as a write that ends while a call reads the cluster does, once finish is set.
 type finishDuringRead struct {
 	controlplane.API
 	finish func()
 }
 
-// ListNetworks clears finish before it runs, since the install reads the network too.
+// ListNetworks clears finish before it runs, so the write deposits once.
 func (f *finishDuringRead) ListNetworks(ctx context.Context, labelSelector string) ([]controlplane.Network, error) {
 	networks, err := f.API.ListNetworks(ctx, labelSelector)
 	if finish := f.finish; finish != nil {
@@ -352,7 +367,7 @@ func TestSubscribe_AnInstallThatFinishesWhileTheCallReadsTheClusterIsNotRefusedA
 		e.Config.CloudAPI = func(string) controlplane.API { return read }
 	})
 	untilWrite(t, e)
-	read.finish = e.RunJobs
+	read.finish = e.PlayHelpers
 
 	err := e.Ensure()
 
@@ -452,6 +467,7 @@ func TestSubscribe_IsUnknownUntilTheNewestNodeReportReadsEveryNodeAndTheWorkerRe
 	stranger := e.Observe()
 	reportAt(e, e.Now.Add(3*time.Second), every)
 	require.NoError(t, e.Ensure(), "the subscribe that carries the release once every gateway serves")
+	require.NoError(t, e.Ensure(), "the subscribe that deletes the written worker's image server")
 	e.SyncArgo()
 	ready := e.Observe()
 
@@ -569,7 +585,6 @@ func TestObserve_TheRobotResourcesAreReadFromRobotByTheSubscriptionsName(t *test
 	presentThroughHooks(t, e)
 
 	present := e.RobotReadings()
-	e.ReleaseJobs()
 	require.NoError(t, e.Delete())
 	released := e.RobotReadings()
 

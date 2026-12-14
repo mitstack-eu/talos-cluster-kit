@@ -1059,7 +1059,7 @@ The Go and npm caches run `package-cache`, a server the kit builds into its
 tools image from `cmd/package-cache`. Each passes through what no digest
 covers, such as a module's version list or a package's metadata, since a
 release changes those. The image cache runs the registry
-`docker.io/library/registry:3.1.2` as a pull-through mirror of Docker Hub, with
+`docker.io/library/registry:3.1.4` as a pull-through mirror of Docker Hub, with
 `package-cache sweep` beside it in the same pod.
 
 An init container named `npmrc` writes that global npmrc before the job

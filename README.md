@@ -4782,7 +4782,7 @@ the Harbor chart and from `components/harbor/setup.yaml`. A namespace is a
 named group of Kubernetes objects that keeps their names and rights apart from
 other groups'.
 
-1. Harbor 2.15.4 runs in namespace `harbor`, with three copies of each of its
+1. Harbor 2.15.5 runs in namespace `harbor`, with three copies of each of its
    five parts:
    - Harbor's core service answers Harbor's API and its logins. It is a part of
      Harbor and has nothing to do with mitstack's core layer.
@@ -5336,7 +5336,7 @@ or the node reports. `registryObserver` and `Cluster.clusterReading` in
 ## Where a claim keeps its data
 
 Every cluster has a default StorageClass, `local-path`, so a claim that names
-no class still binds. Rancher's local path provisioner v0.0.37 serves it from
+no class still binds. Rancher's local path provisioner v0.0.39 serves it from
 namespace `local-path-storage`. Each volume is a directory on a node's own
 disk, so the provisioner never calls Hetzner and holds no Hetzner token.
 
@@ -5469,12 +5469,12 @@ every Docker Hub image goes on the list under its full name.
 
 | Component | What it does here | Values |
 |---|---|---|
-| OpenBao 2.7.1 | Three Raft members, one per control-plane node, each tolerating the control-plane taint. Both listeners, the API on 8200 and the metrics listener on 9101, serve TLS 1.3 only, with the certificate cert-manager issues, and reload it when it is renewed. The static seal reads its key from `/openbao/seal/key` | `components/render/openbao-values.yaml` |
-| cert-manager v1.21.2 | Issues OpenBao's serving certificate from OpenBao's own authority, the shared Postgres server's from the database authority, and the External Secrets webhook's certificate. It reads each `ClusterIssuer`'s key in `mitstack-trust` | `components/render/cert-manager-values.yaml` |
-| trust-manager v0.25.0 | Copies each authority's certificate from `mitstack-trust` into a ConfigMap of the authority's name, under `ca.crt`, in every namespace | `components/render/trust-manager-values.yaml` |
-| External Secrets v2.11.0 | Copies values from OpenBao into Kubernetes Secrets | `components/render/external-secrets-values.yaml` |
-| Sealed Secrets 0.40.0 | Opens a `SealedSecret` with the block's key pair, and never mints or renews a key | `components/render/sealed-secrets-values.yaml` |
-| Traefik v3.7.13 | Serves web traffic on NodePorts 30080 and 30081, with one pod on every node that takes apps, and writes the ingress load balancer's address into each Ingress's status | `components/render/traefik-values.yaml` |
+| OpenBao 2.7.3 | Three Raft members, one per control-plane node, each tolerating the control-plane taint. Both listeners, the API on 8200 and the metrics listener on 9101, serve TLS 1.3 only, with the certificate cert-manager issues, and reload it when it is renewed. The static seal reads its key from `/openbao/seal/key` | `components/render/openbao-values.yaml` |
+| cert-manager v1.21.3 | Issues OpenBao's serving certificate from OpenBao's own authority, the shared Postgres server's from the database authority, and the External Secrets webhook's certificate. It reads each `ClusterIssuer`'s key in `mitstack-trust` | `components/render/cert-manager-values.yaml` |
+| trust-manager v0.26.0 | Copies each authority's certificate from `mitstack-trust` into a ConfigMap of the authority's name, under `ca.crt`, in every namespace | `components/render/trust-manager-values.yaml` |
+| External Secrets v2.15.0 | Copies values from OpenBao into Kubernetes Secrets | `components/render/external-secrets-values.yaml` |
+| Sealed Secrets 0.41.2 | Opens a `SealedSecret` with the block's key pair, and never mints or renews a key | `components/render/sealed-secrets-values.yaml` |
+| Traefik v3.7.22 | Serves web traffic on NodePorts 30080 and 30081, with one pod on every node that takes apps, and writes the ingress load balancer's address into each Ingress's status | `components/render/traefik-values.yaml` |
 | Barman Cloud Plugin v0.16.0 | Lets a CloudNativePG Cluster archive its write-ahead log and take base backups to object storage, as [the section on backups](#how-a-postgres-cluster-backs-up) describes. It needs cert-manager, so a cluster on the default set runs CloudNativePG without it | `components/render/plugin-barman-cloud-values.yaml` |
 
 The two authorities that the next section describes, and the certificates

@@ -150,9 +150,11 @@ type postedReport struct {
 	lists     map[string]json.RawMessage
 	listPosts []listsPost
 	// listsStatus and listsAnswer, when set, are how the platform answers every list post, refusal, when set, its
-	// reason for refusing every list it is sent, and reportAnswer, when set, the body of a 200 to every report.
+	// reason for refusing every list it is sent, reportAnswer, when set, the body of a 200 to every report, and
+	// reportDelay how long the platform takes to answer a report it takes.
 	listsStatus                        int
 	listsAnswer, refusal, reportAnswer string
+	reportDelay                        time.Duration
 }
 
 type listsPost struct {
@@ -249,6 +251,7 @@ func fakePlatform(t *testing.T, unanswered int) (*httptest.Server, *postedReport
 			}
 			return
 		}
+		time.Sleep(posted.reportDelay)
 		posted.posts++
 		posted.authorization = r.Header.Get("Authorization")
 		posted.proof = r.Header.Get("Mitstack-Report-Proof")
@@ -797,12 +800,20 @@ func TestReport_SendsEachListThePlatformWantsOnceUnderTheReportTokenAndNoListItH
 	assert.Len(t, posted.listPosts, 1, "a report whose lists the platform holds sends none")
 }
 
+// failingOn fakes tool to fail on an argument matching pattern and to run the real tool on any other.
+func failingOn(tool, pattern string) map[string]string {
+	return map[string]string{tool: `for arg; do case $arg in ` + pattern + `) exit 1 ;; esac; done
+exec "$(PATH=${PATH#*:} command -v ` + tool + `)" "$@"`}
+}
+
 func TestReport_ThatCannotSendItsListsStillSetsTheDayLongTTLAndExitsNonZeroNamingWhy(t *testing.T) {
-	for name, tc := range map[string]struct {
+	type failure struct {
 		status                        int
 		answer, refusal, reportAnswer string
+		fakes                         map[string]string
 		says                          string
-	}{
+	}
+	failures := map[string]failure{
 		"the platform answers 503": {status: http.StatusServiceUnavailable,
 			says: "report: the platform did not take the lists: HTTP 503"},
 		"the platform answers 400 naming why": {status: http.StatusBadRequest, answer: "no lists\n",
@@ -817,19 +828,31 @@ func TestReport_ThatCannotSendItsListsStillSetsTheDayLongTTLAndExitsNonZeroNamin
 			says: "report: the platform refused the list " + clusterRootList + ": the cluster's lists pass 64 MiB"},
 		"the platform answers the report 200 naming no lists it wants": {reportAnswer: `{}`,
 			says: "report: the platform's answer to the report does not name the lists it wants as JSON"},
-	} {
+		"the run cannot write the post of the lists": {fakes: failingOn("cat", "*/lists/*"),
+			says: "report: could not write the post of the lists the platform wants"},
+		"the run cannot write the headers of the post of the lists": {fakes: failingOn("rm", "*/lists-answer.json"),
+			says: "report: could not write the headers of the post of the lists the platform wants"},
+	}
+	for name, digest := range map[string]string{"a file beside the lists": "sha256:../body.full.json", "a short digest": "sha256:0123abcd",
+		"a well-formed digest the report does not name": "sha256:" + strings.Repeat("0", 64)} {
+		failures["the platform wants "+name] = failure{reportAnswer: `{"listsWanted":["` + digest + `"]}`,
+			says: "report: the platform wants the list " + digest + ", which this report does not name\n"}
+	}
+	for name, tc := range failures {
 		t.Run(name, func(t *testing.T) {
 			server, posted := fakePlatform(t, 0)
 			posted.listsStatus, posted.listsAnswer, posted.refusal, posted.reportAnswer = tc.status, tc.answer, tc.refusal, tc.reportAnswer
 			failed := "[" + reportJob("mitstack-node", "mitstack-node-report-old-failed", "mitstack-node-report", failedRun, noTTL) + "]"
+			fakes := map[string]string{"kubectl": kubectlAnswering(map[string]string{workloadsRead: withJobs(failed), "patch jobs.batch": "echo patched"})}
+			maps.Copy(fakes, tc.fakes)
 
-			tools, _, out, err := runScriptOn(t, server, posted, map[string]string{"kubectl": kubectlAnswering(map[string]string{
-				workloadsRead: withJobs(failed), "patch jobs.batch": "echo patched"})}, nil)
+			tools, _, out, err := runScriptOn(t, server, posted, fakes, nil)
 
 			require.Error(t, err, "a run whose lists the platform did not store passed:\n%s", out)
 			assert.Contains(t, out, tc.says)
 			assert.Equal(t, 1, posted.posts, "the report the platform took")
-			assert.Equal(t, tc.reportAnswer == "", len(posted.listPosts) > 0, "a list goes only where the report's answer names it")
+			assert.Equal(t, tc.status != 0 || tc.refusal != "", len(posted.listPosts) > 0,
+				"a post of lists goes only with a list the report names and the platform's answer wants, once the run could write it")
 			assert.Equal(t, []string{"kubectl " + selfCheck, ttlPatch + " mitstack-node-report-old-failed"}, ttlStepCalls(t, tools),
 				"the run still gives its finished Jobs the one-day TTL")
 		})
@@ -1472,66 +1495,44 @@ func TestReport_AsksEachArgoCDRouteWithoutASessionAndKeepsItsStatusItsSizeAndOne
 }
 
 func TestReport_NamesAFailedVolumeCloudNativePGStorageOrServiceReadInlineWithItsExitStatusAsANumberInAFullReport(t *testing.T) {
-	failed := func(status float64, stderr string) map[string]any {
-		return map[string]any{"exitStatus": status, "stderr": stderr}
-	}
-	timedOut := failed(124, "")
-	storageFailed := failed(1, "error: persistentvolumeclaims is forbidden\n")
-	podsFailed := failed(1, "error: pods is forbidden\n")
-	notVolumes := failed(0, "talosctl exited 0, and its output is not the volume statuses this report reads")
-	notStorage := failed(0, "kubectl exited 0, and its output is not the claims, storage classes and Services this report reads")
-	ingressesFailed := failed(1, "error: ingresses is forbidden\n")
-	notIngresses := failed(0, "kubectl exited 0, and its output is not the Ingresses this report reads")
-	noObjectStores := failed(1, "error: the server doesn't have a resource type \"objectstores\"\n")
-	notObjectStores := failed(0, "kubectl exited 0, and its output is not the ObjectStores this report reads")
-	cases := map[string]struct {
-		fakes map[string]string
-		want  map[string]any
-	}{
-		"the CloudNativePG read exits 1": {kubectlWith(cloudNativePGRead, `echo 'error: the server does not have a resource type "clusters"' >&2; exit 1`),
-			map[string]any{"cloudNativePG": failed(1, "error: the server does not have a resource type \"clusters\"\n")}},
-		"the CloudNativePG read times out": {kubectlWith(cloudNativePGRead, "sleep 10"), map[string]any{"cloudNativePG": timedOut}},
-		"the volume read exits 1": {map[string]string{"talosctl": talosctlAnswering(`echo 'rpc error: 10.0.0.7 is unreachable' >&2; exit 1`)},
-			map[string]any{"systemVolumes": failed(1, "rpc error: 10.0.0.7 is unreachable\n")}},
-		"the volume read times out":        {map[string]string{"talosctl": talosctlAnswering("sleep 10")}, map[string]any{"systemVolumes": timedOut}},
-		"the volume read prints no JSON":   {map[string]string{"talosctl": talosctlAnswering("echo 'not json'")}, map[string]any{"systemVolumes": notVolumes}},
-		"the volume read prints no volume": {map[string]string{"talosctl": talosctlAnswering("true")}, map[string]any{"systemVolumes": notVolumes}},
-		"the storage and Service read exits 1, for every Service and Argo CD's": {
-			kubectlWith(storageRead, `echo 'error: persistentvolumeclaims is forbidden' >&2; exit 1`),
-			map[string]any{"storage": storageFailed, "services": storageFailed, "argocd.services": storageFailed, "cloudNativePGPlugins": storageFailed}},
-		"the storage read times out": {kubectlWith(storageRead, "sleep 10"), map[string]any{"storage": timedOut}},
-		"the storage and Service read prints no JSON": {kubectlWith(storageRead, "echo 'not json'"),
-			map[string]any{"storage": notStorage, "services": notStorage, "cloudNativePGPlugins": notStorage}},
-		"the pod read exits 1, for every pod and Argo CD's": {kubectlWith(podsRead, `echo 'error: pods is forbidden' >&2; exit 1`),
-			map[string]any{"pods": podsFailed, "kubernetes.argocdPods": podsFailed, "cloudNativePG.0.instanceStatus": nil}},
-		"the pod read times out": {kubectlWith(podsRead, "sleep 10"), map[string]any{"pods": timedOut}},
-		"the Ingress read exits 1, for every Ingress and Argo CD's": {kubectlWith(ingressesRead, `echo 'error: ingresses is forbidden' >&2; exit 1`),
-			map[string]any{"ingresses": ingressesFailed, "argocd.ingresses": ingressesFailed}},
-		"the Ingress read prints no JSON": {kubectlWith(ingressesRead, "echo 'not json'"),
-			map[string]any{"ingresses": notIngresses, "argocd.ingresses": notIngresses}},
-		"the default-deny read times out": {kubectlWith(defaultDenyRead, "sleep 10"), map[string]any{"defaultDenyPolicies": timedOut}},
+	failedReads := readJSON(t, "testdata", "golden", "failed-reads.json").(map[string]any)
+	cases := map[string]map[string]string{
+		"the CloudNativePG read exits 1":                                        kubectlWith(cloudNativePGRead, `echo 'error: the server does not have a resource type "clusters"' >&2; exit 1`),
+		"the CloudNativePG read times out":                                      kubectlWith(cloudNativePGRead, "sleep 10"),
+		"the volume read exits 1":                                               {"talosctl": talosctlAnswering(`echo 'rpc error: 10.0.0.7 is unreachable' >&2; exit 1`)},
+		"the volume read times out":                                             {"talosctl": talosctlAnswering("sleep 10")},
+		"the volume read prints no JSON":                                        {"talosctl": talosctlAnswering("echo 'not json'")},
+		"the volume read prints no volume":                                      {"talosctl": talosctlAnswering("true")},
+		"the storage and Service read exits 1, for every Service and Argo CD's": kubectlWith(storageRead, `echo 'error: persistentvolumeclaims is forbidden' >&2; exit 1`),
+		"the storage read times out":                                            kubectlWith(storageRead, "sleep 10"),
+		"the storage and Service read prints no JSON":                           kubectlWith(storageRead, "echo 'not json'"),
+		"the pod read exits 1, for every pod and Argo CD's":                     kubectlWith(podsRead, `echo 'error: pods is forbidden' >&2; exit 1`),
+		"the pod read times out":                                                kubectlWith(podsRead, "sleep 10"),
+		"the Ingress read exits 1, for every Ingress and Argo CD's":             kubectlWith(ingressesRead, `echo 'error: ingresses is forbidden' >&2; exit 1`),
+		"the Ingress read prints no JSON":                                       kubectlWith(ingressesRead, "echo 'not json'"),
+		"the default-deny read times out":                                       kubectlWith(defaultDenyRead, "sleep 10"),
 		"a cluster without the Barman Cloud plugin, whose API server knows no ObjectStore and whose operator namespace holds no plugin Service": {
-			map[string]string{"kubectl": kubectlAnswering(map[string]string{
+			"kubectl": kubectlAnswering(map[string]string{
 				objectStoresRead: `echo "error: the server doesn't have a resource type \"objectstores\"" >&2; exit 1`,
 				storageRead:      `jq 'del(.items[] | select(.metadata.labels["cnpg.io/pluginName"]))' testdata/storage-and-services.json`})},
-			map[string]any{"cloudNativePGObjectStores": noObjectStores, "cloudNativePGPlugins": []any{}, "cloudNativePG.0.kind": "Cluster"}},
-		"the workload read is forbidden, so no CronJob or Job is listed": {kubectlWith(workloadsRead, `printf 'Error from server (Forbidden): cronjobs.batch is forbidden: User cannot list resource "cronjobs"\n' >&2; exit 1`),
-			map[string]any{"scheduledJobs": failed(1, "Error from server (Forbidden): cronjobs.batch is forbidden: User cannot list resource \"cronjobs\"\n")}},
-		"the service probe read times out": {kubectlWith(serviceProbeRead, "exec tail -f /dev/null"), map[string]any{"serviceProbe": timedOut}},
-		"the service probe read prints no JSON": {kubectlWith(serviceProbeRead, "echo 'not json'"),
-			map[string]any{"serviceProbe": failed(0, "kubectl exited 0, and its output is not the service probe's objects")}},
-		"the ObjectStore read prints no JSON": {kubectlWith(objectStoresRead, "echo 'not json'"), map[string]any{"cloudNativePGObjectStores": notObjectStores}},
+		"the workload read is forbidden, so no CronJob or Job is listed": kubectlWith(workloadsRead, `printf 'Error from server (Forbidden): cronjobs.batch is forbidden: User cannot list resource "cronjobs"\n' >&2; exit 1`),
+		"the service probe read times out":                               kubectlWith(serviceProbeRead, "exec tail -f /dev/null"),
+		"the service probe read prints no JSON":                          kubectlWith(serviceProbeRead, "echo 'not json'"),
+		"the ObjectStore read prints no JSON":                            kubectlWith(objectStoresRead, "echo 'not json'"),
 	}
-	for name, tc := range cases {
+	require.Len(t, failedReads, len(cases), "each case has its expected members in the golden file")
+	for name, fakes := range cases {
 		t.Run(name, func(t *testing.T) {
-			_, posted, out, err := runReport(t, tc.fakes, "REPORT_READ_SECONDS=1")
+			want := failedReads[name].(map[string]any)
 
-			requireRunEnd(t, tc.want["scheduledJobs"] != nil, out, err)
+			_, posted, out, err := runReport(t, fakes, "REPORT_READ_SECONDS=1")
+
+			requireRunEnd(t, want["scheduledJobs"] != nil, out, err)
 			assert.Len(t, posted.body["nodes"], 3)
 			assert.Len(t, testutil.Field(t, posted.body, "argocd", "applications"), 3)
 			assert.Equal(t, everyCheck, posted.body["checks"])
-			for member, want := range tc.want {
-				assert.Equal(t, want, testutil.Field(t, posted.body, strings.Split(member, ".")...), member)
+			for member, value := range want {
+				assert.Equal(t, value, testutil.Field(t, posted.body, strings.Split(member, ".")...), member)
 			}
 		})
 	}
@@ -1981,13 +1982,19 @@ func imageJq(t *testing.T) string {
 	return path
 }
 
-func TestReport_PostsAgainWhenThePlatformClosesTheConnectionUnansweredAndThePlatformTakesTheReport(t *testing.T) {
-	_, posted, out, err := runScriptClosing(t, 1, nil, nil, "REPORT_READ_SECONDS=1")
+func TestReport_PostsAgainWhenThePlatformClosesTheConnectionUnansweredAndSendsNoListWithTooLittleOfTheBudgetLeft(t *testing.T) {
+	// With reads limited to a second each the budget is 84 seconds, and nine posts closed 5 seconds apart and an answer
+	// after 15 leave less than the TTL step's 20 seconds and one of a list post.
+	server, posted := fakePlatform(t, 9)
+	posted.reportDelay = 15 * time.Second
 
-	require.NoError(t, err, "a report whose first post met no answer:\n%s", out)
-	assert.Equal(t, 1, posted.closed, "the posts closed unanswered")
+	_, _, out, err := runScriptOn(t, server, posted, nil, nil, "REPORT_READ_SECONDS=1")
+
+	require.Error(t, err, "a run that sent no list the platform wants passed:\n%s", out)
+	assert.Equal(t, 9, posted.closed, "the posts closed unanswered")
 	assert.Equal(t, 1, posted.posts, "the posts the platform took")
-	assert.Contains(t, out, "report: the platform took the report")
+	assert.Contains(t, out, "report: too little of the run's budget is left to send the lists the platform wants, so the next report sends them\n")
+	assert.Empty(t, posted.listPosts, "the posts of lists")
 }
 
 func TestReport_StopsPostingOnceWhatTheReadsLeftOfTheRunsBudgetIsSpentAndFailsNamingNoAnswer(t *testing.T) {

@@ -3,7 +3,7 @@
 # template's untagged run leaves out, the check of each vendored component against a fresh render of its pinned chart,
 # the Kyverno policy tests, shellcheck, builds and scans of the patched Kyverno background controller and cluster
 # autoscaler images, and a scan of each image from another project that a cluster the kit builds may pull. The
-# security job passes only once every one of them has, and it is the one check a pull request needs.
+# security job passes only once every one of them has, and with the pr key gate it is what a pull request needs.
 # On a push to main the template pushes the tools and runner images tagged with the commit and signs each digest
 # keyless. Once security passes, the release job releases the version .github/version names, unless that tag exists
 # already: it pushes each patched image whose tag is not published yet, verifies every signature, and tags a commit on
@@ -50,7 +50,7 @@ jobs:
       push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       extra-check: scripts/image-check.sh
       race: true
-      # On two cores the control plane's and the robot cluster's race runs take longer than go test's default ten minutes.
+      # On two cores the control plane's and the robot cluster's race runs outlast the test binary's default ten minutes.
       setup: echo "GOFLAGS=-timeout=45m" >> "$GITHUB_ENV"
 
   test:
@@ -208,7 +208,7 @@ jobs:
           done <<< "$images"
           exit "$status"
 
-  # A branch protection requiring this job alone holds every gate of the workflow.
+  # Gathers every gate but the pr key gate, so a branch protection requires this job and the pr key gate.
   security:
     name: security
     needs: [go, test, components, kyverno-background-controller-image, cluster-autoscaler-image, installed-images]
@@ -308,7 +308,7 @@ jobs:
       AUTOSCALER_PACKAGE: ghcr.io/mitstack-eu/talos-cluster-kit-cluster-autoscaler
       KIT_CI_IDENTITY: https://github.com/mitstack-eu/talos-cluster-kit/.github/workflows/ci.yml@refs/heads/main
     steps:
-      # The token reaches only the step that pushes the tags, so no step can read it from the checkout.
+      # persist-credentials is off, so no step can read the token from the checkout.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0

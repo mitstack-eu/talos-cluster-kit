@@ -13,7 +13,7 @@
 # -f tools/Dockerfile .
 #
 # machine-config renders a running node's configuration inside the cluster, since only the nodes hold the cluster's
-# keys. It builds from the kit's own source with the Go release go.mod names, which a test holds the stage to. The
+# keys. It builds from the kit's own source with the Go release go.mod's toolchain line names, as a test holds it. The
 # build needs the components package's Go source and every manifest it embeds, so the build context lets the whole
 # components directory in. The image takes that directory from this stage once its Go source is deleted, so it carries
 # every manifest of it, the gateways serving a subset. The same stage builds package-cache, which runs the runner

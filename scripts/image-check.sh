@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Checks an image the Go template built from the kit, before the template pushes it: the tools image carries each
-# Job's script as the repository holds it, runs each command, and passes the suites that run it as a cluster does, and
-# the runner image passes the check of each tool on its list. Every check runs even after one fails, so one run
-# reports them all, and any failure fails the image gate.
+# script listed below as the repository holds it, answers each listed command, and passes the suites that run it as a
+# cluster does, and the runner image passes the check of each tool on its list. Every check runs even after one
+# fails, so one run reports them all, and any failure fails the image gate.
 #
 # Usage: scripts/image-check.sh <image>
 #
@@ -45,9 +45,6 @@ case "${image%%:*}" in
     in_image ls /usr/local/lib/mitstack/kube-bench/cfg/cis-1.10/master.yaml /usr/local/lib/mitstack/kube-bench/cfg/config.yaml
     in_image kubescape version
     in_image jq -e .settings.postureControlInputs /usr/local/lib/mitstack/kubescape/default_config_inputs > /dev/null
-    # The scripts write their ConfigMaps through the kube-apiserver and etcd the kit pins for Talos, which enforce the
-    # RBAC the kit renders, the pinned Collector ships a log line on the node copy's rendered configuration, and a
-    # gateway copies its tools and served manifests out of the image.
     suite apiserver '^TestAPIServer_' "$image" ""
     suite apiserver,collector '^TestCollector_' "$image" ""
     suite toolsimage '^TestToolsImage_' "$image" ""

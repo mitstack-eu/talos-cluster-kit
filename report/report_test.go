@@ -151,10 +151,10 @@ type postedReport struct {
 	listPosts []listsPost
 	// listsStatus and listsAnswer, when set, are how the platform answers every list post, refusal, when set, its
 	// reason for refusing every list it is sent, reportAnswer, when set, the body of a 200 to every report, and
-	// reportDelay how long the platform takes to answer a report it takes.
+	// listsUnanswered whether the platform holds every list post open until the run gives up on it.
 	listsStatus                        int
 	listsAnswer, refusal, reportAnswer string
-	reportDelay                        time.Duration
+	listsUnanswered                    bool
 }
 
 type listsPost struct {
@@ -204,6 +204,10 @@ func (p *postedReport) joinLists(t *testing.T) {
 func (p *postedReport) takeLists(w http.ResponseWriter, r *http.Request) {
 	data, err := io.ReadAll(r.Body)
 	p.listPosts = append(p.listPosts, listsPost{authorization: r.Header.Get("Authorization"), raw: data})
+	if p.listsUnanswered {
+		<-r.Context().Done()
+		return
+	}
 	if p.listsStatus != 0 {
 		w.WriteHeader(p.listsStatus)
 		_, _ = io.WriteString(w, p.listsAnswer)
@@ -251,7 +255,6 @@ func fakePlatform(t *testing.T, unanswered int) (*httptest.Server, *postedReport
 			}
 			return
 		}
-		time.Sleep(posted.reportDelay)
 		posted.posts++
 		posted.authorization = r.Header.Get("Authorization")
 		posted.proof = r.Header.Get("Mitstack-Report-Proof")
@@ -905,8 +908,11 @@ func TestReport_NamesNoListForAnApplicationWhoseAppliedObjectsPassTheLimitOfOneL
 	}
 }
 
+// twoHundredApplications answers 200 Applications whose lists of 20 objects each take two posts together.
+const twoHundredApplications = `jq -n '{items: [range(200) | "app-\(.)" as $app | {metadata: {name: $app, namespace: "argocd"}, status: {health: {status: "Healthy"}, sync: {status: "Synced"}, resources: [range(20) | {group: "apps", kind: "Deployment", namespace: $app, name: "web-\(.)", status: "Synced", health: {status: "Degraded", message: ("x" * 200)}}]}}]}'`
+
 func TestReport_SendsEveryListOf200ApplicationsWhoseListsTogetherPassThePlatformsLimitInBatchesOfAtMostOneMebibyte(t *testing.T) {
-	_, posted, out, err := runReport(t, kubectlWith(applicationsRead, `jq -n '{items: [range(200) | "app-\(.)" as $app | {metadata: {name: $app, namespace: "argocd"}, status: {health: {status: "Healthy"}, sync: {status: "Synced"}, resources: [range(20) | {group: "apps", kind: "Deployment", namespace: $app, name: "web-\(.)", status: "Synced", health: {status: "Degraded", message: ("x" * 200)}}]}}]}'`))
+	_, posted, out, err := runReport(t, kubectlWith(applicationsRead, twoHundredApplications))
 
 	require.NoError(t, err, out)
 	assert.LessOrEqual(t, len(posted.raw), 256<<10, "the report fits the platform's limit")
@@ -1498,19 +1504,19 @@ func TestReport_NamesAFailedVolumeCloudNativePGStorageOrServiceReadInlineWithIts
 	failedReads := readJSON(t, "testdata", "golden", "failed-reads.json").(map[string]any)
 	cases := map[string]map[string]string{
 		"the CloudNativePG read exits 1":                                        kubectlWith(cloudNativePGRead, `echo 'error: the server does not have a resource type "clusters"' >&2; exit 1`),
-		"the CloudNativePG read times out":                                      kubectlWith(cloudNativePGRead, "sleep 10"),
+		"the CloudNativePG read times out":                                      kubectlWith(cloudNativePGRead, "exec tail -f /dev/null"),
 		"the volume read exits 1":                                               {"talosctl": talosctlAnswering(`echo 'rpc error: 10.0.0.7 is unreachable' >&2; exit 1`)},
-		"the volume read times out":                                             {"talosctl": talosctlAnswering("sleep 10")},
+		"the volume read times out":                                             {"talosctl": talosctlAnswering("exec tail -f /dev/null")},
 		"the volume read prints no JSON":                                        {"talosctl": talosctlAnswering("echo 'not json'")},
 		"the volume read prints no volume":                                      {"talosctl": talosctlAnswering("true")},
 		"the storage and Service read exits 1, for every Service and Argo CD's": kubectlWith(storageRead, `echo 'error: persistentvolumeclaims is forbidden' >&2; exit 1`),
-		"the storage read times out":                                            kubectlWith(storageRead, "sleep 10"),
+		"the storage read times out":                                            kubectlWith(storageRead, "exec tail -f /dev/null"),
 		"the storage and Service read prints no JSON":                           kubectlWith(storageRead, "echo 'not json'"),
 		"the pod read exits 1, for every pod and Argo CD's":                     kubectlWith(podsRead, `echo 'error: pods is forbidden' >&2; exit 1`),
-		"the pod read times out":                                                kubectlWith(podsRead, "sleep 10"),
+		"the pod read times out":                                                kubectlWith(podsRead, "exec tail -f /dev/null"),
 		"the Ingress read exits 1, for every Ingress and Argo CD's":             kubectlWith(ingressesRead, `echo 'error: ingresses is forbidden' >&2; exit 1`),
 		"the Ingress read prints no JSON":                                       kubectlWith(ingressesRead, "echo 'not json'"),
-		"the default-deny read times out":                                       kubectlWith(defaultDenyRead, "sleep 10"),
+		"the default-deny read times out":                                       kubectlWith(defaultDenyRead, "exec tail -f /dev/null"),
 		"a cluster without the Barman Cloud plugin, whose API server knows no ObjectStore and whose operator namespace holds no plugin Service": {
 			"kubectl": kubectlAnswering(map[string]string{
 				objectStoresRead: `echo "error: the server doesn't have a resource type \"objectstores\"" >&2; exit 1`,
@@ -1618,24 +1624,7 @@ func TestManifests_LetsTheReportListPodsEachKindItReadsAndCloudNativePGsObjectsA
 	assert.Equal(t, []any{map[string]any{"kind": "ServiceAccount", "name": "mitstack-node-report", "namespace": "mitstack-node"}},
 		testutil.Field(t, bindings[0], "subjects"))
 	rules := testutil.Field(t, testutil.Named(t, roles, "ClusterRole", "mitstack-node-report"), "rules").([]any)
-	assert.ElementsMatch(t, []any{
-		map[string]any{"apiGroups": []any{""}, "resources": []any{"nodes"}, "verbs": []any{"get", "list"}},
-		map[string]any{"apiGroups": []any{""}, "resources": []any{"pods"}, "verbs": []any{"list"}},
-		map[string]any{"apiGroups": []any{""}, "resources": []any{"namespaces", "serviceaccounts", "services", "resourcequotas", "limitranges"},
-			"verbs": []any{"list"}},
-		map[string]any{"apiGroups": []any{"apps"}, "resources": []any{"deployments", "statefulsets", "daemonsets"}, "verbs": []any{"list"}},
-		map[string]any{"apiGroups": []any{"batch"}, "resources": []any{"jobs", "cronjobs"}, "verbs": []any{"list"}},
-		map[string]any{"apiGroups": []any{"networking.k8s.io"}, "resources": []any{"ingresses", "networkpolicies"}, "verbs": []any{"list"}},
-		map[string]any{"apiGroups": []any{"rbac.authorization.k8s.io"}, "resources": []any{"roles", "rolebindings"}, "verbs": []any{"list"}},
-		map[string]any{"apiGroups": []any{"argoproj.io"}, "resources": []any{"applications"}, "verbs": []any{"get", "list"}},
-		map[string]any{"apiGroups": []any{"argoproj.io"}, "resources": []any{"appprojects"}, "verbs": []any{"list"}},
-		map[string]any{"apiGroups": []any{"external-secrets.io"}, "resources": []any{"externalsecrets"}, "verbs": []any{"list"}},
-		map[string]any{"apiGroups": []any{"postgresql.cnpg.io"}, "resources": []any{"clusters", "databases", "databaseroles"},
-			"verbs": []any{"get", "list"}},
-		map[string]any{"apiGroups": []any{"barmancloud.cnpg.io"}, "resources": []any{"objectstores"}, "verbs": []any{"list"}},
-		map[string]any{"apiGroups": []any{""}, "resources": []any{"persistentvolumeclaims"}, "verbs": []any{"list"}},
-		map[string]any{"apiGroups": []any{"storage.k8s.io"}, "resources": []any{"storageclasses"}, "verbs": []any{"list"}},
-	}, rules)
+	assert.ElementsMatch(t, readJSON(t, "testdata", "golden", "report-cluster-role-rules.json"), rules)
 	for _, rule := range rules {
 		resources := testutil.Field(t, rule, "resources").([]any)
 		assert.NotContains(t, resources, "secrets", "rule %v grants a verb on secrets", rule)
@@ -1982,19 +1971,21 @@ func imageJq(t *testing.T) string {
 	return path
 }
 
-func TestReport_PostsAgainWhenThePlatformClosesTheConnectionUnansweredAndSendsNoListWithTooLittleOfTheBudgetLeft(t *testing.T) {
-	// With reads limited to a second each the budget is 84 seconds, and nine posts closed 5 seconds apart and an answer
-	// after 15 leave less than the TTL step's 20 seconds and one of a list post.
-	server, posted := fakePlatform(t, 9)
-	posted.reportDelay = 15 * time.Second
+func TestReport_PostsAgainAfterAClosedConnectionAndSpendsOnAListPostThePlatformNeverAnswersOnlyWhatItsBudgetLeaves(t *testing.T) {
+	// With reads limited to a second each the budget is 84 seconds, and the first post of lists tries three times within
+	// what the budget leaves after the TTL step's share, so the second has too little left to start.
+	server, posted := fakePlatform(t, 1)
+	posted.listsUnanswered = true
+	start := time.Now()
 
-	_, _, out, err := runScriptOn(t, server, posted, nil, nil, "REPORT_READ_SECONDS=1")
+	_, _, out, err := runScriptOn(t, server, posted, kubectlWith(applicationsRead, twoHundredApplications), nil, "REPORT_READ_SECONDS=1")
 
 	require.Error(t, err, "a run that sent no list the platform wants passed:\n%s", out)
-	assert.Equal(t, 9, posted.closed, "the posts closed unanswered")
-	assert.Equal(t, 1, posted.posts, "the posts the platform took")
+	assert.Equal(t, []int{1, 1}, []int{posted.closed, posted.posts}, "the posts closed unanswered and the posts the platform took")
+	assert.Contains(t, out, "report: the platform did not take the lists: HTTP 000\n")
 	assert.Contains(t, out, "report: too little of the run's budget is left to send the lists the platform wants, so the next report sends them\n")
-	assert.Empty(t, posted.listPosts, "the posts of lists")
+	assert.Len(t, posted.listPosts, 3, "the first post's three tries, and none of the second post")
+	assert.Less(t, time.Since(start), 84*time.Second, "the run's time, which ends within its budget")
 }
 
 func TestReport_StopsPostingOnceWhatTheReadsLeftOfTheRunsBudgetIsSpentAndFailsNamingNoAnswer(t *testing.T) {

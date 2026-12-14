@@ -1,0 +1,16 @@
+[
+  {"apiGroups": [""], "resources": ["nodes"], "verbs": ["get", "list"]},
+  {"apiGroups": [""], "resources": ["pods"], "verbs": ["list"]},
+  {"apiGroups": [""], "resources": ["namespaces", "serviceaccounts", "services", "resourcequotas", "limitranges"], "verbs": ["list"]},
+  {"apiGroups": ["apps"], "resources": ["deployments", "statefulsets", "daemonsets"], "verbs": ["list"]},
+  {"apiGroups": ["batch"], "resources": ["jobs", "cronjobs"], "verbs": ["list"]},
+  {"apiGroups": ["networking.k8s.io"], "resources": ["ingresses", "networkpolicies"], "verbs": ["list"]},
+  {"apiGroups": ["rbac.authorization.k8s.io"], "resources": ["roles", "rolebindings"], "verbs": ["list"]},
+  {"apiGroups": ["argoproj.io"], "resources": ["applications"], "verbs": ["get", "list"]},
+  {"apiGroups": ["argoproj.io"], "resources": ["appprojects"], "verbs": ["list"]},
+  {"apiGroups": ["external-secrets.io"], "resources": ["externalsecrets"], "verbs": ["list"]},
+  {"apiGroups": ["postgresql.cnpg.io"], "resources": ["clusters", "databases", "databaseroles"], "verbs": ["get", "list"]},
+  {"apiGroups": ["barmancloud.cnpg.io"], "resources": ["objectstores"], "verbs": ["list"]},
+  {"apiGroups": [""], "resources": ["persistentvolumeclaims"], "verbs": ["list"]},
+  {"apiGroups": ["storage.k8s.io"], "resources": ["storageclasses"], "verbs": ["list"]}
+]

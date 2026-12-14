@@ -36,6 +36,7 @@ commit Job mitstack-robot-image-28105a70fe7c, which orders the worker's image se
 write the worker onto dedicated server 1000042 from a helper in its rescue system, streaming from image server 1017 (took)
 take the answer of the helper running dedicated server 1000042's write (took)
 take out the image server Job of the written worker from acme/shop-cluster (took)
+delete image server 1017, which no dedicated server waits for (took)
 create the Cloud pool's workers shop-sub-a1b2-cloud-worker-fsn1-1 as cpx32 in fsn1 (took)
 
 ## cloud pool members

@@ -284,6 +284,8 @@ func TestSubscribe_AnInstallThatFailedIsRefusedNamingAnUpdateOfTheSameServerOrAn
 	untilWrite(t, e)
 	e.InstallFails = errors.New("the rescue system never answered")
 	e.PlayHelpers()
+	require.NoError(t, e.Ensure(), "the subscribe that takes the failed write's answer")
+	require.NoError(t, e.Ensure(), "the subscribe that deletes the failed write's image server")
 
 	err := e.Ensure()
 	obs := e.Observe()
@@ -465,6 +467,7 @@ func TestSubscribe_IsUnknownUntilTheNewestNodeReportReadsEveryNodeAndTheWorkerRe
 	stranger := e.Observe()
 	reportAt(e, e.Now.Add(3*time.Second), every)
 	require.NoError(t, e.Ensure(), "the subscribe that carries the release once every gateway serves")
+	require.NoError(t, e.Ensure(), "the subscribe that deletes the written worker's image server")
 	e.SyncArgo()
 	ready := e.Observe()
 

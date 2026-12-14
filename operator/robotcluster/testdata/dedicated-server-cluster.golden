@@ -35,6 +35,7 @@ commit Job mitstack-robot-image-9303ec5e449d, which orders the worker's image se
 write the worker onto dedicated server 1000042 from a helper in its rescue system, streaming from image server 1017 (took)
 take the answer of the helper running dedicated server 1000042's write (took)
 take out the image server Job of the written worker from acme/shop-cluster (took)
+delete image server 1017, which no dedicated server waits for (took)
 
 ## created
 api-load-balancer-fsn1 hetzner.load-balancer loadBalancerId=1003
@@ -280,6 +281,10 @@ POST /firewall/1000042 filter_ipv6=true&rules%5Binput%5D%5B0%5D%5Baction%5D=acce
 GET /firewall/1000042
 GET /firewall/1000042
 POST /reset/1000042 type=hw
+GET /server/1000042
+GET /vswitch
+GET /vswitch/12345
+GET /firewall/1000042
 GET /server/1000042
 GET /vswitch
 GET /vswitch/12345

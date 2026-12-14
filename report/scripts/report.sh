@@ -29,7 +29,10 @@
 # Its watcher member says whether the watcher's Deployment has a ready pod.
 # Each Application names its applied objects by resourcesDigest, the SHA-256 of the list's exact bytes, and the report
 # sends each list the platform's answer wants to LISTS_URL under the report token, in posts of at most 1 MiB. A list
-# past the 256 KiB the platform takes in one is named by no digest and logged.
+# past the 256 KiB the platform takes in one is named by no digest and logged. A platform that does not answer a post of
+# no list to LISTS_URL with what it stored and refused gets each list inline instead, and a body past its limit leaves
+# out one list at a time, first those of the Applications whose names start with ARGOCD_COMPONENT_PREFIX, then any
+# other, each the largest first.
 # A body past the platform's limit leaves out the mesh's oldest lines, then the start and mesh redirection of each pod
 # outside the watched DaemonSets, and last curl's message in each Traefik answer.
 # With READ_SEALING_CERTIFICATE=true, its sealingCertificate member is the Sealed Secrets controller's public certificate,
@@ -42,13 +45,14 @@
 # When a read, the body or the token request fails or times out, it posts an unsigned report whose error names it
 # instead, then exits non-zero. Once a report is posted, it gives its own CronJob's finished Jobs without a TTL the
 # one-day TTL, and exits non-zero when it cannot, or when the platform did not store a list it wanted.
-# Usage: REPORT_URL=<https url> LISTS_URL=<https url> SUBSCRIPTION_ID=<id> HOST_IP=<this pod's node> REPORT_PROOF_SCRIPT=<script> MESH_PROBE_URL=<target's url> MESH_PROBE_ANSWER=<its answer> MESH_PROBE_IDENTITY=<its SPIFFE id> MESH_PROBE_CONFIGMAP=<namespace/name> OPENBAO_MEMBERS="<name>=<https url> ..." OPENBAO_CA_FILE=<pem> KNOWN_VALUE_ROLE=<role> KNOWN_VALUE_PATH=<path in kv> [ACCOUNT_TOKEN_FILE=<file>] [SERVICE_PROBE_NAMESPACE=<namespace>] [DATABASE_CA_FILE=<pem>] ARGOCD_URL=<https url> GATEWAYS="<address> ..." EGRESS_URL=<https url> [POD_NAMESPACE=mitstack-node] [REPORT_TOKEN_FILE=/var/run/mitstack/token] [REPORT_READ_SECONDS=21] [RUNNERS_ORGANIZATION=<org> RUNNER_GROUP=<name> RUNNER_SCALE_SETS="<name> ..." RUNNERS_NAMESPACE=<namespace> RUNNER_TOKEN_FILE=<file> GITHUB_API_URL=<https url>] [READ_SEALING_CERTIFICATE=true] [REPORT_GATHER_QUIET_SECONDS=1] [REPORT_GATHER_MOST_SECONDS=10] report.sh [watch]
+# Usage: REPORT_URL=<https url> LISTS_URL=<https url> SUBSCRIPTION_ID=<id> HOST_IP=<this pod's node> REPORT_PROOF_SCRIPT=<script> MESH_PROBE_URL=<target's url> MESH_PROBE_ANSWER=<its answer> MESH_PROBE_IDENTITY=<its SPIFFE id> MESH_PROBE_CONFIGMAP=<namespace/name> OPENBAO_MEMBERS="<name>=<https url> ..." OPENBAO_CA_FILE=<pem> KNOWN_VALUE_ROLE=<role> KNOWN_VALUE_PATH=<path in kv> [ACCOUNT_TOKEN_FILE=<file>] [SERVICE_PROBE_NAMESPACE=<namespace>] [DATABASE_CA_FILE=<pem>] ARGOCD_URL=<https url> GATEWAYS="<address> ..." EGRESS_URL=<https url> [POD_NAMESPACE=mitstack-node] [REPORT_TOKEN_FILE=/var/run/mitstack/token] [REPORT_READ_SECONDS=21] [RUNNERS_ORGANIZATION=<org> RUNNER_GROUP=<name> RUNNER_SCALE_SETS="<name> ..." RUNNERS_NAMESPACE=<namespace> RUNNER_TOKEN_FILE=<file> GITHUB_API_URL=<https url>] [READ_SEALING_CERTIFICATE=true] [REPORT_GATHER_QUIET_SECONDS=1] [REPORT_GATHER_MOST_SECONDS=10] [ARGOCD_COMPONENT_PREFIX=component-] report.sh [watch]
 # It exists so the platform sees a cluster it never dials into, as ADR 0072 requires, with os:reader and no Secret right.
 set -euo pipefail
 
 # Nine limits of 21 seconds, the token request's 5, each with a 5-second kill grace, and the post's 20 make 264, which
 # leaves 16 seconds of the Job's activeDeadlineSeconds of 280 for the tools to start. The workload, Argo CD,
-# default-deny, credential, ObjectStore, scan, OpenBao state, service probe, etcd status and egress reads run beside them,
+# default-deny, credential, ObjectStore, scan, OpenBao state, service probe, etcd status and egress reads and the post of
+# no list run beside them,
 # each within one limit, and OpenBao's login and the read of its known value, the mesh probe's call and the read of its outside result, which holds each gateway's reading, the admission
 # fixtures' read and their dry runs, and the pod and Ingress reads with the instance managers' calls, each within two,
 # the pod and Ingress reads with Traefik's calls within two and 5 seconds, the pod and Ingress reads with the mesh log
@@ -146,12 +150,13 @@ read_into() {
 }
 
 collect() {
-  local mesh_reads cluster_reads argocd_reads etcd_reads egress_reads
+  local mesh_reads cluster_reads argocd_reads etcd_reads egress_reads lists_route_reads
   # The Applications are read before the nodes, so a Job Argo CD reads completed finished before the nodes are read.
   read_into "kubectl get applications" "$work/applications.json" "$limit" kubectl get applications.argoproj.io -n argocd -o json
   read_into "kubectl get nodes" "$work/nodes.json" "$limit" kubectl get nodes -o json --show-managed-fields
   read_mesh & mesh_reads=$!
   read_egress & egress_reads=$!
+  probe_lists_route & lists_route_reads=$!
   read_cluster & cluster_reads=$!
   read_argocd & argocd_reads=$!
   read_into "kubectl get --raw /openid/v1/jwks" "$work/jwks.json" "$limit" kubectl get --raw /openid/v1/jwks
@@ -161,8 +166,30 @@ collect() {
   read_beside cloudnative-pg kubectl get clusters.postgresql.cnpg.io,databases.postgresql.cnpg.io,databaseroles.postgresql.cnpg.io -A -o json
   read_beside storage-and-services kubectl get persistentvolumeclaims,storageclasses.storage.k8s.io,services -A -o json
   read_subscription_resources
-  wait "$mesh_reads" "$cluster_reads" "$argocd_reads" "$etcd_reads" "$egress_reads"
+  wait "$mesh_reads" "$cluster_reads" "$argocd_reads" "$etcd_reads" "$egress_reads" "$lists_route_reads"
   openbao_members > "$work/openbao.json"
+}
+
+# probe_lists_route posts no list to LISTS_URL, so the body sends each list apart only when the platform answers as one
+# with the lists route, and on any other answer carries each list inline as far as the platform's limit allows.
+probe_lists_route() {
+  printf 'Authorization: Bearer %s\n' "$token" > "$work/probe-headers" || return 0
+  read_beside lists-route curl -q -sS --proto '=https' --tlsv1.2 --connect-timeout 5 --max-time 5 -X POST \
+    -H @"$work/probe-headers" -H 'Content-Type: application/json' --data-binary '{"lists":[]}' \
+    -o "$work/lists-route.json" -w '%{http_code}' "$LISTS_URL"
+}
+
+# lists_route sets lists_apart to whether the platform answered the post of no list as one with the lists route.
+lists_route() {
+  local status
+  status=$(cat "$work/lists-route.out" 2> /dev/null) || status=
+  lists_apart=false
+  if [ "$status" = 200 ] &&
+    jq -e '(.stored | type) == "array" and (.refused | type) == "array"' "$work/lists-route.json" > /dev/null 2>&1; then
+    lists_apart=true
+  else
+    echo "report: the platform answers a post of no list with HTTP ${status:-000}, so the report carries each list inline as far as the platform's limit allows"
+  fi
 }
 
 # read_egress opens a TLS connection to EGRESS_URL. -q reads no ~/.curlrc, and without --fail any answer over a verified
@@ -888,6 +915,8 @@ report_failure() {
 body() {
   limited "$limit" jq -c -n \
     --arg subscription "$SUBSCRIPTION_ID" \
+    --argjson lists_apart "$lists_apart" \
+    --arg component_prefix "${ARGOCD_COMPONENT_PREFIX:-}" \
     --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     --slurpfile nodes "$work/nodes.json" \
     --slurpfile applications "$work/applications.json" \
@@ -984,11 +1013,20 @@ body() {
     --rawfile autoscaler_status "$work/autoscaler-status.out" \
     --argjson autoscaler_status_code "$(cat "$work/autoscaler-status.status")" \
     --from-file /dev/stdin <<'JQ'
-    # posted_bytes is the size of the body as posted, where name_lists replaces each Application's list with its digest,
-    # which takes as many bytes as this placeholder.
-    def posted_bytes: if (.argocd.applications | type) != "array" then . else
+    # posted_bytes is the size of the body as posted, where on a platform with the lists route name_lists replaces each
+    # Application's list with its digest, which takes as many bytes as this placeholder.
+    def posted_bytes: if ($lists_apart | not) or (.argocd.applications | type) != "array" then . else
         .argocd.applications |= map(if .resources == null then . else del(.resources) | .resourcesDigest = ("sha256:" + "0" * 64) end) end
       | tojson | utf8bytelength;
+    # applied_within_limit leaves out one Application's list at a time, whole, until the body fits: first each
+    # component's, then any other, each the largest first, so an app's own Application keeps its list longest.
+    def applied_within_limit: . as $body
+      | [.argocd.applications | to_entries[] | select(.value.resources != null)
+          | {at: .key, component: ($component_prefix != "" and ((.value.name // "") | startswith($component_prefix))),
+             bytes: (.value.resources | tojson | utf8bytelength)}]
+      | sort_by([(.component | not), -.bytes])
+      | reduce .[] as $list ($body;
+          if posted_bytes < 256 * 1024 then . else del(.argocd.applications[$list.at].resources) end);
     def talos_version: (.status.nodeInfo.osImage // "") | (try capture("^Talos \\((?<v>[^)]+)\\)").v catch null);
     def ready: [.status.conditions[]? | select(.type == "Ready") | .status == "True"] | any;
     # Each message the report carries from a controller is cut to 256 characters, so its size has a bound.
@@ -1502,6 +1540,7 @@ body() {
       else (try ($pods | fromjson | [.items[] | select(restarts_watched) | {key: qualified_name, value: true}] | from_entries)
           catch {}) as $watched
         | .pods |= map(if $watched["\(.namespace)/\(.name)"] then . else del(.startedAt, .meshRedirection) end) end
+    | if $lists_apart or posted_bytes < 256 * 1024 or (.argocd.applications | type) != "array" then . else applied_within_limit end
     # A body past the limit even then leaves curl's message out of each Traefik answer and keeps its exit status, which
     # still names the kind of failure. A reason the report gives itself has a null exit status and stays.
     | if posted_bytes < 256 * 1024 or (.ingressAnswers | type) != "array" then .
@@ -1533,12 +1572,17 @@ post() {
   report_status=$status
 }
 
-# name_lists writes body.json from body.full.json with each Application's applied objects replaced by resourcesDigest,
-# and keeps each list in $work/lists under its digest's hex for send_lists, naming none past list_max_bytes.
+# name_lists writes body.json from body.full.json, on a platform with the lists route with each Application's applied
+# objects replaced by resourcesDigest, keeping each list in $work/lists under its digest's hex for send_lists and naming
+# none past list_max_bytes, and on any other platform as it is.
 name_lists() {
   local list bytes digest i=0 names digests=()
   mkdir -p "$work/lists" || return
   jq -r '.argocd | objects | .applications | arrays | .[] | .name // ""' "$work/body.full.json" > "$work/list-names" || return
+  if [ "$lists_apart" != true ]; then
+    cp "$work/body.full.json" "$work/body.json"
+    return
+  fi
   jq -c '.argocd | objects | .applications | arrays | .[] | .resources // null' "$work/body.full.json" > "$work/lists.jsonl" || return
   mapfile -t names < "$work/list-names" || return
   while IFS= read -r list; do
@@ -1680,6 +1724,7 @@ main() {
   token=$(cat "$token_file")
   made_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   collect
+  lists_route
   body > "$work/body.full.json" 2> "$work/read.err" || status=$?
   [ "$status" -ne 0 ] || name_lists 2>> "$work/read.err" || status=$?
   [ "$status" -eq 0 ] || report_failure body "$status"

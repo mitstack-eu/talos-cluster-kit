@@ -151,10 +151,12 @@ type postedReport struct {
 	listPosts []listsPost
 	// listsStatus and listsAnswer, when set, are how the platform answers every list post, refusal, when set, its
 	// reason for refusing every list it is sent, reportAnswer, when set, the body of a 200 to every report, and
-	// listsUnanswered whether the platform holds every list post open until the run gives up on it.
+	// listsUnanswered whether the platform holds every list post open until the run gives up on it. A post of no list
+	// counts in probes alone, and withoutListsRoute makes the platform one that answers 404 there and 204 to every report.
 	listsStatus                        int
 	listsAnswer, refusal, reportAnswer string
-	listsUnanswered                    bool
+	listsUnanswered, withoutListsRoute bool
+	probes                             int
 }
 
 type listsPost struct {
@@ -203,7 +205,19 @@ func (p *postedReport) joinLists(t *testing.T) {
 // takeLists stores each list of a lists post under the digest of its exact bytes and answers what it stored.
 func (p *postedReport) takeLists(w http.ResponseWriter, r *http.Request) {
 	data, err := io.ReadAll(r.Body)
-	p.listPosts = append(p.listPosts, listsPost{authorization: r.Header.Get("Authorization"), raw: data})
+	if string(data) == `{"lists":[]}` {
+		p.probes++
+	} else {
+		p.listPosts = append(p.listPosts, listsPost{authorization: r.Header.Get("Authorization"), raw: data})
+	}
+	switch {
+	case p.withoutListsRoute:
+		http.NotFound(w, r)
+		return
+	case string(data) == `{"lists":[]}`:
+		_, _ = io.WriteString(w, `{"stored":[],"refused":[]}`)
+		return
+	}
 	if p.listsUnanswered {
 		<-r.Context().Done()
 		return
@@ -272,7 +286,7 @@ func fakePlatform(t *testing.T, unanswered int) (*httptest.Server, *postedReport
 			_, _ = io.WriteString(w, posted.reportAnswer)
 			return
 		}
-		if wanted := posted.wanted(); len(wanted) > 0 {
+		if wanted := posted.wanted(); len(wanted) > 0 && !posted.withoutListsRoute {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string][]string{"listsWanted": wanted})
 			return
@@ -382,7 +396,7 @@ func runScriptOn(t *testing.T, server *httptest.Server, posted *postedReport, fa
 		"MESH_PROBE_ANSWER=" + rendered["MESH_PROBE_ANSWER"], "MESH_PROBE_IDENTITY=" + rendered["MESH_PROBE_IDENTITY"],
 		"MESH_PROBE_CONFIGMAP=" + rendered["MESH_PROBE_CONFIGMAP"], "OPENBAO_MEMBERS=" + openBao(t, healthyOpenBao...),
 		"OPENBAO_CA_FILE=" + ca, "KNOWN_VALUE_ROLE=" + rendered["KNOWN_VALUE_ROLE"], "KNOWN_VALUE_PATH=" + rendered["KNOWN_VALUE_PATH"],
-		"ACCOUNT_TOKEN_FILE=" + account, "SERVICE_PROBE_NAMESPACE=" + components.ServiceProbeNamespace, "ARGOCD_URL=" + argoCD(t, signedOut, http.StatusOK, loginsOff)}, env...)...), args...)
+		"ACCOUNT_TOKEN_FILE=" + account, "SERVICE_PROBE_NAMESPACE=" + components.ServiceProbeNamespace, "ARGOCD_URL=" + argoCD(t, signedOut, http.StatusOK, loginsOff), "ARGOCD_COMPONENT_PREFIX=" + rendered["ARGOCD_COMPONENT_PREFIX"]}, env...)...), args...)
 	posted.mu.Lock()
 	defer posted.mu.Unlock()
 	posted.joinLists(t)
@@ -909,6 +923,34 @@ func TestReport_NamesNoListForAnApplicationWhoseAppliedObjectsPassTheLimitOfOneL
 }
 
 // twoHundredApplications answers 200 Applications whose lists of 20 objects each take two posts together.
+func TestReport_CarriesEachListInlineToAPlatformWithoutTheListsRouteAsFarAsItsLimitAllowsComponentsGoingFirstLargestFirst(t *testing.T) {
+	for name, tc := range map[string]struct {
+		lists string
+		want  map[string]int
+	}{
+		"a body within the limit carries every list": {`{"component-kyverno": 30, "cluster": 40, "app-shop": 10}`, map[string]int{"component-kyverno": 30, "cluster": 40, "app-shop": 10}},
+		"a body past the limit by less than the largest component's list leaves out that list alone, though another list is larger": {`{"component-kyverno": 300, "component-harbor": 150, "cluster": 340, "app-shop": 100}`, map[string]int{"component-kyverno": -1, "component-harbor": 150, "cluster": 340, "app-shop": 100}},
+		"a body past the limit by more than every component's list leaves those out, then the largest other list":                   {`{"component-kyverno": 120, "component-harbor": 100, "component-cert-manager": 30, "cluster": 450, "app-shop": 340}`, map[string]int{"component-kyverno": -1, "component-harbor": -1, "component-cert-manager": -1, "cluster": -1, "app-shop": 340}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server, posted := fakePlatform(t, 0)
+			posted.withoutListsRoute = true
+
+			_, _, out, err := runScriptOn(t, server, posted, kubectlWith(applicationsRead, "jq -n --argjson lists '"+tc.lists+`' '{items: [$lists | to_entries[] | .key as $app | {metadata: {name: $app, namespace: "argocd"}, status: {health: {status: "Healthy"}, sync: {status: "Synced"}, resources: [range(.value) | {group: "apps", kind: "Deployment", namespace: "app-shop", name: "\($app)-\(10000 + . | tostring | .[1:])", status: "Synced", health: {status: "Degraded", message: ("x" * 200)}}]}}]}'`), nil)
+
+			require.NoError(t, err, out)
+			assert.Equal(t, []int{1, 1, 0}, []int{posted.posts, posted.probes, len(posted.listPosts)}, "the report the platform took, the post of no list that found no route, and the posts of lists")
+			assert.Contains(t, out, "report: the platform answers a post of no list with HTTP 404, so the report carries each list inline as far as the platform's limit allows\n")
+			carried := map[string]int{}
+			for _, app := range applicationsOf(posted.body) {
+				resources, listed := app["resources"].([]any)
+				carried[app["name"].(string)] = map[bool]int{true: len(resources), false: -1}[listed]
+			}
+			assert.Equal(t, tc.want, carried, "the objects each Application carries, -1 for no list, in a body of %d bytes", len(posted.raw))
+		})
+	}
+}
+
 const twoHundredApplications = `jq -n '{items: [range(200) | "app-\(.)" as $app | {metadata: {name: $app, namespace: "argocd"}, status: {health: {status: "Healthy"}, sync: {status: "Synced"}, resources: [range(20) | {group: "apps", kind: "Deployment", namespace: $app, name: "web-\(.)", status: "Synced", health: {status: "Degraded", message: ("x" * 200)}}]}}]}'`
 
 func TestReport_SendsEveryListOf200ApplicationsWhoseListsTogetherPassThePlatformsLimitInBatchesOfAtMostOneMebibyte(t *testing.T) {

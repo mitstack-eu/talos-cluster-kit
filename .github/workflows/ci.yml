@@ -174,7 +174,9 @@ jobs:
         run: scripts/patched-image.sh build cluster-autoscaler cluster-autoscaler:ci
 
   # A cluster pulls each of these images by digest, so each is scanned as the kit's own images are, with block-kit's
-  # scan-image.sh of the release ci/go.mod requires.
+  # scan-image.sh of the release ci/go.mod requires. The kit cannot fix another project's image, so each is judged
+  # against the images the base commit installed in its place: a raised image stops on a finding none of them carried,
+  # an added one on every fixable finding, and an unchanged one never. With no base commit every image is judged as new.
   installed-images:
     name: installed images
     runs-on: ubuntu-latest
@@ -182,24 +184,51 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
 
+      # The base commit's own program lists what it installed, so the kit holds no typed copy of a past list.
+      - name: List the images the base commit installed
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          : > "$RUNNER_TEMP/base-images"
+          if [ -n "$BASE" ] && base=$(git merge-base "$BASE" HEAD) && git worktree add --detach "$RUNNER_TEMP/base" "$base" &&
+            (cd "$RUNNER_TEMP/base" && go run ./cmd/installed-images) > "$RUNNER_TEMP/base-images"; then
+            echo "each image is judged against the images $base installed in its place"
+          else
+            : > "$RUNNER_TEMP/base-images"
+            echo "::warning::the images the base commit ${BASE:-of this event} installed cannot be listed, so every image is judged as new"
+          fi
+
       # Every image is scanned even after one is refused, so one run reports them all, and each is removed after its
-      # scan so the runner's disk holds one at a time.
+      # scan so the runner's disk holds one image and its predecessors at a time.
       - name: Pull and scan each image from another project that a cluster the kit builds may pull
         run: |
           set -euo pipefail
           kit=$(cd ci && go mod download -json github.com/mitstack-eu/block-kit | jq -r .Dir)
-          images=$(go run ./cmd/installed-images)
+          images=$(go run ./cmd/installed-images -base "$RUNNER_TEMP/base-images")
           status=0
-          while IFS= read -r image; do
+          while read -r -a line; do
+            image=${line[0]}
             echo "::group::$image"
             if docker pull --platform linux/amd64 "$image"; then
-              bash "$kit"/scripts/scan-image.sh "$image" || status=1
-              docker image rm "$image" > /dev/null
+              pulled=("$image")
+              for base in "${line[@]:1}"; do
+                if [ "$base" = "$image" ]; then
+                  continue
+                elif docker pull --platform linux/amd64 "$base"; then
+                  pulled+=("$base")
+                else
+                  echo "::warning::the base image $base could not be pulled, so it carries no finding"
+                fi
+              done
+              bash "$kit"/scripts/scan-image.sh "${line[@]}" || status=1
+              docker image rm "${pulled[@]}" > /dev/null
             else
               echo "::error::$image could not be pulled, so it is not scanned"
               status=1

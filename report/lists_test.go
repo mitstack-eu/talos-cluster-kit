@@ -65,33 +65,30 @@ func TestReport_SendsEachListThePlatformWantsOnceUnderTheReportTokenAndNoListItH
 		"a list two Applications share goes once, and the list the platform holds stays home")
 }
 
-func TestReport_SendsNoListWhenThePlatformHoldsEveryListItsReportNames(t *testing.T) {
-	server, posted := fakePlatform(t, 0)
-	for _, digest := range []string{clusterRootList, repositoryCredentialsList, shopList} {
-		posted.lists[digest] = json.RawMessage(`[]`)
-	}
-
-	_, _, out, err := runScriptOn(t, server, posted, nil, nil)
-
-	require.NoError(t, err, out)
-	assert.Equal(t, 1, posted.posts)
-	assert.Empty(t, posted.listPosts)
-}
-
 func TestReport_ThatCannotSendItsListsStillSetsTheDayLongTTLAndExitsNonZeroNamingWhy(t *testing.T) {
 	for name, tc := range map[string]struct {
-		status  int
-		refusal string
-		says    string
+		status                        int
+		answer, refusal, reportAnswer string
+		says                          string
 	}{
 		"the platform answers 503": {status: http.StatusServiceUnavailable,
 			says: "report: the platform did not take the lists: HTTP 503"},
+		"the platform answers 400 naming why": {status: http.StatusBadRequest, answer: "no lists\n",
+			says: "report: the platform did not take the lists: HTTP 400: no lists"},
+		"the platform answers 202": {status: http.StatusAccepted,
+			says: "report: the platform did not take the lists: HTTP 202"},
+		"the platform answers 200 naming neither what it stored nor what it refused": {status: http.StatusOK, answer: `{}`,
+			says: "report: the platform's answer to the lists does not name what it stored and refused as JSON arrays"},
+		"the platform answers 200 leaving a list it was sent unnamed": {status: http.StatusOK, answer: `{"stored":[],"refused":[]}`,
+			says: "report: the platform's answer to the lists neither stores nor refuses the list " + clusterRootList},
 		"the platform refuses each list": {refusal: "the cluster's lists pass 64 MiB",
 			says: "report: the platform refused the list " + clusterRootList + ": the cluster's lists pass 64 MiB"},
+		"the platform answers the report 200 naming no lists it wants": {reportAnswer: `{}`,
+			says: "report: the platform's answer to the report does not name the lists it wants as JSON"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			server, posted := fakePlatform(t, 0)
-			posted.listsStatus, posted.refusal = tc.status, tc.refusal
+			posted.listsStatus, posted.listsAnswer, posted.refusal, posted.reportAnswer = tc.status, tc.answer, tc.refusal, tc.reportAnswer
 			failed := "[" + reportJob("mitstack-node", "mitstack-node-report-old-failed", "mitstack-node-report", failedRun, noTTL) + "]"
 
 			tools, _, out, err := runScriptOn(t, server, posted, map[string]string{"kubectl": kubectlAnswering(map[string]string{
@@ -100,7 +97,7 @@ func TestReport_ThatCannotSendItsListsStillSetsTheDayLongTTLAndExitsNonZeroNamin
 			require.Error(t, err, "a run whose lists the platform did not store passed:\n%s", out)
 			assert.Contains(t, out, tc.says)
 			assert.Equal(t, 1, posted.posts, "the report the platform took")
-			assert.NotEmpty(t, posted.listPosts)
+			assert.Equal(t, tc.reportAnswer == "", len(posted.listPosts) > 0, "a list goes only where the report's answer names it")
 			assert.Equal(t, []string{"kubectl " + selfCheck, ttlPatch + " mitstack-node-report-old-failed"}, ttlStepCalls(t, tools),
 				"the run still gives its finished Jobs the one-day TTL")
 		})

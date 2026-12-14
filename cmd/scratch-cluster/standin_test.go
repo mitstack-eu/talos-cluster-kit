@@ -102,7 +102,7 @@ func TestStandIn_TakesEachReportAndHandsTheNewestFiftyBackToTheRunAlone(t *testi
 
 	for i := range 51 {
 		rec := s.callWith(token, http.MethodPost, "/v1/cluster-reports", fmt.Sprintf(`{"n":%d}`, i), otherAddress)
-		require.Equal(t, http.StatusAccepted, rec.Code, "report %d", i)
+		require.Equal(t, http.StatusNoContent, rec.Code, "report %d", i)
 	}
 	refused := s.call(http.MethodGet, "/v1/subscriptions/sub_mit7286/node-reports", "", otherAddress)
 	read := s.call(http.MethodGet, "/v1/subscriptions/sub_mit7286/node-reports", "", runAddress)
@@ -140,7 +140,7 @@ func TestStandIn_TakesAReportOnlyUnderAReportTokenItMinted(t *testing.T) {
 
 	assert.Equal(t, http.StatusUnauthorized, forged.Code, "a token the stand-in never minted")
 	assert.Equal(t, http.StatusUnauthorized, unsigned.Code, "no token")
-	assert.Equal(t, http.StatusAccepted, taken.Code, "the token the enrolment answered")
+	assert.Equal(t, http.StatusNoContent, taken.Code, "the token the enrolment answered")
 	read := s.call(http.MethodGet, "/v1/subscriptions/sub_mit7286/node-reports", "", runAddress)
 	assert.Equal(t, 1, strings.Count(read.Body.String(), `"ready":true`), "only the report under the minted token is kept")
 }
@@ -156,7 +156,7 @@ func TestStandIn_HandsEachMintedReportTokenToItsKeeperAndTakesAKeptOneAfterARest
 	rec := restarted.callWith(minted, http.MethodPost, "/v1/cluster-reports", `{}`, otherAddress)
 
 	assert.Equal(t, []string{minted}, kept, "the keeper holds the minted report token")
-	assert.Equal(t, http.StatusAccepted, rec.Code, "a restarted stand-in takes the cluster's kept token")
+	assert.Equal(t, http.StatusNoContent, rec.Code, "a restarted stand-in takes the cluster's kept token")
 }
 
 func TestStandIn_AnswersOnlyTheFirstEnrolmentAsThePlatformDoes(t *testing.T) {
@@ -219,7 +219,7 @@ func TestStandIn_HandsEachReportToItsKeeperAndServesAKeptOneAfterARestart(t *tes
 	restarted.restore(kept)
 	read := restarted.call(http.MethodGet, "/v1/subscriptions/sub_mit7286/node-reports", "", runAddress)
 
-	assert.Equal(t, http.StatusAccepted, taken.Code)
+	assert.Equal(t, http.StatusNoContent, taken.Code)
 	require.Len(t, kept, 1, "the keeper holds the report the stand-in took")
 	assert.Equal(t, 1, strings.Count(read.Body.String(), `"ready":true`),
 		"a restarted stand-in hands the kit the report it took before, as the platform does after its own restart")

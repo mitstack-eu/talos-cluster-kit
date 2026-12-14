@@ -1,0 +1,12 @@
+[
+  {
+    "name": "app-shop",
+    "sourceRepos": [
+      "ssh://git@ssh.github.com:443/mitstack-eu/shop-gitops.git"
+    ]
+  },
+  {
+    "name": "default",
+    "sourceRepos": []
+  }
+]

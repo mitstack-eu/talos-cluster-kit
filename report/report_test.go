@@ -149,10 +149,10 @@ type postedReport struct {
 	// lists are the lists the platform took by digest, and listPosts each body that sent them with its bearer.
 	lists     map[string]json.RawMessage
 	listPosts []listsPost
-	// listsStatus, when set, is how the platform answers every list post, and refusal, when set, its reason for
-	// refusing every list it is sent.
-	listsStatus int
-	refusal     string
+	// listsStatus and listsAnswer, when set, are how the platform answers every list post, refusal, when set, its
+	// reason for refusing every list it is sent, and reportAnswer, when set, the body of a 200 to every report.
+	listsStatus                        int
+	listsAnswer, refusal, reportAnswer string
 }
 
 type listsPost struct {
@@ -204,6 +204,7 @@ func (p *postedReport) takeLists(w http.ResponseWriter, r *http.Request) {
 	p.listPosts = append(p.listPosts, listsPost{authorization: r.Header.Get("Authorization"), raw: data})
 	if p.listsStatus != 0 {
 		w.WriteHeader(p.listsStatus)
+		_, _ = io.WriteString(w, p.listsAnswer)
 		return
 	}
 	var sent struct {
@@ -259,6 +260,10 @@ func fakePlatform(t *testing.T, unanswered int) (*httptest.Server, *postedReport
 		}
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if posted.reportAnswer != "" {
+			_, _ = io.WriteString(w, posted.reportAnswer)
 			return
 		}
 		if wanted := posted.wanted(); len(wanted) > 0 {
@@ -779,8 +784,7 @@ func TestReport_NamesNoListForAnApplicationWhoseAppliedObjectsPassTheLimitOfOneL
 			assert.Len(t, posted.body["ingressAnswers"], 150, "every Traefik node's answers for 50 hosts, each message cut to 256 characters, count against the limit")
 			assert.Equal(t, readJSON(t, "testdata", "golden", "argocd-without-largest-applied.json"), posted.body["argocd"], "the list past the limit is left out whole, and each Application keeps its revision, so no observer reads a left-out object absent")
 			assert.Nil(t, namedDigests(t, posted.raw)["cluster-root"], "the report names no list the platform would refuse")
-			assert.Contains(t, out, "report: the applied objects of cluster-root take ")
-			assert.Contains(t, out, " bytes, past the 262144 the platform takes in one list, so the report names none\n")
+			assert.Regexp(t, `report: the applied objects of cluster-root take \d+ bytes, past the 262144 the platform takes in one list, so the report names none\n`, out)
 			assert.Len(t, posted.body["nodes"], 3, "the rest of the report stays whole")
 			assert.ElementsMatch(t, tc.kinds, posted.body["subscriptionResourceKinds"], "a kind whose objects would pass 1000 is left out whole")
 			assert.Len(t, posted.body["subscriptionResources"], tc.objects, "each kind listed is listed whole")
@@ -892,40 +896,16 @@ func TestReport_PostsEachMemberItReadsFromAHealthyCluster(t *testing.T) {
 			readJSON(t, "testdata", "golden", "system-volumes.json")},
 		"the key set the API server signs service account tokens with, under jwks": {"jwks",
 			"the report's jwks member is the API server's key set as read", readJSON(t, "testdata", "jwks.json")},
-		"CloudNativePG's clusters with their current primary, archiving and last backup, databases and roles": {"cloudNativePG", "", []any{
-			map[string]any{"namespace": "app-pg", "kind": "Cluster", "name": "shared", "subscription": "sub_pg0123456789",
-				"phase": "Cluster in healthy state", "instances": float64(2), "readyInstances": float64(2), "currentPrimary": "shared-1",
-				"continuousArchiving": map[string]any{"status": "True", "reason": "ContinuousArchivingSuccess", "message": "Continuous archiving is working"},
-				"lastBackup":          map[string]any{"status": "False", "reason": "LastBackupFailed", "message": "can't execute backup: exit status 4"},
-				"instanceStatus":      []any{}},
-			map[string]any{"namespace": "app-pg", "kind": "Database", "name": "shop", "subscription": "sub_shop01234567",
-				"applied": true, "message": nil},
-			map[string]any{"namespace": "app-pg", "kind": "DatabaseRole", "name": "shop", "subscription": nil,
-				"applied": false, "message": `role "shop" cannot be created: the cluster is not ready`}}},
+		"CloudNativePG's clusters with their current primary, archiving and last backup, databases and roles": {"cloudNativePG", "",
+			readJSON(t, "testdata", "golden", "cloudnative-pg.json")},
 		"each plugin CloudNativePG finds by a Service in its own namespace, in name order, and none a Service elsewhere names": {
 			"cloudNativePGPlugins", "", []any{"barman-cloud.cloudnative-pg.io", "other.example"}},
-		"each ObjectStore with every server's recovery window, and one the plugin has not written a status for": {"cloudNativePGObjectStores", "", []any{
-			map[string]any{"namespace": "app-pg", "kind": "ObjectStore", "name": "shared", "subscription": "sub_pg0123456789",
-				"recoveryWindows": map[string]any{"shared": map[string]any{"firstRecoverabilityPoint": "2026-11-12T02:00:11Z",
-					"lastSuccessfulBackupTime": "2026-11-12T02:00:11Z", "lastFailedBackupTime": nil}}},
-			map[string]any{"namespace": "app-pg", "kind": "ObjectStore", "name": "fresh", "subscription": nil, "recoveryWindows": map[string]any{}}}},
-		"each claim with its storage class, phase, requested size and bound capacity, and the default storage classes": {"storage", "", map[string]any{
-			"claims": []any{
-				map[string]any{"namespace": "app-shop", "name": "data-shop-db-1", "storageClass": "local-path", "phase": "Bound", "requestedSize": "10Gi", "capacity": "10Gi"},
-				map[string]any{"namespace": "app-shop", "name": "scratch", "storageClass": nil, "phase": "Pending", "requestedSize": "1Gi", "capacity": nil},
-			},
-			"defaultStorageClasses": []any{"local-path"},
-		}},
-		"every Service with its type, whether or not a block labelled it": {"services", "", []any{
-			map[string]any{"namespace": "default", "name": "kubernetes", "type": "ClusterIP"},
-			map[string]any{"namespace": "app-shop", "name": "shop-db-rw", "type": "ClusterIP"},
-			map[string]any{"namespace": "app-shop", "name": "edge", "type": "NodePort"},
-			map[string]any{"namespace": "argocd", "name": "argocd-server", "type": "ClusterIP"},
-			map[string]any{"namespace": "argocd", "name": "argocd-repo-server", "type": "ClusterIP"},
-			map[string]any{"namespace": "cnpg-system", "name": "cnpg-webhook-service", "type": "ClusterIP"},
-			map[string]any{"namespace": "cnpg-system", "name": "other-plugin", "type": "ClusterIP"},
-			map[string]any{"namespace": "cnpg-system", "name": "barman-cloud", "type": "ClusterIP"},
-			map[string]any{"namespace": "app-shop", "name": "plugin-lookalike", "type": "ClusterIP"}}},
+		"each ObjectStore with every server's recovery window, and one the plugin has not written a status for": {"cloudNativePGObjectStores", "",
+			readJSON(t, "testdata", "golden", "cloudnative-pg-object-stores.json")},
+		"each claim with its storage class, phase, requested size and bound capacity, and the default storage classes": {"storage", "",
+			readJSON(t, "testdata", "golden", "storage.json")},
+		"every Service with its type, whether or not a block labelled it": {"services", "",
+			readJSON(t, "testdata", "golden", "services.json")},
 		"the node-report contract and each of the verdict's nine checks": {"checks", "", everyCheck},
 		"Argo CD's Services": {"argocd.services", "", []any{
 			map[string]any{"name": "argocd-server", "type": "ClusterIP"},
@@ -936,58 +916,16 @@ func TestReport_PostsEachMemberItReadsFromAHealthyCluster(t *testing.T) {
 		"Argo CD's pods with their images": {"kubernetes", "", map[string]any{"argocdPods": []any{map[string]any{
 			"name": "argocd-server-5d9c7b8f4-x2x7q", "containers": []any{map[string]any{
 				"image": "quay.io/argoproj/argocd:v3.5.5@sha256:13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0aa4a9a6ff5e4f3c"}}}}}},
-		"each default-deny policy with its selector, types and rule counts": {"defaultDenyPolicies", "", []any{
-			map[string]any{"namespace": "app-shop", "name": "mitstack-default-deny", "podSelector": map[string]any{},
-				"policyTypes": []any{"Ingress", "Egress"}, "ingressRules": float64(0), "egressRules": float64(0), "managedBy": "kyverno"},
-			map[string]any{"namespace": "app-pg", "name": "mitstack-default-deny", "podSelector": map[string]any{"matchLabels": map[string]any{"app": "pg"}},
-				"policyTypes": []any{"Ingress"}, "ingressRules": float64(1), "egressRules": float64(0), "managedBy": nil}}},
-		"when the service probe's secret was last refreshed, its certificate last issued and each sealed file last opened": {"serviceProbe", "", map[string]any{
-			"externalSecrets": []any{map[string]any{"name": "certificate-copy", "refreshedAt": "2026-10-23T15:41:07Z", "ready": true}},
-			"certificates": []any{map[string]any{"name": "test-certificate", "issuedAt": "2026-10-23T15:32:10Z",
-				"renewalAt": "2026-10-23T15:47:10Z", "revision": float64(9), "ready": true}},
-			"sealedSecrets": []any{
-				map[string]any{"name": "drill-2", "createdAt": "2026-10-23T15:40:00Z", "generation": float64(1), "observedGeneration": float64(1),
-					"synced": true, "syncedAt": "2026-10-23T15:40:02Z"},
-				map[string]any{"name": "drill-3", "createdAt": "2026-10-23T15:44:58Z", "generation": float64(1), "observedGeneration": nil,
-					"synced": false, "syncedAt": nil},
-				map[string]any{"name": "drill-4", "createdAt": "2026-10-23T15:41:00Z", "generation": float64(1), "observedGeneration": float64(1),
-					"synced": false, "syncedAt": nil}}}},
-		"each sealed repository credential's name, secret type, project and URL, from its template alone": {"repositorySecrets", "", []any{
-			map[string]any{"name": "cluster-repository", "secretType": "repository", "project": "",
-				"url": "ssh://git@ssh.github.com:443/mitstack-eu/poc-talos4-cluster.git"},
-			map[string]any{"name": "app-repository-shop", "secretType": "repository", "project": "app-shop",
-				"url": "ssh://git@ssh.github.com:443/mitstack-eu/shop-gitops.git"},
-			map[string]any{"name": "write-back", "secretType": "repo-creds", "project": "", "url": ""}}},
-		"each AppProject with its source repositories": {"appProjects", "", []any{
-			map[string]any{"name": "app-shop", "sourceRepos": []any{"ssh://git@ssh.github.com:443/mitstack-eu/shop-gitops.git"}},
-			map[string]any{"name": "default", "sourceRepos": []any{}}}},
-		"each admission fixture named for a rule, dry-run in rule order with its answer": {"admission", "", []any{
-			map[string]any{"rule": "mitstack-require-app-label", "exitStatus": float64(1),
-				"fixture": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: refused-require-app-label\n",
-				"message": "Error from server: admission webhook \"vpol.validate.kyverno.svc-fail\" denied the request: " +
-					"mitstack-require-app-label: every pod must carry a non-empty mitstack.dev/app label\n"},
-			map[string]any{"rule": "mitstack-require-image-digest", "exitStatus": float64(0),
-				"fixture": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: refused-require-image-digest\n",
-				"message": "deployment.apps/refused-require-image-digest created (server dry run)\n"},
-			map[string]any{"rule": "pod-security-restricted", "exitStatus": float64(1),
-				"fixture": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: pod-security-restricted\n",
-				"message": "Error from server (Forbidden): pods \"pod-security-restricted\" is forbidden: " +
-					"violates PodSecurity \"restricted:latest\": privileged\n"}}},
-		"the scan CronJob's last runs and each kept summary": {"securityScans", "", map[string]any{
-			"runner": map[string]any{"exitStatus": float64(0),
-				"output": "the CronJob kube-system/mitstack-security-scan last started a scan at 2026-11-07T03:17:00Z, and one last succeeded at 2026-11-07T03:19:06Z", "job": nil, "events": []any{}},
-			"lastRun": map[string]any{"finishedAt": "2026-11-07T03:19:05Z", "exitStatus": float64(0), "output": "kube-bench: ran; kubescape: ran"},
-			"kubeBench": map[string]any{"tool": "kube-bench", "version": "v0.16.0", "startedAt": "2026-11-07T03:17:02Z", "profile": "cis-1.10",
-				"totals": map[string]any{"pass": float64(69), "fail": float64(1), "warn": float64(46), "info": float64(14)},
-				"failed": []any{map[string]any{"id": "1.2.30", "scored": true,
-					"text": "Ensure that the --service-account-extend-token-expiration parameter is set to false (Automated)"}},
-				"finishedAt": "2026-11-07T03:17:41Z"},
-			"kubescape": map[string]any{"tool": "kubescape", "version": "v4.0.15", "startedAt": "2026-11-07T03:17:41Z", "framework": "NSA",
-				"controlsVersion": "v2.0.38", "failedControlsBySeverity": map[string]any{"criticalSeverity": float64(0), "highSeverity": float64(0),
-					"mediumSeverity": float64(1), "lowSeverity": float64(0)},
-				"failed": []any{map[string]any{"id": "C-0013", "name": "Non-root containers", "severity": "Medium", "failedResources": float64(3),
-					"resources": []any{}}},
-				"finishedAt": "2026-11-07T03:19:05Z"}}},
+		"each default-deny policy with its selector, types and rule counts": {"defaultDenyPolicies", "",
+			readJSON(t, "testdata", "golden", "default-deny-policies.json")},
+		"when the service probe's secret was last refreshed, its certificate last issued and each sealed file last opened": {"serviceProbe", "",
+			readJSON(t, "testdata", "golden", "service-probe.json")},
+		"each sealed repository credential's name, secret type, project and URL, from its template alone": {"repositorySecrets", "",
+			readJSON(t, "testdata", "golden", "repository-secrets.json")},
+		"each AppProject with its source repositories": {"appProjects", "", readJSON(t, "testdata", "golden", "app-projects.json")},
+		"each admission fixture named for a rule, dry-run in rule order with its answer": {"admission", "",
+			readJSON(t, "testdata", "golden", "admission.json")},
+		"the scan CronJob's last runs and each kept summary": {"securityScans", "", readJSON(t, "testdata", "golden", "security-scans.json")},
 		"a call from inside the mesh answered, a plain call from outside refused while ztunnel presents the target's certificate, and a call to a port no policy admits dropped": {
 			"mesh", "", map[string]any{"callFromInside": map[string]any{"passed": true},
 				"plainCallFromOutside": map[string]any{"passed": true, "probedAt": "2026-10-23T15:42:31Z", "curlExitStatus": float64(56),
@@ -1638,7 +1576,6 @@ func TestManifests_GivesTheReportTheListsURLAndRefusesOneThatIsNotHTTPS(t *testi
 	_, err := report.Manifests(in)
 
 	assert.Equal(t, listsURL, env["LISTS_URL"])
-	assert.NotContains(t, env, "ARGOCD_COMPONENT_PREFIX", "the report leaves out no list to fit, so it ranks no Application")
 	require.ErrorContains(t, err, "lists URL \"http://api.mitstack.dev/v1/cluster-report-lists\" is not an https URL")
 }
 

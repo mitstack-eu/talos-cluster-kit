@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -60,7 +61,7 @@ func TestStandIn_WantsEachListAReportNamesThatItLacksAndJoinsEachListItTakesUnde
 	assert.Equal(t, http.StatusUnauthorized, forged.Code, "a token the stand-in never minted")
 	require.Equal(t, http.StatusOK, taken.Code, taken.Body.String())
 	assert.JSONEq(t, `{"stored":["`+webDigest+`"],"refused":[]}`, taken.Body.String())
-	assert.Equal(t, http.StatusAccepted, second.Code, "a report naming only lists the stand-in holds wants none")
+	assert.Equal(t, http.StatusNoContent, second.Code, "a report naming only lists the stand-in holds wants none")
 	var list any
 	require.NoError(t, json.Unmarshal([]byte(webList), &list))
 	assert.Equal(t, []any{list, list, list, list}, joinedResources(t, s), "each Application of both reports carries the list it names")
@@ -72,7 +73,25 @@ func TestStandIn_RefusesAListNoKeptReportNames(t *testing.T) {
 	rec := s.callWith(s.enrolled(t), http.MethodPost, "/v1/cluster-report-lists", `{"lists":[`+webList+`]}`, otherAddress)
 
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.JSONEq(t, `{"stored":[],"refused":[{"digest":"`+webDigest+`","reason":"no kept report names this list"}]}`, rec.Body.String())
+	assert.JSONEq(t, `{"stored":[],"refused":[{"digest":"`+webDigest+`","reason":"named by no report this cluster keeps"}]}`, rec.Body.String())
+}
+
+func TestStandIn_RefusesANamedListAsThePlatformDoesAndAnswersAListSentTwiceInOnePostOnce(t *testing.T) {
+	large := `["` + strings.Repeat("x", 256<<10) + `"]`
+	digestOf := func(list string) string { return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(list))) }
+	s := newLoggedStandIn()
+	minted := s.enrolled(t)
+	s.callWith(minted, http.MethodPost, "/v1/cluster-reports", `{"argocd":{"applications":[{"name":"web","resourcesDigest":"`+webDigest+
+		`"},{"name":"large","resourcesDigest":"`+digestOf(large)+`"},{"name":"object","resourcesDigest":"`+digestOf(`{}`)+`"}]}}`, otherAddress)
+
+	rec := s.callWith(minted, http.MethodPost, "/v1/cluster-report-lists", `{"lists":[`+webList+`,`+large+`,{},`+webList+`]}`, otherAddress)
+
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.JSONEq(t, `{"stored":["`+webDigest+`"],"refused":[{"digest":"`+digestOf(large)+`","reason":"list over 256 KiB"},`+
+		`{"digest":"`+digestOf(`{}`)+`","reason":"list not a JSON array"}]}`, rec.Body.String())
+	var list any
+	require.NoError(t, json.Unmarshal([]byte(webList), &list))
+	assert.Equal(t, []any{list, nil, nil}, joinedResources(t, s), "a refused list joins no Application")
 }
 
 func TestStandIn_HandsItsKeeperTheReportsWithTheirListsSoARestartedOneWantsNoListItTook(t *testing.T) {
@@ -88,5 +107,5 @@ func TestStandIn_HandsItsKeeperTheReportsWithTheirListsSoARestartedOneWantsNoLis
 	restarted.restore(kept)
 	rec := restarted.callWith(minted, http.MethodPost, "/v1/cluster-reports", namingWeb, otherAddress)
 
-	assert.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	assert.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
 }

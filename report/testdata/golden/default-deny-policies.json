@@ -1,0 +1,29 @@
+[
+  {
+    "egressRules": 0,
+    "ingressRules": 0,
+    "managedBy": "kyverno",
+    "name": "mitstack-default-deny",
+    "namespace": "app-shop",
+    "podSelector": {},
+    "policyTypes": [
+      "Ingress",
+      "Egress"
+    ]
+  },
+  {
+    "egressRules": 0,
+    "ingressRules": 1,
+    "managedBy": null,
+    "name": "mitstack-default-deny",
+    "namespace": "app-pg",
+    "podSelector": {
+      "matchLabels": {
+        "app": "pg"
+      }
+    },
+    "policyTypes": [
+      "Ingress"
+    ]
+  }
+]

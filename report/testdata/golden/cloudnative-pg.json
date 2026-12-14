@@ -1,0 +1,39 @@
+[
+  {
+    "continuousArchiving": {
+      "message": "Continuous archiving is working",
+      "reason": "ContinuousArchivingSuccess",
+      "status": "True"
+    },
+    "currentPrimary": "shared-1",
+    "instanceStatus": [],
+    "instances": 2,
+    "kind": "Cluster",
+    "lastBackup": {
+      "message": "can't execute backup: exit status 4",
+      "reason": "LastBackupFailed",
+      "status": "False"
+    },
+    "name": "shared",
+    "namespace": "app-pg",
+    "phase": "Cluster in healthy state",
+    "readyInstances": 2,
+    "subscription": "sub_pg0123456789"
+  },
+  {
+    "applied": true,
+    "kind": "Database",
+    "message": null,
+    "name": "shop",
+    "namespace": "app-pg",
+    "subscription": "sub_shop01234567"
+  },
+  {
+    "applied": false,
+    "kind": "DatabaseRole",
+    "message": "role \"shop\" cannot be created: the cluster is not ready",
+    "name": "shop",
+    "namespace": "app-pg",
+    "subscription": null
+  }
+]

@@ -1,0 +1,47 @@
+[
+  {
+    "name": "kubernetes",
+    "namespace": "default",
+    "type": "ClusterIP"
+  },
+  {
+    "name": "shop-db-rw",
+    "namespace": "app-shop",
+    "type": "ClusterIP"
+  },
+  {
+    "name": "edge",
+    "namespace": "app-shop",
+    "type": "NodePort"
+  },
+  {
+    "name": "argocd-server",
+    "namespace": "argocd",
+    "type": "ClusterIP"
+  },
+  {
+    "name": "argocd-repo-server",
+    "namespace": "argocd",
+    "type": "ClusterIP"
+  },
+  {
+    "name": "cnpg-webhook-service",
+    "namespace": "cnpg-system",
+    "type": "ClusterIP"
+  },
+  {
+    "name": "other-plugin",
+    "namespace": "cnpg-system",
+    "type": "ClusterIP"
+  },
+  {
+    "name": "barman-cloud",
+    "namespace": "cnpg-system",
+    "type": "ClusterIP"
+  },
+  {
+    "name": "plugin-lookalike",
+    "namespace": "app-shop",
+    "type": "ClusterIP"
+  }
+]

@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/netip"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -370,5 +371,62 @@ func TestSubscribe_AServerWhoseRescueSystemBootedByLegacyBIOSIsRefusedBeforeAnyI
 	assert.Contains(t, logged.String(), "booted its rescue system by legacy BIOS", "the operator's log")
 	assert.Zero(t, e.Installed(), "the writes of a server the image cannot boot")
 	assert.Empty(t, e.ImageServerRuns(), "image server Job runs for a server the image cannot boot")
+	assertNothingLeft(t, e, hel1Server)
+}
+
+// assertLeftRecorded checks the network records helper as left by a clean-up whose own reset already landed.
+func assertLeftRecorded(t *testing.T, e *robotclustertest.Env, helper int64) {
+	t.Helper()
+	labels := e.Network().Labels
+	assert.Equal(t, strconv.FormatInt(helper, 10), labels[robotcluster.KeyWorkerHelper], "the helper the clean-up left")
+	assert.Equal(t, "false", labels[robotcluster.KeyWorkerBooted], "whether the step still owes its reset")
+	assert.Equal(t, "disk", e.Robot.State(hel1Server).Booted, "the system the server runs once the clean-up reset it")
+}
+
+func TestSubscribe_ATakenReadWhoseOutcomeGoesUnrecordedAfterItsCleanUpFailedRecordsTheResetTheCleanUpMade(t *testing.T) {
+	t.Parallel()
+	e := onHel1Server(t)
+	untilHelper(t, e, robotcluster.WorkerReading)
+	helper := e.Helpers()[0].ID
+	e.PlayHelpers()
+	e.Cloud.FailDeleteOf = map[controlplane.Role]error{robotcluster.RoleHelper: errors.New("Hetzner refused the delete")}
+	require.Len(t, e.VSwitches(), 1, "the subscription's vSwitches")
+	e.Robot.AddVSwitch(robotcluster.RobotName(e.Sub), 4001, false)
+
+	taken := e.Post("subscribe")
+
+	require.ErrorContains(t, taken.Err(), "vSwitches are named", "the call that took the read")
+	assertLeftRecorded(t, e, helper)
+}
+
+func TestSubscribe_ABeginWhoseRecordAndCleanUpBothFailRecordsWhatTheCleanUpLeftAndTheNextCallClearsIt(t *testing.T) {
+	t.Parallel()
+	e := onHel1Server(t)
+	e.Cloud.FailLabelsHolding = map[string]error{robotcluster.KeyWorkerHelper: errors.New("the network update was refused by the test")}
+	e.Cloud.FailDeleteOf = map[controlplane.Role]error{robotcluster.RoleHelper: errors.New("Hetzner refused the delete")}
+
+	_, last := e.DrivenUntil("subscribe", func() bool { return len(e.Cloud.FailLabelsHolding) == 0 })
+
+	require.ErrorContains(t, last.Err(), "refused by the test", "the subscribe whose record failed")
+	require.Len(t, e.Helpers(), 1, "the helper whose delete failed")
+	assertLeftRecorded(t, e, e.Helpers()[0].ID)
+	_, settled := e.Driven("subscribe")
+	require.False(t, settled.Pending, "the cluster did not settle once the helper could be deleted: %s", settled.Detail)
+	assertNothingLeft(t, e, hel1Server)
+}
+
+func TestSubscribe_AReadOutlivesARestartOfTheOperatorOnTheOneHelperItBeganAndItsRescueKeyOpensNothingAfter(t *testing.T) {
+	t.Parallel()
+	e := onHel1Server(t)
+	untilHelper(t, e, robotcluster.WorkerReading)
+	reading := e.Helpers()[0].ID
+	e.Restart()
+
+	_, settled := e.Driven("subscribe")
+
+	require.NoError(t, settled.Err(), "the settle check after the restart")
+	require.False(t, settled.Pending, "the cluster did not settle after the restart: %s", settled.Detail)
+	assert.Equal(t, 1, e.Reads(), "the reads, the one begun before the restart alone")
+	assert.NotContains(t, e.Cloud.Servers, reading, "the read's helper")
 	assertNothingLeft(t, e, hel1Server)
 }

@@ -180,6 +180,17 @@ func TestScript_TheReadFailsWhenItFindsNoPublicCardRatherThanNameAnEmptyOne(t *t
 	assert.Contains(t, out, "no default route", "the read says why it found no card")
 }
 
+func TestScript_TheReadFailsWhenThePublicCardNamesNoAddressRatherThanNameAnEmptyOne(t *testing.T) {
+	r := newRescue(t, nil)
+	testutil.WriteFile(t, filepath.Join(r.sys, "class", "net", "eth0", "address"), "")
+
+	out, status := r.run(t, ReadArgs()...)
+
+	assert.NotEqual(t, 0, status, out)
+	assert.NotContains(t, out, "mac \n", "the read names no empty card")
+	assert.Contains(t, out, "names no address", "the read says why it named no card")
+}
+
 func TestScript_TheWriteStreamsTheImageOverTheVSwitchOntoTheDiskWithTheFirstSerial(t *testing.T) {
 	r := newRescue(t, nil)
 	s := &imageServer{}

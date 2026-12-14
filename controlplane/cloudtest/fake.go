@@ -49,6 +49,8 @@ type Fake struct {
 	FailNext error
 	// FailDelete, when set, fails the next server delete with it.
 	FailDelete error
+	// FailDeleteOf, when set, fails the next delete of a server of that role with it.
+	FailDeleteOf map[controlplane.Role]error
 	// FailLabelsHolding fails the next network label write holding one of its keys with that key's error, once.
 	FailLabelsHolding map[string]error
 	// FailRunningAction and FailGetServer, when set, fail the next read of a server's running action, or of one server,
@@ -683,6 +685,12 @@ func (f *Fake) DeleteServer(_ context.Context, id int64) error {
 	if err := f.FailDelete; err != nil {
 		f.FailDelete = nil
 		return err
+	}
+	if s := f.Servers[id]; s != nil {
+		if err := f.FailDeleteOf[role(s.Labels)]; err != nil {
+			delete(f.FailDeleteOf, role(s.Labels))
+			return err
+		}
 	}
 	f.write(true)
 	delete(f.Servers, id)

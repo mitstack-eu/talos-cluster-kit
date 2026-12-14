@@ -211,6 +211,7 @@ jobs:
           set -euo pipefail
           kit=$(cd ci && go mod download -json github.com/mitstack-eu/block-kit | jq -r .Dir)
           images=$(go run ./cmd/installed-images -base "$RUNNER_TEMP/base-images")
+          [ -n "$images" ] || { echo "::error::the kit lists no installed image, so nothing would be scanned"; exit 1; }
           status=0
           while read -r -a line; do
             image=${line[0]}
@@ -226,7 +227,7 @@ jobs:
                   echo "::warning::the base image $base could not be pulled, so it carries no finding"
                 fi
               done
-              bash "$kit"/scripts/scan-image.sh "${line[@]}" || status=1
+              bash "$kit"/scripts/scan-image.sh "${line[@]}" < /dev/null || status=1
               docker image rm "${pulled[@]}" > /dev/null
             else
               echo "::error::$image could not be pulled, so it is not scanned"

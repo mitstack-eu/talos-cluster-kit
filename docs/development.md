@@ -373,10 +373,10 @@ The script tests run the script a rendered manifest carries, so they test what
 a node would run. The report's, the labeller's, the cluster tokens' and the
 handover's tests
 check that each Job's or CronJob's command names the script's path in the tools
-image, then run the repository's file. `scripts/image-check.sh`, which the image gate
-of block-kit's Go template, the shared CI workflow [the `go` job](#what-ci-runs)
-calls, runs on the tools image it built, checks that the image
-holds those same bytes. `testutil.NewTools` writes fake `talosctl`, `kubectl`,
+image, then run the repository's file. [The `go` job](#what-ci-runs) calls
+block-kit's Go template, the shared CI workflow that builds the tools image. The
+template's image gate then runs `scripts/image-check.sh` on that image, which
+checks that the image holds those same bytes. `testutil.NewTools` writes fake `talosctl`, `kubectl`,
 `curl`, `skopeo`, `docker` and `systemctl` commands that log each call, and
 each test reads that log to check the order of the calls.
 
@@ -390,8 +390,9 @@ digest the registry serves for the tag:
 go test -tags mirror -count=1 -run '^TestPrepareScript_Mirrors' ./gateway/
 ```
 
-A second check needs Docker and a built tools image, so `scripts/image-check.sh`
-runs it in the template's image gate once the template has built one. It starts etcd and the kube-apiserver from
+A second check needs Docker and a built tools image. The template builds that
+image first, and `scripts/image-check.sh` then runs the check in the template's
+image gate. The check starts etcd and the kube-apiserver from
 the images `components/image.go` pins for Talos, with RBAC on, and applies
 every object `report.Manifests` renders in a built-in API group. It then runs
 the outside probe's and the security scan's containers in that image as their

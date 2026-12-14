@@ -399,6 +399,21 @@ func TestSubscribe_ATakenReadWhoseOutcomeGoesUnrecordedAfterItsCleanUpFailedReco
 	assertLeftRecorded(t, e, helper)
 }
 
+func TestSubscribe_ATakenReadWhoseOutcomeWriteFailsAfterItsCleanUpFailedStillRecordsTheResetTheCleanUpMade(t *testing.T) {
+	t.Parallel()
+	e := onHel1Server(t)
+	untilHelper(t, e, robotcluster.WorkerReading)
+	helper := e.Helpers()[0].ID
+	e.PlayHelpers()
+	e.Cloud.FailDeleteOf = map[controlplane.Role]error{robotcluster.RoleHelper: errors.New("Hetzner refused the delete")}
+	e.Cloud.FailLabelsHolding = map[string]error{robotcluster.KeyWorkerMAC: errors.New("the network update was refused by the test")}
+
+	taken := e.Post("subscribe")
+
+	require.ErrorContains(t, taken.Err(), "refused by the test", "the call that took the read")
+	assertLeftRecorded(t, e, helper)
+}
+
 func TestSubscribe_ABeginWhoseRecordAndCleanUpBothFailRecordsWhatTheCleanUpLeftAndTheNextCallClearsIt(t *testing.T) {
 	t.Parallel()
 	e := onHel1Server(t)

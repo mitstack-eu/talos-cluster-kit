@@ -491,6 +491,24 @@ func TestSubscribe_AFailedWriteDeletesItsImageServerBeforeItsRefusalWaitingOnOne
 	assertNothingLeft(t, e, hel1Server)
 }
 
+func TestSubscribe_AFailedWriteWhoseServerIsThenCancelledStillDeletesItsImageServerBeforeItsRefusal(t *testing.T) {
+	t.Parallel()
+	e := onHel1Server(t, instantBuild)
+	untilWrite(t, e)
+	e.InstallFails = errors.New("the rescue system never answered")
+	e.PlayHelpers()
+	require.NoError(t, e.Ensure(), "the subscribe that takes the failed write's answer")
+	require.NotEmpty(t, e.ByRole(robotcluster.RoleImageServer), "the failed write's image server before its server is cancelled")
+	e.Robot.EditServer(hel1Server, func(s *robottest.Server, _ *robottest.State) { s.Cancelled = true })
+
+	deleting := e.Ensure()
+	refused := e.Ensure()
+
+	require.NoError(t, deleting, "the subscribe after the cancel deletes the failed write's image server")
+	assert.Empty(t, e.ByRole(robotcluster.RoleImageServer), "the image server a failed write leaves once its server is cancelled")
+	refusedAs(t, refused, "worker-install-failed")
+}
+
 func TestSubscribe_AStartThatDeletesAHelperALostCallLeftWaitsOnThatDeleteAloneAndStartsInTheNextCall(t *testing.T) {
 	t.Parallel()
 	e := onHel1Server(t)

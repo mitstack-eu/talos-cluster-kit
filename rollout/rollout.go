@@ -508,7 +508,7 @@ func (c carried) readApplication(apps []reportedApplication) (applied, problems 
 		case l.Sync != synced:
 			problems = append(problems, fmt.Sprintf("%s lists %s %s", c.app, l.object, l.Sync))
 		default:
-			applied = append(applied, l.object.String())
+			applied = append(applied, l.String())
 		}
 	}
 	for _, o := range c.objects {

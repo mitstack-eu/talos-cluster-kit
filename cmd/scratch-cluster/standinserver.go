@@ -16,7 +16,6 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -81,7 +80,8 @@ func startStandIn(ctx context.Context, in inputs) (string, error) {
 		return "", err
 	}
 	binary := filepath.Join(dir, "stand-in")
-	build := exec.CommandContext(ctx, filepath.Join(runtime.GOROOT(), "bin", "go"), "build", "-o", binary, ".")
+	// go run puts its own toolchain's bin first on PATH, so "go" is the go that runs this command.
+	build := exec.CommandContext(ctx, "go", "build", "-o", binary, ".")
 	build.Env = append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0")
 	if out, err := build.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("building the stand-in: %w: %s", err, bytes.TrimSpace(out))

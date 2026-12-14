@@ -8641,19 +8641,20 @@ with `(refs MIT-123)` only names the issue, and the job records nothing for it.
 A release also publishes the tools image, which the kit's Jobs and CronJobs
 run in. The image carries the report's, its outside probe's, the labeller's,
 the retirer's, the cluster tokens' and the handover's scripts as the release's commit holds
-them, so a cluster runs the scripts of the release it was built from. The `release` job
-pushes it to the public package
-`ghcr.io/mitstack-eu/talos-cluster-kit-tools`, signs its digest keyless as
-this repository's CI on `main`, and refuses to tag unless a client with no
-login can pull it. An image's digest is known only once it is built, so it
-cannot sit in the commit the image is built from. The job therefore tags a
-commit on top of the merged one, changing only the line of `tools/tools.go`
-that sets `tools.Image` to the pushed reference. On `main`, `tools.Image`
+them, so a cluster runs the scripts of the release it was built from. On each
+push to `main`, block-kit's Go template, which the `go` job calls, pushes it to
+the public package `ghcr.io/mitstack-eu/talos-cluster-kit-tools` tagged with
+the commit, and signs its digest keyless as the template's workflow at its
+block-kit tag. The `release` job verifies that signature and refuses to tag
+unless a client with no login can pull the image. An image's digest is known
+only once it is built, so it cannot sit in the commit the image is built from.
+The job therefore tags a commit on top of the merged one, changing only the
+line of `tools/tools.go` that sets `tools.Image` to the pushed reference. On `main`, `tools.Image`
 names no published image, with the tag `unreleased` and a digest of zeros. A
 block reads it from the tag its `go.mod` requires, so a `go.mod` bump alone
 moves its tools image.
 
-The same job publishes the runner image, the image each runner job's steps run
+The template publishes the runner image, the image each runner job's steps run
 in, to `ghcr.io/mitstack-eu/talos-cluster-kit-runner` in the same way. The
 commit it tags also sets `components.RunnerImage` in `components/runners.go`
 to that image's pushed reference, as

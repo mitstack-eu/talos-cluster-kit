@@ -431,9 +431,9 @@ remove_runner() {
   local id status
   id=$(jq -r .id <<< "$1")
   status=$(github_call DELETE "/orgs/$RUNNERS_ORGANIZATION/actions/runners/$id" "$work/removal.answer")
-  jq -c -n --argjson runner "$1" --argjson status "$((10#$status))" \
+  jq -c -n --argjson runner "$1" --arg code "$status" \
     --arg message "$(jq -r '.message // empty | tostring | .[0:256]' "$work/removal.answer" 2> /dev/null || true)" \
-    '$runner + {status: $status, message: (if $status == 0 then "GitHub gave no answer" else $message end)}'
+    '($code | tonumber) as $status | $runner + {status: $status, message: (if $status == 0 then "GitHub gave no answer" else $message end)}'
 }
 
 # read_instance_status asks each CloudNativePG instance pod's instance manager for its status, and leaves its status file
@@ -762,8 +762,9 @@ argocd_route() {
   status=$(curl -q -s -k --proto '=https' --connect-timeout 1 --max-time 5 --max-filesize 65536 -o "$out.body" \
     -w '%{http_code}' "$ARGOCD_URL$path") || ended=$?
   [ -f "$out.body" ] || : > "$out.body"
-  jq -c -n --arg path "$path" --argjson status "$((10#${status:-0}))" --argjson ended "$ended" \
+  jq -c -n --arg path "$path" --arg code "${status:-0}" --argjson ended "$ended" \
     --argjson bytes "$(wc -c < "$out.body")" --rawfile body "$out.body" '
+    ($code | tonumber) as $status |
     def kept_boolean($name):
       if $status != 200 then null
       else try ($body | fromjson | .[$name] | if type == "boolean" then . else null end) catch null end;

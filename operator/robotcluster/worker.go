@@ -469,16 +469,16 @@ func (c convergence) workerStep(ctx context.Context, network controlplane.Networ
 	if p, ok := pendingStep(network.Labels); ok && taking(network.Labels) {
 		return c.takeStep(network, p), true, nil
 	}
-	switch {
-	case progress == WorkerFailed:
+	switch progress {
+	case WorkerFailed:
 		// A failed install is refused only once its image server is gone, which no step after the refusal would delete.
 		step, ok := c.deleteImageServerStep()
 		return step, ok, nil
-	case progress == "" || progress == WorkerReading:
+	case "", WorkerReading:
 		return c.beginStep(network, "read the hardware of", WorkerReading, robotworker.ReadArgs()), true, nil
-	case progress == WorkerRunning:
+	case WorkerRunning:
 		return c.recordLost(network, strconv.FormatInt(server, 10)), true, nil
-	case progress == WorkerLost:
+	case WorkerLost:
 		joined, reported, err := c.workerJoined(ctx, network)
 		switch {
 		case err != nil || !reported:

@@ -242,7 +242,7 @@ func smallServerType(ctx context.Context, hc *hcloud.Client) (string, error) {
 	if name := controlplane.FirstFitting(offered, controlplane.GatewayServerTypes, 0); name != "" {
 		return name, nil
 	}
-	return "", fmt.Errorf("Hetzner sells none of %s in %s now; retry once it sells one there again",
+	return "", fmt.Errorf("none of %s is on sale at Hetzner in %s now; retry once it sells one there again",
 		strings.Join(controlplane.GatewayServerTypes, ", "), poolLocation)
 }
 
@@ -428,7 +428,7 @@ func checkApplications(ctx context.Context, a *access) error {
 // judgeApplications refuses an empty list, since a cluster with no Application proves nothing about its components.
 func judgeApplications(apps applicationList) ([]string, error) {
 	if len(apps.Items) == 0 {
-		return nil, errors.New("Argo CD reads no Application, so nothing on the cluster was judged")
+		return nil, errors.New("no Application is in Argo CD, so nothing on the cluster was judged")
 	}
 	lines := []string{"the components this run switches on ship no check of their own, " +
 		"so Argo CD's reading of each Application judges them"}
@@ -440,7 +440,7 @@ func judgeApplications(apps applicationList) ([]string, error) {
 		}
 	}
 	if len(off) > 0 {
-		return lines, fmt.Errorf("Argo CD reads these Applications other than Synced and Healthy: %s", strings.Join(off, ", "))
+		return lines, fmt.Errorf("these Applications read other than Synced and Healthy in Argo CD: %s", strings.Join(off, ", "))
 	}
 	return lines, nil
 }

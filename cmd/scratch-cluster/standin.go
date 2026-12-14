@@ -523,7 +523,7 @@ func (o certificateOrder) answerChallenge(ctx context.Context, url string, addre
 		o.logf("Let's Encrypt validated %s", address)
 		return nil
 	}
-	return errors.New("Let's Encrypt offered no HTTP challenge for the address")
+	return errors.New("the address got no HTTP challenge from Let's Encrypt")
 }
 
 func keptKey(file string) (*ecdsa.PrivateKey, error) {

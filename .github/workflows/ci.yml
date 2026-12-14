@@ -1,35 +1,18 @@
-# Every event runs the Go suites, the rendered dind container's daemon under
-# Docker, a copy through the gateway's own skopeo
-# into its own registry, the check that each vendored component matches a
-# fresh render of its pinned chart, the Kyverno policy tests, shellcheck over
-# every script, a build of the tools image, whose outside probe and security
-# scan then write their ConfigMaps through a real API server, and out of which
-# a gateway's preparation copies its tools and served manifests, and a build of
-# the runner image, which then runs the check of each tool on its list and of
-# the AWS CLI release it pins, and builds of the kit's Kyverno background
-# controller and cluster autoscaler images, which block-kit's scan-image.sh
-# then scans.
-# Once all of them pass on a push to main, the release job releases the
-# version .github/version names, unless that tag exists already, tags the
-# operator module under operator/ at the same commit as operator/<version>
-# and the robot cluster module under operator/robotcluster/ as
-# operator/robotcluster/<version>,
-# and the record delivery job records the push's board keys on Plain. A block
-# takes a change only by requiring a newer tag in its go.mod.
-# A release pushes the tools image to the public package
-# ghcr.io/mitstack-eu/talos-cluster-kit-tools and the runner image to
-# ghcr.io/mitstack-eu/talos-cluster-kit-runner, and signs each digest keyless.
-# It also pushes the Kyverno background controller image to
-# ghcr.io/mitstack-eu/talos-cluster-kit-kyverno-background-controller and the
-# cluster autoscaler image to
-# ghcr.io/mitstack-eu/talos-cluster-kit-cluster-autoscaler, each while its tag
-# is missing or unsigned, scanning it before the push and signing its digest.
-# A digest cannot sit in the commit its image is built from, so the job tags
-# a commit on top of main's that writes the references into tools.Image and
-# components.RunnerImage, and main's values name no published image.
-# A dispatch naming a scratch_label pushes the dispatched commit's tools image
-# to the same package as <label>.<the commit's first 12 characters>, unsigned,
-# for the scratch cluster run the README describes, whose teardown deletes it.
+# Every event runs block-kit's Go template, which builds, vets, lints and tests every module, runs every scan, and
+# builds the tools and runner images and gates each with scripts/image-check.sh. The kit's own jobs run the suites the
+# template's untagged run leaves out, the check of each vendored component against a fresh render of its pinned chart,
+# the Kyverno policy tests, shellcheck, builds and scans of the patched Kyverno background controller and cluster
+# autoscaler images, and a scan of each image from another project that a cluster the kit builds may pull. The
+# security job passes only once every one of them has, and it is the one check a pull request needs.
+# On a push to main the template pushes the tools and runner images tagged with the commit and signs each digest
+# keyless. Once security passes, the release job releases the version .github/version names, unless that tag exists
+# already: it pushes each patched image whose tag is not published yet, verifies every signature, and tags a commit on
+# top of main's that pins the tools and runner digests in tools.Image and components.RunnerImage, together with the
+# operator module as operator/<version> and the robot cluster module as operator/robotcluster/<version>. The record
+# delivery job then records the push's board keys on Plain. A block takes a change only by requiring a newer tag.
+# A dispatch naming a scratch_label pushes the dispatched commit's tools image to the same package as
+# <label>.<the commit's first 12 characters>, unsigned, for the scratch cluster run the README describes, whose
+# teardown deletes it.
 name: Module CI
 
 on:
@@ -51,6 +34,25 @@ env:
 
 # Every job runs on GitHub's hosted ubuntu-latest, which is free for a public repository.
 jobs:
+  go:
+    name: go
+    uses: mitstack-eu/block-kit/.github/workflows/ci-go.yml@v0.101.0
+    permissions:
+      contents: read
+      packages: write # the template pushes the images with the run's token
+      id-token: write # the template signs each pushed digest keyless
+    with:
+      images: >-
+        [{"name": "talos-cluster-kit-tools", "dockerfile": "tools/Dockerfile", "context": "."},
+        {"name": "talos-cluster-kit-runner", "dockerfile": "runner/Dockerfile", "context": "runner"}]
+      registry: ghcr.io/mitstack-eu
+      login: github-packages
+      push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      extra-check: scripts/image-check.sh
+      race: true
+      # On two cores the control plane's and the robot cluster's race runs take longer than go test's default ten minutes.
+      setup: echo "GOFLAGS=-timeout=45m" >> "$GITHUB_ENV"
+
   test:
     name: test
     runs-on: ubuntu-latest
@@ -62,7 +64,7 @@ jobs:
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: '1.26.10'
+          go-version-file: go.mod
 
       # The ci module's go.mod alone names the block-kit release, so a block that requires this kit inherits none of it.
       - name: Fail a pull request that adds a fixed sleep or a polling interval
@@ -71,48 +73,6 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: go tool checkpolls -base "$BASE_SHA"
-
-      - name: go vet
-        run: go vet ./...
-
-      # The script suites run bash, curl, jq, gpg and openssl from the runner's image.
-      # On two cores the controlplane suite runs close to go test's default ten-minute timeout.
-      - name: go test
-        run: go test -race -timeout 25m ./...
-
-      # The operator module is a Go module of its own, which the root's ./... never reaches.
-      - name: go vet the operator module
-        if: ${{ !cancelled() }}
-        working-directory: operator
-        run: go vet ./...
-
-      - name: go test the operator module
-        if: ${{ !cancelled() }}
-        working-directory: operator
-        run: go test -race -timeout 25m ./...
-
-      # The robot cluster module is nested in the operator module, whose ./... never reaches it either.
-      - name: go vet the robot cluster module
-        if: ${{ !cancelled() }}
-        working-directory: operator/robotcluster
-        run: go vet ./...
-
-      # On four cores the robot cluster suite's race run takes more than 25 minutes.
-      - name: go test the robot cluster module
-        if: ${{ !cancelled() }}
-        working-directory: operator/robotcluster
-        run: go test -race -timeout 45m ./...
-
-      # The scratch cluster command is a module of its own, which the root's ./... never reaches.
-      - name: go vet the scratch cluster command
-        if: ${{ !cancelled() }}
-        working-directory: cmd/scratch-cluster
-        run: go vet ./...
-
-      - name: go test the scratch cluster command
-        if: ${{ !cancelled() }}
-        working-directory: cmd/scratch-cluster
-        run: go test -race ./...
 
       # It pulls trust-manager from quay.io into the gateway's registry image through Docker, so it runs here alone.
       - name: mirror check
@@ -183,83 +143,6 @@ jobs:
       - name: shellcheck
         run: shellcheck -x scripts/*.sh scripts/lib/*.sh etcd/scripts/*.sh gateway/scripts/*.sh report/scripts/*.sh topology/scripts/*.sh openbaoinit/scripts/*.sh talossecrets/scripts/*.sh controlplane/scripts/*.sh pools/scripts/*.sh rollout/scripts/*.sh noderollout/scripts/*.sh operator/robotcluster/robotworker/scripts/*.sh workerimage/scripts/*.sh
 
-  tools-image:
-    name: tools image
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Build the tools image
-        run: docker build -t talos-tools:ci -f tools/Dockerfile .
-
-      - name: Check it carries each Job's and CronJob's script as the repository holds it
-        run: |
-          set -euo pipefail
-          docker run --rm talos-tools:ci cat /usr/local/lib/mitstack/report.sh | cmp - report/scripts/report.sh
-          docker run --rm talos-tools:ci cat /usr/local/lib/mitstack/label-nodes.sh | cmp - topology/scripts/label-nodes.sh
-          docker run --rm talos-tools:ci cat /usr/local/lib/mitstack/mesh-probe.sh | cmp - report/scripts/mesh-probe.sh
-          docker run --rm talos-tools:ci cat /usr/local/lib/mitstack/security-scan.sh | cmp - report/scripts/security-scan.sh
-          docker run --rm talos-tools:ci cat /usr/local/lib/mitstack/handover.sh | cmp - rollout/scripts/handover.sh
-          docker run --rm talos-tools:ci cat /usr/local/lib/mitstack/openbao-rollout.sh | cmp - rollout/scripts/openbao-rollout.sh
-          docker run --rm talos-tools:ci cat /usr/local/lib/mitstack/cluster-tokens.sh | cmp - controlplane/scripts/cluster-tokens.sh
-
-      - name: Run each of its commands
-        run: |
-          set -euo pipefail
-          docker run --rm talos-tools:ci bash --version
-          docker run --rm talos-tools:ci jq --version
-          docker run --rm talos-tools:ci curl --version
-          docker run --rm talos-tools:ci gpg --version
-          docker run --rm talos-tools:ci openssl version
-          docker run --rm talos-tools:ci talosctl version --client --short
-          docker run --rm talos-tools:ci kubectl version --client
-          docker run --rm talos-tools:ci kube-bench version
-          docker run --rm talos-tools:ci ls /usr/local/lib/mitstack/kube-bench/cfg/cis-1.10/master.yaml /usr/local/lib/mitstack/kube-bench/cfg/config.yaml
-          docker run --rm talos-tools:ci kubescape version
-          docker run --rm talos-tools:ci jq -e .settings.postureControlInputs /usr/local/lib/mitstack/kubescape/default_config_inputs > /dev/null
-
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version: '1.26.10'
-
-      # The scripts run as their CronJobs run them, against the kube-apiserver and etcd the kit pins for Talos, which
-      # enforce the RBAC report.Manifests renders, so a verb kubectl needs and a Role lacks fails here.
-      - name: Write each CronJob's ConfigMap through a real API server
-        run: TOOLS_IMAGE=talos-tools:ci go test -tags apiserver -count=1 -run '^TestAPIServer_' .
-
-      # The pinned Collector runs on the node copy's rendered configuration against that API server, so a mask, a tag or
-      # a right the render lacks fails here before a release ships it.
-      - name: Ship a container log line through the pinned Collector
-        if: ${{ !cancelled() }}
-        run: TOOLS_IMAGE=talos-tools:ci go test -tags apiserver,collector -count=1 -run '^TestCollector_' .
-
-      # A gateway copies talosctl, kubectl and every manifest it serves out of this image, so one the Dockerfile left a
-      # file out of, or holding other bytes than the pins, fails here before a release publishes it. machine-config
-      # then renders a running node's configuration from stdin as it does in the cluster.
-      - name: Copy the tools and the served manifests out of it as a gateway does, and render a node's configuration
-        if: ${{ !cancelled() }}
-        run: TOOLS_IMAGE=talos-tools:ci go test -tags toolsimage -count=1 -run '^TestToolsImage_' .
-
-  runner-image:
-    name: runner image
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Build the runner image
-        run: docker build -t talos-runner:ci runner
-
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version: '1.26.10'
-
-      - name: Run the check of each tool on its list and of the AWS CLI as a job's user
-        run: RUNNER_IMAGE=talos-runner:ci go test -tags runnerimage -count=1 -run '^TestRunnerImage_' .
-
   kyverno-background-controller-image:
     name: kyverno background controller image
     runs-on: ubuntu-latest
@@ -270,7 +153,7 @@ jobs:
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: '1.26.10'
+          go-version-file: go.mod
 
       - name: Build the Kyverno background controller image, print its binary's build information and scan it
         run: scripts/patched-image.sh build kyverno-background-controller kyverno-background-controller:ci
@@ -285,10 +168,60 @@ jobs:
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: '1.26.10'
+          go-version-file: go.mod
 
       - name: Build the cluster autoscaler image after its provider's tests, print its binary's build information and scan it
         run: scripts/patched-image.sh build cluster-autoscaler cluster-autoscaler:ci
+
+  # A cluster pulls each of these images by digest, so each is scanned as the kit's own images are, with block-kit's
+  # scan-image.sh of the release ci/go.mod requires.
+  installed-images:
+    name: installed images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      # Every image is scanned even after one is refused, so one run reports them all, and each is removed after its
+      # scan so the runner's disk holds one at a time.
+      - name: Pull and scan each image from another project that a cluster the kit builds may pull
+        run: |
+          set -euo pipefail
+          kit=$(cd ci && go mod download -json github.com/mitstack-eu/block-kit | jq -r .Dir)
+          images=$(go run ./cmd/installed-images)
+          status=0
+          while IFS= read -r image; do
+            echo "::group::$image"
+            if docker pull --platform linux/amd64 "$image"; then
+              bash "$kit"/scripts/scan-image.sh "$image" || status=1
+              docker image rm "$image" > /dev/null
+            else
+              echo "::error::$image could not be pulled, so it is not scanned"
+              status=1
+            fi
+            echo "::endgroup::"
+          done <<< "$images"
+          exit "$status"
+
+  # A branch protection requiring this job alone holds every gate of the workflow.
+  security:
+    name: security
+    needs: [go, test, components, kyverno-background-controller-image, cluster-autoscaler-image, installed-images]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail unless every job this one needs succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          jq -e 'all(.[]; .result == "success")' <<< "$NEEDS" > /dev/null
 
   # A scratch cluster run proves an unmerged commit, whose tools image this job pushes with the workflow's own token, so
   # no person's login needs to write packages. A fork's pull request never dispatches a workflow.
@@ -347,7 +280,7 @@ jobs:
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: '1.26.10'
+          go-version-file: go.mod
 
       # The title comes through the environment, since a pull request's title is text its author controls.
       - name: Gate the pull request on a board key
@@ -359,7 +292,7 @@ jobs:
 
   release:
     name: release
-    needs: [test, components, tools-image, runner-image, kyverno-background-controller-image, cluster-autoscaler-image]
+    needs: [security, go, kyverno-background-controller-image, cluster-autoscaler-image]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
@@ -375,9 +308,11 @@ jobs:
       AUTOSCALER_PACKAGE: ghcr.io/mitstack-eu/talos-cluster-kit-cluster-autoscaler
       KIT_CI_IDENTITY: https://github.com/mitstack-eu/talos-cluster-kit/.github/workflows/ci.yml@refs/heads/main
     steps:
+      # The token reaches only the step that pushes the tags, so no step can read it from the checkout.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Read the version .github/version names
         id: version
@@ -399,7 +334,7 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         if: steps.version.outputs.release == 'true'
         with:
-          go-version: '1.26.10'
+          go-version-file: go.mod
 
       - name: Install cosign v2.5.3
         if: steps.version.outputs.release == 'true'
@@ -457,55 +392,39 @@ jobs:
           publish kyverno-ref "$KYVERNO_PACKAGE" kyverno-background-controller
           publish autoscaler-ref "$AUTOSCALER_PACKAGE" cluster-autoscaler
 
-      - name: Push the tools image and sign its digest
-        id: image
+      # The template tags each image it pushes with the commit it built, and reports each digest by the image's name.
+      - name: Read the tools and runner images the template pushed for this commit
+        id: template-images
         if: steps.version.outputs.release == 'true'
         env:
-          REGISTRY_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
+          DIGESTS: ${{ needs.go.outputs.digests }}
         run: |
           set -euo pipefail
-          echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker buildx build --push --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
-            -t "$TOOLS_PACKAGE:$TAG" --metadata-file "$RUNNER_TEMP/build.json" -f tools/Dockerfile .
-          ref="$TOOLS_PACKAGE:$TAG@$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/build.json")"
-          cosign sign --yes "$ref"
-          docker logout ghcr.io
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
-          echo "pushed and signed $ref"
-
-      - name: Push the runner image and sign its digest
-        id: runner-image
-        if: steps.version.outputs.release == 'true'
-        env:
-          REGISTRY_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
-        run: |
-          set -euo pipefail
-          echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker buildx build --push --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
-            -t "$RUNNER_PACKAGE:$TAG" --metadata-file "$RUNNER_TEMP/runner-build.json" runner
-          ref="$RUNNER_PACKAGE:$TAG@$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/runner-build.json")"
-          cosign sign --yes "$ref"
-          docker logout ghcr.io
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
-          echo "pushed and signed $ref"
+          tools=$(jq -er '."talos-cluster-kit-tools"' <<< "$DIGESTS")
+          runner=$(jq -er '."talos-cluster-kit-runner"' <<< "$DIGESTS")
+          echo "tools-ref=${tools%@*}:$GITHUB_SHA@${tools#*@}" >> "$GITHUB_OUTPUT"
+          echo "runner-ref=${runner%@*}:$GITHUB_SHA@${runner#*@}" >> "$GITHUB_OUTPUT"
 
       # The gateway copies each image into a cluster's mirror with no credential, so a release needs public packages.
       # The package's visibility prints before its pull, so a new package's log shows it exists while it is private.
+      # The template signs the tools and runner images under its own workflow, and this job each patched image.
       - name: Verify the signatures and pull the images with no login
         if: steps.version.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          TOOLS_REF: ${{ steps.image.outputs.ref }}
-          RUNNER_REF: ${{ steps.runner-image.outputs.ref }}
+          TEMPLATE_IDENTITY: https://github.com/mitstack-eu/block-kit/.github/workflows/ci-go.yml@refs/tags/v0.101.0
+          TOOLS_REF: ${{ steps.template-images.outputs.tools-ref }}
+          RUNNER_REF: ${{ steps.template-images.outputs.runner-ref }}
           KYVERNO_REF: ${{ steps.patched-images.outputs.kyverno-ref }}
           AUTOSCALER_REF: ${{ steps.patched-images.outputs.autoscaler-ref }}
         run: |
           set -euo pipefail
           for ref in "$TOOLS_REF" "$RUNNER_REF" "$KYVERNO_REF" "$AUTOSCALER_REF"; do
-            cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-              --certificate-identity "$KIT_CI_IDENTITY" "$ref" > /dev/null
+            case "$ref" in
+              "$TOOLS_PACKAGE":* | "$RUNNER_PACKAGE":*) signer=(--certificate-identity "$TEMPLATE_IDENTITY") ;;
+              *) signer=(--certificate-identity "$KIT_CI_IDENTITY") ;;
+            esac
+            cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com "${signer[@]}" "$ref" > /dev/null
             package="${ref%%:*}"
             gh api "orgs/mitstack-eu/packages/container/${package##*/}" --jq '{name, visibility, created_at}'
             # a push leaves a local copy, which the pull must not read, and an image published earlier has none
@@ -515,12 +434,17 @@ jobs:
             docker pull "$ref"
           done
 
+      # git reads the token through a credential helper in this step's environment alone, never from the checkout.
       - name: Tag a commit on top of this one that pins the images in tools.Image and components.RunnerImage
         if: steps.version.outputs.release == 'true'
         env:
           TAG: ${{ steps.version.outputs.tag }}
-          REF: ${{ steps.image.outputs.ref }}
-          RUNNER_REF: ${{ steps.runner-image.outputs.ref }}
+          REF: ${{ steps.template-images.outputs.tools-ref }}
+          RUNNER_REF: ${{ steps.template-images.outputs.runner-ref }}
+          PUSH_TOKEN: ${{ github.token }}
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: credential.helper
+          GIT_CONFIG_VALUE_0: '!f() { echo username=x-access-token; echo "password=$PUSH_TOKEN"; }; f'
         run: |
           set -euo pipefail
           sed -i "s|^const Image = \".*\"$|const Image = \"$REF\"|" tools/tools.go
@@ -540,7 +464,7 @@ jobs:
   # A push that cuts no tag still delivers its keys, so this needs both jobs to succeed and reads no output of release.
   record-delivery:
     name: record delivery
-    needs: [test, release]
+    needs: [security, release]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     # It pushes the board-synced anchor tag it advances.
@@ -553,14 +477,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # range resolution reads the board-synced tag and history a shallow checkout has neither
+          persist-credentials: false
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: '1.26.10'
+          go-version-file: go.mod
 
+      # git reads the token through a credential helper in this step's environment alone, never from the checkout.
       - name: Record this push's delivered board keys
         env:
           TRACKER_BASE_URL: ${{ vars.TRACKER_BASE_URL }}
           TRACKER_API_TOKEN: ${{ secrets.TRACKER_API_TOKEN }}
           BEFORE_SHA: ${{ github.event.before }}
+          PUSH_TOKEN: ${{ github.token }}
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: credential.helper
+          GIT_CONFIG_VALUE_0: '!f() { echo username=x-access-token; echo "password=$PUSH_TOKEN"; }; f'
         run: go run github.com/mitstack-eu/plain-delivery/cmd/board-delivery@v0.1.0 --repo . --before "$BEFORE_SHA" --after "$GITHUB_SHA"

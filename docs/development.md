@@ -373,8 +373,9 @@ The script tests run the script a rendered manifest carries, so they test what
 a node would run. The report's, the labeller's, the cluster tokens' and the
 handover's tests
 check that each Job's or CronJob's command names the script's path in the tools
-image, then run the repository's file. The `tools image` CI job checks that the
-image holds those same bytes. `testutil.NewTools` writes fake `talosctl`, `kubectl`,
+image, then run the repository's file. `scripts/image-check.sh`, which the Go
+template's image gate runs on the tools image it built, checks that the image
+holds those same bytes. `testutil.NewTools` writes fake `talosctl`, `kubectl`,
 `curl`, `skopeo`, `docker` and `systemctl` commands that log each call, and
 each test reads that log to check the order of the calls.
 
@@ -388,8 +389,8 @@ digest the registry serves for the tag:
 go test -tags mirror -count=1 -run '^TestPrepareScript_Mirrors' ./gateway/
 ```
 
-A second check needs Docker and a built tools image, so the `tools image` CI
-job runs it once it has built one. It starts etcd and the kube-apiserver from
+A second check needs Docker and a built tools image, so `scripts/image-check.sh`
+runs it in the template's image gate once the template has built one. It starts etcd and the kube-apiserver from
 the images `components/image.go` pins for Talos, with RBAC on, and applies
 every object `report.Manifests` renders in a built-in API group. It then runs
 the outside probe's and the security scan's containers in that image as their
@@ -741,7 +742,13 @@ which the rest of this page calls the platform.
 | `TestPlane_AOneServerClusterWhoseNodeIsLostNamesTheLostNodeAndNoOtherLocation` | A one-server cluster whose node is gone reads that node missing in `fsn1` and no other location | The same fake |
 | `TestPlane_TheKitRequiresNeitherBlockKitNorOperatorKit` | The kit's `go.mod` names neither block framework | `go.mod` |
 | `TestOperatorModule_RequiresBlockKitAtTheFirstReleaseWithLogValuesAndTheStoreFailureMarkAndNotTheKitItself` | `operator/go.mod` requires block-kit v0.92.0, the first release with the log-values operation and the store-failure mark the logs reader uses, and no release of the kit | `operator/go.mod` |
-| `TestCI_TestJobVetsAndTestsEachNestedModuleFromItsOwnDirectory` | The `test` job runs `go vet ./...` and `go test -race ./...` from `operator/`, `operator/robotcluster/` and `cmd/scratch-cluster/`, since the root's `./...` reaches none of those Go modules of their own | `.github/workflows/ci.yml` |
+| `TestCI_BuildsTestsScansAndPushesTheKitsGoAndImagesThroughTheGoTemplateAtItsReleaseTag` | The `go` job calls block-kit's Go template at a release tag with the tools and runner images, `scripts/image-check.sh` as their image gate, the race detector on and a 45-minute test timeout. No other job vets, lints or scans the Go, and every `go test` the kit's own jobs run before the release names a build tag, so none repeats the template's run | `.github/workflows/ci.yml` |
+| `TestCI_SecurityJobFailsUnlessEveryJobItNeedsSucceeded` | The `security` job needs every gating job, runs even when one fails, and fails unless each one succeeded, so branch protection requires it alone | `.github/workflows/ci.yml` |
+| `TestCI_ReleaseNeedsEveryGateAndPinsTheDigestsTheTemplatePushedAndSigned` | The `release` job needs `security`, reads the tools and runner digests the template pushed for the commit, verifies their signatures against the template's own workflow at its tag, and pins those digests | `.github/workflows/ci.yml` |
+| `TestCI_ScansEachImageTheKitInstallsWithTheScanScriptAlone` | The `installed images` job scans each image `cmd/installed-images` lists with block-kit's `scan-image.sh` and nothing else | `.github/workflows/ci.yml` |
+| `TestInstalledImages_ListsEveryImageAGatewayMirrorsForEachSetAndOptionButTheKitsOwn` | `controlplane.InstalledImages` lists, once each and pinned by digest, every image of the default and hosting sets with runners and isolated jobs, Harbor, the crun installers and the autoscaler. It leaves out the kit's own images, which pass the template's image gate instead | `controlplane.InstalledImages` |
+| `TestImageCheck_RunsTheToolsImagesSuitesAgainstTheImageTheTemplateBuilt` and the other `TestImageCheck_` tests | `scripts/image-check.sh` runs the tools image's and the runner image's suites against the image it is given, runs every check after one fails, fails a tools image whose script differs from the repository's, and refuses an image it holds no check for | Stand-in `docker` and `go` commands |
+| `TestSecurityExceptions_HoldOnlyTheSettingsFindingsTheOwnerReviewed` and the other `TestSecurityExceptions_` tests | `security/exceptions.yaml` holds only the reviewed settings findings, each naming a file the kit still renders, a reason, an HTTPS proof and an expiry within a year | `security/exceptions.yaml` |
 | `TestCI_ReleaseTagsTheOperatorAndRobotClusterModulesInTheSameAtomicPushAsTheKit` | The `release` job tags `operator/$TAG` and `operator/robotcluster/$TAG`, where `$TAG` is the kit's version tag such as `v0.85.0`, and pushes them in one atomic push with `$TAG`, so all three land or none does | `.github/workflows/ci.yml` |
 | `TestPatchedImageDockerfile_BuildsTheOfficialReleaseFromItsTagWithEveryPatchAndTheReleaseFlags` | The Dockerfile of each patched image, the Kyverno background controller and the cluster autoscaler, checks out the tag of the release whose official image it starts from, applies every patch file in name order, then builds the program with that project's release flags. The autoscaler's runs its Hetzner provider's tests before the build. Both the official image and the Go build image are pinned by digest | Each patched image's `Dockerfile` |
 | `TestPatchedImagePatches_AreNumberedInOrderAndEachNamesTheCommitItCarries` | Each patched image's patch files are numbered from `0001` with no gap, and each opens with the full SHA and subject of its commit and carries no `Signed-off-by:` line | The patch files |
@@ -973,22 +980,22 @@ which is free for a public repository.
 
 | Job | What it proves |
 |---|---|
-| `test` | On a pull request, `checkpolls`, the check that block-kit, the shared kit every block builds on, ships for added sleeps and polling intervals, judges every line the change adds against its base commit and fails a `time.Sleep`, a ticker or a shell `sleep`, naming each file and line. It runs as a tool of the `ci` module, a Go module of its own under `ci/`. Its `ci/go.mod` alone names the block-kit release, because a tool in the kit's own `go.mod` would force that release on every block that requires the kit. A human reviewer judges the waits `checkpolls -help` says the check cannot see, such as a timer reset inside a loop or a `time.After` in a select. `go vet ./...` and `go test -race ./...` then pass on Go 1.26.10, and again from `operator/` and from `operator/robotcluster/`, since the root's `./...` reaches neither of those Go modules of their own. The `mirror check` step copies trust-manager's index through the gateway's skopeo into its registry. The `dind check` step starts the job pod's Docker daemon container as the scale set renders it and reads that a container it starts runs on that container's cores alone, as [the runner services doc](runner-services.md#how-a-job-gets-cores-of-its-own) describes |
+| `go` | block-kit's Go template, called at a release tag. In every Go module the kit tracks it builds, runs `go vet`, runs golangci-lint with block-kit's configuration and runs `go test -race` on the Go release `go.mod` names, and it runs govulncheck. A module whose tests all sit behind a build tag holds no package the template tests, such as `externalsecrets/`, whose cases the root's test runs. It runs gitleaks, osv-scanner, zizmor, Trivy's settings scan and semgrep over the repository with block-kit's rules, and refuses a file that would silence one of them. It builds the tools image from the repository root and the runner image from `runner/`, scans each with Trivy, and runs `scripts/image-check.sh` on each as its image gate, as [the section on the tests](#how-the-tests-run-the-scripts) describes. On a push to `main` it pushes both images tagged with the commit and signs each digest |
+| `test` | On a pull request, `checkpolls`, the check that block-kit, the shared kit every block builds on, ships for added sleeps and polling intervals, judges every line the change adds against its base commit and fails a `time.Sleep`, a ticker or a shell `sleep`, naming each file and line. It runs as a tool of the `ci` module, a Go module of its own under `ci/`. Its `ci/go.mod` alone names the block-kit release, because a tool in the kit's own `go.mod` would force that release on every block that requires the kit. A human reviewer judges the waits `checkpolls -help` says the check cannot see, such as a timer reset inside a loop or a `time.After` in a select. The `mirror check` step copies trust-manager's index through the gateway's skopeo into its registry. The `dind check` step starts the job pod's Docker daemon container as the scale set renders it and reads that a container it starts runs on that container's cores alone, as [the runner services doc](runner-services.md#how-a-job-gets-cores-of-its-own) describes |
 | `components` | Each rendered component matches a fresh render, and shellcheck passes on every script |
-| `tools image` | The tools image builds from the repository root, each of its commands runs, and it holds the report's, its outside probe's, the labeller's, the cluster tokens' and the handover's scripts byte for byte as the repository does. The outside probe and the security scan then write their ConfigMaps through a real API server, the scan's kube-bench step reading a stand-in control plane. A component's handover takes Talos's fields off Cilium's objects through that API server. A gateway's preparation then copies talosctl, kubectl and every served manifest out of it with their pins, and its `machine-config` renders a running node's configuration, as [the section on the tests](#how-the-tests-run-the-scripts) describes |
-| `runner image` | The runner image builds from `runner/`, runs as `runner`, runs the check of each tool `runner/tools.txt` lists, and runs the AWS CLI release `runner/awscli.env` pins, and `components.RunnerImage` names the runner package by tag and digest, as [the runner services doc](runner-services.md#the-kits-runner-image) describes |
+| `installed images` | Each image from another project that a cluster the kit builds may pull, as `go run ./cmd/installed-images` lists it, passes block-kit's `scan-image.sh` at the release `ci/go.mod` names. Every image is scanned even after one fails |
+| `security` | `go`, `test`, `components`, `installed images` and both patched image jobs below succeeded. It is the one check branch protection requires |
 | `kyverno background controller image` | The kit carries its own build of Kyverno's background controller, because the official one stops watching generated objects for good after the API server answers 410 Expired, and no Kyverno release carries the fix yet. `scripts/patched-image.sh build`, the one script that builds every patched image, builds the image from `kyverno-background-controller/`, prints the Go release, commit and modules of its binary, and runs block-kit's `scan-image.sh` at the release `ci/go.mod` names. That scan fails when Trivy, the vulnerability scanner it runs, finds anything with a fixed version. The job pushes nothing |
 | `cluster autoscaler image` | The kit carries its own build of the cluster autoscaler, the program that adds servers to a cluster when pods wait for room. Its official Hetzner provider holds every scale-up, the request to grow a group of servers, until Hetzner has created and started each server it ordered, as [the README](../README.md#why-the-cluster-autoscaler-is-the-kits-own-build) explains. `scripts/patched-image.sh build` builds the image from `cluster-autoscaler/`, whose Dockerfile runs the patched provider's tests before it builds the binary. The script then prints the Go release, commit and modules of the binary and runs block-kit's `scan-image.sh`, which fails when Trivy, the vulnerability scanner it runs, finds anything with a fixed version. The job pushes nothing |
 | `pr key gate` | The pull request's title and at least one of its commits each name a board key, the `MIT-` number of an issue on Plain, mitstack's board. A key counts when it opens the subject followed by a colon, as in `MIT-123: fix the thing`, which delivers the issue, or when it closes the subject as `(refs MIT-123)`, which only names the issue and is the form the kit's commits and titles use. A change with no issue has no key to name, so the job fails it, and the issue is filed on the board first |
-| `release` | On a push to `main` with a new version in `.github/version`, once the tests and every image job pass, it publishes and signs the kit's images and tags the release, as [What the release job does](#what-the-release-job-does) sets out |
+| `release` | On a push to `main` with a new version in `.github/version`, once `security` passes, it publishes and signs the patched images, pins the tools and runner images the template pushed, and tags the release, as [What the release job does](#what-the-release-job-does) sets out |
 | `record delivery` | On a push to `main`, records on Plain each issue a commit of the push delivers, which means a subject that opens with `MIT-123:`. A subject that only ends with `(refs MIT-123)` records nothing |
 
 ### What the release job does
 
 The `release` job runs on a push to `main` whose `.github/version` names a
-version with no tag yet. It starts once `test`, `components`, `tools image`,
-`runner image`, `kyverno background controller image` and
-`cluster autoscaler image` pass, and takes these steps.
+version with no tag yet. It starts once `security` passes, which needs every
+gating job, and takes these steps.
 
 1. It reads the tag of each image the kit patches, the Kyverno background
    controller and the cluster autoscaler, from `scripts/patched-image.sh tag`
@@ -997,10 +1004,12 @@ version with no tag yet. It starts once `test`, `components`, `tools image`,
    scans, pushes and signs the image. Either way the step's log prints the
    image's reference with its digest, after `already published:` or
    `pushed and signed`.
-2. It builds, pushes and signs the tools image and the runner image, each
-   tagged with the version.
-3. It verifies every image's signature against `KIT_CI_IDENTITY`, the kit's
-   own CI workflow on `main`. It prints each package's visibility and pulls
+2. It reads the digests of the tools image and the runner image that the `go`
+   job's template pushed for the commit, tagged with the commit.
+3. It verifies each image's signature: the tools and runner images against
+   the template's workflow at the block-kit tag `ci.yml` calls, and each
+   patched image against `KIT_CI_IDENTITY`, the kit's own CI workflow on
+   `main`. It prints each package's visibility and pulls
    each image with no login. A cluster's gateway, the server that copies
    images into the cluster's own registry, copies them with no credential, so
    every package must be public.

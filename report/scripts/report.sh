@@ -27,6 +27,9 @@
 # leased token in RUNNER_TOKEN_FILE, and its runners member names each removal and each refusal in one entry for each
 # scale set.
 # Its watcher member says whether the watcher's Deployment has a ready pod.
+# A body past the platform's limit leaves out the mesh's oldest lines, then the start and mesh redirection of each pod
+# outside the watched DaemonSets, then whole lists of applied objects, first those of each Application named with
+# ARGOCD_COMPONENT_PREFIX, then any other, each the largest first, and last curl's message in each Traefik answer.
 # With READ_SEALING_CERTIFICATE=true, its sealingCertificate member is the Sealed Secrets controller's public certificate,
 # or its sealingCertificateUnread member says why the read gave none.
 # With SERVICE_PROBE_NAMESPACE set, its serviceProbe member says when External Secrets last refreshed each secret there,
@@ -37,7 +40,7 @@
 # When a read, the body or the token request fails or times out, it posts an unsigned report whose error names it
 # instead, then exits non-zero. Once a report is posted, it gives its own CronJob's finished Jobs without a TTL the
 # one-day TTL, and exits non-zero when it cannot.
-# Usage: REPORT_URL=<https url> SUBSCRIPTION_ID=<id> HOST_IP=<this pod's node> REPORT_PROOF_SCRIPT=<script> MESH_PROBE_URL=<target's url> MESH_PROBE_ANSWER=<its answer> MESH_PROBE_IDENTITY=<its SPIFFE id> MESH_PROBE_CONFIGMAP=<namespace/name> OPENBAO_MEMBERS="<name>=<https url> ..." OPENBAO_CA_FILE=<pem> KNOWN_VALUE_ROLE=<role> KNOWN_VALUE_PATH=<path in kv> [ACCOUNT_TOKEN_FILE=<file>] [SERVICE_PROBE_NAMESPACE=<namespace>] [DATABASE_CA_FILE=<pem>] ARGOCD_URL=<https url> GATEWAYS="<address> ..." EGRESS_URL=<https url> [POD_NAMESPACE=mitstack-node] [REPORT_TOKEN_FILE=/var/run/mitstack/token] [REPORT_READ_SECONDS=21] [RUNNERS_ORGANIZATION=<org> RUNNER_GROUP=<name> RUNNER_SCALE_SETS="<name> ..." RUNNERS_NAMESPACE=<namespace> RUNNER_TOKEN_FILE=<file> GITHUB_API_URL=<https url>] [READ_SEALING_CERTIFICATE=true] [REPORT_GATHER_QUIET_SECONDS=1] [REPORT_GATHER_MOST_SECONDS=10] report.sh [watch]
+# Usage: REPORT_URL=<https url> SUBSCRIPTION_ID=<id> HOST_IP=<this pod's node> REPORT_PROOF_SCRIPT=<script> MESH_PROBE_URL=<target's url> MESH_PROBE_ANSWER=<its answer> MESH_PROBE_IDENTITY=<its SPIFFE id> MESH_PROBE_CONFIGMAP=<namespace/name> OPENBAO_MEMBERS="<name>=<https url> ..." OPENBAO_CA_FILE=<pem> KNOWN_VALUE_ROLE=<role> KNOWN_VALUE_PATH=<path in kv> [ACCOUNT_TOKEN_FILE=<file>] [SERVICE_PROBE_NAMESPACE=<namespace>] [DATABASE_CA_FILE=<pem>] ARGOCD_URL=<https url> GATEWAYS="<address> ..." EGRESS_URL=<https url> [POD_NAMESPACE=mitstack-node] [REPORT_TOKEN_FILE=/var/run/mitstack/token] [REPORT_READ_SECONDS=21] [RUNNERS_ORGANIZATION=<org> RUNNER_GROUP=<name> RUNNER_SCALE_SETS="<name> ..." RUNNERS_NAMESPACE=<namespace> RUNNER_TOKEN_FILE=<file> GITHUB_API_URL=<https url>] [READ_SEALING_CERTIFICATE=true] [REPORT_GATHER_QUIET_SECONDS=1] [REPORT_GATHER_MOST_SECONDS=10] [ARGOCD_COMPONENT_PREFIX=component-] report.sh [watch]
 # It exists so the platform sees a cluster it never dials into, as ADR 0072 requires, with os:reader and no Secret right.
 set -euo pipefail
 
@@ -876,7 +879,7 @@ report_failure() {
 
 # body prints the report on one line, so its length is what jq measures; a member line is NODE ID HOSTNAME PEER-URLS
 # CLIENT-URLS LEARNER, and a status line's cells, split at talosctl's padding of three spaces, are NODE MEMBER DB-SIZE
-# IN-USE LEADER RAFT-INDEX RAFT-TERM RAFT-APPLIED-INDEX LEARNER PROTOCOL STORAGE ERRORS. Every Application's applied objects are carried only while the body fits the platform's 256 KiB.
+# IN-USE LEADER RAFT-INDEX RAFT-TERM RAFT-APPLIED-INDEX LEARNER PROTOCOL STORAGE ERRORS. Past the platform's 256 KiB the body leaves out applied objects one Application's list at a time.
 body() {
   limited "$limit" jq -c -n \
     --arg subscription "$SUBSCRIPTION_ID" \
@@ -903,6 +906,7 @@ body() {
     --argjson default_deny_status "$(cat "$work/default-deny.status")" \
     --slurpfile openbao "$work/openbao.json" \
     --arg service_probe_namespace "${SERVICE_PROBE_NAMESPACE:-}" \
+    --arg component_prefix "${ARGOCD_COMPONENT_PREFIX:-}" \
     --rawfile service_probe "$work/service-probe.out" \
     --rawfile service_probe_err "$work/service-probe.err" \
     --argjson service_probe_status "$(cat "$work/service-probe.status")" \
@@ -1144,6 +1148,15 @@ body() {
               | .linesLeftOut += ((.lines | length) - ($kept | length)) | .lines = $kept)
           | .left -= $given)
       | .body;
+    # applied_within_limit leaves out one Application's applied objects at a time, whole, until the body fits: first each
+    # component's, then any other, each the largest first, so a block's own app keeps its list longest.
+    def applied_within_limit: . as $body
+      | [.argocd.applications | to_entries[] | select(.value.resources != null)
+          | {at: .key, component: ($component_prefix != "" and (.value.name | startswith($component_prefix))),
+             bytes: (.value.resources | tojson | utf8bytelength)}]
+      | sort_by([(.component | not), -.bytes])
+      | reduce .[] as $list ($body;
+          if (tojson | utf8bytelength) < 256 * 1024 then . else del(.argocd.applications[$list.at].resources) end);
     # watcher is whether the report's watcher has a ready pod, none on a cluster that runs one and lacks its Deployment,
     # and carried only once the workloads were read.
     def watcher: if $workloads_status != 0 then {} else
@@ -1482,13 +1495,14 @@ body() {
     | if $service_probe_namespace == "" then del(.serviceProbe) else . end
     # The mesh's oldest lines go first, before any reading the platform judges.
     | if (tojson | utf8bytelength) < 256 * 1024 or (.nodeMesh | type) != "array" then . else mesh_lines_within_limit end
-    | if tojson | utf8bytelength < 256 * 1024 then . else del(.argocd.applications[].resources) end
     # A body still past the limit keeps the start and mesh redirection of the watched DaemonSets' pods alone, and every
-    # other pod leaves both keys out, so no observer reads a left-out value as null.
+    # other pod leaves both keys out, so no observer reads a left-out value as null. No observer reads either key of
+    # another pod, while the kit's release read-back and the platform's settle read applied lists.
     | if (tojson | utf8bytelength) < 256 * 1024 or (.pods | type) != "array" then .
       else (try ($pods | fromjson | [.items[] | select(restarts_watched) | {key: qualified_name, value: true}] | from_entries)
           catch {}) as $watched
         | .pods |= map(if $watched["\(.namespace)/\(.name)"] then . else del(.startedAt, .meshRedirection) end) end
+    | if (tojson | utf8bytelength) < 256 * 1024 or (.argocd.applications | type) != "array" then . else applied_within_limit end
     # A body past the limit even then leaves curl's message out of each Traefik answer and keeps its exit status, which
     # still names the kind of failure. A reason the report gives itself has a null exit status and stays.
     | if (tojson | utf8bytelength) < 256 * 1024 or (.ingressAnswers | type) != "array" then .

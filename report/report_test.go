@@ -273,7 +273,7 @@ func runScriptClosing(t *testing.T, unanswered int, fakes map[string]string, arg
 		"MESH_PROBE_ANSWER=" + rendered["MESH_PROBE_ANSWER"], "MESH_PROBE_IDENTITY=" + rendered["MESH_PROBE_IDENTITY"],
 		"MESH_PROBE_CONFIGMAP=" + rendered["MESH_PROBE_CONFIGMAP"], "OPENBAO_MEMBERS=" + openBao(t, healthyOpenBao...),
 		"OPENBAO_CA_FILE=" + ca, "KNOWN_VALUE_ROLE=" + rendered["KNOWN_VALUE_ROLE"], "KNOWN_VALUE_PATH=" + rendered["KNOWN_VALUE_PATH"],
-		"ACCOUNT_TOKEN_FILE=" + account, "SERVICE_PROBE_NAMESPACE=" + components.ServiceProbeNamespace, "ARGOCD_URL=" + argoCD(t, signedOut, http.StatusOK, loginsOff)}, env...)...), args...)
+		"ACCOUNT_TOKEN_FILE=" + account, "SERVICE_PROBE_NAMESPACE=" + components.ServiceProbeNamespace, "ARGOCD_URL=" + argoCD(t, signedOut, http.StatusOK, loginsOff), "ARGOCD_COMPONENT_PREFIX=" + rendered["ARGOCD_COMPONENT_PREFIX"]}, env...)...), args...)
 	posted.mu.Lock()
 	defer posted.mu.Unlock()
 	return tools, posted, out, err
@@ -654,7 +654,7 @@ func proofRequest(posted *postedReport) string {
 	return fmt.Sprintf("%s--for %s --body-sha256 %x", tokenRequest, posted.origin, sha256.Sum256(posted.raw))
 }
 
-func TestReport_LeavesOutEveryApplicationsAppliedObjectsWhenCarryingThemWouldPassThePlatformsLimit(t *testing.T) {
+func TestReport_LeavesOutTheLargestApplicationsAppliedObjectsAloneWhenCarryingThemWouldPassThePlatformsLimit(t *testing.T) {
 	cases := map[string]struct {
 		answers map[string]string
 		kinds   []string
@@ -678,7 +678,7 @@ func TestReport_LeavesOutEveryApplicationsAppliedObjectsWhenCarryingThemWouldPas
 			require.NoError(t, err, out)
 			assert.LessOrEqual(t, len(posted.raw), 256<<10, "the body fits the platform's limit")
 			assert.Len(t, posted.body["ingressAnswers"], 150, "every Traefik node's answers for 50 hosts, each message cut to 256 characters, count against the limit")
-			assert.Equal(t, readJSON(t, "testdata", "golden", "argocd-without-applied.json"), posted.body["argocd"], "each Application keeps its revision and carries no list, so no observer reads a left-out object absent")
+			assert.Equal(t, readJSON(t, "testdata", "golden", "argocd-without-largest-applied.json"), posted.body["argocd"], "the largest list is left out whole, and each Application keeps its revision, so no observer reads a left-out object absent")
 			assert.Len(t, posted.body["nodes"], 3, "the rest of the report stays whole")
 			assert.ElementsMatch(t, tc.kinds, posted.body["subscriptionResourceKinds"], "a kind whose objects would pass 1000 is left out whole")
 			assert.Len(t, posted.body["subscriptionResources"], tc.objects, "each kind listed is listed whole")
@@ -686,7 +686,29 @@ func TestReport_LeavesOutEveryApplicationsAppliedObjectsWhenCarryingThemWouldPas
 	}
 }
 
-func TestReport_LeavesOutTheStartAndMeshRedirectionOfEveryPodButTraefiksIstioCNIsAndZtunnelsWhenTheBodyWouldStillPassThePlatformsLimit(t *testing.T) {
+func TestReport_LeavesOutTheListsOfComponentsLargestFirstAndAnyOtherListOnlyOnceThoseAreGone(t *testing.T) {
+	for name, tc := range map[string]struct {
+		lists string
+		want  map[string]int
+	}{
+		"a body past the limit by less than the largest component's list leaves out that list alone, though another list is larger": {`{"component-kyverno": 300, "component-harbor": 150, "cluster": 340, "app-shop": 100}`, map[string]int{"component-kyverno": -1, "component-harbor": 150, "cluster": 340, "app-shop": 100}},
+		"a body past the limit by more than every component's list leaves those out, then the largest other list":                   {`{"component-kyverno": 120, "component-harbor": 100, "component-cert-manager": 30, "cluster": 450, "app-shop": 340}`, map[string]int{"component-kyverno": -1, "component-harbor": -1, "component-cert-manager": -1, "cluster": -1, "app-shop": 340}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, posted, out, err := runReport(t, kubectlWith(applicationsRead, "jq -n --argjson lists '"+tc.lists+`' '{items: [$lists | to_entries[] | .key as $app | {metadata: {name: $app, namespace: "argocd"}, status: {health: {status: "Healthy"}, sync: {status: "Synced"}, resources: [range(.value) | {group: "apps", kind: "Deployment", namespace: "app-shop", name: "\($app)-\(10000 + . | tostring | .[1:])", status: "Synced", health: {status: "Degraded", message: ("x" * 200)}}]}}]}'`))
+
+			require.NoError(t, err, out)
+			carried := map[string]int{}
+			for _, app := range testutil.Field(t, posted.body, "argocd", "applications").([]any) {
+				resources, listed := app.(map[string]any)["resources"].([]any)
+				carried[app.(map[string]any)["name"].(string)] = map[bool]int{true: len(resources), false: -1}[listed]
+			}
+			assert.Equal(t, tc.want, carried, "the objects each Application carries, -1 for no list, in a body of %d bytes", len(posted.raw))
+		})
+	}
+}
+
+func TestReport_LeavesOutTheStartAndMeshRedirectionOfEveryPodButTraefiksIstioCNIsAndZtunnelsBeforeAnyApplicationsAppliedObjects(t *testing.T) {
 	crowded, _ := crowdedPods(t)
 	started := `.status.startTime = "2026-11-28T08:00:00Z" | .metadata.annotations = {"ambient.istio.io/redirection": "enabled"}`
 
@@ -694,6 +716,7 @@ func TestReport_LeavesOutTheStartAndMeshRedirectionOfEveryPodButTraefiksIstioCNI
 
 	require.NoError(t, err, out)
 	assert.LessOrEqual(t, len(posted.raw), 256<<10, "the body fits the platform's limit")
+	assert.Equal(t, readJSON(t, "testdata", "golden", "argocd.json"), posted.body["argocd"], "the pods' start and mesh redirection make room before any applied list goes")
 	pods := posted.body["pods"].([]any)
 	require.Len(t, pods, 1007, "every pod stays listed")
 	assert.Equal(t, readJSON(t, "testdata", "golden", "traefik-pods.json").([]any)[:5], pods[1000:1005],
@@ -1233,7 +1256,7 @@ func TestReport_PaysForADrillsReadingsWithTheOldestMeshLinesAloneAndKeepsThemWho
 
 	assert.Greater(t, leftOut(with), leftOut(without), "the readings take their room from the mesh lines")
 	assert.Subset(t, fullest, map[string]any{"openbao": roomy["openbao"], "serviceProbe": roomy["serviceProbe"], "cloudNativePG": roomy["cloudNativePG"],
-		"argocd": readJSON(t, "testdata", "golden", "argocd-without-applied.json")}, "the readings outlast every Application's objects")
+		"argocd": readJSON(t, "testdata", "golden", "argocd-without-largest-applied.json")}, "the readings outlast the largest Application's objects")
 	delete(roomy, "nodeMesh")
 	assert.Subset(t, with, roomy, "nothing but mesh lines is left out")
 }

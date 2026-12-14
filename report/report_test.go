@@ -276,7 +276,7 @@ func runScriptClosing(t *testing.T, unanswered int, fakes map[string]string, arg
 		"MESH_PROBE_CONFIGMAP=" + rendered["MESH_PROBE_CONFIGMAP"], "OPENBAO_MEMBERS=" + openBao(t, healthyOpenBao...),
 		"OPENBAO_CA_FILE=" + ca, "KNOWN_VALUE_ROLE=" + rendered["KNOWN_VALUE_ROLE"], "KNOWN_VALUE_PATH=" + rendered["KNOWN_VALUE_PATH"],
 		"ACCOUNT_TOKEN_FILE=" + account, "SERVICE_PROBE_NAMESPACE=" + components.ServiceProbeNamespace, "ARGOCD_URL=" + argoCD(t, signedOut, http.StatusOK, loginsOff),
-		"ARGOCD_COMPONENT_PREFIX=" + rendered["ARGOCD_COMPONENT_PREFIX"], "ARGOCD_KIT_READ_APPLICATIONS=" + rendered["ARGOCD_KIT_READ_APPLICATIONS"]}, env...)...), args...)
+		"ARGOCD_COMPONENT_PREFIX=" + rendered["ARGOCD_COMPONENT_PREFIX"]}, env...)...), args...)
 	posted.mu.Lock()
 	defer posted.mu.Unlock()
 	return tools, posted, out, err
@@ -693,9 +693,9 @@ func TestReport_LeavesOutTheLargestApplicationsAppliedObjectsAloneWhenCarryingTh
 // leftOut stands for an Application whose applied objects the report left out.
 const leftOut = -1
 
-func TestReport_LeavesOutTheListsOfComponentsTheKitReadsNoneOfLargestFirstAndAnyOtherListOnlyOnceThoseAreGone(t *testing.T) {
-	kyverno, harbor := rollout.ApplicationPrefix+"kyverno", rollout.ApplicationPrefix+"harbor"
-	caches, removals, app := rollout.ApplicationPrefix+components.RunnerCachesName, controlplane.RemovalApplication, "app-shop"
+func TestReport_LeavesOutTheListsOfComponentsLargestFirstAndAnyOtherListOnlyOnceThoseAreGone(t *testing.T) {
+	kyverno, harbor, certManager := rollout.ApplicationPrefix+"kyverno", rollout.ApplicationPrefix+"harbor", rollout.ApplicationPrefix+"cert-manager"
+	removals, app := controlplane.RemovalApplication, "app-shop"
 	crowded, _ := crowdedPods(t)
 	started := `.status.startTime = "2026-11-28T08:00:00Z" | .metadata.annotations = {"ambient.istio.io/redirection": "enabled"}`
 	crowdedStarted := `jq -s '{items: ((.[0].items | map(` + started + `)) + .[1].items)}' ` + crowded + " testdata/traefik-pods.json"
@@ -704,15 +704,18 @@ func TestReport_LeavesOutTheListsOfComponentsTheKitReadsNoneOfLargestFirstAndAny
 		pods  string
 		want  map[string]int
 	}{
-		"a body past the limit by less than the largest unread component's list leaves out that list alone, though a read list is larger": {
-			lists: []appliedList{{kyverno, 300}, {harbor, 150}, {caches, 20}, {removals, 340}, {app, 100}},
-			want:  map[string]int{kyverno: leftOut, harbor: 150, caches: 20, removals: 340, app: 100}},
-		"a body past the limit by more than every unread component's list leaves those out, then the largest other list": {
-			lists: []appliedList{{kyverno, 120}, {harbor, 100}, {caches, 30}, {removals, 450}, {app, 320}},
-			want:  map[string]int{kyverno: leftOut, harbor: leftOut, caches: 30, removals: leftOut, app: 320}},
-		"a body past the limit even with no list leaves out every list": {
-			lists: []appliedList{{kyverno, 100}, {caches, 20}, {removals, 100}, {app, 100}}, pods: crowdedStarted,
-			want: map[string]int{kyverno: leftOut, caches: leftOut, removals: leftOut, app: leftOut}},
+		"a body past the limit by less than the largest component's list leaves out that list alone, though another list is larger": {
+			lists: []appliedList{{kyverno, 300}, {harbor, 150}, {removals, 340}, {app, 100}},
+			want:  map[string]int{kyverno: leftOut, harbor: 150, removals: 340, app: 100}},
+		"a body past the limit by more than every component's list leaves those out, then the largest other list": {
+			lists: []appliedList{{kyverno, 120}, {harbor, 100}, {certManager, 30}, {removals, 450}, {app, 340}},
+			want:  map[string]int{kyverno: leftOut, harbor: leftOut, certManager: leftOut, removals: leftOut, app: 340}},
+		"a body past the limit by less than the start and mesh redirection of the unwatched pods keeps every list": {
+			lists: []appliedList{{kyverno, 50}, {app, 10}}, pods: crowdedStarted,
+			want: map[string]int{kyverno: 50, app: 10}},
+		"a body past the limit by more than every list once the pods leave out their start leaves out every list": {
+			lists: []appliedList{{kyverno, 100}, {certManager, 20}, {removals, 100}, {app, 100}}, pods: crowdedStarted,
+			want: map[string]int{kyverno: leftOut, certManager: leftOut, removals: leftOut, app: leftOut}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -835,6 +835,18 @@ func TestReport_ThatCannotSendItsListsStillSetsTheDayLongTTLAndExitsNonZeroNamin
 	}
 }
 
+func TestReport_ThatCannotSizeAListNamesItSendsTheListsBeforeAndAfterItAndExitsNonZero(t *testing.T) {
+	sizing := `case "$(readlink /proc/$$/fd/0)" in */lists/` + strings.TrimPrefix(clusterRootList, "sha256:") + `) exit 1 ;; esac
+exec "$(PATH=${PATH#*:} command -v wc)" "$@"`
+
+	_, posted, out, err := runReport(t, map[string]string{"wc": sizing})
+
+	require.Error(t, err, "a run that sent no list it could not size passed:\n%s", out)
+	assert.Contains(t, out, "report: could not size the list "+clusterRootList+"\n")
+	assert.ElementsMatch(t, []string{shopList, repositoryCredentialsList}, sentDigests(t, posted),
+		"the list queued before the one it could not size and the list after it still go")
+}
+
 func TestReport_NamesNoListForAnApplicationWhoseAppliedObjectsPassTheLimitOfOneListAndSaysSo(t *testing.T) {
 	cases := map[string]struct {
 		answers map[string]string

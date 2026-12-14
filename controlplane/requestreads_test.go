@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"net/netip"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 
@@ -624,6 +626,7 @@ func (h *harness) seedEveryField() {
 	network.Routes = []controlplane.Route{{Destination: "10.1.0.0/16", Gateway: "10.0.0.2"}}
 	network.VSwitchSubnets[s.network+100] = "10.0.1.0/24"
 	h.cloud.Servers[s.server].FirewallIDs = []int64{s.firewall}
+	h.cloud.Firewalls[s.firewall].Outbound = []netip.AddrPort{netip.MustParseAddrPort("203.0.113.7:22")}
 	h.cloud.Servers[s.server].AliasIPs = map[int64][]string{s.network: {controlplane.GatewayAddress}}
 	lb := h.cloud.LoadBalancers[s.loadBalancer]
 	lb.Services = []controlplane.Service{{ListenPort: 6443, DestinationPort: 6443}}
@@ -646,6 +649,13 @@ func changeEvery(st controlplane.State) map[string]bool {
 func change(v reflect.Value, reached map[string]bool) {
 	switch v.Kind() {
 	case reflect.Struct:
+		// A value such as netip.AddrPort exports no field, so the only change in reach is zeroing it.
+		if !slices.ContainsFunc(reflect.VisibleFields(v.Type()), func(f reflect.StructField) bool { return f.IsExported() }) {
+			if v.CanSet() && !v.IsZero() {
+				v.SetZero()
+			}
+			return
+		}
 		for i := range v.NumField() {
 			field := v.Type().Field(i)
 			if !field.IsExported() {

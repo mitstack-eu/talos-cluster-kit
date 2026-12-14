@@ -30,7 +30,8 @@ func decodeReport(raw []byte) (any, error) {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.UseNumber()
 	var v any
-	return v, d.Decode(&v)
+	err := d.Decode(&v)
+	return v, err
 }
 
 // applicationsOf is each Argo CD Application a decoded report body lists.
@@ -161,6 +162,7 @@ func (s *standIn) takeLists(w http.ResponseWriter, r *http.Request) {
 	for i := range changed {
 		joined, err := json.Marshal(decoded[i])
 		if err != nil {
+			s.logf("joining the lists into the kept node report %d: %v", i, err)
 			answer(w, http.StatusInternalServerError, map[string]string{"error": "the stand-in cannot join the list"})
 			return
 		}

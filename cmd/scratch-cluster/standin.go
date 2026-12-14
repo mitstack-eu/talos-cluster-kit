@@ -251,7 +251,7 @@ func (s *standIn) takeReport(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	body, wanted, err := s.joinKnownLists(body)
 	if err != nil {
-		w.WriteHeader(http.StatusBadRequest)
+		answer(w, http.StatusBadRequest, map[string]string{"error": "the stand-in cannot join the lists it holds into the report: " + err.Error()})
 		return
 	}
 	s.reports = append(s.reports, storedReport{ReceivedAt: s.now().UTC(), Body: body})

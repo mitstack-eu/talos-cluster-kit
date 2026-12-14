@@ -4039,9 +4039,34 @@ failed fit once their messages are left out.
 ### How each Application's applied objects reach the platform
 
 An Application's applied objects are the Kubernetes objects Argo CD created
-for it, which Argo CD lists in the Application's `status.resources`. Each
-Application's list travels apart from the report, so it never counts against
-the report's 256 KiB. The report names the list by `resourcesDigest`,
+for it, which Argo CD lists in the Application's `status.resources`.
+
+The kit and the platform release apart, so each run first asks the platform
+whether it takes lists apart. Beside its other reads, the report posts
+`{"lists":[]}`, a post of no list, to `LISTS_URL` under the report token. A
+platform with the lists route answers that post with a 200 whose `stored` and
+`refused` are empty arrays. Any other answer means the run treats the platform
+as one without the route. Such answers include the 404 of an older platform,
+an error, or no answer within 5 seconds. The run then logs
+`report: the platform answers a post of no list with HTTP <status>, so the report carries each list inline as far as the platform's limit allows`,
+where `<status>` is `000` when no answer came.
+
+On a platform without the route, each Application keeps its list in
+`resources`, as the release before this one sent it. When that body would
+still pass 256 KiB once the mesh's lines and the pods' keys are cut, the report
+leaves out one Application's list at a time, whole, until the body fits. It
+takes each component's list first, the largest first. A component's
+Application is one whose name starts with `ARGOCD_COMPONENT_PREFIX`, the prefix
+the kit renders from `rollout.ApplicationPrefix`. Only then does it take any
+other list, again the largest first. An app's own Application therefore keeps
+its list longest. Each Application still carries its name, health, sync and
+revision. Such a platform answers every report with a 204, so the run posts
+no list and passes. The platform therefore receives every list the release
+before would have sent it.
+
+On a platform with the route, each Application's list travels apart from the
+report, so it never counts against the report's 256 KiB. The report names the
+list by `resourcesDigest`,
 `sha256:` and the hex SHA-256 of the list's exact bytes, and measures the body
 with that digest in the list's place. The platform answers the report with a
 204 when it holds every list the report names. Otherwise it answers a 200

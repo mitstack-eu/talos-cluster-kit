@@ -1,0 +1,20 @@
+[
+  {
+    "exitStatus": 1,
+    "fixture": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: refused-require-app-label\n",
+    "message": "Error from server: admission webhook \"vpol.validate.kyverno.svc-fail\" denied the request: mitstack-require-app-label: every pod must carry a non-empty mitstack.dev/app label\n",
+    "rule": "mitstack-require-app-label"
+  },
+  {
+    "exitStatus": 0,
+    "fixture": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: refused-require-image-digest\n",
+    "message": "deployment.apps/refused-require-image-digest created (server dry run)\n",
+    "rule": "mitstack-require-image-digest"
+  },
+  {
+    "exitStatus": 1,
+    "fixture": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: pod-security-restricted\n",
+    "message": "Error from server (Forbidden): pods \"pod-security-restricted\" is forbidden: violates PodSecurity \"restricted:latest\": privileged\n",
+    "rule": "pod-security-restricted"
+  }
+]

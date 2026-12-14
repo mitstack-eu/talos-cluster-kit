@@ -1,0 +1,23 @@
+{
+  "claims": [
+    {
+      "capacity": "10Gi",
+      "name": "data-shop-db-1",
+      "namespace": "app-shop",
+      "phase": "Bound",
+      "requestedSize": "10Gi",
+      "storageClass": "local-path"
+    },
+    {
+      "capacity": null,
+      "name": "scratch",
+      "namespace": "app-shop",
+      "phase": "Pending",
+      "requestedSize": "1Gi",
+      "storageClass": null
+    }
+  ],
+  "defaultStorageClasses": [
+    "local-path"
+  ]
+}

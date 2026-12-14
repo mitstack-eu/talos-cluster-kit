@@ -38,7 +38,7 @@ func TestPlatformURL_TheClusterCallsThePlatformItsConfigNamesInTheReportTheEnrol
 		assert.NotContains(t, string(built), robotcluster.PlatformURL, "the build applies mitstack's own platform")
 		manifests = append(manifests, built)
 	}
-	reportURLs, platformURLs := map[string]bool{}, map[string]bool{}
+	reportURLs, listsURLs, platformURLs := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	enrolled := false
 	for _, manifest := range manifests {
 		docs := testutil.Documents(t, manifest)
@@ -47,6 +47,9 @@ func TestPlatformURL_TheClusterCallsThePlatformItsConfigNamesInTheReportTheEnrol
 				for _, env := range jobEnv(t, kind, job) {
 					if url, ok := env["REPORT_URL"]; ok {
 						reportURLs[url] = true
+					}
+					if url, ok := env["LISTS_URL"]; ok {
+						listsURLs[url] = true
 					}
 					if url, ok := env["PLATFORM_URL"]; ok {
 						platformURLs[url] = true
@@ -57,6 +60,7 @@ func TestPlatformURL_TheClusterCallsThePlatformItsConfigNamesInTheReportTheEnrol
 		}
 	}
 	assert.Equal(t, map[string]bool{standInPlatform + "/v1/cluster-reports": true}, reportURLs, "the node report posts to the Config's platform")
+	assert.Equal(t, map[string]bool{standInPlatform + "/v1/cluster-report-lists": true}, listsURLs, "the node report sends its lists to the Config's platform")
 	assert.Equal(t, map[string]bool{standInPlatform: true}, platformURLs, "each Job that calls the platform calls the Config's")
 	assert.True(t, enrolled, "the enrolment Job, which also gives Argo CD's webhook its platform, is among them")
 	keyJob := harborJobPod(t, files[harborFile], components.HarborBucketKeyJob)

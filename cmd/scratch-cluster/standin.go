@@ -85,6 +85,7 @@ func newStandIn(subscription string, run netip.Addr, logf func(format string, ar
 		reportTokens: map[string]bool{}}
 	s.mux.HandleFunc("POST /v1/cluster-enrolments", s.enrol)
 	s.mux.HandleFunc("POST /v1/cluster-reports", s.takeReport)
+	s.mux.HandleFunc("POST /v1/cluster-report-lists", s.takeLists)
 	s.mux.HandleFunc("GET /v1/subscriptions/{subscription}/node-reports", s.listReports)
 	s.mux.HandleFunc("POST /v1/cluster-leases", func(w http.ResponseWriter, _ *http.Request) {
 		answer(w, http.StatusForbidden, map[string]string{"error": "a stand-in for the platform answered, and it leases nothing"})
@@ -248,6 +249,11 @@ func (s *standIn) takeReport(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	body, wanted, err := s.joinKnownLists(body)
+	if err != nil {
+		answer(w, http.StatusBadRequest, map[string]string{"error": "the stand-in cannot join the lists it holds into the report: " + err.Error()})
+		return
+	}
 	s.reports = append(s.reports, storedReport{ReceivedAt: s.now().UTC(), Body: body})
 	if extra := len(s.reports) - keptReports; extra > 0 {
 		s.reports = append([]storedReport(nil), s.reports[extra:]...)
@@ -259,7 +265,11 @@ func (s *standIn) takeReport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	w.WriteHeader(http.StatusAccepted)
+	if len(wanted) > 0 {
+		answer(w, http.StatusOK, map[string][]string{"listsWanted": wanted})
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // restore serves reports, the ones an earlier start kept, as taken.

@@ -115,6 +115,8 @@ const ProofScriptLimit = 2048
 type Inputs struct {
 	// URL is the platform endpoint the report posts to, over HTTPS.
 	URL string
+	// ListsURL is the platform endpoint the report sends the Argo CD object lists the platform wants to, over HTTPS.
+	ListsURL string
 	// SubscriptionID names the cluster's subscription in every report.
 	SubscriptionID string
 	// ToolsImage is the image built from tools/Dockerfile, by digest, which carries the report's and its probe's scripts.
@@ -212,6 +214,7 @@ func Manifests(in Inputs) ([]byte, error) {
 		"Namespace":          nodeconfig.TalosAPINamespace,
 		"Image":              in.ToolsImage,
 		"ReportURL":          in.URL,
+		"ListsURL":           in.ListsURL,
 		"SubscriptionID":     in.SubscriptionID,
 		"TokenSecret":        TokenSecret,
 		"Script":             tools.ScriptDir + "/report.sh",
@@ -312,10 +315,17 @@ func withoutComments(manifests []byte) []byte {
 	return kept
 }
 
+func isHTTPS(address string) bool {
+	u, err := url.Parse(address)
+	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil
+}
+
 func (in Inputs) validate() error {
-	u, err := url.Parse(in.URL)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+	if !isHTTPS(in.URL) {
 		return fmt.Errorf("report URL %q is not an https URL", in.URL)
+	}
+	if !isHTTPS(in.ListsURL) {
+		return fmt.Errorf("lists URL %q is not an https URL", in.ListsURL)
 	}
 	if !subscriptionIDRe.MatchString(in.SubscriptionID) {
 		return fmt.Errorf("subscription id %q is not a label value", in.SubscriptionID)

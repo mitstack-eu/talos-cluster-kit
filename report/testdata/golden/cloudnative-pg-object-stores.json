@@ -1,0 +1,22 @@
+[
+  {
+    "kind": "ObjectStore",
+    "name": "shared",
+    "namespace": "app-pg",
+    "recoveryWindows": {
+      "shared": {
+        "firstRecoverabilityPoint": "2026-11-12T02:00:11Z",
+        "lastFailedBackupTime": null,
+        "lastSuccessfulBackupTime": "2026-11-12T02:00:11Z"
+      }
+    },
+    "subscription": "sub_pg0123456789"
+  },
+  {
+    "kind": "ObjectStore",
+    "name": "fresh",
+    "namespace": "app-pg",
+    "recoveryWindows": {},
+    "subscription": null
+  }
+]

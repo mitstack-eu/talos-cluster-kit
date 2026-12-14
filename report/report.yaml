@@ -306,6 +306,8 @@ containers:
     env:
       - name: REPORT_URL
         value: {{ printf "%q" .ReportURL }}
+      - name: LISTS_URL
+        value: {{ printf "%q" .ListsURL }}
       - name: SUBSCRIPTION_ID
         value: {{ printf "%q" .SubscriptionID }}
       - name: HOST_IP

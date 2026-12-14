@@ -27,9 +27,14 @@
 # leased token in RUNNER_TOKEN_FILE, and its runners member names each removal and each refusal in one entry for each
 # scale set.
 # Its watcher member says whether the watcher's Deployment has a ready pod.
+# Each Application names its applied objects by resourcesDigest, the SHA-256 of the list's exact bytes, and the report
+# sends each list the platform's answer wants to LISTS_URL under the report token, in posts of at most 1 MiB. A list
+# past the 256 KiB the platform takes in one is named by no digest and logged. A platform that does not answer a post of
+# no list to LISTS_URL with what it stored and refused gets each list inline instead, and a body past its limit leaves
+# out one list at a time, first those of the Applications whose names start with ARGOCD_COMPONENT_PREFIX, then any
+# other, each the largest first.
 # A body past the platform's limit leaves out the mesh's oldest lines, then the start and mesh redirection of each pod
-# outside the watched DaemonSets, then whole lists of applied objects, first those of each Application named with
-# ARGOCD_COMPONENT_PREFIX, then any other, each the largest first, and last curl's message in each Traefik answer.
+# outside the watched DaemonSets, and last curl's message in each Traefik answer.
 # With READ_SEALING_CERTIFICATE=true, its sealingCertificate member is the Sealed Secrets controller's public certificate,
 # or its sealingCertificateUnread member says why the read gave none.
 # With SERVICE_PROBE_NAMESPACE set, its serviceProbe member says when External Secrets last refreshed each secret there,
@@ -39,14 +44,15 @@
 # REPORT_GATHER_MOST_SECONDS, opens the watch again when it ends cleanly, and exits when the watch or a report fails.
 # When a read, the body or the token request fails or times out, it posts an unsigned report whose error names it
 # instead, then exits non-zero. Once a report is posted, it gives its own CronJob's finished Jobs without a TTL the
-# one-day TTL, and exits non-zero when it cannot.
-# Usage: REPORT_URL=<https url> SUBSCRIPTION_ID=<id> HOST_IP=<this pod's node> REPORT_PROOF_SCRIPT=<script> MESH_PROBE_URL=<target's url> MESH_PROBE_ANSWER=<its answer> MESH_PROBE_IDENTITY=<its SPIFFE id> MESH_PROBE_CONFIGMAP=<namespace/name> OPENBAO_MEMBERS="<name>=<https url> ..." OPENBAO_CA_FILE=<pem> KNOWN_VALUE_ROLE=<role> KNOWN_VALUE_PATH=<path in kv> [ACCOUNT_TOKEN_FILE=<file>] [SERVICE_PROBE_NAMESPACE=<namespace>] [DATABASE_CA_FILE=<pem>] ARGOCD_URL=<https url> GATEWAYS="<address> ..." EGRESS_URL=<https url> [POD_NAMESPACE=mitstack-node] [REPORT_TOKEN_FILE=/var/run/mitstack/token] [REPORT_READ_SECONDS=21] [RUNNERS_ORGANIZATION=<org> RUNNER_GROUP=<name> RUNNER_SCALE_SETS="<name> ..." RUNNERS_NAMESPACE=<namespace> RUNNER_TOKEN_FILE=<file> GITHUB_API_URL=<https url>] [READ_SEALING_CERTIFICATE=true] [REPORT_GATHER_QUIET_SECONDS=1] [REPORT_GATHER_MOST_SECONDS=10] [ARGOCD_COMPONENT_PREFIX=component-] report.sh [watch]
+# one-day TTL, and exits non-zero when it cannot, or when the platform did not store a list it wanted.
+# Usage: REPORT_URL=<https url> LISTS_URL=<https url> SUBSCRIPTION_ID=<id> HOST_IP=<this pod's node> REPORT_PROOF_SCRIPT=<script> MESH_PROBE_URL=<target's url> MESH_PROBE_ANSWER=<its answer> MESH_PROBE_IDENTITY=<its SPIFFE id> MESH_PROBE_CONFIGMAP=<namespace/name> OPENBAO_MEMBERS="<name>=<https url> ..." OPENBAO_CA_FILE=<pem> KNOWN_VALUE_ROLE=<role> KNOWN_VALUE_PATH=<path in kv> [ACCOUNT_TOKEN_FILE=<file>] [SERVICE_PROBE_NAMESPACE=<namespace>] [DATABASE_CA_FILE=<pem>] ARGOCD_URL=<https url> GATEWAYS="<address> ..." EGRESS_URL=<https url> [POD_NAMESPACE=mitstack-node] [REPORT_TOKEN_FILE=/var/run/mitstack/token] [REPORT_READ_SECONDS=21] [RUNNERS_ORGANIZATION=<org> RUNNER_GROUP=<name> RUNNER_SCALE_SETS="<name> ..." RUNNERS_NAMESPACE=<namespace> RUNNER_TOKEN_FILE=<file> GITHUB_API_URL=<https url>] [READ_SEALING_CERTIFICATE=true] [REPORT_GATHER_QUIET_SECONDS=1] [REPORT_GATHER_MOST_SECONDS=10] [ARGOCD_COMPONENT_PREFIX=component-] report.sh [watch]
 # It exists so the platform sees a cluster it never dials into, as ADR 0072 requires, with os:reader and no Secret right.
 set -euo pipefail
 
 # Nine limits of 21 seconds, the token request's 5, each with a 5-second kill grace, and the post's 20 make 264, which
 # leaves 16 seconds of the Job's activeDeadlineSeconds of 280 for the tools to start. The workload, Argo CD,
-# default-deny, credential, ObjectStore, scan, OpenBao state, service probe, etcd status and egress reads run beside them,
+# default-deny, credential, ObjectStore, scan, OpenBao state, service probe, etcd status and egress reads and the post of
+# no list run beside them,
 # each within one limit, and OpenBao's login and the read of its known value, the mesh probe's call and the read of its outside result, which holds each gateway's reading, the admission
 # fixtures' read and their dry runs, and the pod and Ingress reads with the instance managers' calls, each within two,
 # the pod and Ingress reads with Traefik's calls within two and 5 seconds, the pod and Ingress reads with the mesh log
@@ -103,6 +109,9 @@ mesh_log_daemonsets="istio-system/istio-cni-node $ztunnel_daemonset"
 mesh_log_max_bytes=16777216
 # No body holds more than 256 KiB, so only the newest 256 KiB of a run's lines are kept.
 mesh_lines_max_bytes=262144
+# The platform stores one Application's list up to 256 KiB, and takes at most 1 MiB in one post of lists.
+list_max_bytes=262144
+lists_post_max_bytes=1048576
 # At most this many logs are read at a time, and none once the reads have run one limit.
 mesh_reads_at_once=8
 # Kinds as kubectl --show-kind names them, as blocks name their objects; never secret, as the report holds no Secret right.
@@ -141,12 +150,13 @@ read_into() {
 }
 
 collect() {
-  local mesh_reads cluster_reads argocd_reads etcd_reads egress_reads
+  local mesh_reads cluster_reads argocd_reads etcd_reads egress_reads lists_route_reads
   # The Applications are read before the nodes, so a Job Argo CD reads completed finished before the nodes are read.
   read_into "kubectl get applications" "$work/applications.json" "$limit" kubectl get applications.argoproj.io -n argocd -o json
   read_into "kubectl get nodes" "$work/nodes.json" "$limit" kubectl get nodes -o json --show-managed-fields
   read_mesh & mesh_reads=$!
   read_egress & egress_reads=$!
+  probe_lists_route & lists_route_reads=$!
   read_cluster & cluster_reads=$!
   read_argocd & argocd_reads=$!
   read_into "kubectl get --raw /openid/v1/jwks" "$work/jwks.json" "$limit" kubectl get --raw /openid/v1/jwks
@@ -156,8 +166,40 @@ collect() {
   read_beside cloudnative-pg kubectl get clusters.postgresql.cnpg.io,databases.postgresql.cnpg.io,databaseroles.postgresql.cnpg.io -A -o json
   read_beside storage-and-services kubectl get persistentvolumeclaims,storageclasses.storage.k8s.io,services -A -o json
   read_subscription_resources
-  wait "$mesh_reads" "$cluster_reads" "$argocd_reads" "$etcd_reads" "$egress_reads"
+  wait "$mesh_reads" "$cluster_reads" "$argocd_reads" "$etcd_reads" "$egress_reads" "$lists_route_reads"
   openbao_members > "$work/openbao.json"
+}
+
+# probe_lists_route posts no list to LISTS_URL, so the body sends each list apart only when the platform answers as one
+# with the lists route, and on any other answer carries each list inline as far as the platform's limit allows.
+probe_lists_route() {
+  printf 'Authorization: Bearer %s\n' "$token" > "$work/probe-headers" || return 0
+  read_beside lists-route curl -q -sS --proto '=https' --tlsv1.2 --connect-timeout 5 --max-time 5 -X POST \
+    -H @"$work/probe-headers" -H 'Content-Type: application/json' --data-binary '{"lists":[]}' \
+    -o "$work/lists-route.json" -w '%{http_code}' "$LISTS_URL"
+}
+
+# lists_route sets lists_apart to whether the platform answered the post of no list as one with the lists route, and
+# otherwise logs curl's exit status, its first 256 bytes of error and, on a 200, the answer's first 256 bytes.
+lists_route() {
+  local status detail said
+  lists_apart=false
+  if [ ! -f "$work/lists-route.status" ]; then
+    echo "report: the run could not post no list to the platform, so the report carries each list inline as far as the platform's limit allows"
+    return
+  fi
+  status=$(cat "$work/lists-route.out" 2> /dev/null) || status=
+  if [ "$status" = 200 ] &&
+    jq -e '(.stored | type) == "array" and (.refused | type) == "array"' "$work/lists-route.json" > /dev/null 2>&1; then
+    lists_apart=true
+    return
+  fi
+  echo "report: the platform answers a post of no list with HTTP ${status:-000}, so the report carries each list inline as far as the platform's limit allows"
+  detail="report: the post of no list ended with curl exit status $(cat "$work/lists-route.status")"
+  said=$(head -c 256 "$work/lists-route.err" 2> /dev/null | tr '\n' ' ') || said=
+  [ -z "${said// /}" ] || detail+=", and curl said: ${said% }"
+  [ "$status" != 200 ] || detail+=", and the platform answered: $(head -c 256 "$work/lists-route.json" 2> /dev/null | tr '\n' ' ')"
+  echo "$detail"
 }
 
 # read_egress opens a TLS connection to EGRESS_URL. -q reads no ~/.curlrc, and without --fail any answer over a verified
@@ -877,12 +919,14 @@ report_failure() {
   fail "$name ended with status $status, and the report names it"
 }
 
-# body prints the report on one line, so its length is what jq measures; a member line is NODE ID HOSTNAME PEER-URLS
-# CLIENT-URLS LEARNER, and a status line's cells, split at talosctl's padding of three spaces, are NODE MEMBER DB-SIZE
-# IN-USE LEADER RAFT-INDEX RAFT-TERM RAFT-APPLIED-INDEX LEARNER PROTOCOL STORAGE ERRORS. Past the platform's 256 KiB the body leaves out applied objects one Application's list at a time.
+# body prints the report on one line and measures it as posted once name_lists swaps each list for its digest; a member
+# line is NODE ID HOSTNAME PEER-URLS CLIENT-URLS LEARNER, and a status line's cells, split at talosctl's padding of three
+# spaces, are NODE MEMBER DB-SIZE IN-USE LEADER RAFT-INDEX RAFT-TERM RAFT-APPLIED-INDEX LEARNER PROTOCOL STORAGE ERRORS.
 body() {
   limited "$limit" jq -c -n \
     --arg subscription "$SUBSCRIPTION_ID" \
+    --argjson lists_apart "$lists_apart" \
+    --arg component_prefix "${ARGOCD_COMPONENT_PREFIX:-}" \
     --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     --slurpfile nodes "$work/nodes.json" \
     --slurpfile applications "$work/applications.json" \
@@ -906,7 +950,6 @@ body() {
     --argjson default_deny_status "$(cat "$work/default-deny.status")" \
     --slurpfile openbao "$work/openbao.json" \
     --arg service_probe_namespace "${SERVICE_PROBE_NAMESPACE:-}" \
-    --arg component_prefix "${ARGOCD_COMPONENT_PREFIX:-}" \
     --rawfile service_probe "$work/service-probe.out" \
     --rawfile service_probe_err "$work/service-probe.err" \
     --argjson service_probe_status "$(cat "$work/service-probe.status")" \
@@ -980,6 +1023,20 @@ body() {
     --rawfile autoscaler_status "$work/autoscaler-status.out" \
     --argjson autoscaler_status_code "$(cat "$work/autoscaler-status.status")" \
     --from-file /dev/stdin <<'JQ'
+    # posted_bytes is the size of the body as posted, where on a platform with the lists route name_lists replaces each
+    # Application's list with its digest, which takes as many bytes as this placeholder.
+    def posted_bytes: if ($lists_apart | not) or (.argocd.applications | type) != "array" then . else
+        .argocd.applications |= map(if .resources == null then . else del(.resources) | .resourcesDigest = ("sha256:" + "0" * 64) end) end
+      | tojson | utf8bytelength;
+    # applied_within_limit leaves out one Application's list at a time, whole, until the body fits: first each
+    # component's, then any other, each the largest first, so an app's own Application keeps its list longest.
+    def applied_within_limit: . as $body
+      | [.argocd.applications | to_entries[] | select(.value.resources != null)
+          | {at: .key, component: ($component_prefix != "" and ((.value.name // "") | startswith($component_prefix))),
+             bytes: (.value.resources | tojson | utf8bytelength)}]
+      | sort_by([(.component | not), -.bytes])
+      | reduce .[] as $list ($body;
+          if posted_bytes < 256 * 1024 then . else del(.argocd.applications[$list.at].resources) end);
     def talos_version: (.status.nodeInfo.osImage // "") | (try capture("^Talos \\((?<v>[^)]+)\\)").v catch null);
     def ready: [.status.conditions[]? | select(.type == "Ready") | .status == "True"] | any;
     # Each message the report carries from a controller is cut to 256 characters, so its size has a bound.
@@ -1137,7 +1194,7 @@ body() {
     # mesh_lines_within_limit shares the room the body leaves below 256 KiB among the runs, a smaller run keeping all its
     # lines and the rest an equal share, each the newest lines its share holds, and counts those left out.
     def mesh_lines_within_limit: . as $body | [.nodeMesh | paths(type == "object" and has("lines")) | ["nodeMesh"] + .] as $runs
-      | (reduce $runs[] as $run (.; setpath($run + ["lines"]; [])) | tojson | utf8bytelength) as $bare
+      | (reduce $runs[] as $run (.; setpath($run + ["lines"]; [])) | posted_bytes) as $bare
       | [$runs[] as $run | {run: $run, size: (getpath($run).lines | map(tojson | utf8bytelength + 1) | add // 0)}]
       | sort_by(.size) | to_entries
       # A count of left-out lines grows by at most eight digits.
@@ -1148,15 +1205,6 @@ body() {
               | .linesLeftOut += ((.lines | length) - ($kept | length)) | .lines = $kept)
           | .left -= $given)
       | .body;
-    # applied_within_limit leaves out one Application's applied objects at a time, whole, until the body fits: first each
-    # component's, then any other, each the largest first, so a block's own app keeps its list longest.
-    def applied_within_limit: . as $body
-      | [.argocd.applications | to_entries[] | select(.value.resources != null)
-          | {at: .key, component: ($component_prefix != "" and (.value.name | startswith($component_prefix))),
-             bytes: (.value.resources | tojson | utf8bytelength)}]
-      | sort_by([(.component | not), -.bytes])
-      | reduce .[] as $list ($body;
-          if (tojson | utf8bytelength) < 256 * 1024 then . else del(.argocd.applications[$list.at].resources) end);
     # watcher is whether the report's watcher has a ready pod, none on a cluster that runs one and lacks its Deployment,
     # and carried only once the workloads were read.
     def watcher: if $workloads_status != 0 then {} else
@@ -1494,18 +1542,18 @@ body() {
           then {autoscalerStatus: .} else {} end)
     | if $service_probe_namespace == "" then del(.serviceProbe) else . end
     # The mesh's oldest lines go first, before any reading the platform judges.
-    | if (tojson | utf8bytelength) < 256 * 1024 or (.nodeMesh | type) != "array" then . else mesh_lines_within_limit end
+    | if posted_bytes < 256 * 1024 or (.nodeMesh | type) != "array" then . else mesh_lines_within_limit end
     # A body still past the limit keeps the start and mesh redirection of the watched DaemonSets' pods alone, and every
     # other pod leaves both keys out, so no observer reads a left-out value as null. No observer reads either key of
-    # another pod, while the kit's release read-back and the platform's settle read applied lists.
-    | if (tojson | utf8bytelength) < 256 * 1024 or (.pods | type) != "array" then .
+    # another pod.
+    | if posted_bytes < 256 * 1024 or (.pods | type) != "array" then .
       else (try ($pods | fromjson | [.items[] | select(restarts_watched) | {key: qualified_name, value: true}] | from_entries)
           catch {}) as $watched
         | .pods |= map(if $watched["\(.namespace)/\(.name)"] then . else del(.startedAt, .meshRedirection) end) end
-    | if (tojson | utf8bytelength) < 256 * 1024 or (.argocd.applications | type) != "array" then . else applied_within_limit end
+    | if $lists_apart or posted_bytes < 256 * 1024 or (.argocd.applications | type) != "array" then . else applied_within_limit end
     # A body past the limit even then leaves curl's message out of each Traefik answer and keeps its exit status, which
     # still names the kind of failure. A reason the report gives itself has a null exit status and stays.
-    | if (tojson | utf8bytelength) < 256 * 1024 or (.ingressAnswers | type) != "array" then .
+    | if posted_bytes < 256 * 1024 or (.ingressAnswers | type) != "array" then .
       else .ingressAnswers |= map((.nodePort, .podAddress) |= if .error.exitStatus != null then del(.error.message) else . end) end
 JQ
 }
@@ -1522,19 +1570,159 @@ post() {
     retry=(--retry "$((window / post_pause + 1))" --retry-all-errors --retry-delay "$post_pause" --retry-max-time "$window")
   printf 'Authorization: Bearer %s\n' "$token" > "$work/headers"
   [ ! -s "$work/proof" ] || printf 'Mitstack-Report-Proof: %s\n' "$(cat "$work/proof")" >> "$work/headers"
+  rm -f "$work/post.out"
   status=$(curl -sS --proto '=https' --tlsv1.2 --connect-timeout 5 --max-time "$post_seconds" "${retry[@]}" \
     -X POST -H @"$work/headers" -H 'Content-Type: application/json' \
-    --data-binary @"$work/body.json" -o /dev/null -w '%{http_code}' \
+    --data-binary @"$work/body.json" -o "$work/post.out" -w '%{http_code}' \
     "$REPORT_URL") || status=000
   case $status in
     2[0-9][0-9]) echo "report: the platform took the report" ;;
     *) fail "the platform did not take the report: HTTP $status" ;;
   esac
+  report_status=$status
+}
+
+# name_lists writes body.json from body.full.json, on a platform with the lists route with each Application's applied
+# objects replaced by resourcesDigest, keeping each list in $work/lists under its digest's hex for send_lists and naming
+# none past list_max_bytes, and on any other platform as it is.
+name_lists() {
+  local list bytes digest i=0 names digests=()
+  mkdir -p "$work/lists" || return
+  jq -r '.argocd | objects | .applications | arrays | .[] | .name // ""' "$work/body.full.json" > "$work/list-names" || return
+  if [ "$lists_apart" != true ]; then
+    cp "$work/body.full.json" "$work/body.json"
+    return
+  fi
+  jq -c '.argocd | objects | .applications | arrays | .[] | .resources // null' "$work/body.full.json" > "$work/lists.jsonl" || return
+  mapfile -t names < "$work/list-names" || return
+  while IFS= read -r list; do
+    digest=null
+    if [ "$list" != null ]; then
+      printf '%s' "$list" > "$work/list" || return
+      bytes=$(wc -c < "$work/list") || return
+      if [ "$bytes" -le "$list_max_bytes" ]; then
+        digest=$(sha256sum < "$work/list") || return
+        digest=${digest%% *}
+        mv "$work/list" "$work/lists/$digest" || return
+        digest="\"sha256:$digest\""
+      else
+        echo "report: the applied objects of ${names[i]} take $bytes bytes, past the $list_max_bytes the platform takes in one list, so the report names none"
+      fi
+    fi
+    digests+=("$digest")
+    i=$((i + 1))
+  done < "$work/lists.jsonl"
+  printf '%s\n' "${digests[@]}" | jq -s . > "$work/digests.json" || return
+  jq -c --slurpfile digests "$work/digests.json" '
+    if (.argocd | type) != "object" or (.argocd.applications | type) != "array" then . else
+      .argocd.applications |= [to_entries[] | $digests[0][.key] as $digest | .value
+        | if .resources == null then . elif $digest == null then del(.resources)
+          else del(.resources) | .resourcesDigest = $digest end] end' "$work/body.full.json" > "$work/body.json"
+}
+
+# send_lists sends each list the platform's answer to the report wants, once, in posts of at most
+# lists_post_max_bytes, and sets lists_unsent when the platform did not store one, so main exits non-zero after the
+# TTL step. A platform without the lists route wants none, whatever it answers, and so does a 200 with no listsWanted.
+send_lists() {
+  local digest file bytes wanted batch=() batch_bytes=0
+  lists_unsent=0
+  [ "$lists_apart" = true ] && [ "$report_status" != 204 ] || return 0
+  if [ "$report_status" != 200 ] || ! wanted=$(jq -r 'if type != "object" then error("no object")
+    elif has("listsWanted") | not then empty elif (.listsWanted | type) == "array" then .listsWanted[] else error("no listsWanted") end' "$work/post.out" 2> /dev/null | sort -u); then
+    echo "report: the platform's answer to the report does not name the lists it wants as JSON" >&2
+    lists_unsent=1
+    return 0
+  fi
+  [ -n "$wanted" ] || return 0
+  mapfile -t wanted <<< "$wanted"
+  for digest in "${wanted[@]}"; do
+    file=$work/lists/${digest#sha256:}
+    if ! [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || [ ! -f "$file" ]; then
+      echo "report: the platform wants the list $digest, which this report does not name" >&2
+      lists_unsent=1
+      continue
+    fi
+    if ! bytes=$(wc -c < "$file"); then
+      echo "report: could not size the list $digest" >&2
+      lists_unsent=1
+      continue
+    fi
+    # The post wraps its lists in {"lists":[...]}, 12 bytes, with a comma between two.
+    if [ "${#batch[@]}" -gt 0 ] && [ $((12 + batch_bytes + ${#batch[@]} + bytes)) -gt "$lists_post_max_bytes" ]; then
+      send_batch "${batch[@]}"
+      batch=() batch_bytes=0
+    fi
+    batch+=("$file")
+    batch_bytes=$((batch_bytes + bytes))
+  done
+  [ "${#batch[@]}" -eq 0 ] || send_batch "${batch[@]}"
+  [ "$lists_unsent" -ne 0 ] || echo "report: the platform stored each list it wanted"
+}
+
+# send_batch FILE... posts the lists in FILE... under the report token within what the run's budget leaves after the
+# TTL step's share, trying three times at most, and logs each list the platform refused or left unanswered.
+send_batch() {
+  local file first=1 status left attempt answered refusals refusal reason
+  if ! (
+    printf '{"lists":['
+    for file; do
+      [ "$first" -eq 1 ] || printf ','
+      first=0
+      cat "$file" || exit
+    done
+    printf ']}'
+  ) > "$work/lists-post.json"; then
+    echo "report: could not write the post of the lists the platform wants" >&2
+    lists_unsent=1
+    return 0
+  fi
+  left=$((budget - (SECONDS - report_started) - 2 * (ttl_seconds + 5)))
+  attempt=$(((left - 2) / 3))
+  [ "$attempt" -le "$post_seconds" ] || attempt=$post_seconds
+  if [ "$attempt" -lt 1 ]; then
+    echo "report: too little of the run's budget is left to send the lists the platform wants, so the next report sends them" >&2
+    lists_unsent=1
+    return 0
+  fi
+  if ! printf 'Authorization: Bearer %s\n' "$token" > "$work/lists-headers" || ! rm -f "$work/lists-answer.json"; then
+    echo "report: could not write the headers of the post of the lists the platform wants" >&2
+    lists_unsent=1
+    return 0
+  fi
+  status=$(curl -sS --proto '=https' --tlsv1.2 --connect-timeout 5 --max-time "$attempt" \
+    --retry 2 --retry-connrefused --retry-delay 1 --retry-max-time "$left" \
+    -X POST -H @"$work/lists-headers" -H 'Content-Type: application/json' \
+    --data-binary @"$work/lists-post.json" -o "$work/lists-answer.json" -w '%{http_code}' \
+    "$LISTS_URL") || status=000
+  if [ "$status" != 200 ]; then
+    reason=$(head -c 512 "$work/lists-answer.json" 2> /dev/null | tr '\r\n' '  ' | sed 's/ *$//') || reason=
+    echo "report: the platform did not take the lists: HTTP $status${reason:+: $reason}" >&2
+    lists_unsent=1
+    return 0
+  fi
+  if ! answered=$(jq -r 'if (.stored | type) == "array" and (.refused | type) == "array"
+      then (.stored[] | strings), (.refused[] | objects | .digest | strings) else error("no stored or refused") end' \
+      "$work/lists-answer.json" 2> /dev/null) ||
+    ! refusals=$(jq -r '.refused[] | objects | "\(.digest): \(.reason | tostring | gsub("[\r\n]"; " "))"' "$work/lists-answer.json"); then
+    echo "report: the platform's answer to the lists does not name what it stored and refused as JSON arrays" >&2
+    lists_unsent=1
+    return 0
+  fi
+  while IFS= read -r refusal; do
+    [ -n "$refusal" ] || continue
+    echo "report: the platform refused the list $refusal" >&2
+    lists_unsent=1
+  done <<< "$refusals"
+  for file; do
+    grep -Fxq "sha256:${file##*/}" <<< "$answered" && continue
+    echo "report: the platform's answer to the lists neither stores nor refuses the list sha256:${file##*/}" >&2
+    lists_unsent=1
+  done
 }
 
 main() {
   report_started=$SECONDS
-  : "${REPORT_URL:?names the report endpoint of the platform}" "${SUBSCRIPTION_ID:?names the subscription}" "${HOST_IP:?names the node this pod runs on}"
+  : "${REPORT_URL:?names the report endpoint of the platform}" "${LISTS_URL:?names the platform endpoint that takes the lists}" "${SUBSCRIPTION_ID:?names the subscription}" "${HOST_IP:?names the node this pod runs on}"
   : "${MESH_PROBE_URL:?names the target of the mesh probe}" "${MESH_PROBE_ANSWER:?names what the target answers}"
   : "${MESH_PROBE_IDENTITY:?names the SPIFFE identity of the target}" "${MESH_PROBE_CONFIGMAP:?names the ConfigMap of the outside probe}"
   : "${OPENBAO_MEMBERS?names each OpenBao member and its URL, or none on a cluster that runs no OpenBao}" "${OPENBAO_CA_FILE:?names the authority that signs the OpenBao certificate}"
@@ -1546,11 +1734,15 @@ main() {
   token=$(cat "$token_file")
   made_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   collect
-  body > "$work/body.json" 2> "$work/read.err" || status=$?
+  lists_route
+  body > "$work/body.full.json" 2> "$work/read.err" || status=$?
+  [ "$status" -ne 0 ] || name_lists 2>> "$work/read.err" || status=$?
   [ "$status" -eq 0 ] || report_failure body "$status"
   sign
   post
+  send_lists
   set_day_long_ttl
+  [ "$lists_unsent" -eq 0 ] || exit 1
 }
 
 # set_day_long_ttl gives each finished Job of the report's own CronJob without a TTL the one-day TTL its template

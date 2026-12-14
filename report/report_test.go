@@ -142,17 +142,127 @@ type postedReport struct {
 	proof         string
 	origin        string
 	raw           []byte
-	body          map[string]any
+	// body is the report as the platform serves it to a reader, each list it took joined beside its digest.
+	body map[string]any
 	// unanswered is how many posts the platform closes unanswered before it takes one, and closed how many it closed.
 	unanswered, closed int
+	// lists are the lists the platform took by digest, and listPosts each body that sent them with its bearer.
+	lists     map[string]json.RawMessage
+	listPosts []listsPost
+	// listsStatus and listsAnswer, when set, are how the platform answers every list post, refusal, when set, its
+	// reason for refusing every list it is sent, reportStatus and reportAnswer, when either is set, how it answers every
+	// report, and listsUnanswered whether the platform holds every list post open until the run gives up on it. A post of
+	// no list counts in probes alone, probeAnswer, when set, is the 200 the platform answers it with, and
+	// withoutListsRoute makes the platform one that answers 404 there and, unless reportStatus or reportAnswer is set,
+	// 204 to every report.
+	listsStatus, reportStatus                       int
+	listsAnswer, refusal, reportAnswer, probeAnswer string
+	listsUnanswered, withoutListsRoute              bool
+	probes                                          int
+}
+
+type listsPost struct {
+	authorization string
+	raw           []byte
+}
+
+const listsPath = "/v1/cluster-report-lists"
+
+// wanted is each digest the report names that the platform has not taken, in report order.
+func (p *postedReport) wanted() []string {
+	wanted := []string{}
+	for _, app := range applicationsOf(p.body) {
+		if digest, ok := app["resourcesDigest"].(string); ok && p.lists[digest] == nil && !slices.Contains(wanted, digest) {
+			wanted = append(wanted, digest)
+		}
+	}
+	return wanted
+}
+
+func applicationsOf(body map[string]any) []map[string]any {
+	argocd, _ := body["argocd"].(map[string]any)
+	apps, _ := argocd["applications"].([]any)
+	out := make([]map[string]any, 0, len(apps))
+	for _, app := range apps {
+		if m, ok := app.(map[string]any); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// joinLists serves each taken list as the resources of every application naming it, as the platform's read does.
+func (p *postedReport) joinLists(t *testing.T) {
+	t.Helper()
+	for _, app := range applicationsOf(p.body) {
+		digest, _ := app["resourcesDigest"].(string)
+		if list := p.lists[digest]; list != nil {
+			var resources any
+			require.NoError(t, json.Unmarshal(list, &resources))
+			app["resources"] = resources
+		}
+	}
+}
+
+// takeLists stores each list of a lists post under the digest of its exact bytes and answers what it stored.
+func (p *postedReport) takeLists(w http.ResponseWriter, r *http.Request) {
+	data, err := io.ReadAll(r.Body)
+	if string(data) == `{"lists":[]}` {
+		p.probes++
+	} else {
+		p.listPosts = append(p.listPosts, listsPost{authorization: r.Header.Get("Authorization"), raw: data})
+	}
+	switch {
+	case p.withoutListsRoute:
+		http.NotFound(w, r)
+		return
+	case string(data) == `{"lists":[]}`:
+		_, _ = io.WriteString(w, cmp.Or(p.probeAnswer, `{"stored":[],"refused":[]}`))
+		return
+	}
+	if p.listsUnanswered {
+		<-r.Context().Done()
+		return
+	}
+	if p.listsStatus != 0 {
+		w.WriteHeader(p.listsStatus)
+		_, _ = io.WriteString(w, p.listsAnswer)
+		return
+	}
+	var sent struct {
+		Lists []json.RawMessage `json:"lists"`
+	}
+	if err == nil {
+		err = json.Unmarshal(data, &sent)
+	}
+	if err != nil || sent.Lists == nil {
+		http.Error(w, "no lists", http.StatusBadRequest)
+		return
+	}
+	stored, refused := []string{}, []map[string]string{}
+	for _, list := range sent.Lists {
+		digest := fmt.Sprintf("sha256:%x", sha256.Sum256(list))
+		if p.refusal != "" {
+			refused = append(refused, map[string]string{"digest": digest, "reason": p.refusal})
+			continue
+		}
+		p.lists[digest] = list
+		stored = append(stored, digest)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"stored": stored, "refused": refused})
 }
 
 func fakePlatform(t *testing.T, unanswered int) (*httptest.Server, *postedReport) {
 	t.Helper()
-	posted := &postedReport{unanswered: unanswered}
+	posted := &postedReport{unanswered: unanswered, lists: map[string]json.RawMessage{}}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		posted.mu.Lock()
 		defer posted.mu.Unlock()
+		if r.URL.Path == listsPath {
+			posted.takeLists(w, r)
+			return
+		}
 		if posted.closed < posted.unanswered {
 			posted.closed++
 			conn, _, err := w.(http.Hijacker).Hijack()
@@ -174,7 +284,19 @@ func fakePlatform(t *testing.T, unanswered int) (*httptest.Server, *postedReport
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		w.WriteHeader(http.StatusAccepted)
+		if posted.reportAnswer != "" || posted.reportStatus != 0 {
+			if posted.reportStatus != 0 {
+				w.WriteHeader(posted.reportStatus)
+			}
+			_, _ = io.WriteString(w, posted.reportAnswer)
+			return
+		}
+		if wanted := posted.wanted(); len(wanted) > 0 && !posted.withoutListsRoute {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string][]string{"listsWanted": wanted})
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(server.Close)
 	return server, posted
@@ -189,10 +311,10 @@ func writeServerCA(t *testing.T, server *httptest.Server) string {
 }
 
 func inputs(url string) report.Inputs {
-	return report.Inputs{URL: url, SubscriptionID: "sub_0123456789ab", ToolsImage: testutil.ToolsImage, ProofScript: proofScript}
+	return report.Inputs{URL: url, ListsURL: listsURL, SubscriptionID: "sub_0123456789ab", ToolsImage: testutil.ToolsImage, ProofScript: proofScript}
 }
 
-const reportURL = "https://api.mitstack.dev/v1/cluster-reports"
+const reportURL, listsURL = "https://api.mitstack.dev/v1/cluster-reports", "https://api.mitstack.dev" + listsPath
 
 func manifests(t *testing.T, url string) []byte {
 	t.Helper()
@@ -253,6 +375,12 @@ func runScript(t *testing.T, fakes map[string]string, args []string, env ...stri
 func runScriptClosing(t *testing.T, unanswered int, fakes map[string]string, args []string, env ...string) (*testutil.Tools, *postedReport, string, error) {
 	t.Helper()
 	server, posted := fakePlatform(t, unanswered)
+	return runScriptOn(t, server, posted, fakes, args, env...)
+}
+
+// runScriptOn runs the report's script against the fakes and the fake platform server serving posted.
+func runScriptOn(t *testing.T, server *httptest.Server, posted *postedReport, fakes map[string]string, args []string, env ...string) (*testutil.Tools, *postedReport, string, error) {
+	t.Helper()
 	all := map[string]string{"talosctl": fakeTalosctl, "kubectl": fakeKubectl}
 	maps.Copy(all, fakes)
 	tools := testutil.NewTools(t, all)
@@ -268,7 +396,7 @@ func runScriptClosing(t *testing.T, unanswered int, fakes map[string]string, arg
 	ca := writeServerCA(t, server)
 	out, err := testutil.RunBash(t, script, tools.Env(append([]string{
 		"GATEWAYS=10.0.0.2 10.0.0.248 10.0.0.249", "EGRESS_URL=" + egressTarget(t),
-		"REPORT_URL=" + server.URL, "SUBSCRIPTION_ID=sub_0123456789ab", "HOST_IP=10.0.0.6", "REPORT_PROOF_SCRIPT=" + rendered["REPORT_PROOF_SCRIPT"],
+		"REPORT_URL=" + server.URL, "LISTS_URL=" + server.URL + listsPath, "SUBSCRIPTION_ID=sub_0123456789ab", "HOST_IP=10.0.0.6", "REPORT_PROOF_SCRIPT=" + rendered["REPORT_PROOF_SCRIPT"],
 		"REPORT_TOKEN_FILE=" + token, "CURL_CA_BUNDLE=" + ca, "MESH_PROBE_URL=" + meshTarget(t),
 		"MESH_PROBE_ANSWER=" + rendered["MESH_PROBE_ANSWER"], "MESH_PROBE_IDENTITY=" + rendered["MESH_PROBE_IDENTITY"],
 		"MESH_PROBE_CONFIGMAP=" + rendered["MESH_PROBE_CONFIGMAP"], "OPENBAO_MEMBERS=" + openBao(t, healthyOpenBao...),
@@ -276,6 +404,7 @@ func runScriptClosing(t *testing.T, unanswered int, fakes map[string]string, arg
 		"ACCOUNT_TOKEN_FILE=" + account, "SERVICE_PROBE_NAMESPACE=" + components.ServiceProbeNamespace, "ARGOCD_URL=" + argoCD(t, signedOut, http.StatusOK, loginsOff), "ARGOCD_COMPONENT_PREFIX=" + rendered["ARGOCD_COMPONENT_PREFIX"]}, env...)...), args...)
 	posted.mu.Lock()
 	defer posted.mu.Unlock()
+	posted.joinLists(t)
 	return tools, posted, out, err
 }
 
@@ -374,24 +503,7 @@ func TestReport_PostsEachNodeWithItsTalosVersionAndAllocatableTheEtcdMembershipA
 	testutil.Golden(t, filepath.Join("testdata", "golden", "healthy-body.json"), posted.raw)
 	assert.Equal(t, "Bearer report-token-fixture", posted.authorization)
 	assert.Equal(t, "sub_0123456789ab", posted.body["subscriptionId"])
-	assert.Equal(t, []any{
-		map[string]any{"name": "poc-talos4-cp1", "ready": true, "talosVersion": "v1.14.4", "kubeletVersion": "v1.37.1", "internalIP": "10.0.0.5",
-			"bootID":    "6f1c2a4e-8b3d-4f5a-9c7e-0d2b4a6c8e1f",
-			"addresses": []any{map[string]any{"type": "InternalIP", "address": "10.0.0.5"}, map[string]any{"type": "Hostname", "address": "poc-talos4-cp1"}}, "allocatable": map[string]any{"cpu": "3950m", "memory": "7712Mi", "pods": "110"}, "zone": "fsn1", "region": "eu-central",
-			"zoneLabelManagers": []any{map[string]any{"manager": "mitstack-node-topology", "operation": "Update", "time": "2026-11-04T08:05:00Z"}},
-			"taints":            []any{map[string]any{"key": "node-role.kubernetes.io/control-plane", "value": nil, "effect": "NoSchedule"}}, "unschedulable": false, "machineConfig": "sha256:5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c", "serverCreatedAt": nil},
-		map[string]any{"name": "poc-talos4-cp2", "ready": true, "talosVersion": "v1.14.4", "kubeletVersion": "v1.37.1", "internalIP": "10.0.0.6",
-			"bootID":    "a3e5c7b9-1d2f-4a6b-8c0e-2f4a6b8c0d1e",
-			"addresses": []any{map[string]any{"type": "InternalIP", "address": "10.0.0.6"}}, "allocatable": map[string]any{"cpu": "4", "memory": "15622080Ki", "pods": "110"}, "zone": "nbg1", "region": nil,
-			"zoneLabelManagers": []any{map[string]any{"manager": "kubectl-label", "operation": "Update", "time": "2026-11-04T08:07:00Z"}},
-			"taints":            []any{}, "unschedulable": false, "machineConfig": "sha256:9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e", "serverCreatedAt": "2026-12-05T16:34:53+00:00"},
-		map[string]any{"name": "poc-talos4-cp3", "ready": false, "talosVersion": "v1.14.3", "kubeletVersion": "v1.37.1", "internalIP": "10.0.0.7",
-			"bootID":    "d4b6f8a0-2c4e-4b6d-8f0a-3c5e7a9b1d2f",
-			"addresses": []any{map[string]any{"type": "InternalIP", "address": "10.0.0.7"}}, "allocatable": map[string]any{"cpu": "1950m", "memory": "3615Mi", "pods": "110"}, "zone": nil, "region": nil,
-			"zoneLabelManagers": []any{},
-			"taints": []any{map[string]any{"key": "node.kubernetes.io/unschedulable", "value": nil, "effect": "NoSchedule"},
-				map[string]any{"key": "mitstack.dev/pool", "value": "db", "effect": "NoExecute"}}, "unschedulable": true, "machineConfig": nil, "serverCreatedAt": nil},
-	}, posted.body["nodes"], "each node's addresses with their types, the release its machine-config annotation names or null, the time its server-created annotation names or null, its zone and region labels, every manager of its zone label, each taint without the time it was added, and whether the node is unschedulable")
+	assert.Equal(t, readJSON(t, "testdata", "golden", "nodes.json"), posted.body["nodes"], "each node's addresses with their types, the release its machine-config annotation names or null, the time its server-created annotation names or null, its zone and region labels, every manager of its zone label, each taint without the time it was added, and whether the node is unschedulable")
 	assert.Equal(t, []any{}, posted.body["ingresses"], "a cluster with no Ingress reports an empty list")
 	assert.Equal(t, readJSON(t, "testdata", "golden", "argocd.json"), posted.body["argocd"], "each Application names the revision Argo CD compared it against or null and its last sync's phase with the message cut to 256 characters, and a Secret is among the applied objects, each with its identity, sync and health alone, while a Healthy CronJob's message, which says its last run failed, stays")
 	wantCalls := []string{
@@ -654,7 +766,140 @@ func proofRequest(posted *postedReport) string {
 	return fmt.Sprintf("%s--for %s --body-sha256 %x", tokenRequest, posted.origin, sha256.Sum256(posted.raw))
 }
 
-func TestReport_LeavesOutTheLargestApplicationsAppliedObjectsAloneWhenCarryingThemWouldPassThePlatformsLimit(t *testing.T) {
+const (
+	clusterRootList           = "sha256:62dcee5ef135fa2701256bdd6f11dc17c992a25260a42fd34d344089a8781e98"
+	repositoryCredentialsList = "sha256:e7d0b570618d6e7a64829b4b258c59384f9f2be2d218685b08415dd5652dc3f7"
+	shopList                  = "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+)
+
+// namedDigests is the digest each Application of a posted report names by its name, nil for none, failing on an
+// Application that carries its list inline.
+func namedDigests(t *testing.T, raw []byte) map[string]any {
+	t.Helper()
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(raw, &body))
+	out := map[string]any{}
+	for _, app := range applicationsOf(body) {
+		assert.NotContains(t, app, "resources", "%s carries its list inside the report", app["name"])
+		out[app["name"].(string)] = app["resourcesDigest"]
+	}
+	return out
+}
+
+// sentDigests is the digest of each list every list post carried, in the order it was sent.
+func sentDigests(t *testing.T, posted *postedReport) []string {
+	t.Helper()
+	out := []string{}
+	for _, post := range posted.listPosts {
+		var sent struct {
+			Lists []json.RawMessage `json:"lists"`
+		}
+		require.NoError(t, json.Unmarshal(post.raw, &sent))
+		for _, list := range sent.Lists {
+			out = append(out, fmt.Sprintf("sha256:%x", sha256.Sum256(list)))
+		}
+	}
+	return out
+}
+
+func TestReport_SendsEachListThePlatformWantsOnceUnderTheReportTokenAndNoListItHolds(t *testing.T) {
+	server, posted := fakePlatform(t, 0)
+	posted.lists[clusterRootList] = json.RawMessage(`[]`)
+
+	_, _, out, err := runScriptOn(t, server, posted, kubectlWith(applicationsRead,
+		`jq '.items += [.items[-1] | .metadata.name = "shop-copy"]' testdata/applications.json`), nil)
+
+	require.NoError(t, err, out)
+	assert.Equal(t, map[string]any{"cluster-root": clusterRootList, "repository-credentials": repositoryCredentialsList,
+		"shop": shopList, "shop-copy": shopList}, namedDigests(t, posted.raw), "each list is named by the digest of its exact bytes")
+	require.Len(t, posted.listPosts, 1)
+	assert.Equal(t, "Bearer "+reportToken, posted.listPosts[0].authorization)
+	assert.ElementsMatch(t, []string{repositoryCredentialsList, shopList}, sentDigests(t, posted),
+		"a list two Applications share goes once, and the list the platform holds stays home")
+
+	_, _, out, err = runScriptOn(t, server, posted, nil, nil)
+	require.NoError(t, err, "a report the platform answers 204, holding each list it names, failed:\n%s", out)
+	assert.Len(t, posted.listPosts, 1, "a report whose lists the platform holds sends none")
+
+	posted.reportAnswer = `{}`
+	_, _, out, err = runScriptOn(t, server, posted, nil, nil)
+	require.NoError(t, err, "a report the platform answers 200 without listsWanted failed:\n%s", out)
+	assert.Len(t, posted.listPosts, 1, "an answer without listsWanted wants no list")
+}
+
+// failingOn fakes tool to fail on an argument matching pattern and to run the real tool on any other.
+func failingOn(tool, pattern string) map[string]string {
+	return map[string]string{tool: `for arg; do case $arg in ` + pattern + `) exit 1 ;; esac; done
+exec "$(PATH=${PATH#*:} command -v ` + tool + `)" "$@"`}
+}
+
+func TestReport_ThatCannotSendItsListsStillSetsTheDayLongTTLAndExitsNonZeroNamingWhy(t *testing.T) {
+	type failure struct {
+		status                        int
+		answer, refusal, reportAnswer string
+		fakes                         map[string]string
+		says                          string
+	}
+	failures := map[string]failure{
+		"the platform answers 503": {status: http.StatusServiceUnavailable,
+			says: "report: the platform did not take the lists: HTTP 503"},
+		"the platform answers 400 naming why": {status: http.StatusBadRequest, answer: "no lists\n",
+			says: "report: the platform did not take the lists: HTTP 400: no lists"},
+		"the platform answers 202": {status: http.StatusAccepted,
+			says: "report: the platform did not take the lists: HTTP 202"},
+		"the platform answers 200 naming neither what it stored nor what it refused": {status: http.StatusOK, answer: `{}`,
+			says: "report: the platform's answer to the lists does not name what it stored and refused as JSON arrays"},
+		"the platform answers 200 leaving a list it was sent unnamed": {status: http.StatusOK, answer: `{"stored":[],"refused":[]}`,
+			says: "report: the platform's answer to the lists neither stores nor refuses the list " + clusterRootList},
+		"the platform refuses each list": {refusal: "the cluster's lists pass 64 MiB",
+			says: "report: the platform refused the list " + clusterRootList + ": the cluster's lists pass 64 MiB"},
+		"the run cannot write the post of the lists": {fakes: failingOn("cat", "*/lists/*"),
+			says: "report: could not write the post of the lists the platform wants"},
+		"the run cannot write the headers of the post of the lists": {fakes: failingOn("rm", "*/lists-answer.json"),
+			says: "report: could not write the headers of the post of the lists the platform wants"},
+	}
+	for name, digest := range map[string]string{"a file beside the lists": "sha256:../body.full.json", "a short digest": "sha256:0123abcd",
+		"a well-formed digest the report does not name": "sha256:" + strings.Repeat("0", 64)} {
+		failures["the platform wants "+name] = failure{reportAnswer: `{"listsWanted":["` + digest + `"]}`,
+			says: "report: the platform wants the list " + digest + ", which this report does not name\n"}
+	}
+	for name, answer := range map[string]string{"whose listsWanted is no list": `{"listsWanted":"all"}`, "with null": `null`, "with an array": `[1]`, "with no JSON": `not json`} {
+		failures["the platform answers the report 200 "+name] = failure{reportAnswer: answer, says: "report: the platform's answer to the report does not name the lists it wants as JSON"}
+	}
+	for name, tc := range failures {
+		t.Run(name, func(t *testing.T) {
+			server, posted := fakePlatform(t, 0)
+			posted.listsStatus, posted.listsAnswer, posted.refusal, posted.reportAnswer = tc.status, tc.answer, tc.refusal, tc.reportAnswer
+			failed := "[" + reportJob("mitstack-node", "mitstack-node-report-old-failed", "mitstack-node-report", failedRun, noTTL) + "]"
+			fakes := map[string]string{"kubectl": kubectlAnswering(map[string]string{workloadsRead: withJobs(failed), "patch jobs.batch": "echo patched"})}
+			maps.Copy(fakes, tc.fakes)
+
+			tools, _, out, err := runScriptOn(t, server, posted, fakes, nil)
+
+			require.Error(t, err, "a run whose lists the platform did not store passed:\n%s", out)
+			assert.Contains(t, out, tc.says)
+			assert.Equal(t, 1, posted.posts, "the report the platform took")
+			assert.Equal(t, tc.status != 0 || tc.refusal != "", len(posted.listPosts) > 0,
+				"a post of lists goes only with a list the report names and the platform's answer wants, once the run could write it")
+			assert.Equal(t, []string{"kubectl " + selfCheck, ttlPatch + " mitstack-node-report-old-failed"}, ttlStepCalls(t, tools),
+				"the run still gives its finished Jobs the one-day TTL")
+		})
+	}
+}
+
+func TestReport_ThatCannotSizeAListNamesItSendsTheListsBeforeAndAfterItAndExitsNonZero(t *testing.T) {
+	sizing := `case "$(readlink /proc/$$/fd/0)" in */lists/` + strings.TrimPrefix(clusterRootList, "sha256:") + `) exit 1 ;; esac
+exec "$(PATH=${PATH#*:} command -v wc)" "$@"`
+
+	_, posted, out, err := runReport(t, map[string]string{"wc": sizing})
+
+	require.Error(t, err, "a run that sent no list it could not size passed:\n%s", out)
+	assert.Contains(t, out, "report: could not size the list "+clusterRootList+"\n")
+	assert.ElementsMatch(t, []string{shopList, repositoryCredentialsList}, sentDigests(t, posted),
+		"the list queued before the one it could not size and the list after it still go")
+}
+
+func TestReport_NamesNoListForAnApplicationWhoseAppliedObjectsPassTheLimitOfOneListAndSaysSo(t *testing.T) {
 	cases := map[string]struct {
 		answers map[string]string
 		kinds   []string
@@ -678,7 +923,9 @@ func TestReport_LeavesOutTheLargestApplicationsAppliedObjectsAloneWhenCarryingTh
 			require.NoError(t, err, out)
 			assert.LessOrEqual(t, len(posted.raw), 256<<10, "the body fits the platform's limit")
 			assert.Len(t, posted.body["ingressAnswers"], 150, "every Traefik node's answers for 50 hosts, each message cut to 256 characters, count against the limit")
-			assert.Equal(t, readJSON(t, "testdata", "golden", "argocd-without-largest-applied.json"), posted.body["argocd"], "the largest list is left out whole, and each Application keeps its revision, so no observer reads a left-out object absent")
+			assert.Equal(t, readJSON(t, "testdata", "golden", "argocd-without-largest-applied.json"), posted.body["argocd"], "the list past the limit is left out whole, and each Application keeps its revision, so no observer reads a left-out object absent")
+			assert.Nil(t, namedDigests(t, posted.raw)["cluster-root"], "the report names no list the platform would refuse")
+			assert.Regexp(t, `report: the applied objects of cluster-root take \d+ bytes, past the 262144 the platform takes in one list, so the report names none\n`, out)
 			assert.Len(t, posted.body["nodes"], 3, "the rest of the report stays whole")
 			assert.ElementsMatch(t, tc.kinds, posted.body["subscriptionResourceKinds"], "a kind whose objects would pass 1000 is left out whole")
 			assert.Len(t, posted.body["subscriptionResources"], tc.objects, "each kind listed is listed whole")
@@ -686,25 +933,72 @@ func TestReport_LeavesOutTheLargestApplicationsAppliedObjectsAloneWhenCarryingTh
 	}
 }
 
-func TestReport_LeavesOutTheListsOfComponentsLargestFirstAndAnyOtherListOnlyOnceThoseAreGone(t *testing.T) {
+func TestReport_CarriesEachListInlineToAPlatformWithoutTheListsRouteAsFarAsItsLimitAllowsComponentsGoingFirstLargestFirst(t *testing.T) {
+	answers := map[string]struct {
+		status int
+		body   string
+	}{"204": {}, "200 naming no list": {http.StatusOK, `{"took":true}`}, "202": {http.StatusAccepted, ""}}
 	for name, tc := range map[string]struct {
 		lists string
 		want  map[string]int
 	}{
+		"a body within the limit carries every list": {`{"component-kyverno": 30, "cluster": 40, "app-shop": 10}`, map[string]int{"component-kyverno": 30, "cluster": 40, "app-shop": 10}},
 		"a body past the limit by less than the largest component's list leaves out that list alone, though another list is larger": {`{"component-kyverno": 300, "component-harbor": 150, "cluster": 340, "app-shop": 100}`, map[string]int{"component-kyverno": -1, "component-harbor": 150, "cluster": 340, "app-shop": 100}},
 		"a body past the limit by more than every component's list leaves those out, then the largest other list":                   {`{"component-kyverno": 120, "component-harbor": 100, "component-cert-manager": 30, "cluster": 450, "app-shop": 340}`, map[string]int{"component-kyverno": -1, "component-harbor": -1, "component-cert-manager": -1, "cluster": -1, "app-shop": 340}},
 	} {
-		t.Run(name, func(t *testing.T) {
-			_, posted, out, err := runReport(t, kubectlWith(applicationsRead, "jq -n --argjson lists '"+tc.lists+`' '{items: [$lists | to_entries[] | .key as $app | {metadata: {name: $app, namespace: "argocd"}, status: {health: {status: "Healthy"}, sync: {status: "Synced"}, resources: [range(.value) | {group: "apps", kind: "Deployment", namespace: "app-shop", name: "\($app)-\(10000 + . | tostring | .[1:])", status: "Synced", health: {status: "Degraded", message: ("x" * 200)}}]}}]}'`))
+		for answer, reply := range answers {
+			t.Run(name+", the report answered "+answer, func(t *testing.T) {
+				server, posted := fakePlatform(t, 0)
+				posted.withoutListsRoute, posted.reportStatus, posted.reportAnswer = true, reply.status, reply.body
 
-			require.NoError(t, err, out)
-			carried := map[string]int{}
-			for _, app := range testutil.Field(t, posted.body, "argocd", "applications").([]any) {
-				resources, listed := app.(map[string]any)["resources"].([]any)
-				carried[app.(map[string]any)["name"].(string)] = map[bool]int{true: len(resources), false: -1}[listed]
-			}
-			assert.Equal(t, tc.want, carried, "the objects each Application carries, -1 for no list, in a body of %d bytes", len(posted.raw))
-		})
+				_, _, out, err := runScriptOn(t, server, posted, kubectlWith(applicationsRead, "jq -n --argjson lists '"+tc.lists+`' '{items: [$lists | to_entries[] | .key as $app | {metadata: {name: $app, namespace: "argocd"}, status: {health: {status: "Healthy"}, sync: {status: "Synced"}, resources: [range(.value) | {group: "apps", kind: "Deployment", namespace: "app-shop", name: "\($app)-\(10000 + . | tostring | .[1:])", status: "Synced", health: {status: "Degraded", message: ("x" * 200)}}]}}]}'`), nil)
+
+				require.NoError(t, err, out)
+				assert.Equal(t, []int{1, 1, 0}, []int{posted.posts, posted.probes, len(posted.listPosts)}, "the report the platform took, the post of no list that found no route, and the posts of lists")
+				assert.Contains(t, out, "report: the platform answers a post of no list with HTTP 404, so the report carries each list inline as far as the platform's limit allows\n"+
+					"report: the post of no list ended with curl exit status 0\n")
+				carried := map[string]int{}
+				for _, app := range applicationsOf(posted.body) {
+					resources, listed := app["resources"].([]any)
+					carried[app["name"].(string)] = map[bool]int{true: len(resources), false: -1}[listed]
+				}
+				assert.Equal(t, tc.want, carried, "the objects each Application carries, -1 for no list, in a body of %d bytes", len(posted.raw))
+			})
+		}
+	}
+}
+
+func TestReport_LogsTheFirst256BytesOfAProbeAnswerThatSwitchesNothingAndCarriesEachListInline(t *testing.T) {
+	server, posted := fakePlatform(t, 0)
+	posted.probeAnswer = `{"stored":"` + strings.Repeat("x", 300) + `"}`
+
+	_, _, out, err := runScriptOn(t, server, posted, nil, nil)
+
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "report: the post of no list ended with curl exit status 0, and the platform answered: "+posted.probeAnswer[:256]+"\n")
+	assert.Empty(t, posted.listPosts, "a run that carries each list inline posts none")
+}
+
+// twoHundredApplications answers 200 Applications whose lists of 20 objects each take two posts together.
+const twoHundredApplications = `jq -n '{items: [range(200) | "app-\(.)" as $app | {metadata: {name: $app, namespace: "argocd"}, status: {health: {status: "Healthy"}, sync: {status: "Synced"}, resources: [range(20) | {group: "apps", kind: "Deployment", namespace: $app, name: "web-\(.)", status: "Synced", health: {status: "Degraded", message: ("x" * 200)}}]}}]}'`
+
+func TestReport_SendsEveryListOf200ApplicationsWhoseListsTogetherPassThePlatformsLimitInBatchesOfAtMostOneMebibyte(t *testing.T) {
+	_, posted, out, err := runReport(t, kubectlWith(applicationsRead, twoHundredApplications))
+
+	require.NoError(t, err, out)
+	assert.LessOrEqual(t, len(posted.raw), 256<<10, "the report fits the platform's limit")
+	digests := namedDigests(t, posted.raw)
+	require.Len(t, digests, 200)
+	sent := 0
+	for i, post := range posted.listPosts {
+		assert.LessOrEqual(t, len(post.raw), 1<<20, "list post %d fits the platform's limit for one post", i)
+		assert.Equal(t, "Bearer "+reportToken, post.authorization, "list post %d carries the report token", i)
+		sent += len(post.raw)
+	}
+	assert.Greater(t, sent, 256<<10, "the lists together pass the limit of one report")
+	for _, app := range applicationsOf(posted.body) {
+		assert.NotNil(t, digests[app["name"].(string)], "%s names its list", app["name"])
+		assert.Len(t, app["resources"], 20, "%s's list reached the platform whole", app["name"])
 	}
 }
 
@@ -792,43 +1086,18 @@ func TestReport_PostsEachMemberItReadsFromAHealthyCluster(t *testing.T) {
 			readJSON(t, "testdata", "golden", "system-volumes.json")},
 		"the key set the API server signs service account tokens with, under jwks": {"jwks",
 			"the report's jwks member is the API server's key set as read", readJSON(t, "testdata", "jwks.json")},
-		"CloudNativePG's clusters with their current primary, archiving and last backup, databases and roles": {"cloudNativePG", "", []any{
-			map[string]any{"namespace": "app-pg", "kind": "Cluster", "name": "shared", "subscription": "sub_pg0123456789",
-				"phase": "Cluster in healthy state", "instances": float64(2), "readyInstances": float64(2), "currentPrimary": "shared-1",
-				"continuousArchiving": map[string]any{"status": "True", "reason": "ContinuousArchivingSuccess", "message": "Continuous archiving is working"},
-				"lastBackup":          map[string]any{"status": "False", "reason": "LastBackupFailed", "message": "can't execute backup: exit status 4"},
-				"instanceStatus":      []any{}},
-			map[string]any{"namespace": "app-pg", "kind": "Database", "name": "shop", "subscription": "sub_shop01234567",
-				"applied": true, "message": nil},
-			map[string]any{"namespace": "app-pg", "kind": "DatabaseRole", "name": "shop", "subscription": nil,
-				"applied": false, "message": `role "shop" cannot be created: the cluster is not ready`}}},
+		"CloudNativePG's clusters with their current primary, archiving and last backup, databases and roles": {"cloudNativePG", "",
+			readJSON(t, "testdata", "golden", "cloudnative-pg.json")},
 		"each plugin CloudNativePG finds by a Service in its own namespace, in name order, and none a Service elsewhere names": {
 			"cloudNativePGPlugins", "", []any{"barman-cloud.cloudnative-pg.io", "other.example"}},
-		"each ObjectStore with every server's recovery window, and one the plugin has not written a status for": {"cloudNativePGObjectStores", "", []any{
-			map[string]any{"namespace": "app-pg", "kind": "ObjectStore", "name": "shared", "subscription": "sub_pg0123456789",
-				"recoveryWindows": map[string]any{"shared": map[string]any{"firstRecoverabilityPoint": "2026-11-12T02:00:11Z",
-					"lastSuccessfulBackupTime": "2026-11-12T02:00:11Z", "lastFailedBackupTime": nil}}},
-			map[string]any{"namespace": "app-pg", "kind": "ObjectStore", "name": "fresh", "subscription": nil, "recoveryWindows": map[string]any{}}}},
-		"each claim with its storage class, phase, requested size and bound capacity, and the default storage classes": {"storage", "", map[string]any{
-			"claims": []any{
-				map[string]any{"namespace": "app-shop", "name": "data-shop-db-1", "storageClass": "local-path", "phase": "Bound", "requestedSize": "10Gi", "capacity": "10Gi"},
-				map[string]any{"namespace": "app-shop", "name": "scratch", "storageClass": nil, "phase": "Pending", "requestedSize": "1Gi", "capacity": nil},
-			},
-			"defaultStorageClasses": []any{"local-path"},
-		}},
-		"every Service with its type, whether or not a block labelled it": {"services", "", []any{
-			map[string]any{"namespace": "default", "name": "kubernetes", "type": "ClusterIP"},
-			map[string]any{"namespace": "app-shop", "name": "shop-db-rw", "type": "ClusterIP"},
-			map[string]any{"namespace": "app-shop", "name": "edge", "type": "NodePort"},
-			map[string]any{"namespace": "argocd", "name": "argocd-server", "type": "ClusterIP"},
-			map[string]any{"namespace": "argocd", "name": "argocd-repo-server", "type": "ClusterIP"},
-			map[string]any{"namespace": "cnpg-system", "name": "cnpg-webhook-service", "type": "ClusterIP"},
-			map[string]any{"namespace": "cnpg-system", "name": "other-plugin", "type": "ClusterIP"},
-			map[string]any{"namespace": "cnpg-system", "name": "barman-cloud", "type": "ClusterIP"},
-			map[string]any{"namespace": "app-shop", "name": "plugin-lookalike", "type": "ClusterIP"}}},
+		"each ObjectStore with every server's recovery window, and one the plugin has not written a status for": {"cloudNativePGObjectStores", "",
+			readJSON(t, "testdata", "golden", "cloudnative-pg-object-stores.json")},
+		"each claim with its storage class, phase, requested size and bound capacity, and the default storage classes": {"storage", "",
+			readJSON(t, "testdata", "golden", "storage.json")},
+		"every Service with its type, whether or not a block labelled it": {"services", "",
+			readJSON(t, "testdata", "golden", "services.json")},
 		"the node-report contract and each of the verdict's nine checks": {"checks", "", everyCheck},
-		"Argo CD's Services": {"argocd.services", "", []any{
-			map[string]any{"name": "argocd-server", "type": "ClusterIP"},
+		"Argo CD's Services": {"argocd.services", "", []any{map[string]any{"name": "argocd-server", "type": "ClusterIP"},
 			map[string]any{"name": "argocd-repo-server", "type": "ClusterIP"}}},
 		"Argo CD's Ingresses": {"argocd.ingresses", "", []any{map[string]any{"name": "argocd-server"}}},
 		"every Ingress in every namespace with its class and the addresses its status holds, and one of a class Traefik does not serve with none": {
@@ -836,58 +1105,16 @@ func TestReport_PostsEachMemberItReadsFromAHealthyCluster(t *testing.T) {
 		"Argo CD's pods with their images": {"kubernetes", "", map[string]any{"argocdPods": []any{map[string]any{
 			"name": "argocd-server-5d9c7b8f4-x2x7q", "containers": []any{map[string]any{
 				"image": "quay.io/argoproj/argocd:v3.5.5@sha256:13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0aa4a9a6ff5e4f3c"}}}}}},
-		"each default-deny policy with its selector, types and rule counts": {"defaultDenyPolicies", "", []any{
-			map[string]any{"namespace": "app-shop", "name": "mitstack-default-deny", "podSelector": map[string]any{},
-				"policyTypes": []any{"Ingress", "Egress"}, "ingressRules": float64(0), "egressRules": float64(0), "managedBy": "kyverno"},
-			map[string]any{"namespace": "app-pg", "name": "mitstack-default-deny", "podSelector": map[string]any{"matchLabels": map[string]any{"app": "pg"}},
-				"policyTypes": []any{"Ingress"}, "ingressRules": float64(1), "egressRules": float64(0), "managedBy": nil}}},
-		"when the service probe's secret was last refreshed, its certificate last issued and each sealed file last opened": {"serviceProbe", "", map[string]any{
-			"externalSecrets": []any{map[string]any{"name": "certificate-copy", "refreshedAt": "2026-10-23T15:41:07Z", "ready": true}},
-			"certificates": []any{map[string]any{"name": "test-certificate", "issuedAt": "2026-10-23T15:32:10Z",
-				"renewalAt": "2026-10-23T15:47:10Z", "revision": float64(9), "ready": true}},
-			"sealedSecrets": []any{
-				map[string]any{"name": "drill-2", "createdAt": "2026-10-23T15:40:00Z", "generation": float64(1), "observedGeneration": float64(1),
-					"synced": true, "syncedAt": "2026-10-23T15:40:02Z"},
-				map[string]any{"name": "drill-3", "createdAt": "2026-10-23T15:44:58Z", "generation": float64(1), "observedGeneration": nil,
-					"synced": false, "syncedAt": nil},
-				map[string]any{"name": "drill-4", "createdAt": "2026-10-23T15:41:00Z", "generation": float64(1), "observedGeneration": float64(1),
-					"synced": false, "syncedAt": nil}}}},
-		"each sealed repository credential's name, secret type, project and URL, from its template alone": {"repositorySecrets", "", []any{
-			map[string]any{"name": "cluster-repository", "secretType": "repository", "project": "",
-				"url": "ssh://git@ssh.github.com:443/mitstack-eu/poc-talos4-cluster.git"},
-			map[string]any{"name": "app-repository-shop", "secretType": "repository", "project": "app-shop",
-				"url": "ssh://git@ssh.github.com:443/mitstack-eu/shop-gitops.git"},
-			map[string]any{"name": "write-back", "secretType": "repo-creds", "project": "", "url": ""}}},
-		"each AppProject with its source repositories": {"appProjects", "", []any{
-			map[string]any{"name": "app-shop", "sourceRepos": []any{"ssh://git@ssh.github.com:443/mitstack-eu/shop-gitops.git"}},
-			map[string]any{"name": "default", "sourceRepos": []any{}}}},
-		"each admission fixture named for a rule, dry-run in rule order with its answer": {"admission", "", []any{
-			map[string]any{"rule": "mitstack-require-app-label", "exitStatus": float64(1),
-				"fixture": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: refused-require-app-label\n",
-				"message": "Error from server: admission webhook \"vpol.validate.kyverno.svc-fail\" denied the request: " +
-					"mitstack-require-app-label: every pod must carry a non-empty mitstack.dev/app label\n"},
-			map[string]any{"rule": "mitstack-require-image-digest", "exitStatus": float64(0),
-				"fixture": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: refused-require-image-digest\n",
-				"message": "deployment.apps/refused-require-image-digest created (server dry run)\n"},
-			map[string]any{"rule": "pod-security-restricted", "exitStatus": float64(1),
-				"fixture": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: pod-security-restricted\n",
-				"message": "Error from server (Forbidden): pods \"pod-security-restricted\" is forbidden: " +
-					"violates PodSecurity \"restricted:latest\": privileged\n"}}},
-		"the scan CronJob's last runs and each kept summary": {"securityScans", "", map[string]any{
-			"runner": map[string]any{"exitStatus": float64(0),
-				"output": "the CronJob kube-system/mitstack-security-scan last started a scan at 2026-11-07T03:17:00Z, and one last succeeded at 2026-11-07T03:19:06Z", "job": nil, "events": []any{}},
-			"lastRun": map[string]any{"finishedAt": "2026-11-07T03:19:05Z", "exitStatus": float64(0), "output": "kube-bench: ran; kubescape: ran"},
-			"kubeBench": map[string]any{"tool": "kube-bench", "version": "v0.16.0", "startedAt": "2026-11-07T03:17:02Z", "profile": "cis-1.10",
-				"totals": map[string]any{"pass": float64(69), "fail": float64(1), "warn": float64(46), "info": float64(14)},
-				"failed": []any{map[string]any{"id": "1.2.30", "scored": true,
-					"text": "Ensure that the --service-account-extend-token-expiration parameter is set to false (Automated)"}},
-				"finishedAt": "2026-11-07T03:17:41Z"},
-			"kubescape": map[string]any{"tool": "kubescape", "version": "v4.0.15", "startedAt": "2026-11-07T03:17:41Z", "framework": "NSA",
-				"controlsVersion": "v2.0.38", "failedControlsBySeverity": map[string]any{"criticalSeverity": float64(0), "highSeverity": float64(0),
-					"mediumSeverity": float64(1), "lowSeverity": float64(0)},
-				"failed": []any{map[string]any{"id": "C-0013", "name": "Non-root containers", "severity": "Medium", "failedResources": float64(3),
-					"resources": []any{}}},
-				"finishedAt": "2026-11-07T03:19:05Z"}}},
+		"each default-deny policy with its selector, types and rule counts": {"defaultDenyPolicies", "",
+			readJSON(t, "testdata", "golden", "default-deny-policies.json")},
+		"when the service probe's secret was last refreshed, its certificate last issued and each sealed file last opened": {"serviceProbe", "",
+			readJSON(t, "testdata", "golden", "service-probe.json")},
+		"each sealed repository credential's name, secret type, project and URL, from its template alone": {"repositorySecrets", "",
+			readJSON(t, "testdata", "golden", "repository-secrets.json")},
+		"each AppProject with its source repositories": {"appProjects", "", readJSON(t, "testdata", "golden", "app-projects.json")},
+		"each admission fixture named for a rule, dry-run in rule order with its answer": {"admission", "",
+			readJSON(t, "testdata", "golden", "admission.json")},
+		"the scan CronJob's last runs and each kept summary": {"securityScans", "", readJSON(t, "testdata", "golden", "security-scans.json")},
 		"a call from inside the mesh answered, a plain call from outside refused while ztunnel presents the target's certificate, and a call to a port no policy admits dropped": {
 			"mesh", "", map[string]any{"callFromInside": map[string]any{"passed": true},
 				"plainCallFromOutside": map[string]any{"passed": true, "probedAt": "2026-10-23T15:42:31Z", "curlExitStatus": float64(56),
@@ -1345,66 +1572,44 @@ func TestReport_AsksEachArgoCDRouteWithoutASessionAndKeepsItsStatusItsSizeAndOne
 }
 
 func TestReport_NamesAFailedVolumeCloudNativePGStorageOrServiceReadInlineWithItsExitStatusAsANumberInAFullReport(t *testing.T) {
-	failed := func(status float64, stderr string) map[string]any {
-		return map[string]any{"exitStatus": status, "stderr": stderr}
-	}
-	timedOut := failed(124, "")
-	storageFailed := failed(1, "error: persistentvolumeclaims is forbidden\n")
-	podsFailed := failed(1, "error: pods is forbidden\n")
-	notVolumes := failed(0, "talosctl exited 0, and its output is not the volume statuses this report reads")
-	notStorage := failed(0, "kubectl exited 0, and its output is not the claims, storage classes and Services this report reads")
-	ingressesFailed := failed(1, "error: ingresses is forbidden\n")
-	notIngresses := failed(0, "kubectl exited 0, and its output is not the Ingresses this report reads")
-	noObjectStores := failed(1, "error: the server doesn't have a resource type \"objectstores\"\n")
-	notObjectStores := failed(0, "kubectl exited 0, and its output is not the ObjectStores this report reads")
-	cases := map[string]struct {
-		fakes map[string]string
-		want  map[string]any
-	}{
-		"the CloudNativePG read exits 1": {kubectlWith(cloudNativePGRead, `echo 'error: the server does not have a resource type "clusters"' >&2; exit 1`),
-			map[string]any{"cloudNativePG": failed(1, "error: the server does not have a resource type \"clusters\"\n")}},
-		"the CloudNativePG read times out": {kubectlWith(cloudNativePGRead, "sleep 10"), map[string]any{"cloudNativePG": timedOut}},
-		"the volume read exits 1": {map[string]string{"talosctl": talosctlAnswering(`echo 'rpc error: 10.0.0.7 is unreachable' >&2; exit 1`)},
-			map[string]any{"systemVolumes": failed(1, "rpc error: 10.0.0.7 is unreachable\n")}},
-		"the volume read times out":        {map[string]string{"talosctl": talosctlAnswering("sleep 10")}, map[string]any{"systemVolumes": timedOut}},
-		"the volume read prints no JSON":   {map[string]string{"talosctl": talosctlAnswering("echo 'not json'")}, map[string]any{"systemVolumes": notVolumes}},
-		"the volume read prints no volume": {map[string]string{"talosctl": talosctlAnswering("true")}, map[string]any{"systemVolumes": notVolumes}},
-		"the storage and Service read exits 1, for every Service and Argo CD's": {
-			kubectlWith(storageRead, `echo 'error: persistentvolumeclaims is forbidden' >&2; exit 1`),
-			map[string]any{"storage": storageFailed, "services": storageFailed, "argocd.services": storageFailed, "cloudNativePGPlugins": storageFailed}},
-		"the storage read times out": {kubectlWith(storageRead, "sleep 10"), map[string]any{"storage": timedOut}},
-		"the storage and Service read prints no JSON": {kubectlWith(storageRead, "echo 'not json'"),
-			map[string]any{"storage": notStorage, "services": notStorage, "cloudNativePGPlugins": notStorage}},
-		"the pod read exits 1, for every pod and Argo CD's": {kubectlWith(podsRead, `echo 'error: pods is forbidden' >&2; exit 1`),
-			map[string]any{"pods": podsFailed, "kubernetes.argocdPods": podsFailed, "cloudNativePG.0.instanceStatus": nil}},
-		"the pod read times out": {kubectlWith(podsRead, "sleep 10"), map[string]any{"pods": timedOut}},
-		"the Ingress read exits 1, for every Ingress and Argo CD's": {kubectlWith(ingressesRead, `echo 'error: ingresses is forbidden' >&2; exit 1`),
-			map[string]any{"ingresses": ingressesFailed, "argocd.ingresses": ingressesFailed}},
-		"the Ingress read prints no JSON": {kubectlWith(ingressesRead, "echo 'not json'"),
-			map[string]any{"ingresses": notIngresses, "argocd.ingresses": notIngresses}},
-		"the default-deny read times out": {kubectlWith(defaultDenyRead, "sleep 10"), map[string]any{"defaultDenyPolicies": timedOut}},
+	failedReads := readJSON(t, "testdata", "golden", "failed-reads.json").(map[string]any)
+	cases := map[string]map[string]string{
+		"the CloudNativePG read exits 1":                                        kubectlWith(cloudNativePGRead, `echo 'error: the server does not have a resource type "clusters"' >&2; exit 1`),
+		"the CloudNativePG read times out":                                      kubectlWith(cloudNativePGRead, "exec tail -f /dev/null"),
+		"the volume read exits 1":                                               {"talosctl": talosctlAnswering(`echo 'rpc error: 10.0.0.7 is unreachable' >&2; exit 1`)},
+		"the volume read times out":                                             {"talosctl": talosctlAnswering("exec tail -f /dev/null")},
+		"the volume read prints no JSON":                                        {"talosctl": talosctlAnswering("echo 'not json'")},
+		"the volume read prints no volume":                                      {"talosctl": talosctlAnswering("true")},
+		"the storage and Service read exits 1, for every Service and Argo CD's": kubectlWith(storageRead, `echo 'error: persistentvolumeclaims is forbidden' >&2; exit 1`),
+		"the storage read times out":                                            kubectlWith(storageRead, "exec tail -f /dev/null"),
+		"the storage and Service read prints no JSON":                           kubectlWith(storageRead, "echo 'not json'"),
+		"the pod read exits 1, for every pod and Argo CD's":                     kubectlWith(podsRead, `echo 'error: pods is forbidden' >&2; exit 1`),
+		"the pod read times out":                                                kubectlWith(podsRead, "exec tail -f /dev/null"),
+		"the Ingress read exits 1, for every Ingress and Argo CD's":             kubectlWith(ingressesRead, `echo 'error: ingresses is forbidden' >&2; exit 1`),
+		"the Ingress read prints no JSON":                                       kubectlWith(ingressesRead, "echo 'not json'"),
+		"the default-deny read times out":                                       kubectlWith(defaultDenyRead, "exec tail -f /dev/null"),
 		"a cluster without the Barman Cloud plugin, whose API server knows no ObjectStore and whose operator namespace holds no plugin Service": {
-			map[string]string{"kubectl": kubectlAnswering(map[string]string{
+			"kubectl": kubectlAnswering(map[string]string{
 				objectStoresRead: `echo "error: the server doesn't have a resource type \"objectstores\"" >&2; exit 1`,
 				storageRead:      `jq 'del(.items[] | select(.metadata.labels["cnpg.io/pluginName"]))' testdata/storage-and-services.json`})},
-			map[string]any{"cloudNativePGObjectStores": noObjectStores, "cloudNativePGPlugins": []any{}, "cloudNativePG.0.kind": "Cluster"}},
-		"the workload read is forbidden, so no CronJob or Job is listed": {kubectlWith(workloadsRead, `printf 'Error from server (Forbidden): cronjobs.batch is forbidden: User cannot list resource "cronjobs"\n' >&2; exit 1`),
-			map[string]any{"scheduledJobs": failed(1, "Error from server (Forbidden): cronjobs.batch is forbidden: User cannot list resource \"cronjobs\"\n")}},
-		"the service probe read times out": {kubectlWith(serviceProbeRead, "exec tail -f /dev/null"), map[string]any{"serviceProbe": timedOut}},
-		"the service probe read prints no JSON": {kubectlWith(serviceProbeRead, "echo 'not json'"),
-			map[string]any{"serviceProbe": failed(0, "kubectl exited 0, and its output is not the service probe's objects")}},
-		"the ObjectStore read prints no JSON": {kubectlWith(objectStoresRead, "echo 'not json'"), map[string]any{"cloudNativePGObjectStores": notObjectStores}},
+		"the workload read is forbidden, so no CronJob or Job is listed": kubectlWith(workloadsRead, `printf 'Error from server (Forbidden): cronjobs.batch is forbidden: User cannot list resource "cronjobs"\n' >&2; exit 1`),
+		"the service probe read times out":                               kubectlWith(serviceProbeRead, "exec tail -f /dev/null"),
+		"the service probe read prints no JSON":                          kubectlWith(serviceProbeRead, "echo 'not json'"),
+		"the ObjectStore read prints no JSON":                            kubectlWith(objectStoresRead, "echo 'not json'"),
 	}
-	for name, tc := range cases {
+	require.Len(t, failedReads, len(cases), "each case has its expected members in the golden file")
+	for name, fakes := range cases {
 		t.Run(name, func(t *testing.T) {
-			_, posted, out, err := runReport(t, tc.fakes, "REPORT_READ_SECONDS=1")
+			want := failedReads[name].(map[string]any)
 
-			requireRunEnd(t, tc.want["scheduledJobs"] != nil, out, err)
+			_, posted, out, err := runReport(t, fakes, "REPORT_READ_SECONDS=1")
+
+			requireRunEnd(t, want["scheduledJobs"] != nil, out, err)
 			assert.Len(t, posted.body["nodes"], 3)
 			assert.Len(t, testutil.Field(t, posted.body, "argocd", "applications"), 3)
 			assert.Equal(t, everyCheck, posted.body["checks"])
-			for member, want := range tc.want {
-				assert.Equal(t, want, testutil.Field(t, posted.body, strings.Split(member, ".")...), member)
+			for member, value := range want {
+				assert.Equal(t, value, testutil.Field(t, posted.body, strings.Split(member, ".")...), member)
 			}
 		})
 	}
@@ -1490,24 +1695,7 @@ func TestManifests_LetsTheReportListPodsEachKindItReadsAndCloudNativePGsObjectsA
 	assert.Equal(t, []any{map[string]any{"kind": "ServiceAccount", "name": "mitstack-node-report", "namespace": "mitstack-node"}},
 		testutil.Field(t, bindings[0], "subjects"))
 	rules := testutil.Field(t, testutil.Named(t, roles, "ClusterRole", "mitstack-node-report"), "rules").([]any)
-	assert.ElementsMatch(t, []any{
-		map[string]any{"apiGroups": []any{""}, "resources": []any{"nodes"}, "verbs": []any{"get", "list"}},
-		map[string]any{"apiGroups": []any{""}, "resources": []any{"pods"}, "verbs": []any{"list"}},
-		map[string]any{"apiGroups": []any{""}, "resources": []any{"namespaces", "serviceaccounts", "services", "resourcequotas", "limitranges"},
-			"verbs": []any{"list"}},
-		map[string]any{"apiGroups": []any{"apps"}, "resources": []any{"deployments", "statefulsets", "daemonsets"}, "verbs": []any{"list"}},
-		map[string]any{"apiGroups": []any{"batch"}, "resources": []any{"jobs", "cronjobs"}, "verbs": []any{"list"}},
-		map[string]any{"apiGroups": []any{"networking.k8s.io"}, "resources": []any{"ingresses", "networkpolicies"}, "verbs": []any{"list"}},
-		map[string]any{"apiGroups": []any{"rbac.authorization.k8s.io"}, "resources": []any{"roles", "rolebindings"}, "verbs": []any{"list"}},
-		map[string]any{"apiGroups": []any{"argoproj.io"}, "resources": []any{"applications"}, "verbs": []any{"get", "list"}},
-		map[string]any{"apiGroups": []any{"argoproj.io"}, "resources": []any{"appprojects"}, "verbs": []any{"list"}},
-		map[string]any{"apiGroups": []any{"external-secrets.io"}, "resources": []any{"externalsecrets"}, "verbs": []any{"list"}},
-		map[string]any{"apiGroups": []any{"postgresql.cnpg.io"}, "resources": []any{"clusters", "databases", "databaseroles"},
-			"verbs": []any{"get", "list"}},
-		map[string]any{"apiGroups": []any{"barmancloud.cnpg.io"}, "resources": []any{"objectstores"}, "verbs": []any{"list"}},
-		map[string]any{"apiGroups": []any{""}, "resources": []any{"persistentvolumeclaims"}, "verbs": []any{"list"}},
-		map[string]any{"apiGroups": []any{"storage.k8s.io"}, "resources": []any{"storageclasses"}, "verbs": []any{"list"}},
-	}, rules)
+	assert.ElementsMatch(t, readJSON(t, "testdata", "golden", "report-cluster-role-rules.json"), rules)
 	for _, rule := range rules {
 		resources := testutil.Field(t, rule, "resources").([]any)
 		assert.NotContains(t, resources, "secrets", "rule %v grants a verb on secrets", rule)
@@ -1530,8 +1718,19 @@ func TestManifests_RefusesAReportURLThatIsNotHTTPS(t *testing.T) {
 	assert.Contains(t, err.Error(), "http://api.mitstack.dev/v1/cluster-reports")
 }
 
+func TestManifests_GivesTheReportTheListsURLAndRefusesOneThatIsNotHTTPS(t *testing.T) {
+	_, env := renderedScript(t, reportURL, "mitstack-node-report")
+	in := inputs(reportURL)
+	in.ListsURL = "http://api.mitstack.dev" + listsPath
+
+	_, err := report.Manifests(in)
+
+	assert.Equal(t, listsURL, env["LISTS_URL"])
+	require.ErrorContains(t, err, "lists URL \"http://api.mitstack.dev/v1/cluster-report-lists\" is not an https URL")
+}
+
 func TestManifests_RefusesInputsWithoutAProofScript(t *testing.T) {
-	_, err := report.Manifests(report.Inputs{URL: "https://api.mitstack.dev/v1/cluster-reports", SubscriptionID: "sub_0123456789ab", ToolsImage: testutil.ToolsImage})
+	_, err := report.Manifests(report.Inputs{URL: "https://api.mitstack.dev/v1/cluster-reports", ListsURL: listsURL, SubscriptionID: "sub_0123456789ab", ToolsImage: testutil.ToolsImage})
 
 	require.ErrorContains(t, err, "proof script")
 }
@@ -1843,13 +2042,21 @@ func imageJq(t *testing.T) string {
 	return path
 }
 
-func TestReport_PostsAgainWhenThePlatformClosesTheConnectionUnansweredAndThePlatformTakesTheReport(t *testing.T) {
-	_, posted, out, err := runScriptClosing(t, 1, nil, nil, "REPORT_READ_SECONDS=1")
+func TestReport_PostsAgainAfterAClosedConnectionAndSpendsOnAListPostThePlatformNeverAnswersOnlyWhatItsBudgetLeaves(t *testing.T) {
+	// With reads limited to a second each the budget is 84 seconds, and the first post of lists tries three times within
+	// what the budget leaves after the TTL step's share, so the second has too little left to start.
+	server, posted := fakePlatform(t, 1)
+	posted.listsUnanswered = true
+	start := time.Now()
 
-	require.NoError(t, err, "a report whose first post met no answer:\n%s", out)
-	assert.Equal(t, 1, posted.closed, "the posts closed unanswered")
-	assert.Equal(t, 1, posted.posts, "the posts the platform took")
-	assert.Contains(t, out, "report: the platform took the report")
+	_, _, out, err := runScriptOn(t, server, posted, kubectlWith(applicationsRead, twoHundredApplications), nil, "REPORT_READ_SECONDS=1")
+
+	require.Error(t, err, "a run that sent no list the platform wants passed:\n%s", out)
+	assert.Equal(t, []int{1, 1}, []int{posted.closed, posted.posts}, "the posts closed unanswered and the posts the platform took")
+	assert.Contains(t, out, "report: the platform did not take the lists: HTTP 000\n")
+	assert.Contains(t, out, "report: too little of the run's budget is left to send the lists the platform wants, so the next report sends them\n")
+	assert.Len(t, posted.listPosts, 3, "the first post's three tries, and none of the second post")
+	assert.Less(t, time.Since(start), 84*time.Second, "the run's time, which ends within its budget")
 }
 
 func TestReport_StopsPostingOnceWhatTheReadsLeftOfTheRunsBudgetIsSpentAndFailsNamingNoAnswer(t *testing.T) {

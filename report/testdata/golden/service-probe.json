@@ -1,0 +1,44 @@
+{
+  "certificates": [
+    {
+      "issuedAt": "2026-10-23T15:32:10Z",
+      "name": "test-certificate",
+      "ready": true,
+      "renewalAt": "2026-10-23T15:47:10Z",
+      "revision": 9
+    }
+  ],
+  "externalSecrets": [
+    {
+      "name": "certificate-copy",
+      "ready": true,
+      "refreshedAt": "2026-10-23T15:41:07Z"
+    }
+  ],
+  "sealedSecrets": [
+    {
+      "createdAt": "2026-10-23T15:40:00Z",
+      "generation": 1,
+      "name": "drill-2",
+      "observedGeneration": 1,
+      "synced": true,
+      "syncedAt": "2026-10-23T15:40:02Z"
+    },
+    {
+      "createdAt": "2026-10-23T15:44:58Z",
+      "generation": 1,
+      "name": "drill-3",
+      "observedGeneration": null,
+      "synced": false,
+      "syncedAt": null
+    },
+    {
+      "createdAt": "2026-10-23T15:41:00Z",
+      "generation": 1,
+      "name": "drill-4",
+      "observedGeneration": 1,
+      "synced": false,
+      "syncedAt": null
+    }
+  ]
+}

@@ -31,8 +31,9 @@ var (
 )
 
 const (
-	clusterReportsPath = "/v1/cluster-reports"
-	manifestDir        = "manifests/"
+	clusterReportsPath     = "/v1/cluster-reports"
+	clusterReportListsPath = "/v1/cluster-report-lists"
+	manifestDir            = "manifests/"
 	// clusterTokensScript is where the tools image carries the cluster's credentials script, which the builder's user data has no room for.
 	clusterTokensScript = tools.ScriptDir + "/cluster-tokens.sh"
 )
@@ -97,7 +98,7 @@ func (p Plane) ownComponents(enrolmentToken string, poolWorkers []Server) ([]com
 	if p.GatewayCA == nil {
 		return nil, nil, errors.New("the node report reads each gateway's mirror under the gateway CA, and the plane holds none")
 	}
-	reportManifests, err := report.Manifests(report.Inputs{URL: p.PlatformURL + clusterReportsPath, SubscriptionID: p.Subscription,
+	reportManifests, err := report.Manifests(report.Inputs{URL: p.PlatformURL + clusterReportsPath, ListsURL: p.PlatformURL + clusterReportListsPath, SubscriptionID: p.Subscription,
 		ToolsImage: toolsImage(), ProofScript: p.ReportProofScript, Gateways: p.gatewayAddrs(), Standbys: p.gatewayStandbys(), GatewayCA: p.GatewayCA.Cert,
 		Runners: p.Runners, OpenBao: p.Hosting != nil, SealingCertificate: p.SealsCloudToken(),
 		AutoscalerStatus: p.Autoscaler != nil})

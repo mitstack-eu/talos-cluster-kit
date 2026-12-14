@@ -9372,9 +9372,16 @@ restarts the dedicated server, so that server keeps running as it stood. Delete
 a server in the project, or ask Hetzner to raise the limit, then subscribe
 again.
 
+The temporary server takes the first of `cx23`, `cpx22`, `cx33` and `cpx32`
+that Hetzner sells in the dedicated server's location at that moment. When it
+sells none of them there, the subscribe fails with `server-unavailable`, and a
+later subscribe tries again.
+
 The network records the temporary server's step in four labels. The labels
 `mitstack.dev/worker-helper` and `mitstack.dev/worker-mailbox` name the
-temporary server and its mailbox. The label `mitstack.dev/worker-prepared`
+temporary server and its mailbox. A step that failed before it made either
+records the temporary server as `0` and no mailbox, so the next call still
+clears the rescue boot it set up. The label `mitstack.dev/worker-prepared`
 says whether the step adopted the server, and `mitstack.dev/worker-booted`
 whether the server still needs a restart back into its disk. When a clean-up
 fails part way, the module records what it left in these labels, and the next

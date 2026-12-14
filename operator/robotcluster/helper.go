@@ -25,7 +25,7 @@ const (
 	KeyWorkerHelper  = "mitstack.dev/worker-helper"
 	KeyWorkerMailbox = "mitstack.dev/worker-mailbox"
 	// KeyWorkerPrepared and KeyWorkerBooted record whether the step adopted the server and still owes its reset; a step
-	// recorded without them is taken as both, since the kit before them recorded neither.
+	// recorded without them is taken as both, the clean-up that leaves nothing standing.
 	KeyWorkerPrepared = "mitstack.dev/worker-prepared"
 	KeyWorkerBooted   = "mitstack.dev/worker-booted"
 	// KeyWorkerEmpty counts the reads whose mailbox expired empty, which end in failed at emptyReadsAllowed.
@@ -51,11 +51,14 @@ func helperLabels(block, subID string) map[string]string {
 // helperCloud creates each helper behind a firewall of its own that admits no inbound packet and outbound only the
 // exact addresses and ports the helper names.
 type helperCloud struct {
-	api        controlplane.API
-	block      string
-	subID      string
-	serverType string
+	api   controlplane.API
+	block string
+	subID string
 }
+
+// helperServerTypes are the helper's types by preference, the smallest x86 ones first, since HelperImage is x86 and a
+// helper runs one SSH session; the list goes on so one sold-out type does not stop a step.
+var helperServerTypes = []string{"cx23", "cpx22", "cx33", "cpx32"}
 
 func (h helperCloud) CreateHelper(ctx context.Context, s robot.HelperServer) (int64, netip.Addr, error) {
 	labels := helperLabels(h.block, h.subID)
@@ -63,8 +66,12 @@ func (h helperCloud) CreateHelper(ctx context.Context, s robot.HelperServer) (in
 	if err != nil {
 		return 0, netip.Addr{}, err
 	}
+	serverType, err := (&controlplane.OrderableTypes{API: h.api}).First(ctx, "helper", helperServerTypes, s.Location)
+	if err != nil {
+		return 0, netip.Addr{}, errors.Join(err, h.api.DeleteFirewall(ctx, fw.ID))
+	}
 	servers, err := h.api.CreateServers(ctx, controlplane.ServerSpec{
-		Name: s.Name, ServerType: h.serverType, Location: s.Location, Image: HelperImage, UserData: s.UserData,
+		Name: s.Name, ServerType: serverType, Location: s.Location, Image: HelperImage, UserData: s.UserData,
 		Labels: labels, FirewallIDs: []int64{fw.ID}, PublicIPv4: true,
 	})
 	switch {
@@ -82,7 +89,7 @@ func (h helperCloud) CreateHelper(ctx context.Context, s robot.HelperServer) (in
 	return servers[0].ID, public, nil
 }
 
-// DeleteHelper deletes the helper, then every helper firewall of the subscription no standing helper holds.
+// DeleteHelper deletes the helper, then every other helper and helper firewall of the subscription, which runs one step at a time.
 func (h helperCloud) DeleteHelper(ctx context.Context, id int64) error {
 	if err := h.api.DeleteServer(ctx, id); err != nil {
 		return fmt.Errorf("deleting helper %d: %w", id, err)
@@ -153,11 +160,7 @@ func PlatformMailboxes(ctx context.Context, subID string) (robot.Mailboxes, erro
 }
 
 func (k *Cluster) helperCloud(p controlplane.Plane) helperCloud {
-	serverType := controlplane.DefaultServerType
-	if len(p.ServerTypes) > 0 {
-		serverType = p.ServerTypes[0]
-	}
-	return helperCloud{api: p.API, block: k.cfg.Block, subID: p.Subscription, serverType: serverType}
+	return helperCloud{api: p.API, block: k.cfg.Block, subID: p.Subscription}
 }
 
 // Helper is the robot helper that runs the kit's rescue script on the plane's dedicated server through client.
@@ -197,12 +200,18 @@ func leftPending(labels map[string]string) (robot.Pending, error) {
 		Prepared: labels[KeyWorkerPrepared] != "false", Booted: labels[KeyWorkerBooted] != "false"}, nil
 }
 
+// pendingLabels records p under a helper label even when p has no helper, since that label marks a step left to clear.
 func pendingLabels(p robot.Pending) (map[string]string, error) {
+	labels := map[string]string{KeyWorkerHelper: strconv.FormatInt(p.Helper, 10),
+		KeyWorkerPrepared: strconv.FormatBool(p.Prepared), KeyWorkerBooted: strconv.FormatBool(p.Booted)}
+	if p.Mailbox == "" {
+		return labels, nil
+	}
 	if !controlplane.ValidLabelValue(p.Mailbox) {
 		return nil, fmt.Errorf("the platform named the mailbox %q, which no Hetzner label can hold", p.Mailbox)
 	}
-	return map[string]string{KeyWorkerHelper: strconv.FormatInt(p.Helper, 10), KeyWorkerMailbox: p.Mailbox,
-		KeyWorkerPrepared: strconv.FormatBool(p.Prepared), KeyWorkerBooted: strconv.FormatBool(p.Booted)}, nil
+	labels[KeyWorkerMailbox] = p.Mailbox
+	return labels, nil
 }
 
 // clearStep deletes the labels that record a helper's step.

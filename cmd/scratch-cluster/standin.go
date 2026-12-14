@@ -45,8 +45,7 @@ const (
 	// workstation's cache keeps under the same names.
 	certificateName    = "certificate.pem"
 	certificateKeyName = "key.pem"
-	// mailboxTokenName is the token the run's operator opens the helpers' mailboxes under, in the stand-in's state
-	// directory.
+	// mailboxTokenName is the file in the stand-in's state directory that keeps the token the helpers' mailboxes open under.
 	mailboxTokenName = "mailbox-token"
 )
 

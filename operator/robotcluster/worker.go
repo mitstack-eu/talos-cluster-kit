@@ -139,7 +139,11 @@ func (c convergence) beginStep(network controlplane.Network, what, status string
 			}))
 		}
 		labels[KeyWorkerServer] = strconv.FormatInt(server, 10)
-		return setWorkerProgress(ctx, c.plane, network.ID, status, labels)
+		if err := setWorkerProgress(ctx, c.plane, network.ID, status, labels); err != nil {
+			// An unrecorded step is one no later call can take or clear, so it is cleared now.
+			return errors.Join(err, h.Abandon(ctx, c.robotTarget().target(), p))
+		}
+		return nil
 	}}
 }
 
@@ -525,7 +529,7 @@ func (c convergence) leftHelperStep(network controlplane.Network) (controlplane.
 	return c.abandonStep(network, t), true, nil
 }
 
-// recordLost records lost a write no process runs, since it may have landed before its process died.
+// recordLost records lost a write whose step the network no longer records, since it may have landed.
 func (c convergence) recordLost(network controlplane.Network, server string) controlplane.Step {
 	return controlplane.Step{What: "record the write of dedicated server " + server + " lost, for the node reports of the next 15 minutes to judge", Run: func(ctx context.Context) error {
 		return setWorkerProgress(ctx, c.plane, network.ID, WorkerLost, nil)

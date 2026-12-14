@@ -107,8 +107,7 @@ func TestCluster_LabelsEachCloudNodeWithItsLocationAndTheNetworkZone(t *testing.
 
 // The pool lists nbg1 first, so Hetzner lists its worker ahead of the one in fsn1.
 func TestRelease_TheLabellerNamesEachCloudPoolWorkerHetznerListsWithItsServersLocationInNameOrder(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 	plane := h.gatewayPlane(t)
 
 	first := h.poolWorkers(1, "nbg1", "fsn1")
@@ -134,8 +133,7 @@ func TestRelease_TheLabellerNamesEachCloudPoolWorkerHetznerListsWithItsServersLo
 
 // The cluster starts from the labeller a build renders, as a running cluster's does, which names no pool worker.
 func TestRelease_TheLabellerOfAClusterThatAlreadyRunsACloudWorkerNamesItWithItsZoneOnceArgoCDAppliesTheRelease(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 	plane := h.gatewayPlane(t)
 	built, err := plane.ClusterComponents("enrolment-token")
 	require.NoError(t, err)
@@ -152,8 +150,7 @@ func TestRelease_TheLabellerOfAClusterThatAlreadyRunsACloudWorkerNamesItWithItsZ
 }
 
 func TestRelease_TheLabellerNamesEachBurstMemberOfTheCloudPoolAsABurstNode(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 	plane := h.gatewayPlane(t)
 	members := h.grow(pools.CloudPool{ServerTypes: []string{controlplane.DefaultServerType}, Locations: []string{"fsn1", "nbg1"}, Min: 1, Max: 2})
 	burst := slices.IndexFunc(members, pools.IsBurst)

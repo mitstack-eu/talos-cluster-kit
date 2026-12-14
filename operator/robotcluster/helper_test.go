@@ -272,9 +272,7 @@ func TestSubscribe_DeletesAHelperOfItsSubscriptionALostCallLeftAndKeepsAnotherSu
 	}
 	own, other := orphan(e.Sub), orphan("sub_ffffffffffff")
 
-	obs, err := e.Settle()
-
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	settled(e)
 	assert.NotContains(t, e.Cloud.Servers, own, "the helper a lost call of this subscription left")
 	assert.Contains(t, e.Cloud.Servers, other, "another subscription's helper")
 	assert.Len(t, helperFirewalls(e), 1, "helper firewalls, another subscription's alone")

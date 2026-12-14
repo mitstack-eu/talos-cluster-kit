@@ -108,8 +108,7 @@ func TestPool_HoldsWhilePodsWaitWhosePlacementRefusesEveryBurstMemberAndReadsUnh
 
 	e.WaitingPods = []map[string]any{componentWaiting}
 	for range 5 {
-		e.Now = e.Now.Add(time.Minute)
-		e.Progress()
+		progressAMinuteOn(e)
 		e.EnsureOrWait("a subscribe while the pod waits")
 	}
 	obs := e.Observe()
@@ -136,8 +135,7 @@ func TestPool_OrdersNoServerForAPodNoListedTypeHoldsAndReadsUnhealthyNamingIt(t 
 
 	e.WaitingPods = []map[string]any{runnerAsking("runner-huge", "64", "4Gi")}
 	for range 5 {
-		e.Now = e.Now.Add(time.Minute)
-		e.Progress()
+		progressAMinuteOn(e)
 		e.EnsureOrWait("a subscribe while the pod waits")
 	}
 	obs := e.Observe()
@@ -163,8 +161,7 @@ func TestPool_ReadsUnhealthyNamingTheBudgetAndThePodWhileTheLabellersNewestRunFa
 
 	e.WaitingPods = []map[string]any{labellerRun("29400000", "Succeeded", ""),
 		labellerRun("29400005", "Failed", "til its disruption budget allows: Cannot evict pod\n"+held+"\n")}
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
+	progressAMinuteOn(e)
 	obs := e.Observe()
 
 	require.NotNil(t, obs.Unhealthy, "the cluster names the labeller's failed run: %s", obs.StatusDetail)
@@ -172,14 +169,12 @@ func TestPool_ReadsUnhealthyNamingTheBudgetAndThePodWhileTheLabellersNewestRunFa
 	assert.Equal(t, held, obs.Unhealthy.Detail, "the detail is the run's last line, naming the pod, its burst member and the budget")
 
 	e.WaitingPods = append(e.WaitingPods, labellerRun("29400010", "Succeeded", ""))
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
+	progressAMinuteOn(e)
 	assert.Nil(t, e.Observe().Unhealthy, "a later run that succeeded clears it")
 
 	e.WaitingPods = append(e.WaitingPods, labellerRun("29400015", "Failed",
 		"label-nodes: fsn1-5 has not joined, so no node is labelled and each keeps the taint mitstack.dev/unlabelled\n"))
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
+	progressAMinuteOn(e)
 	assert.Nil(t, e.Observe().Unhealthy, "a run waiting for a new member to join is no failed run")
 }
 
@@ -194,8 +189,7 @@ func TestPool_GrowsOnTheScheduledReportWhileTheReportWatcherHasNoReadyPodAndRead
 		reportWatched(e, map[string]any{"ready": false})
 	}
 
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
+	progressAMinuteOn(e)
 	e.WaitingPods = twentyWaiting(e.Now.Add(time.Second))[:1]
 	stoppedReport()
 	e.EnsureOrWait("the subscribe the scheduled report starts")

@@ -560,8 +560,7 @@ func TestPlane_OutputsTheCollectorsOTLPReceiverOnlyForAClusterRequiringAnOTLPBac
 		{"a cluster requiring none", nil, map[string]string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, tc.options...)
-			h.built()
+			h := builtHarness(t, tc.options...)
 
 			outputs, _ := h.plane.Outputs(h.read())
 
@@ -622,8 +621,7 @@ func TestRelease_SpreadsEachControllerOverTheZonesOfTheNodesItsPodsRunOn(t *test
 			nil, func(*harness) []controlplane.Server { return nil }, components.Default(), controlplane.Locations},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, tc.opts...)
-			h.built()
+			h := builtHarness(t, tc.opts...)
 			plane := h.gatewayPlane(t)
 			workers := tc.pool(h)
 			locations := map[string]bool{}
@@ -648,8 +646,7 @@ func TestRelease_SpreadsEachControllerOverTheZonesOfTheNodesItsPodsRunOn(t *test
 }
 
 func TestRelease_KeepsArgoCDOnTheControlPlaneAndCarriesTheSealedSecretsControllerOnlyWhileTheWorkerOutsideHetznerCloudIsAwaited(t *testing.T) {
-	h := newHarness(t, appsOnWorkers)
-	h.built()
+	h := builtHarness(t, appsOnWorkers)
 	plane := h.gatewayPlane(t)
 	kept, err := components.Default().KeepOffControlPlane()
 	require.NoError(t, err)
@@ -674,8 +671,7 @@ func TestRelease_KeepsArgoCDOnTheControlPlaneAndCarriesTheSealedSecretsControlle
 }
 
 func TestRelease_SpreadsTheControllersOnceTheCloudPoolGainsAWorkerInASecondZone(t *testing.T) {
-	h := newHarness(t, appsOnWorkers)
-	h.built()
+	h := builtHarness(t, appsOnWorkers)
 	plane := h.gatewayPlane(t)
 	h.poolWorkers(1, "fsn1")
 	inOne := h.releaseOf(plane)
@@ -756,8 +752,7 @@ func TestRelease_RunsASecondIstiodCopyOnceTheCloudPoolGainsASecondNodeIstiodMayT
 }
 
 func TestRelease_CountsNoNodeIstiodMayTakeForACloudWorkerThatIsOff(t *testing.T) {
-	h := newHarness(t, appsOnWorkers)
-	h.built()
+	h := builtHarness(t, appsOnWorkers)
 	plane := h.gatewayPlane(t)
 	workers := h.poolWorkers(1, "fsn1")
 	h.cloud.Servers[workers[0].ID].Status = controlplane.ServerOff
@@ -769,8 +764,7 @@ func TestRelease_CountsNoNodeIstiodMayTakeForACloudWorkerThatIsOff(t *testing.T)
 }
 
 func TestRelease_CountsNoZoneForACloudWorkerThatIsOff(t *testing.T) {
-	h := newHarness(t, appsOnWorkers)
-	h.built()
+	h := builtHarness(t, appsOnWorkers)
 	plane := h.gatewayPlane(t)
 	workers := h.poolWorkers(2, "fsn1", "nbg1")
 	i := slices.IndexFunc(workers, func(s controlplane.Server) bool { return s.Location == "nbg1" })
@@ -918,8 +912,7 @@ func TestPlane_TheGatewayListChangesWithTheRunnerImagesAndNotWithoutRunners(t *t
 }
 
 func TestPlane_AnUpgradeThatAddsRunnerServicesReplacesEachGatewayAndTheReplacementsMirrorTheControllerRunnerAndDindImages(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	old := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
 	before := h.gatewayIn(controlplane.GatewayLocation).Labels[controlplane.KeyGatewayList]
 	h.plane.Runners = runnerInputs()
@@ -943,8 +936,7 @@ func (h *harness) forwardRules(gw controlplane.Server) string {
 }
 
 func TestPlane_AnUpgradeThatOpensPort80ReplacesEachGatewayWithOneForwardingItToEveryOutsideAddress(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	old := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
 	before := h.gatewayIn(controlplane.GatewayLocation).Labels[controlplane.KeyGatewayList]
 	require.Contains(t, h.forwardRules(h.gatewayIn(controlplane.GatewayLocation)), " tcp dport { 443 } accept\n")
@@ -961,8 +953,7 @@ func TestPlane_AnUpgradeThatOpensPort80ReplacesEachGatewayWithOneForwardingItToE
 }
 
 func TestPlane_AnUpgradeKeepsEachGatewayBuiltWithTheSameEgressPorts(t *testing.T) {
-	h := newHarness(t, withReports, func(h *harness) { h.plane.GatewayEgressPorts = []int{80, 443} })
-	h.built()
+	h := builtHarness(t, withReports, func(h *harness) { h.plane.GatewayEgressPorts = []int{80, 443} })
 	old := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
 	h.plane.GatewayEgressPorts = []int{443, 80}
 
@@ -974,8 +965,7 @@ func TestPlane_AnUpgradeKeepsEachGatewayBuiltWithTheSameEgressPorts(t *testing.T
 func TestPlane_AnUpgradeWithNoEgressPortBeyondHTTPSKeepsEachGatewayLabelledWithTheListsDigest(t *testing.T) {
 	for name, ports := range map[string][]int{"unset": nil, "empty": {}, "443 alone": {443}} {
 		t.Run(name, func(t *testing.T) {
-			h := newHarness(t, withReports)
-			h.built()
+			h := builtHarness(t, withReports)
 			digest, err := h.plane.GatewayListDigest()
 			require.NoError(t, err)
 			for _, gw := range h.byRole(controlplane.RoleGateway) {

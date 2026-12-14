@@ -249,6 +249,14 @@ func (h *harness) built() {
 	require.Empty(h.t, h.plane.Problems(context.Background(), h.read()), "the plane's problems once settled")
 }
 
+// builtHarness is a new harness whose plane has settled with no problem.
+func builtHarness(t *testing.T, opts ...func(*harness)) *harness {
+	t.Helper()
+	h := newHarness(t, opts...)
+	h.built()
+	return h
+}
+
 func (h *harness) building() bool {
 	builders := h.byRole(controlplane.RoleBuilder)
 	return len(builders) == 1 && builders[0].Status == controlplane.ServerRunning
@@ -394,8 +402,7 @@ func TestPlane_RefusesASizeOtherThanTheOneTheClusterWasSubscribedWithNamingThatS
 		{name: "a cluster built before the size was an input, asked for one", built: 3, asked: 1, dropRecordedSize: true, wantSubscribed: "3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, func(h *harness) { h.plane.Size = tc.built })
-			h.built()
+			h := builtHarness(t, func(h *harness) { h.plane.Size = tc.built })
 			if tc.dropRecordedSize {
 				network := h.network()
 				labels := maps.Clone(network.Labels)
@@ -466,8 +473,7 @@ func TestPlane_SizeRefusalJudgesASizeFromAStateHoldingOnlyTheSubscriptionsNetwor
 }
 
 func TestPlane_SizeRefusalRefusesAStateHoldingTwoOfTheSubscriptionsNetworksNamingBoth(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 	first := h.network()
 	second, err := h.cloud.CreateNetwork(context.Background(), controlplane.NetworkSpec{Name: first.Name, IPRange: first.IPRange, Labels: first.Labels})
 	require.NoError(t, err)
@@ -481,8 +487,7 @@ func TestPlane_SizeRefusalRefusesAStateHoldingTwoOfTheSubscriptionsNetworksNamin
 }
 
 func TestPlane_AOneServerClusterWhoseNodeIsLostNamesTheLostNodeAndNoOtherLocation(t *testing.T) {
-	h := newHarness(t, func(h *harness) { h.plane.Size = 1 })
-	h.built()
+	h := builtHarness(t, func(h *harness) { h.plane.Size = 1 })
 	lost, ok := h.read().NodeIn("fsn1")
 	require.True(t, ok, "the cluster has no node in fsn1")
 	require.NoError(t, h.cloud.DeleteServer(context.Background(), lost.ID))
@@ -548,8 +553,7 @@ func TestPlane_EachNodeAndBuilderTakeTheFirstTypeOfTheListTheirLocationCanOrder(
 }
 
 func TestPlane_ALostNodeIsReplacedWithTheListsNextTypeWhenTheFirstIsSoldOutInItsLocation(t *testing.T) {
-	h := newHarness(t, func(h *harness) { h.plane.ServerTypes = []string{"cx23", "cpx22"} })
-	h.built()
+	h := builtHarness(t, func(h *harness) { h.plane.ServerTypes = []string{"cx23", "cpx22"} })
 	lost, ok := h.read().NodeIn("hel1")
 	require.True(t, ok, "the cluster has no node in hel1")
 	require.NoError(t, h.cloud.DeleteServer(context.Background(), lost.ID))
@@ -1235,8 +1239,7 @@ func TestPlane_TheProblemsOfARunningBuildCarryTheBuildersCPUAndDisk(t *testing.T
 }
 
 func TestPlane_ServesTheNodesThroughOneAPIAndOneIngressLoadBalancerInFsn1(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 
 	outputs, detail := h.plane.Outputs(h.read())
 
@@ -1416,8 +1419,7 @@ func TestPlane_RefusesServersWhoseNetworkIsGone(t *testing.T) {
 }
 
 func TestPlane_RefusesNodesWhoseGatewayIsGone(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 	for _, gw := range h.byRole(controlplane.RoleGateway) {
 		require.NoError(t, h.cloud.DeleteServer(context.Background(), gw.ID))
 	}
@@ -1490,8 +1492,7 @@ func TestPlane_RefusesBeforeAnyServerWhenNoGatewayTypeCanBeOrdered(t *testing.T)
 }
 
 func TestPlane_OutputsTheIssuerItsNodesSignTokensForInAnIssuerBucketOfItsOwn(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 
 	outputs, _ := h.plane.Outputs(h.read())
 
@@ -1504,8 +1505,7 @@ func TestPlane_OutputsTheIssuerItsNodesSignTokensForInAnIssuerBucketOfItsOwn(t *
 }
 
 func TestPlane_ANetworkWithoutItsEnrolmentAndIssuerLabelsIsAProblemAndCarriesNoEnrolmentDigest(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 	network := h.network()
 	digest, gap := h.read().EnrolmentDigest()
 	require.Empty(t, gap)
@@ -1613,8 +1613,7 @@ func TestPlane_DeleteRemovesEveryResourceItBuilt(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, tc.opts...)
-			h.built()
+			h := builtHarness(t, tc.opts...)
 			tc.arrange(h)
 
 			require.NoError(t, h.plane.Delete(context.Background()))
@@ -1626,8 +1625,7 @@ func TestPlane_DeleteRemovesEveryResourceItBuilt(t *testing.T) {
 }
 
 func TestPlane_TheFirstCallOfThisReleaseCopiesTheEnrolmentAndIssuerLabelsOfAClusterBuiltEarlierOntoItsNetworkAndOutputsTheSameValues(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	digest, bucket := h.builtByAnEarlierRelease()
 	h.relabelGateways("an-earlier-list")
 	from := len(h.events)
@@ -1651,8 +1649,7 @@ func TestPlane_TheFirstCallOfThisReleaseCopiesTheEnrolmentAndIssuerLabelsOfAClus
 }
 
 func TestPlane_CopyIdentityStepCopiesTheEnrolmentAndIssuerLabelsOfAClusterBuiltEarlierOntoItsNetworkAndThenTakesNoStep(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 	digest, bucket := h.builtByAnEarlierRelease()
 
 	step, ok := h.plane.CopyIdentityStep(h.read(), h.network())

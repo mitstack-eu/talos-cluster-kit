@@ -77,13 +77,11 @@ func TestPlane_ReadsTheClusterUnhealthyNamingEachPackageCacheArgoCDReadsOtherTha
 			[]string{"go-cache"}, []string{"npm-cache", "image-cache"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, withReports, runners)
-			h.built()
+			h := builtHarness(t, withReports, runners)
 			cacheReports(map[string][]appliedCache{cachesApplication: tc.caches})(h)
 
-			cause, detail, err := h.plane.Unhealthy(context.Background(), h.read())
+			cause, detail := h.unhealthy()
 
-			require.NoError(t, err)
 			if tc.down == nil {
 				assert.Empty(t, cause, "the cause, with %s: %s", tc.name, detail)
 				return
@@ -113,29 +111,25 @@ func TestPlane_ReadsNoCacheCauseFromAReportThatCannotJudgeTheCachesOrAPlaneWitho
 			cachesApplication: {{"go-cache", "", ""}, {"npm-cache", "Healthy", ""}, {"image-cache", "Healthy", ""}}})}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, append([]func(*harness){withReports}, tc.opts...)...)
-			h.built()
+			h := builtHarness(t, append([]func(*harness){withReports}, tc.opts...)...)
 
-			cause, detail, err := h.plane.Unhealthy(context.Background(), h.read())
+			cause, detail := h.unhealthy()
 
-			require.NoError(t, err)
 			assert.Empty(t, cause, "the cause, with %s: %s", tc.name, detail)
 		})
 	}
 }
 
 func TestPlane_ReadsNoCacheCauseFromAReportWhoseApplicationsCarryNoHealth(t *testing.T) {
-	h := newHarness(t, withReports, runners)
-	h.built()
+	h := builtHarness(t, withReports, runners)
 	h.plane.ReadReport = func(context.Context, time.Time) (*report.Read, error) {
 		body := fmt.Sprintf(`{"images": [], "argocd": {"applications": [{"name": %q, "resources": [
 			{"group": "apps", "kind": "Deployment", "namespace": "mitstack-runners", "name": "go-cache", "sync": "Synced"}]}]}}`, cachesApplication)
 		return &report.Read{Body: []byte(body), At: h.reportReceived()}, nil
 	}
 
-	cause, detail, err := h.plane.Unhealthy(context.Background(), h.read())
+	cause, detail := h.unhealthy()
 
-	require.NoError(t, err)
 	assert.Empty(t, cause, "the cause from a report whose Argo CD keeps health off the Application: %s", detail)
 }
 
@@ -164,8 +158,7 @@ func TestRelease_APlaneWithRunnersCarriesThePackageCachesOnTheReleasesToolsImage
 }
 
 func TestPlane_TheGatewaysMirrorTheImageCachesRegistryOnlyForAPlaneWithRunners(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	without := h.mirrored(h.gatewayIn(controlplane.GatewayLocation))
 	h.plane.Runners = runnerInputs()
 
@@ -180,8 +173,7 @@ func TestPlane_TheGatewaysMirrorTheImageCachesRegistryOnlyForAPlaneWithRunners(t
 }
 
 func TestPlane_AnUpgradeThatTurnsTheRunnerServicesOffCarriesThePackageCachesAwayAndKeepsEveryNode(t *testing.T) {
-	h := newHarness(t, withReports, runners)
-	h.built()
+	h := builtHarness(t, withReports, runners)
 	nodes := controlplane.IDs(h.byRole(controlplane.RoleNode), controlplane.ServerID)
 	h.plane.Runners = nil
 	cacheReports(map[string][]appliedCache{cachesApplication: {{"go-cache", "Missing", ""}}})(h)
@@ -202,8 +194,7 @@ func TestPlane_AnUpgradeThatTurnsTheRunnerServicesOffCarriesThePackageCachesAway
 	for _, loc := range controlplane.Locations {
 		assert.NotContains(t, h.mirrored(h.gatewayIn(loc)), components.ImageCacheImage, "the replacement in %s", loc)
 	}
-	cause, detail, err := h.plane.Unhealthy(context.Background(), h.read())
-	require.NoError(t, err)
+	cause, detail := h.unhealthy()
 	assert.Empty(t, cause, "the cause while Argo CD prunes the caches: %s", detail)
 	assert.Empty(t, h.plane.Problems(context.Background(), h.read()), "the problems once the upgrade is done")
 }

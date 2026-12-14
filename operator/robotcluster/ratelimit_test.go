@@ -22,8 +22,7 @@ import (
 
 func TestCluster_HoldsCloudCallsAfterARateLimitRefusal(t *testing.T) {
 	e := onDedicatedServer(t)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	settled(e)
 	// The reset comes sooner than block-kit's one-minute first pause, so the hold ends at the reset.
 	reset := time.Now().Add(30 * time.Second).Truncate(time.Second)
 	e.Cloud.FailNext = &cloudtest.Refused{Status: http.StatusTooManyRequests, Code: "rate_limit_exceeded",
@@ -36,7 +35,7 @@ func TestCluster_HoldsCloudCallsAfterARateLimitRefusal(t *testing.T) {
 	d.Secrets["hetzner"]["api_token"] = fmt.Sprintf("hetzner-token-refused-at-%d", time.Now().UnixNano())
 	before := e.Cloud.Reads()
 
-	_, err = k.PlanReplacements(reqcache.With(t.Context()), d)
+	_, err := k.PlanReplacements(reqcache.With(t.Context()), d)
 	assertHeldUntil(t, "the validate's replacement plan", err, reset)
 	_, _, err = k.EnsureResourcesOwning(reqcache.With(t.Context()), d)
 	assertHeldUntil(t, "the subscribe", err, reset)

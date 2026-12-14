@@ -215,8 +215,7 @@ func TestPlane_TheWorkerBuilderGoesWithAClusterBuildThatFails(t *testing.T) {
 }
 
 func TestPlane_DeleteDeletesTheWorkerImage(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 	require.Len(t, h.workerImages(), 1, "worker images before the delete")
 
 	require.NoError(t, h.plane.Delete(context.Background()))
@@ -391,8 +390,7 @@ func (h *harness) rebuild(fingerprint string) {
 var rebuiltFingerprint = strings.Repeat("ab", 16)
 
 func TestPlane_AWorkerBuilderTheClusterSendsIsSnapshottedBesideTheEarlierImageWhichGoesOnceTheNewOneIsChosen(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 	earlier := h.workerImages()[0]
 
 	h.rebuild(rebuiltFingerprint)
@@ -413,8 +411,7 @@ func TestPlane_AWorkerBuilderTheClusterSendsIsSnapshottedBesideTheEarlierImageWh
 }
 
 func TestPlane_AWorkerBuilderOrderIsCreatedOnceAndTheEarlierImageStaysChosenUntilItsSnapshotIsAvailable(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 	earlier := h.workerImages()[0]
 	h.rebuild(rebuiltFingerprint)
 	order, err := h.plane.WorkerBuilderOrder(context.Background(), h.read(), rebuiltFingerprint)
@@ -477,8 +474,7 @@ func TestCreateWorkerBuilder_OrdersNothingAndIsRetriedWhenHetznerSellsNoPoolType
 }
 
 func TestPlane_KeepsTheEarlierWorkerImageWhileACloudWorkerBootsItAndDeletesItOnceNoneDoes(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 	earlier := h.workerImages()[0]
 	worker := h.cloud.NextID()
 	h.cloud.Servers[worker] = &controlplane.Server{ID: worker, Name: "pool-a", Location: "fsn1", Status: controlplane.ServerRunning,
@@ -496,8 +492,7 @@ func TestPlane_KeepsTheEarlierWorkerImageWhileACloudWorkerBootsItAndDeletesItOnc
 }
 
 func TestPlane_KeepsTheEarlierWorkerImageNoServerBootsUntilTheClusterAppliedTheNewOne(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 	earlier := h.workerImages()[0]
 	h.plane.WorkerImageApplied = false
 	h.rebuild(rebuiltFingerprint)
@@ -512,8 +507,7 @@ func TestPlane_KeepsTheEarlierWorkerImageNoServerBootsUntilTheClusterAppliedTheN
 }
 
 func TestPlane_ARebuildThatDoesNotFinishIsRefusedAndThePoolKeepsBootingTheEarlierImage(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 	earlier := h.workerImages()[0]
 	h.buildTakes = 0
 	h.rebuild(rebuiltFingerprint)

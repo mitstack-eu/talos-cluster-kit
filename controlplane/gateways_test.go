@@ -210,8 +210,7 @@ func TestPlane_MovesTheDefaultRouteOffAGatewayThatStoppedServing(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, withReports)
-			h.built()
+			h := builtHarness(t, withReports)
 			tc.stop(h, h.gatewayIn(controlplane.GatewayLocation))
 
 			require.NoError(t, h.ensure())
@@ -224,8 +223,7 @@ func TestPlane_MovesTheDefaultRouteOffAGatewayThatStoppedServing(t *testing.T) {
 }
 
 func TestPlane_AddsTheDefaultRouteOnTheNextCallWhenItsAddFailsAfterItsDelete(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	h.cloud.StopServer(h.gatewayIn(controlplane.GatewayLocation).ID)
 	h.cloud.FailRoute["add"] = errors.New("server error (server_error)")
 
@@ -240,8 +238,7 @@ func TestPlane_AddsTheDefaultRouteOnTheNextCallWhenItsAddFailsAfterItsDelete(t *
 }
 
 func TestPlane_PowersAStoppedGatewayBackOnOnceAnOutageAndReadsItUnhealthyWhenItStaysDown(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	gw := h.gatewayIn(controlplane.GatewayLocation)
 	stopped := h.now
 
@@ -260,16 +257,14 @@ func TestPlane_PowersAStoppedGatewayBackOnOnceAnOutageAndReadsItUnhealthyWhenItS
 	require.NoError(t, h.converge())
 
 	assert.Equal(t, controlplane.ServerOff, h.gatewayIn(controlplane.GatewayLocation).Status, "a gateway stopped again before any report read it serving")
-	cause, detail, err := h.plane.Unhealthy(context.Background(), h.read())
-	require.NoError(t, err)
+	cause, detail := h.unhealthy()
 	assert.Equal(t, controlplane.CauseGatewayDown, cause)
 	assert.Contains(t, detail, fmt.Sprintf("gateway %d in fsn1 was powered back on at %s and is off", gw.ID, poweredOn.Format(time.RFC3339)))
 	assert.Empty(t, h.plane.Problems(context.Background(), h.read()), "problems, with the route on another gateway")
 }
 
 func TestPlane_AGatewayWhosePowerBackOutlivesItsCallIsReadStartingNotDownAndRunsOnceItFinishes(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	gw := h.gatewayIn(controlplane.GatewayLocation)
 	starts := h.sent(gw.ID, cloudtest.StartServerCommand)
 	h.cloud.StopServer(gw.ID)
@@ -281,8 +276,7 @@ func TestPlane_AGatewayWhosePowerBackOutlivesItsCallIsReadStartingNotDownAndRuns
 
 	require.NoError(t, err, "a call while the gateway's power-back runs")
 	assert.Equal(t, gw.ID, h.gatewayIn(controlplane.GatewayLocation).ID, "the gateway in fsn1 while its power-back runs")
-	cause, detail, err := h.plane.Unhealthy(context.Background(), h.read())
-	require.NoError(t, err)
+	cause, detail := h.unhealthy()
 	assert.Empty(t, cause, "the cause read while the gateway's power-back runs: %s", detail)
 	assert.Contains(t, h.problems(), fmt.Sprintf("gateway %d in fsn1 is starting, since Hetzner still runs its start_server action on it", gw.ID))
 	h.cloud.FinishAction(gw.ID)
@@ -292,8 +286,7 @@ func TestPlane_AGatewayWhosePowerBackOutlivesItsCallIsReadStartingNotDownAndRuns
 }
 
 func TestPlane_AGatewayWhosePowerBackStillRunsPastTheGatewaysDeadlineIsReadDown(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	gw := h.gatewayIn(controlplane.GatewayLocation)
 	h.cloud.StopServer(gw.ID)
 	h.cloud.HoldNext[controlplane.RoleGateway] = cloudtest.StartServerCommand
@@ -301,9 +294,8 @@ func TestPlane_AGatewayWhosePowerBackStillRunsPastTheGatewaysDeadlineIsReadDown(
 	require.ErrorIs(t, h.converge(), context.DeadlineExceeded, "the call whose power-back outlived it")
 	h.now = poweredOn.Add(gateway.Deadline)
 
-	cause, detail, err := h.plane.Unhealthy(context.Background(), h.read())
+	cause, detail := h.unhealthy()
 
-	require.NoError(t, err)
 	assert.Equal(t, controlplane.CauseGatewayDown, cause, "the cause read once the gateway's power-back ran for %s", gateway.Deadline)
 	assert.Contains(t, detail, fmt.Sprintf("gateway %d in fsn1 was powered back on at %s and is off", gw.ID, poweredOn.Format(time.RFC3339)))
 }
@@ -355,8 +347,7 @@ func (h *harness) requireOneLocationWithoutItsGatewayAtMost(nodes []int64) {
 }
 
 func TestPlane_UpgradeReplacesOneLocationsGatewayAtATimeAtItsAddressAndNoNodeAndServesTheReleaseOnlyOnceEachIsReplaced(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	current := h.gatewayIn(controlplane.GatewayLocation).Labels[controlplane.KeyGatewayList]
 	nodes := controlplane.IDs(h.byRole(controlplane.RoleNode), controlplane.ServerID)
 	old := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
@@ -401,8 +392,7 @@ func TestPlane_UpgradeReplacesOneLocationsGatewayAtATimeAtItsAddressAndNoNodeAnd
 }
 
 func TestPlane_AnUpgradeWhoseReplacementsServeOnlyInTheLastReportBeforeTheirDeadlineEndsWithinGatewayUpgradeBound(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	old := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
 	h.relabelGateways("an-earlier-list")
 	h.servesAfter = gateway.Deadline - reportEvery
@@ -442,8 +432,7 @@ func locationOf(address string) string {
 }
 
 func TestPlane_UpgradeWaitsOnAReplacementNoReportReadsServingAndNeitherReplacesTheNextNorServesTheRelease(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	nbg1, hel1 := h.gatewayIn("nbg1").ID, h.gatewayIn("hel1").ID
 	h.relabelGateways("an-earlier-list")
 	h.failing = []string{controlplane.GatewayAddress}
@@ -471,8 +460,7 @@ func TestPlane_UpgradeWaitsOnAReplacementNoReportReadsServingAndNeitherReplacesT
 }
 
 func TestPlane_UpgradeWaitsOnAReplacementNoReportNamesAndNamesTheReportThatMissedIt(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	h.relabelGateways("an-earlier-list")
 	h.unread = []string{controlplane.GatewayAddress}
 
@@ -505,8 +493,7 @@ func TestPlane_UpgradeDeletesNoGatewayWhileASecondEarlierListGatewayDoesNotServe
 		{"with no reading", func(h *harness) { h.unread = []string{controlplane.GatewayAddresses["hel1"]} }, "has no reading"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, withReports)
-			h.built()
+			h := builtHarness(t, withReports)
 			gateways := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
 			h.relabelGateways("an-earlier-list")
 			h.failing = []string{controlplane.GatewayAddresses["nbg1"]}
@@ -537,8 +524,7 @@ func TestPlane_UpgradeReplacesTheEarlierListGatewayThatDoesNotServeBeforeAnyThat
 	}{{"hel1", false}, {"fsn1", false}, {"fsn1", true}} {
 		down := tc.down
 		t.Run(fmt.Sprintf("the gateway in %s never served, unread %t", down, tc.unread), func(t *testing.T) {
-			h := newHarness(t, withReports)
-			h.built()
+			h := builtHarness(t, withReports)
 			old := map[string]int64{}
 			for _, loc := range controlplane.Locations {
 				old[loc] = h.gatewayIn(loc).ID
@@ -571,8 +557,7 @@ func TestPlane_UpgradeReplacesTheEarlierListGatewayThatDoesNotServeBeforeAnyThat
 }
 
 func TestPlane_UpgradeDeletesAGatewayOnlyOnReadingsReceivedAfterItsReplacementBegan(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	h.relabelGateways("an-earlier-list")
 	installEvents := len(h.events)
 
@@ -597,8 +582,7 @@ func TestPlane_UpgradeDeletesAGatewayOnlyOnReadingsReceivedAfterItsReplacementBe
 }
 
 func TestPlane_UpgradeBeginsAGatewaysReplacementAgainWhenAnEarlierOneBeganForAnotherList(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	h.relabelGateways("an-earlier-list")
 	abandoned := h.now.Add(-6 * time.Hour)
 	for _, gw := range h.byRole(controlplane.RoleGateway) {
@@ -629,8 +613,7 @@ func stampsAfter(t *testing.T, event, marker string) []time.Time {
 }
 
 func TestPlane_MovesTheDefaultRouteOnlyToAGatewayAReportReadsServing(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	h.failing = []string{controlplane.GatewayAddress}
 	h.unread = []string{controlplane.GatewayAddresses["nbg1"]}
 	h.now = h.now.Add(reportEvery)
@@ -644,8 +627,7 @@ func TestPlane_MovesTheDefaultRouteOnlyToAGatewayAReportReadsServing(t *testing.
 func TestPlane_APinBumpReplacesNoGatewayWithoutAnUpgrade(t *testing.T) {
 	for _, plane := range planesInOneAndThreeLocations {
 		t.Run(plane.name, func(t *testing.T) {
-			h := newHarness(t, plane.option)
-			h.built()
+			h := builtHarness(t, plane.option)
 			gateways := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
 			h.relabelGateways("an-earlier-list")
 
@@ -670,8 +652,7 @@ var planesInOneAndThreeLocations = []struct {
 }
 
 func TestPlane_AnUpgradeWithNoGatewayToReplaceChangesNothingThoughNoReportNamesAGateway(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 	h.plane.ReadGateway = func(context.Context, string, time.Time) (controlplane.GatewayReading, error) {
 		return controlplane.GatewayReading{Detail: "the newest node report names no gateway"}, nil
 	}
@@ -738,8 +719,7 @@ func gatewayLabel(gw controlplane.Server) string {
 }
 
 func TestPlane_RefusesToRebuildALostGatewayWithoutTheGatewayCA(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 	require.NoError(t, h.cloud.DeleteServer(context.Background(), h.gatewayIn("hel1").ID))
 	h.lostCA, h.plane.GatewayCA = true, nil
 	writes := h.cloud.Writes()
@@ -768,8 +748,7 @@ func TestPlane_KeepsAClusterBuiltWithOneGatewayAndReadsItUnhealthyWithItsRemedy(
 
 	assert.Equal(t, writes, h.cloud.Writes(), "writes to a cluster built with one gateway")
 	assert.Empty(t, h.plane.Problems(context.Background(), h.read()), "problems")
-	cause, detail, err := h.plane.Unhealthy(context.Background(), h.read())
-	require.NoError(t, err)
+	cause, detail := h.unhealthy()
 	assert.Equal(t, controlplane.CauseSingleGateway, cause)
 	assert.True(t, strings.HasSuffix(cause, "; rebuild the cluster"), "the cause names its remedy: %s", cause)
 	assert.Contains(t, detail, "carries no "+controlplane.KeyGatewayList+" label")
@@ -860,8 +839,7 @@ func TestPlane_NamesAReplacementRunningPastItsDeadlineUnhealthyAndKeepsWaitingWi
 
 	require.NoError(t, h.converge())
 
-	cause, detail, err := h.plane.Unhealthy(context.Background(), h.read())
-	require.NoError(t, err)
+	cause, detail := h.unhealthy()
 	missed := fmt.Sprintf("gateway %d in fsn1 runs past its deadline at %s, %s after its creation, and the newest node report since its creation does not read it serving",
 		replacement.ID, deadline.UTC().Format(time.RFC3339), gateway.Deadline)
 	assert.Equal(t, controlplane.CauseGatewayOverdue, cause)
@@ -878,8 +856,7 @@ func TestPlane_NamesAReplacementRunningPastItsDeadlineUnhealthyAndKeepsWaitingWi
 
 	assert.NotContains(t, controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID), others[0],
 		"a replacement read serving after its deadline lets the upgrade move on, once a report from after nbg1's replacement began reads it")
-	cause, _, err = h.plane.Unhealthy(context.Background(), h.read())
-	require.NoError(t, err)
+	cause, _ = h.unhealthy()
 	assert.Empty(t, cause)
 }
 
@@ -890,8 +867,7 @@ func TestPlane_NamesNoDeadlineForAReplacementThatHasNotReachedIt(t *testing.T) {
 
 	require.NoError(t, h.converge())
 
-	cause, detail, err := h.plane.Unhealthy(context.Background(), h.read())
-	require.NoError(t, err)
+	cause, detail := h.unhealthy()
 	assert.Empty(t, cause, detail)
 	problems := strings.Join(h.plane.Problems(context.Background(), h.read()), "; ")
 	assert.Contains(t, problems, fmt.Sprintf("gateway %d in fsn1, built from this release's list, has not been read serving", replacement.ID))
@@ -937,8 +913,7 @@ func (h *harness) servesInPlaceOf(failed controlplane.Server) bool {
 func TestPlane_ReplacesAFailedGatewayOfThisReleasesListAtItsAddressFromTheSameListOnceAFreshReportReadsTheOthersServing(t *testing.T) {
 	for _, tc := range gatewayFailures {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, withReports)
-			h.built()
+			h := builtHarness(t, withReports)
 			failed := h.gatewayIn(controlplane.GatewayLocation)
 			nbg1, from := h.gatewayIn("nbg1"), len(h.events)
 
@@ -993,8 +968,7 @@ func TestPlane_RefusesToReplaceAGatewayWhoseLocationCanOrderNoSuccessorBeforeItD
 		{"the failed only gateway of a plane in one location", oneLocation, fail},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, tc.plane)
-			h.built()
+			h := builtHarness(t, tc.plane)
 			gateways, from := h.gatewayIDs(), len(h.events)
 			h.cloud.SoldOut = controlplane.GatewayServerTypes
 			tc.begin(h)
@@ -1061,8 +1035,7 @@ func TestPlane_ReplacesNoFailedGatewayWhileASecondGatewayDoesNotServeAndNamesIt(
 		{"with no reading", func(h *harness) { h.unread = []string{controlplane.GatewayAddresses["hel1"]} }, "has no reading"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, withReports)
-			h.built()
+			h := builtHarness(t, withReports)
 			gateways, from := h.gatewayIDs(), len(h.events)
 			gatewayFailures[0].fail(h, h.gatewayIn(controlplane.GatewayLocation))
 			tc.down(h)
@@ -1097,8 +1070,7 @@ func TestPlane_DeletesNoGatewayAndMovesNoRouteWhileNoNodeReportReadsTheGatewaysP
 		{"from a block that reads no node report", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, tc.opts...)
-			h.built()
+			h := builtHarness(t, tc.opts...)
 			gateways, routes, from := h.gatewayIDs(), h.network().Routes, len(h.events)
 			require.NotEmpty(t, routes, "the route the cluster was built with")
 			for _, gw := range h.byRole(controlplane.RoleGateway) {
@@ -1126,8 +1098,7 @@ func TestPlane_DeletesNoGatewayAndMovesNoRouteWhileNoNodeReportReadsTheGatewaysP
 }
 
 func TestPlane_LeavesASuccessorThatFailsFromTheSameListInPlaceAndReadsUnhealthyNamingBothGateways(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	failed := h.gatewayIn(controlplane.GatewayLocation)
 	gatewayFailures[0].fail(h, failed)
 	require.NoError(t, h.advance(2*time.Hour, func() bool { return h.runsInPlaceOf(failed) }))
@@ -1141,16 +1112,14 @@ func TestPlane_LeavesASuccessorThatFailsFromTheSameListInPlaceAndReadsUnhealthyN
 
 	assert.Equal(t, successor.ID, h.gatewayIn(controlplane.GatewayLocation).ID, "the successor that failed from the same list")
 	assert.Empty(t, h.deletedGateways(from), "gateways deleted")
-	cause, detail, err := h.plane.Unhealthy(context.Background(), h.read())
-	require.NoError(t, err)
+	cause, detail := h.unhealthy()
 	assert.Equal(t, controlplane.CauseGatewayFailedAgain, cause)
 	assert.Contains(t, detail, fmt.Sprintf("gateway %d in fsn1 runs past its deadline at ", successor.ID))
 	assert.Contains(t, detail, fmt.Sprintf("gateway %d", failed.ID), "the detail names the gateway the successor replaced")
 }
 
 func TestPlane_KeepsAGatewayAReportReadsServingJustAfterItsDeadlineAndEndsItsReplacement(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	gw := h.gatewayIn(controlplane.GatewayLocation)
 	list := gw.Labels[controlplane.KeyGatewayList]
 	gatewayFailures[0].fail(h, gw)
@@ -1170,14 +1139,12 @@ func TestPlane_KeepsAGatewayAReportReadsServingJustAfterItsDeadlineAndEndsItsRep
 	assert.Empty(t, h.deletedGateways(from), "gateways deleted")
 	_, began = controlplane.RemovalBegan(kept, list)
 	assert.False(t, began, "a replacement still under way on a gateway that serves")
-	cause, detail, err := h.plane.Unhealthy(context.Background(), h.read())
-	require.NoError(t, err)
+	cause, detail := h.unhealthy()
 	assert.Empty(t, cause, detail)
 }
 
 func TestPlane_DeletesAFailedGatewayOnTheCallAfterHetznerRefusedItsDeleteWithNoSecondRouteMove(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	failed := h.gatewayIn(controlplane.GatewayLocation)
 	gatewayFailures[0].fail(h, failed)
 	require.NoError(t, h.converge())
@@ -1202,15 +1169,13 @@ func TestPlane_DeletesAFailedGatewayOnTheCallAfterHetznerRefusedItsDeleteWithNoS
 func TestPlane_ReadsAFailedGatewayUnhealthyNamingItAndTheReplacementUnderWay(t *testing.T) {
 	for _, tc := range gatewayFailures {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, withReports)
-			h.built()
+			h := builtHarness(t, withReports)
 			failed := h.gatewayIn(controlplane.GatewayLocation)
 			tc.fail(h, failed)
 			require.NoError(t, h.converge())
 
-			cause, detail, err := h.plane.Unhealthy(context.Background(), h.read())
+			cause, detail := h.unhealthy()
 
-			require.NoError(t, err)
 			began, ok := controlplane.RemovalBegan(h.gatewayIn(controlplane.GatewayLocation), failed.Labels[controlplane.KeyGatewayList])
 			require.True(t, ok, "the replacement under way")
 			assert.Equal(t, tc.cause, cause)
@@ -1222,8 +1187,7 @@ func TestPlane_ReadsAFailedGatewayUnhealthyNamingItAndTheReplacementUnderWay(t *
 }
 
 func TestPlane_LeavesAGatewayOfAnEarlierListDownAfterItsPowerOnToAnUpgradeAndNamesThatRemedy(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	h.relabelGateways("an-earlier-list")
 	gw, from := h.gatewayIn(controlplane.GatewayLocation), len(h.events)
 	gatewayFailures[1].fail(h, gw)
@@ -1235,8 +1199,7 @@ func TestPlane_LeavesAGatewayOfAnEarlierListDownAfterItsPowerOnToAnUpgradeAndNam
 
 	assert.Equal(t, gw.ID, h.gatewayIn(controlplane.GatewayLocation).ID, "the gateway built from an earlier list")
 	assert.Empty(t, h.deletedGateways(from), "gateways deleted")
-	cause, _, err := h.plane.Unhealthy(context.Background(), h.read())
-	require.NoError(t, err)
+	cause, _ := h.unhealthy()
 	assert.Equal(t, controlplane.CauseEarlierGatewayDown, cause)
 	assert.True(t, strings.HasSuffix(cause, "replace it with an upgrade"), "the cause names its remedy: %s", cause)
 }
@@ -1293,8 +1256,7 @@ func (h *harness) requireNoGatewayKept(from int) {
 }
 
 func TestPlane_AnUpgradeOfAPlaneInOneLocationDeletesItsOnlyGatewayNamingTheOutageAndEndsOnceItsSuccessorServesAtTheSameAddressFromThisReleasesList(t *testing.T) {
-	h := newHarness(t, oneLocation)
-	h.built()
+	h := builtHarness(t, oneLocation)
 	old := h.gatewayIn(controlplane.GatewayLocation)
 	current, release := old.Labels[controlplane.KeyGatewayList], h.mirrored(old)
 	identity, _ := h.plane.Outputs(h.read())
@@ -1322,8 +1284,7 @@ func TestPlane_AnUpgradeOfAPlaneInOneLocationDeletesItsOnlyGatewayNamingTheOutag
 }
 
 func TestPlane_AnUpgradeOfAPlaneInOneLocationWhoseGatewayHetznerDeletedAfterItBeganBuildsOneSuccessorAndTakesItsMarkOff(t *testing.T) {
-	h := newHarness(t, oneLocation)
-	h.built()
+	h := builtHarness(t, oneLocation)
 	current := h.gatewayIn(controlplane.GatewayLocation).Labels[controlplane.KeyGatewayList]
 	h.relabelGateways("an-earlier-list")
 	h.plane.Upgrading = true
@@ -1365,8 +1326,7 @@ func TestPlane_KeepsTheFailedOnlyGatewayOfAPlaneInOneLocationAndRefusesBeforeAny
 			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, oneLocation)
-			h.built()
+			h := builtHarness(t, oneLocation)
 			tc.arrange(h)
 			failed, from := h.gatewayIn(controlplane.GatewayLocation), len(h.events)
 
@@ -1390,8 +1350,7 @@ func TestPlane_KeepsTheFailedOnlyGatewayOfAPlaneInOneLocationAndRefusesBeforeAny
 func TestPlane_ReplacesTheFailedOnlyGatewayOfAPlaneInOneLocationOnceNamingTheOutageAndLeavesASuccessorThatFailsTooUnhealthy(t *testing.T) {
 	for _, tc := range gatewayFailures {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, oneLocation)
-			h.built()
+			h := builtHarness(t, oneLocation)
 			failed, from := h.gatewayIn(controlplane.GatewayLocation), len(h.events)
 
 			tc.fail(h, failed)
@@ -1421,8 +1380,7 @@ func TestPlane_ReplacesTheFailedOnlyGatewayOfAPlaneInOneLocationOnceNamingTheOut
 
 			assert.Equal(t, successor.ID, h.gatewayIn(controlplane.GatewayLocation).ID, "the successor that failed from the same list")
 			assert.Empty(t, h.deletedGateways(from), "gateways deleted after the successor failed")
-			cause, detail, err := h.plane.Unhealthy(context.Background(), h.read())
-			require.NoError(t, err)
+			cause, detail := h.unhealthy()
 			assert.Equal(t, controlplane.CauseGatewayFailedAgain, cause)
 			assert.Contains(t, detail, fmt.Sprintf("gateway %d", failed.ID), "the detail names the gateway the successor replaced")
 		})
@@ -1430,15 +1388,13 @@ func TestPlane_ReplacesTheFailedOnlyGatewayOfAPlaneInOneLocationOnceNamingTheOut
 }
 
 func TestPlane_JudgesTheOnlyGatewayOfAPlaneInOneLocationFailedOnlyOnTwoConsecutiveReadingsNotServing(t *testing.T) {
-	h := newHarness(t, oneLocation)
-	h.built()
+	h := builtHarness(t, oneLocation)
 	gw, from := h.gatewayIn(controlplane.GatewayLocation), len(h.events)
 
 	gatewayFailures[0].fail(h, gw)
 	require.NoError(t, h.converge())
 	assert.Empty(t, h.deletedGateways(from), "gateways deleted on the first reading not serving")
-	cause, _, err := h.plane.Unhealthy(context.Background(), h.read())
-	require.NoError(t, err)
+	cause, _ := h.unhealthy()
 	assert.Empty(t, cause, "the cause after one reading not serving")
 
 	h.failing = nil
@@ -1457,8 +1413,7 @@ func TestPlane_JudgesTheOnlyGatewayOfAPlaneInOneLocationFailedOnlyOnTwoConsecuti
 }
 
 func TestPlane_APlaneInOneLocationKeepsItsOnlyGatewayWhenTheOnlyReportNotServingWasReceivedInTheSecondItWasFirstRead(t *testing.T) {
-	h := newHarness(t, oneLocation)
-	h.built()
+	h := builtHarness(t, oneLocation)
 	gw, from := h.gatewayIn(controlplane.GatewayLocation), len(h.events)
 	gatewayFailures[0].fail(h, gw)
 	h.now = h.now.Truncate(time.Second).Add(700 * time.Millisecond)
@@ -1475,14 +1430,21 @@ func TestPlane_APlaneInOneLocationKeepsItsOnlyGatewayWhenTheOnlyReportNotServing
 	assert.Empty(t, h.deletedGateways(from), "gateways deleted on one report not serving, received in the second it was first read")
 }
 
+// unhealthy is the cause and detail the plane's Unhealthy reads now, failing the test on an error.
+func (h *harness) unhealthy() (cause, detail string) {
+	h.t.Helper()
+	cause, detail, err := h.plane.Unhealthy(context.Background(), h.read())
+	require.NoError(h.t, err)
+	return cause, detail
+}
+
 // unhealthyDetailsUntilDeleted steps the plane one call at a time until it deletes a gateway and gives each detail
 // Unhealthy names in between.
 func (h *harness) unhealthyDetailsUntilDeleted(from int) []string {
 	h.t.Helper()
 	var details []string
 	for range 50 {
-		_, detail, err := h.plane.Unhealthy(context.Background(), h.read())
-		require.NoError(h.t, err)
+		_, detail := h.unhealthy()
 		if detail != "" {
 			details = append(details, detail)
 		}
@@ -1496,8 +1458,7 @@ func (h *harness) unhealthyDetailsUntilDeleted(from int) []string {
 }
 
 func TestPlane_UnhealthyNamesTheReplacementOfTheOnlyGatewayOfAPlaneInOneLocationAsAShortOutageAndNoOtherGateway(t *testing.T) {
-	h := newHarness(t, oneLocation)
-	h.built()
+	h := builtHarness(t, oneLocation)
 	gw, from := h.gatewayIn(controlplane.GatewayLocation), len(h.events)
 	gatewayFailures[0].fail(h, gw)
 	require.NoError(t, h.converge())
@@ -1514,12 +1475,10 @@ func TestPlane_UnhealthyNamesTheReplacementOfTheOnlyGatewayOfAPlaneInOneLocation
 }
 
 func TestPlane_UnhealthySaysAPlaneInThreeLocationsReplacesAFailedGatewayOnceTheOtherGatewaysServe(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	failed, from := h.gatewayIn(controlplane.GatewayLocation), len(h.events)
 	gatewayFailures[0].fail(h, failed)
-	_, before, err := h.plane.Unhealthy(context.Background(), h.read())
-	require.NoError(t, err)
+	_, before := h.unhealthy()
 	require.NoError(t, h.converge())
 	h.now = h.now.Add(reportEvery)
 
@@ -1533,8 +1492,7 @@ func TestPlane_UnhealthySaysAPlaneInThreeLocationsReplacesAFailedGatewayOnceTheO
 }
 
 func TestPlane_APlaneInThreeLocationsDeletesAFailedGatewayOnTheReportAfterItsFirstReadingNotServing(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	failed, from := h.gatewayIn(controlplane.GatewayLocation), len(h.events)
 
 	gatewayFailures[0].fail(h, failed)

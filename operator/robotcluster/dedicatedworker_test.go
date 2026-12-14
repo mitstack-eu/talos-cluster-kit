@@ -63,8 +63,7 @@ func untilImageServerJob(t *testing.T, e *robotclustertest.Env) {
 		if len(imageServerJobs(e)) > 0 {
 			return
 		}
-		e.Now = e.Now.Add(time.Minute)
-		e.Progress()
+		progressAMinuteOn(e)
 	}
 	t.Fatalf("main held no image server Job after 240 subscribes: %s", e.Observe().StatusDetail)
 }
@@ -99,9 +98,7 @@ func TestDedicatedWorker_TheClusterHoldsTheSealedTokenWhileTheWorkerAwaitsItsIns
 	assert.Equal(t, e.HetznerToken, token, "the Hetzner connection's own token, its one source")
 	assert.Zero(t, e.Installed(), "the installs before the image server stands")
 
-	obs, err := e.Settle()
-
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	obs := settled(e)
 	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server")
 	assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall])
@@ -120,8 +117,7 @@ func TestDedicatedWorker_AClusterWhoseAutoscalerIsOnKeepsItsTokenOnceTheWorkerIs
 		e.Params["cloudPoolMin"], e.Params["cloudPoolMax"], e.Params["cloudPoolIdleMinutes"] = "1", "4", "15"
 	})
 
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	settled(e)
 	e.EnsureOrWait("the subscribe that carries the release")
 
 	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server")
@@ -182,9 +178,7 @@ func TestDedicatedWorker_AnImageServerStandingWithoutAPinIsDeletedSoTheJobOrders
 	})
 	require.NoError(t, err)
 
-	obs, err := e.Settle()
-
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	obs := settled(e)
 	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server")
 	assert.NotContains(t, slices.Collect(maps.Keys(e.Cloud.Servers)), leftover[0].ID, "the image server that carries no pin")
@@ -199,9 +193,7 @@ func TestDedicatedWorker_AReadTheOperatorLostIsReadAgainAndTheWorkerWritten(t *t
 		robotcluster.KeyWorkerMAC:     "", robotcluster.KeyWorkerVLAN: "", robotcluster.KeyWorkerLocation: "",
 	})
 
-	obs, err := e.Settle()
-
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	obs := settled(e)
 	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 	assert.Equal(t, 2, e.Reads(), "the reads of the dedicated server")
 	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server")
@@ -210,14 +202,12 @@ func TestDedicatedWorker_AReadTheOperatorLostIsReadAgainAndTheWorkerWritten(t *t
 func TestDedicatedWorker_AWriteTheOperatorLostBeforeTheWorkerJoinedOrdersTheImageServerAgainAndWritesTheWorker(t *testing.T) {
 	t.Parallel()
 	e := newDedicated(t)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	settled(e)
 	recordWorker(t, e, map[string]string{robotcluster.KeyWorkerInstall: robotcluster.WorkerRunning})
 	e.LoseWrite()
 
-	obs, err = e.Settle()
+	obs := settled(e)
 
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
 	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 	assert.Equal(t, 1, e.Reads(), "the reads of the dedicated server")
 	assert.Equal(t, 2, e.Installed(), "the installs of the dedicated server")
@@ -227,13 +217,11 @@ func TestDedicatedWorker_AWriteTheOperatorLostBeforeTheWorkerJoinedOrdersTheImag
 func TestDedicatedWorker_AWriteWhoseOutcomeTheOperatorLostAfterTheWorkerJoinedIsRecordedWrittenAndNotWrittenAgain(t *testing.T) {
 	t.Parallel()
 	e := newDedicated(t)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	settled(e)
 	recordWorker(t, e, map[string]string{robotcluster.KeyWorkerInstall: robotcluster.WorkerRunning})
 
-	obs, err = e.Settle()
+	obs := settled(e)
 
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
 	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 	assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall])
 	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server, which a joined worker takes no second of")
@@ -243,14 +231,12 @@ func TestDedicatedWorker_AWriteWhoseOutcomeTheOperatorLostAfterTheWorkerJoinedIs
 func TestDedicatedWorker_AWriteTheOperatorLostWhileItsWorkerStillBootsIsNotReadOrWrittenAgain(t *testing.T) {
 	t.Parallel()
 	e := newDedicated(t)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	settled(e)
 	recordWorker(t, e, map[string]string{robotcluster.KeyWorkerInstall: robotcluster.WorkerRunning})
 	e.WorkerJoinsIn(5 * time.Minute)
 
-	obs, err = e.Settle()
+	obs := settled(e)
 
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
 	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 	assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall])
 	assert.Equal(t, 1, e.Reads(), "the reads of the dedicated server, which a worker still booting takes no second of")
@@ -260,15 +246,13 @@ func TestDedicatedWorker_AWriteTheOperatorLostWhileItsWorkerStillBootsIsNotReadO
 func TestDedicatedWorker_AddingTheServerToARunningCloudPoolWritesItsWorkerAndKeepsEveryCloudServer(t *testing.T) {
 	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	settled(e)
 	before := cloudServerIDs(e)
 
 	e.Robot.AddServer(robottest.Server{Number: dedicatedServer, IP: "203.0.113.60", DC: "FSN1-DC14"})
 	e.Params[robotcluster.ParamRobotServer] = fmt.Sprint(dedicatedServer)
-	obs, err = e.Settle()
+	obs := settled(e)
 
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
 	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 	assert.Contains(t, obs.StatusDetail, "the Robot worker is written")
 	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server")
@@ -281,8 +265,7 @@ func TestDedicatedWorker_TheRunnersRoomCountsTheWrittenWorkerBesideTheCloudPool(
 	e := newDedicated(t, withRunners(sharedPool), cloudPoolOf("cpx32", 6), func(e *robotclustertest.Env) {
 		e.Params["cloudPoolLocations"], e.Params["cloudPoolMin"], e.Params["cloudPoolIdleMinutes"] = "fsn1", "1", "15"
 	})
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	settled(e)
 	e.EnsureOrWait("the subscribe that carries the release")
 	cloudAlone := scaleSetMaxima(t, e)
 
@@ -429,8 +412,7 @@ func TestDedicatedWorker_AFailedWriteIsKeptUntilAReport15MinutesLaterLeavesItsWo
 	require.NoError(t, sendUpdate(e, "job_release"), "the Update that names no server")
 
 	for range 10 {
-		e.Now = e.Now.Add(time.Minute)
-		e.Progress()
+		progressAMinuteOn(e)
 		e.EnsureOrWait("a subscribe while a report may still list the worker")
 	}
 

@@ -558,8 +558,7 @@ func TestGateway_MirrorsTheClustersImagesByDigestAndCopiesTheirManifestsOutOfThe
 }
 
 func TestGateway_ALostGatewaysRebuildCopiesItsToolsAndManifestsOutOfTheToolsImageItMirrors(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	lost := h.gatewayIn("hel1").ID
 
 	h.lose("hel1")

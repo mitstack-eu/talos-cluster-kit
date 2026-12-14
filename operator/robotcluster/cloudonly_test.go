@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot/robottest"
 	"github.com/mitstack-eu/block-kit/contract"
@@ -61,9 +60,7 @@ func TestCloudOnlyCluster_BuildsTheWorkerImageAndOnePoolWorkerTheIngressTargetsW
 	steps := robotclustertest.CaptureSteps(t)
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
 
-	obs, err := e.Settle()
-
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	obs := settled(e)
 	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 	assert.Contains(t, obs.StatusDetail, "its ingress load balancer the Cloud pool's workers", "the ingress load balancer's targets")
 	assert.NotContains(t, obs.StatusDetail, "10.0.1.2", "the ingress load balancer targets no Robot worker")
@@ -84,9 +81,7 @@ func TestCloudOnlyCluster_OfAnOperatorsOwnConfigSettlesOnTheFakesUnderItsBlockID
 		Block: "test-runner-cluster", Boundary: "test-boundary", DeclaredSize: 1, DedicatedServerOptional: true,
 	}))
 
-	obs, err := e.Settle()
-
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	obs := settled(e)
 	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 	for _, s := range e.ByRole(controlplane.RoleCloudWorker) {
 		assert.Equal(t, "test-runner-cluster", s.Labels[controlplane.KeyBlock], "pool worker %s's block label", s.Name)
@@ -103,9 +98,7 @@ func TestCloudOnlyCluster_OfAnOperatorNamingItsClusterTypeReportsAndObservesTheC
 		ClusterType: runnerCluster,
 	}))
 
-	obs, err := e.Settle()
-
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	settled(e)
 	assert.Contains(t, e.Created, contract.CreatedResource{Name: runnerCluster, Type: runnerCluster, Identity: map[string]string{"subscriptionId": cloudOnlySub}},
 		"the cluster the subscribe reports")
 	for _, c := range e.Created {
@@ -202,8 +195,7 @@ func subscribeUntil(t *testing.T, e *robotclustertest.Env, what string, done fun
 		if done() {
 			return
 		}
-		e.Now = e.Now.Add(time.Minute)
-		e.Progress()
+		progressAMinuteOn(e)
 	}
 	t.Fatalf("%s: not done after 240 subscribes: %v", what, e.EventsSoFar())
 }
@@ -335,9 +327,7 @@ func TestCloudOnlyCluster_HasEveryComponentApplicationSyncedWithItsObjectsApplie
 	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
 
-	obs, err := e.Settle()
-
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	settled(e)
 	root, err := url.Parse(e.RootAddress())
 	require.NoError(t, err, "the root Application's address")
 	assert.Equal(t, "https", root.Scheme, "the scheme a cluster without hosting reads its repository over")

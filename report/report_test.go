@@ -150,10 +150,11 @@ type postedReport struct {
 	lists     map[string]json.RawMessage
 	listPosts []listsPost
 	// listsStatus and listsAnswer, when set, are how the platform answers every list post, refusal, when set, its
-	// reason for refusing every list it is sent, reportAnswer, when set, the body of a 200 to every report, and
-	// listsUnanswered whether the platform holds every list post open until the run gives up on it. A post of no list
-	// counts in probes alone, and withoutListsRoute makes the platform one that answers 404 there and 204 to every report.
-	listsStatus                        int
+	// reason for refusing every list it is sent, reportStatus and reportAnswer, when either is set, how it answers every
+	// report, and listsUnanswered whether the platform holds every list post open until the run gives up on it. A post of
+	// no list counts in probes alone, and withoutListsRoute makes the platform one that answers 404 there and, unless
+	// reportStatus or reportAnswer is set, 204 to every report.
+	listsStatus, reportStatus          int
 	listsAnswer, refusal, reportAnswer string
 	listsUnanswered, withoutListsRoute bool
 	probes                             int
@@ -282,7 +283,10 @@ func fakePlatform(t *testing.T, unanswered int) (*httptest.Server, *postedReport
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if posted.reportAnswer != "" {
+		if posted.reportAnswer != "" || posted.reportStatus != 0 {
+			if posted.reportStatus != 0 {
+				w.WriteHeader(posted.reportStatus)
+			}
 			_, _ = io.WriteString(w, posted.reportAnswer)
 			return
 		}
@@ -815,6 +819,11 @@ func TestReport_SendsEachListThePlatformWantsOnceUnderTheReportTokenAndNoListItH
 	_, _, out, err = runScriptOn(t, server, posted, nil, nil)
 	require.NoError(t, err, "a report the platform answers 204, holding each list it names, failed:\n%s", out)
 	assert.Len(t, posted.listPosts, 1, "a report whose lists the platform holds sends none")
+
+	posted.reportAnswer = `{}`
+	_, _, out, err = runScriptOn(t, server, posted, nil, nil)
+	require.NoError(t, err, "a report the platform answers 200 without listsWanted failed:\n%s", out)
+	assert.Len(t, posted.listPosts, 1, "an answer without listsWanted wants no list")
 }
 
 // failingOn fakes tool to fail on an argument matching pattern and to run the real tool on any other.
@@ -843,7 +852,7 @@ func TestReport_ThatCannotSendItsListsStillSetsTheDayLongTTLAndExitsNonZeroNamin
 			says: "report: the platform's answer to the lists neither stores nor refuses the list " + clusterRootList},
 		"the platform refuses each list": {refusal: "the cluster's lists pass 64 MiB",
 			says: "report: the platform refused the list " + clusterRootList + ": the cluster's lists pass 64 MiB"},
-		"the platform answers the report 200 naming no lists it wants": {reportAnswer: `{}`,
+		"the platform answers the report 200 whose listsWanted is no list": {reportAnswer: `{"listsWanted":"all"}`,
 			says: "report: the platform's answer to the report does not name the lists it wants as JSON"},
 		"the run cannot write the post of the lists": {fakes: failingOn("cat", "*/lists/*"),
 			says: "report: could not write the post of the lists the platform wants"},
@@ -922,8 +931,11 @@ func TestReport_NamesNoListForAnApplicationWhoseAppliedObjectsPassTheLimitOfOneL
 	}
 }
 
-// twoHundredApplications answers 200 Applications whose lists of 20 objects each take two posts together.
 func TestReport_CarriesEachListInlineToAPlatformWithoutTheListsRouteAsFarAsItsLimitAllowsComponentsGoingFirstLargestFirst(t *testing.T) {
+	answers := map[string]struct {
+		status int
+		body   string
+	}{"204": {}, "200 naming no list": {http.StatusOK, `{"took":true}`}, "202": {http.StatusAccepted, ""}}
 	for name, tc := range map[string]struct {
 		lists string
 		want  map[string]int
@@ -932,25 +944,29 @@ func TestReport_CarriesEachListInlineToAPlatformWithoutTheListsRouteAsFarAsItsLi
 		"a body past the limit by less than the largest component's list leaves out that list alone, though another list is larger": {`{"component-kyverno": 300, "component-harbor": 150, "cluster": 340, "app-shop": 100}`, map[string]int{"component-kyverno": -1, "component-harbor": 150, "cluster": 340, "app-shop": 100}},
 		"a body past the limit by more than every component's list leaves those out, then the largest other list":                   {`{"component-kyverno": 120, "component-harbor": 100, "component-cert-manager": 30, "cluster": 450, "app-shop": 340}`, map[string]int{"component-kyverno": -1, "component-harbor": -1, "component-cert-manager": -1, "cluster": -1, "app-shop": 340}},
 	} {
-		t.Run(name, func(t *testing.T) {
-			server, posted := fakePlatform(t, 0)
-			posted.withoutListsRoute = true
+		for answer, reply := range answers {
+			t.Run(name+", the report answered "+answer, func(t *testing.T) {
+				server, posted := fakePlatform(t, 0)
+				posted.withoutListsRoute, posted.reportStatus, posted.reportAnswer = true, reply.status, reply.body
 
-			_, _, out, err := runScriptOn(t, server, posted, kubectlWith(applicationsRead, "jq -n --argjson lists '"+tc.lists+`' '{items: [$lists | to_entries[] | .key as $app | {metadata: {name: $app, namespace: "argocd"}, status: {health: {status: "Healthy"}, sync: {status: "Synced"}, resources: [range(.value) | {group: "apps", kind: "Deployment", namespace: "app-shop", name: "\($app)-\(10000 + . | tostring | .[1:])", status: "Synced", health: {status: "Degraded", message: ("x" * 200)}}]}}]}'`), nil)
+				_, _, out, err := runScriptOn(t, server, posted, kubectlWith(applicationsRead, "jq -n --argjson lists '"+tc.lists+`' '{items: [$lists | to_entries[] | .key as $app | {metadata: {name: $app, namespace: "argocd"}, status: {health: {status: "Healthy"}, sync: {status: "Synced"}, resources: [range(.value) | {group: "apps", kind: "Deployment", namespace: "app-shop", name: "\($app)-\(10000 + . | tostring | .[1:])", status: "Synced", health: {status: "Degraded", message: ("x" * 200)}}]}}]}'`), nil)
 
-			require.NoError(t, err, out)
-			assert.Equal(t, []int{1, 1, 0}, []int{posted.posts, posted.probes, len(posted.listPosts)}, "the report the platform took, the post of no list that found no route, and the posts of lists")
-			assert.Contains(t, out, "report: the platform answers a post of no list with HTTP 404, so the report carries each list inline as far as the platform's limit allows\n")
-			carried := map[string]int{}
-			for _, app := range applicationsOf(posted.body) {
-				resources, listed := app["resources"].([]any)
-				carried[app["name"].(string)] = map[bool]int{true: len(resources), false: -1}[listed]
-			}
-			assert.Equal(t, tc.want, carried, "the objects each Application carries, -1 for no list, in a body of %d bytes", len(posted.raw))
-		})
+				require.NoError(t, err, out)
+				assert.Equal(t, []int{1, 1, 0}, []int{posted.posts, posted.probes, len(posted.listPosts)}, "the report the platform took, the post of no list that found no route, and the posts of lists")
+				assert.Contains(t, out, "report: the platform answers a post of no list with HTTP 404, so the report carries each list inline as far as the platform's limit allows\n"+
+					"report: the post of no list ended with curl exit status 0\n")
+				carried := map[string]int{}
+				for _, app := range applicationsOf(posted.body) {
+					resources, listed := app["resources"].([]any)
+					carried[app["name"].(string)] = map[bool]int{true: len(resources), false: -1}[listed]
+				}
+				assert.Equal(t, tc.want, carried, "the objects each Application carries, -1 for no list, in a body of %d bytes", len(posted.raw))
+			})
+		}
 	}
 }
 
+// twoHundredApplications answers 200 Applications whose lists of 20 objects each take two posts together.
 const twoHundredApplications = `jq -n '{items: [range(200) | "app-\(.)" as $app | {metadata: {name: $app, namespace: "argocd"}, status: {health: {status: "Healthy"}, sync: {status: "Synced"}, resources: [range(20) | {group: "apps", kind: "Deployment", namespace: $app, name: "web-\(.)", status: "Synced", health: {status: "Degraded", message: ("x" * 200)}}]}}]}'`
 
 func TestReport_SendsEveryListOf200ApplicationsWhoseListsTogetherPassThePlatformsLimitInBatchesOfAtMostOneMebibyte(t *testing.T) {

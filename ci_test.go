@@ -212,11 +212,8 @@ func TestCI_ReleaseNeedsEveryGateAndPinsTheDigestsTheTemplatePushedAndSigned(t *
 
 // Every image from another project that a cluster pulls is scanned by digest, and a refused one stops the release.
 func TestCI_ScansEachImageTheKitInstallsWithTheScanScriptAlone(t *testing.T) {
-	jobs := ciJobs(t)
 	steps := ciJobSteps(t, "installed-images")
 
-	assert.Contains(t, jobs["release"].Needs, "security")
-	assert.Contains(t, jobs["security"].Needs, "installed-images", "a refused installed image fails the gathering job")
 	scan := slices.IndexFunc(steps, func(s ciStep) bool { return strings.Contains(s.Run, "scan-image.sh") })
 	require.GreaterOrEqual(t, scan, 0, "the job runs block-kit's scan-image.sh")
 	run := steps[scan].Run

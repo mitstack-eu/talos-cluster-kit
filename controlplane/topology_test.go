@@ -109,8 +109,7 @@ func TestCluster_LabelsEachCloudNodeWithItsLocationAndTheNetworkZone(t *testing.
 func TestRelease_TheLabellerNamesEachCloudPoolWorkerHetznerListsWithItsServersLocationInNameOrder(t *testing.T) {
 	h := newHarness(t)
 	h.built()
-	plane, err := h.plane.WithGatewayCA()
-	require.NoError(t, err)
+	plane := h.gatewayPlane(t)
 
 	first := h.poolWorkers(1, "nbg1", "fsn1")
 	withOne := releasedLabeller(t, h.releaseOf(plane))
@@ -137,8 +136,7 @@ func TestRelease_TheLabellerNamesEachCloudPoolWorkerHetznerListsWithItsServersLo
 func TestRelease_TheLabellerOfAClusterThatAlreadyRunsACloudWorkerNamesItWithItsZoneOnceArgoCDAppliesTheRelease(t *testing.T) {
 	h := newHarness(t)
 	h.built()
-	plane, err := h.plane.WithGatewayCA()
-	require.NoError(t, err)
+	plane := h.gatewayPlane(t)
 	built, err := plane.ClusterComponents("enrolment-token")
 	require.NoError(t, err)
 	cluster := testutil.BuildCluster(t, testutil.Manifest(t, labellerName, built.Inline).Bytes)
@@ -156,8 +154,7 @@ func TestRelease_TheLabellerOfAClusterThatAlreadyRunsACloudWorkerNamesItWithItsZ
 func TestRelease_TheLabellerNamesEachBurstMemberOfTheCloudPoolAsABurstNode(t *testing.T) {
 	h := newHarness(t)
 	h.built()
-	plane, err := h.plane.WithGatewayCA()
-	require.NoError(t, err)
+	plane := h.gatewayPlane(t)
 	members := h.grow(pools.CloudPool{ServerTypes: []string{controlplane.DefaultServerType}, Locations: []string{"fsn1", "nbg1"}, Min: 1, Max: 2})
 	burst := slices.IndexFunc(members, pools.IsBurst)
 	require.GreaterOrEqual(t, burst, 0, "the member created past the minimum of 1")

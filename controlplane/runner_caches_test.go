@@ -141,8 +141,7 @@ func TestPlane_ReadsNoCacheCauseFromAReportWhoseApplicationsCarryNoHealth(t *tes
 
 func TestRelease_APlaneWithRunnersCarriesThePackageCachesOnTheReleasesToolsImage(t *testing.T) {
 	h := newHarness(t, runners)
-	plane, err := h.plane.WithGatewayCA()
-	require.NoError(t, err)
+	plane := h.gatewayPlane(t)
 
 	release, err := plane.Release(h.read())
 
@@ -191,8 +190,7 @@ func TestPlane_AnUpgradeThatTurnsTheRunnerServicesOffCarriesThePackageCachesAway
 		require.Equal(t, nodes, controlplane.IDs(h.byRole(controlplane.RoleNode), controlplane.ServerID), "the nodes during the upgrade")
 	})
 
-	plane, err := h.plane.WithGatewayCA()
-	require.NoError(t, err)
+	plane := h.gatewayPlane(t)
 	release, err := plane.Release(h.read())
 	require.NoError(t, err)
 	assert.NotContains(t, manifestNames(release.Components), components.RunnerCachesName, "the release once the runner services are off")

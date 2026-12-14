@@ -122,8 +122,7 @@ func TestSigners_EveryReleaseCarriesThePolicyOfThePlanesListAndNoneWithoutAList(
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, tc.opts...)
 			h.withLoadBalancers()
-			plane, err := h.plane.WithGatewayCA()
-			require.NoError(t, err)
+			plane := h.gatewayPlane(t)
 
 			release := h.releaseOf(plane)
 
@@ -151,8 +150,7 @@ func TestSigners_ASignerKyvernoCouldNotCheckStopsTheInstallBeforeAnyServerAndThe
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, tc.opts...)
-			plane, err := h.plane.WithGatewayCA()
-			require.NoError(t, err)
+			plane := h.gatewayPlane(t)
 
 			_, releaseErr := plane.Release(h.read())
 			installErr := h.converge()

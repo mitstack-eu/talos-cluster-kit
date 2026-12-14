@@ -899,8 +899,7 @@ func TestPlane_CarriesEachInlineManifestOfItsSetWithoutYAMLCommentsAsTalosReadsI
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, tc.opts...)
 			h.withLoadBalancers()
-			plane, err := h.plane.WithGatewayCA()
-			require.NoError(t, err)
+			plane := h.gatewayPlane(t)
 			set, err := plane.BuildSet(t.Context(), testStart, "enrolment-token")
 			require.NoError(t, err)
 

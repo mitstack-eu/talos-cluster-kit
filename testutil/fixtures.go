@@ -22,7 +22,7 @@ import (
 // ToolsImage is a tools image reference for fixtures; nothing pulls it.
 const ToolsImage = "ghcr.io/mitstack-eu/talos-tools:v0.1.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-// Testdata returns the path of a file in this package's testdata directory, which holds throwaway keys only.
+// Testdata returns the path of a file in this package's testdata directory, which holds throwaway keys and shared fixtures.
 func Testdata(t *testing.T, name string) string {
 	t.Helper()
 	_, file, _, ok := runtime.Caller(0)

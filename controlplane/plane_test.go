@@ -81,6 +81,14 @@ type harness struct {
 	sequential bool
 }
 
+// gatewayPlane is the harness's plane holding a newly minted gateway CA, failing t when none can be minted.
+func (h *harness) gatewayPlane(t *testing.T) controlplane.Plane {
+	t.Helper()
+	plane, err := h.plane.WithGatewayCA()
+	require.NoError(t, err)
+	return plane
+}
+
 func newHarness(t *testing.T, opts ...func(*harness)) *harness {
 	t.Helper()
 	h := &harness{t: t, now: testStart, buildTakes: 10 * time.Minute, imageTakes: 3 * time.Minute}

@@ -255,8 +255,7 @@ func TestHosting_EveryComponentApplicationReadsTheRepositoryAtTheRootApplication
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, tc.opts...)
 			h.withLoadBalancers()
-			plane, err := h.plane.WithGatewayCA()
-			require.NoError(t, err)
+			plane := h.gatewayPlane(t)
 			built, err := plane.BuildSet(context.Background(), testStart, "enrolment-token")
 			require.NoError(t, err)
 
@@ -280,8 +279,7 @@ func TestHosting_EveryComponentApplicationReadsTheRepositoryAtTheRootApplication
 func TestHosting_AHostingClustersComponentApplicationsAreTheBytesItsRepositoryHolds(t *testing.T) {
 	h := newHarness(t, hosting)
 	h.withLoadBalancers()
-	plane, err := h.plane.WithGatewayCA()
-	require.NoError(t, err)
+	plane := h.gatewayPlane(t)
 
 	files, err := h.releaseOf(plane).Files(testutil.InitRepository)
 

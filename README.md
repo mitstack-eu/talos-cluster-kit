@@ -4045,7 +4045,15 @@ the report's 256 KiB. The report names the list by `resourcesDigest`,
 `sha256:` and the hex SHA-256 of the list's exact bytes, and measures the body
 with that digest in the list's place. The platform answers the report with a
 204 when it holds every list the report names. Otherwise it answers a 200
-whose `listsWanted` names the digests it does not yet hold.
+whose `listsWanted` names the digests it does not yet hold, as in this answer:
+
+```json
+{"listsWanted": ["sha256:62dcee5ef135fa2701256bdd6f11dc17c992a25260a42fd34d344089a8781e98"]}
+```
+
+The report sends only a list it names itself. It refuses any wanted entry
+that is not `sha256:` and 64 lowercase hex characters, or that names no list
+of this report, so the answer cannot point the run at any other file.
 
 The report then posts those lists to `LISTS_URL`, the platform's
 `/v1/cluster-report-lists`, which the kit renders into the report's CronJob
@@ -4053,9 +4061,20 @@ beside `REPORT_URL`. The report token is the secret the enrolment Job in
 `controlplane/manifests/cluster-tokens.yaml` takes from the platform, and the
 report itself is posted under it. Each list post carries the same token in its
 `Authorization: Bearer` header. A post
-holds at most 1 MiB, and a list two Applications share goes
-once. The platform answers each post with a 200 naming every list it took,
-either under `stored` or under `refused` with its reason.
+holds at most 1 MiB, so when the wanted lists together pass 1 MiB the report
+splits them across several posts. A list two Applications share goes once.
+The platform answers each post with a 200 naming every list it was sent,
+either under `stored` or under `refused` with its reason, as in this answer:
+
+```json
+{
+  "stored": ["sha256:e7d0b570618d6e7a64829b4b258c59384f9f2be2d218685b08415dd5652dc3f7"],
+  "refused": [{"digest": "sha256:62dcee5ef135fa2701256bdd6f11dc17c992a25260a42fd34d344089a8781e98", "reason": "list over 256 KiB"}]
+}
+```
+
+When the platform stores every list it wanted, the run logs
+`report: the platform stored each list it wanted`.
 
 When a caller reads the reports, the platform joins each list it stores back
 beside its digest. The kit's release read-back, and a block operator that
@@ -4069,20 +4088,25 @@ list past it and logs
 where `<name>` is the Application and `<n>` the list's size in bytes. That
 Application still carries its name, health, sync and revision.
 
-When a list the platform wanted is not stored, the run logs why. The line
-is one of these:
+When a list the platform wanted is not stored, the run logs why with one of
+the lines in this table. Each line begins `report: `, left out here.
 
-- `report: could not size the list <digest>`, when the run cannot measure a
-  list it holds. The run still sends every other list the platform wanted.
-- `report: the platform did not take the lists: HTTP <status>`, followed by
-  the first 512 bytes of the platform's answer when it gave one.
-- `report: the platform refused the list <digest>: <reason>`.
-- A line saying the platform's answer to the report or to the lists is not
-  the JSON this section describes, or leaves a list it was sent unnamed.
+| Line | When the run logs it |
+|---|---|
+| `the platform wants the list <digest>, which this report does not name` | The answer to the report wants an entry that is no digest of a list this report holds. The run sends nothing for it |
+| `could not size the list <digest>` | The run cannot measure a list it holds. It still sends every other list the platform wanted |
+| `could not write the post of the lists the platform wants` | The run cannot write a post's body into its work folder |
+| `could not write the headers of the post of the lists the platform wants` | The run cannot write a post's token header into its work folder |
+| `too little of the run's budget is left to send the lists the platform wants, so the next report sends them` | Slow posts of the report or of earlier lists have spent the run's budget, so a list post no longer fits beside the TTL step's share |
+| `the platform did not take the lists: HTTP <status>` | The platform answers a post with anything but a 200, and the line ends with the first 512 bytes of its answer when it gave one |
+| `the platform refused the list <digest>: <reason>` | The platform names the list under `refused` |
+| `the platform's answer to the report does not name the lists it wants as JSON` | The answer to the report is a success other than 204 without a `listsWanted` array |
+| `the platform's answer to the lists does not name what it stored and refused as JSON arrays` | The answer to a post lacks the `stored` or the `refused` array |
+| `the platform's answer to the lists neither stores nor refuses the list <digest>` | The answer to a post leaves a list it was sent unnamed |
 
-The run still gives its finished Jobs the one-day TTL, and then exits
-non-zero. The next report names the list again, and the platform wants it
-again.
+The run still gives its finished Jobs the one-day TTL while its budget allows,
+and then exits non-zero. The next report names the list again, and the
+platform wants it again.
 
 ### How a report is signed
 

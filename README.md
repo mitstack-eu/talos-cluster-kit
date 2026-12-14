@@ -9314,8 +9314,11 @@ before it done, and none waits on a timer:
    `curl --pinnedpubkey`, so it accepts only the image server holding the
    Job's key. An image server that never answers leaves the disks as they
    were; while it is younger than an hour the write is begun again, and after
-   that the install fails. A write that is written or fails deletes the image
-   server.
+   that the install fails. The call that takes the write's answer deletes its
+   helper and leaves the image server, so no call waits on Hetzner for two
+   deletes. A written worker's image server goes in the call after the Job
+   leaves the cluster repository. A failed write's goes in the next call, and
+   the call after that refuses.
 
 The Job orders the image server with the Cloud API token of the request's
 Hetzner connection, the same token the autoscaler uses. A cluster whose

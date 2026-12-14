@@ -5,10 +5,14 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -108,4 +112,46 @@ func TestStandIn_HandsItsKeeperTheReportsWithTheirListsSoARestartedOneWantsNoLis
 	rec := restarted.callWith(minted, http.MethodPost, "/v1/cluster-reports", namingWeb, otherAddress)
 
 	assert.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+}
+
+func TestStandIn_NamesWhyItRefusesAPostOfListsItCannotReadOrDecode(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body   io.Reader
+		status int
+		says   string
+	}{
+		"a post whose body breaks off": {iotest.ErrReader(errors.New("connection reset")), http.StatusBadRequest,
+			"the stand-in could not read the post of lists: connection reset"},
+		"a post past 1 MiB": {strings.NewReader(`{"lists":[` + strings.Repeat(" ", 1<<20) + `]}`), http.StatusRequestEntityTooLarge,
+			"a post of lists passes 1 MiB"},
+		"a post that is not JSON": {strings.NewReader(`{"lists":`), http.StatusBadRequest,
+			`a post of lists is {"lists":[...]}: unexpected end of JSON input`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newLoggedStandIn()
+			req := httptest.NewRequest(http.MethodPost, "/v1/cluster-report-lists", tc.body)
+			req.Header.Set("Authorization", "Bearer "+s.enrolled(t))
+			rec := httptest.NewRecorder()
+
+			s.ServeHTTP(rec, req)
+
+			assert.Equal(t, tc.status, rec.Code)
+			var answered map[string]string
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &answered), rec.Body.String())
+			assert.Equal(t, map[string]string{"error": tc.says}, answered)
+		})
+	}
+}
+
+func TestStandIn_LogsAKeptReportThatDoesNotDecodeAndStoresAListAnotherReportNames(t *testing.T) {
+	s := newLoggedStandIn()
+	minted := s.enrolled(t)
+	s.restore([]storedReport{{Body: json.RawMessage(`{`)}})
+	s.callWith(minted, http.MethodPost, "/v1/cluster-reports", namingWeb, otherAddress)
+
+	rec := s.callWith(minted, http.MethodPost, "/v1/cluster-report-lists", `{"lists":[`+webList+`]}`, otherAddress)
+
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.JSONEq(t, `{"stored":["`+webDigest+`"],"refused":[]}`, rec.Body.String())
+	assert.Contains(t, s.lines, "the kept node report 0 does not decode, so no list joins it: unexpected EOF")
 }

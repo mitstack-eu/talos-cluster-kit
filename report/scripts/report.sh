@@ -1588,7 +1588,11 @@ send_lists() {
       lists_unsent=1
       continue
     fi
-    bytes=$(wc -c < "$file") || { lists_unsent=1 && return 0; }
+    if ! bytes=$(wc -c < "$file"); then
+      echo "report: could not size the list $digest" >&2
+      lists_unsent=1
+      continue
+    fi
     # The post wraps its lists in {"lists":[...]}, 12 bytes, with a comma between two.
     if [ "${#batch[@]}" -gt 0 ] && [ $((12 + batch_bytes + ${#batch[@]} + bytes)) -gt "$lists_post_max_bytes" ]; then
       send_batch "${batch[@]}"

@@ -1521,6 +1521,7 @@ post() {
     retry=(--retry "$((window / post_pause + 1))" --retry-all-errors --retry-delay "$post_pause" --retry-max-time "$window")
   printf 'Authorization: Bearer %s\n' "$token" > "$work/headers"
   [ ! -s "$work/proof" ] || printf 'Mitstack-Report-Proof: %s\n' "$(cat "$work/proof")" >> "$work/headers"
+  rm -f "$work/post.out"
   status=$(curl -sS --proto '=https' --tlsv1.2 --connect-timeout 5 --max-time "$post_seconds" "${retry[@]}" \
     -X POST -H @"$work/headers" -H 'Content-Type: application/json' \
     --data-binary @"$work/body.json" -o "$work/post.out" -w '%{http_code}' \
@@ -1529,6 +1530,7 @@ post() {
     2[0-9][0-9]) echo "report: the platform took the report" ;;
     *) fail "the platform did not take the report: HTTP $status" ;;
   esac
+  report_status=$status
 }
 
 # name_lists writes body.json from body.full.json with each Application's applied objects replaced by resourcesDigest,
@@ -1567,12 +1569,13 @@ name_lists() {
 
 # send_lists sends each list the platform's answer to the report wants, once, in posts of at most
 # lists_post_max_bytes, and sets lists_unsent when the platform did not store one, so main exits non-zero after the
-# TTL step.
+# TTL step. A 204 wants no list, and a 200 names those it wants.
 send_lists() {
   local digest file bytes wanted batch=() batch_bytes=0
   lists_unsent=0
-  [ -s "$work/post.out" ] || return 0
-  if ! wanted=$(jq -r '.listsWanted // [] | .[]' "$work/post.out" 2> /dev/null | sort -u); then
+  [ "$report_status" != 204 ] || return 0
+  if [ "$report_status" != 200 ] || ! wanted=$(jq -r 'if (.listsWanted | type) == "array" then .listsWanted[]
+    else error("no listsWanted") end' "$work/post.out" 2> /dev/null | sort -u); then
     echo "report: the platform's answer to the report does not name the lists it wants as JSON" >&2
     lists_unsent=1
     return 0
@@ -1586,7 +1589,7 @@ send_lists() {
       lists_unsent=1
       continue
     fi
-    bytes=$(wc -c < "$file")
+    bytes=$(wc -c < "$file") || { lists_unsent=1 && return 0; }
     # The post wraps its lists in {"lists":[...]}, 12 bytes, with a comma between two.
     if [ "${#batch[@]}" -gt 0 ] && [ $((12 + batch_bytes + ${#batch[@]} + bytes)) -gt "$lists_post_max_bytes" ]; then
       send_batch "${batch[@]}"
@@ -1600,18 +1603,22 @@ send_lists() {
 }
 
 # send_batch FILE... posts the lists in FILE... under the report token within what the run's budget leaves after the
-# TTL step's share, trying three times at most, and logs each list the platform refused.
+# TTL step's share, trying three times at most, and logs each list the platform refused or left unanswered.
 send_batch() {
-  local file first=1 status left attempt refusals refusal
-  {
+  local file first=1 status left attempt answered refusals refusal reason
+  if ! (
     printf '{"lists":['
     for file; do
       [ "$first" -eq 1 ] || printf ','
       first=0
-      cat "$file"
+      cat "$file" || exit
     done
     printf ']}'
-  } > "$work/lists-post.json"
+  ) > "$work/lists-post.json"; then
+    echo "report: could not write the post of the lists the platform wants" >&2
+    lists_unsent=1
+    return 0
+  fi
   left=$((budget - (SECONDS - report_started) - 2 * (ttl_seconds + 5)))
   attempt=$(((left - 2) / 3))
   [ "$attempt" -le "$post_seconds" ] || attempt=$post_seconds
@@ -1620,22 +1627,27 @@ send_batch() {
     lists_unsent=1
     return 0
   fi
-  printf 'Authorization: Bearer %s\n' "$token" > "$work/lists-headers"
+  if ! printf 'Authorization: Bearer %s\n' "$token" > "$work/lists-headers" || ! rm -f "$work/lists-answer.json"; then
+    echo "report: could not write the headers of the post of the lists the platform wants" >&2
+    lists_unsent=1
+    return 0
+  fi
   status=$(curl -sS --proto '=https' --tlsv1.2 --connect-timeout 5 --max-time "$attempt" \
     --retry 2 --retry-connrefused --retry-delay 1 --retry-max-time "$left" \
     -X POST -H @"$work/lists-headers" -H 'Content-Type: application/json' \
     --data-binary @"$work/lists-post.json" -o "$work/lists-answer.json" -w '%{http_code}' \
     "$LISTS_URL") || status=000
-  case $status in
-    2[0-9][0-9]) ;;
-    *)
-      echo "report: the platform did not take the lists: HTTP $status" >&2
-      lists_unsent=1
-      return 0
-      ;;
-  esac
-  if ! refusals=$(jq -r '.refused[]? | "\(.digest): \(.reason | gsub("[\r\n]"; " "))"' "$work/lists-answer.json" 2> /dev/null); then
-    echo "report: the platform's answer to the lists does not name what it refused as JSON" >&2
+  if [ "$status" != 200 ]; then
+    reason=$(head -c 512 "$work/lists-answer.json" 2> /dev/null | tr '\r\n' '  ' | sed 's/ *$//') || reason=
+    echo "report: the platform did not take the lists: HTTP $status${reason:+: $reason}" >&2
+    lists_unsent=1
+    return 0
+  fi
+  if ! answered=$(jq -r 'if (.stored | type) == "array" and (.refused | type) == "array"
+      then (.stored[] | strings), (.refused[] | objects | .digest | strings) else error("no stored or refused") end' \
+      "$work/lists-answer.json" 2> /dev/null) ||
+    ! refusals=$(jq -r '.refused[] | objects | "\(.digest): \(.reason | tostring | gsub("[\r\n]"; " "))"' "$work/lists-answer.json"); then
+    echo "report: the platform's answer to the lists does not name what it stored and refused as JSON arrays" >&2
     lists_unsent=1
     return 0
   fi
@@ -1644,6 +1656,11 @@ send_batch() {
     echo "report: the platform refused the list $refusal" >&2
     lists_unsent=1
   done <<< "$refusals"
+  for file; do
+    grep -Fxq "sha256:${file##*/}" <<< "$answered" && continue
+    echo "report: the platform's answer to the lists neither stores nor refuses the list sha256:${file##*/}" >&2
+    lists_unsent=1
+  done
 }
 
 main() {

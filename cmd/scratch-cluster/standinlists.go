@@ -10,11 +10,15 @@ import (
 	"slices"
 )
 
-// maxListsBody is the most the platform takes in one post of object lists.
-const maxListsBody = 1 << 20
+// maxListsBody and maxList are the most the platform takes in one post of object lists and in one list.
+const maxListsBody, maxList = 1 << 20, 256 << 10
 
-// unnamedList is the reason the stand-in refuses a list no kept report names, as the platform does.
-const unnamedList = "no kept report names this list"
+// The reasons the stand-in refuses a list, worded as the platform words them.
+const (
+	unnamedList  = "named by no report this cluster keeps"
+	listOverMax  = "list over 256 KiB"
+	listNotArray = "list not a JSON array"
+)
 
 type listRefusal struct {
 	Digest string `json:"digest"`
@@ -82,8 +86,8 @@ func (s *standIn) joinKnownLists(raw []byte) ([]byte, []string, error) {
 	return joined, wanted, err
 }
 
-// takeLists joins each list a post sends into every kept report's Application that names it by digest, and refuses
-// a list no kept report names.
+// takeLists joins each list a post sends into every kept report's Application that names it by digest, answers a list
+// sent twice once, and refuses a list as the platform does.
 func (s *standIn) takeLists(w http.ResponseWriter, r *http.Request) {
 	if !s.minted(r) {
 		answer(w, http.StatusUnauthorized, map[string]string{"error": "a list needs the report token the enrolment answered"})
@@ -111,27 +115,41 @@ func (s *standIn) takeLists(w http.ResponseWriter, r *http.Request) {
 	for i, kept := range s.reports {
 		decoded[i], _ = decodeReport(kept.Body)
 	}
-	changed := map[int]bool{}
+	changed, answered := map[int]bool{}, map[string]bool{}
 	stored, refused := []string{}, []listRefusal{}
 	for _, list := range sent.Lists {
 		digest := fmt.Sprintf("sha256:%x", sha256.Sum256(list))
-		value, err := decodeReport(list)
-		if err != nil {
-			refused = append(refused, listRefusal{Digest: digest, Reason: "the list is not JSON"})
+		if answered[digest] {
 			continue
+		}
+		answered[digest] = true
+		value, err := decodeReport(list)
+		reason := ""
+		switch {
+		case len(list) > maxList:
+			reason = listOverMax
+		case err != nil || list[0] != '[':
+			reason = listNotArray
 		}
 		named := false
 		for i := range decoded {
 			for _, app := range applicationsOf(decoded[i]) {
-				if app["resourcesDigest"] == digest {
-					app["resources"], named, changed[i] = value, true, true
+				if app["resourcesDigest"] != digest {
+					continue
+				}
+				named = true
+				if reason == "" {
+					app["resources"], changed[i] = value, true
 				}
 			}
 		}
-		if named {
-			stored = append(stored, digest)
-		} else {
+		switch {
+		case !named:
 			refused = append(refused, listRefusal{Digest: digest, Reason: unnamedList})
+		case reason != "":
+			refused = append(refused, listRefusal{Digest: digest, Reason: reason})
+		default:
+			stored = append(stored, digest)
 		}
 	}
 	for i := range changed {

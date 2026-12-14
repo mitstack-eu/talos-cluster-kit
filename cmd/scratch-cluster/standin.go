@@ -269,7 +269,7 @@ func (s *standIn) takeReport(w http.ResponseWriter, r *http.Request) {
 		answer(w, http.StatusOK, map[string][]string{"listsWanted": wanted})
 		return
 	}
-	w.WriteHeader(http.StatusAccepted)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // restore serves reports, the ones an earlier start kept, as taken.

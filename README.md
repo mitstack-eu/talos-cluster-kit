@@ -3286,7 +3286,7 @@ describes. This section is for you if you read a report's body or change
 | `nodes` | Each node with its Talos version, allocatable resources, every address it holds with that address's type as `addresses`, `topology.kubernetes.io/zone` and `topology.kubernetes.io/region` labels, and, as `zoneLabelManagers`, each field manager that wrote its zone label. `taints` holds the node's `spec.taints`, each as `key`, `value` or `null`, and `effect`, and `unschedulable` holds its `spec.unschedulable`, `false` when the node sets none. They are the two facts Kubernetes reads to decide whether a pod may land on the node, and the report derives no role from them. `bootID` holds the node's `status.nodeInfo.bootID`, the identifier its kernel makes afresh at every boot, or `null` on a node that lists none, as [the section on reboots](#how-two-reports-show-whether-a-node-rebooted) describes. `machineConfig` holds the release its `mitstack.dev/machine-config` annotation names, the digest of the tools image of the kit release its machine configuration was rendered from, or `null` on a node that names none. `serverCreatedAt` holds the time its `mitstack.dev/server-created` annotation names, which the autoscaler's labeller writes on a Cloud worker as the time Hetzner created its server, as [the section on the cluster autoscaler](#how-the-cluster-autoscaler-scales-a-cloud-pool) describes, or `null` on a node that names none | `kubectl get nodes --show-managed-fields` |
 | `etcd` | Each etcd member, `healthy` only when its node answered `talosctl etcd status` with an empty `ERRORS` cell, the `leader`, and a `statusError` naming a status read that failed | `talosctl etcd members` and `talosctl etcd status` |
 | `systemVolumes` | How each node's `STATE` and `EPHEMERAL` volumes are encrypted | `talosctl get volumestatus` |
-| `argocd` | Each Application's health, sync, `revision`, the `operation` of its last sync and its applied objects, each object with Argo CD's health of it, as [the section on the revision](#how-the-report-names-the-revision-each-application-was-compared-against) and [the section on object health](#how-the-report-shows-each-objects-health-and-each-containers-state) describe, under `routes` the answer each of 17 routes gives a caller with no session, and the `argocd` namespace's Services and Ingresses. The settings route's entry also says [whether any account can sign in with a password](#how-the-report-shows-whether-a-password-signs-in-to-argo-cd) | The Applications, `ARGOCD_URL` and the Ingress read |
+| `argocd` | Each Application's health, sync, `revision`, the `operation` of its last sync and its applied objects, each object with Argo CD's health of it. The report names the applied objects by `resourcesDigest` and sends them apart, as [the section on the applied objects](#how-each-applications-applied-objects-reach-the-platform) describes, and the platform joins them back for a reader. [The section on the revision](#how-the-report-names-the-revision-each-application-was-compared-against) and [the section on object health](#how-the-report-shows-each-objects-health-and-each-containers-state) describe the rest. The member also holds, under `routes`, the answer each of 17 routes gives a caller with no session, and the `argocd` namespace's Services and Ingresses. The settings route's entry also says [whether any account can sign in with a password](#how-the-report-shows-whether-a-password-signs-in-to-argo-cd) | The Applications, `ARGOCD_URL` and the Ingress read |
 | `kubernetes.argocdPods` | Each pod in `argocd` with its containers' images | The pod read |
 | `pods` | Every pod's namespace, name, node or `null`, phase, `ownerKind`, the kind of its controller or `null`, `unschedulable`, whether the scheduler found no node to take it, `startedAt`, its `status.startTime` or `null`, `meshRedirection`, its `ambient.istio.io/redirection` annotation, which Istio's node agent `istio-cni` sets once it sends the pod's traffic through the mesh, or `null`, and `containers`, each init and app container with its state and reason. Each container of a pod of the DaemonSets `traefik/traefik`, `istio-system/istio-cni-node` and `istio-system/ztunnel` also gives its `restartCount` and `startedAt`, the time its newest run started, from `state.running.startedAt` or `state.terminated.startedAt`, or `null` while it waits. Compared with the same fields of the Traefik pod on the same node, these tell whether that node's mesh agents, `istio-cni` and `ztunnel`, started before its Traefik. An unschedulable pod also gives its `placement`: its `nodeSelector` and the `nodeSelectorTerms` of its required node affinity, each `null` when it sets none. It gives its `requests` too: each init container with its `restartPolicy` or `null`, and each app container, each with the `cpu` and `memory` its `resources.requests` name. It gives `waitingSince` as well, the time the scheduler first found no node for it, which is the `lastTransitionTime` of its `PodScheduled` condition, left out when that condition names none. The newest failed pod of each Job the kit renders also gives each container that exited non-zero its `message`, as [the section on a failed kit Job](#how-the-report-carries-the-reason-a-kit-job-failed) describes. Each container of a runner pod that exited non-zero, now or in its previous run, gives its `lastFailure`, as [the section on a runner pod](#how-the-report-carries-why-a-runner-pods-container-failed) describes | `kubectl get pods -A`, and the Jobs of the workload read |
 | `ingressAnswers` | One entry for each pair of a node that runs a pod of the DaemonSet `traefik/traefik` and a host the Ingresses name, sorted by node and then host. Each entry has its `node`, the node's `InternalIP` as `address`, the `host`, and the node's Traefik pod as `pod`, its `name` and `address`. A running pod is chosen before any other on the same node. `nodePort` is the answer to `https://<host>:30081/` at the node's address, 30081 being the NodePort the ingress load balancer sends HTTPS to. `podAddress` is the answer to `https://<host>:<port>/` at the pod's address, where the port is the one the pod's container names `websecure`, Traefik's HTTPS port. Each call starts with the PROXY header, the line naming the original caller that the load balancer sends before the TLS handshake, and ends within 5 seconds. Since each call goes to one address, each answer comes from the one Traefik at that address. Each answer holds either `status`, the HTTP status, or `error`, curl's `exitStatus` and its `message` cut to 256 characters. When the report makes no call, `error` has `exitStatus` `null` and a `message` naming why: the node has no InternalIP, the pod has no address, the pod names no `websecure` port, or the report ran out of time for the calls. A host that is not a plain DNS name, such as a wildcard, gets no entry. The member is `null` when the pods or Ingresses could not be read, which the `pods` and `ingresses` members then show. It is also `null` when the report could not write down the answer of some call, which a line of the report pod's log names | `kubectl get pods -A`, `kubectl get ingresses -A`, `kubectl get nodes`, and one curl call for each answer |
@@ -3480,7 +3480,9 @@ revision to judge. Argo CD writes no revision until it has compared the
 Application once. An Application with several sources keeps one revision per
 source in `status.sync.revisions`, which the report does not read. The
 revision stays when an Application's applied objects are too many for the
-platform to take, as the section on the applied objects describes.
+platform to take, as
+[the section on the applied objects](#how-each-applications-applied-objects-reach-the-platform)
+describes.
 
 Each Application also carries `operation`, the outcome of Argo CD's last sync
 of it, from `status.operationState`. Its `phase` is Argo CD's own, such as
@@ -3525,7 +3527,8 @@ Each pod lists its init and app containers under `containers`, each with its
 `state` and the `reason` Kubernetes gives. A waiting container also carries
 its `message`, cut to 256 characters. A terminated container carries its
 reason alone, since its message is whatever the app wrote to its termination
-log. One Application and one pod read like this:
+log. One Application and one pod read like this, with the Application's list
+joined back beside its digest as a reader of the reports gets it:
 
 ```json
 {
@@ -3970,11 +3973,14 @@ the etcd members. When one of those, the body build or the proof script fails
 or times out, the script posts a report holding only an `error` that names it,
 and exits non-zero.
 
-A post that meets no answer, or a 408, 429, 500, 502, 503 or 504, is made again every 5
+A post of the report that meets no answer, or a 408, 429, 500, 502, 503 or 504, is made again every 5
 seconds while the time the reads left of the run's 264-second budget lasts,
 starting none that could end past it. When the last attempt
 fails too, the run exits non-zero naming its status, and Kubernetes deletes
-the run's Job and pod a day later.
+the run's Job and pod a day later. A post of
+[the applied objects](#how-each-applications-applied-objects-reach-the-platform)
+that meets no answer or one of those statuses is tried three times at most, a
+second apart, within what the budget leaves after the TTL step's share.
 
 Once its report is posted, a run gives the one-day TTL to each finished Job
 of its own CronJob that has none. A failed run left by an older kit release
@@ -4016,27 +4022,6 @@ cut, only the pods of the DaemonSets `traefik/traefik`,
 them as `null`, so a reader can tell a value left out for size from a missing
 annotation. No reader of the report needs either key of another pod.
 
-Each Application's applied objects travel apart from the report. The report
-names the list by `resourcesDigest`, `sha256:` and the hex SHA-256 of the
-list's exact bytes, and measures the body with that digest in the list's
-place. The platform answers the report with `listsWanted`, the digests it does
-not yet hold. The report then posts those lists to `LISTS_URL`, under the
-report token, in posts of at most 1 MiB, and a list two Applications share
-goes once. The platform joins each list it stores back beside its digest when
-a reader asks for the reports, so the kit's release read-back and the
-platform's settle read every list whole.
-
-A list past 256 KiB, which is 262,144 bytes, is more than the platform takes
-in one. The report names no digest for it and logs
-`report: the applied objects of <name> take <n> bytes, past the 262144 the platform takes in one list, so the report names none`.
-That Application still carries its name, health, sync and revision.
-
-When the platform did not store a list it wanted, the run logs why, either
-`report: the platform did not take the lists: HTTP <status>` or
-`report: the platform refused the list <digest>: <reason>`. It still gives
-its finished Jobs the one-day TTL, and then exits non-zero. The next report
-names the list again, and the platform wants it again.
-
 When the body is past the limit even then, each answer in `ingressAnswers`
 that curl gave keeps its `exitStatus` and leaves its `message` out. The exit
 status still names the kind of failure, such as 28 for a timeout, and a reason
@@ -4048,6 +4033,46 @@ In the report's tests, 1,000 pods naming 300 distinct images make a body of
 236,287 bytes once each pod outside the three DaemonSets leaves out
 `startedAt` and `meshRedirection`, and 750 Traefik entries whose calls all
 failed fit once their messages are left out.
+
+### How each Application's applied objects reach the platform
+
+Each Application's applied objects travel apart from the report, so they never
+count against its 256 KiB. The report names the list by `resourcesDigest`,
+`sha256:` and the hex SHA-256 of the list's exact bytes, and measures the body
+with that digest in the list's place. The platform answers the report with a
+204 when it holds every list the report names. Otherwise it answers a 200
+whose `listsWanted` names the digests it does not yet hold.
+
+The report then posts those lists to `LISTS_URL`, the platform's
+`/v1/cluster-report-lists`, which the kit renders into the report's CronJob
+beside `REPORT_URL`. Each post carries the report token as its bearer. That
+is the secret the enrolment Job in `controlplane/manifests/cluster-tokens.yaml`
+takes from the platform, and the one the report itself is posted under. A post
+holds at most 1 MiB, and a list two Applications share goes
+once. The platform answers each post with a 200 naming every list it took,
+either under `stored` or under `refused` with its reason.
+
+The platform joins each list it stores back beside its digest when a reader
+asks for the reports, so the kit's release read-back and the platform's settle
+read every list whole.
+
+A list past 256 KiB, which is 262,144 bytes, is more than the platform takes
+in one. The report names no digest for it and logs
+`report: the applied objects of <name> take <n> bytes, past the 262144 the platform takes in one list, so the report names none`.
+That Application still carries its name, health, sync and revision.
+
+When the platform did not store a list it wanted, the run logs why. The line
+is one of these:
+
+- `report: the platform did not take the lists: HTTP <status>`, followed by
+  the first 512 bytes of the platform's answer when it gave one.
+- `report: the platform refused the list <digest>: <reason>`.
+- A line saying the platform's answer to the report or to the lists is not
+  the JSON this section describes, or leaves a list it was sent unnamed.
+
+The run still gives its finished Jobs the one-day TTL, and then exits
+non-zero. The next report names the list again, and the platform wants it
+again.
 
 ### How a report is signed
 
@@ -6388,8 +6413,8 @@ lists exactly the objects the release states for it, each Synced. Until
 Argo CD compares the new release, its Application still lists the marker of
 the release before, so the report reads nothing back. A component whose list
 the platform has not yet joined, or whose list passes the 256 KiB the platform
-takes in one, lists no objects, so the report reads nothing back either. The report also carries
-`operation`, the outcome of Argo CD's last sync of each Application. That sync succeeds only once the component's handover Job
+takes in one, lists no objects, so the report reads nothing back either. The
+report also carries `operation`, the outcome of Argo CD's last sync of each Application. That sync succeeds only once the component's handover Job
 succeeded, so the read-back also waits for a sync that reads Succeeded, and a
 release reads back only once every component is handed over.
 

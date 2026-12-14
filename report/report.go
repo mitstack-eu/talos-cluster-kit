@@ -303,11 +303,6 @@ func Manifests(in Inputs) ([]byte, error) {
 
 // withoutComments drops each line starting with #, which YAML reads as a comment at column 0, because a machine config
 // has no reader for one and every byte of it counts against a builder's user data limit.
-func isHTTPS(address string) bool {
-	u, err := url.Parse(address)
-	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil
-}
-
 func withoutComments(manifests []byte) []byte {
 	var kept []byte
 	for line := range bytes.Lines(manifests) {
@@ -316,6 +311,11 @@ func withoutComments(manifests []byte) []byte {
 		}
 	}
 	return kept
+}
+
+func isHTTPS(address string) bool {
+	u, err := url.Parse(address)
+	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil
 }
 
 func (in Inputs) validate() error {

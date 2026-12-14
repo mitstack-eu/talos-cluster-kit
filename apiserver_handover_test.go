@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -85,11 +86,25 @@ func (o managedObject) privileged() []string {
 	return names
 }
 
-// ciliumBefore is the Cilium component as kit release v0.53.0 shipped it.
-func ciliumBefore(t *testing.T) components.Manifest {
+// ciliumImage matches a Cilium image reference, whose first colon starts its tag.
+var ciliumImage = regexp.MustCompile(`quay\.io/cilium/[a-z-]+:[^"\s]+`)
+
+// ciliumBefore is the Cilium component as kit release v0.53.0 shipped it, moved onto the images release runs, so its agent differs from the release's only where the handover changes it.
+func ciliumBefore(t *testing.T, release components.Manifest) components.Manifest {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "v0.53.0", "cilium.yaml"))
 	require.NoError(t, err)
+	released := map[string][]byte{}
+	for _, ref := range ciliumImage.FindAll(release.Bytes, -1) {
+		released[string(ref[:bytes.IndexByte(ref, ':')])] = ref
+	}
+	require.NotEmpty(t, released, "the release's Cilium images")
+	data = ciliumImage.ReplaceAllFunc(data, func(ref []byte) []byte {
+		if raised, ok := released[string(ref[:bytes.IndexByte(ref, ':')])]; ok {
+			return raised
+		}
+		return ref
+	})
 	return components.Manifest{Name: "cilium", Path: "cilium/cilium.yaml", Bytes: data}
 }
 
@@ -290,8 +305,9 @@ func namedByTalos(objects []managedObject) []string {
 }
 
 func TestAPIServer_AnObjectTalosCreatedKeepsAFieldAReleaseDropsUntilItsComponentsHandoverGivesUpTalossFields(t *testing.T) {
-	before := ciliumBefore(t)
-	release := carriedFile(t, testutil.Manifest(t, "cilium", components.Default().Served))
+	served := testutil.Manifest(t, "cilium", components.Default().Served)
+	before := ciliumBefore(t, served)
+	release := carriedFile(t, served)
 	var stated managedObject
 	for _, doc := range statedObjects(t, release) {
 		if doc["kind"] == "DaemonSet" && testutil.Field(t, doc, "metadata", "name") == "cilium" {

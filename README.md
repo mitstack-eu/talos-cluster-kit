@@ -9951,7 +9951,14 @@ behind the `scratch` build tag, so no other test run builds it.
    of the step stands afterwards.
 4. The kit begins a second read and gives it up at once. The run checks again
    that nothing stands.
-5. The run deletes everything carrying its label and prints each count, which
+5. A proxy in front of the Cloud API answers the helper's create the way
+   Hetzner answers a project at its server limit. The run checks that the
+   refusal names the limit and that the dedicated server's name, boot,
+   firewall and reset count are as they were.
+6. The proxy refuses the first helper delete of a clean-up. The run checks
+   that the clean-up still resets the server once and reports the helper it
+   left, and that a second clean-up deletes that helper with no second reset.
+7. The run deletes everything carrying its label and prints each count, which
    must be zero.
 
 Load the scratch keys and your public address as for the cluster run, then run

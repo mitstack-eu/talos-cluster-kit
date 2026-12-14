@@ -430,7 +430,7 @@ type reportedApplication struct {
 	Name, Sync, Health string
 	// Operation is Argo CD's last sync of the Application, and nil when the report carries none.
 	Operation *lastSync
-	// Resources is nil when the report left out what this Application applied, to stay within the platform's limit.
+	// Resources is nil when the platform holds no list for this Application, as for one past 256 KiB or not yet joined.
 	Resources *[]listedObject
 }
 

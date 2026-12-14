@@ -3478,9 +3478,10 @@ reader can then tell whether the health belongs to its own commit.
 The `revision` reads `null` in two cases, and a reader takes either as no
 revision to judge. Argo CD writes no revision until it has compared the
 Application once. An Application with several sources keeps one revision per
-source in `status.sync.revisions`, which the report does not read. The
-revision stays when an Application's applied objects are too many for the
-platform to take, as
+source in `status.sync.revisions`, which the report does not read.
+
+An Application whose list of applied objects passes 256 KiB, the most the
+platform takes in one list, still carries its revision, as
 [the section on the applied objects](#how-each-applications-applied-objects-reach-the-platform)
 describes.
 
@@ -3980,7 +3981,8 @@ fails too, the run exits non-zero naming its status, and Kubernetes deletes
 the run's Job and pod a day later. A post of
 [the applied objects](#how-each-applications-applied-objects-reach-the-platform)
 that meets no answer or one of those statuses is tried three times at most, a
-second apart, within what the budget leaves after the TTL step's share.
+second apart. Those tries keep back the time the TTL step below needs from
+what is left of the 264 seconds.
 
 Once its report is posted, a run gives the one-day TTL to each finished Job
 of its own CronJob that has none. A failed run left by an older kit release
@@ -4036,8 +4038,10 @@ failed fit once their messages are left out.
 
 ### How each Application's applied objects reach the platform
 
-Each Application's applied objects travel apart from the report, so they never
-count against its 256 KiB. The report names the list by `resourcesDigest`,
+An Application's applied objects are the Kubernetes objects Argo CD created
+for it, which Argo CD lists in the Application's `status.resources`. Each
+Application's list travels apart from the report, so it never counts against
+the report's 256 KiB. The report names the list by `resourcesDigest`,
 `sha256:` and the hex SHA-256 of the list's exact bytes, and measures the body
 with that digest in the list's place. The platform answers the report with a
 204 when it holds every list the report names. Otherwise it answers a 200
@@ -4045,21 +4049,25 @@ whose `listsWanted` names the digests it does not yet hold.
 
 The report then posts those lists to `LISTS_URL`, the platform's
 `/v1/cluster-report-lists`, which the kit renders into the report's CronJob
-beside `REPORT_URL`. Each post carries the report token as its bearer. That
-is the secret the enrolment Job in `controlplane/manifests/cluster-tokens.yaml`
-takes from the platform, and the one the report itself is posted under. A post
+beside `REPORT_URL`. The report token is the secret the enrolment Job in
+`controlplane/manifests/cluster-tokens.yaml` takes from the platform, and the
+report itself is posted under it. Each list post carries the same token in its
+`Authorization: Bearer` header. A post
 holds at most 1 MiB, and a list two Applications share goes
 once. The platform answers each post with a 200 naming every list it took,
 either under `stored` or under `refused` with its reason.
 
-The platform joins each list it stores back beside its digest when a reader
-asks for the reports, so the kit's release read-back and the platform's settle
-read every list whole.
+When a caller reads the reports, the platform joins each list it stores back
+beside its digest. The kit's release read-back, and a block operator that
+reads the reports through block-kit to check that a change has settled,
+therefore both read every list whole.
 
-A list past 256 KiB, which is 262,144 bytes, is more than the platform takes
-in one. The report names no digest for it and logs
-`report: the applied objects of <name> take <n> bytes, past the 262144 the platform takes in one list, so the report names none`.
-That Application still carries its name, health, sync and revision.
+One list may take at most 256 KiB, the same limit as one report, which the
+log line below states in bytes as 262,144. The report names no digest for a
+list past it and logs
+`report: the applied objects of <name> take <n> bytes, past the 262144 the platform takes in one list, so the report names none`,
+where `<name>` is the Application and `<n>` the list's size in bytes. That
+Application still carries its name, health, sync and revision.
 
 When the platform did not store a list it wanted, the run logs why. The line
 is one of these:
@@ -6412,8 +6420,11 @@ back only when each component's Application reads Synced, which means the cluste
 lists exactly the objects the release states for it, each Synced. Until
 Argo CD compares the new release, its Application still lists the marker of
 the release before, so the report reads nothing back. A component whose list
-the platform has not yet joined, or whose list passes the 256 KiB the platform
-takes in one, lists no objects, so the report reads nothing back either. The
+has not yet reached the platform, or whose list passes the 256 KiB the
+platform takes in one, lists no objects, so the report reads nothing back
+either.
+[The section on the applied objects](#how-each-applications-applied-objects-reach-the-platform)
+describes how a list reaches the platform. The
 report also carries `operation`, the outcome of Argo CD's last sync of each Application. That sync succeeds only once the component's handover Job
 succeeded, so the read-back also waits for a sync that reads Succeeded, and a
 release reads back only once every component is handed over.

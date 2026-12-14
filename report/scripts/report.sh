@@ -1534,8 +1534,7 @@ post() {
 }
 
 # name_lists writes body.json from body.full.json with each Application's applied objects replaced by resourcesDigest,
-# and keeps each list in $work/lists under its digest's hex for send_lists. A list past list_max_bytes gets no digest,
-# since the platform would refuse it. It is called where errexit is off, so each step returns its own failure.
+# and keeps each list in $work/lists under its digest's hex for send_lists, naming none past list_max_bytes.
 name_lists() {
   local list bytes digest i=0 names digests=()
   mkdir -p "$work/lists" || return
@@ -1569,7 +1568,7 @@ name_lists() {
 
 # send_lists sends each list the platform's answer to the report wants, once, in posts of at most
 # lists_post_max_bytes, and sets lists_unsent when the platform did not store one, so main exits non-zero after the
-# TTL step. A 204 wants no list, and a 200 names those it wants.
+# TTL step.
 send_lists() {
   local digest file bytes wanted batch=() batch_bytes=0
   lists_unsent=0

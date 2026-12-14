@@ -351,6 +351,8 @@ containers:
         value: /var/run/mitstack-database-ca/ca.crt
       - name: ARGOCD_URL
         value: https://argocd-server.argocd.svc
+      - name: ARGOCD_COMPONENT_PREFIX
+        value: {{ printf "%q" .ComponentPrefix }}
       - name: GATEWAYS
         value: {{ printf "%q" .Gateways }}
       - name: EGRESS_URL

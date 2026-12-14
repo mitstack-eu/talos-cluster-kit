@@ -3674,8 +3674,8 @@ bytes. A kit Job's pod runs one container, or two for the security scan, which
 runs kube-bench and then kubescape. Forty failed kit Jobs whose messages each
 fill the cut with plain text add about 11 KB: 40 messages of 256 bytes, each
 with its `"message"` key. When a body would reach the limit, the report leaves
-out the mesh's oldest log lines first, then each Application's applied objects,
-and keeps the messages.
+out the mesh's oldest log lines first, then the start of the pods no reader
+needs it for, then Applications' applied objects, and keeps the messages.
 
 The kit's scripts print what they refuse and why, and write a key or a token
 only to a file. No test checks that a message holds no secret. kube-bench and
@@ -4006,19 +4006,31 @@ Each run that finds an older release's Job without a TTL then prints that one
 line, those Jobs' failed pods stay, and Argo CD shows the component missing. A
 yes means the policy is already in place, since it comes first.
 
-No Application carries its applied objects when they would take the body past
-the platform's 256 KiB, and each still carries its name, health, sync and
-revision. When the body is still past the limit, only the pods of the
-DaemonSets `traefik/traefik`, `istio-system/istio-cni-node` and
-`istio-system/ztunnel` keep `startedAt` and `meshRedirection`. Every other pod
-then leaves both keys out instead of giving them as `null`, so a reader can
-tell a value left out for size from a missing annotation. When the body is past the limit even
-then, each answer in `ingressAnswers` that curl gave keeps its `exitStatus` and
-leaves its `message` out. The exit status still names the kind of failure,
-such as 28 for a timeout, and a reason the report gives itself stays whole.
-Nothing else trims `storage`, `services`, `pods`, `images` or `ingressAnswers`,
-since a partial list would read as a whole one. A body still past the limit
-after all three steps is refused by the platform, and the run exits non-zero.
+When the body would pass the platform's 256 KiB after the mesh's lines are
+cut, only the pods of the DaemonSets `traefik/traefik`,
+`istio-system/istio-cni-node` and `istio-system/ztunnel` keep `startedAt` and
+`meshRedirection`. Every other pod then leaves both keys out instead of giving
+them as `null`, so a reader can tell a value left out for size from a missing
+annotation. This step comes before any applied objects go, because no reader
+of the report needs either key of another pod, while every Application's list
+has a reader.
+
+When the body is still past the limit, the report leaves out one
+Application's applied objects at a time, whole, until the body fits. It takes
+each component's list first, which is each Application named with
+`ARGOCD_COMPONENT_PREFIX`, `component-`, the largest first. Only then does it
+take any other list, again the largest first. A block's own app therefore
+keeps its list longest, and the cluster's removal Jobs keep theirs while any
+component's remains. Each Application still carries its name, health, sync and
+revision.
+
+When the body is past the limit even then, each answer in `ingressAnswers`
+that curl gave keeps its `exitStatus` and leaves its `message` out. The exit
+status still names the kind of failure, such as 28 for a timeout, and a reason
+the report gives itself stays whole. Nothing else trims `storage`, `services`,
+`pods`, `images` or `ingressAnswers`, since a partial list would read as a
+whole one. A body still past the limit after every step is refused by the
+platform, and the run exits non-zero.
 In the report's tests, 1,000 pods naming 300 distinct images make a body of
 236,287 bytes once those two keys are left out, and 750 Traefik entries whose
 calls all failed fit once their messages are left out.
@@ -6363,8 +6375,8 @@ back only when each component's Application reads Synced, which means the cluste
 lists exactly the objects the release states for it, each Synced. Until
 Argo CD compares the new release, its Application still lists the marker of
 the release before, so the report reads nothing back. A report that would
-reach 256 KiB leaves out every Application's objects, and reads nothing back
-either. The report also carries `operation`, the outcome of Argo CD's last
+reach 256 KiB leaves out components' objects before any other list, and reads
+nothing back either once it leaves one out. The report also carries `operation`, the outcome of Argo CD's last
 sync of each Application. That sync succeeds only once the component's handover Job
 succeeded, so the read-back also waits for a sync that reads Succeeded, and a
 release reads back only once every component is handed over.

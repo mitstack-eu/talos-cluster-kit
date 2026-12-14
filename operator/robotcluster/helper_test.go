@@ -204,6 +204,45 @@ func TestPendingLabels_RecordWhetherTheStepAdoptedTheServerAndStillOwesItsReset(
 	}
 }
 
+func TestPendingLabels_RecordAStepThatOpenedNoMailboxSoTheNextCallStillOwesItsClearing(t *testing.T) {
+	p := robot.Pending{Prepared: false, Booted: false}
+
+	labels, err := robotcluster.PendingLabels(p)
+
+	require.NoError(t, err, "the labels of a step that opened no mailbox")
+	assert.Equal(t, "0", labels[robotcluster.KeyWorkerHelper], "the helper label, which marks the step left")
+	assert.NotContains(t, labels, robotcluster.KeyWorkerMailbox, "the mailbox label")
+	_, taking := robotcluster.PendingStep(labels)
+	assert.False(t, taking, "a step with no helper is no step to take an answer from")
+	left, err := robotcluster.LeftPending(labels)
+	require.NoError(t, err)
+	assert.Equal(t, p, left, "the step left, read back from %v", labels)
+}
+
+func TestSubscribe_ABeginWhoseRecordFailsAbandonsItsStepAndLeavesNothing(t *testing.T) {
+	t.Parallel()
+	e := onHel1Server(t)
+	e.Cloud.FailLabelsHolding = map[string]error{robotcluster.KeyWorkerHelper: errors.New("the network update was refused by the test")}
+
+	_, last := e.DrivenUntil("subscribe", func() bool { return len(e.Cloud.FailLabelsHolding) == 0 })
+
+	require.ErrorContains(t, last.Err(), "refused by the test", "the subscribe whose record failed")
+	assert.NotContains(t, e.Network().Labels, robotcluster.KeyWorkerHelper, "the helper the network records")
+	assert.Equal(t, "disk", e.Robot.State(hel1Server).Booted, "the system the server runs")
+	assertNothingLeft(t, e, hel1Server)
+}
+
+func TestSubscribe_AHelperWhoseTypeIsSoldOutInItsLocationStartsOnTheNextTypeHetznerSellsThere(t *testing.T) {
+	t.Parallel()
+	e := onHel1Server(t, func(e *robotclustertest.Env) {
+		e.Cloud.SoldOutIn = map[string][]string{"hel1": {"cx23", "cx33"}}
+	})
+
+	untilHelper(t, e, robotcluster.WorkerReading)
+
+	assert.Equal(t, "cpx22", e.Helpers()[0].ServerType, "the helper's server type")
+}
+
 func TestLeftPending_TakesAStepRecordedBeforeTheseLabelsAsAdoptedAndOwingItsReset(t *testing.T) {
 	left, err := robotcluster.LeftPending(map[string]string{robotcluster.KeyWorkerHelper: "7", robotcluster.KeyWorkerMailbox: "box-1"})
 

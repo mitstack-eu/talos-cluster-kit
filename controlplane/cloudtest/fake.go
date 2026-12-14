@@ -49,6 +49,8 @@ type Fake struct {
 	FailNext error
 	// FailDelete, when set, fails the next server delete with it.
 	FailDelete error
+	// FailLabelsHolding fails the next network label write holding one of its keys with that key's error, once.
+	FailLabelsHolding map[string]error
 	// FailRunningAction and FailGetServer, when set, fail the next read of a server's running action, or of one server,
 	// with it.
 	FailRunningAction, FailGetServer error
@@ -714,6 +716,12 @@ func (f *Fake) SetNetworkLabels(_ context.Context, id int64, labels map[string]s
 	n, ok := f.Networks[id]
 	if !ok {
 		return fmt.Errorf("labelling network %d: not_found", id)
+	}
+	for key, err := range f.FailLabelsHolding {
+		if _, holds := labels[key]; holds {
+			delete(f.FailLabelsHolding, key)
+			return err
+		}
 	}
 	f.write(false)
 	n.Labels = maps.Clone(labels)

@@ -188,7 +188,7 @@ type Env struct {
 
 	hooks *hooks
 	mu    sync.Mutex
-	// played holds each helper whose step Progress has run.
+	// played holds each helper whose step PlayHelpers has run.
 	played   map[int64]bool
 	installs []InstallCall
 	runs     []ImageServerRun

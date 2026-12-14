@@ -95,25 +95,31 @@ func (s *standIn) takeLists(w http.ResponseWriter, r *http.Request) {
 	}
 	data, err := io.ReadAll(io.LimitReader(r.Body, maxListsBody+1))
 	if err != nil {
-		w.WriteHeader(http.StatusBadRequest)
+		answer(w, http.StatusBadRequest, map[string]string{"error": "the stand-in could not read the post of lists: " + err.Error()})
 		return
 	}
 	if len(data) > maxListsBody {
-		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		answer(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "a post of lists passes 1 MiB"})
 		return
 	}
 	var sent struct {
 		Lists []json.RawMessage `json:"lists"`
 	}
 	if err := json.Unmarshal(data, &sent); err != nil || sent.Lists == nil {
-		answer(w, http.StatusBadRequest, map[string]string{"error": "a post of lists is {\"lists\":[...]}"})
+		refusal := "a post of lists is {\"lists\":[...]}"
+		if err != nil {
+			refusal += ": " + err.Error()
+		}
+		answer(w, http.StatusBadRequest, map[string]string{"error": refusal})
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	decoded := make([]any, len(s.reports))
 	for i, kept := range s.reports {
-		decoded[i], _ = decodeReport(kept.Body)
+		if decoded[i], err = decodeReport(kept.Body); err != nil {
+			s.logf("the kept node report %d does not decode, so no list joins it: %v", i, err)
+		}
 	}
 	changed, answered := map[int]bool{}, map[string]bool{}
 	stored, refused := []string{}, []listRefusal{}

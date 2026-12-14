@@ -144,6 +144,11 @@ GET /vswitch
 GET /server/1000042
 GET /server/1000042
 GET /server/1000042
+GET /firewall/1000042
+GET /key
+POST /key data=KEY&name=mitstack-sub-a1b2c3d4e5f6-rescue
+DELETE /boot/1000042/rescue
+POST /boot/1000042/rescue authorized_key%5B%5D=KEY&os=linux
 GET /server/1000042
 GET /firewall/1000042
 POST /server/1000042 server_name=mitstack-sub-a1b2c3d4e5f6
@@ -158,10 +163,6 @@ GET /firewall/1000042
 POST /firewall/1000042 filter_ipv6=true&rules%5Binput%5D%5B0%5D%5Baction%5D=accept&rules%5Binput%5D%5B0%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B0%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B0%5D%5Bname%5D=tcp+replies+v4&rules%5Binput%5D%5B0%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B0%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B1%5D%5Baction%5D=accept&rules%5Binput%5D%5B1%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B1%5D%5Bip_version%5D=ipv6&rules%5Binput%5D%5B1%5D%5Bname%5D=tcp+replies+v6&rules%5Binput%5D%5B1%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B1%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B2%5D%5Baction%5D=accept&rules%5Binput%5D%5B2%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B2%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B2%5D%5Bname%5D=dns+replies+v4&rules%5Binput%5D%5B2%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B2%5D%5Bsrc_port%5D=53&rules%5Binput%5D%5B3%5D%5Baction%5D=accept&rules%5Binput%5D%5B3%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B3%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B3%5D%5Bname%5D=ntp+replies+v4&rules%5Binput%5D%5B3%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B3%5D%5Bsrc_port%5D=123&rules%5Binput%5D%5B4%5D%5Baction%5D=accept&rules%5Binput%5D%5B4%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B4%5D%5Bname%5D=icmp+from+network&rules%5Binput%5D%5B4%5D%5Bprotocol%5D=icmp&rules%5Binput%5D%5B4%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Binput%5D%5B5%5D%5Baction%5D=accept&rules%5Binput%5D%5B5%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B5%5D%5Bname%5D=cluster+network&rules%5Binput%5D%5B5%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Boutput%5D%5B0%5D%5Baction%5D=accept&rules%5Boutput%5D%5B0%5D%5Bname%5D=Allow+all&status=active&whitelist_hos=true
 GET /firewall/1000042
 GET /firewall/1000042
-GET /key
-POST /key data=KEY&name=mitstack-sub-a1b2c3d4e5f6-rescue
-DELETE /boot/1000042/rescue
-POST /boot/1000042/rescue authorized_key%5B%5D=KEY&os=linux
 POST /reset/1000042 type=hw
 GET /server/1000042
 GET /firewall/1000042
@@ -173,9 +174,9 @@ GET /server/1000042
 GET /vswitch
 GET /vswitch/12345
 GET /firewall/1000042
-DELETE /boot/1000042/rescue
 GET /key
 DELETE /key/KEY
+DELETE /boot/1000042/rescue
 GET /firewall/1000042
 POST /firewall/1000042 filter_ipv6=true&rules%5Binput%5D%5B0%5D%5Baction%5D=accept&rules%5Binput%5D%5B0%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B0%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B0%5D%5Bname%5D=tcp+replies+v4&rules%5Binput%5D%5B0%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B0%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B1%5D%5Baction%5D=accept&rules%5Binput%5D%5B1%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B1%5D%5Bip_version%5D=ipv6&rules%5Binput%5D%5B1%5D%5Bname%5D=tcp+replies+v6&rules%5Binput%5D%5B1%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B1%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B2%5D%5Baction%5D=accept&rules%5Binput%5D%5B2%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B2%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B2%5D%5Bname%5D=dns+replies+v4&rules%5Binput%5D%5B2%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B2%5D%5Bsrc_port%5D=53&rules%5Binput%5D%5B3%5D%5Baction%5D=accept&rules%5Binput%5D%5B3%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B3%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B3%5D%5Bname%5D=ntp+replies+v4&rules%5Binput%5D%5B3%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B3%5D%5Bsrc_port%5D=123&rules%5Binput%5D%5B4%5D%5Baction%5D=accept&rules%5Binput%5D%5B4%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B4%5D%5Bname%5D=icmp+from+network&rules%5Binput%5D%5B4%5D%5Bprotocol%5D=icmp&rules%5Binput%5D%5B4%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Binput%5D%5B5%5D%5Baction%5D=accept&rules%5Binput%5D%5B5%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B5%5D%5Bname%5D=cluster+network&rules%5Binput%5D%5B5%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Boutput%5D%5B0%5D%5Baction%5D=accept&rules%5Boutput%5D%5B0%5D%5Bname%5D=Allow+all&status=active&whitelist_hos=true
 GET /firewall/1000042
@@ -247,6 +248,11 @@ GET /vswitch
 GET /vswitch/12345
 GET /firewall/1000042
 GET /server/1000042
+GET /firewall/1000042
+GET /key
+POST /key data=KEY&name=mitstack-sub-a1b2c3d4e5f6-rescue
+DELETE /boot/1000042/rescue
+POST /boot/1000042/rescue authorized_key%5B%5D=KEY&os=linux
 GET /server/1000042
 GET /firewall/1000042
 GET /vswitch
@@ -255,10 +261,6 @@ GET /firewall/1000042
 POST /firewall/1000042 filter_ipv6=true&rules%5Binput%5D%5B0%5D%5Baction%5D=accept&rules%5Binput%5D%5B0%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B0%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B0%5D%5Bname%5D=tcp+replies+v4&rules%5Binput%5D%5B0%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B0%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B1%5D%5Baction%5D=accept&rules%5Binput%5D%5B1%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B1%5D%5Bip_version%5D=ipv6&rules%5Binput%5D%5B1%5D%5Bname%5D=tcp+replies+v6&rules%5Binput%5D%5B1%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B1%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B2%5D%5Baction%5D=accept&rules%5Binput%5D%5B2%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B2%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B2%5D%5Bname%5D=dns+replies+v4&rules%5Binput%5D%5B2%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B2%5D%5Bsrc_port%5D=53&rules%5Binput%5D%5B3%5D%5Baction%5D=accept&rules%5Binput%5D%5B3%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B3%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B3%5D%5Bname%5D=ntp+replies+v4&rules%5Binput%5D%5B3%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B3%5D%5Bsrc_port%5D=123&rules%5Binput%5D%5B4%5D%5Baction%5D=accept&rules%5Binput%5D%5B4%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B4%5D%5Bname%5D=icmp+from+network&rules%5Binput%5D%5B4%5D%5Bprotocol%5D=icmp&rules%5Binput%5D%5B4%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Binput%5D%5B5%5D%5Baction%5D=accept&rules%5Binput%5D%5B5%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B5%5D%5Bname%5D=cluster+network&rules%5Binput%5D%5B5%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Boutput%5D%5B0%5D%5Baction%5D=accept&rules%5Boutput%5D%5B0%5D%5Bname%5D=Allow+all&status=active&whitelist_hos=true
 GET /firewall/1000042
 GET /firewall/1000042
-GET /key
-POST /key data=KEY&name=mitstack-sub-a1b2c3d4e5f6-rescue
-DELETE /boot/1000042/rescue
-POST /boot/1000042/rescue authorized_key%5B%5D=KEY&os=linux
 POST /reset/1000042 type=hw
 GET /server/1000042
 GET /firewall/1000042
@@ -270,9 +272,9 @@ GET /server/1000042
 GET /vswitch
 GET /vswitch/12345
 GET /firewall/1000042
-DELETE /boot/1000042/rescue
 GET /key
 DELETE /key/KEY
+DELETE /boot/1000042/rescue
 GET /firewall/1000042
 POST /firewall/1000042 filter_ipv6=true&rules%5Binput%5D%5B0%5D%5Baction%5D=accept&rules%5Binput%5D%5B0%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B0%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B0%5D%5Bname%5D=tcp+replies+v4&rules%5Binput%5D%5B0%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B0%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B1%5D%5Baction%5D=accept&rules%5Binput%5D%5B1%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B1%5D%5Bip_version%5D=ipv6&rules%5Binput%5D%5B1%5D%5Bname%5D=tcp+replies+v6&rules%5Binput%5D%5B1%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B1%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B2%5D%5Baction%5D=accept&rules%5Binput%5D%5B2%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B2%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B2%5D%5Bname%5D=dns+replies+v4&rules%5Binput%5D%5B2%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B2%5D%5Bsrc_port%5D=53&rules%5Binput%5D%5B3%5D%5Baction%5D=accept&rules%5Binput%5D%5B3%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B3%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B3%5D%5Bname%5D=ntp+replies+v4&rules%5Binput%5D%5B3%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B3%5D%5Bsrc_port%5D=123&rules%5Binput%5D%5B4%5D%5Baction%5D=accept&rules%5Binput%5D%5B4%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B4%5D%5Bname%5D=icmp+from+network&rules%5Binput%5D%5B4%5D%5Bprotocol%5D=icmp&rules%5Binput%5D%5B4%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Binput%5D%5B5%5D%5Baction%5D=accept&rules%5Binput%5D%5B5%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B5%5D%5Bname%5D=cluster+network&rules%5Binput%5D%5B5%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Boutput%5D%5B0%5D%5Baction%5D=accept&rules%5Boutput%5D%5B0%5D%5Bname%5D=Allow+all&status=active&whitelist_hos=true
 GET /firewall/1000042

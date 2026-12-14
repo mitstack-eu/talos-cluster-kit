@@ -95,17 +95,22 @@ func TestSubscribe_TheHelperTakesNoInboundPacketAndReachesOnlyTheServersRescueSS
 	assert.Equal(t, helper.PublicIPv4+"/32", window[0].SrcIP, "the one address the server's rescue system admits")
 }
 
-func TestSubscribe_AHelperThatFailsToStartLeavesNoHelperMailboxRescueBootOrRescueKeyAndTheWorkerFirewall(t *testing.T) {
+func TestSubscribe_AHelperThatFailsToStartLeavesNoHelperMailboxRescueBootOrRescueKeyAndTheServersFirewallAsItStood(t *testing.T) {
 	t.Parallel()
 	e := onHel1Server(t, func(e *robotclustertest.Env) {
 		e.Cloud.FailCreate[robotcluster.RoleHelper] = errors.New("the location is out of capacity")
 	})
+	before := e.Robot.Firewall(hel1Server)
 
 	_, err := e.Settle()
 
 	require.ErrorContains(t, err, "the location is out of capacity", "the subscribe")
 	assert.Empty(t, e.Network().Labels[robotcluster.KeyWorkerHelper], "the helper the network records")
-	assertNothingLeft(t, e, hel1Server)
+	assert.Empty(t, e.Helpers(), "helpers standing")
+	assert.Empty(t, helperFirewalls(e), "helper firewalls standing")
+	assert.Zero(t, e.Mail.Open(), "mailboxes open")
+	assert.False(t, e.Robot.State(hel1Server).RescueActive, "the server's rescue boot")
+	assert.Equal(t, before, e.Robot.Firewall(hel1Server), "the server's firewall, as it stood")
 	_, settled := e.Driven("subscribe")
 	require.False(t, settled.Pending, "the cluster did not settle once a helper could start: %s", settled.Detail)
 	assert.Equal(t, robotcluster.WorkerWritten, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress")

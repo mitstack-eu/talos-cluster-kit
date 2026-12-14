@@ -1627,8 +1627,8 @@ send_lists() {
   local digest file bytes wanted batch=() batch_bytes=0
   lists_unsent=0
   [ "$lists_apart" = true ] && [ "$report_status" != 204 ] || return 0
-  if [ "$report_status" != 200 ] || ! wanted=$(jq -r 'if has("listsWanted") | not then empty
-    elif (.listsWanted | type) == "array" then .listsWanted[] else error("no listsWanted") end' "$work/post.out" 2> /dev/null | sort -u); then
+  if [ "$report_status" != 200 ] || ! wanted=$(jq -r 'if type != "object" then error("no object")
+    elif has("listsWanted") | not then empty elif (.listsWanted | type) == "array" then .listsWanted[] else error("no listsWanted") end' "$work/post.out" 2> /dev/null | sort -u); then
     echo "report: the platform's answer to the report does not name the lists it wants as JSON" >&2
     lists_unsent=1
     return 0

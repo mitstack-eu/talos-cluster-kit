@@ -166,7 +166,7 @@ func TestCI_BuildsTestsScansAndPushesTheKitsGoAndImagesThroughTheGoTemplateAtIts
 	}
 }
 
-// One job gathers every gate, so a branch protection requiring it alone holds every check of the workflow.
+// One job gathers every gate but the key gate, so a branch protection requires it and the key gate.
 func TestCI_SecurityJobFailsUnlessEveryJobItNeedsSucceeded(t *testing.T) {
 	jobs := ciJobs(t)
 	security := jobs["security"]

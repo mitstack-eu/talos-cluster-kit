@@ -35,7 +35,6 @@ var reviewedExceptions = [][2]string{
 	{"trivy:KSV-0005", "components/istio/ztunnel.yaml"},
 	{"trivy:KSV-0041", "components/cert-manager/cert-manager.yaml"},
 	{"trivy:KSV-0056", "components/cert-manager/cert-manager.yaml"},
-	{"trivy:KSV-0014", refusedAdmissionProbe},
 	{"trivy:KSV-0017", refusedAdmissionProbe},
 }
 
@@ -63,10 +62,11 @@ func renderedPaths() []string {
 	return paths
 }
 
-func TestSecurityExceptions_HoldOnlyTheSettingsFindingsTheOwnerReviewed(t *testing.T) {
+func TestSecurityExceptions_HoldOnlyTheSettingsFindingsTheOwnerReviewedEachProvenUpstream(t *testing.T) {
 	var held [][2]string
 	for _, e := range securityExceptions(t) {
 		held = append(held, [2]string{e.Rule, e.Object})
+		assert.NotContains(t, e.Proof, "github.com/mitstack-eu/", "%s on %s links an upstream proof, not mitstack's own", e.Rule, e.Object)
 	}
 
 	assert.ElementsMatch(t, reviewedExceptions, held, "no Go module, image or unreviewed settings finding is excepted")
@@ -86,33 +86,35 @@ func TestSecurityExceptions_EachNamesAFileTheKitStillRendersOrProbesWith(t *test
 	}
 }
 
-// Each mitstack rule's probe breaks only the rule it proves Kyverno refuses, so the settings scan finds nothing else in it.
-func TestAdmissionProbes_EachMitstackRulesProbeRunsItsContainersOnAReadOnlyRootFilesystem(t *testing.T) {
-	probes, err := filepath.Glob("report/admission/mitstack-*.yaml")
+// Each probe breaks only the rule it proves admission refuses, so the settings scan finds nothing else in it.
+func TestAdmissionProbes_EachProbeRunsItsContainersOnAReadOnlyRootFilesystem(t *testing.T) {
+	probes, err := filepath.Glob("report/admission/*.yaml")
 	require.NoError(t, err)
-	require.NotEmpty(t, probes)
+	require.Contains(t, probes, refusedAdmissionProbe)
 
+	type podSpec struct {
+		Containers []struct {
+			Name            string `yaml:"name"`
+			SecurityContext struct {
+				ReadOnlyRootFilesystem bool `yaml:"readOnlyRootFilesystem"`
+			} `yaml:"securityContext"`
+		} `yaml:"containers"`
+	}
 	for _, probe := range probes {
 		raw, err := os.ReadFile(probe)
 		require.NoError(t, err)
-		var workload struct {
+		var object struct {
 			Spec struct {
+				podSpec  `yaml:",inline"`
 				Template struct {
-					Spec struct {
-						Containers []struct {
-							Name            string `yaml:"name"`
-							SecurityContext struct {
-								ReadOnlyRootFilesystem bool `yaml:"readOnlyRootFilesystem"`
-							} `yaml:"securityContext"`
-						} `yaml:"containers"`
-					} `yaml:"spec"`
+					Spec podSpec `yaml:"spec"`
 				} `yaml:"template"`
 			} `yaml:"spec"`
 		}
-		require.NoError(t, yaml.Unmarshal(raw, &workload))
-		containers := workload.Spec.Template.Spec.Containers
+		require.NoError(t, yaml.Unmarshal(raw, &object))
+		containers := slices.Concat(object.Spec.Containers, object.Spec.Template.Spec.Containers)
 
-		require.NotEmpty(t, containers, "%s is a workload with containers", probe)
+		require.NotEmpty(t, containers, "%s is a pod or a workload with containers", probe)
 		for _, c := range containers {
 			assert.True(t, c.SecurityContext.ReadOnlyRootFilesystem, "%s runs container %s on a read-only root filesystem", probe, c.Name)
 		}

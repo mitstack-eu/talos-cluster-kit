@@ -71,9 +71,8 @@ func TestReport_SendsEachListThePlatformWantsOnceUnderTheReportTokenAndNoListItH
 
 func TestReport_ThatCannotSendItsListsStillSetsTheDayLongTTLAndExitsNonZeroNamingWhy(t *testing.T) {
 	for name, tc := range map[string]struct {
-		status                        int
-		answer, refusal, reportAnswer string
-		says                          string
+		status                              int
+		answer, refusal, reportAnswer, says string
 	}{
 		"the platform answers 503": {status: http.StatusServiceUnavailable,
 			says: "report: the platform did not take the lists: HTTP 503"},

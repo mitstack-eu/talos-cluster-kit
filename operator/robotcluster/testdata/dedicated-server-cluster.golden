@@ -405,7 +405,7 @@ spec:
           type: RuntimeDefault
       initContainers:
         - name: render-worker-configuration
-          image: ghcr.io/mitstack-eu/talos-cluster-kit-tools:v0.88.0@sha256:1fe1a6b7fc4d6a666557390c0571ac6491179f1639756fb52a25464e176d5dbf
+          image: <the kit's tools image>
           terminationMessagePolicy: FallbackToLogsOnError
           command:
             - /bin/bash
@@ -420,7 +420,7 @@ spec:
                 fieldRef:
                   fieldPath: status.hostIP
             - name: RELEASE
-              value: "sha256:1fe1a6b7fc4d6a666557390c0571ac6491179f1639756fb52a25464e176d5dbf"
+              value: "<the kit's release>"
             - name: PROFILE
               value: "{\"runsCIJobs\":false,\"isolatesJobs\":false,\"autoscaled\":false,\"appsOnWorkers\":true}"
             - name: BOX
@@ -444,7 +444,7 @@ spec:
               readOnly: true
       containers:
         - name: create-worker-builder
-          image: ghcr.io/mitstack-eu/talos-cluster-kit-tools:v0.88.0@sha256:1fe1a6b7fc4d6a666557390c0571ac6491179f1639756fb52a25464e176d5dbf
+          image: <the kit's tools image>
           terminationMessagePolicy: FallbackToLogsOnError
           command:
             - /bin/bash
@@ -505,7 +505,7 @@ spec:
 
 ## image server build
 /usr/local/bin/mitstack-build-and-serve
-ghcr.io/siderolabs/imager:v1.14.7@sha256:e95c8bdb8e581fd56fb78284dc44f0bf477329980626ac444d12eb43bedc7bc7
+<the kit's imager>
 /root/mitstack-serve/config.yaml
 10.0.0.1
 python3

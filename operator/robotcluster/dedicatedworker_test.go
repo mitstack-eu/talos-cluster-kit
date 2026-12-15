@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -285,10 +286,8 @@ func TestDedicatedWorker_OfRunnersThatIsolateJobsIsWrittenFromAnImageBuiltWithTh
 
 	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
 	assert.Contains(t, obs.StatusDetail, "the Robot worker is written")
-	build := imageServerBuild(t, e)
-	at := slices.Index(build, "--system-extension-image")
-	require.NotEqual(t, -1, at, "the image server's build %v hands imager no extension", build)
-	assert.Equal(t, tools.Pin("TALOS_CRUN_EXTENSION"), build[at+1], "the extension of the image server's build %v", build)
+	assert.Contains(t, strings.Join(imageServerBuild(t, e), " "), " --system-extension-image "+tools.Pin("TALOS_CRUN_EXTENSION")+" ",
+		"the image server's build")
 }
 
 func TestDedicatedWorker_TheRunnersRoomCountsTheWrittenWorkerBesideTheCloudPool(t *testing.T) {

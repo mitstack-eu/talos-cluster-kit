@@ -617,7 +617,7 @@ this one lists crun alone. The file stays apart from
 `tools/tools.env`, which `gateway.Render` copies whole into each gateway's
 start-up configuration, so a gateway's `tools.env` holds no crun pin. The crun
 installer reaches a gateway only as one more image in its mirror list, as the
-second item below says.
+item below on the cluster's mirror says.
 
 - With the switch on, the install hands the worker builder the extension. A
   builder is the short-lived server that writes a node image to its disk. The
@@ -625,16 +625,28 @@ second item below says.
   builder. The control-plane builder gets none, so the control-plane image
   stays the plain one.
 - With the switch on, a dedicated worker carries crun and upgrades through
-  the dedicated crun installer. The image server that installs it passes the
+  the dedicated crun installer. The image server, the short-lived server that
+  builds a dedicated worker's image and serves it to the worker, passes the
   same extension to Talos's image builder. The kit refuses to render the image
-  of a worker of an isolating cluster that lacks the extension, naming the
-  worker, before any server is ordered.
+  of a worker of an isolating cluster, a cluster with the switch on, that
+  lacks the extension, naming the worker, before any server is ordered.
 - With the switch on, the cluster's mirror holds both crun installers beside
   the plain ones.
 - The node rollout reads each node's extensions. A node carrying crun upgrades
   through the crun installer pinned for its kind of server, Hetzner Cloud or
   dedicated. On an isolating cluster, every worker does too, so a worker an
   earlier release installed without crun takes it at its next Talos upgrade.
+  The upgrade brings only the crun extension. The two documents of
+  [What each worker holds with the switch on](#what-each-worker-holds-with-the-switch-on)
+  come only from an install with the switch on. A worker installed with the
+  switch off therefore runs no isolated job after the upgrade either, until
+  it is installed again, as
+  [How each node comes to run the kubelet settings](#how-each-node-comes-to-run-the-kubelet-settings)
+  describes. A dedicated worker that an earlier release installed with the
+  switch on holds both documents but no crun, since those releases pinned no
+  crun installer for dedicated servers. After the upgrade it holds crun and
+  both documents. No test has run an isolated job on such a worker, so
+  whether it runs one without a new install is unproven.
   Every other node upgrades through the plain one. A node that needs a crun
   installer on a kind of server the kit pins none for stops its zone's
   rollout before any node changes.
@@ -651,8 +663,8 @@ Three limits apply:
 - A running pool's workers keep the extensions they booted with, so an
   existing isolating pool's workers take crun only when they are created
   again or upgraded to a newer Talos release. Until then its job pods ask for
-  crun on workers without it, so the pool runs no job. Under runc those pods ran no job either, since their daemon could not
-  start.
+  crun on workers without it, so the pool runs no job. Under runc those pods
+  ran no job either, since their daemon could not start.
 - Sidero Labs lists `siderolabs/crun` in the extra tier of its extensions,
   which a community maintainer keeps rather than Sidero Labs itself.
 

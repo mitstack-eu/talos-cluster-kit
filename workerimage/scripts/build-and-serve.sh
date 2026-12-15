@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds a Robot worker's Talos metal image on the image server with imager,
 # decompresses it to image.raw, then runs the serve command it is given.
-# Usage: build-and-serve.sh <imager image by digest> <machine configuration> <network router> [--system-extension-image <image by digest>]... <serve command>...
+# Usage: build-and-serve.sh <imager image by digest> <machine configuration> <network router> \
+#          [--system-extension-image <image by digest>]... <serve command>...
 #   Each --system-extension-image adds that Talos system extension to the image.
 #   SERVE_OUT_DIR, SERVE_RESOLV_CONF, SERVE_NET_CLASS, SERVE_ADDRESS_WAIT,
 #   SERVE_PULL_ATTEMPTS and SERVE_PULL_DELAY default to /var/lib/mitstack-image,
@@ -71,8 +72,7 @@ pull_imager() {
   docker pull --quiet "$1" > /dev/null || fail "could not pull $1"
 }
 
-# build runs imager with the kit's arguments for the metal profile and each extension flag after the configuration,
-# and discards its output, since it prints every key.
+# build runs imager and discards its output, since it prints every key.
 build() {
   local imager=$1 config=$2
   shift 2

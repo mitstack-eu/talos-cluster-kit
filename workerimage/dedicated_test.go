@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/netip"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -45,18 +44,6 @@ func dedicatedImage(t *testing.T) workerimage.DedicatedImage {
 		Extensions: controlplane.NewWorkerBuild(profile).Extensions}
 }
 
-// renderEnv is the value of each environment variable the render container is given.
-func renderEnv(t *testing.T, renderer map[string]any) map[string]string {
-	t.Helper()
-	env := map[string]string{}
-	for _, e := range testutil.Field(t, renderer, "env").([]any) {
-		if v, ok := e.(map[string]any)["value"].(string); ok {
-			env[e.(map[string]any)["name"].(string)] = v
-		}
-	}
-	return env
-}
-
 func encoded(t *testing.T, v any) string {
 	t.Helper()
 	data, err := json.Marshal(v)
@@ -64,7 +51,7 @@ func encoded(t *testing.T, v any) string {
 	return string(data)
 }
 
-func TestDedicatedJob_RendersTheDedicatedServersImageServerFromTheBoxAndLabelsItWithThePin(t *testing.T) {
+func TestDedicatedJob_RendersTheDedicatedServersImageServerFromTheBoxAndItsExtensionsAndLabelsItWithThePin(t *testing.T) {
 	job, err := workerimage.DedicatedJob(dedicatedBuild())
 	require.NoError(t, err)
 	docs := testutil.Documents(t, job)
@@ -73,22 +60,12 @@ func TestDedicatedJob_RendersTheDedicatedServersImageServerFromTheBoxAndLabelsIt
 
 	script := testutil.Field(t, renderer, "command").([]any)[2].(string)
 	assert.Contains(t, script, `worker-image render-dedicated --release "$RELEASE" --profile "$PROFILE" --box "$BOX"`)
-	assert.Contains(t, script, `--pin-file "$WORK/pin"`)
+	assert.Contains(t, script, `--extensions "$EXTENSIONS" --pin-file "$WORK/pin"`)
 	assert.Contains(t, testutil.Field(t, creator, "command").([]any)[2].(string), `--pin-file "$WORK/pin"`)
-	assert.JSONEq(t, encoded(t, box), renderEnv(t, renderer)["BOX"])
+	env := testutil.ContainerEnv(t, renderer)
+	assert.JSONEq(t, encoded(t, box), env["BOX"])
+	assert.Equal(t, tools.Pin("TALOS_CRUN_EXTENSION"), env["EXTENSIONS"], "the extensions the render is handed")
 	assert.Contains(t, mounts(t, creator), "work", "the create reads the pin the render wrote")
-}
-
-func TestDedicatedJob_HandsTheRenderTheSystemExtensionsTheWorkersImageCarries(t *testing.T) {
-	job, err := workerimage.DedicatedJob(dedicatedBuild())
-	require.NoError(t, err)
-	pod := testutil.Field(t, testutil.Named(t, testutil.Documents(t, job), "Job", workerimage.DedicatedJobName(readKey)), "spec", "template", "spec").(map[string]any)
-	renderer := testutil.Item(t, pod, render, "initContainers")
-
-	script := testutil.Field(t, renderer, "command").([]any)[2].(string)
-
-	assert.Contains(t, script, `--extensions "$EXTENSIONS"`)
-	assert.Equal(t, tools.Pin("TALOS_CRUN_EXTENSION"), renderEnv(t, renderer)["EXTENSIONS"], "the extensions the render is handed")
 }
 
 func TestDedicatedJob_RefusesAWorkerOfRunnersThatIsolateJobsWithoutTheCrunExtensionNamingTheWorker(t *testing.T) {
@@ -122,7 +99,7 @@ func TestDedicatedPath_IsApartFromThePoolsWorkerImagePath(t *testing.T) {
 	assert.False(t, workerimage.IsDedicatedPath(workerimage.Path(fingerprint)), "the dedicated paths hold no pool's Job")
 }
 
-func TestRenderDedicated_ServesTheWorkersConfigurationForTheCardItReadAndPinsTheKeyItServesUnder(t *testing.T) {
+func TestRenderDedicated_ServesTheWorkersConfigurationForTheCardItReadBuiltWithEachExtensionAndPinsTheKeyItServesUnder(t *testing.T) {
 	config, err := nodeconfig.Render(testutil.NewCluster(t), nodeconfig.Node{})
 	require.NoError(t, err)
 
@@ -139,21 +116,8 @@ func TestRenderDedicated_ServesTheWorkersConfigurationForTheCardItReadAndPinsThe
 	require.NoError(t, err)
 	assert.Len(t, sum, 32, "the pin is a sha256// hash")
 	assert.NotEmpty(t, files[serve.KeyPath], "the image server holds the key the pin names")
-}
-
-func TestRenderDedicated_BuildsTheWorkersImageWithEachSystemExtensionItIsHanded(t *testing.T) {
-	config, err := nodeconfig.Render(testutil.NewCluster(t), nodeconfig.Node{})
-	require.NoError(t, err)
-
-	userData, _, err := workerimage.RenderDedicated(config, dedicatedImage(t), time.Now())
-
-	require.NoError(t, err)
-	commands := testutil.UserDataCommands(t, userData)
-	require.Len(t, commands, 1, "the image server runs one command")
-	command := commands[0]
-	at := slices.Index(command, "--system-extension-image")
-	require.NotEqual(t, -1, at, "the build command %v hands imager no extension", command)
-	assert.Equal(t, tools.Pin("TALOS_CRUN_EXTENSION"), command[at+1], "the extension of the build command %v", command)
+	assert.Contains(t, strings.Join(testutil.UserDataCommand(t, userData), " "), " --system-extension-image "+tools.Pin("TALOS_CRUN_EXTENSION")+" ",
+		"the build command")
 }
 
 func TestRenderDedicated_RefusesAWorkerOfRunnersThatIsolateJobsWithoutTheCrunExtensionNamingTheWorker(t *testing.T) {

@@ -10,11 +10,11 @@
 // render prints the worker builder's user data, read from the configuration a control-plane node runs, and exits 3,
 // printing nothing on stdout, when that configuration lacks a key or an identity field. render-dedicated prints the
 // image server's user data alike, building the image with each space-separated system extension --extensions names,
-// writes the pin of its TLS key to the pin file, and exits 3 when the profile needs an extension it lacks. create orders the server with
-// the token HCLOUD_TOKEN holds unless one stands, labelled with the pin the pin file holds, on the first of the order's
-// types Hetzner sells now in one of its locations, and exits 3 when Hetzner refuses the order with a 4xx other than 429
-// and 1 on a failure a retry may clear. Each exits 2 on a wrong call. It exists because the keys a worker joins with
-// stand only on the control-plane nodes once the install's builder is gone.
+// writes the pin of its TLS key to the pin file, and exits 3 when the profile needs an extension it lacks. create
+// orders the server with the token HCLOUD_TOKEN holds unless one stands, labelled with the pin the pin file holds, on
+// the first of the order's types Hetzner sells now in one of its locations, and exits 3 when Hetzner refuses the order
+// with a 4xx other than 429 and 1 on a failure a retry may clear. Each exits 2 on a wrong call. It exists because
+// the keys a worker joins with stand only on the control-plane nodes once the install's builder is gone.
 package main
 
 import (

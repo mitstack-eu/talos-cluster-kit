@@ -250,16 +250,13 @@ func rollout(read report.Read) noderollout.Rollout {
 
 func renderJob(t *testing.T) ([]map[string]any, map[string]any) {
 	t.Helper()
-	return renderZone(t, zone)
+	return renderZone(t, zone, false)
 }
 
-func renderZone(t *testing.T, zone string, changes ...func(*noderollout.Rollout)) ([]map[string]any, map[string]any) {
+func renderZone(t *testing.T, zone string, isolatesJobs bool) ([]map[string]any, map[string]any) {
 	t.Helper()
 	r := rollout(etcdReport())
-	r.Zone = zone
-	for _, change := range changes {
-		change(&r)
-	}
+	r.Zone, r.IsolatesJobs = zone, isolatesJobs
 	rendered, err := noderollout.Job(r)
 	require.NoError(t, err)
 	docs := testutil.Documents(t, rendered)
@@ -273,7 +270,7 @@ type cluster struct {
 	state string
 	nodes string
 	env   []string
-	// isolatesJobs renders the Job of a cluster whose runners isolate each CI job.
+
 	isolatesJobs bool
 }
 
@@ -326,7 +323,7 @@ func (c cluster) run(t *testing.T, extra ...string) (string, error) {
 // NODE_WAIT_SECONDS of the cluster's.
 func (c cluster) runZone(t *testing.T, zone string, extra ...string) (string, error) {
 	t.Helper()
-	_, container := renderZone(t, zone, func(r *noderollout.Rollout) { r.IsolatesJobs = c.isolatesJobs })
+	_, container := renderZone(t, zone, c.isolatesJobs)
 	jobEnv := testutil.ContainerEnv(t, container)
 	var given []string
 	for _, name := range []string{"RELEASE", "ZONE", "TALOS_VERSION", "KUBERNETES_VERSION", "INSTALLERS", "NODE_WAIT_SECONDS", "UPGRADE_WAIT_SECONDS", "FORWARD_LOGS", "ISOLATE_JOBS"} {
@@ -907,68 +904,32 @@ func TestJob_GivesTheScriptThePinnedTalosReleaseAndTheInstallerOfEachPlatformWit
 	assert.Equal(t, "hcloud="+installers["hcloud"]+" hcloud+crun="+crun["hcloud"]+" metal="+installers["metal"]+" metal+crun="+crun["metal"], env["INSTALLERS"])
 }
 
-func TestJob_TellsTheScriptWhetherTheClustersRunnersIsolateEachJob(t *testing.T) {
-	for _, isolates := range []bool{true, false} {
-		_, container := renderZone(t, zone, func(r *noderollout.Rollout) { r.IsolatesJobs = isolates })
+func TestJob_UpgradesAWorkerCarryingCrunOrOfAClusterThatIsolatesJobsThroughItsPlatformsCrunInstallerAndAPlainNodeThroughThePlainOne(t *testing.T) {
+	installers, err := tools.Installers()
+	require.NoError(t, err)
+	crun, err := tools.CrunInstallers()
+	require.NoError(t, err)
+	talos := tools.Pin("TALOS_VERSION")
+	for _, tc := range []struct {
+		worker, platform string
+		isolatesJobs     bool
+	}{
+		{worker: "hcloud:crun", platform: "hcloud"},
+		{worker: "metal:crun", platform: "metal", isolatesJobs: true},
+		{worker: "metal", platform: "metal", isolatesJobs: true},
+	} {
+		c := newCluster(t, "poc-cp1:10.0.0.4:control:fsn1 poc-worker1:10.0.1.4:worker:fsn1:"+tc.worker, "poc-cp1", "poc-worker1")
+		c.isolatesJobs = tc.isolatesJobs
+		c.running(t, "talos", "v1.13.4", "poc-cp1", "poc-worker1")
 
-		assert.Equal(t, strconv.FormatBool(isolates), testutil.ContainerEnv(t, container)["ISOLATE_JOBS"], "IsolatesJobs %v", isolates)
+		out, err := c.run(t)
+
+		require.NoError(t, err, out)
+		assert.Equal(t, []string{
+			"talosctl -n 10.0.0.4 upgrade --image " + strings.Replace(installers["hcloud"], ":"+talos+"@", "@", 1) + " --drain=false --wait=false",
+			"talosctl -n 10.0.1.4 upgrade --image " + strings.Replace(crun[tc.platform], ":"+talos+"@", "@", 1) + " --drain=false --wait=false",
+		}, upgrades(c.calls(t)), "a worker on %s keeps or takes crun at its upgrade, and the control-plane node takes the plain installer", tc.worker)
 	}
-}
-
-func TestJob_UpgradesADedicatedWorkerCarryingCrunThroughTheMetalCrunInstaller(t *testing.T) {
-	installers, err := tools.Installers()
-	require.NoError(t, err)
-	crun, err := tools.CrunInstallers()
-	require.NoError(t, err)
-	talos := tools.Pin("TALOS_VERSION")
-	c := newCluster(t, "poc-cp1:10.0.0.4:control:fsn1 poc-worker1:10.0.1.4:worker:fsn1:metal:crun", "poc-cp1", "poc-worker1")
-	c.isolatesJobs = true
-	c.running(t, "talos", "v1.13.4", "poc-cp1", "poc-worker1")
-
-	out, err := c.run(t)
-
-	require.NoError(t, err, out)
-	assert.Equal(t, []string{
-		"talosctl -n 10.0.0.4 upgrade --image " + strings.Replace(installers["hcloud"], ":"+talos+"@", "@", 1) + " --drain=false --wait=false",
-		"talosctl -n 10.0.1.4 upgrade --image " + strings.Replace(crun["metal"], ":"+talos+"@", "@", 1) + " --drain=false --wait=false",
-	}, upgrades(c.calls(t)), "the dedicated worker keeps crun through its upgrade")
-}
-
-func TestJob_UpgradesAWorkerWithoutCrunOfAClusterThatIsolatesJobsThroughItsPlatformsCrunInstallerAndAControlPlaneNodeThroughThePlainOne(t *testing.T) {
-	installers, err := tools.Installers()
-	require.NoError(t, err)
-	crun, err := tools.CrunInstallers()
-	require.NoError(t, err)
-	talos := tools.Pin("TALOS_VERSION")
-	c := newCluster(t, "poc-cp1:10.0.0.4:control:fsn1 poc-worker1:10.0.1.4:worker:fsn1:metal", "poc-cp1", "poc-worker1")
-	c.isolatesJobs = true
-	c.running(t, "talos", "v1.13.4", "poc-cp1", "poc-worker1")
-
-	out, err := c.run(t)
-
-	require.NoError(t, err, out)
-	assert.Equal(t, []string{
-		"talosctl -n 10.0.0.4 upgrade --image " + strings.Replace(installers["hcloud"], ":"+talos+"@", "@", 1) + " --drain=false --wait=false",
-		"talosctl -n 10.0.1.4 upgrade --image " + strings.Replace(crun["metal"], ":"+talos+"@", "@", 1) + " --drain=false --wait=false",
-	}, upgrades(c.calls(t)), "a worker an earlier release installed without crun takes it at its upgrade")
-}
-
-func TestJob_UpgradesANodeCarryingCrunThroughItsPlatformsCrunInstallerAndAPlainNodeThroughThePlainOne(t *testing.T) {
-	installers, err := tools.Installers()
-	require.NoError(t, err)
-	crun, err := tools.CrunInstallers()
-	require.NoError(t, err)
-	talos := tools.Pin("TALOS_VERSION")
-	c := newCluster(t, "poc-cp1:10.0.0.4:control:fsn1 poc-worker1:10.0.1.4:worker:fsn1:hcloud:crun", "poc-cp1", "poc-worker1")
-	c.running(t, "talos", "v1.13.4", "poc-cp1", "poc-worker1")
-
-	out, err := c.run(t)
-
-	require.NoError(t, err, out)
-	assert.Equal(t, []string{
-		"talosctl -n 10.0.0.4 upgrade --image " + strings.Replace(installers["hcloud"], ":"+talos+"@", "@", 1) + " --drain=false --wait=false",
-		"talosctl -n 10.0.1.4 upgrade --image " + strings.Replace(crun["hcloud"], ":"+talos+"@", "@", 1) + " --drain=false --wait=false",
-	}, upgrades(c.calls(t)), "each node keeps the extensions it runs")
 }
 
 func TestJob_ChangesNoNodeOfAZoneHoldingANodeOnAPlatformOrWithAnExtensionNoInstallerIsPinnedFor(t *testing.T) {

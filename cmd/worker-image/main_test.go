@@ -141,13 +141,14 @@ func TestRun_CreateFailsNamingWhyWhenItCannotReachHetzner(t *testing.T) {
 
 const box = `{"hostname":"shop-worker","mac":"9c:6b:00:55:d8:f5","vlan":4000,"address":"10.0.1.2/24","location":"nbg1","port":8443}`
 
-func TestRun_RenderDedicatedPrintsTheImageServersUserDataAndWritesThePinOfTheKeyItServes(t *testing.T) {
+func TestRun_RenderDedicatedPrintsTheUserDataOfAnImageServerBuildingWithEachExtensionAndWritesThePinOfTheKeyItServes(t *testing.T) {
 	config, err := nodeconfig.Render(testutil.NewCluster(t), nodeconfig.Node{})
 	require.NoError(t, err)
 	pinFile := filepath.Join(t.TempDir(), "pin")
+	crun := strings.Join(controlplane.NewWorkerBuild(workerProfile).Extensions, " ")
 	var stdout, stderr bytes.Buffer
 
-	code := run([]string{"render-dedicated", "--release", release, "--profile", profile, "--box", box, "--extensions", crunExtensions(), "--pin-file", pinFile},
+	code := run([]string{"render-dedicated", "--release", release, "--profile", profile, "--box", box, "--extensions", crun, "--pin-file", pinFile},
 		bytes.NewReader(config), &stdout, &stderr, noCloud)
 
 	require.Equal(t, 0, code, stderr.String())
@@ -157,38 +158,7 @@ func TestRun_RenderDedicatedPrintsTheImageServersUserDataAndWritesThePinOfTheKey
 	assert.Regexp(t, `^sha256//[A-Za-z0-9+/]{43}=$`, string(pin))
 	assert.Contains(t, stdout.String(), "#cloud-config")
 	assert.Contains(t, stdout.String(), workerimage.ServeConfigPath)
-}
-
-// crunExtensions is the --extensions value of a worker whose runners isolate each job.
-func crunExtensions() string {
-	return strings.Join(controlplane.NewWorkerBuild(workerProfile).Extensions, " ")
-}
-
-func TestRun_RenderDedicatedBuildsTheImageWithEachExtensionItIsHanded(t *testing.T) {
-	config, err := nodeconfig.Render(testutil.NewCluster(t), nodeconfig.Node{})
-	require.NoError(t, err)
-	var stdout, stderr bytes.Buffer
-
-	code := run([]string{"render-dedicated", "--release", release, "--profile", profile, "--box", box, "--extensions", crunExtensions(),
-		"--pin-file", filepath.Join(t.TempDir(), "pin")}, bytes.NewReader(config), &stdout, &stderr, noCloud)
-
-	require.Equal(t, 0, code, stderr.String())
-	commands := testutil.UserDataCommands(t, stdout.String())
-	require.Len(t, commands, 1, "the image server runs one command")
-	assert.Subset(t, commands[0], []string{"--system-extension-image", crunExtensions()}, "the image server's build command %v", commands[0])
-}
-
-func TestRun_RenderDedicatedOfAWorkerWhoseRunnersIsolateJobsWithoutCrunExitsRefusedNamingTheWorker(t *testing.T) {
-	config, err := nodeconfig.Render(testutil.NewCluster(t), nodeconfig.Node{})
-	require.NoError(t, err)
-	var stdout, stderr bytes.Buffer
-
-	code := run([]string{"render-dedicated", "--release", release, "--profile", profile, "--box", box, "--pin-file", filepath.Join(t.TempDir(), "pin")},
-		bytes.NewReader(config), &stdout, &stderr, noCloud)
-
-	assert.Equal(t, exitRefused, code, stderr.String())
-	assert.Contains(t, stderr.String(), "shop-worker")
-	assert.Empty(t, stdout.String())
+	assert.Contains(t, strings.Join(testutil.UserDataCommand(t, stdout.String()), " "), " --system-extension-image "+crun+" ", "the image server's build command")
 }
 
 func TestRun_CreateWithAPinFileLabelsTheImageServerWithThePin(t *testing.T) {

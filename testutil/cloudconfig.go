@@ -23,29 +23,30 @@ const FailingSleep = `echo "a script ran sleep $*" >&2; exit 1`
 // UserDataFiles is the content of each file a cloud-config user data writes, its encoding undone.
 func UserDataFiles(t *testing.T, userData string) map[string]string {
 	t.Helper()
-	body, ok := strings.CutPrefix(userData, "#cloud-config\n")
-	require.True(t, ok, "the user data is no cloud-config")
-	var config struct {
-		WriteFiles []serve.File `yaml:"write_files"`
-	}
-	require.NoError(t, yaml.Unmarshal([]byte(body), &config))
 	files := map[string]string{}
-	for _, f := range config.WriteFiles {
+	for _, f := range cloudConfig(t, userData).WriteFiles {
 		files[f.Path] = FileContent(t, f)
 	}
 	return files
 }
 
-// UserDataCommands is each command a cloud-config user data runs.
-func UserDataCommands(t *testing.T, userData string) [][]string {
+// UserDataCommand is each argument of the one command a cloud-config user data runs.
+func UserDataCommand(t *testing.T, userData string) []string {
+	t.Helper()
+	config := cloudConfig(t, userData)
+	require.Len(t, config.RunCmd, 1, "the user data runs one command")
+	return config.RunCmd[0]
+}
+
+func cloudConfig(t *testing.T, userData string) (config struct {
+	WriteFiles []serve.File `yaml:"write_files"`
+	RunCmd     [][]string   `yaml:"runcmd"`
+}) {
 	t.Helper()
 	body, ok := strings.CutPrefix(userData, "#cloud-config\n")
 	require.True(t, ok, "the user data is no cloud-config")
-	var config struct {
-		RunCmd [][]string `yaml:"runcmd"`
-	}
 	require.NoError(t, yaml.Unmarshal([]byte(body), &config))
-	return config.RunCmd
+	return config
 }
 
 // FileContent is what a cloud-config file holds once its encoding is undone.

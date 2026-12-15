@@ -1443,15 +1443,16 @@ func TestJob_UpgradesAWorkerHeldBackFromCIJobsAtThePinnedTalosThroughItsCrunInst
 	pod, running := c.isolatedPod(t)
 	assert.False(t, running, "the isolated job pod is deleted once it completed")
 	for path, want := range map[string]any{
-		"metadata.name":           "isolation-check-poc-worker1",
-		"metadata.namespace":      nodeconfig.TalosAPINamespace,
-		"spec.nodeName":           "poc-worker1",
-		"spec.runtimeClassName":   "crun",
-		"spec.hostUsers":          false,
-		"spec.restartPolicy":      "Never",
-		"spec.tolerations":        []any{map[string]any{"operator": "Exists"}},
-		"spec.securityContext":    map[string]any{"runAsNonRoot": true, "runAsUser": float64(65532), "seccompProfile": map[string]any{"type": "RuntimeDefault"}},
-		"spec.containers.0.image": testutil.ToolsImage,
+		"metadata.name":                     "isolation-check-poc-worker1",
+		"metadata.namespace":                nodeconfig.TalosAPINamespace,
+		"spec.nodeName":                     "poc-worker1",
+		"spec.automountServiceAccountToken": false,
+		"spec.runtimeClassName":             "crun",
+		"spec.hostUsers":                    false,
+		"spec.restartPolicy":                "Never",
+		"spec.tolerations":                  []any{map[string]any{"operator": "Exists"}},
+		"spec.securityContext":              map[string]any{"runAsNonRoot": true, "runAsUser": float64(65532), "seccompProfile": map[string]any{"type": "RuntimeDefault"}},
+		"spec.containers.0.image":           testutil.ToolsImage,
 		"spec.containers.0.securityContext": map[string]any{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true,
 			"capabilities": map[string]any{"drop": []any{"ALL"}}},
 	} {
@@ -1460,7 +1461,7 @@ func TestJob_UpgradesAWorkerHeldBackFromCIJobsAtThePinnedTalosThroughItsCrunInst
 	assert.Contains(t, out, "poc-worker1 takes CI jobs")
 }
 
-func TestJob_KeepsAWorkerHeldBackFromCIJobsAndStopsNamingWhyWhenItsIsolatedJobPodDoesNotComplete(t *testing.T) {
+func TestJob_KeepsAWorkerHeldBackFromCIJobsAndFailsWithoutARetryNamingWhyWhenItsIsolatedJobPodDoesNotComplete(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		env     []string
@@ -1478,7 +1479,9 @@ func TestJob_KeepsAWorkerHeldBackFromCIJobsAndStopsNamingWhyWhenItsIsolatedJobPo
 
 			out, err := c.run(t, tc.env...)
 
-			require.Error(t, err, out)
+			var exit *exec.ExitError
+			require.ErrorAs(t, err, &exit, out)
+			assert.Equal(t, 3, exit.ExitCode(), "a stop the Job's pod failure policy fails the Job on, since each retry would reboot the worker again")
 			assert.Contains(t, out, tc.reason, "the stop names why the pod did not complete")
 			assert.Contains(t, out, "so poc-worker1 stays held back from CI jobs")
 			assert.Equal(t, nodeconfig.JobIsolationHold, c.node(t, "poc-worker1").Taints, "the worker keeps the hold")
@@ -1499,6 +1502,56 @@ func TestJob_KeepsAWorkerHeldBackFromCIJobsAndStartsNoPodWhenItDoesNotSeeTheWork
 	assert.Contains(t, out, "poc-worker1 does not boot again within 1s of its upgrade, so it stays held back from CI jobs")
 	assert.Equal(t, nodeconfig.JobIsolationHold, c.node(t, "poc-worker1").Taints, "the worker keeps the hold")
 	assert.NotContains(t, c.calls(t), "kubectl --kubeconfig <admin> create -f <probe>", "no isolated job pod starts on the old boot")
+}
+
+func TestJob_KeepsAWorkerHeldBackFromCIJobsAndStartsNoPodWhenItReadsNoBootToSeeTheWorkerBootAgainBy(t *testing.T) {
+	c := heldWorkerZone(t)
+	require.NoError(t, os.WriteFile(filepath.Join(c.state, "poc-worker1.boot"), nil, 0o600))
+
+	out, err := c.run(t)
+
+	require.Error(t, err, out)
+	assert.Contains(t, out, "the boot of poc-worker1 reads empty, so it stays held back from CI jobs")
+	assert.Equal(t, nodeconfig.JobIsolationHold, c.node(t, "poc-worker1").Taints, "the worker keeps the hold")
+	assert.Empty(t, upgrades(c.calls(t)), "the worker's Talos stays as it is")
+	assert.NotContains(t, c.calls(t), "kubectl --kubeconfig <admin> create -f <probe>", "no isolated job pod starts")
+}
+
+func TestJob_UpgradesAHeldWorkerBehindThePinnedTalosOnceStartsAnIsolatedJobPodThereAndLiftsTheHold(t *testing.T) {
+	for name, set := range map[string]func(*testing.T, cluster){
+		"the worker runs an earlier Talos": func(*testing.T, cluster) {},
+		"an earlier pod marked the worker as upgrading and it runs an earlier Talos": func(t *testing.T, c cluster) {
+			c.marked(t, "poc-worker1")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := heldWorkerZone(t)
+			c.running(t, "talos", "v1.13.4", "poc-worker1")
+			set(t, c)
+
+			out, err := c.run(t)
+
+			require.NoError(t, err, out)
+			assert.Len(t, upgrades(c.calls(t)), 1, "the worker upgrades once")
+			assert.Equal(t, nodeState{Talos: tools.Pin("TALOS_VERSION"), Drains: 1}, c.node(t, "poc-worker1"),
+				"the worker ends on the pinned Talos, schedulable, unmarked and without the hold")
+			assert.Contains(t, c.calls(t), "kubectl --kubeconfig <admin> create -f <probe>", "an isolated job pod starts on the upgraded worker")
+			assert.Contains(t, out, "poc-worker1 takes CI jobs")
+		})
+	}
+}
+
+func TestJob_LiftsTheHoldWithoutAnUpgradeOrAnIsolatedJobPodFromAWorkerOfAClusterWhoseRunnersNoLongerIsolateJobs(t *testing.T) {
+	c := heldWorkerZone(t)
+	c.isolatesJobs = false
+
+	out, err := c.run(t)
+
+	require.NoError(t, err, out)
+	assert.Empty(t, upgrades(c.calls(t)), "no node's Talos changed")
+	assert.NotContains(t, c.calls(t), "kubectl --kubeconfig <admin> create -f <probe>", "no isolated job pod starts, since no job runs isolated")
+	assert.Equal(t, nodeState{Talos: tools.Pin("TALOS_VERSION")}, c.node(t, "poc-worker1"), "the worker ends undrained and without the hold")
+	assert.Contains(t, out, "so poc-worker1 takes CI jobs without an isolated job pod")
 }
 
 func TestJob_UpgradesAHeldWorkerAnEarlierPodMarkedAgainSinceItCannotTellWhetherThatUpgradeRebootedIt(t *testing.T) {

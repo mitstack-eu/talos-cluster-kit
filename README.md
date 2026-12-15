@@ -8672,11 +8672,14 @@ new token. Two parts close that gap:
   CD `Sync` hook in wave -1, before the Deployment in wave 0. It watches the
   Secret `kube-system/cluster-autoscaler-hcloud` with `kubectl wait` until
   the Secret carries the mark the pod template names. Its account may only get
-  and watch that one Secret.
+  and watch that one Secret, and a get returns the token too.
 
 A sync with no token change passes the hook at once, since the marks already
-match. When the Secret does not carry the mark within five minutes, the hook
-fails, naming the Secret and the mark it waited for. Argo CD then marks the
+match. While no kept node report carries the certificate, the block cannot
+seal a token whose Secret carries no mark again. It then leaves both pod
+templates without a mark, so the hook passes at once there too. The hook waits up to five minutes for the Secret to exist and up to
+five more for it to carry the mark. When either wait runs out, the hook fails,
+naming the Secret and the mark it waited for. Argo CD then marks the
 sync failed and applies nothing of a later wave, so the running pod keeps the
 token it started with. The Application's retries take the newest commit until
 the Secret carries the mark.

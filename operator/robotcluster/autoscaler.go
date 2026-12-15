@@ -152,20 +152,20 @@ func withAutoscalerToken(ctx context.Context, p controlplane.Plane, release roll
 	}
 	release.Components = append(slices.Clone(release.Components),
 		components.Manifest{Name: components.AutoscalerTokenComponent, Path: path, Bytes: sealed})
-	if err := startAutoscalerFor(release.Components, components.SealedFor(sealed)); err != nil {
+	if err := startAutoscalerFor(release.Components, sealed); err != nil {
 		return rollout.Release{}, "", "", err
 	}
 	return release, resealed, "", nil
 }
 
-// startAutoscalerFor marks the autoscaler and its token wait among manifests with mark, the token its Secret holds,
-// and leaves manifests as they are when they hold no autoscaler or the token carries no mark.
-func startAutoscalerFor(manifests []components.Manifest, mark string) error {
+// startAutoscalerFor marks the autoscaler and its token wait among manifests with the mark sealed gives its Secret,
+// and leaves manifests as they are when they hold no autoscaler or the Secret gets no mark the token wait could see.
+func startAutoscalerFor(manifests []components.Manifest, sealed []byte) error {
 	i := slices.IndexFunc(manifests, func(m components.Manifest) bool { return m.Name == components.AutoscalerName })
-	if i < 0 || mark == "" {
+	if i < 0 || !components.MarksItsSecret(sealed) {
 		return nil
 	}
-	started, err := components.AutoscalerStartedFor(manifests[i].Bytes, mark)
+	started, err := components.AutoscalerStartedFor(manifests[i].Bytes, components.SealedFor(sealed))
 	if err != nil {
 		return fmt.Errorf("marking the autoscaler's pod with the token it reads: %w", err)
 	}

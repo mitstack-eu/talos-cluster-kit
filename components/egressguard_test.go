@@ -280,10 +280,20 @@ func TestEgressGuardImage_IsTheBlockKitReleaseEveryModuleTakingBlockKitsEgressNa
 	_, tagged, _ := strings.Cut(components.EgressGuardImage, ":")
 	tag, _, _ := strings.Cut(tagged, "@")
 
-	takingNames := modulesImporting(t, "..", egressNamesImport)
+	takingNames := map[string]bool{}
+	require.NoError(t, filepath.WalkDir("..", func(file string, _ fs.DirEntry, err error) error {
+		if err != nil || filepath.Ext(file) != ".go" || strings.Contains(file, "testdata") {
+			return err
+		}
+		raw, err := os.ReadFile(file)
+		if egressNamesImport.Match(raw) {
+			takingNames[moduleOf(file)] = true
+		}
+		return err
+	}))
 
 	require.NotEmpty(t, takingNames, "a module of the kit takes block-kit's egress names")
-	for _, module := range takingNames {
+	for module := range takingNames {
 		raw, err := os.ReadFile(filepath.Join(module, "go.mod"))
 		require.NoError(t, err)
 		found := blockKitRequirement.FindSubmatch(raw)
@@ -292,40 +302,12 @@ func TestEgressGuardImage_IsTheBlockKitReleaseEveryModuleTakingBlockKitsEgressNa
 	}
 }
 
-// modulesImporting walks the kit from root and returns the directory of each module whose own Go files hold an import line matching imports.
-func modulesImporting(t *testing.T, root string, imports *regexp.Regexp) []string {
-	t.Helper()
-	modules := map[string]bool{}
-	var importers []string
-	require.NoError(t, filepath.WalkDir(root, func(file string, entry fs.DirEntry, err error) error {
-		switch {
-		case err != nil:
-			return err
-		case entry.IsDir() && file != root && (strings.HasPrefix(entry.Name(), ".") || entry.Name() == "testdata"):
-			return filepath.SkipDir
-		case entry.Name() == "go.mod":
-			modules[filepath.Dir(file)] = true
-		case strings.HasSuffix(entry.Name(), ".go"):
-			raw, err := os.ReadFile(file)
-			if imports.Match(raw) {
-				importers = append(importers, file)
-			}
-			return err
-		}
-		return nil
-	}))
-
-	var found []string
-	for _, file := range importers {
-		module := filepath.Dir(file)
-		for !modules[module] && module != root {
-			module = filepath.Dir(module)
-		}
-		if !slices.Contains(found, module) {
-			found = append(found, module)
+func moduleOf(file string) string {
+	for dir := filepath.Dir(file); ; dir = filepath.Dir(dir) {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil || dir == filepath.Dir(dir) {
+			return dir
 		}
 	}
-	return found
 }
 
 // The guard's signer is the trust anchor the kit holds once, for the repository its manifest pins the image from.

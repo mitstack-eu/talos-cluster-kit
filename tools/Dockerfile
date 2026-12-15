@@ -19,7 +19,9 @@
 # every manifest of it, the gateways serving a subset. The same stage builds package-cache, which runs the runner
 # services' Go and npm caches and sweeps the image cache's disk, and process-list, which writes each control-plane
 # component's command line from Talos's process list for the security scan's kube-bench, and worker-image, which renders
-# a Cloud pool's worker builder from a control-plane node's keys and orders it, so it takes the control plane's packages.
+# a Cloud pool's worker builder from a control-plane node's keys and orders it, so it takes the control plane's packages,
+# and egress-report, which maps each block's copies to their account for the node report and writes the egress guard's
+# policy, deny list and token.
 FROM docker.io/library/golang:1.26.10-alpine@sha256:87c65a688975c0b1d4585d204874c45ca78354670e3a5f11368c5a492303d696 AS machine-config
 
 WORKDIR /src
@@ -52,6 +54,8 @@ COPY topology/ topology/
 COPY workerimage/ workerimage/
 COPY cmd/worker-image/ cmd/worker-image/
 RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -ldflags="-s -w" -o /worker-image ./cmd/worker-image
+COPY cmd/egress-report/ cmd/egress-report/
+RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -ldflags="-s -w" -o /egress-report ./cmd/egress-report
 RUN find components -name "*.go" -delete
 
 # harbor-engine builds OpenBao's Harbor secrets engine from the source commit harbor-engine.env pins, and the build
@@ -109,6 +113,7 @@ COPY --from=machine-config /machine-config /usr/local/bin/machine-config
 COPY --from=machine-config /package-cache /usr/local/bin/package-cache
 COPY --from=machine-config /process-list /usr/local/bin/process-list
 COPY --from=machine-config /worker-image /usr/local/bin/worker-image
+COPY --from=machine-config /egress-report /usr/local/bin/egress-report
 COPY --from=harbor-engine --chmod=0755 /vault-plugin-secrets-harbor /usr/local/lib/mitstack/vault-plugin-secrets-harbor
 
 USER 65532:65532

@@ -38,7 +38,11 @@ func (k *Cluster) readSigners(d contract.Desired) ([]components.Signer, error) {
 		}
 		signers = append(signers, s)
 	}
-	if _, err := components.SignaturePolicy(signers, harborHost); err != nil {
+	rendered := signers
+	if HostsPlatform(d) {
+		rendered = components.HostingSigners(signers)
+	}
+	if _, err := components.SignaturePolicy(rendered, harborHost); err != nil {
 		if unbound != "" {
 			err = fmt.Errorf("%w; Harbor runs, and its registry is listed, only once the %q requirement binds its bucket", err, unbound)
 		}

@@ -285,6 +285,10 @@ func (st State) IngressAddresses() map[string]string {
 	return map[string]string{GatewayLocation: ingress.PublicIPv4}
 }
 
+// EgressGuardOutput names the output under which a cluster that runs the hosting set gives where its copies open their
+// tunnels.
+const EgressGuardOutput = "egressGuardAddress"
+
 // Outputs are what a present plane gives its block's provided type, with the detail that says what stands.
 func (p Plane) Outputs(st State) (map[string]string, string) {
 	network, _ := st.Network()
@@ -305,6 +309,9 @@ func (p Plane) Outputs(st State) (map[string]string, string) {
 	}
 	if !p.Telemetry.IsZero() {
 		outputs["otlpEndpoint"] = components.TelemetryOTLPEndpoint
+	}
+	if p.Hosting != nil {
+		outputs[EgressGuardOutput] = components.EgressGuardAddress
 	}
 	var gateways []string
 	for _, g := range st.Servers[RoleGateway] {

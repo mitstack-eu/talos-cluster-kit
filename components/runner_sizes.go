@@ -165,7 +165,8 @@ func (r RunnerRoom) cloudHolders(sizes []RunnerSize) string {
 		}
 	}
 	slices.Sort(types)
-	switch types = slices.Compact(types); {
+	types = slices.Compact(types)
+	switch {
 	case r.CloudPoolMax == 0 || len(types) == 0:
 		return ""
 	case len(types) == 1:

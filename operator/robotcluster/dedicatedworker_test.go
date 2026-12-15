@@ -319,7 +319,7 @@ func reportWorkerRoom(e *robotclustertest.Env) {
 func TestDedicatedWorker_TheObserveSaysTheWrittenWorkerAddsNoRunnerRoomUntilANodeReportReadsIt(t *testing.T) {
 	t.Parallel()
 	e := settledDedicatedRunners(t)
-	unreported := "the dedicated server " + e.Plane().Name("worker") + " adds no room until a node report reads it"
+	unreported := e.Plane().Name("worker") + " adds no room until a node report reads it"
 
 	e.ReportNodes()
 	unread := e.Observe()
@@ -330,9 +330,10 @@ func TestDedicatedWorker_TheObserveSaysTheWrittenWorkerAddsNoRunnerRoomUntilANod
 	read := e.Observe()
 
 	require.Equal(t, contract.Present, unread.State, "the observe before a report reads the worker's room: %s", unread.StatusDetail)
-	assert.Contains(t, unread.StatusDetail, "small jobs: at most 12 at once, 2 on each of the Cloud pool's 6 servers as a cx43; ", "the maximum before a report reads the worker's room")
+	assert.Contains(t, unread.StatusDetail, "runners at once: small 12, medium 12 and large 6, on 6 cx43 holding 2, 2 and 1 each; ", "the maxima before a report reads the worker's room")
 	kept := unread.StatusDetail[:min(len(unread.StatusDetail), 300)]
 	assert.Contains(t, kept, unreported, "the first 300 bytes, all the platform keeps, name the worker no report has read")
+	assert.Contains(t, kept, "are on network", "the first 300 bytes still name the nodes' network the detail opened with before")
 	require.Equal(t, contract.Present, read.State, "the observe once a report reads the worker's room: %s", read.StatusDetail)
 	assert.NotContains(t, read.StatusDetail, unreported, "the observe once a report reads the worker's room")
 }

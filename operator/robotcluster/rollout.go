@@ -45,6 +45,8 @@ type carriage struct {
 	wait string
 	// held names each changed path the wait keeps back, and none when the wait keeps back the whole carriage.
 	held []string
+	// resealed says why the autoscaler's token is sealed anew, and empty when it is not.
+	resealed string
 }
 
 // landing is the part of the carriage a subscribe commits now, which is none while the wait holds back no single path.
@@ -57,6 +59,38 @@ func (c carriage) landing() map[string]bool {
 		delete(landing, path)
 	}
 	return landing
+}
+
+// left names each path of landing the next subscribe writes to repo or removes from it, leading with why the
+// autoscaler's token is sealed anew when its file is among them.
+func (c carriage) left(landing map[string]bool, repo string) string {
+	token := rollout.ComponentFile(components.AutoscalerTokenComponent)
+	resealed := c.resealed != "" && landing[token]
+	var writes, removes []string
+	for _, path := range slices.Sorted(maps.Keys(landing)) {
+		switch {
+		case resealed && path == token:
+		case landing[path]:
+			writes = append(writes, path)
+		default:
+			removes = append(removes, path)
+		}
+	}
+	var changed []string
+	if len(writes) > 0 {
+		changed = append(changed, "writes "+strings.Join(writes, ", "))
+	}
+	if len(removes) > 0 {
+		changed = append(changed, "removes "+strings.Join(removes, ", "))
+	}
+	if !resealed {
+		return "the next subscribe " + strings.Join(changed, " and ") + " in " + repo + ", whose main does not hold the release as stated"
+	}
+	left := c.resealed + ", so the next subscribe seals the key into " + token + " in " + repo + "; an Update rolls it out"
+	if len(changed) > 0 {
+		left += "; it also " + strings.Join(changed, " and ")
+	}
+	return left
 }
 
 // istiod runs Istio's control plane, and istioNodeAgents run its data plane on each node, which Istio supports only on
@@ -372,7 +406,7 @@ func (g *githubAccess) releaseChanges(ctx context.Context, due *heldRelease) (ca
 	if err != nil {
 		return carriage{}, err
 	}
-	c := carriage{release: release, head: head, changes: map[string]bool{}}
+	c := carriage{release: release, head: head, changes: map[string]bool{}, resealed: due.resealed}
 	for path, blob := range stated.blobs {
 		if held[path] != blob {
 			c.changes[path] = true

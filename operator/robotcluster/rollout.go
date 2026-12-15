@@ -45,7 +45,8 @@ type carriage struct {
 	wait string
 	// held names each changed path the wait keeps back, and none when the wait keeps back the whole carriage.
 	held []string
-	// resealed says why the autoscaler's token is sealed anew, and empty when it is not.
+	// resealed says why the autoscaler's token is sealed anew, and is empty when it is not or the token main holds
+	// carries no mark to compare.
 	resealed string
 }
 

@@ -26,7 +26,7 @@ type heldRelease struct {
 	release    rollout.Release
 	repository string
 	k          *Cluster
-	// resealed says why the autoscaler's token among the release's components is sealed anew, and empty when it is not.
+	// resealed is resealReason of the autoscaler's token among the release's components.
 	resealed  string
 	once      sync.Once
 	rendering *Rendering

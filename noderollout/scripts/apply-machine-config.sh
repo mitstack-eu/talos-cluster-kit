@@ -339,7 +339,6 @@ watch_until() {
     wait "$pid" || status=$?
     exec {fd}<&-
     [ "$status" -eq 0 ] || failed_call "$status" kubectl "$what" "$after"
-    [ "$SECONDS" -ge "$deadline" ] || sleep 1
   done
   return 1
 }

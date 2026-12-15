@@ -418,6 +418,13 @@ func sharedPool(contract.Desired) (*components.RunnerInputs, error) {
 		RunnerImage: runnerImage, DindImage: dindImage, Room: testutil.RunnerRoom(4), LeaseResource: "github.runner-cluster"}, nil
 }
 
+// isolatingPool is sharedPool's runners with each CI job isolated in its own user namespace.
+func isolatingPool(d contract.Desired) (*components.RunnerInputs, error) {
+	in, err := sharedPool(d)
+	in.IsolateJobs = true
+	return in, err
+}
+
 func withRunners(runners func(contract.Desired) (*components.RunnerInputs, error)) robotclustertest.Option {
 	return func(e *robotclustertest.Env) { e.Config.Runners, e.Config.Autoscaler = runners, true }
 }

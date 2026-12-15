@@ -4,16 +4,17 @@
 // Usage:
 //
 //	worker-image render --release <release> --profile <profile JSON> <control-plane configuration >user-data
-//	worker-image render-dedicated --release <release> --profile <profile JSON> --box <box JSON> --pin-file <file> <control-plane configuration >user-data
+//	worker-image render-dedicated --release <release> --profile <profile JSON> --box <box JSON> [--extensions <images>] --pin-file <file> <control-plane configuration >user-data
 //	worker-image create --order <order JSON> --user-data <file> [--pin-file <file>]
 //
 // render prints the worker builder's user data, read from the configuration a control-plane node runs, and exits 3,
 // printing nothing on stdout, when that configuration lacks a key or an identity field. render-dedicated prints the
-// image server's user data alike and writes the pin of its TLS key to the pin file. create orders the server with
-// the token HCLOUD_TOKEN holds unless one stands, labelled with the pin the pin file holds, on the first of the order's
-// types Hetzner sells now in one of its locations, and exits 3 when Hetzner refuses the order with a 4xx other than 429
-// and 1 on a failure a retry may clear. Each exits 2 on a wrong call. It exists because the keys a worker joins with
-// stand only on the control-plane nodes once the install's builder is gone.
+// image server's user data alike, building the image with each space-separated system extension --extensions names,
+// writes the pin of its TLS key to the pin file, and exits 3 when the profile needs an extension it lacks. create
+// orders the server with the token HCLOUD_TOKEN holds unless one stands, labelled with the pin the pin file holds, on
+// the first of the order's types Hetzner sells now in one of its locations, and exits 3 when Hetzner refuses the order
+// with a 4xx other than 429 and 1 on a failure a retry may clear. Each exits 2 on a wrong call. It exists because
+// the keys a worker joins with stand only on the control-plane nodes once the install's builder is gone.
 package main
 
 import (
@@ -24,6 +25,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
@@ -103,6 +105,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, cloud func() 
 		release := flags.String("release", "", "the release the configuration is annotated with")
 		profile := flags.String("profile", "", "the worker profile as JSON")
 		box := flags.String("box", "", "the dedicated server as JSON")
+		extensions := flags.String("extensions", "", "the system extensions the worker's image carries, space-separated")
 		pinFile := flags.String("pin-file", "", "the file the image server's pin is written to")
 		if err := flags.Parse(args[1:]); err != nil || *release == "" || *profile == "" || *box == "" || *pinFile == "" {
 			return usage("render-dedicated takes --release, --profile, --box and --pin-file")
@@ -112,7 +115,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, cloud func() 
 			fmt.Fprintf(stderr, "worker-image: reading the control plane's configuration: %v\n", err)
 			return exitFailed
 		}
-		userData, pin, err := workerimage.RenderDedicated(controlPlane, *release, *profile, *box, time.Now())
+		userData, pin, err := workerimage.RenderDedicated(controlPlane, workerimage.DedicatedImage{
+			Release: *release, Profile: *profile, Box: *box, Extensions: strings.Fields(*extensions),
+		}, time.Now())
 		if err != nil {
 			return failed(stderr, err)
 		}

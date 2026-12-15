@@ -184,12 +184,19 @@ func TestUpdate_GivesEachZoneInTurnTheReleasesConfigurationAndThePinnedTalosThro
 	assert.Contains(t, obs.StatusDetail, "every node runs the release's machine configuration")
 }
 
-func TestUpdate_HasTheRolloutGiveEachNodeItsLogDestinationOnlyOnAClusterBoundToACockpit(t *testing.T) {
+func TestUpdate_HasTheRolloutForwardEachNodesLogsOnlyOnAClusterBoundToACockpitAndGiveWorkersCrunOnlyOnOneWhoseRunnersIsolateJobs(t *testing.T) {
 	t.Parallel()
-	for forwards, opts := range map[string][]robotclustertest.Option{"true": {boundToACockpit}, "false": nil} {
-		t.Run("FORWARD_LOGS="+forwards, func(t *testing.T) {
+	for name, tc := range map[string]struct {
+		opts               []robotclustertest.Option
+		forwards, isolates string
+	}{
+		"bound to a cockpit":         {opts: []robotclustertest.Option{boundToACockpit}, forwards: "true", isolates: "false"},
+		"runners isolating each job": {opts: []robotclustertest.Option{withRunners(isolatingPool)}, forwards: "false", isolates: "true"},
+		"runners sharing their node": {opts: []robotclustertest.Option{withRunners(sharedPool)}, forwards: "false", isolates: "false"},
+	} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			e := standingCluster(t, opts...)
+			e := standingCluster(t, tc.opts...)
 			behind(e)
 			e.Now = e.Now.Add(time.Minute)
 			e.ReportNodes()
@@ -200,7 +207,8 @@ func TestUpdate_HasTheRolloutGiveEachNodeItsLogDestinationOnlyOnAClusterBoundToA
 			jobs := testutil.Kind(testutil.Documents(t, []byte(e.GitHub.RepoFiles(e.Repo())[noderollout.Path(e.Release(), first)])), "Job")
 			require.Len(t, jobs, 1, "the Job of the rollout of %s", first)
 			env := testutil.ContainerEnv(t, testutil.Field(t, jobs[0], "spec", "template", "spec", "containers", "0"))
-			assert.Equal(t, forwards, env["FORWARD_LOGS"], "whether the Job's script renders each node's configuration forwarding its lines")
+			assert.Equal(t, tc.forwards, env["FORWARD_LOGS"], "whether the Job's script renders each node's configuration forwarding its lines")
+			assert.Equal(t, tc.isolates, env["ISOLATE_JOBS"], "whether the Job's script upgrades each worker through its platform's crun installer")
 		})
 	}
 }

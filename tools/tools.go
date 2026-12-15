@@ -85,9 +85,11 @@ func Installers() (map[string]string, error) {
 }
 
 // crunInstallerPins names, for each platform a runner worker runs on, the crun.env line pinning the installer of the
-// Image Factory schematic that adds the crun extension, so an upgrade keeps crun on a node that carries it.
+// Image Factory schematic that adds the crun extension, so an upgrade keeps crun on a node that carries it and gives it
+// to a worker of an isolating cluster.
 var crunInstallerPins = []struct{ platform, pin string }{
 	{platform: "hcloud", pin: "TALOS_HCLOUD_CRUN_INSTALLER"},
+	{platform: "metal", pin: "TALOS_METAL_CRUN_INSTALLER"},
 }
 
 // CrunInstallers returns the crun installer of each platform the kit pins one for, by that platform's name.

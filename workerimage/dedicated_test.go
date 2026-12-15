@@ -20,6 +20,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/serve"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
+	"github.com/mitstack-eu/talos-cluster-kit/tools"
 	"github.com/mitstack-eu/talos-cluster-kit/workerimage"
 )
 
@@ -32,7 +33,15 @@ var box = workerimage.Box{Hostname: "shop-worker", MAC: testMAC, VLAN: 4000, Add
 
 func dedicatedBuild() workerimage.DedicatedBuild {
 	b := build()
-	return workerimage.DedicatedBuild{ToolsImage: b.ToolsImage, Key: readKey, Profile: profile, Box: box, Order: b.Order}
+	return workerimage.DedicatedBuild{ToolsImage: b.ToolsImage, Key: readKey, Profile: profile, Extensions: controlplane.NewWorkerBuild(profile).Extensions,
+		Box: box, Order: b.Order}
+}
+
+// dedicatedImage is the image server's render of box for workers of profile, with the extensions a build for it carries.
+func dedicatedImage(t *testing.T) workerimage.DedicatedImage {
+	t.Helper()
+	return workerimage.DedicatedImage{Release: "sha256:" + strings.Repeat("a", 64), Profile: encoded(t, profile), Box: encoded(t, box),
+		Extensions: controlplane.NewWorkerBuild(profile).Extensions}
 }
 
 func encoded(t *testing.T, v any) string {
@@ -42,7 +51,7 @@ func encoded(t *testing.T, v any) string {
 	return string(data)
 }
 
-func TestDedicatedJob_RendersTheDedicatedServersImageServerFromTheBoxAndLabelsItWithThePin(t *testing.T) {
+func TestDedicatedJob_RendersTheDedicatedServersImageServerFromTheBoxAndItsExtensionsAndLabelsItWithThePin(t *testing.T) {
 	job, err := workerimage.DedicatedJob(dedicatedBuild())
 	require.NoError(t, err)
 	docs := testutil.Documents(t, job)
@@ -50,16 +59,24 @@ func TestDedicatedJob_RendersTheDedicatedServersImageServerFromTheBoxAndLabelsIt
 	renderer, creator := testutil.Item(t, pod, render, "initContainers"), testutil.Item(t, pod, create, "containers")
 
 	script := testutil.Field(t, renderer, "command").([]any)[2].(string)
-	assert.Contains(t, script, `worker-image render-dedicated --release "$RELEASE" --profile "$PROFILE" --box "$BOX" --pin-file "$WORK/pin"`)
+	assert.Contains(t, script, `worker-image render-dedicated --release "$RELEASE" --profile "$PROFILE" --box "$BOX"`)
+	assert.Contains(t, script, `--extensions "$EXTENSIONS" --pin-file "$WORK/pin"`)
 	assert.Contains(t, testutil.Field(t, creator, "command").([]any)[2].(string), `--pin-file "$WORK/pin"`)
-	var env = map[string]string{}
-	for _, e := range testutil.Field(t, renderer, "env").([]any) {
-		if v, ok := e.(map[string]any)["value"].(string); ok {
-			env[e.(map[string]any)["name"].(string)] = v
-		}
-	}
+	env := testutil.ContainerEnv(t, renderer)
 	assert.JSONEq(t, encoded(t, box), env["BOX"])
+	assert.Equal(t, tools.Pin("TALOS_CRUN_EXTENSION"), env["EXTENSIONS"], "the extensions the render is handed")
 	assert.Contains(t, mounts(t, creator), "work", "the create reads the pin the render wrote")
+}
+
+func TestDedicatedJob_RefusesAWorkerOfRunnersThatIsolateJobsWithoutTheCrunExtensionNamingTheWorker(t *testing.T) {
+	b := dedicatedBuild()
+	b.Extensions = nil
+
+	got, err := workerimage.DedicatedJob(b)
+
+	assert.ErrorIs(t, err, controlplane.ErrWorkerWithoutCrun)
+	assert.ErrorContains(t, err, box.Hostname)
+	assert.Nil(t, got)
 }
 
 func TestDedicatedJob_RefusesABuildWithoutAKey(t *testing.T) {
@@ -82,11 +99,11 @@ func TestDedicatedPath_IsApartFromThePoolsWorkerImagePath(t *testing.T) {
 	assert.False(t, workerimage.IsDedicatedPath(workerimage.Path(fingerprint)), "the dedicated paths hold no pool's Job")
 }
 
-func TestRenderDedicated_ServesTheWorkersConfigurationForTheCardItReadAndPinsTheKeyItServesUnder(t *testing.T) {
+func TestRenderDedicated_ServesTheWorkersConfigurationForTheCardItReadBuiltWithEachExtensionAndPinsTheKeyItServesUnder(t *testing.T) {
 	config, err := nodeconfig.Render(testutil.NewCluster(t), nodeconfig.Node{})
 	require.NoError(t, err)
 
-	userData, pin, err := workerimage.RenderDedicated(config, "sha256:"+strings.Repeat("a", 64), encoded(t, profile), encoded(t, box), time.Now())
+	userData, pin, err := workerimage.RenderDedicated(config, dedicatedImage(t), time.Now())
 
 	require.NoError(t, err)
 	files := testutil.UserDataFiles(t, userData)
@@ -99,6 +116,21 @@ func TestRenderDedicated_ServesTheWorkersConfigurationForTheCardItReadAndPinsThe
 	require.NoError(t, err)
 	assert.Len(t, sum, 32, "the pin is a sha256// hash")
 	assert.NotEmpty(t, files[serve.KeyPath], "the image server holds the key the pin names")
+	assert.Contains(t, strings.Join(testutil.UserDataCommand(t, userData), " "), " --system-extension-image "+tools.Pin("TALOS_CRUN_EXTENSION")+" ",
+		"the build command")
+}
+
+func TestRenderDedicated_RefusesAWorkerOfRunnersThatIsolateJobsWithoutTheCrunExtensionNamingTheWorker(t *testing.T) {
+	config, err := nodeconfig.Render(testutil.NewCluster(t), nodeconfig.Node{})
+	require.NoError(t, err)
+	image := dedicatedImage(t)
+	image.Extensions = nil
+
+	userData, pin, err := workerimage.RenderDedicated(config, image, time.Now())
+
+	assert.ErrorIs(t, err, controlplane.ErrWorkerWithoutCrun)
+	assert.ErrorContains(t, err, box.Hostname)
+	assert.Empty(t, userData+pin)
 }
 
 func TestRenderDedicated_RefusesABoxItCannotRead(t *testing.T) {
@@ -107,7 +139,10 @@ func TestRenderDedicated_RefusesABoxItCannotRead(t *testing.T) {
 	noCard := box
 	noCard.MAC = "not a card"
 	for name, b := range map[string]string{"no JSON": "{not json", "no card": encoded(t, noCard)} {
-		userData, pin, err := workerimage.RenderDedicated(config, "sha256:"+strings.Repeat("a", 64), encoded(t, profile), b, time.Now())
+		image := dedicatedImage(t)
+		image.Box = b
+
+		userData, pin, err := workerimage.RenderDedicated(config, image, time.Now())
 
 		assert.Error(t, err, name)
 		assert.Empty(t, userData+pin, name)

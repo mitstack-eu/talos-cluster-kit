@@ -96,15 +96,21 @@ func TestInstallers_ListsTheInstallerOfEveryPlatformTheKitPinsOne(t *testing.T) 
 // crunSchematic is the Image Factory schematic of a Talos carrying the siderolabs/crun system extension alone.
 const crunSchematic = "d07e062102f6451f6e43caa6b4544e6b9286ca6f6eda27c0cfe270d9688103ff"
 
-func TestCrunInstallerPin_NamesTheHCloudInstallerOfTheCrunSchematicAtTalosVersionByDigest(t *testing.T) {
-	line := tools.Pin("TALOS_HCLOUD_CRUN_INSTALLER")
+func TestCrunInstallerPins_NameEachPlatformsInstallerOfTheCrunSchematicAtTalosVersionByDigest(t *testing.T) {
+	for pin, installer := range map[string]string{
+		"TALOS_HCLOUD_CRUN_INSTALLER": "factory.talos.dev/hcloud-installer/",
+		"TALOS_METAL_CRUN_INSTALLER":  "factory.talos.dev/metal-installer/",
+	} {
+		t.Run(pin, func(t *testing.T) {
+			line := tools.Pin(pin)
 
-	name, digest, _ := strings.Cut(line, "@")
-	repository, tag, _ := strings.Cut(name, ":")
-	assert.Regexp(t, `^sha256:[0-9a-f]{64}$`, digest, "TALOS_HCLOUD_CRUN_INSTALLER=%s carries no sha256 digest", line)
-	assert.Equal(t, tools.Pin("TALOS_VERSION"), tag, "TALOS_HCLOUD_CRUN_INSTALLER=%s is not tagged TALOS_VERSION", line)
-	assert.Equal(t, "factory.talos.dev/hcloud-installer/"+crunSchematic, repository,
-		"TALOS_HCLOUD_CRUN_INSTALLER=%s does not name the crun schematic %s", line, crunSchematic)
+			name, digest, _ := strings.Cut(line, "@")
+			repository, tag, _ := strings.Cut(name, ":")
+			assert.Regexp(t, `^sha256:[0-9a-f]{64}$`, digest, "%s=%s carries no sha256 digest", pin, line)
+			assert.Equal(t, tools.Pin("TALOS_VERSION"), tag, "%s=%s is not tagged TALOS_VERSION", pin, line)
+			assert.Equal(t, installer+crunSchematic, repository, "%s=%s does not name the crun schematic %s", pin, line, crunSchematic)
+		})
+	}
 }
 
 func TestCrunExtensionPin_NamesSiderolabsCrunByTagAndDigest(t *testing.T) {
@@ -117,5 +123,5 @@ func TestCrunInstallers_ListsTheCrunInstallerOfEachPlatformTheKitPinsOneForAndNo
 	got, err := tools.CrunInstallers()
 
 	require.NoError(t, err)
-	assert.Equal(t, map[string]string{"hcloud": tools.Pin("TALOS_HCLOUD_CRUN_INSTALLER")}, got)
+	assert.Equal(t, map[string]string{"hcloud": tools.Pin("TALOS_HCLOUD_CRUN_INSTALLER"), "metal": tools.Pin("TALOS_METAL_CRUN_INSTALLER")}, got)
 }

@@ -620,7 +620,9 @@ func (e *Env) runWorkerImageJobs(files map[string][]byte) {
 		render, create := containerEnv(pod, "initContainers"), containerEnv(pod, "containers")
 		if dedicated {
 			e.recordImageServerRun(render)
-			userData, pin, err := workerimage.RenderDedicated(e.controlPlaneConfiguration(), render["RELEASE"], render["PROFILE"], render["BOX"], e.Now)
+			userData, pin, err := workerimage.RenderDedicated(e.controlPlaneConfiguration(), workerimage.DedicatedImage{
+				Release: render["RELEASE"], Profile: render["PROFILE"], Box: render["BOX"], Extensions: strings.Fields(render["EXTENSIONS"]),
+			}, e.Now)
 			require.NoError(e.T, err, "the image server Job's render")
 			_, err = workerimage.CreateImageServer(context.Background(), e.Cloud, create["ORDER"], userData, pin)
 			require.NoError(e.T, err, "the image server Job's create")

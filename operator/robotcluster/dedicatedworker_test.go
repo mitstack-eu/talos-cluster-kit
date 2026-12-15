@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
 	"github.com/mitstack-eu/talos-cluster-kit/rollout"
+	"github.com/mitstack-eu/talos-cluster-kit/tools"
 	"github.com/mitstack-eu/talos-cluster-kit/workerimage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -274,6 +276,18 @@ func TestDedicatedWorker_AddingTheServerToARunningCloudPoolWritesItsWorkerAndKee
 	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server")
 	assert.Equal(t, robotcluster.RobotName(cloudOnlySub), e.Robot.State(dedicatedServer).Name, "the server's Robot name")
 	assert.Subset(t, cloudServerIDs(e), before, "the Cloud servers the pool ran before")
+}
+
+func TestDedicatedWorker_OfRunnersThatIsolateJobsIsWrittenFromAnImageBuiltWithTheCrunExtension(t *testing.T) {
+	t.Parallel()
+	e := newDedicated(t, withRunners(isolatingPool))
+
+	obs, err := e.Settle()
+
+	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	assert.Contains(t, obs.StatusDetail, "the Robot worker is written")
+	assert.Contains(t, strings.Join(imageServerBuild(t, e), " "), " --system-extension-image "+tools.Pin("TALOS_CRUN_EXTENSION")+" ",
+		"the image server's build")
 }
 
 func TestDedicatedWorker_TheRunnersRoomCountsTheWrittenWorkerBesideTheCloudPool(t *testing.T) {

@@ -313,6 +313,19 @@ func TestNewWorkerBuild_CarriesTheCrunExtensionOnlyWhenJobsAreIsolatedAndThePinn
 	}
 }
 
+func TestWorkerBuild_RefusesTheUserDataOfAWorkerOfRunnersThatIsolateJobsWhenTheBuildLacksTheCrunExtension(t *testing.T) {
+	config, err := nodeconfig.Render(testutil.NewCluster(t), nodeconfig.Node{})
+	require.NoError(t, err)
+	build := controlplane.NewWorkerBuild(nodeconfig.WorkerProfile{RunsCIJobs: true, IsolatesJobs: true})
+	build.Extensions = nil
+
+	data, err := build.UserData(config, "sha256:"+strings.Repeat("0", 64))
+
+	assert.ErrorIs(t, err, controlplane.ErrWorkerWithoutCrun)
+	assert.True(t, controlplane.RefusesWorkerBuild(err), "a build lacking crun is refused rather than retried: %v", err)
+	assert.Empty(t, data)
+}
+
 func TestWorkerBuild_TheUserDataFromTheControlPlanesConfigurationIsTheWorkerBuildersAnInstallCreates(t *testing.T) {
 	controlplane.SwapToolsImage(t, recordedToolsImage)
 	h := newHarness(t, sequential, func(h *harness) {

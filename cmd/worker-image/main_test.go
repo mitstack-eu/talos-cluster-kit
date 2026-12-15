@@ -141,13 +141,14 @@ func TestRun_CreateFailsNamingWhyWhenItCannotReachHetzner(t *testing.T) {
 
 const box = `{"hostname":"shop-worker","mac":"9c:6b:00:55:d8:f5","vlan":4000,"address":"10.0.1.2/24","location":"nbg1","port":8443}`
 
-func TestRun_RenderDedicatedPrintsTheImageServersUserDataAndWritesThePinOfTheKeyItServes(t *testing.T) {
+func TestRun_RenderDedicatedPrintsTheUserDataOfAnImageServerBuildingWithEachExtensionAndWritesThePinOfTheKeyItServes(t *testing.T) {
 	config, err := nodeconfig.Render(testutil.NewCluster(t), nodeconfig.Node{})
 	require.NoError(t, err)
 	pinFile := filepath.Join(t.TempDir(), "pin")
+	crun := strings.Join(controlplane.NewWorkerBuild(workerProfile).Extensions, " ")
 	var stdout, stderr bytes.Buffer
 
-	code := run([]string{"render-dedicated", "--release", release, "--profile", profile, "--box", box, "--pin-file", pinFile},
+	code := run([]string{"render-dedicated", "--release", release, "--profile", profile, "--box", box, "--extensions", crun, "--pin-file", pinFile},
 		bytes.NewReader(config), &stdout, &stderr, noCloud)
 
 	require.Equal(t, 0, code, stderr.String())
@@ -157,6 +158,7 @@ func TestRun_RenderDedicatedPrintsTheImageServersUserDataAndWritesThePinOfTheKey
 	assert.Regexp(t, `^sha256//[A-Za-z0-9+/]{43}=$`, string(pin))
 	assert.Contains(t, stdout.String(), "#cloud-config")
 	assert.Contains(t, stdout.String(), workerimage.ServeConfigPath)
+	assert.Contains(t, strings.Join(testutil.UserDataCommand(t, stdout.String()), " "), " --system-extension-image "+crun+" ", "the image server's build command")
 }
 
 func TestRun_CreateWithAPinFileLabelsTheImageServerWithThePin(t *testing.T) {

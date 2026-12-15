@@ -4,7 +4,7 @@
 # platform takes, whose upgrade reboots the node, one node at a time and the control-plane nodes first.
 # Usage: RELEASE=<the release's digest> ZONE=<zone> TALOS_VERSION=<vX.Y.Z> KUBERNETES_VERSION=<vX.Y.Z> \
 #        INSTALLERS="<platform>=<image> ..." NODE_WAIT_SECONDS=<s> UPGRADE_WAIT_SECONDS=<s> FORWARD_LOGS=true|false \
-#        apply-machine-config.sh
+#        ISOLATE_JOBS=true|false apply-machine-config.sh
 # It exists because a node keeps the configuration and the Talos it was installed with until something changes them,
 # and a release that changes a setting a node takes only at reboot, or a node no installer is pinned for, must stop the
 # zone before any node changes.
@@ -27,6 +27,10 @@ case ${FORWARD_LOGS:?says whether each node sends its Talos service and kernel l
   true) render_flags+=(--forward-logs) ;;
   false) ;;
   *) echo "apply-machine-config: FORWARD_LOGS is $FORWARD_LOGS, neither true nor false" >&2; exit 1 ;;
+esac
+case ${ISOLATE_JOBS:?says whether the runners of the cluster isolate each CI job} in
+  true | false) ;;
+  *) echo "apply-machine-config: ISOLATE_JOBS is $ISOLATE_JOBS, neither true nor false" >&2; exit 1 ;;
 esac
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -128,10 +132,10 @@ render() {
 }
 
 # choose_installer leaves the node's installer in a file for upgrade_talos, since every node's platform is judged before
-# any node of the zone changes. A node carrying the crun extension takes its platform's crun installer, so the upgrade
-# keeps the runtime its job pods run under.
+# any node of the zone changes. A node carrying the crun extension, and any worker of runners that isolate each job,
+# takes its platform's crun installer, so the upgrade keeps, or adds, the runtime its job pods run under.
 choose_installer() {
-  local name=$1 address=$2 platform extensions key pair carrying=""
+  local name=$1 address=$2 role=$3 platform extensions key pair carrying=""
   platform=$(timeout "$node_wait" talosctl -n "$address" get platformmetadata -o 'jsonpath={.spec.platform}' 2>"$work/call.err") ||
     failed_call $? talosctl "reading the platform of $name"
   extensions=$(timeout "$node_wait" talosctl -n "$address" get extensions -o 'jsonpath={.spec.metadata.name}' 2>"$work/call.err") ||
@@ -139,6 +143,8 @@ choose_installer() {
   key=$platform
   if grep -qx crun <<<"$extensions"; then
     key=$platform+crun carrying=" with the crun extension"
+  elif [ "$role" = worker ] && [ "$ISOLATE_JOBS" = true ]; then
+    key=$platform+crun carrying=" as a worker of runners that isolate each job"
   fi
   for pair in $INSTALLERS; do
     if [ "${pair%%=*}" = "$key" ]; then
@@ -349,7 +355,7 @@ main() {
   while read -r -u 3 name address role config talos held; do
     [ "$address" != - ] || fail "$name lists no internal address to reach its Talos API at"
     [ "$config" = current ] || render "$name" "$address"
-    [ "$talos" = current ] || choose_installer "$name" "$address"
+    [ "$talos" = current ] || choose_installer "$name" "$address" "$role"
   done 3<<<"$nodes"
   while read -r -u 3 name address role config talos held; do
     budgets_back "$name"

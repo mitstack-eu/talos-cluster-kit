@@ -8,7 +8,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -69,6 +71,9 @@ func (b WorkerBuild) UserData(controlPlane []byte, release string) (string, erro
 }
 
 func (b WorkerBuild) userData(cluster nodeconfig.Cluster) (string, error) {
+	if err := CheckCrun("the Cloud pool's worker", b.Profile, b.Extensions); err != nil {
+		return "", err
+	}
 	config, err := nodeconfig.RenderWorker(cluster, nodeconfig.Node{})
 	if err != nil {
 		return "", err
@@ -150,10 +155,23 @@ func CreateWorkerBuilder(ctx context.Context, api API, order WorkerBuilderOrder,
 	return true, nil
 }
 
-// RefusesWorkerBuild is whether err refuses a worker build alike on a retry, as a control plane the render refuses or an
-// order Hetzner refuses does.
+// ErrWorkerWithoutCrun refuses the image of a worker whose runners isolate each job but that lacks the crun extension,
+// since the runtime class each job pod names would find no runtime on it.
+var ErrWorkerWithoutCrun = errors.New("its runners isolate each job, and its image lacks the crun extension the jobs' runtime class needs")
+
+// CheckCrun refuses, naming worker, the build of a worker of profile whose extensions lack the pinned crun extension
+// while its runners isolate each job.
+func CheckCrun(worker string, profile nodeconfig.WorkerProfile, extensions []string) error {
+	if profile.IsolatesJobs && !slices.Contains(extensions, tools.Pin("TALOS_CRUN_EXTENSION")) {
+		return fmt.Errorf("%s: %w", worker, ErrWorkerWithoutCrun)
+	}
+	return nil
+}
+
+// RefusesWorkerBuild is whether err refuses a worker build alike on a retry, as a control plane the render refuses, a
+// worker lacking crun or an order Hetzner refuses does.
 func RefusesWorkerBuild(err error) bool {
-	return nodeconfig.RefusesWorker(err) || RefusedByHetzner(err)
+	return nodeconfig.RefusesWorker(err) || errors.Is(err, ErrWorkerWithoutCrun) || RefusedByHetzner(err)
 }
 
 // builderSite is the first of types, smallest disk first since Hetzner boots a snapshot only on a disk that holds it,

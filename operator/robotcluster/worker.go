@@ -680,7 +680,9 @@ func (c convergence) imageServerJobStep(ctx context.Context, network controlplan
 	if err != nil {
 		return controlplane.Step{}, false, err
 	}
-	job, err := workerimage.DedicatedJob(workerimage.DedicatedBuild{ToolsImage: c.req.k.cfg.ToolsImage(), Key: key, Profile: c.plane.WorkerBuild().Profile, Box: box, Order: order})
+	build := c.plane.WorkerBuild()
+	job, err := workerimage.DedicatedJob(workerimage.DedicatedBuild{ToolsImage: c.req.k.cfg.ToolsImage(), Key: key, Profile: build.Profile,
+		Extensions: build.Extensions, Box: box, Order: order})
 	if err != nil {
 		return controlplane.Step{}, false, err
 	}

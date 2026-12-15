@@ -250,13 +250,13 @@ func rollout(read report.Read) noderollout.Rollout {
 
 func renderJob(t *testing.T) ([]map[string]any, map[string]any) {
 	t.Helper()
-	return renderZone(t, zone)
+	return renderZone(t, zone, false)
 }
 
-func renderZone(t *testing.T, zone string) ([]map[string]any, map[string]any) {
+func renderZone(t *testing.T, zone string, isolatesJobs bool) ([]map[string]any, map[string]any) {
 	t.Helper()
 	r := rollout(etcdReport())
-	r.Zone = zone
+	r.Zone, r.IsolatesJobs = zone, isolatesJobs
 	rendered, err := noderollout.Job(r)
 	require.NoError(t, err)
 	docs := testutil.Documents(t, rendered)
@@ -270,6 +270,8 @@ type cluster struct {
 	state string
 	nodes string
 	env   []string
+
+	isolatesJobs bool
 }
 
 func newCluster(t *testing.T, nodes string, atRelease ...string) cluster {
@@ -321,10 +323,10 @@ func (c cluster) run(t *testing.T, extra ...string) (string, error) {
 // NODE_WAIT_SECONDS of the cluster's.
 func (c cluster) runZone(t *testing.T, zone string, extra ...string) (string, error) {
 	t.Helper()
-	_, container := renderZone(t, zone)
+	_, container := renderZone(t, zone, c.isolatesJobs)
 	jobEnv := testutil.ContainerEnv(t, container)
 	var given []string
-	for _, name := range []string{"RELEASE", "ZONE", "TALOS_VERSION", "KUBERNETES_VERSION", "INSTALLERS", "NODE_WAIT_SECONDS", "UPGRADE_WAIT_SECONDS", "FORWARD_LOGS"} {
+	for _, name := range []string{"RELEASE", "ZONE", "TALOS_VERSION", "KUBERNETES_VERSION", "INSTALLERS", "NODE_WAIT_SECONDS", "UPGRADE_WAIT_SECONDS", "FORWARD_LOGS", "ISOLATE_JOBS"} {
 		require.Contains(t, jobEnv, name, "the Job's environment")
 		given = append(given, name+"="+jobEnv[name])
 	}
@@ -899,31 +901,41 @@ func TestJob_GivesTheScriptThePinnedTalosReleaseAndTheInstallerOfEachPlatformWit
 
 	env := testutil.ContainerEnv(t, container)
 	assert.Equal(t, tools.Pin("TALOS_VERSION"), env["TALOS_VERSION"])
-	assert.Equal(t, "hcloud="+installers["hcloud"]+" hcloud+crun="+crun["hcloud"]+" metal="+installers["metal"], env["INSTALLERS"])
+	assert.Equal(t, "hcloud="+installers["hcloud"]+" hcloud+crun="+crun["hcloud"]+" metal="+installers["metal"]+" metal+crun="+crun["metal"], env["INSTALLERS"])
 }
 
-func TestJob_UpgradesANodeCarryingCrunThroughItsPlatformsCrunInstallerAndAPlainNodeThroughThePlainOne(t *testing.T) {
+func TestJob_UpgradesAWorkerCarryingCrunOrOfAClusterThatIsolatesJobsThroughItsPlatformsCrunInstallerAndAPlainNodeThroughThePlainOne(t *testing.T) {
 	installers, err := tools.Installers()
 	require.NoError(t, err)
 	crun, err := tools.CrunInstallers()
 	require.NoError(t, err)
 	talos := tools.Pin("TALOS_VERSION")
-	c := newCluster(t, "poc-cp1:10.0.0.4:control:fsn1 poc-worker1:10.0.1.4:worker:fsn1:hcloud:crun", "poc-cp1", "poc-worker1")
-	c.running(t, "talos", "v1.13.4", "poc-cp1", "poc-worker1")
+	for _, tc := range []struct {
+		worker, platform string
+		isolatesJobs     bool
+	}{
+		{worker: "hcloud:crun", platform: "hcloud"},
+		{worker: "metal:crun", platform: "metal", isolatesJobs: true},
+		{worker: "metal", platform: "metal", isolatesJobs: true},
+	} {
+		c := newCluster(t, "poc-cp1:10.0.0.4:control:fsn1 poc-worker1:10.0.1.4:worker:fsn1:"+tc.worker, "poc-cp1", "poc-worker1")
+		c.isolatesJobs = tc.isolatesJobs
+		c.running(t, "talos", "v1.13.4", "poc-cp1", "poc-worker1")
 
-	out, err := c.run(t)
+		out, err := c.run(t)
 
-	require.NoError(t, err, out)
-	assert.Equal(t, []string{
-		"talosctl -n 10.0.0.4 upgrade --image " + strings.Replace(installers["hcloud"], ":"+talos+"@", "@", 1) + " --drain=false --wait=false",
-		"talosctl -n 10.0.1.4 upgrade --image " + strings.Replace(crun["hcloud"], ":"+talos+"@", "@", 1) + " --drain=false --wait=false",
-	}, upgrades(c.calls(t)), "each node keeps the extensions it runs")
+		require.NoError(t, err, out)
+		assert.Equal(t, []string{
+			"talosctl -n 10.0.0.4 upgrade --image " + strings.Replace(installers["hcloud"], ":"+talos+"@", "@", 1) + " --drain=false --wait=false",
+			"talosctl -n 10.0.1.4 upgrade --image " + strings.Replace(crun[tc.platform], ":"+talos+"@", "@", 1) + " --drain=false --wait=false",
+		}, upgrades(c.calls(t)), "a worker on %s keeps or takes crun at its upgrade, and the control-plane node takes the plain installer", tc.worker)
+	}
 }
 
 func TestJob_ChangesNoNodeOfAZoneHoldingANodeOnAPlatformOrWithAnExtensionNoInstallerIsPinnedFor(t *testing.T) {
 	for worker, refusal := range map[string]string{
-		"poc-worker1:10.0.1.4:worker:fsn1:aws":        `poc-worker1 at 10.0.1.4 runs on the platform "aws", for which the kit pins no installer`,
-		"poc-worker1:10.0.1.4:worker:fsn1:metal:crun": `poc-worker1 at 10.0.1.4 runs on the platform "metal" with the crun extension, for which the kit pins no installer`,
+		"poc-worker1:10.0.1.4:worker:fsn1:aws":      `poc-worker1 at 10.0.1.4 runs on the platform "aws", for which the kit pins no installer`,
+		"poc-worker1:10.0.1.4:worker:fsn1:aws:crun": `poc-worker1 at 10.0.1.4 runs on the platform "aws" with the crun extension, for which the kit pins no installer`,
 	} {
 		c := newCluster(t, "poc-cp1:10.0.0.4:control:fsn1 "+worker)
 		c.running(t, "talos", "v1.13.4", "poc-cp1", "poc-worker1")

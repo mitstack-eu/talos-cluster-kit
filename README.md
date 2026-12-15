@@ -8675,14 +8675,17 @@ new token. Two parts close that gap:
   and watch that one Secret, and a get returns the token too.
 
 A sync with no token change passes the hook at once, since the marks already
-match. While no kept node report carries the certificate, the block cannot
-seal a token whose Secret carries no mark again. It then leaves both pod
-templates without a mark, so the hook passes at once there too. The hook waits up to five minutes for the Secret to exist and up to
-five more for it to carry the mark. When either wait runs out, the hook fails,
-naming the Secret and the mark it waited for. Argo CD then marks the
-sync failed and applies nothing of a later wave, so the running pod keeps the
-token it started with. The Application's retries take the newest commit until
-the Secret carries the mark.
+match. A token sealed before this release gives its Secret no mark, and the
+block needs the certificate from a kept node report to seal it again. While
+no kept report carries the certificate, the block leaves both pod templates
+without a mark, so the hook passes at once there too.
+
+The hook waits up to five minutes for the Secret to exist and up to five more
+for it to carry the mark. When either wait runs out, the hook fails, naming
+the Secret and the mark it waited for. Argo CD then marks the sync failed and
+applies nothing of a later wave, so the running pod keeps the token it started
+with. The Application's retries take the newest commit until the Secret
+carries the mark.
 
 The [node report](#what-the-node-report-carries), the CronJob that reads the
 cluster and posts what it read to the platform, asks for the certificate

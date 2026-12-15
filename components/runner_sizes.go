@@ -3,6 +3,7 @@ package components
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -113,33 +114,72 @@ func (r RunnerRoom) roomiestType(size RunnerSize) (name string, most int) {
 	return name, most
 }
 
-// Capacity names each rendered size's maximum with the servers that hold its jobs, and each dedicated server no node
-// report has read right after the first size's, since the engine keeps only the first few bytes of a detail.
+// Capacity names in one clause each rendered size's maximum and the servers that hold its jobs, then each dedicated
+// server no node report has read; the engine keeps only the first few bytes of a detail, so the clause stays short.
 func (r RunnerRoom) Capacity() []string {
-	var sizes, unreported []string
-	for _, size := range r.Rendered() {
-		sizes = append(sizes, fmt.Sprintf("%s jobs: at most %d at once, %s", size.Name, r.MaxRunners(size), strings.Join(r.holders(size), " and ")))
+	var lines []string
+	if sizes := r.Rendered(); len(sizes) > 0 {
+		maxima := make([]string, len(sizes))
+		for i, size := range sizes {
+			maxima[i] = fmt.Sprintf("%s %d", size.Name, r.MaxRunners(size))
+		}
+		lines = append(lines, "runners at once: "+series(maxima)+", on "+strings.Join(r.holders(sizes), " and "))
 	}
 	for _, node := range r.UnreportedDedicated {
-		unreported = append(unreported, fmt.Sprintf("the dedicated server %s adds no room until a node report reads it", node))
+		lines = append(lines, node+" adds no room until a node report reads it")
 	}
-	first := min(len(sizes), 1)
-	return slices.Concat(sizes[:first], unreported, sizes[first:])
+	return lines
 }
 
-// holders names how many jobs of size a server of the Cloud pool's roomiest type holds across its maximum, then how
-// many each dedicated node that holds one does.
-func (r RunnerRoom) holders(size RunnerSize) []string {
+// holders names how many jobs of each size the Cloud pool's servers hold across its maximum, then what each dedicated
+// node that holds any of them holds.
+func (r RunnerRoom) holders(sizes []RunnerSize) []string {
 	var held []string
-	if name, most := r.roomiestType(size); most > 0 && r.CloudPoolMax > 0 {
-		held = append(held, fmt.Sprintf("%d on each of the Cloud pool's %d servers as a %s", most, r.CloudPoolMax, name))
+	if cloud := r.cloudHolders(sizes); cloud != "" {
+		held = append(held, cloud)
 	}
 	for _, node := range r.DedicatedNodes {
-		if pods := size.JobPods(node); pods > 0 {
-			held = append(held, fmt.Sprintf("%d on %s", pods, node.Name))
+		counts, total := make([]string, len(sizes)), 0
+		for i, size := range sizes {
+			pods := size.JobPods(node)
+			counts[i], total = strconv.Itoa(pods), total+pods
+		}
+		if total > 0 {
+			held = append(held, node.Name+" holding "+series(counts))
 		}
 	}
 	return held
+}
+
+// cloudHolders names the jobs of each size a server of the Cloud pool's roomiest type for it holds, naming each
+// figure's type only when that type differs by size, and nothing when the pool holds none.
+func (r RunnerRoom) cloudHolders(sizes []RunnerSize) string {
+	counts, typed := make([]string, len(sizes)), make([]string, len(sizes))
+	var types []string
+	for i, size := range sizes {
+		name, most := r.roomiestType(size)
+		counts[i], typed[i] = strconv.Itoa(most), strconv.Itoa(most)
+		if most > 0 {
+			typed[i] += " as a " + name
+			types = append(types, name)
+		}
+	}
+	slices.Sort(types)
+	switch types = slices.Compact(types); {
+	case r.CloudPoolMax == 0 || len(types) == 0:
+		return ""
+	case len(types) == 1:
+		return fmt.Sprintf("%d %s holding %s each", r.CloudPoolMax, types[0], series(counts))
+	}
+	return fmt.Sprintf("%d servers each holding %s", r.CloudPoolMax, series(typed))
+}
+
+// series joins words as a sentence lists them: "a", "a and b", "a, b and c".
+func series(words []string) string {
+	if len(words) < 2 {
+		return strings.Join(words, "")
+	}
+	return strings.Join(words[:len(words)-1], ", ") + " and " + words[len(words)-1]
 }
 
 // Shortfalls names, with its figures, each size whose scale set renders while no server on sale holds a job of it, then

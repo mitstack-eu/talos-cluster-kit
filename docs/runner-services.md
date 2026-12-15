@@ -254,7 +254,9 @@ the pool may order, and `cloudPoolMax` is the most Cloud servers the pool runs
 at once.
 
 `pools.RunnerRoom` works out the room and hands it to the runner inputs as
-their `Room`. The robot cluster module calls it on every subscribe, upgrade
+their `Room`. The robot cluster module, `operator/robotcluster`, which
+builds and runs a cluster for each request the platform sends, calls it on
+every subscribe, upgrade
 and observe. It passes the Cloud workers the cluster runs and the newest node
 report that read everything, and every plane of that request takes the one
 room. It reads each server's figures from that report:
@@ -289,20 +291,30 @@ A cx43 shows the sum. Its room holds two small jobs, so a Cloud pool of at
 most 20 cx43s allows 40 small runners. A dedicated node whose room holds ten
 small jobs makes it 50.
 
-A runner cluster's status detail opens with each scale set's maximum and the
-servers behind it, one line per size, small first. The platform keeps only
-the first 300 bytes of a status detail, so the small size's line comes first
-to stay in what the platform shows. The pool and node above read like this:
+A runner cluster's status detail opens with every scale set's maximum and
+the servers behind it, in one short clause. The platform keeps only the first
+300 bytes of a status detail, so the clause comes first and stays short,
+leaving room for the nodes and their network, which follow it. The pool and
+node above read like this:
 
 ```text
-small jobs: at most 50 at once, 2 on each of the Cloud pool's 20 servers as a cx43 and 10 on robot-1234567; medium jobs: ...
+runners at once: small 50, medium 50 and large 24, on 20 cx43 holding 2, 2 and 1 each and robot-1234567 holding 10, 10 and 4
 ```
 
-A line for each dedicated server no node report has read follows the small
-size's line, ahead of the other sizes, so it too stays in what the platform
-shows. It reads like "the dedicated server robot-2999999 adds no room until a
-node report reads it". `RunnerRoom.Capacity` in `components/runner_sizes.go`
-writes these lines, and the robot cluster module's observe puts them first.
+When the pool's roomiest type differs by size, the clause says "20 servers
+each holding" and names each figure's type after it, such as "2 as a cx43". A
+clause for each dedicated server no node report has read comes
+next, such as "robot-2999999 adds no room until a node report reads it".
+`RunnerRoom.Capacity` in `components/runner_sizes.go` writes these clauses,
+and the robot cluster module's observe puts all of them before the rest of the
+detail.
+
+The rest of a healthy cluster's detail runs past 300 bytes on its own. With
+the clauses above in front, the platform still shows the nodes, their network
+and most or all of their gateways, but no longer the load balancers. Everything after those,
+from the Robot worker and the node report's reading to the stock notes and the
+autoscaler's size, lay past 300 bytes before these clauses too. The operator's
+own reply to the observe holds the whole detail.
 
 A size no server holds renders no scale set, so no scale set ever renders with
 a maximum of 0. A pool of cpx32s alone renders no large scale set, and a

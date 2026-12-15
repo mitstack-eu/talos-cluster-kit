@@ -8,7 +8,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/mirror"
 )
 
-// kitOwnImages prefixes the kit's own images, which the Go template's image gate scans before they are pushed.
+// kitOwnImages prefixes the images the kit builds itself, which its CI scans as it builds each one.
 const kitOwnImages = "ghcr.io/mitstack-eu/talos-cluster-kit-"
 
 // InstalledImages lists each image from another project that a cluster the kit builds may pull, sorted and each once.

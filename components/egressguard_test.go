@@ -273,31 +273,59 @@ func TestHostingFlows_LetTheCollectorsClusterCopyAloneReachTheGuardsMetricsPortA
 
 var blockKitRequirement = regexp.MustCompile(`(?m)^\s*github\.com/mitstack-eu/block-kit (v\S+)`)
 
-// The guard's image and the names the kit's modules take from block-kit move as one release of it.
-func TestEgressGuardImage_IsTheBlockKitReleaseEveryModuleOfTheKitThatTakesBlockKitRequires(t *testing.T) {
+var egressNamesImport = regexp.MustCompile(`(?m)^\s*(?:import\s+)?(?:[\w.]+\s+)?"github\.com/mitstack-eu/block-kit/helpers/egressnames"\s*$`)
+
+// The guard's image and the egress names the kit's modules take from block-kit move as one release of it.
+func TestEgressGuardImage_IsTheBlockKitReleaseEveryModuleTakingBlockKitsEgressNamesRequires(t *testing.T) {
 	_, tagged, _ := strings.Cut(components.EgressGuardImage, ":")
 	tag, _, _ := strings.Cut(tagged, "@")
 
-	required := map[string]string{}
-	require.NoError(t, filepath.WalkDir("..", func(path string, entry fs.DirEntry, err error) error {
+	takingNames := modulesImporting(t, "..", egressNamesImport)
+
+	require.NotEmpty(t, takingNames, "a module of the kit takes block-kit's egress names")
+	for _, module := range takingNames {
+		raw, err := os.ReadFile(filepath.Join(module, "go.mod"))
+		require.NoError(t, err)
+		found := blockKitRequirement.FindSubmatch(raw)
+		require.NotNil(t, found, "%s/go.mod requires block-kit", module)
+		assert.Equal(t, tag, string(found[1]), "the block-kit release %s/go.mod requires", module)
+	}
+}
+
+// modulesImporting walks the kit from root and returns the directory of each module whose own Go files hold an import line matching imports.
+func modulesImporting(t *testing.T, root string, imports *regexp.Regexp) []string {
+	t.Helper()
+	modules := map[string]bool{}
+	var importers []string
+	require.NoError(t, filepath.WalkDir(root, func(file string, entry fs.DirEntry, err error) error {
 		switch {
 		case err != nil:
 			return err
-		case entry.IsDir() && path != ".." && (strings.HasPrefix(entry.Name(), ".") || entry.Name() == "testdata"):
+		case entry.IsDir() && file != root && (strings.HasPrefix(entry.Name(), ".") || entry.Name() == "testdata"):
 			return filepath.SkipDir
-		case entry.Name() != "go.mod":
-			return nil
+		case entry.Name() == "go.mod":
+			modules[filepath.Dir(file)] = true
+		case strings.HasSuffix(entry.Name(), ".go"):
+			raw, err := os.ReadFile(file)
+			if imports.Match(raw) {
+				importers = append(importers, file)
+			}
+			return err
 		}
-		raw, err := os.ReadFile(path)
-		if found := blockKitRequirement.FindSubmatch(raw); found != nil {
-			required[path] = string(found[1])
-		}
-		return err
+		return nil
 	}))
-	require.NotEmpty(t, required, "a module of the kit requires block-kit")
-	for module, version := range required {
-		assert.Equal(t, tag, version, "%s", module)
+
+	var found []string
+	for _, file := range importers {
+		module := filepath.Dir(file)
+		for !modules[module] && module != root {
+			module = filepath.Dir(module)
+		}
+		if !slices.Contains(found, module) {
+			found = append(found, module)
+		}
 	}
+	return found
 }
 
 // The guard's signer is the trust anchor the kit holds once, for the repository its manifest pins the image from.

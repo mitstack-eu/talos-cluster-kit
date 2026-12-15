@@ -331,7 +331,8 @@ func TestDedicatedWorker_TheObserveSaysTheWrittenWorkerAddsNoRunnerRoomUntilANod
 
 	require.Equal(t, contract.Present, unread.State, "the observe before a report reads the worker's room: %s", unread.StatusDetail)
 	assert.Contains(t, unread.StatusDetail, "small jobs: at most 12 at once, 2 on each of the Cloud pool's 6 servers as a cx43; ", "the maximum before a report reads the worker's room")
-	assert.Contains(t, unread.StatusDetail, unreported, "the observe names the worker no report has read")
+	kept := unread.StatusDetail[:min(len(unread.StatusDetail), 300)]
+	assert.Contains(t, kept, unreported, "the first 300 bytes, all the platform keeps, name the worker no report has read")
 	require.Equal(t, contract.Present, read.State, "the observe once a report reads the worker's room: %s", read.StatusDetail)
 	assert.NotContains(t, read.StatusDetail, unreported, "the observe once a report reads the worker's room")
 }

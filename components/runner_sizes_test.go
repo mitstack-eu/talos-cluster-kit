@@ -81,11 +81,11 @@ func TestRunnerRoom_CapacityNamesEachRenderedSizesMaximumWithItsFiguresAndEachDe
 			"medium jobs: at most 50 at once, 2 on each of the Cloud pool's 20 servers as a cx43 and 10 on robot-1234567",
 			"large jobs: at most 24 at once, 1 on each of the Cloud pool's 20 servers as a cx43 and 4 on robot-1234567",
 		}},
-		{"the same pool and a dedicated server no node report has read yet, which counts only the Cloud pool", unreported, []string{
+		{"the same pool and a dedicated server no node report has read yet, named right after the small size", unreported, []string{
 			"small jobs: at most 40 at once, 2 on each of the Cloud pool's 20 servers as a cx43",
+			"the dedicated server robot-2999999 adds no room until a node report reads it",
 			"medium jobs: at most 40 at once, 2 on each of the Cloud pool's 20 servers as a cx43",
 			"large jobs: at most 20 at once, 1 on each of the Cloud pool's 20 servers as a cx43",
-			"the dedicated server robot-2999999 adds no room until a node report reads it",
 		}},
 		{"a reported dedicated node alone, with no Cloud pool", components.RunnerRoom{DedicatedNodes: []components.ServerRoom{tenSmallJobs}}, []string{
 			"small jobs: at most 10 at once, 10 on robot-1234567",

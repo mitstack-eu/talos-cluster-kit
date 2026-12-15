@@ -108,5 +108,5 @@ func SealRootToken(certPEM, token []byte) ([]byte, error) {
 	}
 	sum := sha256.Sum256(block.Bytes)
 	return sealAnnotated(certPEM, openbaoinit.DeployKeyNamespace, openbaoinit.RootTokenSecret, openbaoinit.RootTokenItem, token,
-		map[string]string{openbaoinit.SealedToAnnotation: hex.EncodeToString(sum[:])})
+		map[string]string{openbaoinit.SealedToAnnotation: hex.EncodeToString(sum[:])}, nil)
 }

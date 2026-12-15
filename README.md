@@ -8653,6 +8653,34 @@ token. While the mark still matches, the block keeps the SealedSecret main
 holds and commits nothing. A rotated token or a new certificate changes the
 mark, and the next subscribe seals the token again.
 
+The autoscaler and its three helper containers read the token only as their
+pod starts, so a new token reaches them only through a new pod. The block
+therefore writes the same mark onto the pod template of the autoscaler's
+Deployment. A new mark changes the template, and Kubernetes replaces the pod.
+At the first release that carries this, each autoscaled cluster's autoscaler
+pod restarts once, and the block seals the token again once, because a token
+sealed earlier gives its Secret no mark.
+
+The token and the autoscaler are two Argo CD Applications that sync apart, so
+the new pod could start before the Sealed Secrets controller has written the
+new token. Two parts close that gap:
+
+- The SealedSecret puts the mark in its `spec.template` annotations. The
+  Sealed Secrets controller writes those annotations and the token to the
+  Secret in one update.
+- The autoscaler's Application runs `cluster-autoscaler-token-wait`, an Argo
+  CD `Sync` hook in wave -1, before the Deployment in wave 0. It watches the
+  Secret `kube-system/cluster-autoscaler-hcloud` with `kubectl wait` until
+  the Secret carries the mark the pod template names. Its account may only get
+  and watch that one Secret.
+
+A sync with no token change passes the hook at once, since the marks already
+match. When the Secret does not carry the mark within five minutes, the hook
+fails, naming the Secret and the mark it waited for. Argo CD then marks the
+sync failed and applies nothing of a later wave, so the running pod keeps the
+token it started with. The Application's retries take the newest commit until
+the Secret carries the mark.
+
 The [node report](#what-the-node-report-carries), the CronJob that reads the
 cluster and posts what it read to the platform, asks for the certificate
 through the Kubernetes API server, which passes the request on to the

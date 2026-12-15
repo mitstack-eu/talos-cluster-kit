@@ -119,8 +119,8 @@ func heldWithAutoscalerToken(ctx context.Context, p controlplane.Plane, held *he
 }
 
 // withAutoscalerToken adds the connection's token to release, sealed to the certificate the newest own report carries,
-// keeping the SealedSecret main holds while it still matches that certificate and token, or with no certificate,
-// naming the wait when main holds none; resealed says why the token is sealed anew.
+// keeping the SealedSecret main holds while it still matches that certificate and token and marks its Secret, or with
+// no certificate, naming the wait when main holds none; resealed says why the token is sealed anew.
 func withAutoscalerToken(ctx context.Context, p controlplane.Plane, release rollout.Release, token string, reports *GatewayReports, gh *githubAccess) (_ rollout.Release, resealed, wait string, _ error) {
 	if !p.SealsCloudToken() {
 		return release, "", "", nil
@@ -144,11 +144,11 @@ func withAutoscalerToken(ctx context.Context, p controlplane.Plane, release roll
 			waiting += "; its newest report that gives a reason says " + unread
 		}
 		return release, "", waiting, nil
-	case cert != nil && (held == nil || components.SealedFor(held) != components.SealedForOf(cert, token)):
+	case cert != nil && (held == nil || components.SealedFor(held) != components.SealedForOf(cert, token) || !components.MarksItsSecret(held)):
 		if sealed, err = components.SealAutoscalerToken(cert, token); err != nil {
 			return rollout.Release{}, "", "", fmt.Errorf("sealing the Hetzner connection's token for the autoscaler: %w", err)
 		}
-		resealed = resealReason(held)
+		resealed = resealReason(held, components.SealedFor(sealed))
 	}
 	release.Components = append(slices.Clone(release.Components),
 		components.Manifest{Name: components.AutoscalerTokenComponent, Path: path, Bytes: sealed})
@@ -158,8 +158,8 @@ func withAutoscalerToken(ctx context.Context, p controlplane.Plane, release roll
 	return release, resealed, "", nil
 }
 
-// startAutoscalerFor marks the autoscaler among manifests with mark, the token its Secret holds, and leaves manifests
-// as they are when they hold no autoscaler or the token carries no mark.
+// startAutoscalerFor marks the autoscaler and its token wait among manifests with mark, the token its Secret holds,
+// and leaves manifests as they are when they hold no autoscaler or the token carries no mark.
 func startAutoscalerFor(manifests []components.Manifest, mark string) error {
 	i := slices.IndexFunc(manifests, func(m components.Manifest) bool { return m.Name == components.AutoscalerName })
 	if i < 0 || mark == "" {
@@ -173,14 +173,13 @@ func startAutoscalerFor(manifests []components.Manifest, mark string) error {
 	return nil
 }
 
-// resealReason says why a token sealed anew replaces held, and nothing when held carries no mark of the token it holds.
-// The cluster's Sealed Secrets key is never renewed, so a held mark that differs names a token other than the
-// connection's.
-func resealReason(held []byte) string {
+// resealReason says why a token sealed anew with mark replaces held, and nothing when held carries no mark or the same
+// one, since the cluster's Sealed Secrets key is never renewed and a differing mark so names another token.
+func resealReason(held []byte, mark string) string {
 	switch {
 	case held == nil:
 		return "main holds no sealed Hetzner key for the autoscaler yet"
-	case components.SealedFor(held) != "":
+	case components.SealedFor(held) != "" && components.SealedFor(held) != mark:
 		return "the Hetzner key changed"
 	}
 	return ""

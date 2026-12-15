@@ -670,37 +670,58 @@ Three limits apply:
 
 ### How a dedicated worker proves isolation before it takes jobs
 
-A Cloud worker boots from the worker image the install built and checked. A
-dedicated worker boots from an image its own image server built, on hardware
-no test ran, so the kit takes no CI job to it until the worker itself shows
-that an isolated job runs there.
+A dedicated worker is a worker on a Hetzner dedicated server, rented whole,
+rather than on a Hetzner Cloud server. A Cloud worker boots from the worker
+image, which the install built and checked once for every Cloud worker. A
+dedicated worker boots from an image built on its own server, on hardware no
+test ran. So on a cluster with the switch `IsolateJobs` on, the kit sends no CI
+job to a dedicated worker until the worker itself shows that an isolated job's
+pod starts there. An isolated job's pod is one that runs under crun, the
+container runtime the earlier sections install, in its own user namespace.
 
-On an isolating cluster, each dedicated worker therefore joins with the taint
-`mitstack.dev/job-isolation-unproven`. A taint is a mark on a node that keeps
-off every pod that does not tolerate it, and a job's pod does not. The kubelet
-sets the taint once, as the node joins, so the taint stays off once lifted,
-across reboots. A Cloud worker, a control-plane node and every node of a
-cluster with the switch off join without it, and their machine configuration
-is the one earlier releases rendered.
+That is why, with the switch on, a dedicated worker joins the cluster carrying
+the taint `mitstack.dev/job-isolation-unproven`. The taint keeps a job's pod
+off the worker, since that pod holds no toleration for it. The kubelet adds a
+taint of its configuration only when it first registers the node with
+Kubernetes. A taint that is lifted therefore stays lifted when the worker
+reboots. A Cloud worker and a control-plane node never carry this taint, and
+nor does any node of a cluster with the switch off. Their configuration is
+unchanged from earlier releases.
 
-The operator reads the taint in the newest node report. A worker carrying it
-counts as behind the release, so the cluster reads as not yet running the
-release. The status names the worker as joined held back from CI jobs, and
-the rollout Job of the worker's zone takes it, as it takes a node behind the
-release. The Job then does four things:
+The operator lifts the taint in four steps:
 
-1. It upgrades the worker's Talos to the release the worker already runs,
-   through the crun installer, and watches the worker boot again.
-2. It starts a pod on the worker under the `crun` RuntimeClass, in its own
-   user namespace, as a job's pod runs, which only completes.
-3. Once that pod completes, the Job deletes it and lifts the taint, and the
-   worker takes CI jobs.
-4. When the worker does not boot again, the pod is refused, or it does not
-   complete, the Job stops and names why. The worker keeps the taint, and the
-   status names the worker and the Job's failure.
+1. It reads the taint in the newest node report. A worker carrying it counts
+   as not yet running the release, so the operator's observe reads the
+   cluster's state as unknown and names the worker as joined held back from
+   CI jobs.
+2. The next subscribe starts the node rollout of the worker's zone, as it
+   does for a node on an earlier release. The rollout upgrades the worker's
+   Talos to the release the kit pins, through the installer that carries crun,
+   even when the worker already runs that release. The upgrade reboots the
+   worker, and the rollout waits until it sees the worker boot again.
+3. The rollout then starts a small pod on the worker under crun and in its own
+   user namespace, as an isolated job's pod runs. The pod exits at once.
+4. Once that pod completes, the rollout deletes it and lifts the taint, and
+   the worker takes CI jobs.
 
-The Cloud workers run every job meanwhile, so a check that fails holds back
-only the dedicated worker.
+When the worker does not boot again, the rollout stops and names why, and its
+next attempt upgrades the worker again. When the pod is refused or does not
+complete, the rollout fails with no further attempt, since each attempt would
+reboot the worker again. Either way the worker keeps the taint, and the
+observe names the worker and why the rollout failed.
+
+Meanwhile the Cloud workers take every job, as long as they carry crun
+themselves, which the limits above describe. A failed check therefore holds
+back only the dedicated worker.
+
+The check proves that crun starts a container in a user namespace on the
+worker. It does not start a job's Docker daemon, so the first CI job on the
+worker is what proves that the daemon starts there.
+
+When the switch is turned off on a cluster whose worker still carries the
+taint, the observe names the worker as carrying it. The node rollout of its
+zone then lifts the taint with no upgrade and no pod, since no job runs
+isolated.
 
 ### What a job's pod does on Talos
 

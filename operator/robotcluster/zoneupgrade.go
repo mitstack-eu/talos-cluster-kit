@@ -37,8 +37,7 @@ var istioSteps = map[string]string{"1.31": "talos-cluster-kit v0.186.0, on Istio
 
 // rolloutZones is each zone the cluster's nodes run in, in the order the rollout takes them, with the nodes of each
 // that are behind the release's machine configuration, the pinned Kubernetes patch release or the pinned Talos, or
-// held back from CI jobs until their zone's rollout proves job isolation on them. stale and heldBack name, apart, the
-// nodes behind a release and those held back.
+// that carry the hold from CI jobs their zone's rollout lifts.
 type rolloutZones struct {
 	order      []string
 	behind     map[string][]string
@@ -251,9 +250,9 @@ func (z rolloutZones) next() string {
 	return ""
 }
 
-// waitsOn says which nodes the Job job gives the release, or proves job isolation on, before the next zone, each in
-// rollout order.
-func (z rolloutZones) waitsOn(job, zone string) string {
+// waitsOn says which nodes the Job job gives the release, or lifts the hold from CI jobs from, before the next zone,
+// each in rollout order, a hold lifting only after an isolated job pod completes where the cluster isolates its jobs.
+func (z rolloutZones) waitsOn(job, zone string, isolates bool) string {
 	var stale, heldBack []string
 	for _, in := range z.order {
 		for _, name := range z.behind[in] {
@@ -270,8 +269,12 @@ func (z rolloutZones) waitsOn(job, zone string) string {
 		reads = append(reads, fmt.Sprintf("%s on a machine configuration other than the release's, a Kubernetes release other than %s or a Talos release other than %s",
 			strings.Join(stale, ", "), z.kubernetes, z.talos))
 	}
-	if len(heldBack) > 0 {
+	switch {
+	case len(heldBack) > 0 && isolates:
 		reads = append(reads, fmt.Sprintf("that %s joined held back from CI jobs until its zone's Job upgrades its Talos and starts an isolated job pod on it",
+			strings.Join(heldBack, ", ")))
+	case len(heldBack) > 0:
+		reads = append(reads, fmt.Sprintf("that %s carries the hold from CI jobs while the cluster's runners isolate no job, so its zone's Job lifts it",
 			strings.Join(heldBack, ", ")))
 	}
 	return fmt.Sprintf("the newest node report reads %s, which %s gives each node of zone %s before the next zone", strings.Join(reads, ", and "), job, zone)

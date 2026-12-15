@@ -157,7 +157,7 @@ func readRollout(ctx context.Context, p controlplane.Plane, st controlplane.Stat
 	}
 	path, name := noderollout.Path(release, zone), noderollout.JobName(release, zone)
 	_, holds := held[path]
-	r.problem = zones.waitsOn(name, zone)
+	r.problem = zones.waitsOn(name, zone, p.WorkerBuild().Profile.IsolatesJobs)
 	jobs, readable, err := read.AppliedJobs(controlplane.RemovalApplication)
 	if err != nil {
 		return nodeRollout{}, err

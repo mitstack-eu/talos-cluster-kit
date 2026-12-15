@@ -2068,3 +2068,16 @@ func TestReport_StopsPostingOnceWhatTheReadsLeftOfTheRunsBudgetIsSpentAndFailsNa
 	assert.Zero(t, posted.posts, "the posts the platform took")
 	assert.Less(t, took, budget, "the run's time, which ends within the budget its reads and its post are given")
 }
+
+func TestReport_RefusesAnyArgumentAndPostsNothing(t *testing.T) {
+	server, posted := fakePlatform(t, 0)
+	script, _ := renderedScript(t, server.URL, "mitstack-node-report")
+
+	out, err := testutil.RunBash(t, script, []string{"PATH=" + os.Getenv("PATH"), "REPORT_URL=" + server.URL}, "watch")
+
+	require.Error(t, err, "a run given an argument passed:\n%s", out)
+	assert.Contains(t, out, "report: report.sh takes no argument, not watch")
+	posted.mu.Lock()
+	defer posted.mu.Unlock()
+	assert.Zero(t, posted.posts, "the posts the platform took")
+}

@@ -189,6 +189,26 @@ func TestAutoscaler_ATokenSealedBeforeItsSecretCarriedTheMarkIsSealedAnewOnceWit
 	assert.Equal(t, head, e.GitHub.Head(e.Repo()), "a token that marks its Secret is not sealed again")
 }
 
+func TestAutoscaler_ATokenWhoseSecretCarriesNoMarkLeavesTheTokenWaitNothingToWaitForWhileNoReportCarriesTheCertificate(t *testing.T) {
+	t.Parallel()
+	e := settledAutoscaled(t)
+	unmarked := withoutSecretMark(t, e.GitHub.RepoFiles(e.Repo())[tokenFile])
+	e.GitHub.Plant(e.Repo(), tokenFile, unmarked)
+	e.NoSealingCert = true
+	for range robotclustertest.ReportsKept {
+		e.Now = e.Now.Add(time.Minute)
+		e.SendReport(e.Report())
+	}
+
+	e.EnsureOrWait("a subscribe while no kept report carries the certificate")
+
+	files := e.GitHub.RepoFiles(e.Repo())
+	assert.False(t, components.MarksItsSecret(components.HeldAutoscalerToken([]byte(files[tokenFile]))), "no certificate to seal the token anew to")
+	wait := testutil.Named(t, testutil.Documents(t, []byte(files[autoscalerFile])), "Job", components.AutoscalerTokenWait)
+	assert.Empty(t, testutil.Field(t, wait, "spec", "template", "metadata", "annotations", components.SealedForAnnotation),
+		"a mark the Secret never carries would fail every sync of the autoscaler")
+}
+
 func withoutSecretMark(t *testing.T, file string) string {
 	t.Helper()
 	var out []string

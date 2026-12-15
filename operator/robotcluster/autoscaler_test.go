@@ -128,6 +128,19 @@ func TestAutoscaler_TheSameTokenCommitsNothingAndARotatedTokenReachesTheSecretOn
 	assert.Equal(t, "hetzner-token-rotated-for-tests", token)
 }
 
+func TestAutoscaler_ARotatedTokenReadsAsTheHetznerKeyChangedNamingItsFileAloneAndAnUpdateAsTheRepair(t *testing.T) {
+	t.Parallel()
+	e := settledAutoscaled(t)
+	e.HetznerToken = "hetzner-token-rotated-for-tests"
+
+	obs := e.Observe()
+
+	assert.Contains(t, obs.StatusDetail, "the Hetzner key changed", "why the cluster is not present")
+	assert.Contains(t, obs.StatusDetail, tokenFile, "the file the next subscribe writes")
+	assert.Contains(t, obs.StatusDetail, "an Update rolls it out", "the repair")
+	assert.Equal(t, 1, strings.Count(obs.StatusDetail, ".yaml"), "the files named beside the token's: %s", obs.StatusDetail)
+}
+
 func TestAutoscaler_AReportNamingAnotherSubscriptionCannotChangeTheCertificateTheTokenIsSealedTo(t *testing.T) {
 	t.Parallel()
 	e := settledAutoscaled(t)

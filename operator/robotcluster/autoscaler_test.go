@@ -16,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
@@ -162,6 +163,46 @@ func TestAutoscaler_ARotatedTokenRollsTheAutoscalersPodInTheSameSubscribeAndTheS
 	require.NotEmpty(t, mark, "the sealed token carries its mark")
 	annotations, _ := testutil.Field(t, rolled, "metadata", "annotations").(map[string]any)
 	assert.Contains(t, slices.Collect(maps.Values(annotations)), any(mark), "the pod template names the token the Secret holds")
+	wait := testutil.Named(t, testutil.Documents(t, []byte(files[autoscalerFile])), "Job", components.AutoscalerTokenWait)
+	assert.Equal(t, mark, testutil.Field(t, wait, "spec", "template", "metadata", "annotations", components.SealedForAnnotation),
+		"Argo CD rolls the pod only once the Secret carries the same mark")
+	assert.True(t, components.MarksItsSecret(components.HeldAutoscalerToken([]byte(files[tokenFile]))), "the Secret the token opens to carries the mark")
+}
+
+func TestAutoscaler_ATokenSealedBeforeItsSecretCarriedTheMarkIsSealedAnewOnceWithoutSayingTheKeyChanged(t *testing.T) {
+	t.Parallel()
+	e := settledAutoscaled(t)
+	e.GitHub.Plant(e.Repo(), tokenFile, withoutSecretMark(t, e.GitHub.RepoFiles(e.Repo())[tokenFile]))
+
+	said := e.Observe().StatusDetail
+	e.EnsureOrWait("a subscribe with the same token")
+
+	files := e.GitHub.RepoFiles(e.Repo())
+	assert.True(t, components.MarksItsSecret(components.HeldAutoscalerToken([]byte(files[tokenFile]))),
+		"the token wait would otherwise hold the autoscaler back until its sync fails")
+	token, _ := sealedToken(e)
+	assert.Equal(t, e.HetznerToken, token)
+	assert.Contains(t, said, tokenFile, "the reading names the file the next subscribe writes")
+	assert.NotContains(t, said, "the Hetzner key changed", "the key is the same one")
+	head := e.GitHub.Head(e.Repo())
+	e.EnsureOrWait("a second subscribe with the same token")
+	assert.Equal(t, head, e.GitHub.Head(e.Repo()), "a token that marks its Secret is not sealed again")
+}
+
+// withoutSecretMark is the token file with no template on its SealedSecret, as a release sealed it before the Secret
+// carried the mark.
+func withoutSecretMark(t *testing.T, file string) string {
+	t.Helper()
+	var out []string
+	for _, doc := range testutil.Documents(t, []byte(file)) {
+		if doc["kind"] == "SealedSecret" {
+			delete(testutil.Field(t, doc, "spec").(map[string]any), "template")
+		}
+		encoded, err := yaml.Marshal(doc)
+		require.NoError(t, err)
+		out = append(out, string(encoded))
+	}
+	return strings.Join(out, "---\n")
 }
 
 var autoscalerFile = rollout.ComponentFile(components.AutoscalerName)

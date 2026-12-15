@@ -4,7 +4,9 @@ package components_test
 // namespace, and lets the node report's policy writer change the guard's own objects alone.
 
 import (
+	"io/fs"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -276,12 +278,25 @@ func TestEgressGuardImage_IsTheBlockKitReleaseEveryModuleOfTheKitThatTakesBlockK
 	_, tagged, _ := strings.Cut(components.EgressGuardImage, ":")
 	tag, _, _ := strings.Cut(tagged, "@")
 
-	for _, module := range []string{"../cmd/egress-report/go.mod", "../operator/robotcluster/go.mod"} {
-		raw, err := os.ReadFile(module)
-		require.NoError(t, err)
-		found := blockKitRequirement.FindSubmatch(raw)
-		require.NotNil(t, found, "%s requires block-kit", module)
-		assert.Equal(t, tag, string(found[1]), "%s", module)
+	required := map[string]string{}
+	require.NoError(t, filepath.WalkDir("..", func(path string, entry fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case entry.IsDir() && path != ".." && (strings.HasPrefix(entry.Name(), ".") || entry.Name() == "testdata"):
+			return filepath.SkipDir
+		case entry.Name() != "go.mod":
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if found := blockKitRequirement.FindSubmatch(raw); found != nil {
+			required[path] = string(found[1])
+		}
+		return err
+	}))
+	require.NotEmpty(t, required, "a module of the kit requires block-kit")
+	for module, version := range required {
+		assert.Equal(t, tag, version, "%s", module)
 	}
 }
 

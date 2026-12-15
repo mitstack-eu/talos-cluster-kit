@@ -150,11 +150,11 @@ rules:
   - apiGroups: [""]
     resources: [configmaps]
     resourceNames: [mitstack-egress-guard]
-    verbs: [patch]
+    verbs: [create, patch]
   - apiGroups: [""]
     resources: [secrets]
     resourceNames: [mitstack-egress-guard-token]
-    verbs: [patch]
+    verbs: [create, patch]
   - apiGroups: [apps]
     resources: [deployments]
     resourceNames: [mitstack-egress-guard]
@@ -162,7 +162,7 @@ rules:
   - apiGroups: [cilium.io]
     resources: [ciliumnetworkpolicies]
     resourceNames: [mitstack-egress-guard]
-    verbs: [patch]
+    verbs: [create, patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

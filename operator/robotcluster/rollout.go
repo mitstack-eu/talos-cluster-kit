@@ -62,14 +62,17 @@ func (c carriage) landing() map[string]bool {
 }
 
 // left names each path of landing the next subscribe writes to repo or removes from it, leading with why the
-// autoscaler's token is sealed anew when its file is among them.
+// autoscaler's token is sealed anew when its file is among them, and the autoscaler's file the pod restarts on it
+// through.
 func (c carriage) left(landing map[string]bool, repo string) string {
 	token := rollout.ComponentFile(components.AutoscalerTokenComponent)
+	autoscaler := rollout.ComponentFile(components.AutoscalerName)
 	resealed := c.resealed != "" && landing[token]
+	restarts := resealed && landing[autoscaler]
 	var writes, removes []string
 	for _, path := range slices.Sorted(maps.Keys(landing)) {
 		switch {
-		case resealed && path == token:
+		case resealed && path == token, restarts && path == autoscaler:
 		case landing[path]:
 			writes = append(writes, path)
 		default:
@@ -86,7 +89,11 @@ func (c carriage) left(landing map[string]bool, repo string) string {
 	if !resealed {
 		return "the next subscribe " + strings.Join(changed, " and ") + " in " + repo + ", whose main does not hold the release as stated"
 	}
-	left := c.resealed + ", so the next subscribe seals the key into " + token + " in " + repo + "; an Update rolls it out"
+	left := c.resealed + ", so the next subscribe seals the key into " + token
+	if restarts {
+		left += " and restarts the autoscaler on it through " + autoscaler
+	}
+	left += " in " + repo + "; an Update rolls it out"
 	if len(changed) > 0 {
 		left += "; it also " + strings.Join(changed, " and ")
 	}

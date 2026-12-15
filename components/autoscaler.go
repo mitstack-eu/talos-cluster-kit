@@ -699,3 +699,63 @@ func SealedFor(manifest []byte) string {
 	}
 	return s.Metadata.Annotations[SealedForAnnotation]
 }
+
+// AutoscalerStartedFor is the autoscaler's manifest with mark, the SealedFor of the token its Secret holds, on its
+// Deployment's pod template, so a new token rolls the pod, whose containers read the token only as they start.
+func AutoscalerStartedFor(manifest []byte, mark string) ([]byte, error) {
+	dec := yaml.NewDecoder(bytes.NewReader(manifest))
+	var out bytes.Buffer
+	enc := yaml.NewEncoder(&out)
+	marked := false
+	for {
+		var doc yaml.Node
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("decoding the autoscaler's manifest: %w", err)
+		}
+		if len(doc.Content) > 0 && isAutoscalerDeployment(doc.Content[0]) {
+			if err := annotateTemplate(doc.Content[0], SealedForAnnotation, mark); err != nil {
+				return nil, err
+			}
+			marked = true
+		}
+		if err := enc.Encode(&doc); err != nil {
+			return nil, fmt.Errorf("encoding the autoscaler's manifest: %w", err)
+		}
+	}
+	if err := enc.Close(); err != nil {
+		return nil, fmt.Errorf("encoding the autoscaler's manifest: %w", err)
+	}
+	if !marked {
+		return nil, errors.New("the autoscaler's manifest holds no Deployment " + AutoscalerName)
+	}
+	return out.Bytes(), nil
+}
+
+func isAutoscalerDeployment(doc *yaml.Node) bool {
+	kind, name := mappingValue(doc, "kind"), mappingValue(mappingValue(doc, "metadata"), "name")
+	return kind != nil && kind.Value == "Deployment" && name != nil && name.Value == AutoscalerName
+}
+
+// annotateTemplate sets key to value among the annotations of the pod template of deployment.
+func annotateTemplate(deployment *yaml.Node, key, value string) error {
+	meta := mappingValue(mappingValue(mappingValue(deployment, "spec"), "template"), "metadata")
+	if meta == nil {
+		return errors.New("the autoscaler's Deployment holds no pod template metadata")
+	}
+	annotations := mappingValue(meta, "annotations")
+	if annotations == nil {
+		annotations = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		meta.Content = append(meta.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "annotations"}, annotations)
+	}
+	if v := mappingValue(annotations, key); v != nil {
+		v.Value = value
+		return nil
+	}
+	annotations.Content = append(annotations.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value})
+	return nil
+}

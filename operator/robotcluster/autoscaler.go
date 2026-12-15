@@ -152,7 +152,25 @@ func withAutoscalerToken(ctx context.Context, p controlplane.Plane, release roll
 	}
 	release.Components = append(slices.Clone(release.Components),
 		components.Manifest{Name: components.AutoscalerTokenComponent, Path: path, Bytes: sealed})
+	if err := startAutoscalerFor(release.Components, components.SealedFor(sealed)); err != nil {
+		return rollout.Release{}, "", "", err
+	}
 	return release, resealed, "", nil
+}
+
+// startAutoscalerFor marks the autoscaler among manifests with mark, the token its Secret holds, and leaves manifests
+// as they are when they hold no autoscaler or the token carries no mark.
+func startAutoscalerFor(manifests []components.Manifest, mark string) error {
+	i := slices.IndexFunc(manifests, func(m components.Manifest) bool { return m.Name == components.AutoscalerName })
+	if i < 0 || mark == "" {
+		return nil
+	}
+	started, err := components.AutoscalerStartedFor(manifests[i].Bytes, mark)
+	if err != nil {
+		return fmt.Errorf("marking the autoscaler's pod with the token it reads: %w", err)
+	}
+	manifests[i].Bytes = started
+	return nil
 }
 
 // resealReason says why a token sealed anew replaces held, and nothing when held carries no mark of the token it holds.

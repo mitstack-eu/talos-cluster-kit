@@ -819,6 +819,56 @@ func TestUpdate_NamesTheSettingARolloutJobRefusesAsANodeTakesItOnlyAtRebootAndCh
 	assert.False(t, obs.Redrive, "no subscribe is asked for, since a retry renders the same refusal")
 }
 
+// heldWorker is a standing cluster whose runners isolate each job and whose dedicated worker joined held back from CI
+// jobs, with every node on the release, the pinned Kubernetes and the pinned Talos.
+func heldWorker(t *testing.T) (*robotclustertest.Env, string) {
+	t.Helper()
+	e := standingCluster(t, withRunners(isolatingPool))
+	worker := e.Plane().Name("worker")
+	e.HeldBack = map[string]bool{worker: true}
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+	return e, worker
+}
+
+func TestUpdate_GivesADedicatedWorkerHeldBackFromCIJobsItsZonesRolloutAndReadsTheClusterPresentOnceTheRolloutLiftsTheHold(t *testing.T) {
+	t.Parallel()
+	e, worker := heldWorker(t)
+
+	held := e.Observe()
+	e.EnsureOrWait("the subscribe that commits the held worker's rollout")
+
+	assert.Equal(t, contract.Unknown, held.State, "the observe while the worker is held back")
+	assert.Contains(t, held.StatusDetail, worker+" joined held back from CI jobs", "the observe names the held worker")
+	assert.True(t, held.Redrive, "a subscribe is asked for, which commits the rollout")
+	assert.Equal(t, []string{noderollout.Path(e.Release(), first)}, rollouts(e), "the rollout of the worker's zone alone")
+
+	obs, err := e.Settle()
+
+	require.NoError(t, err, "the subscribes after the rollout: %s", obs.StatusDetail)
+	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
+	assert.False(t, e.HeldBack[worker], "the worker's hold once its zone's rollout ran")
+}
+
+func TestUpdate_KeepsADedicatedWorkerHeldBackFromCIJobsAndNamesItAndWhyWhileItsIsolatedJobPodDoesNotStart(t *testing.T) {
+	t.Parallel()
+	e, worker := heldWorker(t)
+	failure := "apply-machine-config: the isolated job pod on " + worker + ` reads Pending, its last event "no runtime for crun is configured", so ` +
+		worker + " stays held back from CI jobs"
+	e.RolloutRefuses = failure
+	e.EnsureOrWait("the subscribe that commits the held worker's rollout")
+	e.Now = e.Now.Add(time.Minute)
+	e.Progress()
+
+	obs := e.Observe()
+
+	assert.Equal(t, contract.Unknown, obs.State, "the observe once the check failed")
+	assert.Contains(t, obs.StatusDetail, worker+" joined held back from CI jobs", "the observe names the held worker")
+	assert.Contains(t, obs.StatusDetail, failure, "the observe names why the check failed, as the Job's failed pod left it")
+	assert.True(t, e.HeldBack[worker], "the worker keeps its hold after the failed check")
+	assert.True(t, holds(e, noderollout.Path(e.Release(), first)), "the failed rollout stays on main")
+}
+
 func TestUpdate_ReadsNoNodeOnTheReleaseFromAReportThatOmitsANodeTheClusterRunsAndKeepsTheRollout(t *testing.T) {
 	t.Parallel()
 	e := standingCluster(t)

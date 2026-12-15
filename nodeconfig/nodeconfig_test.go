@@ -1398,6 +1398,42 @@ func TestRender_GivesTheStartupTaintToEachNodeThatCouldTakeAPodBeforeEveryNodeCa
 	}
 }
 
+// jobIsolationHold is the taint a node joins with until its zone's rollout proves an isolated job pod starts on it.
+var jobIsolationHold = map[string]any{"key": nodeconfig.JobIsolationHold, "effect": "NoSchedule"}
+
+func TestRender_HoldsOnlyADedicatedWorkerOfAClusterThatIsolatesJobsBackFromCIJobsAndARerenderKeepsTheHold(t *testing.T) {
+	zoned := nodeconfig.Node{Hostname: "wk-hel1", Labels: map[string]string{"topology.kubernetes.io/zone": "hel1", "topology.kubernetes.io/region": "eu-central"}}
+	for _, tc := range []struct {
+		name     string
+		isolates bool
+		cluster  func(*testing.T) nodeconfig.Cluster
+		render   func(nodeconfig.Cluster) ([]byte, error)
+		want     any
+	}{
+		{"a dedicated worker carrying its own zone in a cluster that isolates jobs joins held back beside the startup taint",
+			true, robotCluster, worker(zoned), []any{startupTaint[0], jobIsolationHold}},
+		{"a dedicated worker with no zone of its own in a cluster that isolates jobs joins held back",
+			true, robotCluster, worker(nodeconfig.Node{Hostname: "wk-fsn1"}), []any{jobIsolationHold}},
+		{"a dedicated worker in a cluster that does not isolate jobs joins with the startup taint alone", false, robotCluster, worker(zoned), startupTaint},
+		{"a Cloud worker in a cluster that isolates jobs joins unheld, as its image carries crun from its build", true, cloudCluster, worker(nodeconfig.Node{}), nil},
+		{"a dedicated control-plane node in a cluster that isolates jobs, where no job runs, joins unheld",
+			true, robotCluster, controlPlane(nodeconfig.Node{Hostname: "cp-fsn1"}), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := tc.cluster(t)
+			cluster.RunsCIJobs, cluster.IsolatesJobs = true, tc.isolates
+
+			rendered, err := tc.render(cluster)
+			require.NoError(t, err)
+			rerendered, err := nodeconfig.Rerender(rendered, release)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, kubeletSettings(t, rendered)["registerWithTaints"], "the taints the kubelet registers the node with")
+			assert.Equal(t, tc.want, kubeletSettings(t, rerendered)["registerWithTaints"], "the taints a rerender of the running configuration registers")
+		})
+	}
+}
+
 var isolationDocuments = []map[string]any{
 	{"apiVersion": "v1alpha1", "kind": "SysctlConfig", "params": map[string]any{"user.max_user_namespaces": "11255"}},
 	{"apiVersion": "v1alpha1", "kind": "CRICustomizationConfig", "name": "mitstack-job-isolation",

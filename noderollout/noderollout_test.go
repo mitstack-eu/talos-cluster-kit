@@ -2,6 +2,7 @@ package noderollout_test
 
 import (
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/mitstack-eu/talos-cluster-kit/etcd"
 	"github.com/mitstack-eu/talos-cluster-kit/internal/redundanttest"
+	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/noderollout"
 	"github.com/mitstack-eu/talos-cluster-kit/redundant"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
@@ -28,8 +30,10 @@ import (
 
 const release = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-// fakeKubectl answers from FAKE_NODES, FAKE_BUDGETS and FAKE_STATE, and changes a node only under the admin kubeconfig
-// talosctl writes, since the Job's own identity may only read.
+// fakeKubectl answers from FAKE_NODES, FAKE_BUDGETS and FAKE_STATE, and changes a node or touches a pod only under the
+// admin kubeconfig talosctl writes, since the Job's own identity may only read nodes. The isolated job pod completes
+// with FAKE_PROBE_PHASE, Succeeded unless set, its container waiting as FAKE_PROBE_WAITING and its last event reading
+// FAKE_PROBE_EVENT, and its creation fails with FAKE_PROBE_REFUSED.
 const fakeKubectl = `
 admin=
 if [ "${1:-}" = --kubeconfig ]; then
@@ -37,9 +41,11 @@ if [ "${1:-}" = --kubeconfig ]; then
   admin=1
   shift 2
 fi
-case "${1:-}" in
-  drain|cordon|uncordon|annotate) [ -n "$admin" ] || {
+case "${1:-} ${2:-}" in
+  drain*|cordon*|uncordon*|annotate*|taint*) [ -n "$admin" ] || {
     echo "Error from server (Forbidden): nodes is forbidden: User \"system:serviceaccount:mitstack-node:rollout\" cannot patch resource \"nodes\"" >&2; exit 1; } ;;
+  create*|delete*|"get pod/"*|"get events") [ -n "$admin" ] || {
+    echo "Error from server (Forbidden): pods is forbidden: User \"system:serviceaccount:mitstack-node:rollout\" cannot use resource \"pods\"" >&2; exit 1; } ;;
 esac
 [ "$*" != "${FAKE_FAIL:-}" ] || { echo "error: the server is currently unable to handle the request" >&2; exit 1; }
 [[ -z "${FAKE_BUDGET_GONE:-}" || "$1 ${5:-} ${6:-}" != "wait ${FAKE_BUDGET_GONE%%/*} pdb/${FAKE_BUDGET_GONE#*/}" ]] ||
@@ -58,16 +64,25 @@ budgets_json() {
 }
 os_image() { echo "Talos ($(cat "$FAKE_STATE/$1.talos" 2>/dev/null || echo "$TALOS_VERSION"))"; }
 kubelet() { cat "$FAKE_STATE/$1.kubelet" 2>/dev/null || echo "$KUBERNETES_VERSION"; }
+boot() { cat "$FAKE_STATE/$1.boot" 2>/dev/null || echo boot-1; }
 node_json() {
-  local labels="{\"topology.kubernetes.io/zone\":\"${4:-fsn1}\"}" annotations= spec='{}' line
+  local labels="{\"topology.kubernetes.io/zone\":\"${4:-fsn1}\"}" annotations= taints= unschedulable=false line
   [ "$3" = control ] && labels="{\"topology.kubernetes.io/zone\":\"${4:-fsn1}\",\"node-role.kubernetes.io/control-plane\":\"\"}"
   [ -f "$FAKE_STATE/$1" ] && annotations="\"mitstack.dev/machine-config\":\"$(cat "$FAKE_STATE/$1")\""
   while IFS= read -r line; do
     annotations="${annotations:+$annotations,}\"${line%%=*}\":\"${line#*=}\""
   done < <(cat "$FAKE_STATE/$1.annotations" 2>/dev/null)
-  [ ! -f "$FAKE_STATE/$1.cordoned" ] || spec='{"unschedulable":true}'
-  printf '{"metadata":{"name":"%s","labels":%s,"annotations":{%s}},"spec":%s,"status":{"addresses":[{"type":"InternalIP","address":"%s"}],"conditions":[{"type":"Ready","status":"True"}],"nodeInfo":{"osImage":"%s","kubeletVersion":"%s"}}}' \
-    "$1" "$labels" "$annotations" "$spec" "$2" "$(os_image "$1")" "$(kubelet "$1")"
+  while IFS= read -r line; do
+    [ -z "$line" ] || taints="${taints:+$taints,}{\"key\":\"$line\",\"effect\":\"NoSchedule\"}"
+  done < <(cat "$FAKE_STATE/$1.taints" 2>/dev/null)
+  [ ! -f "$FAKE_STATE/$1.cordoned" ] || unschedulable=true
+  printf '{"metadata":{"name":"%s","labels":%s,"annotations":{%s}},"spec":{"unschedulable":%s,"taints":[%s]},"status":{"addresses":[{"type":"InternalIP","address":"%s"}],"conditions":[{"type":"Ready","status":"True"}],"nodeInfo":{"osImage":"%s","kubeletVersion":"%s","bootID":"%s"}}}' \
+    "$1" "$labels" "$annotations" "$unschedulable" "$taints" "$2" "$(os_image "$1")" "$(kubelet "$1")" "$(boot "$1")"
+}
+probe_pod_json() {
+  local phase=${FAKE_PROBE_PHASE:-Succeeded} state='{"terminated":{"reason":"Completed","exitCode":0}}'
+  [ "$phase" = Succeeded ] || state="{\"waiting\":{\"reason\":\"${FAKE_PROBE_WAITING:-ContainerCreating}\"}}"
+  printf '{"status":{"phase":"%s","containerStatuses":[{"name":"isolation-check","state":%s}]}}\n' "$phase" "$state"
 }
 timed_out() { echo "error: timed out waiting for the condition on nodes/$1" >&2; exit 1; }
 spared() {
@@ -100,6 +115,17 @@ case "${1:-}" in
   cordon) : >"$FAKE_STATE/$2.cordoned"; exit 0 ;;
   uncordon) rm -f "$FAKE_STATE/$2.cordoned"; exit 0 ;;
   annotate) annotate "$@"; exit 0 ;;
+  taint)
+    key=${4%-}
+    { grep -vx "${key%%:*}" "$FAKE_STATE/$3.taints" 2>/dev/null || true; } >"$FAKE_STATE/$3.taints.next"
+    mv "$FAKE_STATE/$3.taints.next" "$FAKE_STATE/$3.taints"
+    exit 0 ;;
+  create)
+    [ -z "${FAKE_PROBE_REFUSED:-}" ] || { echo "Error from server (Forbidden): $FAKE_PROBE_REFUSED" >&2; exit 1; }
+    cp "$3" "$FAKE_STATE/probe.created"
+    cp "$3" "$FAKE_STATE/probe.running"
+    exit 0 ;;
+  delete) rm -f "$FAKE_STATE/probe.running"; exit 0 ;;
 esac
 case "$*" in
   "get nodes -o json")
@@ -108,6 +134,11 @@ case "$*" in
     for n in $FAKE_NODES; do IFS=: read -r name address role zone _ <<<"$n"; printf '%s' "$sep"; node_json "$name" "$address" "$role" "$zone"; sep=,; done
     printf ']}\n' ;;
   "get node/"*" -o jsonpath={.status.nodeInfo.osImage}") os_image "${2#node/}" ;;
+  "get node/"*" -o jsonpath={.status.nodeInfo.bootID}") boot "${2#node/}" ;;
+  "get node/"*" --watch -o jsonpath={.status.nodeInfo.bootID}"*) boot "${2#node/}" ;;
+  "get pod/"*" --watch -o jsonpath={.status.phase}"*) [ ! -f "$FAKE_STATE/probe.running" ] || echo "${FAKE_PROBE_PHASE:-Succeeded}" ;;
+  "get pod/"*" -o json") probe_pod_json ;;
+  "get events "*) printf '{"items":[{"lastTimestamp":"2026-12-15T09:00:00Z","message":"%s"}]}\n' "${FAKE_PROBE_EVENT:-}" ;;
   "get poddisruptionbudgets -A -o json") budgets_json ;;
   "wait --for=condition=DisruptionAllowed "*)
     [[ " ${FAKE_BUDGET_HELD:-} " != *" $5/${6#pdb/} "* || ! -f "$FAKE_STATE/.changed" ]] ||
@@ -156,6 +187,7 @@ case "$3 $4" in
     : >"$FAKE_STATE/.changed"
     [[ " ${FAKE_UPGRADE_IGNORED:-} " != *" $2 "* ]] || exit 0
     node_named "$2"
+    echo "$(cat "$FAKE_STATE/$name.boot" 2>/dev/null || echo boot-1)+1" >"$FAKE_STATE/$name.boot"
     if [[ " $* " != *" --drain=false "* ]]; then
       : >"$FAKE_STATE/$name.cordoned"
       echo drained >>"$FAKE_STATE/$name.drains"
@@ -326,7 +358,8 @@ func (c cluster) runZone(t *testing.T, zone string, extra ...string) (string, er
 	_, container := renderZone(t, zone, c.isolatesJobs)
 	jobEnv := testutil.ContainerEnv(t, container)
 	var given []string
-	for _, name := range []string{"RELEASE", "ZONE", "TALOS_VERSION", "KUBERNETES_VERSION", "INSTALLERS", "NODE_WAIT_SECONDS", "UPGRADE_WAIT_SECONDS", "FORWARD_LOGS", "ISOLATE_JOBS"} {
+	for _, name := range []string{"RELEASE", "ZONE", "TALOS_VERSION", "KUBERNETES_VERSION", "INSTALLERS", "NODE_WAIT_SECONDS", "UPGRADE_WAIT_SECONDS", "FORWARD_LOGS",
+		"ISOLATE_JOBS", "HOLD_TAINT", "PROBE_IMAGE", "PROBE_NAMESPACE"} {
 		require.Contains(t, jobEnv, name, "the Job's environment")
 		given = append(given, name+"="+jobEnv[name])
 	}
@@ -355,22 +388,24 @@ func (c cluster) marked(t *testing.T, names ...string) {
 	}
 }
 
-// calls are the tools' calls, an applied file's path read as <rendered> and the admin kubeconfig's as <admin>, since
-// the script picks its own directory.
+// calls are the tools' calls, an applied file's path read as <rendered>, a created pod's as <probe> and the admin
+// kubeconfig's as <admin>, since the script picks its own directory.
 func (c cluster) calls(t *testing.T) []string {
 	t.Helper()
 	calls := regexp.MustCompile(`--file \S+`).ReplaceAllString(strings.Join(c.tools.Calls(t), "\n"), "--file <rendered>")
+	calls = regexp.MustCompile(`create -f \S+`).ReplaceAllString(calls, "create -f <probe>")
 	calls = regexp.MustCompile(`kubeconfig (--force )?/\S+`).ReplaceAllString(calls, "kubeconfig ${1}<admin>")
 	return strings.Split(calls, "\n")
 }
 
 // nodeState is what a node runs and holds once the Job's pods end: its Talos, whether it reads unschedulable, its
-// annotations beside the release, and how many drains it took.
+// annotations beside the release, how many drains it took, and the keys of its taints.
 type nodeState struct {
 	Talos       string
 	Cordoned    bool
 	Annotations string
 	Drains      int
+	Taints      string
 }
 
 func (c cluster) node(t *testing.T, name string) nodeState {
@@ -388,7 +423,27 @@ func (c cluster) node(t *testing.T, name string) nodeState {
 		talos = tools.Pin("TALOS_VERSION")
 	}
 	_, err := os.Stat(filepath.Join(c.state, name+".cordoned"))
-	return nodeState{Talos: talos, Cordoned: err == nil, Annotations: read(".annotations"), Drains: strings.Count(read(".drains"), "drained")}
+	return nodeState{Talos: talos, Cordoned: err == nil, Annotations: read(".annotations"), Drains: strings.Count(read(".drains"), "drained"),
+		Taints: read(".taints")}
+}
+
+// heldBack has each named node carry the hold that keeps CI jobs off it until its zone's rollout proves job isolation.
+func (c cluster) heldBack(t *testing.T, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		require.NoError(t, os.WriteFile(filepath.Join(c.state, name+".taints"), []byte(nodeconfig.JobIsolationHold+"\n"), 0o600))
+	}
+}
+
+// isolatedPod is the pod the Job created to prove job isolation on a held node, and whether it is still there.
+func (c cluster) isolatedPod(t *testing.T) (map[string]any, bool) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(c.state, "probe.created"))
+	require.NoError(t, err, "the Job created no pod")
+	var pod map[string]any
+	require.NoError(t, json.Unmarshal(data, &pod), "the pod the Job created: %s", data)
+	_, err = os.Stat(filepath.Join(c.state, "probe.running"))
+	return pod, err == nil
 }
 
 // pod is one pod of the Job: the node it ran on, its log, and whether its node's drain or reboot killed it.
@@ -1343,4 +1398,117 @@ func TestJob_StopsTheZoneAtADisruptionBudgetThatAllowsNoDisruptionAgainOrBudgets
 		assert.Contains(t, out, "so poc-cp1 keeps its configuration and its Talos")
 		assert.Empty(t, applies(c.calls(t)), "no node changes")
 	})
+}
+
+func TestJob_GivesTheScriptTheHoldAndTheImageAndNamespaceOfTheIsolatedJobPod(t *testing.T) {
+	_, container := renderJob(t)
+
+	env := testutil.ContainerEnv(t, container)
+
+	assert.Equal(t, nodeconfig.JobIsolationHold, env["HOLD_TAINT"], "the taint a node joins held back with")
+	assert.Equal(t, testutil.ToolsImage, env["PROBE_IMAGE"], "the isolated job pod runs the Job's own image, which every node can pull")
+	assert.Equal(t, nodeconfig.TalosAPINamespace, env["PROBE_NAMESPACE"], "the isolated job pod runs in the Job's own namespace")
+}
+
+// heldWorkerZone is a zone of a cluster that isolates jobs whose control-plane node and metal worker, which carries the
+// crun extension, run the release and the pinned Talos, the worker held back from CI jobs.
+func heldWorkerZone(t *testing.T) cluster {
+	t.Helper()
+	c := newCluster(t, "poc-cp1:10.0.0.4:control:fsn1 poc-worker1:10.0.1.4:worker:fsn1:metal:crun", "poc-cp1", "poc-worker1")
+	c.isolatesJobs = true
+	c.heldBack(t, "poc-worker1")
+	return c
+}
+
+func TestJob_UpgradesAWorkerHeldBackFromCIJobsAtThePinnedTalosThroughItsCrunInstallerStartsAnIsolatedJobPodThereAndLiftsTheHold(t *testing.T) {
+	crun, err := tools.CrunInstallers()
+	require.NoError(t, err)
+	talos := tools.Pin("TALOS_VERSION")
+	c := heldWorkerZone(t)
+
+	out, err := c.run(t)
+
+	require.NoError(t, err, out)
+	assert.Equal(t, []string{"talosctl -n 10.0.1.4 upgrade --image " + strings.Replace(crun["metal"], ":"+talos+"@", "@", 1) + " --drain=false --wait=false"},
+		upgrades(c.calls(t)), "the held worker alone upgrades, at the Talos it runs already, through its platform's crun installer")
+	assert.Equal(t, nodeState{Talos: talos, Drains: 1}, c.node(t, "poc-worker1"), "the worker ends schedulable, unmarked and without the hold")
+	assert.Equal(t, nodeState{Talos: talos}, c.node(t, "poc-cp1"), "the control-plane node, which carries no hold, is left alone")
+	calls := c.calls(t)
+	watch := slices.Index(calls, `kubectl get node/poc-worker1 --watch -o jsonpath={.status.nodeInfo.bootID}{"\n"}`)
+	create := slices.Index(calls, "kubectl --kubeconfig <admin> create -f <probe>")
+	lift := slices.Index(calls, "kubectl --kubeconfig <admin> taint node poc-worker1 "+nodeconfig.JobIsolationHold+"-")
+	require.Positive(t, watch, "the Job watches the worker's boot after its upgrade: %q", calls)
+	assert.Greater(t, create, watch, "the isolated job pod starts once the worker booted again: %q", calls)
+	assert.Greater(t, lift, create, "the hold lifts once the isolated job pod completed: %q", calls)
+	pod, running := c.isolatedPod(t)
+	assert.False(t, running, "the isolated job pod is deleted once it completed")
+	for path, want := range map[string]any{
+		"metadata.name":           "isolation-check-poc-worker1",
+		"metadata.namespace":      nodeconfig.TalosAPINamespace,
+		"spec.nodeName":           "poc-worker1",
+		"spec.runtimeClassName":   "crun",
+		"spec.hostUsers":          false,
+		"spec.restartPolicy":      "Never",
+		"spec.tolerations":        []any{map[string]any{"operator": "Exists"}},
+		"spec.securityContext":    map[string]any{"runAsNonRoot": true, "runAsUser": float64(65532), "seccompProfile": map[string]any{"type": "RuntimeDefault"}},
+		"spec.containers.0.image": testutil.ToolsImage,
+		"spec.containers.0.securityContext": map[string]any{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true,
+			"capabilities": map[string]any{"drop": []any{"ALL"}}},
+	} {
+		assert.Equal(t, want, testutil.Field(t, pod, strings.Split(path, ".")...), "the isolated job pod's %s", path)
+	}
+	assert.Contains(t, out, "poc-worker1 takes CI jobs")
+}
+
+func TestJob_KeepsAWorkerHeldBackFromCIJobsAndStopsNamingWhyWhenItsIsolatedJobPodDoesNotComplete(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		env     []string
+		reason  string
+		created bool
+	}{
+		{"the API server refuses the pod, as a cluster with no crun runtime class does", []string{`FAKE_PROBE_REFUSED=pod rejected: RuntimeClass "crun" not found`},
+			`RuntimeClass "crun" not found`, false},
+		{"the pod never starts, as on a node whose containerd has no crun", []string{"FAKE_PROBE_PHASE=Pending", `FAKE_PROBE_EVENT=no runtime for "crun" is configured`},
+			`no runtime for "crun" is configured`, true},
+		{"the pod fails", []string{"FAKE_PROBE_PHASE=Failed", "FAKE_PROBE_WAITING=CreateContainerError"}, "CreateContainerError", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := heldWorkerZone(t)
+
+			out, err := c.run(t, tc.env...)
+
+			require.Error(t, err, out)
+			assert.Contains(t, out, tc.reason, "the stop names why the pod did not complete")
+			assert.Contains(t, out, "so poc-worker1 stays held back from CI jobs")
+			assert.Equal(t, nodeconfig.JobIsolationHold, c.node(t, "poc-worker1").Taints, "the worker keeps the hold")
+			if tc.created {
+				_, running := c.isolatedPod(t)
+				assert.False(t, running, "the isolated job pod is deleted once the check fails")
+			}
+		})
+	}
+}
+
+func TestJob_KeepsAWorkerHeldBackFromCIJobsAndStartsNoPodWhenItDoesNotSeeTheWorkerBootAgainAfterItsUpgrade(t *testing.T) {
+	c := heldWorkerZone(t)
+
+	out, err := c.run(t, "FAKE_UPGRADE_IGNORED=10.0.1.4", "UPGRADE_WAIT_SECONDS=1")
+
+	require.Error(t, err, out)
+	assert.Contains(t, out, "poc-worker1 does not boot again within 1s of its upgrade, so it stays held back from CI jobs")
+	assert.Equal(t, nodeconfig.JobIsolationHold, c.node(t, "poc-worker1").Taints, "the worker keeps the hold")
+	assert.NotContains(t, c.calls(t), "kubectl --kubeconfig <admin> create -f <probe>", "no isolated job pod starts on the old boot")
+}
+
+func TestJob_UpgradesAHeldWorkerAnEarlierPodMarkedAgainSinceItCannotTellWhetherThatUpgradeRebootedIt(t *testing.T) {
+	c := heldWorkerZone(t)
+	c.marked(t, "poc-worker1")
+
+	out, err := c.run(t)
+
+	require.NoError(t, err, out)
+	assert.Len(t, upgrades(c.calls(t)), 1, "the worker upgrades again")
+	assert.Equal(t, nodeState{Talos: tools.Pin("TALOS_VERSION"), Drains: 1}, c.node(t, "poc-worker1"),
+		"the worker ends schedulable, unmarked and without the hold")
 }

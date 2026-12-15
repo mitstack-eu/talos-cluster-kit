@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -128,7 +129,7 @@ func TestAutoscaler_TheSameTokenCommitsNothingAndARotatedTokenReachesTheSecretOn
 	assert.Equal(t, "hetzner-token-rotated-for-tests", token)
 }
 
-func TestAutoscaler_ARotatedTokenReadsAsTheHetznerKeyChangedNamingItsFileAloneAndAnUpdateAsTheRepair(t *testing.T) {
+func TestAutoscaler_ARotatedTokenReadsAsTheHetznerKeyChangedNamingItsFileAndTheAutoscalersAndAnUpdateAsTheRepair(t *testing.T) {
 	t.Parallel()
 	e := settledAutoscaled(t)
 	e.HetznerToken = "hetzner-token-rotated-for-tests"
@@ -137,8 +138,39 @@ func TestAutoscaler_ARotatedTokenReadsAsTheHetznerKeyChangedNamingItsFileAloneAn
 
 	assert.Contains(t, obs.StatusDetail, "the Hetzner key changed", "why the cluster is not present")
 	assert.Contains(t, obs.StatusDetail, tokenFile, "the file the next subscribe writes")
+	assert.Contains(t, obs.StatusDetail, "restarts the autoscaler on it through "+autoscalerFile, "the autoscaler's file, written for the same key")
 	assert.Contains(t, obs.StatusDetail, "an Update rolls it out", "the repair")
-	assert.Equal(t, 1, strings.Count(obs.StatusDetail, ".yaml"), "the files named beside the token's: %s", obs.StatusDetail)
+	assert.Equal(t, 2, strings.Count(obs.StatusDetail, ".yaml"), "the files named beside the token's and the autoscaler's: %s", obs.StatusDetail)
+}
+
+func TestAutoscaler_ARotatedTokenRollsTheAutoscalersPodInTheSameSubscribeAndTheSameTokenKeepsItsManifest(t *testing.T) {
+	t.Parallel()
+	e := settledAutoscaled(t)
+	before := e.GitHub.RepoFiles(e.Repo())[autoscalerFile]
+
+	e.EnsureOrWait("a subscribe with the same token")
+
+	assert.Equal(t, before, e.GitHub.RepoFiles(e.Repo())[autoscalerFile], "the same token keeps the autoscaler's manifest")
+
+	e.HetznerToken = "hetzner-token-rotated-for-tests"
+	e.EnsureOrWait("a subscribe with the rotated token")
+
+	files := e.GitHub.RepoFiles(e.Repo())
+	rolled := autoscalerPodTemplate(t, files[autoscalerFile])
+	assert.NotEqual(t, autoscalerPodTemplate(t, before), rolled, "the autoscaler reads its token only as its pod starts")
+	mark := components.SealedFor(components.HeldAutoscalerToken([]byte(files[tokenFile])))
+	require.NotEmpty(t, mark, "the sealed token carries its mark")
+	annotations, _ := testutil.Field(t, rolled, "metadata", "annotations").(map[string]any)
+	assert.Contains(t, slices.Collect(maps.Values(annotations)), any(mark), "the pod template names the token the Secret holds")
+}
+
+var autoscalerFile = rollout.ComponentFile(components.AutoscalerName)
+
+// autoscalerPodTemplate is the pod template of the autoscaler's Deployment in manifest.
+func autoscalerPodTemplate(t *testing.T, manifest string) map[string]any {
+	t.Helper()
+	deployment := testutil.Named(t, testutil.Documents(t, []byte(manifest)), "Deployment", components.AutoscalerName)
+	return testutil.Field(t, deployment, "spec", "template").(map[string]any)
 }
 
 func TestAutoscaler_AReportNamingAnotherSubscriptionCannotChangeTheCertificateTheTokenIsSealedTo(t *testing.T) {

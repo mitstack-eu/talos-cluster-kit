@@ -50,14 +50,14 @@ the order a block uses them.
 
 | Package | What it does | Main entry points |
 |---|---|---|
-| `components` | Holds the pinned component set: Cilium, the custom resource definition (CRD) of Cilium's cluster-wide policy, Argo CD, the policy that keeps pods from Hetzner's metadata service at `169.254.169.254`, Istio's ambient mesh with its mesh-wide mutual TLS policy and the mesh probe's target, Kyverno with the admission policies [How a cluster isolates each app](#how-a-cluster-isolates-each-app) lists, the CloudNativePG operator with the database-slice policy, the local path provisioner behind the default StorageClass, and the approver of each kubelet's serving certificate. It also holds the boot set of a cluster that hosts the platform, and the telemetry Collector of a cluster that requires an OTLP backend, which [ships its events, metrics and app logs](#how-a-cluster-ships-its-events-metrics-and-app-logs). It also holds the [dashboards and alert rules](#the-dashboards-and-alert-rules-the-kit-keeps) that such a backend shows for every cluster. It renders the CoreDNS Deployment that [keeps a replica in each location](#how-coredns-keeps-a-replica-in-each-location), and the Jobs that [save the cluster's etcd and OpenBao snapshots](#how-a-cluster-saves-its-etcd-and-openbao-snapshots) to a backup bucket. It renders OpenBao's setup Job, an hourly CronJob that [keeps OpenBao's policies and roles](#how-openbaos-policies-and-roles-are-kept) at the declared set. It also seals the root token an owner hands that Job once, OpenBao's token that holds every right, to the cluster's Sealed Secrets certificate, so only the cluster can open it. It exports the address of OpenBao's active member, the one member that writes, for [each SecretStore to name](#how-a-secretstore-reaches-openbao). It exports the egress guard's address and image, and the signer list a cluster that runs the guard checks, as [the section on the guard](#how-a-copy-reaches-the-outside-through-the-egress-guard) describes | `Default`, `Hosting`, `HostingServed`, `Set.PublishingIngress`, `Manifest` (whose `Name` is a component's name), `Set.Images`, `Set.TelemetryCollector`, `ServiceLogPort`, `TelemetryExport`, `TelemetryDashboards`, `TelemetryRules`, `CoreDNS`, `TalosSecrets`, `ParseImage`, `Set.Snapshots`, `SnapshotTarget`, `Lease`, `CheckBucket`, `Set.OpenBaoSetup`, `Set.ServiceProbe`, `ServiceProbeNamespace`, `SealRootToken`, `OpenBaoActiveAddress`, `EgressGuardAddress`, `EgressGuardImage`, `HostingSigners` |
+| `components` | Holds the pinned component set: Cilium, the custom resource definition (CRD) of Cilium's cluster-wide policy, Argo CD, the policy that keeps pods from Hetzner's metadata service at `169.254.169.254`, Istio's ambient mesh with its mesh-wide mutual TLS policy and the mesh probe's target, Kyverno with the admission policies [How a cluster isolates each app](#how-a-cluster-isolates-each-app) lists, the CloudNativePG operator with the database-slice policy, the local path provisioner behind the default StorageClass, and the approver of each kubelet's serving certificate. It also holds the boot set of a cluster that hosts the platform, and the telemetry Collector of a cluster that requires an OTLP backend, which [ships its events, metrics and app logs](#how-a-cluster-ships-its-events-metrics-and-app-logs). It also holds the [dashboards and alert rules](#the-dashboards-and-alert-rules-the-kit-keeps) that such a backend shows for every cluster. It renders the CoreDNS Deployment that [keeps a replica in each location](#how-coredns-keeps-a-replica-in-each-location), and the Jobs that [save the cluster's etcd and OpenBao snapshots](#how-a-cluster-saves-its-etcd-and-openbao-snapshots) to a backup bucket. It renders OpenBao's setup Job, an hourly CronJob that [keeps OpenBao's policies and roles](#how-openbaos-policies-and-roles-are-kept) at the declared set. It also seals the root token an owner hands that Job once, OpenBao's token that holds every right, to the cluster's Sealed Secrets certificate, so only the cluster can open it. It exports the address of OpenBao's active member, the one member that writes, for [each SecretStore to name](#how-a-secretstore-reaches-openbao). It exports the egress guard's address and image, renders the guard's flows from the guard-only label a block hands in, and holds the signer list a cluster that runs the guard checks, as [the section on the guard](#how-a-copy-reaches-the-outside-through-the-egress-guard) describes | `Default`, `Hosting`, `HostingServed`, `Set.PublishingIngress`, `Manifest` (whose `Name` is a component's name), `Set.Images`, `Set.TelemetryCollector`, `ServiceLogPort`, `TelemetryExport`, `TelemetryDashboards`, `TelemetryRules`, `CoreDNS`, `TalosSecrets`, `ParseImage`, `Set.Snapshots`, `SnapshotTarget`, `Lease`, `CheckBucket`, `Set.OpenBaoSetup`, `Set.ServiceProbe`, `ServiceProbeNamespace`, `SealRootToken`, `OpenBaoActiveAddress`, `EgressGuardAddress`, `EgressGuardImage`, `EgressGuardFlows`, `EgressGuardFlowsName`, `EgressGuardSigner`, `HostingSigners` |
 | `nodeconfig` | Renders a control-plane node's or a worker node's machine configuration with Talos's own `machinery` module and validates it against Talos's schema | `Render`, `RenderWorker`, `Rerender`, `Cluster`, `Node`, `NewSecrets`, `ParseSecrets`, `Secrets.AdminTalosconfig` |
 | `image` | Runs imager, Sidero Labs' open-source image builder, with the `hcloud` or the `metal` profile, and discards its output | `Run`, `Build` |
 | `mirror` | Lists every image the nodes pull, each by digest | `List`, `Render` |
 | `gateway` | Renders the cloud-config of the gateway in each location, and mints the cluster's gateway CA and each gateway's certificate | `Render`, `Inputs`, `Deadline`, `NewCA`, `CA.Issue` |
 | `etcd` | Renders the Job that removes a lost node's etcd member and then its Node object, and holds the gateway's script that bootstraps etcd empty or from a snapshot | `RemoveMemberJob`, `BootstrapScript`, `Bootstrap.Args` |
 | `noderollout` | Renders the Job that gives each running node of one zone the machine configuration a release renders for it, without a reboot, and the Talos release the kit pins, one node at a time. It also holds the gate a zone must pass before the next zone starts, as [How the rollout Job gives each node the release](#how-the-rollout-job-gives-each-node-the-release) explains | `Job`, `Rollout`, `Release`, `Path`, `IsPath`, `JobName`, `Baseline`, `ReadBaseline`, `RecordedBaseline` |
-| `report` | Renders the node report, a CronJob that reads the cluster and posts what it read to the platform, signed for its exact body. [What the node report carries](#what-the-node-report-carries) lists its members, the nine checks it names and what happens when a read fails. It also renders the outside probe, a CronJob in `kube-system` that calls the mesh probe's target with no workload identity and reads each gateway's mirror from outside the mesh, the admission probe namespace and the daily security scan. The report holds no right on Secrets. On a cluster that hosts the platform it also renders the egress guard's policy writer, which [the section on the guard](#how-a-copy-reaches-the-outside-through-the-egress-guard) describes | `Manifests`, `Interval`, `EgressFollow`, `GuardPolicy`, `GuardDenyList`, `CopySubjects` |
+| `report` | Renders the node report, a CronJob that reads the cluster and posts what it read to the platform, signed for its exact body. [What the node report carries](#what-the-node-report-carries) lists its members, the nine checks it names and what happens when a read fails. It also renders the outside probe, a CronJob in `kube-system` that calls the mesh probe's target with no workload identity and reads each gateway's mirror from outside the mesh, the admission probe namespace and the daily security scan. The report holds no right on Secrets. On a cluster that hosts the platform it also renders the egress guard's policy writer, which [the section on the guard](#how-a-copy-reaches-the-outside-through-the-egress-guard) describes. The writer's logic takes block-kit's names and rules as `EgressRules` from `egress-report`, a module of its own | `Manifests`, `Interval`, `EgressRules`, `EgressFollow`, `NewReachClient`, `GuardPolicy`, `GuardDenyList`, `CopySubjects`, `ReadCopySubjects` |
 | `topology` | Renders the topology labeller, a CronJob that labels each Cloud node with its zone and region, labels each burst member of a Cloud pool, a member above the pool's minimum, `mitstack.dev/burst=true`, and holds the zone and region label names | `Manifests`, `Labels`, `ZoneLabel`, `RegionLabel`, `FieldManager` |
 | `openbaoinit` | Renders OpenBao's init Job, which the hosting set carries. On a hosting cluster, a cluster that runs mitstack's own control plane, it initialises OpenBao once, commits the root token and recovery key to the cluster repository as PGP messages, encrypted to the owner's OpenPGP key, then writes every policy and role `openbaoinit/declared.json` declares, such as the policy that External Secrets reads with in each slice, the namespace a block gives one app. It also holds the script of OpenBao's setup Job, which [How OpenBao's policies and roles are kept](#how-openbaos-policies-and-roles-are-kept) describes, and `cmd/openbao-seal-root` seals a root token for that Job | `Manifests`, `Inputs`, `InitFile`, `Declared`, `SetupScript`, `SetupRole`, `RootTokenFile`, `KnownValue`, `KnownValuePath`, `KnownValueRole` |
 | `talossecrets` | Renders the two CronJobs that commit a hosting cluster's Talos secrets bundle to the cluster repository as a PGP message to the recipient key, which only a release carries, as [How the Talos secrets bundle reaches the owner](#how-the-talos-secrets-bundle-reaches-the-owner) explains | `Manifests`, `Inputs`, `File` |
@@ -5530,12 +5530,15 @@ none of the hosting set's manifests, and the golden files in
 
 A block opts in through `controlplane.Plane`, which mints the hosting keys
 and renders the set itself. The block sets `Plane.Hosting` to the cluster
-repository, the recipient key and a `DeployKeys` hook:
+repository, the recipient key, the guard-only namespace label and value, and
+a `DeployKeys` hook:
 
 ```go
 plane.Hosting = &controlplane.Hosting{
-	Repository: "acme/shop-cluster", // the cluster repository, owner/name
-	Recipient:  recipient,           // the armored public key behind openbaoSealKeyRecipient
+	Repository:     "acme/shop-cluster", // the cluster repository, owner/name
+	Recipient:      recipient,           // the armored public key behind openbaoSealKeyRecipient
+	GuardOnlyLabel: egressnames.GuardOnlyNamespaceLabel,
+	GuardOnlyValue: egressnames.GuardOnlyNamespaceValue,
 	DeployKeys: func(ctx context.Context, keys controlplane.HostingKeys) (controlplane.SealedDeployKeys, error) {
 		// Create the write and read-only deploy keys on the repository, then seal each private half.
 		write, err := components.Seal(keys.SealedSecretsCertPEM, components.DeployKeyNamespace,
@@ -5557,6 +5560,16 @@ memory and in what the hook keeps of them. An error from the hook stops the
 install before any server exists. An install that fails after the hook leaves
 its deploy keys on the repository, with their private halves gone, so the
 block's hook deletes keys it created earlier before it creates new ones.
+
+`GuardOnlyLabel` and `GuardOnlyValue` name the label that marks a namespace
+whose pods leave the cluster only through the egress guard. The block passes
+the names its framework exports, which block-kit's `helpers/egressnames`
+package holds, and the kit keeps no copy of them. The kit renders the guard's
+flows from that label for each install and each release, as
+[the section on the guard](#how-a-copy-reaches-the-outside-through-the-egress-guard)
+explains. The install refuses a label or value that is missing or is no valid
+Kubernetes label before it calls `DeployKeys`, so no deploy key is created.
+A release refuses them in the same way.
 
 `components.Hosting` checks what the hook returns. It refuses a seal key that
 is not 32 bytes, a certificate of another key, and a deploy key not sealed to
@@ -6166,8 +6179,6 @@ hosting set carries that label. The Cilium policy `mitstack-hosting-flows` in
 | The Talos secrets push Job | Lookups through Cilium's DNS proxy, and SSH to `ssh.github.com` on 443 alone |
 | OpenBao's rollout Job | Calls to the API server alone. The API server serves its reads and evictions and runs its reads inside a member, so the Job needs no flow to OpenBao |
 | Every pod in a namespace labelled `mitstack.dev/subscription`, which marks each slice, the namespace a block gives one app | Calls to the telemetry Collector's node copy in `kube-system` on 4318 alone, the port on which it takes OTLP over HTTP |
-| Every pod in a namespace that carries block-kit's guard-only label | Lookups through Cilium's DNS proxy of the egress guard's exact name alone, and calls to the guard on 4750 and 15008. This is the one way out of such a namespace, as [the section on the guard](#how-a-copy-reaches-the-outside-through-the-egress-guard) explains |
-| The egress guard, in the `mitstack-egress` namespace | Calls from the pods of guard-only namespaces on 4750 and 15008 alone. What the guard may reach is a policy of its own, which the node report's policy writer keeps |
 | Traefik | Web traffic from outside the cluster on its NodePorts 30080 and 30081, calls to the API server, and calls to the app slices. It also admits the node report's calls on Traefik's HTTPS port 8443, and on 15008, the port on which Istio's mesh delivers a call from one pod in it to another. The control-plane nodes reach 8443 too, since the report runs on one and its call to another node's NodePort 30081 arrives from that control-plane node's address |
 
 External Secrets' `ECRAuthorizationToken` generator trades a service
@@ -6231,13 +6242,26 @@ serves.
 `mitstack-egress`. It runs two replicas spread over the nodes, so a copy keeps
 a way out when one node is lost. Neither replica runs on a burst member, a node
 the autoscaler adds and removes again once it idles, since its removal would
-take that way out with it. The file pins the image block-kit's v0.102.0
-release published, by its digest, and `EgressGuardImage` reads that pin. The
+take that way out with it. The file is the one place the guard's image is
+pinned, by a block-kit release tag and its digest. `EgressGuardImage` reads
+that pin, and the guard's signer takes its repository from it. The
 pod runs as a user other than root on a read-only root file system, with every
 Linux capability dropped and the runtime's default seccomp profile. It mounts
 no Kubernetes token, since the guard calls no Kubernetes API. Each of its
 settings comes from a required key of its ConfigMap, so the guard starts only
 once the policy writer below has filled them.
+
+The Cilium policy `mitstack-egress-guard-flows` lets a copy reach the guard
+and nothing else. `components.EgressGuardFlows` renders it from the
+guard-only label and value the block hands in through `Plane.Hosting`, for
+each install and each release, from the template
+`components/hosting/egress-guard-flows.yaml`. It gives each pod in a namespace
+carrying that label two flows: lookups through Cilium's DNS proxy of the
+guard's exact name alone, and calls to the guard on 4750 and 15008. It also
+lets the guard take calls on those two ports from such pods alone. A
+namespace whose label holds another value gets neither. The served policy
+`mitstack-hosting-flows` is the same on every cluster, so it names no label
+block-kit owns and gives the guard no way in.
 
 A cluster that hosts the platform outputs where its copies open their tunnels,
 under the name `controlplane.EgressGuardOutput` gives, `egressGuardAddress`:
@@ -6272,8 +6296,19 @@ The guard's Cilium policy, `mitstack-egress-guard`, names every host by an
 exact `matchName` entry and never by a pattern. It lets the guard look up each
 host of the reach set and the platform's host through Cilium's DNS proxy, and
 reach each host on its own port. A host that leaves the reach set leaves the
-next policy. The writer refuses a whole answer that names a pattern, an
-address or port 22, so such an answer leaves the last policy in place.
+next policy. The writer refuses a whole answer that names a host block-kit's
+reach rule refuses, such as a pattern, an address or port 22, so such an
+answer leaves the last policy in place.
+
+`egress-report` decides by block-kit's own names and rules: the copy label,
+the guard-only label and value, the block-id check, the reach-host rule and
+the reach route's hold. It is a module of its own in `cmd/egress-report`,
+which requires block-kit and passes those names and rules to the `report`
+package as `report.EgressRules`. The kit's root module takes nothing of
+block-kit, so the `report` package holds no copy of them. It refuses rules
+that miss any of them before it runs kubectl or writes anything. The tools
+image and CI build and test the program from its own directory, against the
+kit's source beside it.
 
 The deny list holds the ranges the guard never passes a tunnel to, whatever
 the reach set names. The install gives the writer four fixed ranges: Talos's
@@ -6295,8 +6330,8 @@ node report's own read of `copySubjects` uses the rights its ClusterRole
 already holds to list namespaces and service accounts.
 
 A cluster that hosts the platform always checks image signatures, and
-`HostingSigners` adds the guard's signer to its list once. That signer is
-block-kit's release pipeline: the issuer
+`HostingSigners` adds the guard's signer to its list once. That signer,
+`components.EgressGuardSigner`, is block-kit's release pipeline: the issuer
 `https://token.actions.githubusercontent.com`, and the subject of block-kit's
 `ci-go.yml` workflow on `main`. The guard's signer counts toward the limit of
 eight signers a list may hold.

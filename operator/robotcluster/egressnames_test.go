@@ -1,9 +1,11 @@
 package robotcluster_test
 
-// A hosting cluster's guard lets in the copies of the namespaces block-kit labels guard-only, by the label block-kit names.
+// A hosting cluster's guard lets in the copies of the namespaces block-kit labels guard-only, and its alert reads the
+// guard's counter, by the names block-kit gives them.
 
 import (
 	"context"
+	"io/fs"
 	"net/netip"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/mitstack-eu/block-kit/helpers/egressnames"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
@@ -66,4 +69,15 @@ func TestHosting_EveryReleaseCarriesGuardFlowsSelectingBlockKitsGuardOnlyNamespa
 	require.NoError(t, err, "the release")
 	flows := testutil.Documents(t, testutil.Manifest(t, components.EgressGuardFlowsName, release.Components).Bytes)
 	assert.Equal(t, []any{egressnames.GuardOnlyNamespaceValue}, guardOnlySelectors(t, flows))
+}
+
+func TestTelemetryRules_TheGuardsAlertReadsBlockKitsRefusalCounterByItsReasonLabel(t *testing.T) {
+	raw, err := fs.ReadFile(components.TelemetryRules(), "metrics/egress-guard.yaml")
+	require.NoError(t, err)
+	var group struct{ Rules []struct{ Expr string } }
+	require.NoError(t, yaml.Unmarshal(raw, &group))
+
+	require.Len(t, group.Rules, 1)
+	assert.Contains(t, group.Rules[0].Expr, "increase("+egressnames.RefusedTunnelsMetric+"[")
+	assert.Contains(t, group.Rules[0].Expr, "by (mitstack_subscription_id, "+egressnames.RefusedTunnelsReasonLabel+")")
 }

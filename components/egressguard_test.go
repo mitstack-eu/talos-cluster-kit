@@ -4,6 +4,7 @@ package components_test
 // namespace, and lets the node report's policy writer change the guard's own objects alone.
 
 import (
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -230,6 +231,58 @@ func TestEgressGuardFlows_TakesALabelWithNoPrefix(t *testing.T) {
 		"a copy":      testutil.Endpoint("copies", map[string]string{"guard-only": "true"}, nil),
 	}
 	assert.Contains(t, grantsOf(t, pods, testutil.Documents(t, rendered.Bytes), "a copy"), "egress with the guard on 4750/TCP 15008/TCP")
+}
+
+func TestHostingServed_ServesTheGuardsRefusalCounterOnAMetricsPortOfItsOwnThatItsServiceLeavesOut(t *testing.T) {
+	docs := guardDocs(t)
+	container := testutil.Field(t, testutil.Named(t, docs, "Deployment", components.EgressGuardName), "spec", "template", "spec", "containers").([]any)[0]
+	service := testutil.Named(t, docs, "Service", components.EgressGuardName)
+
+	assert.NotEqual(t, components.EgressGuardPort, components.EgressGuardMetricsPort)
+	assert.Contains(t, testutil.Field(t, container, "args"), "-metrics-listen=:"+strconv.Itoa(components.EgressGuardMetricsPort))
+	assert.Contains(t, testutil.Field(t, container, "ports"), map[string]any{"name": "metrics", "containerPort": components.EgressGuardMetricsPort, "protocol": "TCP"})
+	assert.Len(t, testutil.Field(t, service, "spec", "ports"), 1, "a copy's address names the tunnel port alone")
+}
+
+// A copy's call inside the mesh reaches Cilium on 15008 whatever port it is for, so the mesh keeps the metrics port
+// for a caller outside it, and Cilium narrows that caller to the Collector.
+func TestHostingFlows_LetTheCollectorsClusterCopyAloneReachTheGuardsMetricsPortAndOnlyFromOutsideTheMesh(t *testing.T) {
+	pods, flows := guardFlows(t)
+	collector := collectorDocs(t, components.HostingServed(), testutil.TelemetryExport())
+	for _, which := range collectorCopies {
+		pods["the Collector's "+which+" copy"] = testutil.Endpoint("kube-system", nil, testutil.Labels(t, podTemplate(t, collector, which), "metadata", "labels"))
+	}
+	ports := testutil.Named(t, guardDocs(t), "AuthorizationPolicy", "mitstack-egress-guard-ports")
+	metrics := components.EgressGuardMetricsPort
+	copyOf := "cluster.local/ns/copies-example-block/sa/mitstack-copy-example-block"
+
+	grants := grantsOf(t, pods, flows, "the guard")
+	onMetrics := slices.DeleteFunc(slices.Clone(grants), func(g string) bool { return !strings.Contains(g, strconv.Itoa(metrics)+"/TCP") })
+
+	assert.Equal(t, []string{"ingress with the Collector's cluster copy on " + strconv.Itoa(metrics) + "/TCP"}, onMetrics, "who reaches the guard's metrics port")
+	assert.Contains(t, grants, "ingress with a copy on 4750/TCP 15008/TCP", "a copy still reaches the tunnel port")
+	assert.False(t, testutil.Denies(t, ports, "", metrics), "the cluster copy's call, which carries no workload identity")
+	assert.True(t, testutil.Denies(t, ports, copyOf, metrics), "a copy's call, which Cilium admits on 15008 inside the mesh")
+	assert.False(t, testutil.Denies(t, ports, copyOf, components.EgressGuardPort), "a copy's tunnel")
+	assert.True(t, testutil.Denies(t, ports, copyOf, metrics+1), "a port the guard serves nothing on")
+	assert.Equal(t, components.EgressGuardNamespace, testutil.Field(t, ports, "metadata", "namespace"))
+	assert.Equal(t, map[string]any{"app.kubernetes.io/name": components.EgressGuardName}, testutil.Field(t, ports, "spec", "selector", "matchLabels"))
+}
+
+var blockKitRequirement = regexp.MustCompile(`(?m)^\s*github\.com/mitstack-eu/block-kit (v\S+)`)
+
+// The guard's image and the names the kit's modules take from block-kit move as one release of it.
+func TestEgressGuardImage_IsTheBlockKitReleaseEveryModuleOfTheKitThatTakesBlockKitRequires(t *testing.T) {
+	_, tagged, _ := strings.Cut(components.EgressGuardImage, ":")
+	tag, _, _ := strings.Cut(tagged, "@")
+
+	for _, module := range []string{"../cmd/egress-report/go.mod", "../operator/robotcluster/go.mod"} {
+		raw, err := os.ReadFile(module)
+		require.NoError(t, err)
+		found := blockKitRequirement.FindSubmatch(raw)
+		require.NotNil(t, found, "%s requires block-kit", module)
+		assert.Equal(t, tag, string(found[1]), "%s", module)
+	}
 }
 
 // The guard's signer is the trust anchor the kit holds once, for the repository its manifest pins the image from.

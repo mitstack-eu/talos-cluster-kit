@@ -36,12 +36,13 @@ env:
 jobs:
   go:
     name: go
-    uses: mitstack-eu/block-kit/.github/workflows/ci-go.yml@v0.101.0
+    uses: mitstack-eu/block-kit/.github/workflows/ci-go.yml@33bbc6c5801b6cd1f69695cdbfb295cf36a80438
     permissions:
       contents: read
       packages: write # the template pushes the images with the run's token
       id-token: write # the template signs each pushed digest keyless
     with:
+      judge-images-against-base: true
       images: >-
         [{"name": "talos-cluster-kit-tools", "dockerfile": "tools/Dockerfile", "context": "."},
         {"name": "talos-cluster-kit-runner", "dockerfile": "runner/Dockerfile", "context": "runner"}]

@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,12 +38,15 @@ var (
 
 type loggedStandIn struct {
 	*standIn
+	logMu sync.Mutex
 	lines []string
 }
 
 func newLoggedStandIn() *loggedStandIn {
 	l := &loggedStandIn{}
 	l.standIn = newStandIn("sub_mit7286", runAddress, func(format string, args ...any) {
+		l.logMu.Lock()
+		defer l.logMu.Unlock()
 		l.lines = append(l.lines, fmt.Sprintf(format, args...))
 	})
 	return l

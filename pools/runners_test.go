@@ -59,6 +59,24 @@ func TestRunnerRoom_TakesAMeasuredTypesRoomAndEachReportedDedicatedNodeAndNoneOf
 	assert.Greater(t, room.CloudPoolTypes[0].Memory, int64(7243-1024)<<20, "the cx33's measured memory beside its DaemonSets")
 }
 
+func TestRunnerRoom_NamesEachDedicatedServerNoReportHasReadSoItAddsNoRoomYet(t *testing.T) {
+	s := newSite(t)
+	pool := pools.Pools{
+		Dedicated: []pools.Dedicated{{ServerNumber: 1234567}, {ServerNumber: 2999999}},
+		Cloud:     pools.CloudPool{ServerTypes: []string{"cx43"}, Locations: []string{"fsn1"}, Max: 20},
+	}
+	read := reported(t, offering("robot-1234567", "23950m", "60Gi"))
+
+	unread, unreadErr := pools.RunnerRoom(context.Background(), s.plane, pool, nil, nil)
+	room, err := pools.RunnerRoom(context.Background(), s.plane, pool, nil, &read)
+
+	require.NoError(t, unreadErr)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"robot-1234567", "robot-2999999"}, unread.UnreportedDedicated, "the dedicated servers while no node report has arrived")
+	assert.Equal(t, 40, unread.MaxRunners(components.SmallRunner), "the Cloud pool's room alone, 20 cx43s of two small jobs each")
+	assert.Equal(t, []string{"robot-2999999"}, room.UnreportedDedicated, "the dedicated server the report does not name")
+}
+
 func TestRunnerRoom_CountsATypeNoLocationOfThePoolSellsNowByItsPublishedSizeLeavesOutOneHetznerDoesNotPublishAndNamesBoth(t *testing.T) {
 	s := newSite(t)
 	pool := pools.Pools{Cloud: pools.CloudPool{ServerTypes: []string{"cx33", "cx43", "cx999"}, Locations: []string{"fsn1", "nbg1"}, Max: 2}}

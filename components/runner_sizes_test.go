@@ -61,6 +61,51 @@ func TestRunnerRoom_MaxRunnersIsTheCloudPoolsMaximumTimesItsTypesRoomPlusEachRep
 	}
 }
 
+func TestRunnerRoom_CapacityNamesEachRenderedSizesMaximumWithItsFiguresAndEachDedicatedServerNoReportHasRead(t *testing.T) {
+	withNode := testutil.RunnerRoom(20, testutil.CX43Room)
+	withNode.DedicatedNodes = []components.ServerRoom{tenSmallJobs}
+	unreported := testutil.RunnerRoom(20, testutil.CX43Room)
+	unreported.UnreportedDedicated = []string{"robot-2999999"}
+	for _, tc := range []struct {
+		name string
+		room components.RunnerRoom
+		want []string
+	}{
+		{"a Cloud pool of at most 20 cx43s, each holding two small jobs, two medium or one large", testutil.RunnerRoom(20, testutil.CX43Room), []string{
+			"small jobs: at most 40 at once, 2 on each of the Cloud pool's 20 servers as a cx43",
+			"medium jobs: at most 40 at once, 2 on each of the Cloud pool's 20 servers as a cx43",
+			"large jobs: at most 20 at once, 1 on each of the Cloud pool's 20 servers as a cx43",
+		}},
+		{"the same pool and a reported dedicated node that holds ten small jobs", withNode, []string{
+			"small jobs: at most 50 at once, 2 on each of the Cloud pool's 20 servers as a cx43 and 10 on robot-1234567",
+			"medium jobs: at most 50 at once, 2 on each of the Cloud pool's 20 servers as a cx43 and 10 on robot-1234567",
+			"large jobs: at most 24 at once, 1 on each of the Cloud pool's 20 servers as a cx43 and 4 on robot-1234567",
+		}},
+		{"the same pool and a dedicated server no node report has read yet, which counts only the Cloud pool", unreported, []string{
+			"small jobs: at most 40 at once, 2 on each of the Cloud pool's 20 servers as a cx43",
+			"medium jobs: at most 40 at once, 2 on each of the Cloud pool's 20 servers as a cx43",
+			"large jobs: at most 20 at once, 1 on each of the Cloud pool's 20 servers as a cx43",
+			"the dedicated server robot-2999999 adds no room until a node report reads it",
+		}},
+		{"a reported dedicated node alone, with no Cloud pool", components.RunnerRoom{DedicatedNodes: []components.ServerRoom{tenSmallJobs}}, []string{
+			"small jobs: at most 10 at once, 10 on robot-1234567",
+			"medium jobs: at most 10 at once, 10 on robot-1234567",
+			"large jobs: at most 4 at once, 4 on robot-1234567",
+		}},
+		{"a pool of cpx32s, which holds no large job", testutil.RunnerRoom(6), []string{
+			"small jobs: at most 6 at once, 1 on each of the Cloud pool's 6 servers as a cpx32",
+			"medium jobs: at most 6 at once, 1 on each of the Cloud pool's 6 servers as a cpx32",
+		}},
+		{"a Cloud pool of at most no servers, which renders no scale set", testutil.RunnerRoom(0, testutil.CX43Room), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := tc.room.Capacity()
+
+			assert.Equal(t, tc.want, got, "the capacity of %+v", tc.room)
+		})
+	}
+}
+
 func TestRunnerSize_JobPodsCountsOnlyWhatTheServersCPUItsMemoryAndItsWholeCoresAllHold(t *testing.T) {
 	for _, tc := range []struct {
 		name string

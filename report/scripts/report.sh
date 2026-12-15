@@ -1786,4 +1786,5 @@ set_day_long_ttl() {
   esac
 }
 
+[ $# -eq 0 ] || fail "report.sh takes no argument, not $*"
 main

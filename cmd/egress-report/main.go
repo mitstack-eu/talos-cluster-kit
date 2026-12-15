@@ -50,34 +50,34 @@ func main() {
 
 func run(ctx context.Context, args []string, env func(string) string, cmd report.Runner, stdout, stderr io.Writer) int {
 	if len(args) != 1 {
-		fmt.Fprintf(stderr, "egress-report: takes copy-subjects or follow, got %q\n", args)
+		_, _ = fmt.Fprintf(stderr, "egress-report: takes copy-subjects or follow, got %q\n", args)
 		return exitUsage
 	}
 	switch args[0] {
 	case "copy-subjects":
 		subjects, err := report.ReadCopySubjects(ctx, cmd, rules, stderr)
 		if err != nil {
-			fmt.Fprintf(stderr, "egress-report: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "egress-report: %v\n", err)
 			return exitFailed
 		}
 		if err := json.NewEncoder(stdout).Encode(subjects); err != nil {
-			fmt.Fprintf(stderr, "egress-report: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "egress-report: %v\n", err)
 			return exitFailed
 		}
 		return 0
 	case "follow":
 		f, err := follower(env, cmd, stderr)
 		if err != nil {
-			fmt.Fprintf(stderr, "egress-report: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "egress-report: %v\n", err)
 			return exitUsage
 		}
 		if err := f.Run(ctx, retry); err != nil && ctx.Err() == nil {
-			fmt.Fprintf(stderr, "egress-report: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "egress-report: %v\n", err)
 			return exitFailed
 		}
 		return 0
 	default:
-		fmt.Fprintf(stderr, "egress-report: takes copy-subjects or follow, got %q\n", args[0])
+		_, _ = fmt.Fprintf(stderr, "egress-report: takes copy-subjects or follow, got %q\n", args[0])
 		return exitUsage
 	}
 }

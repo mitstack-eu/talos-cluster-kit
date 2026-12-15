@@ -193,7 +193,7 @@ func (f *EgressFollow) fetch(ctx context.Context) (ReachJob, error) {
 	if err != nil {
 		return ReachJob{}, fmt.Errorf("fetching the reach route: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, reachAnswerLimit+1))
 	if err != nil {
 		return ReachJob{}, fmt.Errorf("reading the reach route's answer: %w", err)

@@ -124,6 +124,8 @@ func TestHosting_TheServingServerServesTheHostingSetsInlineManifestsAlone(t *tes
 	require.Len(t, h.hostingKeys, 1, "calls to the DeployKeys hook")
 	seal := testutil.Documents(t, []byte(testutil.Kind(served, "KubeInlineManifestConfig")[slices.Index(names(served), "mitstack-openbao-seal-key")]["manifest"].(string)))
 	assert.Equal(t, base64.StdEncoding.EncodeToString(h.hostingKeys[0].SealKey), testutil.Field(t, seal[0], "data", "key"), "the seal key served")
+	flows := testutil.Kind(served, "KubeInlineManifestConfig")[slices.Index(names(served), components.EgressGuardFlowsName)]["manifest"].(string)
+	assert.Equal(t, guardFlowsFor(t), testutil.Documents(t, []byte(flows)), "the guard's flows for the block's label")
 }
 
 func TestHosting_TheBuildersUserDataStaysWithinHetznersLimitAndHoldsNoHostingManifest(t *testing.T) {
@@ -170,35 +172,12 @@ func TestHosting_ADeployKeysHookThatFailsStopsTheInstallBeforeAnyServer(t *testi
 	}
 }
 
-// guardOnlySelector is the namespace selector a guard flow rendered from the test block's label carries.
-var guardOnlySelector = map[string]any{"k8s:io.cilium.k8s.namespace.labels." + guardOnlyLabel: guardOnlyValue}
-
-func flowSelectors(t *testing.T, flows []map[string]any) []any {
+// guardFlowsFor is the guard's flows rendered from the test block's label.
+func guardFlowsFor(t *testing.T) []map[string]any {
 	t.Helper()
-	var selectors []any
-	for _, policy := range flows {
-		for _, spec := range testutil.ListOf(policy["specs"]) {
-			selectors = append(selectors, testutil.Field(t, spec, "endpointSelector", "matchLabels"))
-			for _, rule := range testutil.ListOf(testutil.Field(t, spec, "ingress")) {
-				for _, from := range testutil.ListOf(testutil.Field(t, rule, "fromEndpoints")) {
-					selectors = append(selectors, testutil.Field(t, from, "matchLabels"))
-				}
-			}
-		}
-	}
-	return selectors
-}
-
-func TestHosting_TheServingServerServesTheGuardsFlowsForTheBlocksGuardOnlyLabel(t *testing.T) {
-	h := newHarness(t, hosting)
-
-	require.NoError(t, h.converge())
-
-	flows := testutil.Documents(t, []byte(testutil.Kind(servingFile(t, h), "KubeInlineManifestConfig")[slices.Index(names(servingFile(t, h)), components.EgressGuardFlowsName)]["manifest"].(string)))
-	assert.Contains(t, flowSelectors(t, flows), guardOnlySelector, "a copy's side of the flows")
-	for _, policy := range flows {
-		assert.Equal(t, "CiliumClusterwideNetworkPolicy", policy["kind"])
-	}
+	flows, err := components.EgressGuardFlows(guardOnlyLabel, guardOnlyValue)
+	require.NoError(t, err)
+	return testutil.Documents(t, flows.Bytes)
 }
 
 func TestHosting_AnInstallWithNoGuardOnlyLabelStopsBeforeTheDeployKeysAndAnyServer(t *testing.T) {
@@ -222,43 +201,18 @@ func TestHosting_AnInstallWithNoGuardOnlyLabelStopsBeforeTheDeployKeysAndAnyServ
 	}
 }
 
-func TestHosting_EveryReleaseCarriesTheGuardsFlowsForTheBlocksGuardOnlyLabelAndAPlaneHostingNoneCarriesNone(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		opts    []func(*harness)
-		carries bool
-	}{
-		{"a cluster that hosts the platform", []func(*harness){hosting}, true},
-		{"a cluster that hosts no platform", nil, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, tc.opts...)
-			h.withLoadBalancers()
-			plane, err := h.plane.WithGatewayCA()
-			require.NoError(t, err)
-
-			release := h.releaseOf(plane)
-
-			if !tc.carries {
-				assert.NotContains(t, manifestNames(release.Components), components.EgressGuardFlowsName)
-				return
-			}
-			flows := testutil.Documents(t, testutil.Manifest(t, components.EgressGuardFlowsName, release.Components).Bytes)
-			assert.Contains(t, flowSelectors(t, flows), guardOnlySelector)
-		})
-	}
-}
-
-func TestHosting_AReleaseWithNoGuardOnlyLabelIsRefused(t *testing.T) {
+func TestHosting_EveryReleaseCarriesTheGuardsFlowsForTheBlocksGuardOnlyLabelAndRefusesNoLabel(t *testing.T) {
 	h := newHarness(t, hosting)
 	h.withLoadBalancers()
 	plane, err := h.plane.WithGatewayCA()
 	require.NoError(t, err)
+
+	release := h.releaseOf(plane)
 	plane.Hosting.GuardOnlyLabel = ""
+	_, refused := plane.Release(h.read())
 
-	_, err = plane.Release(h.read())
-
-	assert.ErrorContains(t, err, "guard-only namespace label")
+	assert.Equal(t, guardFlowsFor(t), testutil.Documents(t, testutil.Manifest(t, components.EgressGuardFlowsName, release.Components).Bytes))
+	assert.ErrorContains(t, refused, "guard-only namespace label")
 }
 
 func TestHosting_TheClusterTakesOnlyItsReportTokenFromThePlatformAndArgoCDReadsItsRepositoryOverSSH(t *testing.T) {

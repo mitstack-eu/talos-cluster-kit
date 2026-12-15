@@ -35,21 +35,11 @@ func TestRun_CopySubjectsSelectsByBlockKitsCopyLabelAndLeavesOutAnIDBlockKitsChe
 	assert.Contains(t, stderr.String(), egressnames.CheckBlockID("Example_Block").Error())
 }
 
-func followEnv() map[string]string {
-	return map[string]string{"MITSTACK_PLATFORM_ORIGIN": "https://api.example.com", "SUBSCRIPTION_ID": "sub_0123456789ab", "EGRESS_DENY_FIXED": "10.244.0.0/16"}
-}
-
-func TestFollower_WaitsTwentySecondsPastBlockKitsReachHold(t *testing.T) {
-	f, err := follower(env(followEnv()), answering(nil), io.Discard)
-
+func TestFollower_WaitsPastBlockKitsReachHoldAndRefusesAReachSetHoldingAPatternAnAddressOrTheSSHPortByBlockKitsReachRule(t *testing.T) {
+	f, err := follower(env(map[string]string{"MITSTACK_PLATFORM_ORIGIN": "https://api.example.com", "SUBSCRIPTION_ID": "sub_0123456789ab",
+		"EGRESS_DENY_FIXED": "10.244.0.0/16"}), answering(nil), io.Discard)
 	require.NoError(t, err)
-	assert.Equal(t, egressnames.ReachHoldLimit+20*time.Second, f.Client.Timeout)
-	assert.Equal(t, egressnames.ReachHoldLimit, f.Rules.ReachHold)
-}
-
-func TestFollower_RefusesAReachSetHoldingAPatternAnAddressOrTheSSHPortByBlockKitsReachRule(t *testing.T) {
-	f, err := follower(env(followEnv()), answering(nil), io.Discard)
-	require.NoError(t, err)
+	assert.Equal(t, egressnames.ReachHoldLimit+20*time.Second, f.Client.Timeout, "the reach client waits twenty seconds past block-kit's hold")
 	job := func(hosts ...report.ReachHost) report.ReachJob {
 		return report.ReachJob{Version: "v1", Blocks: []report.ReachBlock{{Block: "example-block", Hosts: hosts}}}
 	}

@@ -664,14 +664,12 @@ func encodeDocuments(t *testing.T, docs ...map[string]any) []byte {
 	return out
 }
 
-// autoscalerManifest is the rendered manifest that holds the autoscaler's Deployment.
 func autoscalerManifest(t *testing.T) []byte {
 	t.Helper()
 	_, manifests := autoscalerManifests(t, components.Default(), autoscalerInputs())
 	return testutil.Manifest(t, components.AutoscalerName, manifests).Bytes
 }
 
-// podTemplateAnnotations is the annotations of the pod template of the named workload of kind in manifest.
 func podTemplateAnnotations(t *testing.T, manifest []byte, kind, name string) any {
 	t.Helper()
 	return testutil.Field(t, testutil.Named(t, testutil.Documents(t, manifest), kind, name), "spec", "template", "metadata", "annotations")

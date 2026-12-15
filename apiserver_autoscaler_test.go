@@ -1,7 +1,7 @@
 //go:build apiserver
 
-// The autoscaler's retirer and token wait, run from the tools image as their pods run them, read a node list longer than
-// a pipe holds and a server list longer than one argument holds, and hold the autoscaler back until its Secret's mark.
+// The autoscaler's retirer reads a node list longer than a pipe holds and a server list longer than one argument holds,
+// and its token wait holds the Deployment back until the Secret carries the mark, both run from the tools image as their pods run them.
 package talosclusterkit
 
 import (
@@ -100,8 +100,7 @@ func TestAPIServer_TheTokenWaitPassesAtOnceOnTheSameKeyWaitsForANewKeysMarkAndFa
 	assert.NotContains(t, out, "forbidden", "the wait's account may read the Secret it waits for")
 }
 
-// runTokenWait runs the token wait of rendered marked with mark, as its Job's pod runs it with its own account and
-// TIMEOUT set to timeout, and runs then once the wait says it begins, as the token's Application syncs meanwhile.
+// runTokenWait runs the wait as its pod does; then stands for the token's Application syncing while the wait waits.
 func runTokenWait(t *testing.T, server *apiServer, rendered []byte, mark, timeout string, then func()) (string, time.Duration, error) {
 	t.Helper()
 	if mark != "" {

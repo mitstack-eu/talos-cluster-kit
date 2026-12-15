@@ -189,8 +189,6 @@ func TestAutoscaler_ATokenSealedBeforeItsSecretCarriedTheMarkIsSealedAnewOnceWit
 	assert.Equal(t, head, e.GitHub.Head(e.Repo()), "a token that marks its Secret is not sealed again")
 }
 
-// withoutSecretMark is the token file with no template on its SealedSecret, as a release sealed it before the Secret
-// carried the mark.
 func withoutSecretMark(t *testing.T, file string) string {
 	t.Helper()
 	var out []string

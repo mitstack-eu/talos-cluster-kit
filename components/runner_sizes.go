@@ -63,6 +63,8 @@ type RunnerRoom struct {
 	// DedicatedNodes is what each dedicated node offers job pods by its newest node report; a dedicated server no
 	// report has read yet is absent, so it adds no room.
 	DedicatedNodes []ServerRoom
+	// UnreportedDedicated names the node of each dedicated server no node report has read yet, which adds no room.
+	UnreportedDedicated []string
 	// NotOffered names each type the Cloud pool lists that no location of it sells now; one Hetzner publishes keeps its
 	// room in CloudPoolTypes, so a stock blip lowers no maximum, and one it does not publish adds none.
 	NotOffered []string
@@ -92,15 +94,51 @@ func (s RunnerSize) JobPods(room ServerRoom) int {
 // MaxRunners is the most jobs of size that run at once: the Cloud pool's maximum times the most job pods a server of
 // any type it lists holds, since it may order any of them, plus each dedicated node's.
 func (r RunnerRoom) MaxRunners(size RunnerSize) int {
-	most := 0
-	for _, t := range r.CloudPoolTypes {
-		most = max(most, size.JobPods(t))
-	}
+	_, most := r.roomiestType(size)
 	total := r.CloudPoolMax * most
 	for _, node := range r.DedicatedNodes {
 		total += size.JobPods(node)
 	}
 	return total
+}
+
+// roomiestType is the Cloud pool type whose server holds the most jobs of size, the first listed on a tie, and how
+// many it holds.
+func (r RunnerRoom) roomiestType(size RunnerSize) (name string, most int) {
+	for _, t := range r.CloudPoolTypes {
+		if pods := size.JobPods(t); pods > most {
+			name, most = t.Name, pods
+		}
+	}
+	return name, most
+}
+
+// Capacity names each rendered size's maximum with the servers that hold its jobs, then each dedicated server no node
+// report has read; each line about a size starts with its name, so the small size's leads.
+func (r RunnerRoom) Capacity() []string {
+	var lines []string
+	for _, size := range r.Rendered() {
+		lines = append(lines, fmt.Sprintf("%s jobs: at most %d at once, %s", size.Name, r.MaxRunners(size), strings.Join(r.holders(size), " and ")))
+	}
+	for _, node := range r.UnreportedDedicated {
+		lines = append(lines, fmt.Sprintf("the dedicated server %s adds no room until a node report reads it", node))
+	}
+	return lines
+}
+
+// holders names how many jobs of size a server of the Cloud pool's roomiest type holds across its maximum, then how
+// many each dedicated node that holds one does.
+func (r RunnerRoom) holders(size RunnerSize) []string {
+	var held []string
+	if name, most := r.roomiestType(size); most > 0 && r.CloudPoolMax > 0 {
+		held = append(held, fmt.Sprintf("%d on each of the Cloud pool's %d servers as a %s", most, r.CloudPoolMax, name))
+	}
+	for _, node := range r.DedicatedNodes {
+		if pods := size.JobPods(node); pods > 0 {
+			held = append(held, fmt.Sprintf("%d on %s", pods, node.Name))
+		}
+	}
+	return held
 }
 
 // Shortfalls names, with its figures, each size whose scale set renders while no server on sale holds a job of it, then

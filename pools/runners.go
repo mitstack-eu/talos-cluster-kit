@@ -12,7 +12,7 @@ import (
 
 // RunnerRoom is the room the plane's runner scale sets take their maxima from: each Cloud pool type Hetzner publishes,
 // whether or not it sells it now, by what read measures of members or else its published size, and each dedicated
-// server read names, less the DaemonSets on it.
+// server read names, less the DaemonSets on it, beside the name of each one read does not name.
 func RunnerRoom(ctx context.Context, plane controlplane.Plane, p Pools, members []controlplane.Server, read *report.Read) (components.RunnerRoom, error) {
 	room := components.RunnerRoom{CloudPoolMax: p.Cloud.Max}
 	measured, offers, err := reportedRoom(members, read)
@@ -55,6 +55,7 @@ func RunnerRoom(ctx context.Context, plane controlplane.Plane, p Pools, members 
 	for _, d := range p.Dedicated {
 		offered, ok := offers[d.Hostname()]
 		if !ok {
+			room.UnreportedDedicated = append(room.UnreportedDedicated, d.Hostname())
 			continue
 		}
 		server, err := sizer.serverRoom(d.Hostname(), offered, dedicatedNodeLabels())

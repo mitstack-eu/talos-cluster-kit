@@ -39,6 +39,15 @@ func (p Plane) runnerRoomShort() (cause, detail string) {
 	return CauseRunnerRoomShort, strings.Join(short, "; ")
 }
 
+// RunnerCapacity names each scale set's maximum with the servers that hold its jobs, and each dedicated server no node
+// report has read, and nothing for a plane without runners.
+func (p Plane) RunnerCapacity() string {
+	if p.Runners == nil {
+		return ""
+	}
+	return strings.Join(p.Runners.Room.Capacity(), "; ")
+}
+
 // RunnerRoomNotes names each stock gap of the runners' Cloud pool that fails no health, and nothing for a plane without
 // runners.
 func (p Plane) RunnerRoomNotes() string {

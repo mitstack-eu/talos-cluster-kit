@@ -271,9 +271,9 @@ room. It reads each server's figures from that report:
   type that Hetzner does not publish at all adds no room, and the status
   detail notes it too.
 - Each dedicated server offers what its node, `robot-<server number>`, last
-  reported. A dedicated server no node report names yet adds no room. The
-  robot cluster module passes no dedicated server, so a robot cluster's
-  Robot worker adds no room to its scale sets.
+  reported. A dedicated server no node report names yet adds no room, and the
+  status detail names it until a report does. The robot cluster module passes
+  its Robot worker as the one dedicated server, under the worker's node name.
 - From each server's allocatable CPU and memory, the kit takes away what the
   DaemonSets that run there ask for. Its whole cores are its allocatable CPU
   rounded down to whole cores, so a cpx32's 3950m gives three, the N minus one
@@ -288,6 +288,20 @@ dedicated node's jobs add to that.
 A cx43 shows the sum. Its room holds two small jobs, so a Cloud pool of at
 most 20 cx43s allows 40 small runners. A dedicated node whose room holds ten
 small jobs makes it 50.
+
+A runner cluster's status detail opens with each scale set's maximum and the
+servers behind it, one line per size, small first. The platform keeps only
+the first 300 bytes of a status detail, so the small size's line comes first
+to stay in what the platform shows. The pool and node above read like this:
+
+```text
+small jobs: at most 50 at once, 2 on each of the Cloud pool's 20 servers as a cx43 and 10 on robot-1234567; medium jobs: ...
+```
+
+A line for each dedicated server no node report has read follows the sizes,
+such as "the dedicated server robot-2999999 adds no room until a node report
+reads it". `RunnerRoom.Capacity` in `components/runner_sizes.go` writes these
+lines, and the robot cluster module's observe puts them first.
 
 A size no server holds renders no scale set, so no scale set ever renders with
 a maximum of 0. A pool of cpx32s alone renders no large scale set, and a

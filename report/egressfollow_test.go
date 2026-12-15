@@ -112,7 +112,7 @@ func follower(t *testing.T, cluster *fakeEgressCluster, route *reachRoute, now *
 		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
 	}
 	return &report.EgressFollow{
-		Origin: &url.URL{Scheme: "https", Host: "example.com"}, Subscription: "sub_0123456789ab", Fixed: fixedDeny,
+		Rules: rules, Origin: &url.URL{Scheme: "https", Host: "example.com"}, Subscription: "sub_0123456789ab", Fixed: fixedDeny,
 		Cluster: cluster, Client: &http.Client{Transport: transport}, Log: &bytes.Buffer{}, Now: func() time.Time { return *now },
 	}
 }
@@ -231,8 +231,8 @@ func TestEgressFollow_LeavesTheLastPolicyInPlaceWhenTheRouteRefusesOrNamesAHostN
 		"a refusal":                 func(*testing.T) func(http.ResponseWriter) { return refusing(http.StatusForbidden) },
 		"a server error":            func(*testing.T) func(http.ResponseWriter) { return refusing(http.StatusInternalServerError) },
 		"an answer with no version": func(t *testing.T) func(http.ResponseWriter) { return answering(t, report.ReachJob{}) },
-		"a pattern in the reach set": func(t *testing.T) func(http.ResponseWriter) {
-			return answering(t, report.ReachJob{Version: versionB, Blocks: []report.ReachBlock{{Block: "example-block", Hosts: []report.ReachHost{{Host: "*.example.com", Port: 443}}}}})
+		"a host the reach-host rule refuses": func(t *testing.T) func(http.ResponseWriter) {
+			return answering(t, report.ReachJob{Version: versionB, Blocks: []report.ReachBlock{{Block: "example-block", Hosts: []report.ReachHost{{Host: "refused.example.com", Port: 443}}}}})
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -249,4 +249,28 @@ func TestEgressFollow_LeavesTheLastPolicyInPlaceWhenTheRouteRefusesOrNamesAHostN
 			assert.Len(t, cluster.applied, before, "objects written after the failure: %v", cluster.kinds()[before:])
 		})
 	}
+}
+
+func TestEgressFollow_MintsAndWritesNothingWithRulesMissingAnyNameOrRule(t *testing.T) {
+	for name, take := range rulesWithout {
+		t.Run(name, func(t *testing.T) {
+			now := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+			cluster := &fakeEgressCluster{nodes: nodeAddrs}
+			route := &reachRoute{answers: []func(http.ResponseWriter){answering(t, report.ReachJob{Version: versionA})}}
+			f := follower(t, cluster, route, &now)
+			f.Rules = take(rules)
+
+			err := f.Step(context.Background())
+
+			assert.ErrorContains(t, err, "the egress rules name no")
+			assert.Empty(t, cluster.minted, "tokens minted")
+			assert.Empty(t, cluster.applied, "objects written")
+			assert.Empty(t, cluster.restarts, "restarts of the guard")
+		})
+	}
+}
+
+func TestNewReachClient_WaitsTwentySecondsPastTheHoldItIsGiven(t *testing.T) {
+	assert.Equal(t, 50*time.Second, report.NewReachClient(30*time.Second).Timeout)
+	assert.Equal(t, 70*time.Second, report.NewReachClient(50*time.Second).Timeout)
 }

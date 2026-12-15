@@ -4,12 +4,12 @@ package components_test
 // namespace, and lets the node report's policy writer change the guard's own objects alone.
 
 import (
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/mitstack-eu/block-kit/helpers/egressnames"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -17,14 +17,18 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
-// releasedGuard is the image block-kit's v0.102.0 release published for the guard.
-const releasedGuard = "ghcr.io/mitstack-eu/egress-guard:v0.102.0@sha256:1e03fe0cddd287f2eeb30c46194ccb0bec50242debd76b3f2d398a4892446286"
+// The label and value a test block hands the kit for its guard-only namespaces.
+const (
+	guardOnlyLabel = "example.com/guard-only"
+	guardOnlyValue = "yes"
+)
 
 func guardDocs(t *testing.T) []map[string]any {
 	t.Helper()
 	return testutil.Documents(t, testutil.Manifest(t, "mitstack-egress-guard", components.HostingServed().Served).Bytes)
 }
 
+// The guard's manifest is the one place its image is pinned, by a release tag and its digest.
 func TestHostingServed_RunsTwoReplicasOfTheReleasedGuardImageByDigest(t *testing.T) {
 	guard := testutil.Named(t, guardDocs(t), "Deployment", components.EgressGuardName)
 
@@ -32,8 +36,8 @@ func TestHostingServed_RunsTwoReplicasOfTheReleasedGuardImageByDigest(t *testing
 	assert.EqualValues(t, 2, testutil.Field(t, guard, "spec", "replicas"), "two replicas, so a copy keeps its way out through one node's loss")
 	containers := testutil.Field(t, guard, "spec", "template", "spec", "containers").([]any)
 	require.Len(t, containers, 1)
-	assert.Equal(t, releasedGuard, testutil.Field(t, containers[0], "image"))
-	assert.Equal(t, releasedGuard, components.EgressGuardImage)
+	assert.Regexp(t, regexp.MustCompile(`^ghcr\.io/[a-z0-9/-]+:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$`), testutil.Field(t, containers[0], "image"))
+	assert.Equal(t, testutil.Field(t, containers[0], "image"), components.EgressGuardImage)
 }
 
 func TestHostingServed_RunsTheGuardWithTheKitsHardenedPodSettingsAndNoKubernetesToken(t *testing.T) {
@@ -91,16 +95,30 @@ func TestHostingServed_LetsThePolicyWriterChangeTheGuardsOwnObjectsAlone(t *test
 		testutil.Field(t, binding, "subjects"))
 }
 
-func guardFlows(t *testing.T) (map[string]testutil.CiliumEndpoint, []map[string]any) {
-	t.Helper()
-	flows := testutil.Documents(t, testutil.Manifest(t, "mitstack-hosting-flows", components.HostingServed().Served).Bytes)
+func flowPods() map[string]testutil.CiliumEndpoint {
 	return map[string]testutil.CiliumEndpoint{
 		"cluster DNS": testutil.Endpoint("kube-system", nil, map[string]string{"k8s-app": "kube-dns"}),
 		"the guard":   testutil.Endpoint(components.EgressGuardNamespace, nil, map[string]string{"app.kubernetes.io/name": components.EgressGuardName, "mitstack.dev/app": components.EgressGuardName}),
-		"a copy": testutil.Endpoint("copies-example-block", map[string]string{egressnames.GuardOnlyNamespaceLabel: egressnames.GuardOnlyNamespaceValue},
+		"a copy": testutil.Endpoint("copies-example-block", map[string]string{guardOnlyLabel: guardOnlyValue},
 			map[string]string{"mitstack.dev/app": "example-block"}),
+		"a namespace whose label holds another value": testutil.Endpoint("copies-other-block", map[string]string{guardOnlyLabel: "no"},
+			map[string]string{"mitstack.dev/app": "other-block"}),
 		"an app": testutil.Endpoint("app-shop", map[string]string{"mitstack.dev/subscription": "sub_1"}, map[string]string{"mitstack.dev/app": "shop"}),
-	}, flows
+	}
+}
+
+func servedFlows(t *testing.T) []map[string]any {
+	t.Helper()
+	return testutil.Documents(t, testutil.Manifest(t, "mitstack-hosting-flows", components.HostingServed().Served).Bytes)
+}
+
+// guardFlows are the served hosting flows with the guard's flows rendered from the test block's label.
+func guardFlows(t *testing.T) (map[string]testutil.CiliumEndpoint, []map[string]any) {
+	t.Helper()
+	rendered, err := components.EgressGuardFlows(guardOnlyLabel, guardOnlyValue)
+	require.NoError(t, err)
+	assert.Equal(t, components.EgressGuardFlowsName, rendered.Name)
+	return flowPods(), append(servedFlows(t), testutil.Documents(t, rendered.Bytes)...)
 }
 
 func grantsOf(t *testing.T, pods map[string]testutil.CiliumEndpoint, flows []map[string]any, pod string) []string {
@@ -129,7 +147,7 @@ func TestHostingFlows_LetACopyLookUpTheGuardsExactNameAlone(t *testing.T) {
 	for _, policy := range flows {
 		for _, spec := range testutil.ListOf(policy["specs"]) {
 			labels, _ := testutil.Field(t, spec, "endpointSelector", "matchLabels").(map[string]any)
-			if _, guardOnly := labels["k8s:io.cilium.k8s.namespace.labels."+egressnames.GuardOnlyNamespaceLabel]; !guardOnly {
+			if _, guardOnly := labels["k8s:io.cilium.k8s.namespace.labels."+guardOnlyLabel]; !guardOnly {
 				continue
 			}
 			for _, rule := range testutil.ListOf(testutil.Field(t, spec, "egress")) {
@@ -156,15 +174,68 @@ func TestHostingFlows_LetTheGuardTakeTunnelsFromCopiesAlone(t *testing.T) {
 	}
 	assert.Equal(t, []string{"ingress with a copy on 4750/TCP 15008/TCP"}, ingress)
 	assert.NotContains(t, grantsOf(t, pods, flows, "an app"), "egress with the guard on 4750/TCP 15008/TCP", "a pod outside a guard-only namespace")
+	assert.Empty(t, grantsOf(t, pods, flows, "a namespace whose label holds another value"), "a namespace whose label holds another value")
 }
 
-func TestHostingSigners_AddsTheGuardsSignerOnceWithBlockKitsPipelineIdentity(t *testing.T) {
+// The served flows are the same for every cluster, so they name no label a block's framework owns and give the guard no
+// way in, which the flows rendered from the block's label alone give.
+func TestHostingServed_FlowsGiveTheGuardNoWayInAndACopyNoWayOut(t *testing.T) {
+	pods := flowPods()
+	flows := servedFlows(t)
+
+	for _, g := range grantsOf(t, pods, flows, "the guard") {
+		assert.False(t, strings.HasPrefix(g, "ingress"), "the served flows grant the guard %s", g)
+	}
+	assert.Empty(t, grantsOf(t, pods, flows, "a copy"))
+	for _, m := range components.HostingServed().Served {
+		assert.NotEqual(t, components.EgressGuardFlowsName, m.Name, "the guard's flows are rendered per cluster, never served alike")
+	}
+}
+
+func TestEgressGuardFlows_RefusesAMissingOrMalformedLabelOrValue(t *testing.T) {
+	for name, tc := range map[string]struct{ label, value string }{
+		"no label":                          {"", guardOnlyValue},
+		"no value":                          {guardOnlyLabel, ""},
+		"a label with a space":              {"example.com/guard only", guardOnlyValue},
+		"a label with a colon":              {"example.com/guard:only", guardOnlyValue},
+		"a label with two slashes":          {"example.com/guard/only", guardOnlyValue},
+		"a label with an upper-case prefix": {"Example.com/guard-only", guardOnlyValue},
+		"a label name past 63":              {"example.com/" + strings.Repeat("a", 64), guardOnlyValue},
+		"a value with a quote":              {guardOnlyLabel, `yes"`},
+		"a value with a line break":         {guardOnlyLabel, "yes\nno"},
+		"a value past 63":                   {guardOnlyLabel, strings.Repeat("a", 64)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rendered, err := components.EgressGuardFlows(tc.label, tc.value)
+
+			assert.ErrorContains(t, err, "guard-only namespace label")
+			assert.Empty(t, rendered.Bytes)
+		})
+	}
+}
+
+func TestEgressGuardFlows_TakesALabelWithNoPrefix(t *testing.T) {
+	rendered, err := components.EgressGuardFlows("guard-only", "true")
+
+	require.NoError(t, err)
+	pods := map[string]testutil.CiliumEndpoint{
+		"cluster DNS": testutil.Endpoint("kube-system", nil, map[string]string{"k8s-app": "kube-dns"}),
+		"the guard":   testutil.Endpoint(components.EgressGuardNamespace, nil, map[string]string{"app.kubernetes.io/name": components.EgressGuardName}),
+		"a copy":      testutil.Endpoint("copies", map[string]string{"guard-only": "true"}, nil),
+	}
+	assert.Contains(t, grantsOf(t, pods, testutil.Documents(t, rendered.Bytes), "a copy"), "egress with the guard on 4750/TCP 15008/TCP")
+}
+
+// The guard's signer is the trust anchor the kit holds once, for the repository its manifest pins the image from.
+func TestHostingSigners_AddsTheGuardsSignerOnceForTheRepositoryOfThePinnedImage(t *testing.T) {
 	block := components.Signer{Repository: "ghcr.io/acme/example-block", Issuer: "https://token.actions.githubusercontent.com",
 		Subject: "https://github.com/acme/example-block/.github/workflows/release.yml@refs/heads/main"}
+	repository, _, _ := strings.Cut(components.EgressGuardImage, ":")
 
 	signers := components.HostingSigners([]components.Signer{block})
 
-	assert.Equal(t, []components.Signer{block, {Repository: "ghcr.io/mitstack-eu/egress-guard", Issuer: "https://token.actions.githubusercontent.com",
-		Subject: "https://github.com/mitstack-eu/block-kit/.github/workflows/ci-go.yml@refs/heads/main"}}, signers)
+	assert.Equal(t, []components.Signer{block, components.EgressGuardSigner}, signers)
+	assert.Equal(t, repository, components.EgressGuardSigner.Repository)
+	assert.NotEmpty(t, components.EgressGuardSigner.Subject)
 	assert.Equal(t, signers, components.HostingSigners(signers), "a list that holds the guard's repository already")
 }

@@ -6,11 +6,13 @@ package report_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/netip"
 	"net/url"
+	"strings"
 	"testing"
+	"time"
 
-	"github.com/mitstack-eu/block-kit/helpers/egressnames"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -18,6 +20,30 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
+
+// rules are a test framework's names and rules, which refuse an id or host starting "refused", so a test tells the
+// rules it is handed apart from any framework's own.
+var rules = report.EgressRules{
+	CopyLabel: "example.com/copy-of", GuardOnlyLabel: "example.com/guard-only", GuardOnlyValue: "yes",
+	CheckBlockID: func(id string) error {
+		if strings.HasPrefix(id, "refused") {
+			return errors.New("the test's rules refuse the block id " + id)
+		}
+		return nil
+	},
+	IsReachHost: func(host string, _ int) bool { return host != "" && !strings.HasPrefix(host, "refused") },
+	ReachHold:   30 * time.Second,
+}
+
+// rulesWithout is rules with one name or rule taken out.
+var rulesWithout = map[string]func(report.EgressRules) report.EgressRules{
+	"the copy label":                 func(r report.EgressRules) report.EgressRules { r.CopyLabel = ""; return r },
+	"the guard-only namespace label": func(r report.EgressRules) report.EgressRules { r.GuardOnlyLabel = ""; return r },
+	"the guard-only namespace value": func(r report.EgressRules) report.EgressRules { r.GuardOnlyValue = ""; return r },
+	"the block-id check":             func(r report.EgressRules) report.EgressRules { r.CheckBlockID = nil; return r },
+	"the reach-host rule":            func(r report.EgressRules) report.EgressRules { r.IsReachHost = nil; return r },
+	"the reach hold":                 func(r report.EgressRules) report.EgressRules { r.ReachHold = 0; return r },
+}
 
 func kubeList(t *testing.T, items ...map[string]any) []byte {
 	t.Helper()
@@ -31,17 +57,17 @@ func namespace(name string, labels map[string]string) map[string]any {
 }
 
 func copyAccount(namespace, name, block string) map[string]any {
-	return map[string]any{"metadata": map[string]any{"name": name, "namespace": namespace, "labels": map[string]string{egressnames.CopyBlockLabel: block}}}
+	return map[string]any{"metadata": map[string]any{"name": name, "namespace": namespace, "labels": map[string]string{rules.CopyLabel: block}}}
 }
 
-var guardOnly = map[string]string{egressnames.GuardOnlyNamespaceLabel: egressnames.GuardOnlyNamespaceValue}
+var guardOnly = map[string]string{rules.GuardOnlyLabel: rules.GuardOnlyValue}
 
 func TestCopySubjects_MapsEachBlockToTheAccountItsCopiesRunAsInAGuardOnlyNamespace(t *testing.T) {
 	var log bytes.Buffer
 	namespaces := kubeList(t, namespace("copies-example-block", guardOnly), namespace("copies-other-block", guardOnly))
 	accounts := kubeList(t, copyAccount("copies-example-block", "copy", "example-block"), copyAccount("copies-other-block", "copy", "other-block"))
 
-	subjects, err := report.CopySubjects(namespaces, accounts, &log)
+	subjects, err := report.CopySubjects(rules, namespaces, accounts, &log)
 
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{
@@ -62,15 +88,15 @@ func TestCopySubjects_LeavesOutAndLogsAnAccountOutsideAGuardOnlyNamespaceAValueT
 			[]map[string]any{copyAccount("shop", "copy", "example-block")},
 			`copy subjects: left out "system:serviceaccount:shop:copy": its namespace "shop" is not guard-only`,
 		},
-		"an account in a namespace whose guard-only label is not true": {
-			[]map[string]any{namespace("shop", map[string]string{egressnames.GuardOnlyNamespaceLabel: "false"})},
+		"an account in a namespace whose guard-only label holds another value": {
+			[]map[string]any{namespace("shop", map[string]string{rules.GuardOnlyLabel: "no"})},
 			[]map[string]any{copyAccount("shop", "copy", "example-block")},
 			`copy subjects: left out "system:serviceaccount:shop:copy": its namespace "shop" is not guard-only`,
 		},
 		"a label value the block-id check refuses": {
 			[]map[string]any{namespace("copies", guardOnly)},
-			[]map[string]any{copyAccount("copies", "copy", "Example_Block")},
-			`copy subjects: left out "system:serviceaccount:copies:copy": ` + egressnames.CheckBlockID("Example_Block").Error(),
+			[]map[string]any{copyAccount("copies", "copy", "refused-block")},
+			`copy subjects: left out "system:serviceaccount:copies:copy": ` + rules.CheckBlockID("refused-block").Error(),
 		},
 		"a block id two accounts claim": {
 			[]map[string]any{namespace("copies-a", guardOnly), namespace("copies-b", guardOnly)},
@@ -81,7 +107,7 @@ func TestCopySubjects_LeavesOutAndLogsAnAccountOutsideAGuardOnlyNamespaceAValueT
 		t.Run(name, func(t *testing.T) {
 			var log bytes.Buffer
 
-			subjects, err := report.CopySubjects(kubeList(t, tc.namespaces...), kubeList(t, tc.accounts...), &log)
+			subjects, err := report.CopySubjects(rules, kubeList(t, tc.namespaces...), kubeList(t, tc.accounts...), &log)
 
 			require.NoError(t, err)
 			assert.Empty(t, subjects)
@@ -91,9 +117,29 @@ func TestCopySubjects_LeavesOutAndLogsAnAccountOutsideAGuardOnlyNamespaceAValueT
 }
 
 func TestCopySubjects_RefusesAListThatIsNoKubectlList(t *testing.T) {
-	_, err := report.CopySubjects([]byte("Error from server (Forbidden)"), kubeList(t), &bytes.Buffer{})
+	_, err := report.CopySubjects(rules, []byte("Error from server (Forbidden)"), kubeList(t), &bytes.Buffer{})
 
 	assert.ErrorContains(t, err, "namespace list")
+}
+
+// The kit holds no default for a framework's name or rule, so a program that hands in too few is refused whole.
+func TestCopySubjectsAndGuardPolicy_RefuseRulesMissingAnyNameOrRule(t *testing.T) {
+	namespaces := kubeList(t, namespace("copies", guardOnly))
+	accounts := kubeList(t, copyAccount("copies", "copy", "example-block"))
+	for name, take := range rulesWithout {
+		t.Run(name, func(t *testing.T) {
+			var log bytes.Buffer
+
+			subjects, subjectsErr := report.CopySubjects(take(rules), namespaces, accounts, &log)
+			policy, policyErr := report.GuardPolicy(take(rules), reachJob(report.ReachHost{Host: "api.example.com", Port: 443}), platformOrigin)
+
+			assert.ErrorContains(t, subjectsErr, "the egress rules name no")
+			assert.Nil(t, subjects)
+			assert.Empty(t, log.String())
+			assert.ErrorContains(t, policyErr, "the egress rules name no")
+			assert.Nil(t, policy)
+		})
+	}
 }
 
 var fixedDeny = []netip.Prefix{netip.MustParsePrefix("10.244.0.0/16"), netip.MustParsePrefix("10.96.0.0/12"),
@@ -175,7 +221,7 @@ func dnsNames(t *testing.T, policy []byte) []any {
 }
 
 func TestGuardPolicy_LetsTheGuardLookUpAndReachEachHostOfTheReachSetAndThePlatformByExactNameAlone(t *testing.T) {
-	policy, err := report.GuardPolicy(reachJob(report.ReachHost{Host: "api.example.com", Port: 443},
+	policy, err := report.GuardPolicy(rules, reachJob(report.ReachHost{Host: "api.example.com", Port: 443},
 		report.ReachHost{Host: "objects.example.net", Port: 443}, report.ReachHost{Host: "mail.example.org", Port: 587}), platformOrigin)
 
 	require.NoError(t, err)
@@ -193,7 +239,7 @@ func TestGuardPolicy_LetsTheGuardLookUpAndReachEachHostOfTheReachSetAndThePlatfo
 }
 
 func TestGuardPolicy_DropsAHostThatLeftTheReachSet(t *testing.T) {
-	policy, err := report.GuardPolicy(reachJob(report.ReachHost{Host: "api.example.com", Port: 443}), platformOrigin)
+	policy, err := report.GuardPolicy(rules, reachJob(report.ReachHost{Host: "api.example.com", Port: 443}), platformOrigin)
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{
@@ -203,31 +249,20 @@ func TestGuardPolicy_DropsAHostThatLeftTheReachSet(t *testing.T) {
 	}, guardGrants(t, policy))
 }
 
-func TestGuardPolicy_RefusesAReachSetHoldingAPatternAnAddressOrTheSSHPort(t *testing.T) {
-	for name, host := range map[string]report.ReachHost{
-		"a pattern":       {Host: "*.example.com", Port: 443},
-		"an address":      {Host: "203.0.113.7", Port: 443},
-		"a single label":  {Host: "localhost", Port: 443},
-		"the SSH port":    {Host: "git.example.com", Port: 22},
-		"a trailing dot":  {Host: "api.example.com.", Port: 443},
-		"an empty host":   {Host: "", Port: 443},
-		"a port past 65k": {Host: "api.example.com", Port: 70000},
-	} {
-		t.Run(name, func(t *testing.T) {
-			policy, err := report.GuardPolicy(reachJob(report.ReachHost{Host: "api.example.com", Port: 443}, host), platformOrigin)
+func TestGuardPolicy_RefusesAReachSetHoldingAHostTheReachHostRuleRefuses(t *testing.T) {
+	policy, err := report.GuardPolicy(rules, reachJob(report.ReachHost{Host: "api.example.com", Port: 443},
+		report.ReachHost{Host: "refused.example.com", Port: 443}), platformOrigin)
 
-			assert.Error(t, err)
-			assert.Nil(t, policy)
-		})
-	}
+	assert.ErrorContains(t, err, `"refused.example.com" on port 443`)
+	assert.Nil(t, policy)
 }
 
-func TestGuardPolicy_RefusesAPlatformOriginThatIsNoHTTPSName(t *testing.T) {
-	for _, origin := range []string{"http://api.mitstack.dev", "https://203.0.113.80", "https://localhost"} {
+func TestGuardPolicy_RefusesAPlatformOriginThatIsNoHTTPSNameOrThatTheReachHostRuleRefuses(t *testing.T) {
+	for _, origin := range []string{"http://api.mitstack.dev", "https://refused.example.com"} {
 		parsed, err := url.Parse(origin)
 		require.NoError(t, err)
 
-		_, err = report.GuardPolicy(reachJob(), parsed)
+		_, err = report.GuardPolicy(rules, reachJob(), parsed)
 
 		assert.Error(t, err, origin)
 	}

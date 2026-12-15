@@ -27,18 +27,28 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
-// hostingInline are the inline manifests the hosting set adds, which hold its keys.
+// hostingInline are the inline manifests the hosting set adds: those holding its keys, the signature policy its egress
+// guard's signer always brings, and the guard's flows rendered from the block's guard-only label.
 var hostingInline = []string{
 	"mitstack-openbao-seal-key", "mitstack-sealed-secrets-key", "mitstack-openbao-deploy-key",
-	"mitstack-cluster-repository", "mitstack-openbao-storage", "mitstack-openbao-init",
+	"mitstack-cluster-repository", "mitstack-openbao-storage", "mitstack-openbao-init", components.SignaturePolicyName,
+	components.EgressGuardFlowsName,
 }
+
+// The label and value a test block hands the kit for its guard-only namespaces.
+const (
+	guardOnlyLabel = "example.com/guard-only"
+	guardOnlyValue = "yes"
+)
 
 // hosting makes the plane a hosting install whose DeployKeys hook seals the fixture deploy keys as a block does.
 func hosting(h *harness) {
 	_, recipient := testutil.Recipient(h.t)
 	h.plane.Hosting = &controlplane.Hosting{
-		Repository: testutil.InitRepository,
-		Recipient:  recipient,
+		Repository:     testutil.InitRepository,
+		Recipient:      recipient,
+		GuardOnlyLabel: guardOnlyLabel,
+		GuardOnlyValue: guardOnlyValue,
 		DeployKeys: func(_ context.Context, keys controlplane.HostingKeys) (controlplane.SealedDeployKeys, error) {
 			h.hostingKeys = append(h.hostingKeys, keys)
 			if h.deployKeysErr != nil {
@@ -158,6 +168,97 @@ func TestHosting_ADeployKeysHookThatFailsStopsTheInstallBeforeAnyServer(t *testi
 	for _, r := range []controlplane.Role{controlplane.RoleGateway, controlplane.RoleBuilder, controlplane.RoleServing, controlplane.RoleWorkerBuilder} {
 		assert.Empty(t, h.byRole(r), "%s servers", r)
 	}
+}
+
+// guardOnlySelector is the namespace selector a guard flow rendered from the test block's label carries.
+var guardOnlySelector = map[string]any{"k8s:io.cilium.k8s.namespace.labels." + guardOnlyLabel: guardOnlyValue}
+
+func flowSelectors(t *testing.T, flows []map[string]any) []any {
+	t.Helper()
+	var selectors []any
+	for _, policy := range flows {
+		for _, spec := range testutil.ListOf(policy["specs"]) {
+			selectors = append(selectors, testutil.Field(t, spec, "endpointSelector", "matchLabels"))
+			for _, rule := range testutil.ListOf(testutil.Field(t, spec, "ingress")) {
+				for _, from := range testutil.ListOf(testutil.Field(t, rule, "fromEndpoints")) {
+					selectors = append(selectors, testutil.Field(t, from, "matchLabels"))
+				}
+			}
+		}
+	}
+	return selectors
+}
+
+func TestHosting_TheServingServerServesTheGuardsFlowsForTheBlocksGuardOnlyLabel(t *testing.T) {
+	h := newHarness(t, hosting)
+
+	require.NoError(t, h.converge())
+
+	flows := testutil.Documents(t, []byte(testutil.Kind(servingFile(t, h), "KubeInlineManifestConfig")[slices.Index(names(servingFile(t, h)), components.EgressGuardFlowsName)]["manifest"].(string)))
+	assert.Contains(t, flowSelectors(t, flows), guardOnlySelector, "a copy's side of the flows")
+	for _, policy := range flows {
+		assert.Equal(t, "CiliumClusterwideNetworkPolicy", policy["kind"])
+	}
+}
+
+func TestHosting_AnInstallWithNoGuardOnlyLabelStopsBeforeTheDeployKeysAndAnyServer(t *testing.T) {
+	for name, take := range map[string]func(*controlplane.Hosting){
+		"no label":          func(hs *controlplane.Hosting) { hs.GuardOnlyLabel = "" },
+		"no value":          func(hs *controlplane.Hosting) { hs.GuardOnlyValue = "" },
+		"a malformed label": func(hs *controlplane.Hosting) { hs.GuardOnlyLabel = "example.com/guard only" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, hosting)
+			take(h.plane.Hosting)
+
+			err := h.converge()
+
+			assert.ErrorContains(t, err, "guard-only namespace label")
+			assert.Empty(t, h.hostingKeys, "calls to the DeployKeys hook, which mint a deploy key on the block's repository")
+			for _, r := range []controlplane.Role{controlplane.RoleGateway, controlplane.RoleBuilder, controlplane.RoleServing, controlplane.RoleWorkerBuilder} {
+				assert.Empty(t, h.byRole(r), "%s servers", r)
+			}
+		})
+	}
+}
+
+func TestHosting_EveryReleaseCarriesTheGuardsFlowsForTheBlocksGuardOnlyLabelAndAPlaneHostingNoneCarriesNone(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		opts    []func(*harness)
+		carries bool
+	}{
+		{"a cluster that hosts the platform", []func(*harness){hosting}, true},
+		{"a cluster that hosts no platform", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, tc.opts...)
+			h.withLoadBalancers()
+			plane, err := h.plane.WithGatewayCA()
+			require.NoError(t, err)
+
+			release := h.releaseOf(plane)
+
+			if !tc.carries {
+				assert.NotContains(t, manifestNames(release.Components), components.EgressGuardFlowsName)
+				return
+			}
+			flows := testutil.Documents(t, testutil.Manifest(t, components.EgressGuardFlowsName, release.Components).Bytes)
+			assert.Contains(t, flowSelectors(t, flows), guardOnlySelector)
+		})
+	}
+}
+
+func TestHosting_AReleaseWithNoGuardOnlyLabelIsRefused(t *testing.T) {
+	h := newHarness(t, hosting)
+	h.withLoadBalancers()
+	plane, err := h.plane.WithGatewayCA()
+	require.NoError(t, err)
+	plane.Hosting.GuardOnlyLabel = ""
+
+	_, err = plane.Release(h.read())
+
+	assert.ErrorContains(t, err, "guard-only namespace label")
 }
 
 func TestHosting_TheClusterTakesOnlyItsReportTokenFromThePlatformAndArgoCDReadsItsRepositoryOverSSH(t *testing.T) {

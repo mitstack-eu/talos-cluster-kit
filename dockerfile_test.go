@@ -26,6 +26,10 @@ func TestToolsDockerfile_BuildsMachineConfigWithTheGoReleaseTheModuleNamesPinned
 
 	require.NotNil(t, builder, "tools/Dockerfile builds machine-config in a golang stage pinned by its digest")
 	assert.Equal(t, string(goDirective[1]), string(builder[1]), "the golang stage runs the Go release go.mod names")
+	program, err := os.ReadFile("cmd/egress-report/go.mod")
+	require.NoError(t, err)
+	assert.Equal(t, string(goDirective[1]), string(regexp.MustCompile(`(?m)^go (\S+)$`).FindSubmatch(program)[1]),
+		"egress-report's module names the Go release the stage runs, which builds it with no toolchain download")
 }
 
 // Each cache's pod runs package-cache, the worker image Job worker-image, and the node report and the egress guard's
@@ -34,10 +38,30 @@ func TestToolsDockerfile_BuildsPackageCacheWorkerImageAndEgressReportInTheGoStag
 	dockerfile, err := os.ReadFile("tools/Dockerfile")
 	require.NoError(t, err)
 
-	for _, binary := range []string{"package-cache", "worker-image", "egress-report"} {
+	for _, binary := range []string{"package-cache", "worker-image"} {
 		assert.Regexp(t, `(?m)^RUN .*go build .*-o /`+binary+` \./cmd/`+binary+`$`, string(dockerfile), "the golang stage builds %s from the kit's source", binary)
+	}
+	assert.Regexp(t, `(?m)^RUN .*go build -C cmd/egress-report .*-o /egress-report \.$`, string(dockerfile), "the golang stage builds egress-report in its own module")
+	for _, binary := range []string{"package-cache", "worker-image", "egress-report"} {
 		assert.Regexp(t, `(?m)^COPY --from=machine-config /`+binary+` /usr/local/bin/`+binary+`$`, string(dockerfile), "the image runs %s by its name", binary)
 	}
+}
+
+// egress-report is a module of its own, since it takes block-kit's names and rules and the kit's root module takes none,
+// so the stage fetches that module's requirements and builds it against the kit's source beside it.
+func TestToolsDockerfile_BuildsEgressReportFromItsOwnModuleAgainstTheKitsSourceBesideIt(t *testing.T) {
+	dockerfile, err := os.ReadFile("tools/Dockerfile")
+	require.NoError(t, err)
+	program, err := os.ReadFile("cmd/egress-report/go.mod")
+	require.NoError(t, err)
+	root, err := os.ReadFile("go.mod")
+	require.NoError(t, err)
+	module := string(regexp.MustCompile(`(?m)^module (\S+)$`).FindSubmatch(root)[1])
+
+	assert.Regexp(t, `(?m)^replace `+regexp.QuoteMeta(module)+` => \.\./\.\.$`, string(program), "egress-report builds against the kit's source, never a released kit")
+	assert.Regexp(t, `(?m)^COPY cmd/egress-report/go\.mod cmd/egress-report/go\.sum cmd/egress-report/$`, string(dockerfile))
+	assert.Regexp(t, `(?m)^RUN .*go mod download -C cmd/egress-report`, string(dockerfile), "the stage fetches egress-report's requirements before its source changes")
+	assert.NotContains(t, string(root), "github.com/mitstack-eu/block-kit", "the kit's root module takes nothing of block-kit")
 }
 
 func TestToolsDockerfile_LetsInAndCopiesEverySourceAndEmbeddedFileOfTheKitsPackagesEachBinaryOfTheGoStageImports(t *testing.T) {
@@ -60,14 +84,15 @@ func TestToolsDockerfile_LetsInAndCopiesEverySourceAndEmbeddedFileOfTheKitsPacka
 		if fields := strings.Fields(line); len(fields) > 2 && fields[0] == "COPY" && !strings.HasPrefix(fields[1], "--") {
 			copied = append(copied, fields[1:len(fields)-1]...)
 		}
-		build := regexp.MustCompile(`^RUN .*go build .* \./(cmd/\S+)$`).FindStringSubmatch(line)
+		build := regexp.MustCompile(`^RUN .*go build (?:-C (cmd/\S+) .* \.|.* \./(cmd/\S+))$`).FindStringSubmatch(line)
 		if build == nil {
 			continue
 		}
 		builds++
-		for _, file := range kitFiles(t, build[1]) {
-			assert.True(t, covered(admitted, file), "tools/Dockerfile.dockerignore lets in %s, which %s builds from", file, build[1])
-			assert.True(t, covered(copied, file), "the machine-config stage copies %s before it builds %s", file, build[1])
+		dir := build[1] + build[2]
+		for _, file := range kitFiles(t, dir) {
+			assert.True(t, covered(admitted, file), "tools/Dockerfile.dockerignore lets in %s, which %s builds from", file, dir)
+			assert.True(t, covered(copied, file), "the machine-config stage copies %s before it builds %s", file, dir)
 		}
 	}
 	assert.Equal(t, 5, builds, "the stage builds machine-config, package-cache, process-list, worker-image and egress-report")

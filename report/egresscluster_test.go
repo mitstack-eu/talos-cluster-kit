@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mitstack-eu/block-kit/helpers/egressnames"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -84,13 +83,27 @@ func TestKubectlCluster_AppliesServerSideAsThePolicyWriterAndMintsATokenForEachA
 
 func TestReadCopySubjects_ListsTheNamespacesAndOnlyTheAccountsCarryingTheCopyLabel(t *testing.T) {
 	run, ran := runner(map[string]string{
-		"kubectl get namespaces":      `{"items":[{"metadata":{"name":"copies","labels":{"` + egressnames.GuardOnlyNamespaceLabel + `":"true"}}}]}`,
-		"kubectl get serviceaccounts": `{"items":[{"metadata":{"name":"copy","namespace":"copies","labels":{"` + egressnames.CopyBlockLabel + `":"example-block"}}}]}`,
+		"kubectl get namespaces":      `{"items":[{"metadata":{"name":"copies","labels":{"` + rules.GuardOnlyLabel + `":"` + rules.GuardOnlyValue + `"}}}]}`,
+		"kubectl get serviceaccounts": `{"items":[{"metadata":{"name":"copy","namespace":"copies","labels":{"` + rules.CopyLabel + `":"example-block"}}}]}`,
 	})
 
-	subjects, err := report.ReadCopySubjects(context.Background(), run, &bytes.Buffer{})
+	subjects, err := report.ReadCopySubjects(context.Background(), run, rules, &bytes.Buffer{})
 
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"example-block": "system:serviceaccount:copies:copy"}, subjects)
-	assert.Equal(t, "kubectl get serviceaccounts --all-namespaces --selector "+egressnames.CopyBlockLabel+" --output json", (*ran)[1].line)
+	assert.Equal(t, "kubectl get serviceaccounts --all-namespaces --selector "+rules.CopyLabel+" --output json", (*ran)[1].line)
+}
+
+func TestReadCopySubjects_RunsNothingWithRulesMissingAnyNameOrRule(t *testing.T) {
+	for name, take := range rulesWithout {
+		t.Run(name, func(t *testing.T) {
+			run, ran := runner(nil)
+
+			subjects, err := report.ReadCopySubjects(context.Background(), run, take(rules), &bytes.Buffer{})
+
+			assert.ErrorContains(t, err, "the egress rules name no")
+			assert.Nil(t, subjects)
+			assert.Empty(t, *ran)
+		})
+	}
 }

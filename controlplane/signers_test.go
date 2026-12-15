@@ -80,9 +80,8 @@ func TestSigners_ABuildAppliesTheListsPolicyWhichItsBuilderFetchesFromTheServing
 		opts []func(*harness)
 		want []string
 	}{
-		{"a cluster that hosts the platform", []func(*harness){hosting, signed}, append(slices.Clone(hostingInline), components.SignaturePolicyName)},
-		{"a cluster that hosts the platform under a list with a private registry", []func(*harness){hosting, privatelySigned},
-			append(slices.Clone(hostingInline), components.SignaturePolicyName)},
+		{"a cluster that hosts the platform", []func(*harness){hosting, signed}, hostingInline},
+		{"a cluster that hosts the platform under a list with a private registry", []func(*harness){hosting, privatelySigned}, hostingInline},
 		{"a cluster that hosts none", []func(*harness){signed}, []string{components.SignaturePolicyName}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

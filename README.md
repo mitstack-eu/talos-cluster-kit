@@ -6323,9 +6323,11 @@ step fails and the last list stays. The public addresses of the ingress load
 balancer and the gateways are not in the list.
 
 The writer acts through the Role `mitstack-egress-policy` in `mitstack-egress`.
-Each of the Role's rules names one object: the guard account's token, which it
-may create, and the guard's ConfigMap, token Secret, Deployment and Cilium
-policy, which it may patch. It may not read, list, watch or delete them. The
+Each of the Role's rules names one object. The writer may create the guard
+account's token. It may create and patch the guard's ConfigMap, token Secret
+and Cilium policy, since its first server-side apply creates each of them and
+the API server checks that as a create of the named object. It may only patch
+the guard's Deployment. It may not read, list, watch or delete any of them. The
 node report's own read of `copySubjects` uses the rights its ClusterRole
 already holds to list namespaces and service accounts.
 

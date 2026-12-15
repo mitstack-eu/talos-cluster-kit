@@ -41,7 +41,7 @@ type Config struct {
 	// ClusterType is the name and type the manifest declares the cluster under; empty takes ResourceCluster.
 	ClusterType string
 	// Runners names the runner services a request's cluster runs, its error refusing the request and nil running none,
-	// and the module renders a copy whose Room is the room of the request's Cloud pool.
+	// and the module renders a copy whose Room is the room of the request's Cloud pool. A Config that sets it sets Autoscaler.
 	Runners func(d contract.Desired) (*components.RunnerInputs, error)
 	// Harbor switches Harbor on for a request's cluster, its error refusing the request and nil running none; the module
 	// reads Harbor's bucket from the binding of the requirement it names.
@@ -85,10 +85,14 @@ var (
 	_ handler.ReplacementPlanner = (*Cluster)(nil)
 )
 
-// New panics on a Config without a block id or a boundary, since no operator can run without them.
+// New panics on a Config without a block id or a boundary, since no operator can run without them, and on one whose
+// runners would wait for a pool the autoscaler does not grow.
 func New(cfg Config) *Cluster {
 	if cfg.Block == "" || cfg.Boundary == "" {
 		panic("robotcluster: a Config needs its Block and its Boundary")
+	}
+	if cfg.Runners != nil && !cfg.Autoscaler {
+		panic("robotcluster: a Config with Runners needs Autoscaler, since a runner pool grows only through the cluster autoscaler")
 	}
 	return &Cluster{cfg: cfg.withDefaults(), renderings: renderingCache{kept: map[renderingID]*Rendering{}}}
 }

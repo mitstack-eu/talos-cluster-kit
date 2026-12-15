@@ -109,7 +109,7 @@ spec:
               set -euo pipefail
               talosctl -e "$HOST_IP" -n "$HOST_IP" get machineconfig v1alpha1 -o 'jsonpath={.spec}' \
 {{- if .Box }}
-                | worker-image render-dedicated --release "$RELEASE" --profile "$PROFILE" --box "$BOX" --pin-file "$WORK/pin" >"$WORK/user-data"
+                | worker-image render-dedicated --release "$RELEASE" --profile "$PROFILE" --box "$BOX"{{ if .Extensions }} --extensions "$EXTENSIONS"{{ end }} --pin-file "$WORK/pin" >"$WORK/user-data"
 {{- else }}
                 | worker-image render --release "$RELEASE" --profile "$PROFILE" >"$WORK/user-data"
 {{- end }}
@@ -125,6 +125,10 @@ spec:
 {{- if .Box }}
             - name: BOX
               value: {{ printf "%q" .Box }}
+{{- if .Extensions }}
+            - name: EXTENSIONS
+              value: {{ printf "%q" .Extensions }}
+{{- end }}
 {{- end }}
             - name: WORK
               value: /work

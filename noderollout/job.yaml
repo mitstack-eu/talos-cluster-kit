@@ -134,6 +134,8 @@ spec:
               value: {{ printf "%q" .UpgradeWait }}
             - name: FORWARD_LOGS
               value: {{ printf "%q" .ForwardLogs }}
+            - name: ISOLATE_JOBS
+              value: {{ printf "%q" .IsolateJobs }}
             - name: HOME
               value: /tmp
           securityContext:

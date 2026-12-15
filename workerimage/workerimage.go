@@ -71,32 +71,43 @@ func Job(b Build) ([]byte, error) {
 	if b.Fingerprint == "" {
 		return nil, errors.New("the worker image Job names no configuration fingerprint")
 	}
-	return job(b.ToolsImage, JobName(b.Fingerprint), b.Fingerprint, b.Profile, b.Order, "")
+	return job(jobSpec{toolsImage: b.ToolsImage, name: JobName(b.Fingerprint), fingerprint: b.Fingerprint, profile: b.Profile, order: b.Order})
 }
 
-// job renders a Job that builds a Cloud pool's worker image, or the image server of the box JSON names when box is set.
-func job(toolsImage, name, fingerprint string, p nodeconfig.WorkerProfile, o controlplane.WorkerBuilderOrder, box string) ([]byte, error) {
-	release, err := noderollout.Release(toolsImage)
+// jobSpec is what a Job is rendered from: box, the JSON of a dedicated server, and the extensions its image carries are
+// set only for an image server.
+type jobSpec struct {
+	toolsImage, name, fingerprint string
+	profile                       nodeconfig.WorkerProfile
+	order                         controlplane.WorkerBuilderOrder
+	box                           string
+	extensions                    []string
+}
+
+// job renders a Job that builds a Cloud pool's worker image, or the image server of s.box when it is set.
+func job(s jobSpec) ([]byte, error) {
+	release, err := noderollout.Release(s.toolsImage)
 	if err != nil {
 		return nil, err
 	}
-	profile, err := json.Marshal(p)
+	profile, err := json.Marshal(s.profile)
 	if err != nil {
 		return nil, err
 	}
-	order, err := json.Marshal(o)
+	order, err := json.Marshal(s.order)
 	if err != nil {
 		return nil, err
 	}
 	return tmpl.Execute(jobTmpl, map[string]string{
-		"Name":           name,
-		"Box":            box,
+		"Name":           s.name,
+		"Box":            s.box,
+		"Extensions":     strings.Join(s.extensions, " "),
 		"Namespace":      nodeconfig.TalosAPINamespace,
-		"Fingerprint":    fingerprint,
+		"Fingerprint":    s.fingerprint,
 		"TokenNamespace": components.AutoscalerNamespace,
 		"TokenSecret":    components.AutoscalerSecret,
 		"TokenItem":      components.AutoscalerTokenItem,
-		"Image":          toolsImage,
+		"Image":          s.toolsImage,
 		"Release":        release,
 		"Profile":        string(profile),
 		"Order":          string(order),

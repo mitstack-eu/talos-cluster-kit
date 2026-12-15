@@ -32,13 +32,23 @@ type Box struct {
 }
 
 // DedicatedBuild is the Job that makes a dedicated server's image server, the order placing it, under a key that
-// changes with each hardware read.
+// changes with each hardware read, with the Talos system extensions the worker's image carries.
 type DedicatedBuild struct {
 	ToolsImage string
 	Key        string
 	Profile    nodeconfig.WorkerProfile
+	Extensions []string
 	Box        Box
 	Order      controlplane.WorkerBuilderOrder
+}
+
+// DedicatedImage is what an image server's user data is rendered from: the release, the worker profile and the
+// dedicated server, each encoded as the Job hands them, and the system extensions its image carries.
+type DedicatedImage struct {
+	Release    string
+	Profile    string
+	Box        string
+	Extensions []string
 }
 
 const (
@@ -73,29 +83,47 @@ func DedicatedJob(b DedicatedBuild) ([]byte, error) {
 	if b.Key == "" {
 		return nil, errors.New("the image server Job names no key")
 	}
+	if err := controlplane.CheckCrun("the dedicated worker "+b.Box.Hostname, b.Profile, b.Extensions); err != nil {
+		return nil, err
+	}
 	box, err := json.Marshal(b.Box)
 	if err != nil {
 		return nil, err
 	}
-	return job(b.ToolsImage, DedicatedJobName(b.Key), b.Key, b.Profile, b.Order, string(box))
+	return job(jobSpec{toolsImage: b.ToolsImage, name: DedicatedJobName(b.Key), fingerprint: b.Key, profile: b.Profile, order: b.Order,
+		box: string(box), extensions: b.Extensions})
 }
 
-// RenderDedicated is the user data of the image server of the box encoded as JSON, which holds the worker's
-// configuration read from a control-plane node's running one, with the pin of the TLS key it serves under.
-func RenderDedicated(controlPlane []byte, release, profile, box string, now time.Time) (userData, pin string, err error) {
+// readDedicated decodes the worker profile and the dedicated server d holds, and refuses a server whose card it cannot
+// read or a worker lacking an extension its profile needs.
+func readDedicated(d DedicatedImage) (nodeconfig.WorkerProfile, Box, net.HardwareAddr, error) {
 	var p nodeconfig.WorkerProfile
-	if err := json.Unmarshal([]byte(profile), &p); err != nil {
-		return "", "", fmt.Errorf("reading the worker profile: %w", err)
+	if err := json.Unmarshal([]byte(d.Profile), &p); err != nil {
+		return p, Box{}, nil, fmt.Errorf("reading the worker profile: %w", err)
 	}
 	var b Box
-	if err := json.Unmarshal([]byte(box), &b); err != nil {
-		return "", "", fmt.Errorf("reading the dedicated server: %w", err)
+	if err := json.Unmarshal([]byte(d.Box), &b); err != nil {
+		return p, b, nil, fmt.Errorf("reading the dedicated server: %w", err)
 	}
 	mac, err := net.ParseMAC(b.MAC)
 	if err != nil {
-		return "", "", fmt.Errorf("reading the dedicated server's card: %w", err)
+		return p, b, nil, fmt.Errorf("reading the dedicated server's card: %w", err)
 	}
-	cluster, err := nodeconfig.WorkerCluster(controlPlane, p, release)
+	if err := controlplane.CheckCrun("the dedicated worker "+b.Hostname, p, d.Extensions); err != nil {
+		return p, b, nil, err
+	}
+	return p, b, mac, nil
+}
+
+// RenderDedicated is the user data of the image server of d's dedicated server, which builds the worker's image with
+// d's extensions from its configuration read from a control-plane node's running one, with the pin of the TLS key it
+// serves under.
+func RenderDedicated(controlPlane []byte, d DedicatedImage, now time.Time) (userData, pin string, err error) {
+	p, b, mac, err := readDedicated(d)
+	if err != nil {
+		return "", "", err
+	}
+	cluster, err := nodeconfig.WorkerCluster(controlPlane, p, d.Release)
 	if err != nil {
 		return "", "", err
 	}
@@ -114,7 +142,8 @@ func RenderDedicated(controlPlane []byte, release, profile, box string, now time
 	if port == 0 {
 		port = serve.DefaultPort
 	}
-	userData, err = imageServerUserData(config, key, cluster.Network, b.Address.Addr(), port)
+	userData, err = imageServerUserData(imageServer{config: config, key: key, network: cluster.Network, worker: b.Address.Addr(), port: port,
+		extensions: d.Extensions})
 	return userData, key.Pin, err
 }
 

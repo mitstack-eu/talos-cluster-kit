@@ -88,6 +88,7 @@ func Installers() (map[string]string, error) {
 // Image Factory schematic that adds the crun extension, so an upgrade keeps crun on a node that carries it.
 var crunInstallerPins = []struct{ platform, pin string }{
 	{platform: "hcloud", pin: "TALOS_HCLOUD_CRUN_INSTALLER"},
+	{platform: "metal", pin: "TALOS_METAL_CRUN_INSTALLER"},
 }
 
 // CrunInstallers returns the crun installer of each platform the kit pins one for, by that platform's name.

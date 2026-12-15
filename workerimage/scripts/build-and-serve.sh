@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds a Robot worker's Talos metal image on the image server with imager,
 # decompresses it to image.raw, then runs the serve command it is given.
-# Usage: build-and-serve.sh <imager image by digest> <machine configuration> <network router> <serve command>...
+# Usage: build-and-serve.sh <imager image by digest> <machine configuration> <network router> [--system-extension-image <image by digest>]... <serve command>...
+#   Each --system-extension-image adds that Talos system extension to the image.
 #   SERVE_OUT_DIR, SERVE_RESOLV_CONF, SERVE_NET_CLASS, SERVE_ADDRESS_WAIT,
 #   SERVE_PULL_ATTEMPTS and SERVE_PULL_DELAY default to /var/lib/mitstack-image,
 #   /etc/resolv.conf, /sys/class/net, 120 seconds, 30 and 10 seconds.
@@ -70,12 +71,14 @@ pull_imager() {
   docker pull --quiet "$1" > /dev/null || fail "could not pull $1"
 }
 
-# build runs imager with the kit's arguments for the metal profile and discards its output, since it prints every key.
+# build runs imager with the kit's arguments for the metal profile and each extension flag after the configuration,
+# and discards its output, since it prints every key.
 build() {
   local imager=$1 config=$2
+  shift 2
   mkdir -p "$out"
   if ! docker run --rm --privileged -v /dev:/dev -v "$config:/in/config.yaml:ro" -v "$out:/out" \
-    "$imager" metal --arch amd64 --embedded-config-path /in/config.yaml > /dev/null 2>&1; then
+    "$imager" metal --arch amd64 --embedded-config-path /in/config.yaml "$@" > /dev/null 2>&1; then
     rm -f "$config"
     fail "imager failed; its output is discarded because it holds every cluster key"
   fi
@@ -85,12 +88,21 @@ build() {
 }
 
 main() {
-  [ "$#" -ge 4 ] || fail "usage: build-and-serve.sh <imager> <configuration> <router> <serve command>..."
-  await_lease "$3" "$(private_interface)"
-  route_through_gateway "$3"
-  pull_imager "$1"
-  build "$1" "$2"
-  exec "${@:4}"
+  local usage="usage: build-and-serve.sh <imager> <configuration> <router> [--system-extension-image <image>]... <serve command>..."
+  [ "$#" -ge 4 ] || fail "$usage"
+  local imager=$1 config=$2 router=$3 extensions=()
+  shift 3
+  while [ "${1:-}" = --system-extension-image ]; do
+    [ -n "${2:-}" ] || fail "--system-extension-image names no image"
+    extensions+=("$1" "$2")
+    shift 2
+  done
+  [ "$#" -ge 1 ] || fail "$usage"
+  await_lease "$router" "$(private_interface)"
+  route_through_gateway "$router"
+  pull_imager "$imager"
+  build "$imager" "$config" "${extensions[@]}"
+  exec "$@"
 }
 
 main "$@"

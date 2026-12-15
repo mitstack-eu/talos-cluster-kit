@@ -607,12 +607,13 @@ describes.
 
 ### How a worker comes to carry crun
 
-`tools/crun.env` pins two images by digest. The first is the crun extension
-itself. The second is an installer, the image a Talos node upgrades itself
-from, for Hetzner Cloud servers. Sidero Labs' Image Factory, its service that
-builds Talos images with chosen extensions, builds that installer from a
-schematic. A schematic is the Image Factory's list of the extensions an image
-carries, and this one lists crun alone. The file stays apart from
+`tools/crun.env` pins three images by digest. The first is the crun extension
+itself. The other two are installers, the image a Talos node upgrades itself
+from: one for Hetzner Cloud servers and one for dedicated servers, which Talos
+calls `metal`. Sidero Labs' Image Factory, its service that builds Talos
+images with chosen extensions, builds both installers from one schematic. A
+schematic is the Image Factory's list of the extensions an image carries, and
+this one lists crun alone. The file stays apart from
 `tools/tools.env`, which `gateway.Render` copies whole into each gateway's
 start-up configuration, so a gateway's `tools.env` holds no crun pin. The crun
 installer reaches a gateway only as one more image in its mirror list, as the
@@ -623,42 +624,34 @@ second item below says.
   worker builder's `build-image.sh` passes the extension to Talos's image
   builder. The control-plane builder gets none, so the control-plane image
   stays the plain one.
-- With the switch on, the cluster's mirror holds the crun installer beside the
-  plain ones.
+- With the switch on, a dedicated worker carries crun and upgrades through
+  the dedicated crun installer. The image server that installs it passes the
+  same extension to Talos's image builder. The kit refuses to render the image
+  of a worker of an isolating cluster that lacks the extension, naming the
+  worker, before any server is ordered.
+- With the switch on, the cluster's mirror holds both crun installers beside
+  the plain ones.
 - The node rollout reads each node's extensions. A node carrying crun upgrades
   through the crun installer pinned for its kind of server, Hetzner Cloud or
-  dedicated. Every other node upgrades through the plain one. A node carrying
-  crun on a kind of server the kit pins no crun installer for stops its
-  zone's rollout before any node changes.
+  dedicated. On an isolating cluster, every worker does too, so a worker an
+  earlier release installed without crun takes it at its next Talos upgrade.
+  Every other node upgrades through the plain one. A node that needs a crun
+  installer on a kind of server the kit pins none for stops its zone's
+  rollout before any node changes.
   A zone is the group of nodes in one Hetzner location, which the rollout
   upgrades together.
 
-Four limits apply:
+Three limits apply:
 
-- The kit pins a crun installer only for Hetzner Cloud. A dedicated worker of
-  an isolating cluster gets no crun, so its job pods cannot start. Its
-  containerd configuration still names a `crun` runtime, with no
-  `runtime_type` saying which program runs it. Talos v1.14.7, the release the
-  kit pins, builds its containerd from Sidero Labs' `pkgs` repository at
-  `v1.14.0-66-ga1a4897`, as
-  [its release notes](https://github.com/siderolabs/talos/releases/tag/v1.14.7)
-  and [its `Makefile`](https://github.com/siderolabs/talos/blob/v1.14.7/Makefile)
-  name. [The `Pkgfile` at that commit](https://github.com/siderolabs/pkgs/blob/a1a4897db70d69ca5b2d8466668b5d3f7d405840/Pkgfile)
-  pins containerd v2.3.7. A scratch node on Talos v1.14.7 also read
-  `containerd://2.3.7` as its runtime in `kubectl get nodes -o wide` on
-  30 November 2026. containerd 2.3.7's `ValidateRuntimeConfig` in
-  `internal/cri/config/config.go` accepts such a runtime and fails only a pod
-  that asks for it. So the worker's containerd should still start, but no
-  dedicated worker has run it.
 - A cluster that sets the switch off after its workers carry crun keeps crun
   on those workers, while its mirror stops holding the crun installer. When
   the node rollout next moves such a worker to a newer Talos release, it still
   names the crun installer. Whether the worker can pull it then is untested,
   and the rollout stops at a node that cannot pull its installer.
 - A running pool's workers keep the extensions they booted with, so an
-  existing isolating pool takes crun only when it is created again. Until
-  then its job pods ask for crun on workers without it, so the pool runs no
-  job. Under runc those pods ran no job either, since their daemon could not
+  existing isolating pool's workers take crun only when they are created
+  again or upgraded to a newer Talos release. Until then its job pods ask for
+  crun on workers without it, so the pool runs no job. Under runc those pods ran no job either, since their daemon could not
   start.
 - Sidero Labs lists `siderolabs/crun` in the extra tier of its extensions,
   which a community maintainer keeps rather than Sidero Labs itself.

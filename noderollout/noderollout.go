@@ -136,6 +136,9 @@ type Rollout struct {
 	WithoutOpenBao bool
 	// ForwardsLogs has each node's configuration send its Talos service and kernel lines to the telemetry Collector.
 	ForwardsLogs bool
+	// IsolatesJobs is whether the cluster's runners isolate each CI job, so every worker upgrades through its platform's
+	// crun installer, the one that keeps the runtime its job pods name.
+	IsolatesJobs bool
 }
 
 // Job renders the objects that give each node of r.Zone r's release and the kit's Talos release, in the namespace the
@@ -209,6 +212,7 @@ func Job(r Rollout) ([]byte, error) {
 		"NodeWait":     strconv.Itoa(nodeWaitSeconds),
 		"UpgradeWait":  strconv.Itoa(upgradeWaitSeconds),
 		"ForwardLogs":  strconv.FormatBool(r.ForwardsLogs),
+		"IsolateJobs":  strconv.FormatBool(r.IsolatesJobs),
 	})
 }
 

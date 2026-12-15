@@ -21,12 +21,14 @@
 # component's command line from Talos's process list for the security scan's kube-bench, and worker-image, which renders
 # a Cloud pool's worker builder from a control-plane node's keys and orders it, so it takes the control plane's packages,
 # and egress-report, which maps each block's copies to their account for the node report and writes the egress guard's
-# policy, deny list and token.
+# policy, deny list and token. egress-report is a module of its own, since it decides by block-kit's names and rules and
+# the kit's root module takes nothing of block-kit, and it builds against the kit's source beside it.
 FROM docker.io/library/golang:1.26.10-alpine@sha256:87c65a688975c0b1d4585d204874c45ca78354670e3a5f11368c5a492303d696 AS machine-config
 
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+COPY cmd/egress-report/go.mod cmd/egress-report/go.sum cmd/egress-report/
+RUN go mod download && go mod download -C cmd/egress-report
 COPY cmd/machine-config/ cmd/machine-config/
 COPY components/ components/
 COPY internal/ internal/
@@ -55,7 +57,7 @@ COPY workerimage/ workerimage/
 COPY cmd/worker-image/ cmd/worker-image/
 RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -ldflags="-s -w" -o /worker-image ./cmd/worker-image
 COPY cmd/egress-report/ cmd/egress-report/
-RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -ldflags="-s -w" -o /egress-report ./cmd/egress-report
+RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -C cmd/egress-report -trimpath -ldflags="-s -w" -o /egress-report .
 RUN find components -name "*.go" -delete
 
 # harbor-engine builds OpenBao's Harbor secrets engine from the source commit harbor-engine.env pins, and the build

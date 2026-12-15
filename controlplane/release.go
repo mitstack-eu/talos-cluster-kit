@@ -33,6 +33,10 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 	if err != nil {
 		return rollout.Release{}, err
 	}
+	guardFlows, err := p.guardFlows()
+	if err != nil {
+		return rollout.Release{}, err
+	}
 	set, err := p.withRunners(p.servedSet())
 	if err != nil {
 		return rollout.Release{}, err
@@ -105,7 +109,7 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 		return rollout.Release{}, err
 	}
 	return rollout.Release{
-		Components: slices.Concat(set.Served, set.Inline, own, signatures, telemetry, coreDNS, escrow, snapshots, openBaoSetup,
+		Components: slices.Concat(set.Served, set.Inline, own, signatures, guardFlows, telemetry, coreDNS, escrow, snapshots, openBaoSetup,
 			serviceProbe, harbor, autoscaler),
 		ToolsImage: toolsImage(),
 		RepoURL:    address,

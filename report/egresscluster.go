@@ -11,8 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mitstack-eu/block-kit/helpers/egressnames"
-
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 )
 
@@ -111,17 +109,20 @@ func (k KubectlCluster) NodeAddresses(ctx context.Context) ([]netip.Addr, error)
 	return append(listed, held...), nil
 }
 
-// ReadCopySubjects lists the namespaces and the service accounts carrying the copy label, and maps them as CopySubjects
-// does.
-func ReadCopySubjects(ctx context.Context, run Runner, log io.Writer) (map[string]string, error) {
+// ReadCopySubjects lists the namespaces and the service accounts carrying the copy label of rules, and maps them as
+// CopySubjects does.
+func ReadCopySubjects(ctx context.Context, run Runner, rules EgressRules, log io.Writer) (map[string]string, error) {
+	if err := rules.check(); err != nil {
+		return nil, err
+	}
 	namespaces, err := run(ctx, nil, "kubectl", "get", "namespaces", "--output", "json")
 	if err != nil {
 		return nil, err
 	}
 	accounts, err := run(ctx, nil, "kubectl", "get", "serviceaccounts", "--all-namespaces",
-		"--selector", egressnames.CopyBlockLabel, "--output", "json")
+		"--selector", rules.CopyLabel, "--output", "json")
 	if err != nil {
 		return nil, err
 	}
-	return CopySubjects(namespaces, accounts, log)
+	return CopySubjects(rules, namespaces, accounts, log)
 }

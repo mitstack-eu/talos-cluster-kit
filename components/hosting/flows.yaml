@@ -233,37 +233,6 @@ specs:
         k8s:app.kubernetes.io/name: mitstack-telemetry-node
     toPorts:
     - ports: [{port: "4318", protocol: TCP}]
-- description: "Every pod in a guard-only namespace looks up the egress guard's name alone through Cilium's DNS proxy and reaches the guard on its tunnel port, which is the one way out of such a namespace."
-  endpointSelector:
-    matchLabels:
-      k8s:io.cilium.k8s.namespace.labels.mitstack.dev/egress-guard-only: "true"
-  egress:
-  - toEndpoints:
-    - matchLabels:
-        k8s:io.kubernetes.pod.namespace: kube-system
-        k8s:k8s-app: kube-dns
-    toPorts:
-    - ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]
-      rules:
-        dns:
-        - matchName: mitstack-egress-guard.mitstack-egress.svc.cluster.local
-  - toEndpoints:
-    - matchLabels:
-        k8s:io.kubernetes.pod.namespace: mitstack-egress
-        k8s:app.kubernetes.io/name: mitstack-egress-guard
-    toPorts:
-    - ports: [{port: "4750", protocol: TCP}, {port: "15008", protocol: TCP}]
-- description: "The egress guard takes tunnels from the pods of guard-only namespaces alone. What it reaches is the policy the node report's policy writer keeps for it."
-  endpointSelector:
-    matchLabels:
-      k8s:io.kubernetes.pod.namespace: mitstack-egress
-      k8s:app.kubernetes.io/name: mitstack-egress-guard
-  ingress:
-  - fromEndpoints:
-    - matchLabels:
-        k8s:io.cilium.k8s.namespace.labels.mitstack.dev/egress-guard-only: "true"
-    toPorts:
-    - ports: [{port: "4750", protocol: TCP}, {port: "15008", protocol: TCP}]
 ---
 # External Secrets reads SSM parameters through this policy alone, so deleting it takes that reach back whole.
 apiVersion: cilium.io/v2

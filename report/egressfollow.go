@@ -13,8 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mitstack-eu/block-kit/helpers/egressnames"
-
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 )
 
@@ -29,9 +27,10 @@ const (
 	// minutes to bring the new one into the guard's volume.
 	reachTokenLifetime = 10 * time.Minute
 	guardTokenRenewal  = reachTokenLifetime / 2
-	// The client waits past the route's hold, which answers a fetch whose after names the current version only then.
-	reachClientTimeout = egressnames.ReachHoldLimit + 20*time.Second
-	reachAnswerLimit   = 4 << 20
+	// The client waits this long past the route's hold, which answers a fetch whose after names the current version only
+	// then.
+	reachClientMargin = 20 * time.Second
+	reachAnswerLimit  = 4 << 20
 	// DenyDigestAnnotation on the guard's pod template names its deny list's digest, so a new list restarts the guard.
 	DenyDigestAnnotation = "mitstack.dev/egress-deny-digest"
 )
@@ -50,6 +49,7 @@ type EgressCluster interface {
 
 // EgressFollow keeps the guard's Cilium policy, deny list and reach token current with the platform's reach route.
 type EgressFollow struct {
+	Rules        EgressRules
 	Origin       *url.URL
 	Subscription string
 	// Fixed are the ranges denied whatever the nodes: the pod, service and node network ranges and the control-plane
@@ -67,8 +67,11 @@ type EgressFollow struct {
 
 // Step renews the guard's token when due, rewrites its deny list from the nodes, then fetches the reach route once,
 // naming the version last applied, and applies the policy of a new version. A failed step changes nothing it did not
-// finish, so the guard keeps its last policy and list.
+// finish, so the guard keeps its last policy and list, and rules missing a name or rule stop it before any write.
 func (f *EgressFollow) Step(ctx context.Context) error {
+	if err := f.Rules.check(); err != nil {
+		return err
+	}
 	if err := f.renewGuardToken(ctx); err != nil {
 		return err
 	}
@@ -82,7 +85,7 @@ func (f *EgressFollow) Step(ctx context.Context) error {
 	if job.Version == f.applied {
 		return nil
 	}
-	policy, err := GuardPolicy(job, f.Origin)
+	policy, err := GuardPolicy(f.Rules, job, f.Origin)
 	if err != nil {
 		return err
 	}
@@ -208,8 +211,10 @@ func (f *EgressFollow) fetch(ctx context.Context) (ReachJob, error) {
 	return job, nil
 }
 
-// NewReachClient is the client the policy writer fetches with, waiting past the route's hold.
-func NewReachClient() *http.Client { return &http.Client{Timeout: reachClientTimeout} }
+// NewReachClient is the client the policy writer fetches with, waiting past hold, the route's hold.
+func NewReachClient(hold time.Duration) *http.Client {
+	return &http.Client{Timeout: hold + reachClientMargin}
+}
 
 func (f *EgressFollow) logf(format string, args ...any) {
 	_, _ = fmt.Fprintf(f.Log, "egress policy: "+format+"\n", args...)

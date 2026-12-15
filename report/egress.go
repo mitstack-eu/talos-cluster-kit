@@ -12,9 +12,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/mitstack-eu/block-kit/contract"
-	"github.com/mitstack-eu/block-kit/helpers/egressnames"
-
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 )
 
@@ -30,9 +27,12 @@ type kubeList struct {
 }
 
 // CopySubjects maps each block id to the subject its copies' account names, from the service accounts carrying the copy
-// label inside namespaces carrying the guard-only label. It leaves out, and logs, an account in any other namespace, a
-// label value that is no block id, and every account of a block id that two accounts claim.
-func CopySubjects(namespaces, accounts []byte, log io.Writer) (map[string]string, error) {
+// label of rules inside namespaces carrying its guard-only label. It leaves out, and logs, an account in any other
+// namespace, a label value the rules' check refuses, and every account of a block id that two accounts claim.
+func CopySubjects(rules EgressRules, namespaces, accounts []byte, log io.Writer) (map[string]string, error) {
+	if err := rules.check(); err != nil {
+		return nil, err
+	}
 	var ns, sa kubeList
 	if err := json.Unmarshal(namespaces, &ns); err != nil {
 		return nil, fmt.Errorf("the namespace list is no kubectl list: %w", err)
@@ -42,11 +42,11 @@ func CopySubjects(namespaces, accounts []byte, log io.Writer) (map[string]string
 	}
 	guardOnly := map[string]bool{}
 	for _, n := range ns.Items {
-		guardOnly[n.Metadata.Name] = n.Metadata.Labels[egressnames.GuardOnlyNamespaceLabel] == egressnames.GuardOnlyNamespaceValue
+		guardOnly[n.Metadata.Name] = n.Metadata.Labels[rules.GuardOnlyLabel] == rules.GuardOnlyValue
 	}
 	claims := map[string][]string{}
 	for _, a := range sa.Items {
-		block, labelled := a.Metadata.Labels[egressnames.CopyBlockLabel]
+		block, labelled := a.Metadata.Labels[rules.CopyLabel]
 		if !labelled {
 			continue
 		}
@@ -55,7 +55,7 @@ func CopySubjects(namespaces, accounts []byte, log io.Writer) (map[string]string
 			logLine(log, "left out %q: its namespace %q is not guard-only", subject, a.Metadata.Namespace)
 			continue
 		}
-		if err := egressnames.CheckBlockID(block); err != nil {
+		if err := rules.CheckBlockID(block); err != nil {
 			logLine(log, "left out %q: %v", subject, err)
 			continue
 		}
@@ -174,10 +174,13 @@ type ReachHost struct {
 }
 
 // GuardPolicy is the guard's Cilium policy: lookups of each host of job and of the platform's origin through Cilium's
-// DNS proxy, and each host on its port, every one by exact name. It refuses a job holding any host that is not an exact
-// name on a port a copy may reach, so a malformed job leaves the last policy in place.
-func GuardPolicy(job ReachJob, origin *url.URL) ([]byte, error) {
-	own, err := originHost(origin)
+// DNS proxy, and each host on its port, every one by exact name. It refuses a job holding any host the reach-host rule of
+// rules refuses, so a malformed job leaves the last policy in place.
+func GuardPolicy(rules EgressRules, job ReachJob, origin *url.URL) ([]byte, error) {
+	if err := rules.check(); err != nil {
+		return nil, err
+	}
+	own, err := originHost(rules, origin)
 	if err != nil {
 		return nil, err
 	}
@@ -185,7 +188,7 @@ func GuardPolicy(job ReachJob, origin *url.URL) ([]byte, error) {
 	names := []string{own.Host}
 	for _, b := range job.Blocks {
 		for _, h := range b.Hosts {
-			if !contract.IsReachHost(h.Host, h.Port) {
+			if !rules.IsReachHost(h.Host, h.Port) {
 				return nil, fmt.Errorf("the reach set of block %q names %q on port %d, which is no exact host on a port a copy may reach", b.Block, h.Host, h.Port)
 			}
 			byPort[h.Port] = append(byPort[h.Port], h.Host)
@@ -216,7 +219,7 @@ func GuardPolicy(job ReachJob, origin *url.URL) ([]byte, error) {
 	})
 }
 
-func originHost(origin *url.URL) (ReachHost, error) {
+func originHost(rules EgressRules, origin *url.URL) (ReachHost, error) {
 	if origin == nil || origin.Scheme != "https" || origin.Hostname() == "" {
 		return ReachHost{}, fmt.Errorf("the platform origin %v is no https origin", origin)
 	}
@@ -228,7 +231,7 @@ func originHost(origin *url.URL) (ReachHost, error) {
 		}
 	}
 	host := strings.ToLower(origin.Hostname())
-	if !contract.IsReachHost(host, port) {
+	if !rules.IsReachHost(host, port) {
 		return ReachHost{}, fmt.Errorf("the platform origin %v is no exact host on a port the guard may reach", origin)
 	}
 	return ReachHost{Host: host, Port: port}, nil

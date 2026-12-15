@@ -24,8 +24,17 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/mitstack-eu/block-kit/contract"
+	"github.com/mitstack-eu/block-kit/helpers/egressnames"
+
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 )
+
+// rules are block-kit's names and rules for a block's copies, which a block labels its copies and checks their reach by.
+var rules = report.EgressRules{
+	CopyLabel: egressnames.CopyBlockLabel, GuardOnlyLabel: egressnames.GuardOnlyNamespaceLabel, GuardOnlyValue: egressnames.GuardOnlyNamespaceValue,
+	CheckBlockID: egressnames.CheckBlockID, IsReachHost: contract.IsReachHost, ReachHold: egressnames.ReachHoldLimit,
+}
 
 const (
 	exitFailed = 1
@@ -46,7 +55,7 @@ func run(ctx context.Context, args []string, env func(string) string, cmd report
 	}
 	switch args[0] {
 	case "copy-subjects":
-		subjects, err := report.ReadCopySubjects(ctx, cmd, stderr)
+		subjects, err := report.ReadCopySubjects(ctx, cmd, rules, stderr)
 		if err != nil {
 			fmt.Fprintf(stderr, "egress-report: %v\n", err)
 			return exitFailed
@@ -91,7 +100,7 @@ func follower(env func(string) string, cmd report.Runner, log io.Writer) (*repor
 		fixed = append(fixed, p)
 	}
 	return &report.EgressFollow{
-		Origin: origin, Subscription: subscription, Fixed: fixed,
-		Cluster: report.KubectlCluster{Run: cmd}, Client: report.NewReachClient(), Log: log, Now: time.Now,
+		Rules: rules, Origin: origin, Subscription: subscription, Fixed: fixed,
+		Cluster: report.KubectlCluster{Run: cmd}, Client: report.NewReachClient(rules.ReachHold), Log: log, Now: time.Now,
 	}, nil
 }

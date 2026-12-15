@@ -114,6 +114,17 @@ jobs:
         working-directory: cmd/scratch-cluster
         run: go test -race ./...
 
+      # egress-report is a module of its own, since it takes block-kit's names and rules, so the root's ./... never reaches it.
+      - name: go vet the egress report command
+        if: ${{ !cancelled() }}
+        working-directory: cmd/egress-report
+        run: go vet ./...
+
+      - name: go test the egress report command
+        if: ${{ !cancelled() }}
+        working-directory: cmd/egress-report
+        run: go test -race ./...
+
       # It pulls trust-manager from quay.io into the gateway's registry image through Docker, so it runs here alone.
       - name: mirror check
         if: ${{ !cancelled() }}

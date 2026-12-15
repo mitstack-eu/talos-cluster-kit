@@ -26,6 +26,9 @@ type Hosting struct {
 	Recipient []byte
 	// DeployKeys, called once with the keys the install mints, returns the deploy keys sealed to them; an error stops the install.
 	DeployKeys func(ctx context.Context, keys HostingKeys) (SealedDeployKeys, error)
+	// GuardOnlyLabel and GuardOnlyValue are the label, and its value, of the namespaces whose pods reach out through the
+	// egress guard alone, as the block's framework names them; a hosting plane renders nothing without both.
+	GuardOnlyLabel, GuardOnlyValue string
 }
 
 // HostingKeys are the keys a hosting install mints.
@@ -49,6 +52,10 @@ func hostingURL() string {
 
 // hostingSet mints the hosting keys, has the block seal its deploy keys to them, and renders the hosting set.
 func (p Plane) hostingSet(ctx context.Context, now time.Time) (components.Set, error) {
+	flows, err := p.guardFlows()
+	if err != nil {
+		return components.Set{}, err
+	}
 	sealKey := make([]byte, components.SealKeyBytes)
 	if _, err := rand.Read(sealKey); err != nil {
 		return components.Set{}, fmt.Errorf("minting OpenBao's seal key: %w", err)
@@ -66,11 +73,28 @@ func (p Plane) hostingSet(ctx context.Context, now time.Time) (components.Set, e
 	for i, loc := range locations {
 		nodes[i] = p.LocatedName(RoleNode, loc)
 	}
-	return components.Hosting(components.HostingInputs{
+	set, err := components.Hosting(components.HostingInputs{
 		SealKey: sealKey, SealedSecretsKeyPEM: keyPEM, SealedSecretsCertPEM: certPEM,
 		SealedWriteKey: sealed.Write, SealedReadKey: sealed.Read, Nodes: nodes,
 		Init: openbaoinit.Inputs{ToolsImage: toolsImage(), Repository: p.Hosting.Repository, Recipient: p.Hosting.Recipient},
 	})
+	if err != nil {
+		return components.Set{}, err
+	}
+	set.Inline = append(set.Inline, flows...)
+	return set, nil
+}
+
+// guardFlows renders the flows of a hosting plane's guard-only namespaces from the label its block names.
+func (p Plane) guardFlows() ([]components.Manifest, error) {
+	if p.Hosting == nil {
+		return nil, nil
+	}
+	flows, err := components.EgressGuardFlows(p.Hosting.GuardOnlyLabel, p.Hosting.GuardOnlyValue)
+	if err != nil {
+		return nil, fmt.Errorf("the hosting plane: %w", err)
+	}
+	return []components.Manifest{flows}, nil
 }
 
 // splitFetched takes out of set the signature policy, the runner services' scale set and package caches and the inline

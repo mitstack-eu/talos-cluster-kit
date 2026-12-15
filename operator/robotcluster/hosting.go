@@ -21,6 +21,7 @@ import (
 	"github.com/ProtonMail/go-crypto/openpgp"
 	"github.com/ProtonMail/go-crypto/openpgp/armor"
 	"github.com/mitstack-eu/block-kit/handler"
+	"github.com/mitstack-eu/block-kit/helpers/egressnames"
 	"github.com/mitstack-eu/block-kit/helpers/safe"
 	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
@@ -94,13 +95,19 @@ func EncryptTo(recipient, plain []byte) (string, error) {
 // hosting gives the install the cluster repository's deploy keys, sealed to the keys it mints, and commits those keys
 // as PGP messages to the recipient.
 func (req ensureRequest) hosting() *controlplane.Hosting {
-	return &controlplane.Hosting{
-		Repository: req.gh.Repo.FullName(),
-		Recipient:  req.params.recipient,
-		DeployKeys: func(ctx context.Context, keys controlplane.HostingKeys) (controlplane.SealedDeployKeys, error) {
-			return req.gh.deployKeys(ctx, keys, req.params.recipient)
-		},
+	h := hostingOf(req.gh.Repo.FullName())
+	h.Recipient = req.params.recipient
+	h.DeployKeys = func(ctx context.Context, keys controlplane.HostingKeys) (controlplane.SealedDeployKeys, error) {
+		return req.gh.deployKeys(ctx, keys, req.params.recipient)
 	}
+	return h
+}
+
+// hostingOf is the hosting a plane renders for the cluster repository named repository, with block-kit's label of the
+// namespaces whose pods reach out through the egress guard alone.
+func hostingOf(repository string) *controlplane.Hosting {
+	return &controlplane.Hosting{Repository: repository,
+		GuardOnlyLabel: egressnames.GuardOnlyNamespaceLabel, GuardOnlyValue: egressnames.GuardOnlyNamespaceValue}
 }
 
 // DeployKey is one deploy key as GitHub lists a repository's keys.

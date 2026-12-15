@@ -2,7 +2,7 @@
 // repository in a GitHub organisation and its own stand-in for the platform, runs a component's own checks, and tears
 // down what carries its label.
 //
-// Usage, from cmd/scratch-cluster, its own module: go run . -label <run> -tools-image <ref> [-commit <sha>] [-harbor] [-autoscaler] [-every-location]
+// Usage, from cmd/scratch-cluster, its own module: go run . -label <run> -tools-image <ref> [-commit <sha>] [-harbor] [-autoscaler] [-every-location] [-reach-hosts <file>]
 // or go run . -label <run> -teardown
 //
 // It exists so a change to a component is proven on a real cluster before a release carries it.
@@ -17,6 +17,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -64,6 +65,8 @@ type inputs struct {
 	platform string
 	// platformToken is the token the stand-in keeps, which the kit opens the helpers' mailboxes under.
 	platformToken string
+	// reachHosts is the absolute path of the file of hosts the stand-in's reach route serves; empty serves none.
+	reachHosts string
 }
 
 func main() {
@@ -93,12 +96,22 @@ func cli(args []string, getenv func(string) string, stderr io.Writer, start func
 	flags.BoolVar(&in.teardown, "teardown", false, "delete everything carrying the label instead of building")
 	flags.StringVar(&in.toolsImage, "tools-image", "", "the tools image the kit's CI pushed for the commit under the run's label")
 	flags.BoolVar(&in.inCommitTree, "in-commit-tree", false, "set by the run itself when it builds inside the named commit")
+	flags.StringVar(&in.reachHosts, "reach-hosts", "", `a file of the hosts the stand-in's reach route serves, one "<block> <host> <port>" a line`)
 	if err := flags.Parse(args); err != nil {
 		return exitRefused
 	}
 	in.label = runLabel(label)
 
 	var refusals []string
+	if in.reachHosts != "" {
+		var err error
+		if in.reachHosts, err = filepath.Abs(in.reachHosts); err == nil {
+			_, err = readReachHostsFile(in.reachHosts)
+		}
+		if err != nil {
+			refusals = append(refusals, "-reach-hosts: "+err.Error())
+		}
+	}
 	if !in.label.valid() {
 		refusals = append(refusals, fmt.Sprintf("-label %q is no run name: it takes %s", label, labelPattern))
 	}

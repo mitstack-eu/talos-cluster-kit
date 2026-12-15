@@ -10071,6 +10071,25 @@ its answer:
   stand-in mints on its first start and keeps in its state directory, which
   the run reads over SSH into memory and hands the kit as the token of its
   events callback.
+- It serves the reach set, the hosts each block's copies may reach, to the
+  egress guard and its policy writer alone. It checks each caller's token
+  against the key set in the newest node report, and serves that key set
+  with the hosts. A fetch for the set the caller already holds waits until
+  the set changes, for 50 seconds at most.
+
+The run's `-reach-hosts <file>` names those hosts, one
+`<block> <host> <port>` a line, such as `example-block api.example.com 443`.
+Blank lines and lines starting with `#` are skipped, and with no file the set
+holds no host. Before it makes anything, the run refuses a line naming a
+wildcard such as `*.example.com`, an IP address, a host with a port attached,
+port 22 or a block id that is no lowercase name, and says which line. To
+change the hosts of a cluster that stands, edit the file and run the command
+again under the same label. That restarts the stand-in, which then serves the
+new set.
+
+The policy writer writes the guard's network policy only when the platform's
+address is a host name. The stand-in serves at its IP address, so on a scratch
+run the guard holds the set but the policy writer refuses to write it.
 
 What the platform itself answers to the enrolment, the report, the lease and
 the mailbox stays unproven by a scratch run.

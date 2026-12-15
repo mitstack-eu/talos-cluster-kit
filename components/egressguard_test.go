@@ -84,13 +84,19 @@ func TestHostingServed_LetsThePolicyWriterChangeTheGuardsOwnObjectsAlone(t *test
 	role := testutil.Named(t, docs, "Role", components.EgressPolicyWriter)
 	binding := testutil.Named(t, docs, "RoleBinding", components.EgressPolicyWriter)
 
-	assert.Equal(t, components.EgressGuardNamespace, testutil.Field(t, role, "metadata", "namespace"))
-	for _, rule := range testutil.Field(t, role, "rules").([]any) {
-		names := testutil.Field(t, rule, "resourceNames").([]any)
-		assert.Len(t, names, 1, "each rule names one object: %v", rule)
-		assert.Contains(t, []any{components.EgressGuardName, components.EgressGuardTokenSecret}, names[0])
-		assert.Subset(t, []any{"create", "patch"}, testutil.Field(t, rule, "verbs"), "no read, list, watch or delete: %v", rule)
+	rule := func(group, resource, name string, verbs ...any) any {
+		return map[string]any{"apiGroups": []any{group}, "resources": []any{resource}, "resourceNames": []any{name}, "verbs": verbs}
 	}
+
+	assert.Equal(t, components.EgressGuardNamespace, testutil.Field(t, role, "metadata", "namespace"))
+	assert.Equal(t, []any{
+		rule("", "serviceaccounts/token", components.EgressGuardName, "create"),
+		// A server-side apply that creates its object is authorized as create of that name.
+		rule("", "configmaps", components.EgressGuardName, "create", "patch"),
+		rule("", "secrets", components.EgressGuardTokenSecret, "create", "patch"),
+		rule("apps", "deployments", components.EgressGuardName, "patch"),
+		rule("cilium.io", "ciliumnetworkpolicies", components.EgressGuardName, "create", "patch"),
+	}, testutil.Field(t, role, "rules"), "each named object alone, with no read, list, watch or delete")
 	assert.Equal(t, []any{map[string]any{"kind": "ServiceAccount", "name": "mitstack-node-report", "namespace": components.SnapshotNamespace}},
 		testutil.Field(t, binding, "subjects"))
 }

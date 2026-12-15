@@ -147,7 +147,7 @@ func TestRun_RenderDedicatedPrintsTheImageServersUserDataAndWritesThePinOfTheKey
 	pinFile := filepath.Join(t.TempDir(), "pin")
 	var stdout, stderr bytes.Buffer
 
-	code := run([]string{"render-dedicated", "--release", release, "--profile", profile, "--box", box, "--pin-file", pinFile},
+	code := run([]string{"render-dedicated", "--release", release, "--profile", profile, "--box", box, "--extensions", crunExtensions(), "--pin-file", pinFile},
 		bytes.NewReader(config), &stdout, &stderr, noCloud)
 
 	require.Equal(t, 0, code, stderr.String())
@@ -157,6 +157,38 @@ func TestRun_RenderDedicatedPrintsTheImageServersUserDataAndWritesThePinOfTheKey
 	assert.Regexp(t, `^sha256//[A-Za-z0-9+/]{43}=$`, string(pin))
 	assert.Contains(t, stdout.String(), "#cloud-config")
 	assert.Contains(t, stdout.String(), workerimage.ServeConfigPath)
+}
+
+// crunExtensions is the --extensions value of a worker whose runners isolate each job.
+func crunExtensions() string {
+	return strings.Join(controlplane.NewWorkerBuild(workerProfile).Extensions, " ")
+}
+
+func TestRun_RenderDedicatedBuildsTheImageWithEachExtensionItIsHanded(t *testing.T) {
+	config, err := nodeconfig.Render(testutil.NewCluster(t), nodeconfig.Node{})
+	require.NoError(t, err)
+	var stdout, stderr bytes.Buffer
+
+	code := run([]string{"render-dedicated", "--release", release, "--profile", profile, "--box", box, "--extensions", crunExtensions(),
+		"--pin-file", filepath.Join(t.TempDir(), "pin")}, bytes.NewReader(config), &stdout, &stderr, noCloud)
+
+	require.Equal(t, 0, code, stderr.String())
+	commands := testutil.UserDataCommands(t, stdout.String())
+	require.Len(t, commands, 1, "the image server runs one command")
+	assert.Subset(t, commands[0], []string{"--system-extension-image", crunExtensions()}, "the image server's build command %v", commands[0])
+}
+
+func TestRun_RenderDedicatedOfAWorkerWhoseRunnersIsolateJobsWithoutCrunExitsRefusedNamingTheWorker(t *testing.T) {
+	config, err := nodeconfig.Render(testutil.NewCluster(t), nodeconfig.Node{})
+	require.NoError(t, err)
+	var stdout, stderr bytes.Buffer
+
+	code := run([]string{"render-dedicated", "--release", release, "--profile", profile, "--box", box, "--pin-file", filepath.Join(t.TempDir(), "pin")},
+		bytes.NewReader(config), &stdout, &stderr, noCloud)
+
+	assert.Equal(t, exitRefused, code, stderr.String())
+	assert.Contains(t, stderr.String(), "shop-worker")
+	assert.Empty(t, stdout.String())
 }
 
 func TestRun_CreateWithAPinFileLabelsTheImageServerWithThePin(t *testing.T) {

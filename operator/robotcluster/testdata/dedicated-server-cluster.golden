@@ -306,6 +306,217 @@ issued the certificate of the gateway in hel1 at 10.0.0.249: serial <random>, va
 ## worker installs
 1
 
+## image server job
+# cluster/mitstack-robot-image-9303ec5e449d.yaml
+# Makes the image server of a dedicated server's worker, read 9303ec5e449d3d3a59873ae5a2146c76a675b23ea0e730fdfc719564a50c1761,
+# inside the cluster, the render container holding the Talos identity, with os:admin as
+# the only role Talos answers a node's configuration to, and the create
+# container holding the token and the join keys but never that identity or
+# the cluster's CA keys.
+apiVersion: talos.dev/v1alpha1
+kind: ServiceAccount
+metadata:
+  name: mitstack-robot-image-9303ec5e449d
+  namespace: mitstack-node
+spec:
+  roles:
+    - os:admin
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mitstack-robot-image-9303ec5e449d
+  namespace: mitstack-node
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mitstack-robot-image-9303ec5e449d
+  namespace: kube-system
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [cluster-autoscaler-hcloud]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mitstack-robot-image-9303ec5e449d
+  namespace: kube-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mitstack-robot-image-9303ec5e449d
+subjects:
+  - kind: ServiceAccount
+    name: mitstack-robot-image-9303ec5e449d
+    namespace: mitstack-node
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: mitstack-robot-image-9303ec5e449d
+  namespace: mitstack-node
+  labels:
+    mitstack.dev/rendered-by: talos-cluster-kit
+spec:
+  backoffLimit: 6
+  activeDeadlineSeconds: 900
+  podFailurePolicy:
+    rules:
+      # A configuration the render refuses, or an order Hetzner refuses, stays
+      # refused on a retry, while any other failure is retried.
+      - action: FailJob
+        onExitCodes:
+          containerName: render-worker-configuration
+          operator: In
+          values: [3]
+      - action: FailJob
+        onExitCodes:
+          containerName: create-worker-builder
+          operator: In
+          values: [3]
+      # A drain may evict the pod from the node it runs on, which counts
+      # against no retry.
+      - action: Ignore
+        onPodConditions:
+          - type: DisruptionTarget
+  template:
+    spec:
+      serviceAccountName: mitstack-robot-image-9303ec5e449d
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: ""
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+        # A sole control-plane node may stay cordoned after a rollout's reboot.
+        - key: node.kubernetes.io/unschedulable
+          operator: Exists
+          effect: NoSchedule
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: render-worker-configuration
+          image: ghcr.io/mitstack-eu/talos-cluster-kit-tools:v0.88.0@sha256:1fe1a6b7fc4d6a666557390c0571ac6491179f1639756fb52a25464e176d5dbf
+          terminationMessagePolicy: FallbackToLogsOnError
+          command:
+            - /bin/bash
+            - -c
+            - |
+              set -euo pipefail
+              talosctl -e "$HOST_IP" -n "$HOST_IP" get machineconfig v1alpha1 -o 'jsonpath={.spec}' \
+                | worker-image render-dedicated --release "$RELEASE" --profile "$PROFILE" --box "$BOX" --pin-file "$WORK/pin" >"$WORK/user-data"
+          env:
+            - name: HOST_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+            - name: RELEASE
+              value: "sha256:1fe1a6b7fc4d6a666557390c0571ac6491179f1639756fb52a25464e176d5dbf"
+            - name: PROFILE
+              value: "{\"runsCIJobs\":false,\"isolatesJobs\":false,\"autoscaled\":false,\"appsOnWorkers\":true}"
+            - name: BOX
+              value: "{\"hostname\":\"shop-sub-a1b2-worker\",\"mac\":\"02:00:5e:10:00:01\",\"vlan\":4000,\"address\":\"10.0.1.2/24\",\"location\":\"fsn1\",\"port\":8443}"
+            - name: WORK
+              value: /work
+            - name: HOME
+              value: /work
+            - name: TALOSCONFIG
+              value: /var/run/secrets/talos.dev/config
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: work
+              mountPath: /work
+            - name: talos-secrets
+              mountPath: /var/run/secrets/talos.dev
+              readOnly: true
+      containers:
+        - name: create-worker-builder
+          image: ghcr.io/mitstack-eu/talos-cluster-kit-tools:v0.88.0@sha256:1fe1a6b7fc4d6a666557390c0571ac6491179f1639756fb52a25464e176d5dbf
+          terminationMessagePolicy: FallbackToLogsOnError
+          command:
+            - /bin/bash
+            - -c
+            - |
+              set -euo pipefail
+              HCLOUD_TOKEN=$(kubectl -n "$TOKEN_NAMESPACE" get secret "$TOKEN_SECRET" -o "jsonpath={.data.$TOKEN_ITEM}" | base64 -d)
+              export HCLOUD_TOKEN
+              exec worker-image create --order "$ORDER" --user-data "$WORK/user-data" --pin-file "$WORK/pin"
+          env:
+            - name: ORDER
+              value: "{\"Spec\":{\"Name\":\"mitstack-sub-a1b2c3d4e5f6-image\",\"ServerType\":\"\",\"Location\":\"\",\"Image\":\"docker-ce\",\"ImageID\":0,\"UserData\":\"\",\"Labels\":{\"mitstack.dev/block\":\"test-robot-cluster\",\"mitstack.dev/role\":\"robot-image-server\",\"mitstack.dev/subscription\":\"sub_a1b2c3d4e5f6\"},\"NetworkIDs\":[1001],\"FirewallIDs\":[1002],\"PublicIPv4\":false,\"Stopped\":false},\"Selector\":\"mitstack.dev/block=test-robot-cluster,mitstack.dev/subscription=sub_a1b2c3d4e5f6,mitstack.dev/role=robot-image-server\",\"Types\":[\"cx23\",\"cpx22\",\"cpx32\"],\"Locations\":[\"fsn1\"]}"
+            - name: TOKEN_NAMESPACE
+              value: "kube-system"
+            - name: TOKEN_SECRET
+              value: "cluster-autoscaler-hcloud"
+            - name: TOKEN_ITEM
+              value: "token"
+            - name: WORK
+              value: /work
+            - name: HOME
+              value: /work
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: work
+              mountPath: /work
+            - name: kube-api-access
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+      volumes:
+        # The user data holds the cluster's join keys, so it stays off the node's disk.
+        - name: work
+          emptyDir:
+            medium: Memory
+        - name: talos-secrets
+          secret:
+            secretName: mitstack-robot-image-9303ec5e449d
+        - name: kube-api-access
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef:
+                        fieldPath: metadata.namespace
+
+## image server build
+/usr/local/bin/mitstack-build-and-serve
+ghcr.io/siderolabs/imager:v1.14.7@sha256:e95c8bdb8e581fd56fb78284dc44f0bf477329980626ac444d12eb43bedc7bc7
+/root/mitstack-serve/config.yaml
+10.0.0.1
+python3
+-I
+/usr/local/bin/mitstack-serve
+10.0.1.2
+8443
+/root/mitstack-serve/tls.crt
+/root/mitstack-serve/tls.key
+/var/lib/mitstack-image/image.raw
+
 ## robot requests to absent
 GET /vswitch
 GET /vswitch/12345

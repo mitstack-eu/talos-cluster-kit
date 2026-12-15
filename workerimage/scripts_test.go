@@ -56,13 +56,15 @@ done`,
 	return r
 }
 
-// run runs the script, ending it and every command it started once buildRunLimit passes.
-func (r *buildRun) run(t *testing.T) (string, error) {
+// run runs the script with flags between the router and the serve command, ending it and every command it started once
+// buildRunLimit passes.
+func (r *buildRun) run(t *testing.T, flags ...string) (string, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), buildRunLimit)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "bash", "-c", buildAndServeScript, "build-and-serve", image.PinnedImager, r.config, testRouter,
-		"python3", "-I", "serve.py", "10.0.1.2", "8443", "tls.crt", "tls.key", r.out+"/image.raw")
+	args := append([]string{"-c", buildAndServeScript, "build-and-serve", image.PinnedImager, r.config, testRouter}, flags...)
+	args = append(args, "python3", "-I", "serve.py", "10.0.1.2", "8443", "tls.crt", "tls.key", r.out+"/image.raw")
+	cmd := exec.CommandContext(ctx, "bash", args...)
 	cmd.Env = r.env
 	cmd.WaitDelay = time.Second
 	out, err := cmd.CombinedOutput()
@@ -89,6 +91,29 @@ func TestBuildAndServe_WaitsForTheImagersRegistryThroughCurlsRetriesThenBuildsAn
 	served, err := os.ReadFile(filepath.Join(r.tools.Dir, "served"))
 	require.NoError(t, err)
 	assert.Equal(t, "metal image", string(served), "the image is served decompressed")
+}
+
+func TestBuildAndServe_HandsImagerEachSystemExtensionAndServesTheImageWithTheServeCommand(t *testing.T) {
+	const crun, gvisor = "ghcr.io/siderolabs/crun:1.0.0@sha256:aa", "ghcr.io/siderolabs/gvisor:1.0.0@sha256:bb"
+	r := newBuildRun(t, nil)
+
+	output, err := r.run(t, "--system-extension-image", crun, "--system-extension-image", gvisor)
+
+	require.NoError(t, err, output)
+	calls := r.tools.Calls(t)
+	assert.Contains(t, calls, "docker run --rm --privileged -v /dev:/dev -v "+r.config+":/in/config.yaml:ro -v "+r.out+":/out "+image.PinnedImager+
+		" metal --arch amd64 --embedded-config-path /in/config.yaml --system-extension-image "+crun+" --system-extension-image "+gvisor, "the imager call")
+	assert.Contains(t, calls, "python3 -I serve.py 10.0.1.2 8443 tls.crt tls.key "+r.out+"/image.raw", "the serve command, with no flag in it")
+}
+
+func TestBuildAndServe_RefusesAnExtensionFlagNamingNoImageAndBuildsNothing(t *testing.T) {
+	r := newBuildRun(t, nil)
+
+	output, err := r.run(t, "--system-extension-image", "")
+
+	require.Error(t, err, output)
+	assert.Contains(t, output, "--system-extension-image names no image")
+	assert.False(t, slices.ContainsFunc(r.tools.Calls(t), func(c string) bool { return strings.HasPrefix(c, "docker") }), "nothing is pulled or built")
 }
 
 func TestBuildAndServe_WithNoLeaseYetRoutesOnceTheKernelReportsTheLeasesRoute(t *testing.T) {

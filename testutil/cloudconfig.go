@@ -36,6 +36,18 @@ func UserDataFiles(t *testing.T, userData string) map[string]string {
 	return files
 }
 
+// UserDataCommands is each command a cloud-config user data runs.
+func UserDataCommands(t *testing.T, userData string) [][]string {
+	t.Helper()
+	body, ok := strings.CutPrefix(userData, "#cloud-config\n")
+	require.True(t, ok, "the user data is no cloud-config")
+	var config struct {
+		RunCmd [][]string `yaml:"runcmd"`
+	}
+	require.NoError(t, yaml.Unmarshal([]byte(body), &config))
+	return config.RunCmd
+}
+
 // FileContent is what a cloud-config file holds once its encoding is undone.
 func FileContent(t *testing.T, f serve.File) string {
 	t.Helper()

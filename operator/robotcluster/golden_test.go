@@ -18,6 +18,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
+	"github.com/mitstack-eu/talos-cluster-kit/workerimage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -48,6 +49,8 @@ func assertDedicatedServerGolden(t *testing.T, opts ...robotclustertest.Option) 
 	section(&golden, "robot requests", robotLines(e.Robot.Requests()))
 	section(&golden, "progress", withoutSerials(e.EventsSoFar()))
 	section(&golden, "worker installs", []string{fmt.Sprint(e.Installed())})
+	section(&golden, "image server job", imageServerJobFiles(t, e))
+	section(&golden, "image server build", imageServerBuild(t, e))
 
 	requests, events := len(e.Robot.Requests()), len(e.EventsSoFar())
 	require.NoError(t, e.Delete(), "the unsubscribe")
@@ -181,6 +184,35 @@ func withoutSerials(events []string) []string {
 		out[i] = serial.ReplaceAllString(ev, "serial <random>")
 	}
 	return out
+}
+
+// imageServerJobFiles is each image server Job a commit wrote, as committed.
+func imageServerJobFiles(t *testing.T, e *robotclustertest.Env) []string {
+	t.Helper()
+	var out []string
+	for _, c := range e.GitHub.Commits(e.Repo()) {
+		for _, path := range c.Written {
+			if workerimage.IsDedicatedPath(path) {
+				out = append(out, "# "+path, strings.TrimSuffix(c.Content[path], "\n"))
+			}
+		}
+	}
+	require.NotEmpty(t, out, "no commit wrote an image server Job")
+	return out
+}
+
+// imageServerBuild is each argument of the command the image server's user data runs, the worker's build.
+func imageServerBuild(t *testing.T, e *robotclustertest.Env) []string {
+	t.Helper()
+	for _, spec := range e.Cloud.ServerSpecs {
+		if _, ok := workerimage.PinOf(spec.Labels); ok {
+			commands := testutil.UserDataCommands(t, spec.UserData)
+			require.Len(t, commands, 1, "the image server runs one command")
+			return commands[0]
+		}
+	}
+	require.Fail(t, "no image server was ordered")
+	return nil
 }
 
 func createdLines(created []contract.CreatedResource) []string {

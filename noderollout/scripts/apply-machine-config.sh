@@ -2,9 +2,12 @@
 # Gives each node of one zone the machine configuration this release renders for it, without a reboot, which moves its
 # kubelet to the Kubernetes patch release the kit pins, then the Talos release the kit pins, through the installer its
 # platform takes, whose upgrade reboots the node, one node at a time and the control-plane nodes first.
+# A node held back from CI jobs is upgraded even on the pinned Talos, and its hold lifts once an isolated job pod
+# completes on it after the reboot.
 # Usage: RELEASE=<the release's digest> ZONE=<zone> TALOS_VERSION=<vX.Y.Z> KUBERNETES_VERSION=<vX.Y.Z> \
 #        INSTALLERS="<platform>=<image> ..." NODE_WAIT_SECONDS=<s> UPGRADE_WAIT_SECONDS=<s> FORWARD_LOGS=true|false \
-#        ISOLATE_JOBS=true|false apply-machine-config.sh
+#        ISOLATE_JOBS=true|false HOLD_TAINT=<taint key> PROBE_IMAGE=<image> PROBE_NAMESPACE=<namespace> \
+#        apply-machine-config.sh
 # It exists because a node keeps the configuration and the Talos it was installed with until something changes them,
 # and a release that changes a setting a node takes only at reboot, or a node no installer is pinned for, must stop the
 # zone before any node changes.
@@ -32,6 +35,11 @@ case ${ISOLATE_JOBS:?says whether the runners of the cluster isolate each CI job
   true | false) ;;
   *) echo "apply-machine-config: ISOLATE_JOBS is $ISOLATE_JOBS, neither true nor false" >&2; exit 1 ;;
 esac
+hold=${HOLD_TAINT:?names the taint that keeps CI jobs off a node until job isolation is proven on it}
+probe_image=${PROBE_IMAGE:?names the image of the isolated job pod that proves a held node}
+probe_namespace=${PROBE_NAMESPACE:?names the namespace of the isolated job pod that proves a held node}
+# The runtime class each isolated CI job's pod names, which the crun extension gives containerd.
+runtime_class=crun
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -63,38 +71,42 @@ refuse() {
 }
 
 # pending prints "<name> <address> <control|worker> <config> <talos> <held>" for each node of the zone not at the
-# release, the Kubernetes release or the Talos release, the control-plane nodes first, where config and talos read
-# "behind" or "current", config behind for a kubelet on another Kubernetes release since the configuration names the
-# kubelet's, with "-" for a node that lists no address, since read would take an empty field from the next one. held
-# reads "upgrading" for a node marked as upgrading to the Talos release, "cordoned" for another unschedulable node and
-# "free" otherwise.
+# release, the Kubernetes release or the Talos release, or held back from CI jobs, the control-plane nodes first, where
+# config reads "behind" or "current", config behind for a kubelet on another Kubernetes release since the configuration
+# names the kubelet's, and talos reads "behind", "current", or "unproven" for a held node on the Talos release, with "-"
+# for a node that lists no address, since read would take an empty field from the next one. held reads "upgrading" for
+# a node marked as upgrading to the Talos release, "cordoned" for another unschedulable node and "free" otherwise, and a
+# held node reads "free" even when marked, since whether the upgrade an earlier pod started rebooted it is unknown.
 pending() {
   timeout "$node_wait" kubectl get nodes -o json >"$work/nodes.json" 2>"$work/call.err" ||
     failed_call $? kubectl "listing the nodes"
   jq -e --arg zone_label "$zone_label" --arg zone "$ZONE" \
     'any(.items[]; (.metadata.labels[$zone_label] // "") == $zone)' "$work/nodes.json" >/dev/null || fail "no node carries $zone_label=$ZONE, so no node of the zone is given $RELEASE"
   jq -r --arg annotation "$annotation" --arg release "$RELEASE" --arg zone_label "$zone_label" --arg zone "$ZONE" \
-    --arg os "Talos ($TALOS_VERSION)" --arg kubernetes "$KUBERNETES_VERSION" --arg mark "$mark" --arg talos "$TALOS_VERSION" '
-    [.items[] | select((.metadata.labels[$zone_label] // "") == $zone) | {
+    --arg os "Talos ($TALOS_VERSION)" --arg kubernetes "$KUBERNETES_VERSION" --arg mark "$mark" --arg talos "$TALOS_VERSION" \
+    --arg hold "$hold" '
+    [.items[] | select((.metadata.labels[$zone_label] // "") == $zone)
+      | any(.spec.taints[]?; .key == $hold) as $held_back | {
       name: .metadata.name,
       address: ([.status.addresses[]? | select(.type == "InternalIP") | .address | select(. != "")] | first // "-"),
       role: (if .metadata.labels | has("node-role.kubernetes.io/control-plane") then "control" else "worker" end),
       config: (if (.metadata.annotations[$annotation] // "") == $release and (.status.nodeInfo.kubeletVersion // "") == $kubernetes
         then "current" else "behind" end),
-      talos: (if (.status.nodeInfo.osImage // "") == $os then "current" else "behind" end),
-      held: (if (.metadata.annotations[$mark] // "") == $talos then "upgrading"
+      talos: (if (.status.nodeInfo.osImage // "") != $os then "behind" elif $held_back then "unproven" else "current" end),
+      held: (if $held_back and (.metadata.annotations | has($mark)) then "free"
+        elif (.metadata.annotations[$mark] // "") == $talos then "upgrading"
         elif (.spec.unschedulable // false) then "cordoned" else "free" end)
-    }] | sort_by(.role != "control", .name)[] | select(.config == "behind" or .talos == "behind")
+    }] | sort_by(.role != "control", .name)[] | select(.config == "behind" or .talos != "current")
     | "\(.name) \(.address) \(.role) \(.config) \(.talos) \(.held)"
   ' "$work/nodes.json"
 }
 
 # finished prints each node of the zone that carries the mark and runs the Talos release, whose upgrade an earlier pod
-# of the Job started and could not see through.
+# of the Job started and could not see through, but a held node, which pending upgrades again.
 finished() {
-  jq -r --arg zone_label "$zone_label" --arg zone "$ZONE" --arg mark "$mark" --arg os "Talos ($TALOS_VERSION)" '
+  jq -r --arg zone_label "$zone_label" --arg zone "$ZONE" --arg mark "$mark" --arg os "Talos ($TALOS_VERSION)" --arg hold "$hold" '
     .items[] | select((.metadata.labels[$zone_label] // "") == $zone and (.metadata.annotations | has($mark))
-      and (.status.nodeInfo.osImage // "") == $os) | .metadata.name
+      and (.status.nodeInfo.osImage // "") == $os and (any(.spec.taints[]?; .key == $hold) | not)) | .metadata.name
   ' "$work/nodes.json"
 }
 
@@ -286,10 +298,117 @@ release() {
     failed_call $? kubectl "removing the mark $mark from $name"
 }
 
+# watch_until watches the field at path of what the kubectl arguments name until the function done accepts its value or
+# the deadline passes, starting the watch again when the API server ends it, and leaves the last value in
+# $work/watched. A watch kubectl ends with an error stops the Job, naming what and adding after.
+watch_until() {
+  local deadline=$1 done=$2 what=$3 after=$4 path=$5 value fd pid status
+  shift 5
+  : >"$work/watched"
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    exec {fd}< <(exec kubectl "$@" --watch -o "jsonpath=$path{\"\\n\"}" 2>"$work/call.err")
+    pid=$!
+    status=0
+    while :; do
+      read -r -t "$((deadline > SECONDS ? deadline - SECONDS : 1))" -u "$fd" value || { status=$?; break; }
+      printf '%s' "$value" >"$work/watched"
+      if "$done" "$value"; then
+        kill "$pid" 2>/dev/null || true
+        exec {fd}<&-
+        return 0
+      fi
+    done
+    if [ "$status" -gt 128 ]; then
+      kill "$pid" 2>/dev/null || true
+      exec {fd}<&-
+      return 1
+    fi
+    status=0
+    wait "$pid" || status=$?
+    exec {fd}<&-
+    [ "$status" -eq 0 ] || failed_call "$status" kubectl "$what" "$after"
+    [ "$SECONDS" -ge "$deadline" ] || sleep 1
+  done
+  return 1
+}
+
+# rebooted reads the boot upgrade_talos read before the upgrade, through bash's dynamic scope.
+rebooted() { [ -n "$1" ] && [ "$1" != "$boot" ]; }
+
+# probe_pod prints the isolated job pod that proves job isolation on a node: the runtime class and user namespace an
+# isolated CI job's pod runs in, on that node alone, completing at once.
+probe_pod() {
+  jq -n --arg name "isolation-check-$1" --arg namespace "$probe_namespace" --arg node "$1" --arg image "$probe_image" \
+    --arg runtime_class "$runtime_class" '{
+    apiVersion: "v1", kind: "Pod",
+    metadata: {name: $name, namespace: $namespace},
+    spec: {
+      nodeName: $node, runtimeClassName: $runtime_class, hostUsers: false, restartPolicy: "Never",
+      tolerations: [{operator: "Exists"}],
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, seccompProfile: {type: "RuntimeDefault"}},
+      containers: [{
+        name: "isolation-check", image: $image, command: ["bash", "-c", "exit 0"],
+        resources: {requests: {cpu: "10m", memory: "16Mi"}, limits: {memory: "64Mi"}},
+        securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
+      }]
+    }
+  }'
+}
+
+completed() { [ "$1" = Succeeded ] || [ "$1" = Failed ]; }
+
+# probe_why prints what the isolated job pod's container and its last event read, for the stop that keeps the hold.
+probe_why() {
+  local pod=$1
+  if timeout "$node_wait" kubectl --kubeconfig "$work/admin.kubeconfig" get "pod/$pod" -n "$probe_namespace" -o json \
+    >"$work/probe.pod" 2>/dev/null; then
+    jq -r '[.status.containerStatuses[]?.state | (.waiting // .terminated // empty) | .reason // empty]
+      | if length > 0 then "Its container reads \(join(", "))." else empty end' "$work/probe.pod" || true
+  else
+    echo "Reading the pod failed."
+  fi
+  if timeout "$node_wait" kubectl --kubeconfig "$work/admin.kubeconfig" get events -n "$probe_namespace" \
+    --field-selector "involvedObject.name=$pod" -o json >"$work/probe.events" 2>/dev/null; then
+    jq -r '.items | sort_by(.lastTimestamp // .eventTime // "") | last | .message // empty
+      | "Its last event reads: \(.)"' "$work/probe.events" || true
+  else
+    echo "Reading its events failed."
+  fi
+}
+
+# prove_isolation starts an isolated job pod on a node held back from CI jobs and lifts the hold once it completes, and
+# otherwise stops naming what the pod and its last event read, keeping the hold.
+prove_isolation() {
+  local name=$1 pod=isolation-check-$1 phase outcome after=", so $1 stays held back from CI jobs"
+  admin_kubeconfig
+  timeout "$node_wait" kubectl --kubeconfig "$work/admin.kubeconfig" delete "pod/$pod" -n "$probe_namespace" --ignore-not-found \
+    >/dev/null 2>"$work/call.err" || failed_call $? kubectl "deleting the isolated job pod an earlier pod of the Job left on $name" "$after"
+  probe_pod "$name" >"$work/probe.json"
+  timeout "$node_wait" kubectl --kubeconfig "$work/admin.kubeconfig" create -f "$work/probe.json" >/dev/null 2>"$work/call.err" ||
+    failed_call $? kubectl "starting an isolated job pod on $name" "$after"
+  watch_until $((SECONDS + node_wait)) completed "watching the isolated job pod on $name" "$after" '{.status.phase}' \
+    --kubeconfig "$work/admin.kubeconfig" get "pod/$pod" -n "$probe_namespace" || true
+  phase=$(cat "$work/watched")
+  if [ "$phase" != Succeeded ]; then
+    outcome="does not complete within ${node_wait}s, reading ${phase:-no phase}"
+    [ "$phase" != Failed ] || outcome=fails
+    probe_why "$pod" >"$work/probe.why"
+    timeout "$node_wait" kubectl --kubeconfig "$work/admin.kubeconfig" delete "pod/$pod" -n "$probe_namespace" --ignore-not-found \
+      >/dev/null 2>&1 || echo "apply-machine-config: the isolated job pod $pod stays on $name, since deleting it failed" >&2
+    fail "the isolated job pod on $name $outcome$after. $(one_line "$work/probe.why")"
+  fi
+  timeout "$node_wait" kubectl --kubeconfig "$work/admin.kubeconfig" delete "pod/$pod" -n "$probe_namespace" >/dev/null 2>"$work/call.err" ||
+    failed_call $? kubectl "deleting the isolated job pod that completed on $name" "$after"
+  timeout "$node_wait" kubectl --kubeconfig "$work/admin.kubeconfig" taint node "$name" "$hold-" >/dev/null 2>"$work/call.err" ||
+    failed_call $? kubectl "lifting the hold $hold from $name" "$after"
+  echo "apply-machine-config: an isolated job pod completed on $name after its Talos upgrade, so $name takes CI jobs"
+}
+
 # upgrade_talos waits on a marked node instead of upgrading it again, and frees it when the wait ends behind, since
-# then its upgrade never started or Talos rolled it back.
+# then its upgrade never started or Talos rolled it back. A node whose talos reads unproven upgrades at the Talos it
+# runs, and the Job waits to see it boot again, since a held node must run the isolated job pod on a fresh boot.
 upgrade_talos() {
-  local name=$1 address=$2 held=$3 os="Talos ($TALOS_VERSION)" installer image running status=0
+  local name=$1 address=$2 held=$3 talos=$4 os="Talos ($TALOS_VERSION)" installer image running boot='' status=0
   installer=$(cat "$work/$name.installer")
   if [ "$held" = upgrading ]; then
     if ! kubectl wait --for="jsonpath={.status.nodeInfo.osImage}=$os" --timeout="${upgrade_wait}s" "node/$name" >/dev/null; then
@@ -304,7 +423,11 @@ upgrade_talos() {
     fail "$name does not read Ready within ${upgrade_wait}s, so its Talos stays as it is"
   running=$(timeout "$node_wait" kubectl get "node/$name" -o 'jsonpath={.status.nodeInfo.osImage}' 2>"$work/call.err") ||
     failed_call $? kubectl "reading the Talos release of $name" ", so its Talos stays as it is"
-  [ "$running" != "$os" ] || return 0
+  [ "$running" != "$os" ] || [ "$talos" = unproven ] || return 0
+  if [ "$talos" = unproven ]; then
+    boot=$(timeout "$node_wait" kubectl get "node/$name" -o 'jsonpath={.status.nodeInfo.bootID}' 2>"$work/call.err") ||
+      failed_call $? kubectl "reading the boot of $name" ", so it stays held back from CI jobs"
+  fi
   # Talos stores a pulled image under its name and digest alone and looks the installer up by the exact name it is given,
   # so a tag beside the digest goes, and a registry's port, which precedes the last slash, stays.
   image=$installer
@@ -321,6 +444,11 @@ upgrade_talos() {
   # node cordoned, and talosctl waits through the reboot only while it drains.
   timeout "$node_wait" talosctl -n "$address" upgrade --image "$image" --drain=false --wait=false >/dev/null 2>"$work/call.err" ||
     { status=$?; restore "$name" "$held"; failed_call "$status" talosctl "upgrading the Talos of $name to $installer" ", so it keeps its running release"; }
+  if [ -n "$boot" ]; then
+    watch_until $((SECONDS + upgrade_wait)) rebooted "watching the boot of $name" ", so it stays held back from CI jobs" \
+      '{.status.nodeInfo.bootID}' get "node/$name" ||
+      fail "$name does not boot again within ${upgrade_wait}s of its upgrade, so it stays held back from CI jobs"
+  fi
   kubectl wait --for="jsonpath={.status.nodeInfo.osImage}=$os" --timeout="${upgrade_wait}s" "node/$name" >/dev/null ||
     fail "$name does not run $TALOS_VERSION within ${upgrade_wait}s of its upgrade"
   release "$name"
@@ -362,9 +490,10 @@ main() {
     etcd_healthy "$control_planes" ||
       fail "$(cat "$work/etcd.reason"), so $name keeps its configuration and its Talos"
     [ "$config" = current ] || apply_config "$name" "$address"
-    [ "$talos" = current ] || upgrade_talos "$name" "$address" "$held"
+    [ "$talos" = current ] || upgrade_talos "$name" "$address" "$held" "$talos"
     kubectl wait --for=condition=Ready --timeout="${node_wait}s" "node/$name" >/dev/null ||
       fail "$name does not read Ready within ${node_wait}s of naming $RELEASE on Talos $TALOS_VERSION"
+    [ "$talos" != unproven ] || prove_isolation "$name"
     echo "apply-machine-config: the $role node $name runs $RELEASE on Talos $TALOS_VERSION"
   done 3<<<"$nodes"
 }

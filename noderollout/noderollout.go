@@ -213,6 +213,7 @@ func Job(r Rollout) ([]byte, error) {
 		"UpgradeWait":  strconv.Itoa(upgradeWaitSeconds),
 		"ForwardLogs":  strconv.FormatBool(r.ForwardsLogs),
 		"IsolateJobs":  strconv.FormatBool(r.IsolatesJobs),
+		"HoldTaint":    nodeconfig.JobIsolationHold,
 	})
 }
 

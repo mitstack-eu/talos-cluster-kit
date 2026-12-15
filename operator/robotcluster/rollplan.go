@@ -174,7 +174,7 @@ func (k *Cluster) judgedZones(ctx context.Context, p controlplane.Plane, st cont
 	}
 	talosBehind := map[string]bool{}
 	for _, n := range versions {
-		talosBehind[n.Name] = n.TalosVersion != zones.talos
+		talosBehind[n.Name] = n.TalosVersion != zones.talos || slices.Contains(zones.heldBack, n.Name)
 	}
 	return zones, talosBehind, nil, nil
 }

@@ -87,17 +87,35 @@ const (
 // systemReserved unset so that Talos fills in the CPU reservation the kubelet needs before it takes this policy.
 const staticCPUManagerPolicy = "static"
 
+// JobIsolationHold is the taint a dedicated worker of a cluster that isolates jobs joins with, which keeps CI jobs off it
+// until its zone's node rollout has upgraded its Talos and started an isolated job pod on it, and then lifts.
+const JobIsolationHold = "mitstack.dev/job-isolation-unproven"
+
 // kubeletSettings have each kubelet ask the cluster to sign its serving certificate, so a client holding the cluster's
-// authority verifies it, beside the settings of a cluster that runs CI jobs and the startup taint.
+// authority verifies it, beside the settings of a cluster that runs CI jobs, the startup taint and the job isolation
+// hold, which the kubelet registers once, as the node joins, so a lifted taint stays lifted.
 func (c Cluster) kubeletSettings(role machine.Type, n Node) map[string]any {
 	settings := map[string]any{"serverTLSBootstrap": true}
 	if c.RunsCIJobs {
 		maps.Copy(settings, ciJobSettings(role))
 	}
+	var taints []any
 	if c.joinsWithStartupTaint(role, n) {
-		settings["registerWithTaints"] = []any{map[string]any{"key": components.AutoscalerStartupTaint, "effect": "NoSchedule"}}
+		taints = append(taints, map[string]any{"key": components.AutoscalerStartupTaint, "effect": "NoSchedule"})
+	}
+	if c.joinsHeldBack(role, n) {
+		taints = append(taints, map[string]any{"key": JobIsolationHold, "effect": "NoSchedule"})
+	}
+	if taints != nil {
+		settings["registerWithTaints"] = taints
 	}
 	return settings
+}
+
+// joinsHeldBack is whether a node joins held back from CI jobs: a dedicated worker of a cluster that isolates jobs,
+// whose runtime boots from an image only its own server proves, unlike a Cloud worker's, which its build proves.
+func (c Cluster) joinsHeldBack(role machine.Type, n Node) bool {
+	return c.IsolatesJobs && role == machine.TypeWorker && n.Hostname != ""
 }
 
 // joinsWithStartupTaint is whether a node could take a pod that spreads by zone before the labeller has given every

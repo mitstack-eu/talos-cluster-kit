@@ -4,8 +4,9 @@
 # turn. The Talos identity holds os:admin, the only role Talos answers a node's
 # configuration to and applies one or an upgrade for, and the Kubernetes
 # identity may only read the Node objects and the disruption budgets. The
-# drain, the uncordon and the mark go through the admin kubeconfig Talos
-# answers os:admin, the credential talosctl drains with.
+# drain, the uncordon, the mark, the isolated job pod that proves a held node
+# and the lifting of its hold go through the admin kubeconfig Talos answers
+# os:admin, the credential talosctl drains with.
 apiVersion: talos.dev/v1alpha1
 kind: ServiceAccount
 metadata:
@@ -136,6 +137,12 @@ spec:
               value: {{ printf "%q" .ForwardLogs }}
             - name: ISOLATE_JOBS
               value: {{ printf "%q" .IsolateJobs }}
+            - name: HOLD_TAINT
+              value: {{ printf "%q" .HoldTaint }}
+            - name: PROBE_IMAGE
+              value: {{ printf "%q" .Image }}
+            - name: PROBE_NAMESPACE
+              value: {{ printf "%q" .Namespace }}
             - name: HOME
               value: /tmp
           securityContext:

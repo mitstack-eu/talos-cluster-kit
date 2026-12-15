@@ -13,6 +13,7 @@ import (
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
+	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/noderollout"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/mitstack-eu/talos-cluster-kit/rollout"
@@ -35,10 +36,14 @@ const ClassIstioMinorJump = "istio-minor-jump"
 var istioSteps = map[string]string{"1.31": "talos-cluster-kit v0.186.0, on Istio 1.31.5"}
 
 // rolloutZones is each zone the cluster's nodes run in, in the order the rollout takes them, with the nodes of each
-// that are behind the release's machine configuration, the pinned Kubernetes patch release or the pinned Talos.
+// that are behind the release's machine configuration, the pinned Kubernetes patch release or the pinned Talos, or
+// held back from CI jobs until their zone's rollout proves job isolation on them. stale and heldBack name, apart, the
+// nodes behind a release and those held back.
 type rolloutZones struct {
 	order      []string
 	behind     map[string][]string
+	stale      []string
+	heldBack   []string
 	talos      string
 	kubernetes string
 }
@@ -108,7 +113,15 @@ func readZones(read report.Read, names []string, release string) (rolloutZones, 
 				z.talos, name, n.TalosVersion)}
 		}
 		zones[n.Zone] = true
-		if n.MachineConfig != release || n.TalosVersion != z.talos || n.KubeletVersion != kubernetes {
+		stale := n.MachineConfig != release || n.TalosVersion != z.talos || n.KubeletVersion != kubernetes
+		heldBack := slices.Contains(n.Taints, nodeconfig.JobIsolationHold)
+		if stale {
+			z.stale = append(z.stale, name)
+		}
+		if heldBack {
+			z.heldBack = append(z.heldBack, name)
+		}
+		if stale || heldBack {
 			z.behind[n.Zone] = append(z.behind[n.Zone], name)
 		}
 	}
@@ -238,12 +251,30 @@ func (z rolloutZones) next() string {
 	return ""
 }
 
-func (z rolloutZones) allBehind() []string {
-	var names []string
-	for _, zone := range z.order {
-		names = append(names, z.behind[zone]...)
+// waitsOn says which nodes the Job job gives the release, or proves job isolation on, before the next zone, each in
+// rollout order.
+func (z rolloutZones) waitsOn(job, zone string) string {
+	var stale, heldBack []string
+	for _, in := range z.order {
+		for _, name := range z.behind[in] {
+			if slices.Contains(z.stale, name) {
+				stale = append(stale, name)
+			}
+			if slices.Contains(z.heldBack, name) {
+				heldBack = append(heldBack, name)
+			}
+		}
 	}
-	return names
+	var reads []string
+	if len(stale) > 0 {
+		reads = append(reads, fmt.Sprintf("%s on a machine configuration other than the release's, a Kubernetes release other than %s or a Talos release other than %s",
+			strings.Join(stale, ", "), z.kubernetes, z.talos))
+	}
+	if len(heldBack) > 0 {
+		reads = append(reads, fmt.Sprintf("that %s joined held back from CI jobs until its zone's Job upgrades its Talos and starts an isolated job pod on it",
+			strings.Join(heldBack, ", ")))
+	}
+	return fmt.Sprintf("the newest node report reads %s, which %s gives each node of zone %s before the next zone", strings.Join(reads, ", and "), job, zone)
 }
 
 // zoneGate names the check read fails against what the rollout at path recorded as serving when its zone started,

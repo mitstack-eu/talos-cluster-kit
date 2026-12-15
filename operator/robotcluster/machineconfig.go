@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/mitstack-eu/block-kit/observe"
@@ -158,8 +157,7 @@ func readRollout(ctx context.Context, p controlplane.Plane, st controlplane.Stat
 	}
 	path, name := noderollout.Path(release, zone), noderollout.JobName(release, zone)
 	_, holds := held[path]
-	r.problem = fmt.Sprintf("the newest node report reads %s on a machine configuration other than the release's, a Kubernetes release other than %s or a Talos release other than %s, which %s gives each node of zone %s before the next zone",
-		strings.Join(zones.allBehind(), ", "), zones.kubernetes, zones.talos, name, zone)
+	r.problem = zones.waitsOn(name, zone)
 	jobs, readable, err := read.AppliedJobs(controlplane.RemovalApplication)
 	if err != nil {
 		return nodeRollout{}, err

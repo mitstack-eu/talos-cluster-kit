@@ -138,7 +138,7 @@ case "$*" in
   "get node/"*" --watch -o jsonpath={.status.nodeInfo.bootID}"*) boot "${2#node/}" ;;
   "get pod/"*" --watch -o jsonpath={.status.phase}"*) [ ! -f "$FAKE_STATE/probe.running" ] || echo "${FAKE_PROBE_PHASE:-Succeeded}" ;;
   "get pod/"*" -o json") probe_pod_json ;;
-  "get events "*) printf '{"items":[{"lastTimestamp":"2026-12-15T09:00:00Z","message":"%s"}]}\n' "${FAKE_PROBE_EVENT:-}" ;;
+  "get events "*) jq -cn --arg message "${FAKE_PROBE_EVENT:-}" '{items: [{lastTimestamp: "2026-12-15T09:00:00Z", message: $message}]}' ;;
   "get poddisruptionbudgets -A -o json") budgets_json ;;
   "wait --for=condition=DisruptionAllowed "*)
     [[ " ${FAKE_BUDGET_HELD:-} " != *" $5/${6#pdb/} "* || ! -f "$FAKE_STATE/.changed" ]] ||

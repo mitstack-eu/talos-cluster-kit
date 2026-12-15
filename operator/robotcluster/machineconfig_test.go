@@ -939,7 +939,7 @@ func TestValidate_NamesTheMachineConfigurationRollAnUpdateRunsZoneByZoneControlP
 	nodeIn := func(loc string) string { return controlplane.ServersIn(e.ByRole(controlplane.RoleNode), loc)[0].Name }
 	fsn1, worker, nbg1, hel1 := nodeIn("fsn1"), e.Plane().Name("worker"), nodeIn("nbg1"), nodeIn("hel1")
 	reads := func(set func()) {
-		e.Earlier, e.EarlierTalos, e.Kubelets = nil, nil, nil
+		e.Earlier, e.EarlierTalos, e.Kubelets, e.HeldBack = nil, nil, nil, nil
 		set()
 		e.Now = e.Now.Add(time.Minute)
 		e.ReportNodes()
@@ -975,6 +975,15 @@ func TestValidate_NamesTheMachineConfigurationRollAnUpdateRunsZoneByZoneControlP
 
 		assert.Equal(t, []contract.Finding{{Kind: contract.FindingPlan, Text: "the Update gives 4 of the cluster's 4 nodes the release's machine configuration, one node at a time, zone by zone in the order fsn1, nbg1, hel1 and each zone's control-plane nodes first: " +
 			strings.Join([]string{fsn1, worker, nbg1, hel1}, ", ") + "; no node reboots, since each runs Talos " + talos}}, findings)
+	})
+
+	t.Run("AWorkerHeldBackFromCIJobsRollsAndItsUpgradeAtTheTalosItRunsRebootsIt", func(t *testing.T) {
+		reads(func() { e.HeldBack = map[string]bool{worker: true} })
+
+		_, findings := clusterFindings(t, e, dedicatedServerManifest, robotcluster.ResourceCluster)
+
+		assert.Equal(t, []contract.Finding{{Kind: contract.FindingPlan, Text: "the Update gives 1 of the cluster's 4 nodes the release's machine configuration, one node at a time, zone by zone in the order fsn1 and each zone's control-plane nodes first: " +
+			worker + "; the upgrade to Talos " + talos + " reboots " + worker}}, findings)
 	})
 
 	t.Run("AnUpdateThatAlsoReplacesOneNodeNamesItsReplacementAndTheRollOfTheOthers", func(t *testing.T) {

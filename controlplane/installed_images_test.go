@@ -14,13 +14,27 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 )
 
-const kitOwnImages = "ghcr.io/mitstack-eu/talos-cluster-kit-"
+// kitOwn are the repositories of the images a cluster pulls that the kit builds itself, which its CI scans as it
+// builds each one.
+var kitOwn = []string{
+	"ghcr.io/mitstack-eu/talos-cluster-kit-cluster-autoscaler",
+	"ghcr.io/mitstack-eu/talos-cluster-kit-kyverno-background-controller",
+	"ghcr.io/mitstack-eu/talos-cluster-kit-runner",
+}
+
+func repositoryOf(ref string) string {
+	name, _, _ := strings.Cut(ref, "@")
+	if colon := strings.LastIndex(name, ":"); colon > strings.LastIndex(name, "/") {
+		return name[:colon]
+	}
+	return name
+}
 
 func TestInstalledImages_ListsEveryImageAGatewayMirrorsForEachSetAndOptionButTheKitsOwn(t *testing.T) {
 	var want []string
 	add := func(refs ...string) {
 		for _, ref := range refs {
-			if !strings.HasPrefix(ref, kitOwnImages) {
+			if !slices.Contains(kitOwn, repositoryOf(ref)) {
 				want = append(want, ref)
 			}
 		}
@@ -48,7 +62,7 @@ func TestInstalledImages_ListsEveryImageAGatewayMirrorsForEachSetAndOptionButThe
 	require.NoError(t, err)
 	assert.Equal(t, want, listed, "the images of the default and hosting sets with runners, isolated jobs, Harbor and the autoscaler, sorted and each once")
 	for _, ref := range listed {
-		assert.NotContains(t, ref, kitOwnImages, "the kit's own images pass the Go template's image gate instead")
+		assert.NotContains(t, kitOwn, repositoryOf(ref), "the kit's CI scans its own images as it builds them")
 		assert.Regexp(t, `^[^@\s]+:[^@\s]+@sha256:[0-9a-f]{64}$`, ref, "each image is named by its tag and pinned by its digest")
 	}
 }

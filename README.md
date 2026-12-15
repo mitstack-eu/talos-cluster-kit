@@ -6229,7 +6229,9 @@ serves.
 
 `components/hosting/egress-guard.yaml` runs the guard in the namespace
 `mitstack-egress`. It runs two replicas spread over the nodes, so a copy keeps
-a way out when one node is lost. The file pins the image block-kit's v0.102.0
+a way out when one node is lost. Neither replica runs on a burst member, a node
+the autoscaler adds and removes again once it idles, since its removal would
+take that way out with it. The file pins the image block-kit's v0.102.0
 release published, by its digest, and `EgressGuardImage` reads that pin. The
 pod runs as a user other than root on a read-only root file system, with every
 Linux capability dropped and the runtime's default seccomp profile. It mounts

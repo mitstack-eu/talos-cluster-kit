@@ -28,12 +28,13 @@ func TestToolsDockerfile_BuildsMachineConfigWithTheGoReleaseTheModuleNamesPinned
 	assert.Equal(t, string(goDirective[1]), string(builder[1]), "the golang stage runs the Go release go.mod names")
 }
 
-// Each cache's pod runs package-cache, and the worker image Job worker-image, by its name.
-func TestToolsDockerfile_BuildsPackageCacheAndWorkerImageInTheGoStageAndInstallsThemOnThePath(t *testing.T) {
+// Each cache's pod runs package-cache, the worker image Job worker-image, and the node report and the egress guard's
+// policy writer egress-report, by its name.
+func TestToolsDockerfile_BuildsPackageCacheWorkerImageAndEgressReportInTheGoStageAndInstallsThemOnThePath(t *testing.T) {
 	dockerfile, err := os.ReadFile("tools/Dockerfile")
 	require.NoError(t, err)
 
-	for _, binary := range []string{"package-cache", "worker-image"} {
+	for _, binary := range []string{"package-cache", "worker-image", "egress-report"} {
 		assert.Regexp(t, `(?m)^RUN .*go build .*-o /`+binary+` \./cmd/`+binary+`$`, string(dockerfile), "the golang stage builds %s from the kit's source", binary)
 		assert.Regexp(t, `(?m)^COPY --from=machine-config /`+binary+` /usr/local/bin/`+binary+`$`, string(dockerfile), "the image runs %s by its name", binary)
 	}
@@ -69,7 +70,7 @@ func TestToolsDockerfile_LetsInAndCopiesEverySourceAndEmbeddedFileOfTheKitsPacka
 			assert.True(t, covered(copied, file), "the machine-config stage copies %s before it builds %s", file, build[1])
 		}
 	}
-	assert.Equal(t, 4, builds, "the stage builds machine-config, package-cache, process-list and worker-image")
+	assert.Equal(t, 5, builds, "the stage builds machine-config, package-cache, process-list, worker-image and egress-report")
 }
 
 // kitFiles lists each Go source and embedded file of the kit's own packages that the package in dir imports, itself

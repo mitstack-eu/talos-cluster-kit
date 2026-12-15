@@ -15,6 +15,8 @@ const (
 	EgressGuardNamespace = "mitstack-egress"
 	EgressGuardName      = "mitstack-egress-guard"
 	EgressGuardPort      = 4750
+	// EgressGuardMetricsPort serves the guard's count of refused tunnels to the telemetry Collector alone.
+	EgressGuardMetricsPort = 4751
 	// EgressGuardTokenSecret holds the guard's token for the reach route under EgressGuardTokenKey, renewed in place.
 	EgressGuardTokenSecret = "mitstack-egress-guard-token"
 	EgressGuardTokenKey    = "token"
@@ -79,7 +81,8 @@ func EgressGuardFlows(label, value string) (Manifest, error) {
 	}
 	host, _, _ := strings.Cut(EgressGuardAddress, ":")
 	out, err := tmpl.Execute(egressGuardFlows, map[string]any{"Name": EgressGuardFlowsName, "Label": label, "Value": value,
-		"Host": host, "Namespace": EgressGuardNamespace, "Guard": EgressGuardName, "Port": EgressGuardPort})
+		"Host": host, "Namespace": EgressGuardNamespace, "Guard": EgressGuardName, "Port": EgressGuardPort,
+		"MetricsPort": EgressGuardMetricsPort, "Collector": telemetryClusterCopy})
 	if err != nil {
 		return Manifest{}, err
 	}

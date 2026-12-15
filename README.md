@@ -3130,7 +3130,7 @@ admission webhook, a web client outside the cluster calls Traefik, and the
 telemetry Collector's cluster copy, the one copy of the Collector that serves
 the whole cluster, which [What the Collector reads](#what-the-collector-reads)
 describes, runs in `kube-system` outside the mesh and
-[scrapes Argo CD and OpenBao](#what-the-cluster-copy-scrapes).
+[scrapes Argo CD, OpenBao and the egress guard](#what-the-cluster-copy-scrapes).
 A PeerAuthentication with a port-level exception lets that port alone take a
 call without an identity, and the Cilium policies still decide who reaches it.
 
@@ -3142,6 +3142,7 @@ call without an identity, and the Cilium policies still decide who reaches it.
 | `cert-manager/mitstack-trust-manager-webhook` | 6443 on trust-manager, in the hosting set | The API server |
 | `external-secrets/mitstack-external-secrets-webhook` | 10250 on the External Secrets webhook, in the hosting set | The API server |
 | `openbao/mitstack-openbao-metrics` | 9101 on each OpenBao member, in the hosting set, the listener that serves its metrics alone | The telemetry Collector's cluster copy |
+| `mitstack-egress/mitstack-egress-guard-metrics` | 4751 on each egress guard replica, in the hosting set, the port that serves its metrics alone | The telemetry Collector's cluster copy |
 | `traefik/mitstack-traefik-web` | 8000 and 8443 on Traefik, in the hosting set, the container ports behind its NodePorts 30080 and 30081 | Web clients, through the load balancers |
 
 Cilium's Istio page asks for two settings when Cilium replaces kube-proxy.
@@ -4166,7 +4167,7 @@ by digest, which every gateway mirrors, in three copies:
 | Copy | How it runs | What it reads |
 |---|---|---|
 | `mitstack-telemetry-node` | A DaemonSet on every node, the control plane included | Each container's log under `/var/log/pods`, except its own, the node, pod, container and volume metrics of its node's kubelet, and what [the pods on its node push](#how-an-app-on-the-cluster-pushes-its-own-telemetry) |
-| `mitstack-telemetry-cluster` | A Deployment of one replica on a control-plane node, since a second would send each event twice | The API server's events, the cluster's metrics, among them each node's `Ready` condition, and what it [scrapes from Argo CD and OpenBao](#what-the-cluster-copy-scrapes) |
+| `mitstack-telemetry-cluster` | A Deployment of one replica on a control-plane node, since a second would send each event twice | The API server's events, the cluster's metrics, among them each node's `Ready` condition, and what it [scrapes from Argo CD, OpenBao and the egress guard](#what-the-cluster-copy-scrapes) |
 | `mitstack-telemetry-host` | A DaemonSet on every node's own network, the control plane included, with no service-account token | The lines of each Talos service, such as etcd, machined, the kubelet, apid, containerd and trustd, and the kernel's lines as the service `kernel`, all on `127.0.0.1:5170` |
 
 Talos writes each line as unencrypted JSON to the node's loopback, which only a pod
@@ -4242,18 +4243,21 @@ starts before the approver runs. The kit's tests do not measure that window.
 
 ### What the cluster copy scrapes
 
-The cluster copy also scrapes two Prometheus endpoints, which means it reads
-the measurements each serves over HTTP, each at a fixed address. A series is
+The cluster copy also scrapes Prometheus endpoints, which means it reads
+the measurements each serves over HTTP. A series is
 one measurement with its labels, such as one Application's `argocd_app_info`.
 An alert rule is a rule in Scaleway Cockpit that fires on a series. Each
-scrape job, the Collector's name for one endpoint and the addresses it reads
-it at, has a filter that keeps only the one series an alert rule reads, beside
-the series the Collector adds about each scrape:
+scrape job is the Collector's name for one endpoint and the addresses it reads
+it at. Argo CD's and OpenBao's jobs have a filter that keeps only the one
+series an alert rule reads, beside the series the Collector adds about each
+scrape. The egress guard's job needs none, since the guard serves its one
+counter alone:
 
 | Scrape job | Where it reads | What an alert rule reads from it |
 |---|---|---|
 | `argocd` | `argocd-application-controller-metrics.argocd.svc:8082`, the Service Argo CD's chart renders for its application controller | `argocd_app_info`, one series per Application, with its `name`, `namespace`, `dest_namespace`, `sync_status` and `health_status` |
 | `openbao` | Only on a cluster that hosts the platform: `/v1/sys/metrics` on `openbao-0`, `openbao-1` and `openbao-2`, each at `<member>.openbao-internal.openbao.svc:9101` over TLS, which the Collector checks against the `openbao-ca` ConfigMap | `vault_core_unsealed`, 1 while the member is unsealed and 0 while it is sealed, with the member's pod as `k8s_pod_name` |
+| `egress-guard` | Only on a cluster that runs the egress guard: port 4751, the container port named `metrics`, on each guard pod in `mitstack-egress`. The Collector finds each pod through the API server, since the two replicas share no stable name and a Service would answer from one of them at a time | The counter of refused tunnels block-kit names, by its reason label, with the replica's pod as `k8s_pod_name` |
 
 The filter judges only the series a target serves. On every scrape the
 Collector adds `up`, 1 when it read the target and 0 when it could not, and
@@ -4272,10 +4276,14 @@ OpenBao's configuration keeps its Prometheus metrics for 24 hours and leaves
 the host name out of each name.
 
 `kube-system` is outside the mesh, so the Collector presents no workload
-identity. A port-level exception lets 8082 on Argo CD's application controller
-and 9101 on each OpenBao member take its call. On OpenBao the AuthorizationPolicy
-`mitstack-openbao-ports` refuses any caller inside the mesh on 9101, and the
-Cilium policy `mitstack-hosting-flows` admits the cluster copy alone. Argo CD's
+identity. A port-level exception lets 8082 on Argo CD's application controller,
+9101 on each OpenBao member and 4751 on each guard replica take its call. On
+OpenBao the AuthorizationPolicy `mitstack-openbao-ports` refuses any caller
+inside the mesh on 9101, and the Cilium policy `mitstack-hosting-flows` admits
+the cluster copy alone. On the guard, `mitstack-egress-guard-ports` and the
+guard's flows do the same for 4751, as
+[the section on the guard](#how-a-copy-reaches-the-outside-through-the-egress-guard)
+describes. Argo CD's
 chart already admits a call to its metrics port from every namespace, so any
 pod outside the mesh can read Argo CD's application names, repositories and
 states there. Only `kube-system`, `istio-system`, `kyverno` and the host
@@ -4515,6 +4523,7 @@ into its ruler, the backend service that evaluates alert rules on a schedule.
 | `components/telemetry/dashboards/cluster.json` | The dashboard "Clusters": the nodes, pods and claimed volumes of each cluster |
 | `components/telemetry/rules/metrics/cluster.yaml` | The group `mitstack-cluster`, evaluated every minute: silent nodes and clusters, full disks and volumes, Argo CD drift, and OpenBao |
 | `components/telemetry/rules/metrics/answers.yaml` | The five metric rules of the group `mitstack-cluster-answers`, evaluated every 5 minutes |
+| `components/telemetry/rules/metrics/egress-guard.yaml` | The group `mitstack-egress-guard`, evaluated every minute: the alert `EgressGuardRefusingTunnels`, which [the section on the guard](#how-a-copy-reaches-the-outside-through-the-egress-guard) describes |
 | `components/telemetry/rules/logs/answers.yaml` | The seven log rules of the same group |
 | `components/telemetry/rules/logs/scheduled-jobs.yaml` | The group `mitstack-scheduled-jobs`, evaluated every 5 minutes: the alert `ScheduledRunFailed` |
 
@@ -6219,6 +6228,21 @@ lets the guard take calls on those two ports from such pods alone. A
 namespace whose label holds another value gets neither. The served policy
 `mitstack-hosting-flows` is the same on every cluster, so it names no label
 block-kit owns and gives the guard no way in.
+
+The guard counts each tunnel it refuses, by reason, in a counter it serves on
+its metrics port, 4751, apart from the tunnel port. The guard's flows let the
+telemetry Collector's cluster copy alone reach that port. A copy's call inside
+the mesh reaches Cilium on 15008 whatever port it is for, so the
+AuthorizationPolicy `mitstack-egress-guard-ports` refuses every mesh caller on
+4751 and every caller on a port other than 4750 and 4751. The alert
+`EgressGuardRefusingTunnels` sums both replicas' refusals for one reason over
+five minutes. It fires, naming the cluster and the reason, once that sum passes
+the threshold its expression holds, 20. The guard serves each reason at zero
+from its start, so the first refusals after a replica starts count too.
+
+The guard's image tag is the block-kit release that `cmd/egress-report` and
+`operator/robotcluster` require, and a test fails when the three differ. Nothing
+moves them when block-kit releases, so a person changes all three together.
 
 A cluster that hosts the platform outputs where its copies open their tunnels,
 under the name `controlplane.EgressGuardOutput` gives, `egressGuardAddress`:

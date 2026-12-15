@@ -78,7 +78,7 @@ spec:
               app.kubernetes.io/name: mitstack-egress-guard
       containers:
         - name: guard
-          image: ghcr.io/mitstack-eu/egress-guard:v0.102.0@sha256:1e03fe0cddd287f2eeb30c46194ccb0bec50242debd76b3f2d398a4892446286
+          image: ghcr.io/mitstack-eu/egress-guard:v0.103.1@sha256:19083ac58006f76051600d0f2bc0c181e7df8702042aa527425d67819292aed1
           args:
             - -origin=$(MITSTACK_PLATFORM_ORIGIN)
             - -subscription=$(MITSTACK_SUBSCRIPTION)
@@ -86,6 +86,7 @@ spec:
             - -caller=$(POD_NAME)
             - -deny=$(MITSTACK_DENY_RANGES)
             - -listen=:4750
+            - -metrics-listen=:4751
           # Each setting is a required key of the ConfigMap the policy writer fills, so the guard starts only once it has.
           env:
             - name: POD_NAME
@@ -111,6 +112,9 @@ spec:
             - name: tunnel
               containerPort: 4750
               protocol: TCP
+            - name: metrics
+              containerPort: 4751
+              protocol: TCP
           readinessProbe:
             tcpSocket:
               port: 4750
@@ -135,6 +139,45 @@ spec:
           secret:
             secretName: mitstack-egress-guard-token
             defaultMode: 0440
+---
+# The telemetry Collector holds no workload identity, so the metrics port alone takes a call without one.
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: mitstack-egress-guard-metrics
+  namespace: mitstack-egress
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mitstack-egress-guard
+  mtls:
+    mode: STRICT
+  portLevelMtls:
+    4751:
+      mode: PERMISSIVE
+---
+# Cilium sees a mesh call only on ztunnel's port 15008, so the guard's ports are kept here: the tunnel port for a copy,
+# and the metrics port for a caller outside the mesh alone, which Cilium narrows to the telemetry Collector.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: mitstack-egress-guard-ports
+  namespace: mitstack-egress
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mitstack-egress-guard
+  action: DENY
+  rules:
+  - to:
+    - operation:
+        notPorts: ["4750", "4751"]
+  - from:
+    - source:
+        principals: ["*"]
+    to:
+    - operation:
+        ports: ["4751"]
 ---
 # The policy writer runs as the node report's account, and may change only the guard's own objects here.
 apiVersion: rbac.authorization.k8s.io/v1

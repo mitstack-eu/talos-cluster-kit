@@ -16,6 +16,8 @@ import (
 const (
 	TelemetryName        = "mitstack-telemetry"
 	telemetryOTLPService = TelemetryName + "-otlp"
+	// telemetryClusterCopy names the one Collector copy that scrapes the cluster's metrics listeners.
+	telemetryClusterCopy = TelemetryName + "-cluster"
 	// telemetryOTLPPort is the Collector's default port for OTLP over HTTP.
 	telemetryOTLPPort = "4318"
 	// TelemetryOTLPEndpoint is the base URL a pod pushes OTLP to, through a Service that keeps each push on the pod's node.
@@ -96,6 +98,7 @@ func (s Set) TelemetryCollector(e TelemetryExport, subscription string) ([]Manif
 		"TracesEndpoint":  e.TracesEndpoint,
 		"TokenHeader":     e.TokenHeader,
 		"OpenBaoMembers":  s.openBaoMembers(),
+		"EgressGuard":     s.egressGuard(),
 		"OTLPService":     telemetryOTLPService,
 		"OTLPPort":        telemetryOTLPPort,
 		"ServiceLogPort":  ServiceLogPort,
@@ -115,6 +118,14 @@ func (s Set) TelemetryCollector(e TelemetryExport, subscription string) ([]Manif
 		return nil, err
 	}
 	return []Manifest{{Name: TelemetryName, Path: "components/telemetry/collector.yaml", Bytes: out}}, nil
+}
+
+// egressGuard is the namespace and name of the egress guard the set runs, or none for a set without it.
+func (s Set) egressGuard() map[string]string {
+	if !slices.ContainsFunc(s.Served, func(m Manifest) bool { return m.Name == egressGuardManifestName }) {
+		return nil
+	}
+	return map[string]string{"Namespace": EgressGuardNamespace, "Name": EgressGuardName}
 }
 
 // openBaoMembers is the pod and host of each OpenBao member the set runs, or none for a set without OpenBao.

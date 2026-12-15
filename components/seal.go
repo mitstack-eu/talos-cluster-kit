@@ -60,7 +60,7 @@ func Seal(certPEM []byte, namespace, name, item string, value []byte) ([]byte, e
 	return sealAnnotated(certPEM, namespace, name, item, value, nil, nil)
 }
 
-// sealAnnotated seals as Seal does, with annotations on the SealedSecret and secretAnnotations on the Secret it opens to.
+// sealAnnotated puts secretAnnotations in spec.template, which the Sealed Secrets controller copies onto the Secret it opens.
 func sealAnnotated(certPEM []byte, namespace, name, item string, value []byte, annotations, secretAnnotations map[string]string) ([]byte, error) {
 	sealed, err := SealValue(certPEM, namespace, name, value)
 	if err != nil {

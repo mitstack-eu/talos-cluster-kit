@@ -101,8 +101,7 @@ const (
 	tokenWaitTimeout = 5 * time.Minute
 )
 
-// tokenWaitScript passes at once when the pod template names no mark, and otherwise watches the Secret until it exists
-// and carries the mark, failing the sync before the Deployment's wave when it does not within TIMEOUT.
+// tokenWaitScript's non-zero exit fails the Sync hook, which stops Argo CD before the Deployment's wave.
 const tokenWaitScript = `set -uo pipefail
 [ -n "$EXPECTED_MARK" ] || exit 0
 echo "token-wait: waiting for the Secret $NAMESPACE/$SECRET to carry the mark $EXPECTED_MARK"
@@ -595,7 +594,7 @@ func onControlPlane(name string, containers []map[string]any, volumes []map[stri
 	}}
 }
 
-// controlPlanePod is the pod spec onControlPlane runs containers in.
+// controlPlanePod is the pod spec the Deployment and the token wait's Job share.
 func controlPlanePod(name string, containers []map[string]any, volumes []map[string]any) map[string]any {
 	for _, container := range containers {
 		container["securityContext"] = map[string]any{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "runAsNonRoot": true,
@@ -613,9 +612,7 @@ func controlPlanePod(name string, containers []map[string]any, volumes []map[str
 	}
 }
 
-// tokenWait is the token wait's account, which may read the token's Secret alone, in a wave before its Job's, and the
-// Job, an Argo CD hook in a wave before the Deployment's, whose pod template names no mark until AutoscalerStartedFor
-// gives it one.
+// tokenWait's Job names no mark in its pod template until AutoscalerStartedFor gives it one.
 func tokenWait(toolsImage string) []map[string]any {
 	waved := func(doc map[string]any, wave string) map[string]any {
 		doc["metadata"].(map[string]any)["annotations"] = map[string]string{"argocd.argoproj.io/sync-wave": wave}
@@ -838,7 +835,6 @@ func startedWithToken(doc *yaml.Node) (string, bool) {
 	return "", false
 }
 
-// annotateTemplate sets key to value among the annotations of the pod template of workload, a kind of the autoscaler's.
 func annotateTemplate(workload *yaml.Node, kind, key, value string) error {
 	meta := mappingValue(mappingValue(mappingValue(workload, "spec"), "template"), "metadata")
 	if meta == nil {

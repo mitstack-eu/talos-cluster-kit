@@ -169,6 +169,7 @@ func TestCI_TestJobVetsAndTestsEachNestedModuleFromItsOwnDirectory(t *testing.T)
 
 	for dir, test := range map[string]string{
 		"operator": "go test -race -timeout 25m ./...", "operator/robotcluster": "go test -race -timeout 45m ./...", "cmd/scratch-cluster": "go test -race ./...",
+		"cmd/egress-report": "go test -race ./...",
 	} {
 		for _, run := range []string{"go vet ./...", test} {
 			at := slices.IndexFunc(steps, func(s ciStep) bool { return s.Run == run && s.WorkingDirectory == dir })

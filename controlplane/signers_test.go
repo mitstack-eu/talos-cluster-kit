@@ -54,7 +54,11 @@ func longestSignerList(h *harness) {
 		}
 	}
 	h.plane.Signers = nil
-	for i := range components.SignerLimit {
+	limit := components.SignerLimit
+	if h.plane.Hosting != nil {
+		limit-- // the egress guard's signer takes one place on a cluster that hosts the platform
+	}
+	for i := range limit {
 		s := components.Signer{}
 		s.Repository, s.PullSecret = repository(i)
 		s.Issuer, s.Subject = text("https://", components.SignerIssuerLimit), text("https://", components.SignerSubjectLimit)
@@ -76,14 +80,13 @@ func TestSigners_ABuildAppliesTheListsPolicyWhichItsBuilderFetchesFromTheServing
 		opts []func(*harness)
 		want []string
 	}{
-		{"a cluster that hosts the platform", []func(*harness){hosting, signed}, append(slices.Clone(hostingInline), components.SignaturePolicyName)},
-		{"a cluster that hosts the platform under a list with a private registry", []func(*harness){hosting, privatelySigned},
-			append(slices.Clone(hostingInline), components.SignaturePolicyName)},
+		{"a cluster that hosts the platform", []func(*harness){hosting, signed}, hostingInline},
+		{"a cluster that hosts the platform under a list with a private registry", []func(*harness){hosting, privatelySigned}, hostingInline},
 		{"a cluster that hosts none", []func(*harness){signed}, []string{components.SignaturePolicyName}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, tc.opts...)
-			want := signaturePolicy(t, h.plane.Signers)
+			want := signaturePolicy(t, planeSigners(h))
 
 			require.NoError(t, h.converge())
 
@@ -107,6 +110,15 @@ func TestSigners_ABuildWithNoListAndNoPlatformOrdersNoServingServer(t *testing.T
 	}
 }
 
+// planeSigners is the list a plane's policy holds: its own, with the egress guard's signer on a cluster that hosts the
+// platform, since such a cluster runs the guard.
+func planeSigners(h *harness) []components.Signer {
+	if h.plane.Hosting != nil {
+		return components.HostingSigners(h.plane.Signers)
+	}
+	return h.plane.Signers
+}
+
 func TestSigners_EveryReleaseCarriesThePolicyOfThePlanesListAndNoneWithoutAList(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -116,7 +128,7 @@ func TestSigners_EveryReleaseCarriesThePolicyOfThePlanesListAndNoneWithoutAList(
 		{"a cluster that hosts the platform under a signer list", []func(*harness){hosting, signed}, true},
 		{"a cluster that hosts the platform under a list with a private registry", []func(*harness){hosting, privatelySigned}, true},
 		{"a cluster that hosts no platform under a signer list", []func(*harness){signed}, true},
-		{"a cluster that hosts the platform under no list", []func(*harness){hosting}, false},
+		{"a cluster that hosts the platform under no list, which still checks the egress guard's signer", []func(*harness){hosting}, true},
 		{"a cluster that hosts no platform under no list", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -131,7 +143,7 @@ func TestSigners_EveryReleaseCarriesThePolicyOfThePlanesListAndNoneWithoutAList(
 				assert.NotContains(t, manifestNames(release.Components), components.SignaturePolicyName, "a cluster with no list refuses no image for its signature")
 				return
 			}
-			assert.Equal(t, string(signaturePolicy(t, h.plane.Signers).Bytes), string(testutil.Manifest(t, components.SignaturePolicyName, release.Components).Bytes), "the policy the release carries")
+			assert.Equal(t, string(signaturePolicy(t, planeSigners(h)).Bytes), string(testutil.Manifest(t, components.SignaturePolicyName, release.Components).Bytes), "the policy the release carries")
 		})
 	}
 }

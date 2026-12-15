@@ -1,0 +1,179 @@
+# The guard passes a copy's tunnel only to a host its block's reach set names. The node report's policy writer fills
+# the guard's ConfigMap and token Secret and writes its Cilium policy, so until it has, the guard's pods wait to start
+# and its namespace's default deny lets nothing out.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mitstack-egress
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+# The guard calls no Kubernetes API: it checks a copy's token against the keys its reach route answers with.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mitstack-egress-guard
+  namespace: mitstack-egress
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mitstack-egress-guard
+  namespace: mitstack-egress
+spec:
+  selector:
+    app.kubernetes.io/name: mitstack-egress-guard
+  ports:
+    - name: tunnel
+      port: 4750
+      targetPort: 4750
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mitstack-egress-guard
+  namespace: mitstack-egress
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mitstack-egress-guard
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mitstack-egress-guard
+        mitstack.dev/app: mitstack-egress-guard
+    spec:
+      serviceAccountName: mitstack-egress-guard
+      automountServiceAccountToken: false
+      # The guard's policy admits lookups of exact names alone, so a search-list expansion would only be refused.
+      dnsConfig:
+        options:
+          - name: ndots
+            value: "1"
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      # A burst member scales away when idle, which would take a copy's way out with it.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: mitstack.dev/burst
+                    operator: DoesNotExist
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: mitstack-egress-guard
+      containers:
+        - name: guard
+          image: ghcr.io/mitstack-eu/egress-guard:v0.102.0@sha256:1e03fe0cddd287f2eeb30c46194ccb0bec50242debd76b3f2d398a4892446286
+          args:
+            - -origin=$(MITSTACK_PLATFORM_ORIGIN)
+            - -subscription=$(MITSTACK_SUBSCRIPTION)
+            - -token-file=/var/run/mitstack-egress/token
+            - -caller=$(POD_NAME)
+            - -deny=$(MITSTACK_DENY_RANGES)
+            - -listen=:4750
+          # Each setting is a required key of the ConfigMap the policy writer fills, so the guard starts only once it has.
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: MITSTACK_PLATFORM_ORIGIN
+              valueFrom:
+                configMapKeyRef:
+                  name: mitstack-egress-guard
+                  key: origin
+            - name: MITSTACK_SUBSCRIPTION
+              valueFrom:
+                configMapKeyRef:
+                  name: mitstack-egress-guard
+                  key: subscription
+            - name: MITSTACK_DENY_RANGES
+              valueFrom:
+                configMapKeyRef:
+                  name: mitstack-egress-guard
+                  key: deny
+          ports:
+            - name: tunnel
+              containerPort: 4750
+              protocol: TCP
+          readinessProbe:
+            tcpSocket:
+              port: 4750
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: token
+              mountPath: /var/run/mitstack-egress
+              readOnly: true
+      volumes:
+        - name: token
+          secret:
+            secretName: mitstack-egress-guard-token
+            defaultMode: 0440
+---
+# The policy writer runs as the node report's account, and may change only the guard's own objects here.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mitstack-egress-policy
+  namespace: mitstack-egress
+rules:
+  - apiGroups: [""]
+    resources: [serviceaccounts/token]
+    resourceNames: [mitstack-egress-guard]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [mitstack-egress-guard]
+    verbs: [create, patch]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [mitstack-egress-guard-token]
+    verbs: [create, patch]
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [mitstack-egress-guard]
+    verbs: [patch]
+  - apiGroups: [cilium.io]
+    resources: [ciliumnetworkpolicies]
+    resourceNames: [mitstack-egress-guard]
+    verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mitstack-egress-policy
+  namespace: mitstack-egress
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mitstack-egress-policy
+subjects:
+  - kind: ServiceAccount
+    name: mitstack-node-report
+    namespace: mitstack-node

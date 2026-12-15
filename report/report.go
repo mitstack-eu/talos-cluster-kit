@@ -140,6 +140,26 @@ type Inputs struct {
 	// AutoscalerStatus is whether the report carries the cluster autoscaler's status, which names each node group whose
 	// order Hetzner refused.
 	AutoscalerStatus bool
+	// EgressGuard, when set, has the report carry each block's copy subject and runs the writer of the egress guard's
+	// policy, deny list and token.
+	EgressGuard *EgressGuardInputs
+}
+
+// EgressGuardInputs are what the writer of the egress guard's policy takes from the plane.
+type EgressGuardInputs struct {
+	// Origin is the platform's origin, whose reach route the writer follows and which the guard always reaches.
+	Origin string
+	// Fixed are the ranges the guard denies whatever the nodes, to which the writer adds every node address.
+	Fixed []netip.Prefix
+}
+
+// DenyFixed is the Fixed ranges as the writer reads them, one comma list.
+func (g EgressGuardInputs) DenyFixed() string {
+	ranges := make([]string, len(g.Fixed))
+	for i, p := range g.Fixed {
+		ranges[i] = p.String()
+	}
+	return strings.Join(ranges, ",")
 }
 
 // githubAPI is where the runner sweep lists and removes the org's runners.
@@ -230,6 +250,7 @@ func Manifests(in Inputs) ([]byte, error) {
 		"ServiceProbe":       components.ServiceProbeNamespace,
 		"SealingCertificate": in.SealingCertificate,
 		"AutoscalerStatus":   in.AutoscalerStatus,
+		"EgressGuard":        in.EgressGuard,
 		"Gateways":           in.gateways(),
 		"EgressURL":          egressURL,
 		"Runners":            in.Runners,
@@ -342,6 +363,14 @@ func (in Inputs) validate() error {
 	if in.Runners != nil {
 		if err := in.Runners.Validate(); err != nil {
 			return fmt.Errorf("the report's runner sweep: %w", err)
+		}
+	}
+	if g := in.EgressGuard; g != nil {
+		if origin, err := url.Parse(g.Origin); err != nil || origin.Scheme != "https" || origin.Host == "" || origin.Path != "" {
+			return fmt.Errorf("the egress guard's platform origin %q is no https origin", g.Origin)
+		}
+		if len(g.Fixed) == 0 {
+			return errors.New("the egress guard denies no fixed range, and every guard denies the pod and service ranges")
 		}
 	}
 	if len(in.Gateways) == 0 {

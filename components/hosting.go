@@ -164,7 +164,8 @@ func HostingServed() Set {
 		Manifest{Name: "plugin-barman-cloud", Path: "components/plugin-barman-cloud/plugin-barman-cloud.yaml", Bytes: barmanCloudPluginManifest},
 	)
 	set.Served = append(set.Served, HostingPolicies()...)
-	set.Served = append(set.Served, Manifest{Name: "mitstack-hosting-mesh", Path: "components/hosting/mesh.yaml", Bytes: hostingMeshManifest})
+	set.Served = append(set.Served, Manifest{Name: "mitstack-hosting-mesh", Path: "components/hosting/mesh.yaml", Bytes: hostingMeshManifest},
+		Manifest{Name: egressGuardManifestName, Path: "components/hosting/egress-guard.yaml", Bytes: egressGuardManifest})
 	set.UserVolumes = append(slices.Clone(set.UserVolumes), OpenBaoVolume)
 	return set
 }

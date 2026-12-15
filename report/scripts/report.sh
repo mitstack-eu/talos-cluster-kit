@@ -227,6 +227,7 @@ read_cluster() {
   read_beside sealed-secrets kubectl get sealedsecrets.bitnami.com -n argocd -o json &
   read_sealing_certificate &
   read_autoscaler_status &
+  read_copy_subjects &
   read_service_probe &
   read_beside app-projects kubectl get appprojects.argoproj.io -n argocd -o json &
   read_beside object-stores kubectl get objectstores.barmancloud.cnpg.io -A -o json &
@@ -299,6 +300,17 @@ read_autoscaler_status() {
   printf 1 > "$work/autoscaler-status.status"
   [ "${READ_AUTOSCALER_STATUS:-}" = true ] || return 0
   read_beside autoscaler-status kubectl get configmap cluster-autoscaler-status --namespace kube-system --output 'jsonpath={.data.status}'
+}
+
+# read_copy_subjects maps each block's copies to the account they run as, only when READ_COPY_SUBJECTS asks, and passes
+# each account it leaves out on to the report's own log.
+read_copy_subjects() {
+  : > "$work/copy-subjects.out"
+  : > "$work/copy-subjects.err"
+  printf 1 > "$work/copy-subjects.status"
+  [ "${READ_COPY_SUBJECTS:-}" = true ] || return 0
+  read_beside copy-subjects egress-report copy-subjects
+  cat "$work/copy-subjects.err" >&2
 }
 
 # read_service_probe reads the objects of SERVICE_PROBE_NAMESPACE, only when it names one.
@@ -1022,6 +1034,8 @@ body() {
     --arg sealing_certificate_asked "${READ_SEALING_CERTIFICATE:-}" \
     --rawfile autoscaler_status "$work/autoscaler-status.out" \
     --argjson autoscaler_status_code "$(cat "$work/autoscaler-status.status")" \
+    --rawfile copy_subjects "$work/copy-subjects.out" \
+    --argjson copy_subjects_code "$(cat "$work/copy-subjects.status")" \
     --from-file /dev/stdin <<'JQ'
     # posted_bytes is the size of the body as posted, where on a platform with the lists route name_lists replaces each
     # Application's list with its digest, which takes as many bytes as this placeholder.
@@ -1540,6 +1554,8 @@ body() {
         else {sealingCertificateUnread: "kubectl exited 0, and its answer is not one PEM certificate alone"} end)
       + ($autoscaler_status | rtrimstr("\n") | if $autoscaler_status_code == 0 and length > 0 and utf8bytelength <= 32768
           then {autoscalerStatus: .} else {} end)
+      + (if $copy_subjects_code != 0 then {} else try ($copy_subjects | fromjson
+          | if type == "object" and all(.[]; type == "string") then {copySubjects: .} else {} end) catch {} end)
     | if $service_probe_namespace == "" then del(.serviceProbe) else . end
     # The mesh's oldest lines go first, before any reading the platform judges.
     | if posted_bytes < 256 * 1024 or (.nodeMesh | type) != "array" then . else mesh_lines_within_limit end

@@ -22,6 +22,7 @@
 !cmd/package-cache/
 !cmd/process-list/
 !cmd/worker-image/
+!cmd/egress-report/
 !packagecache/
 !components/
 !controlplane/

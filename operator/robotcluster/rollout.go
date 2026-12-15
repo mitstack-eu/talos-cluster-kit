@@ -323,7 +323,7 @@ func ReleaseFor(p controlplane.Plane, st controlplane.State, hosting bool, repo 
 func releasePlane(p controlplane.Plane, hosting bool, repo clusterrepo.Repo) controlplane.Plane {
 	p.RepoURL, p.Hosting = repo.URL(), nil
 	if hosting {
-		p.Hosting = &controlplane.Hosting{Repository: repo.FullName()}
+		p.Hosting = hostingOf(repo.FullName())
 	}
 	return p
 }

@@ -30,6 +30,22 @@ type SecretRef struct {
 
 const SignaturePolicyName = "mitstack-verify-image-signatures"
 
+// EgressGuardSigner is the keyless identity block-kit's pipeline signs the egress guard's image with.
+var EgressGuardSigner = Signer{
+	Repository: egressGuardRepository,
+	Issuer:     "https://token.actions.githubusercontent.com",
+	Subject:    "https://github.com/mitstack-eu/block-kit/.github/workflows/ci-go.yml@refs/heads/main",
+}
+
+// HostingSigners is signers with the egress guard's signer added, for a cluster that runs the hosting set and so the
+// guard.
+func HostingSigners(signers []Signer) []Signer {
+	if slices.ContainsFunc(signers, func(s Signer) bool { return s.Repository == EgressGuardSigner.Repository }) {
+		return signers
+	}
+	return append(slices.Clone(signers), EgressGuardSigner)
+}
+
 // Kyverno reads a registry login only from its own namespace, so External Secrets copies each pull Secret there, reading
 // it as SignatureLoginReader, which the namespace that holds the Secret grants get on that Secret alone.
 const (

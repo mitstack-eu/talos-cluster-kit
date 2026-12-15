@@ -170,7 +170,7 @@ func addControlPlane(t *testing.T, out map[string][]byte, now time.Time) {
 	out[runnerCredentials] = testutil.Manifest(t, "mitstack-runner-token", withRunners.Components).Bytes
 
 	hosting := unhosted
-	hosting.Hosting = &controlplane.Hosting{Repository: testutil.InitRepository}
+	hosting.Hosting = &controlplane.Hosting{Repository: testutil.InitRepository, GuardOnlyLabel: "example.com/guard-only", GuardOnlyValue: "yes"}
 	hosting.Telemetry = components.TelemetryExport{}
 	hosting.Snapshots = components.SnapshotTarget{Bucket: "cluster-backups", Region: "nl-ams", Endpoint: "https://s3.storage.example.com",
 		LeaseResource: "storage.backup-bucket"}

@@ -5,8 +5,11 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"text/template"
+
+	"github.com/siderolabs/talos/pkg/machinery/constants"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/internal/tmpl"
@@ -59,10 +62,26 @@ func (p Plane) clusterComponents(set components.Set, enrolmentToken string) (com
 	return set, nil
 }
 
-// signaturePolicy renders the plane's signer list, whose pull Secrets only the External Secrets of a hosting set copies.
+// egressGuard is what the writer of the egress guard's policy takes on a cluster that runs the hosting set: the
+// platform's origin, and the pod, service and node network ranges and the API endpoint as the ranges no tunnel reaches.
+func (p Plane) egressGuard() *report.EgressGuardInputs {
+	if p.Hosting == nil {
+		return nil
+	}
+	return &report.EgressGuardInputs{Origin: p.PlatformURL, Fixed: []netip.Prefix{
+		netip.MustParsePrefix(constants.DefaultIPv4PodCIDR), netip.MustParsePrefix(constants.DefaultIPv4ServiceCIDR),
+		netip.MustParsePrefix(NetworkIPRange), netip.PrefixFrom(netip.MustParseAddr(apiAddress), 32),
+	}}
+}
+
+// signaturePolicy renders the plane's signer list, whose pull Secrets only the External Secrets of a hosting set copies,
+// and to which a hosting set adds the egress guard's signer.
 func (p Plane) signaturePolicy() ([]components.Manifest, error) {
+	if p.Hosting != nil {
+		return components.SignaturePolicy(components.HostingSigners(p.Signers), p.harborHost())
+	}
 	for _, s := range p.Signers {
-		if p.Hosting == nil && s.PullSecret != (components.SecretRef{}) {
+		if s.PullSecret != (components.SecretRef{}) {
 			return nil, fmt.Errorf("the signer %s names the pull Secret %s/%s, which External Secrets copies for Kyverno, "+
 				"and only a cluster that hosts the platform runs External Secrets", s.Repository, s.PullSecret.Namespace, s.PullSecret.Name)
 		}
@@ -101,7 +120,7 @@ func (p Plane) ownComponents(enrolmentToken string, poolWorkers []Server) ([]com
 	reportManifests, err := report.Manifests(report.Inputs{URL: p.PlatformURL + clusterReportsPath, ListsURL: p.PlatformURL + clusterReportListsPath, SubscriptionID: p.Subscription,
 		ToolsImage: toolsImage(), ProofScript: p.ReportProofScript, Gateways: p.gatewayAddrs(), Standbys: p.gatewayStandbys(), GatewayCA: p.GatewayCA.Cert,
 		Runners: p.Runners, OpenBao: p.Hosting != nil, SealingCertificate: p.SealsCloudToken(),
-		AutoscalerStatus: p.Autoscaler != nil})
+		AutoscalerStatus: p.Autoscaler != nil, EgressGuard: p.egressGuard()})
 	if err != nil {
 		return nil, nil, err
 	}

@@ -113,17 +113,18 @@ func (r RunnerRoom) roomiestType(size RunnerSize) (name string, most int) {
 	return name, most
 }
 
-// Capacity names each rendered size's maximum with the servers that hold its jobs, then each dedicated server no node
-// report has read; each line about a size starts with its name, so the small size's leads.
+// Capacity names each rendered size's maximum with the servers that hold its jobs, and each dedicated server no node
+// report has read right after the first size's, since the engine keeps only the first few bytes of a detail.
 func (r RunnerRoom) Capacity() []string {
-	var lines []string
+	var sizes, unreported []string
 	for _, size := range r.Rendered() {
-		lines = append(lines, fmt.Sprintf("%s jobs: at most %d at once, %s", size.Name, r.MaxRunners(size), strings.Join(r.holders(size), " and ")))
+		sizes = append(sizes, fmt.Sprintf("%s jobs: at most %d at once, %s", size.Name, r.MaxRunners(size), strings.Join(r.holders(size), " and ")))
 	}
 	for _, node := range r.UnreportedDedicated {
-		lines = append(lines, fmt.Sprintf("the dedicated server %s adds no room until a node report reads it", node))
+		unreported = append(unreported, fmt.Sprintf("the dedicated server %s adds no room until a node report reads it", node))
 	}
-	return lines
+	first := min(len(sizes), 1)
+	return slices.Concat(sizes[:first], unreported, sizes[first:])
 }
 
 // holders names how many jobs of size a server of the Cloud pool's roomiest type holds across its maximum, then how

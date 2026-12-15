@@ -298,10 +298,11 @@ to stay in what the platform shows. The pool and node above read like this:
 small jobs: at most 50 at once, 2 on each of the Cloud pool's 20 servers as a cx43 and 10 on robot-1234567; medium jobs: ...
 ```
 
-A line for each dedicated server no node report has read follows the sizes,
-such as "the dedicated server robot-2999999 adds no room until a node report
-reads it". `RunnerRoom.Capacity` in `components/runner_sizes.go` writes these
-lines, and the robot cluster module's observe puts them first.
+A line for each dedicated server no node report has read follows the small
+size's line, ahead of the other sizes, so it too stays in what the platform
+shows. It reads like "the dedicated server robot-2999999 adds no room until a
+node report reads it". `RunnerRoom.Capacity` in `components/runner_sizes.go`
+writes these lines, and the robot cluster module's observe puts them first.
 
 A size no server holds renders no scale set, so no scale set ever renders with
 a maximum of 0. A pool of cpx32s alone renders no large scale set, and a

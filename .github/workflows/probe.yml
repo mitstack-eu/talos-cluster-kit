@@ -8,22 +8,18 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - name: What the runner's image store holds before any pull
+      - name: Empty the image store the runner image ships
         run: |
-          docker info --format '{{.ServerVersion}} {{.Driver}} {{json .DriverStatus}}'
-          docker image ls -a --digests
-          sudo ctr namespaces ls
-          for ns in $(sudo ctr namespaces ls -q); do
-            echo "== $ns images: $(sudo ctr -n "$ns" images ls -q | wc -l) snapshots: $(sudo ctr -n "$ns" snapshots ls | wc -l)"
-            sudo ctr -n "$ns" images ls -q | head -40
-            sudo ctr -n "$ns" content ls | grep -E 'ad7fcb30079d|a5789fc40e82' || echo "no coredns or etcd first layer blob in $ns"
+          docker image ls --format '{{.Repository}}:{{.Tag}}'
+          docker image rm $(docker image ls -q) > /dev/null
+          docker image prune -af > /dev/null
+          echo "images left: $(docker image ls -q | wc -l), snapshots left: $(sudo ctr -n moby snapshots ls | tail -n +2 | wc -l)"
+      - name: Pull coredns and etcd and read each back the way Trivy does
+        run: |
+          for img in registry.k8s.io/coredns/coredns:v1.14.7@sha256:7efd3c635b03efd68c4e8398fc45f0d993d0e9ab016f72c1cefb0fd6d01aa286 \
+            registry.k8s.io/etcd:v3.7.2@sha256:7c6c239825d00e3f6328a69caafd54be92063acf0c2ce78b8394699f52b75dc3; do
+            docker pull -q --platform linux/amd64 "$img"
+            docker save "$img" -o /tmp/image.tar
+            echo "$img: $(tar tf /tmp/image.tar | grep -c '^blobs/sha256/.') blobs in the saved tar, $(docker image inspect "$img" --format '{{len .RootFS.Layers}}') layers"
+            docker image rm "$img" > /dev/null
           done
-      - name: Pull coredns and read it back the way Trivy does
-        run: |
-          set -x
-          img=registry.k8s.io/coredns/coredns:v1.14.7@sha256:7efd3c635b03efd68c4e8398fc45f0d993d0e9ab016f72c1cefb0fd6d01aa286
-          docker pull --platform linux/amd64 "$img"
-          docker image inspect "$img" --format '{{json .RootFS.Layers}}'
-          docker save "$img" -o /tmp/coredns.tar; echo "save exit $?"
-          tar tf /tmp/coredns.tar | sort | head -40
-          for ns in $(sudo ctr namespaces ls -q); do sudo ctr -n "$ns" content ls | grep -E 'ad7fcb30079d|a5789fc40e82' || echo "no first layer blob in $ns"; done

@@ -4,4 +4,4 @@ go 1.26.10
 
 tool github.com/mitstack-eu/block-kit/cmd/checkpolls
 
-require github.com/mitstack-eu/block-kit v0.101.0 // indirect
+require github.com/mitstack-eu/block-kit v0.45.1-0.20261216184537-bc49d2d939ba // indirect

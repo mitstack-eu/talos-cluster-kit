@@ -18,3 +18,4 @@ RUN git init -q . \
 
 FROM ghcr.io/kyverno/background-controller:v1.20.0@sha256:c72df38320a48fc9de10f9d23d087a117853bb08207b7f60f6d1e8457fb3ddb7
 COPY --from=build /background-controller /ko-app/background-controller
+USER 65532

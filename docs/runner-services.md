@@ -1119,7 +1119,7 @@ The Go and npm caches run `package-cache`, a server the kit builds into its
 tools image from `cmd/package-cache`. Each passes through what no digest
 covers, such as a module's version list or a package's metadata, since a
 release changes those. The image cache runs the registry
-`docker.io/library/registry:3.1.2` as a pull-through mirror of Docker Hub, with
+`docker.io/library/registry:3.1.4` as a pull-through mirror of Docker Hub, with
 `package-cache sweep` beside it in the same pod.
 
 An init container named `npmrc` writes that global npmrc before the job
@@ -1670,28 +1670,31 @@ publishes, fingerprint `FB5D B77F D5C1 18B8 0511 ADA8 A631 0ACC 4672 475C`.
 Then write the new version and the installer's SHA-256 into the pin.
 
 `runner/Dockerfile` installs each package and the AWS CLI as root and hands the
-image back to actions-runner's own user, `runner`, whom every job runs as. The
-`runner image` job of the kit's CI builds it and runs the `TestRunnerImage_`
-tests in `runnerimage_test.go`.
+image back to actions-runner's own user, `runner`, whom every job runs as. Its
+first step upgrades the base's Ubuntu packages to their fixed releases, since
+the base lags Ubuntu's security fixes. The kit's CI builds it in block-kit's
+Go template, whose image gate runs `scripts/image-check.sh` and so the
+`TestRunnerImage_` tests in `runnerimage_test.go` against the built image.
 `TestRunnerImage_RunsTheCheckOfEachToolItAddsAsTheRunnerUser` runs a list of
 checks in the built image, each in its own container: that the image runs as
 `runner`, that `aws --version` reads the release the pin names, and each line's
 check. `TestRunnerImage_TheKitsConstantNamesItsPackageByTagAndDigest` reads
 that `components.RunnerImage` names the package by its tag and digest.
 
-A release pushes the image to the public package
-`ghcr.io/mitstack-eu/talos-cluster-kit-runner` and signs its digest with
-cosign, keyless, so the signature names the release job and no key is stored.
-The kit's tools image is pushed and signed the same way in the same job. The
-release then writes the published reference into `components.RunnerImage` in
-the commit it tags. A block, the operator that builds a cluster on the kit,
+Each push to `main` has the template push the image to the public package
+`ghcr.io/mitstack-eu/talos-cluster-kit-runner`, tagged with the commit, and
+sign its digest with cosign, keyless, so the signature names the template's
+workflow at its block-kit tag and no key is stored. The kit's tools image is
+pushed and signed the same way. Once every gate passes, the release job
+verifies that signature and writes the reference into `components.RunnerImage`
+in the commit it tags. A block, the operator that builds a cluster on the kit,
 passes that constant as `RunnerInputs.RunnerImage`, so each kit release it
 requires brings the image that release published. On `main` the constant holds
 a placeholder tagged `unreleased`, which `RunnerInputs.Validate` refuses, so a
 block built against an untagged kit fails before it renders a scale set. To add
 a tool, add its line to the list, and the next kit release carries it.
 
-GitHub creates a new package private. The first release that pushes this image
+GitHub creates a new package private. The first release that pins this image
 therefore fails at its pull with no login, until the package is set public and
 the release job is run again.
 

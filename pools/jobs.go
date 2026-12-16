@@ -56,7 +56,7 @@ type workerJobSpec struct {
 
 func (s workerJobSpec) render() ([]byte, error) {
 	if err := check.DNS1123Label(s.hostname); err != nil {
-		return nil, fmt.Errorf("Cloud worker: %w", err)
+		return nil, fmt.Errorf("the Cloud worker: %w", err)
 	}
 	attempts := removalAttempts
 	if s.step == drainStep {

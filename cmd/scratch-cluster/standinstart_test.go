@@ -35,14 +35,14 @@ esac
 }
 
 func TestAwaitStandIn_ReturnsOnceTheStandInSaysItServes(t *testing.T) {
-	fakeSSH(t, "the stand-in for sub_mit7387-worker started on 203.0.113.7\\n"+standInServing+" for sub_mit7387-worker\\n", "", "0", "")
+	fakeSSH(t, "the stand-in for sub_scratch-worker started on 203.0.113.7\\n"+standInServing+" for sub_scratch-worker\\n", "", "0", "")
 
 	assert.NoError(t, awaitStandIn(context.Background(), nil, "root@203.0.113.7", journalCursor))
 }
 
 func TestAwaitStandIn_AFollowThatEndsNamesSSHsExitAndQuotesTheLogReadOnce(t *testing.T) {
 	fakeSSH(t, "", "Failed to seek to cursor: Invalid argument\\n", "1",
-		"the stand-in for sub_mit7387-worker started on 203.0.113.7\\nLet's Encrypt: registering the ACME account\\n")
+		"the stand-in for sub_scratch-worker started on 203.0.113.7\\nLet's Encrypt: registering the ACME account\\n")
 
 	err := awaitStandIn(context.Background(), nil, "root@203.0.113.7", journalCursor)
 
@@ -66,12 +66,12 @@ func TestServeStandIn_LogsThatItStartedBeforeItOrdersItsCertificate(t *testing.T
 	require.NoError(t, os.WriteFile(state, nil, 0o600))
 	var out lockedBuffer
 
-	code := serveStandIn(context.Background(), []string{"-label", "mit7387-worker", "-run", runAddress.String(),
+	code := serveStandIn(context.Background(), []string{"-label", "scratch-worker", "-run", runAddress.String(),
 		"-address", "203.0.113.7", "-state", state}, &out)
 
 	assert.Equal(t, exitFailed, code, "a state directory it cannot make ends the stand-in")
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	assert.Equal(t, "the stand-in for sub_mit7387-worker started on 203.0.113.7", lines[0], "the first line, before any call to Let's Encrypt")
+	assert.Equal(t, "the stand-in for sub_scratch-worker started on 203.0.113.7", lines[0], "the first line, before any call to Let's Encrypt")
 	assert.NotContains(t, lines[0], "certificate:", "the run reads a line holding it as the stand-in's failure")
 	assert.NotContains(t, lines[0], "stopped:", "the run reads a line holding it as the stand-in's failure")
 	for _, line := range lines {

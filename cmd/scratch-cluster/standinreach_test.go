@@ -335,7 +335,7 @@ func TestCommitRunArgs_PassesTheReachHostsFileToTheRunInsideTheCommitsTree(t *te
 func TestServeStandIn_RefusesAReachHostsFileNamingNoExactHostBeforeItOrdersItsCertificate(t *testing.T) {
 	var out lockedBuffer
 
-	code := serveStandIn(context.Background(), []string{"-label", "mit7387-worker", "-run", runAddress.String(),
+	code := serveStandIn(context.Background(), []string{"-label", "scratch-worker", "-run", runAddress.String(),
 		"-address", "203.0.113.7", "-state", t.TempDir(), "-reach-hosts", writeReachHosts(t, "example-block 192.0.2.10 443\n")}, &out)
 
 	assert.Equal(t, exitRefused, code)

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
@@ -286,8 +285,7 @@ func TestHarbor_TheRegistryReadsPresentOnlyWhileHarborsObjectsStand(t *testing.T
 	standing := observeRegistry(t, ctx, e)
 	harborApplication := rollout.ApplicationPrefix + components.HarborName
 	e.Argo.Drift(harborApplication)
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 
 	drifted := observeRegistry(t, ctx, e)
 

@@ -22,8 +22,7 @@ import (
 func staleOnlyGateway(t *testing.T) (*harness, controlplane.Server) {
 	t.Helper()
 	controlplane.SwapToolsImage(t, earlierToolsImage)
-	h := newHarness(t, sequential, probingStandbys)
-	h.built()
+	h := builtHarness(t, sequential, probingStandbys)
 	old := h.gatewayIn(controlplane.GatewayLocation)
 	controlplane.SwapToolsImage(t, recordedToolsImage)
 	h.images = []report.ImageRef{{Image: earlierToolsImage, Digest: earlierRelease}}
@@ -163,8 +162,7 @@ func TestPlane_ASuccessorWhoseAliasFailsAfterTheGatewayWasDetachedTakesTheRouted
 }
 
 func TestPlane_AnUpgradeOfAPlaneInThreeLocationsWhoseReportsReadTheStandbysReplacesEachGatewayAtItsOwnAddressWithNoSuccessor(t *testing.T) {
-	h := newHarness(t, withReports, func(h *harness) { h.probesStandbys = true })
-	h.built()
+	h := builtHarness(t, withReports, func(h *harness) { h.probesStandbys = true })
 	old := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
 	h.relabelGateways("an-earlier-list")
 
@@ -200,8 +198,7 @@ func TestPlane_AnUpgradeOfASuccessorBuildsTheNextAtTheOtherStandbyAddressAndTake
 }
 
 func TestPlane_RenewsTheOnlyGatewayOfAPlaneInOneLocationWhoseReportReadsTheStandbyInPlaceNamingNoOutage(t *testing.T) {
-	h := newHarness(t, probingStandbys)
-	h.built()
+	h := builtHarness(t, probingStandbys)
 	old := h.gatewayIn(controlplane.GatewayLocation)
 	h.reachRenewal()
 	from := len(h.events)
@@ -217,8 +214,7 @@ func TestPlane_RenewsTheOnlyGatewayOfAPlaneInOneLocationWhoseReportReadsTheStand
 }
 
 func TestPlane_ReplacesTheFailedOnlyGatewayOfAPlaneInOneLocationNamingTheOutageEvenWhenItsReportReadsTheStandby(t *testing.T) {
-	h := newHarness(t, probingStandbys)
-	h.built()
+	h := builtHarness(t, probingStandbys)
 	failed, from := h.gatewayIn(controlplane.GatewayLocation), len(h.events)
 
 	gatewayFailures[0].fail(h, failed)

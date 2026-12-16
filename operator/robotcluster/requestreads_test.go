@@ -41,8 +41,7 @@ func onDedicatedServer(t *testing.T, opts ...robotclustertest.Option) *robotclus
 func TestValidate_ReadsEachCloudKindOnce(t *testing.T) {
 	t.Parallel()
 	e := onDedicatedServer(t)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	settled(e)
 
 	t.Run("a validate", func(t *testing.T) {
 		made := listsOfOneRequest(e, func(ctx context.Context) { validate(t, ctx, e, e.Desired()) })
@@ -131,8 +130,7 @@ func TestPool_ListsTheServerTypesOnceASubscribeWithOneWaitingPodAndWithThree(t *
 		for i := range waiting {
 			e.WaitingPods = append(e.WaitingPods, runnerAsking(fmt.Sprintf("runner-%d", i), "250m", "512Mi"))
 		}
-		e.Now = e.Now.Add(time.Minute)
-		e.Progress()
+		progressAMinuteOn(e)
 
 		made := listsOfOneRequest(e, func(ctx context.Context) {
 			_, _, err := e.Cluster.EnsureResourcesOwning(ctx, e.Desired())
@@ -229,8 +227,7 @@ func checkEvery(t *testing.T, e *robotclustertest.Env, checkID string) (map[stri
 func settledOnDedicatedServer(t *testing.T) *robotclustertest.Env {
 	t.Helper()
 	e := onDedicatedServer(t)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	settled(e)
 	return e
 }
 

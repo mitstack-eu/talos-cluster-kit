@@ -10,7 +10,6 @@ import (
 	"maps"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -90,8 +89,7 @@ func update(e *robotclustertest.Env, each func()) bool {
 		if err == nil && e.Observe().State == contract.Present {
 			return true
 		}
-		e.Now = e.Now.Add(time.Minute)
-		e.Progress()
+		progressAMinuteOn(e)
 		e.ReportNodes()
 	}
 	return false
@@ -107,8 +105,7 @@ func TestWorkerImage_AnUpdateRebuildsAWorkerImageAnEarlierReleaseRenderedOtherwi
 			t.Parallel()
 			e := settledAutoscaled(t)
 			old := builtBy(e, earlier)
-			e.Now = e.Now.Add(time.Minute)
-			e.ReportNodes()
+			reportNodesAMinuteOn(e)
 
 			done := update(e, func() {})
 
@@ -131,8 +128,7 @@ func TestWorkerImage_NoCommitGivesTheAutoscalerOneImageWhileTheRetirerKeepsAnoth
 	t.Parallel()
 	e := settledAutoscaled(t)
 	builtBy(e, renderedElsewhere)
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 	seen := map[string]bool{}
 
 	done := update(e, func() {
@@ -185,8 +181,7 @@ func TestWorkerImage_ReadsUnknownWhileThePoolsImageIsBuiltForAnotherConfiguratio
 	t.Parallel()
 	e := settledAutoscaled(t)
 	builtBy(e, renderedElsewhere)
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 
 	e.EnsureOrWait("the subscribe that commits the worker image Job")
 	obs := e.Observe()
@@ -202,8 +197,7 @@ func TestWorkerImage_KeepsTheEarlierImageWhileAWorkerBootsItAndDeletesItOnceTheR
 	e := settledAutoscaled(t)
 	old := builtBy(e, renderedElsewhere)
 	worker := orderAsTheAutoscaler(e, e.Plane().Name("burst-cpx32-fsn1"), old)
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 
 	done := update(e, func() {})
 
@@ -213,8 +207,7 @@ func TestWorkerImage_KeepsTheEarlierImageWhileAWorkerBootsItAndDeletesItOnceTheR
 	assert.Equal(t, fmt.Sprint(workerImage(e)), keeps, "the retirer replaces %s, which boots another image", worker.Name)
 
 	delete(e.Cloud.Servers, worker.ID)
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 	e.EnsureOrWait("a subscribe once the retirer replaced the worker")
 
 	assert.NotContains(t, e.Cloud.Snapshots, old, "the earlier image goes once no worker boots it")
@@ -228,8 +221,7 @@ func TestWorkerImage_TheJobIsCommittedOnlyOnceEveryControlPlaneNodeRunsTheReleas
 	for _, node := range e.ByRole(controlplane.RoleNode) {
 		e.Earlier[node.Name] = earlierRelease
 	}
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 
 	done := update(e, func() {
 		if len(workerImageJobs(e)) > 0 {
@@ -247,12 +239,10 @@ func TestWorkerImage_TakesOutAJobWhoseBuilderIsGoneWithoutItsImageAndCommitsItAg
 	t.Parallel()
 	e := settledAutoscaled(t)
 	old := builtBy(e, renderedElsewhere)
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 	e.EnsureOrWait("the subscribe that commits the worker image Job")
 	require.Len(t, workerImageJobs(e), 1, "the Job main holds")
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
+	progressAMinuteOn(e)
 	builders := e.ByRole(controlplane.RoleWorkerBuilder)
 	require.Len(t, builders, 1, "the builder the Job ordered")
 	delete(e.Cloud.Servers, builders[0].ID)
@@ -276,22 +266,19 @@ func TestWorkerImage_KeepsTheEarlierImageUntilArgoCDHasAppliedAnAutoscalerNaming
 	e := settledAutoscaled(t)
 	old := builtBy(e, renderedElsewhere)
 	worker := orderAsTheAutoscaler(e, e.Plane().Name("burst-cpx32-fsn1"), old)
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 	require.True(t, update(e, func() {}), "the Update: %s", e.Observe().StatusDetail)
 	require.Contains(t, e.Cloud.Snapshots, old, "the earlier image while %s boots it", worker.Name)
 	autoscaler := rollout.ApplicationPrefix + components.AutoscalerName
 	e.AppRevision = map[string]string{autoscaler: "an earlier revision"}
 	delete(e.Cloud.Servers, worker.ID)
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 
 	e.EnsureOrWait("a subscribe while Argo CD has not applied main's head to the autoscaler")
 
 	assert.Contains(t, e.Cloud.Snapshots, old, "the earlier image while the autoscaler may still order it")
 	e.AppRevision = nil
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 	e.EnsureOrWait("a subscribe once Argo CD applied main's head to the autoscaler")
 	assert.NotContains(t, e.Cloud.Snapshots, old, "the earlier image once the autoscaler orders the new one")
 }
@@ -301,16 +288,14 @@ func TestWorkerImage_DeletesTheEarlierImageOnceArgoCDAppliedAnAutoscalerNamingTh
 	e := settledAutoscaled(t)
 	old := builtBy(e, renderedElsewhere)
 	worker := orderAsTheAutoscaler(e, e.Plane().Name("burst-cpx32-fsn1"), old)
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 	require.True(t, update(e, func() {}), "the Update: %s", e.Observe().StatusDetail)
 	applied := e.GitHub.Head(e.Repo())
 	e.GitHub.Plant(e.Repo(), "notes/a-later-commit.txt", "a commit Argo CD has not synced yet\n")
 	require.NotEqual(t, applied, e.GitHub.Head(e.Repo()), "main moved on")
 	e.AppRevision = map[string]string{rollout.ApplicationPrefix + components.AutoscalerName: applied}
 	delete(e.Cloud.Servers, worker.ID)
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 
 	e.EnsureOrWait("a subscribe once Argo CD applied an autoscaler naming the new image, behind main's head")
 
@@ -331,8 +316,7 @@ func TestWorkerImage_BuildsNoImageOfAConfigurationAnEarlierImageStillCarriesUnti
 	require.Equal(t, later, workerImage(e), "the pool boots the later image of another configuration")
 
 	for range 3 {
-		e.Now = e.Now.Add(time.Minute)
-		e.Progress()
+		progressAMinuteOn(e)
 		e.ReportNodes()
 		e.EnsureOrWait("a subscribe while " + worker.Name + " boots the earlier image of the release's configuration")
 		assert.Empty(t, workerImageJobs(e), "the worker image Job while %s boots an image of the release's configuration", worker.Name)
@@ -358,11 +342,9 @@ func TestWorkerImage_AJobThatOrdersNoBuilderIsRefusedNamingWhyAndThePoolKeepsIts
 	old := builtBy(e, renderedElsewhere)
 	refusal := "worker-image: the control plane's configuration is incomplete: it holds no discovery identity"
 	e.WorkerImageRefuses = refusal
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 	e.EnsureOrWait("the subscribe that commits the worker image Job")
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
+	progressAMinuteOn(e)
 	e.ReportNodes()
 
 	err := e.Ensure()

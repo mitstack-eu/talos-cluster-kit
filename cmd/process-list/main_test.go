@@ -3,12 +3,12 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"testing"
 
-	"github.com/siderolabs/talos/pkg/machinery/api/common"
 	"github.com/siderolabs/talos/pkg/machinery/api/machine"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
@@ -62,6 +63,15 @@ func controlPlane(flags string) []*machine.ProcessInfo {
 	}
 }
 
+// failedOn is a node's answer whose metadata carries message as the error Talos's proxy sets when that node fails.
+func failedOn(t *testing.T, message string, processes []*machine.ProcessInfo) *machine.Process {
+	t.Helper()
+	failed := &machine.Process{}
+	require.NoError(t, protojson.Unmarshal(fmt.Appendf(nil, `{"metadata": {"error": %q}}`, message), failed))
+	failed.Processes = processes
+	return failed
+}
+
 func written(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -103,7 +113,7 @@ func TestWrite_WritesNothingAndNamesWhyWhenTheProcessListLacksAComponent(t *test
 			"10.0.0.6 runs no etcd process, so no command line was written"},
 		{"a node that runs none of them", &machine.Process{},
 			"10.0.0.6 runs no etcd or kube-apiserver or kube-controller-manager or kube-scheduler or kubelet process, so no command line was written"},
-		{"a node whose answer carries an error", &machine.Process{Metadata: &common.Metadata{Error: "permission denied"}, Processes: controlPlane("")},
+		{"a node whose answer carries an error", failedOn(t, "permission denied", controlPlane("")),
 			"reading the process list of 10.0.0.6: permission denied"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

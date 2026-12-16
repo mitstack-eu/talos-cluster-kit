@@ -34,8 +34,7 @@ func rendersOf(e *robotclustertest.Env, call func()) (releases, keys int64) {
 
 func TestValidate_RendersTheReleaseOnceAndHashesItOnceInOneRequest(t *testing.T) {
 	e := onDedicatedServer(t)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	settled(e)
 
 	t.Run("a validate", func(t *testing.T) {
 		releases, keys := rendersOf(e, func() { validate(t, reqcache.With(context.Background()), e, e.Desired()) })
@@ -63,8 +62,7 @@ func TestValidate_RendersTheReleaseOnceAndHashesItOnceInOneRequest(t *testing.T)
 
 func TestReleaseOf_RendersAgainForAnyChangeOfWhatItRendersFromWithinOneRequest(t *testing.T) {
 	e := onDedicatedServer(t)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	settled(e)
 	p, err := e.Cluster.PlaneFor(e.Cloud, e.Desired())
 	require.NoError(t, err, "the subscription's plane")
 	st, err := p.Read(context.Background())
@@ -160,8 +158,7 @@ func TestReleaseOf_RendersAgainForAnyChangeOfWhatItRendersFromWithinOneRequest(t
 
 func TestReleaseFor_RendersWithNoCallToTheCloudOrToAnyFunctionOfThePlane(t *testing.T) {
 	e := onDedicatedServer(t)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	settled(e)
 	p, err := e.Cluster.PlaneFor(e.Cloud, e.Desired())
 	require.NoError(t, err, "the subscription's plane")
 	st, err := p.Read(context.Background())

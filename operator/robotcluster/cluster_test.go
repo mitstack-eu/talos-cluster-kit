@@ -469,8 +469,7 @@ func TestConfig_RunnersPutsTheRunnerServicesInTheReleaseTheClusterRollsOutAndACo
 			t.Parallel()
 			e := robotclustertest.New(t, cloudOnlySub, cloudOnly, withRunners(tc.runners))
 
-			obs, err := e.Settle()
-			require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+			settled(e)
 			e.EnsureOrWait("the subscribe that carries the release")
 
 			rolledOut := rolledOutObjects(t, e)
@@ -510,8 +509,7 @@ func scaleSetMaxima(t *testing.T, e *robotclustertest.Env) map[string]int {
 func settledRunners(t *testing.T, opts ...robotclustertest.Option) *robotclustertest.Env {
 	t.Helper()
 	e := robotclustertest.New(t, cloudOnlySub, append([]robotclustertest.Option{cloudOnly, withRunners(sharedPool)}, opts...)...)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	settled(e)
 	e.EnsureOrWait("the subscribe that carries the release")
 	return e
 }
@@ -570,8 +568,7 @@ func roomless(d contract.Desired) (*components.RunnerInputs, error) {
 func TestConfig_RunnersThatSetNoRoomRenderTheSmallScaleSetFromTheCloudPoolsRoomWhileNoNodeReportHasArrived(t *testing.T) {
 	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly, cloudPoolOf("cx43", 20), withRunners(roomless))
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	settled(e)
 	e.Reports = nil
 
 	e.EnsureOrWait("the subscribe while no node report has arrived")
@@ -729,8 +726,7 @@ func settledThenRunnersUnnamed(t *testing.T) *robotclustertest.Env {
 		}
 		return sharedPool(d)
 	}))
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	settled(e)
 	e.EnsureOrWait("the subscribe that carries the release")
 	unnamed = true
 	return e
@@ -769,8 +765,7 @@ var signaturePolicyObjects = []string{"ImageValidatingPolicy mitstack-verify-ima
 func TestEnsure_AnUpgradeNamingASignerListRollsOutItsSignaturePolicyAndOneEmptyingItTakesThePolicyOut(t *testing.T) {
 	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	settled(e)
 
 	for _, tc := range []struct {
 		signers string
@@ -803,13 +798,12 @@ func TestEnsure_RefusesASignerListThePolicyCannotHoldBeforeAnyChangeAndTheObserv
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
-			obs, err := e.Settle()
-			require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+			settled(e)
 			writes := e.Cloud.Writes()
 			e.Params[robotcluster.ParamSigners] = tc.signers
 
-			err = e.Ensure()
-			obs = e.Observe()
+			err := e.Ensure()
+			obs := e.Observe()
 
 			var refused *handler.Refused
 			require.ErrorAsf(t, err, &refused, "the upgrade to signers %q", tc.signers)
@@ -853,4 +847,26 @@ func presentThroughHooks(t *testing.T, e *robotclustertest.Env) contract.Observa
 	obs := e.Observe()
 	require.Equal(t, contract.Present, obs.State, "detail: %s", obs.StatusDetail)
 	return obs
+}
+
+// settled settles e, failing the test when a subscribe is refused.
+func settled(e *robotclustertest.Env) contract.Observation {
+	e.T.Helper()
+	obs, err := e.Settle()
+	require.NoError(e.T, err, "the subscribe: %s", obs.StatusDetail)
+	return obs
+}
+
+// progressAMinuteOn moves e's clock a minute on and plays what happens meanwhile.
+func progressAMinuteOn(e *robotclustertest.Env) {
+	e.T.Helper()
+	e.Now = e.Now.Add(time.Minute)
+	e.Progress()
+}
+
+// reportNodesAMinuteOn moves e's clock a minute on and sends the nodes' report.
+func reportNodesAMinuteOn(e *robotclustertest.Env) {
+	e.T.Helper()
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
 }

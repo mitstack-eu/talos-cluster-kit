@@ -212,6 +212,14 @@ jobs:
             echo "::warning::the images the base commit ${BASE:-of this event} installed cannot be listed, so every image is judged as new"
           fi
 
+      # A pull never fetches a layer another image in the store already unpacked, and Docker then saves the pulled image
+      # without it, so Trivy could not read an image sharing a layer with an image the runner image ships.
+      - name: Empty the image store the runner image ships
+        run: |
+          set -euo pipefail
+          docker image prune --all --force > /dev/null
+          [ -z "$(docker image ls --all --quiet)" ] || { echo "::error::an image is left in the store: $(docker image ls --all)"; exit 1; }
+
       # Every image is scanned even after one is refused, so one run reports them all, and each is removed after its
       # scan so the runner's disk holds one image and its predecessors at a time.
       - name: Pull and scan each image from another project that a cluster the kit builds may pull

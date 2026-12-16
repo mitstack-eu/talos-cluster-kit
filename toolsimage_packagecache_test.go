@@ -17,7 +17,7 @@ import (
 
 func TestToolsImage_PackageCacheSweepRemovesTheEntryPastItsAgeAndKeepsTheRest(t *testing.T) {
 	built := os.Getenv("TOOLS_IMAGE")
-	require.NotEmpty(t, built, "TOOLS_IMAGE names the tools image to run, as the tools image CI job builds it")
+	require.NotEmpty(t, built, "TOOLS_IMAGE names the tools image to run, as the Go template's image gate passes it to scripts/image-check.sh")
 	dir := t.TempDir()
 	require.NoError(t, os.Chmod(dir, 0o777))
 	for name, idle := range map[string]time.Duration{"stale": 72 * time.Hour, "fresh": time.Minute} {

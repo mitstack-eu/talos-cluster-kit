@@ -526,7 +526,7 @@ spec:
       serviceAccountName: mitstack-telemetry
       containers:
         - name: collector
-          image: docker.io/otel/opentelemetry-collector-contrib:0.163.1@sha256:1175b03003053962012f5a231f5567f66a3e8fdb960c7835c0e48f7aa1555806
+          image: docker.io/otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
           args: [--config=/etc/mitstack-telemetry/config.yaml]
           env:
             - name: K8S_NODE_NAME
@@ -605,7 +605,7 @@ spec:
       serviceAccountName: mitstack-telemetry
       containers:
         - name: collector
-          image: docker.io/otel/opentelemetry-collector-contrib:0.163.1@sha256:1175b03003053962012f5a231f5567f66a3e8fdb960c7835c0e48f7aa1555806
+          image: docker.io/otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
           args: [--config=/etc/mitstack-telemetry/config.yaml]
           env:
             - name: K8S_NODE_NAME
@@ -700,7 +700,7 @@ spec:
       serviceAccountName: mitstack-telemetry-cluster
       containers:
         - name: collector
-          image: docker.io/otel/opentelemetry-collector-contrib:0.163.1@sha256:1175b03003053962012f5a231f5567f66a3e8fdb960c7835c0e48f7aa1555806
+          image: docker.io/otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
           args: [--config=/etc/mitstack-telemetry/config.yaml]
           env:
             - name: K8S_NODE_NAME

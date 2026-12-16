@@ -59,8 +59,7 @@ var first = controlplane.Locations[0]
 func standingCluster(t *testing.T, opts ...robotclustertest.Option) *robotclustertest.Env {
 	t.Helper()
 	e := newCluster(t, opts...)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	settled(e)
 	return e
 }
 

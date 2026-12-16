@@ -84,7 +84,7 @@ func TestRenderWorker_IsAWorkerTalosAcceptsThatJoinsThroughThePrivateAPIEndpoint
 	require.NoError(t, err)
 	cfg, err := configloader.NewFromBytes(got)
 	require.NoError(t, err)
-	_, err = cfg.Validate(diskImage{})
+	_, err = cfg.ValidateAsClient(diskImage{})
 	require.NoError(t, err, "Talos's schema refuses the worker configuration")
 	assert.Equal(t, machine.TypeWorker, cfg.Machine().Type())
 	assert.Equal(t, "https://10.0.0.3:6443", cfg.K8sClusterConfig().ClusterEndpoint().String(), "the first location's private API load balancer")

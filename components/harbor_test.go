@@ -116,7 +116,7 @@ func TestHarbor_ServesItsPinnedVersionAtTheHostThroughTheIngressOnACertManagerCe
 	}
 	require.Len(t, images, 7, "core, portal, jobservice, the registry and its controller, Redis, and the scanner")
 	for _, image := range images {
-		assert.Regexp(t, `^docker\.io/goharbor/[a-z-]+:v2\.15\.4@sha256:[0-9a-f]{64}$`, image)
+		assert.Regexp(t, `^docker\.io/goharbor/[a-z-]+:v2\.15\.5@sha256:[0-9a-f]{64}$`, image)
 	}
 	ingress := testutil.Named(t, docs, "Ingress", "harbor-ingress")
 	assert.Equal(t, "traefik", testutil.Field(t, ingress, "spec", "ingressClassName"))

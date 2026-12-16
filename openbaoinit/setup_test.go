@@ -416,7 +416,7 @@ func TestSetup_AListedRepositoryGetsALoginBoundToPushesToItsMainBranchAndAHarbor
 	issuer := "https://token.actions.githubusercontent.com"
 	assertJSON(t, map[string]any{"type": "jwt"}, f.stored["sys/auth/jwt"], "GitHub's login")
 	assertJSON(t, map[string]any{"oidc_discovery_url": issuer, "bound_issuer": issuer}, f.stored["auth/jwt/config"], "the login's issuer")
-	assertJSON(t, map[string]any{"sha256": "9752ab89c1731da885956273eba0b65c9e4d401bd8fb81bbe6b0dce0eea204b9", "command": "vault-plugin-secrets-harbor",
+	assertJSON(t, map[string]any{"sha256": "396e183bc8d830fcce9fc09eebd46a2c51183f4c157c649e972c2024196a6a59", "command": "vault-plugin-secrets-harbor",
 		"version": "v1.4.1"}, f.stored["sys/plugins/catalog/secret/vault-plugin-secrets-harbor"], "the engine's catalog entry")
 	assertJSON(t, map[string]any{"type": "vault-plugin-secrets-harbor", "plugin_version": "v1.4.1"}, f.stored["sys/mounts/harbor"], "the engine's mount")
 	assertJSON(t, map[string]any{"project": "shop", "push": true, "ttl": "10m", "max_ttl": "10m"}, f.stored["harbor/roles/github-123456789"],
@@ -712,11 +712,17 @@ func TestSetup_AJobThatCannotCommitTheNewRootPartLeavesTheOldTokenUnrevokedUntil
 	assert.Equal(t, []string{minted[1], fakeRecoveryKey}, testutil.RecipientDecryptions(t, file), "the init file the next run committed")
 }
 
-func TestSetup_AMintedRootTokenWithAParentOrAnExpiryIsRevokedAndTheInitFileStillOpensTheSealedOne(t *testing.T) {
+// failsEncryptingAToken is a fake gpg that encrypts the probe alone.
+const failsEncryptingAToken = `in=$(cat)
+[ "$in" = probe ] || { echo 'gpg: encryption failed' >&2; exit 2; }
+printf '%s' "$in" | "$(PATH=${PATH#*:} command -v gpg)" "$@"`
+
+func TestSetup_AFreshRootTokenWithAParentOrAnExpiryOrThatTheJobCannotEncryptIsRevokedAndTheInitFileStillOpensTheSealedOne(t *testing.T) {
 	_, recipient := testutil.Recipient(t)
 	for name, mint := range map[string]func(*fakes){
 		"a child of the sealed root token": func(f *fakes) { f.mintsChild = true },
 		"a token that expires":             func(f *fakes) { f.mintsTTL = 3600 },
+		"a token the Job cannot encrypt":   func(f *fakes) { f.tools = map[string]string{"gpg": failsEncryptingAToken} },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := adoptingStore(t)
@@ -725,7 +731,7 @@ func TestSetup_AMintedRootTokenWithAParentOrAnExpiryIsRevokedAndTheInitFileStill
 
 			out, err := f.runSetup(t, recipient)
 
-			require.Error(t, err, "the setup Job exited 0 holding a root token the old one's revocation may end:\n%s", out)
+			require.Error(t, err, "the setup Job exited 0 holding a root token it cannot keep:\n%s", out)
 			minted := f.mintedSoFar()
 			require.Len(t, minted, 1, "the root tokens the setup Job minted")
 			assert.False(t, f.revoked(fakeRootToken), "the old root token was revoked")
@@ -739,30 +745,6 @@ func TestSetup_AMintedRootTokenWithAParentOrAnExpiryIsRevokedAndTheInitFileStill
 			assert.Contains(t, out, openbaoinit.RootTokenFile, "the failure names the file whose root token stays valid")
 		})
 	}
-}
-
-// failsEncryptingAToken is a fake gpg that encrypts the probe alone.
-const failsEncryptingAToken = `in=$(cat)
-[ "$in" = probe ] || { echo 'gpg: encryption failed' >&2; exit 2; }
-printf '%s' "$in" | "$(PATH=${PATH#*:} command -v gpg)" "$@"`
-
-func TestSetup_AFreshRootTokenTheJobCannotEncryptIsRevokedAndTheInitFileStillOpensTheSealedOne(t *testing.T) {
-	_, recipient := testutil.Recipient(t)
-	f := adoptingStore(t)
-	earlier, _ := f.file()
-	f.tools = map[string]string{"gpg": failsEncryptingAToken}
-
-	out, err := f.runSetup(t, recipient)
-
-	require.Error(t, err, "the setup Job exited 0 without committing the new root part:\n%s", out)
-	minted := f.mintedSoFar()
-	require.Len(t, minted, 1, "the root tokens the setup Job minted")
-	assert.True(t, f.revoked(minted[0]), "the fresh root token, which nothing records, is still valid")
-	assert.False(t, f.revoked(fakeRootToken), "the old root token was revoked")
-	file, _ := f.file()
-	assert.Equal(t, earlier, file, "the init file changed")
-	_, sealed := f.show(openbaoinit.RootTokenFile)
-	assert.True(t, sealed, "the sealed root token was removed while it opens the one valid root token")
 }
 
 func TestSetup_ARunThatCommittedTheFreshRootTokenButLeftTheSealedOneValidHasTheNextRunRevokeItWithoutMintingAnother(t *testing.T) {
@@ -792,20 +774,6 @@ func TestSetup_ARunThatCommittedTheFreshRootTokenButLeftTheSealedOneValidHasTheN
 	assert.Equal(t, []string{fresh, fakeRecoveryKey}, testutil.RecipientDecryptions(t, file), "the init file the next run left")
 	_, sealed := f.show(openbaoinit.RootTokenFile)
 	assert.False(t, sealed, "the sealed root token is still committed")
-}
-
-func TestSetup_ASealedTokenOpenBaoRefusesWhileNoRunReplacedTheInitFileFailsAndKeepsTheSealedFile(t *testing.T) {
-	_, recipient := testutil.Recipient(t)
-	f := adoptingStore(t)
-	f.tokens[fakeRootToken].revoked = true
-	before := f.head()
-
-	out, err := f.runSetup(t, recipient)
-
-	require.Error(t, err, "the setup Job exited 0 holding no working token:\n%s", out)
-	assert.Contains(t, out, openbaoinit.RootTokenFile, "the failure names the sealed file")
-	assert.Equal(t, before, f.head(), "the setup Job committed to the repository")
-	assert.Empty(t, f.mintedSoFar(), "the setup Job minted a root token")
 }
 
 // setupJobEmail is the author the setup Job commits as.
@@ -843,12 +811,13 @@ func TestSetup_AFreshRootTokenThatFallsWithTheSealedOneFailsSayingTheRecoveryKey
 func TestSetup_ASealedFileTheJobCannotUseFailsNamingItAndWritesNothing(t *testing.T) {
 	_, recipient := testutil.Recipient(t)
 	cases := map[string]struct {
-		sealedToAnother, unreadableCertificate bool
-		want                                   string
+		sealedToAnother, unreadableCertificate, refused bool
+		want                                            string
 	}{
-		"a sealed file sealed to another cluster's certificate": {sealedToAnother: true, want: openbaoinit.CertificateFile},
-		"a repository whose certificate the Job cannot read":    {unreadableCertificate: true, want: "cannot read"},
-		"a sealed file Sealed Secrets has not opened yet":       {want: "Sealed Secrets"},
+		"a sealed file sealed to another cluster's certificate":         {sealedToAnother: true, want: openbaoinit.CertificateFile},
+		"a repository whose certificate the Job cannot read":            {unreadableCertificate: true, want: "cannot read"},
+		"a sealed file Sealed Secrets has not opened yet":               {want: "Sealed Secrets"},
+		"a sealed token OpenBao refuses while no run replaced the init": {refused: true, want: "OpenBao refuses the root token"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -862,6 +831,10 @@ func TestSetup_ASealedFileTheJobCannotUseFailsNamingItAndWritesNothing(t *testin
 				certificate = []byte("no certificate\n")
 			}
 			f.withSealedRootToken(t, certificate, sealedTo)
+			if tc.refused {
+				f.opened = fakeRootToken
+				f.tokens[fakeRootToken].revoked = true
+			}
 			policies, roles := f.state()
 			before := f.head()
 

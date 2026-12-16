@@ -6,6 +6,7 @@ package components_test
 import (
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -271,43 +272,38 @@ func TestHostingFlows_LetTheCollectorsClusterCopyAloneReachTheGuardsMetricsPortA
 	assert.Equal(t, map[string]any{"app.kubernetes.io/name": components.EgressGuardName}, testutil.Field(t, ports, "spec", "selector", "matchLabels"))
 }
 
-var blockKitRequirement = regexp.MustCompile(`(?m)^\s*github\.com/mitstack-eu/block-kit (v\S+)`)
-
-var egressNamesImport = regexp.MustCompile(`(?m)^\s*(?:import\s+)?(?:[\w.]+\s+)?"github\.com/mitstack-eu/block-kit/helpers/egressnames"\s*$`)
-
 // The guard's image and the egress names the kit's modules take from block-kit move as one release of it.
 func TestEgressGuardImage_IsTheBlockKitReleaseEveryModuleTakingBlockKitsEgressNamesRequires(t *testing.T) {
 	_, tagged, _ := strings.Cut(components.EgressGuardImage, ":")
 	tag, _, _ := strings.Cut(tagged, "@")
+	const names = "github.com/mitstack-eu/block-kit/helpers/egressnames"
 
-	takingNames := map[string]bool{}
-	require.NoError(t, filepath.WalkDir("..", func(file string, _ fs.DirEntry, err error) error {
-		if err != nil || filepath.Ext(file) != ".go" || strings.Contains(file, "testdata") {
+	taking := 0
+	require.NoError(t, filepath.WalkDir("..", func(file string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.Name() != "go.mod" || strings.Contains(file, "testdata") {
 			return err
 		}
-		raw, err := os.ReadFile(file)
-		if egressNamesImport.Match(raw) {
-			takingNames[moduleOf(file)] = true
+		module := filepath.Dir(file)
+		if slices.Contains(goList(t, module, "-e", "-f", `{{join .Imports " "}} {{join .TestImports " "}} {{join .XTestImports " "}}`, "./..."), names) {
+			taking++
+			assert.Equal(t, []string{tag}, goList(t, module, "-f", "{{.Module.Version}}", names), "the block-kit release %s builds the egress names from", module)
 		}
-		return err
+		return nil
 	}))
-
-	require.NotEmpty(t, takingNames, "a module of the kit takes block-kit's egress names")
-	for module := range takingNames {
-		raw, err := os.ReadFile(filepath.Join(module, "go.mod"))
-		require.NoError(t, err)
-		found := blockKitRequirement.FindSubmatch(raw)
-		require.NotNil(t, found, "%s/go.mod requires block-kit", module)
-		assert.Equal(t, tag, string(found[1]), "the block-kit release %s/go.mod requires", module)
-	}
+	require.NotZero(t, taking, "a module of the kit takes block-kit's egress names")
 }
 
-func moduleOf(file string) string {
-	for dir := filepath.Dir(file); ; dir = filepath.Dir(dir) {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil || dir == filepath.Dir(dir) {
-			return dir
-		}
+// goList runs go list in dir with the go command that runs this test, which names itself through GOROOT.
+func goList(t *testing.T, dir string, args ...string) []string {
+	tool := "go"
+	if root := os.Getenv("GOROOT"); root != "" {
+		tool = filepath.Join(root, "bin", "go")
 	}
+	cmd := exec.Command(tool, append([]string{"list"}, args...)...)
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	require.NoError(t, err, "go list %s in %s", strings.Join(args, " "), dir)
+	return strings.Fields(string(out))
 }
 
 // The guard's signer is the trust anchor the kit holds once, for the repository its manifest pins the image from.

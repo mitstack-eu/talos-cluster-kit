@@ -1268,7 +1268,6 @@ func (gh *GitHub) serveContents(w http.ResponseWriter, r *http.Request, path str
 // ContentsLimit is the largest file whose content GitHub's contents API answers with.
 const ContentsLimit = 1 << 20
 
-// wantsRaw is whether r asks for GitHub's raw media type, to which the contents API answers with the file's bytes alone.
 func wantsRaw(r *http.Request) bool {
 	return strings.HasPrefix(r.Header.Get("Accept"), "application/vnd.github.raw")
 }

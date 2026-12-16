@@ -1,7 +1,7 @@
 package robotcluster_test
 
-// A cluster that hosts the platform seals its deploy keys and its own keys to the recipient and outputs them only as
-// PGP messages, and every file of a cluster's repository is read whole up to a bound.
+// A cluster that hosts the platform outputs its keys only as PGP messages to the recipient and seals its deploy keys to
+// the cluster, and a cluster file is read whole up to a bound.
 
 import (
 	"bytes"
@@ -370,7 +370,7 @@ func TestObserve_AHostingClustersRepositoryIsPresentOnlyWithBothDeployKeysAtThei
 
 const rolloutFile = "cluster/machine-config-fsn1.yaml"
 
-// clusterAccess reads e's cluster repository through the kit's own GitHub calls.
+// clusterAccess is an Access with no block or subscription, which is all a file read needs.
 func clusterAccess(e *robotclustertest.Env) *clusterrepo.Access {
 	return &clusterrepo.Access{
 		Client: e.Config.GitHubClient("", robotclustertest.GitHubToken),

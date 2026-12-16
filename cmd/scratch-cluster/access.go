@@ -307,7 +307,7 @@ func (a *access) do(ctx context.Context, method, path string, body any, into any
 // fieldManager names the run as the owner of the fields it applies.
 const fieldManager = "scratch-cluster"
 
-// apply server-side applies obj at path, the collection's path joined with obj's name, taking over any field another
+// apply server-side applies obj at path, the object's own path ending in its name, taking over any field another
 // manager set, so a rerun on a cluster that already holds obj lands the run's version.
 func (a *access) apply(ctx context.Context, path string, obj any) error {
 	return a.send(ctx, http.MethodPatch, path+"?fieldManager="+fieldManager+"&force=true", "application/apply-patch+yaml", obj, nil)

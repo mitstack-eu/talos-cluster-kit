@@ -29,6 +29,8 @@ import (
 const (
 	// holdSlack is how far an answer may fall from the stand-in's hold and still read as the hold's end.
 	holdSlack = 5 * time.Second
+	// wokenFetchWithin bounds a woken fetch's answer, since a pod's own re-fetch can land anywhere in the hold after.
+	wokenFetchWithin = 5 * time.Second
 	// guardFetchesWait bounds the follow for the guard's and the policy writer's fetches: a guard pod backs off at most
 	// 30 seconds between failed fetches, and its second answer comes a hold after its first.
 	guardFetchesWait = 5 * time.Minute
@@ -66,15 +68,24 @@ func accountSubject(namespace, account string) string {
 
 // checkEgressGuard gathers each proof of the egress guard a scratch cluster gives, saying each as a line a reader can
 // quote, and fails naming every proof it could not read.
-func checkEgressGuard(ctx context.Context, in inputs, a *access) (result error) {
+func checkEgressGuard(ctx context.Context, in inputs, a *access) error {
 	if in.reachHosts == "" {
 		say("the run names no -reach-hosts file, so it gathers no proof of the egress guard")
 		return nil
 	}
+	return withGuardAdmitted(ctx, in, a, func() error { return gatherGuardProofs(ctx, in, a) })
+}
+
+// withGuardAdmitted runs proofs while the run's policy admits the guard to the stand-in, then deletes it pass or fail.
+func withGuardAdmitted(ctx context.Context, in inputs, a *access, proofs func() error) (result error) {
 	if err := admitGuardToStandIn(ctx, in, a); err != nil {
 		return err
 	}
 	defer func() { result = errors.Join(result, withdrawGuardFromStandIn(ctx, a)) }()
+	return proofs()
+}
+
+func gatherGuardProofs(ctx context.Context, in inputs, a *access) error {
 	defer sayEgressLogs(ctx, a)
 	hold := egressnames.ReachHoldLimit
 	errs := []error{checkGuardReplicas(ctx, a)}
@@ -543,9 +554,8 @@ func checkGrownSet(ctx context.Context, in inputs, j followedJournal, guardPods 
 	})
 }
 
-// judgeGrownSet passes once each guard pod was served the set the stand-in names on taking the grown file, with want
-// hosts and well inside a hold of that line. It finds the answer by its version, since a fetch the file wakes may log
-// its answer before the stand-in logs taking the file.
+// judgeGrownSet passes once each guard pod was served, within seconds of the stand-in taking the grown file, the version
+// and want hosts that line names.
 func judgeGrownSet(lines []standInLine, guardPods []string, want int, hold time.Duration) ([]string, error) {
 	var taken *standInLine
 	for i := range lines {
@@ -584,9 +594,9 @@ func judgeGrownSet(lines []standInLine, guardPods []string, want int, hold time.
 		switch {
 		case after.hosts != want:
 			problems = append(problems, fmt.Sprintf("the guard pod %s took a set of %d hosts, want %d", pod, after.hosts, want))
-		case gap >= hold-holdSlack:
+		case gap > wokenFetchWithin:
 			problems = append(problems, fmt.Sprintf("the guard pod %s took the grown set %.1fs after the stand-in took the file, "+
-				"when its hold ended rather than when the set changed", pod, gap.Seconds()))
+				"later than a woken fetch answers, as a pod's own fetch does when its hold of %s ends", pod, gap.Seconds(), hold))
 		default:
 			out = append(out, fmt.Sprintf("the guard pod %s took the grown set %s with %d hosts %.1fs after the stand-in took the file",
 				pod, after.version, after.hosts, gap.Seconds()))

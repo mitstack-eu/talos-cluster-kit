@@ -82,7 +82,7 @@ var telemetryCollector = tmpl.Must("the telemetry Collector", telemetryTemplate)
 
 // TelemetryCollector renders the Collector that pushes the cluster's events, metrics and pod logs, each node's Talos
 // service and kernel lines, and the metrics, logs and, when e keeps traces, the spans its pods push to it, to e, tagged
-// with subscription, and scrapes Argo CD's application controller and each OpenBao member the set runs.
+// with subscription, and scrapes Argo CD's application controller and each OpenBao member and egress guard pod.
 func (s Set) TelemetryCollector(e TelemetryExport, subscription string) ([]Manifest, error) {
 	if e.IsZero() {
 		return nil, nil

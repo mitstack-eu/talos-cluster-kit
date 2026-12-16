@@ -6240,9 +6240,10 @@ five minutes. It fires, naming the cluster and the reason, once that sum passes
 the threshold its expression holds, 20. The guard serves each reason at zero
 from its start, so the first refusals after a replica starts count too.
 
-The guard's image tag is the block-kit release that `cmd/egress-report` and
-`operator/robotcluster` require, and a test fails when the three differ. Nothing
-moves them when block-kit releases, so a person changes all three together.
+The guard's image tag is the block-kit release that `cmd/egress-report`,
+`cmd/scratch-cluster` and `operator/robotcluster` require, and a test fails
+when the four differ. Nothing moves them when block-kit releases, so a person
+changes all four together.
 
 A cluster that hosts the platform outputs where its copies open their tunnels,
 under the name `controlplane.EgressGuardOutput` gives, `egressGuardAddress`:
@@ -10102,11 +10103,15 @@ read. Four terms recur in them:
 - The reach route is the stand-in's `GET /v1/reach/sub_<label>`, the call
   through which the guard and its policy writer fetch the reach set.
 - The guard is an HTTP proxy on port 4750. A copy opens each outbound
-  connection as a tunnel through it, with a `CONNECT` request carrying the
-  copy's token. The guard refuses a tunnel with no token with 407 and counts
-  it under the reason `no_token`.
-- A copy's token is minted for the audience `mitstack-egress-guard`, the
-  guard's own, so the reach route must refuse a token minted for it.
+  connection as a tunnel through it: it sends the guard a `CONNECT` request,
+  the HTTP request that asks a proxy to open a connection to a host and port,
+  carrying the copy's token. The guard refuses a tunnel with no token with
+  407 and counts it under the reason `no_token`.
+- The guard's own token for the reach route is minted for the audience
+  `reach`. A copy's token is minted for the audience `mitstack-egress-guard`,
+  the one the guard checks on a tunnel. The reach route must refuse that
+  token, because a copy's token must never open a route meant only for the
+  guard and its policy writer.
 - The `default` service account, which every namespace holds and no guard
   pod runs as, stands in for an account the route must refuse, since no
   block copy runs on a scratch cluster.
@@ -10116,24 +10121,28 @@ The proofs:
 1. The guard's Deployment reads every replica ready.
 2. The stand-in served the reach set to the policy writer and to each guard
    pod. A guard pod names itself to the route by its pod name.
-3. The reach route answers 200 to the guard's token. It answers 401 to the
-   guard's token for the audience `mitstack-egress-guard`, and 401 to a
-   token of the guard namespace's `default` account. The run never prints a
-   token.
+3. The reach route answers 200 to the guard's token for the audience
+   `reach`. It answers 401 to the guard's token for the audience
+   `mitstack-egress-guard`, and 401 to a token of the guard namespace's
+   `default` account. The run never prints a token.
 4. A fetch naming the set its caller holds waits the hold of 50 seconds. A
    guard pod's repeat fetch is answered 50 seconds after its last, by the
    times in the stand-in's log.
 5. With `-reach-hosts-next <file>`, the run copies that file over the
-   stand-in's hosts and sends the stand-in SIGHUP. The stand-in serves the
-   file with no restart, logs the version of the set it now serves, and
-   answers every fetch waiting on the set before. A guard pod's fetch
-   otherwise waits the full 50 seconds, so each pod must be served that
-   version within a few seconds of the stand-in's line.
-6. From inside a guard pod, the refused-tunnel counter reads 0 for every
-   reason. Each of 25 tunnels asked with no token is answered 407, and only
-   the `no_token` count rises, by 25. The probe runs as an ephemeral
-   container added to the pod. Kubernetes cannot remove one, so it stays in
-   the pod's spec until the pod is replaced.
+   stand-in's hosts and sends the stand-in SIGHUP, the Unix signal the
+   stand-in takes as the word to read its hosts file again. The stand-in
+   serves the file with no restart, logs the version of the set it now
+   serves, and answers every fetch waiting on the set before. A guard pod
+   the stand-in fails to wake fetches again only when its own 50-second hold
+   ends, which can fall anywhere in those 50 seconds. So each pod must be
+   served that version within 5 seconds of the stand-in's line.
+6. From inside a guard pod, the probe reads the refused-tunnel counter on
+   the guard's metrics port, 4751, and it reads 0 for every reason. Each of
+   25 tunnels asked with no token is answered 407, and only the `no_token`
+   count rises, by 25. The probe runs as an ephemeral container, a
+   short-lived container Kubernetes adds to a running pod, where it shares
+   the pod's network. Kubernetes cannot remove one, so it stays in the pod's
+   spec until the pod is replaced.
 7. A Job in `mitstack-node` gets no answer from a guard pod's metrics port,
    4751. The Job runs there because that namespace, the node report's, lets
    its pods call out, so the Job's own call to the API server must answer

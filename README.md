@@ -8650,8 +8650,9 @@ the cluster's own subscription, so a report naming another subscription
 cannot change the key the token is sealed to. The SealedSecret carries the
 `mitstack.dev/sealed-for` annotation, an HMAC of the certificate keyed by the
 token. While the mark still matches, the block keeps the SealedSecret already
-on the main branch of the cluster's repository and commits nothing. A rotated token or a new certificate changes the
-mark, and the next subscribe seals the token again.
+on the main branch of the cluster's repository and commits nothing. A rotated
+token or a new certificate changes the mark, and the next subscribe seals the
+token again.
 
 The autoscaler and its three helper containers read the token only as their
 pod starts, so a new token reaches them only through a new pod. The block

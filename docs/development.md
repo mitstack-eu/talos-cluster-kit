@@ -457,6 +457,17 @@ and expects talosctl, kubectl and every served manifest with its pinned sha256:
 TOOLS_IMAGE=talos-tools:ci go test -tags toolsimage -count=1 -run '^TestToolsImage_' .
 ```
 
+The scratch run's attack on the egress guard, which
+[the README](../README.md#how-a-scratch-run-attacks-the-egress-guard) describes,
+runs a bash script in a pod. `cmd/scratch-cluster/attack_test.go` runs that
+script against two stand-ins. A fake `curl` logs its arguments and answers 407,
+so the test checks each call's token, trace id and arguments. A local listener
+answers each `CONNECT` the script opens with bash alone, without curl, and
+records the host and token it carries. Every judge in that file is tested from
+the log lines and counter lines the guard writes, so the tests need no cluster.
+No test runs the script against a real guard, so the scratch run is what shows
+the guard's own answers.
+
 The tests from `TestReadSettings_` to `TestSeedObserver_` belong to the operator
 module under `operator/`. They run with `go -C operator test -race ./...`, since
 the root's `./...` does not reach a nested module.

@@ -10359,10 +10359,18 @@ from. The terms below recur in this section.
 | Signature bundle | The record cosign, the image-signing tool, stores beside an image to prove who built it |
 | Referrers route | The registry address that lists what refers to an image, such as its signature bundle |
 
+Before the first command, set up the scratch account and set `$label` and
+`$tools_image` as the scratch-cluster section linked above says. Then run,
+from the kit's root:
+
 ```bash
 (cd cmd/scratch-cluster && go run . -label "$label" -commit "$(git rev-parse HEAD)" -tools-image "$tools_image" \
   -reach-hosts testdata/reach-hosts -reach-hosts-next testdata/reach-hosts-grown -attack)
 ```
+
+To prove a node that joins after the guard started, run the same command
+again under the same label with `-every-location` added, which adds two
+workers.
 
 The attack calls host names that answer chosen addresses: a public one, a
 private one, both at once, a pod's, each node's, loopback and link-local. The
@@ -10403,8 +10411,7 @@ The run goes through these steps:
    private one. The node network range on the same list refuses that address
    too, so the refusal cannot tell which entry matched, and this read alone
    proves each node's entry. A run in which no node joined late passes and says
-   so. To prove a node that joins late, rerun under the same label with
-   `-every-location`, which adds two workers.
+   so, which is why the late node needs the `-every-location` rerun above.
 4. It waits until the guard's pod template carries the digest of the deny list
    it read and every replica runs that template. The policy writer restarts the
    guard only after it writes the list, so a template without the digest is one

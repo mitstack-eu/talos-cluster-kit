@@ -470,15 +470,15 @@ local listener. It answers each
 `CONNECT`, the request that opens a tunnel, which the script sends with bash
 alone. Bash is used there because curl can neither hold a tunnel silent nor
 send a hello split into one-byte pieces. The listener records the host and
-token each tunnel carries. A listener of its own counts the bytes the
-too-long hello sends, which must outgrow the 64 KiB and 64 bytes the guard
-holds while a hello arrives.
+token each tunnel carries, and counts the bytes that follow the `CONNECT`. The
+too-long hello's count must outgrow the 64 KiB and 64 bytes the guard holds
+while a hello arrives.
 
 The functions that decide whether a case passed are tested from log lines and
 metric lines shaped as the guard writes them, so the tests need no cluster.
 No test runs the script against a real guard, so the scratch run is what shows
-the guard's own answers. The tests need bash, and run from the module's root
-with:
+the guard's own answers. The tests need bash, and run from the kit's root, the
+folder holding its `go.mod`, with:
 
 ```bash
 cd cmd/scratch-cluster && go test -count=1 -run 'Attack|Bypass|Guard' .

@@ -171,8 +171,7 @@ func TestUpdate_GivesEachZoneInTurnTheReleasesConfigurationAndThePinnedTalosThro
 	e.EnsureOrWait("the subscribe that takes the last zone's rollout out")
 	assert.Empty(t, rollouts(e), "main holds no rollout once every zone runs the release")
 
-	obs, err := e.Settle()
-	require.NoError(t, err)
+	obs := settled(e)
 	assert.Contains(t, obs.StatusDetail, "every node runs the release's machine configuration")
 }
 
@@ -443,8 +442,7 @@ func TestUpdate_MovesEachZoneInTurnToThePinnedKubernetesPatchReleaseItsKubeletsR
 
 	assert.Empty(t, e.Kubelets, "every kubelet runs the pinned Kubernetes release")
 	assert.Empty(t, rollouts(e), "main holds no rollout once every zone runs the pinned Kubernetes")
-	obs, err := e.Settle()
-	require.NoError(t, err)
+	obs := settled(e)
 	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 }
 

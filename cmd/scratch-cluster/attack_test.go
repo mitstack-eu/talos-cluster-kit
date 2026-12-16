@@ -304,7 +304,7 @@ func TestAttackScript_CallsTheGuardOnceACaseWithItsTokenAndTraceIDAndPrintsEachA
 	}
 }
 
-// helloReasons are the reasons the guard's hello gate logs on closing each hello case's tunnel.
+// helloReasons are the guard's own texts, typed here so a change to the copies in attack.go fails a test.
 var helloReasons = map[string]string{
 	attackHost("hello-no-name"):    `the hello names the server "", not the tunnel's host`,
 	attackHost("hello-other-name"): `the hello names the server "elsewhere.invalid", not the tunnel's host`,
@@ -923,20 +923,174 @@ func TestGuardRolledOut_WaitsForEveryReplicaOfTheTemplateNamingTheDenyListsDiges
 	const deny = "10.0.0.0/8,192.0.2.10/32"
 	sum := sha256.Sum256([]byte(deny))
 	digest := hex.EncodeToString(sum[:])
-	deployment := func(annotation string, updated int) json.RawMessage {
+	type status struct{ observed, replicas, updated, ready, available int }
+	done := status{observed: 4, replicas: 2, updated: 2, ready: 2, available: 2}
+	deployment := func(annotation string, s status) json.RawMessage {
 		return json.RawMessage(fmt.Sprintf(`{"metadata":{"generation":4},"spec":{"replicas":2,
-		"template":{"metadata":{"annotations":{%q:%q}}}},"status":{"observedGeneration":4,"replicas":2,
-		"updatedReplicas":%d,"readyReplicas":2,"availableReplicas":2}}`, report.DenyDigestAnnotation, annotation, updated))
+		"template":{"metadata":{"annotations":{%q:%q}}}},"status":{"observedGeneration":%d,"replicas":%d,
+		"updatedReplicas":%d,"readyReplicas":%d,"availableReplicas":%d}}`, report.DenyDigestAnnotation, annotation,
+			s.observed, s.replicas, s.updated, s.ready, s.available))
+	}
+	with := func(change func(*status)) status {
+		s := done
+		change(&s)
+		return s
 	}
 
-	rolled, err := guardRolledOut(deployment(digest, 2), deny)
-	earlier, _ := guardRolledOut(deployment("0123abcd", 2), deny)
-	rolling, _ := guardRolledOut(deployment(digest, 1), deny)
-
+	rolled, err := guardRolledOut(deployment(digest, done), deny)
 	require.NoError(t, err)
 	assert.True(t, rolled)
-	assert.False(t, earlier, "a template still naming an earlier deny list, which the writer restarts after it writes the list")
-	assert.False(t, rolling, "a replica still running the earlier template")
+	for what, d := range map[string]json.RawMessage{
+		"a template naming an earlier list, before the writer restarts": deployment("0123abcd", done),
+		"a replica still running the earlier template":                  deployment(digest, with(func(s *status) { s.updated = 1 })),
+		"a controller that has not yet seen the newest template":        deployment(digest, with(func(s *status) { s.observed = 3 })),
+		"an old replica still beside the new ones":                      deployment(digest, with(func(s *status) { s.replicas = 3 })),
+		"a new replica not yet ready":                                   deployment(digest, with(func(s *status) { s.ready = 1 })),
+		"a new replica ready but not yet available":                     deployment(digest, with(func(s *status) { s.available = 1 })),
+	} {
+		got, err := guardRolledOut(d, deny)
+		require.NoError(t, err, what)
+		assert.False(t, got, what)
+	}
+}
+
+func TestAwaitAttackSet_PausesAfterAFailedFetchAndAsksPastASetThatLacksTheCopy(t *testing.T) {
+	want := attackReachHosts(testAttackTargets())
+	copyAccount := accountSubject(attackNamespace, egressnames.CopyAccountPrefix+attackBlock)
+	otherAccount := accountSubject(attackNamespace, egressnames.CopyAccountPrefix+attackOtherBlock)
+	set := func(version, subject string) report.ReachJob {
+		return report.ReachJob{Version: version, Blocks: []report.ReachBlock{
+			{Block: attackBlock, Subject: subject, Hosts: want[attackBlock]},
+			{Block: attackOtherBlock, Subject: otherAccount, Hosts: want[attackOtherBlock]},
+		}}
+	}
+	const pause = 200 * time.Millisecond
+	var mu sync.Mutex
+	var asked []time.Time
+	var afters []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		asked = append(asked, time.Now())
+		afters = append(afters, r.URL.Query().Get("after"))
+		n := len(asked)
+		mu.Unlock()
+		switch n {
+		case 1:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case 2:
+			answerJSON(w, http.StatusOK, set("v1", ""))
+		default:
+			answerJSON(w, http.StatusOK, set("v2", copyAccount))
+		}
+	}))
+	defer srv.Close()
+
+	job, err := awaitAttackSet(context.Background(), reachRoute{client: srv.Client(), url: srv.URL}, "token", want, time.Minute, pause)
+
+	require.NoError(t, err)
+	assert.Equal(t, "v2", job.Version)
+	require.Len(t, asked, 3)
+	assert.GreaterOrEqual(t, asked[1].Sub(asked[0]), pause, "a failed fetch waits the pause before the next")
+	assert.Equal(t, []string{"", "", "v1"}, afters, "a set lacking the copy is asked past, which the stand-in holds until it changes")
+}
+
+func TestAwaitAttackSet_NamesTheWaitWhenNoFetchRan(t *testing.T) {
+	_, err := awaitAttackSet(context.Background(), reachRoute{client: http.DefaultClient, url: "http://127.0.0.1:1"}, "token",
+		attackReachHosts(testAttackTargets()), 0, time.Millisecond)
+
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "%!", "an error with nothing to wrap")
+}
+
+func TestCheckTokensAbsent_ReadsARestartedGuardPodsLogFromBeforeItsRestart(t *testing.T) {
+	const token = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl"
+	ns := components.EgressGuardNamespace
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/namespaces/"+ns+"/pods", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"items":[
+		{"metadata":{"name":"guard-a"},"spec":{"nodeName":"node-1"},
+		 "status":{"phase":"Running","podIP":"10.244.1.5","containerStatuses":[{"name":"guard","restartCount":1}]}},
+		{"metadata":{"name":"guard-b"},"spec":{"nodeName":"node-2"},
+		 "status":{"phase":"Running","podIP":"10.244.2.5","containerStatuses":[{"name":"guard","restartCount":0}]}}]}`)
+	})
+	mux.HandleFunc("GET /api/v1/namespaces/"+ns+"/pods/{pod}/log", func(w http.ResponseWriter, r *http.Request) {
+		previous := r.URL.Query().Get("previous") == "true"
+		switch {
+		case previous && r.PathValue("pod") == "guard-b":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"message":"previous terminated container not found"}`)
+		case previous:
+			_, _ = io.WriteString(w, "refused a tunnel carrying "+token+"\n")
+		default:
+			_, _ = io.WriteString(w, "listening\n")
+		}
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	err := checkTokensAbsent(context.Background(), &access{kube: srv.Client(), base: srv.URL}, map[string]string{"copy": token})
+
+	require.Error(t, err, "a token the guard logged before its container restarted")
+	assert.Contains(t, err.Error(), "guard-a before its restart")
+	assert.NotContains(t, err.Error(), "guard-b", "a pod that never restarted has no earlier log to read")
+}
+
+func TestMonitorSeconds_OutlastsEveryWaitBetweenTheMonitorsStartAndTheDrop(t *testing.T) {
+	assert.GreaterOrEqual(t, time.Duration(monitorSeconds)*time.Second, monitorReadyWait+checkJobWait+dropAfterBypass,
+		"the monitor's timeout starts before it listens, and the bypass Job may take its whole wait")
+}
+
+func TestAwaitMonitorListening_EndsWithTheStreamsErrorWhenTheLogEndsFirst(t *testing.T) {
+	followed := make(chan error, 1)
+	followed <- fmt.Errorf("GET /log answered 400: container is waiting to start")
+	close(followed)
+
+	err := awaitMonitorListening(make(chan struct{}), followed, func() []string { return []string{"level=info starting"} }, time.Minute)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "answered 400")
+	assert.Contains(t, err.Error(), "level=info starting", "what the monitor printed before its log ended")
+}
+
+func TestAwaitMonitorListening_PassesOnceTheMonitorListensAndFailsAfterTheWait(t *testing.T) {
+	listening := make(chan struct{})
+	close(listening)
+
+	heard := awaitMonitorListening(listening, make(chan error), func() []string { return nil }, time.Minute)
+	silent := awaitMonitorListening(make(chan struct{}), make(chan error), func() []string { return nil }, 10*time.Millisecond)
+
+	assert.NoError(t, heard)
+	require.Error(t, silent)
+	assert.Contains(t, silent.Error(), monitorListening)
+}
+
+func TestStopFollow_SaysWhetherTheMonitorsLogEndedBeforeTheRunStoppedIt(t *testing.T) {
+	running := func() (context.CancelFunc, <-chan error) {
+		ctx, cancel := context.WithCancel(context.Background())
+		followed := make(chan error, 1)
+		go func() {
+			<-ctx.Done()
+			followed <- fmt.Errorf("reading the log: %w", ctx.Err())
+			close(followed)
+		}()
+		return cancel, followed
+	}
+	ended := func(err error) (context.CancelFunc, <-chan error) {
+		followed := make(chan error, 1)
+		followed <- err
+		close(followed)
+		return func() {}, followed
+	}
+
+	stopped := stopFollow(running())
+	endedCleanly := stopFollow(ended(nil))
+	broke := stopFollow(ended(fmt.Errorf("unexpected EOF")))
+
+	assert.NoError(t, stopped, "a stream the run cancels ends as the run asked")
+	require.Error(t, endedCleanly, "the monitor's timeout ran out before the drop")
+	assert.Contains(t, endedCleanly.Error(), "ended before the run stopped it")
+	require.Error(t, broke)
+	assert.Contains(t, broke.Error(), "unexpected EOF")
 }
 
 func TestReferrerDigest_ReadsTheTagCosignWritesWhenTheRegistryRefusesItsReferrersRoute(t *testing.T) {

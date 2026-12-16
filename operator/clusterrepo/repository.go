@@ -310,15 +310,15 @@ func (a *Access) contentsPath(path string) string {
 	return "/repos/" + a.Repo.FullName() + "/contents/" + path
 }
 
-// ReadFile is path's bytes at commit ref, main's head when ref is empty, and whether that commit holds it. GitHub's raw
-// media type makes the answer the file alone, so the bound applies to the file and not to its base64 encoding.
+// ReadFile is path's bytes at commit ref, main's head when ref is empty, and whether that commit holds it, asked for in
+// GitHub's raw media type so the answer is the file alone and the bound applies to the file itself.
 func (a *Access) ReadFile(ctx context.Context, path, ref string) ([]byte, bool, error) {
 	what := path + " in " + a.Repo.FullName()
-	contents := a.contentsPath(path)
+	read := githubCall{method: http.MethodGet, path: a.contentsPath(path), accept: rawMediaType, limit: maxFileBytes + 1}
 	if ref != "" {
-		contents += "?ref=" + url.QueryEscape(ref)
+		read.path += "?ref=" + url.QueryEscape(ref)
 	}
-	status, raw, err := a.send(ctx, githubCall{method: http.MethodGet, path: contents, accept: rawMediaType, limit: maxFileBytes + 1})
+	status, raw, err := a.send(ctx, read)
 	if err != nil {
 		return nil, false, err
 	}

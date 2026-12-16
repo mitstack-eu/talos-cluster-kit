@@ -816,7 +816,8 @@ manifest: |
         expression: >-
           !(object.metadata.namespace + "/" + object.metadata.name in [
             "cert-manager/mitstack-cert-manager-webhook", "cert-manager/mitstack-trust-manager-webhook",
-            "external-secrets/mitstack-external-secrets-webhook", "traefik/mitstack-traefik-web", "openbao/mitstack-openbao-metrics"])
+            "external-secrets/mitstack-external-secrets-webhook", "traefik/mitstack-traefik-web", "openbao/mitstack-openbao-metrics",
+            "mitstack-egress/mitstack-egress-guard-metrics"])
       variables:
       - name: plain
         expression: '["PERMISSIVE", "DISABLE"]'

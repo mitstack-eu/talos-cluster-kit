@@ -1,0 +1,11 @@
+name: mitstack-egress-guard
+interval: 1m
+rules:
+  # The guard serves each reason at zero from its start, so a replica's first refusals count from its first scrape.
+  - alert: EgressGuardRefusingTunnels
+    expr: |
+      sum by (mitstack_subscription_id, reason) (increase(egress_guard_refused_tunnels_total[5m])) > 20
+    labels:
+      severity: warning
+    annotations:
+      summary: The egress guard of cluster {{ $labels.mitstack_subscription_id }} refused {{ $value | humanize }} tunnels for {{ $labels.reason }} in five minutes

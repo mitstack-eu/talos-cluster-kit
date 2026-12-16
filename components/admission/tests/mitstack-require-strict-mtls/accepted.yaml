@@ -53,3 +53,19 @@ spec:
   portLevelMtls:
     9101:
       mode: PERMISSIVE
+---
+# The hosting set's own exception for the egress guard's metrics port, which the telemetry Collector calls from outside the mesh.
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: mitstack-egress-guard-metrics
+  namespace: mitstack-egress
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mitstack-egress-guard
+  mtls:
+    mode: STRICT
+  portLevelMtls:
+    4751:
+      mode: PERMISSIVE

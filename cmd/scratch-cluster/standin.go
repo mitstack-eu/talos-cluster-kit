@@ -18,11 +18,14 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
+	"github.com/mitstack-eu/block-kit/helpers/egressnames"
 	"github.com/mitstack-eu/block-kit/helpers/mailbox/mailboxtest"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"golang.org/x/crypto/acme"
@@ -75,15 +78,24 @@ type standIn struct {
 	// keepReports holds the reports the stand-in keeps where its next start reads them back; nil keeps none.
 	keepReports func(reports []storedReport) error
 
+	// reachHold is how long the reach route holds a fetch whose after names the current set.
+	reachHold time.Duration
+	// onHold, when set, is called as a fetch starts to hold.
+	onHold func()
+
 	mu           sync.Mutex
 	reports      []storedReport
 	reportTokens map[string]bool
+	hosts        reachHosts
+	// reachChanged is closed, and replaced, each time the reach set may have changed.
+	reachChanged chan struct{}
 }
 
 func newStandIn(subscription string, run netip.Addr, logf func(format string, args ...any)) *standIn {
 	s := &standIn{subscription: subscription, run: run, logf: logf, now: time.Now, mux: http.NewServeMux(),
-		reportTokens: map[string]bool{}}
+		reportTokens: map[string]bool{}, reachHold: egressnames.ReachHoldLimit, reachChanged: make(chan struct{})}
 	s.mux.HandleFunc("POST /v1/cluster-enrolments", s.enrol)
+	s.mux.HandleFunc("GET /v1/reach/{subscription}", s.serveReach)
 	s.mux.HandleFunc("POST /v1/cluster-reports", s.takeReport)
 	s.mux.HandleFunc("POST /v1/cluster-report-lists", s.takeLists)
 	s.mux.HandleFunc("GET /v1/subscriptions/{subscription}/node-reports", s.listReports)
@@ -258,6 +270,7 @@ func (s *standIn) takeReport(w http.ResponseWriter, r *http.Request) {
 	if extra := len(s.reports) - keptReports; extra > 0 {
 		s.reports = append([]storedReport(nil), s.reports[extra:]...)
 	}
+	s.reachChangedLocked()
 	if s.keepReports != nil {
 		if err := s.keepReports(s.reports); err != nil {
 			s.logf("keeping the node reports: %v", err)
@@ -337,14 +350,16 @@ func certificateLasts(data []byte, now time.Time) bool {
 // address under its state directory, and serves the platform's calls on port 443.
 //
 // Usage: scratch-cluster stand-in -label <run> -run <the run's IPv4> -address <this server's IPv4> -state <dir>
+// [-reach-hosts <file>]
 func serveStandIn(ctx context.Context, args []string, stderr io.Writer) int {
 	flags := flag.NewFlagSet(standInCommand, flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	var label, run, address, state string
+	var label, run, address, state, reachFile string
 	flags.StringVar(&label, "label", "", "the run's label, whose subscription alone the stand-in enrols")
 	flags.StringVar(&run, "run", "", "the run's public IPv4 address, the only one that reads the node reports")
 	flags.StringVar(&address, "address", "", "this server's public IPv4 address, which its certificate names")
 	flags.StringVar(&state, "state", "", "the directory that keeps the ACME account and the certificate")
+	flags.StringVar(&reachFile, "reach-hosts", "", "the file of hosts the reach route serves; unset serves none")
 	if err := flags.Parse(args); err != nil {
 		return exitRefused
 	}
@@ -353,6 +368,14 @@ func serveStandIn(ctx context.Context, args []string, stderr io.Writer) int {
 	if !runLabel(label).valid() || errRun != nil || errOwn != nil || state == "" {
 		fmt.Fprintln(stderr, "stand-in: -label, -run, -address and -state are each required")
 		return exitRefused
+	}
+	hosts := reachHosts{}
+	if reachFile != "" {
+		var err error
+		if hosts, err = readReachHostsFile(reachFile); err != nil {
+			_, _ = fmt.Fprintln(stderr, "stand-in: -reach-hosts:", err)
+			return exitRefused
+		}
 	}
 	logf := func(format string, args ...any) { fmt.Fprintf(stderr, format+"\n", args...) }
 	// A first line before any call lets the run tell a stand-in that never logged from a log that never reached it.
@@ -373,6 +396,7 @@ func serveStandIn(ctx context.Context, args []string, stderr io.Writer) int {
 		return exitFailed
 	}
 	handler := newStandIn(runLabel(label).subscription(), runAddr, logf)
+	handler.setReachHosts(hosts)
 	tokensFile := filepath.Join(state, "report-tokens")
 	kept, err := readReportTokens(tokensFile)
 	if err != nil {
@@ -395,6 +419,11 @@ func serveStandIn(ctx context.Context, args []string, stderr io.Writer) int {
 		return exitFailed
 	}
 	handler.serveMailboxes(mailboxToken)
+	if reachFile != "" {
+		hangups := make(chan os.Signal, 1)
+		signal.Notify(hangups, syscall.SIGHUP)
+		go handler.followReachHosts(reachFile, hangups)
+	}
 	server := &http.Server{
 		Addr: ":443", Handler: handler, ReadHeaderTimeout: 10 * time.Second,
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12},

@@ -196,6 +196,25 @@ func TestTelemetryRules_AScheduledRunThatFailedFiresAnAlertNamingItsCronJobUntil
 	}
 }
 
+func TestTelemetryRules_ABurstOfTunnelsTheEgressGuardRefusesFiresAnAlertNamingItsClusterAndReasonPastOneThreshold(t *testing.T) {
+	group := readRuleGroup(t, "metrics/egress-guard.yaml")
+
+	assert.Equal(t, "mitstack-egress-guard", group.Name)
+	require.Len(t, group.Rules, 1)
+	burst := group.Rules[0]
+	assert.Equal(t, "EgressGuardRefusingTunnels", burst.Alert)
+	assert.Regexp(t, `^sum by \(mitstack_subscription_id, [a-z_]+\) \(increase\([a-z_]+\[5m\]\)\) > [1-9][0-9]*$`, strings.TrimSpace(burst.Expr),
+		"both replicas' refusals for one reason summed over five minutes, against the one threshold")
+	assert.Empty(t, burst.For, "a burst fires at the evaluation that sees it")
+	assert.Equal(t, "warning", burst.Labels["severity"])
+	reason := regexp.MustCompile(`mitstack_subscription_id, ([a-z_]+)\)`).FindStringSubmatch(burst.Expr)
+	require.Len(t, reason, 2)
+	for _, label := range []string{"mitstack_subscription_id", reason[1]} {
+		assert.Contains(t, burst.Annotations["summary"], "{{ $labels."+label+" }}", "the summary names the cluster and the reason")
+	}
+	assert.Contains(t, burst.Annotations["summary"], "egress guard")
+}
+
 func answersDifferences(golden exportedAnswers, coded codedAnswers) []string {
 	return append(panelDifferences(golden, coded.dashboard), ruleDifferences(golden, coded.groups)...)
 }

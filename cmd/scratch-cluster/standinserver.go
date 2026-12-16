@@ -29,6 +29,8 @@ const (
 	standInUnit   = "scratch-stand-in"
 	standInBinary = "/usr/local/bin/scratch-stand-in"
 	standInState  = "/var/lib/scratch-stand-in"
+	// standInReachHosts is the stand-in's copy of the hosts the run names for its reach route.
+	standInReachHosts = standInState + "/reach-hosts"
 	// standInServing is the line the stand-in logs once it holds its certificate and serves.
 	standInServing = "serving the platform's calls"
 	standInStart   = 10 * time.Minute
@@ -86,12 +88,18 @@ func startStandIn(ctx context.Context, in inputs) (string, error) {
 	if out, err := build.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("building the stand-in: %w: %s", err, bytes.TrimSpace(out))
 	}
+	reachFile, err := stageReachHosts(in, dir)
+	if err != nil {
+		return "", err
+	}
 	ssh := sshOptions(keyFile, filepath.Join(dir, "known_hosts"))
 	remote := "root@" + host
 	say("starting the stand-in for the platform on %s", host)
 	steps := [][]string{
-		append(append([]string{"ssh"}, ssh...), remote, "systemctl stop "+standInUnit+"; systemctl reset-failed "+standInUnit+"; true"),
+		append(append([]string{"ssh"}, ssh...), remote, "systemctl stop "+standInUnit+"; systemctl reset-failed "+standInUnit+
+			"; install -d -m 700 "+standInState),
 		append(append([]string{"scp"}, ssh...), binary, remote+":"+standInBinary),
+		append(append([]string{"scp"}, ssh...), reachFile, remote+":"+standInReachHosts),
 	}
 	for _, step := range steps {
 		if _, err := output(ctx, "", step[0], step[1:]...); err != nil {
@@ -118,7 +126,8 @@ func startStandIn(ctx context.Context, in inputs) (string, error) {
 		return "", err
 	}
 	if _, err := output(ctx, "", "ssh", append(ssh, remote, "systemd-run --unit="+standInUnit+" "+standInBinary+" "+standInCommand+
-		" -label "+string(in.label)+" -run "+in.egress.String()+" -address "+host+" -state "+standInState)...); err != nil {
+		" -label "+string(in.label)+" -run "+in.egress.String()+" -address "+host+" -state "+standInState+
+		" -reach-hosts "+standInReachHosts)...); err != nil {
 		return "", err
 	}
 	if err := awaitStandIn(ctx, ssh, remote, cursor); err != nil {

@@ -67,17 +67,20 @@ func (k KubectlCluster) Apply(ctx context.Context, object []byte) error {
 	return err
 }
 
+// RestartGuard applies the deny digest annotation alone server-side, which the Role's patch grants; kubectl patch would
+// first read the Deployment, which the Role does not grant.
 func (k KubectlCluster) RestartGuard(ctx context.Context, digest string) error {
-	patch, err := json.Marshal(map[string]any{"spec": map[string]any{"template": map[string]any{
-		"metadata": map[string]any{"annotations": map[string]string{DenyDigestAnnotation: digest}},
-	}}})
+	deployment, err := json.Marshal(map[string]any{
+		"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": map[string]any{"name": components.EgressGuardName, "namespace": components.EgressGuardNamespace},
+		"spec": map[string]any{"template": map[string]any{
+			"metadata": map[string]any{"annotations": map[string]string{DenyDigestAnnotation: digest}},
+		}},
+	})
 	if err != nil {
 		return err
 	}
-	_, err = k.Run(ctx, nil, "kubectl", "patch", "deployment", components.EgressGuardName,
-		"--namespace", components.EgressGuardNamespace, "--field-manager", components.EgressPolicyWriter,
-		"--type", "merge", "--patch", string(patch))
-	return err
+	return k.Apply(ctx, deployment)
 }
 
 // NodeAddresses reads each node's addresses from Kubernetes, then every address each of those nodes holds from Talos,

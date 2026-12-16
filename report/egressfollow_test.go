@@ -103,7 +103,7 @@ func refusing(status int) func(w http.ResponseWriter) {
 
 // follower is a policy writer whose origin is the exact name the test server's certificate holds, and whose client
 // reaches that server under that name.
-func follower(t *testing.T, cluster *fakeEgressCluster, route *reachRoute, now *time.Time) *report.EgressFollow {
+func follower(t *testing.T, cluster report.EgressCluster, route *reachRoute, now *time.Time) *report.EgressFollow {
 	t.Helper()
 	server := httptest.NewTLSServer(route)
 	t.Cleanup(server.Close)

@@ -97,6 +97,23 @@ func TestTelemetryCollector_OnAClusterThatHostsThePlatformTheClusterCopyScrapesE
 	assert.NotContains(t, fmt.Sprint(podOf(t, docs, "node")["volumes"]), "openbao-ca")
 }
 
+// The guard's replicas share no stable name, so the cluster copy finds each pod and reads it on its own.
+func TestTelemetryCollector_OnAClusterThatRunsTheGuardTheClusterCopyScrapesEachReplicaOnItsMetricsPortAndNamesIt(t *testing.T) {
+	docs := collectorDocs(t, components.HostingServed(), testutil.TelemetryExport())
+
+	guard := testutil.ScrapeJobs(t, docs)["egress-guard"]
+
+	assert.Equal(t, []any{map[string]any{"role": "pod", "namespaces": map[string]any{"names": []any{components.EgressGuardNamespace}},
+		"selectors": []any{map[string]any{"role": "pod", "label": "app.kubernetes.io/name=" + components.EgressGuardName}}}},
+		testutil.Field(t, guard, "kubernetes_sd_configs"))
+	assert.Equal(t, []any{
+		map[string]any{"source_labels": []any{"__meta_kubernetes_pod_container_port_name"}, "regex": "metrics", "action": "keep"},
+		map[string]any{"source_labels": []any{"__meta_kubernetes_pod_name"}, "target_label": "k8s_pod_name"},
+	}, testutil.Field(t, guard, "relabel_configs"), "the metrics port alone, each sample naming its replica")
+	assert.NotContains(t, guard, "metric_relabel_configs", "the guard serves its refusal counter alone")
+	assert.NotContains(t, testutil.ScrapeJobs(t, telemetryDocs(t, testutil.TelemetryExport())), "egress-guard", "a cluster that runs no guard scrapes none")
+}
+
 func keepOnly(metric string) []any {
 	return []any{map[string]any{"source_labels": []any{"__name__"}, "regex": metric, "action": "keep"}}
 }

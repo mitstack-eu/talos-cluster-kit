@@ -1,0 +1,4 @@
+# The set the stand-in serves on the run's second pass: the first set and one host of a second made-up block.
+scratch-reach-one api.hetzner.cloud 443
+scratch-reach-one route53.amazonaws.com 443
+scratch-reach-two api.github.com 443

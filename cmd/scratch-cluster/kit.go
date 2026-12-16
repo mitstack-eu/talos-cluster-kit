@@ -92,6 +92,12 @@ func commitRunArgs(in inputs) []string {
 	if in.everyLocation {
 		args = append(args, "-every-location")
 	}
+	if in.reachHosts != "" {
+		args = append(args, "-reach-hosts", in.reachHosts)
+	}
+	if in.reachHostsNext != "" {
+		args = append(args, "-reach-hosts-next", in.reachHostsNext)
+	}
 	return args
 }
 

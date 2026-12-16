@@ -16,6 +16,8 @@ import (
 const (
 	TelemetryName        = "mitstack-telemetry"
 	telemetryOTLPService = TelemetryName + "-otlp"
+	// telemetryClusterCopy names the one Collector copy that scrapes the cluster's metrics listeners.
+	telemetryClusterCopy = TelemetryName + "-cluster"
 	// telemetryOTLPPort is the Collector's default port for OTLP over HTTP.
 	telemetryOTLPPort = "4318"
 	// TelemetryOTLPEndpoint is the base URL a pod pushes OTLP to, through a Service that keeps each push on the pod's node.
@@ -80,7 +82,7 @@ var telemetryCollector = tmpl.Must("the telemetry Collector", telemetryTemplate)
 
 // TelemetryCollector renders the Collector that pushes the cluster's events, metrics and pod logs, each node's Talos
 // service and kernel lines, and the metrics, logs and, when e keeps traces, the spans its pods push to it, to e, tagged
-// with subscription, and scrapes Argo CD's application controller and each OpenBao member the set runs.
+// with subscription, and scrapes Argo CD's application controller and each OpenBao member and egress guard pod.
 func (s Set) TelemetryCollector(e TelemetryExport, subscription string) ([]Manifest, error) {
 	if e.IsZero() {
 		return nil, nil
@@ -96,6 +98,7 @@ func (s Set) TelemetryCollector(e TelemetryExport, subscription string) ([]Manif
 		"TracesEndpoint":  e.TracesEndpoint,
 		"TokenHeader":     e.TokenHeader,
 		"OpenBaoMembers":  s.openBaoMembers(),
+		"EgressGuard":     s.egressGuard(),
 		"OTLPService":     telemetryOTLPService,
 		"OTLPPort":        telemetryOTLPPort,
 		"ServiceLogPort":  ServiceLogPort,
@@ -115,6 +118,14 @@ func (s Set) TelemetryCollector(e TelemetryExport, subscription string) ([]Manif
 		return nil, err
 	}
 	return []Manifest{{Name: TelemetryName, Path: "components/telemetry/collector.yaml", Bytes: out}}, nil
+}
+
+// egressGuard is the namespace and name of the egress guard the set runs, or none for a set without it.
+func (s Set) egressGuard() map[string]string {
+	if !slices.ContainsFunc(s.Served, func(m Manifest) bool { return m.Name == egressGuardManifestName }) {
+		return nil
+	}
+	return map[string]string{"Namespace": EgressGuardNamespace, "Name": EgressGuardName}
 }
 
 // openBaoMembers is the pod and host of each OpenBao member the set runs, or none for a set without OpenBao.

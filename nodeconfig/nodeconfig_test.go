@@ -551,6 +551,7 @@ func TestRender_RefusesACallWithoutAWorkloadIdentityButOnTheWebhookWebAndScraped
 		"traefik/mitstack-traefik-web":                       permissive(8000, 8443),
 		"argocd/mitstack-argocd-controller-metrics":          permissive(8082),
 		"openbao/mitstack-openbao-metrics":                   permissive(9101),
+		"mitstack-egress/mitstack-egress-guard-metrics":      permissive(components.EgressGuardMetricsPort),
 	}, got, "a port takes calls without a workload identity that neither the API server, an outside web client nor the telemetry Collector makes")
 }
 

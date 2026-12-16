@@ -301,6 +301,19 @@ func kubeClient(config []byte) (*http.Client, error) {
 }
 
 func (a *access) do(ctx context.Context, method, path string, body any, into any) error {
+	return a.send(ctx, method, path, "application/json", body, into)
+}
+
+// fieldManager names the run as the owner of the fields it applies.
+const fieldManager = "scratch-cluster"
+
+// apply server-side applies obj at path, the object's own path ending in its name, taking over any field another
+// manager set, so a rerun on a cluster that already holds obj lands the run's version.
+func (a *access) apply(ctx context.Context, path string, obj any) error {
+	return a.send(ctx, http.MethodPatch, path+"?fieldManager="+fieldManager+"&force=true", "application/apply-patch+yaml", obj, nil)
+}
+
+func (a *access) send(ctx context.Context, method, path, contentType string, body any, into any) error {
 	var reader io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -313,7 +326,7 @@ func (a *access) do(ctx context.Context, method, path string, body any, into any
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", contentType)
 	resp, err := a.kube.Do(req)
 	if err != nil {
 		return err
@@ -366,8 +379,21 @@ func jobEnded(status jobStatus) (bool, error) {
 }
 
 func (a *access) watchJob(ctx context.Context, namespace, name string, within time.Duration) error {
-	path := fmt.Sprintf("/apis/batch/v1/namespaces/%s/jobs?watch=true&fieldSelector=metadata.name%%3D%s&timeoutSeconds=%d",
-		namespace, url.QueryEscape(name), int(within.Seconds()))
+	return a.watch(ctx, "/apis/batch/v1/namespaces/"+namespace+"/jobs", "Job "+name, name, within, func(object json.RawMessage) (bool, error) {
+		var job struct {
+			Status jobStatus `json:"status"`
+		}
+		if err := json.Unmarshal(object, &job); err != nil {
+			return false, err
+		}
+		return jobEnded(job.Status)
+	})
+}
+
+// watch follows the object called name in the collection at path until ended says it ended or within passes.
+func (a *access) watch(ctx context.Context, path, what, name string, within time.Duration,
+	ended func(object json.RawMessage) (bool, error)) error {
+	path += fmt.Sprintf("?watch=true&fieldSelector=metadata.name%%3D%s&timeoutSeconds=%d", url.QueryEscape(name), int(within.Seconds()))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.base+path, nil)
 	if err != nil {
 		return err
@@ -378,22 +404,51 @@ func (a *access) watchJob(ctx context.Context, namespace, name string, within ti
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("watching the Job %s answered %d", name, resp.StatusCode)
+		return fmt.Errorf("watching the %s answered %d", what, resp.StatusCode)
 	}
 	events := json.NewDecoder(resp.Body)
 	for {
 		var event struct {
-			Object struct {
-				Status jobStatus `json:"status"`
-			} `json:"object"`
+			Object json.RawMessage `json:"object"`
 		}
 		if err := events.Decode(&event); err != nil {
-			return fmt.Errorf("the watch of the Job %s ended before the Job did: %w", name, err)
+			return fmt.Errorf("the watch of the %s ended before it did: %w", what, err)
 		}
-		if ended, err := jobEnded(event.Object.Status); ended {
+		if done, err := ended(event.Object); done || err != nil {
 			return err
 		}
 	}
+}
+
+// runJob starts job in namespace, waits for it to end within checkJobWait, and returns its newest pod's log whether
+// or not it failed, since a failed Job's log says why.
+func (a *access) runJob(ctx context.Context, namespace, name string, job map[string]any) (string, error) {
+	if err := a.do(ctx, http.MethodPost, "/apis/batch/v1/namespaces/"+namespace+"/jobs", job, nil); err != nil {
+		return "", fmt.Errorf("starting the Job %s: %w", name, err)
+	}
+	say("started the Job %s in %s", name, namespace)
+	watched := a.watchJob(ctx, namespace, name, checkJobWait)
+	var pods struct {
+		Items []struct {
+			Metadata struct {
+				Name              string    `json:"name"`
+				CreationTimestamp time.Time `json:"creationTimestamp"`
+			} `json:"metadata"`
+		} `json:"items"`
+	}
+	podsPath := "/api/v1/namespaces/" + namespace + "/pods"
+	if err := a.get(ctx, podsPath+"?labelSelector=job-name%3D"+name, &pods); err != nil || len(pods.Items) == 0 {
+		return "", errors.Join(watched, fmt.Errorf("finding the pod of the Job %s: %d found, %v", name, len(pods.Items), err))
+	}
+	newest := pods.Items[0].Metadata
+	for _, p := range pods.Items[1:] {
+		if p.Metadata.CreationTimestamp.After(newest.CreationTimestamp) {
+			newest = p.Metadata
+		}
+	}
+	var log string
+	read := a.get(ctx, podsPath+"/"+newest.Name+"/log", &log)
+	return log, errors.Join(watched, read)
 }
 
 type applicationList struct {

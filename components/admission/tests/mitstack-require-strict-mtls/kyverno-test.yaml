@@ -30,4 +30,5 @@ results:
   resources:
   - traefik/mitstack-traefik-web
   - openbao/mitstack-openbao-metrics
+  - mitstack-egress/mitstack-egress-guard-metrics
   result: skip

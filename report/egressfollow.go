@@ -21,8 +21,10 @@ import (
 const EgressCaller = "egress-policy"
 
 const (
-	reachAudience = "reach"
-	reportAccount = "mitstack-node-report"
+	// ReachAudience is the audience, beside the platform's origin, of each token that fetches a reach set.
+	ReachAudience = "reach"
+	// ReportAccount is the node report's service account, whose token the policy writer fetches the reach set under.
+	ReportAccount = "mitstack-node-report"
 	// A token the platform takes lives ten minutes at most, and the guard's is renewed halfway, which leaves the kubelet
 	// minutes to bring the new one into the guard's volume.
 	reachTokenLifetime = 10 * time.Minute
@@ -114,7 +116,7 @@ func (f *EgressFollow) Run(ctx context.Context, retry time.Duration) error {
 	}
 }
 
-func (f *EgressFollow) audiences() []string { return []string{f.Origin.String(), reachAudience} }
+func (f *EgressFollow) audiences() []string { return []string{f.Origin.String(), ReachAudience} }
 
 func (f *EgressFollow) renewGuardToken(ctx context.Context) error {
 	now := f.Now()
@@ -174,7 +176,7 @@ func (f *EgressFollow) writeDenyList(ctx context.Context) error {
 }
 
 func (f *EgressFollow) fetch(ctx context.Context) (ReachJob, error) {
-	token, err := f.Cluster.Token(ctx, components.SnapshotNamespace, reportAccount, f.audiences(), reachTokenLifetime)
+	token, err := f.Cluster.Token(ctx, components.SnapshotNamespace, ReportAccount, f.audiences(), reachTokenLifetime)
 	if err != nil {
 		return ReachJob{}, fmt.Errorf("minting the policy writer's reach token: %w", err)
 	}

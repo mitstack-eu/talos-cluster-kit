@@ -236,9 +236,11 @@ func buildCluster(ctx context.Context, in inputs) error {
 	defer access.close()
 	unfinished = errors.Join(unfinished, refuseMentions(ctx, access))
 	if in.harbor {
-		return errors.Join(unfinished, checkHarbor(ctx, in, access))
+		unfinished = errors.Join(unfinished, checkHarbor(ctx, in, access))
+	} else {
+		unfinished = errors.Join(unfinished, checkApplications(ctx, access))
 	}
-	return errors.Join(unfinished, checkApplications(ctx, access))
+	return errors.Join(unfinished, checkEgressGuard(ctx, in, access))
 }
 
 // sameReadingInARow counts the asks in a row on which the kit read the cluster the same, so a step that moves the

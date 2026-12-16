@@ -70,6 +70,21 @@ func readReachHostsFile(file string) (reachHosts, error) {
 	return readReachHosts(f)
 }
 
+// checkReachHostsFlag makes the file a flag names absolute and refuses one the stand-in could not serve.
+func checkReachHostsFlag(flag string, file *string) []string {
+	if *file == "" {
+		return nil
+	}
+	var err error
+	if *file, err = filepath.Abs(*file); err == nil {
+		_, err = readReachHostsFile(*file)
+	}
+	if err != nil {
+		return []string{flag + ": " + err.Error()}
+	}
+	return nil
+}
+
 // stageReachHosts writes the hosts the run names, none when it names no file, into dir for the copy onto the stand-in,
 // checking them again since the file may have changed since the run started.
 func stageReachHosts(in inputs, dir string) (string, error) {
@@ -191,6 +206,41 @@ func (s *standIn) serveReach(w http.ResponseWriter, r *http.Request) {
 	for _, b := range job.Blocks {
 		hostCount += len(b.Hosts)
 	}
-	s.logf("served the reach set %s, %d blocks and %d hosts, to %s", job.Version, len(job.Blocks), hostCount, subject)
+	s.logf("served the reach set %s, %d blocks and %d hosts, to %s as %s", job.Version, len(job.Blocks), hostCount, subject,
+		callerName(r.URL.Query().Get("caller")))
 	answer(w, http.StatusOK, job)
+}
+
+// callerName cuts a fetch's own name before any character a pod name lacks, so it cannot start a log line.
+func callerName(caller string) string {
+	end := strings.IndexFunc(caller, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' && r != '.'
+	})
+	if end >= 0 {
+		caller = caller[:end]
+	}
+	if caller == "" {
+		return "-"
+	}
+	return caller
+}
+
+// reachHostsTaken opens the line the stand-in logs once it serves its hosts file again.
+const reachHostsTaken = "took the reach hosts again"
+
+// followReachHosts serves file again on each signal, keeping its hosts when the file names no exact host.
+func (s *standIn) followReachHosts(file string, signals <-chan os.Signal) {
+	for range signals {
+		hosts, err := readReachHostsFile(file)
+		if err != nil {
+			s.logf("kept the reach hosts it serves, since %s does not read: %v", file, err)
+			continue
+		}
+		count := 0
+		for _, listed := range hosts {
+			count += len(listed)
+		}
+		s.setReachHosts(hosts)
+		s.logf("%s from %s: %d blocks and %d hosts", reachHostsTaken, file, len(hosts), count)
+	}
 }

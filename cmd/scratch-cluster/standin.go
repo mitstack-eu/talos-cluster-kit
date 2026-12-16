@@ -18,9 +18,11 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/mitstack-eu/block-kit/helpers/egressnames"
@@ -417,6 +419,11 @@ func serveStandIn(ctx context.Context, args []string, stderr io.Writer) int {
 		return exitFailed
 	}
 	handler.serveMailboxes(mailboxToken)
+	if reachFile != "" {
+		hangups := make(chan os.Signal, 1)
+		signal.Notify(hangups, syscall.SIGHUP)
+		go handler.followReachHosts(reachFile, hangups)
+	}
 	server := &http.Server{
 		Addr: ":443", Handler: handler, ReadHeaderTimeout: 10 * time.Second,
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12},

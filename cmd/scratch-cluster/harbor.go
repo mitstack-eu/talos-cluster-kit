@@ -204,32 +204,7 @@ func runCheck(ctx context.Context, a *access, in inputs) (string, error) {
 	job := map[string]any{"apiVersion": "batch/v1", "kind": "Job",
 		"metadata": map[string]any{"name": name, "labels": map[string]string{loopLabel: string(in.label)}},
 		"spec":     cron.Spec.JobTemplate.Spec}
-	if err := a.do(ctx, http.MethodPost, ns+"/jobs", job, nil); err != nil {
-		return "", fmt.Errorf("starting Harbor's check: %w", err)
-	}
-	say("started the Harbor check as the Job %s", name)
-	watched := a.watchJob(ctx, components.HarborNamespace, name, checkJobWait)
-	var pods struct {
-		Items []struct {
-			Metadata struct {
-				Name              string    `json:"name"`
-				CreationTimestamp time.Time `json:"creationTimestamp"`
-			} `json:"metadata"`
-		} `json:"items"`
-	}
-	podsPath := "/api/v1/namespaces/" + components.HarborNamespace + "/pods"
-	if err := a.get(ctx, podsPath+"?labelSelector=job-name%3D"+name, &pods); err != nil || len(pods.Items) == 0 {
-		return "", errors.Join(watched, fmt.Errorf("finding the check's pod: %d found, %v", len(pods.Items), err))
-	}
-	newest := pods.Items[0].Metadata
-	for _, p := range pods.Items[1:] {
-		if p.Metadata.CreationTimestamp.After(newest.CreationTimestamp) {
-			newest = p.Metadata
-		}
-	}
-	var log string
-	read := a.get(ctx, podsPath+"/"+newest.Name+"/log", &log)
-	return log, errors.Join(watched, read)
+	return a.runJob(ctx, components.HarborNamespace, name, job)
 }
 
 // bucketObjects reads one page of a ListObjectsV2 answer, with the token of the next page when there is one.

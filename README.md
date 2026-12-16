@@ -10089,7 +10089,39 @@ new set.
 
 The policy writer writes the guard's network policy only when the platform's
 address is a host name. The stand-in serves at its IP address, so on a scratch
-run the guard holds the set but the policy writer refuses to write it.
+run the writer writes none, and the guard's namespace lets its pods call
+nothing. In the writer's place the run applies its own Cilium policy,
+`scratch-guard-reaches-stand-in`, which lets the guard pods call the
+stand-in's address on port 443 alone. A scratch run therefore proves the
+guard's fetch, but not the policy the writer would write.
+
+With `-reach-hosts`, once the cluster stands, the run gathers the guard's
+proofs and prints each as one line. It fails naming each proof it could not
+read:
+
+1. The guard's Deployment reads every replica ready.
+2. The stand-in served the reach set to the policy writer and to each guard
+   pod. A guard pod names itself to the route by its pod name.
+3. The reach route answers 200 to the guard's token. It answers 401 to the
+   guard's token for the audience a copy presents, and 401 to a token of the
+   guard namespace's `default` account. The run never prints a token.
+4. A fetch naming the set its caller holds waits the hold of 50 seconds. A
+   guard pod's repeat fetch is answered 50 seconds after its last, by the
+   times in the stand-in's log.
+5. With `-reach-hosts-next <file>`, the run copies that file over the
+   stand-in's hosts and signals the stand-in to serve it, with no restart.
+   Each guard pod must take the new set well inside one hold, which only a
+   held fetch answered on the change does.
+6. From inside a guard pod, the refused-tunnel counter reads 0 for every
+   reason. Each of 25 tunnels asked with no token is answered 407, and only
+   the `no_token` count rises, by 25.
+7. A Job in `mitstack-node`, whose pod reaches the API server, gets no answer
+   from a guard pod's metrics port.
+
+The run then prints the last lines of each guard pod's and the policy
+writer's log, which say why a fetch it waited for never came. The files
+`cmd/scratch-cluster/testdata/reach-hosts` and `reach-hosts-grown` hold a
+first set of two hosts and a grown set of three.
 
 What the platform itself answers to the enrolment, the report, the lease and
 the mailbox stays unproven by a scratch run.

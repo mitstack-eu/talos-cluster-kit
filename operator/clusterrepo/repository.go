@@ -29,7 +29,8 @@ const (
 	githubAPIVersion     = "2022-11-28"
 	githubTimeout        = 30 * time.Second
 	maxGitHubAnswerBytes = 64 << 10
-	// maxFileBytes is the largest file GitHub's contents API answers with in its default media type.
+	// maxFileBytes bounds a file read at the largest file GitHub's contents API answers with in its default media type,
+	// so every file that form returns whole is still read whole.
 	maxFileBytes     = 1 << 20
 	jsonMediaType    = "application/vnd.github+json"
 	rawMediaType     = "application/vnd.github.raw+json"
@@ -203,6 +204,11 @@ func (a *Access) GetIfFound(ctx context.Context, path, what string) ([]byte, boo
 	if err != nil {
 		return nil, false, err
 	}
+	return foundAnswer(status, raw, what)
+}
+
+// foundAnswer is a read's answer from GitHub's status, found false on a 404; what names the path in an error.
+func foundAnswer(status int, raw []byte, what string) ([]byte, bool, error) {
 	switch status {
 	case http.StatusOK:
 		return raw, true, nil
@@ -322,11 +328,9 @@ func (a *Access) ReadFile(ctx context.Context, path, ref string) ([]byte, bool, 
 	if err != nil {
 		return nil, false, err
 	}
-	if status == http.StatusNotFound {
-		return nil, false, nil
-	}
-	if status != http.StatusOK {
-		return nil, false, fmt.Errorf("reading %s: github returned %d", what, status)
+	raw, found, err := foundAnswer(status, raw, what)
+	if err != nil || !found {
+		return nil, found, err
 	}
 	if len(raw) > maxFileBytes {
 		return nil, false, fmt.Errorf("reading %s: the answer passes the %d bytes a file read keeps, so it was cut short", what, maxFileBytes)
@@ -373,7 +377,6 @@ func (a *Access) CallLimited(ctx context.Context, method, path string, payload a
 	return a.send(ctx, githubCall{method: method, path: path, accept: jsonMediaType, payload: payload, limit: limit})
 }
 
-// githubCall is one call to GitHub, with the media type it asks for and how much of the answer it keeps.
 type githubCall struct {
 	method, path, accept string
 	payload              any

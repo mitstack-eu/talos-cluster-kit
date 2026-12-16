@@ -2300,7 +2300,7 @@ share a Lease, a Kubernetes lock object, and the one that holds it acts.
 | `kyverno` | The admission controller, which answers the API server for every new pod | 3 | All of them | Kyverno's [high-availability guide](https://kyverno.io/docs/guides/high-availability/), which supports no fewer than three |
 | `kyverno` | The background, cleanup and reports controllers | 2 each | The one that holds the Lease | The same guide |
 | `argocd` | The server, the repo server and the ApplicationSet controller | 2 each | All of them, except that one ApplicationSet controller holds the Lease | The high-availability values in the [chart's README](https://github.com/argoproj/argo-helm/blob/argo-cd-10.10.5/charts/argo-cd/README.md#high-availability) |
-| `cilium` | Cilium's operator, which clears away the records that lost nodes and pods leave behind | 2 | The one that holds the Lease | Its [chart's values](https://github.com/cilium/cilium/blob/v1.19.9/install/kubernetes/cilium/values.yaml), which run two unless told otherwise |
+| `cilium` | Cilium's operator, which clears away the records that lost nodes and pods leave behind | 2 | The one that holds the Lease | Its [chart's values](https://github.com/cilium/cilium/blob/v1.19.11/install/kubernetes/cilium/values.yaml), which run two unless told otherwise |
 | `cloudnative-pg` | The operator | 2 | The one that holds the Lease | Its [installation guide](https://github.com/cloudnative-pg/cloudnative-pg/blob/v1.30.1/docs/src/installation_upgrade.md) |
 | `kubelet-serving-cert-approver` | The approver, which signs off the certificate each node's kubelet asks for | 2 | The one that holds the Lease | Its [high-availability install](https://github.com/alex1989hu/kubelet-serving-cert-approver/blob/v0.12.1/deploy/ha-install.yaml) |
 | `cert-manager` | The controller, the CA injector and the webhook | 2 each | The one that holds the Lease, and every webhook | Its [best-practice guide](https://cert-manager.io/docs/installation/best-practice/#high-availability) |
@@ -2559,14 +2559,14 @@ both give. They leave out `SYS_MODULE` of the chart's defaults, since Talos
 lets no Kubernetes workload load a kernel module, and `SYSLOG`, which neither
 page lists. The lists from the chart's template and default are the chart's
 own.
-[The chart's values at v1.19.9](https://github.com/cilium/cilium/blob/v1.19.9/install/kubernetes/cilium/values.yaml#L347-L432)
+[The chart's values at v1.19.11](https://github.com/cilium/cilium/blob/v1.19.11/install/kubernetes/cilium/values.yaml#L347-L432)
 say what each capability is for, and
-[its envoy values](https://github.com/cilium/cilium/blob/v1.19.9/install/kubernetes/cilium/values.yaml#L2831-L2850)
+[its envoy values](https://github.com/cilium/cilium/blob/v1.19.11/install/kubernetes/cilium/values.yaml#L2831-L2850)
 do the same for envoy, Cilium's proxy on each node.
 
 The chart's `apply-sysctl-overwrites` init container, which added `SYS_ADMIN`,
 is off through `sysctlfix.enabled: false`. Its program,
-[`sysctlfix` at v1.19.9](https://github.com/cilium/cilium/blob/v1.19.9/tools/sysctlfix/main.go),
+[`sysctlfix` at v1.19.11](https://github.com/cilium/cilium/blob/v1.19.11/tools/sysctlfix/main.go),
 only writes a file into `/etc/sysctl.d` and restarts the systemd unit that reads
 it. Talos
 [runs its own init instead of systemd](https://docs.siderolabs.com/talos/v1.14/learn-more/philosophy),
@@ -2604,7 +2604,7 @@ renders no `mount-bpf-fs`.
 
 With that setting the chart also drops envoy's own mount of `/sys/fs/bpf`.
 The agent hands envoy that path as its BPF root, as `BpfRoot` in
-[its listener configuration at v1.19.9](https://github.com/cilium/cilium/blob/v1.19.9/pkg/envoy/xds_server.go#L1012).
+[its listener configuration at v1.19.11](https://github.com/cilium/cilium/blob/v1.19.11/pkg/envoy/xds_server.go#L1012).
 Envoy opens Cilium's connection-tracking and address maps under it, in
 [`bpf_metadata.cc` of the proxy the chart pins](https://github.com/cilium/proxy/blob/00e749f11f69334c625e53fc1ce2fc6c7f34a51f/cilium/bpf_metadata.cc#L264-L291).
 `envoy.extraHostPathMounts` in the values gives envoy the mount.
@@ -6074,7 +6074,7 @@ capabilities.
 |---|---|
 | [Talos: Local Storage](https://docs.siderolabs.com/kubernetes-guides/csi/local-storage) | The provisioner keeps its volumes on a user volume at `/var/mnt/local-path-provisioner`, its class may be the default, and its namespace is labelled privileged |
 | [Talos: User Volumes](https://docs.siderolabs.com/talos/v1.14/configure-your-talos-cluster/storage-and-disk-management/disk-management/user) | A `directory` volume is a bind mount on `EPHEMERAL` with no enforceable quota, and Talos propagates every user volume's mount into the kubelet |
-| [Local Path Provisioner](https://github.com/rancher/local-path-provisioner/blob/v0.0.37/README.md) | `nodePathMap` names each node's directory, the provisioner ignores a claim's capacity, and a class's `defaultVolumeType` picks `local` or `hostPath` |
+| [Local Path Provisioner](https://github.com/rancher/local-path-provisioner/blob/v0.0.39/README.md) | `nodePathMap` names each node's directory, the provisioner ignores a claim's capacity, and a class's `defaultVolumeType` picks `local` or `hostPath` |
 | [Kubernetes: storage classes](https://kubernetes.io/docs/concepts/storage/storage-classes/) | A claim with no class gets the class annotated `storageclass.kubernetes.io/is-default-class`, and `WaitForFirstConsumer` delays binding until a pod mounts the claim |
 | [Kubernetes: persistent volume types](https://kubernetes.io/docs/concepts/storage/persistent-volumes/#types-of-persistent-volumes) | A `hostPath` volume is "for single node testing only", and the page says to "consider using `local` volume instead" |
 | [Kubernetes: Pod Security Standards](https://kubernetes.io/docs/concepts/security/pod-security-standards/) | The baseline level forbids `hostPath` volumes |
@@ -6746,7 +6746,7 @@ account's token for AWS credentials at STS, then asks ECR's API for a pull
 token. Cilium admits a call by name only after its DNS proxy saw the lookup
 that returned the address, so the lookups go through the proxy. In the middle
 of a Cilium `matchPattern`, a `*` matches characters other than a dot
-([Cilium's FQDN selector at v1.19.9](https://github.com/cilium/cilium/blob/v1.19.9/pkg/policy/api/fqdn.go#L42-L61)).
+([Cilium's FQDN selector at v1.19.11](https://github.com/cilium/cilium/blob/v1.19.11/pkg/policy/api/fqdn.go#L42-L61)).
 `sts.*.amazonaws.com` therefore admits a regional endpoint such as
 `sts.eu-central-1.amazonaws.com`, and admits no name with a further label.
 

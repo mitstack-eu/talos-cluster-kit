@@ -28,8 +28,8 @@ type settingsException struct {
 // The probe the node report dry-runs to prove Pod Security refuses a privileged pod; it never runs.
 const refusedAdmissionProbe = "report/admission/pod-security-restricted.yaml"
 
-// reviewedExceptions are the rule and file of each high or critical finding the owner reviewed in the kit's last
-// Snyk policy, under the Trivy rule that reports the same object.
+// reviewedExceptions are the rule and file of each high or critical settings finding the owner reviewed, keyed on
+// the Trivy rule that reports it.
 var reviewedExceptions = [][2]string{
 	{"trivy:KSV-0005", "components/cilium/cilium.yaml"},
 	{"trivy:KSV-0005", "components/istio/istio-cni.yaml"},

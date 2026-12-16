@@ -11,6 +11,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -66,15 +67,16 @@ func run(args []string, stderr io.Writer) int {
 
 // write asks node for its process list and writes each component's command lines, one per line, into dir.
 func write(ctx context.Context, talos machine.MachineServiceClient, node, dir string) error {
-	resp, err := talos.Processes(client.WithNode(ctx, node), &emptypb.Empty{})
+	resp, err := client.FilterMessages(talos.Processes(client.WithNode(ctx, node), &emptypb.Empty{}))
+	var failed *client.NodeError
+	if errors.As(err, &failed) {
+		err = failed.Err
+	}
 	if err != nil {
 		return fmt.Errorf("reading the process list of %s: %w", node, err)
 	}
 	lines := map[string]string{}
 	for _, message := range resp.GetMessages() {
-		if e := message.GetMetadata().GetError(); e != "" {
-			return fmt.Errorf("reading the process list of %s: %s", node, e)
-		}
 		for _, process := range message.GetProcesses() {
 			fields := strings.Fields(process.GetArgs())
 			if len(fields) == 0 {

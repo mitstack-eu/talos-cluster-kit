@@ -67,7 +67,7 @@ func harborScanner(chart string) (string, []string, error) {
 			Metadata struct{ Name string }
 		}
 		if err := yaml.Unmarshal([]byte(doc), &head); err != nil {
-			return "", nil, fmt.Errorf("Harbor's chart holds a document that is not YAML: %w", err)
+			return "", nil, fmt.Errorf("the Harbor chart holds a document that is not YAML: %w", err)
 		}
 		switch {
 		case head.Metadata.Name != harborScannerName:
@@ -78,7 +78,7 @@ func harborScanner(chart string) (string, []string, error) {
 		}
 	}
 	if secret < 0 || scanner < 0 {
-		return "", nil, fmt.Errorf("Harbor's chart renders no Secret and StatefulSet %s for its scanner", harborScannerName)
+		return "", nil, fmt.Errorf("the Harbor chart renders no Secret and StatefulSet %s for its scanner", harborScannerName)
 	}
 	settings, err := secretSettings(docs[secret])
 	if err != nil {
@@ -93,10 +93,10 @@ func harborScanner(chart string) (string, []string, error) {
 	for _, doc := range docs {
 		var root yaml.Node
 		if err := yaml.Unmarshal([]byte(doc), &root); err != nil {
-			return "", nil, fmt.Errorf("Harbor's chart holds a document that is not YAML: %w", err)
+			return "", nil, fmt.Errorf("the Harbor chart holds a document that is not YAML: %w", err)
 		}
 		if readsScannerSecret(&root) {
-			return "", nil, fmt.Errorf("Harbor's chart still reads the Secret %s, which the cluster repository cannot hold, "+
+			return "", nil, fmt.Errorf("the Harbor chart still reads the Secret %s, which the cluster repository cannot hold, "+
 				"from a place other than the scanner's environment", harborScannerName)
 		}
 	}

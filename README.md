@@ -10326,12 +10326,23 @@ again with the same label until every count reads zero.
 
 ### How a scratch run attacks the egress guard
 
-With `-attack` beside `-reach-hosts`, the run tries from a pod each way past
-the egress guard that block-kit's own guard tests refuse. It prints, for each
-try, the guard's answer and its log line, and for each reason of refusal the
-count the guard kept. It also reads the guard's deny list, a call that skips
-the guard, and the check on the guard's image signature. The run fails naming
-each proof it could not read.
+With `-attack` beside `-reach-hosts`, the run tries from a pod each refusal of
+the egress guard that a client can provoke. That is ten of the guard's
+fourteen reasons, and the table of what stays open names the other four. It
+prints, for each try, the guard's answer and its log line, and for each reason
+of refusal the count the guard kept. It also reads the guard's deny list, a
+call that skips the guard, and the check on the guard's image signature. The
+run fails naming each proof it could not read.
+
+This section builds on
+[How you prove a component change on a scratch cluster](#how-you-prove-a-component-change-on-a-scratch-cluster),
+which says how to set up the scratch account, where `$label` and
+`$tools_image` come from, and what the stand-in is: the small server the run
+starts in the platform's place, which serves the reach set, the hosts each
+block's copies may reach. `-reach-hosts <file>` names those hosts, and
+`-reach-hosts-next <file>` names a grown set the stand-in serves next, both
+described in that section. The attack needs `-reach-hosts`, since its own
+hosts join the set the stand-in serves.
 
 [How a copy reaches the outside through the egress guard](#how-a-copy-reaches-the-outside-through-the-egress-guard)
 says what a copy and the egress guard are. In short, a copy is a pod running
@@ -10436,6 +10447,11 @@ The run goes through these steps:
 Last, pass or fail, it deletes the lookup policy and the tokens' Secret. The
 namespace and its names stay until the teardown deletes the cluster.
 
+The attack adds its waits to the run: the attack starts no sooner than about
+11 minutes after step 1, the set can take up to 5 minutes to reach the
+stand-in, and the guard's rollout up to 5 more. No run has timed the whole
+yet.
+
 | The case | What the guard does |
 |---|---|
 | A `GET` in place of a tunnel | Refuses it with 407 as `not_connect` |
@@ -10461,7 +10477,10 @@ A scratch run leaves these open:
 | A capture of the packets | The run reads logs and counts, never the wire |
 | Many refusals raising alerts at once | No alerting runs on a scratch cluster |
 | A hello using encrypted client hello, which hides the server's name | The script's hellos name their server in the clear |
-| A set the guard has held past the age it trusts, or dropped | The stand-in serves a fresh set throughout the run |
+| A set the guard has held past the age it trusts, or dropped, counted as `stale_set` | The stand-in serves a fresh set throughout the run |
+| A guard holding no set yet, counted as `no_set` | The attack runs only after every guard pod holds the attack's set |
+| A tunnel naming no host and port, counted as `no_host_port` | Smokescreen, the proxy the guard is built on, refuses such a host as `request_unreadable` before the guard's own check sees it |
+| A dial whose tunnel host the guard cannot read, counted as `tunnel_host_unknown` | The guard counts it only for a dial that carries no decision from Smokescreen, which no request makes |
 | A drop logged through Hubble, Cilium's flow export | The kit runs Cilium without Hubble, so the drop monitor stands in |
 | A node's public address | The kit gives a public address to its gateways alone |
 | The platform's own reach route | The stand-in serves the set in its place |

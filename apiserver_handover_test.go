@@ -6,7 +6,6 @@ package talosclusterkit
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -19,7 +18,6 @@ import (
 	"github.com/siderolabs/talos/pkg/machinery/constants"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.yaml.in/yaml/v4"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/rollout"
@@ -115,18 +113,6 @@ func statedObjects(t *testing.T, file []byte) []map[string]any {
 	return objects
 }
 
-func stream(t *testing.T, docs ...map[string]any) []byte {
-	t.Helper()
-	var out bytes.Buffer
-	for _, doc := range docs {
-		data, err := yaml.Marshal(doc)
-		require.NoError(t, err)
-		out.WriteString("---\n")
-		out.Write(data)
-	}
-	return out.Bytes()
-}
-
 // argoCDIdentity is Argo CD's namespace and its application controller's account, ClusterRole and binding, from the
 // kit's own Argo CD manifest.
 func argoCDIdentity(t *testing.T) []byte {
@@ -144,7 +130,7 @@ func argoCDIdentity(t *testing.T) []byte {
 		}
 	}
 	require.Len(t, identity, 4, "Argo CD's namespace and its application controller's account, ClusterRole and binding")
-	return stream(t, identity...)
+	return testutil.Stream(t, identity...)
 }
 
 // talosCreates creates each object of manifest as Talos v1.14.4's ManifestApplyController does: in Talos's order, by a
@@ -162,7 +148,7 @@ func (s *apiServer) talosCreates(t *testing.T, manifest []byte) {
 		metadata["annotations"] = annotations
 		docs = append(docs, o.Doc)
 	}
-	s.admin(t, stream(t, docs...), "apply", "--server-side", "--field-manager="+constants.KubernetesFieldManagerName, "-f", "-")
+	s.admin(t, testutil.Stream(t, docs...), "apply", "--server-side", "--field-manager="+constants.KubernetesFieldManagerName, "-f", "-")
 }
 
 // argoCDSyncs applies each object file states as Argo CD v3.5.5 syncs the Application app with ServerSideApply=true.
@@ -193,7 +179,7 @@ func (s *apiServer) argoCDApply(t *testing.T, app string, objects []map[string]a
 		annotations[argoCDTrackingAnnotation] = fmt.Sprintf("%s:%s/%s:%s/%s", app, group, doc["kind"], namespace, metadata["name"])
 		metadata["annotations"] = annotations
 	}
-	return s.adminCommand(stream(t, objects...), "apply", "--server-side", "--force-conflicts",
+	return s.adminCommand(testutil.Stream(t, objects...), "apply", "--server-side", "--force-conflicts",
 		"--field-manager="+rollout.ArgoCDManager, "--as="+argoCDUser, "-f", "-")
 }
 
@@ -236,7 +222,7 @@ func (s *apiServer) handover(t *testing.T, file []byte, env ...string) *exec.Cmd
 	}
 	require.Len(t, hooks, 1, "the hooks a component's file holds")
 	job := hooks[0]
-	s.admin(t, stream(t, job), "apply", "--server-side", "--dry-run=server", "--field-manager="+rollout.ArgoCDManager, "--as="+argoCDUser, "-f", "-")
+	s.admin(t, testutil.Stream(t, job), "apply", "--server-side", "--dry-run=server", "--field-manager="+rollout.ArgoCDManager, "--as="+argoCDUser, "-f", "-")
 	pod := testutil.Field(t, job, "spec", "template", "spec")
 	container := testutil.Field(t, pod, "containers", "0")
 	args := containerArgs(t, job, pod, container, nil)
@@ -251,7 +237,7 @@ func (s *apiServer) handover(t *testing.T, file []byte, env ...string) *exec.Cmd
 func (s *apiServer) live(t *testing.T, file []byte) []managedObject {
 	t.Helper()
 	var list struct{ Items []managedObject }
-	out := s.admin(t, stream(t, statedObjects(t, file)...), "get", "-f", "-", "--show-managed-fields", "-o", "json")
+	out := s.admin(t, testutil.Stream(t, statedObjects(t, file)...), "get", "-f", "-", "--show-managed-fields", "-o", "json")
 	require.NoError(t, json.Unmarshal(out, &list))
 	require.NotEmpty(t, list.Items)
 	return list.Items
@@ -402,7 +388,7 @@ func TestAPIServer_AComponentsHandoverGivesUpTalossFieldsOnEachObjectOfTheBarman
 	server.admin(t, argoCDIdentity(t), "apply", "-f", "-")
 	server.admin(t, nil, "create", "namespace", "cnpg-system")
 	definitions := testutil.Kind(testutil.Documents(t, testutil.Manifest(t, "cert-manager", served).Bytes), "CustomResourceDefinition")
-	server.admin(t, stream(t, definitions...), "apply", "--server-side", "-f", "-")
+	server.admin(t, testutil.Stream(t, definitions...), "apply", "--server-side", "-f", "-")
 	server.admin(t, nil, "wait", "--for=condition=Established", "crd", "--all", "--timeout=60s")
 	server.talosCreates(t, plugin.Bytes)
 

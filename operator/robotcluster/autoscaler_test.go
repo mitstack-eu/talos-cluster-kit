@@ -16,7 +16,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.yaml.in/yaml/v4"
 
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
@@ -211,16 +210,13 @@ func TestAutoscaler_ATokenWhoseSecretCarriesNoMarkLeavesTheTokenWaitNothingToWai
 
 func withoutSecretMark(t *testing.T, file string) string {
 	t.Helper()
-	var out []string
-	for _, doc := range testutil.Documents(t, []byte(file)) {
+	docs := testutil.Documents(t, []byte(file))
+	for _, doc := range docs {
 		if doc["kind"] == "SealedSecret" {
 			delete(testutil.Field(t, doc, "spec").(map[string]any), "template")
 		}
-		encoded, err := yaml.Marshal(doc)
-		require.NoError(t, err)
-		out = append(out, string(encoded))
 	}
-	return strings.Join(out, "---\n")
+	return string(testutil.Stream(t, docs...))
 }
 
 var autoscalerFile = rollout.ComponentFile(components.AutoscalerName)

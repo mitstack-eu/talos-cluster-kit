@@ -650,18 +650,7 @@ func TestSealAutoscalerToken_SealsTheTokenForItsOneSecretAndMarksWhatItWasSealed
 		"Sealed Secrets gives the Secret it opens the template's annotations, so the Secret names the token it holds")
 	assert.True(t, components.MarksItsSecret(sealed))
 	delete(testutil.Field(t, doc, "spec").(map[string]any), "template")
-	assert.False(t, components.MarksItsSecret(encodeDocuments(t, doc)), "a token sealed without the Secret's mark is told apart")
-}
-
-func encodeDocuments(t *testing.T, docs ...map[string]any) []byte {
-	t.Helper()
-	var out []byte
-	for _, doc := range docs {
-		encoded, err := yaml.Marshal(doc)
-		require.NoError(t, err)
-		out = append(append(out, "---\n"...), encoded...)
-	}
-	return out
+	assert.False(t, components.MarksItsSecret(testutil.Stream(t, doc)), "a token sealed without the Secret's mark is told apart")
 }
 
 func autoscalerManifest(t *testing.T) []byte {
@@ -703,7 +692,7 @@ func TestAutoscalerStartedFor_RefusesAManifestWhoseDeploymentOrWaitItCannotMark(
 				kept = append(kept, doc)
 			}
 		}
-		return encodeDocuments(t, kept...)
+		return testutil.Stream(t, kept...)
 	}
 	for name, manifest := range map[string][]byte{
 		"no Deployment":   without("Deployment", components.AutoscalerName),

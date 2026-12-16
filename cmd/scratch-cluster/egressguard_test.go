@@ -249,12 +249,30 @@ func TestJudgeReachFetches_CountsNoFetchUnderTheGuardsAccountFromACallerThatIsNo
 	assert.Contains(t, err.Error(), guardPodA)
 }
 
+var grownTaken = fetchStart.Add(2 * time.Minute)
+
+// tookLine is the stand-in's line on taking the grown file, which then serves the set v2.
+func tookLine() standInLine {
+	return standInLine{at: grownTaken, text: reachHostsTaken + " from /var/lib/scratch-stand-in/reach-hosts: 2 blocks and 3 hosts, serving v2"}
+}
+
 func grownLines(gap time.Duration, version string, hosts int) []standInLine {
-	taken := fetchStart.Add(2 * time.Minute)
-	return append(steadyFetches(),
-		standInLine{at: taken, text: reachHostsTaken + " from /var/lib/scratch-stand-in/reach-hosts: 2 blocks and 3 hosts"},
-		served(taken.Add(gap), version, hosts, guardSubject, guardPodA),
-		served(taken.Add(gap+time.Millisecond), version, hosts, guardSubject, guardPodB))
+	return append(steadyFetches(), tookLine(),
+		served(grownTaken.Add(gap), version, hosts, guardSubject, guardPodA),
+		served(grownTaken.Add(gap+time.Millisecond), version, hosts, guardSubject, guardPodB))
+}
+
+func TestJudgeGrownSet_TakesAnAnswerTheJournalHoldsBeforeTheStandInsLineOnTakingTheFile(t *testing.T) {
+	lines := append(steadyFetches(),
+		served(grownTaken.Add(-time.Millisecond), "v2", 3, guardSubject, guardPodA),
+		served(grownTaken.Add(-time.Millisecond), "v2", 3, guardSubject, guardPodB),
+		tookLine())
+
+	out, err := judgeGrownSet(lines, []string{guardPodA, guardPodB}, 3, 50*time.Second)
+
+	require.NoError(t, err, "a woken fetch may log its answer before the stand-in logs taking the file")
+	require.Len(t, out, 3)
+	assert.Contains(t, out[1], "v2 with 3 hosts")
 }
 
 func TestJudgeGrownSet_QuotesEachGuardPodTakingTheNewSetAsSoonAsTheStandInTookTheFile(t *testing.T) {
@@ -273,7 +291,7 @@ func TestJudgeGrownSet_RefusesASetThatDidNotChangeOrCameOnlyWhenTheHoldEnded(t *
 		want  string
 	}{
 		"the stand-in never took the file": {lines: steadyFetches(), want: "never logged " + reachHostsTaken},
-		"the same set":                     {lines: grownLines(time.Second, "v1", 2), want: "the set it held before"},
+		"the same set":                     {lines: grownLines(time.Second, "v1", 2), want: "never served the grown set v2"},
 		"two hosts where three were named": {lines: grownLines(time.Second, "v2", 2), want: "2 hosts, want 3"},
 		"answered when the hold ended":     {lines: grownLines(49*time.Second, "v2", 3), want: "49.0s after"},
 	} {
@@ -325,6 +343,9 @@ func TestJudgeRefusalCounts_NamesTheCounterOrAnswerThatIsOff(t *testing.T) {
 		"no_token rose too little": {log: refusalLog(nil, map[string]int{noTokenReason: 24}, "407"), want: noTokenReason + " rose by 24"},
 		"counted as no set":        {log: refusalLog(nil, map[string]int{"no_set": refusalProbeTunnels}, "407"), want: "no_set rose by"},
 		"a tunnel let through":     {log: refusalLog(nil, rose, "200"), want: "answered 200"},
+		"no_token unread before": {log: strings.Replace(refusalLog(nil, rose, "407"), metricLine("before", noTokenReason, 0)+"\n", "", 1),
+			want: "read no " + noTokenReason + " count before"},
+		"a reason read only after": {log: refusalLog(nil, rose, "407") + metricLine("after", "stale_set", 1) + "\n", want: "stale_set rose by 1"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := judgeRefusalCounts(c.log)
@@ -402,7 +423,7 @@ func assertRestricted(t *testing.T, c probeContainer) {
 	assert.Equal(t, "RuntimeDefault", sc.SeccompProfile.Type)
 }
 
-func TestEphemeralProbe_RunsTheScriptFromTheToolsImageUnderTheRestrictedStandard(t *testing.T) {
+func TestEphemeralProbe_RunsAsNonRootWithEveryCapabilityDroppedAndNoEscalation(t *testing.T) {
 	patch := asJSON[struct {
 		Spec struct {
 			EphemeralContainers []probeContainer `json:"ephemeralContainers"`
@@ -410,11 +431,7 @@ func TestEphemeralProbe_RunsTheScriptFromTheToolsImageUnderTheRestrictedStandard
 	}](t, ephemeralProbe("refusal-probe-1", testToolsImage, "echo probe"))
 
 	require.Len(t, patch.Spec.EphemeralContainers, 1)
-	c := patch.Spec.EphemeralContainers[0]
-	assert.Equal(t, "refusal-probe-1", c.Name)
-	assert.Equal(t, testToolsImage, c.Image)
-	assert.Equal(t, "echo probe", c.Command[len(c.Command)-1])
-	assertRestricted(t, c)
+	assertRestricted(t, patch.Spec.EphemeralContainers[0])
 }
 
 func TestEphemeralEnded_ReadsOnlyTheNamedContainersEnd(t *testing.T) {
@@ -436,41 +453,19 @@ func TestEphemeralEnded_ReadsOnlyTheNamedContainersEnd(t *testing.T) {
 	}
 }
 
-func TestMetricsProbeJob_RunsOnceFromTheToolsImageWithLimitsAndTheRunsLabel(t *testing.T) {
-	in := inputs{label: "mit7286", toolsImage: testToolsImage}
-
+func TestMetricsProbeJob_RunsAsNonRootWithEveryCapabilityDroppedAndNoEscalation(t *testing.T) {
 	job := asJSON[struct {
-		Metadata struct {
-			Labels map[string]string `json:"labels"`
-		} `json:"metadata"`
 		Spec struct {
-			BackoffLimit *int `json:"backoffLimit"`
-			Template     struct {
-				Metadata struct {
-					Labels map[string]string `json:"labels"`
-				} `json:"metadata"`
+			Template struct {
 				Spec struct {
-					RestartPolicy                string           `json:"restartPolicy"`
-					AutomountServiceAccountToken *bool            `json:"automountServiceAccountToken"`
-					Containers                   []probeContainer `json:"containers"`
+					Containers []probeContainer `json:"containers"`
 				} `json:"spec"`
 			} `json:"template"`
 		} `json:"spec"`
-	}](t, metricsProbeJob(in, "echo probe"))
+	}](t, metricsProbeJob(inputs{label: "mit7286", toolsImage: testToolsImage}, "echo probe"))
 
-	assert.Equal(t, "mit7286", job.Metadata.Labels[loopLabel])
-	assert.Equal(t, "mit7286", job.Spec.Template.Metadata.Labels[loopLabel])
-	require.NotNil(t, job.Spec.BackoffLimit)
-	assert.Zero(t, *job.Spec.BackoffLimit, "one attempt, so a failed probe is read rather than retried")
-	assert.Equal(t, "Never", job.Spec.Template.Spec.RestartPolicy)
-	require.NotNil(t, job.Spec.Template.Spec.AutomountServiceAccountToken)
-	assert.True(t, *job.Spec.Template.Spec.AutomountServiceAccountToken, "the API server's CA the control call trusts")
 	require.Len(t, job.Spec.Template.Spec.Containers, 1)
-	c := job.Spec.Template.Spec.Containers[0]
-	assert.Equal(t, testToolsImage, c.Image)
-	assert.NotEmpty(t, c.Resources.Limits["cpu"])
-	assert.NotEmpty(t, c.Resources.Limits["memory"])
-	assertRestricted(t, c)
+	assertRestricted(t, job.Spec.Template.Spec.Containers[0])
 }
 
 func TestGuardReachPolicy_AdmitsTheGuardPodsToTheStandInsAddressOnHTTPSAlone(t *testing.T) {

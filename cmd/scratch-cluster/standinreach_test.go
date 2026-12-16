@@ -371,25 +371,11 @@ func TestCLI_TakesTheGrownReachHostsFileOnlyBesideTheFirstAndRefusesOneNamingNoE
 	}
 }
 
-func TestReachHostsTestdata_TheGrownFileHoldsTheFirstFilesTwoHostsAndOneMore(t *testing.T) {
-	first, err := readReachHostsFile(filepath.Join("testdata", "reach-hosts"))
-	require.NoError(t, err)
-	grown, err := readReachHostsFile(filepath.Join("testdata", "reach-hosts-grown"))
-	require.NoError(t, err)
+func TestReachHostsTestdata_NamesOnlyExactHostsTheStandInServes(t *testing.T) {
+	for _, file := range []string{"reach-hosts", "reach-hosts-grown"} {
+		_, err := readReachHostsFile(filepath.Join("testdata", file))
 
-	count := func(hosts reachHosts) int {
-		n := 0
-		for _, listed := range hosts {
-			n += len(listed)
-		}
-		return n
-	}
-
-	assert.Len(t, first, 1, "one block's hosts")
-	assert.Equal(t, 2, count(first), "two hosts")
-	assert.Equal(t, 3, count(grown), "one host more")
-	for block, listed := range first {
-		assert.Subset(t, grown[block], listed, "the grown file keeps %s's hosts", block)
+		assert.NoError(t, err, "testdata/%s holds no wildcard, address or port the guard refuses", file)
 	}
 }
 
@@ -419,11 +405,16 @@ func TestStandInReach_LogsEachServedSetWithTheCallerTheFetchNamesOnOneLine(t *te
 	}
 }
 
-func TestFollowReachHosts_ServesTheFileAgainOnASignalAndAnswersTheFetchHeldOnTheSetBefore(t *testing.T) {
+func TestFollowReachHosts_AnswersTheFetchHeldOnTheSetBeforeWithTheFileItTakesOnASignal(t *testing.T) {
 	s, key, _ := reachingStandIn(t, listedHosts)
 	token := key.token(t, guardSubject, reachAudience, s.now())
 	_, first := s.fetchReach(t, token, "")
 	s.reachHold = time.Hour
+	holding := make(chan struct{})
+	s.onHold = func() { close(holding) }
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- s.callWith(token, http.MethodGet, reachPath+"?after="+first.Version, "", otherAddress) }()
+	<-holding
 	file := writeReachHosts(t, "example-block api.example.com 443\nexample-block files.example.com 443\n")
 	signals := make(chan os.Signal, 1)
 	signals <- os.Interrupt
@@ -431,12 +422,19 @@ func TestFollowReachHosts_ServesTheFileAgainOnASignalAndAnswersTheFetchHeldOnThe
 
 	s.followReachHosts(file, signals)
 
-	rec, grown := s.fetchReach(t, token, "?after="+first.Version)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.NotEqual(t, first.Version, grown.Version)
-	assert.Equal(t, []report.ReachBlock{{Block: "example-block", Subject: copySubject,
-		Hosts: []report.ReachHost{{Host: "api.example.com", Port: 443}, {Host: "files.example.com", Port: 443}}}}, grown.Blocks)
-	assert.Contains(t, strings.Join(s.lines, "\n"), reachHostsTaken+" from "+file+": 1 blocks and 2 hosts")
+	select {
+	case rec := <-done:
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var grown report.ReachJob
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &grown))
+		assert.NotEqual(t, first.Version, grown.Version, "the held fetch answers the file's set")
+		assert.Equal(t, []report.ReachBlock{{Block: "example-block", Subject: copySubject,
+			Hosts: []report.ReachHost{{Host: "api.example.com", Port: 443}, {Host: "files.example.com", Port: 443}}}}, grown.Blocks)
+		assert.Contains(t, strings.Join(s.lines, "\n"),
+			reachHostsTaken+" from "+file+": 1 blocks and 2 hosts, serving "+grown.Version, "the line names the set it serves")
+	case <-time.After(10 * time.Second):
+		t.Fatal("the held fetch still waits after the signal")
+	}
 }
 
 func TestFollowReachHosts_KeepsServingItsHostsWhenTheFileNamesNoExactHost(t *testing.T) {

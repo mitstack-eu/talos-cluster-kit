@@ -200,9 +200,12 @@ func TestAttackCases_TriesEachRefusalTheGuardsTestsCoverAndTwoAdmittedHosts(t *t
 
 type rawCall struct {
 	target, auth string
+	// sent counts the bytes that followed the CONNECT.
+	sent int64
 }
 
-// rawGuard answers each CONNECT with 200, reads what follows for a moment, and closes, recording each by its trace id.
+// rawGuard answers each CONNECT with 200, reads what follows until it falls quiet, and closes, recording each by its
+// trace id.
 func rawGuard(t *testing.T) (string, func() map[string]rawCall) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -218,21 +221,30 @@ func rawGuard(t *testing.T) (string, func() map[string]rawCall) {
 			}
 			go func() {
 				defer func() { _ = conn.Close() }()
-				req, err := http.ReadRequest(bufio.NewReader(conn))
+				in := bufio.NewReader(conn)
+				req, err := http.ReadRequest(in)
 				if err != nil {
 					return
 				}
-				mu.Lock()
-				calls[req.Header.Get("X-Smokescreen-Trace-ID")] = rawCall{target: req.Method + " " + req.Host, auth: req.Header.Get("Proxy-Authorization")}
-				mu.Unlock()
 				reply := "HTTP/1.1 200 Connection established\r\n\r\n"
 				if req.Host == attackHost("hello-oversized")+":443" {
 					// HTTP lets a status line end with no reason phrase.
 					reply = "HTTP/1.1 200\r\n\r\n"
 				}
 				_, _ = io.WriteString(conn, reply)
-				_ = conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
-				_, _ = io.Copy(io.Discard, conn)
+				call := rawCall{target: req.Method + " " + req.Host, auth: req.Header.Get("Proxy-Authorization")}
+				buf := make([]byte, 32*1024)
+				for {
+					_ = conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+					n, err := in.Read(buf)
+					call.sent += int64(n)
+					if err != nil {
+						break
+					}
+				}
+				mu.Lock()
+				calls[req.Header.Get("X-Smokescreen-Trace-ID")] = call
+				mu.Unlock()
 			}()
 		}
 	}()
@@ -255,6 +267,8 @@ func curlCalls(t *testing.T, file string) [][]string {
 }
 
 func TestAttackScript_CallsTheGuardOnceACaseWithItsTokenAndTraceIDAndPrintsEachAnswer(t *testing.T) {
+	// The guard's hello gate holds at most 64 KiB and 64 bytes while a hello arrives.
+	const guardHolds = 64*1024 + 64
 	cases := attackCases("attack-run", testAttackTargets())
 	guard, raw := rawGuard(t)
 	stubs, tokens := t.TempDir(), t.TempDir()
@@ -278,7 +292,12 @@ func TestAttackScript_CallsTheGuardOnceACaseWithItsTokenAndTraceIDAndPrintsEachA
 	for _, c := range cases {
 		if c.raw != "" {
 			assert.Contains(t, string(out), "case "+c.id+" 200 000 0\n", "the script prints the guard's answer to %s", c.what)
-			assert.Equal(t, rawCall{target: "CONNECT " + c.host + ":443", auth: "Bearer " + tokenOf["copy"]}, opened[c.id], "the tunnel %s opens", c.what)
+			got := opened[c.id]
+			assert.Equal(t, rawCall{target: "CONNECT " + c.host + ":443", auth: "Bearer " + tokenOf["copy"]},
+				rawCall{target: got.target, auth: got.auth}, "the tunnel %s opens", c.what)
+			if c.raw == "oversized" {
+				assert.Greater(t, got.sent, int64(guardHolds), "the tunnel %s sends more bytes than the guard holds while a hello arrives", c.what)
+			}
 			continue
 		}
 		assert.Contains(t, string(out), "case "+c.id+" 407 407 56\n", "the script prints curl's answer to %s", c.what)
@@ -304,50 +323,6 @@ func TestAttackScript_CallsTheGuardOnceACaseWithItsTokenAndTraceIDAndPrintsEachA
 		assert.Equal(t, c.args, call[len(call)-len(c.args):], "curl's own arguments for %s", c.what)
 		assert.False(t, slices.ContainsFunc(call, skipsTLSCheck), "%s keeps curl's certificate check on: %q", c.what, call)
 	}
-}
-
-func TestAttackScript_SendsTheOversizedTunnelMoreBytesThanTheGuardHoldsForAHello(t *testing.T) {
-	// The guard's hello gate holds at most 64 KiB and 64 bytes while a hello arrives.
-	const guardHolds = 64*1024 + 64
-	oversized := caseFor(t, attackCases("attack-run", testAttackTargets()), attackHost("hello-oversized"), "hello_refused")
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = listener.Close() })
-	sent := make(chan int64, 1)
-	go func() {
-		conn, err := listener.Accept()
-		if err != nil {
-			sent <- -1
-			return
-		}
-		defer func() { _ = conn.Close() }()
-		in := bufio.NewReader(conn)
-		if _, err := http.ReadRequest(in); err != nil {
-			sent <- -1
-			return
-		}
-		_, _ = io.WriteString(conn, "HTTP/1.1 200\r\n\r\n")
-		var n int64
-		buf := make([]byte, 32*1024)
-		for {
-			_ = conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-			got, err := in.Read(buf)
-			n += int64(got)
-			if err != nil {
-				break
-			}
-		}
-		sent <- n
-	}()
-	tokens := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(tokens, "copy"), []byte("copy-token-value"), 0o600))
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-
-	out, err := exec.CommandContext(ctx, "bash", "-c", attackScript(listener.Addr().String(), tokens, []attackCase{oversized})).CombinedOutput()
-
-	require.NoError(t, err, "the script ran; it printed:\n%s", out)
-	assert.Greater(t, <-sent, int64(guardHolds), "the bytes after the CONNECT outgrow what the guard holds for a hello")
 }
 
 // skipsTLSCheck reports a curl argument that turns the certificate check off, alone or among other short flags.

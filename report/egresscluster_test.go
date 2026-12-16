@@ -165,7 +165,7 @@ func roleGrants(t *testing.T, role map[string]any, ask apiAsk) bool {
 	return false
 }
 
-// A request the Role refuses fails the step before its fetch, so the guard would never get its policy.
+// A request the Role refuses fails the step, so the guard would not get its new token, deny list or policy.
 func TestKubectlCluster_AsksOfTheGuardsNamespaceOnlyWhatTheServedRoleGrantsThePolicyWriterThroughAWholeStep(t *testing.T) {
 	run, ran := runner(map[string]string{"kubectl create token": "a-token\n", "kubectl apply": "", "kubectl patch": "",
 		"kubectl get nodes": twoNodes, "talosctl ": talosAddresses})

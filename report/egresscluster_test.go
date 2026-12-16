@@ -117,7 +117,10 @@ func guardNamespaceAsks(t *testing.T, c ranCommand) []apiAsk {
 	}
 	switch fields[1] {
 	case "get":
-		return nil
+		if flagValue(fields, "--namespace") != components.EgressGuardNamespace {
+			return nil
+		}
+		return []apiAsk{{resource: fields[2], verb: "get"}}
 	case "create":
 		require.Equal(t, "token", fields[2], c.line)
 		if flagValue(fields, "--namespace") != components.EgressGuardNamespace {

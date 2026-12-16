@@ -265,7 +265,7 @@ ask() {
     bare) auth=(--proxy-header "Proxy-Authorization: $(cat "$tokens/copy")") ;;
     *) auth=(--proxy-header "Proxy-Authorization: Bearer $(cat "$tokens/$token")") ;;
   esac
-  answer=$(curl -s -o /dev/null -k --max-time @SECONDS@ -x "http://$guard" "${auth[@]}" --proxy-header "X-Smokescreen-Trace-ID: $id" -w '%{http_connect} %{http_code}' "$@")
+  answer=$(curl -s -o /dev/null --max-time @SECONDS@ -x "http://$guard" "${auth[@]}" --proxy-header "X-Smokescreen-Trace-ID: $id" -w '%{http_connect} %{http_code}' "$@")
   rc=$?
   echo "case $id $answer $rc"
 }

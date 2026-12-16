@@ -568,7 +568,7 @@ func monitorProbe(name string, agent agentContainer, seconds int) map[string]any
 // bypassScript calls standIn straight, past the guard, and prints the pod's address and the call's answer.
 func bypassScript(standIn netip.Addr) string {
 	return fmt.Sprintf(`echo "pod $POD_IP"
-out=$(curl -s -o /dev/null -k --max-time %d -w '%%{http_code}' https://%s/)
+out=$(curl -s -o /dev/null --max-time %d -w '%%{http_code}' https://%s/)
 echo "bypass $out $?"
 `, probeSeconds, net.JoinHostPort(standIn.String(), httpsPort))
 }

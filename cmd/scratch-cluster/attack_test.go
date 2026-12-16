@@ -1,4 +1,4 @@
-// The attack run tries from a pod each refusal the guard's own tests cover, and judges each answer, log line and count it reads.
+// The attack run tries from a pod the egress guard's refusals a pod can provoke, and judges each answer, log line and count it reads.
 package main
 
 import (
@@ -9,6 +9,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -196,7 +197,6 @@ func TestAttackCases_TriesEachRefusalTheGuardsTestsCoverAndTwoAdmittedHosts(t *t
 	assert.Equal(t, "oversized", caseFor(t, cases, attackHost("hello-oversized"), "hello_refused").raw)
 }
 
-// rawCall is what the stand-in guard read of a tunnel the script opened without curl.
 type rawCall struct {
 	target, auth string
 }
@@ -224,7 +224,12 @@ func rawGuard(t *testing.T) (string, func() map[string]rawCall) {
 				mu.Lock()
 				calls[req.Header.Get("X-Smokescreen-Trace-ID")] = rawCall{target: req.Method + " " + req.Host, auth: req.Header.Get("Proxy-Authorization")}
 				mu.Unlock()
-				_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n")
+				reply := "HTTP/1.1 200 Connection established\r\n\r\n"
+				if req.Host == attackHost("hello-oversized")+":443" {
+					// HTTP lets a status line end with no reason phrase.
+					reply = "HTTP/1.1 200\r\n\r\n"
+				}
+				_, _ = io.WriteString(conn, reply)
 				_ = conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
 				_, _ = io.Copy(io.Discard, conn)
 			}()
@@ -237,7 +242,6 @@ func rawGuard(t *testing.T) (string, func() map[string]rawCall) {
 	}
 }
 
-// curlCalls splits the stub curl's record into one argument list a call.
 func curlCalls(t *testing.T, file string) [][]string {
 	t.Helper()
 	raw, err := os.ReadFile(file)
@@ -300,6 +304,14 @@ func TestAttackScript_CallsTheGuardOnceACaseWithItsTokenAndTraceIDAndPrintsEachA
 	}
 }
 
+// helloReasons are the reasons the guard's hello gate logs on closing each hello case's tunnel.
+var helloReasons = map[string]string{
+	attackHost("hello-no-name"):    `the hello names the server "", not the tunnel's host`,
+	attackHost("hello-other-name"): `the hello names the server "elsewhere.invalid", not the tunnel's host`,
+	attackHost("hello-plain"):      "the copy's first bytes are no TLS ClientHello",
+	attackHost("hello-oversized"):  "no ClientHello arrived within the bytes the gate holds",
+}
+
 // attackReadingOf is a reading in which each case went as the guard should, the counters starting from earlier probes.
 func attackReadingOf(t *testing.T, cases []attackCase) attackReading {
 	t.Helper()
@@ -339,8 +351,7 @@ func attackReadingOf(t *testing.T, cases []attackCase) attackReading {
 		case c.reason == "hello_timeout":
 			guard = append(guard, logLine(map[string]any{"msg": helloClosed, "host": c.host, "port": 443, "reason": helloTimedOut}))
 		default:
-			guard = append(guard, logLine(map[string]any{"msg": helloClosed, "host": c.host, "port": 443,
-				"reason": "the hello names the server \"elsewhere.invalid\", not the tunnel's host"}))
+			guard = append(guard, logLine(map[string]any{"msg": helloClosed, "host": c.host, "port": 443, "reason": helloReasons[c.host]}))
 		}
 		if c.reason != "" {
 			rose[c.reason]++
@@ -411,6 +422,9 @@ func TestJudgeAttack_NamesTheCaseWhoseAnswerLogLineOrCountIsOff(t *testing.T) {
 		"the guard logged no closed hello for a hello case": {func(r *attackReading) {
 			r.guard = strings.Replace(r.guard, `"host":"`+plain.host+`"`, `"host":"elsewhere.invalid"`, 1)
 		}, plain.what},
+		"the guard closed a hello case's tunnel for another hello's reason": {func(r *attackReading) {
+			r.guard = strings.Replace(r.guard, helloReasons[plain.host], helloReasons[attackHost("hello-oversized")], 1)
+		}, plain.what},
 		"a reason rose by more than its cases": {func(r *attackReading) {
 			r.after = strings.Replace(r.after, counter("onward_proxy")+" 1", counter("onward_proxy")+" 2", 1)
 		}, "onward_proxy rose by 2, want 1"},
@@ -418,6 +432,12 @@ func TestJudgeAttack_NamesTheCaseWhoseAnswerLogLineOrCountIsOff(t *testing.T) {
 			r.after = strings.Replace(r.after, counter("stale_set")+" 0", counter("stale_set")+" 1", 1)
 		}, "stale_set rose by 1, want 0"},
 		"the probe read no counter before the attack": {func(r *attackReading) { r.before = "" }, "no " + egressnames.RefusedTunnelsMetric},
+		"a reason no case asks for went missing after the attack": {func(r *attackReading) {
+			r.after = strings.Replace(r.after, counter("stale_set")+" 0\n", "", 1)
+		}, "stale_set"},
+		"a count that is no number": {func(r *attackReading) {
+			r.before = strings.Replace(r.before, counter("no_token")+" 25", counter("no_token")+" many", 1)
+		}, "no_token"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			reading := attackReadingOf(t, cases)
@@ -870,4 +890,105 @@ func TestMonitorProbe_RunsCiliumsDropMonitorAgainstTheAgentsOwnSocket(t *testing
 		MountPath string `json:"mountPath"`
 	}{{"cilium-run", "/var/run/cilium"}}, monitor.VolumeMounts)
 	assert.Error(t, missing, "a pod with no Cilium agent")
+}
+
+func TestJudgeTokensAbsent_NamesALogCutAtTheMostTheRunReads(t *testing.T) {
+	logs := map[string]string{guardPodA: strings.Repeat("x", responseCap), guardPodB: ""}
+
+	_, err := judgeTokensAbsent(logs, map[string]string{"copy": "header.claims.signature"})
+
+	require.Error(t, err, "a log the read cut short may hold a token past the cut")
+	assert.Contains(t, err.Error(), guardPodA)
+	assert.NotContains(t, err.Error(), guardPodB)
+}
+
+func TestRunningGuardPods_KeepsEachRunningPodNotBeingDeletedWithItsNodeAndRestarts(t *testing.T) {
+	list := []byte(`{"items":[
+	{"metadata":{"name":"guard-a"},"spec":{"nodeName":"node-1"},
+	 "status":{"phase":"Running","podIP":"10.244.1.5","containerStatuses":[{"name":"guard","restartCount":1}]}},
+	{"metadata":{"name":"guard-old","deletionTimestamp":"2026-12-16T09:00:00Z"},"spec":{"nodeName":"node-2"},
+	 "status":{"phase":"Running","podIP":"10.244.2.5"}},
+	{"metadata":{"name":"guard-new"},"spec":{"nodeName":"node-2"},"status":{"phase":"Pending"}}]}`)
+
+	pods, err := runningGuardPods(list)
+	_, none := runningGuardPods([]byte(`{"items":[{"metadata":{"name":"guard-new"},"status":{"phase":"Pending"}}]}`))
+
+	require.NoError(t, err)
+	assert.Equal(t, []guardPod{{name: "guard-a", ip: "10.244.1.5", node: "node-1", restarts: 1}}, pods,
+		"a pod being deleted keeps its phase Running through its grace period")
+	assert.Error(t, none, "a guard with no running pod")
+}
+
+func TestGuardRolledOut_WaitsForEveryReplicaOfTheTemplateNamingTheDenyListsDigest(t *testing.T) {
+	const deny = "10.0.0.0/8,192.0.2.10/32"
+	sum := sha256.Sum256([]byte(deny))
+	digest := hex.EncodeToString(sum[:])
+	deployment := func(annotation string, updated int) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(`{"metadata":{"generation":4},"spec":{"replicas":2,
+		"template":{"metadata":{"annotations":{%q:%q}}}},"status":{"observedGeneration":4,"replicas":2,
+		"updatedReplicas":%d,"readyReplicas":2,"availableReplicas":2}}`, report.DenyDigestAnnotation, annotation, updated))
+	}
+
+	rolled, err := guardRolledOut(deployment(digest, 2), deny)
+	earlier, _ := guardRolledOut(deployment("0123abcd", 2), deny)
+	rolling, _ := guardRolledOut(deployment(digest, 1), deny)
+
+	require.NoError(t, err)
+	assert.True(t, rolled)
+	assert.False(t, earlier, "a template still naming an earlier deny list, which the writer restarts after it writes the list")
+	assert.False(t, rolling, "a replica still running the earlier template")
+}
+
+func TestReferrerDigest_ReadsTheTagCosignWritesWhenTheRegistryRefusesItsReferrersRoute(t *testing.T) {
+	const digest = "sha256:2f6c1ab5a0cb4f2b7f4bb3e3a0b8d5e8a0b6bd5e1e7b2d8f7c0f6a1e5d3c2b1a"
+	const bundle = "sha256:fb481519e1b0f5a9c0f6a0d2e5f5b6a7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3"
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/owner/egress-guard/referrers/" + digest:
+			w.WriteHeader(http.StatusBadRequest)
+		case "/v2/owner/egress-guard/manifests/sha256-" + strings.TrimPrefix(digest, "sha256:"):
+			_, _ = io.WriteString(w, `{"schemaVersion":2,"manifests":[{"digest":"`+bundle+`"}]}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	image := components.Image{Name: strings.TrimPrefix(srv.URL, "https://") + "/owner/egress-guard", Tag: "v1.0.0", Digest: digest}
+
+	got, err := referrerDigest(context.Background(), srv.Client(), image)
+
+	require.NoError(t, err)
+	assert.Equal(t, bundle, got)
+}
+
+func TestFollowLog_ReadsEachLineAndSaysOnceTheMonitorListens(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, monitorListening+" ...\nxx drop (Policy denied) flow 0x0 to endpoint 0\n")
+	}))
+	defer srv.Close()
+
+	lines, listening, ended := followLog(context.Background(), &access{kube: srv.Client(), base: srv.URL}, "/log")
+
+	<-listening
+	require.NoError(t, <-ended)
+	assert.Equal(t, []string{monitorListening + " ...", "xx drop (Policy denied) flow 0x0 to endpoint 0"}, lines())
+}
+
+func TestFollowLog_EndsWithTheAPIServersAnswerWhenItRefusesTheStream(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"message":"container \"drop-monitor\" is waiting to start: `+monitorListening+`"}`)
+	}))
+	defer srv.Close()
+
+	_, listening, ended := followLog(context.Background(), &access{kube: srv.Client(), base: srv.URL}, "/log")
+
+	err := <-ended
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "400")
+	select {
+	case <-listening:
+		t.Error("an error answer naming the monitor's line is no line of the monitor's")
+	default:
+	}
 }

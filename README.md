@@ -10406,6 +10406,10 @@ The run goes through these steps:
    hello case by its host and the reason the guard gives. The guard names an
    unmapped account on a separate line without the trace id, so the run finds
    that line by the account's name. Then the run reads the counts again.
+   Each call checks the stand-in's certificate, which names none of the
+   attack's hosts. So a tunnel the guard opens ends at curl's certificate
+   check, and the run judges the guard's answer to the tunnel and its log
+   line, never the stand-in's answer.
 7. It reads every guard pod's current log, and the log from before a restart
    when its container restarted, and fails when any holds one of the run's
    tokens, whole or by its signature. It reads at most 16 MiB of each log, and

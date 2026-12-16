@@ -5,7 +5,10 @@ package report_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +16,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
+	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
 type ranCommand struct {
@@ -65,20 +70,123 @@ func TestKubectlCluster_RefusesTheNodeAddressesWhenTalosCannotBeReadSoTheLastDen
 }
 
 func TestKubectlCluster_AppliesServerSideAsThePolicyWriterAndMintsATokenForEachAudience(t *testing.T) {
-	run, ran := runner(map[string]string{"kubectl apply": "", "kubectl create token": "a-token\n", "kubectl patch": ""})
+	run, ran := runner(map[string]string{"kubectl apply": "", "kubectl create token": "a-token\n"})
 	cluster := report.KubectlCluster{Run: run}
 
 	require.NoError(t, cluster.Apply(context.Background(), []byte(`{"kind":"ConfigMap"}`)))
 	token, err := cluster.Token(context.Background(), "mitstack-egress", "mitstack-egress-guard", []string{"https://example.com", "reach"}, 10*time.Minute)
 	require.NoError(t, err)
-	require.NoError(t, cluster.RestartGuard(context.Background(), "abc"))
 
 	assert.Equal(t, "a-token", token)
 	assert.Equal(t, []ranCommand{
 		{"kubectl apply --server-side --force-conflicts --field-manager mitstack-egress-policy --output name --filename -", `{"kind":"ConfigMap"}`},
 		{"kubectl create token mitstack-egress-guard --namespace mitstack-egress --duration 10m0s --audience https://example.com --audience reach", ""},
-		{`kubectl patch deployment mitstack-egress-guard --namespace mitstack-egress --field-manager mitstack-egress-policy --type merge --patch {"spec":{"template":{"metadata":{"annotations":{"mitstack.dev/egress-deny-digest":"abc"}}}}}`, ""},
 	}, *ran)
+}
+
+// A server-side apply of the annotation alone owns that one field and leaves every other field to Argo CD.
+func TestKubectlCluster_RestartsTheGuardByApplyingItsPodTemplatesDenyDigestAloneAsThePolicyWriter(t *testing.T) {
+	run, ran := runner(map[string]string{"kubectl apply": ""})
+
+	require.NoError(t, report.KubectlCluster{Run: run}.RestartGuard(context.Background(), "abc"))
+
+	require.Len(t, *ran, 1)
+	assert.Equal(t, "kubectl apply --server-side --force-conflicts --field-manager mitstack-egress-policy --output name --filename -", (*ran)[0].line)
+	assert.JSONEq(t, `{"apiVersion":"apps/v1","kind":"Deployment",
+		"metadata":{"name":"mitstack-egress-guard","namespace":"mitstack-egress"},
+		"spec":{"template":{"metadata":{"annotations":{"mitstack.dev/egress-deny-digest":"abc"}}}}}`, (*ran)[0].stdin)
+}
+
+// apiAsk is one request a kubectl command makes of the API server about one named object.
+type apiAsk struct{ group, resource, name, verb string }
+
+var resourceOfKind = map[string]apiAsk{
+	"ConfigMap":           {resource: "configmaps"},
+	"Secret":              {resource: "secrets"},
+	"Deployment":          {group: "apps", resource: "deployments"},
+	"CiliumNetworkPolicy": {group: "cilium.io", resource: "ciliumnetworkpolicies"},
+}
+
+// guardNamespaceAsks is what c asks of the API server in the guard's namespace: a server-side apply patches its object,
+// kubectl patch reads its object before it patches it, and a token request creates the account's token.
+func guardNamespaceAsks(t *testing.T, c ranCommand) []apiAsk {
+	t.Helper()
+	fields := strings.Fields(c.line)
+	if fields[0] != "kubectl" {
+		return nil
+	}
+	switch fields[1] {
+	case "get":
+		return nil
+	case "create":
+		require.Equal(t, "token", fields[2], c.line)
+		if flagValue(fields, "--namespace") != components.EgressGuardNamespace {
+			return nil
+		}
+		return []apiAsk{{resource: "serviceaccounts/token", name: fields[3], verb: "create"}}
+	case "patch":
+		require.Equal(t, "deployment", fields[2], c.line)
+		if flagValue(fields, "--namespace") != components.EgressGuardNamespace {
+			return nil
+		}
+		deployment := resourceOfKind["Deployment"]
+		return []apiAsk{{deployment.group, deployment.resource, fields[3], "get"}, {deployment.group, deployment.resource, fields[3], "patch"}}
+	case "apply":
+		require.Contains(t, fields, "--server-side", c.line)
+		var object struct {
+			Kind     string `json:"kind"`
+			Metadata struct {
+				Name      string `json:"name"`
+				Namespace string `json:"namespace"`
+			} `json:"metadata"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(c.stdin), &object))
+		if object.Metadata.Namespace != components.EgressGuardNamespace {
+			return nil
+		}
+		kind, known := resourceOfKind[object.Kind]
+		require.True(t, known, "an apply of a %s", object.Kind)
+		return []apiAsk{{kind.group, kind.resource, object.Metadata.Name, "patch"}}
+	}
+	t.Fatalf("no API requests known for %q", c.line)
+	return nil
+}
+
+func roleGrants(t *testing.T, role map[string]any, ask apiAsk) bool {
+	t.Helper()
+	for _, raw := range testutil.Field(t, role, "rules").([]any) {
+		rule := raw.(map[string]any)
+		names, _ := rule["resourceNames"].([]any)
+		if slices.Contains(rule["apiGroups"].([]any), any(ask.group)) && slices.Contains(rule["resources"].([]any), any(ask.resource)) &&
+			(len(names) == 0 || slices.Contains(names, any(ask.name))) && slices.Contains(rule["verbs"].([]any), any(ask.verb)) {
+			return true
+		}
+	}
+	return false
+}
+
+// A request the Role refuses fails the step before its fetch, so the guard would never get its policy.
+func TestKubectlCluster_AsksOfTheGuardsNamespaceOnlyWhatTheServedRoleGrantsThePolicyWriterThroughAWholeStep(t *testing.T) {
+	run, ran := runner(map[string]string{"kubectl create token": "a-token\n", "kubectl apply": "", "kubectl patch": "",
+		"kubectl get nodes": twoNodes, "talosctl ": talosAddresses})
+	now := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	route := &reachRoute{answers: []func(http.ResponseWriter){answering(t, report.ReachJob{Version: versionA,
+		Blocks: []report.ReachBlock{{Block: "example-block", Hosts: []report.ReachHost{{Host: "api.example.com", Port: 443}}}}})}}
+	role := testutil.Named(t, testutil.Documents(t, testutil.Manifest(t, components.EgressGuardName, components.HostingServed().Served).Bytes),
+		"Role", components.EgressPolicyWriter)
+
+	require.NoError(t, follower(t, report.KubectlCluster{Run: run}, route, &now).Step(context.Background()))
+
+	var resources []string
+	for _, c := range *ran {
+		for _, ask := range guardNamespaceAsks(t, c) {
+			resources = append(resources, ask.resource)
+			assert.True(t, roleGrants(t, role, ask), "%q asks %s of %s %s, which the Role %s does not grant", c.line, ask.verb,
+				ask.resource, ask.name, components.EgressPolicyWriter)
+		}
+	}
+	assert.Subset(t, resources, []string{"serviceaccounts/token", "secrets", "configmaps", "deployments", "ciliumnetworkpolicies"},
+		"every object the step changes in the guard's namespace")
 }
 
 func TestReadCopySubjects_ListsTheNamespacesAndOnlyTheAccountsCarryingTheCopyLabel(t *testing.T) {

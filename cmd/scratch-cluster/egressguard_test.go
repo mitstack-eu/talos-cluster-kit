@@ -252,6 +252,27 @@ func TestJudgeReachFetches_CountsNoFetchUnderTheGuardsAccountFromACallerThatIsNo
 	assert.Contains(t, err.Error(), guardPodA)
 }
 
+// A guard pod's refusal counts and its take of the grown set need only that pod to hold a set.
+func TestJudgeReachFetches_MarksAGuardPodLeftWithoutASetApartFromAnyOtherGap(t *testing.T) {
+	steady := steadyFetches()
+	for name, c := range map[string]struct {
+		lines         []standInLine
+		guardPodUnset bool
+	}{
+		"the policy writer served no set while both guard pods hold one": {lines: steady[1:]},
+		"both guard pods served once with no repeat fetch":               {lines: steady[:3]},
+		"one guard pod served no set":                                    {lines: []standInLine{steady[0], steady[1], steady[3]}, guardPodUnset: true},
+		"no fetch at all":                                                {guardPodUnset: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := judgeReachFetches(c.lines, []string{guardPodA, guardPodB}, 50*time.Second)
+
+			require.Error(t, err)
+			assert.Equal(t, c.guardPodUnset, errors.Is(err, errGuardPodUnset), "errors.Is(%v, errGuardPodUnset)", err)
+		})
+	}
+}
+
 var grownTaken = fetchStart.Add(2 * time.Minute)
 
 // tookLine is the stand-in's line on taking the grown file, which then serves the set v2.

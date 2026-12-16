@@ -152,6 +152,9 @@ func runAttack(ctx context.Context, in inputs, a *access, route reachRoute, j fo
 	if err != nil {
 		return errors.Join(append(errs, err)...)
 	}
+	if prep.targets, err = refreshInCluster(ctx, a, prep.targets, pods[0]); err != nil {
+		return errors.Join(append(errs, err)...)
+	}
 	errs = append(errs, followAndJudge(ctx, j, grownSetWait, func(lines []standInLine) ([]string, error) {
 		return judgeServedVersion(lines, podNames(pods), job.Version)
 	}))
@@ -168,6 +171,25 @@ func runAttack(ctx context.Context, in inputs, a *access, route reachRoute, j fo
 	errs = append(errs, attackGuardPod(ctx, in, a, prep, pods[0]), checkNoMatchPattern(ctx, a),
 		checkBypassDrop(ctx, in, a, pods[0], prep.targets.standIn), checkUnsignedGuard(ctx, a))
 	return errors.Join(errs...)
+}
+
+// refreshInCluster points the pod-address name at pod, since the guard's rollout may have replaced the pod it answered.
+func refreshInCluster(ctx context.Context, a *access, t attackTargets, pod guardPod) (attackTargets, error) {
+	addr, err := netip.ParseAddr(pod.ip)
+	if err != nil {
+		return t, fmt.Errorf("reading the guard pod %s's address %q: %w", pod.name, pod.ip, err)
+	}
+	if addr == t.inCluster {
+		return t, nil
+	}
+	t.inCluster = addr
+	const short = "in-cluster"
+	slicePath := "/apis/discovery.k8s.io/v1/namespaces/" + attackNamespace + "/endpointslices/" + short
+	if err := a.apply(ctx, slicePath, attackSlice(short, attackAnswers(t)[short])); err != nil {
+		return t, fmt.Errorf("pointing %s at the guard pod %s: %w", attackHost(short), pod.name, err)
+	}
+	say("pointed %s at the running guard pod %s, %s", attackHost(short), pod.name, addr)
+	return t, nil
 }
 
 func reportDelete(ctx context.Context, a *access, path, what string) {

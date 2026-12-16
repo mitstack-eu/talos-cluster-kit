@@ -38,6 +38,7 @@ const (
 	attackTokensSecret     = "scratch-attack-tokens"
 	attackTokensDir        = "/tokens"
 	helloClosed            = "egress guard closed a tunnel at its TLS hello"
+	roleRefused            = "Unable to get role for request"
 	// The hello gate's reasons are copied, since block-kit's guard keeps them in an internal package.
 	helloTimedOut     = "no TLS hello arrived in time"
 	helloNamesServer  = "the hello names the server %q, not the tunnel's host"
@@ -382,14 +383,23 @@ func judgeCase(c attackCase, answer string, entries []map[string]any) (string, e
 		if logged == nil || logged["allow"] == true {
 			return "", fmt.Errorf("%s (%s): the guard logged no refusal under its trace id", c.what, c.id)
 		}
-		refusal := entryText(logged, "error")
+		// Smokescreen fills decision_reason for a refused decision, and error only when it could not read the request.
+		refusal := strings.Join(slices.DeleteFunc([]string{entryText(logged, "decision_reason"), entryText(logged, "error")},
+			func(s string) bool { return s == "" }), "; ")
 		if c.refused.IsValid() && !slices.ContainsFunc(c.deniable, func(a netip.Addr) bool {
 			return strings.Contains(refusal, " "+a.String()+" denied")
 		}) {
 			return "", fmt.Errorf("%s (%s): the guard's refusal names none of the addresses %v: %s", c.what, c.id, c.deniable, refusal)
 		}
-		if c.subject != "" && !strings.Contains(refusal, c.subject) {
-			return "", fmt.Errorf("%s (%s): the guard's refusal does not name %s: %s", c.what, c.id, c.subject, refusal)
+		if c.subject != "" {
+			// Smokescreen logs why it found no role on a line of its own, which carries no trace id.
+			role := findEntry(entries, func(e map[string]any) bool {
+				return entryText(e, "msg") == roleRefused && strings.Contains(entryText(e, "error"), c.subject)
+			})
+			if role == nil {
+				return "", fmt.Errorf("%s (%s): the guard logged no %q line naming %s", c.what, c.id, roleRefused, c.subject)
+			}
+			refusal += "; " + entryText(role, "error")
 		}
 		return fmt.Sprintf("%s answered %d, which the guard counts as %s, logging: %s", c.what, c.want, c.reason, refusal), nil
 	case c.reason == "":

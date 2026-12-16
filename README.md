@@ -10328,9 +10328,10 @@ again with the same label until every count reads zero.
 
 With `-attack` beside `-reach-hosts`, the run tries from a pod each way past
 the egress guard that block-kit's own guard tests refuse. It prints, for each
-try, the guard's answer, its log line and the count it kept. It also reads the
-guard's deny list, a call that skips the guard, and the check on the guard's
-image signature. The run fails naming each proof it could not read.
+try, the guard's answer and its log line, and for each reason of refusal the
+count the guard kept. It also reads the guard's deny list, a call that skips
+the guard, and the check on the guard's image signature. The run fails naming
+each proof it could not read.
 
 ```bash
 (cd cmd/scratch-cluster && go run . -label "$label" -commit "$(git rev-parse HEAD)" -tools-image "$tools_image" \
@@ -10361,7 +10362,7 @@ The run goes through these steps:
    `scratch-stranger`, which no block maps. It mints a copy token that the
    attack carries once it expired. Kubernetes mints a token for 10 minutes at
    the least, and the guard takes one for a minute past its expiry, so the
-   attack starts about 11 minutes later.
+   attack starts no sooner than about 11 minutes later.
 2. After the grown set's proof, it writes the run's hosts with the attack's
    added to `~/.cache/scratch-cluster/<label>/attack-reach-hosts`. It copies
    that file onto the stand-in and sends SIGHUP. It then fetches the set as
@@ -10372,19 +10373,29 @@ The run goes through these steps:
    a public address to its gateways alone, so each node case tries a node's
    private one. To prove a node that joins late, rerun under the same label with
    `-every-location`, which adds two workers.
-4. It waits until the guard's Deployment runs its newest template on every
-   replica, and until the stand-in served the attack's set to each guard pod.
+4. It waits until the guard's pod template carries the digest of the deny list
+   it read and every replica runs that template. The policy writer restarts the
+   guard only after it writes the list, so a template without the digest is one
+   the list has not reached yet. It then waits until the stand-in served the
+   attack's set to each guard pod.
 5. It applies `scratch-guard-attack-lookups`, the policy the policy writer
    would render for that set, so the guard may look up and reach each name.
 6. It reads one guard pod's refusal counts, then runs a Job as the copy of
    `scratch-attack` with the attack's tokens mounted. The Job calls that pod
    once for each case below, with the header `X-Smokescreen-Trace-ID` naming
-   the case, so the guard's log line for it names the case too. Then the run
-   reads the counts again.
-7. It reads every guard pod's whole log and fails when any holds one of the
-   run's tokens, whole or by its signature.
+   the case, so the guard's log line for it names the case too. The guard logs
+   a tunnel it closes at the hello without that header, so the run matches each
+   hello case by its host and the reason the guard gives. Then the run reads
+   the counts again.
+7. It reads every guard pod's current log, and the log from before a restart
+   when its container restarted, and fails when any holds one of the run's
+   tokens, whole or by its signature. It reads at most 16 MiB of each log, and
+   fails when a log fills that, since the rest went unread.
 8. It reads each policy in `mitstack-egress` and the guard-only flows, and
-   fails when any matches a name by `matchPattern`.
+   fails when any matches a name by `matchPattern`. The lookup policy of step 5
+   is the kit's own rendering, but the run applies it rather than the policy
+   writer, so for that policy this proves what the kit renders, not what the
+   writer applies.
 9. It adds a container running `cilium-dbg monitor --type drop` to the Cilium
    agent's pod on the guard pod's node. A pod of the attack's namespace on that
    node then calls the stand-in straight, past the guard. The proof passes when
@@ -10392,8 +10403,10 @@ The run goes through these steps:
    drop monitor, since the kit runs Cilium without Hubble, its flow export.
 10. It asks the API server, in a dry run, for a guard pod at an unsigned
     digest beside one at the guard's own digest. The unsigned digest is the
-    guard image's signature bundle, a manifest of the same repository that
-    carries no signature of its own. The proof passes when
+    first manifest the registry lists as referring to the guard's image, such
+    as its signature bundle, which no signature covers. When the registry lacks
+    or refuses its referrers route, the run reads the tag cosign writes in its
+    place. The proof passes when
     `mitstack-verify-image-signatures` refuses the first and admits the
     second, and the run quotes the refusal.
 
@@ -10417,8 +10430,9 @@ namespace and its names stay until the teardown deletes the cluster.
 Each count must rise by exactly the cases of its reason, and every other
 reason must stay. A scratch run leaves these open: many tunnels at once, a
 capture of the packets, a burst of alerts, a hello using encrypted client
-hello, a set the guard drops or holds past its age, and the platform's own
-reach route.
+hello, a set the guard drops or holds past its age, a drop logged through
+Cilium's flow export rather than its drop monitor, a node's public address,
+and the platform's own reach route.
 
 ### How you prove a Robot worker's helper on the scratch account
 

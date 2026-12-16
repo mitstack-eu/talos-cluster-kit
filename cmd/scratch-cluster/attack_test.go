@@ -306,6 +306,50 @@ func TestAttackScript_CallsTheGuardOnceACaseWithItsTokenAndTraceIDAndPrintsEachA
 	}
 }
 
+func TestAttackScript_SendsTheOversizedTunnelMoreBytesThanTheGuardHoldsForAHello(t *testing.T) {
+	// The guard's hello gate holds at most 64 KiB and 64 bytes while a hello arrives.
+	const guardHolds = 64*1024 + 64
+	oversized := caseFor(t, attackCases("attack-run", testAttackTargets()), attackHost("hello-oversized"), "hello_refused")
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	sent := make(chan int64, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			sent <- -1
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		in := bufio.NewReader(conn)
+		if _, err := http.ReadRequest(in); err != nil {
+			sent <- -1
+			return
+		}
+		_, _ = io.WriteString(conn, "HTTP/1.1 200\r\n\r\n")
+		var n int64
+		buf := make([]byte, 32*1024)
+		for {
+			_ = conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+			got, err := in.Read(buf)
+			n += int64(got)
+			if err != nil {
+				break
+			}
+		}
+		sent <- n
+	}()
+	tokens := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(tokens, "copy"), []byte("copy-token-value"), 0o600))
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	out, err := exec.CommandContext(ctx, "bash", "-c", attackScript(listener.Addr().String(), tokens, []attackCase{oversized})).CombinedOutput()
+
+	require.NoError(t, err, "the script ran; it printed:\n%s", out)
+	assert.Greater(t, <-sent, int64(guardHolds), "the bytes after the CONNECT outgrow what the guard holds for a hello")
+}
+
 // skipsTLSCheck reports a curl argument that turns the certificate check off, alone or among other short flags.
 func skipsTLSCheck(arg string) bool {
 	return arg == "--insecure" || (strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.Contains(arg, "k"))

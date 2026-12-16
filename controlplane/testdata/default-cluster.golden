@@ -1,7 +1,7 @@
 versions v1.14.7 1.37.1
 served cilium components/cilium/cilium.yaml 35d99c1021701716a767990c2a50052a51a60ea90253fb0e3aa61969e614edab
 served cilium-policy-crd components/cilium/policy-crd.yaml a9d376e8522087ecbf4610ef36941c851e6fc199671c069d32f3f5307d5874c4
-served argocd components/argocd/argocd.yaml ea85f3b14fd509e0f473f4490f3ab3b7611ba8fee4dd232a8298d66994303182
+served argocd components/argocd/argocd.yaml 8d6f1ebf7c162e9d36abcb703f6330e224e475486cf5cee3039cbbba34799b6d
 served kyverno components/kyverno/kyverno.yaml 6ae6cb0d4474a694d72eec2c63a22043ce76b81bf05be6051210d9c9eab8feeb
 served cloudnative-pg components/cloudnative-pg/cloudnative-pg.yaml d63b3695aa3f71ceb92d1b9a1d9f6ff1414e9837c03d9ae2d7f44dd33f52ecfd
 served local-path-provisioner components/local-path-provisioner/local-path-provisioner.yaml 19f85ed2286cf99241c1ca32d50376d1aa86ba292c551e3e30b8b40703efc4c7
@@ -55,7 +55,7 @@ mirror ghcr.io/mitstack-eu/talos-cluster-kit-kyverno-background-controller:v1.20
 mirror ghcr.io/mitstack-eu/talos-cluster-kit-tools:recorded@sha256:0000000000000000000000000000000000000000000000000000000000000000
 mirror ghcr.io/siderolabs/kubelet:v1.37.1@sha256:3777bdaaa352e1f425dff9d8868a970923c66d0629bad16f935c41018a83d9d8
 mirror public.ecr.aws/docker/library/redis:8.2.13-alpine@sha256:c2f846a0f0768d6b8049518442de3de14b71e07e12a1450fcb2573602ac0dcf3
-mirror quay.io/argoproj/argocd:v3.5.12@sha256:3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807729cee3a0a403e53
+mirror quay.io/argoproj/argocd:v3.5.5@sha256:13db7b10db23283b1b36f855046602e18539a8a8204c9f6f039e8896c8897518
 mirror quay.io/cilium/cilium-envoy:v1.38.9-1794525428-787f14010d2a4ee23e811891f59b40baf56d04cd@sha256:711f7c0b1653b84dec7dc9fc19333abc93a0283474e40e6cb542bfb0d7a2527b
 mirror quay.io/cilium/cilium:v1.19.11@sha256:645cc6f3bca651f48255c08aa235581ff39129c158c4d12af5f656e19995ca63
 mirror quay.io/cilium/operator-generic:v1.19.11@sha256:1844dfff32907db51b4dd929c2eea6612225f0fb5ce0394b511187f571c7e394

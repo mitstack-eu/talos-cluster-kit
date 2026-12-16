@@ -29,8 +29,13 @@ const (
 	githubAPIVersion     = "2022-11-28"
 	githubTimeout        = 30 * time.Second
 	maxGitHubAnswerBytes = 64 << 10
-	defaultGitHubAPI     = "https://" + ghapi.APIGitHubHost
-	SeedMarkerFile       = "cluster/README.md"
+	// maxFileBytes bounds a file read at the largest file GitHub's contents API answers with in its default media type,
+	// so every file that form returns whole is still read whole.
+	maxFileBytes     = 1 << 20
+	jsonMediaType    = "application/vnd.github+json"
+	rawMediaType     = "application/vnd.github.raw+json"
+	defaultGitHubAPI = "https://" + ghapi.APIGitHubHost
+	SeedMarkerFile   = "cluster/README.md"
 	// snykPolicyFile is the scanner policy Ensure deletes where it finds it at the repository's root.
 	snykPolicyFile = ".snyk"
 )
@@ -199,6 +204,11 @@ func (a *Access) GetIfFound(ctx context.Context, path, what string) ([]byte, boo
 	if err != nil {
 		return nil, false, err
 	}
+	return foundAnswer(status, raw, what)
+}
+
+// foundAnswer is a read's answer from GitHub's status, found false on a 404; what names the path in an error.
+func foundAnswer(status int, raw []byte, what string) ([]byte, bool, error) {
 	switch status {
 	case http.StatusOK:
 		return raw, true, nil
@@ -306,6 +316,28 @@ func (a *Access) contentsPath(path string) string {
 	return "/repos/" + a.Repo.FullName() + "/contents/" + path
 }
 
+// ReadFile is path's bytes at commit ref, main's head when ref is empty, and whether that commit holds it, asked for in
+// GitHub's raw media type so the answer is the file alone and the bound applies to the file itself.
+func (a *Access) ReadFile(ctx context.Context, path, ref string) ([]byte, bool, error) {
+	what := path + " in " + a.Repo.FullName()
+	read := githubCall{method: http.MethodGet, path: a.contentsPath(path), accept: rawMediaType, limit: maxFileBytes + 1}
+	if ref != "" {
+		read.path += "?ref=" + url.QueryEscape(ref)
+	}
+	status, raw, err := a.send(ctx, read)
+	if err != nil {
+		return nil, false, err
+	}
+	raw, found, err := foundAnswer(status, raw, what)
+	if err != nil || !found {
+		return nil, found, err
+	}
+	if len(raw) > maxFileBytes {
+		return nil, false, fmt.Errorf("reading %s: the answer passes the %d bytes a file read keeps, so it was cut short", what, maxFileBytes)
+	}
+	return raw, true, nil
+}
+
 // fileWrite is one new file's commit.
 type fileWrite struct {
 	path, subject string
@@ -342,7 +374,17 @@ func (a *Access) Call(ctx context.Context, method, path string, payload any) (in
 }
 
 func (a *Access) CallLimited(ctx context.Context, method, path string, payload any, limit int64) (int, []byte, error) {
-	req, err := a.newRequest(ctx, method, path, payload)
+	return a.send(ctx, githubCall{method: method, path: path, accept: jsonMediaType, payload: payload, limit: limit})
+}
+
+type githubCall struct {
+	method, path, accept string
+	payload              any
+	limit                int64
+}
+
+func (a *Access) send(ctx context.Context, c githubCall) (int, []byte, error) {
+	req, err := a.newRequest(ctx, c)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -352,33 +394,33 @@ func (a *Access) CallLimited(ctx context.Context, method, path string, payload a
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return 0, nil, fmt.Errorf("github %s %s: github unreachable: %w", method, path, err)
+		return 0, nil, fmt.Errorf("github %s %s: github unreachable: %w", c.method, c.path, err)
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, c.limit))
 	if err != nil {
-		return 0, nil, fmt.Errorf("github %s %s: reading the answer: %w", method, path, err)
+		return 0, nil, fmt.Errorf("github %s %s: reading the answer: %w", c.method, c.path, err)
 	}
 	return resp.StatusCode, raw, nil
 }
 
-func (a *Access) newRequest(ctx context.Context, method, path string, payload any) (*http.Request, error) {
+func (a *Access) newRequest(ctx context.Context, c githubCall) (*http.Request, error) {
 	var body io.Reader
-	if payload != nil {
-		encoded, err := json.Marshal(payload)
+	if c.payload != nil {
+		encoded, err := json.Marshal(c.payload)
 		if err != nil {
-			return nil, fmt.Errorf("encoding github %s %s: %w", method, path, err)
+			return nil, fmt.Errorf("encoding github %s %s: %w", c.method, c.path, err)
 		}
 		body = bytes.NewReader(encoded)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, a.Client.Base+path, body)
+	req, err := http.NewRequestWithContext(ctx, c.method, a.Client.Base+c.path, body)
 	if err != nil {
-		return nil, fmt.Errorf("building github %s %s: %w", method, path, err)
+		return nil, fmt.Errorf("building github %s %s: %w", c.method, c.path, err)
 	}
 	req.Header.Set("Authorization", "Bearer "+a.Client.Token)
-	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("Accept", c.accept)
 	req.Header.Set("X-GitHub-Api-Version", githubAPIVersion)
-	if payload != nil {
+	if c.payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	return req, nil

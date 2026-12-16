@@ -1232,7 +1232,7 @@ func (gh *GitHub) serveContents(w http.ResponseWriter, r *http.Request, path str
 		}
 	}
 	if r.Method == http.MethodGet && r.URL.Query().Get("ref") != "" {
-		gh.serveGit(w, r, repo)
+		gh.serveContentsAtRef(w, r, repo)
 		return
 	}
 	content, ok := gh.files[path]
@@ -1253,6 +1253,10 @@ func (gh *GitHub) serveContents(w http.ResponseWriter, r *http.Request, path str
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
+	if wantsRaw(r) {
+		_, _ = w.Write([]byte(content))
+		return
+	}
 	answer := map[string]string{"type": "file", "encoding": "base64",
 		"content": base64.StdEncoding.EncodeToString([]byte(content)), "sha": landing.BlobHash([]byte(content))}
 	if len(content) > ContentsLimit {
@@ -1263,6 +1267,30 @@ func (gh *GitHub) serveContents(w http.ResponseWriter, r *http.Request, path str
 
 // ContentsLimit is the largest file whose content GitHub's contents API answers with.
 const ContentsLimit = 1 << 20
+
+func wantsRaw(r *http.Request) bool {
+	return strings.HasPrefix(r.Header.Get("Accept"), "application/vnd.github.raw")
+}
+
+// serveContentsAtRef answers a read at a commit from the git fake, which answers only GitHub's default media type.
+func (gh *GitHub) serveContentsAtRef(w http.ResponseWriter, r *http.Request, repo string) {
+	if !wantsRaw(r) {
+		gh.serveGit(w, r, repo)
+		return
+	}
+	rec := httptest.NewRecorder()
+	gh.serveGit(rec, r, repo)
+	if rec.Code != http.StatusOK {
+		w.WriteHeader(rec.Code)
+		_, _ = w.Write(rec.Body.Bytes())
+		return
+	}
+	var file struct{ Content string }
+	require.NoError(gh.t, json.Unmarshal(rec.Body.Bytes(), &file))
+	content, err := base64.StdEncoding.DecodeString(file.Content)
+	require.NoError(gh.t, err)
+	_, _ = w.Write(content)
+}
 
 // landed records c as the newest commit to repository repo; the caller holds gh.mu.
 func (gh *GitHub) landed(repo string, c Commit) {

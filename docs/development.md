@@ -460,11 +460,17 @@ TOOLS_IMAGE=talos-tools:ci go test -tags toolsimage -count=1 -run '^TestToolsIma
 The scratch run's attack on the egress guard, which
 [the README](../README.md#how-a-scratch-run-attacks-the-egress-guard) describes,
 runs a bash script in a pod. `cmd/scratch-cluster/attack_test.go` runs that
-script against two stand-ins. A fake `curl` logs its arguments and answers 407,
-so the test checks each call's token, trace id and arguments. A local listener
-answers each `CONNECT` the script opens with bash alone, without curl, and
-records the host and token it carries. Every judge in that file is tested from
-the log lines and counter lines the guard writes, so the tests need no cluster.
+script on your machine against two fakes of the guard. The first is a fake
+`curl`, which logs its arguments and answers 407, the status the guard gives
+a refused call. The test then checks the token, the trace id header and the
+arguments of each call. The second is a local listener. It answers each
+`CONNECT`, the request that opens a tunnel, which the script sends with bash
+alone. Bash is used there because curl can neither hold a tunnel silent nor
+send a hello split into one-byte pieces. The listener records the host and
+token each tunnel carries.
+
+The functions that decide whether a case passed are tested from log lines and
+metric lines shaped as the guard writes them, so the tests need no cluster.
 No test runs the script against a real guard, so the scratch run is what shows
 the guard's own answers.
 

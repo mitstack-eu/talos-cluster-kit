@@ -10333,6 +10333,21 @@ count the guard kept. It also reads the guard's deny list, a call that skips
 the guard, and the check on the guard's image signature. The run fails naming
 each proof it could not read.
 
+[How a copy reaches the outside through the egress guard](#how-a-copy-reaches-the-outside-through-the-egress-guard)
+says what a copy and the egress guard are. In short, a copy is a pod running
+a block's own code, and the guard is the proxy every copy's outbound call must
+pass. The guard's tests live in block-kit, the shared library its code comes
+from. The terms below recur in this section.
+
+| Term | What it means here |
+|---|---|
+| Deny list | The addresses the policy writer tells the guard never to dial, such as each node's, so a copy cannot reach a node by name |
+| Hello | The first message of a TLS connection, which names the server the caller wants |
+| Trace id | The value of the header `X-Smokescreen-Trace-ID`, which the guard copies into its log line for the request |
+| `matchPattern` | A Cilium policy field that admits names by wildcard, which would let a copy reach names nobody listed |
+| Signature bundle | The record cosign, the image-signing tool, stores beside an image to prove who built it |
+| Referrers route | The registry address that lists what refers to an image, such as its signature bundle |
+
 ```bash
 (cd cmd/scratch-cluster && go run . -label "$label" -commit "$(git rev-parse HEAD)" -tools-image "$tools_image" \
   -reach-hosts testdata/reach-hosts -reach-hosts-next testdata/reach-hosts-grown -attack)
@@ -10359,15 +10374,18 @@ The run goes through these steps:
 
 1. Before the guard's other proofs, it makes the namespace, the copy accounts
    of the blocks `scratch-attack` and `scratch-attack-other`, and the account
-   `scratch-stranger`, which no block maps. It mints a copy token that the
-   attack carries once it expired. Kubernetes mints a token for 10 minutes at
-   the least, and the guard takes one for a minute past its expiry, so the
-   attack starts no sooner than about 11 minutes later.
-2. After the grown set's proof, it writes the run's hosts with the attack's
-   added to `~/.cache/scratch-cluster/<label>/attack-reach-hosts`. It copies
-   that file onto the stand-in and sends SIGHUP. It then fetches the set as
-   the guard does, until each attack block carries its copy's account. A node
-   report brings that account, so this takes up to 5 minutes.
+   `scratch-stranger`, which no block maps. It also gets a token for the copy
+   of `scratch-attack` and keeps it, so the attack can later try a token that
+   has expired. Kubernetes makes a token last 10 minutes at the least. The
+   guard still takes a token for a minute past its expiry. So the attack waits
+   until about 11 minutes after this step.
+2. After the grown set's proof, it writes a hosts file holding the run's own
+   hosts plus the attack's, at
+   `~/.cache/scratch-cluster/<label>/attack-reach-hosts`. It copies that file
+   onto the stand-in and sends SIGHUP, which makes the stand-in serve it. It
+   then fetches the set as the guard does, until each attack block carries its
+   copy's account. The stand-in learns a namespace's accounts from the node
+   report, which runs every 5 minutes, so this takes up to 5 minutes.
 3. It waits until the deny list in the guard's ConfigMap names each node's
    address, then says which node joined after the guard started. The kit gives
    a public address to its gateways alone, so each node case tries a node's
@@ -10385,8 +10403,9 @@ The run goes through these steps:
    once for each case below, with the header `X-Smokescreen-Trace-ID` naming
    the case, so the guard's log line for it names the case too. The guard logs
    a tunnel it closes at the hello without that header, so the run matches each
-   hello case by its host and the reason the guard gives. Then the run reads
-   the counts again.
+   hello case by its host and the reason the guard gives. The guard names an
+   unmapped account on a separate line without the trace id, so the run finds
+   that line by the account's name. Then the run reads the counts again.
 7. It reads every guard pod's current log, and the log from before a restart
    when its container restarted, and fails when any holds one of the run's
    tokens, whole or by its signature. It reads at most 16 MiB of each log, and
@@ -10428,11 +10447,20 @@ namespace and its names stay until the teardown deletes the cluster.
 | A tunnel that sends no hello | Opens it, then closes it after 10 seconds as `hello_timeout` |
 
 Each count must rise by exactly the cases of its reason, and every other
-reason must stay. A scratch run leaves these open: many tunnels at once, a
-capture of the packets, a burst of alerts, a hello using encrypted client
-hello, a set the guard drops or holds past its age, a drop logged through
-Cilium's flow export rather than its drop monitor, a node's public address,
-and the platform's own reach route.
+reason must stay.
+
+A scratch run leaves these open:
+
+| Left open | Why a scratch run cannot show it |
+|---|---|
+| Many tunnels at once | The run opens one tunnel at a time |
+| A capture of the packets | The run reads logs and counts, never the wire |
+| Many refusals raising alerts at once | No alerting runs on a scratch cluster |
+| A hello using encrypted client hello, which hides the server's name | The script's hellos name their server in the clear |
+| A set the guard has held past the age it trusts, or dropped | The stand-in serves a fresh set throughout the run |
+| A drop logged through Hubble, Cilium's flow export | The kit runs Cilium without Hubble, so the drop monitor stands in |
+| A node's public address | The kit gives a public address to its gateways alone |
+| The platform's own reach route | The stand-in serves the set in its place |
 
 ### How you prove a Robot worker's helper on the scratch account
 

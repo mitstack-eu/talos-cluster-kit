@@ -4,12 +4,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -510,6 +512,71 @@ func TestMetricsProbeJob_CarriesTheRunsLabelLimitsItsPodAndIsDeletedOnceItEnds(t
 	assert.NotEmpty(t, limits["memory"])
 	require.NotNil(t, job.Spec.TTLSecondsAfterFinished, "an ended Job the cluster never deletes")
 	assert.Positive(t, *job.Spec.TTLSecondsAfterFinished, "a TTL of 0 deletes the Job before the run reads its log")
+}
+
+// fakePolicyAPI answers the run's apply of its policy and its delete, failing the delete with deleteCode, and returns
+// each call it took as its method and path.
+func fakePolicyAPI(t *testing.T, deleteCode int) (*access, func() []string) {
+	var mu sync.Mutex
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(deleteCode)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return &access{kube: srv.Client(), base: srv.URL}, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(calls)
+	}
+}
+
+// A cluster the run leaves standing must not keep the run's door from the guard to the stand-in.
+func TestWithGuardAdmitted_DeletesTheRunsPolicyOnceTheProofsEndPassOrFailAndJoinsTheDeletesError(t *testing.T) {
+	in := inputs{label: "mit7286", platform: "https://203.0.113.7"}
+	proofFailed := errors.New("a proof failed")
+	deleteFailed := "deleting the run's policy " + guardReachPolicyName
+	for name, c := range map[string]struct {
+		proofs     error
+		deleteCode int
+		want       []string
+	}{
+		"the proofs pass":             {deleteCode: http.StatusOK},
+		"a proof fails":               {proofs: proofFailed, deleteCode: http.StatusOK, want: []string{proofFailed.Error()}},
+		"the delete fails":            {deleteCode: http.StatusInternalServerError, want: []string{deleteFailed}},
+		"a proof and the delete fail": {proofs: proofFailed, deleteCode: http.StatusInternalServerError, want: []string{proofFailed.Error(), deleteFailed}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, calls := fakePolicyAPI(t, c.deleteCode)
+			ran := false
+
+			err := withGuardAdmitted(context.Background(), in, a, func() error {
+				ran = true
+				assert.Len(t, calls(), 1, "the policy stands while the proofs run")
+				return c.proofs
+			})
+
+			assert.True(t, ran)
+			got := calls()
+			require.Len(t, got, 2)
+			applied, isPatch := strings.CutPrefix(got[0], http.MethodPatch+" ")
+			require.True(t, isPatch, got[0])
+			assert.True(t, strings.HasSuffix(applied, "/"+guardReachPolicyName), applied)
+			assert.Equal(t, http.MethodDelete+" "+applied, got[1], "the delete names the object the run applied")
+			if len(c.want) == 0 {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			for _, want := range c.want {
+				assert.Contains(t, err.Error(), want)
+			}
+		})
+	}
 }
 
 func TestGuardReachPolicy_AdmitsTheGuardPodsToTheStandInsAddressOnHTTPSAlone(t *testing.T) {

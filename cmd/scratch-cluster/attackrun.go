@@ -1,0 +1,869 @@
+package main
+
+import (
+	"bufio"
+	"cmp"
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mitstack-eu/block-kit/helpers/egressnames"
+	"github.com/mitstack-eu/block-kit/helpers/reportproof"
+	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/report"
+)
+
+const (
+	// attackSetWait outlasts a node report's interval, since the set names the copy's subject only once a report carried it.
+	attackSetWait = report.Interval + 2*time.Minute
+	// denyListWait outlasts a node report's interval, since a report brings a joined node's address to the deny list.
+	denyListWait      = report.Interval + 2*time.Minute
+	monitorSeconds    = 120
+	monitorReadyWait  = 2 * time.Minute
+	monitorListening  = "Listening for events"
+	dropAfterBypass   = 5 * time.Second
+	registryWait      = 30 * time.Second
+	otherAudience     = "scratch-attack-audience"
+	foreignKeyBits    = 2048
+	attackFileName    = "attack-reach-hosts"
+	unsignedGuardName = "scratch-unsigned-guard"
+	ciliumAgent       = "cilium-agent"
+	ciliumRunVolume   = "cilium-run"
+	guardLogSlack     = time.Minute
+)
+
+// attackPrep is what the run readies before the guard's other proofs, so the token it lets expire ages meanwhile.
+type attackPrep struct {
+	targets attackTargets
+	expired string
+	expiry  time.Time
+}
+
+// prepareAttack makes the run's guard-only namespace with its copies' accounts and the names its Services answer, and
+// mints the copy's token the attack carries once it expired.
+func prepareAttack(ctx context.Context, in inputs, a *access, pods []guardPod) (attackPrep, error) {
+	origin, err := url.Parse(in.platform)
+	if err != nil {
+		return attackPrep{}, fmt.Errorf("reading the stand-in's origin %s: %w", in.platform, err)
+	}
+	standIn, err := netip.ParseAddr(origin.Hostname())
+	if err != nil || !standIn.Is4() {
+		return attackPrep{}, fmt.Errorf("the attack calls the stand-in at its IPv4 address, and the stand-in serves at %s", origin.Hostname())
+	}
+	inCluster, err := netip.ParseAddr(pods[0].ip)
+	if err != nil {
+		return attackPrep{}, fmt.Errorf("reading the guard pod %s's address %q: %w", pods[0].name, pods[0].ip, err)
+	}
+	var list string
+	if err := a.get(ctx, "/api/v1/nodes", &list); err != nil {
+		return attackPrep{}, fmt.Errorf("listing the nodes: %w", err)
+	}
+	nodes, err := readClusterNodes([]byte(list))
+	if err != nil {
+		return attackPrep{}, err
+	}
+	targets := attackTargets{standIn: standIn, inCluster: inCluster, nodes: nodes}
+	if err := applyAttackNamespace(ctx, in, a, targets); err != nil {
+		return attackPrep{}, err
+	}
+	expired, err := requestAccountToken(ctx, a, attackNamespace, egressnames.CopyAccountPrefix+attackBlock, []string{egressnames.GuardAudience})
+	if err != nil {
+		return attackPrep{}, err
+	}
+	expiry, err := tokenExpiry(expired)
+	if err != nil {
+		return attackPrep{}, fmt.Errorf("reading when the copy's first token expires: %w", err)
+	}
+	if wait := time.Until(expiry); wait > 2*tokenLifetimeSeconds*time.Second {
+		return attackPrep{}, fmt.Errorf("the API server minted the copy a token expiring in %s, longer than the run waits", wait.Round(time.Second))
+	}
+	say("made the guard-only namespace %s with the copies of %s and %s, %d answered names, and a copy token that expires at %s",
+		attackNamespace, attackBlock, attackOtherBlock, len(attackAnswers(targets))+2, clock(expiry))
+	return attackPrep{targets: targets, expired: expired, expiry: expiry}, nil
+}
+
+func applyAttackNamespace(ctx context.Context, in inputs, a *access, targets attackTargets) error {
+	labels := map[string]string{loopLabel: string(in.label)}
+	namespace := map[string]any{"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": attackNamespace,
+		"labels": map[string]string{loopLabel: string(in.label), egressnames.GuardOnlyNamespaceLabel: egressnames.GuardOnlyNamespaceValue}}}
+	if err := a.apply(ctx, "/api/v1/namespaces/"+attackNamespace, namespace); err != nil {
+		return fmt.Errorf("making the namespace %s: %w", attackNamespace, err)
+	}
+	base := "/api/v1/namespaces/" + attackNamespace
+	accounts := map[string]map[string]string{
+		egressnames.CopyAccountPrefix + attackBlock:      {loopLabel: string(in.label), egressnames.CopyBlockLabel: attackBlock},
+		egressnames.CopyAccountPrefix + attackOtherBlock: {loopLabel: string(in.label), egressnames.CopyBlockLabel: attackOtherBlock},
+		attackStrangerAccount:                            labels,
+	}
+	for name, accountLabels := range accounts {
+		account := map[string]any{"apiVersion": "v1", "kind": "ServiceAccount", "automountServiceAccountToken": false,
+			"metadata": map[string]any{"name": name, "namespace": attackNamespace, "labels": accountLabels}}
+		if err := a.apply(ctx, base+"/serviceaccounts/"+name, account); err != nil {
+			return fmt.Errorf("making the account %s: %w", name, err)
+		}
+	}
+	for short, addrs := range attackAnswers(targets) {
+		if err := a.apply(ctx, base+"/services/"+short, attackService(short)); err != nil {
+			return fmt.Errorf("making the Service %s: %w", short, err)
+		}
+		slicePath := "/apis/discovery.k8s.io/v1/namespaces/" + attackNamespace + "/endpointslices/" + short
+		if err := a.apply(ctx, slicePath, attackSlice(short, addrs)); err != nil {
+			return fmt.Errorf("making the EndpointSlice %s: %w", short, err)
+		}
+	}
+	return nil
+}
+
+// runAttack serves the attack's hosts beside the run's own, waits for the guard to take them and for the copy's first
+// token to expire, then tries each case from a pod and gathers the proofs that need no pod of the attack.
+func runAttack(ctx context.Context, in inputs, a *access, route reachRoute, j followedJournal, prep attackPrep) error {
+	want := attackReachHosts(prep.targets)
+	job, err := serveAttackSet(ctx, in, a, route, j, want)
+	if err != nil {
+		return err
+	}
+	errs := []error{checkDenyList(ctx, a, prep.targets.nodes)}
+	if err := awaitGuardRollout(ctx, a); err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	pods, err := guardPods(ctx, a)
+	if err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	errs = append(errs, followAndJudge(ctx, j, grownSetWait, func(lines []standInLine) ([]string, error) {
+		return judgeServedVersion(lines, podNames(pods), job.Version)
+	}))
+	policy, err := attackLookupPolicy(in, job)
+	if err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	policyPath := "/apis/cilium.io/v2/namespaces/" + components.EgressGuardNamespace + "/ciliumnetworkpolicies/" + attackLookupPolicyName
+	if err := a.apply(ctx, policyPath, policy); err != nil {
+		return errors.Join(append(errs, fmt.Errorf("letting the guard look up the attack's names: %w", err))...)
+	}
+	defer func() { reportDelete(ctx, a, policyPath, "the run's policy "+attackLookupPolicyName) }()
+	say("let the guard look up and reach the attack's names by exact name, as the policy writer renders a set's policy")
+	errs = append(errs, attackGuardPod(ctx, in, a, prep, pods[0]), checkNoMatchPattern(ctx, a),
+		checkBypassDrop(ctx, in, a, pods[0], prep.targets.standIn), checkUnsignedGuard(ctx, a))
+	return errors.Join(errs...)
+}
+
+func reportDelete(ctx context.Context, a *access, path, what string) {
+	if err := a.do(ctx, http.MethodDelete, path, nil, nil); err != nil {
+		say("deleting %s: %v", what, err)
+		return
+	}
+	say("deleted %s", what)
+}
+
+// serveAttackSet hands the stand-in the run's hosts with the attack's added, and fetches the set as the guard does until
+// it serves each attack block under its copy's subject.
+func serveAttackSet(ctx context.Context, in inputs, a *access, route reachRoute, j followedJournal, want reachHosts) (report.ReachJob, error) {
+	baseFile := in.reachHosts
+	if in.reachHostsNext != "" {
+		baseFile = in.reachHostsNext
+	}
+	base, err := readReachHostsFile(baseFile)
+	if err != nil {
+		return report.ReachJob{}, fmt.Errorf("%s: %w", baseFile, err)
+	}
+	file := filepath.Join(stateDir(in.label), attackFileName)
+	if err := os.WriteFile(file, []byte(formatReachHosts(mergeReachHosts(base, want))), 0o600); err != nil {
+		return report.ReachJob{}, fmt.Errorf("writing the attack's hosts file: %w", err)
+	}
+	if err := handReachHosts(ctx, j, file); err != nil {
+		return report.ReachJob{}, err
+	}
+	say("handed the stand-in %s, the run's hosts with the attack's added", file)
+	token, err := requestAccountToken(ctx, a, components.EgressGuardNamespace, components.EgressGuardName, []string{report.ReachAudience})
+	if err != nil {
+		return report.ReachJob{}, err
+	}
+	deadline := time.Now().Add(attackSetWait)
+	after, last := "", error(nil)
+	for time.Now().Before(deadline) {
+		code, job, err := route.fetch(ctx, token, after)
+		switch {
+		case err != nil:
+			last = err
+		case code != http.StatusOK:
+			last = fmt.Errorf("the reach route answered %d", code)
+		default:
+			if last = judgeAttackSet(job, want); last == nil {
+				say("the stand-in serves the attack's set %s, each attack block under its copy's subject", job.Version)
+				return job, nil
+			}
+			after = job.Version
+		}
+		if err := ctx.Err(); err != nil {
+			return report.ReachJob{}, err
+		}
+	}
+	return report.ReachJob{}, fmt.Errorf("within %s the stand-in never served the attack's set: %w", attackSetWait, last)
+}
+
+// handReachHosts copies file onto the stand-in as the hosts it serves, and asks it to serve them.
+func handReachHosts(ctx context.Context, j followedJournal, file string) error {
+	if _, err := output(ctx, "", "scp", append(slices.Clone(j.ssh), file, j.remote+":"+standInReachHosts)...); err != nil {
+		return fmt.Errorf("copying %s onto the stand-in: %w", file, err)
+	}
+	if _, err := output(ctx, "", "ssh", append(slices.Clone(j.ssh), j.remote, "systemctl kill --signal=HUP "+standInUnit)...); err != nil {
+		return fmt.Errorf("asking the stand-in to serve %s: %w", file, err)
+	}
+	return nil
+}
+
+// checkDenyList waits until the guard's deny list names every node address, and says which node joined after the guard.
+func checkDenyList(ctx context.Context, a *access, nodes []clusterNode) error {
+	var deployment struct {
+		Metadata struct {
+			CreationTimestamp time.Time `json:"creationTimestamp"`
+		} `json:"metadata"`
+	}
+	if err := a.get(ctx, "/apis/apps/v1/namespaces/"+components.EgressGuardNamespace+"/deployments/"+components.EgressGuardName,
+		&deployment); err != nil {
+		return fmt.Errorf("reading when the guard's Deployment was made: %w", err)
+	}
+	started := deployment.Metadata.CreationTimestamp.UTC()
+	type configMap struct {
+		Data map[string]string `json:"data"`
+	}
+	path := "/api/v1/namespaces/" + components.EgressGuardNamespace + "/configmaps"
+	watched := a.watch(ctx, path, "guard's ConfigMap", components.EgressGuardName, denyListWait, func(object json.RawMessage) (bool, error) {
+		var cm configMap
+		if err := json.Unmarshal(object, &cm); err != nil {
+			return false, err
+		}
+		_, err := judgeDenyList(cm.Data[components.EgressGuardDenyKey], nodes, started)
+		return err == nil, nil
+	})
+	var cm configMap
+	if err := a.get(ctx, path+"/"+components.EgressGuardName, &cm); err != nil {
+		return errors.Join(watched, fmt.Errorf("reading the guard's ConfigMap: %w", err))
+	}
+	lines, err := judgeDenyList(cm.Data[components.EgressGuardDenyKey], nodes, started)
+	sayAll(lines)
+	if err != nil {
+		return errors.Join(err, watched)
+	}
+	return nil
+}
+
+// awaitGuardRollout waits until every replica of the guard's Deployment runs its newest template, since a changed deny
+// list rolls the guard.
+func awaitGuardRollout(ctx context.Context, a *access) error {
+	path := "/apis/apps/v1/namespaces/" + components.EgressGuardNamespace + "/deployments"
+	return a.watch(ctx, path, "guard's Deployment", components.EgressGuardName, grownSetWait, func(object json.RawMessage) (bool, error) {
+		var d struct {
+			Metadata struct {
+				Generation int64 `json:"generation"`
+			} `json:"metadata"`
+			Spec struct {
+				Replicas int `json:"replicas"`
+			} `json:"spec"`
+			Status struct {
+				ObservedGeneration int64 `json:"observedGeneration"`
+				Replicas           int   `json:"replicas"`
+				UpdatedReplicas    int   `json:"updatedReplicas"`
+				ReadyReplicas      int   `json:"readyReplicas"`
+				AvailableReplicas  int   `json:"availableReplicas"`
+			} `json:"status"`
+		}
+		if err := json.Unmarshal(object, &d); err != nil {
+			return false, err
+		}
+		s := d.Status
+		return s.ObservedGeneration >= d.Metadata.Generation && s.Replicas == d.Spec.Replicas && s.UpdatedReplicas == d.Spec.Replicas &&
+			s.ReadyReplicas == d.Spec.Replicas && s.AvailableReplicas == d.Spec.Replicas, nil
+	})
+}
+
+// countersScript prints the guard's refusal counters from inside its pod.
+func countersScript() string {
+	return fmt.Sprintf("set -o pipefail\ncurl -sS --max-time %d http://127.0.0.1:%d/metrics | grep '^%s{'\n", probeSeconds,
+		components.EgressGuardMetricsPort, egressnames.RefusedTunnelsMetric)
+}
+
+// attackGuardPod waits out the copy's first token, runs every case against pod from a pod of the copy, and judges the
+// answers, the guard pod's log and counters, and every guard pod's log for the run's tokens.
+func attackGuardPod(ctx context.Context, in inputs, a *access, prep attackPrep, pod guardPod) error {
+	if err := waitUntil(ctx, prep.expiry.Add(reportproof.Leeway+holdSlack)); err != nil {
+		return err
+	}
+	tokens, err := attackTokens(ctx, a, prep.expired)
+	if err != nil {
+		return err
+	}
+	secretPath := "/api/v1/namespaces/" + attackNamespace + "/secrets/" + attackTokensSecret
+	labels := map[string]string{loopLabel: string(in.label)}
+	secret := map[string]any{"apiVersion": "v1", "kind": "Secret", "type": "Opaque", "stringData": tokens,
+		"metadata": map[string]any{"name": attackTokensSecret, "namespace": attackNamespace, "labels": labels}}
+	if err := a.apply(ctx, secretPath, secret); err != nil {
+		return fmt.Errorf("handing the attack its tokens: %w", err)
+	}
+	defer func() { reportDelete(ctx, a, secretPath, "the attack's tokens") }()
+	before, err := runEphemeralProbe(ctx, a, pod.name, probeName(in, "attack-before"), in.toolsImage, countersScript())
+	if err != nil {
+		return fmt.Errorf("reading the guard pod %s's counters before the attack: %w", pod.name, err)
+	}
+	name := probeName(in, "attack")
+	cases := attackCases(name, prep.targets)
+	started := time.Now()
+	guard := net.JoinHostPort(pod.ip, strconv.Itoa(components.EgressGuardPort))
+	podLog, err := a.runJob(ctx, attackNamespace, name, attackJob(in, name, attackScript(guard, attackTokensDir, cases),
+		egressnames.CopyAccountPrefix+attackBlock, "", true))
+	if err != nil {
+		return fmt.Errorf("%w; the attack printed:\n%s", err, podLog)
+	}
+	after, err := runEphemeralProbe(ctx, a, pod.name, probeName(in, "attack-after"), in.toolsImage, countersScript())
+	if err != nil {
+		return fmt.Errorf("reading the guard pod %s's counters after the attack: %w", pod.name, err)
+	}
+	pods := "/api/v1/namespaces/" + components.EgressGuardNamespace + "/pods/"
+	var guardLog string
+	since := url.QueryEscape(started.Add(-guardLogSlack).UTC().Format(time.RFC3339))
+	if err := a.get(ctx, pods+pod.name+"/log?sinceTime="+since, &guardLog); err != nil {
+		return fmt.Errorf("reading the guard pod %s's log: %w", pod.name, err)
+	}
+	lines, attacked := judgeAttack(cases, attackReading{pod: podLog, guard: guardLog, before: before, after: after})
+	for _, line := range lines {
+		say("guard pod %s: %s", pod.name, line)
+	}
+	return errors.Join(attacked, checkTokensAbsent(ctx, a, tokens))
+}
+
+func waitUntil(ctx context.Context, at time.Time) error {
+	wait := time.Until(at)
+	if wait <= 0 {
+		return nil
+	}
+	say("waiting %s, until the copy's first token expired past the guard's leeway", wait.Round(time.Second))
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// attackTokens are the tokens the attack carries, by the file name its script reads each from.
+func attackTokens(ctx context.Context, a *access, expired string) (map[string]string, error) {
+	copyAccount := egressnames.CopyAccountPrefix + attackBlock
+	tokens := map[string]string{"expired": expired}
+	for name, request := range map[string]struct {
+		account  string
+		audience string
+	}{
+		"copy":     {copyAccount, egressnames.GuardAudience},
+		"audience": {copyAccount, otherAudience},
+		"stranger": {attackStrangerAccount, egressnames.GuardAudience},
+	} {
+		token, err := requestAccountToken(ctx, a, attackNamespace, request.account, []string{request.audience})
+		if err != nil {
+			return nil, err
+		}
+		tokens[name] = token
+	}
+	key, err := rsa.GenerateKey(rand.Reader, foreignKeyBits)
+	if err != nil {
+		return nil, err
+	}
+	if tokens["foreign"], err = foreignToken(tokens["copy"], key, time.Now()); err != nil {
+		return nil, fmt.Errorf("signing the foreign token: %w", err)
+	}
+	return tokens, nil
+}
+
+// checkTokensAbsent reads each guard pod's whole log and judges that none holds any of tokens.
+func checkTokensAbsent(ctx context.Context, a *access, tokens map[string]string) error {
+	pods, err := guardPods(ctx, a)
+	if err != nil {
+		return err
+	}
+	logs := map[string]string{}
+	for _, p := range pods {
+		var log string
+		if err := a.get(ctx, "/api/v1/namespaces/"+components.EgressGuardNamespace+"/pods/"+p.name+"/log", &log); err != nil {
+			return fmt.Errorf("reading the guard pod %s's log: %w", p.name, err)
+		}
+		logs[p.name] = log
+	}
+	lines, err := judgeTokensAbsent(logs, tokens)
+	sayAll(lines)
+	return err
+}
+
+// checkNoMatchPattern reads the guard's namespace's policies and the guard-only flows, and judges that none matches a
+// name by pattern.
+func checkNoMatchPattern(ctx context.Context, a *access) error {
+	var list struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	if err := a.get(ctx, "/apis/cilium.io/v2/namespaces/"+components.EgressGuardNamespace+"/ciliumnetworkpolicies", &list); err != nil {
+		return fmt.Errorf("listing the guard's policies: %w", err)
+	}
+	policies := map[string]json.RawMessage{}
+	for _, item := range list.Items {
+		var meta struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+		}
+		if err := json.Unmarshal(item, &meta); err != nil {
+			return err
+		}
+		policies[meta.Metadata.Name] = item
+	}
+	var flows string
+	if err := a.get(ctx, "/apis/cilium.io/v2/ciliumclusterwidenetworkpolicies/"+components.EgressGuardFlowsName, &flows); err != nil {
+		return fmt.Errorf("reading the guard-only flows: %w", err)
+	}
+	policies[components.EgressGuardFlowsName] = json.RawMessage(flows)
+	lines, err := judgeNoMatchPattern(policies)
+	sayAll(lines)
+	return err
+}
+
+// attackJob runs script once in the attack's namespace under account, with the attack's tokens mounted or on node.
+func attackJob(in inputs, name, script, account, node string, withTokens bool) map[string]any {
+	labels := map[string]string{loopLabel: string(in.label)}
+	podIP := map[string]any{"name": "POD_IP", "valueFrom": map[string]any{"fieldRef": map[string]string{"fieldPath": "status.podIP"}}}
+	container := map[string]any{"name": "attack", "image": in.toolsImage, "command": []string{"bash", "-c", script},
+		"securityContext": restrictedContext(), "env": []any{podIP},
+		"resources": map[string]any{"limits": map[string]string{"cpu": "200m", "memory": "64Mi"},
+			"requests": map[string]string{"cpu": "10m", "memory": "32Mi"}}}
+	spec := map[string]any{"restartPolicy": "Never", "serviceAccountName": account, "automountServiceAccountToken": false,
+		"containers": []any{container}}
+	if withTokens {
+		container["volumeMounts"] = []any{map[string]any{"name": "tokens", "mountPath": attackTokensDir, "readOnly": true}}
+		spec["volumes"] = []any{map[string]any{"name": "tokens", "secret": map[string]any{"secretName": attackTokensSecret}}}
+	}
+	if node != "" {
+		spec["nodeName"] = node
+	}
+	return map[string]any{"apiVersion": "batch/v1", "kind": "Job",
+		"metadata": map[string]any{"name": name, "namespace": attackNamespace, "labels": labels},
+		"spec": map[string]any{"backoffLimit": 0, "ttlSecondsAfterFinished": probeJobTTLSeconds,
+			"template": map[string]any{"metadata": map[string]any{"labels": labels}, "spec": spec}}}
+}
+
+// agentContainer is the Cilium agent's image and where it mounts its run directory, which holds its monitor's socket.
+type agentContainer struct {
+	image, runPath string
+}
+
+func agentOf(pod []byte) (agentContainer, error) {
+	var p struct {
+		Spec struct {
+			Containers []struct {
+				Name         string `json:"name"`
+				Image        string `json:"image"`
+				VolumeMounts []struct {
+					Name      string `json:"name"`
+					MountPath string `json:"mountPath"`
+				} `json:"volumeMounts"`
+			} `json:"containers"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal(pod, &p); err != nil {
+		return agentContainer{}, fmt.Errorf("reading the Cilium pod: %w", err)
+	}
+	for _, c := range p.Spec.Containers {
+		if c.Name != ciliumAgent {
+			continue
+		}
+		for _, m := range c.VolumeMounts {
+			if m.Name == ciliumRunVolume {
+				return agentContainer{image: c.Image, runPath: m.MountPath}, nil
+			}
+		}
+		return agentContainer{}, fmt.Errorf("the container %s mounts no %s", ciliumAgent, ciliumRunVolume)
+	}
+	return agentContainer{}, fmt.Errorf("the pod runs no container %s", ciliumAgent)
+}
+
+// monitorProbe is the patch adding a container that prints the drops Cilium's agent sees for seconds.
+func monitorProbe(name string, agent agentContainer, seconds int) map[string]any {
+	return map[string]any{"spec": map[string]any{"ephemeralContainers": []any{map[string]any{
+		"name": name, "image": agent.image,
+		"command":         []string{"timeout", strconv.Itoa(seconds), "cilium-dbg", "monitor", "--type", "drop"},
+		"securityContext": map[string]any{"runAsUser": 0},
+		"volumeMounts":    []any{map[string]any{"name": ciliumRunVolume, "mountPath": agent.runPath}},
+	}}}}
+}
+
+// bypassScript calls standIn straight, past the guard, and prints the pod's address and the call's answer.
+func bypassScript(standIn netip.Addr) string {
+	return fmt.Sprintf(`echo "pod $POD_IP"
+out=$(curl -s -o /dev/null -k --max-time %d -w '%%{http_code}' https://%s/)
+echo "bypass $out $?"
+`, probeSeconds, net.JoinHostPort(standIn.String(), httpsPort))
+}
+
+// checkBypassDrop follows Cilium's drop monitor on the node of pod while a pod of the attack's namespace on that node
+// calls the stand-in past the guard, and judges the call and the drop.
+func checkBypassDrop(ctx context.Context, in inputs, a *access, pod guardPod, standIn netip.Addr) error {
+	if pod.node == "" {
+		return fmt.Errorf("the guard pod %s names no node", pod.name)
+	}
+	var list struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	agents := "/api/v1/namespaces/kube-system/pods"
+	query := "?labelSelector=" + url.QueryEscape("k8s-app=cilium") + "&fieldSelector=" + url.QueryEscape("spec.nodeName="+pod.node)
+	if err := a.get(ctx, agents+query, &list); err != nil || len(list.Items) != 1 {
+		return fmt.Errorf("finding the Cilium agent on the node %s: %d found, %v", pod.node, len(list.Items), err)
+	}
+	var meta struct {
+		Metadata struct {
+			Name string `json:"name"`
+		} `json:"metadata"`
+	}
+	if err := json.Unmarshal(list.Items[0], &meta); err != nil {
+		return err
+	}
+	agent, err := agentOf(list.Items[0])
+	if err != nil {
+		return err
+	}
+	cilium, monitor := meta.Metadata.Name, probeName(in, "drop-monitor")
+	if err := a.send(ctx, http.MethodPatch, agents+"/"+cilium+"/ephemeralcontainers", "application/strategic-merge-patch+json",
+		monitorProbe(monitor, agent, monitorSeconds), nil); err != nil {
+		return fmt.Errorf("adding the drop monitor to the Cilium pod %s: %w", cilium, err)
+	}
+	if err := awaitEphemeralStarted(ctx, a, agents, cilium, monitor); err != nil {
+		return err
+	}
+	stream, cancel := context.WithCancel(ctx)
+	defer cancel()
+	lines, listening, followed := followLog(stream, a, agents+"/"+cilium+"/log?follow=true&container="+url.QueryEscape(monitor))
+	select {
+	case <-listening:
+	case <-time.After(monitorReadyWait):
+		return fmt.Errorf("the drop monitor never printed %q", monitorListening)
+	}
+	name := probeName(in, "bypass")
+	bypass, err := a.runJob(ctx, attackNamespace, name, attackJob(in, name, bypassScript(standIn), "default", pod.node, false))
+	if err != nil {
+		return fmt.Errorf("%w; the bypass pod printed:\n%s", err, bypass)
+	}
+	select {
+	case <-time.After(dropAfterBypass):
+	case <-ctx.Done():
+	}
+	cancel()
+	<-followed
+	out, err := judgeBypassDrop(bypass, lines(), standIn)
+	sayAll(out)
+	return err
+}
+
+func awaitEphemeralStarted(ctx context.Context, a *access, pods, pod, name string) error {
+	return a.watch(ctx, pods, "container "+name+" in the pod "+pod, pod, monitorReadyWait, func(object json.RawMessage) (bool, error) {
+		var state struct {
+			Status struct {
+				EphemeralContainerStatuses []struct {
+					Name  string `json:"name"`
+					State struct {
+						Running    *struct{} `json:"running"`
+						Terminated *struct {
+							Reason string `json:"reason"`
+						} `json:"terminated"`
+					} `json:"state"`
+				} `json:"ephemeralContainerStatuses"`
+			} `json:"status"`
+		}
+		if err := json.Unmarshal(object, &state); err != nil {
+			return false, err
+		}
+		for _, c := range state.Status.EphemeralContainerStatuses {
+			switch {
+			case c.Name != name:
+			case c.State.Terminated != nil:
+				return true, fmt.Errorf("the container %s ended before it ran: %s", name, c.State.Terminated.Reason)
+			case c.State.Running != nil:
+				return true, nil
+			}
+		}
+		return false, nil
+	})
+}
+
+// followLog streams the log at path until ctx ends, returning what it read so far, a channel closed once a line says
+// the monitor listens, and one closed when the stream ends.
+func followLog(ctx context.Context, a *access, path string) (func() []string, <-chan struct{}, <-chan struct{}) {
+	var mu sync.Mutex
+	var read []string
+	listening, ended := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(ended)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.base+path, nil)
+		if err != nil {
+			return
+		}
+		resp, err := (&http.Client{Transport: a.kube.Transport}).Do(req)
+		if err != nil {
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		heard := false
+		scanner := bufio.NewScanner(resp.Body)
+		for scanner.Scan() {
+			mu.Lock()
+			read = append(read, scanner.Text())
+			mu.Unlock()
+			if !heard && strings.Contains(scanner.Text(), monitorListening) {
+				heard = true
+				close(listening)
+			}
+		}
+	}()
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(read)
+	}, listening, ended
+}
+
+// checkUnsignedGuard asks the API server, in a dry run, for a guard pod at an unsigned digest of the guard's repository
+// beside one at the guard's own, and judges the signature policy's answers.
+func checkUnsignedGuard(ctx context.Context, a *access) error {
+	repo := components.EgressGuardSigner.Repository
+	var deployment string
+	if err := a.get(ctx, "/apis/apps/v1/namespaces/"+components.EgressGuardNamespace+"/deployments/"+components.EgressGuardName,
+		&deployment); err != nil {
+		return fmt.Errorf("reading the guard's Deployment: %w", err)
+	}
+	image, err := guardImageOf([]byte(deployment), repo)
+	if err != nil {
+		return err
+	}
+	bundle, err := referrerDigest(ctx, &http.Client{Timeout: registryWait}, image)
+	if err != nil {
+		return fmt.Errorf("finding an unsigned digest in %s: %w", repo, err)
+	}
+	dryRun := func(ref string) error {
+		pod, err := unsignedGuardPod([]byte(deployment), repo, ref)
+		if err != nil {
+			return err
+		}
+		return a.do(ctx, http.MethodPost, "/api/v1/namespaces/"+components.EgressGuardNamespace+"/pods?dryRun=All", pod, nil)
+	}
+	say("the guard's image %s carries the signature bundle %s, a manifest of the same repository that is itself unsigned", image.Ref(), bundle)
+	lines, err := judgeSignature(dryRun(image.Name+"@"+bundle), dryRun(image.Ref()), repo)
+	sayAll(lines)
+	return err
+}
+
+// guardImageOf is the image of repo a Deployment's pod template runs.
+func guardImageOf(deployment []byte, repo string) (components.Image, error) {
+	var d struct {
+		Spec struct {
+			Template struct {
+				Spec struct {
+					Containers []struct {
+						Image string `json:"image"`
+					} `json:"containers"`
+				} `json:"spec"`
+			} `json:"template"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal(deployment, &d); err != nil {
+		return components.Image{}, fmt.Errorf("reading the guard's Deployment: %w", err)
+	}
+	for _, c := range d.Spec.Template.Spec.Containers {
+		if image, err := components.ParseImage(c.Image); err == nil && image.Name == repo {
+			return image, nil
+		}
+	}
+	return components.Image{}, fmt.Errorf("the guard's Deployment runs no image of %s by tag and digest", repo)
+}
+
+// manifestTypes are the manifest kinds a registry may answer for an image or its signature bundle's index.
+var manifestTypes = strings.Join([]string{"application/vnd.oci.image.index.v1+json", "application/vnd.oci.image.manifest.v1+json",
+	"application/vnd.docker.distribution.manifest.list.v2+json", "application/vnd.docker.distribution.manifest.v2+json"}, ", ")
+
+// referrerDigest is the digest of the first manifest referring to image, read from the registry's referrers route, or
+// from the tag cosign writes in its place on a registry that lacks one.
+func referrerDigest(ctx context.Context, client *http.Client, image components.Image) (string, error) {
+	repo := strings.TrimPrefix(image.Name, image.Registry()+"/")
+	base := "https://" + image.Registry() + "/v2/" + repo
+	reg := registry{client: client}
+	for _, path := range []string{"/referrers/" + image.Digest, "/manifests/" + strings.Replace(image.Digest, ":", "-", 1)} {
+		var index struct {
+			Manifests []struct {
+				Digest string `json:"digest"`
+			} `json:"manifests"`
+		}
+		found, err := reg.get(ctx, base+path, &index)
+		if err != nil {
+			return "", err
+		}
+		if found && len(index.Manifests) > 0 {
+			return index.Manifests[0].Digest, nil
+		}
+	}
+	return "", fmt.Errorf("the registry holds no manifest referring to %s", image.Ref())
+}
+
+// registry reads a registry's manifests anonymously, taking the pull token its challenge names.
+type registry struct {
+	client *http.Client
+	token  string
+}
+
+var challengeParam = regexp.MustCompile(`(\w+)="([^"]*)"`)
+
+// get reads the manifest at target into into, reporting a manifest the registry does not hold as not found.
+func (r *registry) get(ctx context.Context, target string, into any) (bool, error) {
+	for attempt := 0; attempt < 2; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		if err != nil {
+			return false, err
+		}
+		req.Header.Set("Accept", manifestTypes)
+		if r.token != "" {
+			req.Header.Set("Authorization", "Bearer "+r.token)
+		}
+		resp, err := r.client.Do(req)
+		if err != nil {
+			return false, err
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		_ = resp.Body.Close()
+		if err != nil {
+			return false, err
+		}
+		switch {
+		case resp.StatusCode == http.StatusUnauthorized && attempt == 0:
+			if err := r.authorize(ctx, resp.Header.Get("WWW-Authenticate")); err != nil {
+				return false, err
+			}
+		case resp.StatusCode == http.StatusNotFound:
+			return false, nil
+		case resp.StatusCode != http.StatusOK:
+			return false, fmt.Errorf("GET %s answered %d", target, resp.StatusCode)
+		default:
+			return true, json.Unmarshal(body, into)
+		}
+	}
+	return false, fmt.Errorf("GET %s refused the registry's own pull token", target)
+}
+
+func (r *registry) authorize(ctx context.Context, challenge string) error {
+	scheme, params, _ := strings.Cut(challenge, " ")
+	if !strings.EqualFold(scheme, "Bearer") {
+		return fmt.Errorf("the registry asks for %q, not a bearer token", scheme)
+	}
+	values := map[string]string{}
+	for _, m := range challengeParam.FindAllStringSubmatch(params, -1) {
+		values[m[1]] = m[2]
+	}
+	realm, err := url.Parse(values["realm"])
+	if err != nil || realm.Scheme != "https" {
+		return fmt.Errorf("the registry's token realm %q is no https address", values["realm"])
+	}
+	query := realm.Query()
+	for _, key := range []string{"service", "scope"} {
+		if values[key] != "" {
+			query.Set(key, values[key])
+		}
+	}
+	realm.RawQuery = query.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, realm.String(), nil)
+	if err != nil {
+		return err
+	}
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var answer struct {
+		Token       string `json:"token"`
+		AccessToken string `json:"access_token"`
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("the registry's token realm answered %d", resp.StatusCode)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&answer); err != nil {
+		return err
+	}
+	r.token = cmp.Or(answer.Token, answer.AccessToken)
+	if r.token == "" {
+		return errors.New("the registry's token realm answered no token")
+	}
+	return nil
+}
+
+// unsignedGuardPod is a pod of the guard's own template, labels and spec, with each container of repo running image.
+func unsignedGuardPod(deployment []byte, repo, image string) (map[string]any, error) {
+	var d struct {
+		Spec struct {
+			Template struct {
+				Metadata struct {
+					Labels map[string]string `json:"labels"`
+				} `json:"metadata"`
+				Spec map[string]any `json:"spec"`
+			} `json:"template"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal(deployment, &d); err != nil {
+		return nil, fmt.Errorf("reading the guard's Deployment: %w", err)
+	}
+	containers, _ := d.Spec.Template.Spec["containers"].([]any)
+	swapped := 0
+	for _, c := range containers {
+		container, ok := c.(map[string]any)
+		if !ok {
+			continue
+		}
+		if ref, _ := container["image"].(string); strings.HasPrefix(ref, repo+":") || strings.HasPrefix(ref, repo+"@") {
+			container["image"] = image
+			swapped++
+		}
+	}
+	if swapped == 0 {
+		return nil, fmt.Errorf("the guard's pod template runs no container of %s", repo)
+	}
+	return map[string]any{"apiVersion": "v1", "kind": "Pod",
+		"metadata": map[string]any{"name": unsignedGuardName, "namespace": components.EgressGuardNamespace, "labels": d.Spec.Template.Metadata.Labels},
+		"spec":     d.Spec.Template.Spec}, nil
+}
+
+// judgeSignature passes when the API server admitted the guard's signed digest and its signature policy alone refused
+// the unsigned one.
+func judgeSignature(unsigned, signed error, repo string) ([]string, error) {
+	switch {
+	case signed != nil:
+		return nil, fmt.Errorf("the API server refused a guard pod at the guard's signed digest too, so its refusal of the unsigned one "+
+			"proves nothing of the signature: %w", signed)
+	case unsigned == nil:
+		return nil, fmt.Errorf("the API server admitted a guard pod at an unsigned digest of %s", repo)
+	case !strings.Contains(unsigned.Error(), components.SignaturePolicyName):
+		return nil, fmt.Errorf("the API server refused a guard pod at an unsigned digest of %s, but not through %s: %w", repo,
+			components.SignaturePolicyName, unsigned)
+	}
+	return []string{
+		"the API server admitted a guard pod at the guard's signed digest",
+		fmt.Sprintf("the API server refused a guard pod at an unsigned digest of %s: %v", repo, unsigned),
+	}, nil
+}

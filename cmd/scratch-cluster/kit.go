@@ -98,6 +98,9 @@ func commitRunArgs(in inputs) []string {
 	if in.reachHostsNext != "" {
 		args = append(args, "-reach-hosts-next", in.reachHostsNext)
 	}
+	if in.attack {
+		args = append(args, "-attack")
+	}
 	return args
 }
 

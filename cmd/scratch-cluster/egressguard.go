@@ -93,6 +93,12 @@ func gatherGuardProofs(ctx context.Context, in inputs, a *access) error {
 	if err != nil {
 		return errors.Join(append(errs, err)...)
 	}
+	var prep attackPrep
+	prepared := error(nil)
+	if in.attack {
+		prep, prepared = prepareAttack(ctx, in, a, pods)
+		errs = append(errs, prepared)
+	}
 	route := reachRoute{client: &http.Client{Timeout: hold + 2*holdSlack},
 		url: in.platform + "/v1/reach/" + url.PathEscape(in.label.subscription())}
 	lines, err := checkReachTokens(ctx, a, route)
@@ -111,11 +117,14 @@ func gatherGuardProofs(ctx context.Context, in inputs, a *access) error {
 	})
 	errs = append(errs, held, checkMetricsReach(ctx, in, a, pods[0]))
 	if errors.Is(held, errGuardPodUnset) {
-		return errors.Join(append(errs, errors.New("so the run reads no guard pod's refusal counts and no take of the grown set"))...)
+		return errors.Join(append(errs, errors.New("so the run reads no guard pod's refusal counts, no take of the grown set and no attack"))...)
 	}
 	errs = append(errs, checkRefusalCounts(ctx, in, a, pods[0]))
 	if in.reachHostsNext != "" {
 		errs = append(errs, checkGrownSet(ctx, in, journal, names, hold))
+	}
+	if in.attack && prepared == nil {
+		errs = append(errs, runAttack(ctx, in, a, route, journal, prep))
 	}
 	return errors.Join(errs...)
 }
@@ -211,7 +220,7 @@ func judgeGuardReplicas(d guardDeployment) (string, error) {
 }
 
 type guardPod struct {
-	name, ip string
+	name, ip, node string
 }
 
 // guardPods are the guard's running pods, each with its address.
@@ -221,6 +230,9 @@ func guardPods(ctx context.Context, a *access) ([]guardPod, error) {
 			Metadata struct {
 				Name string `json:"name"`
 			} `json:"metadata"`
+			Spec struct {
+				NodeName string `json:"nodeName"`
+			} `json:"spec"`
 			Status struct {
 				Phase string `json:"phase"`
 				PodIP string `json:"podIP"`
@@ -234,7 +246,7 @@ func guardPods(ctx context.Context, a *access) ([]guardPod, error) {
 	var pods []guardPod
 	for _, p := range list.Items {
 		if p.Status.Phase == "Running" && p.Status.PodIP != "" {
-			pods = append(pods, guardPod{name: p.Metadata.Name, ip: p.Status.PodIP})
+			pods = append(pods, guardPod{name: p.Metadata.Name, ip: p.Status.PodIP, node: p.Spec.NodeName})
 		}
 	}
 	if len(pods) == 0 {
@@ -550,11 +562,8 @@ func checkGrownSet(ctx context.Context, in inputs, j followedJournal, guardPods 
 	for _, listed := range grown {
 		want += len(listed)
 	}
-	if _, err := output(ctx, "", "scp", append(slices.Clone(j.ssh), in.reachHostsNext, j.remote+":"+standInReachHosts)...); err != nil {
-		return fmt.Errorf("copying the grown hosts onto the stand-in: %w", err)
-	}
-	if _, err := output(ctx, "", "ssh", append(slices.Clone(j.ssh), j.remote, "systemctl kill --signal=HUP "+standInUnit)...); err != nil {
-		return fmt.Errorf("asking the stand-in to serve the grown hosts: %w", err)
+	if err := handReachHosts(ctx, j, in.reachHostsNext); err != nil {
+		return err
 	}
 	say("handed the stand-in %s, %d hosts", in.reachHostsNext, want)
 	return followAndJudge(ctx, j, grownSetWait, func(lines []standInLine) ([]string, error) {

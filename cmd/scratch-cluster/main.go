@@ -2,7 +2,7 @@
 // repository in a GitHub organisation and its own stand-in for the platform, runs a component's own checks, and tears
 // down what carries its label.
 //
-// Usage, from cmd/scratch-cluster, its own module: go run . -label <run> -tools-image <ref> [-commit <sha>] [-harbor] [-autoscaler] [-every-location] [-reach-hosts <file> [-reach-hosts-next <file>]]
+// Usage, from cmd/scratch-cluster, its own module: go run . -label <run> -tools-image <ref> [-commit <sha>] [-harbor] [-autoscaler] [-every-location] [-reach-hosts <file> [-reach-hosts-next <file>] [-attack]]
 // or go run . -label <run> -teardown
 //
 // It exists so a change to a component is proven on a real cluster before a release carries it.
@@ -67,6 +67,8 @@ type inputs struct {
 	// reachHosts is the absolute path of the file of hosts the stand-in's reach route serves; empty serves none.
 	reachHosts     string
 	reachHostsNext string
+	// attack tries from a pod each refusal of the egress guard, against the hosts reachHosts names.
+	attack bool
 }
 
 func main() {
@@ -99,6 +101,7 @@ func cli(args []string, getenv func(string) string, stderr io.Writer, start func
 	flags.StringVar(&in.reachHosts, "reach-hosts", "", `a file of the hosts the stand-in's reach route serves, one "<block> <host> <port>" a line`)
 	flags.StringVar(&in.reachHostsNext, "reach-hosts-next", "", "a second hosts file the stand-in serves once the guard holds the first, "+
 		"which the run reads the guard taking")
+	flags.BoolVar(&in.attack, "attack", false, "try from a pod each refusal of the egress guard, its deny list and its image's signature")
 	if err := flags.Parse(args); err != nil {
 		return exitRefused
 	}
@@ -108,6 +111,9 @@ func cli(args []string, getenv func(string) string, stderr io.Writer, start func
 	refusals = append(refusals, checkReachHostsFlag("-reach-hosts-next", &in.reachHostsNext)...)
 	if in.reachHostsNext != "" && in.reachHosts == "" {
 		refusals = append(refusals, "-reach-hosts-next grows the set -reach-hosts names, so it takes -reach-hosts beside it")
+	}
+	if in.attack && in.reachHosts == "" {
+		refusals = append(refusals, "-attack runs against the hosts -reach-hosts names, so it takes -reach-hosts beside it")
 	}
 	if !in.label.valid() {
 		refusals = append(refusals, fmt.Sprintf("-label %q is no run name: it takes %s", label, labelPattern))

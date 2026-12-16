@@ -44,3 +44,8 @@ func ReleaseOf(ctx context.Context, k *Cluster, p controlplane.Plane, st control
 	}
 	return held.release, nil
 }
+
+// ReadFileAt is path's content at ref in the repository a reads, as every reader of a cluster file reads it.
+func ReadFileAt(ctx context.Context, a *clusterrepo.Access, path, ref string) (string, bool, error) {
+	return (&githubAccess{Access: a}).readFileAt(ctx, path, ref)
+}

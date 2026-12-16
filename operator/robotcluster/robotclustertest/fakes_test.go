@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"runtime"
 	"strings"
 	"testing"
@@ -121,6 +123,30 @@ func TestGitHub_AnswersAFileLargerThanTheContentsLimitWithoutItsContent(t *testi
 	assert.Equal(t, []string{"none", ""}, []string{read("large.yaml")["encoding"], read("large.yaml")["content"]}, "the answer for a file past the limit")
 	assert.Equal(t, "base64", read("small.yaml")["encoding"], "the answer for a file at the limit")
 	assert.NotEmpty(t, read("small.yaml")["content"], "the content of a file at the limit")
+}
+
+func TestGitHub_AnswersTheRawMediaTypeWithTheFilesBytesOnMainAndAtACommit(t *testing.T) {
+	e := robotclustertest.New(t, sub, cloudOnly)
+	e.GitHub.Plant(e.Repo(), "cluster/a.yaml", "a: 1\n")
+	head := e.GitHub.Head(e.Repo())
+	client := github(e)
+	read := func(query string) (int, string) {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, client.Base+"/repos/"+e.Repo()+"/contents/cluster/a.yaml"+query, nil)
+		require.NoError(t, err)
+		req.Header.Set("Accept", "application/vnd.github.raw+json")
+		resp, err := client.HTTP.Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		return resp.StatusCode, string(body)
+	}
+
+	onMain, mainBody := read("")
+	atHead, headBody := read("?ref=" + head)
+
+	assert.Equal(t, []any{http.StatusOK, "a: 1\n"}, []any{onMain, mainBody}, "the raw answer on main")
+	assert.Equal(t, []any{http.StatusOK, "a: 1\n"}, []any{atHead, headBody}, "the raw answer at main's head %s", head)
 }
 
 func TestGitHub_FilesIsEveryFileOfEveryRepositoryTheFakeStillHolds(t *testing.T) {

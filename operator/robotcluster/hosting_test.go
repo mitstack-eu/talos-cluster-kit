@@ -1,7 +1,7 @@
 package robotcluster_test
 
 // A cluster that hosts the platform seals its deploy keys and its own keys to the recipient and outputs them only as
-// PGP messages.
+// PGP messages, and every file of a cluster's repository is read whole up to a bound.
 
 import (
 	"bytes"
@@ -10,10 +10,12 @@ import (
 	"io"
 	"log"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -364,4 +366,75 @@ func TestObserve_AHostingClustersRepositoryIsPresentOnlyWithBothDeployKeysAtThei
 
 		assert.Equal(t, contract.Present, observe(e).State, "a repository without deploy keys")
 	})
+}
+
+const rolloutFile = "cluster/machine-config-fsn1.yaml"
+
+// clusterAccess reads e's cluster repository through the kit's own GitHub calls.
+func clusterAccess(e *robotclustertest.Env) *clusterrepo.Access {
+	return &clusterrepo.Access{
+		Client: e.Config.GitHubClient("", robotclustertest.GitHubToken),
+		Repo:   clusterrepo.For(robotclustertest.Owner, robotclustertest.App),
+	}
+}
+
+// machineConfigText is size bytes of YAML, as a rollout file holds.
+func machineConfigText(size int) string {
+	line := "machine:\n  install:\n    disk: /dev/sda\n"
+	return strings.Repeat(line, size/len(line)+1)[:size]
+}
+
+func TestReadFileAt_ReadsTheRolloutFileOfTheSizeRunnerPool2sValidateReads(t *testing.T) {
+	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
+	want := machineConfigText(46656)
+	e.GitHub.Plant(e.Repo(), rolloutFile, want)
+
+	got, found, err := robotcluster.ReadFileAt(t.Context(), clusterAccess(e), rolloutFile, "")
+
+	require.NoError(t, err, "reading the 46,656-byte %s", rolloutFile)
+	assert.True(t, found, "whether main holds %s", rolloutFile)
+	assert.True(t, got == want, "the text read is the file: %d bytes read of %d", len(got), len(want))
+}
+
+func TestReadFileAt_ReadsAFileWhoseContentsAnswerPasses64KiBOnMainAndAtACommit(t *testing.T) {
+	const callLimit = 64 << 10
+	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
+	want := machineConfigText(48 << 10)
+	e.GitHub.Plant(e.Repo(), rolloutFile, want)
+	access := clusterAccess(e)
+	_, answer, err := access.CallLimited(t.Context(), http.MethodGet, "/repos/"+e.Repo()+"/contents/"+rolloutFile, nil, 1<<20)
+	require.NoError(t, err)
+	require.Greater(t, len(answer), callLimit, "the contents answer in GitHub's default media type")
+
+	for name, ref := range map[string]string{"on main": "", "at main's head": e.GitHub.Head(e.Repo())} {
+		t.Run(name, func(t *testing.T) {
+			got, found, err := robotcluster.ReadFileAt(t.Context(), access, rolloutFile, ref)
+
+			require.NoError(t, err, "reading %s at ref %q", rolloutFile, ref)
+			assert.True(t, found, "whether ref %q holds %s", ref, rolloutFile)
+			assert.True(t, got == want, "the text read at ref %q is the file: %d bytes read of %d", ref, len(got), len(want))
+		})
+	}
+}
+
+func TestReadFileAt_AFilePastTheReadsBoundIsAnErrorNamingThePathAndTheBoundAndSayingTheAnswerWasCutShort(t *testing.T) {
+	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
+	e.GitHub.Plant(e.Repo(), rolloutFile, machineConfigText(robotclustertest.ContentsLimit+1))
+
+	_, _, err := robotcluster.ReadFileAt(t.Context(), clusterAccess(e), rolloutFile, "")
+
+	require.Error(t, err, "reading a file of %d bytes", robotclustertest.ContentsLimit+1)
+	assert.Contains(t, err.Error(), rolloutFile)
+	assert.Contains(t, err.Error(), strconv.Itoa(robotclustertest.ContentsLimit))
+	assert.Contains(t, err.Error(), "cut short")
+}
+
+func TestReadFileAt_APathTheRepositoryLacksIsNotFoundWithNoError(t *testing.T) {
+	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
+
+	got, found, err := robotcluster.ReadFileAt(t.Context(), clusterAccess(e), rolloutFile, "")
+
+	require.NoError(t, err, "reading %s, which the repository lacks", rolloutFile)
+	assert.False(t, found, "whether main holds %s", rolloutFile)
+	assert.Empty(t, got)
 }

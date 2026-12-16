@@ -65,11 +65,11 @@ readonly hosting_charts=(
   "openbao 0.30.8 a1a202d6300de36b3be9d924d52ba7dd24c6a1c7cd5b660b9bbda975f725f02b https://github.com/openbao/openbao-helm/releases/download/openbao-0.30.8/openbao-0.30.8.tgz openbao create"
   "cert-manager v1.21.3 9ec67938b2981d8b333af61b3fcf53e26b4f6f5deb7ccda3de4ea116bb373a17 https://charts.jetstack.io/charts/cert-manager-v1.21.3.tgz cert-manager create"
   "trust-manager v0.26.0 9230abdfe42580c7dd2996432d1bf6a2521b659a7f38e26c3b9a91e8033ea5b6 https://charts.jetstack.io/charts/trust-manager-v0.26.0.tgz cert-manager -"
-  "external-secrets 2.15.0 ed94d41cc67e392ea45e370345eb491b0fdc21387f1aaaefcf8e2e6c85089e1d https://github.com/external-secrets/external-secrets/releases/download/helm-chart-2.15.0/external-secrets-2.15.0.tgz external-secrets create"
-  "sealed-secrets 2.21.0 bab62b157e26b943de50a01d76a209df415380b100ab42ed033d0641e609951b https://github.com/bitnami/sealed-secrets/releases/download/helm-v2.21.0/sealed-secrets-2.21.0.tgz kube-system -"
+  "external-secrets 2.11.0 8199b42fe80b871c6a86233a80bb14f599fd6e1e6462c1216d836577f845e161 https://github.com/external-secrets/external-secrets/releases/download/helm-chart-2.11.0/external-secrets-2.11.0.tgz external-secrets create"
+  "sealed-secrets 2.20.0 6092d219c697f3c9ae3a386ba24bfdd86877c5e2fc8892e2af8a810145b990ef https://github.com/bitnami/sealed-secrets/releases/download/helm-v2.20.0/sealed-secrets-2.20.0.tgz kube-system -"
   "traefik 41.6.1 1e65d46bae0ba0baef460a1d82686b50f156372865a3d7d8a85b51c3855b2ef9 https://traefik.github.io/charts/traefik/traefik-41.6.1.tgz traefik create"
   "plugin-barman-cloud 0.9.0 7fb78e89f25c18737e5649ae3c5e840065052f89757d541eaf310a1706ebd7dd https://github.com/cloudnative-pg/charts/releases/download/plugin-barman-cloud-v0.9.0/plugin-barman-cloud-0.9.0.tgz cnpg-system -"
-  "harbor 1.19.5 ee2a33740216ef8bd79f994b6b81fbedf0c64480ff40bb146f83475beffa9eb0 https://helm.goharbor.io/harbor-1.19.5.tgz harbor -"
+  "harbor 1.19.4 759872bbabaf05524268096b9d551a480d3f6814d13ed08723036e2673859182 https://helm.goharbor.io/harbor-1.19.4.tgz harbor -"
 )
 
 readonly arc_chart_version=0.15.1

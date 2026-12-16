@@ -6309,9 +6309,17 @@ Each of the Role's rules names one object. The writer may create the guard
 account's token. It may create and patch the guard's ConfigMap, token Secret
 and Cilium policy, since its first server-side apply creates each of them and
 the API server checks that as a create of the named object. It may only patch
-the guard's Deployment. It sets the list's digest there by a server-side apply
-of that one annotation, because `kubectl patch` would first read the
-Deployment. It may not read, list, watch or delete any of them. The
+the guard's Deployment.
+
+The policy writer writes the digest of the guard's deny list into an
+annotation on the guard's pod template. A new digest changes the template, so
+Kubernetes restarts the guard's pods and they read the new deny list. The
+writer sends that one annotation as a server-side apply, a single request in
+which the API server merges the fields the writer owns into the Deployment.
+`kubectl patch` would first read the Deployment, which the Role does not
+allow.
+
+The writer may not read, list, watch or delete any of the guard's objects. The
 node report's own read of `copySubjects` uses the rights its ClusterRole
 already holds to list namespaces and service accounts.
 

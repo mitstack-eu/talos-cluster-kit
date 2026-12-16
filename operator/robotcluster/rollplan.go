@@ -63,7 +63,12 @@ func (k *Cluster) rollFinding(ctx context.Context, d contract.Desired) (contract
 		worker = p.Name("worker")
 	}
 	all := clusterNodes(st, worker)
-	plan, stop, err := k.rollOrder(ctx, p, st, all, replacedNodes(st, d.Replace), release)
+	runners, err := k.runnersFor(d)
+	if err != nil {
+		return contract.Finding{}, false, err
+	}
+	isolates := runners != nil && runners.IsolateJobs
+	plan, stop, err := k.rollOrder(ctx, p, st, all, replacedNodes(st, d.Replace), release, isolates)
 	switch {
 	case err != nil:
 		return contract.Finding{}, false, err
@@ -80,7 +85,7 @@ func (k *Cluster) rollFinding(ctx context.Context, d contract.Desired) (contract
 // rollOrder classifies the nodes of all the Update gives the release: each node it keeps as the rollout judges it, and
 // each replaced node by the release of the image it boots from, which leaves the roll only when that is the release.
 // stop is the finding that ends the plan instead, a blocker where the Update refuses or a roll that is unknown.
-func (k *Cluster) rollOrder(ctx context.Context, p controlplane.Plane, st controlplane.State, all []string, replaced map[string]bool, release string) (rollPlan, *contract.Finding, error) {
+func (k *Cluster) rollOrder(ctx context.Context, p controlplane.Plane, st controlplane.State, all []string, replaced map[string]bool, release string, isolates bool) (rollPlan, *contract.Finding, error) {
 	restarted, problem := earlierImageNodes(st, replaced, release)
 	if problem != "" {
 		stop := unknownRoll(problem)
@@ -90,7 +95,7 @@ func (k *Cluster) rollOrder(ctx context.Context, p controlplane.Plane, st contro
 	if kept := slices.DeleteFunc(slices.Clone(all), func(name string) bool { return replaced[name] }); len(kept) > 0 {
 		var stop *contract.Finding
 		var err error
-		if zones, talosBehind, stop, err = k.judgedZones(ctx, p, st, kept, replaced, release); err != nil || stop != nil {
+		if zones, talosBehind, stop, err = k.judgedZones(ctx, p, st, kept, replaced, release, isolates); err != nil || stop != nil {
 			return rollPlan{}, stop, err
 		}
 	}
@@ -141,8 +146,9 @@ func rollClauses(plan rollPlan) []string {
 }
 
 // judgedZones reads, as the rollout reads them, which of names are behind the release in each zone and which of them
-// the Talos upgrade reboots; stop is a blocker where the upgrade refuses, or the finding that the roll is unknown.
-func (k *Cluster) judgedZones(ctx context.Context, p controlplane.Plane, st controlplane.State, names []string, replaced map[string]bool, release string) (rolloutZones, map[string]bool, *contract.Finding, error) {
+// the Talos upgrade reboots, a node held back from CI jobs rebooting only where the cluster isolates them; stop is a
+// blocker where the upgrade refuses, or the finding that the roll is unknown.
+func (k *Cluster) judgedZones(ctx context.Context, p controlplane.Plane, st controlplane.State, names []string, replaced map[string]bool, release string, isolates bool) (rolloutZones, map[string]bool, *contract.Finding, error) {
 	unknown := func(problem string) *contract.Finding {
 		stop := unknownRoll(problem)
 		return &stop
@@ -174,7 +180,7 @@ func (k *Cluster) judgedZones(ctx context.Context, p controlplane.Plane, st cont
 	}
 	talosBehind := map[string]bool{}
 	for _, n := range versions {
-		talosBehind[n.Name] = n.TalosVersion != zones.talos
+		talosBehind[n.Name] = n.TalosVersion != zones.talos || isolates && slices.Contains(zones.heldBack, n.Name)
 	}
 	return zones, talosBehind, nil, nil
 }

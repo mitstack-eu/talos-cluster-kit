@@ -80,16 +80,17 @@ func TestRead_AReadyNodeCarryingTheDiskPressureTaintIsNotServingAndOneWithoutItI
 		"a node the kubelet reports Ready and has tainted for disk pressure is full, and a removal must not count it as a member that serves")
 }
 
-func TestRead_NodeVersionsReadsEachNodesZoneTalosAndKubeletVersionsAndReleaseAndEmptyForWhatTheReportLeavesOut(t *testing.T) {
+func TestRead_NodeVersionsReadsEachNodesZoneTalosAndKubeletVersionsReleaseAndTaintKeysAndEmptyForWhatTheReportLeavesOut(t *testing.T) {
 	got, err := healthyRead(t).NodeVersions()
 
 	require.NoError(t, err)
 	assert.Equal(t, []report.NodeVersion{
 		{Name: "poc-talos4-cp1", Zone: "fsn1", TalosVersion: "v1.14.4", KubeletVersion: "v1.37.1",
-			MachineConfig: "sha256:5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c", Serving: true},
+			MachineConfig: "sha256:5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c", Serving: true,
+			Taints: []string{"node-role.kubernetes.io/control-plane"}},
 		{Name: "poc-talos4-cp2", Zone: "nbg1", TalosVersion: "v1.14.4", KubeletVersion: "v1.37.1",
 			MachineConfig: "sha256:9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e", Serving: true},
-		{Name: "poc-talos4-cp3", TalosVersion: "v1.14.3", KubeletVersion: "v1.37.1"},
+		{Name: "poc-talos4-cp3", TalosVersion: "v1.14.3", KubeletVersion: "v1.37.1", Taints: []string{"node.kubernetes.io/unschedulable", "mitstack.dev/pool"}},
 	}, got)
 }
 

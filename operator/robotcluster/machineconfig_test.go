@@ -819,6 +819,89 @@ func TestUpdate_NamesTheSettingARolloutJobRefusesAsANodeTakesItOnlyAtRebootAndCh
 	assert.False(t, obs.Redrive, "no subscribe is asked for, since a retry renders the same refusal")
 }
 
+// heldWorker is a standing cluster whose runners isolate each job and whose dedicated worker joined held back from CI
+// jobs, with every node on the release, the pinned Kubernetes and the pinned Talos.
+func heldWorker(t *testing.T) (*robotclustertest.Env, string) {
+	t.Helper()
+	e := standingCluster(t, withRunners(isolatingPool))
+	worker := e.Plane().Name("worker")
+	e.HeldBack = map[string]bool{worker: true}
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+	return e, worker
+}
+
+func TestUpdate_GivesADedicatedWorkerHeldBackFromCIJobsItsZonesRolloutAndReadsTheClusterPresentOnceTheRolloutLiftsTheHold(t *testing.T) {
+	t.Parallel()
+	e, worker := heldWorker(t)
+
+	held := e.Observe()
+	e.EnsureOrWait("the subscribe that commits the held worker's rollout")
+
+	assert.Equal(t, contract.Unknown, held.State, "the observe while the worker is held back")
+	assert.Contains(t, held.StatusDetail, worker+" joined held back from CI jobs", "the observe names the held worker")
+	assert.True(t, held.Redrive, "a subscribe is asked for, which commits the rollout")
+	assert.Equal(t, []string{noderollout.Path(e.Release(), first)}, rollouts(e), "the rollout of the worker's zone alone")
+
+	obs, err := e.Settle()
+
+	require.NoError(t, err, "the subscribes after the rollout: %s", obs.StatusDetail)
+	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
+	assert.False(t, e.HeldBack[worker], "the worker's hold once its zone's rollout ran")
+}
+
+func TestUpdate_KeepsADedicatedWorkerHeldBackFromCIJobsAndNamesItAndWhyWhileItsIsolatedJobPodDoesNotStart(t *testing.T) {
+	t.Parallel()
+	e, worker := heldWorker(t)
+	failure := "apply-machine-config: the isolated job pod on " + worker + ` reads Pending, its last event "no runtime for crun is configured", so ` +
+		worker + " stays held back from CI jobs"
+	e.RolloutRefuses = failure
+	e.EnsureOrWait("the subscribe that commits the held worker's rollout")
+	e.Now = e.Now.Add(time.Minute)
+	e.Progress()
+
+	obs := e.Observe()
+
+	assert.Equal(t, contract.Unknown, obs.State, "the observe once the check failed")
+	assert.Contains(t, obs.StatusDetail, worker+" joined held back from CI jobs", "the observe names the held worker")
+	assert.Contains(t, obs.StatusDetail, failure, "the observe names why the check failed, as the Job's failed pod left it")
+	assert.True(t, e.HeldBack[worker], "the worker keeps its hold after the failed check")
+	assert.True(t, holds(e, noderollout.Path(e.Release(), first)), "the failed rollout stays on main")
+}
+
+func TestValidate_NamesTheRebootOfADedicatedWorkerHeldBackFromCIJobsWhoseRolloutUpgradesItAtTheTalosItRuns(t *testing.T) {
+	t.Parallel()
+	e, worker := heldWorker(t)
+
+	_, findings := clusterFindings(t, e, dedicatedServerManifest, robotcluster.ResourceCluster)
+
+	assert.Contains(t, findings, contract.Finding{Kind: contract.FindingPlan, Text: "the Update gives 1 of the cluster's 4 nodes the release's machine configuration, one node at a time, zone by zone in the order fsn1 and each zone's control-plane nodes first: " +
+		worker + "; the upgrade to Talos " + tools.Pin("TALOS_VERSION") + " reboots " + worker})
+}
+
+func TestUpdate_LiftsTheHoldFromCIJobsOfADedicatedWorkerOfAClusterWhoseRunnersIsolateNoJobAndReadsTheClusterPresent(t *testing.T) {
+	t.Parallel()
+	e := standingCluster(t)
+	worker := e.Plane().Name("worker")
+	e.HeldBack = map[string]bool{worker: true}
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+
+	held := e.Observe()
+	e.EnsureOrWait("the subscribe that commits the worker's rollout")
+
+	assert.Equal(t, contract.Unknown, held.State, "the observe while the worker carries the hold")
+	assert.Contains(t, held.StatusDetail, worker+" carries the hold from CI jobs while the cluster's runners isolate no job, so its zone's Job lifts it",
+		"the observe names the worker and that no isolated job pod is needed")
+	assert.Equal(t, []string{noderollout.Path(e.Release(), first)}, rollouts(e), "the rollout of the worker's zone alone")
+
+	obs, err := e.Settle()
+
+	require.NoError(t, err, "the subscribes after the rollout: %s", obs.StatusDetail)
+	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
+	assert.False(t, e.HeldBack[worker], "the worker's hold once its zone's rollout ran")
+}
+
 func TestUpdate_ReadsNoNodeOnTheReleaseFromAReportThatOmitsANodeTheClusterRunsAndKeepsTheRollout(t *testing.T) {
 	t.Parallel()
 	e := standingCluster(t)
@@ -889,7 +972,7 @@ func TestValidate_NamesTheMachineConfigurationRollAnUpdateRunsZoneByZoneControlP
 	nodeIn := func(loc string) string { return controlplane.ServersIn(e.ByRole(controlplane.RoleNode), loc)[0].Name }
 	fsn1, worker, nbg1, hel1 := nodeIn("fsn1"), e.Plane().Name("worker"), nodeIn("nbg1"), nodeIn("hel1")
 	reads := func(set func()) {
-		e.Earlier, e.EarlierTalos, e.Kubelets = nil, nil, nil
+		e.Earlier, e.EarlierTalos, e.Kubelets, e.HeldBack = nil, nil, nil, nil
 		set()
 		e.Now = e.Now.Add(time.Minute)
 		e.ReportNodes()
@@ -925,6 +1008,15 @@ func TestValidate_NamesTheMachineConfigurationRollAnUpdateRunsZoneByZoneControlP
 
 		assert.Equal(t, []contract.Finding{{Kind: contract.FindingPlan, Text: "the Update gives 4 of the cluster's 4 nodes the release's machine configuration, one node at a time, zone by zone in the order fsn1, nbg1, hel1 and each zone's control-plane nodes first: " +
 			strings.Join([]string{fsn1, worker, nbg1, hel1}, ", ") + "; no node reboots, since each runs Talos " + talos}}, findings)
+	})
+
+	t.Run("AWorkerCarryingTheHoldFromCIJobsOfAClusterWhoseRunnersIsolateNoJobRollsWithNoReboot", func(t *testing.T) {
+		reads(func() { e.HeldBack = map[string]bool{worker: true} })
+
+		_, findings := clusterFindings(t, e, dedicatedServerManifest, robotcluster.ResourceCluster)
+
+		assert.Equal(t, []contract.Finding{{Kind: contract.FindingPlan, Text: "the Update gives 1 of the cluster's 4 nodes the release's machine configuration, one node at a time, zone by zone in the order fsn1 and each zone's control-plane nodes first: " +
+			worker + "; no node reboots, since each runs Talos " + talos}}, findings)
 	})
 
 	t.Run("AnUpdateThatAlsoReplacesOneNodeNamesItsReplacementAndTheRollOfTheOthers", func(t *testing.T) {

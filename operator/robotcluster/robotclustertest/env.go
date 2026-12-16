@@ -116,6 +116,8 @@ type Env struct {
 	EarlierTalos map[string]string
 	// Kubelets names the nodes whose kubelet runs another Kubernetes release than the kit pins.
 	Kubelets map[string]string
+	// HeldBack names the nodes that carry the job isolation hold until their zone's rollout Job runs.
+	HeldBack map[string]bool
 	// Boots is the machine configuration each server created after it is set runs until the next rollout Job, as a server
 	// booted from an image an earlier release built does.
 	Boots string
@@ -552,6 +554,7 @@ func (e *Env) syncArgo() {
 			delete(e.Earlier, node)
 			delete(e.EarlierTalos, node)
 			delete(e.Kubelets, node)
+			delete(e.HeldBack, node)
 		}
 		ran = append(ran, zone)
 	}
@@ -825,8 +828,12 @@ func (e *Env) Report() map[string]any {
 	e.playMembers(nil)
 	var nodes, members []map[string]any
 	add := func(name, zone string, ready bool) {
-		nodes = append(nodes, map[string]any{"name": name, "ready": ready && !slices.Contains(e.NotReady, name), "machineConfig": e.machineConfigOf(name), "zone": zone,
-			"talosVersion": cmp.Or(e.EarlierTalos[name], tools.Pin("TALOS_VERSION")), "kubeletVersion": cmp.Or(e.Kubelets[name], tools.Pin("KUBERNETES_VERSION"))})
+		node := map[string]any{"name": name, "ready": ready && !slices.Contains(e.NotReady, name), "machineConfig": e.machineConfigOf(name), "zone": zone,
+			"talosVersion": cmp.Or(e.EarlierTalos[name], tools.Pin("TALOS_VERSION")), "kubeletVersion": cmp.Or(e.Kubelets[name], tools.Pin("KUBERNETES_VERSION"))}
+		if e.HeldBack[name] {
+			node["taints"] = []map[string]any{{"key": nodeconfig.JobIsolationHold, "effect": "NoSchedule"}}
+		}
+		nodes = append(nodes, node)
 	}
 	if e.TrackMembers {
 		members = e.trackedNodes(add)

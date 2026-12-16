@@ -222,10 +222,11 @@ func (r Read) Nodes(names []string) ([]Member, error) {
 }
 
 // NodeVersion is what a node report read of one node: its zone, the Talos and kubelet versions it runs, the release its
-// machine configuration names, and whether it serves; a field the report leaves out reads empty.
+// machine configuration names, whether it serves, and the keys of its taints; a field the report leaves out reads empty.
 type NodeVersion struct {
 	Name, Zone, TalosVersion, KubeletVersion, MachineConfig string
 	Serving                                                 bool
+	Taints                                                  []string
 }
 
 // NodeVersions reads each node the report lists, in the report's order.
@@ -236,8 +237,12 @@ func (r Read) NodeVersions() ([]NodeVersion, error) {
 	}
 	out := make([]NodeVersion, 0, len(m.Nodes))
 	for _, n := range m.Nodes {
+		var taints []string
+		for _, t := range n.Taints {
+			taints = append(taints, t.Key)
+		}
 		out = append(out, NodeVersion{Name: n.Name, Zone: n.Zone, TalosVersion: n.TalosVersion, KubeletVersion: n.KubeletVersion,
-			MachineConfig: n.MachineConfig, Serving: n.serving()})
+			MachineConfig: n.MachineConfig, Serving: n.serving(), Taints: taints})
 	}
 	return out, nil
 }

@@ -17,7 +17,7 @@ metadata:
     app.kubernetes.io/component: application-controller
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
   name: argocd-application-controller
   namespace: argocd
 spec:
@@ -46,7 +46,7 @@ metadata:
     app.kubernetes.io/component: notifications-controller
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 spec:
   ingress:
   - from:
@@ -71,7 +71,7 @@ metadata:
     app.kubernetes.io/component: repo-server
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
   name: argocd-repo-server
   namespace: argocd
 spec:
@@ -118,7 +118,7 @@ metadata:
     app.kubernetes.io/component: server
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
   name: argocd-server
   namespace: argocd
 spec:
@@ -142,7 +142,7 @@ metadata:
     app.kubernetes.io/component: redis
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
   name: argocd-redis
   namespace: argocd
 spec:
@@ -184,7 +184,7 @@ metadata:
     app.kubernetes.io/component: application-controller
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 ---
 # Source: argo-cd/templates/argocd-applicationset/serviceaccount.yaml
 apiVersion: v1
@@ -200,7 +200,7 @@ metadata:
     app.kubernetes.io/component: applicationset-controller
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 ---
 # Source: argo-cd/templates/argocd-notifications/serviceaccount.yaml
 apiVersion: v1
@@ -216,7 +216,7 @@ metadata:
     app.kubernetes.io/component: notifications-controller
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 ---
 # Source: argo-cd/templates/argocd-repo-server/serviceaccount.yaml
 apiVersion: v1
@@ -232,7 +232,7 @@ metadata:
     app.kubernetes.io/component: repo-server
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 ---
 # Source: argo-cd/templates/argocd-server/serviceaccount.yaml
 apiVersion: v1
@@ -248,7 +248,7 @@ metadata:
     app.kubernetes.io/component: server
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 ---
 # Source: argo-cd/templates/argocd-configs/argocd-secret.yaml
 apiVersion: v1
@@ -263,7 +263,7 @@ metadata:
     app.kubernetes.io/component: server
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 type: Opaque
 ---
 # Source: argo-cd/templates/argocd-configs/argocd-cm.yaml
@@ -279,7 +279,7 @@ metadata:
     app.kubernetes.io/component: server
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 data:
   admin.enabled: "false"
   application.instanceLabelKey: argocd.argoproj.io/instance
@@ -447,7 +447,7 @@ metadata:
     app.kubernetes.io/component: server
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 data:
   applicationsetcontroller.enable.leader.election: "true"
   applicationsetcontroller.log.format: text
@@ -482,7 +482,7 @@ metadata:
     app.kubernetes.io/instance: argocd
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 ---
 # Source: argo-cd/templates/argocd-configs/argocd-notifications-cm.yaml
 apiVersion: v1
@@ -497,7 +497,7 @@ metadata:
     app.kubernetes.io/component: notifications-controller
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 data:
   context: |
     argocdUrl: https://argocd.example.com
@@ -555,7 +555,7 @@ metadata:
     app.kubernetes.io/component: server
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 data:
   policy.csv: ""
   policy.default: ""
@@ -574,7 +574,7 @@ metadata:
     app.kubernetes.io/instance: argocd
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 data:
   ssh_known_hosts: |
     [ssh.github.com]:443 ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=
@@ -605,7 +605,7 @@ metadata:
     app.kubernetes.io/instance: argocd
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 ---
 # Source: argo-cd/templates/redis/health-configmap.yaml
 apiVersion: v1
@@ -620,7 +620,7 @@ metadata:
     app.kubernetes.io/component: redis
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 data:
   redis_liveness.sh: |
     response=$(
@@ -31558,7 +31558,7 @@ metadata:
     app.kubernetes.io/component: application-controller
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 rules:
   - apiGroups: ['*']
     resources: ['*']
@@ -31576,7 +31576,7 @@ metadata:
     app.kubernetes.io/component: application-controller
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
@@ -31599,7 +31599,7 @@ metadata:
     app.kubernetes.io/component: application-controller
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 rules:
 - apiGroups:
   - ""
@@ -31653,7 +31653,7 @@ metadata:
     app.kubernetes.io/component: applicationset-controller
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 rules:
   - apiGroups:
     - argoproj.io
@@ -31757,7 +31757,7 @@ metadata:
     app.kubernetes.io/component: notifications-controller
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 rules:
 - apiGroups:
   - argoproj.io
@@ -31808,7 +31808,7 @@ metadata:
     app.kubernetes.io/component: repo-server
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 rules:
 ---
 # Source: argo-cd/templates/argocd-server/role.yaml
@@ -31824,7 +31824,7 @@ metadata:
     app.kubernetes.io/component: server
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 rules:
 - apiGroups:
   - ""
@@ -31874,7 +31874,7 @@ metadata:
     app.kubernetes.io/component: application-controller
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -31897,7 +31897,7 @@ metadata:
     app.kubernetes.io/component: applicationset-controller
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -31920,7 +31920,7 @@ metadata:
     app.kubernetes.io/component: notifications-controller
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -31943,7 +31943,7 @@ metadata:
     app.kubernetes.io/component: repo-server
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -31966,7 +31966,7 @@ metadata:
     app.kubernetes.io/component: server
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -31989,7 +31989,7 @@ metadata:
     app.kubernetes.io/component: application-controller
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 spec:
   type: ClusterIP  
   ports:
@@ -32014,7 +32014,7 @@ metadata:
     app.kubernetes.io/component: applicationset-controller
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 spec:
   type: ClusterIP  
   ports:
@@ -32036,7 +32036,7 @@ metadata:
     app.kubernetes.io/component: repo-server
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
   name: argocd-repo-server
   namespace: argocd
 spec:  
@@ -32062,7 +32062,7 @@ metadata:
     app.kubernetes.io/component: server
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 spec:
   type: ClusterIP  
   sessionAffinity: None
@@ -32092,7 +32092,7 @@ metadata:
     app.kubernetes.io/component: redis
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 spec:  
   ports:
   - name: redis
@@ -32115,7 +32115,7 @@ metadata:
     app.kubernetes.io/component: applicationset-controller
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 spec:
   replicas: 1
   revisionHistoryLimit: 3
@@ -32134,14 +32134,14 @@ spec:
         app.kubernetes.io/component: applicationset-controller
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/part-of: argocd
-        app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+        app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
     spec:
       terminationGracePeriodSeconds: 30
       serviceAccountName: argocd-applicationset-controller
       automountServiceAccountToken: true
       containers:
         - name: applicationset-controller
-          image: quay.io/argoproj/argocd:v3.5.12@sha256:3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807729cee3a0a403e53
+          image: quay.io/argoproj/argocd:v3.5.5@sha256:13db7b10db23283b1b36f855046602e18539a8a8204c9f6f039e8896c8897518
           imagePullPolicy: IfNotPresent
           args:
             - /usr/local/bin/argocd-applicationset-controller
@@ -32432,7 +32432,7 @@ metadata:
     app.kubernetes.io/component: notifications-controller
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 spec:
   replicas: 1
   revisionHistoryLimit: 3
@@ -32453,14 +32453,14 @@ spec:
         app.kubernetes.io/component: notifications-controller
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/part-of: argocd
-        app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+        app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
     spec:
       terminationGracePeriodSeconds: 30
       serviceAccountName: argocd-notifications-controller
       automountServiceAccountToken: true
       containers:
         - name: notifications-controller
-          image: quay.io/argoproj/argocd:v3.5.12@sha256:3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807729cee3a0a403e53
+          image: quay.io/argoproj/argocd:v3.5.5@sha256:13db7b10db23283b1b36f855046602e18539a8a8204c9f6f039e8896c8897518
           imagePullPolicy: IfNotPresent
           args:
             - /usr/local/bin/argocd-notifications
@@ -32584,7 +32584,7 @@ metadata:
     app.kubernetes.io/component: repo-server
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 spec:
   replicas: 1
   revisionHistoryLimit: 3
@@ -32604,14 +32604,14 @@ spec:
         app.kubernetes.io/component: repo-server
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/part-of: argocd
-        app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+        app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
     spec:
       terminationGracePeriodSeconds: 30
       serviceAccountName: argocd-repo-server
       automountServiceAccountToken: true
       containers:
       - name: repo-server
-        image: quay.io/argoproj/argocd:v3.5.12@sha256:3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807729cee3a0a403e53
+        image: quay.io/argoproj/argocd:v3.5.5@sha256:13db7b10db23283b1b36f855046602e18539a8a8204c9f6f039e8896c8897518
         imagePullPolicy: IfNotPresent
         args:
         - /usr/local/bin/argocd-repo-server
@@ -32943,7 +32943,7 @@ spec:
         - '-c'
         args:
         - /bin/cp --update=none /usr/local/bin/argocd /var/run/argocd/argocd && /bin/ln -sf /var/run/argocd/argocd /var/run/argocd/argocd-cmp-server
-        image: quay.io/argoproj/argocd:v3.5.12@sha256:3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807729cee3a0a403e53
+        image: quay.io/argoproj/argocd:v3.5.5@sha256:13db7b10db23283b1b36f855046602e18539a8a8204c9f6f039e8896c8897518
         imagePullPolicy: IfNotPresent
         name: copyutil
         resources:
@@ -33034,7 +33034,7 @@ metadata:
     app.kubernetes.io/component: server
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 spec:
   replicas: 1
   revisionHistoryLimit: 3
@@ -33054,14 +33054,14 @@ spec:
         app.kubernetes.io/component: server
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/part-of: argocd
-        app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+        app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
     spec:
       terminationGracePeriodSeconds: 30
       serviceAccountName: argocd-server
       automountServiceAccountToken: true
       containers:
       - name: server
-        image: quay.io/argoproj/argocd:v3.5.12@sha256:3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807729cee3a0a403e53
+        image: quay.io/argoproj/argocd:v3.5.5@sha256:13db7b10db23283b1b36f855046602e18539a8a8204c9f6f039e8896c8897518
         imagePullPolicy: IfNotPresent
         args:
         - /usr/local/bin/argocd-server
@@ -33520,7 +33520,7 @@ metadata:
     app.kubernetes.io/component: redis
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 spec:
   replicas: 1
   revisionHistoryLimit: 3
@@ -33536,7 +33536,7 @@ spec:
         app.kubernetes.io/component: redis
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/part-of: argocd
-        app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+        app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
     spec:
       securityContext:
         runAsNonRoot: true
@@ -33624,7 +33624,7 @@ metadata:
     app.kubernetes.io/component: application-controller
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 spec:
   replicas: 1
   revisionHistoryLimit: 5
@@ -33645,7 +33645,7 @@ spec:
         app.kubernetes.io/component: application-controller
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/part-of: argocd
-        app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+        app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
     spec:
       terminationGracePeriodSeconds: 30
       serviceAccountName: argocd-application-controller
@@ -33654,7 +33654,7 @@ spec:
       - args:
         - /usr/local/bin/argocd-application-controller
         - --metrics-port=8082
-        image: quay.io/argoproj/argocd:v3.5.12@sha256:3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807729cee3a0a403e53
+        image: quay.io/argoproj/argocd:v3.5.5@sha256:13db7b10db23283b1b36f855046602e18539a8a8204c9f6f039e8896c8897518
         imagePullPolicy: IfNotPresent
         name: application-controller
         env:
@@ -34049,7 +34049,7 @@ metadata:
     app.kubernetes.io/component: redis-secret-init
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 ---
 # Source: argo-cd/templates/redis-secret-init/role.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -34065,7 +34065,7 @@ metadata:
     app.kubernetes.io/component: redis-secret-init
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
   name: argocd-redis-secret-init
   namespace: "argocd"
 rules:
@@ -34098,7 +34098,7 @@ metadata:
     app.kubernetes.io/component: redis-secret-init
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
   name: argocd-redis-secret-init
   namespace: "argocd"
 roleRef:
@@ -34126,7 +34126,7 @@ metadata:
     app.kubernetes.io/component: redis-secret-init
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: argocd
-    app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+    app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
 spec:
   ttlSecondsAfterFinished: 60
   template:
@@ -34138,14 +34138,14 @@ spec:
         app.kubernetes.io/component: redis-secret-init
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/part-of: argocd
-        app.kubernetes.io/version: "v3.5.12-sha256-3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807"
+        app.kubernetes.io/version: "v3.5.5-sha256-13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0"
     spec:
       containers:
       - command:
           - argocd
           - admin
           - redis-initial-password
-        image: quay.io/argoproj/argocd:v3.5.12@sha256:3282bae2823f0ffb6d822c4dfcb227c485e92322a5666807729cee3a0a403e53
+        image: quay.io/argoproj/argocd:v3.5.5@sha256:13db7b10db23283b1b36f855046602e18539a8a8204c9f6f039e8896c8897518
         imagePullPolicy: IfNotPresent
         name: secret-init
         resources:

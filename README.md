@@ -8649,14 +8649,15 @@ report carries its public certificate as `sealingCertificate`.
 the cluster's own subscription, so a report naming another subscription
 cannot change the key the token is sealed to. The SealedSecret carries the
 `mitstack.dev/sealed-for` annotation, an HMAC of the certificate keyed by the
-token. While the mark still matches, the block keeps the SealedSecret main
-holds and commits nothing. A rotated token or a new certificate changes the
+token. While the mark still matches, the block keeps the SealedSecret already
+on the main branch of the cluster's repository and commits nothing. A rotated token or a new certificate changes the
 mark, and the next subscribe seals the token again.
 
 The autoscaler and its three helper containers read the token only as their
 pod starts, so a new token reaches them only through a new pod. The block
-therefore writes the same mark onto the pod template of the autoscaler's
-Deployment. A new mark changes the template, and Kubernetes replaces the pod.
+therefore writes the same mark onto two pod templates: the autoscaler
+Deployment's, and that of the token wait Job described below. A new mark
+changes the Deployment's template, and Kubernetes replaces the pod.
 At the first release that carries this, each autoscaled cluster's autoscaler
 pod restarts once, and the block seals the token again once, because a token
 sealed earlier gives its Secret no mark.
@@ -8671,14 +8672,16 @@ new token. Two parts close that gap:
 - The autoscaler's Application runs `cluster-autoscaler-token-wait`, an Argo
   CD `Sync` hook in wave -1, before the Deployment in wave 0. It watches the
   Secret `kube-system/cluster-autoscaler-hcloud` with `kubectl wait` until
-  the Secret carries the mark the pod template names. Its account may only get
-  and watch that one Secret, and a get returns the token too.
+  the Secret carries the mark the Job's own pod template names. Its account
+  may only get and watch that one Secret. A get returns the token too, so
+  that account can read the token, and no other Secret.
 
 A sync with no token change passes the hook at once, since the marks already
 match. A token sealed before this release gives its Secret no mark, and the
 block needs the certificate from a kept node report to seal it again. While
-no kept report carries the certificate, the block leaves both pod templates
-without a mark, so the hook passes at once there too.
+no kept report carries the certificate, the block leaves both pod templates,
+the Deployment's and the token wait Job's, without a mark, so the hook
+passes at once there too.
 
 The hook waits up to five minutes for the Secret to exist and up to five more
 for it to carry the mark. When either wait runs out, the hook fails, naming

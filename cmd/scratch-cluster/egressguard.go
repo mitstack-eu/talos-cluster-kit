@@ -34,7 +34,7 @@ const (
 	// guardFetchesWait bounds the follow for the guard's and the policy writer's fetches: a guard pod backs off at most
 	// 30 seconds between failed fetches, and its second answer comes a hold after its first.
 	guardFetchesWait = 5 * time.Minute
-	// grownSetWait bounds the follow for each guard pod taking the grown set, which a held fetch takes at once.
+	// grownSetWait bounds waiting for each guard pod to take a changed set, which a held fetch takes at once.
 	grownSetWait = 2 * time.Minute
 	// reachProbeCaller is the name the run's own fetches give the stand-in, which no guard pod carries.
 	reachProbeCaller = "scratch-cluster"

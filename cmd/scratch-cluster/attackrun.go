@@ -36,6 +36,8 @@ const (
 	attackSetWait = report.Interval + 2*time.Minute
 	// denyListWait outlasts a node report's interval, since a report brings a joined node's address to the deny list.
 	denyListWait = report.Interval + 2*time.Minute
+	// guardRolloutWait leaves room for each guard replica in turn to pull its image and start.
+	guardRolloutWait = 5 * time.Minute
 	// monitorSeconds outlasts every wait between the monitor's start and the bypass call's drop, since the monitor's clock
 	// starts first.
 	monitorSeconds    = int((monitorReadyWait + checkJobWait + dropAfterBypass + time.Minute) / time.Second)
@@ -198,8 +200,14 @@ func serveAttackSet(ctx context.Context, in inputs, a *access, route reachRoute,
 	if err != nil {
 		return report.ReachJob{}, err
 	}
-	deadline := time.Now().Add(attackSetWait)
-	after, last := "", error(nil)
+	return awaitAttackSet(ctx, route, token, want, attackSetWait, fetchRetryPause)
+}
+
+// awaitAttackSet asks past a set that lacks the copy at once, since the stand-in holds a fetch naming its current version
+// until the set changes.
+func awaitAttackSet(ctx context.Context, route reachRoute, token string, want reachHosts, wait, pause time.Duration) (report.ReachJob, error) {
+	deadline := time.Now().Add(wait)
+	after, last := "", errors.New("no fetch ran")
 	for time.Now().Before(deadline) {
 		code, job, err := route.fetch(ctx, token, after)
 		switch {
@@ -216,12 +224,12 @@ func serveAttackSet(ctx context.Context, in inputs, a *access, route reachRoute,
 			continue
 		}
 		select {
-		case <-time.After(fetchRetryPause):
+		case <-time.After(pause):
 		case <-ctx.Done():
 			return report.ReachJob{}, ctx.Err()
 		}
 	}
-	return report.ReachJob{}, fmt.Errorf("within %s the stand-in never served the attack's set: %w", attackSetWait, last)
+	return report.ReachJob{}, fmt.Errorf("within %s the stand-in never served the attack's set: %w", wait, last)
 }
 
 func handReachHosts(ctx context.Context, j followedJournal, file string) error {
@@ -276,7 +284,7 @@ func checkDenyList(ctx context.Context, a *access, nodes []clusterNode) (string,
 // writer restarts the guard only after it writes the list.
 func awaitGuardRollout(ctx context.Context, a *access, deny string) error {
 	path := "/apis/apps/v1/namespaces/" + components.EgressGuardNamespace + "/deployments"
-	return a.watch(ctx, path, "guard's Deployment", components.EgressGuardName, grownSetWait, func(object json.RawMessage) (bool, error) {
+	return a.watch(ctx, path, "guard's Deployment", components.EgressGuardName, guardRolloutWait, func(object json.RawMessage) (bool, error) {
 		return guardRolledOut(object, deny)
 	})
 }
@@ -318,8 +326,8 @@ func countersScript() string {
 		components.EgressGuardMetricsPort, egressnames.RefusedTunnelsMetric)
 }
 
-// attackGuardPod waits out the copy's first token past the guard's leeway, so the expired case carries a token the guard
-// once took.
+// attackGuardPod runs the attack through pod and judges its answers, log lines and counts, starting only once the copy's
+// first token expired past the guard's leeway, so the expired case carries a token the guard once took.
 func attackGuardPod(ctx context.Context, in inputs, a *access, prep attackPrep, pod guardPod) error {
 	if err := waitUntil(ctx, prep.expiry.Add(reportproof.Leeway+holdSlack)); err != nil {
 		return err
@@ -580,13 +588,8 @@ func checkBypassDrop(ctx context.Context, in inputs, a *access, pod guardPod, st
 	stream, cancel := context.WithCancel(ctx)
 	defer cancel()
 	lines, listening, followed := followLog(stream, a, agents+"/"+cilium+"/log?follow=true&container="+url.QueryEscape(monitor))
-	select {
-	case <-listening:
-	case err := <-followed:
-		return fmt.Errorf("the drop monitor's log ended before it printed %q: %v; it printed:\n%s", monitorListening, err,
-			strings.Join(lines(), "\n"))
-	case <-time.After(monitorReadyWait):
-		return fmt.Errorf("the drop monitor never printed %q", monitorListening)
+	if err := awaitMonitorListening(listening, followed, lines, monitorReadyWait); err != nil {
+		return err
 	}
 	name := probeName(in, "bypass")
 	bypass, err := a.runJob(ctx, attackNamespace, name, attackJob(in, name, bypassScript(standIn), "default", pod.node, false))
@@ -597,19 +600,42 @@ func checkBypassDrop(ctx context.Context, in inputs, a *access, pod guardPod, st
 	case <-time.After(dropAfterBypass):
 	case <-ctx.Done():
 	}
-	var broke error
-	select {
-	case broke = <-followed:
-	default:
-		cancel()
-		<-followed
-	}
+	stopped := stopFollow(cancel, followed)
 	out, err := judgeBypassDrop(bypass, lines(), standIn)
 	sayAll(out)
-	if err != nil && broke != nil {
-		return errors.Join(err, fmt.Errorf("the drop monitor's log broke off before the run stopped it: %w", broke))
+	if err != nil && stopped != nil {
+		return errors.Join(err, stopped)
 	}
 	return err
+}
+
+func awaitMonitorListening(listening <-chan struct{}, followed <-chan error, lines func() []string, wait time.Duration) error {
+	select {
+	case <-listening:
+		return nil
+	case err := <-followed:
+		return fmt.Errorf("the drop monitor's log ended before it printed %q: %v; it printed:\n%s", monitorListening, err,
+			strings.Join(lines(), "\n"))
+	case <-time.After(wait):
+		return fmt.Errorf("the drop monitor never printed %q", monitorListening)
+	}
+}
+
+// stopFollow treats the cancellation it causes as a clean end, so only a stream that ended on its own reports.
+func stopFollow(cancel context.CancelFunc, followed <-chan error) error {
+	select {
+	case err := <-followed:
+		if err == nil {
+			return errors.New("the drop monitor's log ended before the run stopped it, so its timeout may have run out")
+		}
+		return fmt.Errorf("the drop monitor's log broke off before the run stopped it: %w", err)
+	default:
+	}
+	cancel()
+	if err := <-followed; err != nil && !errors.Is(err, context.Canceled) {
+		return fmt.Errorf("the drop monitor's log broke off: %w", err)
+	}
+	return nil
 }
 
 func awaitEphemeralStarted(ctx context.Context, a *access, pods, pod, name string) error {

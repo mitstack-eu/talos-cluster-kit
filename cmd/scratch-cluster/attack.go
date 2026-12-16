@@ -177,8 +177,6 @@ func tunnelArgs(host string) []string {
 	return []string{"--proxytunnel", "https://" + net.JoinHostPort(host, "443") + "/"}
 }
 
-// attackCases are the calls the attack makes: each refusal of block-kit's guard tests a pod can provoke, two tunnels the
-// guard lets through, and the tunnels its hello check closes.
 func attackCases(prefix string, t attackTargets) []attackCase {
 	var cases []attackCase
 	add := func(c attackCase) {
@@ -251,8 +249,8 @@ func attackCases(prefix string, t attackTargets) []attackCase {
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-// attackScriptHead defines ask, which calls the guard through curl, and raw, which opens a tunnel with bash alone and
-// then stays silent or writes a hello one byte a record.
+// attackScriptHead opens raw's tunnel with bash alone, since curl can neither hold a tunnel silent nor send a hello in
+// one-byte records.
 const attackScriptHead = `set -u
 trap '' PIPE
 guard=@GUARD@

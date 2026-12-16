@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -285,7 +286,21 @@ func TestJudgeGrownSet_QuotesEachGuardPodTakingTheNewSetAsSoonAsTheStandInTookTh
 	assert.Contains(t, lines[1], "0.2s after")
 }
 
-func TestJudgeGrownSet_RefusesASetThatDidNotChangeOrCameOnlyWhenTheHoldEnded(t *testing.T) {
+// withTook is lines with the stand-in's line on taking the grown file reading text.
+func withTook(lines []standInLine, text string) []standInLine {
+	out := slices.Clone(lines)
+	for i := range out {
+		if strings.HasPrefix(out[i].text, reachHostsTaken) {
+			out[i].text = text
+		}
+	}
+	return out
+}
+
+// A guard pod the stand-in never wakes re-fetches when its own hold ends, which can fall anywhere in the 50 seconds
+// after the stand-in takes the file, so only an answer within seconds shows the wake-up.
+func TestJudgeGrownSet_RefusesASetThatDidNotChangeNamedNoVersionOrCameLaterThanAWokenFetch(t *testing.T) {
+	file := reachHostsTaken + " from /var/lib/scratch-stand-in/reach-hosts: 2 blocks and 3 hosts"
 	for name, c := range map[string]struct {
 		lines []standInLine
 		want  string
@@ -294,6 +309,11 @@ func TestJudgeGrownSet_RefusesASetThatDidNotChangeOrCameOnlyWhenTheHoldEnded(t *
 		"the same set":                     {lines: grownLines(time.Second, "v1", 2), want: "never served the grown set v2"},
 		"two hosts where three were named": {lines: grownLines(time.Second, "v2", 2), want: "2 hosts, want 3"},
 		"answered when the hold ended":     {lines: grownLines(49*time.Second, "v2", 3), want: "49.0s after"},
+		"answered by the pod's own re-fetch thirty seconds on": {
+			lines: grownLines(30*time.Second, "v2", 3), want: "30.0s after"},
+		"a took line naming no version": {lines: withTook(grownLines(time.Second, "v2", 3), file), want: "names no set it serves"},
+		"a took line serving no set yet": {
+			lines: withTook(grownLines(time.Second, "v2", 3), file+", serving -"), want: "names no set it serves"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := judgeGrownSet(c.lines, []string{guardPodA, guardPodB}, 3, 50*time.Second)
@@ -453,19 +473,43 @@ func TestEphemeralEnded_ReadsOnlyTheNamedContainersEnd(t *testing.T) {
 	}
 }
 
+type probeJob struct {
+	Metadata struct {
+		Labels map[string]string `json:"labels"`
+	} `json:"metadata"`
+	Spec struct {
+		TTLSecondsAfterFinished *int `json:"ttlSecondsAfterFinished"`
+		Template                struct {
+			Metadata struct {
+				Labels map[string]string `json:"labels"`
+			} `json:"metadata"`
+			Spec struct {
+				Containers []probeContainer `json:"containers"`
+			} `json:"spec"`
+		} `json:"template"`
+	} `json:"spec"`
+}
+
 func TestMetricsProbeJob_RunsAsNonRootWithEveryCapabilityDroppedAndNoEscalation(t *testing.T) {
-	job := asJSON[struct {
-		Spec struct {
-			Template struct {
-				Spec struct {
-					Containers []probeContainer `json:"containers"`
-				} `json:"spec"`
-			} `json:"template"`
-		} `json:"spec"`
-	}](t, metricsProbeJob(inputs{label: "mit7286", toolsImage: testToolsImage}, "echo probe"))
+	job := asJSON[probeJob](t, metricsProbeJob(inputs{label: "mit7286", toolsImage: testToolsImage}, "echo probe"))
 
 	require.Len(t, job.Spec.Template.Spec.Containers, 1)
 	assertRestricted(t, job.Spec.Template.Spec.Containers[0])
+}
+
+// The Job and its pod carry the run's label, which marks what the run makes beside the kit's own, and the cluster
+// deletes the Job once it ends, since an ended Job keeps its pod.
+func TestMetricsProbeJob_CarriesTheRunsLabelLimitsItsPodAndIsDeletedOnceItEnds(t *testing.T) {
+	job := asJSON[probeJob](t, metricsProbeJob(inputs{label: "mit7286", toolsImage: testToolsImage}, "echo probe"))
+
+	assert.Equal(t, "mit7286", job.Metadata.Labels[loopLabel])
+	assert.Equal(t, "mit7286", job.Spec.Template.Metadata.Labels[loopLabel])
+	require.Len(t, job.Spec.Template.Spec.Containers, 1)
+	limits := job.Spec.Template.Spec.Containers[0].Resources.Limits
+	assert.NotEmpty(t, limits["cpu"])
+	assert.NotEmpty(t, limits["memory"])
+	require.NotNil(t, job.Spec.TTLSecondsAfterFinished, "an ended Job the cluster never deletes")
+	assert.Positive(t, *job.Spec.TTLSecondsAfterFinished, "a TTL of 0 deletes the Job before the run reads its log")
 }
 
 func TestGuardReachPolicy_AdmitsTheGuardPodsToTheStandInsAddressOnHTTPSAlone(t *testing.T) {

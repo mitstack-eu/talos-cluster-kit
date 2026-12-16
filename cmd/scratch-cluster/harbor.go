@@ -167,7 +167,7 @@ func checkHarborWith(ctx context.Context, in inputs, run harborRun) error {
 		say("%s", line)
 	}
 	if judged != nil {
-		judged = fmt.Errorf("Harbor's setup Jobs: %w", judged)
+		judged = fmt.Errorf("the setup Jobs of Harbor: %w", judged)
 		if run.upgrade == (engineUpgrade{}) {
 			return judged
 		}
@@ -541,7 +541,7 @@ func bucketDeleteAnswer(status int, body []byte) error {
 	if (status >= 200 && status < 300) || status == http.StatusNotFound {
 		return nil
 	}
-	return fmt.Errorf("Scaleway kept the bucket, answering HTTP %d: %s", status, strings.TrimSpace(string(body)))
+	return fmt.Errorf("the bucket stays at Scaleway, which answered HTTP %d: %s", status, strings.TrimSpace(string(body)))
 }
 
 func bucketAddress(in inputs) string {
@@ -683,7 +683,7 @@ func bucketToDelete(l runLabel, status int, body []byte) (bool, error) {
 	if status == http.StatusNotFound && xml.Unmarshal(body, &answer) == nil && answer.Code == "NoSuchBucket" {
 		return false, nil
 	}
-	return false, fmt.Errorf("Scaleway answered the tags of the bucket %s with HTTP %d: %s, and teardown keeps a bucket it "+
+	return false, fmt.Errorf("the tags of the bucket %s got HTTP %d from Scaleway: %s, and teardown keeps a bucket it "+
 		"cannot prove the run's", l.harborBucket(), status, strings.TrimSpace(string(body)))
 }
 

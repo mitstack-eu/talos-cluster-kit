@@ -144,7 +144,7 @@ func forwardsLogs(logging *v1alpha1.LoggingConfig) bool {
 	}
 	want := loopbackLogURL(components.ServiceLogPort).String()
 	return slices.ContainsFunc(logging.LoggingDestinations, func(d v1alpha1.LoggingDestination) bool {
-		return d.LoggingEndpoint != nil && d.LoggingEndpoint.URL != nil && d.LoggingEndpoint.URL.String() == want
+		return d.LoggingEndpoint != nil && d.LoggingEndpoint.URL != nil && d.LoggingEndpoint.String() == want
 	})
 }
 
@@ -298,7 +298,7 @@ func endpointAddress(d *k8s.KubeClusterConfigV1Alpha1) (netip.Addr, error) {
 	if d.ClusterEndpointConfig.URL == nil {
 		return netip.Addr{}, errors.New("the cluster names no API endpoint")
 	}
-	addr, err := netip.ParseAddr(d.ClusterEndpointConfig.URL.Hostname())
+	addr, err := netip.ParseAddr(d.ClusterEndpointConfig.Hostname())
 	if err != nil {
 		return netip.Addr{}, fmt.Errorf("the cluster's API endpoint %s names no address: %w", d.ClusterEndpointConfig.URL, err)
 	}

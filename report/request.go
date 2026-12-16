@@ -93,5 +93,5 @@ func TemplatePod(name string, spec []byte) (WaitingPod, error) {
 	if s.Affinity.NodeAffinity.Required != nil {
 		p.NodeSelectorTerms = s.Affinity.NodeAffinity.Required.NodeSelectorTerms
 	}
-	return WaitingPod{Name: name, placement: p, request: s.podRequests.reserved()}, nil
+	return WaitingPod{Name: name, placement: p, request: s.reserved()}, nil
 }

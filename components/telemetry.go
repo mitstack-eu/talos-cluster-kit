@@ -99,8 +99,8 @@ const ServiceLogPort = 5170
 // collectorImage is the pinned opentelemetry-collector-contrib release, by digest.
 var collectorImage = Image{
 	Name:   "docker.io/otel/opentelemetry-collector-contrib",
-	Tag:    "0.163.1",
-	Digest: "sha256:1175b03003053962012f5a231f5567f66a3e8fdb960c7835c0e48f7aa1555806",
+	Tag:    "0.167.0",
+	Digest: "sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0",
 }
 
 // TelemetryExport is the OTLP backend the block requires, as that resource outputs it; the zero export runs no Collector.

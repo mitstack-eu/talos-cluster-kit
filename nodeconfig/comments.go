@@ -156,9 +156,10 @@ func (s *commentScanner) scan(body string, from, parent int) int {
 		c := body[i]
 		switch {
 		case s.quote == '"':
-			if c == '\\' {
+			switch c {
+			case '\\':
 				i++
-			} else if c == '"' {
+			case '"':
 				s.quote, closed = 0, i+1
 			}
 		case s.quote == '\'':

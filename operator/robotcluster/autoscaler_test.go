@@ -188,6 +188,22 @@ func TestAutoscaler_ATokenSealedBeforeItsSecretCarriedTheMarkIsSealedAnewOnceWit
 	assert.Equal(t, head, e.GitHub.Head(e.Repo()), "a token that marks its Secret is not sealed again")
 }
 
+func TestAutoscaler_AClusterWhoseMainLacksTheTokenFileReadsAsHoldingNoSealedKeyAndTheNextSubscribeSealsIt(t *testing.T) {
+	t.Parallel()
+	e := settledAutoscaled(t)
+	e.GitHub.RemoveFile(e.Repo(), tokenFile)
+
+	said := e.Observe().StatusDetail
+	e.EnsureOrWait("the subscribe that seals the token")
+
+	assert.Contains(t, said, "main holds no sealed Hetzner key for the autoscaler yet", "why the cluster is not present")
+	assert.Contains(t, said, tokenFile, "the file the next subscribe writes")
+	assert.NotContains(t, said, "the Hetzner key changed", "no key was held to change")
+	token, ok := sealedToken(e)
+	require.True(t, ok, "the next subscribe commits the sealed token")
+	assert.Equal(t, e.HetznerToken, token)
+}
+
 func TestAutoscaler_ATokenWhoseSecretCarriesNoMarkLeavesTheTokenWaitNothingToWaitForWhileNoReportCarriesTheCertificate(t *testing.T) {
 	t.Parallel()
 	e := settledAutoscaled(t)

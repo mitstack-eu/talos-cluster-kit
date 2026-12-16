@@ -21,7 +21,9 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
-func TestAPIServer_TheRetirerReadsANodeListLongerThanAPipeHoldsAndAServerListLongerThanOneArgumentHoldsAndDeletesTheNodeObjectOfAWorkerWhoseServerIsGone(t *testing.T) {
+// startAutoscaler starts an API server holding the built-in objects of a rendered one-location autoscaler, which it returns.
+func startAutoscaler(t *testing.T) (*apiServer, []byte) {
+	t.Helper()
 	server := startAPIServer(t)
 	in := components.AutoscalerInputs{
 		Pool:       components.AutoscalerPool{Min: 1, Max: 3, ServerTypes: []string{"cpx32"}, Locations: []string{"fsn1"}, IdleMinutes: 15},
@@ -32,6 +34,11 @@ func TestAPIServer_TheRetirerReadsANodeListLongerThanAPipeHoldsAndAServerListLon
 	require.NoError(t, err)
 	rendered := testutil.Manifest(t, components.AutoscalerName, manifests).Bytes
 	server.admin(t, builtInObjects(t, rendered), "apply", "-f", "-")
+	return server, rendered
+}
+
+func TestAPIServer_TheRetirerReadsANodeListLongerThanAPipeHoldsAndAServerListLongerThanOneArgumentHoldsAndDeletesTheNodeObjectOfAWorkerWhoseServerIsGone(t *testing.T) {
+	server, rendered := startAutoscaler(t)
 	gone := "shop-sub-0123-steady-cpx32-fsn1-0dead"
 	server.admin(t, workerNodes(gone), "create", "-f", "-")
 	require.Greater(t, len(server.admin(t, nil, "get", "nodes", "--output", "json")), 64<<10, "the node list outgrows the 64 KiB a pipe holds")
@@ -56,16 +63,7 @@ func TestAPIServer_TheRetirerReadsANodeListLongerThanAPipeHoldsAndAServerListLon
 }
 
 func TestAPIServer_TheTokenWaitPassesAtOnceOnTheSameKeyWaitsForANewKeysMarkAndFailsNamingTheSecretAndTheMarkWhenItNeverComes(t *testing.T) {
-	server := startAPIServer(t)
-	in := components.AutoscalerInputs{
-		Pool:       components.AutoscalerPool{Min: 1, Max: 3, ServerTypes: []string{"cpx32"}, Locations: []string{"fsn1"}, IdleMinutes: 15},
-		NamePrefix: "shop-sub-0123", SnapshotLabels: "mitstack.dev/role=worker-image", Network: "4711", Firewall: "4712",
-		ServerLabels: map[string]string{"mitstack.dev/role": "cloud-worker"}, Region: "eu-central",
-	}
-	_, manifests, err := components.Default().Autoscaler(&in, testutil.ToolsImage)
-	require.NoError(t, err)
-	rendered := testutil.Manifest(t, components.AutoscalerName, manifests).Bytes
-	server.admin(t, builtInObjects(t, rendered), "apply", "-f", "-")
+	server, rendered := startAutoscaler(t)
 	markSecret := func(mark string) func() {
 		return func() {
 			server.admin(t, nil, "annotate", "--overwrite", "--namespace", components.AutoscalerNamespace,

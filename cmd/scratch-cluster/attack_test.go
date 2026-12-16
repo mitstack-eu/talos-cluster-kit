@@ -336,15 +336,24 @@ func attackReadingOf(t *testing.T, cases []attackCase) attackReading {
 			pod = append(pod, "case "+c.id+" 200 404 0")
 		}
 		switch {
+		case c.reason == "request_unreadable":
+			guard = append(guard, logLine(map[string]any{"msg": "CANONICAL-PROXY-DECISION", "trace_id": c.id,
+				"error": "address [fd00::1:443: missing ']' in address"}))
 		case c.want == http.StatusProxyAuthRequired:
 			refusal := "the block reaches no such exact host and port"
-			if c.refused.IsValid() {
-				refusal = "no valid IP found among resolved addresses - " + c.refused.String() + " denied by rule 'Deny: Private Range'"
+			switch {
+			case c.refused.IsValid():
+				refusal = "no valid IP found among resolved addresses - " + c.refused.String() +
+					" denied by rule 'Deny: Private Range'. an exact host of the block"
+			case c.reason == "no_token" || c.reason == "token_refused" || c.reason == "account_unmapped":
+				refusal = "Client role cannot be determined"
 			}
 			if c.subject != "" {
-				refusal = "the token's account " + c.subject + " is mapped to no block of the set"
+				guard = append(guard, logLine(map[string]any{"msg": "Unable to get role for request", "level": "error",
+					"error": "the token's account " + c.subject + " is mapped to no block of the set", "is_missing_role": false}))
 			}
-			guard = append(guard, logLine(map[string]any{"msg": "CANONICAL-PROXY-DECISION", "trace_id": c.id, "allow": false, "error": refusal}))
+			guard = append(guard, logLine(map[string]any{"msg": "CANONICAL-PROXY-DECISION", "trace_id": c.id, "allow": false,
+				"decision_reason": refusal}))
 		case c.reason == "":
 			guard = append(guard, logLine(map[string]any{"msg": "CANONICAL-PROXY-DECISION", "trace_id": c.id, "allow": true}),
 				logLine(map[string]any{"msg": "CANONICAL-PROXY-CN-CLOSE", "trace_id": c.id, "outbound_remote_addr": c.reached}))
@@ -992,6 +1001,35 @@ func TestAwaitAttackSet_PausesAfterAFailedFetchAndAsksPastASetThatLacksTheCopy(t
 	require.Len(t, asked, 3)
 	assert.GreaterOrEqual(t, asked[1].Sub(asked[0]), pause, "a failed fetch waits the pause before the next")
 	assert.Equal(t, []string{"", "", "v1"}, afters, "a set lacking the copy is asked past, which the stand-in holds until it changes")
+}
+
+func TestRefreshInCluster_PointsThePodNameAtARunningGuardPodOnceTheRolloutReplacedTheOne(t *testing.T) {
+	var mu sync.Mutex
+	var patched []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		patched = append(patched, r.Method+" "+r.URL.Path+" "+string(body))
+		mu.Unlock()
+		answerJSON(w, http.StatusOK, map[string]any{})
+	}))
+	defer srv.Close()
+	a := &access{kube: srv.Client(), base: srv.URL}
+	targets := testAttackTargets()
+	same := guardPod{name: "guard-a", ip: targets.inCluster.String(), node: "node-1"}
+	replaced := guardPod{name: "guard-c", ip: "10.244.3.9", node: "node-1"}
+
+	kept, err := refreshInCluster(context.Background(), a, targets, same)
+	require.NoError(t, err)
+	assert.Equal(t, targets, kept)
+	assert.Empty(t, patched, "a pod still running at the address the name answers")
+
+	moved, err := refreshInCluster(context.Background(), a, targets, replaced)
+	require.NoError(t, err)
+	assert.Equal(t, netip.MustParseAddr("10.244.3.9"), moved.inCluster)
+	require.Len(t, patched, 1)
+	assert.Contains(t, patched[0], "PATCH /apis/discovery.k8s.io/v1/namespaces/"+attackNamespace+"/endpointslices/in-cluster")
+	assert.Contains(t, patched[0], `"10.244.3.9"`)
 }
 
 func TestAwaitAttackSet_NamesTheWaitWhenNoFetchRan(t *testing.T) {

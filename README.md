@@ -10368,9 +10368,9 @@ The run goes through these steps:
    the guard does, until each attack block carries its copy's account. A node
    report brings that account, so this takes up to 5 minutes.
 3. It waits until the deny list in the guard's ConfigMap names each node's
-   address, then says which node joined after the guard started. A scratch
-   cluster's nodes hold no public address, so each node case tries a private
-   one. To prove a node that joins late, rerun under the same label with
+   address, then says which node joined after the guard started. The kit gives
+   a public address to its gateways alone, so each node case tries a node's
+   private one. To prove a node that joins late, rerun under the same label with
    `-every-location`, which adds two workers.
 4. It waits until the guard's Deployment runs its newest template on every
    replica, and until the stand-in served the attack's set to each guard pod.

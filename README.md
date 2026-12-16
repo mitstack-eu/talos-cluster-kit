@@ -10400,7 +10400,10 @@ The run goes through these steps:
 3. It waits until the deny list in the guard's ConfigMap names each node's
    address, then says which node joined after the guard started. The kit gives
    a public address to its gateways alone, so each node case tries a node's
-   private one. To prove a node that joins late, rerun under the same label with
+   private one. The node network range on the same list refuses that address
+   too, so the refusal cannot tell which entry matched, and this read alone
+   proves each node's entry. A run in which no node joined late passes and says
+   so. To prove a node that joins late, rerun under the same label with
    `-every-location`, which adds two workers.
 4. It waits until the guard's pod template carries the digest of the deny list
    it read and every replica runs that template. The policy writer restarts the
@@ -10483,6 +10486,7 @@ A scratch run leaves these open:
 | A dial whose tunnel host the guard cannot read, counted as `tunnel_host_unknown` | The guard counts it only for a dial that carries no decision from Smokescreen, which no request makes |
 | A drop logged through Hubble, Cilium's flow export | The kit runs Cilium without Hubble, so the drop monitor stands in |
 | A node's public address | The kit gives a public address to its gateways alone |
+| A refusal matching a node's own entry on the deny list | A node's private address also falls in the node network range on the list, which Smokescreen checks the same way |
 | The platform's own reach route | The stand-in serves the set in its place |
 
 ### How you prove a Robot worker's helper on the scratch account

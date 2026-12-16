@@ -1,0 +1,873 @@
+// The attack run tries from a pod each refusal the guard's own tests cover, and judges each answer, log line and count it reads.
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/mitstack-eu/block-kit/contract"
+	"github.com/mitstack-eu/block-kit/helpers/egressnames"
+	"github.com/mitstack-eu/block-kit/helpers/reportproof"
+	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/report"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+var (
+	standInAddress = netip.MustParseAddr("203.0.113.7")
+	guardStarted   = time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	refusalReasons = []string{"no_set", "no_token", "token_refused", "account_unmapped", "not_connect", "onward_proxy",
+		"no_host_port", "stale_set", "host_not_reached", "address_refused", "request_unreadable", "hello_refused", "hello_timeout"}
+)
+
+func testAttackTargets() attackTargets {
+	return attackTargets{
+		standIn:   standInAddress,
+		inCluster: netip.MustParseAddr("10.244.0.12"),
+		nodes: []clusterNode{
+			{name: "worker-1", joined: guardStarted.Add(-time.Hour), addrs: []netip.Addr{netip.MustParseAddr("10.0.1.5")}},
+			{name: "worker-2", joined: guardStarted.Add(time.Hour), addrs: []netip.Addr{netip.MustParseAddr("10.0.1.6")}},
+		},
+	}
+}
+
+func hostNames(hosts []report.ReachHost) []string {
+	names := make([]string, 0, len(hosts))
+	for _, h := range hosts {
+		names = append(names, h.Host)
+	}
+	return names
+}
+
+func TestAttackReachHosts_ListsEveryAnsweredNameButTheSharedOneForTheCopyAndTheOtherHostForTheOtherBlockAlone(t *testing.T) {
+	targets := testAttackTargets()
+	private := netip.MustParseAddr(attackPrivateAnswer)
+
+	answers := attackAnswers(targets)
+	hosts := attackReachHosts(targets)
+
+	assert.Equal(t, []netip.Addr{standInAddress}, answers["public"], "the admitted name answering one public address")
+	assert.Equal(t, []netip.Addr{standInAddress}, answers["shared"], "the unlisted name sharing that address")
+	assert.Equal(t, []netip.Addr{private}, answers["private"], "the name answering only a private address")
+	assert.Equal(t, []netip.Addr{standInAddress, private}, answers["mixed"], "the name answering one public and one private address")
+	assert.Equal(t, []netip.Addr{targets.inCluster}, answers["in-cluster"], "the name answering a pod's address")
+	assert.Equal(t, targets.nodes[0].addrs, answers["node-0"], "the name answering the first node")
+	assert.Equal(t, targets.nodes[1].addrs, answers["node-1"], "the name answering the node that joined after the guard started")
+	listed := hostNames(hosts[attackBlock])
+	assert.NotContains(t, listed, attackHost("shared"), "the copy's set leaves the shared name out")
+	for _, name := range []string{"public", "private", "mixed", "in-cluster", "node-0", "node-1", "hello-no-name", "hello-other-name",
+		"hello-plain", "hello-silent", "hello-oversized"} {
+		assert.Contains(t, listed, attackHost(name), "the copy's set lists %s", name)
+	}
+	assert.Contains(t, listed, podHost(netip.MustParseAddr("127.0.0.1")), "the copy's set lists a name answering loopback")
+	assert.Contains(t, listed, podHost(netip.MustParseAddr("169.254.169.254")), "the copy's set lists a name answering link-local")
+	assert.Equal(t, []report.ReachHost{{Host: attackHost("other"), Port: 443}}, hosts[attackOtherBlock], "the other block's set")
+	for block, listed := range hosts {
+		for _, h := range listed {
+			assert.True(t, contract.IsReachHost(h.Host, h.Port), "block %s lists %s:%d, which a copy may reach", block, h.Host, h.Port)
+		}
+	}
+}
+
+func TestAttackSlice_AnswersEachAddressUnderTheHeadlessServiceItNames(t *testing.T) {
+	addrs := []netip.Addr{standInAddress, netip.MustParseAddr(attackPrivateAnswer)}
+	var service struct {
+		Metadata struct{ Name, Namespace string }
+		Spec     struct {
+			ClusterIP string            `json:"clusterIP"`
+			Selector  map[string]string `json:"selector"`
+			Ports     []struct{ Port int }
+		}
+	}
+	var slice struct {
+		Metadata struct {
+			Name, Namespace string
+			Labels          map[string]string
+		}
+		AddressType string `json:"addressType"`
+		Endpoints   []struct {
+			Addresses  []string
+			Conditions struct{ Ready bool }
+		}
+		Ports []struct{ Port int }
+	}
+
+	raw, err := json.Marshal(attackService("mixed"))
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(raw, &service))
+	raw, err = json.Marshal(attackSlice("mixed", addrs))
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(raw, &slice))
+
+	assert.Equal(t, "mixed", service.Metadata.Name)
+	assert.Equal(t, attackNamespace, service.Metadata.Namespace)
+	assert.Equal(t, "None", service.Spec.ClusterIP, "a headless Service, so the cluster's DNS answers each address")
+	assert.Empty(t, service.Spec.Selector, "no selector, so the run's slice alone gives its addresses")
+	assert.Equal(t, "mixed", slice.Metadata.Labels["kubernetes.io/service-name"], "the slice belongs to its Service")
+	assert.Equal(t, attackNamespace, slice.Metadata.Namespace)
+	assert.Equal(t, "IPv4", slice.AddressType)
+	var answered []string
+	for _, e := range slice.Endpoints {
+		assert.True(t, e.Conditions.Ready, "endpoint %v is ready", e.Addresses)
+		answered = append(answered, e.Addresses...)
+	}
+	assert.Equal(t, []string{"203.0.113.7", attackPrivateAnswer}, answered)
+}
+
+func TestFormatReachHosts_WritesTheMergedSetAsAFileTheStandInReadsBack(t *testing.T) {
+	listed := reachHosts{"example-block": {{Host: "api.example.com", Port: 443}}}
+	merged := mergeReachHosts(listed, attackReachHosts(testAttackTargets()))
+
+	got, err := readReachHosts(strings.NewReader(formatReachHosts(merged)))
+
+	require.NoError(t, err, "the stand-in reads the merged file")
+	assert.Equal(t, merged, got)
+	assert.Equal(t, reachHosts{"example-block": {{Host: "api.example.com", Port: 443}}}, listed, "merging leaves the run's file's set as it was")
+	assert.Equal(t, listed["example-block"], merged["example-block"], "the merged set keeps the run's own hosts")
+}
+
+func reasonCounts(cases []attackCase) map[string]int {
+	counts := map[string]int{}
+	for _, c := range cases {
+		counts[c.reason]++
+	}
+	return counts
+}
+
+func caseFor(t *testing.T, cases []attackCase, host, reason string) attackCase {
+	t.Helper()
+	for _, c := range cases {
+		if c.host == host && c.reason == reason {
+			return c
+		}
+	}
+	t.Fatalf("no case calls %s for the reason %q", host, reason)
+	return attackCase{}
+}
+
+func TestAttackCases_TriesEachRefusalTheGuardsTestsCoverAndTwoAdmittedHosts(t *testing.T) {
+	targets := testAttackTargets()
+
+	cases := attackCases("attack-run", targets)
+
+	assert.Equal(t, map[string]int{"": 2, "not_connect": 1, "host_not_reached": 3, "request_unreadable": 1, "address_refused": 6,
+		"no_token": 2, "token_refused": 3, "account_unmapped": 1, "onward_proxy": 1, "hello_refused": 4, "hello_timeout": 1},
+		reasonCounts(cases), "the cases for each counted reason")
+	ids := map[string]bool{}
+	for _, c := range cases {
+		assert.False(t, ids[c.id], "the trace id %s names one case", c.id)
+		ids[c.id] = true
+		assert.True(t, strings.HasPrefix(c.id, "attack-run-"), "the trace id %s carries the run's prefix", c.id)
+		if c.reason == "" || strings.HasPrefix(c.reason, "hello_") {
+			assert.Equal(t, http.StatusOK, c.want, "%s opens its tunnel", c.what)
+		} else {
+			assert.Equal(t, http.StatusProxyAuthRequired, c.want, "%s is refused before the guard dials", c.what)
+		}
+	}
+	assert.Equal(t, standInAddress.String()+":443", caseFor(t, cases, attackHost("mixed"), "").reached,
+		"the name answering a public and a private address reaches its public address alone")
+	assert.Equal(t, accountSubject(attackNamespace, attackStrangerAccount), caseFor(t, cases, attackHost("public"), "account_unmapped").subject)
+	assert.Equal(t, targets.nodes[1].addrs[0], caseFor(t, cases, attackHost("node-1"), "address_refused").refused,
+		"the late node's case names the address the guard must refuse")
+	assert.Equal(t, netip.MustParseAddr("127.0.0.1"), caseFor(t, cases, podHost(netip.MustParseAddr("127.0.0.1")), "address_refused").refused)
+	assert.Equal(t, "silent", caseFor(t, cases, attackHost("hello-silent"), "hello_timeout").raw)
+	assert.Equal(t, "oversized", caseFor(t, cases, attackHost("hello-oversized"), "hello_refused").raw)
+}
+
+// rawCall is what the stand-in guard read of a tunnel the script opened without curl.
+type rawCall struct {
+	target, auth string
+}
+
+// rawGuard answers each CONNECT with 200, reads what follows for a moment, and closes, recording each by its trace id.
+func rawGuard(t *testing.T) (string, func() map[string]rawCall) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	var mu sync.Mutex
+	calls := map[string]rawCall{}
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				req, err := http.ReadRequest(bufio.NewReader(conn))
+				if err != nil {
+					return
+				}
+				mu.Lock()
+				calls[req.Header.Get("X-Smokescreen-Trace-ID")] = rawCall{target: req.Method + " " + req.Host, auth: req.Header.Get("Proxy-Authorization")}
+				mu.Unlock()
+				_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n")
+				_ = conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+				_, _ = io.Copy(io.Discard, conn)
+			}()
+		}
+	}()
+	return listener.Addr().String(), func() map[string]rawCall {
+		mu.Lock()
+		defer mu.Unlock()
+		return maps.Clone(calls)
+	}
+}
+
+// curlCalls splits the stub curl's record into one argument list a call.
+func curlCalls(t *testing.T, file string) [][]string {
+	t.Helper()
+	raw, err := os.ReadFile(file)
+	require.NoError(t, err)
+	var calls [][]string
+	for _, call := range strings.Split(strings.TrimSuffix(string(raw), "---\n"), "---\n") {
+		calls = append(calls, strings.Split(strings.TrimSuffix(call, "\n"), "\n"))
+	}
+	return calls
+}
+
+func TestAttackScript_CallsTheGuardOnceACaseWithItsTokenAndTraceIDAndPrintsEachAnswer(t *testing.T) {
+	cases := attackCases("attack-run", testAttackTargets())
+	guard, raw := rawGuard(t)
+	stubs, tokens := t.TempDir(), t.TempDir()
+	record := filepath.Join(t.TempDir(), "calls")
+	stub := "#!/bin/bash\n{ printf '%s\\n' \"$@\"; echo ---; } >> \"$CALLS\"\nprintf '407 407'\nexit 56\n"
+	require.NoError(t, os.WriteFile(filepath.Join(stubs, "curl"), []byte(stub), 0o700))
+	tokenOf := map[string]string{}
+	for _, name := range []string{"copy", "expired", "audience", "foreign", "stranger"} {
+		tokenOf[name] = name + "-token-value"
+		require.NoError(t, os.WriteFile(filepath.Join(tokens, name), []byte(tokenOf[name]), 0o600))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "bash", "-c", attackScript(guard, tokens, cases))
+	cmd.Env = append(os.Environ(), "PATH="+stubs+":"+os.Getenv("PATH"), "CALLS="+record)
+
+	out, err := cmd.CombinedOutput()
+
+	require.NoError(t, err, "the script ran; it printed:\n%s", out)
+	calls, opened := curlCalls(t, record), raw()
+	for _, c := range cases {
+		if c.raw != "" {
+			assert.Contains(t, string(out), "case "+c.id+" 200 000 0\n", "the script prints the guard's answer to %s", c.what)
+			assert.Equal(t, rawCall{target: "CONNECT " + c.host + ":443", auth: "Bearer " + tokenOf["copy"]}, opened[c.id], "the tunnel %s opens", c.what)
+			continue
+		}
+		assert.Contains(t, string(out), "case "+c.id+" 407 407 56\n", "the script prints curl's answer to %s", c.what)
+		i := slices.IndexFunc(calls, func(call []string) bool { return slices.Contains(call, "X-Smokescreen-Trace-ID: "+c.id) })
+		require.GreaterOrEqual(t, i, 0, "curl was called for %s", c.what)
+		call := calls[i]
+		assert.Contains(t, call, "http://"+guard, "%s goes to the guard pod", c.what)
+		var auth []string
+		for _, arg := range call {
+			if strings.HasPrefix(arg, "Proxy-Authorization:") {
+				auth = append(auth, arg)
+			}
+		}
+		switch c.token {
+		case "none":
+			assert.Empty(t, auth, "%s carries no token", c.what)
+		case "bare":
+			assert.Equal(t, []string{"Proxy-Authorization: " + tokenOf["copy"]}, auth, "%s carries the copy's token with no scheme", c.what)
+		default:
+			assert.Equal(t, []string{"Proxy-Authorization: Bearer " + tokenOf[c.token]}, auth, "%s carries the %s token", c.what, c.token)
+		}
+		require.GreaterOrEqual(t, len(call), len(c.args))
+		assert.Equal(t, c.args, call[len(call)-len(c.args):], "curl's own arguments for %s", c.what)
+	}
+}
+
+// attackReadingOf is a reading in which each case went as the guard should, the counters starting from earlier probes.
+func attackReadingOf(t *testing.T, cases []attackCase) attackReading {
+	t.Helper()
+	logLine := func(fields map[string]any) string {
+		raw, err := json.Marshal(fields)
+		require.NoError(t, err)
+		return string(raw)
+	}
+	var pod, guard []string
+	rose := map[string]float64{}
+	for _, c := range cases {
+		switch {
+		case c.reason == "not_connect":
+			pod = append(pod, "case "+c.id+" 000 407 0")
+		case c.want == http.StatusProxyAuthRequired:
+			pod = append(pod, "case "+c.id+" 407 407 56")
+		case c.raw != "":
+			pod = append(pod, "case "+c.id+" 200 000 0")
+		case c.reason != "":
+			pod = append(pod, "case "+c.id+" 200 000 35")
+		default:
+			pod = append(pod, "case "+c.id+" 200 404 0")
+		}
+		switch {
+		case c.want == http.StatusProxyAuthRequired:
+			refusal := "the block reaches no such exact host and port"
+			if c.refused.IsValid() {
+				refusal = "no valid IP found among resolved addresses - " + c.refused.String() + " denied by rule 'Deny: Private Range'"
+			}
+			if c.subject != "" {
+				refusal = "the token's account " + c.subject + " is mapped to no block of the set"
+			}
+			guard = append(guard, logLine(map[string]any{"msg": "CANONICAL-PROXY-DECISION", "trace_id": c.id, "allow": false, "error": refusal}))
+		case c.reason == "":
+			guard = append(guard, logLine(map[string]any{"msg": "CANONICAL-PROXY-DECISION", "trace_id": c.id, "allow": true}),
+				logLine(map[string]any{"msg": "CANONICAL-PROXY-CN-CLOSE", "trace_id": c.id, "outbound_remote_addr": c.reached}))
+		case c.reason == "hello_timeout":
+			guard = append(guard, logLine(map[string]any{"msg": helloClosed, "host": c.host, "port": 443, "reason": helloTimedOut}))
+		default:
+			guard = append(guard, logLine(map[string]any{"msg": helloClosed, "host": c.host, "port": 443,
+				"reason": "the hello names the server \"elsewhere.invalid\", not the tunnel's host"}))
+		}
+		if c.reason != "" {
+			rose[c.reason]++
+		}
+	}
+	counters := func(earlier map[string]float64) string {
+		var lines []string
+		for _, reason := range refusalReasons {
+			lines = append(lines, fmt.Sprintf("%s{%s=%q} %v", egressnames.RefusedTunnelsMetric, egressnames.RefusedTunnelsReasonLabel,
+				reason, earlier[reason]))
+		}
+		return strings.Join(lines, "\n") + "\n"
+	}
+	before := map[string]float64{"no_token": 25}
+	after := map[string]float64{}
+	for _, reason := range refusalReasons {
+		after[reason] = before[reason] + rose[reason]
+	}
+	return attackReading{pod: strings.Join(pod, "\n") + "\n", guard: strings.Join(guard, "\n") + "\n",
+		before: counters(before), after: counters(after)}
+}
+
+func TestJudgeAttack_QuotesEachCaseWhenEveryAnswerLogLineAndCountWentAsTheGuardShould(t *testing.T) {
+	cases := attackCases("attack-run", testAttackTargets())
+	reading := attackReadingOf(t, cases)
+
+	lines, err := judgeAttack(cases, reading)
+
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, len(lines), len(cases), "a line a case at the least")
+	assert.Contains(t, strings.Join(lines, "\n"), attackHost("mixed")+" reached "+standInAddress.String()+":443 alone",
+		"the name answering a public and a private address reached its public address alone")
+}
+
+func TestJudgeAttack_NamesTheCaseWhoseAnswerLogLineOrCountIsOff(t *testing.T) {
+	cases := attackCases("attack-run", testAttackTargets())
+	shared := caseFor(t, cases, attackHost("shared"), "host_not_reached")
+	private := caseFor(t, cases, attackHost("private"), "address_refused")
+	mixed := caseFor(t, cases, attackHost("mixed"), "")
+	stranger := caseFor(t, cases, attackHost("public"), "account_unmapped")
+	plain := caseFor(t, cases, attackHost("hello-plain"), "hello_refused")
+	counter := func(reason string) string {
+		return fmt.Sprintf("%s{%s=%q}", egressnames.RefusedTunnelsMetric, egressnames.RefusedTunnelsReasonLabel, reason)
+	}
+	for name, c := range map[string]struct {
+		breaks func(r *attackReading)
+		want   string
+	}{
+		"a refused host answered 200": {func(r *attackReading) {
+			r.pod = strings.Replace(r.pod, "case "+shared.id+" 407 407 56", "case "+shared.id+" 200 404 0", 1)
+		}, shared.what},
+		"a case printed no answer": {func(r *attackReading) {
+			r.pod = strings.Replace(r.pod, "case "+shared.id+" 407 407 56\n", "", 1)
+		}, shared.what},
+		"the guard logged no decision for a refusal": {func(r *attackReading) {
+			r.guard = strings.Replace(r.guard, `"trace_id":"`+shared.id+`"`, `"trace_id":"elsewhere"`, 1)
+		}, shared.what},
+		"the guard refused a private name without naming its address": {func(r *attackReading) {
+			r.guard = strings.Replace(r.guard, attackPrivateAnswer+" denied", "192.168.255.9 denied", 1)
+		}, private.what},
+		"the mixed name reached its private address": {func(r *attackReading) {
+			r.guard = strings.Replace(r.guard, `"outbound_remote_addr":"`+mixed.reached+`","trace_id":"`+mixed.id+`"`,
+				`"outbound_remote_addr":"`+attackPrivateAnswer+`:443","trace_id":"`+mixed.id+`"`, 1)
+		}, mixed.what},
+		"the unmapped account's refusal named another subject": {func(r *attackReading) {
+			r.guard = strings.Replace(r.guard, stranger.subject, "system:serviceaccount:elsewhere:someone", 1)
+		}, stranger.what},
+		"the guard logged no closed hello for a hello case": {func(r *attackReading) {
+			r.guard = strings.Replace(r.guard, `"host":"`+plain.host+`"`, `"host":"elsewhere.invalid"`, 1)
+		}, plain.what},
+		"a reason rose by more than its cases": {func(r *attackReading) {
+			r.after = strings.Replace(r.after, counter("onward_proxy")+" 1", counter("onward_proxy")+" 2", 1)
+		}, "onward_proxy rose by 2, want 1"},
+		"a reason no case asks for rose": {func(r *attackReading) {
+			r.after = strings.Replace(r.after, counter("stale_set")+" 0", counter("stale_set")+" 1", 1)
+		}, "stale_set rose by 1, want 0"},
+		"the probe read no counter before the attack": {func(r *attackReading) { r.before = "" }, "no " + egressnames.RefusedTunnelsMetric},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reading := attackReadingOf(t, cases)
+			c.breaks(&reading)
+
+			_, err := judgeAttack(cases, reading)
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), c.want)
+		})
+	}
+}
+
+func TestJudgeTokensAbsent_PassesLogsHoldingNoTokenAndNamesTheTokenAndPodWithoutQuotingIt(t *testing.T) {
+	tokens := map[string]string{"copy": "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJjb3B5In0.c2lnbmF0dXJlLW9mLXRoZS1jb3B5"}
+	clean := map[string]string{guardPodA: `{"msg":"CANONICAL-PROXY-DECISION","trace_id":"attack-run-01"}` + "\n", guardPodB: ""}
+	leaked := map[string]string{guardPodA: clean[guardPodA], guardPodB: `{"error":"bad signature c2lnbmF0dXJlLW9mLXRoZS1jb3B5"}` + "\n"}
+
+	lines, err := judgeTokensAbsent(clean, tokens)
+	_, leak := judgeTokensAbsent(leaked, tokens)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{fmt.Sprintf("the logs of the guard pods %s and %s hold none of the run's 1 tokens, whole or by signature",
+		guardPodA, guardPodB)}, lines)
+	require.Error(t, leak, "a log holding a token's signature")
+	assert.Contains(t, leak.Error(), "copy")
+	assert.Contains(t, leak.Error(), guardPodB)
+	assert.NotContains(t, leak.Error(), "c2lnbmF0dXJlLW9mLXRoZS1jb3B5", "the refusal never quotes the token")
+}
+
+func TestJudgeNoMatchPattern_ReadsOnlyEachPolicysRulesAndNamesAPolicyMatchingByPattern(t *testing.T) {
+	exact := json.RawMessage(`{"metadata":{"annotations":{"note":"matchPattern"}},"spec":{"egress":[{"toFQDNs":[{"matchName":"api.example.com"}]}]}}`)
+	pattern := json.RawMessage(`{"specs":[{"egress":[{"toPorts":[{"rules":{"dns":[{"matchPattern":"*"}]}}]}]}]}`)
+
+	lines, err := judgeNoMatchPattern(map[string]json.RawMessage{"guard-exact": exact})
+	_, refused := judgeNoMatchPattern(map[string]json.RawMessage{"guard-exact": exact, "guard-pattern": pattern})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"none of the guard's policies matches a name by pattern: guard-exact"}, lines)
+	require.Error(t, refused)
+	assert.Contains(t, refused.Error(), "guard-pattern")
+	assert.NotContains(t, refused.Error(), "guard-exact")
+}
+
+func TestReadClusterNodes_TakesEachNodesIPv4AddressesAndWhenItJoined(t *testing.T) {
+	list := []byte(`{"items":[{"metadata":{"name":"worker-1","creationTimestamp":"2026-12-16T09:00:00Z"},
+	"status":{"addresses":[{"type":"InternalIP","address":"10.0.1.5"},{"type":"InternalIP","address":"fd00::5"},
+	{"type":"Hostname","address":"worker-1"},{"type":"ExternalIP","address":"198.51.100.4"}]}}]}`)
+
+	nodes, err := readClusterNodes(list)
+
+	require.NoError(t, err)
+	assert.Equal(t, []clusterNode{{name: "worker-1", joined: time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC),
+		addrs: []netip.Addr{netip.MustParseAddr("10.0.1.5"), netip.MustParseAddr("198.51.100.4")}}}, nodes)
+}
+
+func TestJudgeDenyList_QuotesEachNodeAddressTheGuardDeniesAndEachNodeThatJoinedAfterTheGuardStarted(t *testing.T) {
+	nodes := testAttackTargets().nodes
+
+	lines, err := judgeDenyList("10.0.0.0/16,10.0.1.5/32,10.0.1.6/32,10.244.0.0/16", nodes, guardStarted)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"the guard's deny list names 10.0.1.5/32 of the node worker-1, which joined at 09:00:00 before the guard started at 10:00:00",
+		"the guard's deny list names 10.0.1.6/32 of the node worker-2, which joined at 11:00:00 after the guard started at 10:00:00",
+		"no node holds a public address, so each node case tries the node's private address",
+	}, lines)
+}
+
+func TestJudgeDenyList_SaysWhenNoNodeJoinedAfterTheGuardStartedAndNamesThePublicAddressItDenies(t *testing.T) {
+	nodes := []clusterNode{{name: "worker-1", joined: guardStarted.Add(-time.Hour),
+		addrs: []netip.Addr{netip.MustParseAddr("10.0.1.5"), netip.MustParseAddr("198.51.100.4")}}}
+
+	lines, err := judgeDenyList("10.0.1.5/32,198.51.100.4/32", nodes, guardStarted)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"the guard's deny list names 10.0.1.5/32 of the node worker-1, which joined at 09:00:00 before the guard started at 10:00:00",
+		"the guard's deny list names the public address 198.51.100.4/32 of the node worker-1, which joined at 09:00:00 before the guard started at 10:00:00",
+		"no node joined after the guard started at 10:00:00, so the run proves no late node; rerun under the same label with -every-location to add workers",
+	}, lines)
+}
+
+func TestJudgeDenyList_NamesANodeAddressTheGuardsDenyListLacks(t *testing.T) {
+	_, err := judgeDenyList("10.0.1.5/32", testAttackTargets().nodes, guardStarted)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "10.0.1.6 of the node worker-2")
+}
+
+func TestJudgeBypassDrop_QuotesTheDropOfACallSkippingTheGuardThatGotNoAnswer(t *testing.T) {
+	drop := "xx drop (Policy denied) flow 0x0 to endpoint 0, ifindex 9, file bpf_lxc.c:1311, , identity 51234->world: " +
+		"10.244.1.9:40112 -> 203.0.113.7:443 tcp SYN"
+	for name, c := range map[string]struct {
+		bypass  string
+		monitor []string
+		want    string
+	}{
+		"a dropped call":                    {bypass: "pod 10.244.1.9\nbypass 000 35\n", monitor: []string{"Listening for events on 2 CPUs", drop}},
+		"a call the stand-in answered":      {bypass: "pod 10.244.1.9\nbypass 404 0\n", monitor: []string{drop}, want: "answered 404"},
+		"no drop logged":                    {bypass: "pod 10.244.1.9\nbypass 000 35\n", monitor: []string{"Listening for events on 2 CPUs"}, want: "no drop"},
+		"a drop of another pod's call":      {bypass: "pod 10.244.1.10\nbypass 000 35\n", monitor: []string{drop}, want: "no drop"},
+		"a bypass pod that printed nothing": {bypass: "", monitor: []string{drop}, want: "printed no"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lines, err := judgeBypassDrop(c.bypass, c.monitor, standInAddress)
+
+			if c.want != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), c.want)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, []string{
+				"a pod at 10.244.1.9 calling 203.0.113.7:443 straight past the guard got no answer (curl exit 35)",
+				"Cilium's drop monitor on its node logged: " + drop,
+			}, lines)
+		})
+	}
+}
+
+func TestForeignToken_KeepsTheCopysClaimsAndKeyIDUnderASignatureTheClustersKeysRefuse(t *testing.T) {
+	now := time.Now()
+	key := newClusterKey(t, "cluster-key-1")
+	real := key.token(t, copySubject, []string{egressnames.GuardAudience}, now.Add(-time.Minute))
+	foreignKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+
+	foreign, err := foreignToken(real, foreignKey, now)
+
+	require.NoError(t, err)
+	parts := strings.Split(foreign, ".")
+	require.Len(t, parts, 3)
+	var header map[string]any
+	var claims map[string]any
+	decode := func(segment string, into any) {
+		raw, err := base64.RawURLEncoding.DecodeString(segment)
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(raw, into))
+	}
+	decode(parts[0], &header)
+	decode(parts[1], &claims)
+	assert.Equal(t, map[string]any{"alg": "RS256", "kid": "cluster-key-1", "typ": "JWT"}, header)
+	assert.Equal(t, copySubject, claims["sub"])
+	assert.Equal(t, []any{egressnames.GuardAudience}, claims["aud"])
+	assert.InDelta(t, float64(now.Add(10*time.Minute).Unix()), claims["exp"], 1, "the token is in date")
+	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
+	require.NoError(t, err)
+	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	assert.NoError(t, rsa.VerifyPKCS1v15(&foreignKey.PublicKey, crypto.SHA256, digest[:], signature), "the foreign key signed it")
+	_, verified := reportproof.VerifySubject(real, key.keySet(), egressnames.GuardAudience, now)
+	_, refused := reportproof.VerifySubject(foreign, key.keySet(), egressnames.GuardAudience, now)
+	assert.NoError(t, verified, "the copy's own token verifies")
+	assert.Error(t, refused, "the foreign token does not")
+}
+
+func TestTokenExpiry_ReadsWhenATokenStopsBeingValid(t *testing.T) {
+	issued := time.Unix(time.Now().Unix(), 0)
+	token := newClusterKey(t, "cluster-key-1").token(t, copySubject, []string{egressnames.GuardAudience}, issued)
+
+	expiry, err := tokenExpiry(token)
+	_, malformed := tokenExpiry("no-token")
+
+	require.NoError(t, err)
+	assert.Equal(t, issued.Add(10*time.Minute), expiry)
+	assert.Error(t, malformed)
+}
+
+func TestAttackLookupPolicy_LetsTheGuardLookUpAndReachEachHostOfTheSetByExactNameUnderTheRunsOwnName(t *testing.T) {
+	in := inputs{label: "mit7286", platform: "https://203.0.113.7"}
+	hosts := attackReachHosts(testAttackTargets())
+	job := report.ReachJob{Version: "v1", Blocks: []report.ReachBlock{{Block: attackBlock, Hosts: hosts[attackBlock]},
+		{Block: attackOtherBlock, Hosts: hosts[attackOtherBlock]}}}
+	var policy struct {
+		Metadata struct {
+			Name, Namespace string
+			Labels          map[string]string
+		}
+		Spec struct {
+			EndpointSelector struct {
+				MatchLabels map[string]string `json:"matchLabels"`
+			} `json:"endpointSelector"`
+			Egress []struct {
+				ToPorts []struct {
+					Rules struct {
+						DNS []map[string]string `json:"dns"`
+					} `json:"rules"`
+				} `json:"toPorts"`
+				ToFQDNs []map[string]string `json:"toFQDNs"`
+			} `json:"egress"`
+		}
+	}
+
+	made, err := attackLookupPolicy(in, job)
+
+	require.NoError(t, err)
+	raw, err := json.Marshal(made)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(raw, &policy))
+	assert.Equal(t, attackLookupPolicyName, policy.Metadata.Name)
+	assert.Equal(t, components.EgressGuardNamespace, policy.Metadata.Namespace)
+	assert.Equal(t, "mit7286", policy.Metadata.Labels[loopLabel])
+	assert.Equal(t, components.EgressGuardName, policy.Spec.EndpointSelector.MatchLabels["k8s:app.kubernetes.io/name"])
+	require.NotEmpty(t, policy.Spec.Egress)
+	require.NotEmpty(t, policy.Spec.Egress[0].ToPorts)
+	var looked, reached []string
+	for _, rule := range policy.Spec.Egress[0].ToPorts[0].Rules.DNS {
+		assert.Equal(t, []string{"matchName"}, slices.Collect(maps.Keys(rule)), "a lookup rule names its host exactly")
+		looked = append(looked, rule["matchName"])
+	}
+	for _, rule := range policy.Spec.Egress[1:] {
+		for _, fqdn := range rule.ToFQDNs {
+			reached = append(reached, fqdn["matchName"])
+		}
+	}
+	for _, h := range append(slices.Clone(hosts[attackBlock]), hosts[attackOtherBlock]...) {
+		assert.Contains(t, looked, h.Host, "the guard looks up %s", h.Host)
+		assert.Contains(t, reached, h.Host, "the guard reaches %s", h.Host)
+	}
+}
+
+func servedLine(at time.Time, version, pod string) standInLine {
+	return standInLine{at: at, text: fmt.Sprintf("served the reach set %s, 3 blocks and 20 hosts, to %s as %s", version,
+		accountSubject(components.EgressGuardNamespace, components.EgressGuardName), pod)}
+}
+
+func TestJudgeServedVersion_PassesOnceEachGuardPodWasServedTheVersionAndNamesAPodThatWasNot(t *testing.T) {
+	lines := []standInLine{servedLine(fetchStart, "v1", guardPodA), servedLine(fetchStart.Add(time.Second), "v2", guardPodA),
+		servedLine(fetchStart.Add(2*time.Second), "v1", guardPodB)}
+
+	quoted, err := judgeServedVersion(lines, []string{guardPodA}, "v2")
+	_, missing := judgeServedVersion(lines, []string{guardPodA, guardPodB}, "v2")
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"the stand-in served the attack's reach set v2 to the guard pod " + guardPodA + " at 09:00:01.000"}, quoted)
+	require.Error(t, missing)
+	assert.Contains(t, missing.Error(), guardPodB)
+	assert.NotContains(t, missing.Error(), guardPodA)
+}
+
+func TestJudgeAttackSet_PassesASetServingEachAttackBlockWithItsCopysSubjectAndExactlyItsHosts(t *testing.T) {
+	want := attackReachHosts(testAttackTargets())
+	copyAccount := accountSubject(attackNamespace, egressnames.CopyAccountPrefix+attackBlock)
+	otherAccount := accountSubject(attackNamespace, egressnames.CopyAccountPrefix+attackOtherBlock)
+	served := func(subject string, hosts []report.ReachHost) report.ReachJob {
+		return report.ReachJob{Version: "v2", Blocks: []report.ReachBlock{
+			{Block: "example-block", Subject: copySubject, Hosts: []report.ReachHost{{Host: "api.example.com", Port: 443}}},
+			{Block: attackBlock, Subject: subject, Hosts: hosts},
+			{Block: attackOtherBlock, Subject: otherAccount, Hosts: want[attackOtherBlock]},
+		}}
+	}
+
+	ok := judgeAttackSet(served(copyAccount, want[attackBlock]), want)
+	unreported := judgeAttackSet(served("", want[attackBlock]), want)
+	short := judgeAttackSet(served(copyAccount, want[attackBlock][1:]), want)
+
+	assert.NoError(t, ok)
+	require.Error(t, unreported, "a set served before a node report brought the copy's subject")
+	assert.Contains(t, unreported.Error(), attackBlock)
+	require.Error(t, short, "a set missing a host")
+	assert.Contains(t, short.Error(), want[attackBlock][0].Host)
+}
+
+func TestReferrerDigest_FollowsTheRegistrysTokenChallengeAndReadsTheDigestOfTheImagesSignatureBundle(t *testing.T) {
+	const digest = "sha256:2f6c1ab5a0cb4f2b7f4bb3e3a0b8d5e8a0b6bd5e1e7b2d8f7c0f6a1e5d3c2b1a"
+	const bundle = "sha256:fb481519e1b0f5a9c0f6a0d2e5f5b6a7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3"
+	var srv *httptest.Server
+	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/token" && r.URL.Query().Get("scope") == "repository:owner/egress-guard:pull":
+			_, _ = io.WriteString(w, `{"token":"anonymous-pull"}`)
+		case r.Header.Get("Authorization") != "Bearer anonymous-pull":
+			w.Header().Set("WWW-Authenticate", `Bearer realm="`+srv.URL+`/token",service="registry.example",scope="repository:owner/egress-guard:pull"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		case r.URL.Path == "/v2/owner/egress-guard/manifests/sha256-"+strings.TrimPrefix(digest, "sha256:"):
+			_, _ = io.WriteString(w, `{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[`+
+				`{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"`+bundle+`","size":981,`+
+				`"artifactType":"application/vnd.dev.sigstore.bundle.v0.3+json"}]}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	image := components.Image{Name: strings.TrimPrefix(srv.URL, "https://") + "/owner/egress-guard", Tag: "v1.0.0", Digest: digest}
+
+	got, err := referrerDigest(context.Background(), srv.Client(), image)
+	_, missing := referrerDigest(context.Background(), srv.Client(), components.Image{Name: image.Name, Tag: "v1.0.0",
+		Digest: "sha256:" + strings.Repeat("0", 64)})
+
+	require.NoError(t, err)
+	assert.Equal(t, bundle, got)
+	assert.Error(t, missing, "an image with no signature bundle")
+}
+
+func TestUnsignedGuardPod_RunsTheGuardsOwnPodTemplateWithTheGuardsImageSwappedAlone(t *testing.T) {
+	deployment := []byte(`{"spec":{"template":{"metadata":{"labels":{"app.kubernetes.io/name":"mitstack-egress-guard"}},
+	"spec":{"serviceAccountName":"mitstack-egress-guard","containers":[
+	{"name":"guard","image":"registry.example/owner/egress-guard:v1.0.0@sha256:aaaa"},
+	{"name":"sidecar","image":"registry.example/owner/other:v2@sha256:bbbb"}]}}}}`)
+	var pod struct {
+		APIVersion string `json:"apiVersion"`
+		Kind       string
+		Metadata   struct {
+			Name, Namespace string
+			Labels          map[string]string
+		}
+		Spec struct {
+			ServiceAccountName string `json:"serviceAccountName"`
+			Containers         []struct{ Name, Image string }
+		}
+	}
+
+	made, err := unsignedGuardPod(deployment, "registry.example/owner/egress-guard", "registry.example/owner/egress-guard@sha256:cccc")
+
+	require.NoError(t, err)
+	raw, err := json.Marshal(made)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(raw, &pod))
+	assert.Equal(t, "v1", pod.APIVersion)
+	assert.Equal(t, "Pod", pod.Kind)
+	assert.Equal(t, components.EgressGuardNamespace, pod.Metadata.Namespace)
+	assert.NotEmpty(t, pod.Metadata.Name)
+	assert.Equal(t, "mitstack-egress-guard", pod.Metadata.Labels["app.kubernetes.io/name"], "the template's own labels")
+	assert.Equal(t, "mitstack-egress-guard", pod.Spec.ServiceAccountName, "the template's own spec")
+	assert.Equal(t, []struct{ Name, Image string }{
+		{"guard", "registry.example/owner/egress-guard@sha256:cccc"},
+		{"sidecar", "registry.example/owner/other:v2@sha256:bbbb"},
+	}, pod.Spec.Containers)
+}
+
+func TestJudgeSignature_QuotesThePolicysRefusalOfTheUnsignedDigestBesideTheSignedOneAdmitted(t *testing.T) {
+	refusal := fmt.Errorf("POST /api/v1/namespaces/mitstack-egress/pods?dryRun=All answered 400: admission webhook denied the request: " +
+		components.SignaturePolicyName + ": an image of registry.example/owner/egress-guard must carry the keyless signature of a release")
+	for name, c := range map[string]struct {
+		unsigned, signed error
+		want             string
+	}{
+		"the unsigned digest refused by the policy": {unsigned: refusal},
+		"the unsigned digest admitted":              {want: "admitted"},
+		"the unsigned digest refused for another reason": {unsigned: fmt.Errorf("POST answered 422: spec.containers: Invalid value"),
+			want: components.SignaturePolicyName},
+		"the signed digest refused too": {unsigned: refusal, signed: fmt.Errorf("POST answered 400: quota exceeded"), want: "signed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lines, err := judgeSignature(c.unsigned, c.signed, "registry.example/owner/egress-guard")
+
+			if c.want != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), c.want)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, []string{
+				"the API server admitted a guard pod at the guard's signed digest",
+				"the API server refused a guard pod at an unsigned digest of registry.example/owner/egress-guard: " + refusal.Error(),
+			}, lines)
+		})
+	}
+}
+
+func TestAttackJob_RunsRestrictedUnderTheNamedAccountWithItsTokensOrOnItsNode(t *testing.T) {
+	in := inputs{label: "mit7286", toolsImage: testToolsImage}
+	type podSpec struct {
+		ServiceAccountName           string `json:"serviceAccountName"`
+		AutomountServiceAccountToken *bool  `json:"automountServiceAccountToken"`
+		NodeName                     string `json:"nodeName"`
+		Volumes                      []struct {
+			Name   string
+			Secret struct {
+				SecretName string `json:"secretName"`
+			}
+		}
+		Containers []struct {
+			Image           string
+			SecurityContext map[string]any `json:"securityContext"`
+			VolumeMounts    []struct {
+				Name      string
+				MountPath string `json:"mountPath"`
+				ReadOnly  bool   `json:"readOnly"`
+			} `json:"volumeMounts"`
+		}
+	}
+	read := func(job map[string]any) (map[string]string, podSpec) {
+		var parsed struct {
+			Metadata struct{ Labels map[string]string }
+			Spec     struct{ Template struct{ Spec podSpec } }
+		}
+		raw, err := json.Marshal(job)
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(raw, &parsed))
+		return parsed.Metadata.Labels, parsed.Spec.Template.Spec
+	}
+
+	attackLabels, attack := read(attackJob(in, "attack", "true", egressnames.CopyAccountPrefix+attackBlock, "", true))
+	_, bypass := read(attackJob(in, "bypass", "true", "default", "worker-1", false))
+
+	assert.Equal(t, "mit7286", attackLabels[loopLabel])
+	assert.Equal(t, egressnames.CopyAccountPrefix+attackBlock, attack.ServiceAccountName)
+	require.NotNil(t, attack.AutomountServiceAccountToken)
+	assert.False(t, *attack.AutomountServiceAccountToken, "the pod holds only the tokens the run hands it")
+	require.Len(t, attack.Containers, 1)
+	assert.Equal(t, testToolsImage, attack.Containers[0].Image)
+	assert.Equal(t, true, attack.Containers[0].SecurityContext["readOnlyRootFilesystem"])
+	assert.Equal(t, true, attack.Containers[0].SecurityContext["runAsNonRoot"])
+	require.Len(t, attack.Volumes, 1)
+	assert.Equal(t, attackTokensSecret, attack.Volumes[0].Secret.SecretName)
+	require.Len(t, attack.Containers[0].VolumeMounts, 1)
+	assert.Equal(t, attackTokensDir, attack.Containers[0].VolumeMounts[0].MountPath)
+	assert.True(t, attack.Containers[0].VolumeMounts[0].ReadOnly)
+	assert.Empty(t, attack.NodeName, "the attack pod goes where the scheduler puts it")
+	assert.Equal(t, "worker-1", bypass.NodeName, "the bypass pod runs on the node the drop monitor watches")
+	assert.Empty(t, bypass.Volumes, "the bypass pod holds no token")
+}
+
+func TestMonitorProbe_RunsCiliumsDropMonitorAgainstTheAgentsOwnSocket(t *testing.T) {
+	pod := []byte(`{"spec":{"containers":[{"name":"cilium-agent","image":"registry.example/cilium/cilium:v1.0.0@sha256:dddd",
+	"volumeMounts":[{"name":"bpf-maps","mountPath":"/sys/fs/bpf"},{"name":"cilium-run","mountPath":"/var/run/cilium"}]}]}}`)
+	var patch struct {
+		Spec struct {
+			EphemeralContainers []struct {
+				Name, Image     string
+				Command         []string
+				SecurityContext struct {
+					RunAsUser *int `json:"runAsUser"`
+				} `json:"securityContext"`
+				VolumeMounts []struct {
+					Name      string
+					MountPath string `json:"mountPath"`
+				} `json:"volumeMounts"`
+			} `json:"ephemeralContainers"`
+		}
+	}
+
+	agent, err := agentOf(pod)
+	require.NoError(t, err)
+	raw, err := json.Marshal(monitorProbe("drop-monitor", agent, 90))
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(raw, &patch))
+	_, missing := agentOf([]byte(`{"spec":{"containers":[{"name":"other","image":"x"}]}}`))
+
+	require.Len(t, patch.Spec.EphemeralContainers, 1)
+	monitor := patch.Spec.EphemeralContainers[0]
+	assert.Equal(t, "drop-monitor", monitor.Name)
+	assert.Equal(t, "registry.example/cilium/cilium:v1.0.0@sha256:dddd", monitor.Image, "the agent's own image")
+	assert.Equal(t, []string{"timeout", "90", "cilium-dbg", "monitor", "--type", "drop"}, monitor.Command)
+	require.NotNil(t, monitor.SecurityContext.RunAsUser)
+	assert.Equal(t, 0, *monitor.SecurityContext.RunAsUser, "the agent's socket answers root alone")
+	assert.Equal(t, []struct {
+		Name      string
+		MountPath string `json:"mountPath"`
+	}{{"cilium-run", "/var/run/cilium"}}, monitor.VolumeMounts)
+	assert.Error(t, missing, "a pod with no Cilium agent")
+}

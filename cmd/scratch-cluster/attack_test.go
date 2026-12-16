@@ -40,7 +40,8 @@ var (
 	standInAddress = netip.MustParseAddr("203.0.113.7")
 	guardStarted   = time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
 	refusalReasons = []string{"no_set", "no_token", "token_refused", "account_unmapped", "not_connect", "onward_proxy",
-		"no_host_port", "stale_set", "host_not_reached", "address_refused", "request_unreadable", "hello_refused", "hello_timeout"}
+		"no_host_port", "stale_set", "host_not_reached", "address_refused", "request_unreadable", "hello_refused", "hello_timeout",
+		"tunnel_host_unknown"}
 )
 
 func testAttackTargets() attackTargets {
@@ -301,7 +302,33 @@ func TestAttackScript_CallsTheGuardOnceACaseWithItsTokenAndTraceIDAndPrintsEachA
 		}
 		require.GreaterOrEqual(t, len(call), len(c.args))
 		assert.Equal(t, c.args, call[len(call)-len(c.args):], "curl's own arguments for %s", c.what)
+		assert.False(t, slices.ContainsFunc(call, skipsTLSCheck), "%s keeps curl's certificate check on: %q", c.what, call)
 	}
+}
+
+// skipsTLSCheck reports a curl argument that turns the certificate check off, alone or among other short flags.
+func skipsTLSCheck(arg string) bool {
+	return arg == "--insecure" || (strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.Contains(arg, "k"))
+}
+
+func TestBypassScript_CallsTheStandInStraightWithItsCertificateChecked(t *testing.T) {
+	stubs := t.TempDir()
+	record := filepath.Join(t.TempDir(), "calls")
+	stub := "#!/bin/bash\n{ printf '%s\\n' \"$@\"; echo ---; } >> \"$CALLS\"\nprintf '000'\nexit 7\n"
+	require.NoError(t, os.WriteFile(filepath.Join(stubs, "curl"), []byte(stub), 0o700))
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "bash", "-c", bypassScript(standInAddress))
+	cmd.Env = append(os.Environ(), "PATH="+stubs+":"+os.Getenv("PATH"), "CALLS="+record, "POD_IP=10.0.1.5")
+
+	out, err := cmd.CombinedOutput()
+
+	require.NoError(t, err, "the script ran; it printed:\n%s", out)
+	assert.Equal(t, "pod 10.0.1.5\nbypass 000 7\n", string(out))
+	calls := curlCalls(t, record)
+	require.Len(t, calls, 1)
+	assert.Contains(t, calls[0], "https://"+net.JoinHostPort(standInAddress.String(), httpsPort)+"/")
+	assert.False(t, slices.ContainsFunc(calls[0], skipsTLSCheck), "the bypass keeps curl's certificate check on: %q", calls[0])
 }
 
 // helloReasons are the guard's own texts, typed here so a change to the copies in attack.go fails a test.

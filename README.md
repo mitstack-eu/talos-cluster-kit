@@ -6309,7 +6309,9 @@ Each of the Role's rules names one object. The writer may create the guard
 account's token. It may create and patch the guard's ConfigMap, token Secret
 and Cilium policy, since its first server-side apply creates each of them and
 the API server checks that as a create of the named object. It may only patch
-the guard's Deployment. It may not read, list, watch or delete any of them. The
+the guard's Deployment. It sets the list's digest there by a server-side apply
+of that one annotation, because `kubectl patch` would first read the
+Deployment. It may not read, list, watch or delete any of them. The
 node report's own read of `copySubjects` uses the rights its ClusterRole
 already holds to list namespaces and service accounts.
 

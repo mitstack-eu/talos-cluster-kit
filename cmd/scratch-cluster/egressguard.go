@@ -110,8 +110,8 @@ func gatherGuardProofs(ctx context.Context, in inputs, a *access) error {
 		return judgeReachFetches(lines, names, hold)
 	})
 	errs = append(errs, held, checkMetricsReach(ctx, in, a, pods[0]))
-	if held != nil {
-		return errors.Join(append(errs, errors.New("no guard pod holds a set, so the run reads none of its refusal counts"))...)
+	if errors.Is(held, errGuardPodUnset) {
+		return errors.Join(append(errs, errors.New("so the run reads no guard pod's refusal counts and no take of the grown set"))...)
 	}
 	errs = append(errs, checkRefusalCounts(ctx, in, a, pods[0]))
 	if in.reachHostsNext != "" {
@@ -491,8 +491,12 @@ func fetchesOf(fetches []servedFetch, subject, caller string) []servedFetch {
 
 func clock(at time.Time) string { return at.Format("15:04:05.000") }
 
+// errGuardPodUnset marks a follow in which some guard pod was served no set, so it has none to judge a tunnel or a
+// grown set by.
+var errGuardPodUnset = errors.New("a guard pod holds no reach set")
+
 // judgeReachFetches passes once the stand-in served the policy writer and each guard pod, and one guard pod's fetch of
-// the set it holds was answered a hold after its last.
+// the set it holds was answered a hold after its last; its error wraps errGuardPodUnset when a guard pod was served none.
 func judgeReachFetches(lines []standInLine, guardPods []string, hold time.Duration) ([]string, error) {
 	fetches := servedFetches(lines)
 	guard := accountSubject(components.EgressGuardNamespace, components.EgressGuardName)
@@ -503,10 +507,11 @@ func judgeReachFetches(lines []standInLine, guardPods []string, hold time.Durati
 		out = append(out, fmt.Sprintf("the stand-in served the reach set %s with %d hosts to the policy writer at %s",
 			writer[0].version, writer[0].hosts, clock(writer[0].at)))
 	}
-	repeated := false
+	repeated, unset := false, false
 	for _, pod := range guardPods {
 		own := fetchesOf(fetches, guard, pod)
 		if len(own) == 0 {
+			unset = true
 			missing = append(missing, "the stand-in served the guard pod "+pod+" no reach set")
 			continue
 		}
@@ -526,7 +531,10 @@ func judgeReachFetches(lines []standInLine, guardPods []string, hold time.Durati
 	if !repeated {
 		missing = append(missing, fmt.Sprintf("no guard pod fetched the set it holds again and was answered a hold of %s after its last answer", hold))
 	}
-	if len(missing) > 0 {
+	switch {
+	case unset:
+		return out, fmt.Errorf("%w: %s", errGuardPodUnset, strings.Join(missing, "; "))
+	case len(missing) > 0:
 		return out, errors.New(strings.Join(missing, "; "))
 	}
 	return out, nil

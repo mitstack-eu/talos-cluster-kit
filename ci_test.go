@@ -257,6 +257,18 @@ func TestCI_ScansEachImageTheKitInstallsAgainstItsPredecessorsWithTheScanScriptA
 	assert.Contains(t, run, "docker pull --platform linux/amd64 \"$image\"", "it pulls each image by its digest for the platform nodes run")
 }
 
+// A layer the runner's own images already unpacked is never fetched by a pull, and Docker then saves the pulled image
+// without it, so the job empties the image store before its first pull and fails when an image is left.
+func TestCI_EmptiesTheRunnersImageStoreBeforeTheFirstPull(t *testing.T) {
+	steps := ciJobSteps(t, "installed-images")
+
+	empty := slices.IndexFunc(steps, func(s ciStep) bool { return strings.Contains(s.Run, "docker image prune --all --force") })
+	scan := slices.IndexFunc(steps, func(s ciStep) bool { return strings.Contains(s.Run, "docker pull") })
+	require.GreaterOrEqual(t, empty, 0, "the job removes every image the runner image ships")
+	assert.Less(t, empty, scan, "it empties the store before the first pull")
+	assert.Contains(t, steps[empty].Run, `[ -z "$(docker image ls --all --quiet)" ]`, "it fails when an image is left in the store")
+}
+
 // The record delivery job runs only on a push to main, so a pin that moved or stopped naming a release fails here first.
 func TestCI_RunsEachBoardCommandFromPlainDeliveryAtAReleaseTag(t *testing.T) {
 	for job, command := range map[string]string{"pr-key-gate": "pr-keys", "record-delivery": "board-delivery"} {

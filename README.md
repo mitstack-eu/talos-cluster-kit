@@ -10352,6 +10352,8 @@ from. The terms below recur in this section.
 
 | Term | What it means here |
 |---|---|
+| Smokescreen | The open-source proxy the guard is built on, which logs each tunnel's decision and refuses an address it may not dial |
+| Cilium | The cluster's network layer, whose policies decide what each pod may reach |
 | Deny list | The addresses the policy writer tells the guard never to dial, such as each node's, so a copy cannot reach a node by name |
 | Hello | The first message of a TLS connection, which names the server the caller wants |
 | Trace id | The value of the header `X-Smokescreen-Trace-ID`, which the guard copies into its log line for the request |

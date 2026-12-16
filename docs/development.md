@@ -477,8 +477,8 @@ while a hello arrives.
 The functions that decide whether a case passed are tested from log lines and
 metric lines shaped as the guard writes them, so the tests need no cluster.
 No test runs the script against a real guard, so the scratch run is what shows
-the guard's own answers. The tests need bash, and run from the kit's root, the
-folder holding its `go.mod`, with:
+the guard's own answers. The tests need bash. The scratch tool is a Go module
+of its own, so the command below enters its folder from the kit's root:
 
 ```bash
 cd cmd/scratch-cluster && go test -count=1 -run 'Attack|Bypass|Guard' .

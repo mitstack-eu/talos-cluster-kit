@@ -51,8 +51,7 @@ const (
 	writerComponent      = "egress-policy"
 	logTailLines         = 15
 	tokenLifetimeSeconds = 600
-	// probeJobTTLSeconds leaves the metrics probe's Job long enough for the run to read its log, then lets the cluster
-	// delete it.
+	// probeJobTTLSeconds leaves each probe Job long enough for the run to read its log, then lets the cluster delete it.
 	probeJobTTLSeconds = 600
 )
 
@@ -221,32 +220,50 @@ func judgeGuardReplicas(d guardDeployment) (string, error) {
 
 type guardPod struct {
 	name, ip, node string
+	restarts       int
 }
 
 // guardPods are the guard's running pods, each with its address.
 func guardPods(ctx context.Context, a *access) ([]guardPod, error) {
+	var list string
+	path := "/api/v1/namespaces/" + components.EgressGuardNamespace + "/pods?labelSelector=" + url.QueryEscape(guardSelector)
+	if err := a.get(ctx, path, &list); err != nil {
+		return nil, fmt.Errorf("listing the guard's pods: %w", err)
+	}
+	return runningGuardPods([]byte(list))
+}
+
+// runningGuardPods leaves out a pod being deleted, which keeps its phase Running through its grace period.
+func runningGuardPods(raw []byte) ([]guardPod, error) {
 	var list struct {
 		Items []struct {
 			Metadata struct {
-				Name string `json:"name"`
+				Name              string     `json:"name"`
+				DeletionTimestamp *time.Time `json:"deletionTimestamp"`
 			} `json:"metadata"`
 			Spec struct {
 				NodeName string `json:"nodeName"`
 			} `json:"spec"`
 			Status struct {
-				Phase string `json:"phase"`
-				PodIP string `json:"podIP"`
+				Phase             string `json:"phase"`
+				PodIP             string `json:"podIP"`
+				ContainerStatuses []struct {
+					RestartCount int `json:"restartCount"`
+				} `json:"containerStatuses"`
 			} `json:"status"`
 		} `json:"items"`
 	}
-	path := "/api/v1/namespaces/" + components.EgressGuardNamespace + "/pods?labelSelector=" + url.QueryEscape(guardSelector)
-	if err := a.get(ctx, path, &list); err != nil {
-		return nil, fmt.Errorf("listing the guard's pods: %w", err)
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return nil, fmt.Errorf("reading the guard's pods: %w", err)
 	}
 	var pods []guardPod
 	for _, p := range list.Items {
-		if p.Status.Phase == "Running" && p.Status.PodIP != "" {
-			pods = append(pods, guardPod{name: p.Metadata.Name, ip: p.Status.PodIP, node: p.Spec.NodeName})
+		if p.Status.Phase == "Running" && p.Status.PodIP != "" && p.Metadata.DeletionTimestamp == nil {
+			restarts := 0
+			for _, c := range p.Status.ContainerStatuses {
+				restarts += c.RestartCount
+			}
+			pods = append(pods, guardPod{name: p.Metadata.Name, ip: p.Status.PodIP, node: p.Spec.NodeName, restarts: restarts})
 		}
 	}
 	if len(pods) == 0 {

@@ -67,7 +67,7 @@ type inputs struct {
 	// reachHosts is the absolute path of the file of hosts the stand-in's reach route serves; empty serves none.
 	reachHosts     string
 	reachHostsNext string
-	// attack tries from a pod each refusal of the egress guard, against the hosts reachHosts names.
+	// attack needs reachHosts beside it, since the attack's hosts join the set the run serves.
 	attack bool
 }
 

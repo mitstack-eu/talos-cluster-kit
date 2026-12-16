@@ -6,6 +6,8 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,8 +35,11 @@ const (
 	// attackSetWait outlasts a node report's interval, since the set names the copy's subject only once a report carried it.
 	attackSetWait = report.Interval + 2*time.Minute
 	// denyListWait outlasts a node report's interval, since a report brings a joined node's address to the deny list.
-	denyListWait      = report.Interval + 2*time.Minute
-	monitorSeconds    = 120
+	denyListWait = report.Interval + 2*time.Minute
+	// monitorSeconds outlasts every wait between the monitor's start and the bypass call's drop, since the monitor's clock
+	// starts first.
+	monitorSeconds    = int((monitorReadyWait + checkJobWait + dropAfterBypass + time.Minute) / time.Second)
+	fetchRetryPause   = 5 * time.Second
 	monitorReadyWait  = 2 * time.Minute
 	monitorListening  = "Listening for events"
 	dropAfterBypass   = 5 * time.Second
@@ -130,16 +135,15 @@ func applyAttackNamespace(ctx context.Context, in inputs, a *access, targets att
 	return nil
 }
 
-// runAttack serves the attack's hosts beside the run's own, waits for the guard to take them and for the copy's first
-// token to expire, then tries each case from a pod and gathers the proofs that need no pod of the attack.
 func runAttack(ctx context.Context, in inputs, a *access, route reachRoute, j followedJournal, prep attackPrep) error {
 	want := attackReachHosts(prep.targets)
 	job, err := serveAttackSet(ctx, in, a, route, j, want)
 	if err != nil {
 		return err
 	}
-	errs := []error{checkDenyList(ctx, a, prep.targets.nodes)}
-	if err := awaitGuardRollout(ctx, a); err != nil {
+	deny, err := checkDenyList(ctx, a, prep.targets.nodes)
+	errs := []error{err}
+	if err := awaitGuardRollout(ctx, a, deny); err != nil {
 		return errors.Join(append(errs, err)...)
 	}
 	pods, err := guardPods(ctx, a)
@@ -172,8 +176,7 @@ func reportDelete(ctx context.Context, a *access, path, what string) {
 	say("deleted %s", what)
 }
 
-// serveAttackSet hands the stand-in the run's hosts with the attack's added, and fetches the set as the guard does until
-// it serves each attack block under its copy's subject.
+// serveAttackSet fetches the set as the guard does, since a node report must first bring the copy's account.
 func serveAttackSet(ctx context.Context, in inputs, a *access, route reachRoute, j followedJournal, want reachHosts) (report.ReachJob, error) {
 	baseFile := in.reachHosts
 	if in.reachHostsNext != "" {
@@ -210,15 +213,17 @@ func serveAttackSet(ctx context.Context, in inputs, a *access, route reachRoute,
 				return job, nil
 			}
 			after = job.Version
+			continue
 		}
-		if err := ctx.Err(); err != nil {
-			return report.ReachJob{}, err
+		select {
+		case <-time.After(fetchRetryPause):
+		case <-ctx.Done():
+			return report.ReachJob{}, ctx.Err()
 		}
 	}
 	return report.ReachJob{}, fmt.Errorf("within %s the stand-in never served the attack's set: %w", attackSetWait, last)
 }
 
-// handReachHosts copies file onto the stand-in as the hosts it serves, and asks it to serve them.
 func handReachHosts(ctx context.Context, j followedJournal, file string) error {
 	if _, err := output(ctx, "", "scp", append(slices.Clone(j.ssh), file, j.remote+":"+standInReachHosts)...); err != nil {
 		return fmt.Errorf("copying %s onto the stand-in: %w", file, err)
@@ -229,8 +234,9 @@ func handReachHosts(ctx context.Context, j followedJournal, file string) error {
 	return nil
 }
 
-// checkDenyList waits until the guard's deny list names every node address, and says which node joined after the guard.
-func checkDenyList(ctx context.Context, a *access, nodes []clusterNode) error {
+// checkDenyList waits until the guard's deny list names every node address, says which node joined after the guard, and
+// returns the list it read last.
+func checkDenyList(ctx context.Context, a *access, nodes []clusterNode) (string, error) {
 	var deployment struct {
 		Metadata struct {
 			CreationTimestamp time.Time `json:"creationTimestamp"`
@@ -238,7 +244,7 @@ func checkDenyList(ctx context.Context, a *access, nodes []clusterNode) error {
 	}
 	if err := a.get(ctx, "/apis/apps/v1/namespaces/"+components.EgressGuardNamespace+"/deployments/"+components.EgressGuardName,
 		&deployment); err != nil {
-		return fmt.Errorf("reading when the guard's Deployment was made: %w", err)
+		return "", fmt.Errorf("reading when the guard's Deployment was made: %w", err)
 	}
 	started := deployment.Metadata.CreationTimestamp.UTC()
 	type configMap struct {
@@ -255,53 +261,65 @@ func checkDenyList(ctx context.Context, a *access, nodes []clusterNode) error {
 	})
 	var cm configMap
 	if err := a.get(ctx, path+"/"+components.EgressGuardName, &cm); err != nil {
-		return errors.Join(watched, fmt.Errorf("reading the guard's ConfigMap: %w", err))
+		return "", errors.Join(watched, fmt.Errorf("reading the guard's ConfigMap: %w", err))
 	}
-	lines, err := judgeDenyList(cm.Data[components.EgressGuardDenyKey], nodes, started)
+	deny := cm.Data[components.EgressGuardDenyKey]
+	lines, err := judgeDenyList(deny, nodes, started)
 	sayAll(lines)
 	if err != nil {
-		return errors.Join(err, watched)
+		return deny, errors.Join(err, watched)
 	}
-	return nil
+	return deny, nil
 }
 
-// awaitGuardRollout waits until every replica of the guard's Deployment runs its newest template, since a changed deny
-// list rolls the guard.
-func awaitGuardRollout(ctx context.Context, a *access) error {
+// awaitGuardRollout waits until every replica of the guard runs the template naming deny's digest, since the policy
+// writer restarts the guard only after it writes the list.
+func awaitGuardRollout(ctx context.Context, a *access, deny string) error {
 	path := "/apis/apps/v1/namespaces/" + components.EgressGuardNamespace + "/deployments"
 	return a.watch(ctx, path, "guard's Deployment", components.EgressGuardName, grownSetWait, func(object json.RawMessage) (bool, error) {
-		var d struct {
-			Metadata struct {
-				Generation int64 `json:"generation"`
-			} `json:"metadata"`
-			Spec struct {
-				Replicas int `json:"replicas"`
-			} `json:"spec"`
-			Status struct {
-				ObservedGeneration int64 `json:"observedGeneration"`
-				Replicas           int   `json:"replicas"`
-				UpdatedReplicas    int   `json:"updatedReplicas"`
-				ReadyReplicas      int   `json:"readyReplicas"`
-				AvailableReplicas  int   `json:"availableReplicas"`
-			} `json:"status"`
-		}
-		if err := json.Unmarshal(object, &d); err != nil {
-			return false, err
-		}
-		s := d.Status
-		return s.ObservedGeneration >= d.Metadata.Generation && s.Replicas == d.Spec.Replicas && s.UpdatedReplicas == d.Spec.Replicas &&
-			s.ReadyReplicas == d.Spec.Replicas && s.AvailableReplicas == d.Spec.Replicas, nil
+		return guardRolledOut(object, deny)
 	})
 }
 
-// countersScript prints the guard's refusal counters from inside its pod.
+// guardRolledOut passes once the Deployment's template names deny's digest and every replica runs that template.
+func guardRolledOut(object json.RawMessage, deny string) (bool, error) {
+	var d struct {
+		Metadata struct {
+			Generation int64 `json:"generation"`
+		} `json:"metadata"`
+		Spec struct {
+			Replicas int `json:"replicas"`
+			Template struct {
+				Metadata struct {
+					Annotations map[string]string `json:"annotations"`
+				} `json:"metadata"`
+			} `json:"template"`
+		} `json:"spec"`
+		Status struct {
+			ObservedGeneration int64 `json:"observedGeneration"`
+			Replicas           int   `json:"replicas"`
+			UpdatedReplicas    int   `json:"updatedReplicas"`
+			ReadyReplicas      int   `json:"readyReplicas"`
+			AvailableReplicas  int   `json:"availableReplicas"`
+		} `json:"status"`
+	}
+	if err := json.Unmarshal(object, &d); err != nil {
+		return false, err
+	}
+	sum := sha256.Sum256([]byte(deny))
+	s := d.Status
+	return d.Spec.Template.Metadata.Annotations[report.DenyDigestAnnotation] == hex.EncodeToString(sum[:]) &&
+		s.ObservedGeneration >= d.Metadata.Generation && s.Replicas == d.Spec.Replicas && s.UpdatedReplicas == d.Spec.Replicas &&
+		s.ReadyReplicas == d.Spec.Replicas && s.AvailableReplicas == d.Spec.Replicas, nil
+}
+
 func countersScript() string {
 	return fmt.Sprintf("set -o pipefail\ncurl -sS --max-time %d http://127.0.0.1:%d/metrics | grep '^%s{'\n", probeSeconds,
 		components.EgressGuardMetricsPort, egressnames.RefusedTunnelsMetric)
 }
 
-// attackGuardPod waits out the copy's first token, runs every case against pod from a pod of the copy, and judges the
-// answers, the guard pod's log and counters, and every guard pod's log for the run's tokens.
+// attackGuardPod waits out the copy's first token past the guard's leeway, so the expired case carries a token the guard
+// once took.
 func attackGuardPod(ctx context.Context, in inputs, a *access, prep attackPrep, pod guardPod) error {
 	if err := waitUntil(ctx, prep.expiry.Add(reportproof.Leeway+holdSlack)); err != nil {
 		return err
@@ -392,7 +410,7 @@ func attackTokens(ctx context.Context, a *access, expired string) (map[string]st
 	return tokens, nil
 }
 
-// checkTokensAbsent reads each guard pod's whole log and judges that none holds any of tokens.
+// checkTokensAbsent reads a restarted container's previous log too, since a token logged before the restart sits there.
 func checkTokensAbsent(ctx context.Context, a *access, tokens map[string]string) error {
 	pods, err := guardPods(ctx, a)
 	if err != nil {
@@ -400,19 +418,26 @@ func checkTokensAbsent(ctx context.Context, a *access, tokens map[string]string)
 	}
 	logs := map[string]string{}
 	for _, p := range pods {
+		path := "/api/v1/namespaces/" + components.EgressGuardNamespace + "/pods/" + p.name + "/log"
 		var log string
-		if err := a.get(ctx, "/api/v1/namespaces/"+components.EgressGuardNamespace+"/pods/"+p.name+"/log", &log); err != nil {
+		if err := a.get(ctx, path, &log); err != nil {
 			return fmt.Errorf("reading the guard pod %s's log: %w", p.name, err)
 		}
 		logs[p.name] = log
+		if p.restarts == 0 {
+			continue
+		}
+		var previous string
+		if err := a.get(ctx, path+"?previous=true", &previous); err != nil {
+			return fmt.Errorf("reading the guard pod %s's log from before its restart: %w", p.name, err)
+		}
+		logs[p.name+" before its restart"] = previous
 	}
 	lines, err := judgeTokensAbsent(logs, tokens)
 	sayAll(lines)
 	return err
 }
 
-// checkNoMatchPattern reads the guard's namespace's policies and the guard-only flows, and judges that none matches a
-// name by pattern.
 func checkNoMatchPattern(ctx context.Context, a *access) error {
 	var list struct {
 		Items []json.RawMessage `json:"items"`
@@ -557,6 +582,9 @@ func checkBypassDrop(ctx context.Context, in inputs, a *access, pod guardPod, st
 	lines, listening, followed := followLog(stream, a, agents+"/"+cilium+"/log?follow=true&container="+url.QueryEscape(monitor))
 	select {
 	case <-listening:
+	case err := <-followed:
+		return fmt.Errorf("the drop monitor's log ended before it printed %q: %v; it printed:\n%s", monitorListening, err,
+			strings.Join(lines(), "\n"))
 	case <-time.After(monitorReadyWait):
 		return fmt.Errorf("the drop monitor never printed %q", monitorListening)
 	}
@@ -569,10 +597,18 @@ func checkBypassDrop(ctx context.Context, in inputs, a *access, pod guardPod, st
 	case <-time.After(dropAfterBypass):
 	case <-ctx.Done():
 	}
-	cancel()
-	<-followed
+	var broke error
+	select {
+	case broke = <-followed:
+	default:
+		cancel()
+		<-followed
+	}
 	out, err := judgeBypassDrop(bypass, lines(), standIn)
 	sayAll(out)
+	if err != nil && broke != nil {
+		return errors.Join(err, fmt.Errorf("the drop monitor's log broke off before the run stopped it: %w", broke))
+	}
 	return err
 }
 
@@ -608,22 +644,25 @@ func awaitEphemeralStarted(ctx context.Context, a *access, pods, pod, name strin
 }
 
 // followLog streams the log at path until ctx ends, returning what it read so far, a channel closed once a line says
-// the monitor listens, and one closed when the stream ends.
-func followLog(ctx context.Context, a *access, path string) (func() []string, <-chan struct{}, <-chan struct{}) {
+// the monitor listens, and one that carries why the stream ended, nil when it ended cleanly.
+func followLog(ctx context.Context, a *access, path string) (func() []string, <-chan struct{}, <-chan error) {
 	var mu sync.Mutex
 	var read []string
-	listening, ended := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(ended)
+	listening, ended := make(chan struct{}), make(chan error, 1)
+	stream := func() error {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.base+path, nil)
 		if err != nil {
-			return
+			return err
 		}
 		resp, err := (&http.Client{Transport: a.kube.Transport}).Do(req)
 		if err != nil {
-			return
+			return err
 		}
 		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+			return fmt.Errorf("GET %s answered %d: %s", path, resp.StatusCode, strings.TrimSpace(string(body)))
+		}
 		heard := false
 		scanner := bufio.NewScanner(resp.Body)
 		for scanner.Scan() {
@@ -635,6 +674,11 @@ func followLog(ctx context.Context, a *access, path string) (func() []string, <-
 				close(listening)
 			}
 		}
+		return scanner.Err()
+	}
+	go func() {
+		ended <- stream()
+		close(ended)
 	}()
 	return func() []string {
 		mu.Lock()
@@ -667,13 +711,13 @@ func checkUnsignedGuard(ctx context.Context, a *access) error {
 		}
 		return a.do(ctx, http.MethodPost, "/api/v1/namespaces/"+components.EgressGuardNamespace+"/pods?dryRun=All", pod, nil)
 	}
-	say("the guard's image %s carries the signature bundle %s, a manifest of the same repository that is itself unsigned", image.Ref(), bundle)
+	say("the first manifest referring to the guard's image %s is %s, a digest of the same repository the run asks for unsigned",
+		image.Ref(), bundle)
 	lines, err := judgeSignature(dryRun(image.Name+"@"+bundle), dryRun(image.Ref()), repo)
 	sayAll(lines)
 	return err
 }
 
-// guardImageOf is the image of repo a Deployment's pod template runs.
 func guardImageOf(deployment []byte, repo string) (components.Image, error) {
 	var d struct {
 		Spec struct {
@@ -702,11 +746,12 @@ var manifestTypes = strings.Join([]string{"application/vnd.oci.image.index.v1+js
 	"application/vnd.docker.distribution.manifest.list.v2+json", "application/vnd.docker.distribution.manifest.v2+json"}, ", ")
 
 // referrerDigest is the digest of the first manifest referring to image, read from the registry's referrers route, or
-// from the tag cosign writes in its place on a registry that lacks one.
+// from the tag cosign writes in its place on a registry that lacks or refuses that route.
 func referrerDigest(ctx context.Context, client *http.Client, image components.Image) (string, error) {
 	repo := strings.TrimPrefix(image.Name, image.Registry()+"/")
 	base := "https://" + image.Registry() + "/v2/" + repo
 	reg := registry{client: client}
+	var errs []error
 	for _, path := range []string{"/referrers/" + image.Digest, "/manifests/" + strings.Replace(image.Digest, ":", "-", 1)} {
 		var index struct {
 			Manifests []struct {
@@ -715,13 +760,14 @@ func referrerDigest(ctx context.Context, client *http.Client, image components.I
 		}
 		found, err := reg.get(ctx, base+path, &index)
 		if err != nil {
-			return "", err
+			errs = append(errs, err)
+			continue
 		}
 		if found && len(index.Manifests) > 0 {
 			return index.Manifests[0].Digest, nil
 		}
 	}
-	return "", fmt.Errorf("the registry holds no manifest referring to %s", image.Ref())
+	return "", errors.Join(append([]error{fmt.Errorf("the registry holds no manifest referring to %s", image.Ref())}, errs...)...)
 }
 
 // registry reads a registry's manifests anonymously, taking the pull token its challenge names.
@@ -814,7 +860,6 @@ func (r *registry) authorize(ctx context.Context, challenge string) error {
 	return nil
 }
 
-// unsignedGuardPod is a pod of the guard's own template, labels and spec, with each container of repo running image.
 func unsignedGuardPod(deployment []byte, repo, image string) (map[string]any, error) {
 	var d struct {
 		Spec struct {

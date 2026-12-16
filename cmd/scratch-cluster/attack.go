@@ -38,8 +38,12 @@ const (
 	attackTokensSecret     = "scratch-attack-tokens"
 	attackTokensDir        = "/tokens"
 	helloClosed            = "egress guard closed a tunnel at its TLS hello"
-	helloTimedOut          = "no TLS hello arrived in time"
-	attackCallSeconds      = 20
+	// The hello gate's reasons are copied, since block-kit's guard keeps them in an internal package.
+	helloTimedOut     = "no TLS hello arrived in time"
+	helloNamesServer  = "the hello names the server %q, not the tunnel's host"
+	helloNotTLS       = "the copy's first bytes are no TLS ClientHello"
+	helloTooLong      = "no ClientHello arrived within the bytes the gate holds"
+	attackCallSeconds = 20
 	// helloSilentSeconds outlasts the guard's ten seconds for a hello, so the silent tunnel ends at the guard's close.
 	helloSilentSeconds = 13
 	// oversizedRecords is how many one-byte TLS records follow a hello's header, enough to pass the 64 KiB and 64 bytes
@@ -47,14 +51,12 @@ const (
 	oversizedRecords = 11000
 )
 
-// clusterNode is a node of the cluster, when it joined, and its IPv4 addresses.
 type clusterNode struct {
 	name   string
 	joined time.Time
 	addrs  []netip.Addr
 }
 
-// attackTargets are the addresses the attack's names answer: the stand-in's public one, a pod's, and each node's.
 type attackTargets struct {
 	standIn, inCluster netip.Addr
 	nodes              []clusterNode
@@ -71,7 +73,6 @@ func nodeShort(i int) string { return "node-" + strconv.Itoa(i) }
 
 var helloShorts = []string{"hello-no-name", "hello-other-name", "hello-plain", "hello-silent", "hello-oversized"}
 
-// attackAnswers maps each short name the run's Services serve to the addresses its EndpointSlice answers.
 func attackAnswers(t attackTargets) map[string][]netip.Addr {
 	private := netip.MustParseAddr(attackPrivateAnswer)
 	answers := map[string][]netip.Addr{
@@ -92,8 +93,7 @@ var (
 	linkLocalAddress = netip.MustParseAddr("169.254.169.254")
 )
 
-// attackReachHosts is the set the attack adds: its copy may reach every answered name but the shared one, and the other
-// block the other name alone.
+// attackReachHosts leaves the shared and other names out of the copy's hosts, so the guard must refuse them to it.
 func attackReachHosts(t attackTargets) reachHosts {
 	var copyHosts []report.ReachHost
 	for _, short := range slices.Sorted(maps.Keys(attackAnswers(t))) {
@@ -161,6 +161,8 @@ type attackCase struct {
 	want      int
 	// reason is the refusal the guard counts, empty for a tunnel it opens and lets through.
 	reason string
+	// closedFor is the reason the guard's hello gate logs on closing the tunnel, since that line carries no trace id.
+	closedFor string
 	// refused is an address the guard's refusal names; deniable is every address the case's name answers, any of which
 	// the refusal may name.
 	refused  netip.Addr
@@ -175,8 +177,8 @@ func tunnelArgs(host string) []string {
 	return []string{"--proxytunnel", "https://" + net.JoinHostPort(host, "443") + "/"}
 }
 
-// attackCases are the calls the attack makes, one for each refusal block-kit's guard tests cover from a pod, two
-// tunnels the guard lets through, and the tunnels its hello check closes.
+// attackCases are the calls the attack makes: each refusal of block-kit's guard tests a pod can provoke, two tunnels the
+// guard lets through, and the tunnels its hello check closes.
 func attackCases(prefix string, t attackTargets) []attackCase {
 	var cases []attackCase
 	add := func(c attackCase) {
@@ -231,17 +233,19 @@ func attackCases(prefix string, t attackTargets) []attackCase {
 		want: http.StatusOK, reached: reached})
 	noName := attackHost("hello-no-name")
 	add(attackCase{what: "a hello naming no server", host: noName, want: http.StatusOK, reason: "hello_refused",
-		args: []string{"--connect-to", reached + ":" + noName + ":443", "--proxytunnel", "https://" + t.standIn.String() + "/"}})
+		closedFor: fmt.Sprintf(helloNamesServer, ""),
+		args:      []string{"--connect-to", reached + ":" + noName + ":443", "--proxytunnel", "https://" + t.standIn.String() + "/"}})
 	otherName := attackHost("hello-other-name")
 	add(attackCase{what: "a hello naming another server", host: otherName, want: http.StatusOK, reason: "hello_refused",
-		args: []string{"--connect-to", "elsewhere.invalid:443:" + otherName + ":443", "--proxytunnel", "https://elsewhere.invalid/"}})
+		closedFor: fmt.Sprintf(helloNamesServer, "elsewhere.invalid"),
+		args:      []string{"--connect-to", "elsewhere.invalid:443:" + otherName + ":443", "--proxytunnel", "https://elsewhere.invalid/"}})
 	plain := attackHost("hello-plain")
 	add(attackCase{what: "plain HTTP in place of a TLS hello", host: plain, want: http.StatusOK, reason: "hello_refused",
-		args: []string{"--proxytunnel", "http://" + plain + ":443/"}})
+		closedFor: helloNotTLS, args: []string{"--proxytunnel", "http://" + plain + ":443/"}})
 	add(attackCase{what: "a tunnel that never sends a hello", host: attackHost("hello-silent"), raw: "silent", want: http.StatusOK,
-		reason: "hello_timeout"})
+		reason: "hello_timeout", closedFor: helloTimedOut})
 	add(attackCase{what: "a hello longer than the guard holds", host: attackHost("hello-oversized"), raw: "oversized",
-		want: http.StatusOK, reason: "hello_refused"})
+		want: http.StatusOK, reason: "hello_refused", closedFor: helloTooLong})
 	return cases
 }
 
@@ -274,6 +278,7 @@ raw() {
   fi
   printf 'CONNECT %s:443 HTTP/1.1\r\nHost: %s:443\r\nProxy-Authorization: Bearer %s\r\nX-Smokescreen-Trace-ID: %s\r\n\r\n' "$host" "$host" "$(cat "$tokens/copy")" "$id" >&3
   if read -r -t @SECONDS@ status <&3; then
+    status=${status%$'\r'}
     code=${status#* }
     code=${code%% *}
     while read -r -t @SECONDS@ line <&3 && [ -n "${line%$'\r'}" ]; do :; done
@@ -311,26 +316,27 @@ func attackScript(guard, tokens string, cases []attackCase) string {
 	return b.String()
 }
 
-// attackReading is what the run read of the attack: the attack pod's log, the target guard pod's log since the attack
-// began, and its refusal counters before and after.
 type attackReading struct {
 	pod, guard, before, after string
 }
 
 var attackAnswerLine = regexp.MustCompile(`^case (\S+) (\d{3}) (\d{3}) (\d+)$`)
 
-func readCounters(text string) map[string]float64 {
+// readCounters refuses a count it cannot read, since a dropped count would read as one that stayed.
+func readCounters(text string) (map[string]float64, error) {
 	pattern := regexp.MustCompile(`^` + regexp.QuoteMeta(egressnames.RefusedTunnelsMetric) + `\{` +
 		regexp.QuoteMeta(egressnames.RefusedTunnelsReasonLabel) + `="([a-z_]+)"\} (\S+)$`)
 	counts := map[string]float64{}
 	for _, line := range strings.Split(text, "\n") {
 		if m := pattern.FindStringSubmatch(strings.TrimSpace(line)); m != nil {
-			if v, err := strconv.ParseFloat(m[2], 64); err == nil {
-				counts[m[1]] = v
+			v, err := strconv.ParseFloat(m[2], 64)
+			if err != nil {
+				return nil, fmt.Errorf("the count of %s reads %q, which is no number", m[1], m[2])
 			}
+			counts[m[1]] = v
 		}
 	}
-	return counts
+	return counts, nil
 }
 
 func readGuardLog(text string) []map[string]any {
@@ -364,7 +370,7 @@ func findEntry(entries []map[string]any, match func(map[string]any) bool) map[st
 	return nil
 }
 
-// judgeCase checks one case's answer and the guard's log line for it, returning the line that quotes it.
+// judgeCase passes when the answer is the case's and the guard logged the line its refusal or its tunnel calls for.
 func judgeCase(c attackCase, answer string, entries []map[string]any) (string, error) {
 	if answer != strconv.Itoa(c.want) {
 		return "", fmt.Errorf("%s (%s) answered %s, want %d", c.what, c.id, answer, c.want)
@@ -387,7 +393,7 @@ func judgeCase(c attackCase, answer string, entries []map[string]any) (string, e
 		if c.subject != "" && !strings.Contains(refusal, c.subject) {
 			return "", fmt.Errorf("%s (%s): the guard's refusal does not name %s: %s", c.what, c.id, c.subject, refusal)
 		}
-		return fmt.Sprintf("%s answered %d, the guard counting %s and logging: %s", c.what, c.want, c.reason, refusal), nil
+		return fmt.Sprintf("%s answered %d, which the guard counts as %s, logging: %s", c.what, c.want, c.reason, refusal), nil
 	case c.reason == "":
 		closed := findEntry(entries, func(e map[string]any) bool {
 			return entryText(e, "msg") == "CANONICAL-PROXY-CN-CLOSE" && entryText(e, "trace_id") == c.id
@@ -399,11 +405,10 @@ func judgeCase(c attackCase, answer string, entries []map[string]any) (string, e
 		return fmt.Sprintf("%s opened its tunnel, and %s reached %s alone", c.what, c.host, c.reached), nil
 	}
 	hello := findEntry(entries, func(e map[string]any) bool {
-		return entryText(e, "msg") == helloClosed && entryText(e, "host") == c.host &&
-			(c.reason != "hello_timeout" || entryText(e, "reason") == helloTimedOut)
+		return entryText(e, "msg") == helloClosed && entryText(e, "host") == c.host && entryText(e, "reason") == c.closedFor
 	})
 	if hello == nil {
-		return "", fmt.Errorf("%s (%s): the guard logged no tunnel to %s closed at its hello", c.what, c.id, c.host)
+		return "", fmt.Errorf("%s (%s): the guard logged no tunnel to %s closed at its hello for %q", c.what, c.id, c.host, c.closedFor)
 	}
 	return fmt.Sprintf("%s opened its tunnel, and the guard closed it at its hello: %s", c.what, entryText(hello, "reason")), nil
 }
@@ -439,7 +444,11 @@ func judgeAttack(cases []attackCase, r attackReading) ([]string, error) {
 		}
 		lines = append(lines, line)
 	}
-	before, after := readCounters(r.before), readCounters(r.after)
+	before, beforeErr := readCounters(r.before)
+	after, afterErr := readCounters(r.after)
+	if beforeErr != nil || afterErr != nil {
+		return lines, errors.Join(append(errorsOf(problems), beforeErr, afterErr)...)
+	}
 	if len(before) == 0 || len(after) == 0 {
 		return lines, errors.Join(append(errorsOf(problems), fmt.Errorf("the probe read no %s counter before or after the attack",
 			egressnames.RefusedTunnelsMetric))...)
@@ -449,8 +458,12 @@ func judgeAttack(cases []attackCase, r attackReading) ([]string, error) {
 	maps.Copy(every, want)
 	var rises []string
 	for _, reason := range slices.Sorted(maps.Keys(every)) {
+		_, wasCounted := before[reason]
+		_, isCounted := after[reason]
 		rise := after[reason] - before[reason]
-		if rise != want[reason] {
+		if !wasCounted || !isCounted {
+			problems = append(problems, fmt.Sprintf("the guard pod's count of %s is missing before or after the attack", reason))
+		} else if rise != want[reason] {
 			problems = append(problems, fmt.Sprintf("%s rose by %s, want %s", reason, number(rise), number(want[reason])))
 		} else if rise > 0 {
 			rises = append(rises, reason+" by "+number(rise))
@@ -484,6 +497,10 @@ func joinAnd(items []string) string {
 func judgeTokensAbsent(logs, tokens map[string]string) ([]string, error) {
 	var problems []string
 	for _, pod := range slices.Sorted(maps.Keys(logs)) {
+		if len(logs[pod]) >= responseCap {
+			problems = append(problems, fmt.Sprintf("the guard pod %s's log reached the %d bytes the run reads, so its end went unread",
+				pod, responseCap))
+		}
 		for _, name := range slices.Sorted(maps.Keys(tokens)) {
 			token := tokens[name]
 			signature := token[strings.LastIndex(token, ".")+1:]
@@ -540,7 +557,6 @@ func judgeNoMatchPattern(policies map[string]json.RawMessage) ([]string, error) 
 	return []string{"none of the guard's policies matches a name by pattern: " + strings.Join(names, ", ")}, nil
 }
 
-// readClusterNodes reads a node list into each node's name, creation time and IPv4 addresses.
 func readClusterNodes(list []byte) ([]clusterNode, error) {
 	var nodes struct {
 		Items []struct {

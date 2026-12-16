@@ -12,9 +12,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
-	"io"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 
@@ -285,25 +283,8 @@ func (g *githubAccess) readFile(ctx context.Context, path string) (string, bool,
 // readFileAt is path's content at commit ref of the cluster repository, main's head when ref is empty, and whether the
 // commit holds it.
 func (g *githubAccess) readFileAt(ctx context.Context, path, ref string) (string, bool, error) {
-	contents := "/repos/" + g.Repo.FullName() + "/contents/" + path
-	if ref != "" {
-		contents += "?ref=" + url.QueryEscape(ref)
-	}
-	raw, found, err := g.GetIfFound(ctx, contents, path+" in "+g.Repo.FullName())
-	if err != nil || !found {
-		return "", found, err
-	}
-	var file struct {
-		Content string `json:"content"`
-	}
-	if err := json.Unmarshal(raw, &file); err != nil {
-		return "", false, fmt.Errorf("reading %s in %s: %w", path, g.Repo.FullName(), err)
-	}
-	decoded, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, strings.NewReader(strings.ReplaceAll(file.Content, "\n", ""))))
-	if err != nil {
-		return "", false, fmt.Errorf("decoding %s in %s: %w", path, g.Repo.FullName(), err)
-	}
-	return string(decoded), true, nil
+	content, found, err := g.ReadFile(ctx, path, ref)
+	return string(content), found, err
 }
 
 // hostingOutputs are a hosting cluster's recovery outputs, or the file the repository does not hold yet.

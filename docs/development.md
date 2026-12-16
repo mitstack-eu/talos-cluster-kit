@@ -1022,6 +1022,9 @@ commit, and the first test in the table proves it.
 | `TestHetznerAdapter_CouplesTheVSwitchThroughItsSubnetAndExposesTheNetworksRoutesToIt` | `AddVSwitchSubnet` sends a `vswitch` subnet with the vSwitch's id and turns on `expose_routes_to_vswitch` | A local HTTP server playing Hetzner's Cloud API |
 | `TestHetznerAdapter_DeletesASubnetAndAnAddressTargetByTheirAddresses` | `DeleteSubnet` names the subnet by its range, and `RemoveLoadBalancerIPTarget` names the load balancer's target by its address | The same |
 | `TestHetznerAdapter_ReadsTheAddressHetznerAssignedALoadBalancerWhetherOrNotItsPublicInterfaceIsOn` | A load balancer read with its public interface on holds its address in both of the fields [the README's section on a load balancer's public address](../README.md#which-public-address-a-load-balancer-holds) names. One read with its interface off holds it in `AssignedPublicIPv4` alone, and one Hetzner gave no address holds it in neither | A local HTTP server playing Hetzner's Cloud API |
+| `TestReadFileAt_ReadsAFileWhoseContentsAnswerPasses64KiBOnMainAndAtACommit` | A 48 KiB file, whose answer in GitHub's default media type passes the 64 KiB a call keeps, is read whole on main and at a commit. The read asks for GitHub's raw media type, so the answer is the file alone | `robotclustertest`, whose fake GitHub answers both media types |
+| `TestReadFileAt_AFilePastTheReadsBoundIsAnErrorNamingThePathAndTheBoundAndSayingTheAnswerWasCutShort` | A file past 1 MiB, the largest GitHub's contents API answers with in its default media type, is an error naming the path and the bound and saying the answer was cut short | `robotclustertest` |
+| `TestReadFileAt_APathTheRepositoryLacksIsNotFoundWithNoError` | A path the repository lacks reads as not found, with no error | `robotclustertest` |
 
 The fixtures in `testutil/testdata/` are throwaway keys made for these tests:
 a Talos secrets bundle, a gateway CA with its certificate and key, and a log

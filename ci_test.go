@@ -244,7 +244,9 @@ func TestCI_ReleaseNeedsEveryGateAndPinsTheDigestsTheTemplatePushedAndSigned(t *
 func TestCI_ScansEachImageTheKitInstallsAgainstItsPredecessorsWithTheScanScriptAlone(t *testing.T) {
 	steps := ciJobSteps(t, "installed-images")
 
-	list := slices.IndexFunc(steps, func(s ciStep) bool { return strings.Contains(s.Run, `go run ./cmd/installed-images) > "$RUNNER_TEMP/base-images"`) })
+	list := slices.IndexFunc(steps, func(s ciStep) bool {
+		return strings.Contains(s.Run, `go run ./cmd/installed-images) > "$RUNNER_TEMP/base-images"`)
+	})
 	scan := slices.IndexFunc(steps, func(s ciStep) bool { return strings.Contains(s.Run, "scan-image.sh") })
 	require.GreaterOrEqual(t, list, 0, "the job lists the images the base commit installed, with the base commit's own program")
 	require.Greater(t, scan, list, "the job runs block-kit's scan-image.sh once the base list is written")
@@ -400,7 +402,7 @@ func TestCI_ScratchToolsImageJobPushesOneImageManifestUnderTheRunsLabelAndCommit
 	}{
 		{"a run's label pushes one image manifest tagged with the label and the commit's first 12 characters",
 			"mit7286", singleImageManifest, true},
-		{"a label that is no scratch run's name fails", "Mit 7286;id", singleImageManifest, false},
+		{"a label that is no scratch run's name fails before docker runs", "Mit 7286;$(id)", singleImageManifest, false},
 		{"a push that leaves an index, whose untagged children teardown cannot tell apart from a release's, fails",
 			"mit7286", imageIndex, false},
 	} {
@@ -419,6 +421,8 @@ func TestCI_ScratchToolsImageJobPushesOneImageManifestUnderTheRunsLabelAndCommit
 			if !tc.pushed {
 				assert.Error(t, err, "the push step with label %q and a pushed %s succeeded; output: %s", tc.label, tc.pushedType, out)
 				assert.NotContains(t, string(recorded), image+"@", "the summary names no image for the run")
+				_, statErr := os.Stat(filepath.Join(work, "docker-calls"))
+				assert.Equal(t, tc.label == "mit7286", statErr == nil, "docker ran for label %q", tc.label)
 				return
 			}
 			require.NoError(t, err, "the push step with label %q; output: %s", tc.label, out)
@@ -429,18 +433,6 @@ func TestCI_ScratchToolsImageJobPushesOneImageManifestUnderTheRunsLabelAndCommit
 			assert.Contains(t, string(recorded), image+"@"+scratchImageDigest, "the summary names the pushed image by its digest")
 		})
 	}
-}
-
-func TestCI_ScratchToolsImageJobRunsNoDockerForALabelThatIsNoRunsName(t *testing.T) {
-	work := t.TempDir()
-	push := scratchPush(t, work, "SCRATCH_LABEL=$(id)", "STUB_MEDIA_TYPE="+singleImageManifest,
-		"TOOLS_PACKAGE=ghcr.io/kit-owner/talos-cluster-kit-tools")
-
-	out, err := push.CombinedOutput()
-
-	assert.Error(t, err, "the push step with the label $(id); output: %s", out)
-	_, statErr := os.Stat(filepath.Join(work, "docker-calls"))
-	assert.True(t, os.IsNotExist(statErr), "docker ran for a label that is no run's name")
 }
 
 func scratchPushStep(t *testing.T) ciStep {

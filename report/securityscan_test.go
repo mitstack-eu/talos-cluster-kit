@@ -110,7 +110,9 @@ func TestSecurityScan_RunsKubeBenchOnTheTalosBenchmarkAndKubescapeOnNSAAndPatche
 	}
 	assert.Equal(t, []string{"C-0270", "C-0271", "C-0002", "C-0013", "C-0016", "C-0030", "C-0034", "C-0035", "C-0054", "C-0055", "C-0017"}, order,
 		"every failed control, the most severe first, then by id")
-	workload := func(name string) any { return map[string]any{"namespace": "kube-system", "kind": "Deployment", "name": name} }
+	workload := func(name string) any {
+		return map[string]any{"namespace": "kube-system", "kind": "Deployment", "name": name}
+	}
 	assert.Equal(t, map[string]any{"id": "C-0270", "name": testutil.Field(t, failed[0], "name"), "severity": "High", "failedResources": float64(3),
 		"resources": []any{workload("coredns"), workload("local-path-provisioner"), workload("metrics-server")}}, failed[0])
 	assert.Equal(t, []any{workload("local-path-provisioner"), workload("metrics-server")}, testutil.Field(t, failed[1], "resources"))

@@ -176,8 +176,7 @@ func TestUpdate_GivesEachZoneInTurnTheReleasesConfigurationAndThePinnedTalosThro
 	e.EnsureOrWait("the subscribe that takes the last zone's rollout out")
 	assert.Empty(t, rollouts(e), "main holds no rollout once every zone runs the release")
 
-	obs, err := e.Settle()
-	require.NoError(t, err)
+	obs := settled(e)
 	assert.Contains(t, obs.StatusDetail, "every node runs the release's machine configuration")
 }
 
@@ -296,8 +295,7 @@ func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndThe
 		body := e.Report()
 		body["nodes"] = append(body["nodes"].([]map[string]any), map[string]any{"name": "stray-node", "ready": ready,
 			"machineConfig": machineConfig, "zone": zone, "talosVersion": talos, "kubeletVersion": tools.Pin("KUBERNETES_VERSION")})
-		e.Now = e.Now.Add(time.Minute)
-		e.SendReport(body)
+		sendReportAMinuteOn(e, body)
 	}
 	stray := func(machineConfig, talos string) { strayIn(first, true, machineConfig, talos) }
 
@@ -374,8 +372,7 @@ func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndThe
 		nodes := body["nodes"].([]map[string]any)
 		unplaced := nodes[0]["name"].(string)
 		delete(nodes[0], "zone")
-		e.Now = e.Now.Add(time.Minute)
-		e.SendReport(body)
+		sendReportAMinuteOn(e, body)
 
 		obs := e.Observe()
 		e.EnsureOrWait("the subscribe on a report that gives a node no zone")
@@ -450,8 +447,7 @@ func TestUpdate_MovesEachZoneInTurnToThePinnedKubernetesPatchReleaseItsKubeletsR
 
 	assert.Empty(t, e.Kubelets, "every kubelet runs the pinned Kubernetes release")
 	assert.Empty(t, rollouts(e), "main holds no rollout once every zone runs the pinned Kubernetes")
-	obs, err := e.Settle()
-	require.NoError(t, err)
+	obs := settled(e)
 	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 }
 
@@ -645,8 +641,7 @@ func TestUpdate_CommitsEachZonesRolloutInTurnToAClusterThatRunsNoOpenBaoWhoseRep
 	behind(e)
 	body := e.Report()
 	body["openbao"] = json.RawMessage(unresolvedOpenBao)
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(body)
+	sendReportAMinuteOn(e, body)
 
 	obs := e.Observe()
 	e.EnsureOrWait("the subscribe that writes the rollout of " + first)
@@ -660,8 +655,7 @@ func TestUpdate_CommitsEachZonesRolloutInTurnToAClusterThatRunsNoOpenBaoWhoseRep
 	progressAMinuteOn(e)
 	body = e.Report()
 	body["openbao"] = json.RawMessage(unresolvedOpenBao)
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(body)
+	sendReportAMinuteOn(e, body)
 	e.EnsureOrWait("the subscribe that writes the rollout of " + controlplane.Locations[1])
 	assert.Equal(t, []string{noderollout.Path(e.Release(), controlplane.Locations[1])}, rollouts(e),
 		"the gate after %s judges no OpenBao member, so the next zone starts", first)
@@ -795,8 +789,7 @@ func heldWorker(t *testing.T) (*robotclustertest.Env, string) {
 	e := standingCluster(t, withRunners(isolatingPool))
 	worker := e.Plane().Name("worker")
 	e.HeldBack = map[string]bool{worker: true}
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 	return e, worker
 }
 
@@ -826,8 +819,7 @@ func TestUpdate_KeepsADedicatedWorkerHeldBackFromCIJobsAndNamesItAndWhyWhileItsI
 		worker + " stays held back from CI jobs"
 	e.RolloutRefuses = failure
 	e.EnsureOrWait("the subscribe that commits the held worker's rollout")
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
+	progressAMinuteOn(e)
 
 	obs := e.Observe()
 
@@ -853,8 +845,7 @@ func TestUpdate_LiftsTheHoldFromCIJobsOfADedicatedWorkerOfAClusterWhoseRunnersIs
 	e := standingCluster(t)
 	worker := e.Plane().Name("worker")
 	e.HeldBack = map[string]bool{worker: true}
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 
 	held := e.Observe()
 	e.EnsureOrWait("the subscribe that commits the worker's rollout")
@@ -879,8 +870,7 @@ func TestUpdate_ReadsNoNodeOnTheReleaseFromAReportThatOmitsANodeTheClusterRunsAn
 	nodes := report["nodes"].([]map[string]any)
 	omitted := nodes[0]["name"].(string)
 	nodes[0]["name"] = "a-node-the-cluster-does-not-run"
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(report)
+	sendReportAMinuteOn(e, report)
 
 	obs := e.Observe()
 	e.EnsureOrWait("the subscribe on a report that omits a node")
@@ -908,8 +898,7 @@ func TestUpdate_ReadsNoNodeOnTheReleaseFromAReportMadeBeforeTheClustersNewestSer
 	for _, gw := range report["gateways"].([]map[string]any) {
 		gw["probedAt"] = e.Now
 	}
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(report)
+	sendReportAMinuteOn(e, report)
 
 	obs := e.Observe()
 	e.EnsureOrWait("the subscribe on a report made before the newest server")
@@ -1051,8 +1040,7 @@ func TestValidate_NamesTheMachineConfigurationRollAnUpdateRunsZoneByZoneControlP
 		nodes := report["nodes"].([]map[string]any)
 		omitted := nodes[0]["name"].(string)
 		nodes[0]["name"] = "a-node-the-cluster-does-not-run"
-		e.Now = e.Now.Add(time.Minute)
-		e.SendReport(report)
+		sendReportAMinuteOn(e, report)
 
 		_, findings := clusterFindings(t, e, dedicatedServerManifest, robotcluster.ResourceCluster)
 

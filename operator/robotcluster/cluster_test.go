@@ -232,8 +232,7 @@ func TestPlanReplacements_RefusesAsTheUpgradeDoesWhileTheNewestNodeReportListsNo
 	withEgressPorts(e)
 	report := e.Report()
 	report["images"] = map[string]any{"read": "pods", "exitStatus": 1, "stderr": "pods is forbidden"}
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(report)
+	sendReportAMinuteOn(e, report)
 
 	planned, err := e.Cluster.PlanReplacements(context.Background(), e.Desired())
 	_, upgradeErr := e.Upgrade()
@@ -469,8 +468,7 @@ func TestConfig_RunnersPutsTheRunnerServicesInTheReleaseTheClusterRollsOutAndACo
 			t.Parallel()
 			e := robotclustertest.New(t, cloudOnlySub, cloudOnly, withRunners(tc.runners))
 
-			settled(e)
-			e.EnsureOrWait("the subscribe that carries the release")
+			released(e)
 
 			rolledOut := rolledOutObjects(t, e)
 			for _, object := range runnerObjects {
@@ -509,8 +507,7 @@ func scaleSetMaxima(t *testing.T, e *robotclustertest.Env) map[string]int {
 func settledRunners(t *testing.T, opts ...robotclustertest.Option) *robotclustertest.Env {
 	t.Helper()
 	e := robotclustertest.New(t, cloudOnlySub, append([]robotclustertest.Option{cloudOnly, withRunners(sharedPool)}, opts...)...)
-	settled(e)
-	e.EnsureOrWait("the subscribe that carries the release")
+	released(e)
 	return e
 }
 
@@ -625,8 +622,7 @@ func reportMeasuring(e *robotclustertest.Env, member string, allocatable map[str
 			node["allocatable"] = allocatable
 		}
 	}
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(report)
+	sendReportAMinuteOn(e, report)
 }
 
 func TestConfig_RunnersScaleSetsTakeTheRoomANodeReportMeasuresOfAPoolMemberAndTheObserveReadsThatRoomRolledOut(t *testing.T) {
@@ -726,8 +722,7 @@ func settledThenRunnersUnnamed(t *testing.T) *robotclustertest.Env {
 		}
 		return sharedPool(d)
 	}))
-	settled(e)
-	e.EnsureOrWait("the subscribe that carries the release")
+	released(e)
 	unnamed = true
 	return e
 }
@@ -857,11 +852,25 @@ func settled(e *robotclustertest.Env) contract.Observation {
 	return obs
 }
 
+// released settles e and runs the subscribe that carries the release.
+func released(e *robotclustertest.Env) {
+	e.T.Helper()
+	settled(e)
+	e.EnsureOrWait("the subscribe that carries the release")
+}
+
 // progressAMinuteOn moves e's clock a minute on and plays what happens meanwhile.
 func progressAMinuteOn(e *robotclustertest.Env) {
 	e.T.Helper()
 	e.Now = e.Now.Add(time.Minute)
 	e.Progress()
+}
+
+// sendReportAMinuteOn moves e's clock a minute on and sends report.
+func sendReportAMinuteOn(e *robotclustertest.Env, report map[string]any) {
+	e.T.Helper()
+	e.Now = e.Now.Add(time.Minute)
+	e.SendReport(report)
 }
 
 // reportNodesAMinuteOn moves e's clock a minute on and sends the nodes' report.

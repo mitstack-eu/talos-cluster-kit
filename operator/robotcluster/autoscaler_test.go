@@ -37,9 +37,7 @@ func autoscaled(e *robotclustertest.Env) {
 func settledAutoscaled(t *testing.T) *robotclustertest.Env {
 	t.Helper()
 	e := robotclustertest.New(t, cloudOnlySub, autoscaled)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the install: %s", obs.StatusDetail)
-	e.EnsureOrWait("the subscribe that carries the release")
+	released(e)
 	return e
 }
 
@@ -253,8 +251,7 @@ func TestAutoscaler_AReportNamingAnotherSubscriptionCannotChangeTheCertificateTh
 	foreign := e.Report()
 	foreign["subscriptionId"] = "sub_ffffffffffff"
 	foreign["sealingCertificate"] = string(otherCert)
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(foreign)
+	sendReportAMinuteOn(e, foreign)
 
 	e.EnsureOrWait("a subscribe after the foreign report")
 
@@ -305,10 +302,8 @@ func TestAutoscaler_WaitsSayingWhyItsOwnClustersNewestReportCouldNotReadTheCerti
 	foreign["sealingCertificateUnread"] = "another cluster's reason"
 	own := e.Report()
 	own["sealingCertificateUnread"] = why
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(own)
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(foreign)
+	sendReportAMinuteOn(e, own)
+	sendReportAMinuteOn(e, foreign)
 
 	if err := e.Ensure(); err != nil {
 		require.True(t, robotclustertest.Waiting(err), "a subscribe while the read fails: %v", err)
@@ -573,8 +568,7 @@ func TestAutoscaler_AnOrderHetznerRefusesReadsUnhealthyNamingHetznersCodeAndTheN
 			group := e.Plane().Name("burst-cpx32-fsn1")
 			r := e.Report()
 			r["autoscalerStatus"] = backingOff(group, tc.code)
-			e.Now = e.Now.Add(time.Minute)
-			e.SendReport(r)
+			sendReportAMinuteOn(e, r)
 
 			obs := e.Observe()
 
@@ -592,8 +586,7 @@ func TestAutoscaler_RefusedOrdersForTwoGroupsNameBothAndALongMessageIsCutBetween
 	r := e.Report()
 	r["autoscalerStatus"] = strings.Replace(backingOff(first, "resource_limit_exceeded"), "refused (", strings.Repeat("€", 300)+" refused (", 1) +
 		strings.TrimPrefix(backingOff(second, "resource_unavailable"), "autoscalerStatus: Running\nnodeGroups:\n")
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(r)
+	sendReportAMinuteOn(e, r)
 
 	obs := e.Observe()
 
@@ -617,8 +610,7 @@ func TestAutoscaler_ANodeObjectWhoseServerIsGoneCountsNeitherInThePoolsSizeNorTo
 	left := maps.Clone(nodes[len(nodes)-1])
 	left["name"], left["ready"] = e.Plane().Name("burst-cpx32-fsn1")+"-0dead", false
 	r["nodes"] = append(nodes, left)
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(r)
+	sendReportAMinuteOn(e, r)
 
 	obs := e.Observe()
 

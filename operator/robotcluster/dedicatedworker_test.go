@@ -119,8 +119,7 @@ func TestDedicatedWorker_AClusterWhoseAutoscalerIsOnKeepsItsTokenOnceTheWorkerIs
 		e.Params["cloudPoolMin"], e.Params["cloudPoolMax"], e.Params["cloudPoolIdleMinutes"] = "1", "4", "15"
 	})
 
-	settled(e)
-	e.EnsureOrWait("the subscribe that carries the release")
+	released(e)
 
 	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server")
 	token, held := sealedToken(e)
@@ -279,8 +278,7 @@ func TestDedicatedWorker_TheRunnersRoomCountsTheWrittenWorkerBesideTheCloudPool(
 	e := newDedicated(t, withRunners(sharedPool), cloudPoolOf("cx43", 6), func(e *robotclustertest.Env) {
 		e.Params["cloudPoolLocations"], e.Params["cloudPoolMin"], e.Params["cloudPoolIdleMinutes"] = "fsn1", "1", "15"
 	})
-	settled(e)
-	e.EnsureOrWait("the subscribe that carries the release")
+	released(e)
 	cloudAlone := scaleSetMaxima(t, e)
 
 	report := e.Report()
@@ -289,8 +287,7 @@ func TestDedicatedWorker_TheRunnersRoomCountsTheWrittenWorkerBesideTheCloudPool(
 			node["allocatable"] = map[string]string{"cpu": "23950m", "memory": "60Gi", "pods": "110"}
 		}
 	}
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(report)
+	sendReportAMinuteOn(e, report)
 	e.EnsureOrWait("the subscribe that reads the worker's room")
 
 	withWorker := scaleSetMaxima(t, e)
@@ -319,8 +316,7 @@ func sendUpdate(e *robotclustertest.Env, job string) error {
 func addingServer(t *testing.T) *robotclustertest.Env {
 	t.Helper()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe of the Cloud pool: %s", obs.StatusDetail)
+	settled(e)
 	e.Robot.AddServer(robottest.Server{Number: dedicatedServer, IP: "203.0.113.60", DC: "FSN1-DC14"})
 	e.Params[robotcluster.ParamRobotServer] = fmt.Sprint(dedicatedServer)
 	require.NoError(t, sendUpdate(e, "job_add"), "the Update that names the server")
@@ -440,14 +436,13 @@ func TestDedicatedWorker_AFailedWriteIsKeptUntilAReport15MinutesLaterLeavesItsWo
 func TestDedicatedWorker_AnUpdateNamingNoServerKeepsTheOneWhoseWorkerJoinedAlthoughItsWriteReadFailed(t *testing.T) {
 	t.Parallel()
 	e := addingServer(t)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the install: %s", obs.StatusDetail)
+	settled(e)
 	recordWorker(t, e, map[string]string{robotcluster.KeyWorkerInstall: robotcluster.WorkerFailed})
 	e.Params[robotcluster.ParamRobotServer] = ""
 
 	require.NoError(t, sendUpdate(e, "job_release"), "the Update that names no server")
 	e.Progress()
-	_, err = e.Settle()
+	_, err := e.Settle()
 
 	assertRefused(t, err, "dedicated-server-removed")
 	assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall], "the record of the install")
@@ -547,12 +542,11 @@ func TestDedicatedWorker_AnotherServerIsRefusedWhileTheClusterHoldsOneAndTakenOn
 
 	e.Params[robotcluster.ParamRobotServer] = ""
 	require.NoError(t, sendUpdate(e, "job_release"), "the Update that names no server")
-	obs, err := e.Settle()
-	require.NoError(t, err, "the release: %s", obs.StatusDetail)
+	settled(e)
 	e.Params[robotcluster.ParamRobotServer] = fmt.Sprint(otherServer)
 	require.NoError(t, sendUpdate(e, "job_other_again"), "the Update that names the other server")
 	e.Progress()
-	obs, err = e.Settle()
+	obs, err := e.Settle()
 
 	require.NoError(t, err, "the other server's install: %s", obs.StatusDetail)
 	assert.Empty(t, e.Robot.State(dedicatedServer).Name, "the released server's Robot name")

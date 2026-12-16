@@ -171,8 +171,7 @@ func TestUpdate_CarriesAReleaseOnAnotherIstioOnlyOneMinorReleaseFromTheOldestIst
 		for _, gw := range report["gateways"].([]map[string]any) {
 			gw["probedAt"] = e.Now
 		}
-		e.Now = e.Now.Add(time.Minute)
-		e.SendReport(report)
+		sendReportAMinuteOn(e, report)
 		landed := len(e.GitHub.Landed(e.Repo()))
 
 		obs := e.Observe()
@@ -188,8 +187,7 @@ func TestUpdate_CarriesAReleaseOnAnotherIstioOnlyOneMinorReleaseFromTheOldestIst
 		plantIstio(e, held, pinned, earlier)
 		report := e.Report()
 		report["images"] = map[string]any{"read": "pods", "exitStatus": 1, "stderr": "pods is forbidden"}
-		e.Now = e.Now.Add(time.Minute)
-		e.SendReport(report)
+		sendReportAMinuteOn(e, report)
 		landed := len(e.GitHub.Landed(e.Repo()))
 
 		obs := e.Observe()
@@ -259,8 +257,7 @@ func TestUpdate_CommitsIstiodAndHoldsZtunnelAndIstioCNIUntilANewerReportShowsIst
 		for _, gw := range report["gateways"].([]map[string]any) {
 			gw["probedAt"] = e.Now
 		}
-		e.Now = e.Now.Add(time.Minute)
-		e.SendReport(report)
+		sendReportAMinuteOn(e, report)
 		landed := len(e.GitHub.Landed(e.Repo()))
 
 		obs := e.Observe()

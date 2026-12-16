@@ -166,9 +166,7 @@ func TestWorkerImage_AnUpdateOfAPoolOnTheImageThisReleaseRendersCommitsNoWorkerI
 func TestWorkerImage_APoolTheOperatorScalesIsNotRebuiltInsideTheCluster(t *testing.T) {
 	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the install: %s", obs.StatusDetail)
-	e.EnsureOrWait("the subscribe that carries the release")
+	released(e)
 	builtBy(e, renderedElsewhere)
 
 	e.EnsureOrWait("a subscribe of the Update")

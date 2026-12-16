@@ -57,19 +57,6 @@ func securityExceptions(t *testing.T) []settingsException {
 	return file.Exceptions
 }
 
-// renderedPaths are the kit files every component set renders a cluster's manifests from.
-func renderedPaths() []string {
-	var paths []string
-	for _, set := range []components.Set{components.Default(), components.HostingServed()} {
-		for _, m := range slices.Concat(set.Served, set.Inline) {
-			if m.Path != "" {
-				paths = append(paths, m.Path)
-			}
-		}
-	}
-	return paths
-}
-
 func TestSecurityExceptions_HoldOnlyTheFindingsTheOwnerReviewedEachProvenUpstream(t *testing.T) {
 	var held [][2]string
 	for _, e := range securityExceptions(t) {
@@ -82,7 +69,12 @@ func TestSecurityExceptions_HoldOnlyTheFindingsTheOwnerReviewedEachProvenUpstrea
 }
 
 func TestSecurityExceptions_EachNamesAFileTheKitStillRendersProbesWithOrHoldsTheDefinedValueIn(t *testing.T) {
-	rendered := renderedPaths()
+	var rendered []string
+	for _, set := range []components.Set{components.Default(), components.HostingServed()} {
+		for _, m := range slices.Concat(set.Served, set.Inline) {
+			rendered = append(rendered, m.Path)
+		}
+	}
 	require.NotEmpty(t, rendered)
 
 	for _, e := range securityExceptions(t) {

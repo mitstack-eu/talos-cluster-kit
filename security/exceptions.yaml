@@ -9,7 +9,7 @@ exceptions:
   - rule: trivy:KSV-0005
     object: components/istio/istio-cni.yaml
     reason: In ambient mode the CNI agent enters pod network namespaces, which needs SYS_ADMIN.
-    proof: https://github.com/istio/istio/blob/1.30.7/cni/README.md#privileges-required
+    proof: https://github.com/istio/istio/blob/1.32.1/cni/README.md#privileges-required
     expires: "2027-06-01"
   - rule: trivy:KSV-0005
     object: components/istio/ztunnel.yaml

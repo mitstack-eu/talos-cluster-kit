@@ -332,6 +332,128 @@ func TestCommitRunArgs_PassesTheReachHostsFileToTheRunInsideTheCommitsTree(t *te
 	assert.Equal(t, []string{"-reach-hosts", "/srv/run/reach-hosts"}, got[len(got)-2:])
 }
 
+func TestCommitRunArgs_PassesTheGrownReachHostsFileToTheRunInsideTheCommitsTree(t *testing.T) {
+	in := inputs{label: "mit7286", commit: "bb5dd48190a03ab21ee8e357951686313f2761e7", toolsImage: testToolsImage,
+		reachHosts: "/srv/run/reach-hosts", reachHostsNext: "/srv/run/reach-hosts-grown"}
+
+	got := commitRunArgs(in)
+
+	assert.Equal(t, []string{"-reach-hosts", "/srv/run/reach-hosts", "-reach-hosts-next", "/srv/run/reach-hosts-grown"}, got[len(got)-4:])
+}
+
+func TestCLI_TakesTheGrownReachHostsFileOnlyBesideTheFirstAndRefusesOneNamingNoExactHost(t *testing.T) {
+	listed := writeReachHosts(t, "example-block api.example.com 443\n")
+	grown := writeReachHosts(t, "example-block api.example.com 443\nexample-block files.example.com 443\n")
+	for name, c := range map[string]struct {
+		args             []string
+		wantNext, refuse string
+		wantCode         int
+	}{
+		"both files":           {args: []string{"-reach-hosts", listed, "-reach-hosts-next", grown}, wantNext: grown, wantCode: exitOK},
+		"the grown file alone": {args: []string{"-reach-hosts-next", grown}, refuse: "-reach-hosts-next", wantCode: exitRefused},
+		"a grown file naming a wildcard": {args: []string{"-reach-hosts", listed, "-reach-hosts-next",
+			writeReachHosts(t, "example-block *.example.com 443\n")}, refuse: "line 1", wantCode: exitRefused},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			var got inputs
+
+			code := cli(append([]string{"-label", "mit7286", "-tools-image", testToolsImage}, c.args...), envWithout(), &stderr,
+				func(_ context.Context, in inputs) error {
+					got = in
+					return nil
+				})
+
+			require.Equal(t, c.wantCode, code, "stderr: %s", stderr.String())
+			assert.Equal(t, c.wantNext, got.reachHostsNext)
+			assert.Contains(t, stderr.String(), c.refuse)
+		})
+	}
+}
+
+func TestReachHostsTestdata_TheGrownFileHoldsTheFirstFilesTwoHostsAndOneMore(t *testing.T) {
+	first, err := readReachHostsFile(filepath.Join("testdata", "reach-hosts"))
+	require.NoError(t, err)
+	grown, err := readReachHostsFile(filepath.Join("testdata", "reach-hosts-grown"))
+	require.NoError(t, err)
+
+	count := func(hosts reachHosts) int {
+		n := 0
+		for _, listed := range hosts {
+			n += len(listed)
+		}
+		return n
+	}
+
+	assert.Len(t, first, 1, "one block's hosts")
+	assert.Equal(t, 2, count(first), "two hosts")
+	assert.Equal(t, 3, count(grown), "one host more")
+	for block, listed := range first {
+		assert.Subset(t, grown[block], listed, "the grown file keeps %s's hosts", block)
+	}
+}
+
+func TestStandInReach_LogsEachServedSetWithTheCallerTheFetchNamesOnOneLine(t *testing.T) {
+	s, key, _ := reachingStandIn(t, listedHosts)
+	token := key.token(t, guardSubject, reachAudience, s.now())
+	for name, c := range map[string]struct{ caller, want string }{
+		"a guard pod":                 {caller: "mitstack-egress-guard-7c9d", want: " to " + guardSubject + " as mitstack-egress-guard-7c9d"},
+		"a caller carrying a newline": {caller: "pod\nserved the reach set forged", want: " as pod"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s.lines = nil
+
+			rec, _ := s.fetchReach(t, token, "?caller="+url.QueryEscape(c.caller))
+
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			var servedLines []string
+			for _, line := range s.lines {
+				require.NotContains(t, line, "\n", "one log line per answer")
+				if strings.HasPrefix(line, "served the reach set") {
+					servedLines = append(servedLines, line)
+				}
+			}
+			require.Len(t, servedLines, 1)
+			assert.Contains(t, servedLines[0], c.want)
+		})
+	}
+}
+
+func TestFollowReachHosts_ServesTheFileAgainOnASignalAndAnswersTheFetchHeldOnTheSetBefore(t *testing.T) {
+	s, key, _ := reachingStandIn(t, listedHosts)
+	token := key.token(t, guardSubject, reachAudience, s.now())
+	_, first := s.fetchReach(t, token, "")
+	s.reachHold = time.Hour
+	file := writeReachHosts(t, "example-block api.example.com 443\nexample-block files.example.com 443\n")
+	signals := make(chan os.Signal, 1)
+	signals <- os.Interrupt
+	close(signals)
+
+	s.followReachHosts(file, signals)
+
+	rec, grown := s.fetchReach(t, token, "?after="+first.Version)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.NotEqual(t, first.Version, grown.Version)
+	assert.Equal(t, []report.ReachBlock{{Block: "example-block", Subject: copySubject,
+		Hosts: []report.ReachHost{{Host: "api.example.com", Port: 443}, {Host: "files.example.com", Port: 443}}}}, grown.Blocks)
+	assert.Contains(t, strings.Join(s.lines, "\n"), reachHostsTaken+" from "+file+": 1 blocks and 2 hosts")
+}
+
+func TestFollowReachHosts_KeepsServingItsHostsWhenTheFileNamesNoExactHost(t *testing.T) {
+	s, key, _ := reachingStandIn(t, listedHosts)
+	token := key.token(t, guardSubject, reachAudience, s.now())
+	_, first := s.fetchReach(t, token, "")
+	signals := make(chan os.Signal, 1)
+	signals <- os.Interrupt
+	close(signals)
+
+	s.followReachHosts(writeReachHosts(t, "example-block *.example.com 443\n"), signals)
+
+	_, again := s.fetchReach(t, token, "")
+	assert.Equal(t, first.Version, again.Version, "the set it served before")
+	assert.Contains(t, strings.Join(s.lines, "\n"), "line 1", "the log says why it kept its hosts")
+}
+
 func TestServeStandIn_RefusesAReachHostsFileNamingNoExactHostBeforeItOrdersItsCertificate(t *testing.T) {
 	var out lockedBuffer
 

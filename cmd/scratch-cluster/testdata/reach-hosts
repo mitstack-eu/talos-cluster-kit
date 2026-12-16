@@ -1,0 +1,3 @@
+# The set a scratch run's stand-in serves first: two exact hosts of one made-up block.
+scratch-reach-one api.hetzner.cloud 443
+scratch-reach-one route53.amazonaws.com 443

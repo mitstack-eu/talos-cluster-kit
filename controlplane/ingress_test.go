@@ -71,8 +71,7 @@ func TestPlane_TheIngressTargetsEachWorkerAndNoControlPlaneNodeWhenAppsRunOnWork
 }
 
 func TestPlane_AClusterBuiltBeforeAppsRanOnWorkersLosesItsControlPlaneIngressTarget(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 	ctx := context.Background()
 	h.plane.AppsOnWorkers, h.plane.WorkerAddresses = true, []string{workerAddress}
 	require.NoError(t, h.cloud.AddVSwitchSubnet(ctx, h.network().ID, vswitchID, workerSubnet))
@@ -89,8 +88,7 @@ func TestPlane_AClusterBuiltBeforeAppsRanOnWorkersLosesItsControlPlaneIngressTar
 }
 
 func TestPlane_AnIngressKeepsItsControlPlaneTargetUntilItCanTargetTheWorker(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 	ctx := context.Background()
 	h.plane.AppsOnWorkers, h.plane.WorkerAddresses = true, []string{workerAddress}
 
@@ -104,8 +102,7 @@ func TestPlane_AnIngressKeepsItsControlPlaneTargetUntilItCanTargetTheWorker(t *t
 }
 
 func TestPlane_AppsOnWorkersWithNoWorkerAddressIsAProblem(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 
 	h.plane.AppsOnWorkers = true
 
@@ -168,8 +165,7 @@ func TestPlane_TheIngressTargetsTheCloudPoolsWorkersByLabelWhenThePlaneSaysSo(t 
 }
 
 func TestPlane_ALoadBalancerOfAPlaneWhoseIngressIsNotOnTheCloudPoolDropsAStaleLabelTargetWhileNoNodeStands(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 	ctx := context.Background()
 	const stale = "mitstack.dev/role=retired"
 	require.NoError(t, h.cloud.AddLoadBalancerTarget(ctx, h.loadBalancer(controlplane.RoleAPI).ID, stale))
@@ -185,8 +181,7 @@ func TestPlane_ALoadBalancerOfAPlaneWhoseIngressIsNotOnTheCloudPoolDropsAStaleLa
 }
 
 func TestPlane_AClusterBuiltWithItsIngressOnTheControlPlaneMovesItToTheCloudPoolsWorkers(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 	h.poolWorkers(1, "fsn1")
 	ctx := context.Background()
 	appsOnCloudPool(h)
@@ -205,8 +200,7 @@ func TestPlane_AClusterBuiltWithItsIngressOnTheControlPlaneMovesItToTheCloudPool
 }
 
 func TestPlane_AnIngressMovedToAnEmptyCloudPoolKeepsItsControlPlaneTargetAndReadsAProblemUntilAWorkerJoins(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 	ctx := context.Background()
 	appsOnCloudPool(h)
 	nodes, pool := h.plane.RoleSelector(controlplane.RoleNode), h.plane.RoleSelector(controlplane.RoleCloudWorker)
@@ -226,8 +220,7 @@ func TestPlane_AnIngressMovedToAnEmptyCloudPoolKeepsItsControlPlaneTargetAndRead
 }
 
 func TestPlane_AnIngressOnTheCloudPoolOfAPlaneWhoseAppsAlsoRunOnTheControlPlaneIsAProblem(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 	h.poolWorkers(1, "fsn1")
 
 	h.plane.IngressTargetsCloudPool = true

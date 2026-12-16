@@ -1,6 +1,7 @@
 package talosclusterkit
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -51,6 +52,10 @@ func TestCI_TestJobFailsAPullRequestThatAddsAFixedSleepOrAPollingIntervalAgainst
 // GitHub's hosted runners are free for a public repository, so every job of the kit's own CI runs on one.
 func TestCI_EveryJobRunsOnGitHubsHostedUbuntuRunner(t *testing.T) {
 	for name, job := range ciJobs(t) {
+		if job.Uses != "" {
+			assert.Nil(t, job.With["runs-on"], "the %s job leaves the template on its default hosted runner", name)
+			continue
+		}
 		assert.Equal(t, "ubuntu-latest", job.RunsOn, "the %s job runs on GitHub's hosted ubuntu-latest", name)
 	}
 }
@@ -109,15 +114,118 @@ func TestCI_ComponentsJobJudgesTheSignaturePolicyReachingOnlyTheHostsItsEgressLi
 	assert.Equal(t, 1, systemPods, "steps that apply the policy to the pods in mitstack-node and kube-system and want no result")
 }
 
-func TestCI_ToolsImageJobShipsAContainerLogLineThroughThePinnedCollector(t *testing.T) {
-	const run = "TOOLS_IMAGE=talos-tools:ci go test -tags apiserver,collector -count=1 -run '^TestCollector_' ."
-	steps := ciJobSteps(t, "tools-image")
+const (
+	goTemplate        = "mitstack-eu/block-kit/.github/workflows/ci-go.yml"
+	goTemplateRelease = "v0.101.0"
+	templateIdentity  = "https://github.com/" + goTemplate + "@refs/tags/" + goTemplateRelease
+)
 
-	at := slices.IndexFunc(steps, func(s ciStep) bool { return s.Run == run })
+type templateImage struct {
+	Name       string `json:"name"`
+	Dockerfile string `json:"dockerfile"`
+	Context    string `json:"context"`
+}
 
-	require.GreaterOrEqual(t, at, 0, "the tools image job, the one with Docker and the API server's images, runs `%s`", run)
-	assert.Equal(t, "${{ !cancelled() }}", steps[at].If, "the Collector runs even when an earlier check in the job failed")
-	assert.Nil(t, steps[at].ContinueOnError, "a failed Collector test fails the job")
+// The template builds, vets, lints and tests every module, runs every scan, and builds, gates, pushes and signs the
+// kit's own images, so the kit's workflow keeps no step of its own that does any of that.
+func TestCI_BuildsTestsScansAndPushesTheKitsGoAndImagesThroughTheGoTemplateAtItsReleaseTag(t *testing.T) {
+	job := ciJobs(t)["go"]
+	raw, err := os.ReadFile(".github/workflows/ci.yml")
+	require.NoError(t, err)
+
+	require.Equal(t, goTemplate+"@"+goTemplateRelease, job.Uses, "the go job calls the Go template by its release tag")
+	var images []templateImage
+	require.NoError(t, json.Unmarshal([]byte(job.With["images"].(string)), &images), "the images input is a JSON list")
+	assert.ElementsMatch(t, []templateImage{
+		{Name: "talos-cluster-kit-tools", Dockerfile: "tools/Dockerfile", Context: "."},
+		{Name: "talos-cluster-kit-runner", Dockerfile: "runner/Dockerfile", Context: "runner"},
+	}, images, "the template builds both of the kit's own images under their package names")
+	assert.Equal(t, "ghcr.io/mitstack-eu", job.With["registry"])
+	assert.Equal(t, "github-packages", job.With["login"])
+	assert.Equal(t, "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}", job.With["push"], "only a push to main pushes the images")
+	assert.Equal(t, imageCheck, job.With["extra-check"], "the image gate runs the kit's own checks of each image before any push")
+	assert.Equal(t, true, job.With["race"], "the suites run under the race detector")
+	assert.Contains(t, job.With["setup"], `echo "GOFLAGS=-timeout=45m" >> "$GITHUB_ENV"`,
+		"the control plane's and the robot cluster's race runs take longer than go test's default ten minutes")
+	assert.Equal(t, map[string]string{"contents": "read", "packages": "write", "id-token": "write"}, job.Permissions,
+		"the template pushes with the run's token and signs keyless")
+	assert.NotRegexp(t, `go vet|golangci-lint|govulncheck`, string(raw), "the template alone vets, lints and scans the Go")
+	for name, other := range ciJobs(t) {
+		for _, step := range other.Steps {
+			for _, line := range strings.Split(step.Run, "\n") {
+				if strings.Contains(line, "go test") && name != "release" {
+					assert.Contains(t, line, "-tags", "the %s job runs only a suite the template's untagged run leaves out: %s", name, line)
+				}
+			}
+		}
+	}
+	for _, step := range ciJobSteps(t, "release") {
+		assert.NotContains(t, step.Run, "tools/Dockerfile", "the release builds no tools image of its own")
+		assert.NotContains(t, step.Run, "docker buildx build --push", "the release pushes no image the template built")
+		assert.NotContains(t, step.Run, "cosign sign --yes \"$TOOLS", "the template signs the tools image right after its push")
+	}
+}
+
+// One job gathers every gate but the key gate, so a branch protection requires it and the key gate.
+func TestCI_SecurityJobFailsUnlessEveryJobItNeedsSucceeded(t *testing.T) {
+	jobs := ciJobs(t)
+	security := jobs["security"]
+
+	var gates []string
+	for name := range jobs {
+		if !slices.Contains([]string{"security", "release", "record-delivery", "pr-key-gate", scratchToolsJob}, name) {
+			gates = append(gates, name)
+		}
+	}
+	assert.ElementsMatch(t, gates, security.Needs, "the security job needs every job a pull request runs but the key gate")
+	assert.Equal(t, "always()", security.If, "it reports even when a job it needs failed or was skipped")
+	require.Len(t, security.Steps, 1)
+	assert.Contains(t, security.Steps[0].Run, `jq -e 'all(.[]; .result == "success")'`, "it fails on any result but success")
+	assert.Equal(t, "${{ toJSON(needs) }}", security.Steps[0].Env["NEEDS"], "it reads the results of the jobs it needs")
+}
+
+// A release publishes only what every gate passed, so it waits on the gathering job.
+func TestCI_ReleaseNeedsEveryGateAndPinsTheDigestsTheTemplatePushedAndSigned(t *testing.T) {
+	release := ciJobs(t)["release"]
+	steps := ciJobSteps(t, "release")
+
+	assert.Contains(t, release.Needs, "security", "the release waits on every gate")
+	assert.Contains(t, release.Needs, "go", "the release reads the digests the template reports")
+	read := slices.IndexFunc(steps, func(s ciStep) bool { return s.Env["DIGESTS"] == "${{ needs.go.outputs.digests }}" })
+	require.GreaterOrEqual(t, read, 0, "the release reads the digests the template pushed")
+	assert.Equal(t, "template-images", steps[read].ID)
+	assert.Contains(t, steps[read].Run, `jq -er '."talos-cluster-kit-tools"'`, "it reads the tools image's digest by its name")
+	assert.Contains(t, steps[read].Run, `jq -er '."talos-cluster-kit-runner"'`, "it reads the runner image's digest by its name")
+	assert.Contains(t, steps[read].Run, `:$GITHUB_SHA@`, "each reference names the commit tag the template pushed beside its digest")
+	pin := slices.IndexFunc(steps, func(s ciStep) bool { return strings.Contains(s.Run, `git tag "$TAG"`) })
+	require.GreaterOrEqual(t, pin, 0)
+	assert.Equal(t, "${{ steps.template-images.outputs.tools-ref }}", steps[pin].Env["REF"], "the release pins the tools image the template pushed")
+	assert.Equal(t, "${{ steps.template-images.outputs.runner-ref }}", steps[pin].Env["RUNNER_REF"], "the release pins the runner image the template pushed")
+	verify := slices.IndexFunc(steps, func(s ciStep) bool { return strings.Contains(s.Run, `--certificate-identity "$TEMPLATE_IDENTITY"`) })
+	require.GreaterOrEqual(t, verify, 0, "the release verifies the template's signature of each image before it pins")
+	assert.Less(t, read, verify, "it verifies the images it read")
+	assert.Less(t, verify, pin, "it verifies before it pins")
+	assert.Equal(t, templateIdentity, steps[verify].Env["TEMPLATE_IDENTITY"], "the template's push signs under the template's own workflow")
+	assert.Equal(t, "${{ steps.template-images.outputs.tools-ref }}", steps[verify].Env["TOOLS_REF"])
+	assert.Equal(t, "${{ steps.template-images.outputs.runner-ref }}", steps[verify].Env["RUNNER_REF"])
+}
+
+// Every image from another project that a cluster pulls is scanned by digest against the images the base commit installed
+// in its place, and a refused one stops the release.
+func TestCI_ScansEachImageTheKitInstallsAgainstItsPredecessorsWithTheScanScriptAlone(t *testing.T) {
+	steps := ciJobSteps(t, "installed-images")
+
+	list := slices.IndexFunc(steps, func(s ciStep) bool { return strings.Contains(s.Run, `go run ./cmd/installed-images) > "$RUNNER_TEMP/base-images"`) })
+	scan := slices.IndexFunc(steps, func(s ciStep) bool { return strings.Contains(s.Run, "scan-image.sh") })
+	require.GreaterOrEqual(t, list, 0, "the job lists the images the base commit installed, with the base commit's own program")
+	require.Greater(t, scan, list, "the job runs block-kit's scan-image.sh once the base list is written")
+	assert.EqualValues(t, 0, steps[0].With["fetch-depth"], "the job checks out the full history, so the base commit is present")
+	assert.Equal(t, "${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}", steps[list].Env["BASE"])
+	run := steps[scan].Run
+	assert.Contains(t, run, `go run ./cmd/installed-images -base "$RUNNER_TEMP/base-images"`, "it scans the list the kit's own program prints")
+	assert.Regexp(t, `scripts/scan-image\.sh "\$\{line\[@\]\}" < /dev/null(\s|$)`, run, "it hands the scan the image followed by its predecessors, and no read of the loop's list")
+	assert.Contains(t, run, `[ -n "$images" ] ||`, "an empty list fails the job by name rather than scanning nothing")
+	assert.Contains(t, run, "docker pull --platform linux/amd64 \"$image\"", "it pulls each image by its digest for the platform nodes run")
 }
 
 // The record delivery job runs only on a push to main, so a pin that moved or stopped naming a release fails here first.
@@ -135,6 +243,8 @@ func TestCI_RunsEachBoardCommandFromPlainDeliveryAtAReleaseTag(t *testing.T) {
 }
 
 type ciJob struct {
+	Uses        string            `yaml:"uses"`
+	With        map[string]any    `yaml:"with"`
 	RunsOn      any               `yaml:"runs-on"`
 	If          string            `yaml:"if"`
 	Needs       []string          `yaml:"needs"`
@@ -160,24 +270,6 @@ func ciJobSteps(t *testing.T, job string) []ciStep {
 	steps := ciJobs(t)[job].Steps
 	require.NotEmpty(t, steps, "the CI workflow has a %s job", job)
 	return steps
-}
-
-// The root's ./... reaches no nested module, and the operator module's skips the robot cluster module nested in it, so the
-// test job vets and tests each from its own directory.
-func TestCI_TestJobVetsAndTestsEachNestedModuleFromItsOwnDirectory(t *testing.T) {
-	steps := ciJobSteps(t, "test")
-
-	for dir, test := range map[string]string{
-		"operator": "go test -race -timeout 25m ./...", "operator/robotcluster": "go test -race -timeout 45m ./...", "cmd/scratch-cluster": "go test -race ./...",
-		"cmd/egress-report": "go test -race ./...",
-	} {
-		for _, run := range []string{"go vet ./...", test} {
-			at := slices.IndexFunc(steps, func(s ciStep) bool { return s.Run == run && s.WorkingDirectory == dir })
-
-			require.GreaterOrEqual(t, at, 0, "the test job runs `%s` in %s", run, dir)
-			assert.Nil(t, steps[at].ContinueOnError, "a failed `%s` in %s fails the job", run, dir)
-		}
-	}
 }
 
 // A block requires the operator module, and an operator the robot cluster module, by its own tag, so each release tags

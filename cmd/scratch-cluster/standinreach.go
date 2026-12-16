@@ -110,12 +110,17 @@ func reachCallers() []string {
 	}
 }
 
-// setReachHosts serves hosts from now on, and answers each fetch held on the set before.
-func (s *standIn) setReachHosts(hosts reachHosts) {
+// setReachHosts serves hosts from now on, wakes each fetch held on the set before, and returns the version it serves.
+func (s *standIn) setReachHosts(hosts reachHosts) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.hosts = hosts
 	s.reachChangedLocked()
+	job, err := s.reachJobLocked()
+	if err != nil {
+		return "-"
+	}
+	return job.Version
 }
 
 // reachChangedLocked wakes every fetch held on the current set; the caller holds s.mu.
@@ -240,7 +245,7 @@ func (s *standIn) followReachHosts(file string, signals <-chan os.Signal) {
 		for _, listed := range hosts {
 			count += len(listed)
 		}
-		s.setReachHosts(hosts)
-		s.logf("%s from %s: %d blocks and %d hosts", reachHostsTaken, file, len(hosts), count)
+		version := s.setReachHosts(hosts)
+		s.logf("%s from %s: %d blocks and %d hosts, serving %s", reachHostsTaken, file, len(hosts), count, version)
 	}
 }

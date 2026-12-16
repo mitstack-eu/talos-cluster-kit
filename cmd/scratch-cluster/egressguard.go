@@ -49,6 +49,9 @@ const (
 	writerComponent      = "egress-policy"
 	logTailLines         = 15
 	tokenLifetimeSeconds = 600
+	// probeJobTTLSeconds leaves the metrics probe's Job long enough for the run to read its log, then lets the cluster
+	// delete it.
+	probeJobTTLSeconds = 600
 )
 
 var (
@@ -63,7 +66,7 @@ func accountSubject(namespace, account string) string {
 
 // checkEgressGuard gathers each proof of the egress guard a scratch cluster gives, saying each as a line a reader can
 // quote, and fails naming every proof it could not read.
-func checkEgressGuard(ctx context.Context, in inputs, a *access) error {
+func checkEgressGuard(ctx context.Context, in inputs, a *access) (result error) {
 	if in.reachHosts == "" {
 		say("the run names no -reach-hosts file, so it gathers no proof of the egress guard")
 		return nil
@@ -71,6 +74,7 @@ func checkEgressGuard(ctx context.Context, in inputs, a *access) error {
 	if err := admitGuardToStandIn(ctx, in, a); err != nil {
 		return err
 	}
+	defer func() { result = errors.Join(result, withdrawGuardFromStandIn(ctx, a)) }()
 	defer sayEgressLogs(ctx, a)
 	hold := egressnames.ReachHoldLimit
 	errs := []error{checkGuardReplicas(ctx, a)}
@@ -126,6 +130,17 @@ func admitGuardToStandIn(ctx context.Context, in inputs, a *access) error {
 	}
 	say("admitted the guard pods to the stand-in at %s on port %s, in place of the policy writer's policy, which names the "+
 		"platform's host", in.platform, httpsPort)
+	return nil
+}
+
+// withdrawGuardFromStandIn deletes the run's policy admitting the guard pods to the stand-in, so a cluster the run
+// leaves standing keeps the guard's own egress alone.
+func withdrawGuardFromStandIn(ctx context.Context, a *access) error {
+	path := "/apis/cilium.io/v2/namespaces/" + components.EgressGuardNamespace + "/ciliumnetworkpolicies/" + guardReachPolicyName
+	if err := a.do(ctx, http.MethodDelete, path, nil, nil); err != nil {
+		return fmt.Errorf("deleting the run's policy %s: %w", guardReachPolicyName, err)
+	}
+	say("deleted the run's policy %s, which admitted the guard pods to the stand-in", guardReachPolicyName)
 	return nil
 }
 
@@ -528,8 +543,9 @@ func checkGrownSet(ctx context.Context, in inputs, j followedJournal, guardPods 
 	})
 }
 
-// judgeGrownSet passes once each guard pod took a new set of want hosts well inside a hold of the stand-in taking the
-// grown file, which only a held fetch answered on the change does.
+// judgeGrownSet passes once each guard pod was served the set the stand-in names on taking the grown file, with want
+// hosts and well inside a hold of that line. It finds the answer by its version, since a fetch the file wakes may log
+// its answer before the stand-in logs taking the file.
 func judgeGrownSet(lines []standInLine, guardPods []string, want int, hold time.Duration) ([]string, error) {
 	var taken *standInLine
 	for i := range lines {
@@ -540,27 +556,32 @@ func judgeGrownSet(lines []standInLine, guardPods []string, want int, hold time.
 	if taken == nil {
 		return nil, fmt.Errorf("the stand-in never logged %s, so it never served the grown hosts", reachHostsTaken)
 	}
+	_, grown, found := strings.Cut(taken.text, ", serving ")
+	if !found || grown == "-" {
+		return nil, fmt.Errorf("the stand-in's line %q names no set it serves", taken.text)
+	}
 	out := []string{fmt.Sprintf("the stand-in %s at %s", taken.text, clock(taken.at))}
 	guard := accountSubject(components.EgressGuardNamespace, components.EgressGuardName)
 	var problems []string
 	for _, pod := range guardPods {
-		var before, after *servedFetch
+		var after *servedFetch
 		own := fetchesOf(servedFetches(lines), guard, pod)
 		for i := range own {
-			if own[i].at.Before(taken.at) {
-				before = &own[i]
-			} else if after == nil {
+			if own[i].version == grown {
 				after = &own[i]
+				break
 			}
 		}
 		if after == nil {
-			problems = append(problems, "the guard pod "+pod+" fetched no set after the stand-in took the grown hosts")
+			last := "no set"
+			if len(own) > 0 {
+				last = "the set " + own[len(own)-1].version
+			}
+			problems = append(problems, fmt.Sprintf("the guard pod %s was never served the grown set %s; its last answer was %s", pod, grown, last))
 			continue
 		}
-		gap := after.at.Sub(taken.at)
+		gap := after.at.Sub(taken.at).Abs()
 		switch {
-		case before != nil && after.version == before.version:
-			problems = append(problems, fmt.Sprintf("the guard pod %s was answered the set it held before, %s", pod, after.version))
 		case after.hosts != want:
 			problems = append(problems, fmt.Sprintf("the guard pod %s took a set of %d hosts, want %d", pod, after.hosts, want))
 		case gap >= hold-holdSlack:
@@ -698,8 +719,13 @@ func judgeRefusalCounts(log string) ([]string, error) {
 	if len(before) == 0 {
 		return nil, fmt.Errorf("the probe read no %s counter from the guard pod: %s", egressnames.RefusedTunnelsMetric, log)
 	}
-	reasons := slices.Sorted(maps.Keys(before))
 	var problems []string
+	if _, read := before[noTokenReason]; !read {
+		problems = append(problems, fmt.Sprintf("the probe read no %s count before the tunnels", noTokenReason))
+	}
+	every := maps.Clone(before)
+	maps.Copy(every, after)
+	reasons := slices.Sorted(maps.Keys(every))
 	for _, reason := range reasons {
 		if before[reason] != 0 {
 			problems = append(problems, fmt.Sprintf("before the probe the guard pod read %s %s", reason, number(before[reason])))
@@ -797,7 +823,7 @@ func metricsProbeJob(in inputs, script string) map[string]any {
 	labels := map[string]string{loopLabel: string(in.label)}
 	return map[string]any{"apiVersion": "batch/v1", "kind": "Job",
 		"metadata": map[string]any{"labels": labels},
-		"spec": map[string]any{"backoffLimit": 0, "template": map[string]any{
+		"spec": map[string]any{"backoffLimit": 0, "ttlSecondsAfterFinished": probeJobTTLSeconds, "template": map[string]any{
 			"metadata": map[string]any{"labels": labels},
 			"spec": map[string]any{"restartPolicy": "Never", "automountServiceAccountToken": true,
 				"containers": []any{map[string]any{"name": "probe", "image": in.toolsImage, "command": []string{"bash", "-c", script},

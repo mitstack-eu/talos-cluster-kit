@@ -10097,31 +10097,57 @@ guard's fetch, but not the policy the writer would write.
 
 With `-reach-hosts`, once the cluster stands, the run gathers the guard's
 proofs and prints each as one line. It fails naming each proof it could not
-read:
+read. Four terms recur in them:
+
+- The reach route is the stand-in's `GET /v1/reach/sub_<label>`, the call
+  through which the guard and its policy writer fetch the reach set.
+- The guard is an HTTP proxy on port 4750. A copy opens each outbound
+  connection as a tunnel through it, with a `CONNECT` request carrying the
+  copy's token. The guard refuses a tunnel with no token with 407 and counts
+  it under the reason `no_token`.
+- A copy's token is minted for the audience `mitstack-egress-guard`, the
+  guard's own, so the reach route must refuse a token minted for it.
+- The `default` service account, which every namespace holds and no guard
+  pod runs as, stands in for an account the route must refuse, since no
+  block copy runs on a scratch cluster.
+
+The proofs:
 
 1. The guard's Deployment reads every replica ready.
 2. The stand-in served the reach set to the policy writer and to each guard
    pod. A guard pod names itself to the route by its pod name.
 3. The reach route answers 200 to the guard's token. It answers 401 to the
-   guard's token for the audience a copy presents, and 401 to a token of the
-   guard namespace's `default` account. The run never prints a token.
+   guard's token for the audience `mitstack-egress-guard`, and 401 to a
+   token of the guard namespace's `default` account. The run never prints a
+   token.
 4. A fetch naming the set its caller holds waits the hold of 50 seconds. A
    guard pod's repeat fetch is answered 50 seconds after its last, by the
    times in the stand-in's log.
 5. With `-reach-hosts-next <file>`, the run copies that file over the
-   stand-in's hosts and signals the stand-in to serve it, with no restart.
-   Each guard pod must take the new set well inside one hold, which only a
-   held fetch answered on the change does.
+   stand-in's hosts and sends the stand-in SIGHUP. The stand-in serves the
+   file with no restart, logs the version of the set it now serves, and
+   answers every fetch waiting on the set before. A guard pod's fetch
+   otherwise waits the full 50 seconds, so each pod must be served that
+   version within a few seconds of the stand-in's line.
 6. From inside a guard pod, the refused-tunnel counter reads 0 for every
    reason. Each of 25 tunnels asked with no token is answered 407, and only
-   the `no_token` count rises, by 25.
-7. A Job in `mitstack-node`, whose pod reaches the API server, gets no answer
-   from a guard pod's metrics port.
+   the `no_token` count rises, by 25. The probe runs as an ephemeral
+   container added to the pod. Kubernetes cannot remove one, so it stays in
+   the pod's spec until the pod is replaced.
+7. A Job in `mitstack-node` gets no answer from a guard pod's metrics port,
+   4751. The Job runs there because that namespace, the node report's, lets
+   its pods call out, so the Job's own call to the API server must answer
+   first. A silent port after that shows Cilium dropped the call, since only
+   the telemetry Collector may reach port 4751. The cluster deletes the Job
+   10 minutes after it ends.
 
 The run then prints the last lines of each guard pod's and the policy
-writer's log, which say why a fetch it waited for never came. The files
+writer's log, which say why a fetch it waited for never came. Last, pass or
+fail, it deletes `scratch-guard-reaches-stand-in`. The files
 `cmd/scratch-cluster/testdata/reach-hosts` and `reach-hosts-grown` hold a
-first set of two hosts and a grown set of three.
+first set of two hosts and a grown set of three, under made-up block ids.
+The teardown deletes the cluster itself, and with it anything a failed run
+left inside.
 
 What the platform itself answers to the enrolment, the report, the lease and
 the mailbox stays unproven by a scratch run.

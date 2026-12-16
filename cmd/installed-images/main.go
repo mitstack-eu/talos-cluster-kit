@@ -13,6 +13,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 )
 
@@ -48,25 +49,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// predecessors returns ref itself when base holds it, else every image in base of ref's repository.
+// predecessors returns ref itself when base holds it, else every image in base of ref's name.
 func predecessors(ref string, base []string) []string {
+	image, err := components.ParseImage(ref)
 	var same []string
 	for _, b := range base {
 		if b == ref {
 			return []string{ref}
 		}
-		if repository(b) == repository(ref) {
+		if before, beforeErr := components.ParseImage(b); err == nil && beforeErr == nil && before.Name == image.Name {
 			same = append(same, b)
 		}
 	}
 	return same
-}
-
-// repository returns ref without its digest and tag.
-func repository(ref string) string {
-	ref, _, _ = strings.Cut(ref, "@")
-	if colon := strings.LastIndex(ref, ":"); colon > strings.LastIndex(ref, "/") {
-		return ref[:colon]
-	}
-	return ref
 }

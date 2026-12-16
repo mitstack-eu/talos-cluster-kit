@@ -1281,7 +1281,7 @@ C4Container
     Container(runner, "Runner pod", "Pod per job", "Runs the job beside a Docker daemon sidecar")
     Container(gocache, "go-cache", "Deployment, package-cache go", "Keeps Go modules whose hash sum.golang.org holds")
     Container(npmcache, "npm-cache", "Deployment, package-cache npm", "Keeps npm tarballs whose digest their metadata names")
-    Container(imagecache, "image-cache", "Deployment, registry 3.1.2 and package-cache sweep", "Mirrors Docker Hub images")
+    Container(imagecache, "image-cache", "Deployment, registry 3.1.4 and package-cache sweep", "Mirrors Docker Hub images")
   }
   System_Ext(goproxy, "proxy.golang.org and sum.golang.org", "Serve Go modules and their signed hashes")
   System_Ext(npm, "registry.npmjs.org", "Serves npm packages and their metadata")

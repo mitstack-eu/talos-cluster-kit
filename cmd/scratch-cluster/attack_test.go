@@ -1184,3 +1184,39 @@ func TestFollowLog_EndsWithTheAPIServersAnswerWhenItRefusesTheStream(t *testing.
 	default:
 	}
 }
+
+func TestJudgeAttack_ClaimsNoExactRiseWhenACountIsOff(t *testing.T) {
+	cases := attackCases("attack-run", testAttackTargets())
+	reading := attackReadingOf(t, cases)
+	counter := fmt.Sprintf("%s{%s=%q}", egressnames.RefusedTunnelsMetric, egressnames.RefusedTunnelsReasonLabel, "onward_proxy")
+	reading.after = strings.Replace(reading.after, counter+" 1", counter+" 2", 1)
+
+	lines, err := judgeAttack(cases, reading)
+
+	require.Error(t, err)
+	for _, line := range lines {
+		assert.NotContains(t, line, "rose by exactly", "a run whose counts are off prints no line saying they rose as they should")
+	}
+}
+
+func TestCheckBypassDrop_TellsAFailedAgentLookupFromAWrongAgentCount(t *testing.T) {
+	agents := func(status int, body string) error {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, body)
+		}))
+		defer srv.Close()
+		return checkBypassDrop(context.Background(), inputs{}, &access{kube: srv.Client(), base: srv.URL},
+			guardPod{name: "guard-a", node: "w1"}, netip.MustParseAddr("192.0.2.10"))
+	}
+
+	refused := agents(http.StatusForbidden, `{"message":"pods is forbidden"}`)
+	two := agents(http.StatusOK, `{"items":[{},{}]}`)
+
+	require.Error(t, refused)
+	assert.Contains(t, refused.Error(), "forbidden")
+	assert.NotContains(t, refused.Error(), "found", "a lookup that failed counted no agent")
+	require.Error(t, two)
+	assert.Contains(t, two.Error(), "2 Cilium agents")
+	assert.NotContains(t, two.Error(), "<nil>")
+}

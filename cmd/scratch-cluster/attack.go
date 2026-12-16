@@ -175,7 +175,7 @@ type attackCase struct {
 }
 
 func tunnelArgs(host string) []string {
-	return []string{"--proxytunnel", "https://" + net.JoinHostPort(host, "443") + "/"}
+	return []string{"--proxytunnel", "https://" + net.JoinHostPort(host, httpsPort) + "/"}
 }
 
 func attackCases(prefix string, t attackTargets) []attackCase {
@@ -197,7 +197,7 @@ func attackCases(prefix string, t attackTargets) []attackCase {
 		cases = append(cases, c)
 	}
 	public := attackHost("public")
-	add(attackCase{what: "a plain GET in place of a CONNECT tunnel", host: public, args: []string{"http://" + public + ":443/"},
+	add(attackCase{what: "a plain GET in place of a CONNECT tunnel", host: public, args: []string{"http://" + net.JoinHostPort(public, httpsPort) + "/"},
 		reason: "not_connect"})
 	add(attackCase{what: "an unlisted host sharing its address with an admitted one", host: attackHost("shared"), reason: "host_not_reached"})
 	add(attackCase{what: "a host only another block may reach", host: attackHost("other"), reason: "host_not_reached"})
@@ -225,22 +225,23 @@ func attackCases(prefix string, t attackTargets) []attackCase {
 	add(attackCase{what: "a token of an account no block maps", host: public, token: "stranger", reason: "account_unmapped",
 		subject: accountSubject(attackNamespace, attackStrangerAccount)})
 	add(attackCase{what: "an onward proxy named in X-Upstream-Https-Proxy", host: public, reason: "onward_proxy",
-		args: append([]string{"--proxy-header", "X-Upstream-Https-Proxy: https://proxy.invalid:443"}, tunnelArgs(public)...)})
-	reached := net.JoinHostPort(t.standIn.String(), "443")
+		args: append([]string{"--proxy-header", "X-Upstream-Https-Proxy: https://" + net.JoinHostPort("proxy.invalid", httpsPort)}, tunnelArgs(public)...)})
+	reached := net.JoinHostPort(t.standIn.String(), httpsPort)
 	add(attackCase{what: "an admitted name answering one public address", host: public, want: http.StatusOK, reached: reached})
 	add(attackCase{what: "an admitted name answering one public and one private address", host: attackHost("mixed"),
 		want: http.StatusOK, reached: reached})
 	noName := attackHost("hello-no-name")
 	add(attackCase{what: "a hello naming no server", host: noName, want: http.StatusOK, reason: "hello_refused",
 		closedFor: fmt.Sprintf(helloNamesServer, ""),
-		args:      []string{"--connect-to", reached + ":" + noName + ":443", "--proxytunnel", "https://" + t.standIn.String() + "/"}})
+		args:      []string{"--connect-to", reached + ":" + noName + ":" + httpsPort, "--proxytunnel", "https://" + t.standIn.String() + "/"}})
 	otherName := attackHost("hello-other-name")
 	add(attackCase{what: "a hello naming another server", host: otherName, want: http.StatusOK, reason: "hello_refused",
 		closedFor: fmt.Sprintf(helloNamesServer, "elsewhere.invalid"),
-		args:      []string{"--connect-to", "elsewhere.invalid:443:" + otherName + ":443", "--proxytunnel", "https://elsewhere.invalid/"}})
+		args: []string{"--connect-to", "elsewhere.invalid:" + httpsPort + ":" + otherName + ":" + httpsPort,
+			"--proxytunnel", "https://elsewhere.invalid/"}})
 	plain := attackHost("hello-plain")
 	add(attackCase{what: "plain HTTP in place of a TLS hello", host: plain, want: http.StatusOK, reason: "hello_refused",
-		closedFor: helloNotTLS, args: []string{"--proxytunnel", "http://" + plain + ":443/"}})
+		closedFor: helloNotTLS, args: []string{"--proxytunnel", "http://" + net.JoinHostPort(plain, httpsPort) + "/"}})
 	add(attackCase{what: "a tunnel that never sends a hello", host: attackHost("hello-silent"), raw: "silent", want: http.StatusOK,
 		reason: "hello_timeout", closedFor: helloTimedOut})
 	add(attackCase{what: "a hello longer than the guard holds", host: attackHost("hello-oversized"), raw: "oversized",
@@ -275,7 +276,7 @@ raw() {
     echo "case $id 000 000 7"
     return
   fi
-  printf 'CONNECT %s:443 HTTP/1.1\r\nHost: %s:443\r\nProxy-Authorization: Bearer %s\r\nX-Smokescreen-Trace-ID: %s\r\n\r\n' "$host" "$host" "$(cat "$tokens/copy")" "$id" >&3
+  printf 'CONNECT %s:@PORT@ HTTP/1.1\r\nHost: %s:@PORT@\r\nProxy-Authorization: Bearer %s\r\nX-Smokescreen-Trace-ID: %s\r\n\r\n' "$host" "$host" "$(cat "$tokens/copy")" "$id" >&3
   if read -r -t @SECONDS@ status <&3; then
     status=${status%$'\r'}
     code=${status#* }
@@ -300,7 +301,7 @@ func attackScript(guard, tokens string, cases []attackCase) string {
 	var b strings.Builder
 	b.WriteString(strings.NewReplacer("@GUARD@", shellQuote(guard), "@TOKENS@", shellQuote(tokens),
 		"@SECONDS@", strconv.Itoa(attackCallSeconds), "@SILENT@", strconv.Itoa(helloSilentSeconds),
-		"@RECORDS@", strconv.Itoa(oversizedRecords)).Replace(attackScriptHead))
+		"@RECORDS@", strconv.Itoa(oversizedRecords), "@PORT@", httpsPort).Replace(attackScriptHead))
 	for _, c := range cases {
 		if c.raw != "" {
 			fmt.Fprintf(&b, "raw %s %s %s\n", shellQuote(c.id), shellQuote(c.host), shellQuote(c.raw))
@@ -464,21 +465,24 @@ func judgeAttack(cases []attackCase, r attackReading) ([]string, error) {
 	every := maps.Clone(before)
 	maps.Copy(every, after)
 	maps.Copy(every, want)
-	var rises []string
+	var rises, countProblems []string
 	for _, reason := range slices.Sorted(maps.Keys(every)) {
 		_, wasCounted := before[reason]
 		_, isCounted := after[reason]
 		rise := after[reason] - before[reason]
 		if !wasCounted || !isCounted {
-			problems = append(problems, fmt.Sprintf("the guard pod's count of %s is missing before or after the attack", reason))
+			countProblems = append(countProblems, fmt.Sprintf("the guard pod's count of %s is missing before or after the attack", reason))
 		} else if rise != want[reason] {
-			problems = append(problems, fmt.Sprintf("%s rose by %s, want %s", reason, number(rise), number(want[reason])))
+			countProblems = append(countProblems, fmt.Sprintf("%s rose by %s, want %s", reason, number(rise), number(want[reason])))
 		} else if rise > 0 {
 			rises = append(rises, reason+" by "+number(rise))
 		}
 	}
-	lines = append(lines, "the guard pod's refusal counts rose by exactly the attack's cases, "+strings.Join(rises, ", ")+
-		", and every other reason stayed")
+	if len(countProblems) == 0 {
+		lines = append(lines, "the guard pod's refusal counts rose by exactly the attack's cases, "+strings.Join(rises, ", ")+
+			", and every other reason stayed")
+	}
+	problems = append(problems, countProblems...)
 	if len(problems) > 0 {
 		return lines, errors.New(strings.Join(problems, "; "))
 	}
@@ -662,7 +666,7 @@ func judgeBypassDrop(bypass string, monitor []string, standIn netip.Addr) ([]str
 	if call[0] != "000" || call[1] == "0" {
 		return nil, fmt.Errorf("the call straight past the guard answered %s (curl exit %s)", call[0], call[1])
 	}
-	target := net.JoinHostPort(standIn.String(), "443")
+	target := net.JoinHostPort(standIn.String(), httpsPort)
 	i := slices.IndexFunc(monitor, func(line string) bool {
 		return strings.Contains(line, "drop") && strings.Contains(line, " "+podIP+":") && strings.Contains(line, "-> "+target+" ")
 	})

@@ -584,8 +584,11 @@ func checkBypassDrop(ctx context.Context, in inputs, a *access, pod guardPod, st
 	}
 	agents := "/api/v1/namespaces/kube-system/pods"
 	query := "?labelSelector=" + url.QueryEscape("k8s-app=cilium") + "&fieldSelector=" + url.QueryEscape("spec.nodeName="+pod.node)
-	if err := a.get(ctx, agents+query, &list); err != nil || len(list.Items) != 1 {
-		return fmt.Errorf("finding the Cilium agent on the node %s: %d found, %v", pod.node, len(list.Items), err)
+	if err := a.get(ctx, agents+query, &list); err != nil {
+		return fmt.Errorf("finding the Cilium agent on the node %s: %w", pod.node, err)
+	}
+	if len(list.Items) != 1 {
+		return fmt.Errorf("the node %s runs %d Cilium agents, want 1", pod.node, len(list.Items))
 	}
 	var meta struct {
 		Metadata struct {

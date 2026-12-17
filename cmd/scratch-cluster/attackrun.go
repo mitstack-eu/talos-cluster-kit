@@ -499,7 +499,7 @@ func checkNoMatchPattern(ctx context.Context, a *access) error {
 	return err
 }
 
-// attackJob runs script once in the attack's namespace under account, with the attack's tokens mounted or on node.
+// attackJob pins the pod to node when one is given, since the drop monitor reads only that node's Cilium agent.
 func attackJob(in inputs, name, script, account, node string, withTokens bool) map[string]any {
 	labels := map[string]string{loopLabel: string(in.label), appLabel: attackBlock}
 	podIP := map[string]any{"name": "POD_IP", "valueFrom": map[string]any{"fieldRef": map[string]string{"fieldPath": "status.podIP"}}}
@@ -616,11 +616,11 @@ func checkBypassDrop(ctx context.Context, in inputs, a *access, pod guardPod, st
 	defer cancel()
 	log := followLog(stream, a, agents+"/"+cilium+"/log?follow=true&container="+url.QueryEscape(monitor))
 	state := func() string {
-		var pod json.RawMessage
-		if err := a.get(ctx, agents+"/"+cilium, &pod); err != nil {
+		var agentPod json.RawMessage
+		if err := a.get(ctx, agents+"/"+cilium, &agentPod); err != nil {
 			return "unknown, since reading the pod failed: " + err.Error()
 		}
-		return ephemeralState(pod, monitor)
+		return ephemeralState(agentPod, monitor)
 	}
 	if err := awaitMonitorStarted(log, state, monitorReadyWait); err != nil {
 		return err
@@ -648,7 +648,17 @@ func awaitMonitorStarted(log monitorLog, state func() string, wait time.Duration
 	case <-log.started:
 		return nil
 	case err := <-log.ended:
-		return fmt.Errorf("the drop monitor's log ended before it printed %q: %v; %s", monitorStarted, err, printedBy(log))
+		// followLog closes started before its stream ends, so a start line it read is visible here.
+		select {
+		case <-log.started:
+			return nil
+		default:
+		}
+		why := "with no error"
+		if err != nil {
+			why = "with " + err.Error()
+		}
+		return fmt.Errorf("the drop monitor's log ended %s before it printed %q; %s", why, monitorStarted, printedBy(log))
 	case <-time.After(wait):
 		return fmt.Errorf("the drop monitor never printed %q within %s; its container is %s; %s", monitorStarted, wait, state(),
 			printedBy(log))
@@ -663,33 +673,41 @@ func printedBy(log monitorLog) string {
 	return "it printed:\n" + strings.Join(lines, "\n")
 }
 
-// ephemeralState says what the API reports of the ephemeral container name in pod.
-func ephemeralState(pod []byte, name string) string {
+// ephemeralStatus is what a pod's status reports of one of its ephemeral containers.
+type ephemeralStatus struct {
+	Name  string `json:"name"`
+	State struct {
+		Running *struct {
+			StartedAt string `json:"startedAt"`
+		} `json:"running"`
+		Waiting *struct {
+			Reason  string `json:"reason"`
+			Message string `json:"message"`
+		} `json:"waiting"`
+		Terminated *struct {
+			ExitCode int    `json:"exitCode"`
+			Reason   string `json:"reason"`
+			Message  string `json:"message"`
+		} `json:"terminated"`
+	} `json:"state"`
+}
+
+func ephemeralStatuses(pod []byte) ([]ephemeralStatus, error) {
 	var p struct {
 		Status struct {
-			EphemeralContainerStatuses []struct {
-				Name  string `json:"name"`
-				State struct {
-					Running *struct {
-						StartedAt string `json:"startedAt"`
-					} `json:"running"`
-					Waiting *struct {
-						Reason  string `json:"reason"`
-						Message string `json:"message"`
-					} `json:"waiting"`
-					Terminated *struct {
-						ExitCode int    `json:"exitCode"`
-						Reason   string `json:"reason"`
-						Message  string `json:"message"`
-					} `json:"terminated"`
-				} `json:"state"`
-			} `json:"ephemeralContainerStatuses"`
+			EphemeralContainerStatuses []ephemeralStatus `json:"ephemeralContainerStatuses"`
 		} `json:"status"`
 	}
-	if err := json.Unmarshal(pod, &p); err != nil {
+	err := json.Unmarshal(pod, &p)
+	return p.Status.EphemeralContainerStatuses, err
+}
+
+func ephemeralState(pod []byte, name string) string {
+	statuses, err := ephemeralStatuses(pod)
+	if err != nil {
 		return "unknown, since reading the pod failed: " + err.Error()
 	}
-	for _, c := range p.Status.EphemeralContainerStatuses {
+	for _, c := range statuses {
 		switch {
 		case c.Name != name:
 		case c.State.Running != nil:
@@ -725,23 +743,11 @@ func stopFollow(cancel context.CancelFunc, followed <-chan error) error {
 
 func awaitEphemeralStarted(ctx context.Context, a *access, pods, pod, name string) error {
 	return a.watch(ctx, pods, "container "+name+" in the pod "+pod, pod, monitorReadyWait, func(object json.RawMessage) (bool, error) {
-		var state struct {
-			Status struct {
-				EphemeralContainerStatuses []struct {
-					Name  string `json:"name"`
-					State struct {
-						Running    *struct{} `json:"running"`
-						Terminated *struct {
-							Reason string `json:"reason"`
-						} `json:"terminated"`
-					} `json:"state"`
-				} `json:"ephemeralContainerStatuses"`
-			} `json:"status"`
-		}
-		if err := json.Unmarshal(object, &state); err != nil {
+		statuses, err := ephemeralStatuses(object)
+		if err != nil {
 			return false, err
 		}
-		for _, c := range state.Status.EphemeralContainerStatuses {
+		for _, c := range statuses {
 			switch {
 			case c.Name != name:
 			case c.State.Terminated != nil:
@@ -762,7 +768,7 @@ type monitorLog struct {
 	ended   <-chan error
 }
 
-// followLog streams the log at path until ctx ends.
+// followLog reads the log at path in the background until the API server ends the stream or ctx does.
 func followLog(ctx context.Context, a *access, path string) monitorLog {
 	var mu sync.Mutex
 	var read []string

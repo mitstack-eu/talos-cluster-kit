@@ -10358,6 +10358,7 @@ from. The terms below recur in this section.
 |---|---|
 | Smokescreen | The open-source proxy the guard is built on, which logs each tunnel's decision and refuses an address it may not dial |
 | Cilium | The cluster's network layer, whose policies decide what each pod may reach |
+| Policy writer | The kit's Deployment `mitstack-egress-policy`, which writes the guard's deny list, its token for fetching the reach set and its Cilium policy |
 | Deny list | The addresses the policy writer tells the guard never to dial, such as each node's, so a copy cannot reach a node by name |
 | Hello | The first message of a TLS connection, which names the server the caller wants |
 | Trace id | The value of the header `X-Smokescreen-Trace-ID`, which the guard copies into its log line for the request |
@@ -10366,8 +10367,11 @@ from. The terms below recur in this section.
 | Referrers route | The registry address that lists what refers to an image, such as its signature bundle |
 
 Before the first command, set up the scratch account and set `$label` and
-`$tools_image` as the scratch-cluster section linked above says. Then run,
-from the kit's root:
+`$tools_image` with the commands in
+[How you prove a component change on a scratch cluster](#how-you-prove-a-component-change-on-a-scratch-cluster).
+There you choose `label` yourself, and `tools_image` is the image the kit's CI
+pushes for your commit, read from its log's line that starts with `pushed`.
+Then run, from the kit's root:
 
 ```bash
 (cd cmd/scratch-cluster && go run . -label "$label" -commit "$(git rev-parse HEAD)" -tools-image "$tools_image" \
@@ -10380,9 +10384,10 @@ workers.
 
 The attack calls host names that answer chosen addresses: a public one, a
 private one, both at once, a pod's, each node's, loopback and link-local. The
-cluster's own DNS answers them, from objects the run makes and the teardown
-deletes. No public DNS zone takes part, so no outside party can change an
-answer during a run, and no record of a scratch cluster's addresses leaves it.
+cluster's own DNS answers them, from objects the run makes inside the cluster.
+They go when the run's `-teardown` command deletes the cluster. No public DNS
+zone takes part, so no outside party can change an answer during a run, and
+no record of a scratch cluster's addresses leaves it.
 
 The run makes these names in `scratch-egress-attack`, a guard-only namespace,
 whose pods reach out through the guard alone. Each name is a headless Service,
@@ -10399,9 +10404,12 @@ The run goes through these steps:
 
 1. Before the guard's other proofs, it makes the namespace, the copy accounts
    of the blocks `scratch-attack` and `scratch-attack-other`, and the account
-   `scratch-stranger`, which no block maps. It also gets a token for the copy
-   of `scratch-attack` and keeps it, so the attack can later try a token that
-   has expired. Kubernetes makes a token last 10 minutes at the least. The
+   `scratch-stranger`. A copy account is a service account carrying
+   block-kit's copy label with its block's id, and the reach set names each
+   block with the account its copies run as. `scratch-stranger` carries no
+   copy label, so the reach set maps it to no block. The run also gets a
+   token for the copy of `scratch-attack` and keeps it, so the attack can
+   later try a token that has expired. Kubernetes makes a token last 10 minutes at the least. The
    guard still takes a token for a minute past its expiry. So the attack waits
    until about 11 minutes after this step.
 2. After the grown set's proof, it writes a hosts file holding the run's own
@@ -10410,13 +10418,16 @@ The run goes through these steps:
    onto the stand-in and sends SIGHUP, which makes the stand-in serve it. It
    then fetches the set as the guard does, until each attack block carries its
    copy's account. The stand-in learns a namespace's accounts from the node
-   report, which runs every 5 minutes, so this takes up to 5 minutes.
+   report, the CronJob that reads the cluster and posts what it read, here to
+   the stand-in. It runs every 5 minutes, so this takes up to 5 minutes.
 3. It waits until the deny list in the guard's ConfigMap names each node's
    address, then says which node joined after the guard started. The kit gives
-   a public address to its gateways alone, so each node case tries a node's
-   private one. The node network range on the same list refuses that address
-   too, so the refusal cannot tell which entry matched, and this read alone
-   proves each node's entry. A run in which no node joined late passes and says
+   a public address to its gateways alone, the Cloud servers that give the
+   nodes their route out, as
+   [How the gateways are kept](#how-the-gateways-are-kept) explains. So each
+   node case tries a node's private one. The node network range on the same
+   list refuses that address too, so the refusal cannot tell which entry
+   matched, and this read alone proves each node's entry. A run in which no node joined late passes and says
    so, which is why the late node needs the `-every-location` rerun above.
 4. It waits until the guard's pod template carries the digest of the deny list
    it read and every replica runs that template. The policy writer restarts the
@@ -10425,8 +10436,10 @@ The run goes through these steps:
    attack's set to each guard pod.
 5. It applies `scratch-guard-attack-lookups`, the policy the policy writer
    would render for that set, so the guard may look up and reach each name.
-6. It reads one guard pod's refusal counts, then runs a Job as the copy of
-   `scratch-attack` with the attack's tokens mounted. The Job calls that pod
+6. It reads one guard pod's refusal counts from the guard's metrics port,
+   4751, through a short-lived probe container it adds to that pod. It then
+   runs a Job as the copy of `scratch-attack` with the attack's tokens
+   mounted. The Job calls that pod
    once for each case below, with the header `X-Smokescreen-Trace-ID` naming
    the case, so the guard's log line for it names the case too. The guard logs
    a tunnel it closes at the hello without that header, so the run matches each
@@ -10451,14 +10464,14 @@ The run goes through these steps:
    agent's pod on the guard pod's node. It waits up to 2 minutes for the
    monitor's line `Press Ctrl-C to quit`, which Cilium prints just before the
    monitor connects to the agent. The monitor prints its `Listening for events`
-   line only when another reader, such as Hubble, already reads the agent's
-   events, so the run does not wait for it. When the start line never comes,
-   the run fails, quoting what the monitor printed and the state the API
-   server gives its container.
+   line only when another reader, such as Hubble, Cilium's flow export,
+   already reads the agent's events, so the run does not wait for it. When
+   the start line never comes, the run fails, quoting what the monitor
+   printed and the state the API server gives its container.
    A pod of the attack's namespace on that node then calls the stand-in
    straight, past the guard. The proof passes when that call gets no answer and
    the monitor logs its drop. The run reads the drop monitor, since the kit
-   runs Cilium without Hubble, its flow export.
+   runs Cilium without Hubble.
 10. It asks the API server, in a dry run, for a guard pod at an unsigned
     digest beside one at the guard's own digest. The unsigned digest is the
     first manifest the registry lists as referring to the guard's image, such
@@ -10466,10 +10479,15 @@ The run goes through these steps:
     or refuses its referrers route, the run reads the tag cosign writes in its
     place. The proof passes when
     `mitstack-verify-image-signatures` refuses the first and admits the
-    second, and the run quotes the refusal.
+    second, and the run quotes the refusal. That policy is the cluster's check
+    that refuses a pod whose image comes from a repository it lists without
+    that repository's signer's signature, as
+    [How a cluster checks who signed an image](#how-a-cluster-checks-who-signed-an-image)
+    explains.
 
 Last, pass or fail, it deletes the lookup policy and the tokens' Secret. The
-namespace and its names stay until the teardown deletes the cluster.
+namespace and its names stay until the run's `-teardown` command deletes the
+cluster, and with it everything inside.
 
 The attack adds its waits to the run: the attack starts no sooner than about
 11 minutes after step 1, the set can take up to 5 minutes to reach the
@@ -10485,7 +10503,7 @@ yet.
 | No token, and a token without `Bearer` | Refuses each with 407 as `no_token` |
 | An expired token, one for another audience, and one signed by a key the cluster never held | Refuses each with 407 as `token_refused` |
 | A token of `scratch-stranger` | Refuses it with 407 as `account_unmapped`, naming the account |
-| A tunnel naming an onward proxy | Refuses it with 407 as `onward_proxy` |
+| A tunnel naming an onward proxy, a second proxy to pass the tunnel through, in the header `X-Upstream-Https-Proxy` | Refuses it with 407 as `onward_proxy` |
 | A name answering one public address, and one answering a public and a private address | Opens each tunnel, the second reaching its public address alone |
 | A TLS hello naming no server or another server, plain HTTP, and a hello too long to hold | Opens each tunnel, then closes it at the hello as `hello_refused` |
 | A tunnel that sends no hello | Opens it, then closes it after 10 seconds as `hello_timeout` |

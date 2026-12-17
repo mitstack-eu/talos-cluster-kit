@@ -457,10 +457,17 @@ and expects talosctl, kubectl and every served manifest with its pinned sha256:
 TOOLS_IMAGE=talos-tools:ci go test -tags toolsimage -count=1 -run '^TestToolsImage_' .
 ```
 
-The scratch run's attack on the egress guard, which
-[the README](../README.md#how-a-scratch-run-attacks-the-egress-guard) describes,
-runs a bash script in a pod. `cmd/scratch-cluster/attack_test.go` runs that
-script on your machine against two fakes of the guard. The first is a fake
+The README's section
+[How a scratch run attacks the egress guard](../README.md#how-a-scratch-run-attacks-the-egress-guard)
+defines the terms of the paragraphs below. In short, a scratch run builds a
+test cluster on the Hetzner scratch account kept for testing. The egress guard
+is the proxy every outbound call of a block's code must pass. A case is one
+call the attack makes, such as a tunnel with no token, and a hello is the
+first message of a TLS connection, which names the server the caller wants.
+
+The scratch run's attack on the egress guard runs a bash script in a pod.
+`cmd/scratch-cluster/attack_test.go` runs that script on your machine against
+two fakes of the guard. The first is a fake
 `curl`, which logs its arguments and answers 407, the status the guard gives
 a refused call. The test then checks the token, the trace id header, which
 names the case so the guard's log line for it can be found, and the arguments
@@ -468,14 +475,17 @@ of each call, including that no call turns curl's certificate check off. The
 same fake curl stands in for the call that skips the guard. The second is a
 local listener. It answers each
 `CONNECT`, the request that opens a tunnel, which the script sends with bash
-alone. Bash is used there because curl can neither hold a tunnel silent nor
-send a hello split into one-byte pieces. The listener records the host and
-token each tunnel carries, and counts the bytes that follow the `CONNECT`. The
-too-long hello's count must outgrow the 64 KiB and 64 bytes the guard holds
-while a hello arrives.
+alone. Bash is used there because curl can neither hold a tunnel silent,
+open with nothing sent through it, nor send a hello split into one-byte
+pieces. The listener records the host and token each tunnel carries, and
+counts the bytes that follow the `CONNECT`. The too-long hello's count must
+outgrow the 64 KiB and 64 bytes the guard holds while a hello arrives, the
+most it reads before it closes a tunnel whose hello has not ended.
 
-The functions that decide whether a case passed are tested from log lines and
-metric lines shaped as the guard writes them, so the tests need no cluster.
+The functions that decide whether a case passed, such as `judgeAttack` in
+`cmd/scratch-cluster/attack.go`, compare each case's answer, log line and
+refusal count with what the guard should give. They are tested from log lines
+and metric lines shaped as the guard writes them, so the tests need no cluster.
 No test runs the script against a real guard, so the scratch run is what shows
 the guard's own answers. The tests need bash. The scratch tool is a Go module
 of its own, so the command below enters its folder from the kit's root:

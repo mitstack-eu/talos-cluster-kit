@@ -4297,7 +4297,7 @@ a node's kubelet serves a certificate the cluster's authority does not verify, s
 ```
 
 `TestAPIServer_WithTheRenderedArgumentsReadsLogsThroughAKubeletTheClustersAuthoritySignedAndRefusesOneAnotherAuthoritySigned`
-in `kubeletauthority_test.go` runs a real API server with the arguments the
+in `apiserver_test.go` runs a real API server with the arguments the
 kit renders. `kubectl logs` reads through a stand-in kubelet whose certificate
 the cluster's authority signed, and fails with a certificate error through one
 another authority signed. The kit's tests do not show that the report pod

@@ -36,7 +36,7 @@ env:
 jobs:
   go:
     name: go
-    uses: mitstack-eu/block-kit/.github/workflows/ci-go.yml@v0.101.0
+    uses: mitstack-eu/block-kit/.github/workflows/ci-go.yml@v0.107.0
     permissions:
       contents: read
       packages: write # the template pushes the images with the run's token
@@ -459,7 +459,7 @@ jobs:
         if: steps.version.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          TEMPLATE_IDENTITY: https://github.com/mitstack-eu/block-kit/.github/workflows/ci-go.yml@refs/tags/v0.101.0
+          TEMPLATE_IDENTITY: https://github.com/mitstack-eu/block-kit/.github/workflows/ci-go.yml@refs/tags/v0.107.0
           TOOLS_REF: ${{ steps.template-images.outputs.tools-ref }}
           RUNNER_REF: ${{ steps.template-images.outputs.runner-ref }}
           KYVERNO_REF: ${{ steps.patched-images.outputs.kyverno-ref }}

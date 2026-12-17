@@ -278,8 +278,24 @@ apply_config() {
   if [ "$role" = control ] && [ "$VERIFY_KUBELETS" = true ]; then
     kubectl wait --for="jsonpath={.metadata.annotations.mitstack\.dev/verifies-kubelets}=true" --timeout="${node_wait}s" \
       "node/$name" >/dev/null || fail "$name does not carry $verifies_annotation=true within ${node_wait}s of taking the configuration"
+    api_server_verifies "$name"
   fi
 }
+
+# api_server_verifies waits until the API server pod of the control-plane node name runs with the kubelet authority and
+# reads Ready, through the admin kubeconfig since the Job's own identity may not read pods. The node's annotation, and
+# the old pod's Ready, can both read before the kubelet replaces that pod, so a pod counts only with both at once.
+api_server_verifies() {
+  local name=$1
+  admin_kubeconfig
+  watch_until $((SECONDS + node_wait)) runs_verifying "watching the API server pod of $name" ", so the next node keeps its configuration" \
+    '{.spec.containers[?(@.name=="kube-apiserver")].command} {.status.conditions[?(@.type=="Ready")].status}' \
+    --kubeconfig "$work/admin.kubeconfig" get pods -n kube-system --field-selector="metadata.name=kube-apiserver-$name" ||
+    fail "the API server of $name does not run with --kubelet-certificate-authority and read Ready within ${node_wait}s of taking the configuration"
+}
+
+# runs_verifying reads one watched API server pod: its command, then whether it reads Ready.
+runs_verifying() { [[ $1 == *'"--kubelet-certificate-authority='* && $1 == *' True' ]]; }
 
 # admin_kubeconfig fetches, once, the admin kubeconfig a control-plane node's Talos answers the Job's os:admin identity,
 # the credential talosctl drains with, since the Job's Kubernetes identity may only read.

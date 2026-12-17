@@ -54,7 +54,7 @@ func (s ServerRoom) String() string {
 	return fmt.Sprintf("%s offers %dm CPU, %dMi and %d whole cores beside its DaemonSets", s.Name, s.MilliCPU, s.Memory>>20, s.WholeCores)
 }
 
-// RunnerRoom is the servers whose room a scale set's maximum adds up: the Cloud pool's maximum of servers of any type
+// RunnerRoom is the servers whose room a scale set's maximum adds up: the Cloud pool's maximum of servers of the types
 // it lists, and each dedicated node a node report has read.
 type RunnerRoom struct {
 	// CloudPoolMax is the most servers the Cloud pool runs at once.
@@ -103,8 +103,8 @@ func (r RunnerRoom) MaxRunners(size RunnerSize) int {
 	return total
 }
 
-// orderedType is the first Cloud pool type whose server holds a job of size, the one the autoscaler's priority
-// expander orders since it ranks the pool's types in their listed order, and how many such jobs it holds.
+// orderedType is the first listed Cloud pool type whose server holds a job of size, the one the autoscaler orders for
+// it while Hetzner sells it, and how many it holds.
 func (r RunnerRoom) orderedType(size RunnerSize) (name string, pods int) {
 	for _, t := range r.CloudPoolTypes {
 		if held := size.JobPods(t); held > 0 {
@@ -151,8 +151,8 @@ func (r RunnerRoom) holders(sizes []RunnerSize) []string {
 	return held
 }
 
-// cloudHolders names the jobs of each size a server of the Cloud pool type ordered for it holds, naming each figure's
-// type only when that type differs by size, and nothing when the pool holds none.
+// cloudHolders names the jobs of each size a server of the type the autoscaler orders for it holds, naming each
+// figure's type only when that type differs by size, and nothing when the pool holds none.
 func (r RunnerRoom) cloudHolders(sizes []RunnerSize) string {
 	counts, typed := make([]string, len(sizes)), make([]string, len(sizes))
 	var types []string

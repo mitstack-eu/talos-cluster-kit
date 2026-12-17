@@ -887,6 +887,76 @@ func TestRender_AnnotatesTheNodeWithTheReleaseItsConfigurationWasRenderedFrom(t 
 	assert.Equal(t, map[string]any{nodeconfig.MachineConfigAnnotation: release}, testutil.Field(t, nodeConfigs[0], "annotations"))
 }
 
+func TestRender_GivesAControlPlaneNodesAPIServerTheClusterAuthorityToVerifyEachKubeletOnlyWhenEveryNodeIsVerified(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		verifiesKubelets bool
+		golden           string
+	}{
+		{"a cluster with a node whose kubelet is not verified", false, "hcloud-1-control-plane-api-server.yaml"},
+		{"a cluster whose every node is verified", true, "hcloud-1-control-plane-api-server-verifying-kubelets.yaml"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := testutil.NewCluster(t)
+			cluster.VerifiesKubelets = tc.verifiesKubelets
+
+			got, err := nodeconfig.Render(cluster, nodeconfig.Node{})
+
+			require.NoError(t, err)
+			testutil.Golden(t, filepath.Join("testdata", "golden", tc.golden), documentsOf(t, got, "KubeNodeConfig", "KubeAPIServerConfig"))
+		})
+	}
+}
+
+func TestRender_VerifyingKubeletsChangesNoOtherSettingOfAControlPlaneNodeAndNothingOfAWorker(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		render  func(nodeconfig.Cluster) ([]byte, error)
+		changed []string
+	}{
+		{"a control-plane node", controlPlane(nodeconfig.Node{}), []string{"KubeNodeConfig", "KubeAPIServerConfig"}},
+		{"a worker", worker(nodeconfig.Node{}), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := testutil.NewCluster(t)
+			unverified, err := tc.render(cluster)
+			require.NoError(t, err)
+			cluster.VerifiesKubelets = true
+
+			verifying, err := tc.render(cluster)
+
+			require.NoError(t, err)
+			assert.Equal(t, testutil.Documents(t, documentsExcept(t, unverified, tc.changed...)), testutil.Documents(t, documentsExcept(t, verifying, tc.changed...)))
+		})
+	}
+}
+
+func TestRerender_GivesARunningControlPlaneNodeTheKubeletAuthorityWithoutARebootOnlyWhenToldEveryKubeletIsVerified(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		running, verifying bool
+		opts               []nodeconfig.RerenderOption
+	}{
+		{"a node not verifying kubelets told to", false, true, []nodeconfig.RerenderOption{nodeconfig.VerifyingKubelets()}},
+		{"a node verifying kubelets told nothing", true, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := testutil.NewCluster(t)
+			cluster.VerifiesKubelets = tc.running
+			running, err := nodeconfig.Render(cluster, nodeconfig.Node{})
+			require.NoError(t, err)
+			cluster.Release, cluster.VerifiesKubelets = release, tc.verifying
+			want, err := nodeconfig.Render(cluster, nodeconfig.Node{})
+			require.NoError(t, err)
+
+			got, err := nodeconfig.Rerender(running, release, tc.opts...)
+
+			require.NoError(t, err, "the API server's arguments are a setting Talos takes while the node runs")
+			assert.Equal(t, testutil.Documents(t, want), testutil.Documents(t, got))
+		})
+	}
+}
+
 // renderedNode is one kind of node, the cluster it belongs to and how a release renders its configuration.
 type renderedNode struct {
 	name    string
@@ -1254,6 +1324,26 @@ func editDocuments(t *testing.T, config []byte, edit func(map[string]any)) []byt
 	}
 	require.NoError(t, encoder.Close())
 	return out.Bytes()
+}
+
+// documentsOf is the documents of config of the given kinds alone, in their order.
+func documentsOf(t *testing.T, config []byte, kinds ...string) []byte {
+	t.Helper()
+	return editDocuments(t, config, func(doc map[string]any) {
+		if kind, _ := doc["kind"].(string); !slices.Contains(kinds, kind) {
+			clear(doc)
+		}
+	})
+}
+
+// documentsExcept is the documents of config but those of the given kinds.
+func documentsExcept(t *testing.T, config []byte, kinds ...string) []byte {
+	t.Helper()
+	return editDocuments(t, config, func(doc map[string]any) {
+		if kind, _ := doc["kind"].(string); slices.Contains(kinds, kind) {
+			clear(doc)
+		}
+	})
 }
 
 func kubeletSettings(t *testing.T, config []byte) map[string]any {

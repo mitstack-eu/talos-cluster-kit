@@ -94,6 +94,66 @@ func TestRead_NodeVersionsReadsEachNodesZoneTalosAndKubeletVersionsReleaseAndTai
 	}, got)
 }
 
+func TestRead_NodeVersionsReadsWhetherEachNodeRunsTheControlPlaneAndWhetherItsAPIServerVerifiesKubelets(t *testing.T) {
+	read := report.Read{Body: []byte(`{"nodes":[{"name":"poc-cp1","controlPlane":true,"verifiesKubelets":true},` +
+		`{"name":"poc-cp2","controlPlane":true,"verifiesKubelets":false},{"name":"poc-worker1","controlPlane":false}]}`)}
+
+	got, err := read.NodeVersions()
+
+	require.NoError(t, err)
+	assert.Equal(t, []report.NodeVersion{{Name: "poc-cp1", ControlPlane: true, VerifiesKubelets: true}, {Name: "poc-cp2", ControlPlane: true}, {Name: "poc-worker1"}}, got)
+}
+
+// verified and unverified are a node's kubelet handshake as the report reads it.
+const (
+	verified   = `"kubeletServing":{"verified":true}`
+	unverified = `"kubeletServing":{"verified":false,"error":{"exitStatus":60,"message":"curl: (60) SSL certificate problem: unable to get local issuer certificate"}}`
+)
+
+func TestRead_EveryKubeletIsVerifiedOnlyWhenTheReportReadsEachNodeServingACertificateTheClusterAuthoritySigns(t *testing.T) {
+	for _, tc := range []struct {
+		name, nodes string
+		want        bool
+	}{
+		{"every node verified", `{"name":"poc-cp1",` + verified + `},{"name":"poc-worker1",` + verified + `}`, true},
+		{"one node unverified", `{"name":"poc-cp1",` + verified + `},{"name":"poc-worker1",` + unverified + `}`, false},
+		{"a node whose handshake the report did not read", `{"name":"poc-cp1",` + verified + `},{"name":"poc-worker1"}`, false},
+		{"no node", ``, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := report.Read{Body: []byte(`{"nodes":[` + tc.nodes + `]}`)}
+
+			got, err := read.EveryKubeletVerified()
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestRead_UnverifiedKubeletsNamesEachNodeReadServingACertificateTheClusterAuthorityDoesNotVerifyWithWhyAndNoneWhoseHandshakeWentUnread(t *testing.T) {
+	read := report.Read{Body: []byte(`{"nodes":[{"name":"poc-cp1",` + verified + `},{"name":"poc-cp2",` + unverified + `},{"name":"poc-worker1"},` +
+		`{"name":"poc-worker2","kubeletServing":{"verified":false,"error":{"exitStatus":null,"message":"the node names no kubelet address and port to call"}}}]}`)}
+
+	got, err := read.UnverifiedKubelets()
+
+	require.NoError(t, err)
+	assert.Equal(t, []report.UnverifiedKubelet{
+		{Name: "poc-cp2", Reason: "curl: (60) SSL certificate problem: unable to get local issuer certificate"},
+		{Name: "poc-worker2", Reason: "the node names no kubelet address and port to call"},
+	}, got, "a report from before the handshake was read names no node")
+}
+
+func TestRead_KubeletVerificationFailsOnAReportItCannotRead(t *testing.T) {
+	read := report.Read{Body: []byte("not json"), At: time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)}
+
+	_, everyErr := read.EveryKubeletVerified()
+	_, unverifiedErr := read.UnverifiedKubelets()
+
+	assert.ErrorContains(t, everyErr, "2026-12-17T09:00:00Z")
+	assert.ErrorContains(t, unverifiedErr, "2026-12-17T09:00:00Z")
+}
+
 func TestRead_NodeVersionsFailsOnAReportItCannotRead(t *testing.T) {
 	_, err := report.Read{Body: []byte("not json"), At: time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)}.NodeVersions()
 

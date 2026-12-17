@@ -36,6 +36,23 @@ func TestRun_PrintsTheConfigurationTheReleaseGivesTheRunningNodeOnStdinForwardin
 	}
 }
 
+func TestRun_PrintsTheConfigurationWhoseAPIServerVerifiesEachKubeletOnlyWhenTold(t *testing.T) {
+	for _, verifyKubelets := range []bool{false, true} {
+		cluster := testutil.NewCluster(t)
+		running, err := nodeconfig.Render(cluster, nodeconfig.Node{})
+		require.NoError(t, err)
+		cluster.Release, cluster.VerifiesKubelets = release, verifyKubelets
+		want, err := nodeconfig.Render(cluster, nodeconfig.Node{})
+		require.NoError(t, err)
+		var stdout, stderr bytes.Buffer
+
+		code := run([]string{"--release", release, "--forward-logs", fmt.Sprintf("--verify-kubelets=%t", verifyKubelets)}, bytes.NewReader(running), &stdout, &stderr)
+
+		require.Equal(t, 0, code, stderr.String())
+		assert.Equal(t, testutil.Documents(t, want), testutil.Documents(t, stdout.Bytes()), "verifying kubelets %t", verifyKubelets)
+	}
+}
+
 func TestRun_ExitsWithRebootOnlyAndPrintsNothingWhenTheReleaseChangesASettingTheNodeTakesOnlyAtBoot(t *testing.T) {
 	cluster := testutil.NewCluster(t)
 	current, err := nodeconfig.Render(cluster, nodeconfig.Node{})

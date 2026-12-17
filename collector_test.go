@@ -676,11 +676,6 @@ const (
 	kubeletPods = `{"kind": "PodList", "apiVersion": "v1", "items": []}`
 )
 
-// kubeletCertificate is the certificate, the authority sent beside it if any, and the key a kubelet serves, in PEM.
-type kubeletCertificate struct {
-	leaf, authority, key []byte
-}
-
 type kubeletRig struct {
 	collector *followedContainer
 	backend   otlpBackend
@@ -696,28 +691,9 @@ func startKubeletRig(t *testing.T, certificate func(*apiServer) kubeletCertifica
 	export.MetricsEndpoint, export.LogsEndpoint = backend.url+"/otlp/v1/metrics", backend.url+"/otlp/v1/logs"
 	rendered := renderedCollector(t, components.Default(), export)
 	server.admin(t, builtInObjects(t, rendered), "apply", "-f", "-")
-	server.startKubelet(t, certificate(server))
+	server.startKubelet(t, certificate(server), "10250", map[string][]byte{"stats/summary": []byte(kubeletSummary), "pods": []byte(kubeletPods)})
 	collector := startCollector(t, server, testutil.Documents(t, rendered), "node", map[string]string{"pods": sharedDir(t)}, backend.caDir, rand.Text())
 	return kubeletRig{collector: collector, backend: backend}
-}
-
-// startKubelet serves the kubelet's summary and pod list over TLS with certificate on port 10250 of the API server's
-// network namespace, where the node copy, told the node's address is 127.0.0.1, reaches its kubelet.
-func (s *apiServer) startKubelet(t *testing.T, certificate kubeletCertificate) {
-	t.Helper()
-	dir := sharedDir(t)
-	require.NoError(t, os.Mkdir(filepath.Join(dir, "stats"), 0o755))
-	writeFiles(t, dir, map[string][]byte{"kubelet.crt": certificate.leaf, "kubelet.key": certificate.key,
-		"stats/summary": []byte(kubeletSummary), "pods": []byte(kubeletPods)})
-	serve := []string{"openssl", "s_server", "-quiet", "-accept", "10250", "-cert", "kubelet.crt", "-key", "kubelet.key", "-WWW"}
-	if certificate.authority != nil {
-		writeFiles(t, dir, map[string][]byte{"authority.crt": certificate.authority})
-		serve = append(serve, "-cert_chain", "authority.crt")
-	}
-	name := s.etcd + "-kubelet"
-	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() })
-	testutil.Docker(t, slices.Concat([]string{"run", "-d", "--name", name, "--network", "container:" + s.etcd, "-v", dir + ":/kubelet:ro", "-w", "/kubelet",
-		s.toolsImage}, serve)...)
 }
 
 // selfSignedKubeletCertificate is the certificate a kubelet signs itself when nothing signs its serving certificate: an

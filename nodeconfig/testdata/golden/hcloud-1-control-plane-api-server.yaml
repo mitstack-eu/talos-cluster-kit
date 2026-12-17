@@ -1,0 +1,15 @@
+apiVersion: v1alpha1
+kind: KubeNodeConfig
+labels:
+    mitstack.dev/subscription: sub_0123456789ab
+    node-role.kubernetes.io/control-plane: ""
+    node.kubernetes.io/exclude-from-external-load-balancers: ""
+nodeIP:
+    validSubnets:
+        - 10.0.0.0/16
+---
+apiVersion: v1alpha1
+certExtraSANs:
+    - 10.0.0.3
+image: registry.k8s.io/kube-apiserver:v1.37.1
+kind: KubeAPIServerConfig

@@ -403,6 +403,7 @@ func startAPIServer(t *testing.T, flags ...string) *apiServer {
 		"/usr/local/bin/etcd", "--data-dir", "/var/lib/etcd",
 		"--listen-client-urls", "http://127.0.0.1:2379", "--advertise-client-urls", "http://127.0.0.1:2379")
 	testutil.Docker(t, append([]string{"run", "-d", "--rm", "--name", apiServer, "--network", "container:" + s.etcd, "-v", s.keys + ":/keys:ro",
+		"-v", s.keys + ":" + constants.KubernetesAPIServerSecretsDir + ":ro", // where Talos gives the API server the cluster's authority
 		"--entrypoint", "/usr/local/bin/kube-apiserver", talosImage(t, "registry.k8s.io/kube-apiserver"),
 		"--etcd-servers", "http://127.0.0.1:2379", "--secure-port", apiServerPort, "--authorization-mode", "RBAC",
 		"--allow-privileged=true", // as Talos runs it, so the API server admits a component that ships a privileged container
@@ -645,6 +646,32 @@ func talosImage(t *testing.T, name string) string {
 	i := slices.IndexFunc(images, func(image components.Image) bool { return image.Name == name })
 	require.GreaterOrEqual(t, i, 0, "the kit pins no %s", name)
 	return images[i].Ref()
+}
+
+// kubeletCertificate is the certificate, the authority sent beside it if any, and the key a kubelet serves, in PEM.
+type kubeletCertificate struct {
+	leaf, authority, key []byte
+}
+
+// startKubelet serves files over TLS with certificate on port of the API server's network namespace, where a caller
+// told the node's address is 127.0.0.1 reaches its kubelet.
+func (s *apiServer) startKubelet(t *testing.T, certificate kubeletCertificate, port string, files map[string][]byte) {
+	t.Helper()
+	dir := sharedDir(t)
+	for name := range files {
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o755))
+	}
+	writeFiles(t, dir, files)
+	writeFiles(t, dir, map[string][]byte{"kubelet.crt": certificate.leaf, "kubelet.key": certificate.key})
+	serve := []string{"openssl", "s_server", "-quiet", "-accept", port, "-cert", "kubelet.crt", "-key", "kubelet.key", "-WWW"}
+	if certificate.authority != nil {
+		writeFiles(t, dir, map[string][]byte{"authority.crt": certificate.authority})
+		serve = append(serve, "-cert_chain", "authority.crt")
+	}
+	name := s.etcd + "-kubelet-" + port
+	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() })
+	testutil.Docker(t, slices.Concat([]string{"run", "-d", "--name", name, "--network", "container:" + s.etcd, "-v", dir + ":/kubelet:ro", "-w", "/kubelet",
+		s.toolsImage}, serve)...)
 }
 
 // sharedDir is a directory that every container can read, whatever user it runs as.

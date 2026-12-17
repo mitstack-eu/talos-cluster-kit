@@ -4291,8 +4291,14 @@ once the newest node report reads every node's kubelet verified:
    and the pod's `Ready` condition `True`. Both must hold at once, because the
    old pod reads `Ready` without the argument and the new pod starts out not
    `Ready`. A node whose pod does not get there within `NODE_WAIT_SECONDS`,
-   300 seconds in the Job, fails the Job with a log line naming the node, and
-   the next node keeps its configuration.
+   300 seconds in the Job, fails the Job with a log line naming the node and
+   the watch's last reading, and the next node keeps its configuration.
+6. A retry of the Job finds that node already carrying the release and the
+   annotation, so it would otherwise read the node as finished. With
+   `VERIFY_KUBELETS` true, the script therefore watches the API server pod of
+   each control-plane node of its zone that already verifies kubelets, in
+   name order, before it changes any node. A pod that still does not read
+   `Ready` with the argument stops the retry the same way.
 
 A kubelet the report could not call at all reads `null`, because a failed
 call says nothing about its certificate. Curl's exit 7 for a closed port, 28

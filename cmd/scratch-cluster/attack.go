@@ -474,8 +474,8 @@ func judgeAttack(cases []attackCase, r attackReading) ([]string, error) {
 	return lines, nil
 }
 
-// judgeCountRises returns each reason's rise, as "no_token by 25", and a problem for each reason missing before or after
-// during, or whose count rose by other than its want, where a reason with no want must stay.
+// judgeCountRises returns each reason that rose by its want, as "no_token by 25", and a problem for each reason missing
+// before or after during, or whose count rose by other than its want, where a reason with no want must stay.
 func judgeCountRises(before, after, want map[string]float64, during string) (rises, problems []string) {
 	every := maps.Clone(before)
 	maps.Copy(every, after)

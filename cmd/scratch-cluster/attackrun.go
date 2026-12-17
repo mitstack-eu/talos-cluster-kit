@@ -40,10 +40,12 @@ const (
 	guardRolloutWait = 5 * time.Minute
 	// monitorSeconds outlasts every wait between the monitor's start and the bypass call's drop, since the monitor's clock
 	// starts first.
-	monitorSeconds    = int((monitorReadyWait + checkJobWait + dropAfterBypass + time.Minute) / time.Second)
-	fetchRetryPause   = 5 * time.Second
-	monitorReadyWait  = 2 * time.Minute
-	monitorListening  = "Listening for events"
+	monitorSeconds   = int((monitorReadyWait + checkJobWait + dropAfterBypass + time.Minute) / time.Second)
+	fetchRetryPause  = 5 * time.Second
+	monitorReadyWait = 2 * time.Minute
+	// monitorStarted is the line Cilium's monitor prints just before it connects to the agent, since it prints its
+	// "Listening for events" line only when another reader, such as Hubble, already reads the agent's events.
+	monitorStarted    = "Press Ctrl-C to quit"
 	dropAfterBypass   = 5 * time.Second
 	registryWait      = 30 * time.Second
 	otherAudience     = "scratch-attack-audience"
@@ -499,7 +501,7 @@ func checkNoMatchPattern(ctx context.Context, a *access) error {
 
 // attackJob runs script once in the attack's namespace under account, with the attack's tokens mounted or on node.
 func attackJob(in inputs, name, script, account, node string, withTokens bool) map[string]any {
-	labels := map[string]string{loopLabel: string(in.label)}
+	labels := map[string]string{loopLabel: string(in.label), appLabel: attackBlock}
 	podIP := map[string]any{"name": "POD_IP", "valueFrom": map[string]any{"fieldRef": map[string]string{"fieldPath": "status.podIP"}}}
 	container := map[string]any{"name": "attack", "image": in.toolsImage, "command": []string{"bash", "-c", script},
 		"securityContext": restrictedContext(), "env": []any{podIP},
@@ -612,8 +614,15 @@ func checkBypassDrop(ctx context.Context, in inputs, a *access, pod guardPod, st
 	}
 	stream, cancel := context.WithCancel(ctx)
 	defer cancel()
-	lines, listening, followed := followLog(stream, a, agents+"/"+cilium+"/log?follow=true&container="+url.QueryEscape(monitor))
-	if err := awaitMonitorListening(listening, followed, lines, monitorReadyWait); err != nil {
+	log := followLog(stream, a, agents+"/"+cilium+"/log?follow=true&container="+url.QueryEscape(monitor))
+	state := func() string {
+		var pod json.RawMessage
+		if err := a.get(ctx, agents+"/"+cilium, &pod); err != nil {
+			return "unknown, since reading the pod failed: " + err.Error()
+		}
+		return ephemeralState(pod, monitor)
+	}
+	if err := awaitMonitorStarted(log, state, monitorReadyWait); err != nil {
 		return err
 	}
 	name := probeName(in, "bypass")
@@ -625,8 +634,8 @@ func checkBypassDrop(ctx context.Context, in inputs, a *access, pod guardPod, st
 	case <-time.After(dropAfterBypass):
 	case <-ctx.Done():
 	}
-	stopped := stopFollow(cancel, followed)
-	out, err := judgeBypassDrop(bypass, lines(), standIn)
+	stopped := stopFollow(cancel, log.ended)
+	out, err := judgeBypassDrop(bypass, log.lines(), standIn)
 	sayAll(out)
 	if err != nil && stopped != nil {
 		return errors.Join(err, stopped)
@@ -634,16 +643,67 @@ func checkBypassDrop(ctx context.Context, in inputs, a *access, pod guardPod, st
 	return err
 }
 
-func awaitMonitorListening(listening <-chan struct{}, followed <-chan error, lines func() []string, wait time.Duration) error {
+func awaitMonitorStarted(log monitorLog, state func() string, wait time.Duration) error {
 	select {
-	case <-listening:
+	case <-log.started:
 		return nil
-	case err := <-followed:
-		return fmt.Errorf("the drop monitor's log ended before it printed %q: %v; it printed:\n%s", monitorListening, err,
-			strings.Join(lines(), "\n"))
+	case err := <-log.ended:
+		return fmt.Errorf("the drop monitor's log ended before it printed %q: %v; %s", monitorStarted, err, printedBy(log))
 	case <-time.After(wait):
-		return fmt.Errorf("the drop monitor never printed %q", monitorListening)
+		return fmt.Errorf("the drop monitor never printed %q within %s; its container is %s; %s", monitorStarted, wait, state(),
+			printedBy(log))
 	}
+}
+
+func printedBy(log monitorLog) string {
+	lines := log.lines()
+	if len(lines) == 0 {
+		return "it printed nothing"
+	}
+	return "it printed:\n" + strings.Join(lines, "\n")
+}
+
+// ephemeralState says what the API reports of the ephemeral container name in pod.
+func ephemeralState(pod []byte, name string) string {
+	var p struct {
+		Status struct {
+			EphemeralContainerStatuses []struct {
+				Name  string `json:"name"`
+				State struct {
+					Running *struct {
+						StartedAt string `json:"startedAt"`
+					} `json:"running"`
+					Waiting *struct {
+						Reason  string `json:"reason"`
+						Message string `json:"message"`
+					} `json:"waiting"`
+					Terminated *struct {
+						ExitCode int    `json:"exitCode"`
+						Reason   string `json:"reason"`
+						Message  string `json:"message"`
+					} `json:"terminated"`
+				} `json:"state"`
+			} `json:"ephemeralContainerStatuses"`
+		} `json:"status"`
+	}
+	if err := json.Unmarshal(pod, &p); err != nil {
+		return "unknown, since reading the pod failed: " + err.Error()
+	}
+	for _, c := range p.Status.EphemeralContainerStatuses {
+		switch {
+		case c.Name != name:
+		case c.State.Running != nil:
+			return "running since " + c.State.Running.StartedAt
+		case c.State.Waiting != nil:
+			return fmt.Sprintf("waiting: %s: %s", c.State.Waiting.Reason, c.State.Waiting.Message)
+		case c.State.Terminated != nil:
+			t := c.State.Terminated
+			return fmt.Sprintf("ended with exit code %d: %s: %s", t.ExitCode, t.Reason, t.Message)
+		default:
+			return "listed with no state"
+		}
+	}
+	return "unknown, since the pod lists no status for the container " + name
 }
 
 // stopFollow treats the cancellation it causes as a clean end, so only a stream that ended on its own reports.
@@ -694,12 +754,19 @@ func awaitEphemeralStarted(ctx context.Context, a *access, pods, pod, name strin
 	})
 }
 
-// followLog streams the log at path until ctx ends, returning what it read so far, a channel closed once a line says
-// the monitor listens, and one that carries why the stream ended, nil when it ended cleanly.
-func followLog(ctx context.Context, a *access, path string) (func() []string, <-chan struct{}, <-chan error) {
+// monitorLog is what followLog read of a log so far, a channel closed once a line says the monitor started, and one
+// that carries why the stream ended, nil when it ended cleanly.
+type monitorLog struct {
+	lines   func() []string
+	started <-chan struct{}
+	ended   <-chan error
+}
+
+// followLog streams the log at path until ctx ends.
+func followLog(ctx context.Context, a *access, path string) monitorLog {
 	var mu sync.Mutex
 	var read []string
-	listening, ended := make(chan struct{}), make(chan error, 1)
+	started, ended := make(chan struct{}), make(chan error, 1)
 	stream := func() error {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.base+path, nil)
 		if err != nil {
@@ -720,9 +787,9 @@ func followLog(ctx context.Context, a *access, path string) (func() []string, <-
 			mu.Lock()
 			read = append(read, scanner.Text())
 			mu.Unlock()
-			if !heard && strings.Contains(scanner.Text(), monitorListening) {
+			if !heard && strings.Contains(scanner.Text(), monitorStarted) {
 				heard = true
-				close(listening)
+				close(started)
 			}
 		}
 		return scanner.Err()
@@ -731,11 +798,12 @@ func followLog(ctx context.Context, a *access, path string) (func() []string, <-
 		ended <- stream()
 		close(ended)
 	}()
-	return func() []string {
+	lines := func() []string {
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Clone(read)
-	}, listening, ended
+	}
+	return monitorLog{lines: lines, started: started, ended: ended}
 }
 
 // checkUnsignedGuard asks the API server, in a dry run, for a guard pod at an unsigned digest of the guard's repository

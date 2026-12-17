@@ -546,8 +546,9 @@ func (c convergence) workerStep(ctx context.Context, network controlplane.Networ
 			return c.coupleSubnet(ctx, network.ID)
 		}}, true, nil
 	}
-	if gw, ok := c.state.GatewayIn(controlplane.GatewayLocation); !ok || gw.PrivateIPs[network.ID] != controlplane.GatewayAddress {
-		// The image server joins the network only once the gateway holds its address, which it would take otherwise.
+	if gw, ok := c.state.GatewayIn(controlplane.GatewayLocation); !ok || !gw.Holds(network.ID, controlplane.GatewayAddress) {
+		// The image server joins the network only once the gateway holds its address, as its own or as the alias a
+		// successor takes, since the image server would take it otherwise.
 		return controlplane.Step{}, false, nil
 	}
 	return c.imageServerJobStep(ctx, network, box)

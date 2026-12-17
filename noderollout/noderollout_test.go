@@ -750,7 +750,7 @@ func TestJob_EndsByADeadlineThatOutlastsEveryBoundedCallTheScriptMakesAtEachNode
 	}
 	r := rollout(etcdReport())
 	r.Nodes = 0
-	_, err := noderollout.Job(r)
+	_, err = noderollout.Job(r)
 	require.Error(t, err, "a rollout naming no node of its zone")
 	assert.Contains(t, err.Error(), zone)
 }

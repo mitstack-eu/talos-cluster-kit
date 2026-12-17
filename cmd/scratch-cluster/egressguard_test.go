@@ -366,29 +366,57 @@ func refusalLog(before, after map[string]int, answer string) string {
 	return b.String()
 }
 
-func TestJudgeRefusalCounts_PassesWhenEveryReasonStartsAtZeroAndNoTokenRisesByEachTunnel(t *testing.T) {
-	lines, err := judgeRefusalCounts(refusalLog(nil, map[string]int{noTokenReason: refusalProbeTunnels}, "407"))
+func TestJudgeRefusalCounts_PassesWhenNoTokenRisesByEachTunnelAndEveryOtherReasonStays(t *testing.T) {
+	for name, c := range map[string]struct {
+		before, after map[string]int
+		wantBefore    string
+	}{
+		"a first run, every reason at zero before the probe": {
+			before:     nil,
+			after:      map[string]int{noTokenReason: refusalProbeTunnels},
+			wantBefore: fmt.Sprintf("for 3 reasons, %s at 0", noTokenReason),
+		},
+		"a rerun on a guard pod that counted refusals before": {
+			before:     map[string]int{"no_set": 3, noTokenReason: refusalProbeTunnels},
+			after:      map[string]int{"no_set": 3, noTokenReason: 2 * refusalProbeTunnels},
+			wantBefore: fmt.Sprintf("for 3 reasons, %s at %d", noTokenReason, refusalProbeTunnels),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lines, err := judgeRefusalCounts(refusalLog(c.before, c.after, "407"))
 
-	require.NoError(t, err)
-	all := strings.Join(lines, "\n")
-	assert.Contains(t, all, "0 for each of its 3 reasons")
-	assert.Contains(t, all, fmt.Sprintf("%d tunnels with no token each answered 407", refusalProbeTunnels))
-	assert.Contains(t, all, fmt.Sprintf("%s %d", noTokenReason, refusalProbeTunnels))
+			require.NoError(t, err)
+			all := strings.Join(lines, "\n")
+			assert.Contains(t, all, c.wantBefore)
+			assert.Contains(t, all, fmt.Sprintf("%d tunnels with no token each answered 407", refusalProbeTunnels))
+			assert.Contains(t, all, fmt.Sprintf("rose by exactly the probe's tunnels, %s by %d, and every other reason stayed",
+				noTokenReason, refusalProbeTunnels))
+		})
+	}
 }
 
 func TestJudgeRefusalCounts_NamesTheCounterOrAnswerThatIsOff(t *testing.T) {
 	rose := map[string]int{noTokenReason: refusalProbeTunnels}
+	earlier := map[string]int{"no_set": 3, noTokenReason: refusalProbeTunnels}
 	for name, c := range map[string]struct {
 		log, want string
 	}{
 		"no counter read":          {log: "tunnel 407\n", want: "read no " + egressnames.RefusedTunnelsMetric},
-		"a reason above zero":      {log: refusalLog(map[string]int{"no_set": 3}, map[string]int{"no_set": 3, noTokenReason: refusalProbeTunnels}, "407"), want: "no_set 3"},
-		"no_token rose too little": {log: refusalLog(nil, map[string]int{noTokenReason: 24}, "407"), want: noTokenReason + " rose by 24"},
-		"counted as no set":        {log: refusalLog(nil, map[string]int{"no_set": refusalProbeTunnels}, "407"), want: "no_set rose by"},
-		"a tunnel let through":     {log: refusalLog(nil, rose, "200"), want: "answered 200"},
+		"no_token rose too little": {log: refusalLog(nil, map[string]int{noTokenReason: 24}, "407"), want: noTokenReason + " rose by 24, want 25"},
+		"no_token rose too much on a rerun": {log: refusalLog(earlier, map[string]int{"no_set": 3, noTokenReason: 51}, "407"),
+			want: noTokenReason + " rose by 26, want 25"},
+		"another reason rose on a rerun": {log: refusalLog(earlier, map[string]int{"no_set": 4, noTokenReason: 50}, "407"),
+			want: "no_set rose by 1, want 0"},
+		"counted as no set":    {log: refusalLog(nil, map[string]int{"no_set": refusalProbeTunnels}, "407"), want: "no_set rose by"},
+		"a tunnel let through": {log: refusalLog(nil, rose, "200"), want: "answered 200"},
+		"a tunnel too few":     {log: strings.Replace(refusalLog(nil, rose, "407"), "tunnel 407\n", "", 1), want: "opened 24 tunnels, want 25"},
 		"no_token unread before": {log: strings.Replace(refusalLog(nil, rose, "407"), metricLine("before", noTokenReason, 0)+"\n", "", 1),
-			want: "read no " + noTokenReason + " count before"},
-		"a reason read only after": {log: refusalLog(nil, rose, "407") + metricLine("after", "stale_set", 1) + "\n", want: "stale_set rose by 1"},
+			want: "count of " + noTokenReason + " is missing before or after the probe"},
+		"a reason read only after": {log: refusalLog(nil, rose, "407") + metricLine("after", "stale_set", 1) + "\n",
+			want: "count of stale_set is missing before or after the probe"},
+		"a count that is no number": {log: strings.Replace(refusalLog(nil, rose, "407"), metricLine("before", noTokenReason, 0),
+			"before "+egressnames.RefusedTunnelsMetric+`{`+egressnames.RefusedTunnelsReasonLabel+`="no_token"} many`, 1),
+			want: `no_token reads "many"`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := judgeRefusalCounts(c.log)

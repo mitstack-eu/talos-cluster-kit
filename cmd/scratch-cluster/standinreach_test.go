@@ -371,6 +371,44 @@ func TestCLI_TakesTheGrownReachHostsFileOnlyBesideTheFirstAndRefusesOneNamingNoE
 	}
 }
 
+func TestCLI_TakesTheAttackRunOnlyBesideTheReachHostsItRunsAgainst(t *testing.T) {
+	listed := writeReachHosts(t, "example-block api.example.com 443\n")
+	for name, c := range map[string]struct {
+		args       []string
+		wantAttack bool
+		refuse     string
+		wantCode   int
+	}{
+		"the attack beside a hosts file": {args: []string{"-reach-hosts", listed, "-attack"}, wantAttack: true, wantCode: exitOK},
+		"no attack":                      {args: []string{"-reach-hosts", listed}, wantCode: exitOK},
+		"the attack alone":               {args: []string{"-attack"}, refuse: "-attack", wantCode: exitRefused},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			var got inputs
+
+			code := cli(append([]string{"-label", "attack-run", "-tools-image", testToolsImage}, c.args...), envWithout(), &stderr,
+				func(_ context.Context, in inputs) error {
+					got = in
+					return nil
+				})
+
+			require.Equal(t, c.wantCode, code, "stderr: %s", stderr.String())
+			assert.Equal(t, c.wantAttack, got.attack)
+			assert.Contains(t, stderr.String(), c.refuse)
+		})
+	}
+}
+
+func TestCommitRunArgs_PassesTheAttackToTheRunInsideTheCommitsTree(t *testing.T) {
+	in := inputs{label: "attack-run", commit: "bb5dd48190a03ab21ee8e357951686313f2761e7", toolsImage: testToolsImage,
+		reachHosts: "/srv/run/reach-hosts", attack: true}
+
+	got := commitRunArgs(in)
+
+	assert.Equal(t, []string{"-reach-hosts", "/srv/run/reach-hosts", "-attack"}, got[len(got)-3:])
+}
+
 func TestReachHostsTestdata_NamesOnlyExactHostsTheStandInServes(t *testing.T) {
 	for _, file := range []string{"reach-hosts", "reach-hosts-grown"} {
 		_, err := readReachHostsFile(filepath.Join("testdata", file))

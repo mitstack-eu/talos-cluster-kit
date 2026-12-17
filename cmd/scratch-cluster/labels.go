@@ -15,7 +15,9 @@ const (
 	// repository topics never match a real cluster's.
 	scratchBlock = "scratch-cluster"
 	// loopLabel marks a resource the run makes beside the kit's own, which the cluster's labels do not cover.
-	loopLabel            = "mitstack.dev/loop"
+	loopLabel = "mitstack.dev/loop"
+	// appLabel is the label the kit's app-label policy asks of every pod outside the namespaces it skips.
+	appLabel             = "mitstack.dev/app"
 	toolsTagCommitLength = 12
 )
 

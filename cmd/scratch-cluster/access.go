@@ -313,6 +313,9 @@ func (a *access) apply(ctx context.Context, path string, obj any) error {
 	return a.send(ctx, http.MethodPatch, path+"?fieldManager="+fieldManager+"&force=true", "application/apply-patch+yaml", obj, nil)
 }
 
+// responseCap is the most the run reads of one answer from the API server.
+const responseCap = 16 << 20
+
 func (a *access) send(ctx context.Context, method, path, contentType string, body any, into any) error {
 	var reader io.Reader
 	if body != nil {
@@ -332,7 +335,7 @@ func (a *access) send(ctx context.Context, method, path, contentType string, bod
 		return err
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, responseCap))
 	if err != nil {
 		return err
 	}

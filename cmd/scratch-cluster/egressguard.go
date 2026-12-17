@@ -34,7 +34,7 @@ const (
 	// guardFetchesWait bounds the follow for the guard's and the policy writer's fetches: a guard pod backs off at most
 	// 30 seconds between failed fetches, and its second answer comes a hold after its first.
 	guardFetchesWait = 5 * time.Minute
-	// grownSetWait bounds the follow for each guard pod taking the grown set, which a held fetch takes at once.
+	// grownSetWait bounds waiting for each guard pod to take a changed set, which a held fetch takes at once.
 	grownSetWait = 2 * time.Minute
 	// reachProbeCaller is the name the run's own fetches give the stand-in, which no guard pod carries.
 	reachProbeCaller = "scratch-cluster"
@@ -51,8 +51,7 @@ const (
 	writerComponent      = "egress-policy"
 	logTailLines         = 15
 	tokenLifetimeSeconds = 600
-	// probeJobTTLSeconds leaves the metrics probe's Job long enough for the run to read its log, then lets the cluster
-	// delete it.
+	// probeJobTTLSeconds leaves each probe Job long enough for the run to read its log, then lets the cluster delete it.
 	probeJobTTLSeconds = 600
 )
 
@@ -93,6 +92,12 @@ func gatherGuardProofs(ctx context.Context, in inputs, a *access) error {
 	if err != nil {
 		return errors.Join(append(errs, err)...)
 	}
+	var prep attackPrep
+	prepared := error(nil)
+	if in.attack {
+		prep, prepared = prepareAttack(ctx, in, a, pods)
+		errs = append(errs, prepared)
+	}
 	route := reachRoute{client: &http.Client{Timeout: hold + 2*holdSlack},
 		url: in.platform + "/v1/reach/" + url.PathEscape(in.label.subscription())}
 	lines, err := checkReachTokens(ctx, a, route)
@@ -111,11 +116,14 @@ func gatherGuardProofs(ctx context.Context, in inputs, a *access) error {
 	})
 	errs = append(errs, held, checkMetricsReach(ctx, in, a, pods[0]))
 	if errors.Is(held, errGuardPodUnset) {
-		return errors.Join(append(errs, errors.New("so the run reads no guard pod's refusal counts and no take of the grown set"))...)
+		return errors.Join(append(errs, errors.New("so the run reads no guard pod's refusal counts, no take of the grown set and no attack"))...)
 	}
 	errs = append(errs, checkRefusalCounts(ctx, in, a, pods[0]))
 	if in.reachHostsNext != "" {
 		errs = append(errs, checkGrownSet(ctx, in, journal, names, hold))
+	}
+	if in.attack && prepared == nil {
+		errs = append(errs, runAttack(ctx, in, a, route, journal, prep))
 	}
 	return errors.Join(errs...)
 }
@@ -211,30 +219,51 @@ func judgeGuardReplicas(d guardDeployment) (string, error) {
 }
 
 type guardPod struct {
-	name, ip string
+	name, ip, node string
+	restarts       int
 }
 
 // guardPods are the guard's running pods, each with its address.
 func guardPods(ctx context.Context, a *access) ([]guardPod, error) {
-	var list struct {
-		Items []struct {
-			Metadata struct {
-				Name string `json:"name"`
-			} `json:"metadata"`
-			Status struct {
-				Phase string `json:"phase"`
-				PodIP string `json:"podIP"`
-			} `json:"status"`
-		} `json:"items"`
-	}
+	var list string
 	path := "/api/v1/namespaces/" + components.EgressGuardNamespace + "/pods?labelSelector=" + url.QueryEscape(guardSelector)
 	if err := a.get(ctx, path, &list); err != nil {
 		return nil, fmt.Errorf("listing the guard's pods: %w", err)
 	}
+	return runningGuardPods([]byte(list))
+}
+
+// runningGuardPods leaves out a pod being deleted, which keeps its phase Running through its grace period.
+func runningGuardPods(raw []byte) ([]guardPod, error) {
+	var list struct {
+		Items []struct {
+			Metadata struct {
+				Name              string     `json:"name"`
+				DeletionTimestamp *time.Time `json:"deletionTimestamp"`
+			} `json:"metadata"`
+			Spec struct {
+				NodeName string `json:"nodeName"`
+			} `json:"spec"`
+			Status struct {
+				Phase             string `json:"phase"`
+				PodIP             string `json:"podIP"`
+				ContainerStatuses []struct {
+					RestartCount int `json:"restartCount"`
+				} `json:"containerStatuses"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return nil, fmt.Errorf("reading the guard's pods: %w", err)
+	}
 	var pods []guardPod
 	for _, p := range list.Items {
-		if p.Status.Phase == "Running" && p.Status.PodIP != "" {
-			pods = append(pods, guardPod{name: p.Metadata.Name, ip: p.Status.PodIP})
+		if p.Status.Phase == "Running" && p.Status.PodIP != "" && p.Metadata.DeletionTimestamp == nil {
+			restarts := 0
+			for _, c := range p.Status.ContainerStatuses {
+				restarts += c.RestartCount
+			}
+			pods = append(pods, guardPod{name: p.Metadata.Name, ip: p.Status.PodIP, node: p.Spec.NodeName, restarts: restarts})
 		}
 	}
 	if len(pods) == 0 {
@@ -550,11 +579,8 @@ func checkGrownSet(ctx context.Context, in inputs, j followedJournal, guardPods 
 	for _, listed := range grown {
 		want += len(listed)
 	}
-	if _, err := output(ctx, "", "scp", append(slices.Clone(j.ssh), in.reachHostsNext, j.remote+":"+standInReachHosts)...); err != nil {
-		return fmt.Errorf("copying the grown hosts onto the stand-in: %w", err)
-	}
-	if _, err := output(ctx, "", "ssh", append(slices.Clone(j.ssh), j.remote, "systemctl kill --signal=HUP "+standInUnit)...); err != nil {
-		return fmt.Errorf("asking the stand-in to serve the grown hosts: %w", err)
+	if err := handReachHosts(ctx, j, in.reachHostsNext); err != nil {
+		return err
 	}
 	say("handed the stand-in %s, %d hosts", in.reachHostsNext, want)
 	return followAndJudge(ctx, j, grownSetWait, func(lines []standInLine) ([]string, error) {
@@ -715,40 +741,29 @@ counters after
 		components.EgressGuardPort, target)
 }
 
-// judgeRefusalCounts passes when every reason read 0 before the probe, each tunnel was refused 407, and no_token alone
-// rose, by one a tunnel.
+// judgeRefusalCounts passes when each tunnel was refused 407, no_token rose by one a tunnel, and every other reason
+// stayed, whatever the guard pod counted before the probe.
 func judgeRefusalCounts(log string) ([]string, error) {
-	pattern := regexp.MustCompile(`^(before|after) ` + regexp.QuoteMeta(egressnames.RefusedTunnelsMetric) + `\{` +
-		regexp.QuoteMeta(egressnames.RefusedTunnelsReasonLabel) + `="([a-z_]+)"\} (\S+)$`)
-	counts := map[string]map[string]float64{"before": {}, "after": {}}
+	var beforeText, afterText strings.Builder
 	var answers []string
 	for _, line := range strings.Split(log, "\n") {
 		if answer, ok := strings.CutPrefix(line, "tunnel "); ok {
 			answers = append(answers, answer)
-			continue
-		}
-		if m := pattern.FindStringSubmatch(line); m != nil {
-			if v, err := strconv.ParseFloat(m[3], 64); err == nil {
-				counts[m[1]][m[2]] = v
-			}
+		} else if counter, ok := strings.CutPrefix(line, "before "); ok {
+			beforeText.WriteString(counter + "\n")
+		} else if counter, ok := strings.CutPrefix(line, "after "); ok {
+			afterText.WriteString(counter + "\n")
 		}
 	}
-	before, after := counts["before"], counts["after"]
+	before, beforeErr := readCounters(beforeText.String())
+	after, afterErr := readCounters(afterText.String())
+	if err := errors.Join(beforeErr, afterErr); err != nil {
+		return nil, fmt.Errorf("reading the guard pod's refusal counts around the probe: %w", err)
+	}
 	if len(before) == 0 {
 		return nil, fmt.Errorf("the probe read no %s counter from the guard pod: %s", egressnames.RefusedTunnelsMetric, log)
 	}
 	var problems []string
-	if _, read := before[noTokenReason]; !read {
-		problems = append(problems, fmt.Sprintf("the probe read no %s count before the tunnels", noTokenReason))
-	}
-	every := maps.Clone(before)
-	maps.Copy(every, after)
-	reasons := slices.Sorted(maps.Keys(every))
-	for _, reason := range reasons {
-		if before[reason] != 0 {
-			problems = append(problems, fmt.Sprintf("before the probe the guard pod read %s %s", reason, number(before[reason])))
-		}
-	}
 	refused := 0
 	for _, answer := range answers {
 		if answer == strconv.Itoa(http.StatusProxyAuthRequired) {
@@ -760,24 +775,18 @@ func judgeRefusalCounts(log string) ([]string, error) {
 	if len(answers) != refusalProbeTunnels {
 		problems = append(problems, fmt.Sprintf("the probe opened %d tunnels, want %d", len(answers), refusalProbeTunnels))
 	}
-	for _, reason := range reasons {
-		want := 0.0
-		if reason == noTokenReason {
-			want = refusalProbeTunnels
-		}
-		if rise := after[reason] - before[reason]; rise != want {
-			problems = append(problems, fmt.Sprintf("%s rose by %s, want %s", reason, number(rise), number(want)))
-		}
-	}
-	lines := []string{
-		fmt.Sprintf("before the probe it reads %s at 0 for each of its %d reasons", egressnames.RefusedTunnelsMetric, len(reasons)),
-		fmt.Sprintf("the %d tunnels with no token each answered %d", refused, http.StatusProxyAuthRequired),
-		fmt.Sprintf("after them it reads %s %s and every other reason 0", noTokenReason, number(after[noTokenReason])),
-	}
+	rises, countProblems := judgeCountRises(before, after, map[string]float64{noTokenReason: refusalProbeTunnels}, "the probe")
+	problems = append(problems, countProblems...)
 	if len(problems) > 0 {
 		return nil, errors.New(strings.Join(problems, "; "))
 	}
-	return lines, nil
+	return []string{
+		fmt.Sprintf("before the probe it reads %s for %d reasons, %s at %s", egressnames.RefusedTunnelsMetric, len(before),
+			noTokenReason, number(before[noTokenReason])),
+		fmt.Sprintf("the %d tunnels with no token each answered %d", refused, http.StatusProxyAuthRequired),
+		"the guard pod's refusal counts rose by exactly the probe's tunnels, " + strings.Join(rises, ", ") +
+			", and every other reason stayed",
+	}, nil
 }
 
 func number(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }

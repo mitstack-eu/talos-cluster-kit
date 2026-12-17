@@ -416,7 +416,7 @@ func (e *Env) holdsTalosSecretsCronJobs() bool {
 func (e *Env) gatewayHolds() bool {
 	gw := controlplane.ServersIn(e.ByRole(controlplane.RoleGateway), controlplane.GatewayLocation)
 	networks, err := e.Cloud.ListNetworks(context.Background(), e.Plane().Selector())
-	return err == nil && len(gw) == 1 && len(networks) == 1 && gw[0].PrivateIPs[networks[0].ID] == controlplane.GatewayAddress
+	return err == nil && len(gw) == 1 && len(networks) == 1 && gw[0].Holds(networks[0].ID, controlplane.GatewayAddress)
 }
 
 func (e *Env) card() string { return cmp.Or(e.WorkerCard, WorkerCardDefault) }
@@ -517,6 +517,31 @@ func (e *Env) LoseWrite() {
 // Restart builds the cluster again from its Config, as the operator's process restarting does.
 func (e *Env) Restart() {
 	e.Cluster, e.hooks = robotcluster.New(e.Config), nil
+}
+
+// BuildSuccessor creates a running successor to the gateway old, joined at the first standby address, as a succession
+// builds one while old keeps serving.
+func (e *Env) BuildSuccessor(old controlplane.Server) controlplane.Server {
+	e.T.Helper()
+	labels := maps.Clone(old.Labels)
+	labels[controlplane.KeyGatewaySucceeds] = fmt.Sprint(old.ID)
+	created, err := e.Cloud.CreateServers(context.Background(), controlplane.ServerSpec{
+		Name: old.Name + "-next", ServerType: old.ServerType, Location: old.Location, Labels: labels,
+		FirewallIDs: old.FirewallIDs, PublicIPv4: true,
+	})
+	require.NoError(e.T, err)
+	require.NoError(e.T, e.Cloud.AttachServerToNetwork(context.Background(), created[0].ID, e.Network().ID, controlplane.GatewayStandbys[0]))
+	e.Cloud.Servers[created[0].ID].Status = controlplane.ServerRunning
+	return created[0]
+}
+
+// MoveGatewayAddress detaches the gateway old from the network and gives successor old's gateway address as an alias,
+// as a succession moves it once a node report reads the successor serving.
+func (e *Env) MoveGatewayAddress(old, successor controlplane.Server) {
+	e.T.Helper()
+	network := e.Network().ID
+	require.NoError(e.T, e.Cloud.DetachServerFromNetwork(context.Background(), old.ID, network))
+	require.NoError(e.T, e.Cloud.SetAliasIPs(context.Background(), successor.ID, network, []string{controlplane.GatewayAddresses[old.Location]}))
 }
 
 // SyncArgo syncs Argo CD to the cluster repository's main and plays the Jobs it creates, as Argo CD does while the
@@ -862,7 +887,7 @@ func (e *Env) Report() map[string]any {
 	for _, loc := range e.Plane().NodeLocations() {
 		addr := controlplane.GatewayAddresses[loc]
 		up := slices.ContainsFunc(controlplane.ServersIn(e.ByRole(controlplane.RoleGateway), loc), func(gw controlplane.Server) bool {
-			return gw.Status == controlplane.ServerRunning && gw.PrivateIPs[network.ID] == addr
+			return gw.Status == controlplane.ServerRunning && gw.Holds(network.ID, addr)
 		})
 		gateways = append(gateways, map[string]any{"address": addr, "passed": up && !slices.Contains(e.Failing, addr), "reason": "no answer within 5s"})
 	}

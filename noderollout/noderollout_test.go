@@ -716,8 +716,22 @@ func TestJob_RendersNoRolloutFromAReportThatReadsNoOpenBaoMemberUnsealedOrNoAppl
 	}
 }
 
-func TestJob_EndsByADeadlineThatOutlastsEveryWaitOfEachAttemptAtTheZonesNodesAndFailsTheJobPastIt(t *testing.T) {
-	for _, nodes := range []int{1, 4} {
+func TestJob_EndsByADeadlineThatOutlastsEveryBoundedCallTheScriptMakesAtEachNodeOfEachAttemptAndFailsTheJobPastIt(t *testing.T) {
+	script, err := os.ReadFile("scripts/apply-machine-config.sh")
+	require.NoError(t, err)
+	bounded := func(wait string) int {
+		return len(regexp.MustCompile(`timeout "\$`+wait+`"|--timeout="\$\{`+wait+`\}s"|SECONDS \+ `+wait).FindAll(script, -1))
+	}
+	nodeCalls, upgradeCalls := bounded("node_wait"), bounded("upgrade_wait")
+	require.GreaterOrEqual(t, nodeCalls, 12, "the script's calls bounded by NODE_WAIT_SECONDS, at least the twelve it makes at a node")
+	require.GreaterOrEqual(t, upgradeCalls, 3, "the script's calls bounded by UPGRADE_WAIT_SECONDS, at least the three it makes at a node")
+	assert.NotRegexp(t, `(?m)^\s*machine-config `, string(script), "the script renders a configuration only under a timeout")
+	seconds := func(v any) int {
+		n, err := strconv.Atoi(fmt.Sprint(v))
+		require.NoError(t, err, "a whole number of seconds or attempts, read %v", v)
+		return n
+	}
+	for _, nodes := range []int{1, 4, 10} {
 		t.Run(fmt.Sprint(nodes, " nodes"), func(t *testing.T) {
 			r := rollout(etcdReport())
 			r.Nodes = nodes
@@ -727,20 +741,11 @@ func TestJob_EndsByADeadlineThatOutlastsEveryWaitOfEachAttemptAtTheZonesNodesAnd
 			require.NoError(t, err)
 			job := testutil.Kind(testutil.Documents(t, rendered), "Job")[0]
 			env := testutil.ContainerEnv(t, testutil.Field(t, job, "spec", "template", "spec", "containers", "0").(map[string]any))
-			seconds := func(v any) int {
-				n, err := strconv.Atoi(fmt.Sprint(v))
-				require.NoError(t, err, "a whole number of seconds or attempts, read %v", v)
-				return n
-			}
 			node, upgrade := seconds(env["NODE_WAIT_SECONDS"]), seconds(env["UPGRADE_WAIT_SECONDS"])
 			attempts := seconds(testutil.Field(t, job, "spec", "backoffLimit")) + 1
-			// An attempt lists the nodes, then reads each node's configuration, renders the next and reads the platform,
-			// then for each lists the disruption budgets, waits for them, lists them again, watches etcd, applies, waits
-			// for the annotation and the kubelet, waits Ready, reads and upgrades Talos, waits for it, and waits Ready
-			// again: one node wait, then twelve node waits and three upgrade waits per node.
 			// Kubernetes counts each pod's start and the delay before each retry against the deadline too.
-			assert.Greater(t, seconds(testutil.Field(t, job, "spec", "activeDeadlineSeconds")), attempts*(node+nodes*(12*node+3*upgrade)),
-				"the Job's deadline, past which Kubernetes fails it and the zone's rollout stops")
+			assert.Greater(t, seconds(testutil.Field(t, job, "spec", "activeDeadlineSeconds")), attempts*(node+nodes*(nodeCalls*node+upgradeCalls*upgrade)),
+				"the Job's deadline, past which Kubernetes fails it and the zone's rollout stops, outlasting every bounded call at each node so a call the script gains raises it")
 		})
 	}
 	r := rollout(etcdReport())
@@ -748,36 +753,6 @@ func TestJob_EndsByADeadlineThatOutlastsEveryWaitOfEachAttemptAtTheZonesNodesAnd
 	_, err := noderollout.Job(r)
 	require.Error(t, err, "a rollout naming no node of its zone")
 	assert.Contains(t, err.Error(), zone)
-}
-
-func TestJob_EndsByADeadlineThatOutlastsEveryBoundedCallTheScriptMakesAtEachNodeOfEachAttempt(t *testing.T) {
-	script, err := os.ReadFile("scripts/apply-machine-config.sh")
-	require.NoError(t, err)
-	bounded := func(wait string) int {
-		return len(regexp.MustCompile(`timeout "\$`+wait+`"|--timeout="\$\{`+wait+`\}s"|SECONDS \+ `+wait).FindAll(script, -1))
-	}
-	nodeCalls, upgradeCalls := bounded("node_wait"), bounded("upgrade_wait")
-	require.Positive(t, nodeCalls, "the script's calls bounded by NODE_WAIT_SECONDS")
-	require.Positive(t, upgradeCalls, "the script's calls bounded by UPGRADE_WAIT_SECONDS")
-	assert.NotRegexp(t, `(?m)^\s*machine-config `, string(script), "the script renders a configuration only under a timeout")
-	const nodes = 10
-	r := rollout(etcdReport())
-	r.Nodes = nodes
-
-	rendered, err := noderollout.Job(r)
-
-	require.NoError(t, err)
-	job := testutil.Kind(testutil.Documents(t, rendered), "Job")[0]
-	env := testutil.ContainerEnv(t, testutil.Field(t, job, "spec", "template", "spec", "containers", "0").(map[string]any))
-	seconds := func(v any) int {
-		n, err := strconv.Atoi(fmt.Sprint(v))
-		require.NoError(t, err, "a whole number of seconds or attempts, read %v", v)
-		return n
-	}
-	node, upgrade := seconds(env["NODE_WAIT_SECONDS"]), seconds(env["UPGRADE_WAIT_SECONDS"])
-	attempts := seconds(testutil.Field(t, job, "spec", "backoffLimit")) + 1
-	assert.Greater(t, seconds(testutil.Field(t, job, "spec", "activeDeadlineSeconds")), attempts*nodes*(nodeCalls*node+upgradeCalls*upgrade),
-		"a deadline every bounded call of the script, counted at each node, fits within, so a call the script gains raises it")
 }
 
 func TestJob_RendersNoRolloutWhoseGateAfterTheZoneAlreadyFailsAsItStarts(t *testing.T) {

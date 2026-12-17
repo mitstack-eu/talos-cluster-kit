@@ -396,7 +396,15 @@ type sealedSecret struct {
 	} `yaml:"metadata"`
 	Spec struct {
 		EncryptedData map[string]string `yaml:"encryptedData"`
+		Template      *secretTemplate   `yaml:"template,omitempty"`
 	} `yaml:"spec"`
+}
+
+// secretTemplate is the metadata Sealed Secrets gives the Secret it opens a SealedSecret into.
+type secretTemplate struct {
+	Metadata struct {
+		Annotations map[string]string `yaml:"annotations,omitempty"`
+	} `yaml:"metadata"`
 }
 
 var encryptedDataRe = regexp.MustCompile(`^[A-Za-z0-9+/]+=*$`)

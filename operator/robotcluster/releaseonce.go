@@ -26,9 +26,11 @@ type heldRelease struct {
 	release    rollout.Release
 	repository string
 	k          *Cluster
-	once       sync.Once
-	rendering  *Rendering
-	err        error
+	// resealed is resealReason of the autoscaler's token among the release's components.
+	resealed  string
+	once      sync.Once
+	rendering *Rendering
+	err       error
 }
 
 // rendered is h's rendering, hashed once however many of the request's reads judge it.

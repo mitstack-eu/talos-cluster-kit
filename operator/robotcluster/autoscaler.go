@@ -111,29 +111,29 @@ func heldWithAutoscalerToken(ctx context.Context, p controlplane.Plane, held *he
 	if !p.SealsCloudToken() {
 		return held, "", nil
 	}
-	release, wait, err := withAutoscalerToken(ctx, p, held.release, token, reports, gh)
+	release, resealed, wait, err := withAutoscalerToken(ctx, p, held.release, token, reports, gh)
 	if err != nil || wait != "" {
 		return held, wait, err
 	}
-	return &heldRelease{release: release, repository: held.repository, k: held.k}, "", nil
+	return &heldRelease{release: release, repository: held.repository, k: held.k, resealed: resealed}, "", nil
 }
 
 // withAutoscalerToken adds the connection's token to release, sealed to the certificate the newest own report carries,
-// keeping the SealedSecret main holds while it still matches that certificate and token, or with no certificate,
-// naming the wait when main holds none.
-func withAutoscalerToken(ctx context.Context, p controlplane.Plane, release rollout.Release, token string, reports *GatewayReports, gh *githubAccess) (rollout.Release, string, error) {
+// keeping the SealedSecret main holds while it still matches that certificate and token and marks its Secret, or with
+// no certificate, naming the wait when main holds none; resealed says why the token is sealed anew.
+func withAutoscalerToken(ctx context.Context, p controlplane.Plane, release rollout.Release, token string, reports *GatewayReports, gh *githubAccess) (_ rollout.Release, resealed, wait string, _ error) {
 	if !p.SealsCloudToken() {
-		return release, "", nil
+		return release, "", "", nil
 	}
 	path := rollout.ComponentFile(components.AutoscalerTokenComponent)
 	file, _, err := gh.readFile(ctx, path)
 	if err != nil {
-		return rollout.Release{}, "", err
+		return rollout.Release{}, "", "", err
 	}
 	held := components.HeldAutoscalerToken([]byte(file))
 	cert, unread, err := ownCertificate(ctx, reports, p.Subscription)
 	if err != nil {
-		return rollout.Release{}, "", err
+		return rollout.Release{}, "", "", err
 	}
 	sealed := held
 	switch {
@@ -143,15 +143,46 @@ func withAutoscalerToken(ctx context.Context, p controlplane.Plane, release roll
 		if unread != "" {
 			waiting += "; its newest report that gives a reason says " + unread
 		}
-		return release, waiting, nil
-	case cert != nil && (held == nil || components.SealedFor(held) != components.SealedForOf(cert, token)):
+		return release, "", waiting, nil
+	case cert != nil && (held == nil || components.SealedFor(held) != components.SealedForOf(cert, token) || !components.MarksItsSecret(held)):
 		if sealed, err = components.SealAutoscalerToken(cert, token); err != nil {
-			return rollout.Release{}, "", fmt.Errorf("sealing the Hetzner connection's token for the autoscaler: %w", err)
+			return rollout.Release{}, "", "", fmt.Errorf("sealing the Hetzner connection's token for the autoscaler: %w", err)
 		}
+		resealed = resealReason(held, components.SealedFor(sealed))
 	}
 	release.Components = append(slices.Clone(release.Components),
 		components.Manifest{Name: components.AutoscalerTokenComponent, Path: path, Bytes: sealed})
-	return release, "", nil
+	if err := startAutoscalerFor(release.Components, sealed); err != nil {
+		return rollout.Release{}, "", "", err
+	}
+	return release, resealed, "", nil
+}
+
+// startAutoscalerFor marks the autoscaler and its token wait among manifests with the mark sealed gives its Secret,
+// and leaves manifests as they are when they hold no autoscaler or the Secret gets no mark the token wait could see.
+func startAutoscalerFor(manifests []components.Manifest, sealed []byte) error {
+	i := slices.IndexFunc(manifests, func(m components.Manifest) bool { return m.Name == components.AutoscalerName })
+	if i < 0 || !components.MarksItsSecret(sealed) {
+		return nil
+	}
+	started, err := components.AutoscalerStartedFor(manifests[i].Bytes, components.SealedFor(sealed))
+	if err != nil {
+		return fmt.Errorf("marking the autoscaler's pod with the token it reads: %w", err)
+	}
+	manifests[i].Bytes = started
+	return nil
+}
+
+// resealReason says why a token sealed anew with mark replaces held, and nothing when held carries no mark or the same
+// one, since the cluster's Sealed Secrets key is never renewed and a differing mark so names another token.
+func resealReason(held []byte, mark string) string {
+	switch {
+	case held == nil:
+		return "main holds no sealed Hetzner key for the autoscaler yet"
+	case components.SealedFor(held) != "" && components.SealedFor(held) != mark:
+		return "the Hetzner key changed"
+	}
+	return ""
 }
 
 // ownCertificate is the Sealed Secrets certificate of the newest report of subscription's cluster that carries one, or

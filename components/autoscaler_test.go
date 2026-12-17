@@ -158,15 +158,47 @@ func TestAutoscaler_TheSealedSecretsControllerThatOpensTheTokenRunsOnTheControlP
 	}
 }
 
-func TestAutoscaler_OnlyTheAutoscalerAndItsUnsealerMayReadTheTokensSecret(t *testing.T) {
+func TestAutoscaler_OnlyTheAutoscalerItsTokenWaitAndItsUnsealerMayReadTheTokensSecret(t *testing.T) {
 	_, manifests := autoscalerManifests(t, components.Default(), autoscalerInputs())
 
 	readers := testutil.SecretReaders(t, manifestDocs(t, manifests), components.AutoscalerNamespace, components.AutoscalerSecret)
 
 	assert.Equal(t, []string{
 		components.AutoscalerNamespace + "/" + components.AutoscalerName,
+		components.AutoscalerNamespace + "/" + components.AutoscalerTokenWait,
 		"kube-system/sealed-secrets-controller",
-	}, readers, "the autoscaler reads its token, and the controller that opens it writes it; both run on the control plane")
+	}, readers, "the autoscaler reads its token, its token wait reads the Secret's mark, and the controller that opens it "+
+		"writes it; all run on the control plane")
+}
+
+func TestAutoscaler_TheTokenWaitIsASyncHookBeforeTheDeploymentsWaveAfterItsAccountsAndMayOnlyGetAndWatchTheTokensSecret(t *testing.T) {
+	_, manifests := autoscalerManifests(t, components.Default(), autoscalerInputs())
+	docs := manifestDocs(t, manifests)
+
+	job := testutil.Named(t, docs, "Job", components.AutoscalerTokenWait)
+	assert.Equal(t, components.AutoscalerNamespace, testutil.Field(t, job, "metadata", "namespace"))
+	assert.Equal(t, "Sync", testutil.Field(t, job, "metadata", "annotations", "argocd.argoproj.io/hook"))
+	assert.Equal(t, "BeforeHookCreation,HookSucceeded", testutil.Field(t, job, "metadata", "annotations", "argocd.argoproj.io/hook-delete-policy"),
+		"each sync runs the wait afresh")
+	assert.Equal(t, "talos-cluster-kit", testutil.Field(t, job, "metadata", "labels", "mitstack.dev/rendered-by"))
+	deployment := testutil.Named(t, docs, "Deployment", components.AutoscalerName)
+	assert.Less(t, testutil.SyncWave(t, job), testutil.SyncWave(t, deployment), "Argo CD applies the Deployment only once the wait has ended")
+	for _, kind := range []string{"ServiceAccount", "Role", "RoleBinding"} {
+		assert.Less(t, testutil.SyncWave(t, testutil.Named(t, docs, kind, components.AutoscalerTokenWait)), testutil.SyncWave(t, job),
+			"the wait's %s stands before the wait, which a cluster that ran no earlier release lacks", kind)
+	}
+	assert.Equal(t, []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"secrets"},
+		"resourceNames": []any{components.AutoscalerSecret}, "verbs": []any{"get", "watch"}}},
+		testutil.Field(t, testutil.Named(t, docs, "Role", components.AutoscalerTokenWait), "rules"))
+	pod := testutil.Field(t, job, "spec", "template", "spec")
+	assert.Equal(t, components.AutoscalerTokenWait, testutil.Field(t, pod, "serviceAccountName"))
+	assert.Equal(t, map[string]any{"node-role.kubernetes.io/control-plane": ""}, testutil.Field(t, pod, "nodeSelector"),
+		"the wait needs no worker, which a cluster may be waiting on the autoscaler for")
+	assert.Equal(t, map[string]any{components.SealedForAnnotation: ""}, testutil.Field(t, job, "spec", "template", "metadata", "annotations"),
+		"a rendered wait names no mark, so it passes at once")
+	container := testutil.Item(t, pod, "wait", "containers")
+	assert.Contains(t, testutil.Field(t, container, "env"), map[string]any{"name": "EXPECTED_MARK", "valueFrom": map[string]any{"fieldRef": map[string]any{
+		"fieldPath": "metadata.annotations['" + components.SealedForAnnotation + "']"}}}, "the wait reads the mark its own pod template names")
 }
 
 // nodeGroups are the autoscaler's --nodes arguments, each min:max:type:location:name.
@@ -614,4 +646,63 @@ func TestSealAutoscalerToken_SealsTheTokenForItsOneSecretAndMarksWhatItWasSealed
 	assert.NotEqual(t, mark, components.SealedFor(rotated), "a rotated token changes the mark")
 	assert.NotEqual(t, mark, components.SealedFor(resealed), "a new certificate changes the mark")
 	assert.Equal(t, mark, components.SealedForOf(certPEM, autoscalerToken), "the mark is known without sealing")
+	assert.Equal(t, map[string]any{components.SealedForAnnotation: mark}, testutil.Field(t, doc, "spec", "template", "metadata", "annotations"),
+		"Sealed Secrets gives the Secret it opens the template's annotations, so the Secret names the token it holds")
+	assert.True(t, components.MarksItsSecret(sealed))
+	delete(testutil.Field(t, doc, "spec").(map[string]any), "template")
+	assert.False(t, components.MarksItsSecret(testutil.Stream(t, doc)), "a token sealed without the Secret's mark is told apart")
+}
+
+func autoscalerManifest(t *testing.T) []byte {
+	t.Helper()
+	_, manifests := autoscalerManifests(t, components.Default(), autoscalerInputs())
+	return testutil.Manifest(t, components.AutoscalerName, manifests).Bytes
+}
+
+func podTemplateAnnotations(t *testing.T, manifest []byte, kind, name string) any {
+	t.Helper()
+	return testutil.Field(t, testutil.Named(t, testutil.Documents(t, manifest), kind, name), "spec", "template", "metadata", "annotations")
+}
+
+func TestAutoscalerStartedFor_PutsTheTokensMarkOnTheDeploymentsAndTheWaitsPodTemplatesAloneAndANewMarkReplacesIt(t *testing.T) {
+	rendered := autoscalerManifest(t)
+
+	marked, err := components.AutoscalerStartedFor(rendered, "first-mark")
+	require.NoError(t, err)
+	remarked, err := components.AutoscalerStartedFor(marked, "second-mark")
+	require.NoError(t, err)
+
+	for kind, name := range map[string]string{"Deployment": components.AutoscalerName, "Job": components.AutoscalerTokenWait} {
+		assert.Equal(t, map[string]any{components.SealedForAnnotation: "first-mark"}, podTemplateAnnotations(t, marked, kind, name), kind)
+		assert.Equal(t, map[string]any{components.SealedForAnnotation: "second-mark"}, podTemplateAnnotations(t, remarked, kind, name),
+			"a %s marked before carries the new mark alone", kind)
+	}
+	unmarked := testutil.Documents(t, remarked)
+	delete(testutil.Field(t, testutil.Named(t, unmarked, "Deployment", components.AutoscalerName), "spec", "template", "metadata").(map[string]any), "annotations")
+	testutil.Field(t, testutil.Named(t, unmarked, "Job", components.AutoscalerTokenWait), "spec", "template", "metadata", "annotations").(map[string]any)[components.SealedForAnnotation] = ""
+	assert.Equal(t, testutil.Documents(t, rendered), unmarked, "every other field of every document stays as rendered")
+}
+
+func TestAutoscalerStartedFor_RefusesAManifestWhoseDeploymentOrWaitItCannotMark(t *testing.T) {
+	rendered := testutil.Documents(t, autoscalerManifest(t))
+	without := func(kind, name string) []byte {
+		var kept []map[string]any
+		for _, doc := range rendered {
+			if doc["kind"] != kind || testutil.Field(t, doc, "metadata", "name") != name {
+				kept = append(kept, doc)
+			}
+		}
+		return testutil.Stream(t, kept...)
+	}
+	for name, manifest := range map[string][]byte{
+		"no Deployment":   without("Deployment", components.AutoscalerName),
+		"no token wait":   without("Job", components.AutoscalerTokenWait),
+		"no pod template": []byte("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: " + components.AutoscalerName + "\nspec:\n  replicas: 1\n"),
+		"no YAML":         []byte("kind: [Deployment\n"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := components.AutoscalerStartedFor(manifest, "a-mark")
+			assert.Error(t, err, "an autoscaler pod the mark cannot reach would keep reading the old token")
+		})
+	}
 }

@@ -167,6 +167,19 @@ func Documents(t *testing.T, data []byte) []map[string]any {
 	}
 }
 
+// Stream encodes docs as one YAML stream, each document opened by "---", the inverse of Documents.
+func Stream(t *testing.T, docs ...map[string]any) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	for _, doc := range docs {
+		data, err := yaml.Marshal(doc)
+		require.NoError(t, err)
+		out.WriteString("---\n")
+		out.Write(data)
+	}
+	return out.Bytes()
+}
+
 // Kind returns the documents of one kind, in their order.
 func Kind(docs []map[string]any, kind string) []map[string]any {
 	var matching []map[string]any

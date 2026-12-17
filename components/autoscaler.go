@@ -40,6 +40,9 @@ const (
 	// SealedForAnnotation marks a sealed token with SealedForOf, so a call tells whether it still matches the token and
 	// the certificate without opening it.
 	SealedForAnnotation = "mitstack.dev/sealed-for"
+	// AutoscalerTokenWait is the Argo CD hook, and its account, that holds back the autoscaler's Deployment until the
+	// Secret carries the mark of the token its pod template names, since the token's own Application syncs apart.
+	AutoscalerTokenWait = AutoscalerName + "-token-wait"
 
 	// AutoscalerImage is the kit's build of the release matching the cluster's Kubernetes minor, as the autoscaler
 	// supports no other.
@@ -93,7 +96,23 @@ const (
 	// ciliumConfig is the Cilium ConfigMap whose ciliumNotReadyTaintKey names the taint Cilium sets on a node.
 	ciliumConfig           = "cilium-config"
 	ciliumNotReadyTaintKey = "agent-not-ready-taint-key"
+	// tokenWaitTimeout bounds each of the token wait's two watches, past the three minutes between two refreshes of
+	// the token's Application; a failed wait is retried by the autoscaler's Application with the newest commit.
+	tokenWaitTimeout = 5 * time.Minute
 )
+
+// tokenWaitScript's non-zero exit fails the Sync hook, which stops Argo CD before the Deployment's wave.
+const tokenWaitScript = `set -uo pipefail
+[ -n "$EXPECTED_MARK" ] || exit 0
+echo "token-wait: waiting for the Secret $NAMESPACE/$SECRET to carry the mark $EXPECTED_MARK"
+if kubectl wait --namespace "$NAMESPACE" --for=create "secret/$SECRET" --timeout="$TIMEOUT" >/dev/null &&
+  kubectl wait --namespace "$NAMESPACE" --for="jsonpath=$MARK_PATH=$EXPECTED_MARK" "secret/$SECRET" --timeout="$TIMEOUT" >/dev/null; then
+  echo "token-wait: the Secret $NAMESPACE/$SECRET carries the mark $EXPECTED_MARK"
+  exit 0
+fi
+echo "token-wait: the Secret $NAMESPACE/$SECRET did not carry the mark $EXPECTED_MARK within $TIMEOUT, so the autoscaler keeps its running pod" >&2
+exit 1
+`
 
 // AutoscalerPool is the Cloud pool the autoscaler keeps: Min steady members of any of ServerTypes in any of Locations,
 // and up to Max members in all, each above Min a burst member of any type in any location, both in that order of
@@ -497,6 +516,7 @@ func (in AutoscalerInputs) documents(toolsImage, ciliumTaint string) ([]byte, er
 			"resources": autoscalerResources("10m", "48Mi", "128Mi"),
 		}}, []map[string]any{{"name": "config", "configMap": map[string]any{"name": autoscalerConfig}}}),
 	}
+	docs = append(docs, tokenWait(toolsImage)...)
 	docs = append(docs, steadyAnchors(in.Pool.Min, toolsImage)...)
 	var out bytes.Buffer
 	enc := yaml.NewEncoder(&out)
@@ -564,27 +584,78 @@ const tempLimit = "32Mi"
 // onControlPlane runs containers as one replica on a control-plane node, as name's service account, each with a read-only
 // root and the pod's one writable /tmp, where bash writes a here-string longer than a pipe holds and kubectl keeps its cache.
 func onControlPlane(name string, containers []map[string]any, volumes []map[string]any) map[string]any {
-	for _, container := range containers {
-		container["securityContext"] = map[string]any{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "runAsNonRoot": true,
-			"runAsUser": nonRootUser, "capabilities": map[string]any{"drop": []string{"ALL"}}}
-		mounts, _ := container["volumeMounts"].([]map[string]any)
-		container["volumeMounts"] = append(mounts, map[string]any{"name": "tmp", "mountPath": "/tmp"})
-	}
-	pod := map[string]any{
-		"serviceAccountName": name,
-		"priorityClassName":  "system-cluster-critical",
-		"nodeSelector":       map[string]string{controlPlaneRole: ""},
-		"tolerations":        []map[string]any{{"key": controlPlaneRole, "operator": "Exists", "effect": "NoSchedule"}},
-		"securityContext":    map[string]any{"seccompProfile": map[string]string{"type": "RuntimeDefault"}},
-		"containers":         containers,
-		"volumes":            append(volumes, map[string]any{"name": "tmp", "emptyDir": map[string]any{"medium": "Memory", "sizeLimit": tempLimit}}),
-	}
+	pod := controlPlanePod(name, containers, volumes)
+	pod["priorityClassName"] = "system-cluster-critical"
 	selector := map[string]string{"app.kubernetes.io/name": name}
 	return map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": autoscalerMeta(name, AutoscalerNamespace), "spec": map[string]any{
 		"replicas": 1,
 		"selector": map[string]any{"matchLabels": selector},
 		"template": map[string]any{"metadata": map[string]any{"labels": selector}, "spec": pod},
 	}}
+}
+
+// controlPlanePod is the pod spec the Deployment and the token wait's Job share.
+func controlPlanePod(name string, containers []map[string]any, volumes []map[string]any) map[string]any {
+	for _, container := range containers {
+		container["securityContext"] = map[string]any{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "runAsNonRoot": true,
+			"runAsUser": nonRootUser, "capabilities": map[string]any{"drop": []string{"ALL"}}}
+		mounts, _ := container["volumeMounts"].([]map[string]any)
+		container["volumeMounts"] = append(mounts, map[string]any{"name": "tmp", "mountPath": "/tmp"})
+	}
+	return map[string]any{
+		"serviceAccountName": name,
+		"nodeSelector":       map[string]string{controlPlaneRole: ""},
+		"tolerations":        []map[string]any{{"key": controlPlaneRole, "operator": "Exists", "effect": "NoSchedule"}},
+		"securityContext":    map[string]any{"seccompProfile": map[string]string{"type": "RuntimeDefault"}},
+		"containers":         containers,
+		"volumes":            append(volumes, map[string]any{"name": "tmp", "emptyDir": map[string]any{"medium": "Memory", "sizeLimit": tempLimit}}),
+	}
+}
+
+// tokenWait's Job names no mark in its pod template until AutoscalerStartedFor gives it one.
+func tokenWait(toolsImage string) []map[string]any {
+	waved := func(doc map[string]any, wave string) map[string]any {
+		doc["metadata"].(map[string]any)["annotations"] = map[string]string{"argocd.argoproj.io/sync-wave": wave}
+		return doc
+	}
+	meta := autoscalerMeta(AutoscalerTokenWait, AutoscalerNamespace)
+	meta["labels"].(map[string]string)["mitstack.dev/rendered-by"] = "talos-cluster-kit"
+	meta["annotations"] = map[string]string{
+		"argocd.argoproj.io/hook": "Sync", "argocd.argoproj.io/sync-wave": "-1",
+		"argocd.argoproj.io/hook-delete-policy": "BeforeHookCreation,HookSucceeded",
+	}
+	selector := map[string]string{"app.kubernetes.io/name": AutoscalerTokenWait}
+	wait := map[string]any{
+		"name": "wait", "image": toolsImage, "command": []string{"bash", "-c", tokenWaitScript},
+		"env": []map[string]any{
+			{"name": "EXPECTED_MARK", "valueFrom": map[string]any{"fieldRef": map[string]any{
+				"fieldPath": "metadata.annotations['" + SealedForAnnotation + "']"}}},
+			{"name": "MARK_PATH", "value": "{.metadata.annotations." + strings.ReplaceAll(SealedForAnnotation, ".", `\.`) + "}"},
+			{"name": "NAMESPACE", "value": AutoscalerNamespace},
+			{"name": "SECRET", "value": AutoscalerSecret},
+			{"name": "TIMEOUT", "value": tokenWaitTimeout.String()},
+			{"name": "HOME", "value": "/tmp"},
+		},
+		"terminationMessagePolicy": "FallbackToLogsOnError",
+		"resources":                autoscalerResources("10m", "32Mi", "64Mi"),
+	}
+	pod := controlPlanePod(AutoscalerTokenWait, []map[string]any{wait}, nil)
+	pod["restartPolicy"] = "Never"
+	return []map[string]any{
+		waved(autoscalerAccount(AutoscalerTokenWait), "-2"),
+		waved(map[string]any{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "Role", "metadata": autoscalerMeta(AutoscalerTokenWait, AutoscalerNamespace),
+			"rules": []map[string]any{{"apiGroups": []string{""}, "resources": []string{"secrets"}, "resourceNames": []string{AutoscalerSecret},
+				"verbs": []string{"get", "watch"}}}}, "-2"),
+		waved(autoscalerBinding("RoleBinding", AutoscalerTokenWait, AutoscalerNamespace), "-2"),
+		{"apiVersion": "batch/v1", "kind": "Job", "metadata": meta, "spec": map[string]any{
+			"backoffLimit":          0,
+			"activeDeadlineSeconds": int(2*tokenWaitTimeout/time.Second) + 60,
+			"template": map[string]any{
+				"metadata": map[string]any{"labels": selector, "annotations": map[string]string{SealedForAnnotation: ""}},
+				"spec":     pod,
+			},
+		}},
+	}
 }
 
 // steadyAnchors are the anchors' namespace, the grant that lets the retirer release and delete an anchor, and the
@@ -649,8 +720,19 @@ func SealAutoscalerToken(certPEM []byte, token string) ([]byte, error) {
 	if mark == "" {
 		return nil, errors.New("the Sealed Secrets certificate is not PEM")
 	}
-	return sealAnnotated(certPEM, AutoscalerNamespace, AutoscalerSecret, AutoscalerTokenItem, []byte(token),
-		map[string]string{SealedForAnnotation: mark})
+	marked := map[string]string{SealedForAnnotation: mark}
+	return sealAnnotated(certPEM, AutoscalerNamespace, AutoscalerSecret, AutoscalerTokenItem, []byte(token), marked, maps.Clone(marked))
+}
+
+// MarksItsSecret is whether the sealed token's manifest gives the Secret it opens to the mark it carries itself, which
+// the token wait reads before the autoscaler's pod starts.
+func MarksItsSecret(manifest []byte) bool {
+	var s sealedSecret
+	if err := yaml.Unmarshal(manifest, &s); err != nil || s.Spec.Template == nil {
+		return false
+	}
+	mark := s.Metadata.Annotations[SealedForAnnotation]
+	return mark != "" && s.Spec.Template.Metadata.Annotations[SealedForAnnotation] == mark
 }
 
 // SealedForOf is the mark of token sealed to certPEM, an HMAC keyed by the token, so the mark names neither, and empty
@@ -698,4 +780,76 @@ func SealedFor(manifest []byte) string {
 		return ""
 	}
 	return s.Metadata.Annotations[SealedForAnnotation]
+}
+
+// AutoscalerStartedFor is the autoscaler's manifest with mark, the SealedFor of the token its Secret holds, on the pod
+// templates of its Deployment and of its token wait, so a new token rolls the pod, whose containers read the token only
+// as they start, and Argo CD rolls it only once the Secret carries the mark.
+func AutoscalerStartedFor(manifest []byte, mark string) ([]byte, error) {
+	dec := yaml.NewDecoder(bytes.NewReader(manifest))
+	var out bytes.Buffer
+	enc := yaml.NewEncoder(&out)
+	unmarked := map[string]string{"Deployment": AutoscalerName, "Job": AutoscalerTokenWait}
+	for {
+		var doc yaml.Node
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("decoding the autoscaler's manifest: %w", err)
+		}
+		if kind, ok := startedWithToken(&doc); ok {
+			if err := annotateTemplate(doc.Content[0], kind, SealedForAnnotation, mark); err != nil {
+				return nil, err
+			}
+			delete(unmarked, kind)
+		}
+		if err := enc.Encode(&doc); err != nil {
+			return nil, fmt.Errorf("encoding the autoscaler's manifest: %w", err)
+		}
+	}
+	if err := enc.Close(); err != nil {
+		return nil, fmt.Errorf("encoding the autoscaler's manifest: %w", err)
+	}
+	if len(unmarked) > 0 {
+		kind := slices.Sorted(maps.Keys(unmarked))[0]
+		return nil, fmt.Errorf("the autoscaler's manifest holds no %s %s", kind, unmarked[kind])
+	}
+	return out.Bytes(), nil
+}
+
+// startedWithToken is the kind of doc when it is the autoscaler's Deployment or its token wait, whose pods start on the
+// token's mark.
+func startedWithToken(doc *yaml.Node) (string, bool) {
+	if len(doc.Content) == 0 {
+		return "", false
+	}
+	kind, name := mappingValue(doc.Content[0], "kind"), mappingValue(mappingValue(doc.Content[0], "metadata"), "name")
+	switch {
+	case kind == nil || name == nil:
+		return "", false
+	case kind.Value == "Deployment" && name.Value == AutoscalerName, kind.Value == "Job" && name.Value == AutoscalerTokenWait:
+		return kind.Value, true
+	}
+	return "", false
+}
+
+func annotateTemplate(workload *yaml.Node, kind, key, value string) error {
+	meta := mappingValue(mappingValue(mappingValue(workload, "spec"), "template"), "metadata")
+	if meta == nil {
+		return fmt.Errorf("the autoscaler's %s holds no pod template metadata", kind)
+	}
+	annotations := mappingValue(meta, "annotations")
+	if annotations == nil {
+		annotations = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		meta.Content = append(meta.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "annotations"}, annotations)
+	}
+	if v := mappingValue(annotations, key); v != nil {
+		v.Value, v.Tag = value, "!!str"
+		return nil
+	}
+	annotations.Content = append(annotations.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value})
+	return nil
 }

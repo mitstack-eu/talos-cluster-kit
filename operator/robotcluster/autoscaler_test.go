@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -126,6 +127,121 @@ func TestAutoscaler_TheSameTokenCommitsNothingAndARotatedTokenReachesTheSecretOn
 
 	token, _ := sealedToken(e)
 	assert.Equal(t, "hetzner-token-rotated-for-tests", token)
+}
+
+func TestAutoscaler_ARotatedTokenReadsAsTheHetznerKeyChangedNamingItsFileAndTheAutoscalersAndAnUpdateAsTheRepair(t *testing.T) {
+	t.Parallel()
+	e := settledAutoscaled(t)
+	e.HetznerToken = "hetzner-token-rotated-for-tests"
+
+	obs := e.Observe()
+
+	assert.Contains(t, obs.StatusDetail, "the Hetzner key changed", "why the cluster is not present")
+	assert.Contains(t, obs.StatusDetail, tokenFile, "the file the next subscribe writes")
+	assert.Contains(t, obs.StatusDetail, "restarts the autoscaler on it through "+autoscalerFile, "the autoscaler's file, written for the same key")
+	assert.Contains(t, obs.StatusDetail, "an Update rolls it out", "the repair")
+	assert.Equal(t, 2, strings.Count(obs.StatusDetail, ".yaml"), "the files named beside the token's and the autoscaler's: %s", obs.StatusDetail)
+}
+
+func TestAutoscaler_ARotatedTokenRollsTheAutoscalersPodInTheSameSubscribeAndTheSameTokenKeepsItsManifest(t *testing.T) {
+	t.Parallel()
+	e := settledAutoscaled(t)
+	before := e.GitHub.RepoFiles(e.Repo())[autoscalerFile]
+
+	e.EnsureOrWait("a subscribe with the same token")
+
+	assert.Equal(t, before, e.GitHub.RepoFiles(e.Repo())[autoscalerFile], "the same token keeps the autoscaler's manifest")
+
+	e.HetznerToken = "hetzner-token-rotated-for-tests"
+	e.EnsureOrWait("a subscribe with the rotated token")
+
+	files := e.GitHub.RepoFiles(e.Repo())
+	rolled := autoscalerPodTemplate(t, files[autoscalerFile])
+	assert.NotEqual(t, autoscalerPodTemplate(t, before), rolled, "the autoscaler reads its token only as its pod starts")
+	mark := components.SealedFor(components.HeldAutoscalerToken([]byte(files[tokenFile])))
+	require.NotEmpty(t, mark, "the sealed token carries its mark")
+	annotations, _ := testutil.Field(t, rolled, "metadata", "annotations").(map[string]any)
+	assert.Contains(t, slices.Collect(maps.Values(annotations)), any(mark), "the pod template names the token the Secret holds")
+	wait := testutil.Named(t, testutil.Documents(t, []byte(files[autoscalerFile])), "Job", components.AutoscalerTokenWait)
+	assert.Equal(t, mark, testutil.Field(t, wait, "spec", "template", "metadata", "annotations", components.SealedForAnnotation),
+		"Argo CD rolls the pod only once the Secret carries the same mark")
+	assert.True(t, components.MarksItsSecret(components.HeldAutoscalerToken([]byte(files[tokenFile]))), "the Secret the token opens to carries the mark")
+}
+
+func TestAutoscaler_ATokenSealedBeforeItsSecretCarriedTheMarkIsSealedAnewOnceWithoutSayingTheKeyChanged(t *testing.T) {
+	t.Parallel()
+	e := settledAutoscaled(t)
+	e.GitHub.Plant(e.Repo(), tokenFile, withoutSecretMark(t, e.GitHub.RepoFiles(e.Repo())[tokenFile]))
+
+	said := e.Observe().StatusDetail
+	e.EnsureOrWait("a subscribe with the same token")
+
+	files := e.GitHub.RepoFiles(e.Repo())
+	assert.True(t, components.MarksItsSecret(components.HeldAutoscalerToken([]byte(files[tokenFile]))),
+		"the token wait would otherwise hold the autoscaler back until its sync fails")
+	token, _ := sealedToken(e)
+	assert.Equal(t, e.HetznerToken, token)
+	assert.Contains(t, said, tokenFile, "the reading names the file the next subscribe writes")
+	assert.NotContains(t, said, "the Hetzner key changed", "the key is the same one")
+	head := e.GitHub.Head(e.Repo())
+	e.EnsureOrWait("a second subscribe with the same token")
+	assert.Equal(t, head, e.GitHub.Head(e.Repo()), "a token that marks its Secret is not sealed again")
+}
+
+func TestAutoscaler_AClusterWhoseMainLacksTheTokenFileReadsAsHoldingNoSealedKeyAndTheNextSubscribeSealsIt(t *testing.T) {
+	t.Parallel()
+	e := settledAutoscaled(t)
+	e.GitHub.RemoveFile(e.Repo(), tokenFile)
+
+	said := e.Observe().StatusDetail
+	e.EnsureOrWait("the subscribe that seals the token")
+
+	assert.Contains(t, said, "main holds no sealed Hetzner key for the autoscaler yet", "why the cluster is not present")
+	assert.Contains(t, said, tokenFile, "the file the next subscribe writes")
+	assert.NotContains(t, said, "the Hetzner key changed", "no key was held to change")
+	token, ok := sealedToken(e)
+	require.True(t, ok, "the next subscribe commits the sealed token")
+	assert.Equal(t, e.HetznerToken, token)
+}
+
+func TestAutoscaler_ATokenWhoseSecretCarriesNoMarkLeavesTheTokenWaitNothingToWaitForWhileNoReportCarriesTheCertificate(t *testing.T) {
+	t.Parallel()
+	e := settledAutoscaled(t)
+	unmarked := withoutSecretMark(t, e.GitHub.RepoFiles(e.Repo())[tokenFile])
+	e.GitHub.Plant(e.Repo(), tokenFile, unmarked)
+	e.NoSealingCert = true
+	for range robotclustertest.ReportsKept {
+		e.Now = e.Now.Add(time.Minute)
+		e.SendReport(e.Report())
+	}
+
+	e.EnsureOrWait("a subscribe while no kept report carries the certificate")
+
+	files := e.GitHub.RepoFiles(e.Repo())
+	assert.False(t, components.MarksItsSecret(components.HeldAutoscalerToken([]byte(files[tokenFile]))), "no certificate to seal the token anew to")
+	wait := testutil.Named(t, testutil.Documents(t, []byte(files[autoscalerFile])), "Job", components.AutoscalerTokenWait)
+	assert.Empty(t, testutil.Field(t, wait, "spec", "template", "metadata", "annotations", components.SealedForAnnotation),
+		"a mark the Secret never carries would fail every sync of the autoscaler")
+}
+
+func withoutSecretMark(t *testing.T, file string) string {
+	t.Helper()
+	docs := testutil.Documents(t, []byte(file))
+	for _, doc := range docs {
+		if doc["kind"] == "SealedSecret" {
+			delete(testutil.Field(t, doc, "spec").(map[string]any), "template")
+		}
+	}
+	return string(testutil.Stream(t, docs...))
+}
+
+var autoscalerFile = rollout.ComponentFile(components.AutoscalerName)
+
+// autoscalerPodTemplate is the pod template of the autoscaler's Deployment in manifest.
+func autoscalerPodTemplate(t *testing.T, manifest string) map[string]any {
+	t.Helper()
+	deployment := testutil.Named(t, testutil.Documents(t, []byte(manifest)), "Deployment", components.AutoscalerName)
+	return testutil.Field(t, deployment, "spec", "template").(map[string]any)
 }
 
 func TestAutoscaler_AReportNamingAnotherSubscriptionCannotChangeTheCertificateTheTokenIsSealedTo(t *testing.T) {

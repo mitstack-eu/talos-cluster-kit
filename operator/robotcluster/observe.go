@@ -632,14 +632,15 @@ func refusalLeft(r *handler.Refused) string {
 	return "the next subscribe refuses with " + r.Class + ": " + r.Detail
 }
 
-// carriageLeft names the commit the next subscribe makes, as ensure carries the release before the plane's next step,
-// and none while every change it would carry waits on a node report.
+// carriageLeft names each file the next subscribe writes or removes, as ensure carries the release before the plane's
+// next step, and none while every change it would carry waits on a node report.
 func (c convergence) carriageLeft(ctx context.Context) (carriage, string, error) {
 	due, err := c.releaseDue(ctx)
-	if err != nil || len(due.landing()) == 0 {
+	landing := due.landing()
+	if err != nil || len(landing) == 0 {
 		return due, "", err
 	}
-	return due, "the next subscribe commits the release's component set to " + c.req.gh.Repo.FullName() + ", which main does not hold as stated", nil
+	return due, due.left(landing, c.req.gh.Repo.FullName()), nil
 }
 
 // enrolment gives a cluster not yet present the values a node's enrolment is judged against, once the gateway carries

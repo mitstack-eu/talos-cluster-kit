@@ -58,7 +58,7 @@ func openBaoMember(t *testing.T, statefulSet map[string]any, name, revision stri
 		labels[key] = value
 	}
 	template := testutil.Field(t, statefulSet, "spec", "template", "spec")
-	return stream(t, map[string]any{"apiVersion": "v1", "kind": "Pod",
+	return testutil.Stream(t, map[string]any{"apiVersion": "v1", "kind": "Pod",
 		"metadata": map[string]any{"name": name, "namespace": "openbao", "labels": labels},
 		"spec": map[string]any{"nodeName": rolloutNode, "serviceAccountName": testutil.Field(t, template, "serviceAccountName"),
 			"containers": []any{map[string]any{"name": "openbao", "image": testutil.Field(t, template, "containers", "0", "image")}}}})
@@ -108,7 +108,7 @@ func TestAPIServer_OpenBaosRolloutEvictsEachOutdatedStandbyAndThenTheActiveMembe
 	require.NotNil(t, job, "OpenBao's file runs its rollout Job")
 	server := startAPIServer(t)
 	server.admin(t, argoCDIdentity(t), "apply", "-f", "-")
-	server.admin(t, builtInObjects(t, stream(t, statedObjects(t, file)...)), "apply", "-f", "-")
+	server.admin(t, builtInObjects(t, testutil.Stream(t, statedObjects(t, file)...)), "apply", "-f", "-")
 	server.admin(t, nil, "patch", "statefulset", "openbao", "-n", "openbao", "--subresource=status", "--type=merge",
 		"-p", `{"status": {"observedGeneration": 1, "replicas": 3, "readyReplicas": 3, "currentRevision": "`+rolloutOldRevision+`", "updateRevision": "`+rolloutNewRevision+`"}}`)
 	for _, name := range []string{"openbao-0", "openbao-1", "openbao-2"} {
@@ -159,7 +159,7 @@ func TestAPIServer_OpenBaosRolloutEvictsEachOutdatedStandbyAndThenTheActiveMembe
 		assert.Contains(t, other, `poddisruptionbudgets.policy "`+otherBudget+`" is forbidden`)
 	})
 
-	server.admin(t, stream(t, job), "apply", "--server-side", "--dry-run=server", "--field-manager="+rollout.ArgoCDManager, "--as="+argoCDUser, "-f", "-")
+	server.admin(t, testutil.Stream(t, job), "apply", "--server-side", "--dry-run=server", "--field-manager="+rollout.ArgoCDManager, "--as="+argoCDUser, "-f", "-")
 	standIn := sharedDir(t)
 	require.NoError(t, os.Mkdir(filepath.Join(standIn, "bin"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(standIn, "bin", "kubectl"), []byte(standInKubelet), 0o755))

@@ -606,6 +606,24 @@ func TestUpgrade_ARunningCx23ClusterTakesTheListCx23Cpx22AndCreatesAndDeletesNoS
 	}
 }
 
+func TestObserve_OfAClusterWhoseMainLacksAComponentFileAndHoldsARetiredOneNamesTheFileTheNextSubscribeWritesAndTheOneItRemoves(t *testing.T) {
+	t.Parallel()
+	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
+	_, err := e.Settle()
+	require.NoError(t, err, "the install")
+	e.EnsureOrWait("the subscribe that carries the release")
+	lacking := sortedReleasePaths(e)[0]
+	retired := rollout.ComponentsDir + "/retired-part/manifest.yaml"
+	e.GitHub.RemoveFile(e.Repo(), lacking)
+	e.GitHub.Plant(e.Repo(), retired, "kind: ConfigMap\n")
+
+	obs := e.Observe()
+
+	assert.Regexp(t, "writes [^;]*"+regexp.QuoteMeta(lacking), obs.StatusDetail, "the file main lacks")
+	assert.Regexp(t, "removes [^;]*"+regexp.QuoteMeta(retired), obs.StatusDetail, "the file the release no longer carries")
+	assert.NotContains(t, obs.StatusDetail, "the Hetzner key changed", "a carriage whose token is unchanged")
+}
+
 func TestValidate_AClusterWhoseRepositoryHoldsNoComponentSetReadsPresentAndAsksForNoRedrive(t *testing.T) {
 	t.Parallel()
 	e := builtHoldingLegacyFiles(t)

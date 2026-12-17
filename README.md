@@ -8649,9 +8649,47 @@ report carries its public certificate as `sealingCertificate`.
 the cluster's own subscription, so a report naming another subscription
 cannot change the key the token is sealed to. The SealedSecret carries the
 `mitstack.dev/sealed-for` annotation, an HMAC of the certificate keyed by the
-token. While the mark still matches, the block keeps the SealedSecret main
-holds and commits nothing. A rotated token or a new certificate changes the
-mark, and the next subscribe seals the token again.
+token. While the mark still matches, the block keeps the SealedSecret already
+on the main branch of the cluster's repository and commits nothing. A rotated
+token or a new certificate changes the mark, and the next subscribe seals the
+token again.
+
+The autoscaler and its three helper containers read the token only as their
+pod starts, so a new token reaches them only through a new pod. The block
+therefore writes the same mark onto two pod templates: the autoscaler
+Deployment's, and that of the token wait Job described below. A new mark
+changes the Deployment's template, and Kubernetes replaces the pod.
+At the first release that carries this, each autoscaled cluster's autoscaler
+pod restarts once, and the block seals the token again once, because a token
+sealed earlier gives its Secret no mark.
+
+The token and the autoscaler are two Argo CD Applications that sync apart, so
+the new pod could start before the Sealed Secrets controller has written the
+new token. Two parts close that gap:
+
+- The SealedSecret puts the mark in its `spec.template` annotations. The
+  Sealed Secrets controller writes those annotations and the token to the
+  Secret in one update.
+- The autoscaler's Application runs `cluster-autoscaler-token-wait`, an Argo
+  CD `Sync` hook in wave -1, before the Deployment in wave 0. It watches the
+  Secret `kube-system/cluster-autoscaler-hcloud` with `kubectl wait` until
+  the Secret carries the mark the Job's own pod template names. Its account
+  may only get and watch that one Secret. A get returns the token too, so
+  that account can read the token, and no other Secret.
+
+A sync with no token change passes the hook at once, since the marks already
+match. A token sealed before this release gives its Secret no mark, and the
+block needs the certificate from a kept node report to seal it again. While
+no kept report carries the certificate, the block leaves both pod templates,
+the Deployment's and the token wait Job's, without a mark, so the hook
+passes at once there too.
+
+The hook waits up to five minutes for the Secret to exist and up to five more
+for it to carry the mark. When either wait runs out, the hook fails, naming
+the Secret and the mark it waited for. Argo CD then marks the sync failed and
+applies nothing of a later wave, so the running pod keeps the token it started
+with. The Application's retries take the newest commit until the Secret
+carries the mark.
 
 The [node report](#what-the-node-report-carries), the CronJob that reads the
 cluster and posts what it read to the platform, asks for the certificate

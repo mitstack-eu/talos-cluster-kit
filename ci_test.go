@@ -1,6 +1,7 @@
 package talosclusterkit
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,18 +35,18 @@ type ciStep struct {
 	ContinueOnError  any               `yaml:"continue-on-error"`
 }
 
-func TestCI_TestJobFailsAPullRequestThatAddsAFixedSleepOrAPollingIntervalAgainstItsBaseCommit(t *testing.T) {
-	steps := ciJobSteps(t, "test")
+func TestCI_GoSuitesJobFailsAPullRequestThatAddsAFixedSleepOrAPollingIntervalAgainstItsBaseCommit(t *testing.T) {
+	steps := ciJobSteps(t, goSuitesJob)
 
 	at := slices.IndexFunc(steps, func(s ciStep) bool { return s.Run == pollingCheckRun })
 
-	require.GreaterOrEqual(t, at, 0, "the test job runs `%s`, so a pull request adding a fixed sleep or a polling interval fails", pollingCheckRun)
+	require.GreaterOrEqual(t, at, 0, "the go suites job runs `%s`, so a pull request adding a fixed sleep or a polling interval fails", pollingCheckRun)
 	check := steps[at]
 	assert.Equal(t, "github.event_name == 'pull_request'", check.If, "the polling check runs on a pull request alone")
 	assert.Equal(t, pullRequestBase, check.Env["BASE_SHA"], "the polling check compares the tree with the pull request's base commit")
 	assert.Equal(t, "ci", check.WorkingDirectory, "the polling check runs from the ci module, whose go.mod names its block-kit")
 	assert.Nil(t, check.ContinueOnError, "a failed polling check fails the job")
-	assert.EqualValues(t, 0, steps[0].With["fetch-depth"], "the test job checks out the full history, so the base commit is present")
+	assert.EqualValues(t, 0, steps[0].With["fetch-depth"], "the go suites job checks out the full history, so the base commit is present")
 }
 
 // GitHub's hosted runners are free for a public repository, so every job of the kit's own CI runs on one.
@@ -135,12 +136,19 @@ func TestCI_RunsEachBoardCommandFromPlainDeliveryAtAReleaseTag(t *testing.T) {
 }
 
 type ciJob struct {
+	Name        string            `yaml:"name"`
 	RunsOn      any               `yaml:"runs-on"`
 	If          string            `yaml:"if"`
 	Needs       []string          `yaml:"needs"`
 	Permissions map[string]string `yaml:"permissions"`
 	Env         map[string]string `yaml:"env"`
-	Steps       []ciStep          `yaml:"steps"`
+	Strategy    struct {
+		FailFast *bool `yaml:"fail-fast"`
+		Matrix   struct {
+			Shard []int `yaml:"shard"`
+		} `yaml:"matrix"`
+	} `yaml:"strategy"`
+	Steps []ciStep `yaml:"steps"`
 }
 
 func ciJobs(t *testing.T) map[string]ciJob {
@@ -162,22 +170,216 @@ func ciJobSteps(t *testing.T, job string) []ciStep {
 	return steps
 }
 
-// The root's ./... reaches no nested module, and the operator module's skips the robot cluster module nested in it, so the
-// test job vets and tests each from its own directory.
-func TestCI_TestJobVetsAndTestsEachNestedModuleFromItsOwnDirectory(t *testing.T) {
-	steps := ciJobSteps(t, "test")
+const (
+	goSuitesJob     = "go-suites"
+	robotClusterJob = "robot-cluster"
+	robotClusterDir = "operator/robotcluster"
+)
 
-	for dir, test := range map[string]string{
-		"operator": "go test -race -timeout 25m ./...", "operator/robotcluster": "go test -race -timeout 45m ./...", "cmd/scratch-cluster": "go test -race ./...",
-		"cmd/egress-report": "go test -race ./...",
+// The root's ./... reaches no nested module, and the operator module's skips the robot cluster module nested in it, so the
+// go suites job vets each from its own directory and tests each but the robot cluster module, whose shards test it.
+func TestCI_GoSuitesJobVetsEachNestedModuleAndTestsEachButTheRobotClusterModuleFromItsOwnDirectory(t *testing.T) {
+	steps := ciJobSteps(t, goSuitesJob)
+
+	for dir, runs := range map[string][]string{
+		"operator":            {"go vet ./...", "go test -race -timeout 25m ./..."},
+		robotClusterDir:       {"go vet ./..."},
+		"cmd/scratch-cluster": {"go vet ./...", "go test -race ./..."},
+		"cmd/egress-report":   {"go vet ./...", "go test -race ./..."},
 	} {
-		for _, run := range []string{"go vet ./...", test} {
+		for _, run := range runs {
 			at := slices.IndexFunc(steps, func(s ciStep) bool { return s.Run == run && s.WorkingDirectory == dir })
 
-			require.GreaterOrEqual(t, at, 0, "the test job runs `%s` in %s", run, dir)
+			require.GreaterOrEqual(t, at, 0, "the go suites job runs `%s` in %s", run, dir)
 			assert.Nil(t, steps[at].ContinueOnError, "a failed `%s` in %s fails the job", run, dir)
 		}
 	}
+	tested := slices.IndexFunc(steps, func(s ciStep) bool {
+		return s.WorkingDirectory == robotClusterDir && strings.Contains(s.Run, "go test")
+	})
+	assert.Equal(t, -1, tested, "the go suites job leaves the robot cluster module's tests to the %s job's shards", robotClusterJob)
+}
+
+// One runner's cores cap the robot cluster module's parallel tests, so its shards each take a share on a runner of their own.
+func TestCI_RobotClusterJobRunsEachTestOfTheModuleInExactlyOneShardAndPrintsItsTime(t *testing.T) {
+	job := ciJobs(t)[robotClusterJob]
+	step := robotClusterShardStep(t)
+	module := goFixtureModule(t, map[string]string{
+		"root_test.go":    fixtureTests("fixture", "TestAlpha", "TestBravo", "TestCharlie", "TestDelta", "TestEcho"),
+		"sub/sub_test.go": fixtureTests("sub", "TestAlpha", "TestGolf", "TestHotel"),
+	})
+	want := []string{"fixture.TestAlpha", "fixture.TestBravo", "fixture.TestCharlie", "fixture.TestDelta", "fixture.TestEcho",
+		"fixture/sub.TestAlpha", "fixture/sub.TestGolf", "fixture/sub.TestHotel"}
+
+	var ran []string
+	for _, shard := range job.Strategy.Matrix.Shard {
+		out, tests, err := runRobotClusterShard(t, step, module, shard, len(job.Strategy.Matrix.Shard))
+		require.NoError(t, err, "shard %d of %d; output: %s", shard, len(job.Strategy.Matrix.Shard), out)
+		for _, test := range tests {
+			pkg, name, _ := strings.Cut(test, ".")
+			assert.Regexp(t, `(?m)^[0-9.]+s\tpass\t`+regexp.QuoteMeta(pkg)+`\t`+name+`$`, out, "shard %d prints the time of %s", shard, test)
+		}
+		ran = append(ran, tests...)
+	}
+
+	slices.Sort(ran)
+	assert.Equal(t, want, ran, "every test of every package runs once across the shards")
+	assert.Equal(t, robotClusterDir, step.WorkingDirectory, "the shards test the robot cluster module")
+	assert.Equal(t, "${{ matrix.shard }}", step.Env["SHARD"], "each shard takes its own place in the matrix")
+	assert.Equal(t, "${{ strategy.job-total }}", step.Env["SHARDS"], "the shards split the tests by the matrix's own size")
+	assert.Equal(t, "45m", step.Env["TIMEOUT"], "each shard keeps the 45-minute limit")
+	require.NotNil(t, job.Strategy.FailFast, "the %s job sets fail-fast", robotClusterJob)
+	assert.False(t, *job.Strategy.FailFast, "a failed shard leaves the others running, so every shard prints its times")
+}
+
+// go test -json files a timeout's panic and its list of running tests under a test that already passed, and gives the
+// hung test no fail event, so the shard prints all its package printed from the panic on, whatever else failed.
+func TestCI_RobotClusterShardThatTimesOutFailsAndPrintsWhichTestsWereRunning(t *testing.T) {
+	module := goFixtureModule(t, map[string]string{
+		"root_test.go": fixtureTests("fixture", "TestAlpha") + "\nfunc TestHangs(t *testing.T) { select {} }\n",
+	})
+
+	out, tests, err := runRobotClusterShard(t, robotClusterShardStep(t), module, 0, 1, "TIMEOUT=5s")
+
+	assert.Error(t, err, "a shard whose test outlasts the limit fails; output: %s", out)
+	assert.Contains(t, out, "panic: test timed out after 5s", "the shard prints the timeout's panic")
+	assert.Regexp(t, `(?m)^\s+TestHangs \(`, out, "the shard prints the test that was still running")
+	assert.Equal(t, []string{"fixture.TestAlpha"}, tests, "the shard's other test passed")
+}
+
+func TestCI_RobotClusterShardThatTimesOutAfterAnotherTestFailedPrintsBoth(t *testing.T) {
+	module := goFixtureModule(t, map[string]string{
+		"root_test.go": fixtureTests("fixture", "TestAlpha") +
+			"\nfunc TestBroken(t *testing.T) { t.Fatal(\"the broken test's own message\") }\n" +
+			"\nfunc TestHangs(t *testing.T) { select {} }\n",
+	})
+
+	out, _, err := runRobotClusterShard(t, robotClusterShardStep(t), module, 0, 1, "TIMEOUT=5s")
+
+	assert.Error(t, err, "a shard with a failing test and a hung one fails; output: %s", out)
+	assert.Contains(t, out, "the broken test's own message", "the shard prints the failing test's output")
+	assert.Contains(t, out, "panic: test timed out after 5s", "the shard prints the timeout's panic")
+	assert.Regexp(t, `(?m)^\s+TestHangs \(`, out, "the shard prints the test that was still running")
+}
+
+func TestCI_RobotClusterShardWithAFailingTestFailsAndPrintsTheTestsOutput(t *testing.T) {
+	module := goFixtureModule(t, map[string]string{
+		"root_test.go": fixtureTests("fixture", "TestAlpha") + "\nfunc TestBroken(t *testing.T) { t.Fatal(\"the broken test's own message\") }\n",
+	})
+
+	out, tests, err := runRobotClusterShard(t, robotClusterShardStep(t), module, 0, 1)
+
+	assert.Error(t, err, "a shard holding a failing test fails; output: %s", out)
+	assert.Contains(t, out, "the broken test's own message", "the shard prints the failing test's output")
+	assert.Regexp(t, `(?m)^[0-9.]+s\tfail\tfixture\tTestBroken$`, out, "the shard prints the failing test's time")
+	assert.Equal(t, []string{"fixture.TestAlpha"}, tests, "the shard's other tests still pass")
+}
+
+// A required check that is skipped counts as passed, so the test check runs whatever its needs ended with and fails on any but success.
+func TestCI_TestCheckPassesOnlyWhenTheGoSuitesAndEveryRobotClusterShardPassed(t *testing.T) {
+	job := ciJobs(t)["test"]
+	require.Len(t, job.Steps, 1, "the test job holds one step, which judges the jobs it needs")
+	step := job.Steps[0]
+
+	assert.Equal(t, "test", job.Name, "the job keeps the required check's name")
+	assert.ElementsMatch(t, []string{goSuitesJob, robotClusterJob}, job.Needs, "the test check waits for the go suites and every shard")
+	assert.Equal(t, "always()", job.If, "the test check runs, and so reports, even when a job it needs failed or was cancelled")
+	assert.Equal(t, "${{ join(needs.*.result, ' ') }}", step.Env["RESULTS"], "the step reads every needed job's result")
+	for _, tc := range []struct {
+		name    string
+		results string
+		passes  bool
+	}{
+		{"the go suites and the shards passed", "success success", true},
+		{"a shard failed", "success failure", false},
+		{"the go suites failed", "failure success", false},
+		{"the run was cancelled", "success cancelled", false},
+		{"a needed job was skipped", "skipped success", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check := exec.Command("bash", "-c", step.Run)
+			check.Env = append(os.Environ(), "RESULTS="+tc.results)
+
+			out, err := check.CombinedOutput()
+
+			if tc.passes {
+				assert.NoError(t, err, "results %q; output: %s", tc.results, out)
+				return
+			}
+			assert.Error(t, err, "results %q passed; output: %s", tc.results, out)
+			assert.Contains(t, string(out), tc.results, "the failure names every needed job's result")
+		})
+	}
+}
+
+func robotClusterShardStep(t *testing.T) ciStep {
+	t.Helper()
+	steps := ciJobSteps(t, robotClusterJob)
+	at := slices.IndexFunc(steps, func(s ciStep) bool { return s.Env["SHARD"] != "" })
+	require.GreaterOrEqual(t, at, 0, "the %s job has a step that reads SHARD", robotClusterJob)
+	return steps[at]
+}
+
+// runRobotClusterShard runs the shard step's script in module as the runner does, with the step's own limit unless env
+// names another, and returns its output and the package-qualified names of the top-level tests that passed in it.
+func runRobotClusterShard(t *testing.T, step ciStep, module string, shard, shards int, env ...string) (string, []string, error) {
+	t.Helper()
+	work := t.TempDir()
+	run := exec.Command("bash", "-c", step.Run)
+	run.Dir = module
+	run.Env = append(os.Environ(), "SHARD="+strconv.Itoa(shard), "SHARDS="+strconv.Itoa(shards), "RUNNER_TEMP="+work,
+		"TIMEOUT="+step.Env["TIMEOUT"], "GOWORK=off", "GOFLAGS=")
+	run.Env = append(run.Env, env...)
+
+	out, err := run.CombinedOutput()
+
+	return string(out), passedTests(t, work), err
+}
+
+// passedTests reads every go test -json file the shard left in work.
+func passedTests(t *testing.T, work string) []string {
+	t.Helper()
+	files, globErr := filepath.Glob(filepath.Join(work, "*.json"))
+	require.NoError(t, globErr)
+	var passed []string
+	for _, file := range files {
+		raw, err := os.ReadFile(file)
+		require.NoError(t, err)
+		for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+			var event struct{ Action, Package, Test string }
+			if json.Unmarshal([]byte(line), &event) != nil || event.Action != "pass" || event.Test == "" || strings.Contains(event.Test, "/") {
+				continue
+			}
+			passed = append(passed, event.Package+"."+event.Test)
+		}
+	}
+	slices.Sort(passed)
+	return passed
+}
+
+func goFixtureModule(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	files["go.mod"] = "module fixture\n\ngo 1.22\n"
+	for name, body := range files {
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644))
+	}
+	return dir
+}
+
+// fixtureTests writes a test file of package pkg whose tests each pass, the second with two subtests.
+func fixtureTests(pkg string, names ...string) string {
+	var body strings.Builder
+	body.WriteString("package " + pkg + "\n\nimport \"testing\"\n")
+	for i, name := range names {
+		if i == 1 {
+			body.WriteString("\nfunc " + name + "(t *testing.T) {\n\tt.Run(\"one\", func(t *testing.T) {})\n\tt.Run(\"two\", func(t *testing.T) {})\n}\n")
+			continue
+		}
+		body.WriteString("\nfunc " + name + "(t *testing.T) {}\n")
+	}
+	return body.String()
 }
 
 // A block requires the operator module, and an operator the robot cluster module, by its own tag, so each release tags

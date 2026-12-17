@@ -1867,7 +1867,8 @@ func TestReport_ReadsEachNodesKubeletVerifiedOnlyWhenItServesACertificateTheClus
 		`| .items[0].metadata.annotations["mitstack.dev/verifies-kubelets"] = "true" `+
 		`| .items[1].metadata.labels["node-role.kubernetes.io/control-plane"] = "" `+
 		`| .items[0].status.daemonEndpoints.kubeletEndpoint.Port = %s | .items[1].status.daemonEndpoints.kubeletEndpoint.Port = %s `+
-		`| .items[2].status.daemonEndpoints.kubeletEndpoint.Port = %s' testdata/nodes.json`, ports["10.0.0.5"], ports["10.0.0.6"], ports["10.0.0.7"])
+		`| .items[2].status.daemonEndpoints.kubeletEndpoint.Port = %s `+
+		`| .items += [.items[2] | .metadata.name = "poc-talos4-cp4" | .status.addresses = []]' testdata/nodes.json`, ports["10.0.0.5"], ports["10.0.0.6"], ports["10.0.0.7"])
 	curl, err := exec.LookPath("curl")
 	require.NoError(t, err)
 	onLoopback := map[string]string{}
@@ -1884,16 +1885,19 @@ func TestReport_ReadsEachNodesKubeletVerifiedOnlyWhenItServesACertificateTheClus
 	got := map[string][]any{}
 	for _, node := range posted.body["nodes"].([]any) {
 		n := node.(map[string]any)
-		if failed, ok := n["kubeletServing"].(map[string]any)["error"].(map[string]any); ok {
-			delete(failed, "message")
+		if serving, read := n["kubeletServing"].(map[string]any); read {
+			if failed, ok := serving["error"].(map[string]any); ok {
+				delete(failed, "message")
+			}
 		}
 		got[n["name"].(string)] = []any{n["controlPlane"], n["verifiesKubelets"], n["kubeletServing"]}
 	}
 	assert.Equal(t, map[string][]any{
 		"poc-talos4-cp1": {true, true, map[string]any{"verified": true}},
 		"poc-talos4-cp2": {true, false, map[string]any{"verified": false, "error": map[string]any{"exitStatus": float64(60)}}},
-		"poc-talos4-cp3": {false, false, map[string]any{"verified": false, "error": map[string]any{"exitStatus": float64(7)}}},
-	}, got, "each node's control-plane role, its API server's setting, and its kubelet verified or curl's exit status")
+		"poc-talos4-cp3": {false, false, nil},
+		"poc-talos4-cp4": {false, false, nil},
+	}, got, "each node's control-plane role, its API server's setting, and its kubelet verified, refused with curl's exit status, or unread when no kubelet answered")
 	for _, call := range tools.Calls(t) {
 		if args := strings.Fields(call); args[0] == "curl" && strings.Contains(call, "https://10.0.0.") {
 			assert.Equal(t, "5", flagValue(args, "--max-time"), "a kubelet call gives up after five seconds: %q", args)

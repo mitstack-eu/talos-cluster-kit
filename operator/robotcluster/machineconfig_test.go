@@ -1446,6 +1446,24 @@ func TestUpdate_GivesNoAPIServerTheKubeletAuthorityWhileANodeStaysUnverifiedAndN
 	assert.Equal(t, controlplane.Locations, e.ZonesRun(), "each zone takes the release once")
 	assert.Empty(t, verifying, "an API server verifying kubelets while one reads unverified")
 	require.NotNil(t, obs.Unhealthy, "the cluster's health")
-	assert.Equal(t, controlplane.CauseKubeletUnverified, obs.Unhealthy.Cause)
+	assert.Equal(t, "a node's kubelet serves a certificate the cluster's authority does not verify, so an API server that checks kubelet certificates cannot read that node's logs or run commands on it, and one that does not check them yet starts checking only once every kubelet reads verified; the detail names each node and why, so check that the node's serving certificate request was approved",
+		obs.Unhealthy.Cause, "the platform's catalogue lists the cause word for word")
 	assert.Contains(t, obs.Unhealthy.Detail, stuck+": "+selfSigned, "the health names the node and why its kubelet reads unverified")
+}
+
+func TestObserve_AndHealthReadOfAClusterWhoseKubeletsAllReadVerifiedAndWhoseAPIServersDoNotYetVerifyThemChangeNoNodeAndAskForARedrive(t *testing.T) {
+	t.Parallel()
+	e := standingCluster(t)
+	readKubelets(t, e, "")
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+	from, ran := commitCount(e), e.ZonesRun()
+
+	obs, health := e.Observe(), e.Post("validate")
+
+	assert.Equal(t, contract.Unknown, obs.State, obs.StatusDetail)
+	assert.Contains(t, obs.StatusDetail, "reads every kubelet verified while the API server of ", "why the cluster reads unknown")
+	assert.True(t, health.Redrive, "the health read's redrive: %s", health.Detail)
+	assert.Empty(t, commitsSince(e, from), "the commits a status and a health read made")
+	assert.Equal(t, ran, e.ZonesRun(), "the zones a status and a health read rolled")
 }

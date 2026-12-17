@@ -286,9 +286,11 @@ room. It reads each server's figures from that report:
   rounded down to whole cores, so a cpx32's 3950m gives three, the N minus one
   of the section before.
 
-A server holds as many jobs of a size as the smallest of three counts: the
-jobs its CPU holds, the jobs its memory holds, and the jobs its whole cores
-hold.
+A job's size is small, medium or large, the three scale sets the list at the
+top of this page names, and each size asks for its own CPU, memory and whole
+cores. A server holds as many jobs of one size as the smallest of three
+counts: the jobs its CPU holds, the jobs its memory holds, and the jobs its
+whole cores hold.
 
 The cluster autoscaler is the program that orders a Cloud server when a job
 waits and removes one that stands idle. It tries the pool's types in the
@@ -304,14 +306,16 @@ group ranker, a small program that reads Hetzner's stock once a minute and
 rewrites that order. A group whose type Hetzner sells nowhere in its own
 location moves behind the groups Hetzner sells, and back once Hetzner sells
 it again. The same type in another location keeps its place. The maximum
-still counts the first listed type that holds the job while it is sold out,
-as every listed type keeps its room while Hetzner is out of stock of it. So a
-sold-out type lowers no scale set's maximum below the runners already
-running.
+does not drop when Hetzner stops selling the first listed type: it goes on
+counting that type's room, so a sold-out type lowers no scale set's maximum
+below the runners already running. While the type is sold out, the maximum
+can therefore be more than the servers the pool can order.
 
 When Hetzner refuses an order, the autoscaler holds that node group back for
-a while and orders the next type. The cluster's health then reads unhealthy
-under a cause of its own, apart from the room causes below.
+a while and orders the next type. The cluster's health then reads unhealthy.
+A health that reads unhealthy carries a cause, a fixed text the platform's
+catalogue lists, and a detail beside it. A refused order has causes of its own, apart
+from the cause for too little room that the end of this section sets out.
 The cause follows Hetzner's error, as `RefusedOrderCause` in
 `scaling/scaling.go` maps it:
 
@@ -330,7 +334,9 @@ A cx43 shows the sum. It has 8 cores and 16 GiB, which is 16384Mi. Talos
 reserves 50m of CPU and 384Mi of memory for the system, and the kubelet keeps
 another 100Mi free before it evicts pods, as `ServerType.Offers` in
 `controlplane/servertypes.go` counts. So a cx43 offers 7950m, 15900Mi and
-seven whole cores. The DaemonSets on a burst member ask 500m and 878Mi, as
+seven whole cores. A burst member is a Cloud worker added for a burst of
+load, labelled `mitstack.dev/burst`, as the table at the top of this page
+says. The DaemonSets on a burst member ask 500m and 878Mi, as
 the fit test in `rendered_set_test.go` prints, which leaves 7450m and
 15022Mi. A small job asks 3400m, 6144Mi and two whole cores, so the CPU holds
 two, the memory two and the cores three, and a cx43 holds two small jobs. A

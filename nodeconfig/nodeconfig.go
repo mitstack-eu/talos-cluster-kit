@@ -132,7 +132,7 @@ func (c Cluster) render(role machine.Type, n Node) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("assemble the configuration of cluster %s: %w", c.Name, err)
 	}
-	if _, err := cfg.Validate(imageMode{}); err != nil {
+	if _, err := cfg.ValidateAsClient(imageMode{}); err != nil {
 		return nil, fmt.Errorf("validate the configuration of cluster %s: %w", c.Name, err)
 	}
 	return cfg.EncodeBytes(encoder.WithComments(encoder.CommentsDisabled))

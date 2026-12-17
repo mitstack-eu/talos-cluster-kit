@@ -33548,7 +33548,7 @@ spec:
       automountServiceAccountToken: true
       containers:
       - name: redis
-        image: public.ecr.aws/docker/library/redis:8.2.3-alpine@sha256:08ad0b1d280850169a790dba1393ff7a90aef951fc19632cf4d3ce4f78e679ba
+        image: public.ecr.aws/docker/library/redis:8.2.13-alpine@sha256:c2f846a0f0768d6b8049518442de3de14b71e07e12a1450fcb2573602ac0dcf3
         imagePullPolicy: IfNotPresent
         args:
         - --save

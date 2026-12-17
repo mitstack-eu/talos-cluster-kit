@@ -13,7 +13,7 @@
 # -f tools/Dockerfile .
 #
 # machine-config renders a running node's configuration inside the cluster, since only the nodes hold the cluster's
-# keys. It builds from the kit's own source with the Go release go.mod names, which a test holds the stage to. The
+# keys. It builds from the kit's own source with the Go release go.mod's toolchain line names, as a test holds it. The
 # build needs the components package's Go source and every manifest it embeds, so the build context lets the whole
 # components directory in. The image takes that directory from this stage once its Go source is deleted, so it carries
 # every manifest of it, the gateways serving a subset. The same stage builds package-cache, which runs the runner
@@ -23,7 +23,7 @@
 # and egress-report, which maps each block's copies to their account for the node report and writes the egress guard's
 # policy, deny list and token. egress-report is a module of its own, since it decides by block-kit's names and rules and
 # the kit's root module takes nothing of block-kit, and it builds against the kit's source beside it.
-FROM docker.io/library/golang:1.26.10-alpine@sha256:87c65a688975c0b1d4585d204874c45ca78354670e3a5f11368c5a492303d696 AS machine-config
+FROM docker.io/library/golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS machine-config
 
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -62,7 +62,7 @@ RUN find components -name "*.go" -delete
 
 # harbor-engine builds OpenBao's Harbor secrets engine from the source commit harbor-engine.env pins, and the build
 # fails unless the binary has the hash pinned beside it, which OpenBao's catalog registers the engine by.
-FROM docker.io/library/golang:1.26.10-alpine@sha256:87c65a688975c0b1d4585d204874c45ca78354670e3a5f11368c5a492303d696 AS harbor-engine
+FROM docker.io/library/golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS harbor-engine
 
 COPY tools/harbor-engine.env /tmp/
 WORKDIR /src
@@ -73,11 +73,13 @@ RUN . /tmp/harbor-engine.env \
  && built=$(sha256sum /vault-plugin-secrets-harbor | cut -d' ' -f1) \
  && { [ "$built" = "$HARBOR_ENGINE_SHA256" ] || { echo "the Harbor engine built to sha256 $built, and harbor-engine.env pins $HARBOR_ENGINE_SHA256" >&2; exit 1; }; }
 
-FROM docker.io/library/alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8
+FROM docker.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
 
 COPY tools/tools.env tools/jq.env tools/scan.env /tmp/
 
-RUN apk add --no-cache bash ca-certificates coreutils curl git gpg openssh-client openssl \
+# The base's own packages lag Alpine's security fixes, so each one moves to its fixed release first.
+RUN apk upgrade --no-cache \
+ && apk add --no-cache bash ca-certificates coreutils curl git gpg openssh-client openssl \
  && . /tmp/tools.env \
  && . /tmp/jq.env \
  && curl -fsSL --proto '=https' -o /usr/local/bin/talosctl "https://github.com/siderolabs/talos/releases/download/${TALOS_VERSION}/talosctl-linux-amd64" \

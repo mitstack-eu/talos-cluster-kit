@@ -2200,7 +2200,7 @@ share a Lease, a Kubernetes lock object, and the one that holds it acts.
 | `kyverno` | The admission controller, which answers the API server for every new pod | 3 | All of them | Kyverno's [high-availability guide](https://kyverno.io/docs/guides/high-availability/), which supports no fewer than three |
 | `kyverno` | The background, cleanup and reports controllers | 2 each | The one that holds the Lease | The same guide |
 | `argocd` | The server, the repo server and the ApplicationSet controller | 2 each | All of them, except that one ApplicationSet controller holds the Lease | The high-availability values in the [chart's README](https://github.com/argoproj/argo-helm/blob/argo-cd-10.10.5/charts/argo-cd/README.md#high-availability) |
-| `cilium` | Cilium's operator, which clears away the records that lost nodes and pods leave behind | 2 | The one that holds the Lease | Its [chart's values](https://github.com/cilium/cilium/blob/v1.19.9/install/kubernetes/cilium/values.yaml), which run two unless told otherwise |
+| `cilium` | Cilium's operator, which clears away the records that lost nodes and pods leave behind | 2 | The one that holds the Lease | Its [chart's values](https://github.com/cilium/cilium/blob/v1.19.11/install/kubernetes/cilium/values.yaml), which run two unless told otherwise |
 | `cloudnative-pg` | The operator | 2 | The one that holds the Lease | Its [installation guide](https://github.com/cloudnative-pg/cloudnative-pg/blob/v1.30.1/docs/src/installation_upgrade.md) |
 | `kubelet-serving-cert-approver` | The approver, which signs off the certificate each node's kubelet asks for | 2 | The one that holds the Lease | Its [high-availability install](https://github.com/alex1989hu/kubelet-serving-cert-approver/blob/v0.12.1/deploy/ha-install.yaml) |
 | `cert-manager` | The controller, the CA injector and the webhook | 2 each | The one that holds the Lease, and every webhook | Its [best-practice guide](https://cert-manager.io/docs/installation/best-practice/#high-availability) |
@@ -2446,14 +2446,14 @@ both give. They leave out `SYS_MODULE` of the chart's defaults, since Talos
 lets no Kubernetes workload load a kernel module, and `SYSLOG`, which neither
 page lists. The lists from the chart's template and default are the chart's
 own.
-[The chart's values at v1.19.9](https://github.com/cilium/cilium/blob/v1.19.9/install/kubernetes/cilium/values.yaml#L347-L432)
+[The chart's values at v1.19.11](https://github.com/cilium/cilium/blob/v1.19.11/install/kubernetes/cilium/values.yaml#L347-L432)
 say what each capability is for, and
-[its envoy values](https://github.com/cilium/cilium/blob/v1.19.9/install/kubernetes/cilium/values.yaml#L2831-L2850)
+[its envoy values](https://github.com/cilium/cilium/blob/v1.19.11/install/kubernetes/cilium/values.yaml#L2831-L2850)
 do the same for envoy, Cilium's proxy on each node.
 
 The chart's `apply-sysctl-overwrites` init container, which added `SYS_ADMIN`,
 is off through `sysctlfix.enabled: false`. Its program,
-[`sysctlfix` at v1.19.9](https://github.com/cilium/cilium/blob/v1.19.9/tools/sysctlfix/main.go),
+[`sysctlfix` at v1.19.11](https://github.com/cilium/cilium/blob/v1.19.11/tools/sysctlfix/main.go),
 only writes a file into `/etc/sysctl.d` and restarts the systemd unit that reads
 it. Talos
 [runs its own init instead of systemd](https://docs.siderolabs.com/talos/v1.14/learn-more/philosophy),
@@ -2491,7 +2491,7 @@ renders no `mount-bpf-fs`.
 
 With that setting the chart also drops envoy's own mount of `/sys/fs/bpf`.
 The agent hands envoy that path as its BPF root, as `BpfRoot` in
-[its listener configuration at v1.19.9](https://github.com/cilium/cilium/blob/v1.19.9/pkg/envoy/xds_server.go#L1012).
+[its listener configuration at v1.19.11](https://github.com/cilium/cilium/blob/v1.19.11/pkg/envoy/xds_server.go#L1012).
 Envoy opens Cilium's connection-tracking and address maps under it, in
 [`bpf_metadata.cc` of the proxy the chart pins](https://github.com/cilium/proxy/blob/00e749f11f69334c625e53fc1ce2fc6c7f34a51f/cilium/bpf_metadata.cc#L264-L291).
 `envoy.extraHostPathMounts` in the values gives envoy the mount.
@@ -5411,7 +5411,7 @@ or the node reports. `registryObserver` and `Cluster.clusterReading` in
 ## Where a claim keeps its data
 
 Every cluster has a default StorageClass, `local-path`, so a claim that names
-no class still binds. Rancher's local path provisioner v0.0.37 serves it from
+no class still binds. Rancher's local path provisioner v0.0.39 serves it from
 namespace `local-path-storage`. Each volume is a directory on a node's own
 disk, so the provisioner never calls Hetzner and holds no Hetzner token.
 
@@ -5480,7 +5480,7 @@ capabilities.
 |---|---|
 | [Talos: Local Storage](https://docs.siderolabs.com/kubernetes-guides/csi/local-storage) | The provisioner keeps its volumes on a user volume at `/var/mnt/local-path-provisioner`, its class may be the default, and its namespace is labelled privileged |
 | [Talos: User Volumes](https://docs.siderolabs.com/talos/v1.14/configure-your-talos-cluster/storage-and-disk-management/disk-management/user) | A `directory` volume is a bind mount on `EPHEMERAL` with no enforceable quota, and Talos propagates every user volume's mount into the kubelet |
-| [Local Path Provisioner](https://github.com/rancher/local-path-provisioner/blob/v0.0.37/README.md) | `nodePathMap` names each node's directory, the provisioner ignores a claim's capacity, and a class's `defaultVolumeType` picks `local` or `hostPath` |
+| [Local Path Provisioner](https://github.com/rancher/local-path-provisioner/blob/v0.0.39/README.md) | `nodePathMap` names each node's directory, the provisioner ignores a claim's capacity, and a class's `defaultVolumeType` picks `local` or `hostPath` |
 | [Kubernetes: storage classes](https://kubernetes.io/docs/concepts/storage/storage-classes/) | A claim with no class gets the class annotated `storageclass.kubernetes.io/is-default-class`, and `WaitForFirstConsumer` delays binding until a pod mounts the claim |
 | [Kubernetes: persistent volume types](https://kubernetes.io/docs/concepts/storage/persistent-volumes/#types-of-persistent-volumes) | A `hostPath` volume is "for single node testing only", and the page says to "consider using `local` volume instead" |
 | [Kubernetes: Pod Security Standards](https://kubernetes.io/docs/concepts/security/pod-security-standards/) | The baseline level forbids `hostPath` volumes |
@@ -5557,12 +5557,12 @@ every Docker Hub image goes on the list under its full name.
 
 | Component | What it does here | Values |
 |---|---|---|
-| OpenBao 2.7.1 | Three Raft members, one per control-plane node, each tolerating the control-plane taint. Both listeners, the API on 8200 and the metrics listener on 9101, serve TLS 1.3 only, with the certificate cert-manager issues, and reload it when it is renewed. The static seal reads its key from `/openbao/seal/key` | `components/render/openbao-values.yaml` |
-| cert-manager v1.21.2 | Issues OpenBao's serving certificate from OpenBao's own authority, the shared Postgres server's from the database authority, and the External Secrets webhook's certificate. It reads each `ClusterIssuer`'s key in `mitstack-trust` | `components/render/cert-manager-values.yaml` |
-| trust-manager v0.25.0 | Copies each authority's certificate from `mitstack-trust` into a ConfigMap of the authority's name, under `ca.crt`, in every namespace | `components/render/trust-manager-values.yaml` |
+| OpenBao 2.7.3 | Three Raft members, one per control-plane node, each tolerating the control-plane taint. Both listeners, the API on 8200 and the metrics listener on 9101, serve TLS 1.3 only, with the certificate cert-manager issues, and reload it when it is renewed. The static seal reads its key from `/openbao/seal/key` | `components/render/openbao-values.yaml` |
+| cert-manager v1.21.3 | Issues OpenBao's serving certificate from OpenBao's own authority, the shared Postgres server's from the database authority, and the External Secrets webhook's certificate. It reads each `ClusterIssuer`'s key in `mitstack-trust` | `components/render/cert-manager-values.yaml` |
+| trust-manager v0.26.0 | Copies each authority's certificate from `mitstack-trust` into a ConfigMap of the authority's name, under `ca.crt`, in every namespace | `components/render/trust-manager-values.yaml` |
 | External Secrets v2.11.0 | Copies values from OpenBao into Kubernetes Secrets | `components/render/external-secrets-values.yaml` |
 | Sealed Secrets 0.40.0 | Opens a `SealedSecret` with the block's key pair, and never mints or renews a key | `components/render/sealed-secrets-values.yaml` |
-| Traefik v3.7.13 | Serves web traffic on NodePorts 30080 and 30081, with one pod on every node that takes apps, and writes the ingress load balancer's address into each Ingress's status | `components/render/traefik-values.yaml` |
+| Traefik v3.7.22 | Serves web traffic on NodePorts 30080 and 30081, with one pod on every node that takes apps, and writes the ingress load balancer's address into each Ingress's status | `components/render/traefik-values.yaml` |
 | Barman Cloud Plugin v0.16.0 | Lets a CloudNativePG Cluster archive its write-ahead log and take base backups to object storage, as [the section on backups](#how-a-postgres-cluster-backs-up) describes. It needs cert-manager, so a cluster on the default set runs CloudNativePG without it | `components/render/plugin-barman-cloud-values.yaml` |
 
 The two authorities that the next section describes, and the certificates
@@ -6152,7 +6152,7 @@ account's token for AWS credentials at STS, then asks ECR's API for a pull
 token. Cilium admits a call by name only after its DNS proxy saw the lookup
 that returned the address, so the lookups go through the proxy. In the middle
 of a Cilium `matchPattern`, a `*` matches characters other than a dot
-([Cilium's FQDN selector at v1.19.9](https://github.com/cilium/cilium/blob/v1.19.9/pkg/policy/api/fqdn.go#L42-L61)).
+([Cilium's FQDN selector at v1.19.11](https://github.com/cilium/cilium/blob/v1.19.11/pkg/policy/api/fqdn.go#L42-L61)).
 `sts.*.amazonaws.com` therefore admits a regional endpoint such as
 `sts.eu-central-1.amazonaws.com`, and admits no name with a further label.
 
@@ -8901,19 +8901,20 @@ with `(refs MIT-123)` only names the issue, and the job records nothing for it.
 A release also publishes the tools image, which the kit's Jobs and CronJobs
 run in. The image carries the report's, its outside probe's, the labeller's,
 the retirer's, the cluster tokens' and the handover's scripts as the release's commit holds
-them, so a cluster runs the scripts of the release it was built from. The `release` job
-pushes it to the public package
-`ghcr.io/mitstack-eu/talos-cluster-kit-tools`, signs its digest keyless as
-this repository's CI on `main`, and refuses to tag unless a client with no
-login can pull it. An image's digest is known only once it is built, so it
-cannot sit in the commit the image is built from. The job therefore tags a
-commit on top of the merged one, changing only the line of `tools/tools.go`
-that sets `tools.Image` to the pushed reference. On `main`, `tools.Image`
+them, so a cluster runs the scripts of the release it was built from. On each
+push to `main`, block-kit's Go template, which the `go` job calls, pushes it to
+the public package `ghcr.io/mitstack-eu/talos-cluster-kit-tools` tagged with
+the commit, and signs its digest keyless as the template's workflow at its
+block-kit tag. The `release` job verifies that signature and refuses to tag
+unless a client with no login can pull the image. An image's digest is known
+only once it is built, so it cannot sit in the commit the image is built from.
+The job therefore tags a commit on top of the merged one, changing only the
+line of `tools/tools.go` that sets `tools.Image` to the pushed reference. On `main`, `tools.Image`
 names no published image, with the tag `unreleased` and a digest of zeros. A
 block reads it from the tag its `go.mod` requires, so a `go.mod` bump alone
 moves its tools image.
 
-The same job publishes the runner image, the image each runner job's steps run
+The template publishes the runner image, the image each runner job's steps run
 in, to `ghcr.io/mitstack-eu/talos-cluster-kit-runner` in the same way. The
 commit it tags also sets `components.RunnerImage` in `components/runners.go`
 to that image's pushed reference, as

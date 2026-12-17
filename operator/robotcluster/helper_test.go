@@ -272,9 +272,7 @@ func TestSubscribe_DeletesAHelperOfItsSubscriptionALostCallLeftAndKeepsAnotherSu
 	}
 	own, other := orphan(e.Sub), orphan("sub_ffffffffffff")
 
-	obs, err := e.Settle()
-
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	settled(e)
 	assert.NotContains(t, e.Cloud.Servers, own, "the helper a lost call of this subscription left")
 	assert.Contains(t, e.Cloud.Servers, other, "another subscription's helper")
 	assert.Len(t, helperFirewalls(e), 1, "helper firewalls, another subscription's alone")
@@ -318,7 +316,7 @@ func TestSubscribe_ThreeReadsWhoseHelpersNeverAnsweredRecordTheInstallFailedAndL
 	}
 
 	assert.Equal(t, robotcluster.WorkerFailed, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress after three silent reads")
-	refusedAs(t, e.Ensure(), "worker-install-failed")
+	assertRefused(t, e.Ensure(), "worker-install-failed")
 	assertNothingLeft(t, e, hel1Server)
 }
 
@@ -348,14 +346,14 @@ func TestSubscribe_AWriteThatFindsTheServersCardChangedIsRefusedAndDeletesTheIma
 
 	_, err := e.Settle()
 
-	refusedAs(t, err, "worker-card-changed")
+	assertRefused(t, err, "worker-card-changed")
 	assert.Equal(t, robotcluster.WorkerFailed, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress")
 	assert.Empty(t, e.ByRole(robotcluster.RoleImageServer), "the image server a refused write leaves")
 	assertNothingLeft(t, e, hel1Server)
 
 	_, again := e.Settle()
 
-	refusedAs(t, again, "worker-card-changed")
+	assertRefused(t, again, "worker-card-changed")
 }
 
 // It sets the log's output, which no other test may write to meanwhile, so it runs alone.
@@ -367,7 +365,7 @@ func TestSubscribe_AServerWhoseRescueSystemBootedByLegacyBIOSIsRefusedBeforeAnyI
 
 	_, err := e.Settle()
 
-	refusedAs(t, err, "worker-install-failed")
+	assertRefused(t, err, "worker-install-failed")
 	assert.Contains(t, logged.String(), "booted its rescue system by legacy BIOS", "the operator's log")
 	assert.Zero(t, e.Installed(), "the writes of a server the image cannot boot")
 	assert.Empty(t, e.ImageServerRuns(), "image server Job runs for a server the image cannot boot")
@@ -506,7 +504,7 @@ func TestSubscribe_AFailedWriteWhoseServerIsThenCancelledStillDeletesItsImageSer
 
 	require.NoError(t, deleting, "the subscribe after the cancel deletes the failed write's image server")
 	assert.Empty(t, e.ByRole(robotcluster.RoleImageServer), "the image server a failed write leaves once its server is cancelled")
-	refusedAs(t, refused, "worker-install-failed")
+	assertRefused(t, refused, "worker-install-failed")
 }
 
 func TestSubscribe_AStartThatDeletesAHelperALostCallLeftWaitsOnThatDeleteAloneAndStartsInTheNextCall(t *testing.T) {

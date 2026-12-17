@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 )
 
@@ -74,7 +73,8 @@ func buildInCommit(ctx context.Context, in inputs) error {
 		return err
 	}
 	say("building the cluster from %s with the tools image %s", in.commit, in.toolsImage)
-	cmd := exec.CommandContext(ctx, filepath.Join(runtime.GOROOT(), "bin", "go"), commitRunArgs(in)...)
+	// go run puts its own toolchain's bin first on PATH, so "go" is the go that runs this command.
+	cmd := exec.CommandContext(ctx, "go", commitRunArgs(in)...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = command, os.Stdout, os.Stderr
 	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod")
 	return cmd.Run()
@@ -163,7 +163,7 @@ func copyCommand(from, to string) error {
 	}
 	for _, e := range entries {
 		name := e.Name()
-		if e.IsDir() || strings.HasSuffix(name, "_test.go") || !(strings.HasSuffix(name, ".go") || name == "go.mod" || name == "go.sum") {
+		if e.IsDir() || strings.HasSuffix(name, "_test.go") || !strings.HasSuffix(name, ".go") && name != "go.mod" && name != "go.sum" {
 			continue
 		}
 		data, err := os.ReadFile(filepath.Join(from, name))

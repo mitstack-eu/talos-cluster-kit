@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot/robottest"
 	"github.com/mitstack-eu/block-kit/contract"
@@ -35,8 +34,7 @@ func TestObserve_OfAClusterThatHostsThePlatformNamesWhyTheReleaseDoesNotReadBack
 	t.Parallel()
 	e, _ := waitingOnTheTalosSecretsFile(t)
 	e.Argo.Drift("component-mitstack-talos-secrets")
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 
 	obs := e.Observe()
 
@@ -62,8 +60,7 @@ func waitingOnTheTalosSecretsFile(t *testing.T) (*robotclustertest.Env, contract
 	var waiting contract.Observation
 	for range 240 {
 		_ = e.Ensure()
-		e.Now = e.Now.Add(time.Minute)
-		e.Progress()
+		progressAMinuteOn(e)
 		if waiting = e.Observe(); strings.Contains(waiting.StatusDetail, talosSecretsGap) && !waiting.Redrive {
 			break
 		}

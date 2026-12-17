@@ -12,7 +12,7 @@ const (
 	// RunnerCachesName names the manifest of the runner services' shared Go, npm and image caches.
 	RunnerCachesName = "mitstack-runner-caches"
 	// ImageCacheImage is the registry the image cache runs as a Docker Hub pull-through mirror.
-	ImageCacheImage = "docker.io/library/registry:3.1.2@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c"
+	ImageCacheImage = "docker.io/library/registry:3.1.4@sha256:478f5cb50b0be69cec368703677c25cfc92f69b47dc35ad0d79f797f461f00d2"
 
 	// cacheMaxAge is how long an entry may sit unused in a cache, and the registry's own expiry of what it pulled.
 	cacheMaxAge = "336h"

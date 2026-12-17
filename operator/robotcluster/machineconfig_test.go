@@ -57,8 +57,7 @@ var first = controlplane.Locations[0]
 func standingCluster(t *testing.T, opts ...robotclustertest.Option) *robotclustertest.Env {
 	t.Helper()
 	e := newCluster(t, opts...)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	settled(e)
 	return e
 }
 
@@ -141,8 +140,7 @@ func TestUpdate_GivesEachZoneInTurnTheReleasesConfigurationAndThePinnedTalosThro
 	behind(e)
 	plant(e, noderollout.Path(earlierRelease, controlplane.Locations[1]))
 	plant(e, "cluster/mitstack-machine-config-eeeeeeeeeeee.yaml")
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 
 	before := e.Observe()
 	require.Equal(t, contract.Unknown, before.State, "the observe while every node runs an earlier release")
@@ -159,8 +157,7 @@ func TestUpdate_GivesEachZoneInTurnTheReleasesConfigurationAndThePinnedTalosThro
 		running := e.Observe()
 		assert.False(t, running.Redrive, "no subscribe is asked for while the Job of %s runs", zone)
 
-		e.Now = e.Now.Add(time.Minute)
-		e.Progress()
+		progressAMinuteOn(e)
 		for _, later := range controlplane.Locations[i+1:] {
 			for _, name := range zones[later] {
 				assert.Equal(t, earlierTalos, e.EarlierTalos[name], "%s in %s keeps its Talos while the rollout of %s runs", name, later, zone)
@@ -179,8 +176,7 @@ func TestUpdate_GivesEachZoneInTurnTheReleasesConfigurationAndThePinnedTalosThro
 	e.EnsureOrWait("the subscribe that takes the last zone's rollout out")
 	assert.Empty(t, rollouts(e), "main holds no rollout once every zone runs the release")
 
-	obs, err := e.Settle()
-	require.NoError(t, err)
+	obs := settled(e)
 	assert.Contains(t, obs.StatusDetail, "every node runs the release's machine configuration")
 }
 
@@ -198,8 +194,7 @@ func TestUpdate_HasTheRolloutForwardEachNodesLogsOnlyOnAClusterBoundToACockpitAn
 			t.Parallel()
 			e := standingCluster(t, tc.opts...)
 			behind(e)
-			e.Now = e.Now.Add(time.Minute)
-			e.ReportNodes()
+			reportNodesAMinuteOn(e)
 			e.Observe()
 
 			e.EnsureOrWait("the subscribe that writes the first zone's rollout")
@@ -221,8 +216,7 @@ func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndThe
 	reads := func(set func()) {
 		e.Earlier, e.EarlierTalos, e.Kubelets = nil, nil, nil
 		set()
-		e.Now = e.Now.Add(time.Minute)
-		e.ReportNodes()
+		reportNodesAMinuteOn(e)
 	}
 
 	t.Run("CommitsNoRolloutToAClusterWhoseNodesAllRunTheReleaseAndThePinnedTalosAndKubernetes", func(t *testing.T) {
@@ -301,8 +295,7 @@ func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndThe
 		body := e.Report()
 		body["nodes"] = append(body["nodes"].([]map[string]any), map[string]any{"name": "stray-node", "ready": ready,
 			"machineConfig": machineConfig, "zone": zone, "talosVersion": talos, "kubeletVersion": tools.Pin("KUBERNETES_VERSION")})
-		e.Now = e.Now.Add(time.Minute)
-		e.SendReport(body)
+		sendReportAMinuteOn(e, body)
 	}
 	stray := func(machineConfig, talos string) { strayIn(first, true, machineConfig, talos) }
 
@@ -379,8 +372,7 @@ func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndThe
 		nodes := body["nodes"].([]map[string]any)
 		unplaced := nodes[0]["name"].(string)
 		delete(nodes[0], "zone")
-		e.Now = e.Now.Add(time.Minute)
-		e.SendReport(body)
+		sendReportAMinuteOn(e, body)
 
 		obs := e.Observe()
 		e.EnsureOrWait("the subscribe on a report that gives a node no zone")
@@ -398,8 +390,7 @@ func holdsTheNextZoneWhileTheGateAfterItFails(t *testing.T, e *robotclustertest.
 	release := e.Release()
 	down := zones[controlplane.Locations[1]][0]
 	e.EtcdDown = down
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 
 	obs := e.Observe()
 	e.EnsureOrWait("the subscribe while the gate after " + first + " fails")
@@ -416,8 +407,7 @@ func holdsTheNextZoneWhileTheGateAfterItFails(t *testing.T, e *robotclustertest.
 	}
 
 	e.EtcdDown = ""
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 }
 
 // talosMinors is a Talos release minors minor releases from the kit's pin.
@@ -443,8 +433,7 @@ func TestUpdate_MovesEachZoneInTurnToThePinnedKubernetesPatchReleaseItsKubeletsR
 	for _, name := range nodeNames(e) {
 		e.Kubelets[name] = earlierPatch
 	}
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 
 	before := e.Observe()
 	require.Equal(t, contract.Unknown, before.State, "the observe while every kubelet runs an earlier patch release")
@@ -452,15 +441,13 @@ func TestUpdate_MovesEachZoneInTurnToThePinnedKubernetesPatchReleaseItsKubeletsR
 	for _, zone := range controlplane.Locations {
 		e.EnsureOrWait("the subscribe that writes the rollout of " + zone)
 		assert.Equal(t, []string{noderollout.Path(release, zone)}, rollouts(e), "main holds the rollout of %s alone", zone)
-		e.Now = e.Now.Add(time.Minute)
-		e.Progress()
+		progressAMinuteOn(e)
 	}
 	e.EnsureOrWait("the subscribe that takes the last zone's rollout out")
 
 	assert.Empty(t, e.Kubelets, "every kubelet runs the pinned Kubernetes release")
 	assert.Empty(t, rollouts(e), "main holds no rollout once every zone runs the pinned Kubernetes")
-	obs, err := e.Settle()
-	require.NoError(t, err)
+	obs := settled(e)
 	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 }
 
@@ -471,11 +458,9 @@ func TestUpdate_HoldsTheNextZoneAndNamesTheZoneAndTheDeadlineWhileTheZonesJobFai
 	zones := nodesIn(e)
 	behind(e)
 	e.RolloutPastDeadline = true
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 	e.EnsureOrWait("the subscribe that writes the rollout of " + first)
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
+	progressAMinuteOn(e)
 
 	obs := e.Observe()
 	e.EnsureOrWait("the subscribe while the rollout of " + first + " failed past its deadline")
@@ -498,15 +483,12 @@ func TestUpdate_HoldsTheNextZoneAndNamesTheZoneAndTheApplicationWhileAKitCompone
 	release := e.Release()
 	zones := nodesIn(e)
 	behind(e)
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 	e.EnsureOrWait("the subscribe that writes the rollout of " + first)
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
+	progressAMinuteOn(e)
 	require.Equal(t, []string{noderollout.Path(release, first)}, rollouts(e), "main holds the rollout of %s alone", first)
 	e.Argo.Drift("component-cilium")
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 
 	obs := e.Observe()
 	e.EnsureOrWait("the subscribe while component-cilium reads OutOfSync once " + first + " ran")
@@ -531,8 +513,7 @@ func TestUpdate_NamesTheReadBackProblemAloneWhileAKitComponentReadsOutOfSyncBefo
 	e := standingCluster(t)
 	behind(e)
 	e.Argo.Drift("component-cilium")
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 
 	obs := e.Observe()
 
@@ -549,8 +530,7 @@ func TestUpdate_NamesTheReadBackProblemBesideTheRefusalOfARolloutAcrossAKubernet
 	jumped := nodeNames(e)[0]
 	e.Kubelets = map[string]string{jumped: otherMinor(t)}
 	e.Argo.Drift("component-cilium")
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 
 	obs := e.Observe()
 
@@ -570,11 +550,9 @@ func TestUpdate_RunsTheRolloutAgainForAPoolWorkerThatJoinsAfterItRanAndReadsPres
 	for _, name := range nodeNames(e) {
 		e.Earlier[name] = earlierRelease
 	}
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 	e.EnsureOrWait("the subscribe that writes the rollout")
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
+	progressAMinuteOn(e)
 	require.True(t, holds(e, noderollout.Path(e.Release(), first)), "main holds the rollout the Job ran from")
 	gone := e.ByRole(controlplane.RoleCloudWorker)
 	require.Len(t, gone, 1)
@@ -600,11 +578,9 @@ func rolledOut(t *testing.T) (e *robotclustertest.Env, missed string) {
 	for _, name := range nodeNames(e) {
 		e.Earlier[name] = earlierRelease
 	}
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 	e.EnsureOrWait("the subscribe that writes the rollout")
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
+	progressAMinuteOn(e)
 	require.True(t, holds(e, noderollout.Path(e.Release(), first)), "main holds the rollout the Job ran from")
 	missed = controlplane.ServersIn(e.ByRole(controlplane.RoleNode), first)[0].Name
 	e.Earlier = map[string]string{missed: earlierRelease}
@@ -615,8 +591,7 @@ func TestUpdate_TakesOutARolloutWhoseJobCompletedWithANodeBehindAndCommitsItAgai
 	t.Parallel()
 	e, missed := rolledOut(t)
 	path := noderollout.Path(e.Release(), first)
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 
 	completed := e.Observe()
 	assert.Contains(t, completed.StatusDetail, "reads "+missed+" on a machine configuration other than the release's", "the observe names the node behind")
@@ -642,8 +617,7 @@ func TestUpdate_KeepsARolloutWhoseJobCompletedWithANodeBehindAndNamesTheCheckWhi
 	e, missed := rolledOut(t)
 	down := controlplane.ServersIn(e.ByRole(controlplane.RoleNode), controlplane.Locations[1])[0].Name
 	e.EtcdDown = down
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 
 	obs := e.Observe()
 	e.EnsureOrWait("the subscribe while the rollout's first run left an etcd member unhealthy")
@@ -667,8 +641,7 @@ func TestUpdate_CommitsEachZonesRolloutInTurnToAClusterThatRunsNoOpenBaoWhoseRep
 	behind(e)
 	body := e.Report()
 	body["openbao"] = json.RawMessage(unresolvedOpenBao)
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(body)
+	sendReportAMinuteOn(e, body)
 
 	obs := e.Observe()
 	e.EnsureOrWait("the subscribe that writes the rollout of " + first)
@@ -679,12 +652,10 @@ func TestUpdate_CommitsEachZonesRolloutInTurnToAClusterThatRunsNoOpenBaoWhoseRep
 	job := e.GitHub.RepoFiles(e.Repo())[noderollout.Path(e.Release(), first)]
 	assert.Contains(t, job, "name: "+noderollout.JobName(e.Release(), first), "the rollout of %s holds its zone's Job", first)
 
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
+	progressAMinuteOn(e)
 	body = e.Report()
 	body["openbao"] = json.RawMessage(unresolvedOpenBao)
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(body)
+	sendReportAMinuteOn(e, body)
 	e.EnsureOrWait("the subscribe that writes the rollout of " + controlplane.Locations[1])
 	assert.Equal(t, []string{noderollout.Path(e.Release(), controlplane.Locations[1])}, rollouts(e),
 		"the gate after %s judges no OpenBao member, so the next zone starts", first)
@@ -711,8 +682,7 @@ func TestUpdate_OfAClusterThatHostsThePlatformStartsNoZoneWhileAnOpenBaoMemberRe
 	release := e.Release()
 	behind(e)
 	e.Sealed = "openbao-1"
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 
 	before := e.Observe()
 	e.EnsureOrWait("the subscribe while an OpenBao member reads sealed before any node changes")
@@ -722,15 +692,12 @@ func TestUpdate_OfAClusterThatHostsThePlatformStartsNoZoneWhileAnOpenBaoMemberRe
 	assert.Empty(t, rollouts(e), "no zone starts while an OpenBao member reads sealed")
 
 	e.Sealed = ""
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 	e.EnsureOrWait("the subscribe that writes the rollout of " + first)
 	require.Equal(t, []string{noderollout.Path(release, first)}, rollouts(e), "main holds the rollout of %s once OpenBao reads unsealed", first)
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
+	progressAMinuteOn(e)
 	e.Sealed = "openbao-1"
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 
 	after := e.Observe()
 	e.EnsureOrWait("the subscribe while the gate after " + first + " fails")
@@ -744,8 +711,7 @@ func TestUpdate_KeepsTheRolloutAndNamesTheReportWhileTheNewestReportCarriesNoHea
 	t.Parallel()
 	e, missed := rolledOut(t)
 	e.NoJobHealth = true
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 
 	obs := e.Observe()
 	e.EnsureOrWait("the subscribe on a report that carries no Job health")
@@ -776,8 +742,7 @@ func TestUpdate_RefusesTheRolloutNamingTheEtcdMemberTheNewestReportReadsUnhealth
 	nodes := e.ByRole(controlplane.RoleNode)
 	e.Earlier = map[string]string{nodes[0].Name: earlierRelease}
 	e.EtcdDown = nodes[1].Name
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 
 	obs := e.Observe()
 	err := e.Ensure()
@@ -802,11 +767,9 @@ func TestUpdate_NamesTheSettingARolloutJobRefusesAsANodeTakesItOnlyAtRebootAndCh
 	refusal := "apply-machine-config: " + nodeNames(e)[0] + " at 10.0.0.3: machine-config: the release changes " +
 		".machine.kernel.modules: a node takes this setting only when it reboots, so no node changes"
 	e.RolloutRefuses = refusal
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 	e.EnsureOrWait("the subscribe that writes the rollout")
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
+	progressAMinuteOn(e)
 
 	obs := e.Observe()
 
@@ -826,8 +789,7 @@ func heldWorker(t *testing.T) (*robotclustertest.Env, string) {
 	e := standingCluster(t, withRunners(isolatingPool))
 	worker := e.Plane().Name("worker")
 	e.HeldBack = map[string]bool{worker: true}
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 	return e, worker
 }
 
@@ -857,8 +819,7 @@ func TestUpdate_KeepsADedicatedWorkerHeldBackFromCIJobsAndNamesItAndWhyWhileItsI
 		worker + " stays held back from CI jobs"
 	e.RolloutRefuses = failure
 	e.EnsureOrWait("the subscribe that commits the held worker's rollout")
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
+	progressAMinuteOn(e)
 
 	obs := e.Observe()
 
@@ -884,8 +845,7 @@ func TestUpdate_LiftsTheHoldFromCIJobsOfADedicatedWorkerOfAClusterWhoseRunnersIs
 	e := standingCluster(t)
 	worker := e.Plane().Name("worker")
 	e.HeldBack = map[string]bool{worker: true}
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 
 	held := e.Observe()
 	e.EnsureOrWait("the subscribe that commits the worker's rollout")
@@ -910,8 +870,7 @@ func TestUpdate_ReadsNoNodeOnTheReleaseFromAReportThatOmitsANodeTheClusterRunsAn
 	nodes := report["nodes"].([]map[string]any)
 	omitted := nodes[0]["name"].(string)
 	nodes[0]["name"] = "a-node-the-cluster-does-not-run"
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(report)
+	sendReportAMinuteOn(e, report)
 
 	obs := e.Observe()
 	e.EnsureOrWait("the subscribe on a report that omits a node")
@@ -939,8 +898,7 @@ func TestUpdate_ReadsNoNodeOnTheReleaseFromAReportMadeBeforeTheClustersNewestSer
 	for _, gw := range report["gateways"].([]map[string]any) {
 		gw["probedAt"] = e.Now
 	}
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(report)
+	sendReportAMinuteOn(e, report)
 
 	obs := e.Observe()
 	e.EnsureOrWait("the subscribe on a report made before the newest server")
@@ -974,8 +932,7 @@ func TestValidate_NamesTheMachineConfigurationRollAnUpdateRunsZoneByZoneControlP
 	reads := func(set func()) {
 		e.Earlier, e.EarlierTalos, e.Kubelets, e.HeldBack = nil, nil, nil, nil
 		set()
-		e.Now = e.Now.Add(time.Minute)
-		e.ReportNodes()
+		reportNodesAMinuteOn(e)
 	}
 
 	t.Run("AClusterWhoseNodesAllRunTheReleaseGetsNoRollFinding", func(t *testing.T) {
@@ -1083,8 +1040,7 @@ func TestValidate_NamesTheMachineConfigurationRollAnUpdateRunsZoneByZoneControlP
 		nodes := report["nodes"].([]map[string]any)
 		omitted := nodes[0]["name"].(string)
 		nodes[0]["name"] = "a-node-the-cluster-does-not-run"
-		e.Now = e.Now.Add(time.Minute)
-		e.SendReport(report)
+		sendReportAMinuteOn(e, report)
 
 		_, findings := clusterFindings(t, e, dedicatedServerManifest, robotcluster.ResourceCluster)
 
@@ -1117,8 +1073,7 @@ func TestValidate_NamesTheRollOfAOneLocationRunnerClusterCountingItsControlPlane
 		poolWorkers = append(poolWorkers, s.Name)
 	}
 	slices.Sort(poolWorkers)
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 
 	_, findings := clusterFindings(t, e, runnerClusterManifest, runnerClusterType)
 
@@ -1226,8 +1181,7 @@ func TestValidate_NamesTheRollOfARunnerClusterWhoseEveryNodeTheUpdateReplacesByT
 			default:
 				labelImage(t, e, controlplane.RoleWorkerImage, tc.workerImage)
 			}
-			e.Now = e.Now.Add(time.Minute)
-			e.ReportNodes()
+			reportNodesAMinuteOn(e)
 
 			resp, findings := clusterFindings(t, e, runnerClusterManifest, runnerClusterType, replace...)
 

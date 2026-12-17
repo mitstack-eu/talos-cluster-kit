@@ -89,8 +89,7 @@ func TestUpdate_CarriesAReleaseOnAnotherIstioOnlyOneMinorReleaseFromTheOldestIst
 	held := heldIstio(t, e, pinned)
 	runs := func(version func(components.Image) string) {
 		e.Images = istioListing(images, pinned, version)
-		e.Now = e.Now.Add(time.Minute)
-		e.ReportNodes()
+		reportNodesAMinuteOn(e)
 	}
 	all := func(version string) func(components.Image) string {
 		return func(components.Image) string { return version }
@@ -172,8 +171,7 @@ func TestUpdate_CarriesAReleaseOnAnotherIstioOnlyOneMinorReleaseFromTheOldestIst
 		for _, gw := range report["gateways"].([]map[string]any) {
 			gw["probedAt"] = e.Now
 		}
-		e.Now = e.Now.Add(time.Minute)
-		e.SendReport(report)
+		sendReportAMinuteOn(e, report)
 		landed := len(e.GitHub.Landed(e.Repo()))
 
 		obs := e.Observe()
@@ -189,8 +187,7 @@ func TestUpdate_CarriesAReleaseOnAnotherIstioOnlyOneMinorReleaseFromTheOldestIst
 		plantIstio(e, held, pinned, earlier)
 		report := e.Report()
 		report["images"] = map[string]any{"read": "pods", "exitStatus": 1, "stderr": "pods is forbidden"}
-		e.Now = e.Now.Add(time.Minute)
-		e.SendReport(report)
+		sendReportAMinuteOn(e, report)
 		landed := len(e.GitHub.Landed(e.Repo()))
 
 		obs := e.Observe()
@@ -232,8 +229,7 @@ func TestUpdate_CommitsIstiodAndHoldsZtunnelAndIstioCNIUntilANewerReportShowsIst
 	plantIstio(e, held, pinned, earlier)
 	e.GitHub.Plant(e.Repo(), other, e.GitHub.RepoFiles(e.Repo())[other]+"\n# an earlier release\n")
 	e.Images = istioListing(images, pinned, func(components.Image) string { return earlier })
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 	before := e.GitHub.Head(e.Repo())
 
 	t.Run("TheFirstCommitCarriesIstiodAndEveryOtherChangedFileAndHoldsZtunnelAndIstioCNIWithAWaitNamingIstiod", func(t *testing.T) {
@@ -261,8 +257,7 @@ func TestUpdate_CommitsIstiodAndHoldsZtunnelAndIstioCNIUntilANewerReportShowsIst
 		for _, gw := range report["gateways"].([]map[string]any) {
 			gw["probedAt"] = e.Now
 		}
-		e.Now = e.Now.Add(time.Minute)
-		e.SendReport(report)
+		sendReportAMinuteOn(e, report)
 		landed := len(e.GitHub.Landed(e.Repo()))
 
 		obs := e.Observe()
@@ -279,8 +274,7 @@ func TestUpdate_CommitsIstiodAndHoldsZtunnelAndIstioCNIUntilANewerReportShowsIst
 		e.Images = istioListing(images, pinned, istiodOn(pinned, earlier))
 		e.AppRevision = map[string]string{"component-istiod": before}
 		defer func() { e.AppRevision = nil }()
-		e.Now = e.Now.Add(time.Minute)
-		e.Progress()
+		progressAMinuteOn(e)
 		landed := len(e.GitHub.Landed(e.Repo()))
 
 		obs := e.Observe()
@@ -299,8 +293,7 @@ func TestUpdate_CommitsIstiodAndHoldsZtunnelAndIstioCNIUntilANewerReportShowsIst
 		landed := len(e.GitHub.Landed(e.Repo()))
 
 		for range 3 {
-			e.Now = e.Now.Add(time.Minute)
-			e.Progress()
+			progressAMinuteOn(e)
 			e.EnsureOrWait("the subscribe while istiod reads Progressing")
 		}
 		obs := e.Observe()
@@ -313,8 +306,7 @@ func TestUpdate_CommitsIstiodAndHoldsZtunnelAndIstioCNIUntilANewerReportShowsIst
 
 	t.Run("CommitsZtunnelAndIstioCNIOnceANewerReportShowsIstiodReadyOnTheRelease", func(t *testing.T) {
 		e.AppHealth = nil
-		e.Now = e.Now.Add(time.Minute)
-		e.Progress()
+		progressAMinuteOn(e)
 		landed := len(e.GitHub.Landed(e.Repo()))
 
 		obs := e.Observe()
@@ -342,8 +334,7 @@ func TestUpdate_CommitsAReleaseMovingOnlyZtunnelInOneCommitWhileIstiodRunsTheRel
 		}
 		return pinned
 	})
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 	landed := len(e.GitHub.Landed(e.Repo()))
 
 	e.EnsureOrWait("the subscribe moving ztunnel alone")
@@ -361,8 +352,7 @@ func TestUpdate_CommitsAReleaseThatMovesNoIstioImageInOneCommit(t *testing.T) {
 	stated := e.GitHub.RepoFiles(e.Repo())[other]
 	require.NotEmpty(t, stated, "main holds %s", other)
 	e.GitHub.Plant(e.Repo(), other, stated+"\n# an earlier release\n")
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 	landed := len(e.GitHub.Landed(e.Repo()))
 
 	e.EnsureOrWait("the subscribe moving no Istio image")
@@ -417,8 +407,7 @@ func TestUpdate_JudgesTheIstioMainHeldAtTheHeadItCarriesFromThoughMainMovesBefor
 	earlier := istioMinors(t, pinned, -2)
 	plantIstio(e, held, pinned, earlier)
 	e.Images = istioListing(images, pinned, func(components.Image) string { return earlier })
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 	landed := len(e.GitHub.Landed(e.Repo()))
 	e.GitHub.MoveMainOnRead(e.Repo(), held)
 
@@ -439,8 +428,7 @@ func TestUpdate_ReplacesAPoolWorkerLostOutsideMitstackBeforeItRefusesAReleaseTwo
 	earlier := istioMinors(t, pinned, -2)
 	plantIstio(e, heldIstio(t, e, pinned), pinned, earlier)
 	e.Images = istioListing(images, pinned, func(components.Image) string { return earlier })
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportNodesAMinuteOn(e)
 	gone := e.ByRole(controlplane.RoleCloudWorker)
 	require.Len(t, gone, 1)
 	landed := len(e.GitHub.Landed(e.Repo()))

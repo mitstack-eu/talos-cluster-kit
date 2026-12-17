@@ -10442,6 +10442,9 @@ Then run the attack, from the kit's root:
   -reach-hosts testdata/reach-hosts -reach-hosts-next testdata/reach-hosts-grown -attack)
 ```
 
+`-commit` names the kit commit the run checks out and runs from, so the run
+uses the code the tools image was built from. `-tools-image` names that
+image, which the nodes pull to run the kit's setup programs.
 A run passes when the command exits with status 0.
 
 To prove a node that joins after the guard started, run the same command
@@ -10461,14 +10464,15 @@ answer during a run, and no record of a scratch cluster's addresses leaves it.
 The run makes these names in `scratch-egress-attack`, a guard-only namespace,
 whose pods reach out through the guard alone. Each name is a headless Service,
 a Service with no address of its own, whose name the cluster's DNS answers
-with each address its EndpointSlice lists. The run writes each EndpointSlice
-itself, and the public address is the stand-in's. An EndpointSlice refuses
-loopback and link-local addresses, so those two names are pod names, such as
-`127-0-0-1.scratch-egress-attack.pod.cluster.local`. CoreDNS answers such a
-name with the address it spells only when its Corefile, the settings file
-CoreDNS runs from, allows pod names, and
-no test reads the kit's Corefile for that. When it does not, those two cases
-fail, each naming the answer the guard gave.
+with each address its EndpointSlice lists. An EndpointSlice is the
+Kubernetes object that lists the addresses behind a Service. The run writes
+each EndpointSlice itself, and the public address is the stand-in's. An
+EndpointSlice refuses loopback and link-local addresses, so those two names
+are pod names, such as `127-0-0-1.scratch-egress-attack.pod.cluster.local`.
+CoreDNS, the cluster's DNS server, answers such a name with the address it
+spells only when its Corefile, the settings file CoreDNS runs from, allows
+pod names. No test reads the kit's Corefile for that. When the Corefile does
+not allow them, those two cases fail, each naming the answer the guard gave.
 
 The run goes through these steps:
 
@@ -10533,10 +10537,11 @@ The run goes through these steps:
    when its container restarted, and fails when any holds one of the run's
    tokens, whole or by its signature. It reads at most 16 MiB of each log, and
    fails when a log fills that, since the rest went unread.
-8. It reads each policy in `mitstack-egress`, the guard's namespace, and the
-   guard-only flows, the policy `mitstack-egress-guard-flows` that lets a copy
-   reach the guard alone, and
-   fails when any matches a name by `matchPattern`. The lookup policy of step 5
+8. It reads two sets of policies: each policy in `mitstack-egress`, the
+   guard's namespace, and the policy `mitstack-egress-guard-flows`, which lets
+   a copy reach the guard alone and is cluster-wide, so no namespace holds it.
+   It fails
+   when any of them matches a name by `matchPattern`. The lookup policy of step 5
    is the kit's own rendering, but the run applies it rather than the policy
    writer, so for that policy this proves what the kit renders, not what the
    writer applies.
@@ -10551,7 +10556,9 @@ The run goes through these steps:
    A pod of the attack's namespace on that node then calls the stand-in
    straight, past the guard. The proof passes when that call gets no answer and
    the monitor logs its drop. The run reads the drop monitor, since the kit
-   runs Cilium without Hubble.
+   runs Cilium without Hubble. After that pod's call ends, the run goes on as
+   soon as the monitor logs the drop or its log ends, and judges after 30
+   seconds at the most.
 10. It asks the API server, in a dry run, for a guard pod at an unsigned
     digest beside one at the guard's own digest. The unsigned digest is the
     first manifest the registry lists as referring to the guard's image, such

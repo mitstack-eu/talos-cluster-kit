@@ -295,6 +295,7 @@ func TestSubscribe_AReadWhoseHelperNeverAnsweredBeginsAgainAndTheNextAnswerIsTak
 	e.PlayHelpers()
 	e.HelperSilent = false
 	e.Mail.Advance(16 * time.Minute)
+	e.Robot.Settle()
 
 	again := e.Post("subscribe")
 
@@ -315,11 +316,13 @@ func TestSubscribe_ThreeReadsWhoseHelpersNeverAnsweredRecordTheInstallFailedAndL
 
 	for i := range 3 {
 		if len(e.Helpers()) == 0 {
+			e.Robot.Settle()
 			e.Post("subscribe")
 		}
 		require.Len(t, e.Helpers(), 1, "helpers standing for silent read %d", i+1)
 		e.PlayHelpers()
 		e.Mail.Advance(16 * time.Minute)
+		e.Robot.Settle()
 		e.Post("subscribe")
 	}
 
@@ -452,12 +455,13 @@ func TestSubscribe_AReadOutlivesARestartOfTheOperatorOnTheOneHelperItBeganAndIts
 	assertNothingLeft(t, e, hel1Server)
 }
 
-// assertOneWaitEach checks no call waited on more than one Hetzner action, which keeps each inside the platform's
-// two-minute verb timeout.
+// assertOneWaitEach checks no call waited on more than one Hetzner Cloud action or polled Robot at all, which keeps each
+// inside the platform's two-minute verb timeout.
 func assertOneWaitEach(t *testing.T, answers []robotclustertest.Answer) {
 	t.Helper()
 	for _, a := range answers {
 		assert.LessOrEqual(t, a.Waits, 1, "the %s answering %q waited on %d Hetzner actions", a.Op, a.Detail, a.Waits)
+		assert.Zero(t, a.RobotPolls, "the %s answering %q polled Robot %d times", a.Op, a.Detail, a.RobotPolls)
 	}
 }
 

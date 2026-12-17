@@ -379,9 +379,10 @@ func (e *Env) Settle() (contract.Observation, error) {
 	return contract.Observation{}, nil
 }
 
-// Progress plays what the builders, the install, Argo CD and the nodes do while the platform waits.
+// Progress plays what the builders, the install, Argo CD, Robot and the nodes do while the platform waits.
 func (e *Env) Progress() {
 	e.Cloud.Advance(10*time.Minute, 3*time.Minute)
+	e.Robot.Settle()
 	if e.WorkerBuildHangs {
 		for _, builder := range e.ByRole(controlplane.RoleWorkerBuilder) {
 			e.Cloud.Servers[builder.ID].Status = controlplane.ServerRunning

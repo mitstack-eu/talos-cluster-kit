@@ -22,8 +22,6 @@ attach the worker builder to the network at its fixed address (took)
 power on the worker builder (took)
 read the hardware of dedicated server 1000042 from a helper in its rescue system (failed after)
 read the hardware of dedicated server 1000042 from a helper in its rescue system (failed after)
-read the hardware of dedicated server 1000042 from a helper in its rescue system (failed after)
-read the hardware of dedicated server 1000042 from a helper in its rescue system (failed after)
 read the hardware of dedicated server 1000042 from a helper in its rescue system (took)
 take the answer of the helper running dedicated server 1000042's hardware read (took)
 couple vSwitch mitstack-sub-a1b2c3d4e5f6's subnet 10.0.1.0/24 to the cluster network (took)
@@ -35,7 +33,7 @@ create the node in fsn1 from the snapshot (took)
 create the node in nbg1 from the snapshot (took)
 create the node in hel1 from the snapshot (took)
 delete the worker builder beside its snapshot (took)
-commit Job mitstack-robot-image-90f1853f886f, which orders the worker's image server, to acme/shop-cluster (took)
+commit Job mitstack-robot-image-5ebca01e332b, which orders the worker's image server, to acme/shop-cluster (took)
 write the worker onto dedicated server 1000042 from a helper in its rescue system, streaming from image server 1017 (took)
 take the answer of the helper running dedicated server 1000042's write (took)
 take out the image server Job of the written worker from acme/shop-cluster (took)
@@ -162,15 +160,7 @@ GET /server/1000042
 GET /firewall/1000042
 GET /vswitch
 GET /vswitch/12345
-GET /server/1000042
-GET /firewall/1000042
-GET /vswitch
-GET /vswitch/12345
 POST /firewall/1000042 filter_ipv6=true&rules%5Binput%5D%5B0%5D%5Baction%5D=accept&rules%5Binput%5D%5B0%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B0%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B0%5D%5Bname%5D=tcp+replies+v4&rules%5Binput%5D%5B0%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B0%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B1%5D%5Baction%5D=accept&rules%5Binput%5D%5B1%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B1%5D%5Bip_version%5D=ipv6&rules%5Binput%5D%5B1%5D%5Bname%5D=tcp+replies+v6&rules%5Binput%5D%5B1%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B1%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B2%5D%5Baction%5D=accept&rules%5Binput%5D%5B2%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B2%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B2%5D%5Bname%5D=dns+replies+v4&rules%5Binput%5D%5B2%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B2%5D%5Bsrc_port%5D=53&rules%5Binput%5D%5B3%5D%5Baction%5D=accept&rules%5Binput%5D%5B3%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B3%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B3%5D%5Bname%5D=ntp+replies+v4&rules%5Binput%5D%5B3%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B3%5D%5Bsrc_port%5D=123&rules%5Binput%5D%5B4%5D%5Baction%5D=accept&rules%5Binput%5D%5B4%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B4%5D%5Bname%5D=icmp+from+network&rules%5Binput%5D%5B4%5D%5Bprotocol%5D=icmp&rules%5Binput%5D%5B4%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Binput%5D%5B5%5D%5Baction%5D=accept&rules%5Binput%5D%5B5%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B5%5D%5Bname%5D=cluster+network&rules%5Binput%5D%5B5%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Boutput%5D%5B0%5D%5Baction%5D=accept&rules%5Boutput%5D%5B0%5D%5Bname%5D=Allow+all&status=active&whitelist_hos=true
-GET /server/1000042
-GET /firewall/1000042
-GET /vswitch
-GET /vswitch/12345
 GET /server/1000042
 GET /firewall/1000042
 GET /vswitch
@@ -184,8 +174,6 @@ POST /reset/1000042 type=hw
 POST /firewall/1000042 filter_ipv6=true&rules%5Binput%5D%5B0%5D%5Baction%5D=accept&rules%5Binput%5D%5B0%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B0%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B0%5D%5Bname%5D=tcp+replies+v4&rules%5Binput%5D%5B0%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B0%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B1%5D%5Baction%5D=accept&rules%5Binput%5D%5B1%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B1%5D%5Bip_version%5D=ipv6&rules%5Binput%5D%5B1%5D%5Bname%5D=tcp+replies+v6&rules%5Binput%5D%5B1%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B1%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B2%5D%5Baction%5D=accept&rules%5Binput%5D%5B2%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B2%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B2%5D%5Bname%5D=dns+replies+v4&rules%5Binput%5D%5B2%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B2%5D%5Bsrc_port%5D=53&rules%5Binput%5D%5B3%5D%5Baction%5D=accept&rules%5Binput%5D%5B3%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B3%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B3%5D%5Bname%5D=ntp+replies+v4&rules%5Binput%5D%5B3%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B3%5D%5Bsrc_port%5D=123&rules%5Binput%5D%5B4%5D%5Baction%5D=accept&rules%5Binput%5D%5B4%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B4%5D%5Bname%5D=icmp+from+network&rules%5Binput%5D%5B4%5D%5Bprotocol%5D=icmp&rules%5Binput%5D%5B4%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Binput%5D%5B5%5D%5Baction%5D=accept&rules%5Binput%5D%5B5%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B5%5D%5Bname%5D=cluster+network&rules%5Binput%5D%5B5%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Binput%5D%5B6%5D%5Baction%5D=accept&rules%5Binput%5D%5B6%5D%5Bdst_ip%5D=203.0.113.50%2F32&rules%5Binput%5D%5B6%5D%5Bdst_port%5D=22&rules%5Binput%5D%5B6%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B6%5D%5Bname%5D=rescue+ssh&rules%5Binput%5D%5B6%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B6%5D%5Bsrc_ip%5D=203.0.113.11%2F32&rules%5Boutput%5D%5B0%5D%5Baction%5D=accept&rules%5Boutput%5D%5B0%5D%5Bname%5D=Allow+all&status=active&whitelist_hos=true
 GET /server/1000042
 GET /vswitch
-GET /vswitch/12345
-GET /firewall/1000042
 GET /key
 DELETE /key/KEY
 DELETE /boot/1000042/rescue
@@ -194,57 +182,33 @@ POST /firewall/1000042 filter_ipv6=true&rules%5Binput%5D%5B0%5D%5Baction%5D=acce
 POST /reset/1000042 type=hw
 GET /server/1000042
 GET /vswitch
-GET /vswitch/12345
-GET /firewall/1000042
 GET /server/1000042
 GET /vswitch
-GET /vswitch/12345
-GET /firewall/1000042
 GET /vswitch
 GET /server/1000042
 GET /vswitch
-GET /vswitch/12345
-GET /firewall/1000042
 GET /server/1000042
 GET /vswitch
-GET /vswitch/12345
-GET /firewall/1000042
 GET /server/1000042
 GET /vswitch
-GET /vswitch/12345
-GET /firewall/1000042
 GET /server/1000042
 GET /vswitch
-GET /vswitch/12345
-GET /firewall/1000042
 GET /server/1000042
 GET /vswitch
-GET /vswitch/12345
-GET /firewall/1000042
 GET /server/1000042
 GET /vswitch
-GET /vswitch/12345
-GET /firewall/1000042
 GET /server/1000042
 GET /vswitch
-GET /vswitch/12345
-GET /firewall/1000042
 GET /server/1000042
 GET /vswitch
-GET /vswitch/12345
-GET /firewall/1000042
 GET /server/1000042
 GET /vswitch
-GET /vswitch/12345
-GET /firewall/1000042
 GET /server/1000042
 GET /vswitch
-GET /vswitch/12345
-GET /firewall/1000042
 GET /server/1000042
 GET /vswitch
-GET /vswitch/12345
-GET /firewall/1000042
+GET /server/1000042
+GET /vswitch
 GET /server/1000042
 GET /firewall/1000042
 GET /vswitch
@@ -258,8 +222,6 @@ POST /reset/1000042 type=hw
 POST /firewall/1000042 filter_ipv6=true&rules%5Binput%5D%5B0%5D%5Baction%5D=accept&rules%5Binput%5D%5B0%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B0%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B0%5D%5Bname%5D=tcp+replies+v4&rules%5Binput%5D%5B0%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B0%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B1%5D%5Baction%5D=accept&rules%5Binput%5D%5B1%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B1%5D%5Bip_version%5D=ipv6&rules%5Binput%5D%5B1%5D%5Bname%5D=tcp+replies+v6&rules%5Binput%5D%5B1%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B1%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B2%5D%5Baction%5D=accept&rules%5Binput%5D%5B2%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B2%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B2%5D%5Bname%5D=dns+replies+v4&rules%5Binput%5D%5B2%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B2%5D%5Bsrc_port%5D=53&rules%5Binput%5D%5B3%5D%5Baction%5D=accept&rules%5Binput%5D%5B3%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B3%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B3%5D%5Bname%5D=ntp+replies+v4&rules%5Binput%5D%5B3%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B3%5D%5Bsrc_port%5D=123&rules%5Binput%5D%5B4%5D%5Baction%5D=accept&rules%5Binput%5D%5B4%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B4%5D%5Bname%5D=icmp+from+network&rules%5Binput%5D%5B4%5D%5Bprotocol%5D=icmp&rules%5Binput%5D%5B4%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Binput%5D%5B5%5D%5Baction%5D=accept&rules%5Binput%5D%5B5%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B5%5D%5Bname%5D=cluster+network&rules%5Binput%5D%5B5%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Binput%5D%5B6%5D%5Baction%5D=accept&rules%5Binput%5D%5B6%5D%5Bdst_ip%5D=203.0.113.50%2F32&rules%5Binput%5D%5B6%5D%5Bdst_port%5D=22&rules%5Binput%5D%5B6%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B6%5D%5Bname%5D=rescue+ssh&rules%5Binput%5D%5B6%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B6%5D%5Bsrc_ip%5D=203.0.113.19%2F32&rules%5Boutput%5D%5B0%5D%5Baction%5D=accept&rules%5Boutput%5D%5B0%5D%5Bname%5D=Allow+all&status=active&whitelist_hos=true
 GET /server/1000042
 GET /vswitch
-GET /vswitch/12345
-GET /firewall/1000042
 GET /key
 DELETE /key/KEY
 DELETE /boot/1000042/rescue
@@ -268,16 +230,10 @@ POST /firewall/1000042 filter_ipv6=true&rules%5Binput%5D%5B0%5D%5Baction%5D=acce
 POST /reset/1000042 type=hw
 GET /server/1000042
 GET /vswitch
-GET /vswitch/12345
-GET /firewall/1000042
 GET /server/1000042
 GET /vswitch
-GET /vswitch/12345
-GET /firewall/1000042
 GET /server/1000042
 GET /vswitch
-GET /vswitch/12345
-GET /firewall/1000042
 GET /server/1000042
 GET /vswitch
 GET /vswitch/12345
@@ -292,8 +248,8 @@ issued the certificate of the gateway in hel1 at 10.0.0.249: serial <random>, va
 1
 
 ## image server job
-# cluster/mitstack-robot-image-90f1853f886f.yaml
-# Makes the image server of a dedicated server's worker, read 90f1853f886ff010a94754446fe1d6083b6da6d5fa7e5883c998292bea979f34,
+# cluster/mitstack-robot-image-5ebca01e332b.yaml
+# Makes the image server of a dedicated server's worker, read 5ebca01e332b235891c4bfa9e0f95af33531d14b240dc3d25b48830f90acc3cb,
 # inside the cluster, the render container holding the Talos identity, with os:admin as
 # the only role Talos answers a node's configuration to, and the create
 # container holding the token and the join keys but never that identity or
@@ -301,7 +257,7 @@ issued the certificate of the gateway in hel1 at 10.0.0.249: serial <random>, va
 apiVersion: talos.dev/v1alpha1
 kind: ServiceAccount
 metadata:
-  name: mitstack-robot-image-90f1853f886f
+  name: mitstack-robot-image-5ebca01e332b
   namespace: mitstack-node
 spec:
   roles:
@@ -310,14 +266,14 @@ spec:
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: mitstack-robot-image-90f1853f886f
+  name: mitstack-robot-image-5ebca01e332b
   namespace: mitstack-node
 automountServiceAccountToken: false
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: mitstack-robot-image-90f1853f886f
+  name: mitstack-robot-image-5ebca01e332b
   namespace: kube-system
 rules:
   - apiGroups: [""]
@@ -328,21 +284,21 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: mitstack-robot-image-90f1853f886f
+  name: mitstack-robot-image-5ebca01e332b
   namespace: kube-system
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: mitstack-robot-image-90f1853f886f
+  name: mitstack-robot-image-5ebca01e332b
 subjects:
   - kind: ServiceAccount
-    name: mitstack-robot-image-90f1853f886f
+    name: mitstack-robot-image-5ebca01e332b
     namespace: mitstack-node
 ---
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: mitstack-robot-image-90f1853f886f
+  name: mitstack-robot-image-5ebca01e332b
   namespace: mitstack-node
   labels:
     mitstack.dev/rendered-by: talos-cluster-kit
@@ -370,7 +326,7 @@ spec:
           - type: DisruptionTarget
   template:
     spec:
-      serviceAccountName: mitstack-robot-image-90f1853f886f
+      serviceAccountName: mitstack-robot-image-5ebca01e332b
       automountServiceAccountToken: false
       restartPolicy: Never
       nodeSelector:
@@ -470,7 +426,7 @@ spec:
             medium: Memory
         - name: talos-secrets
           secret:
-            secretName: mitstack-robot-image-90f1853f886f
+            secretName: mitstack-robot-image-5ebca01e332b
         - name: kube-api-access
           projected:
             sources:

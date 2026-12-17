@@ -13,6 +13,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"log"
 	"maps"
 	"math/big"
 	"net"
@@ -1860,15 +1861,32 @@ func (a authority) kubelet(t *testing.T, address string) string {
 	return strconv.Itoa(server.Listener.Addr().(*net.TCPAddr).Port)
 }
 
+// unapprovedKubelet starts a TLS server that, as a kubelet whose serving certificate request was never approved, has no
+// certificate to serve and fails each handshake, and returns its port.
+func unapprovedKubelet(t *testing.T) string {
+	t.Helper()
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+		return nil, fmt.Errorf("no serving certificate available for the kubelet")
+	}})
+	require.NoError(t, err)
+	server := &http.Server{ReadHeaderTimeout: time.Second, ErrorLog: log.New(io.Discard, "", 0)}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	return strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
+}
+
 func TestReport_ReadsEachNodesKubeletVerifiedOnlyWhenItServesACertificateTheClusterAuthoritySignsForTheNodesAddressAndSaysWhyNot(t *testing.T) {
 	cluster, other := newAuthority(t), newAuthority(t)
-	ports := map[string]string{"10.0.0.5": cluster.kubelet(t, "10.0.0.5"), "10.0.0.6": other.kubelet(t, "10.0.0.6"), "10.0.0.7": closedPort(t).port}
+	ports := map[string]string{"10.0.0.5": cluster.kubelet(t, "10.0.0.5"), "10.0.0.6": other.kubelet(t, "10.0.0.6"), "10.0.0.7": closedPort(t).port,
+		"10.0.0.8": unapprovedKubelet(t)}
 	nodes := fmt.Sprintf(`jq '.items[0].metadata.labels["node-role.kubernetes.io/control-plane"] = "" `+
 		`| .items[0].metadata.annotations["mitstack.dev/verifies-kubelets"] = "true" `+
 		`| .items[1].metadata.labels["node-role.kubernetes.io/control-plane"] = "" `+
 		`| .items[0].status.daemonEndpoints.kubeletEndpoint.Port = %s | .items[1].status.daemonEndpoints.kubeletEndpoint.Port = %s `+
 		`| .items[2].status.daemonEndpoints.kubeletEndpoint.Port = %s `+
-		`| .items += [.items[2] | .metadata.name = "poc-talos4-cp4" | .status.addresses = []]' testdata/nodes.json`, ports["10.0.0.5"], ports["10.0.0.6"], ports["10.0.0.7"])
+		`| .items += [.items[2] | .metadata.name = "poc-talos4-cp4" | .status.addresses = []] `+
+		`| .items += [.items[2] | .metadata.name = "poc-talos4-cp5" | .status.addresses = [{type: "InternalIP", address: "10.0.0.8"}] `+
+		`| .status.daemonEndpoints.kubeletEndpoint.Port = %s]' testdata/nodes.json`, ports["10.0.0.5"], ports["10.0.0.6"], ports["10.0.0.7"], ports["10.0.0.8"])
 	curl, err := exec.LookPath("curl")
 	require.NoError(t, err)
 	onLoopback := map[string]string{}
@@ -1882,6 +1900,8 @@ func TestReport_ReadsEachNodesKubeletVerifiedOnlyWhenItServesACertificateTheClus
 	require.NoError(t, err, out)
 	assert.True(t, strings.HasPrefix(testutil.Field(t, posted.body, "nodes", "1", "kubeletServing", "error", "message").(string), "curl: (60) "),
 		"a certificate another authority signs is named by curl's own message")
+	assert.True(t, strings.HasPrefix(testutil.Field(t, posted.body, "nodes", "4", "kubeletServing", "error", "message").(string), "curl: (35) "),
+		"a kubelet with no certificate to serve is named by curl's own message")
 	got := map[string][]any{}
 	for _, node := range posted.body["nodes"].([]any) {
 		n := node.(map[string]any)
@@ -1897,6 +1917,7 @@ func TestReport_ReadsEachNodesKubeletVerifiedOnlyWhenItServesACertificateTheClus
 		"poc-talos4-cp2": {true, false, map[string]any{"verified": false, "error": map[string]any{"exitStatus": float64(60)}}},
 		"poc-talos4-cp3": {false, false, nil},
 		"poc-talos4-cp4": {false, false, nil},
+		"poc-talos4-cp5": {false, false, map[string]any{"verified": false, "error": map[string]any{"exitStatus": float64(35)}}},
 	}, got, "each node's control-plane role, its API server's setting, and its kubelet verified, refused with curl's exit status, or unread when no kubelet answered")
 	for _, call := range tools.Calls(t) {
 		if args := strings.Fields(call); args[0] == "curl" && strings.Contains(call, "https://10.0.0.") {

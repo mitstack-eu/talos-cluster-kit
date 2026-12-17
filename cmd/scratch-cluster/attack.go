@@ -656,8 +656,26 @@ func judgeDenyList(deny string, nodes []clusterNode, guardStarted time.Time) ([]
 // judgeBypassDrop passes when the pod calling the stand-in past the guard got no answer and Cilium's drop monitor on its
 // node logged the drop of that call.
 func judgeBypassDrop(bypass string, monitor []string, standIn netip.Addr) ([]string, error) {
-	var podIP string
-	var call []string
+	podIP, call := bypassAnswer(bypass)
+	if podIP == "" || call == nil {
+		return nil, fmt.Errorf("the bypass pod printed no pod or bypass line: %s", bypass)
+	}
+	if call[0] != "000" || call[1] == "0" {
+		return nil, fmt.Errorf("the call straight past the guard answered %s (curl exit %s)", call[0], call[1])
+	}
+	target := net.JoinHostPort(standIn.String(), httpsPort)
+	i := dropOf(monitor, podIP, target)
+	if i < 0 {
+		return nil, fmt.Errorf("the drop monitor of Cilium logged no drop of the call from %s to %s", podIP, target)
+	}
+	return []string{
+		fmt.Sprintf("a pod at %s calling %s straight past the guard got no answer (curl exit %s)", podIP, target, call[1]),
+		"Cilium's drop monitor on its node logged: " + monitor[i],
+	}, nil
+}
+
+// bypassAnswer reads the pod's address and the call's answer from what bypassScript printed, empty when it printed none.
+func bypassAnswer(bypass string) (podIP string, call []string) {
 	for _, line := range strings.Split(bypass, "\n") {
 		fields := strings.Fields(line)
 		switch {
@@ -667,23 +685,14 @@ func judgeBypassDrop(bypass string, monitor []string, standIn netip.Addr) ([]str
 			call = fields[1:]
 		}
 	}
-	if podIP == "" || call == nil {
-		return nil, fmt.Errorf("the bypass pod printed no pod or bypass line: %s", bypass)
-	}
-	if call[0] != "000" || call[1] == "0" {
-		return nil, fmt.Errorf("the call straight past the guard answered %s (curl exit %s)", call[0], call[1])
-	}
-	target := net.JoinHostPort(standIn.String(), httpsPort)
-	i := slices.IndexFunc(monitor, func(line string) bool {
+	return podIP, call
+}
+
+// dropOf is the index of the monitor's line logging the drop of a call from podIP to target, or -1.
+func dropOf(monitor []string, podIP, target string) int {
+	return slices.IndexFunc(monitor, func(line string) bool {
 		return strings.Contains(line, "drop") && strings.Contains(line, " "+podIP+":") && strings.Contains(line, "-> "+target+" ")
 	})
-	if i < 0 {
-		return nil, fmt.Errorf("the drop monitor of Cilium logged no drop of the call from %s to %s", podIP, target)
-	}
-	return []string{
-		fmt.Sprintf("a pod at %s calling %s straight past the guard got no answer (curl exit %s)", podIP, target, call[1]),
-		"Cilium's drop monitor on its node logged: " + monitor[i],
-	}, nil
 }
 
 func jwtSegment(v any) (string, error) {

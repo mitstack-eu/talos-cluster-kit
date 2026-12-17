@@ -45,8 +45,9 @@ const (
 	monitorReadyWait = 2 * time.Minute
 	// monitorStarted is the line Cilium's monitor prints just before it connects to the agent, since it prints its
 	// "Listening for events" line only when another reader, such as Hubble, already reads the agent's events.
-	monitorStarted    = "Press Ctrl-C to quit"
-	dropAfterBypass   = 5 * time.Second
+	monitorStarted = "Press Ctrl-C to quit"
+	// dropAfterBypass bounds the wait for the drop line after the bypass Job ends, since the run goes on at the line.
+	dropAfterBypass   = 30 * time.Second
 	registryWait      = 30 * time.Second
 	otherAudience     = "scratch-attack-audience"
 	foreignKeyBits    = 2048
@@ -630,10 +631,7 @@ func checkBypassDrop(ctx context.Context, in inputs, a *access, pod guardPod, st
 	if err != nil {
 		return fmt.Errorf("%w; the bypass pod printed:\n%s", err, bypass)
 	}
-	select {
-	case <-time.After(dropAfterBypass):
-	case <-ctx.Done():
-	}
+	awaitDrop(log, bypass, standIn, dropAfterBypass)
 	stopped := stopFollow(cancel, log.ended)
 	out, err := judgeBypassDrop(bypass, log.lines(), standIn)
 	sayAll(out)
@@ -641,6 +639,31 @@ func checkBypassDrop(ctx context.Context, in inputs, a *access, pod guardPod, st
 		return errors.Join(err, stopped)
 	}
 	return err
+}
+
+// awaitDrop returns once the monitor's log holds the drop of the bypass call, the log ends, or wait passes, and leaves
+// judging what the log holds to judgeBypassDrop.
+func awaitDrop(log monitorLog, bypass string, standIn netip.Addr, wait time.Duration) {
+	podIP, _ := bypassAnswer(bypass)
+	if podIP == "" {
+		return
+	}
+	target := net.JoinHostPort(standIn.String(), httpsPort)
+	limit := time.After(wait)
+	for {
+		// The next line's signal is taken before the lines are read, so a line read in between still wakes the wait.
+		grew := log.grew()
+		if dropOf(log.lines(), podIP, target) >= 0 {
+			return
+		}
+		select {
+		case <-grew:
+		case <-log.stopped:
+			return
+		case <-limit:
+			return
+		}
+	}
 }
 
 func awaitMonitorStarted(log monitorLog, state func() string, wait time.Duration) error {
@@ -760,19 +783,23 @@ func awaitEphemeralStarted(ctx context.Context, a *access, pods, pod, name strin
 	})
 }
 
-// monitorLog is what followLog read of a log so far, a channel closed once a line says the monitor started, and one
-// that carries why the stream ended, nil when it ended cleanly.
+// monitorLog is what followLog read of a log so far, a channel closed once a line says the monitor started, one that
+// carries why the stream ended, nil when it ended cleanly, and one closed once it ended. grew gives a channel closed
+// when the next line is read.
 type monitorLog struct {
 	lines   func() []string
 	started <-chan struct{}
 	ended   <-chan error
+	stopped <-chan struct{}
+	grew    func() <-chan struct{}
 }
 
 // followLog reads the log at path in the background until the API server ends the stream or ctx does.
 func followLog(ctx context.Context, a *access, path string) monitorLog {
 	var mu sync.Mutex
 	var read []string
-	started, ended := make(chan struct{}), make(chan error, 1)
+	next := make(chan struct{})
+	started, ended, stopped := make(chan struct{}), make(chan error, 1), make(chan struct{})
 	stream := func() error {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.base+path, nil)
 		if err != nil {
@@ -792,6 +819,8 @@ func followLog(ctx context.Context, a *access, path string) monitorLog {
 		for scanner.Scan() {
 			mu.Lock()
 			read = append(read, scanner.Text())
+			close(next)
+			next = make(chan struct{})
 			mu.Unlock()
 			if !heard && strings.Contains(scanner.Text(), monitorStarted) {
 				heard = true
@@ -803,13 +832,19 @@ func followLog(ctx context.Context, a *access, path string) monitorLog {
 	go func() {
 		ended <- stream()
 		close(ended)
+		close(stopped)
 	}()
 	lines := func() []string {
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Clone(read)
 	}
-	return monitorLog{lines: lines, started: started, ended: ended}
+	grew := func() <-chan struct{} {
+		mu.Lock()
+		defer mu.Unlock()
+		return next
+	}
+	return monitorLog{lines: lines, started: started, ended: ended, stopped: stopped, grew: grew}
 }
 
 // checkUnsignedGuard asks the API server, in a dry run, for a guard pod at an unsigned digest of the guard's repository

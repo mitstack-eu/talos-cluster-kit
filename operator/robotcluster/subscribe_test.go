@@ -385,7 +385,7 @@ func TestSubscribe_PutsBackTheRobotResourceAWrittenWorkerLostAfterAnObserveNamin
 			e.Robot.EditServer(hel1Server, func(_ *robottest.Server, st *robottest.State) { st.Name = "" })
 		}},
 		{name: "the server's place on the vSwitch", step: fmt.Sprintf("put dedicated server %d back on vSwitch ", hel1Server), lose: func(e *robotclustertest.Env) {
-			require.NoError(e.T, e.Robot.Client().Uncouple(context.Background(), e.VSwitches()[0].ID, hel1Server))
+			uncoupled(e, e.VSwitches()[0].ID)
 		}},
 		{name: "the server's firewall", step: fmt.Sprintf("write the worker firewall of dedicated server %d again", hel1Server), lose: func(e *robotclustertest.Env) {
 			e.Robot.SetFirewall(hel1Server, robot.Firewall{Status: "active", Input: []robot.Rule{{Name: "allow all", Action: "accept"}}})
@@ -408,11 +408,19 @@ func TestSubscribe_PutsBackTheRobotResourceAWrittenWorkerLostAfterAnObserveNamin
 	}
 }
 
+// uncoupled takes hel1Server off vSwitch id as an outside change would, once Robot applied it.
+func uncoupled(e *robotclustertest.Env, id int64) {
+	e.T.Helper()
+	require.ErrorAs(e.T, e.Robot.Client().Uncouple(context.Background(), id, hel1Server), new(*robot.Settling), "taking the server off its vSwitch")
+	e.Robot.Settle()
+	require.NoError(e.T, e.Robot.Client().Uncouple(context.Background(), id, hel1Server), "the server off its vSwitch once Robot applied it")
+}
+
 func TestSubscribe_RefusesAWrittenWorkerWhoseVSwitchIsCancelledAfterAnObserveNamingTheRefusal(t *testing.T) {
 	t.Parallel()
 	e := subscribedOnHel1(t)
 	id := e.VSwitches()[0].ID
-	require.NoError(t, e.Robot.Client().Uncouple(context.Background(), id, hel1Server))
+	uncoupled(e, id)
 	require.NoError(t, e.Robot.Client().CancelVSwitch(context.Background(), id))
 
 	lost := e.Observe()

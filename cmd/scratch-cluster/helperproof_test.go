@@ -67,7 +67,7 @@ func TestScratch_ADedicatedServersReadRunsFromAHelperAndAnAbandonedStepLeavesNot
 	target := robot.Target{Server: proofServer, Name: name, VSwitch: name, Firewall: robotcluster.WorkerFirewallFor(plane, proofServer)}
 
 	began := time.Now()
-	p, err := helper.Begin(ctx, target, robotworker.ReadArgs()...)
+	p, err := begin(ctx, fake, helper, target)
 	require.NoError(t, err, "the read's Begin")
 	t.Logf("Begin took %s against the fake Robot and made helper %d with mailbox %s", time.Since(began).Round(time.Millisecond), p.Helper, p.Mailbox)
 	assertHelperFirewall(ctx, t, hc, in, rescue.ip, in.platform)
@@ -79,7 +79,7 @@ func TestScratch_ADedicatedServersReadRunsFromAHelperAndAnAbandonedStepLeavesNot
 	t.Logf("the worker's parse of the read: EFI %v, card %s, install disk %q, refusal %v", hw.EFI, hw.MAC, hw.Disk, err)
 	rescue.assertNothingLeft(ctx, t, fake, target, p, in)
 
-	p, err = helper.Begin(ctx, target, robotworker.ReadArgs()...)
+	p, err = begin(ctx, fake, helper, target)
 	require.NoError(t, err, "the second read's Begin")
 	t.Logf("abandoning helper %d and mailbox %s before the helper deposits", p.Helper, p.Mailbox)
 	require.NoError(t, helper.Abandon(ctx, target, p), "the abandon")
@@ -92,7 +92,7 @@ func TestScratch_ADedicatedServersReadRunsFromAHelperAndAnAbandonedStepLeavesNot
 		require.NoError(t, err)
 		before, resets, firewall := fake.State(proofServer), len(fake.FirewallsAtReset(proofServer)), fake.Firewall(proofServer)
 
-		_, err = limited.Begin(ctx, target, robotworker.ReadArgs()...)
+		_, err = begin(ctx, fake, limited, target)
 
 		var refused *controlplane.Refusal
 		require.ErrorAs(t, err, &refused, "the Begin of a helper past the limit")
@@ -115,7 +115,7 @@ func TestScratch_ADedicatedServersReadRunsFromAHelperAndAnAbandonedStepLeavesNot
 		}, http.StatusForbidden, `{"error":{"code":"forbidden","message":"refused by the proof"}}`)
 		halfway, err := k.Helper(ctx, k.NewPlane(robotcluster.CloudAPIAt(flaky, scratchBlock)(in.hetznerToken), in.label.subscription(), string(in.label)), fake.ClientAt(proxy.URL))
 		require.NoError(t, err)
-		p, err := halfway.Begin(ctx, target, robotworker.ReadArgs()...)
+		p, err := begin(ctx, fake, halfway, target)
 		require.NoError(t, err, "the Begin")
 		resets := len(fake.FirewallsAtReset(proofServer))
 
@@ -368,6 +368,17 @@ func assertHelperFirewall(ctx context.Context, t *testing.T, hc *hcloud.Client, 
 	t.Logf("the helper's firewall %d at Hetzner holds: %s", firewalls[0].ID, strings.Join(got, "; "))
 	assert.ElementsMatch(t, []string{"out tcp 22 " + rescue.String() + "/32", "out tcp 443 " + standIn + "/32"}, got,
 		"no inbound rule, and outbound only the rescue system's SSH port and the mailbox's port, at exact addresses")
+}
+
+// begin calls Begin again after the fake Robot applies each change it answered *robot.Settling for, as later calls would.
+func begin(ctx context.Context, fake *robottest.Fake, helper robot.Helper, target robot.Target) (p robot.Pending, err error) {
+	for range 4 {
+		if p, err = helper.Begin(ctx, target, robotworker.ReadArgs()...); !errors.As(err, new(*robot.Settling)) {
+			return p, err
+		}
+		fake.Settle()
+	}
+	return p, err
 }
 
 func finish(ctx context.Context, t *testing.T, helper robot.Helper, target robot.Target, p robot.Pending) string {

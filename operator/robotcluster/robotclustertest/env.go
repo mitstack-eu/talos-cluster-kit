@@ -1048,10 +1048,17 @@ func (e *Env) argoCD() (json.RawMessage, error) {
 // Repo is the owner and name of the cluster repository.
 func (e *Env) Repo() string { return Owner + "/" + App + "-cluster" }
 
-// Delete sends one unsubscribe.
+// Delete sends an unsubscribe, and sends it again while one waits on Robot applying a change, as the platform does.
 func (e *Env) Delete() error {
-	_, err := e.Cluster.Delete(context.Background(), e.Desired())
-	return err
+	for range rounds {
+		_, err := e.Cluster.Delete(context.Background(), e.Desired())
+		if !Waiting(err) {
+			return err
+		}
+		e.Now = e.Now.Add(time.Minute)
+	}
+	e.T.Fatalf("the unsubscribe still waited after %d calls", rounds)
+	return nil
 }
 
 // EventsSoFar is every progress detail the cluster emitted.

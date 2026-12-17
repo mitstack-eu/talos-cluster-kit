@@ -474,9 +474,10 @@ func judgeAttack(cases []attackCase, r attackReading) ([]string, error) {
 	return lines, nil
 }
 
-// judgeCountRises returns each reason that rose by its want, as "no_token by 25", and a problem for each reason missing
-// before or after during, or whose count rose by other than its want, where a reason with no want must stay.
-func judgeCountRises(before, after, want map[string]float64, during string) (rises, problems []string) {
+// judgeCountRises returns each reason that rose by its want, as "no_token by 25", and a problem for each reason whose
+// count is missing from either read or rose by other than its want, where a reason with no want must stay; each
+// missing count's problem names phase, such as "the probe".
+func judgeCountRises(before, after, want map[string]float64, phase string) (rises, problems []string) {
 	every := maps.Clone(before)
 	maps.Copy(every, after)
 	maps.Copy(every, want)
@@ -485,7 +486,7 @@ func judgeCountRises(before, after, want map[string]float64, during string) (ris
 		_, isCounted := after[reason]
 		rise := after[reason] - before[reason]
 		if !wasCounted || !isCounted {
-			problems = append(problems, fmt.Sprintf("the guard pod's count of %s is missing before or after %s", reason, during))
+			problems = append(problems, fmt.Sprintf("the guard pod's count of %s is missing before or after %s", reason, phase))
 		} else if rise != want[reason] {
 			problems = append(problems, fmt.Sprintf("%s rose by %s, want %s", reason, number(rise), number(want[reason])))
 		} else if rise > 0 {

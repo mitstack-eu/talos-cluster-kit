@@ -10208,9 +10208,11 @@ The proofs:
 6. From inside a guard pod, the probe reads the refused-tunnel counter on
    the guard's metrics port, 4751, for every reason. Each of 25 tunnels
    asked with no token is answered 407. The probe then reads the counter
-   again, and only the `no_token` count has risen, by exactly 25. The probe
-   judges the rise alone, so a rerun passes on a guard pod that counted
-   refusals in an earlier run. The probe runs as an ephemeral container, a
+   again, and only the `no_token` count has risen, by exactly 25. Each
+   count only grows while the guard pod runs, so the rise between the two
+   reads counts only what the pod refused between them. The probe judges
+   that rise alone, and a rerun passes on a guard pod that counted refusals
+   in an earlier run. The probe runs as an ephemeral container, a
    short-lived container Kubernetes adds to a running pod, where it shares
    the pod's network. Kubernetes cannot remove one, so it stays in the pod's
    spec until the pod is replaced.

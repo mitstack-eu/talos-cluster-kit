@@ -44,7 +44,7 @@ fi
 case "${1:-} ${2:-}" in
   drain*|cordon*|uncordon*|annotate*|taint*) [ -n "$admin" ] || {
     echo "Error from server (Forbidden): nodes is forbidden: User \"system:serviceaccount:mitstack-node:rollout\" cannot patch resource \"nodes\"" >&2; exit 1; } ;;
-  create*|delete*|"get pod/"*|"get events") [ -n "$admin" ] || {
+  create*|delete*|"get pod/"*|"get pods"|"get events") [ -n "$admin" ] || {
     echo "Error from server (Forbidden): pods is forbidden: User \"system:serviceaccount:mitstack-node:rollout\" cannot use resource \"pods\"" >&2; exit 1; } ;;
 esac
 [ "$*" != "${FAKE_FAIL:-}" ] || { echo "error: the server is currently unable to handle the request" >&2; exit 1; }
@@ -138,6 +138,8 @@ case "$*" in
   "get node/"*" --watch -o jsonpath={.status.nodeInfo.bootID}"*) boot "${2#node/}" ;;
   "get pod/"*" --watch -o jsonpath={.status.phase}"*) [ ! -f "$FAKE_STATE/probe.running" ] || echo "${FAKE_PROBE_PHASE:-Succeeded}" ;;
   "get pod/"*" -o json") probe_pod_json ;;
+  "get pods -n kube-system --field-selector=metadata.name=kube-apiserver-"*) new='["kube-apiserver","--kubelet-certificate-authority=ca.crt"]' node=${5#*=kube-apiserver-}; echo '["kube-apiserver"] True'
+    ! grep -qx mitstack.dev/verifies-kubelets=true "$FAKE_STATE/$node.annotations" 2>/dev/null || { echo "$new False"; [ "${FAKE_APISERVER_STUCK:-}" = "$node" ] || echo "$new True"; } ;;
   "get events "*) jq -cn --arg message "${FAKE_PROBE_EVENT:-}" '{items: [{lastTimestamp: "2026-12-15T09:00:00Z", message: $message}]}' ;;
   "get poddisruptionbudgets -A -o json") budgets_json ;;
   "wait --for=condition=DisruptionAllowed "*)
@@ -573,11 +575,12 @@ func TestJob_ChangesNoNodeWhenItCannotTellWhetherToForwardTheNodesLogsOrToHaveTh
 	}
 }
 
-func TestJob_RendersEachNodeForwardingItsLogsAsToldAndHasEachAPIServerVerifyKubeletsOnceToldTakingThatAwayOnlyFromANodeItGivesTheReleaseAnyway(t *testing.T) {
+func TestJob_RendersEachNodeForwardingItsLogsAsToldAndHasEachAPIServerVerifyKubeletsOnceToldWaitingForItsPodToRunVerifyingAndTakingThatAwayOnlyFromANodeItGivesTheReleaseAnyway(t *testing.T) {
 	everyNode, control := []string{"poc-cp1", "poc-cp2", "poc-worker1"}, []string{"poc-cp1", "poc-cp2"}
 	render := func(flags string) string { return "machine-config --release " + release + flags }
 	wait := func(name string) string {
-		return `kubectl wait --for=jsonpath={.metadata.annotations.mitstack\.dev/verifies-kubelets}=true --timeout=5s node/` + name
+		return `kubectl wait --for=jsonpath={.metadata.annotations.mitstack\.dev/verifies-kubelets}=true --timeout=5s node/` + name + "\n" +
+			`kubectl --kubeconfig <admin> get pods -n kube-system --field-selector=metadata.name=kube-apiserver-` + name + ` --watch -o jsonpath={.spec.containers[?(@.name=="kube-apiserver")].command} {.status.conditions[?(@.type=="Ready")].status}{"\n"}`
 	}
 	for _, tc := range []struct {
 		name, env                  string
@@ -599,7 +602,7 @@ func TestJob_RendersEachNodeForwardingItsLogsAsToldAndHasEachAPIServerVerifyKube
 
 			require.NoError(t, err, out)
 			got := slices.DeleteFunc(c.calls(t), func(call string) bool {
-				return !strings.HasPrefix(call, "machine-config ") && !strings.Contains(call, "verifies-kubelets")
+				return !strings.HasPrefix(call, "machine-config ") && !strings.Contains(call, "verifies-kubelets") && !strings.Contains(call, "kube-apiserver-")
 			})
 			assert.Equal(t, strings.Join(tc.want, "\n"), strings.Join(got, "\n"), "each node's render, then each wait for an API server to verify kubelets")
 		})
@@ -646,11 +649,13 @@ func TestJob_ChangesNoNodeAfterARefusalOrANodeThatDoesNotComeUpAtTheRelease(t *t
 		{"a control-plane node listing no address", "poc-cp2:10.0.0.5:control poc-cp1::control", "NODE_WAIT_SECONDS=0", 1, []string{}, []string{"poc-cp1 lists no internal address to read etcd at"}},
 		{"a worker listing no address", "poc-cp1:10.0.0.4:control poc-worker1::worker", "NODE_WAIT_SECONDS=0", 1, []string{}, []string{"poc-worker1 lists no internal address to reach its Talos API at"}},
 		{"a node that does not come up at the release", threeNodes, "FAKE_APPLY_IGNORED=10.0.0.4", 1, []string{"talosctl -n 10.0.0.4 apply-config --mode no-reboot --file <rendered>"}, []string{"poc-cp1"}},
+		{"an API server whose old pod reads Ready and whose new pod never does", threeNodes, "VERIFY_KUBELETS=true;FAKE_APISERVER_STUCK=poc-cp1", 1, []string{"talosctl -n 10.0.0.4 apply-config --mode no-reboot --file <rendered>"},
+			[]string{"the API server of poc-cp1 does not run with --kubelet-certificate-authority and read Ready within 5s"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newCluster(t, tc.nodes)
 
-			out, err := c.run(t, tc.env)
+			out, err := c.run(t, strings.Split(tc.env, ";")...)
 
 			var exit *exec.ExitError
 			require.ErrorAs(t, err, &exit)

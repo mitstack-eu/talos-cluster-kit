@@ -539,6 +539,8 @@ func TestConfig_RunnersScaleSetsTakeTheirMaximaFromThePublishedRoomOfThePoolsTyp
 			map[string]int{"mitstack-ci": 40, "mitstack-ci-medium": 40, "mitstack-ci-large": 20}},
 		{"a pool of at most 6 cpx32s, each holding one small job or one medium and no large", cloudPoolOf("cpx32", 6),
 			map[string]int{"mitstack-ci": 6, "mitstack-ci-medium": 6}},
+		{"a pool of at most 20 listing cx43, cpx32, cx53 and cpx42, whose first type, a cx43, the autoscaler orders", cloudPoolOf("cx43,cpx32,cx53,cpx42", 20),
+			map[string]int{"mitstack-ci": 40, "mitstack-ci-medium": 40, "mitstack-ci-large": 20}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -619,7 +621,7 @@ func TestConfig_RunnersKeepEachMaximumWhileHetznerSellsAListedTypeNowhereAndTheO
 	e.ReportNodes()
 	bothOff := e.Observe()
 
-	assert.Equal(t, map[string]int{"mitstack-ci": 80, "mitstack-ci-medium": 80, "mitstack-ci-large": 40}, sold, "the maxima while Hetzner sells every type")
+	assert.Equal(t, map[string]int{"mitstack-ci": 20, "mitstack-ci-medium": 20, "mitstack-ci-large": 20}, sold, "the maxima while Hetzner sells every type, a cpx32 ordered for a small or medium job and a cx43 for a large one")
 	assert.Equal(t, sold, scaleSetMaxima(t, e), "a stock blip lowers no scale set's maximum below its busy runners")
 	require.Equal(t, contract.Present, oneOff.State, "the observe while Hetzner sells no cx53: %s", oneOff.StatusDetail)
 	assert.Nil(t, oneOff.Unhealthy, "the health while a cx43 on sale holds a large job")

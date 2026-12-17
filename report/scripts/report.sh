@@ -3,7 +3,7 @@
 # health and the leader, each node's addresses with their types and its STATE and EPHEMERAL encryption, whether each
 # node runs the control plane, whether its API server verifies kubelets and whether its kubelet serves a certificate the
 # cluster's authority in KUBELET_CA_FILE signs for the node's address, with curl's reason when curl refuses the certificate
-# and nothing when no call reaches the kubelet, Argo CD's health
+# or the handshake fails and nothing when no call reaches the kubelet, Argo CD's health
 # of each Application and each object it applied, what each Argo CD route answers a caller without a session, Argo CD's
 # Services, Ingresses and pod images, every Ingress with its class and the addresses its status holds, CloudNativePG's
 # objects with each cluster's primary, archiving and last backup, each instance pod's role label and readiness, whether
@@ -98,9 +98,11 @@ traefik_call_seconds=5
 # pod's service account carries.
 kubelet_ca_file=${KUBELET_CA_FILE:-/var/run/secrets/kubernetes.io/serviceaccount/ca.crt}
 kubelet_call_seconds=5
-# curl exits 60 alone when it refuses the peer's certificate; any other failure, such as 7 for a closed port, 28 for a
-# timeout or 35 for a handshake the kubelet broke off, says nothing of the certificate, so the kubelet reads unread.
+# curl exits 60 when it refuses the peer's certificate, and 35 when the handshake fails, as it does against a kubelet
+# whose serving certificate request was never approved, since it has no certificate to serve. Any other failure, such
+# as 7 for a closed port or 28 for a timeout, says nothing of the certificate, so the kubelet reads unread.
 curl_refused_certificate=60
+curl_failed_handshake=35
 # At most this many entries, each a node and a host, are called at a time, and none is called once the calls have run
 # one limit.
 traefik_entries_at_once=16
@@ -200,7 +202,7 @@ kubelet_call() {
   [[ $address != *:* ]] || address="[$address]"
   limited "$limit" curl -q -sS --proto '=https' --cacert "$kubelet_ca_file" --max-time "$kubelet_call_seconds" -o /dev/null \
     "https://$address:$port/healthz" 2> "$out.err" || ended=$?
-  if [ "$ended" != 0 ] && [ "$ended" != "$curl_refused_certificate" ]; then
+  if [ "$ended" != 0 ] && [ "$ended" != "$curl_refused_certificate" ] && [ "$ended" != "$curl_failed_handshake" ]; then
     echo "report: the call to $name's kubelet ended with curl's exit $ended, so its kubelet reads unread: $(head -c 256 "$out.err")" >&2
     return 0
   fi

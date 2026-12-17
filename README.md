@@ -4267,9 +4267,10 @@ once the newest node report reads every node's kubelet verified:
    `KUBELET_CA_FILE`, which defaults to the authority the report pod's
    service-account token comes with. Each node's `kubeletServing` in the
    report reads `verified` when the call succeeds. When curl refuses the
-   kubelet's certificate, which is curl's exit 60, it reads unverified and
-   names curl's exit status and message. Every other failure leaves it `null`,
-   as the paragraphs after this list describe.
+   kubelet's certificate, which is curl's exit 60, or the handshake fails,
+   which is curl's exit 35, it reads unverified and names curl's exit status
+   and message. Every other failure leaves it `null`, as the paragraphs after
+   this list describe.
 2. `report.Read.EveryKubeletVerified`, the report reader's answer to whether
    the argument is safe to give, is true only when the report lists at least
    one node and reads each node's kubelet verified. A `null` reading counts as
@@ -4300,17 +4301,21 @@ once the newest node report reads every node's kubelet verified:
    name order, before it changes any node. A pod that still does not read
    `Ready` with the argument stops the retry the same way.
 
+The realistic unverified kubelet is one whose serving certificate request was
+never approved, for example because the approver is down. That kubelet has no
+certificate to serve, so it fails every handshake and curl ends with exit 35.
+The report reads it unverified, no API server takes the argument, and the
+cluster's health names the node under `controlplane.CauseKubeletUnverified`,
+which the paragraphs below describe.
+
 A kubelet the report could not call at all reads `null`, because a failed
-call says nothing about its certificate. Curl's exit 7 for a closed port, 28
-for a timeout and 35 for a handshake the kubelet broke off all count as
-failed calls, and so does a node that names no address or kubelet port. The
-realistic case is a kubelet whose serving certificate request was never
-approved. It holds no serving certificate, so it breaks off the handshake and
-curl ends with exit 35. A reader then sees three things:
+call says nothing about its certificate. Curl's exit 7 for a closed port and
+28 for a timeout count as failed calls, and so does a node that names no
+address or kubelet port. A reader then sees three things:
 
 - No API server takes the argument, because one `null` reading keeps
   `EveryKubeletVerified` false.
-- The cluster's health names nothing, because the cause below counts only
+- The cluster's health names nothing, because the health counts only
   kubelets that read unverified.
 - The report pod's log holds a line naming the node, curl's exit and its
   message, which starts `report: the call to <node>'s kubelet ended with

@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/netip"
 	"net/url"
+	"path/filepath"
 	"strconv"
 
 	"github.com/siderolabs/talos/pkg/machinery/cel"
@@ -63,6 +64,20 @@ func (c Cluster) adapt(generated []config.Document, role machine.Type, n Node) [
 			d.NodeIPConfig.NodeIPValidSubnets = []string{c.Network.String()}
 			if c.Release != "" {
 				d.AnnotationsConfig = map[string]string{MachineConfigAnnotation: c.Release}
+			}
+			if c.VerifiesKubelets && role == machine.TypeControlPlane {
+				if d.AnnotationsConfig == nil {
+					d.AnnotationsConfig = map[string]string{}
+				}
+				d.AnnotationsConfig[VerifiesKubeletsAnnotation] = "true"
+			}
+		case *k8s.KubeAPIServerConfigV1Alpha1:
+			if c.VerifiesKubelets {
+				if d.PodArgs == nil {
+					d.PodArgs = meta.Args{}
+				}
+				// The file Talos also names as the API server's client-ca-file holds the cluster's authority.
+				d.PodArgs["kubelet-certificate-authority"] = meta.NewArgValue(filepath.Join(constants.KubernetesAPIServerSecretsDir, "ca.crt"), nil)
 			}
 		case *k8s.KubeServiceAccountConfigV1Alpha1:
 			d.ServiceIssuer.IssuerURL = meta.URL{URL: c.ServiceAccountIssuer}

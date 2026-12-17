@@ -135,6 +135,8 @@ spec:
               value: {{ printf "%q" .UpgradeWait }}
             - name: FORWARD_LOGS
               value: {{ printf "%q" .ForwardLogs }}
+            - name: VERIFY_KUBELETS
+              value: {{ printf "%q" .VerifyKubelets }}
             - name: ISOLATE_JOBS
               value: {{ printf "%q" .IsolateJobs }}
             - name: HOLD_TAINT

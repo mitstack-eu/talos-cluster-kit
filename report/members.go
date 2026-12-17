@@ -63,6 +63,19 @@ type node struct {
 	Taints         []taint           `json:"taints"`
 	Allocatable    map[string]string `json:"allocatable"`
 	Unschedulable  bool              `json:"unschedulable"`
+	// ControlPlane and VerifiesKubelets are whether the node runs the control plane and its API server verifies kubelets.
+	ControlPlane     bool            `json:"controlPlane"`
+	VerifiesKubelets bool            `json:"verifiesKubelets"`
+	KubeletServing   *kubeletServing `json:"kubeletServing"`
+}
+
+// kubeletServing is whether a node's kubelet served a certificate the cluster's authority signs for the node's address,
+// and why not; a report from before the kit read it carries none.
+type kubeletServing struct {
+	Verified bool `json:"verified"`
+	Error    struct {
+		Message string `json:"message"`
+	} `json:"error"`
 }
 
 type taint struct {
@@ -222,10 +235,11 @@ func (r Read) Nodes(names []string) ([]Member, error) {
 }
 
 // NodeVersion is what a node report read of one node: its zone, the Talos and kubelet versions it runs, the release its
-// machine configuration names, whether it serves, and the keys of its taints; a field the report leaves out reads empty.
+// machine configuration names, whether it serves, the keys of its taints, whether it runs the control plane and whether
+// its API server verifies kubelets; a field the report leaves out reads empty.
 type NodeVersion struct {
 	Name, Zone, TalosVersion, KubeletVersion, MachineConfig string
-	Serving                                                 bool
+	Serving, ControlPlane, VerifiesKubelets                 bool
 	Taints                                                  []string
 }
 
@@ -242,7 +256,43 @@ func (r Read) NodeVersions() ([]NodeVersion, error) {
 			taints = append(taints, t.Key)
 		}
 		out = append(out, NodeVersion{Name: n.Name, Zone: n.Zone, TalosVersion: n.TalosVersion, KubeletVersion: n.KubeletVersion,
-			MachineConfig: n.MachineConfig, Serving: n.serving(), Taints: taints})
+			MachineConfig: n.MachineConfig, Serving: n.serving(), Taints: taints, ControlPlane: n.ControlPlane, VerifiesKubelets: n.VerifiesKubelets})
+	}
+	return out, nil
+}
+
+// EveryKubeletVerified is whether the report lists a node and read each one's kubelet serving a certificate the
+// cluster's authority signs, which an API server must hold before it verifies kubelets or it loses their logs and exec.
+func (r Read) EveryKubeletVerified() (bool, error) {
+	m, err := r.members()
+	if err != nil {
+		return false, err
+	}
+	every := len(m.Nodes) > 0
+	for _, n := range m.Nodes {
+		every = every && n.KubeletServing != nil && n.KubeletServing.Verified
+	}
+	return every, nil
+}
+
+// UnverifiedKubelet is a node whose kubelet the report read serving a certificate the cluster's authority does not
+// verify, and why.
+type UnverifiedKubelet struct {
+	Name, Reason string
+}
+
+// UnverifiedKubelets names each node the report read serving a kubelet certificate the cluster's authority does not
+// verify, in the report's order, leaving out a node whose kubelet the report did not read.
+func (r Read) UnverifiedKubelets() ([]UnverifiedKubelet, error) {
+	m, err := r.members()
+	if err != nil {
+		return nil, err
+	}
+	var out []UnverifiedKubelet
+	for _, n := range m.Nodes {
+		if n.KubeletServing != nil && !n.KubeletServing.Verified {
+			out = append(out, UnverifiedKubelet{Name: n.Name, Reason: n.KubeletServing.Error.Message})
+		}
 	}
 	return out, nil
 }

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Posts the node report: nodes with their zone and region labels, taints and unschedulable flag, etcd members with their
-# health and the leader, each node's addresses with their types and its STATE and EPHEMERAL encryption, Argo CD's health
+# health and the leader, each node's addresses with their types and its STATE and EPHEMERAL encryption, whether each
+# node runs the control plane, whether its API server verifies kubelets and whether its kubelet serves a certificate the
+# cluster's authority in KUBELET_CA_FILE signs for the node's address, with curl's reason when it does not, Argo CD's health
 # of each Application and each object it applied, what each Argo CD route answers a caller without a session, Argo CD's
 # Services, Ingresses and pod images, every Ingress with its class and the addresses its status holds, CloudNativePG's
 # objects with each cluster's primary, archiving and last backup, each instance pod's role label and readiness, whether
@@ -41,14 +43,14 @@
 # When a read, the body or the token request fails or times out, it posts an unsigned report whose error names it
 # instead, then exits non-zero. Once a report is posted, it gives its own CronJob's finished Jobs without a TTL the
 # one-day TTL, and exits non-zero when it cannot, or when the platform did not store a list it wanted.
-# Usage: REPORT_URL=<https url> LISTS_URL=<https url> SUBSCRIPTION_ID=<id> HOST_IP=<this pod's node> REPORT_PROOF_SCRIPT=<script> MESH_PROBE_URL=<target's url> MESH_PROBE_ANSWER=<its answer> MESH_PROBE_IDENTITY=<its SPIFFE id> MESH_PROBE_CONFIGMAP=<namespace/name> OPENBAO_MEMBERS="<name>=<https url> ..." OPENBAO_CA_FILE=<pem> KNOWN_VALUE_ROLE=<role> KNOWN_VALUE_PATH=<path in kv> [ACCOUNT_TOKEN_FILE=<file>] [SERVICE_PROBE_NAMESPACE=<namespace>] [DATABASE_CA_FILE=<pem>] ARGOCD_URL=<https url> GATEWAYS="<address> ..." EGRESS_URL=<https url> [POD_NAMESPACE=mitstack-node] [REPORT_TOKEN_FILE=/var/run/mitstack/token] [REPORT_READ_SECONDS=21] [RUNNERS_ORGANIZATION=<org> RUNNER_GROUP=<name> RUNNER_SCALE_SETS="<name> ..." RUNNERS_NAMESPACE=<namespace> RUNNER_TOKEN_FILE=<file> GITHUB_API_URL=<https url>] [READ_SEALING_CERTIFICATE=true] [ARGOCD_COMPONENT_PREFIX=component-] report.sh
+# Usage: REPORT_URL=<https url> LISTS_URL=<https url> SUBSCRIPTION_ID=<id> HOST_IP=<this pod's node> REPORT_PROOF_SCRIPT=<script> MESH_PROBE_URL=<target's url> MESH_PROBE_ANSWER=<its answer> MESH_PROBE_IDENTITY=<its SPIFFE id> MESH_PROBE_CONFIGMAP=<namespace/name> OPENBAO_MEMBERS="<name>=<https url> ..." OPENBAO_CA_FILE=<pem> KNOWN_VALUE_ROLE=<role> KNOWN_VALUE_PATH=<path in kv> [ACCOUNT_TOKEN_FILE=<file>] [SERVICE_PROBE_NAMESPACE=<namespace>] [DATABASE_CA_FILE=<pem>] [KUBELET_CA_FILE=<pem>] ARGOCD_URL=<https url> GATEWAYS="<address> ..." EGRESS_URL=<https url> [POD_NAMESPACE=mitstack-node] [REPORT_TOKEN_FILE=/var/run/mitstack/token] [REPORT_READ_SECONDS=21] [RUNNERS_ORGANIZATION=<org> RUNNER_GROUP=<name> RUNNER_SCALE_SETS="<name> ..." RUNNERS_NAMESPACE=<namespace> RUNNER_TOKEN_FILE=<file> GITHUB_API_URL=<https url>] [READ_SEALING_CERTIFICATE=true] [ARGOCD_COMPONENT_PREFIX=component-] report.sh
 # It exists so the platform sees a cluster it never dials into, as ADR 0072 requires, with os:reader and no Secret right.
 set -euo pipefail
 
 # Nine limits of 21 seconds, the token request's 5, each with a 5-second kill grace, and the post's 20 make 264, which
 # leaves 16 seconds of the Job's activeDeadlineSeconds of 280 for the tools to start. The workload, Argo CD,
-# default-deny, credential, ObjectStore, scan, OpenBao state, service probe, etcd status and egress reads and the post of
-# no list run beside them,
+# default-deny, credential, ObjectStore, scan, OpenBao state, service probe, etcd status, kubelet and egress reads and the
+# post of no list run beside them,
 # each within one limit, and OpenBao's login and the read of its known value, the mesh probe's call and the read of its outside result, which holds each gateway's reading, the admission
 # fixtures' read and their dry runs, and the pod and Ingress reads with the instance managers' calls, each within two,
 # the pod and Ingress reads with Traefik's calls within two and 5 seconds, the pod and Ingress reads with the mesh log
@@ -91,6 +93,10 @@ instance_status_max_bytes=1048576
 traefik_daemonset=traefik/traefik
 traefik_node_port=30081
 traefik_call_seconds=5
+# The report checks each kubelet's serving certificate against the authority that signs the API server's, which every
+# pod's service account carries, within 5 seconds a call.
+kubelet_ca_file=${KUBELET_CA_FILE:-/var/run/secrets/kubernetes.io/serviceaccount/ca.crt}
+kubelet_call_seconds=5
 # At most this many entries, each a node and a host, are called at a time, and none is called once the calls have run
 # one limit.
 traefik_entries_at_once=16
@@ -141,10 +147,11 @@ read_into() {
 }
 
 collect() {
-  local mesh_reads cluster_reads argocd_reads etcd_reads egress_reads lists_route_reads
+  local mesh_reads cluster_reads argocd_reads etcd_reads egress_reads lists_route_reads kubelet_reads
   # The Applications are read before the nodes, so a Job Argo CD reads completed finished before the nodes are read.
   read_into "kubectl get applications" "$work/applications.json" "$limit" kubectl get applications.argoproj.io -n argocd -o json
   read_into "kubectl get nodes" "$work/nodes.json" "$limit" kubectl get nodes -o json --show-managed-fields
+  read_kubelets & kubelet_reads=$!
   read_mesh & mesh_reads=$!
   read_egress & egress_reads=$!
   probe_lists_route & lists_route_reads=$!
@@ -157,8 +164,44 @@ collect() {
   read_beside cloudnative-pg kubectl get clusters.postgresql.cnpg.io,databases.postgresql.cnpg.io,databaseroles.postgresql.cnpg.io -A -o json
   read_beside storage-and-services kubectl get persistentvolumeclaims,storageclasses.storage.k8s.io,services -A -o json
   read_subscription_resources
-  wait "$mesh_reads" "$cluster_reads" "$argocd_reads" "$etcd_reads" "$egress_reads" "$lists_route_reads"
+  wait "$mesh_reads" "$cluster_reads" "$argocd_reads" "$etcd_reads" "$egress_reads" "$lists_route_reads" "$kubelet_reads"
   openbao_members > "$work/openbao.json"
+}
+
+# read_kubelets calls each node's kubelet at the InternalIP and port its node names, all at once, and keeps one line per
+# node with whether its serving certificate verified.
+read_kubelets() {
+  local i=0 kept name address port dir=$work/kubelets
+  mkdir "$dir"
+  : > "$work/kubelets.json"
+  # The fields are split on the unit separator, which, unlike a tab, keeps an empty field in its place.
+  while IFS=$'\x1f' read -r name address port; do
+    kubelet_call "$dir/$i" "$name" "$address" "$port" &
+    i=$((i + 1))
+  done < <(jq -r '.items[] | [.metadata.name, ([.status.addresses[]? | select(.type == "InternalIP") | .address][0] // ""),
+      (.status.daemonEndpoints.kubeletEndpoint.Port // 0 | tostring)] | join("\u001f")' "$work/nodes.json" 2> /dev/null || true)
+  wait
+  for ((kept = 0; kept < i; kept++)); do
+    cat "$dir/$kept.json" 2> /dev/null || true
+  done > "$work/kubelets.json"
+}
+
+# kubelet_call OUT NAME ADDRESS PORT calls the kubelet's /healthz, checking its certificate against the cluster's
+# authority for ADDRESS, and keeps verified when curl exits 0 whatever the kubelet answers an anonymous caller, else
+# curl's exit status and message. -q reads no ~/.curlrc.
+kubelet_call() {
+  local out=$1 name=$2 address=$3 port=$4 ended=0
+  if [ -z "$address" ] || [ "$port" = 0 ]; then
+    jq -c -n --arg name "$name" '{name: $name,
+      kubeletServing: {verified: false, error: {exitStatus: null, message: "the node names no kubelet address and port to call"}}}' > "$out.json"
+    return 0
+  fi
+  [[ $address != *:* ]] || address="[$address]"
+  limited "$limit" curl -q -sS --proto '=https' --cacert "$kubelet_ca_file" --max-time "$kubelet_call_seconds" -o /dev/null \
+    "https://$address:$port/healthz" 2> "$out.err" || ended=$?
+  jq -c -n --arg name "$name" --argjson ended "$ended" --rawfile stderr "$out.err" '{name: $name, kubeletServing: (
+    if $ended == 0 then {verified: true}
+    else {verified: false, error: {exitStatus: $ended, message: ($stderr | rtrimstr("\n") | .[0:256])}} end)}' > "$out.json"
 }
 
 # probe_lists_route posts no list to LISTS_URL, so the body sends each list apart only when the platform answers as one
@@ -932,6 +975,7 @@ body() {
     --arg component_prefix "${ARGOCD_COMPONENT_PREFIX:-}" \
     --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     --slurpfile nodes "$work/nodes.json" \
+    --slurpfile kubelets "$work/kubelets.json" \
     --slurpfile applications "$work/applications.json" \
     --slurpfile jwks "$work/jwks.json" \
     --rawfile members "$work/members.txt" \
@@ -1453,7 +1497,10 @@ body() {
         taints: [.spec.taints[]? | {key, value: (.value // null), effect}],
         unschedulable: (.spec.unschedulable // false),
         machineConfig: (.metadata.annotations["mitstack.dev/machine-config"] // null),
-        serverCreatedAt: (.metadata.annotations["mitstack.dev/server-created"] // null)
+        serverCreatedAt: (.metadata.annotations["mitstack.dev/server-created"] // null),
+        controlPlane: (.metadata.labels // {} | has("node-role.kubernetes.io/control-plane")),
+        verifiesKubelets: ((.metadata.annotations["mitstack.dev/verifies-kubelets"] // "") == "true"),
+        kubeletServing: (.metadata.name as $name | [$kubelets[] | select(.name == $name) | .kubeletServing] | first // null)
       }],
       etcd: etcd,
       systemVolumes: beside($volumes_status; $volumes_err;

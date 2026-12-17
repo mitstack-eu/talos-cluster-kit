@@ -663,7 +663,7 @@ func TestTokenExpiry_ReadsWhenATokenStopsBeingValid(t *testing.T) {
 }
 
 func TestAttackLookupPolicy_LetsTheGuardLookUpAndReachEachHostOfTheSetByExactNameUnderTheRunsOwnName(t *testing.T) {
-	in := inputs{label: "mit7286", platform: "https://203.0.113.7"}
+	in := inputs{label: "attack-run", platform: "https://203.0.113.7"}
 	hosts := attackReachHosts(testAttackTargets())
 	job := report.ReachJob{Version: "v1", Blocks: []report.ReachBlock{{Block: attackBlock, Hosts: hosts[attackBlock]},
 		{Block: attackOtherBlock, Hosts: hosts[attackOtherBlock]}}}
@@ -695,7 +695,7 @@ func TestAttackLookupPolicy_LetsTheGuardLookUpAndReachEachHostOfTheSetByExactNam
 	require.NoError(t, json.Unmarshal(raw, &policy))
 	assert.Equal(t, attackLookupPolicyName, policy.Metadata.Name)
 	assert.Equal(t, components.EgressGuardNamespace, policy.Metadata.Namespace)
-	assert.Equal(t, "mit7286", policy.Metadata.Labels[loopLabel])
+	assert.Equal(t, "attack-run", policy.Metadata.Labels[loopLabel])
 	assert.Equal(t, components.EgressGuardName, policy.Spec.EndpointSelector.MatchLabels["k8s:app.kubernetes.io/name"])
 	require.NotEmpty(t, policy.Spec.Egress)
 	require.NotEmpty(t, policy.Spec.Egress[0].ToPorts)
@@ -855,7 +855,7 @@ func TestJudgeSignature_QuotesThePolicysRefusalOfTheUnsignedDigestBesideTheSigne
 }
 
 func TestAttackJob_RunsRestrictedUnderTheNamedAccountWithItsTokensOrOnItsNode(t *testing.T) {
-	in := inputs{label: "mit7286", toolsImage: testToolsImage}
+	in := inputs{label: "attack-run", toolsImage: testToolsImage}
 	type podSpec struct {
 		ServiceAccountName           string `json:"serviceAccountName"`
 		AutomountServiceAccountToken *bool  `json:"automountServiceAccountToken"`
@@ -890,7 +890,7 @@ func TestAttackJob_RunsRestrictedUnderTheNamedAccountWithItsTokensOrOnItsNode(t 
 	attackLabels, attack := read(attackJob(in, "attack", "true", egressnames.CopyAccountPrefix+attackBlock, "", true))
 	_, bypass := read(attackJob(in, "bypass", "true", "default", "worker-1", false))
 
-	assert.Equal(t, "mit7286", attackLabels[loopLabel])
+	assert.Equal(t, "attack-run", attackLabels[loopLabel])
 	assert.Equal(t, egressnames.CopyAccountPrefix+attackBlock, attack.ServiceAccountName)
 	require.NotNil(t, attack.AutomountServiceAccountToken)
 	assert.False(t, *attack.AutomountServiceAccountToken, "the pod holds only the tokens the run hands it")
@@ -910,7 +910,7 @@ func TestAttackJob_RunsRestrictedUnderTheNamedAccountWithItsTokensOrOnItsNode(t 
 
 // Kyverno judges a Job's pod template by each pod policy the kit holds, unless the policy skips the Job's namespace.
 func TestAttackJob_PassesEveryPodPolicyOfTheKitThatJudgesTheAttacksNamespace(t *testing.T) {
-	in := inputs{label: "mit7286", toolsImage: "ghcr.io/mitstack-eu/talos-cluster-kit-tools:mit7286.bb5dd48190a0@sha256:" + strings.Repeat("a", 64)}
+	in := inputs{label: "attack-run", toolsImage: "ghcr.io/mitstack-eu/talos-cluster-kit-tools:attack-run.bb5dd48190a0@sha256:" + strings.Repeat("a", 64)}
 	namespace := map[string]any{"metadata": map[string]any{"name": attackNamespace}}
 	jobs := map[string]map[string]any{
 		"the attack": attackJob(in, "attack", "true", egressnames.CopyAccountPrefix+attackBlock, "", true),

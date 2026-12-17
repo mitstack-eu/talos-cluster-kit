@@ -387,7 +387,7 @@ func TestCLI_TakesTheAttackRunOnlyBesideTheReachHostsItRunsAgainst(t *testing.T)
 			var stderr bytes.Buffer
 			var got inputs
 
-			code := cli(append([]string{"-label", "mit7286", "-tools-image", testToolsImage}, c.args...), envWithout(), &stderr,
+			code := cli(append([]string{"-label", "attack-run", "-tools-image", testToolsImage}, c.args...), envWithout(), &stderr,
 				func(_ context.Context, in inputs) error {
 					got = in
 					return nil
@@ -401,7 +401,7 @@ func TestCLI_TakesTheAttackRunOnlyBesideTheReachHostsItRunsAgainst(t *testing.T)
 }
 
 func TestCommitRunArgs_PassesTheAttackToTheRunInsideTheCommitsTree(t *testing.T) {
-	in := inputs{label: "mit7286", commit: "bb5dd48190a03ab21ee8e357951686313f2761e7", toolsImage: testToolsImage,
+	in := inputs{label: "attack-run", commit: "bb5dd48190a03ab21ee8e357951686313f2761e7", toolsImage: testToolsImage,
 		reachHosts: "/srv/run/reach-hosts", attack: true}
 
 	got := commitRunArgs(in)

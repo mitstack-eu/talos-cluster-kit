@@ -8,9 +8,9 @@ import (
 )
 
 // CauseKubeletUnverified is the cause a plane reads unhealthy with while the newest node report reads a kubelet serving
-// a certificate the cluster's authority does not verify, which keeps every API server from verifying kubelets, word for
-// word as the catalogue type lists it under failures.
-const CauseKubeletUnverified = "a node's kubelet serves a certificate the cluster's authority does not verify, so no API server verifies the kubelets it calls for logs and exec; the detail names each node and why, so check that its serving certificate request was approved"
+// a certificate the cluster's authority does not verify, true whether or not the API servers verify kubelets yet, word
+// for word as the catalogue type lists it under failures.
+const CauseKubeletUnverified = "a node's kubelet serves a certificate the cluster's authority does not verify, so an API server that checks kubelet certificates cannot read that node's logs or run commands on it, and one that does not check them yet starts checking only once every kubelet reads verified; the detail names each node and why, so check that the node's serving certificate request was approved"
 
 // kubeletsUnverified names each node the newest node report reads serving a kubelet certificate the cluster's
 // authority does not verify, and nothing for a report from before the kit read the kubelets.

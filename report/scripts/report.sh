@@ -2,7 +2,8 @@
 # Posts the node report: nodes with their zone and region labels, taints and unschedulable flag, etcd members with their
 # health and the leader, each node's addresses with their types and its STATE and EPHEMERAL encryption, whether each
 # node runs the control plane, whether its API server verifies kubelets and whether its kubelet serves a certificate the
-# cluster's authority in KUBELET_CA_FILE signs for the node's address, with curl's reason when it does not, Argo CD's health
+# cluster's authority in KUBELET_CA_FILE signs for the node's address, with curl's reason when curl refuses the certificate
+# and nothing when no call reaches the kubelet, Argo CD's health
 # of each Application and each object it applied, what each Argo CD route answers a caller without a session, Argo CD's
 # Services, Ingresses and pod images, every Ingress with its class and the addresses its status holds, CloudNativePG's
 # objects with each cluster's primary, archiving and last backup, each instance pod's role label and readiness, whether
@@ -97,6 +98,9 @@ traefik_call_seconds=5
 # pod's service account carries.
 kubelet_ca_file=${KUBELET_CA_FILE:-/var/run/secrets/kubernetes.io/serviceaccount/ca.crt}
 kubelet_call_seconds=5
+# curl exits 60 alone when it refuses the peer's certificate; any other failure, such as 7 for a closed port, 28 for a
+# timeout or 35 for a handshake the kubelet broke off, says nothing of the certificate, so the kubelet reads unread.
+curl_refused_certificate=60
 # At most this many entries, each a node and a host, are called at a time, and none is called once the calls have run
 # one limit.
 traefik_entries_at_once=16
@@ -184,18 +188,22 @@ read_kubelets() {
   done > "$work/kubelets.json"
 }
 
-# kubelet_call OUT NAME ADDRESS PORT reads verified when curl exits 0, whatever the kubelet answers an anonymous caller.
+# kubelet_call OUT NAME ADDRESS PORT reads verified when curl exits 0, whatever the kubelet answers an anonymous caller,
+# and writes no reading when no call reaches the kubelet, so a kubelet the report could not call never reads verified.
 # -q reads no ~/.curlrc.
 kubelet_call() {
   local out=$1 name=$2 address=$3 port=$4 ended=0
   if [ -z "$address" ] || [ "$port" = 0 ]; then
-    jq -c -n --arg name "$name" '{name: $name,
-      kubeletServing: {verified: false, error: {exitStatus: null, message: "the node names no kubelet address and port to call"}}}' > "$out.json"
+    echo "report: $name names no kubelet address and port to call, so its kubelet reads unread" >&2
     return 0
   fi
   [[ $address != *:* ]] || address="[$address]"
   limited "$limit" curl -q -sS --proto '=https' --cacert "$kubelet_ca_file" --max-time "$kubelet_call_seconds" -o /dev/null \
     "https://$address:$port/healthz" 2> "$out.err" || ended=$?
+  if [ "$ended" != 0 ] && [ "$ended" != "$curl_refused_certificate" ]; then
+    echo "report: the call to $name's kubelet ended with curl's exit $ended, so its kubelet reads unread: $(head -c 256 "$out.err")" >&2
+    return 0
+  fi
   jq -c -n --arg name "$name" --argjson ended "$ended" --rawfile stderr "$out.err" '{name: $name, kubeletServing: (
     if $ended == 0 then {verified: true}
     else {verified: false, error: {exitStatus: $ended, message: ($stderr | rtrimstr("\n") | .[0:256])}} end)}' > "$out.json"

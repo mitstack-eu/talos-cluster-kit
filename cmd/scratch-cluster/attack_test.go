@@ -32,6 +32,7 @@ import (
 	"github.com/mitstack-eu/block-kit/helpers/reportproof"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
+	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -907,6 +908,78 @@ func TestAttackJob_RunsRestrictedUnderTheNamedAccountWithItsTokensOrOnItsNode(t 
 	assert.Empty(t, bypass.Volumes, "the bypass pod holds no token")
 }
 
+// Kyverno judges a Job's pod template by each pod policy the kit holds, unless the policy skips the Job's namespace.
+func TestAttackJob_PassesEveryPodPolicyOfTheKitThatJudgesTheAttacksNamespace(t *testing.T) {
+	in := inputs{label: "mit7286", toolsImage: "ghcr.io/mitstack-eu/talos-cluster-kit-tools:mit7286.bb5dd48190a0@sha256:" + strings.Repeat("a", 64)}
+	namespace := map[string]any{"metadata": map[string]any{"name": attackNamespace}}
+	jobs := map[string]map[string]any{
+		"the attack": attackJob(in, "attack", "true", egressnames.CopyAccountPrefix+attackBlock, "", true),
+		"the bypass": attackJob(in, "bypass", "true", "default", "worker-1", false),
+	}
+	policies := podPolicies(t, attackNamespace)
+	require.NotEmpty(t, policies)
+
+	var refused []string
+	for job, built := range jobs {
+		var parsed map[string]any
+		raw, err := json.Marshal(built)
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(raw, &parsed))
+		template := testutil.Field(t, parsed, "spec", "template").(map[string]any)
+		for name, policy := range policies {
+			if !testutil.Admits(t, policy, template, namespace) {
+				refused = append(refused, job+" Job is refused by "+name)
+			}
+		}
+	}
+
+	slices.Sort(refused)
+	assert.Empty(t, refused)
+}
+
+// podPolicies are the kit's ValidatingPolicies that judge a pod made in namespace, by name.
+func podPolicies(t *testing.T, namespace string) map[string]map[string]any {
+	t.Helper()
+	policies := map[string]map[string]any{}
+	for _, set := range []components.Set{components.Default(), components.HostingServed()} {
+		for _, m := range slices.Concat(set.Served, set.Inline) {
+			for _, doc := range testutil.Documents(t, m.Bytes) {
+				if doc["kind"] != "ValidatingPolicy" || !judgesPods(t, doc) || skipsNamespace(t, doc, namespace) {
+					continue
+				}
+				policies[testutil.Field(t, doc, "metadata", "name").(string)] = doc
+			}
+		}
+	}
+	return policies
+}
+
+func judgesPods(t *testing.T, policy map[string]any) bool {
+	t.Helper()
+	for _, rule := range testutil.Field(t, policy, "spec", "matchConstraints", "resourceRules").([]any) {
+		if slices.Contains(testutil.Field(t, rule, "resources").([]any), any("pods")) {
+			return true
+		}
+	}
+	return false
+}
+
+func skipsNamespace(t *testing.T, policy map[string]any, namespace string) bool {
+	t.Helper()
+	selector, _ := testutil.Field(t, policy, "spec", "matchConstraints").(map[string]any)["namespaceSelector"].(map[string]any)
+	if selector == nil {
+		return false
+	}
+	for _, expression := range testutil.Field(t, selector, "matchExpressions").([]any) {
+		require.Equal(t, "kubernetes.io/metadata.name", testutil.Field(t, expression, "key"), "a selector this test reads")
+		require.Equal(t, "NotIn", testutil.Field(t, expression, "operator"), "a selector this test reads")
+		if slices.Contains(testutil.Field(t, expression, "values").([]any), any(namespace)) {
+			return true
+		}
+	}
+	return false
+}
+
 func TestMonitorProbe_RunsCiliumsDropMonitorAgainstTheAgentsOwnSocket(t *testing.T) {
 	pod := []byte(`{"spec":{"containers":[{"name":"cilium-agent","image":"registry.example/cilium/cilium:v1.0.0@sha256:dddd",
 	"volumeMounts":[{"name":"bpf-maps","mountPath":"/sys/fs/bpf"},{"name":"cilium-run","mountPath":"/var/run/cilium"}]}]}}`)
@@ -1124,28 +1197,79 @@ func TestMonitorSeconds_OutlastsEveryWaitBetweenTheMonitorsStartAndTheDrop(t *te
 		"the monitor's timeout starts before it listens, and the bypass Job may take its whole wait")
 }
 
-func TestAwaitMonitorListening_EndsWithTheStreamsErrorWhenTheLogEndsFirst(t *testing.T) {
-	followed := make(chan error, 1)
-	followed <- fmt.Errorf("GET /log answered 400: container is waiting to start")
-	close(followed)
+func TestAwaitMonitorStarted_EndsWithTheStreamsErrorWhenTheLogEndsFirst(t *testing.T) {
+	ended := make(chan error, 1)
+	ended <- fmt.Errorf("GET /log answered 400: container is waiting to start")
+	close(ended)
+	log := monitorLog{lines: func() []string { return []string{"level=info starting"} }, started: make(chan struct{}), ended: ended}
 
-	err := awaitMonitorListening(make(chan struct{}), followed, func() []string { return []string{"level=info starting"} }, time.Minute)
+	err := awaitMonitorStarted(log, func() string { return "waiting: ContainerCreating" }, time.Minute)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "answered 400")
 	assert.Contains(t, err.Error(), "level=info starting", "what the monitor printed before its log ended")
 }
 
-func TestAwaitMonitorListening_PassesOnceTheMonitorListensAndFailsAfterTheWait(t *testing.T) {
-	listening := make(chan struct{})
-	close(listening)
+func TestAwaitMonitorStarted_PassesOnceTheMonitorStartsAndFailsAfterTheWait(t *testing.T) {
+	started := make(chan struct{})
+	close(started)
+	nothing := func() []string { return nil }
+	state := func() string { return "running since 2026-12-16T23:02:11Z" }
 
-	heard := awaitMonitorListening(listening, make(chan error), func() []string { return nil }, time.Minute)
-	silent := awaitMonitorListening(make(chan struct{}), make(chan error), func() []string { return nil }, 10*time.Millisecond)
+	heard := awaitMonitorStarted(monitorLog{lines: nothing, started: started, ended: make(chan error)}, state, time.Minute)
+	silent := awaitMonitorStarted(monitorLog{lines: nothing, started: make(chan struct{}), ended: make(chan error)}, state, 10*time.Millisecond)
 
 	assert.NoError(t, heard)
 	require.Error(t, silent)
-	assert.Contains(t, silent.Error(), monitorListening)
+	assert.Contains(t, silent.Error(), monitorStarted)
+}
+
+// A monitor that never starts is reported with what it printed and the state the API gives its container, since the
+// wait alone cannot tell a container that never ran from a monitor that printed something else.
+func TestAwaitMonitorStarted_QuotesWhatTheMonitorPrintedAndItsContainersStateWhenItNeverStarts(t *testing.T) {
+	for name, c := range map[string]struct {
+		printed []string
+		want    string
+	}{
+		"a monitor that printed an error": {printed: []string{`level=error msg="Cannot open monitor socket"`}, want: `level=error msg="Cannot open monitor socket"`},
+		"a monitor that printed nothing":  {printed: nil, want: "printed nothing"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log := monitorLog{lines: func() []string { return c.printed }, started: make(chan struct{}), ended: make(chan error)}
+
+			err := awaitMonitorStarted(log, func() string { return "running since 2026-12-16T23:02:11Z" }, 10*time.Millisecond)
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), c.want)
+			assert.Contains(t, err.Error(), "running since 2026-12-16T23:02:11Z", "the container's state as the API reports it")
+		})
+	}
+}
+
+func TestEphemeralState_SaysWhatTheAPIReportsOfTheNamedContainer(t *testing.T) {
+	pod := func(statuses string) []byte {
+		return []byte(`{"status":{"ephemeralContainerStatuses":[{"name":"other","state":{"running":{"startedAt":"2026-12-16T22:00:00Z"}}},` + statuses + `]}}`)
+	}
+	for name, c := range map[string]struct {
+		pod  []byte
+		want string
+	}{
+		"a running container": {pod: pod(`{"name":"drop-monitor","state":{"running":{"startedAt":"2026-12-16T23:02:11Z"}}}`),
+			want: "running since 2026-12-16T23:02:11Z"},
+		"a waiting container": {pod: pod(`{"name":"drop-monitor","state":{"waiting":{"reason":"ErrImagePull","message":"pull access denied"}}}`),
+			want: "waiting: ErrImagePull: pull access denied"},
+		"an ended container": {pod: pod(`{"name":"drop-monitor","state":{"terminated":{"exitCode":1,"reason":"Error","message":"no socket"}}}`),
+			want: "ended with exit code 1: Error: no socket"},
+		"a container the pod lists no status for": {pod: pod(`{"name":"another","state":{}}`),
+			want: "the pod lists no status for the container drop-monitor"},
+		"an answer that is no pod": {pod: []byte(`not json`), want: "reading the pod"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := ephemeralState(c.pod, "drop-monitor")
+
+			assert.Contains(t, got, c.want)
+		})
+	}
 }
 
 func TestStopFollow_SaysWhetherTheMonitorsLogEndedBeforeTheRunStoppedIt(t *testing.T) {
@@ -1199,33 +1323,50 @@ func TestReferrerDigest_ReadsTheTagCosignWritesWhenTheRegistryRefusesItsReferrer
 	assert.Equal(t, bundle, got)
 }
 
-func TestFollowLog_ReadsEachLineAndSaysOnceTheMonitorListens(t *testing.T) {
+func TestFollowLog_ReadsEachLineAndSaysOnceTheMonitorStarted(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, monitorListening+" ...\nxx drop (Policy denied) flow 0x0 to endpoint 0\n")
+		_, _ = io.WriteString(w, monitorStarted+"\nxx drop (Policy denied) flow 0x0 to endpoint 0\n")
 	}))
 	defer srv.Close()
 
-	lines, listening, ended := followLog(context.Background(), &access{kube: srv.Client(), base: srv.URL}, "/log")
+	log := followLog(context.Background(), &access{kube: srv.Client(), base: srv.URL}, "/log")
 
-	<-listening
-	require.NoError(t, <-ended)
-	assert.Equal(t, []string{monitorListening + " ...", "xx drop (Policy denied) flow 0x0 to endpoint 0"}, lines())
+	<-log.started
+	require.NoError(t, <-log.ended)
+	assert.Equal(t, []string{monitorStarted, "xx drop (Policy denied) flow 0x0 to endpoint 0"}, log.lines())
+}
+
+// Cilium's monitor prints its "Listening for events" line only when another reader, such as Hubble, already reads the
+// agent's events, and prints "Press Ctrl-C to quit" just before it connects either way.
+func TestFollowLog_SaysTheMonitorStartedWhenItPrintsNoListeningLineWithNoOtherReader(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "Press Ctrl-C to quit\n")
+	}))
+	defer srv.Close()
+
+	log := followLog(context.Background(), &access{kube: srv.Client(), base: srv.URL}, "/log")
+
+	select {
+	case <-log.started:
+	case <-time.After(5 * time.Second):
+		t.Errorf("a monitor that printed %q is connecting to the agent, and the run still waits for it", "Press Ctrl-C to quit")
+	}
 }
 
 func TestFollowLog_EndsWithTheAPIServersAnswerWhenItRefusesTheStream(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
-		_, _ = io.WriteString(w, `{"message":"container \"drop-monitor\" is waiting to start: `+monitorListening+`"}`)
+		_, _ = io.WriteString(w, `{"message":"container \"drop-monitor\" is waiting to start: `+monitorStarted+`"}`)
 	}))
 	defer srv.Close()
 
-	_, listening, ended := followLog(context.Background(), &access{kube: srv.Client(), base: srv.URL}, "/log")
+	log := followLog(context.Background(), &access{kube: srv.Client(), base: srv.URL}, "/log")
 
-	err := <-ended
+	err := <-log.ended
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "400")
 	select {
-	case <-listening:
+	case <-log.started:
 		t.Error("an error answer naming the monitor's line is no line of the monitor's")
 	default:
 	}

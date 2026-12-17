@@ -467,20 +467,22 @@ first message of a TLS connection, which names the server the caller wants.
 
 The scratch run's attack on the egress guard runs a bash script in a pod.
 `cmd/scratch-cluster/attack_test.go` runs that script on your machine against
-two fakes of the guard. The first is a fake
-`curl`, which logs its arguments and answers 407, the status the guard gives
-a refused call. The test then checks the token, the trace id header, which
-names the case so the guard's log line for it can be found, and the arguments
-of each call, including that no call turns curl's certificate check off. The
-same fake curl stands in for the call that skips the guard. The second is a
-local listener. It answers each
-`CONNECT`, the request that opens a tunnel, which the script sends with bash
-alone. Bash is used there because curl can neither hold a tunnel silent,
-open with nothing sent through it, nor send a hello split into one-byte
-pieces. The listener records the host and token each tunnel carries, and
-counts the bytes that follow the `CONNECT`. The too-long hello's count must
-outgrow the 64 KiB and 64 bytes the guard holds while a hello arrives, the
-most it reads before it closes a tunnel whose hello has not ended.
+two fakes of the guard. The first is a fake `curl`, which logs its arguments
+and answers 407, the status the guard gives a refused call. The test then
+checks the token, the trace id header, which names the case so the guard's
+log line for it can be found, and the arguments of each call, including that
+no call turns curl's certificate check off. The same fake curl stands in for
+the call that skips the guard, a direct call past the guard that Cilium, the
+cluster's network layer, must drop. The second is a local listener. It
+answers each `CONNECT`, the request that opens a tunnel, which the script
+sends with bash alone. Bash does two things there that curl cannot. It holds
+a tunnel open while sending nothing through it, and it sends a hello split
+into one-byte pieces. The listener records the host and token
+each tunnel carries, and counts the bytes that follow the `CONNECT`. The
+too-long hello's count must outgrow the guard's limit, a single size of 64
+KiB plus 64 bytes. That is the most the guard holds while a hello arrives,
+and it closes a tunnel whose hello has not ended by then. The 64 KiB is the
+largest hello Go's TLS server reads.
 
 The functions that decide whether a case passed, such as `judgeAttack` in
 `cmd/scratch-cluster/attack.go`, compare each case's answer, log line and

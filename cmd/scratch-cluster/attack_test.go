@@ -1210,6 +1210,35 @@ func TestAwaitMonitorStarted_EndsWithTheStreamsErrorWhenTheLogEndsFirst(t *testi
 	assert.Contains(t, err.Error(), "level=info starting", "what the monitor printed before its log ended")
 }
 
+func TestAwaitMonitorStarted_SaysTheLogEndedWithNoErrorWhenItEndsCleanlyBeforeTheStart(t *testing.T) {
+	ended := make(chan error)
+	close(ended)
+	log := monitorLog{lines: func() []string { return nil }, started: make(chan struct{}), ended: ended}
+
+	err := awaitMonitorStarted(log, func() string { return "ended with exit code 1: Error: " }, time.Minute)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "ended with no error")
+	assert.NotContains(t, err.Error(), "<nil>")
+}
+
+// A log that ends cleanly just after the start line leaves both channels ready, and the start must win each time.
+func TestAwaitMonitorStarted_PassesWhenTheLogEndsCleanlyRightAfterTheMonitorStarted(t *testing.T) {
+	started, ended := make(chan struct{}), make(chan error)
+	close(started)
+	close(ended)
+	log := monitorLog{lines: func() []string { return []string{monitorStarted} }, started: started, ended: ended}
+
+	var refused []error
+	for range 200 {
+		if err := awaitMonitorStarted(log, func() string { return "running" }, time.Minute); err != nil {
+			refused = append(refused, err)
+		}
+	}
+
+	assert.Empty(t, refused, "a monitor that printed %q started, whatever its log did next", monitorStarted)
+}
+
 func TestAwaitMonitorStarted_PassesOnceTheMonitorStartsAndFailsAfterTheWait(t *testing.T) {
 	started := make(chan struct{})
 	close(started)
@@ -1323,24 +1352,11 @@ func TestReferrerDigest_ReadsTheTagCosignWritesWhenTheRegistryRefusesItsReferrer
 	assert.Equal(t, bundle, got)
 }
 
-func TestFollowLog_ReadsEachLineAndSaysOnceTheMonitorStarted(t *testing.T) {
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, monitorStarted+"\nxx drop (Policy denied) flow 0x0 to endpoint 0\n")
-	}))
-	defer srv.Close()
-
-	log := followLog(context.Background(), &access{kube: srv.Client(), base: srv.URL}, "/log")
-
-	<-log.started
-	require.NoError(t, <-log.ended)
-	assert.Equal(t, []string{monitorStarted, "xx drop (Policy denied) flow 0x0 to endpoint 0"}, log.lines())
-}
-
 // Cilium's monitor prints its "Listening for events" line only when another reader, such as Hubble, already reads the
 // agent's events, and prints "Press Ctrl-C to quit" just before it connects either way.
-func TestFollowLog_SaysTheMonitorStartedWhenItPrintsNoListeningLineWithNoOtherReader(t *testing.T) {
+func TestFollowLog_ReadsEachLineAndSaysOnceTheMonitorStartedWithNoListeningLine(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, "Press Ctrl-C to quit\n")
+		_, _ = io.WriteString(w, "Press Ctrl-C to quit\nxx drop (Policy denied) flow 0x0 to endpoint 0\n")
 	}))
 	defer srv.Close()
 
@@ -1349,8 +1365,10 @@ func TestFollowLog_SaysTheMonitorStartedWhenItPrintsNoListeningLineWithNoOtherRe
 	select {
 	case <-log.started:
 	case <-time.After(5 * time.Second):
-		t.Errorf("a monitor that printed %q is connecting to the agent, and the run still waits for it", "Press Ctrl-C to quit")
+		t.Fatalf("a monitor that printed %q is connecting to the agent, and the run still waits for it", "Press Ctrl-C to quit")
 	}
+	require.NoError(t, <-log.ended)
+	assert.Equal(t, []string{"Press Ctrl-C to quit", "xx drop (Policy denied) flow 0x0 to endpoint 0"}, log.lines())
 }
 
 func TestFollowLog_EndsWithTheAPIServersAnswerWhenItRefusesTheStream(t *testing.T) {

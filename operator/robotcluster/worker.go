@@ -831,7 +831,8 @@ type robotReadKey struct {
 	name   string
 }
 
-// read reads the dedicated server, its vSwitch and its firewall once in a snapshot, which the three observers share.
+// read reads the dedicated server, its vSwitch and its firewall once in an observe pass, whose three observers share
+// the reading, and afresh outside one.
 func (t robotTarget) read(ctx context.Context) (robotState, error) {
 	return reqcache.Viewed(ctx, robotReadKey{t.server, t.name}, func() (robotState, error) { return t.readAfresh(ctx) })
 }

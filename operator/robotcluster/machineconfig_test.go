@@ -1372,3 +1372,81 @@ func TestUpgrade_GivesEveryZoneThePinnedTalosWhileAnOpenBaoMemberReadsSealedOnAC
 	assert.Equal(t, controlplane.Locations, e.ZonesRun(), "the zones whose rollout Job ran, in turn")
 	assert.Empty(t, e.EarlierTalos, "the nodes the newest report reads on another Talos release")
 }
+
+const selfSigned = "curl: (60) SSL certificate problem: self-signed certificate"
+
+// readKubelets has each report read a kubelet self-signed while its node runs an earlier release's configuration, and
+// always on stuck, and verified otherwise. It returns which control-plane nodes' API servers verify kubelets since their
+// zone's Job ran with VERIFY_KUBELETS true.
+func readKubelets(t *testing.T, e *robotclustertest.Env, stuck string) map[string]bool {
+	t.Helper()
+	verifying, control := map[string]bool{}, map[string]bool{}
+	for _, s := range e.ByRole(controlplane.RoleNode) {
+		control[s.Name] = true
+	}
+	e.EditReport = func(body map[string]any) {
+		for _, node := range body["nodes"].([]map[string]any) {
+			name := node["name"].(string)
+			node["controlPlane"], node["verifiesKubelets"], node["kubeletServing"] = control[name], verifying[name], map[string]any{"verified": true}
+			if _, earlier := e.Earlier[name]; earlier || name == stuck {
+				node["kubeletServing"] = map[string]any{"verified": false, "error": map[string]any{"exitStatus": 60, "message": selfSigned}}
+			}
+		}
+	}
+	e.OnZoneRan = func(zone string) {
+		jobs := testutil.Kind(testutil.Documents(t, []byte(e.GitHub.RepoFiles(e.Repo())[noderollout.Path(e.Release(), zone)])), "Job")
+		require.Len(t, jobs, 1, "the rollout of %s", zone)
+		verify := testutil.ContainerEnv(t, testutil.Field(t, jobs[0], "spec", "template", "spec", "containers", "0"))["VERIFY_KUBELETS"]
+		for _, s := range controlplane.ServersIn(e.ByRole(controlplane.RoleNode), zone) {
+			if verify == "true" {
+				verifying[s.Name] = true
+			}
+		}
+	}
+	return verifying
+}
+
+func TestUpdate_GivesAClusterWhoseKubeletsAreSelfSignedTheReleaseThenEachAPIServerTheKubeletAuthorityInASecondPassOnceEveryKubeletReadsVerified(t *testing.T) {
+	t.Parallel()
+	e := standingCluster(t)
+	verifying := readKubelets(t, e, "")
+	behind(e)
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+
+	obs, err := e.Settle()
+
+	require.NoError(t, err)
+	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
+	ran := e.ZonesRun()
+	require.Greater(t, len(ran), len(controlplane.Locations), "the zones run: %q", ran)
+	assert.Equal(t, controlplane.Locations, ran[:len(controlplane.Locations)], "each zone takes the release before every kubelet reads verified")
+	for _, zone := range ran[len(controlplane.Locations):] {
+		assert.NotEmpty(t, controlplane.ServersIn(e.ByRole(controlplane.RoleNode), zone), "a second run of %s, which holds no control-plane node", zone)
+	}
+	for _, s := range e.ByRole(controlplane.RoleNode) {
+		assert.True(t, verifying[s.Name], "%s's API server verifies kubelets once every kubelet reads verified", s.Name)
+	}
+	assert.Empty(t, rollouts(e), "main holds no rollout once every API server verifies kubelets")
+	assert.Nil(t, obs.Unhealthy, "the health of a cluster whose every kubelet reads verified")
+}
+
+func TestUpdate_GivesNoAPIServerTheKubeletAuthorityWhileANodeStaysUnverifiedAndNamesThatNodeAndWhyInTheClustersHealth(t *testing.T) {
+	t.Parallel()
+	e := standingCluster(t)
+	stuck := e.Plane().Name("worker")
+	verifying := readKubelets(t, e, stuck)
+	behind(e)
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+
+	obs, err := e.Settle()
+
+	require.NoError(t, err)
+	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
+	assert.Equal(t, controlplane.Locations, e.ZonesRun(), "each zone takes the release once")
+	assert.Empty(t, verifying, "an API server verifying kubelets while one reads unverified")
+	require.NotNil(t, obs.Unhealthy, "the cluster's health")
+	assert.Equal(t, controlplane.CauseKubeletUnverified, obs.Unhealthy.Cause)
+	assert.Contains(t, obs.Unhealthy.Detail, stuck+": "+selfSigned, "the health names the node and why its kubelet reads unverified")
+}

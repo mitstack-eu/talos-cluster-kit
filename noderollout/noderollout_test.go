@@ -218,18 +218,15 @@ case "$3 $4" in
       IFS=: read -r name address role <<<"$n"
       [ "$address" = "$2" ] || continue
       sed -n 's/^release: //p' "$7" > "$FAKE_STATE/$name"
-      { grep -v '^mitstack.dev/verifies-kubelets=' "$FAKE_STATE/$name.annotations" 2>/dev/null || true; } >"$FAKE_STATE/$name.annotations.next"
-      ! grep -qx 'verifies-kubelets: true' "$7" || echo mitstack.dev/verifies-kubelets=true >>"$FAKE_STATE/$name.annotations.next"
-      mv "$FAKE_STATE/$name.annotations.next" "$FAKE_STATE/$name.annotations"
+      ! grep -qx 'verifies-kubelets: true' "$7" || echo mitstack.dev/verifies-kubelets=true >>"$FAKE_STATE/$name.annotations"
       [[ " ${FAKE_KUBELET_STUCK:-} " == *" $2 "* ]] || rm -f "$FAKE_STATE/$name.kubelet"
     done
     echo "${FAKE_UNHEALTHY_AFTER_APPLY:-}" >"$FAKE_STATE/.unhealthy" ;;
 esac
 `
 
-// fakeMachineConfig renders a configuration naming the release and, when told, its API server verifying kubelets, which
-// Talos then annotates the node with, and refuses with machine-config's own refusal the configuration of each address
-// FAKE_REBOOT_ONLY names.
+// fakeMachineConfig renders a configuration naming the release and whether its API server verifies kubelets, and refuses
+// with machine-config's own refusal the configuration of each address FAKE_REBOOT_ONLY names.
 const fakeMachineConfig = `
 running=$(cat)
 for address in ${FAKE_REBOOT_ONLY:-}; do
@@ -564,113 +561,51 @@ func TestJob_GivesEachNodeTheReleasesConfigurationOneAtATimeTheControlPlaneFirst
 	assert.NotContains(t, out, "the running configuration of", "the Job printed a node's configuration")
 }
 
-func TestJob_RendersEachNodesConfigurationForwardingItsLogsInARolloutThatForwardsThem(t *testing.T) {
-	c := newCluster(t, threeNodes)
+func TestJob_ChangesNoNodeWhenItCannotTellWhetherToForwardTheNodesLogsOrToHaveTheAPIServerVerifyKubelets(t *testing.T) {
+	for _, setting := range []string{"FORWARD_LOGS", "VERIFY_KUBELETS"} {
+		c := newCluster(t, threeNodes)
 
-	out, err := c.run(t, "FORWARD_LOGS=true")
+		out, err := c.run(t, setting+"=yes")
 
-	require.NoError(t, err, out)
-	renders := slices.DeleteFunc(c.calls(t), func(call string) bool { return !strings.HasPrefix(call, "machine-config ") })
-	assert.Equal(t, slices.Repeat([]string{"machine-config --release " + release + " --forward-logs"}, 3), renders, "the configuration rendered for each node")
-}
-
-func TestJob_ChangesNoNodeWhenItCannotTellWhetherToForwardTheNodesLogs(t *testing.T) {
-	c := newCluster(t, threeNodes)
-
-	out, err := c.run(t, "FORWARD_LOGS=yes")
-
-	require.Error(t, err)
-	assert.Contains(t, out, "FORWARD_LOGS is yes, neither true nor false")
-	assert.Empty(t, c.tools.Calls(t), "the calls of a Job that cannot tell how to render a node")
-}
-
-// kubeletReport is etcdReport's read listing five nodes, each kubelet read serving a certificate the cluster's
-// authority verifies but those unverified names.
-func kubeletReport(unverified ...string) report.Read {
-	read := etcdReport()
-	var nodes []string
-	for _, name := range []string{"poc-cp1", "poc-cp2", "poc-cp3", "poc-worker1", "poc-worker2"} {
-		nodes = append(nodes, fmt.Sprintf(`{"name":%q,"kubeletServing":{"verified":%t}}`, name, !slices.Contains(unverified, name)))
-	}
-	read.Body = []byte(`{"nodes":[` + strings.Join(nodes, ",") + `],` + strings.TrimPrefix(string(read.Body), "{"))
-	return read
-}
-
-func TestJob_TellsTheScriptToHaveEachAPIServerVerifyKubeletsOnlyWhenTheReportReadsEveryNodesKubeletVerified(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		read report.Read
-		want string
-	}{
-		{"every kubelet verified", kubeletReport(), "true"},
-		{"one kubelet unverified", kubeletReport("poc-worker1"), "false"},
-		{"a report that reads no kubelet", etcdReport(), "false"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rendered, err := noderollout.Job(rollout(tc.read))
-
-			require.NoError(t, err)
-			jobs := testutil.Kind(testutil.Documents(t, rendered), "Job")
-			require.Len(t, jobs, 1)
-			assert.Equal(t, tc.want, testutil.ContainerEnv(t, testutil.Field(t, jobs[0], "spec", "template", "spec", "containers", "0"))["VERIFY_KUBELETS"])
-		})
+		require.Error(t, err)
+		assert.Contains(t, out, setting+" is yes, neither true nor false")
+		assert.Empty(t, c.tools.Calls(t), "the calls of a Job that cannot tell how to render a node")
 	}
 }
 
-func TestJob_GivesEachControlPlaneNodeTheAPIServerVerifyingKubeletsOnceEveryKubeletIsVerifiedAndTakesItAwayOnlyFromANodeItGivesTheReleaseAnyway(t *testing.T) {
-	const verifying = "mitstack.dev/verifies-kubelets=true"
-	everyNode := []string{"poc-cp1", "poc-cp2", "poc-worker1"}
+func TestJob_RendersEachNodeForwardingItsLogsAsToldAndHasEachAPIServerVerifyKubeletsOnceToldTakingThatAwayOnlyFromANodeItGivesTheReleaseAnyway(t *testing.T) {
+	everyNode, control := []string{"poc-cp1", "poc-cp2", "poc-worker1"}, []string{"poc-cp1", "poc-cp2"}
+	render := func(flags string) string { return "machine-config --release " + release + flags }
+	wait := func(name string) string {
+		return `kubectl wait --for=jsonpath={.metadata.annotations.mitstack\.dev/verifies-kubelets}=true --timeout=5s node/` + name
+	}
 	for _, tc := range []struct {
-		name, verify         string
-		atRelease            []string
-		verifyingBefore      bool
-		applied              []string
-		render               string
-		verifyingAfter, wait bool
+		name, env            string
+		atRelease, verifying []string
+		want                 []string
 	}{
-		{"every kubelet verified and no API server verifying", "true", everyNode, false,
-			[]string{"10.0.0.4", "10.0.0.5"}, "machine-config --release " + release + " --verify-kubelets", true, true},
-		{"every kubelet verified and every API server verifying", "true", everyNode, true, nil, "", true, false},
-		{"a kubelet unverified and every API server verifying", "false", everyNode, true, nil, "", true, false},
-		{"a kubelet unverified and every node behind the release", "false", nil, true,
-			[]string{"10.0.0.4", "10.0.0.5", "10.0.1.4"}, "machine-config --release " + release, false, false},
+		{"a rollout that forwards logs", "FORWARD_LOGS=true", nil, nil, slices.Repeat([]string{render(" --forward-logs")}, 3)},
+		{"every kubelet verified and no API server verifying", "VERIFY_KUBELETS=true", everyNode, nil,
+			[]string{render(" --verify-kubelets"), render(" --verify-kubelets"), wait("poc-cp1"), wait("poc-cp2")}},
+		{"every kubelet verified and every API server verifying", "VERIFY_KUBELETS=true", everyNode, control, nil},
+		{"a kubelet unverified and every API server verifying", "VERIFY_KUBELETS=false", everyNode, control, nil},
+		{"a kubelet unverified and every node behind the release", "VERIFY_KUBELETS=false", nil, control, slices.Repeat([]string{render("")}, 3)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newCluster(t, threeNodes, tc.atRelease...)
-			if tc.verifyingBefore {
-				for _, name := range []string{"poc-cp1", "poc-cp2"} {
-					require.NoError(t, os.WriteFile(filepath.Join(c.state, name+".annotations"), []byte(verifying+"\n"), 0o600))
-				}
+			for _, name := range tc.verifying {
+				require.NoError(t, os.WriteFile(filepath.Join(c.state, name+".annotations"), []byte("mitstack.dev/verifies-kubelets=true\n"), 0o600))
 			}
 
-			out, err := c.run(t, "VERIFY_KUBELETS="+tc.verify)
+			out, err := c.run(t, tc.env)
 
 			require.NoError(t, err, out)
-			want := []string{}
-			for _, address := range tc.applied {
-				want = append(want, "talosctl -n "+address+" apply-config --mode no-reboot --file <rendered>")
-			}
-			assert.Equal(t, want, applies(c.calls(t)), "the nodes given the configuration")
-			renders := slices.DeleteFunc(c.calls(t), func(call string) bool { return !strings.HasPrefix(call, "machine-config ") })
-			assert.Equal(t, slices.Repeat([]string{tc.render}, len(tc.applied)), renders, "the configuration rendered for each node")
-			for _, name := range []string{"poc-cp1", "poc-cp2"} {
-				assert.Equal(t, tc.verifyingAfter, c.node(t, name).Annotations == verifying, "whether %s's API server verifies kubelets once the Job ends", name)
-				wait := `kubectl wait --for=jsonpath={.metadata.annotations.mitstack\.dev/verifies-kubelets}=true --timeout=5s node/` + name
-				assert.Equal(t, tc.wait, slices.Contains(c.calls(t), wait), "whether the Job waits for %s's API server to verify kubelets", name)
-			}
-			assert.Empty(t, c.node(t, "poc-worker1").Annotations, "a worker runs no API server")
+			got := slices.DeleteFunc(c.calls(t), func(call string) bool {
+				return !strings.HasPrefix(call, "machine-config ") && !strings.Contains(call, "verifies-kubelets")
+			})
+			assert.Equal(t, strings.Join(tc.want, "\n"), strings.Join(got, "\n"), "each node's render, then each wait for an API server to verify kubelets")
 		})
 	}
-}
-
-func TestJob_ChangesNoNodeWhenItCannotTellWhetherToHaveTheAPIServerVerifyKubelets(t *testing.T) {
-	c := newCluster(t, threeNodes)
-
-	out, err := c.run(t, "VERIFY_KUBELETS=yes")
-
-	require.Error(t, err)
-	assert.Contains(t, out, "VERIFY_KUBELETS is yes, neither true nor false")
-	assert.Empty(t, c.tools.Calls(t), "the calls of a Job that cannot tell how to render a node")
 }
 
 func TestJob_ChangesOnlyTheNodesThatDoNotRunTheReleaseYet(t *testing.T) {

@@ -54,21 +54,10 @@ func imageServerJobs(e *robotclustertest.Env) []string {
 	return jobs
 }
 
-// untilImageServerJob subscribes a minute apart as the fakes progress, until main holds a Job that orders the image
-// server.
+// untilImageServerJob subscribes until main holds a Job that orders the image server.
 func untilImageServerJob(t *testing.T, e *robotclustertest.Env) {
 	t.Helper()
-	for range 240 {
-		if err := e.Ensure(); err != nil && !robotclustertest.Waiting(err) {
-			t.Fatalf("the subscribe before main held the image server Job: %v", err)
-		}
-		if len(imageServerJobs(e)) > 0 {
-			return
-		}
-		e.Now = e.Now.Add(time.Minute)
-		e.Progress()
-	}
-	t.Fatalf("main held no image server Job after 240 subscribes: %s", e.Observe().StatusDetail)
+	subscribeUntil(t, e, "the subscribes until main holds the image server Job", func() bool { return len(imageServerJobs(e)) > 0 })
 }
 
 func workerLabels(e *robotclustertest.Env) map[string]string {
@@ -130,6 +119,33 @@ func TestDedicatedWorker_AClusterWhoseAutoscalerIsOnKeepsItsTokenOnceTheWorkerIs
 	token, held := sealedToken(e)
 	require.True(t, held, "the autoscaler's token stays")
 	assert.Equal(t, e.HetznerToken, token)
+}
+
+func TestDedicatedWorker_AReadWorkerIsWrittenWhileASuccessorGatewayHoldsTheGatewayAddressAsAnAlias(t *testing.T) {
+	t.Parallel()
+	e := addingServer(t, autoscaled)
+	subscribeUntil(t, e, "the subscribes until the worker is read with the token on main", func() bool {
+		_, held := e.GitHub.RepoFiles(e.Repo())[tokenFile]
+		return held && workerLabels(e)[robotcluster.KeyWorkerInstall] == robotcluster.WorkerRead
+	})
+	require.Empty(t, imageServerJobs(e), "the image server Jobs main holds before the gateway is replaced")
+	old := controlplane.ServersIn(e.ByRole(controlplane.RoleGateway), controlplane.GatewayLocation)[0]
+	successor := e.BuildSuccessor(old)
+	e.MoveGatewayAddress(old, successor)
+	require.NoError(t, e.Cloud.DeleteServer(context.Background(), old.ID))
+
+	subscribeUntil(t, e, "the subscribes until main holds the image server Job", func() bool {
+		held := len(imageServerJobs(e)) > 0
+		require.True(t, held || e.Observe().Redrive, "an observe before main holds the image server Job asks for a subscribe")
+		return held
+	})
+	obs, err := e.Settle()
+
+	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
+	assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall])
+	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server")
+	assert.Equal(t, []int64{successor.ID}, controlplane.IDs(e.ByRole(controlplane.RoleGateway), controlplane.ServerID), "the gateways once the worker is written")
 }
 
 func TestDedicatedWorker_AFailedImageServerJobIsRefusedNamingWhyAndLeavesTheServerUnwritten(t *testing.T) {
@@ -368,10 +384,10 @@ func sendUpdate(e *robotclustertest.Env, job string) error {
 	return err
 }
 
-// addingServer is a running Cloud pool just after the Update, job_add, that names dedicatedServer.
-func addingServer(t *testing.T) *robotclustertest.Env {
+// addingServer is a running Cloud pool, changed by opts, just after the Update, job_add, that names dedicatedServer.
+func addingServer(t *testing.T, opts ...robotclustertest.Option) *robotclustertest.Env {
 	t.Helper()
-	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
+	e := robotclustertest.New(t, cloudOnlySub, append([]robotclustertest.Option{cloudOnly}, opts...)...)
 	obs, err := e.Settle()
 	require.NoError(t, err, "the subscribe of the Cloud pool: %s", obs.StatusDetail)
 	e.Robot.AddServer(robottest.Server{Number: dedicatedServer, IP: "203.0.113.60", DC: "FSN1-DC14"})

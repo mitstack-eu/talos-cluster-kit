@@ -9538,8 +9538,10 @@ The helper reaches as little as it can:
 
 When the step ends, fails or is given up, the operator deletes the helper and
 its firewall, closes the mailbox, turns off the rescue boot and deletes the
-rescue key. It then writes the server's worker firewall back. A step that fails
-partway through cleans up the same way before the call returns. A helper of the
+rescue key. On a subscribe it then writes the server's worker firewall back.
+On an unsubscribe it leaves the firewall to the release that follows, which
+writes the released server's own. A step that fails partway through cleans up
+the same way before the call returns. A helper of the
 subscription that a lost call left standing is deleted before the next helper
 starts, and on unsubscribe.
 
@@ -9579,6 +9581,11 @@ before it done, and none waits on a timer:
    deletes. A written worker's image server goes in the call after the Job
    leaves the cluster repository. A failed write's goes in the next call, and
    the call after that refuses.
+
+Robot has taken over two minutes to apply a vSwitch couple or a firewall write.
+While it is still applying one, the subscribe answers that it is waiting and
+asks the platform to call it again, so no call waits on Robot. An unsubscribe
+that finds Robot still applying the server's release answers the same way.
 
 The Job orders the image server with the Cloud API token of the request's
 Hetzner connection, the same token the autoscaler uses. A cluster whose

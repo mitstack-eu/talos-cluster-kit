@@ -109,7 +109,8 @@ func (e *Env) Changes() int {
 }
 
 // Converge subscribes until a subscribe changes nothing or fails, and fails the test after 50 that each change something;
-// a subscribe that changed nothing and waits on a helper's answer ends it with no error.
+// a subscribe that changed nothing and waits on a helper's answer ends it with no error, and one that changed something
+// and waits, such as on Robot applying its change, is followed by another.
 func (e *Env) Converge() error {
 	e.T.Helper()
 	for range 50 {
@@ -118,7 +119,7 @@ func (e *Env) Converge() error {
 		if e.Changes() == before && Waiting(err) {
 			return nil
 		}
-		if err != nil || e.Changes() == before {
+		if err != nil && !Waiting(err) || e.Changes() == before {
 			return err
 		}
 	}

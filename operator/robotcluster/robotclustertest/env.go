@@ -379,9 +379,10 @@ func (e *Env) Settle() (contract.Observation, error) {
 	return contract.Observation{}, nil
 }
 
-// Progress plays what the builders, the install, Argo CD and the nodes do while the platform waits.
+// Progress plays what the builders, the install, Argo CD, Robot and the nodes do while the platform waits.
 func (e *Env) Progress() {
 	e.Cloud.Advance(10*time.Minute, 3*time.Minute)
+	e.Robot.Settle()
 	if e.WorkerBuildHangs {
 		for _, builder := range e.ByRole(controlplane.RoleWorkerBuilder) {
 			e.Cloud.Servers[builder.ID].Status = controlplane.ServerRunning
@@ -1048,10 +1049,17 @@ func (e *Env) argoCD() (json.RawMessage, error) {
 // Repo is the owner and name of the cluster repository.
 func (e *Env) Repo() string { return Owner + "/" + App + "-cluster" }
 
-// Delete sends one unsubscribe.
+// Delete sends an unsubscribe, and sends it again while one waits on Robot applying a change, as the platform does.
 func (e *Env) Delete() error {
-	_, err := e.Cluster.Delete(context.Background(), e.Desired())
-	return err
+	for range rounds {
+		_, err := e.Cluster.Delete(context.Background(), e.Desired())
+		if !Waiting(err) {
+			return err
+		}
+		e.Now = e.Now.Add(time.Minute)
+	}
+	e.T.Fatalf("the unsubscribe still waited after %d calls", rounds)
+	return nil
 }
 
 // EventsSoFar is every progress detail the cluster emitted.

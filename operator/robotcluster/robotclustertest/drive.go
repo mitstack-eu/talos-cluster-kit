@@ -28,13 +28,13 @@ type Answer struct {
 	Status           int
 	Pending, Redrive bool
 	Detail           string
-	// Waits counts the Cloud's waits on an action during the call.
-	Waits       int
-	Outputs     map[string]string
-	Resources   map[string]contract.ResourceOutcome
-	Absent      *bool
-	Replaces    []string
-	LookAgainAt *time.Time
+	// Waits counts the Cloud's waits on an action during the call, and RobotPolls the reads of something Robot still applied.
+	Waits, RobotPolls int
+	Outputs           map[string]string
+	Resources         map[string]contract.ResourceOutcome
+	Absent            *bool
+	Replaces          []string
+	LookAgainAt       *time.Time
 }
 
 // Observed is the observe the answer carries of the resource called name, nil when it carries none.
@@ -92,6 +92,8 @@ func (e *Env) PostWith(operation string, extra map[string]any) Answer {
 	body["obo"], body["idempotencyKey"] = obo, fmt.Sprintf("%s-%d", operation, p.seq)
 
 	waits := e.Cloud.Waits()
+	e.Robot.NewCall()
+	polls := e.Robot.Polls()
 	rec := httptest.NewRecorder()
 	p.h.ServeHTTP(rec, p.signer.HookRequest(e.T, "/hook", kittest.Envelope(fmt.Sprintf("nonce-%d", p.seq), time.Now(), body)))
 	var doc struct {
@@ -111,7 +113,7 @@ func (e *Env) PostWith(operation string, extra map[string]any) Answer {
 		maps.Copy(e.Own, doc.OwnSecrets)
 	}
 	a := Answer{Op: operation, Status: rec.Code, Pending: doc.Pending, Redrive: doc.Redrive, Detail: doc.StatusDetail + doc.Error,
-		Waits: e.Cloud.Waits() - waits, Outputs: doc.Outputs, Resources: doc.Resources, Absent: doc.Absent, Replaces: doc.Replaces,
+		Waits: e.Cloud.Waits() - waits, RobotPolls: e.Robot.Polls() - polls, Outputs: doc.Outputs, Resources: doc.Resources, Absent: doc.Absent, Replaces: doc.Replaces,
 		LookAgainAt: doc.LookAgainAt}
 	p.posted = append(p.posted, a)
 	return a

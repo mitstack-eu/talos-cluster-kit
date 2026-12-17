@@ -383,8 +383,13 @@ func TestDelete_AnUnsubscribeEndsItsSubscriptionsHealthCheckSoAValidateAfterItLi
 	t.Parallel()
 	e := settledOnDedicatedServer(t)
 	validateOne(t, e, robotcluster.ResourceNetwork, firstCheck)
-	_, err := e.Cluster.Delete(requestOf(e, "unsubscribe", "", ""), e.Desired())
-	require.NoError(t, err, "the unsubscribe")
+	var err error
+	for range 10 {
+		if _, err = e.Cluster.Delete(requestOf(e, "unsubscribe", "", ""), e.Desired()); !robotclustertest.Waiting(err) {
+			break
+		}
+	}
+	require.NoError(t, err, "the unsubscribes, sent again while Robot applies the release")
 	before := e.Cloud.Reads()
 
 	got := validateOne(t, e, robotcluster.ResourceNetwork, firstCheck)

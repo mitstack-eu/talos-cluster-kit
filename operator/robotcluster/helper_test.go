@@ -96,12 +96,11 @@ func TestSubscribe_TheHelperTakesNoInboundPacketAndReachesOnlyTheServersRescueSS
 	assert.Equal(t, helper.PublicIPv4+"/32", window[0].SrcIP, "the one address the server's rescue system admits")
 }
 
-func TestSubscribe_AHelperThatFailsToStartLeavesNoHelperMailboxRescueBootOrRescueKeyAndTheServersFirewallAsItStood(t *testing.T) {
+func TestSubscribe_AHelperThatFailsToStartLeavesNoHelperMailboxRescueBootOrRescueKeyAndTheServerBehindTheWorkersFirewall(t *testing.T) {
 	t.Parallel()
 	e := onHel1Server(t, func(e *robotclustertest.Env) {
 		e.Cloud.FailCreate[robotcluster.RoleHelper] = errors.New("the location is out of capacity")
 	})
-	before := e.Robot.Firewall(hel1Server)
 
 	_, err := e.Settle()
 
@@ -111,7 +110,8 @@ func TestSubscribe_AHelperThatFailsToStartLeavesNoHelperMailboxRescueBootOrRescu
 	assert.Empty(t, helperFirewalls(e), "helper firewalls standing")
 	assert.Zero(t, e.Mail.Open(), "mailboxes open")
 	assert.False(t, e.Robot.State(hel1Server).RescueActive, "the server's rescue boot")
-	assert.Equal(t, before, e.Robot.Firewall(hel1Server), "the server's firewall, as it stood")
+	assert.Equal(t, robotcluster.WorkerFirewallFor(e.Plane(), hel1Server).Input, e.Robot.Firewall(hel1Server).Input,
+		"the server's inbound rules, the worker's own that Begin wrote before the helper, with no rescue window")
 	_, settled := e.Driven("subscribe")
 	require.False(t, settled.Pending, "the cluster did not settle once a helper could start: %s", settled.Detail)
 	assert.Equal(t, robotcluster.WorkerWritten, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress")
@@ -121,9 +121,11 @@ func TestUnsubscribe_WhileAHelperWritesDeletesTheHelperAndItsMailboxAndReturnsTh
 	t.Parallel()
 	e := onHel1Server(t, instantBuild)
 	untilWrite(t, e)
+	resets := len(e.Robot.FirewallsAtReset(hel1Server))
 
 	require.NoError(t, e.Delete())
 
+	assert.Len(t, e.Robot.FirewallsAtReset(hel1Server), resets+1, "resets of the server by the unsubscribes, which wait on Robot over several calls")
 	assert.Empty(t, e.Helpers(), "helpers standing after the unsubscribe")
 	assert.Empty(t, helperFirewalls(e), "helper firewalls standing after the unsubscribe")
 	assert.Zero(t, e.Mail.Open(), "mailboxes open after the unsubscribe")
@@ -220,16 +222,20 @@ func TestPendingLabels_RecordAStepThatOpenedNoMailboxSoTheNextCallStillOwesItsCl
 	assert.Equal(t, p, left, "the step left, read back from %v", labels)
 }
 
-func TestSubscribe_ABeginWhoseRecordFailsAbandonsItsStepAndLeavesNothing(t *testing.T) {
+func TestSubscribe_ABeginWhoseRecordFailsAbandonsItsStepAndTheNextSubscribeLeavesNothing(t *testing.T) {
 	t.Parallel()
 	e := onHel1Server(t)
 	e.Cloud.FailLabelsHolding = map[string]error{robotcluster.KeyWorkerHelper: errors.New("the network update was refused by the test")}
 
 	_, last := e.DrivenUntil("subscribe", func() bool { return len(e.Cloud.FailLabelsHolding) == 0 })
-
 	require.ErrorContains(t, last.Err(), "refused by the test", "the subscribe whose record failed")
-	assert.NotContains(t, e.Network().Labels, robotcluster.KeyWorkerHelper, "the helper the network records")
+	assert.Empty(t, e.Helpers(), "helpers standing after the failed record")
 	assert.Equal(t, "disk", e.Robot.State(hel1Server).Booted, "the system the server runs")
+	e.Robot.Settle()
+	_, err := e.Settle()
+	require.NoError(t, err, "the subscribes after Robot applied the firewall the clean-up wrote")
+
+	assert.NotContains(t, e.Network().Labels, robotcluster.KeyWorkerHelper, "the helper the network records")
 	assertNothingLeft(t, e, hel1Server)
 }
 
@@ -289,6 +295,7 @@ func TestSubscribe_AReadWhoseHelperNeverAnsweredBeginsAgainAndTheNextAnswerIsTak
 	e.PlayHelpers()
 	e.HelperSilent = false
 	e.Mail.Advance(16 * time.Minute)
+	e.Robot.Settle()
 
 	again := e.Post("subscribe")
 
@@ -309,11 +316,13 @@ func TestSubscribe_ThreeReadsWhoseHelpersNeverAnsweredRecordTheInstallFailedAndL
 
 	for i := range 3 {
 		if len(e.Helpers()) == 0 {
+			e.Robot.Settle()
 			e.Post("subscribe")
 		}
 		require.Len(t, e.Helpers(), 1, "helpers standing for silent read %d", i+1)
 		e.PlayHelpers()
 		e.Mail.Advance(16 * time.Minute)
+		e.Robot.Settle()
 		e.Post("subscribe")
 	}
 
@@ -446,12 +455,13 @@ func TestSubscribe_AReadOutlivesARestartOfTheOperatorOnTheOneHelperItBeganAndIts
 	assertNothingLeft(t, e, hel1Server)
 }
 
-// assertOneWaitEach checks no call waited on more than one Hetzner action, which keeps each inside the platform's
-// two-minute verb timeout.
+// assertOneWaitEach checks no call waited on more than one Hetzner Cloud action or polled Robot at all, which keeps each
+// inside the platform's two-minute verb timeout.
 func assertOneWaitEach(t *testing.T, answers []robotclustertest.Answer) {
 	t.Helper()
 	for _, a := range answers {
 		assert.LessOrEqual(t, a.Waits, 1, "the %s answering %q waited on %d Hetzner actions", a.Op, a.Detail, a.Waits)
+		assert.Zero(t, a.RobotPolls, "the %s answering %q polled Robot %d times", a.Op, a.Detail, a.RobotPolls)
 	}
 }
 

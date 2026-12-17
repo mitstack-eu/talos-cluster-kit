@@ -139,7 +139,7 @@ case "$*" in
   "get pod/"*" --watch -o jsonpath={.status.phase}"*) [ ! -f "$FAKE_STATE/probe.running" ] || echo "${FAKE_PROBE_PHASE:-Succeeded}" ;;
   "get pod/"*" -o json") probe_pod_json ;;
   "get pods -n kube-system --field-selector=metadata.name=kube-apiserver-"*) new='["kube-apiserver","--kubelet-certificate-authority=ca.crt"]' node=${5#*=kube-apiserver-}; echo '["kube-apiserver"] True'
-    ! grep -qx mitstack.dev/verifies-kubelets=true "$FAKE_STATE/$node.annotations" 2>/dev/null || { echo "$new False"; [ "${FAKE_APISERVER_STUCK:-}" = "$node" ] || echo "$new True"; } ;;
+    ! grep -qx mitstack.dev/verifies-kubelets=true "$FAKE_STATE/$node.annotations" 2>/dev/null || { echo "$new False"; if [ "${FAKE_APISERVER_STUCK:-}" = "$node" ]; then sleep 9; else echo "$new True"; fi; } ;;
   "get events "*) jq -cn --arg message "${FAKE_PROBE_EVENT:-}" '{items: [{lastTimestamp: "2026-12-15T09:00:00Z", message: $message}]}' ;;
   "get poddisruptionbudgets -A -o json") budgets_json ;;
   "wait --for=condition=DisruptionAllowed "*)
@@ -578,19 +578,23 @@ func TestJob_ChangesNoNodeWhenItCannotTellWhetherToForwardTheNodesLogsOrToHaveTh
 func TestJob_RendersEachNodeForwardingItsLogsAsToldAndHasEachAPIServerVerifyKubeletsOnceToldWaitingForItsPodToRunVerifyingAndTakingThatAwayOnlyFromANodeItGivesTheReleaseAnyway(t *testing.T) {
 	everyNode, control := []string{"poc-cp1", "poc-cp2", "poc-worker1"}, []string{"poc-cp1", "poc-cp2"}
 	render := func(flags string) string { return "machine-config --release " + release + flags }
+	watch := func(name string) string {
+		return `kubectl --kubeconfig <admin> get pods -n kube-system --field-selector=metadata.name=kube-apiserver-` + name + ` --watch -o jsonpath={.spec.containers[?(@.name=="kube-apiserver")].command} {.status.conditions[?(@.type=="Ready")].status}{"\n"}`
+	}
 	wait := func(name string) string {
-		return `kubectl wait --for=jsonpath={.metadata.annotations.mitstack\.dev/verifies-kubelets}=true --timeout=5s node/` + name + "\n" +
-			`kubectl --kubeconfig <admin> get pods -n kube-system --field-selector=metadata.name=kube-apiserver-` + name + ` --watch -o jsonpath={.spec.containers[?(@.name=="kube-apiserver")].command} {.status.conditions[?(@.type=="Ready")].status}{"\n"}`
+		return `kubectl wait --for=jsonpath={.metadata.annotations.mitstack\.dev/verifies-kubelets}=true --timeout=5s node/` + name + "\n" + watch(name)
 	}
 	for _, tc := range []struct {
 		name, env                  string
 		atRelease, verifying, want []string
+		fails                      bool
 	}{
-		{"a rollout that forwards logs", "FORWARD_LOGS=true", nil, nil, slices.Repeat([]string{render(" --forward-logs")}, 3)},
-		{"every kubelet verified and no API server verifying", "VERIFY_KUBELETS=true", everyNode, nil, []string{render(" --verify-kubelets"), render(" --verify-kubelets"), wait("poc-cp1"), wait("poc-cp2")}},
-		{"every kubelet verified and every API server verifying", "VERIFY_KUBELETS=true", everyNode, control, nil},
-		{"a kubelet unverified and every API server verifying", "VERIFY_KUBELETS=false", everyNode, control, nil},
-		{"a kubelet unverified and every node behind the release", "VERIFY_KUBELETS=false", nil, control, slices.Repeat([]string{render("")}, 3)},
+		{"a rollout that forwards logs", "FORWARD_LOGS=true", nil, nil, slices.Repeat([]string{render(" --forward-logs")}, 3), false},
+		{"every kubelet verified and no API server verifying", "VERIFY_KUBELETS=true", everyNode, nil, []string{render(" --verify-kubelets"), render(" --verify-kubelets"), wait("poc-cp1"), wait("poc-cp2")}, false},
+		{"every kubelet verified and every API server verifying", "VERIFY_KUBELETS=true", everyNode, control, []string{watch("poc-cp1"), watch("poc-cp2")}, false},
+		{"a retry after an API server verifying never read Ready", "VERIFY_KUBELETS=true;FAKE_APISERVER_STUCK=poc-cp1", everyNode, []string{"poc-cp1"}, []string{watch("poc-cp1")}, true},
+		{"a kubelet unverified and every API server verifying", "VERIFY_KUBELETS=false", everyNode, control, nil, false},
+		{"a kubelet unverified and every node behind the release", "VERIFY_KUBELETS=false", nil, control, slices.Repeat([]string{render("")}, 3), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newCluster(t, threeNodes, tc.atRelease...)
@@ -598,9 +602,9 @@ func TestJob_RendersEachNodeForwardingItsLogsAsToldAndHasEachAPIServerVerifyKube
 				require.NoError(t, os.WriteFile(filepath.Join(c.state, name+".annotations"), []byte("mitstack.dev/verifies-kubelets=true\n"), 0o600))
 			}
 
-			out, err := c.run(t, tc.env)
+			out, err := c.run(t, strings.Split(tc.env, ";")...)
 
-			require.NoError(t, err, out)
+			require.Equal(t, tc.fails, err != nil, "whether the Job fails: %v\n%s", err, out)
 			got := slices.DeleteFunc(c.calls(t), func(call string) bool {
 				return !strings.HasPrefix(call, "machine-config ") && !strings.Contains(call, "verifies-kubelets") && !strings.Contains(call, "kube-apiserver-")
 			})

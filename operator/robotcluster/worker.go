@@ -122,31 +122,55 @@ func (c convergence) beginStep(network controlplane.Network, what, status string
 		if swept, err := c.req.k.helperCloud(c.plane).sweep(ctx); err != nil || swept > 0 {
 			return err
 		}
+		if status == WorkerReading && (network.Labels[KeyWorkerServer] == "" || workerProgress(network) == "") {
+			// Begin's first call already changes the server in Robot, so a release must find it recorded.
+			if err := setWorkerProgress(ctx, c.plane, network.ID, status, map[string]string{KeyWorkerServer: strconv.FormatInt(server, 10)}); err != nil {
+				return err
+			}
+		}
 		p, err := h.Begin(ctx, c.robotTarget().target(), args...)
 		if err != nil && !cleanUpFailed(err) {
-			return err
+			return settlingWait(err, true)
 		}
 		labels, labelErr := pendingLabels(p)
 		if labelErr != nil {
 			return errors.Join(err, labelErr, h.Abandon(ctx, c.robotTarget().target(), p))
 		}
 		if err != nil {
-			// A read begun again records no status, so the next call abandons this helper rather than waiting on it.
-			return errors.Join(err, recordStep(ctx, c.plane, network.ID, func(l map[string]string) {
-				if l[KeyWorkerInstall] == WorkerReading {
-					delete(l, KeyWorkerInstall)
-				}
-				maps.Copy(l, labels)
-			}, err))
+			return errors.Join(err, recordLeftBegun(ctx, c.plane, network.ID, labels, err))
 		}
 		labels[KeyWorkerServer] = strconv.FormatInt(server, 10)
 		if err := setWorkerProgress(ctx, c.plane, network.ID, status, labels); err != nil {
 			// An unrecorded step is one no later call can take or clear, so it is cleared now.
 			abandoned := h.Abandon(ctx, c.robotTarget().target(), p)
-			return errors.Join(err, abandoned, recordLeft(ctx, c.plane, network.ID, abandoned))
+			left, labelErr := leftLabels(abandoned)
+			if labelErr != nil || left == nil {
+				return errors.Join(err, abandoned, labelErr)
+			}
+			return errors.Join(err, abandoned, recordLeftBegun(ctx, c.plane, network.ID, left, abandoned))
 		}
 		return nil
 	}}
+}
+
+// recordLeftBegun records the step labels name, whose clean-up in left failed, with no read status beside it, so the
+// next call abandons its helper rather than waiting on it.
+func recordLeftBegun(ctx context.Context, p controlplane.Plane, networkID int64, labels map[string]string, left error) error {
+	return recordStep(ctx, p, networkID, func(l map[string]string) {
+		if l[KeyWorkerInstall] == WorkerReading {
+			delete(l, KeyWorkerInstall)
+		}
+		maps.Copy(l, labels)
+	}, left)
+}
+
+// settlingWait asks the platform to call again while Robot still applies a change, and returns any other error as it is.
+func settlingWait(err error, redrive bool) error {
+	var settling *robot.Settling
+	if !errors.As(err, &settling) {
+		return err
+	}
+	return &handler.Waiting{Detail: err.Error(), Redrive: redrive}
 }
 
 // taking is whether the labels record a step a helper runs, whose answer the next call takes.
@@ -884,23 +908,43 @@ func (t robotTarget) repairStep(ctx context.Context) (controlplane.Step, bool, e
 	return controlplane.Step{}, false, nil
 }
 
-// release takes the server off the subscription's vSwitch, cancels the vSwitch, and releases the server without
-// cancelling it, which no Robot call this block makes can do.
+// release takes the server off the subscription's vSwitch, releases it, and cancels the vSwitch.
 func (t robotTarget) release(ctx context.Context) error {
+	own, err := t.ownVSwitches(ctx)
+	if err != nil {
+		return err
+	}
+	if err := t.releaseServer(ctx, own); err != nil {
+		return err
+	}
+	return t.cancelVSwitches(ctx, own)
+}
+
+// ownVSwitches are the subscription's vSwitches that are not cancelled.
+func (t robotTarget) ownVSwitches(ctx context.Context) ([]robot.VSwitch, error) {
 	all, err := t.robot.ListVSwitches(ctx)
 	if err != nil {
-		return fmt.Errorf("listing vSwitches: %w", err)
+		return nil, fmt.Errorf("listing vSwitches: %w", err)
 	}
-	for _, v := range all {
-		if v.Name != t.name || v.Cancelled {
-			continue
-		}
+	return slices.DeleteFunc(all, func(v robot.VSwitch) bool { return v.Name != t.name || v.Cancelled }), nil
+}
+
+// releaseServer takes the server off own and releases it without cancelling it, which no Robot call this block makes
+// can do; it answers *robot.Settling until Robot has applied both.
+func (t robotTarget) releaseServer(ctx context.Context, own []robot.VSwitch) error {
+	for _, v := range own {
 		if err := t.robot.Uncouple(ctx, v.ID, t.server); err != nil {
 			return fmt.Errorf("taking dedicated server %d off vSwitch %d: %w", t.server, v.ID, err)
 		}
+	}
+	return t.robot.Release(ctx, t.server, t.name)
+}
+
+func (t robotTarget) cancelVSwitches(ctx context.Context, own []robot.VSwitch) error {
+	for _, v := range own {
 		if err := t.robot.CancelVSwitch(ctx, v.ID); err != nil {
 			return fmt.Errorf("cancelling vSwitch %d: %w", v.ID, err)
 		}
 	}
-	return t.robot.Release(ctx, t.server, t.name)
+	return nil
 }

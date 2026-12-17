@@ -154,7 +154,7 @@ func (c convergence) releaseStep(ctx context.Context, network controlplane.Netwo
 	}
 	return controlplane.Step{What: "release dedicated server " + server + " and cancel its vSwitch", Run: func(ctx context.Context) error {
 		if err := target.release(ctx); err != nil {
-			return err
+			return settlingWait(err, true)
 		}
 		return setNetworkLabels(ctx, c.plane, network.ID, func(labels map[string]string) {
 			for _, key := range []string{KeyWorkerInstall, KeyWorkerInstallAt, KeyWorkerMAC, KeyWorkerVLAN, KeyWorkerLocation, KeyWorkerServer, KeyWorkerJob, KeyWorkerRelease, KeyWorkerEmpty, KeyWorkerFailure} {

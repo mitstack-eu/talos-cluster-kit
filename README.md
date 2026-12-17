@@ -10206,9 +10206,11 @@ The proofs:
    ends, which can fall anywhere in those 50 seconds. So each pod must be
    served that version within 5 seconds of the stand-in's line.
 6. From inside a guard pod, the probe reads the refused-tunnel counter on
-   the guard's metrics port, 4751, and it reads 0 for every reason. Each of
-   25 tunnels asked with no token is answered 407, and only the `no_token`
-   count rises, by 25. The probe runs as an ephemeral container, a
+   the guard's metrics port, 4751, for every reason. Each of 25 tunnels
+   asked with no token is answered 407. The probe then reads the counter
+   again, and only the `no_token` count has risen, by exactly 25. The probe
+   judges the rise alone, so a rerun passes on a guard pod that counted
+   refusals in an earlier run. The probe runs as an ephemeral container, a
    short-lived container Kubernetes adds to a running pod, where it shares
    the pod's network. Kubernetes cannot remove one, so it stays in the pod's
    spec until the pod is replaced.

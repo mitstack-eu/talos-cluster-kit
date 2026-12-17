@@ -741,40 +741,29 @@ counters after
 		components.EgressGuardPort, target)
 }
 
-// judgeRefusalCounts passes when every reason read 0 before the probe, each tunnel was refused 407, and no_token alone
-// rose, by one a tunnel.
+// judgeRefusalCounts passes when each tunnel was refused 407, no_token rose by one a tunnel, and every other reason
+// stayed, whatever the guard pod counted before the probe.
 func judgeRefusalCounts(log string) ([]string, error) {
-	pattern := regexp.MustCompile(`^(before|after) ` + regexp.QuoteMeta(egressnames.RefusedTunnelsMetric) + `\{` +
-		regexp.QuoteMeta(egressnames.RefusedTunnelsReasonLabel) + `="([a-z_]+)"\} (\S+)$`)
-	counts := map[string]map[string]float64{"before": {}, "after": {}}
+	var beforeText, afterText strings.Builder
 	var answers []string
 	for _, line := range strings.Split(log, "\n") {
 		if answer, ok := strings.CutPrefix(line, "tunnel "); ok {
 			answers = append(answers, answer)
-			continue
-		}
-		if m := pattern.FindStringSubmatch(line); m != nil {
-			if v, err := strconv.ParseFloat(m[3], 64); err == nil {
-				counts[m[1]][m[2]] = v
-			}
+		} else if counter, ok := strings.CutPrefix(line, "before "); ok {
+			beforeText.WriteString(counter + "\n")
+		} else if counter, ok := strings.CutPrefix(line, "after "); ok {
+			afterText.WriteString(counter + "\n")
 		}
 	}
-	before, after := counts["before"], counts["after"]
+	before, beforeErr := readCounters(beforeText.String())
+	after, afterErr := readCounters(afterText.String())
+	if err := errors.Join(beforeErr, afterErr); err != nil {
+		return nil, fmt.Errorf("reading the guard pod's refusal counts around the probe: %w", err)
+	}
 	if len(before) == 0 {
 		return nil, fmt.Errorf("the probe read no %s counter from the guard pod: %s", egressnames.RefusedTunnelsMetric, log)
 	}
 	var problems []string
-	if _, read := before[noTokenReason]; !read {
-		problems = append(problems, fmt.Sprintf("the probe read no %s count before the tunnels", noTokenReason))
-	}
-	every := maps.Clone(before)
-	maps.Copy(every, after)
-	reasons := slices.Sorted(maps.Keys(every))
-	for _, reason := range reasons {
-		if before[reason] != 0 {
-			problems = append(problems, fmt.Sprintf("before the probe the guard pod read %s %s", reason, number(before[reason])))
-		}
-	}
 	refused := 0
 	for _, answer := range answers {
 		if answer == strconv.Itoa(http.StatusProxyAuthRequired) {
@@ -786,24 +775,18 @@ func judgeRefusalCounts(log string) ([]string, error) {
 	if len(answers) != refusalProbeTunnels {
 		problems = append(problems, fmt.Sprintf("the probe opened %d tunnels, want %d", len(answers), refusalProbeTunnels))
 	}
-	for _, reason := range reasons {
-		want := 0.0
-		if reason == noTokenReason {
-			want = refusalProbeTunnels
-		}
-		if rise := after[reason] - before[reason]; rise != want {
-			problems = append(problems, fmt.Sprintf("%s rose by %s, want %s", reason, number(rise), number(want)))
-		}
-	}
-	lines := []string{
-		fmt.Sprintf("before the probe it reads %s at 0 for each of its %d reasons", egressnames.RefusedTunnelsMetric, len(reasons)),
-		fmt.Sprintf("the %d tunnels with no token each answered %d", refused, http.StatusProxyAuthRequired),
-		fmt.Sprintf("after them it reads %s %s and every other reason 0", noTokenReason, number(after[noTokenReason])),
-	}
+	rises, countProblems := judgeCountRises(before, after, map[string]float64{noTokenReason: refusalProbeTunnels}, "the probe")
+	problems = append(problems, countProblems...)
 	if len(problems) > 0 {
 		return nil, errors.New(strings.Join(problems, "; "))
 	}
-	return lines, nil
+	return []string{
+		fmt.Sprintf("before the probe it reads %s for %d reasons, %s at %s", egressnames.RefusedTunnelsMetric, len(before),
+			noTokenReason, number(before[noTokenReason])),
+		fmt.Sprintf("the %d tunnels with no token each answered %d", refused, http.StatusProxyAuthRequired),
+		"the guard pod's refusal counts rose by exactly the probe's tunnels, " + strings.Join(rises, ", ") +
+			", and every other reason stayed",
+	}, nil
 }
 
 func number(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }

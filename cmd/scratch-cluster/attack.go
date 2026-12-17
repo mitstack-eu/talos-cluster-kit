@@ -462,22 +462,7 @@ func judgeAttack(cases []attackCase, r attackReading) ([]string, error) {
 		return lines, errors.Join(append(errorsOf(problems), fmt.Errorf("the probe read no %s counter before or after the attack",
 			egressnames.RefusedTunnelsMetric))...)
 	}
-	every := maps.Clone(before)
-	maps.Copy(every, after)
-	maps.Copy(every, want)
-	var rises, countProblems []string
-	for _, reason := range slices.Sorted(maps.Keys(every)) {
-		_, wasCounted := before[reason]
-		_, isCounted := after[reason]
-		rise := after[reason] - before[reason]
-		if !wasCounted || !isCounted {
-			countProblems = append(countProblems, fmt.Sprintf("the guard pod's count of %s is missing before or after the attack", reason))
-		} else if rise != want[reason] {
-			countProblems = append(countProblems, fmt.Sprintf("%s rose by %s, want %s", reason, number(rise), number(want[reason])))
-		} else if rise > 0 {
-			rises = append(rises, reason+" by "+number(rise))
-		}
-	}
+	rises, countProblems := judgeCountRises(before, after, want, "the attack")
 	if len(countProblems) == 0 {
 		lines = append(lines, "the guard pod's refusal counts rose by exactly the attack's cases, "+strings.Join(rises, ", ")+
 			", and every other reason stayed")
@@ -487,6 +472,27 @@ func judgeAttack(cases []attackCase, r attackReading) ([]string, error) {
 		return lines, errors.New(strings.Join(problems, "; "))
 	}
 	return lines, nil
+}
+
+// judgeCountRises returns each reason's rise, as "no_token by 25", and a problem for each reason missing before or after
+// during, or whose count rose by other than its want, where a reason with no want must stay.
+func judgeCountRises(before, after, want map[string]float64, during string) (rises, problems []string) {
+	every := maps.Clone(before)
+	maps.Copy(every, after)
+	maps.Copy(every, want)
+	for _, reason := range slices.Sorted(maps.Keys(every)) {
+		_, wasCounted := before[reason]
+		_, isCounted := after[reason]
+		rise := after[reason] - before[reason]
+		if !wasCounted || !isCounted {
+			problems = append(problems, fmt.Sprintf("the guard pod's count of %s is missing before or after %s", reason, during))
+		} else if rise != want[reason] {
+			problems = append(problems, fmt.Sprintf("%s rose by %s, want %s", reason, number(rise), number(want[reason])))
+		} else if rise > 0 {
+			rises = append(rises, reason+" by "+number(rise))
+		}
+	}
+	return rises, problems
 }
 
 func errorsOf(problems []string) []error {

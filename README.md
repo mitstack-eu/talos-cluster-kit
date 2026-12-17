@@ -10448,8 +10448,9 @@ The run goes through these steps:
    monitor's line `Press Ctrl-C to quit`, which Cilium prints just before the
    monitor connects to the agent. The monitor prints its `Listening for events`
    line only when another reader, such as Hubble, already reads the agent's
-   events, so the run does not wait for it. When the start line never comes, the run fails, quoting
-   what the monitor printed and the state the API server gives its container.
+   events, so the run does not wait for it. When the start line never comes,
+   the run fails, quoting what the monitor printed and the state the API
+   server gives its container.
    A pod of the attack's namespace on that node then calls the stand-in
    straight, past the guard. The proof passes when that call gets no answer and
    the monitor logs its drop. The run reads the drop monitor, since the kit

@@ -21,6 +21,7 @@ import (
 
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot"
 	"github.com/mitstack-eu/block-kit/handler"
+	"github.com/mitstack-eu/block-kit/helpers/reqcache"
 	"github.com/mitstack-eu/block-kit/helpers/safe"
 	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
@@ -251,7 +252,7 @@ func (c convergence) readTaken(ctx context.Context, network controlplane.Network
 	if err != nil {
 		return WorkerFailed, nil, c.logFailure("hardware read", err, left)
 	}
-	st, err := c.robotTarget().read(ctx)
+	st, err := c.robotTarget().identify(ctx)
 	if err != nil {
 		return "", nil, errors.Join(err, left)
 	}
@@ -825,7 +826,19 @@ type robotState struct {
 	firewall  robot.Firewall
 }
 
+type robotReadKey struct {
+	server int64
+	name   string
+}
+
+// read reads the dedicated server, its vSwitch and its firewall once in a snapshot, which the three observers share.
 func (t robotTarget) read(ctx context.Context) (robotState, error) {
+	return reqcache.Viewed(ctx, robotReadKey{t.server, t.name}, func() (robotState, error) { return t.readAfresh(ctx) })
+}
+
+// identify reads the dedicated server and lists the vSwitches named for the subscription, with each one's VLAN; a
+// vSwitch's servers and the firewall, which Robot may still be applying, stay unread.
+func (t robotTarget) identify(ctx context.Context) (robotState, error) {
 	var st robotState
 	var err error
 	if st.server, err = t.robot.GetServer(ctx, t.server); err != nil {
@@ -837,8 +850,19 @@ func (t robotTarget) read(ctx context.Context) (robotState, error) {
 	}
 	named := slices.DeleteFunc(all, func(v robot.VSwitch) bool { return v.Name != t.name || v.Cancelled })
 	if st.vswitches = len(named); st.vswitches == 1 {
-		if st.vswitch, err = t.robot.GetVSwitch(ctx, named[0].ID); err != nil {
-			return st, fmt.Errorf("reading vSwitch %d: %w", named[0].ID, err)
+		st.vswitch = named[0]
+	}
+	return st, nil
+}
+
+func (t robotTarget) readAfresh(ctx context.Context) (robotState, error) {
+	st, err := t.identify(ctx)
+	if err != nil {
+		return st, err
+	}
+	if id := st.vswitch.ID; st.vswitches == 1 {
+		if st.vswitch, err = t.robot.GetVSwitch(ctx, id); err != nil {
+			return st, fmt.Errorf("reading vSwitch %d: %w", id, err)
 		}
 		st.onSwitch = slices.ContainsFunc(st.vswitch.Servers, func(s robot.VSwitchServer) bool { return s.Number == t.server })
 	}

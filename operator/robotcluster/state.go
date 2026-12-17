@@ -43,7 +43,7 @@ func (k *Cluster) readCreated(ctx context.Context, d contract.Desired) ([]contra
 	if !ok {
 		return out, nil
 	}
-	robotSt, err := t.read(ctx)
+	robotSt, err := t.identify(ctx)
 	if err != nil {
 		return nil, WaitOutRobotLimit(err)
 	}

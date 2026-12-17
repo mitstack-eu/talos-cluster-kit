@@ -114,6 +114,19 @@ pending() {
   ' "$work/nodes.json"
 }
 
+# verifying_control_planes prints, under VERIFY_KUBELETS=true, each control-plane node of the zone whose configuration
+# reads current with the kubelet authority, which pending skips, so a retry after its API server pod never read Ready
+# checks it again before the next node changes.
+verifying_control_planes() {
+  [ "$VERIFY_KUBELETS" = true ] || return 0
+  jq -r --arg zone_label "$zone_label" --arg zone "$ZONE" --arg annotation "$annotation" --arg release "$RELEASE" \
+    --arg kubernetes "$KUBERNETES_VERSION" --arg verifies "$verifies_annotation" '
+    [.items[] | select((.metadata.labels[$zone_label] // "") == $zone and (.metadata.labels | has("node-role.kubernetes.io/control-plane"))
+      and (.metadata.annotations[$annotation] // "") == $release and (.status.nodeInfo.kubeletVersion // "") == $kubernetes
+      and (.metadata.annotations[$verifies] // "") == "true") | .metadata.name] | sort[]
+  ' "$work/nodes.json"
+}
+
 # finished prints each node of the zone that carries the mark and runs the Talos release, whose upgrade an earlier pod
 # of the Job started and could not see through, but a node held back from CI jobs, which pending upgrades again.
 finished() {
@@ -291,7 +304,7 @@ api_server_verifies() {
   watch_until $((SECONDS + node_wait)) runs_verifying "watching the API server pod of $name" ", so the next node keeps its configuration" \
     '{.spec.containers[?(@.name=="kube-apiserver")].command} {.status.conditions[?(@.type=="Ready")].status}' \
     --kubeconfig "$work/admin.kubeconfig" get pods -n kube-system --field-selector="metadata.name=kube-apiserver-$name" ||
-    fail "the API server of $name does not run with --kubelet-certificate-authority and read Ready within ${node_wait}s of taking the configuration"
+    fail "the API server of $name does not run with --kubelet-certificate-authority and read Ready within ${node_wait}s, last reading: $(head -c 256 "$work/watched")"
 }
 
 # runs_verifying reads one watched API server pod: its command, then whether it reads Ready.
@@ -524,7 +537,8 @@ main() {
   nodes=$(pending)
   finished >"$work/finished"
   unheld >"$work/unheld"
-  if [ -z "$nodes" ] && [ ! -s "$work/finished" ] && [ ! -s "$work/unheld" ]; then
+  verifying_control_planes >"$work/verifying"
+  if [ -z "$nodes" ] && [ ! -s "$work/finished" ] && [ ! -s "$work/unheld" ] && [ ! -s "$work/verifying" ]; then
     echo "apply-machine-config: every node of $ZONE runs $RELEASE on Talos $TALOS_VERSION and Kubernetes $KUBERNETES_VERSION"
     return
   fi
@@ -541,6 +555,9 @@ main() {
     lift_hold "$name" ""
     echo "apply-machine-config: the cluster's runners isolate no CI job, so $name takes CI jobs without an isolated job pod"
   done 3<"$work/unheld"
+  while read -r -u 3 name; do
+    api_server_verifies "$name"
+  done 3<"$work/verifying"
   if [ -z "$nodes" ]; then
     echo "apply-machine-config: every node of $ZONE runs $RELEASE on Talos $TALOS_VERSION and Kubernetes $KUBERNETES_VERSION"
     return

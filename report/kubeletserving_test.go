@@ -66,8 +66,11 @@ func TestReport_ReadsEachNodesKubeletVerifiedOnlyWhenItServesACertificateTheClus
 	got := map[string][]any{}
 	for _, node := range posted.body["nodes"].([]any) {
 		n := node.(map[string]any)
-		got[n["name"].(string)] = []any{n["controlPlane"], n["verifiesKubelets"], testutil.Field(t, n, "kubeletServing", "verified"),
-			testutil.Field(t, n, "kubeletServing", "error", "exitStatus")}
+		var exitStatus any
+		if failed, ok := testutil.Field(t, n, "kubeletServing").(map[string]any)["error"].(map[string]any); ok {
+			exitStatus = failed["exitStatus"]
+		}
+		got[n["name"].(string)] = []any{n["controlPlane"], n["verifiesKubelets"], testutil.Field(t, n, "kubeletServing", "verified"), exitStatus}
 	}
 	assert.Equal(t, map[string][]any{
 		"poc-talos4-cp1": {true, true, true, nil},

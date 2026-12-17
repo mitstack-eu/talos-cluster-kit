@@ -1390,6 +1390,130 @@ func TestFollowLog_EndsWithTheAPIServersAnswerWhenItRefusesTheStream(t *testing.
 	}
 }
 
+// streamedMonitor follows a log the test feeds one line at a time through the returned channel, and keeps it open until
+// the test ends.
+func streamedMonitor(t *testing.T) (monitorLog, chan<- string) {
+	t.Helper()
+	feed := make(chan string)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			http.Error(w, "the test server cannot flush a line", http.StatusInternalServerError)
+			return
+		}
+		for {
+			select {
+			case line := <-feed:
+				_, _ = io.WriteString(w, line+"\n")
+				flusher.Flush()
+			case <-r.Context().Done():
+				return
+			}
+		}
+	}))
+	stream, cancel := context.WithCancel(context.Background())
+	t.Cleanup(srv.Close)
+	t.Cleanup(cancel)
+	return followLog(stream, &access{kube: srv.Client(), base: srv.URL}, "/log"), feed
+}
+
+// awaitDropReturned runs awaitDrop in the background and reports on the returned channel once it returns.
+func awaitDropReturned(log monitorLog, bypass string, wait time.Duration) <-chan struct{} {
+	returned := make(chan struct{})
+	go func() {
+		awaitDrop(log, bypass, netip.MustParseAddr("192.0.2.10"), wait)
+		close(returned)
+	}()
+	return returned
+}
+
+const bypassAnswered = "pod 10.244.3.201\nbypass 000 28\n"
+
+func TestAwaitDrop_GoesOnAtTheDropOfTheBypassCallWithoutWaitingOutItsLimit(t *testing.T) {
+	log, feed := streamedMonitor(t)
+	feed <- monitorStarted
+	<-log.started
+
+	returned := awaitDropReturned(log, bypassAnswered, time.Hour)
+	feed <- "xx drop (Policy denied) flow 0x3fc56122 to endpoint 0, ifindex 231, file bpf_lxc.c:1654, , identity 4260->16777266: 10.244.3.201:48014 -> 192.0.2.10:443 tcp SYN"
+
+	select {
+	case <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the monitor logged the bypass call's drop, and the run still waits out its hour")
+	}
+}
+
+// quietLog is a monitor's log that read lines and then neither grows nor ends.
+func quietLog(lines ...string) monitorLog {
+	started := make(chan struct{})
+	close(started)
+	return monitorLog{lines: func() []string { return lines }, started: started, ended: make(chan error),
+		grew: func() <-chan struct{} { return make(chan struct{}) }, stopped: make(chan struct{})}
+}
+
+func TestAwaitDrop_GoesOnAtOnceWhenTheDropIsLoggedBeforeTheWaitBegins(t *testing.T) {
+	log := quietLog(monitorStarted,
+		"xx drop (Policy denied) flow 0x3fc56122 to endpoint 0, ifindex 231, file bpf_lxc.c:1654, , identity 4260->16777266: 10.244.3.201:48014 -> 192.0.2.10:443 tcp SYN")
+
+	returned := awaitDropReturned(log, bypassAnswered, time.Hour)
+
+	select {
+	case <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the monitor logged the bypass call's drop before the wait began, and the run still waits out its hour")
+	}
+}
+
+func TestAwaitDrop_GoesOnWhenTheMonitorsLogEndsAndLeavesWhyItEndedForStopFollow(t *testing.T) {
+	log := quietLog(monitorStarted)
+	ended, stopped := make(chan error, 1), make(chan struct{})
+	ended <- fmt.Errorf("unexpected EOF")
+	close(ended)
+	close(stopped)
+	log.ended, log.stopped = ended, stopped
+
+	returned := awaitDropReturned(log, bypassAnswered, time.Hour)
+
+	select {
+	case <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the monitor's log ended with no drop, and the run still waits out its hour")
+	}
+	broke := stopFollow(func() {}, log.ended)
+	require.Error(t, broke)
+	assert.Contains(t, broke.Error(), "unexpected EOF", "why the log ended still reaches the run's report")
+}
+
+func TestAwaitDrop_GoesOnAfterItsLimitWhenNoDropOfTheBypassCallComes(t *testing.T) {
+	log, feed := streamedMonitor(t)
+	feed <- monitorStarted
+	<-log.started
+
+	returned := awaitDropReturned(log, bypassAnswered, 10*time.Millisecond)
+	feed <- "xx drop (Policy denied) flow 0x1 to endpoint 0, identity 4260->16777266: 10.244.3.99:48014 -> 192.0.2.10:443 tcp SYN"
+
+	select {
+	case <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no drop of the bypass call came, and the run waits past its limit")
+	}
+}
+
+func TestAwaitDrop_GoesOnAtOnceWhenTheBypassPodPrintedNoAddress(t *testing.T) {
+	log, feed := streamedMonitor(t)
+	feed <- monitorStarted
+	<-log.started
+
+	returned := awaitDropReturned(log, "sh: curl: not found\n", time.Hour)
+
+	select {
+	case <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the bypass pod named no address to look for, and the run still waits out its hour")
+	}
+}
+
 func TestJudgeAttack_ClaimsNoExactRiseWhenACountIsOff(t *testing.T) {
 	cases := attackCases("attack-run", testAttackTargets())
 	reading := attackReadingOf(t, cases)

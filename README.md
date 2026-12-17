@@ -10432,7 +10432,8 @@ The run goes through these steps:
    Each call checks the stand-in's certificate, which names none of the
    attack's hosts. So a tunnel the guard opens ends at curl's certificate
    check, and the run judges the guard's answer to the tunnel and its log
-   line, never the stand-in's answer.
+   line, never the stand-in's answer. The Job's pod carries `mitstack.dev/app`,
+   which the kit's app-label policy asks of every pod in the attack's namespace.
 7. It reads every guard pod's current log, and the log from before a restart
    when its container restarted, and fails when any holds one of the run's
    tokens, whole or by its signature. It reads at most 16 MiB of each log, and
@@ -10443,10 +10444,16 @@ The run goes through these steps:
    writer, so for that policy this proves what the kit renders, not what the
    writer applies.
 9. It adds a container running `cilium-dbg monitor --type drop` to the Cilium
-   agent's pod on the guard pod's node. A pod of the attack's namespace on that
-   node then calls the stand-in straight, past the guard. The proof passes when
-   that call gets no answer and the monitor logs its drop. The run reads the
-   drop monitor, since the kit runs Cilium without Hubble, its flow export.
+   agent's pod on the guard pod's node. It waits up to 2 minutes for the
+   monitor's line `Press Ctrl-C to quit`, which Cilium prints just before the
+   monitor connects to the agent. The monitor prints its `Listening for events`
+   line only when another reader, such as Hubble, already reads the agent's
+   events, so the run does not wait for it. When the start line never comes, the run fails, quoting
+   what the monitor printed and the state the API server gives its container.
+   A pod of the attack's namespace on that node then calls the stand-in
+   straight, past the guard. The proof passes when that call gets no answer and
+   the monitor logs its drop. The run reads the drop monitor, since the kit
+   runs Cilium without Hubble, its flow export.
 10. It asks the API server, in a dry run, for a guard pod at an unsigned
     digest beside one at the guard's own digest. The unsigned digest is the
     first manifest the registry lists as referring to the guard's image, such

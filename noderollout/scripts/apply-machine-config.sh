@@ -82,12 +82,12 @@ refuse() {
 # release, the Kubernetes release or the Talos release, or held back from CI jobs, the control-plane nodes first, where
 # config reads "behind" or "current", config behind for a kubelet on another Kubernetes release since the configuration
 # names the kubelet's, and for a control-plane node whose API server does not verify kubelets when VERIFY_KUBELETS is
-# true, while one that does keeps doing so until the node is behind for another reason, and talos reads "unproven" for a node held back from CI jobs on a cluster whose runners isolate
-# them, whatever Talos it runs, since the Job proves isolation only after an upgrade it watched, and otherwise "behind"
-# or "current", with "-" for a node that lists no address, since read would take an empty field from the next one. held
-# reads "upgrading" for a node marked as upgrading to the Talos release, "cordoned" for another unschedulable node and
-# "free" otherwise, and a held node reads "free" even when marked, since whether the upgrade an earlier pod started
-# rebooted it is unknown.
+# true, while one that does keeps doing so until the node is behind for another reason. talos reads "unproven" for a
+# node held back from CI jobs on a cluster whose runners isolate them, whatever Talos it runs, since the Job proves
+# isolation only after an upgrade it watched, and otherwise "behind" or "current", with "-" for a node that lists no
+# address, since read would take an empty field from the next one. held reads "upgrading" for a node marked as upgrading
+# to the Talos release, "cordoned" for another unschedulable node and "free" otherwise, and a held node reads "free"
+# even when marked, since whether the upgrade an earlier pod started rebooted it is unknown.
 pending() {
   timeout "$node_wait" kubectl get nodes -o json >"$work/nodes.json" 2>"$work/call.err" ||
     failed_call $? kubectl "listing the nodes"

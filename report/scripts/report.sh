@@ -94,7 +94,7 @@ traefik_daemonset=traefik/traefik
 traefik_node_port=30081
 traefik_call_seconds=5
 # The report checks each kubelet's serving certificate against the authority that signs the API server's, which every
-# pod's service account carries, within 5 seconds a call.
+# pod's service account carries.
 kubelet_ca_file=${KUBELET_CA_FILE:-/var/run/secrets/kubernetes.io/serviceaccount/ca.crt}
 kubelet_call_seconds=5
 # At most this many entries, each a node and a host, are called at a time, and none is called once the calls have run
@@ -168,8 +168,6 @@ collect() {
   openbao_members > "$work/openbao.json"
 }
 
-# read_kubelets calls each node's kubelet at the InternalIP and port its node names, all at once, and keeps one line per
-# node with whether its serving certificate verified.
 read_kubelets() {
   local i=0 kept name address port dir=$work/kubelets
   mkdir "$dir"
@@ -186,9 +184,8 @@ read_kubelets() {
   done > "$work/kubelets.json"
 }
 
-# kubelet_call OUT NAME ADDRESS PORT calls the kubelet's /healthz, checking its certificate against the cluster's
-# authority for ADDRESS, and keeps verified when curl exits 0 whatever the kubelet answers an anonymous caller, else
-# curl's exit status and message. -q reads no ~/.curlrc.
+# kubelet_call OUT NAME ADDRESS PORT reads verified when curl exits 0, whatever the kubelet answers an anonymous caller.
+# -q reads no ~/.curlrc.
 kubelet_call() {
   local out=$1 name=$2 address=$3 port=$4 ended=0
   if [ -z "$address" ] || [ "$port" = 0 ]; then

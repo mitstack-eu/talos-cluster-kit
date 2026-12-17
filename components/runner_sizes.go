@@ -3,6 +3,7 @@ package components
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -63,6 +64,8 @@ type RunnerRoom struct {
 	// DedicatedNodes is what each dedicated node offers job pods by its newest node report; a dedicated server no
 	// report has read yet is absent, so it adds no room.
 	DedicatedNodes []ServerRoom
+	// UnreportedDedicated names the node of each dedicated server no node report has read yet, which adds no room.
+	UnreportedDedicated []string
 	// NotOffered names each type the Cloud pool lists that no location of it sells now; one Hetzner publishes keeps its
 	// room in CloudPoolTypes, so a stock blip lowers no maximum, and one it does not publish adds none.
 	NotOffered []string
@@ -92,15 +95,92 @@ func (s RunnerSize) JobPods(room ServerRoom) int {
 // MaxRunners is the most jobs of size that run at once: the Cloud pool's maximum times the most job pods a server of
 // any type it lists holds, since it may order any of them, plus each dedicated node's.
 func (r RunnerRoom) MaxRunners(size RunnerSize) int {
-	most := 0
-	for _, t := range r.CloudPoolTypes {
-		most = max(most, size.JobPods(t))
-	}
+	_, most := r.roomiestType(size)
 	total := r.CloudPoolMax * most
 	for _, node := range r.DedicatedNodes {
 		total += size.JobPods(node)
 	}
 	return total
+}
+
+// roomiestType is the Cloud pool type whose server holds the most jobs of size, the first listed on a tie, and how
+// many it holds.
+func (r RunnerRoom) roomiestType(size RunnerSize) (name string, most int) {
+	for _, t := range r.CloudPoolTypes {
+		if pods := size.JobPods(t); pods > most {
+			name, most = t.Name, pods
+		}
+	}
+	return name, most
+}
+
+// Capacity names in one clause each rendered size's maximum and the servers that hold its jobs, then each dedicated
+// server no node report has read; the engine keeps only the first few bytes of a detail, so the clause stays short.
+func (r RunnerRoom) Capacity() []string {
+	var lines []string
+	if sizes := r.Rendered(); len(sizes) > 0 {
+		maxima := make([]string, len(sizes))
+		for i, size := range sizes {
+			maxima[i] = fmt.Sprintf("%s %d", size.Name, r.MaxRunners(size))
+		}
+		lines = append(lines, "runners at once: "+series(maxima)+", on "+strings.Join(r.holders(sizes), " and "))
+	}
+	for _, node := range r.UnreportedDedicated {
+		lines = append(lines, node+" adds no room until a node report reads it")
+	}
+	return lines
+}
+
+// holders names how many jobs of each size the Cloud pool's servers hold across its maximum, then what each dedicated
+// node that holds any of them holds.
+func (r RunnerRoom) holders(sizes []RunnerSize) []string {
+	var held []string
+	if cloud := r.cloudHolders(sizes); cloud != "" {
+		held = append(held, cloud)
+	}
+	for _, node := range r.DedicatedNodes {
+		counts, total := make([]string, len(sizes)), 0
+		for i, size := range sizes {
+			pods := size.JobPods(node)
+			counts[i], total = strconv.Itoa(pods), total+pods
+		}
+		if total > 0 {
+			held = append(held, node.Name+" holding "+series(counts))
+		}
+	}
+	return held
+}
+
+// cloudHolders names the jobs of each size a server of the Cloud pool's roomiest type for it holds, naming each
+// figure's type only when that type differs by size, and nothing when the pool holds none.
+func (r RunnerRoom) cloudHolders(sizes []RunnerSize) string {
+	counts, typed := make([]string, len(sizes)), make([]string, len(sizes))
+	var types []string
+	for i, size := range sizes {
+		name, most := r.roomiestType(size)
+		counts[i], typed[i] = strconv.Itoa(most), strconv.Itoa(most)
+		if most > 0 {
+			typed[i] += " as a " + name
+			types = append(types, name)
+		}
+	}
+	slices.Sort(types)
+	types = slices.Compact(types)
+	switch {
+	case r.CloudPoolMax == 0 || len(types) == 0:
+		return ""
+	case len(types) == 1:
+		return fmt.Sprintf("%d %s holding %s each", r.CloudPoolMax, types[0], series(counts))
+	}
+	return fmt.Sprintf("%d servers each holding %s", r.CloudPoolMax, series(typed))
+}
+
+// series joins words as a sentence lists them: "a", "a and b", "a, b and c".
+func series(words []string) string {
+	if len(words) < 2 {
+		return strings.Join(words, "")
+	}
+	return strings.Join(words[:len(words)-1], ", ") + " and " + words[len(words)-1]
 }
 
 // Shortfalls names, with its figures, each size whose scale set renders while no server on sale holds a job of it, then

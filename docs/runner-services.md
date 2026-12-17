@@ -254,7 +254,9 @@ the pool may order, and `cloudPoolMax` is the most Cloud servers the pool runs
 at once.
 
 `pools.RunnerRoom` works out the room and hands it to the runner inputs as
-their `Room`. The robot cluster module calls it on every subscribe, upgrade
+their `Room`. The robot cluster module, `operator/robotcluster`, which
+builds and runs a cluster for each request the platform sends, calls it on
+every subscribe, upgrade
 and observe. It passes the Cloud workers the cluster runs and the newest node
 report that read everything, and every plane of that request takes the one
 room. It reads each server's figures from that report:
@@ -271,9 +273,12 @@ room. It reads each server's figures from that report:
   type that Hetzner does not publish at all adds no room, and the status
   detail notes it too.
 - Each dedicated server offers what its node, `robot-<server number>`, last
-  reported. A dedicated server no node report names yet adds no room. The
-  robot cluster module passes no dedicated server, so a robot cluster's
-  Robot worker adds no room to its scale sets.
+  reported. A robot cluster's dedicated server, when it has one, is its Robot
+  worker, the Hetzner Robot server that joins the cluster as a worker, so the
+  robot cluster module passes that worker under its node name. A dedicated server
+  no node report names yet adds no room, and the status detail names it until
+  a report does. A reported one that holds no job of any size adds no room
+  and goes unnamed.
 - From each server's allocatable CPU and memory, the kit takes away what the
   DaemonSets that run there ask for. Its whole cores are its allocatable CPU
   rounded down to whole cores, so a cpx32's 3950m gives three, the N minus one
@@ -288,6 +293,44 @@ dedicated node's jobs add to that.
 A cx43 shows the sum. Its room holds two small jobs, so a Cloud pool of at
 most 20 cx43s allows 40 small runners. A dedicated node whose room holds ten
 small jobs makes it 50.
+
+A runner cluster's status detail opens with every scale set's maximum and
+the servers behind it, in one short clause. The platform keeps only the first
+300 bytes of a status detail, so the clause comes first and stays short,
+leaving room for the nodes and their network, which follow it. The pool and
+node above read like this:
+
+```text
+runners at once: small 50, medium 50 and large 24, on 20 cx43 holding 2, 2 and 1 each and robot-1234567 holding 10, 10 and 4
+```
+
+When the pool lists types whose roomiest differs by size, the clause names
+each figure's type. Take a pool of at most 20 servers that lists a made-up
+type, wide, which holds the most small and medium jobs, and a cx43, which
+holds the most large ones. It reads like this:
+
+```text
+runners at once: small 60, medium 40 and large 20, on 20 servers each holding 3 as a wide, 2 as a wide and 1 as a cx43
+```
+
+A clause for each dedicated server no node report has read comes next, such
+as "robot-2999999 adds no room until a node report reads it".
+`RunnerRoom.Capacity` in `components/runner_sizes.go` writes these clauses,
+and the robot cluster module's observe puts all of them before the rest of
+the detail.
+
+The rest of the detail is the kit's account of a healthy cluster, in this
+order: its nodes with their server numbers and addresses, the private
+network, the gateways that route its traffic out, the default route, the API
+and ingress load balancers, the Robot worker, the node report's reading, the
+machine configuration, Argo CD's count of objects, the stock notes and the
+autoscaler's size. For the kit's three-node test cluster that runs to 507
+bytes on its own, so the platform kept it up to the ingress load balancer.
+With the clauses in front it keeps it up to the API load balancer for a Cloud
+pool alone, up to the default route with a reported dedicated server, and up
+to the last gateway with an unread one. Each further unread dedicated server
+takes 57 bytes more, and a real cluster's longer server numbers leave less.
+The operator's own reply to the observe holds the whole detail.
 
 A size no server holds renders no scale set, so no scale set ever renders with
 a maximum of 0. A pool of cpx32s alone renders no large scale set, and a

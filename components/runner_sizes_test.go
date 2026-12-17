@@ -61,6 +61,49 @@ func TestRunnerRoom_MaxRunnersIsTheCloudPoolsMaximumTimesItsTypesRoomPlusEachRep
 	}
 }
 
+func TestRunnerRoom_CapacityNamesEachRenderedSizesMaximumWithItsFiguresAndEachDedicatedServerNoReportHasRead(t *testing.T) {
+	withNode := testutil.RunnerRoom(20, testutil.CX43Room)
+	withNode.DedicatedNodes = []components.ServerRoom{tenSmallJobs}
+	unreported := testutil.RunnerRoom(20, testutil.CX43Room)
+	unreported.UnreportedDedicated = []string{"robot-2999999"}
+	wide := components.ServerRoom{Name: "wide", MilliCPU: 10400, Memory: 19000 << 20, WholeCores: 6}
+	for _, tc := range []struct {
+		name string
+		room components.RunnerRoom
+		want []string
+	}{
+		{"a Cloud pool of at most 20 cx43s, each holding two small jobs, two medium or one large", testutil.RunnerRoom(20, testutil.CX43Room), []string{
+			"runners at once: small 40, medium 40 and large 20, on 20 cx43 holding 2, 2 and 1 each",
+		}},
+		{"the same pool and a reported dedicated node that holds ten small jobs", withNode, []string{
+			"runners at once: small 50, medium 50 and large 24, on 20 cx43 holding 2, 2 and 1 each and robot-1234567 holding 10, 10 and 4",
+		}},
+		{"the same pool and a dedicated server no node report has read yet, which counts only the Cloud pool", unreported, []string{
+			"runners at once: small 40, medium 40 and large 20, on 20 cx43 holding 2, 2 and 1 each",
+			"robot-2999999 adds no room until a node report reads it",
+		}},
+		{"a reported dedicated node alone, with no Cloud pool", components.RunnerRoom{DedicatedNodes: []components.ServerRoom{tenSmallJobs}}, []string{
+			"runners at once: small 10, medium 10 and large 4, on robot-1234567 holding 10, 10 and 4",
+		}},
+		{"a pool of cpx32s, which holds no large job", testutil.RunnerRoom(6), []string{
+			"runners at once: small 6 and medium 6, on 6 cpx32 holding 1 and 1 each",
+		}},
+		{"a pool whose roomiest type differs by size, so each figure names its type", testutil.RunnerRoom(20, wide, testutil.CX43Room), []string{
+			"runners at once: small 60, medium 40 and large 20, on 20 servers each holding 3 as a wide, 2 as a wide and 1 as a cx43",
+		}},
+		{"a dedicated server no node report has read and nothing else, which renders no scale set", components.RunnerRoom{UnreportedDedicated: []string{"robot-2999999"}}, []string{
+			"robot-2999999 adds no room until a node report reads it",
+		}},
+		{"a Cloud pool of at most no servers, which renders no scale set", testutil.RunnerRoom(0, testutil.CX43Room), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := tc.room.Capacity()
+
+			assert.Equal(t, tc.want, got, "the capacity of %+v", tc.room)
+		})
+	}
+}
+
 func TestRunnerSize_JobPodsCountsOnlyWhatTheServersCPUItsMemoryAndItsWholeCoresAllHold(t *testing.T) {
 	for _, tc := range []struct {
 		name string

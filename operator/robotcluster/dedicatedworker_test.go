@@ -290,16 +290,22 @@ func TestDedicatedWorker_OfRunnersThatIsolateJobsIsWrittenFromAnImageBuiltWithTh
 		"the image server's build")
 }
 
-func TestDedicatedWorker_TheRunnersRoomCountsTheWrittenWorkerBesideTheCloudPool(t *testing.T) {
-	t.Parallel()
+// settledDedicatedRunners is a runner cluster whose written worker runs beside a Cloud pool of at most six cx43s,
+// once its subscribe carries the release and before any node report reads the worker's room.
+func settledDedicatedRunners(t *testing.T) *robotclustertest.Env {
+	t.Helper()
 	e := newDedicated(t, withRunners(sharedPool), cloudPoolOf("cx43", 6), func(e *robotclustertest.Env) {
 		e.Params["cloudPoolLocations"], e.Params["cloudPoolMin"], e.Params["cloudPoolIdleMinutes"] = "fsn1", "1", "15"
 	})
 	obs, err := e.Settle()
 	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
 	e.EnsureOrWait("the subscribe that carries the release")
-	cloudAlone := scaleSetMaxima(t, e)
+	return e
+}
 
+// reportWorkerRoom sends a node report a minute on that reads the worker offering 23950m CPU and 60Gi.
+func reportWorkerRoom(e *robotclustertest.Env) {
+	e.T.Helper()
 	report := e.Report()
 	for _, node := range report["nodes"].([]map[string]any) {
 		if node["name"] == e.Plane().Name("worker") {
@@ -308,6 +314,36 @@ func TestDedicatedWorker_TheRunnersRoomCountsTheWrittenWorkerBesideTheCloudPool(
 	}
 	e.Now = e.Now.Add(time.Minute)
 	e.SendReport(report)
+}
+
+func TestDedicatedWorker_TheObserveSaysTheWrittenWorkerAddsNoRunnerRoomUntilANodeReportReadsIt(t *testing.T) {
+	t.Parallel()
+	e := settledDedicatedRunners(t)
+	unreported := e.Plane().Name("worker") + " adds no room until a node report reads it"
+
+	e.ReportNodes()
+	unread := e.Observe()
+	reportWorkerRoom(e)
+	e.EnsureOrWait("the subscribe that reads the worker's room")
+	e.Progress()
+	reportWorkerRoom(e)
+	read := e.Observe()
+
+	require.Equal(t, contract.Present, unread.State, "the observe before a report reads the worker's room: %s", unread.StatusDetail)
+	assert.Contains(t, unread.StatusDetail, "runners at once: small 12, medium 12 and large 6, on 6 cx43 holding 2, 2 and 1 each; ", "the maxima before a report reads the worker's room")
+	kept := unread.StatusDetail[:min(len(unread.StatusDetail), 300)]
+	assert.Contains(t, kept, unreported, "the first 300 bytes, all the platform keeps, name the worker no report has read")
+	assert.Contains(t, kept, "are on network", "the first 300 bytes still name the nodes' network the detail opened with before")
+	require.Equal(t, contract.Present, read.State, "the observe once a report reads the worker's room: %s", read.StatusDetail)
+	assert.NotContains(t, read.StatusDetail, unreported, "the observe once a report reads the worker's room")
+}
+
+func TestDedicatedWorker_TheRunnersRoomCountsTheWrittenWorkerBesideTheCloudPool(t *testing.T) {
+	t.Parallel()
+	e := settledDedicatedRunners(t)
+	cloudAlone := scaleSetMaxima(t, e)
+
+	reportWorkerRoom(e)
 	e.EnsureOrWait("the subscribe that reads the worker's room")
 
 	withWorker := scaleSetMaxima(t, e)

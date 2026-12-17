@@ -557,6 +557,18 @@ func TestConfig_RunnersScaleSetsTakeTheirMaximaFromThePublishedRoomOfThePoolsTyp
 	}
 }
 
+func TestConfig_RunnersObserveLeadsItsDetailWithEachScaleSetsMaximumAndTheServersThatHoldIt(t *testing.T) {
+	t.Parallel()
+	e := settledRunners(t, cloudPoolOf("cx43", 20))
+
+	e.ReportNodes()
+	obs := e.Observe()
+
+	require.Equal(t, contract.Present, obs.State, "the observe: %s", obs.StatusDetail)
+	assert.True(t, strings.HasPrefix(obs.StatusDetail, "runners at once: small 40, medium 40 and large 20, on 20 cx43 holding 2, 2 and 1 each; nodes "),
+		"the detail leads with the scale sets' maxima, so the platform's short status line keeps them: %s", obs.StatusDetail)
+}
+
 // roomless is the shared pool's runners of a block that sets no room of its own.
 func roomless(d contract.Desired) (*components.RunnerInputs, error) {
 	in, err := sharedPool(d)

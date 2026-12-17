@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -21,8 +20,6 @@ const (
 	pollingCheckTool = "github.com/mitstack-eu/block-kit/cmd/checkpolls"
 	pullRequestBase  = "${{ github.event.pull_request.base.sha }}"
 )
-
-var firstKitWithPollingCheck = []int{0, 49, 1}
 
 type ciStep struct {
 	ID               string            `yaml:"id"`
@@ -71,22 +68,23 @@ func TestCI_ThePollingCheckRunsAtTheReleaseTheCIModuleRequires(t *testing.T) {
 	require.NotEmpty(t, workflows)
 
 	toolLine := regexp.MustCompile(`(?m)^\s*(?:tool\s+)?` + regexp.QuoteMeta(pollingCheckTool) + `\s*$`)
-	required := regexp.MustCompile(`(?m)^\s*(?:require\s+)?github\.com/mitstack-eu/block-kit v(\d+)\.(\d+)\.(\d+)\b`).FindSubmatch(ciMod)
 
 	assert.Regexp(t, toolLine, string(ciMod), "ci/go.mod declares checkpolls as a tool")
-	require.NotNil(t, required, "ci/go.mod requires github.com/mitstack-eu/block-kit")
-	version := make([]int, 3)
-	for i := range version {
-		version[i], _ = strconv.Atoi(string(required[i+1]))
-	}
-	assert.GreaterOrEqual(t, slices.Compare(version, firstKitWithPollingCheck), 0,
-		"ci/go.mod requires block-kit v%d.%d.%d, want v0.49.1 or later, the first release that holds checkpolls", version[0], version[1], version[2])
 	assert.NotRegexp(t, toolLine, string(rootMod), "the kit's own go.mod carries no checkpolls tool, so a block requiring the kit inherits no block-kit from it")
 	for _, path := range workflows {
 		body, err := os.ReadFile(path)
 		require.NoError(t, err)
 		assert.NotContains(t, string(body), pollingCheckTool+"@", "%s names no version of checkpolls, which ci/go.mod alone holds", path)
 	}
+}
+
+// The polling check and the Go template come from one block-kit release, so a pin bump cannot move one and leave the other.
+func TestCI_TheCIModuleRequiresTheBlockKitReleaseTheGoTemplateRunsAt(t *testing.T) {
+	ciMod, err := os.ReadFile("ci/go.mod")
+	require.NoError(t, err)
+
+	assert.Regexp(t, `(?m)^\s*(?:require\s+)?github\.com/mitstack-eu/block-kit `+regexp.QuoteMeta(goTemplateRelease)+`(?:\s+//.*)?$`, string(ciMod),
+		"ci/go.mod requires block-kit %s, the release the go job's template runs at", goTemplateRelease)
 }
 
 func TestCI_ComponentsJobJudgesTheSignaturePolicyReachingOnlyTheHostsItsEgressLimitAdmitsAndAgainWithoutSigstore(t *testing.T) {
@@ -116,7 +114,7 @@ func TestCI_ComponentsJobJudgesTheSignaturePolicyReachingOnlyTheHostsItsEgressLi
 
 const (
 	goTemplate        = "mitstack-eu/block-kit/.github/workflows/ci-go.yml"
-	goTemplateRelease = "v0.101.0"
+	goTemplateRelease = "v0.107.0"
 	templateIdentity  = "https://github.com/" + goTemplate + "@refs/tags/" + goTemplateRelease
 )
 

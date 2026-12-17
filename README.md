@@ -3279,7 +3279,7 @@ change `report/scripts/report.sh`.
 
 | Member | What it holds | Where it comes from |
 |---|---|---|
-| `nodes` | Each node with its Talos version, allocatable resources, every address it holds with that address's type as `addresses`, `topology.kubernetes.io/zone` and `topology.kubernetes.io/region` labels, and, as `zoneLabelManagers`, each field manager that wrote its zone label. `taints` holds the node's `spec.taints`, each as `key`, `value` or `null`, and `effect`, and `unschedulable` holds its `spec.unschedulable`, `false` when the node sets none. They are the two facts Kubernetes reads to decide whether a pod may land on the node, and the report derives no role from them. `bootID` holds the node's `status.nodeInfo.bootID`, the identifier its kernel makes afresh at every boot, or `null` on a node that lists none, as [the section on reboots](#how-two-reports-show-whether-a-node-rebooted) describes. `machineConfig` holds the release its `mitstack.dev/machine-config` annotation names, the digest of the tools image of the kit release its machine configuration was rendered from, or `null` on a node that names none. `serverCreatedAt` holds the time its `mitstack.dev/server-created` annotation names, which the autoscaler's labeller writes on a Cloud worker as the time Hetzner created its server, as [the section on the cluster autoscaler](#how-the-cluster-autoscaler-scales-a-cloud-pool) describes, or `null` on a node that names none. `controlPlane` says whether it carries the `node-role.kubernetes.io/control-plane` label, `verifiesKubelets` whether its `mitstack.dev/verifies-kubelets` annotation reads `true`, and `kubeletServing` whether its kubelet serves a certificate `KUBELET_CA_FILE` verifies, as [How each API server verifies the kubelets](#how-each-api-server-verifies-the-kubelets) describes | `kubectl get nodes --show-managed-fields`, and one curl call to each node's kubelet |
+| `nodes` | Each node with its Talos version, allocatable resources, every address it holds with that address's type as `addresses`, `topology.kubernetes.io/zone` and `topology.kubernetes.io/region` labels, and, as `zoneLabelManagers`, each field manager that wrote its zone label. `taints` holds the node's `spec.taints`, each as `key`, `value` or `null`, and `effect`, and `unschedulable` holds its `spec.unschedulable`, `false` when the node sets none. They are the two facts Kubernetes reads to decide whether a pod may land on the node, and the report derives no role from them. `bootID` holds the node's `status.nodeInfo.bootID`, the identifier its kernel makes afresh at every boot, or `null` on a node that lists none, as [the section on reboots](#how-two-reports-show-whether-a-node-rebooted) describes. `machineConfig` holds the release its `mitstack.dev/machine-config` annotation names, the digest of the tools image of the kit release its machine configuration was rendered from, or `null` on a node that names none. `serverCreatedAt` holds the time its `mitstack.dev/server-created` annotation names, which the autoscaler's labeller writes on a Cloud worker as the time Hetzner created its server, as [the section on the cluster autoscaler](#how-the-cluster-autoscaler-scales-a-cloud-pool) describes, or `null` on a node that names none. `controlPlane` says whether it carries the `node-role.kubernetes.io/control-plane` label, `verifiesKubelets` whether its `mitstack.dev/verifies-kubelets` annotation reads `true`, and `kubeletServing` whether its kubelet serves a certificate `KUBELET_CA_FILE` verifies, or `null` when no call reached the kubelet, as [How each API server verifies the kubelets](#how-each-api-server-verifies-the-kubelets) describes | `kubectl get nodes --show-managed-fields`, and one curl call to each node's kubelet |
 | `etcd` | Each etcd member, `healthy` only when its node answered `talosctl etcd status` with an empty `ERRORS` cell, the `leader`, and a `statusError` naming a status read that failed | `talosctl etcd members` and `talosctl etcd status` |
 | `systemVolumes` | How each node's `STATE` and `EPHEMERAL` volumes are encrypted | `talosctl get volumestatus` |
 | `argocd` | Each Application's health, sync, `revision`, the `operation` of its last sync and its applied objects, each object with Argo CD's health of it. The report names the applied objects by `resourcesDigest` and sends them apart, as [the section on the applied objects](#how-each-applications-applied-objects-reach-the-platform) describes, and the platform joins them back for a reader. [The section on the revision](#how-the-report-names-the-revision-each-application-was-compared-against) and [the section on object health](#how-the-report-shows-each-objects-health-and-each-containers-state) describe the rest. The member also holds, under `routes`, the answer each of 17 routes gives a caller with no session, and the `argocd` namespace's Services and Ingresses. The settings route's entry also says [whether any account can sign in with a password](#how-the-report-shows-whether-a-password-signs-in-to-argo-cd) | The Applications, `ARGOCD_URL` and the Ingress read |
@@ -4266,34 +4266,73 @@ once the newest node report reads every node's kubelet verified:
    and the port the node names, checking the certificate against
    `KUBELET_CA_FILE`, which defaults to the authority the report pod's
    service-account token comes with. Each node's `kubeletServing` in the
-   report reads `verified`, or names curl's exit status and message.
-2. `report.Read.EveryKubeletVerified` is true only when the report lists at
-   least one node and reads each node's kubelet verified.
-3. `noderollout.Job` hands that answer to the rollout script as
-   `VERIFY_KUBELETS`. The script then renders each control-plane node with
-   `machine-config --verify-kubelets`, which is `Rerender` with the
-   `VerifyingKubelets` option. Talos applies the argument without a reboot.
+   report reads `verified` when the call succeeds. When curl refuses the
+   kubelet's certificate, which is curl's exit 60, it reads unverified and
+   names curl's exit status and message. Every other failure leaves it `null`,
+   as the paragraphs after this list describe.
+2. `report.Read.EveryKubeletVerified`, the report reader's answer to whether
+   the argument is safe to give, is true only when the report lists at least
+   one node and reads each node's kubelet verified. A `null` reading counts as
+   not verified.
+3. `noderollout.Job`, which builds the Job that rolls one zone, hands that
+   answer to the rollout script as `VERIFY_KUBELETS`. The script then renders
+   each control-plane node with `machine-config --verify-kubelets`. That
+   command runs `Rerender`, the function that renders a running node's
+   configuration again from its own keys, with the `VerifyingKubelets`
+   option. Talos applies the argument without a reboot.
 4. A node rendered that way carries the annotation
    `mitstack.dev/verifies-kubelets` (`nodeconfig.VerifiesKubeletsAnnotation`)
    set to `true`, and the report reads it as the node's `verifiesKubelets`.
+5. The annotation can appear before the node's kubelet has replaced its API
+   server pod. The script therefore watches the node's pod
+   `kube-apiserver-<node>` in `kube-system` through the admin kubeconfig,
+   since the Job's own service account may not read pods. It waits for one
+   read showing both `--kubelet-certificate-authority` in the pod's command
+   and the pod's `Ready` condition `True`. Both must hold at once, because the
+   old pod reads `Ready` without the argument and the new pod starts out not
+   `Ready`. A node whose pod does not get there within `NODE_WAIT_SECONDS`,
+   300 seconds in the Job, fails the Job with a log line naming the node, and
+   the next node keeps its configuration.
 
-A cluster on an earlier release therefore takes the argument in two passes.
-The first pass gives each node the release while some kubelets may still read
-unverified, and no API server takes the argument. Once the report reads every
-kubelet verified, the robot cluster module counts each control-plane node
-without the annotation as behind, so the same Update rolls the zones again and
-gives those nodes the argument.
+A kubelet the report could not call at all reads `null`, because a failed
+call says nothing about its certificate. Curl's exit 7 for a closed port, 28
+for a timeout and 35 for a handshake the kubelet broke off all count as
+failed calls, and so does a node that names no address or kubelet port. The
+realistic case is a kubelet whose serving certificate request was never
+approved. It holds no serving certificate, so it breaks off the handshake and
+curl ends with exit 35. A reader then sees three things:
+
+- No API server takes the argument, because one `null` reading keeps
+  `EveryKubeletVerified` false.
+- The cluster's health names nothing, because the cause below counts only
+  kubelets that read unverified.
+- The report pod's log holds a line naming the node, curl's exit and its
+  message, which starts `report: the call to <node>'s kubelet ended with
+  curl's exit`.
+
+A cluster on an earlier release takes the argument in two passes. The first
+pass gives each node the release while some kubelets may still read
+unverified, and no API server takes the argument. After that pass settles, the
+robot cluster module reads the newest node report. When that report already
+reads every kubelet verified, the module counts each control-plane node
+without the annotation as behind, and the same Update rolls the zones a
+second time to give those nodes the argument. Otherwise the second pass runs
+at the next subscribe or upgrade the cluster's subscription receives,
+including one mitstack's engine sends by itself. Until then, a status read of
+the cluster answers unknown and names the API servers that do not verify
+kubelets yet, a health read asks for the subscription to be run again, and
+neither read changes a node.
 
 `Rerender` without the option renders no such argument. The script still
 leaves a node alone that runs the release, so an API server that already
 verifies kubelets keeps the argument while a kubelet reads unverified, until
-its node takes another release. Meanwhile `Plane.Unhealthy` names every
-unverified kubelet with `controlplane.CauseKubeletUnverified`, and its detail
-names each node with curl's reason. A block's catalogue type lists the cause
-word for word:
+its node takes another release. Meanwhile `Plane.Unhealthy`, the control
+plane's health check, names every unverified kubelet with
+`controlplane.CauseKubeletUnverified`, and its detail names each node with
+curl's reason. A block's catalogue type must list the cause word for word:
 
 ```text
-a node's kubelet serves a certificate the cluster's authority does not verify, so no API server verifies the kubelets it calls for logs and exec; the detail names each node and why, so check that its serving certificate request was approved
+a node's kubelet serves a certificate the cluster's authority does not verify, so an API server that checks kubelet certificates cannot read that node's logs or run commands on it, and one that does not check them yet starts checking only once every kubelet reads verified; the detail names each node and why, so check that the node's serving certificate request was approved
 ```
 
 `TestAPIServer_WithTheRenderedArgumentsReadsLogsThroughAKubeletTheClustersAuthoritySignedAndRefusesOneAnotherAuthoritySigned`

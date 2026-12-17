@@ -1,4 +1,5 @@
-# Every event runs the Go suites, the rendered dind container's daemon under
+# Every event runs the Go suites, the robot cluster module's in shards that a
+# test job then judges together, the rendered dind container's daemon under
 # Docker, a copy through the gateway's own skopeo
 # into its own registry, the check that each vendored component matches a
 # fresh render of its pinned chart, the Kyverno policy tests, shellcheck over
@@ -51,8 +52,8 @@ env:
 
 # Every job runs on GitHub's hosted ubuntu-latest, which is free for a public repository.
 jobs:
-  test:
-    name: test
+  go-suites:
+    name: go suites
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -97,12 +98,6 @@ jobs:
         working-directory: operator/robotcluster
         run: go vet ./...
 
-      # On four cores the robot cluster suite's race run takes more than 25 minutes.
-      - name: go test the robot cluster module
-        if: ${{ !cancelled() }}
-        working-directory: operator/robotcluster
-        run: go test -race -timeout 45m ./...
-
       # The scratch cluster command is a module of its own, which the root's ./... never reaches.
       - name: go vet the scratch cluster command
         if: ${{ !cancelled() }}
@@ -134,6 +129,77 @@ jobs:
       - name: dind check
         if: ${{ !cancelled() }}
         run: go test -tags dind -count=1 -run '^TestDind_' .
+
+  # One runner's cores cap the robot cluster module's parallel race run, so each shard runs a share of its tests on a runner of its own.
+  robot-cluster:
+    name: robot cluster ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26.10'
+
+      # Every Nth test name of the sorted list falls to shard N, and a name two packages share runs in both, in the same shard.
+      # go test -json files a timeout's panic under a test that already passed, so a package prints all it printed from
+      # that panic on, and a package that failed with no test failing prints its whole output.
+      - name: go test the robot cluster module's share of tests
+        working-directory: operator/robotcluster
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+          TIMEOUT: 45m
+        run: |
+          set -euo pipefail
+          go test -race -list . ./... | grep -E '^(Test|Fuzz|Example)' | sort -u \
+            | awk -v shards="$SHARDS" -v shard="$SHARD" '(NR - 1) % shards == shard' > "$RUNNER_TEMP/shard-tests.txt"
+          if [ ! -s "$RUNNER_TEMP/shard-tests.txt" ]; then
+            echo "shard $SHARD of $SHARDS holds no test" >&2
+            exit 1
+          fi
+          status=0
+          go test -race -timeout "$TIMEOUT" -json -run "^($(paste -sd '|' "$RUNNER_TEMP/shard-tests.txt"))\$" ./... \
+            > "$RUNNER_TEMP/robotcluster.json" || status=$?
+          jq -rs '[.[] | select(.Action == "fail") | {Package, Test}] as $failed
+            | [$failed[] | select(.Test == null) | .Package] as $failedPackages
+            | [$failed[] | select(.Test != null) | .Package] as $packagesWithAFailedTest
+            | foreach (.[] | select(.Action == "output")) as $event ({};
+                if ($event.Output | startswith("panic: test timed out")) then .[$event.Package] = true else . end;
+                select(.[$event.Package]
+                    or ({Package: $event.Package, Test: $event.Test} as $key | any($failed[]; . == $key))
+                    or ($event.Package as $package | any($failedPackages[]; . == $package)
+                        and (any($packagesWithAFailedTest[]; . == $package) | not)))
+                | $event.Output)' "$RUNNER_TEMP/robotcluster.json"
+          echo "Each test's time in this shard, slowest first:"
+          jq -r 'select((.Action == "pass" or .Action == "fail" or .Action == "skip") and .Test != null and (.Test | contains("/") | not))
+            | "\(.Elapsed)s\t\(.Action)\t\(.Package)\t\(.Test)"' "$RUNNER_TEMP/robotcluster.json" | sort -rn
+          exit "$status"
+
+  # A required check that is skipped counts as passed, so this one runs whatever the jobs it needs ended with.
+  test:
+    name: test
+    needs: [go-suites, robot-cluster]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Pass only when the Go suites and every robot cluster shard passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          set -euo pipefail
+          for result in $RESULTS; do
+            if [ "$result" != success ]; then
+              echo "the test check fails, since the jobs it needs ended: $RESULTS" >&2
+              exit 1
+            fi
+          done
 
   components:
     name: components

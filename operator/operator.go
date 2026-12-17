@@ -2,14 +2,17 @@
 package operator
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"time"
 
 	"github.com/mitstack-eu/block-kit/handler"
+	"github.com/mitstack-eu/block-kit/helpers/egressforward"
 	"github.com/mitstack-eu/block-kit/webhook"
 )
 
@@ -54,14 +57,23 @@ func Main(config ConfigFunc, routes RoutesFunc) {
 	logs := webhook.NewLogBuffer(logBufferLines)
 	log.SetOutput(io.MultiWriter(os.Stderr, logs.Writer()))
 
+	// The forwarder starts before any call out, since Go's standard client reads its proxy settings once.
+	if _, err := egressforward.Start(context.Background(), log.Default()); err != nil {
+		log.Fatalf("starting the egress forwarder: %v", err)
+	}
+
 	h, err := handler.New(config(settings.JWKSURL, logs))
 	if err != nil {
 		log.Fatalf("building the lifecycle handler: %v", err)
 	}
 
 	srv := NewServer(settings.Addr, routes(h.Serve))
+	listener, err := net.Listen("tcp", settings.Addr)
+	if err != nil {
+		log.Fatalf("listening on %s: %v", settings.Addr, err)
+	}
 	log.Printf("operator listening on %s", settings.Addr)
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("serving: %v", err)
 	}
 }

@@ -286,13 +286,20 @@ room. It reads each server's figures from that report:
 
 A server holds as many jobs of a size as the smallest of three counts: the
 jobs its CPU holds, the jobs its memory holds, and the jobs its whole cores
-hold. The pool may order any type it lists, so each scale set's maximum is
-`cloudPoolMax` times the most jobs a server of any listed type holds. Each
-dedicated node's jobs add to that.
+hold.
+
+The cluster autoscaler ranks the pool's types in the order
+`cloudPoolServerTypes` lists them. For a waiting job it orders the first
+listed type whose server holds that job. Each scale set's maximum is
+therefore `cloudPoolMax` times the jobs a server of that type holds, and each
+dedicated node's jobs add to that. A roomier type further down the list adds
+nothing, because the autoscaler does not order it while the first one fits.
 
 A cx43 shows the sum. Its room holds two small jobs, so a Cloud pool of at
-most 20 cx43s allows 40 small runners. A dedicated node whose room holds ten
-small jobs makes it 50.
+most 20 that lists cx43 first allows 40 small runners. A pool listing cx43,
+cpx32, cx53 and cpx42 allows 40 as well, since a cx53 further down the list
+is never ordered. A dedicated node whose room holds ten small jobs makes it
+50.
 
 A runner cluster's status detail opens with every scale set's maximum and
 the servers behind it, in one short clause. The platform keeps only the first
@@ -304,13 +311,13 @@ node above read like this:
 runners at once: small 50, medium 50 and large 24, on 20 cx43 holding 2, 2 and 1 each and robot-1234567 holding 10, 10 and 4
 ```
 
-When the pool lists types whose roomiest differs by size, the clause names
-each figure's type. Take a pool of at most 20 servers that lists a made-up
-type, wide, which holds the most small and medium jobs, and a cx43, which
-holds the most large ones. It reads like this:
+When the type ordered differs by size, the clause names each figure's type.
+Take a pool of at most 20 servers that lists a cpx32 and then a cx43. A cpx32
+holds one small or one medium job but no large one, so a large job falls to
+the cx43. It reads like this:
 
 ```text
-runners at once: small 60, medium 40 and large 20, on 20 servers each holding 3 as a wide, 2 as a wide and 1 as a cx43
+runners at once: small 20, medium 20 and large 20, on 20 servers each holding 1 as a cpx32, 1 as a cpx32 and 1 as a cx43
 ```
 
 A clause for each dedicated server no node report has read comes next, such

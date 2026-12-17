@@ -59,7 +59,7 @@ func (s ServerRoom) String() string {
 type RunnerRoom struct {
 	// CloudPoolMax is the most servers the Cloud pool runs at once.
 	CloudPoolMax int
-	// CloudPoolTypes is what one server of each type the Cloud pool lists offers job pods.
+	// CloudPoolTypes is what one server of each type the Cloud pool lists offers job pods, in the pool's order.
 	CloudPoolTypes []ServerRoom
 	// DedicatedNodes is what each dedicated node offers job pods by its newest node report; a dedicated server no
 	// report has read yet is absent, so it adds no room.
@@ -92,26 +92,26 @@ func (s RunnerSize) JobPods(room ServerRoom) int {
 	return int(max(pods, 0))
 }
 
-// MaxRunners is the most jobs of size that run at once: the Cloud pool's maximum times the most job pods a server of
-// any type it lists holds, since it may order any of them, plus each dedicated node's.
+// MaxRunners is the most jobs of size that run at once: the Cloud pool's maximum times the job pods a server of the
+// type the autoscaler orders for them holds, plus each dedicated node's.
 func (r RunnerRoom) MaxRunners(size RunnerSize) int {
-	_, most := r.roomiestType(size)
-	total := r.CloudPoolMax * most
+	_, pods := r.orderedType(size)
+	total := r.CloudPoolMax * pods
 	for _, node := range r.DedicatedNodes {
 		total += size.JobPods(node)
 	}
 	return total
 }
 
-// roomiestType is the Cloud pool type whose server holds the most jobs of size, the first listed on a tie, and how
-// many it holds.
-func (r RunnerRoom) roomiestType(size RunnerSize) (name string, most int) {
+// orderedType is the first Cloud pool type whose server holds a job of size, the one the autoscaler's priority
+// expander orders since it ranks the pool's types in their listed order, and how many such jobs it holds.
+func (r RunnerRoom) orderedType(size RunnerSize) (name string, pods int) {
 	for _, t := range r.CloudPoolTypes {
-		if pods := size.JobPods(t); pods > most {
-			name, most = t.Name, pods
+		if held := size.JobPods(t); held > 0 {
+			return t.Name, held
 		}
 	}
-	return name, most
+	return "", 0
 }
 
 // Capacity names in one clause each rendered size's maximum and the servers that hold its jobs, then each dedicated
@@ -151,15 +151,15 @@ func (r RunnerRoom) holders(sizes []RunnerSize) []string {
 	return held
 }
 
-// cloudHolders names the jobs of each size a server of the Cloud pool's roomiest type for it holds, naming each
-// figure's type only when that type differs by size, and nothing when the pool holds none.
+// cloudHolders names the jobs of each size a server of the Cloud pool type ordered for it holds, naming each figure's
+// type only when that type differs by size, and nothing when the pool holds none.
 func (r RunnerRoom) cloudHolders(sizes []RunnerSize) string {
 	counts, typed := make([]string, len(sizes)), make([]string, len(sizes))
 	var types []string
 	for i, size := range sizes {
-		name, most := r.roomiestType(size)
-		counts[i], typed[i] = strconv.Itoa(most), strconv.Itoa(most)
-		if most > 0 {
+		name, pods := r.orderedType(size)
+		counts[i], typed[i] = strconv.Itoa(pods), strconv.Itoa(pods)
+		if pods > 0 {
 			typed[i] += " as a " + name
 			types = append(types, name)
 		}
@@ -247,7 +247,7 @@ func (r RunnerRoom) Notes() []string {
 	notes := make([]string, 0, len(r.NotOffered))
 	for _, name := range r.NotOffered {
 		if r.offeredType(name) {
-			notes = append(notes, fmt.Sprintf("the Cloud pool's type %s is on sale in none of the pool's locations, so the pool orders none until Hetzner sells it again, while each scale set's maximum still counts its room", name))
+			notes = append(notes, fmt.Sprintf("the Cloud pool's type %s is on sale in none of the pool's locations, so the pool orders none until Hetzner sells it again, while each scale set's maximum still counts the first listed type that holds its job", name))
 		} else {
 			notes = append(notes, fmt.Sprintf("the Cloud pool's type %s is on sale in none of the pool's locations, and Hetzner publishes no such type, so it adds no room", name))
 		}

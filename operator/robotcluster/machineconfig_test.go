@@ -1375,9 +1375,8 @@ func TestUpgrade_GivesEveryZoneThePinnedTalosWhileAnOpenBaoMemberReadsSealedOnAC
 
 const selfSigned = "curl: (60) SSL certificate problem: self-signed certificate"
 
-// readKubelets has each report read a kubelet self-signed while its node runs an earlier release's configuration, and
-// always on stuck, and verified otherwise. It returns which control-plane nodes' API servers verify kubelets since their
-// zone's Job ran with VERIFY_KUBELETS true.
+// readKubelets has each report read a kubelet self-signed on stuck and on a node at an earlier release's configuration,
+// and returns the control-plane nodes whose zone's Job ran with VERIFY_KUBELETS true.
 func readKubelets(t *testing.T, e *robotclustertest.Env, stuck string) map[string]bool {
 	t.Helper()
 	verifying, control := map[string]bool{}, map[string]bool{}

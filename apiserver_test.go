@@ -697,8 +697,7 @@ func TestAPIServer_WithTheRenderedArgumentsReadsLogsThroughAKubeletTheClustersAu
 	assert.NotContains(t, string(foreignLogs), standInLogLine, "the log of a kubelet another authority signed")
 }
 
-// renderedAPIServerFlags is each argument the kit renders for a control-plane node's API server in a cluster whose
-// every kubelet reads verified, as a flag.
+// renderedAPIServerFlags is each argument the kit renders for the API server of a cluster whose kubelets all verify.
 func renderedAPIServerFlags(t *testing.T) []string {
 	t.Helper()
 	cluster := testutil.NewCluster(t)
@@ -714,8 +713,7 @@ func renderedAPIServerFlags(t *testing.T) []string {
 	return flags
 }
 
-// standInNode registers a node at 127.0.0.1 whose kubelet answers on port serving certificate, and a pod on it whose
-// one container's log that kubelet serves.
+// standInNode registers a node at 127.0.0.1 whose kubelet on port serves the log of pod, a pod bound to it.
 func (s *apiServer) standInNode(t *testing.T, node, port, pod string, certificate kubeletCertificate) {
 	t.Helper()
 	s.startKubelet(t, certificate, port, map[string][]byte{"containerLogs/default/" + pod + "/app": []byte(standInLogLine)})

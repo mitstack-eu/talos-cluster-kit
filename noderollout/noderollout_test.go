@@ -580,13 +580,11 @@ func TestJob_RendersEachNodeForwardingItsLogsAsToldAndHasEachAPIServerVerifyKube
 		return `kubectl wait --for=jsonpath={.metadata.annotations.mitstack\.dev/verifies-kubelets}=true --timeout=5s node/` + name
 	}
 	for _, tc := range []struct {
-		name, env            string
-		atRelease, verifying []string
-		want                 []string
+		name, env                  string
+		atRelease, verifying, want []string
 	}{
 		{"a rollout that forwards logs", "FORWARD_LOGS=true", nil, nil, slices.Repeat([]string{render(" --forward-logs")}, 3)},
-		{"every kubelet verified and no API server verifying", "VERIFY_KUBELETS=true", everyNode, nil,
-			[]string{render(" --verify-kubelets"), render(" --verify-kubelets"), wait("poc-cp1"), wait("poc-cp2")}},
+		{"every kubelet verified and no API server verifying", "VERIFY_KUBELETS=true", everyNode, nil, []string{render(" --verify-kubelets"), render(" --verify-kubelets"), wait("poc-cp1"), wait("poc-cp2")}},
 		{"every kubelet verified and every API server verifying", "VERIFY_KUBELETS=true", everyNode, control, nil},
 		{"a kubelet unverified and every API server verifying", "VERIFY_KUBELETS=false", everyNode, control, nil},
 		{"a kubelet unverified and every node behind the release", "VERIFY_KUBELETS=false", nil, control, slices.Repeat([]string{render("")}, 3)},

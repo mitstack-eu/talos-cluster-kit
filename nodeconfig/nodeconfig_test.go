@@ -889,14 +889,13 @@ func TestRender_AnnotatesTheNodeWithTheReleaseItsConfigurationWasRenderedFrom(t 
 
 func TestRender_GivesAControlPlaneNodesAPIServerTheClusterAuthorityToVerifyEachKubeletOnlyWhenEveryNodeIsVerifiedAndAWorkerNothing(t *testing.T) {
 	for _, tc := range []struct {
-		name             string
+		name, golden     string
 		render           func(nodeconfig.Cluster) ([]byte, error)
 		verifiesKubelets bool
-		golden           string
 	}{
-		{"a cluster with a node whose kubelet is not verified", controlPlane(nodeconfig.Node{}), false, "hcloud-1-control-plane-api-server.yaml"},
-		{"a cluster whose every node is verified", controlPlane(nodeconfig.Node{}), true, "hcloud-1-control-plane-api-server-verifying-kubelets.yaml"},
-		{"a worker of a cluster whose every node is verified", worker(nodeconfig.Node{}), true, "hcloud-1-worker-verifying-kubelets.yaml"},
+		{"a cluster with a node whose kubelet is not verified", "hcloud-1-control-plane-api-server.yaml", controlPlane(nodeconfig.Node{}), false},
+		{"a cluster whose every node is verified", "hcloud-1-control-plane-api-server-verifying-kubelets.yaml", controlPlane(nodeconfig.Node{}), true},
+		{"a worker of a cluster whose every node is verified", "hcloud-1-worker-verifying-kubelets.yaml", worker(nodeconfig.Node{}), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cluster := testutil.NewCluster(t)

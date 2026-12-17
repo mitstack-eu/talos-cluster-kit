@@ -1375,9 +1375,10 @@ func TestUpgrade_GivesEveryZoneThePinnedTalosWhileAnOpenBaoMemberReadsSealedOnAC
 
 const selfSigned = "curl: (60) SSL certificate problem: self-signed certificate"
 
-// readKubelets has each report read a kubelet self-signed on stuck and on a node at an earlier release's configuration,
-// and returns the control-plane nodes whose zone's Job ran with VERIFY_KUBELETS true.
-func readKubelets(t *testing.T, e *robotclustertest.Env, stuck string) map[string]bool {
+// behindReadingKubelets puts every node of e on an earlier release and has each report read a kubelet self-signed on
+// each node stuck names and on each node still at that release, and returns the control-plane nodes whose zone's Job
+// ran with VERIFY_KUBELETS true.
+func behindReadingKubelets(t *testing.T, e *robotclustertest.Env, stuck map[string]bool) map[string]bool {
 	t.Helper()
 	verifying, control := map[string]bool{}, map[string]bool{}
 	for _, s := range e.ByRole(controlplane.RoleNode) {
@@ -1387,7 +1388,7 @@ func readKubelets(t *testing.T, e *robotclustertest.Env, stuck string) map[strin
 		for _, node := range body["nodes"].([]map[string]any) {
 			name := node["name"].(string)
 			node["controlPlane"], node["verifiesKubelets"], node["kubeletServing"] = control[name], verifying[name], map[string]any{"verified": true}
-			if _, earlier := e.Earlier[name]; earlier || name == stuck {
+			if _, earlier := e.Earlier[name]; earlier || stuck[name] {
 				node["kubeletServing"] = map[string]any{"verified": false, "error": map[string]any{"exitStatus": 60, "message": selfSigned}}
 			}
 		}
@@ -1395,49 +1396,41 @@ func readKubelets(t *testing.T, e *robotclustertest.Env, stuck string) map[strin
 	e.OnZoneRan = func(zone string) {
 		jobs := testutil.Kind(testutil.Documents(t, []byte(e.GitHub.RepoFiles(e.Repo())[noderollout.Path(e.Release(), zone)])), "Job")
 		require.Len(t, jobs, 1, "the rollout of %s", zone)
-		verify := testutil.ContainerEnv(t, testutil.Field(t, jobs[0], "spec", "template", "spec", "containers", "0"))["VERIFY_KUBELETS"]
+		if testutil.ContainerEnv(t, testutil.Field(t, jobs[0], "spec", "template", "spec", "containers", "0"))["VERIFY_KUBELETS"] != "true" {
+			return
+		}
 		for _, s := range controlplane.ServersIn(e.ByRole(controlplane.RoleNode), zone) {
-			if verify == "true" {
-				verifying[s.Name] = true
-			}
+			verifying[s.Name] = true
 		}
 	}
+	behind(e)
+	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
 	return verifying
 }
 
 func TestUpdate_GivesAClusterWhoseKubeletsAreSelfSignedTheReleaseThenEachAPIServerTheKubeletAuthorityInASecondPassOnceEveryKubeletReadsVerified(t *testing.T) {
 	t.Parallel()
 	e := standingCluster(t)
-	verifying := readKubelets(t, e, "")
-	behind(e)
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	verifying := behindReadingKubelets(t, e, nil)
 
 	obs, err := e.Settle()
 
 	require.NoError(t, err)
 	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
-	ran := e.ZonesRun()
-	require.Greater(t, len(ran), len(controlplane.Locations), "the zones run: %q", ran)
-	assert.Equal(t, controlplane.Locations, ran[:len(controlplane.Locations)], "each zone takes the release before every kubelet reads verified")
-	for _, zone := range ran[len(controlplane.Locations):] {
-		assert.NotEmpty(t, controlplane.ServersIn(e.ByRole(controlplane.RoleNode), zone), "a second run of %s, which holds no control-plane node", zone)
-	}
-	for _, s := range e.ByRole(controlplane.RoleNode) {
-		assert.True(t, verifying[s.Name], "%s's API server verifies kubelets once every kubelet reads verified", s.Name)
-	}
+	assert.Equal(t, slices.Concat(controlplane.Locations, controlplane.Locations), e.ZonesRun(),
+		"each zone takes the release, then each zone's control-plane node the kubelet authority once every kubelet reads verified")
+	assert.Len(t, verifying, len(e.ByRole(controlplane.RoleNode)), "the control-plane nodes whose API server verifies kubelets: %v", verifying)
 	assert.Empty(t, rollouts(e), "main holds no rollout once every API server verifies kubelets")
 	assert.Nil(t, obs.Unhealthy, "the health of a cluster whose every kubelet reads verified")
 }
 
-func TestUpdate_GivesNoAPIServerTheKubeletAuthorityWhileANodeStaysUnverifiedAndNamesThatNodeAndWhyInTheClustersHealth(t *testing.T) {
+func TestUpdate_GivesNoAPIServerTheKubeletAuthorityWhileANodeStaysUnverifiedNamingItInTheHealthThenAsksForARedriveChangingNoNodeOnceItReadsVerified(t *testing.T) {
 	t.Parallel()
 	e := standingCluster(t)
-	stuck := e.Plane().Name("worker")
-	verifying := readKubelets(t, e, stuck)
-	behind(e)
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	worker := e.Plane().Name("worker")
+	stuck := map[string]bool{worker: true}
+	verifying := behindReadingKubelets(t, e, stuck)
 
 	obs, err := e.Settle()
 
@@ -1448,22 +1441,17 @@ func TestUpdate_GivesNoAPIServerTheKubeletAuthorityWhileANodeStaysUnverifiedAndN
 	require.NotNil(t, obs.Unhealthy, "the cluster's health")
 	assert.Equal(t, "a node's kubelet serves a certificate the cluster's authority does not verify, so an API server that checks kubelet certificates cannot read that node's logs or run commands on it, and one that does not check them yet starts checking only once every kubelet reads verified; the detail names each node and why, so check that the node's serving certificate request was approved",
 		obs.Unhealthy.Cause, "the platform's catalogue lists the cause word for word")
-	assert.Contains(t, obs.Unhealthy.Detail, stuck+": "+selfSigned, "the health names the node and why its kubelet reads unverified")
-}
+	assert.Contains(t, obs.Unhealthy.Detail, worker+": "+selfSigned, "the health names the node and why its kubelet reads unverified")
 
-func TestObserve_AndHealthReadOfAClusterWhoseKubeletsAllReadVerifiedAndWhoseAPIServersDoNotYetVerifyThemChangeNoNodeAndAskForARedrive(t *testing.T) {
-	t.Parallel()
-	e := standingCluster(t)
-	readKubelets(t, e, "")
+	delete(stuck, worker)
 	e.Now = e.Now.Add(time.Minute)
 	e.ReportNodes()
-	from, ran := commitCount(e), e.ZonesRun()
+	from := commitCount(e)
+	recovered, health := e.Observe(), e.Post("validate")
 
-	obs, health := e.Observe(), e.Post("validate")
-
-	assert.Equal(t, contract.Unknown, obs.State, obs.StatusDetail)
-	assert.Contains(t, obs.StatusDetail, "reads every kubelet verified while the API server of ", "why the cluster reads unknown")
+	assert.Equal(t, contract.Unknown, recovered.State, recovered.StatusDetail)
+	assert.Contains(t, recovered.StatusDetail, "reads every kubelet verified while the API server of ", "why the cluster reads unknown")
 	assert.True(t, health.Redrive, "the health read's redrive: %s", health.Detail)
 	assert.Empty(t, commitsSince(e, from), "the commits a status and a health read made")
-	assert.Equal(t, ran, e.ZonesRun(), "the zones a status and a health read rolled")
+	assert.Equal(t, controlplane.Locations, e.ZonesRun(), "the zones a status and a health read rolled")
 }

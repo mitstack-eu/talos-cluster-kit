@@ -114,6 +114,28 @@ func TestTelemetryCollector_OnAClusterThatRunsTheGuardTheClusterCopyScrapesEachR
 	assert.NotContains(t, testutil.ScrapeJobs(t, telemetryDocs(t, testutil.TelemetryExport())), "egress-guard", "a cluster that runs no guard scrapes none")
 }
 
+func TestTelemetryCollector_ANewClusterBoundToACockpitSendsOnlyTheKeptNamesEvery60SecondsAndWhatAnAppPushesUnchanged(t *testing.T) {
+	docs := collectorDocs(t, components.HostingServed(), testutil.TelemetryExport())
+
+	pushed := testutil.Field(t, collectorConfig(t, docs, "node"), "service", "pipelines", "metrics/otlp", "processors")
+	assert.Equal(t, []any{"memory_limiter", "transform/sender", "k8s_attributes/otlp", "filter/unattributed", "redaction", "resource/subscription", "transform/datapoints", "batch"}, pushed, "an app's own metrics pass no name filter")
+	for which, receiver := range map[string]string{"node": "kubelet_stats", "cluster": "k8s_cluster"} {
+		config := collectorConfig(t, docs, which)
+		condition := regexp.MustCompile(`^\[not IsMatch\(metric\.name, "([^"]+)"\)\]$`).FindStringSubmatch(fmt.Sprint(testutil.Field(t, config, "processors", "filter/kept", "metric_conditions")))
+		require.NotNil(t, condition, "the %s copy drops each metric whose name matches no kept name, in one condition", which)
+		kept := regexp.MustCompile(condition[1])
+
+		assert.Equal(t, "60s", testutil.Field(t, config, "receivers", receiver, "collection_interval"), "the %s copy's %s, whose default is 10s", which, receiver)
+		assert.Contains(t, testutil.Field(t, config, "service", "pipelines", "metrics", "processors"), "filter/kept")
+		for _, name := range components.TelemetryKeptMetrics {
+			assert.True(t, kept.MatchString(name) && kept.MatchString(strings.ReplaceAll(name, "_", ".")), "the %s copy drops the kept %q", which, name)
+		}
+		for _, name := range []string{"k8s.node.memory.rss", "container.cpu.time", "k8s.replicaset.desired", "scrape_duration_seconds", "k8s.pod.phase_total"} {
+			assert.False(t, kept.MatchString(name), "the %s copy sends %q, which no dashboard or rule reads", which, name)
+		}
+	}
+}
+
 func keepOnly(metric string) []any {
 	return []any{map[string]any{"source_labels": []any{"__name__"}, "regex": metric, "action": "keep"}}
 }

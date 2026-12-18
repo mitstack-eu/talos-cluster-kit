@@ -655,8 +655,8 @@ type kubeletCertificate struct {
 }
 
 // startKubelet serves files over TLS with certificate on port of the API server's network namespace, where a caller
-// told the node's address is 127.0.0.1 reaches its kubelet.
-func (s *apiServer) startKubelet(t *testing.T, certificate kubeletCertificate, port string, files map[string][]byte) {
+// told the node's address is 127.0.0.1 reaches its kubelet, and returns the directory it serves them from.
+func (s *apiServer) startKubelet(t *testing.T, certificate kubeletCertificate, port string, files map[string][]byte) string {
 	t.Helper()
 	dir := sharedDir(t)
 	for name := range files {
@@ -673,6 +673,7 @@ func (s *apiServer) startKubelet(t *testing.T, certificate kubeletCertificate, p
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() })
 	testutil.Docker(t, slices.Concat([]string{"run", "-d", "--name", name, "--network", "container:" + s.etcd, "-v", dir + ":/kubelet:ro", "-w", "/kubelet",
 		s.toolsImage}, serve)...)
+	return dir
 }
 
 func TestAPIServer_WithTheRenderedArgumentsReadsLogsThroughAKubeletTheClustersAuthoritySignedAndRefusesOneAnotherAuthoritySigned(t *testing.T) {

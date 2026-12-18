@@ -581,17 +581,8 @@ func TestCollector_AnOpenBaoMemberAnswersTheClusterCopysScrapeWithItsSealStateWi
 }
 
 func TestCollector_TheClusterCopySendsUpAtZeroForEachTargetItCannotScrapeThoughItsJobsKeepOneSeriesEach(t *testing.T) {
-	server := startAPIServer(t)
-	backend := startOTLPBackend(t, networkAddress(t, server.etcd, "Gateway"))
-	export := testutil.TelemetryExport()
-	export.MetricsEndpoint, export.LogsEndpoint = backend.url+"/otlp/v1/metrics", backend.url+"/otlp/v1/logs"
-	rendered := renderedCollector(t, components.HostingServed(), export)
-	server.admin(t, builtInObjects(t, rendered), "apply", "-f", "-")
-	authority, err := gateway.NewCA(time.Now(), time.Hour, []netip.Addr{netip.MustParseAddr("127.0.0.1")})
-	require.NoError(t, err)
-	openBaoCA := sharedDir(t)
-	writeFiles(t, openBaoCA, map[string][]byte{"ca.crt": authority.Cert})
-	collector := startCollector(t, server, testutil.Documents(t, rendered), "cluster", map[string]string{"openbao-ca": openBaoCA}, backend.caDir, rand.Text())
+	rig := startClusterRig(t)
+	backend, collector := rig.backend, rig.collector
 
 	down := map[string]scraped{}
 	deadline := time.NewTimer(3 * time.Minute)
@@ -614,6 +605,105 @@ func TestCollector_TheClusterCopySendsUpAtZeroForEachTargetItCannotScrapeThoughI
 	}
 }
 
+func TestCollector_TheClusterCopySendsTheEgressGuardsRefusalCounterThroughTheKeepListUnderTheNameItsPageGivesIt(t *testing.T) {
+	rig := startClusterRig(t)
+
+	rig.startEgressGuard(t)
+
+	deadline := time.NewTimer(3 * time.Minute)
+	defer deadline.Stop()
+	for {
+		select {
+		case got := <-rig.backend.counters:
+			if got.job != egressGuardJob {
+				continue
+			}
+			assert.Equal(t, "egress_guard_refused_tunnels_total", got.name, "the name the EgressGuardRefusingTunnels rule reads, suffix and all")
+			assert.True(t, got.monotonic, "a counter arrives as a monotonic sum")
+			assert.Equal(t, "address_refused", got.attributes["reason"])
+			assert.Equal(t, 3.0, got.value, "the count the guard's page reports")
+			return
+		case <-deadline.C:
+			require.FailNow(t, "the backend received no counter from the egress-guard job", "the Collector printed:\n%s", rig.collector.log())
+		}
+	}
+}
+
+// egressGuardJob is the cluster copy's scrape job for the egress guard, which names the series it sends.
+const egressGuardJob = "egress-guard"
+
+// egressGuardPage is what the guard's metrics handler answers after refusing three tunnels to a denied address, in
+// the Prometheus text format its handler writes.
+const egressGuardPage = `# HELP egress_guard_refused_tunnels_total Tunnels the egress guard refused, by the reason it refused them.
+# TYPE egress_guard_refused_tunnels_total counter
+egress_guard_refused_tunnels_total{reason="address_refused"} 3
+`
+
+type clusterRig struct {
+	server    *apiServer
+	backend   otlpBackend
+	collector *followedContainer
+}
+
+// startClusterRig runs the hosting set's cluster copy as its Deployment runs it, sending to a stand-in backend.
+func startClusterRig(t *testing.T) clusterRig {
+	t.Helper()
+	server := startAPIServer(t)
+	backend := startOTLPBackend(t, networkAddress(t, server.etcd, "Gateway"))
+	export := testutil.TelemetryExport()
+	export.MetricsEndpoint, export.LogsEndpoint = backend.url+"/otlp/v1/metrics", backend.url+"/otlp/v1/logs"
+	rendered := renderedCollector(t, components.HostingServed(), export)
+	server.admin(t, builtInObjects(t, rendered), "apply", "-f", "-")
+	authority, err := gateway.NewCA(time.Now(), time.Hour, []netip.Addr{netip.MustParseAddr("127.0.0.1")})
+	require.NoError(t, err)
+	openBaoCA := sharedDir(t)
+	writeFiles(t, openBaoCA, map[string][]byte{"ca.crt": authority.Cert})
+	collector := startCollector(t, server, testutil.Documents(t, rendered), "cluster", map[string]string{"openbao-ca": openBaoCA}, backend.caDir, rand.Text())
+	return clusterRig{server: server, backend: backend, collector: collector}
+}
+
+// startEgressGuard serves egressGuardPage on the metrics port of the hosting set's guard, from a pod of the guard's
+// labels and ports whose address is the one the test listens on.
+func (r clusterRig) startEgressGuard(t *testing.T) {
+	t.Helper()
+	guard := testutil.Named(t, testutil.Documents(t, testutil.Manifest(t, components.EgressGuardName, components.HostingServed().Served).Bytes),
+		"Deployment", components.EgressGuardName)
+	template := testutil.Field(t, guard, "spec", "template")
+	container := testutil.Field(t, template, "spec", "containers", "0")
+	address := networkAddress(t, r.server.etcd, "Gateway")
+	listener, err := net.Listen("tcp", netip.AddrPortFrom(address, metricsPort(t, container)).String())
+	require.NoError(t, err)
+	page := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		_, _ = io.WriteString(w, egressGuardPage)
+	}))
+	page.Listener = listener
+	page.Start()
+	t.Cleanup(page.Close)
+
+	r.server.admin(t, nil, "create", "namespace", components.EgressGuardNamespace)
+	r.server.admin(t, nil, "create", "serviceaccount", "default", "-n", components.EgressGuardNamespace)
+	r.server.admin(t, jsonOf(t, map[string]any{"apiVersion": "v1", "kind": "Pod",
+		"metadata": map[string]any{"name": components.EgressGuardName + "-0", "namespace": components.EgressGuardNamespace,
+			"labels": testutil.Field(t, template, "metadata", "labels")},
+		"spec": map[string]any{"containers": []any{map[string]any{"name": testutil.Field(t, container, "name"),
+			"image": testutil.Field(t, container, "image"), "ports": testutil.Field(t, container, "ports")}}}}), "apply", "-f", "-")
+	r.server.admin(t, nil, "patch", "pod", components.EgressGuardName+"-0", "-n", components.EgressGuardNamespace, "--subresource=status",
+		"--type=merge", "-p", `{"status":{"phase":"Running","podIP":"`+address.String()+`","podIPs":[{"ip":"`+address.String()+`"}]}}`)
+}
+
+// metricsPort is the port container names metrics, where the cluster copy's scrape job reaches it.
+func metricsPort(t *testing.T, container any) uint16 {
+	t.Helper()
+	for _, port := range testutil.Field(t, container, "ports").([]any) {
+		if testutil.Field(t, port, "name") == "metrics" {
+			return uint16(testutil.Field(t, port, "containerPort").(int))
+		}
+	}
+	require.FailNow(t, "the guard's container names no metrics port")
+	return 0
+}
+
 func TestCollector_RefusesAKubeletServingTheCertificateItSignedItselfWithACertificateErrorAndSendsNoneOfItsMetrics(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -626,7 +716,7 @@ func TestCollector_RefusesAKubeletServingTheCertificateItSignedItselfWithACertif
 		t.Run(tc.name, func(t *testing.T) {
 			rig := startKubeletRig(t, func(*apiServer) kubeletCertificate { return selfSignedKubeletCertificate(t, tc.addresses) })
 
-			rig.collector.awaitLines(t, 2*time.Minute, 2, "kubelet_stats", "call to /stats/summary endpoint failed", "tls: failed to verify certificate: "+tc.refusal)
+			rig.collector.awaitLines(t, 3*time.Minute, 2, "kubelet_stats", "call to /stats/summary endpoint failed", "tls: failed to verify certificate: "+tc.refusal)
 
 			select {
 			case got := <-rig.backend.kubelet:
@@ -662,23 +752,77 @@ func TestCollector_SendsTheNodesKubeletMetricsFromAKubeletServingACertificateThe
 	}
 }
 
+func TestCollector_TheNodeCopySendsOfTheKubeletsNodeGaugesOnlyThoseTheKitKeeps(t *testing.T) {
+	rig := startKubeletRig(t, func(server *apiServer) kubeletCertificate {
+		serving, err := server.ca.Issue(netip.MustParseAddr("127.0.0.1"), time.Now(), time.Hour)
+		require.NoError(t, err)
+		return kubeletCertificate{leaf: serving.Cert, key: serving.Key}
+	})
+
+	// The receiver reads cpu.usage as the rise in cpu time between two reads, so the first read cannot carry it.
+	receivedKubeletRead(t, rig)
+	rig.serveSummary(t, 1)
+	sent := receivedKubeletRead(t, rig)
+
+	assert.ElementsMatch(t, []string{"k8s.node.cpu.usage", "k8s.node.filesystem.available", "k8s.node.filesystem.capacity", "k8s.node.filesystem.usage",
+		"k8s.node.memory.available", "k8s.node.memory.working_set"}, slices.Collect(maps.Keys(sent)),
+		"of the gauges the summary feeds, rss, usage and the page faults reach no dashboard or rule")
+}
+
 // kubeletFilesystemCapacity is the node's filesystem capacity in bytes the stand-in kubelet's summary reports.
 const kubeletFilesystemCapacity = 107374182400
 
-// kubeletSummary and kubeletPods are what the stand-in kubelet answers on /stats/summary and /pods: a node and no pod.
-const (
-	kubeletSummary = `{"node": {"nodeName": "shop-node-fsn1", "startTime": "2026-12-01T00:00:00Z",
-  "cpu": {"time": "2026-12-01T00:00:00Z", "usageNanoCores": 1000000, "usageCoreNanoSeconds": 5000000000},
+// kubeletPods is what the stand-in kubelet answers on /pods: no pod.
+const kubeletPods = `{"kind": "PodList", "apiVersion": "v1", "items": []}`
+
+// kubeletCPUNanoSecondsPerRead is how much cpu time the stand-in node spends between two reads a minute apart.
+const kubeletCPUNanoSecondsPerRead = 60000000
+
+// kubeletSummary is what the stand-in kubelet answers on /stats/summary at its read'th read, counted from 0: a node and
+// no pod, whose cpu time and its sample time move on by a minute's worth with each read.
+func kubeletSummary(read int) []byte {
+	sampled := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(read) * time.Minute).Format(time.RFC3339)
+	return fmt.Appendf(nil, `{"node": {"nodeName": "shop-node-fsn1", "startTime": "2026-12-01T00:00:00Z",
+  "cpu": {"time": %q, "usageNanoCores": 1000000, "usageCoreNanoSeconds": %d},
   "memory": {"time": "2026-12-01T00:00:00Z", "availableBytes": 1073741824, "usageBytes": 536870912, "workingSetBytes": 536870912,
     "rssBytes": 268435456, "pageFaults": 0, "majorPageFaults": 0},
-  "fs": {"time": "2026-12-01T00:00:00Z", "availableBytes": 53687091200, "capacityBytes": 107374182400, "usedBytes": 53687091200}},
-  "pods": []}`
-	kubeletPods = `{"kind": "PodList", "apiVersion": "v1", "items": []}`
-)
+  "fs": {"time": "2026-12-01T00:00:00Z", "availableBytes": 53687091200, "capacityBytes": %d, "usedBytes": 53687091200}},
+  "pods": []}`, sampled, 5000000000+read*kubeletCPUNanoSecondsPerRead, kubeletFilesystemCapacity)
+}
 
 type kubeletRig struct {
-	collector *followedContainer
-	backend   otlpBackend
+	collector  *followedContainer
+	backend    otlpBackend
+	kubeletDir string
+}
+
+// serveSummary has the stand-in kubelet answer its read'th summary from its next read on.
+func (r kubeletRig) serveSummary(t *testing.T, read int) {
+	t.Helper()
+	writeFiles(t, r.kubeletDir, map[string][]byte{"stats/summary": kubeletSummary(read)})
+}
+
+// receivedKubeletRead returns the names of the node gauges in the next read of the kubelet the backend receives.
+func receivedKubeletRead(t *testing.T, rig kubeletRig) map[string]bool {
+	t.Helper()
+	sent := map[string]bool{}
+	select {
+	case got := <-rig.backend.kubelet:
+		sent[got.name] = true
+	case <-time.After(2 * time.Minute):
+		require.FailNow(t, "the backend received no kubelet metric", "it received %v, and the Collector printed:\n%s", slices.Collect(maps.Keys(sent)), rig.collector.log())
+	}
+	// One read of the kubelet leaves in one batch, which the batch processor flushes within a second.
+	drained := time.After(5 * time.Second)
+	for draining := true; draining; {
+		select {
+		case got := <-rig.backend.kubelet:
+			sent[got.name] = true
+		case <-drained:
+			draining = false
+		}
+	}
+	return sent
 }
 
 // startKubeletRig runs a stand-in kubelet serving the certificate certificate returns where the node copy reaches the
@@ -691,9 +835,9 @@ func startKubeletRig(t *testing.T, certificate func(*apiServer) kubeletCertifica
 	export.MetricsEndpoint, export.LogsEndpoint = backend.url+"/otlp/v1/metrics", backend.url+"/otlp/v1/logs"
 	rendered := renderedCollector(t, components.Default(), export)
 	server.admin(t, builtInObjects(t, rendered), "apply", "-f", "-")
-	server.startKubelet(t, certificate(server), "10250", map[string][]byte{"stats/summary": []byte(kubeletSummary), "pods": []byte(kubeletPods)})
+	kubeletDir := server.startKubelet(t, certificate(server), "10250", map[string][]byte{"stats/summary": kubeletSummary(0), "pods": []byte(kubeletPods)})
 	collector := startCollector(t, server, testutil.Documents(t, rendered), "node", map[string]string{"pods": sharedDir(t)}, backend.caDir, rand.Text())
-	return kubeletRig{collector: collector, backend: backend}
+	return kubeletRig{collector: collector, backend: backend, kubeletDir: kubeletDir}
 }
 
 // selfSignedKubeletCertificate is the certificate a kubelet signs itself when nothing signs its serving certificate: an
@@ -926,7 +1070,16 @@ type otlpBackend struct {
 	ups        <-chan scraped
 	points     <-chan pushedPoint
 	kubelet    <-chan kubeletPoint
+	counters   <-chan countedPoint
 	spans      <-chan shippedSpan
+}
+
+// countedPoint is a point of a sum the backend received, with the scrape job that sent it.
+type countedPoint struct {
+	name, job  string
+	monotonic  bool
+	attributes map[string]string
+	value      float64
 }
 
 // kubeletPoint is one gauge point of a node's kubelet metric the backend received, with its resource's attributes.
@@ -937,7 +1090,7 @@ type kubeletPoint struct {
 }
 
 // startOTLPBackend serves OTLP over HTTPS at address and hands on each log record, each sample of up, each point of
-// pushedMetric, each gauge point of a node's kubelet metric and each span it gets.
+// pushedMetric, each gauge point of a node's kubelet metric, each point of a sum and each span it gets.
 func startOTLPBackend(t *testing.T, address netip.Addr) otlpBackend {
 	t.Helper()
 	ca, err := gateway.NewCA(time.Now(), time.Hour, []netip.Addr{address})
@@ -949,13 +1102,13 @@ func startOTLPBackend(t *testing.T, address netip.Addr) otlpBackend {
 	listener, err := net.Listen("tcp", netip.AddrPortFrom(address, 0).String())
 	require.NoError(t, err)
 	received, ups, points, spans := make(chan shipped, 256), make(chan scraped, 256), make(chan pushedPoint, 256), make(chan shippedSpan, 256)
-	kubelet := make(chan kubeletPoint, 256)
+	kubelet, counters := make(chan kubeletPoint, 256), make(chan countedPoint, 256)
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/otlp/v1/logs":
 			sendRecords(t, r, received)
 		case "/otlp/v1/metrics":
-			sendMetrics(t, r, metricReceivers{ups: ups, points: points, kubelet: kubelet})
+			sendMetrics(t, r, metricReceivers{ups: ups, points: points, kubelet: kubelet, counters: counters})
 		case "/otlp/v1/traces":
 			sendSpans(t, r, spans)
 		}
@@ -968,7 +1121,7 @@ func startOTLPBackend(t *testing.T, address netip.Addr) otlpBackend {
 	t.Cleanup(srv.Close)
 	caDir := sharedDir(t)
 	writeFiles(t, caDir, map[string][]byte{"ca.crt": ca.Cert})
-	return otlpBackend{url: srv.URL, caDir: caDir, records: received, ups: ups, points: points, kubelet: kubelet, spans: spans}
+	return otlpBackend{url: srv.URL, caDir: caDir, records: received, ups: ups, points: points, kubelet: kubelet, counters: counters, spans: spans}
 }
 
 // decode reads the OTLP request r carries into message, and reports whether it could.
@@ -1023,9 +1176,10 @@ func sendSpans(t *testing.T, r *http.Request, spans chan<- shippedSpan) {
 
 // metricReceivers are the channels sendMetrics hands each kind of metric point on to.
 type metricReceivers struct {
-	ups     chan<- scraped
-	points  chan<- pushedPoint
-	kubelet chan<- kubeletPoint
+	ups      chan<- scraped
+	points   chan<- pushedPoint
+	kubelet  chan<- kubeletPoint
+	counters chan<- countedPoint
 }
 
 func sendMetrics(t *testing.T, r *http.Request, to metricReceivers) {
@@ -1054,6 +1208,13 @@ func sendMetrics(t *testing.T, r *http.Request, to metricReceivers) {
 						case to.kubelet <- kubeletPoint{name: metric.GetName(), resource: resource, value: point.GetAsInt()}:
 						default:
 						}
+					}
+				}
+				for _, point := range metric.GetSum().GetDataPoints() {
+					select {
+					case to.counters <- countedPoint{name: metric.GetName(), job: resource["service.name"], monotonic: metric.GetSum().GetIsMonotonic(),
+						attributes: attributesOf(point.GetAttributes()), value: point.GetAsDouble()}:
+					default:
 					}
 				}
 			}

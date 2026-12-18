@@ -171,17 +171,16 @@ subjects:
             field: attributes.klog_level
       kubelet_stats:
         auth_type: serviceAccount
+        collection_interval: {{ .CollectionInterval }}
         endpoint: https://${env:K8S_NODE_IP}:10250
         metric_groups: [node, pod, container, volume]
         extra_metadata_labels: [k8s.volume.type]
-        metrics:
-          k8s.pod.volume.usage:
-            enabled: true
       otlp:
         protocols:
           http:
             endpoint: ${env:K8S_POD_IP}:{{ .OTLPPort }}
     processors:
+{{- template "keptMetrics" . }}
       k8s_attributes:
 {{- template "nodeTagger" }}
       # The tagger never overwrites a value it finds, and falls back to the
@@ -238,7 +237,7 @@ subjects:
           exporters: [otlp_http/logs]
         metrics:
           receivers: [kubelet_stats]
-          processors: [memory_limiter, k8s_attributes, redaction, resource/subscription, transform/datapoints, batch]
+          processors: [memory_limiter, filter/kept, k8s_attributes, redaction, resource/subscription, transform/datapoints, batch]
           exporters: [otlp_http/metrics]
         # The connection's address is gone once a batch forms, so the tagger runs before it.
         logs/otlp:
@@ -255,6 +254,12 @@ subjects:
           processors: [memory_limiter, transform/sender, k8s_attributes/otlp, filter/unattributed, redaction, resource/subscription, batch]
           exporters: [otlp_http/traces]
 {{- end }}
+{{- end }}
+{{- define "keptMetrics" }}
+      # The backend bills each sample, so the cluster's own metrics leave only under a name the kit keeps.
+      filter/kept:
+        metric_conditions:
+          - not IsMatch(metric.name, "{{ .KeptMetrics }}")
 {{- end }}
 {{- define "nodeTagger" }}
         auth_type: serviceAccount
@@ -310,6 +315,7 @@ subjects:
           - {name: events, group: events.k8s.io, mode: watch}
       k8s_cluster:
         auth_type: serviceAccount
+        collection_interval: {{ .CollectionInterval }}
       prometheus:
         config:
           scrape_configs:
@@ -346,6 +352,7 @@ subjects:
                 - {source_labels: [__meta_kubernetes_pod_name], target_label: k8s_pod_name}
 {{- end }}
     processors:
+{{- template "keptMetrics" . }}
       k8s_attributes:
         auth_type: serviceAccount
         wait_for_metadata: true
@@ -370,7 +377,7 @@ subjects:
           exporters: [otlp_http/logs]
         metrics:
           receivers: [k8s_cluster, prometheus]
-          processors: [memory_limiter, k8s_attributes, redaction, resource/subscription, transform/datapoints, batch]
+          processors: [memory_limiter, filter/kept, k8s_attributes, redaction, resource/subscription, transform/datapoints, batch]
           exporters: [otlp_http/metrics]
 {{- end }}
 ---

@@ -13,12 +13,14 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v4"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
 const (
@@ -213,6 +215,56 @@ func TestTelemetryRules_ABurstOfTunnelsTheEgressGuardRefusesFiresAnAlertNamingIt
 		assert.Contains(t, burst.Annotations["summary"], "{{ $labels."+label+" }}", "the summary names the cluster and the reason")
 	}
 	assert.Contains(t, burst.Annotations["summary"], "egress guard")
+}
+
+// promSetAside matches what in a PromQL query names no metric: strings, matchers, ranges, groupings, keywords and ALERTS.
+var promSetAside = regexp.MustCompile("\"[^\"]*\"|`[^`]*`|\\{[^}]*}|\\[[^]]*]|\\b(?:by|without|on|ignoring|group_left|group_right)\\s*\\([^)]*\\)|\\b(?:ALERTS|and|or|unless|offset|bool)\\b")
+var promName = regexp.MustCompile(`\b([A-Za-z_:][A-Za-z0-9_:]*)(\s*\()?`) // a function's name comes before a bracket, a recorded one holds a colon
+var promRange = regexp.MustCompile(`\[([0-9]+)([a-z]+)[]:]`)
+var promUnits = map[string]time.Duration{"s": time.Second, "m": time.Minute, "h": time.Hour, "d": 24 * time.Hour}
+
+func TestTelemetryAnswers_APanelOrRuleReadingAMetricOffTheKeepListOrARangeUnderTwoReadsFailsNamingIt(t *testing.T) {
+	interval, err := time.ParseDuration(fmt.Sprint(testutil.Field(t, collectorConfig(t, telemetryDocs(t, testutil.TelemetryExport()), "cluster"), "receivers", "k8s_cluster", "collection_interval")))
+	require.NoError(t, err)
+	var read []string
+
+	for _, query := range metricQueries(t) {
+		for _, name := range promName.FindAllStringSubmatch(promSetAside.ReplaceAllString(query, " "), -1) {
+			if name[2] == "" && !strings.Contains(name[1], ":") && !slices.Contains(read, name[1]) {
+				read = append(read, name[1])
+			}
+		}
+		for _, r := range promRange.FindAllStringSubmatch(query, -1) {
+			count, _ := strconv.Atoi(r[1])
+			assert.GreaterOrEqual(t, time.Duration(count)*promUnits[r[2]], 2*interval, "a range over reads %s apart misses one: %s", interval, query)
+		}
+	}
+
+	assert.ElementsMatch(t, read, components.TelemetryReadMetrics, "a name read and dropped shows no data, and one kept and never read costs")
+}
+
+// metricQueries is the text of every query a kit dashboard sends its metrics source, and of every metric rule.
+func metricQueries(t *testing.T) []string {
+	t.Helper()
+	var queries []string
+	dashboards, _ := fs.Glob(components.TelemetryDashboards(), "*")
+	for _, name := range dashboards {
+		dashboard := readDashboard(t, name)
+		for _, panel := range panelsOf(dashboard) {
+			for _, query := range queriesOf(panel, dataSourceKinds(dashboard)) {
+				if query.Kind == "metrics" {
+					queries = append(queries, query.Text)
+				}
+			}
+		}
+	}
+	groups, _ := fs.Glob(components.TelemetryRules(), "metrics/*.yaml")
+	for _, path := range groups {
+		for _, r := range readRuleGroup(t, path).Rules {
+			queries = append(queries, r.Expr)
+		}
+	}
+	return queries
 }
 
 func answersDifferences(golden exportedAnswers, coded codedAnswers) []string {

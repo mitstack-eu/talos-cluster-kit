@@ -81,17 +81,19 @@ data:
             field: attributes.klog_level
       kubelet_stats:
         auth_type: serviceAccount
+        collection_interval: 60s
         endpoint: https://${env:K8S_NODE_IP}:10250
         metric_groups: [node, pod, container, volume]
         extra_metadata_labels: [k8s.volume.type]
-        metrics:
-          k8s.pod.volume.usage:
-            enabled: true
       otlp:
         protocols:
           http:
             endpoint: ${env:K8S_POD_IP}:4318
     processors:
+      # The backend bills each sample, so the cluster's own metrics leave only under a name the kit keeps.
+      filter/kept:
+        metric_conditions:
+          - not IsMatch(metric.name, "^(?:argocd[._]app[._]info|egress[._]guard[._]refused[._]tunnels[._]total|k8s[._]container[._]restarts|k8s[._]deployment[._]available|k8s[._]deployment[._]desired|k8s[._]node[._]condition[._]ready|k8s[._]node[._]cpu[._]usage|k8s[._]node[._]filesystem[._]available|k8s[._]node[._]filesystem[._]capacity|k8s[._]node[._]filesystem[._]usage|k8s[._]node[._]memory[._]working[._]set|k8s[._]pod[._]cpu[._]usage|k8s[._]pod[._]memory[._]working[._]set|k8s[._]pod[._]phase|k8s[._]statefulset[._]desired[._]pods|k8s[._]statefulset[._]ready[._]pods|k8s[._]volume[._]available|k8s[._]volume[._]capacity|up|vault[._]core[._]unsealed|container[._]memory[._]working[._]set|k8s[._]container[._]memory[._]limit|k8s[._]container[._]ready|k8s[._]daemonset[._]desired[._]scheduled[._]nodes|k8s[._]daemonset[._]ready[._]nodes|k8s[._]job[._]failed[._]pods|k8s[._]node[._]memory[._]available)$")
       k8s_attributes:
         auth_type: serviceAccount
         wait_for_metadata: true
@@ -189,7 +191,7 @@ data:
           exporters: [otlp_http/logs]
         metrics:
           receivers: [kubelet_stats]
-          processors: [memory_limiter, k8s_attributes, redaction, resource/subscription, transform/datapoints, batch]
+          processors: [memory_limiter, filter/kept, k8s_attributes, redaction, resource/subscription, transform/datapoints, batch]
           exporters: [otlp_http/metrics]
         # The connection's address is gone once a batch forms, so the tagger runs before it.
         logs/otlp:
@@ -216,6 +218,7 @@ data:
           - {name: events, group: events.k8s.io, mode: watch}
       k8s_cluster:
         auth_type: serviceAccount
+        collection_interval: 60s
       prometheus:
         config:
           scrape_configs:
@@ -225,6 +228,10 @@ data:
               metric_relabel_configs:
                 - {source_labels: [__name__], regex: argocd_app_info, action: keep}
     processors:
+      # The backend bills each sample, so the cluster's own metrics leave only under a name the kit keeps.
+      filter/kept:
+        metric_conditions:
+          - not IsMatch(metric.name, "^(?:argocd[._]app[._]info|egress[._]guard[._]refused[._]tunnels[._]total|k8s[._]container[._]restarts|k8s[._]deployment[._]available|k8s[._]deployment[._]desired|k8s[._]node[._]condition[._]ready|k8s[._]node[._]cpu[._]usage|k8s[._]node[._]filesystem[._]available|k8s[._]node[._]filesystem[._]capacity|k8s[._]node[._]filesystem[._]usage|k8s[._]node[._]memory[._]working[._]set|k8s[._]pod[._]cpu[._]usage|k8s[._]pod[._]memory[._]working[._]set|k8s[._]pod[._]phase|k8s[._]statefulset[._]desired[._]pods|k8s[._]statefulset[._]ready[._]pods|k8s[._]volume[._]available|k8s[._]volume[._]capacity|up|vault[._]core[._]unsealed|container[._]memory[._]working[._]set|k8s[._]container[._]memory[._]limit|k8s[._]container[._]ready|k8s[._]daemonset[._]desired[._]scheduled[._]nodes|k8s[._]daemonset[._]ready[._]nodes|k8s[._]job[._]failed[._]pods|k8s[._]node[._]memory[._]available)$")
       k8s_attributes:
         auth_type: serviceAccount
         wait_for_metadata: true
@@ -297,7 +304,7 @@ data:
           exporters: [otlp_http/logs]
         metrics:
           receivers: [k8s_cluster, prometheus]
-          processors: [memory_limiter, k8s_attributes, redaction, resource/subscription, transform/datapoints, batch]
+          processors: [memory_limiter, filter/kept, k8s_attributes, redaction, resource/subscription, transform/datapoints, batch]
           exporters: [otlp_http/metrics]
 # Talos trims each document before it decodes it, so this line keeps the value above whole.
 ---
@@ -407,7 +414,7 @@ spec:
         app.kubernetes.io/name: mitstack-telemetry-node
       annotations:
         # The Collector reads its configuration only when it starts, so this hash of it restarts the copy on a new one.
-        mitstack.dev/config-sha256: "aea17f9a34bb8d0f34065647ae655aa263afdec2a92ee3a806fce78f3cca6b20"
+        mitstack.dev/config-sha256: "71a53c55ae8deb42c18b2d18e2ea695d502447beb30621fd530cf9658692bae4"
     spec:
       priorityClassName: system-node-critical
       tolerations:
@@ -573,7 +580,7 @@ spec:
       labels:
         app.kubernetes.io/name: mitstack-telemetry-cluster
       annotations:
-        mitstack.dev/config-sha256: "2e75d137b0fe7a41c41143c076bfeabcfefe80dffcae14900ed93b4a704340b7"
+        mitstack.dev/config-sha256: "2e7d1544a6b464980003f9b7db9ababb77732dae53c40bec46aa6547aa9d774b"
     spec:
       priorityClassName: system-cluster-critical
       nodeSelector:

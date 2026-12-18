@@ -4365,9 +4365,10 @@ one measurement with its labels, such as one Application's `argocd_app_info`.
 An alert rule is a rule in Scaleway Cockpit that fires on a series. Each
 scrape job is the Collector's name for one endpoint and the addresses it reads
 it at. Argo CD's and OpenBao's jobs have a filter that keeps only the one
-series an alert rule reads, beside the series the Collector adds about each
-scrape. The egress guard's job needs none, since the guard serves its one
-counter alone:
+series an alert rule reads. The egress guard's job needs none, since the guard
+serves its one counter alone. After the scrape, `filter/kept`, which
+[Which metrics leave the cluster](#which-metrics-leave-the-cluster) describes,
+judges every job's series by name:
 
 | Scrape job | Where it reads | What an alert rule reads from it |
 |---|---|---|
@@ -4375,11 +4376,14 @@ counter alone:
 | `openbao` | Only on a cluster that hosts the platform: `/v1/sys/metrics` on `openbao-0`, `openbao-1` and `openbao-2`, each at `<member>.openbao-internal.openbao.svc:9101` over TLS, which the Collector checks against the `openbao-ca` ConfigMap | `vault_core_unsealed`, 1 while the member is unsealed and 0 while it is sealed, with the member's pod as `k8s_pod_name` |
 | `egress-guard` | Only on a cluster that runs the egress guard: port 4751, the container port named `metrics`, on each guard pod in `mitstack-egress`. The Collector finds each pod through the API server, since the two replicas share no stable name and a Service would answer from one of them at a time | The counter of refused tunnels block-kit names, by its reason label, with the replica's pod as `k8s_pod_name` |
 
-The filter judges only the series a target serves. On every scrape the
-Collector adds `up`, 1 when it read the target and 0 when it could not, and
-four series that time the scrape and count its samples. No filter drops them,
-so a target the Collector cannot reach reads `up` at 0 rather than going quiet,
-and the `openbao` scrape job's `up` names the member as `k8s_pod_name`.
+Each of those filters judges only the series a target serves. On every
+scrape the Collector adds `up`, 1 when it read the target and 0 when it could
+not, and four series whose names start with `scrape_`, which time the scrape
+and count its samples. `up` is one of the kept names
+[the next section](#which-metrics-leave-the-cluster) describes, and none of
+the four is. So a target the Collector cannot reach reads `up` at 0 rather
+than going quiet, and the `openbao` scrape job's `up` names the member as
+`k8s_pod_name`.
 
 Each scraped data point carries `mitstack.subscription.id` like every other
 metric, so a rule can group by it. Each OpenBao member serves its metrics on a
@@ -4419,6 +4423,88 @@ request without a token: the sealed member answers with `vault_core_unsealed`
 at 0, and answers any other path on 9101 with 404. It also runs the cluster
 copy where no target answers, and the backend receives `up` at 0 for Argo CD
 and for each member.
+
+### Which metrics leave the cluster
+
+The Collector is the telemetry agent that this kit, the talos-cluster-kit
+repository, renders onto a Talos cluster. The kit renders it only onto a
+cluster bound to a Cockpit, meaning a cluster whose block is connected to a
+Scaleway Cockpit. Scaleway Cockpit is the hosted backend that stores and shows
+the cluster's metrics and logs. A node copy of the Collector runs on each node
+and reads that node's kubelet, the agent that runs the node's pods. The cluster
+copy runs once and reads the cluster's state and its scrape targets, the pods
+that serve their metrics on a web page.
+
+The Cockpit bills every sample it stores, so the node and cluster copies send
+only the metrics someone reads, once a minute. A sample is one value of one
+series at one moment.
+
+How often each copy reads:
+
+| What it reads | How often |
+|---|---|
+| The node copy's kubelet, through the `kubelet_stats` receiver | Every 60 seconds, from `collection_interval` |
+| The cluster's state, through the cluster copy's `k8s_cluster` receiver | Every 60 seconds, from `collection_interval` |
+| Each scrape job of the cluster copy | Every minute, the Prometheus receiver's default |
+
+Both receivers read every 10 seconds unless told otherwise. Each file path in
+this section is relative to the root of the talos-cluster-kit repository. The
+constant `telemetryCollectionInterval` in `components/telemetry.go` sets the 60 seconds
+for both.
+
+The list `telemetryKeptMetrics` in the same file names each metric that leaves
+the cluster, as the backend stores it, such as `k8s_node_condition_ready`. The
+backend turns each dot of an OpenTelemetry name into an underscore, so the
+kept `k8s_node_cpu_usage` lets `k8s.node.cpu.usage` through. The list holds
+two kinds of name:
+
+1. Each name a kit dashboard or metric rule reads. A kit dashboard is one of
+   the Grafana dashboards in `components/telemetry/dashboards/` that the kit
+   keeps for every cluster. A metric rule is one of the alert rules in
+   `components/telemetry/rules/metrics/`. Together they query 20 names, and
+   you can check all 20 in `telemetryReadMetrics` in `components/telemetry.go`.
+   They include `up` and `egress_guard_refused_tunnels_total`, the count of
+   tunnels the egress guard refused. The egress guard is block-kit's proxy and
+   the one way out of a namespace that runs a block's own code, as
+   [How a copy reaches the outside through the egress guard](#how-a-copy-reaches-the-outside-through-the-egress-guard)
+   explains.
+2. Seven names that no dashboard or rule reads yet, which you need when you
+   trace why a pod, a node or a Job broke: `k8s_container_ready`,
+   `k8s_node_memory_available`, `container_memory_working_set`,
+   `k8s_container_memory_limit`, `k8s_job_failed_pods`,
+   `k8s_daemonset_ready_nodes` and `k8s_daemonset_desired_scheduled_nodes`.
+
+The processor `filter/kept` drops every other metric. A pipeline is the chain
+of receivers, processors and exporters that one kind of telemetry passes
+through inside a copy. The filter sits in the node copy's `metrics` pipeline
+and the cluster copy's `metrics` pipeline, right after the memory limiter. The
+memory limiter is the processor that refuses new data while the copy nears its
+memory cap. The `metrics/otlp` pipeline, which carries what
+[an app on the cluster pushes](#how-an-app-on-the-cluster-pushes-its-own-telemetry),
+passes no such filter, since the app chose what to send.
+
+The code holds the two kinds apart, as `telemetryReadMetrics` and
+`telemetryRootCauseMetrics`, and `telemetryKeptMetrics` joins them. To send
+another metric, add its stored name to `telemetryReadMetrics` together with the
+dashboard panel or rule that reads it.
+
+Four tests hold the list to what the kit reads. The last two sit in
+`collector_test.go` under the build tags `apiserver` and `collector`. Each of
+those runs the pinned Collector, meaning the Collector release that
+`collectorImage` in `components/telemetry.go` fixes by version and digest. A
+stand-in kubelet is a small server inside the test that answers the kubelet's
+summary with fixed figures. A gauge is a value read as it stands at each
+moment, such as the memory in use, which can rise or fall. Of the node gauges
+the filter drops, `rss` is the memory the node's processes hold in RAM, and
+`usage` also counts file cache that the working set leaves out. The page faults
+count each time a process touched memory the kernel had to fetch.
+
+| Test | What it proves |
+|---|---|
+| `TestTelemetryAnswers_APanelOrRuleReadingAMetricOffTheKeepListOrARangeUnderTwoReadsFailsNamingIt` | `telemetryReadMetrics` is exactly the names the kit's metric queries read, and every range a metric query reads, such as `[5m]`, spans at least two reads |
+| `TestTelemetryCollector_ANewClusterBoundToACockpitSendsOnlyTheKeptNamesEvery60SecondsAndWhatAnAppPushesUnchanged` | Each copy reads every 60 seconds, its filter passes each kept name with dots or underscores and drops names such as `k8s.node.memory.rss` and `scrape_duration_seconds`, and the `metrics/otlp` pipeline holds no name filter |
+| `TestCollector_TheNodeCopySendsOfTheKubeletsNodeGaugesOnlyThoseTheKitKeeps` | The pinned Collector, run against a stand-in kubelet, sends its node's kept gauges and drops `rss`, `usage` and the page faults |
+| `TestCollector_TheClusterCopySendsTheEgressGuardsRefusalCounterThroughTheKeepListUnderTheNameItsPageGivesIt` | The pinned Collector's cluster copy scrapes a guard pod's page and sends its counter as `egress_guard_refused_tunnels_total`, the name the guard's rule reads |
 
 ### How each record is tagged and masked
 

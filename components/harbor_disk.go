@@ -122,7 +122,6 @@ func registryStoresOnDisk(doc *yaml.Node) error {
 	return nil
 }
 
-// coreReportsDiskStorage sets the storage Harbor's core reports to the registry's.
 func coreReportsDiskStorage(doc *yaml.Node) error {
 	provider := mappingValue(mappingValue(doc, "data"), "REGISTRY_STORAGE_PROVIDER_NAME")
 	if provider == nil {
@@ -162,6 +161,9 @@ func registryMountsItsClaim(doc *yaml.Node) error {
 	if dropped == 0 {
 		return fmt.Errorf("no container reads the bucket key %s", harborKeySecret)
 	}
+	if err := mountsStorageAtRoot(containers); err != nil {
+		return err
+	}
 	volumes := mappingValue(pod, "volumes")
 	if volumes == nil {
 		return fmt.Errorf("its pod mounts no volume")
@@ -179,5 +181,30 @@ func registryMountsItsClaim(doc *yaml.Node) error {
 			{Kind: yaml.ScalarNode, Value: "claimName"}, {Kind: yaml.ScalarNode, Value: harborRegistryClaim},
 		}},
 	}}
+	return nil
+}
+
+// mountsStorageAtRoot refuses containers that mount registry-data anywhere but harborRegistryRoot, or that none mount,
+// since the registry's configuration writes its layers there and a layer written elsewhere is lost with its container.
+func mountsStorageAtRoot(containers *yaml.Node) error {
+	mounted := 0
+	for _, container := range containers.Content {
+		mounts := mappingValue(container, "volumeMounts")
+		if mounts == nil {
+			continue
+		}
+		for _, mount := range mounts.Content {
+			if name := mappingValue(mount, "name"); name == nil || name.Value != "registry-data" {
+				continue
+			}
+			if path := mappingValue(mount, "mountPath"); path == nil || path.Value != harborRegistryRoot {
+				return fmt.Errorf("a container mounts registry-data elsewhere than %s, where the registry stores its layers", harborRegistryRoot)
+			}
+			mounted++
+		}
+	}
+	if mounted == 0 {
+		return fmt.Errorf("no container mounts registry-data at %s, where the registry stores its layers", harborRegistryRoot)
+	}
 	return nil
 }

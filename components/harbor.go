@@ -65,7 +65,6 @@ const (
 
 // HarborInputs switch Harbor on: the DNS name it serves at, the bucket it stores layers in, the required resource its
 // key Job leases the bucket's key from, which may be the snapshots' own or another, and the repositories that push.
-// With no bucket, lease resource, region or endpoint, Harbor keeps its layers on the cluster's own disks.
 type HarborInputs struct {
 	Host, Bucket, Region, Endpoint, LeaseResource string
 	Pushers                                       []HarborPusher

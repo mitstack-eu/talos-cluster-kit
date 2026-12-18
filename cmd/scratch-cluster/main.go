@@ -109,9 +109,11 @@ func cli(args []string, getenv func(string) string, stderr io.Writer, start func
 		return exitRefused
 	}
 	in.label = runLabel(label)
-	in.harbor = in.harbor || in.harborOnDisk
-
 	refusals := checkReachHostsFlag("-reach-hosts", &in.reachHosts)
+	if in.harbor && in.harborOnDisk {
+		refusals = append(refusals, "-harbor runs Harbor on a bucket and -harbor-on-disk on the cluster's disks, so a run takes one of them")
+	}
+	in.harbor = in.harbor || in.harborOnDisk
 	refusals = append(refusals, checkReachHostsFlag("-reach-hosts-next", &in.reachHostsNext)...)
 	if in.reachHostsNext != "" && in.reachHosts == "" {
 		refusals = append(refusals, "-reach-hosts-next grows the set -reach-hosts names, so it takes -reach-hosts beside it")

@@ -140,6 +140,8 @@ func scratchRequest(in inputs, recipient []byte, own map[string]string) contract
 	}
 	if in.harbor {
 		d.Params["harbor"] = "true"
+	}
+	if in.harbor && !in.harborOnDisk {
 		d.Bindings = map[string]map[string]string{harborRequirement: {
 			"bucket": in.label.harborBucket(), "bucketRegion": scalewayRegion, "bucketEndpoint": scalewayEndpoint}}
 	}

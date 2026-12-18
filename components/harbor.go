@@ -65,9 +65,15 @@ const (
 
 // HarborInputs switch Harbor on: the DNS name it serves at, the bucket it stores layers in, the required resource its
 // key Job leases the bucket's key from, which may be the snapshots' own or another, and the repositories that push.
+// With no bucket, lease resource, region or endpoint, Harbor keeps its layers on the cluster's own disks.
 type HarborInputs struct {
 	Host, Bucket, Region, Endpoint, LeaseResource string
 	Pushers                                       []HarborPusher
+}
+
+// OnDisk says whether Harbor keeps its layers on the cluster's own disks, holding no bucket at all.
+func (in HarborInputs) OnDisk() bool {
+	return in.Bucket == "" && in.Region == "" && in.Endpoint == "" && in.LeaseResource == ""
 }
 
 // HarborPusher is a GitHub repository, by its numeric id, whose main branch pushes to a Harbor project.
@@ -142,10 +148,12 @@ func CheckHarborHost(host string) error {
 
 func (in HarborInputs) validate(s Set, subscription, toolsImage string) error {
 	errs := []error{CheckHarborHost(in.Host)}
-	bucketErr, regionErr, endpointErr := CheckBucket(in.Bucket, in.Region, in.Endpoint)
-	errs = append(errs, bucketErr, regionErr, endpointErr)
-	if in.LeaseResource == "" {
-		errs = append(errs, errors.New("Harbor's bucket names no resource to lease its key from"))
+	if !in.OnDisk() {
+		bucketErr, regionErr, endpointErr := CheckBucket(in.Bucket, in.Region, in.Endpoint)
+		errs = append(errs, bucketErr, regionErr, endpointErr)
+		if in.LeaseResource == "" {
+			errs = append(errs, errors.New("Harbor's bucket names no resource to lease its key from"))
+		}
 	}
 	if !subscriptionKey.MatchString(subscription) {
 		errs = append(errs, fmt.Errorf("the subscription %q cannot name a prefix in Harbor's bucket", subscription))
@@ -221,33 +229,13 @@ func HarborImages() []string {
 	return slices.Compact(refs)
 }
 
-// Harbor renders Harbor at in.Host with its bucket, its Jobs and, while in lists a pushing repository, the route to
-// OpenBao, and a nil in leaves it off.
+// Harbor renders Harbor at in.Host with its bucket or, while in holds none, a volume claim on the cluster's disks, its
+// Jobs and, while in lists a pushing repository, the route to OpenBao, and a nil in leaves it off.
 func (s Set) Harbor(in *HarborInputs, subscription, toolsImage, platformURL string) ([]Manifest, error) {
 	if in == nil {
 		return nil, nil
 	}
 	if err := in.validate(s, subscription, toolsImage); err != nil {
-		return nil, err
-	}
-	keyLease := Lease{Image: toolsImage, PlatformURL: platformURL, Resource: in.LeaseResource, Mode: "bucket-lease",
-		Env:    map[string]string{"LEASE_HOURS": strconv.Itoa(harborLeaseHours), "LEASE_KEY_DIR": snapshotKeyDir},
-		Mounts: map[string]string{"bucket-key": snapshotKeyDir}}
-	scheduledLease, err := keyLease.Container()
-	if err != nil {
-		return nil, err
-	}
-	// A sync's lease asks for no key while the registry's outlives the next scheduled run by the margin, so a sync
-	// neither leases nor restarts the registry while that key still serves past the run that replaces it.
-	keyLease.Env = maps.Clone(keyLease.Env)
-	keyLease.Env["LEASE_KEY_SECRET"] = HarborNamespace + "/" + harborKeySecret
-	keyLease.Env["LEASE_KEY_KEEP_HOURS"] = strconv.Itoa(harborKeepHours)
-	syncLease, err := keyLease.Container()
-	if err != nil {
-		return nil, err
-	}
-	endpoint, err := url.Parse(in.Endpoint)
-	if err != nil {
 		return nil, err
 	}
 	projects, err := in.projects()
@@ -268,13 +256,18 @@ func (s Set) Harbor(in *HarborInputs, subscription, toolsImage, platformURL stri
 	if err != nil {
 		return nil, err
 	}
+	chart := served.chart
+	if in.OnDisk() {
+		if chart, err = diskHarborChart(); err != nil {
+			return nil, err
+		}
+	}
 	sum := sha256.Sum256([]byte(subscription))
 	pullHour := binary.BigEndian.Uint16(sum[2:4]) % 12
 	data := map[string]any{
 		"Namespace":    HarborNamespace,
 		"JobNamespace": SnapshotNamespace,
 		"Host":         in.Host,
-		"EndpointHost": endpoint.Hostname(),
 		"Subscription": subscription,
 		// The minute and hour are the subscription's own, so clusters sharing a bucket or a platform do not all call at once.
 		"Minute":        binary.BigEndian.Uint16(sum[:2]) % 60,
@@ -282,7 +275,8 @@ func (s Set) Harbor(in *HarborInputs, subscription, toolsImage, platformURL stri
 		"PullHourLater": pullHour + 12,
 		"KeyRunHours":   harborKeyRunHours,
 		"Image":         toolsImage,
-		"KeyLease":      scheduledLease,
+		"OnDisk":        in.OnDisk(),
+		"RegistryClaim": harborRegistryClaim,
 		"KeySecret":     harborKeySecret,
 		"KeyDir":        snapshotKeyDir,
 		"TokenSecret":   ReportTokenSecret,
@@ -324,21 +318,53 @@ func (s Set) Harbor(in *HarborInputs, subscription, toolsImage, platformURL stri
 	}
 	// A sync's Jobs run their CronJobs' pods, writing only what is missing.
 	sync := maps.Clone(data)
-	sync["KeyLease"], sync["KeepExisting"] = syncLease, true
+	sync["KeepExisting"] = true
+	if !in.OnDisk() {
+		scheduledLease, syncLease, err := in.keyLeases(toolsImage, platformURL)
+		if err != nil {
+			return nil, err
+		}
+		endpoint, err := url.Parse(in.Endpoint)
+		if err != nil {
+			return nil, err
+		}
+		data["KeyLease"], sync["KeyLease"] = scheduledLease, syncLease
+		data["EndpointHost"], sync["EndpointHost"] = endpoint.Hostname(), endpoint.Hostname()
+	}
 	data["Sync"] = sync
 	setup, err := tmpl.Execute(harborSetup, data)
 	if err != nil {
 		return nil, err
 	}
 	// The values render a placeholder for each of a cluster's own values, which in has passed the checks for above.
-	chart := strings.NewReplacer(
+	chart = strings.NewReplacer(
 		"harbor.kit-placeholder.invalid", in.Host,
 		"https://kit-placeholder-endpoint.invalid", in.Endpoint,
 		"kit-placeholder-region", in.Region,
 		"kit-placeholder-bucket", in.Bucket,
 		"kit-placeholder-subscription", subscription,
-	).Replace(served.chart)
+	).Replace(chart)
 	return []Manifest{{Name: HarborName, Path: "components/harbor/harbor.yaml", Bytes: append(setup, "\n---\n"+chart...)}}, nil
+}
+
+// keyLeases are the lease containers of the key Job's scheduled run and of a sync's run, which leases the bucket's key
+// from in.LeaseResource.
+func (in HarborInputs) keyLeases(toolsImage, platformURL string) (scheduled, sync string, err error) {
+	keyLease := Lease{Image: toolsImage, PlatformURL: platformURL, Resource: in.LeaseResource, Mode: "bucket-lease",
+		Env:    map[string]string{"LEASE_HOURS": strconv.Itoa(harborLeaseHours), "LEASE_KEY_DIR": snapshotKeyDir},
+		Mounts: map[string]string{"bucket-key": snapshotKeyDir}}
+	if scheduled, err = keyLease.Container(); err != nil {
+		return "", "", err
+	}
+	// A sync's lease asks for no key while the registry's outlives the next scheduled run by the margin, so a sync
+	// neither leases nor restarts the registry while that key still serves past the run that replaces it.
+	keyLease.Env = maps.Clone(keyLease.Env)
+	keyLease.Env["LEASE_KEY_SECRET"] = HarborNamespace + "/" + harborKeySecret
+	keyLease.Env["LEASE_KEY_KEEP_HOURS"] = strconv.Itoa(harborKeepHours)
+	if sync, err = keyLease.Container(); err != nil {
+		return "", "", err
+	}
+	return scheduled, sync, nil
 }
 
 const registryPolicyName = "mitstack-restrict-image-registries"

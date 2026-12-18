@@ -16,7 +16,6 @@ import (
 const (
 	refusedHarborRequest = "harbor-request"
 	refusedHarborBucket  = "harbor-bucket-binding"
-	harborBucketUnbound  = "Harbor is switched on and no Harbor bucket is bound, so Harbor has nowhere to store its images"
 	// The outputs of Harbor's registry: the host it serves at, and the Secret its current pull account is written to.
 	outputRegistryHost = "registryHost"
 	outputPullSecret   = "pullSecret"
@@ -26,45 +25,45 @@ const (
 	outputPushPaths    = "pushPaths"
 )
 
-// HarborRequest switches Harbor on: the DNS name it serves at, the requirement whose binding is the bucket it stores
-// layers in, which its key Job also leases the bucket's key from, and the GitHub repositories that push to it.
+// HarborRequest switches Harbor on: the DNS name it serves at, the requirement whose binding, while bound, is the bucket
+// it stores layers in, which its key Job also leases the bucket's key from, and the GitHub repositories that push to it.
 type HarborRequest struct {
 	Host, Requirement string
 	Pushers           []components.HarborPusher
 }
 
-// harborFor is the Harbor Config.Harbor switches on for d, or, while its bucket is unbound, nil and the requirement to
-// bind, refusing a Harbor the cluster cannot run.
-func (k *Cluster) harborFor(d contract.Desired) (in *components.HarborInputs, unbound string, err error) {
+// harborFor is the Harbor Config.Harbor switches on for d, on the bucket its requirement binds or, while that requirement
+// is unbound, on the cluster's own disks, refusing a Harbor the cluster cannot run.
+func (k *Cluster) harborFor(d contract.Desired) (*components.HarborInputs, error) {
 	if k.cfg.Harbor == nil {
-		return nil, "", nil
+		return nil, nil
 	}
 	req, err := k.cfg.Harbor(d)
 	if req == nil || err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	if req.Requirement == "" {
-		return nil, "", handler.Refuse(refusedHarborRequest, "the block switches Harbor on and names no requirement whose binding is its bucket")
+		return nil, handler.Refuse(refusedHarborRequest, "the block switches Harbor on and names no requirement whose binding is its bucket")
 	}
 	if !HostsPlatform(d) {
-		return nil, "", handler.Refuse(refusedHarborRequest, "the block switches Harbor on with its bucket bound by the %q requirement, "+
+		return nil, handler.Refuse(refusedHarborRequest, "the block switches Harbor on with its bucket bound by the %q requirement, "+
 			"and Harbor runs behind the hosting set's ingress, so only a cluster that hosts the platform runs it", req.Requirement)
 	}
 	if err := errors.Join(components.CheckHarborHost(req.Host), components.CheckHarborPushers(req.Pushers)); err != nil {
-		return nil, "", handler.Refuse(refusedHarborRequest, "the block switches Harbor on with its bucket bound by the %q requirement: %v",
+		return nil, handler.Refuse(refusedHarborRequest, "the block switches Harbor on with its bucket bound by the %q requirement: %v",
 			req.Requirement, err)
 	}
 	outputs, bound := d.Bindings[req.Requirement]
 	if !bound {
-		return nil, req.Requirement, nil
+		return &components.HarborInputs{Host: req.Host, Pushers: req.Pushers}, nil
 	}
 	b, err := readBucketOutputs(outputs)
 	if err != nil {
-		return nil, "", handler.Refuse(refusedHarborBucket, "the request binds the %q requirement, which Harbor cannot store its layers in: %v",
+		return nil, handler.Refuse(refusedHarborBucket, "the request binds the %q requirement, which Harbor cannot store its layers in: %v",
 			req.Requirement, err)
 	}
 	return &components.HarborInputs{Host: req.Host, Bucket: b.bucket, Region: b.region, Endpoint: b.endpoint,
-		LeaseResource: req.Requirement, Pushers: req.Pushers}, "", nil
+		LeaseResource: req.Requirement, Pushers: req.Pushers}, nil
 }
 
 // registryCreated reports Harbor's registry while the request runs Harbor and the block declares the registry.
@@ -72,7 +71,7 @@ func (k *Cluster) registryCreated(d contract.Desired) ([]contract.CreatedResourc
 	if k.cfg.Registry == "" {
 		return nil, nil
 	}
-	in, _, err := k.harborFor(d)
+	in, err := k.harborFor(d)
 	if in == nil || err != nil {
 		return nil, err
 	}
@@ -87,13 +86,10 @@ type registryObserver struct {
 }
 
 func (o registryObserver) ObserveResource(ctx context.Context, r contract.ResourceRef) (contract.Observation, error) {
-	in, unbound, err := o.k.harborFor(r.Desired)
+	in, err := o.k.harborFor(r.Desired)
 	switch {
 	case err != nil:
 		return operator.Unknown("Harbor's registry cannot be named: " + operator.RefusalDetail(err)), nil
-	case unbound != "":
-		return contract.Observation{State: contract.Absent,
-			StatusDetail: "the request binds no " + unbound + " requirement, so the cluster runs no Harbor and no registry"}, nil
 	case in == nil:
 		return contract.Observation{State: contract.Absent, StatusDetail: "the request switches Harbor off, so the cluster runs no registry"}, nil
 	}

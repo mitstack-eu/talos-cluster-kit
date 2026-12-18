@@ -205,6 +205,22 @@ spec:
       app: harbor
       component: {{ . }}
 {{- end }}
+{{- if .OnDisk }}
+---
+# The registry keeps its layers here while the cluster binds no bucket. The claim takes Argo CD's default wave with the
+# registry, since a local-path claim binds only once its pod is scheduled.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .RegistryClaim }}
+  namespace: {{ .Namespace }}
+spec:
+  storageClassName: local-path
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 5Gi
+{{- else }}
 ---
 # The registry reads its bucket key from here, which the key Job writes and nothing in the release holds.
 apiVersion: v1
@@ -214,6 +230,7 @@ metadata:
   namespace: {{ .Namespace }}
 {{- template "beforeTheKeyJob" . }}
 type: Opaque
+{{- end }}
 ---
 apiVersion: v1
 kind: Secret
@@ -251,6 +268,7 @@ specs:
       rules:
         dns:
         - matchPattern: "*"
+{{- if not .OnDisk }}
 - description: "Harbor's registry reaches the bucket's endpoint on 443."
   endpointSelector:
     matchLabels:
@@ -261,6 +279,7 @@ specs:
     - matchName: {{ .EndpointHost }}
     toPorts:
     - ports: [{port: "443", protocol: TCP}]
+{{- end }}
 - description: "Harbor's scanner downloads its vulnerability databases from the registries that publish them on 443."
   endpointSelector:
     matchLabels:
@@ -300,6 +319,7 @@ specs:
     - matchName: {{ .Host }}
     toPorts:
     - ports: [{port: "80", protocol: TCP}]
+{{- if not .OnDisk }}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -373,6 +393,7 @@ metadata:
 spec:
 {{- template "run" . }}
 {{- template "keyPod" .Sync }}
+{{- end }}
 {{- define "keyPod" }}
       template:
         metadata:

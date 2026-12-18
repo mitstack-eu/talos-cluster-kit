@@ -3,7 +3,7 @@ module github.com/mitstack-eu/talos-cluster-kit/operator
 go 1.26.10
 
 require (
-	github.com/mitstack-eu/block-kit v0.108.1
+	github.com/mitstack-eu/block-kit v0.110.0
 	github.com/stretchr/testify v1.12.1
 )
 

@@ -13,6 +13,7 @@ import (
 
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/egressforward"
+	"github.com/mitstack-eu/block-kit/helpers/sender"
 	"github.com/mitstack-eu/block-kit/webhook"
 )
 
@@ -48,7 +49,7 @@ func NewServer(addr string, mux http.Handler) *http.Server {
 	return &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: readHeaderTimeout}
 }
 
-// Main serves the operator until its server stops, and /logs serves only what passes through the standard logger.
+// Main serves the operator until its server stops, fetching its jobs from the platform as well once the copy holds an enrolment, and /logs serves only what passes through the standard logger.
 func Main(config ConfigFunc, routes RoutesFunc) {
 	settings, err := ReadSettings(os.Getenv)
 	if err != nil {
@@ -67,13 +68,22 @@ func Main(config ConfigFunc, routes RoutesFunc) {
 		log.Fatalf("building the lifecycle handler: %v", err)
 	}
 
-	srv := NewServer(settings.Addr, routes(h.Serve))
+	mux := routes(h.Serve)
+	srv := NewServer(settings.Addr, mux)
 	listener, err := net.Listen("tcp", settings.Addr)
 	if err != nil {
 		log.Fatalf("listening on %s: %v", settings.Addr, err)
 	}
 	log.Printf("operator listening on %s", settings.Addr)
+	go runSender(mux)
 	if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("serving: %v", err)
+	}
+}
+
+// runSender returns at once for a copy with no enrolment, and a copy whose sender stops keeps answering the platform's calls.
+func runSender(mux http.Handler) {
+	if err := sender.Run(context.Background(), mux, sender.ConfigFromEnv(os.Getenv)); err != nil {
+		log.Printf("the sender stopped, so this copy fetches no job until it restarts and answers only the platform's calls: %v", err)
 	}
 }

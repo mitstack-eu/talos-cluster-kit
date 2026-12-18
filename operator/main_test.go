@@ -1,10 +1,11 @@
 package operator_test
 
-// Main calls out through the egress guard its settings name, or directly with none named, logs its address once it listens, and refuses to start when a named guard has no token.
+// Main calls out through the egress guard its settings name, or directly with none named, logs its address once it listens, refuses to start when a named guard has no token, and fetches its jobs only once enrolled.
 
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"testing"
@@ -49,13 +50,15 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+func exampleConfig(jwksURL string, logs *webhook.LogBuffer) handler.Config {
+	unknown := operator.ObserverFunc(func(context.Context, contract.Desired) (contract.Observation, error) {
+		return operator.Unknown("not read"), nil
+	})
+	return handler.Config{Manifest: []byte(callingManifest), JWKSURL: jwksURL, Resource: nothing{}, Observers: map[string]handler.Observer{"example.thing": unknown}, Logs: logs}
+}
+
 func runMain() {
-	operator.Main(func(jwksURL string, logs *webhook.LogBuffer) handler.Config {
-		unknown := operator.ObserverFunc(func(context.Context, contract.Desired) (contract.Observation, error) {
-			return operator.Unknown("not read"), nil
-		})
-		return handler.Config{Manifest: []byte(callingManifest), JWKSURL: jwksURL, Resource: nothing{}, Observers: map[string]handler.Observer{"example.thing": unknown}, Logs: logs}
-	}, func(hook http.HandlerFunc) *http.ServeMux {
+	operator.Main(exampleConfig, func(hook http.HandlerFunc) *http.ServeMux {
 		mux := http.NewServeMux()
 		mux.HandleFunc("POST /hook", hook)
 		mux.HandleFunc("GET /call-out", func(w http.ResponseWriter, _ *http.Request) {
@@ -105,4 +108,28 @@ func TestMain_RefusesToStartWhenItsSettingsNameAGuardButNoTokenFile(t *testing.T
 	require.ErrorAs(t, err, &exited, "Main's run, which ends in failure: %s", out)
 	assert.Contains(t, string(out), egressnames.TokenFileSetting+" names no token file", "the reason Main gives for not starting")
 	assert.NotContains(t, string(out), "operator listening", "Main's output, which names no address it serves on")
+}
+
+func TestMain_AnswersTodaysSubscribeAsTheHandlerDoesAndFetchesItAsAJobOnlyOnceEnrolled(t *testing.T) {
+	signer := kittest.NewSigner(t, "kid-example", 7)
+	now := time.Now()
+	obo, err := webhook.MintOBO(signer.Private, signer.Kid, webhook.OBOClaims{Audience: "example", OrgID: "org-1", SubscriptionID: "sub-1"}, time.Hour, now)
+	require.NoError(t, err)
+	call := kittest.Envelope("nonce-"+t.Name(), now, map[string]any{"operation": "subscribe", "subscriptionId": "sub-1", "blockId": "example", "orgId": "org-1", "obo": obo})
+
+	status, answer := kittest.AssertFetchesJobsOnlyOnceEnrolled(t, kittest.FetchingProcess{
+		ListenSetting: "LISTEN_ADDR",
+		Env:           []string{"MITSTACK_JWKS_URL=" + signer.JWKSServer(t)},
+		Signer:        signer,
+		Operation:     "subscribe",
+		Body:          call,
+	})
+
+	h, err := handler.New(exampleConfig(signer.JWKSServer(t), webhook.NewLogBuffer(1)))
+	require.NoError(t, err)
+	own := httptest.NewRecorder()
+	h.Serve(own, signer.HookRequest(t, "/hook", call))
+	require.Equal(t, http.StatusOK, own.Code, "the handler's own answer to today's subscribe, which must be served rather than a refusal two runs could share: %s", own.Body)
+	assert.Equal(t, own.Code, status, "Main's answer to today's subscribe, %s", answer)
+	assert.JSONEq(t, own.Body.String(), string(answer), "Main's answer to today's subscribe beside the handler's own")
 }

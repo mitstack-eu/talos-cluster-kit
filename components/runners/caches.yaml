@@ -214,7 +214,7 @@ spec:
       protocol: TCP
 {{- end }}
 ---
-# Each cache also keeps the API server, DNS and GitHub that mitstack-runners-flows gives every pod of the namespace.
+# Each cache also keeps the DNS and GitHub that mitstack-runners-flows gives every pod of the namespace.
 apiVersion: cilium.io/v2
 kind: CiliumClusterwideNetworkPolicy
 metadata:

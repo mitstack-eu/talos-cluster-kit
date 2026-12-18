@@ -139,7 +139,9 @@ case "$*" in
   "get pod/"*" --watch -o jsonpath={.status.phase}"*) [ ! -f "$FAKE_STATE/probe.running" ] || echo "${FAKE_PROBE_PHASE:-Succeeded}" ;;
   "get pod/"*" -o json") probe_pod_json ;;
   "get pods -n kube-system --field-selector=metadata.name=kube-apiserver-"*) new='["kube-apiserver","--kubelet-certificate-authority=ca.crt"]' node=${5#*=kube-apiserver-}; echo '["kube-apiserver"] True'
-    ! grep -qx mitstack.dev/verifies-kubelets=true "$FAKE_STATE/$node.annotations" 2>/dev/null || { echo "$new False"; if [ "${FAKE_APISERVER_STUCK:-}" = "$node" ]; then sleep 9; else echo "$new True"; fi; } ;;
+    ! grep -qx mitstack.dev/verifies-kubelets=true "$FAKE_STATE/$node.annotations" 2>/dev/null || { echo "$new False"; [ "${FAKE_APISERVER_STUCK:-}" = "$node" ] || { echo "$new True"; exit 0; }
+    # A stuck pod's watch stays open, opening a pipe nothing writes, until the script's own deadline kills it.
+    never=$FAKE_STATE/$node.never; [ -p "$never" ] || mkfifo "$never"; : <"$never"; } ;;
   "get events "*) jq -cn --arg message "${FAKE_PROBE_EVENT:-}" '{items: [{lastTimestamp: "2026-12-15T09:00:00Z", message: $message}]}' ;;
   "get poddisruptionbudgets -A -o json") budgets_json ;;
   "wait --for=condition=DisruptionAllowed "*)

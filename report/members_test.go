@@ -97,16 +97,16 @@ func TestRead_NodeVersionsReadsEachNodesZoneTalosAndKubeletVersionsReleaseAndTai
 func TestRead_EveryKubeletIsVerifiedOnlyWhenTheReportReadsEachNodeVerifiedAndUnverifiedKubeletsNamesEachNodeReadUnverifiedWithWhy(t *testing.T) {
 	verified := `"kubeletServing":{"verified":true}`
 	unverified := `"kubeletServing":{"verified":false,"error":{"exitStatus":60,"message":"curl: (60) SSL certificate problem: unable to get local issuer certificate"}}`
-	unaddressed := `"kubeletServing":{"verified":false,"error":{"exitStatus":null,"message":"the node names no kubelet address and port to call"}}`
+	unapproved := `"kubeletServing":{"verified":false,"error":{"exitStatus":35,"message":"curl: (35) the TLS handshake failed"}}`
 	for _, tc := range []struct {
 		name, nodes string
 		every       bool
 		unverified  []report.UnverifiedKubelet
 	}{
 		{"every node verified", `{"name":"poc-cp1",` + verified + `},{"name":"poc-worker1",` + verified + `}`, true, nil},
-		{"nodes unverified", `{"name":"poc-cp1",` + verified + `},{"name":"poc-cp2",` + unverified + `},{"name":"poc-worker1",` + unaddressed + `}`, false,
+		{"nodes unverified", `{"name":"poc-cp1",` + verified + `},{"name":"poc-cp2",` + unverified + `},{"name":"poc-worker1",` + unapproved + `}`, false,
 			[]report.UnverifiedKubelet{{Name: "poc-cp2", Reason: "curl: (60) SSL certificate problem: unable to get local issuer certificate"},
-				{Name: "poc-worker1", Reason: "the node names no kubelet address and port to call"}}},
+				{Name: "poc-worker1", Reason: "curl: (35) the TLS handshake failed"}}},
 		{"a node whose handshake the report did not read", `{"name":"poc-cp1",` + verified + `},{"name":"poc-worker1"}`, false, nil},
 		{"no node", ``, false, nil},
 	} {

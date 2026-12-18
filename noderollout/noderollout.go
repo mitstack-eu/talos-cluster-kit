@@ -124,8 +124,9 @@ type Rollout struct {
 	Zone string
 	// Nodes is how many of the zone's nodes are behind, by which the Job's deadline is reckoned.
 	Nodes int
-	// Report is the newest node report, whose etcd members must each read serving, and whose serving members and
-	// Healthy Applications the Job records for the gate after its zone.
+	// Report is the newest node report, whose etcd members must each read serving, whose serving members and Healthy
+	// Applications the Job records for the gate after its zone, and whose kubelets, each read verified, let each
+	// control-plane node's API server verify kubelets.
 	Report report.Read
 	// StepStart is when the Update began, so a report read before then proves nothing.
 	StepStart time.Time
@@ -174,6 +175,10 @@ func Job(r Rollout) ([]byte, error) {
 	if err := allowChanges(r, members); err != nil {
 		return nil, err
 	}
+	verifyKubelets, err := r.Report.EveryKubeletVerified()
+	if err != nil {
+		return nil, err
+	}
 	start, err := ReadBaseline(r.Report)
 	if err != nil {
 		return nil, err
@@ -195,25 +200,26 @@ func Job(r Rollout) ([]byte, error) {
 		return nil, fmt.Errorf("the rollout of zone %s names no node behind, so no deadline bounds its Job", r.Zone)
 	}
 	return tmpl.Execute(job, map[string]string{
-		"Name":         JobName(release, r.Zone),
-		"Namespace":    nodeconfig.TalosAPINamespace,
-		"Release":      release,
-		"Zone":         r.Zone,
-		"Healthy":      strings.Join(start.Healthy, ","),
-		"Unsealed":     strings.Join(start.Unsealed, ","),
-		"Etcd":         strings.Join(start.Etcd, ","),
-		"Talos":        talos,
-		"Kubernetes":   kubernetes,
-		"Installers":   installers,
-		"Image":        r.ToolsImage,
-		"Script":       script,
-		"BackoffLimit": strconv.Itoa(backoffLimit),
-		"Deadline":     strconv.Itoa(deadline(r.Nodes)),
-		"NodeWait":     strconv.Itoa(nodeWaitSeconds),
-		"UpgradeWait":  strconv.Itoa(upgradeWaitSeconds),
-		"ForwardLogs":  strconv.FormatBool(r.ForwardsLogs),
-		"IsolateJobs":  strconv.FormatBool(r.IsolatesJobs),
-		"HoldTaint":    nodeconfig.JobIsolationHold,
+		"Name":           JobName(release, r.Zone),
+		"Namespace":      nodeconfig.TalosAPINamespace,
+		"Release":        release,
+		"Zone":           r.Zone,
+		"Healthy":        strings.Join(start.Healthy, ","),
+		"Unsealed":       strings.Join(start.Unsealed, ","),
+		"Etcd":           strings.Join(start.Etcd, ","),
+		"Talos":          talos,
+		"Kubernetes":     kubernetes,
+		"Installers":     installers,
+		"Image":          r.ToolsImage,
+		"Script":         script,
+		"BackoffLimit":   strconv.Itoa(backoffLimit),
+		"Deadline":       strconv.Itoa(deadline(r.Nodes)),
+		"NodeWait":       strconv.Itoa(nodeWaitSeconds),
+		"UpgradeWait":    strconv.Itoa(upgradeWaitSeconds),
+		"ForwardLogs":    strconv.FormatBool(r.ForwardsLogs),
+		"VerifyKubelets": strconv.FormatBool(verifyKubelets),
+		"IsolateJobs":    strconv.FormatBool(r.IsolatesJobs),
+		"HoldTaint":      nodeconfig.JobIsolationHold,
 	})
 }
 

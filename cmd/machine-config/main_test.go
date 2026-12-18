@@ -17,21 +17,23 @@ import (
 
 const release = "sha256:5f0c1b2a3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcd"
 
-func TestRun_PrintsTheConfigurationTheReleaseGivesTheRunningNodeOnStdinForwardingItsLogsOnlyWhenTold(t *testing.T) {
-	for _, forwardLogs := range []bool{false, true} {
+func TestRun_PrintsTheConfigurationTheReleaseGivesTheRunningNodeOnStdinForwardingItsLogsAndVerifyingKubeletsOnlyWhenTold(t *testing.T) {
+	// Each case is whether to forward logs, whether to verify kubelets, and whether the running node's API server does.
+	for _, told := range [][3]bool{{false, false, false}, {true, false, false}, {false, true, false}, {true, true, false}, {false, false, true}} {
 		cluster := testutil.NewCluster(t)
-		cluster.ForwardsLogs = false
+		cluster.ForwardsLogs, cluster.VerifiesKubelets = false, told[2]
 		running, err := nodeconfig.Render(cluster, nodeconfig.Node{})
 		require.NoError(t, err)
-		cluster.Release, cluster.ForwardsLogs = release, forwardLogs
+		cluster.Release, cluster.ForwardsLogs, cluster.VerifiesKubelets = release, told[0], told[1]
 		want, err := nodeconfig.Render(cluster, nodeconfig.Node{})
 		require.NoError(t, err)
 		var stdout, stderr bytes.Buffer
 
-		code := run([]string{"--release", release, fmt.Sprintf("--forward-logs=%t", forwardLogs)}, bytes.NewReader(running), &stdout, &stderr)
+		code := run([]string{"--release", release, fmt.Sprintf("--forward-logs=%t", told[0]), fmt.Sprintf("--verify-kubelets=%t", told[1])},
+			bytes.NewReader(running), &stdout, &stderr)
 
 		require.Equal(t, 0, code, stderr.String())
-		assert.Equal(t, testutil.Documents(t, want), testutil.Documents(t, stdout.Bytes()), "forwarding logs %t", forwardLogs)
+		assert.Equal(t, testutil.Documents(t, want), testutil.Documents(t, stdout.Bytes()), "forwarding logs and verifying kubelets %v", told)
 		assert.Empty(t, stderr.String())
 	}
 }

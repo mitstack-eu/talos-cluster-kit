@@ -4,10 +4,12 @@
 # platform takes, whose upgrade reboots the node, one node at a time and the control-plane nodes first.
 # A node held back from CI jobs is upgraded even on the pinned Talos, and its hold lifts once an isolated job pod
 # completes on it after the reboot, or at once when the cluster's runners isolate no job.
+# With VERIFY_KUBELETS=true, a control-plane node already at the release whose API server does not verify kubelets is
+# given the configuration again, which has its API server verify them.
 # Usage: RELEASE=<the release's digest> ZONE=<zone> TALOS_VERSION=<vX.Y.Z> KUBERNETES_VERSION=<vX.Y.Z> \
 #        INSTALLERS="<platform>=<image> ..." NODE_WAIT_SECONDS=<s> UPGRADE_WAIT_SECONDS=<s> FORWARD_LOGS=true|false \
-#        ISOLATE_JOBS=true|false HOLD_TAINT=<taint key> PROBE_IMAGE=<image> PROBE_NAMESPACE=<namespace> \
-#        apply-machine-config.sh
+#        VERIFY_KUBELETS=true|false ISOLATE_JOBS=true|false HOLD_TAINT=<taint key> PROBE_IMAGE=<image> \
+#        PROBE_NAMESPACE=<namespace> apply-machine-config.sh
 # It exists because a node keeps the configuration and the Talos it was installed with until something changes them,
 # and a release that changes a setting a node takes only at reboot, or a node no installer is pinned for, must stop the
 # zone before any node changes.
@@ -15,6 +17,7 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 annotation=mitstack.dev/machine-config
+verifies_annotation=mitstack.dev/verifies-kubelets
 # A node carrying the mark has been asked to upgrade to the Talos release it names and waits for a pod of the Job to
 # uncordon it once it runs that release, since the reboot may end the pod that drained it.
 mark=mitstack.dev/upgrading-talos
@@ -30,6 +33,11 @@ case ${FORWARD_LOGS:?says whether each node sends its Talos service and kernel l
   true) render_flags+=(--forward-logs) ;;
   false) ;;
   *) echo "apply-machine-config: FORWARD_LOGS is $FORWARD_LOGS, neither true nor false" >&2; exit 1 ;;
+esac
+case ${VERIFY_KUBELETS:?says whether the API server of each control-plane node verifies the serving certificate of each kubelet} in
+  true) render_flags+=(--verify-kubelets) ;;
+  false) ;;
+  *) echo "apply-machine-config: VERIFY_KUBELETS is $VERIFY_KUBELETS, neither true nor false" >&2; exit 1 ;;
 esac
 case ${ISOLATE_JOBS:?says whether the runners of the cluster isolate each CI job} in
   true | false) ;;
@@ -73,12 +81,13 @@ refuse() {
 # pending prints "<name> <address> <control|worker> <config> <talos> <held>" for each node of the zone not at the
 # release, the Kubernetes release or the Talos release, or held back from CI jobs, the control-plane nodes first, where
 # config reads "behind" or "current", config behind for a kubelet on another Kubernetes release since the configuration
-# names the kubelet's, and talos reads "unproven" for a node held back from CI jobs on a cluster whose runners isolate
-# them, whatever Talos it runs, since the Job proves isolation only after an upgrade it watched, and otherwise "behind"
-# or "current", with "-" for a node that lists no address, since read would take an empty field from the next one. held
-# reads "upgrading" for a node marked as upgrading to the Talos release, "cordoned" for another unschedulable node and
-# "free" otherwise, and a held node reads "free" even when marked, since whether the upgrade an earlier pod started
-# rebooted it is unknown.
+# names the kubelet's, and for a control-plane node whose API server does not verify kubelets when VERIFY_KUBELETS is
+# true, while one that does keeps doing so until the node is behind for another reason. talos reads "unproven" for a
+# node held back from CI jobs on a cluster whose runners isolate them, whatever Talos it runs, since the Job proves
+# isolation only after an upgrade it watched, and otherwise "behind" or "current", with "-" for a node that lists no
+# address, since read would take an empty field from the next one. held reads "upgrading" for a node marked as upgrading
+# to the Talos release, "cordoned" for another unschedulable node and "free" otherwise, and a held node reads "free"
+# even when marked, since whether the upgrade an earlier pod started rebooted it is unknown.
 pending() {
   timeout "$node_wait" kubectl get nodes -o json >"$work/nodes.json" 2>"$work/call.err" ||
     failed_call $? kubectl "listing the nodes"
@@ -86,13 +95,15 @@ pending() {
     'any(.items[]; (.metadata.labels[$zone_label] // "") == $zone)' "$work/nodes.json" >/dev/null || fail "no node carries $zone_label=$ZONE, so no node of the zone is given $RELEASE"
   jq -r --arg annotation "$annotation" --arg release "$RELEASE" --arg zone_label "$zone_label" --arg zone "$ZONE" \
     --arg os "Talos ($TALOS_VERSION)" --arg kubernetes "$KUBERNETES_VERSION" --arg mark "$mark" --arg talos "$TALOS_VERSION" \
-    --arg hold "$hold" --argjson isolate "$ISOLATE_JOBS" '
+    --arg hold "$hold" --argjson isolate "$ISOLATE_JOBS" --arg verifies "$verifies_annotation" --argjson verify "$VERIFY_KUBELETS" '
     [.items[] | select((.metadata.labels[$zone_label] // "") == $zone)
-      | ($isolate and any(.spec.taints[]?; .key == $hold)) as $held_back | {
+      | ($isolate and any(.spec.taints[]?; .key == $hold)) as $held_back
+      | (.metadata.labels | has("node-role.kubernetes.io/control-plane")) as $control | {
       name: .metadata.name,
       address: ([.status.addresses[]? | select(.type == "InternalIP") | .address | select(. != "")] | first // "-"),
-      role: (if .metadata.labels | has("node-role.kubernetes.io/control-plane") then "control" else "worker" end),
+      role: (if $control then "control" else "worker" end),
       config: (if (.metadata.annotations[$annotation] // "") == $release and (.status.nodeInfo.kubeletVersion // "") == $kubernetes
+        and ($verify and $control and (.metadata.annotations[$verifies] // "") != "true" | not)
         then "current" else "behind" end),
       talos: (if $held_back then "unproven" elif (.status.nodeInfo.osImage // "") != $os then "behind" else "current" end),
       held: (if $held_back and (.metadata.annotations | has($mark)) then "free"
@@ -100,6 +111,19 @@ pending() {
         elif (.spec.unschedulable // false) then "cordoned" else "free" end)
     }] | sort_by(.role != "control", .name)[] | select(.config == "behind" or .talos != "current")
     | "\(.name) \(.address) \(.role) \(.config) \(.talos) \(.held)"
+  ' "$work/nodes.json"
+}
+
+# verifying_control_planes prints, under VERIFY_KUBELETS=true, each control-plane node of the zone whose configuration
+# reads current with the kubelet authority, which pending skips, so a retry after its API server pod never read Ready
+# checks it again before the next node changes.
+verifying_control_planes() {
+  [ "$VERIFY_KUBELETS" = true ] || return 0
+  jq -r --arg zone_label "$zone_label" --arg zone "$ZONE" --arg annotation "$annotation" --arg release "$RELEASE" \
+    --arg kubernetes "$KUBERNETES_VERSION" --arg verifies "$verifies_annotation" '
+    [.items[] | select((.metadata.labels[$zone_label] // "") == $zone and (.metadata.labels | has("node-role.kubernetes.io/control-plane"))
+      and (.metadata.annotations[$annotation] // "") == $release and (.status.nodeInfo.kubeletVersion // "") == $kubernetes
+      and (.metadata.annotations[$verifies] // "") == "true") | .metadata.name] | sort[]
   ' "$work/nodes.json"
 }
 
@@ -256,7 +280,7 @@ budget_wait() {
 }
 
 apply_config() {
-  local name=$1 address=$2
+  local name=$1 address=$2 role=$3
   timeout "$node_wait" talosctl -n "$address" apply-config --mode no-reboot --file "$work/$name.yaml" 2>"$work/call.err" ||
     failed_call $? talosctl "applying the configuration to $name"
   rm -f "$work/$name.yaml"
@@ -264,7 +288,27 @@ apply_config() {
     "node/$name" >/dev/null || fail "$name does not name $RELEASE within ${node_wait}s of taking the configuration"
   kubectl wait --for="jsonpath={.status.nodeInfo.kubeletVersion}=$KUBERNETES_VERSION" --timeout="${node_wait}s" \
     "node/$name" >/dev/null || fail "$name does not run Kubernetes $KUBERNETES_VERSION within ${node_wait}s of taking the configuration"
+  if [ "$role" = control ] && [ "$VERIFY_KUBELETS" = true ]; then
+    kubectl wait --for="jsonpath={.metadata.annotations.mitstack\.dev/verifies-kubelets}=true" --timeout="${node_wait}s" \
+      "node/$name" >/dev/null || fail "$name does not carry $verifies_annotation=true within ${node_wait}s of taking the configuration"
+    api_server_verifies "$name"
+  fi
 }
+
+# api_server_verifies waits until the API server pod of the control-plane node name runs with the kubelet authority and
+# reads Ready, through the admin kubeconfig since the Job's own identity may not read pods. The node's annotation, and
+# the old pod's Ready, can both read before the kubelet replaces that pod, so a pod counts only with both at once.
+api_server_verifies() {
+  local name=$1
+  admin_kubeconfig
+  watch_until $((SECONDS + node_wait)) runs_verifying "watching the API server pod of $name" ", so the next node keeps its configuration" \
+    '{.spec.containers[?(@.name=="kube-apiserver")].command} {.status.conditions[?(@.type=="Ready")].status}' \
+    --kubeconfig "$work/admin.kubeconfig" get pods -n kube-system --field-selector="metadata.name=kube-apiserver-$name" ||
+    fail "the API server of $name does not run with --kubelet-certificate-authority and read Ready within ${node_wait}s, last reading: $(head -c 256 "$work/watched")"
+}
+
+# runs_verifying reads one watched API server pod: its command, then whether it reads Ready.
+runs_verifying() { [[ $1 == *'"--kubelet-certificate-authority='* && $1 == *' True' ]]; }
 
 # admin_kubeconfig fetches, once, the admin kubeconfig a control-plane node's Talos answers the Job's os:admin identity,
 # the credential talosctl drains with, since the Job's Kubernetes identity may only read.
@@ -493,7 +537,8 @@ main() {
   nodes=$(pending)
   finished >"$work/finished"
   unheld >"$work/unheld"
-  if [ -z "$nodes" ] && [ ! -s "$work/finished" ] && [ ! -s "$work/unheld" ]; then
+  verifying_control_planes >"$work/verifying"
+  if [ -z "$nodes" ] && [ ! -s "$work/finished" ] && [ ! -s "$work/unheld" ] && [ ! -s "$work/verifying" ]; then
     echo "apply-machine-config: every node of $ZONE runs $RELEASE on Talos $TALOS_VERSION and Kubernetes $KUBERNETES_VERSION"
     return
   fi
@@ -510,6 +555,9 @@ main() {
     lift_hold "$name" ""
     echo "apply-machine-config: the cluster's runners isolate no CI job, so $name takes CI jobs without an isolated job pod"
   done 3<"$work/unheld"
+  while read -r -u 3 name; do
+    api_server_verifies "$name"
+  done 3<"$work/verifying"
   if [ -z "$nodes" ]; then
     echo "apply-machine-config: every node of $ZONE runs $RELEASE on Talos $TALOS_VERSION and Kubernetes $KUBERNETES_VERSION"
     return
@@ -523,7 +571,7 @@ main() {
     budgets_back "$name"
     etcd_healthy "$control_planes" ||
       fail "$(cat "$work/etcd.reason"), so $name keeps its configuration and its Talos"
-    [ "$config" = current ] || apply_config "$name" "$address"
+    [ "$config" = current ] || apply_config "$name" "$address" "$role"
     [ "$talos" = current ] || upgrade_talos "$name" "$address" "$held" "$talos"
     kubectl wait --for=condition=Ready --timeout="${node_wait}s" "node/$name" >/dev/null ||
       fail "$name does not read Ready within ${node_wait}s of naming $RELEASE on Talos $TALOS_VERSION"

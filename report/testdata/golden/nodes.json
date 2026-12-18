@@ -16,7 +16,9 @@
       "pods": "110"
     },
     "bootID": "6f1c2a4e-8b3d-4f5a-9c7e-0d2b4a6c8e1f",
-    "internalIP": "10.0.0.5",
+    "controlPlane": false,
+    "internalIP":"10.0.0.5",
+    "kubeletServing": null,
     "kubeletVersion": "v1.37.1",
     "machineConfig": "sha256:5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c",
     "name": "poc-talos4-cp1",
@@ -32,7 +34,8 @@
     ],
     "talosVersion": "v1.14.4",
     "unschedulable": false,
-    "zone": "fsn1",
+    "verifiesKubelets": false,
+    "zone":"fsn1",
     "zoneLabelManagers": [
       {
         "manager": "mitstack-node-topology",
@@ -54,7 +57,9 @@
       "pods": "110"
     },
     "bootID": "a3e5c7b9-1d2f-4a6b-8c0e-2f4a6b8c0d1e",
-    "internalIP": "10.0.0.6",
+    "controlPlane": false,
+    "internalIP":"10.0.0.6",
+    "kubeletServing": null,
     "kubeletVersion": "v1.37.1",
     "machineConfig": "sha256:9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e",
     "name": "poc-talos4-cp2",
@@ -64,7 +69,8 @@
     "taints": [],
     "talosVersion": "v1.14.4",
     "unschedulable": false,
-    "zone": "nbg1",
+    "verifiesKubelets": false,
+    "zone":"nbg1",
     "zoneLabelManagers": [
       {
         "manager": "kubectl-label",
@@ -86,7 +92,9 @@
       "pods": "110"
     },
     "bootID": "d4b6f8a0-2c4e-4b6d-8f0a-3c5e7a9b1d2f",
-    "internalIP": "10.0.0.7",
+    "controlPlane": false,
+    "internalIP":"10.0.0.7",
+    "kubeletServing": null,
     "kubeletVersion": "v1.37.1",
     "machineConfig": null,
     "name": "poc-talos4-cp3",
@@ -107,7 +115,8 @@
     ],
     "talosVersion": "v1.14.3",
     "unschedulable": true,
-    "zone": null,
+    "verifiesKubelets": false,
+    "zone":null,
     "zoneLabelManagers": []
   }
 ]

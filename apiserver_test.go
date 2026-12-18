@@ -38,6 +38,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/gateway"
+	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
@@ -403,6 +404,7 @@ func startAPIServer(t *testing.T, flags ...string) *apiServer {
 		"/usr/local/bin/etcd", "--data-dir", "/var/lib/etcd",
 		"--listen-client-urls", "http://127.0.0.1:2379", "--advertise-client-urls", "http://127.0.0.1:2379")
 	testutil.Docker(t, append([]string{"run", "-d", "--rm", "--name", apiServer, "--network", "container:" + s.etcd, "-v", s.keys + ":/keys:ro",
+		"-v", s.keys + ":" + constants.KubernetesAPIServerSecretsDir + ":ro", // where Talos gives the API server the cluster's authority
 		"--entrypoint", "/usr/local/bin/kube-apiserver", talosImage(t, "registry.k8s.io/kube-apiserver"),
 		"--etcd-servers", "http://127.0.0.1:2379", "--secure-port", apiServerPort, "--authorization-mode", "RBAC",
 		"--allow-privileged=true", // as Talos runs it, so the API server admits a component that ships a privileged container
@@ -646,6 +648,87 @@ func talosImage(t *testing.T, name string) string {
 	require.GreaterOrEqual(t, i, 0, "the kit pins no %s", name)
 	return images[i].Ref()
 }
+
+// kubeletCertificate is the certificate, the authority sent beside it if any, and the key a kubelet serves, in PEM.
+type kubeletCertificate struct {
+	leaf, authority, key []byte
+}
+
+// startKubelet serves files over TLS with certificate on port of the API server's network namespace, where a caller
+// told the node's address is 127.0.0.1 reaches its kubelet.
+func (s *apiServer) startKubelet(t *testing.T, certificate kubeletCertificate, port string, files map[string][]byte) {
+	t.Helper()
+	dir := sharedDir(t)
+	for name := range files {
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o755))
+	}
+	writeFiles(t, dir, files)
+	writeFiles(t, dir, map[string][]byte{"kubelet.crt": certificate.leaf, "kubelet.key": certificate.key})
+	serve := []string{"openssl", "s_server", "-quiet", "-accept", port, "-cert", "kubelet.crt", "-key", "kubelet.key", "-WWW"}
+	if certificate.authority != nil {
+		writeFiles(t, dir, map[string][]byte{"authority.crt": certificate.authority})
+		serve = append(serve, "-cert_chain", "authority.crt")
+	}
+	name := s.etcd + "-kubelet-" + port
+	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() })
+	testutil.Docker(t, slices.Concat([]string{"run", "-d", "--name", name, "--network", "container:" + s.etcd, "-v", dir + ":/kubelet:ro", "-w", "/kubelet",
+		s.toolsImage}, serve)...)
+}
+
+func TestAPIServer_WithTheRenderedArgumentsReadsLogsThroughAKubeletTheClustersAuthoritySignedAndRefusesOneAnotherAuthoritySigned(t *testing.T) {
+	server := startAPIServer(t, renderedAPIServerFlags(t)...)
+	loopback := netip.MustParseAddr("127.0.0.1")
+	signed, err := server.ca.Issue(loopback, time.Now(), time.Hour)
+	require.NoError(t, err)
+	other, err := gateway.NewCA(time.Now(), time.Hour, []netip.Addr{loopback})
+	require.NoError(t, err)
+	foreign, err := other.Issue(loopback, time.Now(), time.Hour)
+	require.NoError(t, err)
+	server.standInNode(t, "signed-node", "10250", "on-signed-node", kubeletCertificate{leaf: signed.Cert, key: signed.Key})
+	server.standInNode(t, "foreign-node", "10251", "on-foreign-node", kubeletCertificate{leaf: foreign.Cert, key: foreign.Key})
+
+	signedLogs, signedErr := server.adminCommand(nil, "logs", "on-signed-node").CombinedOutput()
+	foreignLogs, foreignErr := server.adminCommand(nil, "logs", "on-foreign-node").CombinedOutput()
+
+	require.NoError(t, signedErr, "%s", signedLogs)
+	assert.Equal(t, standInLogLine, string(signedLogs), "the log the kubelet the cluster's authority signed serves")
+	require.Error(t, foreignErr, "kubectl logs through a kubelet another authority signed printed %s", foreignLogs)
+	assert.Contains(t, string(foreignLogs), "x509: certificate signed by unknown authority")
+	assert.NotContains(t, string(foreignLogs), standInLogLine, "the log of a kubelet another authority signed")
+}
+
+// renderedAPIServerFlags is each argument the kit renders for the API server of a cluster whose kubelets all verify.
+func renderedAPIServerFlags(t *testing.T) []string {
+	t.Helper()
+	cluster := testutil.NewCluster(t)
+	cluster.VerifiesKubelets = true
+	rendered, err := nodeconfig.Render(cluster, nodeconfig.Node{})
+	require.NoError(t, err)
+	configs := testutil.Kind(testutil.Documents(t, rendered), "KubeAPIServerConfig")
+	require.Len(t, configs, 1, "the API server's configuration")
+	var flags []string
+	for name, value := range testutil.Field(t, configs[0], "extraArgs").(map[string]any) {
+		flags = append(flags, fmt.Sprintf("--%s=%v", name, value))
+	}
+	return flags
+}
+
+// standInNode registers a node at 127.0.0.1 whose kubelet on port serves the log of pod, a pod bound to it.
+func (s *apiServer) standInNode(t *testing.T, node, port, pod string, certificate kubeletCertificate) {
+	t.Helper()
+	s.startKubelet(t, certificate, port, map[string][]byte{"containerLogs/default/" + pod + "/app": []byte(standInLogLine)})
+	s.admin(t, []byte(fmt.Sprintf(`{apiVersion: v1, kind: ServiceAccount, metadata: {name: default, namespace: default}}
+---
+{apiVersion: v1, kind: Node, metadata: {name: %s}}
+---
+{apiVersion: v1, kind: Pod, metadata: {name: %s, namespace: default},
+ spec: {nodeName: %s, automountServiceAccountToken: false, containers: [{name: app, image: registry.k8s.io/pause:3.10}]}}
+`, node, pod, node)), "apply", "-f", "-")
+	s.admin(t, nil, "patch", "node", node, "--subresource=status", "--type=merge", "-p",
+		fmt.Sprintf(`{"status":{"addresses":[{"type":"InternalIP","address":"127.0.0.1"}],"daemonEndpoints":{"kubeletEndpoint":{"Port":%s}}}}`, port))
+}
+
+const standInLogLine = "a line the stand-in container wrote\n"
 
 // sharedDir is a directory that every container can read, whatever user it runs as.
 func sharedDir(t *testing.T) string {

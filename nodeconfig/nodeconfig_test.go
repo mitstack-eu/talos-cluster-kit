@@ -887,6 +887,32 @@ func TestRender_AnnotatesTheNodeWithTheReleaseItsConfigurationWasRenderedFrom(t 
 	assert.Equal(t, map[string]any{nodeconfig.MachineConfigAnnotation: release}, testutil.Field(t, nodeConfigs[0], "annotations"))
 }
 
+func TestRender_GivesAControlPlaneNodesAPIServerTheClusterAuthorityToVerifyEachKubeletOnlyWhenEveryNodeIsVerifiedAndAWorkerNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name, golden     string
+		render           func(nodeconfig.Cluster) ([]byte, error)
+		verifiesKubelets bool
+	}{
+		{"a cluster with a node whose kubelet is not verified", "hcloud-1-control-plane-api-server.yaml", controlPlane(nodeconfig.Node{}), false},
+		{"a cluster whose every node is verified", "hcloud-1-control-plane-api-server-verifying-kubelets.yaml", controlPlane(nodeconfig.Node{}), true},
+		{"a worker of a cluster whose every node is verified", "hcloud-1-worker-verifying-kubelets.yaml", worker(nodeconfig.Node{}), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := testutil.NewCluster(t)
+			cluster.VerifiesKubelets = tc.verifiesKubelets
+
+			got, err := tc.render(cluster)
+
+			require.NoError(t, err)
+			testutil.Golden(t, filepath.Join("testdata", "golden", tc.golden), editDocuments(t, got, func(doc map[string]any) {
+				if kind, _ := doc["kind"].(string); kind != "KubeNodeConfig" && kind != "KubeAPIServerConfig" {
+					clear(doc)
+				}
+			}))
+		})
+	}
+}
+
 // renderedNode is one kind of node, the cluster it belongs to and how a release renders its configuration.
 type renderedNode struct {
 	name    string

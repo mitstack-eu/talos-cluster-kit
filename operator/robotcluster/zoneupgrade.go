@@ -36,15 +36,17 @@ const ClassIstioMinorJump = "istio-minor-jump"
 var istioSteps = map[string]string{"1.31": "talos-cluster-kit v0.186.0, on Istio 1.31.5"}
 
 // rolloutZones is each zone the cluster's nodes run in, in the order the rollout takes them, with the nodes of each
-// that are behind the release's machine configuration, the pinned Kubernetes patch release or the pinned Talos, or
-// that carry the hold from CI jobs their zone's rollout lifts.
+// that are behind the release's machine configuration, the pinned Kubernetes patch release or the pinned Talos, that
+// carry the hold from CI jobs their zone's rollout lifts, or that run an API server not yet verifying kubelets once
+// every kubelet reads verified.
 type rolloutZones struct {
-	order      []string
-	behind     map[string][]string
-	stale      []string
-	heldBack   []string
-	talos      string
-	kubernetes string
+	order       []string
+	behind      map[string][]string
+	stale       []string
+	heldBack    []string
+	unverifying []string
+	talos       string
+	kubernetes  string
 }
 
 // readZones reads each node of names and every other node read lists in a zone, since a zone's Job changes each node
@@ -65,6 +67,10 @@ func readZones(read report.Read, names []string, release string) (rolloutZones, 
 		return z, "the cluster lists no node to judge, so whether its nodes run the release is unknown", nil
 	}
 	versions, err := read.NodeVersions()
+	if err != nil {
+		return z, "", err
+	}
+	everyKubeletVerified, err := read.EveryKubeletVerified()
 	if err != nil {
 		return z, "", err
 	}
@@ -114,13 +120,19 @@ func readZones(read report.Read, names []string, release string) (rolloutZones, 
 		zones[n.Zone] = true
 		stale := n.MachineConfig != release || n.TalosVersion != z.talos || n.KubeletVersion != kubernetes
 		heldBack := slices.Contains(n.Taints, nodeconfig.JobIsolationHold)
+		// An API server already verifying keeps the setting while a kubelet reads unverified, until its node takes another
+		// release, and the cluster's health names that kubelet meanwhile.
+		unverifying := everyKubeletVerified && n.ControlPlane && !n.VerifiesKubelets
 		if stale {
 			z.stale = append(z.stale, name)
 		}
 		if heldBack {
 			z.heldBack = append(z.heldBack, name)
 		}
-		if stale || heldBack {
+		if unverifying {
+			z.unverifying = append(z.unverifying, name)
+		}
+		if stale || heldBack || unverifying {
 			z.behind[n.Zone] = append(z.behind[n.Zone], name)
 		}
 	}
@@ -253,7 +265,7 @@ func (z rolloutZones) next() string {
 // waitsOn says which nodes the Job job gives the release, or lifts the hold from CI jobs from, before the next zone,
 // each in rollout order, a hold lifting only after an isolated job pod completes where the cluster isolates its jobs.
 func (z rolloutZones) waitsOn(job, zone string, isolates bool) string {
-	var stale, heldBack []string
+	var stale, heldBack, unverifying []string
 	for _, in := range z.order {
 		for _, name := range z.behind[in] {
 			if slices.Contains(z.stale, name) {
@@ -262,12 +274,18 @@ func (z rolloutZones) waitsOn(job, zone string, isolates bool) string {
 			if slices.Contains(z.heldBack, name) {
 				heldBack = append(heldBack, name)
 			}
+			if slices.Contains(z.unverifying, name) {
+				unverifying = append(unverifying, name)
+			}
 		}
 	}
 	var reads []string
 	if len(stale) > 0 {
 		reads = append(reads, fmt.Sprintf("%s on a machine configuration other than the release's, a Kubernetes release other than %s or a Talos release other than %s",
 			strings.Join(stale, ", "), z.kubernetes, z.talos))
+	}
+	if len(unverifying) > 0 {
+		reads = append(reads, fmt.Sprintf("every kubelet verified while the API server of %s does not verify kubelets", strings.Join(unverifying, ", ")))
 	}
 	switch {
 	case len(heldBack) > 0 && isolates:

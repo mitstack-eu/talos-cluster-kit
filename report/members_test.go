@@ -94,10 +94,46 @@ func TestRead_NodeVersionsReadsEachNodesZoneTalosAndKubeletVersionsReleaseAndTai
 	}, got)
 }
 
-func TestRead_NodeVersionsFailsOnAReportItCannotRead(t *testing.T) {
-	_, err := report.Read{Body: []byte("not json"), At: time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)}.NodeVersions()
+func TestRead_EveryKubeletIsVerifiedOnlyWhenTheReportReadsEachNodeVerifiedAndUnverifiedKubeletsNamesEachNodeReadUnverifiedWithWhy(t *testing.T) {
+	verified := `"kubeletServing":{"verified":true}`
+	unverified := `"kubeletServing":{"verified":false,"error":{"exitStatus":60,"message":"curl: (60) SSL certificate problem: unable to get local issuer certificate"}}`
+	unapproved := `"kubeletServing":{"verified":false,"error":{"exitStatus":35,"message":"curl: (35) the TLS handshake failed"}}`
+	for _, tc := range []struct {
+		name, nodes string
+		every       bool
+		unverified  []report.UnverifiedKubelet
+	}{
+		{"every node verified", `{"name":"poc-cp1",` + verified + `},{"name":"poc-worker1",` + verified + `}`, true, nil},
+		{"nodes unverified", `{"name":"poc-cp1",` + verified + `},{"name":"poc-cp2",` + unverified + `},{"name":"poc-worker1",` + unapproved + `}`, false,
+			[]report.UnverifiedKubelet{{Name: "poc-cp2", Reason: "curl: (60) SSL certificate problem: unable to get local issuer certificate"},
+				{Name: "poc-worker1", Reason: "curl: (35) the TLS handshake failed"}}},
+		{"a node whose handshake the report did not read", `{"name":"poc-cp1",` + verified + `},{"name":"poc-worker1"}`, false, nil},
+		{"no node", ``, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := report.Read{Body: []byte(`{"nodes":[` + tc.nodes + `]}`)}
 
-	assert.ErrorContains(t, err, "2026-11-29T09:00:00Z")
+			every, everyErr := read.EveryKubeletVerified()
+			named, namedErr := read.UnverifiedKubelets()
+
+			require.NoError(t, everyErr)
+			require.NoError(t, namedErr)
+			assert.Equal(t, tc.every, every, "every kubelet verified")
+			assert.Equal(t, tc.unverified, named, "the nodes read unverified, and why")
+		})
+	}
+}
+
+func TestRead_NodeVersionsAndEachKubeletReadingFailOnAReportItCannotRead(t *testing.T) {
+	read := report.Read{Body: []byte("not json"), At: time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)}
+
+	_, versionsErr := read.NodeVersions()
+	_, everyErr := read.EveryKubeletVerified()
+	_, unverifiedErr := read.UnverifiedKubelets()
+
+	for _, err := range []error{versionsErr, everyErr, unverifiedErr} {
+		assert.ErrorContains(t, err, "2026-11-29T09:00:00Z")
+	}
 }
 
 func TestRead_ApplicationsReadsEachArgoCDApplicationsHealthSyncRevisionAndLastSync(t *testing.T) {

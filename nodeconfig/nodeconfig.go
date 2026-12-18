@@ -50,6 +50,9 @@ type Cluster struct {
 	// ForwardsLogs has Talos send each service's lines and the kernel's to the telemetry Collector's host copy on the
 	// node's loopback, which runs on a cluster that exports telemetry.
 	ForwardsLogs bool
+	// VerifiesKubelets has each control-plane node's API server verify a kubelet's serving certificate against the
+	// cluster's authority, and annotate the node with VerifiesKubeletsAnnotation.
+	VerifiesKubelets bool
 	// ServiceAccountIssuer is the issuer every service-account token names, where AWS reads the cluster's key set.
 	ServiceAccountIssuer *url.URL
 	// AppsOnWorkers keeps Talos's NoSchedule taint on the control-plane nodes, so only a pod that tolerates it, such as

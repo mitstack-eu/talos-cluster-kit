@@ -44,7 +44,7 @@ fi
 case "${1:-} ${2:-}" in
   drain*|cordon*|uncordon*|annotate*|taint*) [ -n "$admin" ] || {
     echo "Error from server (Forbidden): nodes is forbidden: User \"system:serviceaccount:mitstack-node:rollout\" cannot patch resource \"nodes\"" >&2; exit 1; } ;;
-  create*|delete*|"get pod/"*|"get events") [ -n "$admin" ] || {
+  create*|delete*|"get pod/"*|"get pods"|"get events") [ -n "$admin" ] || {
     echo "Error from server (Forbidden): pods is forbidden: User \"system:serviceaccount:mitstack-node:rollout\" cannot use resource \"pods\"" >&2; exit 1; } ;;
 esac
 [ "$*" != "${FAKE_FAIL:-}" ] || { echo "error: the server is currently unable to handle the request" >&2; exit 1; }
@@ -138,6 +138,10 @@ case "$*" in
   "get node/"*" --watch -o jsonpath={.status.nodeInfo.bootID}"*) boot "${2#node/}" ;;
   "get pod/"*" --watch -o jsonpath={.status.phase}"*) [ ! -f "$FAKE_STATE/probe.running" ] || echo "${FAKE_PROBE_PHASE:-Succeeded}" ;;
   "get pod/"*" -o json") probe_pod_json ;;
+  "get pods -n kube-system --field-selector=metadata.name=kube-apiserver-"*) new='["kube-apiserver","--kubelet-certificate-authority=ca.crt"]' node=${5#*=kube-apiserver-}; echo '["kube-apiserver"] True'
+    ! grep -qx mitstack.dev/verifies-kubelets=true "$FAKE_STATE/$node.annotations" 2>/dev/null || { echo "$new False"; [ "${FAKE_APISERVER_STUCK:-}" = "$node" ] || { echo "$new True"; exit 0; }
+    # A stuck pod's watch stays open, opening a pipe nothing writes, until the script's own deadline kills it.
+    never=$FAKE_STATE/$node.never; [ -p "$never" ] || mkfifo "$never"; : <"$never"; } ;;
   "get events "*) jq -cn --arg message "${FAKE_PROBE_EVENT:-}" '{items: [{lastTimestamp: "2026-12-15T09:00:00Z", message: $message}]}' ;;
   "get poddisruptionbudgets -A -o json") budgets_json ;;
   "wait --for=condition=DisruptionAllowed "*)
@@ -154,6 +158,8 @@ case "$*" in
     [[ " ${FAKE_REBOOTING:-} " != *" ${4#node/} "* ]] || echo "$TALOS_VERSION" >"$FAKE_STATE/${4#node/}.talos"
     [ "$(os_image "${4#node/}")" = "${2##*=}" ] || timed_out "${4#node/}" ;;
   "wait --for=jsonpath={.status.nodeInfo.kubeletVersion}="*) [ "$(kubelet "${4#node/}")" = "${2##*=}" ] || timed_out "${4#node/}" ;;
+  "wait --for=jsonpath={.metadata.annotations.mitstack\.dev/verifies-kubelets}="*)
+    grep -qx "mitstack.dev/verifies-kubelets=${2##*=}" "$FAKE_STATE/${4#node/}.annotations" 2>/dev/null || timed_out "${4#node/}" ;;
   "wait --for=jsonpath="*) [ "$(cat "$FAKE_STATE/${4#node/}" 2>/dev/null)" = "${2##*=}" ] || timed_out "${4#node/}" ;;
 esac
 `
@@ -216,14 +222,15 @@ case "$3 $4" in
       IFS=: read -r name address role <<<"$n"
       [ "$address" = "$2" ] || continue
       sed -n 's/^release: //p' "$7" > "$FAKE_STATE/$name"
+      ! grep -qx 'verifies-kubelets: true' "$7" || echo mitstack.dev/verifies-kubelets=true >>"$FAKE_STATE/$name.annotations"
       [[ " ${FAKE_KUBELET_STUCK:-} " == *" $2 "* ]] || rm -f "$FAKE_STATE/$name.kubelet"
     done
     echo "${FAKE_UNHEALTHY_AFTER_APPLY:-}" >"$FAKE_STATE/.unhealthy" ;;
 esac
 `
 
-// fakeMachineConfig renders a configuration naming the release, and refuses with machine-config's own refusal the
-// configuration of each address FAKE_REBOOT_ONLY names.
+// fakeMachineConfig renders a configuration naming the release and whether its API server verifies kubelets, and refuses
+// with machine-config's own refusal the configuration of each address FAKE_REBOOT_ONLY names.
 const fakeMachineConfig = `
 running=$(cat)
 for address in ${FAKE_REBOOT_ONLY:-}; do
@@ -233,6 +240,7 @@ for address in ${FAKE_REBOOT_ONLY:-}; do
   fi
 done
 printf 'release: %s\n' "$2"
+[[ " $* " != *" --verify-kubelets "* ]] || echo 'verifies-kubelets: true'
 `
 
 // killCaller kills the Job's script and each subshell of it, as a node's drain or reboot ends the pod the script runs
@@ -359,7 +367,7 @@ func (c cluster) runZone(t *testing.T, zone string, extra ...string) (string, er
 	jobEnv := testutil.ContainerEnv(t, container)
 	var given []string
 	for _, name := range []string{"RELEASE", "ZONE", "TALOS_VERSION", "KUBERNETES_VERSION", "INSTALLERS", "NODE_WAIT_SECONDS", "UPGRADE_WAIT_SECONDS", "FORWARD_LOGS",
-		"ISOLATE_JOBS", "HOLD_TAINT", "PROBE_IMAGE", "PROBE_NAMESPACE"} {
+		"VERIFY_KUBELETS", "ISOLATE_JOBS", "HOLD_TAINT", "PROBE_IMAGE", "PROBE_NAMESPACE"} {
 		require.Contains(t, jobEnv, name, "the Job's environment")
 		given = append(given, name+"="+jobEnv[name])
 	}
@@ -557,24 +565,54 @@ func TestJob_GivesEachNodeTheReleasesConfigurationOneAtATimeTheControlPlaneFirst
 	assert.NotContains(t, out, "the running configuration of", "the Job printed a node's configuration")
 }
 
-func TestJob_RendersEachNodesConfigurationForwardingItsLogsInARolloutThatForwardsThem(t *testing.T) {
-	c := newCluster(t, threeNodes)
+func TestJob_ChangesNoNodeWhenItCannotTellWhetherToForwardTheNodesLogsOrToHaveTheAPIServerVerifyKubelets(t *testing.T) {
+	for _, setting := range []string{"FORWARD_LOGS", "VERIFY_KUBELETS"} {
+		c := newCluster(t, threeNodes)
 
-	out, err := c.run(t, "FORWARD_LOGS=true")
+		out, err := c.run(t, setting+"=yes")
 
-	require.NoError(t, err, out)
-	renders := slices.DeleteFunc(c.calls(t), func(call string) bool { return !strings.HasPrefix(call, "machine-config ") })
-	assert.Equal(t, slices.Repeat([]string{"machine-config --release " + release + " --forward-logs"}, 3), renders, "the configuration rendered for each node")
+		require.Error(t, err)
+		assert.Contains(t, out, setting+" is yes, neither true nor false")
+		assert.Empty(t, c.tools.Calls(t), "the calls of a Job that cannot tell how to render a node")
+	}
 }
 
-func TestJob_ChangesNoNodeWhenItCannotTellWhetherToForwardTheNodesLogs(t *testing.T) {
-	c := newCluster(t, threeNodes)
+func TestJob_RendersEachNodeForwardingItsLogsAsToldAndHasEachAPIServerVerifyKubeletsOnceToldWaitingForItsPodToRunVerifyingAndTakingThatAwayOnlyFromANodeItGivesTheReleaseAnyway(t *testing.T) {
+	everyNode, control := []string{"poc-cp1", "poc-cp2", "poc-worker1"}, []string{"poc-cp1", "poc-cp2"}
+	render := func(flags string) string { return "machine-config --release " + release + flags }
+	watch := func(name string) string {
+		return `kubectl --kubeconfig <admin> get pods -n kube-system --field-selector=metadata.name=kube-apiserver-` + name + ` --watch -o jsonpath={.spec.containers[?(@.name=="kube-apiserver")].command} {.status.conditions[?(@.type=="Ready")].status}{"\n"}`
+	}
+	wait := func(name string) string {
+		return `kubectl wait --for=jsonpath={.metadata.annotations.mitstack\.dev/verifies-kubelets}=true --timeout=5s node/` + name + "\n" + watch(name)
+	}
+	for _, tc := range []struct {
+		name, env                  string
+		atRelease, verifying, want []string
+		fails                      bool
+	}{
+		{"a rollout that forwards logs", "FORWARD_LOGS=true", nil, nil, slices.Repeat([]string{render(" --forward-logs")}, 3), false},
+		{"every kubelet verified and no API server verifying", "VERIFY_KUBELETS=true", everyNode, nil, []string{render(" --verify-kubelets"), render(" --verify-kubelets"), wait("poc-cp1"), wait("poc-cp2")}, false},
+		{"every kubelet verified and every API server verifying", "VERIFY_KUBELETS=true", everyNode, control, []string{watch("poc-cp1"), watch("poc-cp2")}, false},
+		{"a retry after an API server verifying never read Ready", "VERIFY_KUBELETS=true;FAKE_APISERVER_STUCK=poc-cp1", everyNode, []string{"poc-cp1"}, []string{watch("poc-cp1")}, true},
+		{"a kubelet unverified and every API server verifying", "VERIFY_KUBELETS=false", everyNode, control, nil, false},
+		{"a kubelet unverified and every node behind the release", "VERIFY_KUBELETS=false", nil, control, slices.Repeat([]string{render("")}, 3), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCluster(t, threeNodes, tc.atRelease...)
+			for _, name := range tc.verifying {
+				require.NoError(t, os.WriteFile(filepath.Join(c.state, name+".annotations"), []byte("mitstack.dev/verifies-kubelets=true\n"), 0o600))
+			}
 
-	out, err := c.run(t, "FORWARD_LOGS=yes")
+			out, err := c.run(t, strings.Split(tc.env, ";")...)
 
-	require.Error(t, err)
-	assert.Contains(t, out, "FORWARD_LOGS is yes, neither true nor false")
-	assert.Empty(t, c.tools.Calls(t), "the calls of a Job that cannot tell how to render a node")
+			require.Equal(t, tc.fails, err != nil, "whether the Job fails: %v\n%s", err, out)
+			got := slices.DeleteFunc(c.calls(t), func(call string) bool {
+				return !strings.HasPrefix(call, "machine-config ") && !strings.Contains(call, "verifies-kubelets") && !strings.Contains(call, "kube-apiserver-")
+			})
+			assert.Equal(t, strings.Join(tc.want, "\n"), strings.Join(got, "\n"), "each node's render, then each wait for an API server to verify kubelets")
+		})
+	}
 }
 
 func TestJob_ChangesOnlyTheNodesThatDoNotRunTheReleaseYet(t *testing.T) {
@@ -617,11 +655,13 @@ func TestJob_ChangesNoNodeAfterARefusalOrANodeThatDoesNotComeUpAtTheRelease(t *t
 		{"a control-plane node listing no address", "poc-cp2:10.0.0.5:control poc-cp1::control", "NODE_WAIT_SECONDS=0", 1, []string{}, []string{"poc-cp1 lists no internal address to read etcd at"}},
 		{"a worker listing no address", "poc-cp1:10.0.0.4:control poc-worker1::worker", "NODE_WAIT_SECONDS=0", 1, []string{}, []string{"poc-worker1 lists no internal address to reach its Talos API at"}},
 		{"a node that does not come up at the release", threeNodes, "FAKE_APPLY_IGNORED=10.0.0.4", 1, []string{"talosctl -n 10.0.0.4 apply-config --mode no-reboot --file <rendered>"}, []string{"poc-cp1"}},
+		{"an API server whose old pod reads Ready and whose new pod never does", threeNodes, "VERIFY_KUBELETS=true;FAKE_APISERVER_STUCK=poc-cp1", 1, []string{"talosctl -n 10.0.0.4 apply-config --mode no-reboot --file <rendered>"},
+			[]string{"the API server of poc-cp1 does not run with --kubelet-certificate-authority and read Ready within 5s"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newCluster(t, tc.nodes)
 
-			out, err := c.run(t, tc.env)
+			out, err := c.run(t, strings.Split(tc.env, ";")...)
 
 			var exit *exec.ExitError
 			require.ErrorAs(t, err, &exit)
@@ -678,8 +718,22 @@ func TestJob_RendersNoRolloutFromAReportThatReadsNoOpenBaoMemberUnsealedOrNoAppl
 	}
 }
 
-func TestJob_EndsByADeadlineThatOutlastsEveryWaitOfEachAttemptAtTheZonesNodesAndFailsTheJobPastIt(t *testing.T) {
-	for _, nodes := range []int{1, 4} {
+func TestJob_EndsByADeadlineThatOutlastsEveryBoundedCallTheScriptMakesAtEachNodeOfEachAttemptAndFailsTheJobPastIt(t *testing.T) {
+	script, err := os.ReadFile("scripts/apply-machine-config.sh")
+	require.NoError(t, err)
+	bounded := func(wait string) int {
+		return len(regexp.MustCompile(`timeout "\$`+wait+`"|--timeout="\$\{`+wait+`\}s"|SECONDS \+ `+wait).FindAll(script, -1))
+	}
+	nodeCalls, upgradeCalls := bounded("node_wait"), bounded("upgrade_wait")
+	require.GreaterOrEqual(t, nodeCalls, 12, "the script's calls bounded by NODE_WAIT_SECONDS, at least the twelve it makes at a node")
+	require.GreaterOrEqual(t, upgradeCalls, 3, "the script's calls bounded by UPGRADE_WAIT_SECONDS, at least the three it makes at a node")
+	assert.NotRegexp(t, `(?m)^\s*machine-config `, string(script), "the script renders a configuration only under a timeout")
+	seconds := func(v any) int {
+		n, err := strconv.Atoi(fmt.Sprint(v))
+		require.NoError(t, err, "a whole number of seconds or attempts, read %v", v)
+		return n
+	}
+	for _, nodes := range []int{1, 4, 10} {
 		t.Run(fmt.Sprint(nodes, " nodes"), func(t *testing.T) {
 			r := rollout(etcdReport())
 			r.Nodes = nodes
@@ -689,57 +743,18 @@ func TestJob_EndsByADeadlineThatOutlastsEveryWaitOfEachAttemptAtTheZonesNodesAnd
 			require.NoError(t, err)
 			job := testutil.Kind(testutil.Documents(t, rendered), "Job")[0]
 			env := testutil.ContainerEnv(t, testutil.Field(t, job, "spec", "template", "spec", "containers", "0").(map[string]any))
-			seconds := func(v any) int {
-				n, err := strconv.Atoi(fmt.Sprint(v))
-				require.NoError(t, err, "a whole number of seconds or attempts, read %v", v)
-				return n
-			}
 			node, upgrade := seconds(env["NODE_WAIT_SECONDS"]), seconds(env["UPGRADE_WAIT_SECONDS"])
 			attempts := seconds(testutil.Field(t, job, "spec", "backoffLimit")) + 1
-			// An attempt lists the nodes, then reads each node's configuration, renders the next and reads the platform,
-			// then for each lists the disruption budgets, waits for them, lists them again, watches etcd, applies, waits
-			// for the annotation and the kubelet, waits Ready, reads and upgrades Talos, waits for it, and waits Ready
-			// again: one node wait, then twelve node waits and three upgrade waits per node.
 			// Kubernetes counts each pod's start and the delay before each retry against the deadline too.
-			assert.Greater(t, seconds(testutil.Field(t, job, "spec", "activeDeadlineSeconds")), attempts*(node+nodes*(12*node+3*upgrade)),
-				"the Job's deadline, past which Kubernetes fails it and the zone's rollout stops")
+			assert.Greater(t, seconds(testutil.Field(t, job, "spec", "activeDeadlineSeconds")), attempts*(node+nodes*(nodeCalls*node+upgradeCalls*upgrade)),
+				"the Job's deadline, past which Kubernetes fails it and the zone's rollout stops, outlasting every bounded call at each node so a call the script gains raises it")
 		})
 	}
 	r := rollout(etcdReport())
 	r.Nodes = 0
-	_, err := noderollout.Job(r)
+	_, err = noderollout.Job(r)
 	require.Error(t, err, "a rollout naming no node of its zone")
 	assert.Contains(t, err.Error(), zone)
-}
-
-func TestJob_EndsByADeadlineThatOutlastsEveryBoundedCallTheScriptMakesAtEachNodeOfEachAttempt(t *testing.T) {
-	script, err := os.ReadFile("scripts/apply-machine-config.sh")
-	require.NoError(t, err)
-	bounded := func(wait string) int {
-		return len(regexp.MustCompile(`timeout "\$`+wait+`"|--timeout="\$\{`+wait+`\}s"|SECONDS \+ `+wait).FindAll(script, -1))
-	}
-	nodeCalls, upgradeCalls := bounded("node_wait"), bounded("upgrade_wait")
-	require.Positive(t, nodeCalls, "the script's calls bounded by NODE_WAIT_SECONDS")
-	require.Positive(t, upgradeCalls, "the script's calls bounded by UPGRADE_WAIT_SECONDS")
-	assert.NotRegexp(t, `(?m)^\s*machine-config `, string(script), "the script renders a configuration only under a timeout")
-	const nodes = 10
-	r := rollout(etcdReport())
-	r.Nodes = nodes
-
-	rendered, err := noderollout.Job(r)
-
-	require.NoError(t, err)
-	job := testutil.Kind(testutil.Documents(t, rendered), "Job")[0]
-	env := testutil.ContainerEnv(t, testutil.Field(t, job, "spec", "template", "spec", "containers", "0").(map[string]any))
-	seconds := func(v any) int {
-		n, err := strconv.Atoi(fmt.Sprint(v))
-		require.NoError(t, err, "a whole number of seconds or attempts, read %v", v)
-		return n
-	}
-	node, upgrade := seconds(env["NODE_WAIT_SECONDS"]), seconds(env["UPGRADE_WAIT_SECONDS"])
-	attempts := seconds(testutil.Field(t, job, "spec", "backoffLimit")) + 1
-	assert.Greater(t, seconds(testutil.Field(t, job, "spec", "activeDeadlineSeconds")), attempts*nodes*(nodeCalls*node+upgradeCalls*upgrade),
-		"a deadline every bounded call of the script, counted at each node, fits within, so a call the script gains raises it")
 }
 
 func TestJob_RendersNoRolloutWhoseGateAfterTheZoneAlreadyFailsAsItStarts(t *testing.T) {

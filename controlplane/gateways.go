@@ -1022,7 +1022,10 @@ func (p Plane) Unhealthy(ctx context.Context, st State) (cause, detail string, e
 	if cause, detail := p.runnerRoomShort(); cause != "" {
 		return cause, detail, nil
 	}
-	return p.runnerCacheDown(ctx)
+	if cause, detail, err := p.runnerCacheDown(ctx); err != nil || cause != "" {
+		return cause, detail, err
+	}
+	return p.kubeletsUnverified(ctx)
 }
 
 // unhealthy names a failed gateway's cause, with how its replacement stands or why the plane leaves it.

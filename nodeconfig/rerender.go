@@ -34,6 +34,9 @@ import (
 // MachineConfigAnnotation names, on each node, the release its machine configuration was rendered from.
 const MachineConfigAnnotation = "mitstack.dev/machine-config"
 
+// VerifiesKubeletsAnnotation marks a control-plane node whose API server verifies each kubelet's serving certificate.
+const VerifiesKubeletsAnnotation = "mitstack.dev/verifies-kubelets"
+
 // ErrRebootOnly refuses a configuration that changes a setting a running node takes only when it reboots.
 var ErrRebootOnly = errors.New("a node takes this setting only when it reboots")
 
@@ -83,6 +86,12 @@ type RerenderOption func(*Cluster)
 // which a cluster exporting telemetry runs.
 func ForwardingLogs() RerenderOption {
 	return func(c *Cluster) { c.ForwardsLogs = true }
+}
+
+// VerifyingKubelets has a control-plane node's API server verify each kubelet's serving certificate, which only a
+// cluster whose every kubelet serves one its authority signed may take without losing logs and exec.
+func VerifyingKubelets() RerenderOption {
+	return func(c *Cluster) { c.VerifiesKubelets = true }
 }
 
 // incomplete marks a running configuration that lacks a document or CA it is read back from, which no default may

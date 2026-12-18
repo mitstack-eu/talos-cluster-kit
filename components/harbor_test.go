@@ -318,6 +318,16 @@ func TestHarbor_WithNoBucketRefusesAChartWhoseRegistryMountsItsStorageElsewhere(
 	assert.ErrorContains(t, err, "/storage", "the refusal names where the registry's configuration stores its layers")
 }
 
+func TestHarbor_WithNoBucketRefusesAChartNoneOfWhoseContainersMountsTheRegistrysStorage(t *testing.T) {
+	unmounted := strings.ReplaceAll(components.HarborChart, "        - name: registry-data\n          mountPath: /storage\n          subPath: \n", "")
+	require.NotEqual(t, components.HarborChart, unmounted, "the chart's containers mount the registry's storage at /storage")
+	require.Contains(t, unmounted, "- name: registry-data\n", "the chart keeps the registry's storage volume")
+
+	_, err := components.HarborOnDisk(unmounted)
+
+	assert.ErrorContains(t, err, "no container mounts registry-data at /storage", "the refusal names the mount no container makes")
+}
+
 // A fresh build: each sync of Harbor's Application runs the key Job's pod before the registry starts, and once every
 // part answers, one Job deletes library and one runs the pull account Job's pod, each pod writing only what is missing.
 func TestHarbor_EachSyncLeasesTheKeyBeforeTheRegistryStartsThenDeletesLibraryAndWritesThePullAccountOnceHarborAnswers(t *testing.T) {

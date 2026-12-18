@@ -5078,9 +5078,14 @@ The render then differs from one with a bucket in four ways:
 The claim behaves as [Where a claim keeps its data](#where-a-claim-keeps-its-data)
 describes. The registry stays on the node that first ran it, its layers are
 lost with that node's machine, and the 5 GiB caps nothing. While that node is
-drained or gone, the registry is down, and Harbor serves no image. This follows
-from the code and the provisioner's documented behaviour. No cluster has
-drained that node to show it.
+drained, the registry is down, and Harbor serves no image. When the kit removes
+that node, its removal Job releases the claim, as
+[What happens to a claim on the worker's local volume](#what-happens-to-a-claim-on-the-workers-local-volume)
+describes. Argo CD then makes the claim anew, empty, on another node. Harbor
+still lists each image it held, but serves none of their layers until each
+image's build run pushes it again. This follows from the code and the
+provisioner's documented behaviour. No cluster has drained or removed that
+node to show it.
 
 Binding a bucket later changes the release back to the one with a bucket. The
 next subscribe renders the key Job and the bucket's storage, and Argo CD

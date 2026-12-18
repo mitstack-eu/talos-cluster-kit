@@ -397,15 +397,15 @@ func TestCI_ReleaseTagsTheOperatorAndRobotClusterModulesInTheSameAtomicPushAsThe
 		"one atomic push carries all three tags, so a rerun finds none when the push failed")
 }
 
-// Main starts block-kit's egress forwarder, so every block on the operator module moves to a release that holds it.
-func TestOperatorModule_RequiresBlockKitAtAReleaseWithTheEgressForwarderAndNotTheKitItself(t *testing.T) {
+// Main starts block-kit's egress forwarder and its fetch loop, and its test runs kittest's fetch check, so the operator module needs a release holding all three.
+func TestOperatorModule_RequiresBlockKitAtAReleaseWithTheEgressForwarderAndTheFetchLoopAndNotTheKitItself(t *testing.T) {
 	mod, err := os.ReadFile("operator/go.mod")
 	require.NoError(t, err, "the operator module has its own go.mod")
 
 	required := regexp.MustCompile(`(?m)^\s*(?:require\s+)?github\.com/mitstack-eu/block-kit (v\S+)`).FindSubmatch(mod)
 
 	require.NotNil(t, required, "operator/go.mod requires github.com/mitstack-eu/block-kit")
-	assert.Equal(t, "v0.108.1", string(required[1]), "the block-kit release operator/go.mod requires")
+	assert.Equal(t, "v0.110.0", string(required[1]), "the block-kit release operator/go.mod requires")
 	assert.NotRegexp(t, `github\.com/mitstack-eu/talos-cluster-kit\s+v`, string(mod),
 		"the operator module requires no release of the kit, so requiring it moves no block's kit")
 }

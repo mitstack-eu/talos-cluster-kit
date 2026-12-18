@@ -2851,8 +2851,9 @@ egress host for the repository, and the policy would refuse every image of it.
 A requirement is a resource a block's manifest says it needs, such as a
 storage bucket. The platform binds a requirement by picking a resource that
 meets it and handing that resource's outputs to the block, and that handover
-is the binding. A cluster block switches Harbor on by naming, in
-`HarborRequest.Requirement`, the requirement for the bucket Harbor stores its
+is the binding. A cluster block switches Harbor on through a
+`HarborRequest`, the Harbor settings it hands `operator/robotcluster`. Its
+field `Requirement` names the requirement for the bucket Harbor stores its
 images in. The cluster runs Harbor whether or not the platform has bound that
 requirement, and keeps Harbor's images on its own disks while it is unbound,
 as [How a cluster runs Harbor](#how-a-cluster-runs-harbor) explains. A Harbor
@@ -5063,9 +5064,12 @@ its own images before its owner has any object storage. `Set.Harbor` in
 The render then differs from one with a bucket in four ways:
 
 1. The release adds the volume claim `harbor-registry` in namespace `harbor`,
-   on the class `local-path`, asking 5 GiB. That size is the one each of
-   Harbor's database instances asks, and the chart's own default for the
-   registry's volume.
+   asking 5 GiB. A volume claim is a pod's request for disk space, which
+   Kubernetes fills with a volume. The claim names the storage class
+   `local-path`, the kind of disk it gets, which the local path provisioner
+   serves: the program that makes each such volume as a directory on a node.
+   5 GiB is the size each of Harbor's database instances asks, and the chart's
+   own default for the registry's volume.
 2. The registry's configuration stores layers under `/storage`, where its pod
    mounts the claim, in place of the bucket. Harbor's core service reports the
    storage as `filesystem`.
@@ -5091,8 +5095,11 @@ cluster has drained or removed that node to show it.
 
 Binding a bucket to the requirement later renders Harbor as a cluster with a
 bucket has it. The block's next subscribe or update after the binding renders
-the key Job and the bucket's storage, and Argo CD deletes the claim, whose
-directory the class's `Delete` reclaim policy removes. The images stored on the
+the key Job, the Job that leases the bucket's key and that
+[The Jobs that keep it fresh](#the-jobs-that-keep-it-fresh) describes, and the
+bucket's storage. The new release no longer holds the claim, so Argo CD prunes
+it, deleting the object from the cluster. The class's reclaim policy, `Delete`,
+then removes the claim's directory from the node. The images stored on the
 disk are not copied into the bucket, so each must be pushed again.
 
 ### The Jobs that keep it fresh
@@ -5190,8 +5197,8 @@ which Argo CD deletes the Job once it succeeds, and `BeforeHookCreation`, under
 which it deletes a Job left from an earlier sync before it creates the next.
 
 The registry's claim, which only Harbor on the disks has, is no hook. It sits
-in wave 0 with the registry, since a `local-path` claim binds only once its pod
-is scheduled.
+in wave 0 with the registry, since a `local-path` claim gets its volume only
+once a pod that mounts it is scheduled.
 
 1. `mitstack-harbor-bucket-key-sync` runs the same pod as the CronJob
    `mitstack-harbor-bucket-key`, plus the environment variables
@@ -5393,7 +5400,8 @@ patches OpenBao's members.
 Switching Harbor off drops the component from the release, so Argo CD deletes
 every object the component holds, the namespace `harbor` among them. For
 Harbor on the cluster's disks, that deletes the registry's claim and with it
-every layer, as for the database's claims below.
+every layer, as the paragraph on the database below describes for its claims.
+
 talos-cluster-kit holds no code that deletes a bucket or an object in one. The
 bucket itself belongs to the block that provides the bucket the requirement
 `registry-bucket` binds, so whether the bucket and the layers under
@@ -5492,10 +5500,12 @@ explains. The
 module reads the bucket, its region and its endpoint from the binding's
 outputs `bucket`, `bucketRegion` and `bucketEndpoint`. It refuses a request
 whose binding lacks one, and it leases the bucket's key from the same
-requirement. While the request binds no such requirement, the module hands the
-kit Harbor's host and repositories alone, so Harbor keeps its layers on the
-cluster's disks, and the cluster's health names no missing Harbor bucket. Both types are defined in `operator/robotcluster`, `Config` in
-`cluster.go` and `HarborRequest` in `harbor.go`:
+requirement. While the platform has bound no resource to that requirement, the
+module hands the kit Harbor's host and repositories alone, so Harbor keeps its
+layers on the cluster's disks. The cluster's health, the cause and detail its
+observe reports when it reads unhealthy, then names no missing Harbor bucket.
+Both types are defined in `operator/robotcluster`, `Config` in `cluster.go` and
+`HarborRequest` in `harbor.go`:
 
 ```go
 var cluster = robotcluster.New(robotcluster.Config{
@@ -10483,10 +10493,11 @@ so Harbor keeps its layers on the cluster's disks. The run then judges only
 Scaleway for no bucket, and runs Harbor's check. That check pushes into the
 claim and pulls the image back by its digest, so this run proves a push and a
 pull with no key lease. To run it, put `-harbor-on-disk` in place of `-harbor`
-in the `go run` line above. That line's `-commit` names the kit commit the run
-checks out and runs from, so that commit must know the flag. From the
-repository's root, `git grep -n harbor-on-disk "$(git rev-parse HEAD)" --
-cmd/scratch-cluster/main.go` prints the flag when it does.
+in the `go run` line above. That line's `-commit` is `HEAD`, the commit your
+clone has checked out, and the run checks out and runs from it, so that commit
+must know the flag. From the repository's root,
+`git grep -n harbor-on-disk "$(git rev-parse HEAD)" -- cmd/scratch-cluster/main.go`
+prints the flag when it does.
 
 When you are done, delete everything the run made. The teardown needs the same
 label and keys as the run, so in a new shell set `WORKSPACE` and `label` and

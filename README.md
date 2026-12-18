@@ -4981,7 +4981,8 @@ named group of Kubernetes objects that keeps their names and rights apart from
 other groups'.
 
 1. Harbor 2.15.4 runs in namespace `harbor`, with three copies of each of its
-   five parts:
+   five parts, except that Harbor on the cluster's disks runs one copy of the
+   registry, as item 6 says:
    - Harbor's core service answers Harbor's API and its logins. It is a part of
      Harbor and has nothing to do with mitstack's core layer.
    - The portal serves Harbor's web pages.
@@ -5098,8 +5099,9 @@ bucket has it. The block's next subscribe or update after the binding renders
 the key Job, the Job that leases the bucket's key and that
 [The Jobs that keep it fresh](#the-jobs-that-keep-it-fresh) describes, and the
 bucket's storage. The new release no longer holds the claim, so Argo CD prunes
-it, deleting the object from the cluster. The class's reclaim policy, `Delete`,
-then removes the claim's directory from the node. The images stored on the
+it, deleting the object from the cluster. A class's reclaim policy says what
+Kubernetes does with a volume once its claim is gone, and this class's is
+`Delete`, so the claim's directory is then removed from the node. The images stored on the
 disk are not copied into the bucket, so each must be pushed again.
 
 ### The Jobs that keep it fresh
@@ -5227,7 +5229,8 @@ once a pod that mounts it is scheduled.
 The two CronJobs set none of these variables, so a scheduled run never keeps
 what it finds and always renews the key or the account.
 
-A later sync runs all three again and changes nothing that is in place:
+A later sync runs the same Jobs again, all three with a bucket and the second
+and third on the disks, and changes nothing that is in place:
 
 - The key sync Job's lease asks for no key while the Secret
   `harbor-bucket-key` holds one with more than 8 hours left, as the Secret's
@@ -10490,8 +10493,9 @@ unproven by a scratch run.
 `-harbor-on-disk` switches Harbor on as `-harbor` does, and binds no bucket,
 so Harbor keeps its layers on the cluster's disks. The run then judges only
 `mitstack-harbor-library` and `mitstack-harbor-pull-account-sync`, asks
-Scaleway for no bucket, and runs Harbor's check. That check pushes into the
-claim and pulls the image back by its digest, so this run proves a push and a
+Scaleway for no bucket, and runs Harbor's check. That check pushes an image
+through Harbor, which stores its layers in the claim, and pulls the image back
+by its digest, so this run proves a push and a
 pull with no key lease. To run it, put `-harbor-on-disk` in place of `-harbor`
 in the `go run` line above. That line's `-commit` is `HEAD`, the commit your
 clone has checked out, and the run checks out and runs from it, so that commit

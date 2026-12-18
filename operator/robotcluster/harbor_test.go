@@ -181,7 +181,7 @@ func TestHarbor_AClusterKeepingHarborOnItsDisksThatBindsABucketStoresItsLayersIn
 func TestUpgrade_AHostingClusterOfTheReleaseBeforeWithHarborOnAndNoBucketBoundTakesHarborOnALocalPathClaim(t *testing.T) {
 	t.Parallel()
 	e := builtEarlier(t, subscribedOnHel1(t, hostsPlatform(t), harborOn, bindBucket))
-	// The release before ran no Harbor on a cluster with no bucket bound to Harbor's requirement.
+	// builtEarlier commits this release's Harbor, which a cluster with no Harbor bucket bound never held before.
 	e.GitHub.RemoveFile(e.Repo(), harborFile)
 
 	e.SettledUpgrade()

@@ -191,6 +191,19 @@ func TestCLI_RefusesACommitThatIsNoFullHexName(t *testing.T) {
 	assert.Contains(t, stderr.String(), "-commit", "the refusal names the flag")
 }
 
+func TestCLI_RefusesARunAskingForHarborOnABucketAndOnTheClustersDisks(t *testing.T) {
+	var stderr bytes.Buffer
+	args := []string{"-label", "mit7286", "-tools-image", testToolsImage, "-harbor", "-harbor-on-disk"}
+
+	code := cli(args, envWithout(), &stderr, func(context.Context, inputs) error {
+		t.Fatal("the run started with Harbor asked for on a bucket and on the disks")
+		return nil
+	})
+
+	assert.Equal(t, exitRefused, code, "the exit code; stderr: %s", stderr.String())
+	assert.Contains(t, stderr.String(), "-harbor-on-disk", "the refusal names the flags")
+}
+
 func TestCLI_RefusesABuildWithNoToolsImageTheKitsCIPushed(t *testing.T) {
 	var stderr bytes.Buffer
 

@@ -250,7 +250,7 @@ func rendered(t *testing.T, docs []map[string]any, kind, name string) bool {
 	return slices.ContainsFunc(testutil.Kind(docs, kind), func(doc map[string]any) bool { return testutil.Field(t, doc, "metadata", "name") == name })
 }
 
-// With a bucket bound, as on mitstack's own cluster, Harbor renders byte for byte what the release before rendered.
+// With a bucket bound, Harbor's render matches the golden file byte for byte.
 func TestHarbor_WithABucketBoundRendersTheManifestsOfTheReleaseBefore(t *testing.T) {
 	in := harborInputs()
 	in.Pushers = harborPushers
@@ -307,6 +307,15 @@ func TestHarbor_WithNoBucketStoresLayersOnALocalPathVolumeClaimAndRendersNoBucke
 		assert.NotEqual(t, "registry", selector["k8s:component"], "a flow out of the registry: %v", spec)
 	}
 	assert.NotContains(t, string(manifests[0].Bytes), "kit-placeholder", "the render keeps no placeholder of the chart's bucket")
+}
+
+func TestHarbor_WithNoBucketRefusesAChartWhoseRegistryMountsItsStorageElsewhere(t *testing.T) {
+	moved := strings.ReplaceAll(components.HarborChart, "mountPath: /storage", "mountPath: /data")
+	require.NotEqual(t, components.HarborChart, moved, "the chart mounts the registry's storage at /storage")
+
+	_, err := components.HarborOnDisk(moved)
+
+	assert.ErrorContains(t, err, "/storage", "the refusal names where the registry's configuration stores its layers")
 }
 
 // A fresh build: each sync of Harbor's Application runs the key Job's pod before the registry starts, and once every

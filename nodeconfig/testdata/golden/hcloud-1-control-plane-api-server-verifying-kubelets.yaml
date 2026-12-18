@@ -15,5 +15,6 @@ certExtraSANs:
     - 10.0.0.3
 extraArgs:
     kubelet-certificate-authority: /system/secrets/kubernetes/kube-apiserver/ca.crt
+    service-account-extend-token-expiration: "false"
 image: registry.k8s.io/kube-apiserver:v1.37.1
 kind: KubeAPIServerConfig

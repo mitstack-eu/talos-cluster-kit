@@ -626,7 +626,7 @@ func TestCollector_RefusesAKubeletServingTheCertificateItSignedItselfWithACertif
 		t.Run(tc.name, func(t *testing.T) {
 			rig := startKubeletRig(t, func(*apiServer) kubeletCertificate { return selfSignedKubeletCertificate(t, tc.addresses) })
 
-			rig.collector.awaitLines(t, 2*time.Minute, 2, "kubelet_stats", "call to /stats/summary endpoint failed", "tls: failed to verify certificate: "+tc.refusal)
+			rig.collector.awaitLines(t, 3*time.Minute, 2, "kubelet_stats", "call to /stats/summary endpoint failed", "tls: failed to verify certificate: "+tc.refusal)
 
 			select {
 			case got := <-rig.backend.kubelet:

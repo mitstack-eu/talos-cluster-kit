@@ -95,9 +95,8 @@ func scratchConfig(in inputs, toolsImage string) robotcluster.Config {
 	return cfg
 }
 
-// harborHost is the name sslip.io answers with ingress, so Let's Encrypt reaches the cluster's traefik for the HTTP-01
-// challenge as it does under a production cluster's own name. It holds no run label, since a label spelling an address
-// before ingress would be the one sslip.io answers with.
+// harborHost is the name sslip.io resolves to ingress, so Let's Encrypt's HTTP-01 check reaches the cluster, and it holds
+// no run label, since sslip.io answers with the first address a name spells.
 func harborHost(ingress netip.Addr) string {
 	return "harbor." + strings.ReplaceAll(ingress.String(), ".", "-") + "." + sslipZone
 }
@@ -147,9 +146,9 @@ func withOperation(ctx context.Context, op string) context.Context {
 	return events.WithEnvelope(ctx, env)
 }
 
-// scratchRequest is the request the platform would send for the run's subscription, with Harbor's bucket bound to the
-// one the run asks Scaleway for, whether or not Scaleway made it. Harbor stays off until ingress, the ingress load
-// balancer's address, is known, since its name resolves to that address.
+// scratchRequest is the request the platform would send for the run's subscription, holding Harbor off until ingress,
+// the ingress load balancer's address, is known, and binding the bucket the run asks Scaleway for, made or not, only
+// for Harbor on a bucket.
 func scratchRequest(in inputs, recipient []byte, own map[string]string, ingress netip.Addr) contract.Desired {
 	locations := []string{poolLocation}
 	if in.everyLocation {

@@ -72,10 +72,11 @@ func TestScratchRequest_KeepsOneWorkerInEachLocationOnlyWhenAsked(t *testing.T) 
 }
 
 func TestScratchRequest_IsOneTheKitsEnsureTakesWithEachSwitchOnOrAllOff(t *testing.T) {
-	withAutoscaler, spread := scratchInputs(false), scratchInputs(false)
-	withAutoscaler.autoscaler, spread.everyLocation = true, true
+	withAutoscaler, spread, onDisk := scratchInputs(false), scratchInputs(false), scratchInputs(true)
+	withAutoscaler.autoscaler, spread.everyLocation, onDisk.harborOnDisk = true, true, true
 	for name, in := range map[string]inputs{
 		"Harbor on":                  scratchInputs(true),
+		"Harbor on its disks":        onDisk,
 		"Harbor off":                 scratchInputs(false),
 		"the autoscaler on":          withAutoscaler,
 		"a worker in every location": spread,
@@ -143,6 +144,22 @@ func TestScratchCluster_RendersHarborOnTheRunsBucketWhenHarborIsOn(t *testing.T)
 	assert.Equal(t, scalewayRegion, plane.Harbor.Region, "Harbor's bucket region")
 	assert.Equal(t, []components.HarborPusher{{Repository: "999999999999999999", Project: "mit7286"}}, plane.Harbor.Pushers,
 		"one listed repository, without which the engine account Job holds no account")
+}
+
+func TestScratchCluster_RendersHarborOnTheClustersDisksWhenTheRunBindsNoBucket(t *testing.T) {
+	in := scratchInputs(true)
+	in.harborOnDisk = true
+	cluster := robotcluster.New(scratchConfig(in, testToolsImage))
+	d := scratchRequest(in, []byte("recipient"), nil)
+
+	plane, err := cluster.PlaneFor(nil, d)
+
+	require.NoError(t, err, "the plane of the run's request")
+	assert.Equal(t, "true", d.Params["harbor"], "Harbor is on")
+	assert.Empty(t, d.Bindings, "no bucket is bound")
+	require.NotNil(t, plane.Harbor, "the plane runs Harbor")
+	assert.Empty(t, plane.Harbor.Bucket, "Harbor keeps its layers on the cluster's disks")
+	assert.Equal(t, "harbor.mit7286.scratch.invalid", plane.Harbor.Host, "Harbor's host")
 }
 
 func TestScratchCluster_RunsTheAutoscalerOnAPoolThatMayGrowByOneServerOnlyWhenItIsOn(t *testing.T) {

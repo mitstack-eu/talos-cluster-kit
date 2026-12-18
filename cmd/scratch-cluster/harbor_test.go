@@ -1,7 +1,8 @@
-// The run judges Harbor's three setup Jobs and its check Job, and reads Scaleway's answer to its bucket.
+// The run judges the setup Jobs its Harbor renders and its check Job, and reads Scaleway's answer to the bucket a run binds.
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 	"time"
@@ -23,7 +24,7 @@ func TestJudgeSetupJobs_PassesTheThreeJobsInTheirSyncOrder(t *testing.T) {
 		harborPullAccountJob: syncStart.Add(4 * time.Minute),
 	}
 
-	lines, err := judgeSetupJobs(allInRepository(), started)
+	lines, err := judgeSetupJobs(setupJobs, allInRepository(), started)
 
 	require.NoError(t, err, "three Jobs in their sync order")
 	require.Len(t, lines, 3, "one line per Job")
@@ -32,7 +33,7 @@ func TestJudgeSetupJobs_PassesTheThreeJobsInTheirSyncOrder(t *testing.T) {
 }
 
 func TestJudgeSetupJobs_ReportsEachJobMissingFromTheRepositoryAndTheCluster(t *testing.T) {
-	lines, err := judgeSetupJobs(map[string]bool{}, map[string]time.Time{})
+	lines, err := judgeSetupJobs(setupJobs, map[string]bool{}, map[string]time.Time{})
 
 	require.Error(t, err, "no setup Job reached the repository or the cluster")
 	for _, job := range []string{harborKeySyncJob, harborLibraryJob, harborPullAccountJob} {
@@ -48,7 +49,7 @@ func TestJudgeSetupJobs_RefusesAPostSyncJobThatStartedBeforeTheKeyJob(t *testing
 		harborPullAccountJob: syncStart.Add(6 * time.Minute),
 	}
 
-	_, err := judgeSetupJobs(allInRepository(), started)
+	_, err := judgeSetupJobs(setupJobs, allInRepository(), started)
 
 	require.Error(t, err, "a PostSync Job before the key Job")
 	assert.Contains(t, err.Error(), harborLibraryJob, "the report names the Job out of order")
@@ -57,13 +58,73 @@ func TestJudgeSetupJobs_RefusesAPostSyncJobThatStartedBeforeTheKeyJob(t *testing
 func TestJudgeSetupJobs_ReportsAJobInTheRepositoryThatNeverStarted(t *testing.T) {
 	started := map[string]time.Time{harborKeySyncJob: syncStart}
 
-	_, err := judgeSetupJobs(allInRepository(), started)
+	_, err := judgeSetupJobs(setupJobs, allInRepository(), started)
 
 	require.Error(t, err, "two PostSync Jobs never started")
 	assert.Contains(t, err.Error(), harborLibraryJob+" is in the cluster repository and left no Job or Event on the cluster", "the library Job")
 	assert.Contains(t, err.Error(), harborPullAccountJob+" is in the cluster repository and left no Job or Event on the cluster",
 		"the pull account Job")
 	assert.Contains(t, err.Error(), "Events for about an hour", "the reason a sync older than that reads the same")
+}
+
+// harborCalls records what checkHarbor asked of GitHub, the cluster and Scaleway.
+type harborCalls struct {
+	judged       []string
+	bucketsAsked int
+	checks       int
+}
+
+// fakeHarborRun answers checkHarbor with each of jobs in the repository and started in sync order, the key Job first.
+func fakeHarborRun(jobs []string, calls *harborCalls) harborRun {
+	return harborRun{
+		inRepository: func(_ context.Context, judged []string) (map[string]bool, error) {
+			calls.judged = judged
+			found := map[string]bool{}
+			for _, job := range jobs {
+				found[job] = true
+			}
+			return found, nil
+		},
+		started: func(context.Context) (map[string]time.Time, error) {
+			started := map[string]time.Time{}
+			for i, job := range jobs {
+				started[job] = syncStart.Add(time.Duration(i) * time.Minute)
+			}
+			return started, nil
+		},
+		askForBucket: func(context.Context) (bool, string, error) {
+			calls.bucketsAsked++
+			return true, "", nil
+		},
+		runCheck: func(context.Context) (string, error) {
+			calls.checks++
+			return "pushed and pulled back by its digest", nil
+		},
+	}
+}
+
+func TestCheckHarbor_ARunWithNoBucketJudgesOnlyThePostSyncJobsAndAsksScalewayForNoBucket(t *testing.T) {
+	in := scratchInputs(true)
+	in.harborOnDisk = true
+	var calls harborCalls
+
+	err := checkHarborWith(context.Background(), in, fakeHarborRun([]string{harborLibraryJob, harborPullAccountJob}, &calls))
+
+	require.NoError(t, err, "a Harbor on its disks whose two PostSync Jobs ran")
+	assert.Equal(t, []string{harborLibraryJob, harborPullAccountJob}, calls.judged, "the setup Jobs a Harbor with no bucket renders")
+	assert.Zero(t, calls.bucketsAsked, "the buckets the run asks Scaleway for")
+	assert.Equal(t, 1, calls.checks, "the Harbor check the run starts")
+}
+
+func TestCheckHarbor_ARunWithABucketJudgesTheKeyJobFirstAndAsksScalewayForTheBucket(t *testing.T) {
+	var calls harborCalls
+
+	err := checkHarborWith(context.Background(), scratchInputs(true), fakeHarborRun(setupJobs, &calls))
+
+	require.NoError(t, err, "a Harbor on its bucket whose three setup Jobs ran in their sync order")
+	assert.Equal(t, setupJobs, calls.judged, "the setup Jobs a Harbor with a bucket renders")
+	assert.Equal(t, 1, calls.bucketsAsked, "the buckets the run asks Scaleway for")
+	assert.Equal(t, 1, calls.checks, "the Harbor check the run starts")
 }
 
 func TestReadBucketAnswer_QuotesScalewaysRefusal(t *testing.T) {

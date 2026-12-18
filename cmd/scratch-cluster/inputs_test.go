@@ -131,6 +131,32 @@ func TestCLI_TakesTheAutoscalerAndEveryLocationOnlyWhenAsked(t *testing.T) {
 	}
 }
 
+func TestCLI_SwitchesHarborOnWithNoBucketOnlyWhenAskedToKeepItOnTheClustersDisks(t *testing.T) {
+	for name, c := range map[string]struct {
+		flags          []string
+		harbor, onDisk bool
+	}{
+		"a run with -harbor-on-disk": {flags: []string{"-harbor-on-disk"}, harbor: true, onDisk: true},
+		"a run with -harbor":         {flags: []string{"-harbor"}, harbor: true},
+		"a run with neither flag":    {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			var got inputs
+			args := append([]string{"-label", "mit7286", "-tools-image", testToolsImage}, c.flags...)
+
+			code := cli(args, envWithout(), &stderr, func(_ context.Context, in inputs) error {
+				got = in
+				return nil
+			})
+
+			require.Equal(t, exitOK, code, "the exit code; stderr: %s", stderr.String())
+			assert.Equal(t, c.harbor, got.harbor, "Harbor after cli(%v)", c.flags)
+			assert.Equal(t, c.onDisk, got.harborOnDisk, "Harbor on the cluster's disks after cli(%v)", c.flags)
+		})
+	}
+}
+
 func TestCLI_RefusesAnEgressAddressThatIsNoIPv4Address(t *testing.T) {
 	for _, egress := range []string{"0.0.0.0/0", "2001:db8::7", "workstation"} {
 		t.Run(egress, func(t *testing.T) {

@@ -4930,7 +4930,8 @@ A block with no bucket bound leaves `Bucket`, `Region`, `Endpoint` and
 `LeaseResource` empty, and Harbor keeps its layers on the cluster's own disks,
 as [Harbor on the cluster's disks](#harbor-on-the-clusters-disks) explains.
 `HarborInputs.OnDisk` reports that case. The kit refuses inputs that set some
-of the four and leave others empty, since such a bucket cannot be reached.
+of those four fields and leave others empty, since such a bucket cannot be
+reached.
 
 A block built on `operator/robotcluster`, the module of this repository for a
 cluster whose worker is a dedicated Hetzner server, does not fill this struct
@@ -5077,21 +5078,22 @@ The render then differs from one with a bucket in four ways:
 
 The claim behaves as [Where a claim keeps its data](#where-a-claim-keeps-its-data)
 describes. The registry stays on the node that first ran it, its layers are
-lost with that node's machine, and the 5 GiB caps nothing. While that node is
+lost with that node's machine, and the class enforces no size, so the registry
+can write past 5 GiB until the node's disk is full. While that node is
 drained, the registry is down, and Harbor serves no image. When the kit removes
 that node, its removal Job releases the claim, as
 [What happens to a claim on the worker's local volume](#what-happens-to-a-claim-on-the-workers-local-volume)
 describes. Argo CD then makes the claim anew, empty, on another node. Harbor
-still lists each image it held, but serves none of their layers until each
-image's build run pushes it again. This follows from the code and the
-provisioner's documented behaviour. No cluster has drained or removed that
-node to show it.
+still lists each image it held, but serves none of their layers until someone
+pushes each image again, which an app's build pipeline does on its next run.
+This follows from the code and the provisioner's documented behaviour. No
+cluster has drained or removed that node to show it.
 
-Binding a bucket later changes the release back to the one with a bucket. The
-next subscribe renders the key Job and the bucket's storage, and Argo CD
-deletes the claim, whose directory the class's `Delete` reclaim policy
-removes. The images stored on the disk are not copied into the bucket, so each
-image's build run pushes it again.
+Binding a bucket to the requirement later renders Harbor as a cluster with a
+bucket has it. The block's next subscribe or update after the binding renders
+the key Job and the bucket's storage, and Argo CD deletes the claim, whose
+directory the class's `Delete` reclaim policy removes. The images stored on the
+disk are not copied into the bucket, so each must be pushed again.
 
 ### The Jobs that keep it fresh
 
@@ -5183,10 +5185,13 @@ object with no wave sits in wave 0.
 
 Argo CD runs three more Jobs as hooks in each sync of Harbor's Application,
 `component-harbor`, and only the second and third for Harbor on the cluster's
-disks. The claim of Harbor on the disks sits in wave 0 with the registry,
-since a `local-path` claim binds only once its pod is scheduled. Each Job carries the deletion policies `HookSucceeded`, under
+disks. Each of these Jobs carries the deletion policies `HookSucceeded`, under
 which Argo CD deletes the Job once it succeeds, and `BeforeHookCreation`, under
 which it deletes a Job left from an earlier sync before it creates the next.
+
+The registry's claim, which only Harbor on the disks has, is no hook. It sits
+in wave 0 with the registry, since a `local-path` claim binds only once its pod
+is scheduled.
 
 1. `mitstack-harbor-bucket-key-sync` runs the same pod as the CronJob
    `mitstack-harbor-bucket-key`, plus the environment variables
@@ -10139,8 +10144,9 @@ location.
 
 The cluster's own repository is made private, in the GitHub organisation
 `GITHUB_SCRATCH_OWNER` names. Two components are off unless you switch them
-on: Harbor with `-harbor`, or with `-harbor-on-disk` to keep its layers on the
-cluster's disks, and the cluster autoscaler with `-autoscaler`. With
+on: Harbor, and the cluster autoscaler with `-autoscaler`. Harbor takes one of
+two flags, `-harbor` for its layers in a bucket or `-harbor-on-disk` for its
+layers on the cluster's disks, and the run refuses both together. With
 `-autoscaler` the worker pool keeps one worker and may grow to two, which
 leaves the autoscaler room to order one server.
 
@@ -10476,8 +10482,10 @@ so Harbor keeps its layers on the cluster's disks. The run then judges only
 `mitstack-harbor-library` and `mitstack-harbor-pull-account-sync`, asks
 Scaleway for no bucket, and runs Harbor's check. That check pushes into the
 claim and pulls the image back by its digest, so this run proves a push and a
-pull with no key lease. The flag reaches the run inside the commit you name,
-so that commit must know it. `git grep -n harbor-on-disk <commit> --
+pull with no key lease. To run it, put `-harbor-on-disk` in place of `-harbor`
+in the `go run` line above. That line's `-commit` names the kit commit the run
+checks out and runs from, so that commit must know the flag. From the
+repository's root, `git grep -n harbor-on-disk "$(git rev-parse HEAD)" --
 cmd/scratch-cluster/main.go` prints the flag when it does.
 
 When you are done, delete everything the run made. The teardown needs the same

@@ -4377,9 +4377,12 @@ counter alone:
 
 The filter judges only the series a target serves. On every scrape the
 Collector adds `up`, 1 when it read the target and 0 when it could not, and
-four series that time the scrape and count its samples. No filter drops them,
-so a target the Collector cannot reach reads `up` at 0 rather than going quiet,
-and the `openbao` scrape job's `up` names the member as `k8s_pod_name`.
+four series whose names start with `scrape_`, which time the scrape and count
+its samples. The kept names, which
+[the next section](#which-metrics-leave-the-cluster) lists, hold `up` and none
+of the four. So a target the Collector cannot reach reads `up` at 0 rather
+than going quiet, and the `openbao` scrape job's `up` names the member as
+`k8s_pod_name`.
 
 Each scraped data point carries `mitstack.subscription.id` like every other
 metric, so a rule can group by it. Each OpenBao member serves its metrics on a
@@ -4419,6 +4422,59 @@ request without a token: the sealed member answers with `vault_core_unsealed`
 at 0, and answers any other path on 9101 with 404. It also runs the cluster
 copy where no target answers, and the backend receives `up` at 0 for Argo CD
 and for each member.
+
+### Which metrics leave the cluster
+
+The backend bills every sample it stores, so the node and cluster copies send
+only the metrics someone reads, once a minute. A sample is one value of one
+series at one moment.
+
+How often each copy reads:
+
+| What it reads | How often |
+|---|---|
+| The node copy's kubelet, through the `kubelet_stats` receiver | Every 60 seconds, from `collection_interval` |
+| The cluster's state, through the cluster copy's `k8s_cluster` receiver | Every 60 seconds, from `collection_interval` |
+| Each scrape job of the cluster copy | Every minute, the Prometheus receiver's default |
+
+Both receivers read every 10 seconds unless told otherwise. The constant
+`telemetryCollectionInterval` in `components/telemetry.go` sets the 60 seconds
+for both.
+
+The list `telemetryKeptMetrics` in the same file names each metric that leaves
+the cluster, as the backend stores it, such as `k8s_node_condition_ready`. The
+backend turns each dot of an OpenTelemetry name into an underscore, so the
+kept `k8s_node_cpu_usage` lets `k8s.node.cpu.usage` through. The list holds
+two kinds of name:
+
+1. Each name a kit dashboard or metric rule reads, the 20 that
+   `components/telemetry/dashboards/` and `components/telemetry/rules/metrics/`
+   query.
+2. Seven names that no dashboard or rule reads yet, which you need when you
+   trace why a pod, a node or a Job broke: `k8s_container_ready`,
+   `k8s_node_memory_available`, `container_memory_working_set`,
+   `k8s_container_memory_limit`, `k8s_job_failed_pods`,
+   `k8s_daemonset_ready_nodes` and `k8s_daemonset_desired_scheduled_nodes`.
+
+The processor `filter/kept` drops every other metric. It sits in the node
+copy's `metrics` pipeline and the cluster copy's `metrics` pipeline, right
+after the memory limiter. The `metrics/otlp` pipeline, which carries what
+[an app on the cluster pushes](#how-an-app-on-the-cluster-pushes-its-own-telemetry),
+passes no such filter, since the app chose what to send.
+
+To send another metric, add its stored name to `telemetryKeptMetrics` and the
+dashboard panel or rule that reads it. Four tests hold the list to what the
+kit reads:
+
+| Test | What it proves |
+|---|---|
+| `TestTelemetryAnswers_TheClusterSendsEachMetricADashboardOrRuleReadsAndBesideThemOnlyTheRootCauseReads` | The list is exactly the names the kit's metric queries read, plus the seven root-cause names |
+| `TestTelemetryAnswers_EachRangeADashboardOrRuleReadsHoldsAtLeastTwoOfTheClustersSamples` | Every range a metric query reads, such as `[5m]`, spans at least two reads |
+| `TestTelemetryCollector_ANewClusterBoundToACockpitSendsItsOwnMetricsUnderAKeptNameAloneFromEachCopy` | Each copy's filter passes each kept name as the receivers emit it, and drops names such as `k8s.node.network.io` and `scrape_duration_seconds` |
+| `TestCollector_TheNodeCopySendsOfTheKubeletsNodeGaugesOnlyThoseTheKitKeeps` | The pinned Collector, run against a stand-in kubelet, sends its node's kept gauges and drops `rss`, `usage` and the page faults |
+
+The last test sits in `collector_test.go` under the build tags `apiserver` and
+`collector`.
 
 ### How each record is tagged and masked
 

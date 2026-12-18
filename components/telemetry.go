@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/mitstack-eu/talos-cluster-kit/internal/tmpl"
 )
@@ -23,6 +24,52 @@ const (
 	// TelemetryOTLPEndpoint is the base URL a pod pushes OTLP to, through a Service that keeps each push on the pod's node.
 	TelemetryOTLPEndpoint = "http://" + telemetryOTLPService + ".kube-system.svc.cluster.local:" + telemetryOTLPPort
 )
+
+// telemetryCollectionInterval is how often the node copy reads its kubelet and the cluster copy reads the cluster's state.
+const telemetryCollectionInterval = "60s"
+
+// telemetryKeptMetrics are the names, as the backend stores them, under which the cluster's own metrics leave it: each
+// one a kit dashboard or alert rule reads, then each one a root-cause read needs.
+var telemetryKeptMetrics = []string{
+	"argocd_app_info",
+	"egress_guard_refused_tunnels_total",
+	"k8s_container_restarts",
+	"k8s_deployment_available",
+	"k8s_deployment_desired",
+	"k8s_node_condition_ready",
+	"k8s_node_cpu_usage",
+	"k8s_node_filesystem_available",
+	"k8s_node_filesystem_capacity",
+	"k8s_node_filesystem_usage",
+	"k8s_node_memory_working_set",
+	"k8s_pod_cpu_usage",
+	"k8s_pod_memory_working_set",
+	"k8s_pod_phase",
+	"k8s_statefulset_desired_pods",
+	"k8s_statefulset_ready_pods",
+	"k8s_volume_available",
+	"k8s_volume_capacity",
+	"up",
+	"vault_core_unsealed",
+
+	"container_memory_working_set",
+	"k8s_container_memory_limit",
+	"k8s_container_ready",
+	"k8s_daemonset_desired_scheduled_nodes",
+	"k8s_daemonset_ready_nodes",
+	"k8s_job_failed_pods",
+	"k8s_node_memory_available",
+}
+
+// keptMetricsPattern matches each OTLP metric name the backend stores under a kept name, since it turns each dot of a
+// name into an underscore.
+func keptMetricsPattern() string {
+	names := make([]string, len(telemetryKeptMetrics))
+	for i, name := range telemetryKeptMetrics {
+		names[i] = strings.ReplaceAll(regexp.QuoteMeta(name), "_", "[._]")
+	}
+	return "^(?:" + strings.Join(names, "|") + ")$"
+}
 
 // ServiceLogPort is the port on each node's loopback where the host copy of the Collector takes the lines of each Talos
 // service and of the kernel.
@@ -91,17 +138,19 @@ func (s Set) TelemetryCollector(e TelemetryExport, subscription string) ([]Manif
 		return nil, err
 	}
 	data := map[string]any{
-		"Image":           collectorImage.Ref(),
-		"SubscriptionID":  subscription,
-		"MetricsEndpoint": e.MetricsEndpoint,
-		"LogsEndpoint":    e.LogsEndpoint,
-		"TracesEndpoint":  e.TracesEndpoint,
-		"TokenHeader":     e.TokenHeader,
-		"OpenBaoMembers":  s.openBaoMembers(),
-		"EgressGuard":     s.egressGuard(),
-		"OTLPService":     telemetryOTLPService,
-		"OTLPPort":        telemetryOTLPPort,
-		"ServiceLogPort":  ServiceLogPort,
+		"Image":              collectorImage.Ref(),
+		"SubscriptionID":     subscription,
+		"MetricsEndpoint":    e.MetricsEndpoint,
+		"LogsEndpoint":       e.LogsEndpoint,
+		"TracesEndpoint":     e.TracesEndpoint,
+		"TokenHeader":        e.TokenHeader,
+		"OpenBaoMembers":     s.openBaoMembers(),
+		"EgressGuard":        s.egressGuard(),
+		"CollectionInterval": telemetryCollectionInterval,
+		"KeptMetrics":        keptMetricsPattern(),
+		"OTLPService":        telemetryOTLPService,
+		"OTLPPort":           telemetryOTLPPort,
+		"ServiceLogPort":     ServiceLogPort,
 	}
 	sums := map[string]string{}
 	for _, which := range []string{"node", "cluster", "host"} {

@@ -697,7 +697,7 @@ func metricsPort(t *testing.T, container any) uint16 {
 	t.Helper()
 	for _, port := range testutil.Field(t, container, "ports").([]any) {
 		if testutil.Field(t, port, "name") == "metrics" {
-			return uint16(testutil.Field(t, port, "containerPort").(float64))
+			return uint16(testutil.Field(t, port, "containerPort").(int))
 		}
 	}
 	require.FailNow(t, "the guard's container names no metrics port")

@@ -1074,7 +1074,6 @@ type otlpBackend struct {
 	spans      <-chan shippedSpan
 }
 
-// kubeletPoint is one gauge point of a node's kubelet metric the backend received, with its resource's attributes.
 // countedPoint is a point of a sum the backend received, with the scrape job that sent it.
 type countedPoint struct {
 	name, job  string
@@ -1083,6 +1082,7 @@ type countedPoint struct {
 	value      float64
 }
 
+// kubeletPoint is one gauge point of a node's kubelet metric the backend received, with its resource's attributes.
 type kubeletPoint struct {
 	name     string
 	resource map[string]string

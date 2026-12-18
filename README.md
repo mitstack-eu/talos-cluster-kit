@@ -4426,15 +4426,18 @@ and for each member.
 
 ### Which metrics leave the cluster
 
-The Collector is the telemetry agent the kit runs on a cluster bound to a
-Cockpit. A node copy runs on each node and reads that node's kubelet, the agent
-that runs the node's pods. The cluster copy runs once and reads the cluster's
-state and its scrape targets, the pods that serve their metrics on a web page.
+The Collector is the telemetry agent that this kit, the talos-cluster-kit
+repository, renders onto a Talos cluster. The kit renders it only onto a
+cluster bound to a Cockpit, meaning a cluster whose block is connected to a
+Scaleway Cockpit. Scaleway Cockpit is the hosted backend that stores and shows
+the cluster's metrics and logs. A node copy of the Collector runs on each node
+and reads that node's kubelet, the agent that runs the node's pods. The cluster
+copy runs once and reads the cluster's state and its scrape targets, the pods
+that serve their metrics on a web page.
 
-Scaleway Cockpit, the backend that stores what the Collector sends, bills every
-sample it stores. The node and cluster copies therefore send only the metrics
-someone reads, once a minute. A sample is one value of one series at one
-moment.
+The Cockpit bills every sample it stores, so the node and cluster copies send
+only the metrics someone reads, once a minute. A sample is one value of one
+series at one moment.
 
 How often each copy reads:
 
@@ -4444,8 +4447,9 @@ How often each copy reads:
 | The cluster's state, through the cluster copy's `k8s_cluster` receiver | Every 60 seconds, from `collection_interval` |
 | Each scrape job of the cluster copy | Every minute, the Prometheus receiver's default |
 
-Both receivers read every 10 seconds unless told otherwise. The constant
-`telemetryCollectionInterval` in `components/telemetry.go` sets the 60 seconds
+Both receivers read every 10 seconds unless told otherwise. Each file path in
+this section is relative to the root of the talos-cluster-kit repository. The
+constant `telemetryCollectionInterval` in `components/telemetry.go` sets the 60 seconds
 for both.
 
 The list `telemetryKeptMetrics` in the same file names each metric that leaves
@@ -4454,12 +4458,16 @@ backend turns each dot of an OpenTelemetry name into an underscore, so the
 kept `k8s_node_cpu_usage` lets `k8s.node.cpu.usage` through. The list holds
 two kinds of name:
 
-1. Each name a kit dashboard or metric rule reads. The metric rules are the
-   alert rules in `components/telemetry/rules/metrics/`, and together with the
-   dashboards in `components/telemetry/dashboards/` they query 20 names. They
-   include `up` and the egress guard's
-   `egress_guard_refused_tunnels_total`, and `telemetryReadMetrics` in
-   `components/telemetry.go` lists them all.
+1. Each name a kit dashboard or metric rule reads. A kit dashboard is one of
+   the Grafana dashboards in `components/telemetry/dashboards/` that the kit
+   keeps for every cluster. A metric rule is one of the alert rules in
+   `components/telemetry/rules/metrics/`. Together they query 20 names, and
+   you can check all 20 in `telemetryReadMetrics` in `components/telemetry.go`.
+   They include `up` and `egress_guard_refused_tunnels_total`, the count of
+   tunnels the egress guard refused. The egress guard is block-kit's proxy and
+   the one way out of a namespace that runs a block's own code, as
+   [How a copy reaches the outside through the egress guard](#how-a-copy-reaches-the-outside-through-the-egress-guard)
+   explains.
 2. Seven names that no dashboard or rule reads yet, which you need when you
    trace why a pod, a node or a Job broke: `k8s_container_ready`,
    `k8s_node_memory_available`, `container_memory_working_set`,
@@ -4478,8 +4486,18 @@ passes no such filter, since the app chose what to send.
 The code holds the two kinds apart, as `telemetryReadMetrics` and
 `telemetryRootCauseMetrics`, and `telemetryKeptMetrics` joins them. To send
 another metric, add its stored name to `telemetryReadMetrics` together with the
-dashboard panel or rule that reads it. Four tests hold the list to what the
-kit reads:
+dashboard panel or rule that reads it.
+
+Four tests hold the list to what the kit reads. The last two sit in
+`collector_test.go` under the build tags `apiserver` and `collector`. Each of
+those runs the pinned Collector, meaning the Collector release that
+`collectorImage` in `components/telemetry.go` fixes by version and digest. A
+stand-in kubelet is a small server inside the test that answers the kubelet's
+summary with fixed figures. A gauge is a value read as it stands at each
+moment, such as the memory in use, which can rise or fall. Of the node gauges
+the filter drops, `rss` is the memory the node's processes hold in RAM, and
+`usage` also counts file cache that the working set leaves out. The page faults
+count each time a process touched memory the kernel had to fetch.
 
 | Test | What it proves |
 |---|---|
@@ -4487,15 +4505,6 @@ kit reads:
 | `TestTelemetryCollector_ANewClusterBoundToACockpitSendsOnlyTheKeptNamesEvery60SecondsAndWhatAnAppPushesUnchanged` | Each copy reads every 60 seconds, its filter passes each kept name with dots or underscores and drops names such as `k8s.node.memory.rss` and `scrape_duration_seconds`, and the `metrics/otlp` pipeline holds no name filter |
 | `TestCollector_TheNodeCopySendsOfTheKubeletsNodeGaugesOnlyThoseTheKitKeeps` | The pinned Collector, run against a stand-in kubelet, sends its node's kept gauges and drops `rss`, `usage` and the page faults |
 | `TestCollector_TheClusterCopySendsTheEgressGuardsRefusalCounterThroughTheKeepListUnderTheNameItsPageGivesIt` | The pinned Collector's cluster copy scrapes a guard pod's page and sends its counter as `egress_guard_refused_tunnels_total`, the name the guard's rule reads |
-
-The last two tests sit in `collector_test.go` under the build tags `apiserver`
-and `collector`. Each runs the pinned Collector, meaning the Collector release
-that `collectorImage` in `components/telemetry.go` fixes by version and digest.
-A stand-in kubelet here is a small server inside the test that answers the
-kubelet's summary with fixed figures. Of the node gauges the filter drops,
-`rss` is the memory the node's processes hold in RAM. `usage` also counts file
-cache that the working set leaves out, and the page faults count each time a
-process touched memory the kernel had to fetch.
 
 ### How each record is tagged and masked
 

@@ -137,11 +137,32 @@ explains. The cluster runs each one under its usual name, so nothing that
 names a policy changes.
 
 The Cilium policy `mitstack-runners-flows` lets every pod of the namespace
-reach the API server and the cluster's DNS. Each pod also reaches GitHub on
-port 443, at `github.com`, `api.github.com` and `*.actions.githubusercontent.com`,
-which ARC's controller and listener need. Only a job's pod, which ARC labels
+reach the cluster's DNS. Each pod also reaches GitHub on port 443, at
+`github.com`, `api.github.com` and `*.actions.githubusercontent.com`, which
+ARC's controller and listener need. Only a job's pod, which ARC labels
 `app.kubernetes.io/component: runner`, reaches the rest of the internet, since
 a job reaches whatever its workflow pulls or calls.
+
+Only ARC's controller and listener reach the API server, and only on port
+6443, the port Talos serves it on. Cilium, the cluster's network layer, names
+the API server by the address of the server it runs on. A rule naming the API
+server with no port would therefore open every port of the control-plane
+server, the kubelet's and the Talos API's among them. A job's pod and a package
+cache reach no API server at all.
+
+The policy picks each pod by a label it carries:
+
+| Pod | Label | Who sets it |
+|---|---|---|
+| ARC's controller | `app.kubernetes.io/name: gha-rs-controller` | The kit's rendered Deployment |
+| A scale set's listener | `app.kubernetes.io/component: runner-scale-set-listener` | ARC's controller, as it starts the listener |
+| A job's pod | `app.kubernetes.io/component: runner` | ARC's controller, as it starts the job's pod |
+
+A gateway serves the policy file byte for byte as the kit's tools image
+carries it, so the file holds 6443 as plain text rather than reading it from
+Talos. The runner
+tests in `components/runners_test.go` check that number against the API server
+port Talos sets in a control-plane node's configuration, as the kit renders it.
 
 On a cluster installed with runner services, every node's kubelet starts
 collecting unused images once 80% of a disk is in use, and evicts pods once
@@ -1271,8 +1292,9 @@ upstreams on port 443:
 | `npm-cache` | `registry.npmjs.org` |
 | `image-cache` | `registry-1.docker.io`, `auth.docker.io`, every host matching `production.*.docker.com`, and `docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com`, a storage bucket of Docker Hub's on Cloudflare's R2 service |
 
-Each cache's pod also reaches the API server, the cluster's DNS and GitHub,
-which `mitstack-runners-flows` gives every pod of the namespace.
+Each cache's pod also reaches the cluster's DNS and GitHub, which
+`mitstack-runners-flows` gives every pod of the namespace. A cache reaches no
+API server.
 
 Docker Hub answers a request for an image layer with a redirect to a content
 delivery network host, such as `production.cloudfront.docker.com`, and Docker

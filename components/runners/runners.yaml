@@ -7,20 +7,21 @@ metadata:
   labels:
     pod-security.kubernetes.io/enforce: privileged
 ---
-# mitstack-runners starts from mitstack-default-deny. ARC's controller and listener reach the API server and GitHub
-# alone. A job reaches whatever its workflow pulls or calls, so only a job's pod, which ARC labels with the runner
-# component, reaches the internet. Nothing reaches the namespace's pods.
+# mitstack-runners starts from mitstack-default-deny. Every pod of the namespace reaches the cluster's DNS and GitHub.
+# Only ARC's controller and listener reach the API server, on its port alone, since Cilium's kube-apiserver entity is
+# the address of the server the API server runs on, every port of it included. A job reaches whatever its workflow
+# pulls or calls, so only a job's pod, which ARC labels with the runner component, reaches the internet. Nothing reaches
+# the namespace's pods. The served file cannot take 6443 from code: it is Talos's API server port, which the kit keeps.
 apiVersion: cilium.io/v2
 kind: CiliumClusterwideNetworkPolicy
 metadata:
   name: mitstack-runners-flows
 specs:
-- description: "The runner services reach the API server, the cluster's DNS and GitHub."
+- description: "The runner services reach the cluster's DNS and GitHub."
   endpointSelector:
     matchLabels:
       k8s:io.kubernetes.pod.namespace: mitstack-runners
   egress:
-  - toEntities: [kube-apiserver]
   - toEndpoints:
     - matchLabels:
         k8s:io.kubernetes.pod.namespace: kube-system
@@ -36,6 +37,24 @@ specs:
     - matchPattern: "*.actions.githubusercontent.com"
     toPorts:
     - ports: [{port: "443", protocol: TCP}]
+- description: "ARC's controller reaches the API server on its port."
+  endpointSelector:
+    matchLabels:
+      k8s:io.kubernetes.pod.namespace: mitstack-runners
+      k8s:app.kubernetes.io/name: gha-rs-controller
+  egress:
+  - toEntities: [kube-apiserver]
+    toPorts:
+    - ports: [{port: "6443", protocol: TCP}]
+- description: "Each scale set's listener reaches the API server on its port."
+  endpointSelector:
+    matchLabels:
+      k8s:io.kubernetes.pod.namespace: mitstack-runners
+      k8s:app.kubernetes.io/component: runner-scale-set-listener
+  egress:
+  - toEntities: [kube-apiserver]
+    toPorts:
+    - ports: [{port: "6443", protocol: TCP}]
 - description: "A job's pod reaches the internet."
   endpointSelector:
     matchLabels:

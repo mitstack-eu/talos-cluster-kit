@@ -4426,9 +4426,15 @@ and for each member.
 
 ### Which metrics leave the cluster
 
-The backend bills every sample it stores, so the node and cluster copies send
-only the metrics someone reads, once a minute. A sample is one value of one
-series at one moment.
+The Collector is the telemetry agent the kit runs on a cluster bound to a
+Cockpit. A node copy runs on each node and reads that node's kubelet, the agent
+that runs the node's pods. The cluster copy runs once and reads the cluster's
+state and its scrape targets, the pods that serve their metrics on a web page.
+
+Scaleway Cockpit, the backend that stores what the Collector sends, bills every
+sample it stores. The node and cluster copies therefore send only the metrics
+someone reads, once a minute. A sample is one value of one series at one
+moment.
 
 How often each copy reads:
 
@@ -4448,9 +4454,10 @@ backend turns each dot of an OpenTelemetry name into an underscore, so the
 kept `k8s_node_cpu_usage` lets `k8s.node.cpu.usage` through. The list holds
 two kinds of name:
 
-1. Each name a kit dashboard or metric rule reads, the 20 that
-   `components/telemetry/dashboards/` and `components/telemetry/rules/metrics/`
-   query. They include `up` and the egress guard's
+1. Each name a kit dashboard or metric rule reads. The metric rules are the
+   alert rules in `components/telemetry/rules/metrics/`, and together with the
+   dashboards in `components/telemetry/dashboards/` they query 20 names. They
+   include `up` and the egress guard's
    `egress_guard_refused_tunnels_total`, and `telemetryReadMetrics` in
    `components/telemetry.go` lists them all.
 2. Seven names that no dashboard or rule reads yet, which you need when you
@@ -4459,16 +4466,19 @@ two kinds of name:
    `k8s_container_memory_limit`, `k8s_job_failed_pods`,
    `k8s_daemonset_ready_nodes` and `k8s_daemonset_desired_scheduled_nodes`.
 
-The processor `filter/kept` drops every other metric. It sits in the node
-copy's `metrics` pipeline and the cluster copy's `metrics` pipeline, right
-after the memory limiter. The `metrics/otlp` pipeline, which carries what
+The processor `filter/kept` drops every other metric. A pipeline is the chain
+of receivers, processors and exporters that one kind of telemetry passes
+through inside a copy. The filter sits in the node copy's `metrics` pipeline
+and the cluster copy's `metrics` pipeline, right after the memory limiter. The
+memory limiter is the processor that refuses new data while the copy nears its
+memory cap. The `metrics/otlp` pipeline, which carries what
 [an app on the cluster pushes](#how-an-app-on-the-cluster-pushes-its-own-telemetry),
 passes no such filter, since the app chose what to send.
 
 The code holds the two kinds apart, as `telemetryReadMetrics` and
 `telemetryRootCauseMetrics`, and `telemetryKeptMetrics` joins them. To send
 another metric, add its stored name to `telemetryReadMetrics` together with the
-dashboard panel or rule that reads it. Three tests hold the list to what the
+dashboard panel or rule that reads it. Four tests hold the list to what the
 kit reads:
 
 | Test | What it proves |
@@ -4476,9 +4486,16 @@ kit reads:
 | `TestTelemetryAnswers_APanelOrRuleReadingAMetricOffTheKeepListOrARangeUnderTwoReadsFailsNamingIt` | `telemetryReadMetrics` is exactly the names the kit's metric queries read, and every range a metric query reads, such as `[5m]`, spans at least two reads |
 | `TestTelemetryCollector_ANewClusterBoundToACockpitSendsOnlyTheKeptNamesEvery60SecondsAndWhatAnAppPushesUnchanged` | Each copy reads every 60 seconds, its filter passes each kept name with dots or underscores and drops names such as `k8s.node.memory.rss` and `scrape_duration_seconds`, and the `metrics/otlp` pipeline holds no name filter |
 | `TestCollector_TheNodeCopySendsOfTheKubeletsNodeGaugesOnlyThoseTheKitKeeps` | The pinned Collector, run against a stand-in kubelet, sends its node's kept gauges and drops `rss`, `usage` and the page faults |
+| `TestCollector_TheClusterCopySendsTheEgressGuardsRefusalCounterThroughTheKeepListUnderTheNameItsPageGivesIt` | The pinned Collector's cluster copy scrapes a guard pod's page and sends its counter as `egress_guard_refused_tunnels_total`, the name the guard's rule reads |
 
-The last test sits in `collector_test.go` under the build tags `apiserver` and
-`collector`.
+The last two tests sit in `collector_test.go` under the build tags `apiserver`
+and `collector`. Each runs the pinned Collector, meaning the Collector release
+that `collectorImage` in `components/telemetry.go` fixes by version and digest.
+A stand-in kubelet here is a small server inside the test that answers the
+kubelet's summary with fixed figures. Of the node gauges the filter drops,
+`rss` is the memory the node's processes hold in RAM. `usage` also counts file
+cache that the working set leaves out, and the page faults count each time a
+process touched memory the kernel had to fetch.
 
 ### How each record is tagged and masked
 

@@ -9,12 +9,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/siderolabs/talos/pkg/machinery/config/configloader"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/mirror"
+	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 	kittools "github.com/mitstack-eu/talos-cluster-kit/tools"
 )
@@ -302,32 +304,42 @@ func runnersPolicy(t *testing.T) map[string]any {
 	return nil
 }
 
-func TestWithRunnerServices_OpensTheInternetToJobPodsAloneAndTheAPIServerAndGitHubToEveryPodOfTheRunnersNamespace(t *testing.T) {
+// apiServerPort is the port the API server of a control-plane node the kit renders serves on, as Talos reads it.
+func apiServerPort(t *testing.T) int {
+	t.Helper()
+	rendered, err := nodeconfig.Render(testutil.NewCluster(t), nodeconfig.Node{})
+	require.NoError(t, err)
+	cfg, err := configloader.NewFromBytes(rendered)
+	require.NoError(t, err)
+	return cfg.K8sAPIServerConfig().APIPort()
+}
+
+// ARC labels its listener and each job's pod as it starts them, so those pods carry ARC's own labels here.
+func TestWithRunnerServices_OpensTheAPIServerPortToARCsControllerAndListenerAloneTheInternetToJobPodsAloneAndDNSAndGitHubToEveryPodOfTheRunnersNamespace(t *testing.T) {
 	policy := runnersPolicy(t)
+	controllerPod := namedDocument(t, inSet(t, components.Default().WithRunnerServices(), "gha-runner-scale-set-controller"), "Deployment", "arc-gha-rs-controller")
+	cachePod := testutil.Named(t, cacheDocs(t), "Deployment", "go-cache")
 	pods := map[string]testutil.CiliumEndpoint{
-		"a job pod":      testutil.Endpoint(components.RunnersNamespace, nil, map[string]string{"app.kubernetes.io/component": "runner"}),
-		"a listener pod": testutil.Endpoint(components.RunnersNamespace, nil, map[string]string{"app.kubernetes.io/component": "runner-scale-set-listener"}),
-		"the controller": testutil.Endpoint(components.RunnersNamespace, nil, map[string]string{"app.kubernetes.io/name": "gha-rs-controller"}),
-		"an app pod":     testutil.Endpoint("app-shop", nil, nil),
-		"kube-dns":       testutil.Endpoint("kube-system", nil, map[string]string{"k8s-app": "kube-dns"}),
+		"a job pod":       testutil.Endpoint(components.RunnersNamespace, nil, map[string]string{"app.kubernetes.io/component": "runner"}),
+		"a listener pod":  testutil.Endpoint(components.RunnersNamespace, nil, map[string]string{"app.kubernetes.io/component": "runner-scale-set-listener"}),
+		"the controller":  testutil.Endpoint(components.RunnersNamespace, nil, testutil.Labels(t, controllerPod, "spec", "template", "metadata", "labels")),
+		"a package cache": testutil.Endpoint(components.RunnersNamespace, nil, testutil.Labels(t, cachePod, "spec", "template", "metadata", "labels")),
+		"an app pod":      testutil.Endpoint("app-shop", nil, nil),
+		"kube-dns":        testutil.Endpoint("kube-system", nil, map[string]string{"k8s-app": "kube-dns"}),
 	}
 	everyPod := []string{
-		"egress to entity kube-apiserver",
 		"egress with kube-dns on 53/UDP 53/TCP through the DNS proxy",
 		"egress to github.com on 443/TCP",
 		"egress to api.github.com on 443/TCP",
 		"egress to *.actions.githubusercontent.com on 443/TCP",
 	}
+	apiServer := fmt.Sprintf("egress to entity kube-apiserver on %d/TCP", apiServerPort(t))
 
-	job := testutil.Grants(t, policy, pods, "a job pod")
-	listener := testutil.Grants(t, policy, pods, "a listener pod")
-	controller := testutil.Grants(t, policy, pods, "the controller")
-	app := testutil.Grants(t, policy, pods, "an app pod")
-
-	assert.ElementsMatch(t, append(slices.Clone(everyPod), "egress to entity world"), job, "what a job pod reaches")
-	assert.ElementsMatch(t, everyPod, listener, "what ARC's listener reaches: no world")
-	assert.ElementsMatch(t, everyPod, controller, "what ARC's controller reaches: no world")
-	assert.Empty(t, app, "the policy opens nothing beyond the runners' namespace")
+	assert.ElementsMatch(t, append(slices.Clone(everyPod), "egress to entity world"), testutil.Grants(t, policy, pods, "a job pod"), "what a job pod reaches: no API server")
+	assert.ElementsMatch(t, append(slices.Clone(everyPod), apiServer), testutil.Grants(t, policy, pods, "a listener pod"), "what ARC's listener reaches: the API server's port, no world")
+	assert.ElementsMatch(t, append(slices.Clone(everyPod), apiServer), testutil.Grants(t, policy, pods, "the controller"), "what ARC's controller reaches: the API server's port, no world")
+	assert.ElementsMatch(t, everyPod, testutil.Grants(t, policy, pods, "a package cache"), "what a package cache reaches through this policy: no API server")
+	assert.Empty(t, testutil.Grants(t, policy, pods, "an app pod"), "the policy opens nothing beyond the runners' namespace")
 }
 
 func TestWithRunnerServices_GrantsTheWorldOnlyUnderAnEndpointSelectorForJobPodsAndSelectsOnlyPodsOfTheRunnersNamespace(t *testing.T) {

@@ -73,7 +73,8 @@ func specs(t *testing.T, policy map[string]any, pod CiliumEndpoint) []any {
 }
 
 // Grants lists what a Cilium policy allows endpoints[pod], as "<direction> with <peer> on <ports>", "<direction> to
-// entity <entity>", "<direction> from entity <entity> on <ports>", "<direction> from nodes <labels> on <ports>",
+// entity <entity>" or, once the rule limits its ports, "<direction> to entity <entity> on <ports>", "<direction> from
+// entity <entity> on <ports>", "<direction> from nodes <labels> on <ports>",
 // "egress to <DNS name or pattern> on <ports>", "egress to CIDR <range> on <ports>" or "<direction> with any peer on
 // <ports>".
 func Grants(t *testing.T, policy map[string]any, endpoints map[string]CiliumEndpoint, pod string) []string {
@@ -89,7 +90,11 @@ func Grants(t *testing.T, policy map[string]any, endpoints map[string]CiliumEndp
 				r := rule.(map[string]any)
 				entities, _ := r["toEntities"].([]any)
 				for _, entity := range entities {
-					got = append(got, fmt.Sprintf("%s to entity %v", direction, entity))
+					grant := fmt.Sprintf("%s to entity %v", direction, entity)
+					if limited := ports(t, r); limited != "" {
+						grant += " on " + limited
+					}
+					got = append(got, grant)
 				}
 				for _, entity := range ListOf(r["fromEntities"]) {
 					got = append(got, fmt.Sprintf("%s from entity %v on %s", direction, entity, ports(t, r)))

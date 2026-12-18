@@ -10163,17 +10163,19 @@ layers on the cluster's disks, and the run refuses both together. With
 `-autoscaler` the worker pool keeps one worker and may grow to two, which
 leaves the autoscaler room to order one server.
 
-Harbor needs a name that public DNS resolves to the cluster, because the
-cluster's own Let's Encrypt issuer gets Harbor's certificate as it does on a
-production cluster. Let's Encrypt checks the name over HTTP-01, by fetching a
-token from it on port 80, which the cluster's ingress load balancer carries
-to traefik. The run therefore names Harbor
+Harbor needs a name that public DNS resolves to the cluster, because
+cert-manager on the cluster gets Harbor's certificate from Let's Encrypt
+through the ClusterIssuer `letsencrypt-production`, as on a production
+cluster. Let's Encrypt checks the name over HTTP-01, by fetching a token from
+it on port 80, which the cluster's ingress load balancer carries to traefik,
+the cluster's ingress controller. The run therefore names Harbor
 `harbor.<address>.sslip.io`, where `<address>` is that load balancer's public
 IPv4 address with dashes for dots, such as `harbor.188-245-232-92.sslip.io`.
 [sslip.io](https://github.com/cunnie/sslip.io) is a public DNS service that
 answers such a name with the address it spells, and it needs no account. The
-run's label stays out of the name, since sslip.io answers with the first
-address a name spells and a label such as `run-10-0-0-1` spells one.
+run's `-label` stays out of the name, since sslip.io answers with the first
+address a name spells, and a label such as `run-10-0-0-1` reads as the address
+`10.0.0.1`.
 
 The kit makes the ingress load balancer in its first steps, before any node.
 The run reads its address from Hetzner before each call to the kit, and its
@@ -10182,10 +10184,11 @@ which mirrors Harbor's images, and every release the kit renders therefore
 comes after Harbor is on. A rerun on a cluster already built
 finds the address on its first call. The run prints the name once, on the line
 `Harbor serves at`. Every name under sslip.io shares one weekly Let's Encrypt
-limit, which Let's Encrypt has raised for the service, as
-[its page](https://nip.io/) records. When Harbor's certificate stays unissued,
-read the order's status on the cluster for a rate-limit refusal before you
-look for anything else.
+limit, which Let's Encrypt has raised for the service, as the
+[page of its operators](https://nip.io/) records. When Harbor's certificate
+stays unissued, run `kubectl -n harbor describe certificate harbor-ingress`
+and `kubectl -n harbor get orders.acme.cert-manager.io -o wide` and read the
+reason for a rate-limit refusal before you look for anything else.
 
 With `-every-location` the pool keeps one worker in each of the three
 locations. Together with `-autoscaler` it may grow to a fourth, which leaves

@@ -12,6 +12,9 @@ var HarborOnDisk = harborOnDisk
 // HarborScanner is chart with its scanner reading its settings from its environment, and the hosts it downloads from.
 var HarborScanner = harborScanner
 
+// TelemetryKeptMetrics are the names under which the Collector sends the cluster's own metrics.
+var TelemetryKeptMetrics = telemetryKeptMetrics
+
 // SplitDocuments is manifest split into its YAML documents.
 var SplitDocuments = splitDocuments
 

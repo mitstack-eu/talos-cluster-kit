@@ -114,6 +114,98 @@ func TestTelemetryCollector_OnAClusterThatRunsTheGuardTheClusterCopyScrapesEachR
 	assert.NotContains(t, testutil.ScrapeJobs(t, telemetryDocs(t, testutil.TelemetryExport())), "egress-guard", "a cluster that runs no guard scrapes none")
 }
 
+func TestTelemetryCollector_ANewClusterBoundToACockpitReadsItsKubeletsAndItsStateOnceAMinute(t *testing.T) {
+	docs := telemetryDocs(t, testutil.TelemetryExport())
+
+	node, cluster := collectorConfig(t, docs, "node"), collectorConfig(t, docs, "cluster")
+
+	assert.Equal(t, "60s", testutil.Field(t, node, "receivers", "kubelet_stats", "collection_interval"), "the node copy's kubelet read, whose default is 10s")
+	assert.Equal(t, "60s", testutil.Field(t, cluster, "receivers", "k8s_cluster", "collection_interval"), "the cluster copy's state read, whose default is 10s")
+}
+
+// keptOTLPNames is the OTLP name each receiver of opentelemetry-collector-contrib 0.163 emits for each kept name.
+var keptOTLPNames = map[string]string{
+	"argocd_app_info":                       "argocd_app_info",
+	"egress_guard_refused_tunnels_total":    "egress_guard_refused_tunnels_total",
+	"k8s_container_restarts":                "k8s.container.restarts",
+	"k8s_deployment_available":              "k8s.deployment.available",
+	"k8s_deployment_desired":                "k8s.deployment.desired",
+	"k8s_node_condition_ready":              "k8s.node.condition_ready",
+	"k8s_node_cpu_usage":                    "k8s.node.cpu.usage",
+	"k8s_node_filesystem_available":         "k8s.node.filesystem.available",
+	"k8s_node_filesystem_capacity":          "k8s.node.filesystem.capacity",
+	"k8s_node_filesystem_usage":             "k8s.node.filesystem.usage",
+	"k8s_node_memory_working_set":           "k8s.node.memory.working_set",
+	"k8s_pod_cpu_usage":                     "k8s.pod.cpu.usage",
+	"k8s_pod_memory_working_set":            "k8s.pod.memory.working_set",
+	"k8s_pod_phase":                         "k8s.pod.phase",
+	"k8s_statefulset_desired_pods":          "k8s.statefulset.desired_pods",
+	"k8s_statefulset_ready_pods":            "k8s.statefulset.ready_pods",
+	"k8s_volume_available":                  "k8s.volume.available",
+	"k8s_volume_capacity":                   "k8s.volume.capacity",
+	"up":                                    "up",
+	"vault_core_unsealed":                   "vault_core_unsealed",
+	"container_memory_working_set":          "container.memory.working_set",
+	"k8s_container_memory_limit":            "k8s.container.memory_limit",
+	"k8s_container_ready":                   "k8s.container.ready",
+	"k8s_daemonset_desired_scheduled_nodes": "k8s.daemonset.desired_scheduled_nodes",
+	"k8s_daemonset_ready_nodes":             "k8s.daemonset.ready_nodes",
+	"k8s_job_failed_pods":                   "k8s.job.failed_pods",
+	"k8s_node_memory_available":             "k8s.node.memory.available",
+}
+
+// unreadOTLPNames are names those receivers emit by default that no dashboard or rule reads, and near misses of kept ones.
+var unreadOTLPNames = []string{"k8s.node.memory.rss", "k8s.node.network.io", "k8s.node.cpu.time", "container.cpu.time", "k8s.pod.volume.usage",
+	"k8s.pod.network.io", "k8s.replicaset.desired", "k8s.container.cpu_request", "k8s.volume.inodes", "scrape_duration_seconds",
+	"scrape_samples_scraped", "scrape_samples_post_metric_relabeling", "scrape_series_added", "k8s.node.condition_ready_total", "xup", "up.time"}
+
+func TestTelemetryCollector_ANewClusterBoundToACockpitSendsItsOwnMetricsUnderAKeptNameAloneFromEachCopy(t *testing.T) {
+	require.ElementsMatch(t, components.TelemetryKeptMetrics, slices.Collect(maps.Keys(keptOTLPNames)), "a kept name whose OTLP spelling this test checks")
+	docs := collectorDocs(t, components.HostingServed(), testutil.TelemetryExport())
+
+	for _, which := range collectorCopies {
+		kept := keptMetricsFilter(t, collectorConfig(t, docs, which))
+
+		for stored, emitted := range keptOTLPNames {
+			assert.True(t, kept.MatchString(emitted), "the %s copy drops %q, which the backend stores as the kept %q", which, emitted, stored)
+			assert.True(t, kept.MatchString(stored), "the %s copy drops %q", which, stored)
+		}
+		for _, emitted := range unreadOTLPNames {
+			assert.False(t, kept.MatchString(emitted), "the %s copy sends %q, which no dashboard or rule reads", which, emitted)
+		}
+	}
+}
+
+func TestTelemetryCollector_AMetricAnAppPushesReachesTheCockpitThroughNoNameFilter(t *testing.T) {
+	node := collectorConfig(t, telemetryDocs(t, withTraces(testutil.TelemetryExport())), "node")
+
+	pushed := testutil.Field(t, node, "service", "pipelines", "metrics/otlp", "processors")
+
+	assert.Equal(t, []any{"memory_limiter", "transform/sender", "k8s_attributes/otlp", "filter/unattributed", "redaction", "resource/subscription",
+		"transform/datapoints", "batch"}, pushed, "an app's own metrics lose their claims and an unattributed sender, and no name")
+	assert.NotContains(t, fmt.Sprint(testutil.Field(t, node, "processors", "filter/unattributed")), "metric.name", "the pushed pipeline's one filter drops by sender alone")
+}
+
+var keepByName = regexp.MustCompile(`^not IsMatch\(metric\.name, "([^"]+)"\)$`)
+
+// keptMetricsFilter is the one pattern a name must match to leave the copy's metrics pipeline, compiled with Go's regexp
+// as the Collector's OTTL compiles it.
+func keptMetricsFilter(t *testing.T, config map[string]any) *regexp.Regexp {
+	t.Helper()
+	var patterns []string
+	for _, name := range testutil.Field(t, config, "service", "pipelines", "metrics", "processors").([]any) {
+		processor, _ := testutil.Field(t, config, "processors", name.(string)).(map[string]any)
+		conditions, _ := processor["metric_conditions"].([]any)
+		for _, condition := range conditions {
+			if match := keepByName.FindStringSubmatch(fmt.Sprint(condition)); match != nil {
+				patterns = append(patterns, match[1])
+			}
+		}
+	}
+	require.Len(t, patterns, 1, "the metrics pipeline drops each metric whose name matches no kept name, in one condition")
+	return regexp.MustCompile(patterns[0])
+}
+
 func keepOnly(metric string) []any {
 	return []any{map[string]any{"source_labels": []any{"__name__"}, "regex": metric, "action": "keep"}}
 }

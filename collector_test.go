@@ -662,6 +662,36 @@ func TestCollector_SendsTheNodesKubeletMetricsFromAKubeletServingACertificateThe
 	}
 }
 
+func TestCollector_TheNodeCopySendsOfTheKubeletsNodeGaugesOnlyThoseTheKitKeeps(t *testing.T) {
+	rig := startKubeletRig(t, func(server *apiServer) kubeletCertificate {
+		serving, err := server.ca.Issue(netip.MustParseAddr("127.0.0.1"), time.Now(), time.Hour)
+		require.NoError(t, err)
+		return kubeletCertificate{leaf: serving.Cert, key: serving.Key}
+	})
+
+	sent := map[string]bool{}
+	select {
+	case got := <-rig.backend.kubelet:
+		sent[got.name] = true
+	case <-time.After(2 * time.Minute):
+		require.FailNow(t, "the backend received no kubelet metric", "the Collector printed:\n%s", rig.collector.log())
+	}
+	// One read of the kubelet leaves in one batch, which the batch processor flushes within a second.
+	drained := time.After(5 * time.Second)
+	for draining := true; draining; {
+		select {
+		case got := <-rig.backend.kubelet:
+			sent[got.name] = true
+		case <-drained:
+			draining = false
+		}
+	}
+
+	assert.ElementsMatch(t, []string{"k8s.node.cpu.usage", "k8s.node.filesystem.available", "k8s.node.filesystem.capacity", "k8s.node.filesystem.usage",
+		"k8s.node.memory.available", "k8s.node.memory.working_set"}, slices.Collect(maps.Keys(sent)),
+		"of the gauges the summary feeds, rss, usage and the page faults reach no dashboard or rule")
+}
+
 // kubeletFilesystemCapacity is the node's filesystem capacity in bytes the stand-in kubelet's summary reports.
 const kubeletFilesystemCapacity = 107374182400
 

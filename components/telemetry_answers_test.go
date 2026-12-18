@@ -218,12 +218,10 @@ func TestTelemetryRules_ABurstOfTunnelsTheEgressGuardRefusesFiresAnAlertNamingIt
 }
 
 // promSetAside matches what in a PromQL query names no metric: strings, matchers, ranges, groupings, keywords and ALERTS.
-var (
-	promSetAside = regexp.MustCompile("\"[^\"]*\"|`[^`]*`|\\{[^}]*}|\\[[^]]*]|\\b(?:by|without|on|ignoring|group_left|group_right)\\s*\\([^)]*\\)|\\b(?:ALERTS|and|or|unless|offset|bool)\\b")
-	promName     = regexp.MustCompile(`\b([A-Za-z_:][A-Za-z0-9_:]*)(\s*\()?`) // a function's name comes before a bracket, a recorded one holds a colon
-	promRange    = regexp.MustCompile(`\[([0-9]+)([a-z]+)[]:]`)
-	promUnits    = map[string]time.Duration{"s": time.Second, "m": time.Minute, "h": time.Hour, "d": 24 * time.Hour}
-)
+var promSetAside = regexp.MustCompile("\"[^\"]*\"|`[^`]*`|\\{[^}]*}|\\[[^]]*]|\\b(?:by|without|on|ignoring|group_left|group_right)\\s*\\([^)]*\\)|\\b(?:ALERTS|and|or|unless|offset|bool)\\b")
+var promName = regexp.MustCompile(`\b([A-Za-z_:][A-Za-z0-9_:]*)(\s*\()?`) // a function's name comes before a bracket, a recorded one holds a colon
+var promRange = regexp.MustCompile(`\[([0-9]+)([a-z]+)[]:]`)
+var promUnits = map[string]time.Duration{"s": time.Second, "m": time.Minute, "h": time.Hour, "d": 24 * time.Hour}
 
 func TestTelemetryAnswers_APanelOrRuleReadingAMetricOffTheKeepListOrARangeUnderTwoReadsFailsNamingIt(t *testing.T) {
 	interval, err := time.ParseDuration(fmt.Sprint(testutil.Field(t, collectorConfig(t, telemetryDocs(t, testutil.TelemetryExport()), "cluster"), "receivers", "k8s_cluster", "collection_interval")))

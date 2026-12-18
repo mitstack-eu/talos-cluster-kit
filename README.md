@@ -4306,7 +4306,10 @@ never approved, for example because the approver is down. That kubelet has no
 certificate to serve, so it fails every handshake and curl ends with exit 35.
 The report reads it unverified, no API server takes the argument, and the
 cluster's health names the node under `controlplane.CauseKubeletUnverified`,
-which the paragraphs below describe.
+which the paragraphs below describe. Curl ends with exit 35 on any failed
+handshake, so a connection the kubelet drops mid-handshake also reads
+unverified, until the next report reads that node again. That errs on the safe side: no API server takes the
+argument in the meantime.
 
 A kubelet the report could not call at all reads `null`, because a failed
 call says nothing about its certificate. Curl's exit 7 for a closed port and
@@ -4329,15 +4332,15 @@ reads every kubelet verified, the module counts each control-plane node
 without the annotation as behind, and the same Update rolls the zones a
 second time to give those nodes the argument. Otherwise the second pass runs
 at the next subscribe or upgrade the cluster's subscription receives,
-including one mitstack's engine sends by itself. Until then, a status read of
+including one the platform sends by itself. Until then, a status read of
 the cluster answers unknown and names the API servers that do not verify
 kubelets yet, a health read asks for the subscription to be run again, and
 neither read changes a node.
 
-`Rerender` without the option renders no such argument. The script still
-leaves a node alone that runs the release, so an API server that already
-verifies kubelets keeps the argument while a kubelet reads unverified, until
-its node takes another release. Meanwhile `Plane.Unhealthy`, the control
+`Rerender` without the option renders no such argument. Even so, the script
+does not render again a node that already runs the release. An API server that
+already verifies kubelets therefore keeps the argument while some kubelet reads
+unverified, until its node takes another release. Meanwhile `Plane.Unhealthy`, the control
 plane's health check, names every unverified kubelet with
 `controlplane.CauseKubeletUnverified`, and its detail names each node with
 curl's reason. A block's catalogue type must list the cause word for word:

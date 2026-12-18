@@ -6,7 +6,6 @@ import (
 	"context"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
@@ -153,26 +152,18 @@ func registryClaimClass(t *testing.T, e *robotclustertest.Env) any {
 }
 
 // A hosting cluster with neither bucket bound commits Harbor on a claim, and its health names the snapshots' bucket alone.
-func TestHarbor_AHostingClusterTheBlockSwitchesHarborOnForWithNoBucketBoundCommitsHarborOnALocalPathClaimAndNamesNoHarborBucket(t *testing.T) {
+func TestHarbor_AHostingClusterWithNoBucketBoundKeepsHarborOnALocalPathClaimNamingNoHarborBucketUntilABucketIsBound(t *testing.T) {
 	t.Parallel()
 	e := standingCluster(t, hostsPlatform(t), harborOn)
-
-	obs := e.Observe()
-
-	assert.Equal(t, "local-path", registryClaimClass(t, e), "the class of the claim the registry stores its layers on")
-	require.NotNil(t, obs.Unhealthy, "the cluster's health: %s", obs.StatusDetail)
-	assert.Equal(t, noSnapshotBucket, obs.Unhealthy.Cause, "the one cause the cluster reads")
-	assert.NotContains(t, obs.Unhealthy.Detail, harborBucket, "the detail names Harbor's requirement: %s", obs.Unhealthy.Detail)
-}
-
-func TestHarbor_AClusterKeepingHarborOnItsDisksThatBindsABucketStoresItsLayersInTheBucket(t *testing.T) {
-	t.Parallel()
-	e := standingCluster(t, hostsPlatform(t), harborOn, bindBucket)
-	require.Equal(t, "local-path", registryClaimClass(t, e), "the class of the claim before the bucket is bound")
+	unbound := e.Observe()
+	require.Equal(t, "local-path", registryClaimClass(t, e), "the class of the claim the registry stores its layers on")
 	bindHarborBucket(e)
 
 	obs, err := e.Settle()
 
+	require.NotNil(t, unbound.Unhealthy, "the cluster's health: %s", unbound.StatusDetail)
+	assert.Equal(t, noSnapshotBucket, unbound.Unhealthy.Cause, "the one cause the cluster reads")
+	assert.NotContains(t, unbound.Unhealthy.Detail, harborBucket, "the detail names Harbor's requirement: %s", unbound.Unhealthy.Detail)
 	require.NoError(t, err, "the update that binds Harbor's bucket: %s", obs.StatusDetail)
 	assert.Empty(t, testutil.Kind(committedHarbor(t, e), "PersistentVolumeClaim"), "Harbor with a bucket claims no volume")
 	assert.Contains(t, e.GitHub.RepoFiles(e.Repo())[harborFile], "registry-layers", "Harbor stores its layers in the bucket its requirement binds")
@@ -230,27 +221,24 @@ func TestHarbor_TheKitServesARegistryObserverOnlyForABlockThatDeclaresTheRegistr
 	assert.Len(t, declared, len(undeclared)+1, "the registry's is the one observer the declaration adds")
 }
 
-func TestHarbor_AClusterWithHarborOffReportsNoRegistryAndReadsItAbsent(t *testing.T) {
+// A cluster running Harbor, with its bucket bound or on its disks, reports its registry and reads it present, and one with
+// Harbor off reports none and reads it absent.
+func TestHarbor_AClusterReportsItsRegistryAndReadsItPresentWithItsHostAndPullSecretOnlyWhileItRunsHarbor(t *testing.T) {
 	t.Parallel()
-	e := standingCluster(t, hostsPlatform(t), bindBucket, offerRegistry)
-
-	obs := observeRegistry(t, context.Background(), e)
-
-	for _, c := range e.Created {
-		assert.NotEqual(t, registry, c.Name, "a resource the subscribe of a cluster with Harbor off reports: %v", c)
-	}
-	assert.Equal(t, contract.Absent, obs.State, obs.StatusDetail)
-	assert.Empty(t, obs.Outputs, "a registry Harbor does not run gives no output")
-}
-
-// A cluster running Harbor, with its bucket bound or on its disks, reports its registry and reads it present.
-func TestHarbor_AClusterRunningHarborReportsItsRegistryAndReadsItPresentWithItsHostAndPullSecret(t *testing.T) {
-	t.Parallel()
-	for name, bucket := range map[string]robotclustertest.Option{"its bucket bound": bindHarborBucket, "no bucket bound": bindBucket} {
-		e := standingCluster(t, hostsPlatform(t), harborOn, bucket, offerRegistry)
+	for name, opts := range map[string][]robotclustertest.Option{"Harbor off": {bindBucket},
+		"its bucket bound": {harborOn, bindHarborBucket}, "no bucket bound": {harborOn, bindBucket}} {
+		e := standingCluster(t, append([]robotclustertest.Option{hostsPlatform(t), offerRegistry}, opts...)...)
 
 		obs := observeRegistry(t, context.Background(), e)
 
+		if name == "Harbor off" {
+			for _, c := range e.Created {
+				assert.NotEqual(t, registry, c.Name, "a resource the subscribe of a cluster with Harbor off reports: %v", c)
+			}
+			assert.Equal(t, contract.Absent, obs.State, obs.StatusDetail)
+			assert.Empty(t, obs.Outputs, "a registry Harbor does not run gives no output")
+			continue
+		}
 		assert.Contains(t, e.Created, contract.CreatedResource{Name: registry, Type: robotcluster.TypeContainerRegistry,
 			Identity: map[string]string{"subscriptionId": e.Sub}}, "the registry the subscribe reports with %s", name)
 		pullJob := harborJobPod(t, e.GitHub.RepoFiles(e.Repo())[harborFile], components.HarborPullAccountJob)
@@ -262,33 +250,9 @@ func TestHarbor_AClusterRunningHarborReportsItsRegistryAndReadsItPresentWithItsH
 	}
 }
 
-// A new cluster with Harbor on and one listed repository: the registry names how a run logs in, where, and the project
-// the repository pushes to, and the committed OpenBao runs the engine and the setup Job writes the repository's roles.
-func TestHarbor_AClusterListingAPushingRepositoryReportsTheOpenBaoLoginAndItsPushPathAndCommitsOpenBaoRunningTheEngine(t *testing.T) {
-	t.Parallel()
-	pusher := components.HarborPusher{Repository: "123456789", Project: "shop"}
-	pushersOn := switchHarbor(&robotcluster.HarborRequest{Host: "registry.example.com", Requirement: harborBucket,
-		Pushers: []components.HarborPusher{pusher}})
-	e := standingCluster(t, hostsPlatform(t), pushersOn, bindHarborBucket, offerRegistry)
-
-	obs := observeRegistry(t, context.Background(), e)
-
-	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
-	assert.Equal(t, map[string]string{"registryHost": "registry.example.com", "pullSecret": components.HarborPullSecret,
-		"loginMethod": "openbao-jwt", "loginAddress": "https://registry.example.com", "pushPaths": `{"123456789":"shop"}`},
-		obs.Outputs, "the registry's outputs")
-	files := e.GitHub.RepoFiles(e.Repo())
-	members := testutil.Named(t, testutil.Documents(t, []byte(files[rollout.ComponentFile("openbao")])), "StatefulSet", "openbao")
-	testutil.Item(t, testutil.Field(t, members, "spec", "template", "spec"), "harbor-engine", "initContainers")
-	setup := testutil.Named(t, testutil.Documents(t, []byte(files[rollout.ComponentFile(components.OpenBaoSetupName)])), "CronJob",
-		components.OpenBaoSetupName)
-	env := testutil.ContainerEnv(t, testutil.Field(t, setup, "spec", "jobTemplate", "spec", "template", "spec", "containers", "0"))
-	assert.JSONEq(t, `[{"repository":"123456789","project":"shop"}]`, env["MITSTACK_HARBOR_PUSHERS"], "the repositories the setup Job writes roles for")
-}
-
-// A cluster listing two repositories under two projects: the registry's pushPaths maps each repository's id to its own
-// project, so a pipeline reads where to push from the cluster alone.
-func TestHarbor_AClusterListingTwoRepositoriesUnderTwoProjectsReportsEachRepositorysOwnProjectInPushPaths(t *testing.T) {
+// A cluster with Harbor on listing pushing repositories under two projects: the registry names how a run logs in, where,
+// and each repository's own project, and the committed OpenBao runs the engine and the setup Job writes each one's roles.
+func TestHarbor_AClusterListingPushingRepositoriesReportsTheOpenBaoLoginAndEachOnesPushPathAndCommitsOpenBaoRunningTheEngine(t *testing.T) {
 	t.Parallel()
 	pushersOn := switchHarbor(&robotcluster.HarborRequest{Host: "registry.example.com", Requirement: harborBucket,
 		Pushers: []components.HarborPusher{{Repository: "123456789", Project: "shop"}, {Repository: "987654321", Project: "shop.tools"}}})
@@ -297,22 +261,40 @@ func TestHarbor_AClusterListingTwoRepositoriesUnderTwoProjectsReportsEachReposit
 	obs := observeRegistry(t, context.Background(), e)
 
 	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
-	assert.JSONEq(t, `{"123456789":"shop","987654321":"shop.tools"}`, obs.Outputs["pushPaths"],
-		"the Harbor project each listed repository pushes to")
+	assert.JSONEq(t, `{"123456789":"shop","987654321":"shop.tools"}`, obs.Outputs["pushPaths"], "the Harbor project each repository pushes to")
+	delete(obs.Outputs, "pushPaths")
+	assert.Equal(t, map[string]string{"registryHost": "registry.example.com", "pullSecret": components.HarborPullSecret,
+		"loginMethod": "openbao-jwt", "loginAddress": "https://registry.example.com"}, obs.Outputs, "the registry's other outputs")
+	files := e.GitHub.RepoFiles(e.Repo())
+	members := testutil.Named(t, testutil.Documents(t, []byte(files[rollout.ComponentFile("openbao")])), "StatefulSet", "openbao")
+	testutil.Item(t, testutil.Field(t, members, "spec", "template", "spec"), "harbor-engine", "initContainers")
+	setup := testutil.Named(t, testutil.Documents(t, []byte(files[rollout.ComponentFile(components.OpenBaoSetupName)])), "CronJob",
+		components.OpenBaoSetupName)
+	env := testutil.ContainerEnv(t, testutil.Field(t, setup, "spec", "jobTemplate", "spec", "template", "spec", "containers", "0"))
+	assert.JSONEq(t, `[{"repository":"123456789","project":"shop"},{"repository":"987654321","project":"shop.tools"}]`,
+		env["MITSTACK_HARBOR_PUSHERS"], "the repositories the setup Job writes roles for")
 }
 
-func TestHarbor_TheRegistryReadsPresentOnlyWhileHarborsObjectsStand(t *testing.T) {
+// The registry reads present only while Harbor's objects stand, and a validate that read the cluster first reads the node
+// reports no second time for the registry.
+func TestHarbor_TheRegistryReadsPresentOnlyWhileHarborsObjectsStandReadingTheNodeReportsOncePerValidate(t *testing.T) {
 	t.Parallel()
+	var reads atomic.Int64
 	ctx := context.Background()
-	e := newCluster(t, hostsPlatform(t), harborOn, bindHarborBucket, offerRegistry)
+	e := newCluster(t, hostsPlatform(t), harborOn, bindHarborBucket, offerRegistry, countNodeReports(&reads))
 	unbuilt := observeRegistry(t, ctx, e)
 	settled, err := e.Settle()
 	require.NoError(t, err, "the subscribe: %s", settled.StatusDetail)
-	standing := observeRegistry(t, ctx, e)
+	validate := reqcache.Snapshot(ctx)
+	_, err = e.Cluster.Observers()[robotcluster.ResourceCluster].ObserveResource(validate,
+		contract.ResourceRef{Name: robotcluster.ResourceCluster, Type: robotcluster.ResourceCluster, Desired: e.Desired()})
+	require.NoError(t, err, "the cluster's observe")
+	afterCluster := reads.Load()
+	standing := observeRegistry(t, validate, e)
+	require.Equal(t, afterCluster, reads.Load(), "the node report reads after the registry's observe in the validate that read the cluster")
 	harborApplication := rollout.ApplicationPrefix + components.HarborName
 	e.Argo.Drift(harborApplication)
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportAMinuteOn(e)
 
 	drifted := observeRegistry(t, ctx, e)
 
@@ -321,20 +303,4 @@ func TestHarbor_TheRegistryReadsPresentOnlyWhileHarborsObjectsStand(t *testing.T
 	assert.Equal(t, contract.Unknown, drifted.State, "once an object of Harbor's drifts: %s", drifted.StatusDetail)
 	assert.Contains(t, drifted.StatusDetail, harborApplication, "the registry names the Application whose objects do not stand")
 	assert.Empty(t, drifted.Outputs, "a registry whose objects do not stand gives no output")
-}
-
-func TestHarbor_OneValidateReadsTheNodeReportsOnceForTheClusterAndItsRegistry(t *testing.T) {
-	t.Parallel()
-	var reads atomic.Int64
-	e := standingCluster(t, hostsPlatform(t), harborOn, bindHarborBucket, offerRegistry, countNodeReports(&reads))
-	ctx := reqcache.Snapshot(context.Background())
-	_, err := e.Cluster.Observers()[robotcluster.ResourceCluster].ObserveResource(ctx,
-		contract.ResourceRef{Name: robotcluster.ResourceCluster, Type: robotcluster.ResourceCluster, Desired: e.Desired()})
-	require.NoError(t, err, "the cluster's observe")
-	afterCluster := reads.Load()
-
-	obs := observeRegistry(t, ctx, e)
-
-	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
-	assert.Equal(t, afterCluster, reads.Load(), "the node report reads after the registry's observe in the validate that read the cluster")
 }

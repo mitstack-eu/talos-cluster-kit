@@ -225,66 +225,45 @@ func TestDedicatedWorker_AReadTheOperatorLostIsReadAgainAndTheWorkerWritten(t *t
 	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server")
 }
 
-func TestDedicatedWorker_AWriteTheOperatorLostBeforeTheWorkerJoinedOrdersTheImageServerAgainAndWritesTheWorker(t *testing.T) {
+func TestDedicatedWorker_AWriteTheOperatorLostIsWrittenAgainOnlyBeforeItsWorkerJoinedAndIsNotReadAgain(t *testing.T) {
 	t.Parallel()
-	e := newDedicated(t)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
-	recordWorker(t, e, map[string]string{robotcluster.KeyWorkerInstall: robotcluster.WorkerRunning})
-	e.LoseWrite()
+	for name, tc := range map[string]struct {
+		lose     func(e *robotclustertest.Env)
+		installs int
+	}{
+		"before the worker joined, the image server is ordered again": {func(e *robotclustertest.Env) { e.LoseWrite() }, 2},
+		"after the worker joined, it is recorded written":             {func(*robotclustertest.Env) {}, 1},
+		"while its worker still boots":                                {func(e *robotclustertest.Env) { e.WorkerJoinsIn(5 * time.Minute) }, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newDedicated(t)
+			obs, err := e.Settle()
+			require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+			recordWorker(t, e, map[string]string{robotcluster.KeyWorkerInstall: robotcluster.WorkerRunning})
+			tc.lose(e)
 
-	obs, err = e.Settle()
+			obs, err = e.Settle()
 
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
-	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
-	assert.Equal(t, 1, e.Reads(), "the reads of the dedicated server")
-	assert.Equal(t, 2, e.Installed(), "the installs of the dedicated server")
-	assert.NotContains(t, e.GitHub.RepoFiles(e.Repo()), tokenFile, "the token leaves the cluster again once the worker is written")
-}
-
-func TestDedicatedWorker_AWriteWhoseOutcomeTheOperatorLostAfterTheWorkerJoinedIsRecordedWrittenAndNotWrittenAgain(t *testing.T) {
-	t.Parallel()
-	e := newDedicated(t)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
-	recordWorker(t, e, map[string]string{robotcluster.KeyWorkerInstall: robotcluster.WorkerRunning})
-
-	obs, err = e.Settle()
-
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
-	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
-	assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall])
-	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server, which a joined worker takes no second of")
-	assert.Empty(t, imageServerJobs(e), "the image server Jobs committed")
-}
-
-func TestDedicatedWorker_AWriteTheOperatorLostWhileItsWorkerStillBootsIsNotReadOrWrittenAgain(t *testing.T) {
-	t.Parallel()
-	e := newDedicated(t)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
-	recordWorker(t, e, map[string]string{robotcluster.KeyWorkerInstall: robotcluster.WorkerRunning})
-	e.WorkerJoinsIn(5 * time.Minute)
-
-	obs, err = e.Settle()
-
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
-	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
-	assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall])
-	assert.Equal(t, 1, e.Reads(), "the reads of the dedicated server, which a worker still booting takes no second of")
-	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server, which a worker still booting takes no second of")
+			require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+			assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
+			assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall])
+			assert.Equal(t, 1, e.Reads(), "the reads of the dedicated server")
+			assert.Equal(t, tc.installs, e.Installed(), "the installs of the dedicated server")
+			assert.NotContains(t, e.GitHub.RepoFiles(e.Repo()), tokenFile, "the token leaves the cluster once the worker is written")
+			assert.Empty(t, imageServerJobs(e), "the image server Jobs committed")
+		})
+	}
 }
 
 func TestDedicatedWorker_AddingTheServerToARunningCloudPoolWritesItsWorkerAndKeepsEveryCloudServer(t *testing.T) {
 	t.Parallel()
-	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	e := settledCloudOnly(t)
 	before := cloudServerIDs(e)
 
 	e.Robot.AddServer(robottest.Server{Number: dedicatedServer, IP: "203.0.113.60", DC: "FSN1-DC14"})
 	e.Params[robotcluster.ParamRobotServer] = fmt.Sprint(dedicatedServer)
-	obs, err = e.Settle()
+	obs, err := e.Settle()
 
 	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
 	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)

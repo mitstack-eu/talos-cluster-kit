@@ -38,6 +38,15 @@ func cloudOnly(e *robotclustertest.Env) {
 	e.Params["cloudPoolMin"], e.Params["cloudPoolMax"], e.Params["cloudPoolIdleMinutes"] = "1", "4", "15"
 }
 
+// settledCloudOnly is a cloud-only cluster its first subscribe has settled.
+func settledCloudOnly(t *testing.T) *robotclustertest.Env {
+	t.Helper()
+	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
+	obs, err := e.Settle()
+	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	return e
+}
+
 func noRobotLogin(e *robotclustertest.Env) { e.NoRobotLogin = true }
 
 func refusedAs(t *testing.T, err error, class string) *handler.Refused {
@@ -113,9 +122,7 @@ func TestCloudOnlyCluster_OfAnOperatorNamingItsClusterTypeReportsAndObservesTheC
 
 func TestCloudOnlyCluster_ReadsItsRobotResourcesAbsentWithNoRobotCall(t *testing.T) {
 	t.Parallel()
-	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
-	_, err := e.Settle()
-	require.NoError(t, err)
+	e := settledCloudOnly(t)
 
 	for _, name := range []string{robotcluster.ResourceDedicatedServer, robotcluster.ResourceVSwitch, robotcluster.ResourceRobotFirewall} {
 		obs, err := e.Cluster.Observers()[name].ObserveResource(context.Background(), contract.ResourceRef{Desired: e.Desired()})
@@ -140,9 +147,7 @@ func TestCloudOnlyCluster_BuildsAndIsRemovedOnAConnectionWithNoRobotLogin(t *tes
 
 func TestCloudOnlyCluster_RemovalDeletesEveryCloudResourceAndTheRepositoryWithNoRobotCall(t *testing.T) {
 	t.Parallel()
-	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
-	_, err := e.Settle()
-	require.NoError(t, err)
+	e := settledCloudOnly(t)
 
 	require.NoError(t, e.Delete(), "the unsubscribe")
 
@@ -155,9 +160,7 @@ func TestCloudOnlyCluster_RemovalDeletesEveryCloudResourceAndTheRepositoryWithNo
 
 func TestCloudOnlyCluster_CreatesAPoolWorkerBackUpToTheMinimumOnceOneIsDeletedOutsideMitstack(t *testing.T) {
 	t.Parallel()
-	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
-	_, err := e.Settle()
-	require.NoError(t, err)
+	e := settledCloudOnly(t)
 	gone := e.ByRole(controlplane.RoleCloudWorker)
 	require.Len(t, gone, 1)
 
@@ -340,9 +343,7 @@ func TestCloudOnlyCluster_HasEveryComponentApplicationSyncedWithItsObjectsApplie
 
 func TestCloudOnlyCluster_UpgradeMovesEveryComponentApplicationAtTheSSHAddressToTheRootApplicationsAddressInOneCommit(t *testing.T) {
 	t.Parallel()
-	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
-	_, err := e.Settle()
-	require.NoError(t, err)
+	e := settledCloudOnly(t)
 	held := componentApplicationFiles(t, e)
 	for file, content := range held {
 		require.Contains(t, content, strconv.Quote(e.RootAddress()), "the address %s reads before the upgrade's stand-in", file)

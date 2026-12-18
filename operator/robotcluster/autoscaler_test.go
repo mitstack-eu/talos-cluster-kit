@@ -465,8 +465,7 @@ func TestAutoscaler_ThePoolsStatusCountsTheCloudWorkersTheNodeReportReads(t *tes
 	orderAsTheAutoscaler(e, e.Plane().Name("steady-fsn1"), image)
 	orderAsTheAutoscaler(e, e.Plane().Name("steady-fsn1"), image)
 	orderAsTheAutoscaler(e, e.Plane().Name("burst-cpx32-fsn1"), image)
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportAMinuteOn(e)
 
 	obs := e.Observe()
 
@@ -481,8 +480,7 @@ func TestAutoscaler_APoolAtItsMaximumWhilePodsWaitReadsUnhealthy(t *testing.T) {
 		orderAsTheAutoscaler(e, e.Plane().Name("burst-cpx32-fsn1"), image)
 	}
 	e.WaitingPods = []map[string]any{runnerAsking("runner-small", "1", "1Gi")}
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportAMinuteOn(e)
 
 	obs := e.Observe()
 
@@ -523,8 +521,7 @@ func TestAutoscaler_AnUpdateOfAPoolAtItsMaximumIsDoneInsideTheSettleBudgetAndLea
 	for range 6 {
 		old = append(old, orderAsTheAutoscaler(e, e.Plane().Name("burst-cpx32-fsn1"), image+1000))
 	}
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportAMinuteOn(e)
 	start := e.Now
 
 	done := false

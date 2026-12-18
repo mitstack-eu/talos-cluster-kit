@@ -10,8 +10,7 @@
 # copy tags a record with the subscription, the node and cluster copies with
 # its namespace's app and the host copy with its node and service, masks
 # secrets and personal data, and pushes to the backend the block requires,
-# under the token the lease job writes. The node and cluster copies read the
-# cluster's own metrics every minute and send only the names the kit keeps.
+# under the token the lease job writes.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -91,8 +90,7 @@ data:
           http:
             endpoint: ${env:K8S_POD_IP}:4318
     processors:
-      # The backend bills each sample, so the cluster's own metrics leave only under a name the kit keeps. A pushed metric
-      # passes no such filter, since the app that pushes it chose to send it.
+      # The backend bills each sample, so the cluster's own metrics leave only under a name the kit keeps.
       filter/kept:
         metric_conditions:
           - not IsMatch(metric.name, "^(?:argocd[._]app[._]info|egress[._]guard[._]refused[._]tunnels[._]total|k8s[._]container[._]restarts|k8s[._]deployment[._]available|k8s[._]deployment[._]desired|k8s[._]node[._]condition[._]ready|k8s[._]node[._]cpu[._]usage|k8s[._]node[._]filesystem[._]available|k8s[._]node[._]filesystem[._]capacity|k8s[._]node[._]filesystem[._]usage|k8s[._]node[._]memory[._]working[._]set|k8s[._]pod[._]cpu[._]usage|k8s[._]pod[._]memory[._]working[._]set|k8s[._]pod[._]phase|k8s[._]statefulset[._]desired[._]pods|k8s[._]statefulset[._]ready[._]pods|k8s[._]volume[._]available|k8s[._]volume[._]capacity|up|vault[._]core[._]unsealed|container[._]memory[._]working[._]set|k8s[._]container[._]memory[._]limit|k8s[._]container[._]ready|k8s[._]daemonset[._]desired[._]scheduled[._]nodes|k8s[._]daemonset[._]ready[._]nodes|k8s[._]job[._]failed[._]pods|k8s[._]node[._]memory[._]available)$")
@@ -230,8 +228,7 @@ data:
               metric_relabel_configs:
                 - {source_labels: [__name__], regex: argocd_app_info, action: keep}
     processors:
-      # The backend bills each sample, so the cluster's own metrics leave only under a name the kit keeps. A pushed metric
-      # passes no such filter, since the app that pushes it chose to send it.
+      # The backend bills each sample, so the cluster's own metrics leave only under a name the kit keeps.
       filter/kept:
         metric_conditions:
           - not IsMatch(metric.name, "^(?:argocd[._]app[._]info|egress[._]guard[._]refused[._]tunnels[._]total|k8s[._]container[._]restarts|k8s[._]deployment[._]available|k8s[._]deployment[._]desired|k8s[._]node[._]condition[._]ready|k8s[._]node[._]cpu[._]usage|k8s[._]node[._]filesystem[._]available|k8s[._]node[._]filesystem[._]capacity|k8s[._]node[._]filesystem[._]usage|k8s[._]node[._]memory[._]working[._]set|k8s[._]pod[._]cpu[._]usage|k8s[._]pod[._]memory[._]working[._]set|k8s[._]pod[._]phase|k8s[._]statefulset[._]desired[._]pods|k8s[._]statefulset[._]ready[._]pods|k8s[._]volume[._]available|k8s[._]volume[._]capacity|up|vault[._]core[._]unsealed|container[._]memory[._]working[._]set|k8s[._]container[._]memory[._]limit|k8s[._]container[._]ready|k8s[._]daemonset[._]desired[._]scheduled[._]nodes|k8s[._]daemonset[._]ready[._]nodes|k8s[._]job[._]failed[._]pods|k8s[._]node[._]memory[._]available)$")
@@ -417,7 +414,7 @@ spec:
         app.kubernetes.io/name: mitstack-telemetry-node
       annotations:
         # The Collector reads its configuration only when it starts, so this hash of it restarts the copy on a new one.
-        mitstack.dev/config-sha256: "d90ece2fa68e70f5c7b7953583d125849b05e7865245b83eb03e9c7f476cbe1c"
+        mitstack.dev/config-sha256: "71a53c55ae8deb42c18b2d18e2ea695d502447beb30621fd530cf9658692bae4"
     spec:
       priorityClassName: system-node-critical
       tolerations:
@@ -583,7 +580,7 @@ spec:
       labels:
         app.kubernetes.io/name: mitstack-telemetry-cluster
       annotations:
-        mitstack.dev/config-sha256: "51337c0f577dfde892cab0ea5c2d54a9e8b664baac8de00295957e3cc5a6cf6a"
+        mitstack.dev/config-sha256: "2e7d1544a6b464980003f9b7db9ababb77732dae53c40bec46aa6547aa9d774b"
     spec:
       priorityClassName: system-cluster-critical
       nodeSelector:

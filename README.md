@@ -4365,9 +4365,10 @@ one measurement with its labels, such as one Application's `argocd_app_info`.
 An alert rule is a rule in Scaleway Cockpit that fires on a series. Each
 scrape job is the Collector's name for one endpoint and the addresses it reads
 it at. Argo CD's and OpenBao's jobs have a filter that keeps only the one
-series an alert rule reads, beside the series the Collector adds about each
-scrape. The egress guard's job needs none, since the guard serves its one
-counter alone:
+series an alert rule reads. The egress guard's job needs none, since the guard
+serves its one counter alone. After the scrape, `filter/kept`, which
+[Which metrics leave the cluster](#which-metrics-leave-the-cluster) describes,
+judges every job's series by name:
 
 | Scrape job | Where it reads | What an alert rule reads from it |
 |---|---|---|
@@ -4375,12 +4376,12 @@ counter alone:
 | `openbao` | Only on a cluster that hosts the platform: `/v1/sys/metrics` on `openbao-0`, `openbao-1` and `openbao-2`, each at `<member>.openbao-internal.openbao.svc:9101` over TLS, which the Collector checks against the `openbao-ca` ConfigMap | `vault_core_unsealed`, 1 while the member is unsealed and 0 while it is sealed, with the member's pod as `k8s_pod_name` |
 | `egress-guard` | Only on a cluster that runs the egress guard: port 4751, the container port named `metrics`, on each guard pod in `mitstack-egress`. The Collector finds each pod through the API server, since the two replicas share no stable name and a Service would answer from one of them at a time | The counter of refused tunnels block-kit names, by its reason label, with the replica's pod as `k8s_pod_name` |
 
-The filter judges only the series a target serves. On every scrape the
-Collector adds `up`, 1 when it read the target and 0 when it could not, and
-four series whose names start with `scrape_`, which time the scrape and count
-its samples. The kept names, which
-[the next section](#which-metrics-leave-the-cluster) lists, hold `up` and none
-of the four. So a target the Collector cannot reach reads `up` at 0 rather
+Each of those filters judges only the series a target serves. On every
+scrape the Collector adds `up`, 1 when it read the target and 0 when it could
+not, and four series whose names start with `scrape_`, which time the scrape
+and count its samples. `up` is one of the kept names
+[the next section](#which-metrics-leave-the-cluster) describes, and none of
+the four is. So a target the Collector cannot reach reads `up` at 0 rather
 than going quiet, and the `openbao` scrape job's `up` names the member as
 `k8s_pod_name`.
 
@@ -4449,7 +4450,9 @@ two kinds of name:
 
 1. Each name a kit dashboard or metric rule reads, the 20 that
    `components/telemetry/dashboards/` and `components/telemetry/rules/metrics/`
-   query.
+   query. They include `up` and the egress guard's
+   `egress_guard_refused_tunnels_total`, and `telemetryReadMetrics` in
+   `components/telemetry.go` lists them all.
 2. Seven names that no dashboard or rule reads yet, which you need when you
    trace why a pod, a node or a Job broke: `k8s_container_ready`,
    `k8s_node_memory_available`, `container_memory_working_set`,
@@ -4462,15 +4465,16 @@ after the memory limiter. The `metrics/otlp` pipeline, which carries what
 [an app on the cluster pushes](#how-an-app-on-the-cluster-pushes-its-own-telemetry),
 passes no such filter, since the app chose what to send.
 
-To send another metric, add its stored name to `telemetryKeptMetrics` and the
-dashboard panel or rule that reads it. Four tests hold the list to what the
+The code holds the two kinds apart, as `telemetryReadMetrics` and
+`telemetryRootCauseMetrics`, and `telemetryKeptMetrics` joins them. To send
+another metric, add its stored name to `telemetryReadMetrics` together with the
+dashboard panel or rule that reads it. Three tests hold the list to what the
 kit reads:
 
 | Test | What it proves |
 |---|---|
-| `TestTelemetryAnswers_TheClusterSendsEachMetricADashboardOrRuleReadsAndBesideThemOnlyTheRootCauseReads` | The list is exactly the names the kit's metric queries read, plus the seven root-cause names |
-| `TestTelemetryAnswers_EachRangeADashboardOrRuleReadsHoldsAtLeastTwoOfTheClustersSamples` | Every range a metric query reads, such as `[5m]`, spans at least two reads |
-| `TestTelemetryCollector_ANewClusterBoundToACockpitSendsItsOwnMetricsUnderAKeptNameAloneFromEachCopy` | Each copy's filter passes each kept name as the receivers emit it, and drops names such as `k8s.node.network.io` and `scrape_duration_seconds` |
+| `TestTelemetryAnswers_APanelOrRuleReadingAMetricOffTheKeepListOrARangeUnderTwoReadsFailsNamingIt` | `telemetryReadMetrics` is exactly the names the kit's metric queries read, and every range a metric query reads, such as `[5m]`, spans at least two reads |
+| `TestTelemetryCollector_ANewClusterBoundToACockpitSendsOnlyTheKeptNamesEvery60SecondsAndWhatAnAppPushesUnchanged` | Each copy reads every 60 seconds, its filter passes each kept name with dots or underscores and drops names such as `k8s.node.memory.rss` and `scrape_duration_seconds`, and the `metrics/otlp` pipeline holds no name filter |
 | `TestCollector_TheNodeCopySendsOfTheKubeletsNodeGaugesOnlyThoseTheKitKeeps` | The pinned Collector, run against a stand-in kubelet, sends its node's kept gauges and drops `rss`, `usage` and the page faults |
 
 The last test sits in `collector_test.go` under the build tags `apiserver` and

@@ -28,9 +28,9 @@ const (
 // telemetryCollectionInterval is how often the node copy reads its kubelet and the cluster copy reads the cluster's state.
 const telemetryCollectionInterval = "60s"
 
-// telemetryKeptMetrics are the names, as the backend stores them, under which the cluster's own metrics leave it: each
-// one a kit dashboard or alert rule reads, then each one a root-cause read needs.
-var telemetryKeptMetrics = []string{
+// telemetryReadMetrics are the names, as the backend stores them, of the cluster's own metrics a kit dashboard or metric
+// rule reads.
+var telemetryReadMetrics = []string{
 	"argocd_app_info",
 	"egress_guard_refused_tunnels_total",
 	"k8s_container_restarts",
@@ -51,7 +51,11 @@ var telemetryKeptMetrics = []string{
 	"k8s_volume_capacity",
 	"up",
 	"vault_core_unsealed",
+}
 
+// telemetryRootCauseMetrics are the names no dashboard or rule reads yet, which a person tracing why a pod, a node or a
+// Job broke reads.
+var telemetryRootCauseMetrics = []string{
 	"container_memory_working_set",
 	"k8s_container_memory_limit",
 	"k8s_container_ready",
@@ -60,6 +64,9 @@ var telemetryKeptMetrics = []string{
 	"k8s_job_failed_pods",
 	"k8s_node_memory_available",
 }
+
+// telemetryKeptMetrics are the names under which the cluster's own metrics leave it.
+var telemetryKeptMetrics = slices.Concat(telemetryReadMetrics, telemetryRootCauseMetrics)
 
 // keptMetricsPattern matches each OTLP metric name the backend stores under a kept name, since it turns each dot of a
 // name into an underscore.

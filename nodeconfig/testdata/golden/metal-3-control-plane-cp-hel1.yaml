@@ -236,6 +236,8 @@ issuer:
 apiVersion: v1alpha1
 kind: KubeAPIServerConfig
 image: registry.k8s.io/kube-apiserver:v1.37.1
+extraArgs:
+    service-account-extend-token-expiration: "false"
 certExtraSANs:
     - 10.0.0.3
     - 10.0.1.3

@@ -1,0 +1,63 @@
+{
+  "items": [
+    {
+      "metadata": {
+        "name": "kube-apiserver-poc-talos4-cp1",
+        "namespace": "kube-system",
+        "annotations": {"kubernetes.io/config.mirror": "4f0c1a2b3c4d5e6f"},
+        "ownerReferences": [{"apiVersion": "v1", "kind": "Node", "name": "poc-talos4-cp1", "controller": true}]
+      },
+      "spec": {
+        "nodeName": "poc-talos4-cp1",
+        "containers": [
+          {
+            "name": "kube-apiserver",
+            "image": "registry.k8s.io/kube-apiserver:v1.37.1",
+            "command": ["/usr/local/bin/kube-apiserver", "--etcd-servers=https://localhost:2379",
+              "--kubelet-certificate-authority=/system/secrets/kubernetes/kube-apiserver/ca.crt",
+              "--service-account-extend-token-expiration=false", "--service-account-issuer=https://10.0.0.3:6443"]
+          }
+        ]
+      },
+      "status": {"phase": "Running", "containerStatuses": [{"name": "kube-apiserver", "state": {"running": {"startedAt": "2026-10-23T09:00:00Z"}}}]}
+    },
+    {
+      "metadata": {
+        "name": "kube-apiserver-poc-talos4-cp2",
+        "namespace": "kube-system",
+        "annotations": {"kubernetes.io/config.mirror": "5a1b2c3d4e5f6a7b"},
+        "ownerReferences": [{"apiVersion": "v1", "kind": "Node", "name": "poc-talos4-cp2", "controller": true}]
+      },
+      "spec": {
+        "nodeName": "poc-talos4-cp2",
+        "containers": [
+          {
+            "name": "kube-apiserver",
+            "image": "registry.k8s.io/kube-apiserver:v1.37.1",
+            "command": ["/usr/local/bin/kube-apiserver", "--etcd-servers=https://localhost:2379", "--service-account-issuer=https://10.0.0.3:6443"]
+          }
+        ]
+      },
+      "status": {"phase": "Running", "containerStatuses": [{"name": "kube-apiserver", "state": {"running": {"startedAt": "2026-10-23T09:00:00Z"}}}]}
+    },
+    {
+      "metadata": {
+        "name": "kube-apiserver-poc-talos4-cp3",
+        "namespace": "default",
+        "annotations": {"kubernetes.io/config.mirror": "6b2c3d4e5f6a7b8c"},
+        "ownerReferences": [{"apiVersion": "v1", "kind": "Node", "name": "poc-talos4-cp3", "controller": true}]
+      },
+      "spec": {
+        "nodeName": "poc-talos4-cp3",
+        "containers": [
+          {
+            "name": "kube-apiserver",
+            "image": "registry.k8s.io/kube-apiserver:v1.37.1",
+            "command": ["/usr/local/bin/kube-apiserver", "--service-account-extend-token-expiration=false"]
+          }
+        ]
+      },
+      "status": {"phase": "Running", "containerStatuses": [{"name": "kube-apiserver", "state": {"running": {"startedAt": "2026-10-23T09:00:00Z"}}}]}
+    }
+  ]
+}

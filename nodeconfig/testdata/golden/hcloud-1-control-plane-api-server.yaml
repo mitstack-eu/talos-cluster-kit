@@ -11,5 +11,7 @@ nodeIP:
 apiVersion: v1alpha1
 certExtraSANs:
     - 10.0.0.3
+extraArgs:
+    service-account-extend-token-expiration: "false"
 image: registry.k8s.io/kube-apiserver:v1.37.1
 kind: KubeAPIServerConfig

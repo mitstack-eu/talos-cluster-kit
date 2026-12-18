@@ -1926,6 +1926,26 @@ func TestReport_ReadsEachNodesKubeletVerifiedOnlyWhenItServesACertificateTheClus
 	}
 }
 
+func TestReport_ReadsEachNodesTokenExpirationAndKubeletAuthorityFromItsKubeSystemAPIServerMirrorPodAndNullOnANodeWithout(t *testing.T) {
+	_, posted, out, err := runReport(t, kubectlWith(podsRead, `jq -s '.[0].items += .[1].items | .[0]' testdata/pods.json testdata/api-server-pods.json`))
+
+	require.NoError(t, err, out)
+	got := map[string]any{}
+	for _, node := range posted.body["nodes"].([]any) {
+		got[node.(map[string]any)["name"].(string)] = node.(map[string]any)["apiServer"]
+	}
+	assert.Equal(t, map[string]any{
+		"poc-talos4-cp1": map[string]any{"serviceAccountExtendTokenExpiration": "false", "kubeletCertificateAuthority": true},
+		"poc-talos4-cp2": map[string]any{"serviceAccountExtendTokenExpiration": nil, "kubeletCertificateAuthority": false},
+		"poc-talos4-cp3": nil,
+	}, got, "the setting false with the authority set, both missing, and a node whose only API server pod is outside kube-system, with no other argument")
+	versions, err := report.Read{Body: posted.raw}.NodeVersions()
+	require.NoError(t, err)
+	off := "false"
+	assert.Equal(t, []*report.APIServer{{ServiceAccountExtendTokenExpiration: &off, KubeletCertificateAuthority: true}, {}, nil},
+		[]*report.APIServer{versions[0].APIServer, versions[1].APIServer, versions[2].APIServer}, "the reader carries each node's API server")
+}
+
 func databasePod(t *testing.T, namespace, name string, labels map[string]any, ip string, manager instanceManager) map[string]any {
 	t.Helper()
 	command := []any{"/controller/manager", "instance", "run", "--status-port=" + manager.port}

@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/ProtonMail/go-crypto/openpgp"
 	"github.com/ProtonMail/go-crypto/openpgp/armor"
+	"github.com/hetznercloud/hcloud-go/v2/hcloud"
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/callhold"
@@ -39,6 +41,10 @@ const (
 	scalewayRegion    = "fr-par"
 	scalewayEndpoint  = "https://s3.fr-par.scw.cloud"
 	harborRequirement = "harbor-bucket"
+	// paramHarborHost carries Harbor's host in the run's request to the run's own Harbor callback; the kit reads no such param.
+	paramHarborHost = "harborHost"
+	// sslipZone is a public DNS zone that answers a name with the IPv4 address its leftmost address-shaped label spells.
+	sslipZone = "sslip.io"
 	// noRepositoryID is no repository's, and is listed as pushing since the engine account Job keeps an account only then.
 	noRepositoryID = "999999999999999999"
 	// Every Cloud pool worker takes this type, in poolLocation unless the run asks for one in every location.
@@ -77,12 +83,42 @@ func scratchConfig(in inputs, toolsImage string) robotcluster.Config {
 		},
 	}
 	if in.harbor {
-		cfg.Harbor = func(contract.Desired) (*robotcluster.HarborRequest, error) {
-			return &robotcluster.HarborRequest{Host: "harbor." + string(in.label) + ".scratch.invalid", Requirement: harborRequirement,
+		cfg.Harbor = func(d contract.Desired) (*robotcluster.HarborRequest, error) {
+			host := d.Params[paramHarborHost]
+			if host == "" {
+				return nil, nil
+			}
+			return &robotcluster.HarborRequest{Host: host, Requirement: harborRequirement,
 				Pushers: []components.HarborPusher{{Repository: noRepositoryID, Project: string(in.label)}}}, nil
 		}
 	}
 	return cfg
+}
+
+// harborHost is the name sslip.io answers with ingress, so Let's Encrypt reaches the cluster's traefik for the HTTP-01
+// challenge as it does under a production cluster's own name. It holds no run label, since a label spelling an address
+// before ingress would be the one sslip.io answers with.
+func harborHost(ingress netip.Addr) string {
+	return "harbor." + strings.ReplaceAll(ingress.String(), ".", "-") + "." + sslipZone
+}
+
+// ingressAddress is the public IPv4 address of the ingress load balancer the kit makes in the gateways' first location
+// before any node, and the zero address while Hetzner holds none.
+func ingressAddress(ctx context.Context, hc *hcloud.Client, l runLabel) (netip.Addr, error) {
+	selector := controlplane.Plane{Block: scratchBlock, Subscription: l.subscription()}.RoleSelector(controlplane.RoleIngress)
+	found, err := hc.LoadBalancer.AllWithOpts(ctx, hcloud.LoadBalancerListOpts{ListOpts: hcloud.ListOpts{LabelSelector: selector}})
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("reading the cluster's ingress load balancer %s: %w", selector, err)
+	}
+	for _, lb := range found {
+		if lb.Location == nil || lb.Location.Name != controlplane.GatewayLocation || !lb.PublicNet.Enabled {
+			continue
+		}
+		if address, ok := netip.AddrFromSlice(lb.PublicNet.IPv4.IP); ok {
+			return address.Unmap(), nil
+		}
+	}
+	return netip.Addr{}, nil
 }
 
 // scratchContext carries the events callback the platform would send, naming the stand-in, so the kit reads the node
@@ -112,8 +148,9 @@ func withOperation(ctx context.Context, op string) context.Context {
 }
 
 // scratchRequest is the request the platform would send for the run's subscription, with Harbor's bucket bound to the
-// one the run asks Scaleway for, whether or not Scaleway made it.
-func scratchRequest(in inputs, recipient []byte, own map[string]string) contract.Desired {
+// one the run asks Scaleway for, whether or not Scaleway made it. Harbor stays off until ingress, the ingress load
+// balancer's address, is known, since its name resolves to that address.
+func scratchRequest(in inputs, recipient []byte, own map[string]string, ingress netip.Addr) contract.Desired {
 	locations := []string{poolLocation}
 	if in.everyLocation {
 		locations = controlplane.Locations
@@ -138,10 +175,11 @@ func scratchRequest(in inputs, recipient []byte, own map[string]string) contract
 		},
 		OwnSecrets: own,
 	}
-	if in.harbor {
-		d.Params["harbor"] = "true"
+	if !in.harbor || !ingress.IsValid() {
+		return d
 	}
-	if in.harbor && !in.harborOnDisk {
+	d.Params["harbor"], d.Params[paramHarborHost] = "true", harborHost(ingress)
+	if !in.harborOnDisk {
 		d.Bindings = map[string]map[string]string{harborRequirement: {
 			"bucket": in.label.harborBucket(), "bucketRegion": scalewayRegion, "bucketEndpoint": scalewayEndpoint}}
 	}
@@ -170,15 +208,27 @@ func buildCluster(ctx context.Context, in inputs) error {
 	defer sayStandInLog(ctx, in)
 	ctx = scratchContext(ctx, in)
 	cluster := robotcluster.New(scratchConfig(in, in.toolsImage))
-	before, err := cluster.Observe(withOperation(ctx, operationSubscribe), scratchRequest(in, recipient, own))
+	hc := hetzner(in)
+	ingress, err := harborIngress(ctx, hc, in)
+	if err != nil {
+		return err
+	}
+	before, err := cluster.Observe(withOperation(ctx, operationSubscribe), scratchRequest(in, recipient, own, ingress))
 	if err != nil {
 		return fmt.Errorf("the kit's Observe before the first call: %w", err)
 	}
 	deadline := time.Now().Add(ensureDeadline)
 	var unfinished error
-	unanswered, atOnce, reading, first := 0, 0, "", true
+	unanswered, atOnce, reading, first, harborNamed := 0, 0, "", true, ""
 	for {
-		d := scratchRequest(in, recipient, own)
+		if ingress, err = harborIngress(ctx, hc, in); err != nil {
+			return err
+		}
+		d := scratchRequest(in, recipient, own, ingress)
+		if host := d.Params[paramHarborHost]; host != harborNamed {
+			say("Harbor serves at %s, which sslip.io resolves to the ingress load balancer's address", host)
+			harborNamed = host
+		}
 		op := askOperation(first, before.State)
 		if op == robotcluster.OperationUpgrade {
 			say("the kit reads the cluster %s already, so the first call is an upgrade, which replaces any gateway built from an earlier tools image",
@@ -198,7 +248,7 @@ func buildCluster(ctx context.Context, in inputs) error {
 		}
 		redrive := false
 		if err == nil {
-			obs, err := cluster.Observe(withOperation(ctx, operationSubscribe), scratchRequest(in, recipient, own))
+			obs, err := cluster.Observe(withOperation(ctx, operationSubscribe), scratchRequest(in, recipient, own, ingress))
 			if err != nil {
 				return fmt.Errorf("the kit's Observe: %w", err)
 			}
@@ -243,6 +293,15 @@ func buildCluster(ctx context.Context, in inputs) error {
 		unfinished = errors.Join(unfinished, checkApplications(ctx, access))
 	}
 	return errors.Join(unfinished, checkEgressGuard(ctx, in, access))
+}
+
+// harborIngress is the ingress load balancer's address a run with Harbor names Harbor by, read before each call since the
+// kit makes that load balancer in its first steps; a run without Harbor reads nothing.
+func harborIngress(ctx context.Context, hc *hcloud.Client, in inputs) (netip.Addr, error) {
+	if !in.harbor {
+		return netip.Addr{}, nil
+	}
+	return ingressAddress(ctx, hc, in.label)
 }
 
 // sameReadingInARow counts the asks in a row on which the kit read the cluster the same, so a step that moves the

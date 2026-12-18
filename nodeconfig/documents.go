@@ -72,10 +72,12 @@ func (c Cluster) adapt(generated []config.Document, role machine.Type, n Node) [
 				d.AnnotationsConfig[VerifiesKubeletsAnnotation] = "true"
 			}
 		case *k8s.KubeAPIServerConfigV1Alpha1:
+			if d.PodArgs == nil {
+				d.PodArgs = meta.Args{}
+			}
+			// Left on, the API server extends each service-account token it injects into a pod to a year, past its stated life.
+			d.PodArgs["service-account-extend-token-expiration"] = meta.NewArgValue("false", nil)
 			if c.VerifiesKubelets {
-				if d.PodArgs == nil {
-					d.PodArgs = meta.Args{}
-				}
 				// The file Talos also names as the API server's client-ca-file holds the cluster's authority.
 				d.PodArgs["kubelet-certificate-authority"] = meta.NewArgValue(filepath.Join(constants.KubernetesAPIServerSecretsDir, "ca.crt"), nil)
 			}

@@ -67,6 +67,14 @@ type node struct {
 	ControlPlane     bool            `json:"controlPlane"`
 	VerifiesKubelets bool            `json:"verifiesKubelets"`
 	KubeletServing   *kubeletServing `json:"kubeletServing"`
+	APIServer        *APIServer      `json:"apiServer"`
+}
+
+// APIServer is what a node's kube-apiserver mirror pod runs with: the value of service-account-extend-token-expiration,
+// nil when unset, which the API server reads as true, and whether kubelet-certificate-authority is set.
+type APIServer struct {
+	ServiceAccountExtendTokenExpiration *string `json:"serviceAccountExtendTokenExpiration"`
+	KubeletCertificateAuthority         bool    `json:"kubeletCertificateAuthority"`
 }
 
 // kubeletServing is whether a node's kubelet served a certificate the cluster's authority signs for the node's address,
@@ -235,12 +243,14 @@ func (r Read) Nodes(names []string) ([]Member, error) {
 }
 
 // NodeVersion is what a node report read of one node: its zone, the Talos and kubelet versions it runs, the release its
-// machine configuration names, whether it serves, the keys of its taints, whether it runs the control plane and whether
-// its API server verifies kubelets; a field the report leaves out reads empty.
+// machine configuration names, whether it serves, the keys of its taints, whether it runs the control plane, whether
+// its API server verifies kubelets and what its API server pod runs with, nil on a node running none; a field the report
+// leaves out reads empty.
 type NodeVersion struct {
 	Name, Zone, TalosVersion, KubeletVersion, MachineConfig string
 	Serving, ControlPlane, VerifiesKubelets                 bool
 	Taints                                                  []string
+	APIServer                                               *APIServer
 }
 
 // NodeVersions reads each node the report lists, in the report's order.
@@ -256,7 +266,8 @@ func (r Read) NodeVersions() ([]NodeVersion, error) {
 			taints = append(taints, t.Key)
 		}
 		out = append(out, NodeVersion{Name: n.Name, Zone: n.Zone, TalosVersion: n.TalosVersion, KubeletVersion: n.KubeletVersion,
-			MachineConfig: n.MachineConfig, Serving: n.serving(), Taints: taints, ControlPlane: n.ControlPlane, VerifiesKubelets: n.VerifiesKubelets})
+			MachineConfig: n.MachineConfig, Serving: n.serving(), Taints: taints, ControlPlane: n.ControlPlane, VerifiesKubelets: n.VerifiesKubelets,
+			APIServer: n.APIServer})
 	}
 	return out, nil
 }

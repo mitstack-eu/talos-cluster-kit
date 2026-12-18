@@ -3,7 +3,8 @@
 # health and the leader, each node's addresses with their types and its STATE and EPHEMERAL encryption, whether each
 # node runs the control plane, whether its API server verifies kubelets and whether its kubelet serves a certificate the
 # cluster's authority in KUBELET_CA_FILE signs for the node's address, with curl's reason when curl refuses the certificate
-# or the handshake fails and nothing when no call reaches the kubelet, Argo CD's health
+# or the handshake fails and nothing when no call reaches the kubelet, what the command of each node's kube-apiserver
+# mirror pod sets service-account-extend-token-expiration to and whether it sets kubelet-certificate-authority, Argo CD's health
 # of each Application and each object it applied, what each Argo CD route answers a caller without a session, Argo CD's
 # Services, Ingresses and pod images, every Ingress with its class and the addresses its status holds, CloudNativePG's
 # objects with each cluster's primary, archiving and last backup, each instance pod's role label and readiness, whether
@@ -1485,7 +1486,25 @@ body() {
         unadmittedCallFromOutside: judged(unadmitted_call_from_outside($probe; $identity; $inside)),
         workloadIdentity: $identity
       };
-    subscription_resources as $listed | {
+    # api_server_flag($argv; $flag) is the value the last --$flag in $argv sets, "true" for the bare flag, or null.
+    def api_server_flag($argv; $flag):
+      [$argv[] | select(. == "--\($flag)" or startswith("--\($flag)=")) | if contains("=") then sub("^[^=]*="; "") else "true" end]
+      | last;
+    # api_servers holds, by node, the two arguments of its kube-apiserver mirror pod's command a reader judges the API
+    # server's tokens and kubelet calls by, and is empty when the pods are unread.
+    def api_servers:
+      if $pods_status != 0 then {} else
+        try ($pods | fromjson | [.items[] | select(.metadata.namespace == "kube-system" and .spec.nodeName != null
+            and (.metadata.annotations // {} | has("kubernetes.io/config.mirror")))
+          | .spec.nodeName as $node | .spec.containers[] | select(.name == "kube-apiserver")
+          | [(.command // [])[], (.args // [])[]] as $argv
+          | {key: $node, value: {
+              serviceAccountExtendTokenExpiration: api_server_flag($argv; "service-account-extend-token-expiration"),
+              kubeletCertificateAuthority: (api_server_flag($argv; "kubelet-certificate-authority") != null)}}]
+          | from_entries)
+        catch {}
+      end;
+    api_servers as $api_servers | subscription_resources as $listed | {
       subscriptionId: $subscription,
       reportedAt: $at,
       madeAt: $made_at,
@@ -1507,7 +1526,8 @@ body() {
         serverCreatedAt: (.metadata.annotations["mitstack.dev/server-created"] // null),
         controlPlane: (.metadata.labels // {} | has("node-role.kubernetes.io/control-plane")),
         verifiesKubelets: ((.metadata.annotations["mitstack.dev/verifies-kubelets"] // "") == "true"),
-        kubeletServing: (.metadata.name as $name | [$kubelets[] | select(.name == $name) | .kubeletServing] | first // null)
+        kubeletServing: (.metadata.name as $name | [$kubelets[] | select(.name == $name) | .kubeletServing] | first // null),
+        apiServer: ($api_servers[.metadata.name] // null)
       }],
       etcd: etcd,
       systemVolumes: beside($volumes_status; $volumes_err;

@@ -1,4 +1,4 @@
-// The run reuses only Hetzner resources that carry its label, orders a type Hetzner sells, and deletes a firewall once Hetzner detaches it.
+// The run reuses only Hetzner resources that carry its label, orders a type Hetzner sells, deletes a firewall once Hetzner detaches it, and reads its ingress load balancer's address.
 package main
 
 import (
@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -31,10 +32,11 @@ type fakeHetzner struct {
 	answers map[string][]hetznerAnswer
 	calls   []string
 	bodies  map[string][]byte
+	queries map[string]url.Values
 }
 
 func newFakeHetzner() *fakeHetzner {
-	return &fakeHetzner{answers: map[string][]hetznerAnswer{}, bodies: map[string][]byte{}}
+	return &fakeHetzner{answers: map[string][]hetznerAnswer{}, bodies: map[string][]byte{}, queries: map[string]url.Values{}}
 }
 
 func (f *fakeHetzner) on(route string, answers ...hetznerAnswer) { f.answers[route] = answers }
@@ -45,6 +47,7 @@ func (f *fakeHetzner) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.calls = append(f.calls, route)
 	f.bodies[route] = body
+	f.queries[route] = r.URL.Query()
 	queue := f.answers[route]
 	answer := hetznerAnswer{http.StatusNotFound, `{"error":{"code":"not_found","message":"the fake holds no ` + route + `"}}`}
 	if route == "GET /actions" {
@@ -90,6 +93,12 @@ func (f *fakeHetzner) sent(route string) []byte {
 	return f.bodies[route]
 }
 
+func (f *fakeHetzner) asked(route string) url.Values {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.queries[route]
+}
+
 func ok(body string) hetznerAnswer { return hetznerAnswer{http.StatusOK, body} }
 
 func listOf(key string, items ...string) hetznerAnswer {
@@ -122,6 +131,11 @@ func firewallJSON(id int, name, loop string, appliedTo ...int) string {
 
 func sshKeyJSON(name, loop string) string {
 	return fmt.Sprintf(`{"id":3,"name":%q,"labels":%s,"public_key":"ssh-ed25519 AAAA"}`, name, labelsJSON(loop))
+}
+
+func loadBalancerJSON(id int, location string, public bool, address string) string {
+	return fmt.Sprintf(`{"id":%d,"name":"lb-%d","labels":{},"location":{"name":%q},"public_net":{"enabled":%t,"ipv4":{"ip":%q}}}`,
+		id, id, location, public, address)
 }
 
 func actionJSON(id int, status string) string {
@@ -322,4 +336,38 @@ func TestEnsure_OrdersTheFirstSmallServerTypeHetznerSellsInThePoolsLocation(t *t
 			assert.Zero(t, fake.count("POST /servers"), "no order Hetzner would refuse")
 		})
 	}
+}
+
+func TestIngressAddress_IsThePublicAddressOfTheIngressLoadBalancerTheKitMadeInTheGatewaysLocation(t *testing.T) {
+	for name, c := range map[string]struct {
+		found hetznerAnswer
+		want  netip.Addr
+	}{
+		"the kit made it":                  {found: listOf("load_balancers", loadBalancerJSON(7, "fsn1", true, "203.0.113.10")), want: testIngress},
+		"the kit has not made it yet":      {found: listOf("load_balancers")},
+		"its public interface is disabled": {found: listOf("load_balancers", loadBalancerJSON(7, "fsn1", false, ""))},
+		"only one in another location":     {found: listOf("load_balancers", loadBalancerJSON(8, "nbg1", true, "203.0.113.11"))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := newFakeHetzner()
+			fake.on("GET /load_balancers", c.found)
+
+			got, err := ingressAddress(context.Background(), fake.client(t), label)
+
+			require.NoError(t, err, "reading the cluster's ingress load balancer")
+			assert.Equal(t, c.want, got, "the ingress load balancer's public address")
+			assert.Equal(t, "mitstack.dev/block=scratch-cluster,mitstack.dev/subscription=sub_mit7286,mitstack.dev/role=ingress",
+				fake.asked("GET /load_balancers").Get("label_selector"), "the run asks for the labels the kit gives the cluster's ingress load balancer")
+		})
+	}
+}
+
+func TestIngressAddress_FailsWithHetznersRefusal(t *testing.T) {
+	fake := newFakeHetzner()
+	fake.on("GET /load_balancers", hetznerError(http.StatusUnauthorized, "unauthorized"))
+
+	_, err := ingressAddress(context.Background(), fake.client(t), label)
+
+	require.Error(t, err, "a refused read is no load balancer still to come")
+	assert.True(t, hcloud.IsError(err, hcloud.ErrorCodeUnauthorized), "the error is Hetzner's own: %v", err)
 }

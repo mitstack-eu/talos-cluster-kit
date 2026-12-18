@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -25,6 +26,9 @@ import (
 
 const testToolsImage = "ghcr.io/scratch-owner/talos-cluster-kit-tools:mit7286.bb5dd48190a0@sha256:a2337af9d3fc2a76595681ab6f3dfef2cbaa8fab681dc751ab52f27f60199897"
 
+// testIngress is the public address Hetzner gave the cluster's ingress load balancer.
+var testIngress = netip.MustParseAddr("203.0.113.10")
+
 func scratchInputs(harbor bool) inputs {
 	return inputs{label: label, harbor: harbor, hetznerToken: "hetzner-token", githubOwner: "scratch-owner", githubToken: "github-token",
 		scaleway: scalewayKeys{access: "a", secret: "s"}}
@@ -33,7 +37,7 @@ func scratchInputs(harbor bool) inputs {
 func TestScratchRequest_AsksForACloudOnlyClusterThatHostsThePlatformInTheTestOrganisation(t *testing.T) {
 	in := scratchInputs(false)
 
-	d := scratchRequest(in, []byte("recipient"), map[string]string{"gatewayCA": "kept"})
+	d := scratchRequest(in, []byte("recipient"), map[string]string{"gatewayCA": "kept"}, testIngress)
 
 	assert.Equal(t, "sub_mit7286", d.SubscriptionID, "the subscription the kit labels every resource with")
 	assert.Equal(t, "mit7286", d.Params["appName"], "the app name, which names the repository mit7286-cluster")
@@ -61,7 +65,7 @@ func TestScratchRequest_KeepsOneWorkerInEachLocationOnlyWhenAsked(t *testing.T) 
 		"a run without it":           {in: one, locations: []string{"fsn1"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			asked, err := pools.Parse(scratchRequest(c.in, []byte("recipient"), nil).Params)
+			asked, err := pools.Parse(scratchRequest(c.in, []byte("recipient"), nil, testIngress).Params)
 
 			require.NoError(t, err, "the pool the run asks the kit for")
 			assert.ElementsMatch(t, c.locations, asked.Cloud.Locations, "the workers' locations")
@@ -72,10 +76,11 @@ func TestScratchRequest_KeepsOneWorkerInEachLocationOnlyWhenAsked(t *testing.T) 
 }
 
 func TestScratchRequest_IsOneTheKitsEnsureTakesWithEachSwitchOnOrAllOff(t *testing.T) {
-	withAutoscaler, spread := scratchInputs(false), scratchInputs(false)
-	withAutoscaler.autoscaler, spread.everyLocation = true, true
+	withAutoscaler, spread, onDisk := scratchInputs(false), scratchInputs(false), scratchInputs(true)
+	withAutoscaler.autoscaler, spread.everyLocation, onDisk.harborOnDisk = true, true, true
 	for name, in := range map[string]inputs{
 		"Harbor on":                  scratchInputs(true),
+		"Harbor on its disks":        onDisk,
 		"Harbor off":                 scratchInputs(false),
 		"the autoscaler on":          withAutoscaler,
 		"a worker in every location": spread,
@@ -83,7 +88,7 @@ func TestScratchRequest_IsOneTheKitsEnsureTakesWithEachSwitchOnOrAllOff(t *testi
 		t.Run(name, func(t *testing.T) {
 			recipient, err := keptRecipient(t.TempDir())
 			require.NoError(t, err, "the run's recovery key")
-			d := scratchRequest(in, recipient, nil)
+			d := scratchRequest(in, recipient, nil, testIngress)
 			env := robotclustertest.New(t, d.SubscriptionID,
 				robotclustertest.WithOperator(scratchConfig(in, testToolsImage)), robotclustertest.WithParams(d.Params))
 			env.Bindings, env.NoRobotLogin = d.Bindings, true
@@ -134,15 +139,74 @@ func TestScratchCluster_RendersHarborOnTheRunsBucketWhenHarborIsOn(t *testing.T)
 	in := scratchInputs(true)
 	cluster := robotcluster.New(scratchConfig(in, testToolsImage))
 
-	plane, err := cluster.PlaneFor(nil, scratchRequest(in, []byte("recipient"), nil))
+	plane, err := cluster.PlaneFor(nil, scratchRequest(in, []byte("recipient"), nil, testIngress))
 
 	require.NoError(t, err, "the plane of the run's request")
 	require.NotNil(t, plane.Harbor, "the plane runs Harbor")
+	assert.Equal(t, "harbor.203-0-113-10.sslip.io", plane.Harbor.Host, "Harbor's host is the name that resolves to the ingress load balancer")
 	assert.Equal(t, "mit7286-harbor", plane.Harbor.Bucket, "Harbor's bucket is the one the run asks Scaleway for")
 	assert.Equal(t, scalewayEndpoint, plane.Harbor.Endpoint, "Harbor's bucket endpoint")
 	assert.Equal(t, scalewayRegion, plane.Harbor.Region, "Harbor's bucket region")
 	assert.Equal(t, []components.HarborPusher{{Repository: "999999999999999999", Project: "mit7286"}}, plane.Harbor.Pushers,
 		"one listed repository, without which the engine account Job holds no account")
+}
+
+func TestScratchCluster_RendersHarborOnTheClustersDisksWhenTheRunBindsNoBucket(t *testing.T) {
+	in := scratchInputs(true)
+	in.harborOnDisk = true
+	cluster := robotcluster.New(scratchConfig(in, testToolsImage))
+	d := scratchRequest(in, []byte("recipient"), nil, testIngress)
+
+	plane, err := cluster.PlaneFor(nil, d)
+
+	require.NoError(t, err, "the plane of the run's request")
+	assert.Equal(t, "true", d.Params["harbor"], "Harbor is on")
+	assert.Empty(t, d.Bindings, "no bucket is bound")
+	require.NotNil(t, plane.Harbor, "the plane runs Harbor")
+	assert.Empty(t, plane.Harbor.Bucket, "Harbor keeps its layers on the cluster's disks")
+	assert.Equal(t, "harbor.203-0-113-10.sslip.io", plane.Harbor.Host, "Harbor's host is the name that resolves to the ingress load balancer")
+}
+
+func TestHarborHost_IsANameSslipIOResolvesToTheIngressLoadBalancersAddress(t *testing.T) {
+	address := netip.MustParseAddr("188.245.232.92")
+
+	host := harborHost(address)
+
+	assert.Equal(t, "harbor.188-245-232-92.sslip.io", host, "harborHost(%s)", address)
+	assert.NoError(t, components.CheckHarborHost(host), "the kit takes %q as Harbor's host", host)
+}
+
+func TestScratchRequest_SwitchesHarborOnOnlyOnceTheIngressLoadBalancerHasAnAddress(t *testing.T) {
+	onDisk := scratchInputs(true)
+	onDisk.harborOnDisk = true
+	for name, c := range map[string]struct {
+		in      inputs
+		ingress netip.Addr
+		host    string
+	}{
+		"-harbor before the kit made the load balancer runs no Harbor yet":         {in: scratchInputs(true)},
+		"-harbor-on-disk before the kit made the load balancer runs no Harbor yet": {in: onDisk},
+		"-harbor once the load balancer has an address runs Harbor at its name":    {in: scratchInputs(true), ingress: testIngress, host: "harbor.203-0-113-10.sslip.io"},
+		"-harbor-on-disk once the load balancer has an address runs Harbor at its name": {in: onDisk, ingress: testIngress,
+			host: "harbor.203-0-113-10.sslip.io"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cluster := robotcluster.New(scratchConfig(c.in, testToolsImage))
+			d := scratchRequest(c.in, []byte("recipient"), nil, c.ingress)
+
+			plane, err := cluster.PlaneFor(nil, d)
+
+			require.NoError(t, err, "the plane of the run's request")
+			if c.host == "" {
+				assert.Nil(t, plane.Harbor, "the plane runs no Harbor while the run knows no address to name it by")
+				assert.Empty(t, d.Params["harbor"], "Harbor is off in the request")
+				assert.Empty(t, d.Bindings, "no bucket is bound while Harbor is off")
+				return
+			}
+			require.NotNil(t, plane.Harbor, "the plane runs Harbor")
+			assert.Equal(t, c.host, plane.Harbor.Host, "Harbor's host")
+		})
+	}
 }
 
 func TestScratchCluster_RunsTheAutoscalerOnAPoolThatMayGrowByOneServerOnlyWhenItIsOn(t *testing.T) {
@@ -159,7 +223,7 @@ func TestScratchCluster_RunsTheAutoscalerOnAPoolThatMayGrowByOneServerOnlyWhenIt
 		t.Run(name, func(t *testing.T) {
 			cluster := robotcluster.New(scratchConfig(c.in, testToolsImage))
 
-			plane, err := cluster.PlaneFor(nil, scratchRequest(c.in, []byte("recipient"), nil))
+			plane, err := cluster.PlaneFor(nil, scratchRequest(c.in, []byte("recipient"), nil, testIngress))
 
 			require.NoError(t, err, "the plane of the run's request")
 			assert.Equal(t, c.want, plane.Autoscaler, "the autoscaler's pool")
@@ -238,7 +302,7 @@ func TestScratchCluster_RendersNoHarborWhenHarborIsOff(t *testing.T) {
 	in := scratchInputs(false)
 	cluster := robotcluster.New(scratchConfig(in, testToolsImage))
 
-	plane, err := cluster.PlaneFor(nil, scratchRequest(in, []byte("recipient"), nil))
+	plane, err := cluster.PlaneFor(nil, scratchRequest(in, []byte("recipient"), nil, testIngress))
 
 	require.NoError(t, err, "the plane of the run's request")
 	assert.Nil(t, plane.Harbor, "the plane runs no Harbor")

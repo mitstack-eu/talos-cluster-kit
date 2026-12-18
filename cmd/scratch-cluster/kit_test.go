@@ -35,18 +35,19 @@ func TestCommitRunArgs_PassesEachSwitchedOnComponentToTheRunInsideTheCommitsTree
 	base := []string{"run", ".", "-label", "mit7286", "-commit", "bb5dd48190a03ab21ee8e357951686313f2761e7",
 		"-tools-image", testToolsImage, "-in-commit-tree"}
 	for name, c := range map[string]struct {
-		harbor, autoscaler, everyLocation bool
-		want                              []string
+		harbor, harborOnDisk, autoscaler, everyLocation bool
+		want                                            []string
 	}{
 		"neither switched on":          {want: base},
 		"Harbor on":                    {harbor: true, want: append(append([]string{}, base...), "-harbor")},
+		"Harbor on its disks":          {harbor: true, harborOnDisk: true, want: append(append([]string{}, base...), "-harbor-on-disk")},
 		"the autoscaler on":            {autoscaler: true, want: append(append([]string{}, base...), "-autoscaler")},
 		"Harbor and the autoscaler on": {harbor: true, autoscaler: true, want: append(append([]string{}, base...), "-harbor", "-autoscaler")},
 		"a worker in every location":   {everyLocation: true, want: append(append([]string{}, base...), "-every-location")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			in := inputs{label: "mit7286", commit: "bb5dd48190a03ab21ee8e357951686313f2761e7", toolsImage: testToolsImage,
-				harbor: c.harbor, autoscaler: c.autoscaler, everyLocation: c.everyLocation}
+				harbor: c.harbor, harborOnDisk: c.harborOnDisk, autoscaler: c.autoscaler, everyLocation: c.everyLocation}
 
 			got := commitRunArgs(in)
 

@@ -35,8 +35,7 @@ func TestObserve_OfAClusterThatHostsThePlatformNamesWhyTheReleaseDoesNotReadBack
 	t.Parallel()
 	e, _ := waitingOnTheTalosSecretsFile(t)
 	e.Argo.Drift("component-mitstack-talos-secrets")
-	e.Now = e.Now.Add(time.Minute)
-	e.ReportNodes()
+	reportAMinuteOn(e)
 
 	obs := e.Observe()
 

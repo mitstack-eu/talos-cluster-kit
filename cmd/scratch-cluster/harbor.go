@@ -29,11 +29,20 @@ const (
 // setupJobs are Harbor's setup Jobs in their sync order: the key Job is a Sync hook at wave -1, the other two PostSync.
 var setupJobs = []string{harborKeySyncJob, harborLibraryJob, harborPullAccountJob}
 
-// judgeSetupJobs returns each Job's start time in sync order, with an error naming each Job missing from the repository
-// or the cluster and each PostSync Job that started before the key Job.
-func judgeSetupJobs(inRepository map[string]bool, started map[string]time.Time) ([]string, error) {
+// harborSetupJobs are the setup Jobs the run's Harbor renders, which lease no bucket key while Harbor keeps its layers on
+// the cluster's disks.
+func harborSetupJobs(in inputs) []string {
+	if in.harborOnDisk {
+		return setupJobs[1:]
+	}
+	return setupJobs
+}
+
+// judgeSetupJobs returns each of jobs' start times in sync order, with an error naming each Job missing from the
+// repository or the cluster and each PostSync Job that started before the key Job.
+func judgeSetupJobs(jobs []string, inRepository map[string]bool, started map[string]time.Time) ([]string, error) {
 	var lines, problems []string
-	for _, job := range setupJobs {
+	for _, job := range jobs {
 		at, ran := started[job]
 		switch {
 		case !inRepository[job] && !ran:
@@ -80,41 +89,64 @@ func readBucketAnswer(status int, body []byte) (created bool, refusal string) {
 	return false, fmt.Sprintf("HTTP %d %s: %s", status, doc.Code, doc.Message)
 }
 
-// checkHarbor judges the setup Jobs before it asks Scaleway for the bucket, so a missing Job fails the run before any
-// storage exists.
+// harborRun is what checking Harbor asks of the cluster repository, the cluster and Scaleway.
+type harborRun struct {
+	inRepository func(ctx context.Context, jobs []string) (map[string]bool, error)
+	started      func(ctx context.Context) (map[string]time.Time, error)
+	askForBucket func(ctx context.Context) (created bool, refusal string, err error)
+	runCheck     func(ctx context.Context) (string, error)
+}
+
+// checkHarbor checks the run's Harbor on the live cluster repository, cluster and Scaleway.
 func checkHarbor(ctx context.Context, in inputs, a *access) error {
-	inRepository, err := setupJobsInRepository(ctx, newGitHub(in), string(in.label)+"-cluster")
+	return checkHarborWith(ctx, in, harborRun{
+		inRepository: func(ctx context.Context, jobs []string) (map[string]bool, error) {
+			return setupJobsInRepository(ctx, newGitHub(in), string(in.label)+"-cluster", jobs)
+		},
+		started:      func(ctx context.Context) (map[string]time.Time, error) { return setupJobsStarted(ctx, a) },
+		askForBucket: func(ctx context.Context) (bool, string, error) { return askForBucket(ctx, in) },
+		runCheck:     func(ctx context.Context) (string, error) { return runCheck(ctx, a, in) },
+	})
+}
+
+// checkHarborWith judges the setup Jobs before it asks Scaleway for a bucket Harbor stores in, so a missing Job fails the
+// run before any storage exists, and asks for no bucket while Harbor keeps its layers on the cluster's disks.
+func checkHarborWith(ctx context.Context, in inputs, run harborRun) error {
+	jobs := harborSetupJobs(in)
+	inRepository, err := run.inRepository(ctx, jobs)
 	if err != nil {
 		return err
 	}
-	started, err := setupJobsStarted(ctx, a)
+	started, err := run.started(ctx)
 	if err != nil {
 		return err
 	}
-	lines, judged := judgeSetupJobs(inRepository, started)
+	lines, judged := judgeSetupJobs(jobs, inRepository, started)
 	for _, line := range lines {
 		say("%s", line)
 	}
 	if judged != nil {
 		return fmt.Errorf("Harbor's setup Jobs: %w", judged)
 	}
-	created, refusal, err := askForBucket(ctx, in)
-	if err != nil {
-		return err
+	if !in.harborOnDisk {
+		created, refusal, err := run.askForBucket(ctx)
+		if err != nil {
+			return err
+		}
+		if created {
+			say("Scaleway made the bucket %s", in.label.harborBucket())
+		} else {
+			say("Scaleway refused the bucket %s: %s; the run goes on without storage", in.label.harborBucket(), refusal)
+		}
 	}
-	if created {
-		say("Scaleway made the bucket %s", in.label.harborBucket())
-	} else {
-		say("Scaleway refused the bucket %s: %s; the run goes on without storage", in.label.harborBucket(), refusal)
-	}
-	log, err := runCheck(ctx, a, in)
+	log, err := run.runCheck(ctx)
 	if log != "" {
 		say("the Harbor check's log:\n%s", log)
 	}
 	return err
 }
 
-func setupJobsInRepository(ctx context.Context, g gitHub, repo string) (map[string]bool, error) {
+func setupJobsInRepository(ctx context.Context, g gitHub, repo string, jobs []string) (map[string]bool, error) {
 	base := "/repos/" + url.PathEscape(g.owner) + "/" + url.PathEscape(repo)
 	var tree struct {
 		Tree []struct {
@@ -135,7 +167,7 @@ func setupJobsInRepository(ctx context.Context, g gitHub, repo string) (map[stri
 		if err := g.raw(ctx, req, &content); err != nil {
 			return nil, err
 		}
-		for _, job := range setupJobs {
+		for _, job := range jobs {
 			if strings.Contains(content, "name: "+job+"\n") {
 				found[job] = true
 			}

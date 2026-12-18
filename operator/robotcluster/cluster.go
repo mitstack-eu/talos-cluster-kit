@@ -191,7 +191,7 @@ func (k *Cluster) PlaneFor(api controlplane.API, d contract.Desired) (controlpla
 	if err != nil {
 		return controlplane.Plane{}, err
 	}
-	harbor, _, err := k.harborFor(d)
+	harbor, err := k.harborFor(d)
 	if err != nil {
 		return controlplane.Plane{}, err
 	}

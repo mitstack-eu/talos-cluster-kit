@@ -239,6 +239,95 @@ func TestHarbor_StoresLayersInTheBucketWithAKeyLeasedForFourteenHoursAndReplaced
 	assert.Equal(t, map[string]any{"medium": "Memory"}, testutil.Field(t, testutil.Item(t, pod, "bucket-key", "volumes"), "emptyDir"))
 }
 
+// harborOnDisk switches Harbor on with no bucket, so it keeps its layers on the cluster's own disks.
+func harborOnDisk() components.HarborInputs {
+	return components.HarborInputs{Host: harborHost, Pushers: harborPushers}
+}
+
+// rendered says whether docs hold a document of kind named name.
+func rendered(t *testing.T, docs []map[string]any, kind, name string) bool {
+	t.Helper()
+	return slices.ContainsFunc(testutil.Kind(docs, kind), func(doc map[string]any) bool { return testutil.Field(t, doc, "metadata", "name") == name })
+}
+
+// With a bucket bound, Harbor's render matches the golden file byte for byte.
+func TestHarbor_WithABucketBoundRendersTheManifestsOfTheReleaseBefore(t *testing.T) {
+	in := harborInputs()
+	in.Pushers = harborPushers
+
+	manifests, err := components.HostingServed().Harbor(&in, harborSubscription, testutil.ToolsImage, snapshotPlatform)
+
+	require.NoError(t, err)
+	require.Len(t, manifests, 1, "the manifests Harbor renders")
+	testutil.Golden(t, "testdata/golden/harbor-with-a-bucket.yaml", manifests[0].Bytes)
+}
+
+// With no bucket bound, Harbor keeps its layers on one local-path volume claim, so one registry copy holds the claim
+// and is stopped before its replacement starts, and nothing leases a bucket's key or reaches a bucket's endpoint.
+func TestHarbor_WithNoBucketStoresLayersOnALocalPathVolumeClaimAndRendersNoBucketKeyJob(t *testing.T) {
+	in := harborOnDisk()
+
+	manifests, err := components.HostingServed().Harbor(&in, harborSubscription, testutil.ToolsImage, snapshotPlatform)
+
+	require.NoError(t, err, "a Harbor with no bucket")
+	require.Len(t, manifests, 1, "the manifests Harbor renders")
+	docs := testutil.Documents(t, manifests[0].Bytes)
+	claim := testutil.Named(t, docs, "PersistentVolumeClaim", "harbor-registry")
+	assert.Equal(t, components.HarborNamespace, testutil.Field(t, claim, "metadata", "namespace"))
+	assert.Equal(t, "local-path", testutil.Field(t, claim, "spec", "storageClassName"), "the claim's storage class")
+	assert.Equal(t, []any{"ReadWriteOnce"}, testutil.Field(t, claim, "spec", "accessModes"), "a local-path volume serves one node")
+	assert.Equal(t, "5Gi", testutil.Field(t, claim, "spec", "resources", "requests", "storage"), "the claim's size, as Harbor's database claims")
+	registry := testutil.Named(t, docs, "Deployment", "harbor-registry")
+	assert.EqualValues(t, 1, testutil.Field(t, registry, "spec", "replicas"), "one registry copy holds the claim")
+	assert.Equal(t, "Recreate", testutil.Field(t, registry, "spec", "strategy", "type"), "the old copy lets go of the claim before the new one starts")
+	pod := testutil.Field(t, registry, "spec", "template", "spec")
+	assert.Equal(t, map[string]any{"claimName": "harbor-registry"}, testutil.Field(t, testutil.Item(t, pod, "registry-data", "volumes"), "persistentVolumeClaim"),
+		"the registry's storage volume")
+	for _, container := range testutil.Field(t, pod, "containers").([]any) {
+		assert.NotContains(t, testutil.Field(t, container, "envFrom"), map[string]any{"secretRef": map[string]any{"name": "harbor-bucket-key"}},
+			"%s reads no bucket key", testutil.Field(t, container, "name"))
+	}
+	config := testutil.Field(t, testutil.Named(t, docs, "ConfigMap", "harbor-registry"), "data", "config.yml").(string)
+	storage := testutil.Field(t, testutil.Documents(t, []byte(config))[0], "storage").(map[string]any)
+	assert.Equal(t, map[string]any{"rootdirectory": "/storage"}, storage["filesystem"], "the registry writes its layers under the claim's mount")
+	assert.NotContains(t, storage, "s3", "the registry writes to no bucket")
+	assert.Equal(t, "filesystem", testutil.Field(t, testutil.Named(t, docs, "ConfigMap", "harbor-core"), "data", "REGISTRY_STORAGE_PROVIDER_NAME"),
+		"the storage Harbor's core reports")
+	for _, absent := range [][2]string{{"CronJob", components.HarborBucketKeyJob}, {"Job", components.HarborBucketKeySyncJob},
+		{"Secret", "harbor-bucket-key"}, {"ServiceAccount", components.HarborBucketKeyJob}, {"Role", components.HarborBucketKeyJob},
+		{"RoleBinding", components.HarborBucketKeyJob}} {
+		assert.False(t, rendered(t, docs, absent[0], absent[1]), "Harbor with no bucket renders the %s %s", absent[0], absent[1])
+	}
+	for _, job := range []string{components.HarborLibraryJob, components.HarborPullAccountSyncJob} {
+		assert.True(t, rendered(t, docs, "Job", job), "Harbor with no bucket still runs %s after each sync", job)
+	}
+	flows := testutil.Named(t, docs, "CiliumClusterwideNetworkPolicy", "mitstack-harbor-flows")
+	for _, spec := range testutil.Field(t, flows, "specs").([]any) {
+		selector := testutil.Field(t, spec, "endpointSelector", "matchLabels").(map[string]any)
+		assert.NotEqual(t, "registry", selector["k8s:component"], "a flow out of the registry: %v", spec)
+	}
+	assert.NotContains(t, string(manifests[0].Bytes), "kit-placeholder", "the render keeps no placeholder of the chart's bucket")
+}
+
+func TestHarbor_WithNoBucketRefusesAChartWhoseRegistryMountsItsStorageElsewhere(t *testing.T) {
+	moved := strings.ReplaceAll(components.HarborChart, "mountPath: /storage", "mountPath: /data")
+	require.NotEqual(t, components.HarborChart, moved, "the chart mounts the registry's storage at /storage")
+
+	_, err := components.HarborOnDisk(moved)
+
+	assert.ErrorContains(t, err, "/storage", "the refusal names where the registry's configuration stores its layers")
+}
+
+func TestHarbor_WithNoBucketRefusesAChartNoneOfWhoseContainersMountsTheRegistrysStorage(t *testing.T) {
+	unmounted := strings.ReplaceAll(components.HarborChart, "        - name: registry-data\n          mountPath: /storage\n          subPath: \n", "")
+	require.NotEqual(t, components.HarborChart, unmounted, "the chart's containers mount the registry's storage at /storage")
+	require.Contains(t, unmounted, "- name: registry-data\n", "the chart keeps the registry's storage volume")
+
+	_, err := components.HarborOnDisk(unmounted)
+
+	assert.ErrorContains(t, err, "no container mounts registry-data at /storage", "the refusal names the mount no container makes")
+}
+
 // A fresh build: each sync of Harbor's Application runs the key Job's pod before the registry starts, and once every
 // part answers, one Job deletes library and one runs the pull account Job's pod, each pod writing only what is missing.
 func TestHarbor_EachSyncLeasesTheKeyBeforeTheRegistryStartsThenDeletesLibraryAndWritesThePullAccountOnceHarborAnswers(t *testing.T) {
@@ -350,6 +439,10 @@ func TestHarbor_RefusesInputsItCannotRunWith(t *testing.T) {
 		{name: "a bucket name S3 does not take", change: func(in *components.HarborInputs) { in.Bucket = "Registry_Layers" }, says: "bucket"},
 		{name: "an endpoint over plain HTTP", change: func(in *components.HarborInputs) { in.Endpoint = "http://s3.storage.example.com" }, says: "endpoint"},
 		{name: "no source to lease the bucket's key from", change: func(in *components.HarborInputs) { in.LeaseResource = "" }, says: "lease"},
+		{name: "a bucket with no region or endpoint", change: func(in *components.HarborInputs) { in.Region, in.Endpoint = "", "" }, says: "region"},
+		{name: "a source to lease a key from and no bucket", change: func(in *components.HarborInputs) {
+			in.Bucket, in.Region, in.Endpoint = "", "", ""
+		}, says: "bucket"},
 		{name: "a subscription no prefix can hold", subscription: "cluster/../other", says: "subscription"},
 		{name: "a tools image that is not named by digest", image: "ghcr.io/mitstack-eu/talos-tools:v0.1.0", says: "tools image"},
 		{name: "a set without the ingress and certificates Harbor is served through", set: components.Default(), says: "hosting"},

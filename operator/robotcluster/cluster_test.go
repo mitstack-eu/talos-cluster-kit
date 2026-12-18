@@ -780,9 +780,7 @@ var signaturePolicyObjects = []string{"ImageValidatingPolicy mitstack-verify-ima
 
 func TestEnsure_AnUpgradeNamingASignerListRollsOutItsSignaturePolicyAndOneEmptyingItTakesThePolicyOut(t *testing.T) {
 	t.Parallel()
-	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	e := settledCloudOnly(t)
 
 	for _, tc := range []struct {
 		signers string
@@ -814,14 +812,12 @@ func TestEnsure_RefusesASignerListThePolicyCannotHoldBeforeAnyChangeAndTheObserv
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
-			obs, err := e.Settle()
-			require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+			e := settledCloudOnly(t)
 			writes := e.Cloud.Writes()
 			e.Params[robotcluster.ParamSigners] = tc.signers
 
-			err = e.Ensure()
-			obs = e.Observe()
+			err := e.Ensure()
+			obs := e.Observe()
 
 			var refused *handler.Refused
 			require.ErrorAsf(t, err, &refused, "the upgrade to signers %q", tc.signers)

@@ -83,7 +83,10 @@ func buildInCommit(ctx context.Context, in inputs) error {
 // commitRunArgs are the go arguments of the run inside the named commit's tree.
 func commitRunArgs(in inputs) []string {
 	args := []string{"run", ".", "-label", string(in.label), "-commit", in.commit, "-tools-image", in.toolsImage, "-in-commit-tree"}
-	if in.harbor {
+	switch {
+	case in.harborOnDisk:
+		args = append(args, "-harbor-on-disk")
+	case in.harbor:
 		args = append(args, "-harbor")
 	}
 	if in.autoscaler {

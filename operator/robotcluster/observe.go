@@ -349,8 +349,7 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 	if p.Runners, err = k.runnersFor(d); err != nil {
 		return operator.Unknown("the cluster's runner services cannot be named: " + operator.RefusalDetail(err)), nil
 	}
-	var harborUnbound string
-	if p.Harbor, harborUnbound, err = k.harborFor(d); err != nil {
+	if p.Harbor, err = k.harborFor(d); err != nil {
 		return operator.Unknown("the cluster's Harbor cannot be named: " + operator.RefusalDetail(err)), nil
 	}
 	if err := fillRunnerRoom(ctx, p, d, st, reports); err != nil {
@@ -461,7 +460,7 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 		cause, why, err = poolHold(ctx, d, p, st, reports)
 	}
 	if err == nil && cause == "" {
-		cause, why = missingBuckets(d, harborUnbound)
+		cause, why = missingSnapshotBucket(d)
 	}
 	if err != nil {
 		return contract.Observation{}, err

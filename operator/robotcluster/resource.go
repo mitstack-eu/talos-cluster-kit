@@ -228,7 +228,7 @@ func (k *Cluster) readEnsureRequest(d contract.Desired) (ensureRequest, error) {
 	if req.runners, err = k.runnersFor(d); err != nil {
 		return req, err
 	}
-	if req.harbor, _, err = k.harborFor(d); err != nil {
+	if req.harbor, err = k.harborFor(d); err != nil {
 		return req, err
 	}
 	if err = operator.RefuseUnreleasedTools(k.cfg.ToolsImage()); err != nil {

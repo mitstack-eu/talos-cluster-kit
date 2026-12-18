@@ -2851,15 +2851,14 @@ egress host for the repository, and the policy would refuse every image of it.
 A requirement is a resource a block's manifest says it needs, such as a
 storage bucket. The platform binds a requirement by picking a resource that
 meets it and handing that resource's outputs to the block, and that handover
-is the binding. A cluster block switches Harbor on by naming, in
-`HarborRequest.Requirement`, the requirement for the bucket Harbor stores its
-images in. The cluster runs Harbor only once the platform has bound that
-requirement to a bucket, as
-[How a cluster runs Harbor](#how-a-cluster-runs-harbor) explains. Until then
-the cluster runs no Harbor and has no Harbor address to list. The cluster
-block's operator, built on the kit's `operator/robotcluster` package,
-therefore refuses a Harbor entry at subscribe or upgrade before it changes
-anything, and the refusal names that requirement.
+is the binding. A cluster block switches Harbor on through a
+`HarborRequest`, the Harbor settings it hands `operator/robotcluster`. Its
+field `Requirement` names the requirement for the bucket Harbor stores its
+images in. The cluster runs Harbor whether or not the platform has bound that
+requirement, and keeps Harbor's images on its own disks while it is unbound,
+as [How a cluster runs Harbor](#how-a-cluster-runs-harbor) explains. A Harbor
+entry is therefore accepted whenever Harbor is on, and refused only while it is
+off.
 
 `SignaturePolicy` also refuses more than 8 entries, a repository or issuer
 over 128 characters, a subject over 256, more than 2 distinct pull Secrets,
@@ -4893,8 +4892,8 @@ description of one cluster that the block fills in on each call, as
 [How a block drives the Cloud control plane](#how-a-block-drives-the-cloud-control-plane)
 explains. To switch Harbor on, the block sets the plane's field `Plane.Harbor`
 to a `components.HarborInputs`, the struct holding the values only the block
-knows. It names the address Harbor serves at and the bucket Harbor keeps its
-image layers in.
+knows. It names the address Harbor serves at and, when the block has one, the
+bucket Harbor keeps its image layers in.
 
 The bucket is object storage, an S3-compatible store of files that
 talos-cluster-kit neither creates nor deletes. The block declares a
@@ -4927,6 +4926,13 @@ plane.Harbor = &components.HarborInputs{
 	LeaseResource: "registry-bucket",                // the requirement the key is leased from
 }
 ```
+
+A block with no bucket bound leaves `Bucket`, `Region`, `Endpoint` and
+`LeaseResource` empty, and Harbor keeps its layers on the cluster's own disks,
+as [Harbor on the cluster's disks](#harbor-on-the-clusters-disks) explains.
+`HarborInputs.OnDisk` reports that case. The kit refuses inputs that set some
+of those four fields and leave others empty, since such a bucket cannot be
+reached.
 
 A block built on `operator/robotcluster`, the module of this repository for a
 cluster whose worker is a dedicated Hetzner server, does not fill this struct
@@ -4975,7 +4981,8 @@ named group of Kubernetes objects that keeps their names and rights apart from
 other groups'.
 
 1. Harbor 2.15.4 runs in namespace `harbor`, with three copies of each of its
-   five parts:
+   five parts, except that Harbor on the cluster's disks runs one copy of the
+   registry, as item 6 says:
    - Harbor's core service answers Harbor's API and its logins. It is a part of
      Harbor and has nothing to do with mitstack's core layer.
    - The portal serves Harbor's web pages.
@@ -5021,10 +5028,12 @@ other groups'.
    download to. It reaches no other host, so it scans offline: it checks an
    image against the databases it holds and asks no outside service about a
    package.
-6. Its image layers sit in the bucket under the prefix
+6. With a bucket, its image layers sit in the bucket under the prefix
    `harbor/<subscription>/`, where `<subscription>` is the cluster's
    subscription id, the plane's field `Plane.Subscription` that the block
-   already sets, so clusters sharing a bucket keep their layers apart.
+   already sets, so clusters sharing a bucket keep their layers apart. With
+   none, they sit on a volume on one node's disk, and the registry runs one
+   copy, as the next section explains.
 7. Only Harbor's admin may create a project, and no project is meant to be
    public. Of the Jobs described below, the library Job deletes the one
    project Harbor creates public, and the hourly check fails while any project
@@ -5047,11 +5056,60 @@ server, a virtual machine, in each location that gives the nodes their only
 route out, and a node pulls images only through it, as [How the gateways are kept](#how-the-gateways-are-kept)
 explains.
 
+### Harbor on the cluster's disks
+
+A cluster whose block binds no bucket still runs Harbor, so a cluster can host
+its own images before its owner has any object storage. `Set.Harbor` in
+`components/harbor.go` takes inputs that name no bucket, and
+`harborOnDisk` in `components/harbor_disk.go` changes the chart's registry.
+The render then differs from one with a bucket in four ways:
+
+1. The release adds the volume claim `harbor-registry` in namespace `harbor`,
+   asking 5 GiB. A volume claim is a pod's request for disk space, which
+   Kubernetes fills with a volume. The claim names the storage class
+   `local-path`, the kind of disk it gets, which the local path provisioner
+   serves: the program that makes each such volume as a directory on a node.
+   5 GiB is the size each of Harbor's database instances asks, and the chart's
+   own default for the registry's volume.
+2. The registry's configuration stores layers under `/storage`, where its pod
+   mounts the claim, in place of the bucket. Harbor's core service reports the
+   storage as `filesystem`.
+3. The Deployment `harbor-registry` runs one copy, with the update strategy
+   `Recreate`, which stops the old pod before it starts the new one. A
+   `local-path` volume is a directory on one node's disk, so only one pod on
+   that node can mount it.
+4. The registry reads no bucket key. The release holds no key Job, no Secret
+   `harbor-bucket-key`, and no flow from the registry to a bucket's endpoint.
+
+The claim behaves as [Where a claim keeps its data](#where-a-claim-keeps-its-data)
+describes. The registry stays on the node that first ran it, its layers are
+lost with that node's machine, and the class enforces no size, so the registry
+can write past 5 GiB until the node's disk is full. While that node is
+drained, the registry is down, and Harbor serves no image. When the kit removes
+that node, its removal Job releases the claim, as
+[What happens to a claim on the worker's local volume](#what-happens-to-a-claim-on-the-workers-local-volume)
+describes. Argo CD then makes the claim anew, empty, on another node. Harbor
+still lists each image it held, but serves none of their layers until someone
+pushes each image again, which an app's build pipeline does on its next run.
+This follows from the code and the provisioner's documented behaviour. No
+cluster has drained or removed that node to show it.
+
+Binding a bucket to the requirement later renders Harbor as a cluster with a
+bucket has it. The block's next subscribe or update after the binding renders
+the key Job, the Job that leases the bucket's key and that
+[The Jobs that keep it fresh](#the-jobs-that-keep-it-fresh) describes, and the
+bucket's storage. The new release no longer holds the claim, so Argo CD prunes
+it, deleting the object from the cluster. A class's reclaim policy says what
+Kubernetes does with a volume once its claim is gone, and this class's is
+`Delete`, so the claim's directory is then removed from the node. The images stored on the
+disk are not copied into the bucket, so each must be pushed again.
+
 ### The Jobs that keep it fresh
 
 A Job is the Kubernetes object that runs a pod until it ends, and a CronJob
 starts a Job on a schedule. Three CronJobs renew Harbor's key and its pull
-account, and check what Harbor serves:
+account, and check what Harbor serves. Harbor on the cluster's disks has no
+key, so it runs only the second and third:
 
 | Job | When | What it does |
 |---|---|---|
@@ -5135,9 +5193,14 @@ once every object and hook of the one before is in place and healthy. An
 object with no wave sits in wave 0.
 
 Argo CD runs three more Jobs as hooks in each sync of Harbor's Application,
-`component-harbor`. Each carries the deletion policies `HookSucceeded`, under
+`component-harbor`, and only the second and third for Harbor on the cluster's
+disks. Each of these Jobs carries the deletion policies `HookSucceeded`, under
 which Argo CD deletes the Job once it succeeds, and `BeforeHookCreation`, under
 which it deletes a Job left from an earlier sync before it creates the next.
+
+The registry's claim, which only Harbor on the disks has, is no hook. It sits
+in wave 0 with the registry, since a `local-path` claim gets its volume only
+once a pod that mounts it is scheduled.
 
 1. `mitstack-harbor-bucket-key-sync` runs the same pod as the CronJob
    `mitstack-harbor-bucket-key`, plus the environment variables
@@ -5166,7 +5229,8 @@ which it deletes a Job left from an earlier sync before it creates the next.
 The two CronJobs set none of these variables, so a scheduled run never keeps
 what it finds and always renews the key or the account.
 
-A later sync runs all three again and changes nothing that is in place:
+A later sync runs the same Jobs again, all three with a bucket and the second
+and third on the disks, and changes nothing that is in place:
 
 - The key sync Job's lease asks for no key while the Secret
   `harbor-bucket-key` holds one with more than 8 hours left, as the Secret's
@@ -5337,7 +5401,10 @@ patches OpenBao's members.
 ### What switching Harbor off leaves
 
 Switching Harbor off drops the component from the release, so Argo CD deletes
-every object the component holds, the namespace `harbor` among them.
+every object the component holds, the namespace `harbor` among them. For
+Harbor on the cluster's disks, that deletes the registry's claim and with it
+every layer, as the paragraph on the database below describes for its claims.
+
 talos-cluster-kit holds no code that deletes a bucket or an object in one. The
 bucket itself belongs to the block that provides the bucket the requirement
 `registry-bucket` binds, so whether the bucket and the layers under
@@ -5436,8 +5503,12 @@ explains. The
 module reads the bucket, its region and its endpoint from the binding's
 outputs `bucket`, `bucketRegion` and `bucketEndpoint`. It refuses a request
 whose binding lacks one, and it leases the bucket's key from the same
-requirement. Both types are defined in `operator/robotcluster`, `Config` in
-`cluster.go` and `HarborRequest` in `harbor.go`:
+requirement. While the platform has bound no resource to that requirement, the
+module hands the kit Harbor's host and repositories alone, so Harbor keeps its
+layers on the cluster's disks. The cluster's health, the cause and detail its
+observe reports when it reads unhealthy, then names no missing Harbor bucket.
+Both types are defined in `operator/robotcluster`, `Config` in `cluster.go` and
+`HarborRequest` in `harbor.go`:
 
 ```go
 var cluster = robotcluster.New(robotcluster.Config{
@@ -10086,9 +10157,38 @@ location.
 
 The cluster's own repository is made private, in the GitHub organisation
 `GITHUB_SCRATCH_OWNER` names. Two components are off unless you switch them
-on: Harbor with `-harbor`, and the cluster autoscaler with `-autoscaler`. With
+on: Harbor, and the cluster autoscaler with `-autoscaler`. Harbor takes one of
+two flags, `-harbor` for its layers in a bucket or `-harbor-on-disk` for its
+layers on the cluster's disks, and the run refuses both together. With
 `-autoscaler` the worker pool keeps one worker and may grow to two, which
 leaves the autoscaler room to order one server.
+
+Harbor needs a name that public DNS resolves to the cluster, because
+cert-manager on the cluster gets Harbor's certificate from Let's Encrypt
+through the ClusterIssuer `letsencrypt-production`, as on a production
+cluster. Let's Encrypt checks the name over HTTP-01, by fetching a token from
+it on port 80, which the cluster's ingress load balancer carries to traefik,
+the cluster's ingress controller. The run therefore names Harbor
+`harbor.<address>.sslip.io`, where `<address>` is that load balancer's public
+IPv4 address with dashes for dots, such as `harbor.188-245-232-92.sslip.io`.
+[sslip.io](https://github.com/cunnie/sslip.io) is a public DNS service that
+answers such a name with the address it spells, and it needs no account. The
+run's `-label` stays out of the name, since sslip.io answers with the first
+address a name spells, and a label such as `run-10-0-0-1` reads as the address
+`10.0.0.1`.
+
+The kit makes the ingress load balancer in its first steps, before any node.
+The run reads its address from Hetzner before each call to the kit, and its
+request switches Harbor on from the first call that finds it. Every gateway,
+which mirrors Harbor's images, and every release the kit renders therefore
+comes after Harbor is on. A rerun on a cluster already built
+finds the address on its first call. The run prints the name once, on the line
+`Harbor serves at`. Every name under sslip.io shares one weekly Let's Encrypt
+limit, which Let's Encrypt has raised for the service, as the
+[page of its operators](https://nip.io/) records. When Harbor's certificate
+stays unissued, run `kubectl -n harbor describe certificate harbor-ingress`
+and `kubectl -n harbor get orders.acme.cert-manager.io -o wide` and read the
+reason for a rate-limit refusal before you look for anything else.
 
 With `-every-location` the pool keeps one worker in each of the three
 locations. Together with `-autoscaler` it may grow to a fourth, which leaves
@@ -10416,6 +10516,19 @@ check and prints the check's log whole, a failed check's included. A failed
 check, like a failed Job judgement, makes the run exit non-zero. Since the
 stand-in refuses the key lease, the check's push into the bucket stays
 unproven by a scratch run.
+
+`-harbor-on-disk` switches Harbor on as `-harbor` does, and binds no bucket,
+so Harbor keeps its layers on the cluster's disks. The run then judges only
+`mitstack-harbor-library` and `mitstack-harbor-pull-account-sync`, asks
+Scaleway for no bucket, and runs Harbor's check. That check pushes an image
+through Harbor, which stores its layers in the claim, and pulls the image back
+by its digest, so this run proves a push and a
+pull with no key lease. To run it, put `-harbor-on-disk` in place of `-harbor`
+in the `go run` line above. That line's `-commit` is `HEAD`, the commit your
+clone has checked out, and the run checks out and runs from it, so that commit
+must know the flag. From the repository's root,
+`git grep -n harbor-on-disk "$(git rev-parse HEAD)" -- cmd/scratch-cluster/main.go`
+prints the flag when it does.
 
 When you are done, delete everything the run made. The teardown needs the same
 label and keys as the run, so in a new shell set `WORKSPACE` and `label` and

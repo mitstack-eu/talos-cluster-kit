@@ -1,0 +1,3585 @@
+
+# Harbor's database is a database slice, so its instances take the flows every slice's instances take.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: harbor
+  labels:
+    mitstack.dev/database-slice: "true"
+  # Argo CD applies this in the wave before the key Job, which runs in the wave before Harbor's parts.
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: harbor-ingress
+  namespace: harbor
+spec:
+  secretName: harbor-ingress-tls
+  dnsNames:
+    - registry.example.com
+  issuerRef:
+    kind: ClusterIssuer
+    name: letsencrypt-production
+---
+# Harbor's core signs the registry's tokens with this key, which nothing outside the namespace needs to trust.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: harbor-token
+  namespace: harbor
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: harbor-token
+  namespace: harbor
+spec:
+  secretName: harbor-token
+  commonName: harbor-token
+  duration: 87600h
+  privateKey:
+    algorithm: RSA
+    size: 4096
+  issuerRef:
+    kind: Issuer
+    name: harbor-token
+---
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: harbor-admin
+  namespace: harbor
+spec:
+  length: 32
+  digits: 8
+  symbols: 0
+  noUpper: false
+  allowRepeat: true
+  secretKeys: [HARBOR_ADMIN_PASSWORD]
+---
+# Each value is generated once, since Harbor's data is encrypted or signed with it.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: harbor-admin
+  namespace: harbor
+spec:
+  refreshPolicy: CreatedOnce
+  target:
+    name: harbor-admin
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: Password
+          name: harbor-admin
+---
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: harbor-secret-key
+  namespace: harbor
+spec:
+  length: 16
+  digits: 4
+  symbols: 0
+  noUpper: false
+  allowRepeat: true
+  secretKeys: [secretKey]
+---
+# Each value is generated once, since Harbor's data is encrypted or signed with it.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: harbor-secret-key
+  namespace: harbor
+spec:
+  refreshPolicy: CreatedOnce
+  target:
+    name: harbor-secret-key
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: Password
+          name: harbor-secret-key
+---
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: harbor-core-secret
+  namespace: harbor
+spec:
+  length: 16
+  digits: 4
+  symbols: 0
+  noUpper: false
+  allowRepeat: true
+  secretKeys: [secret]
+---
+# Each value is generated once, since Harbor's data is encrypted or signed with it.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: harbor-core-secret
+  namespace: harbor
+spec:
+  refreshPolicy: CreatedOnce
+  target:
+    name: harbor-core-secret
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: Password
+          name: harbor-core-secret
+---
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: harbor-xsrf
+  namespace: harbor
+spec:
+  length: 32
+  digits: 8
+  symbols: 0
+  noUpper: false
+  allowRepeat: true
+  secretKeys: [CSRF_KEY]
+---
+# Each value is generated once, since Harbor's data is encrypted or signed with it.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: harbor-xsrf
+  namespace: harbor
+spec:
+  refreshPolicy: CreatedOnce
+  target:
+    name: harbor-xsrf
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: Password
+          name: harbor-xsrf
+---
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: harbor-jobservice-secret
+  namespace: harbor
+spec:
+  length: 16
+  digits: 4
+  symbols: 0
+  noUpper: false
+  allowRepeat: true
+  secretKeys: [JOBSERVICE_SECRET]
+---
+# Each value is generated once, since Harbor's data is encrypted or signed with it.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: harbor-jobservice-secret
+  namespace: harbor
+spec:
+  refreshPolicy: CreatedOnce
+  target:
+    name: harbor-jobservice-secret
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: Password
+          name: harbor-jobservice-secret
+---
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: harbor-registry-http
+  namespace: harbor
+spec:
+  length: 16
+  digits: 4
+  symbols: 0
+  noUpper: false
+  allowRepeat: true
+  secretKeys: [REGISTRY_HTTP_SECRET]
+---
+# Each value is generated once, since Harbor's data is encrypted or signed with it.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: harbor-registry-http
+  namespace: harbor
+spec:
+  refreshPolicy: CreatedOnce
+  target:
+    name: harbor-registry-http
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: Password
+          name: harbor-registry-http
+---
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: harbor-registry-credentials
+  namespace: harbor
+spec:
+  length: 32
+  digits: 8
+  symbols: 0
+  noUpper: false
+  allowRepeat: true
+  secretKeys: [REGISTRY_PASSWD]
+---
+# Each value is generated once, since Harbor's data is encrypted or signed with it.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: harbor-registry-credentials
+  namespace: harbor
+spec:
+  refreshPolicy: CreatedOnce
+  target:
+    name: harbor-registry-credentials
+    template:
+      data:
+        REGISTRY_PASSWD: '{{ .REGISTRY_PASSWD }}'
+        REGISTRY_HTPASSWD: '{{ htpasswd "harbor_registry_user" .REGISTRY_PASSWD "bcrypt" }}'
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: Password
+          name: harbor-registry-credentials
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: harbor-database
+  namespace: harbor
+spec:
+  instances: 3
+  inheritedMetadata:
+    labels:
+      mitstack.dev/app: harbor-database
+  bootstrap:
+    initdb:
+      database: app
+      owner: app
+  storage:
+    size: 5Gi
+  resources:
+    requests:
+      cpu: 50m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: mitstack.dev/burst
+                operator: DoesNotExist
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: topology.kubernetes.io/zone
+      whenUnsatisfiable: DoNotSchedule
+      labelSelector:
+        matchLabels:
+          cnpg.io/cluster: harbor-database
+---
+# The chart's own budget names no namespace, and the component's Application names no destination namespace to give it.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: harbor-core
+  namespace: harbor
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: harbor
+      component: core
+---
+# The chart's own budget names no namespace, and the component's Application names no destination namespace to give it.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: harbor-jobservice
+  namespace: harbor
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: harbor
+      component: jobservice
+---
+# The chart's own budget names no namespace, and the component's Application names no destination namespace to give it.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: harbor-portal
+  namespace: harbor
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: harbor
+      component: portal
+---
+# The chart's own budget names no namespace, and the component's Application names no destination namespace to give it.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: harbor-registry
+  namespace: harbor
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: harbor
+      component: registry
+---
+# The chart's own budget names no namespace, and the component's Application names no destination namespace to give it.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: harbor-trivy
+  namespace: harbor
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: harbor
+      component: trivy
+---
+# The registry reads its bucket key from here, which the key Job writes and nothing in the release holds.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: harbor-bucket-key
+  namespace: harbor
+  # Argo CD applies this in the wave before the key Job, which runs in the wave before Harbor's parts.
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+type: Opaque
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: harbor-ca
+  namespace: harbor
+type: Opaque
+---
+apiVersion: cilium.io/v2
+kind: CiliumClusterwideNetworkPolicy
+metadata:
+  name: mitstack-harbor-flows
+specs:
+- description: "Harbor's parts, its database and its Jobs reach each other and the API server, look names up through Cilium's DNS proxy, and take Traefik's calls."
+  endpointSelector:
+    matchLabels:
+      k8s:io.kubernetes.pod.namespace: harbor
+  ingress:
+  - fromEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: harbor
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: traefik
+  egress:
+  - toEntities: [kube-apiserver]
+  - toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: harbor
+  - toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: kube-system
+        k8s:k8s-app: kube-dns
+    toPorts:
+    - ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]
+      rules:
+        dns:
+        - matchPattern: "*"
+- description: "Harbor's registry reaches the bucket's endpoint on 443."
+  endpointSelector:
+    matchLabels:
+      k8s:io.kubernetes.pod.namespace: harbor
+      k8s:component: registry
+  egress:
+  - toFQDNs:
+    - matchName: s3.storage.example.com
+    toPorts:
+    - ports: [{port: "443", protocol: TCP}]
+- description: "Harbor's scanner downloads its vulnerability databases from the registries that publish them on 443."
+  endpointSelector:
+    matchLabels:
+      k8s:io.kubernetes.pod.namespace: harbor
+      k8s:component: trivy
+  egress:
+  - toFQDNs:
+    - matchName: ghcr.io
+    - matchName: mirror.gcr.io
+    - matchName: pkg-containers.githubusercontent.com
+    toPorts:
+    - ports: [{port: "443", protocol: TCP}]
+- description: "The Harbor check pushes and pulls through Harbor's address on 443, as a node does."
+  endpointSelector:
+    matchLabels:
+      k8s:io.kubernetes.pod.namespace: harbor
+      k8s:app.kubernetes.io/name: mitstack-harbor-check
+  egress:
+  - toFQDNs:
+    - matchName: registry.example.com
+    toPorts:
+    - ports: [{port: "443", protocol: TCP}]
+- description: "Traefik reaches Harbor's portal, its core and the solver of its certificate's HTTP-01 challenge."
+  endpointSelector:
+    matchLabels:
+      k8s:io.kubernetes.pod.namespace: traefik
+  egress:
+  - toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: harbor
+- description: "cert-manager makes its HTTP-01 self-check to Harbor's address on 80."
+  endpointSelector:
+    matchLabels:
+      k8s:io.kubernetes.pod.namespace: cert-manager
+  egress:
+  - toFQDNs:
+    - matchName: registry.example.com
+    toPorts:
+    - ports: [{port: "80", protocol: TCP}]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mitstack-harbor-bucket-key
+  namespace: mitstack-node
+  # Argo CD applies this in the wave before the key Job, which runs in the wave before Harbor's parts.
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+---
+# The key Job may read and write the registry's key Secret and restart the registry, and nothing else of Harbor's.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mitstack-harbor-bucket-key
+  namespace: harbor
+  # Argo CD applies this in the wave before the key Job, which runs in the wave before Harbor's parts.
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+rules:
+- apiGroups: [""]
+  resources: [secrets]
+  resourceNames: [harbor-bucket-key]
+  verbs: [get, patch]
+- apiGroups: [apps]
+  resources: [deployments]
+  resourceNames: [harbor-registry]
+  verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mitstack-harbor-bucket-key
+  namespace: harbor
+  # Argo CD applies this in the wave before the key Job, which runs in the wave before Harbor's parts.
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mitstack-harbor-bucket-key
+subjects:
+- kind: ServiceAccount
+  name: mitstack-harbor-bucket-key
+  namespace: mitstack-node
+---
+# One key run each period harborKeyRunHours sets, each leasing a key that outlives two periods, so the registry holds a
+# live key while the next run, or the one after a failed run, leases its replacement.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: mitstack-harbor-bucket-key
+  namespace: mitstack-node
+  labels:
+    mitstack.dev/subscription: cluster-0a1b2c
+spec:
+  schedule: "6 */6 * * *"
+  concurrencyPolicy: Replace
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        mitstack.dev/rendered-by: talos-cluster-kit
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: mitstack-harbor-bucket-key
+        spec:
+          serviceAccountName: mitstack-harbor-bucket-key
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          affinity:
+            nodeAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                  - matchExpressions:
+                      - key: mitstack.dev/burst
+                        operator: DoesNotExist
+          initContainers:
+            -
+              name: lease
+              image: ghcr.io/mitstack-eu/talos-tools:v0.1.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+              terminationMessagePolicy: FallbackToLogsOnError
+              command: [bash, /usr/local/lib/mitstack/cluster-tokens.sh, bucket-lease]
+              env:
+                - name: PLATFORM_URL
+                  value: "https://platform.example.com"
+                - name: LEASE_RESOURCE
+                  value: "storage.registry-bucket"
+                - name: LEASE_HOURS
+                  value: "14"
+                - name: LEASE_KEY_DIR
+                  value: "/var/run/mitstack-bucket-key"
+                - name: HOME
+                  value: /tmp
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                - name: token
+                  mountPath: /var/run/mitstack
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+                - name: bucket-key
+                  mountPath: /var/run/mitstack-bucket-key
+          containers:
+            - name: write-key
+              image: ghcr.io/mitstack-eu/talos-tools:v0.1.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+              terminationMessagePolicy: FallbackToLogsOnError
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  cpu: 250m
+                  memory: 128Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              command:
+                - bash
+                - -c
+                - |
+                    #!/usr/bin/env bash
+                    # Hands the bucket key the lease wrote to Harbor's registry with its expiry, then restarts the registry, once it is
+                    # deployed, so it signs with that key.
+                    # Usage: MITSTACK_BUCKET_KEY_DIR=<dir holding accessKey, secretKey and expiresAt> MITSTACK_HARBOR_NAMESPACE=<namespace>
+                    #   MITSTACK_HARBOR_KEY_SECRET=<Secret the registry reads> MITSTACK_HARBOR_REGISTRY=<Deployment> bucket-key.sh
+                    # It exists so Harbor stores its layers with a leased key that the key CronJob replaces before it lapses.
+                    set -euo pipefail
+                    shopt -s inherit_errexit
+
+                    # The last line of the log is the failed pod's message, which the node report carries.
+                    fail() {
+                      printf 'harbor bucket key: %s\n' "$*" >&2
+                      exit 1
+                    }
+
+                    for name in MITSTACK_BUCKET_KEY_DIR MITSTACK_HARBOR_NAMESPACE MITSTACK_HARBOR_KEY_SECRET MITSTACK_HARBOR_REGISTRY; do
+                      [ -n "${!name:-}" ] || fail "$name is not set"
+                    done
+
+                    # A lease that found the registry's key lasting writes none.
+                    if [ ! -s "$MITSTACK_BUCKET_KEY_DIR/accessKey" ]; then
+                      echo "harbor bucket key: the lease wrote no key, so the registry keeps the key it has"
+                      exit 0
+                    fi
+
+                    # The patch reaches kubectl on its standard input, so the key never shows in a process list.
+                    patch=$(jq -cn --rawfile access "$MITSTACK_BUCKET_KEY_DIR/accessKey" --rawfile secret "$MITSTACK_BUCKET_KEY_DIR/secretKey" \
+                      --rawfile expires "$MITSTACK_BUCKET_KEY_DIR/expiresAt" '{metadata: {annotations: {"mitstack.dev/lease-expires-at": $expires}},
+                        data: {REGISTRY_STORAGE_S3_ACCESSKEY: ($access | @base64), REGISTRY_STORAGE_S3_SECRETKEY: ($secret | @base64)}}') ||
+                      fail "the leased key cannot be read"
+                    kubectl -n "$MITSTACK_HARBOR_NAMESPACE" patch secret "$MITSTACK_HARBOR_KEY_SECRET" --type merge --patch-file /dev/stdin <<<"$patch" ||
+                      fail "the Secret $MITSTACK_HARBOR_KEY_SECRET cannot take the key"
+                    registry=$(kubectl -n "$MITSTACK_HARBOR_NAMESPACE" get deployment "$MITSTACK_HARBOR_REGISTRY" --ignore-not-found -o name) ||
+                      fail "the registry's Deployment cannot be read"
+                    if [ -z "$registry" ]; then
+                      echo "harbor bucket key: the registry starts on the newly leased key"
+                      exit 0
+                    fi
+                    kubectl -n "$MITSTACK_HARBOR_NAMESPACE" rollout restart "deployment/$MITSTACK_HARBOR_REGISTRY" ||
+                      fail "the registry cannot be restarted onto the key"
+                    echo "harbor bucket key: the registry restarts onto the newly leased key"
+              env:
+                - name: MITSTACK_BUCKET_KEY_DIR
+                  value: /var/run/mitstack-bucket-key
+                - name: MITSTACK_HARBOR_NAMESPACE
+                  value: harbor
+                - name: MITSTACK_HARBOR_KEY_SECRET
+                  value: harbor-bucket-key
+                - name: MITSTACK_HARBOR_REGISTRY
+                  value: harbor-registry
+                - name: HOME
+                  value: /tmp
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+                - name: bucket-key
+                  mountPath: /var/run/mitstack-bucket-key
+                  readOnly: true
+          volumes:
+            - name: tmp
+              emptyDir:
+                medium: Memory
+                sizeLimit: 16Mi
+            # The lease writes the bucket's key here, in the pod's memory alone, until the Job hands it to the registry.
+            - name: bucket-key
+              emptyDir:
+                medium: Memory
+            - name: token
+              secret:
+                secretName: mitstack-report-token
+                defaultMode: 0440
+---
+# The key Job's own pod, run in each sync before Harbor's parts, so the registry starts on a key and a fresh Harbor need
+# not wait up to a run period for it.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: mitstack-harbor-bucket-key-sync
+  namespace: mitstack-node
+  labels:
+    mitstack.dev/rendered-by: talos-cluster-kit
+  # Argo CD applies wave 0, which holds the registry, only once this Job in wave -1 has ended, and deletes it when it
+  # succeeds.
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/sync-wave: "-1"
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
+# The spec sits as deep as the CronJob's Job spec, since both render the one pod.
+spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: mitstack-harbor-bucket-key
+        spec:
+          serviceAccountName: mitstack-harbor-bucket-key
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          affinity:
+            nodeAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                  - matchExpressions:
+                      - key: mitstack.dev/burst
+                        operator: DoesNotExist
+          initContainers:
+            -
+              name: lease
+              image: ghcr.io/mitstack-eu/talos-tools:v0.1.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+              terminationMessagePolicy: FallbackToLogsOnError
+              command: [bash, /usr/local/lib/mitstack/cluster-tokens.sh, bucket-lease]
+              env:
+                - name: PLATFORM_URL
+                  value: "https://platform.example.com"
+                - name: LEASE_RESOURCE
+                  value: "storage.registry-bucket"
+                - name: LEASE_HOURS
+                  value: "14"
+                - name: LEASE_KEY_DIR
+                  value: "/var/run/mitstack-bucket-key"
+                - name: LEASE_KEY_KEEP_HOURS
+                  value: "8"
+                - name: LEASE_KEY_SECRET
+                  value: "harbor/harbor-bucket-key"
+                - name: HOME
+                  value: /tmp
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                - name: token
+                  mountPath: /var/run/mitstack
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+                - name: bucket-key
+                  mountPath: /var/run/mitstack-bucket-key
+          containers:
+            - name: write-key
+              image: ghcr.io/mitstack-eu/talos-tools:v0.1.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+              terminationMessagePolicy: FallbackToLogsOnError
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  cpu: 250m
+                  memory: 128Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              command:
+                - bash
+                - -c
+                - |
+                    #!/usr/bin/env bash
+                    # Hands the bucket key the lease wrote to Harbor's registry with its expiry, then restarts the registry, once it is
+                    # deployed, so it signs with that key.
+                    # Usage: MITSTACK_BUCKET_KEY_DIR=<dir holding accessKey, secretKey and expiresAt> MITSTACK_HARBOR_NAMESPACE=<namespace>
+                    #   MITSTACK_HARBOR_KEY_SECRET=<Secret the registry reads> MITSTACK_HARBOR_REGISTRY=<Deployment> bucket-key.sh
+                    # It exists so Harbor stores its layers with a leased key that the key CronJob replaces before it lapses.
+                    set -euo pipefail
+                    shopt -s inherit_errexit
+
+                    # The last line of the log is the failed pod's message, which the node report carries.
+                    fail() {
+                      printf 'harbor bucket key: %s\n' "$*" >&2
+                      exit 1
+                    }
+
+                    for name in MITSTACK_BUCKET_KEY_DIR MITSTACK_HARBOR_NAMESPACE MITSTACK_HARBOR_KEY_SECRET MITSTACK_HARBOR_REGISTRY; do
+                      [ -n "${!name:-}" ] || fail "$name is not set"
+                    done
+
+                    # A lease that found the registry's key lasting writes none.
+                    if [ ! -s "$MITSTACK_BUCKET_KEY_DIR/accessKey" ]; then
+                      echo "harbor bucket key: the lease wrote no key, so the registry keeps the key it has"
+                      exit 0
+                    fi
+
+                    # The patch reaches kubectl on its standard input, so the key never shows in a process list.
+                    patch=$(jq -cn --rawfile access "$MITSTACK_BUCKET_KEY_DIR/accessKey" --rawfile secret "$MITSTACK_BUCKET_KEY_DIR/secretKey" \
+                      --rawfile expires "$MITSTACK_BUCKET_KEY_DIR/expiresAt" '{metadata: {annotations: {"mitstack.dev/lease-expires-at": $expires}},
+                        data: {REGISTRY_STORAGE_S3_ACCESSKEY: ($access | @base64), REGISTRY_STORAGE_S3_SECRETKEY: ($secret | @base64)}}') ||
+                      fail "the leased key cannot be read"
+                    kubectl -n "$MITSTACK_HARBOR_NAMESPACE" patch secret "$MITSTACK_HARBOR_KEY_SECRET" --type merge --patch-file /dev/stdin <<<"$patch" ||
+                      fail "the Secret $MITSTACK_HARBOR_KEY_SECRET cannot take the key"
+                    registry=$(kubectl -n "$MITSTACK_HARBOR_NAMESPACE" get deployment "$MITSTACK_HARBOR_REGISTRY" --ignore-not-found -o name) ||
+                      fail "the registry's Deployment cannot be read"
+                    if [ -z "$registry" ]; then
+                      echo "harbor bucket key: the registry starts on the newly leased key"
+                      exit 0
+                    fi
+                    kubectl -n "$MITSTACK_HARBOR_NAMESPACE" rollout restart "deployment/$MITSTACK_HARBOR_REGISTRY" ||
+                      fail "the registry cannot be restarted onto the key"
+                    echo "harbor bucket key: the registry restarts onto the newly leased key"
+              env:
+                - name: MITSTACK_BUCKET_KEY_DIR
+                  value: /var/run/mitstack-bucket-key
+                - name: MITSTACK_HARBOR_NAMESPACE
+                  value: harbor
+                - name: MITSTACK_HARBOR_KEY_SECRET
+                  value: harbor-bucket-key
+                - name: MITSTACK_HARBOR_REGISTRY
+                  value: harbor-registry
+                - name: HOME
+                  value: /tmp
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+                - name: bucket-key
+                  mountPath: /var/run/mitstack-bucket-key
+                  readOnly: true
+          volumes:
+            - name: tmp
+              emptyDir:
+                medium: Memory
+                sizeLimit: 16Mi
+            # The lease writes the bucket's key here, in the pod's memory alone, until the Job hands it to the registry.
+            - name: bucket-key
+              emptyDir:
+                medium: Memory
+            - name: token
+              secret:
+                secretName: mitstack-report-token
+                defaultMode: 0440
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mitstack-harbor-pull-account
+  namespace: harbor
+---
+# Creating a Secret cannot be narrowed to its name, so the pull account Job may create any Secret in Harbor's namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mitstack-harbor-pull-account
+  namespace: harbor
+rules:
+- apiGroups: [""]
+  resources: [secrets]
+  verbs: [create]
+- apiGroups: [""]
+  resources: [secrets]
+  resourceNames: [harbor-pull-account]
+  verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mitstack-harbor-pull-account
+  namespace: harbor
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mitstack-harbor-pull-account
+subjects:
+- kind: ServiceAccount
+  name: mitstack-harbor-pull-account
+  namespace: harbor
+---
+# External Secrets reads the pull Secret as this account to copy it into each namespace labelled to pull from Harbor.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mitstack-harbor-pull-reader
+  namespace: harbor
+automountServiceAccountToken: false
+---
+# Kyverno's signature login reader also reads the pull Secret, to check an image's signature in Harbor.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mitstack-harbor-pull-reader
+  namespace: harbor
+rules:
+- apiGroups: [""]
+  resources: [secrets]
+  resourceNames: [harbor-pull-account]
+  verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mitstack-harbor-pull-reader
+  namespace: harbor
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mitstack-harbor-pull-reader
+subjects:
+- kind: ServiceAccount
+  name: mitstack-harbor-pull-reader
+  namespace: harbor
+- kind: ServiceAccount
+  name: mitstack-signature-logins
+  namespace: kyverno
+---
+apiVersion: external-secrets.io/v1
+kind: ClusterSecretStore
+metadata:
+  name: mitstack-harbor-pull-reader
+spec:
+  conditions:
+  - namespaceSelector:
+      matchLabels:
+        mitstack.dev/harbor-pull: "true"
+  provider:
+    kubernetes:
+      remoteNamespace: harbor
+      server:
+        caProvider:
+          type: ConfigMap
+          name: kube-root-ca.crt
+          key: ca.crt
+          namespace: harbor
+      auth:
+        serviceAccount:
+          name: mitstack-harbor-pull-reader
+          namespace: harbor
+---
+# The copy follows each new pull account within the refresh, long before the account it replaces lapses.
+apiVersion: external-secrets.io/v1
+kind: ClusterExternalSecret
+metadata:
+  name: harbor-pull-account
+spec:
+  externalSecretName: harbor-pull-account
+  namespaceSelectors:
+  - matchLabels:
+      mitstack.dev/harbor-pull: "true"
+  refreshTime: 1m
+  externalSecretSpec:
+    refreshInterval: 15m
+    secretStoreRef:
+      kind: ClusterSecretStore
+      name: mitstack-harbor-pull-reader
+    target:
+      name: harbor-pull-account
+      template:
+        type: kubernetes.io/dockerconfigjson
+    data:
+    - secretKey: .dockerconfigjson
+      remoteRef:
+        key: harbor-pull-account
+        property: .dockerconfigjson
+---
+# Twice a day, an account that lives a day, so the account a pull reads never lapses.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: mitstack-harbor-pull-account
+  namespace: harbor
+  labels:
+    mitstack.dev/subscription: cluster-0a1b2c
+spec:
+  schedule: "6 7,19 * * *"
+  concurrencyPolicy: Replace
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        mitstack.dev/rendered-by: talos-cluster-kit
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: mitstack-harbor-pull-account
+            mitstack.dev/app: mitstack-harbor-pull-account
+        spec:
+          serviceAccountName: mitstack-harbor-pull-account
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          affinity:
+            nodeAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                  - matchExpressions:
+                      - key: mitstack.dev/burst
+                        operator: DoesNotExist
+          containers:
+            - name: pull-account
+              image: ghcr.io/mitstack-eu/talos-tools:v0.1.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+              terminationMessagePolicy: FallbackToLogsOnError
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  cpu: 250m
+                  memory: 128Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              command:
+                - bash
+                - -c
+                - |
+                    #!/usr/bin/env bash
+                    # Replaces the pull account with a robot account that lives a day and may pull from every project, writes it as a
+                    # docker config Secret, and deletes this Job's expired accounts. With MITSTACK_PULL_KEEP_EXISTING=true it does nothing
+                    # while that Secret stands.
+                    # Usage: HARBOR_API=<Harbor's core URL> HARBOR_ADMIN_PASSWORD_FILE=<file> MITSTACK_REGISTRY_HOST=<host>
+                    #   MITSTACK_PULL_SECRET=<Secret> MITSTACK_HARBOR_NAMESPACE=<namespace> [MITSTACK_PULL_KEEP_EXISTING=true] pull-account.sh
+                    # It exists so no pull from Harbor goes without an account, and no account outlives a day.
+                    set -euo pipefail
+                    shopt -s inherit_errexit
+
+                    # The last line of the log is the failed pod's message, which the node report carries.
+                    fail() {
+                      printf 'harbor pull account: %s\n' "$*" >&2
+                      exit 1
+                    }
+
+                    for name in HARBOR_API HARBOR_ADMIN_PASSWORD_FILE MITSTACK_REGISTRY_HOST MITSTACK_PULL_SECRET MITSTACK_HARBOR_NAMESPACE; do
+                      [ -n "${!name:-}" ] || fail "$name is not set"
+                    done
+                    readonly prefix=mitstack-pull-
+
+                    if [ "${MITSTACK_PULL_KEEP_EXISTING:-}" = true ]; then
+                      existing=$(kubectl -n "$MITSTACK_HARBOR_NAMESPACE" get secret "$MITSTACK_PULL_SECRET" --ignore-not-found -o name) ||
+                        fail "the Secret $MITSTACK_PULL_SECRET cannot be read"
+                      if [ -n "$existing" ]; then
+                        echo "harbor pull account: the Secret $MITSTACK_PULL_SECRET holds an account, which the twice-daily run replaces"
+                        exit 0
+                      fi
+                    fi
+
+                    password=$(<"$HARBOR_ADMIN_PASSWORD_FILE") || fail "the admin password cannot be read"
+                    [[ $password =~ ^[A-Za-z0-9]+$ ]] || fail "the admin password holds a character a curl config line cannot carry"
+
+                    # harbor <method> <path> [body] calls Harbor's API as its admin, whose password reaches curl on its standard input.
+                    harbor() {
+                      local args=(-sSf --config - -X "$1" -H 'Content-Type: application/json')
+                      [ -z "${3:-}" ] || args+=(--data "$3")
+                      printf 'user = "admin:%s"\n' "$password" | curl "${args[@]}" "$HARBOR_API/api/v2.0$2" || fail "Harbor refused $1 $2"
+                    }
+
+                    request=$(jq -cn --arg name "$prefix$(date -u +%Y%m%d%H%M%S)" '{name: $name, level: "system", duration: 1,
+                      permissions: [{kind: "project", namespace: "*", access: [{resource: "repository", action: "pull"}]}]}')
+                    robot=$(harbor POST /robots "$request")
+                    auth=$(jq -j '.name + ":" + .secret' <<<"$robot" | base64 -w0)
+                    jq -n --arg name "$MITSTACK_PULL_SECRET" --arg namespace "$MITSTACK_HARBOR_NAMESPACE" --arg host "$MITSTACK_REGISTRY_HOST" --arg auth "$auth" \
+                      '{apiVersion: "v1", kind: "Secret", type: "kubernetes.io/dockerconfigjson", metadata: {name: $name, namespace: $namespace},
+                        data: {".dockerconfigjson": ({auths: {($host): {auth: $auth}}} | tojson | @base64)}}' |
+                      kubectl apply --server-side --field-manager=mitstack-harbor-pull-account -f - >/dev/null || fail "the Secret $MITSTACK_PULL_SECRET cannot be written"
+                    echo "harbor pull account: $(jq -r .name <<<"$robot") pulls until $(jq -r .expires_at <<<"$robot")"
+
+                    expired=$(harbor GET '/robots?page_size=100' | jq -r --arg prefix "robot\$$prefix" --argjson now "$(date -u +%s)" \
+                      '.[] | select((.name | startswith($prefix)) and .expires_at > 0 and .expires_at <= $now) | .id')
+                    for id in $expired; do
+                      harbor DELETE "/robots/$id" >/dev/null
+                      echo "harbor pull account: deleted the expired account $id"
+                    done
+              env:
+                - name: HARBOR_API
+                  value: http://harbor-core.harbor.svc
+                - name: HARBOR_ADMIN_PASSWORD_FILE
+                  value: /var/run/harbor-admin/HARBOR_ADMIN_PASSWORD
+                - name: MITSTACK_REGISTRY_HOST
+                  value: registry.example.com
+                - name: MITSTACK_PULL_SECRET
+                  value: harbor-pull-account
+                - name: MITSTACK_HARBOR_NAMESPACE
+                  value: harbor
+                - name: HOME
+                  value: /tmp
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+                - name: harbor-admin
+                  mountPath: /var/run/harbor-admin
+                  readOnly: true
+          volumes:
+            - name: tmp
+              emptyDir:
+                medium: Memory
+                sizeLimit: 16Mi
+            - name: harbor-admin
+              secret:
+                secretName: harbor-admin
+                defaultMode: 0440
+---
+# The pull account Job's own pod, run after each sync so a fresh Harbor need not wait for the next of PullHour and
+# PullHourLater for its first pull account.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: mitstack-harbor-pull-account-sync
+  namespace: harbor
+  labels:
+    mitstack.dev/rendered-by: talos-cluster-kit
+  # Argo CD runs the Job after each sync of Harbor's Application once all its objects read healthy, so first at install
+  # once Harbor answers, and deletes it when it succeeds.
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
+# The spec sits as deep as the CronJob's Job spec, since both render the one pod.
+spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: mitstack-harbor-pull-account
+            mitstack.dev/app: mitstack-harbor-pull-account
+        spec:
+          serviceAccountName: mitstack-harbor-pull-account
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          affinity:
+            nodeAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                  - matchExpressions:
+                      - key: mitstack.dev/burst
+                        operator: DoesNotExist
+          containers:
+            - name: pull-account
+              image: ghcr.io/mitstack-eu/talos-tools:v0.1.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+              terminationMessagePolicy: FallbackToLogsOnError
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  cpu: 250m
+                  memory: 128Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              command:
+                - bash
+                - -c
+                - |
+                    #!/usr/bin/env bash
+                    # Replaces the pull account with a robot account that lives a day and may pull from every project, writes it as a
+                    # docker config Secret, and deletes this Job's expired accounts. With MITSTACK_PULL_KEEP_EXISTING=true it does nothing
+                    # while that Secret stands.
+                    # Usage: HARBOR_API=<Harbor's core URL> HARBOR_ADMIN_PASSWORD_FILE=<file> MITSTACK_REGISTRY_HOST=<host>
+                    #   MITSTACK_PULL_SECRET=<Secret> MITSTACK_HARBOR_NAMESPACE=<namespace> [MITSTACK_PULL_KEEP_EXISTING=true] pull-account.sh
+                    # It exists so no pull from Harbor goes without an account, and no account outlives a day.
+                    set -euo pipefail
+                    shopt -s inherit_errexit
+
+                    # The last line of the log is the failed pod's message, which the node report carries.
+                    fail() {
+                      printf 'harbor pull account: %s\n' "$*" >&2
+                      exit 1
+                    }
+
+                    for name in HARBOR_API HARBOR_ADMIN_PASSWORD_FILE MITSTACK_REGISTRY_HOST MITSTACK_PULL_SECRET MITSTACK_HARBOR_NAMESPACE; do
+                      [ -n "${!name:-}" ] || fail "$name is not set"
+                    done
+                    readonly prefix=mitstack-pull-
+
+                    if [ "${MITSTACK_PULL_KEEP_EXISTING:-}" = true ]; then
+                      existing=$(kubectl -n "$MITSTACK_HARBOR_NAMESPACE" get secret "$MITSTACK_PULL_SECRET" --ignore-not-found -o name) ||
+                        fail "the Secret $MITSTACK_PULL_SECRET cannot be read"
+                      if [ -n "$existing" ]; then
+                        echo "harbor pull account: the Secret $MITSTACK_PULL_SECRET holds an account, which the twice-daily run replaces"
+                        exit 0
+                      fi
+                    fi
+
+                    password=$(<"$HARBOR_ADMIN_PASSWORD_FILE") || fail "the admin password cannot be read"
+                    [[ $password =~ ^[A-Za-z0-9]+$ ]] || fail "the admin password holds a character a curl config line cannot carry"
+
+                    # harbor <method> <path> [body] calls Harbor's API as its admin, whose password reaches curl on its standard input.
+                    harbor() {
+                      local args=(-sSf --config - -X "$1" -H 'Content-Type: application/json')
+                      [ -z "${3:-}" ] || args+=(--data "$3")
+                      printf 'user = "admin:%s"\n' "$password" | curl "${args[@]}" "$HARBOR_API/api/v2.0$2" || fail "Harbor refused $1 $2"
+                    }
+
+                    request=$(jq -cn --arg name "$prefix$(date -u +%Y%m%d%H%M%S)" '{name: $name, level: "system", duration: 1,
+                      permissions: [{kind: "project", namespace: "*", access: [{resource: "repository", action: "pull"}]}]}')
+                    robot=$(harbor POST /robots "$request")
+                    auth=$(jq -j '.name + ":" + .secret' <<<"$robot" | base64 -w0)
+                    jq -n --arg name "$MITSTACK_PULL_SECRET" --arg namespace "$MITSTACK_HARBOR_NAMESPACE" --arg host "$MITSTACK_REGISTRY_HOST" --arg auth "$auth" \
+                      '{apiVersion: "v1", kind: "Secret", type: "kubernetes.io/dockerconfigjson", metadata: {name: $name, namespace: $namespace},
+                        data: {".dockerconfigjson": ({auths: {($host): {auth: $auth}}} | tojson | @base64)}}' |
+                      kubectl apply --server-side --field-manager=mitstack-harbor-pull-account -f - >/dev/null || fail "the Secret $MITSTACK_PULL_SECRET cannot be written"
+                    echo "harbor pull account: $(jq -r .name <<<"$robot") pulls until $(jq -r .expires_at <<<"$robot")"
+
+                    expired=$(harbor GET '/robots?page_size=100' | jq -r --arg prefix "robot\$$prefix" --argjson now "$(date -u +%s)" \
+                      '.[] | select((.name | startswith($prefix)) and .expires_at > 0 and .expires_at <= $now) | .id')
+                    for id in $expired; do
+                      harbor DELETE "/robots/$id" >/dev/null
+                      echo "harbor pull account: deleted the expired account $id"
+                    done
+              env:
+                - name: HARBOR_API
+                  value: http://harbor-core.harbor.svc
+                - name: HARBOR_ADMIN_PASSWORD_FILE
+                  value: /var/run/harbor-admin/HARBOR_ADMIN_PASSWORD
+                - name: MITSTACK_REGISTRY_HOST
+                  value: registry.example.com
+                - name: MITSTACK_PULL_SECRET
+                  value: harbor-pull-account
+                - name: MITSTACK_HARBOR_NAMESPACE
+                  value: harbor
+                - name: MITSTACK_PULL_KEEP_EXISTING
+                  value: "true"
+                - name: HOME
+                  value: /tmp
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+                - name: harbor-admin
+                  mountPath: /var/run/harbor-admin
+                  readOnly: true
+          volumes:
+            - name: tmp
+              emptyDir:
+                medium: Memory
+                sizeLimit: 16Mi
+            - name: harbor-admin
+              secret:
+                secretName: harbor-admin
+                defaultMode: 0440
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mitstack-harbor-library
+  namespace: harbor
+automountServiceAccountToken: false
+---
+# Harbor's first start creates the project library public, so after each sync this Job deletes it while it is empty.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: mitstack-harbor-library
+  namespace: harbor
+  labels:
+    mitstack.dev/rendered-by: talos-cluster-kit
+  # Argo CD runs the Job after each sync of Harbor's Application once all its objects read healthy, so first at install
+  # once Harbor answers, and deletes it when it succeeds.
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
+spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: mitstack-harbor-library
+            mitstack.dev/app: mitstack-harbor-library
+        spec:
+          serviceAccountName: mitstack-harbor-library
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          affinity:
+            nodeAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                  - matchExpressions:
+                      - key: mitstack.dev/burst
+                        operator: DoesNotExist
+          containers:
+            - name: library
+              image: ghcr.io/mitstack-eu/talos-tools:v0.1.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+              terminationMessagePolicy: FallbackToLogsOnError
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  cpu: 250m
+                  memory: 128Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              command:
+                - bash
+                - -c
+                - |
+                    #!/usr/bin/env bash
+                    # Deletes library, the project Harbor's first start creates public, and succeeds when Harbor holds none.
+                    # Usage: HARBOR_API=<Harbor's core URL> HARBOR_ADMIN_PASSWORD_FILE=<file> library.sh
+                    # It exists because no Harbor setting creates library private or leaves it out, and a public project serves anonymous
+                    # pulls.
+                    set -euo pipefail
+                    shopt -s inherit_errexit
+
+                    # The last line of the log is the failed pod's message, which the node report carries.
+                    fail() {
+                      printf 'harbor library: %s\n' "$*" >&2
+                      exit 1
+                    }
+
+                    for name in HARBOR_API HARBOR_ADMIN_PASSWORD_FILE; do
+                      [ -n "${!name:-}" ] || fail "$name is not set"
+                    done
+
+                    password=$(<"$HARBOR_ADMIN_PASSWORD_FILE") || fail "the admin password cannot be read"
+                    [[ $password =~ ^[A-Za-z0-9]+$ ]] || fail "the admin password holds a character a curl config line cannot carry"
+
+                    # The header makes Harbor read library as a project's name, and the admin's password reaches curl on its standard input.
+                    code=$(printf 'user = "admin:%s"\n' "$password" | curl -sS --config - -o /dev/null -w '%{http_code}' -X DELETE \
+                      -H 'X-Is-Resource-Name: true' "$HARBOR_API/api/v2.0/projects/library") || fail "Harbor's core does not answer"
+                    case $code in
+                      200) echo "harbor library: deleted the project library" ;;
+                      404) echo "harbor library: Harbor holds no project library" ;;
+                      412) fail "the project library holds repositories, so Harbor keeps it" ;;
+                      *) fail "Harbor answered $code to deleting the project library" ;;
+                    esac
+              env:
+                - name: HARBOR_API
+                  value: http://harbor-core.harbor.svc
+                - name: HARBOR_ADMIN_PASSWORD_FILE
+                  value: /var/run/harbor-admin/HARBOR_ADMIN_PASSWORD
+                - name: HOME
+                  value: /tmp
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+                - name: harbor-admin
+                  mountPath: /var/run/harbor-admin
+                  readOnly: true
+          volumes:
+            - name: tmp
+              emptyDir:
+                medium: Memory
+                sizeLimit: 16Mi
+            - name: harbor-admin
+              secret:
+                secretName: harbor-admin
+                defaultMode: 0440
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mitstack-harbor-check
+  namespace: harbor
+automountServiceAccountToken: false
+---
+# Every hour, a push and a pull through Harbor's address, so a Harbor that stops storing, serving or guarding images
+# shows as a failed Job in the node report.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: mitstack-harbor-check
+  namespace: harbor
+  labels:
+    mitstack.dev/subscription: cluster-0a1b2c
+spec:
+  schedule: "6 * * * *"
+  concurrencyPolicy: Replace
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        mitstack.dev/rendered-by: talos-cluster-kit
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: mitstack-harbor-check
+            mitstack.dev/app: mitstack-harbor-check
+        spec:
+          serviceAccountName: mitstack-harbor-check
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          affinity:
+            nodeAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                  - matchExpressions:
+                      - key: mitstack.dev/burst
+                        operator: DoesNotExist
+          containers:
+            - name: check
+              image: ghcr.io/mitstack-eu/talos-tools:v0.1.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+              terminationMessagePolicy: FallbackToLogsOnError
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  cpu: 250m
+                  memory: 128Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              command:
+                - bash
+                - -c
+                - |
+                    #!/usr/bin/env bash
+                    # Pushes one image built from nothing to Harbor through its address, pulls it back with the pull account, fails when
+                    # Harbor serves it to an anonymous pull or holds a public project, and reports the pushed digest.
+                    # Usage: HARBOR_API=<Harbor's core URL> HARBOR_ADMIN_PASSWORD_FILE=<file> MITSTACK_REGISTRY_HOST=<host>
+                    #   MITSTACK_PULL_CONFIG=<docker config file> MITSTACK_CHECK_PROJECT=<project> MITSTACK_TERMINATION_LOG=<file> check.sh
+                    # It exists so a Harbor that stops storing, serving or guarding images shows as a failed Job in the node report.
+                    set -euo pipefail
+                    shopt -s inherit_errexit
+
+                    # The last line of the log is the failed pod's message, which the node report carries.
+                    fail() {
+                      printf 'harbor check: %s\n' "$*" >&2
+                      exit 1
+                    }
+
+                    for name in HARBOR_API HARBOR_ADMIN_PASSWORD_FILE MITSTACK_REGISTRY_HOST MITSTACK_PULL_CONFIG MITSTACK_CHECK_PROJECT \
+                      MITSTACK_TERMINATION_LOG; do
+                      [ -n "${!name:-}" ] || fail "$name is not set"
+                    done
+                    readonly registry="https://$MITSTACK_REGISTRY_HOST" repository="$MITSTACK_CHECK_PROJECT/probe" tag=check
+                    readonly manifest_type=application/vnd.oci.image.manifest.v1+json
+
+                    password=$(<"$HARBOR_ADMIN_PASSWORD_FILE") || fail "the admin password cannot be read"
+                    [[ $password =~ ^[A-Za-z0-9]+$ ]] || fail "the admin password holds a character a curl config line cannot carry"
+                    [ -s "$MITSTACK_PULL_CONFIG" ] || fail "no pull account exists yet, which the pull account Job writes"
+                    pull_account=$(jq -er --arg host "$MITSTACK_REGISTRY_HOST" '.auths[$host].auth' "$MITSTACK_PULL_CONFIG" | base64 -d) ||
+                      fail "the pull account names no account for $MITSTACK_REGISTRY_HOST"
+                    [[ $pull_account =~ ^[A-Za-z0-9\$._:-]+$ ]] || fail "the pull account holds a character a curl config line cannot carry"
+                    work=$(mktemp -d)
+
+                    # token <user:password, or nothing> <actions> prints a registry token for the repository, with the account on curl's
+                    # standard input so it never shows in a process list.
+                    token() {
+                      { [ -z "$1" ] || printf 'user = "%s"\n' "$1"; } |
+                        curl -sSf --config - "$registry/service/token?service=harbor-registry&scope=repository:$repository:$2" | jq -er .token
+                    }
+
+                    # call <token> <curl arguments> calls the registry with the token on curl's standard input.
+                    call() {
+                      local bearer=$1
+                      shift
+                      printf 'header = "Authorization: Bearer %s"\n' "$bearer" | curl -sS --config - "$@"
+                    }
+
+                    digest_of() { printf 'sha256:%s' "$(sha256sum "$1" | cut -d' ' -f1)"; }
+
+                    # push_blob <file> uploads the file as a blob of the repository.
+                    push_blob() {
+                      local location code
+                      location=$(call "$push" -f -X POST -o /dev/null -w '%header{location}' "$registry/v2/$repository/blobs/uploads/") ||
+                        fail "Harbor refused to start an upload"
+                      if [[ $location == /* ]]; then
+                        location=$registry$location
+                      fi
+                      if [[ $location == *\?* ]]; then
+                        location+='&'
+                      else
+                        location+='?'
+                      fi
+                      code=$(call "$push" -X PUT -o /dev/null -w '%{http_code}' -H 'Content-Type: application/octet-stream' \
+                        --data-binary "@$1" "${location}digest=$(digest_of "$1")")
+                      [ "$code" = 201 ] || fail "Harbor answered $code to the upload of a blob"
+                    }
+
+                    project=$(jq -cn --arg name "$MITSTACK_CHECK_PROJECT" '{project_name: $name, metadata: {public: "false"}}')
+                    code=$(printf 'user = "admin:%s"\n' "$password" | curl -sS --config - -o /dev/null -w '%{http_code}' -X POST \
+                      -H 'Content-Type: application/json' --data "$project" "$HARBOR_API/api/v2.0/projects")
+                    [[ $code == 201 || $code == 409 ]] || fail "Harbor answered $code to creating the project $MITSTACK_CHECK_PROJECT"
+
+                    # The image is one empty tar archive, 1024 zero bytes, and the config that names it.
+                    head -c 1024 /dev/zero >"$work/layer"
+                    jq -cn --arg layer "$(digest_of "$work/layer")" \
+                      '{architecture: "amd64", os: "linux", rootfs: {type: "layers", diff_ids: [$layer]}, config: {}}' >"$work/config"
+                    jq -cn --arg type "$manifest_type" --arg config "$(digest_of "$work/config")" --argjson config_size "$(stat -c %s "$work/config")" \
+                      --arg layer "$(digest_of "$work/layer")" \
+                      '{schemaVersion: 2, mediaType: $type,
+                        config: {mediaType: "application/vnd.oci.image.config.v1+json", digest: $config, size: $config_size},
+                        layers: [{mediaType: "application/vnd.oci.image.layer.v1.tar", digest: $layer, size: 1024}]}' >"$work/manifest"
+                    pushed=$(digest_of "$work/manifest")
+
+                    push=$(token "admin:$password" push,pull) || fail "Harbor gave the admin no token to push"
+                    push_blob "$work/layer"
+                    push_blob "$work/config"
+                    code=$(call "$push" -X PUT -o /dev/null -w '%{http_code}' -H "Content-Type: $manifest_type" --data-binary "@$work/manifest" \
+                      "$registry/v2/$repository/manifests/$tag")
+                    [ "$code" = 201 ] || fail "Harbor answered $code to the push of the image's manifest"
+
+                    pull=$(token "$pull_account" pull) || fail "Harbor gave the pull account no token"
+                    call "$pull" -f -o "$work/pulled" -H "Accept: $manifest_type" "$registry/v2/$repository/manifests/$tag" ||
+                      fail "the pull account cannot pull the image back"
+                    [ "$(digest_of "$work/pulled")" = "$pushed" ] || fail "the image pulled back is not the image pushed"
+
+                    anonymous=$(token "" pull) || fail "Harbor gave an anonymous caller no token"
+                    code=$(call "$anonymous" -o /dev/null -w '%{http_code}' -H "Accept: $manifest_type" "$registry/v2/$repository/manifests/$tag")
+                    [ "$code" != 200 ] || fail "Harbor serves an anonymous pull of $repository"
+
+                    # Any project on the first page of public ones fails the check, so one page names enough of them.
+                    public=$(printf 'user = "admin:%s"\n' "$password" | curl -sSf --config - "$HARBOR_API/api/v2.0/projects?public=true&page_size=10" |
+                      jq -r '[.[].name] | join(", ")') || fail "Harbor refused to list its public projects"
+                    [ -z "$public" ] || fail "Harbor holds the public project $public, which serves anonymous pulls"
+
+                    printf '%s\n' "$pushed" >"$MITSTACK_TERMINATION_LOG"
+                    echo "harbor check: digest=$pushed"
+              env:
+                - name: HARBOR_API
+                  value: http://harbor-core.harbor.svc
+                - name: HARBOR_ADMIN_PASSWORD_FILE
+                  value: /var/run/harbor-admin/HARBOR_ADMIN_PASSWORD
+                - name: MITSTACK_REGISTRY_HOST
+                  value: registry.example.com
+                - name: MITSTACK_PULL_CONFIG
+                  value: /var/run/harbor-pull/.dockerconfigjson
+                - name: MITSTACK_CHECK_PROJECT
+                  value: mitstack-check
+                - name: MITSTACK_TERMINATION_LOG
+                  value: /dev/termination-log
+                - name: HOME
+                  value: /tmp
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+                - name: harbor-admin
+                  mountPath: /var/run/harbor-admin
+                  readOnly: true
+                - name: harbor-pull
+                  mountPath: /var/run/harbor-pull
+                  readOnly: true
+          volumes:
+            - name: tmp
+              emptyDir:
+                medium: Memory
+                sizeLimit: 16Mi
+            - name: harbor-admin
+              secret:
+                secretName: harbor-admin
+                defaultMode: 0440
+            # The pull account Job writes this Secret, so a check before its first run reads no account and says so.
+            - name: harbor-pull
+              secret:
+                secretName: harbor-pull-account
+                defaultMode: 0440
+                optional: true
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: openbao-public
+  namespace: openbao
+  annotations:
+    traefik.ingress.kubernetes.io/service.serversscheme: https
+    traefik.ingress.kubernetes.io/service.serverstransport: openbao-openbao-public@kubernetescrd
+spec:
+  selector:
+    app.kubernetes.io/instance: "openbao"
+    app.kubernetes.io/name: "openbao"
+    component: "server"
+    openbao-active: "true"
+  ports:
+    - name: https
+      port: 8200
+      targetPort: 8200
+---
+apiVersion: traefik.io/v1alpha1
+kind: ServersTransport
+metadata:
+  name: openbao-public
+  namespace: openbao
+spec:
+  serverName: openbao-active.openbao.svc
+  rootCAs:
+    - configMap: openbao-ca
+---
+# A run logs in, reads its robot and revokes its token at Harbor's host, and no other OpenBao path is routed. The
+# router takes the certificate Harbor's Ingress loads for the host, since Traefik picks a certificate by the name asked.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: openbao-public
+  namespace: openbao
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: registry.example.com
+      http:
+        paths:
+          - path: /v1/auth/jwt/login
+            pathType: Exact
+            backend:
+              service:
+                name: openbao-public
+                port:
+                  number: 8200
+          - path: /v1/harbor/creds/
+            pathType: Prefix
+            backend:
+              service:
+                name: openbao-public
+                port:
+                  number: 8200
+          - path: /v1/auth/token/revoke-self
+            pathType: Exact
+            backend:
+              service:
+                name: openbao-public
+                port:
+                  number: 8200
+---
+apiVersion: cilium.io/v2
+kind: CiliumClusterwideNetworkPolicy
+metadata:
+  name: mitstack-harbor-openbao-flows
+specs:
+- description: "OpenBao takes Traefik's and the engine account Job's calls, checks a run's token against GitHub's issuer, and its engine calls Harbor's core."
+  endpointSelector:
+    matchLabels:
+      k8s:io.kubernetes.pod.namespace: openbao
+      k8s:app.kubernetes.io/name: openbao
+  ingress:
+  - fromEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: traefik
+        k8s:app.kubernetes.io/name: traefik
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: harbor
+        k8s:app.kubernetes.io/name: mitstack-harbor-engine-account
+    toPorts:
+    - ports: [{port: "8200", protocol: TCP}, {port: "15008", protocol: TCP}]
+  egress:
+  - toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: kube-system
+        k8s:k8s-app: kube-dns
+    toPorts:
+    - ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]
+      rules:
+        dns:
+        - matchPattern: "*"
+  - toFQDNs:
+    - matchName: token.actions.githubusercontent.com
+    toPorts:
+    - ports: [{port: "443", protocol: TCP}]
+  - toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: harbor
+        k8s:component: core
+    toPorts:
+    - ports: [{port: "8080", protocol: TCP}, {port: "15008", protocol: TCP}]
+- description: "Traefik reaches OpenBao's API for the three routed paths."
+  endpointSelector:
+    matchLabels:
+      k8s:io.kubernetes.pod.namespace: traefik
+      k8s:app.kubernetes.io/name: traefik
+  egress:
+  - toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: openbao
+        k8s:app.kubernetes.io/name: openbao
+    toPorts:
+    - ports: [{port: "8200", protocol: TCP}, {port: "15008", protocol: TCP}]
+- description: "Harbor's core takes the engine's calls from OpenBao."
+  endpointSelector:
+    matchLabels:
+      k8s:io.kubernetes.pod.namespace: harbor
+      k8s:component: core
+  ingress:
+  - fromEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: openbao
+        k8s:app.kubernetes.io/name: openbao
+    toPorts:
+    - ports: [{port: "8080", protocol: TCP}, {port: "15008", protocol: TCP}]
+- description: "The engine account Job writes the engine's account to OpenBao."
+  endpointSelector:
+    matchLabels:
+      k8s:io.kubernetes.pod.namespace: harbor
+      k8s:app.kubernetes.io/name: mitstack-harbor-engine-account
+  egress:
+  - toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: openbao
+        k8s:app.kubernetes.io/name: openbao
+    toPorts:
+    - ports: [{port: "8200", protocol: TCP}, {port: "15008", protocol: TCP}]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mitstack-harbor-engine-account
+  namespace: harbor
+automountServiceAccountToken: false
+---
+# Half past each hour, after the hourly OpenBao setup has written the role this Job logs in through. It is no sync
+# hook, since a sync before that first setup run would fail on the missing role.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: mitstack-harbor-engine-account
+  namespace: harbor
+  labels:
+    mitstack.dev/subscription: cluster-0a1b2c
+spec:
+  schedule: "30 * * * *"
+  concurrencyPolicy: Replace
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        mitstack.dev/rendered-by: talos-cluster-kit
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: mitstack-harbor-engine-account
+            mitstack.dev/app: mitstack-harbor-engine-account
+        spec:
+          serviceAccountName: mitstack-harbor-engine-account
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          affinity:
+            nodeAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                  - matchExpressions:
+                      - key: mitstack.dev/burst
+                        operator: DoesNotExist
+          containers:
+            - name: engine-account
+              image: ghcr.io/mitstack-eu/talos-tools:v0.1.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+              terminationMessagePolicy: FallbackToLogsOnError
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  cpu: 250m
+                  memory: 128Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              command:
+                - bash
+                - -c
+                - |
+                    #!/usr/bin/env bash
+                    # Keeps OpenBao's Harbor engine on a robot account of its own: creates each listed project Harbor lacks, has each
+                    # listed project scan each image pushed to it, makes the account for the listed projects unless OpenBao holds it and
+                    # Harbor takes it, and deletes the engine's other accounts, every one of them once no project is listed.
+                    # Usage: HARBOR_API=<Harbor's core URL> HARBOR_ADMIN_PASSWORD_FILE=<file> MITSTACK_HARBOR_PROJECTS=<JSON list of projects>
+                    #   MITSTACK_OPENBAO_ADDR=<URL> MITSTACK_OPENBAO_CA=<file> MITSTACK_OPENBAO_JWT_FILE=<file> MITSTACK_OPENBAO_ROLE=<role>
+                    #   engine-account.sh
+                    # It exists so the engine makes each run's robot with an account that may create and delete robots only in the listed
+                    # projects, and no such account outlives the list.
+                    set -euo pipefail
+                    shopt -s inherit_errexit
+
+                    fail() {
+                      printf 'harbor engine account: %s\n' "$*" >&2
+                      exit 1
+                    }
+
+                    say() {
+                      printf 'harbor engine account: %s\n' "$*"
+                    }
+
+                    for name in HARBOR_API HARBOR_ADMIN_PASSWORD_FILE MITSTACK_HARBOR_PROJECTS MITSTACK_OPENBAO_ADDR MITSTACK_OPENBAO_CA \
+                      MITSTACK_OPENBAO_JWT_FILE MITSTACK_OPENBAO_ROLE; do
+                      [ -n "${!name:-}" ] || fail "$name is not set"
+                    done
+                    jq -e 'type == "array" and all(.[]; type == "string" and test("^[a-z0-9]+([._-][a-z0-9]+)*$"))' \
+                      <<<"$MITSTACK_HARBOR_PROJECTS" >/dev/null || fail "MITSTACK_HARBOR_PROJECTS is no list of Harbor project names"
+                    readonly prefix=mitstack-engine-
+                    # Harbor names a robot robot$<name>. The kubelet turns two dollar signs in a row in this script into one, so the sign
+                    # never stands directly before a variable here.
+                    readonly robot_prefix='robot$'
+
+                    password=$(<"$HARBOR_ADMIN_PASSWORD_FILE") || fail "the admin password cannot be read"
+                    [[ $password =~ ^[A-Za-z0-9]+$ ]] || fail "the admin password holds a character a curl config line cannot carry"
+
+                    # harbor <method> <path> [body] [header] calls Harbor's API as its admin, whose password reaches curl on its standard
+                    # input.
+                    harbor() {
+                      local args=(-sSf --config - -X "$1" -H 'Content-Type: application/json')
+                      [ -z "${3:-}" ] || args+=(--data "$3")
+                      [ -z "${4:-}" ] || args+=(-H "$4")
+                      printf 'user = "admin:%s"\n' "$password" | curl "${args[@]}" "$HARBOR_API/api/v2.0$2" || fail "Harbor refused $1 $2"
+                    }
+
+                    token=""
+
+                    # bao <method> <path> [body] calls OpenBao with the token held, which reaches curl on its standard input and the body
+                    # through a file descriptor, so neither reaches the process list.
+                    bao() {
+                      local args=(-sSf --proto '=https' --cacert "$MITSTACK_OPENBAO_CA" -X "$1" -H @- -H 'Content-Type: application/json')
+                      # A process substitution's descriptor closes with the command that opened it, so curl opens it in the same command.
+                      if [ -n "${3:-}" ]; then
+                        printf 'X-Vault-Token: %s\n' "$token" | curl "${args[@]}" --data-binary @<(printf '%s' "$3") "$MITSTACK_OPENBAO_ADDR/v1/$2"
+                      else
+                        printf 'X-Vault-Token: %s\n' "$token" | curl "${args[@]}" "$MITSTACK_OPENBAO_ADDR/v1/$2"
+                      fi
+                    }
+
+                    # revoke ends the token at once; one left behind lapses with its role's five-minute lifetime.
+                    revoke() {
+                      bao POST auth/token/revoke-self >/dev/null || printf 'harbor engine account: OpenBao kept this Job'"'"'s token, which lapses in five minutes\n' >&2
+                    }
+
+                    log_in() {
+                      local request answer
+                      request=$(jq -cn --arg role "$MITSTACK_OPENBAO_ROLE" --rawfile jwt "$MITSTACK_OPENBAO_JWT_FILE" '{role: $role, jwt: ($jwt | rtrimstr("\n"))}') ||
+                        fail "the service account token at $MITSTACK_OPENBAO_JWT_FILE cannot be read"
+                      answer=$(curl -sSf --proto '=https' --cacert "$MITSTACK_OPENBAO_CA" -H 'Content-Type: application/json' \
+                        --data-binary @<(printf '%s' "$request") "$MITSTACK_OPENBAO_ADDR/v1/auth/kubernetes/login") ||
+                        fail "OpenBao refused this Job's login through the role $MITSTACK_OPENBAO_ROLE, which the OpenBao setup Job writes while a repository pushes to Harbor"
+                      token=$(jq -er '.auth.client_token | select(test("^[A-Za-z0-9._-]+$"))' <<<"$answer") || fail "OpenBao's answer to the login holds no token"
+                      trap revoke EXIT
+                    }
+
+                    # project_exists asks Harbor's exact name check, since Harbor's project list matches a name as a substring.
+                    project_exists() {
+                      local status
+                      status=$(printf 'user = "admin:%s"\n' "$password" | curl -sS --config - --head -o /dev/null -w '%{http_code}' \
+                        "$HARBOR_API/api/v2.0/projects?project_name=$1") || fail "asking Harbor whether the project $1 exists failed"
+                      case $status in
+                        200) return 0 ;;
+                        404) return 1 ;;
+                        *) fail "Harbor answered $status to asking whether the project $1 exists" ;;
+                      esac
+                    }
+
+                    # scan_on_push has Harbor scan each image pushed to the project, naming it by the header without which Harbor reads a
+                    # name as an id; Harbor keeps each metadata key the update leaves out.
+                    scan_on_push() {
+                      local by_name='X-Is-Resource-Name: true' scanning
+                      scanning=$(harbor GET "/projects/$1" "" "$by_name" | jq -r '.metadata.auto_scan // "false"') ||
+                        fail "reading whether the project $1 scans on push failed"
+                      [ "$scanning" != true ] || return 0
+                      harbor PUT "/projects/$1" '{"metadata":{"auto_scan":"true"}}' "$by_name" >/dev/null
+                      say "the project $1 scans each image pushed to it"
+                    }
+
+                    keep_listed_projects() {
+                      local project
+                      for project in $(jq -r 'unique | .[]' <<<"$MITSTACK_HARBOR_PROJECTS"); do
+                        if project_exists "$project"; then
+                          scan_on_push "$project"
+                          continue
+                        fi
+                        harbor POST /projects "$(jq -cn --arg project "$project" '{project_name: $project, metadata: {public: "false", auto_scan: "true"}}')" >/dev/null
+                        say "created the private project $project, which scans each image pushed to it"
+                      done
+                    }
+
+                    account_request() {
+                      jq -cn --arg name "$1" --argjson projects "$MITSTACK_HARBOR_PROJECTS" '{name: $name, level: "system", duration: -1,
+                        permissions: ([{kind: "system", namespace: "/", access: [{resource: "robot", action: "list"}]}] + ($projects | unique | map({kind: "project",
+                          namespace: ., access: [{resource: "robot", action: "create"}, {resource: "robot", action: "delete"},
+                            {resource: "repository", action: "pull"}, {resource: "repository", action: "push"}]})))}'
+                    }
+
+                    # list_robots prints every robot Harbor holds as one JSON list, reading Harbor's list a page at a time.
+                    list_robots() {
+                      local page=1 robots='[]' answer
+                      while :; do
+                        # Harbor may answer an empty page as null.
+                        answer=$(harbor GET "/robots?page=$page&page_size=100" | jq -c '. // []')
+                        robots=$(jq -c --argjson page "$answer" '. + $page' <<<"$robots")
+                        [ "$(jq length <<<"$answer")" -eq 100 ] || break
+                        page=$((page + 1))
+                      done
+                      printf '%s' "$robots"
+                    }
+
+                    # held_account prints the account OpenBao's engine holds, or nothing when OpenBao answers that it holds none.
+                    held_account() {
+                      local answer status
+                      answer=$(printf 'X-Vault-Token: %s\n' "$token" | curl -sS --proto '=https' --cacert "$MITSTACK_OPENBAO_CA" -H @- \
+                        -w '\n%{http_code}' "$MITSTACK_OPENBAO_ADDR/v1/harbor/config") || fail "reading the engine's account from OpenBao failed, so this Job changed nothing"
+                      status=${answer##*$'\n'}
+                      case $status in
+                        200) jq -er '.data.username' <<<"${answer%$'\n'*}" || fail "OpenBao's answer names no account for the engine, so this Job changed nothing" ;;
+                        404) ;;
+                        *) fail "OpenBao answered $status to reading the engine's account, so this Job changed nothing" ;;
+                      esac
+                    }
+
+                    # harbor_takes has the engine check the account it holds against Harbor, by writing the account's name alone so the
+                    # engine keeps its password. It succeeds when Harbor takes the account and fails when the engine's check fails.
+                    harbor_takes() {
+                      local status
+                      status=$(printf 'X-Vault-Token: %s\n' "$token" | curl -sS --proto '=https' --cacert "$MITSTACK_OPENBAO_CA" -H @- -H 'Content-Type: application/json' \
+                        --data-binary @<(jq -cn --arg username "$1" '{username: $username}') -o /dev/null -w '%{http_code}' "$MITSTACK_OPENBAO_ADDR/v1/harbor/config") ||
+                        fail "asking OpenBao's engine to check the account $1 against Harbor failed, so this Job changed nothing"
+                      case $status in
+                        2??) return 0 ;;
+                        400) return 1 ;;
+                        *) fail "OpenBao answered $status to checking the engine's account $1 against Harbor, so this Job changed nothing" ;;
+                      esac
+                    }
+
+                    # delete_engine_accounts deletes each of the engine's accounts in robots but keep.
+                    delete_engine_accounts() {
+                      local robots=$1 keep=$2 id
+                      for id in $(jq -r --arg prefix "$robot_prefix$prefix" --arg keep "$keep" '.[] | select((.name | startswith($prefix)) and .name != $keep) | .id' <<<"$robots"); do
+                        harbor DELETE "/robots/$id" >/dev/null
+                        say "deleted the engine's earlier account $id"
+                      done
+                    }
+
+                    main() {
+                      local name account robots held robot config id
+                      if jq -e 'length == 0' <<<"$MITSTACK_HARBOR_PROJECTS" >/dev/null; then
+                        # Assigned apart, since a failure inside a substitution passed as an argument does not end the script.
+                        robots=$(list_robots)
+                        delete_engine_accounts "$robots" ""
+                        say "no repository pushes to Harbor, so the engine holds no account"
+                        return
+                      fi
+                      # The account's name follows the listed projects, so a changed list makes a new account.
+                      name=$prefix$(jq -cj unique <<<"$MITSTACK_HARBOR_PROJECTS" | sha256sum | cut -c1-12)
+                      account=$robot_prefix$name
+                      log_in
+                      keep_listed_projects
+                      robots=$(list_robots)
+                      held=$(held_account)
+                      if [ "$held" = "$account" ] && jq -e --arg held "$held" 'any(.[]; .name == $held)' <<<"$robots" >/dev/null; then
+                        if harbor_takes "$held"; then
+                          say "OpenBao's engine holds the account $held made for the listed projects, and Harbor takes it"
+                          delete_engine_accounts "$robots" "$held"
+                          return
+                        fi
+                        say "Harbor refused the account $held OpenBao's engine holds, so this Job replaces it"
+                      fi
+                      # An account of this name here is one Harbor refused, or one left by a run that ended before writing it.
+                      for id in $(jq -r --arg account "$account" '.[] | select(.name == $account) | .id' <<<"$robots"); do
+                        harbor DELETE "/robots/$id" >/dev/null
+                      done
+                      robot=$(harbor POST /robots "$(account_request "$name")")
+                      # The engine keeps the password it held when a write names none, so an answer without its secret is refused here.
+                      if ! config=$(jq -ce --arg url "$HARBOR_API" 'select(.name and .secret) | {url: $url, username: .name, password: .secret}' <<<"$robot"); then
+                        harbor DELETE "/robots/$(jq -r .id <<<"$robot")" >/dev/null
+                        fail "Harbor's answer to creating the engine's account holds no name or secret, so this Job deleted it and the engine keeps the account it held"
+                      fi
+                      if ! bao POST harbor/config "$config" >/dev/null; then
+                        # The engine stores an account before it checks it against Harbor, so a refused write may still have stored it.
+                        held=$(held_account)
+                        if [ "$held" = "$account" ]; then
+                          fail "OpenBao stored the engine's account $held but its check against Harbor failed, so the account stays for the next run"
+                        fi
+                        harbor DELETE "/robots/$(jq -r .id <<<"$robot")" >/dev/null
+                        fail "OpenBao refused the engine's account $(jq -r .name <<<"$robot"), so this Job deleted it and the engine keeps the account it held"
+                      fi
+                      say "OpenBao's engine holds the account $(jq -r .name <<<"$robot") for the listed projects"
+                      delete_engine_accounts "$robots" "$account"
+                    }
+
+                    main "$@"
+              env:
+                - name: HARBOR_API
+                  value: http://harbor-core.harbor.svc
+                - name: HARBOR_ADMIN_PASSWORD_FILE
+                  value: /var/run/harbor-admin/HARBOR_ADMIN_PASSWORD
+                - name: MITSTACK_HARBOR_PROJECTS
+                  value: "[\"shop\",\"tools\"]"
+                - name: MITSTACK_OPENBAO_ADDR
+                  value: https://openbao-active.openbao.svc:8200
+                - name: MITSTACK_OPENBAO_CA
+                  value: /etc/mitstack/openbao-ca/ca.crt
+                - name: MITSTACK_OPENBAO_JWT_FILE
+                  value: /var/run/secrets/openbao/token
+                - name: MITSTACK_OPENBAO_ROLE
+                  value: harbor-engine-account
+                - name: HOME
+                  value: /tmp
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+                - name: harbor-admin
+                  mountPath: /var/run/harbor-admin
+                  readOnly: true
+                - name: openbao-ca
+                  mountPath: /etc/mitstack/openbao-ca
+                  readOnly: true
+                - name: openbao-token
+                  mountPath: /var/run/secrets/openbao
+                  readOnly: true
+          volumes:
+            - name: tmp
+              emptyDir:
+                medium: Memory
+                sizeLimit: 16Mi
+            - name: harbor-admin
+              secret:
+                secretName: harbor-admin
+                defaultMode: 0440
+            - name: openbao-ca
+              configMap:
+                name: openbao-ca
+            - name: openbao-token
+              projected:
+                sources:
+                  - serviceAccountToken:
+                      path: token
+                      expirationSeconds: 600
+
+---
+# Generated by scripts/render-components.sh from the harbor 1.19.4 chart.
+# Edit components/render/ or the script and render again, never this file.
+---
+# Source: harbor/templates/core/core-secret.yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: harbor-core
+  namespace: "harbor"
+  labels:
+    heritage: Helm
+    release: harbor
+    chart: harbor
+    app: "harbor"
+    app.kubernetes.io/instance: harbor
+    app.kubernetes.io/name: harbor
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: harbor
+    app.kubernetes.io/version: "2.15.4"
+type: Opaque
+data:
+---
+# Source: harbor/templates/jobservice/jobservice-secrets.yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: "harbor-jobservice"
+  namespace: "harbor"
+  labels:
+    heritage: Helm
+    release: harbor
+    chart: harbor
+    app: "harbor"
+    app.kubernetes.io/instance: harbor
+    app.kubernetes.io/name: harbor
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: harbor
+    app.kubernetes.io/version: "2.15.4"
+type: Opaque
+data:
+---
+# Source: harbor/templates/registry/registry-secret.yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: "harbor-registry"
+  namespace: "harbor"
+  labels:
+    heritage: Helm
+    release: harbor
+    chart: harbor
+    app: "harbor"
+    app.kubernetes.io/instance: harbor
+    app.kubernetes.io/name: harbor
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: harbor
+    app.kubernetes.io/version: "2.15.4"
+type: Opaque
+data:
+---
+# Source: harbor/templates/registry/registryctl-secret.yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: "harbor-registryctl"
+  namespace: "harbor"
+  labels:
+    heritage: Helm
+    release: harbor
+    chart: harbor
+    app: "harbor"
+    app.kubernetes.io/instance: harbor
+    app.kubernetes.io/name: harbor
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: harbor
+    app.kubernetes.io/version: "2.15.4"
+type: Opaque
+data:
+---
+# Source: harbor/templates/core/core-cm.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: harbor-core
+  namespace: "harbor"
+  labels:
+    heritage: Helm
+    release: harbor
+    chart: harbor
+    app: "harbor"
+    app.kubernetes.io/instance: harbor
+    app.kubernetes.io/name: harbor
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: harbor
+    app.kubernetes.io/version: "2.15.4"
+data:
+  app.conf: |+
+    appname = Harbor
+    runmode = prod
+    enablegzip = true
+
+    [prod]
+    httpport = 8080
+  PORT: "8080"
+  DATABASE_TYPE: "postgresql"
+  POSTGRESQL_HOST: "harbor-database-rw"
+  POSTGRESQL_PORT: "5432"
+  POSTGRESQL_USERNAME: "app"
+  POSTGRESQL_DATABASE: "app"
+  POSTGRESQL_SSLMODE: "require"
+  POSTGRESQL_MAX_IDLE_CONNS: "100"
+  POSTGRESQL_MAX_OPEN_CONNS: "900"
+  EXT_ENDPOINT: "https://registry.example.com"
+  CORE_URL: "http://harbor-core:80"
+  JOBSERVICE_URL: "http://harbor-jobservice"
+  REGISTRY_URL: "http://harbor-registry:5000"
+  TOKEN_SERVICE_URL: "http://harbor-core:80/service/token"
+  CORE_LOCAL_URL: "http://127.0.0.1:8080"
+  WITH_TRIVY: "true"
+  TRIVY_ADAPTER_URL: "http://harbor-trivy:8080"
+  REGISTRY_STORAGE_PROVIDER_NAME: "s3"
+  LOG_LEVEL: "info"
+  CONFIG_PATH: "/etc/core/app.conf"
+  CHART_CACHE_DRIVER: "redis"
+  _REDIS_URL_CORE: "redis://harbor-redis:6379/0?idle_timeout_seconds=30"
+  _REDIS_URL_REG: "redis://harbor-redis:6379/2?idle_timeout_seconds=30"  
+  PORTAL_URL: "http://harbor-portal"
+  REGISTRY_CONTROLLER_URL: "http://harbor-registry:8080"
+  REGISTRY_CREDENTIAL_USERNAME: "harbor_registry_user"
+  HTTP_PROXY: ""
+  HTTPS_PROXY: ""
+  NO_PROXY: "harbor-core,harbor-jobservice,harbor-database,harbor-registry,harbor-portal,harbor-trivy,harbor-exporter,127.0.0.1,localhost,.local,.internal"
+  PERMITTED_REGISTRY_TYPES_FOR_PROXY_CACHE: "docker-hub,harbor,azure-acr,ali-acr,aws-ecr,google-gcr,docker-registry,github-ghcr,jfrog-artifactory"
+  REPLICATION_ADAPTER_WHITELIST: "ali-acr,aws-ecr,azure-acr,docker-hub,docker-registry,github-ghcr,google-gcr,harbor,huawei-SWR,jfrog-artifactory,tencent-tcr,volcengine-cr"
+  QUOTA_UPDATE_PROVIDER: "db"
+---
+# Source: harbor/templates/jobservice/jobservice-cm-env.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: "harbor-jobservice-env"
+  namespace: "harbor"
+  labels:
+    heritage: Helm
+    release: harbor
+    chart: harbor
+    app: "harbor"
+    app.kubernetes.io/instance: harbor
+    app.kubernetes.io/name: harbor
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: harbor
+    app.kubernetes.io/version: "2.15.4"
+data:
+  CORE_URL: "http://harbor-core:80"
+  TOKEN_SERVICE_URL: "http://harbor-core:80/service/token"
+  REGISTRY_URL: "http://harbor-registry:5000"
+  REGISTRY_CONTROLLER_URL: "http://harbor-registry:8080"
+  REGISTRY_CREDENTIAL_USERNAME: "harbor_registry_user"
+  REGISTRY_HTTP_CLIENT_TIMEOUT: "30"
+
+  JOBSERVICE_WEBHOOK_JOB_MAX_RETRY: "3"
+  JOBSERVICE_WEBHOOK_JOB_HTTP_CLIENT_TIMEOUT: "3"
+
+  LOG_LEVEL: "info"
+  HTTP_PROXY: ""
+  HTTPS_PROXY: ""
+  NO_PROXY: "harbor-core,harbor-jobservice,harbor-database,harbor-registry,harbor-portal,harbor-trivy,harbor-exporter,127.0.0.1,localhost,.local,.internal"
+---
+# Source: harbor/templates/jobservice/jobservice-cm.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: "harbor-jobservice"
+  namespace: "harbor"
+  labels:
+    heritage: Helm
+    release: harbor
+    chart: harbor
+    app: "harbor"
+    app.kubernetes.io/instance: harbor
+    app.kubernetes.io/name: harbor
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: harbor
+    app.kubernetes.io/version: "2.15.4"
+data:
+  config.yml: |+
+    #Server listening port
+    protocol: "http"
+    port: 8080
+    worker_pool:
+      workers: 10
+      backend: "redis"
+      redis_pool:
+        redis_url: "redis://harbor-redis:6379/1"
+        namespace: "harbor_job_service_namespace"
+        idle_timeout_second: 3600
+    job_loggers:
+      - name: "STD_OUTPUT"
+        level: INFO
+    metric:
+      enabled: false
+      path: /metrics
+      port: 8001
+    #Loggers for the job service
+    loggers:
+      - name: "STD_OUTPUT"
+        level: INFO
+    reaper:
+      # the max time to wait for a task to finish, if unfinished after max_update_hours, the task will be mark as error, but the task will continue to run, default value is 24
+      max_update_hours: 24
+      # the max time for execution in running state without new task created
+      max_dangling_hours: 168
+# Talos trims each document before it decodes it, so this line keeps the value above whole.
+---
+# Source: harbor/templates/portal/configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: "harbor-portal"
+  namespace: "harbor"
+  labels:
+    heritage: Helm
+    release: harbor
+    chart: harbor
+    app: "harbor"
+    app.kubernetes.io/instance: harbor
+    app.kubernetes.io/name: harbor
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: harbor
+    app.kubernetes.io/version: "2.15.4"
+data:
+  nginx.conf: |+
+    worker_processes auto;
+    pid /tmp/nginx.pid;
+    events {
+        worker_connections  1024;
+    }
+    http {
+        client_body_temp_path /tmp/client_body_temp;
+        proxy_temp_path /tmp/proxy_temp;
+        fastcgi_temp_path /tmp/fastcgi_temp;
+        uwsgi_temp_path /tmp/uwsgi_temp;
+        scgi_temp_path /tmp/scgi_temp;
+        server {
+            listen 8080;
+            server_name  localhost;
+            root   /usr/share/nginx/html;
+            index  index.html index.htm;
+            include /etc/nginx/mime.types;
+            gzip on;
+            gzip_min_length 1000;
+            gzip_proxied expired no-cache no-store private auth;
+            gzip_types text/plain text/css application/json application/javascript application/x-javascript text/xml application/xml application/xml+rss text/javascript;
+            location /devcenter-api-2.0 {
+                try_files $uri $uri/ /swagger-ui-index.html;
+            }
+            location / {
+                try_files $uri $uri/ /index.html;
+            }
+            location = /index.html {
+                add_header Cache-Control "no-store, no-cache, must-revalidate";
+            }
+        }
+    }
+# Talos trims each document before it decodes it, so this line keeps the value above whole.
+---
+# Source: harbor/templates/registry/registry-cm.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: "harbor-registry"
+  namespace: "harbor"
+  labels:
+    heritage: Helm
+    release: harbor
+    chart: harbor
+    app: "harbor"
+    app.kubernetes.io/instance: harbor
+    app.kubernetes.io/name: harbor
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: harbor
+    app.kubernetes.io/version: "2.15.4"
+data:
+  config.yml: |+
+    version: 0.1
+    log:
+      level: info
+      fields:
+        service: registry
+    storage:
+      s3:
+        region: nl-ams
+        bucket: registry-layers
+        regionendpoint: https://s3.storage.example.com
+        rootdirectory: /harbor/cluster-0a1b2c
+      cache:
+        layerinfo: redis
+      maintenance:
+        uploadpurging:
+          enabled: true
+          age: 168h
+          interval: 24h
+          dryrun: false
+      delete:
+        enabled: true
+      redirect:
+        disable: true
+    redis:
+      addr: harbor-redis:6379
+      db: 2
+      username: ""
+      password: ""
+      readtimeout: 10s
+      writetimeout: 10s
+      dialtimeout: 10s
+      enableTLS: false
+      pool:
+        maxidle: 100
+        maxactive: 500
+        idletimeout: 60s
+    http:
+      addr: :5000
+      relativeurls: false
+      # set via environment variable
+      # secret: placeholder
+      debug:
+        addr: localhost:5001
+    auth:
+      htpasswd:
+        realm: harbor-registry-basic-realm
+        path: /etc/registry/passwd
+    validation:
+      disabled: true
+    compatibility:
+      schema1:
+        enabled: true
+  ctl-config.yml: |+
+    ---
+    protocol: "http"
+    port: 8080
+    log_level: info
+    registry_config: "/etc/registry/config.yml"
+# Talos trims each document before it decodes it, so this line keeps the value above whole.
+---
+# Source: harbor/templates/registry/registryctl-cm.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: "harbor-registryctl"
+  namespace: "harbor"
+  labels:
+    heritage: Helm
+    release: harbor
+    chart: harbor
+    app: "harbor"
+    app.kubernetes.io/instance: harbor
+    app.kubernetes.io/name: harbor
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: harbor
+    app.kubernetes.io/version: "2.15.4"
+data:
+---
+# Source: harbor/templates/core/core-svc.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: harbor-core
+  namespace: "harbor"
+  labels:
+    heritage: Helm
+    release: harbor
+    chart: harbor
+    app: "harbor"
+    app.kubernetes.io/instance: harbor
+    app.kubernetes.io/name: harbor
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: harbor
+    app.kubernetes.io/version: "2.15.4"
+spec:
+  ports:
+    - name: http-web
+      port: 80
+      targetPort: 8080
+  selector:
+    release: harbor
+    app: "harbor"
+    component: core
+---
+# Source: harbor/templates/jobservice/jobservice-svc.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: "harbor-jobservice"
+  namespace: "harbor"
+  labels:
+    heritage: Helm
+    release: harbor
+    chart: harbor
+    app: "harbor"
+    app.kubernetes.io/instance: harbor
+    app.kubernetes.io/name: harbor
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: harbor
+    app.kubernetes.io/version: "2.15.4"
+spec:
+  ports:
+    - name: http-jobservice
+      port: 80
+      targetPort: 8080
+  selector:
+    release: harbor
+    app: "harbor"
+    component: jobservice
+---
+# Source: harbor/templates/portal/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: "harbor-portal"
+  namespace: "harbor"
+  labels:
+    heritage: Helm
+    release: harbor
+    chart: harbor
+    app: "harbor"
+    app.kubernetes.io/instance: harbor
+    app.kubernetes.io/name: harbor
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: harbor
+    app.kubernetes.io/version: "2.15.4"
+spec:
+  ports:
+    - port: 80
+      targetPort: 8080
+  selector:
+    release: harbor
+    app: "harbor"
+    component: portal
+---
+# Source: harbor/templates/redis/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: harbor-redis
+  namespace: "harbor"
+  labels:
+    heritage: Helm
+    release: harbor
+    chart: harbor
+    app: "harbor"
+    app.kubernetes.io/instance: harbor
+    app.kubernetes.io/name: harbor
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: harbor
+    app.kubernetes.io/version: "2.15.4"
+spec:
+  ports:
+    - port: 6379
+  selector:
+    release: harbor
+    app: "harbor"
+    component: redis
+---
+# Source: harbor/templates/registry/registry-svc.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: "harbor-registry"
+  namespace: "harbor"
+  labels:
+    heritage: Helm
+    release: harbor
+    chart: harbor
+    app: "harbor"
+    app.kubernetes.io/instance: harbor
+    app.kubernetes.io/name: harbor
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: harbor
+    app.kubernetes.io/version: "2.15.4"
+spec:
+  ports:
+    - name: http-registry
+      port: 5000
+
+    - name: http-controller
+      port: 8080
+  selector:
+    release: harbor
+    app: "harbor"
+    component: registry
+---
+# Source: harbor/templates/trivy/trivy-svc.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: "harbor-trivy"
+  namespace: "harbor"
+  labels:
+    heritage: Helm
+    release: harbor
+    chart: harbor
+    app: "harbor"
+    app.kubernetes.io/instance: harbor
+    app.kubernetes.io/name: harbor
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: harbor
+    app.kubernetes.io/version: "2.15.4"
+spec:
+  ports:
+    - name: http-trivy
+      protocol: TCP
+      port: 8080
+  selector:
+    release: harbor
+    app: "harbor"
+    component: trivy
+---
+# Source: harbor/templates/core/core-dpl.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: harbor-core
+  namespace: "harbor"
+  labels:
+    heritage: Helm
+    release: harbor
+    chart: harbor
+    app: "harbor"
+    app.kubernetes.io/instance: harbor
+    app.kubernetes.io/name: harbor
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: harbor
+    app.kubernetes.io/version: "2.15.4"
+    component: core
+    app.kubernetes.io/component: core
+spec:
+  replicas: 3
+  revisionHistoryLimit: 10
+  selector:
+    matchLabels:
+      release: harbor
+      app: "harbor"
+      component: core
+  template:
+    metadata:
+      labels:
+        heritage: Helm
+        release: harbor
+        chart: harbor
+        app: "harbor"
+        app.kubernetes.io/instance: harbor
+        app.kubernetes.io/name: harbor
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/part-of: harbor
+        app.kubernetes.io/version: "2.15.4"
+        component: core
+        app.kubernetes.io/component: core
+        mitstack.dev/app: harbor-core
+      annotations:
+        checksum/configmap: a049f30ebd6905305bd8c7179f9f419a1a8dbdbdf6cd7e9ab9be580aabd38cea
+        checksum/secret: 7c8a26615e5ea394c6ebb5d6b975553556dcd3224c5e76351f3c71db82ca1dbc
+        checksum/secret-jobservice: b458a24b4de57975a180b4e59cd775b5cba4528dfd251c7d911e385b6e7c330e
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: mitstack.dev/burst
+                    operator: DoesNotExist
+      securityContext:
+        runAsUser: 10000
+        fsGroup: 10000
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 120
+      topologySpreadConstraints:
+      - maxSkew: 1
+        nodeTaintsPolicy: Honor
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: DoNotSchedule
+        labelSelector:
+          matchLabels:
+            release: harbor
+            app: "harbor"
+            component: core
+      containers:
+      - name: core
+        image: docker.io/goharbor/harbor-core:v2.15.4@sha256:7d2ba5304a729887cdec7cb222a82b500278423de230ae5150c386a6c332b112
+        imagePullPolicy: IfNotPresent
+        startupProbe:
+          httpGet:
+            path: /api/v2.0/ping
+            scheme: HTTP
+            port: 8080
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          timeoutSeconds: 1
+          failureThreshold: 360
+          successThreshold: 1
+        livenessProbe:
+          httpGet:
+            path: /api/v2.0/ping
+            scheme: HTTP
+            port: 8080
+          initialDelaySeconds: 0
+          periodSeconds: 10
+          timeoutSeconds: 1
+          failureThreshold: 2
+          successThreshold: 1
+        readinessProbe:
+          httpGet:
+            path: /api/v2.0/ping
+            scheme: HTTP
+            port: 8080
+          initialDelaySeconds: 0
+          periodSeconds: 10
+          timeoutSeconds: 1
+          failureThreshold: 2
+          successThreshold: 1
+        envFrom:
+        - configMapRef:
+            name: "harbor-core"
+        - secretRef:
+            name: "harbor-core"
+        env:
+          - name: CORE_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: harbor-core-secret
+                key: secret
+          - name: JOBSERVICE_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: harbor-jobservice-secret
+                key: JOBSERVICE_SECRET
+          - name: HARBOR_ADMIN_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: harbor-admin
+                key: HARBOR_ADMIN_PASSWORD
+          - name: POSTGRESQL_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: harbor-database-app
+                key: password
+          - name: REGISTRY_CREDENTIAL_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: harbor-registry-credentials
+                key: REGISTRY_PASSWD
+          - name: CSRF_KEY
+            valueFrom:
+              secretKeyRef:
+                name: harbor-xsrf
+                key: CSRF_KEY
+          - name: CONFIG_OVERWRITE_JSON
+            value: '{"project_creation_restriction":"adminonly"}'
+        securityContext: 
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          privileged: false
+          runAsNonRoot: true
+          seccompProfile:
+            type: RuntimeDefault
+        ports:
+        - containerPort: 8080
+        volumeMounts:
+        - name: config
+          mountPath: /etc/core/app.conf
+          subPath: app.conf
+        - name: secret-key
+          mountPath: /etc/core/key
+          subPath: key
+        - name: token-service-private-key
+          mountPath: /etc/core/private_key.pem
+          subPath: tls.key
+        - name: ca-download
+          mountPath: /etc/core/ca
+        - name: psc
+          mountPath: /etc/core/token
+        resources:
+          limits:
+            cpu: "1"
+            memory: 512Mi
+          requests:
+            cpu: 50m
+            memory: 128Mi
+      volumes:
+      - name: config
+        configMap:
+          name: harbor-core
+          items:
+            - key: app.conf
+              path: app.conf
+      - name: secret-key
+        secret:
+          secretName: harbor-secret-key
+          items:
+            - key: secretKey
+              path: key
+      - name: token-service-private-key
+        secret:
+          secretName: harbor-token
+      - name: ca-download
+        secret:
+          secretName: harbor-ca
+      - name: psc
+        emptyDir: {}
+---
+# Source: harbor/templates/jobservice/jobservice-dpl.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: "harbor-jobservice"
+  namespace: "harbor"
+  labels:
+    heritage: Helm
+    release: harbor
+    chart: harbor
+    app: "harbor"
+    app.kubernetes.io/instance: harbor
+    app.kubernetes.io/name: harbor
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: harbor
+    app.kubernetes.io/version: "2.15.4"
+    component: jobservice
+    app.kubernetes.io/component: jobservice
+spec:
+  replicas: 3
+  revisionHistoryLimit: 10
+  strategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      release: harbor
+      app: "harbor"
+      component: jobservice
+  template:
+    metadata:
+      labels:
+        heritage: Helm
+        release: harbor
+        chart: harbor
+        app: "harbor"
+        app.kubernetes.io/instance: harbor
+        app.kubernetes.io/name: harbor
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/part-of: harbor
+        app.kubernetes.io/version: "2.15.4"
+        component: jobservice
+        app.kubernetes.io/component: jobservice
+        mitstack.dev/app: harbor-jobservice
+      annotations:
+        checksum/configmap: effaa970c7b1a63d0338464956e8fc4265eeefe69bc4105cf0b68d50f4cba8c6
+        checksum/configmap-env: 7fc48ffcea840e3b9f82c986150eb74e3fd2c95f1c31f58712c5e7861c260d4c
+        checksum/secret: b458a24b4de57975a180b4e59cd775b5cba4528dfd251c7d911e385b6e7c330e
+        checksum/secret-core: 7c8a26615e5ea394c6ebb5d6b975553556dcd3224c5e76351f3c71db82ca1dbc
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: mitstack.dev/burst
+                    operator: DoesNotExist
+      securityContext:
+        runAsUser: 10000
+        fsGroup: 10000
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 120
+      topologySpreadConstraints:
+      - maxSkew: 1
+        nodeTaintsPolicy: Honor
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: DoNotSchedule
+        labelSelector:
+          matchLabels:
+            release: harbor
+            app: "harbor"
+            component: jobservice
+      containers:
+      - name: jobservice
+        image: docker.io/goharbor/harbor-jobservice:v2.15.4@sha256:f143578ef30e2be5c48873298257ed0fca31545025958c534e536a06765d2b82
+        imagePullPolicy: IfNotPresent
+        livenessProbe:
+          httpGet:
+            path: /api/v1/stats
+            scheme: HTTP
+            port: 8080
+          initialDelaySeconds: 300
+          periodSeconds: 10
+          timeoutSeconds: 1
+          failureThreshold: 3
+          successThreshold: 1
+        readinessProbe:
+          httpGet:
+            path: /api/v1/stats
+            scheme: HTTP
+            port: 8080
+          initialDelaySeconds: 20
+          periodSeconds: 10
+          timeoutSeconds: 1
+          failureThreshold: 3
+          successThreshold: 1
+        resources:
+          limits:
+            cpu: 500m
+            memory: 256Mi
+          requests:
+            cpu: 20m
+            memory: 64Mi
+        env:
+          - name: CORE_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: harbor-core-secret
+                key: secret
+          - name: JOBSERVICE_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: harbor-jobservice-secret
+                key: JOBSERVICE_SECRET
+          - name: REGISTRY_CREDENTIAL_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: harbor-registry-credentials
+                key: REGISTRY_PASSWD
+        securityContext: 
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          privileged: false
+          runAsNonRoot: true
+          seccompProfile:
+            type: RuntimeDefault
+        envFrom:
+        - configMapRef:
+            name: "harbor-jobservice-env"
+        - secretRef:
+            name: "harbor-jobservice"
+        ports:
+        - containerPort: 8080
+        volumeMounts:
+        - name: jobservice-config
+          mountPath: /etc/jobservice/config.yml
+          subPath: config.yml
+        - name: job-logs
+          mountPath: /var/log/jobs
+          subPath: 
+      volumes:
+      - name: jobservice-config
+        configMap:
+          name: "harbor-jobservice"
+      - name: job-logs
+        emptyDir: {}
+---
+# Source: harbor/templates/portal/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: "harbor-portal"
+  namespace: "harbor"
+  labels:
+    heritage: Helm
+    release: harbor
+    chart: harbor
+    app: "harbor"
+    app.kubernetes.io/instance: harbor
+    app.kubernetes.io/name: harbor
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: harbor
+    app.kubernetes.io/version: "2.15.4"
+    component: portal
+    app.kubernetes.io/component: portal
+spec:
+  replicas: 3
+  revisionHistoryLimit: 10
+  selector:
+    matchLabels:
+      release: harbor
+      app: "harbor"
+      component: portal
+  template:
+    metadata:
+      labels:
+        heritage: Helm
+        release: harbor
+        chart: harbor
+        app: "harbor"
+        app.kubernetes.io/instance: harbor
+        app.kubernetes.io/name: harbor
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/part-of: harbor
+        app.kubernetes.io/version: "2.15.4"
+        component: portal
+        app.kubernetes.io/component: portal
+        mitstack.dev/app: harbor-portal
+      annotations:
+        checksum/configmap: 3ad12b5d4f6a80f50e2fdd9664685882e164179aa58026286635cd71744d52f0
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: mitstack.dev/burst
+                    operator: DoesNotExist
+      securityContext:
+        runAsUser: 10000
+        fsGroup: 10000
+      automountServiceAccountToken: false
+      topologySpreadConstraints:
+      - maxSkew: 1
+        nodeTaintsPolicy: Honor
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: DoNotSchedule
+        labelSelector:
+          matchLabels:
+            release: harbor
+            app: "harbor"
+            component: portal
+      containers:
+      - name: portal
+        image: docker.io/goharbor/harbor-portal:v2.15.4@sha256:01edf478505b21dba23a83c095f6ecac0c1e705690093edbab41e9a4d6754a75
+        imagePullPolicy: IfNotPresent
+        resources:
+          limits:
+            cpu: 250m
+            memory: 128Mi
+          requests:
+            cpu: 10m
+            memory: 32Mi
+        securityContext: 
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          privileged: false
+          runAsNonRoot: true
+          seccompProfile:
+            type: RuntimeDefault
+        livenessProbe:
+          httpGet:
+            path: /
+            scheme: HTTP
+            port: 8080
+          initialDelaySeconds: 300
+          periodSeconds: 10
+          timeoutSeconds: 1
+          failureThreshold: 3
+          successThreshold: 1
+        readinessProbe:
+          httpGet:
+            path: /
+            scheme: HTTP
+            port: 8080
+          initialDelaySeconds: 1
+          periodSeconds: 10
+          timeoutSeconds: 1
+          failureThreshold: 3
+          successThreshold: 1
+        ports:
+        - containerPort: 8080
+        volumeMounts:
+        - name: portal-config
+          mountPath: /etc/nginx/nginx.conf
+          subPath: nginx.conf
+      volumes:
+      - name: portal-config
+        configMap:
+          name: "harbor-portal"
+---
+# Source: harbor/templates/registry/registry-dpl.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: "harbor-registry"
+  namespace: "harbor"
+  labels:
+    heritage: Helm
+    release: harbor
+    chart: harbor
+    app: "harbor"
+    app.kubernetes.io/instance: harbor
+    app.kubernetes.io/name: harbor
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: harbor
+    app.kubernetes.io/version: "2.15.4"
+    component: registry
+    app.kubernetes.io/component: registry
+spec:
+  replicas: 3
+  revisionHistoryLimit: 10
+  strategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      release: harbor
+      app: "harbor"
+      component: registry
+  template:
+    metadata:
+      labels:
+        heritage: Helm
+        release: harbor
+        chart: harbor
+        app: "harbor"
+        app.kubernetes.io/instance: harbor
+        app.kubernetes.io/name: harbor
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/part-of: harbor
+        app.kubernetes.io/version: "2.15.4"
+        component: registry
+        app.kubernetes.io/component: registry
+        mitstack.dev/app: harbor-registry
+      annotations:
+        checksum/configmap: 857fb288e3f925946a32ef6efbb2edace3520cc66db29b12df2069ec19a912ce
+        checksum/secret: 1d75a4d4c56aeb5f0464b55ae4ada9a09cae76cce22aa61bd56acc02ca2c1752
+        checksum/secret-jobservice: b458a24b4de57975a180b4e59cd775b5cba4528dfd251c7d911e385b6e7c330e
+        checksum/secret-core: 7c8a26615e5ea394c6ebb5d6b975553556dcd3224c5e76351f3c71db82ca1dbc
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: mitstack.dev/burst
+                    operator: DoesNotExist
+      securityContext:
+        runAsUser: 10000
+        fsGroup: 10000
+        fsGroupChangePolicy: OnRootMismatch
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 120
+      topologySpreadConstraints:
+      - maxSkew: 1
+        nodeTaintsPolicy: Honor
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: DoNotSchedule
+        labelSelector:
+          matchLabels:
+            release: harbor
+            app: "harbor"
+            component: registry
+      containers:
+      - name: registry
+        image: docker.io/goharbor/registry-photon:v2.15.4@sha256:dc0cb388a6445c69c8a0c406679290d2991c9698833d9e6e86a23bdfaf2f83c3
+        imagePullPolicy: IfNotPresent
+        livenessProbe:
+          httpGet:
+            path: /
+            scheme: HTTP
+            port: 5000
+          initialDelaySeconds: 300
+          periodSeconds: 10
+          timeoutSeconds: 1
+          failureThreshold: 3
+          successThreshold: 1
+        readinessProbe:
+          httpGet:
+            path: /
+            scheme: HTTP
+            port: 5000
+          initialDelaySeconds: 1
+          periodSeconds: 10
+          timeoutSeconds: 1
+          failureThreshold: 3
+          successThreshold: 1
+        resources:
+          limits:
+            cpu: "1"
+            memory: 1Gi
+          requests:
+            cpu: 50m
+            memory: 128Mi
+        securityContext: 
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          privileged: false
+          runAsNonRoot: true
+          seccompProfile:
+            type: RuntimeDefault
+        envFrom:
+        - secretRef:
+            name: "harbor-registry"
+        - secretRef:
+            name: harbor-bucket-key
+        env:
+        - name: REGISTRY_HTTP_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: harbor-registry-http
+              key: REGISTRY_HTTP_SECRET
+        ports:
+        - containerPort: 5000
+        - containerPort: 5001
+        volumeMounts:
+        - name: registry-data
+          mountPath: /storage
+          subPath: 
+        - name: registry-htpasswd
+          mountPath: /etc/registry/passwd
+          subPath: passwd
+        - name: registry-config
+          mountPath: /etc/registry/config.yml
+          subPath: config.yml
+      - name: registryctl
+        image: docker.io/goharbor/harbor-registryctl:v2.15.4@sha256:30bd1ace4e3bb390d75b84673f98ddb4a69fcc6d116932ea764391df01943fb7
+        imagePullPolicy: IfNotPresent
+        livenessProbe:
+          httpGet:
+            path: /api/health
+            scheme: HTTP
+            port: 8080
+          initialDelaySeconds: 300
+          periodSeconds: 10
+          timeoutSeconds: 1
+          failureThreshold: 3
+          successThreshold: 1
+        readinessProbe:
+          httpGet:
+            path: /api/health
+            scheme: HTTP
+            port: 8080
+          initialDelaySeconds: 1
+          periodSeconds: 10
+          timeoutSeconds: 1
+          failureThreshold: 3
+          successThreshold: 1
+        resources:
+          limits:
+            cpu: 250m
+            memory: 128Mi
+          requests:
+            cpu: 10m
+            memory: 32Mi
+        securityContext: 
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          privileged: false
+          runAsNonRoot: true
+          seccompProfile:
+            type: RuntimeDefault
+        envFrom:
+        - configMapRef:
+            name: "harbor-registryctl"
+        - secretRef:
+            name: "harbor-registry"
+        - secretRef:
+            name: "harbor-registryctl"
+        - secretRef:
+            name: harbor-bucket-key
+        env:
+        - name: REGISTRY_HTTP_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: harbor-registry-http
+              key: REGISTRY_HTTP_SECRET
+        - name: CORE_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: harbor-core-secret
+              key: secret
+        - name: JOBSERVICE_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: harbor-jobservice-secret
+              key: JOBSERVICE_SECRET
+        ports:
+        - containerPort: 8080
+        volumeMounts:
+        - name: registry-data
+          mountPath: /storage
+          subPath: 
+        - name: registry-config
+          mountPath: /etc/registry/config.yml
+          subPath: config.yml
+        - name: registry-config
+          mountPath: /etc/registryctl/config.yml
+          subPath: ctl-config.yml
+      volumes:
+      - name: registry-htpasswd
+        secret:
+          secretName: harbor-registry-credentials
+          items:
+            - key: REGISTRY_HTPASSWD
+              path: passwd
+      - name: registry-config
+        configMap:
+          name: "harbor-registry"
+      - name: registry-data
+        emptyDir: {}
+---
+# Source: harbor/templates/redis/statefulset.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: harbor-redis
+  namespace: "harbor"
+  labels:
+    heritage: Helm
+    release: harbor
+    chart: harbor
+    app: "harbor"
+    app.kubernetes.io/instance: harbor
+    app.kubernetes.io/name: harbor
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: harbor
+    app.kubernetes.io/version: "2.15.4"
+    component: redis
+    app.kubernetes.io/component: redis
+spec:
+  replicas: 1
+  serviceName: harbor-redis
+  selector:
+    matchLabels:
+      release: harbor
+      app: "harbor"
+      component: redis
+  template:
+    metadata:
+      labels:
+        heritage: Helm
+        release: harbor
+        chart: harbor
+        app: "harbor"
+        app.kubernetes.io/instance: harbor
+        app.kubernetes.io/name: harbor
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/part-of: harbor
+        app.kubernetes.io/version: "2.15.4"
+        component: redis
+        app.kubernetes.io/component: redis
+        mitstack.dev/app: harbor-redis
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: mitstack.dev/burst
+                    operator: DoesNotExist
+      securityContext:
+        runAsUser: 999
+        fsGroup: 999
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 120
+      containers:
+      - name: redis
+        image: docker.io/goharbor/valkey-photon:v2.15.4@sha256:bb022e8f236f56f53cee7bb1f609595e497da67d829048e0af2284f97e6eb54f
+        imagePullPolicy: IfNotPresent
+        securityContext: 
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          privileged: false
+          runAsNonRoot: true
+          seccompProfile:
+            type: RuntimeDefault
+        livenessProbe:
+          tcpSocket:
+            port: 6379
+          initialDelaySeconds: 300
+          periodSeconds: 10
+          timeoutSeconds: 1
+          failureThreshold: 3
+          successThreshold: 1
+        readinessProbe:
+          tcpSocket:
+            port: 6379
+          initialDelaySeconds: 1
+          periodSeconds: 10
+          timeoutSeconds: 1
+          failureThreshold: 3
+          successThreshold: 1
+        resources:
+          limits:
+            cpu: 500m
+            memory: 256Mi
+          requests:
+            cpu: 20m
+            memory: 64Mi
+        volumeMounts:
+        - name: data
+          mountPath: /var/lib/redis
+          subPath: 
+      volumes:
+      - name: data
+        emptyDir: {}
+---
+# Source: harbor/templates/trivy/trivy-sts.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: harbor-trivy
+  namespace: "harbor"
+  labels:
+    heritage: Helm
+    release: harbor
+    chart: harbor
+    app: "harbor"
+    app.kubernetes.io/instance: harbor
+    app.kubernetes.io/name: harbor
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: harbor
+    app.kubernetes.io/version: "2.15.4"
+    component: trivy
+    app.kubernetes.io/component: trivy
+spec:
+  replicas: 3
+  serviceName: harbor-trivy
+  selector:
+    matchLabels:
+      release: harbor
+      app: "harbor"
+      component: trivy
+  template:
+    metadata:
+      labels:
+        heritage: Helm
+        release: harbor
+        chart: harbor
+        app: "harbor"
+        app.kubernetes.io/instance: harbor
+        app.kubernetes.io/name: harbor
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/part-of: harbor
+        app.kubernetes.io/version: "2.15.4"
+        component: trivy
+        app.kubernetes.io/component: trivy
+        mitstack.dev/app: harbor-trivy
+      annotations:
+        checksum/secret: b9f9d28c59c2ce90bb227c87d8b772c2937e8f16dd429ffad4c83406a953fd1d
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: mitstack.dev/burst
+                    operator: DoesNotExist
+      securityContext:
+        runAsUser: 10000
+        fsGroup: 10000
+      automountServiceAccountToken: false
+      topologySpreadConstraints:
+        - maxSkew: 1
+          nodeTaintsPolicy: Honor
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              release: harbor
+              app: "harbor"
+              component: trivy
+      containers:
+        - name: trivy
+          image: docker.io/goharbor/trivy-adapter-photon:v2.15.4@sha256:813ca81b4a4ea0f44f5fa81cca2645eeb58d4b1f6c66b428df9d506174bb71d9
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            privileged: false
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          env:
+            - name: HTTP_PROXY
+              value: ""
+            - name: HTTPS_PROXY
+              value: ""
+            - name: NO_PROXY
+              value: "harbor-core,harbor-jobservice,harbor-database,harbor-registry,harbor-portal,harbor-trivy,harbor-exporter,127.0.0.1,localhost,.local,.internal"
+            - name: "SCANNER_LOG_LEVEL"
+              value: "info"
+            - name: "SCANNER_TRIVY_CACHE_DIR"
+              value: "/home/scanner/.cache/trivy"
+            - name: "SCANNER_TRIVY_REPORTS_DIR"
+              value: "/home/scanner/.cache/reports"
+            - name: "SCANNER_TRIVY_DEBUG_MODE"
+              value: "false"
+            - name: "SCANNER_TRIVY_VULN_TYPE"
+              value: "os,library"
+            - name: "SCANNER_TRIVY_TIMEOUT"
+              value: "5m0s"
+            - name: "SCANNER_TRIVY_GITHUB_TOKEN"
+              value: ""
+            - name: "SCANNER_TRIVY_SEVERITY"
+              value: "UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL"
+            - name: "SCANNER_TRIVY_IGNORE_UNFIXED"
+              value: "false"
+            - name: "SCANNER_TRIVY_SKIP_UPDATE"
+              value: "false"
+            - name: "SCANNER_TRIVY_SKIP_JAVA_DB_UPDATE"
+              value: "false"
+            - name: "SCANNER_TRIVY_DB_REPOSITORY"
+              value: "mirror.gcr.io/aquasec/trivy-db,ghcr.io/aquasecurity/trivy-db"
+            - name: "SCANNER_TRIVY_JAVA_DB_REPOSITORY"
+              value: "mirror.gcr.io/aquasec/trivy-java-db,ghcr.io/aquasecurity/trivy-java-db"
+            - name: "SCANNER_TRIVY_OFFLINE_SCAN"
+              value: "true"
+            - name: "SCANNER_TRIVY_SECURITY_CHECKS"
+              value: "vuln"
+            - name: "SCANNER_TRIVY_INSECURE"
+              value: "false"
+            - name: SCANNER_API_SERVER_ADDR
+              value: ":8080"
+            - name: "SCANNER_REDIS_URL"
+              value: "redis://harbor-redis:6379/5?idle_timeout_seconds=30"
+            - name: "SCANNER_STORE_REDIS_URL"
+              value: "redis://harbor-redis:6379/5?idle_timeout_seconds=30"
+            - name: "SCANNER_JOB_QUEUE_REDIS_URL"
+              value: "redis://harbor-redis:6379/5?idle_timeout_seconds=30"
+          ports:
+            - name: api-server
+              containerPort: 8080
+          volumeMounts:
+            - name: data
+              mountPath: /home/scanner/.cache
+              subPath:
+              readOnly: false
+          livenessProbe:
+            httpGet:
+              scheme: HTTP
+              path: /probe/healthy
+              port: api-server
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 1
+            failureThreshold: 10
+            successThreshold: 1
+          readinessProbe:
+            httpGet:
+              scheme: HTTP
+              path: /probe/ready
+              port: api-server
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 1
+            failureThreshold: 3
+            successThreshold: 1
+          resources:
+            limits:
+              cpu: 1
+              memory: 1Gi
+            requests:
+              cpu: 200m
+              memory: 512Mi
+      volumes:
+        - name: "data"
+          emptyDir: {}
+---
+# Source: harbor/templates/ingress/ingress.yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: "harbor-ingress"
+  namespace: "harbor"
+  labels:
+    heritage: Helm
+    release: harbor
+    chart: harbor
+    app: "harbor"
+    app.kubernetes.io/instance: harbor
+    app.kubernetes.io/name: harbor
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: harbor
+    app.kubernetes.io/version: "2.15.4"
+  annotations:
+    ingress.kubernetes.io/proxy-body-size: "0"
+    ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+spec:
+  ingressClassName: traefik
+  tls:
+  - secretName: harbor-ingress-tls
+    hosts:
+    - registry.example.com
+  rules:
+  - http:
+      paths:
+      - path: /api/
+        pathType: Prefix
+        backend:
+          service:
+            name: harbor-core
+            port:
+              number: 80
+      - path: /service/
+        pathType: Prefix
+        backend:
+          service:
+            name: harbor-core
+            port:
+              number: 80
+      - path: /v2/
+        pathType: Prefix
+        backend:
+          service:
+            name: harbor-core
+            port:
+              number: 80
+      - path: /c/
+        pathType: Prefix
+        backend:
+          service:
+            name: harbor-core
+            port:
+              number: 80
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: harbor-portal
+            port:
+              number: 80
+    host: registry.example.com

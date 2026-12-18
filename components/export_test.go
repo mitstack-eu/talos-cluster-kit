@@ -6,6 +6,9 @@ var TrustedProxySender = trustedProxySender
 // HarborChart is Harbor's chart as the render writes it.
 var HarborChart = string(harborChart)
 
+// HarborOnDisk is chart with the registry storing its layers on its claim.
+var HarborOnDisk = harborOnDisk
+
 // HarborScanner is chart with its scanner reading its settings from its environment, and the hosts it downloads from.
 var HarborScanner = harborScanner
 

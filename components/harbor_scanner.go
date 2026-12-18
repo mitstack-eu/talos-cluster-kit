@@ -1,7 +1,6 @@
 package components
 
 import (
-	"bytes"
 	"encoding/base64"
 	"fmt"
 	"slices"
@@ -171,16 +170,11 @@ func withSettingsInline(doc string, settings map[string]string) (string, map[str
 			env[name] = value.Value
 		}
 	}
-	var out bytes.Buffer
-	enc := yaml.NewEncoder(&out)
-	enc.SetIndent(yamlIndent)
-	if err := enc.Encode(&root); err != nil {
+	encoded, err := encodeYAML(&root)
+	if err != nil {
 		return "", nil, fmt.Errorf("encoding the scanner's StatefulSet %s: %w", harborScannerName, err)
 	}
-	if err := enc.Close(); err != nil {
-		return "", nil, fmt.Errorf("encoding the scanner's StatefulSet %s: %w", harborScannerName, err)
-	}
-	return out.String(), env, nil
+	return encoded, env, nil
 }
 
 // setInline replaces the environment variable item's reference to the scanner's Secret with the value settings holds.

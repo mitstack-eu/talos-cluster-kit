@@ -20,10 +20,10 @@ var ErrNoIngressAddress = errors.New("the release's Traefik has no ingress addre
 // publishing the address st holds for the ingress load balancer and the labeller naming each Cloud pool worker st
 // holds, plus what the build cannot apply: the telemetry Collector of a plane that names a backend, Talos's CoreDNS
 // spread over the plane's node locations, the controllers spread over the zones their pods may run in, Argo CD and
-// istiod kept off the control plane of a plane with workers of its own, istiod's copies over the nodes it may run
-// on, the Talos secrets CronJobs of a plane that hosts the platform, the snapshot Jobs of a plane that names a backup
-// bucket, and the Job keeping a hosting plane's OpenBao at its declared policies and roles with the service probe its
-// node report reads.
+// istiod kept off the control plane of a plane with workers of its own, every reader of each namespace's Secrets on
+// the control plane of a plane that isolates jobs, istiod's copies over the nodes it may run on, the Talos secrets
+// CronJobs of a plane that hosts the platform, the snapshot Jobs of a plane that names a backup bucket, and the Job
+// keeping a hosting plane's OpenBao at its declared policies and roles with the service probe its node report reads.
 func (p Plane) Release(st State) (rollout.Release, error) {
 	address, _ := p.repositoryAccess()
 	if address == "" {
@@ -52,6 +52,11 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 			return rollout.Release{}, err
 		}
 	}
+	if p.isolatesJobs() {
+		if set, err = set.SecretReadersOnControlPlane(); err != nil {
+			return rollout.Release{}, err
+		}
+	}
 	if set, err = publishingIngress(set, st); err != nil {
 		return rollout.Release{}, err
 	}
@@ -63,7 +68,7 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 	if set, err = set.ControllersAcrossZones(podZones(nodes), p.NodeLocations()); err != nil {
 		return rollout.Release{}, err
 	}
-	if set, err = set.IstiodAcrossNodes(len(nodes)); err != nil {
+	if set, err = set.IstiodAcrossNodes(p.istiodNodes(nodes)); err != nil {
 		return rollout.Release{}, err
 	}
 	set, autoscaler, err := p.autoscaler(set, st)
@@ -120,6 +125,18 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 // the autoscaler or a worker outside Hetzner Cloud is installed, so Argo CD and istiod must stay able to run there.
 func (p Plane) awaitsEveryWorker() bool {
 	return p.AppsOnWorkers && (p.Autoscaler != nil && len(p.WorkerAddresses) == 0 || p.AwaitsWorker)
+}
+
+// isolatesJobs is whether the plane's runners run each job in its own user namespace.
+func (p Plane) isolatesJobs() bool { return p.Runners != nil && p.Runners.IsolateJobs }
+
+// istiodNodes is how many nodes may take istiod: the control-plane nodes of a plane that isolates jobs, where istiod
+// runs as a reader of every namespace's Secrets, and nodes elsewhere.
+func (p Plane) istiodNodes(nodes []string) int {
+	if p.isolatesJobs() {
+		return len(p.NodeLocations())
+	}
+	return len(nodes)
 }
 
 // podNodes holds the location of each node a kit pod without a toleration may run on: the control-plane nodes unless

@@ -4,6 +4,7 @@ package controlplane_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -1003,11 +1004,7 @@ func TestPlane_AnUpgradeWithNoEgressPortBeyondHTTPSKeepsEachGatewayLabelledWithT
 			h.built()
 			digest, err := h.plane.GatewayListDigest()
 			require.NoError(t, err)
-			for _, gw := range h.byRole(controlplane.RoleGateway) {
-				labels := maps.Clone(gw.Labels)
-				labels[controlplane.KeyGatewayList] = digest
-				require.NoError(t, h.cloud.SetServerLabels(context.Background(), gw.ID, labels))
-			}
+			h.relabelGateways(digest)
 			old := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
 			h.plane.GatewayEgressPorts = ports
 
@@ -1180,4 +1177,93 @@ func TestPlane_AReleaseOfEveryComponentLeavesWithTheBuildOnlyArgoCDsHelmHooksAnd
 		"mitstack-cluster-tokens: Job mitstack-node/mitstack-enrolment",
 		"mitstack-cluster-tokens: Secret mitstack-node/mitstack-enrolment",
 	}, left, "the documents no file carries: Argo CD's chart's Helm hooks, and the Secret holding the enrolment token with the Job that spends it")
+}
+
+// oneNodeRunnersPlane is a one-node plane with runners, its apps and jobs on a dedicated worker and on a Cloud pool the
+// autoscaler keeps in three zones.
+func oneNodeRunnersPlane(h *harness) {
+	appsOnWorkers(h)
+	h.plane.Size, h.plane.Runners = 1, runnerInputs()
+	h.plane.Autoscaler = &components.AutoscalerPool{Min: 2, Max: 20, ServerTypes: []string{controlplane.DefaultServerType},
+		Locations: controlplane.Locations, IdleMinutes: 15}
+}
+
+// isolatingJobs needs the runners set first.
+func isolatingJobs(h *harness) { h.plane.Runners.IsolateJobs = true }
+
+func TestRelease_RunsEveryPodThatMayReadEachNamespacesSecretsOnTheControlPlaneOfAPlaneThatIsolatesJobs(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		size int
+	}{
+		{"a one-node plane runs one copy of each reader on its node", 1},
+		{"a three-node plane runs each reader's copies on its nodes, no more copies than nodes", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, oneNodeRunnersPlane, isolatingJobs, func(h *harness) { h.plane.Size = tc.size })
+			h.built()
+			plane, err := h.plane.WithGatewayCA()
+			require.NoError(t, err)
+
+			release := h.releaseOf(plane)
+
+			var docs []map[string]any
+			for _, m := range release.Components {
+				docs = append(docs, testutil.Documents(t, m.Bytes)...)
+			}
+			readers := testutil.SecretReaders(t, docs, "app-shop", "shop-database")
+			require.Subset(t, readers, []string{"argocd/argocd-application-controller", "cnpg-system/cloudnative-pg", "istio-system/istiod"},
+				"readers the cluster needs, which show the search finds them")
+			workloads := testutil.Workloads(t, docs)
+			for _, reader := range readers {
+				running := slices.DeleteFunc(slices.Clone(workloads), func(w testutil.Workload) bool { return w.Account != reader })
+				require.NotEmpty(t, running, "the workloads that run as %s, which may read every namespace's Secrets", reader)
+				for _, w := range running {
+					assert.True(t, testutil.RunsOnControlPlane(w.Spec()), "%s runs as %s, which may read every namespace's Secrets, so it selects %s and tolerates its NoSchedule taint, where no job runs",
+						w, reader, components.ControlPlaneLabel)
+					assert.LessOrEqual(t, w.Copies, tc.size, "%s asks for %d copies of a plane with %d control-plane nodes, so a copy stays Pending",
+						w, w.Copies, tc.size)
+				}
+			}
+		})
+	}
+}
+
+// releaseRecord lists each file the release commits with the digest of its bytes, one per line, but the node report's,
+// which carries the gateway CA each run mints anew.
+func releaseRecord(t *testing.T, release rollout.Release) []byte {
+	t.Helper()
+	files, err := release.Files(testutil.InitRepository)
+	require.NoError(t, err)
+	var record strings.Builder
+	for _, f := range files {
+		digest := fmt.Sprintf("%x", sha256.Sum256(f.Bytes))
+		if f.Path == rollout.ComponentFile("mitstack-node-report") {
+			digest = "unrecorded"
+		}
+		fmt.Fprintf(&record, "%s %s\n", f.Path, digest)
+	}
+	return []byte(record.String())
+}
+
+func TestRelease_APlaneThatDoesNotIsolateJobsCommitsTheRecordedFiles(t *testing.T) {
+	for _, tc := range []struct {
+		name, golden string
+		opts         []func(*harness)
+	}{
+		{"a one-node plane whose runners' jobs share their node's kernel", "testdata/release-one-node-runners.golden", []func(*harness){oneNodeRunnersPlane}},
+		{"a three-node plane whose apps run on its own nodes", "testdata/release-default.golden", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			controlplane.SwapToolsImage(t, recordedToolsImage)
+			h := newHarness(t, append([]func(*harness){sequential}, tc.opts...)...)
+			h.built()
+			plane, err := h.plane.WithGatewayCA()
+			require.NoError(t, err)
+
+			release := h.releaseOf(plane)
+
+			testutil.Golden(t, tc.golden, releaseRecord(t, release))
+		})
+	}
 }

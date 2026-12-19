@@ -118,7 +118,10 @@ holds the following parts, beside every component a cluster runs anyway:
   DaemonSets ask for 470m of it, and istiod for 500m in
   `components/istio/istiod.yaml`. The 2980m left is less than either job's pod
   asks for. A burst member carries no istiod. The maximum of runners counts the
-  DaemonSets alone, so it does not subtract those pods.
+  DaemonSets alone, so it does not subtract those pods. With `IsolateJobs` on,
+  istiod runs on the control plane instead, as
+  [Where the readers of every Secret run](#where-the-readers-of-every-secret-run)
+  explains.
 - The CronJob `mitstack-runner-lease` in `mitstack-node`, which runs on the
   control plane and keeps the GitHub token ARC reads from the Secret
   `mitstack-runner-token` fresh. It writes the same token into the Secret
@@ -539,14 +542,16 @@ needs at least one worker, or a Cloud pool that can add one, or every job
 waits unscheduled. The plane does not refuse a cluster without either, since
 it sees only the workers that exist and not how far the block's pool may grow.
 
-This placement leaves two paths open. Several components on every cluster,
-Argo CD's application controller among them, hold cluster-wide roles that may
-read every Secret, the runner token included. Argo CD's application controller
-selects only Linux nodes, so it may run on a worker beside a job, and a job
-that escapes onto that worker could use its account. Jobs from different
-repositories can also share a worker, and a job that escapes may reach what
-that node holds for the other jobs on it. Closing the first path would take workers that run CI jobs and
-nothing else, and closing the second would take one job per worker.
+On a runner group that does not isolate its jobs, this placement leaves two
+paths open. Several components on every cluster, Argo CD's application
+controller among them, hold cluster-wide roles that may read every Secret, the
+runner token included. Argo CD's application controller selects only Linux
+nodes, so it may run on a worker beside a job, and a job that escapes onto that
+worker could use its account. Jobs from different repositories can also share a
+worker, and a job that escapes may reach what that node holds for the other
+jobs on it. A runner group that isolates its jobs closes the first path, as
+[Where the readers of every Secret run](#where-the-readers-of-every-secret-run)
+explains. Closing the second would take one job per worker.
 
 ## How a runner group isolates its jobs
 
@@ -913,9 +918,66 @@ explains.
 `docker exec` worked in that job with `SYS_PTRACE`, though Talos's hardening
 sets `kernel.yama.ptrace_scope` to 2.
 
+### Where the readers of every Secret run
+
+A job's pod runs on any worker, so the control plane is the one place no job
+runs. With `IsolateJobs` on, the release moves to the control plane every pod of
+the default set whose service account may read the Secrets of every namespace.
+The default set is the components every cluster the kit builds runs. A job
+that escapes its pod onto a worker then finds none of those pods' tokens on
+that node.
+
+Three pods of the default set hold such a role, each through the ClusterRole
+its chart ships. The CloudNativePG operator is the controller that runs each
+app's PostgreSQL database.
+
+| Pod | Manifest | What its ClusterRole grants |
+|---|---|---|
+| Argo CD's application controller | `components/argocd/argocd.yaml` | Every verb on every resource, through `argocd-application-controller` |
+| The CloudNativePG operator | `components/cloudnative-pg/cloudnative-pg.yaml` | Reading and writing Secrets, through `cloudnative-pg` |
+| istiod | `components/istio/istiod.yaml` | `get`, `list` and `watch` on Secrets, through `istiod-clusterrole-istio-system` |
+
+The hosting set is the extra components a cluster that runs mitstack's own
+platform carries. Its readers of every Secret stay where they are, as the
+third open question below says.
+
+The Sealed Secrets controller may read every Secret too. It is no part of the
+default set. A plane with an autoscaler, or one whose worker outside Hetzner
+Cloud waits on the image server, seals the Hetzner token, so it already runs
+that controller on the control plane.
+
+Each of the three pods selects `node-role.kubernetes.io/control-plane` and
+tolerates its NoSchedule taint, so it runs on a control-plane node alone. A
+one-node control plane runs one copy of each. A three-node control plane runs
+two copies of the operator, each in a zone of its own, and two of istiod,
+since the release runs two copies of each wherever two nodes may take them.
+Argo CD's application controller stays at the one copy its manifest declares,
+since it is a StatefulSet and the release raises only Deployments to two
+copies.
+
+On a one-node control plane, the three pods add 600m of CPU and 2176Mi of
+memory to what that node's pods ask for. istiod asks for 500m and 2048Mi, the
+operator for 100m and 128Mi, and Argo CD's application controller for nothing.
+The kit's own pods on that node already ask for about 900m and 1654Mi in their
+manifests, which brings the node to about 1500m and 3830Mi. A cpx32
+control-plane node's report reads 3950m of CPU and 7286040Ki, about 7115Mi, of
+memory it can hand out, so the pods fit by what they ask for. Talos's own
+control-plane pods, such as etcd and the API server, ask for a further share
+the kit does not read, and no cluster has yet measured what the application
+controller uses.
+
+`Set.SecretReadersOnControlPlane` in `components/secretreaders.go` places the
+pods in the set of manifests a release commits. `Plane.Release`, which renders
+a cluster's release, calls it for a plane whose runners isolate their
+jobs. Two tests in `controlplane/release_test.go` hold it.
+`TestRelease_RunsEveryPodThatMayReadEachNamespacesSecretsOnTheControlPlaneOfAPlaneThatIsolatesJobs`
+finds the readers from the release's roles and bindings, so a new reader fails
+it. `TestRelease_APlaneThatDoesNotIsolateJobsCommitsTheRecordedFiles` holds a
+plane with `IsolateJobs` off to the files it committed before.
+
 ### Open questions about isolated jobs
 
-Two questions stay open:
+Three questions stay open:
 
 1. Whether containerd's restart stops a job running on a worker. The restart
    happens when a running worker takes a changed `CRICustomizationConfig`,
@@ -923,6 +985,12 @@ Two questions stay open:
    configuration to each node.
 2. Whether the pod needs the `appArmorProfile` of type `Unconfined` on
    Talos, since the test's nodes had no AppArmor.
+3. Where the hosting set's readers of every Secret run on a cluster that also
+   isolates jobs. cert-manager, External Secrets, the Barman Cloud plugin, the
+   Sealed Secrets controller and Traefik hold such roles, and `IsolateJobs`
+   leaves them where they are. The Sealed Secrets controller already runs on
+   the control plane of a plane that seals the Hetzner token. Traefik runs on every node, so the control
+   plane alone cannot hold it.
 
 ## How a job's containers reach the network
 

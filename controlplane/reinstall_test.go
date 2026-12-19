@@ -62,11 +62,7 @@ func markOf(t *testing.T, toolsImage string) string {
 }
 
 func idsOf(servers []controlplane.Server) []int64 {
-	ids := make([]int64, 0, len(servers))
-	for _, s := range servers {
-		ids = append(ids, s.ID)
-	}
-	return ids
+	return controlplane.IDs(servers, controlplane.ServerID)
 }
 
 func (h *harness) pastTheGrace() {

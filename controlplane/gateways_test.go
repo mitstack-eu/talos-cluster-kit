@@ -330,9 +330,7 @@ func (h *harness) drive(what string, done func() bool, check func()) {
 
 func (h *harness) upgrade(check func()) {
 	h.t.Helper()
-	h.plane.Upgrading = true
-	require.NoError(h.t, h.ensure())
-	h.plane.Upgrading = false
+	h.beginUpgrade()
 	h.drive("the upgrade", func() bool { return len(h.plane.Problems(context.Background(), h.read())) == 0 }, check)
 }
 
@@ -449,9 +447,7 @@ func TestPlane_UpgradeWaitsOnAReplacementNoReportReadsServingAndNeitherReplacesT
 	h.failing = []string{controlplane.GatewayAddress}
 	var served []string
 
-	h.plane.Upgrading = true
-	require.NoError(t, h.ensure())
-	h.plane.Upgrading = false
+	h.beginUpgrade()
 	for range 105 {
 		require.NoError(t, h.converge())
 		if h.servesRelease() {
@@ -476,9 +472,7 @@ func TestPlane_UpgradeWaitsOnAReplacementNoReportNamesAndNamesTheReportThatMisse
 	h.relabelGateways("an-earlier-list")
 	h.unread = []string{controlplane.GatewayAddress}
 
-	h.plane.Upgrading = true
-	require.NoError(t, h.ensure())
-	h.plane.Upgrading = false
+	h.beginUpgrade()
 	for range 105 {
 		require.NoError(t, h.converge())
 		h.now = h.now.Add(time.Minute)
@@ -513,9 +507,7 @@ func TestPlane_UpgradeDeletesNoGatewayWhileASecondEarlierListGatewayDoesNotServe
 			tc.down(h)
 			installEvents := len(h.events)
 
-			h.plane.Upgrading = true
-			require.NoError(t, h.ensure())
-			h.plane.Upgrading = false
+			h.beginUpgrade()
 			for range 30 {
 				require.NoError(t, h.converge())
 				h.now = h.now.Add(time.Minute)
@@ -834,9 +826,7 @@ func upgradeToFailingReplacement(h *harness) controlplane.Server {
 	h.built()
 	h.relabelGateways("an-earlier-list")
 	h.failing = []string{controlplane.GatewayAddress}
-	h.plane.Upgrading = true
-	require.NoError(h.t, h.ensure())
-	h.plane.Upgrading = false
+	h.beginUpgrade()
 	for range 30 {
 		require.NoError(h.t, h.converge())
 		for _, gw := range controlplane.ServersIn(h.byRole(controlplane.RoleGateway), controlplane.GatewayLocation) {
@@ -977,9 +967,7 @@ func TestPlane_ReplacesAFailedGatewayOfThisReleasesListAtItsAddressFromTheSameLi
 func TestPlane_RefusesToReplaceAGatewayWhoseLocationCanOrderNoSuccessorBeforeItDeletesIt(t *testing.T) {
 	upgrade := func(h *harness) {
 		h.relabelGateways("an-earlier-list")
-		h.plane.Upgrading = true
-		require.NoError(h.t, h.ensure())
-		h.plane.Upgrading = false
+		h.beginUpgrade()
 	}
 	fail := func(h *harness) { gatewayFailures[0].fail(h, h.gatewayIn(controlplane.GatewayLocation)) }
 	for _, tc := range []struct {
@@ -1326,9 +1314,7 @@ func TestPlane_AnUpgradeOfAPlaneInOneLocationWhoseGatewayHetznerDeletedAfterItBe
 	h.built()
 	current := h.gatewayIn(controlplane.GatewayLocation).Labels[controlplane.KeyGatewayList]
 	h.relabelGateways("an-earlier-list")
-	h.plane.Upgrading = true
-	require.NoError(t, h.ensure())
-	h.plane.Upgrading = false
+	h.beginUpgrade()
 	require.Contains(t, h.network().Labels, controlplane.KeyGatewayUpgrade, "the upgrade's mark")
 	h.lose(controlplane.GatewayLocation)
 	specs, from := len(h.cloud.ServerSpecs), len(h.events)

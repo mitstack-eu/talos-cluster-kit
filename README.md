@@ -1527,10 +1527,12 @@ counts the control-plane nodes as places too, so a copy may land there with
 workers free. Kubernetes also moves no running pod, so a pod that started on
 the control plane stays there until it next restarts.
 
-A cluster whose runners isolate their jobs keeps istiod and Argo CD's
-application controller on the control plane for good, with the CloudNativePG
-operator beside them. Each may read the Secrets of every namespace, and the
-control plane is the one place no job runs, as
+A cluster whose runners isolate their jobs is the exception. Its release gives
+istiod and Argo CD's application controller a node selector for the
+control-plane label and the toleration back, so they stay on the control plane
+for good. The CloudNativePG operator, the controller that runs each app's
+PostgreSQL database, joins them there. Each may read the Secrets of every
+namespace, and the control plane is the one place no job runs, as
 [the runner services guide](docs/runner-services.md#where-the-readers-of-every-secret-run)
 explains.
 
@@ -2271,7 +2273,7 @@ counts:
 
 | Node | Counts when | Why |
 |---|---|---|
-| A control-plane node | The plane keeps apps on its control-plane nodes | A plane that runs apps on workers gives these nodes a taint, a mark that keeps off every pod without a matching toleration, and of the controllers only the approver and Cilium's operator carry one |
+| A control-plane node | The plane keeps apps on its control-plane nodes | A plane that runs apps on workers gives these nodes a taint, a mark that keeps off every pod without a matching toleration, and of the controllers only the approver and Cilium's operator carry one, joined by the CloudNativePG operator on a cluster whose runners isolate their jobs |
 | A worker of a [Cloud pool](#how-a-block-takes-node-pools) | Its server is running, and it is not a [burst member](#steady-and-burst-members) | A server that is off holds no node a pod could use, and every kit pod refuses a burst member, which the pool removes once it is idle |
 | A [Robot worker](#the-robot-cluster-module-for-a-cluster-with-a-robot-worker), a dedicated server | Never | The plane's state lists Hetzner Cloud servers alone, so it holds no record of the worker |
 

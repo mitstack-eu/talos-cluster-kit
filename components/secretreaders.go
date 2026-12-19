@@ -1,11 +1,9 @@
 package components
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"sync"
 
@@ -44,8 +42,6 @@ func (s Set) SecretReadersOnControlPlane() (Set, error) {
 	return s, nil
 }
 
-// runsSecretReader is whether the set runs the Deployment name of the manifest on the control plane as a reader of
-// every namespace's Secrets.
 func (s Set) runsSecretReader(manifest, name string) bool {
 	return s.secretReadersOnControlPlane && slices.Contains(everySecretReader, secretReader{manifest: manifest, kind: "Deployment", name: name})
 }
@@ -60,67 +56,32 @@ type placement struct {
 	reader secretReader
 }
 
-// onControlPlaneOnce returns bytes every later release of the same manifest shares, so nothing may write into them in
-// place.
 func onControlPlaneOnce(manifest []byte, reader secretReader) ([]byte, error) {
-	key := placement{digest: sha256.Sum256(manifest), reader: reader}
-	if held, ok := placedOnControlPlane.Load(key); ok {
-		return held.([]byte), nil
-	}
-	out, err := withReaderOnControlPlane(manifest, reader)
-	if err != nil {
-		return nil, err
-	}
-	held, _ := placedOnControlPlane.LoadOrStore(key, out)
-	return held.([]byte), nil
-}
-
-// withReaderOnControlPlane is manifest with the pod template of reader selecting the control-plane nodes and tolerating
-// their NoSchedule taint.
-func withReaderOnControlPlane(manifest []byte, reader secretReader) ([]byte, error) {
-	dec := yaml.NewDecoder(bytes.NewReader(manifest))
-	var out bytes.Buffer
-	enc := yaml.NewEncoder(&out)
-	enc.SetIndent(yamlIndent)
-	placed := false
-	for {
-		var doc yaml.Node
-		err := dec.Decode(&doc)
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, fmt.Errorf("decoding: %w", err)
-		}
-		if len(doc.Content) == 0 {
-			continue
-		}
-		if declares(doc.Content[0], reader) {
-			if err := placeOnControlPlane(podTemplateSpec(doc.Content[0])); err != nil {
-				return nil, fmt.Errorf("the %s %s: %w", reader.kind, reader.name, err)
+	return editedOnce(&placedOnControlPlane, placement{digest: sha256.Sum256(manifest), reader: reader}, func() ([]byte, error) {
+		placed := false
+		out, err := editEachDocument(manifest, func(doc *yaml.Node) error {
+			if !declares(doc, reader) {
+				return nil
 			}
 			placed = true
+			if err := placeOnControlPlane(podTemplateSpec(doc)); err != nil {
+				return fmt.Errorf("the %s %s: %w", reader.kind, reader.name, err)
+			}
+			return nil
+		})
+		if err == nil && !placed {
+			err = fmt.Errorf("it holds no %s %s", reader.kind, reader.name)
 		}
-		if err := enc.Encode(&doc); err != nil {
-			return nil, fmt.Errorf("encoding: %w", err)
-		}
-	}
-	if err := enc.Close(); err != nil {
-		return nil, fmt.Errorf("encoding: %w", err)
-	}
-	if !placed {
-		return nil, fmt.Errorf("it holds no %s %s", reader.kind, reader.name)
-	}
-	return out.Bytes(), nil
+		return out, err
+	})
 }
 
-// declares is whether doc is the workload reader names.
 func declares(doc *yaml.Node, reader secretReader) bool {
 	kind, name := mappingValue(doc, "kind"), mappingValue(mappingValue(doc, "metadata"), "name")
 	return kind != nil && kind.Value == reader.kind && name != nil && name.Value == reader.name
 }
 
-// placeOnControlPlane has pod select the control-plane nodes and tolerate their NoSchedule taint.
+// placeOnControlPlane leaves a toleration of the taint the pod already holds, so the edit adds no second one.
 func placeOnControlPlane(pod *yaml.Node) error {
 	if pod == nil {
 		return errors.New("it holds no pod template")

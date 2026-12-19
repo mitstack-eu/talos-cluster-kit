@@ -921,11 +921,15 @@ sets `kernel.yama.ptrace_scope` to 2.
 ### Where the readers of every Secret run
 
 A job's pod runs on any worker, so the control plane is the one place no job
-runs. With the switch on, every pod of the default set whose service account
-may read the Secrets of every namespace runs there. A job that escapes its pod
-onto a worker then finds no token on that node that reads every Secret.
+runs. With the switch on, the release moves to the control plane every pod of
+the default set whose service account may read the Secrets of every namespace.
+The default set is the components every cluster the kit builds runs. A job
+that escapes its pod onto a worker then finds none of those pods' tokens on
+that node.
 
-Three pods hold such a role, each through the ClusterRole its chart ships:
+Three pods of the default set hold such a role, each through the ClusterRole
+its chart ships. The CloudNativePG operator is the controller that runs each
+app's PostgreSQL database.
 
 | Pod | Manifest | What its ClusterRole grants |
 |---|---|---|
@@ -933,21 +937,32 @@ Three pods hold such a role, each through the ClusterRole its chart ships:
 | The CloudNativePG operator | `components/cloudnative-pg/cloudnative-pg.yaml` | Reading and writing Secrets, through `cloudnative-pg` |
 | istiod | `components/istio/istiod.yaml` | `get`, `list` and `watch` on Secrets, through `istiod-clusterrole-istio-system` |
 
-The Sealed Secrets controller may read every Secret too. It already runs on
-the control plane wherever a cluster without the hosting set carries it.
+The hosting set is the extra components a cluster that runs mitstack's own
+platform carries. Its readers of every Secret stay where they are, as the
+third open question below says.
+
+The Sealed Secrets controller may read every Secret too. It is no part of the
+default set. A cluster without the hosting set whose autoscaler or sealed
+runner token needs it already runs it on the control plane.
 
 Each of the three pods selects `node-role.kubernetes.io/control-plane` and
-tolerates its NoSchedule taint. Its copies follow the control plane's nodes.
-A one-node control plane runs one copy of each. A three-node control plane
-runs two copies of the operator, each in a zone of its own, and two of istiod.
+tolerates its NoSchedule taint, so it runs on a control-plane node alone. A
+one-node control plane runs one copy of each. A three-node control plane runs
+two copies of the operator, each in a zone of its own, and two of istiod,
+since the release runs two copies of each wherever two nodes may take them.
+Argo CD's application controller stays at one copy, because a second copy of
+it takes a share of the clusters in place of standing by.
 
 On a one-node control plane, the three pods add 600m of CPU and 2176Mi of
 memory to what that node's pods ask for. istiod asks for 500m and 2048Mi, the
 operator for 100m and 128Mi, and Argo CD's application controller for nothing.
-A cpx32 control-plane node's report reads 3950m of CPU and 7286040Ki of memory
-it can hand out. Talos's own control-plane pods, such as etcd and the API
-server, ask for a share the kit does not read, and no cluster has yet measured
-what the application controller uses.
+The kit's own pods on that node already ask for about 900m and 1654Mi in their
+manifests, which brings the node to about 1500m and 3830Mi. A cpx32
+control-plane node's report reads 3950m of CPU and 7286040Ki, about 7115Mi, of
+memory it can hand out, so the pods fit by what they ask for. Talos's own
+control-plane pods, such as etcd and the API server, ask for a further share
+the kit does not read, and no cluster has yet measured what the application
+controller uses.
 
 `Set.SecretReadersOnControlPlane` in `components/secretreaders.go` places the
 pods, and `Plane.Release` calls it for a plane whose runners isolate their
@@ -968,9 +983,9 @@ Three questions stay open:
 2. Whether the pod needs the `appArmorProfile` of type `Unconfined` on
    Talos, since the test's nodes had no AppArmor.
 3. Where the hosting set's readers of every Secret run on a cluster that also
-   isolates jobs. cert-manager, External Secrets, the Barman Cloud plugin and
-   Traefik hold such roles, and the switch leaves them where they are. Traefik
-   runs on every node.
+   isolates jobs. cert-manager, External Secrets, the Barman Cloud plugin, the
+   Sealed Secrets controller and Traefik hold such roles, and the switch
+   leaves them where they are. Traefik runs on every node.
 
 ## How a job's containers reach the network
 

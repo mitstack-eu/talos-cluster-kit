@@ -48,29 +48,42 @@ type keptManifest struct {
 	removed int
 }
 
-// keptOffOnce returns bytes every later release of the same manifest shares, so nothing may write into them in place.
+// keptOffOnce is the manifest with no pod template tolerating the control-plane taint, and how many did.
 func keptOffOnce(manifest []byte) ([]byte, int, error) {
-	key := sha256.Sum256(manifest)
-	if held, ok := keptOff.Load(key); ok {
-		kept := held.(keptManifest)
-		return kept.bytes, kept.removed, nil
-	}
-	out, removed, err := withoutControlPlaneToleration(manifest)
-	if err != nil {
-		return nil, 0, err
-	}
-	held, _ := keptOff.LoadOrStore(key, keptManifest{bytes: out, removed: removed})
-	kept := held.(keptManifest)
-	return kept.bytes, kept.removed, nil
+	kept, err := editedOnce(&keptOff, sha256.Sum256(manifest), func() (keptManifest, error) {
+		removed := 0
+		out, err := editEachDocument(manifest, func(doc *yaml.Node) error {
+			if pod := podTemplateSpec(doc); pod != nil {
+				removed += dropControlPlaneToleration(pod)
+			}
+			return nil
+		})
+		return keptManifest{bytes: out, removed: removed}, err
+	})
+	return kept.bytes, kept.removed, err
 }
 
-// withoutControlPlaneToleration is manifest with no pod template tolerating the control-plane taint, and how many did.
-func withoutControlPlaneToleration(manifest []byte) ([]byte, int, error) {
+// editedOnce is what edit returns the first time cache meets key, which every later call with key shares, so nothing
+// may write into it in place.
+func editedOnce[K comparable, V any](cache *sync.Map, key K, edit func() (V, error)) (V, error) {
+	if held, ok := cache.Load(key); ok {
+		return held.(V), nil
+	}
+	edited, err := edit()
+	if err != nil {
+		var none V
+		return none, err
+	}
+	held, _ := cache.LoadOrStore(key, edited)
+	return held.(V), nil
+}
+
+// editEachDocument re-encodes manifest at the kit's indent after edit has changed the root of each of its documents.
+func editEachDocument(manifest []byte, edit func(doc *yaml.Node) error) ([]byte, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(manifest))
 	var out bytes.Buffer
 	enc := yaml.NewEncoder(&out)
 	enc.SetIndent(yamlIndent)
-	removed := 0
 	for {
 		var doc yaml.Node
 		err := dec.Decode(&doc)
@@ -78,22 +91,22 @@ func withoutControlPlaneToleration(manifest []byte) ([]byte, int, error) {
 			break
 		}
 		if err != nil {
-			return nil, 0, fmt.Errorf("decoding: %w", err)
+			return nil, fmt.Errorf("decoding: %w", err)
 		}
 		if len(doc.Content) == 0 {
 			continue
 		}
-		if pod := podTemplateSpec(doc.Content[0]); pod != nil {
-			removed += dropControlPlaneToleration(pod)
+		if err := edit(doc.Content[0]); err != nil {
+			return nil, err
 		}
 		if err := enc.Encode(&doc); err != nil {
-			return nil, 0, fmt.Errorf("encoding: %w", err)
+			return nil, fmt.Errorf("encoding: %w", err)
 		}
 	}
 	if err := enc.Close(); err != nil {
-		return nil, 0, fmt.Errorf("encoding: %w", err)
+		return nil, fmt.Errorf("encoding: %w", err)
 	}
-	return out.Bytes(), removed, nil
+	return out.Bytes(), nil
 }
 
 // podTemplateSpec is the pod spec of a Deployment, StatefulSet, Job or CronJob, or nil for any other document.

@@ -44,6 +44,27 @@ func TestSecretReadersOnControlPlane_PlacesEachReaderOnTheControlPlaneOnceAndLea
 	assert.Len(t, tolerating, 1, "istiod as the chart renders it already tolerates the taint, so it gains no second toleration")
 }
 
+func TestSecretReadersOnControlPlane_StopsTheCloudNativePGOperatorsOldPodBeforeItsNewOneNeedsAControlPlaneNode(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		controlPlane []string
+	}{
+		{"a control plane in one zone, which a pod spread by zone before keeps the new pod out of", []string{"fsn1"}},
+		{"a control plane in three zones", []string{"fsn1", "nbg1", "hel1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			placed, err := components.Default().SecretReadersOnControlPlane()
+			require.NoError(t, err)
+
+			spread, err := placed.ControllersAcrossZones([]string{"fsn1", "nbg1", "hel1"}, tc.controlPlane)
+
+			require.NoError(t, err)
+			operator := testutil.Named(t, testutil.Documents(t, testutil.Manifest(t, "cloudnative-pg", spread.Served).Bytes), "Deployment", "cloudnative-pg")
+			assert.Equal(t, oneAtATime, testutil.Field(t, operator, "spec", "strategy"), "the update strategy of the operator on control-plane nodes in %v", tc.controlPlane)
+		})
+	}
+}
+
 func TestSecretReadersOnControlPlane_EditsTheSameManifestsOnceSoEveryReleaseAfterTheFirstReadsNoYAML(t *testing.T) {
 	built := components.Default()
 	first, err := built.SecretReadersOnControlPlane()

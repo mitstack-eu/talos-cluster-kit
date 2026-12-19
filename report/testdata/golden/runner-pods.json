@@ -1,0 +1,116 @@
+[
+  {
+    "namespace": "mitstack-runners",
+    "name": "runner-1",
+    "node": null,
+    "phase": "Pending",
+    "ownerKind": "EphemeralRunner",
+    "unschedulable": true,
+    "startedAt": null,
+    "meshRedirection": null,
+    "containers": [],
+    "placement": {
+      "nodeSelector": null,
+      "nodeSelectorTerms": null,
+      "tolerations": null
+    },
+    "requests": {
+      "initContainers": [
+        {
+          "restartPolicy": null,
+          "resources": {
+            "requests": {
+              "cpu": "100m",
+              "memory": "64Mi"
+            }
+          }
+        },
+        {
+          "restartPolicy": "Always",
+          "resources": {
+            "requests": {
+              "cpu": "1",
+              "memory": "2Gi"
+            }
+          }
+        }
+      ],
+      "containers": [
+        {
+          "resources": {
+            "requests": {
+              "cpu": "1500m",
+              "memory": "3Gi"
+            }
+          }
+        }
+      ]
+    },
+    "schedulingMessage": "0/9 nodes are available: 1 node(s) had untolerated taint {node-role.kubernetes.io/control-plane: }, 2 node(s) didn't match Pod's node affinity/selector, 6 Insufficient cpu. preemption: 0/9 nodes are available: 3 Preemption is not helpful for scheduling, 6 "
+  },
+  {
+    "namespace": "mitstack-runners",
+    "name": "runner-2",
+    "node": null,
+    "phase": "Pending",
+    "ownerKind": "EphemeralRunner",
+    "unschedulable": true,
+    "startedAt": null,
+    "meshRedirection": null,
+    "containers": [],
+    "placement": {
+      "nodeSelector": null,
+      "nodeSelectorTerms": null,
+      "tolerations": null
+    },
+    "requests": {
+      "initContainers": [
+        {
+          "restartPolicy": "Always",
+          "resources": {
+            "requests": {
+              "cpu": "1",
+              "memory": "2Gi"
+            }
+          }
+        },
+        {
+          "restartPolicy": null,
+          "resources": {
+            "requests": {
+              "cpu": "3",
+              "memory": "1Gi"
+            }
+          }
+        }
+      ],
+      "containers": [
+        {
+          "resources": {
+            "requests": {
+              "cpu": "500m",
+              "memory": "512Mi"
+            }
+          }
+        }
+      ]
+    },
+    "schedulingMessage": null
+  },
+  {
+    "namespace": "mitstack-runners",
+    "name": "runner-3",
+    "node": "poc-talos4-w1",
+    "phase": "Running",
+    "ownerKind": "EphemeralRunner",
+    "unschedulable": false,
+    "startedAt": null,
+    "meshRedirection": null,
+    "containers": [
+      {
+        "name": "runner",
+        "state": "running"
+      }
+    ]
+  }
+]

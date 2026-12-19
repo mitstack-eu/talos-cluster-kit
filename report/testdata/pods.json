@@ -5,7 +5,8 @@
     {
       "metadata": {"name": "argocd-server-5d9c7b8f4-x2x7q", "namespace": "argocd", "labels": {"app.kubernetes.io/name": "argocd-server"},
         "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "argocd-server-5d9c7b8f4", "controller": true}]},
-      "spec": {"nodeName": "poc-talos4-cp1", "containers": [{"name": "server", "image": "quay.io/argoproj/argocd:v3.5.5@sha256:13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0aa4a9a6ff5e4f3c"}]},
+      "spec": {"nodeName": "poc-talos4-cp1", "containers": [{"name": "server", "image": "quay.io/argoproj/argocd:v3.5.5@sha256:13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0aa4a9a6ff5e4f3c"}],
+        "tolerations": [{"key": "node.kubernetes.io/not-ready", "operator": "Exists", "effect": "NoExecute", "tolerationSeconds": 300}]},
       "status": {"phase": "Running", "containerStatuses": [{"name": "server", "state": {"running": {"startedAt": "2026-10-23T09:00:00Z"}}}]}
     },
     {
@@ -22,6 +23,8 @@
         "ownerReferences": [{"apiVersion": "postgresql.cnpg.io/v1", "kind": "Cluster", "name": "shared", "controller": true}]},
       "spec": {"nodeSelector": {"kubernetes.io/os": "linux"}, "affinity": {"nodeAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": {
           "nodeSelectorTerms": [{"matchExpressions": [{"key": "mitstack.dev/burst", "operator": "DoesNotExist"}]}]}}},
+        "tolerations": [{"key": "node-role.kubernetes.io/control-plane", "operator": "Exists", "effect": "NoSchedule"},
+          {"key": "node.kubernetes.io/not-ready", "operator": "Exists", "effect": "NoExecute", "tolerationSeconds": 300}],
         "containers": [{"name": "postgres", "image": "ghcr.io/cloudnative-pg/postgresql:16.15"}]},
       "status": {"phase": "Pending", "conditions": [{"type": "PodScheduled", "status": "False", "reason": "Unschedulable",
         "lastTransitionTime": "2026-10-23T09:05:00Z", "message": "0/4 nodes are available: 4 Insufficient memory. preemption: 0/4 nodes are available: 4 No preemption victims found for incoming pod."}]}

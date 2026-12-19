@@ -1170,7 +1170,7 @@ func TestReport_CarriesTheExitCodeReasonAndTimeOfEachFailedContainerOfARunnerPod
 	assert.NotContains(t, string(posted.raw), "app-restart-message-fixture", "an app container's message is whatever the app wrote")
 }
 
-func TestReport_CarriesWhatTheSchedulerReservesForEachWaitingPodInitSidecarsIncludedAndNothingForAScheduledOne(t *testing.T) {
+func TestReport_CarriesWhatTheSchedulerReservesAndWhyForEachWaitingPodNullWhereItSaysNoneAndNothingForAScheduledOne(t *testing.T) {
 	_, posted, out, err := runReport(t, kubectlWith(podsRead, "cat testdata/runner-pods.json"))
 	require.NoError(t, err, out)
 
@@ -1185,9 +1185,7 @@ func TestReport_CarriesWhatTheSchedulerReservesForEachWaitingPodInitSidecarsIncl
 		"mitstack-runners/runner-1": "2500m CPU and 5120Mi",
 		"mitstack-runners/runner-2": "4000m CPU and 3072Mi",
 	}, requests, "the runner with its dind sidecar, and the runner whose init container started after its sidecar costs most")
-	scheduled := slices.IndexFunc(posted.body["pods"].([]any), func(pod any) bool { return testutil.Field(t, pod, "name") == "runner-3" })
-	require.GreaterOrEqual(t, scheduled, 0, "the report carries the scheduled runner")
-	assert.NotContains(t, posted.body["pods"].([]any)[scheduled], "requests", "a scheduled pod carries no requests")
+	assert.Equal(t, readJSON(t, "testdata", "golden", "runner-pods.json"), posted.body["pods"], "each waiting runner carries its placement with its tolerations, null as it sets none, its requests, and the scheduler's message cut to 256 characters, null where its condition carries none; the scheduled runner carries none of them")
 }
 
 func TestReport_CarriesOneMessageOfAtMost256BytesForEachOf40FailedKitJobsInsideThePlatformsLimit(t *testing.T) {

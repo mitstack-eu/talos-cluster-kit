@@ -59,6 +59,19 @@
             }
           ]
         }
+      ],
+      "tolerations": [
+        {
+          "key": "node-role.kubernetes.io/control-plane",
+          "operator": "Exists",
+          "effect": "NoSchedule"
+        },
+        {
+          "key": "node.kubernetes.io/not-ready",
+          "operator": "Exists",
+          "effect": "NoExecute",
+          "tolerationSeconds": 300
+        }
       ]
     },
     "requests": {
@@ -70,7 +83,8 @@
           }
         }
       ]
-    }
+    },
+    "schedulingMessage": "0/4 nodes are available: 4 Insufficient memory. preemption: 0/4 nodes are available: 4 No preemption victims found for incoming pod."
   },
   {
     "namespace": "openbao",

@@ -13,7 +13,7 @@
         "containers": [{"name": "runner", "image": "ghcr.io/actions/actions-runner:2.329.0", "resources": {"requests": {"cpu": "1500m", "memory": "3Gi"}}}]
       },
       "status": {"phase": "Pending", "conditions": [{"type": "PodScheduled", "status": "False", "reason": "Unschedulable",
-        "message": "0/3 nodes are available: 3 Insufficient cpu."}]}
+        "message": "0/9 nodes are available: 1 node(s) had untolerated taint {node-role.kubernetes.io/control-plane: }, 2 node(s) didn't match Pod's node affinity/selector, 6 Insufficient cpu. preemption: 0/9 nodes are available: 3 Preemption is not helpful for scheduling, 6 No preemption victims found for incoming pod."}]}
     },
     {
       "metadata": {"name": "runner-2", "namespace": "mitstack-runners",
@@ -25,8 +25,7 @@
         ],
         "containers": [{"name": "runner", "image": "ghcr.io/actions/actions-runner:2.329.0", "resources": {"requests": {"cpu": "500m", "memory": "512Mi"}}}]
       },
-      "status": {"phase": "Pending", "conditions": [{"type": "PodScheduled", "status": "False", "reason": "Unschedulable",
-        "message": "0/3 nodes are available: 3 Insufficient cpu."}]}
+      "status": {"phase": "Pending", "conditions": [{"type": "PodScheduled", "status": "False", "reason": "Unschedulable"}]}
     },
     {
       "metadata": {"name": "runner-3", "namespace": "mitstack-runners",

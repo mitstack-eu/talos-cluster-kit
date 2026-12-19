@@ -1188,7 +1188,7 @@ func oneNodeRunnersPlane(h *harness) {
 		Locations: controlplane.Locations, IdleMinutes: 15}
 }
 
-// isolatingJobs runs each job of the plane's runners in its own user namespace, which needs the runners set first.
+// isolatingJobs needs the runners set first.
 func isolatingJobs(h *harness) { h.plane.Runners.IsolateJobs = true }
 
 func TestRelease_RunsEveryPodThatMayReadEachNamespacesSecretsOnTheControlPlaneOfAPlaneThatIsolatesJobs(t *testing.T) {

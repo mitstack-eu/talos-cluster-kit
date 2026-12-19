@@ -17,13 +17,11 @@ type Workload struct {
 	Template map[string]any
 }
 
-// Spec is the workload's pod spec.
 func (w Workload) Spec() map[string]any {
 	spec, _ := w.Template["spec"].(map[string]any)
 	return spec
 }
 
-// PodLabels are the labels the workload's pods carry.
 func (w Workload) PodLabels() map[string]any {
 	metadata, _ := w.Template["metadata"].(map[string]any)
 	labels, _ := metadata["labels"].(map[string]any)
@@ -32,7 +30,6 @@ func (w Workload) PodLabels() map[string]any {
 
 func (w Workload) String() string { return fmt.Sprintf("%s %s/%s", w.Kind, w.Namespace, w.Name) }
 
-// Workloads are the workloads of docs, in their order.
 func Workloads(t *testing.T, docs []map[string]any) []Workload {
 	t.Helper()
 	var found []Workload
@@ -62,7 +59,8 @@ func Workloads(t *testing.T, docs []map[string]any) []Workload {
 	return found
 }
 
-// RunsOnControlPlane is whether the pod spec selects the control-plane nodes and tolerates their NoSchedule taint.
+// RunsOnControlPlane needs both the selector and the toleration, since the selector alone leaves the pod refused by
+// the control plane's NoSchedule taint.
 func RunsOnControlPlane(spec map[string]any) bool {
 	selector, _ := spec["nodeSelector"].(map[string]any)
 	_, selects := selector[constants.LabelNodeRoleControlPlane]

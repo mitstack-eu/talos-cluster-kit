@@ -4,6 +4,7 @@ package controlplane_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -1180,4 +1181,143 @@ func TestPlane_AReleaseOfEveryComponentLeavesWithTheBuildOnlyArgoCDsHelmHooksAnd
 		"mitstack-cluster-tokens: Job mitstack-node/mitstack-enrolment",
 		"mitstack-cluster-tokens: Secret mitstack-node/mitstack-enrolment",
 	}, left, "the documents no file carries: Argo CD's chart's Helm hooks, and the Secret holding the enrolment token with the Job that spends it")
+}
+
+// oneNodeRunnersPlane is a one-node plane with runners, its apps and jobs on a dedicated worker and on a Cloud pool the
+// autoscaler keeps in three zones.
+func oneNodeRunnersPlane(h *harness) {
+	appsOnWorkers(h)
+	h.plane.Size, h.plane.Runners = 1, runnerInputs()
+	h.plane.Autoscaler = &components.AutoscalerPool{Min: 2, Max: 20, ServerTypes: []string{controlplane.DefaultServerType},
+		Locations: controlplane.Locations, IdleMinutes: 15}
+}
+
+// isolatingJobs runs each job of the plane's runners in its own user namespace, which needs the runners set first.
+func isolatingJobs(h *harness) { h.plane.Runners.IsolateJobs = true }
+
+// releasePod is a pod template the release carries, with the account it runs as and the copies its workload asks for.
+type releasePod struct {
+	where, account string
+	copies         int
+	spec           map[string]any
+}
+
+// releasePods are the pod templates of every workload the release carries.
+func releasePods(t *testing.T, release rollout.Release) []releasePod {
+	t.Helper()
+	var pods []releasePod
+	for _, doc := range releaseDocuments(t, release) {
+		path := []string{"spec", "template", "spec"}
+		switch doc["kind"] {
+		case "Deployment", "StatefulSet", "DaemonSet", "Job":
+		case "CronJob":
+			path = []string{"spec", "jobTemplate", "spec", "template", "spec"}
+		default:
+			continue
+		}
+		spec, _ := testutil.Field(t, doc, path...).(map[string]any)
+		account, _ := spec["serviceAccountName"].(string)
+		if account == "" {
+			account = "default"
+		}
+		copies, asked := testutil.Field(t, doc, "spec", "replicas").(int)
+		if !asked {
+			copies = 1
+		}
+		namespace, _ := testutil.Field(t, doc, "metadata", "namespace").(string)
+		pods = append(pods, releasePod{where: fmt.Sprintf("%v %s/%v", doc["kind"], namespace, testutil.Field(t, doc, "metadata", "name")),
+			account: namespace + "/" + account, copies: copies, spec: spec})
+	}
+	return pods
+}
+
+// releaseDocuments are the documents of every component the release carries.
+func releaseDocuments(t *testing.T, release rollout.Release) []map[string]any {
+	t.Helper()
+	var docs []map[string]any
+	for _, m := range release.Components {
+		docs = append(docs, testutil.Documents(t, m.Bytes)...)
+	}
+	return docs
+}
+
+// runsOnTheControlPlane is whether spec selects the control-plane nodes and tolerates the NoSchedule taint they keep
+// when apps run on workers alone.
+func runsOnTheControlPlane(spec map[string]any) bool {
+	selector, _ := spec["nodeSelector"].(map[string]any)
+	_, selects := selector[components.ControlPlaneLabel]
+	return selects && testutil.ToleratesControlPlane(spec)
+}
+
+func TestRelease_RunsEveryPodThatMayReadEachNamespacesSecretsOnTheControlPlaneOfAPlaneThatIsolatesJobs(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		size int
+	}{
+		{"a one-node plane runs one copy of each reader on its node", 1},
+		{"a three-node plane runs each reader's copies on its nodes, no more copies than nodes", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, oneNodeRunnersPlane, isolatingJobs, func(h *harness) { h.plane.Size = tc.size })
+			h.built()
+			plane, err := h.plane.WithGatewayCA()
+			require.NoError(t, err)
+
+			release := h.releaseOf(plane)
+
+			readers := testutil.SecretReaders(t, releaseDocuments(t, release), "app-shop", "shop-database")
+			require.Subset(t, readers, []string{"argocd/argocd-application-controller", "cnpg-system/cloudnative-pg", "istio-system/istiod"},
+				"readers the cluster needs, which show the search finds them")
+			pods := releasePods(t, release)
+			for _, reader := range readers {
+				running := slices.DeleteFunc(slices.Clone(pods), func(p releasePod) bool { return p.account != reader })
+				require.NotEmpty(t, running, "the pods that run as %s, which may read every namespace's Secrets", reader)
+				for _, pod := range running {
+					assert.True(t, runsOnTheControlPlane(pod.spec), "%s runs as %s, which may read every namespace's Secrets, so it selects %s and tolerates its NoSchedule taint, where no job runs",
+						pod.where, reader, components.ControlPlaneLabel)
+					assert.LessOrEqual(t, pod.copies, tc.size, "%s asks for %d copies of a plane with %d control-plane nodes, so a copy stays Pending",
+						pod.where, pod.copies, tc.size)
+				}
+			}
+		})
+	}
+}
+
+// releaseRecord lists each file the release commits with the digest of its bytes, one per line, but the node report's,
+// which carries the gateway CA each run mints anew.
+func releaseRecord(t *testing.T, release rollout.Release) []byte {
+	t.Helper()
+	files, err := release.Files(testutil.InitRepository)
+	require.NoError(t, err)
+	var record strings.Builder
+	for _, f := range files {
+		digest := fmt.Sprintf("%x", sha256.Sum256(f.Bytes))
+		if f.Path == rollout.ComponentFile("mitstack-node-report") {
+			digest = "unrecorded"
+		}
+		fmt.Fprintf(&record, "%s %s\n", f.Path, digest)
+	}
+	return []byte(record.String())
+}
+
+func TestRelease_APlaneThatDoesNotIsolateJobsCommitsTheRecordedFiles(t *testing.T) {
+	for _, tc := range []struct {
+		name, golden string
+		opts         []func(*harness)
+	}{
+		{"a one-node plane whose runners' jobs share their node's kernel", "testdata/release-one-node-runners.golden", []func(*harness){oneNodeRunnersPlane}},
+		{"a three-node plane whose apps run on its own nodes", "testdata/release-default.golden", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			controlplane.SwapToolsImage(t, recordedToolsImage)
+			h := newHarness(t, append([]func(*harness){sequential}, tc.opts...)...)
+			h.built()
+			plane, err := h.plane.WithGatewayCA()
+			require.NoError(t, err)
+
+			release := h.releaseOf(plane)
+
+			testutil.Golden(t, tc.golden, releaseRecord(t, release))
+		})
+	}
 }

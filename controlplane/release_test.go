@@ -1004,11 +1004,7 @@ func TestPlane_AnUpgradeWithNoEgressPortBeyondHTTPSKeepsEachGatewayLabelledWithT
 			h.built()
 			digest, err := h.plane.GatewayListDigest()
 			require.NoError(t, err)
-			for _, gw := range h.byRole(controlplane.RoleGateway) {
-				labels := maps.Clone(gw.Labels)
-				labels[controlplane.KeyGatewayList] = digest
-				require.NoError(t, h.cloud.SetServerLabels(context.Background(), gw.ID, labels))
-			}
+			h.relabelGateways(digest)
 			old := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
 			h.plane.GatewayEgressPorts = ports
 
@@ -1195,60 +1191,6 @@ func oneNodeRunnersPlane(h *harness) {
 // isolatingJobs runs each job of the plane's runners in its own user namespace, which needs the runners set first.
 func isolatingJobs(h *harness) { h.plane.Runners.IsolateJobs = true }
 
-// releasePod is a pod template the release carries, with the account it runs as and the copies its workload asks for.
-type releasePod struct {
-	where, account string
-	copies         int
-	spec           map[string]any
-}
-
-// releasePods are the pod templates of every workload the release carries.
-func releasePods(t *testing.T, release rollout.Release) []releasePod {
-	t.Helper()
-	var pods []releasePod
-	for _, doc := range releaseDocuments(t, release) {
-		path := []string{"spec", "template", "spec"}
-		switch doc["kind"] {
-		case "Deployment", "StatefulSet", "DaemonSet", "Job":
-		case "CronJob":
-			path = []string{"spec", "jobTemplate", "spec", "template", "spec"}
-		default:
-			continue
-		}
-		spec, _ := testutil.Field(t, doc, path...).(map[string]any)
-		account, _ := spec["serviceAccountName"].(string)
-		if account == "" {
-			account = "default"
-		}
-		copies, asked := testutil.Field(t, doc, "spec", "replicas").(int)
-		if !asked {
-			copies = 1
-		}
-		namespace, _ := testutil.Field(t, doc, "metadata", "namespace").(string)
-		pods = append(pods, releasePod{where: fmt.Sprintf("%v %s/%v", doc["kind"], namespace, testutil.Field(t, doc, "metadata", "name")),
-			account: namespace + "/" + account, copies: copies, spec: spec})
-	}
-	return pods
-}
-
-// releaseDocuments are the documents of every component the release carries.
-func releaseDocuments(t *testing.T, release rollout.Release) []map[string]any {
-	t.Helper()
-	var docs []map[string]any
-	for _, m := range release.Components {
-		docs = append(docs, testutil.Documents(t, m.Bytes)...)
-	}
-	return docs
-}
-
-// runsOnTheControlPlane is whether spec selects the control-plane nodes and tolerates the NoSchedule taint they keep
-// when apps run on workers alone.
-func runsOnTheControlPlane(spec map[string]any) bool {
-	selector, _ := spec["nodeSelector"].(map[string]any)
-	_, selects := selector[components.ControlPlaneLabel]
-	return selects && testutil.ToleratesControlPlane(spec)
-}
-
 func TestRelease_RunsEveryPodThatMayReadEachNamespacesSecretsOnTheControlPlaneOfAPlaneThatIsolatesJobs(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -1265,18 +1207,22 @@ func TestRelease_RunsEveryPodThatMayReadEachNamespacesSecretsOnTheControlPlaneOf
 
 			release := h.releaseOf(plane)
 
-			readers := testutil.SecretReaders(t, releaseDocuments(t, release), "app-shop", "shop-database")
+			var docs []map[string]any
+			for _, m := range release.Components {
+				docs = append(docs, testutil.Documents(t, m.Bytes)...)
+			}
+			readers := testutil.SecretReaders(t, docs, "app-shop", "shop-database")
 			require.Subset(t, readers, []string{"argocd/argocd-application-controller", "cnpg-system/cloudnative-pg", "istio-system/istiod"},
 				"readers the cluster needs, which show the search finds them")
-			pods := releasePods(t, release)
+			workloads := testutil.Workloads(t, docs)
 			for _, reader := range readers {
-				running := slices.DeleteFunc(slices.Clone(pods), func(p releasePod) bool { return p.account != reader })
-				require.NotEmpty(t, running, "the pods that run as %s, which may read every namespace's Secrets", reader)
-				for _, pod := range running {
-					assert.True(t, runsOnTheControlPlane(pod.spec), "%s runs as %s, which may read every namespace's Secrets, so it selects %s and tolerates its NoSchedule taint, where no job runs",
-						pod.where, reader, components.ControlPlaneLabel)
-					assert.LessOrEqual(t, pod.copies, tc.size, "%s asks for %d copies of a plane with %d control-plane nodes, so a copy stays Pending",
-						pod.where, pod.copies, tc.size)
+				running := slices.DeleteFunc(slices.Clone(workloads), func(w testutil.Workload) bool { return w.Account != reader })
+				require.NotEmpty(t, running, "the workloads that run as %s, which may read every namespace's Secrets", reader)
+				for _, w := range running {
+					assert.True(t, testutil.RunsOnControlPlane(w.Spec()), "%s runs as %s, which may read every namespace's Secrets, so it selects %s and tolerates its NoSchedule taint, where no job runs",
+						w, reader, components.ControlPlaneLabel)
+					assert.LessOrEqual(t, w.Copies, tc.size, "%s asks for %d copies of a plane with %d control-plane nodes, so a copy stays Pending",
+						w, w.Copies, tc.size)
 				}
 			}
 		})

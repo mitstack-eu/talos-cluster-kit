@@ -1335,12 +1335,7 @@ func TestPlane_AServerAttachThatLandedButFailedItsCallIsDoneOnTheNextCall(t *tes
 
 func TestPlane_CreatesNoGatewayWhileTheIngressLoadBalancerHasNoPublicAddress(t *testing.T) {
 	h := newHarness(t)
-	for range 20 {
-		if len(h.cloud.LBSpecs) == 2 {
-			break
-		}
-		require.NoError(t, h.ensure())
-	}
+	h.withLoadBalancers()
 	h.cloud.LoadBalancers[h.loadBalancer(controlplane.RoleIngress).ID].PublicIPv4 = ""
 
 	err := h.converge()

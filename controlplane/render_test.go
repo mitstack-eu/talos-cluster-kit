@@ -276,13 +276,9 @@ type notificationsSubscription struct {
 func notificationsData(t *testing.T, into map[string]any) {
 	t.Helper()
 	set := components.Default()
-	configMaps := testutil.Kind(testutil.Documents(t, testutil.Manifest(t, "argocd", set.Served, set.Inline).Bytes), "ConfigMap")
-	i := slices.IndexFunc(configMaps, func(doc map[string]any) bool {
-		return testutil.Field(t, doc, "metadata", "name") == "argocd-notifications-cm"
-	})
-	require.GreaterOrEqual(t, i, 0, "argocd holds no argocd-notifications-cm")
+	configMap := testutil.Named(t, testutil.Documents(t, testutil.Manifest(t, "argocd", set.Served, set.Inline).Bytes), "ConfigMap", "argocd-notifications-cm")
 	for key, target := range into {
-		value, ok := testutil.Field(t, configMaps[i], "data", key).(string)
+		value, ok := testutil.Field(t, configMap, "data", key).(string)
 		require.True(t, ok, "argocd-notifications-cm holds no %s", key)
 		require.NoError(t, yaml.Unmarshal([]byte(value), target), "argocd-notifications-cm's %s", key)
 	}
@@ -456,35 +452,6 @@ func TestBuilder_TheClusterAdmitsOnlyLabelledPodsIsolatesEachAppNamespaceAndAdmi
 	}
 }
 
-type workload struct {
-	namespace, name string
-	podLabels       map[string]any
-}
-
-func workloads(t *testing.T, docs []map[string]any) []workload {
-	t.Helper()
-	var found []workload
-	for _, doc := range docs {
-		var template any
-		switch doc["kind"] {
-		case "Job", "Deployment", "DaemonSet", "StatefulSet":
-			template = testutil.Field(t, doc, "spec", "template")
-		case "CronJob":
-			template = testutil.Field(t, doc, "spec", "jobTemplate", "spec", "template")
-		default:
-			continue
-		}
-		metadata, _ := template.(map[string]any)["metadata"].(map[string]any)
-		labels, _ := metadata["labels"].(map[string]any)
-		found = append(found, workload{
-			namespace: testutil.Field(t, doc, "metadata", "namespace").(string),
-			name:      testutil.Field(t, doc, "metadata", "name").(string),
-			podLabels: labels,
-		})
-	}
-	return found
-}
-
 func exemptNamespaces(t *testing.T, policy map[string]any) []string {
 	t.Helper()
 	var exempt []string
@@ -507,14 +474,14 @@ func TestBuilder_ThePlanesOwnPodsPassTheAppLabelPolicyAndKeepTheirEgress(t *test
 
 	exempt := exemptNamespaces(t, labelPolicies[0])
 	denyCondition := testutil.Field(t, denyPolicies[0], "spec", "matchConditions", "0", "expression").(string)
-	own := append(workloads(t, manifests["mitstack-node-report"]), workloads(t, manifests["mitstack-cluster-tokens"])...)
+	own := testutil.Workloads(t, slices.Concat(manifests["mitstack-node-report"], manifests["mitstack-cluster-tokens"]))
 
 	require.NotEmpty(t, own, "the plane's workloads")
 	for _, w := range own {
-		if w.podLabels["mitstack.dev/app"] == nil {
-			assert.Contains(t, exempt, w.namespace, "%s/%s's pods carry no mitstack.dev/app label, so their namespace must be exempt", w.namespace, w.name)
+		if w.PodLabels()["mitstack.dev/app"] == nil {
+			assert.Contains(t, exempt, w.Namespace, "%s's pods carry no mitstack.dev/app label, so their namespace must be exempt", w)
 		}
-		assert.Contains(t, denyCondition, "'"+w.namespace+"'", "%s/%s reaches the platform, so its namespace must get no default-deny", w.namespace, w.name)
+		assert.Contains(t, denyCondition, "'"+w.Namespace+"'", "%s reaches the platform, so its namespace must get no default-deny", w)
 	}
 }
 

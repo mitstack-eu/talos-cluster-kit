@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/mitstack-eu/block-kit/contract"
-	"github.com/mitstack-eu/block-kit/helpers/egressnames"
 	"github.com/mitstack-eu/block-kit/helpers/reportproof"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
@@ -49,7 +48,7 @@ func readReachHosts(r io.Reader) (reachHosts, error) {
 		if len(fields) != 3 {
 			return nil, fmt.Errorf("line %d holds %d fields, where it takes a block, a host and a port", n, len(fields))
 		}
-		if err := egressnames.CheckBlockID(fields[0]); err != nil {
+		if _, _, err := contract.ParseBlockID(fields[0]); err != nil {
 			return nil, fmt.Errorf("line %d: %w", n, err)
 		}
 		port, err := strconv.Atoi(fields[2])

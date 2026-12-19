@@ -10469,7 +10469,12 @@ The run's `-reach-hosts <file>` names those hosts, one
 Blank lines and lines starting with `#` are skipped, and with no file the set
 holds no host. Before it makes anything, the run refuses a line naming a
 wildcard such as `*.example.com`, an IP address, a host with a port attached,
-port 22 or a block id that is no lowercase name, and says which line. To
+port 22, or a block id the guard refuses, and says which line. The guard
+takes a community id such as `example-block` and an org-owned one such as
+`@example-org/example-block`, where each name holds 1 to 40 lowercase
+letters, digits and dashes. The stand-in names a block's account only from the copies the
+node report lists, keyed by a label that holds no `@` or `/`, so the guard
+lets no copy of an org-owned block reach its hosts on a scratch run. To
 change the hosts of a cluster that stands, edit the file and run the command
 again under the same label. That restarts the stand-in, which then serves the
 new set.

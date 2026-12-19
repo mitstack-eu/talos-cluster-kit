@@ -103,7 +103,7 @@ var spreadManifests = []spreadManifest{
 func (s Set) ControllersAcrossZones(podZones, controlPlaneZones []string) (Set, error) {
 	served := slices.Clone(s.Served)
 	for _, m := range spreadManifests {
-		zones := m.runsOn.zones(podZones, controlPlaneZones)
+		zones := s.nodesFor(m).zones(podZones, controlPlaneZones)
 		if len(zones) < fewestSpreadZones || m.servedWith != "" && !servesManifest(served, m.servedWith) {
 			continue
 		}
@@ -119,6 +119,15 @@ func (s Set) ControllersAcrossZones(podZones, controlPlaneZones []string) (Set, 
 	}
 	s.Served = served
 	return s, nil
+}
+
+// nodesFor is the nodes the pods of m run on in s: the control plane for a manifest whose Deployment s runs there as a
+// reader of every namespace's Secrets, which no spread manifest holds beside a Deployment s leaves elsewhere.
+func (s Set) nodesFor(m spreadManifest) runsOn {
+	if slices.ContainsFunc(m.deployments, func(d spreadDeployment) bool { return s.runsSecretReader(m.name, d.name) }) {
+		return controlPlaneNodes
+	}
+	return m.runsOn
 }
 
 func servesManifest(served []Manifest, name string) bool {

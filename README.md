@@ -1527,6 +1527,13 @@ counts the control-plane nodes as places too, so a copy may land there with
 workers free. Kubernetes also moves no running pod, so a pod that started on
 the control plane stays there until it next restarts.
 
+A cluster whose runners isolate their jobs keeps istiod and Argo CD's
+application controller on the control plane for good, with the CloudNativePG
+operator beside them. Each may read the Secrets of every namespace, and the
+control plane is the one place no job runs, as
+[the runner services guide](docs/runner-services.md#where-the-readers-of-every-secret-run)
+explains.
+
 A cordon marks a node so that Kubernetes places no new pod on it, and
 uncordoning the node lifts the mark. Before Talos reboots a node, the rollout
 Job drains it: it cordons the node, then evicts the node's pods, which stops
@@ -2255,7 +2262,8 @@ same six minutes, and until then no new runner starts and no server is ordered.
 `Plane.Release` in `controlplane/release.go` renders the
 [release](#how-a-running-cluster-takes-a-releases-components), the components
 a running cluster takes from its repository. The approver runs on the
-control-plane nodes alone, so the zones of those nodes count for it. Cilium's
+control-plane nodes alone, so the zones of those nodes count for it. So does
+the CloudNativePG operator on a cluster whose runners isolate their jobs. Cilium's
 operator runs on any node, so for it the zones of every control-plane node
 always count, together with those of the workers the table below counts. For
 every other controller, the release counts the zones of the nodes this table

@@ -122,15 +122,18 @@ func dropControlPlaneToleration(pod *yaml.Node) int {
 		return 0
 	}
 	before := len(tolerations.Content)
-	tolerations.Content = slices.DeleteFunc(tolerations.Content, func(t *yaml.Node) bool {
-		key, effect := mappingValue(t, "key"), mappingValue(t, "effect")
-		return key != nil && key.Value == ControlPlaneLabel && effect != nil && effect.Value == "NoSchedule"
-	})
+	tolerations.Content = slices.DeleteFunc(tolerations.Content, toleratesControlPlaneTaint)
 	if len(tolerations.Content) == 0 {
 		i := slices.IndexFunc(pod.Content, func(n *yaml.Node) bool { return n == tolerations })
 		pod.Content = slices.Delete(pod.Content, i-1, i+1)
 	}
 	return before - len(tolerations.Content)
+}
+
+// toleratesControlPlaneTaint is whether the toleration t names the control-plane label's NoSchedule taint.
+func toleratesControlPlaneTaint(t *yaml.Node) bool {
+	key, effect := mappingValue(t, "key"), mappingValue(t, "effect")
+	return key != nil && key.Value == ControlPlaneLabel && effect != nil && effect.Value == "NoSchedule"
 }
 
 // mappingValue is the value under key in the mapping n, or nil when n is no mapping or holds no such key.

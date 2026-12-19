@@ -66,6 +66,9 @@ type Set struct {
 	Inline      []Manifest
 	TalosImages []Image
 	UserVolumes []string
+	// secretReadersOnControlPlane is whether SecretReadersOnControlPlane placed the set's readers of every namespace's
+	// Secrets, so their copies spread over the control plane's zones.
+	secretReadersOnControlPlane bool
 }
 
 //go:embed admission/policies argocd cilium cloudnative-pg finished-jobs istio kubelet-serving-cert-approver kyverno local-path-provisioner mesh metadata network-policies

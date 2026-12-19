@@ -118,8 +118,7 @@ func TestSecurityScan_RunsKubeBenchOnTheTalosBenchmarkAndKubescapeOnNSAAndPatche
 	assert.Equal(t, []any{workload("local-path-provisioner"), workload("metrics-server")}, testutil.Field(t, failed[1], "resources"))
 	assert.Equal(t, []any{}, testutil.Field(t, failed[2], "resources"), "a Medium control lists no workload")
 
-	assert.Equal(t, map[string]any{"finishedAt": "2026-11-07T03:17:00Z", "exitStatus": float64(0), "output": "kube-bench: ran; kubescape: ran"},
-		run.summary(t, "last-run"))
+	assert.Equal(t, map[string]any{"finishedAt": "2026-11-07T03:17:00Z", "exitStatus": float64(0), "output": "kube-bench: ran; kubescape: ran"}, run.summary(t, "last-run"))
 }
 
 func TestSecurityScan_KeepsAToolThatFailsAsAnErrorWithItsStderrRunsTheOtherAndExitsNonZero(t *testing.T) {
@@ -130,8 +129,7 @@ func TestSecurityScan_KeepsAToolThatFailsAsAnErrorWithItsStderrRunsTheOtherAndEx
 		"finishedAt": "2026-11-07T03:17:00Z", "profile": "cis-1.10",
 		"error": "kube-bench exited 1: unable to detect running programs for component \"apiserver\"\n"}, run.summary(t, "kube-bench"))
 	assert.NotContains(t, run.summary(t, "kubescape"), "error")
-	assert.Equal(t, map[string]any{"finishedAt": "2026-11-07T03:17:00Z", "exitStatus": float64(1),
-		"output": "kube-bench: failed; kubescape: ran"}, run.summary(t, "last-run"))
+	assert.Equal(t, map[string]any{"finishedAt": "2026-11-07T03:17:00Z", "exitStatus": float64(1), "output": "kube-bench: failed; kubescape: ran"}, run.summary(t, "last-run"))
 }
 
 func TestSecurityScan_RunsNoKubeBenchAndKeepsWhyWhenTheReaderFindsAComponentsProcessMissing(t *testing.T) {

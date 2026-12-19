@@ -36,7 +36,7 @@ env:
 jobs:
   go:
     name: go
-    uses: mitstack-eu/block-kit/.github/workflows/ci-go.yml@v0.107.0
+    uses: mitstack-eu/block-kit/.github/workflows/ci-go.yml@v0.115.0
     permissions:
       contents: read
       packages: write # the template pushes the images with the run's token
@@ -52,6 +52,8 @@ jobs:
       race: true
       # On two cores the control plane's and the robot cluster's race runs outlast the test binary's default ten minutes.
       setup: echo "GOFLAGS=-timeout=45m" >> "$GITHUB_ENV"
+      # The robot cluster's race run alone took 45 minutes on one runner.
+      test-shards: 4
       # Another project's finding stops a change only when the change makes it worse.
       judge-images-against-base: true
       third-party-files: >-
@@ -459,7 +461,7 @@ jobs:
         if: steps.version.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          TEMPLATE_IDENTITY: https://github.com/mitstack-eu/block-kit/.github/workflows/ci-go.yml@refs/tags/v0.107.0
+          TEMPLATE_IDENTITY: https://github.com/mitstack-eu/block-kit/.github/workflows/ci-go.yml@refs/tags/v0.115.0
           TOOLS_REF: ${{ steps.template-images.outputs.tools-ref }}
           RUNNER_REF: ${{ steps.template-images.outputs.runner-ref }}
           KYVERNO_REF: ${{ steps.patched-images.outputs.kyverno-ref }}

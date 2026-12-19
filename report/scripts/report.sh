@@ -1196,23 +1196,28 @@ body() {
     def newest_failed($jobs): [.items[] | select(.status.phase == "Failed")
       | {job: job_of, at: .metadata.creationTimestamp, name: .metadata.name, key: qualified_name} | select(.job != null and $jobs[.job])]
       | group_by(.job) | map(sort_by([.at, .name]) | last | {key, value: true}) | from_entries;
-    # placement is what a pod asks of a node, so the operator can tell whether a member it would add could take the pod.
+    # placement is what a pod asks of a node and the taints it tolerates there, so the operator can tell whether a member
+    # it would add could take the pod.
     def placement: {nodeSelector: (.spec.nodeSelector // null),
-      nodeSelectorTerms: (.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms // null)};
+      nodeSelectorTerms: (.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms // null),
+      tolerations: (.spec.tolerations // null)};
+    # The Pending phase cannot stand in for unscheduled, since a pod already placed and pulling its images is Pending too.
+    def unscheduled: [.status.conditions[]? | select(.type == "PodScheduled" and .status == "False" and .reason == "Unschedulable")] | .[0];
     # requests is the CPU and memory each container asks, which the operator sums for a waiting pod as the scheduler does.
     def requests: def asks: {resources: {requests: ((.resources.requests // {}) | with_entries(select(.key == "cpu" or .key == "memory")))}};
       {initContainers: [.spec.initContainers[]? | {restartPolicy: (.restartPolicy // null)} + asks], containers: [.spec.containers[]? | asks]};
     def pod($carried): $carried[qualified_name] as $carries | restarts_watched as $restarts | placement as $placement
-      | requests as $requests | runs_a_job as $runner
+      | requests as $requests | runs_a_job as $runner | unscheduled as $unscheduled
       | def entry: container + (if $carries then failed_message else {} end) + if $restarts then restarts else {} end; {
       namespace: .metadata.namespace, name: .metadata.name, node: (.spec.nodeName // null), phase: (.status.phase // null),
       ownerKind: ([.metadata.ownerReferences[]? | select(.controller == true) | .kind] | .[0]),
-      unschedulable: any(.status.conditions[]?; .type == "PodScheduled" and .status == "False" and .reason == "Unschedulable"),
+      unschedulable: ($unscheduled != null),
       startedAt: (.status.startTime // null),
       meshRedirection: (.metadata.annotations["ambient.istio.io/redirection"] // null),
       containers: [((.status.initContainerStatuses // [])[] | entry + if $runner then kit_container_failure else {} end),
         ((.status.containerStatuses // [])[] | entry + if $runner then job_container_failure else {} end)]
-    } | if .unschedulable then . + {placement: $placement, requests: $requests} else . end;
+    } | if .unschedulable then . + {placement: $placement, requests: $requests, schedulingMessage: ($unscheduled.message // null | at_most_256)}
+      else . end;
     # node_mesh is, for each node, its newest ztunnel, a running one before any other, with the pods its lines hold and
     # each running pod off the host network they do not, null where its lines were not read, beside each mesh run's
     # lines or failed read.

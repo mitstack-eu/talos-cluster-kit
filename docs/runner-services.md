@@ -921,7 +921,7 @@ sets `kernel.yama.ptrace_scope` to 2.
 ### Where the readers of every Secret run
 
 A job's pod runs on any worker, so the control plane is the one place no job
-runs. With the switch on, the release moves to the control plane every pod of
+runs. With `IsolateJobs` on, the release moves to the control plane every pod of
 the default set whose service account may read the Secrets of every namespace.
 The default set is the components every cluster the kit builds runs. A job
 that escapes its pod onto a worker then finds none of those pods' tokens on
@@ -942,16 +942,18 @@ platform carries. Its readers of every Secret stay where they are, as the
 third open question below says.
 
 The Sealed Secrets controller may read every Secret too. It is no part of the
-default set. A cluster without the hosting set whose autoscaler or sealed
-runner token needs it already runs it on the control plane.
+default set. A plane with an autoscaler, or one whose worker outside Hetzner
+Cloud waits on the image server, seals the Hetzner token, so it already runs
+that controller on the control plane.
 
 Each of the three pods selects `node-role.kubernetes.io/control-plane` and
 tolerates its NoSchedule taint, so it runs on a control-plane node alone. A
 one-node control plane runs one copy of each. A three-node control plane runs
 two copies of the operator, each in a zone of its own, and two of istiod,
 since the release runs two copies of each wherever two nodes may take them.
-Argo CD's application controller stays at one copy, because a second copy of
-it takes a share of the clusters in place of standing by.
+Argo CD's application controller stays at the one copy its manifest declares,
+since it is a StatefulSet and the release raises only Deployments to two
+copies.
 
 On a one-node control plane, the three pods add 600m of CPU and 2176Mi of
 memory to what that node's pods ask for. istiod asks for 500m and 2048Mi, the
@@ -965,12 +967,13 @@ the kit does not read, and no cluster has yet measured what the application
 controller uses.
 
 `Set.SecretReadersOnControlPlane` in `components/secretreaders.go` places the
-pods, and `Plane.Release` calls it for a plane whose runners isolate their
+pods in the set of manifests a release commits. `Plane.Release`, which renders
+a cluster's release, calls it for a plane whose runners isolate their
 jobs. Two tests in `controlplane/release_test.go` hold it.
 `TestRelease_RunsEveryPodThatMayReadEachNamespacesSecretsOnTheControlPlaneOfAPlaneThatIsolatesJobs`
 finds the readers from the release's roles and bindings, so a new reader fails
 it. `TestRelease_APlaneThatDoesNotIsolateJobsCommitsTheRecordedFiles` holds a
-plane with the switch off to the files it committed before.
+plane with `IsolateJobs` off to the files it committed before.
 
 ### Open questions about isolated jobs
 
@@ -984,8 +987,10 @@ Three questions stay open:
    Talos, since the test's nodes had no AppArmor.
 3. Where the hosting set's readers of every Secret run on a cluster that also
    isolates jobs. cert-manager, External Secrets, the Barman Cloud plugin, the
-   Sealed Secrets controller and Traefik hold such roles, and the switch
-   leaves them where they are. Traefik runs on every node.
+   Sealed Secrets controller and Traefik hold such roles, and `IsolateJobs`
+   leaves them where they are. The Sealed Secrets controller already runs on
+   the control plane of a plane that seals the Hetzner token. Traefik runs on every node, so the control
+   plane alone cannot hold it.
 
 ## How a job's containers reach the network
 

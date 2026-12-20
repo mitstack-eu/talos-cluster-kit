@@ -956,14 +956,31 @@ since it is a StatefulSet and the release raises only Deployments to two
 copies.
 
 When a Deployment's pod template changes, Kubernetes by default starts the new
-pod first and stops the old one only once the new one is ready. The
-CloudNativePG operator instead stops its old pod first, on a control plane of
-any size. On a cluster that ran it on workers in two or more zones, each copy
-carried a rule that keeps a copy out of any zone where another copy runs. When
-an Update moves the operator onto the control plane, the old pod left on a
-worker keeps that rule. If the control-plane node shares its zone, the new pod
-can start only once the old pod stops, so the old pod must stop first. istiod
-keeps its chart's own rollout, since no rule keeps its pods apart.
+pod first and stops the old one only once the new one is ready. On a cluster
+that isolates its jobs, the CloudNativePG operator's rollout stops its old pod
+first instead, whether the control plane has one node or three. That rollout
+is the Deployment strategy `maxSurge: 0` and `maxUnavailable: 1`.
+
+The rollout matters at the Update that first moves the operator from workers
+onto the control plane. An Update is the call, made through mitstack, that
+moves a running cluster onto a new kit release. A zone is a Hetzner location
+such as fsn1, and a worker and a control-plane node may stand in the same one.
+Before that Update, the operator ran on workers in two or more zones, and the
+kit release it ran gave each of its pods a pod anti-affinity. A pod
+anti-affinity is a rule that keeps a pod out of any zone where another copy
+runs. The old pod left on a worker still carries that rule during the move.
+A control-plane node in the same zone then cannot take the new pod while the
+old pod runs, and a one-node control plane has no other node to offer, so the
+old pod must stop first.
+
+The kit's zone spread is the step that runs two copies of a controller in
+separate zones, `Set.ControllersAcrossZones` in `components/zones.go`. On a
+control plane in two or more zones it runs the operator that way and sets the
+same strategy itself, so every control plane rolls the operator out alike.
+
+istiod keeps the rollout its chart, the manifests the kit ships for it,
+declares. Its one rule that spreads its pods counts only pods of the same pod
+template, so an old istiod pod never blocks a new one.
 
 On a one-node control plane, the three pods add 600m of CPU and 2176Mi of
 memory to what that node's pods ask for. istiod asks for 500m and 2048Mi, the
@@ -979,11 +996,12 @@ controller uses.
 `Set.SecretReadersOnControlPlane` in `components/secretreaders.go` places the
 pods in the set of manifests a release commits. `Plane.Release`, which renders
 a cluster's release, calls it for a plane whose runners isolate their
-jobs. It gives the CloudNativePG operator the rollout that
-`spreadManifests` in `components/zones.go` names for it, and
+jobs. It gives the CloudNativePG operator the stop-first strategy above,
+because `spreadManifests`, the list the zone spread in `components/zones.go`
+reads, names that strategy for it.
 `TestSecretReadersOnControlPlane_StopsTheCloudNativePGOperatorsOldPodBeforeItsNewOneNeedsAControlPlaneNode`
-in `components/secretreaders_test.go` holds it. Two tests in
-`controlplane/release_test.go` hold the placement.
+in `components/secretreaders_test.go` asserts that strategy. Two tests in
+`controlplane/release_test.go` assert the placement.
 `TestRelease_RunsEveryPodThatMayReadEachNamespacesSecretsOnTheControlPlaneOfAPlaneThatIsolatesJobs`
 finds the readers from the release's roles and bindings, so a new reader fails
 it. `TestRelease_APlaneThatDoesNotIsolateJobsCommitsTheRecordedFiles` holds a

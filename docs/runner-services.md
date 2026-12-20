@@ -927,9 +927,14 @@ The default set is the components every cluster the kit builds runs. A job
 that escapes its pod onto a worker then finds none of those pods' tokens on
 that node.
 
-Three pods of the default set hold such a role, each through the ClusterRole
-its chart ships. The CloudNativePG operator is the controller that runs each
-app's PostgreSQL database.
+This guide calls such a pod a reader of every Secret. Where it runs matters
+because its token opens every namespace's Secrets to whoever holds it, so a
+reader on a worker hands those Secrets to any job that escapes onto that
+worker. Three pods of the default set are readers of every Secret, each
+through the ClusterRole its chart ships. A chart is the upstream project's
+package of Kubernetes manifests, which the kit keeps under `components/`. The
+CloudNativePG operator is the controller that runs each app's PostgreSQL
+database.
 
 | Pod | Manifest | What its ClusterRole grants |
 |---|---|---|
@@ -959,7 +964,10 @@ When a Deployment's pod template changes, Kubernetes by default starts the new
 pod first and stops the old one only once the new one is ready. On a cluster
 that isolates its jobs, the CloudNativePG operator's rollout stops its old pod
 first instead, whether the control plane has one node or three. That rollout
-is the Deployment strategy `maxSurge: 0` and `maxUnavailable: 1`.
+is the Deployment strategy `maxSurge: 0` and `maxUnavailable: 1`. The first
+value lets no pod start beyond the Deployment's copy count, and the second
+lets one pod stop, so Kubernetes stops an old pod before it starts its
+replacement.
 
 The rollout matters at the Update that first moves the operator from workers
 onto the control plane. An Update is the call, made through mitstack, that
@@ -969,17 +977,25 @@ Before that Update, the operator ran on workers in two or more zones, and the
 kit release it ran gave each of its pods a pod anti-affinity. A pod
 anti-affinity is a rule that keeps a pod out of any zone where another copy
 runs. The old pod left on a worker still carries that rule during the move.
-A control-plane node in the same zone then cannot take the new pod while the
-old pod runs, and a one-node control plane has no other node to offer, so the
-old pod must stop first.
+
+Take a one-node control plane in fsn1, with the old pod on a worker in fsn1.
+The new pod may run only on the control-plane node, and the old pod's rule
+keeps it out of fsn1, so it waits until the old pod stops. With the default
+rollout the old pod stops only once the new one is ready, so neither moves.
+With the stop-first rollout the old pod stops at once, and the new pod then
+starts on the control-plane node.
 
 The kit's zone spread is the step that runs two copies of a controller in
-separate zones, `Set.ControllersAcrossZones` in `components/zones.go`. On a
-control plane in two or more zones it runs the operator that way and sets the
-same strategy itself, so every control plane rolls the operator out alike.
+separate zones. It is `Set.ControllersAcrossZones` in `components/zones.go`,
+where `Set` is the kit's type for the manifests a release commits. The spread
+skips a controller whose nodes lie in fewer than two zones, and there the
+placement on the control plane sets the stop-first strategy. On a control
+plane in two or more zones the spread runs and sets that same strategy, so
+every control plane rolls the operator out alike.
 
-istiod keeps the rollout its chart, the manifests the kit ships for it,
-declares. Its one rule that spreads its pods counts only pods of the same pod
+istiod, the control program of the Istio service mesh, keeps the rollout its
+chart declares. Its pods spread across nodes by a rule that compares a pod
+only with pods made from the same pod template, and each rollout makes a new
 template, so an old istiod pod never blocks a new one.
 
 On a one-node control plane, the three pods add 600m of CPU and 2176Mi of
@@ -995,17 +1011,26 @@ controller uses.
 
 `Set.SecretReadersOnControlPlane` in `components/secretreaders.go` places the
 pods in the set of manifests a release commits. `Plane.Release`, which renders
-a cluster's release, calls it for a plane whose runners isolate their
-jobs. It gives the CloudNativePG operator the stop-first strategy above,
-because `spreadManifests`, the list the zone spread in `components/zones.go`
-reads, names that strategy for it.
-`TestSecretReadersOnControlPlane_StopsTheCloudNativePGOperatorsOldPodBeforeItsNewOneNeedsAControlPlaneNode`
-in `components/secretreaders_test.go` asserts that strategy. Two tests in
-`controlplane/release_test.go` assert the placement.
-`TestRelease_RunsEveryPodThatMayReadEachNamespacesSecretsOnTheControlPlaneOfAPlaneThatIsolatesJobs`
-finds the readers from the release's roles and bindings, so a new reader fails
-it. `TestRelease_APlaneThatDoesNotIsolateJobsCommitsTheRecordedFiles` holds a
-plane with `IsolateJobs` off to the files it committed before.
+a cluster's release, calls it for a cluster whose runners isolate their
+jobs. `spreadManifests` in `components/zones.go` is the list of controllers
+the zone spread runs in two copies, with how each one rolls out. A reader that
+list marks as stopping its old pod first gets the stop-first strategy on the
+control plane too, so the list stays the one place that says which
+controllers roll out that way. Of the three readers it marks only the
+CloudNativePG operator.
+
+Three tests cover this section:
+
+1. `TestSecretReadersOnControlPlane_StopsTheCloudNativePGOperatorsOldPodBeforeItsNewOneNeedsAControlPlaneNode`
+   in `components/secretreaders_test.go` asserts the operator's stop-first
+   strategy on a control plane in one zone and in three.
+2. `TestRelease_RunsEveryPodThatMayReadEachNamespacesSecretsOnTheControlPlaneOfAPlaneThatIsolatesJobs`
+   in `controlplane/release_test.go` asserts where the readers run. It finds
+   them from the release's roles and bindings, the Kubernetes objects that
+   grant each service account its access, so a new reader fails it.
+3. `TestRelease_APlaneThatDoesNotIsolateJobsCommitsTheRecordedFiles`, in the
+   same file, asserts that a cluster with `IsolateJobs` off commits the files
+   it committed before.
 
 ### Open questions about isolated jobs
 

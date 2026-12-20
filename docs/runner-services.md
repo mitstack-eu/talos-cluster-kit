@@ -924,9 +924,11 @@ A job's pod runs on any worker, so the control plane is the one place no job
 runs. `IsolateJobs` is the runner inputs' switch that runs each job's pod in a
 user namespace of its own. With it on, the release moves to the control plane
 every pod of the default set whose service account may read the Secrets of
-every namespace. The release is the set of component manifests a running
-cluster takes from its repository, and the default set is the
-components every cluster the kit builds runs. A job
+every namespace. In this guide, as in the kit's README, the release means the
+kit's render for one cluster: the set of component manifests the kit commits
+to the cluster's repository and the running cluster takes from there. It is
+not a block's release. The default set is the components every cluster the
+kit builds runs. A job
 that escapes its pod onto a worker then finds none of those pods' tokens on
 that node.
 
@@ -990,9 +992,11 @@ starts on the control-plane node.
 
 The kit's zone spread is the step that runs two copies of a controller in
 separate zones. It is `Set.ControllersAcrossZones` in `components/zones.go`,
-where `Set` is the kit's type for the manifests a release commits. The spread
-skips a controller whose nodes lie in fewer than two zones, and there the
-placement on the control plane sets the stop-first strategy. On a control
+where `Set` is the kit's type for the manifests of one release, the ones the
+kit commits to the cluster's repository. The spread skips a controller whose
+nodes lie in fewer than two zones. There `Set.SecretReadersOnControlPlane`,
+the placement on the control plane described below, sets the stop-first
+strategy. On a control
 plane in two or more zones the spread runs and sets that same strategy, so
 every control plane rolls the operator out alike.
 
@@ -1040,7 +1044,8 @@ Three tests cover this section:
    release recorded for them. The recorded files are
    `controlplane/testdata/release-one-node-runners.golden`, for a one-node
    plane with runners, and `controlplane/testdata/release-default.golden`, for
-   a three-node plane. This change leaves both files as they were.
+   a three-node plane. The test fails if the render differs from either file
+   by a single byte.
 
 ### Open questions about isolated jobs
 

@@ -2315,9 +2315,11 @@ since the zone rule would leave a second replica Pending. On a cluster whose
 runners isolate their jobs, the kit runs the CloudNativePG operator on the
 control-plane nodes alone, since the operator may read every namespace's
 Secrets. That placement still gives the operator the `strategy` above on one
-zone, which stops its old pod before it starts the new one, as
-[the runner services guide](docs/runner-services.md#where-the-readers-of-every-secret-run)
-explains.
+zone, which stops its old pod before it starts the new one. An old pod left on
+a worker from an earlier spread carries the zone rule, which keeps the new pod
+off a control-plane node in the same zone until the old pod stops.
+[The runner services guide](docs/runner-services.md#where-the-readers-of-every-secret-run)
+works through an example.
 
 The spread refuses a set that lacks a manifest it must spread, or a manifest
 that lacks one of its Deployments. A renamed one therefore fails the release

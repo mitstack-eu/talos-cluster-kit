@@ -2312,8 +2312,10 @@ eviction may take at once, so a node drain, which evicts every pod from a node
 before the node is replaced or upgraded, evicts one replica at a time. For one
 zone, the set stays as the kit ships it, with one replica and no budget,
 since the zone rule would leave a second replica Pending. On a cluster whose
-runners isolate their jobs, the placement on the control plane still gives the
-CloudNativePG operator the `strategy` above on one zone, as
+runners isolate their jobs, the kit runs the CloudNativePG operator on the
+control-plane nodes alone, since the operator may read every namespace's
+Secrets. That placement still gives the operator the `strategy` above on one
+zone, which stops its old pod before it starts the new one, as
 [the runner services guide](docs/runner-services.md#where-the-readers-of-every-secret-run)
 explains.
 

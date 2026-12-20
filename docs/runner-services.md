@@ -921,9 +921,12 @@ sets `kernel.yama.ptrace_scope` to 2.
 ### Where the readers of every Secret run
 
 A job's pod runs on any worker, so the control plane is the one place no job
-runs. With `IsolateJobs` on, the release moves to the control plane every pod of
-the default set whose service account may read the Secrets of every namespace.
-The default set is the components every cluster the kit builds runs. A job
+runs. `IsolateJobs` is the runner inputs' switch that runs each job's pod in a
+user namespace of its own. With it on, the release moves to the control plane
+every pod of the default set whose service account may read the Secrets of
+every namespace. The release is the set of component manifests a running
+cluster takes from its repository, and the default set is the
+components every cluster the kit builds runs. A job
 that escapes its pod onto a worker then finds none of those pods' tokens on
 that node.
 
@@ -1009,28 +1012,35 @@ control-plane pods, such as etcd and the API server, ask for a further share
 the kit does not read, and no cluster has yet measured what the application
 controller uses.
 
-`Set.SecretReadersOnControlPlane` in `components/secretreaders.go` places the
-pods in the set of manifests a release commits. `Plane.Release`, which renders
-a cluster's release, calls it for a cluster whose runners isolate their
-jobs. `spreadManifests` in `components/zones.go` is the list of controllers
-the zone spread runs in two copies, with how each one rolls out. A reader that
-list marks as stopping its old pod first gets the stop-first strategy on the
-control plane too, so the list stays the one place that says which
-controllers roll out that way. Of the three readers it marks only the
-CloudNativePG operator.
+`Set.SecretReadersOnControlPlane` in `components/secretreaders.go` moves the
+readers onto the control plane in the set of manifests a release commits.
+`Plane` in `controlplane/` is the kit's type for one cluster's control plane,
+and its method `Plane.Release` renders the release that cluster takes. It
+calls `SecretReadersOnControlPlane` only for a cluster with `IsolateJobs` on.
+
+`spreadManifests` in `components/zones.go` lists each controller the zone
+spread runs in two copies, and marks those that keep their chart's rollout. A
+reader the list names, and does not mark as keeping its chart's rollout, gets
+the stop-first strategy on the control plane too. The list therefore stays the
+one place that says which controllers roll out that way. Of the three readers,
+the list names only the CloudNativePG operator.
 
 Three tests cover this section:
 
 1. `TestSecretReadersOnControlPlane_StopsTheCloudNativePGOperatorsOldPodBeforeItsNewOneNeedsAControlPlaneNode`
    in `components/secretreaders_test.go` asserts the operator's stop-first
-   strategy on a control plane in one zone and in three.
+   strategy on a control plane in one zone and in three, and that istiod
+   keeps its chart's rollout.
 2. `TestRelease_RunsEveryPodThatMayReadEachNamespacesSecretsOnTheControlPlaneOfAPlaneThatIsolatesJobs`
    in `controlplane/release_test.go` asserts where the readers run. It finds
    them from the release's roles and bindings, the Kubernetes objects that
    grant each service account its access, so a new reader fails it.
 3. `TestRelease_APlaneThatDoesNotIsolateJobsCommitsTheRecordedFiles`, in the
-   same file, asserts that a cluster with `IsolateJobs` off commits the files
-   it committed before.
+   same file, asserts that two planes with `IsolateJobs` off still render the
+   release recorded for them. The recorded files are
+   `controlplane/testdata/release-one-node-runners.golden`, for a one-node
+   plane with runners, and `controlplane/testdata/release-default.golden`, for
+   a three-node plane. This change leaves both files as they were.
 
 ### Open questions about isolated jobs
 

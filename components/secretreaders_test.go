@@ -44,6 +44,29 @@ func TestSecretReadersOnControlPlane_PlacesEachReaderOnTheControlPlaneOnceAndLea
 	assert.Len(t, tolerating, 1, "istiod as the chart renders it already tolerates the taint, so it gains no second toleration")
 }
 
+func TestSecretReadersOnControlPlane_StopsTheCloudNativePGOperatorsOldPodBeforeItsNewOneNeedsAControlPlaneNode(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		controlPlane []string
+	}{
+		{"a control plane in one zone, where an old pod spread by zone bars the new pod until it stops", []string{"fsn1"}},
+		{"a control plane in three zones", []string{"fsn1", "nbg1", "hel1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			placed, err := components.Default().SecretReadersOnControlPlane()
+			require.NoError(t, err)
+
+			spread, err := placed.ControllersAcrossZones([]string{"fsn1", "nbg1", "hel1"}, tc.controlPlane)
+
+			require.NoError(t, err)
+			operator := namedDocument(t, testutil.Manifest(t, "cloudnative-pg", spread.Served), "Deployment", "cloudnative-pg")
+			assert.Equal(t, oneAtATime, testutil.Field(t, operator, "spec", "strategy"), "the update strategy of the operator on control-plane nodes in %v", tc.controlPlane)
+			istiod := namedDocument(t, testutil.Manifest(t, "istiod", spread.Served), "Deployment", "istiod")
+			assert.Equal(t, testutil.Field(t, namedDocument(t, manifest(t, "istiod"), "Deployment", "istiod"), "spec", "strategy"), testutil.Field(t, istiod, "spec", "strategy"), "istiod, another reader, keeps its chart's rollout")
+		})
+	}
+}
+
 func TestSecretReadersOnControlPlane_EditsTheSameManifestsOnceSoEveryReleaseAfterTheFirstReadsNoYAML(t *testing.T) {
 	built := components.Default()
 	first, err := built.SecretReadersOnControlPlane()

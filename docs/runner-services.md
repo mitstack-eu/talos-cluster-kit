@@ -921,15 +921,30 @@ sets `kernel.yama.ptrace_scope` to 2.
 ### Where the readers of every Secret run
 
 A job's pod runs on any worker, so the control plane is the one place no job
-runs. With `IsolateJobs` on, the release moves to the control plane every pod of
-the default set whose service account may read the Secrets of every namespace.
-The default set is the components every cluster the kit builds runs. A job
-that escapes its pod onto a worker then finds none of those pods' tokens on
-that node.
+runs. `IsolateJobs` is the setting a block passes talos-cluster-kit, the kit
+this guide describes, for its runners, the self-hosted runners that take an
+organisation's GitHub Actions jobs. It makes root inside each job's pod an unprivileged user
+on its node, as
+[How a runner group isolates its jobs](#how-a-runner-group-isolates-its-jobs)
+explains.
 
-Three pods of the default set hold such a role, each through the ClusterRole
-its chart ships. The CloudNativePG operator is the controller that runs each
-app's PostgreSQL database.
+In this guide, as in the kit's README, the release means the kit's render for
+one cluster. It is the set of component manifests the kit commits to the
+cluster's repository, the Git repository Argo CD syncs that cluster from. It
+is not a block's release. With `IsolateJobs` on, the release moves to the
+control plane every pod of the default set whose service account may read the
+Secrets of every namespace. The default set is the components every cluster
+the kit builds runs. A job that escapes its pod onto a worker then finds none
+of those pods' tokens on that node.
+
+This guide calls such a pod a reader of every Secret. Where it runs matters
+because its token opens every namespace's Secrets to whoever holds it, so a
+reader on a worker hands those Secrets to any job that escapes onto that
+worker. Three pods of the default set are readers of every Secret, each
+through the ClusterRole its chart ships. A chart is the upstream project's
+package of Kubernetes manifests, which the kit keeps under `components/`. The
+CloudNativePG operator is the controller that runs each app's PostgreSQL
+database.
 
 | Pod | Manifest | What its ClusterRole grants |
 |---|---|---|
@@ -955,6 +970,55 @@ Argo CD's application controller stays at the one copy its manifest declares,
 since it is a StatefulSet and the release raises only Deployments to two
 copies.
 
+When a Deployment's pod template changes, Kubernetes by default starts the new
+pod first and stops the old one only once the new one is ready. On a cluster
+that isolates its jobs, the CloudNativePG operator's rollout stops its old pod
+first instead, whether the control plane has one node or three. That rollout
+is the Deployment strategy `maxSurge: 0` and `maxUnavailable: 1`. The first
+value lets no pod start beyond the Deployment's copy count, and the second
+lets one pod stop, so Kubernetes stops an old pod before it starts its
+replacement.
+
+The rollout matters at the Update that first moves the operator from workers
+onto the control plane. An Update is the call, made through mitstack, that
+moves a running cluster onto a new kit release, a published version of the
+kit such as 0.256.0. A zone is a Hetzner location
+such as fsn1, and a worker and a control-plane node may stand in the same one.
+Before that Update, the operator ran on workers in two or more zones, and the
+kit release the cluster ran before the Update gave each of its pods a pod
+anti-affinity. A pod anti-affinity is a rule that keeps a pod out of any zone
+where another copy runs. The old pod left on a worker still carries that rule
+during the move.
+
+The scheduler also holds a running pod's required anti-affinity against each
+new pod its label selector matches. Every pod of the operator's Deployment
+carries those labels, so the new pod stays out of the old pod's zone while the
+old pod runs. That holds even on a one-zone control plane, where the new
+release gives the new pod no such rule.
+
+Take a one-node control plane in fsn1, with the old pod on a worker in fsn1.
+The new pod may run only on the control-plane node, and the old pod's rule
+keeps it out of fsn1, so it waits until the old pod stops. With the default
+rollout the old pod stops only once the new one is ready, so neither moves.
+With the stop-first rollout the old pod stops at once, and the new pod then
+starts on the control-plane node.
+
+The kit's zone spread is the step that runs two copies of a controller in
+separate zones. It is `Set.ControllersAcrossZones` in `components/zones.go`,
+where `Set` is the kit's type for the manifests of one release, the ones the
+kit commits to the cluster's repository. The spread skips a controller whose
+nodes lie in fewer than two zones. In that case
+`Set.SecretReadersOnControlPlane`, the placement on the control plane
+described below, sets the stop-first strategy. On a control plane in two or
+more zones the spread runs and sets that same strategy, so every control plane
+rolls the operator out alike.
+
+istiod, the control program of the Istio service mesh, keeps the rollout its
+chart declares. Its pods spread across nodes by a topology spread constraint
+whose `matchLabelKeys: [pod-template-hash]` compares a pod only with pods made
+from the same pod template. Each rollout makes a new template, so an old
+istiod pod never blocks a new one.
+
 On a one-node control plane, the three pods add 600m of CPU and 2176Mi of
 memory to what that node's pods ask for. istiod asks for 500m and 2048Mi, the
 operator for 100m and 128Mi, and Argo CD's application controller for nothing.
@@ -966,14 +1030,37 @@ control-plane pods, such as etcd and the API server, ask for a further share
 the kit does not read, and no cluster has yet measured what the application
 controller uses.
 
-`Set.SecretReadersOnControlPlane` in `components/secretreaders.go` places the
-pods in the set of manifests a release commits. `Plane.Release`, which renders
-a cluster's release, calls it for a plane whose runners isolate their
-jobs. Two tests in `controlplane/release_test.go` hold it.
-`TestRelease_RunsEveryPodThatMayReadEachNamespacesSecretsOnTheControlPlaneOfAPlaneThatIsolatesJobs`
-finds the readers from the release's roles and bindings, so a new reader fails
-it. `TestRelease_APlaneThatDoesNotIsolateJobsCommitsTheRecordedFiles` holds a
-plane with `IsolateJobs` off to the files it committed before.
+`Set.SecretReadersOnControlPlane` in `components/secretreaders.go` moves the
+readers onto the control plane in the set of manifests a release commits.
+`Plane` in `controlplane/` is the kit's type that describes one cluster to
+build, and its method `Plane.Release` renders the release that cluster takes. It
+calls `SecretReadersOnControlPlane` only for a cluster with `IsolateJobs` on.
+
+`spreadManifests` in `components/zones.go` lists each controller the zone
+spread runs in two copies, and marks those that keep their chart's rollout. A
+reader the list names, and does not mark as keeping its chart's rollout, gets
+the stop-first strategy on the control plane too. The list therefore stays the
+one place that says which controllers roll out that way. Of the three readers,
+the list names only the CloudNativePG operator.
+
+Three tests cover this section:
+
+1. `TestSecretReadersOnControlPlane_StopsTheCloudNativePGOperatorsOldPodBeforeItsNewOneNeedsAControlPlaneNode`
+   in `components/secretreaders_test.go` asserts the operator's stop-first
+   strategy on a control plane in one zone and in three, and that istiod
+   keeps its chart's rollout.
+2. `TestRelease_RunsEveryPodThatMayReadEachNamespacesSecretsOnTheControlPlaneOfAPlaneThatIsolatesJobs`
+   in `controlplane/release_test.go` asserts where the readers run. It finds
+   them from the release's roles and bindings, the Kubernetes objects that
+   grant each service account its access, so a new reader fails it.
+3. `TestRelease_APlaneThatDoesNotIsolateJobsCommitsTheRecordedFiles`, in the
+   same file, asserts that two planes with `IsolateJobs` off still render the
+   release recorded for them. The recorded files, called golden files, hold
+   each plane's expected render byte for byte. They are
+   `controlplane/testdata/release-one-node-runners.golden`, for a one-node
+   plane with runner services switched on, and
+   `controlplane/testdata/release-default.golden`, for a three-node plane. The test fails if the render differs from either file
+   by a single byte.
 
 ### Open questions about isolated jobs
 

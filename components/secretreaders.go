@@ -67,6 +67,10 @@ func onControlPlaneOnce(manifest []byte, reader secretReader) ([]byte, error) {
 			if err := placeOnControlPlane(podTemplateSpec(doc)); err != nil {
 				return fmt.Errorf("the %s %s: %w", reader.kind, reader.name, err)
 			}
+			// The spread skips one zone, where an old pod's zone anti-affinity still bars the new pod until it stops.
+			if reader.kind == "Deployment" && rollsOneAtATime(reader.manifest, reader.name) {
+				return stopBeforeStart(mappingValue(doc, "spec"))
+			}
 			return nil
 		})
 		if err == nil && !placed {

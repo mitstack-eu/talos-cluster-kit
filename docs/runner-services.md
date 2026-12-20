@@ -955,6 +955,16 @@ Argo CD's application controller stays at the one copy its manifest declares,
 since it is a StatefulSet and the release raises only Deployments to two
 copies.
 
+When a Deployment's pod template changes, Kubernetes by default starts the new
+pod first and stops the old one only once the new one is ready. The
+CloudNativePG operator instead stops its old pod first, on a control plane of
+any size. On a cluster that ran it on workers in two or more zones, each copy
+carried a rule that keeps a copy out of any zone where another copy runs. When
+an Update moves the operator onto the control plane, the old pod left on a
+worker keeps that rule. If the control-plane node shares its zone, the new pod
+can start only once the old pod stops, so the old pod must stop first. istiod
+keeps its chart's own rollout, since no rule keeps its pods apart.
+
 On a one-node control plane, the three pods add 600m of CPU and 2176Mi of
 memory to what that node's pods ask for. istiod asks for 500m and 2048Mi, the
 operator for 100m and 128Mi, and Argo CD's application controller for nothing.
@@ -969,7 +979,11 @@ controller uses.
 `Set.SecretReadersOnControlPlane` in `components/secretreaders.go` places the
 pods in the set of manifests a release commits. `Plane.Release`, which renders
 a cluster's release, calls it for a plane whose runners isolate their
-jobs. Two tests in `controlplane/release_test.go` hold it.
+jobs. It gives the CloudNativePG operator the rollout that
+`spreadManifests` in `components/zones.go` names for it, and
+`TestSecretReadersOnControlPlane_StopsTheCloudNativePGOperatorsOldPodBeforeItsNewOneNeedsAControlPlaneNode`
+in `components/secretreaders_test.go` holds it. Two tests in
+`controlplane/release_test.go` hold the placement.
 `TestRelease_RunsEveryPodThatMayReadEachNamespacesSecretsOnTheControlPlaneOfAPlaneThatIsolatesJobs`
 finds the readers from the release's roles and bindings, so a new reader fails
 it. `TestRelease_APlaneThatDoesNotIsolateJobsCommitsTheRecordedFiles` holds a

@@ -225,8 +225,7 @@ func (d spreadDeployment) spread(root *yaml.Node) ([]byte, error) {
 		return nil, err
 	}
 	if !d.keepsRollout {
-		oneAtATime := map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": 0, "maxUnavailable": 1}}
-		if err := setValue(spec, "strategy", oneAtATime); err != nil {
+		if err := stopBeforeStart(spec); err != nil {
 			return nil, err
 		}
 	}
@@ -245,6 +244,20 @@ func (d spreadDeployment) spread(root *yaml.Node) ([]byte, error) {
 		return nil, err
 	}
 	return disruptionBudget(built)
+}
+
+// stopBeforeStart rolls the Deployment spec out by stopping a copy before it starts the next, since a new copy finds no
+// free zone beside an old one kept apart by zone.
+func stopBeforeStart(spec *yaml.Node) error {
+	return setValue(spec, "strategy", map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": 0, "maxUnavailable": 1}})
+}
+
+// rollsOneAtATime answers from the spread list alone, so a Deployment the spread skips for too few zones still rolls out
+// as the spread would.
+func rollsOneAtATime(manifest, name string) bool {
+	return slices.ContainsFunc(spreadManifests, func(m spreadManifest) bool {
+		return m.name == manifest && slices.ContainsFunc(m.deployments, func(d spreadDeployment) bool { return d.name == name && !d.keepsRollout })
+	})
 }
 
 const requiredToSchedule = "requiredDuringSchedulingIgnoredDuringExecution"

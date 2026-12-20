@@ -54,8 +54,11 @@ const (
 	attackFileName    = "attack-reach-hosts"
 	unsignedGuardName = "scratch-unsigned-guard"
 	ciliumAgent       = "cilium-agent"
-	ciliumRunVolume   = "cilium-run"
-	guardLogSlack     = time.Minute
+	// systemNamespace holds Cilium's agents and the run's packet capture, since Pod Security exempts it alone and the
+	// kit's pod policies skip it.
+	systemNamespace = "kube-system"
+	ciliumRunVolume = "cilium-run"
+	guardLogSlack   = time.Minute
 )
 
 // attackPrep is what the run readies before the guard's other proofs, so the token it lets expire ages meanwhile.
@@ -171,7 +174,7 @@ func runAttack(ctx context.Context, in inputs, a *access, route reachRoute, j fo
 	}
 	defer func() { reportDelete(ctx, a, policyPath, "the run's policy "+attackLookupPolicyName) }()
 	say("let the guard look up and reach the attack's names by exact name, as the policy writer renders a set's policy")
-	errs = append(errs, attackGuardPod(ctx, in, a, prep, pods[0]), checkNoMatchPattern(ctx, a),
+	errs = append(errs, attackGuardPod(ctx, in, a, prep, pods[0]), checkTokenCapture(ctx, in, a, pods), checkNoMatchPattern(ctx, a),
 		checkBypassDrop(ctx, in, a, pods[0], prep.targets.standIn), checkUnsignedGuard(ctx, a))
 	return errors.Join(errs...)
 }
@@ -502,6 +505,20 @@ func checkNoMatchPattern(ctx context.Context, a *access) error {
 
 // attackJob pins the pod to node when one is given, since the drop monitor reads only that node's Cilium agent.
 func attackJob(in inputs, name, script, account, node string, withTokens bool) map[string]any {
+	tokens := ""
+	if withTokens {
+		tokens = attackTokensSecret
+	}
+	labels, spec := attackPodSpec(in, script, account, node, tokens)
+	return map[string]any{"apiVersion": "batch/v1", "kind": "Job",
+		"metadata": map[string]any{"name": name, "namespace": attackNamespace, "labels": labels},
+		"spec": map[string]any{"backoffLimit": 0, "ttlSecondsAfterFinished": probeJobTTLSeconds,
+			"template": map[string]any{"metadata": map[string]any{"labels": labels}, "spec": spec}}}
+}
+
+// attackPodSpec runs script restricted under account, mounting the Secret tokens at the attack's tokens folder when one
+// is named.
+func attackPodSpec(in inputs, script, account, node, tokens string) (map[string]string, map[string]any) {
 	labels := map[string]string{loopLabel: string(in.label), appLabel: attackBlock}
 	podIP := map[string]any{"name": "POD_IP", "valueFrom": map[string]any{"fieldRef": map[string]string{"fieldPath": "status.podIP"}}}
 	container := map[string]any{"name": "attack", "image": in.toolsImage, "command": []string{"bash", "-c", script},
@@ -510,17 +527,14 @@ func attackJob(in inputs, name, script, account, node string, withTokens bool) m
 			"requests": map[string]string{"cpu": "10m", "memory": "32Mi"}}}
 	spec := map[string]any{"restartPolicy": "Never", "serviceAccountName": account, "automountServiceAccountToken": false,
 		"containers": []any{container}}
-	if withTokens {
+	if tokens != "" {
 		container["volumeMounts"] = []any{map[string]any{"name": "tokens", "mountPath": attackTokensDir, "readOnly": true}}
-		spec["volumes"] = []any{map[string]any{"name": "tokens", "secret": map[string]any{"secretName": attackTokensSecret}}}
+		spec["volumes"] = []any{map[string]any{"name": "tokens", "secret": map[string]any{"secretName": tokens}}}
 	}
 	if node != "" {
 		spec["nodeName"] = node
 	}
-	return map[string]any{"apiVersion": "batch/v1", "kind": "Job",
-		"metadata": map[string]any{"name": name, "namespace": attackNamespace, "labels": labels},
-		"spec": map[string]any{"backoffLimit": 0, "ttlSecondsAfterFinished": probeJobTTLSeconds,
-			"template": map[string]any{"metadata": map[string]any{"labels": labels}, "spec": spec}}}
+	return labels, spec
 }
 
 // agentContainer is the Cilium agent's image and where it mounts its run directory, which holds its monitor's socket.
@@ -582,30 +596,12 @@ func checkBypassDrop(ctx context.Context, in inputs, a *access, pod guardPod, st
 	if pod.node == "" {
 		return fmt.Errorf("the guard pod %s names no node", pod.name)
 	}
-	var list struct {
-		Items []json.RawMessage `json:"items"`
-	}
-	agents := "/api/v1/namespaces/kube-system/pods"
-	query := "?labelSelector=" + url.QueryEscape("k8s-app=cilium") + "&fieldSelector=" + url.QueryEscape("spec.nodeName="+pod.node)
-	if err := a.get(ctx, agents+query, &list); err != nil {
-		return fmt.Errorf("finding the Cilium agent on the node %s: %w", pod.node, err)
-	}
-	if len(list.Items) != 1 {
-		return fmt.Errorf("the node %s runs %d Cilium agents, want 1", pod.node, len(list.Items))
-	}
-	var meta struct {
-		Metadata struct {
-			Name string `json:"name"`
-		} `json:"metadata"`
-	}
-	if err := json.Unmarshal(list.Items[0], &meta); err != nil {
-		return err
-	}
-	agent, err := agentOf(list.Items[0])
+	cilium, agent, err := ciliumAgentOn(ctx, a, pod.node)
 	if err != nil {
 		return err
 	}
-	cilium, monitor := meta.Metadata.Name, probeName(in, "drop-monitor")
+	agents := "/api/v1/namespaces/" + systemNamespace + "/pods"
+	monitor := probeName(in, "drop-monitor")
 	if err := a.send(ctx, http.MethodPatch, agents+"/"+cilium+"/ephemeralcontainers", "application/strategic-merge-patch+json",
 		monitorProbe(monitor, agent, monitorSeconds), nil); err != nil {
 		return fmt.Errorf("adding the drop monitor to the Cilium pod %s: %w", cilium, err)
@@ -639,6 +635,30 @@ func checkBypassDrop(ctx context.Context, in inputs, a *access, pod guardPod, st
 		return errors.Join(err, stopped)
 	}
 	return err
+}
+
+// ciliumAgentOn finds the one Cilium agent pod on node, by name, with its agent container.
+func ciliumAgentOn(ctx context.Context, a *access, node string) (string, agentContainer, error) {
+	var list struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	query := "?labelSelector=" + url.QueryEscape("k8s-app=cilium") + "&fieldSelector=" + url.QueryEscape("spec.nodeName="+node)
+	if err := a.get(ctx, "/api/v1/namespaces/"+systemNamespace+"/pods"+query, &list); err != nil {
+		return "", agentContainer{}, fmt.Errorf("finding the Cilium agent on the node %s: %w", node, err)
+	}
+	if len(list.Items) != 1 {
+		return "", agentContainer{}, fmt.Errorf("the node %s runs %d Cilium agents, want 1", node, len(list.Items))
+	}
+	var meta struct {
+		Metadata struct {
+			Name string `json:"name"`
+		} `json:"metadata"`
+	}
+	if err := json.Unmarshal(list.Items[0], &meta); err != nil {
+		return "", agentContainer{}, err
+	}
+	agent, err := agentOf(list.Items[0])
+	return meta.Metadata.Name, agent, err
 }
 
 // awaitDrop returns once the monitor's log holds the drop of the bypass call, the log ends, or wait passes, and leaves

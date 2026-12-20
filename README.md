@@ -10684,8 +10684,10 @@ the egress guard that a client can provoke. That is ten of the guard's
 fourteen reasons, and the table of what stays open names the other four. It
 prints, for each try, the guard's answer and its log line, and for each reason
 of refusal the count the guard kept. It also reads the guard's deny list, a
-call that skips the guard, and the check on the guard's image signature. The
-run fails naming each proof it could not read.
+call that skips the guard, and the check on the guard's image signature. It
+captures the packets on a copy's node while the copy tunnels to the guard, and
+fails when any packet holds the copy's token. The run fails naming each proof
+it could not read.
 
 This section builds on
 [How you prove a component change on a scratch cluster](#how-you-prove-a-component-change-on-a-scratch-cluster),
@@ -10886,7 +10888,55 @@ The run goes through these steps:
    when its container restarted, and fails when any holds one of the run's
    tokens, whole or by its signature. It reads at most 16 MiB of each log, and
    fails when a log fills that, since the rest went unread.
-8. It reads two sets of policies: each policy in `mitstack-egress`, the
+8. It captures the packets on a copy's node while the copy sends its token to
+   a guard pod on another node, and fails when any packet holds the token.
+   Each tunnel's request carries the token, so this proves the mesh encrypts
+   the call between a copy and the guard. The mesh is Istio's ambient mode,
+   which carries every call between two pods inside mutual TLS.
+
+   The copy runs on the node of a second guard pod and tunnels to the first,
+   so its calls cross the network between two nodes. When every guard pod runs
+   on one node, the step fails and says so, since a call between two pods of
+   one node never reaches the node's network interface. The run gets a fresh
+   token for the copy of `scratch-attack` and starts a pod as that copy on
+   that node. For 90 seconds the pod opens one tunnel after another to the
+   guard pod, each carrying the token, to the name answering the stand-in's
+   public address.
+
+   Once that pod runs, a Job on the same node reads every frame on the
+   interface holding the node's address for 30 seconds. The Job runs in
+   `kube-system`, which Pod Security exempts and the kit's pod policies skip,
+   so no policy changes for it. It runs in the host's network as root, with
+   raw packet access as its only added power, from the Cilium agent's image,
+   which every node already holds. That image has no `tcpdump`, so a short
+   Perl script reads the frames. A second script in the same pod scans each
+   frame as it arrives. No frame is written to a file, so none outlives the
+   pod.
+
+   The scan looks for the token whole and for its signature, in each frame and
+   in each direction's stream between the copy pod and the guard pod, so it
+   also finds a token split across two packets. Between nodes, Cilium wraps
+   each pod's packet in another packet sent from node to node, so the scan
+   finds the two pods' addresses inside each frame. The scan prints counts and
+   where it found a token, and never a frame's bytes or the token.
+
+   The step passes only when the capture shows the tunnels, so a capture that
+   saw nothing never passes as clean. It fails, naming the reason, when the
+   capture tool failed or never ended, or when the interface it read holds an
+   address other than the copy's node's. It fails when the capture dropped a
+   packet, holds no packet, or holds none each way between the copy pod and
+   the guard pod. The copy must have sent the guard pod at least as many bytes
+   as its token is long. At least one tunnel must have opened with 200 and
+   closed inside the capture, by the node's clock, which the capture and the
+   tunnel pod both read. A passing step prints lines such as these:
+
+   ```text
+   the capture on the node worker-2's interface eth1 (10.0.1.6) ran from 10:41:07.000 to 10:41:37.000 and dropped no packet
+   it read 6210 packets: from the copy pod 10.244.1.5, 1490 packets carrying 812400 bytes to the guard pod mitstack-egress-guard-7c9d-a1 at 10.244.0.12 on the node worker-1, and 1502 packets carrying 2204816 bytes back
+   212 tunnels of the copy carrying its token opened and closed inside the capture, and no packet held the token, whole or by its signature
+   ```
+
+9. It reads two sets of policies: each policy in `mitstack-egress`, the
    guard's namespace, and the policy `mitstack-egress-guard-flows`, which lets
    a copy reach the guard alone and is cluster-wide, so no namespace holds it.
    It fails
@@ -10894,21 +10944,21 @@ The run goes through these steps:
    is the kit's own rendering, but the run applies it rather than the policy
    writer, so for that policy this proves what the kit renders, not what the
    writer applies.
-9. It adds a container running `cilium-dbg monitor --type drop` to the Cilium
-   agent's pod on the guard pod's node. It waits up to 2 minutes for the
-   monitor's line `Press Ctrl-C to quit`, which Cilium prints just before the
-   monitor connects to the agent. The monitor prints its `Listening for events`
-   line only when another reader, such as Hubble, Cilium's flow export,
-   already reads the agent's events, so the run does not wait for it. When
-   the start line never comes, the run fails, quoting what the monitor
-   printed and the state the API server gives its container.
-   A pod of the attack's namespace on that node then calls the stand-in
-   straight, past the guard. The proof passes when that call gets no answer and
-   the monitor logs its drop. The run reads the drop monitor, since the kit
-   runs Cilium without Hubble. After that pod's call ends, the run goes on as
-   soon as the monitor logs the drop or its log ends, and judges after 30
-   seconds at the most.
-10. It asks the API server, in a dry run, for a guard pod at an unsigned
+10. It adds a container running `cilium-dbg monitor --type drop` to the
+    Cilium agent's pod on the guard pod's node. It waits up to 2 minutes for
+    the monitor's line `Press Ctrl-C to quit`, which Cilium prints just before
+    the monitor connects to the agent. The monitor prints its
+    `Listening for events` line only when another reader, such as Hubble,
+    Cilium's flow export, already reads the agent's events, so the run does
+    not wait for it. When the start line never comes, the run fails, quoting
+    what the monitor printed and the state the API server gives its container.
+    A pod of the attack's namespace on that node then calls the stand-in
+    straight, past the guard. The proof passes when that call gets no answer
+    and the monitor logs its drop. The run reads the drop monitor, since the
+    kit runs Cilium without Hubble. After that pod's call ends, the run goes on
+    as soon as the monitor logs the drop or its log ends, and judges after 30
+    seconds at the most.
+11. It asks the API server, in a dry run, for a guard pod at an unsigned
     digest beside one at the guard's own digest. The unsigned digest is the
     first manifest the registry lists as referring to the guard's image, such
     as its signature bundle, which no signature covers. When the registry lacks
@@ -10922,7 +10972,11 @@ The run goes through these steps:
     explains.
 
 Last, pass or fail, it deletes the lookup policy and the Secret that held the
-tokens the Job mounted in step 6. The namespace and its names stay until you
+tokens the Job mounted in step 6. Step 8 deletes its tunnel pod and the two
+Secrets it made, one holding the copy's token and one what the scan looks for,
+as soon as it has judged. Its capture Job is a probe Job like the run's
+others, which the cluster deletes 10 minutes after it ends. The namespace and
+its names stay until you
 delete everything the run made, with the same label and keys loaded:
 
 ```bash
@@ -10934,8 +10988,9 @@ a count of what is left at each provider, and each must read zero.
 
 The attack adds its waits to the run: the attack starts no sooner than about
 11 minutes after step 1, the set can take up to 5 minutes to reach the
-stand-in, and the guard's rollout up to 5 more. No run has timed the whole
-yet.
+stand-in, and the guard's rollout up to 5 more. The capture of step 8 waits
+up to 3 minutes for its tunnel pod to start, then captures for 30 seconds. No
+run has timed the whole yet.
 
 | The case | What the guard does |
 |---|---|
@@ -10959,7 +11014,7 @@ A scratch run leaves these open:
 | Left open | Why a scratch run cannot show it |
 |---|---|
 | Many tunnels at once | The run opens one tunnel at a time |
-| A capture of the packets | The run reads logs and counts, never the wire |
+| A capture on the guard pod's node, or of the guard's own calls out | The run captures on the copy's node alone, where the token leaves its pod |
 | Many refusals raising alerts at once | No alerting runs on a scratch cluster |
 | A hello using encrypted client hello, which hides the server's name | The attack's hellos name their server in the clear |
 | A set the guard has held past the age it trusts, or dropped, counted as `stale_set` | The stand-in serves a fresh set throughout the run |

@@ -312,8 +312,11 @@ func TestTunnelPod_RunsAsTheCopyOnItsNodeAndPassesEveryPodPolicyOfTheKitThatJudg
 	require.NoError(t, err)
 	require.NoError(t, json.Unmarshal(raw, &pod))
 
+	policies := podPolicies(t, attackNamespace)
+	require.NotEmpty(t, policies)
+
 	var refused []string
-	for name, policy := range podPolicies(t, attackNamespace) {
+	for name, policy := range policies {
 		if !testutil.Admits(t, policy, pod, namespace) {
 			refused = append(refused, name)
 		}

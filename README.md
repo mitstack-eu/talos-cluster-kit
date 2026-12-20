@@ -10913,22 +10913,24 @@ The run goes through these steps:
    frame as it arrives. No frame is written to a file, so none outlives the
    pod.
 
-   The scan looks for the token whole and for its signature, in each frame and
-   in each direction's stream between the copy pod and the guard pod, so it
-   also finds a token split across two packets. Between nodes, Cilium wraps
+   The scan looks for the token whole and for its signature, the token's last
+   part, which proves who issued it. It looks in each frame and in each
+   direction's stream between the copy pod and the guard pod, so it also finds
+   a token split across two packets. Between nodes, Cilium wraps
    each pod's packet in another packet sent from node to node, so the scan
    finds the two pods' addresses inside each frame. The scan prints counts and
    where it found a token, and never a frame's bytes or the token.
 
    The step passes only when the capture shows the tunnels, so a capture that
    saw nothing never passes as clean. It fails, naming the reason, when the
-   capture tool failed or never ended, or when the interface it read holds an
-   address other than the copy's node's. It fails when the capture dropped a
+   capture tool failed or never ended, or when no interface of the node it ran
+   on holds the copy's node's address. It fails when the capture dropped a
    packet, holds no packet, or holds none each way between the copy pod and
    the guard pod. The copy must have sent the guard pod at least as many bytes
-   as its token is long. At least one tunnel must have opened with 200 and
-   closed inside the capture, by the node's clock, which the capture and the
-   tunnel pod both read. A passing step prints lines such as these:
+   as its token is long. At least one tunnel must have opened inside the
+   capture and closed there too, by the node's clock, which the capture and
+   the tunnel pod both read. Opened means the guard answered the tunnel's
+   request with 200, the status by which it admits a tunnel. A passing step prints lines such as these:
 
    ```text
    the capture on the node worker-2's interface eth1 (10.0.1.6) ran from 10:41:07.000 to 10:41:37.000 and dropped no packet
@@ -10974,8 +10976,8 @@ The run goes through these steps:
 Last, pass or fail, it deletes the lookup policy and the Secret that held the
 tokens the Job mounted in step 6. Step 8 deletes its tunnel pod and the two
 Secrets it made, one holding the copy's token and one what the scan looks for,
-as soon as it has judged. Its capture Job is a probe Job like the run's
-others, which the cluster deletes 10 minutes after it ends. The namespace and
+as soon as it has judged. The cluster deletes its capture Job 10 minutes after
+the Job ends, which leaves the run time to read the Job's log. The namespace and
 its names stay until you
 delete everything the run made, with the same label and keys loaded:
 

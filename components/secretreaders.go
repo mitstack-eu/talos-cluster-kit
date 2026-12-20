@@ -67,8 +67,7 @@ func onControlPlaneOnce(manifest []byte, reader secretReader) ([]byte, error) {
 			if err := placeOnControlPlane(podTemplateSpec(doc)); err != nil {
 				return fmt.Errorf("the %s %s: %w", reader.kind, reader.name, err)
 			}
-			// With fewer than two zones the spread is skipped, but an old pod still carrying the zone anti-affinity bars the
-			// new pod from every node of that zone until it stops.
+			// The spread skips one zone, where an old pod's zone anti-affinity still bars the new pod until it stops.
 			if reader.kind == "Deployment" && rollsOneAtATime(reader.manifest, reader.name) {
 				return stopBeforeStart(mappingValue(doc, "spec"))
 			}

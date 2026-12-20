@@ -261,6 +261,19 @@ func TestReadReachHosts_TakesABlockAHostAndAPortALineSkippingBlankAndCommentLine
 	assert.Equal(t, listedHosts, hosts)
 }
 
+// The guard keeps an org-owned block's entry, so the run's hosts file names one as the guard reads it.
+func TestReadReachHosts_TakesAnOrgOwnedBlockIdBesideACommunityOne(t *testing.T) {
+	input := "@some-owner/some-block api.example.com 443\nsome-block files.example.net 8443\n"
+
+	hosts, err := readReachHosts(strings.NewReader(input))
+
+	require.NoError(t, err)
+	assert.Equal(t, reachHosts{
+		"@some-owner/some-block": {{Host: "api.example.com", Port: 443}},
+		"some-block":             {{Host: "files.example.net", Port: 8443}},
+	}, hosts)
+}
+
 func TestReadReachHosts_RefusesALineThatNamesNoExactHostOnAPortACopyMayReach(t *testing.T) {
 	for name, line := range map[string]string{
 		"a wildcard under a name":  "example-block *.example.com 443",
@@ -274,6 +287,9 @@ func TestReadReachHosts_RefusesALineThatNamesNoExactHostOnAPortACopyMayReach(t *
 		"a port that is no number": "example-block api.example.com https",
 		"a port past the last":     "example-block api.example.com 65536",
 		"a block that is no label": "Example_Block api.example.com 443",
+		"a block of 41 letters":    strings.Repeat("a", 41) + " api.example.com 443",
+		"an owner in capitals":     "@Some-Owner/some-block api.example.com 443",
+		"a second slash in an id":  "@some-owner/some/block api.example.com 443",
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := readReachHosts(strings.NewReader("example-block api.example.com 443\n" + line + "\n"))
@@ -292,11 +308,13 @@ func writeReachHosts(t *testing.T, content string) string {
 
 func TestCLI_TakesTheReachHostsFileTheRunNamesAndRefusesOneNamingNoExactHostBeforeMakingAnything(t *testing.T) {
 	listed := writeReachHosts(t, "example-block api.example.com 443\n")
+	owned := writeReachHosts(t, "@some-owner/some-block api.example.com 443\n")
 	for name, c := range map[string]struct {
 		file, wantFile, wantRefusal string
 		wantCode                    int
 	}{
 		"a file of exact hosts":      {file: listed, wantFile: listed, wantCode: exitOK},
+		"a file naming an owned id":  {file: owned, wantFile: owned, wantCode: exitOK},
 		"no file":                    {wantCode: exitOK},
 		"a file naming a wildcard":   {file: writeReachHosts(t, "example-block *.example.com 443\n"), wantRefusal: "line 1", wantCode: exitRefused},
 		"a file that does not exist": {file: filepath.Join(t.TempDir(), "absent"), wantRefusal: "-reach-hosts", wantCode: exitRefused},

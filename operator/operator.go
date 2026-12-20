@@ -75,15 +75,18 @@ func Main(config ConfigFunc, routes RoutesFunc) {
 		log.Fatalf("listening on %s: %v", settings.Addr, err)
 	}
 	log.Printf("operator listening on %s", settings.Addr)
-	go runSender(mux)
+	go runSender(mux, h)
 	if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("serving: %v", err)
 	}
 }
 
 // runSender returns at once for a copy with no enrolment, and a copy whose sender stops keeps answering the platform's calls.
-func runSender(mux http.Handler) {
-	if err := sender.Run(context.Background(), mux, sender.ConfigFromEnv(os.Getenv)); err != nil {
+func runSender(mux http.Handler, release sender.ReleaseNamer) {
+	cfg := sender.ConfigFromEnv(os.Getenv)
+	// The sender takes the release only from a handler that names one, and mux names none.
+	cfg.BlockID, cfg.Version = release.Release()
+	if err := sender.Run(context.Background(), mux, cfg); err != nil {
 		log.Printf("the sender stopped, so this copy fetches no job until it restarts and answers only the platform's calls: %v", err)
 	}
 }

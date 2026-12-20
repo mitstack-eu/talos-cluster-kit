@@ -2310,14 +2310,18 @@ Each Deployment also gets a PodDisruptionBudget of the same name with
 `maxUnavailable: 1`. That budget limits how many of the Deployment's pods an
 eviction may take at once, so a node drain, which evicts every pod from a node
 before the node is replaced or upgraded, evicts one replica at a time. For one
-zone, the set stays as the kit ships it, with one replica and no budget,
-since the zone rule would leave a second replica Pending. On a cluster whose
-runners isolate their jobs, the kit runs the CloudNativePG operator on the
-control-plane nodes alone, since the operator may read every namespace's
-Secrets. That placement still gives the operator the `strategy` above on one
-zone, which stops its old pod before it starts the new one. An old pod left on
-a worker from an earlier spread carries the zone rule, which keeps the new pod
-off a control-plane node in the same zone until the old pod stops.
+zone, the spread leaves each manifest as the kit ships it, with one replica
+and no budget. The zone rule would leave a second replica Pending, the state
+of a pod the scheduler cannot place. On a cluster whose runners isolate their
+jobs, the kit runs the CloudNativePG operator on the control-plane nodes
+alone, since the operator may read every namespace's Secrets. That placement
+still gives the operator the `strategy` above on one zone, which stops its old
+pod before it starts the new one. An old pod left on a worker from an earlier
+spread carries the required zone rule. The scheduler holds that rule against
+each new pod its label selector matches, so the new pod stays off a
+control-plane node in the old pod's zone, though it carries no such rule
+itself. Stopping the old pod first lifts the rule, and the new pod then
+starts.
 [The runner services guide](docs/runner-services.md#where-the-readers-of-every-secret-run)
 works through an example.
 

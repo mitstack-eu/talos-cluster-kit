@@ -921,18 +921,21 @@ sets `kernel.yama.ptrace_scope` to 2.
 ### Where the readers of every Secret run
 
 A job's pod runs on any worker, so the control plane is the one place no job
-runs. `IsolateJobs` is the setting a block passes the kit for its runners
-that makes root inside each job's pod an unprivileged user on its node, as
+runs. `IsolateJobs` is the setting a block passes talos-cluster-kit, the kit
+this guide describes, for its runners, the self-hosted runners that take an
+organisation's GitHub Actions jobs. It makes root inside each job's pod an unprivileged user
+on its node, as
 [How a runner group isolates its jobs](#how-a-runner-group-isolates-its-jobs)
-explains. With it on, the release moves to the control plane
-every pod of the default set whose service account may read the Secrets of
-every namespace. In this guide, as in the kit's README, the release means the
-kit's render for one cluster: the set of component manifests the kit commits
-to the cluster's repository and the running cluster takes from there. It is
-not a block's release. The default set is the components every cluster the
-kit builds runs. A job
-that escapes its pod onto a worker then finds none of those pods' tokens on
-that node.
+explains.
+
+In this guide, as in the kit's README, the release means the kit's render for
+one cluster. It is the set of component manifests the kit commits to the
+cluster's repository, the Git repository Argo CD syncs that cluster from. It
+is not a block's release. With `IsolateJobs` on, the release moves to the
+control plane every pod of the default set whose service account may read the
+Secrets of every namespace. The default set is the components every cluster
+the kit builds runs. A job that escapes its pod onto a worker then finds none
+of those pods' tokens on that node.
 
 This guide calls such a pod a reader of every Secret. Where it runs matters
 because its token opens every namespace's Secrets to whoever holds it, so a
@@ -978,12 +981,20 @@ replacement.
 
 The rollout matters at the Update that first moves the operator from workers
 onto the control plane. An Update is the call, made through mitstack, that
-moves a running cluster onto a new kit release. A zone is a Hetzner location
+moves a running cluster onto a new kit release, a published version of the
+kit such as 0.256.0. A zone is a Hetzner location
 such as fsn1, and a worker and a control-plane node may stand in the same one.
 Before that Update, the operator ran on workers in two or more zones, and the
-kit release it ran gave each of its pods a pod anti-affinity. A pod
-anti-affinity is a rule that keeps a pod out of any zone where another copy
-runs. The old pod left on a worker still carries that rule during the move.
+kit release the cluster ran before the Update gave each of its pods a pod
+anti-affinity. A pod anti-affinity is a rule that keeps a pod out of any zone
+where another copy runs. The old pod left on a worker still carries that rule
+during the move.
+
+The scheduler also holds a running pod's required anti-affinity against each
+new pod its label selector matches. Every pod of the operator's Deployment
+carries those labels, so the new pod stays out of the old pod's zone while the
+old pod runs. That holds even on a one-zone control plane, where the new
+release gives the new pod no such rule.
 
 Take a one-node control plane in fsn1, with the old pod on a worker in fsn1.
 The new pod may run only on the control-plane node, and the old pod's rule
@@ -1003,9 +1014,10 @@ more zones the spread runs and sets that same strategy, so every control plane
 rolls the operator out alike.
 
 istiod, the control program of the Istio service mesh, keeps the rollout its
-chart declares. Its pods spread across nodes by a rule that compares a pod
-only with pods made from the same pod template, and each rollout makes a new
-template, so an old istiod pod never blocks a new one.
+chart declares. Its pods spread across nodes by a topology spread constraint
+whose `matchLabelKeys: [pod-template-hash]` compares a pod only with pods made
+from the same pod template. Each rollout makes a new template, so an old
+istiod pod never blocks a new one.
 
 On a one-node control plane, the three pods add 600m of CPU and 2176Mi of
 memory to what that node's pods ask for. istiod asks for 500m and 2048Mi, the
@@ -1020,8 +1032,8 @@ controller uses.
 
 `Set.SecretReadersOnControlPlane` in `components/secretreaders.go` moves the
 readers onto the control plane in the set of manifests a release commits.
-`Plane` in `controlplane/` is the kit's type for one cluster's control plane,
-and its method `Plane.Release` renders the release that cluster takes. It
+`Plane` in `controlplane/` is the kit's type that describes one cluster to
+build, and its method `Plane.Release` renders the release that cluster takes. It
 calls `SecretReadersOnControlPlane` only for a cluster with `IsolateJobs` on.
 
 `spreadManifests` in `components/zones.go` lists each controller the zone
@@ -1043,10 +1055,11 @@ Three tests cover this section:
    grant each service account its access, so a new reader fails it.
 3. `TestRelease_APlaneThatDoesNotIsolateJobsCommitsTheRecordedFiles`, in the
    same file, asserts that two planes with `IsolateJobs` off still render the
-   release recorded for them. The recorded files are
+   release recorded for them. The recorded files, called golden files, hold
+   each plane's expected render byte for byte. They are
    `controlplane/testdata/release-one-node-runners.golden`, for a one-node
-   plane with runners, and `controlplane/testdata/release-default.golden`, for
-   a three-node plane. The test fails if the render differs from either file
+   plane with runner services switched on, and
+   `controlplane/testdata/release-default.golden`, for a three-node plane. The test fails if the render differs from either file
    by a single byte.
 
 ### Open questions about isolated jobs

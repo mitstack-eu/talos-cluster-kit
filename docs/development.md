@@ -497,14 +497,16 @@ cd cmd/scratch-cluster && go test -count=1 -run 'Attack|Bypass|Guard|Capture|Tun
 ```
 
 The attack's packet capture, step 8 of the README section linked above, runs
-two Perl scripts in one pod. A copy is a pod running a block's own code, and
-its token is the service account token it shows the guard. The capture's pod
-runs on the node of a copy that opens tunnels through a guard pod on another
-node, each carrying that token. The first script reads every frame on the
-node's interface. The second scans each frame for the needles, the token
-whole and its signature, and counts the frames between the copy pod and the
-guard pod. `cmd/scratch-cluster/capture_test.go` runs the scan on
-your machine over frames the test builds. Those frames are the shape Cilium
+two pods on one node. A copy is a pod running a block's own code, and its
+token is the service account token it shows the guard. The tunnel pod runs as
+a copy and runs the tunnel script, which opens tunnels through a guard pod on
+another node, each carrying the copy's token. The capture pod runs two Perl
+scripts. The first reads every frame on the node's interface. The second
+scans each frame for the needles, the token whole and its signature, and
+counts the frames between the tunnel pod and the guard pod.
+`judgeCapture` then judges what the two Perl scripts and the tunnel script
+printed. `cmd/scratch-cluster/capture_test.go` runs the scan on your machine
+over frames the test builds. Those frames are the shape Cilium
 sends between two nodes, a pod's packet wrapped in a packet from node to node.
 It runs the tunnel script against a fake `curl`, and the whole capture
 pipeline against an address no interface holds, which must fail by name. The
@@ -514,11 +516,11 @@ bash.
 
 | Test | What it proves | Against what |
 |---|---|---|
-| `TestJudgeCapture_PassesTunnelTrafficInsideTheCaptureThatHoldsNoToken` | A capture on the copy's node that dropped nothing, holds the copy's frames to the guard pod and back, and holds tunnels that opened with 200 inside it passes, naming the node, interface, counts and tunnels | Capture and tunnel lines shaped as the two scripts print them, from frames the scan read |
+| `TestJudgeCapture_PassesTunnelTrafficInsideTheCaptureThatHoldsNoToken` | A capture on the copy's node that dropped nothing, holds the copy's frames to the guard pod and back, and holds tunnels that opened with 200 inside it passes, naming the node, interface, counts and tunnels | Capture lines shaped as the Perl scripts print them, from frames the scan read, and tunnel lines shaped as the tunnel script prints them |
 | `TestJudgeCapture_FailsACaptureHoldingTheTokenWithoutQuotingIt` | A frame holding the token whole, one holding its signature alone, and a token split across two frames each fail, and the failure never quotes the token | The same |
 | `TestJudgeCapture_FailsACaptureThatCannotShowTheTunnelAndNamesWhy` | A failed tool, a capture that never started, ended or finished its scan, an empty capture, one with no frame each way between the two pods, another node's interface, tunnels closed before the capture, a dropped frame, fewer bytes than the token, tunnels the guard refused, and a tunnel pod at another address each fail with their own reason | The same |
-| `TestCaptureScript_FailsNamingTheAddressNoInterfaceHolds` | The capture pipeline exits non-zero when no interface of the host holds its address, and the judge's failure names that address | The rendered script, run with bash and perl |
-| `TestPickCaptureNodes_PutsTheCopyOnTheNodeOfAnotherGuardPod` | The copy goes on the node of a guard pod other than the one it tunnels to. Guard pods all on one node fail naming that node, and so does a guard pod naming no node | Fixed guard pods |
+| `TestCaptureScript_FailsNamingTheAddressNoInterfaceHolds` | The capture pipeline exits non-zero when no interface of the host holds its address, and the failure `judgeCapture` returns names that address | The rendered script, run with bash and perl |
+| `TestPickCaptureNodes_PutsTheCopyOnTheNodeOfAnotherGuardPod` | The copy goes on the node of a guard pod other than the one it tunnels to. Guard pods all on one node fail naming that node, and so does a guard pod whose node the API server left empty | Fixed guard pods |
 | `TestCaptureJob_ReadsTheCopysNodeInterfaceWithRawPacketsAsItsOnlyPower` | The capture Job runs in `kube-system` on the copy's node, in the host's network, as root with every capability dropped but `NET_RAW`, on a read-only root, with the needles mounted | The rendered Job |
 | `TestTunnelPod_RunsAsTheCopyOnItsNodeAndPassesEveryPodPolicyOfTheKitThatJudgesTheAttacksNamespace` | The tunnel pod runs as the copy's account on the chosen node with its token mounted, and the kit's pod policies admit it in the attack's namespace | The rendered pod, judged by the kit's pod policies, which Kyverno, the cluster's admission engine, enforces |
 | `TestTunnelScript_OpensTunnelsCarryingTheCopysTokenUntilItsTimeRunsOut` | The script prints its pod's address, then opens one tunnel after another until its time runs out, each with the token as `Bearer`, to the stand-in's public name, with curl's certificate check left on, and prints when each opened and closed | A fake `curl` |

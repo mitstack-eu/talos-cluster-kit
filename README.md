@@ -10894,8 +10894,8 @@ The run goes through these steps:
    the call between a copy and the guard. The mesh is Istio's ambient mode,
    which carries every call between two pods inside mutual TLS.
 
-   The copy runs on the node of a second guard pod and tunnels to the first,
-   so its calls cross the network between two nodes. When every guard pod runs
+   The run picks one guard pod to tunnel to and puts the copy on the node of
+   another guard pod, so the copy's calls cross the network between two nodes. When every guard pod runs
    on one node, the step fails and says so, since a call between two pods of
    one node never reaches the node's network interface. The run gets a fresh
    token for the copy of `scratch-attack` and starts a pod as that copy on
@@ -10923,8 +10923,8 @@ The run goes through these steps:
 
    The step passes only when the capture shows the tunnels, so a capture that
    saw nothing never passes as clean. It fails, naming the reason, when the
-   capture tool failed or never ended, or when no interface of the node it ran
-   on holds the copy's node's address. It fails when the capture dropped a
+   capture tool failed or never ended, or when no interface of the node holds
+   the node's address. It fails when the capture dropped a
    packet, holds no packet, or holds none each way between the copy pod and
    the guard pod. The copy must have sent the guard pod at least as many bytes
    as its token is long. At least one tunnel must have opened inside the

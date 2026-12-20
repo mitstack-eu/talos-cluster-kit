@@ -61,6 +61,9 @@ func TestSecretReadersOnControlPlane_StopsTheCloudNativePGOperatorsOldPodBeforeI
 			require.NoError(t, err)
 			operator := testutil.Named(t, testutil.Documents(t, testutil.Manifest(t, "cloudnative-pg", spread.Served).Bytes), "Deployment", "cloudnative-pg")
 			assert.Equal(t, oneAtATime, testutil.Field(t, operator, "spec", "strategy"), "the update strategy of the operator on control-plane nodes in %v", tc.controlPlane)
+			for _, r := range []struct{ manifest, kind, name, rollout string }{{"istiod", "Deployment", "istiod", "strategy"}, {"argocd", "StatefulSet", "argocd-application-controller", "updateStrategy"}} {
+				assert.Equal(t, testutil.Field(t, testutil.Named(t, testutil.Documents(t, testutil.Manifest(t, r.manifest, components.Default().Served).Bytes), r.kind, r.name), "spec", r.rollout), testutil.Field(t, testutil.Named(t, testutil.Documents(t, testutil.Manifest(t, r.manifest, spread.Served).Bytes), r.kind, r.name), "spec", r.rollout), "%s, another reader, keeps its chart's rollout", r.name)
+			}
 		})
 	}
 }

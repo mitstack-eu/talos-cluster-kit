@@ -2311,7 +2311,11 @@ Each Deployment also gets a PodDisruptionBudget of the same name with
 eviction may take at once, so a node drain, which evicts every pod from a node
 before the node is replaced or upgraded, evicts one replica at a time. For one
 zone, the set stays as the kit ships it, with one replica and no budget,
-since the zone rule would leave a second replica Pending.
+since the zone rule would leave a second replica Pending. On a cluster whose
+runners isolate their jobs, the placement on the control plane still gives the
+CloudNativePG operator the `strategy` above on one zone, as
+[the runner services guide](docs/runner-services.md#where-the-readers-of-every-secret-run)
+explains.
 
 The spread refuses a set that lacks a manifest it must spread, or a manifest
 that lacks one of its Deployments. A renamed one therefore fails the release

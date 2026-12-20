@@ -921,8 +921,10 @@ sets `kernel.yama.ptrace_scope` to 2.
 ### Where the readers of every Secret run
 
 A job's pod runs on any worker, so the control plane is the one place no job
-runs. `IsolateJobs` is the runner inputs' switch that runs each job's pod in a
-user namespace of its own. With it on, the release moves to the control plane
+runs. `IsolateJobs` is the setting a block passes the kit for its runners
+that makes root inside each job's pod an unprivileged user on its node, as
+[How a runner group isolates its jobs](#how-a-runner-group-isolates-its-jobs)
+explains. With it on, the release moves to the control plane
 every pod of the default set whose service account may read the Secrets of
 every namespace. In this guide, as in the kit's README, the release means the
 kit's render for one cluster: the set of component manifests the kit commits
@@ -994,11 +996,11 @@ The kit's zone spread is the step that runs two copies of a controller in
 separate zones. It is `Set.ControllersAcrossZones` in `components/zones.go`,
 where `Set` is the kit's type for the manifests of one release, the ones the
 kit commits to the cluster's repository. The spread skips a controller whose
-nodes lie in fewer than two zones. There `Set.SecretReadersOnControlPlane`,
-the placement on the control plane described below, sets the stop-first
-strategy. On a control
-plane in two or more zones the spread runs and sets that same strategy, so
-every control plane rolls the operator out alike.
+nodes lie in fewer than two zones. In that case
+`Set.SecretReadersOnControlPlane`, the placement on the control plane
+described below, sets the stop-first strategy. On a control plane in two or
+more zones the spread runs and sets that same strategy, so every control plane
+rolls the operator out alike.
 
 istiod, the control program of the Istio service mesh, keeps the rollout its
 chart declares. Its pods spread across nodes by a rule that compares a pod

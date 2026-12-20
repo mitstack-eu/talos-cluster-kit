@@ -89,8 +89,8 @@ func scanCapture(t *testing.T, frames ...[]byte) string {
 	return string(out)
 }
 
-// tunnelTraffic is a tunnel's encrypted bytes each way between the copy pod and the guard pod, and a call between two
-// other pods.
+// tunnelTraffic is a tunnel's encrypted bytes each way between the copy pod and the guard pod, and a call from another
+// pod to the guard pod.
 func tunnelTraffic() [][]byte {
 	guard := netip.MustParseAddr(captureGuard.ip)
 	return [][]byte{

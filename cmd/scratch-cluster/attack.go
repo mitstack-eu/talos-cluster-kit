@@ -521,10 +521,11 @@ func judgeTokensAbsent(logs, tokens map[string]string) ([]string, error) {
 				pod, responseCap))
 		}
 		for _, name := range slices.Sorted(maps.Keys(tokens)) {
-			token := tokens[name]
-			signature := token[strings.LastIndex(token, ".")+1:]
-			if strings.Contains(logs[pod], token) || (signature != "" && strings.Contains(logs[pod], signature)) {
-				problems = append(problems, fmt.Sprintf("the guard pod %s's log holds the run's %s token", pod, name))
+			for _, needle := range tokenNeedles(tokens[name]) {
+				if strings.Contains(logs[pod], needle) {
+					problems = append(problems, fmt.Sprintf("the guard pod %s's log holds the run's %s token", pod, name))
+					break
+				}
 			}
 		}
 	}

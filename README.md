@@ -10894,17 +10894,19 @@ The run goes through these steps:
    fails when a log fills that, since the rest went unread.
 8. It captures the packets on a copy's node while the copy sends its token to
    a guard pod on another node, and fails when any packet holds the token.
-   Each tunnel's request carries the token, so this proves the token crosses
-   the network between nodes in no packet. The mesh, Istio's ambient mode,
-   carries every call between two pods inside mutual TLS, which is what should
-   hide it.
+   Each tunnel's request carries the token, so a passing step shows that the
+   token appears in no packet between the copy's pod and the guard pod on the
+   copy's node's interface, whole, by its signature, or split across packets.
+   The mesh, Istio's ambient mode, carries every call between two pods inside
+   mutual TLS, which is what should hide it.
 
    The run picks one guard pod to tunnel to and puts the copy on another node
    that runs workloads, so the copy's calls cross the network between two
    nodes. A node runs workloads when it is ready and neither cordoned nor
    tainted to keep pods off, which the run reads from the node list. So a
-   control-plane node that keeps Talos's taint never takes the copy. When no other node runs workloads, the step fails
-   and names the `-every-location` rerun, since a call between two pods of
+   control-plane node that keeps Talos's taint never takes the copy. When no
+   other node runs workloads, the step fails and names the `-every-location`
+   rerun, since a call between two pods of
    one node never reaches the node's network interface. The run gets a fresh
    token for the copy of `scratch-attack` and starts a pod as that copy on
    that node. For 90 seconds the pod opens one tunnel after another to the
@@ -10938,7 +10940,8 @@ The run goes through these steps:
    as its token is long. At least one tunnel must have opened inside the
    capture and closed there too, by the node's clock, which the capture and
    the tunnel pod both read. Opened means the guard answered the tunnel's
-   request with 200, the status by which it admits a tunnel. A passing step prints lines such as these:
+   request with 200, the status by which it admits a tunnel. A passing step
+   prints lines such as these:
 
    ```text
    the capture on the node worker-2's interface eth1 (10.0.1.6) ran from 10:41:07.000 to 10:41:37.000 and dropped no packet

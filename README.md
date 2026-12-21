@@ -10790,7 +10790,7 @@ Then run the attack, from the kit's root:
 
 ```bash
 (cd cmd/scratch-cluster && go run . -label "$label" -commit "$(git rev-parse HEAD)" -tools-image "$tools_image" \
-  -reach-hosts testdata/reach-hosts -reach-hosts-next testdata/reach-hosts-grown -attack)
+  -reach-hosts testdata/reach-hosts -reach-hosts-next testdata/reach-hosts-grown -attack -every-location)
 ```
 
 `-commit` names the kit commit the run checks out and runs from, so the run
@@ -10798,12 +10798,17 @@ uses the code the tools image was built from. `-tools-image` names that
 image, which the nodes pull to run the kit's setup programs.
 A run passes when the command exits with status 0.
 
-To prove a node that joins after the guard started, run the same command
-again under the same label with `-every-location` added. The rerun keeps the
-same cluster. A worker is a node that runs workloads, apart from the three
-control-plane nodes, and a run without `-every-location` builds one.
-`-every-location` keeps one worker in each of three Hetzner locations, its
-data-centre sites such as `fsn1` in Falkenstein, so it adds two workers.
+A worker is a node that runs workloads, apart from the three control-plane
+nodes. `-every-location` keeps one worker in each of three Hetzner locations,
+its data-centre sites such as `fsn1` in Falkenstein, and a run without it
+builds one worker. The attack needs at least two workers, since step 8 below
+puts a copy on a node other than the guard pod it calls. On one worker that
+step fails and names the rerun.
+
+To prove a node that joins after the guard started, run the command first
+without `-every-location`, then again under the same label with it. The rerun
+keeps the same cluster and adds two workers after the guard started. The first
+run fails at step 8, and the rerun is the run that must pass.
 
 The attack calls host names that answer chosen addresses: a public one, a
 private one, both at once, a pod's, each node's, loopback and link-local. The
@@ -10856,8 +10861,7 @@ The run goes through these steps:
    network range, the cluster network `10.0.0.0/16`, which refuses that
    address too. So the refusal cannot tell which entry matched, and this read
    alone proves each node's entry. A run in which no node joined late passes
-   and says so, which is why the late node needs the `-every-location` rerun
-   above.
+   this step and says so, which is why the late node needs the rerun above.
 4. It waits until the guard's pod template carries the digest of the deny list
    it read and every replica runs that template. The policy writer restarts the
    guard only after it writes the list, so a template without the digest is one
@@ -10890,13 +10894,17 @@ The run goes through these steps:
    fails when a log fills that, since the rest went unread.
 8. It captures the packets on a copy's node while the copy sends its token to
    a guard pod on another node, and fails when any packet holds the token.
-   Each tunnel's request carries the token, so this proves the mesh encrypts
-   the call between a copy and the guard. The mesh is Istio's ambient mode,
-   which carries every call between two pods inside mutual TLS.
+   Each tunnel's request carries the token, so this proves the token crosses
+   the network between nodes in no packet. The mesh, Istio's ambient mode,
+   carries every call between two pods inside mutual TLS, which is what should
+   hide it.
 
-   The run picks one guard pod to tunnel to and puts the copy on the node of
-   another guard pod, so the copy's calls cross the network between two nodes. When every guard pod runs
-   on one node, the step fails and says so, since a call between two pods of
+   The run picks one guard pod to tunnel to and puts the copy on another node
+   that runs workloads, so the copy's calls cross the network between two
+   nodes. A node runs workloads when it is ready and neither cordoned nor
+   tainted to keep pods off, which the run reads from the node list. So a
+   control-plane node that keeps Talos's taint never takes the copy. When no other node runs workloads, the step fails
+   and names the `-every-location` rerun, since a call between two pods of
    one node never reaches the node's network interface. The run gets a fresh
    token for the copy of `scratch-attack` and starts a pod as that copy on
    that node. For 90 seconds the pod opens one tunnel after another to the

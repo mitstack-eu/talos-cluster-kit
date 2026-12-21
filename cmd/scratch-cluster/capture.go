@@ -1,10 +1,12 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -155,9 +157,9 @@ done
 `, seconds, call)
 }
 
-// pickCaptureNodes tunnels to the first guard pod from the node of a guard pod on another node, since a node that
-// runs a guard pod takes the copy's pod, and traffic between two pods on one node never crosses its interface.
-func pickCaptureNodes(pods []guardPod) (guardPod, string, error) {
+// pickCaptureNodes tunnels to the first guard pod from the first of nodes, those that take workloads, other than that
+// pod's node, since traffic between two pods on one node never crosses its interface.
+func pickCaptureNodes(pods []guardPod, nodes []string) (guardPod, string, error) {
 	if len(pods) == 0 {
 		return guardPod{}, "", errors.New("no guard pod runs, so no copy can tunnel to one")
 	}
@@ -165,13 +167,56 @@ func pickCaptureNodes(pods []guardPod) (guardPod, string, error) {
 	if guard.node == "" {
 		return guardPod{}, "", fmt.Errorf("the guard pod %s names no node", guard.name)
 	}
-	for _, p := range pods[1:] {
-		if p.node != "" && p.node != guard.node {
-			return guard, p.node, nil
+	for _, node := range nodes {
+		if node != guard.node {
+			return guard, node, nil
 		}
 	}
-	return guardPod{}, "", fmt.Errorf("every guard pod runs on the node %s, so the capture cannot put the copy on another node, "+
-		"and a capture on one node sees no packet between two of its own pods", guard.node)
+	return guardPod{}, "", fmt.Errorf("no node but the guard pod %s's node %s takes workloads, so the capture cannot put the "+
+		"copy on another node, and a capture on one node sees no packet between two of its own pods; rerun under the same "+
+		"label with -every-location to add workers", guard.name, guard.node)
+}
+
+type nodeTaint struct {
+	Effect string `json:"effect"`
+}
+
+type nodeCondition struct {
+	Type   string `json:"type"`
+	Status string `json:"status"`
+}
+
+// workloadNodes names the ready nodes of a node list that neither a cordon nor a NoSchedule or NoExecute taint keeps
+// pods off, so the copy's pod, placed by name past the scheduler, lands only where the cluster runs workloads.
+func workloadNodes(list []byte) ([]string, error) {
+	var nodes struct {
+		Items []struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+			Spec struct {
+				Unschedulable bool        `json:"unschedulable"`
+				Taints        []nodeTaint `json:"taints"`
+			} `json:"spec"`
+			Status struct {
+				Conditions []nodeCondition `json:"conditions"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(list, &nodes); err != nil {
+		return nil, fmt.Errorf("reading the node list: %w", err)
+	}
+	var out []string
+	for _, n := range nodes.Items {
+		kept := n.Spec.Unschedulable || slices.ContainsFunc(n.Spec.Taints, func(t nodeTaint) bool {
+			return t.Effect == "NoSchedule" || t.Effect == "NoExecute"
+		})
+		ready := slices.Contains(n.Status.Conditions, nodeCondition{Type: "Ready", Status: "True"})
+		if ready && !kept {
+			out = append(out, n.Metadata.Name)
+		}
+	}
+	return out, nil
 }
 
 // captureJob reads the node's interface from the host's network with raw packets as its only added power, in the one

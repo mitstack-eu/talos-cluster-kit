@@ -493,7 +493,7 @@ the guard's own answers. The tests need bash. The scratch tool is a Go module
 of its own, so the command below enters its folder from the kit's root:
 
 ```bash
-cd cmd/scratch-cluster && go test -count=1 -run 'Attack|Bypass|Guard|Capture|Tunnel' .
+cd cmd/scratch-cluster && go test -count=1 -run 'Attack|Bypass|Guard|Capture|Tunnel|WorkloadNodes' .
 ```
 
 The attack's packet capture, step 8 of the README section linked above, runs
@@ -520,7 +520,9 @@ bash.
 | `TestJudgeCapture_FailsACaptureHoldingTheTokenWithoutQuotingIt` | A frame holding the token whole, one holding its signature alone, and a token split across two frames each fail, and the failure never quotes the token | The same |
 | `TestJudgeCapture_FailsACaptureThatCannotShowTheTunnelAndNamesWhy` | A failed tool, a capture that never started, ended or finished its scan, an empty capture, one with no frame each way between the two pods, another node's interface, tunnels closed before the capture, a dropped frame, fewer bytes than the token, tunnels the guard refused, and a tunnel pod at another address each fail with their own reason | The same |
 | `TestCaptureScript_FailsNamingTheAddressNoInterfaceHolds` | The capture pipeline exits non-zero when no interface of the host holds its address, and the failure `judgeCapture` returns names that address | The rendered script, run with bash and perl |
-| `TestPickCaptureNodes_PutsTheCopyOnTheNodeOfAnotherGuardPod` | The copy goes on the node of a guard pod other than the one it tunnels to. Guard pods all on one node fail naming that node, and so does a guard pod whose node the API server left empty | Fixed guard pods |
+| `TestPickCaptureNodes_PutsTheCopyOnAnotherNodeThatTakesWorkloads` | The copy goes on a node that runs workloads other than the node of the guard pod it tunnels to, whether the guard pods spread over two nodes or share one beside a free worker | Fixed guard pods and node names |
+| `TestPickCaptureNodes_FailsNamingTheRerunWhenNoOtherNodeTakesWorkloads` | With no node but the guard pod's own running workloads, the pick fails naming that node and the `-every-location` rerun, and a guard pod whose node the API server left empty, or no guard pod at all, fails too | The same |
+| `TestWorkloadNodes_ListsTheReadyNodesThatNoTaintOrCordonKeepsPodsOff` | Only ready nodes with neither a cordon nor a `NoSchedule` or `NoExecute` taint run workloads, so a tainted control-plane node never takes the copy, while a `PreferNoSchedule` taint does not keep it off | A node list shaped as the API server returns it |
 | `TestCaptureJob_ReadsTheCopysNodeInterfaceWithRawPacketsAsItsOnlyPower` | The capture Job runs in `kube-system` on the copy's node, in the host's network, as root with every capability dropped but `NET_RAW`, on a read-only root, with the needles mounted | The rendered Job |
 | `TestTunnelPod_RunsAsTheCopyOnItsNodeAndPassesEveryPodPolicyOfTheKitThatJudgesTheAttacksNamespace` | The tunnel pod runs as the copy's account on the chosen node with its token mounted, and the kit's pod policies admit it in the attack's namespace | The rendered pod, judged by the kit's pod policies, which Kyverno, the cluster's admission engine, enforces |
 | `TestTunnelScript_OpensTunnelsCarryingTheCopysTokenUntilItsTimeRunsOut` | The script prints its pod's address, then opens one tunnel after another until its time runs out, each with the token as `Bearer`, to the stand-in's public name, with curl's certificate check left on, and prints when each opened and closed | A fake `curl` |

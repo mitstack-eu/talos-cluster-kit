@@ -21,7 +21,15 @@ const tunnelStartWait = 3 * time.Minute
 // checkTokenCapture captures the packets on the interface of a copy's node while the copy tunnels with its token to a
 // guard pod on another node, and judges that the capture saw those tunnels and that no packet held the token.
 func checkTokenCapture(ctx context.Context, in inputs, a *access, pods []guardPod) error {
-	guard, node, err := pickCaptureNodes(pods)
+	var list string
+	if err := a.get(ctx, "/api/v1/nodes", &list); err != nil {
+		return fmt.Errorf("listing the nodes for the capture: %w", err)
+	}
+	nodes, err := workloadNodes([]byte(list))
+	if err != nil {
+		return err
+	}
+	guard, node, err := pickCaptureNodes(pods, nodes)
 	if err != nil {
 		return err
 	}

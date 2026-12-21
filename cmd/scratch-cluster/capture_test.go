@@ -226,20 +226,66 @@ func TestCaptureScript_FailsNamingTheAddressNoInterfaceHolds(t *testing.T) {
 	assert.Contains(t, err.Error(), "no interface holds the address 192.0.2.1")
 }
 
-func TestPickCaptureNodes_PutsTheCopyOnTheNodeOfAnotherGuardPod(t *testing.T) {
+func TestPickCaptureNodes_PutsTheCopyOnAnotherNodeThatTakesWorkloads(t *testing.T) {
 	spread := []guardPod{{name: "guard-a", ip: "10.244.0.12", node: "worker-1"}, {name: "guard-b", ip: "10.244.1.12", node: "worker-2"}}
 	together := []guardPod{{name: "guard-a", ip: "10.244.0.12", node: "worker-1"}, {name: "guard-b", ip: "10.244.0.13", node: "worker-1"}}
 
-	guard, node, err := pickCaptureNodes(spread)
-	_, _, alone := pickCaptureNodes(together)
-	_, _, nameless := pickCaptureNodes([]guardPod{{name: "guard-a", ip: "10.244.0.12"}})
+	for name, c := range map[string]struct {
+		pods  []guardPod
+		nodes []string
+		copy  string
+	}{
+		"guard pods on two nodes":                         {spread, []string{"worker-1", "worker-2"}, "worker-2"},
+		"guard pods on one node beside a free worker":     {together, []string{"worker-1", "worker-2"}, "worker-2"},
+		"the guard's node missing from the workload list": {together, []string{"worker-3"}, "worker-3"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			guard, node, err := pickCaptureNodes(c.pods, c.nodes)
+
+			require.NoError(t, err)
+			assert.Equal(t, c.pods[0], guard)
+			assert.Equal(t, c.copy, node)
+		})
+	}
+}
+
+func TestPickCaptureNodes_FailsNamingTheRerunWhenNoOtherNodeTakesWorkloads(t *testing.T) {
+	together := []guardPod{{name: "guard-a", ip: "10.244.0.12", node: "worker-1"}, {name: "guard-b", ip: "10.244.0.13", node: "worker-1"}}
+
+	_, _, alone := pickCaptureNodes(together, []string{"worker-1"})
+	_, _, none := pickCaptureNodes(together, nil)
+	_, _, nameless := pickCaptureNodes([]guardPod{{name: "guard-a", ip: "10.244.0.12"}}, []string{"worker-1", "worker-2"})
+	_, _, guardless := pickCaptureNodes(nil, []string{"worker-1", "worker-2"})
+
+	for name, err := range map[string]error{"one usable node": alone, "no usable node": none} {
+		require.Error(t, err, name)
+		assert.Contains(t, err.Error(), "worker-1", name)
+		assert.Contains(t, err.Error(), "-every-location", name)
+	}
+	require.Error(t, nameless)
+	assert.Contains(t, nameless.Error(), "guard-a")
+	assert.Error(t, guardless)
+}
+
+func TestWorkloadNodes_ListsTheReadyNodesThatNoTaintOrCordonKeepsPodsOff(t *testing.T) {
+	list := []byte(`{"items":[
+	{"metadata":{"name":"control-1"},"spec":{"taints":[{"key":"node-role.kubernetes.io/control-plane","effect":"NoSchedule"}]},
+	 "status":{"conditions":[{"type":"Ready","status":"True"}]}},
+	{"metadata":{"name":"worker-1"},"spec":{},"status":{"conditions":[{"type":"MemoryPressure","status":"False"},{"type":"Ready","status":"True"}]}},
+	{"metadata":{"name":"worker-2"},"spec":{"taints":[{"key":"example.com/prefer-elsewhere","effect":"PreferNoSchedule"}]},
+	 "status":{"conditions":[{"type":"Ready","status":"True"}]}},
+	{"metadata":{"name":"worker-3"},"spec":{"unschedulable":true},"status":{"conditions":[{"type":"Ready","status":"True"}]}},
+	{"metadata":{"name":"worker-4"},"spec":{},"status":{"conditions":[{"type":"Ready","status":"False"}]}},
+	{"metadata":{"name":"worker-5"},"spec":{"taints":[{"key":"example.com/draining","effect":"NoExecute"}]},
+	 "status":{"conditions":[{"type":"Ready","status":"True"}]}},
+	{"metadata":{"name":"worker-6"},"spec":{},"status":{}}]}`)
+
+	nodes, err := workloadNodes(list)
+	_, unreadable := workloadNodes([]byte("not json"))
 
 	require.NoError(t, err)
-	assert.Equal(t, spread[0], guard)
-	assert.Equal(t, "worker-2", node)
-	require.Error(t, alone, "no node runs the copy apart from the guard pod it tunnels to")
-	assert.Contains(t, alone.Error(), "worker-1")
-	assert.Error(t, nameless)
+	assert.Equal(t, []string{"worker-1", "worker-2"}, nodes)
+	assert.Error(t, unreadable)
 }
 
 func TestCaptureJob_ReadsTheCopysNodeInterfaceWithRawPacketsAsItsOnlyPower(t *testing.T) {

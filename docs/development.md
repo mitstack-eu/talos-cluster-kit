@@ -906,8 +906,8 @@ which the rest of this page calls the platform.
 | `TestReadSettings_ListensOnTheAddressItIsGivenOrPort8080` | An operator listens on `LISTEN_ADDR`, or on `:8080` when none is set | A stand-in environment |
 | `TestReadSettings_RefusesToStartWithoutTheJWKSURLTheTrustBoundaryReadsItsKeyFrom` | An operator without `MITSTACK_JWKS_URL` refuses to start, saying why | A stand-in environment |
 | `TestNewServer_ServesTheMuxOnTheAddressAndBoundsTheTimeToReadARequestsHeaders` | The server bounds the time a client takes to send its headers to 10 seconds | The returned `http.Server` |
-| `TestHetznerToken_ReadsTheConnectionsTokenAndRefusesARequestWithoutIt` | A request gives its `secrets.hetzner.api_token`, and one without it refuses with class `missing-hetzner-access` | Two requests |
-| `TestAppName_ReadsTheAppTheRequestNamesAndRefusesARequestThatNamesNone` | A request gives its `params.appName`, and one without it refuses with class `missing-param` | Two requests |
+| `TestMain_AnEnrolledCopyStoppedWhileAFetchedJobRunsSendsThatJobsResultBeforeItExits` | A copy that gets `SIGTERM` while a fetched job runs ends its next fetch, sends that job's result once the job finishes, and then exits without an error | The operator as its own process, beside a stand-in platform |
+| `TestHetznerTokenAndAppName_ReadWhatTheRequestCarriesAndRefuseARequestWithoutIt` | A request gives its `secrets.hetzner.api_token` and its `params.appName`, and one without them refuses with class `missing-hetzner-access` or `missing-param` | Two requests |
 | `TestRefuseUnreleasedTools_RefusesOnlyTheToolsImagePlaceholderAnUnreleasedKitCarries` | The `unreleased` placeholder refuses with class `tools-image-unreleased`, and a released image passes | Two image references |
 | `TestRefusalDetail_DropsTheRefusedPrefixAValidateAnswerDoesNotCarry` | A refusal, wrapped or not, gives its detail alone, and another error its whole text | Three errors |
 | `TestRequestSecrets_ListsEverySecretTheRequestCarriesSoALogLineCanMaskThem` | A request's connection secrets, secret inputs and the block's own secrets are each listed, and a request with none lists none | Two requests |

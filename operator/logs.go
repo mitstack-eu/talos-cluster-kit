@@ -44,6 +44,7 @@ const (
 	maxRefusalTextBytes = 200
 	maxStoreValueBytes  = 64
 	maxNamespaceName    = 63
+	maxPodName          = 253
 	leaseSecretPrefix   = "lease:"
 
 	namespaceLabel    = "k8s_namespace_name"
@@ -75,10 +76,19 @@ var SystemNamespaces = []string{
 	"traefik",
 }
 
+// kubernetesLabel is Kubernetes's shape for a namespace's name and for each part between the dots of a pod's.
+const kubernetesLabel = `[a-z0-9]([-a-z0-9]*[a-z0-9])?`
+
 var (
 	headerName    = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
-	namespaceName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+	namespaceName = regexp.MustCompile(`^` + kubernetesLabel + `$`)
 )
+
+// ownFilters are the filters the reader applies beside the common ones, held to Kubernetes's rules for each name.
+var ownFilters = []contract.ManifestLogFilter{
+	{Name: "namespace", Pattern: kubernetesLabel, MaxLength: maxNamespaceName},
+	{Name: "pod", Pattern: kubernetesLabel + `([.]` + kubernetesLabel + `)*`, MaxLength: maxPodName},
+}
 
 // HostedApp is one app a cluster hosts, as the cluster block's records tie its namespace to the org that owns it.
 type HostedApp struct {
@@ -228,6 +238,10 @@ func filtersOf(d contract.Desired, now time.Time) (readFilters, error) {
 		default:
 			return readFilters{}, handler.Refuse("invalid-filter", "the cluster's logs cannot be narrowed by %q", "filters."+name)
 		}
+	}
+	// Own leaves out a filter that is not text, and block-kit's handler refuses one only for a block that declares filters.
+	if err := d.LogsFilters.CheckOwn(ownFilters); err != nil {
+		return readFilters{}, handler.Refuse("invalid-filter", "%v", err)
 	}
 	return f, nil
 }

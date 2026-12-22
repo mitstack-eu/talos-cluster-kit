@@ -234,7 +234,7 @@ data:
                     - {role: pod, label: cnpg.io/podRole=instance}
               relabel_configs:
                 - {source_labels: [__meta_kubernetes_pod_container_port_name], regex: metrics, action: keep}
-                # Only the primary reports its archive's times and a failover changes its pod, so a rule follows a database by this name.
+                # A failover can move the archive's times to another pod, so a rule follows a database by this name.
                 - {source_labels: [__meta_kubernetes_pod_label_cnpg_io_cluster], target_label: cnpg_cluster}
               metric_relabel_configs:
                 - {source_labels: [__name__], regex: cnpg_pg_stat_archiver_last_archived_time|cnpg_pg_stat_archiver_last_failed_time|barman_cloud_cloudnative_pg_io_last_available_backup_timestamp|barman_cloud_cloudnative_pg_io_last_failed_backup_timestamp, action: keep}
@@ -591,7 +591,7 @@ spec:
       labels:
         app.kubernetes.io/name: mitstack-telemetry-cluster
       annotations:
-        mitstack.dev/config-sha256: "3a4dab32917870fdce57afd1060ed3026bdebef4282f77b2a0cf31514d8cda73"
+        mitstack.dev/config-sha256: "61b6e591cf78b5dabbba16659be88f4868f864a647c8a2f8709757f7fcbe9509"
     spec:
       priorityClassName: system-cluster-critical
       nodeSelector:

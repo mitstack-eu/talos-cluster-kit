@@ -114,7 +114,7 @@ func TestTelemetryCollector_OnAClusterThatRunsTheGuardTheClusterCopyScrapesEachR
 	assert.NotContains(t, testutil.ScrapeJobs(t, telemetryDocs(t, testutil.TelemetryExport())), "egress-guard", "a cluster that runs no guard scrapes none")
 }
 
-// Only the primary reports the archive's times and its pod changes at a failover, so each series names its server too.
+// A failover can move the archive's times to another pod, so each series names its server too.
 func TestTelemetryCollector_TheClusterCopyLooksForEveryNamespacesDatabaseInstancesAndKeepsOfEachItsFourBackupTimes(t *testing.T) {
 	backupTimes := []string{"cnpg_pg_stat_archiver_last_archived_time", "cnpg_pg_stat_archiver_last_failed_time",
 		"barman_cloud_cloudnative_pg_io_last_available_backup_timestamp", "barman_cloud_cloudnative_pg_io_last_failed_backup_timestamp"}

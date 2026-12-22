@@ -65,8 +65,17 @@ var telemetryRootCauseMetrics = []string{
 	"k8s_node_memory_available",
 }
 
+// telemetryDatabaseBackupMetrics are when a CloudNativePG database's archive and base backup last worked and last failed,
+// kept for a builder's own backup alert, since no kit dashboard or rule reads them.
+var telemetryDatabaseBackupMetrics = []string{
+	"cnpg_pg_stat_archiver_last_archived_time",
+	"cnpg_pg_stat_archiver_last_failed_time",
+	"barman_cloud_cloudnative_pg_io_last_available_backup_timestamp",
+	"barman_cloud_cloudnative_pg_io_last_failed_backup_timestamp",
+}
+
 // telemetryKeptMetrics are the names under which the cluster's own metrics leave it.
-var telemetryKeptMetrics = slices.Concat(telemetryReadMetrics, telemetryRootCauseMetrics)
+var telemetryKeptMetrics = slices.Concat(telemetryReadMetrics, telemetryRootCauseMetrics, telemetryDatabaseBackupMetrics)
 
 // keptMetricsPattern matches each OTLP metric name the backend stores under a kept name, since it turns each dot of a
 // name into an underscore.
@@ -136,7 +145,8 @@ var telemetryCollector = tmpl.Must("the telemetry Collector", telemetryTemplate)
 
 // TelemetryCollector renders the Collector that pushes the cluster's events, metrics and pod logs, each node's Talos
 // service and kernel lines, and the metrics, logs and, when e keeps traces, the spans its pods push to it, to e, tagged
-// with subscription, and scrapes Argo CD's application controller and each OpenBao member and egress guard pod.
+// with subscription, and scrapes Argo CD's application controller and each OpenBao member, egress guard pod and
+// CloudNativePG instance.
 func (s Set) TelemetryCollector(e TelemetryExport, subscription string) ([]Manifest, error) {
 	if e.IsZero() {
 		return nil, nil
@@ -145,19 +155,20 @@ func (s Set) TelemetryCollector(e TelemetryExport, subscription string) ([]Manif
 		return nil, err
 	}
 	data := map[string]any{
-		"Image":              collectorImage.Ref(),
-		"SubscriptionID":     subscription,
-		"MetricsEndpoint":    e.MetricsEndpoint,
-		"LogsEndpoint":       e.LogsEndpoint,
-		"TracesEndpoint":     e.TracesEndpoint,
-		"TokenHeader":        e.TokenHeader,
-		"OpenBaoMembers":     s.openBaoMembers(),
-		"EgressGuard":        s.egressGuard(),
-		"CollectionInterval": telemetryCollectionInterval,
-		"KeptMetrics":        keptMetricsPattern(),
-		"OTLPService":        telemetryOTLPService,
-		"OTLPPort":           telemetryOTLPPort,
-		"ServiceLogPort":     ServiceLogPort,
+		"Image":                 collectorImage.Ref(),
+		"SubscriptionID":        subscription,
+		"MetricsEndpoint":       e.MetricsEndpoint,
+		"LogsEndpoint":          e.LogsEndpoint,
+		"TracesEndpoint":        e.TracesEndpoint,
+		"TokenHeader":           e.TokenHeader,
+		"OpenBaoMembers":        s.openBaoMembers(),
+		"EgressGuard":           s.egressGuard(),
+		"CollectionInterval":    telemetryCollectionInterval,
+		"KeptMetrics":           keptMetricsPattern(),
+		"DatabaseBackupMetrics": strings.Join(telemetryDatabaseBackupMetrics, "|"),
+		"OTLPService":           telemetryOTLPService,
+		"OTLPPort":              telemetryOTLPPort,
+		"ServiceLogPort":        ServiceLogPort,
 	}
 	sums := map[string]string{}
 	for _, which := range []string{"node", "cluster", "host"} {

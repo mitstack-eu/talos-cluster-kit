@@ -1,16 +1,16 @@
 # The cluster's telemetry Collector. The node copy reads each node's container
 # logs and its kubelet's metrics, and the one cluster copy reads the API
 # server's events and the cluster's metrics, and scrapes Argo CD's application
-# controller and, on a cluster that runs OpenBao or the egress guard, each of
-# their members or replicas on its own, so a sample names the pod it came
-# from. The node copy also receives the OTLP each pod on its node pushes, and
-# tags it by the pod its connection comes from, so no sender can write as
-# another app. The host copy runs on each node's own network, because Talos
-# sends it each service's and the kernel's lines on the node's loopback. Each
-# copy tags a record with the subscription, the node and cluster copies with
-# its namespace's app and the host copy with its node and service, masks
-# secrets and personal data, and pushes to the backend the block requires,
-# under the token the lease job writes.
+# controller, each CloudNativePG instance and, on a cluster that runs OpenBao
+# or the egress guard, each of their members or replicas on its own, so a
+# sample names the pod it came from. The node copy also receives the OTLP each
+# pod on its node pushes, and tags it by the pod its connection comes from, so
+# no sender can write as another app. The host copy runs on each node's own
+# network, because Talos sends it each service's and the kernel's lines on the
+# node's loopback. Each copy tags a record with the subscription, the node and
+# cluster copies with its namespace's app and the host copy with its node and
+# service, masks secrets and personal data, and pushes to the backend the block
+# requires, under the token the lease job writes.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -351,6 +351,17 @@ subjects:
                 - {source_labels: [__meta_kubernetes_pod_container_port_name], regex: metrics, action: keep}
                 - {source_labels: [__meta_kubernetes_pod_name], target_label: k8s_pod_name}
 {{- end }}
+            - job_name: cloudnative-pg
+              kubernetes_sd_configs:
+                - role: pod
+                  selectors:
+                    - {role: pod, label: cnpg.io/podRole=instance}
+              relabel_configs:
+                - {source_labels: [__meta_kubernetes_pod_container_port_name], regex: metrics, action: keep}
+                # Only the primary reports its archive's times and a failover changes its pod, so a rule follows a database by this name.
+                - {source_labels: [__meta_kubernetes_pod_label_cnpg_io_cluster], target_label: cnpg_cluster}
+              metric_relabel_configs:
+                - {source_labels: [__name__], regex: {{ .DatabaseBackupMetrics }}, action: keep}
     processors:
 {{- template "keptMetrics" . }}
       k8s_attributes:

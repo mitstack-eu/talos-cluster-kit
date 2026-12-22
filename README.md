@@ -4235,7 +4235,7 @@ by digest, which every gateway mirrors, in three copies:
 | Copy | How it runs | What it reads |
 |---|---|---|
 | `mitstack-telemetry-node` | A DaemonSet on every node, the control plane included | Each container's log under `/var/log/pods`, except its own, the node, pod, container and volume metrics of its node's kubelet, and what [the pods on its node push](#how-an-app-on-the-cluster-pushes-its-own-telemetry) |
-| `mitstack-telemetry-cluster` | A Deployment of one replica on a control-plane node, since a second would send each event twice | The API server's events, the cluster's metrics, among them each node's `Ready` condition, and what it [scrapes from Argo CD, OpenBao and the egress guard](#what-the-cluster-copy-scrapes) |
+| `mitstack-telemetry-cluster` | A Deployment of one replica on a control-plane node, since a second would send each event twice | The API server's events, the cluster's metrics, among them each node's `Ready` condition, and what it [scrapes from Argo CD, OpenBao, the egress guard and the databases](#what-the-cluster-copy-scrapes) |
 | `mitstack-telemetry-host` | A DaemonSet on every node's own network, the control plane included, with no service-account token | The lines of each Talos service, such as etcd, machined, the kubelet, apid, containerd and trustd, and the kernel's lines as the service `kernel`, all on `127.0.0.1:5170` |
 
 Talos writes each line as unencrypted JSON to the node's loopback, which only a pod
@@ -4429,8 +4429,9 @@ one measurement with its labels, such as one Application's `argocd_app_info`.
 An alert rule is a rule in Scaleway Cockpit that fires on a series. Each
 scrape job is the Collector's name for one endpoint and the addresses it reads
 it at. Argo CD's and OpenBao's jobs have a filter that keeps only the one
-series an alert rule reads. The egress guard's job needs none, since the guard
-serves its one counter alone. After the scrape, `filter/kept`, which
+series an alert rule reads, and the databases' job has one that keeps four. The
+egress guard's job needs none, since the guard serves its one counter alone.
+After the scrape, `filter/kept`, which
 [Which metrics leave the cluster](#which-metrics-leave-the-cluster) describes,
 judges every job's series by name:
 
@@ -4439,6 +4440,7 @@ judges every job's series by name:
 | `argocd` | `argocd-application-controller-metrics.argocd.svc:8082`, the Service Argo CD's chart renders for its application controller | `argocd_app_info`, one series per Application, with its `name`, `namespace`, `dest_namespace`, `sync_status` and `health_status` |
 | `openbao` | Only on a cluster that hosts the platform: `/v1/sys/metrics` on `openbao-0`, `openbao-1` and `openbao-2`, each at `<member>.openbao-internal.openbao.svc:9101` over TLS, which the Collector checks against the `openbao-ca` ConfigMap | `vault_core_unsealed`, 1 while the member is unsealed and 0 while it is sealed, with the member's pod as `k8s_pod_name` |
 | `egress-guard` | Only on a cluster that runs the egress guard: port 4751, the container port named `metrics`, on each guard pod in `mitstack-egress`. The Collector finds each pod through the API server, since the two replicas share no stable name and a Service would answer from one of them at a time | The counter of refused tunnels block-kit names, by its reason label, with the replica's pod as `k8s_pod_name` |
+| `cloudnative-pg` | The container port named `metrics`, 9187, on each CloudNativePG instance in any namespace, meaning each pod labelled `cnpg.io/podRole=instance`. The Collector finds each pod through the API server | [The four backup times](#when-a-database-was-last-backed-up) of each database server, with the server's name as `cnpg_cluster` |
 
 Each of those filters judges only the series a target serves. On every
 scrape the Collector adds `up`, 1 when it read the target and 0 when it could
@@ -4488,6 +4490,35 @@ at 0, and answers any other path on 9101 with 404. It also runs the cluster
 copy where no target answers, and the backend receives `up` at 0 for Argo CD
 and for each member.
 
+### When a database was last backed up
+
+CloudNativePG is the operator that runs the cluster's Postgres databases. It
+backs a database up in two ways. The archive copies each finished piece of the
+database's change log, its WAL, to object storage as it is written. A base
+backup copies the whole database at a set time, through the Barman Cloud
+plugin. The Collector's `cloudnative-pg` scrape job keeps one success and one
+failure time for each, as seconds since 1970:
+
+| Kept name | What it says | Where the name comes from |
+|---|---|---|
+| `cnpg_pg_stat_archiver_last_archived_time` | When the archive last worked, or -1 before the first piece | The `pg_stat_archiver` query in `components/cloudnative-pg/cloudnative-pg.yaml` |
+| `cnpg_pg_stat_archiver_last_failed_time` | When the archive last failed, or -1 when it never has | The same query |
+| `barman_cloud_cloudnative_pg_io_last_available_backup_timestamp` | When the newest usable base backup was made | [The plugin's page on its metrics](https://github.com/cloudnative-pg/plugin-barman-cloud/blob/v0.16.0/web/docs/observability.md) |
+| `barman_cloud_cloudnative_pg_io_last_failed_backup_timestamp` | When a base backup last failed | The same page |
+
+CloudNativePG's own
+[sample alert](https://github.com/cloudnative-pg/cloudnative-pg/blob/v1.30.1/docs/src/samples/monitoring/prometheusrule.yaml)
+fires on the first two, when the last failure is newer than the last success.
+Only the primary, the instance that takes writes, reports the archive's times.
+A failover moves that role to another pod, so an alert rule groups by
+`cnpg_cluster` and the namespace rather than by pod.
+
+No instance answers this job today. A database's policies admit no caller from
+outside the mesh on 9187, and
+[the Collector runs outside it](#what-the-cluster-copy-scrapes). Every
+instance's `up` therefore reads 0, none of the four times leaves the cluster,
+and a builder's backup alert has nothing to read.
+
 ### Which metrics leave the cluster
 
 The Collector is the telemetry agent that this kit, the talos-cluster-kit
@@ -4520,7 +4551,7 @@ The list `telemetryKeptMetrics` in the same file names each metric that leaves
 the cluster, as the backend stores it, such as `k8s_node_condition_ready`. The
 backend turns each dot of an OpenTelemetry name into an underscore, so the
 kept `k8s_node_cpu_usage` lets `k8s.node.cpu.usage` through. The list holds
-two kinds of name:
+three kinds of name:
 
 1. Each name a kit dashboard or metric rule reads. A kit dashboard is one of
    the Grafana dashboards in `components/telemetry/dashboards/` that the kit
@@ -4537,6 +4568,8 @@ two kinds of name:
    `k8s_node_memory_available`, `container_memory_working_set`,
    `k8s_container_memory_limit`, `k8s_job_failed_pods`,
    `k8s_daemonset_ready_nodes` and `k8s_daemonset_desired_scheduled_nodes`.
+3. [The four backup times](#when-a-database-was-last-backed-up) of each
+   database, which a builder's own backup alert reads.
 
 The processor `filter/kept` drops every other metric. A pipeline is the chain
 of receivers, processors and exporters that one kind of telemetry passes
@@ -4547,12 +4580,13 @@ memory cap. The `metrics/otlp` pipeline, which carries what
 [an app on the cluster pushes](#how-an-app-on-the-cluster-pushes-its-own-telemetry),
 passes no such filter, since the app chose what to send.
 
-The code holds the two kinds apart, as `telemetryReadMetrics` and
-`telemetryRootCauseMetrics`, and `telemetryKeptMetrics` joins them. To send
-another metric, add its stored name to `telemetryReadMetrics` together with the
-dashboard panel or rule that reads it.
+The code holds the three kinds apart, as `telemetryReadMetrics`,
+`telemetryRootCauseMetrics` and `telemetryDatabaseBackupMetrics`, and
+`telemetryKeptMetrics` joins them. To send another metric, add its stored name
+to `telemetryReadMetrics` together with the dashboard panel or rule that reads
+it.
 
-Four tests hold the list to what the kit reads. The last two sit in
+Six tests hold the list to what is read. The last three sit in
 `collector_test.go` under the build tags `apiserver` and `collector`. Each of
 those runs the pinned Collector, meaning the Collector release that
 `collectorImage` in `components/telemetry.go` fixes by version and digest. A
@@ -4567,8 +4601,10 @@ count each time a process touched memory the kernel had to fetch.
 |---|---|
 | `TestTelemetryAnswers_APanelOrRuleReadingAMetricOffTheKeepListOrARangeUnderTwoReadsFailsNamingIt` | `telemetryReadMetrics` is exactly the names the kit's metric queries read, and every range a metric query reads, such as `[5m]`, spans at least two reads |
 | `TestTelemetryCollector_ANewClusterBoundToACockpitSendsOnlyTheKeptNamesEvery60SecondsAndWhatAnAppPushesUnchanged` | Each copy reads every 60 seconds, its filter passes each kept name with dots or underscores and drops names such as `k8s.node.memory.rss` and `scrape_duration_seconds`, and the `metrics/otlp` pipeline holds no name filter |
+| `TestTelemetryCollector_TheClusterCopyLooksForEveryNamespacesDatabaseInstancesAndKeepsOfEachItsFourBackupTimes` | The `cloudnative-pg` job selects each database instance's `metrics` port in every namespace, names its server and keeps the four backup times alone |
 | `TestCollector_TheNodeCopySendsOfTheKubeletsNodeGaugesOnlyThoseTheKitKeeps` | The pinned Collector, run against a stand-in kubelet, sends its node's kept gauges and drops `rss`, `usage` and the page faults |
 | `TestCollector_TheClusterCopySendsTheEgressGuardsRefusalCounterThroughTheKeepListUnderTheNameItsPageGivesIt` | The pinned Collector's cluster copy scrapes a guard pod's page and sends its counter as `egress_guard_refused_tunnels_total`, the name the guard's rule reads |
+| `TestCollector_TheClusterCopySendsEachDatabasesFourBackupTimesAloneNamingItsServerNamespaceAndPod` | The pinned Collector's cluster copy, reading a stand-in page for a database of three instances and one of a single instance in another namespace, with no policy in between, sends the four backup times alone, each with its server, namespace, pod, app and subscription |
 
 ### How each record is tagged and masked
 

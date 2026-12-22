@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -278,6 +279,8 @@ func parseCount(t *testing.T, query string) parsedCount {
 
 func nanos(t time.Time) string { return strconv.FormatInt(t.UnixNano(), 10) }
 
+type logsRead func(operator.LogsReader, context.Context, contract.Desired) ([]string, error)
+
 func ptr(s string) *string { return &s }
 
 func TestLogsReader_ACockpitBoundClusterAnswersThatPodsLinesNewestFirstWithinTheLimit(t *testing.T) {
@@ -330,6 +333,10 @@ func TestLogsReader_EachFilterBecomesPartOfTheQuery(t *testing.T) {
 		{name: "a node becomes an exact match on the node label, keeping its pods' lines and its own", filters: contract.LogsFilters{Node: "cp-1.fsn1"}, wantNode: "cp-1.fsn1", wantNodeLines: true},
 		{name: "a node beside a namespace keeps that namespace's pods on the node", filters: contract.LogsFilters{Node: "cp-1", Namespace: "app-shop"}, wantNode: "cp-1", wantNamespaces: []string{"app-shop"}},
 		{name: "contains becomes a line filter", filters: contract.LogsFilters{Contains: `timeout "db"`}, wantContains: ptr(`timeout "db"`), wantNodeLines: true},
+		{name: "contains closing the selector matches as text", filters: contract.LogsFilters{Contains: `"} or {namespace=~".+`}, wantContains: ptr(`"} or {namespace=~".+`), wantNodeLines: true},
+		{name: "contains opening another line filter matches as text", filters: contract.LogsFilters{Contains: `\" |~ ".*`}, wantContains: ptr(`\" |~ ".*`), wantNodeLines: true},
+		{name: "contains ending in a backslash matches as text", filters: contract.LogsFilters{Contains: `ends in a backslash \`}, wantContains: ptr(`ends in a backslash \`), wantNodeLines: true},
+		{name: "contains holding raw quotes, pipes and braces matches as text", filters: contract.LogsFilters{Contains: "`raw` and | pipes {}"}, wantContains: ptr("`raw` and | pipes {}"), wantNodeLines: true},
 		{name: "since and until become the window's start and end", filters: contract.LogsFilters{Since: since, Until: until}, wantStart: since, wantEnd: until, wantNodeLines: true},
 		{name: "a limit becomes the query's limit", filters: contract.LogsFilters{Limit: 25}, wantLimit: "25", wantNodeLines: true},
 	}
@@ -343,14 +350,15 @@ func TestLogsReader_EachFilterBecomesPartOfTheQuery(t *testing.T) {
 			require.NoError(t, err)
 			got := store.onlyQuery(t)
 			q := parseQuery(t, got.Get("query"))
-			assert.Equal(t, clusterSub, q.labels["mitstack_subscription_id"], "the query keys on the cluster subscription in %q", got.Get("query"))
+			wantLabels := map[string]string{"mitstack_subscription_id": clusterSub, "k8s_pod_name": tc.wantPod, "k8s_node_name": tc.wantNode}
+			maps.DeleteFunc(wantLabels, func(_, value string) bool { return value == "" })
+			assert.Equal(t, wantLabels, q.labels, "the query keys on the cluster subscription and the filters named alone in %q", got.Get("query"))
+			assert.NotContains(t, q.namespaces, "app-rival")
 			if tc.wantNamespaces != nil {
 				assert.Equal(t, tc.wantNamespaces, q.namespaces, "the namespaces of %q", got.Get("query"))
 			} else {
 				assert.Subset(t, q.namespaces, []string{"kube-system", "mitstack-node", "app-shop"}, "the namespaces of %q", got.Get("query"))
 			}
-			assert.Equal(t, tc.wantPod, q.labels["k8s_pod_name"], "the pod of %q", got.Get("query"))
-			assert.Equal(t, tc.wantNode, q.labels["k8s_node_name"], "the node of %q", got.Get("query"))
 			assert.Equal(t, tc.wantNodeLines, slices.Contains(q.namespaces, ""), "whether %q admits a node's own lines, which carry no namespace", got.Get("query"))
 			assert.Equal(t, tc.wantContains, q.contains, "the line filter of %q", got.Get("query"))
 			assert.Equal(t, nanos(tc.wantStart), got.Get("start"), "the window's start")
@@ -360,43 +368,33 @@ func TestLogsReader_EachFilterBecomesPartOfTheQuery(t *testing.T) {
 	}
 }
 
-func TestLogsReader_AClusterBoundToNoCockpitAnswersNamingTheMissingBinding(t *testing.T) {
-	store := newFakeStore(t)
-	d := logsRequest(store, contract.LogsFilters{})
-	d.Bindings = nil
-	d.Secrets = nil
-
-	lines, err := readerFor(store, ownShop).Read(context.Background(), d)
-
-	assert.Nil(t, lines)
-	assert.Equal(t, "logs-store-unbound", refusalClass(t, err))
-	assert.Contains(t, err.Error(), operator.LogStoreRequirement, "the refusal names the binding the cluster lacks")
-	assert.Empty(t, store.received(), "nothing is asked of a store the cluster is not bound to")
-}
-
-func TestLogsReader_RefusesALeaseItCannotReadWith(t *testing.T) {
+func TestLogsReader_RefusesAClusterBoundToNoCockpitAndALeaseItCannotReadWithAskingNoStore(t *testing.T) {
+	const unusable, lease = "logs-read-lease-unusable", "lease:" + operator.LogStoreRequirement
 	cases := []struct {
-		name   string
-		change func(lease map[string]string)
+		name, class, names string
+		change             func(d *contract.Desired)
 	}{
-		{"a bound cluster whose request carries no read token", func(lease map[string]string) { clear(lease) }},
-		{"a query address that is not https", func(lease map[string]string) {
-			lease["queryUrl"] = strings.Replace(lease["queryUrl"], "https://", "http://", 1)
+		{"a cluster bound to no Cockpit", "logs-store-unbound", operator.LogStoreRequirement, func(d *contract.Desired) { d.Bindings, d.Secrets = nil, nil }},
+		{"a bound cluster whose request carries no read token", unusable, "", func(d *contract.Desired) { clear(d.Secrets[lease]) }},
+		{"a query address that is not https", unusable, "", func(d *contract.Desired) {
+			d.Secrets[lease]["queryUrl"] = strings.Replace(d.Secrets[lease]["queryUrl"], "https://", "http://", 1)
 		}},
-		{"a token header that is no header name", func(lease map[string]string) { lease["tokenHeader"] = "X-TOKEN: injected" }},
-		{"an empty token", func(lease map[string]string) { lease["token"] = "" }},
+		{"a token header that is no header name", unusable, "", func(d *contract.Desired) { d.Secrets[lease]["tokenHeader"] = "X-TOKEN: injected" }},
+		{"an empty token", unusable, "", func(d *contract.Desired) { d.Secrets[lease]["token"] = "" }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			store := newFakeStore(t)
 			d := logsRequest(store, contract.LogsFilters{})
-			tc.change(d.Secrets["lease:"+operator.LogStoreRequirement])
+			tc.change(&d)
 
-			_, err := readerFor(store, ownShop).Read(context.Background(), d)
+			lines, err := readerFor(store, ownShop).Read(context.Background(), d)
 
-			assert.Equal(t, "logs-read-lease-unusable", refusalClass(t, err))
+			assert.Nil(t, lines)
+			assert.Equal(t, tc.class, refusalClass(t, err))
+			assert.ErrorContains(t, err, tc.names, "the refusal names the binding an unbound cluster lacks")
 			assert.NotContains(t, err.Error(), fixtureReadToken)
-			assert.Empty(t, store.received(), "nothing is asked with a lease the reader cannot use")
+			assert.Empty(t, store.received(), "nothing is asked of a store the reader has no usable lease for")
 		})
 	}
 }
@@ -443,19 +441,13 @@ func TestLogsReader_BlockRecordsThatAnswerSlowlyCountAgainstTheSameTimeout(t *te
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
-	done := make(chan error, 1)
+	caller, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 
-	go func() {
-		_, err := reader.Read(context.Background(), logsRequest(store, contract.LogsFilters{}))
-		done <- err
-	}()
+	_, err := reader.Read(caller, logsRequest(store, contract.LogsFilters{}))
 
-	select {
-	case err := <-done:
-		assert.ErrorIs(t, err, context.DeadlineExceeded)
-	case <-time.After(5 * time.Second):
-		t.Fatal("Read waited on the block's records past its 50ms timeout")
-	}
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.NoError(t, caller.Err(), "the reader's 50ms timeout ends the wait on the block's records, before the caller's deadline")
 	assert.Empty(t, store.received(), "no query is sent once the time is spent")
 }
 
@@ -464,36 +456,32 @@ func TestLogsReader_AStoreAnswerTheReaderCannotUseIsAnErrorNamingWhatIsWrong(t *
 		return `{"data":{"resultType":"` + resultType + `","result":[{"stream":{` + labels + `},"values":[` + row + `]}]}}`
 	}
 	const labels, row = `"k8s_namespace_name":"app-shop","mitstack_subscription_id":"sub_9"`, `["1700000000000000000","a line"]`
-	cases := []struct{ name, raw, want string }{
-		{"a stream with no subscription label", answer("streams", `"k8s_namespace_name":"app-shop"`, row), "mitstack_subscription_id"},
-		{"a line with no text", answer("streams", labels, `["1700000000000000000"]`), "values"},
-		{"a result type of ten thousand bytes", answer(strings.Repeat("m", 10000), labels, row), "streams"},
-		{"a timestamp of ten thousand bytes", answer("streams", labels, `["`+strings.Repeat("9", 10000)+`","a line"]`), "nanoseconds"},
+	lines, values := operator.LogsReader.Read, operator.LogsReader.Values
+	cases := []struct {
+		name string
+		read logsRead
+		raw  string
+		want string
+	}{
+		{"a stream with no subscription label", lines, answer("streams", `"k8s_namespace_name":"app-shop"`, row), "mitstack_subscription_id"},
+		{"a line with no text", lines, answer("streams", labels, `["1700000000000000000"]`), "values"},
+		{"a result type of ten thousand bytes", lines, answer(strings.Repeat("m", 10000), labels, row), "streams"},
+		{"a timestamp of ten thousand bytes", lines, answer("streams", labels, `["`+strings.Repeat("9", 10000)+`","a line"]`), "nanoseconds"},
+		{"a values read answered with lines", values, `{"data":{"resultType":"streams","result":[]}}`, "matrix"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			store := newFakeStore(t)
 			store.raw = tc.raw
 
-			lines, err := readerFor(store, ownShop).Read(context.Background(), logsRequest(store, contract.LogsFilters{}))
+			answered, err := tc.read(readerFor(store, ownShop), context.Background(), valuesRequest(store, contract.LogValuesNode, contract.LogsFilters{}))
 
-			assert.Nil(t, lines, "an answer the reader cannot use is no empty answer")
+			assert.Nil(t, answered, "an answer the reader cannot use is no empty answer")
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.want)
 			assert.Less(t, len(err.Error()), 1000, "the store's own text is cut before it reaches an error")
 		})
 	}
-}
-
-func TestLogsReader_ALineCarryingStructuredMetadataAnswersItsText(t *testing.T) {
-	store := newFakeStore(t)
-	store.raw = `{"data":{"resultType":"streams","result":[{"stream":{"k8s_namespace_name":"app-shop","k8s_pod_name":"web-1","mitstack_subscription_id":"sub_9"},"values":[["` +
-		nanos(logsNow.Add(-time.Minute)) + `","order placed",{"trace_id":"4bf92f35"}]]}]}}`
-
-	lines, err := readerFor(store, ownShop).Read(context.Background(), logsRequest(store, contract.LogsFilters{}))
-
-	require.NoError(t, err)
-	assert.Equal(t, []string{"2026-11-30T11:59:00Z app-shop/web-1 order placed"}, lines)
 }
 
 func TestLogsReader_ACockpitThatRefusesTheReadTokenAnswersNamingTheRefusalWithNoTokenInIt(t *testing.T) {
@@ -527,9 +515,7 @@ func TestLogsReader_ALineHoldingTheReadTokenAnswersWithTheTokenMasked(t *testing
 	const otherSecret = "hcloud-api-token-81c3e0d2"
 	for name, secret := range map[string]string{"the read token": fixtureReadToken, "another request secret": otherSecret} {
 		t.Run(name, func(t *testing.T) {
-			store := newFakeStore(t, storeStream{namespace: "app-shop", pod: "web-7d9", subscription: clusterSub, lines: []storeLine{
-				{logsNow.Add(-time.Minute), "auth header token=" + secret},
-			}})
+			store := newFakeStore(t, podLine("app-shop", "web-7d9", clusterSub, time.Minute, "auth header token="+secret))
 			request := logsRequest(store, contract.LogsFilters{})
 			request.Secrets["hetzner"] = map[string]string{"token": otherSecret}
 
@@ -543,147 +529,42 @@ func TestLogsReader_ALineHoldingTheReadTokenAnswersWithTheTokenMasked(t *testing
 	}
 }
 
-func TestLogsReader_ASharedClusterAnswersNoLineOfASecondOrgsApp(t *testing.T) {
-	everyLine := []storeStream{
-		{namespace: "kube-system", pod: "coredns-1", subscription: clusterSub, lines: []storeLine{{logsNow.Add(-4 * time.Minute), "coredns ready"}}},
-		{namespace: "app-shop", pod: "web-1", subscription: clusterSub, lines: []storeLine{{logsNow.Add(-3 * time.Minute), "own app line"}}},
-		{namespace: "app-rival", pod: "web-2", subscription: clusterSub, lines: []storeLine{{logsNow.Add(-2 * time.Minute), "second org's line"}}},
-		{namespace: "app-shop", pod: "web-1", subscription: "sub_other_cluster", lines: []storeLine{{logsNow.Add(-1 * time.Minute), "another cluster's line"}}},
-	}
-
-	t.Run("a request naming the second org's namespace returns no line and asks the store nothing", func(t *testing.T) {
-		store := newFakeStore(t, everyLine...)
-		filters := contract.LogsFilters{Namespace: "app-rival"}
-
-		lines, err := readerFor(store, ownShop, secondShop).Read(context.Background(), logsRequest(store, filters))
-
-		require.NoError(t, err)
-		assert.Empty(t, lines)
-		assert.Empty(t, store.received())
-	})
-
-	t.Run("a request naming no namespace selects the system and own namespaces alone, and drops any other line the store returns", func(t *testing.T) {
-		store := newFakeStore(t, everyLine...)
-
-		lines, err := readerFor(store, ownShop, secondShop).Read(context.Background(), logsRequest(store, contract.LogsFilters{}))
-
-		require.NoError(t, err)
-		assert.Equal(t, []string{
-			"2026-11-30T11:57:00Z app-shop/web-1 own app line",
-			"2026-11-30T11:56:00Z kube-system/coredns-1 coredns ready",
-		}, lines)
-		q := parseQuery(t, store.onlyQuery(t).Get("query"))
-		assert.Contains(t, q.namespaces, "app-shop")
-		assert.NotContains(t, q.namespaces, "app-rival")
-	})
-
-	t.Run("a cluster whose block keeps no hosted-app records answers the system namespaces and the node lines alone", func(t *testing.T) {
-		store := newFakeStore(t, everyLine...)
-		reader := readerFor(store)
-		reader.HostedApps = nil
-
-		lines, err := reader.Read(context.Background(), logsRequest(store, contract.LogsFilters{}))
-
-		require.NoError(t, err)
-		assert.Equal(t, []string{"2026-11-30T11:56:00Z kube-system/coredns-1 coredns ready"}, lines)
-		q := parseQuery(t, store.onlyQuery(t).Get("query"))
-		assert.ElementsMatch(t, append(slices.Clone(operator.SystemNamespaces), ""), q.namespaces)
-		assert.Contains(t, q.namespaces, "mitstack-service-probe")
-	})
-}
-
-func TestLogsReader_AHostileContainsValueMatchesAsTextAndWidensNothing(t *testing.T) {
-	hostile := []string{
-		`"} or {namespace=~".+`,
-		`\" |~ ".*`,
-		`ends in a backslash \`,
-		"`raw` and | pipes {}",
-	}
-	for _, text := range hostile {
-		t.Run(text, func(t *testing.T) {
+func TestLogsReader_AnAnswerLargerThanTheEngineReadsKeepsTheNewestLinesThatFitAndCutsAndMarksANewestLineThatDoesNot(t *testing.T) {
+	big := strings.Repeat("x", 400<<10)
+	for name, tc := range map[string]struct {
+		oldestFirst []string
+		want        []string
+		cut         bool
+	}{
+		"two lines of 400 KiB fit in the 1 MiB the engine reads, and a third does not": {oldestFirst: []string{"oldest " + big, "middle " + big, "newest " + big},
+			want: []string{"2026-11-30T11:59:00Z app-shop/web-1 newest", "2026-11-30T11:58:00Z app-shop/web-1 middle"}},
+		"a newest line over 1 MiB fills the answer once cut": {oldestFirst: []string{"older line", "huge " + strings.Repeat("é", 1<<20)},
+			want: []string{"2026-11-30T11:59:00Z app-shop/web-1 huge "}, cut: true},
+	} {
+		t.Run(name, func(t *testing.T) {
 			store := newFakeStore(t)
+			for i, text := range tc.oldestFirst {
+				store.streams = append(store.streams, podLine("app-shop", "web-1", clusterSub, time.Duration(len(tc.oldestFirst)-i)*time.Minute, text))
+			}
 
-			_, err := readerFor(store, ownShop).Read(context.Background(), logsRequest(store, contract.LogsFilters{Contains: text}))
+			lines, err := readerFor(store, ownShop).Read(context.Background(), logsRequest(store, contract.LogsFilters{}))
 
 			require.NoError(t, err)
-			q := parseQuery(t, store.onlyQuery(t).Get("query"))
-			require.NotNil(t, q.contains)
-			assert.Equal(t, text, *q.contains, "the line filter unquotes to the text as written")
-			assert.Equal(t, map[string]string{"mitstack_subscription_id": clusterSub}, q.labels, "no label filter was added")
-			assert.NotContains(t, q.namespaces, "app-rival")
+			require.Len(t, lines, len(tc.want))
+			for i, want := range tc.want {
+				assert.True(t, strings.HasPrefix(lines[i], want), "got %.60q; want it to open %q", lines[i], want)
+				assert.True(t, utf8.ValidString(lines[i]), "a cut falls between characters")
+				assert.Equal(t, tc.cut, strings.HasSuffix(lines[i], operator.CutLineMark), "whether %q at the end marks a cut", lines[i][len(lines[i])-40:])
+			}
+			encoded, err := json.Marshal(map[string][]string{"lines": lines})
+			require.NoError(t, err)
+			assert.LessOrEqual(t, len(encoded)+1, 1<<20, "the bytes of the answer and its newline")
 		})
 	}
 }
 
-func TestLogsReader_RefusesAFilterOutsideItsBound(t *testing.T) {
-	store := newFakeStore(t)
-
-	_, err := readerFor(store, ownShop).Read(context.Background(), logsRequest(store, contract.LogsFilters{Namespace: "App_Shop"}))
-
-	assert.Equal(t, "invalid-filter", refusalClass(t, err))
-	assert.Contains(t, err.Error(), "filters.namespace")
-	assert.Empty(t, store.received())
-}
-
-func TestLogsReader_AStoreWithAnUntrustedCertificateIsRefused(t *testing.T) {
-	store := newFakeStore(t)
-	reader := readerFor(store, ownShop)
-	reader.Client = nil
-
-	_, err := reader.Read(context.Background(), logsRequest(store, contract.LogsFilters{}))
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "certificate", "the default client verifies the store's certificate")
-	assert.Empty(t, store.received(), "no query reaches a store whose certificate is not trusted")
-}
-
-func TestLogsReader_AStoreRedirectingTheReadIsNotFollowedSoTheTokenReachesNoOtherHost(t *testing.T) {
-	elsewhere := newFakeStore(t)
-	store := newFakeStore(t)
-	store.redirect = elsewhere.URL
-
-	_, err := readerFor(store, ownShop).Read(context.Background(), logsRequest(store, contract.LogsFilters{}))
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "307")
-	assert.Empty(t, elsewhere.received(), "the redirect target got no request, so no token")
-}
-
-func TestLogsReader_AnAnswerLargerThanTheEngineReadsKeepsTheNewestLinesThatFit(t *testing.T) {
-	big := strings.Repeat("x", 400<<10)
-	store := newFakeStore(t, storeStream{namespace: "app-shop", pod: "web-1", subscription: clusterSub, lines: []storeLine{
-		{logsNow.Add(-3 * time.Minute), "oldest " + big},
-		{logsNow.Add(-2 * time.Minute), "middle " + big},
-		{logsNow.Add(-1 * time.Minute), "newest " + big},
-	}})
-
-	lines, err := readerFor(store, ownShop).Read(context.Background(), logsRequest(store, contract.LogsFilters{}))
-
-	require.NoError(t, err)
-	require.Len(t, lines, 2, "two lines of 400 KiB fit in the 1 MiB the engine reads, and a third does not")
-	assert.True(t, strings.HasPrefix(lines[0], "2026-11-30T11:59:00Z app-shop/web-1 newest"), "got %.60q", lines[0])
-	assert.True(t, strings.HasPrefix(lines[1], "2026-11-30T11:58:00Z app-shop/web-1 middle"), "got %.60q", lines[1])
-	encoded, err := json.Marshal(map[string][]string{"lines": lines})
-	require.NoError(t, err)
-	assert.LessOrEqual(t, len(encoded), 1<<20, fmt.Sprintf("the answer is %d bytes", len(encoded)))
-}
-
-func TestLogsReader_ANewestLineLargerThanTheEngineReadsAnswersCutAndMarked(t *testing.T) {
-	store := newFakeStore(t, storeStream{namespace: "app-shop", pod: "web-1", subscription: clusterSub, lines: []storeLine{
-		{logsNow.Add(-2 * time.Minute), "older line"},
-		{logsNow.Add(-1 * time.Minute), "huge " + strings.Repeat("é", 1<<20)},
-	}})
-
-	lines, err := readerFor(store, ownShop).Read(context.Background(), logsRequest(store, contract.LogsFilters{}))
-
-	require.NoError(t, err)
-	require.Len(t, lines, 1, "the newest line fills the answer once cut")
-	assert.True(t, strings.HasPrefix(lines[0], "2026-11-30T11:59:00Z app-shop/web-1 huge "), "got %.60q", lines[0])
-	assert.True(t, strings.HasSuffix(lines[0], operator.CutLineMark), "got %q at the end", lines[0][len(lines[0])-40:])
-	assert.True(t, utf8.ValidString(lines[0]), "the cut falls between characters")
-	encoded, err := json.Marshal(map[string][]string{"lines": lines})
-	require.NoError(t, err)
-	assert.LessOrEqual(t, len(encoded)+1, 1<<20, fmt.Sprintf("the answer is %d bytes", len(encoded)+1))
+func podLine(namespace, pod, subscription string, at time.Duration, text string) storeStream {
+	return storeStream{namespace: namespace, pod: pod, subscription: subscription, lines: []storeLine{{logsNow.Add(-at), text}}}
 }
 
 func nodeLine(node, service, subscription string, at time.Duration, text string) storeStream {
@@ -712,105 +593,123 @@ func TestLogsReader_AServiceAndNodeFilterAnswerOnlyThatNodesServiceLinesNewestFi
 	assert.Equal(t, map[string]string{"mitstack_subscription_id": clusterSub, "k8s_node_name": "cp-1"}, q.labels)
 }
 
-func TestLogsReader_ARequestNamingNoFilterAnswersTheNodesOwnLinesBesideThePodsAndDropsALineWithNeitherANamespaceNorAService(t *testing.T) {
-	store := newFakeStore(t,
-		storeStream{namespace: "kube-system", pod: "coredns-1", node: "cp-1", subscription: clusterSub, lines: []storeLine{{logsNow.Add(-3 * time.Minute), "coredns ready"}}},
-		nodeLine("cp-1", "etcd", clusterSub, 2*time.Minute, "elected leader"),
-		nodeLine("cp-2", "kernel", clusterSub, 1*time.Minute, "kern: warning: [12.5]: eth0 link down"),
-		nodeLine("cp-1", "", clusterSub, 30*time.Second, "a line no one can place"),
-	)
-
-	lines, err := readerFor(store, ownShop).Read(context.Background(), logsRequest(store, contract.LogsFilters{}))
-
-	require.NoError(t, err)
-	assert.Equal(t, []string{
-		"2026-11-30T11:59:00Z node/cp-2/kernel kern: warning: [12.5]: eth0 link down",
-		"2026-11-30T11:58:00Z node/cp-1/etcd elected leader",
-		"2026-11-30T11:57:00Z kube-system/coredns-1 coredns ready",
-	}, lines)
-}
-
-func TestLogsReader_ACockpitHoldingTwoSubscriptionsLinesAnswersOnlyTheRequestedSubscriptions(t *testing.T) {
-	store := newFakeStore(t,
-		nodeLine("cp-1", "etcd", clusterSub, 2*time.Minute, "own cluster's etcd"),
-		nodeLine("cp-1", "etcd", "sub_other_cluster", 1*time.Minute, "another cluster's etcd"),
-		storeStream{namespace: "kube-system", pod: "coredns-1", subscription: "sub_other_cluster", lines: []storeLine{{logsNow.Add(-time.Minute), "another cluster's coredns"}}},
-	)
-
-	lines, err := readerFor(store, ownShop).Read(context.Background(), logsRequest(store, contract.LogsFilters{}))
-
-	require.NoError(t, err)
-	assert.Equal(t, []string{"2026-11-30T11:58:00Z node/cp-1/etcd own cluster's etcd"}, lines)
-	assert.Equal(t, clusterSub, parseQuery(t, store.onlyQuery(t).Get("query")).labels["mitstack_subscription_id"])
-}
-
-func TestLogsReader_AServiceBesideANamespaceOrPodAnswersNoLineAndAsksTheStoreNothing(t *testing.T) {
-	for name, filters := range map[string]contract.LogsFilters{
-		"a namespace": {Service: "etcd", Namespace: "kube-system"},
-		"a pod":       {Service: "etcd", Pod: "coredns-1"},
+func TestLogsReader_ARequestNamingNoFilterAnswersThePlaceableLinesOfItsOwnSubscriptionAndOrgNewestFirst(t *testing.T) {
+	everyLine := []storeStream{
+		{namespace: "kube-system", pod: "coredns-1", subscription: clusterSub, lines: []storeLine{{logsNow.Add(-4 * time.Minute), "coredns ready"}}},
+		{namespace: "app-shop", pod: "web-1", subscription: clusterSub, lines: []storeLine{{logsNow.Add(-3 * time.Minute), "own app line"}}},
+		{namespace: "app-rival", pod: "web-2", subscription: clusterSub, lines: []storeLine{{logsNow.Add(-2 * time.Minute), "second org's line"}}},
+		{namespace: "app-shop", pod: "web-1", subscription: "sub_other_cluster", lines: []storeLine{{logsNow.Add(-1 * time.Minute), "another cluster's line"}}},
+	}
+	records, own := hosting(ownShop, secondShop), []string{"app-shop"}
+	for name, tc := range map[string]struct {
+		records func(context.Context, contract.Desired) ([]operator.HostedApp, error)
+		own     []string
+		held    []storeStream
+		raw     string
+		want    []string
+	}{
+		"a shared cluster's lines are the system namespaces' and the org's own, and no second org's or other cluster's": {records: records, own: own, held: everyLine, want: []string{
+			"2026-11-30T11:57:00Z app-shop/web-1 own app line",
+			"2026-11-30T11:56:00Z kube-system/coredns-1 coredns ready",
+		}},
+		"a cluster whose block keeps no hosted-app records answers the system namespaces and the node lines alone": {held: everyLine, want: []string{
+			"2026-11-30T11:56:00Z kube-system/coredns-1 coredns ready",
+		}},
+		"nodes' own lines stand beside the pods', and a line with neither a namespace nor a service is dropped": {records: records, own: own, held: []storeStream{
+			{namespace: "kube-system", pod: "coredns-1", node: "cp-1", subscription: clusterSub, lines: []storeLine{{logsNow.Add(-3 * time.Minute), "coredns ready"}}},
+			nodeLine("cp-1", "etcd", clusterSub, 2*time.Minute, "elected leader"),
+			nodeLine("cp-2", "kernel", clusterSub, 1*time.Minute, "kern: warning: [12.5]: eth0 link down"),
+			nodeLine("cp-1", "", clusterSub, 30*time.Second, "a line no one can place"),
+		}, want: []string{
+			"2026-11-30T11:59:00Z node/cp-2/kernel kern: warning: [12.5]: eth0 link down",
+			"2026-11-30T11:58:00Z node/cp-1/etcd elected leader",
+			"2026-11-30T11:57:00Z kube-system/coredns-1 coredns ready",
+		}},
+		"a Cockpit holding two subscriptions' lines answers the requested subscription's alone": {records: records, own: own, held: []storeStream{
+			nodeLine("cp-1", "etcd", clusterSub, 2*time.Minute, "own cluster's etcd"),
+			nodeLine("cp-1", "etcd", "sub_other_cluster", 1*time.Minute, "another cluster's etcd"),
+			podLine("kube-system", "coredns-1", "sub_other_cluster", time.Minute, "another cluster's coredns"),
+		}, want: []string{"2026-11-30T11:58:00Z node/cp-1/etcd own cluster's etcd"}},
+		"a window in which the cluster wrote nothing answers no lines, not a failure": {records: records, own: own, want: []string{}},
+		"a line carrying structured metadata answers its text": {records: records, own: own, raw: `{"data":{"resultType":"streams","result":[{"stream":{"k8s_namespace_name":"app-shop","k8s_pod_name":"web-1","mitstack_subscription_id":"sub_9"},"values":[["` +
+			nanos(logsNow.Add(-time.Minute)) + `","order placed",{"trace_id":"4bf92f35"}]]}]}}`, want: []string{"2026-11-30T11:59:00Z app-shop/web-1 order placed"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			store := newFakeStore(t, nodeLine("cp-1", "etcd", clusterSub, time.Minute, "elected leader"))
+			store := newFakeStore(t, tc.held...)
+			store.raw = tc.raw
+			reader := readerFor(store)
+			reader.HostedApps = tc.records
 
-			lines, err := readerFor(store, ownShop).Read(context.Background(), logsRequest(store, filters))
+			lines, err := reader.Read(context.Background(), logsRequest(store, contract.LogsFilters{}))
 
 			require.NoError(t, err)
-			assert.Equal(t, []string{}, lines, "a node service runs in no pod or namespace")
+			assert.Equal(t, tc.want, lines)
+			q := parseQuery(t, store.onlyQuery(t).Get("query"))
+			assert.Equal(t, clusterSub, q.labels["mitstack_subscription_id"])
+			assert.ElementsMatch(t, slices.Concat(operator.SystemNamespaces, []string{""}, tc.own), q.namespaces, "the system's, the node lines' and the org's own namespaces alone")
+			assert.Contains(t, q.namespaces, "mitstack-service-probe")
+		})
+	}
+}
+
+func TestLogsReader_AServiceBesideANamespaceOrPodAndASecondOrgsNamespaceAnswerNoLineAndAskTheStoreNothing(t *testing.T) {
+	for name, filters := range map[string]contract.LogsFilters{
+		"a service beside a namespace": {Service: "etcd", Namespace: "kube-system"},
+		"a service beside a pod":       {Service: "etcd", Pod: "coredns-1"},
+		"a second org's namespace":     {Namespace: "app-rival"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := newFakeStore(t, nodeLine("cp-1", "etcd", clusterSub, time.Minute, "elected leader"), podLine("app-rival", "web-2", clusterSub, time.Minute, "second org's line"))
+
+			lines, err := readerFor(store, ownShop, secondShop).Read(context.Background(), logsRequest(store, filters))
+
+			require.NoError(t, err)
+			assert.Equal(t, []string{}, lines)
 			assert.Empty(t, store.received())
 		})
 	}
 }
 
-func TestLogsReader_AWindowInWhichTheClusterWroteNothingAnswersZeroLines(t *testing.T) {
-	store := newFakeStore(t)
-
-	lines, err := readerFor(store, ownShop).Read(context.Background(), logsRequest(store, contract.LogsFilters{}))
-
-	require.NoError(t, err)
-	assert.Equal(t, []string{}, lines, "an empty window is an answer of no lines, not a failure")
-}
-
-func TestLogsReader_AFailureOfTheStoreIsMarkedAsTheStoresAndAFailureBeforeItIsNot(t *testing.T) {
+func TestLogsReader_AFailureOfTheStoreIsMarkedAsTheStoresAndAFailureBeforeItIsNotAndNoFailedReadSendsTheTokenElsewhere(t *testing.T) {
+	type arrange func(store *fakeStore, reader *operator.LogsReader, d *contract.Desired)
+	elsewhere := newFakeStore(t)
+	answering := func(status int) arrange {
+		return func(s *fakeStore, _ *operator.LogsReader, _ *contract.Desired) { s.status, s.body = status, "busy" }
+	}
+	lines, values := operator.LogsReader.Read, operator.LogsReader.Values
 	cases := []struct {
-		name      string
-		values    bool
-		arrange   func(store *fakeStore, reader *operator.LogsReader, d *contract.Desired)
-		wantStore bool
+		name                 string
+		read                 logsRead
+		arrange              arrange
+		says                 string
+		wantAsked, wantStore bool
 	}{
-		{"a store refusing the read token", false, func(s *fakeStore, _ *operator.LogsReader, _ *contract.Desired) {
-			s.status, s.body = http.StatusUnauthorized, "no"
-		}, true},
-		{"a store failing the query", false, func(s *fakeStore, _ *operator.LogsReader, _ *contract.Desired) {
-			s.status, s.body = http.StatusInternalServerError, "busy"
-		}, true},
-		{"a store answering what is no query answer", false, func(s *fakeStore, _ *operator.LogsReader, _ *contract.Desired) { s.raw = "not json" }, true},
-		{"a store whose certificate is not trusted", false, func(_ *fakeStore, r *operator.LogsReader, _ *contract.Desired) { r.Client = nil }, true},
-		{"a values read whose store fails the query", true, func(s *fakeStore, _ *operator.LogsReader, _ *contract.Desired) {
-			s.status, s.body = http.StatusInternalServerError, "busy"
-		}, true},
-		{"a lease the reader cannot use", false, func(_ *fakeStore, _ *operator.LogsReader, d *contract.Desired) { d.Secrets = nil }, false},
-		{"block records that cannot be read", false, func(_ *fakeStore, r *operator.LogsReader, _ *contract.Desired) {
+		{"a store refusing the read token", lines, answering(http.StatusUnauthorized), "", true, true},
+		{"a store failing the query", lines, answering(http.StatusInternalServerError), "", true, true},
+		{"a store answering what is no query answer", lines, func(s *fakeStore, _ *operator.LogsReader, _ *contract.Desired) { s.raw = "not json" }, "", true, true},
+		{"a store redirecting the read", lines, func(s *fakeStore, _ *operator.LogsReader, _ *contract.Desired) { s.redirect = elsewhere.URL }, "307", true, true},
+		{"a store whose certificate the default client does not trust", lines, func(_ *fakeStore, r *operator.LogsReader, _ *contract.Desired) { r.Client = nil }, "certificate", false, true},
+		{"a values read whose store fails the query", values, answering(http.StatusInternalServerError), "", true, true},
+		{"a lease the reader cannot use", lines, func(_ *fakeStore, _ *operator.LogsReader, d *contract.Desired) { d.Secrets = nil }, "", false, false},
+		{"block records that cannot be read", lines, func(_ *fakeStore, r *operator.LogsReader, _ *contract.Desired) {
 			r.HostedApps = func(context.Context, contract.Desired) ([]operator.HostedApp, error) {
 				return nil, errors.New("records down")
 			}
-		}, false},
+		}, "", false, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			store := newFakeStore(t)
-			reader, d := readerFor(store, ownShop), logsRequest(store, contract.LogsFilters{})
+			reader, d := readerFor(store, ownShop), valuesRequest(store, contract.LogValuesNode, contract.LogsFilters{})
 			tc.arrange(store, &reader, &d)
-			read := reader.Read
-			if tc.values {
-				d.LogValues = contract.LogValuesNode
-				read = reader.Values
-			}
 
-			_, err := read(context.Background(), d)
+			_, err := tc.read(reader, context.Background(), d)
 
-			require.Error(t, err)
+			require.ErrorContains(t, err, tc.says)
 			var marked *handler.StoreFailure
 			assert.Equal(t, tc.wantStore, errors.As(err, &marked), "whether %q is marked as the store's failure", err)
+			assert.Equal(t, tc.wantAsked, len(store.received()) > 0, "whether the store received the query")
+			assert.Empty(t, elsewhere.received(), "a redirect's target got no request, so no token")
 		})
 	}
 }
@@ -860,32 +759,28 @@ func TestLogsReader_ValuesAnswerTheNodesOrServicesTheSubscriptionsVisibleLinesNa
 	}
 }
 
-func TestLogsReader_ValuesRefuseAnyFilterButTheWindow(t *testing.T) {
-	for name, filters := range map[string]contract.LogsFilters{
-		"a namespace": {Namespace: "app-shop"},
-		"a node":      {Node: "cp-1"},
-		"contains":    {Contains: "timeout"},
+func TestLogsReader_RefusesAFilterOutsideItsBoundAndForValuesAnyFilterButTheWindow(t *testing.T) {
+	lines, values := operator.LogsReader.Read, operator.LogsReader.Values
+	for name, tc := range map[string]struct {
+		read    logsRead
+		filters contract.LogsFilters
+		names   string
+	}{
+		"lines of a namespace that is no namespace name": {lines, contract.LogsFilters{Namespace: "App_Shop"}, "filters.namespace"},
+		"values of a namespace":                          {values, contract.LogsFilters{Namespace: "app-shop"}, ""},
+		"values of a node":                               {values, contract.LogsFilters{Node: "cp-1"}, ""},
+		"values of lines containing a text":              {values, contract.LogsFilters{Contains: "timeout"}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			store := newFakeStore(t)
 
-			_, err := readerFor(store, ownShop).Values(context.Background(), valuesRequest(store, contract.LogValuesService, filters))
+			_, err := tc.read(readerFor(store, ownShop), context.Background(), valuesRequest(store, contract.LogValuesService, tc.filters))
 
 			assert.Equal(t, "invalid-filter", refusalClass(t, err))
+			assert.ErrorContains(t, err, tc.names)
 			assert.Empty(t, store.received())
 		})
 	}
-}
-
-func TestLogsReader_AValuesAnswerTheReaderCannotUseIsAnErrorNamingWhatIsWrong(t *testing.T) {
-	store := newFakeStore(t)
-	store.raw = `{"data":{"resultType":"streams","result":[]}}`
-
-	values, err := readerFor(store, ownShop).Values(context.Background(), valuesRequest(store, contract.LogValuesNode, contract.LogsFilters{}))
-
-	assert.Nil(t, values)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "matrix")
 }
 
 type fakeReports map[string][]observe.NodeReport

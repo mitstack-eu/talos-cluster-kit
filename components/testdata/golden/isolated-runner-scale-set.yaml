@@ -265,9 +265,17 @@ spec:
             initialDelaySeconds: 0
             failureThreshold: 24
             periodSeconds: 5
+          # An emptyDir starts without the sticky bit, which some tools ask of a shared /tmp before they use it.
+          lifecycle:
+            postStart:
+              exec:
+                command: [chmod, "1777", /tmp]
           volumeMounts:
             - name: work
               mountPath: /home/runner/_work
+            # The daemon looks up a folder a job mounts in its own files, so the job's /tmp is the daemon's too.
+            - name: tmp
+              mountPath: /tmp
             - name: dind-sock
               mountPath: /var/run
             - name: dind-externals
@@ -297,6 +305,8 @@ spec:
           volumeMounts:
             - name: work
               mountPath: /home/runner/_work
+            - name: tmp
+              mountPath: /tmp
             - name: dind-sock
               mountPath: /var/run
             - name: npmrc
@@ -310,6 +320,8 @@ spec:
         - name: dind-externals
           emptyDir: {}
         - name: work
+          emptyDir: {}
+        - name: tmp
           emptyDir: {}
 ---
 apiVersion: v1
@@ -569,9 +581,17 @@ spec:
             initialDelaySeconds: 0
             failureThreshold: 24
             periodSeconds: 5
+          # An emptyDir starts without the sticky bit, which some tools ask of a shared /tmp before they use it.
+          lifecycle:
+            postStart:
+              exec:
+                command: [chmod, "1777", /tmp]
           volumeMounts:
             - name: work
               mountPath: /home/runner/_work
+            # The daemon looks up a folder a job mounts in its own files, so the job's /tmp is the daemon's too.
+            - name: tmp
+              mountPath: /tmp
             - name: dind-sock
               mountPath: /var/run
             - name: dind-externals
@@ -601,6 +621,8 @@ spec:
           volumeMounts:
             - name: work
               mountPath: /home/runner/_work
+            - name: tmp
+              mountPath: /tmp
             - name: dind-sock
               mountPath: /var/run
             - name: npmrc
@@ -614,4 +636,6 @@ spec:
         - name: dind-externals
           emptyDir: {}
         - name: work
+          emptyDir: {}
+        - name: tmp
           emptyDir: {}

@@ -838,6 +838,37 @@ func TestManifests_TheRunnerPodRequestsCPUAndMemoryOnItsRunnerAndItsDockerDaemon
 	}
 }
 
+func TestManifests_EachSizesRunnerAndItsDockerDaemonShareOneTmpWithTheJobsIsolatedOrNot(t *testing.T) {
+	for _, isolated := range []bool{false, true} {
+		in := runnerInputs()
+		in.IsolateJobs = isolated
+		set, err := components.Default().WithRunners(in, testutil.ToolsImage)
+		require.NoError(t, err)
+
+		scaleSets := testutil.Kind(testutil.Documents(t, testutil.Manifest(t, components.RunnerScaleSetName, set.Inline).Bytes), "AutoscalingRunnerSet")
+
+		require.Len(t, scaleSets, len(components.RunnerSizes), "the scale sets with IsolateJobs %t", isolated)
+		for _, scaleSet := range scaleSets {
+			name, pod := testutil.Field(t, scaleSet, "metadata", "name"), testutil.Field(t, scaleSet, "spec", "template", "spec")
+			runner := volumeAt(t, testutil.Item(t, pod, "runner", "containers"), "/tmp")
+			daemon := volumeAt(t, testutil.Item(t, pod, "dind", "initContainers"), "/tmp")
+			assert.NotEmpty(t, runner, "the volume at /tmp of %s's runner with IsolateJobs %t", name, isolated)
+			assert.Equal(t, runner, daemon, "the volume at /tmp of %s's Docker daemon with IsolateJobs %t; the daemon looks up a folder a job mounts in its own files", name, isolated)
+		}
+	}
+}
+
+// volumeAt is the name of the volume container mounts at path, or "" when it mounts none there.
+func volumeAt(t *testing.T, container any, path string) string {
+	t.Helper()
+	for _, mount := range testutil.Field(t, container, "volumeMounts").([]any) {
+		if testutil.Field(t, mount, "mountPath") == path {
+			return testutil.Field(t, mount, "name").(string)
+		}
+	}
+	return ""
+}
+
 // burstDaemonSets is what every DaemonSet that runs on a burst member requests together, and each one's request.
 func burstDaemonSets(t *testing.T) (sum podRequest, each []string) {
 	t.Helper()

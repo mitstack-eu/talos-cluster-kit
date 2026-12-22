@@ -1,7 +1,7 @@
 # The image every runner pool built on the kit runs its jobs in: actions-runner, pinned by its digest, plus each
-# package tools.txt names at its pinned version and the AWS CLI release awscli.env pins. The job runs as
-# actions-runner's own user, so the image switches to root only to install. It builds from its own directory:
-# docker build runner
+# package tools.txt names at its pinned version, the AWS CLI release awscli.env pins and the GitHub CLI release gh.env
+# pins. The job runs as actions-runner's own user, so the image switches to root only to install. It builds from its own
+# directory: docker build runner
 FROM ghcr.io/actions/actions-runner:2.338.2@sha256:6d0b2d80d80f143f77dcb676e50920100bbb547e39e883454d57f45ab8c31300
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -18,4 +18,14 @@ RUN . /tmp/awscli.env \
  && unzip -q /tmp/awscli.zip -d /tmp/awscli \
  && /tmp/awscli/aws/install \
  && rm -rf /tmp/awscli.zip /tmp/awscli /tmp/awscli.env
+# Ubuntu 24.04's archive stays at gh 2.45.0, so gh comes from the GitHub CLI's own release, checked against its SHA-256.
+COPY gh.env /tmp/gh.env
+RUN . /tmp/gh.env \
+ && curl -fsSL --proto '=https' -o /tmp/gh.tar.gz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz" \
+ && echo "${GH_SHA256}  /tmp/gh.tar.gz" | sha256sum -c - \
+ && mkdir /tmp/gh \
+ && tar -xzf /tmp/gh.tar.gz -C /tmp/gh --strip-components=1 \
+ && install -D /tmp/gh/bin/gh /usr/local/bin/gh \
+ && install -D -m 644 /tmp/gh/LICENSE /usr/local/share/doc/gh/LICENSE \
+ && rm -rf /tmp/gh.tar.gz /tmp/gh /tmp/gh.env
 USER runner

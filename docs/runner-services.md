@@ -1854,8 +1854,9 @@ passes the 300 runners the sweep reads.
 
 The kit releases one runner image, the image each job's steps run in. Every
 runner pool, a cluster of runners that a block built on the kit serves, then
-finds the same tools in each job. A job finds each tool the image's list names,
-and the AWS CLI, on every runner, with no step of its own that installs it.
+finds the same tools in each job. A job finds each tool the image's list names
+on every runner, with no step of its own that installs it. It finds the AWS CLI
+and the GitHub CLI there too.
 
 The image is GitHub's actions-runner image, pinned by its digest, plus each
 package `runner/tools.txt` lists. Each line of that list names one apt package
@@ -1889,14 +1890,33 @@ against the AWS CLI public key that AWS's
 publishes, fingerprint `FB5D B77F D5C1 18B8 0511 ADA8 A631 0ACC 4672 475C`.
 Then write the new version and the installer's SHA-256 into the pin.
 
-`runner/Dockerfile` installs each package and the AWS CLI as root and hands the
+The image also carries the GitHub CLI, `gh`, which a job calls to read or open a
+pull request, or to let git sign in with the job's token. GitHub's hosted runner
+images carry it too, so a job written for them runs `gh auth setup-git` without
+installing anything. The archive of Ubuntu 24.04 stays at release 2.45.0, so
+`gh` comes from the GitHub CLI's own release. `runner/gh.env` fixes the version
+and the SHA-256 of its amd64 archive, and the build stops when the download
+differs.
+
+To move to a new release, download its archive and check who built it before
+you write its version and SHA-256 into the pin. GitHub keeps a signed record of
+each build, and `gh attestation verify` fails when the archive has none. Set
+`new` to the release's number, without the `v`:
+
+```bash
+gh release download "v$new" -R cli/cli -p "gh_${new}_linux_amd64.tar.gz"
+gh attestation verify "gh_${new}_linux_amd64.tar.gz" -R cli/cli
+sha256sum "gh_${new}_linux_amd64.tar.gz"
+```
+
+`runner/Dockerfile` installs each package and both CLIs as root and hands the
 image back to actions-runner's own user, `runner`, whom every job runs as. The
 `runner image` job of the kit's CI builds it and runs the `TestRunnerImage_`
 tests in `runnerimage_test.go`.
 `TestRunnerImage_RunsTheCheckOfEachToolItAddsAsTheRunnerUser` runs a list of
 checks in the built image, each in its own container: that the image runs as
-`runner`, that `aws --version` reads the release the pin names, and each line's
-check. `TestRunnerImage_TheKitsConstantNamesItsPackageByTagAndDigest` reads
+`runner`, that `aws --version` and `gh --version` read the releases their pins
+name, and each line's check. `TestRunnerImage_TheKitsConstantNamesItsPackageByTagAndDigest` reads
 that `components.RunnerImage` names the package by its tag and digest.
 
 A release pushes the image to the public package
@@ -1954,7 +1974,7 @@ controller starts each later job on the new image.
 | `components/runner_sizes.go` | The three `RunnerSize`s, with the CPU and memory each container of a job's pod asks for and is limited to, and `RunnerRoom` with its `MaxRunners`, `Shortfalls` and `Notes` |
 | `pools/runners.go` | `pools.RunnerRoom`, which reads each server's room from the pools and the newest node report |
 | `operator/robotcluster/runnerroom.go` | `fillRunnerRoom`, which puts that room on the runner inputs every plane of a subscribe or an observe renders |
-| `runner/Dockerfile`, `runner/tools.txt` and `runner/awscli.env` | The kit's runner image, the list of the apt packages it adds, and the pinned AWS CLI release |
+| `runner/Dockerfile`, `runner/tools.txt`, `runner/awscli.env` and `runner/gh.env` | The kit's runner image, the list of the apt packages it adds, and the pinned AWS CLI and GitHub CLI releases |
 | `runnerimage_test.go` and `dind_test.go` | The checks of the built runner image and of the rendered dind container's daemon under Docker |
 | `components/runners/runners.yaml` | The namespace and its Cilium policy |
 | `components/runners/scale-set.yaml` | The template of each size's scale set and listener, its runner pod with each cache's address, and the Role and RoleBinding that let ARC's controller create each listener's Role |

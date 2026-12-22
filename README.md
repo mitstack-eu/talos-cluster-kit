@@ -1723,9 +1723,17 @@ server's user data when it creates the server, so only a cluster built on
 v0.27.0 or later carries that rule. The Cilium policy `mitstack-hosting-flows`
 in `components/hosting/flows.yaml` lets every pod in the `cert-manager`
 namespace look names up through Cilium's DNS proxy. It also lets those pods
-reach `acme-v02.api.letsencrypt.org` on 443 and `*.apps.mitstack.dev` on 80.
+reach `acme-v02.api.letsencrypt.org` on 443. On 80 they reach any name they
+looked up, because an app may serve any hostname and one policy for the whole
+cluster cannot list them.
 [The section on which flows the hosting namespaces allow](#which-flows-the-hosting-namespaces-allow)
 lists that policy's flows for each set of pods.
+
+The gateway still decides where a fetch on 80 may go. A hostname that points at
+the cluster's ingress load balancer passes. A hostname that points at another
+server, which forwards the challenge to the cluster, passes only when the block
+names port 80 in `Plane.GatewayEgressPorts`. The gateways then forward 80 to
+every outside address for every pod whose own policy admits it.
 
 A slice, the namespace a block gives one app, may also serve a hostname of
 its own. It then holds an Issuer for that name. An Issuer works like the
@@ -6466,7 +6474,7 @@ hosting set carries that label. The Cilium policy `mitstack-hosting-flows` in
 
 | Pods | What the policy allows |
 |---|---|
-| cert-manager's controller, CA injector and webhook, and trust-manager, all in the `cert-manager` namespace | Calls to the API server, lookups through Cilium's DNS proxy, calls to `acme-v02.api.letsencrypt.org` on 443 and to `*.apps.mitstack.dev` on 80, and the API server's calls to their webhooks |
+| cert-manager's controller, CA injector and webhook, and trust-manager, all in the `cert-manager` namespace | Calls to the API server, lookups through Cilium's DNS proxy, calls to `acme-v02.api.letsencrypt.org` on 443 and to any name they looked up on 80, and the API server's calls to their webhooks |
 | cert-manager's controller alone, picked by its labels `app.kubernetes.io/name: cert-manager` and `app.kubernetes.io/component: controller` | Calls to `acme-staging-v02.api.letsencrypt.org`, `sts.amazonaws.com`, `sts.*.amazonaws.com` and `route53.amazonaws.com` on 443. Only the controller solves a slice's DNS-01 challenge, so the other three pods get none of this reach |
 | External Secrets | Calls to the API server and to OpenBao on 8200, lookups through Cilium's DNS proxy, calls to `sts.amazonaws.com`, `sts.*.amazonaws.com` and `api.ecr.*.amazonaws.com` on 443, and the API server's calls to its webhook. The policy `mitstack-external-secrets-ssm` of its own adds calls to `ssm.*.amazonaws.com` on 443 |
 | OpenBao | Calls between members on 8200 and 8201, to the API server and to cluster DNS, the calls of External Secrets and the init Job on 8200, and the telemetry Collector's cluster copy's calls on 9101 |

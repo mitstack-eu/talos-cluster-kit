@@ -310,15 +310,6 @@ specs:
   - toEndpoints:
     - matchLabels:
         k8s:io.kubernetes.pod.namespace: {{ .Namespace }}
-- description: "cert-manager makes its HTTP-01 self-check to Harbor's address on 80."
-  endpointSelector:
-    matchLabels:
-      k8s:io.kubernetes.pod.namespace: cert-manager
-  egress:
-  - toFQDNs:
-    - matchName: {{ .Host }}
-    toPorts:
-    - ports: [{port: "80", protocol: TCP}]
 {{- if not .OnDisk }}
 ---
 apiVersion: v1

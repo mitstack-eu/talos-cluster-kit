@@ -25,7 +25,8 @@ specs:
     toPorts:
     - ports: [{port: "443", protocol: TCP}]
   - toFQDNs:
-    - matchPattern: "*.apps.mitstack.dev"
+    # An app may serve any hostname, and a cluster-wide policy cannot know each app's.
+    - matchPattern: "*"
     toPorts:
     - ports: [{port: "80", protocol: TCP}]
   ingress:

@@ -1718,7 +1718,8 @@ reaches in the app's namespace. That pod sits behind a ClusterIP Service,
 since an app's quota allows no NodePort Service. Before Let's Encrypt
 validates, cert-manager fetches the challenge itself from the app's public
 hostname on port 80. That fetch leaves through the gateway, which forwards
-port 80 to the ingress load balancer's public address alone. Hetzner fixes a
+port 80 to the ingress load balancer's public address alone, unless the block
+names port 80 among the outbound ports it opens. Hetzner fixes a
 server's user data when it creates the server, so only a cluster built on
 v0.27.0 or later carries that rule. The Cilium policy `mitstack-hosting-flows`
 in `components/hosting/flows.yaml` lets every pod in the `cert-manager`
@@ -3201,6 +3202,8 @@ describes, runs in `kube-system` outside the mesh and
 [scrapes Argo CD, OpenBao and the egress guard](#what-the-cluster-copy-scrapes).
 A PeerAuthentication with a port-level exception lets that port alone take a
 call without an identity, and the Cilium policies still decide who reaches it.
+The Collector also looks for each CloudNativePG instance, but a database has no
+such exception, so its metrics port refuses the Collector.
 
 | PeerAuthentication | Port that takes a call without an identity | Who calls it |
 |---|---|---|
@@ -4508,16 +4511,22 @@ failure time for each, as seconds since 1970:
 
 CloudNativePG's own
 [sample alert](https://github.com/cloudnative-pg/cloudnative-pg/blob/v1.30.1/docs/src/samples/monitoring/prometheusrule.yaml)
-fires on the first two, when the last failure is newer than the last success.
-Only the primary, the instance that takes writes, reports the archive's times.
-A failover moves that role to another pod, so an alert rule groups by
+compares the first two, and fires when the last failure is newer than the last
+success. It also asks for `cnpg_pg_replication_in_recovery`, which the
+Collector drops, so leave that condition out of your own rule. The primary, the
+instance that takes writes, reports the archive's times. A database that copies
+another one, a replica cluster, reports them from every instance. A failover
+moves the primary's role to another pod, so an alert rule groups by
 `cnpg_cluster` and the namespace rather than by pod.
 
-No instance answers this job today. A database's policies admit no caller from
-outside the mesh on 9187, and
-[the Collector runs outside it](#what-the-cluster-copy-scrapes). Every
-instance's `up` therefore reads 0, none of the four times leaves the cluster,
-and a builder's backup alert has nothing to read.
+No instance answers this job today, for three reasons. The Cilium policy
+`mitstack-database-slices` does not open 9187 on an app's database. The mesh
+refuses a call without an identity, and
+[the Collector runs outside it](#what-the-cluster-copy-scrapes). The policy
+`mitstack-database-instance-ports` refuses every caller on every port but 5432
+and 8000. Every instance's `up`
+therefore reads 0, none of the four times leaves the cluster, and a builder's
+backup alert has nothing to read.
 
 ### Which metrics leave the cluster
 

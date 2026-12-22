@@ -358,7 +358,7 @@ subjects:
                     - {role: pod, label: cnpg.io/podRole=instance}
               relabel_configs:
                 - {source_labels: [__meta_kubernetes_pod_container_port_name], regex: metrics, action: keep}
-                # Only the primary reports its archive's times and a failover changes its pod, so a rule follows a database by this name.
+                # A failover can move the archive's times to another pod, so a rule follows a database by this name.
                 - {source_labels: [__meta_kubernetes_pod_label_cnpg_io_cluster], target_label: cnpg_cluster}
               metric_relabel_configs:
                 - {source_labels: [__name__], regex: {{ .DatabaseBackupMetrics }}, action: keep}

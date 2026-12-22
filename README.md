@@ -2759,13 +2759,17 @@ explains. The policies judge each of them.
 The CloudNativePG operator in `cnpg-system` runs the Postgres clusters an app
 keeps its data in. A namespace labelled `mitstack.dev/database-slice=true` is
 a database slice. The Cilium policy `mitstack-database-slices` lets that
-slice's Postgres instances reach the API server and each other. It admits
-the operator and the node report, the CronJob in `mitstack-node` that posts
-the cluster's state to the platform, on port 8000, every app slice, a
-namespace labelled `mitstack.dev/subscription`, on port 5432, and the telemetry
-Collector's cluster copy on the metrics port 9187. A pod in any other
-namespace gains none of those allows. Each of those flows also admits port
-15008, where a call arrives inside the mesh, as
+slice's Postgres instances reach the API server and each other. It admits these
+callers to an instance, each on one port:
+
+- The operator reaches port 8000. So does the node report, the CronJob in
+  `mitstack-node` that posts the cluster's state to the platform.
+- Every app slice reaches port 5432. An app slice is a namespace labelled
+  `mitstack.dev/subscription`.
+- The telemetry Collector's cluster copy reaches the metrics port, 9187.
+
+A pod in any other namespace gains none of those allows. Each of those flows
+also admits port 15008, where a call arrives inside the mesh, as
 [the next section](#how-every-call-between-pods-proves-who-makes-it) explains.
 
 The CloudNativePG manifests are a byte-for-byte copy of release v0.4.0 of
@@ -4611,10 +4615,10 @@ The code holds the three kinds apart, as `telemetryReadMetrics`,
 to `telemetryReadMetrics` together with the dashboard panel or rule that reads
 it.
 
-Six tests hold the list to what is read. The last three sit in
-`collector_test.go` under the build tags `apiserver` and `collector`. Each of
-those runs the pinned Collector, meaning the Collector release that
-`collectorImage` in `components/telemetry.go` fixes by version and digest. A
+The tests below hold the list to what is read, and the cluster copy to the
+calls and rights it needs. The last three sit in `collector_test.go` under the
+build tags `apiserver` and `collector`. Each of those runs the pinned
+Collector, meaning the Collector release that `collectorImage` in `components/telemetry.go` fixes by version and digest. A
 stand-in kubelet is a small server inside the test that answers the kubelet's
 summary with fixed figures. A gauge is a value read as it stands at each
 moment, such as the memory in use, which can rise or fall. Of the node gauges

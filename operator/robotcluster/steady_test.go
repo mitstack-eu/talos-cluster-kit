@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
 	"github.com/mitstack-eu/talos-cluster-kit/pools"
@@ -98,21 +99,27 @@ var componentWaiting = map[string]any{
 	}}}},
 }
 
-func TestPool_HoldsWhilePodsWaitWhosePlacementRefusesEveryBurstMemberAndReadsUnhealthyNamingThem(t *testing.T) {
-	t.Parallel()
+// observedWhileThePoolHoldsFor is the observe after five subscribes that each add no pool member while pod waits.
+func observedWhileThePoolHoldsFor(t *testing.T, pod map[string]any) contract.Observation {
+	t.Helper()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
 	settleWith(e, "1", "4")
 	ids := controlplane.IDs(e.ByRole(controlplane.RoleCloudWorker), controlplane.ServerID)
-
-	e.WaitingPods = []map[string]any{componentWaiting}
+	e.WaitingPods = []map[string]any{pod}
 	for range 5 {
 		e.Now = e.Now.Add(time.Minute)
 		e.Progress()
 		e.EnsureOrWait("a subscribe while the pod waits")
 	}
-	obs := e.Observe()
-
 	assert.ElementsMatch(t, ids, controlplane.IDs(e.ByRole(controlplane.RoleCloudWorker), controlplane.ServerID), "the pool adds no member")
+	return e.Observe()
+}
+
+func TestPool_HoldsWhilePodsWaitWhosePlacementRefusesEveryBurstMemberAndReadsUnhealthyNamingThem(t *testing.T) {
+	t.Parallel()
+
+	obs := observedWhileThePoolHoldsFor(t, componentWaiting)
+
 	require.NotNil(t, obs.Unhealthy, "the cluster names the hold: %s", obs.StatusDetail)
 	assert.Contains(t, obs.Unhealthy.Cause, "cloudPoolMin", "the cause names the input that adds steady members")
 	assert.Contains(t, obs.Unhealthy.Detail, "argocd/argocd-repo-server-7d9f", "the detail names the waiting pod")
@@ -128,19 +135,9 @@ func runnerAsking(name, cpu, memory string) map[string]any {
 
 func TestPool_OrdersNoServerForAPodNoListedTypeHoldsAndReadsUnhealthyNamingIt(t *testing.T) {
 	t.Parallel()
-	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
-	settleWith(e, "1", "4")
-	ids := controlplane.IDs(e.ByRole(controlplane.RoleCloudWorker), controlplane.ServerID)
 
-	e.WaitingPods = []map[string]any{runnerAsking("runner-huge", "64", "4Gi")}
-	for range 5 {
-		e.Now = e.Now.Add(time.Minute)
-		e.Progress()
-		e.EnsureOrWait("a subscribe while the pod waits")
-	}
-	obs := e.Observe()
+	obs := observedWhileThePoolHoldsFor(t, runnerAsking("runner-huge", "64", "4Gi"))
 
-	assert.ElementsMatch(t, ids, controlplane.IDs(e.ByRole(controlplane.RoleCloudWorker), controlplane.ServerID), "the pool adds no member")
 	require.NotNil(t, obs.Unhealthy, "the cluster names the pod: %s", obs.StatusDetail)
 	assert.Equal(t, scaling.CauseNoTypeHolds, obs.Unhealthy.Cause)
 	assert.Contains(t, obs.Unhealthy.Detail, "mitstack-runners/runner-huge", "the detail names the waiting pod")

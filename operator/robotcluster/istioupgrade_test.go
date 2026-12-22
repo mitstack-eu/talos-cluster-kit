@@ -167,12 +167,7 @@ func TestUpdate_CarriesAReleaseOnAnotherIstioOnlyOneMinorReleaseFromTheOldestIst
 		plantIstio(e, held, pinned, earlier)
 		report := e.Report()
 		report["images"] = istioListing(images, pinned, all(earlier))
-		report["madeAt"] = newestCreated(e).Add(-time.Minute)
-		for _, gw := range report["gateways"].([]map[string]any) {
-			gw["probedAt"] = e.Now
-		}
-		e.Now = e.Now.Add(time.Minute)
-		e.SendReport(report)
+		sendReportMadeAt(e, report, newestCreated(e).Add(-time.Minute))
 		landed := len(e.GitHub.Landed(e.Repo()))
 
 		obs := e.Observe()
@@ -255,12 +250,7 @@ func TestUpdate_CommitsIstiodAndHoldsZtunnelAndIstioCNIUntilANewerReportShowsIst
 	t.Run("WaitsWhileTheNewestReportWasMadeBeforeTheIstiodCommit", func(t *testing.T) {
 		report := e.Report()
 		report["images"] = istioListing(images, pinned, istiodOn(pinned, earlier))
-		report["madeAt"] = e.Now.Add(-time.Minute)
-		for _, gw := range report["gateways"].([]map[string]any) {
-			gw["probedAt"] = e.Now
-		}
-		e.Now = e.Now.Add(time.Minute)
-		e.SendReport(report)
+		sendReportMadeAt(e, report, e.Now.Add(-time.Minute))
 		landed := len(e.GitHub.Landed(e.Repo()))
 
 		obs := e.Observe()
@@ -390,6 +380,16 @@ func TestEnsure_CommitsEveryComponentOfAFirstBuildIstioIncludedInOneCommit(t *te
 				"istiod leaves the control plane once the dedicated server's worker is written, which moves no Istio node agent")
 		}
 	}
+}
+
+// sendReportMadeAt sends report a minute on as made at madeAt, with each gateway probed now.
+func sendReportMadeAt(e *robotclustertest.Env, report map[string]any, madeAt time.Time) {
+	report["madeAt"] = madeAt
+	for _, gw := range report["gateways"].([]map[string]any) {
+		gw["probedAt"] = e.Now
+	}
+	e.Now = e.Now.Add(time.Minute)
+	e.SendReport(report)
 }
 
 // newestCreated is when the cluster's newest server was created.

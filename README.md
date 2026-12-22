@@ -9519,16 +9519,15 @@ block-kit tag. The `release` job verifies that signature and refuses to tag
 unless a client with no login can pull the image. An image's digest is known
 only once it is built, so it cannot sit in the commit the image is built from.
 The job therefore tags a commit on top of the merged one, which sets
-`tools.Image` in `tools/tools.go` to the pushed reference and changes nothing
-else but the runner image's line below. On `main`, `tools.Image`
+`tools.Image` in `tools/tools.go` and `components.RunnerImage` in
+`components/runners.go` to the pushed references and changes nothing else. On
+`main`, `tools.Image`
 names no published image, with the tag `unreleased` and a digest of zeros. A
 block reads it from the tag its `go.mod` requires, so a `go.mod` bump alone
 moves its tools image.
 
 The template publishes the runner image, the image each runner job's steps run
-in, to `ghcr.io/mitstack-eu/talos-cluster-kit-runner` in the same way. The
-commit it tags also sets `components.RunnerImage` in `components/runners.go`
-to that image's pushed reference, as
+in, to `ghcr.io/mitstack-eu/talos-cluster-kit-runner` in the same way, as
 [the runner services doc](docs/runner-services.md#the-kits-runner-image)
 describes.
 

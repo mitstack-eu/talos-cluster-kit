@@ -4844,9 +4844,11 @@ Collector starts once the lease job's first run writes the token.
 Releases up to v0.260.0 run the cluster copy in `kube-system`. The upgrade to a
 release that runs it in `mitstack-telemetry` creates the new Deployment and
 deletes the old one in the same Argo CD sync. The new pod waits for the
-token until the lease job's next run, at most 15 minutes away. The cluster's
-events and metrics and the scraped series have a gap for that time, so an alert
-that fires on a missing series can fire once during that upgrade.
+token until the lease job's next run, at most 15 minutes away. Its Deployment
+sets `progressDeadlineSeconds` to 1200, so Argo CD reads it as `Progressing`
+and not as `Degraded` while it waits. The cluster's events and metrics and the
+scraped series have a gap for that time, so an alert that fires on a missing
+series can fire once during that upgrade.
 
 A cluster with runner services leases its runner GitHub token the same
 way, through `cluster-tokens.sh runner-lease` every 30 minutes, as

@@ -88,6 +88,8 @@ holds the following parts, beside every component a cluster runs anyway:
   keeps the job's own calls into its containers out of the service mesh's
   redirect, as
   [How a job's own calls reach its containers](#how-a-jobs-own-calls-reach-its-containers)
+  explains. The daemon shares the job's work folder and `/tmp`, as
+  [How a job shares files with its containers](#how-a-job-shares-files-with-its-containers)
   explains.
 - A fixed CPU and memory request on each container of the runner pod, the
   same for every block, with a limit equal to each request. Kubernetes then
@@ -232,7 +234,8 @@ container rather than start the daemon at the node's root. While `IsolateJobs`
 is on, the daemon is unprivileged and gets a namespace of its own, so it needs
 no wrapper.
 
-`TestDind_` in `dind_test.go` proves the wrapper on a Docker host. It starts
+`TestDind_APrivilegedDaemonsContainerRunsOnlyOnTheCoresOfTheDindContainer`
+in `dind_test.go` proves the wrapper on a Docker host. It starts
 the dind container exactly as the scale set renders it, privileged and in the
 host's cgroup namespace, as containerd would start it, and holds it to one
 core. The test passes when a container that daemon starts can run on that one
@@ -1292,6 +1295,44 @@ the default bridge and every network a job creates without `--ipv6` carry IPv4
 alone. The kit turns Istio's IPv6 rules on, so by Istio's code a job's IPv6
 calls into an IPv6 network it creates would still meet the redirect. That
 case has not been tried.
+
+## How a job shares files with its containers
+
+A step hands a folder to a container with `docker run -v /tmp/data:/data`. The
+Docker daemon looks that path up among its own files, because it runs in the
+`dind` container and the step runs in the `runner` container. A folder only the
+step can see is missing there, so Docker makes an empty one, and the container
+finds nothing in it. `components/runners/scale-set.yaml` therefore mounts two
+folders at the same path in both containers, at every job size and with
+`IsolateJobs` on or off:
+
+| Folder | What a job keeps there |
+|---|---|
+| `/home/runner/_work` | The checkout, and the folder `$RUNNER_TEMP` names |
+| `/tmp` | Temporary files, such as the folder a Go test gets from `t.TempDir()` |
+
+A job that hands a container a folder from anywhere else, such as
+`/home/runner/data`, still finds it empty there, so copy the files into one of
+these two first.
+
+On GitHub's hosted runners `/tmp` carries the sticky bit, the mark that lets
+only a file's owner delete it from a folder everyone may write to. The kubelet
+makes an emptyDir without it, and some tools then leave the folder alone.
+Ruby's `Dir.mktmpdir`, for example, warns that `/tmp` is world-writable and
+uses the working directory. Kubernetes 1.37 has a field for an emptyDir's mode,
+but it is alpha and off by default. The `dind` container instead runs
+`chmod 1777 /tmp` in its `postStart` hook, a command the kubelet runs as soon as
+the container starts. The runner container starts after that, once the daemon
+answers, so no step sees `/tmp` without the bit.
+
+The mount hides nothing, since the runner and dind images both hold an empty
+`/tmp`. What a job leaves there goes with its pod.
+
+`TestDind_AFileAJobWritesUnderTmpReachesTheContainerItStartsAndBackAndTmpIsStickyAsOnAHostedRunner`
+in `dind_test.go` runs a step beside the rendered daemon on a Docker host, with
+isolation off. `TestManifests_EachSizesRunnerAndItsDockerDaemonShareOneTmpWithTheJobsIsolatedOrNot`
+in `rendered_set_test.go` reads the volume at `/tmp` in each size's pod, with
+isolation on and off.
 
 ## How the parts fit together
 

@@ -6,3 +6,5 @@ gcc=4:13.2.0-7ubuntu1 | echo 'int main(void){return 0;}' | gcc -x c -c -o /dev/n
 # libc6-dev fits only the libc6 of its own update, and Ubuntu's archive keeps only the newest one, so its pin fixes the
 # glibc release and leaves the update open.
 libc6-dev=2.39-0ubuntu8* | cd "$(mktemp -d)" && printf '#include <stdio.h>\nint main(void){return puts("built") < 0;}\n' | gcc -x c -o built - && ./built | any job that runs go test -race
+# The release pocket's older Compose needs docker.io, a second Docker, so the pin names the updates pocket's release.
+docker-compose-v2=2.40.3+ds1-* | cd "$(mktemp -d)" && printf 'services:\n  web:\n    image: busybox\n' >compose.yml && docker compose -f compose.yml config | any job that runs docker compose

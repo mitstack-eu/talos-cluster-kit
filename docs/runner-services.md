@@ -1991,6 +1991,13 @@ only the `libc6` of the same update, and Ubuntu's archive drops an update once
 the next one is out, so a pin on one update would stop the image from building
 that day.
 
+One line gives a job Docker Compose, version 2, as a plugin of the Docker client
+the image already has, so `docker compose` works as it does on GitHub's hosted
+runners. The package brings the plugin alone, with no second client and no
+Docker engine. Its pin fixes the Compose release and takes Ubuntu's rebuilds of
+it. When Ubuntu moves the package to a newer Compose release, the old one leaves
+the archive and the image stops building until the pin names the new one.
+
 The image also carries the AWS CLI, version 2, which a CI job calls to log in
 to Amazon's container image registry, ECR, and to read and tag images there. GitHub's hosted runner
 images carry it, so a pipeline written for them calls `aws` without installing
@@ -2038,7 +2045,7 @@ tests in `runnerimage_test.go`.
 checks in the built image, each in its own container: that the image runs as
 `runner`, that `aws --version` and `gh --version` read the releases their pins
 name, that `go test -race` passes with the Go of the machine that runs the test,
-and each line's check. `TestRunnerImage_TheKitsConstantNamesItsPackageByTagAndDigest` reads
+that `docker compose` reads a file named with `-f`, and each line's check. `TestRunnerImage_TheKitsConstantNamesItsPackageByTagAndDigest` reads
 that `components.RunnerImage` names the package by its tag and digest.
 
 A release pushes the image to the public package

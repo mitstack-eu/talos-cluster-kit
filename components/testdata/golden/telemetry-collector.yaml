@@ -672,6 +672,8 @@ metadata:
   namespace: mitstack-telemetry
 spec:
   replicas: 1
+  # The pod starts once the lease job's next run writes its token, up to 15 minutes on, past the default of 600 seconds.
+  progressDeadlineSeconds: 1200
   strategy:
     type: Recreate
   selector:

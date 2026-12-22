@@ -1611,6 +1611,20 @@ func TestManifests_TheClusterCopysPodMeetsEveryRuleItsNamespaceIsHeldTo(t *testi
 	assert.NotContains(t, fmt.Sprint(pod["volumes"]), "hostPath", "a volume the restricted level refuses")
 }
 
+// Kubernetes calls a Deployment without progress for progressDeadlineSeconds failed, which Argo CD reads as Degraded.
+func TestManifests_TheClusterCopyMayWaitForItsTokenPastTheLeaseJobsNextRunBeforeItsDeploymentReadsAsFailed(t *testing.T) {
+	copyOfCluster := testutil.Named(t, testutil.Documents(t, telemetryOf(t, components.Default(), testutil.TelemetryExport()).Bytes), "Deployment", clusterCopy)
+	lease := testutil.Named(t, testutil.Documents(t, renderedManifests(t)[tokenAndLeaseCredentials]), "CronJob", "mitstack-telemetry-lease")
+	var minutes int
+	_, err := fmt.Sscanf(testutil.Field(t, lease, "spec", "schedule").(string), "*/%d * * * *", &minutes)
+	require.NoError(t, err, "the lease job runs every so many minutes")
+
+	deadline := copyOfCluster["spec"].(map[string]any)["progressDeadlineSeconds"]
+
+	require.NotNil(t, deadline, "Kubernetes' default is 600 seconds")
+	assert.GreaterOrEqual(t, deadline, (minutes+5)*60, "the longest wait for the next run, and five minutes for the run and the pod's start")
+}
+
 func TestTelemetryCollector_TheClusterCopyReachesTheAPIServerItsScrapeTargetsAndItsBackendAlone(t *testing.T) {
 	named := func(name string) map[string]string { return map[string]string{"app.kubernetes.io/name": name} }
 	instance := map[string]string{"cnpg.io/cluster": "shared", "cnpg.io/podRole": "instance"}

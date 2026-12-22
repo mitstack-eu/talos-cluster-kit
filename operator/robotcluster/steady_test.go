@@ -99,7 +99,6 @@ var componentWaiting = map[string]any{
 	}}}},
 }
 
-// observedWhileThePoolHoldsFor is the observe after five subscribes that each add no pool member while pod waits.
 func observedWhileThePoolHoldsFor(t *testing.T, pod map[string]any) contract.Observation {
 	t.Helper()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)

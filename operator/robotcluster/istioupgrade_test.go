@@ -382,7 +382,7 @@ func TestEnsure_CommitsEveryComponentOfAFirstBuildIstioIncludedInOneCommit(t *te
 	}
 }
 
-// sendReportMadeAt sends report a minute on as made at madeAt, with each gateway probed now.
+// A gateway reading is dated by its probedAt before the report's madeAt, so the gateways read current in an older report.
 func sendReportMadeAt(e *robotclustertest.Env, report map[string]any, madeAt time.Time) {
 	report["madeAt"] = madeAt
 	for _, gw := range report["gateways"].([]map[string]any) {

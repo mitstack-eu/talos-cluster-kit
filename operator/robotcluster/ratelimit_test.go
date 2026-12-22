@@ -145,5 +145,6 @@ func TestSubscribe_AComponentSetPastGitHubsMinuteOfRequestsAnswersPendingUntilTh
 
 	require.Equal(t, http.StatusOK, sent.Status, "the subscribe in the next minute: %s", sent.Detail)
 	landed := e.GitHub.Landed(e.Repo())
+	assert.Greater(t, len(landed[len(landed)-1]), 80, "the files of the one commit that lands the component set")
 	assert.Subset(t, landed[len(landed)-1], []string{"cluster/component-argocd.yaml", "cluster/component-kyverno.yaml", "cluster/component-ztunnel.yaml"}, "the commit that lands the component set")
 }

@@ -70,24 +70,25 @@ func TestObserverFunc_AnswersTheUnknownObservationOfTheRequestItIsHanded(t *test
 	assert.Equal(t, contract.Observation{State: contract.Unknown, StatusDetail: "observed sub_1"}, obs)
 }
 
-func TestHetznerToken_ReadsTheConnectionsTokenAndRefusesARequestWithoutIt(t *testing.T) {
-	token, err := operator.HetznerToken(contract.Desired{Secrets: map[string]map[string]string{"hetzner": {"api_token": "hc-token"}}})
-	require.NoError(t, err)
-	_, missing := operator.HetznerToken(contract.Desired{})
+func TestHetznerTokenAndAppName_ReadWhatTheRequestCarriesAndRefuseARequestWithoutIt(t *testing.T) {
+	d := contract.Desired{Params: map[string]string{"appName": "shop"}, Secrets: map[string]map[string]string{"hetzner": {"api_token": "hc-token"}}}
+	for name, tc := range map[string]struct {
+		read                 func(contract.Desired) (string, error)
+		want, class, refusal string
+	}{
+		"HetznerToken": {operator.HetznerToken, "hc-token", "missing-hetzner-access", "secrets.hetzner.api_token is empty, so the cluster cannot be reached"},
+		"AppName":      {operator.AppName, "shop", "missing-param", `the app name is required: params["appName"] is empty`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := tc.read(d)
+			require.NoError(t, err)
+			_, missing := tc.read(contract.Desired{})
 
-	assert.Equal(t, "hc-token", token)
-	assert.Equal(t, "missing-hetzner-access", refusalClass(t, missing))
-	assert.ErrorContains(t, missing, "secrets.hetzner.api_token is empty, so the cluster cannot be reached")
-}
-
-func TestAppName_ReadsTheAppTheRequestNamesAndRefusesARequestThatNamesNone(t *testing.T) {
-	name, err := operator.AppName(contract.Desired{Params: map[string]string{"appName": "shop"}})
-	require.NoError(t, err)
-	_, missing := operator.AppName(contract.Desired{})
-
-	assert.Equal(t, "shop", name)
-	assert.Equal(t, "missing-param", refusalClass(t, missing))
-	assert.ErrorContains(t, missing, `the app name is required: params["appName"] is empty`)
+			assert.Equal(t, tc.want, got)
+			assert.Equal(t, tc.class, refusalClass(t, missing))
+			assert.ErrorContains(t, missing, tc.refusal)
+		})
+	}
 }
 
 func TestRefuseUnreleasedTools_RefusesOnlyTheToolsImagePlaceholderAnUnreleasedKitCarries(t *testing.T) {
@@ -117,19 +118,13 @@ func TestRequestSecrets_ListsEverySecretTheRequestCarriesSoALogLineCanMaskThem(t
 func sizeRequest(params map[string]string) contract.Desired { return contract.Desired{Params: params} }
 
 func TestControlPlaneSize_ReadsOneOrThreeAndThreeForARequestThatNamesNone(t *testing.T) {
-	for _, tc := range []struct {
-		name, given string
-		want        int
-	}{
-		{name: "a request naming one runs one server", given: "1", want: 1},
-		{name: "a request naming three runs three servers", given: "3", want: 3},
-		{name: "a request naming no size, as every cluster built before the input, runs three servers", given: "", want: 3},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			size, err := operator.ControlPlaneSize(sizeRequest(map[string]string{"controlPlaneSize": tc.given}))
+	// Every cluster built before the input names no size.
+	for given, want := range map[string]int{"1": 1, "3": 3, "": 3} {
+		t.Run(fmt.Sprintf("a request naming %q runs %d", given, want), func(t *testing.T) {
+			size, err := operator.ControlPlaneSize(sizeRequest(map[string]string{"controlPlaneSize": given}))
 
 			require.NoError(t, err)
-			assert.Equal(t, tc.want, size, "ControlPlaneSize(%q)", tc.given)
+			assert.Equal(t, want, size, "ControlPlaneSize(%q)", given)
 		})
 	}
 }

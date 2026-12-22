@@ -745,28 +745,24 @@ func hostingEgress(t *testing.T, pod testutil.CiliumEndpoint) []string {
 	return slices.DeleteFunc(slices.Compact(grants), func(g string) bool { return !strings.HasPrefix(g, "egress") })
 }
 
-func TestHosting_LetsCertManagerReachOnlyTheAPIServerClusterDNSLetsEncryptsTwoACMEAPIsAWSSTSAndRoute53On443AndAppHostnamesOn80(t *testing.T) {
-	assert.Equal(t, []string{
-		"egress to *.apps.mitstack.dev on 80/TCP",
-		"egress to acme-staging-v02.api.letsencrypt.org on 443/TCP",
-		"egress to acme-v02.api.letsencrypt.org on 443/TCP",
-		"egress to entity kube-apiserver",
-		"egress to route53.amazonaws.com on 443/TCP",
-		"egress to sts.*.amazonaws.com on 443/TCP",
-		"egress to sts.amazonaws.com on 443/TCP",
-		"egress with cluster DNS on 53/UDP 53/TCP through the DNS proxy",
-	}, hostingEgress(t, testutil.Endpoint("cert-manager", nil, map[string]string{"app.kubernetes.io/name": "cert-manager", "app.kubernetes.io/component": "controller", "mitstack.dev/app": "cert-manager"})), "cert-manager's flows")
-}
-
-func TestHosting_LetsNoCertManagerPodButTheControllerReachLetsEncryptsStagingAPIAWSSTSOrRoute53(t *testing.T) {
-	before := []string{"egress to *.apps.mitstack.dev on 80/TCP", "egress to acme-v02.api.letsencrypt.org on 443/TCP", "egress to entity kube-apiserver", "egress with cluster DNS on 53/UDP 53/TCP through the DNS proxy"}
-	for name, labels := range map[string]map[string]string{
-		"the CA injector": {"app.kubernetes.io/name": "cainjector", "app.kubernetes.io/component": "cainjector", "mitstack.dev/app": "cert-manager-cainjector"},
-		"the webhook":     {"app.kubernetes.io/name": "webhook", "app.kubernetes.io/component": "webhook", "mitstack.dev/app": "cert-manager-webhook"},
-		"trust-manager":   {"app.kubernetes.io/name": "trust-manager", "mitstack.dev/app": "trust-manager"},
-	} {
-		assert.Equal(t, before, hostingEgress(t, testutil.Endpoint("cert-manager", nil, labels)), "%s's flows, since only the controller solves a DNS-01 challenge", name)
+func TestHosting_LetsCertManagersPodsAloneReachAnyNameAndOn80AloneAndItsControllerAloneTheStagingAPIAWSSTSAndRoute53(t *testing.T) {
+	every := []string{"egress to * on 80/TCP", "egress to acme-v02.api.letsencrypt.org on 443/TCP", "egress to entity kube-apiserver", "egress with cluster DNS on 53/UDP 53/TCP through the DNS proxy"}
+	dns01 := []string{"egress to acme-staging-v02.api.letsencrypt.org on 443/TCP", "egress to route53.amazonaws.com on 443/TCP", "egress to sts.*.amazonaws.com on 443/TCP", "egress to sts.amazonaws.com on 443/TCP"}
+	set, certManagers := hostingSet(t, testutil.HostingInputs(t)), map[string][]string{}
+	for _, m := range slices.Concat(set.Served, set.Inline) {
+		for _, w := range testutil.Workloads(t, testutil.Documents(t, m.Bytes)) {
+			flows := hostingEgress(t, testutil.Endpoint(w.Namespace, nil, testutil.Labels(t, w.Template, "metadata", "labels")))
+			if w.Namespace == components.CertManagerNamespace {
+				certManagers[w.Name] = flows
+			} else {
+				assert.NotContains(t, strings.Join(flows, "\n"), "egress to * on", "%s's flows", w)
+			}
+		}
 	}
+
+	assert.Equal(t, map[string][]string{"cert-manager": slices.Sorted(slices.Values(slices.Concat(every, dns01))),
+		"cert-manager-cainjector": every, "cert-manager-webhook": every, "trust-manager": every}, certManagers, "only the controller solves a DNS-01 challenge")
+	assert.NotContains(t, strings.Join(slices.Concat(hostingEgress(t, sliceEndpoints["app"]), hostingEgress(t, sliceEndpoints["instance"])), "\n"), "egress to * on", "an app's and a database's flows")
 }
 
 func TestHosting_CertManagersControllerRunsAsTheAccountTheKitNamesAndChecksADNS01RecordThroughClusterDNSAlone(t *testing.T) {

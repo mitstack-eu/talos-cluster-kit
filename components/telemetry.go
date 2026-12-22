@@ -1,14 +1,17 @@
 package components
 
 import (
+	"cmp"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/mitstack-eu/talos-cluster-kit/internal/tmpl"
@@ -17,7 +20,9 @@ import (
 const (
 	TelemetryName        = "mitstack-telemetry"
 	telemetryOTLPService = TelemetryName + "-otlp"
-	// telemetryClusterCopy names the one Collector copy that scrapes the cluster's metrics listeners.
+	// TelemetryNamespace is where the Collector's cluster copy runs, inside the mesh.
+	TelemetryNamespace = "mitstack-telemetry"
+	// telemetryClusterCopy names the one Collector copy that scrapes the cluster's metrics listeners, and its account.
 	telemetryClusterCopy = TelemetryName + "-cluster"
 	// telemetryOTLPPort is the Collector's default port for OTLP over HTTP.
 	telemetryOTLPPort = "4318"
@@ -138,6 +143,25 @@ func (e TelemetryExport) validate() error {
 	return errors.Join(errs...)
 }
 
+// telemetryBackend is a backend's host and port, and its CIDR when the host is an address, which no DNS name rule matches.
+type telemetryBackend struct{ Host, Port, CIDR string }
+
+// clusterCopyBackends are where a validated export takes the cluster copy's metrics and logs, each host and port once.
+func (e TelemetryExport) clusterCopyBackends() []telemetryBackend {
+	var backends []telemetryBackend
+	for _, endpoint := range []string{e.MetricsEndpoint, e.LogsEndpoint} {
+		u, _ := url.Parse(endpoint)
+		backend := telemetryBackend{Host: u.Hostname(), Port: cmp.Or(u.Port(), "443")}
+		if ip, err := netip.ParseAddr(backend.Host); err == nil {
+			backend.CIDR = netip.PrefixFrom(ip, ip.BitLen()).String()
+		}
+		if !slices.Contains(backends, backend) {
+			backends = append(backends, backend)
+		}
+	}
+	return backends
+}
+
 //go:embed telemetry/collector.yaml
 var telemetryTemplate string
 
@@ -146,7 +170,7 @@ var telemetryCollector = tmpl.Must("the telemetry Collector", telemetryTemplate)
 // TelemetryCollector renders the Collector that pushes the cluster's events, metrics and pod logs, each node's Talos
 // service and kernel lines, and the metrics, logs and, when e keeps traces, the spans its pods push to it, to e, tagged
 // with subscription, and scrapes Argo CD's application controller and each OpenBao member, egress guard pod and
-// CloudNativePG instance.
+// CloudNativePG instance from its cluster copy, whose namespace and token Secret come with the lease job.
 func (s Set) TelemetryCollector(e TelemetryExport, subscription string) ([]Manifest, error) {
 	if e.IsZero() {
 		return nil, nil
@@ -169,6 +193,9 @@ func (s Set) TelemetryCollector(e TelemetryExport, subscription string) ([]Manif
 		"OTLPService":           telemetryOTLPService,
 		"OTLPPort":              telemetryOTLPPort,
 		"ServiceLogPort":        ServiceLogPort,
+		"Namespace":             TelemetryNamespace,
+		"ClusterCopy":           telemetryClusterCopy,
+		"Backends":              e.clusterCopyBackends(),
 	}
 	sums := map[string]string{}
 	for _, which := range []string{"node", "cluster", "host"} {
@@ -187,12 +214,12 @@ func (s Set) TelemetryCollector(e TelemetryExport, subscription string) ([]Manif
 	return []Manifest{{Name: TelemetryName, Path: "components/telemetry/collector.yaml", Bytes: out}}, nil
 }
 
-// egressGuard is the namespace and name of the egress guard the set runs, or none for a set without it.
+// egressGuard is the namespace, name and metrics port of the egress guard the set runs, or none for a set without it.
 func (s Set) egressGuard() map[string]string {
 	if !slices.ContainsFunc(s.Served, func(m Manifest) bool { return m.Name == egressGuardManifestName }) {
 		return nil
 	}
-	return map[string]string{"Namespace": EgressGuardNamespace, "Name": EgressGuardName}
+	return map[string]string{"Namespace": EgressGuardNamespace, "Name": EgressGuardName, "MetricsPort": strconv.Itoa(EgressGuardMetricsPort)}
 }
 
 // openBaoMembers is the pod and host of each OpenBao member the set runs, or none for a set without OpenBao.

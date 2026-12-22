@@ -1,6 +1,6 @@
-# The API server, a web client outside the cluster and the telemetry Collector in kube-system hold no workload identity,
-# so the ports they call alone take a call without one: each webhook's port, Traefik's two web ports and OpenBao's
-# metrics listener.
+# The API server and a web client outside the cluster hold no workload identity, so the ports they call take a call without
+# one: each webhook's port and Traefik's two web ports. OpenBao's metrics listener does too, and the AuthorizationPolicy
+# below narrows it to the telemetry Collector's identity.
 apiVersion: security.istio.io/v1
 kind: PeerAuthentication
 metadata:
@@ -80,8 +80,8 @@ spec:
       mode: PERMISSIVE
 ---
 # Cilium sees a mesh call only on ztunnel's port 15008, so the ports it names for OpenBao are kept here: the API on 8200,
-# the members' own port 8201 for the members alone, and the metrics listener on 9101 for a caller outside the mesh
-# alone, which Cilium narrows to the telemetry Collector.
+# the members' own port 8201 for the members alone, and the metrics listener on 9101 for the telemetry Collector's
+# cluster copy alone.
 apiVersion: security.istio.io/v1
 kind: AuthorizationPolicy
 metadata:
@@ -104,7 +104,7 @@ spec:
         ports: ["8201"]
   - from:
     - source:
-        principals: ["*"]
+        notPrincipals: ["cluster.local/ns/mitstack-telemetry/sa/mitstack-telemetry-cluster"]
     to:
     - operation:
         ports: ["9101"]

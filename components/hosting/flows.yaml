@@ -88,7 +88,7 @@ specs:
         node-role.kubernetes.io/control-plane: ""
     toPorts:
     - ports: [{port: "10250", protocol: TCP}]
-- description: "OpenBao's members reach each other and the API server, External Secrets, the init Job and the node report reach their API, and the telemetry Collector's cluster copy reaches their metrics listener from outside the mesh."
+- description: "OpenBao's members reach each other and the API server, External Secrets, the init Job and the node report reach their API, and the telemetry Collector's cluster copy reaches their metrics listener on 9101, each also on 15008, the port a mesh call arrives on."
   endpointSelector:
     matchLabels:
       k8s:io.kubernetes.pod.namespace: openbao
@@ -134,10 +134,10 @@ specs:
     - ports: [{port: "8200", protocol: TCP}, {port: "15008", protocol: TCP}]
   - fromEndpoints:
     - matchLabels:
-        k8s:io.kubernetes.pod.namespace: kube-system
+        k8s:io.kubernetes.pod.namespace: mitstack-telemetry
         k8s:app.kubernetes.io/name: mitstack-telemetry-cluster
     toPorts:
-    - ports: [{port: "9101", protocol: TCP}]
+    - ports: [{port: "9101", protocol: TCP}, {port: "15008", protocol: TCP}]
 - description: "OpenBao's init Job looks names up through Cilium's DNS proxy, reaches OpenBao, and reaches GitHub's SSH endpoint on 443, which the gateway forwards."
   endpointSelector:
     matchLabels:
@@ -223,7 +223,7 @@ specs:
   - toEndpoints:
     - matchExpressions:
       - {key: k8s:io.cilium.k8s.namespace.labels.mitstack.dev/subscription, operator: Exists}
-- description: "Every pod in an app's namespace pushes OTLP over HTTP to the telemetry Collector's node copy on 4318, which the otlp Service keeps on the pod's own node. The Collector sits outside the mesh, so the push arrives on 4318 alone."
+- description: "Every pod in an app's namespace pushes OTLP over HTTP to the telemetry Collector's node copy on 4318, which the otlp Service keeps on the pod's own node. The node copy sits outside the mesh, so the push arrives on 4318 alone."
   endpointSelector:
     matchExpressions:
     - {key: k8s:io.cilium.k8s.namespace.labels.mitstack.dev/subscription, operator: Exists}

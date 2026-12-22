@@ -140,7 +140,8 @@ spec:
             secretName: mitstack-egress-guard-token
             defaultMode: 0440
 ---
-# The telemetry Collector holds no workload identity, so the metrics port alone takes a call without one.
+# The metrics port alone takes a call without a workload identity, and the AuthorizationPolicy below narrows it to the
+# telemetry Collector's.
 apiVersion: security.istio.io/v1
 kind: PeerAuthentication
 metadata:
@@ -157,7 +158,7 @@ spec:
       mode: PERMISSIVE
 ---
 # Cilium sees a mesh call only on ztunnel's port 15008, so the guard's ports are kept here: the tunnel port for a copy,
-# and the metrics port for a caller outside the mesh alone, which Cilium narrows to the telemetry Collector.
+# and the metrics port for the telemetry Collector's cluster copy alone.
 apiVersion: security.istio.io/v1
 kind: AuthorizationPolicy
 metadata:
@@ -174,8 +175,7 @@ spec:
         notPorts: ["4750", "4751"]
   - from:
     - source:
-        # Any authenticated mesh identity is refused port 4751; this names callers to deny and admits no host.
-        principals: ["*"]
+        notPrincipals: ["cluster.local/ns/mitstack-telemetry/sa/mitstack-telemetry-cluster"]
     to:
     - operation:
         ports: ["4751"]

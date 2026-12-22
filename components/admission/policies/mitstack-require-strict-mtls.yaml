@@ -17,7 +17,7 @@ spec:
       - key: kubernetes.io/metadata.name
         operator: NotIn
         values: [kube-system, kube-public, kube-node-lease, argocd, kyverno, cnpg-system, mitstack-node, istio-system]
-  # The hosting set's own policies open only the ports the API server, outside web clients and the telemetry Collector call.
+  # The hosting set's own policies open only the ports the API server and outside web clients call, and two metrics ports.
   matchConditions:
   - name: not-one-of-the-hosting-sets-own
     expression: >-

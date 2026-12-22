@@ -67,6 +67,7 @@ var SystemNamespaces = []string{
 	"mitstack-node",
 	"mitstack-runners",
 	"mitstack-service-probe",
+	"mitstack-telemetry",
 	"mitstack-trust",
 	"openbao",
 	"traefik",

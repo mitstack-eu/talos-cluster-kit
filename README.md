@@ -1721,7 +1721,7 @@ hostname on port 80. That fetch leaves through the gateway, which forwards
 port 80 to the ingress load balancer's public address alone, unless the block
 names port 80 among the outbound ports it opens. Hetzner fixes a
 server's user data when it creates the server, so only a cluster built on
-v0.27.0 or later carries that rule. The Cilium policy `mitstack-hosting-flows`
+v0.27.0 or later has a gateway that forwards port 80 at all. The Cilium policy `mitstack-hosting-flows`
 in `components/hosting/flows.yaml` lets every pod in the `cert-manager`
 namespace look names up through Cilium's DNS proxy. It also lets those pods
 reach `acme-v02.api.letsencrypt.org` on 443. On 80 they reach any name they
@@ -1730,8 +1730,10 @@ cluster cannot list them.
 [The section on which flows the hosting namespaces allow](#which-flows-the-hosting-namespaces-allow)
 lists that policy's flows for each set of pods.
 
-The gateway still decides where a fetch on 80 may go. A hostname that points at
-the cluster's ingress load balancer passes. A hostname that points at another
+The gateway still decides where a fetch on 80 may go outside the cluster's
+private network. A server on that network, other than the cluster's own nodes,
+is reached without the gateway, so a hostname that points at one passes. A
+hostname that points at the cluster's ingress load balancer passes too. A hostname that points at another
 server, which forwards the challenge to the cluster, passes only when the block
 names port 80 in `Plane.GatewayEgressPorts`. The gateways then forward 80 to
 every outside address for every pod whose own policy admits it.
@@ -2603,7 +2605,7 @@ explains.
 | `mitstack-require-strict-mtls` | Refuses a PeerAuthentication, Istio's policy for which calls a pod takes, that lets a pod or one of its ports take a call with no workload identity. It admits by name only the five exceptions of the hosting set, the extra components a cluster that hosts the platform runs. The CloudNativePG operator's exception sits in `cnpg-system`, which the policy skips | `components/admission/policies/mitstack-require-strict-mtls.yaml` |
 | `mitstack-disallow-host-path` | Refuses a pod, or a Deployment or other controller whose template makes a pod, that mounts a host path, since a host path reaches the node's file system | `components/admission/policies/mitstack-disallow-host-path.yaml` |
 | `mitstack-require-resource-limits` | Refuses a pod, or a controller whose template makes one, with a container or init container that sets no CPU limit or no memory limit. A LimitRange fills limits only into the pod, after the controller has been admitted, so the template must carry them | `components/admission/policies/mitstack-require-resource-limits.yaml` |
-| `mitstack-restrict-image-registries` | Refuses a pod, or a controller whose template makes one, with a container, init container or ephemeral container whose image is outside `ghcr.io/mitstack-eu/` and mitstack's registry in Amazon ECR, `839001574838.dkr.ecr.eu-central-1.amazonaws.com/`. On a cluster that runs Harbor, it also admits an image under Harbor's address, as [How the cluster admits Harbor's images](#how-the-cluster-admits-harbors-images) explains. It admits by exact reference only the six images talos-cluster-kit pins for pods an operator or a block starts in an app namespace: cert-manager's ACME solver, the CloudNativePG operator, PgBouncer and Postgres 16 images, the sidecar image [the Barman Cloud plugin](#how-a-postgres-cluster-backs-up) adds to a Postgres pod, and `docker.io/library/busybox:1.37.0` at the digest the policy names, the image that the local path provisioner and the mesh probe run and the kube-app-deploy block runs in its `secrets-import` Job. Another busybox tag or digest is refused. Its second policy, `mitstack-restrict-image-registries-ephemeral-containers`, judges a debug container the same way | `components/admission/policies/mitstack-restrict-image-registries.yaml` |
+| `mitstack-restrict-image-registries` | Refuses a pod, or a controller whose template makes one, with a container, init container or ephemeral container whose image is outside `ghcr.io/mitstack-eu/` and mitstack's registry in Amazon ECR, `839001574838.dkr.ecr.eu-central-1.amazonaws.com/`. On a cluster that runs Harbor, it also admits an image under Harbor's address, as [How the cluster admits Harbor's images](#how-the-cluster-admits-harbors-images) explains. It admits by exact reference only seven more images talos-cluster-kit pins. One is the telemetry Collector's, whose cluster copy runs in `mitstack-telemetry`, a namespace the policy judges. The other six are for pods an operator or a block starts in an app namespace: cert-manager's ACME solver, the CloudNativePG operator, PgBouncer and Postgres 16 images, the sidecar image [the Barman Cloud plugin](#how-a-postgres-cluster-backs-up) adds to a Postgres pod, and `docker.io/library/busybox:1.37.0` at the digest the policy names, the image that the local path provisioner and the mesh probe run and the kube-app-deploy block runs in its `secrets-import` Job. Another busybox tag or digest is refused. Its second policy, `mitstack-restrict-image-registries-ephemeral-containers`, judges a debug container the same way | `components/admission/policies/mitstack-restrict-image-registries.yaml` |
 | `mitstack-require-image-digest` | Refuses a pod, or a controller whose template makes one, with a container, init container or ephemeral container whose image does not end in `@sha256:` and 64 hexadecimal digits. A tag may stand before the digest. A tag that moves therefore never changes what runs. It skips only the system namespaces, so it also judges `traefik`, `cert-manager`, `openbao`, `external-secrets` and `local-path-storage`, where every image the kit pins carries its digest. Its second policy, `mitstack-require-image-digest-ephemeral-containers`, judges a debug container the same way | `components/admission/policies/mitstack-require-image-digest.yaml` |
 
 Kyverno's webhooks skip the same system namespaces, so a Kyverno outage
@@ -2759,8 +2761,9 @@ keeps its data in. A namespace labelled `mitstack.dev/database-slice=true` is
 a database slice. The Cilium policy `mitstack-database-slices` lets that
 slice's Postgres instances reach the API server and each other. It admits
 the operator and the node report, the CronJob in `mitstack-node` that posts
-the cluster's state to the platform, on port 8000, and every app slice, a
-namespace labelled `mitstack.dev/subscription`, on port 5432. A pod in any other
+the cluster's state to the platform, on port 8000, every app slice, a
+namespace labelled `mitstack.dev/subscription`, on port 5432, and the telemetry
+Collector's cluster copy on the metrics port 9187. A pod in any other
 namespace gains none of those allows. Each of those flows also admits port
 15008, where a call arrives inside the mesh, as
 [the next section](#how-every-call-between-pods-proves-who-makes-it) explains.
@@ -3125,13 +3128,13 @@ The cluster keeps those roles until the release that removes them.
 | The CNI agent's settings | Put every pod in the mesh, whatever its labels, except the pods of `kube-system`, `istio-system` and `kyverno` and a pod on the host network | `components/render/istio-cni-values.yaml` |
 | `default` in `istio-system` | The mesh-wide PeerAuthentication in `STRICT` mode, so a pod refuses any call that presents no workload certificate | `components/mesh/strict-mtls.yaml` |
 | `mitstack-ambient-probes` | A Cilium policy that admits the kubelet's health probes into every pod. The CNI agent rewrites their source to `169.254.7.127`, so ztunnel can let them past, and Cilium would otherwise drop that address in a default-deny namespace | `components/mesh/probes.yaml` |
-| `mitstack-database-instance-ports` | An Istio AuthorizationPolicy that keeps everyone off the ports of a Postgres instance other than 5432 and 8000, and the node report off every port but 8000. Port 8000 is where the instance manager, the CloudNativePG process inside each Postgres pod, answers | `components/mesh/cloudnative-pg.yaml` |
-| `mitstack-database-instance-callers` | An Istio AuthorizationPolicy that admits any caller to 5432 of a Postgres instance and only the CloudNativePG operator and the node report to 8000. Istio admits a call that one ALLOW policy of the pod matches, so the policy below adds an instance's own siblings. It syncs in Argo CD wave -1, one wave before `mitstack-database-instance-ports`, because that DENY no longer names who may call 8000 and Argo CD v3.5.5 applies the objects of one kind in one wave at the same time. Argo CD starts the next wave without waiting for istiod to push this policy to ztunnel. A window therefore remains only if that push takes longer than the 2 seconds Argo CD waits between waves, which is the v3.5.5 default and which the kit does not change. That window is unmeasured. A stated limit: an app whose own repository runs a CloudNativePG Cluster in its own namespace can admit callers to that Cluster's port 8000, though to no other database's | `components/mesh/cloudnative-pg.yaml` |
+| `mitstack-database-instance-ports` | An Istio AuthorizationPolicy that keeps everyone off the ports of a Postgres instance other than 5432, 8000 and 9187, every caller but the telemetry Collector's cluster copy off the metrics port 9187, and the node report off every port but 8000. Port 8000 is where the instance manager, the CloudNativePG process inside each Postgres pod, answers | `components/mesh/cloudnative-pg.yaml` |
+| `mitstack-database-instance-callers` | An Istio AuthorizationPolicy that admits any caller to 5432 of a Postgres instance, only the CloudNativePG operator and the node report to 8000, and only the telemetry Collector's cluster copy to 9187. Istio admits a call that one ALLOW policy of the pod matches, so the policy below adds an instance's own siblings. It syncs in Argo CD wave -1, one wave before `mitstack-database-instance-ports`, because that DENY no longer names who may call 8000 and Argo CD v3.5.5 applies the objects of one kind in one wave at the same time. Argo CD starts the next wave without waiting for istiod to push this policy to ztunnel. A window therefore remains only if that push takes longer than the 2 seconds Argo CD waits between waves, which is the v3.5.5 default and which the kit does not change. That window is unmeasured. A stated limit: an app whose own repository runs a CloudNativePG Cluster in its own namespace can admit callers to that Cluster's port 8000, though to no other database's | `components/mesh/cloudnative-pg.yaml` |
 | `mitstack-database-peers-<cluster>` | The AuthorizationPolicy the Kyverno policy `mitstack-generate-database-peers` writes in each database's namespace for its CloudNativePG Cluster. It admits that Cluster's own instances, which run under the service account named after the Cluster, to 8000 of each other, since an instance calls its siblings' instance managers there. The instances of another database stay refused | `components/admission/policies/mitstack-generate-database-peers.yaml` |
 | `mitstack-kyverno-generate-database-peers` | A ClusterRole whose rights Kubernetes adds to Kyverno's background controller, the part of Kyverno that writes what a generating policy generates. It lets that controller write the AuthorizationPolicies above and read CloudNativePG Clusters. It comes before the policy, in the policy's file and in wave -1, as the paragraph above the table explains | `components/admission/policies/mitstack-generate-database-peers.yaml` |
 | `mitstack-kyverno-report-database-peers` | A ClusterRole whose rights Kubernetes adds to Kyverno's reports controller. It lets that controller read CloudNativePG Clusters, since Kyverno marks a generating policy ready only once that controller may read what the policy matches. It also comes before the policy, in the policy's file and in wave -1, as the paragraph above the table explains | `components/admission/policies/mitstack-generate-database-peers.yaml` |
 | `mitstack-kyverno-database-peers` and `mitstack-kyverno-database-reports` | The same rights as the two roles above, in a manifest of their own that a node applies after the policy. Upgraded clusters hold them from earlier releases, as the paragraph above the table explains. The kit keeps this manifest, since removing it would change the `TalosName` of every manifest after it. A `TalosName` is the numbered name each manifest carries, such as `60-mitstack-database-peers-access`, and a node applies manifests in the order of those numbers | `components/mesh/database-peers-access.yaml` |
-| Argo CD's mesh policies | Admit port 15008 between the same Argo CD pods the chart's own network policies admit | `components/mesh/argocd.yaml` |
+| Argo CD's mesh policies | Admit port 15008 between the same Argo CD pods the chart's own network policies admit, and to the application controller from the telemetry Collector's cluster copy, which scrapes it | `components/mesh/argocd.yaml` |
 | The mesh probe's target | A pod in namespace `mitstack-mesh-probe` that answers on port 8080, which the node report and its outside probe call, as [the next section](#how-the-node-report-shows-the-mesh-refusing-a-call) explains | `components/mesh/probe.yaml` |
 
 istiod injects no sidecar, because `components/render/istiod-values.yaml`
@@ -3194,16 +3197,20 @@ port, which ztunnel enforces, limits the ports again. For a Postgres instance
 these are `mitstack-database-instance-ports`, `mitstack-database-instance-callers`
 and the peer policy of its database.
 
-Three kinds of caller hold no workload identity. The API server calls each
-admission webhook, a web client outside the cluster calls Traefik, and the
-telemetry Collector's cluster copy, the one copy of the Collector that serves
-the whole cluster, which [What the Collector reads](#what-the-collector-reads)
-describes, runs in `kube-system` outside the mesh and
-[scrapes Argo CD, OpenBao and the egress guard](#what-the-cluster-copy-scrapes).
-A PeerAuthentication with a port-level exception lets that port alone take a
+Two kinds of caller hold no workload identity. The API server calls each
+admission webhook, and a web client outside the cluster calls Traefik. A
+PeerAuthentication with a port-level exception lets that port alone take a
 call without an identity, and the Cilium policies still decide who reaches it.
-The Collector also looks for each CloudNativePG instance, but a database has no
-such exception, so its metrics port refuses the Collector.
+
+Three metrics ports carry the same exception. Their one caller is the telemetry
+Collector's cluster copy, the one copy of the Collector that serves the whole
+cluster, which [What the Collector reads](#what-the-collector-reads) describes.
+It runs in the mesh and calls them with its own identity, so it does not need
+the exception. On OpenBao and the egress guard an AuthorizationPolicy refuses
+every other caller, and one without an identity is such a caller. A database
+instance's metrics port has no exception, and takes
+[the cluster copy's scrape](#what-the-cluster-copy-scrapes) by its identity
+alone.
 
 | PeerAuthentication | Port that takes a call without an identity | Who calls it |
 |---|---|---|
@@ -4238,7 +4245,7 @@ by digest, which every gateway mirrors, in three copies:
 | Copy | How it runs | What it reads |
 |---|---|---|
 | `mitstack-telemetry-node` | A DaemonSet on every node, the control plane included | Each container's log under `/var/log/pods`, except its own, the node, pod, container and volume metrics of its node's kubelet, and what [the pods on its node push](#how-an-app-on-the-cluster-pushes-its-own-telemetry) |
-| `mitstack-telemetry-cluster` | A Deployment of one replica on a control-plane node, since a second would send each event twice | The API server's events, the cluster's metrics, among them each node's `Ready` condition, and what it [scrapes from Argo CD, OpenBao, the egress guard and the databases](#what-the-cluster-copy-scrapes) |
+| `mitstack-telemetry-cluster` | A Deployment of one replica on a control-plane node, since a second would send each event twice. It runs in the namespace `mitstack-telemetry`, and the other two copies in `kube-system` | The API server's events, the cluster's metrics, among them each node's `Ready` condition, and what it [scrapes from Argo CD, OpenBao, the egress guard and the databases](#what-the-cluster-copy-scrapes) |
 | `mitstack-telemetry-host` | A DaemonSet on every node's own network, the control plane included, with no service-account token | The lines of each Talos service, such as etcd, machined, the kubelet, apid, containerd and trustd, and the kernel's lines as the service `kernel`, all on `127.0.0.1:5170` |
 
 Talos writes each line as unencrypted JSON to the node's loopback, which only a pod
@@ -4464,17 +4471,31 @@ cluster port, 9102, to the loopback address alone. The `telemetry` stanza of
 OpenBao's configuration keeps its Prometheus metrics for 24 hours and leaves
 the host name out of each name.
 
-`kube-system` is outside the mesh, so the Collector presents no workload
-identity. A port-level exception lets 8082 on Argo CD's application controller,
-9101 on each OpenBao member and 4751 on each guard replica take its call. On
-OpenBao the AuthorizationPolicy `mitstack-openbao-ports` refuses any caller
-inside the mesh on 9101, and the Cilium policy `mitstack-hosting-flows` admits
-the cluster copy alone. On the guard, `mitstack-egress-guard-ports` and the
-guard's flows do the same for 4751, as
-[the section on the guard](#how-a-copy-reaches-the-outside-through-the-egress-guard)
-describes. Argo CD's
-chart already admits a call to its metrics port from every namespace, so any
-pod outside the mesh can read Argo CD's application names, repositories and
+The cluster copy runs in the namespace `mitstack-telemetry`, which is in the
+mesh, under a service account of its own. Every scrape therefore carries the
+identity `cluster.local/ns/mitstack-telemetry/sa/mitstack-telemetry-cluster`.
+A few policies decide how far that identity reaches:
+
+- The Cilium policy `mitstack-telemetry-flows` lets the pod call cluster DNS,
+  the API server, the hosts the export's endpoints name and the scrape targets
+  above, and nothing else. A backend that runs as a pod in the cluster itself
+  is no such host, so this copy cannot push to it.
+- The AuthorizationPolicy `mitstack-telemetry-scrapes`, in Istio's root
+  namespace, refuses that identity on every port that is no metrics port,
+  because Cilium sees every call inside the mesh on 15008 alone.
+- On OpenBao, `mitstack-openbao-ports` refuses every caller but that identity
+  on 9101, and `mitstack-hosting-flows` admits the cluster copy's pod alone.
+- On the guard, `mitstack-egress-guard-ports` and the guard's flows do the same
+  for 4751, as
+  [the section on the guard](#how-a-copy-reaches-the-outside-through-the-egress-guard)
+  describes.
+- On a database instance, `mitstack-database-instance-ports` and
+  `mitstack-database-instance-callers` do the same for 9187, and
+  `mitstack-database-slices` admits the cluster copy's pod alone.
+
+Argo CD's chart already admits a call to its metrics port from every namespace,
+and a port-level exception lets that port take a call without an identity. So
+any pod outside the mesh can read Argo CD's application names, repositories and
 states there. Only `kube-system`, `istio-system`, `kyverno` and the host
 network hold such pods.
 
@@ -4519,14 +4540,16 @@ another one, a replica cluster, reports them from every instance. A failover
 moves the primary's role to another pod, so an alert rule groups by
 `cnpg_cluster` and the namespace rather than by pod.
 
-No instance answers this job today, for three reasons. The Cilium policy
-`mitstack-database-slices` does not open 9187 on an app's database. The mesh
-refuses a call without an identity, and
-[the Collector runs outside it](#what-the-cluster-copy-scrapes). The policy
-`mitstack-database-instance-ports` refuses every caller on every port but 5432
-and 8000. Every instance's `up`
-therefore reads 0, none of the four times leaves the cluster, and a builder's
-backup alert has nothing to read.
+Each of the plugin's two times reads 0 while there is no such backup, so a
+rule on the age of the newest backup also fires for a database that has none.
+
+[The Collector's cluster copy](#what-the-cluster-copy-scrapes) reads every
+instance in a namespace labelled `mitstack.dev/database-slice=true`. An
+instance outside such a namespace gets no Cilium rule from the kit that opens
+9187, and an instance whose Cluster turns on TLS for its metrics does not
+answer the job's plain HTTP. Either one's `up` reads 0. The tests judge the
+rendered policies and run the Collector with no policy in between, so none
+here sends the scrape through a running mesh.
 
 ### Which metrics leave the cluster
 
@@ -4611,6 +4634,9 @@ count each time a process touched memory the kernel had to fetch.
 | `TestTelemetryAnswers_APanelOrRuleReadingAMetricOffTheKeepListOrARangeUnderTwoReadsFailsNamingIt` | `telemetryReadMetrics` is exactly the names the kit's metric queries read, and every range a metric query reads, such as `[5m]`, spans at least two reads |
 | `TestTelemetryCollector_ANewClusterBoundToACockpitSendsOnlyTheKeptNamesEvery60SecondsAndWhatAnAppPushesUnchanged` | Each copy reads every 60 seconds, its filter passes each kept name with dots or underscores and drops names such as `k8s.node.memory.rss` and `scrape_duration_seconds`, and the `metrics/otlp` pipeline holds no name filter |
 | `TestTelemetryCollector_TheClusterCopyLooksForEveryNamespacesDatabaseInstancesAndKeepsOfEachItsFourBackupTimes` | The `cloudnative-pg` job selects each database instance's `metrics` port in every namespace, names its server and keeps the four backup times alone |
+| `TestTelemetryCollector_TheClusterCopyReachesTheAPIServerItsScrapeTargetsAndItsBackendAlone` | The rendered Cilium policy gives the cluster copy those calls and no caller, and the mesh policy refuses its identity on every port that is no metrics port |
+| `TestTelemetryCollector_TheClusterCopyRunsInANamespaceAndUnderAnAccountOfItsOwnWhileTheOtherCopiesStayInKubeSystem` | The cluster copy's namespace and account, and that the node and host copies stay in `kube-system` |
+| `TestTelemetryCollector_EachCopysAccountHoldsOnlyTheRightsItsReceiversUse` | The rights of each copy's account, no more than its receivers use |
 | `TestCollector_TheNodeCopySendsOfTheKubeletsNodeGaugesOnlyThoseTheKitKeeps` | The pinned Collector, run against a stand-in kubelet, sends its node's kept gauges and drops `rss`, `usage` and the page faults |
 | `TestCollector_TheClusterCopySendsTheEgressGuardsRefusalCounterThroughTheKeepListUnderTheNameItsPageGivesIt` | The pinned Collector's cluster copy scrapes a guard pod's page and sends its counter as `egress_guard_refused_tunnels_total`, the name the guard's rule reads |
 | `TestCollector_TheClusterCopySendsEachDatabasesFourBackupTimesAloneNamingItsServerNamespaceAndPod` | The pinned Collector's cluster copy, reading a stand-in page for a database of three instances and one of a single instance in another namespace, with no policy in between, sends the four backup times alone, each with its server, namespace, pod, app and subscription |
@@ -4753,10 +4779,10 @@ Cilium policy `mitstack-hosting-flows` opens the push for every app at once. It
 picks each pod whose namespace carries `mitstack.dev/subscription` and allows
 its calls to the Collector's node copy on port 4318 alone. That opens no other
 port and no other pod in `kube-system`, and an app's block needs no policy of
-its own for it. The Collector runs outside Istio's mesh, so a push from a pod
-in the mesh arrives on 4318 itself rather than on the mesh's port 15008. No
-Cilium policy selects the Collector with its default deny left on, and
-`kube-system` gets no `mitstack-default-deny`, so the Collector takes the push.
+its own for it. The node copy runs in `kube-system`, outside Istio's mesh, so a
+push from a pod in the mesh arrives on 4318 itself rather than on the mesh's
+port 15008. No Cilium policy selects the node copy with its default deny left
+on, and `kube-system` gets no `mitstack-default-deny`, so it takes the push.
 `TestHosting_LetsEveryPodInAnAppsNamespacePushToTheCollectorsNodeCopyOnItsOTLPPortAlone`
 in `components/hosting_test.go` checks each of these against the rendered
 policies. No test here sends a push across a live cluster's policies.
@@ -4766,7 +4792,8 @@ policies. No test here sends a push across a live cluster's policies.
 The CronJob `mitstack-telemetry-lease` in `mitstack-node` runs
 `cluster-tokens.sh lease` every 15 minutes, with the report token as its bearer:
 
-1. It reads the Secret `mitstack-telemetry-token` in `kube-system` and its
+1. It reads the Secret `mitstack-telemetry-token` in `kube-system`, which the
+   node and host copies mount, and its
    annotations `mitstack.dev/lease-expires-at` and
    `mitstack.dev/lease-signals`. When the Secret holds a token with more than
    11 hours left, leased for the signals the job names, the run ends there. A
@@ -4782,6 +4809,12 @@ The CronJob `mitstack-telemetry-lease` in `mitstack-node` runs
    it asked for, into the Secret in one merge patch. A Collector that starts
    or stops exporting traces therefore gets a token for its signals on the
    job's next run, however long the old token had left.
+
+   A pod mounts a Secret of its own namespace alone, so every run, one that
+   leases nothing included, also writes the token the Secret holds into the
+   Secret of the same name in `mitstack-telemetry`, which the cluster copy
+   mounts. The cluster holds one push token, in two places. When that write
+   fails, the run fails and names the namespace.
 4. A call to the platform or the Kubernetes API that meets no answer, or a
    408, 429, 500, 502, 503 or 504, is made again every 15 seconds for the first ten minutes
    of the run, inside the 15 minutes before the next one starts. Any other
@@ -4796,8 +4829,8 @@ The CronJob `mitstack-telemetry-lease` in `mitstack-node` runs
    question, list or patch that fails or is refused fails the run after the
    token is written.
 
-The job's own account may read and patch that one Secret and create none. A
-plane that runs the lease job also serves the manifest
+The job's own account may read and patch the Secret in `kube-system`, patch
+the one in `mitstack-telemetry`, and create none. A plane that runs the lease job also serves the manifest
 `mitstack-lease-finished-jobs`. Its Role
 `mitstack-telemetry-lease-finished-jobs` lets the account list and patch Jobs
 in `mitstack-node`. Ahead of the Role, in file order and in an earlier sync
@@ -4806,10 +4839,17 @@ that patch as the report's own policy limits the report's. Until the manifest
 lands, every run prints that one line, the job's older failed pods stay, and
 Argo CD shows the component missing.
 
-The Collector's account holds no right on Secrets, and each copy reads the token
-from the Secret mounted as a file and sends it under the export's header.
+No account of the Collector holds a right on Secrets, and each copy reads the
+token from the Secret mounted as a file and sends it under the export's header.
 Kubernetes starts no pod whose Secret lacks a key the pod names, so the
 Collector starts once the lease job's first run writes the token.
+
+Older releases, v0.257.0 among them, ran the cluster copy in `kube-system`. The
+upgrade to a release that runs it in `mitstack-telemetry` deletes the old Deployment before it creates the new one,
+so no series is sent twice. The new pod waits for the token until the lease
+job's next run, at most 15 minutes away. The cluster's events and metrics and
+the scraped series have a gap for that time, so an alert that fires on a
+missing series can fire once during that upgrade.
 
 A cluster with runner services leases its runner GitHub token the same
 way, through `cluster-tokens.sh runner-lease` every 30 minutes, as
@@ -6563,9 +6603,8 @@ a call from a control-plane node. Traefik's policy admits the nodes labelled
 Each flow between two pods on a named port also admits port 15008, where the
 call arrives inside the mesh. The AuthorizationPolicy `mitstack-openbao-ports`
 in `components/hosting/mesh.yaml` keeps the ports themselves: OpenBao takes
-calls on 8200, on 8201 from its own members alone, and on 9101 only from a
-caller outside the mesh, which `mitstack-hosting-flows` narrows to the
-Collector's cluster copy. The same file holds the hosting set's five port-level exceptions that
+calls on 8200, on 8201 from its own members alone, and on 9101 only from the
+telemetry Collector's cluster copy, by its workload identity. The same file holds the hosting set's five port-level exceptions that
 [the mesh section](#how-every-call-between-pods-proves-who-makes-it) lists.
 
 External Secrets reads SSM parameters, AWS's store of configuration values,
@@ -6630,8 +6669,9 @@ The guard counts each tunnel it refuses, by reason, in a counter it serves on
 its metrics port, 4751, apart from the tunnel port. The guard's flows let the
 telemetry Collector's cluster copy alone reach that port. A copy's call inside
 the mesh reaches Cilium on 15008 whatever port it is for, so the
-AuthorizationPolicy `mitstack-egress-guard-ports` refuses every mesh caller on
-4751 and every caller on a port other than 4750 and 4751. The alert
+AuthorizationPolicy `mitstack-egress-guard-ports` refuses every caller but the
+Collector's cluster copy on 4751, and every caller on a port other than 4750
+and 4751. The alert
 `EgressGuardRefusingTunnels` sums both replicas' refusals for one reason over
 five minutes. It fires, naming the cluster and the reason, once that sum passes
 the threshold its expression holds, 20. The guard serves each reason at zero
@@ -11736,7 +11776,7 @@ its own below and keeps Talos's default network.
    import sys, yaml
    keep = []
    for d in yaml.safe_load_all(open("components/testdata/golden/telemetry-collector.yaml")):
-       if d and (d["kind"] in ("ServiceAccount", "ClusterRole", "ClusterRoleBinding") or d["metadata"]["name"] == "mitstack-telemetry-host"):
+       if d and d["metadata"]["name"] in ("mitstack-telemetry", "mitstack-telemetry-host"):
            if d["kind"] == "ConfigMap":
                c = yaml.safe_load(d["data"]["config.yaml"])
                c["exporters"] = {"debug": {"verbosity": "detailed", "sampling_initial": 1000000, "sampling_thereafter": 1}}

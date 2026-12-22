@@ -145,6 +145,7 @@ func (p Plane) ownComponents(enrolmentToken string, poolWorkers []Server) ([]com
 		"RepositoryCredential": credential,
 		"LeaseResource":        p.Telemetry.Resource,
 		"LeaseContainer":       telemetryLease,
+		"TelemetryNamespace":   components.TelemetryNamespace,
 		"BurstLabel":           components.BurstLabel,
 		"ControlPlaneLabel":    components.ControlPlaneLabel,
 	}

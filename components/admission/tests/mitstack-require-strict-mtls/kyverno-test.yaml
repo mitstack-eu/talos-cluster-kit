@@ -23,12 +23,12 @@ results:
   - refused-require-strict-mtls-disable
   - refused-require-strict-mtls-port
   - mitstack-admission-probe/mitstack-traefik-web
+  - openbao/mitstack-openbao-metrics
+  - mitstack-egress/mitstack-egress-guard-metrics
   result: fail
 - isValidatingPolicy: true
   policy: mitstack-require-strict-mtls
   kind: PeerAuthentication
   resources:
   - traefik/mitstack-traefik-web
-  - openbao/mitstack-openbao-metrics
-  - mitstack-egress/mitstack-egress-guard-metrics
   result: skip

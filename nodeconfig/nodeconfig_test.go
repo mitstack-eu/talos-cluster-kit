@@ -513,7 +513,7 @@ func TestRender_PutsEveryPodButKubeSystemsIstiosAndKyvernosInTheMeshFromTheMirro
 	assert.Equal(t, "true", cilium["bpf-lb-sock-hostns-only"], "Cilium's socket load balancing would hide service calls from ztunnel")
 }
 
-func TestRender_RefusesACallWithoutAWorkloadIdentityButOnTheWebhookWebAndScrapedMetricsPorts(t *testing.T) {
+func TestRender_RefusesACallWithoutAWorkloadIdentityButOnTheWebhookAndWebPorts(t *testing.T) {
 	set, err := components.Hosting(testutil.HostingInputs(t))
 	require.NoError(t, err)
 	var peers []map[string]any
@@ -549,10 +549,7 @@ func TestRender_RefusesACallWithoutAWorkloadIdentityButOnTheWebhookWebAndScraped
 		"cert-manager/mitstack-trust-manager-webhook":        permissive(6443),
 		"external-secrets/mitstack-external-secrets-webhook": permissive(10250),
 		"traefik/mitstack-traefik-web":                       permissive(8000, 8443),
-		"argocd/mitstack-argocd-controller-metrics":          permissive(8082),
-		"openbao/mitstack-openbao-metrics":                   permissive(9101),
-		"mitstack-egress/mitstack-egress-guard-metrics":      permissive(components.EgressGuardMetricsPort),
-	}, got, "a port takes calls without a workload identity that neither the API server, an outside web client nor the telemetry Collector makes")
+	}, got, "a port takes calls without a workload identity that neither the API server nor an outside web client makes")
 }
 
 func TestRender_AdmitsZtunnelsPortWhereverArgoCDsChartAdmitsACallBetweenItsPods(t *testing.T) {

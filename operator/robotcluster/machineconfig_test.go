@@ -891,22 +891,8 @@ func TestUpdate_ReadsNoNodeOnTheReleaseFromAReportMadeBeforeTheClustersNewestSer
 	t.Parallel()
 	e := standingCluster(t)
 	plant(e, noderollout.Path(e.Release(), first))
-	var newest time.Time
-	for _, r := range []controlplane.Role{controlplane.RoleGateway, controlplane.RoleNode, controlplane.RoleCloudWorker} {
-		for _, s := range e.ByRole(r) {
-			if s.Created.After(newest) {
-				newest = s.Created
-			}
-		}
-	}
-	report := e.Report()
-	madeAt := newest.Add(-time.Minute)
-	report["madeAt"] = madeAt
-	for _, gw := range report["gateways"].([]map[string]any) {
-		gw["probedAt"] = e.Now
-	}
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(report)
+	madeAt := newestCreated(e).Add(-time.Minute)
+	sendReportMadeAt(e, e.Report(), madeAt)
 
 	obs := e.Observe()
 	e.EnsureOrWait("the subscribe on a report made before the newest server")

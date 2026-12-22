@@ -9262,7 +9262,7 @@ none, which `TestPlane_TheKitRequiresNeitherBlockKitNorOperatorKit` checks.
 This code is built on block-kit's handler and request types, so it lives in a
 module with its own `go.mod`. A block that requires the kit inherits no
 block-kit release from it. A block that requires the operator module or the
-robot cluster module inherits block-kit v0.115.2, a release with the egress
+robot cluster module inherits block-kit v0.115.3, a release with the egress
 forwarder and the fetch loop `Main` starts, the log-values operation the logs reader answers and
 the store-failure mark it sets when the Cockpit fails a read. The operator module requires no release of the
 kit itself.
@@ -9384,6 +9384,18 @@ unknown and a subscribe waits, and neither fails. A test that needs the
 rate-limit hold sets `Config.CloudAPI` to `CloudAPIAt(fake.Serve(t), cfg.Block)`,
 where `fake` is the test's `cloudtest.Fake`, so the cluster's Cloud calls reach
 that fake over HTTP through block-kit's client.
+
+GitHub allows 80 requests a minute that create content. A commit to the cluster
+repository spends one on each file it adds or changes and two more on the commit
+itself. The first component set the operator commits for a cluster that hosts
+the platform holds more than 80 files, so block-kit's GitHub client sends the
+rest a minute after the first. When that minute ends after the subscribe's own
+deadline, the subscribe answers pending and names the time to call again. The
+next subscribe to the same operator process sends only the files still missing.
+The main branch moves once every file of the commit is sent, so Argo CD never
+reads half of one.
+`ghapi.ContentPace` in block-kit counts the requests, and `rollOut` in
+`operator/robotcluster/rollout.go` makes the commit.
 
 `Config.DeclaredSize` is the one control-plane size the block's manifest lists
 servers for. The platform keeps a subscribe pending until every server the
@@ -9610,6 +9622,11 @@ clock a minute per subscribe until the cluster reads present.
 e := robotclustertest.New(t, "sub_0c10d0a1b2c3", robotclustertest.WithOperator(clusterConfig()))
 obs, err := e.Settle()
 ```
+
+The harness's clock is `e.Now`. Its GitHub client counts requests a minute on
+that clock and never sleeps. A call's deadline runs on the real clock, so a test
+sets `e.Now` ahead of the real time to see a subscribe answer pending at
+GitHub's limit.
 
 The harness also serves the platform's mailbox routes for the subscription, at
 `e.Mail`. Each clock step plays every helper that stands: it reads the step

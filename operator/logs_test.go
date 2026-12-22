@@ -644,6 +644,9 @@ func TestLogsReader_ARequestNamingNoFilterAnswersThePlaceableLinesOfItsOwnSubscr
 			podLine("kube-system", "coredns-1", "sub_other_cluster", time.Minute, "another cluster's coredns"),
 		}, want: []string{"2026-11-30T11:58:00Z node/cp-1/etcd own cluster's etcd"}},
 		"a window in which the cluster wrote nothing answers no lines, not a failure": {records: records, own: own, want: []string{}},
+		"a record whose namespace is a pattern or too long widens the query to no other namespace": {records: hosting(ownShop,
+			operator.HostedApp{Namespace: ".*", OrgID: ownOrg}, operator.HostedApp{Namespace: "app-shop|app-rival", OrgID: ownOrg},
+			operator.HostedApp{Namespace: strings.Repeat("a", 64), OrgID: ownOrg}), own: own, want: []string{}},
 		"a line carrying structured metadata answers its text": {records: records, own: own, raw: `{"data":{"resultType":"streams","result":[{"stream":{"k8s_namespace_name":"app-shop","k8s_pod_name":"web-1","mitstack_subscription_id":"sub_9"},"values":[["` +
 			nanos(logsNow.Add(-time.Minute)) + `","order placed",{"trace_id":"4bf92f35"}]]}]}}`, want: []string{"2026-11-30T11:59:00Z app-shop/web-1 order placed"}},
 	} {
@@ -775,11 +778,15 @@ func TestLogsReader_ValuesAnswerTheNodesOrServicesTheSubscriptionsVisibleLinesNa
 
 func TestLogsReader_RefusesAFilterOutsideItsBoundOrThatItDoesNotApplyAndForValuesAnyFilterButTheWindow(t *testing.T) {
 	lines, values := operator.LogsReader.Read, operator.LogsReader.Values
+	var listed contract.LogsFilters
+	require.NoError(t, json.Unmarshal([]byte(`{"container":["web"]}`), &listed))
 	for name, tc := range map[string]struct {
 		read    logsRead
 		filters contract.LogsFilters
 		names   string
 	}{
+		"lines of a filter the reader does not apply, sent as a list":     {lines, listed, "filters.container"},
+		"lines of a namespace that is no namespace name":                  {lines, withOwn(t, contract.LogsFilters{}, map[string]string{"namespace": "App_Shop"}), "filters.namespace"},
 		"lines of a service that is no service name":                      {lines, contract.LogsFilters{Service: "Etcd!"}, "filters.service"},
 		"lines of a filter the reader does not apply, beside one it does": {lines, withOwn(t, contract.LogsFilters{}, map[string]string{"container": "web", "pod": "web-7d9"}), "filters.container"},
 		"values of a namespace":                                           {values, withOwn(t, contract.LogsFilters{}, map[string]string{"namespace": "app-shop"}), ""},

@@ -13,14 +13,16 @@ import (
 const imageCheck = "scripts/image-check.sh"
 
 // runImageCheck checks ref with a go that logs each run as ran with the images it was handed, failing one whose
-// arguments hold STUB_GO_FAIL, and a docker whose cat answers with the kit's own copy of the script, or STUB_CAT when set.
+// arguments hold STUB_GO_FAIL, and a docker whose cat answers with the kit's own copy of the script, or STUB_CAT when
+// set, and which fails a command whose arguments hold STUB_DOCKER_FAIL.
 func runImageCheck(t *testing.T, ref string, env ...string) (string, []string, error) {
 	t.Helper()
 	tools := testutil.NewTools(t, map[string]string{
 		"ran": "",
 		"go": `ran "$* TOOLS_IMAGE=${TOOLS_IMAGE:-} RUNNER_IMAGE=${RUNNER_IMAGE:-}"
 [ -z "${STUB_GO_FAIL:-}" ] || [[ "$*" != *"$STUB_GO_FAIL"* ]]`,
-		"docker": `[ "${*: -2:1}" = cat ] || exit 0
+		"docker": `[ -z "${STUB_DOCKER_FAIL:-}" ] || [[ "$*" != *"$STUB_DOCKER_FAIL"* ]] || exit 1
+[ "${*: -2:1}" = cat ] || exit 0
 if [ -n "${STUB_CAT:-}" ]; then echo "$STUB_CAT"; else cat "$(find . -name "$(basename "${*: -1}")" -path '*/scripts/*' -not -path '*/testdata/*')"; fi`,
 	})
 	out, err := testutil.RunBash(t, `bash `+imageCheck+` "$1"`, tools.Env(env...), ref)
@@ -44,8 +46,12 @@ func TestImageCheck_RunsTheToolsImagesSuitesAgainstTheImageTheTemplateBuilt(t *t
 }
 
 // Every check runs even after one fails, so one run reports them all, and any failure fails the image gate.
-func TestImageCheck_RunsEveryCheckAndThenFailsOnAFailedSuiteOrAnotherCopyOfAScript(t *testing.T) {
-	for name, env := range map[string]string{"a failed suite": "STUB_GO_FAIL=TestAPIServer_", "another copy of a script": "STUB_CAT=echo stale"} {
+func TestImageCheck_RunsEveryCheckAndThenFailsOnAFailedSuiteCommandOrAnotherCopyOfAScript(t *testing.T) {
+	for name, env := range map[string]string{
+		"a failed suite":           "STUB_GO_FAIL=TestAPIServer_",
+		"a failed command":         "STUB_DOCKER_FAIL=kubescape version",
+		"another copy of a script": "STUB_CAT=echo stale",
+	} {
 		out, calls, err := runImageCheck(t, toolsImageRef, env)
 
 		assert.Error(t, err, "the image gate passed %s; output: %s", name, out)

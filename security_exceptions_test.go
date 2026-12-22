@@ -1,4 +1,4 @@
-// Each exception names a finding the owner reviewed, on a file the kit still renders, probes with or holds the defined value in.
+// Each exception links an upstream proof and names a finding on a file the kit still renders, probes with or ships.
 package talosclusterkit
 
 import (
@@ -39,11 +39,12 @@ var reviewedExceptions = [][2]string{
 	{"trivy:KSV-0017", refusedAdmissionProbe},
 }
 
-// definedValueExceptions key each finding on a value an upstream specification defines to the text its file must hold.
+// definedValueExceptions key each finding on a value an upstream specification defines to the text its rendered manifest
+// must hold, or to none for Go source, whose package's own tests prove the value it sends or checks.
 var definedValueExceptions = map[[2]string]string{
 	{"gitleaks:generic-api-key", "components/harbor/harbor.yaml"}:                     "checksum/secret",
-	{"semgrep:kit.security.semgrep.go.go-weak-hash", "packagecache/npm.go"}:           "dist.Shasum",
-	{"semgrep:kit.security.semgrep.go.go-weak-hash", "cmd/scratch-cluster/harbor.go"}: "Content-MD5",
+	{"semgrep:kit.security.semgrep.go.go-weak-hash", "packagecache/npm.go"}:           "",
+	{"semgrep:kit.security.semgrep.go.go-weak-hash", "cmd/scratch-cluster/harbor.go"}: "",
 }
 
 func securityExceptions(t *testing.T) []settingsException {
@@ -57,7 +58,7 @@ func securityExceptions(t *testing.T) []settingsException {
 	return file.Exceptions
 }
 
-func TestSecurityExceptions_HoldOnlyTheFindingsTheOwnerReviewedEachProvenUpstream(t *testing.T) {
+func TestSecurityExceptions_HoldOnlyTheReviewedSettingsAndTheValuesUpstreamDefinesEachProvenUpstream(t *testing.T) {
 	var held [][2]string
 	for _, e := range securityExceptions(t) {
 		held = append(held, [2]string{e.Rule, e.Object})
@@ -65,7 +66,7 @@ func TestSecurityExceptions_HoldOnlyTheFindingsTheOwnerReviewedEachProvenUpstrea
 	}
 
 	assert.ElementsMatch(t, slices.AppendSeq(slices.Clone(reviewedExceptions), maps.Keys(definedValueExceptions)), held,
-		"no Go module, image or unreviewed finding is excepted")
+		"no Go module, image or other finding is excepted")
 }
 
 func TestSecurityExceptions_EachNamesAFileTheKitStillRendersProbesWithOrHoldsTheDefinedValueIn(t *testing.T) {
@@ -84,6 +85,7 @@ func TestSecurityExceptions_EachNamesAFileTheKitStillRendersProbesWithOrHoldsThe
 		case e.Object == refusedAdmissionProbe:
 			assert.NotEmpty(t, raw, "the node report's refused probe %s is still in the kit", e.Object)
 		case defined:
+			assert.NotEmpty(t, raw, "%s on %s names a file the kit still ships", e.Rule, e.Object)
 			assert.Contains(t, string(raw), value, "%s on %s still holds the value its proof defines", e.Rule, e.Object)
 		default:
 			assert.Contains(t, rendered, e.Object, "%s on %s names a file a component set renders", e.Rule, e.Object)

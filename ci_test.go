@@ -145,7 +145,7 @@ func TestCI_BuildsTestsScansAndPushesTheKitsGoAndImagesThroughTheGoTemplateAtIts
 	assert.Equal(t, true, job.With["race"], "the suites run under the race detector")
 	assert.Contains(t, job.With["setup"], `echo "GOFLAGS=-timeout=45m" >> "$GITHUB_ENV"`,
 		"the control plane's and the robot cluster's race runs take longer than go test's default ten minutes")
-	assert.EqualValues(t, 4, job.With["test-shards"], "the robot cluster's race run alone took 45 minutes on one runner")
+	assert.EqualValues(t, 4, job.With["test-shards"], "the robot cluster's race run does not fit that timeout on one runner")
 	assert.Equal(t, map[string]string{"contents": "read", "packages": "write", "id-token": "write"}, job.Permissions,
 		"the template pushes with the run's token and signs keyless")
 	assert.NotRegexp(t, `go vet|golangci-lint|govulncheck`, string(raw), "the template alone vets, lints and scans the Go")

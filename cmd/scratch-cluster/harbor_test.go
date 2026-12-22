@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -551,6 +552,19 @@ func TestBucketDeleteAnswer_RefusesABucketScalewayKept(t *testing.T) {
 
 	require.Error(t, err, "a bucket Scaleway kept")
 	assert.Contains(t, err.Error(), "BucketNotEmpty", "Scaleway's own code")
+}
+
+func TestScalewaySend_SendsAPayloadWithTheContentMD5S3AsksFor(t *testing.T) {
+	tools := testutil.NewTools(t, map[string]string{"curl": "printf 200"})
+	t.Setenv("PATH", tools.Dir+":"+os.Getenv("PATH"))
+
+	status, _, err := scalewaySend(context.Background(), inputs{}, http.MethodPut, "https://bucket.example/?tagging", []byte("<Tagging/>"))
+
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, status)
+	calls := tools.Calls(t)
+	require.Len(t, calls, 1)
+	assert.Contains(t, calls[0], " -H Content-MD5: 5MKq9Afjj8VFAV5vB64atA== ", "the header is the base64 of the payload's MD5, as openssl prints it")
 }
 
 func TestBucketToDelete_TakesOnlyABucketTaggedWithTheRunsLabel(t *testing.T) {

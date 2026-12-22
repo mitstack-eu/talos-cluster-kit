@@ -121,6 +121,8 @@ spec:
           env:
             - name: RELEASE
               value: {{ printf "%q" .Release }}
+            - name: WORKER_CONFIG
+              value: {{ printf "%q" .WorkerConfig }}
             - name: ZONE
               value: {{ printf "%q" .Zone }}
             - name: TALOS_VERSION

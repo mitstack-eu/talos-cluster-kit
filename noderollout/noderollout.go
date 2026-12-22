@@ -140,6 +140,9 @@ type Rollout struct {
 	// IsolatesJobs is whether the cluster's runners isolate each CI job, so every worker upgrades through its platform's
 	// crun installer, the one that keeps the runtime its job pods name.
 	IsolatesJobs bool
+	// WorkerConfig is what a worker booted from the release's worker image names its configuration by, which the Job
+	// reads as the release's since the release renders the same one; empty has it read only the release's own name so.
+	WorkerConfig string
 }
 
 // Job renders the objects that give each node of r.Zone r's release and the kit's Talos release, in the namespace the
@@ -220,6 +223,7 @@ func Job(r Rollout) ([]byte, error) {
 		"VerifyKubelets": strconv.FormatBool(verifyKubelets),
 		"IsolateJobs":    strconv.FormatBool(r.IsolatesJobs),
 		"HoldTaint":      nodeconfig.JobIsolationHold,
+		"WorkerConfig":   r.WorkerConfig,
 	})
 }
 

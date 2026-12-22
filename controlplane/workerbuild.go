@@ -61,9 +61,9 @@ func (b WorkerBuild) Fingerprint(keys *nodeconfig.Secrets) (string, error) {
 }
 
 // UserData is the worker builder's user data, its configuration read from a Cloud control-plane node's own and
-// annotated with release.
-func (b WorkerBuild) UserData(controlPlane []byte, release string) (string, error) {
-	cluster, err := nodeconfig.WorkerCluster(controlPlane, b.Profile, release)
+// annotated with name.
+func (b WorkerBuild) UserData(controlPlane []byte, name string) (string, error) {
+	cluster, err := nodeconfig.WorkerCluster(controlPlane, b.Profile, name)
 	if err != nil {
 		return "", err
 	}
@@ -104,6 +104,15 @@ func (p Plane) WorkerFingerprint() (string, error) {
 		return "", err
 	}
 	return p.WorkerBuild().Fingerprint(keys)
+}
+
+// WorkerConfigName is what a Cloud worker booted from the image this release builds names its configuration by.
+func (p Plane) WorkerConfigName() (string, error) {
+	fingerprint, err := p.WorkerFingerprint()
+	if err != nil {
+		return "", err
+	}
+	return nodeconfig.WorkerConfigName(fingerprint), nil
 }
 
 // WorkerBuilderOrder is the worker builder a cluster creates itself, with the user data it renders, unless a server

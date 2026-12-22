@@ -20,6 +20,13 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 )
 
+// workerConfigPrefix sets a worker configuration's name apart from a release's, which opens with sha256.
+const workerConfigPrefix = "worker-config:"
+
+// WorkerConfigName is what the node annotation of a worker booted from the image fingerprint labels names, so the worker
+// reads on every release that renders the configuration its image holds.
+func WorkerConfigName(fingerprint string) string { return workerConfigPrefix + fingerprint }
+
 // WorkerProfile is what a worker's configuration and image depend on beyond the cluster's keys and identity.
 type WorkerProfile struct {
 	RunsCIJobs    bool `json:"runsCIJobs"`
@@ -51,11 +58,11 @@ func RefusesWorker(err error) bool {
 }
 
 // WorkerCluster is the cluster a Cloud worker of profile is rendered for, read from the configuration a Cloud
-// control-plane node runs, on the Kubernetes patch release the kit pins, with release as the node's annotation, and
+// control-plane node runs, on the Kubernetes patch release the kit pins, with name as the node's annotation, and
 // refuses a control plane whose kubelet runs another minor release.
-func WorkerCluster(controlPlane []byte, profile WorkerProfile, release string) (Cluster, error) {
-	if release == "" {
-		return Cluster{}, errors.New("the worker's configuration names no release for its annotation")
+func WorkerCluster(controlPlane []byte, profile WorkerProfile, name string) (Cluster, error) {
+	if name == "" {
+		return Cluster{}, errors.New("the worker's configuration names neither a release nor a worker configuration for its annotation")
 	}
 	cfg, err := configloader.NewFromBytes(controlPlane)
 	if err != nil {
@@ -96,7 +103,7 @@ func WorkerCluster(controlPlane []byte, profile WorkerProfile, release string) (
 	}
 	cluster.takeProfile(profile)
 	cluster.Components.Versions.Kubernetes = pinned
-	cluster.Release = release
+	cluster.Release = name
 	return cluster, nil
 }
 
@@ -134,7 +141,8 @@ func missingIdentity(c Cluster) string {
 }
 
 // WorkerTemplate is the configuration this kit release renders for a Cloud worker of profile, with a placeholder
-// identity and every value of keys masked, so it differs between two releases only where their workers differ.
+// identity, several API addresses and gateways, and every value of keys masked, so it differs between two releases only
+// where their workers differ, one location or several.
 func WorkerTemplate(profile WorkerProfile, keys *Secrets) ([]byte, error) {
 	c := Cluster{
 		Name:           "worker-template",
@@ -143,10 +151,12 @@ func WorkerTemplate(profile WorkerProfile, keys *Secrets) ([]byte, error) {
 		Components:     components.Default(),
 		Secrets:        keys,
 		Network:        netip.MustParsePrefix("10.0.0.0/16"),
-		APIAddresses:   []netip.Addr{netip.MustParseAddr("10.0.0.10")},
-		Gateways:       []netip.Addr{netip.MustParseAddr("10.0.0.2")},
+		APIAddresses:   []netip.Addr{netip.MustParseAddr("10.0.0.10"), netip.MustParseAddr("10.0.0.11"), netip.MustParseAddr("10.0.0.12")},
+		Gateways:       []netip.Addr{netip.MustParseAddr("10.0.0.2"), netip.MustParseAddr("10.0.0.3"), netip.MustParseAddr("10.0.0.4")},
 		// The keys' own Talos CA stands in for the gateways' CA, which the mask then takes out with every other key.
 		GatewayCA: keys.bundle.Certs.OS.Crt,
+		// The fingerprint is a digest of this template, so the template cannot hold it.
+		Release: WorkerConfigName(""),
 	}
 	c.takeProfile(profile)
 	rendered, err := RenderWorker(c, Node{})

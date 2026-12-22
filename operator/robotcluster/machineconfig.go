@@ -113,6 +113,13 @@ func readRollout(ctx context.Context, p controlplane.Plane, st controlplane.Stat
 	if err != nil {
 		return nodeRollout{}, err
 	}
+	workerConfig, err := p.WorkerConfigName()
+	if err != nil {
+		return nodeRollout{}, err
+	}
+	if kept, err = kept.WithWorkersOnRelease(release, workerConfig); err != nil {
+		return nodeRollout{}, err
+	}
 	read = &kept
 	zones, problem, err := readZones(*read, names, release)
 	if err != nil || problem != "" {
@@ -196,7 +203,7 @@ func readRollout(ctx context.Context, p controlplane.Plane, st controlplane.Stat
 	}
 	job, err := noderollout.Job(noderollout.Rollout{ToolsImage: carried.ToolsImage, Zone: zone, Nodes: len(zones.behind[zone]), Report: *read,
 		StepStart: since, Guard: p.Guard, WithoutOpenBao: !carried.RunsOpenBao(), ForwardsLogs: p.ForwardsLogs(),
-		IsolatesJobs: p.WorkerBuild().Profile.IsolatesJobs})
+		IsolatesJobs: p.WorkerBuild().Profile.IsolatesJobs, WorkerConfig: workerConfig})
 	if errors.Is(err, noderollout.ErrGateCannotPass) {
 		r.problem += ", and " + err.Error()
 		return r, nil

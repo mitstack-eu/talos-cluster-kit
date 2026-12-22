@@ -6,10 +6,13 @@
 # completes on it after the reboot, or at once when the cluster's runners isolate no job.
 # With VERIFY_KUBELETS=true, a control-plane node already at the release whose API server does not verify kubelets is
 # given the configuration again, which has its API server verify them.
-# Usage: RELEASE=<the release's digest> ZONE=<zone> TALOS_VERSION=<vX.Y.Z> KUBERNETES_VERSION=<vX.Y.Z> \
-#        INSTALLERS="<platform>=<image> ..." NODE_WAIT_SECONDS=<s> UPGRADE_WAIT_SECONDS=<s> FORWARD_LOGS=true|false \
-#        VERIFY_KUBELETS=true|false ISOLATE_JOBS=true|false HOLD_TAINT=<taint key> PROBE_IMAGE=<image> \
-#        PROBE_NAMESPACE=<namespace> apply-machine-config.sh
+# A worker naming WORKER_CONFIG, the configuration the release's worker image holds, reads as given the release's, since
+# the release renders it the same one, while its kubelet and its Talos are still judged.
+# Usage: RELEASE=<the release's digest> [WORKER_CONFIG=<worker configuration's name>] ZONE=<zone> \
+#        TALOS_VERSION=<vX.Y.Z> KUBERNETES_VERSION=<vX.Y.Z> INSTALLERS="<platform>=<image> ..." \
+#        NODE_WAIT_SECONDS=<s> UPGRADE_WAIT_SECONDS=<s> FORWARD_LOGS=true|false VERIFY_KUBELETS=true|false \
+#        ISOLATE_JOBS=true|false HOLD_TAINT=<taint key> PROBE_IMAGE=<image> PROBE_NAMESPACE=<namespace> \
+#        apply-machine-config.sh
 # It exists because a node keeps the configuration and the Talos it was installed with until something changes them,
 # and a release that changes a setting a node takes only at reboot, or a node no installer is pinned for, must stop the
 # zone before any node changes.
@@ -46,6 +49,8 @@ esac
 hold=${HOLD_TAINT:?names the taint that keeps CI jobs off a node until job isolation is proven on it}
 probe_image=${PROBE_IMAGE:?names the image of the isolated job pod that proves a held node}
 probe_namespace=${PROBE_NAMESPACE:?names the namespace of the isolated job pod that proves a held node}
+# Empty names no configuration, so every worker not naming the release is given it.
+worker_config=${WORKER_CONFIG:-}
 # The runtime class each isolated CI job's pod names, which the crun extension gives containerd.
 runtime_class=crun
 work=$(mktemp -d)
@@ -80,14 +85,15 @@ refuse() {
 
 # pending prints "<name> <address> <control|worker> <config> <talos> <held>" for each node of the zone not at the
 # release, the Kubernetes release or the Talos release, or held back from CI jobs, the control-plane nodes first, where
-# config reads "behind" or "current", config behind for a kubelet on another Kubernetes release since the configuration
-# names the kubelet's, and for a control-plane node whose API server does not verify kubelets when VERIFY_KUBELETS is
-# true, while one that does keeps doing so until the node is behind for another reason. talos reads "unproven" for a
-# node held back from CI jobs on a cluster whose runners isolate them, whatever Talos it runs, since the Job proves
-# isolation only after an upgrade it watched, and otherwise "behind" or "current", with "-" for a node that lists no
-# address, since read would take an empty field from the next one. held reads "upgrading" for a node marked as upgrading
-# to the Talos release, "cordoned" for another unschedulable node and "free" otherwise, and a held node reads "free"
-# even when marked, since whether the upgrade an earlier pod started rebooted it is unknown.
+# config reads "behind" or "current", config current for a node naming the release and a worker naming worker_config,
+# but behind for a kubelet on another Kubernetes release since the configuration names the kubelet's, and for a
+# control-plane node whose API server does not verify kubelets when VERIFY_KUBELETS is true, while one that does keeps
+# doing so until the node is behind for another reason. talos reads "unproven" for a node held back from CI jobs on a
+# cluster whose runners isolate them, whatever Talos it runs, since the Job proves isolation only after an upgrade it
+# watched, and otherwise "behind" or "current". address reads "-" for a node that lists none, since read would take an
+# empty field from the next one. held reads "upgrading" for a node marked as upgrading to the Talos release, "cordoned"
+# for another unschedulable node and "free" otherwise, and a held node reads "free" even when marked, since whether the
+# upgrade an earlier pod started rebooted it is unknown.
 pending() {
   timeout "$node_wait" kubectl get nodes -o json >"$work/nodes.json" 2>"$work/call.err" ||
     failed_call $? kubectl "listing the nodes"
@@ -95,14 +101,15 @@ pending() {
     'any(.items[]; (.metadata.labels[$zone_label] // "") == $zone)' "$work/nodes.json" >/dev/null || fail "no node carries $zone_label=$ZONE, so no node of the zone is given $RELEASE"
   jq -r --arg annotation "$annotation" --arg release "$RELEASE" --arg zone_label "$zone_label" --arg zone "$ZONE" \
     --arg os "Talos ($TALOS_VERSION)" --arg kubernetes "$KUBERNETES_VERSION" --arg mark "$mark" --arg talos "$TALOS_VERSION" \
-    --arg hold "$hold" --argjson isolate "$ISOLATE_JOBS" --arg verifies "$verifies_annotation" --argjson verify "$VERIFY_KUBELETS" '
+    --arg worker_config "$worker_config" --arg hold "$hold" --argjson isolate "$ISOLATE_JOBS" --arg verifies "$verifies_annotation" --argjson verify "$VERIFY_KUBELETS" '
     [.items[] | select((.metadata.labels[$zone_label] // "") == $zone)
       | ($isolate and any(.spec.taints[]?; .key == $hold)) as $held_back
-      | (.metadata.labels | has("node-role.kubernetes.io/control-plane")) as $control | {
+      | (.metadata.labels | has("node-role.kubernetes.io/control-plane")) as $control
+      | (.metadata.annotations[$annotation] // "") as $config | {
       name: .metadata.name,
       address: ([.status.addresses[]? | select(.type == "InternalIP") | .address | select(. != "")] | first // "-"),
       role: (if $control then "control" else "worker" end),
-      config: (if (.metadata.annotations[$annotation] // "") == $release and (.status.nodeInfo.kubeletVersion // "") == $kubernetes
+      config: (if ($config == $release or ($control | not) and $config != "" and $config == $worker_config) and (.status.nodeInfo.kubeletVersion // "") == $kubernetes
         and ($verify and $control and (.metadata.annotations[$verifies] // "") != "true" | not)
         then "current" else "behind" end),
       talos: (if $held_back then "unproven" elif (.status.nodeInfo.osImage // "") != $os then "behind" else "current" end),

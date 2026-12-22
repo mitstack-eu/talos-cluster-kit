@@ -111,15 +111,20 @@ spec:
 {{- if .Box }}
                 | worker-image render-dedicated --release "$RELEASE" --profile "$PROFILE" --box "$BOX"{{ if .Extensions }} --extensions "$EXTENSIONS"{{ end }} --pin-file "$WORK/pin" >"$WORK/user-data"
 {{- else }}
-                | worker-image render --release "$RELEASE" --profile "$PROFILE" >"$WORK/user-data"
+                | worker-image render --config-name "$CONFIG_NAME" --profile "$PROFILE" >"$WORK/user-data"
 {{- end }}
           env:
             - name: HOST_IP
               valueFrom:
                 fieldRef:
                   fieldPath: status.hostIP
+{{- if .Box }}
             - name: RELEASE
               value: {{ printf "%q" .Release }}
+{{- else }}
+            - name: CONFIG_NAME
+              value: {{ printf "%q" .ConfigName }}
+{{- end }}
             - name: PROFILE
               value: {{ printf "%q" .Profile }}
 {{- if .Box }}

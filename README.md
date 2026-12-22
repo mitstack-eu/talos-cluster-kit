@@ -4844,12 +4844,12 @@ token from the Secret mounted as a file and sends it under the export's header.
 Kubernetes starts no pod whose Secret lacks a key the pod names, so the
 Collector starts once the lease job's first run writes the token.
 
-Older releases, v0.257.0 among them, ran the cluster copy in `kube-system`. The
-upgrade to a release that runs it in `mitstack-telemetry` deletes the old Deployment before it creates the new one,
-so no series is sent twice. The new pod waits for the token until the lease
-job's next run, at most 15 minutes away. The cluster's events and metrics and
-the scraped series have a gap for that time, so an alert that fires on a
-missing series can fire once during that upgrade.
+Releases up to v0.260.0 run the cluster copy in `kube-system`. The upgrade to a
+release that runs it in `mitstack-telemetry` deletes the old Deployment before
+it creates the new one, so no series is sent twice. The new pod waits for the
+token until the lease job's next run, at most 15 minutes away. The cluster's
+events and metrics and the scraped series have a gap for that time, so an alert
+that fires on a missing series can fire once during that upgrade.
 
 A cluster with runner services leases its runner GitHub token the same
 way, through `cluster-tokens.sh runner-lease` every 30 minutes, as

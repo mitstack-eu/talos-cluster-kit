@@ -66,9 +66,9 @@ const (
 	pushedEmail  = "jane.doe@example.com"
 )
 
-// scraped is one sample of a scrape's up series the backend received, with its job and data point attributes.
+// scraped is one gauge sample of a scrape the backend received, with its job and data point attributes.
 type scraped struct {
-	job        string
+	name, job  string
 	attributes map[string]string
 	value      float64
 }
@@ -580,7 +580,7 @@ func TestCollector_AnOpenBaoMemberAnswersTheClusterCopysScrapeWithItsSealStateWi
 	assert.Equal(t, http.StatusNotFound, other, "the API, asked on the metrics listener")
 }
 
-func TestCollector_TheClusterCopySendsUpAtZeroForEachTargetItCannotScrapeThoughItsJobsKeepOneSeriesEach(t *testing.T) {
+func TestCollector_TheClusterCopySendsUpAtZeroForEachTargetItCannotScrapeAndNoErrorOrSeriesForDatabasesWhereNoneRuns(t *testing.T) {
 	rig := startClusterRig(t)
 	backend, collector := rig.backend, rig.collector
 
@@ -603,6 +603,9 @@ func TestCollector_TheClusterCopySendsUpAtZeroForEachTargetItCannotScrapeThoughI
 	for target, up := range down {
 		assert.Equal(t, collectorSubscription, up.attributes["mitstack.subscription.id"], "the up series of %s", target)
 	}
+	assert.Empty(t, backend.databases, "the series of a cluster that runs no database")
+	assert.Regexp(t, `"jobName": "`+databaseJob+`"`, collector.log(), "the Collector runs the database job")
+	assert.NotRegexp(t, `\t(warn|error)\t.*`+databaseJob, collector.log(), "a job that finds no database reports nothing")
 }
 
 func TestCollector_TheClusterCopySendsTheEgressGuardsRefusalCounterThroughTheKeepListUnderTheNameItsPageGivesIt(t *testing.T) {
@@ -626,6 +629,74 @@ func TestCollector_TheClusterCopySendsTheEgressGuardsRefusalCounterThroughTheKee
 		case <-deadline.C:
 			require.FailNow(t, "the backend received no counter from the egress-guard job", "the Collector printed:\n%s", rig.collector.log())
 		}
+	}
+}
+
+func TestCollector_TheClusterCopySendsEachDatabasesFourBackupTimesAloneNamingItsServerNamespaceAndPod(t *testing.T) {
+	rig := startClusterRig(t)
+	rig.server.admin(t, []byte(appShopNamespace+"\n---\n"+appOtherNamespace), "apply", "-f", "-")
+	rig.startDatabase(t, "app-shop", "postgres", "postgres-1", "postgres-2", "postgres-3")
+	rig.startDatabase(t, "app-other", "orders", "orders-1")
+
+	received := map[string]map[string]float64{}
+	deadline := time.NewTimer(3 * time.Minute)
+	defer deadline.Stop()
+	for len(received["postgres-1"]) < 4 || len(received["postgres-2"]) < 4 || len(received["postgres-3"]) < 4 || len(received["orders-1"]) < 4 {
+		select {
+		case got := <-rig.backend.databases:
+			pod := got.attributes["k8s.pod.name"]
+			if received[pod] == nil {
+				received[pod] = map[string]float64{}
+			}
+			received[pod][got.name] = got.value
+			server, _, _ := strings.Cut(pod, "-")
+			assert.Equal(t, map[string]string{"cnpg_cluster": server, "k8s.pod.name": pod, "mitstack.subscription.id": collectorSubscription,
+				"k8s.namespace.name": map[string]string{"postgres": "app-shop", "orders": "app-other"}[server],
+				"mitstack.app":       map[string]string{"postgres": "shop", "orders": "other"}[server]}, got.attributes, "the labels of %s", got.name)
+		case <-deadline.C:
+			require.FailNow(t, "the backend did not receive every instance's backup times", "it received %v, and the Collector printed:\n%s", received, rig.collector.log())
+		}
+	}
+
+	backupTimes := map[string]float64{"cnpg_pg_stat_archiver_last_archived_time": 1.7645472e+09, "cnpg_pg_stat_archiver_last_failed_time": -1,
+		"barman_cloud_cloudnative_pg_io_last_available_backup_timestamp": 1.76454e+09, "barman_cloud_cloudnative_pg_io_last_failed_backup_timestamp": 0}
+	assert.Equal(t, map[string]map[string]float64{"postgres-1": backupTimes, "postgres-2": backupTimes, "postgres-3": backupTimes, "orders-1": backupTimes},
+		received, "the page's other series stay in the cluster")
+}
+
+// databaseJob is the cluster copy's scrape job for the CloudNativePG instances.
+const databaseJob = "cloudnative-pg"
+
+// databasePage is part of what a primary's metrics handler answers when its last archive and last base backup went
+// well, in the Prometheus text format its handler writes.
+const databasePage = `# TYPE cnpg_backends_total gauge
+cnpg_backends_total{application_name="shop",datname="shop",state="active",usename="shop"} 4
+# TYPE cnpg_collector_up gauge
+cnpg_collector_up{cluster="postgres"} 1
+# TYPE cnpg_pg_database_size_bytes gauge
+cnpg_pg_database_size_bytes{datname="shop"} 7.8e+06
+# TYPE cnpg_pg_stat_archiver_archived_count counter
+cnpg_pg_stat_archiver_archived_count 12
+# TYPE cnpg_pg_stat_archiver_last_archived_time gauge
+cnpg_pg_stat_archiver_last_archived_time 1.7645472e+09
+# TYPE cnpg_pg_stat_archiver_last_failed_time gauge
+cnpg_pg_stat_archiver_last_failed_time -1
+# TYPE barman_cloud_cloudnative_pg_io_first_recoverability_point gauge
+barman_cloud_cloudnative_pg_io_first_recoverability_point 1.76e+09
+# TYPE barman_cloud_cloudnative_pg_io_last_available_backup_timestamp gauge
+barman_cloud_cloudnative_pg_io_last_available_backup_timestamp 1.76454e+09
+# TYPE barman_cloud_cloudnative_pg_io_last_failed_backup_timestamp gauge
+barman_cloud_cloudnative_pg_io_last_failed_backup_timestamp 0
+`
+
+// startDatabase serves databasePage on the metrics port of each instance pod of the CloudNativePG Cluster named server.
+func (r clusterRig) startDatabase(t *testing.T, namespace, server string, instances ...string) {
+	t.Helper()
+	r.server.admin(t, nil, "create", "serviceaccount", "default", "-n", namespace)
+	for _, instance := range instances {
+		r.runPod(t, namespace, instance, map[string]any{"cnpg.io/cluster": server, "cnpg.io/podRole": "instance"}, map[string]any{
+			"name": "postgres", "image": "registry.example/postgres:18",
+			"ports": []any{map[string]any{"name": "postgresql", "containerPort": 5432}, map[string]any{"name": "metrics", "containerPort": r.servePage(t, 0, databasePage)}}})
 	}
 }
 
@@ -670,26 +741,37 @@ func (r clusterRig) startEgressGuard(t *testing.T) {
 		"Deployment", components.EgressGuardName)
 	template := testutil.Field(t, guard, "spec", "template")
 	container := testutil.Field(t, template, "spec", "containers", "0")
-	address := networkAddress(t, r.server.etcd, "Gateway")
-	listener, err := net.Listen("tcp", netip.AddrPortFrom(address, metricsPort(t, container)).String())
+	r.servePage(t, metricsPort(t, container), egressGuardPage)
+	r.server.admin(t, nil, "create", "namespace", components.EgressGuardNamespace)
+	r.server.admin(t, nil, "create", "serviceaccount", "default", "-n", components.EgressGuardNamespace)
+	r.runPod(t, components.EgressGuardNamespace, components.EgressGuardName+"-0", testutil.Field(t, template, "metadata", "labels"), map[string]any{
+		"name": testutil.Field(t, container, "name"), "image": testutil.Field(t, container, "image"), "ports": testutil.Field(t, container, "ports")})
+}
+
+// servePage serves text as a metrics page on port of the test's own address, or on a free port for 0, and returns the port.
+func (r clusterRig) servePage(t *testing.T, port uint16, text string) uint16 {
+	t.Helper()
+	listener, err := net.Listen("tcp", netip.AddrPortFrom(networkAddress(t, r.server.etcd, "Gateway"), port).String())
 	require.NoError(t, err)
 	page := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-		_, _ = io.WriteString(w, egressGuardPage)
+		_, _ = io.WriteString(w, text)
 	}))
 	page.Listener = listener
 	page.Start()
 	t.Cleanup(page.Close)
+	return listener.Addr().(*net.TCPAddr).AddrPort().Port()
+}
 
-	r.server.admin(t, nil, "create", "namespace", components.EgressGuardNamespace)
-	r.server.admin(t, nil, "create", "serviceaccount", "default", "-n", components.EgressGuardNamespace)
+// runPod records a running pod whose address is the one the test listens on.
+func (r clusterRig) runPod(t *testing.T, namespace, name string, labels any, container map[string]any) {
+	t.Helper()
+	address := networkAddress(t, r.server.etcd, "Gateway").String()
 	r.server.admin(t, jsonOf(t, map[string]any{"apiVersion": "v1", "kind": "Pod",
-		"metadata": map[string]any{"name": components.EgressGuardName + "-0", "namespace": components.EgressGuardNamespace,
-			"labels": testutil.Field(t, template, "metadata", "labels")},
-		"spec": map[string]any{"containers": []any{map[string]any{"name": testutil.Field(t, container, "name"),
-			"image": testutil.Field(t, container, "image"), "ports": testutil.Field(t, container, "ports")}}}}), "apply", "-f", "-")
-	r.server.admin(t, nil, "patch", "pod", components.EgressGuardName+"-0", "-n", components.EgressGuardNamespace, "--subresource=status",
-		"--type=merge", "-p", `{"status":{"phase":"Running","podIP":"`+address.String()+`","podIPs":[{"ip":"`+address.String()+`"}]}}`)
+		"metadata": map[string]any{"name": name, "namespace": namespace, "labels": labels},
+		"spec":     map[string]any{"containers": []any{container}}}), "apply", "-f", "-")
+	r.server.admin(t, nil, "patch", "pod", name, "-n", namespace, "--subresource=status",
+		"--type=merge", "-p", `{"status":{"phase":"Running","podIP":"`+address+`","podIPs":[{"ip":"`+address+`"}]}}`)
 }
 
 // metricsPort is the port container names metrics, where the cluster copy's scrape job reaches it.
@@ -1071,6 +1153,7 @@ type otlpBackend struct {
 	points     <-chan pushedPoint
 	kubelet    <-chan kubeletPoint
 	counters   <-chan countedPoint
+	databases  <-chan scraped
 	spans      <-chan shippedSpan
 }
 
@@ -1102,13 +1185,13 @@ func startOTLPBackend(t *testing.T, address netip.Addr) otlpBackend {
 	listener, err := net.Listen("tcp", netip.AddrPortFrom(address, 0).String())
 	require.NoError(t, err)
 	received, ups, points, spans := make(chan shipped, 256), make(chan scraped, 256), make(chan pushedPoint, 256), make(chan shippedSpan, 256)
-	kubelet, counters := make(chan kubeletPoint, 256), make(chan countedPoint, 256)
+	kubelet, counters, databases := make(chan kubeletPoint, 256), make(chan countedPoint, 256), make(chan scraped, 256)
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/otlp/v1/logs":
 			sendRecords(t, r, received)
 		case "/otlp/v1/metrics":
-			sendMetrics(t, r, metricReceivers{ups: ups, points: points, kubelet: kubelet, counters: counters})
+			sendMetrics(t, r, metricReceivers{ups: ups, points: points, kubelet: kubelet, counters: counters, databases: databases})
 		case "/otlp/v1/traces":
 			sendSpans(t, r, spans)
 		}
@@ -1121,7 +1204,7 @@ func startOTLPBackend(t *testing.T, address netip.Addr) otlpBackend {
 	t.Cleanup(srv.Close)
 	caDir := sharedDir(t)
 	writeFiles(t, caDir, map[string][]byte{"ca.crt": ca.Cert})
-	return otlpBackend{url: srv.URL, caDir: caDir, records: received, ups: ups, points: points, kubelet: kubelet, counters: counters, spans: spans}
+	return otlpBackend{url: srv.URL, caDir: caDir, records: received, ups: ups, points: points, kubelet: kubelet, counters: counters, databases: databases, spans: spans}
 }
 
 // decode reads the OTLP request r carries into message, and reports whether it could.
@@ -1176,10 +1259,11 @@ func sendSpans(t *testing.T, r *http.Request, spans chan<- shippedSpan) {
 
 // metricReceivers are the channels sendMetrics hands each kind of metric point on to.
 type metricReceivers struct {
-	ups      chan<- scraped
-	points   chan<- pushedPoint
-	kubelet  chan<- kubeletPoint
-	counters chan<- countedPoint
+	ups       chan<- scraped
+	points    chan<- pushedPoint
+	kubelet   chan<- kubeletPoint
+	counters  chan<- countedPoint
+	databases chan<- scraped
 }
 
 func sendMetrics(t *testing.T, r *http.Request, to metricReceivers) {
@@ -1201,6 +1285,11 @@ func sendMetrics(t *testing.T, r *http.Request, to metricReceivers) {
 					case metric.GetName() == pushedMetric:
 						select {
 						case to.points <- pushedPoint{resource: resource, scope: attributesOf(scopeMetrics.GetScope().GetAttributes()), attributes: attributesOf(point.GetAttributes())}:
+						default:
+						}
+					case resource["service.name"] == databaseJob:
+						select {
+						case to.databases <- scraped{name: metric.GetName(), attributes: attributesOf(point.GetAttributes()), value: point.GetAsDouble()}:
 						default:
 						}
 					case strings.HasPrefix(metric.GetName(), "k8s.node."):

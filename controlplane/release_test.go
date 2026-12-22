@@ -438,14 +438,14 @@ func TestRelease_AClusterRequiringAnOTLPBackendCarriesTheTelemetryCollectorItsLe
 		"Deployment mitstack-telemetry-cluster"}, "what Argo CD applies from the cluster repository")
 }
 
-func TestRelease_TheCollectorOfAClusterThatHostsThePlatformScrapesEachOpenBaoMemberAndGuardReplicaAndAnotherClustersScrapesArgoCDAlone(t *testing.T) {
+func TestRelease_TheCollectorOfAClusterThatHostsThePlatformAloneScrapesEachOpenBaoMemberAndGuardReplicaWhileEveryClustersScrapesArgoCDAndTheDatabases(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		options []func(*harness)
 		jobs    []string
 	}{
-		{"a cluster that hosts the platform", []func(*harness){hosting, telemetry}, []string{"argocd", "egress-guard", "openbao"}},
-		{"a cluster that hosts none", []func(*harness){telemetry}, []string{"argocd"}},
+		{"a cluster that hosts the platform", []func(*harness){hosting, telemetry}, []string{"argocd", "cloudnative-pg", "egress-guard", "openbao"}},
+		{"a cluster that hosts none", []func(*harness){telemetry}, []string{"argocd", "cloudnative-pg"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, tc.options...)

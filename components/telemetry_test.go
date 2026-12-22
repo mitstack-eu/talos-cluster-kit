@@ -114,6 +114,23 @@ func TestTelemetryCollector_OnAClusterThatRunsTheGuardTheClusterCopyScrapesEachR
 	assert.NotContains(t, testutil.ScrapeJobs(t, telemetryDocs(t, testutil.TelemetryExport())), "egress-guard", "a cluster that runs no guard scrapes none")
 }
 
+// Only the primary reports the archive's times and its pod changes at a failover, so each series names its server too.
+func TestTelemetryCollector_TheClusterCopyLooksForEveryNamespacesDatabaseInstancesAndKeepsOfEachItsFourBackupTimes(t *testing.T) {
+	backupTimes := []string{"cnpg_pg_stat_archiver_last_archived_time", "cnpg_pg_stat_archiver_last_failed_time",
+		"barman_cloud_cloudnative_pg_io_last_available_backup_timestamp", "barman_cloud_cloudnative_pg_io_last_failed_backup_timestamp"}
+
+	docs := telemetryDocs(t, testutil.TelemetryExport())
+	assert.Equal(t, map[string]any{"job_name": "cloudnative-pg",
+		"kubernetes_sd_configs": []any{map[string]any{"role": "pod", "selectors": []any{map[string]any{"role": "pod", "label": "cnpg.io/podRole=instance"}}}},
+		"relabel_configs": []any{
+			map[string]any{"source_labels": []any{"__meta_kubernetes_pod_container_port_name"}, "regex": "metrics", "action": "keep"},
+			map[string]any{"source_labels": []any{"__meta_kubernetes_pod_label_cnpg_io_cluster"}, "target_label": "cnpg_cluster"}},
+		"metric_relabel_configs": keepOnly(strings.Join(backupTimes, "|")),
+	}, testutil.ScrapeJobs(t, docs)["cloudnative-pg"], "every namespace's instances, on their metrics port alone, each sample naming its server")
+	assert.Subset(t, components.TelemetryKeptMetrics, backupTimes, "the names the copy's own filter lets out")
+	assert.Subset(t, testutil.Field(t, collectorConfig(t, docs, "cluster"), "service", "pipelines", "metrics", "processors"), []any{"filter/kept", "resource/subscription"}, "each scraped series is filtered and tagged")
+}
+
 func TestTelemetryCollector_ANewClusterBoundToACockpitSendsOnlyTheKeptNamesEvery60SecondsAndWhatAnAppPushesUnchanged(t *testing.T) {
 	docs := collectorDocs(t, components.HostingServed(), testutil.TelemetryExport())
 
@@ -130,7 +147,8 @@ func TestTelemetryCollector_ANewClusterBoundToACockpitSendsOnlyTheKeptNamesEvery
 		for _, name := range components.TelemetryKeptMetrics {
 			assert.True(t, kept.MatchString(name) && kept.MatchString(strings.ReplaceAll(name, "_", ".")), "the %s copy drops the kept %q", which, name)
 		}
-		for _, name := range []string{"k8s.node.memory.rss", "container.cpu.time", "k8s.replicaset.desired", "scrape_duration_seconds", "k8s.pod.phase_total"} {
+		for _, name := range []string{"k8s.node.memory.rss", "container.cpu.time", "k8s.replicaset.desired", "scrape_duration_seconds", "k8s.pod.phase_total",
+			"cnpg_collector_up", "cnpg_pg_stat_archiver_archived_count"} {
 			assert.False(t, kept.MatchString(name), "the %s copy sends %q, which no dashboard or rule reads", which, name)
 		}
 	}

@@ -1,7 +1,7 @@
 //go:build runnerimage
 
 // The runner image the runner image CI job builds runs as the user a job runs as, and runs every check its tool list
-// names, a race-enabled Go test and the AWS CLI and GitHub CLI releases its pins name, and the kit's constant names its published package.
+// names, a race-enabled Go test, Docker Compose on a file and the AWS CLI and GitHub CLI releases its pins name, and the kit's constant names its published package.
 package talosclusterkit
 
 import (
@@ -32,6 +32,7 @@ func TestRunnerImage_RunsTheCheckOfEachToolItAddsAsTheRunnerUser(t *testing.T) {
 		`aws --version | tee /dev/stderr | grep -q "^aws-cli/${AWSCLI_VERSION:?} "`,
 		`gh --version | tee /dev/stderr | grep -q "^gh version ${GH_VERSION:?} "`,
 		`cd "$(mktemp -d)" && export PATH="$PATH:/usr/local/go/bin" && go mod init race && printf 'package race\nimport "testing"\nfunc TestRace(*testing.T) {}\n' >race_test.go && go test -race .`,
+		`cd "$(mktemp -d)" && printf 'services:\n  web:\n    image: busybox\n' >web.yml && docker compose -f web.yml config | tee /dev/stderr | grep -q 'image: busybox'`,
 	}
 	for line := range strings.Lines(string(list)) {
 		if line = strings.TrimSpace(line); line == "" || strings.HasPrefix(line, "#") {

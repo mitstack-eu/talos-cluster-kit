@@ -1,16 +1,16 @@
 # The cluster's telemetry Collector. The node copy reads each node's container
 # logs and its kubelet's metrics, and the one cluster copy reads the API
 # server's events and the cluster's metrics, and scrapes Argo CD's application
-# controller and, on a cluster that runs OpenBao or the egress guard, each of
-# their members or replicas on its own, so a sample names the pod it came
-# from. The node copy also receives the OTLP each pod on its node pushes, and
-# tags it by the pod its connection comes from, so no sender can write as
-# another app. The host copy runs on each node's own network, because Talos
-# sends it each service's and the kernel's lines on the node's loopback. Each
-# copy tags a record with the subscription, the node and cluster copies with
-# its namespace's app and the host copy with its node and service, masks
-# secrets and personal data, and pushes to the backend the block requires,
-# under the token the lease job writes.
+# controller, each CloudNativePG instance and, on a cluster that runs OpenBao
+# or the egress guard, each of their members or replicas on its own, so a
+# sample names the pod it came from. The node copy also receives the OTLP each
+# pod on its node pushes, and tags it by the pod its connection comes from, so
+# no sender can write as another app. The host copy runs on each node's own
+# network, because Talos sends it each service's and the kernel's lines on the
+# node's loopback. Each copy tags a record with the subscription, the node and
+# cluster copies with its namespace's app and the host copy with its node and
+# service, masks secrets and personal data, and pushes to the backend the block
+# requires, under the token the lease job writes.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -93,7 +93,7 @@ data:
       # The backend bills each sample, so the cluster's own metrics leave only under a name the kit keeps.
       filter/kept:
         metric_conditions:
-          - not IsMatch(metric.name, "^(?:argocd[._]app[._]info|egress[._]guard[._]refused[._]tunnels[._]total|k8s[._]container[._]restarts|k8s[._]deployment[._]available|k8s[._]deployment[._]desired|k8s[._]node[._]condition[._]ready|k8s[._]node[._]cpu[._]usage|k8s[._]node[._]filesystem[._]available|k8s[._]node[._]filesystem[._]capacity|k8s[._]node[._]filesystem[._]usage|k8s[._]node[._]memory[._]working[._]set|k8s[._]pod[._]cpu[._]usage|k8s[._]pod[._]memory[._]working[._]set|k8s[._]pod[._]phase|k8s[._]statefulset[._]desired[._]pods|k8s[._]statefulset[._]ready[._]pods|k8s[._]volume[._]available|k8s[._]volume[._]capacity|up|vault[._]core[._]unsealed|container[._]memory[._]working[._]set|k8s[._]container[._]memory[._]limit|k8s[._]container[._]ready|k8s[._]daemonset[._]desired[._]scheduled[._]nodes|k8s[._]daemonset[._]ready[._]nodes|k8s[._]job[._]failed[._]pods|k8s[._]node[._]memory[._]available)$")
+          - not IsMatch(metric.name, "^(?:argocd[._]app[._]info|egress[._]guard[._]refused[._]tunnels[._]total|k8s[._]container[._]restarts|k8s[._]deployment[._]available|k8s[._]deployment[._]desired|k8s[._]node[._]condition[._]ready|k8s[._]node[._]cpu[._]usage|k8s[._]node[._]filesystem[._]available|k8s[._]node[._]filesystem[._]capacity|k8s[._]node[._]filesystem[._]usage|k8s[._]node[._]memory[._]working[._]set|k8s[._]pod[._]cpu[._]usage|k8s[._]pod[._]memory[._]working[._]set|k8s[._]pod[._]phase|k8s[._]statefulset[._]desired[._]pods|k8s[._]statefulset[._]ready[._]pods|k8s[._]volume[._]available|k8s[._]volume[._]capacity|up|vault[._]core[._]unsealed|container[._]memory[._]working[._]set|k8s[._]container[._]memory[._]limit|k8s[._]container[._]ready|k8s[._]daemonset[._]desired[._]scheduled[._]nodes|k8s[._]daemonset[._]ready[._]nodes|k8s[._]job[._]failed[._]pods|k8s[._]node[._]memory[._]available|cnpg[._]pg[._]stat[._]archiver[._]last[._]archived[._]time|cnpg[._]pg[._]stat[._]archiver[._]last[._]failed[._]time|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]available[._]backup[._]timestamp|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]failed[._]backup[._]timestamp)$")
       k8s_attributes:
         auth_type: serviceAccount
         wait_for_metadata: true
@@ -227,11 +227,22 @@ data:
                 - targets: [argocd-application-controller-metrics.argocd.svc:8082]
               metric_relabel_configs:
                 - {source_labels: [__name__], regex: argocd_app_info, action: keep}
+            - job_name: cloudnative-pg
+              kubernetes_sd_configs:
+                - role: pod
+                  selectors:
+                    - {role: pod, label: cnpg.io/podRole=instance}
+              relabel_configs:
+                - {source_labels: [__meta_kubernetes_pod_container_port_name], regex: metrics, action: keep}
+                # Only the primary reports its archive's times and a failover changes its pod, so a rule follows a database by this name.
+                - {source_labels: [__meta_kubernetes_pod_label_cnpg_io_cluster], target_label: cnpg_cluster}
+              metric_relabel_configs:
+                - {source_labels: [__name__], regex: cnpg_pg_stat_archiver_last_archived_time|cnpg_pg_stat_archiver_last_failed_time|barman_cloud_cloudnative_pg_io_last_available_backup_timestamp|barman_cloud_cloudnative_pg_io_last_failed_backup_timestamp, action: keep}
     processors:
       # The backend bills each sample, so the cluster's own metrics leave only under a name the kit keeps.
       filter/kept:
         metric_conditions:
-          - not IsMatch(metric.name, "^(?:argocd[._]app[._]info|egress[._]guard[._]refused[._]tunnels[._]total|k8s[._]container[._]restarts|k8s[._]deployment[._]available|k8s[._]deployment[._]desired|k8s[._]node[._]condition[._]ready|k8s[._]node[._]cpu[._]usage|k8s[._]node[._]filesystem[._]available|k8s[._]node[._]filesystem[._]capacity|k8s[._]node[._]filesystem[._]usage|k8s[._]node[._]memory[._]working[._]set|k8s[._]pod[._]cpu[._]usage|k8s[._]pod[._]memory[._]working[._]set|k8s[._]pod[._]phase|k8s[._]statefulset[._]desired[._]pods|k8s[._]statefulset[._]ready[._]pods|k8s[._]volume[._]available|k8s[._]volume[._]capacity|up|vault[._]core[._]unsealed|container[._]memory[._]working[._]set|k8s[._]container[._]memory[._]limit|k8s[._]container[._]ready|k8s[._]daemonset[._]desired[._]scheduled[._]nodes|k8s[._]daemonset[._]ready[._]nodes|k8s[._]job[._]failed[._]pods|k8s[._]node[._]memory[._]available)$")
+          - not IsMatch(metric.name, "^(?:argocd[._]app[._]info|egress[._]guard[._]refused[._]tunnels[._]total|k8s[._]container[._]restarts|k8s[._]deployment[._]available|k8s[._]deployment[._]desired|k8s[._]node[._]condition[._]ready|k8s[._]node[._]cpu[._]usage|k8s[._]node[._]filesystem[._]available|k8s[._]node[._]filesystem[._]capacity|k8s[._]node[._]filesystem[._]usage|k8s[._]node[._]memory[._]working[._]set|k8s[._]pod[._]cpu[._]usage|k8s[._]pod[._]memory[._]working[._]set|k8s[._]pod[._]phase|k8s[._]statefulset[._]desired[._]pods|k8s[._]statefulset[._]ready[._]pods|k8s[._]volume[._]available|k8s[._]volume[._]capacity|up|vault[._]core[._]unsealed|container[._]memory[._]working[._]set|k8s[._]container[._]memory[._]limit|k8s[._]container[._]ready|k8s[._]daemonset[._]desired[._]scheduled[._]nodes|k8s[._]daemonset[._]ready[._]nodes|k8s[._]job[._]failed[._]pods|k8s[._]node[._]memory[._]available|cnpg[._]pg[._]stat[._]archiver[._]last[._]archived[._]time|cnpg[._]pg[._]stat[._]archiver[._]last[._]failed[._]time|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]available[._]backup[._]timestamp|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]failed[._]backup[._]timestamp)$")
       k8s_attributes:
         auth_type: serviceAccount
         wait_for_metadata: true
@@ -414,7 +425,7 @@ spec:
         app.kubernetes.io/name: mitstack-telemetry-node
       annotations:
         # The Collector reads its configuration only when it starts, so this hash of it restarts the copy on a new one.
-        mitstack.dev/config-sha256: "71a53c55ae8deb42c18b2d18e2ea695d502447beb30621fd530cf9658692bae4"
+        mitstack.dev/config-sha256: "ac9f7830b692d8214d50ab525a5b64b7cb0069a72d0d0c3a3e8f16ceae39992c"
     spec:
       priorityClassName: system-node-critical
       tolerations:
@@ -580,7 +591,7 @@ spec:
       labels:
         app.kubernetes.io/name: mitstack-telemetry-cluster
       annotations:
-        mitstack.dev/config-sha256: "2e7d1544a6b464980003f9b7db9ababb77732dae53c40bec46aa6547aa9d774b"
+        mitstack.dev/config-sha256: "3a4dab32917870fdce57afd1060ed3026bdebef4282f77b2a0cf31514d8cda73"
     spec:
       priorityClassName: system-cluster-critical
       nodeSelector:

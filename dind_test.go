@@ -85,8 +85,7 @@ func emptyDirs(t *testing.T, pod any) map[string]string {
 	return volumes
 }
 
-// environmentAndMounts are the docker run flags of the container's environment and of each volume it mounts. nocopy
-// keeps Docker from giving an empty volume the mode of the image's own folder, which the kubelet never does.
+// environmentAndMounts are the docker run flags of the container's environment and of each volume it mounts.
 func environmentAndMounts(t *testing.T, container any, volumes map[string]string) []string {
 	t.Helper()
 	var flags []string
@@ -95,6 +94,7 @@ func environmentAndMounts(t *testing.T, container any, volumes map[string]string
 	}
 	for _, mount := range testutil.Field(t, container, "volumeMounts").([]any) {
 		volume := volumes[testutil.Field(t, mount, "name").(string)]
+		// Without nocopy Docker gives an empty volume the mode of the image's own folder, which the kubelet never does.
 		flags = append(flags, "-v", fmt.Sprintf("%s:%v:nocopy", volume, testutil.Field(t, mount, "mountPath")))
 	}
 	return flags
@@ -130,8 +130,11 @@ func startDind(t *testing.T, pod any, volumes map[string]string) string {
 	testutil.Docker(t, run...)
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", "-v", name).Run() })
 	if dind["lifecycle"] != nil {
-		hook := kubeletExpanded(testutil.Field(t, dind, "lifecycle", "postStart", "exec", "command"), env)
-		testutil.Docker(t, append([]string{"exec", name}, hook...)...)
+		hook := []string{"exec", name}
+		for _, word := range testutil.Field(t, dind, "lifecycle", "postStart", "exec", "command").([]any) {
+			hook = append(hook, word.(string))
+		}
+		testutil.Docker(t, hook...)
 	}
 
 	waitForLogLine(t, name, dindReadyLine)

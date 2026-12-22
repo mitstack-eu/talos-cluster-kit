@@ -50,9 +50,9 @@ jobs:
       push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       extra-check: scripts/image-check.sh
       race: true
-      # On two cores the control plane's and the robot cluster's race runs outlast the test binary's default ten minutes.
+      # The control plane's and the robot cluster's race runs outlast the test binary's default ten minutes.
       setup: echo "GOFLAGS=-timeout=45m" >> "$GITHUB_ENV"
-      # The robot cluster's race run alone took 45 minutes on one runner.
+      # The robot cluster's race run does not fit that timeout on one runner.
       test-shards: 4
       # Another project's finding stops a change only when the change makes it worse.
       judge-images-against-base: true
@@ -185,9 +185,9 @@ jobs:
       - name: Build the cluster autoscaler image after its provider's tests, print its binary's build information and scan it
         run: scripts/patched-image.sh build cluster-autoscaler cluster-autoscaler:ci
 
-  # A cluster pulls each of these images by digest, so each is scanned as the kit's own images are, with block-kit's
-  # scan-image.sh of the release ci/go.mod requires, against the images the base commit installed in its place, since
-  # the kit cannot fix another project's image.
+  # A cluster pulls each of these images by digest, so each is scanned with block-kit's scan-image.sh of the release
+  # ci/go.mod requires, against the images the base commit installed in its place, since the kit cannot fix another
+  # project's image.
   installed-images:
     name: installed images
     runs-on: ubuntu-latest

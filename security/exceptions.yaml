@@ -1,4 +1,4 @@
-# The settings findings the owner reviewed, each matched on its rule and the file it is in. The Go template's gates
+# The scan findings the kit accepts, each matched on its rule and the file it is in. The Go template's gates
 # read this file, one single-line value per key, and each entry is reviewed again before it expires.
 exceptions:
   - rule: trivy:KSV-0005

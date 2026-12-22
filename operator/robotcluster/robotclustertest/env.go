@@ -268,8 +268,12 @@ func (e *Env) faked(cfg robotcluster.Config) robotcluster.Config {
 	cfg.Now = func() time.Time { return e.Now }
 	cfg.CloudAPI = func(string) controlplane.API { return e.Cloud }
 	cfg.RobotClient = func(string, string) *robot.Client { return e.Robot.Client() }
+	// block-kit's default pace sleeps up to a real minute once a test's commits pass GitHub's limit.
+	pace := ghapi.NewContentPace(cfg.Now, func(ctx context.Context, _ time.Duration) error { return ctx.Err() })
 	cfg.GitHubClient = func(_, token string) *ghapi.Client {
-		return ghapi.NewClient(e.GitHub.server.URL, token, e.GitHub.server.Client())
+		c := ghapi.NewClient(e.GitHub.server.URL, token, e.GitHub.server.Client())
+		c.Pace = pace
+		return c
 	}
 	cfg.NodeReports = e.nodeReports
 	cfg.EnrolledAt = e.enrolledAt

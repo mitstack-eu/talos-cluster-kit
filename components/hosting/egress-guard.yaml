@@ -78,7 +78,7 @@ spec:
               app.kubernetes.io/name: mitstack-egress-guard
       containers:
         - name: guard
-          image: ghcr.io/mitstack-eu/egress-guard:v0.115.3@sha256:6eb39f8347be30f0f064f7570f740cbb5a8fbd382d2bc5238e13a046a0787905
+          image: ghcr.io/mitstack-eu/egress-guard:v0.117.0@sha256:d5619df2fc437806940077cfba5ea6cd4601c73434c4a67fe0f6434ae40563a2
           args:
             - -origin=$(MITSTACK_PLATFORM_ORIGIN)
             - -subscription=$(MITSTACK_SUBSCRIPTION)

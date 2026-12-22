@@ -9518,8 +9518,9 @@ the commit, and signs its digest keyless as the template's workflow at its
 block-kit tag. The `release` job verifies that signature and refuses to tag
 unless a client with no login can pull the image. An image's digest is known
 only once it is built, so it cannot sit in the commit the image is built from.
-The job therefore tags a commit on top of the merged one, changing only the
-line of `tools/tools.go` that sets `tools.Image` to the pushed reference. On `main`, `tools.Image`
+The job therefore tags a commit on top of the merged one, which sets
+`tools.Image` in `tools/tools.go` to the pushed reference and changes nothing
+else but the runner image's line below. On `main`, `tools.Image`
 names no published image, with the tag `unreleased` and a digest of zeros. A
 block reads it from the tag its `go.mod` requires, so a `go.mod` bump alone
 moves its tools image.

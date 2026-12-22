@@ -1989,7 +1989,7 @@ GitHub's hosted runner images carry them. The `libc6-dev` pin ends in `*`, so it
 fixes the glibc release and takes Ubuntu's newest update of it. The package fits
 only the `libc6` of the same update, and Ubuntu's archive drops an update once
 the next one is out, so a pin on one update would stop the image from building
-that day.
+as soon as Ubuntu releases another.
 
 One line gives a job Docker Compose, version 2, as a plugin of the Docker client
 the image already has, so `docker compose` works as it does on GitHub's hosted

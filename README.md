@@ -291,7 +291,7 @@ only for a release that changes what a worker runs, as
 [What the operator still does](#what-the-operator-still-does) explains, so the
 image may be older than the release. The configuration in the image therefore
 names what the image holds: `worker-config:` followed by the image's
-fingerprint, a digest of the configuration a worker boots with, as
+fingerprint, a digest of what the image is built from, as
 `nodeconfig.WorkerConfigName` writes it. For example, a worker may name
 `worker-config:0123456789abcdef0123456789abcdef`.
 
@@ -1505,8 +1505,9 @@ Its value is `Plane.WorkerFingerprint`, one digest over four things:
 - the Talos system extensions a worker runs
 - the Talos image builder, the imager, this kit release pins
 
-Since the keys are masked, two clusters on one kit release give the same
-fingerprint, and only a change to what a worker runs changes it. An upgrade
+Since the keys are masked, two clusters on one kit release whose workers have
+the same profile give the same fingerprint, and only a change to what a worker
+runs changes it. An upgrade
 to a kit release with another fingerprint rebuilds the image, as
 [What the operator still does](#what-the-operator-still-does) explains.
 

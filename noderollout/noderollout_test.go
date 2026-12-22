@@ -635,6 +635,22 @@ func TestJob_ChangesOnlyTheNodesThatDoNotRunTheReleaseYet(t *testing.T) {
 	}
 }
 
+func TestJob_LeavesAWorkerNamingTheReleasesWorkerConfigurationAsItIsAndChangesEveryOtherNode(t *testing.T) {
+	const ofImage = "worker-config:0123456789abcdef0123456789abcdef"
+	const apply = " apply-config --mode no-reboot --file <rendered>"
+	c := newCluster(t, "poc-cp1:10.0.0.4:control poc-fresh:10.0.1.4:worker poc-other-image:10.0.1.5:worker poc-other-kubelet:10.0.1.6:worker")
+	for name, config := range map[string]string{"poc-cp1": ofImage, "poc-fresh": ofImage, "poc-other-image": "worker-config:ffff", "poc-other-kubelet": ofImage} {
+		require.NoError(t, os.WriteFile(filepath.Join(c.state, name), []byte(config), 0o600))
+	}
+	c.running(t, "kubelet", "v1.37.0", "poc-other-kubelet")
+
+	out, err := c.run(t, "WORKER_CONFIG="+ofImage)
+
+	require.NoError(t, err, out)
+	assert.Equal(t, []string{"talosctl -n 10.0.0.4" + apply, "talosctl -n 10.0.1.5" + apply, "talosctl -n 10.0.1.6" + apply}, applies(c.calls(t)),
+		"the nodes given the release's configuration, the worker fresh from the image left as it is")
+}
+
 func TestJob_ChangesNoNodeAfterARefusalOrANodeThatDoesNotComeUpAtTheRelease(t *testing.T) {
 	for _, tc := range []struct {
 		name, nodes, env string

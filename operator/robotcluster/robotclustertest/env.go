@@ -662,7 +662,7 @@ func (e *Env) runWorkerImageJobs(files map[string][]byte) {
 			held[name] = true
 			continue
 		}
-		userData, err := workerimage.Render(e.controlPlaneConfiguration(), render["RELEASE"], render["PROFILE"])
+		userData, err := workerimage.Render(e.controlPlaneConfiguration(), render["CONFIG_NAME"], render["PROFILE"])
 		require.NoError(e.T, err, "the worker image Job's render")
 		_, err = workerimage.Create(context.Background(), e.Cloud, create["ORDER"], userData)
 		require.NoError(e.T, err, "the worker image Job's create")

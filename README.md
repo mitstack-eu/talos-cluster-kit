@@ -9512,12 +9512,14 @@ A release also publishes the tools image, which the kit's Jobs and CronJobs
 run in. The image carries the report's, its outside probe's, the labeller's,
 the retirer's, the cluster tokens' and the handover's scripts as the release's commit holds
 them, so a cluster runs the scripts of the release it was built from. On each
-push to `main`, block-kit's Go template, which the `go` job calls, pushes it to
-the public package `ghcr.io/mitstack-eu/talos-cluster-kit-tools` tagged with
-the commit, and signs its digest keyless as the template's workflow at its
-block-kit tag. The `release` job verifies that signature and refuses to tag
-unless a client with no login can pull the image. An image's digest is known
-only once it is built, so it cannot sit in the commit the image is built from.
+push to `main`, block-kit's Go template, which the `go` job calls, pushes the
+tools image to the public package `ghcr.io/mitstack-eu/talos-cluster-kit-tools`
+tagged with the commit. The template signs the image's digest with no stored
+key. The signature's certificate names the template's workflow at its block-kit
+tag instead. The `release` job verifies that signature, then checks that a
+client with no login can pull the image. When either check fails, the job stops
+before it creates the version's git tag. An image's digest is known
+only once the image is built, so it cannot sit in the commit the image is built from.
 The job therefore tags a commit on top of the merged one, which sets
 `tools.Image` in `tools/tools.go` and `components.RunnerImage` in
 `components/runners.go` to the pushed references and changes nothing else. On

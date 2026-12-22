@@ -18,12 +18,13 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane/cloudtest"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
-	"github.com/mitstack-eu/talos-cluster-kit/noderollout"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 	"github.com/mitstack-eu/talos-cluster-kit/workerimage"
 )
 
 const (
+	configName = "worker-config:0123456789abcdef0123456789abcdef"
+
 	release = "sha256:5f0c1b2a3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcd"
 	profile = `{"runsCIJobs":true,"isolatesJobs":true,"autoscaled":true,"appsOnWorkers":false}`
 )
@@ -48,11 +49,11 @@ func encoded(t *testing.T, v any) string {
 func TestRun_RenderPrintsTheWorkerBuildersUserDataFromTheControlPlanesConfigurationOnStdin(t *testing.T) {
 	config, err := nodeconfig.Render(testutil.NewCluster(t), nodeconfig.Node{})
 	require.NoError(t, err)
-	want, err := controlplane.NewWorkerBuild(workerProfile).UserData(config, release)
+	want, err := controlplane.NewWorkerBuild(workerProfile).UserData(config, configName)
 	require.NoError(t, err)
 	var stdout, stderr bytes.Buffer
 
-	code := run([]string{"render", "--release", release, "--profile", profile}, bytes.NewReader(config), &stdout, &stderr, noCloud)
+	code := run([]string{"render", "--config-name", configName, "--profile", profile}, bytes.NewReader(config), &stdout, &stderr, noCloud)
 
 	require.Equal(t, 0, code, stderr.String())
 	assert.Equal(t, want, stdout.String())
@@ -63,7 +64,7 @@ func TestRun_RenderExitsRefusedPrintingNothingForAControlPlaneLackingAKey(t *tes
 	keyless := "version: v1alpha1\nmachine:\n    type: controlplane\n"
 	var stdout, stderr bytes.Buffer
 
-	code := run([]string{"render", "--release", release, "--profile", profile}, strings.NewReader(keyless), &stdout, &stderr, noCloud)
+	code := run([]string{"render", "--config-name", configName, "--profile", profile}, strings.NewReader(keyless), &stdout, &stderr, noCloud)
 
 	assert.Equal(t, exitRefused, code, stderr.String())
 	assert.Empty(t, stdout.String())
@@ -74,8 +75,8 @@ func TestRun_RefusesAWrongCallWithTheUsageExitCode(t *testing.T) {
 	for name, args := range map[string][]string{
 		"no subcommand":              nil,
 		"an unknown subcommand":      {"build"},
-		"a render with no release":   {"render", "--profile", profile},
-		"a render with no profile":   {"render", "--release", release},
+		"a render with no name":      {"render", "--profile", profile},
+		"a render with no profile":   {"render", "--config-name", configName},
 		"a create with no order":     {"create", "--user-data", "/work/user-data"},
 		"a create with no user data": {"create", "--order", "{}"},
 	} {
@@ -95,7 +96,7 @@ func TestRun_FailsAProfileOrAnOrderItCannotReadOrderingNothing(t *testing.T) {
 	userData := filepath.Join(t.TempDir(), "user-data")
 	require.NoError(t, os.WriteFile(userData, []byte("#cloud-config\n"), 0o600))
 	for name, args := range map[string][]string{
-		"a profile that is no JSON": {"render", "--release", release, "--profile", "{not json"},
+		"a profile that is no JSON": {"render", "--config-name", configName, "--profile", "{not json"},
 		"an order that is no JSON":  {"create", "--order", "{not json", "--user-data", userData},
 	} {
 		var stdout, stderr bytes.Buffer
@@ -227,8 +228,6 @@ esac`,
 		require.NoError(t, err, "what worker-image was handed as %s", name)
 		assert.Equal(t, want, string(data), "what worker-image was handed as %s", name)
 	}
-	toolsRelease, err := noderollout.Release(testutil.ToolsImage)
-	require.NoError(t, err)
-	assert.Contains(t, tools.Calls(t), "worker-image render --release "+toolsRelease+" --profile "+profile, "the arguments the render is handed")
+	assert.Contains(t, tools.Calls(t), "worker-image render --config-name "+configName+" --profile "+profile, "the arguments the render is handed")
 	assert.Contains(t, tools.Calls(t), "worker-image create --order "+encoded(t, order)+" --user-data "+work+"/user-data", "the order the create is handed")
 }

@@ -34,9 +34,9 @@ func autoscaled(e *robotclustertest.Env) {
 	e.Params["cloudPoolMin"], e.Params["cloudPoolMax"] = "2", "6"
 }
 
-func settledAutoscaled(t *testing.T) *robotclustertest.Env {
+func settledAutoscaled(t *testing.T, opts ...robotclustertest.Option) *robotclustertest.Env {
 	t.Helper()
-	e := robotclustertest.New(t, cloudOnlySub, autoscaled)
+	e := robotclustertest.New(t, cloudOnlySub, append(opts, autoscaled)...)
 	obs, err := e.Settle()
 	require.NoError(t, err, "the install: %s", obs.StatusDetail)
 	e.EnsureOrWait("the subscribe that carries the release")
@@ -532,9 +532,7 @@ func TestAutoscaler_AnUpdateOfAPoolAtItsMaximumIsDoneInsideTheSettleBudgetAndLea
 		}
 		done = err == nil && e.Observe().State == contract.Present
 		if !done {
-			e.Now = e.Now.Add(time.Minute)
-			e.Progress()
-			e.ReportNodes()
+			progressAMinute(e)
 		}
 	}
 

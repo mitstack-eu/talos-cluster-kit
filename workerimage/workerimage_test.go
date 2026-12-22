@@ -64,6 +64,13 @@ func TestJob_RunsInTheTalosAPINamespaceOnAControlPlaneNodeUnderTheToolsImage(t *
 	assert.Equal(t, testutil.ToolsImage, creator["image"], "the create's image")
 }
 
+func TestJob_NamesTheWorkersConfigurationByTheFingerprintItsImageIsLabelledWith(t *testing.T) {
+	_, _, renderer, creator := rendered(t)
+
+	assert.Equal(t, "worker-config:"+fingerprint, testutil.ContainerEnv(t, renderer)["CONFIG_NAME"], "the name the render annotates the configuration with")
+	assert.Contains(t, testutil.ContainerEnv(t, creator)["ORDER"], `"`+controlplane.KeyWorkerConfig+`":"`+fingerprint+`"`, "the label of the builder, which its image takes")
+}
+
 func TestJob_RunsOnACordonedSoleControlPlaneNodeAndCountsNoEvictionAgainstItsRetries(t *testing.T) {
 	docs, pod, _, _ := rendered(t)
 

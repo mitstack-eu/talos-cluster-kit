@@ -68,6 +68,9 @@ func (k *Cluster) rollFinding(ctx context.Context, d contract.Desired) (contract
 		return contract.Finding{}, false, err
 	}
 	isolates := runners != nil && runners.IsolateJobs
+	// The runners and the telemetry decide the worker configuration the release renders, which the Update judges by.
+	p = withTelemetry(p, d)
+	p.Runners = runners
 	plan, stop, err := k.rollOrder(ctx, p, st, all, replacedNodes(st, d.Replace), release, isolates)
 	switch {
 	case err != nil:
@@ -162,6 +165,9 @@ func (k *Cluster) judgedZones(ctx context.Context, p controlplane.Plane, st cont
 	}
 	kept, err := read.WithoutNodes(func(name string) bool { return replaced[name] || leftBehind(p, st, name) })
 	if err != nil {
+		return rolloutZones{}, nil, nil, err
+	}
+	if kept, err = p.WithWorkersOnRelease(kept, release); err != nil {
 		return rolloutZones{}, nil, nil, err
 	}
 	zones, problem, err := readZones(kept, names, release)

@@ -18,6 +18,7 @@ import (
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
+	"github.com/mitstack-eu/talos-cluster-kit/noderollout"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
 	"github.com/mitstack-eu/talos-cluster-kit/rollout"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
@@ -43,6 +44,13 @@ func builtBy(e *robotclustertest.Env, fingerprint string) int64 {
 // reportAMinuteOn moves the clock a minute on and sends every node's report.
 func reportAMinuteOn(e *robotclustertest.Env) {
 	e.Now = e.Now.Add(time.Minute)
+	e.ReportNodes()
+}
+
+// progressAMinute moves the clock a minute on, lets the cluster progress and sends every node's report.
+func progressAMinute(e *robotclustertest.Env) {
+	e.Now = e.Now.Add(time.Minute)
+	e.Progress()
 	e.ReportNodes()
 }
 
@@ -96,9 +104,7 @@ func update(e *robotclustertest.Env, each func()) bool {
 		if err == nil && e.Observe().State == contract.Present {
 			return true
 		}
-		e.Now = e.Now.Add(time.Minute)
-		e.Progress()
-		e.ReportNodes()
+		progressAMinute(e)
 	}
 	return false
 }
@@ -130,6 +136,56 @@ func TestWorkerImage_AnUpdateRebuildsAWorkerImageAnEarlierReleaseRenderedOtherwi
 			assert.Empty(t, workerImageJobs(e), "the worker image Job is taken out once its image is taken")
 		})
 	}
+}
+
+func TestWorkerImage_AWorkerFreshFromTheRebuiltImageReadsOnTheReleaseAtOnceAndBehindOnAnotherConfigurationTalosOrKubeletOrNotReady(t *testing.T) {
+	t.Parallel()
+	e := settledAutoscaled(t, asRunnerCluster, withRunners(isolatingPool), boundToACockpit)
+	builtBy(e, renderedElsewhere)
+	reportAMinuteOn(e)
+	require.True(t, update(e, func() {}), "the Update that rebuilds the image: %s", e.Observe().StatusDetail)
+	image, head := workerImage(e), e.GitHub.Head(e.Repo())
+	ofImage := "worker-config:" + e.Cloud.Snapshots[image].Labels[controlplane.KeyWorkerConfig]
+	worker := orderAsTheAutoscaler(e, e.Plane().Name("burst-cpx32-fsn1"), image).Name
+	reads := func(config, talos, kubernetes string, notReady ...string) contract.Observation {
+		e.Earlier, e.EarlierTalos, e.Kubelets = map[string]string{worker: config}, map[string]string{worker: talos}, map[string]string{worker: kubernetes}
+		e.NotReady = notReady
+		reportAMinuteOn(e)
+		return e.Observe()
+	}
+	const pinned = ""
+
+	obs := reads(ofImage, pinned, pinned)
+	require.NoError(t, e.Ensure(), "a subscribe once the worker joined")
+
+	assert.Equal(t, contract.Present, obs.State, "the observe once the worker joined: %s", obs.StatusDetail)
+	assert.Equal(t, head, e.GitHub.Head(e.Repo()), "the subscribe commits no rollout and no worker image Job")
+	assert.Equal(t, image, workerImage(e), "the pool keeps the image one rebuild gave it")
+	_, findings := clusterFindings(t, e, runnerClusterManifest, runnerClusterType)
+	assert.Empty(t, findings, "a validate names no node the next Update changes")
+
+	assert.Equal(t, reads(e.Release(), pinned, pinned, worker).StatusDetail, reads(ofImage, pinned, pinned, worker).StatusDetail,
+		"the observe while the worker is not Ready, against one on the release")
+	assert.Contains(t, e.Observe().StatusDetail, `"`+worker+`" not Ready`)
+
+	for name, obs := range map[string]contract.Observation{
+		"an earlier release's configuration":             reads(earlierRelease, pinned, pinned),
+		"another worker configuration":                   reads("worker-config:"+renderedElsewhere, pinned, pinned),
+		"a worker configuration without its fingerprint": reads("worker-config:", pinned, pinned),
+		"an earlier Talos":                               reads(ofImage, earlierTalos, pinned),
+		"an earlier kubelet":                             reads(ofImage, pinned, earlierKubernetes),
+	} {
+		assert.Equal(t, contract.Unknown, obs.State, "the observe on %s: %s", name, obs.StatusDetail)
+		assert.Contains(t, obs.StatusDetail, worker, "the observe on %s names the worker behind", name)
+		assert.True(t, obs.Redrive, "a subscribe is asked for on %s", name)
+	}
+
+	e.EnsureOrWait("the subscribe that gives the worker the release")
+	path := noderollout.Path(e.Release(), first)
+	require.Equal(t, []string{path}, rollouts(e), "main holds the rollout of the worker's zone")
+	job := testutil.Kind(testutil.Documents(t, []byte(e.GitHub.RepoFiles(e.Repo())[path])), "Job")[0]
+	env := testutil.ContainerEnv(t, testutil.Field(t, job, "spec", "template", "spec", "containers", "0"))
+	assert.Equal(t, ofImage, env["WORKER_CONFIG"], "the worker configuration the rollout leaves as it is, as the operator reads it")
 }
 
 func TestWorkerImage_NoCommitGivesTheAutoscalerOneImageWhileTheRetirerKeepsAnother(t *testing.T) {
@@ -323,9 +379,7 @@ func TestWorkerImage_BuildsNoImageOfAConfigurationAnEarlierImageStillCarriesUnti
 	require.Equal(t, later, workerImage(e), "the pool boots the later image of another configuration")
 
 	for range 3 {
-		e.Now = e.Now.Add(time.Minute)
-		e.Progress()
-		e.ReportNodes()
+		progressAMinute(e)
 		e.EnsureOrWait("a subscribe while " + worker.Name + " boots the earlier image of the release's configuration")
 		assert.Empty(t, workerImageJobs(e), "the worker image Job while %s boots an image of the release's configuration", worker.Name)
 		assert.Empty(t, e.ByRole(controlplane.RoleWorkerBuilder), "the worker builders while %s boots an image of the release's configuration", worker.Name)
@@ -352,9 +406,7 @@ func TestWorkerImage_AJobThatOrdersNoBuilderIsRefusedNamingWhyAndThePoolKeepsIts
 	e.WorkerImageRefuses = refusal
 	reportAMinuteOn(e)
 	e.EnsureOrWait("the subscribe that commits the worker image Job")
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
-	e.ReportNodes()
+	progressAMinute(e)
 
 	err := e.Ensure()
 	obs := e.Observe()

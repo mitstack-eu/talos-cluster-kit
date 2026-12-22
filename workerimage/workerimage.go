@@ -71,13 +71,15 @@ func Job(b Build) ([]byte, error) {
 	if b.Fingerprint == "" {
 		return nil, errors.New("the worker image Job names no configuration fingerprint")
 	}
-	return job(jobSpec{toolsImage: b.ToolsImage, name: JobName(b.Fingerprint), fingerprint: b.Fingerprint, profile: b.Profile, order: b.Order})
+	return job(jobSpec{toolsImage: b.ToolsImage, name: JobName(b.Fingerprint), fingerprint: b.Fingerprint,
+		configName: nodeconfig.WorkerConfigName(b.Fingerprint), profile: b.Profile, order: b.Order})
 }
 
-// jobSpec is what a Job is rendered from: box, the JSON of a dedicated server, and the extensions its image carries are
-// set only for an image server.
+// jobSpec is what a Job is rendered from: configName, what a worker names its configuration by, is set only for a worker
+// image, and box, the JSON of a dedicated server, and the extensions its image carries only for an image server.
 type jobSpec struct {
 	toolsImage, name, fingerprint string
+	configName                    string
 	profile                       nodeconfig.WorkerProfile
 	order                         controlplane.WorkerBuilderOrder
 	box                           string
@@ -109,6 +111,7 @@ func job(s jobSpec) ([]byte, error) {
 		"TokenItem":      components.AutoscalerTokenItem,
 		"Image":          s.toolsImage,
 		"Release":        release,
+		"ConfigName":     s.configName,
 		"Profile":        string(profile),
 		"Order":          string(order),
 		"BackoffLimit":   strconv.Itoa(backoffLimit),
@@ -118,13 +121,13 @@ func job(s jobSpec) ([]byte, error) {
 }
 
 // Render is the worker builder's user data of the profile encoded as JSON, read from a control-plane node's running
-// configuration and annotated with release.
-func Render(controlPlane []byte, release, profile string) (string, error) {
+// configuration and annotated with name.
+func Render(controlPlane []byte, name, profile string) (string, error) {
 	var p nodeconfig.WorkerProfile
 	if err := json.Unmarshal([]byte(profile), &p); err != nil {
 		return "", fmt.Errorf("reading the worker profile: %w", err)
 	}
-	return controlplane.NewWorkerBuild(p).UserData(controlPlane, release)
+	return controlplane.NewWorkerBuild(p).UserData(controlPlane, name)
 }
 
 // Create orders the worker builder order encodes as JSON with userData, and reports false when one stands already.

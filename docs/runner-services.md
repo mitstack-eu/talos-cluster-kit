@@ -1983,6 +1983,21 @@ Python:
 python3-yaml=6.0.1-2build2 | python3 -c 'import yaml' | cluster-bases boot-charts
 ```
 
+Two lines give a job a C compiler, `gcc`, and the headers of the C library,
+`libc6-dev`. Go's race detector, which `go test -race` turns on, needs both, and
+GitHub's hosted runner images carry them. The `libc6-dev` pin ends in `*`, so it
+fixes the glibc release and takes Ubuntu's newest update of it. The package fits
+only the `libc6` of the same update, and Ubuntu's archive drops an update once
+the next one is out, so a pin on one update would stop the image from building
+as soon as Ubuntu releases another.
+
+One line gives a job Docker Compose, version 2, as a plugin of the Docker client
+the image already has, so `docker compose` works as it does on GitHub's hosted
+runners. The package brings the plugin alone, with no second client and no
+Docker engine. Its pin fixes the Compose release and takes Ubuntu's rebuilds of
+it. When Ubuntu moves the package to a newer Compose release, the old one leaves
+the archive and the image stops building until the pin names the new one.
+
 The image also carries the AWS CLI, version 2, which a CI job calls to log in
 to Amazon's container image registry, ECR, and to read and tag images there. GitHub's hosted runner
 images carry it, so a pipeline written for them calls `aws` without installing
@@ -2029,7 +2044,8 @@ tests in `runnerimage_test.go`.
 `TestRunnerImage_RunsTheCheckOfEachToolItAddsAsTheRunnerUser` runs a list of
 checks in the built image, each in its own container: that the image runs as
 `runner`, that `aws --version` and `gh --version` read the releases their pins
-name, and each line's check. `TestRunnerImage_TheKitsConstantNamesItsPackageByTagAndDigest` reads
+name, that `go test -race` passes with the Go of the machine that runs the test,
+that `docker compose` reads a file named with `-f`, and each line's check. `TestRunnerImage_TheKitsConstantNamesItsPackageByTagAndDigest` reads
 that `components.RunnerImage` names the package by its tag and digest.
 
 A release pushes the image to the public package

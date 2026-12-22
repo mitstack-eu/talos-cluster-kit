@@ -166,18 +166,23 @@ func TestPlane_AnInstallBuildsTheCrunExtensionIntoTheWorkerImageOnlyWhenItsRunne
 	}
 }
 
-func TestPlane_EveryNodeAnInstallBuildsNamesTheReleaseOfTheToolsImage(t *testing.T) {
+func TestPlane_AnInstallsControlPlaneNamesTheReleaseOfTheToolsImageAndItsWorkersTheConfigurationTheirImageIsLabelledWith(t *testing.T) {
 	controlplane.SwapToolsImage(t, recordedToolsImage)
 	h := newHarness(t, sequential)
 
 	require.NoError(t, h.converge())
 
-	for _, role := range []controlplane.Role{controlplane.RoleBuilder, controlplane.RoleWorkerBuilder} {
+	fingerprint := h.cloud.SpecFor(t, controlplane.RoleWorkerBuilder).Labels[controlplane.KeyWorkerConfig]
+	require.Regexp(t, fingerprintForm, fingerprint, "the fingerprint the worker builder is labelled with")
+	for role, want := range map[controlplane.Role]string{
+		controlplane.RoleBuilder:       "sha256:" + strings.Repeat("0", 64),
+		controlplane.RoleWorkerBuilder: "worker-config:" + fingerprint,
+	} {
 		config := decodeCloudConfig(t, h.cloud.SpecFor(t, role).UserData).file(t, controlplane.BuilderConfigPath).Content
 		nodeConfigs := testutil.Kind(testutil.Documents(t, []byte(config)), "KubeNodeConfig")
 		require.Len(t, nodeConfigs, 1, "the %s's KubeNodeConfig documents", role)
-		assert.Equal(t, map[string]any{nodeconfig.MachineConfigAnnotation: "sha256:" + strings.Repeat("0", 64)},
-			testutil.Field(t, nodeConfigs[0], "annotations"), "the %s names the release its configuration was rendered from", role)
+		assert.Equal(t, map[string]any{nodeconfig.MachineConfigAnnotation: want}, testutil.Field(t, nodeConfigs[0], "annotations"),
+			"what the %s names its configuration by", role)
 	}
 }
 
@@ -336,7 +341,10 @@ func TestWorkerBuild_TheUserDataFromTheControlPlanesConfigurationIsTheWorkerBuil
 	controlPlane := decodeCloudConfig(t, h.cloud.SpecFor(t, controlplane.RoleBuilder).UserData).file(t, controlplane.BuilderConfigPath).Content
 	installed := decodeCloudConfig(t, h.cloud.SpecFor(t, controlplane.RoleWorkerBuilder).UserData)
 
-	data, err := h.plane.WorkerBuild().UserData([]byte(controlPlane), "sha256:"+strings.Repeat("0", 64))
+	fingerprint, err := h.plane.WorkerFingerprint()
+	require.NoError(t, err)
+
+	data, err := h.plane.WorkerBuild().UserData([]byte(controlPlane), "worker-config:"+fingerprint)
 
 	require.NoError(t, err)
 	got := decodeCloudConfig(t, data)

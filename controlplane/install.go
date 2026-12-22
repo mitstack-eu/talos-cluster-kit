@@ -289,10 +289,12 @@ func (p Plane) renderNodes(ctx context.Context, apiAddr netip.Addr, now time.Tim
 	if inst.builderUserData, err = builderUserData("builder", config, p.GatewayCA.Cert, fetch); err != nil {
 		return installation{}, components.Set{}, err
 	}
-	if inst.workerBuilderUserData, err = p.WorkerBuild().userData(cluster); err != nil {
+	if inst.workerFingerprint, err = p.WorkerFingerprint(); err != nil {
 		return installation{}, components.Set{}, err
 	}
-	if inst.workerFingerprint, err = p.WorkerFingerprint(); err != nil {
+	worker := cluster
+	worker.Release = nodeconfig.WorkerConfigName(inst.workerFingerprint)
+	if inst.workerBuilderUserData, err = p.WorkerBuild().userData(worker); err != nil {
 		return installation{}, components.Set{}, err
 	}
 	return inst, set, nil

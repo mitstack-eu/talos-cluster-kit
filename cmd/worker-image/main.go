@@ -3,18 +3,19 @@
 //
 // Usage:
 //
-//	worker-image render --release <release> --profile <profile JSON> <control-plane configuration >user-data
+//	worker-image render --config-name <name> --profile <profile JSON> <control-plane configuration >user-data
 //	worker-image render-dedicated --release <release> --profile <profile JSON> --box <box JSON> [--extensions <images>] --pin-file <file> <control-plane configuration >user-data
 //	worker-image create --order <order JSON> --user-data <file> [--pin-file <file>]
 //
-// render prints the worker builder's user data, read from the configuration a control-plane node runs, and exits 3,
-// printing nothing on stdout, when that configuration lacks a key or an identity field. render-dedicated prints the
-// image server's user data alike, building the image with each space-separated system extension --extensions names,
-// writes the pin of its TLS key to the pin file, and exits 3 when the profile needs an extension it lacks. create
-// orders the server with the token HCLOUD_TOKEN holds unless one stands, labelled with the pin the pin file holds, on
-// the first of the order's types Hetzner sells now in one of its locations, and exits 3 when Hetzner refuses the order
-// with a 4xx other than 429 and 1 on a failure a retry may clear. Each exits 2 on a wrong call. It exists because
-// the keys a worker joins with stand only on the control-plane nodes once the install's builder is gone.
+// render prints the worker builder's user data, read from the configuration a control-plane node runs and annotated with
+// the name given, and exits 3, printing nothing on stdout, when that configuration lacks a key or an identity field.
+// render-dedicated prints the image server's user data alike, building the image with each space-separated system
+// extension --extensions names, writes the pin of its TLS key to the pin file, and exits 3 when the profile needs an
+// extension it lacks. create orders the server with the token HCLOUD_TOKEN holds unless one stands, labelled with the
+// pin the pin file holds, on the smallest-disk type of the order's that Hetzner sells now in one of its locations, and
+// exits 3 when Hetzner refuses the order with a 4xx other than 429 and 1 on a failure a retry may clear. Each exits 2 on
+// a wrong call. It exists because the image is rendered from the keys a control-plane node runs with, since the
+// install's copy of them is gone with its builder.
 package main
 
 import (
@@ -82,17 +83,17 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, cloud func() 
 	flags.SetOutput(stderr)
 	switch args[0] {
 	case "render":
-		release := flags.String("release", "", "the release the configuration is annotated with")
+		name := flags.String("config-name", "", "the name the worker's configuration is annotated with")
 		profile := flags.String("profile", "", "the worker profile as JSON")
-		if err := flags.Parse(args[1:]); err != nil || *release == "" || *profile == "" {
-			return usage("render takes --release and --profile")
+		if err := flags.Parse(args[1:]); err != nil || *name == "" || *profile == "" {
+			return usage("render takes --config-name and --profile")
 		}
 		controlPlane, err := io.ReadAll(stdin)
 		if err != nil {
 			fmt.Fprintf(stderr, "worker-image: reading the control plane's configuration: %v\n", err)
 			return exitFailed
 		}
-		userData, err := workerimage.Render(controlPlane, *release, *profile)
+		userData, err := workerimage.Render(controlPlane, *name, *profile)
 		if err != nil {
 			return failed(stderr, err)
 		}

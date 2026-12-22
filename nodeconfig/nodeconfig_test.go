@@ -1656,6 +1656,49 @@ func TestWorkerTemplate_IsTheSameUnderKeysMintedAtAnyTimeAndHoldsNoneOfThem(t *t
 	assert.Empty(t, heldSecrets(t, fixture), "the fields of the keys the template holds")
 }
 
+func TestWorkerTemplate_NamesNoFingerprintAndHoldsWhatAWorkerRendersForEachOfSeveralGatewaysAndAPIAddresses(t *testing.T) {
+	template, err := nodeconfig.WorkerTemplate(nodeconfig.WorkerProfile{Autoscaled: true}, testutil.Secrets(t))
+	require.NoError(t, err)
+
+	docs := testutil.Documents(t, template)
+	nodeConfigs := testutil.Kind(docs, "KubeNodeConfig")
+	require.Len(t, nodeConfigs, 1)
+	assert.Equal(t, map[string]any{nodeconfig.MachineConfigAnnotation: "worker-config:"}, testutil.Field(t, nodeConfigs[0], "annotations"),
+		"the annotation, whose fingerprint a template cannot hold since it is the template's own digest")
+	assert.Greater(t, len(testutil.Kind(docs, "RegistryTLSConfig")), 1, "the gateways the template names, so a change to how a worker reaches a second one changes it")
+	assert.Greater(t, len(testutil.Field(t, docs[0], "machine", "certSANs").([]any)), 1, "the API addresses the template names")
+}
+
+func TestRerender_OfAWorkerBootedFromTheReleasesImageChangesItsAnnotationAloneAndKeepsItsKeysAndIdentity(t *testing.T) {
+	const imageConfig = "worker-config:0123456789abcdef0123456789abcdef"
+	for _, profile := range []nodeconfig.WorkerProfile{
+		{},
+		{Autoscaled: true},
+		{AppsOnWorkers: true},
+		{RunsCIJobs: true, IsolatesJobs: true, Autoscaled: true},
+		{RunsCIJobs: true, IsolatesJobs: true, Autoscaled: true, AppsOnWorkers: true, ForwardsLogs: true},
+	} {
+		t.Run(fmt.Sprintf("%+v", profile), func(t *testing.T) {
+			controlPlane, err := nodeconfig.Render(testutil.NewCluster(t, testutil.WithLocations(3)), nodeconfig.Node{})
+			require.NoError(t, err)
+			cluster, err := nodeconfig.WorkerCluster(controlPlane, profile, imageConfig)
+			require.NoError(t, err)
+			booted, err := nodeconfig.RenderWorker(cluster, nodeconfig.Node{})
+			require.NoError(t, err)
+			var opts []nodeconfig.RerenderOption
+			if profile.ForwardsLogs {
+				opts = append(opts, nodeconfig.ForwardingLogs())
+			}
+
+			given, err := nodeconfig.Rerender(booted, release, opts...)
+
+			require.NoError(t, err)
+			renamed := strings.Replace(string(booted), imageConfig, release, 1)
+			assert.Equal(t, testutil.Documents(t, []byte(renamed)), testutil.Documents(t, given), "the configuration a rollout gives the worker")
+		})
+	}
+}
+
 func TestWorkerTemplate_ChangesWithEachProfileFieldAWorkersConfigurationReads(t *testing.T) {
 	keys := testutil.Secrets(t)
 	base, err := nodeconfig.WorkerTemplate(nodeconfig.WorkerProfile{}, keys)

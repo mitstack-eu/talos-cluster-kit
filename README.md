@@ -211,7 +211,10 @@ has a control-plane node's API server check each kubelet's certificate, as
 describes. The result sets the node annotation `mitstack.dev/machine-config`
 (`nodeconfig.MachineConfigAnnotation`) to `Cluster.Release`, so each node
 names the release its configuration came from. `Render` and `RenderWorker`
-set the same annotation when `Cluster.Release` is set.
+set the same annotation when `Cluster.Release` is set. For a worker image it
+holds the name of the image's configuration instead, as
+[How the rollout Job gives each node the release](#how-the-rollout-job-gives-each-node-the-release)
+explains.
 
 Talos applies a new configuration without a reboot, yet a node takes some
 settings only when it boots. `Rerender` refuses such a release with
@@ -282,6 +285,28 @@ image's digest, which `noderollout.Release` reads. Each node's configuration
 sets the `mitstack.dev/machine-config` annotation on its Node object to the
 release it was rendered from, so the annotation tells which release a node
 runs. The Node object's `osImage` tells which Talos release it runs.
+
+A Cloud worker fresh from its image is the one exception. Its image is rebuilt
+only for a release that changes what a worker runs, as
+[What the operator still does](#what-the-operator-still-does) explains, so the
+image may be older than the release. The configuration in the image therefore
+names what the image holds: `worker-config:` followed by the image's
+fingerprint, a digest of what the image is built from, as
+`nodeconfig.WorkerConfigName` writes it. For example, a worker may name
+`worker-config:0123456789abcdef0123456789abcdef`.
+
+A worker naming the fingerprint the release renders runs the release, since
+`Rerender` would change nothing on it but the annotation. The Job leaves it as
+it is, and `Plane.WithWorkersOnRelease` has the operator read it the
+same way. Its kubelet, its Talos and its readiness are judged like any other
+node's. The Job gives the release to a worker naming another fingerprint or an
+earlier release, and to a control-plane node naming any fingerprint.
+
+The fingerprint leaves out the cluster's keys, addresses and identity, and no
+rollout carries a change in those to any node. `Rerender` keeps the ones the
+node holds. It also keeps whether a worker runs CI jobs, isolates them and
+belongs to an autoscaled pool, so a change of those three reaches a worker only
+from a rebuilt image.
 
 A block holds one rollout file at a time, for one zone. It takes the zones in
 the order fsn1, nbg1, hel1, then any other zone by name. While a zone's nodes
@@ -484,7 +509,8 @@ this order:
    `mitstack.dev/machine-config` annotation names the release already, whose
    `kubeletVersion` reads the pinned Kubernetes and whose `osImage` reads the
    pinned Talos, so an Update sent again after a stopped rollout changes only
-   the nodes it had not reached.
+   the nodes it had not reached. A Cloud worker whose annotation names the
+   configuration of the release's worker image counts as naming the release.
 2. It reads each remaining node's configuration through the Talos API and
    renders the next one with `machine-config`. For each node on an earlier
    Talos it asks Talos for the node's platform and picks the installer the kit
@@ -1479,10 +1505,18 @@ Its value is `Plane.WorkerFingerprint`, one digest over four things:
 - the Talos system extensions a worker runs
 - the Talos image builder, the imager, this kit release pins
 
-Since the keys are masked, two clusters on one kit release give the same
-fingerprint, and only a change to what a worker runs changes it. An upgrade
+Since the keys are masked, two clusters on one kit release whose workers have
+the same profile give the same fingerprint, and only a change to what a worker
+runs changes it. An upgrade
 to a kit release with another fingerprint rebuilds the image, as
 [What the operator still does](#what-the-operator-still-does) explains.
+
+The configuration in the image names that fingerprint in its node annotation,
+so a fresh worker counts as running the release from its first minute, as
+[How the rollout Job gives each node the release](#how-the-rollout-job-gives-each-node-the-release)
+explains. The fingerprint is taken over a configuration whose annotation holds
+only the prefix `worker-config:`, so writing it into the image does not change
+it, and one rebuild gives the image the fingerprint the release renders.
 
 A block that installs a cluster hosting the platform sets `Plane.Hosting`. The
 section [How the hosting set reaches the builder](#how-the-hosting-set-reaches-the-builder)
@@ -3301,7 +3335,7 @@ change `report/scripts/report.sh`.
 
 | Member | What it holds | Where it comes from |
 |---|---|---|
-| `nodes` | Each node with its Talos version, allocatable resources, every address it holds with that address's type as `addresses`, `topology.kubernetes.io/zone` and `topology.kubernetes.io/region` labels, and, as `zoneLabelManagers`, each field manager that wrote its zone label. `taints` holds the node's `spec.taints`, each as `key`, `value` or `null`, and `effect`, and `unschedulable` holds its `spec.unschedulable`, `false` when the node sets none. They are the two facts Kubernetes reads to decide whether a pod may land on the node, and the report derives no role from them. `bootID` holds the node's `status.nodeInfo.bootID`, the identifier its kernel makes afresh at every boot, or `null` on a node that lists none, as [the section on reboots](#how-two-reports-show-whether-a-node-rebooted) describes. `machineConfig` holds the release its `mitstack.dev/machine-config` annotation names, the digest of the tools image of the kit release its machine configuration was rendered from, or `null` on a node that names none. `serverCreatedAt` holds the time its `mitstack.dev/server-created` annotation names, which the autoscaler's labeller writes on a Cloud worker as the time Hetzner created its server, as [the section on the cluster autoscaler](#how-the-cluster-autoscaler-scales-a-cloud-pool) describes, or `null` on a node that names none. `controlPlane` says whether it carries the `node-role.kubernetes.io/control-plane` label, `verifiesKubelets` whether its `mitstack.dev/verifies-kubelets` annotation reads `true`, and `kubeletServing` whether its kubelet serves a certificate `KUBELET_CA_FILE` verifies, or `null` when no call reached the kubelet, as [How each API server verifies the kubelets](#how-each-api-server-verifies-the-kubelets) describes. `apiServer` holds two readings of the command of the node's `kube-apiserver` mirror pod in `kube-system`, the copy of a static pod the kubelet shows in the API. `serviceAccountExtendTokenExpiration` is the value that command gives `--service-account-extend-token-expiration`, or `null` when it gives none, which the API server reads as `true`. `kubeletCertificateAuthority` says whether it sets `--kubelet-certificate-authority`. The report carries no other argument, and `apiServer` is `null` on a node that runs no API server or when the pod read fails, a failure `pods` names. A sample control-plane node reads `"apiServer": {"serviceAccountExtendTokenExpiration": "false", "kubeletCertificateAuthority": true}` | `kubectl get nodes --show-managed-fields`, one curl call to each node's kubelet, and the pod read |
+| `nodes` | Each node with its Talos version, allocatable resources, every address it holds with that address's type as `addresses`, `topology.kubernetes.io/zone` and `topology.kubernetes.io/region` labels, and, as `zoneLabelManagers`, each field manager that wrote its zone label. `taints` holds the node's `spec.taints`, each as `key`, `value` or `null`, and `effect`, and `unschedulable` holds its `spec.unschedulable`, `false` when the node sets none. They are the two facts Kubernetes reads to decide whether a pod may land on the node, and the report derives no role from them. `bootID` holds the node's `status.nodeInfo.bootID`, the identifier its kernel makes afresh at every boot, or `null` on a node that lists none, as [the section on reboots](#how-two-reports-show-whether-a-node-rebooted) describes. `machineConfig` holds the release its `mitstack.dev/machine-config` annotation names, the digest of the tools image of the kit release its machine configuration was rendered from. On a Cloud worker fresh from its image it holds the name of the image's configuration instead, as [the section on the rollout Job](#how-the-rollout-job-gives-each-node-the-release) describes. It is `null` on a node that names none. `serverCreatedAt` holds the time its `mitstack.dev/server-created` annotation names, which the autoscaler's labeller writes on a Cloud worker as the time Hetzner created its server, as [the section on the cluster autoscaler](#how-the-cluster-autoscaler-scales-a-cloud-pool) describes, or `null` on a node that names none. `controlPlane` says whether it carries the `node-role.kubernetes.io/control-plane` label, `verifiesKubelets` whether its `mitstack.dev/verifies-kubelets` annotation reads `true`, and `kubeletServing` whether its kubelet serves a certificate `KUBELET_CA_FILE` verifies, or `null` when no call reached the kubelet, as [How each API server verifies the kubelets](#how-each-api-server-verifies-the-kubelets) describes. `apiServer` holds two readings of the command of the node's `kube-apiserver` mirror pod in `kube-system`, the copy of a static pod the kubelet shows in the API. `serviceAccountExtendTokenExpiration` is the value that command gives `--service-account-extend-token-expiration`, or `null` when it gives none, which the API server reads as `true`. `kubeletCertificateAuthority` says whether it sets `--kubelet-certificate-authority`. The report carries no other argument, and `apiServer` is `null` on a node that runs no API server or when the pod read fails, a failure `pods` names. A sample control-plane node reads `"apiServer": {"serviceAccountExtendTokenExpiration": "false", "kubeletCertificateAuthority": true}` | `kubectl get nodes --show-managed-fields`, one curl call to each node's kubelet, and the pod read |
 | `etcd` | Each etcd member, `healthy` only when its node answered `talosctl etcd status` with an empty `ERRORS` cell, the `leader`, and a `statusError` naming a status read that failed | `talosctl etcd members` and `talosctl etcd status` |
 | `systemVolumes` | How each node's `STATE` and `EPHEMERAL` volumes are encrypted | `talosctl get volumestatus` |
 | `argocd` | Each Application's health, sync, `revision`, the `operation` of its last sync and its applied objects, each object with Argo CD's health of it. The report names the applied objects by `resourcesDigest` and sends them apart, as [the section on the applied objects](#how-each-applications-applied-objects-reach-the-platform) describes, and the platform joins them back for a reader. [The section on the revision](#how-the-report-names-the-revision-each-application-was-compared-against) and [the section on object health](#how-the-report-shows-each-objects-health-and-each-containers-state) describe the rest. The member also holds, under `routes`, the answer each of 17 routes gives a caller with no session, and the `argocd` namespace's Services and Ingresses. The settings route's entry also says [whether any account can sign in with a password](#how-the-report-shows-whether-a-password-signs-in-to-argo-cd) | The Applications, `ARGOCD_URL` and the Ingress read |

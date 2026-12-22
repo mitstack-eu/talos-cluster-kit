@@ -117,11 +117,11 @@ holds the following parts, beside every component a cluster runs anyway:
   or medium job beside it, so the job waits for a server without that load.
   This is arithmetic from the manifests and a node report, and no job run
   measured it. The node report reads 3950m, just under four cores, of
-  allocatable CPU on a cpx32. The
-  DaemonSets that run on a burst member ask for 500m of it, as that test
-  prints, and a worker that is no burst member runs at least those. istiod
-  asks for 500m more in `components/istio/istiod.yaml`. The 2950m or less left
-  is less than either job's pod asks for. A burst member carries no istiod.
+  allocatable CPU on a cpx32. The DaemonSets that run on a burst member ask
+  for 500m of it, as that test prints, and a worker that is no burst member
+  runs at least those. istiod asks for 500m more in
+  `components/istio/istiod.yaml`. The 2950m or less left is less than either
+  job's pod asks for. A burst member carries no istiod.
   The maximum of runners counts the DaemonSets alone, so it does not subtract
   those pods. With `IsolateJobs` on, istiod runs on the control plane instead,
   as [Where the readers of every Secret run](#where-the-readers-of-every-secret-run)
@@ -340,23 +340,24 @@ group ranker, a small program that reads Hetzner's stock once a minute and
 rewrites that order. A group whose type Hetzner sells nowhere in its own
 location moves behind the groups of its kind, burst or steady, that Hetzner
 sells, and back once Hetzner sells it again. The same type in another location
-keeps its place. The maximum
-does not drop when Hetzner stops selling the first listed type: it goes on
-counting that type's room, so a sold-out type lowers no scale set's maximum
-below the runners already running. While the type is sold out, the maximum
-can therefore be more jobs than the servers the pool can order hold. It can
-also be fewer jobs than they hold. A pool of at most 20 listing
-cpx32 and then cx43 keeps a maximum of 20 small jobs while Hetzner sells only
-the cx43, though 20 cx43s could hold 40.
+keeps its place.
+
+The maximum does not drop when Hetzner stops selling the first listed type. It
+goes on counting that type's room, so a sold-out type lowers no scale set's
+maximum below the runners already running. While the type is sold out, the
+maximum can therefore be more jobs than the servers the pool can order hold.
+It can also be fewer jobs than they hold. A pool of at most 20 listing cpx32
+and then cx43 keeps a maximum of 20 small jobs while Hetzner sells only the
+cx43, though 20 cx43s could hold 40.
 
 When Hetzner refuses an order, the autoscaler holds that node group back for
 a while and orders from the next one. That is the same type in the pool's next
-location, or the next type after its last location. The cluster's health then reads unhealthy.
-A health that reads unhealthy carries a cause, a fixed text the platform's
-catalogue lists, and a detail beside it. A refused order has causes of its own, apart
-from the cause for too little room that the end of this section sets out.
-The cause follows Hetzner's error, as `RefusedOrderCause` in
-`scaling/scaling.go` maps it:
+location, or the next type after its last location. The cluster's health then
+reads unhealthy. A health that reads unhealthy carries a cause, a fixed text
+the platform's catalogue lists, and a detail beside it. A refused order has
+causes of its own, apart from the cause for too little room that the end of
+this section sets out. The cause follows Hetzner's error, as
+`RefusedOrderCause` in `scaling/scaling.go` maps it:
 
 | Hetzner's refusal | The health's cause |
 |---|---|

@@ -167,11 +167,7 @@ func (k *Cluster) judgedZones(ctx context.Context, p controlplane.Plane, st cont
 	if err != nil {
 		return rolloutZones{}, nil, nil, err
 	}
-	workerConfig, err := p.WorkerConfigName()
-	if err != nil {
-		return rolloutZones{}, nil, nil, err
-	}
-	if kept, err = kept.WithWorkersOnRelease(release, workerConfig); err != nil {
+	if kept, err = p.WithWorkersOnRelease(kept, release); err != nil {
 		return rolloutZones{}, nil, nil, err
 	}
 	zones, problem, err := readZones(kept, names, release)

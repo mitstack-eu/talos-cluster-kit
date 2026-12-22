@@ -17,6 +17,7 @@ import (
 
 	"github.com/mitstack-eu/talos-cluster-kit/image"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
+	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/mitstack-eu/talos-cluster-kit/tools"
 )
 
@@ -113,6 +114,15 @@ func (p Plane) WorkerConfigName() (string, error) {
 		return "", err
 	}
 	return nodeconfig.WorkerConfigName(fingerprint), nil
+}
+
+// WithWorkersOnRelease is read with each Cloud worker fresh from the image this release builds naming release.
+func (p Plane) WithWorkersOnRelease(read report.Read, release string) (report.Read, error) {
+	workerConfig, err := p.WorkerConfigName()
+	if err != nil {
+		return report.Read{}, err
+	}
+	return read.WithWorkersOnRelease(release, workerConfig)
 }
 
 // WorkerBuilderOrder is the worker builder a cluster creates itself, with the user data it renders, unless a server

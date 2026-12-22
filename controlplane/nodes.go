@@ -242,11 +242,7 @@ func (p Plane) NodesBehindRelease(read report.Read) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	workerConfig, err := p.WorkerConfigName()
-	if err != nil {
-		return nil, err
-	}
-	if read, err = read.WithWorkersOnRelease(release, workerConfig); err != nil {
+	if read, err = p.WithWorkersOnRelease(read, release); err != nil {
 		return nil, err
 	}
 	return read.NodesBehind(release)

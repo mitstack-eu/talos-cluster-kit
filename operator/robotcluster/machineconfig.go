@@ -113,11 +113,7 @@ func readRollout(ctx context.Context, p controlplane.Plane, st controlplane.Stat
 	if err != nil {
 		return nodeRollout{}, err
 	}
-	workerConfig, err := p.WorkerConfigName()
-	if err != nil {
-		return nodeRollout{}, err
-	}
-	if kept, err = kept.WithWorkersOnRelease(release, workerConfig); err != nil {
+	if kept, err = p.WithWorkersOnRelease(kept, release); err != nil {
 		return nodeRollout{}, err
 	}
 	read = &kept
@@ -200,6 +196,10 @@ func readRollout(ctx context.Context, p controlplane.Plane, st controlplane.Stat
 	case applied:
 		r.problem += ", and the rollout is committed again once Argo CD prunes the release's earlier Job"
 		return r, nil
+	}
+	workerConfig, err := p.WorkerConfigName()
+	if err != nil {
+		return nodeRollout{}, err
 	}
 	job, err := noderollout.Job(noderollout.Rollout{ToolsImage: carried.ToolsImage, Zone: zone, Nodes: len(zones.behind[zone]), Report: *read,
 		StepStart: since, Guard: p.Guard, WithoutOpenBao: !carried.RunsOpenBao(), ForwardsLogs: p.ForwardsLogs(),

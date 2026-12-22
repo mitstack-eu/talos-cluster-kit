@@ -14,7 +14,8 @@
 // extension it lacks. create orders the server with the token HCLOUD_TOKEN holds unless one stands, labelled with the
 // pin the pin file holds, on the smallest-disk type of the order's that Hetzner sells now in one of its locations, and
 // exits 3 when Hetzner refuses the order with a 4xx other than 429 and 1 on a failure a retry may clear. Each exits 2 on
-// a wrong call. It exists because no copy of the cluster's keys stands outside it once the install's builder is gone.
+// a wrong call. It exists because the image is rendered from the keys a control-plane node runs with, since the
+// install's copy of them is gone with its builder.
 package main
 
 import (

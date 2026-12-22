@@ -236,6 +236,25 @@ func TestCI_ReleaseNeedsEveryGateAndPinsTheDigestsTheTemplatePushedAndSigned(t *
 	assert.Equal(t, templateIdentity, steps[verify].Env["TEMPLATE_IDENTITY"], "the template's push signs under the template's own workflow")
 	assert.Equal(t, "${{ steps.template-images.outputs.tools-ref }}", steps[verify].Env["TOOLS_REF"])
 	assert.Equal(t, "${{ steps.template-images.outputs.runner-ref }}", steps[verify].Env["RUNNER_REF"])
+	assert.Contains(t, steps[verify].Run, `--certificate-identity "$TEMPLATE_IDENTITY" --certificate-github-workflow-repository "$GITHUB_REPOSITORY" --certificate-github-workflow-ref "$GITHUB_REF"`,
+		"the template is public, so only a signature it made in a run of this repository on this branch passes")
+}
+
+// A cosign older than the template's finds no signature on the images the template signs.
+func TestCI_ReleaseVerifiesAndSignsWithTheCosignTheTemplatesReleasePins(t *testing.T) {
+	steps := ciJobSteps(t, "release")
+
+	install := slices.IndexFunc(steps, func(s ciStep) bool {
+		return strings.Contains(s.Run, `pinned_tool_from "$kit/security/tools.pin" cosign`)
+	})
+	use := slices.IndexFunc(steps, func(s ciStep) bool { return strings.Contains(s.Run, "cosign verify") })
+	require.GreaterOrEqual(t, install, 0, "the release installs the cosign block-kit pins")
+	assert.Contains(t, steps[install].Run, "kit=$(cd ci && go mod download -json github.com/mitstack-eu/block-kit | jq -r .Dir)", "the pin is read from the block-kit release the ci module names")
+	assert.Contains(t, steps[install].Run, `>> "$GITHUB_PATH"`, "the later steps find it by its name")
+	assert.Less(t, install, use, "it is installed before the first signature is read")
+	for _, step := range steps {
+		assert.NotContains(t, step.Run, "sigstore/cosign/releases", "no step fetches a cosign of its own")
+	}
 }
 
 // Every image from another project that a cluster pulls is scanned by digest against the images the base commit installed
@@ -250,7 +269,8 @@ func TestCI_ScansEachImageTheKitInstallsAgainstItsPredecessorsWithTheScanScriptA
 	require.GreaterOrEqual(t, list, 0, "the job lists the images the base commit installed, with the base commit's own program")
 	require.Greater(t, scan, list, "the job runs block-kit's scan-image.sh once the base list is written")
 	assert.EqualValues(t, 0, steps[0].With["fetch-depth"], "the job checks out the full history, so the base commit is present")
-	assert.Equal(t, "${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}", steps[list].Env["BASE"])
+	assert.Equal(t, "${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before || 'origin/main' }}", steps[list].Env["BASE"],
+		"a manual run names no commit of its own, so it is judged against main")
 	run := steps[scan].Run
 	assert.Contains(t, run, `go run ./cmd/installed-images -base "$RUNNER_TEMP/base-images"`, "it scans the list the kit's own program prints")
 	assert.Regexp(t, `scripts/scan-image\.sh "\$\{line\[@\]\}" < /dev/null(\s|$)`, run, "it hands the scan the image followed by its predecessors, and no read of the loop's list")

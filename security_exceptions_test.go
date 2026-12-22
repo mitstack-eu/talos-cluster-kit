@@ -86,7 +86,9 @@ func TestSecurityExceptions_EachNamesAFileTheKitStillRendersProbesWithOrHoldsThe
 			assert.NotEmpty(t, raw, "the node report's refused probe %s is still in the kit", e.Object)
 		case defined:
 			assert.NotEmpty(t, raw, "%s on %s names a file the kit still ships", e.Rule, e.Object)
-			assert.Contains(t, string(raw), value, "%s on %s still holds the value its proof defines", e.Rule, e.Object)
+			if value != "" {
+				assert.Contains(t, string(raw), value, "%s on %s still holds the value its proof defines", e.Rule, e.Object)
+			}
 		default:
 			assert.Contains(t, rendered, e.Object, "%s on %s names a file a component set renders", e.Rule, e.Object)
 		}

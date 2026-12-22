@@ -9388,11 +9388,13 @@ none, which `TestPlane_TheKitRequiresNeitherBlockKitNorOperatorKit` checks.
 This code is built on block-kit's handler and request types, so it lives in a
 module with its own `go.mod`. A block that requires the kit inherits no
 block-kit release from it. A block that requires the operator module or the
-robot cluster module inherits block-kit v0.117.0, a release with the egress
-forwarder and the fetch loop `Main` starts, the log-values operation the logs reader answers,
-the log filters a block's manifest declares and
-the store-failure mark it sets when the Cockpit fails a read. The operator module requires no release of the
-kit itself.
+robot cluster module inherits block-kit v0.117.0. That release has the egress
+forwarder and the fetch loop `Main` starts. It also has three things the logs
+reader uses. One is the log filters a block's manifest declares. Another is the
+log-values operation, a request for the nodes or services whose lines a person
+can filter on. The last is the store-failure mark, which the reader adds to an
+answer when Cockpit, the store that keeps the cluster's log lines, fails the
+read. The operator module requires no release of the kit itself.
 
 | Package | What it does | Main entry points |
 |---|---|---|

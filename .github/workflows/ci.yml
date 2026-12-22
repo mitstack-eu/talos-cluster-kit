@@ -204,7 +204,7 @@ jobs:
       # The base commit's own program lists what it installed, so the kit holds no typed copy of a past list.
       - name: List the images the base commit installed
         env:
-          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before || 'origin/main' }}
         run: |
           set -euo pipefail
           : > "$RUNNER_TEMP/base-images"
@@ -385,15 +385,15 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Install cosign v2.5.3
+      # A cosign older than the template's finds no signature on the images the template signs.
+      - name: Install the cosign the template's release pins
         if: steps.version.outputs.release == 'true'
         run: |
           set -euo pipefail
-          curl -fsSL -o "$RUNNER_TEMP/cosign" \
-            https://github.com/sigstore/cosign/releases/download/v2.5.3/cosign-linux-amd64
-          echo "783b5d6c74105401c63946c68d9b2a4e1aab3c8abce043e06b8510b02b623ec9  $RUNNER_TEMP/cosign" | sha256sum -c -
-          chmod +x "$RUNNER_TEMP/cosign"
-          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          kit=$(cd ci && go mod download -json github.com/mitstack-eu/block-kit | jq -r .Dir)
+          . "$kit/scripts/pinned-tool.sh"
+          cosign=$(pinned_tool_from "$kit/security/tools.pin" cosign)
+          dirname "$cosign" >> "$GITHUB_PATH"
 
       # A tag whose signature does not verify reads as missing, so a re-run after a failed signature signs it.
       # Any failed probe but a missing package fails the job rather than reading as a missing tag.
@@ -457,6 +457,7 @@ jobs:
       # The gateway copies each image into a cluster's mirror with no credential, so a release needs public packages.
       # The package's visibility prints before its pull, so a new package's log shows it exists while it is private.
       # The template signs the tools and runner images under its own workflow, and this job each patched image.
+      # Any repository may call the template, so its signature must also name this repository and branch.
       - name: Verify the signatures and pull the images with no login
         if: steps.version.outputs.release == 'true'
         env:
@@ -470,7 +471,9 @@ jobs:
           set -euo pipefail
           for ref in "$TOOLS_REF" "$RUNNER_REF" "$KYVERNO_REF" "$AUTOSCALER_REF"; do
             case "$ref" in
-              "$TOOLS_PACKAGE":* | "$RUNNER_PACKAGE":*) signer=(--certificate-identity "$TEMPLATE_IDENTITY") ;;
+              "$TOOLS_PACKAGE":* | "$RUNNER_PACKAGE":*)
+                signer=(--certificate-identity "$TEMPLATE_IDENTITY" --certificate-github-workflow-repository "$GITHUB_REPOSITORY" --certificate-github-workflow-ref "$GITHUB_REF")
+                ;;
               *) signer=(--certificate-identity "$KIT_CI_IDENTITY") ;;
             esac
             cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com "${signer[@]}" "$ref" > /dev/null

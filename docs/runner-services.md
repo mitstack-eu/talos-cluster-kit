@@ -88,6 +88,8 @@ holds the following parts, beside every component a cluster runs anyway:
   keeps the job's own calls into its containers out of the service mesh's
   redirect, as
   [How a job's own calls reach its containers](#how-a-jobs-own-calls-reach-its-containers)
+  explains. The daemon shares the job's work folder and `/tmp`, as
+  [How a job shares files with its containers](#how-a-job-shares-files-with-its-containers)
   explains.
 - A fixed CPU and memory request on each container of the runner pod, the
   same for every block, with a limit equal to each request. Kubernetes then
@@ -114,13 +116,15 @@ holds the following parts, beside every component a cluster runs anyway:
   the mesh's control plane. A cpx32 worker that carries istiod holds no small
   or medium job beside it, so the job waits for a server without that load.
   This is arithmetic from the manifests and a node report, and no job run
-  measured it. The node report reads 3950m of allocatable CPU on a cpx32. The
-  DaemonSets ask for 470m of it, and istiod for 500m in
-  `components/istio/istiod.yaml`. The 2980m left is less than either job's pod
-  asks for. A burst member carries no istiod. The maximum of runners counts the
-  DaemonSets alone, so it does not subtract those pods. With `IsolateJobs` on,
-  istiod runs on the control plane instead, as
-  [Where the readers of every Secret run](#where-the-readers-of-every-secret-run)
+  measured it. The node report reads 3950m, just under four cores, of
+  allocatable CPU on a cpx32. The DaemonSets that run on a burst member ask
+  for 500m of it, as that test prints, and a worker that is no burst member
+  runs at least those. istiod asks for 500m more in
+  `components/istio/istiod.yaml`. The 2950m or less left is less than either
+  job's pod asks for. A burst member carries no istiod.
+  The maximum of runners counts the DaemonSets alone, so it does not subtract
+  those pods. With `IsolateJobs` on, istiod runs on the control plane instead,
+  as [Where the readers of every Secret run](#where-the-readers-of-every-secret-run)
   explains.
 - The CronJob `mitstack-runner-lease` in `mitstack-node`, which runs on the
   control plane and keeps the GitHub token ARC reads from the Secret
@@ -232,7 +236,8 @@ container rather than start the daemon at the node's root. While `IsolateJobs`
 is on, the daemon is unprivileged and gets a namespace of its own, so it needs
 no wrapper.
 
-`TestDind_` in `dind_test.go` proves the wrapper on a Docker host. It starts
+`TestDind_APrivilegedDaemonsContainerRunsOnlyOnTheCoresOfTheDindContainer`
+in `dind_test.go` proves the wrapper on a Docker host. It starts
 the dind container exactly as the scale set renders it, privileged and in the
 host's cgroup namespace, as containerd would start it, and holds it to one
 core. The test passes when a container that daemon starts can run on that one
@@ -308,33 +313,100 @@ room. It reads each server's figures from that report:
   rounded down to whole cores, so a cpx32's 3950m gives three, the N minus one
   of the section before.
 
-A server holds as many jobs of a size as the smallest of three counts: the
-jobs its CPU holds, the jobs its memory holds, and the jobs its whole cores
-hold. The pool may order any type it lists, so each scale set's maximum is
-`cloudPoolMax` times the most jobs a server of any listed type holds. Each
-dedicated node's jobs add to that.
+A job's size is small, medium or large, the three scale sets the list at the
+top of this page names, and each size asks for its own CPU, memory and whole
+cores. A server holds as many jobs of one size as the smallest of three
+counts: the jobs its CPU holds, the jobs its memory holds, and the jobs its
+whole cores hold.
 
-A cx43 shows the sum. Its room holds two small jobs, so a Cloud pool of at
-most 20 cx43s allows 40 small runners. A dedicated node whose room holds ten
-small jobs makes it 50.
+The cluster autoscaler is the program that orders a Cloud server when a job
+waits and removes one that stands idle. It tries the pool's types in the
+order `cloudPoolServerTypes` lists them, and orders the first type whose
+server holds the waiting job. For each size, the maximum counts the first
+listed type that holds the job: `cloudPoolMax` times the jobs one of its
+servers holds, plus each dedicated node's jobs. A roomier type further down
+the list does not raise the maximum.
+
+A third input, `cloudPoolMin`, is the number of Cloud servers the pool keeps
+running with no job waiting, its steady servers. Those servers are of the first
+type on sale. When that type holds no job of a size, those servers run
+none of it, and the maximum does not take them off. A pool of at most 20 that
+keeps one cpx32 and lists a cx43 second still reads 20 large jobs, while its
+cx43s can run 19. Listing a type that holds every size first closes that gap.
+
+The autoscaler keeps its servers in node groups, one for each type in each
+location, and tries the groups in a ranked order. Beside it the kit runs a
+group ranker, a small program that reads Hetzner's stock once a minute and
+rewrites that order. A group whose type Hetzner sells nowhere in its own
+location moves behind the groups of its kind, burst or steady, that Hetzner
+sells, and back once Hetzner sells it again. The same type in another location
+keeps its place.
+
+The maximum does not drop when Hetzner stops selling the first listed type. It
+goes on counting that type's room, so a sold-out type lowers no scale set's
+maximum below the runners already running. While the type is sold out, the
+maximum can therefore be more jobs than the servers the pool can order hold.
+It can also be fewer jobs than they hold. A pool of at most 20 listing cpx32
+and then cx43 keeps a maximum of 20 small jobs while Hetzner sells only the
+cx43, though 20 cx43s could hold 40.
+
+When Hetzner refuses an order, the autoscaler holds that node group back for
+a while and orders from the next one. That is the same type in the pool's next
+location, or the next type after its last location. The cluster's health then
+reads unhealthy. A health that reads unhealthy carries a cause, a fixed text
+the platform's catalogue lists, and a detail beside it. A refused order has
+causes of its own, apart from the cause for too little room that the end of
+this section sets out. The cause follows Hetzner's error, as
+`RefusedOrderCause` in `scaling/scaling.go` maps it:
+
+| Hetzner's refusal | The health's cause |
+|---|---|
+| The Hetzner Cloud project the servers belong to is at a limit, such as its server or core limit | "the project's server limit is reached" |
+| The location has run out of the type | "the location has no capacity for the server type" |
+| The token is invalid or may only read | "the project's Hetzner Cloud API token is invalid or lacks write access" |
+| A rate limit, a server error or any other code | "the Hetzner Cloud API rate-limited the call or answered a server error" |
+
+The detail names the refused node group and Hetzner's reason. The maximum
+stays the figure the paragraphs above work out, and the refusal shows beside
+it.
+
+A cx43 shows the sum. It has 8 cores and 16 GiB, which is 16384Mi. Talos
+reserves 50m of CPU and 384Mi of memory for the system, and the kubelet keeps
+another 100Mi free before it evicts pods, as `ServerType.Offers` in
+`controlplane/servertypes.go` counts. So a cx43 offers 7950m, 15900Mi and
+seven whole cores. A burst member is a Cloud worker added for a burst of
+load, labelled `mitstack.dev/burst`, as the table at the top of this page
+says. The DaemonSets on a burst member ask 500m and 878Mi, as
+the fit test in `rendered_set_test.go` prints, which leaves 7450m and
+15022Mi. A small job asks 3400m, 6144Mi and two whole cores, so the CPU holds
+two, the memory two and the cores three, and a cx43 holds two small jobs. A
+Cloud pool of at most 20 that lists cx43 first therefore allows 40 small
+runners. By the same count a cx43 holds two medium jobs, of 3450m, 6144Mi and
+three whole cores, and one large job, of 7450m, 13312Mi and seven whole cores.
+
+A cx53, with 16 cores and 32 GiB, leaves 15450m, 31406Mi and 15 whole cores
+by the same count, so it holds four small jobs. A pool listing cx43, cpx32,
+cx53 and cpx42 still allows 40 small runners, because the cx43 comes first. A
+dedicated node whose room holds ten small jobs makes it 50.
 
 A runner cluster's status detail opens with every scale set's maximum and
 the servers behind it, in one short clause. The platform keeps only the first
 300 bytes of a status detail, so the clause comes first and stays short,
-leaving room for the nodes and their network, which follow it. The pool and
-node above read like this:
+leaving room for the nodes and their network, which follow it. The figures
+after "holding" follow the sizes in the same order as the maxima: small,
+medium, then large. The pool and node above read like this:
 
 ```text
 runners at once: small 50, medium 50 and large 24, on 20 cx43 holding 2, 2 and 1 each and robot-1234567 holding 10, 10 and 4
 ```
 
-When the pool lists types whose roomiest differs by size, the clause names
-each figure's type. Take a pool of at most 20 servers that lists a made-up
-type, wide, which holds the most small and medium jobs, and a cx43, which
-holds the most large ones. It reads like this:
+When the type ordered differs by size, the clause names
+each figure's type. Take a pool of at most 20 servers that lists a cpx32 and
+then a cx43. A cpx32 holds one small or one medium job but no large one, so a
+large job falls to the cx43. It reads like this:
 
 ```text
-runners at once: small 60, medium 40 and large 20, on 20 servers each holding 3 as a wide, 2 as a wide and 1 as a cx43
+runners at once: small 20, medium 20 and large 20, on 20 servers each holding 1 as a cpx32, 1 as a cpx32 and 1 as a cx43
 ```
 
 A clause for each dedicated server no node report has read comes next, such
@@ -384,13 +456,16 @@ The fix for the second and third cases is in the cluster block's inputs: list
 a larger type in `cloudPoolServerTypes`, or raise `cloudPoolMax`. The first
 case also clears on its own once Hetzner sells a type that holds the size.
 
-Take a pool of at most 20 servers listing cpx32, cx43 and cx53, where a cx43
-holds one large job and a cx53 two. Both keep offering their room while Hetzner is out of stock of
-them, so the large scale set keeps rendering with its maximum of 40. While
-Hetzner sells no cx53, a cx43 on sale still holds a large job, so the cluster
-reads healthy and its status detail notes the cx53. Once Hetzner sells neither
-the cx43 nor the cx53, no server on sale holds a large job. The health then
-fails with a detail that starts `large jobs wait`, while the cpx32 still
+Take a pool of at most 20 servers listing cpx32, cx43 and cx53, where a cpx32
+holds no large job, a cx43 one and a cx53 two. The cx43 is the first listed
+type that holds a large job, so the large scale set's maximum is 20. A type
+keeps offering its room while Hetzner is out of stock of it, so the large
+scale set keeps rendering with that maximum of 20.
+
+While Hetzner sells no cx53, a cx43 on sale still holds a large job, so the
+cluster reads healthy and its status detail notes the cx53. Once Hetzner sells
+neither the cx43 nor the cx53, no server on sale holds a large job. The health
+then fails with a detail that starts `large jobs wait`, while the cpx32 still
 serves the small and medium jobs.
 
 A size no server holds at all renders no scale set, so it still reads
@@ -1293,6 +1368,44 @@ alone. The kit turns Istio's IPv6 rules on, so by Istio's code a job's IPv6
 calls into an IPv6 network it creates would still meet the redirect. That
 case has not been tried.
 
+## How a job shares files with its containers
+
+A step hands a folder to a container with `docker run -v /tmp/data:/data`. The
+Docker daemon looks that path up among its own files, because it runs in the
+`dind` container and the step runs in the `runner` container. A folder only the
+step can see is missing there, so Docker makes an empty one, and the container
+finds nothing in it. `components/runners/scale-set.yaml` therefore mounts two
+folders at the same path in both containers, at every job size and with
+`IsolateJobs` on or off:
+
+| Folder | What a job keeps there |
+|---|---|
+| `/home/runner/_work` | The checkout, and the folder `$RUNNER_TEMP` names |
+| `/tmp` | Temporary files, such as the folder a Go test gets from `t.TempDir()` |
+
+A job that hands a container a folder from anywhere else, such as
+`/home/runner/data`, still finds it empty there, so copy the files into one of
+these two first.
+
+On GitHub's hosted runners `/tmp` carries the sticky bit, the mark that lets
+only a file's owner delete it from a folder everyone may write to. The kubelet
+makes an emptyDir without it, and some tools then leave the folder alone.
+Ruby's `Dir.mktmpdir`, for example, warns that `/tmp` is world-writable and
+uses the working directory. Kubernetes 1.37 has a field for an emptyDir's mode,
+but it is alpha and off by default. The `dind` container instead runs
+`chmod 1777 /tmp` in its `postStart` hook, a command the kubelet runs as soon as
+the container starts. The runner container starts after that, once the daemon
+answers, so no step sees `/tmp` without the bit.
+
+The mount hides nothing, since the runner and dind images both hold an empty
+`/tmp`. What a job leaves there goes with its pod.
+
+`TestDind_AFileAJobWritesUnderTmpReachesTheContainerItStartsAndBackAndTmpIsStickyAsOnAHostedRunner`
+in `dind_test.go` runs a step beside the rendered daemon on a Docker host, with
+isolation off. `TestManifests_EachSizesRunnerAndItsDockerDaemonShareOneTmpWithTheJobsIsolatedOrNot`
+in `rendered_set_test.go` reads the volume at `/tmp` in each size's pod, with
+isolation on and off.
+
 ## How the parts fit together
 
 ```mermaid
@@ -1854,8 +1967,9 @@ passes the 300 runners the sweep reads.
 
 The kit releases one runner image, the image each job's steps run in. Every
 runner pool, a cluster of runners that a block built on the kit serves, then
-finds the same tools in each job. A job finds each tool the image's list names,
-and the AWS CLI, on every runner, with no step of its own that installs it.
+finds the same tools in each job. A job finds each tool the image's list names
+on every runner, with no step of its own that installs it. It finds the AWS CLI
+and the GitHub CLI there too.
 
 The image is GitHub's actions-runner image, pinned by its digest, plus each
 package `runner/tools.txt` lists. Each line of that list names one apt package
@@ -1889,14 +2003,33 @@ against the AWS CLI public key that AWS's
 publishes, fingerprint `FB5D B77F D5C1 18B8 0511 ADA8 A631 0ACC 4672 475C`.
 Then write the new version and the installer's SHA-256 into the pin.
 
-`runner/Dockerfile` installs each package and the AWS CLI as root and hands the
+The image also carries the GitHub CLI, `gh`, which a job calls to read or open a
+pull request, or to let git sign in with the job's token. GitHub's hosted runner
+images carry it too, so a job written for them runs `gh auth setup-git` without
+installing anything. The archive of Ubuntu 24.04 stays at release 2.45.0, so
+`gh` comes from the GitHub CLI's own release. `runner/gh.env` fixes the version
+and the SHA-256 of its amd64 archive, and the build stops when the download
+differs.
+
+To move to a new release, download its archive and check who built it before
+you write its version and SHA-256 into the pin. GitHub keeps a signed record of
+each build, and `gh attestation verify` fails when the archive has none. Set
+`new` to the release's number, without the `v`:
+
+```bash
+gh release download "v$new" -R cli/cli -p "gh_${new}_linux_amd64.tar.gz"
+gh attestation verify "gh_${new}_linux_amd64.tar.gz" -R cli/cli
+sha256sum "gh_${new}_linux_amd64.tar.gz"
+```
+
+`runner/Dockerfile` installs each package and both CLIs as root and hands the
 image back to actions-runner's own user, `runner`, whom every job runs as. The
 `runner image` job of the kit's CI builds it and runs the `TestRunnerImage_`
 tests in `runnerimage_test.go`.
 `TestRunnerImage_RunsTheCheckOfEachToolItAddsAsTheRunnerUser` runs a list of
 checks in the built image, each in its own container: that the image runs as
-`runner`, that `aws --version` reads the release the pin names, and each line's
-check. `TestRunnerImage_TheKitsConstantNamesItsPackageByTagAndDigest` reads
+`runner`, that `aws --version` and `gh --version` read the releases their pins
+name, and each line's check. `TestRunnerImage_TheKitsConstantNamesItsPackageByTagAndDigest` reads
 that `components.RunnerImage` names the package by its tag and digest.
 
 A release pushes the image to the public package
@@ -1954,7 +2087,7 @@ controller starts each later job on the new image.
 | `components/runner_sizes.go` | The three `RunnerSize`s, with the CPU and memory each container of a job's pod asks for and is limited to, and `RunnerRoom` with its `MaxRunners`, `Shortfalls` and `Notes` |
 | `pools/runners.go` | `pools.RunnerRoom`, which reads each server's room from the pools and the newest node report |
 | `operator/robotcluster/runnerroom.go` | `fillRunnerRoom`, which puts that room on the runner inputs every plane of a subscribe or an observe renders |
-| `runner/Dockerfile`, `runner/tools.txt` and `runner/awscli.env` | The kit's runner image, the list of the apt packages it adds, and the pinned AWS CLI release |
+| `runner/Dockerfile`, `runner/tools.txt`, `runner/awscli.env` and `runner/gh.env` | The kit's runner image, the list of the apt packages it adds, and the pinned AWS CLI and GitHub CLI releases |
 | `runnerimage_test.go` and `dind_test.go` | The checks of the built runner image and of the rendered dind container's daemon under Docker |
 | `components/runners/runners.yaml` | The namespace and its Cilium policy |
 | `components/runners/scale-set.yaml` | The template of each size's scale set and listener, its runner pod with each cache's address, and the Role and RoleBinding that let ARC's controller create each listener's Role |

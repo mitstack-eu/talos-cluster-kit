@@ -19,6 +19,11 @@ import (
 // tenSmallJobs is a dedicated node that holds ten small job pods, its CPU the tightest of the three.
 var tenSmallJobs = components.ServerRoom{Name: "robot-1234567", MilliCPU: 35000, Memory: 70000 << 20, WholeCores: 34}
 
+// cpx42Room is what a cpx42 offers job pods, the same published size as a cx43.
+var cpx42Room = components.ServerRoom{Name: "cpx42", MilliCPU: testutil.CX43Room.MilliCPU, Memory: testutil.CX43Room.Memory, WholeCores: testutil.CX43Room.WholeCores}
+
+var fourTypes = []components.ServerRoom{testutil.CX43Room, testutil.CPX32Room, testutil.CX53Room, cpx42Room}
+
 func withRoom(room components.RunnerRoom) func(*components.RunnerInputs) {
 	return func(in *components.RunnerInputs) { in.Room = room }
 }
@@ -48,10 +53,9 @@ func TestRunnerRoom_MaxRunnersIsTheCloudPoolsMaximumTimesItsTypesRoomPlusEachRep
 		room components.RunnerRoom
 		want int
 	}{
-		{"a Cloud pool of at most 20 servers whose type holds two jobs", testutil.RunnerRoom(20, testutil.CX43Room), 40},
-		{"the same pool and a dedicated node that holds ten", components.RunnerRoom{CloudPoolMax: 20, CloudPoolTypes: []components.ServerRoom{testutil.CX43Room}, DedicatedNodes: []components.ServerRoom{tenSmallJobs}}, 50},
+		{"a Cloud pool of at most 20 servers whose type holds two jobs, and a dedicated node that holds ten", components.RunnerRoom{CloudPoolMax: 20, CloudPoolTypes: []components.ServerRoom{testutil.CX43Room}, DedicatedNodes: []components.ServerRoom{tenSmallJobs}}, 50},
 		{"a dedicated node alone, with no Cloud pool", components.RunnerRoom{DedicatedNodes: []components.ServerRoom{tenSmallJobs}}, 10},
-		{"a Cloud pool listing a type that holds one job beside one that holds two, which it may order instead", testutil.RunnerRoom(20, testutil.CPX32Room, testutil.CX43Room), 40},
+		{"a Cloud pool whose first type holds no job, so the autoscaler orders the next, a cpx32 holding one", testutil.RunnerRoom(20, testutil.CX23Room, testutil.CPX32Room, testutil.CX43Room), 20},
 		{"a Cloud pool listing only a type too small for one job", testutil.RunnerRoom(20, testutil.CX23Room), 0},
 		{"a Cloud pool of at most no servers", testutil.RunnerRoom(0, testutil.CX43Room), 0},
 	} {
@@ -72,28 +76,27 @@ func TestRunnerRoom_CapacityNamesEachRenderedSizesMaximumWithItsFiguresAndEachDe
 		room components.RunnerRoom
 		want []string
 	}{
-		{"a Cloud pool of at most 20 cx43s, each holding two small jobs, two medium or one large", testutil.RunnerRoom(20, testutil.CX43Room), []string{
-			"runners at once: small 40, medium 40 and large 20, on 20 cx43 holding 2, 2 and 1 each",
-		}},
-		{"the same pool and a reported dedicated node that holds ten small jobs", withNode, []string{
-			"runners at once: small 50, medium 50 and large 24, on 20 cx43 holding 2, 2 and 1 each and robot-1234567 holding 10, 10 and 4",
-		}},
-		{"the same pool and a dedicated server no node report has read yet, which counts only the Cloud pool", unreported, []string{
-			"runners at once: small 40, medium 40 and large 20, on 20 cx43 holding 2, 2 and 1 each",
-			"robot-2999999 adds no room until a node report reads it",
-		}},
-		{"a reported dedicated node alone, with no Cloud pool", components.RunnerRoom{DedicatedNodes: []components.ServerRoom{tenSmallJobs}}, []string{
-			"runners at once: small 10, medium 10 and large 4, on robot-1234567 holding 10, 10 and 4",
-		}},
-		{"a pool of cpx32s, which holds no large job", testutil.RunnerRoom(6), []string{
-			"runners at once: small 6 and medium 6, on 6 cpx32 holding 1 and 1 each",
-		}},
-		{"a pool whose roomiest type differs by size, so each figure names its type", testutil.RunnerRoom(20, wide, testutil.CX43Room), []string{
-			"runners at once: small 60, medium 40 and large 20, on 20 servers each holding 3 as a wide, 2 as a wide and 1 as a cx43",
-		}},
-		{"a dedicated server no node report has read and nothing else, which renders no scale set", components.RunnerRoom{UnreportedDedicated: []string{"robot-2999999"}}, []string{
-			"robot-2999999 adds no room until a node report reads it",
-		}},
+		{"a Cloud pool of at most 20 cx43s, each holding two small jobs, two medium or one large", testutil.RunnerRoom(20, testutil.CX43Room),
+			[]string{"runners at once: small 40, medium 40 and large 20, on 20 cx43 holding 2, 2 and 1 each"}},
+		{"the same pool and a reported dedicated node that holds ten small jobs", withNode,
+			[]string{"runners at once: small 50, medium 50 and large 24, on 20 cx43 holding 2, 2 and 1 each and robot-1234567 holding 10, 10 and 4"}},
+		{"the same pool and a dedicated server no node report has read yet, which counts only the Cloud pool", unreported,
+			[]string{"runners at once: small 40, medium 40 and large 20, on 20 cx43 holding 2, 2 and 1 each",
+				"robot-2999999 adds no room until a node report reads it"}},
+		{"a reported dedicated node alone, with no Cloud pool", components.RunnerRoom{DedicatedNodes: []components.ServerRoom{tenSmallJobs}},
+			[]string{"runners at once: small 10, medium 10 and large 4, on robot-1234567 holding 10, 10 and 4"}},
+		{"a pool of cpx32s, which holds no large job", testutil.RunnerRoom(6),
+			[]string{"runners at once: small 6 and medium 6, on 6 cpx32 holding 1 and 1 each"}},
+		{"a pool whose first type holding a job differs by size, so each figure names its type", testutil.RunnerRoom(20, wide, testutil.CX43Room),
+			[]string{"runners at once: small 60, medium 40 and large 20, on 20 servers each holding 3 as a wide, 2 as a wide and 1 as a cx43"}},
+		{"a pool of cx43, cpx32, cx53 and cpx42, whose first type, a cx43, holds every size", testutil.RunnerRoom(20, fourTypes...),
+			[]string{"runners at once: small 40, medium 40 and large 20, on 20 cx43 holding 2, 2 and 1 each"}},
+		{"the same pool while Hetzner sells its first type nowhere, which keeps that type's count", components.RunnerRoom{CloudPoolMax: 20, CloudPoolTypes: fourTypes, NotOffered: []string{"cx43"}},
+			[]string{"runners at once: small 40, medium 40 and large 20, on 20 cx43 holding 2, 2 and 1 each"}},
+		{"a pool whose first type, a cpx32, holds no large job, so large jobs count the next, a cx43", testutil.RunnerRoom(20, testutil.CPX32Room, testutil.CX43Room),
+			[]string{"runners at once: small 20, medium 20 and large 20, on 20 servers each holding 1 as a cpx32, 1 as a cpx32 and 1 as a cx43"}},
+		{"a dedicated server no node report has read and nothing else, which renders no scale set", components.RunnerRoom{UnreportedDedicated: []string{"robot-2999999"}},
+			[]string{"robot-2999999 adds no room until a node report reads it"}},
 		{"a Cloud pool of at most no servers, which renders no scale set", testutil.RunnerRoom(0, testutil.CX43Room), nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -235,7 +238,7 @@ func TestRunnerRoom_ShortfallsLeadWithEachSizeThatRendersAndNoServerOnSaleHoldsA
 		{"cpx32 measured beside a published cx43 and a cx53 Hetzner sells nowhere", pool("cx53"), "", nil, nil,
 			[]string{"cx53 is on sale in none of the pool's locations"}},
 		{"cpx32 measured beside a cx43 Hetzner sells nowhere and a published cx53", pool("cx43"), "", nil, nil,
-			[]string{"cx43 is on sale in none of the pool's locations"}},
+			[]string{"cx43 is on sale in none of the pool's locations", "while each scale set's maximum still counts the first listed type that holds its job"}},
 		{"cpx32 measured beside a cx43 and a cx53 Hetzner sells nowhere, so no server on sale holds a large job", pool("cx43", "cx53"),
 			"large jobs wait", []string{"7450m", "13312Mi", "7 whole cores", "cpx32 offers 3550m", "cx43", "cx53"},
 			[]string{"small jobs wait", "medium jobs wait"},

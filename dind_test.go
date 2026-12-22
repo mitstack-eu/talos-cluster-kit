@@ -1,7 +1,7 @@
 //go:build dind
 
 // A job's privileged Docker daemon, started in its node's cgroup namespace as containerd starts the dind container
-// the scale set renders, runs each container it starts on the cores of its own container alone.
+// the scale set renders, runs each container it starts on the cores of its own container alone and shares the job's /tmp.
 package talosclusterkit
 
 import (
@@ -37,39 +37,89 @@ var kubeletVar = regexp.MustCompile(`\$\(([A-Za-z_][A-Za-z0-9_]*)\)`)
 func TestDind_APrivilegedDaemonsContainerRunsOnlyOnTheCoresOfTheDindContainer(t *testing.T) {
 	testutil.Docker(t, "pull", "--quiet", dindProbeImage)
 	testutil.Docker(t, "tag", dindProbeImage, dindProbeTag)
-	name := startDind(t, renderedDind(t))
+	pod := renderedJobPod(t)
+	name := startDind(t, pod, emptyDirs(t, pod))
 
 	nested := testutil.Docker(t, "exec", name, "docker", "run", "--rm", dindProbeTag, "grep", "Cpus_allowed_list", "/proc/self/status")
 
 	assert.Equal(t, "Cpus_allowed_list:\t"+dindCores, strings.TrimSpace(nested), "the cores a container of the daemon runs on, in a dind container on cores %s", dindCores)
 }
 
-// renderedDind is the dind container of a job's pod in the scale set the kit renders with IsolateJobs off.
-func renderedDind(t *testing.T) map[string]any {
-	t.Helper()
-	in := components.RunnerInputs{Organization: "acme-org", Group: "mitstack-shared", ScaleSet: "mitstack-ci",
-		RunnerImage: "ghcr.io/actions/actions-runner:2.338.2@sha256:6d0b2d80d80f143f77dcb676e50920100bbb547e39e883454d57f45ab8c31300",
-		DindImage:   "docker.io/library/docker:29.10.0-dind@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c",
-		Room:        testutil.RunnerRoom(1), LeaseResource: "runner-token"}
-	set, err := components.Default().WithRunners(in, testutil.ToolsImage)
-	require.NoError(t, err)
-	scaleSet := testutil.Named(t, testutil.Documents(t, testutil.Manifest(t, "mitstack-runner-scale-set", set.Inline).Bytes), "AutoscalingRunnerSet", "mitstack-ci")
-	return testutil.Item(t, scaleSet, "dind", "spec", "template", "spec", "initContainers")
+func TestDind_AFileAJobWritesUnderTmpReachesTheContainerItStartsAndBackAndTmpIsStickyAsOnAHostedRunner(t *testing.T) {
+	testutil.Docker(t, "pull", "--quiet", dindProbeImage)
+	testutil.Docker(t, "tag", dindProbeImage, dindProbeTag)
+	pod := renderedJobPod(t)
+	volumes := emptyDirs(t, pod)
+	startDind(t, pod, volumes)
+
+	mode := runInJob(t, pod, volumes, "stat -c %a /tmp")
+	exchanged := runInJob(t, pod, volumes, `mkdir /tmp/shared && echo from-the-job > /tmp/shared/in &&
+		docker run --rm -v /tmp/shared:/m `+dindProbeTag+` sh -c 'cat /m/in && echo from-a-container > /m/out' && cat /tmp/shared/out`)
+
+	assert.Equal(t, "1777", strings.TrimSpace(mode), "the mode of the job's /tmp, which GitHub's hosted runners keep sticky")
+	assert.Equal(t, "from-the-job\nfrom-a-container\n", exchanged, "what a container read of the job's file, then what the job read of the container's")
 }
 
-// startDind runs the container under Docker as containerd's CRI runs a privileged one, in its node's cgroup
-// namespace, and waits until its daemon serves.
-func startDind(t *testing.T, dind map[string]any) string {
+// renderedJobPod is the pod of a small job in the scale set the kit renders with IsolateJobs off.
+func renderedJobPod(t *testing.T) any {
 	t.Helper()
+	set, err := components.Default().WithRunners(runnerInputs(), testutil.ToolsImage)
+	require.NoError(t, err)
+	scaleSet := testutil.Named(t, testutil.Documents(t, testutil.Manifest(t, "mitstack-runner-scale-set", set.Inline).Bytes), "AutoscalingRunnerSet", "mitstack-ci")
+	return testutil.Field(t, scaleSet, "spec", "template", "spec")
+}
+
+// emptyDirs is a Docker volume for each volume of the pod, by the pod's name for it, which root owns with mode 0777 as
+// the kubelet makes an emptyDir.
+func emptyDirs(t *testing.T, pod any) map[string]string {
+	t.Helper()
+	volumes := map[string]string{}
+	for _, v := range testutil.Field(t, pod, "volumes").([]any) {
+		require.Contains(t, v, "emptyDir", "a volume of the job's pod")
+		name := testutil.Field(t, v, "name").(string)
+		volumes[name] = fmt.Sprintf("talos-cluster-kit-dind-%s-%d", name, time.Now().UnixNano())
+		testutil.Docker(t, "volume", "create", volumes[name])
+		t.Cleanup(func() { _ = exec.Command("docker", "volume", "rm", volumes[name]).Run() })
+		testutil.Docker(t, "run", "--rm", "-v", volumes[name]+":/volume", dindProbeTag, "chmod", "0777", "/volume")
+	}
+	return volumes
+}
+
+// environmentAndMounts are the docker run flags of the container's environment and of each volume it mounts.
+func environmentAndMounts(t *testing.T, container any, volumes map[string]string) []string {
+	t.Helper()
+	var flags []string
+	for key, value := range testutil.ContainerEnv(t, container) {
+		flags = append(flags, "-e", key+"="+value)
+	}
+	for _, mount := range testutil.Field(t, container, "volumeMounts").([]any) {
+		volume := volumes[testutil.Field(t, mount, "name").(string)]
+		// Without nocopy Docker gives an empty volume the mode of the image's own folder, which the kubelet never does.
+		flags = append(flags, "-v", fmt.Sprintf("%s:%v:nocopy", volume, testutil.Field(t, mount, "mountPath")))
+	}
+	return flags
+}
+
+// runInJob runs script as a step of the job would: as the runner image's own user, on the runner container's mounts.
+func runInJob(t *testing.T, pod any, volumes map[string]string, script string) string {
+	t.Helper()
+	runner := testutil.Item(t, pod, "runner", "containers")
+	image := testutil.Field(t, runner, "image").(string)
+	testutil.Docker(t, "pull", "--quiet", image)
+	run := append([]string{"run", "--rm", "--entrypoint", "bash"}, environmentAndMounts(t, runner, volumes)...)
+	return testutil.Docker(t, append(run, image, "-c", script)...)
+}
+
+// startDind runs the pod's dind container under Docker as containerd's CRI runs a privileged one, in its node's cgroup
+// namespace, runs its postStart hook as the kubelet does, and waits until its daemon serves.
+func startDind(t *testing.T, pod any, volumes map[string]string) string {
+	t.Helper()
+	dind := testutil.Item(t, pod, "dind", "initContainers")
 	require.Equal(t, true, testutil.Field(t, dind, "securityContext", "privileged"), "the dind container's privileged flag with IsolateJobs off")
 	name := fmt.Sprintf("talos-cluster-kit-dind-%d", time.Now().UnixNano())
-	env := map[string]string{}
+	env := testutil.ContainerEnv(t, dind)
 	run := []string{"run", "-d", "--name", name, "--cpuset-cpus", dindCores, "--privileged", "--cgroupns=host"}
-	for _, e := range dind["env"].([]any) {
-		key, value := testutil.Field(t, e, "name").(string), testutil.Field(t, e, "value").(string)
-		env[key] = value
-		run = append(run, "-e", key+"="+value)
-	}
+	run = append(run, environmentAndMounts(t, dind, volumes)...)
 	command := kubeletExpanded(dind["command"], env)
 	if len(command) > 0 {
 		run = append(run, "--entrypoint", command[0])
@@ -78,7 +128,14 @@ func startDind(t *testing.T, dind map[string]any) string {
 	run = append(run, slices.Concat(command[min(1, len(command)):], kubeletExpanded(dind["args"], env))...)
 
 	testutil.Docker(t, run...)
-	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() })
+	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", "-v", name).Run() })
+	if dind["lifecycle"] != nil {
+		hook := []string{"exec", name}
+		for _, word := range testutil.Field(t, dind, "lifecycle", "postStart", "exec", "command").([]any) {
+			hook = append(hook, word.(string))
+		}
+		testutil.Docker(t, hook...)
+	}
 
 	waitForLogLine(t, name, dindReadyLine)
 	load := exec.Command("sh", "-c", `docker save "$1" | docker exec -i "$2" docker load`, "sh", dindProbeTag, name)

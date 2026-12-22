@@ -143,7 +143,8 @@ func TestTelemetryCollector_TheClusterCopyReachesTheAPIServerItsScrapeTargetsAnd
 	}
 }
 
-// collectorOfV0257 is the cluster copy, its configuration and the role every copy shared, as v0.257.0 rendered them.
+// collectorOfV0257 is the part of v0.257.0's render an upgrade changes: the cluster copy and its configuration, by name
+// alone, and the core rule of the role every copy shared.
 const collectorOfV0257 = `
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole

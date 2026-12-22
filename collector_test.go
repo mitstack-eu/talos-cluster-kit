@@ -1178,7 +1178,8 @@ type kubeletPoint struct {
 }
 
 // startOTLPBackend serves OTLP over HTTPS at address and hands on each log record, each sample of up, each point of
-// pushedMetric, each gauge point of a node's kubelet metric, each point of a sum and each span it gets.
+// pushedMetric, each gauge point of a node's kubelet metric or of the database job, each point of a sum and each span it
+// gets.
 func startOTLPBackend(t *testing.T, address netip.Addr) otlpBackend {
 	t.Helper()
 	ca, err := gateway.NewCA(time.Now(), time.Hour, []netip.Addr{address})

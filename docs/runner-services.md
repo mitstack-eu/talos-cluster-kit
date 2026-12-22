@@ -114,13 +114,15 @@ holds the following parts, beside every component a cluster runs anyway:
   the mesh's control plane. A cpx32 worker that carries istiod holds no small
   or medium job beside it, so the job waits for a server without that load.
   This is arithmetic from the manifests and a node report, and no job run
-  measured it. The node report reads 3950m of allocatable CPU on a cpx32. The
-  DaemonSets ask for 470m of it, and istiod for 500m in
-  `components/istio/istiod.yaml`. The 2980m left is less than either job's pod
-  asks for. A burst member carries no istiod. The maximum of runners counts the
-  DaemonSets alone, so it does not subtract those pods. With `IsolateJobs` on,
-  istiod runs on the control plane instead, as
-  [Where the readers of every Secret run](#where-the-readers-of-every-secret-run)
+  measured it. The node report reads 3950m, just under four cores, of
+  allocatable CPU on a cpx32. The
+  DaemonSets that run on a burst member ask for 500m of it, as that test
+  prints, and a worker that is no burst member runs at least those. istiod
+  asks for 500m more in `components/istio/istiod.yaml`. The 2950m or less left
+  is less than either job's pod asks for. A burst member carries no istiod.
+  The maximum of runners counts the DaemonSets alone, so it does not subtract
+  those pods. With `IsolateJobs` on, istiod runs on the control plane instead,
+  as [Where the readers of every Secret run](#where-the-readers-of-every-secret-run)
   explains.
 - The CronJob `mitstack-runner-lease` in `mitstack-node`, which runs on the
   control plane and keeps the GitHub token ARC reads from the Secret
@@ -308,37 +310,96 @@ room. It reads each server's figures from that report:
   rounded down to whole cores, so a cpx32's 3950m gives three, the N minus one
   of the section before.
 
-A server holds as many jobs of a size as the smallest of three counts: the
-jobs its CPU holds, the jobs its memory holds, and the jobs its whole cores
-hold.
+A job's size is small, medium or large, the three scale sets the list at the
+top of this page names, and each size asks for its own CPU, memory and whole
+cores. A server holds as many jobs of one size as the smallest of three
+counts: the jobs its CPU holds, the jobs its memory holds, and the jobs its
+whole cores hold.
 
-The cluster autoscaler ranks the pool's types in the order
-`cloudPoolServerTypes` lists them. For a waiting job it orders the first
-listed type whose server holds that job. Each scale set's maximum is
-therefore `cloudPoolMax` times the jobs a server of that type holds, and each
-dedicated node's jobs add to that. A roomier type further down the list adds
-nothing, because the autoscaler does not order it while the first one fits.
+The cluster autoscaler is the program that orders a Cloud server when a job
+waits and removes one that stands idle. It tries the pool's types in the
+order `cloudPoolServerTypes` lists them, and orders the first type whose
+server holds the waiting job. For each size, the maximum counts the first
+listed type that holds the job: `cloudPoolMax` times the jobs one of its
+servers holds, plus each dedicated node's jobs. A roomier type further down
+the list does not raise the maximum.
 
-A cx43 shows the sum. Its room holds two small jobs, so a Cloud pool of at
-most 20 that lists cx43 first allows 40 small runners. A pool listing cx43,
-cpx32, cx53 and cpx42 allows 40 as well, since a cx53 further down the list
-is never ordered. A dedicated node whose room holds ten small jobs makes it
-50.
+A third input, `cloudPoolMin`, is the number of Cloud servers the pool keeps
+running with no job waiting, its steady servers. Those servers are of the first
+type on sale. When that type holds no job of a size, those servers run
+none of it, and the maximum does not take them off. A pool of at most 20 that
+keeps one cpx32 and lists a cx43 second still reads 20 large jobs, while its
+cx43s can run 19. Listing a type that holds every size first closes that gap.
+
+The autoscaler keeps its servers in node groups, one for each type in each
+location, and tries the groups in a ranked order. Beside it the kit runs a
+group ranker, a small program that reads Hetzner's stock once a minute and
+rewrites that order. A group whose type Hetzner sells nowhere in its own
+location moves behind the groups of its kind, burst or steady, that Hetzner
+sells, and back once Hetzner sells it again. The same type in another location
+keeps its place. The maximum
+does not drop when Hetzner stops selling the first listed type: it goes on
+counting that type's room, so a sold-out type lowers no scale set's maximum
+below the runners already running. While the type is sold out, the maximum
+can therefore be more jobs than the servers the pool can order hold. It can
+also be fewer jobs than they hold. A pool of at most 20 listing
+cpx32 and then cx43 keeps a maximum of 20 small jobs while Hetzner sells only
+the cx43, though 20 cx43s could hold 40.
+
+When Hetzner refuses an order, the autoscaler holds that node group back for
+a while and orders from the next one. That is the same type in the pool's next
+location, or the next type after its last location. The cluster's health then reads unhealthy.
+A health that reads unhealthy carries a cause, a fixed text the platform's
+catalogue lists, and a detail beside it. A refused order has causes of its own, apart
+from the cause for too little room that the end of this section sets out.
+The cause follows Hetzner's error, as `RefusedOrderCause` in
+`scaling/scaling.go` maps it:
+
+| Hetzner's refusal | The health's cause |
+|---|---|
+| The Hetzner Cloud project the servers belong to is at a limit, such as its server or core limit | "the project's server limit is reached" |
+| The location has run out of the type | "the location has no capacity for the server type" |
+| The token is invalid or may only read | "the project's Hetzner Cloud API token is invalid or lacks write access" |
+| A rate limit, a server error or any other code | "the Hetzner Cloud API rate-limited the call or answered a server error" |
+
+The detail names the refused node group and Hetzner's reason. The maximum
+stays the figure the paragraphs above work out, and the refusal shows beside
+it.
+
+A cx43 shows the sum. It has 8 cores and 16 GiB, which is 16384Mi. Talos
+reserves 50m of CPU and 384Mi of memory for the system, and the kubelet keeps
+another 100Mi free before it evicts pods, as `ServerType.Offers` in
+`controlplane/servertypes.go` counts. So a cx43 offers 7950m, 15900Mi and
+seven whole cores. A burst member is a Cloud worker added for a burst of
+load, labelled `mitstack.dev/burst`, as the table at the top of this page
+says. The DaemonSets on a burst member ask 500m and 878Mi, as
+the fit test in `rendered_set_test.go` prints, which leaves 7450m and
+15022Mi. A small job asks 3400m, 6144Mi and two whole cores, so the CPU holds
+two, the memory two and the cores three, and a cx43 holds two small jobs. A
+Cloud pool of at most 20 that lists cx43 first therefore allows 40 small
+runners. By the same count a cx43 holds two medium jobs, of 3450m, 6144Mi and
+three whole cores, and one large job, of 7450m, 13312Mi and seven whole cores.
+
+A cx53, with 16 cores and 32 GiB, leaves 15450m, 31406Mi and 15 whole cores
+by the same count, so it holds four small jobs. A pool listing cx43, cpx32,
+cx53 and cpx42 still allows 40 small runners, because the cx43 comes first. A
+dedicated node whose room holds ten small jobs makes it 50.
 
 A runner cluster's status detail opens with every scale set's maximum and
 the servers behind it, in one short clause. The platform keeps only the first
 300 bytes of a status detail, so the clause comes first and stays short,
-leaving room for the nodes and their network, which follow it. The pool and
-node above read like this:
+leaving room for the nodes and their network, which follow it. The figures
+after "holding" follow the sizes in the same order as the maxima: small,
+medium, then large. The pool and node above read like this:
 
 ```text
 runners at once: small 50, medium 50 and large 24, on 20 cx43 holding 2, 2 and 1 each and robot-1234567 holding 10, 10 and 4
 ```
 
-When the type ordered differs by size, the clause names each figure's type.
-Take a pool of at most 20 servers that lists a cpx32 and then a cx43. A cpx32
-holds one small or one medium job but no large one, so a large job falls to
-the cx43. It reads like this:
+When the type ordered differs by size, the clause names
+each figure's type. Take a pool of at most 20 servers that lists a cpx32 and
+then a cx43. A cpx32 holds one small or one medium job but no large one, so a
+large job falls to the cx43. It reads like this:
 
 ```text
 runners at once: small 20, medium 20 and large 20, on 20 servers each holding 1 as a cpx32, 1 as a cpx32 and 1 as a cx43
@@ -391,13 +452,16 @@ The fix for the second and third cases is in the cluster block's inputs: list
 a larger type in `cloudPoolServerTypes`, or raise `cloudPoolMax`. The first
 case also clears on its own once Hetzner sells a type that holds the size.
 
-Take a pool of at most 20 servers listing cpx32, cx43 and cx53, where a cx43
-holds one large job and a cx53 two. Both keep offering their room while Hetzner is out of stock of
-them, so the large scale set keeps rendering with its maximum of 40. While
-Hetzner sells no cx53, a cx43 on sale still holds a large job, so the cluster
-reads healthy and its status detail notes the cx53. Once Hetzner sells neither
-the cx43 nor the cx53, no server on sale holds a large job. The health then
-fails with a detail that starts `large jobs wait`, while the cpx32 still
+Take a pool of at most 20 servers listing cpx32, cx43 and cx53, where a cpx32
+holds no large job, a cx43 one and a cx53 two. The cx43 is the first listed
+type that holds a large job, so the large scale set's maximum is 20. A type
+keeps offering its room while Hetzner is out of stock of it, so the large
+scale set keeps rendering with that maximum of 20.
+
+While Hetzner sells no cx53, a cx43 on sale still holds a large job, so the
+cluster reads healthy and its status detail notes the cx53. Once Hetzner sells
+neither the cx43 nor the cx53, no server on sale holds a large job. The health
+then fails with a detail that starts `large jobs wait`, while the cpx32 still
 serves the small and medium jobs.
 
 A size no server holds at all renders no scale set, so it still reads

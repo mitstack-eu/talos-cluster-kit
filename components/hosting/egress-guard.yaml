@@ -140,23 +140,6 @@ spec:
             secretName: mitstack-egress-guard-token
             defaultMode: 0440
 ---
-# The metrics port alone takes a call without a workload identity, and the AuthorizationPolicy below narrows it to the
-# telemetry Collector's.
-apiVersion: security.istio.io/v1
-kind: PeerAuthentication
-metadata:
-  name: mitstack-egress-guard-metrics
-  namespace: mitstack-egress
-spec:
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: mitstack-egress-guard
-  mtls:
-    mode: STRICT
-  portLevelMtls:
-    4751:
-      mode: PERMISSIVE
----
 # Cilium sees a mesh call only on ztunnel's port 15008, so the guard's ports are kept here: the tunnel port for a copy,
 # and the metrics port for the telemetry Collector's cluster copy alone.
 apiVersion: security.istio.io/v1

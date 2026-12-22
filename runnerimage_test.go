@@ -1,7 +1,7 @@
 //go:build runnerimage
 
 // The runner image the runner image CI job builds runs as the user a job runs as, and runs every check its tool list
-// names and the AWS CLI and GitHub CLI releases its pins name, and the kit's constant names its published package.
+// names, a race-enabled Go test and the AWS CLI and GitHub CLI releases its pins name, and the kit's constant names its published package.
 package talosclusterkit
 
 import (
@@ -31,6 +31,7 @@ func TestRunnerImage_RunsTheCheckOfEachToolItAddsAsTheRunnerUser(t *testing.T) {
 		`id -un | tee /dev/stderr | grep -qx runner`,
 		`aws --version | tee /dev/stderr | grep -q "^aws-cli/${AWSCLI_VERSION:?} "`,
 		`gh --version | tee /dev/stderr | grep -q "^gh version ${GH_VERSION:?} "`,
+		`cd "$(mktemp -d)" && export PATH="$PATH:/usr/local/go/bin" && go mod init race && printf 'package race\nimport "testing"\nfunc TestRace(*testing.T) {}\n' >race_test.go && go test -race .`,
 	}
 	for line := range strings.Lines(string(list)) {
 		if line = strings.TrimSpace(line); line == "" || strings.HasPrefix(line, "#") {
@@ -46,7 +47,9 @@ func TestRunnerImage_RunsTheCheckOfEachToolItAddsAsTheRunnerUser(t *testing.T) {
 	pins, err := filepath.Glob("runner/*.env")
 	require.NoError(t, err)
 	require.NotEmpty(t, pins, "the files that pin a tool's release")
-	run := []string{"run", "--rm"}
+	goroot, err := exec.Command("go", "env", "GOROOT").Output()
+	require.NoError(t, err, "the Go a job brings, which the image lacks")
+	run := []string{"run", "--rm", "-v", strings.TrimSpace(string(goroot)) + ":/usr/local/go:ro"}
 	for _, pin := range pins {
 		run = append(run, "--env-file", pin)
 	}

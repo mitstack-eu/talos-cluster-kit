@@ -5,6 +5,7 @@ package robotcluster_test
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -119,4 +120,31 @@ func TestObserve_TheClusterIsUnknownNamingRobotsRequestLimitWhileItHolds(t *test
 	assert.Equal(t, contract.Unknown, obs.State, "the cluster: %s", obs.StatusDetail)
 	assert.Contains(t, obs.StatusDetail, "request limit")
 	assert.False(t, obs.Redrive, "the observe asked for a subscribe while Robot's limit holds")
+}
+
+func TestSubscribe_AComponentSetPastGitHubsMinuteOfRequestsAnswersPendingUntilTheNextMinuteThenLandsWhole(t *testing.T) {
+	t.Parallel()
+	e := onDedicatedServer(t, hostsPlatform(t))
+	// A call's deadline runs on the real clock, so a clock an hour ahead of it puts GitHub's next minute past every deadline.
+	e.Now = time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+
+	held := e.SettleHooks(func() bool {
+		answers := e.Answers()
+		return strings.Contains(answers[len(answers)-1].Detail, "content-creating requests a minute")
+	})
+
+	require.Equal(t, http.StatusOK, held.Status, "the subscribe past the limit: %s", held.Detail)
+	assert.True(t, held.Pending, "the subscribe answered settled: %s", held.Detail)
+	assert.True(t, held.Redrive, "the subscribe asks to be sent again: %s", held.Detail)
+	require.NotNil(t, held.LookAgainAt, "when the subscribe asks to be sent again: %s", held.Detail)
+	assert.Equal(t, e.Now.Add(time.Minute), held.LookAgainAt.UTC(), "when the subscribe asks to be sent again")
+	assert.NotContains(t, e.GitHub.RepoFiles(e.Repo()), "cluster/component-kyverno.yaml", "main while part of the component set waits")
+
+	e.Now = *held.LookAgainAt
+	sent := e.Post("subscribe")
+
+	require.Equal(t, http.StatusOK, sent.Status, "the subscribe in the next minute: %s", sent.Detail)
+	landed := e.GitHub.Landed(e.Repo())
+	assert.Greater(t, len(landed[len(landed)-1]), 80, "the files of the one commit that lands the component set")
+	assert.Subset(t, landed[len(landed)-1], []string{"cluster/component-argocd.yaml", "cluster/component-kyverno.yaml", "cluster/component-ztunnel.yaml"}, "the commit that lands the component set")
 }

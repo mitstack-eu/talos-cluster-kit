@@ -394,33 +394,27 @@ func assertLeftRecorded(t *testing.T, e *robotclustertest.Env, helper int64) {
 
 func TestSubscribe_ATakenReadWhoseOutcomeGoesUnrecordedAfterItsCleanUpFailedRecordsTheResetTheCleanUpMade(t *testing.T) {
 	t.Parallel()
-	e := onHel1Server(t)
-	untilHelper(t, e, robotcluster.WorkerReading)
-	helper := e.Helpers()[0].ID
-	e.PlayHelpers()
-	e.Cloud.FailDeleteOf = map[controlplane.Role]error{robotcluster.RoleHelper: errors.New("Hetzner refused the delete")}
-	require.Len(t, e.VSwitches(), 1, "the subscription's vSwitches")
-	e.Robot.AddVSwitch(robotcluster.RobotName(e.Sub), 4001, false)
+	for refusal, unrecorded := range map[string]func(e *robotclustertest.Env){
+		"vSwitches are named": func(e *robotclustertest.Env) { e.Robot.AddVSwitch(robotcluster.RobotName(e.Sub), 4001, false) },
+		"refused by the test": func(e *robotclustertest.Env) {
+			e.Cloud.FailLabelsHolding = map[string]error{robotcluster.KeyWorkerMAC: errors.New("the network update was refused by the test")}
+		},
+	} {
+		t.Run(refusal, func(t *testing.T) {
+			e := onHel1Server(t)
+			untilHelper(t, e, robotcluster.WorkerReading)
+			helper := e.Helpers()[0].ID
+			e.PlayHelpers()
+			e.Cloud.FailDeleteOf = map[controlplane.Role]error{robotcluster.RoleHelper: errors.New("Hetzner refused the delete")}
+			require.Len(t, e.VSwitches(), 1, "the subscription's vSwitches")
+			unrecorded(e)
 
-	taken := e.Post("subscribe")
+			taken := e.Post("subscribe")
 
-	require.ErrorContains(t, taken.Err(), "vSwitches are named", "the call that took the read")
-	assertLeftRecorded(t, e, helper)
-}
-
-func TestSubscribe_ATakenReadWhoseOutcomeWriteFailsAfterItsCleanUpFailedStillRecordsTheResetTheCleanUpMade(t *testing.T) {
-	t.Parallel()
-	e := onHel1Server(t)
-	untilHelper(t, e, robotcluster.WorkerReading)
-	helper := e.Helpers()[0].ID
-	e.PlayHelpers()
-	e.Cloud.FailDeleteOf = map[controlplane.Role]error{robotcluster.RoleHelper: errors.New("Hetzner refused the delete")}
-	e.Cloud.FailLabelsHolding = map[string]error{robotcluster.KeyWorkerMAC: errors.New("the network update was refused by the test")}
-
-	taken := e.Post("subscribe")
-
-	require.ErrorContains(t, taken.Err(), "refused by the test", "the call that took the read")
-	assertLeftRecorded(t, e, helper)
+			require.ErrorContains(t, taken.Err(), refusal, "the call that took the read")
+			assertLeftRecorded(t, e, helper)
+		})
+	}
 }
 
 func TestSubscribe_ABeginWhoseRecordAndCleanUpBothFailRecordsWhatTheCleanUpLeftAndTheNextCallClearsIt(t *testing.T) {

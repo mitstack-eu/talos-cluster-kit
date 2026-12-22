@@ -71,8 +71,8 @@ github.com/mdlayher/netlink v1.11.2 h1:HKh2jqe+omdSWcQ88nrT7INE61B0NXfiSPFdgL4Yb
 github.com/mdlayher/netlink v1.11.2/go.mod h1:uT2Yc/QLaZubzDpZIBi9d4GoeLwtp3x1AMeqSRrK2sA=
 github.com/mdlayher/socket v0.6.1 h1:M7uj2NtuujUY4mYr1C57NmfNiRHbkKpnBxO856lsc3A=
 github.com/mdlayher/socket v0.6.1/go.mod h1:+/SGtqc9V+5dAuRgQsU0fGBI+oRDiW7O2Obx10OIWfg=
-github.com/mitstack-eu/block-kit v0.115.2 h1:x9Iest4CaKrUqJZDhREYNiAvuU/z81fr8OjfXhp5+5A=
-github.com/mitstack-eu/block-kit v0.115.2/go.mod h1:WHOiwSEiGx4ibls//dAZir9KLNa87D4w2YB16Av506Q=
+github.com/mitstack-eu/block-kit v0.115.3 h1:yuOgQyG0WUM9QatJQqcL5yGgbcXYSUqhMRahFabaQE4=
+github.com/mitstack-eu/block-kit v0.115.3/go.mod h1:WHOiwSEiGx4ibls//dAZir9KLNa87D4w2YB16Av506Q=
 github.com/onsi/ginkgo/v2 v2.20.1 h1:YlVIbqct+ZmnEph770q9Q7NVAz4wwIiVNahee6JyUzo=
 github.com/onsi/ginkgo/v2 v2.20.1/go.mod h1:lG9ey2Z29hR41WMVthyJBGUBcBhGOtoPF2VFMvBXFCI=
 github.com/onsi/gomega v1.34.1 h1:EUMJIKUjM8sKjYbtxQI9A4z2o+rruxnzNvpknOXie6k=

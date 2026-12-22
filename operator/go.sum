@@ -1,5 +1,5 @@
-github.com/mitstack-eu/block-kit v0.115.2 h1:x9Iest4CaKrUqJZDhREYNiAvuU/z81fr8OjfXhp5+5A=
-github.com/mitstack-eu/block-kit v0.115.2/go.mod h1:WHOiwSEiGx4ibls//dAZir9KLNa87D4w2YB16Av506Q=
+github.com/mitstack-eu/block-kit v0.115.3 h1:yuOgQyG0WUM9QatJQqcL5yGgbcXYSUqhMRahFabaQE4=
+github.com/mitstack-eu/block-kit v0.115.3/go.mod h1:WHOiwSEiGx4ibls//dAZir9KLNa87D4w2YB16Av506Q=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
 go.yaml.in/yaml/v3 v3.0.5 h1:N6y/pJk8buWs9NY5ERU2HSMfm+IuD/OtfdAnq6kESPw=

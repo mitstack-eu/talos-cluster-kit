@@ -10,7 +10,10 @@
 # node's loopback. Each copy tags a record with the subscription, the node and
 # cluster copies with its namespace's app and the host copy with its node and
 # service, masks secrets and personal data, and pushes to the backend the block
-# requires, under the token the lease job writes.
+# requires, under the token the lease job writes. The node and host copies run in
+# kube-system, outside the mesh, for the node's paths and network they read. The
+# cluster copy needs neither, so it runs in a namespace the mesh enrols, and each
+# database admits its workload identity alone to its metrics.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -23,11 +26,39 @@ metadata:
   name: mitstack-telemetry
 rules:
   - apiGroups: [""]
-    resources: [events, namespaces, nodes, persistentvolumeclaims, persistentvolumes, pods, replicationcontrollers, resourcequotas, services]
+    resources: [namespaces, pods]
     verbs: [get, list, watch]
   - apiGroups: [""]
     resources: [nodes/stats, nodes/pods]
     verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: mitstack-telemetry
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: mitstack-telemetry
+subjects:
+  - kind: ServiceAccount
+    name: mitstack-telemetry
+    namespace: kube-system
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mitstack-telemetry-cluster
+  namespace: mitstack-telemetry
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: mitstack-telemetry-cluster
+rules:
+  - apiGroups: [""]
+    resources: [events, namespaces, nodes, persistentvolumeclaims, persistentvolumes, pods, replicationcontrollers, resourcequotas, services]
+    verbs: [get, list, watch]
   - apiGroups: [events.k8s.io]
     resources: [events]
     verbs: [list, watch]
@@ -44,15 +75,75 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: mitstack-telemetry
+  name: mitstack-telemetry-cluster
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: mitstack-telemetry
+  name: mitstack-telemetry-cluster
 subjects:
   - kind: ServiceAccount
-    name: mitstack-telemetry
-    namespace: kube-system
+    name: mitstack-telemetry-cluster
+    namespace: mitstack-telemetry
+---
+# Cilium sees a mesh call only on ztunnel's port 15008, so each scrape target takes both ports here and the
+# AuthorizationPolicy below keeps the copy to the metrics ports.
+apiVersion: cilium.io/v2
+kind: CiliumClusterwideNetworkPolicy
+metadata:
+  name: mitstack-telemetry-flows
+specs:
+- description: "The telemetry Collector's cluster copy reads the API server and each scrape target's metrics port, looks names up through Cilium's DNS proxy, and pushes to the backend's two hosts alone. No pod calls it."
+  endpointSelector:
+    matchLabels:
+      k8s:io.kubernetes.pod.namespace: mitstack-telemetry
+      k8s:app.kubernetes.io/name: mitstack-telemetry-cluster
+  egress:
+  - toEntities: [kube-apiserver]
+  - toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: kube-system
+        k8s:k8s-app: kube-dns
+    toPorts:
+    - ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]
+      rules:
+        dns:
+        - matchPattern: "*"
+  - toFQDNs:
+    - matchName: "0f1e2d3c.metrics.cockpit.fr-par.scw.cloud"
+    toPorts:
+    - ports: [{port: "443", protocol: TCP}]
+  - toFQDNs:
+    - matchName: "0f1e2d3c.logs.cockpit.fr-par.scw.cloud"
+    toPorts:
+    - ports: [{port: "443", protocol: TCP}]
+  - toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: argocd
+        k8s:app.kubernetes.io/name: argocd-application-controller
+    toPorts:
+    - ports: [{port: "8082", protocol: TCP}, {port: "15008", protocol: TCP}]
+  - toEndpoints:
+    - matchLabels:
+        k8s:io.cilium.k8s.namespace.labels.mitstack.dev/database-slice: "true"
+        k8s:cnpg.io/podRole: instance
+    toPorts:
+    - ports: [{port: "9187", protocol: TCP}, {port: "15008", protocol: TCP}]
+---
+# Istio's root namespace binds this to every pod of the mesh, so the copy's identity opens no port but a metrics one.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: mitstack-telemetry-scrapes
+  namespace: istio-system
+spec:
+  action: DENY
+  rules:
+  - from:
+    - source:
+        principals: ["cluster.local/ns/mitstack-telemetry/sa/mitstack-telemetry-cluster"]
+    to:
+    - operation:
+        notPorts: ["8082", "9187"]
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -64,7 +155,7 @@ data:
     receivers:
       file_log:
         include: [/var/log/pods/*/*/*.log]
-        exclude: [/var/log/pods/kube-system_mitstack-telemetry-*/*/*.log]
+        exclude: [/var/log/pods/kube-system_mitstack-telemetry-*/*/*.log, /var/log/pods/mitstack-telemetry_mitstack-telemetry-cluster-*/*/*.log]
         include_file_path: true
         operators:
           - type: container
@@ -208,7 +299,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: mitstack-telemetry-cluster
-  namespace: kube-system
+  namespace: mitstack-telemetry
 data:
   config.yaml: |
     receivers:
@@ -425,7 +516,7 @@ spec:
         app.kubernetes.io/name: mitstack-telemetry-node
       annotations:
         # The Collector reads its configuration only when it starts, so this hash of it restarts the copy on a new one.
-        mitstack.dev/config-sha256: "ac9f7830b692d8214d50ab525a5b64b7cb0069a72d0d0c3a3e8f16ceae39992c"
+        mitstack.dev/config-sha256: "07831fdb533a80e60f9ecd9fbe80617f247d20d07c56535acb538fb4c035f4aa"
     spec:
       priorityClassName: system-node-critical
       tolerations:
@@ -458,9 +549,6 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
-          resources:
-            requests: {cpu: 50m, memory: 128Mi}
-            limits: {memory: 512Mi}
           volumeMounts:
             - name: config
               mountPath: /etc/mitstack-telemetry
@@ -471,6 +559,9 @@ spec:
             - name: pods
               mountPath: /var/log/pods
               readOnly: true
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 512Mi}
       volumes:
         - name: config
           configMap:
@@ -537,9 +628,6 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
-          resources:
-            requests: {cpu: 50m, memory: 128Mi}
-            limits: {memory: 512Mi}
           volumeMounts:
             - name: config
               mountPath: /etc/mitstack-telemetry
@@ -547,6 +635,9 @@ spec:
             - name: token
               mountPath: /var/run/mitstack-telemetry
               readOnly: true
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 512Mi}
       volumes:
         - name: config
           configMap:
@@ -578,7 +669,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: mitstack-telemetry-cluster
-  namespace: kube-system
+  namespace: mitstack-telemetry
 spec:
   replicas: 1
   strategy:
@@ -590,6 +681,7 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: mitstack-telemetry-cluster
+        mitstack.dev/app: mitstack-telemetry-cluster
       annotations:
         mitstack.dev/config-sha256: "61b6e591cf78b5dabbba16659be88f4868f864a647c8a2f8709757f7fcbe9509"
     spec:
@@ -600,7 +692,10 @@ spec:
         - key: node-role.kubernetes.io/control-plane
           operator: Exists
           effect: NoSchedule
-      serviceAccountName: mitstack-telemetry
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: mitstack-telemetry-cluster
       containers:
         - name: collector
           image: docker.io/otel/opentelemetry-collector-contrib:0.163.1@sha256:1175b03003053962012f5a231f5567f66a3e8fdb960c7835c0e48f7aa1555806
@@ -626,9 +721,6 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
-          resources:
-            requests: {cpu: 50m, memory: 128Mi}
-            limits: {memory: 512Mi}
           volumeMounts:
             - name: config
               mountPath: /etc/mitstack-telemetry
@@ -636,6 +728,10 @@ spec:
             - name: token
               mountPath: /var/run/mitstack-telemetry
               readOnly: true
+          # The admission policies ask a CPU limit of every pod outside the system namespaces.
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: "1", memory: 512Mi}
       volumes:
         - name: config
           configMap:

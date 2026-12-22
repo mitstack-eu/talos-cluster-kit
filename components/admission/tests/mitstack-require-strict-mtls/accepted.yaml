@@ -38,7 +38,7 @@ spec:
     8443:
       mode: PERMISSIVE
 ---
-# The hosting set's own exception for OpenBao's metrics listener, which the telemetry Collector calls from outside the mesh.
+# The hosting set's own exception for OpenBao's metrics listener.
 apiVersion: security.istio.io/v1
 kind: PeerAuthentication
 metadata:
@@ -54,7 +54,7 @@ spec:
     9101:
       mode: PERMISSIVE
 ---
-# The hosting set's own exception for the egress guard's metrics port, which the telemetry Collector calls from outside the mesh.
+# The hosting set's own exception for the egress guard's metrics port.
 apiVersion: security.istio.io/v1
 kind: PeerAuthentication
 metadata:

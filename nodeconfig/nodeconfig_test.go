@@ -567,11 +567,16 @@ func TestRender_AdmitsZtunnelsPortWhereverArgoCDsChartAdmitsACallBetweenItsPods(
 			}
 		}
 	}
+	want = append(want, fmt.Sprint(
+		map[string]any{"matchLabels": map[string]any{"app.kubernetes.io/instance": "argocd", "app.kubernetes.io/name": "argocd-application-controller"}},
+		[]any{map[string]any{"namespaceSelector": map[string]any{"matchLabels": map[string]any{"kubernetes.io/metadata.name": "mitstack-telemetry"}},
+			"podSelector": map[string]any{"matchLabels": map[string]any{"app.kubernetes.io/name": "mitstack-telemetry-cluster"}}}},
+		[]any{map[string]any{"port": 15008, "protocol": "TCP"}}))
 	var got []string
 	for _, policy := range mesh {
 		got = append(got, fmt.Sprint(testutil.Field(t, policy, "spec", "podSelector"), testutil.Field(t, policy, "spec", "ingress", "0", "from"), testutil.Field(t, policy, "spec", "ingress", "0", "ports")))
 	}
-	assert.ElementsMatch(t, want, got, "a call between Argo CD's pods inside the mesh arrives on 15008, which the chart's policies do not admit")
+	assert.ElementsMatch(t, want, got, "a call between Argo CD's pods, or the Collector's scrape, arrives inside the mesh on 15008, which the chart's policies do not admit")
 }
 
 func documentNames(docs []map[string]any) []any {

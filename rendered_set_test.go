@@ -1406,11 +1406,15 @@ func TestManifests_RestrictImageRegistriesNamesExactlyTheImagesTheKitPinsForPods
 	require.NotNil(t, solver, "cert-manager sets no solver image")
 	sidecar := regexp.MustCompile(`(?m)^\s*SIDECAR_IMAGE: "?([^"\s]+)"?$`).FindStringSubmatch(string(testutil.Manifest(t, "plugin-barman-cloud", hosting.Served).Bytes))
 	require.NotNil(t, sidecar, "the Barman Cloud plugin sets no sidecar image")
-	want = append(want, solver[1], sidecar[1], pinnedBusybox(t))
+	telemetry, err := components.Default().TelemetryCollector(testutil.TelemetryExport(), "sub_0123456789ab")
+	require.NoError(t, err)
+	copyOfCluster := testutil.Named(t, testutil.Documents(t, telemetry[0].Bytes), "Deployment", "mitstack-telemetry-cluster")
+	collector := testutil.Field(t, copyOfCluster, "spec", "template", "spec", "containers", "0", "image").(string)
+	want = append(want, solver[1], sidecar[1], pinnedBusybox(t), collector)
 
 	got := quoted(t, podPolicy(t, "mitstack-restrict-image-registries"), "pinnedImages")
 
-	assert.ElementsMatch(t, want, got, "the images the kit pins for pods in an app namespace differ from the policy's exact list")
+	assert.ElementsMatch(t, want, got, "the images the kit pins for pods in a namespace the policy judges differ from its exact list")
 }
 
 func barmanCloudPlugin(t *testing.T) (operator, service, deployment map[string]any) {

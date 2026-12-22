@@ -225,23 +225,20 @@ func TestHosting_LetsOpenBaosRolloutJobReachTheAPIServerAloneAndNoPodReachIt(t *
 		"no flow between the Job and a member, whose port 8200 the Job never calls")
 }
 
-func TestHosting_LetsTheCollectorsClusterCopyAloneReachOpenBaosMetricsListenerAndOnlyFromOutsideTheMesh(t *testing.T) {
+func TestHosting_LetsTheCollectorsClusterCopyAloneReachOpenBaosMetricsListenerAndOnlyUnderItsOwnIdentity(t *testing.T) {
 	set := hostingSet(t, testutil.HostingInputs(t))
 	port := openBaoMetricsPort(t, set)
 	collector := collectorDocs(t, set, testutil.TelemetryExport())
-	pods := map[string]testutil.CiliumEndpoint{"OpenBao": testutil.Endpoint("openbao", nil, map[string]string{"app.kubernetes.io/name": "openbao"})}
-	for _, which := range collectorCopies {
-		pods["the Collector's "+which+" copy"] = testutil.Endpoint("kube-system", nil, testutil.Labels(t, podTemplate(t, collector, which), "metadata", "labels"))
-	}
+	pods := collectorPods(t, collector, map[string]testutil.CiliumEndpoint{"OpenBao": testutil.Endpoint("openbao", nil, map[string]string{"app.kubernetes.io/name": "openbao"})})
 	flows := namedDocument(t, testutil.Manifest(t, "mitstack-hosting-flows", set.Served), "CiliumClusterwideNetworkPolicy", "mitstack-hosting-flows")
 	ports := namedDocument(t, testutil.Manifest(t, "mitstack-hosting-mesh", set.Served), "AuthorizationPolicy", "mitstack-openbao-ports")
 
 	onMetrics := slices.DeleteFunc(testutil.Grants(t, flows, pods, "OpenBao"), func(g string) bool { return !strings.Contains(g, strconv.Itoa(port)) })
 
-	assert.Equal(t, []string{fmt.Sprintf("ingress with the Collector's cluster copy on %d/TCP", port)}, onMetrics, "who reaches OpenBao's metrics listener")
-	assert.False(t, testutil.Denies(t, ports, "", port), "the cluster copy's call, which carries no workload identity")
-	for _, principal := range []string{"cluster.local/ns/external-secrets/sa/external-secrets", "cluster.local/ns/openbao/sa/openbao"} {
-		assert.True(t, testutil.Denies(t, ports, principal, port), "a call from %s, which Cilium admits on 15008 inside the mesh", principal)
+	assert.Equal(t, []string{fmt.Sprintf("ingress with the Collector's cluster copy on %d/TCP 15008/TCP", port)}, onMetrics, "who reaches OpenBao's metrics listener")
+	assert.False(t, testutil.Denies(t, ports, clusterCopyIdentity, port), "the cluster copy's call")
+	for _, principal := range []string{"", "cluster.local/ns/external-secrets/sa/external-secrets", "cluster.local/ns/openbao/sa/openbao", "cluster.local/ns/mitstack-telemetry/sa/default"} {
+		assert.True(t, testutil.Denies(t, ports, principal, port), "a call from %q, which Cilium may admit on 15008 inside the mesh", principal)
 	}
 }
 
@@ -249,11 +246,8 @@ func TestHosting_LetsEveryPodInAnAppsNamespacePushToTheCollectorsNodeCopyOnItsOT
 	set := hostingSet(t, testutil.HostingInputs(t))
 	collector := collectorDocs(t, set, testutil.TelemetryExport())
 	port := testutil.Field(t, testutil.Named(t, collector, "Service", "mitstack-telemetry-otlp"), "spec", "ports", "0", "targetPort")
-	pods := map[string]testutil.CiliumEndpoint{"an app pod": sliceEndpoints["app"], "a database slice's pod": sliceEndpoints["instance"],
-		"kube-dns": testutil.Endpoint("kube-system", nil, map[string]string{"k8s-app": "kube-dns"}), "a cert-manager pod": testutil.Endpoint("cert-manager", nil, nil)}
-	for _, which := range collectorCopies {
-		pods["the Collector's "+which+" copy"] = testutil.Endpoint("kube-system", nil, testutil.Labels(t, podTemplate(t, collector, which), "metadata", "labels"))
-	}
+	pods := collectorPods(t, collector, map[string]testutil.CiliumEndpoint{"an app pod": sliceEndpoints["app"], "a database slice's pod": sliceEndpoints["instance"],
+		"kube-dns": testutil.Endpoint("kube-system", nil, map[string]string{"k8s-app": "kube-dns"}), "a cert-manager pod": testutil.Endpoint("cert-manager", nil, nil)})
 	flows := namedDocument(t, testutil.Manifest(t, "mitstack-hosting-flows", set.Served), "CiliumClusterwideNetworkPolicy", "mitstack-hosting-flows")
 	push := fmt.Sprintf("egress with the Collector's node copy on %v/TCP", port)
 

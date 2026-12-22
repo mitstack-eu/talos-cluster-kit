@@ -1028,10 +1028,15 @@ func renderedCollector(t *testing.T, set components.Set, export components.Telem
 	return manifests[0].Bytes
 }
 
-func collectorPod(t *testing.T, docs []map[string]any, which string) map[string]any {
+func collectorWorkload(t *testing.T, docs []map[string]any, which string) map[string]any {
 	t.Helper()
 	kind := map[string]string{"node": "DaemonSet", "cluster": "Deployment", "host": "DaemonSet"}[which]
-	return testutil.Field(t, testutil.Named(t, docs, kind, "mitstack-telemetry-"+which), "spec", "template", "spec").(map[string]any)
+	return testutil.Named(t, docs, kind, "mitstack-telemetry-"+which)
+}
+
+func collectorPod(t *testing.T, docs []map[string]any, which string) map[string]any {
+	t.Helper()
+	return testutil.Field(t, collectorWorkload(t, docs, which), "spec", "template", "spec").(map[string]any)
 }
 
 func TestCollector_TheHostCopyShipsATalosServiceLineAndAKernelLineTaggedWithTheirNodeAndServiceAndMasked(t *testing.T) {
@@ -1343,9 +1348,10 @@ func bodyText(body *commonpb.AnyValue) string {
 // beside its configuration and token, pushToken where its token Secret mounts and the backend's CA from caDir.
 func startCollector(t *testing.T, server *apiServer, docs []map[string]any, which string, standIns map[string]string, caDir, pushToken string) *followedContainer {
 	t.Helper()
+	namespace := testutil.Field(t, collectorWorkload(t, docs, which), "metadata", "namespace").(string)
 	account := testutil.Field(t, collectorPod(t, docs, which), "serviceAccountName").(string)
 	return runCollector(t, docs, which, server.etcd+"-collector-"+which, standIns, caDir, pushToken, "--network", "container:"+server.etcd,
-		"-v", server.serviceAccount(t, "kube-system", account)+":"+serviceAccountDir+":ro",
+		"-v", server.serviceAccount(t, namespace, account)+":"+serviceAccountDir+":ro",
 		"-e", "KUBERNETES_SERVICE_HOST=127.0.0.1", "-e", "KUBERNETES_SERVICE_PORT="+apiServerPort,
 		"-e", "K8S_NODE_IP=127.0.0.1", "-e", "K8S_POD_IP="+networkAddress(t, server.etcd, "IPAddress").String())
 }

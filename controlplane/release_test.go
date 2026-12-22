@@ -413,19 +413,20 @@ func TestRelease_AClusterRequiringAnOTLPBackendCarriesTheTelemetryCollectorItsLe
 	assert.Equal(t, "mitstack-report-token", testutil.Field(t, pod, "volumes", "0", "secret", "secretName"), "the job's bearer, the report token")
 	assert.Contains(t, testutil.Field(t, container, "volumeMounts"), map[string]any{"name": "token", "mountPath": "/var/run/mitstack", "readOnly": true})
 	assert.Contains(t, testutil.Field(t, pod, "volumes"), map[string]any{"name": "tmp", "emptyDir": map[string]any{"medium": "Memory"}}, "no token touches the node's disk")
-	secret := testutil.Named(t, tokens, "Secret", "mitstack-telemetry-token")
-	assert.Equal(t, "kube-system", testutil.Field(t, secret, "metadata", "namespace"))
-	assert.Nil(t, secret["data"], "the kit commits the push token's Secret empty, for the lease job to fill")
-	assert.Nil(t, secret["stringData"])
-	role := testutil.Named(t, tokens, "Role", "mitstack-telemetry-lease")
-	assert.Equal(t, "kube-system", testutil.Field(t, role, "metadata", "namespace"))
-	assert.Equal(t, []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"secrets"}, "resourceNames": []any{"mitstack-telemetry-token"},
-		"verbs": []any{"get", "patch"}}}, role["rules"], "the job may read and patch the one Secret, and create none")
-	binding := testutil.Named(t, tokens, "RoleBinding", "mitstack-telemetry-lease")
-	assert.Equal(t, []any{map[string]any{"kind": "ServiceAccount", "name": "mitstack-telemetry-lease", "namespace": "mitstack-node"}}, binding["subjects"])
+	leaseJob := []any{map[string]any{"kind": "ServiceAccount", "name": "mitstack-telemetry-lease", "namespace": "mitstack-node"}}
+	for namespace, verbs := range map[string][]any{"kube-system": {"get", "patch"}, "mitstack-telemetry": {"patch"}} {
+		held := slices.DeleteFunc(slices.Clone(tokens), func(doc map[string]any) bool { return testutil.Field(t, doc, "metadata", "namespace") != namespace })
+		secret := testutil.Named(t, held, "Secret", "mitstack-telemetry-token")
+		assert.Equal(t, []any{nil, nil}, []any{secret["data"], secret["stringData"]}, "the kit commits the push token's Secret in %s empty, for the lease job to fill", namespace)
+		assert.Equal(t, []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"secrets"}, "resourceNames": []any{"mitstack-telemetry-token"},
+			"verbs": verbs}}, testutil.Named(t, held, "Role", "mitstack-telemetry-lease")["rules"], "the job's rights in %s, the one Secret alone and none to create", namespace)
+		assert.Equal(t, leaseJob, testutil.Named(t, held, "RoleBinding", "mitstack-telemetry-lease")["subjects"])
+	}
+	assert.Equal(t, map[string]string{"pod-security.kubernetes.io/enforce": "restricted", "pod-security.kubernetes.io/enforce-version": "latest"},
+		testutil.Labels(t, testutil.Named(t, tokens, "Namespace", "mitstack-telemetry"), "metadata", "labels"), "the cluster copy's namespace, which stays in the mesh")
 	jobs := testutil.Documents(t, testutil.Manifest(t, "mitstack-lease-finished-jobs", release.Components).Bytes)
 	jobsBinding := testutil.Named(t, jobs, "RoleBinding", "mitstack-telemetry-lease-finished-jobs")
-	assert.Equal(t, binding["subjects"], jobsBinding["subjects"], "the right over its finished Jobs is the lease job's")
+	assert.Equal(t, leaseJob, jobsBinding["subjects"], "the right over its finished Jobs is the lease job's")
 	files, err := release.Files(testutil.InitRepository)
 	require.NoError(t, err)
 	var carried []string

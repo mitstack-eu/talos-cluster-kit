@@ -21,6 +21,7 @@ import (
 const (
 	telemetrySubscription = "sub_0123456789ab"
 	controlPlaneRole      = "node-role.kubernetes.io/control-plane"
+	clusterCopyIdentity   = "cluster.local/ns/mitstack-telemetry/sa/mitstack-telemetry-cluster"
 )
 
 var collectorCopies = []string{"node", "cluster"}
@@ -54,8 +55,42 @@ func podOf(t *testing.T, docs []map[string]any, which string) map[string]any {
 
 func podTemplate(t *testing.T, docs []map[string]any, which string) map[string]any {
 	t.Helper()
+	return testutil.Field(t, workloadOf(t, docs, which), "spec", "template").(map[string]any)
+}
+
+func workloadOf(t *testing.T, docs []map[string]any, which string) map[string]any {
+	t.Helper()
 	kind := map[string]string{"node": "DaemonSet", "cluster": "Deployment", "host": "DaemonSet"}[which]
-	return testutil.Field(t, testutil.Named(t, docs, kind, "mitstack-telemetry-"+which), "spec", "template").(map[string]any)
+	return testutil.Named(t, docs, kind, "mitstack-telemetry-"+which)
+}
+
+// collectorPods adds each Collector copy that has a pod network of its own to pods, as Cilium labels it.
+func collectorPods(t *testing.T, docs []map[string]any, pods map[string]testutil.CiliumEndpoint) map[string]testutil.CiliumEndpoint {
+	t.Helper()
+	for _, which := range collectorCopies {
+		namespace := testutil.Field(t, workloadOf(t, docs, which), "metadata", "namespace").(string)
+		pods["the Collector's "+which+" copy"] = testutil.Endpoint(namespace, nil, testutil.Labels(t, podTemplate(t, docs, which), "metadata", "labels"))
+	}
+	return pods
+}
+
+func TestTelemetryCollector_TheClusterCopyRunsInANamespaceAndUnderAnAccountOfItsOwnWhileTheOtherCopiesStayInKubeSystem(t *testing.T) {
+	docs := telemetryDocs(t, testutil.TelemetryExport())
+
+	for which, want := range map[string][]any{"cluster": {"mitstack-telemetry", "mitstack-telemetry-cluster"},
+		"node": {"kube-system", "mitstack-telemetry"}, "host": {"kube-system", "mitstack-telemetry"}} {
+		config := testutil.Named(t, docs, "ConfigMap", "mitstack-telemetry-"+which)
+		namespace := testutil.Field(t, workloadOf(t, docs, which), "metadata", "namespace")
+		assert.Equal(t, want, []any{namespace, podOf(t, docs, which)["serviceAccountName"]}, "the %s copy", which)
+		assert.Equal(t, want[0], testutil.Field(t, config, "metadata", "namespace"), "the %s copy's configuration", which)
+	}
+}
+
+func TestTelemetryCollector_TheNodeCopyReadsNoLogOfAnyCollectorCopySinceItWouldFeedOnItsOwnLines(t *testing.T) {
+	docs := telemetryDocs(t, testutil.TelemetryExport())
+
+	assert.Equal(t, []any{"/var/log/pods/kube-system_mitstack-telemetry-*/*/*.log", "/var/log/pods/mitstack-telemetry_mitstack-telemetry-cluster-*/*/*.log"},
+		testutil.Field(t, collectorConfig(t, docs, "node"), "receivers", "file_log", "exclude"))
 }
 
 func TestTelemetryCollector_TheClusterCopyScrapesArgoCDsApplicationControllerThroughItsMetricsServiceAndNoOpenBaoWhereNoneRuns(t *testing.T) {

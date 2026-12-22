@@ -137,6 +137,9 @@ var sliceEndpoints = map[string]testutil.CiliumEndpoint{
 	"operator":                     testutil.Endpoint("cnpg-system", nil, map[string]string{"app.kubernetes.io/name": "cloudnative-pg", "mitstack.dev/app": "cloudnative-pg"}),
 	"node report":                  testutil.Endpoint("mitstack-node", nil, map[string]string{"app.kubernetes.io/name": "mitstack-node-report"}),
 	"another pod in mitstack-node": testutil.Endpoint("mitstack-node", nil, map[string]string{"app.kubernetes.io/name": components.EtcdSnapshotJob}),
+	"collector":                    testutil.Endpoint("mitstack-telemetry", nil, map[string]string{"app.kubernetes.io/name": "mitstack-telemetry-cluster"}),
+	"another pod in the collector's namespace": testutil.Endpoint("mitstack-telemetry", nil, nil),
+	"the collector's node copy":                testutil.Endpoint("kube-system", nil, map[string]string{"app.kubernetes.io/name": "mitstack-telemetry-node"}),
 }
 
 func TestDatabaseSlicesPolicy_GrantsEachPodExactlyItsAllows(t *testing.T) {
@@ -144,7 +147,7 @@ func TestDatabaseSlicesPolicy_GrantsEachPodExactlyItsAllows(t *testing.T) {
 	for pod, want := range map[string][]string{
 		"instance": {
 			"egress to entity kube-apiserver", "egress with instance on 5432/TCP 15008/TCP", "ingress with app on 5432/TCP 15008/TCP",
-			"ingress with instance on 5432/TCP 15008/TCP", "ingress with instance outside a database slice on 5432/TCP 15008/TCP",
+			"ingress with collector on 9187/TCP 15008/TCP", "ingress with instance on 5432/TCP 15008/TCP", "ingress with instance outside a database slice on 5432/TCP 15008/TCP",
 			"ingress with job on 5432/TCP 15008/TCP", "ingress with node report on 8000/TCP 15008/TCP", "ingress with operator on 8000/TCP 15008/TCP",
 		},
 		"job":                               {"egress to entity kube-apiserver", "egress with instance on 5432/TCP 15008/TCP"},

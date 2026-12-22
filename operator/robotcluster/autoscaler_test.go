@@ -532,9 +532,7 @@ func TestAutoscaler_AnUpdateOfAPoolAtItsMaximumIsDoneInsideTheSettleBudgetAndLea
 		}
 		done = err == nil && e.Observe().State == contract.Present
 		if !done {
-			e.Now = e.Now.Add(time.Minute)
-			e.Progress()
-			e.ReportNodes()
+			progressAMinute(e)
 		}
 	}
 

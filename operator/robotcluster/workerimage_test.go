@@ -47,6 +47,13 @@ func reportAMinuteOn(e *robotclustertest.Env) {
 	e.ReportNodes()
 }
 
+// progressAMinute moves the clock a minute on, lets the cluster progress and sends every node's report.
+func progressAMinute(e *robotclustertest.Env) {
+	e.Now = e.Now.Add(time.Minute)
+	e.Progress()
+	e.ReportNodes()
+}
+
 // renders is the fingerprint of the worker configuration this release renders for the cluster's pool.
 func renders(e *robotclustertest.Env) string {
 	e.T.Helper()
@@ -97,9 +104,7 @@ func update(e *robotclustertest.Env, each func()) bool {
 		if err == nil && e.Observe().State == contract.Present {
 			return true
 		}
-		e.Now = e.Now.Add(time.Minute)
-		e.Progress()
-		e.ReportNodes()
+		progressAMinute(e)
 	}
 	return false
 }
@@ -374,9 +379,7 @@ func TestWorkerImage_BuildsNoImageOfAConfigurationAnEarlierImageStillCarriesUnti
 	require.Equal(t, later, workerImage(e), "the pool boots the later image of another configuration")
 
 	for range 3 {
-		e.Now = e.Now.Add(time.Minute)
-		e.Progress()
-		e.ReportNodes()
+		progressAMinute(e)
 		e.EnsureOrWait("a subscribe while " + worker.Name + " boots the earlier image of the release's configuration")
 		assert.Empty(t, workerImageJobs(e), "the worker image Job while %s boots an image of the release's configuration", worker.Name)
 		assert.Empty(t, e.ByRole(controlplane.RoleWorkerBuilder), "the worker builders while %s boots an image of the release's configuration", worker.Name)
@@ -403,9 +406,7 @@ func TestWorkerImage_AJobThatOrdersNoBuilderIsRefusedNamingWhyAndThePoolKeepsIts
 	e.WorkerImageRefuses = refusal
 	reportAMinuteOn(e)
 	e.EnsureOrWait("the subscribe that commits the worker image Job")
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
-	e.ReportNodes()
+	progressAMinute(e)
 
 	err := e.Ensure()
 	obs := e.Observe()

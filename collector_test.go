@@ -1370,27 +1370,35 @@ func TestCollector_TheNodeCopyShipsALineAtTheFirstTimeItNamesInsideTheHourAndLea
 		{"an old ts beside a time to come", `"ts":` + text(old) + `,"time":` + text(next) + `,`, time.Unix(0, 0).UTC()},
 		{"a zero time alone", `"time":` + text(time.Time{}) + `,`, time.Unix(0, 0).UTC()},
 		{"a ts of zero", `"ts":0,`, time.Unix(0, 0).UTC()},
+		{"a count for a time", `"time":45000000,`, time.Unix(0, 0).UTC()},
+		{"a time before the year 2000", `"time":"1999-12-31T23:59:59Z",`, time.Unix(0, 0).UTC()},
+		{"a good time beside a count for a ts", `"ts":100000000,"time":` + text(now) + `,`, now},
 	}
 	file, markers := "", make([]string, len(lines))
 	for i, line := range lines {
 		markers[i] = rand.Text()
 		file += `{"level":"info",` + line.times + `"msg":"` + markers[i] + `"}` + "\n"
 	}
-	for _, times := range []string{`"ts":` + text(old), `"ts":` + text(old) + `,"time":` + text(time.Time{}), fmt.Sprintf(`"ts":%d,"time":%s`, old.Unix(), text(old))} {
+	for _, times := range []string{`"ts":` + text(old), `"ts":` + text(old) + `,"time":` + text(time.Time{}), `"ts":45000000,"time":"2000-01-01T00:00:00Z"`, fmt.Sprintf(`"ts":%d,"time":%s`, old.Unix(), text(old))} {
 		file += `{"level":"info",` + times + `,"msg":"already shipped"}` + "\n"
 	}
 	kernel := func(at time.Time, message string) string {
 		return "kern: info: [" + at.Format(time.RFC3339Nano) + "]: " + message + "\n"
 	}
-	markers = append(markers, rand.Text())
+	markers = append(markers, rand.Text(), rand.Text())
 
-	got, others := startNodeCopy(t, map[string]string{"ext-shop.log": file, "kernel.log": kernel(old, "already shipped") + kernel(next, markers[len(lines)])}).awaitEach(t, markers)
+	got, others := startNodeCopy(t, map[string]string{
+		"ext-shop.log": file,
+		"kernel.log":   kernel(old, "already shipped") + kernel(next, markers[len(lines)]),
+		"ext-text.log": "1999-12-31T23:59:59Z " + markers[len(lines)+1] + "\n",
+	}).awaitEach(t, markers)
 
 	assert.Empty(t, others, "the lines whose every time is over an hour old")
 	for i, line := range lines {
 		assert.Equal(t, line.at, got[i].at.UTC(), "the time of a line with %s", line.name)
 	}
 	assert.Equal(t, time.Unix(0, 0), got[len(lines)].at, "the time of a line of text whose one time is to come")
+	assert.Equal(t, time.Unix(0, 0), got[len(lines)+1].at, "the time of a line of text dated before the year 2000")
 }
 
 func collectorConfig(t *testing.T, docs []map[string]any, which string) string {

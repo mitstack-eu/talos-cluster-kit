@@ -1068,45 +1068,49 @@ func collectorPod(t *testing.T, docs []map[string]any, which string) map[string]
 	return testutil.Field(t, collectorWorkload(t, docs, which), "spec", "template", "spec").(map[string]any)
 }
 
-// talosLines are a line of each format the files Talos keeps under /var/log hold, with the service it comes from, the
-// level and the fields its record carries, and the body that record has where that is not the line itself.
+// talosLines are a line of each format the files Talos keeps under /var/log hold, as the source of the program that writes
+// it has it, with the service it comes from, the level and the fields its record carries, and the body that record has
+// where that is not the line itself.
 var talosLines = []struct {
-	file, service string
-	level         logspb.SeverityNumber
-	line          func(at time.Time, text string) string
-	fields        []string
-	body          func(at time.Time, text string) string
+	format, file, service string
+	level                 logspb.SeverityNumber
+	line                  func(at time.Time, text string) string
+	fields                []string
+	body                  func(at time.Time, text string) string
 }{
-	{"etcd.log", "etcd", logspb.SeverityNumber_SEVERITY_NUMBER_WARN, func(at time.Time, text string) string {
+	{"etcd's zap JSON", "etcd.log", "etcd", logspb.SeverityNumber_SEVERITY_NUMBER_WARN, func(at time.Time, text string) string {
 		return fmt.Sprintf(`{"level":"warn","ts":"%s","caller":"etcdserver/raft.go:416","msg":"%s"}`, at.Format("2006-01-02T15:04:05.000000Z07:00"), text)
 	}, []string{"caller"}, textAlone},
-	{"kubelet.log", "kubelet", logspb.SeverityNumber_SEVERITY_NUMBER_UNSPECIFIED, func(at time.Time, text string) string {
+	{"the kubelet's JSON", "kubelet.log", "kubelet", logspb.SeverityNumber_SEVERITY_NUMBER_UNSPECIFIED, func(at time.Time, text string) string {
 		return fmt.Sprintf(`{"ts":%d.4567,"caller":"kubelet/kubelet.go:2405","msg":" %s","err":"not found\n","v":0}`, at.UnixMilli(), text)
 	}, []string{"caller", "v"}, func(_ time.Time, text string) string { return text + ": not found" }},
-	{"machined.log", "machined", logspb.SeverityNumber_SEVERITY_NUMBER_UNSPECIFIED, func(at time.Time, text string) string {
+	{"the kubelet's klog text", "kubelet.log.1", "kubelet", logspb.SeverityNumber_SEVERITY_NUMBER_ERROR, func(at time.Time, text string) string {
+		return fmt.Sprintf(`E%s %7d server.go:310] "%s" err="not found"`, at.Format("0102 15:04:05.000000"), 1, text)
+	}, nil, nil},
+	{"Go's log package, as machined uses it", "machined.log", "machined", logspb.SeverityNumber_SEVERITY_NUMBER_UNSPECIFIED, func(at time.Time, text string) string {
 		return at.Format("2006/01/02 15:04:05.000000") + " [talos] " + text
 	}, nil, nil},
-	{"machined.log.1", "machined", logspb.SeverityNumber_SEVERITY_NUMBER_INFO, func(at time.Time, text string) string {
+	{"machined's zap console", "machined.log.1", "machined", logspb.SeverityNumber_SEVERITY_NUMBER_INFO, func(at time.Time, text string) string {
 		return at.Format("2006/01/02 15:04:05.000000 2006-01-02T15:04:05.000Z0700") + " \x1b[34mINFO\x1b[0m " + text
 	}, nil, nil},
-	{"controller-runtime.log", "controller-runtime", logspb.SeverityNumber_SEVERITY_NUMBER_INFO, func(at time.Time, text string) string {
+	{"controller-runtime's zap console with fields", "controller-runtime.log", "controller-runtime", logspb.SeverityNumber_SEVERITY_NUMBER_INFO, func(at time.Time, text string) string {
 		return at.Format("2006-01-02T15:04:05.000Z0700") + " INFO " + text + ` {"component": "controller-runtime"}`
 	}, []string{"component"}, func(at time.Time, text string) string {
 		return at.Format("2006-01-02T15:04:05.000Z0700") + " INFO " + text
 	}},
-	{"registryd.log", "registryd", logspb.SeverityNumber_SEVERITY_NUMBER_WARN, func(at time.Time, text string) string {
+	{"registryd's zap console", "registryd.log", "registryd", logspb.SeverityNumber_SEVERITY_NUMBER_WARN, func(at time.Time, text string) string {
 		return at.Format("2006-01-02T15:04:05.000Z0700") + " \x1b[33mWARN\x1b[0m " + text
 	}, nil, nil},
-	{"cri.log.1", "cri", logspb.SeverityNumber_SEVERITY_NUMBER_ERROR, func(at time.Time, text string) string {
+	{"containerd's logrus text", "cri.log.1", "cri", logspb.SeverityNumber_SEVERITY_NUMBER_ERROR, func(at time.Time, text string) string {
 		return fmt.Sprintf(`time="%s" level=error msg="%s"`, at.Format("2006-01-02T15:04:05.000000000Z07:00"), text)
 	}, nil, nil},
-	{"kernel.log", "kernel", logspb.SeverityNumber_SEVERITY_NUMBER_WARN, func(at time.Time, text string) string {
+	{"a kernel message", "kernel.log", "kernel", logspb.SeverityNumber_SEVERITY_NUMBER_WARN, func(at time.Time, text string) string {
 		return "kern: warning: [" + at.Format(time.RFC3339Nano) + "]: " + text
 	}, nil, nil},
-	{"auditd.log", "auditd", logspb.SeverityNumber_SEVERITY_NUMBER_UNSPECIFIED, func(at time.Time, text string) string {
+	{"a kernel audit record", "auditd.log", "auditd", logspb.SeverityNumber_SEVERITY_NUMBER_UNSPECIFIED, func(at time.Time, text string) string {
 		return fmt.Sprintf("type=AVC msg=audit(%d.%03d:45): %s", at.Unix(), at.Nanosecond()/int(time.Millisecond), text)
 	}, nil, nil},
-	{"syslogd.log", "syslogd", logspb.SeverityNumber_SEVERITY_NUMBER_UNSPECIFIED, func(at time.Time, text string) string {
+	{"syslogd's JSON", "syslogd.log", "syslogd", logspb.SeverityNumber_SEVERITY_NUMBER_UNSPECIFIED, func(at time.Time, text string) string {
 		return fmt.Sprintf(`{"content":"%s","facility":0,"severity":6,"tag":"iscsid","timestamp":"%s"}`, text, at.Format(time.RFC3339Nano))
 	}, []string{"content", "facility", "severity", "tag", "timestamp"}, func(time.Time, string) string { return "" }},
 }
@@ -1132,18 +1136,19 @@ func TestCollector_TheNodeCopyShipsTheLastHoursLinesOfEachTalosServiceAndTheKern
 
 	got, others := node.awaitEach(t, append(markers, "no time on its line"))
 	for i, talos := range talosLines {
-		record := got[i]
-		assert.Equal(t, talos.service, record.attributes["service.name"], "the service the line came from")
-		assert.Equal(t, "shop-node-fsn1", record.attributes["k8s.node.name"], "the node the %s line came from", talos.service)
-		assert.Equal(t, collectorSubscription, record.attributes["mitstack.subscription.id"])
-		body := talos.line
-		if talos.body != nil {
-			body = talos.body
-		}
-		assert.Equal(t, body(now, "auth **** line="+markers[i]), record.body, "the %s line's message, masked", talos.service)
-		assert.ElementsMatch(t, talos.fields, talosFields(record), "the fields of the %s line beside its message, time and level", talos.service)
-		assert.Equal(t, talos.level, record.severity, "the level the %s line names", talos.service)
-		assert.Equal(t, now, record.at.UTC(), "the time the %s line names", talos.service)
+		t.Run(talos.format, func(t *testing.T) {
+			record, body := got[i], talos.line
+			if talos.body != nil {
+				body = talos.body
+			}
+			assert.Equal(t, talos.service, record.attributes["service.name"], "the service the line came from")
+			assert.Equal(t, "shop-node-fsn1", record.attributes["k8s.node.name"], "the node the line came from")
+			assert.Equal(t, collectorSubscription, record.attributes["mitstack.subscription.id"])
+			assert.Equal(t, body(now, "auth **** line="+markers[i]), record.body, "the line's message, masked")
+			assert.ElementsMatch(t, talos.fields, talosFields(record), "the fields beside the line's message, time and level")
+			assert.Equal(t, talos.level, record.severity, "the level the line names")
+			assert.Equal(t, now, record.at.UTC(), "the time the line names")
+		})
 	}
 	assert.Equal(t, "udevd", got[len(talosLines)].attributes["service.name"], "a service that writes no time on its lines")
 	assert.Empty(t, others, "the records of the lines older than an hour, which an earlier copy shipped")
@@ -1327,22 +1332,65 @@ func TestCollector_TheNodeCopyTakesALinesOwnTimeAndLevelAndNoneThatAFieldsObject
 }
 
 func TestCollector_TheNodeCopyShipsALineOfJSONWhoseTimeItCannotReadUnderItsOwnLevelBelowALineItLeavesOut(t *testing.T) {
-	now, markers := time.Now().UTC(), []string{rand.Text(), rand.Text(), rand.Text(), rand.Text()}
+	now, markers := time.Now().UTC(), []string{rand.Text(), rand.Text(), rand.Text()}
 	above := func(age time.Duration) string {
 		return `{"level":"info","ts":"` + now.Add(-age).Format(time.RFC3339Nano) + `","msg":"above"}` + "\n"
 	}
 	got, others := startNodeCopy(t, map[string]string{
-		"etcd.log":     above(2*time.Hour) + `{"level":"error","msg":"` + markers[0] + `"}` + "\n",
-		"kubelet.log":  above(2*time.Hour) + `{"level":"error","ts":"` + now.Format(time.RFC3339Nano) + `","msg":"` + markers[1] + `","peer":{"id":` + "\n",
-		"ext-shop.log": above(2*time.Hour) + `{"level":"error","ts":1700000000,"msg":"` + markers[2] + `"}` + "\n",
-		"trustd.log":   above(time.Minute) + `{"level":"error","msg":"` + markers[3] + `"}` + "\n",
+		"etcd.log":    above(2*time.Hour) + `{"level":"error","msg":"` + markers[0] + `"}` + "\n",
+		"kubelet.log": above(2*time.Hour) + `{"level":"error","ts":"` + now.Format(time.RFC3339Nano) + `","msg":"` + markers[1] + `","peer":{"id":` + "\n",
+		"trustd.log":  above(time.Minute) + `{"level":"error","msg":"` + markers[2] + `"}` + "\n",
 	}).awaitEach(t, markers)
 
 	assert.Equal(t, []string{"above"}, others, "the lines above, less those an earlier copy shipped")
-	for i, want := range map[int]string{0: "names no time", 2: "names its time in seconds", 3: "names no time, below a line that is shipped"} {
+	for i, want := range map[int]string{0: "names no time", 2: "names no time, below a line that is shipped"} {
 		assert.Equal(t, logspb.SeverityNumber_SEVERITY_NUMBER_ERROR, got[i].severity, "the level of a line that %s", want)
 	}
 	assert.Contains(t, got[1].body, `"level":"error"`, "a line that is cut off, as text")
+}
+
+func TestCollector_TheNodeCopyShipsALineAtTheFirstTimeItNamesInsideTheHourAndLeavesItOutOnlyWhenEachIsOlder(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	old, next := now.Add(-2*time.Hour), now.Add(48*time.Hour)
+	text := func(at time.Time) string { return `"` + at.Format(time.RFC3339Nano) + `"` }
+	lines := []struct {
+		name, times string
+		at          time.Time
+	}{
+		{"a good ts beside an old time", `"ts":` + text(now) + `,"time":"2020-01-01T00:00:00Z",`, now},
+		{"a good ts in milliseconds beside an old time", fmt.Sprintf(`"time":"2020-01-01T00:00:00Z","ts":%d.25,`, now.UnixMilli()), now},
+		{"a good time beside an old ts", `"ts":` + text(old) + `,"time":` + text(now) + `,`, now},
+		{"a good time beside a ts that is to come", `"ts":` + text(next) + `,"time":` + text(now) + `,`, now},
+		{"two good times", `"time":` + text(now) + `,"ts":` + text(now.Add(-time.Minute)) + `,`, now.Add(-time.Minute)},
+		{"a good ts beside a zero time", `"ts":` + text(now) + `,"time":` + text(time.Time{}) + `,`, now},
+		{"a good ts beside a time that is no time", `"ts":` + text(now) + `,"time":"noon",`, now},
+		{"a ts in seconds", fmt.Sprintf(`"ts":%d,`, now.Unix()), now},
+		{"a time in seconds with a fraction", fmt.Sprintf(`"time":%d.5,`, now.Unix()-1), now.Add(-500 * time.Millisecond)},
+		{"a time in milliseconds", fmt.Sprintf(`"time":%d,`, now.UnixMilli()), now},
+		{"an old ts beside a time to come", `"ts":` + text(old) + `,"time":` + text(next) + `,`, time.Unix(0, 0).UTC()},
+		{"a zero time alone", `"time":` + text(time.Time{}) + `,`, time.Unix(0, 0).UTC()},
+		{"a ts of zero", `"ts":0,`, time.Unix(0, 0).UTC()},
+	}
+	file, markers := "", make([]string, len(lines))
+	for i, line := range lines {
+		markers[i] = rand.Text()
+		file += `{"level":"info",` + line.times + `"msg":"` + markers[i] + `"}` + "\n"
+	}
+	for _, times := range []string{`"ts":` + text(old), `"ts":` + text(old) + `,"time":` + text(time.Time{}), fmt.Sprintf(`"ts":%d,"time":%s`, old.Unix(), text(old))} {
+		file += `{"level":"info",` + times + `,"msg":"already shipped"}` + "\n"
+	}
+	kernel := func(at time.Time, message string) string {
+		return "kern: info: [" + at.Format(time.RFC3339Nano) + "]: " + message + "\n"
+	}
+	markers = append(markers, rand.Text())
+
+	got, others := startNodeCopy(t, map[string]string{"ext-shop.log": file, "kernel.log": kernel(old, "already shipped") + kernel(next, markers[len(lines)])}).awaitEach(t, markers)
+
+	assert.Empty(t, others, "the lines whose every time is over an hour old")
+	for i, line := range lines {
+		assert.Equal(t, line.at, got[i].at.UTC(), "the time of a line with %s", line.name)
+	}
+	assert.Equal(t, time.Unix(0, 0), got[len(lines)].at, "the time of a line of text whose one time is to come")
 }
 
 func collectorConfig(t *testing.T, docs []map[string]any, which string) string {

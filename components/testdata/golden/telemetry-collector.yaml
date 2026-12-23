@@ -169,13 +169,14 @@ data:
           - type: remove
             if: 'attributes.klog_level != nil'
             field: attributes.klog_level
-      # Talos keeps each service's lines and the kernel's in a file of their own, in the format the service writes. A line
-      # that names no time and comes within 20 seconds is joined to the one before it, whose time it takes. One that opens
-      # as JSON is not, since it would be left out with an old line above it. A copy reads the files from their beginning
-      # each time it starts, so it leaves out the lines that name a time over an hour ago, which an earlier copy shipped.
-      # Talos writes a file out when its buffer fills, wherever in a line that falls, and every 15 seconds. The copy
-      # therefore waits for a line's end, since the masks miss a secret cut in two, and over 15 seconds for the line that
-      # names no time.
+      # Talos keeps each service's lines and the kernel's in a file of their own, in the format the service writes. A
+      # line that names no time and comes within 20 seconds is joined to the one before it, whose time it takes. One
+      # that opens as JSON is not, since it would be left out with an old line above it. A copy reads the files from
+      # their beginning each time it starts, so it leaves out a line when every time it names is over an hour ago, which
+      # an earlier copy shipped. Any other line takes the first time it names inside that hour, or none, and a store
+      # then takes the time it was read. Talos writes a file out when its buffer fills, wherever in a line that falls,
+      # and every 15 seconds. The copy therefore waits for a line's end, since the masks miss a secret cut in two, and
+      # over 15 seconds for the line that names no time.
       file_log/talos:
         include: [/var/log/*.log, /var/log/*.log.1]
         start_at: beginning
@@ -200,34 +201,35 @@ data:
             severity:
               parse_from: attributes.level
               mapping: {info: notice, error: [crit, alert, emerg], fatal: [dpanic, panic]}
+          - type: regex_parser
+            on_error: send_quiet
+            regex: '^(?P<level>[IWEF])(?P<at>[0-9]{4} [0-9:.]+) '
+            timestamp: {parse_from: attributes.at, layout_type: gotime, layout: 0102 15:04:05.000000, location: UTC}
+            severity:
+              parse_from: attributes.level
+              mapping: {info: I, warn: W, error: E, fatal: F}
           - type: json_parser
             if: 'body matches "^[{][ \\t]*\""'
             on_error: send_quiet
             parse_to: attributes.fields
-          - type: time_parser
-            if: 'type(attributes.fields?.timestamp) == "string"'
+          - type: add
+            if: 'type(attributes.fields?.ts) in ["string", "float"]'
             on_error: send_quiet
-            parse_from: attributes.fields.timestamp
-            layout_type: gotime
-            layout: 2006-01-02T15:04:05.999999999Z07:00
-          - type: time_parser
-            if: 'type(attributes.fields?.ts) == "string"'
+            field: attributes.read.ts
+            value: 'EXPR(type(attributes.fields.ts) == "string" ? date(attributes.fields.ts, "2006-01-02T15:04:05Z07:00") : date("1970-01-01T00:00:00Z").Add(duration(string(int(attributes.fields.ts > 32503680000 ? attributes.fields.ts : round(attributes.fields.ts * 1000))) + "ms")))'
+          - type: add
+            if: 'type(attributes.fields?.time) in ["string", "float"]'
             on_error: send_quiet
-            parse_from: attributes.fields.ts
-            layout_type: gotime
-            layout: 2006-01-02T15:04:05.999999999Z07:00
-          - type: time_parser
-            if: 'type(attributes.fields?.ts) == "float" && attributes.fields.ts > 1e11'
+            field: attributes.read.time
+            value: 'EXPR(type(attributes.fields.time) == "string" ? date(attributes.fields.time, "2006-01-02T15:04:05Z07:00") : date("1970-01-01T00:00:00Z").Add(duration(string(int(attributes.fields.time > 32503680000 ? attributes.fields.time : round(attributes.fields.time * 1000))) + "ms")))'
+          - type: add
+            if: 'type(attributes.fields?.timestamp) in ["string", "float"]'
             on_error: send_quiet
-            parse_from: attributes.fields.ts
-            layout_type: epoch
-            layout: ms
-          - type: time_parser
-            if: 'type(attributes.fields?.time) == "string"'
-            on_error: send_quiet
-            parse_from: attributes.fields.time
-            layout_type: gotime
-            layout: 2006-01-02T15:04:05.999999999Z07:00
+            field: attributes.read.timestamp
+            value: 'EXPR(type(attributes.fields.timestamp) == "string" ? date(attributes.fields.timestamp, "2006-01-02T15:04:05Z07:00") : date("1970-01-01T00:00:00Z").Add(duration(string(int(attributes.fields.timestamp > 32503680000 ? attributes.fields.timestamp : round(attributes.fields.timestamp * 1000))) + "ms")))'
+          - type: add
+            field: attributes.named
+            value: 'EXPR(filter([timestamp, attributes.read?.ts, attributes.read?.time, attributes.read?.timestamp], # != nil && #.Year() > 1970))'
           - type: severity_parser
             if: 'type(attributes.fields?.level) == "string"'
             on_error: send_quiet
@@ -235,11 +237,17 @@ data:
             mapping: {info: notice, error: [crit, alert, emerg], fatal: [dpanic, panic]}
           - type: recombine
             combine_field: body
-            is_first_entry: '!timestamp.IsZero() || body matches "^[{][ \\t]*\""'
+            is_first_entry: 'len(attributes.named) > 0 || body matches "^[{][ \\t]*\""'
             max_unmatched_batch_size: 1
             force_flush_period: 20s
+          - type: add
+            field: attributes.at
+            value: 'EXPR(find(attributes.named, # > now() - duration("1h") && # < now() + duration("1m")) ?? date("0001-01-01T00:00:00Z"))'
+          - type: time_parser
+            parse_from: attributes.at
+            layout_type: native
           - type: filter
-            expr: '!timestamp.IsZero() && timestamp < now() - duration("1h")'
+            expr: 'timestamp.IsZero() && len(attributes.named) > 0 && all(attributes.named, # < now())'
           - type: add
             field: resource["service.name"]
             value: 'EXPR(split(attributes["log.file.name"], ".log")[0])'
@@ -538,7 +546,7 @@ spec:
         app.kubernetes.io/name: mitstack-telemetry-node
       annotations:
         # The Collector reads its configuration only when it starts, so this hash of it restarts the copy on a new one.
-        mitstack.dev/config-sha256: "a3f5fd8ea750385396c0c4f1fc19dd5d8034f8e887023484726852b844f3aeba"
+        mitstack.dev/config-sha256: "46f97e664dc34f05df334281eda2c4b2995c6ed4fc7625cb52978ceb8c86742a"
     spec:
       # The node's own resolver, so the lines still leave while the cluster's DNS is down.
       dnsPolicy: Default

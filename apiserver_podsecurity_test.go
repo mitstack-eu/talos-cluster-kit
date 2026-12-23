@@ -402,8 +402,11 @@ func TestAPIServer_TheReadmesUpdateCheckReadsOnlyAndNamesAChangedNamespaceAndEac
 	files, err := rollout.Release{Components: carried, ToolsImage: testutil.ToolsImage, RepoURL: "https://github.com/acme/shop-cluster"}.Files("acme/shop-cluster")
 	require.NoError(t, err)
 	repository := sharedDir(t)
-	for _, f := range append(files, rollout.File{Path: "cluster/app-shop-namespace.json",
-		Bytes: []byte(`{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"app-shop","labels":{"` + podSecurityLabel + `enforce":"restricted"}}}`)}) {
+	for _, namespace := range []string{"app-shop", "app-tools"} {
+		files = append(files, rollout.File{Path: "cluster/" + namespace + "-namespace.json",
+			Bytes: []byte(`{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"` + namespace + `","labels":{"` + podSecurityLabel + `enforce":"restricted"}}}`)})
+	}
+	for _, f := range files {
 		require.NoError(t, os.MkdirAll(filepath.Join(repository, filepath.Dir(f.Path)), 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(repository, f.Path), f.Bytes, 0o644))
 	}
@@ -415,7 +418,6 @@ func TestAPIServer_TheReadmesUpdateCheckReadsOnlyAndNamesAChangedNamespaceAndEac
 	}
 	server.admin(t, builtInObjects(t, installed.Bytes()), "apply", "--server-side", "-f", "-")
 	server.admin(t, []byte(podSecurityAccounts), "apply", "-f", "-")
-	server.admin(t, nil, "delete", "namespace", "app-tools", "--wait=false")
 	server.admin(t, nil, "wait", "--for=condition=Established", "customresourcedefinition/validatingpolicies.policies.kyverno.io", "--timeout=60s")
 	server.admin(t, documentsOf(t, set, "ValidatingPolicy"), "apply", "--server-side", "-f", "-")
 	server.admin(t, []byte(`

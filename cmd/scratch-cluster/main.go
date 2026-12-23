@@ -56,7 +56,7 @@ type inputs struct {
 	everyLocation bool
 	// telemetry ships the cluster's telemetry to the run's stand-in.
 	telemetry bool
-	// started is when the run started, since which each node's kubelet metrics must have arrived.
+	// started is when the run started, since which each node's kubelet metrics and the cluster copy's records must have arrived.
 	started time.Time
 	// gatewayEgressPorts are the TCP ports the gateways forward beside 443; nil leaves 443 alone.
 	gatewayEgressPorts []int

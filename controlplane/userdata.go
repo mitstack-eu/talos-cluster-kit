@@ -70,8 +70,7 @@ type servingFetch struct {
 	url, pin string
 }
 
-// builderUserData carries the configuration and the script gzipped, since as text they pass Hetzner's limit, and refuses a result still over it.
-// The image the builder writes carries each system extension image extensions names.
+// builderUserData gzips the configuration and the script, since as text they pass Hetzner's limit, and refuses a result still over it.
 func builderUserData(what string, machineConfig []byte, fetch *servingFetch, extensions ...string) (string, error) {
 	return imagerUserData(what, image.PinnedImager, machineConfig, fetch, extensions...)
 }

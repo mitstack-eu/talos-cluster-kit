@@ -2631,10 +2631,10 @@ the API server is asked to create. Nine of its policies apply to every
 namespace outside the system namespaces, which are `kube-system`,
 `kube-public`, `kube-node-lease`, `argocd`, `kyverno`, `cnpg-system`,
 `mitstack-node` and `istio-system`. The four policies that judge a pod's
-volumes, limits, registry and rights over its server skip up to six more
-namespaces, which
-[the table of skipped namespaces](#which-namespaces-the-pod-policies-skip)
-explains.
+volumes, limits, registry and rights over its server skip six more namespaces,
+and a seventh on a cluster with [runner services](docs/runner-services.md).
+[The table of skipped namespaces](#which-namespaces-the-pod-policies-skip)
+explains each one.
 
 A cluster that is given a signer list runs a tenth policy, which
 [the section on signatures](#how-a-cluster-checks-who-signed-an-image)
@@ -2857,15 +2857,16 @@ holds the signature policy to the same.
 
 `mitstack-disallow-host-path`, `mitstack-require-resource-limits`,
 `mitstack-restrict-image-registries` and `mitstack-disallow-privileged-pods`
-skip every namespace the other policies skip. They also skip the six
-from `traefik` to `local-path-storage` in the table below, because the
-components the kit installs there
-run from upstream registries, set no limits or mount a host path. Those reasons
-belong to the first three policies. `mitstack-disallow-privileged-pods` takes
-the same list so that the four policies skip the same namespaces, and the parts
-the kit installs in those six ask for none of the rights it refuses. `traefik`,
-`cert-manager`, `openbao` and `external-secrets` exist only on a cluster that
-hosts the platform. `mitstack-runners` exists only on a cluster with
+skip every namespace the other policies skip. They also skip the six from
+`traefik` to `local-path-storage` in the table below, because the components
+the kit installs there run from upstream registries, set no limits or mount a
+host path. Those reasons belong to the first three policies.
+`mitstack-disallow-privileged-pods` takes the same list so that the four
+policies skip the same namespaces, and the parts the kit installs in those six
+ask for none of the rights it refuses. `traefik`, `cert-manager`, `openbao` and
+`external-secrets` exist only on a cluster that hosts the platform.
+
+`mitstack-runners` exists only on a cluster with
 [runner services](docs/runner-services.md). Such a cluster runs a variant of
 each of the four policies that skips it too, under the policy's usual name. No
 namespace of an app, including the control plane's own app, is in this list.

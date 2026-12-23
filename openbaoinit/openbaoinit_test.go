@@ -178,11 +178,6 @@ func (f *fakes) record(r *http.Request) call {
 	return c
 }
 
-func reply(w http.ResponseWriter, status int, body string) {
-	w.WriteHeader(status)
-	_, _ = io.WriteString(w, body)
-}
-
 func (f *fakes) serveOpenBao(w http.ResponseWriter, r *http.Request) {
 	c := f.record(r)
 	f.mu.Lock()
@@ -190,18 +185,18 @@ func (f *fakes) serveOpenBao(w http.ResponseWriter, r *http.Request) {
 	token := f.tokens[r.Header.Get("X-Vault-Token")]
 	switch {
 	case f.refuse == c.method+" "+strings.TrimPrefix(c.path, "/v1/"):
-		reply(w, f.status, `{"errors":["refused"]}`)
+		testutil.Reply(w, f.status, `{"errors":["refused"]}`)
 	case c.root && f.sealed > 0:
 		f.sealed--
-		reply(w, http.StatusServiceUnavailable, `{"errors":["Vault is sealed"]}`)
+		testutil.Reply(w, http.StatusServiceUnavailable, `{"errors":["Vault is sealed"]}`)
 	case c.path == "/v1/sys/init" && c.method == http.MethodGet:
-		reply(w, http.StatusOK, fmt.Sprintf(`{"initialized":%t}`, f.initialised))
+		testutil.Reply(w, http.StatusOK, fmt.Sprintf(`{"initialized":%t}`, f.initialised))
 	case c.path == "/v1/sys/init":
 		f.initialise(w, c)
 	case c.path == loginPath && c.method == http.MethodPost:
 		f.login(w, c)
 	case token == nil || token.revoked || !f.allows(token, c):
-		reply(w, http.StatusForbidden, `{"errors":["permission denied"]}`)
+		testutil.Reply(w, http.StatusForbidden, `{"errors":["permission denied"]}`)
 	default:
 		f.serveAuthorised(w, c, token)
 	}
@@ -226,17 +221,12 @@ func (f *fakes) allows(token *fakeToken, c call) bool {
 	}
 	for _, name := range token.policies {
 		for _, rule := range policyRule.FindAllStringSubmatch(f.policies[name], -1) {
-			if covers(rule[1], path) && slices.Contains(strings.Split(strings.ReplaceAll(rule[2], `"`, ""), ", "), need) {
+			if testutil.PolicyCovers(rule[1], path) && slices.Contains(strings.Split(strings.ReplaceAll(rule[2], `"`, ""), ", "), need) {
 				return true
 			}
 		}
 	}
 	return false
-}
-
-// covers matches path as a policy path does, a trailing * standing for any rest and a + for exactly one segment.
-func covers(glob, path string) bool {
-	return regexp.MustCompile("^" + strings.NewReplacer(`/\+`, `/[^/]+`, `\*`, `.*`).Replace(regexp.QuoteMeta(glob)) + "$").MatchString(path)
 }
 
 func (f *fakes) exists(path string) bool {
@@ -295,11 +285,11 @@ func (f *fakes) keys(w http.ResponseWriter, path string) {
 		}
 	}
 	if len(names) == 0 {
-		reply(w, http.StatusNotFound, `{"errors":[]}`)
+		testutil.Reply(w, http.StatusNotFound, `{"errors":[]}`)
 		return
 	}
 	data, _ := json.Marshal(map[string]any{"data": map[string]any{"keys": slices.Sorted(maps.Keys(names))}})
-	reply(w, http.StatusOK, string(data))
+	testutil.Reply(w, http.StatusOK, string(data))
 }
 
 func (f *fakes) serveAuthorised(w http.ResponseWriter, c call, token *fakeToken) {
@@ -309,12 +299,12 @@ func (f *fakes) serveAuthorised(w http.ResponseWriter, c call, token *fakeToken)
 	role, isRole := strings.CutPrefix(path, "auth/kubernetes/role/")
 	switch {
 	case c.method == http.MethodGet && (path == "sys/mounts" || path == "sys/auth"):
-		reply(w, http.StatusOK, f.listing(path))
+		testutil.Reply(w, http.StatusOK, f.listing(path))
 	case c.method == http.MethodPost && path == "sys/mounts/harbor/tune":
 		f.stored["sys/mounts/harbor"] = fmt.Sprintf(`{"type":%q,%s`, components.HarborEngine, strings.TrimPrefix(c.body, "{"))
 		w.WriteHeader(http.StatusNoContent)
 	case c.method == http.MethodPost && path == "sys/plugins/reload/backend" && (c.body != `{"mounts":["harbor/"]}` || !f.catalog[f.mountedVersion()]):
-		reply(w, http.StatusBadRequest, `{"errors":["cannot reload plugin on \"harbor/\": plugin not found in the catalog"]}`)
+		testutil.Reply(w, http.StatusBadRequest, `{"errors":["cannot reload plugin on \"harbor/\": plugin not found in the catalog"]}`)
 	case c.method == http.MethodPost && path == engineCatalog:
 		var entry struct{ Version string }
 		require.NoError(f.t, json.Unmarshal([]byte(c.body), &entry), "the body of %s %s", c.method, c.path)
@@ -327,7 +317,7 @@ func (f *fakes) serveAuthorised(w http.ResponseWriter, c call, token *fakeToken)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	case c.method == http.MethodPost && enabling && f.enabled[c.path]:
-		reply(w, http.StatusBadRequest, `{"errors":["path is already in use"]}`)
+		testutil.Reply(w, http.StatusBadRequest, `{"errors":["path is already in use"]}`)
 	case c.method == http.MethodPost && enabling:
 		f.enabled[c.path], f.stored[path] = true, c.body
 		w.WriteHeader(http.StatusNoContent)
@@ -339,7 +329,7 @@ func (f *fakes) serveAuthorised(w http.ResponseWriter, c call, token *fakeToken)
 	case c.method == "LIST":
 		f.keys(w, path)
 	case storedPath(path) && !f.serves(path):
-		reply(w, http.StatusNotFound, `{"errors":["no handler for route"]}`)
+		testutil.Reply(w, http.StatusNotFound, `{"errors":["no handler for route"]}`)
 	case storedPath(path) && c.method == http.MethodDelete:
 		delete(f.stored, path)
 		w.WriteHeader(http.StatusNoContent)
@@ -348,14 +338,14 @@ func (f *fakes) serveAuthorised(w http.ResponseWriter, c call, token *fakeToken)
 		f.stored[path] = c.body
 		w.WriteHeader(http.StatusNoContent)
 	case c.method == http.MethodGet && strings.HasPrefix(path, "kv/metadata/") && f.exists(path):
-		reply(w, http.StatusOK, `{"data":{}}`)
+		testutil.Reply(w, http.StatusOK, `{"data":{}}`)
 	case c.method == http.MethodGet && path == "auth/token/lookup-self":
 		var expires any
 		if token.ttl > 0 {
 			expires = "2026-12-01T13:00:00Z"
 		}
 		data, _ := json.Marshal(map[string]any{"data": map[string]any{"policies": token.policies, "orphan": token.orphan, "ttl": token.ttl, "expire_time": expires}})
-		reply(w, http.StatusOK, string(data))
+		testutil.Reply(w, http.StatusOK, string(data))
 	case c.method == http.MethodPost && path == "auth/token/create-orphan":
 		f.mint(w, c)
 	case c.method == http.MethodPost && path == "auth/token/revoke-orphan":
@@ -388,7 +378,7 @@ func (f *fakes) serveAuthorised(w http.ResponseWriter, c call, token *fakeToken)
 	case c.method == http.MethodPost:
 		w.WriteHeader(http.StatusNoContent)
 	default:
-		reply(w, http.StatusNotFound, `{"errors":[]}`)
+		testutil.Reply(w, http.StatusNotFound, `{"errors":[]}`)
 	}
 }
 
@@ -406,12 +396,12 @@ func (f *fakes) login(w http.ResponseWriter, c call) {
 	_ = json.Unmarshal([]byte(body), &role)
 	if !found || req.JWT != fakeSetupJWT || !slices.Contains(role.Names, openbaoinit.SetupServiceAccount) ||
 		!slices.Contains(role.Namespaces, openbaoinit.DeployKeyNamespace) {
-		reply(w, f.loginRefusal, `{"errors":["invalid role name"]}`)
+		testutil.Reply(w, f.loginRefusal, `{"errors":["invalid role name"]}`)
 		return
 	}
 	f.tokens[fakeSetupToken] = &fakeToken{name: "setup", policies: role.Policies}
 	data, _ := json.Marshal(map[string]any{"auth": map[string]any{"client_token": fakeSetupToken, "policies": role.Policies}})
-	reply(w, http.StatusOK, string(data))
+	testutil.Reply(w, http.StatusOK, string(data))
 }
 
 // mint creates an orphan token with the policies asked for, named fresh.
@@ -422,7 +412,7 @@ func (f *fakes) mint(w http.ResponseWriter, c call) {
 	f.minted = append(f.minted, value)
 	f.tokens[value] = &fakeToken{name: "fresh", policies: req.Policies, orphan: !f.mintsChild, ttl: f.mintsTTL}
 	data, _ := json.Marshal(map[string]any{"auth": map[string]any{"client_token": value, "policies": req.Policies, "orphan": !f.mintsChild}})
-	reply(w, http.StatusOK, string(data))
+	testutil.Reply(w, http.StatusOK, string(data))
 }
 
 func (f *fakes) initialise(w http.ResponseWriter, c call) {
@@ -433,7 +423,7 @@ func (f *fakes) initialise(w http.ResponseWriter, c call) {
 	key, _ := base64.StdEncoding.DecodeString(strings.Join(req.RecoveryPGPKeys, ""))
 	ring, err := openpgp.ReadKeyRing(bytes.NewReader(key))
 	if f.initialised || len(req.RecoveryPGPKeys) != 1 || err != nil {
-		reply(w, http.StatusBadRequest, `{"errors":["bad init"]}`)
+		testutil.Reply(w, http.StatusBadRequest, `{"errors":["bad init"]}`)
 		return
 	}
 	var sealed bytes.Buffer
@@ -446,7 +436,7 @@ func (f *fakes) initialise(w http.ResponseWriter, c call) {
 	if f.recoveryKeys != nil {
 		recovery = *f.recoveryKeys
 	}
-	reply(w, http.StatusOK, fmt.Sprintf(`{"root_token":%q%s}`, fakeRootToken, recovery))
+	testutil.Reply(w, http.StatusOK, fmt.Sprintf(`{"root_token":%q%s}`, fakeRootToken, recovery))
 }
 
 func (f *fakes) callsSoFar() []call {

@@ -7,12 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,17 +18,8 @@ import (
 // log its pod would leave and the calls curl took.
 func probeLogWith(t *testing.T, port int, status string, exit int) (string, [][]string) {
 	t.Helper()
-	stubs, record := t.TempDir(), filepath.Join(t.TempDir(), "calls")
-	stub := fmt.Sprintf("#!/bin/bash\n{ printf '%%s\\n' \"$@\"; echo ---; } >> \"$CALLS\"\n"+
-		"[ %[2]d = 0 ] || echo 'curl: (%[2]d) failed' >&2\nprintf '%[1]s'\nexit %[2]d\n", status, exit)
-	require.NoError(t, os.WriteFile(filepath.Join(stubs, "curl"), []byte(stub), 0o700))
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "bash", "-c", gatewayEgressScript(port))
-	cmd.Env = append(os.Environ(), "PATH="+stubs+":"+os.Getenv("PATH"), "CALLS="+record)
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "the script ran; it printed:\n%s", out)
-	return string(out), curlCalls(t, record)
+	return runWithStubCurl(t, gatewayEgressScript(port),
+		fmt.Sprintf("[ %[2]d = 0 ] || echo 'curl: (%[2]d) failed' >&2\nprintf '%[1]s'\nexit %[2]d", status, exit))
 }
 
 func TestGatewayEgressScript_FetchesOnePageOverPlainHTTPOnThePortAndFollowsNoRedirect(t *testing.T) {

@@ -195,7 +195,7 @@ func TestCLI_RefusesGatewayEgressPortsThatAreNoListOfPorts(t *testing.T) {
 				})
 
 			assert.Equal(t, exitRefused, code, "the exit code for ports %q; stderr: %s", ports, stderr.String())
-			assert.Contains(t, stderr.String(), "-gateway-egress-ports: it takes TCP ports from 1 to 65535 with commas between them, such as 80,8080",
+			assert.Contains(t, stderr.String(), "-gateway-egress-ports: it takes TCP ports from 1 to 65535 with commas between them, such as 80\n",
 				"the refusal names the flag and what it takes")
 		})
 	}

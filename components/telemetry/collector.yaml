@@ -294,9 +294,10 @@ spec:
       # that opens as JSON is not, since it would be left out with an old line above it. A copy reads the files from
       # their beginning each time it starts, so it leaves out a line when every time it names is over an hour ago, which
       # an earlier copy shipped. Any other line takes the first time it names inside that hour, or none, and a store
-      # then takes the time it was read. Talos writes a file out when its buffer fills, wherever in a line that falls,
-      # and every 15 seconds. The copy therefore waits for a line's end, since the masks miss a secret cut in two, and
-      # over 15 seconds for the line that names no time.
+      # then takes the time it was read. What reads as a date before the year 2000 is a count or an unset clock, so it
+      # names no time. Talos writes a file out when its buffer fills, wherever in a line that falls, and every 15
+      # seconds. The copy therefore waits for a line's end, since the masks miss a secret cut in two, and over 15
+      # seconds for the line that names no time.
       file_log/talos:
         include: [/var/log/*.log, /var/log/*.log.1]
         start_at: beginning
@@ -337,7 +338,7 @@ spec:
 {{- template "jsonTime" "timestamp" }}
           - type: add
             field: attributes.named
-            value: 'EXPR(filter([timestamp, attributes.read?.ts, attributes.read?.time, attributes.read?.timestamp], # != nil && #.Year() > 1970))'
+            value: 'EXPR(filter([timestamp, attributes.read?.ts, attributes.read?.time, attributes.read?.timestamp], # != nil && #.Year() >= 2000))'
           - type: severity_parser
             if: 'type(attributes.fields?.level) == "string"'
             on_error: send_quiet

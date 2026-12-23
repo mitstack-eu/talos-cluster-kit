@@ -4355,17 +4355,15 @@ line:
   from a service that writes no time at all, carries only the time it was read.
 - **A line that names more than one time:** a line of JSON can hold `ts`, `time`
   and `timestamp`, each as text, in seconds or in milliseconds. The record takes
-  the first of them, in that order, that lies inside the last hour.
+  the first of them, in that order, that lies inside the last hour. One that
+  reads as a date before the year 2000, as a plain count does, is no time.
 - **A line of JSON with no time inside the last hour:** left out only when it
   names a time and every time it names is older. Otherwise, as when it names no
   time or one still to come, it carries the time it was read, and its own level
   where its JSON is whole. It never joins the line before it.
-- **A number that is no time:** a line of JSON is left out when its only `ts`,
-  `time` or `timestamp` is a plain count that reads as a date after 1970 and over
-  an hour ago, as `"time":45000000` does.
 - **An old line that also names a time to come:** ships again, with the time it
   was read, each time a copy starts.
-- **A line of text dated 1970:** counts as one that names no time, so it ships
+- **A line of text dated before the year 2000:** names no time either, so it ships
   with the time it was read or that of the line before it.
 - **Tags:** `service.name`, the file's name such as `etcd` or `kernel`, and
   `k8s.node.name`.

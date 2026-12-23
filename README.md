@@ -1711,9 +1711,10 @@ HTTPS on port 443.
 When the limit passes, Traefik ends an upload that is still arriving and
 answers with an error status of its own. A client still sending over HTTP/2
 reads 502. Any other client reads 504 or 499, and the same upload can read
-either. Traefik answers by the first error it meets, which is its own timeout
-for 504 and the request's cancellation for 499. Traefik's name for 499 is a
-client that closed the request, although this client is still there. The
+either. Traefik answers by the first error it meets. That is its own timeout for
+504, and for 499 its own call to the registry or app, which it cancels when the
+limit passes. Traefik's name for 499 is a client that closed the request,
+although this client is still there. The
 registry or app behind Traefik sees only a client that went away. Traefik logs
 the reason at debug level, and the kit runs Traefik at `INFO`, so Traefik's log
 shows no line for it.
@@ -10507,9 +10508,9 @@ limit, which Let's Encrypt has raised for the service, as the
 [page of its operators](https://nip.io/) records.
 
 When Harbor's certificate stays unissued, the run prints why while it waits.
-Once the nodes report and only the release is left to read back, it reads each
-Certificate that is not ready through the cluster's API. It prints the
-Certificate's conditions and failed attempts, the conditions of its newest
+It starts once the nodes report, while Argo CD still applies the components, and
+reads each Certificate that is not ready through the cluster's API. It prints
+the Certificate's conditions and failed attempts, the conditions of its newest
 CertificateRequest, and the state and reason of that request's Order and of
 the Order's Challenges. A line comes again only when it changes, and a failed
 read prints a line that names it. The code is `unissuedLines` in
@@ -10520,7 +10521,8 @@ this, so look for one before anything else:
 scratch-cluster: Order harbor/harbor-ingress-1-2380561: state errored, failed at 2026-01-02T10:00:05Z: Failed to create Order: 429 urn:ietf:params:acme:error:rateLimited: too many certificates already issued
 ```
 
-With `kubectl` you can look further, with
+To look further you need `kubectl` and a connection of your own to the cluster's
+API, which answers on the cluster's private network alone. Then run
 `kubectl -n harbor describe certificate harbor-ingress` and
 `kubectl -n harbor get orders.acme.cert-manager.io -o wide`.
 
@@ -10895,20 +10897,20 @@ Scaleway for no bucket, and runs Harbor's check. That check pushes an image
 through Harbor, which stores its layers in the claim, and pulls the image back
 by its digest, so this run proves a push and a
 pull with no key lease. To run it, put `-harbor-on-disk` in place of `-harbor`
-in the `go run` line above. That line's `-commit` is `HEAD`, the commit your
-clone has checked out, and the run checks out and runs from it, so that commit
-must know the flag. From the repository's root,
-`git grep -n harbor-on-disk "$(git rev-parse HEAD)" -- cmd/scratch-cluster/main.go`
-prints the flag when it does.
+in the `go run` line above. The run copies the command from your clone into the
+commit that `-commit` names, so your clone must have the flag and that commit
+may be older than it.
 
 `-harbor-slow-push <duration>` beside `-harbor-on-disk` proves how the cluster
 takes a push that arrives slowly, such as a large layer over a slow line. Use it
 for a change to anything between a client and the registry. After Harbor's check,
 your own machine sends one layer of 32 MiB of random bytes to Harbor's public
 name, evenly over at least that duration, and reads it back by its digest. A
-duration of `90s` passes Traefik's default limit of 60 seconds. The flag also
-works beside `-harbor`, but there a push has no bucket key to store the layer
-with, so it proves nothing about the way in.
+duration of `90s` is longer than the 60 seconds Traefik allows when the kit sets
+no limit, so the push fails on a commit without the kit's fifteen minutes and
+passes on one with them. The flag also works beside `-harbor`, but Harbor there
+stores its layers in the bucket, and a scratch run never gets the bucket's key.
+A push then fails for that reason, whatever Traefik does.
 
 ```bash
 (cd cmd/scratch-cluster && go run . -label "$label" -commit "$(git rev-parse HEAD)" -tools-image "$tools_image" \
@@ -10930,14 +10932,29 @@ exits with status 1. A connection that breaks with no answer has no HTTP version
 and no status, so the run prints the second and the error instead.
 
 To show that a change is what lets a slow push through, run the command twice
-with one label. Give the first run the commit before the change in `-commit`. Its
-push must fail, so read the line that starts with `the slow push failed`, since
-another failed check gives the run the same exit status. Then give the second run
-the commit with the change, which upgrades the same cluster and whose push must
-pass. Each commit needs a tools image of its own, built from a branch whose head
-is that commit with the `gh workflow run` lines above. Start both runs from a
-clone that has this flag. The run copies its own command into the commit it
-builds, so the first commit may be older than the flag.
+with one label, both times from the clone that holds the change. The first run
+builds the cluster from the commit before the change. That commit needs a tools
+image of its own, which the CI builds from a branch whose head is that commit.
+Put the commit in place of `<commit before the change>`:
+
+```bash
+before=$(git rev-parse "<commit before the change>")
+git push origin "$before:refs/heads/$label-before"
+gh workflow run ci.yml --ref "$label-before" -f scratch_label="$label"
+run=$(gh run list --workflow ci.yml --event workflow_dispatch --commit "$before" --limit 1 \
+  --json databaseId --jq '.[0].databaseId')
+gh run watch "$run" --exit-status > /dev/null
+before_image=$(gh run view "$run" --log | sed -n 's/.*pushed \(ghcr\.io[^ ]*\)$/\1/p')
+(cd cmd/scratch-cluster && go run . -label "$label" -commit "$before" -tools-image "$before_image" \
+  -harbor-on-disk -harbor-slow-push 90s -every-location)
+```
+
+Its push must fail, so read the line that starts with `the slow push failed`,
+since another failed check gives the run the same exit status. Then run the
+`go run` line with `-harbor-slow-push` further up, whose `-commit` is your
+clone's `HEAD` and whose `$tools_image` the first `gh workflow run` block set.
+It upgrades the same cluster to the change, and its push must pass. Last, delete
+the branch with `git push origin --delete "$label-before"`.
 
 When you are done, delete everything the run made. The teardown needs the same
 label and keys as the run, so in a new shell set `WORKSPACE` and `label` and

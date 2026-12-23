@@ -91,14 +91,22 @@ func withoutAddresses(err error) string {
 	text := err.Error()
 	var request *url.Error
 	if errors.As(err, &request) {
-		cause := request.Err
-		var socket *net.OpError
-		if errors.As(cause, &socket) {
-			cause = socket.Err
-		}
-		text = strings.ReplaceAll(text, request.Error(), cause.Error())
+		text = strings.ReplaceAll(text, request.Error(), unaddressed(request).Error())
 	}
 	return oneLine(text)
+}
+
+// unaddressed is the cause inside a failed request or socket call, without the URL and the two addresses around it.
+func unaddressed(err error) error {
+	var request *url.Error
+	if errors.As(err, &request) {
+		err = request.Err
+	}
+	var socket *net.OpError
+	if errors.As(err, &socket) {
+		err = socket.Err
+	}
+	return err
 }
 
 func oneLine(text string) string { return strings.Join(strings.Fields(text), " ") }

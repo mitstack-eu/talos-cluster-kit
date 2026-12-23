@@ -263,7 +263,7 @@ func (r registryClient) finish(ctx context.Context, next, digest string) error {
 	}
 	sum := sha256.New()
 	if _, err := io.Copy(sum, blob.Body); err != nil {
-		return fmt.Errorf("reading the layer back: %w", err)
+		return fmt.Errorf("reading the layer back: %w", unaddressed(err))
 	}
 	if got := fmt.Sprintf("sha256:%x", sum.Sum(nil)); got != digest {
 		return fmt.Errorf("the registry gave back a layer of the digest %s, and the push sent %s", got, digest)
@@ -309,11 +309,7 @@ func (r registryClient) token(ctx context.Context) (string, error) {
 // do keeps the request's address out of the error, since an upload's address carries the state that lets anyone resume it.
 func (r registryClient) do(req *http.Request) (*http.Response, error) {
 	resp, err := r.http.Do(req)
-	var failed *url.Error
-	if errors.As(err, &failed) {
-		err = failed.Err
-	}
-	return resp, err
+	return resp, unaddressed(err)
 }
 
 // nextPath leaves out the host a registry names, since the login goes to the run's own Harbor alone.

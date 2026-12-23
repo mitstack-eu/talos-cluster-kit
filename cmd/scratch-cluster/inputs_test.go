@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -153,6 +154,58 @@ func TestCLI_SwitchesHarborOnWithNoBucketOnlyWhenAskedToKeepItOnTheClustersDisks
 			require.Equal(t, exitOK, code, "the exit code; stderr: %s", stderr.String())
 			assert.Equal(t, c.harbor, got.harbor, "Harbor after cli(%v)", c.flags)
 			assert.Equal(t, c.onDisk, got.harborOnDisk, "Harbor on the cluster's disks after cli(%v)", c.flags)
+		})
+	}
+}
+
+func TestCLI_TakesASlowPushOnlyWhenAsked(t *testing.T) {
+	for name, c := range map[string]struct {
+		flags []string
+		want  time.Duration
+	}{
+		"beside -harbor":         {flags: []string{"-harbor", "-harbor-slow-push", "90s"}, want: 90 * time.Second},
+		"beside -harbor-on-disk": {flags: []string{"-harbor-on-disk", "-harbor-slow-push", "2m"}, want: 2 * time.Minute},
+		"not asked for":          {flags: []string{"-harbor"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			var got inputs
+			args := append([]string{"-label", "mit7286", "-tools-image", testToolsImage}, c.flags...)
+
+			code := cli(args, envWithout(), &stderr, func(_ context.Context, in inputs) error {
+				got = in
+				return nil
+			})
+
+			require.Equal(t, exitOK, code, "the exit code; stderr: %s", stderr.String())
+			assert.Equal(t, c.want, got.harborSlowPush, "how long the slow push lasts after cli(%v)", c.flags)
+		})
+	}
+}
+
+func TestCLI_RefusesASlowPushWithNoHarborOrNoTimeToLast(t *testing.T) {
+	const wantsTime = "-harbor-slow-push: it takes a time above zero, such as 90s\n"
+	for name, c := range map[string]struct {
+		flags []string
+		says  string
+	}{
+		"no Harbor": {flags: []string{"-harbor-slow-push", "90s"},
+			says: "-harbor-slow-push pushes to the run's Harbor, so it takes -harbor or -harbor-on-disk beside it"},
+		"no time":         {flags: []string{"-harbor-on-disk", "-harbor-slow-push", "0s"}, says: wantsTime},
+		"a negative time": {flags: []string{"-harbor-on-disk", "-harbor-slow-push", "-90s"}, says: wantsTime},
+		"no unit":         {flags: []string{"-harbor-on-disk", "-harbor-slow-push", "90"}, says: wantsTime},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			args := append([]string{"-label", "mit7286", "-tools-image", testToolsImage}, c.flags...)
+
+			code := cli(args, envWithout(), &stderr, func(context.Context, inputs) error {
+				t.Fatalf("the run started with %v", c.flags)
+				return nil
+			})
+
+			assert.Equal(t, exitRefused, code, "the exit code; stderr: %s", stderr.String())
+			assert.Contains(t, stderr.String(), c.says, "the refusal names the flag and what it takes")
 		})
 	}
 }

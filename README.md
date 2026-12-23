@@ -2859,9 +2859,9 @@ holds the signature policy to the same.
 `mitstack-restrict-image-registries` and `mitstack-disallow-privileged-pods`
 skip every namespace the other policies skip. They also skip the last six
 namespaces of the table below, because the components the kit installs there
-run from upstream registries, set no limits or mount a host path. `traefik`, `cert-manager`, `openbao` and
-`external-secrets` exist only on a cluster that hosts the platform.
-`mitstack-runners` exists only on a cluster with
+run from upstream registries, set no limits or mount a host path. `traefik`,
+`cert-manager`, `openbao` and `external-secrets` exist only on a cluster that
+hosts the platform. `mitstack-runners` exists only on a cluster with
 [runner services](docs/runner-services.md). Such a cluster runs a variant of
 each of the four policies that skips it too, under the policy's usual name. No
 namespace of an app, including the control plane's own app, is in this list.
@@ -7213,11 +7213,11 @@ two rules. One says
 [who may set a namespace's Pod Security level](#who-may-set-a-namespaces-pod-security-level).
 The other is the policy `mitstack-disallow-privileged-pods`.
 
-Neither rule stops a pod that already runs, and its Deployment can still be
-scaled down and deleted. After the Update, though, Kyverno refuses each new
-pod that breaks the pod rule, and each controller whose new pod settings break
-it. Such an app can neither start a new pod nor deploy. The label rule leaves
-each label as it finds it. The check names both before the Update.
+Neither rule stops a pod that already runs, and you can still scale down or
+delete its Deployment. After the Update, though, Kyverno refuses each new pod
+that breaks the pod rule, and each new or changed pod template that breaks it.
+Such an app can neither start a new pod nor deploy. The label rule leaves each
+label as it finds it. The check names both before the Update.
 
 Run it in a checkout of the cluster repository's `main` branch, with `kubectl`
 pointed at the cluster. It needs `jq`, and an account that may list
@@ -7257,10 +7257,10 @@ reads only, and changes nothing on the cluster:
 
 A cluster that is ready prints nothing. The check takes the skipped
 namespaces from the cluster's own `mitstack-disallow-host-path` policy, since
-the pod rule skips the same ones. It leaves out a finished pod, and a
-ReplicaSet or Job that a Deployment or CronJob made, because Kubernetes keeps
-those after their maker is put right. A cluster with work left prints a line per
-finding, such as:
+the pod rule skips the same ones. It leaves out each finished pod, each
+Deployment's ReplicaSets and each CronJob's Jobs, because Kubernetes keeps
+those for a while after you put the Deployment or CronJob right. A cluster
+with work left prints a line per finding, such as:
 
 ```text
 Namespace app-shop: pod-security.kubernetes.io/warn is baseline, and the repository states nothing

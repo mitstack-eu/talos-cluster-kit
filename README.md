@@ -10474,13 +10474,20 @@ through the ClusterIssuer `letsencrypt-production`, as on a production
 cluster. Let's Encrypt checks the name over HTTP-01, by fetching a token from
 it on port 80, which the cluster's ingress load balancer carries to traefik,
 the cluster's ingress controller. The run therefore names Harbor
-`harbor.<address>.sslip.io`, where `<address>` is that load balancer's public
-IPv4 address with dashes for dots, such as `harbor.188-245-232-92.sslip.io`.
+`harbor-<id>.<address>.sslip.io`, such as
+`harbor-4711.203-0-113-10.sslip.io`. There `<id>` is that load balancer's id
+at Hetzner, and `<address>` is its public IPv4 address with dashes for dots.
 [sslip.io](https://github.com/cunnie/sslip.io) is a public DNS service that
 answers such a name with the address it spells, and it needs no account. The
 run's `-label` stays out of the name, since sslip.io answers with the first
 address a name spells, and a label such as `run-10-0-0-1` reads as the address
 `10.0.0.1`.
+
+The id gives each newly built cluster a name of its own. Hetzner can give a
+new cluster an address an earlier one had, and Let's Encrypt issues at most
+five certificates a week for one exact name. A rerun on a standing cluster
+finds the same load balancer, so Harbor keeps its name. The function that
+builds the name is `harborHost`, in `cmd/scratch-cluster/cluster.go`.
 
 The kit makes the ingress load balancer in its first steps, before any node.
 The run reads its address from Hetzner before each call to the kit, and its

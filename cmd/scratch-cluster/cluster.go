@@ -96,29 +96,36 @@ func scratchConfig(in inputs, toolsImage string) robotcluster.Config {
 	return cfg
 }
 
-// harborHost is the name sslip.io resolves to ingress, so Let's Encrypt's HTTP-01 check reaches the cluster, and it holds
-// no run label, since sslip.io answers with the first address a name spells.
-func harborHost(ingress netip.Addr) string {
-	return "harbor." + strings.ReplaceAll(ingress.String(), ".", "-") + "." + sslipZone
+// ingressBalancer is the cluster's ingress load balancer, by the id and the public IPv4 address Hetzner gave it.
+type ingressBalancer struct {
+	id      int64
+	address netip.Addr
 }
 
-// ingressAddress is the public IPv4 address of the ingress load balancer the kit makes in the gateways' first location
-// before any node, and the zero address while Hetzner holds none.
-func ingressAddress(ctx context.Context, hc *hcloud.Client, l runLabel) (netip.Addr, error) {
+// harborHost is the name sslip.io resolves to ingress, so Let's Encrypt's HTTP-01 check reaches the cluster. It holds the
+// load balancer's id, since Let's Encrypt limits the certificates of one exact name and Hetzner can give a later cluster
+// the same address. It holds no run label, since sslip.io answers with the first address a name spells.
+func harborHost(ingress ingressBalancer) string {
+	return fmt.Sprintf("harbor-%d.%s.%s", ingress.id, strings.ReplaceAll(ingress.address.String(), ".", "-"), sslipZone)
+}
+
+// readIngress is the ingress load balancer the kit makes in the gateways' first location before any node, and the zero
+// value while Hetzner holds none.
+func readIngress(ctx context.Context, hc *hcloud.Client, l runLabel) (ingressBalancer, error) {
 	selector := controlplane.Plane{Block: scratchBlock, Subscription: l.subscription()}.RoleSelector(controlplane.RoleIngress)
 	found, err := hc.LoadBalancer.AllWithOpts(ctx, hcloud.LoadBalancerListOpts{ListOpts: hcloud.ListOpts{LabelSelector: selector}})
 	if err != nil {
-		return netip.Addr{}, fmt.Errorf("reading the cluster's ingress load balancer %s: %w", selector, err)
+		return ingressBalancer{}, fmt.Errorf("reading the cluster's ingress load balancer %s: %w", selector, err)
 	}
 	for _, lb := range found {
 		if lb.Location == nil || lb.Location.Name != controlplane.GatewayLocation || !lb.PublicNet.Enabled {
 			continue
 		}
 		if address, ok := netip.AddrFromSlice(lb.PublicNet.IPv4.IP); ok {
-			return address.Unmap(), nil
+			return ingressBalancer{id: lb.ID, address: address.Unmap()}, nil
 		}
 	}
-	return netip.Addr{}, nil
+	return ingressBalancer{}, nil
 }
 
 // scratchContext carries the events callback the platform would send, naming the stand-in, so the kit reads the node
@@ -147,10 +154,9 @@ func withOperation(ctx context.Context, op string) context.Context {
 	return events.WithEnvelope(ctx, env)
 }
 
-// scratchRequest is the request the platform would send for the run's subscription, holding Harbor off until ingress,
-// the ingress load balancer's address, is known, and binding the bucket the run asks Scaleway for, made or not, only
-// for Harbor on a bucket.
-func scratchRequest(in inputs, recipient []byte, own map[string]string, ingress netip.Addr) contract.Desired {
+// scratchRequest is the request the platform would send for the run's subscription, holding Harbor off until ingress has
+// an address, and binding the bucket the run asks Scaleway for, made or not, only for Harbor on a bucket.
+func scratchRequest(in inputs, recipient []byte, own map[string]string, ingress ingressBalancer) contract.Desired {
 	locations := []string{poolLocation}
 	if in.everyLocation {
 		locations = controlplane.Locations
@@ -175,7 +181,7 @@ func scratchRequest(in inputs, recipient []byte, own map[string]string, ingress 
 		},
 		OwnSecrets: own,
 	}
-	if !in.harbor || !ingress.IsValid() {
+	if !in.harbor || !ingress.address.IsValid() {
 		return d
 	}
 	d.Params["harbor"], d.Params[paramHarborHost] = "true", harborHost(ingress)
@@ -304,13 +310,13 @@ func buildCluster(ctx context.Context, in inputs) error {
 	return errors.Join(unfinished, checkEgressGuard(ctx, in, access))
 }
 
-// harborIngress is the ingress load balancer's address a run with Harbor names Harbor by, read before each call since the
-// kit makes that load balancer in its first steps; a run without Harbor reads nothing.
-func harborIngress(ctx context.Context, hc *hcloud.Client, in inputs) (netip.Addr, error) {
+// harborIngress is the ingress load balancer a run with Harbor names Harbor by, read before each call since the kit
+// makes that load balancer in its first steps; a run without Harbor reads nothing.
+func harborIngress(ctx context.Context, hc *hcloud.Client, in inputs) (ingressBalancer, error) {
 	if !in.harbor {
-		return netip.Addr{}, nil
+		return ingressBalancer{}, nil
 	}
-	return ingressAddress(ctx, hc, in.label)
+	return readIngress(ctx, hc, in.label)
 }
 
 // sameReadingInARow counts the asks in a row on which the kit read the cluster the same, so a step that moves the

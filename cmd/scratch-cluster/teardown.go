@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -70,7 +69,7 @@ func deleteCluster(ctx context.Context, in inputs) error {
 	cluster := robotcluster.New(scratchConfig(in, ""))
 	deadline := time.Now().Add(ensureDeadline)
 	for asked := 0; time.Now().Before(deadline); asked++ {
-		_, err := cluster.Delete(ctx, scratchRequest(in, recipient, nil, netip.Addr{}))
+		_, err := cluster.Delete(ctx, scratchRequest(in, recipient, nil, ingressBalancer{}))
 		var waiting *handler.Waiting
 		if !errors.As(err, &waiting) {
 			return err

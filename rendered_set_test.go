@@ -1004,7 +1004,9 @@ func TestFetch(t *testing.T) {
 	}
 }
 
-var podRefusingPolicies = []string{"mitstack-disallow-host-path", "mitstack-require-resource-limits", "mitstack-restrict-image-registries", "mitstack-disallow-privileged-pods"}
+const privilegedPodPolicy = "mitstack-disallow-privileged-pods"
+
+var podRefusingPolicies = []string{"mitstack-disallow-host-path", "mitstack-require-resource-limits", "mitstack-restrict-image-registries", privilegedPodPolicy}
 
 // renderedPod is a pod spec the kit renders in a document, or in a pod template a ConfigMap of the kit holds, with the
 // manifest and the object that hold it and the namespace it starts in.
@@ -1085,15 +1087,17 @@ func refusals(t *testing.T, pod renderedPod) []string {
 }
 
 func TestManifests_NoPodOutsideTheSkippedNamespacesIsRefusedByTheHostPathLimitsRegistryOrPrivilegedPodPolicies(t *testing.T) {
-	skipped := policySkips(t, runnerPodPolicy(t, podRefusingPolicies[0]))
+	skipped := map[string][]string{}
+	for _, policy := range podRefusingPolicies {
+		skipped[policy] = policySkips(t, runnerPodPolicy(t, policy))
+	}
 	var refused []string
 
 	for _, pod := range renderedPods(t) {
-		if slices.Contains(skipped, pod.namespace) {
-			continue
-		}
 		for _, policy := range refusals(t, pod) {
-			refused = append(refused, fmt.Sprintf("%s in %q is refused by %s", pod.where, pod.namespace, policy))
+			if !slices.Contains(skipped[policy], pod.namespace) {
+				refused = append(refused, fmt.Sprintf("%s in %q is refused by %s", pod.where, pod.namespace, policy))
+			}
 		}
 	}
 
@@ -1124,18 +1128,30 @@ func TestManifests_NoPodOutsideTheNamespacesTheLabelPolicySkipsNamesAnImageWitho
 
 func TestManifests_EveryNamespaceTheNewPolicySkipsBeyondTheLabelPolicysHoldsAPodTheyWouldRefuse(t *testing.T) {
 	label := policySkips(t, podPolicy(t, "mitstack-require-app-label"))
-	refusedIn := map[string][]string{}
+	refusedIn, withRights := map[string][]string{}, map[string][]string{}
 	for _, pod := range renderedPods(t) {
-		if refused := refusals(t, pod); len(refused) > 0 {
+		refused := refusals(t, pod)
+		if len(refused) > 0 {
 			refusedIn[pod.namespace] = append(refusedIn[pod.namespace], pod.where)
+		}
+		if slices.Contains(refused, privilegedPodPolicy) {
+			withRights[pod.namespace] = append(withRights[pod.namespace], pod.where)
 		}
 	}
 
-	for _, namespace := range policySkips(t, runnerPodPolicy(t, podRefusingPolicies[0])) {
-		if slices.Contains(label, namespace) {
-			continue
+	for _, tc := range []struct {
+		policy    string
+		refusedIn map[string][]string
+	}{
+		{podRefusingPolicies[0], refusedIn},
+		{privilegedPodPolicy, withRights},
+	} {
+		for _, namespace := range policySkips(t, runnerPodPolicy(t, tc.policy)) {
+			if slices.Contains(label, namespace) {
+				continue
+			}
+			assert.NotEmpty(t, tc.refusedIn[namespace], "%s skips %s, but no pod the kit renders there would be refused", tc.policy, namespace)
 		}
-		assert.NotEmpty(t, refusedIn[namespace], "the policies skip %s, but no pod the kit renders there would be refused", namespace)
 	}
 }
 
@@ -1171,24 +1187,25 @@ func quoted(t *testing.T, policy map[string]any, variable string) []string {
 	return nil
 }
 
-func TestManifests_ThePodPoliciesSkipTheSameNamespacesAndNoneThatHoldsAnApp(t *testing.T) {
+func TestManifests_ThePodPoliciesSkipTheSameNamespacesButThePrivilegedPodRuleOnlyTheSystemsAndTheRunnersAndNoneSkipsAnApp(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		policy func(*testing.T, string) map[string]any
+		name    string
+		policy  func(*testing.T, string) map[string]any
+		runners []string
 	}{
-		{"a cluster that runs no runners", podPolicy},
-		{"a cluster that runs runners", runnerPodPolicy},
+		{"a cluster that runs no runners", podPolicy, nil},
+		{"a cluster that runs runners", runnerPodPolicy, []string{components.RunnersNamespace}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			label := policySkips(t, tc.policy(t, "mitstack-require-app-label"))
-			var first []string
+			first := policySkips(t, tc.policy(t, podRefusingPolicies[0]))
 			for _, name := range podRefusingPolicies {
-				skipped := policySkips(t, tc.policy(t, name))
-				if first == nil {
-					first = skipped
+				skipped, want := policySkips(t, tc.policy(t, name)), first
+				if name == privilegedPodPolicy {
+					want = slices.Concat(label, tc.runners)
 				}
 
-				assert.Equal(t, first, skipped, "%s skips other namespaces than %s", name, podRefusingPolicies[0])
+				assert.Equal(t, want, skipped, "the namespaces %s skips", name)
 				assert.Subset(t, skipped, label, "%s must leave alone every namespace the label policy does", name)
 				for _, namespace := range skipped {
 					assert.False(t, strings.HasPrefix(namespace, "app-"), "%s skips %s, which holds an app", name, namespace)
@@ -1220,18 +1237,24 @@ func readmeTable(t *testing.T, header string) [][]string {
 
 func TestManifests_TheReadmeNamesEachSkippedNamespaceWithWhatRunsThereAndWhy(t *testing.T) {
 	rows := map[string][]string{}
-	for _, cells := range readmeTable(t, "| Namespace | What runs there | Why the pod policies skip it |") {
+	for _, cells := range readmeTable(t, "| Namespace | What runs there | Why the pod policies skip it | Whether the privileged pod rule skips it |") {
 		rows[strings.Trim(cells[0], "`")] = cells[1:]
 	}
 
 	skipped := policySkips(t, runnerPodPolicy(t, podRefusingPolicies[0]))
+	skippedByThePrivilegedPodRule := policySkips(t, runnerPodPolicy(t, privilegedPodPolicy))
 
 	var documented []string
 	for namespace, cells := range rows {
 		documented = append(documented, namespace)
-		require.Len(t, cells, 2, "the row for %s", namespace)
+		require.Len(t, cells, 3, "the row for %s", namespace)
 		assert.NotEmpty(t, strings.TrimSpace(cells[0]), "%s: what runs there", namespace)
 		assert.NotEmpty(t, strings.TrimSpace(cells[1]), "%s: why the policies skip it", namespace)
+		want := "No"
+		if slices.Contains(skippedByThePrivilegedPodRule, namespace) {
+			want = "Yes"
+		}
+		assert.Equal(t, want, strings.TrimSpace(cells[2]), "%s: whether the privileged pod rule skips it", namespace)
 	}
 	assert.ElementsMatch(t, skipped, documented, "the README's table of skipped namespaces differs from the policies' list")
 }

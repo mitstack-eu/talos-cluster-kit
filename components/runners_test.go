@@ -241,7 +241,7 @@ func TestWithRunnerServices_ExemptsTheRunnersNamespaceFromTheFourPoliciesAndKeep
 			for i, doc := range after {
 				exempt := testutil.Field(t, doc, "spec", "matchConstraints", "namespaceSelector", "matchExpressions", "0", "values").([]any)
 				require.Contains(t, exempt, components.RunnersNamespace, "document %d skips the runners' namespace", i)
-				assert.Equal(t, "local-path-storage", exempt[slices.Index(exempt, any(components.RunnersNamespace))-1], "document %d lists it after the namespaces it skips already", i)
+				assert.Equal(t, len(exempt)-1, slices.Index(exempt, any(components.RunnersNamespace)), "document %d lists it after the namespaces it skips already", i)
 				assert.True(t, reflect.DeepEqual(before[i], withoutRunnersNamespace(doc)), "document %d differs from the base policy by more than that namespace", i)
 			}
 			assert.Equal(t, inSet(t, base, name).TalosName(), variant.TalosName(), "the name a node applies it under")

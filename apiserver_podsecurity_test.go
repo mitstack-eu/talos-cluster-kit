@@ -28,7 +28,6 @@ import (
 const (
 	podSecurityLabel       = "pod-security.kubernetes.io/"
 	podSecurityLabelPolicy = "mitstack-pod-security-labels"
-	privilegedPodPolicy    = "mitstack-disallow-privileged-pods"
 	compliantContext       = "{allowPrivilegeEscalation: false, runAsNonRoot: true, runAsUser: 65534, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}"
 	// podSecurityAccounts are the accounts the rules judge: an app's, Argo CD's application controller with the
 	// rights the kit's Argo CD gives it, and one more with the same rights.
@@ -287,6 +286,130 @@ func runnerJobPod(t *testing.T, in components.RunnerInputs) (pod, account string
 	return string(jsonOf(t, map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": metadata, "spec": template["spec"]})), account, needs
 }
 
+// takesTheKitsPolicies applies the default set's policies, which the API server takes only once Kyverno has its
+// webhook's certificate.
+func (s *apiServer) takesTheKitsPolicies(t *testing.T) {
+	t.Helper()
+	policies := documentsOf(t, components.Default(), "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding", "ValidatingPolicy")
+	require.Eventually(t, func() bool {
+		out, err := s.adminCommand(policies, "apply", "--server-side", "-f", "-").CombinedOutput()
+		if err != nil {
+			t.Logf("Kyverno takes no policy yet: %s", out)
+		}
+		return err == nil
+	}, 3*time.Minute, 2*time.Second, "the cluster takes the kit's policies")
+}
+
+// refuses reports whether the API server refuses the account the pod and names the policy.
+func (s *apiServer) refuses(t *testing.T, policy, namespace, account, pod string) func() bool {
+	return func() bool {
+		out, err := s.creates(t, namespace, account, pod)
+		return err != nil && strings.Contains(out, policy)
+	}
+}
+
+// componentNamespaces are the namespaces of the components the kit installs that need no right over a server.
+var componentNamespaces = []string{"traefik", "cert-manager", "openbao", "external-secrets", "harbor", "local-path-storage"}
+
+// componentWorkloads are each controller the kit installs in a component namespace, the pod each one makes, and the
+// pods an operator makes there, by namespace, with the namespaces and accounts they need.
+func componentWorkloads(t *testing.T) (needs []byte, workloads map[string][]map[string]any) {
+	t.Helper()
+	var out bytes.Buffer
+	workloads = map[string][]map[string]any{}
+	add := func(namespace, name string, spec map[string]any) {
+		workloads[namespace] = append(workloads[namespace], map[string]any{"apiVersion": "v1", "kind": "Pod", "spec": spec,
+			"metadata": map[string]any{"name": name, "namespace": namespace, "labels": map[string]any{"mitstack.dev/app": name}}})
+	}
+	for _, namespace := range componentNamespaces {
+		fmt.Fprintf(&out, "---\n{apiVersion: v1, kind: Namespace, metadata: {name: %s}}\n---\n{apiVersion: v1, kind: ServiceAccount, metadata: {name: default, namespace: %s}}\n", namespace, namespace)
+	}
+	for _, d := range renderedDocs(t) {
+		namespace, _ := testutil.Field(t, d.doc, "metadata", "namespace").(string)
+		if d.doc["kind"] == "Namespace" {
+			namespace = testutil.Field(t, d.doc, "metadata", "name").(string)
+		}
+		if !slices.Contains(componentNamespaces, namespace) {
+			continue
+		}
+		switch d.doc["kind"] {
+		case "Namespace", "ServiceAccount":
+			fmt.Fprintf(&out, "---\n%s\n", jsonOf(t, d.doc))
+		case "Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob":
+			workloads[namespace] = append(workloads[namespace], d.doc)
+		}
+	}
+	for i, pod := range renderedPods(t) {
+		if !slices.Contains(componentNamespaces, pod.namespace) {
+			continue
+		}
+		if pod.kind == "Pod" {
+			// The provisioner mounts the directory of the claim's volume into each helper pod it starts.
+			pod.spec["volumes"] = []any{map[string]any{"name": "data", "hostPath": map[string]any{"path": "/var/mnt/local-path-provisioner", "type": "DirectoryOrCreate"}}}
+		}
+		volumes := testutil.ListOf(pod.spec["volumes"])
+		for _, container := range podContainers(t, pod) {
+			for _, mount := range testutil.ListOf(container["volumeMounts"]) {
+				name := testutil.Field(t, mount, "name")
+				if !slices.ContainsFunc(volumes, func(v any) bool { return testutil.Field(t, v, "name") == name }) {
+					// A StatefulSet's controller adds the volume of each claim template to the pods it makes.
+					volumes = append(volumes, map[string]any{"name": name, "persistentVolumeClaim": map[string]any{"claimName": name}})
+				}
+			}
+		}
+		pod.spec["volumes"] = volumes
+		add(pod.namespace, fmt.Sprintf("%s-%d", strings.NewReplacer(" ", "-", "/", "-").Replace(strings.ToLower(pod.workload)), i), pod.spec)
+	}
+	for _, made := range []string{"instance", "archiving", "recovery"} {
+		fixture, err := os.ReadFile("components/admission/tests/cloudnative-pg/" + made + ".yaml")
+		require.NoError(t, err)
+		add(components.HarborNamespace, "database-"+made, testutil.Documents(t, fixture)[0]["spec"].(map[string]any))
+	}
+	return out.Bytes(), workloads
+}
+
+func TestAPIServer_EachComponentNamespaceTakesTheKitsOwnWorkloadsAndRefusesAPodWithRightsOverItsServer(t *testing.T) {
+	image := pinnedBusybox(t)
+	server := startAPIServer(t)
+	server.startKyverno(t)
+	server.admin(t, []byte(podSecurityAccounts), "apply", "-f", "-")
+	needs, workloads := componentWorkloads(t)
+	server.admin(t, needs, "apply", "-f", "-")
+	server.takesTheKitsPolicies(t)
+	hostPID := podDocument("host-pid", "app-tools", "hostPID: true", compliantContext, image)
+	server.admin(t, nil, "label", "--overwrite", "namespace", "app-tools", podSecurityLabel+"enforce=privileged")
+	require.Eventually(t, server.refuses(t, privilegedPodPolicy, "argocd", rollout.ArgoCDController, hostPID), 3*time.Minute, 2*time.Second, "Kyverno judges pods by %s", privilegedPodPolicy)
+
+	for _, namespace := range componentNamespaces {
+		t.Run(namespace+" takes the kit's own workloads", func(t *testing.T) {
+			require.NotEmpty(t, workloads[namespace], "the kit's workloads in %s", namespace)
+			var all bytes.Buffer
+			for _, workload := range workloads[namespace] {
+				fmt.Fprintf(&all, "---\n%s\n", jsonOf(t, workload))
+			}
+
+			out, err := server.creates(t, "argocd", rollout.ArgoCDController, all.String())
+
+			require.NoError(t, err, out)
+			assert.Equal(t, len(workloads[namespace]), strings.Count(out, " created (server dry run)"), "the workloads taken: %s", out)
+			t.Logf("%s", out)
+		})
+		server.admin(t, nil, "label", "--overwrite", "namespace", namespace, podSecurityLabel+"enforce=privileged")
+		for _, tc := range []struct{ name, fields, context string }{
+			{"its server's processes", "hostPID: true", compliantContext},
+			{"a privileged container", "", "{privileged: true}"},
+			{"the added capability SYS_ADMIN", "", "{capabilities: {add: [SYS_ADMIN]}}"},
+		} {
+			t.Run(namespace+" refuses a pod with "+tc.name, func(t *testing.T) {
+				out, err := server.creates(t, "argocd", rollout.ArgoCDController, podDocument("refused", namespace, tc.fields, tc.context, image))
+
+				assert.Error(t, err, out)
+				assert.Contains(t, out, privilegedPodPolicy, "the refusal names the rule")
+			})
+		}
+	}
+}
+
 func TestAPIServer_AnAppsNamespaceAtAnyLevelRefusesAPodWithRightsOverItsServerAndTakesACompliantOneAndOnlyARunnerClusterTakesAJobsPod(t *testing.T) {
 	image := pinnedBusybox(t)
 	server := startAPIServer(t)
@@ -295,30 +418,16 @@ func TestAPIServer_AnAppsNamespaceAtAnyLevelRefusesAPodWithRightsOverItsServerAn
 	server.admin(t, nil, "label", "--overwrite", "namespace", "app-shop", podSecurityLabel+"enforce=privileged")
 	before := podDocument("before", "app-shop", "", "{capabilities: {add: [SYS_ADMIN]}}", image)
 	server.admin(t, []byte(strings.Replace(before, "metadata: {", "metadata: {finalizers: [example.com/hold], ", 1)), "apply", "-f", "-")
-	for _, kind := range []string{"Deployment", "StatefulSet", "DaemonSet"} {
+	for _, kind := range []string{"Deployment", "StatefulSet", "DaemonSet", "ReplicaSet"} {
 		server.admin(t, workload(t, kind, before), "apply", "-f", "-")
 	}
 	server.admin(t, []byte(cronJobAddingSysAdmin(image)), "apply", "-f", "-")
 	server.admin(t, jobOf(t, cronJobAddingSysAdmin(image)), "apply", "-f", "-")
-	policies := documentsOf(t, components.Default(), "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding", "ValidatingPolicy")
-	// Until Kyverno has its webhook's certificate, the API server takes no policy.
-	require.Eventually(t, func() bool {
-		out, err := server.adminCommand(policies, "apply", "--server-side", "-f", "-").CombinedOutput()
-		if err != nil {
-			t.Logf("Kyverno takes no policy yet: %s", out)
-		}
-		return err == nil
-	}, 3*time.Minute, 2*time.Second, "the cluster takes the kit's policies")
-	refusedBy := func(policy, namespace, account, pod string) func() bool {
-		return func() bool {
-			out, err := server.creates(t, namespace, account, pod)
-			return err != nil && strings.Contains(out, policy)
-		}
-	}
+	server.takesTheKitsPolicies(t)
 	hostPath := podDocument("host-path", "app-shop", "volumes: [{name: host, hostPath: {path: /srv}}]", compliantContext, image)
-	require.Eventually(t, refusedBy("mitstack-disallow-host-path", "app-shop", "shop", hostPath), 3*time.Minute, 2*time.Second, "Kyverno judges an app's pods")
+	require.Eventually(t, server.refuses(t, "mitstack-disallow-host-path", "app-shop", "shop", hostPath), 3*time.Minute, 2*time.Second, "Kyverno judges an app's pods")
 	hostPID := podDocument("host-pid", "app-shop", "hostPID: true", compliantContext, image)
-	assert.Eventually(t, refusedBy(privilegedPodPolicy, "app-shop", "shop", hostPID), 30*time.Second, 2*time.Second, "Kyverno judges an app's pods by %s", privilegedPodPolicy)
+	assert.Eventually(t, server.refuses(t, privilegedPodPolicy, "app-shop", "shop", hostPID), 30*time.Second, 2*time.Second, "Kyverno judges an app's pods by %s", privilegedPodPolicy)
 
 	for _, tc := range []struct{ name, fields, context string }{
 		{"a privileged container", "", "{privileged: true}"},
@@ -348,6 +457,10 @@ func TestAPIServer_AnAppsNamespaceAtAnyLevelRefusesAPodWithRightsOverItsServerAn
 		{"a Deployment changes its pods and keeps the setting", "deployment/before", `{"spec":{"template":{"spec":{"containers":[{"name":"app","args":["true"]}]}}}}`, true},
 		{"a StatefulSet changes its pods and keeps the setting", "statefulset/before", `{"spec":{"template":{"spec":{"containers":[{"name":"app","args":["true"]}]}}}}`, true},
 		{"a DaemonSet changes its pods and keeps the setting", "daemonset/before", `{"spec":{"template":{"spec":{"containers":[{"name":"app","args":["true"]}]}}}}`, true},
+		{"a ReplicaSet scales down", "replicaset/before", `{"spec":{"replicas":0}}`, false},
+		// Kyverno's chart leaves every ReplicaSet out of admission, so the rule judges the pods it makes.
+		{"a ReplicaSet changes its pods and keeps the setting", "replicaset/before", `{"spec":{"template":{"spec":{"containers":[{"name":"app","args":["true"]}]}}}}`, false},
+		{"a CronJob changes its pods and keeps the setting", "cronjob/nightly", `{"spec":{"jobTemplate":{"spec":{"template":{"spec":{"containers":[{"name":"app","args":["true"]}]}}}}}}`, true},
 		{"a Deployment drops the setting", "deployment/before", `{"spec":{"template":{"spec":{"containers":[{"name":"app","securityContext":{"capabilities":null}}]}}}}`, false},
 	} {
 		t.Run("a workload the cluster held before the rule: "+tc.name, func(t *testing.T) {
@@ -522,6 +635,9 @@ spec: {template: {spec: {restartPolicy: Never, containers: [{name: app, image: %
 	for _, name := range []string{"host-tools", "finished"} {
 		planted += podDocument(name, "app-shop", "hostPID: true", compliantContext, image) + "---\n"
 	}
+	for _, namespace := range []string{"local-path-storage", "kube-system", components.RunnersNamespace} {
+		planted += "{apiVersion: v1, kind: ServiceAccount, metadata: {name: default, namespace: " + namespace + "}}\n---\n" + podDocument("host-tools", namespace, "hostPID: true", compliantContext, image) + "---\n"
+	}
 	web := podDocument("web", "app-shop", "hostIPC: true", compliantContext, image)
 	deployment := map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "name": "web", "uid": "web", "controller": true}
 	planted += string(workload(t, "Deployment", web)) + "\n---\n" + string(workload(t, "ReplicaSet", web, deployment))
@@ -533,7 +649,9 @@ spec: {template: {spec: {restartPolicy: Never, containers: [{name: app, image: %
 
 	assert.Equal(t, "Namespace app-shop: "+podSecurityLabel+"enforce is privileged, and the repository states restricted\n"+
 		"Namespace app-shop: "+podSecurityLabel+"warn is baseline, and the repository states nothing\n"+
-		"Pod app-shop/host-tools\nDeployment app-shop/web\nCronJob app-shop/nightly\n", named, "no finished pod, and no object a Deployment or CronJob made")
+		"Pod app-shop/host-tools\nPod local-path-storage/host-tools\nDeployment app-shop/web\nCronJob app-shop/nightly\n", named,
+		"no finished pod, no object a Deployment or CronJob made, and no pod in a namespace the rule skips")
+	server.admin(t, nil, "delete", "pod/host-tools", "-n", "local-path-storage", "--now")
 	server.admin(t, nil, "label", "--overwrite", "namespace", "app-shop", podSecurityLabel+"enforce=restricted", podSecurityLabel+"warn-")
 	server.admin(t, nil, "delete", "pod/host-tools", "cronjob/nightly", "-n", "app-shop", "--now")
 	server.admin(t, nil, "patch", "deployment/web", "-n", "app-shop", "-p", `{"spec":{"template":{"spec":{"hostIPC":null}}}}`)

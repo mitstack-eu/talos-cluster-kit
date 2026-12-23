@@ -1691,6 +1691,27 @@ Traefik in the same form a visitor's request arrives in from the load balancer.
 Those checks come from an untrusted sender, so Traefik drops their header and
 still serves each request, and the report still reads each app's answer.
 
+Traefik also limits how long one request may take to arrive, its whole body
+included. On `websecure`, the entry point for port 443, which the registry and
+every app share, the limit is fifteen minutes. It is the `readTimeout` that
+`components/render/traefik-values.yaml` sets. On `web`, for port 80, it is
+Traefik's own default of 60 seconds. The limit decides which uploads finish,
+because a client sends an image layer to the registry as one request. A layer
+of 800 MB needs 13.3 MB/s to arrive within 60 seconds, and 0.9 MB/s within
+fifteen minutes. A layer that needs longer than that fails.
+
+An upload still arriving when the limit passes ends in an error status that
+Traefik writes: 502, 504 or 499. What stands behind Traefik sees only a client
+that went away. Traefik logs the reason at debug level, and the kit runs it at
+`INFO`, so its log shows no line for it.
+
+The limit also ends an upload whose sender stops midway, so the value is never
+0, which would switch it off. Until it passes, each such upload holds a
+connection to the registry or app behind Traefik. One HTTP/2 connection carries
+up to 250 uploads at once, so a single client can hold that many for fifteen
+minutes. An app that serves few requests at a time needs its own limit per
+client.
+
 Traefik writes the ingress load balancer's public address into the status of
 every Ingress it serves. Argo CD v3.5.5 reads an Ingress whose status holds no
 address as Progressing, which means still starting, so without that address

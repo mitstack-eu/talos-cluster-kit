@@ -383,20 +383,13 @@ func TestTunnelPod_RunsAsTheCopyOnItsNodeAndPassesEveryPodPolicyOfTheKitThatJudg
 
 func TestTunnelScript_OpensTunnelsCarryingTheCopysTokenUntilItsTimeRunsOut(t *testing.T) {
 	guard := net.JoinHostPort(captureGuard.ip, strconv.Itoa(components.EgressGuardPort))
-	stubs, tokens := t.TempDir(), t.TempDir()
-	record := filepath.Join(t.TempDir(), "calls")
-	stub := "#!/bin/bash\n{ printf '%s\\n' \"$@\"; echo ---; } >> \"$CALLS\"\nprintf '200 000'\nexit 60\n"
-	require.NoError(t, os.WriteFile(filepath.Join(stubs, "curl"), []byte(stub), 0o700))
+	tokens := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(tokens, "copy"), []byte(captureToken), 0o600))
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "bash", "-c", tunnelScript(guard, tokens, "attack-run-tunnel", 2))
-	cmd.Env = append(os.Environ(), "PATH="+stubs+":"+os.Getenv("PATH"), "CALLS="+record, "POD_IP="+captureCopy.String())
 
-	out, err := cmd.CombinedOutput()
+	out, calls := runWithStubCurl(t, tunnelScript(guard, tokens, "attack-run-tunnel", 2), "printf '200 000'\nexit 60",
+		"POD_IP="+captureCopy.String())
 
-	require.NoError(t, err, "the script ran; it printed:\n%s", out)
-	lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
 	assert.Equal(t, "pod "+captureCopy.String(), lines[0])
 	tunnel := regexp.MustCompile(`^tunnel (\d+\.\d+) (\d+\.\d+) case attack-run-tunnel-\d+ 200 000 60$`)
 	require.Greater(t, len(lines), 1, "the script opened a tunnel")
@@ -407,8 +400,7 @@ func TestTunnelScript_OpensTunnelsCarryingTheCopysTokenUntilItsTimeRunsOut(t *te
 		closed, _ := strconv.ParseFloat(m[2], 64)
 		assert.LessOrEqual(t, opened, closed)
 	}
-	assert.NotContains(t, string(out), captureToken)
-	calls := curlCalls(t, record)
+	assert.NotContains(t, out, captureToken)
 	assert.Len(t, calls, len(lines)-1, "one call a tunnel")
 	for _, call := range calls {
 		assert.Contains(t, call, "http://"+guard)

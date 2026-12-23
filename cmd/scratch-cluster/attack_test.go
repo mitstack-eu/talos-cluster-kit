@@ -267,32 +267,39 @@ func curlCalls(t *testing.T, file string) [][]string {
 	return calls
 }
 
+// runWithStubCurl runs script in bash with env, against a curl that logs its arguments and then runs answer, and returns
+// what the script printed and the calls curl took.
+func runWithStubCurl(t *testing.T, script, answer string, env ...string) (string, [][]string) {
+	t.Helper()
+	stubs, record := t.TempDir(), filepath.Join(t.TempDir(), "calls")
+	stub := "#!/bin/bash\n{ printf '%s\\n' \"$@\"; echo ---; } >> \"$CALLS\"\n" + answer + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(stubs, "curl"), []byte(stub), 0o700))
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "bash", "-c", script)
+	cmd.Env = append(append(os.Environ(), "PATH="+stubs+":"+os.Getenv("PATH"), "CALLS="+record), env...)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "the script ran; it printed:\n%s", out)
+	return string(out), curlCalls(t, record)
+}
+
 func TestAttackScript_CallsTheGuardOnceACaseWithItsTokenAndTraceIDAndPrintsEachAnswer(t *testing.T) {
 	// The guard's hello gate holds at most 64 KiB and 64 bytes while a hello arrives.
 	const guardHolds = 64*1024 + 64
 	cases := attackCases("attack-run", testAttackTargets())
 	guard, raw := rawGuard(t)
-	stubs, tokens := t.TempDir(), t.TempDir()
-	record := filepath.Join(t.TempDir(), "calls")
-	stub := "#!/bin/bash\n{ printf '%s\\n' \"$@\"; echo ---; } >> \"$CALLS\"\nprintf '407 407'\nexit 56\n"
-	require.NoError(t, os.WriteFile(filepath.Join(stubs, "curl"), []byte(stub), 0o700))
-	tokenOf := map[string]string{}
+	tokens, tokenOf := t.TempDir(), map[string]string{}
 	for _, name := range []string{"copy", "expired", "audience", "foreign", "stranger"} {
 		tokenOf[name] = name + "-token-value"
 		require.NoError(t, os.WriteFile(filepath.Join(tokens, name), []byte(tokenOf[name]), 0o600))
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "bash", "-c", attackScript(guard, tokens, cases))
-	cmd.Env = append(os.Environ(), "PATH="+stubs+":"+os.Getenv("PATH"), "CALLS="+record)
 
-	out, err := cmd.CombinedOutput()
+	out, calls := runWithStubCurl(t, attackScript(guard, tokens, cases), "printf '407 407'\nexit 56")
 
-	require.NoError(t, err, "the script ran; it printed:\n%s", out)
-	calls, opened := curlCalls(t, record), raw()
+	opened := raw()
 	for _, c := range cases {
 		if c.raw != "" {
-			assert.Contains(t, string(out), "case "+c.id+" 200 000 0\n", "the script prints the guard's answer to %s", c.what)
+			assert.Contains(t, out, "case "+c.id+" 200 000 0\n", "the script prints the guard's answer to %s", c.what)
 			got := opened[c.id]
 			assert.Equal(t, rawCall{target: "CONNECT " + c.host + ":443", auth: "Bearer " + tokenOf["copy"]},
 				rawCall{target: got.target, auth: got.auth}, "the tunnel %s opens", c.what)
@@ -301,7 +308,7 @@ func TestAttackScript_CallsTheGuardOnceACaseWithItsTokenAndTraceIDAndPrintsEachA
 			}
 			continue
 		}
-		assert.Contains(t, string(out), "case "+c.id+" 407 407 56\n", "the script prints curl's answer to %s", c.what)
+		assert.Contains(t, out, "case "+c.id+" 407 407 56\n", "the script prints curl's answer to %s", c.what)
 		i := slices.IndexFunc(calls, func(call []string) bool { return slices.Contains(call, "X-Smokescreen-Trace-ID: "+c.id) })
 		require.GreaterOrEqual(t, i, 0, "curl was called for %s", c.what)
 		call := calls[i]
@@ -332,20 +339,9 @@ func skipsTLSCheck(arg string) bool {
 }
 
 func TestBypassScript_CallsTheStandInStraightWithItsCertificateChecked(t *testing.T) {
-	stubs := t.TempDir()
-	record := filepath.Join(t.TempDir(), "calls")
-	stub := "#!/bin/bash\n{ printf '%s\\n' \"$@\"; echo ---; } >> \"$CALLS\"\nprintf '000'\nexit 7\n"
-	require.NoError(t, os.WriteFile(filepath.Join(stubs, "curl"), []byte(stub), 0o700))
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "bash", "-c", bypassScript(standInAddress))
-	cmd.Env = append(os.Environ(), "PATH="+stubs+":"+os.Getenv("PATH"), "CALLS="+record, "POD_IP=10.0.1.5")
+	out, calls := runWithStubCurl(t, bypassScript(standInAddress), "printf '000'\nexit 7", "POD_IP=10.0.1.5")
 
-	out, err := cmd.CombinedOutput()
-
-	require.NoError(t, err, "the script ran; it printed:\n%s", out)
-	assert.Equal(t, "pod 10.0.1.5\nbypass 000 7\n", string(out))
-	calls := curlCalls(t, record)
+	assert.Equal(t, "pod 10.0.1.5\nbypass 000 7\n", out)
 	require.Len(t, calls, 1)
 	assert.Contains(t, calls[0], "https://"+net.JoinHostPort(standInAddress.String(), httpsPort)+"/")
 	assert.False(t, slices.ContainsFunc(calls[0], skipsTLSCheck), "the bypass keeps curl's certificate check on: %q", calls[0])

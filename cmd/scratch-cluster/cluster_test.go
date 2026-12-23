@@ -231,6 +231,24 @@ func TestScratchCluster_RunsTheAutoscalerOnAPoolThatMayGrowByOneServerOnlyWhenIt
 	}
 }
 
+func TestScratchCluster_HandsTheGatewaysTheEgressPortsTheRunNamesAndNoneOtherwise(t *testing.T) {
+	for name, ports := range map[string][]int{
+		"a run naming port 80 opens it beside 443": {80},
+		"a run naming no port leaves 443 alone":    nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := scratchInputs(false)
+			in.gatewayEgressPorts = ports
+			cluster := robotcluster.New(scratchConfig(in, testToolsImage))
+
+			plane, err := cluster.PlaneFor(nil, scratchRequest(in, []byte("recipient"), nil, testIngress))
+
+			require.NoError(t, err, "the plane of the run's request")
+			assert.Equal(t, ports, plane.GatewayEgressPorts, "the ports each gateway forwards beside 443")
+		})
+	}
+}
+
 func TestAskDelay_AsksAtOnceForAStepTheKitHasReadyAndOtherwiseAtItsLookAgainAtOrAGrowingWait(t *testing.T) {
 	inAnHour := time.Now().Add(time.Hour)
 	for name, c := range map[string]struct {

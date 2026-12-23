@@ -5765,10 +5765,11 @@ describes.
 In these cases the engine is stopped for a while, or not there yet:
 
 - When OpenBao's active member changes after the register Job, and the member
-  that takes over still holds the old binary, OpenBao stops the engine on both.
-  This window is a known limit. The cluster's owner sees a workflow run fail to
-  get its Harbor login, since OpenBao answers a call the active member must
-  serve with 404 on every member. It ends once a member with the new binary is
+  that takes over still holds the old binary, OpenBao stops the engine on both
+  the earlier active member and the new one. This window is a known limit. The
+  cluster's owner sees a workflow run fail to get its Harbor login. Only the
+  active member can make that login, so OpenBao answers 404 whichever member the
+  run asks. It ends once a member with the new binary is
   the active one, at the latest when the rollout Job has moved the last member.
 - A member whose pod is replaced after the register Job, and before the rollout
   Job reaches it, starts with the new binary and runs its engine. A member whose
@@ -5787,8 +5788,9 @@ In these cases the engine is stopped for a while, or not there yet:
   CronJob make such writes. This is a known limit too, and the fault is
   OpenBao's own. The cluster's owner sees the standby's container restart after
   exit code 2, with `invalid memory address or nil pointer dereference` in its
-  previous log. When both standbys crash at once, OpenBao lacks the two members
-  it needs, and answers no call until one is back. Kubernetes starts the
+  previous log. When both standbys crash at once, one of three members is left.
+  OpenBao needs two, so expect it to serve no request until one is back.
+  Kubernetes starts the
   container again, and the crashes end once the settle Job has the engine
   running on every member.
 - On a new cluster the first hourly setup run mounts the engine. Until then the
@@ -11035,12 +11037,14 @@ The run checks that engine before it runs Harbor's check:
    the upgrade began, with `mitstack-openbao-engine-register` and
    `mitstack-openbao-engine-settle` both `Succeeded`.
 3. It starts the settle Job of the cluster repository once more, as a Job of its
-   own, and prints its log. It fails unless the log names each OpenBao member
-   with the pinned SHA-256, as in `https://openbao-0.openbao-internal.openbao.svc:8200
-   runs the Harbor engine of SHA-256 <hash>`. It also fails when that Job had to
-   reload the engine, since the engine was then stopped on a member. The run
-   skips this step when step 2 failed, since a reload would hide what the sync
-   left.
+   own with a single try, and prints its log. When that Job fails, the run starts
+   one more. It fails unless a log names each OpenBao member with the pinned
+   SHA-256, as in `https://openbao-0.openbao-internal.openbao.svc:8200 runs the
+   Harbor engine of SHA-256 <hash>`. Such a line means that the engine answered
+   on that member and that OpenBao reports the pinned hash for it. The run also
+   fails when either Job had to reload the engine or move its mount to the pinned
+   version, since the sync should have done that. The run skips this step when
+   step 2 failed, since a reload would hide what the sync left.
 4. It starts a Job from the CronJob `mitstack-harbor-engine-account` and prints
    its log. It starts a second one when the first made the account instead of
    reading it. It fails unless one of those logs says that OpenBao's engine
@@ -11048,14 +11052,16 @@ The run checks that engine before it runs Harbor's check:
 
 The upgrade must change OpenBao's part of the cluster repository, as a new tools
 image does. A rerun on the same commit syncs nothing of OpenBao, so it fails at
-step 2. An upgrade also fails there when Argo CD has since set a single object
-back, since such a sync runs no hook and replaces the outcome of the one before.
-A rerun that cannot reach the cluster's API before the upgrade, as on a
+step 2, and judging the engine again needs another upgrade. An upgrade also
+fails there when Argo CD has since repaired a single object somebody changed on
+the cluster, since such a sync runs no hook and replaces the outcome of the one
+before. A rerun that cannot reach the cluster's API before the upgrade, as on a
 part-built cluster, upgrades it and then fails at step 2 with the reason. When
-the cluster lists no repository yet, the run says so and judges no sync.
+Harbor was not yet switched on in that cluster, the run says so and judges no
+sync.
 
 When the times printed before and after an upgrade in step 1 are the same, no
-setup run took part in it. To see that no run replaced the account, note the
+setup run succeeded during it. To see that no run replaced the account, note the
 `id` Harbor's API gives for the robot account `mitstack-engine-<hash>` before
 the upgrade, and compare it afterwards. Only the name stays the same when a run
 replaces the account.

@@ -22,6 +22,11 @@ ports:
     nodePort: 30081
     proxyProtocol:
       trustedIPs: [10.0.0.4/32]
+    # Traefik counts the whole request, body included, so its default of 60 seconds cuts off a large layer, and 0 would let
+    # a stalled upload hold a connection to the registry or app behind it for ever.
+    transport:
+      respondingTimeouts:
+        readTimeout: 15m
   metrics: null
 metrics:
   prometheus: null

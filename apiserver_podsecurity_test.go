@@ -286,6 +286,20 @@ func runnerJobPod(t *testing.T, in components.RunnerInputs) (pod, account string
 	return string(jsonOf(t, map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": metadata, "spec": template["spec"]})), account, needs
 }
 
+// onImage is the pod with each of its containers on the image.
+func onImage(t *testing.T, pod, image string) string {
+	t.Helper()
+	var doc map[string]any
+	require.NoError(t, json.Unmarshal([]byte(pod), &doc))
+	for _, field := range []string{"initContainers", "containers"} {
+		containers, _ := doc["spec"].(map[string]any)[field].([]any)
+		for _, container := range containers {
+			container.(map[string]any)["image"] = image
+		}
+	}
+	return string(jsonOf(t, doc))
+}
+
 // takesTheKitsPolicies applies the default set's policies, which the API server takes only once Kyverno has its
 // webhook's certificate.
 func (s *apiServer) takesTheKitsPolicies(t *testing.T) {
@@ -528,7 +542,8 @@ func TestAPIServer_AnAppsNamespaceAtAnyLevelRefusesAPodWithRightsOverItsServerAn
 	server.admin(t, needs, "apply", "-f", "-")
 	for name, pod := range map[string]string{"a privileged Docker daemon": shared, "its own user namespace": own} {
 		t.Run("a cluster with no runners refuses a job's pod with "+name+" in a namespace named as the runners' own", func(t *testing.T) {
-			out, err := server.creates(t, components.RunnersNamespace, account, pod)
+			// The API server passes on one webhook's refusal, so the pod must break no rule of another webhook.
+			out, err := server.creates(t, components.RunnersNamespace, account, onImage(t, pod, image))
 
 			assert.Error(t, err, out)
 			assert.Contains(t, out, privilegedPodPolicy, "the refusal names the rule")

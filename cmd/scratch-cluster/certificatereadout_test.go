@@ -14,6 +14,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/rollout"
+	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
 const (
@@ -216,6 +220,10 @@ func TestCertificateReadout_GivesUpAConnectionThatDoesNotOpenInTimeSoTheRunGoesO
 }
 
 func TestReleaseUnread_HoldsOnlyOnceTheNodesReportAndTheReleaseDoesNotReadBack(t *testing.T) {
-	assert.True(t, releaseUnread(`the newest node report does not read the release back: Argo CD's Application component-web reads sync "Synced" and health "Degraded"`))
+	release := rollout.Release{ToolsImage: testutil.ToolsImage, Components: components.HostingPolicies()}
+	reading, err := release.ReadBack([]byte(`{}`))
+	require.NoError(t, err)
+
+	assert.True(t, releaseUnread(reading.Problem), "what the kit says of a report that lists none of the release's components: %s", reading.Problem)
 	assert.False(t, releaseUnread("no node report has come yet"))
 }

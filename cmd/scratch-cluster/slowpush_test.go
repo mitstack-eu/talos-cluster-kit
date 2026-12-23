@@ -9,10 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -213,6 +215,46 @@ func TestPushSlowly_FailsWithTheSecondWhenTheConnectionBreaksWithNoStatus(t *tes
 	assert.Regexp(t, `^the slow push failed: its upload got no status and ended after \d\.\d of the 60\.0 seconds it was to last: .+`, err.Error())
 	assert.NotContains(t, err.Error(), "_state", "the upload's own address")
 	assert.Len(t, lines, 2, "the layer's size and the second the upload ended, since no answer names a version or a status")
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestPushSlowly_NamesNoAddressOfEitherEndWhenAConnectionBreaks(t *testing.T) {
+	broken := &net.OpError{Op: "read", Net: "tcp", Source: &net.TCPAddr{IP: net.ParseIP("192.0.2.10"), Port: 40123},
+		Addr: &net.TCPAddr{IP: net.ParseIP("203.0.113.10"), Port: 443}, Err: errors.New("connection reset by peer")}
+	for name, c := range map[string]struct {
+		breaks func(*http.Request, *http.Response) (*http.Response, error)
+		at     string
+		said   string
+	}{
+		"as the upload is sent": {at: http.MethodPatch, said: `^the slow push failed: its upload got no status and ended after \d\.\d of the 0\.0 seconds it was to last: connection reset by peer$`,
+			breaks: func(*http.Request, *http.Response) (*http.Response, error) { return nil, broken }},
+		"as the layer is read back": {at: http.MethodGet + "/blobs/", said: `^the slow push failed after its upload: reading the layer back: connection reset by peer$`,
+			breaks: func(_ *http.Request, resp *http.Response) (*http.Response, error) {
+				resp.Body = io.NopCloser(iotest.ErrReader(broken))
+				return resp, nil
+			}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			registry := startFakeRegistry(t, true)
+			client := registry.Client()
+			whole := client.Transport
+			client.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
+				resp, err := whole.RoundTrip(req)
+				if method, path, _ := strings.Cut(c.at, "/"); err != nil || req.Method != method || !strings.Contains(req.URL.Path, path) {
+					return resp, err
+				}
+				return c.breaks(req, resp)
+			})
+
+			_, err := pushSlowly(context.Background(), clusterWithHarborLogin(t), registry.URL, client, time.Millisecond)
+
+			require.Error(t, err)
+			assert.Regexp(t, c.said, err.Error())
+		})
+	}
 }
 
 func TestPushSlowly_FailsWhenTheRegistryGivesOtherBytesBack(t *testing.T) {

@@ -10993,9 +10993,9 @@ The run checks that engine before it runs Harbor's check:
    the upgrade began, with `mitstack-openbao-engine-register` and
    `mitstack-openbao-engine-settle` both `Succeeded`.
 3. It starts the settle Job of the cluster repository once more, as a Job of its
-   own with a single try, and prints its log. When that Job fails, the run starts
-   one more. It fails unless a log names each OpenBao member with the pinned
-   SHA-256, as in `https://openbao-0.openbao-internal.openbao.svc:8200 runs the
+   own with a single try, and prints its log. When that Job fails and left a log,
+   the run starts one more. It fails unless a log names each OpenBao member with
+   the pinned SHA-256, as in `https://openbao-0.openbao-internal.openbao.svc:8200 runs the
    Harbor engine of SHA-256 <hash>`. Such a line means that the engine answered
    on that member and that OpenBao reports the pinned hash for it. The run also
    fails when either Job had to reload the engine or move its mount to the pinned
@@ -11019,8 +11019,8 @@ sync.
 When the times printed before and after an upgrade in step 1 are the same, no
 setup run succeeded during it. To see that no run replaced the account, note the
 `id` Harbor's API gives for the robot account `mitstack-engine-<hash>` before
-the upgrade, and compare it afterwards. Only the name stays the same when a run
-replaces the account.
+the upgrade, and compare it afterwards. The `<hash>` is made from the names of
+the listed projects, so the name stays the same when a run replaces the account.
 
 Before those checks, the run asks Scaleway to create the bucket `<label>-harbor` and prints
 Scaleway's answer word for word. A refusal does not fail the run, which goes

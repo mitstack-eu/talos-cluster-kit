@@ -9619,10 +9619,12 @@ does. It takes it from the server types Hetzner offers and the newest
 mitstack about each node and the images it runs.
 
 The plan gives some of the upgrade's refusals, so a clean plan does not
-promise that the upgrade starts. While the plan judges a gateway, a Cloud pool
-whose inputs break a rule, such as a maximum below its minimum, gets
-`invalid-param`. The upgrade alone answers `runner-room-misfit`, for a pool
-whose server types cannot hold the jobs it has to run. A cluster built before
+promise that the upgrade starts. A Cloud pool whose inputs break a rule, such
+as a maximum below its minimum, gets `invalid-param`. On a cluster with a
+dedicated server the plan checks the pool only when the cluster runs CI jobs
+and has a gateway to judge; otherwise the upgrade alone refuses it. The upgrade
+alone also answers `runner-room-misfit`, for a pool whose server types cannot
+hold the jobs it has to run. A cluster built before
 each location had its own gateway gets `gateway-predates-zones`. A
 cluster gets `gateway-images-unread` while its newest node report lists no
 image. A new gateway must also mirror the images the nodes already run, which

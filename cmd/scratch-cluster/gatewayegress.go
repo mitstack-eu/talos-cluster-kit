@@ -19,7 +19,7 @@ func parsePorts(list string) ([]int, error) {
 	for _, part := range strings.Split(list, ",") {
 		port, err := strconv.ParseUint(part, 10, 16)
 		if err != nil || port == 0 {
-			return nil, errors.New("it takes TCP ports from 1 to 65535 with commas between them, such as 80,8080")
+			return nil, errors.New("it takes TCP ports from 1 to 65535 with commas between them, such as 80")
 		}
 		ports = append(ports, int(port))
 	}
@@ -44,15 +44,13 @@ func checkGatewayEgress(ctx context.Context, in inputs, a *access) error {
 	return failed
 }
 
-// checkGatewayEgressPort runs in cert-manager, since the kit's network policy lets that namespace's pods alone reach any
-// name on port 80.
+// checkGatewayEgressPort runs in cert-manager, since the kit's network policy lets that namespace's pods reach any name
+// on port 80.
 func checkGatewayEgressPort(ctx context.Context, in inputs, a *access, port int) error {
-	name := probeName(in, "gateway-egress-"+strconv.Itoa(port))
-	job := gatewayEgressJob(in, port)
-	job["metadata"].(map[string]any)["name"] = name
-	log, err := a.runJob(ctx, components.CertManagerNamespace, name, job)
+	log, err := runProbeJob(ctx, a, components.CertManagerNamespace, probeName(in, "gateway-egress-"+strconv.Itoa(port)),
+		gatewayEgressJob(in, port))
 	if err != nil {
-		return fmt.Errorf("%w; the probe printed:\n%s", err, log)
+		return err
 	}
 	line, err := judgeGatewayEgress(port, log)
 	if err != nil {

@@ -1004,7 +1004,7 @@ func TestFetch(t *testing.T) {
 	}
 }
 
-var podRefusingPolicies = []string{"mitstack-disallow-host-path", "mitstack-require-resource-limits", "mitstack-restrict-image-registries"}
+var podRefusingPolicies = []string{"mitstack-disallow-host-path", "mitstack-require-resource-limits", "mitstack-restrict-image-registries", "mitstack-disallow-privileged-pods"}
 
 // renderedPod is a pod spec the kit renders in a document, or in a pod template a ConfigMap of the kit holds, with the
 // manifest and the object that hold it and the namespace it starts in.
@@ -1084,7 +1084,7 @@ func refusals(t *testing.T, pod renderedPod) []string {
 	return refused
 }
 
-func TestManifests_NoPodOutsideTheSkippedNamespacesIsRefusedByTheHostPathLimitsOrRegistryPolicies(t *testing.T) {
+func TestManifests_NoPodOutsideTheSkippedNamespacesIsRefusedByTheHostPathLimitsRegistryOrPrivilegedPodPolicies(t *testing.T) {
 	skipped := policySkips(t, runnerPodPolicy(t, podRefusingPolicies[0]))
 	var refused []string
 
@@ -1369,7 +1369,7 @@ func TestManifests_APodPolicyThatReadsEphemeralContainersJudgesTheUpdateKubectlD
 		})
 	}
 
-	assert.ElementsMatch(t, []string{digestPolicy, "mitstack-restrict-image-registries"}, judged, "the pod policies that read ephemeral containers")
+	assert.ElementsMatch(t, []string{digestPolicy, "mitstack-restrict-image-registries", "mitstack-disallow-privileged-pods"}, judged, "the pod policies that read ephemeral containers")
 }
 
 // pinnedBusybox is the one busybox reference the local path provisioner and the mesh probe both pin.
@@ -1466,6 +1466,15 @@ func TestManifests_PodPoliciesJudgeWhatAPodMountsSetsAndPulls(t *testing.T) {
 		p["spec"].(map[string]any)[field] = value
 		return p
 	}
+	secured := func(context map[string]any) map[string]any {
+		c := container(mitstack, limits)
+		c["securityContext"] = context
+		return c
+	}
+	adds := func(capabilities ...any) map[string]any {
+		return secured(map[string]any{"capabilities": map[string]any{"drop": []any{"ALL"}, "add": capabilities}})
+	}
+	const privilegedPods = "mitstack-disallow-privileged-pods"
 	namespace := map[string]any{"metadata": map[string]any{"name": "app-shop"}}
 
 	for _, tc := range []struct {
@@ -1511,6 +1520,18 @@ func TestManifests_PodPoliciesJudgeWhatAPodMountsSetsAndPulls(t *testing.T) {
 		{"an image whose tag only reads like a digest is refused", digestPolicy, pod(container("ghcr.io/mitstack-eu/app:sha256-0000000000000000000000000000000000000000000000000000000000000000", limits)), false},
 		{"an init container named by its tag is refused by the digest rule", digestPolicy, with(pod(container(mitstack, limits)), "initContainers", []any{container(busyboxTag, limits)}), false},
 		{"an ephemeral container named by its tag is refused by the digest rule", digestPolicy, with(pod(container(mitstack, limits)), "ephemeralContainers", []any{container(busyboxTag, limits)}), false},
+		{"a pod that states no security context is admitted by the privileged pod rule", privilegedPods, pod(container(mitstack, limits)), true},
+		{"a pod that states false for each host namespace and for privileged is admitted", privilegedPods, with(with(with(pod(secured(map[string]any{"privileged": false})), "hostPID", false), "hostIPC", false), "hostNetwork", false), true},
+		{"a container that adds NET_BIND_SERVICE, the one the restricted level admits, is admitted", privilegedPods, pod(adds("NET_BIND_SERVICE")), true},
+		{"a privileged container is refused", privilegedPods, pod(secured(map[string]any{"privileged": true})), false},
+		{"a privileged init container is refused", privilegedPods, with(pod(container(mitstack, limits)), "initContainers", []any{secured(map[string]any{"privileged": true})}), false},
+		{"a privileged ephemeral container is refused", privilegedPods, with(pod(container(mitstack, limits)), "ephemeralContainers", []any{secured(map[string]any{"privileged": true})}), false},
+		{"a pod on its server's process IDs is refused", privilegedPods, with(pod(container(mitstack, limits)), "hostPID", true), false},
+		{"a pod on its server's shared memory is refused", privilegedPods, with(pod(container(mitstack, limits)), "hostIPC", true), false},
+		{"a pod on its server's network is refused", privilegedPods, with(pod(container(mitstack, limits)), "hostNetwork", true), false},
+		{"a container that adds SYS_ADMIN beside NET_BIND_SERVICE is refused", privilegedPods, pod(adds("NET_BIND_SERVICE", "SYS_ADMIN")), false},
+		{"a second container that adds every capability is refused", privilegedPods, pod(container(mitstack, limits), adds("ALL")), false},
+		{"an init container that adds SYS_PTRACE is refused", privilegedPods, with(pod(container(mitstack, limits)), "initContainers", []any{adds("SYS_PTRACE")}), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, testutil.Admits(t, podPolicy(t, tc.policy), tc.pod, namespace))

@@ -1,0 +1,457 @@
+//go:build apiserver
+
+// An API server with the kit's admission rules lets only Argo CD and the cluster's admin write a namespace's
+// pod-security labels, and keeps a pod that holds rights over its server out of an app's namespace at any label.
+package talosclusterkit
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/siderolabs/talos/pkg/machinery/constants"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/rollout"
+	"github.com/mitstack-eu/talos-cluster-kit/testutil"
+)
+
+const (
+	podSecurityLabel       = "pod-security.kubernetes.io/"
+	podSecurityLabelPolicy = "mitstack-pod-security-labels"
+	privilegedPodPolicy    = "mitstack-disallow-privileged-pods"
+	compliantContext       = "{allowPrivilegeEscalation: false, runAsNonRoot: true, runAsUser: 65534, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}"
+	// podSecurityAccounts are the accounts the rules judge: an app's, Argo CD's application controller with the
+	// rights the kit's Argo CD gives it, and one more with the same rights.
+	podSecurityAccounts = `
+{apiVersion: v1, kind: Namespace, metadata: {name: argocd}}
+---
+{apiVersion: v1, kind: Namespace, metadata: {name: app-shop, labels: {pod-security.kubernetes.io/enforce: restricted}}}
+---
+{apiVersion: v1, kind: Namespace, metadata: {name: app-tools, labels: {pod-security.kubernetes.io/enforce: restricted}}}
+---
+{apiVersion: v1, kind: ServiceAccount, metadata: {name: default, namespace: app-shop}}
+---
+{apiVersion: v1, kind: ServiceAccount, metadata: {name: default, namespace: app-tools}}
+---
+{apiVersion: v1, kind: ServiceAccount, metadata: {name: shop, namespace: app-shop}}
+---
+{apiVersion: v1, kind: ServiceAccount, metadata: {name: argocd-application-controller, namespace: argocd}}
+---
+{apiVersion: v1, kind: ServiceAccount, metadata: {name: other, namespace: argocd}}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: own-namespace, namespace: app-shop}
+rules:
+  - {apiGroups: [""], resources: [namespaces, namespaces/status, namespaces/finalize], verbs: [get, patch, update]}
+  - {apiGroups: [""], resources: [pods, pods/ephemeralcontainers], verbs: [get, create, patch]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: own-namespace, namespace: app-shop}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: own-namespace}
+subjects: [{kind: ServiceAccount, name: shop, namespace: app-shop}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: every-right}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin}
+subjects:
+  - {kind: ServiceAccount, name: argocd-application-controller, namespace: argocd}
+  - {kind: ServiceAccount, name: other, namespace: argocd}
+`
+)
+
+// documentsOf are the documents of the given kinds a set renders, as one file kubectl applies.
+func documentsOf(t *testing.T, set components.Set, kinds ...string) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	for _, m := range slices.Concat(set.Served, set.Inline) {
+		for _, doc := range testutil.Documents(t, m.Bytes) {
+			if kind, _ := doc["kind"].(string); slices.Contains(kinds, kind) {
+				out.WriteString("---\n")
+				out.Write(jsonOf(t, doc))
+				out.WriteString("\n")
+			}
+		}
+	}
+	return out.Bytes()
+}
+
+// sent is a command that hands body to kubectl on its input.
+func sent(body, kubectl string) []string {
+	return []string{"bash", "-c", `printf '%s' "$1" | kubectl ` + kubectl, "send", body}
+}
+
+func setLabels(namespace string, labels ...string) []string {
+	return append([]string{"kubectl", "label", "--overwrite", "namespace", namespace}, labels...)
+}
+
+func (s *apiServer) podSecurityLabels(t *testing.T, namespace string) map[string]string {
+	t.Helper()
+	var held struct {
+		Metadata struct{ Labels map[string]string }
+	}
+	require.NoError(t, json.Unmarshal(s.admin(t, nil, "get", "namespace", namespace, "-o", "json"), &held))
+	labels := map[string]string{}
+	for key, value := range held.Metadata.Labels {
+		if name, ok := strings.CutPrefix(key, podSecurityLabel); ok {
+			labels[name] = value
+		}
+	}
+	return labels
+}
+
+func TestAPIServer_OnlyArgoCDsApplicationControllerAndTheClustersAdminWriteANamespacesPodSecurityLabels(t *testing.T) {
+	server := startAPIServer(t)
+	server.admin(t, []byte(podSecurityAccounts), "apply", "-f", "-")
+	server.admin(t, documentsOf(t, components.Default(), "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"), "apply", "-f", "-")
+	assert.Eventually(t, func() bool {
+		_, err := server.asIn(t, "argocd", "other", nil, setLabels("app-tools", podSecurityLabel+"enforce=baseline", "--dry-run=server")...)
+		return err != nil
+	}, 30*time.Second, time.Second, "the API server judges a namespace's pod-security labels")
+
+	labelled := func(name, value string) string {
+		return `{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"` + name + `","labels":{"` + podSecurityLabel + `enforce":"` + value + `"}}}`
+	}
+	for _, tc := range []struct {
+		name, namespace, account string
+		command                  []string
+	}{
+		{"an app changes its own namespace's level", "app-shop", "shop", setLabels("app-shop", podSecurityLabel+"enforce=baseline")},
+		{"an app removes its own namespace's level", "app-shop", "shop", setLabels("app-shop", podSecurityLabel+"enforce-")},
+		{"an app adds the version its level is read at", "app-shop", "shop", setLabels("app-shop", podSecurityLabel+"enforce-version=v1.30")},
+		{"an app adds a warning level", "app-shop", "shop", setLabels("app-shop", podSecurityLabel+"warn=baseline")},
+		{"an app changes the level through the namespace's status", "app-shop", "shop", []string{"kubectl", "patch", "namespace", "app-shop",
+			"--subresource=status", "--type=merge", "-p", labelled("app-shop", "baseline")}},
+		{"an app changes the level through the namespace's finalizers", "app-shop", "shop",
+			sent(labelled("app-shop", "baseline"), "replace --raw /api/v1/namespaces/app-shop/finalize -f -")},
+		{"another account changes a level", "argocd", "other", setLabels("app-tools", podSecurityLabel+"enforce=baseline")},
+		{"another account removes a level", "argocd", "other", setLabels("app-tools", podSecurityLabel+"enforce-")},
+		{"another account creates a namespace with a level", "argocd", "other", sent(labelled("app-new", "baseline"), "create -f -")},
+	} {
+		t.Run("refused: "+tc.name, func(t *testing.T) {
+			out, err := server.asIn(t, tc.namespace, tc.account, nil, tc.command...)
+
+			assert.Error(t, err, "%s printed:\n%s", tc.name, out)
+			assert.Contains(t, out, "ValidatingAdmissionPolicy '"+podSecurityLabelPolicy+"'", "the refusal names the rule")
+			for _, namespace := range []string{"app-shop", "app-tools"} {
+				assert.Equal(t, map[string]string{"enforce": "restricted"}, server.podSecurityLabels(t, namespace), "the labels %s holds after it", namespace)
+			}
+		})
+	}
+
+	server.admin(t, nil, "label", "--overwrite", "namespace", "app-tools", podSecurityLabel+"enforce=privileged")
+	for _, tc := range []struct {
+		name, namespace, account string
+		command                  []string
+	}{
+		{"an app's account changes a label the rule does not name", "app-shop", "shop", setLabels("app-shop", "team=shop")},
+		{"another account changes another label", "argocd", "other", setLabels("app-tools", "team=tools")},
+		{"another account finalises a namespace and leaves its labels", "argocd", "other", []string{"bash", "-c",
+			"kubectl get namespace app-shop -o json | kubectl replace --raw /api/v1/namespaces/app-shop/finalize -f -"}},
+		{"another account creates a namespace with no level", "argocd", "other", []string{"kubectl", "create", "namespace", "app-plain"}},
+		{"Argo CD creates a namespace with a level", "argocd", rollout.ArgoCDController, sent(labelled("app-made", "restricted"), "apply --server-side -f -")},
+		{"Argo CD puts back a level that drifted", "argocd", rollout.ArgoCDController, setLabels("app-tools", podSecurityLabel+"enforce=restricted")},
+		{"Argo CD removes a level", "argocd", rollout.ArgoCDController, setLabels("app-made", podSecurityLabel+"enforce-")},
+	} {
+		t.Run("admitted: "+tc.name, func(t *testing.T) {
+			out, err := server.asIn(t, tc.namespace, tc.account, nil, tc.command...)
+
+			require.NoError(t, err, "%s printed:\n%s", tc.name, out)
+		})
+	}
+	assert.Equal(t, map[string]string{"enforce": "restricted"}, server.podSecurityLabels(t, "app-tools"), "the level Argo CD put back")
+
+	t.Run("refused: an app's account changes any label of another app's namespace", func(t *testing.T) {
+		out, err := server.asIn(t, "app-shop", "shop", nil, setLabels("app-tools", "team=shop")...)
+
+		require.Error(t, err, out)
+		assert.Contains(t, out, `cannot get resource "namespaces"`, "the refusal is RBAC's own")
+	})
+	t.Run("admitted: Talos applies a namespace with a level, as it does at a build and at a control plane's rebuild", func(t *testing.T) {
+		server.admin(t, []byte(labelled("app-built", "privileged")), "--as", constants.KubernetesTalosAdminCertCommonName, "--as-group", constants.KubernetesAdminCertOrganization,
+			"apply", "--server-side", "--field-manager=talos", "-f", "-")
+
+		assert.Equal(t, map[string]string{"enforce": "privileged"}, server.podSecurityLabels(t, "app-built"))
+	})
+}
+
+// startKyverno runs the kit's Kyverno admission controller beside the API server, which reaches its webhook there, and
+// returns its container's name.
+func (s *apiServer) startKyverno(t *testing.T) string {
+	t.Helper()
+	const namespace, account = "kyverno", "kyverno-admission-controller"
+	manifest := testutil.Manifest(t, "kyverno", components.Default().Served).Bytes
+	s.admin(t, []byte("{apiVersion: v1, kind: Namespace, metadata: {name: "+namespace+"}}"), "apply", "--server-side", "-f", "-")
+	s.admin(t, manifest, "apply", "--server-side", "--force-conflicts", "-f", "-")
+	// No controller manager runs here to fill Kyverno's aggregated ClusterRole.
+	s.admin(t, nil, "create", "clusterrolebinding", "kyverno-every-right", "--clusterrole=cluster-admin", "--serviceaccount="+namespace+":"+account)
+	deployment := testutil.Named(t, testutil.Documents(t, manifest), "Deployment", account)
+	container := testutil.Item(t, testutil.Field(t, deployment, "spec", "template", "spec"), "kyverno", "containers")
+	name := s.etcd + "-kyverno"
+	args := []string{"run", "-d", "--name", name, "--network", "container:" + s.etcd, "--tmpfs", "/.sigstore:mode=1777",
+		"-v", s.serviceAccount(t, namespace, account) + ":" + serviceAccountDir + ":ro"}
+	for _, env := range []string{"KUBERNETES_SERVICE_HOST=127.0.0.1", "KUBERNETES_SERVICE_PORT=" + apiServerPort, "INIT_CONFIG=kyverno",
+		"METRICS_CONFIG=kyverno-metrics", "KYVERNO_NAMESPACE=" + namespace, "KYVERNO_POD_NAME=kyverno-check", "KYVERNO_SERVICEACCOUNT_NAME=" + account,
+		"KYVERNO_ROLE_NAME=kyverno:admission-controller", "KYVERNO_SVC=kyverno-svc", "KYVERNO_DEPLOYMENT=" + account, "TUF_ROOT=/.sigstore"} {
+		args = append(args, "-e", env)
+	}
+	args = append(args, testutil.Field(t, container, "image").(string))
+	for _, arg := range testutil.Field(t, container, "args").([]any) {
+		args = append(args, arg.(string))
+	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			logs, _ := exec.Command("docker", "logs", "--tail", "40", name).CombinedOutput()
+			t.Logf("Kyverno's log ends:\n%s", logs)
+		}
+		_ = exec.Command("docker", "rm", "-f", name).Run()
+	})
+	testutil.Docker(t, append(args, "--serverIP=127.0.0.1:9443")...)
+	return name
+}
+
+func (s *apiServer) creates(t *testing.T, namespace, account, pod string) (string, error) {
+	t.Helper()
+	return s.asIn(t, namespace, account, nil, sent(pod, "create --dry-run=server -f -")...)
+}
+
+func podDocument(name, namespace, fields, context, image string) string {
+	return fmt.Sprintf(`apiVersion: v1
+kind: Pod
+metadata: {name: %s, namespace: %s, labels: {mitstack.dev/app: shop}}
+spec:
+  %s
+  containers:
+  - {name: app, image: %q, securityContext: %s, resources: {limits: {cpu: 100m, memory: 64Mi}}}
+`, name, namespace, fields, image, context)
+}
+
+// runnerJobPod is a job's pod as ARC's controller creates it from the scale set in, with the account the controller
+// runs as and the built-in objects it needs.
+func runnerJobPod(t *testing.T, in components.RunnerInputs) (pod, account string, needs []byte) {
+	t.Helper()
+	set, err := components.Default().WithRunners(in, testutil.ToolsImage)
+	require.NoError(t, err)
+	manifest := testutil.Manifest(t, components.RunnerScaleSetName, set.Inline).Bytes
+	docs := testutil.Documents(t, manifest)
+	template := testutil.Field(t, testutil.Kind(docs, "AutoscalingRunnerSet")[0], "spec", "template").(map[string]any)
+	metadata := template["metadata"].(map[string]any)
+	metadata["name"], metadata["namespace"] = "job", components.RunnersNamespace
+	account = testutil.Field(t, testutil.Kind(docs, "RoleBinding")[0], "subjects", "0", "name").(string)
+	needs = slices.Concat(builtInObjects(t, slices.Concat(testutil.Manifest(t, "mitstack-runners", set.Served).Bytes, []byte("\n---\n"), manifest)),
+		[]byte("---\n{apiVersion: v1, kind: ServiceAccount, metadata: {name: "+account+", namespace: "+components.RunnersNamespace+"}}\n"))
+	return string(jsonOf(t, map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": metadata, "spec": template["spec"]})), account, needs
+}
+
+func TestAPIServer_AnAppsNamespaceAtAnyLevelRefusesAPodWithRightsOverItsServerAndTakesACompliantOneAndOnlyARunnerClusterTakesAJobsPod(t *testing.T) {
+	image := pinnedBusybox(t)
+	server := startAPIServer(t)
+	kyverno := server.startKyverno(t)
+	server.admin(t, []byte(podSecurityAccounts), "apply", "-f", "-")
+	server.admin(t, nil, "label", "--overwrite", "namespace", "app-shop", podSecurityLabel+"enforce=privileged")
+	server.admin(t, documentsOf(t, components.Default(), "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding", "ValidatingPolicy"), "apply", "--server-side", "-f", "-")
+	refusedBy := func(policy, namespace, account, pod string) func() bool {
+		return func() bool {
+			out, err := server.creates(t, namespace, account, pod)
+			return err != nil && strings.Contains(out, policy)
+		}
+	}
+	hostPath := podDocument("host-path", "app-shop", "volumes: [{name: host, hostPath: {path: /srv}}]", compliantContext, image)
+	require.Eventually(t, refusedBy("mitstack-disallow-host-path", "app-shop", "shop", hostPath), 3*time.Minute, 2*time.Second, "Kyverno judges an app's pods")
+	hostPID := podDocument("host-pid", "app-shop", "hostPID: true", compliantContext, image)
+	assert.Eventually(t, refusedBy(privilegedPodPolicy, "app-shop", "shop", hostPID), 30*time.Second, 2*time.Second, "Kyverno judges an app's pods by %s", privilegedPodPolicy)
+
+	for _, tc := range []struct{ name, fields, context string }{
+		{"a privileged container", "", "{privileged: true}"},
+		{"a privileged init container", "initContainers: [{name: init, image: '" + image + "', securityContext: {privileged: true}, resources: {limits: {cpu: 100m, memory: 64Mi}}}]", compliantContext},
+		{"its server's processes", "hostPID: true", compliantContext},
+		{"its server's shared memory", "hostIPC: true", compliantContext},
+		{"the added capability SYS_ADMIN", "", "{capabilities: {add: [SYS_ADMIN]}}"},
+	} {
+		t.Run("a namespace at privileged refuses a pod with "+tc.name, func(t *testing.T) {
+			out, err := server.creates(t, "app-shop", "shop", podDocument("refused", "app-shop", tc.fields, tc.context, image))
+
+			assert.Error(t, err, out)
+			assert.Contains(t, out, privilegedPodPolicy, "the refusal names the rule")
+		})
+	}
+	t.Run("a namespace keeps its own name label, by which the rule skips a system namespace", func(t *testing.T) {
+		out, err := server.asIn(t, "app-shop", "shop", nil, setLabels("app-shop", "kubernetes.io/metadata.name=kube-system")...)
+		require.NoError(t, err, out)
+
+		out, err = server.creates(t, "app-shop", "shop", hostPID)
+
+		assert.Error(t, err, out)
+		assert.Contains(t, out, privilegedPodPolicy, "the refusal names the rule")
+	})
+	t.Run("a namespace at restricted takes a compliant pod that adds NET_BIND_SERVICE", func(t *testing.T) {
+		context := strings.Replace(compliantContext, "drop: [ALL]", "drop: [ALL], add: [NET_BIND_SERVICE]", 1)
+
+		out, err := server.creates(t, "argocd", rollout.ArgoCDController, podDocument("web", "app-tools", "", context, image))
+
+		require.NoError(t, err, out)
+	})
+	t.Run("a compliant pod is admitted at its creation and at its restart, and takes a debug container only without rights over its server", func(t *testing.T) {
+		compliant := podDocument("shop", "app-shop", "", compliantContext, image)
+		for _, moment := range []string{"creation", "restart"} {
+			server.admin(t, nil, "delete", "pod", "shop", "-n", "app-shop", "--ignore-not-found", "--now")
+			out, err := server.asIn(t, "argocd", rollout.ArgoCDController, nil, sent(compliant, "create -f -")...)
+			require.NoError(t, err, "at its %s: %s", moment, out)
+		}
+		debug := func(profile string) (string, error) {
+			return server.asIn(t, "app-shop", "shop", nil, "kubectl", "debug", "pod/shop", "--image="+image, "--profile="+profile, "--", "true")
+		}
+
+		refused, err := debug("sysadmin")
+		assert.Error(t, err, refused)
+		assert.Contains(t, refused, privilegedPodPolicy, "the refusal names the rule")
+		admitted, err := debug("restricted")
+		assert.NoError(t, err, admitted)
+	})
+
+	t.Run("the node report's Pod Security fixture is refused by Pod Security and by no rule of the kit", func(t *testing.T) {
+		const probe = "mitstack-admission-probe"
+		fixture, err := os.ReadFile("report/admission/pod-security-restricted.yaml")
+		require.NoError(t, err)
+		server.admin(t, []byte("{apiVersion: v1, kind: Namespace, metadata: {name: "+probe+", labels: {"+podSecurityLabel+"enforce: restricted}}}\n---\n"+
+			"{apiVersion: v1, kind: ServiceAccount, metadata: {name: default, namespace: "+probe+"}}"), "apply", "-f", "-")
+
+		out, err := server.creates(t, "argocd", rollout.ArgoCDController, string(fixture))
+		require.Error(t, err, out)
+		assert.Contains(t, out, `violates PodSecurity "restricted:latest"`)
+
+		server.admin(t, nil, "label", "--overwrite", "namespace", probe, podSecurityLabel+"enforce=privileged")
+		out, err = server.creates(t, "argocd", rollout.ArgoCDController, string(fixture))
+		assert.NoError(t, err, out)
+	})
+
+	isolated := runnerInputs()
+	isolated.IsolateJobs = true
+	shared, account, needs := runnerJobPod(t, runnerInputs())
+	server.admin(t, needs, "apply", "-f", "-")
+	own, _, needs := runnerJobPod(t, isolated)
+	server.admin(t, needs, "apply", "-f", "-")
+	for name, pod := range map[string]string{"a privileged Docker daemon": shared, "its own user namespace": own} {
+		t.Run("a cluster with no runners refuses a job's pod with "+name+" in a namespace named as the runners' own", func(t *testing.T) {
+			out, err := server.creates(t, components.RunnersNamespace, account, pod)
+
+			assert.Error(t, err, out)
+			assert.Contains(t, out, privilegedPodPolicy, "the refusal names the rule")
+		})
+	}
+	server.admin(t, documentsOf(t, components.Default().WithRunnerServices(), "ValidatingPolicy"), "apply", "--server-side", "--force-conflicts", "-f", "-")
+	for name, pod := range map[string]string{"a privileged Docker daemon": shared, "its own user namespace": own} {
+		t.Run("a cluster with runners takes a job's pod with "+name, func(t *testing.T) {
+			var out string
+			admitted := func() (ok bool) {
+				var err error
+				out, err = server.creates(t, components.RunnersNamespace, account, pod)
+				return err == nil
+			}
+
+			assert.Eventually(t, admitted, time.Minute, 2*time.Second, "the runners' controller creates a job's pod")
+			if t.Failed() {
+				t.Log(out)
+			}
+		})
+	}
+	t.Run("a cluster with runners still refuses an app's pod with its server's processes", func(t *testing.T) {
+		out, err := server.creates(t, "app-shop", "shop", hostPID)
+
+		assert.Error(t, err, out)
+		assert.Contains(t, out, privilegedPodPolicy, "the refusal names the rule")
+	})
+	t.Run("with Kyverno stopped the API server still refuses an app a change of its namespace's level", func(t *testing.T) {
+		testutil.Docker(t, "stop", kyverno)
+
+		out, err := server.asIn(t, "app-shop", "shop", nil, setLabels("app-shop", podSecurityLabel+"enforce=baseline")...)
+
+		assert.Error(t, err, out)
+		assert.Contains(t, out, "ValidatingAdmissionPolicy '"+podSecurityLabelPolicy+"'", "the refusal names the rule")
+	})
+}
+
+// readmeCommands is the first shell block under a heading of the README.
+func readmeCommands(t *testing.T, heading string) string {
+	t.Helper()
+	readme, err := os.ReadFile("README.md")
+	require.NoError(t, err)
+	_, section, found := strings.Cut(string(readme), "\n"+heading+"\n")
+	require.True(t, found, "the README has no heading %q", heading)
+	_, block, found := strings.Cut(section, "\n```bash\n")
+	require.True(t, found, "no shell block follows %q", heading)
+	commands, _, _ := strings.Cut(block, "\n```\n")
+	return commands
+}
+
+func TestAPIServer_TheReadmesUpdateCheckReadsOnlyAndNamesAChangedNamespaceAndEachRefusedPodAndPrintsNothingOnceBothAreGone(t *testing.T) {
+	set := components.Default().WithRunnerServices()
+	carried := slices.Concat(set.Served, set.Inline)
+	files, err := rollout.Release{Components: carried, ToolsImage: testutil.ToolsImage, RepoURL: "https://github.com/acme/shop-cluster"}.Files("acme/shop-cluster")
+	require.NoError(t, err)
+	repository := sharedDir(t)
+	for _, f := range append(files, rollout.File{Path: "cluster/app-shop-namespace.json",
+		Bytes: []byte(`{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"app-shop","labels":{"` + podSecurityLabel + `enforce":"restricted"}}}`)}) {
+		require.NoError(t, os.MkdirAll(filepath.Join(repository, filepath.Dir(f.Path)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(repository, f.Path), f.Bytes, 0o644))
+	}
+	server := startAPIServer(t)
+	var installed bytes.Buffer
+	for _, m := range carried {
+		installed.WriteString("\n---\n")
+		installed.Write(m.Bytes)
+	}
+	server.admin(t, builtInObjects(t, installed.Bytes()), "apply", "--server-side", "-f", "-")
+	server.admin(t, []byte(podSecurityAccounts), "apply", "-f", "-")
+	server.admin(t, nil, "delete", "namespace", "app-tools", "--wait=false")
+	server.admin(t, nil, "wait", "--for=condition=Established", "customresourcedefinition/validatingpolicies.policies.kyverno.io", "--timeout=60s")
+	server.admin(t, documentsOf(t, set, "ValidatingPolicy"), "apply", "--server-side", "-f", "-")
+	server.admin(t, []byte(`
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: reader}
+rules: [{apiGroups: ["*"], resources: ["*"], verbs: [get, list]}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: reader}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: reader}
+subjects: [{kind: ServiceAccount, name: reader, namespace: argocd}]
+`), "apply", "-f", "-")
+	server.admin(t, nil, "create", "serviceaccount", "reader", "-n", "argocd")
+	check := readmeCommands(t, "### What to check before a running cluster takes the pod-security rules")
+	run := func() string {
+		out, err := server.asIn(t, "argocd", "reader", []string{"-v", repository + ":/repository:ro", "-w", "/repository", "--read-only", "--tmpfs", "/tmp"},
+			"bash", "-euo", "pipefail", "-c", check)
+		require.NoError(t, err, out)
+		return out
+	}
+	require.Empty(t, run(), "a cluster that holds what its repository states")
+	image := pinnedBusybox(t)
+	cronJob := jsonOf(t, map[string]any{"apiVersion": "batch/v1", "kind": "CronJob", "metadata": map[string]any{"name": "nightly", "namespace": "app-shop"},
+		"spec": map[string]any{"schedule": "0 3 * * *", "jobTemplate": map[string]any{"spec": map[string]any{"template": map[string]any{"spec": map[string]any{
+			"restartPolicy": "Never", "containers": []any{map[string]any{"name": "app", "image": image, "securityContext": map[string]any{"capabilities": map[string]any{"add": []any{"SYS_ADMIN"}}}}}}}}}}})
+	server.admin(t, nil, "label", "--overwrite", "namespace", "app-shop", podSecurityLabel+"enforce=privileged", podSecurityLabel+"warn=baseline")
+	server.admin(t, []byte(podDocument("host-tools", "app-shop", "hostPID: true", compliantContext, image)+"---\n"+string(cronJob)), "apply", "-f", "-")
+
+	planted := run()
+
+	assert.Equal(t, "Namespace app-shop: "+podSecurityLabel+"enforce is privileged, and the repository states restricted\n"+
+		"Namespace app-shop: "+podSecurityLabel+"warn is baseline, and the repository states nothing\n"+
+		"Pod app-shop/host-tools\nCronJob app-shop/nightly\n", planted)
+	server.admin(t, nil, "label", "--overwrite", "namespace", "app-shop", podSecurityLabel+"enforce=restricted", podSecurityLabel+"warn-")
+	server.admin(t, nil, "delete", "pod/host-tools", "cronjob/nightly", "-n", "app-shop", "--now")
+	assert.Empty(t, run(), "once the label is back and both are gone")
+}

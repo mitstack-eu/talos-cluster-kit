@@ -608,6 +608,7 @@ func TestDefault_ServesEachManifestWhoseAbsenceFailsClosedUnderItsTalosNameAndKe
 		"mitstack-database-slices", "local-path-provisioner-namespace", "mitstack-local-path-flows", "mitstack-strict-mtls",
 		"mitstack-mesh-cloudnative-pg", "mitstack-require-mesh", "mitstack-require-strict-mtls", "mitstack-disallow-host-path",
 		"mitstack-require-resource-limits", "mitstack-restrict-image-registries", "mitstack-require-image-digest",
+		"mitstack-pod-security-labels", "mitstack-disallow-privileged-pods",
 	}, inline, "the default manifests each node carries inline")
 }
 

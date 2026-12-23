@@ -225,11 +225,13 @@ func TestWithRunnerServices_HoldsTheControllerAndNamespaceButNoScaleSetAndLeaves
 	assert.Equal(t, string(before), string(manifestSums(base)), "the set WithRunnerServices reads")
 }
 
-func TestWithRunnerServices_ExemptsTheRunnersNamespaceFromTheThreePoliciesAndKeepsTheirNames(t *testing.T) {
+var exemptingRunners = []string{"mitstack-restrict-image-registries", "mitstack-require-resource-limits", "mitstack-disallow-host-path", "mitstack-disallow-privileged-pods"}
+
+func TestWithRunnerServices_ExemptsTheRunnersNamespaceFromTheFourPoliciesAndKeepsTheirNames(t *testing.T) {
 	base := components.Default()
 	set := base.WithRunnerServices()
 
-	for _, name := range []string{"mitstack-restrict-image-registries", "mitstack-require-resource-limits", "mitstack-disallow-host-path"} {
+	for _, name := range exemptingRunners {
 		t.Run(name, func(t *testing.T) {
 			before := testutil.Documents(t, inSet(t, base, name).Bytes)
 			variant := inSet(t, set, name)
@@ -269,12 +271,11 @@ func withoutRunnersNamespace(node any) any {
 
 func TestWithRunnerServices_RendersEveryOtherManifestOfTheDefaultSetByteForByte(t *testing.T) {
 	base := components.Default()
-	exempting := []string{"mitstack-restrict-image-registries", "mitstack-require-resource-limits", "mitstack-disallow-host-path"}
 	set := base.WithRunnerServices()
 
 	var changed, missing []string
 	for _, m := range slices.Concat(base.Served, base.Inline) {
-		if slices.Contains(exempting, m.Name) {
+		if slices.Contains(exemptingRunners, m.Name) {
 			continue
 		}
 		if got := inSet(t, set, m.Name); got.SHA256() != m.SHA256() {

@@ -19,11 +19,12 @@ import (
 
 // partOf is the written file of each template the kit renders only as a part of another manifest.
 var partOf = map[string]string{
-	"components/harbor/setup.yaml": "components/harbor/harbor.yaml",
-	"report/mesh-probe.yaml":       "report/report.yaml",
-	"report/security-scan.yaml":    "report/report.yaml",
-	"rollout/handover.yaml":        "rollout/rollout.yaml",
-	"rollout/openbao-rollout.yaml": "rollout/rollout.yaml",
+	"components/harbor/setup.yaml":                 "components/harbor/harbor.yaml",
+	"components/openbao-setup/openbao-engine.yaml": "rollout/rollout.yaml",
+	"report/mesh-probe.yaml":                       "report/report.yaml",
+	"report/security-scan.yaml":                    "report/report.yaml",
+	"rollout/handover.yaml":                        "rollout/rollout.yaml",
+	"rollout/openbao-rollout.yaml":                 "rollout/rollout.yaml",
 }
 
 var (
@@ -102,6 +103,8 @@ func TestRun_WritesWhatAClusterAppliesOnlyForAHarborThatTakesPushesOrKeepsItsLay
 	dir := writtenSet(t)
 	for _, tc := range []struct{ name, file, holds string }{
 		{"the container that copies OpenBao's Harbor engine", "components/openbao/openbao.yaml", "- name: harbor-engine\n"},
+		{"the Job that registers the Harbor engine", "rollout/rollout.yaml", "name: mitstack-openbao-engine-register\n"},
+		{"the Job that settles the Harbor engine", "rollout/rollout.yaml", "name: mitstack-openbao-engine-settle\n"},
 		{"the route a push logs in through", "components/harbor/harbor.yaml", "name: openbao-public\n"},
 		{"the volume claim of a registry with no bucket", "components/harbor/harbor.yaml", "kind: PersistentVolumeClaim\nmetadata:\n  name: harbor-registry\n"},
 	} {

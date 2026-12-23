@@ -197,7 +197,7 @@ func TestCheckHarbor_AnUpgradeFailsUnlessASyncSinceItBeganRanBothEngineJobsToThe
 		{name: "both Jobs succeeded", upgrade: engineUpgrade{began: began}, synced: engineSync("Succeeded", "Succeeded")},
 		{name: "a new cluster, whatever its sync ran", synced: lastSync{finished: syncStart}},
 		{name: "the last sync is older than the upgrade", upgrade: engineUpgrade{began: syncStart.Add(time.Second)}, synced: engineSync("Succeeded", "Succeeded"),
-			says: "finished at 2026-12-08T03:00:00Z, before this run's upgrade began at 2026-12-08T03:00:01Z"},
+			says: "the last sync of component-openbao finished at 2026-12-08T03:00:00Z, before this run's upgrade began at 2026-12-08T03:00:01Z"},
 		{name: "the settle Job failed", upgrade: engineUpgrade{began: began}, synced: engineSync("Succeeded", "Failed"),
 			says: "mitstack-openbao-engine-settle did not succeed"},
 		{name: "the sync ran no hook", upgrade: engineUpgrade{began: began}, synced: lastSync{finished: syncStart},
@@ -279,7 +279,7 @@ func TestCheckHarbor_AnUpgradeWhoseSetupJobsLeftNoEventStillChecksTheEngine(t *t
 
 		err := checkHarborWith(context.Background(), scratchInputs(true), run)
 
-		require.ErrorContains(t, err, "Harbor's setup Jobs")
+		require.ErrorContains(t, err, "the setup Jobs of Harbor")
 		assert.Equal(t, settles, calls.settles, "the settle Jobs the run started, upgraded %t", upgraded)
 		assert.Zero(t, calls.bucketsAsked, "the buckets the run asks Scaleway for")
 	}

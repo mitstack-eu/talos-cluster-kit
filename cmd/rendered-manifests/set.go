@@ -7,9 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path"
-	"regexp"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/ProtonMail/go-crypto/openpgp"
@@ -52,22 +50,10 @@ const rolloutPath = "rollout/rollout.yaml"
 // documents holds each rendered document once, by the path in the kit of the file it is rendered from.
 type documents map[string][][]byte
 
-var documentStart = regexp.MustCompile(`(?m)^---[ \t]*$`)
-
-func split(manifest []byte) [][]byte {
-	var docs [][]byte
-	for _, doc := range documentStart.Split(string(manifest), -1) {
-		if doc = strings.TrimSpace(doc); doc != "" {
-			docs = append(docs, []byte(doc))
-		}
-	}
-	return docs
-}
-
 // add keeps each document of manifest under name, less those in written and those name holds already.
 func (d documents) add(name string, manifest []byte, written [][]byte) {
-	for _, doc := range split(manifest) {
-		held := func(other []byte) bool { return bytes.Equal(other, doc) }
+	for _, doc := range rollout.SplitDocuments(manifest) {
+		held := func(other []byte) bool { return bytes.Equal(bytes.TrimSpace(other), bytes.TrimSpace(doc)) }
 		if !slices.ContainsFunc(written, held) && !slices.ContainsFunc(d[name], held) {
 			d[name] = append(d[name], doc)
 		}
@@ -111,7 +97,7 @@ func (d documents) addRelease(release rollout.Release) error {
 			name = own
 		}
 		d.add(name, m.Bytes, nil)
-		written[rollout.ComponentFile(m.Name)] = split(m.Bytes)
+		written[rollout.ComponentFile(m.Name)] = rollout.SplitDocuments(m.Bytes)
 	}
 	files, err := release.Files(repository)
 	if err != nil {
@@ -128,8 +114,9 @@ func fileExists(name string) bool {
 	return err == nil
 }
 
-// examplePlanes are a plane that hosts the platform and one that does not, which between them switch on every option
-// that renders a manifest, and the state both render from.
+// examplePlanes are a plane that hosts the platform, whose Harbor keeps its layers in a bucket and takes a repository's
+// pushes, the same plane with a Harbor that keeps them on the cluster's disks, a plane that hosts none and so runs no
+// Harbor, and the state they render from.
 func examplePlanes() ([]controlplane.Plane, controlplane.State, error) {
 	ca, err := gateway.NewCA(time.Now(), time.Hour, []netip.Addr{netip.MustParseAddr("10.0.0.2")})
 	if err != nil {
@@ -150,10 +137,13 @@ func examplePlanes() ([]controlplane.Plane, controlplane.State, error) {
 	hosting.Runners = &isolated
 	hosting.Hosting = &controlplane.Hosting{Repository: repository, GuardOnlyLabel: "example.com/guard-only", GuardOnlyValue: "yes"}
 	hosting.Harbor = &components.HarborInputs{Host: "registry.example.com", Bucket: "example-layers", Region: "nl-ams",
-		Endpoint: "https://s3.example.com", LeaseResource: "example.registry-bucket"}
+		Endpoint: "https://s3.example.com", LeaseResource: "example.registry-bucket",
+		Pushers: []components.HarborPusher{{Repository: "123456789", Project: "example"}}}
 	hosting.Snapshots = components.SnapshotTarget{Bucket: "example-backups", Region: "nl-ams", Endpoint: "https://s3.example.com",
 		LeaseResource: "example.backup-bucket"}
-	return []controlplane.Plane{hosting, tenant}, controlplane.State{
+	onDisk := hosting
+	onDisk.Harbor = &components.HarborInputs{Host: hosting.Harbor.Host}
+	return []controlplane.Plane{hosting, onDisk, tenant}, controlplane.State{
 		Networks: []controlplane.Network{{ID: 1}}, Firewalls: []controlplane.Firewall{{ID: 1}},
 		LoadBalancers: map[controlplane.Role][]controlplane.LoadBalancer{
 			controlplane.RoleIngress: {{Location: controlplane.GatewayLocation, PublicIPv4: "203.0.113.10"}}},

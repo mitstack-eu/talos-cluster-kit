@@ -270,7 +270,7 @@ func (c carried) withMarker(stated []byte, heads []documentHead, wave int) carri
 func keepCarried(m components.Manifest) ([]byte, []documentHead, error) {
 	var out bytes.Buffer
 	var heads []documentHead
-	for _, doc := range append(splitDocuments(m.Bytes), splitDocuments(m.Hooks)...) {
+	for _, doc := range append(SplitDocuments(m.Bytes), SplitDocuments(m.Hooks)...) {
 		var head documentHead
 		if err := yaml.Unmarshal(doc, &head); err != nil {
 			return nil, nil, fmt.Errorf("the component %s: %w", m.Name, err)
@@ -377,9 +377,9 @@ func (h documentHead) kitHookForEverySync() bool {
 	return false
 }
 
-// splitDocuments cuts a YAML stream at each line that is only a document marker, which a block scalar cannot hold at
+// SplitDocuments cuts a YAML stream at each line that is only a document marker, which a block scalar cannot hold at
 // the start of a line.
-func splitDocuments(stream []byte) [][]byte {
+func SplitDocuments(stream []byte) [][]byte {
 	var docs [][]byte
 	var current []byte
 	for line := range bytes.Lines(stream) {

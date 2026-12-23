@@ -1701,16 +1701,19 @@ still serves each request, and the report still reads each app's answer.
 Traefik also limits how long one request may take to arrive, its whole body
 included. On `websecure`, the entry point for port 443, which the registry and
 every app share, the limit is fifteen minutes. It is the `readTimeout` that
-`components/render/traefik-values.yaml` sets. On `web`, for port 80, it is
-Traefik's own default of 60 seconds. The limit decides which uploads finish,
-because a client sends an image layer to the registry as one request. A layer
-of 800 MB needs 13.3 MB/s to arrive within 60 seconds, and 0.9 MB/s within
-fifteen minutes. A layer that needs longer than that fails.
+`components/render/traefik-values.yaml` sets. The limit decides which uploads
+finish, because a client sends an image layer to the registry as one request. A
+layer of 800 MB fits within fifteen minutes from 0.9 MB/s on, and a layer that
+needs longer fails. On `web`, for port 80, the limit is Traefik's own default of
+60 seconds. A push never meets that one, since a client reaches the registry over
+HTTPS on port 443.
 
 When the limit passes, Traefik ends an upload that is still arriving and
 answers with an error status of its own. A client still sending over HTTP/2
-reads 502. Any other client reads 504 or 499, and Traefik uses 499, its code for
-a client that closed the request, although the client is still there. The
+reads 502. Any other client reads 504 or 499, and the same upload can read
+either. Traefik answers by the first error it meets, which is its own timeout
+for 504 and the request's cancellation for 499. Traefik's name for 499 is a
+client that closed the request, although this client is still there. The
 registry or app behind Traefik sees only a client that went away. Traefik logs
 the reason at debug level, and the kit runs Traefik at `INFO`, so Traefik's log
 shows no line for it.
@@ -10451,6 +10454,7 @@ The cluster's own repository is made private, in the GitHub organisation
 on: Harbor, and the cluster autoscaler with `-autoscaler`. Harbor takes one of
 two flags, `-harbor` for its layers in a bucket or `-harbor-on-disk` for its
 layers on the cluster's disks, and the run refuses both together. With
+`-harbor-slow-push` beside either, the run also sends Harbor one slow layer. With
 `-autoscaler` the worker pool keeps one worker and may grow to two, which
 leaves the autoscaler room to order one server.
 
@@ -10853,6 +10857,44 @@ clone has checked out, and the run checks out and runs from it, so that commit
 must know the flag. From the repository's root,
 `git grep -n harbor-on-disk "$(git rev-parse HEAD)" -- cmd/scratch-cluster/main.go`
 prints the flag when it does.
+
+`-harbor-slow-push <duration>` beside `-harbor-on-disk` proves how the cluster
+takes a push that arrives slowly, such as a large layer over a slow line. Use it
+for a change to anything between a client and the registry. After Harbor's check,
+your own machine sends one layer of 32 MiB of random bytes to Harbor's public
+name, evenly over at least that duration, and reads it back by its digest. A
+duration of `90s` passes Traefik's default limit of 60 seconds. The flag also
+works beside `-harbor`, but there a push has no bucket key to store the layer
+with, so it proves nothing about the way in.
+
+```bash
+(cd cmd/scratch-cluster && go run . -label "$label" -commit "$(git rev-parse HEAD)" -tools-image "$tools_image" \
+  -harbor-on-disk -harbor-slow-push 90s)
+```
+
+The run first waits up to ten minutes until Argo CD reads Traefik healthy on
+the newest commit of the cluster's repository. Without that wait, a second run
+that upgrades the cluster could push through the Traefik it is about to replace.
+It pushes into the project Harbor's own check uses and with that check's login,
+which it reads from the cluster. It keeps the password in its own memory, and
+prints neither the password nor a token.
+
+It then prints the layer's size, the HTTP version, how long the upload lasted,
+the status that came back and the digest it read back. When the upload is cut
+off, it prints the status and the second at which it ended, such as `502 Bad
+Gateway: Bad Gateway after 60.0 of the 90.0 seconds it was to last`, and the run
+exits with status 1. A connection that breaks with no answer has no HTTP version
+and no status, so the run prints the second and the error instead.
+
+To show that a change is what lets a slow push through, run the command twice
+with one label. Give the first run the commit before the change in `-commit`. Its
+push must fail, so read the line that starts with `the slow push failed`, since
+another failed check gives the run the same exit status. Then give the second run
+the commit with the change, which upgrades the same cluster and whose push must
+pass. Each commit needs a tools image of its own, built from a branch whose head
+is that commit with the `gh workflow run` lines above. Start both runs from a
+clone that has this flag. The run copies its own command into the commit it
+builds, so the first commit may be older than the flag.
 
 When you are done, delete everything the run made. The teardown needs the same
 label and keys as the run, so in a new shell set `WORKSPACE` and `label` and

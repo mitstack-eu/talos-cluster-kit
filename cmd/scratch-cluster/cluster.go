@@ -292,6 +292,9 @@ func buildCluster(ctx context.Context, in inputs) error {
 	} else {
 		unfinished = errors.Join(unfinished, checkApplications(ctx, access))
 	}
+	if in.harborSlowPush > 0 {
+		unfinished = errors.Join(unfinished, checkSlowPush(ctx, in, access, harborNamed))
+	}
 	unfinished = errors.Join(unfinished, checkGatewayEgress(ctx, in, access))
 	return errors.Join(unfinished, checkEgressGuard(ctx, in, access))
 }

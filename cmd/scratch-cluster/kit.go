@@ -89,6 +89,9 @@ func commitRunArgs(in inputs) []string {
 	case in.harbor:
 		args = append(args, "-harbor")
 	}
+	if in.harborSlowPush > 0 {
+		args = append(args, "-harbor-slow-push", in.harborSlowPush.String())
+	}
 	if in.autoscaler {
 		args = append(args, "-autoscaler")
 	}

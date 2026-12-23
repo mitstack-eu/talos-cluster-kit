@@ -2102,7 +2102,7 @@ controller starts each later job on the new image.
 | `components/runners.go` | `RunnerImage`, `RunnerInputs`, its checks, `Set.WithRunnerServices` and `Set.WithRunners`, which renders one scale set for each size the room holds, and `dockerBridges`, the interfaces Istio reroutes out of a job's pod |
 | `components/runner_sizes.go` | The three `RunnerSize`s, with the CPU and memory each container of a job's pod asks for and is limited to, and `RunnerRoom` with its `MaxRunners`, `Shortfalls` and `Notes` |
 | `pools/runners.go` | `pools.RunnerRoom`, which reads each server's room from the pools and the newest node report |
-| `operator/robotcluster/runnerroom.go` | `fillRunnerRoom`, which puts that room on the runner inputs of the plane a subscribe, an observe or an upgrade's dry run judges the cluster with |
+| `operator/robotcluster/runnerroom.go` | `fillRunnerRoom`, which puts that room on the cluster's runner inputs. A subscribe, an upgrade, its dry run and an observe all call it |
 | `runner/Dockerfile`, `runner/tools.txt`, `runner/awscli.env` and `runner/gh.env` | The kit's runner image, the list of the apt packages it adds, and the pinned AWS CLI and GitHub CLI releases |
 | `runnerimage_test.go` and `dind_test.go` | The checks of the built runner image and of the rendered dind container's daemon under Docker |
 | `components/runners/runners.yaml` | The namespace and its Cilium policy |

@@ -9612,6 +9612,11 @@ It compares the gateways the same way the upgrade does, so both name the same
 gateways. After an upgrade that stopped part way, the plan names only the
 gateways still built from the earlier list.
 
+On a cluster that runs CI jobs, the list holds the runner images only while a
+worker has room for a job. The plan therefore reads that room as the upgrade
+does, from the server types Hetzner offers and the newest node report. A Cloud
+pool the upgrade refuses gets the same refusal from the plan.
+
 The [node report](#what-the-node-report-carries) is what the cluster sends
 mitstack about each node and the images it runs. The plan also refuses
 wherever the upgrade refuses before it replaces a gateway. A cluster built

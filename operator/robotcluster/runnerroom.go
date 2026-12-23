@@ -23,7 +23,7 @@ func fillRunnerRoom(ctx context.Context, p controlplane.Plane, d contract.Desire
 	}
 	newest, err := reports.newest(ctx, true, time.Time{})
 	if err != nil {
-		return err
+		return fmt.Errorf("the runners' room: %w", err)
 	}
 	placed := pools.Pools{Cloud: pool}
 	if len(p.WorkerAddresses) > 0 {

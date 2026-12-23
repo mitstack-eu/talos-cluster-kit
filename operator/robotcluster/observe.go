@@ -317,7 +317,6 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 		return refused, nil
 	}
 	reports := k.reportsOf(d)
-	p = k.judgingGateways(ctx, p, d, reports)
 	st, err := p.Read(ctx)
 	if err != nil {
 		return contract.Observation{}, err
@@ -352,7 +351,7 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 	if p.Harbor, err = k.harborFor(d); err != nil {
 		return operator.Unknown("the cluster's Harbor cannot be named: " + operator.RefusalDetail(err)), nil
 	}
-	if err := fillRunnerRoom(ctx, p, d, st, reports); err != nil {
+	if p, err = k.judgingGateways(ctx, p, d, st, reports); err != nil {
 		return roomUnread(err)
 	}
 	problems := p.Problems(ctx, st)

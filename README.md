@@ -1858,6 +1858,8 @@ answers nothing from outside the private network, so the builder carries the
 signal. `controlplane/scripts/build-image.sh`, which both builders run, builds
 the image while the mirror fills, then asks `https://10.0.0.2/v2/` under the
 gateway's CA every 10 seconds, for about 40 minutes at most, until it answers.
+It takes that CA from the machine configuration it builds the image with, where
+the `TrustedRootsConfig` document `mitstack-gateway` holds it.
 Only then does it write its disk and power off. The plane creates a node only
 from the snapshot of that disk, so every node boots after the mirror is
 complete. While the builder waits, `NextStep` returns no change and `Problems`
@@ -2857,9 +2859,13 @@ holds the signature policy to the same.
 
 `mitstack-disallow-host-path`, `mitstack-require-resource-limits`,
 `mitstack-restrict-image-registries` and `mitstack-disallow-privileged-pods`
-skip every namespace the other policies skip. They also skip the last six
-namespaces of the table below, because the components the kit installs there
-run from upstream registries, set no limits or mount a host path. `traefik`,
+skip every namespace the other policies skip. They also skip the six
+from `traefik` to `local-path-storage` in the table below, because the
+components the kit installs there
+run from upstream registries, set no limits or mount a host path. Those reasons
+belong to the first three policies. `mitstack-disallow-privileged-pods` takes
+the same list so that the four policies skip the same namespaces, and the parts
+the kit installs in those six ask for none of the rights it refuses. `traefik`,
 `cert-manager`, `openbao` and `external-secrets` exist only on a cluster that
 hosts the platform. `mitstack-runners` exists only on a cluster with
 [runner services](docs/runner-services.md). Such a cluster runs a variant of
@@ -3983,12 +3989,18 @@ leaves the cluster.
 ### How the report tries each admission rule
 
 The `mitstack-admission-probe` namespace enforces Pod Security `restricted`
-and holds one fixture per rule in `report/admission/`, each breaking its own
+and holds the six fixtures in `report/admission/`, each breaking one
 rule and no other. Five are Deployments, which Pod Security only warns about,
 so the Kyverno rule they break is what refuses them. The sixth,
 `pod-security-restricted`, is a Pod whose container leaves out
 `allowPrivilegeEscalation: false`, a setting `restricted` asks for. It breaks no
 Kyverno rule, so Pod Security's own message is what refuses it.
+
+The report tries no other rule. `mitstack-require-mesh`,
+`mitstack-disallow-privileged-pods` and `mitstack-pod-security-labels` are among
+those with no fixture. The tests in `apiserver_podsecurity_test.go` hold the
+last two against a real API server.
+
 The `admission-fixtures` ConfigMap holds each fixture as one line of JSON.
 The gateways mirror every image an inline manifest names on a line of its
 own, and a fixture's images exist only to be refused.
@@ -6384,7 +6396,8 @@ everything a control-plane node boots with.
 | The machine configuration with the cluster's keys | In the builder's user data, gzipped |
 | The default set's inline manifests, without their YAML comments | Inside the machine configuration |
 | The node report, the topology labeller, the cluster tokens and the cluster's Application, each rendered for one cluster | Inside the machine configuration |
-| `controlplane/scripts/build-image.sh` without its comment lines, and the gateway CA's certificate | In the builder's user data |
+| `controlplane/scripts/build-image.sh` without its comment lines | In the builder's user data, gzipped |
+| The gateway CA's certificate, by which the script and the nodes trust the gateway | Once, inside the machine configuration, where the script reads it |
 | The node report's, its outside probe's, the security scan's, the labeller's and the cluster tokens' scripts | In the tools image at `tools.ScriptDir`, where each command names its script's path |
 | Each served manifest | From the gateway, which copies it out of the tools image |
 | The hosting set's inline manifests, the runner services' package caches, and the signature policy of a cluster that has a signer list, each without its YAML comments | From the serving server, where the builder fetches them |
@@ -6484,8 +6497,8 @@ their limit too. Every install in
 the test takes one set of the cluster's keys and one draw of every other value
 an install mints, each from a fixed seed, so the builder logs the same size on
 every run. The serving server of a cluster that hosts the platform keeps one
-size within a test process, but moved by 68 bytes between the processes
-measured. The test fails when any server's user data leaves less than 1,024
+size within a test process, but moves by some bytes between
+processes. The test fails when any server's user data leaves less than 1,024
 bytes of the limit, and it logs each size.
 
 The reserve covers what the test does not hold at its largest. A block's names
@@ -6500,19 +6513,19 @@ of the reserve, 1,024 less 544, and a set that gzip shortens less than the
 held one takes from those.
 
 Each size below is the server's user data in bytes. With that proof script,
-that signer list and the seeds' keys, the builder takes 29,276 bytes, 29,296
-when its apps run on workers, 29,392 on a cluster that hosts the platform and
-29,408 when it does both. The lease job, its empty Secret and the address of
-its served right over finished Jobs add about 240 bytes, or about 290 on a
+that signer list and the seeds' keys, the builder takes 29,929 bytes, 29,941
+when its apps run on workers, 30,557 on a cluster that hosts the platform and
+30,565 when it does both. The lease job, its empty Secret and the address of
+its served right over finished Jobs add about 350 bytes, or about 440 on a
 cluster that hosts the platform, so the largest builder, on a cluster that does
-both, takes 29,700, which leaves 2,044 bytes before the 1,024-byte reserve.
+both, takes 31,001, which leaves 743 bytes before the 1,024-byte reserve.
 The signer list costs the builder only the address and key of the serving
 server. The serving server carries the policy, and takes about 10,400 bytes,
-or about 29,950 on a cluster that hosts the platform. Test processes have read
-that second size at 29,931 to 29,999 bytes, so it leaves at least 2,769 of
+or about 30,975 on a cluster that hosts the platform. Test processes have read
+that second size at 30,971 to 30,979 bytes, so it leaves at least 1,789 of
 Hetzner's 32,768 bytes free. With a one-line proof script and no signer list,
 as the tests in `controlplane/render_test.go` and `controlplane/hosting_test.go` log it, the
-builder takes about 26,400 and 26,600 bytes. Those two sizes move by up to
+builder takes about 27,200 and 27,900 bytes. Those two sizes move by up to
 about 200 bytes from one run to the next, since those tests mint new keys on
 each run instead of taking the seeds.
 
@@ -7217,10 +7230,12 @@ Neither rule stops a pod that already runs, and you can still scale down or
 delete its Deployment. After the Update, though, Kyverno refuses each new pod
 that breaks the pod rule, and each new or changed pod template that breaks it.
 Such an app can neither start a new pod nor deploy. The label rule leaves each
-label as it finds it. The check names both before the Update.
+label as it finds it. Before the Update, the check names each pod and controller
+that breaks the pod rule, and each Pod Security label that differs from what the
+repository states.
 
 Run it in a checkout of the cluster repository's `main` branch, with `kubectl`
-pointed at the cluster. It needs `jq`, and an account that may list
+pointed at the cluster. It needs `jq`, and an account that may get and list
 namespaces, pods, the controllers that make pods and Kyverno's policies. It
 reads only, and changes nothing on the cluster:
 

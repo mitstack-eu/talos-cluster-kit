@@ -255,7 +255,7 @@ kind: CronJob
 metadata: {name: nightly, namespace: app-shop}
 spec:
   schedule: "0 3 * * *"
-  jobTemplate: {spec: {template: {spec: {restartPolicy: Never, containers: [
+  jobTemplate: {spec: {template: {metadata: {labels: {mitstack.dev/app: shop}}, spec: {restartPolicy: Never, containers: [
     {name: app, image: %q, securityContext: {capabilities: {add: [SYS_ADMIN]}}, resources: {limits: {cpu: 100m, memory: 64Mi}}}]}}}}
 `, image)
 }

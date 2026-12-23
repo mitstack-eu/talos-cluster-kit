@@ -813,27 +813,27 @@ func TestHosting_ServesTraefikOnNodePorts30080And30081OnEveryNode(t *testing.T) 
 }
 
 func TestHosting_TraefikTrustsTheLoadBalancersProxyProtocolOnWebAndWebsecureFromTheIngressLoadBalancerAlone(t *testing.T) {
-	committed, err := components.HostingServed().PublishingIngress([]netip.Addr{netip.MustParseAddr("198.51.100.7")})
-	require.NoError(t, err)
-
-	for name, served := range map[string][]components.Manifest{
-		"the set every gateway serves": hostingSet(t, testutil.HostingInputs(t)).Served,
-		"the set a block commits":      committed.Served,
-	} {
-		daemonSet := namedDocument(t, testutil.Manifest(t, "traefik", served), "DaemonSet", "traefik")
-		var proxyArgs []string
-		for _, container := range testutil.Field(t, daemonSet, "spec", "template", "spec", "containers").([]any) {
-			for _, arg := range testutil.ListOf(container.(map[string]any)["args"]) {
-				if strings.Contains(arg.(string), "proxyProtocol") {
-					proxyArgs = append(proxyArgs, arg.(string))
-				}
-			}
-		}
-
+	for name, traefik := range traefikInEachSet(t) {
 		assert.ElementsMatch(t, []string{
 			"--entryPoints.web.proxyProtocol.trustedIPs=10.0.0.4/32",
 			"--entryPoints.websecure.proxyProtocol.trustedIPs=10.0.0.4/32",
-		}, proxyArgs, "the PROXY protocol arguments of Traefik in %s", name)
+		}, testutil.TraefikArgs(t, traefik, "proxyProtocol"), "the PROXY protocol arguments of Traefik in %s", name)
+	}
+}
+
+func TestHosting_TraefikGivesARequestFifteenMinutesToArriveOnWebsecureAndKeepsItsOwnLimitsOnWeb(t *testing.T) {
+	for name, traefik := range traefikInEachSet(t) {
+		assert.Equal(t, []string{"--entryPoints.websecure.transport.respondingTimeouts.readTimeout=15m"}, testutil.TraefikArgs(t, traefik, "respondingTimeouts"), "the time limits of Traefik in %s", name)
+	}
+}
+
+func traefikInEachSet(t *testing.T) map[string]components.Manifest {
+	t.Helper()
+	committed, err := components.HostingServed().PublishingIngress([]netip.Addr{netip.MustParseAddr("198.51.100.7")})
+	require.NoError(t, err)
+	return map[string]components.Manifest{
+		"the set every gateway serves": testutil.Manifest(t, "traefik", hostingSet(t, testutil.HostingInputs(t)).Served),
+		"the set a block commits":      testutil.Manifest(t, "traefik", committed.Served),
 	}
 }
 

@@ -2768,7 +2768,6 @@ API server itself refuses a change to a namespace's Pod Security level, as
 Kubernetes judges each new pod by the labels on its namespace. A label whose
 key starts with `pod-security.kubernetes.io/` names a Pod Security level, such
 as `restricted`, and says whether a pod outside it is refused or only reported.
-Whoever writes those labels therefore decides what may run there.
 
 Two writers may add, change or remove such a label. Every other account keeps
 the rest of its rights over a namespace, such as writing another label.
@@ -2792,9 +2791,8 @@ reads this refusal, unless the namespace already carries that value:
 only Argo CD's application controller and the cluster's admin add, change or remove a namespace's pod-security.kubernetes.io labels
 ```
 
-An app's own Argo CD project must admit no object outside its namespace.
-The application controller applies an app's repository too, so a project that
-admitted a Namespace would let that repository state these labels.
+An app's own Argo CD project must admit no object outside its namespace. Only
+the cluster repository then states a namespace and its labels.
 
 `TestAPIServer_OnlyArgoCDsApplicationControllerAndTheClustersAdminWriteANamespacesPodSecurityLabels`
 in `apiserver_podsecurity_test.go` sends each kind of write to a real API
@@ -2810,11 +2808,11 @@ never sees that update, because a rule that names a resource leaves out its
 subresources.
 
 The first policy of the registry rule, the digest rule or the privileged pod
-rule names only `pods` in its resource rule. Kyverno copies such a pod policy onto the pod template of
-six kinds of controller (Deployments, StatefulSets, DaemonSets, Jobs, CronJobs
-and ReplicaSets), so it refuses such a controller at its creation. Kyverno
-calls this copy autogen. It copies a
-policy only when `CanAutoGen` in its
+rule names only `pods` in its resource rule. Kyverno copies such a pod policy
+onto the pod template of six kinds of controller (Deployments, StatefulSets,
+DaemonSets, Jobs, CronJobs and ReplicaSets), so it refuses such a controller at
+its creation. Kyverno calls this copy autogen. It copies a policy only when
+`CanAutoGen` in its
 [`support.go`](https://github.com/kyverno/kyverno/blob/v1.20.0/pkg/cel/autogen/support.go)
 accepts the rule. Kyverno v1.19.1, the release the kit ran before v1.20.0,
 accepted only a rule whose one resource is `pods`. Had the first policy also
@@ -7228,11 +7226,13 @@ The other is the policy `mitstack-disallow-privileged-pods`.
 
 Neither rule stops a pod that already runs, and you can still scale down or
 delete its Deployment. After the Update, though, Kyverno refuses each new pod
-that breaks the pod rule, and each new or changed pod template that breaks it.
-Such an app can neither start a new pod nor deploy. The label rule leaves each
-label as it finds it. Before the Update, the check names each pod and controller
-that breaks the pod rule, and each Pod Security label that differs from what the
-repository states.
+that breaks the pod rule. It also refuses each new controller whose pods would
+break the rule, and each change to a controller's pods that leaves them breaking
+it. Such an app can neither deploy nor start a pod again, also after a restart
+or the loss of its server. The label rule leaves each label as it finds it.
+
+Before the Update, the check names each pod and controller that breaks the pod
+rule, and each Pod Security label that differs from what the repository states.
 
 Run it in a checkout of the cluster repository's `main` branch, with `kubectl`
 pointed at the cluster. It needs `jq`, and an account that may get and list

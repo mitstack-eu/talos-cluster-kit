@@ -1305,20 +1305,44 @@ func TestCollector_TheNodeCopyMasksASecretInJSONBetweenTheUnicodeSpacesTalosTrim
 }
 
 // Talos's copy of apid prints a name before the time on some lines, and a field may hold an object with a time of its own.
-func TestCollector_TheNodeCopyTakesALinesOwnTimeAndNoneThatAFieldsObjectHolds(t *testing.T) {
-	now, markers := time.Now().UTC().Truncate(time.Microsecond), []string{rand.Text(), rand.Text(), rand.Text()}
+func TestCollector_TheNodeCopyTakesALinesOwnTimeAndLevelAndNoneThatAFieldsObjectHolds(t *testing.T) {
+	now, markers := time.Now().UTC().Truncate(time.Microsecond), []string{rand.Text(), rand.Text(), rand.Text(), rand.Text()}
 	const goLayout = "2006/01/02 15:04:05.000000"
 	old := now.Add(-2 * time.Hour)
+	deep := strings.Repeat(`{"at":`, 40) + `{"time":"` + old.Format(time.RFC3339Nano) + `","level":"debug","urls":[{}]}` + strings.Repeat("}", 40)
 	got, others := startNodeCopy(t, map[string]string{
 		"apid.log":     old.Format(goLayout) + " server.go:10: already shipped\napid/director " + now.Format(goLayout) + " director.go:82: " + markers[0] + "\n",
 		"ext-shop.log": `{"msg":"` + markers[1] + `","cert":{"time":"` + old.Format(time.RFC3339Nano) + `"}}` + "\n",
 		"etcd.log":     `{"level":"info","msg":"an {\"odd\"} ` + markers[2] + `","ts":"` + now.Format(time.RFC3339Nano) + `"}` + "\n",
+		"kubelet.log": `{"level":"info","ts":"` + old.Format(time.RFC3339Nano) + `","msg":"already shipped"}` + "\n" +
+			`{"peer":` + deep + `,"level":"error","ts":"` + now.Format(time.RFC3339Nano) + `","msg":"` + markers[3] + `"}` + "\n",
 	}).awaitEach(t, markers)
 
-	assert.Empty(t, others, "the line an earlier copy shipped")
+	assert.Empty(t, others, "the lines an earlier copy shipped")
 	assert.Equal(t, now, got[0].at.UTC(), "the time apid's line names")
 	assert.Equal(t, time.Unix(0, 0), got[1].at, "a line that names no time of its own")
 	assert.Equal(t, now, got[2].at.UTC(), "the time after a message with braces")
+	assert.Equal(t, now, got[3].at.UTC(), "the time after a field that holds objects")
+	assert.Equal(t, logspb.SeverityNumber_SEVERITY_NUMBER_ERROR, got[3].severity, "the level after a field that holds objects")
+}
+
+func TestCollector_TheNodeCopyShipsALineOfJSONWhoseTimeItCannotReadUnderItsOwnLevelBelowALineItLeavesOut(t *testing.T) {
+	now, markers := time.Now().UTC(), []string{rand.Text(), rand.Text(), rand.Text(), rand.Text()}
+	above := func(age time.Duration) string {
+		return `{"level":"info","ts":"` + now.Add(-age).Format(time.RFC3339Nano) + `","msg":"above"}` + "\n"
+	}
+	got, others := startNodeCopy(t, map[string]string{
+		"etcd.log":     above(2*time.Hour) + `{"level":"error","msg":"` + markers[0] + `"}` + "\n",
+		"kubelet.log":  above(2*time.Hour) + `{"level":"error","ts":"` + now.Format(time.RFC3339Nano) + `","msg":"` + markers[1] + `","peer":{"id":` + "\n",
+		"ext-shop.log": above(2*time.Hour) + `{"level":"error","ts":1700000000,"msg":"` + markers[2] + `"}` + "\n",
+		"trustd.log":   above(time.Minute) + `{"level":"error","msg":"` + markers[3] + `"}` + "\n",
+	}).awaitEach(t, markers)
+
+	assert.Equal(t, []string{"above"}, others, "the lines above, less those an earlier copy shipped")
+	for i, want := range map[int]string{0: "names no time", 2: "names its time in seconds", 3: "names no time, below a line that is shipped"} {
+		assert.Equal(t, logspb.SeverityNumber_SEVERITY_NUMBER_ERROR, got[i].severity, "the level of a line that %s", want)
+	}
+	assert.Contains(t, got[1].body, `"level":"error"`, "a line that is cut off, as text")
 }
 
 func collectorConfig(t *testing.T, docs []map[string]any, which string) string {

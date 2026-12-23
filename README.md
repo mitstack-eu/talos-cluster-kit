@@ -10449,11 +10449,12 @@ only once their workers stand in two locations or more.
 
 With `-gateway-egress-ports` the gateways forward the TCP ports you list
 beside 443, to any outside address. The run hands the list to the kit as
-`robotcluster.Config.GatewayEgressPorts`, so it proves the setting an operator
-gives its own cluster. Without the flag the gateways forward 443 alone. To
-open port 80, add `-gateway-egress-ports 80` to the `go run` line below, and
-put commas between several ports. The run refuses a value that is not a list
-of ports from 1 to 65535.
+`robotcluster.Config.GatewayEgressPorts`, so it proves the setting a cluster
+operator gives its own cluster. Without the flag the gateways forward 443
+alone. To open port 80, add `-gateway-egress-ports 80` to the `go run` line
+below. The flag takes several ports with commas between them, but the check
+described next passes for port 80 alone. The run refuses a value that is not a
+list of ports from 1 to 65535.
 
 Once the cluster stands, the run starts one Job for each listed port. The
 Job's pod fetches `http://example.com:<port>/` and prints the HTTP status it

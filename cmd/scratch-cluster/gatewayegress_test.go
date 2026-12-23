@@ -131,18 +131,19 @@ func fakeCertManagerJobs(t *testing.T, logs ...string) (*access, *[]string) {
 	return &access{kube: srv.Client(), base: srv.URL}, &started
 }
 
-func TestCheckGatewayEgress_RunsOneJobAPortBeside443AndFailsNamingEachPortWithNoAnswer(t *testing.T) {
-	api, started := fakeCertManagerJobs(t, "egress 000 28\n", "egress 200 0\n", "egress 000 7\n")
+func TestCheckGatewayEgress_RunsOneJobForEachListedPortAndFailsNamingEachPortWithNoAnswer(t *testing.T) {
+	api, started := fakeCertManagerJobs(t, "egress 000 28\n", "egress 000 28\n", "egress 200 0\n", "egress 000 7\n")
 	in := inputs{label: "mit7286", toolsImage: testToolsImage, gatewayEgressPorts: []int{25, 443, 80, 8080}}
 
 	err := checkGatewayEgress(context.Background(), in, api)
 
-	require.Len(t, *started, 3, "one Job a port, and none for 443, which every gateway forwards")
-	for i, port := range []string{"25", "80", "8080"} {
+	require.Len(t, *started, 4, "one Job for each listed port, so none is left out unsaid")
+	for i, port := range []string{"25", "443", "80", "8080"} {
 		assert.True(t, strings.HasPrefix((*started)[i], "gateway-egress-"+port+"-mit7286-"), "Job %d is %q; want it named for port %s", i, (*started)[i], port)
 	}
-	require.Error(t, err, "two ports got no answer")
+	require.Error(t, err, "three ports got no answer")
 	assert.Contains(t, err.Error(), "http://example.com:25/ (curl exit 28)")
+	assert.Contains(t, err.Error(), "http://example.com:443/ (curl exit 28)")
 	assert.Contains(t, err.Error(), "http://example.com:8080/ (curl exit 7)")
 	assert.NotContains(t, err.Error(), "http://example.com:80/", "the port that answered")
 }

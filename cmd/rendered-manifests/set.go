@@ -64,11 +64,11 @@ func split(manifest []byte) [][]byte {
 	return docs
 }
 
-// add keeps each document of manifest that neither stated nor an earlier manifest of name holds.
-func (d documents) add(name string, manifest []byte, stated [][]byte) {
+// add keeps each document of manifest under name, less those in written and those name holds already.
+func (d documents) add(name string, manifest []byte, written [][]byte) {
 	for _, doc := range split(manifest) {
 		held := func(other []byte) bool { return bytes.Equal(other, doc) }
-		if !slices.ContainsFunc(stated, held) && !slices.ContainsFunc(d[name], held) {
+		if !slices.ContainsFunc(written, held) && !slices.ContainsFunc(d[name], held) {
 			d[name] = append(d[name], doc)
 		}
 	}
@@ -100,8 +100,10 @@ func renderedDocuments() (documents, error) {
 	return out, nil
 }
 
+// addRelease adds each component under its own path, and under rolloutPath only what the files a cluster's repository
+// receives hold beyond the components.
 func (d documents) addRelease(release rollout.Release) error {
-	stated := map[string][][]byte{}
+	written := map[string][][]byte{}
 	for _, m := range release.Components {
 		name := m.Path
 		// A cluster's repository holds the control plane's own manifests beside the components, not under its package.
@@ -109,14 +111,14 @@ func (d documents) addRelease(release rollout.Release) error {
 			name = own
 		}
 		d.add(name, m.Bytes, nil)
-		stated[rollout.ComponentFile(m.Name)] = split(m.Bytes)
+		written[rollout.ComponentFile(m.Name)] = split(m.Bytes)
 	}
 	files, err := release.Files(repository)
 	if err != nil {
 		return err
 	}
 	for _, f := range files {
-		d.add(rolloutPath, f.Bytes, stated[f.Path])
+		d.add(rolloutPath, f.Bytes, written[f.Path])
 	}
 	return nil
 }

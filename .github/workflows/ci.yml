@@ -49,9 +49,9 @@ jobs:
         with:
           go-version-file: go.mod
 
-      # The charts as the tree holds them, which the template's scan judges, are the commit the rendered ones are judged
-      # against, so a chart's own finding stops nothing here and one the kit's change to a chart adds does.
-      - name: Render what a cluster applies over a commit of the charts it is made from
+      # The scan carries a finding the first commit's charts hold already, since the template's own scan judges those. A
+      # finding the kit's rendering adds to a chart is new against that commit and stops the job.
+      - name: Commit the charts as the tree holds them, then render what a cluster applies in their place
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/rendered"

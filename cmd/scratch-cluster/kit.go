@@ -98,6 +98,9 @@ func commitRunArgs(in inputs) []string {
 	if in.everyLocation {
 		args = append(args, "-every-location")
 	}
+	if in.telemetry {
+		args = append(args, "-telemetry")
+	}
 	if len(in.gatewayEgressPorts) > 0 {
 		args = append(args, "-gateway-egress-ports", joinPorts(in.gatewayEgressPorts))
 	}

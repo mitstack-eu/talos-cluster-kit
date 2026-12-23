@@ -24,7 +24,6 @@ import (
 	"github.com/siderolabs/talos/pkg/machinery/config/types/k8s"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/network"
 	"github.com/siderolabs/talos/pkg/machinery/config/types/security"
-	"github.com/siderolabs/talos/pkg/machinery/config/types/v1alpha1"
 	"github.com/siderolabs/talos/pkg/machinery/constants"
 	"go.yaml.in/yaml/v4"
 
@@ -46,8 +45,7 @@ var ErrKubernetesMinorJump = errors.New("the kit moves a node's Kubernetes withi
 
 // Rerender renders the configuration this kit release gives the running node from its own keys, cluster, addresses
 // and name, on the Kubernetes patch release the kit pins, whose images alone the cluster's mirror serves, keeping the
-// manifests it applied at install since Argo CD carries each later change of a component, and keeping the log
-// forwarding the node already runs.
+// manifests it applied at install since Argo CD carries each later change of a component.
 func Rerender(running []byte, release string, opts ...RerenderOption) ([]byte, error) {
 	if release == "" {
 		return nil, errors.New("rerender names no release for the node's annotation")
@@ -81,12 +79,6 @@ func Rerender(running []byte, release string, opts ...RerenderOption) ([]byte, e
 
 // RerenderOption changes what Rerender gives a running node beside what its configuration holds.
 type RerenderOption func(*Cluster)
-
-// ForwardingLogs has the node send each Talos service's lines and the kernel's to the telemetry Collector's host copy,
-// which a cluster exporting telemetry runs.
-func ForwardingLogs() RerenderOption {
-	return func(c *Cluster) { c.ForwardsLogs = true }
-}
 
 // VerifyingKubelets has a control-plane node's API server verify each kubelet's serving certificate, which only a
 // cluster whose every kubelet serves one its authority signed may take without losing logs and exec.
@@ -127,25 +119,12 @@ func readRunning(cfg machineryconfig.Provider) (Cluster, Node, machine.Type, err
 		return Cluster{}, Node{}, 0, incomplete{fmt.Errorf("read the running configuration: %w", err)}
 	}
 	c := r.Cluster
-	c.ForwardsLogs = forwardsLogs(raw.MachineConfig.MachineLogging)
 	c.APIAddresses = append(c.APIAddresses, otherAPIAddresses(raw.MachineConfig.MachineCertSANs, c.APIAddresses)...)
 	n := r.node
 	if n.Labels, err = c.ownLabels(role, r.labels); err != nil {
 		return Cluster{}, Node{}, 0, err
 	}
 	return c, n, role, nil
-}
-
-// forwardsLogs reports whether the node sends its lines to the Collector's host copy, the one log destination the kit
-// renders, so a destination set by other means is not taken for it.
-func forwardsLogs(logging *v1alpha1.LoggingConfig) bool {
-	if logging == nil {
-		return false
-	}
-	want := loopbackLogURL(components.ServiceLogPort).String()
-	return slices.ContainsFunc(logging.LoggingDestinations, func(d v1alpha1.LoggingDestination) bool {
-		return d.LoggingEndpoint != nil && d.LoggingEndpoint.URL != nil && d.LoggingEndpoint.String() == want
-	})
 }
 
 // acceptAPIServerCA gives a worker's bundle the API server's CA it trusts, since a worker holds that CA without its key

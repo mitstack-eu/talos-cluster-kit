@@ -6,7 +6,6 @@ import (
 	"net/netip"
 	"net/url"
 	"path/filepath"
-	"strconv"
 
 	"github.com/siderolabs/talos/pkg/machinery/cel"
 	"github.com/siderolabs/talos/pkg/machinery/cel/celenv"
@@ -167,21 +166,6 @@ func (c Cluster) adaptV1Alpha1(d *v1alpha1.Config) {
 	if d.ClusterConfig.EtcdConfig != nil {
 		d.ClusterConfig.EtcdConfig.EtcdAdvertisedSubnets = []string{c.Network.String()}
 	}
-	if !c.ForwardsLogs {
-		return
-	}
-	// Talos sends the kernel's lines through this destination too, as the service kernel, so a kernel log sink beside it
-	// would send each of them twice.
-	d.MachineConfig.MachineLogging = &v1alpha1.LoggingConfig{
-		LoggingDestinations: []v1alpha1.LoggingDestination{{
-			LoggingEndpoint: &v1alpha1.Endpoint{URL: loopbackLogURL(components.ServiceLogPort)},
-			LoggingFormat:   "json_lines",
-		}},
-	}
-}
-
-func loopbackLogURL(port int) *url.URL {
-	return &url.URL{Scheme: "tcp", Host: "127.0.0.1:" + strconv.Itoa(port)}
 }
 
 func (c Cluster) documents(role machine.Type, n Node) []config.Document {

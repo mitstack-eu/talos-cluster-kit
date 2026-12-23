@@ -238,6 +238,28 @@ spec:
 `, name, namespace, fields, image, context)
 }
 
+// workload is an apps/v1 controller of one replica that makes the given pod.
+func workload(t *testing.T, kind, pod string, owners ...any) []byte {
+	t.Helper()
+	made := testutil.Documents(t, []byte(pod))[0]
+	metadata := made["metadata"].(map[string]any)
+	return jsonOf(t, map[string]any{"apiVersion": "apps/v1", "kind": kind,
+		"metadata": map[string]any{"name": metadata["name"], "namespace": metadata["namespace"], "ownerReferences": owners},
+		"spec": map[string]any{"replicas": 1, "selector": map[string]any{"matchLabels": metadata["labels"]},
+			"template": map[string]any{"metadata": map[string]any{"labels": metadata["labels"]}, "spec": made["spec"]}}})
+}
+
+func cronJobAddingSysAdmin(image string) string {
+	return fmt.Sprintf(`apiVersion: batch/v1
+kind: CronJob
+metadata: {name: nightly, namespace: app-shop}
+spec:
+  schedule: "0 3 * * *"
+  jobTemplate: {spec: {template: {spec: {restartPolicy: Never, containers: [
+    {name: app, image: %q, securityContext: {capabilities: {add: [SYS_ADMIN]}}, resources: {limits: {cpu: 100m, memory: 64Mi}}}]}}}}
+`, image)
+}
+
 // runnerJobPod is a job's pod as ARC's controller creates it from the scale set in, with the account the controller
 // runs as and the built-in objects it needs.
 func runnerJobPod(t *testing.T, in components.RunnerInputs) (pod, account string, needs []byte) {
@@ -261,6 +283,10 @@ func TestAPIServer_AnAppsNamespaceAtAnyLevelRefusesAPodWithRightsOverItsServerAn
 	kyverno := server.startKyverno(t)
 	server.admin(t, []byte(podSecurityAccounts), "apply", "-f", "-")
 	server.admin(t, nil, "label", "--overwrite", "namespace", "app-shop", podSecurityLabel+"enforce=privileged")
+	before := podDocument("before", "app-shop", "", "{capabilities: {add: [SYS_ADMIN]}}", image)
+	server.admin(t, []byte(strings.Replace(before, "metadata: {", "metadata: {finalizers: [example.com/hold], ", 1)), "apply", "-f", "-")
+	server.admin(t, workload(t, "Deployment", before), "apply", "-f", "-")
+	server.admin(t, []byte(cronJobAddingSysAdmin(image)), "apply", "-f", "-")
 	server.admin(t, documentsOf(t, components.Default(), "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding", "ValidatingPolicy"), "apply", "--server-side", "-f", "-")
 	refusedBy := func(policy, namespace, account, pod string) func() bool {
 		return func() bool {
@@ -285,6 +311,23 @@ func TestAPIServer_AnAppsNamespaceAtAnyLevelRefusesAPodWithRightsOverItsServerAn
 
 			assert.Error(t, err, out)
 			assert.Contains(t, out, privilegedPodPolicy, "the refusal names the rule")
+		})
+	}
+	for _, tc := range []struct {
+		name, target, change string
+		refused              bool
+	}{
+		{"a pod loses its finalizer", "pod/before", `{"metadata":{"finalizers":null}}`, false},
+		{"a Deployment scales down", "deployment/before", `{"spec":{"replicas":0}}`, false},
+		{"a CronJob is suspended", "cronjob/nightly", `{"spec":{"suspend":true}}`, false},
+		{"a Deployment changes its pods and keeps the setting", "deployment/before", `{"spec":{"template":{"spec":{"containers":[{"name":"app","args":["true"]}]}}}}`, true},
+		{"a Deployment drops the setting", "deployment/before", `{"spec":{"template":{"spec":{"containers":[{"name":"app","securityContext":{"capabilities":null}}]}}}}`, false},
+	} {
+		t.Run("a workload the cluster held before the rule: "+tc.name, func(t *testing.T) {
+			out, err := server.asIn(t, "argocd", "other", nil, "kubectl", "patch", tc.target, "-n", "app-shop", "-p", tc.change)
+
+			assert.Equal(t, tc.refused, err != nil, out)
+			assert.Equal(t, tc.refused, strings.Contains(out, privilegedPodPolicy), "the refusal names the rule: %s", out)
 		})
 	}
 	t.Run("a namespace keeps its own name label, by which the rule skips a system namespace", func(t *testing.T) {
@@ -442,18 +485,30 @@ subjects: [{kind: ServiceAccount, name: reader, namespace: argocd}]
 	}
 	require.Empty(t, run(), "a cluster that holds what its repository states")
 	image := pinnedBusybox(t)
-	cronJob := jsonOf(t, map[string]any{"apiVersion": "batch/v1", "kind": "CronJob", "metadata": map[string]any{"name": "nightly", "namespace": "app-shop"},
-		"spec": map[string]any{"schedule": "0 3 * * *", "jobTemplate": map[string]any{"spec": map[string]any{"template": map[string]any{"spec": map[string]any{
-			"restartPolicy": "Never", "containers": []any{map[string]any{"name": "app", "image": image, "securityContext": map[string]any{"capabilities": map[string]any{"add": []any{"SYS_ADMIN"}}}}}}}}}}})
+	planted := cronJobAddingSysAdmin(image) + fmt.Sprintf(`---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: nightly-1, namespace: app-shop, ownerReferences: [{apiVersion: batch/v1, kind: CronJob, name: nightly, uid: nightly, controller: true}]}
+spec: {template: {spec: {restartPolicy: Never, containers: [{name: app, image: %q, securityContext: {capabilities: {add: [SYS_ADMIN]}}}]}}}
+---
+`, image)
+	for _, name := range []string{"host-tools", "finished"} {
+		planted += podDocument(name, "app-shop", "hostPID: true", compliantContext, image) + "---\n"
+	}
+	web := podDocument("web", "app-shop", "hostIPC: true", compliantContext, image)
+	deployment := map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "name": "web", "uid": "web", "controller": true}
+	planted += string(workload(t, "Deployment", web)) + "\n---\n" + string(workload(t, "ReplicaSet", web, deployment))
 	server.admin(t, nil, "label", "--overwrite", "namespace", "app-shop", podSecurityLabel+"enforce=privileged", podSecurityLabel+"warn=baseline")
-	server.admin(t, []byte(podDocument("host-tools", "app-shop", "hostPID: true", compliantContext, image)+"---\n"+string(cronJob)), "apply", "-f", "-")
+	server.admin(t, []byte(planted), "apply", "-f", "-")
+	server.admin(t, nil, "patch", "pod/finished", "-n", "app-shop", "--subresource=status", "-p", `{"status":{"phase":"Succeeded"}}`)
 
-	planted := run()
+	named := run()
 
 	assert.Equal(t, "Namespace app-shop: "+podSecurityLabel+"enforce is privileged, and the repository states restricted\n"+
 		"Namespace app-shop: "+podSecurityLabel+"warn is baseline, and the repository states nothing\n"+
-		"Pod app-shop/host-tools\nCronJob app-shop/nightly\n", planted)
+		"Pod app-shop/host-tools\nDeployment app-shop/web\nCronJob app-shop/nightly\n", named, "no finished pod, and no object a Deployment or CronJob made")
 	server.admin(t, nil, "label", "--overwrite", "namespace", "app-shop", podSecurityLabel+"enforce=restricted", podSecurityLabel+"warn-")
 	server.admin(t, nil, "delete", "pod/host-tools", "cronjob/nightly", "-n", "app-shop", "--now")
-	assert.Empty(t, run(), "once the label is back and both are gone")
+	server.admin(t, nil, "patch", "deployment/web", "-n", "app-shop", "-p", `{"spec":{"template":{"spec":{"hostIPC":null}}}}`)
+	assert.Empty(t, run(), "the ReplicaSet and the Job of a controller put right stay behind")
 }

@@ -36,11 +36,7 @@ func autoscaled(e *robotclustertest.Env) {
 
 func settledAutoscaled(t *testing.T, opts ...robotclustertest.Option) *robotclustertest.Env {
 	t.Helper()
-	e := robotclustertest.New(t, cloudOnlySub, append(opts, autoscaled)...)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the install: %s", obs.StatusDetail)
-	e.EnsureOrWait("the subscribe that carries the release")
-	return e
+	return settleWithRelease(robotclustertest.New(t, cloudOnlySub, append(opts, autoscaled)...))
 }
 
 var tokenFile = rollout.ComponentFile(components.AutoscalerTokenComponent)

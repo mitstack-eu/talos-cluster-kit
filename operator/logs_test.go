@@ -669,6 +669,20 @@ func TestLogsReader_ARequestNamingNoFilterAnswersThePlaceableLinesOfItsOwnSubscr
 	}
 }
 
+func TestLogsReader_ReadsHarborsTheEgressGuardsAndTheSteadyAnchorsNamespacesOfItsOwnClusterAlone(t *testing.T) {
+	for _, namespace := range []string{"harbor", "mitstack-egress", "mitstack-steady"} {
+		t.Run(namespace, func(t *testing.T) {
+			store := newFakeStore(t, podLine(namespace, "pod-1", clusterSub, 2*time.Minute, "own cluster's line"),
+				podLine(namespace, "pod-1", "sub_other_cluster", time.Minute, "another cluster's line"))
+
+			lines, err := readerFor(store).Read(context.Background(), logsRequest(store, withOwn(t, contract.LogsFilters{}, map[string]string{"namespace": namespace})))
+
+			require.NoError(t, err)
+			assert.Equal(t, []string{"2026-11-30T11:58:00Z " + namespace + "/pod-1 own cluster's line"}, lines)
+		})
+	}
+}
+
 func TestLogsReader_AServiceBesideANamespaceOrPodAndASecondOrgsNamespaceAnswerNoLineAndAskTheStoreNothing(t *testing.T) {
 	for name, filters := range map[string]contract.LogsFilters{
 		"a service beside a namespace": withOwn(t, contract.LogsFilters{Service: "etcd"}, map[string]string{"namespace": "kube-system"}),

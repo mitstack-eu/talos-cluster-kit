@@ -45,13 +45,7 @@ func newDedicated(t *testing.T, opts ...robotclustertest.Option) *robotclusterte
 
 // imageServerJobs are the files main holds of Jobs that order a worker's image server.
 func imageServerJobs(e *robotclustertest.Env) []string {
-	var jobs []string
-	for path := range e.GitHub.RepoFiles(e.Repo()) {
-		if workerimage.IsDedicatedPath(path) {
-			jobs = append(jobs, path)
-		}
-	}
-	return jobs
+	return heldPaths(e, workerimage.IsDedicatedPath)
 }
 
 // untilImageServerJob subscribes until main holds a Job that orders the image server.
@@ -111,9 +105,7 @@ func TestDedicatedWorker_AClusterWhoseAutoscalerIsOnKeepsItsTokenOnceTheWorkerIs
 		e.Params["cloudPoolMin"], e.Params["cloudPoolMax"], e.Params["cloudPoolIdleMinutes"] = "1", "4", "15"
 	})
 
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
-	e.EnsureOrWait("the subscribe that carries the release")
+	settleWithRelease(e)
 
 	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server")
 	token, held := sealedToken(e)
@@ -292,10 +284,7 @@ func settledDedicatedRunners(t *testing.T) *robotclustertest.Env {
 	e := newDedicated(t, withRunners(sharedPool), cloudPoolOf("cx43", 6), func(e *robotclustertest.Env) {
 		e.Params["cloudPoolLocations"], e.Params["cloudPoolMin"], e.Params["cloudPoolIdleMinutes"] = "fsn1", "1", "15"
 	})
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
-	e.EnsureOrWait("the subscribe that carries the release")
-	return e
+	return settleWithRelease(e)
 }
 
 // reportWorkerRoom sends a node report a minute on that reads the worker offering 23950m CPU and 60Gi.

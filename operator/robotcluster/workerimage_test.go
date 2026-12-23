@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"slices"
 	"testing"
 	"time"
 
@@ -80,14 +79,7 @@ func imagesNamed(e *robotclustertest.Env) (boots, keeps string) {
 
 // workerImageJobs is each worker image Job path the cluster repository holds.
 func workerImageJobs(e *robotclustertest.Env) []string {
-	var paths []string
-	for path := range e.GitHub.RepoFiles(e.Repo()) {
-		if workerimage.IsPath(path) {
-			paths = append(paths, path)
-		}
-	}
-	slices.Sort(paths)
-	return paths
+	return heldPaths(e, workerimage.IsPath)
 }
 
 // update runs subscribes of an Update until the cluster reads Present or the settle budget ends, calling each after

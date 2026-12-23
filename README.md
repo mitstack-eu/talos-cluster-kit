@@ -10452,12 +10452,13 @@ beside 443, to any outside address. The run hands the list to the kit as
 `robotcluster.Config.GatewayEgressPorts`, so it proves the setting an operator
 gives its own cluster. Without the flag the gateways forward 443 alone. To
 open port 80, add `-gateway-egress-ports 80` to the `go run` line below, and
-put commas between several ports.
+put commas between several ports. The run refuses a value that is not a list
+of ports from 1 to 65535.
 
-Once the cluster stands, the run starts one Job for each listed port except
-443. The Job's pod fetches `http://example.com:<port>/` and prints the HTTP
-status it got. Any status is a pass, since the network's default route sends
-the call through a gateway. The run then prints a line to quote:
+Once the cluster stands, the run starts one Job for each listed port. The
+Job's pod fetches `http://example.com:<port>/` and prints the HTTP status it
+got. Any status is a pass, since the node has no public address and its call
+leaves through a gateway. The run then prints a line to quote:
 
 ```text
 scratch-cluster: a pod in cert-manager reached http://example.com:80/ through a gateway and got HTTP 200
@@ -10467,7 +10468,9 @@ A call that gets no answer within 10 seconds, or is refused, fails the run,
 which prints the Job's log. The Job runs in the namespace `cert-manager`,
 since [the cluster's network policy](#which-flows-the-hosting-namespaces-allow)
 lets those pods reach any name on port 80. The policy lets no pod there reach
-`example.com` on another port, so the check passes for port 80 alone.
+`example.com` on another port, so the check passes for port 80 alone. Any
+other listed port fails the run, 443 included, although the gateways forward
+it.
 
 The kit refuses to run the autoscaler while the Hetzner project holds any
 server the cluster does not own, since the autoscaler's token could delete it,

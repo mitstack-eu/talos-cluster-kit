@@ -845,15 +845,31 @@ func judgeMetricsReach(log string) ([]string, error) {
 		"within %ds (curl exit %s)", components.SnapshotNamespace, control[0], probeSeconds, guard)}, nil
 }
 
-// metricsProbeJob runs script once from the tools image in the node namespace, under the run's label.
+// metricsProbeJob mounts its account's token, whose CA certificate the script checks the API server by.
 func metricsProbeJob(in inputs, script string) map[string]any {
+	return probeJobOf(in, probePod{script: script, mountsToken: true})
+}
+
+// probePod is what one probe Job's pod differs in from another's.
+type probePod struct {
+	script string
+	// app is the app label's value, which the kit's app-label policy asks of a pod outside the system namespaces.
+	app         string
+	mountsToken bool
+}
+
+// probeJobOf runs a pod's script once from the tools image, under the run's label.
+func probeJobOf(in inputs, pod probePod) map[string]any {
 	labels := map[string]string{loopLabel: string(in.label)}
+	if pod.app != "" {
+		labels[appLabel] = pod.app
+	}
 	return map[string]any{"apiVersion": "batch/v1", "kind": "Job",
 		"metadata": map[string]any{"labels": labels},
 		"spec": map[string]any{"backoffLimit": 0, "ttlSecondsAfterFinished": probeJobTTLSeconds, "template": map[string]any{
 			"metadata": map[string]any{"labels": labels},
-			"spec": map[string]any{"restartPolicy": "Never", "automountServiceAccountToken": true,
-				"containers": []any{map[string]any{"name": "probe", "image": in.toolsImage, "command": []string{"bash", "-c", script},
+			"spec": map[string]any{"restartPolicy": "Never", "automountServiceAccountToken": pod.mountsToken,
+				"containers": []any{map[string]any{"name": "probe", "image": in.toolsImage, "command": []string{"bash", "-c", pod.script},
 					"securityContext": restrictedContext(),
 					"resources": map[string]any{"limits": map[string]string{"cpu": "100m", "memory": "64Mi"},
 						"requests": map[string]string{"cpu": "10m", "memory": "32Mi"}}}},

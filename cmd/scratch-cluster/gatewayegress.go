@@ -10,7 +10,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 )
 
-// gatewayEgressHost is reserved for examples, so the check calls no one's service.
+// gatewayEgressHost is a name reserved for examples, so the check depends on no provider's service.
 const gatewayEgressHost = "example.com"
 
 // parsePorts reads a comma-separated list of TCP ports.
@@ -35,14 +35,10 @@ func joinPorts(ports []int) string {
 	return strings.Join(parts, ",")
 }
 
-// checkGatewayEgress fetches a page from outside the cluster on each port the run opened at the gateways, leaving out
-// 443, which every gateway forwards.
+// checkGatewayEgress fetches a page from outside the cluster on each port the run's flag lists.
 func checkGatewayEgress(ctx context.Context, in inputs, a *access) error {
 	var failed error
 	for _, port := range in.gatewayEgressPorts {
-		if strconv.Itoa(port) == httpsPort {
-			continue
-		}
 		failed = errors.Join(failed, checkGatewayEgressPort(ctx, in, a, port))
 	}
 	return failed
@@ -95,16 +91,5 @@ func judgeGatewayEgress(port int, log string) (string, error) {
 }
 
 func gatewayEgressJob(in inputs, port int) map[string]any {
-	labels := map[string]string{loopLabel: string(in.label), appLabel: "gateway-egress-probe"}
-	return map[string]any{"apiVersion": "batch/v1", "kind": "Job",
-		"metadata": map[string]any{"labels": labels},
-		"spec": map[string]any{"backoffLimit": 0, "ttlSecondsAfterFinished": probeJobTTLSeconds, "template": map[string]any{
-			"metadata": map[string]any{"labels": labels},
-			"spec": map[string]any{"restartPolicy": "Never", "automountServiceAccountToken": false,
-				"containers": []any{map[string]any{"name": "probe", "image": in.toolsImage,
-					"command":         []string{"bash", "-c", gatewayEgressScript(port)},
-					"securityContext": restrictedContext(),
-					"resources": map[string]any{"limits": map[string]string{"cpu": "100m", "memory": "64Mi"},
-						"requests": map[string]string{"cpu": "10m", "memory": "32Mi"}}}},
-			}}}}
+	return probeJobOf(in, probePod{script: gatewayEgressScript(port), app: "gateway-egress-probe"})
 }

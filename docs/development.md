@@ -190,16 +190,17 @@ The `report-admission-fixtures` case runs the seven policies that refuse a pod
 or a Deployment, `mitstack-require-app-label`, `mitstack-require-mesh`,
 `mitstack-disallow-host-path`, `mitstack-require-resource-limits`,
 `mitstack-restrict-image-registries`, `mitstack-require-image-digest` and
-`mitstack-disallow-privileged-pods`,
-against the six fixtures in `report/admission/` that the node report tries.
+`mitstack-disallow-privileged-pods`, against the six fixtures in
+`report/admission/` that the node report tries.
 The fixtures for the app label, the host path, the limits, the registries and
 the digest each break one rule, and the matching policy refuses that fixture
 alone. `mitstack-require-mesh` and `mitstack-disallow-privileged-pods` admit
-all six. One fixture is refused by none
-of these policies: `pod-security-restricted`, which Pod Security refuses. The
-`mitstack-disallow-privileged-pods` case feeds that policy a pod for each right
-it refuses, controllers whose templates ask for one, and pods it admits. The
-`kube-app-deploy` case feeds the five pod policies a Deployment shaped like
+all six. One fixture is refused by none of these policies:
+`pod-security-restricted`, which Pod Security refuses.
+
+The `mitstack-disallow-privileged-pods` case feeds that policy a pod or a
+controller for each right it refuses, and two Deployments it admits.
+The `kube-app-deploy` case feeds the five pod policies a Deployment shaped like
 the ones the kube-app-deploy block deploys for an app. It also feeds the
 registry policy and the digest policy a `secrets-import` Job shaped like the
 one that block runs, once with the busybox image the kit pins, which the
@@ -279,7 +280,9 @@ therefore passes as `Excluded`, whatever the debug container holds. A Go test
 holds the second policy's checks equal to the first policy's, as
 [the README's section on debug containers](../README.md#how-the-pod-rules-judge-a-debug-container)
 says. `apiserver_podsecurity_test.go` runs a real `kubectl debug` against the
-privileged pod rule. To watch the digest rule's second policy refuse, run these commands from the
+privileged pod rule.
+
+To watch the digest rule's second policy refuse, run these commands from the
 repository root. They start a kind cluster, a local test cluster in Docker,
 which `kind create cluster` also makes `kubectl`'s current cluster, and
 install the kit's Kyverno on it:
@@ -472,10 +475,10 @@ states. The signature rule reads
 `ghcr.io` and Sigstore, so this test needs the internet.
 
 `apiserver_podsecurity_test.go` holds the two pod-security rules against the
-same kind of API server, with the kit's own Kyverno beside it. It writes a
-namespace's Pod Security labels as each kind of account, with Kyverno running
-and stopped. It creates pods and controllers that ask for rights over their
-server, on a cluster with runner services and on one without. It also runs the
+same kind of API server. With no Kyverno, it writes a namespace's Pod Security
+labels as each kind of account. With the kit's own Kyverno beside the API
+server, it creates pods that ask for rights over their server, under the
+policies of a cluster with runner services and of one without. It also runs the
 commands of
 [the README's check before a running cluster takes the rules](../README.md#what-to-check-before-a-running-cluster-takes-the-pod-security-rules).
 

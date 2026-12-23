@@ -2632,7 +2632,9 @@ namespace outside the system namespaces, which are `kube-system`,
 volumes, limits, registry and rights over its server skip up to six more
 namespaces, which
 [the table of skipped namespaces](#which-namespaces-the-pod-policies-skip)
-explains. A cluster that is given a signer list runs a tenth policy, which
+explains.
+
+A cluster that is given a signer list runs a tenth policy, which
 [the section on signatures](#how-a-cluster-checks-who-signed-an-image)
 explains. The registry rule, the digest rule, the privileged pod rule and the
 tenth policy each come with a second Kyverno policy that judges a debug
@@ -7211,10 +7213,10 @@ two rules. One says
 [who may set a namespace's Pod Security level](#who-may-set-a-namespaces-pod-security-level).
 The other is the policy `mitstack-disallow-privileged-pods`.
 
-Neither rule stops a pod that already runs. Kyverno refuses the next change to
-a pod or controller that breaks the pod rule, though, so such an app cannot
-restart or deploy after the Update. The label rule leaves each label as it finds
-it. The check finds both kinds of leftover first.
+Neither rule stops a pod that already runs. After the Update, though, Kyverno
+refuses each new pod and each changed controller that breaks the pod rule, so
+such an app can neither start a new pod nor deploy. The label rule leaves each
+label as it finds it. The check names both before the Update.
 
 Run it in a checkout of the cluster repository's `main` branch, with `kubectl`
 pointed at the cluster. It needs `jq`, and an account that may list

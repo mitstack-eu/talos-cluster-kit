@@ -11044,6 +11044,12 @@ under `/var/log` and no host copy runs. The kit does not do this yet. The run
 knows it so that the change which drops the host copy can be proven from its
 own branch, before it merges.
 
+One more Collector pod runs in the whole cluster, called the cluster copy. It
+alone ships the cluster's events, such as a pod that was scheduled, and the
+metrics of the cluster's own state, such as how many pods of a Deployment are
+available. The run calls the second kind cluster metrics. The copy also ships
+[what it scrapes](#what-the-cluster-copy-scrapes).
+
 The run looks for the host copy in what its own kit renders, and judges the
 cluster by that. On either kit, each of these fails it:
 
@@ -11051,6 +11057,10 @@ cluster by that. On either kit, each of these fails it:
   its image and by the hash of its configuration;
 - a node sends no line of Talos's or no container line;
 - a node has sent no kubelet metric since the run started;
+- the cluster runs no ready cluster copy of this kit, told from an earlier
+  kit's in the same way;
+- the cluster copy has sent neither an event nor a cluster metric since both it
+  and the run started;
 - the run asks a node for its `machine.logging` and gets no answer.
 
 On a kit without the host copy, each of these fails it too:
@@ -11097,19 +11107,21 @@ nothing.
 
 The run prints each sender once, by the User-Agent its pushes carry. Then it
 prints one result for each node, one for each Talos service of the node, and
-one each for the node's container logs and kubelet metrics:
+one each for the node's container logs and kubelet metrics. The last line is
+the cluster copy's:
 
 ```text
-scratch-cluster: the sender "OpenTelemetry Collector Contrib/0.163.1 (linux/amd64)" pushed 21 records, the last at 09:02:00.000
+scratch-cluster: the sender "OpenTelemetry Collector Contrib/0.163.1 (linux/amd64)" pushed 29 records, the last at 09:02:00.000
 scratch-cluster: node cp-1: host copy no, machine.logging no, boot id boot-1, the same as before the upgrade
 scratch-cluster: node cp-1, service etcd: 7 records, 7 with their own time, 0 with no usable time, 7 with a level
 scratch-cluster: node cp-1, container logs: 5 records
 scratch-cluster: node cp-1, kubelet metrics: 9 points
+scratch-cluster: cluster copy: 2 events, 6 cluster metric points
 ```
 
-A sender's result counts the lines and kubelet points it pushed since the
-cluster was made, and leaves out the cluster's events and other metrics. A
-node's results count only what arrived since that node's Collector pods
+A sender's result counts the lines, events, kubelet points and cluster metric
+points it pushed since the cluster was made, and leaves out all other metrics.
+The Collector pods of one release share one sender. A node's results count only what arrived since that node's Collector pods
 started, and on a kit with the host copy also since the run started. What an
 earlier pod sent therefore proves nothing about the one that runs now.
 
@@ -11140,10 +11152,12 @@ holds.
 
 A passing run still leaves these unproven:
 
-- The Collector's third kind of pod, its cluster copy
-  `mitstack-telemetry-cluster`. It ships the cluster's events, the cluster's
-  own metrics and [what it scrapes](#what-the-cluster-copy-scrapes). The
-  stand-in counts none of these, so the run passes when they never arrive.
+- That both the cluster's events and its cluster metrics arrive. The run prints
+  a count of each and fails only when both are zero, since a quiet cluster may
+  have no event to send.
+- What the cluster copy scrapes from Argo CD, OpenBao, the egress guard and the
+  databases. The stand-in counts none of it, so the run passes when it never
+  arrives.
 - That the time on every line is its own. A line whose time the Collector
   could not read arrives with the time it was read, and the run prints how many
   carry their own.

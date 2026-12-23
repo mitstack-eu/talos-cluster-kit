@@ -24,6 +24,7 @@ import (
 const (
 	hostCopyName       = "mitstack-telemetry-host"
 	nodeCopyName       = "mitstack-telemetry-node"
+	clusterCopyName    = "mitstack-telemetry-cluster"
 	collectorImageName = "opentelemetry-collector"
 	podNameLabel       = "app.kubernetes.io/name"
 	controlPlaneLabel  = "node-role.kubernetes.io/control-plane"
@@ -90,10 +91,14 @@ type telemetryReading struct {
 	arrivals   []arrival
 	savedBoots map[string]string
 	started    time.Time
+	// clusterStart is when the cluster copy of the run's kit started, zero while none is ready.
+	clusterStart time.Time
+	// clusterArrivals are the counts since both the cluster copy and the run started.
+	clusterArrivals []arrival
 }
 
-// checkTelemetry judges what reached the stand-in from each node, by whether this kit still renders the Collector's host
-// copy.
+// checkTelemetry judges what reached the stand-in from the cluster and from each node, by whether this kit still renders
+// the Collector's host copy.
 func checkTelemetry(ctx context.Context, in inputs, a *access) error {
 	if !in.telemetry {
 		return nil
@@ -107,7 +112,7 @@ func checkTelemetry(ctx context.Context, in inputs, a *access) error {
 
 func newTelemetryCheck(in inputs, a *access) (telemetryCheck, error) {
 	outputs := telemetryBinding(in)[operator.LogStoreRequirement]
-	manifests, err := components.Default().TelemetryCollector(components.TelemetryExport{Resource: operator.LogStoreRequirement,
+	manifests, err := components.HostingServed().TelemetryCollector(components.TelemetryExport{Resource: operator.LogStoreRequirement,
 		MetricsEndpoint: outputs["otlpMetricsEndpoint"], LogsEndpoint: outputs["otlpLogsEndpoint"], TokenHeader: outputs["otlpTokenHeader"]},
 		in.label.subscription())
 	if err != nil {
@@ -121,14 +126,14 @@ func newTelemetryCheck(in inputs, a *access) (telemetryCheck, error) {
 		bootFile: filepath.Join(stateDir(in.label), bootFileName), every: telemetryAsk, within: telemetrySettle}, nil
 }
 
-// collectorCopy tells the pods of one render of a Collector's DaemonSet from those of another.
+// collectorCopy tells the pods of one render of a Collector's workload from those of another.
 type collectorCopy struct {
 	image string
 	// config is the hash of its configuration, which the kit writes on its pods.
 	config string
 }
 
-// renderedCopies is what each DaemonSet of manifests makes of its pods, by its name.
+// renderedCopies is what each DaemonSet and Deployment of manifests makes of its pods, by its name.
 func renderedCopies(manifests []components.Manifest) (map[string]collectorCopy, error) {
 	copies := map[string]collectorCopy{}
 	for _, m := range manifests {
@@ -159,14 +164,16 @@ func renderedCopies(manifests []components.Manifest) (map[string]collectorCopy, 
 			if err != nil {
 				return nil, fmt.Errorf("decoding the manifest %s: %w", m.Name, err)
 			}
-			if pod := doc.Spec.Template; doc.Kind == "DaemonSet" && len(pod.Spec.Containers) > 0 {
+			if pod := doc.Spec.Template; (doc.Kind == "DaemonSet" || doc.Kind == "Deployment") && len(pod.Spec.Containers) > 0 {
 				copies[doc.Metadata.Name] = collectorCopy{image: pod.Spec.Containers[0].Image, config: pod.Metadata.Annotations[configHashAnnotation]}
 			}
 		}
 	}
-	if copies[nodeCopyName].config == "" {
-		return nil, fmt.Errorf("the kit renders no DaemonSet %s with the annotation %s, so the run cannot tell its pods from an earlier kit's",
-			nodeCopyName, configHashAnnotation)
+	for _, name := range []string{nodeCopyName, clusterCopyName} {
+		if copies[name].config == "" {
+			return nil, fmt.Errorf("the kit renders no %s with the annotation %s, so the run cannot tell its pods from an earlier kit's",
+				name, configHashAnnotation)
+		}
 	}
 	return copies, nil
 }
@@ -175,7 +182,7 @@ type telemetryCheck struct {
 	in     inputs
 	api    *access
 	client *http.Client
-	// rendered are the Collector's DaemonSets in the run's kit, by name.
+	// rendered are the Collector's copies in the run's kit, by name.
 	rendered      map[string]collectorCopy
 	bootFile      string
 	every, within time.Duration
@@ -196,7 +203,7 @@ func (c telemetryCheck) run(ctx context.Context) error {
 		if err := c.readNodes(ctx, &r); err != nil {
 			return err
 		}
-		return copiesSettled(r.nodes, c.hostCopyRendered())
+		return errors.Join(copiesSettled(r.nodes, c.hostCopyRendered()), judgeClusterCopy(r))
 	})
 	if len(r.nodes) == 0 {
 		return copies
@@ -207,9 +214,7 @@ func (c telemetryCheck) run(ctx context.Context) error {
 	}
 	forwards, unread := c.readForwarding(ctx, r.nodes)
 	files := map[string][]logFile{}
-	judge := judgeHostCopyStep
 	if !c.hostCopyRendered() {
-		judge = judgeNodeCopyStep
 		for _, n := range r.nodes {
 			listed, err := c.readFiles(ctx, n.name)
 			files[n.name], unread = listed, errors.Join(unread, err)
@@ -235,8 +240,11 @@ func (c telemetryCheck) run(ctx context.Context) error {
 		if r.arrivals, err = c.readArrivals(ctx, time.Time{}); err != nil {
 			return err
 		}
+		if r.clusterArrivals, err = c.readArrivals(ctx, latest(r.clusterStart, c.in.started)); err != nil {
+			return err
+		}
 		r.savedBoots, r.started = saved, c.in.started
-		lines, err = judge(r)
+		lines, err = c.judge(r)
 		return err
 	})
 	sayAll(lines)
@@ -253,15 +261,24 @@ func (c telemetryCheck) run(ctx context.Context) error {
 // countsFrom is when what arrives starts to count for node n: from its node copy's start, zero while none is ready, or
 // while the kit renders the host copy from the latest of that, the host copy's start and the run's.
 func (c telemetryCheck) countsFrom(n telemetryNode) time.Time {
-	since := n.copyStart
 	if c.hostCopyRendered() {
-		for _, at := range []time.Time{n.hostStart, c.in.started} {
-			if at.After(since) {
-				since = at
-			}
-		}
+		return latest(n.copyStart, n.hostStart, c.in.started)
 	}
-	return since
+	return n.copyStart
+}
+
+func latest(times ...time.Time) time.Time {
+	return slices.MaxFunc(times, time.Time.Compare)
+}
+
+func (c telemetryCheck) judge(r telemetryReading) ([]string, error) {
+	judgeNodes := judgeNodeCopyStep
+	if c.hostCopyRendered() {
+		judgeNodes = judgeHostCopyStep
+	}
+	lines, failed := judgeNodes(r)
+	line, silent := judgeClusterSignals(r.clusterArrivals)
+	return append(lines, line), errors.Join(failed, judgeClusterCopy(r), silent)
 }
 
 // settle asks check again until it passes or the check's time is over, and returns its last answer.
@@ -401,7 +418,7 @@ func (c telemetryCheck) readNodes(ctx context.Context, r *telemetryReading) erro
 		}
 		at[nodes[i].name] = &nodes[i]
 	}
-	podNodes := map[string]string{}
+	podNodes, clusterStart := map[string]string{}, time.Time{}
 	for _, p := range pods.Items {
 		name, n := p.Metadata.Namespace+"/"+p.Metadata.Name, at[p.Spec.NodeName]
 		if n == nil {
@@ -421,9 +438,11 @@ func (c telemetryCheck) readNodes(ctx context.Context, r *telemetryReading) erro
 			if start := p.started(c.rendered[nodeCopyName]); start.After(n.copyStart) {
 				n.copyStart, n.copyVersion = start, imageTag(p.Spec.Containers[0].Image)
 			}
+		case clusterCopyName:
+			clusterStart = latest(clusterStart, p.started(c.rendered[clusterCopyName]))
 		}
 	}
-	r.nodes, r.podNodes = nodes, podNodes
+	r.nodes, r.podNodes, r.clusterStart = nodes, podNodes, clusterStart
 	return nil
 }
 
@@ -705,6 +724,26 @@ func judgeSignals(node string, services, containers int, kubelet arrival, starte
 	}
 	return []string{fmt.Sprintf("node %s, container logs: %d records", node, containers),
 		fmt.Sprintf("node %s, kubelet metrics: %d points", node, kubelet.Records)}, failed
+}
+
+func judgeClusterCopy(r telemetryReading) error {
+	if r.clusterStart.IsZero() {
+		return errors.New("the cluster runs no ready cluster copy of this kit")
+	}
+	return nil
+}
+
+// judgeClusterSignals passes on either of the two kinds the cluster copy alone sends, since a quiet cluster has no event.
+func judgeClusterSignals(arrivals []arrival) (string, error) {
+	records := map[string]int{}
+	for _, a := range arrivals {
+		records[a.Kind] += a.Records
+	}
+	line := fmt.Sprintf("cluster copy: %d events, %d cluster metric points", records[clusterEvents], records[clusterMetrics])
+	if records[clusterEvents]+records[clusterMetrics] == 0 {
+		return line, errors.New("no event and no cluster metric arrived from the cluster copy")
+	}
+	return line, nil
 }
 
 // judgeHostCopyStep prints how each node sends its lines while the kit still renders the host copy, and fails where a

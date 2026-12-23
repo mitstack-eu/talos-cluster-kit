@@ -42,21 +42,26 @@ const (
 	oldestLine, clockLead = 2 * time.Hour, 5 * time.Minute
 
 	kubeletScope = "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/kubeletstatsreceiver"
+	clusterScope = "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/k8sclusterreceiver"
+	// eventService is the service name the kit's cluster copy gives the cluster's events.
+	eventService = "kubernetes-events"
 )
 
 const (
 	talosLines     = "talos"
 	containerLines = "container"
 	kubeletMetrics = "kubelet"
+	clusterEvents  = "event"
+	clusterMetrics = "cluster"
 )
 
-// arrivalSource is what the stand-in counts apart: a node's Talos service, a pod's containers or a node's kubelet, as
-// one sender names it.
+// arrivalSource is what the stand-in counts apart: a node's Talos service, a pod's containers, a node's kubelet, or the
+// cluster's events or metrics, as one sender names it.
 type arrivalSource struct {
 	// Sender is the push's User-Agent.
 	Sender string `json:"sender"`
 	Kind   string `json:"kind"`
-	// Node is empty for container lines, whose records name their pod alone.
+	// Node is empty for container lines, whose records name their pod alone, and for what the cluster copy sends.
 	Node string `json:"node,omitempty"`
 	// Name is the Talos service, or the pod as namespace/name.
 	Name string `json:"name,omitempty"`
@@ -102,7 +107,7 @@ func (s *standIn) serveTelemetry(token string, kept []arrival, keep func([]arriv
 		takePush(s, w, r, &logsv1.LogsData{}, countLines)
 	})
 	s.mux.HandleFunc("POST "+metricsPushPath, func(w http.ResponseWriter, r *http.Request) {
-		takePush(s, w, r, &metricsv1.MetricsData{}, countKubeletPoints)
+		takePush(s, w, r, &metricsv1.MetricsData{}, countPoints)
 	})
 	s.mux.HandleFunc("GET "+arrivalsPath, s.showArrivals)
 }
@@ -227,8 +232,8 @@ func readPush(w http.ResponseWriter, r *http.Request) ([]byte, int) {
 	return read, http.StatusOK
 }
 
-// countLines counts Talos's lines by their node and service and container lines by their pod, and leaves out what names
-// neither, such as the cluster's events.
+// countLines counts Talos's lines by their node and service, container lines by their pod and the cluster's events
+// together, and leaves out what is none of these.
 func countLines(pushed *logsv1.LogsData, now time.Time) map[arrivalSource]arrival {
 	counts := map[arrivalSource]arrival{}
 	for _, from := range pushed.GetResourceLogs() {
@@ -240,6 +245,8 @@ func countLines(pushed *logsv1.LogsData, now time.Time) map[arrivalSource]arriva
 			source = arrivalSource{Kind: containerLines, Name: attribute(named, "k8s.namespace.name") + "/" + pod}
 		case node != "" && service != "":
 			source = arrivalSource{Kind: talosLines, Node: node, Name: service}
+		case service == eventService:
+			source = arrivalSource{Kind: clusterEvents}
 		default:
 			continue
 		}
@@ -268,25 +275,29 @@ func countLines(pushed *logsv1.LogsData, now time.Time) map[arrivalSource]arriva
 	return counts
 }
 
-// countKubeletPoints counts the points read from a kubelet whose resource names its node.
-func countKubeletPoints(pushed *metricsv1.MetricsData, _ time.Time) map[arrivalSource]arrival {
+// countPoints counts the points read from a kubelet whose resource names its node, and those of the cluster's own state
+// together.
+func countPoints(pushed *metricsv1.MetricsData, _ time.Time) map[arrivalSource]arrival {
 	counts := map[arrivalSource]arrival{}
 	for _, from := range pushed.GetResourceMetrics() {
-		source := arrivalSource{Kind: kubeletMetrics, Node: attribute(from.GetResource().GetAttributes(), "k8s.node.name")}
-		if source.Node == "" {
-			continue
-		}
-		sum := counts[source]
+		node := attribute(from.GetResource().GetAttributes(), "k8s.node.name")
 		for _, scope := range from.GetScopeMetrics() {
-			if scope.GetScope().GetName() != kubeletScope {
+			var source arrivalSource
+			switch name := scope.GetScope().GetName(); {
+			case name == kubeletScope && node != "":
+				source = arrivalSource{Kind: kubeletMetrics, Node: node}
+			case name == clusterScope:
+				source = arrivalSource{Kind: clusterMetrics}
+			default:
 				continue
 			}
+			sum := counts[source]
 			for _, m := range scope.GetMetrics() {
 				sum.Records += len(m.GetGauge().GetDataPoints()) + len(m.GetSum().GetDataPoints())
 			}
-		}
-		if sum.Records > 0 {
-			counts[source] = sum
+			if sum.Records > 0 {
+				counts[source] = sum
+			}
 		}
 	}
 	return counts

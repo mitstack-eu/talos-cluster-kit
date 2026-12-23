@@ -265,8 +265,8 @@ func TestKeptReports_StopsOnAFileItCannotRead(t *testing.T) {
 	assert.Error(t, err, "a directory where the reports file belongs")
 }
 
-func TestStandIn_RefusesEveryLeaseSoTheBucketKeyStaysUnproven(t *testing.T) {
-	s := newLoggedStandIn()
+func TestStandIn_RefusesEveryLeaseButThePushTokensSoTheBucketKeyStaysUnproven(t *testing.T) {
+	s := telemetryStandIn()
 
 	rec := s.call(http.MethodPost, "/v1/cluster-leases", `{"resource":"harbor-bucket","want":{}}`, otherAddress)
 
@@ -428,12 +428,12 @@ func TestStandIn_ServesNoMailboxUntilItHoldsAToken(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 }
 
-func TestKeptMailboxToken_MintsATokenOnceReadableByTheStandInAloneAndReadsTheSameAfterARestart(t *testing.T) {
+func TestKeptToken_MintsATokenOnceReadableByTheStandInAloneAndReadsTheSameAfterARestart(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "mailbox-token")
 
-	first, err := keptMailboxToken(file)
+	first, err := keptToken(file)
 	require.NoError(t, err)
-	again, err := keptMailboxToken(file)
+	again, err := keptToken(file)
 	require.NoError(t, err)
 
 	assert.Len(t, first, 64, "a minted token is 32 random bytes in hex")
@@ -443,11 +443,11 @@ func TestKeptMailboxToken_MintsATokenOnceReadableByTheStandInAloneAndReadsTheSam
 	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "only the stand-in reads the token")
 }
 
-func TestKeptMailboxToken_RefusesAnEmptyFileRatherThanServeUnderNoToken(t *testing.T) {
+func TestKeptToken_RefusesAnEmptyFileRatherThanServeUnderNoToken(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "mailbox-token")
 	require.NoError(t, os.WriteFile(file, []byte("\n"), 0o600))
 
-	_, err := keptMailboxToken(file)
+	_, err := keptToken(file)
 
 	assert.Error(t, err)
 }

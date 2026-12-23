@@ -183,8 +183,7 @@ func TestUpdate_CarriesAReleaseOnAnotherIstioOnlyOneMinorReleaseFromTheOldestIst
 		plantIstio(e, held, pinned, earlier)
 		report := e.Report()
 		report["images"] = map[string]any{"read": "pods", "exitStatus": 1, "stderr": "pods is forbidden"}
-		e.Now = e.Now.Add(time.Minute)
-		e.SendReport(report)
+		sendAMinuteOn(e, report)
 		landed := len(e.GitHub.Landed(e.Repo()))
 
 		obs := e.Observe()
@@ -267,8 +266,7 @@ func TestUpdate_CommitsIstiodAndHoldsZtunnelAndIstioCNIUntilANewerReportShowsIst
 		e.Images = istioListing(images, pinned, istiodOn(pinned, earlier))
 		e.AppRevision = map[string]string{"component-istiod": before}
 		defer func() { e.AppRevision = nil }()
-		e.Now = e.Now.Add(time.Minute)
-		e.Progress()
+		passAMinute(e)
 		landed := len(e.GitHub.Landed(e.Repo()))
 
 		obs := e.Observe()
@@ -287,8 +285,7 @@ func TestUpdate_CommitsIstiodAndHoldsZtunnelAndIstioCNIUntilANewerReportShowsIst
 		landed := len(e.GitHub.Landed(e.Repo()))
 
 		for range 3 {
-			e.Now = e.Now.Add(time.Minute)
-			e.Progress()
+			passAMinute(e)
 			e.EnsureOrWait("the subscribe while istiod reads Progressing")
 		}
 		obs := e.Observe()
@@ -301,8 +298,7 @@ func TestUpdate_CommitsIstiodAndHoldsZtunnelAndIstioCNIUntilANewerReportShowsIst
 
 	t.Run("CommitsZtunnelAndIstioCNIOnceANewerReportShowsIstiodReadyOnTheRelease", func(t *testing.T) {
 		e.AppHealth = nil
-		e.Now = e.Now.Add(time.Minute)
-		e.Progress()
+		passAMinute(e)
 		landed := len(e.GitHub.Landed(e.Repo()))
 
 		obs := e.Observe()
@@ -388,8 +384,7 @@ func sendReportMadeAt(e *robotclustertest.Env, report map[string]any, madeAt tim
 	for _, gw := range report["gateways"].([]map[string]any) {
 		gw["probedAt"] = e.Now
 	}
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(report)
+	sendAMinuteOn(e, report)
 }
 
 // newestCreated is when the cluster's newest server was created.

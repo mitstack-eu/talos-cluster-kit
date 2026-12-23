@@ -7,7 +7,6 @@ import (
 	"context"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
@@ -106,8 +105,7 @@ func observedWhileThePoolHoldsFor(t *testing.T, pod map[string]any) contract.Obs
 	ids := controlplane.IDs(e.ByRole(controlplane.RoleCloudWorker), controlplane.ServerID)
 	e.WaitingPods = []map[string]any{pod}
 	for range 5 {
-		e.Now = e.Now.Add(time.Minute)
-		e.Progress()
+		passAMinute(e)
 		e.EnsureOrWait("a subscribe while the pod waits")
 	}
 	assert.ElementsMatch(t, ids, controlplane.IDs(e.ByRole(controlplane.RoleCloudWorker), controlplane.ServerID), "the pool adds no member")
@@ -157,8 +155,7 @@ func TestPool_ReadsUnhealthyNamingTheBudgetAndThePodWhileTheLabellersNewestRunFa
 
 	e.WaitingPods = []map[string]any{labellerRun("29400000", "Succeeded", ""),
 		labellerRun("29400005", "Failed", "til its disruption budget allows: Cannot evict pod\n"+held+"\n")}
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
+	passAMinute(e)
 	obs := e.Observe()
 
 	require.NotNil(t, obs.Unhealthy, "the cluster names the labeller's failed run: %s", obs.StatusDetail)
@@ -166,13 +163,11 @@ func TestPool_ReadsUnhealthyNamingTheBudgetAndThePodWhileTheLabellersNewestRunFa
 	assert.Equal(t, held, obs.Unhealthy.Detail, "the detail is the run's last line, naming the pod, its burst member and the budget")
 
 	e.WaitingPods = append(e.WaitingPods, labellerRun("29400010", "Succeeded", ""))
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
+	passAMinute(e)
 	assert.Nil(t, e.Observe().Unhealthy, "a later run that succeeded clears it")
 
 	e.WaitingPods = append(e.WaitingPods, labellerRun("29400015", "Failed",
 		"label-nodes: fsn1-5 has not joined, so no node is labelled and each keeps the taint mitstack.dev/unlabelled\n"))
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
+	passAMinute(e)
 	assert.Nil(t, e.Observe().Unhealthy, "a run waiting for a new member to join is no failed run")
 }

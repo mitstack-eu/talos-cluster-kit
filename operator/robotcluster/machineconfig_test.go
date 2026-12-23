@@ -153,8 +153,7 @@ func TestUpdate_GivesEachZoneInTurnTheReleasesConfigurationAndThePinnedTalosThro
 		running := e.Observe()
 		assert.False(t, running.Redrive, "no subscribe is asked for while the Job of %s runs", zone)
 
-		e.Now = e.Now.Add(time.Minute)
-		e.Progress()
+		passAMinute(e)
 		for _, later := range controlplane.Locations[i+1:] {
 			for _, name := range zones[later] {
 				assert.Equal(t, earlierTalos, e.EarlierTalos[name], "%s in %s keeps its Talos while the rollout of %s runs", name, later, zone)
@@ -293,8 +292,7 @@ func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndThe
 		body := e.Report()
 		body["nodes"] = append(body["nodes"].([]map[string]any), map[string]any{"name": "stray-node", "ready": ready,
 			"machineConfig": machineConfig, "zone": zone, "talosVersion": talos, "kubeletVersion": tools.Pin("KUBERNETES_VERSION")})
-		e.Now = e.Now.Add(time.Minute)
-		e.SendReport(body)
+		sendAMinuteOn(e, body)
 	}
 	stray := func(machineConfig, talos string) { strayIn(first, true, machineConfig, talos) }
 
@@ -369,8 +367,7 @@ func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndThe
 		nodes := body["nodes"].([]map[string]any)
 		unplaced := nodes[0]["name"].(string)
 		delete(nodes[0], "zone")
-		e.Now = e.Now.Add(time.Minute)
-		e.SendReport(body)
+		sendAMinuteOn(e, body)
 
 		obs := e.Observe()
 		e.EnsureOrWait("the subscribe on a report that gives a node no zone")
@@ -441,8 +438,7 @@ func TestUpdate_MovesEachZoneInTurnToThePinnedKubernetesPatchReleaseItsKubeletsR
 	for _, zone := range controlplane.Locations {
 		e.EnsureOrWait("the subscribe that writes the rollout of " + zone)
 		assert.Equal(t, []string{noderollout.Path(release, zone)}, rollouts(e), "main holds the rollout of %s alone", zone)
-		e.Now = e.Now.Add(time.Minute)
-		e.Progress()
+		passAMinute(e)
 	}
 	e.EnsureOrWait("the subscribe that takes the last zone's rollout out")
 
@@ -461,8 +457,7 @@ func TestUpdate_HoldsTheNextZoneAndNamesTheZoneAndTheDeadlineWhileTheZonesJobFai
 	e.RolloutPastDeadline = true
 	reportAMinuteOn(e)
 	e.EnsureOrWait("the subscribe that writes the rollout of " + first)
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
+	passAMinute(e)
 
 	obs := e.Observe()
 	e.EnsureOrWait("the subscribe while the rollout of " + first + " failed past its deadline")
@@ -478,8 +473,7 @@ func TestUpdate_HoldsTheNextZoneAndNamesTheZoneAndTheApplicationWhileAKitCompone
 	behind(e)
 	reportAMinuteOn(e)
 	e.EnsureOrWait("the subscribe that writes the rollout of " + first)
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
+	passAMinute(e)
 	require.Equal(t, []string{noderollout.Path(release, first)}, rollouts(e), "main holds the rollout of %s alone", first)
 	e.Argo.Drift("component-cilium")
 	reportAMinuteOn(e)
@@ -553,8 +547,7 @@ func firstZoneRan(t *testing.T, opts ...robotclustertest.Option) *robotclusterte
 	onEarlierRelease(e)
 	reportAMinuteOn(e)
 	e.EnsureOrWait("the subscribe that writes the rollout")
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
+	passAMinute(e)
 	require.True(t, holds(e, noderollout.Path(e.Release(), first)), "main holds the rollout the Job ran from")
 	return e
 }
@@ -623,8 +616,7 @@ func TestUpdate_CommitsEachZonesRolloutInTurnToAClusterThatRunsNoOpenBaoWhoseRep
 	behind(e)
 	body := e.Report()
 	body["openbao"] = json.RawMessage(unresolvedOpenBao)
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(body)
+	sendAMinuteOn(e, body)
 
 	obs := e.Observe()
 	e.EnsureOrWait("the subscribe that writes the rollout of " + first)
@@ -635,12 +627,10 @@ func TestUpdate_CommitsEachZonesRolloutInTurnToAClusterThatRunsNoOpenBaoWhoseRep
 	job := e.GitHub.RepoFiles(e.Repo())[noderollout.Path(e.Release(), first)]
 	assert.Contains(t, job, "name: "+noderollout.JobName(e.Release(), first), "the rollout of %s holds its zone's Job", first)
 
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
+	passAMinute(e)
 	body = e.Report()
 	body["openbao"] = json.RawMessage(unresolvedOpenBao)
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(body)
+	sendAMinuteOn(e, body)
 	e.EnsureOrWait("the subscribe that writes the rollout of " + controlplane.Locations[1])
 	assert.Equal(t, []string{noderollout.Path(e.Release(), controlplane.Locations[1])}, rollouts(e),
 		"the gate after %s judges no OpenBao member, so the next zone starts", first)
@@ -680,8 +670,7 @@ func TestUpdate_OfAClusterThatHostsThePlatformStartsNoZoneWhileAnOpenBaoMemberRe
 	reportAMinuteOn(e)
 	e.EnsureOrWait("the subscribe that writes the rollout of " + first)
 	require.Equal(t, []string{noderollout.Path(release, first)}, rollouts(e), "main holds the rollout of %s once OpenBao reads unsealed", first)
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
+	passAMinute(e)
 	e.Sealed = "openbao-1"
 	reportAMinuteOn(e)
 
@@ -760,8 +749,7 @@ func TestUpdate_NamesTheSettingARolloutJobRefusesAsANodeTakesItOnlyAtRebootAndCh
 	e.RolloutRefuses = refusal
 	reportAMinuteOn(e)
 	e.EnsureOrWait("the subscribe that writes the rollout")
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
+	passAMinute(e)
 
 	obs := e.Observe()
 
@@ -821,8 +809,7 @@ func TestUpdate_KeepsADedicatedWorkerHeldBackFromCIJobsAndNamesItAndWhyWhileItsI
 		worker + " stays held back from CI jobs"
 	e.RolloutRefuses = failure
 	e.EnsureOrWait("the subscribe that commits the held worker's rollout")
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
+	passAMinute(e)
 
 	obs := e.Observe()
 
@@ -851,8 +838,7 @@ func TestUpdate_ReadsNoNodeOnTheReleaseFromAReportThatOmitsANodeTheClusterRunsAn
 	nodes := report["nodes"].([]map[string]any)
 	omitted := nodes[0]["name"].(string)
 	nodes[0]["name"] = "a-node-the-cluster-does-not-run"
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(report)
+	sendAMinuteOn(e, report)
 
 	obs := e.Observe()
 	e.EnsureOrWait("the subscribe on a report that omits a node")
@@ -999,8 +985,7 @@ func TestValidate_NamesTheMachineConfigurationRollAnUpdateRunsZoneByZoneControlP
 		nodes := report["nodes"].([]map[string]any)
 		omitted := nodes[0]["name"].(string)
 		nodes[0]["name"] = "a-node-the-cluster-does-not-run"
-		e.Now = e.Now.Add(time.Minute)
-		e.SendReport(report)
+		sendAMinuteOn(e, report)
 
 		_, findings := clusterFindings(t, e, dedicatedServerManifest, robotcluster.ResourceCluster)
 

@@ -290,14 +290,7 @@ func settledDedicatedRunners(t *testing.T) *robotclustertest.Env {
 // reportWorkerRoom sends a node report a minute on that reads the worker offering 23950m CPU and 60Gi.
 func reportWorkerRoom(e *robotclustertest.Env) {
 	e.T.Helper()
-	report := e.Report()
-	for _, node := range report["nodes"].([]map[string]any) {
-		if node["name"] == e.Plane().Name("worker") {
-			node["allocatable"] = map[string]string{"cpu": "23950m", "memory": "60Gi", "pods": "110"}
-		}
-	}
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(report)
+	reportMeasuring(e, e.Plane().Name("worker"), map[string]any{"cpu": "23950m", "memory": "60Gi", "pods": "110"})
 }
 
 func TestDedicatedWorker_TheObserveSaysTheWrittenWorkerAddsNoRunnerRoomUntilANodeReportReadsIt(t *testing.T) {
@@ -464,8 +457,7 @@ func TestDedicatedWorker_AFailedWriteIsKeptUntilAReport15MinutesLaterLeavesItsWo
 	require.NoError(t, sendUpdate(e, "job_release"), "the Update that names no server")
 
 	for range 10 {
-		e.Now = e.Now.Add(time.Minute)
-		e.Progress()
+		passAMinute(e)
 		e.EnsureOrWait("a subscribe while a report may still list the worker")
 	}
 

@@ -303,8 +303,7 @@ func TestPlanReplacements_RefusesAsTheUpgradeDoesWhileTheNewestNodeReportListsNo
 	withEgressPorts(e)
 	report := e.Report()
 	report["images"] = map[string]any{"read": "pods", "exitStatus": 1, "stderr": "pods is forbidden"}
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(report)
+	sendAMinuteOn(e, report)
 
 	planned, err := e.Cluster.PlanReplacements(context.Background(), e.Desired())
 	_, upgradeErr := e.Upgrade()
@@ -719,8 +718,7 @@ func reportMeasuring(e *robotclustertest.Env, member string, allocatable map[str
 			node["allocatable"] = allocatable
 		}
 	}
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(report)
+	sendAMinuteOn(e, report)
 }
 
 func TestConfig_RunnersScaleSetsTakeTheRoomANodeReportMeasuresOfAPoolMemberAndTheObserveReadsThatRoomRolledOut(t *testing.T) {
@@ -772,10 +770,7 @@ func TestConfig_GatewayEgressPortsForwardsPort80ToEveryOutsideAddressBesideHTTPS
 
 func awaitsRelease(t *testing.T, e *robotclustertest.Env) bool {
 	t.Helper()
-	p, err := e.Cluster.PlaneFor(e.Cloud, e.Desired())
-	require.NoError(t, err, "the observe's plane")
-	st, err := p.Read(context.Background())
-	require.NoError(t, err, "the cluster's state")
+	p, st := planeAndState(e)
 	awaits, err := p.GatewaysAwaitRelease(st)
 	require.NoError(t, err, "whether a gateway awaits the release")
 	return awaits

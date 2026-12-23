@@ -350,7 +350,7 @@ func (u engineUpgrade) judge(last lastSync) error {
 	case u.began.IsZero():
 		return nil
 	case last.finished.Before(u.began):
-		return fmt.Errorf("Argo CD's last sync of %s finished at %s, before this run's upgrade began at %s", openBaoApplication,
+		return fmt.Errorf("the last sync of %s finished at %s, before this run's upgrade began at %s", openBaoApplication,
 			last.finished.UTC().Format(time.RFC3339), u.began.UTC().Format(time.RFC3339))
 	}
 	for _, job := range []string{engineRegisterJob, engineSettleJob} {

@@ -5,11 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/rollout"
+	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -76,6 +81,22 @@ type harborCalls struct {
 	bucketsAsked int
 	checks       int
 	engineRuns   int
+	settles      int
+}
+
+// engineSync is a sync of OpenBao that finished at syncStart, whose register and settle Jobs ended as named.
+func engineSync(registered, settled string) lastSync {
+	return lastSync{finished: syncStart, hooks: []hookEnd{{"mitstack-openbao-engine-register", registered},
+		{"mitstack-openbao-rollout", "Succeeded"}, {"mitstack-openbao-engine-settle", settled}}}
+}
+
+// settledOn is the settle Job's log once each of members runs the engine the kit pins.
+func settledOn(members ...string) string {
+	var log strings.Builder
+	for _, m := range members {
+		fmt.Fprintf(&log, "openbao-engine: https://%s.openbao-internal.openbao.svc:8200 runs the Harbor engine of SHA-256 %s\n", m, components.HarborEngineSHA256())
+	}
+	return log.String()
 }
 
 const (
@@ -110,7 +131,11 @@ func fakeHarborRun(jobs []string, calls *harborCalls) harborRun {
 			return "pushed and pulled back by its digest", nil
 		},
 		setupSucceeded: func(context.Context) (time.Time, error) { return syncStart, nil },
-		openBaoSync:    func(context.Context) (string, error) { return "the settle Job Succeeded", nil },
+		openBaoSync:    func(context.Context) (lastSync, error) { return engineSync("Succeeded", "Succeeded"), nil },
+		settleEngine: func(context.Context) (string, error) {
+			calls.settles++
+			return settledOn("openbao-0", "openbao-1", "openbao-2"), nil
+		},
 		runEngineAccount: func(context.Context) (string, error) {
 			calls.engineRuns++
 			return accountTaken, nil
@@ -151,6 +176,139 @@ func TestCheckHarbor_FailsUnlessTheEnginesAccountJobEndsWithHarborTakingTheAccou
 			}
 			assert.Equal(t, tc.runs, calls.engineRuns, "the engine's account Jobs the run started")
 			assert.Equal(t, 1, calls.checks, "the Harbor check the run starts")
+		})
+	}
+}
+
+func TestCheckHarbor_AnUpgradeFailsUnlessASyncSinceItBeganRanBothEngineJobsToTheirEnd(t *testing.T) {
+	began := syncStart.Add(-time.Minute)
+	for _, tc := range []struct {
+		name    string
+		upgrade engineUpgrade
+		synced  lastSync
+		says    string
+	}{
+		{name: "both Jobs succeeded", upgrade: engineUpgrade{began: began}, synced: engineSync("Succeeded", "Succeeded")},
+		{name: "a new cluster, whatever its sync ran", synced: lastSync{finished: syncStart}},
+		{name: "the last sync is older than the upgrade", upgrade: engineUpgrade{began: syncStart.Add(time.Second)}, synced: engineSync("Succeeded", "Succeeded"),
+			says: "finished at 2026-12-08T03:00:00Z, before this run's upgrade began at 2026-12-08T03:00:01Z"},
+		{name: "the settle Job failed", upgrade: engineUpgrade{began: began}, synced: engineSync("Succeeded", "Failed"),
+			says: "mitstack-openbao-engine-settle did not succeed"},
+		{name: "the sync ran no hook", upgrade: engineUpgrade{began: began}, synced: lastSync{finished: syncStart},
+			says: "mitstack-openbao-engine-register did not succeed"},
+		{name: "the run could not read the cluster before the upgrade", upgrade: engineUpgrade{unread: errors.New("no tunnel")}, synced: engineSync("Succeeded", "Succeeded"),
+			says: "no tunnel"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls harborCalls
+			run := fakeHarborRun(setupJobs, &calls)
+			run.upgrade = tc.upgrade
+			run.openBaoSync = func(context.Context) (lastSync, error) { return tc.synced, nil }
+
+			err := checkHarborWith(context.Background(), scratchInputs(true), run)
+
+			if tc.says == "" {
+				require.NoError(t, err)
+				assert.Equal(t, 1, calls.settles, "the settle Jobs the run started")
+			} else {
+				require.ErrorContains(t, err, tc.says)
+				assert.Zero(t, calls.settles, "a settle Job of the run's own would reload the engine and hide what the sync left")
+			}
+			assert.Equal(t, 1, calls.checks, "the Harbor check the run starts")
+		})
+	}
+}
+
+func TestCheckHarbor_FailsUnlessEachOpenBaoMemberRunsThePinnedEngineWithNoReload(t *testing.T) {
+	const reloading = "openbao-engine: reloading the Harbor engine on every member, since it is stopped on https://openbao-1.openbao-internal.openbao.svc:8200\n"
+	everywhere := settledOn("openbao-0", "openbao-1", "openbao-2")
+	noLogin := errors.New("the Job failed: BackoffLimitExceeded")
+	for _, tc := range []struct {
+		name string
+		logs []string
+		errs []error
+		says string
+	}{
+		{name: "each member runs it", logs: []string{everywhere}, errs: []error{nil}},
+		{name: "the second Job reaches every member", logs: []string{"", everywhere}, errs: []error{noLogin, nil}},
+		{name: "no Job reaches them", logs: []string{"", ""}, errs: []error{noLogin, noLogin}, says: "BackoffLimitExceeded"},
+		{name: "one member has no line", logs: []string{settledOn("openbao-0", "openbao-2")}, errs: []error{nil}, says: "openbao-1"},
+		{name: "one member runs another engine", logs: []string{strings.Replace(everywhere, components.HarborEngineSHA256(), strings.Repeat("0", 64), 1)},
+			errs: []error{nil}, says: "openbao-0"},
+		{name: "the engine was stopped on one", logs: []string{reloading + everywhere}, errs: []error{nil}, says: "had to reload the engine"},
+		{name: "a Job that failed had reloaded it", logs: []string{reloading, everywhere}, errs: []error{noLogin, nil}, says: "had to reload the engine"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls harborCalls
+			run := fakeHarborRun(setupJobs, &calls)
+			run.settleEngine = func(context.Context) (string, error) {
+				calls.settles++
+				return tc.logs[calls.settles-1], tc.errs[calls.settles-1]
+			}
+
+			err := checkHarborWith(context.Background(), scratchInputs(true), run)
+
+			if tc.says == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.says)
+			}
+			assert.Equal(t, 1, calls.engineRuns, "the engine's account Job runs whatever the members read")
+		})
+	}
+}
+
+func TestCheckHarbor_AnUpgradeWhoseSetupJobsLeftNoEventStillChecksTheEngine(t *testing.T) {
+	for upgraded, settles := range map[bool]int{true: 1, false: 0} {
+		var calls harborCalls
+		run := fakeHarborRun(setupJobs, &calls)
+		run.started = func(context.Context) (map[string]time.Time, error) { return map[string]time.Time{}, nil }
+		if upgraded {
+			run.upgrade.began = syncStart.Add(-time.Minute)
+		}
+
+		err := checkHarborWith(context.Background(), scratchInputs(true), run)
+
+		require.ErrorContains(t, err, "Harbor's setup Jobs")
+		assert.Equal(t, settles, calls.settles, "the settle Jobs the run started, upgraded %t", upgraded)
+		assert.Zero(t, calls.bucketsAsked, "the buckets the run asks Scaleway for")
+	}
+}
+
+func TestBeforeEngineUpgrade_WaitsForTheEngineOfAClusterThatHasItsAccountJob(t *testing.T) {
+	setup := func(t *testing.T, status int) *access {
+		a, _ := scratchAPI(t, func(w http.ResponseWriter, r *http.Request, _ []string) {
+			if r.URL.Query().Has("watch") {
+				answerJSON(w, http.StatusOK, map[string]any{"object": map[string]any{"status": map[string]any{"lastSuccessfulTime": syncStart.Add(time.Hour)}}})
+				return
+			}
+			answerJSON(w, status, map[string]any{"metadata": map[string]any{"creationTimestamp": syncStart}})
+		})
+		return a
+	}
+	for _, tc := range []struct {
+		name          string
+		status        int
+		tunnel        error
+		judged        bool
+		unreadBecause string
+	}{
+		{name: "the setup Job mounted the engine", status: http.StatusOK, judged: true},
+		{name: "a cluster with no Harbor yet", status: http.StatusNotFound},
+		{name: "an API that refuses", status: http.StatusForbidden, unreadBecause: "403"},
+		{name: "no way in", status: http.StatusOK, tunnel: errors.New("no tunnel"), unreadBecause: "no tunnel"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := time.Now()
+
+			upgrade := beforeEngineUpgrade(context.Background(), func(context.Context) (*access, error) { return setup(t, tc.status), tc.tunnel })
+
+			assert.Equal(t, tc.judged, !upgrade.began.Before(start), "whether the run judges the upgrade's sync from now on")
+			if tc.unreadBecause == "" {
+				assert.NoError(t, upgrade.unread)
+			} else {
+				assert.ErrorContains(t, upgrade.unread, tc.unreadBecause)
+			}
 		})
 	}
 }
@@ -210,13 +368,54 @@ func TestOpenBaoSync_SaysHowEachHookEndedOrThatTheSyncRanNone(t *testing.T) {
 					"finishedAt": syncStart, "syncResult": map[string]any{"resources": tc.resources}}}})
 			})
 
-			line, err := openBaoSync(context.Background(), a)
+			last, err := openBaoSync(context.Background(), a)
 
 			require.NoError(t, err)
-			assert.Equal(t, "Argo CD's last sync of component-openbao finished at 2026-12-08T03:00:00Z"+tc.says, line)
+			assert.Equal(t, "Argo CD's last sync of component-openbao finished at 2026-12-08T03:00:00Z"+tc.says, last.String())
 			assert.Equal(t, []string{"GET /apis/argoproj.io/v1alpha1/namespaces/argocd/applications/component-openbao"}, *asked)
 		})
 	}
+}
+
+func TestRunSettleJob_RunsTheSettleJobOfTheClusterRepositoryAsAJobOfItsOwn(t *testing.T) {
+	set, err := components.HostingServed().RunningHarborEngine(&components.HarborInputs{Host: "harbor.example.com",
+		Pushers: []components.HarborPusher{{Repository: noRepositoryID, Project: "mit7286"}}}, testToolsImage)
+	require.NoError(t, err)
+	files, err := rollout.Release{ToolsImage: testToolsImage, RepoURL: "https://github.com/acme/cluster",
+		Components: []components.Manifest{testutil.Manifest(t, "openbao", set.Served)}}.Files("acme/cluster")
+	require.NoError(t, err)
+	committed := string(files[0].Bytes)
+	var started map[string]any
+	a, asked := scratchAPI(t, func(w http.ResponseWriter, r *http.Request, _ []string) {
+		switch {
+		case r.Method == http.MethodPost:
+			_ = json.NewDecoder(r.Body).Decode(&started)
+			answerJSON(w, http.StatusCreated, map[string]any{})
+		case r.URL.Query().Has("watch"):
+			answerJSON(w, http.StatusOK, map[string]any{"object": map[string]any{"status": map[string]any{
+				"conditions": []any{map[string]any{"type": "Complete", "status": "True"}}}}})
+		case strings.HasSuffix(r.URL.Path, "/log"):
+			_, _ = w.Write([]byte(settledOn("openbao-0")))
+		default:
+			answerJSON(w, http.StatusOK, map[string]any{"items": []any{map[string]any{"metadata": map[string]any{"name": "pod"}}}})
+		}
+	})
+
+	log, err := runSettleJob(context.Background(), a, scratchInputs(true), committed)
+	_, missing := runSettleJob(context.Background(), a, scratchInputs(true), "kind: Job\n")
+
+	require.NoError(t, err)
+	assert.Equal(t, settledOn("openbao-0"), log, "the Job's log")
+	assert.Equal(t, "POST /apis/batch/v1/namespaces/mitstack-node/jobs", (*asked)[0], "where the Job runs")
+	assert.Regexp(t, `^mitstack-openbao-engine-settle-`, testutil.Field(t, started, "metadata", "name"), "a name apart from the hook's")
+	assert.NotContains(t, started["metadata"], "annotations", "an annotation by which Argo CD would take the Job for a hook")
+	container := testutil.Item(t, started, "engine", "spec", "template", "spec", "containers")
+	assert.Equal(t, "settle", testutil.Item(t, container, "MITSTACK_ENGINE_STEP", "env")["value"])
+	assert.Equal(t, testToolsImage, container["image"])
+	script := container["command"].([]any)[2]
+	assert.Contains(t, script, `say "$member runs the Harbor engine of SHA-256 $hash"`, "the line the run reads each member by")
+	assert.Contains(t, script, `say "reloading the Harbor engine on every member`, "the line the run reads a reload by")
+	assert.ErrorContains(t, missing, "mitstack-openbao-engine-settle", "a repository without the Job")
 }
 
 func TestRunFromCronJob_StartsAJobWhoseNameKubernetesTakesUnderTheLongestLabel(t *testing.T) {

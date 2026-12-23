@@ -4337,9 +4337,10 @@ line:
   `controller-runtime` ends a line of text in it. The copy decodes that JSON as
   Talos's own log sender does. The text, the field `msg` and the field `err`
   become the record's body, and every other field an attribute of the record. A
-  line that holds no valid JSON, such as containerd's, is the body as it stands.
-  syslogd names its message `content`, so that stays an attribute and the body is
-  empty.
+  line that holds no JSON, such as containerd's, is the body as it stands. So is
+  one whose JSON that sender would refuse, for example for a number written
+  `01`. syslogd names its message `content`, so that stays an attribute and the
+  body is empty.
 - **A line Talos has written in part:** left until its end is there, since the
   masks would miss a token cut in two.
 - **Time and level:** read from the line where it names them. A kernel line
@@ -4350,8 +4351,8 @@ line:
 - **A line that names no time:** a record of its own, with the time and level of
   the line before it, as the `SUBSYSTEM=acpi` below a kernel message is. The copy
   waits about 20 seconds for such a line, so the last line of a quiet file leaves
-  that much later. A service that writes no time at all has each line stamped
-  with the time it was read.
+  that much later. A line that comes after that wait, or from a service that
+  writes no time at all, carries only the time it was read and no level.
 - **Tags:** `service.name`, the file's name such as `etcd` or `kernel`, and
   `k8s.node.name`.
 
@@ -4788,7 +4789,7 @@ what it reports.
 The `redaction` processor then replaces each part of a value that matches one of
 its patterns with `****`. The patterns catch tokens, keys and passwords, e-mail
 addresses, IP addresses and card numbers. An attribute named like a secret, such
-as `password`, `authorization` or `cookie`, loses its whole value. The fields a
+as `password`, `api_key` or `cookie`, loses its whole value. The fields a
 Talos service writes are attributes by then, and a container's line of JSON is
 masked as the text it is.
 Masking runs after the app tag and before the subscription tag and the

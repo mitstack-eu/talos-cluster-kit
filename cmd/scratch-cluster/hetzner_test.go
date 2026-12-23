@@ -362,6 +362,46 @@ func TestReadIngress_IsTheIngressLoadBalancerTheKitMadeInTheGatewaysLocation(t *
 	}
 }
 
+func TestFindAPI_IsTheClustersNetworkAndTheAddressOfItsAPIOnIt(t *testing.T) {
+	const network, api = `{"id":3,"name":"net","ip_range":"10.0.0.0/16"}`, `{"id":4,"name":"api","private_net":[{"network":3,"ip":"10.0.0.7"}]}`
+	for name, c := range map[string]struct {
+		networks, balancers hetznerAnswer
+		breaks, refusal     string
+	}{
+		"both stand":                {networks: listOf("networks", network), balancers: listOf("load_balancers", api)},
+		"no network":                {networks: listOf("networks"), refusal: "finding the cluster's one network: 0 found"},
+		"no load balancer":          {networks: listOf("networks", network), balancers: listOf("load_balancers"), refusal: "finding the cluster's API load balancer on its network: 0 found"},
+		"the first read breaks off": {breaks: "/networks", refusal: "finding the cluster's one network: connection reset by peer"},
+		"the second read breaks off": {networks: listOf("networks", network), breaks: "/load_balancers",
+			refusal: "finding the cluster's API load balancer on its network: connection reset by peer"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := newFakeHetzner()
+			fake.on("GET /networks", c.networks)
+			fake.on("GET /load_balancers", c.balancers)
+			srv := httptest.NewServer(fake)
+			t.Cleanup(srv.Close)
+			hc := hcloud.NewClient(hcloud.WithEndpoint(srv.URL+"/v1"), hcloud.WithHTTPClient(&http.Client{Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
+				if c.breaks != "" && strings.HasSuffix(req.URL.Path, c.breaks) {
+					return nil, broken
+				}
+				return http.DefaultTransport.RoundTrip(req)
+			})}))
+
+			found, address, err := findAPI(context.Background(), hc, inputs{label: label})
+
+			if c.refusal != "" {
+				require.Error(t, err)
+				assert.Equal(t, c.refusal, withoutAddresses(err), "the readout's line, which names no address")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, int64(3), found.ID, "the cluster's network")
+			assert.Equal(t, "10.0.0.7", address, "the API's address on that network")
+		})
+	}
+}
+
 func TestReadIngress_FailsWithHetznersRefusal(t *testing.T) {
 	fake := newFakeHetzner()
 	fake.on("GET /load_balancers", hetznerError(http.StatusUnauthorized, "unauthorized"))

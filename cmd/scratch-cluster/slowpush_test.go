@@ -221,9 +221,11 @@ type roundTrip func(*http.Request) (*http.Response, error)
 
 func (f roundTrip) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
+// broken is a connection's end as Go's net package reports it, with both addresses in its text.
+var broken = &net.OpError{Op: "read", Net: "tcp", Source: &net.TCPAddr{IP: net.ParseIP("192.0.2.10"), Port: 40123},
+	Addr: &net.TCPAddr{IP: net.ParseIP("203.0.113.10"), Port: 443}, Err: errors.New("connection reset by peer")}
+
 func TestPushSlowly_NamesNoAddressOfEitherEndWhenAConnectionBreaks(t *testing.T) {
-	broken := &net.OpError{Op: "read", Net: "tcp", Source: &net.TCPAddr{IP: net.ParseIP("192.0.2.10"), Port: 40123},
-		Addr: &net.TCPAddr{IP: net.ParseIP("203.0.113.10"), Port: 443}, Err: errors.New("connection reset by peer")}
 	for name, c := range map[string]struct {
 		breaks func(*http.Request, *http.Response) (*http.Response, error)
 		at     string

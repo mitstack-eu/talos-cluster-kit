@@ -1,6 +1,6 @@
-# Only Argo CD's application controller and the cluster's admin, whose group Talos's own applies carry too, write a
-# namespace's Pod Security labels. The API server judges this itself, so it holds while Kyverno is down. A rule that
-# names namespaces covers no subresource, so status and finalize are named beside it.
+# Talos's own applies carry the group system:masters, so the rule admits that group. The API server judges this itself,
+# so it holds while Kyverno is down. A rule that names namespaces covers no subresource, so status and finalize are
+# named beside it.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:

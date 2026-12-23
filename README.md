@@ -2630,9 +2630,10 @@ Every cluster runs Kyverno, an admission controller that checks each object
 the API server is asked to create. Nine of its policies apply to every
 namespace outside the system namespaces, which are `kube-system`,
 `kube-public`, `kube-node-lease`, `argocd`, `kyverno`, `cnpg-system`,
-`mitstack-node` and `istio-system`. The four policies that judge a pod's
-volumes, limits, registry and rights over its server skip six more namespaces,
-and a seventh on a cluster with [runner services](docs/runner-services.md).
+`mitstack-node` and `istio-system`. The three policies that judge a pod's
+volumes, limits and registry skip six more namespaces. On a cluster with
+[runner services](docs/runner-services.md), those three and the policy that
+judges a pod's rights over its server also skip `mitstack-runners`.
 [The table of skipped namespaces](#which-namespaces-the-pod-policies-skip)
 explains each one.
 
@@ -2809,9 +2810,11 @@ subresources.
 
 The first policy of the registry rule, the digest rule or the privileged pod
 rule names only `pods` in its resource rule. Kyverno copies such a pod policy
-onto the pod template of six kinds of controller (Deployments, StatefulSets,
-DaemonSets, Jobs, CronJobs and ReplicaSets), so it refuses such a controller at
-its creation. Kyverno calls this copy autogen. It copies a policy only when
+onto the pod template of the controllers that make pods, so it refuses a
+Deployment, StatefulSet, DaemonSet, Job or CronJob at its creation. A
+ReplicaSet is refused only through the pods it makes, because `resourceFilters`
+in Kyverno's own configuration leaves every ReplicaSet out of admission.
+Kyverno calls this copy autogen. It copies a policy only when
 `CanAutoGen` in its
 [`support.go`](https://github.com/kyverno/kyverno/blob/v1.20.0/pkg/cel/autogen/support.go)
 accepts the rule. Kyverno v1.19.1, the release the kit ran before v1.20.0,
@@ -2855,42 +2858,60 @@ holds the signature policy to the same.
 
 ### Which namespaces the pod policies skip
 
-`mitstack-disallow-host-path`, `mitstack-require-resource-limits`,
-`mitstack-restrict-image-registries` and `mitstack-disallow-privileged-pods`
-skip every namespace the other policies skip. They also skip the six from
-`traefik` to `local-path-storage` in the table below, because the components
-the kit installs there run from upstream registries, set no limits or mount a
-host path. Those reasons belong to the first three policies.
-`mitstack-disallow-privileged-pods` takes the same list so that the four
-policies skip the same namespaces, and the parts the kit installs in those six
-ask for none of the rights it refuses. `traefik`, `cert-manager`, `openbao` and
-`external-secrets` exist only on a cluster that hosts the platform.
+`mitstack-disallow-host-path`, `mitstack-require-resource-limits` and
+`mitstack-restrict-image-registries` skip every namespace the other policies
+skip. They also skip the six from `traefik` to `local-path-storage` in the
+table below, because the components the kit installs there run from upstream
+registries, set no limits or mount a host path. `traefik`, `cert-manager`,
+`openbao` and `external-secrets` exist only on a cluster that hosts the
+platform.
+
+`mitstack-disallow-privileged-pods`, the privileged pod rule, judges those six
+namespaces, because nothing the kit runs there needs a right it refuses. Two
+kinds of pod there are made by a program rather than stated in the kit's files:
+
+- The local path provisioner's helper pod mounts a host path, which the rule
+  does not judge. `createHelperPod` in the provisioner's
+  [`provisioner.go`](https://github.com/rancher/local-path-provisioner/blob/v0.0.37/provisioner.go)
+  adds no security context and no host namespace to the pod template the kit
+  gives it.
+- Harbor's Postgres pods come from the CloudNativePG operator.
+  `GetSecurityContext` in its
+  [`containers.go`](https://github.com/cloudnative-pg/cloudnative-pg/blob/v1.30.1/pkg/specs/containers.go)
+  sets `Privileged` to false and drops every capability.
+
+`TestAPIServer_EachComponentNamespaceTakesTheKitsOwnWorkloadsAndRefusesAPodWithRightsOverItsServer`
+in `apiserver_podsecurity_test.go` creates the kit's own workloads in each of
+the six, beside a pod that breaks the rule and is refused.
 
 `mitstack-runners` exists only on a cluster with
 [runner services](docs/runner-services.md). Such a cluster runs a variant of
-each of the four policies that skips it too, under the policy's usual name. No
+each of these four policies that skips it too, under the policy's usual name. No
 namespace of an app, including the control plane's own app, is in this list.
 Neither is `mitstack-admission-probe`, where the node report tries its refused
 fixtures, as [the section on the report's admission rules](#how-the-report-tries-each-admission-rule)
 explains. The policies judge each of them.
 
-| Namespace | What runs there | Why the pod policies skip it |
-|---|---|---|
-| `kube-system` | Kubernetes' own components, Cilium (the network plugin), CoreDNS, Sealed Secrets, the topology labeller, the CronJob that calls the mesh probe from outside the mesh, the daily security scan and the kubelet serving certificate approver | Their images come from upstream registries and the scan reads node directories |
-| `kube-public` | Nothing; Kubernetes creates the namespace | Every cluster has it, and the other policies skip it too |
-| `kube-node-lease` | Nothing; Kubernetes keeps node leases in it | Every cluster has it, and the other policies skip it too |
-| `argocd` | Argo CD | Its images come from `quay.io`, and a refusal would stop it applying the cluster |
-| `kyverno` | Kyverno's controllers | Their images come from `ghcr.io/kyverno`, except the background controller, which the kit builds, and a refusal would stop Kyverno restarting |
-| `cnpg-system` | The CloudNativePG operator and, on a cluster that hosts the platform, its Barman Cloud plugin | Their images come from `ghcr.io/cloudnative-pg` |
-| `mitstack-node` | The node report, the enrolment Job, and OpenBao's init and setup Jobs | They run the tools image, the one image talos-cluster-kit builds with its scripts in it, which every gateway mirrors |
-| `istio-system` | istiod, the CNI agent and ztunnel | Their images come from `docker.io/istio`, and the CNI agent and ztunnel mount host paths |
-| `traefik` | Traefik, the hosting set's ingress | Its image comes from Docker Hub |
-| `cert-manager` | cert-manager and trust-manager | Their images come from `quay.io/jetstack` and their values set no limits |
-| `openbao` | OpenBao's three members | Its image comes from `quay.io/openbao` and its values set no limits |
-| `external-secrets` | External Secrets | Its images come from `ghcr.io/external-secrets` and its values set no limits |
-| `harbor` | Harbor, the image registry a cluster runs once its configuration switches it on, its Postgres database and its Jobs, as [How a cluster runs Harbor](#how-a-cluster-runs-harbor) describes | Its images come from `docker.io/goharbor` |
-| `local-path-storage` | The local path provisioner and its helper pods | The image comes from Docker Hub and a helper pod mounts the directory of a claim's volume on the node as a host path |
-| `mitstack-runners` | The controller of ARC, GitHub's actions-runner-controller for self-hosted runners, the scale set's listener and each CI job's runner pod with its Docker daemon sidecar | The controller and the listener run images from `ghcr.io/actions`, and a job's pod runs the runner and Docker daemon images the block's operator names. Each container of a job's pod sets a fixed CPU and memory request with a limit equal to it, as [Runner services](docs/runner-services.md) explains, and no pod there mounts a host path. The limits policy and the host-path policy skip the namespace all the same, because the kit writes its variant of each of the four policies together. A job's Docker daemon needs rights the privileged pod rule refuses everywhere else |
+The privileged pod rule skips the eight system namespaces, as every other
+Kyverno policy does, because Kyverno's webhooks never send it a pod there.
+
+| Namespace | What runs there | Why the pod policies skip it | Whether the privileged pod rule skips it |
+|---|---|---|---|
+| `kube-system` | Kubernetes' own components, Cilium (the network plugin), CoreDNS, Sealed Secrets, the topology labeller, the CronJob that calls the mesh probe from outside the mesh, the daily security scan and the kubelet serving certificate approver | Their images come from upstream registries and the scan reads node directories | Yes |
+| `kube-public` | Nothing; Kubernetes creates the namespace | Every cluster has it, and the other policies skip it too | Yes |
+| `kube-node-lease` | Nothing; Kubernetes keeps node leases in it | Every cluster has it, and the other policies skip it too | Yes |
+| `argocd` | Argo CD | Its images come from `quay.io`, and a refusal would stop it applying the cluster | Yes |
+| `kyverno` | Kyverno's controllers | Their images come from `ghcr.io/kyverno`, except the background controller, which the kit builds, and a refusal would stop Kyverno restarting | Yes |
+| `cnpg-system` | The CloudNativePG operator and, on a cluster that hosts the platform, its Barman Cloud plugin | Their images come from `ghcr.io/cloudnative-pg` | Yes |
+| `mitstack-node` | The node report, the enrolment Job, and OpenBao's init and setup Jobs | They run the tools image, the one image talos-cluster-kit builds with its scripts in it, which every gateway mirrors | Yes |
+| `istio-system` | istiod, the CNI agent and ztunnel | Their images come from `docker.io/istio`, and the CNI agent and ztunnel mount host paths | Yes |
+| `traefik` | Traefik, the hosting set's ingress | Its image comes from Docker Hub | No |
+| `cert-manager` | cert-manager and trust-manager | Their images come from `quay.io/jetstack` and their values set no limits | No |
+| `openbao` | OpenBao's three members | Its image comes from `quay.io/openbao` and its values set no limits | No |
+| `external-secrets` | External Secrets | Its images come from `ghcr.io/external-secrets` and its values set no limits | No |
+| `harbor` | Harbor, the image registry a cluster runs once its configuration switches it on, its Postgres database and its Jobs, as [How a cluster runs Harbor](#how-a-cluster-runs-harbor) describes | Its images come from `docker.io/goharbor` | No |
+| `local-path-storage` | The local path provisioner and its helper pods | The image comes from Docker Hub and a helper pod mounts the directory of a claim's volume on the node as a host path | No |
+| `mitstack-runners` | The controller of ARC, GitHub's actions-runner-controller for self-hosted runners, the scale set's listener and each CI job's runner pod with its Docker daemon sidecar | The controller and the listener run images from `ghcr.io/actions`, and a job's pod runs the runner and Docker daemon images the block's operator names. Each container of a job's pod sets a fixed CPU and memory request with a limit equal to it, as [Runner services](docs/runner-services.md) explains, and no pod there mounts a host path. The limits policy and the host-path policy skip the namespace all the same, because the kit writes the variants of the four policies together. A job's Docker daemon runs privileged or, on a cluster that isolates its jobs, adds the capability `SYS_ADMIN`, and the privileged pod rule refuses either one | Yes |
 
 The CloudNativePG operator in `cnpg-system` runs the Postgres clusters an app
 keeps its data in. A namespace labelled `mitstack.dev/database-slice=true` is
@@ -6027,9 +6048,12 @@ account, so the policy cannot tell the two apart. The namespace enforces the
 privileged Pod Security Standard, because a helper pod mounts the user volume
 through `hostPath`, which Talos's default level, baseline, refuses.
 
-That service account's token reaches every node's host. Its Role lets it
+That service account's token reaches every node's file system. Its Role lets it
 create pods in `local-path-storage`, where the privileged level admits a pod
-with any host access, and its ClusterRole reads pods, their logs and
+that mounts any host path and the host-path policy judges none. The privileged
+pod rule still refuses such a pod its node's process IDs, shared memory or
+network, a privileged container and an added kernel capability other than
+`NET_BIND_SERVICE`. The account's ClusterRole reads pods, their logs and
 ConfigMaps in every namespace. It reads no Secret. The provisioner itself runs
 as user 65534 with a read-only root, no privilege escalation and no
 capabilities.
@@ -7229,7 +7253,7 @@ Neither rule stops a pod that already runs, and you can still scale down or
 delete its Deployment. After the Update, though, Kyverno refuses each new pod
 that breaks the pod rule. It also refuses each new controller whose pods would
 break the rule, and each change to a controller's pods that leaves them breaking
-it. Such an app can neither deploy nor start a pod again, also after a restart
+it, except for a ReplicaSet, whose pods it refuses instead. Such an app can neither deploy nor start a pod again, also after a restart
 or the loss of its server. The label rule leaves each label as it finds it.
 
 Before the Update, the check names each pod and controller that breaks the pod
@@ -7247,7 +7271,7 @@ reads only, and changes nothing on the cluster:
   trap 'rm -r "$dir"' EXIT
   kubectl annotate --local -R -f cluster -f components read=1 -o json > "$dir/stated.json"
   kubectl get namespaces -o json > "$dir/namespaces.json"
-  kubectl get validatingpolicies.policies.kyverno.io mitstack-disallow-host-path -o json > "$dir/policy.json"
+  kubectl get validatingpolicies.policies.kyverno.io mitstack-require-app-label mitstack-disallow-host-path -o json > "$dir/policies.json"
   kubectl get pods,deployments,statefulsets,daemonsets,replicasets,jobs,cronjobs --all-namespaces -o json > "$dir/pods.json"
 
   jq -rn --slurpfile stated "$dir/stated.json" --slurpfile held "$dir/namespaces.json" '
@@ -7259,8 +7283,9 @@ reads only, and changes nothing on the cluster:
     | ($now + $want | keys[]) as $label | select($now[$label] != $want[$label])
     | "Namespace \($name): \($label) is \($now[$label] // "nothing"), and the repository states \($want[$label] // "nothing")"'
 
-  jq -r --slurpfile policy "$dir/policy.json" '
-    $policy[0].spec.matchConstraints.namespaceSelector.matchExpressions[0].values as $skipped
+  jq -r --slurpfile policies "$dir/policies.json" '
+    [$policies[0].items[].spec.matchConstraints.namespaceSelector.matchExpressions[0].values] as [$label, $hostPath]
+    | ($label + ($hostPath | map(select(. == "mitstack-runners")))) as $skipped
     | .items[] | select(.metadata.namespace | IN($skipped[]) | not)
     | select(any(.metadata.ownerReferences[]?; .kind | IN("Deployment", "CronJob")) or (.status.phase? | IN("Succeeded", "Failed")) | not)
     | (.spec.jobTemplate.spec.template.spec // .spec.template.spec // .spec) as $pod
@@ -7271,12 +7296,16 @@ reads only, and changes nothing on the cluster:
 )
 ```
 
-A cluster that is ready prints nothing. The check takes the skipped
-namespaces from the cluster's own `mitstack-disallow-host-path` policy, since
-the pod rule skips the same ones. It leaves out each finished pod, each
-Deployment's ReplicaSets and each CronJob's Jobs, because Kubernetes keeps
-those for a while after you put the Deployment or CronJob right. A cluster
-with work left prints a line per finding, such as:
+A cluster that is ready prints nothing. The check reads the skipped namespaces
+from two policies the cluster holds before the Update, since the pod rule is
+not there yet. The pod rule skips every namespace `mitstack-require-app-label`
+skips, and `mitstack-runners` where `mitstack-disallow-host-path` skips it,
+which is on a cluster with runner services.
+
+The check leaves out each finished pod, each Deployment's ReplicaSets and each
+CronJob's Jobs, because Kubernetes keeps those for a while after you put the
+Deployment or CronJob right. A cluster with work left prints a line per
+finding, such as:
 
 ```text
 Namespace app-shop: pod-security.kubernetes.io/warn is baseline, and the repository states nothing

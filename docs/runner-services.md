@@ -1669,7 +1669,7 @@ kit holds no GitHub key and renders no token. The scale set names the Secret
 `mitstack-runner-token`, and the lease job fills it.
 
 The kit builds two sets from the inputs. `Set.WithRunnerServices` adds only
-the served services: the namespace, ARC's controller and the three pod
+the served services: the namespace, ARC's controller and the four pod
 policies that skip the namespace. A gateway mirrors that set, since it needs
 no scale set. `Set.WithRunners` adds the same services and the scale set
 rendered from the inputs, which the build and every release carry.

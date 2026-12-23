@@ -157,6 +157,50 @@ func TestCLI_SwitchesHarborOnWithNoBucketOnlyWhenAskedToKeepItOnTheClustersDisks
 	}
 }
 
+func TestCLI_TakesTheGatewayEgressPortsOnlyWhenAsked(t *testing.T) {
+	for name, c := range map[string]struct {
+		flags []string
+		want  []int
+	}{
+		"a run with one port":     {flags: []string{"-gateway-egress-ports", "80"}, want: []int{80}},
+		"a run with three ports":  {flags: []string{"-gateway-egress-ports", "1,80,65535"}, want: []int{1, 80, 65535}},
+		"a run without the flag":  {},
+		"a teardown without them": {flags: []string{"-teardown"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			var got inputs
+			args := append([]string{"-label", "mit7286", "-tools-image", testToolsImage}, c.flags...)
+
+			code := cli(args, envWithout(), &stderr, func(_ context.Context, in inputs) error {
+				got = in
+				return nil
+			})
+
+			require.Equal(t, exitOK, code, "the exit code; stderr: %s", stderr.String())
+			assert.Equal(t, c.want, got.gatewayEgressPorts, "the gateways' egress ports after cli(%v)", c.flags)
+		})
+	}
+}
+
+func TestCLI_RefusesGatewayEgressPortsThatAreNoListOfPorts(t *testing.T) {
+	for _, ports := range []string{"", "0", "65536", "-80", "+80", "http", "80,", "80,,443", "80;443", "80, 443"} {
+		t.Run(ports, func(t *testing.T) {
+			var stderr bytes.Buffer
+
+			code := cli([]string{"-label", "mit7286", "-tools-image", testToolsImage, "-gateway-egress-ports", ports}, envWithout(), &stderr,
+				func(context.Context, inputs) error {
+					t.Fatalf("the run started with the gateway egress ports %q", ports)
+					return nil
+				})
+
+			assert.Equal(t, exitRefused, code, "the exit code for ports %q; stderr: %s", ports, stderr.String())
+			assert.Contains(t, stderr.String(), "-gateway-egress-ports: it takes TCP ports from 1 to 65535 with commas between them, such as 80\n",
+				"the refusal names the flag and what it takes")
+		})
+	}
+}
+
 func TestCLI_RefusesAnEgressAddressThatIsNoIPv4Address(t *testing.T) {
 	for _, egress := range []string{"0.0.0.0/0", "2001:db8::7", "workstation"} {
 		t.Run(egress, func(t *testing.T) {

@@ -74,6 +74,7 @@ func scratchConfig(in inputs, toolsImage string) robotcluster.Config {
 		DeclaredSize:            controlPlaneSize,
 		DedicatedServerOptional: true,
 		Autoscaler:              in.autoscaler,
+		GatewayEgressPorts:      in.gatewayEgressPorts,
 		PlatformURL:             in.platform,
 		ToolsImage:              func() string { return toolsImage },
 		MintSecrets:             func(now time.Time) (*nodeconfig.Secrets, error) { return keptSecrets(in.label, now) },
@@ -291,6 +292,7 @@ func buildCluster(ctx context.Context, in inputs) error {
 	} else {
 		unfinished = errors.Join(unfinished, checkApplications(ctx, access))
 	}
+	unfinished = errors.Join(unfinished, checkGatewayEgress(ctx, in, access))
 	return errors.Join(unfinished, checkEgressGuard(ctx, in, access))
 }
 

@@ -794,18 +794,26 @@ func number(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
 // checkMetricsReach runs a Job in the node namespace that calls the API server and a guard pod's metrics port, so a
 // pod other than the telemetry Collector reads whether the port answers it.
 func checkMetricsReach(ctx context.Context, in inputs, a *access, pod guardPod) error {
-	name := probeName(in, "guard-metrics-probe")
-	job := metricsProbeJob(in, metricsReachScript(pod.ip))
-	job["metadata"].(map[string]any)["name"] = name
-	log, err := a.runJob(ctx, components.SnapshotNamespace, name, job)
+	log, err := runProbeJob(ctx, a, components.SnapshotNamespace, probeName(in, "guard-metrics-probe"),
+		metricsProbeJob(in, metricsReachScript(pod.ip)))
 	if err != nil {
-		return fmt.Errorf("%w; the probe printed:\n%s", err, log)
+		return err
 	}
 	lines, err := judgeMetricsReach(log)
 	for _, line := range lines {
 		say("guard pod %s: %s", pod.name, line)
 	}
 	return err
+}
+
+// runProbeJob runs job under name and returns its log, or an error quoting that log when the Job did not complete.
+func runProbeJob(ctx context.Context, a *access, namespace, name string, job map[string]any) (string, error) {
+	job["metadata"].(map[string]any)["name"] = name
+	log, err := a.runJob(ctx, namespace, name, job)
+	if err != nil {
+		return "", fmt.Errorf("%w; the probe printed:\n%s", err, log)
+	}
+	return log, nil
 }
 
 // metricsReachScript prints the probe's answer from the API server, which shows its own network answers, then curl's
@@ -845,15 +853,31 @@ func judgeMetricsReach(log string) ([]string, error) {
 		"within %ds (curl exit %s)", components.SnapshotNamespace, control[0], probeSeconds, guard)}, nil
 }
 
-// metricsProbeJob runs script once from the tools image in the node namespace, under the run's label.
+// metricsProbeJob mounts its account's token, whose CA certificate the script checks the API server by.
 func metricsProbeJob(in inputs, script string) map[string]any {
+	return probeJobOf(in, probePod{script: script, mountsToken: true})
+}
+
+// probePod is what one probe Job's pod differs in from another's.
+type probePod struct {
+	script string
+	// app is the app label's value, which the kit's app-label policy asks of a pod outside the system namespaces.
+	app         string
+	mountsToken bool
+}
+
+// probeJobOf runs a pod's script once from the tools image, under the run's label.
+func probeJobOf(in inputs, pod probePod) map[string]any {
 	labels := map[string]string{loopLabel: string(in.label)}
+	if pod.app != "" {
+		labels[appLabel] = pod.app
+	}
 	return map[string]any{"apiVersion": "batch/v1", "kind": "Job",
 		"metadata": map[string]any{"labels": labels},
 		"spec": map[string]any{"backoffLimit": 0, "ttlSecondsAfterFinished": probeJobTTLSeconds, "template": map[string]any{
 			"metadata": map[string]any{"labels": labels},
-			"spec": map[string]any{"restartPolicy": "Never", "automountServiceAccountToken": true,
-				"containers": []any{map[string]any{"name": "probe", "image": in.toolsImage, "command": []string{"bash", "-c", script},
+			"spec": map[string]any{"restartPolicy": "Never", "automountServiceAccountToken": pod.mountsToken,
+				"containers": []any{map[string]any{"name": "probe", "image": in.toolsImage, "command": []string{"bash", "-c", pod.script},
 					"securityContext": restrictedContext(),
 					"resources": map[string]any{"limits": map[string]string{"cpu": "100m", "memory": "64Mi"},
 						"requests": map[string]string{"cpu": "10m", "memory": "32Mi"}}}},

@@ -77,8 +77,7 @@ func collectorPods(t *testing.T, docs []map[string]any, pods map[string]testutil
 func TestTelemetryCollector_TheClusterCopyRunsInANamespaceAndUnderAnAccountOfItsOwnWhileTheNodeCopyStaysInKubeSystem(t *testing.T) {
 	docs := telemetryDocs(t, testutil.TelemetryExport())
 
-	for which, want := range map[string][]any{"cluster": {"mitstack-telemetry", "mitstack-telemetry-cluster"},
-		"node": {"kube-system", "mitstack-telemetry"}} {
+	for which, want := range map[string][]any{"cluster": {"mitstack-telemetry", "mitstack-telemetry-cluster"}, "node": {"kube-system", "mitstack-telemetry"}} {
 		config := testutil.Named(t, docs, "ConfigMap", "mitstack-telemetry-"+which)
 		namespace := testutil.Field(t, workloadOf(t, docs, which), "metadata", "namespace")
 		assert.Equal(t, want, []any{namespace, podOf(t, docs, which)["serviceAccountName"]}, "the %s copy", which)

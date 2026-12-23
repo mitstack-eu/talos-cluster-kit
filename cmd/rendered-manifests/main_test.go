@@ -98,6 +98,22 @@ func TestRun_WritesBothJobsAReplacementRemovesACloudWorkerWith(t *testing.T) {
 	assert.Len(t, testutil.Kind(testutil.Documents(t, manifest), "Job"), 2, "the drain and the removal of the node")
 }
 
+func TestRun_WritesWhatAClusterAppliesOnlyForAHarborThatTakesPushesOrKeepsItsLayersOnDisk(t *testing.T) {
+	dir := writtenSet(t)
+	for _, tc := range []struct{ name, file, holds string }{
+		{"the container that copies OpenBao's Harbor engine", "components/openbao/openbao.yaml", "- name: harbor-engine\n"},
+		{"the route a push logs in through", "components/harbor/harbor.yaml", "name: openbao-public\n"},
+		{"the volume claim of a registry with no bucket", "components/harbor/harbor.yaml", "kind: PersistentVolumeClaim\nmetadata:\n  name: harbor-registry\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest, err := os.ReadFile(filepath.Join(dir, tc.file))
+			require.NoError(t, err)
+
+			assert.True(t, strings.Contains(string(manifest), tc.holds), "%s holds no %q, whose settings no scan then reads", tc.file, tc.holds)
+		})
+	}
+}
+
 func TestRun_FailsWithoutOneDirectoryItCanWriteTo(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "file")
 	require.NoError(t, os.WriteFile(file, nil, 0o600))

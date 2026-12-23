@@ -23,8 +23,8 @@ spec:
         operator: NotIn
         values: [kube-system, kube-public, kube-node-lease, argocd, kyverno, cnpg-system, mitstack-node, istio-system, traefik, cert-manager, openbao, external-secrets, harbor, local-path-storage, mitstack-runners]
   variables:
-  # A workload the cluster held before this rule must still scale, stop and lose its finalizers. As a match condition,
-  # this would give the policy a webhook of its own.
+  # A workload the cluster held before this rule must still scale down, stop and lose its finalizers. As a match
+  # condition, this would give the policy a webhook of its own.
   - name: unchanged
     expression: "oldObject != null && has(oldObject.kind) && object.spec == oldObject.spec"
   - name: containers
@@ -63,12 +63,14 @@ spec:
         operator: NotIn
         values: [kube-system, kube-public, kube-node-lease, argocd, kyverno, cnpg-system, mitstack-node, istio-system, traefik, cert-manager, openbao, external-secrets, harbor, local-path-storage, mitstack-runners]
   variables:
+  - name: unchanged
+    expression: "oldObject != null && has(oldObject.kind) && object.spec == oldObject.spec"
   - name: containers
     expression: "object.spec.containers + object.spec.?initContainers.orValue([]) + object.spec.?ephemeralContainers.orValue([])"
   validations:
-  - expression: "!object.spec.?hostPID.orValue(false) && !object.spec.?hostIPC.orValue(false) && !object.spec.?hostNetwork.orValue(false)"
+  - expression: "variables.unchanged || (!object.spec.?hostPID.orValue(false) && !object.spec.?hostIPC.orValue(false) && !object.spec.?hostNetwork.orValue(false))"
     message: "mitstack-disallow-privileged-pods: no pod may share its node's process IDs, shared memory or network"
-  - expression: "variables.containers.all(c, !c.?securityContext.?privileged.orValue(false))"
+  - expression: "variables.unchanged || variables.containers.all(c, !c.?securityContext.?privileged.orValue(false))"
     message: "mitstack-disallow-privileged-pods: no container, init container or ephemeral container may run privileged"
-  - expression: "variables.containers.all(c, c.?securityContext.?capabilities.?add.orValue([]).all(a, a == 'NET_BIND_SERVICE'))"
+  - expression: "variables.unchanged || variables.containers.all(c, c.?securityContext.?capabilities.?add.orValue([]).all(a, a == 'NET_BIND_SERVICE'))"
     message: "mitstack-disallow-privileged-pods: a container, init container or ephemeral container may add no kernel capability but NET_BIND_SERVICE"

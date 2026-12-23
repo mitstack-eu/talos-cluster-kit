@@ -26,9 +26,8 @@ var (
 const (
 	cloudConfigHeader = "#cloud-config\n"
 
-	builderConfigPath    = "/root/mitstack-build/config.yaml"
-	builderScriptPath    = "/usr/local/bin/mitstack-build-image"
-	builderGatewayCAPath = "/root/mitstack-build/gateway-ca.crt"
+	builderConfigPath = "/root/mitstack-build/config.yaml"
+	builderScriptPath = "/usr/local/bin/mitstack-build-image"
 	// gatewayMirrorURL answers only once the gateway's prepare has filled the mirror.
 	gatewayMirrorURL = "https://" + GatewayAddress + "/v2/"
 
@@ -73,12 +72,12 @@ type servingFetch struct {
 
 // builderUserData carries the configuration and the script gzipped, since as text they pass Hetzner's limit, and refuses a result still over it.
 // The image the builder writes carries each system extension image extensions names.
-func builderUserData(what string, machineConfig, gatewayCA []byte, fetch *servingFetch, extensions ...string) (string, error) {
-	return imagerUserData(what, image.PinnedImager, machineConfig, gatewayCA, fetch, extensions...)
+func builderUserData(what string, machineConfig []byte, fetch *servingFetch, extensions ...string) (string, error) {
+	return imagerUserData(what, image.PinnedImager, machineConfig, fetch, extensions...)
 }
 
 // imagerUserData is builderUserData whose image imager writes.
-func imagerUserData(what, imager string, machineConfig, gatewayCA []byte, fetch *servingFetch, extensions ...string) (string, error) {
+func imagerUserData(what, imager string, machineConfig []byte, fetch *servingFetch, extensions ...string) (string, error) {
 	config, err := serve.Gzipped(machineConfig)
 	if err != nil {
 		return "", err
@@ -87,7 +86,7 @@ func imagerUserData(what, imager string, machineConfig, gatewayCA []byte, fetch 
 	if err != nil {
 		return "", err
 	}
-	run := []string{builderScriptPath, imager, builderConfigPath, routerAddress, gatewayMirrorURL, builderGatewayCAPath}
+	run := []string{builderScriptPath, imager, builderConfigPath, routerAddress, gatewayMirrorURL}
 	if fetch != nil {
 		run = append(run, fetch.url, fetch.pin)
 	}
@@ -98,7 +97,6 @@ func imagerUserData(what, imager string, machineConfig, gatewayCA []byte, fetch 
 		WriteFiles: []cloudFile{
 			{Path: builderConfigPath, Permissions: "0600", Content: config, Encoding: serve.GzipBase64},
 			{Path: builderScriptPath, Permissions: "0755", Content: script, Encoding: serve.GzipBase64},
-			{Path: builderGatewayCAPath, Permissions: "0644", Content: string(gatewayCA)},
 		},
 		RunCmd: [][]string{run},
 	}.render()

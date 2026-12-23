@@ -286,7 +286,7 @@ func (p Plane) renderNodes(ctx context.Context, apiAddr netip.Addr, now time.Tim
 			return installation{}, components.Set{}, err
 		}
 	}
-	if inst.builderUserData, err = builderUserData("builder", config, p.GatewayCA.Cert, fetch); err != nil {
+	if inst.builderUserData, err = builderUserData("builder", config, fetch); err != nil {
 		return installation{}, components.Set{}, err
 	}
 	if inst.workerFingerprint, err = p.WorkerFingerprint(); err != nil {

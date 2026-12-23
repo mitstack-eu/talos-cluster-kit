@@ -5690,7 +5690,7 @@ The pieces in the cluster, and what keeps each:
 | The engine binary | The tools image, the kit's image that carries the programs its Jobs run, builds it from the source commit `tools/harbor-engine.env` pins, and the build fails unless its sha256 is the one pinned beside it. Each OpenBao member copies it from the tools image into its plugin directory `/openbao/plugins` before it starts, through the init container `harbor-engine`. |
 | The engine's registration and mount | The OpenBao setup Job, which writes OpenBao's policies and roles every hour, registers the engine in OpenBao's catalog by the pinned hash and version and mounts it at `harbor/`. A mount running another version, or one made with no version, is moved to the pinned one. The earlier version's catalog entry is deleted, but a mount made with no version keeps its unversioned catalog entry, since the Job did not register it. Two more Jobs register the engine around each rollout of OpenBao's members, as [How a rebuilt engine reaches OpenBao's members](#how-a-rebuilt-engine-reaches-openbaos-members) describes. |
 | GitHub's login | The setup Job enables OpenBao's `jwt` login, trusting GitHub's issuer, and writes for each listed repository the login role `github-<id>`, the policy `harbor-push-<id>` that reads only `harbor/creds/github-<id>`, and the engine role `github-<id>`. It deletes the three for a repository no longer listed. |
-| The engine's own Harbor account, which the engine makes each run's robot account with | The engine account CronJob, `mitstack-harbor-engine-account` in namespace `harbor`, which runs at half past each hour. Its run creates each listed project Harbor lacks, as a private project. The listed projects are the Harbor projects the field `Pushers` names, as [How a listed repository pushes to Harbor](#how-a-listed-repository-pushes-to-harbor) sets out. The run has Harbor scan each image pushed to a listed project, through Harbor's project setting `auto_scan`, and turns that setting on for a listed project an earlier run created without it. It then makes the robot account `mitstack-engine-<hash>`, named by a hash of the listed projects, and writes it to OpenBao's `harbor/config`, unless OpenBao already holds that account and Harbor still takes it. The run asks the engine to check the account it holds against Harbor, and replaces an account Harbor refuses. The engine gives the same refusal when it cannot reach Harbor, so a run then replaces the account each hour and ends red until Harbor is reachable again. An engine OpenBao could not start holds its account still, so that run fails with OpenBao's reason and changes nothing. The account may list Harbor's robots, and create and delete robots only in the listed projects. Each run deletes the engine's other accounts. With an empty list, the run deletes all of the engine's accounts and never calls OpenBao. |
+| The engine's own Harbor account, which the engine makes each run's robot account with | The engine account CronJob, `mitstack-harbor-engine-account` in namespace `harbor`, which runs at half past each hour. Its run creates each listed project Harbor lacks, as a private project. The listed projects are the Harbor projects the field `Pushers` names, as [How a listed repository pushes to Harbor](#how-a-listed-repository-pushes-to-harbor) sets out. The run has Harbor scan each image pushed to a listed project, through Harbor's project setting `auto_scan`, and turns that setting on for a listed project an earlier run created without it. It then makes the robot account `mitstack-engine-<hash>`, named by a hash of the listed projects, and writes it to OpenBao's `harbor/config`, unless OpenBao already holds that account and Harbor still takes it. The run asks the engine to check the account it holds against Harbor, and replaces an account Harbor refuses. The engine gives the same refusal when it cannot reach Harbor, so a run then replaces the account each hour and ends red until Harbor is reachable again. When OpenBao could not start the engine, OpenBao still keeps the engine's account, so that run fails with OpenBao's reason and changes nothing. The account may list Harbor's robots, and create and delete robots only in the listed projects. Each run deletes the engine's other accounts. With an empty list, the run deletes all of the engine's accounts and never calls OpenBao. |
 
 The engine account CronJob logs in to OpenBao through the Kubernetes role
 `harbor-engine-account`, whose policy reads and writes `harbor/config` alone.
@@ -5777,9 +5777,9 @@ In these cases the engine is stopped for a while, or not there yet:
 - When a release also changes the engine's version, the mount names the earlier
   version until the settle Job moves it. The new binary does not have that
   version's hash, so the engine is stopped on each member that restarted until
-  then. An hourly setup run inside the rollout moves the mount earlier, which can
+  then. An hourly setup run inside the rollout moves the mount sooner, which can
   stop the engine on a member that still holds the old binary.
-- OpenBao 2.7.3 crashes on a standby, a member that is not the active one, when
+- OpenBao, seen on 2.7.1 and 2.7.3, crashes on a standby, a member that is not the active one, when
   its engine is stopped and the active member writes one of the engine's roles
   or its account. The hourly setup Job and the engine account CronJob make such
   writes. Kubernetes starts the crashed container again, and its engine stays
@@ -11033,8 +11033,9 @@ The run checks that engine before it runs Harbor's check:
 The run fails unless one of those logs says that OpenBao's engine holds the
 account and that Harbor takes it. After an upgrade, compare the time from step 1
 with the moment you started the upgrade: an earlier time shows that no setup run
-took part in it. The account's name stays the same when a run replaces the
-account, so compare the account's `id` in Harbor's API too.
+took part in it. To see that no run replaced the account, note the `id` Harbor's
+API gives for the robot account `mitstack-engine-<hash>` before the upgrade, and
+compare it afterwards. The name alone stays the same when a run replaces it.
 
 Before those checks, the run asks Scaleway to create the bucket `<label>-harbor` and prints
 Scaleway's answer word for word. A refusal does not fail the run, which goes

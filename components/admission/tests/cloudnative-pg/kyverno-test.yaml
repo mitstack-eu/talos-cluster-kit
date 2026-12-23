@@ -16,6 +16,8 @@ resources:
 - unpinned.yaml
 - archiving.yaml
 - recovery.yaml
+- initdb.yaml
+- join.yaml
 - sidecar-without-limits.yaml
 - sidecar-other-release.yaml
 - plugin.yaml
@@ -29,6 +31,8 @@ results:
   - cloudnative-pg-pooler
   - cloudnative-pg-instance-archiving
   - cloudnative-pg-recovery
+  - cloudnative-pg-initdb
+  - cloudnative-pg-join
   result: pass
 - isValidatingPolicy: true
   policy: mitstack-disallow-privileged-pods
@@ -47,6 +51,8 @@ results:
   - cloudnative-pg-instance-unpinned
   - cloudnative-pg-instance-archiving
   - cloudnative-pg-recovery
+  - cloudnative-pg-initdb
+  - cloudnative-pg-join
   - cloudnative-pg-instance-sidecar-without-limits
   - cloudnative-pg-instance-sidecar-other-release
   result: pass
@@ -60,6 +66,8 @@ results:
   - cloudnative-pg-instance-unpinned
   - cloudnative-pg-instance-archiving
   - cloudnative-pg-recovery
+  - cloudnative-pg-initdb
+  - cloudnative-pg-join
   - cloudnative-pg-instance-sidecar-other-release
   result: pass
 - isValidatingPolicy: true
@@ -76,6 +84,8 @@ results:
   - cloudnative-pg-pooler
   - cloudnative-pg-instance-archiving
   - cloudnative-pg-recovery
+  - cloudnative-pg-initdb
+  - cloudnative-pg-join
   - cloudnative-pg-instance-sidecar-without-limits
   result: pass
 - isValidatingPolicy: true
@@ -116,6 +126,8 @@ results:
   - cloudnative-pg-instance-unpinned
   - cloudnative-pg-instance-archiving
   - cloudnative-pg-recovery
+  - cloudnative-pg-initdb
+  - cloudnative-pg-join
   - cloudnative-pg-instance-sidecar-without-limits
   - cloudnative-pg-instance-sidecar-other-release
   result: pass

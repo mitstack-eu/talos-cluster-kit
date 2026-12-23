@@ -353,7 +353,13 @@ func componentWorkloads(t *testing.T) (needs []byte, workloads map[string][]map[
 			workloads[namespace] = append(workloads[namespace], d.doc)
 		}
 	}
-	for i, pod := range renderedPods(t) {
+	set, err := components.HostingServed().RunningHarborEngine(&components.HarborInputs{Pushers: []components.HarborPusher{{Repository: "555", Project: "shop"}}}, testutil.ToolsImage)
+	require.NoError(t, err)
+	withEngine := testutil.Kind(testutil.Documents(t, testutil.Manifest(t, components.OpenBaoName, set.Served).Bytes), "StatefulSet")[0]
+	workloads["openbao"] = append(workloads["openbao"], withEngine)
+	pods := append(renderedPods(t), renderedPod{workload: "openbao with the Harbor engine", namespace: "openbao",
+		spec: testutil.Field(t, testutil.DeepCopy(withEngine), "spec", "template", "spec").(map[string]any)})
+	for i, pod := range pods {
 		if !slices.Contains(componentNamespaces, pod.namespace) {
 			continue
 		}
@@ -374,10 +380,11 @@ func componentWorkloads(t *testing.T) (needs []byte, workloads map[string][]map[
 		pod.spec["volumes"] = volumes
 		add(pod.namespace, fmt.Sprintf("%s-%d", strings.NewReplacer(" ", "-", "/", "-").Replace(strings.ToLower(pod.workload)), i), pod.spec)
 	}
-	for _, made := range []string{"instance", "archiving", "recovery"} {
-		fixture, err := os.ReadFile("components/admission/tests/cloudnative-pg/" + made + ".yaml")
+	for _, made := range []string{"cloudnative-pg/instance", "cloudnative-pg/archiving", "cloudnative-pg/recovery", "cloudnative-pg/initdb",
+		"cloudnative-pg/join", "acme-http01-solver/admitted"} {
+		fixture, err := os.ReadFile("components/admission/tests/" + made + ".yaml")
 		require.NoError(t, err)
-		add(components.HarborNamespace, "database-"+made, testutil.Documents(t, fixture)[0]["spec"].(map[string]any))
+		add(components.HarborNamespace, strings.ReplaceAll(made, "/", "-"), testutil.Documents(t, fixture)[0]["spec"].(map[string]any))
 	}
 	return out.Bytes(), workloads
 }

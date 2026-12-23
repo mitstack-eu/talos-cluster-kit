@@ -36,9 +36,9 @@ func TestImageCheck_RunsTheToolsImagesSuitesAgainstTheImageTheTemplateBuilt(t *t
 
 	require.NoError(t, err, out)
 	for _, suite := range []string{
-		"-tags apiserver -count=1 -run ^TestAPIServer_ .",
-		"-tags apiserver,collector -count=1 -run ^TestCollector_ .",
-		"-tags toolsimage -count=1 -run ^TestToolsImage_ .",
+		"-tags apiserver -count=1 -timeout 20m -run ^TestAPIServer_ .",
+		"-tags apiserver,collector -count=1 -timeout 20m -run ^TestCollector_ .",
+		"-tags toolsimage -count=1 -timeout 20m -run ^TestToolsImage_ .",
 	} {
 		assert.Contains(t, calls, "ran test "+suite+" TOOLS_IMAGE="+toolsImageRef+" RUNNER_IMAGE=", "the check runs `go test %s` on the built image", suite)
 	}
@@ -55,7 +55,7 @@ func TestImageCheck_RunsEveryCheckAndThenFailsOnAFailedSuiteCommandOrAnotherCopy
 		out, calls, err := runImageCheck(t, toolsImageRef, env)
 
 		assert.Error(t, err, "the image gate passed %s; output: %s", name, out)
-		assert.Contains(t, calls, "ran test -tags apiserver,collector -count=1 -run ^TestCollector_ . TOOLS_IMAGE="+toolsImageRef+" RUNNER_IMAGE=",
+		assert.Contains(t, calls, "ran test -tags apiserver,collector -count=1 -timeout 20m -run ^TestCollector_ . TOOLS_IMAGE="+toolsImageRef+" RUNNER_IMAGE=",
 			"the Collector runs after %s", name)
 	}
 }
@@ -66,7 +66,7 @@ func TestImageCheck_RunsTheRunnerImagesSuiteAgainstTheImageTheTemplateBuilt(t *t
 	out, calls, err := runImageCheck(t, ref)
 
 	require.NoError(t, err, out)
-	assert.Equal(t, []string{"go test -tags runnerimage -count=1 -run ^TestRunnerImage_ .", "ran test -tags runnerimage -count=1 -run ^TestRunnerImage_ . TOOLS_IMAGE= RUNNER_IMAGE=" + ref}, calls)
+	assert.Equal(t, []string{"go test -tags runnerimage -count=1 -timeout 20m -run ^TestRunnerImage_ .", "ran test -tags runnerimage -count=1 -timeout 20m -run ^TestRunnerImage_ . TOOLS_IMAGE= RUNNER_IMAGE=" + ref}, calls)
 }
 
 func TestImageCheck_RefusesAnImageItHoldsNoCheckFor(t *testing.T) {

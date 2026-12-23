@@ -114,7 +114,7 @@ func TestCI_ComponentsJobJudgesTheSignaturePolicyReachingOnlyTheHostsItsEgressLi
 
 const (
 	goTemplate        = "mitstack-eu/block-kit/.github/workflows/ci-go.yml"
-	goTemplateRelease = "v0.115.0"
+	goTemplateRelease = "v0.118.3"
 	templateIdentity  = "https://github.com/" + goTemplate + "@refs/tags/" + goTemplateRelease
 )
 
@@ -344,6 +344,45 @@ func TestCI_ScansEachImageTheKitInstallsAgainstItsPredecessorsWithTheScanScriptA
 	assert.Regexp(t, `scripts/scan-image\.sh "\$\{line\[@\]\}" < /dev/null(\s|$)`, run, "it hands the scan the image followed by its predecessors, and no read of the loop's list")
 	assert.Contains(t, run, `[ -n "$images" ] ||`, "an empty list fails the job by name rather than scanning nothing")
 	assert.Contains(t, run, "docker pull --platform linux/amd64 \"$image\"", "it pulls each image by its digest for the platform nodes run")
+}
+
+// The template's report lists each image a findings file names, so the job writes one file per image and hands it every one.
+func TestCI_HandsTheTemplatesReportTheFindingsOfEveryInstalledImageEvenOnceOneIsRefused(t *testing.T) {
+	steps := ciJobSteps(t, "installed-images")
+	scan := slices.IndexFunc(steps, func(s ciStep) bool { return strings.Contains(s.Run, "scan-image.sh") })
+	upload := slices.IndexFunc(steps, func(s ciStep) bool { return strings.HasPrefix(s.Uses, "actions/upload-artifact@") })
+	require.Greater(t, upload, scan, "the job uploads what the scans found")
+	work := t.TempDir()
+	images := []string{"registry.example.com/a/proxy:1@sha256:aa", "registry.example.com/b/proxy:1@sha256:aa"}
+	for name, script := range map[string]string{
+		"bin/docker":            "exit 0",
+		"bin/go":                `if [ "$1" = mod ]; then echo "{\"Dir\": \"$RUNNER_TEMP\"}"; else printf '%s\n' ` + strings.Join(images, " ") + `; fi`,
+		"scripts/scan-image.sh": `echo "$1" > "$FINDINGS_FILE"; [ "$1" != "` + images[0] + `" ]`,
+	} {
+		path := filepath.Join(work, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
+		require.NoError(t, os.WriteFile(path, []byte("#!/usr/bin/env bash\n"+script+"\n"), 0o700))
+	}
+	run := exec.Command("bash", "-c", steps[scan].Run)
+	run.Env = append(os.Environ(), "RUNNER_TEMP="+work, "PATH="+filepath.Join(work, "bin")+":"+os.Getenv("PATH"))
+
+	out, err := run.CombinedOutput()
+
+	require.Error(t, err, "a refused image fails the job: %s", out)
+	files, err := filepath.Glob(strings.Replace(steps[upload].With["path"].(string), "${{ runner.temp }}", work, 1))
+	require.NoError(t, err)
+	var scanned []string
+	for _, file := range files {
+		assert.True(t, strings.HasSuffix(file, ".findings.json"), "the report reads only a file with this ending: %s", file)
+		found, err := os.ReadFile(file)
+		require.NoError(t, err)
+		scanned = append(scanned, strings.TrimSpace(string(found)))
+	}
+	assert.ElementsMatch(t, images, scanned, "each image has a file of its own: %s", out)
+	assert.Equal(t, "${{ !cancelled() }}", steps[upload].If, "a refused image reaches the report")
+	assert.Equal(t, "findings-installed-images", steps[upload].With["name"], "the template's report reads every artifact named findings-")
+	assert.Equal(t, "error", steps[upload].With["if-no-files-found"], "a job that scanned nothing is no clean one")
+	assert.Contains(t, ciJobs(t)["go"].Needs, "installed-images", "the findings are there before the template writes its report")
 }
 
 // A layer the runner's own images already unpacked is never fetched by a pull, and Docker then saves the pulled image

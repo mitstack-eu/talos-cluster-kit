@@ -366,7 +366,7 @@ func (c cluster) runZone(t *testing.T, zone string, extra ...string) (string, er
 	_, container := renderZone(t, zone, c.isolatesJobs)
 	jobEnv := testutil.ContainerEnv(t, container)
 	var given []string
-	for _, name := range []string{"RELEASE", "ZONE", "TALOS_VERSION", "KUBERNETES_VERSION", "INSTALLERS", "NODE_WAIT_SECONDS", "UPGRADE_WAIT_SECONDS", "FORWARD_LOGS",
+	for _, name := range []string{"RELEASE", "ZONE", "TALOS_VERSION", "KUBERNETES_VERSION", "INSTALLERS", "NODE_WAIT_SECONDS", "UPGRADE_WAIT_SECONDS",
 		"VERIFY_KUBELETS", "ISOLATE_JOBS", "HOLD_TAINT", "PROBE_IMAGE", "PROBE_NAMESPACE"} {
 		require.Contains(t, jobEnv, name, "the Job's environment")
 		given = append(given, name+"="+jobEnv[name])
@@ -573,19 +573,17 @@ func TestJob_GivesEachNodeTheReleasesConfigurationOneAtATimeTheControlPlaneFirst
 	assert.NotContains(t, out, "the running configuration of", "the Job printed a node's configuration")
 }
 
-func TestJob_ChangesNoNodeWhenItCannotTellWhetherToForwardTheNodesLogsOrToHaveTheAPIServerVerifyKubelets(t *testing.T) {
-	for _, setting := range []string{"FORWARD_LOGS", "VERIFY_KUBELETS"} {
-		c := newCluster(t, threeNodes)
+func TestJob_ChangesNoNodeWhenItCannotTellWhetherToHaveTheAPIServerVerifyKubelets(t *testing.T) {
+	c := newCluster(t, threeNodes)
 
-		out, err := c.run(t, setting+"=yes")
+	out, err := c.run(t, "VERIFY_KUBELETS=yes")
 
-		require.Error(t, err)
-		assert.Contains(t, out, setting+" is yes, neither true nor false")
-		assert.Empty(t, c.tools.Calls(t), "the calls of a Job that cannot tell how to render a node")
-	}
+	require.Error(t, err)
+	assert.Contains(t, out, "VERIFY_KUBELETS is yes, neither true nor false")
+	assert.Empty(t, c.tools.Calls(t), "the calls of a Job that cannot tell how to render a node")
 }
 
-func TestJob_RendersEachNodeForwardingItsLogsAsToldAndHasEachAPIServerVerifyKubeletsOnceToldWaitingForItsPodToRunVerifyingAndTakingThatAwayOnlyFromANodeItGivesTheReleaseAnyway(t *testing.T) {
+func TestJob_HasEachAPIServerVerifyKubeletsOnceToldWaitingForItsPodToRunVerifyingAndTakingThatAwayOnlyFromANodeItGivesTheReleaseAnyway(t *testing.T) {
 	everyNode, control := []string{"poc-cp1", "poc-cp2", "poc-worker1"}, []string{"poc-cp1", "poc-cp2"}
 	render := func(flags string) string { return "machine-config --release " + release + flags }
 	watch := func(name string) string {
@@ -599,7 +597,6 @@ func TestJob_RendersEachNodeForwardingItsLogsAsToldAndHasEachAPIServerVerifyKube
 		atRelease, verifying, want []string
 		fails                      bool
 	}{
-		{"a rollout that forwards logs", "FORWARD_LOGS=true", nil, nil, slices.Repeat([]string{render(" --forward-logs")}, 3), false},
 		{"every kubelet verified and no API server verifying", "VERIFY_KUBELETS=true", everyNode, nil, []string{render(" --verify-kubelets"), render(" --verify-kubelets"), wait("poc-cp1"), wait("poc-cp2")}, false},
 		{"every kubelet verified and every API server verifying", "VERIFY_KUBELETS=true", everyNode, control, []string{watch("poc-cp1"), watch("poc-cp2")}, false},
 		{"a retry after an API server verifying never read Ready", "VERIFY_KUBELETS=true;FAKE_APISERVER_STUCK=poc-cp1", everyNode, []string{"poc-cp1"}, []string{watch("poc-cp1")}, true},

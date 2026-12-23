@@ -118,7 +118,6 @@ func NewCluster(t *testing.T, opts ...ClusterOption) nodeconfig.Cluster {
 		Secrets:        Secrets(t),
 		Network:        netip.MustParsePrefix("10.0.0.0/16"),
 		GatewayCA:      ReadTestdata(t, "gateway-ca.pem"),
-		ForwardsLogs:   true,
 		ServiceAccountIssuer: &url.URL{
 			Scheme: "https",
 			Host:   "mitstack-oidc-7kq2m4xw3pa3hd6rz5tn2cjvle.s3.eu-central-1.amazonaws.com",

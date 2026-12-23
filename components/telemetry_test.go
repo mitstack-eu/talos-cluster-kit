@@ -60,11 +60,11 @@ func podTemplate(t *testing.T, docs []map[string]any, which string) map[string]a
 
 func workloadOf(t *testing.T, docs []map[string]any, which string) map[string]any {
 	t.Helper()
-	kind := map[string]string{"node": "DaemonSet", "cluster": "Deployment", "host": "DaemonSet"}[which]
+	kind := map[string]string{"node": "DaemonSet", "cluster": "Deployment"}[which]
 	return testutil.Named(t, docs, kind, "mitstack-telemetry-"+which)
 }
 
-// collectorPods adds each Collector copy that has a pod network of its own to pods, as Cilium labels it.
+// collectorPods adds each Collector copy to pods, as Cilium labels it.
 func collectorPods(t *testing.T, docs []map[string]any, pods map[string]testutil.CiliumEndpoint) map[string]testutil.CiliumEndpoint {
 	t.Helper()
 	for _, which := range collectorCopies {
@@ -74,11 +74,11 @@ func collectorPods(t *testing.T, docs []map[string]any, pods map[string]testutil
 	return pods
 }
 
-func TestTelemetryCollector_TheClusterCopyRunsInANamespaceAndUnderAnAccountOfItsOwnWhileTheOtherCopiesStayInKubeSystem(t *testing.T) {
+func TestTelemetryCollector_TheClusterCopyRunsInANamespaceAndUnderAnAccountOfItsOwnWhileTheNodeCopyStaysInKubeSystem(t *testing.T) {
 	docs := telemetryDocs(t, testutil.TelemetryExport())
 
 	for which, want := range map[string][]any{"cluster": {"mitstack-telemetry", "mitstack-telemetry-cluster"},
-		"node": {"kube-system", "mitstack-telemetry"}, "host": {"kube-system", "mitstack-telemetry"}} {
+		"node": {"kube-system", "mitstack-telemetry"}} {
 		config := testutil.Named(t, docs, "ConfigMap", "mitstack-telemetry-"+which)
 		namespace := testutil.Field(t, workloadOf(t, docs, which), "metadata", "namespace")
 		assert.Equal(t, want, []any{namespace, podOf(t, docs, which)["serviceAccountName"]}, "the %s copy", which)
@@ -200,7 +200,7 @@ func TestTelemetryCollector_EachCopysPodChangesWithItsConfigurationAndOnlyThenSi
 
 	once, again, changed := telemetryDocs(t, export), telemetryDocs(t, export), telemetryDocs(t, moved)
 
-	for _, which := range append(collectorCopies, "host") {
+	for _, which := range collectorCopies {
 		assert.Equal(t, podTemplate(t, once, which), podTemplate(t, again, which), "the %s copy's pod for the same configuration", which)
 		assert.NotEqual(t, podTemplate(t, once, which), podTemplate(t, changed, which), "the %s copy's pod for another configuration", which)
 	}
@@ -370,19 +370,17 @@ func TestTelemetryCollector_WithoutATracesEndpointRendersTheGoldenCollectorWithN
 	testutil.Golden(t, "testdata/golden/telemetry-collector.yaml", manifests[0].Bytes)
 }
 
-func TestTelemetryCollector_TheOTLPReceiverListensOnTheNodeCopysPodAddressAloneAndNoExporterSkipsItsTLSCheck(t *testing.T) {
+func TestTelemetryCollector_NoCopyJoinsTheNodesNetworkOrListensPastThePodNetworkAndNoExporterSkipsItsTLSCheck(t *testing.T) {
 	docs := telemetryDocs(t, withTraces(testutil.TelemetryExport()))
 
-	pod := podOf(t, docs, "node")
-
-	assert.NotRegexp(t, "hostNetwork|hostPort", fmt.Sprint(pod), "the node copy listens in its pod's network, never on the node's")
+	assert.NotRegexp(t, "hostNetwork|hostPort", fmt.Sprint(docs), "each copy listens in its pod's network, never on the node's")
 	for _, doc := range docs {
 		assert.NotContains(t, []string{"Ingress", "Gateway", "HTTPRoute", "GRPCRoute"}, doc["kind"], "an object that routes outside traffic in")
 		if doc["kind"] == "Service" {
 			assert.NotRegexp(t, `\b(type|externalIPs|loadBalancerIP|externalName|nodePort):`, fmt.Sprint(doc["spec"]), "the Service %v reaches past the pod network", doc["metadata"])
 		}
 	}
-	for _, which := range append(collectorCopies, "host") {
+	for _, which := range collectorCopies {
 		for name, exporter := range testutil.Field(t, collectorConfig(t, docs, which), "exporters").(map[string]any) {
 			assert.Regexp(t, `^map\[auth:map\[authenticator:bearertokenauth\] [a-z]+_endpoint:https://[^ \]]+\]$`, fmt.Sprint(exporter),
 				"the %s copy's %s sends over https under the push token, with no TLS setting of its own", which, name)

@@ -13,10 +13,6 @@ machine:
         - 10.0.2.3
     features:
         diskQuotaSupport: true
-    logging:
-        destinations:
-            - endpoint: tcp://127.0.0.1:5170
-              format: json_lines
 cluster:
     token: 93lcca.afp74pu3cpomn6oq
     etcd:

@@ -531,7 +531,7 @@ func TestPlane_DaemonSetPodsAreThePodsOfEachDaemonSetTheClusterRunsWithWhatEachA
 		want    []string
 	}{
 		{"a cluster requiring no OTLP backend", nil, everyCluster},
-		{"a cluster requiring one", []func(*harness){telemetry}, slices.Concat(everyCluster, []string{"kube-system/mitstack-telemetry-node", "kube-system/mitstack-telemetry-host"})},
+		{"a cluster requiring one", []func(*harness){telemetry}, slices.Concat(everyCluster, []string{"kube-system/mitstack-telemetry-node"})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, tc.options...)

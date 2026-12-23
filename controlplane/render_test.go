@@ -119,22 +119,11 @@ func builderConfiguration(t *testing.T, h *harness) []map[string]any {
 	return testutil.Documents(t, []byte(config.Content))
 }
 
-func TestInstall_GivesEachNodeOfAClusterShippingItsTelemetryItsLogDestinationAndNoneToOneShippingNone(t *testing.T) {
-	for name, tc := range map[string]struct {
-		opts    []func(*harness)
-		logging any
-	}{
-		"a cluster bound to a Cockpit": {[]func(*harness){telemetry},
-			map[string]any{"destinations": []any{map[string]any{"endpoint": fmt.Sprintf("tcp://127.0.0.1:%d", components.ServiceLogPort), "format": "json_lines"}}}},
-		"a cluster shipping no telemetry": {},
-	} {
-		t.Run(name, func(t *testing.T) {
-			docs := builderConfiguration(t, installedOnce(t, tc.opts...))
+func TestInstall_GivesNoNodeOfAClusterShippingItsTelemetryALogDestinationSinceTheCollectorReadsTalossLogFiles(t *testing.T) {
+	docs := builderConfiguration(t, installedOnce(t, telemetry))
 
-			assert.Equal(t, tc.logging, testutil.Field(t, docs[0], "machine").(map[string]any)["logging"], "where Talos sends each service's lines and the kernel's")
-			assert.Empty(t, testutil.Kind(docs, "KmsgLogConfig"), "a kernel log sink would send each kernel line a second time")
-		})
-	}
+	assert.NotContains(t, testutil.Field(t, docs[0], "machine"), "logging", "a destination would send each service's lines a second time")
+	assert.Empty(t, testutil.Kind(docs, "KmsgLogConfig"), "a kernel log sink would send each kernel line a second time")
 }
 
 func inlineManifests(t *testing.T, config []map[string]any) map[string][]map[string]any {

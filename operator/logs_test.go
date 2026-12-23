@@ -202,6 +202,18 @@ func logsRequest(store *fakeStore, filters contract.LogsFilters) contract.Desire
 	}
 }
 
+// withOwn is common carrying the block's own filters by name, as the platform sends those a manifest declares.
+func withOwn(t *testing.T, common contract.LogsFilters, own map[string]string) contract.LogsFilters {
+	t.Helper()
+	var declared []contract.ManifestLogFilter
+	for name := range own {
+		declared = append(declared, contract.ManifestLogFilter{Name: name, Pattern: ".*", MaxLength: 253})
+	}
+	filters, err := common.WithOwn(declared, own)
+	require.NoError(t, err)
+	return filters
+}
+
 func hosting(apps ...operator.HostedApp) func(context.Context, contract.Desired) ([]operator.HostedApp, error) {
 	return func(context.Context, contract.Desired) ([]operator.HostedApp, error) { return apps, nil }
 }
@@ -294,7 +306,7 @@ func TestLogsReader_ACockpitBoundClusterAnswersThatPodsLinesNewestFirstWithinThe
 			{logsNow.Add(-1 * time.Minute), "retrying db"},
 		}},
 	)
-	filters := contract.LogsFilters{Pod: "web-7d9", Limit: 3}
+	filters := withOwn(t, contract.LogsFilters{Limit: 3}, map[string]string{"pod": "web-7d9"})
 
 	lines, err := readerFor(store, ownShop).Read(context.Background(), logsRequest(store, filters))
 
@@ -318,6 +330,7 @@ func TestLogsReader_EachFilterBecomesPartOfTheQuery(t *testing.T) {
 	cases := []struct {
 		name           string
 		filters        contract.LogsFilters
+		own            map[string]string
 		wantNamespaces []string
 		wantPod        string
 		wantNode       string
@@ -328,10 +341,10 @@ func TestLogsReader_EachFilterBecomesPartOfTheQuery(t *testing.T) {
 		wantLimit      string
 	}{
 		{name: "a request naming no filter reads the last 15 minutes, up to 1,000 lines, of every namespace it may see and of the nodes", wantNodeLines: true},
-		{name: "a namespace of the org's own app narrows the selector to that namespace", filters: contract.LogsFilters{Namespace: "app-shop"}, wantNamespaces: []string{"app-shop"}},
-		{name: "a pod becomes an exact match on the pod label and reads no node line", filters: contract.LogsFilters{Pod: "web-7d9.part"}, wantPod: "web-7d9.part"},
+		{name: "a namespace of the org's own app narrows the selector to that namespace", own: map[string]string{"namespace": "app-shop"}, wantNamespaces: []string{"app-shop"}},
+		{name: "a pod becomes an exact match on the pod label and reads no node line", own: map[string]string{"pod": "web-7d9.part"}, wantPod: "web-7d9.part"},
 		{name: "a node becomes an exact match on the node label, keeping its pods' lines and its own", filters: contract.LogsFilters{Node: "cp-1.fsn1"}, wantNode: "cp-1.fsn1", wantNodeLines: true},
-		{name: "a node beside a namespace keeps that namespace's pods on the node", filters: contract.LogsFilters{Node: "cp-1", Namespace: "app-shop"}, wantNode: "cp-1", wantNamespaces: []string{"app-shop"}},
+		{name: "a node beside a namespace keeps that namespace's pods on the node", filters: contract.LogsFilters{Node: "cp-1"}, own: map[string]string{"namespace": "app-shop"}, wantNode: "cp-1", wantNamespaces: []string{"app-shop"}},
 		{name: "contains becomes a line filter", filters: contract.LogsFilters{Contains: `timeout "db"`}, wantContains: ptr(`timeout "db"`), wantNodeLines: true},
 		{name: "contains closing the selector matches as text", filters: contract.LogsFilters{Contains: `"} or {namespace=~".+`}, wantContains: ptr(`"} or {namespace=~".+`), wantNodeLines: true},
 		{name: "contains opening another line filter matches as text", filters: contract.LogsFilters{Contains: `\" |~ ".*`}, wantContains: ptr(`\" |~ ".*`), wantNodeLines: true},
@@ -345,7 +358,7 @@ func TestLogsReader_EachFilterBecomesPartOfTheQuery(t *testing.T) {
 			tc.wantStart, tc.wantEnd, tc.wantLimit = cmp.Or(tc.wantStart, lastQuarterHour), cmp.Or(tc.wantEnd, logsNow), cmp.Or(tc.wantLimit, "1000")
 			store := newFakeStore(t)
 
-			_, err := readerFor(store, ownShop).Read(context.Background(), logsRequest(store, tc.filters))
+			_, err := readerFor(store, ownShop).Read(context.Background(), logsRequest(store, withOwn(t, tc.filters, tc.own)))
 
 			require.NoError(t, err)
 			got := store.onlyQuery(t)
@@ -631,6 +644,9 @@ func TestLogsReader_ARequestNamingNoFilterAnswersThePlaceableLinesOfItsOwnSubscr
 			podLine("kube-system", "coredns-1", "sub_other_cluster", time.Minute, "another cluster's coredns"),
 		}, want: []string{"2026-11-30T11:58:00Z node/cp-1/etcd own cluster's etcd"}},
 		"a window in which the cluster wrote nothing answers no lines, not a failure": {records: records, own: own, want: []string{}},
+		"a record whose namespace is a pattern or too long widens the query to no other namespace": {records: hosting(ownShop,
+			operator.HostedApp{Namespace: ".*", OrgID: ownOrg}, operator.HostedApp{Namespace: "app-shop|app-rival", OrgID: ownOrg},
+			operator.HostedApp{Namespace: strings.Repeat("a", 64), OrgID: ownOrg}), own: own, want: []string{}},
 		"a line carrying structured metadata answers its text": {records: records, own: own, raw: `{"data":{"resultType":"streams","result":[{"stream":{"k8s_namespace_name":"app-shop","k8s_pod_name":"web-1","mitstack_subscription_id":"sub_9"},"values":[["` +
 			nanos(logsNow.Add(-time.Minute)) + `","order placed",{"trace_id":"4bf92f35"}]]}]}}`, want: []string{"2026-11-30T11:59:00Z app-shop/web-1 order placed"}},
 	} {
@@ -655,9 +671,9 @@ func TestLogsReader_ARequestNamingNoFilterAnswersThePlaceableLinesOfItsOwnSubscr
 
 func TestLogsReader_AServiceBesideANamespaceOrPodAndASecondOrgsNamespaceAnswerNoLineAndAskTheStoreNothing(t *testing.T) {
 	for name, filters := range map[string]contract.LogsFilters{
-		"a service beside a namespace": {Service: "etcd", Namespace: "kube-system"},
-		"a service beside a pod":       {Service: "etcd", Pod: "coredns-1"},
-		"a second org's namespace":     {Namespace: "app-rival"},
+		"a service beside a namespace": withOwn(t, contract.LogsFilters{Service: "etcd"}, map[string]string{"namespace": "kube-system"}),
+		"a service beside a pod":       withOwn(t, contract.LogsFilters{Service: "etcd"}, map[string]string{"pod": "coredns-1"}),
+		"a second org's namespace":     withOwn(t, contract.LogsFilters{}, map[string]string{"namespace": "app-rival"}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			store := newFakeStore(t, nodeLine("cp-1", "etcd", clusterSub, time.Minute, "elected leader"), podLine("app-rival", "web-2", clusterSub, time.Minute, "second org's line"))
@@ -760,17 +776,22 @@ func TestLogsReader_ValuesAnswerTheNodesOrServicesTheSubscriptionsVisibleLinesNa
 	}
 }
 
-func TestLogsReader_RefusesAFilterOutsideItsBoundAndForValuesAnyFilterButTheWindow(t *testing.T) {
+func TestLogsReader_RefusesAFilterOutsideItsBoundOrThatItDoesNotApplyAndForValuesAnyFilterButTheWindow(t *testing.T) {
 	lines, values := operator.LogsReader.Read, operator.LogsReader.Values
+	var listed contract.LogsFilters
+	require.NoError(t, json.Unmarshal([]byte(`{"container":["web"]}`), &listed))
 	for name, tc := range map[string]struct {
 		read    logsRead
 		filters contract.LogsFilters
 		names   string
 	}{
-		"lines of a namespace that is no namespace name": {lines, contract.LogsFilters{Namespace: "App_Shop"}, "filters.namespace"},
-		"values of a namespace":                          {values, contract.LogsFilters{Namespace: "app-shop"}, ""},
-		"values of a node":                               {values, contract.LogsFilters{Node: "cp-1"}, ""},
-		"values of lines containing a text":              {values, contract.LogsFilters{Contains: "timeout"}, ""},
+		"lines of a filter the reader does not apply, sent as a list":     {lines, listed, "filters.container"},
+		"lines of a namespace that is no namespace name":                  {lines, withOwn(t, contract.LogsFilters{}, map[string]string{"namespace": "App_Shop"}), "filters.namespace"},
+		"lines of a service that is no service name":                      {lines, contract.LogsFilters{Service: "Etcd!"}, "filters.service"},
+		"lines of a filter the reader does not apply, beside one it does": {lines, withOwn(t, contract.LogsFilters{}, map[string]string{"container": "web", "pod": "web-7d9"}), "filters.container"},
+		"values of a namespace":                                           {values, withOwn(t, contract.LogsFilters{}, map[string]string{"namespace": "app-shop"}), ""},
+		"values of a node":                                                {values, contract.LogsFilters{Node: "cp-1"}, ""},
+		"values of lines containing a text":                               {values, contract.LogsFilters{Contains: "timeout"}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			store := newFakeStore(t)

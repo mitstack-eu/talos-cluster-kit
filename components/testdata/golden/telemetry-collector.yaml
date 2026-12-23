@@ -170,7 +170,7 @@ data:
             if: 'attributes.klog_level != nil'
             field: attributes.klog_level
       # Talos keeps each service's lines and the kernel's in a file of their own, in the format the service writes. A line
-      # that names no time is joined to the one before it, whose time it takes. A copy reads the files from their
+      # that names no time and comes within 20 seconds is joined to the one before it, whose time it takes. A copy reads the files from their
       # beginning each time it starts, so it leaves out the lines that name a time over an hour ago, which an earlier copy
       # shipped. Talos writes a file out when its buffer fills, wherever in a line that falls, and every 15 seconds. The
       # copy therefore waits for a line's end, since the masks miss a secret cut in two, and over 15 seconds for the line
@@ -183,15 +183,15 @@ data:
         operators:
           - type: regex_parser
             on_error: send_quiet
-            regex: '^(?:[a-z0-9]+: +[a-z]+: \[|time="|\{.*?"(?:ts|time|timestamp)":")?(?P<at>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(?:Z|[+-][0-9:]+))'
+            regex: '^(?:[a-z0-9]+: +[a-z]+: \[|time="|\{(?:[^"{}]|"(?:[^"\\]|\\.)*")*?"(?:ts|time|timestamp)":")?(?P<at>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(?:Z|[+-][0-9:]+))'
             timestamp: {parse_from: attributes.at, layout_type: gotime, layout: 2006-01-02T15:04:05.999999999Z07:00}
           - type: regex_parser
             on_error: send_quiet
-            regex: '^(?P<at>[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9:.]+) '
+            regex: '^(?:apid/director )?(?P<at>[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9:.]+) '
             timestamp: {parse_from: attributes.at, layout_type: gotime, layout: 2006/01/02 15:04:05.999999, location: UTC}
           - type: regex_parser
             on_error: send_quiet
-            regex: '^\{.*?"ts":(?P<at>[0-9]{13})'
+            regex: '^\{(?:[^"{}]|"(?:[^"\\]|\\.)*")*?"ts":(?P<at>[0-9]{13})'
             timestamp: {parse_from: attributes.at, layout_type: epoch, layout: ms}
           - type: regex_parser
             on_error: send_quiet
@@ -199,7 +199,7 @@ data:
             timestamp: {parse_from: attributes.at, layout_type: epoch, layout: s.ms}
           - type: regex_parser
             on_error: send_quiet
-            regex: '^(?:[a-z0-9]+: +|time="[^"]*" level=|(?:[0-9/]+ [0-9:.]+ )?[0-9TZ:.+-]+ (?:\x1b\[[0-9]+m)?|\{.*?"level":")(?P<level>(?i:debug|info|notice|warn|warning|err|error|crit|alert|emerg|dpanic|panic|fatal))\b'
+            regex: '^(?:[a-z0-9]+: +|time="[^"]*" level=|(?:[0-9/]+ [0-9:.]+ )?[0-9TZ:.+-]+ (?:\x1b\[[0-9]+m)?|\{(?:[^"{}]|"(?:[^"\\]|\\.)*")*?"level":")(?P<level>(?i:debug|info|notice|warn|warning|err|error|crit|alert|emerg|dpanic|panic|fatal))\b'
             severity:
               parse_from: attributes.level
               mapping: {info: notice, error: [crit, alert, emerg], fatal: [dpanic, panic]}
@@ -242,29 +242,31 @@ data:
           labels:
             - {tag_name: mitstack.app, key: mitstack.dev/app, from: namespace}
       # The masks judge a field by its name, a value by its plain text and a key by the line it fills. So each line
-      # becomes a record of its own again, and its JSON is decoded as Talos's own log sender decodes it. The message and
+      # becomes a record of its own again, and JSON that Talos's own log sender takes is decoded as it does. The message and
       # the error become the body, and the other fields the record's attributes.
       transform/split:
         log_statements:
-          - replace_pattern(log.body, "\\s*\\n\\s*", "\n")
-          - replace_pattern(log.body, "^\\s+|\\s+$", "")
+          - replace_pattern(log.body, "[\\s\\v\\x{85}\\p{Z}]*\\n[\\s\\v\\x{85}\\p{Z}]*", "\n")
+          - replace_pattern(log.body, "^[\\s\\v\\x{85}\\p{Z}]+|[\\s\\v\\x{85}\\p{Z}]+$", "")
           - set(log.body, Split(log.body, "\n"))
       unroll: {}
       transform/decode:
-        # A line that only looks like JSON stays the text it is.
+        # JSON that Talos's sender refuses stays text, where the masks catch what they miss once it is taken apart.
         error_mode: silent
         log_statements:
           - context: log
             conditions: ['IsMatch(log.body, "[{]")']
             statements:
-              - set(log.cache["line"], ExtractPatterns(log.body, "(?s)^(?P<text>[^{]*)(?P<json>[{].*)$"))
-              - set(log.cache["fields"], ParseJSON(log.cache["line"]["json"]))
+              - set(log.cache["line"], ExtractPatterns(log.body, "(?s)^(?P<text>[^{]*?)[\\s\\v\\x{85}\\p{Z}]*(?P<json>[{].*)$"))
+              - 'set(log.cache["fields"], ParseJSON(log.cache["line"]["json"])) where IsMatch(log.cache["line"]["json"], "^[\\s\\[\\]{}:,]*(?:\"(?:[^\"\\\\\\x00-\\x1f]|\\\\.)*\"[\\s\\[\\]{}:,]*|(?:-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null)\\s*[\\]},][\\s\\[\\]{}:,]*)*$")'
               - merge_maps(log.attributes, log.cache["fields"], "upsert") where log.cache["fields"] != nil
-              - set(log.body, Trim(log.cache["line"]["text"], " \t\r\n")) where log.cache["fields"] != nil
+              - set(log.body, log.cache["line"]["text"]) where log.cache["fields"] != nil
+              - replace_pattern(log.cache["fields"]["msg"], "^[\\s\\v\\x{85}\\p{Z}]+|[\\s\\v\\x{85}\\p{Z}]+$", "") where IsString(log.cache["fields"]["msg"])
+              - replace_pattern(log.cache["fields"]["err"], "^[\\s\\v\\x{85}\\p{Z}]+|[\\s\\v\\x{85}\\p{Z}]+$", "") where IsString(log.cache["fields"]["err"])
               - set(log.body, Concat([log.body, ""], " ")) where IsString(log.cache["fields"]["msg"]) and log.body != ""
-              - set(log.body, Concat([log.body, Trim(log.cache["fields"]["msg"], " \t\r\n")], "")) where IsString(log.cache["fields"]["msg"])
+              - set(log.body, Concat([log.body, log.cache["fields"]["msg"]], "")) where IsString(log.cache["fields"]["msg"])
               - 'set(log.body, Concat([log.body, ""], ": ")) where IsString(log.cache["fields"]["err"]) and log.body != ""'
-              - set(log.body, Concat([log.body, Trim(log.cache["fields"]["err"], " \t\r\n")], "")) where IsString(log.cache["fields"]["err"])
+              - set(log.body, Concat([log.body, log.cache["fields"]["err"]], "")) where IsString(log.cache["fields"]["err"])
               - delete_key(log.attributes, "msg") where log.cache["fields"] != nil
               - delete_key(log.attributes, "err") where IsString(log.cache["fields"]["err"])
               - delete_key(log.attributes, "ts") where log.cache["fields"] != nil and log.time_unix_nano > 0
@@ -310,7 +312,7 @@ data:
         redact_all_types: true
         summary: info
         ignored_keys: [mitstack.app, mitstack.subscription.id, k8s.namespace.name, k8s.pod.name, k8s.pod.uid, k8s.container.name, k8s.node.name, k8s.persistentvolumeclaim.name, k8s.volume.name, k8s.volume.type]
-        blocked_key_patterns: ['(?i)(token|secret|password|apikey|credential|private_key|authorization|cookie)']
+        blocked_key_patterns: ['(?i)(token|secret|password|passwd|apikey|api_key|credential|private_key|privatekey|authorization|cookie)']
         blocked_values:
           - '(?i)(token|secret|password|passwd|apikey|api_key|credential|private_key|privatekey)[a-z0-9_.-]*["'']?\s*[:=]\s*["'']?[^\s"'',}]+'
           - '(?i)bearer\s+[A-Za-z0-9._~+/-]+=*'
@@ -438,7 +440,7 @@ data:
         redact_all_types: true
         summary: info
         ignored_keys: [mitstack.app, mitstack.subscription.id, k8s.namespace.name, k8s.pod.name, k8s.pod.uid, k8s.container.name, k8s.node.name, k8s.persistentvolumeclaim.name, k8s.volume.name, k8s.volume.type]
-        blocked_key_patterns: ['(?i)(token|secret|password|apikey|credential|private_key|authorization|cookie)']
+        blocked_key_patterns: ['(?i)(token|secret|password|passwd|apikey|api_key|credential|private_key|privatekey|authorization|cookie)']
         blocked_values:
           - '(?i)(token|secret|password|passwd|apikey|api_key|credential|private_key|privatekey)[a-z0-9_.-]*["'']?\s*[:=]\s*["'']?[^\s"'',}]+'
           - '(?i)bearer\s+[A-Za-z0-9._~+/-]+=*'
@@ -506,7 +508,7 @@ spec:
         app.kubernetes.io/name: mitstack-telemetry-node
       annotations:
         # The Collector reads its configuration only when it starts, so this hash of it restarts the copy on a new one.
-        mitstack.dev/config-sha256: "aa6842d98aebb7d9554ed84734157c71e4962e515ab8555ae4791fe6346320b8"
+        mitstack.dev/config-sha256: "6fce27779c72571c7f8976e2bce7515dd13b1c821e4d1a1ee89413d399c39a0e"
     spec:
       # The node's own resolver, so the lines still leave while the cluster's DNS is down.
       dnsPolicy: Default
@@ -605,7 +607,7 @@ spec:
         app.kubernetes.io/name: mitstack-telemetry-cluster
         mitstack.dev/app: mitstack-telemetry-cluster
       annotations:
-        mitstack.dev/config-sha256: "61b6e591cf78b5dabbba16659be88f4868f864a647c8a2f8709757f7fcbe9509"
+        mitstack.dev/config-sha256: "c933715c9f61a783c3ad1b6efdb6d7dbdd5ffdfe5410ee99b6d72379330b4688"
     spec:
       priorityClassName: system-cluster-critical
       nodeSelector:

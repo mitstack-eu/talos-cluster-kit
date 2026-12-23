@@ -14,6 +14,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -194,6 +195,7 @@ func TestCollector_MasksAFixtureTokenPasswordAndEmailInASpanAndItsEventAndDropsI
 	unsafe.Attributes = append(unsafe.Attributes, stringAttribute("enduser.note", "paid by "+pushedEmail),
 		stringAttribute("db.statement", "UPDATE users SET password="+password),
 		stringAttribute("rpc.message", "Bearer "+token),
+		stringAttribute("shop.api_key", password), stringAttribute("shop.passwd", password), stringAttribute("shop.privateKey", password),
 		stringAttribute("http.request.body", `{"card":"4111111111111111"}`),
 		stringAttribute("url.query", "session="+marker),
 		stringAttribute("http.request.header.authorization", "Bearer "+token),
@@ -1163,7 +1165,10 @@ func TestCollector_TheNodeCopyFollowsATalosLogThroughItsRotationLosingAndRepeati
 	for _, record := range got {
 		assert.Equal(t, "etcd", record.attributes["service.name"], "the service of the line %q", record.body)
 	}
-	assert.Empty(t, others, "the lines sent a second time")
+	last := rand.Text()
+	node.append(t, "etcd.log", etcd(last))
+	_, later := node.awaitEach(t, []string{last})
+	assert.Empty(t, append(others, later...), "the lines sent a second time")
 }
 
 // Talos writes a file out each time its buffer fills, wherever in a line that falls, and every 15 seconds.
@@ -1232,6 +1237,88 @@ func TestCollector_TheNodeCopyMasksASecretByTheFieldThatNamesItOrByItsPlainTextA
 	}
 	assert.Equal(t, kernel, got[3].body, "a kernel message that ends in JSON")
 	assert.Equal(t, []string{"irq"}, talosFields(got[3]))
+}
+
+// refusedByTalos are lines whose JSON Talos's sender refuses and the Collector's parser takes, with a control picture such
+// as ␉ where the line holds the raw character.
+var refusedByTalos = []struct{ name, line string }{
+	{"a raw tab in a string", `{"msg":"dial␉tcp","content":"MARKER","api_key":"SECRET","passwd":"SECRET","privateKey":"SECRET"}`},
+	{"a raw colour code in a string", `{"msg":"␛[31mdial","content":"MARKER","privatekey":"SECRET"}`},
+	{"a number with a leading zero", `{"content":"MARKER","api_key":"SECRET","n":01}`},
+	{"a number that ends in its point", `{"content":"MARKER","api_key":"SECRET","n":1.}`},
+	{"null as a key", `{"content":"MARKER","api_key":"SECRET",null:1}`},
+	{"text after a NUL", `{"content":"MARKER","api_key":"SECRET"}␀ and more`},
+	{"a name before the JSON and one that opens its message", `volume "apikey: {"msg":"token: SECRET","content":"MARKER","n":02}`},
+	{"the same name before the JSON and in its message", `volume "privatekey=␌{"msg":"privatekey: SECRET","content":"MARKER","n":[007]}`},
+	{"a quoted name before the JSON", `failed to read client_secret': {"msg":"'apikey= SECRET","content":"MARKER","n":-2.}`},
+	{"a name before the JSON and a raw character in its time", `failed to read secrets= {"ts":"2026␁","msg":"\"credentials: SECRET","content":"MARKER"}`},
+	{"a name before the JSON and spaces around its message", `"client_secret: {"msg":"\u000b\u000b'secrets':  SECRET\r","content":"MARKER","n":01}`},
+	{"a URL's password in JSON in a string", `{"content":"MARKER","code":"[{\"path\": {\"privatekey\": \"postgres://u:v1}SECRET@db\"}}]","n":01}`},
+	{"a URL's password two names deep", `{"content":"MARKER","code":"{\"client_secret\": {\"passwd\": \"postgres://u:v1}SECRET@db\"}}","n":-01}`},
+	{"a URL's password in a list, below a name before the JSON", `no privatekey="␉{"content":"MARKER","pod":"{\"token\": [{\"password\": {\"privatekey\": \"postgres://u:v1}SECRET@db\"}}]}","n":02}`},
+	{"a URL's password below a name with no separator", `(privatekey {"content":"MARKER","lev␁el":"info","url":"{\"cookie\": {\"api_key\": \"postgres://u:v1}SECRET@db\"}}"}`},
+	{"a URL's password in the error", `"privatekey= {"content":"MARKER","err":"{\"passwd\": \"postgres://u:v1}SECRET@db\"}","n":-01}`},
+	{"a URL's password between spaced fields", `'cookie=' {"content":"MARKER","pod":"{\"token\": \"postgres://u:v1}SECRET@db\"}"  , "n" : 1.e5}`},
+	{"two URLs with raw characters", `{"content":"MARKER","code":"{\"client_secret\": \"postgres://u:v1␌}v2@db\",␛[31m \"secrets\": \"po␈stgres://u:v1}SECRET@db\"}","n":1.e5}`},
+	{"a URL beside a name a raw character splits", `{"content":"MARKER","pass␈word":"v1}v2","url":"{\"apikey\": \"postgres://u:v1}SECRET@db\"}","n":1.}`},
+	{"a URL's password with a raw character", `{"content":"MARKER","namespace":"{\"api_key\": \"postgres://u:v1␋}SECRET@db\"}"}`},
+	{"a URL after a value with a brace", `{"content":"MARKER","code":"{\"authorization\": {\"x-token-id\": \"v1}v2\"␋, \"api_key\": \"postgre␈s://u:v1}SECRET@db\"}}","n":01}`},
+	{"a URL a raw tab splits, in a list of fields", `{"content":"MARKER","user":[{"name␁":"failed to read api_key: post␉gres://u:v1}SECRET@db"}]}`},
+}
+
+func TestCollector_TheNodeCopyLeavesALineWhoseJSONTalosRefusesAsTextSoTheMasksCatchWhatTheyCatchInText(t *testing.T) {
+	secret, file, markers := rand.Text(), "", make([]string, len(refusedByTalos))
+	raw := []string{"␀", "\x00", "␁", "\x01", "␈", "\b", "␉", "\t", "␋", "\v", "␌", "\f", "␛", "\x1b", "SECRET", secret, "MARKER"}
+	for i, refused := range refusedByTalos {
+		markers[i] = rand.Text()
+		file += strings.NewReplacer(append(slices.Clone(raw), markers[i])...).Replace(refused.line) + "\n"
+	}
+
+	got, others := startNodeCopy(t, map[string]string{"etcd.log": file}).awaitEach(t, markers)
+
+	assert.Empty(t, others)
+	for i, refused := range refusedByTalos {
+		assert.Contains(t, got[i].body, `"content":"`+markers[i]+`"`, "the text of a line with %s", refused.name)
+		assert.Empty(t, talosFields(got[i]), "the fields of a line with %s", refused.name)
+		assert.NotContains(t, fmt.Sprint(got[i].body, got[i].recordAttributes), secret, "a line with %s", refused.name)
+	}
+}
+
+func TestCollector_TheNodeCopyMasksASecretInJSONBetweenTheUnicodeSpacesTalosTrims(t *testing.T) {
+	spaces := []string{"\v", "\u0085", "\u00a0", "\u2028", "\u3000"}
+	secret, file, markers := rand.Text(), "", make([]string, len(spaces))
+	for i, space := range spaces {
+		markers[i] = rand.Text()
+		quoted, err := json.Marshal(space)
+		require.NoError(t, err)
+		file += strings.NewReplacer("_", space, "~", strings.Trim(string(quoted), `"`), "MARKER", markers[i], "SECRET", secret).Replace(
+			`_MARKER_{"secrets":{"user":"SECRET"},"apiKey":"SECRET","passwd":"SECRET","msg":"~password~","err":"SECRET~"}_`) + "\n"
+	}
+
+	got, others := startNodeCopy(t, map[string]string{"etcd.log": file}).awaitEach(t, markers)
+
+	assert.Empty(t, others)
+	for i, space := range spaces {
+		assert.NotContains(t, fmt.Sprint(got[i].body, got[i].recordAttributes), secret, "the line with %q", space)
+		assert.Equal(t, markers[i]+" ****", got[i].body, "the line with %q", space)
+	}
+}
+
+// Talos's copy of apid prints a name before the time on some lines, and a field may hold an object with a time of its own.
+func TestCollector_TheNodeCopyTakesALinesOwnTimeAndNoneThatAFieldsObjectHolds(t *testing.T) {
+	now, markers := time.Now().UTC().Truncate(time.Microsecond), []string{rand.Text(), rand.Text(), rand.Text()}
+	const goLayout = "2006/01/02 15:04:05.000000"
+	old := now.Add(-2 * time.Hour)
+	got, others := startNodeCopy(t, map[string]string{
+		"apid.log":     old.Format(goLayout) + " server.go:10: already shipped\napid/director " + now.Format(goLayout) + " director.go:82: " + markers[0] + "\n",
+		"ext-shop.log": `{"msg":"` + markers[1] + `","cert":{"time":"` + old.Format(time.RFC3339Nano) + `"}}` + "\n",
+		"etcd.log":     `{"level":"info","msg":"an {\"odd\"} ` + markers[2] + `","ts":"` + now.Format(time.RFC3339Nano) + `"}` + "\n",
+	}).awaitEach(t, markers)
+
+	assert.Empty(t, others, "the line an earlier copy shipped")
+	assert.Equal(t, now, got[0].at.UTC(), "the time apid's line names")
+	assert.Equal(t, time.Unix(0, 0), got[1].at, "a line that names no time of its own")
+	assert.Equal(t, now, got[2].at.UTC(), "the time after a message with braces")
 }
 
 func collectorConfig(t *testing.T, docs []map[string]any, which string) string {

@@ -77,7 +77,7 @@ readonly arc_chart_sha256=248807b8ff55fd1a5cc7bb5250558092a162637cfb875ba041edde
 readonly arc_chart=oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set-controller
 readonly runners_namespace=mitstack-runners
 # The pod policies that skip local-path-storage, whose runner variants skip the runners' namespace too.
-readonly runner_policies=(mitstack-disallow-host-path mitstack-require-resource-limits mitstack-restrict-image-registries)
+readonly runner_policies=(mitstack-disallow-host-path mitstack-disallow-privileged-pods mitstack-require-resource-limits mitstack-restrict-image-registries)
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 readonly root

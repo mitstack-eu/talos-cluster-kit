@@ -2625,17 +2625,19 @@ that changes a list therefore fails until the table records it.
 ## How a cluster isolates each app
 
 Every cluster runs Kyverno, an admission controller that checks each object
-the API server is asked to create. Eight of its policies apply to every
+the API server is asked to create. Nine of its policies apply to every
 namespace outside the system namespaces, which are `kube-system`,
 `kube-public`, `kube-node-lease`, `argocd`, `kyverno`, `cnpg-system`,
-`mitstack-node` and `istio-system`. The three policies that judge a pod's
-volumes, limits and registry skip up to six more namespaces, which
+`mitstack-node` and `istio-system`. The four policies that judge a pod's
+volumes, limits, registry and rights over its server skip up to six more
+namespaces, which
 [the table of skipped namespaces](#which-namespaces-the-pod-policies-skip)
-explains. A cluster that is given a signer list runs a ninth policy, which
+explains. A cluster that is given a signer list runs a tenth policy, which
 [the section on signatures](#how-a-cluster-checks-who-signed-an-image)
-explains. The registry rule, the digest rule and the ninth policy each come
-with a second Kyverno policy that judges a debug container, as
-[the section on debug containers](#how-the-image-rules-judge-a-debug-container)
+explains. The registry rule, the digest rule, the privileged pod rule and the
+tenth policy each come with a second Kyverno policy that judges a debug
+container, as
+[the section on debug containers](#how-the-pod-rules-judge-a-debug-container)
 explains.
 
 | Policy | What it does | File |
@@ -2648,6 +2650,7 @@ explains.
 | `mitstack-require-resource-limits` | Refuses a pod, or a controller whose template makes one, with a container or init container that sets no CPU limit or no memory limit. A LimitRange fills limits only into the pod, after the controller has been admitted, so the template must carry them | `components/admission/policies/mitstack-require-resource-limits.yaml` |
 | `mitstack-restrict-image-registries` | Refuses a pod, or a controller whose template makes one, with a container, init container or ephemeral container whose image is outside `ghcr.io/mitstack-eu/` and mitstack's registry in Amazon ECR, `839001574838.dkr.ecr.eu-central-1.amazonaws.com/`. On a cluster that runs Harbor, it also admits an image under Harbor's address, as [How the cluster admits Harbor's images](#how-the-cluster-admits-harbors-images) explains. It admits by exact reference only seven more images talos-cluster-kit pins. One is the telemetry Collector's, whose cluster copy runs in `mitstack-telemetry`, a namespace the policy judges. The other six are for pods an operator or a block starts in an app namespace: cert-manager's ACME solver, the CloudNativePG operator, PgBouncer and Postgres 16 images, the sidecar image [the Barman Cloud plugin](#how-a-postgres-cluster-backs-up) adds to a Postgres pod, and `docker.io/library/busybox:1.37.0` at the digest the policy names, the image that the local path provisioner and the mesh probe run and the kube-app-deploy block runs in its `secrets-import` Job. Another busybox tag or digest is refused. Its second policy, `mitstack-restrict-image-registries-ephemeral-containers`, judges a debug container the same way | `components/admission/policies/mitstack-restrict-image-registries.yaml` |
 | `mitstack-require-image-digest` | Refuses a pod, or a controller whose template makes one, with a container, init container or ephemeral container whose image does not end in `@sha256:` and 64 hexadecimal digits. A tag may stand before the digest. A tag that moves therefore never changes what runs. It skips only the system namespaces, so it also judges `traefik`, `cert-manager`, `openbao`, `external-secrets` and `local-path-storage`, where every image the kit pins carries its digest. Its second policy, `mitstack-require-image-digest-ephemeral-containers`, judges a debug container the same way | `components/admission/policies/mitstack-require-image-digest.yaml` |
+| `mitstack-disallow-privileged-pods` | Refuses a pod, or a controller whose template makes one, that shares its node's process IDs, shared memory or network, that runs a container, init container or ephemeral container privileged, or that adds a kernel capability other than `NET_BIND_SERVICE`. That capability lets a program listen on a port below 1024, and Kubernetes' strictest Pod Security level, `restricted`, allows it too. Its second policy, `mitstack-disallow-privileged-pods-ephemeral-containers`, judges a debug container the same way | `components/admission/policies/mitstack-disallow-privileged-pods.yaml` |
 
 Kyverno's webhooks skip the same system namespaces, so a Kyverno outage
 cannot stop a system pod, such as the node report in `mitstack-node`.
@@ -2752,7 +2755,48 @@ its CI job and its line in the release step. `scripts/patched-image.sh`, which
 builds every patched image from its directory, goes with the last patched
 image.
 
-### How the image rules judge a debug container
+A Kyverno outage stops Kyverno's own checks, so one rule runs without it. The
+API server itself refuses a change to a namespace's Pod Security level, as
+[the next section](#who-may-set-a-namespaces-pod-security-level) explains.
+
+### Who may set a namespace's Pod Security level
+
+Kubernetes judges each new pod by the labels on its namespace. A label whose
+key starts with `pod-security.kubernetes.io/` names a Pod Security level, such
+as `restricted`, and says whether a pod outside it is refused or only reported.
+Whoever writes those labels therefore decides what may run there.
+
+Two writers may add, change or remove such a label. Every other account keeps
+the rest of its rights over a namespace, such as writing another label.
+
+| Writer | What it writes |
+|---|---|
+| Argo CD's application controller, `system:serviceaccount:argocd:argocd-application-controller` | The labels each namespace carries in the cluster repository |
+| The cluster's administrator, in the group `system:masters` | The labels an administrator sets with `kubectl`, and those of the manifests Talos applies when it builds the cluster, since Talos carries that group too |
+
+The ValidatingAdmissionPolicy `mitstack-pod-security-labels` in
+`components/admission/mitstack-pod-security-labels.yaml` holds the rule. The
+API server judges a policy of that kind itself, so the rule holds while Kyverno
+is down. It covers the namespace and its `status` and `finalize` addresses,
+since each of them can carry a label.
+
+For example, an account that may update namespaces and runs
+`kubectl label namespace app-shop pod-security.kubernetes.io/warn=baseline`
+reads this refusal, unless the namespace already carries that value:
+
+```text
+only Argo CD's application controller and the cluster's admin add, change or remove a namespace's pod-security.kubernetes.io labels
+```
+
+An app's own Argo CD project must admit no object outside its namespace.
+The application controller applies an app's repository too, so a project that
+admitted a Namespace would let that repository state these labels.
+
+`TestAPIServer_OnlyArgoCDsApplicationControllerAndTheClustersAdminWriteANamespacesPodSecurityLabels`
+in `apiserver_podsecurity_test.go` sends each kind of write to a real API
+server as each kind of account.
+
+### How the pod rules judge a debug container
 
 `kubectl debug` adds a debug container, which Kubernetes calls an ephemeral
 container, to a pod that already runs. The API server takes it as an update
@@ -2761,8 +2805,8 @@ address for one part of it. A Kyverno policy whose resource rule names `pods`
 never sees that update, because a rule that names a resource leaves out its
 subresources.
 
-The first policy of the registry rule or the digest rule names only `pods` in
-its resource rule. Kyverno copies such a pod policy onto the pod template of
+The first policy of the registry rule, the digest rule or the privileged pod
+rule names only `pods` in its resource rule. Kyverno copies such a pod policy onto the pod template of
 six kinds of controller (Deployments, StatefulSets, DaemonSets, Jobs, CronJobs
 and ReplicaSets), so it refuses such a controller at its creation. Kyverno
 calls this copy autogen. It copies a
@@ -2779,7 +2823,7 @@ apart until a test shows, on v1.20.0, that one policy refuses both such a
 Deployment and such a debug container. Merging them without that test could
 reopen the gap a Deployment would slip through.
 
-Each image rule therefore has a second policy in the same file, named after
+Each of these rules therefore has a second policy in the same file, named after
 the first with `-ephemeral-containers` added. It matches only an update of
 `pods/ephemeralcontainers`, skips the same namespaces, and makes the same
 checks, so its refusal opens with the first policy's name. Like the first
@@ -2809,15 +2853,15 @@ holds the signature policy to the same.
 
 ### Which namespaces the pod policies skip
 
-`mitstack-disallow-host-path`, `mitstack-require-resource-limits` and
-`mitstack-restrict-image-registries` skip every namespace the other policies
-skip. They also skip the last six namespaces of the table below, because the
+`mitstack-disallow-host-path`, `mitstack-require-resource-limits`,
+`mitstack-restrict-image-registries` and `mitstack-disallow-privileged-pods`
+skip every namespace the other policies skip. They also skip the last six namespaces of the table below, because the
 components the kit installs there run from upstream registries, set no limits
 or mount a host path. `traefik`, `cert-manager`, `openbao` and
 `external-secrets` exist only on a cluster that hosts the platform.
 `mitstack-runners` exists only on a cluster with
 [runner services](docs/runner-services.md). Such a cluster runs a variant of
-each of the three policies that skips it too, under the policy's usual name. No
+each of the four policies that skips it too, under the policy's usual name. No
 namespace of an app, including the control plane's own app, is in this list.
 Neither is `mitstack-admission-probe`, where the node report tries its refused
 fixtures, as [the section on the report's admission rules](#how-the-report-tries-each-admission-rule)
@@ -2839,7 +2883,7 @@ explains. The policies judge each of them.
 | `external-secrets` | External Secrets | Its images come from `ghcr.io/external-secrets` and its values set no limits |
 | `harbor` | Harbor, the image registry a cluster runs once its configuration switches it on, its Postgres database and its Jobs, as [How a cluster runs Harbor](#how-a-cluster-runs-harbor) describes | Its images come from `docker.io/goharbor` |
 | `local-path-storage` | The local path provisioner and its helper pods | The image comes from Docker Hub and a helper pod mounts the directory of a claim's volume on the node as a host path |
-| `mitstack-runners` | The controller of ARC, GitHub's actions-runner-controller for self-hosted runners, the scale set's listener and each CI job's runner pod with its Docker daemon sidecar | The controller and the listener run images from `ghcr.io/actions`, and a job's pod runs the runner and Docker daemon images the block's operator names. Each container of a job's pod sets a fixed CPU and memory request with a limit equal to it, as [Runner services](docs/runner-services.md) explains, and no pod there mounts a host path. The limits policy and the host-path policy skip the namespace all the same, because the kit writes its variant of each of the three policies together |
+| `mitstack-runners` | The controller of ARC, GitHub's actions-runner-controller for self-hosted runners, the scale set's listener and each CI job's runner pod with its Docker daemon sidecar | The controller and the listener run images from `ghcr.io/actions`, and a job's pod runs the runner and Docker daemon images the block's operator names. Each container of a job's pod sets a fixed CPU and memory request with a limit equal to it, as [Runner services](docs/runner-services.md) explains, and no pod there mounts a host path. The limits policy and the host-path policy skip the namespace all the same, because the kit writes its variant of each of the four policies together. A job's Docker daemon needs rights the privileged pod rule refuses everywhere else |
 
 The CloudNativePG operator in `cnpg-system` runs the Postgres clusters an app
 keeps its data in. A namespace labelled `mitstack.dev/database-slice=true` is
@@ -2903,7 +2947,7 @@ when an entry names a pull Secret.
 | Object | What it does |
 |---|---|
 | The Kyverno ImageValidatingPolicy `mitstack-verify-image-signatures` | Refuses a pod, or a controller whose template makes one, with a container, init container or ephemeral container whose image is in a listed repository and carries no signature of that entry's issuer and subject. It skips the system namespaces, as the other policies do |
-| The Kyverno ImageValidatingPolicy `mitstack-verify-image-signatures-ephemeral-containers` | Makes the same check of a debug container that `kubectl debug` adds to a running pod, as [the section on debug containers](#how-the-image-rules-judge-a-debug-container) explains |
+| The Kyverno ImageValidatingPolicy `mitstack-verify-image-signatures-ephemeral-containers` | Makes the same check of a debug container that `kubectl debug` adds to a running pod, as [the section on debug containers](#how-the-pod-rules-judge-a-debug-container) explains |
 | The CiliumClusterwideNetworkPolicy `mitstack-kyverno-egress` | Limits where Kyverno's admission controller connects, as the table of hosts below lists |
 
 An entry names one repository exactly, with no tag, digest or pattern. An
@@ -3334,7 +3378,7 @@ mutual TLS, and `kube-system`, `istio-system` and `kyverno` stay outside it.
 The report calls a target, a busybox `httpd` in namespace
 `mitstack-mesh-probe`. That is an ordinary app namespace, inside the mesh and
 under Kyverno's label, mesh and strict mutual TLS policies and
-`mitstack-default-deny`. The three pod policies judge it like any app, and
+`mitstack-default-deny`. The four pod policies judge it like any app, and
 admit its busybox image because the registry policy names that exact reference.
 The target answers
 `mitstack-mesh-probe answered` on port 8080. It runs the busybox image the
@@ -3940,7 +3984,9 @@ The `mitstack-admission-probe` namespace enforces Pod Security `restricted`
 and holds one fixture per rule in `report/admission/`, each breaking its own
 rule and no other. Five are Deployments, which Pod Security only warns about,
 so the Kyverno rule they break is what refuses them. The sixth,
-`pod-security-restricted`, is a privileged Pod that breaks no Kyverno rule.
+`pod-security-restricted`, is a Pod whose container leaves out
+`allowPrivilegeEscalation: false`, a setting `restricted` asks for. It breaks no
+Kyverno rule, so Pod Security's own message is what refuses it.
 The `admission-fixtures` ConfigMap holds each fixture as one line of JSON.
 The gateways mirror every image an inline manifest names on a line of its
 own, and a fixture's images exist only to be refused.
@@ -7154,8 +7200,79 @@ objects when the Application carrying the finalizer goes. Once it holds the
 repository at another address, since the cluster holds a credential for that
 one address, and reports that Application's sync as `Unknown`. It replaces an
 object whole and tracks no field manager, so it shows a cluster as it stands
-once each handover has run. The next section names the test that runs a
-handover through a real API server.
+once each handover has run.
+[The section on the handover](#how-an-object-talos-created-comes-to-hold-only-what-a-release-states)
+names the test that runs a handover through a real API server.
+
+### What to check before a running cluster takes the pod-security rules
+
+This check is for whoever runs the Update that first gives a running cluster
+two rules. One says
+[who may set a namespace's Pod Security level](#who-may-set-a-namespaces-pod-security-level).
+The other is the policy `mitstack-disallow-privileged-pods`.
+
+Neither rule stops a pod that already runs. Kyverno refuses the next change to
+a pod or controller that breaks the pod rule, though, so such an app cannot
+restart or deploy after the Update. The label rule leaves each label as it finds
+it. The check finds both kinds of leftover first.
+
+Run it in a checkout of the cluster repository's `main` branch, with `kubectl`
+pointed at the cluster. It needs `jq`, and an account that may list
+namespaces, pods, the controllers that make pods and Kyverno's policies. It
+reads only, and changes nothing on the cluster:
+
+```bash
+(
+  set -euo pipefail
+  dir=$(mktemp -d)
+  trap 'rm -r "$dir"' EXIT
+  kubectl annotate --local -R -f cluster -f components read=1 -o json > "$dir/stated.json"
+  kubectl get namespaces -o json > "$dir/namespaces.json"
+  kubectl get validatingpolicies.policies.kyverno.io mitstack-disallow-host-path -o json > "$dir/policy.json"
+  kubectl get pods,deployments,statefulsets,daemonsets,replicasets,jobs,cronjobs --all-namespaces -o json > "$dir/pods.json"
+
+  jq -rn --slurpfile stated "$dir/stated.json" --slurpfile held "$dir/namespaces.json" '
+    def levels: map(if .kind == "List" then .items[] else . end | select(.kind == "Namespace")
+      | {key: .metadata.name, value: (.metadata.labels // {} | with_entries(select(.key | startswith("pod-security.kubernetes.io/"))))})
+      | from_entries;
+    ($stated | levels) as $stated | $held | levels | to_entries[]
+    | .key as $name | .value as $now | ($stated[$name] // {}) as $want
+    | ($now + $want | keys[]) as $label | select($now[$label] != $want[$label])
+    | "Namespace \($name): \($label) is \($now[$label] // "nothing"), and the repository states \($want[$label] // "nothing")"'
+
+  jq -r --slurpfile policy "$dir/policy.json" '
+    $policy[0].spec.matchConstraints.namespaceSelector.matchExpressions[0].values as $skipped
+    | .items[] | select(.metadata.namespace | IN($skipped[]) | not)
+    | (.spec.jobTemplate.spec.template.spec // .spec.template.spec // .spec) as $pod
+    | select($pod.hostPID or $pod.hostIPC or $pod.hostNetwork
+        or any(($pod.containers, $pod.initContainers, $pod.ephemeralContainers)[]?.securityContext;
+          .privileged or any(.capabilities.add[]?; . != "NET_BIND_SERVICE")))
+    | "\(.kind) \(.metadata.namespace)/\(.metadata.name)"' "$dir/pods.json"
+)
+```
+
+A cluster that is ready prints nothing. The check takes the skipped
+namespaces from the cluster's own `mitstack-disallow-host-path` policy, since
+the pod rule skips the same ones. A cluster with work left prints a line per
+finding, such as:
+
+```text
+Namespace app-shop: pod-security.kubernetes.io/warn is baseline, and the repository states nothing
+Pod app-shop/host-tools
+CronJob app-shop/nightly
+```
+
+Clear every line before the Update, then run the check again:
+
+| Line | What to do |
+|---|---|
+| A namespace with another value than the repository states | Find out who set it and why. Then let Argo CD put the stated value back by syncing the Application that holds the namespace |
+| A namespace with a label the repository does not state | Find out who set it and why. Then an administrator removes the label with `kubectl label namespace`, since Argo CD leaves a label it never applied |
+| A pod or controller | Change it where it is declared, so that it runs without the setting. A controller's ReplicaSets, Jobs and pods print beside it and go once it is replaced |
+
+`TestAPIServer_TheReadmesUpdateCheckReadsOnlyAndNamesAChangedNamespaceAndEachRefusedPodAndPrintsNothingOnceBothAreGone`
+in `apiserver_podsecurity_test.go` runs these commands against a real API
+server, as an account that may only read.
 
 ### How an object Talos created comes to hold only what a release states
 
@@ -12063,13 +12180,14 @@ leaves each component's own manifests to you.
    whose webhook another needs may not be up yet, so repeat a `kubectl apply`
    that fails until it reports no error. Leave out a directory your change does
    not need, and add one your change needs that is not below. Kyverno refuses pods
-   through `components/admission/policies/`, so those come last:
+   through `components/admission/policies/`, so those come last, with the rule on
+   who writes a namespace's Pod Security labels:
 
    ```bash
    kubectl apply --server-side --force-conflicts -f components/cilium/ -f components/kubelet-serving-cert-approver/
    kubectl apply --server-side --force-conflicts -f components/istio/
    kubectl apply --server-side --force-conflicts -f components/kyverno/ -f components/argocd/ -f components/local-path-provisioner/ -f components/cert-manager/ -f components/external-secrets/ -f components/sealed-secrets/ -f components/traefik/ -f components/cloudnative-pg/ -f components/plugin-barman-cloud/
-   kubectl apply --server-side --force-conflicts -f components/admission/policies/
+   kubectl apply --server-side --force-conflicts -f components/admission/policies/ -f components/admission/mitstack-pod-security-labels.yaml
    ```
 
 3. Make each component you narrowed do its work, since a right it lacks shows

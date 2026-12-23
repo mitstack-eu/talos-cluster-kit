@@ -1,0 +1,38 @@
+# Only Argo CD's application controller and the cluster's admin, whose group Talos's own applies carry too, write a
+# namespace's Pod Security labels. The API server judges this itself, so it holds while Kyverno is down. A rule that
+# names namespaces covers no subresource, so status and finalize are named beside it.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: mitstack-pod-security-labels
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: [namespaces, namespaces/status, namespaces/finalize]
+  variables:
+    - name: writesThem
+      expression: >-
+        request.userInfo.username == 'system:serviceaccount:argocd:argocd-application-controller'
+        || 'system:masters' in request.userInfo.?groups.orValue([])
+    - name: held
+      expression: "oldObject == null ? {} : oldObject.metadata.?labels.orValue({})"
+    - name: stated
+      expression: "object.metadata.?labels.orValue({})"
+  validations:
+    - expression: >-
+        variables.writesThem || (
+        variables.stated.all(k, !k.startsWith('pod-security.kubernetes.io/') || (k in variables.held && variables.held[k] == variables.stated[k]))
+        && variables.held.all(k, !k.startsWith('pod-security.kubernetes.io/') || k in variables.stated))
+      message: only Argo CD's application controller and the cluster's admin add, change or remove a namespace's pod-security.kubernetes.io labels
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: mitstack-pod-security-labels
+spec:
+  policyName: mitstack-pod-security-labels
+  validationActions: [Deny]

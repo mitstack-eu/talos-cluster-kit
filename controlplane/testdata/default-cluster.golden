@@ -31,6 +31,8 @@ inline mitstack-disallow-host-path components/admission/policies/mitstack-disall
 inline mitstack-require-resource-limits components/admission/policies/mitstack-require-resource-limits.yaml 00038066fb30b329f561fe71a79010c098c9e14ea9f385c9592760cf16ede81e
 inline mitstack-restrict-image-registries components/admission/policies/mitstack-restrict-image-registries.yaml ee9d1f2bee6a1b6b6a2b19dacdbdf7a4f2c3c1b186e80d0eb0f54ec3d9754a42
 inline mitstack-require-image-digest components/admission/policies/mitstack-require-image-digest.yaml f8475e32f46a01e5d3dda358c0a35d1efeb82b0c5908a839573b67027f6e12e8
+inline mitstack-pod-security-labels components/admission/mitstack-pod-security-labels.yaml edcc1f047d6c754a83289789f25e9caddccc76e89e8da774d1e42b8ee29a0664
+inline mitstack-disallow-privileged-pods components/admission/policies/mitstack-disallow-privileged-pods.yaml a6cbf24f6d9cb46d90c8f2c98bd74d3aae0377c5b62b009336a6134116348183
 inline mitstack-node-report report/report.yaml unrecorded
 inline mitstack-node-topology topology/topology.yaml bad4c0641779e1a91f2a9c7e368b912171453ad3af720076f2f75919f54d3593
 inline mitstack-cluster-tokens manifests/cluster-tokens.yaml c4a5401309feac66569c9bb02fdf52bb4b45046c8dec4a5363d5b5a364762d56
@@ -144,6 +146,8 @@ document KubeInlineManifestConfig 20-mitstack-disallow-host-path
 document KubeInlineManifestConfig 35-mitstack-require-resource-limits
 document KubeInlineManifestConfig 37-mitstack-restrict-image-registries
 document KubeInlineManifestConfig 48-mitstack-require-image-digest
+document KubeInlineManifestConfig 67-mitstack-pod-security-labels
+document KubeInlineManifestConfig 68-mitstack-disallow-privileged-pods
 document KubeInlineManifestConfig 06-mitstack-node-report
 document KubeInlineManifestConfig 47-mitstack-node-topology
 document KubeInlineManifestConfig 07-mitstack-cluster-tokens

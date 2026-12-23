@@ -30,7 +30,8 @@ exceptions for callers with no identity, and a Postgres instance's port 8000.
 | `components/local-path-provisioner/local-path-provisioner.yaml` | The local-path-provisioner 0.0.37 chart with `components/render/local-path-provisioner-values.yaml`, taken from the source archive of the commit the project's v0.0.37 tag names, since the project publishes no chart repository | Rancher's local path provisioner in namespace `local-path-storage`, behind the default StorageClass `local-path`, keeping each claim on the user volume `local-path-provisioner` |
 | `components/istio/istio-base.yaml`, `istiod.yaml`, `istio-cni.yaml`, `ztunnel.yaml` | Istio's base, istiod, cni and ztunnel 1.32.1 charts, each with its values file in `components/render/` | Istio in ambient mode in namespace `istio-system`: its CRDs, istiod with no sidecar injector, the CNI agent that puts every pod outside `kube-system`, `istio-system` and `kyverno` in the mesh, and ztunnel on every node |
 | `components/cloudnative-pg/cloudnative-pg.yaml`, `components/cloudnative-pg/namespace.yaml` | Copied from mitstack-eu/cluster-bases v0.4.0, with the operator's header and `POSTGRES_IMAGE_NAME` changed, and the closing comment line the render script gives a document that ends in a block scalar, which the paragraph below the table shows | The CloudNativePG 1.30.1 operator in namespace `cnpg-system`, with its PgBouncer image and its default Postgres image by digest. The default is Postgres 16.15, the image postgres-db-kube pins, so the gateway mirrors it |
-| `components/admission/policies/` | Written by hand | The Kyverno policies that require the `mitstack.dev/app` label, give each app namespace `mitstack-default-deny`, refuse a pod the mesh leaves out, refuse a PeerAuthentication that takes a call with no workload identity, and refuse a pod outside the system namespaces that mounts a host path, sets no CPU or memory limit, names an image outside mitstack's registries or names an image without its digest. One more writes each CloudNativePG database's peer policy, as [the README's mesh table](../README.md#how-every-call-between-pods-proves-who-makes-it) explains. The first three of those pod policies skip the system namespaces and five more, which [the README's table of skipped namespaces](../README.md#which-namespaces-the-pod-policies-skip) lists |
+| `components/admission/policies/` | Written by hand | The Kyverno policies that require the `mitstack.dev/app` label, give each app namespace `mitstack-default-deny`, refuse a pod the mesh leaves out, refuse a PeerAuthentication that takes a call with no workload identity, and refuse a pod outside the system namespaces that mounts a host path, sets no CPU or memory limit, names an image outside mitstack's registries, names an image without its digest or asks for rights over its server. One more writes each CloudNativePG database's peer policy, as [the README's mesh table](../README.md#how-every-call-between-pods-proves-who-makes-it) explains. Of those pod policies, all but the digest rule skip the system namespaces and six more, which [the README's table of skipped namespaces](../README.md#which-namespaces-the-pod-policies-skip) lists |
+| `components/admission/mitstack-pod-security-labels.yaml` | Written by hand | The ValidatingAdmissionPolicy that lets only Argo CD's application controller and the cluster's administrator write a namespace's Pod Security labels, as [the README](../README.md#who-may-set-a-namespaces-pod-security-level) explains |
 | `components/admission/mitstack-verify-image-signatures.yaml` | Written by hand, as a template `components.SignaturePolicy` renders for a cluster's signer list | The signature policy and the egress limit on Kyverno's admission controller, which [the README's section on signatures](../README.md#how-a-cluster-checks-who-signed-an-image) explains |
 | `components/mesh/strict-mtls.yaml`, `probes.yaml`, `cloudnative-pg.yaml`, `argocd.yaml` | Written by hand | The mesh-wide `STRICT` PeerAuthentication, the Cilium policy that admits the kubelet's probes from `169.254.7.127`, the CloudNativePG operator's webhook exception, the ports and callers a Postgres instance takes with the ClusterRole that lets Kyverno write each database's peer policy, and the network policies that admit the mesh's port 15008 between Argo CD's pods |
 | `components/mesh/probe.yaml` | Written by hand | The mesh probe's target in namespace `mitstack-mesh-probe`, on the local path provisioner's busybox image, and the Cilium policy that admits only the node report and its outside probe in `kube-system` to it, as [the README](../README.md#how-the-node-report-shows-the-mesh-refusing-a-call) explains |
@@ -69,7 +70,7 @@ scale set's Secret.
 | File | Source | What it runs |
 |---|---|---|
 | `components/gha-runner-scale-set-controller/gha-runner-scale-set-controller.yaml` | The gha-runner-scale-set-controller 0.15.1 chart from `ghcr.io/actions/actions-runner-controller-charts` with `components/render/gha-runner-scale-set-controller-values.yaml`, pinned by the sha256 of its OCI layer | ARC's controller and its CRDs in namespace `mitstack-runners`, watching that namespace alone |
-| `components/runners/policies/` | Written by `scripts/render-components.sh` from the three pod policies in `components/admission/policies/` | The same three policies with `mitstack-runners` added after `local-path-storage` to each list of skipped namespaces |
+| `components/runners/policies/` | Written by `scripts/render-components.sh` from four pod policies in `components/admission/policies/`, which its `runner_policies` names | The same four policies with `mitstack-runners` added after `local-path-storage` to each list of skipped namespaces |
 | `components/runners/runners.yaml` | Written by hand | The namespace at the privileged Pod Security level, and the Cilium policy that lets its pods reach the API server, DNS and GitHub, and a job's pod the internet |
 | `components/runners/scale-set.yaml` | Written by hand, as a template `components.Set.WithRunners` fills, following what the gha-runner-scale-set 0.15.1 chart renders in dind mode | The org's one AutoscalingRunnerSet, the manager Role and RoleBinding ARC's controller needs in the namespace, its listener off burst members, and each job's pod with a privileged Docker daemon sidecar on emptyDir volumes. With the runner inputs' switch `IsolateJobs` on, it also renders the `crun` RuntimeClass, the Kubernetes object naming the runtime a pod runs under, and each job's pod runs under it in its own user namespace with an unprivileged Docker daemon, as [the runner services guide](runner-services.md) explains |
 
@@ -185,16 +186,20 @@ matches or generates has its rule in `components/render/kyverno-values.yaml`. A
 policy that matches a kind the reports controller may not read stays not ready,
 and its status names the missing permissions.
 
-The `report-admission-fixtures` case runs the six policies that refuse a pod
+The `report-admission-fixtures` case runs the seven policies that refuse a pod
 or a Deployment, `mitstack-require-app-label`, `mitstack-require-mesh`,
 `mitstack-disallow-host-path`, `mitstack-require-resource-limits`,
-`mitstack-restrict-image-registries` and `mitstack-require-image-digest`,
+`mitstack-restrict-image-registries`, `mitstack-require-image-digest` and
+`mitstack-disallow-privileged-pods`,
 against the six fixtures in `report/admission/` that the node report tries.
 The fixtures for the app label, the host path, the limits, the registries and
 the digest each break one rule, and the matching policy refuses that fixture
-alone. `mitstack-require-mesh` admits all six. One fixture is refused by none
+alone. `mitstack-require-mesh` and `mitstack-disallow-privileged-pods` admit
+all six. One fixture is refused by none
 of these policies: `pod-security-restricted`, which Pod Security refuses. The
-`kube-app-deploy` case feeds the four pod policies a Deployment shaped like
+`mitstack-disallow-privileged-pods` case feeds that policy a pod for each right
+it refuses, controllers whose templates ask for one, and pods it admits. The
+`kube-app-deploy` case feeds the five pod policies a Deployment shaped like
 the ones the kube-app-deploy block deploys for an app. It also feeds the
 registry policy and the digest policy a `secrets-import` Job shaped like the
 one that block runs, once with the busybox image the kit pins, which the
@@ -264,17 +269,17 @@ and CI holds no private registry to read with one, so no CLI case reads a
 private registry's signature. Only a cluster with External Secrets and a
 registry that refuses an anonymous pull shows that read.
 
-No Kyverno case judges a debug container yet. The Kyverno CLI v1.19.1 sent no
-subresource with the request it built for a ValidatingPolicy, so the second
-policy of each image rule, which matches only an update of
-`pods/ephemeralcontainers`, matched nothing there. The CLI v1.20.0 sends the
+No Kyverno case judges a debug container yet. The CLI v1.20.0 sends the
 subresource a test declares under `subresources` (`ApplyPoliciesOnResource` in
 its
-[`policy_processor.go`](https://github.com/kyverno/kyverno/blob/v1.20.0/cmd/cli/kubectl-kyverno/processor/policy_processor.go)),
-so such a case could now be written, but none is. A Go test holds the
-second policy's checks equal to the first policy's, as
-[the README's section on debug containers](../README.md#how-the-image-rules-judge-a-debug-container)
-says. To watch the second policy refuse, run these commands from the
+[`policy_processor.go`](https://github.com/kyverno/kyverno/blob/v1.20.0/cmd/cli/kubectl-kyverno/processor/policy_processor.go)).
+A test file has no field for the operation, though, and the second policy of
+each pod rule matches only an update of `pods/ephemeralcontainers`. Such a case
+therefore passes as `Excluded`, whatever the debug container holds. A Go test
+holds the second policy's checks equal to the first policy's, as
+[the README's section on debug containers](../README.md#how-the-pod-rules-judge-a-debug-container)
+says. `apiserver_podsecurity_test.go` runs a real `kubectl debug` against the
+privileged pod rule. To watch the digest rule's second policy refuse, run these commands from the
 repository root. They start a kind cluster, a local test cluster in Docker,
 which `kind create cluster` also makes `kubectl`'s current cluster, and
 install the kit's Kyverno on it:
@@ -343,7 +348,7 @@ configuration.
 | `pools/scripts/worker-job.sh` | A Cloud worker's drain Job and removal Job, inline in their command | Its `drain` step drains the worker with `kubectl drain` and, on an attempt that times out, names each disruption budget, a workload's rule on how many of its pods must keep running, that refuses a pod left on it, or ends on the API's answer when that is no budget's refusal. The Job's last attempt uncordons the worker. Its `remove-node` step releases each claim, a pod's request for storage, on a local volume of the worker, then deletes its Node object. [The README](../README.md#how-a-cloud-worker-is-replaced) explains both | `pools/drain_test.go` |
 | `workerimage/scripts/build-and-serve.sh` | A Robot worker's image server, a short-lived Cloud server that a Job in the cluster orders, from its user data | Waits on the kernel's route events for its private network's DHCP lease, routes through the network's gateway, waits through curl's retries for imager's registry, builds the worker's `metal` image with imager and each system extension it is handed while discarding imager's output, and serves the image once to the worker's vSwitch address | `workerimage/scripts_test.go` |
 | `operator/robotcluster/robotworker/scripts/rescue.sh` | A Robot server's rescue system, sent over its SSH session | With `read`, prints the firmware, the public card's MAC and each disk's serial. With `write`, brings up the vSwitch VLAN, waits through curl's retries for the image server to answer with the pinned key, clears every disk, streams the image onto the disk with the given serial and removes the VLAN | `operator/robotcluster/robotworker/install_test.go` |
-| `scripts/render-components.sh` | A workstation and CI | Renders the component set with ARC's controller, writes the variant of each of the three pod policies that skips `mitstack-runners`, drops an empty `labels` or `annotations` map from each document's metadata, and ends each document whose last value is a block scalar with a comment line | The `components` CI job |
+| `scripts/render-components.sh` | A workstation and CI | Renders the component set with ARC's controller, writes the variant of each of the four pod policies that skips `mitstack-runners`, drops an empty `labels` or `annotations` map from each document's metadata, and ends each document whose last value is a block scalar with a comment line | The `components` CI job |
 
 The member removal Job, the machine configuration rollout Job, the node report and its outside probe, the topology
 labeller, the cluster tokens' Job and CronJob, OpenBao's init Job and each
@@ -465,6 +470,14 @@ host network or limits of a pod that exists this way. Those three rules are
 therefore tried on a pod only when it is new, and on a Deployment in all three
 states. The signature rule reads
 `ghcr.io` and Sigstore, so this test needs the internet.
+
+`apiserver_podsecurity_test.go` holds the two pod-security rules against the
+same kind of API server, with the kit's own Kyverno beside it. It writes a
+namespace's Pod Security labels as each kind of account, with Kyverno running
+and stopped. It creates pods and controllers that ask for rights over their
+server, on a cluster with runner services and on one without. It also runs the
+commands of
+[the README's check before a running cluster takes the rules](../README.md#what-to-check-before-a-running-cluster-takes-the-pod-security-rules).
 
 To run them on a workstation, build the image first:
 
@@ -750,6 +763,9 @@ which the rest of this page calls the platform.
 | `TestAPIServer_AnObjectTalosCreatedKeepsAFieldAReleaseDropsUntilItsComponentsHandoverGivesUpTalossFields` | Cilium's agent, created as Talos creates it from kit release v0.53.0 and then synced to this release as Argo CD syncs it, still runs the privileged `mount-bpf-fs` init container, at generation 1. The component's handover Job, run as Argo CD's application controller, then leaves the agent the init containers the release states and no privileged one, at generation 2, and no object of the component names Talos as a field manager. A handover run before Argo CD applied the component waits out its limit, is refused naming the objects and takes no field away, and a second handover and a second sync change nothing. A handover that starts while two objects of the component are absent waits until Argo CD creates them, which the test does once the handover says its wait begins, and succeeds | A kube-apiserver and etcd from the images the kit pins for Talos, `testdata/v0.53.0/cilium.yaml`, the files `rollout.Release.Files` renders and the built tools image, under the `apiserver` build tag |
 | `TestAPIServer_AComponentsHandoverGivesUpTalossFieldsOnEachObjectOfTheBarmanCloudPluginAfterCertManagersDefinitionsExist` | The Barman Cloud plugin, created as Talos creates it once cert-manager's definitions exist and then applied as Argo CD applies it while the handover waits, leaves no object of the component naming Talos as a field manager after its handover Job | A kube-apiserver and etcd from the images the kit pins for Talos, the `plugin-barman-cloud` and `cert-manager` manifests of the hosting set, the files `rollout.Release.Files` renders and the built tools image, under the `apiserver` build tag |
 | `TestAPIServer_AnObjectAPolicyRefusesFinishesItsDeletionAndNoOtherChangeThatBreaksARulePasses` | With every policy in force, each of these goes once it is deleted in the foreground: a Pod, a Deployment and a CronJob that break every pod rule, a PeerAuthentication with a plain port, and a Certificate and a CertificateRequest that name an authority of another namespace. For each rule, its own policy refuses a new object that breaks it, a live object changed to break it, and an object being deleted that is changed to break it. The rules on the host path, the host network and the limits are tried on a Pod only when it is new, because Kubernetes itself keeps those fields of an existing Pod fixed, whether or not it is being deleted. A Kyverno policy that denies an update of the object itself and has no rule in the test fails it | A kube-apiserver, etcd and controller manager from the images the kit pins for Talos, the Kyverno the kit ships, and the definitions of the `istio-base` and `cert-manager` manifests, under the `apiserver` build tag |
+| `TestAPIServer_OnlyArgoCDsApplicationControllerAndTheClustersAdminWriteANamespacesPodSecurityLabels` | The API server refuses an app's account and any other account a create, change or removal of a namespace's Pod Security label, through the namespace and its `status` and `finalize` addresses. It admits Argo CD's application controller and Talos, and a change of another label | A kube-apiserver and etcd from the images the kit pins for Talos, the ValidatingAdmissionPolicies the default set renders and the built tools image, under the `apiserver` build tag |
+| `TestAPIServer_AnAppsNamespaceAtAnyLevelRefusesAPodWithRightsOverItsServerAndTakesACompliantOneAndOnlyARunnerClusterTakesAJobsPod` | An app's namespace refuses a pod, a restart or a debug container that asks for rights over its server, and takes a compliant pod, one that adds `NET_BIND_SERVICE` among them. A CI job's pod runs only on a cluster with runner services. The label rule still refuses once Kyverno is stopped | The same API server with the kit's Kyverno beside it and the policies of the default set and of the set with runner services, under the `apiserver` build tag |
+| `TestAPIServer_TheReadmesUpdateCheckReadsOnlyAndNamesAChangedNamespaceAndEachRefusedPodAndPrintsNothingOnceBothAreGone` | The README's commands print nothing on a cluster that holds what its repository states. They name a changed label, an added one, a pod and a CronJob, and print nothing again once those are gone | The same API server, the files `rollout.Release.Files` renders as the cluster repository, and an account that may only get and list, under the `apiserver` build tag |
 | `TestHandover_GivesUpTalossFieldsOnEachObjectTalosAndArgoCDBothAppliedAndOnNoOther` | The handover says its wait begins, watches each object its component states by its kind, version, group, name and namespace until Argo CD's annotation shows, reads every one of them, applies under Talos's field manager a list that names only the objects both Talos and Argo CD applied and states none of their fields, then reads those objects again | A fake kubectl that logs each call and keeps the applied file |
 | `TestHandover_ReadsEachWatchPastTheObjectsChangesUntilArgoCDHasAnnotatedIt` | The handover reads each watch past changes of the object that carry no annotation, and stops the watch once one does | A fake kubectl whose watch prints two changes without the annotation and one with it, then waits until stopped |
 | `TestHandover_FailsNamingWhatItCouldNotHandOver` | The handover fails without applying when its timeout is no number of seconds, when an object lacks Argo CD's annotation when the wait ends, when kubectl's watch ends before the annotation shows, when an object Talos created has no apply of Argo CD's, when an object names Talos for a write that was no server-side apply, or when the objects cannot be read, and fails when the API server refuses the apply or an object still names Talos afterwards | The same |

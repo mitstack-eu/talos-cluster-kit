@@ -71,7 +71,7 @@ type Set struct {
 	secretReadersOnControlPlane bool
 }
 
-//go:embed admission/policies argocd cilium cloudnative-pg finished-jobs istio kubelet-serving-cert-approver kyverno local-path-provisioner mesh metadata network-policies
+//go:embed admission/mitstack-pod-security-labels.yaml admission/policies argocd cilium cloudnative-pg finished-jobs istio kubelet-serving-cert-approver kyverno local-path-provisioner mesh metadata network-policies
 var defaultFiles embed.FS
 
 const LocalPathVolume = "local-path-provisioner"
@@ -81,6 +81,11 @@ const ciliumManifestName = "cilium"
 // databasePeersAccessName is served apart from the inline mesh policies, since without it no peer policy is written
 // and a database's own instances stay refused on 8000.
 const databasePeersAccessName = "mitstack-database-peers-access"
+
+const (
+	podSecurityLabelsName = "mitstack-pod-security-labels"
+	privilegedPodsName    = "mitstack-disallow-privileged-pods"
+)
 
 func Default() Set {
 	return Set{
@@ -120,6 +125,8 @@ func Default() Set {
 			defaultManifest("mitstack-require-resource-limits", "admission/policies/mitstack-require-resource-limits.yaml"),
 			defaultManifest("mitstack-restrict-image-registries", "admission/policies/mitstack-restrict-image-registries.yaml"),
 			defaultManifest("mitstack-require-image-digest", "admission/policies/mitstack-require-image-digest.yaml"),
+			defaultManifest(podSecurityLabelsName, "admission/mitstack-pod-security-labels.yaml"),
+			defaultManifest(privilegedPodsName, "admission/policies/mitstack-disallow-privileged-pods.yaml"),
 		},
 		TalosImages: slices.Concat(pinnedTalosImages, talosInstallers()),
 		UserVolumes: []string{LocalPathVolume},

@@ -136,9 +136,9 @@ holds the following parts, beside every component a cluster runs anyway:
   [How the jobs share package caches](#how-the-jobs-share-package-caches)
   explains them.
 
-The three pod policies `mitstack-disallow-host-path`,
-`mitstack-require-resource-limits` and `mitstack-restrict-image-registries`
-skip `mitstack-runners`, as
+The four pod policies `mitstack-disallow-host-path`,
+`mitstack-require-resource-limits`, `mitstack-restrict-image-registries` and
+`mitstack-disallow-privileged-pods` skip `mitstack-runners`, as
 [the README's table of skipped namespaces](../README.md#which-namespaces-the-pod-policies-skip)
 explains. The cluster runs each one under its usual name, so nothing that
 names a policy changes.
@@ -2110,7 +2110,7 @@ controller starts each later job on the new image.
 | `components/runner_caches.go` and `components/runners/caches.yaml` | Each cache's sizes, upstreams and address, and the template of the caches, the registry's configuration and their Cilium policy |
 | `packagecache/` and `cmd/package-cache/` | The Go and npm caches' server, its digest checks and the sweep |
 | `controlplane/runners.go` | `CauseRunnerCacheDown` and the reading of each cache's health, and `CauseRunnerRoomShort` with the reading of the runner room's shortfalls |
-| `components/runners/policies/` | The three pod policies that skip `mitstack-runners`, which `scripts/render-components.sh` writes |
+| `components/runners/policies/` | The four pod policies that skip `mitstack-runners`, which `scripts/render-components.sh` writes |
 | `components/gha-runner-scale-set-controller/gha-runner-scale-set-controller.yaml` | ARC's controller and its CRDs, which `scripts/render-components.sh` renders |
 | `controlplane/runners.go` and `controlplane/manifests/runner-token.yaml` | The runner token's Secret, the sweep's Secret and the lease CronJob |
 | `controlplane/scripts/cluster-tokens.sh` | The `runner-lease` verb the CronJob runs |

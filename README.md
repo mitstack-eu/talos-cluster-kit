@@ -4360,6 +4360,13 @@ line:
   names a time and every time it names is older. Otherwise, as when it names no
   time or one still to come, it carries the time it was read, and its own level
   where its JSON is whole. It never joins the line before it.
+- **A number that is no time:** a line of JSON is left out when its only `ts`,
+  `time` or `timestamp` is a plain count that reads as a date after 1970 and over
+  an hour ago, as `"time":45000000` does.
+- **An old line that also names a time to come:** ships again, with the time it
+  was read, each time a copy starts.
+- **A line of text dated 1970:** counts as one that names no time, so it ships
+  with the time it was read or that of the line before it.
 - **Tags:** `service.name`, the file's name such as `etcd` or `kernel`, and
   `k8s.node.name`.
 

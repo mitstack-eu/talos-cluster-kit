@@ -287,7 +287,6 @@ func settledDedicatedRunners(t *testing.T) *robotclustertest.Env {
 	return settleWithRelease(e)
 }
 
-// reportWorkerRoom sends a node report a minute on that reads the worker offering 23950m CPU and 60Gi.
 func reportWorkerRoom(e *robotclustertest.Env) {
 	e.T.Helper()
 	reportMeasuring(e, e.Plane().Name("worker"), map[string]any{"cpu": "23950m", "memory": "60Gi", "pods": "110"})

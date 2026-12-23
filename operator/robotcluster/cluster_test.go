@@ -225,7 +225,6 @@ func TestPlanReplacements_NamesNoGatewayOfAClusterWithRunnersWhileItServesTheRel
 	assert.Equal(t, replacedSince(e, built), planned, "the gateway the upgrade deleted and created again, which the plan named")
 }
 
-// typesUnread is a Cloud API whose server types on sale cannot be read.
 type typesUnread struct {
 	controlplane.API
 	err error
@@ -259,6 +258,20 @@ func TestPlanReplacements_AnswersAnErrorNamingTheFailedReadWhenTheRoomOfACluster
 			assert.Nil(t, planned)
 		})
 	}
+}
+
+func TestPlanReplacements_NamesNothingOfAClusterWithRunnersNotYetBuiltWhileTheNodeReportsCannotBeRead(t *testing.T) {
+	t.Parallel()
+	e := robotclustertest.New(t, cloudOnlySub, cloudOnly, withRunners(roomless))
+	e.Config.NodeReports = func(context.Context, contract.Desired, string) ([]observe.NodeReport, error) {
+		return nil, errors.New("answered 503")
+	}
+	e.Cluster = robotcluster.New(e.Config)
+
+	planned, err := e.Cluster.PlanReplacements(context.Background(), e.Desired())
+
+	require.NoError(t, err, "the plan of a cluster that runs no gateway to judge")
+	assert.Empty(t, planned)
 }
 
 func TestPlanReplacements_RefusesACloudPoolThatBreaksARuleBesideADedicatedServerAsTheUpgradeDoes(t *testing.T) {

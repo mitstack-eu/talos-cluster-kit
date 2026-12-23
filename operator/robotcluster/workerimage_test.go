@@ -46,19 +46,16 @@ func reportAMinuteOn(e *robotclustertest.Env) {
 	e.ReportNodes()
 }
 
-// sendAMinuteOn moves the clock a minute on and sends report.
 func sendAMinuteOn(e *robotclustertest.Env, report map[string]any) {
 	e.Now = e.Now.Add(time.Minute)
 	e.SendReport(report)
 }
 
-// passAMinute moves the clock a minute on and lets the cluster progress.
 func passAMinute(e *robotclustertest.Env) {
 	e.Now = e.Now.Add(time.Minute)
 	e.Progress()
 }
 
-// progressAMinute moves the clock a minute on, lets the cluster progress and sends every node's report.
 func progressAMinute(e *robotclustertest.Env) {
 	passAMinute(e)
 	e.ReportNodes()

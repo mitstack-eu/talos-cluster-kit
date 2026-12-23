@@ -75,7 +75,6 @@ func renewalPoint(e *robotclustertest.Env, gw controlplane.Server) time.Time {
 	return time.Unix(lapses, 0).Add(-controlplane.GatewayCertRenewBefore)
 }
 
-// planeAndState is the subscription's plane and the resources it reads.
 func planeAndState(e *robotclustertest.Env) (controlplane.Plane, controlplane.State) {
 	e.T.Helper()
 	p, err := e.Cluster.PlaneFor(e.Cloud, e.Desired())

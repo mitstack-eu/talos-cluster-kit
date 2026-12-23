@@ -3,8 +3,8 @@
 # template's untagged run leaves out, the check of each vendored component against a fresh render of its pinned chart,
 # the Kyverno policy tests, shellcheck, builds and scans of the patched Kyverno background controller and cluster
 # autoscaler images, a scan of each image from another project that a cluster the kit builds may pull, and a scan of
-# the settings the kit's templates render, whose findings the template's report counts with its own. The security job
-# passes only once every one of them has, and with the pr key gate it is what a pull request needs.
+# the settings the kit's templates render. The template's report counts the findings of both scans with its own. The
+# security job passes only once every one of them has, and with the pr key gate it is what a pull request needs.
 # On a push to main the template pushes the tools and runner images tagged with the commit and signs each digest
 # keyless. Once security passes, the release job releases the version .github/version names, unless that tag exists
 # already: it pushes each patched image whose tag is not published yet, verifies every signature, and tags a commit on
@@ -94,10 +94,10 @@ jobs:
 
   go:
     name: go
-    # The template's report gathers this job's findings, and a refused setting still leaves every other gate running.
-    needs: [rendered-settings]
+    # The template's report gathers both jobs' findings, and a refused setting or image still leaves every other gate running.
+    needs: [rendered-settings, installed-images]
     if: ${{ !cancelled() }}
-    uses: mitstack-eu/block-kit/.github/workflows/ci-go.yml@v0.115.0
+    uses: mitstack-eu/block-kit/.github/workflows/ci-go.yml@v0.118.3
     permissions:
       contents: read
       packages: write # the template pushes the images with the run's token
@@ -248,7 +248,7 @@ jobs:
 
   # A cluster pulls each of these images by digest, so each is scanned with block-kit's scan-image.sh of the release
   # ci/go.mod requires, against the images the base commit installed in its place, since the kit cannot fix another
-  # project's image.
+  # project's image. The findings are an artifact the template's report gathers, so the report lists them per image.
   installed-images:
     name: installed images
     runs-on: ubuntu-latest
@@ -293,6 +293,7 @@ jobs:
           kit=$(cd ci && go mod download -json github.com/mitstack-eu/block-kit | jq -r .Dir)
           images=$(go run ./cmd/installed-images -base "$RUNNER_TEMP/base-images")
           [ -n "$images" ] || { echo "::error::the kit lists no installed image, so nothing would be scanned"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/findings"
           status=0
           while read -r -a line; do
             image=${line[0]}
@@ -308,7 +309,8 @@ jobs:
                   echo "::warning::the base image $base could not be pulled, so it carries no finding"
                 fi
               done
-              bash "$kit"/scripts/scan-image.sh "${line[@]}" < /dev/null || status=1
+              FINDINGS_FILE="$RUNNER_TEMP/findings/${image//[\/:@]/-}.findings.json" \
+                bash "$kit"/scripts/scan-image.sh "${line[@]}" < /dev/null || status=1
               docker image rm "${pulled[@]}" > /dev/null
             else
               echo "::error::$image could not be pulled, so it is not scanned"
@@ -317,6 +319,14 @@ jobs:
             echo "::endgroup::"
           done <<< "$images"
           exit "$status"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
+        with:
+          name: findings-installed-images
+          path: ${{ runner.temp }}/findings/*.findings.json
+          if-no-files-found: error
+          retention-days: 7
 
   # Gathers every gate but the pr key gate, so a branch protection requires this job and the pr key gate.
   security:
@@ -523,7 +533,7 @@ jobs:
         if: steps.version.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          TEMPLATE_IDENTITY: https://github.com/mitstack-eu/block-kit/.github/workflows/ci-go.yml@refs/tags/v0.115.0
+          TEMPLATE_IDENTITY: https://github.com/mitstack-eu/block-kit/.github/workflows/ci-go.yml@refs/tags/v0.118.3
           TOOLS_REF: ${{ steps.template-images.outputs.tools-ref }}
           RUNNER_REF: ${{ steps.template-images.outputs.runner-ref }}
           KYVERNO_REF: ${{ steps.patched-images.outputs.kyverno-ref }}

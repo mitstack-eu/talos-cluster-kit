@@ -148,8 +148,7 @@ func checkHarbor(ctx context.Context, in inputs, a *access, upgrade engineUpgrad
 }
 
 // checkHarborWith judges the setup Jobs before it asks Scaleway for a bucket Harbor stores in, so a missing Job fails the
-// run before any storage exists, and asks for no bucket while Harbor keeps its layers on the cluster's disks. An upgrade
-// can outlast the setup Jobs' Events, so it checks the engine even then.
+// run before any storage exists, and asks for no bucket while Harbor keeps its layers on the cluster's disks.
 func checkHarborWith(ctx context.Context, in inputs, run harborRun) error {
 	jobs := harborSetupJobs(in)
 	inRepository, err := run.inRepository(ctx, jobs)
@@ -169,6 +168,7 @@ func checkHarborWith(ctx context.Context, in inputs, run harborRun) error {
 		if run.upgrade == (engineUpgrade{}) {
 			return judged
 		}
+		// An upgrade can outlast the setup Jobs' Events, which says nothing of the engine.
 		return errors.Join(judged, checkEngine(ctx, run))
 	}
 	if !in.harborOnDisk {
@@ -294,8 +294,8 @@ func checkEngine(ctx context.Context, run harborRun) error {
 	return errors.Join(checkEngineMembers(ctx, run), checkEngineAccount(ctx, run))
 }
 
-// checkEngineMembers fails unless the settle Job names the pinned engine on each member and reloaded none, retrying a Job
-// that failed once. It starts none after a sync it judged wrong, since a reload would hide what that sync left.
+// checkEngineMembers fails unless the settle Job names the pinned engine on each member and reloaded none, and starts no
+// such Job after a sync it judged wrong, since a reload would hide what that sync left.
 func checkEngineMembers(ctx context.Context, run harborRun) error {
 	last, err := run.openBaoSync(ctx)
 	if err != nil {
@@ -311,11 +311,14 @@ func checkEngineMembers(ctx context.Context, run harborRun) error {
 		if log != "" {
 			say("the engine's settle Job's log:\n%s", log)
 		}
-		if strings.Contains(log, "reloading the Harbor engine") {
-			return errors.New("the run's settle Job had to reload the engine, so it was stopped on a member after the last sync")
+		if strings.Contains(log, "reloading the Harbor engine") || strings.Contains(log, "moved the Harbor engine") {
+			return errors.New("the run's settle Job had to reload the engine, so the last sync left it stopped on a member or mounted at another version")
 		}
 		if err == nil {
 			return judgeEngineMembers(log)
+		}
+		if log == "" {
+			break // A second Job would hide a reload this one never told of.
 		}
 	}
 	return fmt.Errorf("the engine's settle Job: %w", err)
@@ -442,6 +445,8 @@ func runSettleJob(ctx context.Context, a *access, in inputs, manifest string) (s
 			return "", fmt.Errorf("reading the cluster repository's OpenBao manifest: %w", err)
 		}
 		if doc.Kind == "Job" && doc.Metadata.Name == components.HarborEngineSettleJob {
+			// The run reads only a Job's newest pod, so a second one would hide the reload the first one made.
+			doc.Spec["backoffLimit"] = 0
 			return runOwnJob(ctx, a, in, doc.Metadata.Namespace, doc.Metadata.Name, doc.Spec)
 		}
 	}

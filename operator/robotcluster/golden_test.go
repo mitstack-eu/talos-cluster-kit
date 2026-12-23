@@ -76,9 +76,7 @@ func TestDedicatedServerCluster_WithProductionsSetSizeCloudPoolKeepsItsMemberSte
 	}))
 	e.Robot.AddServer(robottest.Server{Number: productionServer, IP: "203.0.113.50", DC: "FSN1-DC14"})
 
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
-	e.EnsureOrWait("the subscribe that carries the release")
+	settleWithRelease(e)
 	present := len(steps.Steps())
 	var golden strings.Builder
 	section(&golden, "steps to present", steps.Steps())

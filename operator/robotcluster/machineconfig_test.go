@@ -109,14 +109,7 @@ func holds(e *robotclustertest.Env, path string) bool {
 
 // rollouts is every rollout main holds.
 func rollouts(e *robotclustertest.Env) []string {
-	var paths []string
-	for path := range e.GitHub.RepoFiles(e.Repo()) {
-		if noderollout.IsPath(path) {
-			paths = append(paths, path)
-		}
-	}
-	slices.Sort(paths)
-	return paths
+	return heldPaths(e, noderollout.IsPath)
 }
 
 func plant(e *robotclustertest.Env, path string) {

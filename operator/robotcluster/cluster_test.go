@@ -438,19 +438,42 @@ func TestNew_RefusesAConfigWithRunnerInputsWhoseAutoscalerIsOff(t *testing.T) {
 	assert.NotPanics(t, func() { robotcluster.New(cfg) }, "a runner cluster whose autoscaler is on")
 }
 
-// rolledOutObjects is the kind and name of each object the cluster repository holds for Argo CD to apply.
-func rolledOutObjects(t *testing.T, e *robotclustertest.Env) []string {
-	t.Helper()
-	var objects []string
-	for file, content := range e.GitHub.RepoFiles(e.Repo()) {
-		if !strings.HasSuffix(file, ".yaml") {
-			continue
-		}
-		for _, doc := range testutil.Documents(t, []byte(content)) {
-			objects = append(objects, fmt.Sprintf("%v %v", doc["kind"], testutil.Field(t, doc, "metadata", "name")))
+// settleWithRelease subscribes until e's cluster settles, then once more, so its repository holds the whole release.
+func settleWithRelease(e *robotclustertest.Env) *robotclustertest.Env {
+	e.T.Helper()
+	obs, err := e.Settle()
+	require.NoError(e.T, err, "the subscribe: %s", obs.StatusDetail)
+	e.EnsureOrWait("the subscribe that carries the release")
+	return e
+}
+
+func heldPaths(e *robotclustertest.Env, keep func(path string) bool) []string {
+	var paths []string
+	for path := range e.GitHub.RepoFiles(e.Repo()) {
+		if keep(path) {
+			paths = append(paths, path)
 		}
 	}
-	require.NotEmpty(t, objects, "the objects the cluster repository holds")
+	slices.Sort(paths)
+	return paths
+}
+
+// heldObjects is each object the cluster repository holds for Argo CD to apply.
+func heldObjects(e *robotclustertest.Env) []map[string]any {
+	e.T.Helper()
+	var objects []map[string]any
+	for _, path := range heldPaths(e, func(path string) bool { return strings.HasSuffix(path, ".yaml") }) {
+		objects = append(objects, testutil.Documents(e.T, []byte(e.GitHub.RepoFiles(e.Repo())[path]))...)
+	}
+	require.NotEmpty(e.T, objects, "the objects the cluster repository holds")
+	return objects
+}
+
+func rolledOutObjects(e *robotclustertest.Env) []string {
+	var objects []string
+	for _, doc := range heldObjects(e) {
+		objects = append(objects, fmt.Sprintf("%v %v", doc["kind"], testutil.Field(e.T, doc, "metadata", "name")))
+	}
 	return objects
 }
 
@@ -469,11 +492,8 @@ func TestConfig_RunnersPutsTheRunnerServicesInTheReleaseTheClusterRollsOutAndACo
 			t.Parallel()
 			e := robotclustertest.New(t, cloudOnlySub, cloudOnly, withRunners(tc.runners))
 
-			obs, err := e.Settle()
-			require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
-			e.EnsureOrWait("the subscribe that carries the release")
+			rolledOut := rolledOutObjects(settleWithRelease(e))
 
-			rolledOut := rolledOutObjects(t, e)
 			for _, object := range runnerObjects {
 				assert.Equal(t, tc.carried, slices.Contains(rolledOut, object), "whether the cluster repository holds %s", object)
 			}
@@ -490,30 +510,18 @@ func cloudPoolOf(types string, most int) robotclustertest.Option {
 func scaleSetMaxima(t *testing.T, e *robotclustertest.Env) map[string]int {
 	t.Helper()
 	maxima := map[string]int{}
-	for file, content := range e.GitHub.RepoFiles(e.Repo()) {
-		if !strings.HasSuffix(file, ".yaml") {
-			continue
-		}
-		for _, doc := range testutil.Documents(t, []byte(content)) {
-			if doc["kind"] != "AutoscalingRunnerSet" {
-				continue
-			}
-			name := fmt.Sprint(testutil.Field(t, doc, "metadata", "name"))
-			most, ok := testutil.Field(t, doc, "spec", "maxRunners").(int)
-			require.True(t, ok, "the scale set %s's maxRunners is a whole number", name)
-			maxima[name] = most
-		}
+	for _, set := range testutil.Kind(heldObjects(e), "AutoscalingRunnerSet") {
+		name := fmt.Sprint(testutil.Field(t, set, "metadata", "name"))
+		most, ok := testutil.Field(t, set, "spec", "maxRunners").(int)
+		require.True(t, ok, "the scale set %s's maxRunners is a whole number", name)
+		maxima[name] = most
 	}
 	return maxima
 }
 
 func settledRunners(t *testing.T, opts ...robotclustertest.Option) *robotclustertest.Env {
 	t.Helper()
-	e := robotclustertest.New(t, cloudOnlySub, append([]robotclustertest.Option{cloudOnly, withRunners(sharedPool)}, opts...)...)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
-	e.EnsureOrWait("the subscribe that carries the release")
-	return e
+	return settleWithRelease(robotclustertest.New(t, cloudOnlySub, append([]robotclustertest.Option{cloudOnly, withRunners(sharedPool)}, opts...)...))
 }
 
 // withSteadyMember is settledRunners holding one steady Cloud worker of serverType, which the autoscaler ordered.
@@ -741,9 +749,7 @@ func settledThenRunnersUnnamed(t *testing.T) *robotclustertest.Env {
 		}
 		return sharedPool(d)
 	}))
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
-	e.EnsureOrWait("the subscribe that carries the release")
+	settleWithRelease(e)
 	unnamed = true
 	return e
 }
@@ -790,7 +796,7 @@ func TestEnsure_AnUpgradeNamingASignerListRollsOutItsSignaturePolicyAndOneEmptyi
 		obs, err := e.Settle()
 
 		require.NoErrorf(t, err, "the upgrade to signers %q: %s", tc.signers, obs.StatusDetail)
-		rolledOut := rolledOutObjects(t, e)
+		rolledOut := rolledOutObjects(e)
 		for _, object := range signaturePolicyObjects {
 			assert.Equalf(t, tc.carried, slices.Contains(rolledOut, object), "signers %q: whether the cluster repository holds %s", tc.signers, object)
 		}

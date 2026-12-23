@@ -194,6 +194,74 @@ func TestCI_JudgesTheImagesAndEveryRenderedChartAgainstTheBaseCommit(t *testing.
 	assert.ElementsMatch(t, rendered, strings.Fields(string(out)), "the command lists every rendered chart and no file the kit writes itself")
 }
 
+const renderedSettingsJob = "rendered-settings"
+
+// renderedSettingsStep is the place of the rendered settings job's step whose script holds command.
+func renderedSettingsStep(t *testing.T, command string) (int, ciStep) {
+	t.Helper()
+	steps := ciJobSteps(t, renderedSettingsJob)
+	at := slices.IndexFunc(steps, func(s ciStep) bool { return strings.Contains(s.Run, command) })
+	require.GreaterOrEqual(t, at, 0, "the %s job runs %s", renderedSettingsJob, command)
+	return at, steps[at]
+}
+
+// The template's settings scan reads no Go template, so a scan of what the templates render joins its report.
+func TestCI_ScansTheSettingsTheTemplatesRenderAndHandsItsFindingsToTheTemplatesReport(t *testing.T) {
+	render, rendering := renderedSettingsStep(t, `go run ./cmd/rendered-manifests "$RUNNER_TEMP/rendered"`)
+	scan, scanning := renderedSettingsStep(t, `bash "$kit/scripts/scan-source.sh" trivy-config "$RUNNER_TEMP/rendered" "$RUNNER_TEMP/findings"`)
+	steps := ciJobSteps(t, renderedSettingsJob)
+	upload := slices.IndexFunc(steps, func(s ciStep) bool { return strings.HasPrefix(s.Uses, "actions/upload-artifact@") })
+	report := ciJobs(t)["go"]
+
+	assert.Less(t, render, scan, "the scan reads what the program wrote")
+	assert.Contains(t, scanning.Run, "kit=$(cd ci && go mod download -json github.com/mitstack-eu/block-kit | jq -r .Dir)", "the scan is the pinned block-kit release's own")
+	assert.Contains(t, rendering.Run, "security/exceptions.yaml", "an exception holds for a rendered file as for one in the tree")
+	assert.Contains(t, scanning.Run, `yq '.jobs.go.with["third-party-files"]' .github/workflows/ci.yml`,
+		"a chart's own finding stops neither scan, by the one list of charts the template's scan reads")
+	require.Greater(t, upload, scan, "the job uploads what the scan found")
+	assert.Equal(t, "always()", steps[upload].If, "a finding that stops the scan reaches the report")
+	assert.Equal(t, "findings-rendered-settings", steps[upload].With["name"], "the template's report reads every artifact named findings-")
+	assert.Equal(t, "${{ runner.temp }}/findings/trivy-config.findings.json", steps[upload].With["path"])
+	assert.Equal(t, "error", steps[upload].With["if-no-files-found"], "a scan that judged nothing is no clean one")
+	assert.Contains(t, report.Needs, renderedSettingsJob, "the findings are there before the template writes its report")
+	assert.Equal(t, "${{ !cancelled() }}", report.If, "a refused setting leaves every other gate running")
+}
+
+// The scanner passes over a file it cannot parse without a word, which would read as a file with no finding.
+func TestCI_FailsWhenTheSettingsScanReadNoneOfARenderedFile(t *testing.T) {
+	_, check := renderedSettingsStep(t, ".Results[]?.Target")
+	for _, tc := range []struct {
+		name, report string
+		fails        bool
+	}{
+		{"every file read", `{"Results": [{"Target": "a/a.yaml"}, {"Target": "b.yaml"}, {"Target": "b.yaml"}]}`, false},
+		{"one file unread", `{"Results": [{"Target": "a/a.yaml"}]}`, true},
+		{"nothing read", `{}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := t.TempDir()
+			for name, content := range map[string]string{"rendered/a/a.yaml": "a: 1\n", "rendered/b.yaml": "b: 1\n",
+				"rendered/security/exceptions.yaml": "exceptions: []\n", "findings/trivy-config.json": tc.report} {
+				path := filepath.Join(work, name)
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
+				require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+			}
+			run := exec.Command("bash", "-c", check.Run)
+			run.Env = append(os.Environ(), "RUNNER_TEMP="+work)
+
+			out, err := run.CombinedOutput()
+
+			if !tc.fails {
+				require.NoError(t, err, string(out))
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, string(out), "b.yaml", "it names the file")
+			assert.NotContains(t, string(out), "exceptions.yaml", "the exceptions are no manifest")
+		})
+	}
+}
+
 // One job gathers every gate but the key gate, so a branch protection requires it and the key gate.
 func TestCI_SecurityJobFailsUnlessEveryJobItNeedsSucceeded(t *testing.T) {
 	jobs := ciJobs(t)

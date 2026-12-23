@@ -602,6 +602,9 @@ spec:
       priorityClassName: system-node-critical
       tolerations:
         - operator: Exists
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       serviceAccountName: mitstack-telemetry
       containers:
         - name: collector

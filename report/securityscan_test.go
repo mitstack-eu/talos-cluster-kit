@@ -208,10 +208,10 @@ func TestManifests_RunsKubeBenchAsRootOnTheHostsConfigWithNoTokenAndKubescapeAsN
 	assert.Regexp(t, regexp.MustCompile(`^\d+ \d+ \* \* \*$`), testutil.Field(t, job, "spec", "schedule"), "once a day")
 	assert.Equal(t, "Replace", testutil.Field(t, job, "spec", "concurrencyPolicy"), "a run stuck on a lost node holds back no later run")
 	pod := scanPod(t)
-	assert.Equal(t, "mitstack-security-scan", testutil.Field(t, pod, "serviceAccountName"))
 	assert.NotContains(t, pod, "hostPID", "no container shares the node's process table, since kube-bench reads the reader's command lines")
-	assert.Equal(t, false, testutil.Field(t, pod, "automountServiceAccountToken"), "only the container that calls the API server holds a token")
-	assert.Equal(t, map[string]any{"node-role.kubernetes.io/control-plane": ""}, testutil.Field(t, pod, "nodeSelector"))
+	assert.Subset(t, pod, map[string]any{"serviceAccountName": "mitstack-security-scan", "automountServiceAccountToken": false,
+		"nodeSelector": map[string]any{"node-role.kubernetes.io/control-plane": ""}, "securityContext": map[string]any{"seccompProfile": map[string]any{"type": "RuntimeDefault"}}},
+		"only the container that calls the API server holds a token, and each one, kube-bench as root among them, keeps the runtime's system call filter")
 	bench := testutil.Item(t, pod, "kube-bench", "initContainers")
 	assert.Equal(t, []any{"bash", tools.ScriptDir + "/security-scan.sh", "bench"}, testutil.Field(t, bench, "command"))
 	assert.Equal(t, "/processes", testutil.ContainerEnv(t, bench)["SCAN_PROCESSES"])

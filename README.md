@@ -10468,6 +10468,13 @@ layers on the cluster's disks, and the run refuses both together. With
 `-autoscaler` the worker pool keeps one worker and may grow to two, which
 leaves the autoscaler room to order one server.
 
+Give a run with either Harbor flag `-every-location` too, from its first start.
+Harbor's database spreads its three instances over the locations, and the one
+worker of a run without that flag can hold only one of them, so the run waits
+in vain for the cluster to stand. A rerun that adds the flag can come too late.
+Argo CD can by then have given up Harbor's first install, and such a cluster
+needs a teardown and a fresh start.
+
 Harbor needs a name that public DNS resolves to the cluster, because
 cert-manager on the cluster gets Harbor's certificate from Let's Encrypt
 through the ClusterIssuer `letsencrypt-production`, as on a production
@@ -10635,7 +10642,7 @@ run=$(gh run list --workflow ci.yml --event workflow_dispatch --commit "$(git re
   --json databaseId --jq '.[0].databaseId')
 gh run watch "$run" --exit-status > /dev/null
 tools_image=$(gh run view "$run" --log | sed -n 's/.*pushed \(ghcr\.io[^ ]*\)$/\1/p')
-(cd cmd/scratch-cluster && go run . -label "$label" -commit "$(git rev-parse HEAD)" -tools-image "$tools_image" -harbor)
+(cd cmd/scratch-cluster && go run . -label "$label" -commit "$(git rev-parse HEAD)" -tools-image "$tools_image" -harbor -every-location)
 ```
 
 `gh run list` can name the run only once GitHub has queued it, a few seconds
@@ -10657,6 +10664,10 @@ the cluster's keys and the admin kubeconfig in
 `recovery-key.asc`, a PGP key the run makes. The cluster encrypts OpenBao's seal
 key to it before storing that key in the cluster repository, so this file
 alone can read it back.
+
+A run ends with exit status 1 when one of its reads fails, such as a read of
+the node reports that takes too long. Start it again with the same flags, and it
+continues from where the cluster stands.
 
 The cluster's API answers on its private network alone. The run therefore
 makes a small jump host on that network and reaches the API over an SSH tunnel
@@ -10901,7 +10912,7 @@ with, so it proves nothing about the way in.
 
 ```bash
 (cd cmd/scratch-cluster && go run . -label "$label" -commit "$(git rev-parse HEAD)" -tools-image "$tools_image" \
-  -harbor-on-disk -harbor-slow-push 90s)
+  -harbor-on-disk -harbor-slow-push 90s -every-location)
 ```
 
 The run first waits up to ten minutes until Argo CD reads Traefik healthy on

@@ -10490,10 +10490,25 @@ comes after Harbor is on. A rerun on a cluster already built
 finds the address on its first call. The run prints the name once, on the line
 `Harbor serves at`. Every name under sslip.io shares one weekly Let's Encrypt
 limit, which Let's Encrypt has raised for the service, as the
-[page of its operators](https://nip.io/) records. When Harbor's certificate
-stays unissued, run `kubectl -n harbor describe certificate harbor-ingress`
-and `kubectl -n harbor get orders.acme.cert-manager.io -o wide` and read the
-reason for a rate-limit refusal before you look for anything else.
+[page of its operators](https://nip.io/) records.
+
+When Harbor's certificate stays unissued, the run prints why while it waits.
+Once the nodes report and only the release is left to read back, it reads each
+Certificate that is not ready through the cluster's API. It prints the
+Certificate's conditions and failed attempts, the conditions of its newest
+CertificateRequest, and the state and reason of that request's Order and of
+the Order's Challenges. A line comes again only when it changes, and a failed
+read prints a line that names it. The code is `unissuedLines` in
+`cmd/scratch-cluster/certificatereadout.go`. A rate-limit refusal reads like
+this, so look for one before anything else:
+
+```text
+scratch-cluster: Order harbor/harbor-ingress-1-2380561: state errored, failed at 2026-01-02T10:00:05Z: Failed to create Order: 429 urn:ietf:params:acme:error:rateLimited: too many certificates already issued
+```
+
+With `kubectl` you can look further, with
+`kubectl -n harbor describe certificate harbor-ingress` and
+`kubectl -n harbor get orders.acme.cert-manager.io -o wide`.
 
 With `-every-location` the pool keeps one worker in each of the three
 locations. Together with `-autoscaler` it may grow to a fourth, which leaves

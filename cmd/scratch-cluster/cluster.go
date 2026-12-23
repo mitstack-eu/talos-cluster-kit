@@ -220,6 +220,8 @@ func buildCluster(ctx context.Context, in inputs) error {
 	deadline := time.Now().Add(ensureDeadline)
 	var unfinished error
 	unanswered, atOnce, reading, first, harborNamed := 0, 0, "", true, ""
+	readout := newCertificateReadout(say, func(ctx context.Context) (*access, error) { return openAccess(ctx, in) })
+	defer readout.close()
 	for {
 		if ingress, err = harborIngress(ctx, hc, in); err != nil {
 			return err
@@ -257,6 +259,9 @@ func buildCluster(ctx context.Context, in inputs) error {
 				break
 			}
 			say("the cluster reads %s: %s", obs.State, obs.StatusDetail)
+			if releaseUnread(obs.StatusDetail) {
+				readout.pass(ctx)
+			}
 			redrive = obs.Redrive
 			if redrive {
 				atOnce, reading = sameReadingInARow(atOnce, reading, obs.StatusDetail), obs.StatusDetail

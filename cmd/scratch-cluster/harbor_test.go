@@ -4,6 +4,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -72,7 +75,13 @@ type harborCalls struct {
 	judged       []string
 	bucketsAsked int
 	checks       int
+	engineRuns   int
 }
+
+const (
+	accountMade  = "mitstack-harbor-engine-account: OpenBao's engine holds the account robot$mitstack-engine-1f2e for the listed projects"
+	accountTaken = "mitstack-harbor-engine-account: OpenBao's engine holds the account robot$mitstack-engine-1f2e made for the listed projects, and Harbor takes it"
+)
 
 // fakeHarborRun answers checkHarbor with each of jobs in the repository and started in sync order, the key Job first.
 func fakeHarborRun(jobs []string, calls *harborCalls) harborRun {
@@ -100,7 +109,144 @@ func fakeHarborRun(jobs []string, calls *harborCalls) harborRun {
 			calls.checks++
 			return "pushed and pulled back by its digest", nil
 		},
+		setupSucceeded: func(context.Context) (time.Time, error) { return syncStart, nil },
+		openBaoSync:    func(context.Context) (string, error) { return "the settle Job Succeeded", nil },
+		runEngineAccount: func(context.Context) (string, error) {
+			calls.engineRuns++
+			return accountTaken, nil
+		},
 	}
+}
+
+func TestCheckHarbor_FailsUnlessTheEnginesAccountJobEndsWithHarborTakingTheAccountAndStillRunsHarborsCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		logs     []string
+		jobErr   error
+		setupErr error
+		runs     int
+		says     string
+	}{
+		{name: "Harbor takes the account the engine holds", logs: []string{accountTaken}, runs: 1},
+		{name: "the first run made the account", logs: []string{accountMade, accountTaken}, runs: 2},
+		{name: "no run reads Harbor taking the account", logs: []string{accountMade, accountMade}, runs: 2, says: "never read Harbor taking the account"},
+		{name: "the Job fails", logs: []string{"OpenBao answered 404"}, jobErr: errors.New("the Job failed: BackoffLimitExceeded"), runs: 1, says: "BackoffLimitExceeded"},
+		{name: "OpenBao's setup Job never succeeded", setupErr: errors.New("no run of the setup Job succeeded"), says: "no run of the setup Job succeeded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls harborCalls
+			run := fakeHarborRun(setupJobs, &calls)
+			run.setupSucceeded = func(context.Context) (time.Time, error) { return syncStart, tc.setupErr }
+			run.runEngineAccount = func(context.Context) (string, error) {
+				calls.engineRuns++
+				return tc.logs[calls.engineRuns-1], tc.jobErr
+			}
+
+			err := checkHarborWith(context.Background(), scratchInputs(true), run)
+
+			if tc.says == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.says)
+			}
+			assert.Equal(t, tc.runs, calls.engineRuns, "the engine's account Jobs the run started")
+			assert.Equal(t, 1, calls.checks, "the Harbor check the run starts")
+		})
+	}
+}
+
+// scratchAPI is the access to an API server that answers each call with what answer writes, and records the calls.
+func scratchAPI(t *testing.T, answer func(w http.ResponseWriter, r *http.Request, asked []string)) (*access, *[]string) {
+	t.Helper()
+	var asked []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.Method+" "+r.URL.Path)
+		answer(w, r, asked)
+	}))
+	t.Cleanup(srv.Close)
+	return &access{kube: srv.Client(), base: srv.URL}, &asked
+}
+
+func TestSetupSucceeded_WatchesTheHourlySetupUntilARunSucceededSinceTheEnginesAccountJobCameAndStartsNone(t *testing.T) {
+	success := func(at time.Time) map[string]any {
+		return map[string]any{"type": "MODIFIED", "object": map[string]any{"status": map[string]any{"lastSuccessfulTime": at}}}
+	}
+	a, asked := scratchAPI(t, func(w http.ResponseWriter, _ *http.Request, asked []string) {
+		switch len(asked) {
+		case 1:
+			answerJSON(w, http.StatusOK, map[string]any{"metadata": map[string]any{"creationTimestamp": syncStart}})
+		case 2: // a watch the API server ends at its time limit, before any run succeeded
+			answerJSON(w, http.StatusOK, map[string]any{"type": "ADDED", "object": map[string]any{}})
+		case 3: // a watch whose connection is lost inside an event
+			_, _ = w.Write([]byte(`{"type": "ADD`))
+		default:
+			answerJSON(w, http.StatusOK, success(syncStart.Add(-time.Hour)))
+			answerJSON(w, http.StatusOK, success(syncStart.Add(time.Hour)))
+		}
+	})
+
+	at, err := setupSucceeded(context.Background(), a)
+
+	require.NoError(t, err)
+	assert.True(t, syncStart.Add(time.Hour).Equal(at), "the first success since the account Job's CronJob came, read as %s", at)
+	watch := "GET /apis/batch/v1/namespaces/mitstack-node/cronjobs"
+	assert.Equal(t, []string{"GET /apis/batch/v1/namespaces/harbor/cronjobs/mitstack-harbor-engine-account", watch, watch, watch}, *asked, "the calls the wait sent")
+}
+
+func TestOpenBaoSync_SaysHowEachHookEndedOrThatTheSyncRanNone(t *testing.T) {
+	applied := map[string]any{"kind": "StatefulSet", "name": "openbao", "status": "Synced"}
+	settled := map[string]any{"kind": "Job", "name": "mitstack-openbao-engine-settle", "hookType": "PostSync", "hookPhase": "Succeeded"}
+	for _, tc := range []struct {
+		name      string
+		resources []any
+		says      string
+	}{
+		{"a whole sync", []any{applied, settled}, ": mitstack-openbao-engine-settle Succeeded"},
+		{"a sync that only healed an object", []any{applied}, " and ran no hook, so it says nothing of the engine"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, asked := scratchAPI(t, func(w http.ResponseWriter, _ *http.Request, _ []string) {
+				answerJSON(w, http.StatusOK, map[string]any{"status": map[string]any{"operationState": map[string]any{
+					"finishedAt": syncStart, "syncResult": map[string]any{"resources": tc.resources}}}})
+			})
+
+			line, err := openBaoSync(context.Background(), a)
+
+			require.NoError(t, err)
+			assert.Equal(t, "Argo CD's last sync of component-openbao finished at 2026-12-08T03:00:00Z"+tc.says, line)
+			assert.Equal(t, []string{"GET /apis/argoproj.io/v1alpha1/namespaces/argocd/applications/component-openbao"}, *asked)
+		})
+	}
+}
+
+func TestRunFromCronJob_StartsAJobWhoseNameKubernetesTakesUnderTheLongestLabel(t *testing.T) {
+	in := scratchInputs(true)
+	in.label = "a23456789-123456789-1234567890"
+	require.True(t, labelPattern.MatchString(string(in.label)), "the longest label a run takes")
+	var started struct {
+		Metadata struct {
+			Name   string
+			Labels map[string]string
+		}
+	}
+	a, _ := scratchAPI(t, func(w http.ResponseWriter, r *http.Request, _ []string) {
+		switch {
+		case r.Method == http.MethodPost:
+			_ = json.NewDecoder(r.Body).Decode(&started)
+			answerJSON(w, http.StatusCreated, map[string]any{})
+		case r.URL.Query().Has("watch"):
+			answerJSON(w, http.StatusOK, map[string]any{"object": map[string]any{"status": map[string]any{
+				"conditions": []any{map[string]any{"type": "Complete", "status": "True"}}}}})
+		default:
+			answerJSON(w, http.StatusOK, map[string]any{"items": []any{map[string]any{"metadata": map[string]any{"name": "pod"}}}})
+		}
+	})
+
+	_, err := runFromCronJob(context.Background(), a, in, "mitstack-harbor-engine-account")
+
+	require.NoError(t, err)
+	assert.LessOrEqual(t, len(started.Metadata.Name), 63, "the name %s", started.Metadata.Name)
+	assert.Equal(t, string(in.label), started.Metadata.Labels[loopLabel], "the label that marks what the run made")
 }
 
 func TestCheckHarbor_ARunWithNoBucketJudgesOnlyThePostSyncJobsAndAsksScalewayForNoBucket(t *testing.T) {

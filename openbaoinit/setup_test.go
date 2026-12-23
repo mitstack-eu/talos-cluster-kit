@@ -500,6 +500,7 @@ func (f *fakes) engineAt(version string) {
 	f.catalog[version] = true
 }
 
+// The second run finds neither the hash nor the version changed, and so reloads nothing.
 func TestSetup_AnEngineMountedAtAnotherVersionOrNoneIsTunedToThePinnedOneAndReloadedInPlace(t *testing.T) {
 	_, recipient := testutil.Recipient(t)
 	for _, from := range []string{"v1.4.0", ""} {

@@ -102,9 +102,9 @@ type ingressBalancer struct {
 	address netip.Addr
 }
 
-// harborHost is the name sslip.io resolves to ingress, so Let's Encrypt's HTTP-01 check reaches the cluster. It holds the
-// load balancer's id, since Let's Encrypt limits the certificates of one exact name and Hetzner can give a later cluster
-// the same address. It holds no run label, since sslip.io answers with the first address a name spells.
+// harborHost is the name sslip.io resolves to ingress, with the load balancer's id in it, since Let's Encrypt limits the
+// certificates of one exact name and Hetzner can give a later cluster the same address, and with no run label, since
+// sslip.io answers with the first address a name spells.
 func harborHost(ingress ingressBalancer) string {
 	return fmt.Sprintf("harbor-%d.%s.%s", ingress.id, strings.ReplaceAll(ingress.address.String(), ".", "-"), sslipZone)
 }

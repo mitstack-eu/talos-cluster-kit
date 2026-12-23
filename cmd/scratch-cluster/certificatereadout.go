@@ -14,8 +14,8 @@ import (
 // accessOpenLimit leaves a new jump host time to boot, and keeps one that never answers from holding up the run.
 const accessOpenLimit = 5 * time.Minute
 
-// releaseUnread says the nodes report and only the release is left to read back. The readout waits for it, since a jump
-// host made while the kit still adds nodes could take a private address the kit gives one of them.
+// releaseUnread says the nodes report and only the release is left to read back, which the readout waits for, since a
+// jump host made while the kit still adds nodes could take a private address the kit gives one of them.
 func releaseUnread(statusDetail string) bool {
 	return strings.Contains(statusDetail, "does not read the release back")
 }
@@ -111,8 +111,8 @@ func unaddressed(err error) error {
 
 func oneLine(text string) string { return strings.Join(strings.Fields(text), " ") }
 
-// issuanceObject holds what the readout takes from a Certificate, a CertificateRequest, an Order or a Challenge. The
-// spec's token, key and URLs are read only to blank them out of a Challenge's reason, which can quote them.
+// issuanceObject holds what the readout takes from cert-manager's four kinds of object, with the spec's token, key and
+// URLs read only to blank them out of a Challenge's reason, which can quote them.
 type issuanceObject struct {
 	Metadata struct {
 		Namespace         string `json:"namespace"`

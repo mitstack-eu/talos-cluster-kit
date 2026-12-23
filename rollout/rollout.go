@@ -153,8 +153,8 @@ func ownedByCarriage(p string) bool {
 	return inCluster && isYAML && strings.HasPrefix(app, ApplicationPrefix) && check.DNS1123Label(app) == nil
 }
 
-// carriedCache keeps each component as the repository holds it, by its digest and the tools image, since splitting the
-// set's documents decodes every one of them and a block reads the set on every call.
+// carriedCache keeps each component as the repository holds it, by its digest, its hooks and the tools image, since
+// splitting the set's documents decodes every one of them and a block reads the set on every call.
 var carriedCache sync.Map
 
 func (r Release) carried() ([]carried, error) {
@@ -216,7 +216,7 @@ func (r Release) carry(m components.Manifest) (carried, error) {
 	if err := check.DNS1123Label(c.handoverJob().Name); err != nil {
 		return carried{}, fmt.Errorf("the component %s cannot name an Application and its handover Job: %w", m.Name, err)
 	}
-	key := m.Name + "\x00" + m.SHA256() + "\x00" + r.ToolsImage
+	key := m.Name + "\x00" + m.SHA256() + "\x00" + r.ToolsImage + "\x00" + string(m.Hooks)
 	if kept, ok := carriedCache.Load(key); ok {
 		return kept.(carried), nil
 	}
@@ -270,7 +270,7 @@ func (c carried) withMarker(stated []byte, heads []documentHead, wave int) carri
 func keepCarried(m components.Manifest) ([]byte, []documentHead, error) {
 	var out bytes.Buffer
 	var heads []documentHead
-	for _, doc := range splitDocuments(m.Bytes) {
+	for _, doc := range append(splitDocuments(m.Bytes), splitDocuments(m.Hooks)...) {
 		var head documentHead
 		if err := yaml.Unmarshal(doc, &head); err != nil {
 			return nil, nil, fmt.Errorf("the component %s: %w", m.Name, err)

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Holds the OpenBao, Git and gpg steps that OpenBao's init Job and its setup Job share, rendered in front of each.
-# Usage: none of its own; each Job's script follows it in one bash -c, sets WHO before its first step and defines step,
-# which makes one named request in that Job's way.
-# It exists so both Jobs send each request, judge each answer and write each declared policy and role the same way.
+# Holds the OpenBao, Git and gpg steps that OpenBao's init Job, its setup Job and the two Jobs around its rollout share,
+# rendered in front of each.
+# Usage: none of its own; each Job's script follows it in one bash -c and sets WHO before its first step, and
+# openbao-init.sh or openbao-engine.sh defines step, which makes one named request in that Job's way.
+# It exists so every Job sends each request, judges each answer and writes each declared policy and role the same way.
 set -euo pipefail
 
 readonly INIT_FILE=openbao-init.asc

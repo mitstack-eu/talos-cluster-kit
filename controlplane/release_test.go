@@ -62,6 +62,14 @@ func (h *harness) releaseOf(plane controlplane.Plane) rollout.Release {
 	return release
 }
 
+// release is the release of the harness's plane under a gateway CA of its own.
+func (h *harness) release() rollout.Release {
+	h.t.Helper()
+	plane, err := h.plane.WithGatewayCA()
+	require.NoError(h.t, err)
+	return h.releaseOf(plane)
+}
+
 func traefikArgs(t *testing.T, release rollout.Release) []string {
 	t.Helper()
 	daemonSets := testutil.Kind(testutil.Documents(t, testutil.Manifest(t, "traefik", release.Components).Bytes), "DaemonSet")
@@ -84,10 +92,8 @@ func TestRelease_TraefikTrustsAProxyHeaderOnlyFromTheAddressTheIngressLoadBalanc
 	}
 	joined := h.loadBalancer(controlplane.RoleIngress).PrivateIPs[h.network().ID]
 	require.NotEmpty(t, joined, "the ingress load balancer's address on the cluster's network")
-	plane, err := h.plane.WithGatewayCA()
-	require.NoError(t, err)
 
-	release := h.releaseOf(plane)
+	release := h.release()
 
 	var proxyArgs []string
 	for _, arg := range traefikArgs(t, release) {
@@ -164,12 +170,9 @@ func TestRelease_CarriesNoTraefikWithoutAnAddressAndNamesTheIngressLoadBalancerT
 
 func TestRelease_AClusterThatHostsNoPlatformCarriesNoTraefikAndNeedsNoIngressAddress(t *testing.T) {
 	h := newHarness(t)
-	plane, err := h.plane.WithGatewayCA()
-	require.NoError(t, err)
 
-	release, err := plane.Release(h.read())
+	release := h.release()
 
-	require.NoError(t, err)
 	assert.NotContains(t, manifestNames(release.Components), "traefik")
 }
 
@@ -187,12 +190,9 @@ func TestRelease_TheTelemetryLeaseJobAsksForTracesOnlyWhenTheCollectorExportsThe
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, telemetry)
 			h.plane.Telemetry.TracesEndpoint = tc.tracesEndpoint
-			plane, err := h.plane.WithGatewayCA()
-			require.NoError(t, err)
 
-			release, err := plane.Release(h.read())
+			release := h.release()
 
-			require.NoError(t, err)
 			tokens := testutil.Documents(t, testutil.Manifest(t, "mitstack-cluster-tokens", release.Components).Bytes)
 			lease := testutil.Named(t, tokens, "CronJob", "mitstack-telemetry-lease")
 			env := testutil.ContainerEnv(t, testutil.Field(t, lease, "spec", "jobTemplate", "spec", "template", "spec", "containers", "0"))
@@ -385,12 +385,9 @@ func TestPlane_EveryJobAndCronJobTheKitWritesLabelsItsJobsAsTheKitsAndRunsEachCo
 
 func TestRelease_AClusterRequiringAnOTLPBackendCarriesTheTelemetryCollectorItsLeaseJobAndItsEmptyTokenSecret(t *testing.T) {
 	h := newHarness(t, telemetry)
-	plane, err := h.plane.WithGatewayCA()
-	require.NoError(t, err)
 
-	release, err := plane.Release(h.read())
+	release := h.release()
 
-	require.NoError(t, err)
 	assert.Contains(t, manifestNames(release.Components), "mitstack-telemetry")
 	tokens := testutil.Documents(t, testutil.Manifest(t, "mitstack-cluster-tokens", release.Components).Bytes)
 	lease := testutil.Named(t, tokens, "CronJob", "mitstack-telemetry-lease")
@@ -451,12 +448,9 @@ func TestRelease_TheCollectorOfAClusterThatHostsThePlatformAloneScrapesEachOpenB
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, tc.options...)
 			h.withLoadBalancers()
-			plane, err := h.plane.WithGatewayCA()
-			require.NoError(t, err)
 
-			release, err := plane.Release(h.read())
+			release := h.release()
 
-			require.NoError(t, err)
 			jobs := testutil.ScrapeJobs(t, testutil.Documents(t, testutil.Manifest(t, "mitstack-telemetry", release.Components).Bytes))
 			assert.Equal(t, tc.jobs, slices.Sorted(maps.Keys(jobs)), "the cluster copy's scrape jobs")
 		})
@@ -476,12 +470,9 @@ func TestRelease_RunsOpenBaoOnlyOnAClusterThatHostsThePlatformWhoseReportAloneRe
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, tc.options...)
 			h.withLoadBalancers()
-			plane, err := h.plane.WithGatewayCA()
-			require.NoError(t, err)
 
-			release, err := plane.Release(h.read())
+			release := h.release()
 
-			require.NoError(t, err)
 			assert.Equal(t, tc.runsOpenBao, release.RunsOpenBao(), "whether the release runs OpenBao")
 			cron := testutil.Named(t, testutil.Documents(t, testutil.Manifest(t, "mitstack-node-report", release.Components).Bytes), "CronJob", "mitstack-node-report")
 			env := testutil.ContainerEnv(t, testutil.Field(t, cron, "spec", "jobTemplate", "spec", "template", "spec", "containers", "0"))
@@ -593,10 +584,8 @@ func TestPlane_OutputsTheCollectorsOTLPReceiverOnlyForAClusterRequiringAnOTLPBac
 func TestRelease_AClusterInFsn1Nbg1AndHel1RunsThreeCoreDNSReplicasWithASpreadThatAllowsNoTwoInOneLocation(t *testing.T) {
 	require.Equal(t, []string{"fsn1", "nbg1", "hel1"}, controlplane.Locations, "the locations a node of the cluster runs in")
 	h := newHarness(t)
-	plane, err := h.plane.WithGatewayCA()
-	require.NoError(t, err)
 
-	release := h.releaseOf(plane)
+	release := h.release()
 
 	want, err := components.CoreDNS(controlplane.Locations)
 	require.NoError(t, err)
@@ -827,12 +816,9 @@ func runners(h *harness) { h.plane.Runners = runnerInputs() }
 
 func TestRelease_APlaneWithRunnersCarriesTheRunnerTokenSecretTheLeaseCronJobOffBurstMembersAndTheScaleSet(t *testing.T) {
 	h := newHarness(t, runners)
-	plane, err := h.plane.WithGatewayCA()
-	require.NoError(t, err)
 
-	release, err := plane.Release(h.read())
+	release := h.release()
 
-	require.NoError(t, err)
 	assert.Contains(t, manifestNames(release.Components), "mitstack-runner-scale-set", "the scale set")
 	assert.Contains(t, manifestNames(release.Components), "gha-runner-scale-set-controller", "ARC's controller")
 	docs := testutil.Documents(t, testutil.Manifest(t, "mitstack-runner-token", release.Components).Bytes)
@@ -1091,9 +1077,7 @@ func carriedRelease(t *testing.T, opts ...func(*harness)) (rollout.Release, map[
 	h := newHarness(t, append([]func(*harness){withReports, hosting}, opts...)...)
 	h.withLoadBalancers()
 	h.upgrade(func() {})
-	plane, err := h.plane.WithGatewayCA()
-	require.NoError(t, err)
-	release := h.releaseOf(plane)
+	release := h.release()
 	files, err := release.Files(testutil.InitRepository)
 	require.NoError(t, err)
 	byPath := map[string][]byte{}
@@ -1203,10 +1187,8 @@ func TestRelease_RunsEveryPodThatMayReadEachNamespacesSecretsOnTheControlPlaneOf
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, oneNodeRunnersPlane, isolatingJobs, func(h *harness) { h.plane.Size = tc.size })
 			h.built()
-			plane, err := h.plane.WithGatewayCA()
-			require.NoError(t, err)
 
-			release := h.releaseOf(plane)
+			release := h.release()
 
 			var docs []map[string]any
 			for _, m := range release.Components {
@@ -1259,10 +1241,8 @@ func TestRelease_APlaneThatDoesNotIsolateJobsCommitsTheRecordedFiles(t *testing.
 			controlplane.SwapToolsImage(t, recordedToolsImage)
 			h := newHarness(t, append([]func(*harness){sequential}, tc.opts...)...)
 			h.built()
-			plane, err := h.plane.WithGatewayCA()
-			require.NoError(t, err)
 
-			release := h.releaseOf(plane)
+			release := h.release()
 
 			testutil.Golden(t, tc.golden, releaseRecord(t, release))
 		})

@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -187,8 +188,25 @@ func (m *gatewayMirror) requests() []mirrorRequest {
 	return slices.Clone(m.seen)
 }
 
-// runBuildAgainst runs the build against mirror, trusting the CA the mirror's certificate is issued under.
+// rootDocument is the document by which a machine configuration trusts ca under name, as Talos writes it.
+func rootDocument(name, ca string) string {
+	return "---\napiVersion: v1alpha1\nkind: TrustedRootsConfig\nname: " + name + "\ncertificates: |\n    " +
+		strings.ReplaceAll(strings.TrimSuffix(ca, "\n"), "\n", "\n    ") + "\n"
+}
+
+// gatewayRoot is the document by which a machine configuration trusts the gateway's CA.
+var gatewayRoot = regexp.MustCompile(`---\napiVersion: v1alpha1\nkind: TrustedRootsConfig\nname: mitstack-gateway\ncertificates: \|\n(?:    .*\n)+`)
+
+// runBuildAgainst runs the build against mirror on config, which trusts the CA the mirror's certificate is issued under
+// in place of the gateway's.
 func runBuildAgainst(t *testing.T, mirror *gatewayMirror, imagerExit int, config string, fetch []string, extraEnv ...string) scriptRun {
+	t.Helper()
+	config = gatewayRoot.ReplaceAllLiteralString(config, "") + "\n" + rootDocument("mitstack-gateway", mirror.ca)
+	return runBuildOn(t, mirror, imagerExit, config, fetch, extraEnv...)
+}
+
+// runBuildOn runs the build against mirror on config as it is.
+func runBuildOn(t *testing.T, mirror *gatewayMirror, imagerExit int, config string, fetch []string, extraEnv ...string) scriptRun {
 	t.Helper()
 	dir := t.TempDir()
 	tools := testutil.NewTools(t, buildFakes(imagerExit))
@@ -202,14 +220,12 @@ func runBuildAgainst(t *testing.T, mirror *gatewayMirror, imagerExit int, config
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "net", "docker0"), 0o755))
 	configPath := filepath.Join(dir, "config.yaml")
 	require.NoError(t, os.WriteFile(configPath, []byte(config), 0o600))
-	caPath := filepath.Join(dir, "gateway-ca.crt")
-	require.NoError(t, os.WriteFile(caPath, []byte(mirror.ca), 0o644))
 	mirror.watch(tools.Dir, filepath.Join(dir, "disk"))
 	env := tools.Env(append([]string{"BUILD_WORK_DIR=" + filepath.Join(dir, "work"), "BUILD_OUT_DIR=" + filepath.Join(dir, "out"),
 		"BUILD_DISK=" + filepath.Join(dir, "disk"), "BUILD_RESOLV_CONF=" + filepath.Join(dir, "resolv.conf"),
 		"BUILD_PROC=" + filepath.Join(dir, "proc"), "BUILD_PULL_ATTEMPTS=1", "BUILD_NET_CLASS=" + filepath.Join(dir, "net"),
 		"BUILD_ADDRESS_WAIT=5", "BUILD_MIRROR_DELAY=1"}, extraEnv...)...)
-	args := append([]string{testImager, configPath, controlplane.RouterAddress, mirror.server.URL + "/v2/", caPath}, fetch...)
+	args := append([]string{testImager, configPath, controlplane.RouterAddress, mirror.server.URL + "/v2/"}, fetch...)
 	out, err := testutil.RunBash(t, shippedBuildImageScript(t), env, args...)
 	return scriptRun{out: out, err: err, tools: tools, dir: dir}
 }
@@ -341,17 +357,30 @@ func TestBuildImage_AMirrorThatNeverAnswersLeavesTheDiskUnwrittenAndTheBuilderRu
 	assert.NoFileExists(t, filepath.Join(run.dir, "proc", "sysrq-trigger"), "the builder powered off before the mirror answered")
 }
 
-func TestBuildImage_TrustsTheMirrorOnlyUnderTheGatewaysCA(t *testing.T) {
+func TestBuildImage_TrustsTheMirrorUnderTheGatewaysCAAndNoOtherRootItsConfigurationNames(t *testing.T) {
 	mirror := newGatewayMirror(t, 0)
-	other, err := gateway.NewCA(time.Now(), time.Hour, controlplane.GatewayAddrs())
+	ca, err := gateway.NewCA(time.Now(), time.Hour, controlplane.GatewayAddrs())
 	require.NoError(t, err)
-	mirror.ca = string(other.Cert)
+	config := "machine: {token: secret}\n" + rootDocument("before", mirror.ca) + rootDocument("mitstack-gateway", string(ca.Cert)) + rootDocument("after", mirror.ca)
 
-	run := runBuildAgainst(t, mirror, 0, "machine: {token: secret}", nil, "BUILD_MIRROR_ATTEMPTS=0")
+	run := runBuildOn(t, mirror, 0, config, nil, "BUILD_MIRROR_ATTEMPTS=0")
 
 	require.Error(t, run.err)
+	assert.Contains(t, run.out, "curl: (60)", "curl's exit status for a certificate it cannot verify")
 	assert.Empty(t, mirror.requests(), "the build sent a request to a mirror whose certificate the gateway's CA did not issue")
 	assert.NoFileExists(t, filepath.Join(run.dir, "disk"), "the disk was written on an untrusted mirror's answer")
+}
+
+func TestBuildImage_AConfigurationThatNamesNoGatewayCAGetsNoBuildAndIsRemoved(t *testing.T) {
+	mirror := newGatewayMirror(t, 0)
+
+	run := runBuildOn(t, mirror, 0, "machine: {token: secret}\n"+rootDocument("other", mirror.ca), nil)
+
+	require.Error(t, run.err)
+	assert.Contains(t, run.out, "the configuration names no gateway CA")
+	assert.Empty(t, run.recorded("imager-config"), "imager ran without a CA to trust the mirror under")
+	assert.NoFileExists(t, filepath.Join(run.dir, "config.yaml"), "the configuration outlives the build on the disk")
+	assert.NoFileExists(t, filepath.Join(run.dir, "work", "in", "config.yaml"), "the configuration outlives the build in the tmpfs")
 }
 
 func TestBuildImage_WaitsForThePrivateInterfacesLeaseBeforeRoutingThroughTheGateway(t *testing.T) {
@@ -535,7 +564,7 @@ func servingRun(t *testing.T) (config string, fetch []string, served string) {
 		}
 		return err == nil
 	}, 10*time.Second, 50*time.Millisecond, "the serving server never listened")
-	fetch = slices.Clone(builder.RunCmd[0][6:])
+	fetch = slices.Clone(builder.RunCmd[0][5:])
 	fetch[0] = strings.Replace(fetch[0], controlplane.ServingAddress+":"+strconv.Itoa(serve.DefaultPort), "127.0.0.1:"+strconv.Itoa(port), 1)
 	return builder.file(t, controlplane.BuilderConfigPath).Content, fetch, local[controlplane.ServingFile]
 }

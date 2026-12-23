@@ -32,7 +32,7 @@ inline mitstack-require-resource-limits components/admission/policies/mitstack-r
 inline mitstack-restrict-image-registries components/admission/policies/mitstack-restrict-image-registries.yaml ee9d1f2bee6a1b6b6a2b19dacdbdf7a4f2c3c1b186e80d0eb0f54ec3d9754a42
 inline mitstack-require-image-digest components/admission/policies/mitstack-require-image-digest.yaml f8475e32f46a01e5d3dda358c0a35d1efeb82b0c5908a839573b67027f6e12e8
 inline mitstack-pod-security-labels components/admission/mitstack-pod-security-labels.yaml edcc1f047d6c754a83289789f25e9caddccc76e89e8da774d1e42b8ee29a0664
-inline mitstack-disallow-privileged-pods components/admission/policies/mitstack-disallow-privileged-pods.yaml a6cbf24f6d9cb46d90c8f2c98bd74d3aae0377c5b62b009336a6134116348183
+inline mitstack-disallow-privileged-pods components/admission/policies/mitstack-disallow-privileged-pods.yaml c1ca5b28c947508aab2c75a2d1c928dd7db9f1fcf2676f2f7f544d9e444a4d4f
 inline mitstack-node-report report/report.yaml unrecorded
 inline mitstack-node-topology topology/topology.yaml bad4c0641779e1a91f2a9c7e368b912171453ad3af720076f2f75919f54d3593
 inline mitstack-cluster-tokens manifests/cluster-tokens.yaml c4a5401309feac66569c9bb02fdf52bb4b45046c8dec4a5363d5b5a364762d56
@@ -70,8 +70,7 @@ mirror registry.k8s.io/kube-scheduler:v1.37.1@sha256:b6e2474a6c20309f0df1e733736
 mirror registry.k8s.io/pause:3.10.2@sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4
 builder-file /root/mitstack-build/config.yaml 0600 gz+b64
 builder-file /usr/local/bin/mitstack-build-image 0755 gz+b64
-builder-file /root/mitstack-build/gateway-ca.crt 0644
-builder-run /usr/local/bin/mitstack-build-image ghcr.io/siderolabs/imager:v1.14.7@sha256:e95c8bdb8e581fd56fb78284dc44f0bf477329980626ac444d12eb43bedc7bc7 /root/mitstack-build/config.yaml 10.0.0.1 https://10.0.0.2/v2/ /root/mitstack-build/gateway-ca.crt
+builder-run /usr/local/bin/mitstack-build-image ghcr.io/siderolabs/imager:v1.14.7@sha256:e95c8bdb8e581fd56fb78284dc44f0bf477329980626ac444d12eb43bedc7bc7 /root/mitstack-build/config.yaml 10.0.0.1 https://10.0.0.2/v2/
 document v1alpha1
 document DiscoveryIdentityConfig
 document FilesystemTrimConfig

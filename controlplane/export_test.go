@@ -40,7 +40,7 @@ func SwapToolsImage(t testing.TB, image string) {
 }
 
 func BuilderUserData(machineConfig []byte) (string, error) {
-	return builderUserData("builder", machineConfig, nil, nil)
+	return builderUserData("builder", machineConfig, nil)
 }
 
 // WithGatewayCA is p holding a newly minted gateway CA, which a plane that installed nothing holds none of.

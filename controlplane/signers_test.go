@@ -134,10 +134,8 @@ func TestSigners_EveryReleaseCarriesThePolicyOfThePlanesListAndNoneWithoutAList(
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, tc.opts...)
 			h.withLoadBalancers()
-			plane, err := h.plane.WithGatewayCA()
-			require.NoError(t, err)
 
-			release := h.releaseOf(plane)
+			release := h.release()
 
 			if !tc.signed {
 				assert.NotContains(t, manifestNames(release.Components), components.SignaturePolicyName, "a cluster with no list refuses no image for its signature")

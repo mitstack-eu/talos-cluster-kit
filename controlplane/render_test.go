@@ -163,28 +163,32 @@ func TestBuilder_EmbedsAConfigurationThatCarriesTheReportTheCredentialsAndTheApp
 	endpoint := testutil.Field(t, clusterDocs[0], "endpoint")
 	assert.Equal(t, "https://"+h.loadBalancer(controlplane.RoleAPI).PrivateIPs[h.network().ID]+":6443", endpoint, "the control-plane endpoint")
 	assert.Equal(t, []string{controlplane.BuilderScriptPath, image.PinnedImager, controlplane.BuilderConfigPath, controlplane.RouterAddress,
-		builderMirrorURL, builderGatewayCA}, c.RunCmd[0], "the build command")
+		builderMirrorURL}, c.RunCmd[0], "the build command")
 }
 
-// The builder asks the gateway's mirror, at the gateway's fixed address, under the CA its user data carries.
-const (
-	builderMirrorURL = "https://" + controlplane.GatewayAddress + "/v2/"
-	builderGatewayCA = "/root/mitstack-build/gateway-ca.crt"
-)
+const builderMirrorURL = "https://" + controlplane.GatewayAddress + "/v2/"
 
-func TestBuilder_BothBuildersWaitForTheGatewaysMirrorUnderTheGatewaysOwnCA(t *testing.T) {
+func TestBuilder_BothBuildersWaitForTheGatewaysMirrorUnderTheCATheirConfigurationTrustsWhichTheirUserDataCarriesOnce(t *testing.T) {
 	h := installedOnce(t)
 	require.Len(t, h.installed, 1, "installs")
 
 	for _, r := range []controlplane.Role{controlplane.RoleBuilder, controlplane.RoleWorkerBuilder} {
-		c := decodeCloudConfig(t, h.cloud.SpecFor(t, r).UserData)
+		t.Run(string(r), func(t *testing.T) {
+			data := h.cloud.SpecFor(t, r).UserData
+			c := decodeCloudConfig(t, data)
+			require.Len(t, c.RunCmd, 1, "commands")
+			require.GreaterOrEqual(t, len(c.RunCmd[0]), 5, "the build command: %v", c.RunCmd[0])
+			assert.Equal(t, builderMirrorURL, c.RunCmd[0][4], "where it asks for the mirror")
+			assert.NotContains(t, data, "BEGIN CERTIFICATE", "a certificate beside the configuration costs the user data its size in full")
+			config := c.file(t, controlplane.BuilderConfigPath).Content
+			require.Equal(t, []string{rootDocument("mitstack-gateway", string(h.installed[0].GatewayCA))}, gatewayRoot.FindAllString(config, -1), "the CA the configuration trusts")
+			mirror := newGatewayMirror(t, 0)
 
-		require.Len(t, c.RunCmd, 1, "the %s's commands", r)
-		require.GreaterOrEqual(t, len(c.RunCmd[0]), 6, "the %s's build command: %v", r, c.RunCmd[0])
-		assert.Equal(t, []string{builderMirrorURL, builderGatewayCA}, c.RunCmd[0][4:6], "where the %s asks for the mirror, and the CA it trusts", r)
-		ca := c.file(t, builderGatewayCA)
-		assert.Equal(t, string(h.installed[0].GatewayCA), ca.Content, "the CA the %s trusts for the mirror", r)
-		assert.Equal(t, "0644", ca.Permissions, "the %s's gateway CA's permissions", r)
+			run := runBuildAgainst(t, mirror, 0, config, nil, "BUILD_MIRROR_ATTEMPTS=0")
+
+			require.NoError(t, run.err, run.out)
+			assert.Len(t, mirror.requests(), 1, "requests to the mirror")
+		})
 	}
 }
 

@@ -238,15 +238,25 @@ spec:
 `, name, namespace, fields, image, context)
 }
 
-// workload is an apps/v1 controller of one replica that makes the given pod.
+// workload is an apps/v1 controller that makes the given pod, once unless its kind takes no replicas.
 func workload(t *testing.T, kind, pod string, owners ...any) []byte {
 	t.Helper()
 	made := testutil.Documents(t, []byte(pod))[0]
 	metadata := made["metadata"].(map[string]any)
+	spec := map[string]any{"replicas": 1, "selector": map[string]any{"matchLabels": metadata["labels"]},
+		"template": map[string]any{"metadata": map[string]any{"labels": metadata["labels"]}, "spec": made["spec"]}}
+	if kind == "DaemonSet" {
+		delete(spec, "replicas")
+	}
 	return jsonOf(t, map[string]any{"apiVersion": "apps/v1", "kind": kind,
-		"metadata": map[string]any{"name": metadata["name"], "namespace": metadata["namespace"], "ownerReferences": owners},
-		"spec": map[string]any{"replicas": 1, "selector": map[string]any{"matchLabels": metadata["labels"]},
-			"template": map[string]any{"metadata": map[string]any{"labels": metadata["labels"]}, "spec": made["spec"]}}})
+		"metadata": map[string]any{"name": metadata["name"], "namespace": metadata["namespace"], "ownerReferences": owners}, "spec": spec})
+}
+
+// jobOf is the Job the given CronJob makes, under the CronJob's name.
+func jobOf(t *testing.T, cronJob string) []byte {
+	t.Helper()
+	doc := testutil.Documents(t, []byte(cronJob))[0]
+	return jsonOf(t, map[string]any{"apiVersion": "batch/v1", "kind": "Job", "metadata": doc["metadata"], "spec": testutil.Field(t, doc, "spec", "jobTemplate", "spec")})
 }
 
 func cronJobAddingSysAdmin(image string) string {
@@ -285,8 +295,11 @@ func TestAPIServer_AnAppsNamespaceAtAnyLevelRefusesAPodWithRightsOverItsServerAn
 	server.admin(t, nil, "label", "--overwrite", "namespace", "app-shop", podSecurityLabel+"enforce=privileged")
 	before := podDocument("before", "app-shop", "", "{capabilities: {add: [SYS_ADMIN]}}", image)
 	server.admin(t, []byte(strings.Replace(before, "metadata: {", "metadata: {finalizers: [example.com/hold], ", 1)), "apply", "-f", "-")
-	server.admin(t, workload(t, "Deployment", before), "apply", "-f", "-")
+	for _, kind := range []string{"Deployment", "StatefulSet", "DaemonSet"} {
+		server.admin(t, workload(t, kind, before), "apply", "-f", "-")
+	}
 	server.admin(t, []byte(cronJobAddingSysAdmin(image)), "apply", "-f", "-")
+	server.admin(t, jobOf(t, cronJobAddingSysAdmin(image)), "apply", "-f", "-")
 	server.admin(t, documentsOf(t, components.Default(), "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding", "ValidatingPolicy"), "apply", "--server-side", "-f", "-")
 	refusedBy := func(policy, namespace, account, pod string) func() bool {
 		return func() bool {
@@ -319,8 +332,13 @@ func TestAPIServer_AnAppsNamespaceAtAnyLevelRefusesAPodWithRightsOverItsServerAn
 	}{
 		{"a pod loses its finalizer", "pod/before", `{"metadata":{"finalizers":null}}`, false},
 		{"a Deployment scales down", "deployment/before", `{"spec":{"replicas":0}}`, false},
+		{"a StatefulSet scales down", "statefulset/before", `{"spec":{"replicas":0}}`, false},
+		{"a DaemonSet replaces its pods more slowly", "daemonset/before", `{"spec":{"minReadySeconds":5}}`, false},
 		{"a CronJob is suspended", "cronjob/nightly", `{"spec":{"suspend":true}}`, false},
+		{"a Job is suspended", "job/nightly", `{"spec":{"suspend":true}}`, false},
 		{"a Deployment changes its pods and keeps the setting", "deployment/before", `{"spec":{"template":{"spec":{"containers":[{"name":"app","args":["true"]}]}}}}`, true},
+		{"a StatefulSet changes its pods and keeps the setting", "statefulset/before", `{"spec":{"template":{"spec":{"containers":[{"name":"app","args":["true"]}]}}}}`, true},
+		{"a DaemonSet changes its pods and keeps the setting", "daemonset/before", `{"spec":{"template":{"spec":{"containers":[{"name":"app","args":["true"]}]}}}}`, true},
 		{"a Deployment drops the setting", "deployment/before", `{"spec":{"template":{"spec":{"containers":[{"name":"app","securityContext":{"capabilities":null}}]}}}}`, false},
 	} {
 		t.Run("a workload the cluster held before the rule: "+tc.name, func(t *testing.T) {

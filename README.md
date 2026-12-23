@@ -1711,10 +1711,10 @@ HTTPS on port 443.
 When the limit passes, Traefik ends an upload that is still arriving and
 answers with an error status of its own. A client still sending over HTTP/2
 reads 502. Any other client reads 504 or 499, and the same upload can read
-either. Traefik answers by the first error it meets. That is its own timeout for
-504, and for 499 its own call to the registry or app, which it cancels when the
-limit passes. Traefik's name for 499 is a client that closed the request,
-although this client is still there. The
+either. When the limit passes, Traefik's read of the upload times out, and it
+cancels its own call to the registry or app. It answers 504 when it meets the
+timeout first, and 499 when it meets the cancelled call first. Traefik's name for
+499 is a client that closed the request, although this client is still there. The
 registry or app behind Traefik sees only a client that went away. Traefik logs
 the reason at debug level, and the kit runs Traefik at `INFO`, so Traefik's log
 shows no line for it.
@@ -10465,7 +10465,8 @@ The cluster's own repository is made private, in the GitHub organisation
 on: Harbor, and the cluster autoscaler with `-autoscaler`. Harbor takes one of
 two flags, `-harbor` for its layers in a bucket or `-harbor-on-disk` for its
 layers on the cluster's disks, and the run refuses both together. With
-`-harbor-slow-push` beside either, the run also sends Harbor one slow layer. With
+`-harbor-slow-push 90s` beside `-harbor-on-disk`, the run also sends Harbor one
+layer slowly, over at least 90 seconds. With
 `-autoscaler` the worker pool keeps one worker and may grow to two, which
 leaves the autoscaler room to order one server.
 
@@ -10512,8 +10513,8 @@ It starts once the nodes report, while Argo CD still applies the components, and
 reads each Certificate that is not ready through the cluster's API. It prints
 the Certificate's conditions and failed attempts, the conditions of its newest
 CertificateRequest, and the state and reason of that request's Order and of
-the Order's Challenges. A line comes again only when it changes, and a failed
-read prints a line that names it. The code is `unissuedLines` in
+the Order's Challenges. A line comes again only when it changes or after a read
+failed, and a failed read prints a line that names it. The code is `unissuedLines` in
 `cmd/scratch-cluster/certificatereadout.go`. A rate-limit refusal reads like
 this, so look for one before anything else:
 
@@ -10897,9 +10898,9 @@ Scaleway for no bucket, and runs Harbor's check. That check pushes an image
 through Harbor, which stores its layers in the claim, and pulls the image back
 by its digest, so this run proves a push and a
 pull with no key lease. To run it, put `-harbor-on-disk` in place of `-harbor`
-in the `go run` line above. The run copies the command from your clone into the
-commit that `-commit` names, so your clone must have the flag and that commit
-may be older than it.
+in the `go run` line above. The cluster comes from the commit that `-commit`
+names, and the `cmd/scratch-cluster` that builds it comes from your clone. So
+your clone must have the flag, and that commit may be older than it.
 
 `-harbor-slow-push <duration>` beside `-harbor-on-disk` proves how the cluster
 takes a push that arrives slowly, such as a large layer over a slow line. Use it
@@ -10932,10 +10933,15 @@ exits with status 1. A connection that breaks with no answer has no HTTP version
 and no status, so the run prints the second and the error instead.
 
 To show that a change is what lets a slow push through, run the command twice
-with one label, both times from the clone that holds the change. The first run
-builds the cluster from the commit before the change. That commit needs a tools
-image of its own, which the CI builds from a branch whose head is that commit.
-Put the commit in place of `<commit before the change>`:
+with one label, both times from the clone that holds the change. Use a label
+whose cluster does not exist yet. Run the block above that starts with
+`WORKSPACE=`, but without its last line, the `go run`, which would build the
+cluster from the change. The rest of it loads the keys and sets `$tools_image`
+for the second run.
+
+The first run builds the cluster from the commit before the change. That commit
+needs a tools image of its own, which the CI builds from a branch whose head is
+that commit. Put the commit in place of `<commit before the change>`:
 
 ```bash
 before=$(git rev-parse "<commit before the change>")
@@ -10950,11 +10956,16 @@ before_image=$(gh run view "$run" --log | sed -n 's/.*pushed \(ghcr\.io[^ ]*\)$/
 ```
 
 Its push must fail, so read the line that starts with `the slow push failed`,
-since another failed check gives the run the same exit status. Then run the
-`go run` line with `-harbor-slow-push` further up, whose `-commit` is your
-clone's `HEAD` and whose `$tools_image` the first `gh workflow run` block set.
-It upgrades the same cluster to the change, and its push must pass. Last, delete
-the branch with `git push origin --delete "$label-before"`.
+since another failed check gives the run the same exit status. The second run
+upgrades the same cluster to the change, and its push must pass:
+
+```bash
+(cd cmd/scratch-cluster && go run . -label "$label" -commit "$(git rev-parse HEAD)" -tools-image "$tools_image" \
+  -harbor-on-disk -harbor-slow-push 90s -every-location)
+```
+
+Keep the branch `$label-before` while a pull request names its commit as
+evidence, then delete it with `git push origin --delete "$label-before"`.
 
 When you are done, delete everything the run made. The teardown needs the same
 label and keys as the run, so in a new shell set `WORKSPACE` and `label` and

@@ -105,11 +105,18 @@ over plain HTTP, such as a runner cluster running a repository's CI jobs, sets
 reach an outside host over plain HTTP. `gateway.Render` refuses a port outside 1
 to 65535.
 
-The ports also decide when a gateway is replaced. Each gateway is built from a
-gateway list, the images it mirrors and the manifests it serves to the nodes,
-which the kit release pins. Those images include the tools image each kit
-release publishes under its own tag, so an upgrade onto any new kit release
-replaces each gateway. `gateway.List.Mark` gives the gateway's
+A gateway forwards no packet to a link-local address, one in `169.254.0.0/16`,
+whichever ports the block opens. Such an address, for example a cloud's
+instance-metadata service at `169.254.169.254`, is valid only on the network
+segment it sits on, so
+[RFC 3927, section 7](https://www.rfc-editor.org/rfc/rfc3927#section-7) forbids a
+router to forward to it.
+
+The outbound ports a block opens also decide when a gateway is replaced. Each
+gateway is built from a gateway list, the images it mirrors and the manifests
+it serves to the nodes, which the kit release pins. Those images include the
+tools image each kit release publishes under its own tag, so an upgrade onto any
+new kit release replaces each gateway. `gateway.List.Mark` gives the gateway's
 `mitstack.dev/gateway-list` label from that list and the ports. With no port
 beyond 443 the label is the list's digest alone, so a block that leaves
 `GatewayEgressPorts` unset adds nothing to it. A change of the ports beyond

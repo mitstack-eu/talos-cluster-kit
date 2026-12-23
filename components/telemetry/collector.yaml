@@ -168,8 +168,15 @@ spec:
 {{- /* The JSON that Talos's sender takes. The Collector's parser also takes a raw control character in a string, numbers
   such as 01 and 1., null as a key and text after a NUL. */}}
 {{- define "talosJSON" }}^[\\s\\[\\]{}:,]*(?:\"(?:[^\"\\\\\\x00-\\x1f]|\\\\.)*\"[\\s\\[\\]{}:,]*|(?:-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null)\\s*[\\]},][\\s\\[\\]{}:,]*)*${{ end }}
-{{- /* The start of a JSON line up to a field of its own, not one inside another field's object or text. */}}
-{{- define "ownField" }}\{(?:[^"{}]|"(?:[^"\\]|\\.)*")*?{{ end }}
+{{- define "opensJSON" }}^[{][ \\t]*\"{{ end }}
+{{- define "jsonTime" }}
+          - type: time_parser
+            if: 'type(attributes.fields?.{{ . }}) == "string"'
+            on_error: send_quiet
+            parse_from: attributes.fields.{{ . }}
+            layout_type: gotime
+            layout: 2006-01-02T15:04:05.999999999Z07:00
+{{- end }}
 {{- define "shared" }}
       memory_limiter:
         check_interval: 1s
@@ -283,11 +290,12 @@ spec:
             if: 'attributes.klog_level != nil'
             field: attributes.klog_level
       # Talos keeps each service's lines and the kernel's in a file of their own, in the format the service writes. A line
-      # that names no time and comes within 20 seconds is joined to the one before it, whose time it takes. A copy reads the files from their
-      # beginning each time it starts, so it leaves out the lines that name a time over an hour ago, which an earlier copy
-      # shipped. Talos writes a file out when its buffer fills, wherever in a line that falls, and every 15 seconds. The
-      # copy therefore waits for a line's end, since the masks miss a secret cut in two, and over 15 seconds for the line
-      # that names no time.
+      # that names no time and comes within 20 seconds is joined to the one before it, whose time it takes. One that opens
+      # as JSON is not, since it would be left out with an old line above it. A copy reads the files from their beginning
+      # each time it starts, so it leaves out the lines that name a time over an hour ago, which an earlier copy shipped.
+      # Talos writes a file out when its buffer fills, wherever in a line that falls, and every 15 seconds. The copy
+      # therefore waits for a line's end, since the masks miss a secret cut in two, and over 15 seconds for the line that
+      # names no time.
       file_log/talos:
         include: [/var/log/*.log, /var/log/*.log.1]
         start_at: beginning
@@ -296,7 +304,7 @@ spec:
         operators:
           - type: regex_parser
             on_error: send_quiet
-            regex: '^(?:[a-z0-9]+: +[a-z]+: \[|time="|{{ template "ownField" }}"(?:ts|time|timestamp)":")?(?P<at>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(?:Z|[+-][0-9:]+))'
+            regex: '^(?:[a-z0-9]+: +[a-z]+: \[|time=")?(?P<at>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(?:Z|[+-][0-9:]+))'
             timestamp: {parse_from: attributes.at, layout_type: gotime, layout: 2006-01-02T15:04:05.999999999Z07:00}
           - type: regex_parser
             on_error: send_quiet
@@ -304,21 +312,36 @@ spec:
             timestamp: {parse_from: attributes.at, layout_type: gotime, layout: 2006/01/02 15:04:05.999999, location: UTC}
           - type: regex_parser
             on_error: send_quiet
-            regex: '^{{ template "ownField" }}"ts":(?P<at>[0-9]{13})'
-            timestamp: {parse_from: attributes.at, layout_type: epoch, layout: ms}
-          - type: regex_parser
-            on_error: send_quiet
             regex: '^type=[^ ]+ msg=audit\((?P<at>[0-9]+\.[0-9]{3}):'
             timestamp: {parse_from: attributes.at, layout_type: epoch, layout: s.ms}
           - type: regex_parser
             on_error: send_quiet
-            regex: '^(?:[a-z0-9]+: +|time="[^"]*" level=|(?:[0-9/]+ [0-9:.]+ )?[0-9TZ:.+-]+ (?:\x1b\[[0-9]+m)?|{{ template "ownField" }}"level":")(?P<level>(?i:debug|info|notice|warn|warning|err|error|crit|alert|emerg|dpanic|panic|fatal))\b'
+            regex: '^(?:[a-z0-9]+: +|time="[^"]*" level=|(?:[0-9/]+ [0-9:.]+ )?[0-9TZ:.+-]+ (?:\x1b\[[0-9]+m)?)(?P<level>(?i:debug|info|notice|warn|warning|err|error|crit|alert|emerg|dpanic|panic|fatal))\b'
             severity:
               parse_from: attributes.level
               mapping: {info: notice, error: [crit, alert, emerg], fatal: [dpanic, panic]}
+          - type: json_parser
+            if: 'body matches "{{ template "opensJSON" }}"'
+            on_error: send_quiet
+            parse_to: attributes.fields
+{{- /* The last one that reads wins, and Talos's sender prefers time over ts. */}}
+{{- template "jsonTime" "timestamp" }}
+{{- template "jsonTime" "ts" }}
+          - type: time_parser
+            if: 'type(attributes.fields?.ts) == "float" && attributes.fields.ts > 1e11'
+            on_error: send_quiet
+            parse_from: attributes.fields.ts
+            layout_type: epoch
+            layout: ms
+{{- template "jsonTime" "time" }}
+          - type: severity_parser
+            if: 'type(attributes.fields?.level) == "string"'
+            on_error: send_quiet
+            parse_from: attributes.fields.level
+            mapping: {info: notice, error: [crit, alert, emerg], fatal: [dpanic, panic]}
           - type: recombine
             combine_field: body
-            is_first_entry: '!timestamp.IsZero()'
+            is_first_entry: '!timestamp.IsZero() || body matches "{{ template "opensJSON" }}"'
             max_unmatched_batch_size: 1
             force_flush_period: 20s
           - type: filter
@@ -375,7 +398,7 @@ spec:
               - delete_key(log.attributes, "err") where IsString(log.cache["fields"]["err"])
               - delete_key(log.attributes, "ts") where log.cache["fields"] != nil and log.time_unix_nano > 0
               - delete_key(log.attributes, "time") where log.cache["fields"] != nil and log.time_unix_nano > 0
-              - delete_key(log.attributes, "level") where log.cache["fields"] != nil and log.severity_number > 0
+              - delete_key(log.attributes, "level") where log.cache["fields"] != nil and log.severity_number > 0 and log.severity_text == log.cache["fields"]["level"]
       # The tagger never overwrites a value it finds, and falls back to the
       # namespace a record names, so a pushed record first loses every key this
       # copy stamps from the sending pod and the subscription, and keeps the rest.

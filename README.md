@@ -4350,9 +4350,12 @@ line:
   `severity`.
 - **A line that names no time:** a record of its own, with the time and level of
   the line before it, as the `SUBSYSTEM=acpi` below a kernel message is. The copy
-  waits about 20 seconds for such a line, so the last line of a quiet file leaves
-  that much later. A line that comes after that wait, or from a service that
-  writes no time at all, carries only the time it was read and no level.
+  holds each line about 20 seconds in case such a line follows, so the last line
+  of a quiet file leaves that much later. A line that comes after that wait, or
+  from a service that writes no time at all, carries only the time it was read.
+- **A line of JSON whose time the copy cannot read:** never joined to the line
+  before it. It carries the time it was read, and its own level where its JSON is
+  whole.
 - **Tags:** `service.name`, the file's name such as `etcd` or `kernel`, and
   `k8s.node.name`.
 
@@ -4364,11 +4367,12 @@ Talos files from their beginning and leaves out every line that names a time
 over an hour ago, with the untimed lines below it. After a restart it therefore
 sends up to an hour of lines again, and your logs store can show them twice. The
 lines of a service that names no time, such as udevd, all come in again under a
-new time, since the copy cannot tell how old they are. A node whose copy is down
-for more than an hour loses the lines older than that hour from the store, while
-Talos's files keep them until they rotate out. A shorter stop can also lose a
-line that names no time, when it was written meanwhile below a line over an hour
-old.
+new time, since the copy cannot tell how old they are. So does a line of JSON
+whose time it cannot read. A node whose copy is down for more than an hour loses
+the lines older than that hour from the store, while Talos's files keep them
+until they rotate out. A shorter stop can lose a line as well. It is one that is
+no JSON and names no time, written during the stop, when the line above it is
+over an hour old by the time the copy starts.
 
 The node copy resolves names through the node's own resolver, so the lines still
 leave while the cluster's DNS is down. The address of your store therefore needs

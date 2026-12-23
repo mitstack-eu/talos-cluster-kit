@@ -300,7 +300,15 @@ func TestAPIServer_AnAppsNamespaceAtAnyLevelRefusesAPodWithRightsOverItsServerAn
 	}
 	server.admin(t, []byte(cronJobAddingSysAdmin(image)), "apply", "-f", "-")
 	server.admin(t, jobOf(t, cronJobAddingSysAdmin(image)), "apply", "-f", "-")
-	server.admin(t, documentsOf(t, components.Default(), "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding", "ValidatingPolicy"), "apply", "--server-side", "-f", "-")
+	policies := documentsOf(t, components.Default(), "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding", "ValidatingPolicy")
+	// Until Kyverno has its webhook's certificate, the API server takes no policy.
+	require.Eventually(t, func() bool {
+		out, err := server.adminCommand(policies, "apply", "--server-side", "-f", "-").CombinedOutput()
+		if err != nil {
+			t.Logf("Kyverno takes no policy yet: %s", out)
+		}
+		return err == nil
+	}, 3*time.Minute, 2*time.Second, "the cluster takes the kit's policies")
 	refusedBy := func(policy, namespace, account, pod string) func() bool {
 		return func() bool {
 			out, err := server.creates(t, namespace, account, pod)
@@ -332,6 +340,7 @@ func TestAPIServer_AnAppsNamespaceAtAnyLevelRefusesAPodWithRightsOverItsServerAn
 	}{
 		{"a pod loses its finalizer", "pod/before", `{"metadata":{"finalizers":null}}`, false},
 		{"a Deployment scales down", "deployment/before", `{"spec":{"replicas":0}}`, false},
+		{"a Deployment restarts", "deployment/before", `{"spec":{"template":{"metadata":{"annotations":{"kubectl.kubernetes.io/restartedAt":"now"}}}}}`, false},
 		{"a StatefulSet scales down", "statefulset/before", `{"spec":{"replicas":0}}`, false},
 		{"a DaemonSet replaces its pods more slowly", "daemonset/before", `{"spec":{"minReadySeconds":5}}`, false},
 		{"a CronJob is suspended", "cronjob/nightly", `{"spec":{"suspend":true}}`, false},

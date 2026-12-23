@@ -184,28 +184,68 @@ func TestJudgeHostCopyStep_PrintsTheNodesAsTheyAreAndFailsOnlyWhereNothingArrive
 	assert.Contains(t, silent.Error(), "no kubelet metric arrived from node cp-1")
 }
 
-// copyManifest is a DaemonSet named name whose pods run image with the configuration hash config.
-func copyManifest(name, image, config string) components.Manifest {
+// clusterSent is what the cluster copy sent of kind.
+func clusterSent(kind string, records int) arrival {
+	return arrival{arrivalSource: arrivalSource{Sender: newAgent, Kind: kind}, Records: records, Last: copyStart.Add(time.Minute)}
+}
+
+func TestTelemetryCheckJudge_PrintsWhatTheClusterCopySentAndFailsWhereNothingOfItArrivedOnEitherKit(t *testing.T) {
+	for name, c := range map[string]struct {
+		sent       []arrival
+		line, want string
+	}{
+		"events and metrics": {sent: []arrival{clusterSent(clusterEvents, 2), clusterSent(clusterMetrics, 6)}, line: "cluster copy: 2 events, 6 cluster metric points"},
+		"metrics alone":      {sent: []arrival{clusterSent(clusterMetrics, 6)}, line: "cluster copy: 0 events, 6 cluster metric points"},
+		"events alone":       {sent: []arrival{clusterSent(clusterEvents, 2)}, line: "cluster copy: 2 events, 0 cluster metric points"},
+		"the nodes' records alone": {sent: movedReading().arrivals, line: "cluster copy: 0 events, 0 cluster metric points",
+			want: "no event and no cluster metric arrived from the cluster copy"},
+	} {
+		for kit, rendered := range map[string]map[string]collectorCopy{"with the host copy": {hostCopyName: {}}, "without it": {}} {
+			t.Run(name+" "+kit, func(t *testing.T) {
+				r := movedReading()
+				r.nodes[0].hostStart, r.clusterStart, r.clusterArrivals = copyStart, copyStart, c.sent
+
+				lines, err := telemetryCheck{rendered: rendered}.judge(r)
+
+				assert.Contains(t, lines, "node cp-1, kubelet metrics: 9 points")
+				assert.Contains(t, lines, c.line)
+				if c.want == "" {
+					assert.NoError(t, err)
+				} else {
+					assert.EqualError(t, err, c.want)
+				}
+			})
+		}
+	}
+}
+
+// copyManifest is a workload of kind named name whose pods run image with the configuration hash config.
+func copyManifest(kind, name, image, config string) components.Manifest {
 	return components.Manifest{Name: "telemetry", Bytes: fmt.Appendf(nil, `kind: ConfigMap
 metadata: {name: %s}
 ---
-kind: DaemonSet
+kind: %s
 metadata: {name: %s}
 spec: {template: {metadata: {annotations: {mitstack.dev/config-sha256: %q}}, spec: {containers: [{image: %q}]}}}
-`, name, name, config, image)}
+`, name, kind, name, config, image)}
 }
 
-func TestRenderedCopies_TellsEachDaemonSetsPodsByTheirImageAndConfiguration(t *testing.T) {
-	copies, err := renderedCopies([]components.Manifest{copyManifest("mitstack-telemetry-node", "collector:1", "aa"), copyManifest("mitstack-telemetry-host", "collector:1", "bb")})
+func TestRenderedCopies_TellsEachCopysPodsByTheirImageAndConfiguration(t *testing.T) {
+	copies, err := renderedCopies([]components.Manifest{copyManifest("DaemonSet", "mitstack-telemetry-node", "collector:1", "aa"),
+		copyManifest("DaemonSet", "mitstack-telemetry-host", "collector:1", "bb"), copyManifest("Deployment", "mitstack-telemetry-cluster", "collector:1", "cc")})
 
 	require.NoError(t, err)
-	assert.Equal(t, map[string]collectorCopy{"mitstack-telemetry-node": {image: "collector:1", config: "aa"}, "mitstack-telemetry-host": {image: "collector:1", config: "bb"}}, copies)
+	assert.Equal(t, map[string]collectorCopy{"mitstack-telemetry-node": {image: "collector:1", config: "aa"},
+		"mitstack-telemetry-host": {image: "collector:1", config: "bb"}, "mitstack-telemetry-cluster": {image: "collector:1", config: "cc"}}, copies)
 }
 
-func TestRenderedCopies_RefusesAKitWhoseNodeCopyItCannotTellFromAnEarlierOne(t *testing.T) {
-	_, err := renderedCopies([]components.Manifest{copyManifest("mitstack-telemetry-node", "collector:1", "")})
+func TestRenderedCopies_RefusesAKitWhoseCopyItCannotTellFromAnEarlierOne(t *testing.T) {
+	for unhashed, configs := range map[string][2]string{"mitstack-telemetry-node": {"", "cc"}, "mitstack-telemetry-cluster": {"aa", ""}} {
+		_, err := renderedCopies([]components.Manifest{copyManifest("DaemonSet", "mitstack-telemetry-node", "collector:1", configs[0]),
+			copyManifest("Deployment", "mitstack-telemetry-cluster", "collector:1", configs[1])})
 
-	assert.ErrorContains(t, err, "mitstack.dev/config-sha256")
+		assert.ErrorContains(t, err, unhashed+" with the annotation mitstack.dev/config-sha256")
+	}
 }
 
 func TestNewTelemetryCheck_LooksForTheVeryPodsTheRunsClusterIsGiven(t *testing.T) {
@@ -231,6 +271,7 @@ func TestNewTelemetryCheck_LooksForTheVeryPodsTheRunsClusterIsGiven(t *testing.T
 
 	require.NoError(t, err)
 	require.Contains(t, check.rendered, "mitstack-telemetry-node")
+	require.Contains(t, check.rendered, "mitstack-telemetry-cluster")
 	for name, rendered := range check.rendered {
 		assert.Equal(t, given[name], rendered, "the pods of %s", name)
 	}
@@ -405,6 +446,10 @@ type fakeTelemetryCluster struct {
 	unready bool
 	// notRolled is whether the Collector's pods are still those of an earlier kit.
 	notRolled bool
+	// clusterCopyNotRolled is whether the cluster copy's pod alone is.
+	clusterCopyNotRolled bool
+	// clusterCopySilent is whether the cluster copy alone sent nothing since it started.
+	clusterCopySilent bool
 }
 
 const fakeCollector = "docker.io/otel/opentelemetry-collector-contrib:0.163.1@sha256:1175"
@@ -414,8 +459,11 @@ func (f *fakeTelemetryCluster) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	defer f.mu.Unlock()
 	f.asked = append(f.asked, r.Method+" "+r.URL.Path)
 	ready := map[bool]string{false: "True", true: "False"}[f.unready]
-	config := map[bool]string{false: "rendered", true: "earlier"}[f.notRolled]
 	pod := func(namespace, name, app string, hostNetwork bool, image string, started time.Time) string {
+		config := "rendered"
+		if f.notRolled || f.clusterCopyNotRolled && app == "mitstack-telemetry-cluster" {
+			config = "earlier"
+		}
 		return fmt.Sprintf(`{"metadata":{"namespace":%q,"name":%q,"labels":{"app.kubernetes.io/name":%q},"annotations":{"mitstack.dev/config-sha256":%q}},
 "spec":{"nodeName":"cp-1","hostNetwork":%t,"containers":[{"image":%q}]},
 "status":{"conditions":[{"type":"Ready","status":%q}],"containerStatuses":[{"state":{"running":{"startedAt":%q}}}]}}`,
@@ -434,6 +482,7 @@ func (f *fakeTelemetryCluster) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	case path == "/api/v1/pods":
 		pods := []string{pod("kube-system", "mitstack-telemetry-node-a", "mitstack-telemetry-node", false, image, copyStart),
 			pod("kube-system", "mitstack-telemetry-node-on-its-way-out", "mitstack-telemetry-node", false, image, copyStart.Add(-time.Hour)),
+			pod("mitstack-telemetry", "mitstack-telemetry-cluster-a", "mitstack-telemetry-cluster", false, image, copyStart),
 			pod("argocd", "server-0", "argocd-server", false, "argocd:1", copyStart)}
 		if f.hostCopy {
 			pods = append(pods, pod("kube-system", "mitstack-telemetry-host-a", "mitstack-telemetry-host", true, image, copyStart))
@@ -485,6 +534,9 @@ func telemetryCheckOn(t *testing.T, cluster *fakeTelemetryCluster, hostCopyRende
 	if !cluster.silent {
 		arrivals = append(movedReading().arrivals, arrivals...)
 	}
+	if !cluster.silent && !cluster.clusterCopySilent {
+		arrivals = append(arrivals, clusterSent(clusterMetrics, 6))
+	}
 	for i := range arrivals {
 		arrivals[i].Sender = collectorAgent
 	}
@@ -492,6 +544,7 @@ func telemetryCheckOn(t *testing.T, cluster *fakeTelemetryCluster, hostCopyRende
 	platform := httptest.NewServer(sink)
 	t.Cleanup(platform.Close)
 	rendered := map[string]collectorCopy{nodeCopyName: {image: fakeCollector, config: "rendered"}}
+	rendered[clusterCopyName] = rendered[nodeCopyName]
 	if hostCopyRendered {
 		rendered[hostCopyName] = rendered[nodeCopyName]
 	}
@@ -593,6 +646,32 @@ func TestTelemetryCheck_FailsANodeWhoseCopiesAreNotReadyWhateverArrivedFromIt(t 
 
 	assert.ErrorContains(t, err, "node cp-1 runs no ready node copy")
 	assert.ErrorContains(t, err, "node cp-1 runs no ready host copy")
+	assert.ErrorContains(t, err, "the cluster runs no ready cluster copy")
+}
+
+func TestTelemetryCheck_FailsWhereTheClusterCopyIsNotThisKitsOrSentNothingSinceItAndTheRunStarted(t *testing.T) {
+	const nothing = "no event and no cluster metric arrived from the cluster copy"
+	before := clusterSent(clusterMetrics, 50)
+	before.Last = copyStart.Add(-time.Second)
+	for name, c := range map[string]struct {
+		notRolled, silent bool
+		started           time.Time
+		want              string
+	}{
+		"its pod is still an earlier kit's":  {notRolled: true, want: "the cluster runs no ready cluster copy of this kit"},
+		"only an earlier pod of it sent":     {silent: true, want: nothing},
+		"it stopped sending before this run": {started: copyStart.Add(time.Hour), want: nothing},
+	} {
+		for kit, hostCopy := range map[string]bool{"with the host copy": true, "without it": false} {
+			t.Run(name+" "+kit, func(t *testing.T) {
+				check := telemetryCheckOn(t, &fakeTelemetryCluster{hostCopy: hostCopy, logging: "no", token: "bGVhc2Vk", etcdMtime: copyStart,
+					clusterCopyNotRolled: c.notRolled, clusterCopySilent: c.silent, earlier: []arrival{before}}, hostCopy)
+				check.in.started = c.started
+
+				assert.ErrorContains(t, check.run(context.Background()), c.want)
+			})
+		}
+	}
 }
 
 func TestTelemetryCheck_FailsANodeWhoseReadyCopyIsStillAnEarlierKits(t *testing.T) {

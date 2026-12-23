@@ -155,32 +155,54 @@ func TestStandIn_CountsTalosLinesByTheirSenderNodeAndServiceWithTheirTimesAndLev
 		"a line timed hours away from its arrival, or not at all, has no usable time")
 }
 
+// metricsOf is three points the receiver named scope read of resource.
+func metricsOf(scope string, resource *resourcev1.Resource) *metricsv1.ResourceMetrics {
+	points := []*metricsv1.NumberDataPoint{{}, {}}
+	return &metricsv1.ResourceMetrics{Resource: resource, ScopeMetrics: []*metricsv1.ScopeMetrics{{
+		Scope: &commonv1.InstrumentationScope{Name: scope},
+		Metrics: []*metricsv1.Metric{
+			{Name: "k8s.node.cpu.usage", Data: &metricsv1.Metric_Gauge{Gauge: &metricsv1.Gauge{DataPoints: points}}},
+			{Name: "k8s.node.network.io", Data: &metricsv1.Metric_Sum{Sum: &metricsv1.Sum{DataPoints: points[:1]}}},
+		}}}}
+}
+
 func TestStandIn_CountsContainerLinesByTheirPodAndNodeMetricsOfTheKubeletByTheirNode(t *testing.T) {
 	s := telemetryStandIn()
-	points := []*metricsv1.NumberDataPoint{{}, {}}
-	metric := func(scope string, resource *resourcev1.Resource) *metricsv1.ResourceMetrics {
-		return &metricsv1.ResourceMetrics{Resource: resource, ScopeMetrics: []*metricsv1.ScopeMetrics{{
-			Scope: &commonv1.InstrumentationScope{Name: scope},
-			Metrics: []*metricsv1.Metric{
-				{Name: "k8s.node.cpu.usage", Data: &metricsv1.Metric_Gauge{Gauge: &metricsv1.Gauge{DataPoints: points}}},
-				{Name: "k8s.node.network.io", Data: &metricsv1.Metric_Sum{Sum: &metricsv1.Sum{DataPoints: points[:1]}}},
-			}}}}
-	}
 
 	s.push(t, logsPushPath, pushTokenForTest, collectorAgent, &logsv1.LogsData{ResourceLogs: []*logsv1.ResourceLogs{
 		logsOf(attributes("k8s.namespace.name", "argocd", "k8s.pod.name", "server-0"), lineAt(sinkNow, sinkNow)),
-		logsOf(attributes("service.name", "kubernetes-events"), lineAt(sinkNow, sinkNow)),
+		logsOf(attributes("service.name", "kernel"), lineAt(sinkNow, sinkNow)),
 	}})
 	s.push(t, metricsPushPath, pushTokenForTest, collectorAgent, &metricsv1.MetricsData{ResourceMetrics: []*metricsv1.ResourceMetrics{
-		metric(kubeletScope, attributes("k8s.node.name", "cp-1")),
-		metric(kubeletScope, attributes("k8s.pod.name", "server-0")),
-		metric("some/other/receiver", attributes("k8s.node.name", "cp-1")),
+		metricsOf(kubeletScope, attributes("k8s.node.name", "cp-1")),
+		metricsOf(kubeletScope, attributes("k8s.pod.name", "server-0")),
+		metricsOf("some/other/receiver", attributes("k8s.node.name", "cp-1")),
 	}})
 
 	assert.ElementsMatch(t, []arrival{
 		{arrivalSource: arrivalSource{Sender: collectorAgent, Kind: containerLines, Name: "argocd/server-0"}, Records: 1, OwnTime: 1, Last: sinkNow},
 		{arrivalSource: arrivalSource{Sender: collectorAgent, Kind: kubeletMetrics, Node: "cp-1"}, Records: 3, Last: sinkNow},
-	}, s.arrivalsShown(t), "events, a pod's metrics and another receiver's name no node the run judges")
+	}, s.arrivalsShown(t), "a service of no node, a pod's metrics and another receiver's name no node the run judges")
+}
+
+func TestStandIn_CountsTheEventsAndClusterMetricsTheClusterCopyAloneSends(t *testing.T) {
+	const clusterReceiver = "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/k8sclusterreceiver"
+	s := telemetryStandIn()
+
+	s.push(t, logsPushPath, pushTokenForTest, collectorAgent, &logsv1.LogsData{ResourceLogs: []*logsv1.ResourceLogs{
+		logsOf(attributes("k8s.namespace.name", "argocd", "service.name", "kubernetes-events"), lineAt(time.Time{}, sinkNow), lineAt(time.Time{}, sinkNow)),
+		logsOf(attributes("k8s.namespace.name", "shop", "k8s.pod.name", "web-0", "service.name", "kubernetes-events"), lineAt(sinkNow, sinkNow)),
+	}})
+	s.push(t, metricsPushPath, pushTokenForTest, collectorAgent, &metricsv1.MetricsData{ResourceMetrics: []*metricsv1.ResourceMetrics{
+		metricsOf(clusterReceiver, attributes("k8s.deployment.name", "argocd-server")),
+		metricsOf(clusterReceiver, attributes("k8s.node.name", "cp-1")),
+	}})
+
+	assert.ElementsMatch(t, []arrival{
+		{arrivalSource: arrivalSource{Sender: collectorAgent, Kind: clusterEvents}, Records: 2, Last: sinkNow},
+		{arrivalSource: arrivalSource{Sender: collectorAgent, Kind: containerLines, Name: "shop/web-0"}, Records: 1, OwnTime: 1, Last: sinkNow},
+		{arrivalSource: arrivalSource{Sender: collectorAgent, Kind: clusterMetrics}, Records: 6, Last: sinkNow},
+	}, s.arrivalsShown(t), "a pod's own line is the pod's, whatever service it names")
 }
 
 func TestStandIn_RefusesAPushItCannotTrustOrReadAndCountsNoneOfIt(t *testing.T) {

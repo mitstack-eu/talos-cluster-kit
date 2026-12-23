@@ -63,15 +63,15 @@ func (k *Cluster) withReports(ctx context.Context, p controlplane.Plane, d contr
 	return p
 }
 
-// judgingGateways is withReports with the telemetry and hosting set the release's gateway list is built from, so the
-// plane tells a stale gateway as the upgrade does.
-func (k *Cluster) judgingGateways(ctx context.Context, p controlplane.Plane, d contract.Desired, reports *GatewayReports) controlplane.Plane {
+// judgingGateways is withReports with the telemetry, hosting set and runners' room the release's gateway list is built
+// from, so a plane that already holds d's runner and Harbor inputs tells a stale gateway as the upgrade does.
+func (k *Cluster) judgingGateways(ctx context.Context, p controlplane.Plane, d contract.Desired, st controlplane.State, reports *GatewayReports) (controlplane.Plane, error) {
 	p = withTelemetry(k.withReports(ctx, p, d, reports), d)
 	if HostsPlatform(d) {
 		// A hosting cluster's gateways mirror the hosting set's list; reading it installs nothing.
 		p.Hosting = &controlplane.Hosting{}
 	}
-	return p
+	return p, fillRunnerRoom(ctx, p, d, st, reports)
 }
 
 // GuardRemoval judges the kit's removal through block-kit's redundancy guard, which the kit's root module cannot import.

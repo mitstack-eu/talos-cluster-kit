@@ -17,6 +17,7 @@ import (
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot/robottest"
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
+	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane/cloudtest"
@@ -203,6 +204,89 @@ func TestValidate_ReplacesTheGatewayOfARunnerClusterBuiltFromAnEarlierList(t *te
 	assert.Equal(t, gatewayNames(controlplane.Locations[:1]), resp.Replaces, "the runner cluster's one gateway")
 }
 
+func TestPlanReplacements_NamesNoGatewayOfAClusterWithRunnersWhileItServesTheReleasesListAndTheOneTheUpgradeReplacesOnceTheListDiffers(t *testing.T) {
+	t.Parallel()
+	e := settledRunners(t, withRunners(roomless))
+	built := gatewayIDs(e)
+
+	current, err := e.Cluster.PlanReplacements(context.Background(), e.Desired())
+	require.NoError(t, err, "the plan while the gateway serves the release's list")
+	withEgressPorts(e)
+	planned, err := e.Cluster.PlanReplacements(context.Background(), e.Desired())
+	require.NoError(t, err, "the plan once the release's list differs")
+	_, err = e.UpgradeUntil("the gateway replaced", func() bool {
+		after := gatewayIDs(e)
+		return len(after) == len(built) && !maps.Equal(after, built)
+	})
+	require.NoError(t, err, "the upgrade until the gateway is replaced")
+
+	assert.Empty(t, current, "no gateway is planned while it serves the list with the runner images the pool's room calls for")
+	assert.Equal(t, gatewayNames(controlplane.Locations[:1]), planned, "the plan names the cluster's one gateway, built from the earlier list")
+	assert.Equal(t, replacedSince(e, built), planned, "the gateway the upgrade deleted and created again, which the plan named")
+}
+
+type typesUnread struct {
+	controlplane.API
+	err error
+}
+
+func (a typesUnread) AvailableServerTypes(context.Context, string) ([]controlplane.ServerType, error) {
+	return nil, a.err
+}
+
+func TestPlanReplacements_AnswersAnErrorNamingTheFailedReadWhenTheRoomOfAClusterWithRunnersCannotBeRead(t *testing.T) {
+	t.Parallel()
+	failed := errors.New("answered 503")
+	for name, fail := range map[string]func(e *robotclustertest.Env){
+		"the server types Hetzner sells": func(e *robotclustertest.Env) {
+			e.Config.CloudAPI = func(string) controlplane.API { return typesUnread{e.Cloud, failed} }
+		},
+		"the node reports": func(e *robotclustertest.Env) {
+			e.Config.NodeReports = func(context.Context, contract.Desired, string) ([]observe.NodeReport, error) { return nil, failed }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := settledRunners(t)
+			fail(e)
+			e.Cluster = robotcluster.New(e.Config)
+
+			planned, err := e.Cluster.PlanReplacements(context.Background(), e.Desired())
+
+			require.ErrorIs(t, err, failed, "the plan while %s cannot be read, which named %v", name, planned)
+			assert.ErrorContains(t, err, "the runners' room", "the plan's error names what it could not judge")
+			assert.Nil(t, planned)
+		})
+	}
+}
+
+func TestPlanReplacements_NamesNothingOfAClusterWithRunnersNotYetBuiltWhileTheNodeReportsCannotBeRead(t *testing.T) {
+	t.Parallel()
+	e := robotclustertest.New(t, cloudOnlySub, cloudOnly, withRunners(roomless))
+	e.Config.NodeReports = func(context.Context, contract.Desired, string) ([]observe.NodeReport, error) {
+		return nil, errors.New("answered 503")
+	}
+	e.Cluster = robotcluster.New(e.Config)
+
+	planned, err := e.Cluster.PlanReplacements(context.Background(), e.Desired())
+
+	require.NoError(t, err, "the plan of a cluster that runs no gateway to judge")
+	assert.Empty(t, planned)
+}
+
+func TestPlanReplacements_RefusesACloudPoolThatBreaksARuleBesideADedicatedServerAsTheUpgradeDoes(t *testing.T) {
+	t.Parallel()
+	e := settledDedicatedRunners(t)
+	e.Params["cloudPoolMin"] = "7"
+
+	planned, err := e.Cluster.PlanReplacements(context.Background(), e.Desired())
+	_, upgradeErr := e.Upgrade()
+
+	refused := refusedAs(t, err, "invalid-param")
+	assert.Nil(t, planned)
+	assert.Equal(t, refusedAs(t, upgradeErr, "invalid-param").Detail, refused.Detail, "the plan names the refusal the upgrade meets")
+}
+
 func TestPlanReplacements_RefusesAClusterOnOneSharedGatewayAsItsUpgradeDoes(t *testing.T) {
 	t.Parallel()
 	e := standingCluster(t)
@@ -232,8 +316,7 @@ func TestPlanReplacements_RefusesAsTheUpgradeDoesWhileTheNewestNodeReportListsNo
 	withEgressPorts(e)
 	report := e.Report()
 	report["images"] = map[string]any{"read": "pods", "exitStatus": 1, "stderr": "pods is forbidden"}
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(report)
+	sendAMinuteOn(e, report)
 
 	planned, err := e.Cluster.PlanReplacements(context.Background(), e.Desired())
 	_, upgradeErr := e.Upgrade()
@@ -648,8 +731,7 @@ func reportMeasuring(e *robotclustertest.Env, member string, allocatable map[str
 			node["allocatable"] = allocatable
 		}
 	}
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(report)
+	sendAMinuteOn(e, report)
 }
 
 func TestConfig_RunnersScaleSetsTakeTheRoomANodeReportMeasuresOfAPoolMemberAndTheObserveReadsThatRoomRolledOut(t *testing.T) {
@@ -701,10 +783,7 @@ func TestConfig_GatewayEgressPortsForwardsPort80ToEveryOutsideAddressBesideHTTPS
 
 func awaitsRelease(t *testing.T, e *robotclustertest.Env) bool {
 	t.Helper()
-	p, err := e.Cluster.PlaneFor(e.Cloud, e.Desired())
-	require.NoError(t, err, "the observe's plane")
-	st, err := p.Read(context.Background())
-	require.NoError(t, err, "the cluster's state")
+	p, st := planeAndState(e)
 	awaits, err := p.GatewaysAwaitRelease(st)
 	require.NoError(t, err, "whether a gateway awaits the release")
 	return awaits

@@ -75,13 +75,19 @@ func renewalPoint(e *robotclustertest.Env, gw controlplane.Server) time.Time {
 	return time.Unix(lapses, 0).Add(-controlplane.GatewayCertRenewBefore)
 }
 
-// releasePaths is each file of the release the cluster's plane renders.
-func releasePaths(e *robotclustertest.Env) []string {
+func planeAndState(e *robotclustertest.Env) (controlplane.Plane, controlplane.State) {
 	e.T.Helper()
 	p, err := e.Cluster.PlaneFor(e.Cloud, e.Desired())
 	require.NoError(e.T, err, "the subscription's plane")
 	st, err := p.Read(context.Background())
 	require.NoError(e.T, err, "the subscription's resources")
+	return p, st
+}
+
+// releasePaths is each file of the release the cluster's plane renders.
+func releasePaths(e *robotclustertest.Env) []string {
+	e.T.Helper()
+	p, st := planeAndState(e)
 	if p.GatewayCA == nil {
 		ca, err := gateway.NewCA(e.Now, time.Hour, []netip.Addr{netip.MustParseAddr(controlplane.GatewayAddress)})
 		require.NoError(e.T, err, "a gateway CA")

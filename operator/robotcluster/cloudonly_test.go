@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot/robottest"
 	"github.com/mitstack-eu/block-kit/contract"
@@ -196,8 +195,7 @@ func subscribeUntil(t *testing.T, e *robotclustertest.Env, what string, done fun
 		if done() {
 			return
 		}
-		e.Now = e.Now.Add(time.Minute)
-		e.Progress()
+		passAMinute(e)
 	}
 	t.Fatalf("%s: not done after 240 subscribes: %v", what, e.EventsSoFar())
 }

@@ -46,10 +46,18 @@ func reportAMinuteOn(e *robotclustertest.Env) {
 	e.ReportNodes()
 }
 
-// progressAMinute moves the clock a minute on, lets the cluster progress and sends every node's report.
-func progressAMinute(e *robotclustertest.Env) {
+func sendAMinuteOn(e *robotclustertest.Env, report map[string]any) {
+	e.Now = e.Now.Add(time.Minute)
+	e.SendReport(report)
+}
+
+func passAMinute(e *robotclustertest.Env) {
 	e.Now = e.Now.Add(time.Minute)
 	e.Progress()
+}
+
+func progressAMinute(e *robotclustertest.Env) {
+	passAMinute(e)
 	e.ReportNodes()
 }
 
@@ -296,8 +304,7 @@ func TestWorkerImage_TakesOutAJobWhoseBuilderIsGoneWithoutItsImageAndCommitsItAg
 	reportAMinuteOn(e)
 	e.EnsureOrWait("the subscribe that commits the worker image Job")
 	require.Len(t, workerImageJobs(e), 1, "the Job main holds")
-	e.Now = e.Now.Add(time.Minute)
-	e.Progress()
+	passAMinute(e)
 	builders := e.ByRole(controlplane.RoleWorkerBuilder)
 	require.Len(t, builders, 1, "the builder the Job ordered")
 	delete(e.Cloud.Servers, builders[0].ID)

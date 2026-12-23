@@ -86,10 +86,14 @@ func (k *Cluster) PlanReplacements(ctx context.Context, d contract.Desired) ([]s
 // plane takes every input of that list the upgrade's does, and reads the node reports the upgrade's refusal reads.
 func (k *Cluster) staleGateways(ctx context.Context, reader controlplane.Plane, d contract.Desired, st controlplane.State) ([]string, error) {
 	p, err := k.PlaneFor(reader.API, d)
+	if err != nil || len(st.Servers[controlplane.RoleGateway]) == 0 {
+		return nil, err
+	}
+	p, err = k.judgingGateways(ctx, p, d, st, k.reportsOf(d))
 	if err != nil {
 		return nil, err
 	}
-	locs, err := k.judgingGateways(ctx, p, d, k.reportsOf(d)).StaleGateways(ctx, st)
+	locs, err := p.StaleGateways(ctx, st)
 	if refused := (*controlplane.Refusal)(nil); errors.As(err, &refused) {
 		return nil, refusal(err)
 	}

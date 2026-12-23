@@ -9612,10 +9612,20 @@ It compares the gateways the same way the upgrade does, so both name the same
 gateways. After an upgrade that stopped part way, the plan names only the
 gateways still built from the earlier list.
 
-The [node report](#what-the-node-report-carries) is what the cluster sends
-mitstack about each node and the images it runs. The plan also refuses
-wherever the upgrade refuses before it replaces a gateway. A cluster built
-before each location had its own gateway gets `gateway-predates-zones`. A
+On a cluster that runs CI jobs, the list holds the runner images only while a
+worker has room for a job. The plan therefore reads that room as the upgrade
+does. It takes it from the server types Hetzner offers and the newest
+[node report](#what-the-node-report-carries), which is what the cluster sends
+mitstack about each node and the images it runs.
+
+The plan gives some of the upgrade's refusals, so a clean plan does not
+promise that the upgrade starts. A Cloud pool whose inputs break a rule, such
+as a maximum below its minimum, gets `invalid-param`. On a cluster with a
+dedicated server the plan checks the pool only when the cluster runs CI jobs
+and has a gateway to judge; otherwise the upgrade alone refuses it. The upgrade
+alone also answers `runner-room-misfit`, for a pool whose server types cannot
+hold the jobs it has to run. A cluster built before
+each location had its own gateway gets `gateway-predates-zones`. A
 cluster gets `gateway-images-unread` while its newest node report lists no
 image. A new gateway must also mirror the images the nodes already run, which
 it reads from that report, so the upgrade replaces no gateway until a report

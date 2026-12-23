@@ -40,9 +40,7 @@ func onDedicatedServer(t *testing.T, opts ...robotclustertest.Option) *robotclus
 
 func TestValidate_ReadsEachCloudKindOnce(t *testing.T) {
 	t.Parallel()
-	e := onDedicatedServer(t)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	e := settledOnDedicatedServer(t)
 
 	t.Run("a validate", func(t *testing.T) {
 		made := listsOfOneRequest(e, func(ctx context.Context) { validate(t, ctx, e, e.Desired()) })
@@ -131,8 +129,7 @@ func TestPool_ListsTheServerTypesOnceASubscribeWithOneWaitingPodAndWithThree(t *
 		for i := range waiting {
 			e.WaitingPods = append(e.WaitingPods, runnerAsking(fmt.Sprintf("runner-%d", i), "250m", "512Mi"))
 		}
-		e.Now = e.Now.Add(time.Minute)
-		e.Progress()
+		passAMinute(e)
 
 		made := listsOfOneRequest(e, func(ctx context.Context) {
 			_, _, err := e.Cluster.EnsureResourcesOwning(ctx, e.Desired())
@@ -274,10 +271,7 @@ func TestValidate_TheNextHealthCheckListsAfreshAndReadsALoadBalancerDeletedSince
 
 func deleteIngressLoadBalancer(t *testing.T, e *robotclustertest.Env) {
 	t.Helper()
-	p, err := e.Cluster.PlaneFor(e.Cloud, e.Desired())
-	require.NoError(t, err, "the cluster's plane")
-	st, err := p.Read(context.Background())
-	require.NoError(t, err, "the cluster's state")
+	_, st := planeAndState(e)
 	lbs := st.LoadBalancers[controlplane.RoleIngress]
 	require.Len(t, lbs, 1, "the cluster's ingress load balancers")
 	require.NoError(t, e.Cloud.DeleteLoadBalancer(context.Background(), lbs[0].ID), "deleting the ingress load balancer")
@@ -300,10 +294,7 @@ func TestValidate_ADedicatedServerNodeThatReadsUnhealthyInAHealthCheckHidesNoOth
 // recordInstallFailed labels the cluster's network with the dedicated server's install failed, as the install records it.
 func recordInstallFailed(t *testing.T, e *robotclustertest.Env) {
 	t.Helper()
-	p, err := e.Cluster.PlaneFor(e.Cloud, e.Desired())
-	require.NoError(t, err, "the cluster's plane")
-	st, err := p.Read(context.Background())
-	require.NoError(t, err, "the cluster's state")
+	_, st := planeAndState(e)
 	network, ok := st.Network()
 	require.True(t, ok, "the cluster's network")
 	labels := maps.Clone(network.Labels)

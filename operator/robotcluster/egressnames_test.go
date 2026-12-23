@@ -4,7 +4,6 @@ package robotcluster_test
 // guard's counter, by the names block-kit gives them.
 
 import (
-	"context"
 	"io/fs"
 	"net/netip"
 	"testing"
@@ -56,10 +55,7 @@ func TestHosting_TheServedGuardFlowsSelectBlockKitsGuardOnlyNamespaceLabel(t *te
 
 func TestHosting_EveryReleaseCarriesGuardFlowsSelectingBlockKitsGuardOnlyNamespaceLabel(t *testing.T) {
 	e := hostingOnHel1(t)
-	p, err := e.Cluster.PlaneFor(e.Cloud, e.Desired())
-	require.NoError(t, err, "the subscription's plane")
-	st, err := p.Read(context.Background())
-	require.NoError(t, err, "the subscription's resources")
+	p, st := planeAndState(e)
 	ca, err := gateway.NewCA(e.Now, time.Hour, []netip.Addr{netip.MustParseAddr(controlplane.GatewayAddress)})
 	require.NoError(t, err, "a gateway CA")
 	p.GatewayCA = &ca

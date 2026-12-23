@@ -207,8 +207,7 @@ func TestAutoscaler_ATokenWhoseSecretCarriesNoMarkLeavesTheTokenWaitNothingToWai
 	e.GitHub.Plant(e.Repo(), tokenFile, unmarked)
 	e.NoSealingCert = true
 	for range robotclustertest.ReportsKept {
-		e.Now = e.Now.Add(time.Minute)
-		e.SendReport(e.Report())
+		sendAMinuteOn(e, e.Report())
 	}
 
 	e.EnsureOrWait("a subscribe while no kept report carries the certificate")
@@ -249,8 +248,7 @@ func TestAutoscaler_AReportNamingAnotherSubscriptionCannotChangeTheCertificateTh
 	foreign := e.Report()
 	foreign["subscriptionId"] = "sub_ffffffffffff"
 	foreign["sealingCertificate"] = string(otherCert)
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(foreign)
+	sendAMinuteOn(e, foreign)
 
 	e.EnsureOrWait("a subscribe after the foreign report")
 
@@ -268,8 +266,7 @@ func waitingForCertificate(t *testing.T) *robotclustertest.Env {
 		if err := e.Ensure(); err != nil {
 			require.True(t, robotclustertest.Waiting(err), "a subscribe while no certificate is reported: %v", err)
 		}
-		e.Now = e.Now.Add(time.Minute)
-		e.Progress()
+		passAMinute(e)
 	}
 	return e
 }
@@ -302,10 +299,8 @@ func TestAutoscaler_WaitsSayingWhyItsOwnClustersNewestReportCouldNotReadTheCerti
 	foreign["sealingCertificateUnread"] = "another cluster's reason"
 	own := e.Report()
 	own["sealingCertificateUnread"] = why
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(own)
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(foreign)
+	sendAMinuteOn(e, own)
+	sendAMinuteOn(e, foreign)
 
 	if err := e.Ensure(); err != nil {
 		require.True(t, robotclustertest.Waiting(err), "a subscribe while the read fails: %v", err)
@@ -444,8 +439,7 @@ func TestAutoscaler_OrdersNoServerWhilePodsWaitAndAsksForNoRedrive(t *testing.T)
 	e.WaitingPods = []map[string]any{runnerAsking("runner-small", "1", "1Gi")}
 
 	for range 5 {
-		e.Now = e.Now.Add(time.Minute)
-		e.Progress()
+		passAMinute(e)
 		e.EnsureOrWait("a subscribe while a pod waits")
 	}
 	obs := e.Observe()
@@ -570,8 +564,7 @@ func TestAutoscaler_AnOrderHetznerRefusesReadsUnhealthyNamingHetznersCodeAndTheN
 			group := e.Plane().Name("burst-cpx32-fsn1")
 			r := e.Report()
 			r["autoscalerStatus"] = backingOff(group, tc.code)
-			e.Now = e.Now.Add(time.Minute)
-			e.SendReport(r)
+			sendAMinuteOn(e, r)
 
 			obs := e.Observe()
 
@@ -589,8 +582,7 @@ func TestAutoscaler_RefusedOrdersForTwoGroupsNameBothAndALongMessageIsCutBetween
 	r := e.Report()
 	r["autoscalerStatus"] = strings.Replace(backingOff(first, "resource_limit_exceeded"), "refused (", strings.Repeat("€", 300)+" refused (", 1) +
 		strings.TrimPrefix(backingOff(second, "resource_unavailable"), "autoscalerStatus: Running\nnodeGroups:\n")
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(r)
+	sendAMinuteOn(e, r)
 
 	obs := e.Observe()
 
@@ -614,8 +606,7 @@ func TestAutoscaler_ANodeObjectWhoseServerIsGoneCountsNeitherInThePoolsSizeNorTo
 	left := maps.Clone(nodes[len(nodes)-1])
 	left["name"], left["ready"] = e.Plane().Name("burst-cpx32-fsn1")+"-0dead", false
 	r["nodes"] = append(nodes, left)
-	e.Now = e.Now.Add(time.Minute)
-	e.SendReport(r)
+	sendAMinuteOn(e, r)
 
 	obs := e.Observe()
 

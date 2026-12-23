@@ -532,12 +532,12 @@ func (in AutoscalerInputs) documents(toolsImage, ciliumTaint string) ([]byte, er
 }
 
 // autoscalerClusterRules are the upstream Hetzner example's, which grant no Secret, with the patch the labeller sets a
-// node's provider ID and labels with, and the delete the retirer removes the Node object of a deleted server with.
+// node's provider ID and labels with, and the delete the retirer removes the Node object of a deleted server with. They
+// leave out the example's writes to endpoints, a leader lock the autoscaler's Kubernetes client no longer has.
 var autoscalerClusterRules = []map[string]any{
-	{"apiGroups": []string{""}, "resources": []string{"events", "endpoints"}, "verbs": []string{"create", "patch"}},
+	{"apiGroups": []string{""}, "resources": []string{"events"}, "verbs": []string{"create", "patch"}},
 	{"apiGroups": []string{""}, "resources": []string{"pods/eviction"}, "verbs": []string{"create"}},
 	{"apiGroups": []string{""}, "resources": []string{"pods/status"}, "verbs": []string{"update"}},
-	{"apiGroups": []string{""}, "resources": []string{"endpoints"}, "resourceNames": []string{AutoscalerName}, "verbs": []string{"get", "update"}},
 	{"apiGroups": []string{""}, "resources": []string{"nodes"}, "verbs": []string{"watch", "list", "get", "update", "patch", "delete"}},
 	{"apiGroups": []string{""}, "resources": []string{"namespaces", "pods", "services", "replicationcontrollers", "persistentvolumeclaims", "persistentvolumes"},
 		"verbs": []string{"watch", "list", "get"}},

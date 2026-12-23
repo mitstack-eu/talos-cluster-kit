@@ -2173,7 +2173,7 @@ describes that path.
 `components.CoreDNS` renders the Deployment that `CoreDNSDeployment` in
 Talos's
 [`coredns.go`](https://github.com/siderolabs/talos/blob/v1.14.4/internal/app/machined/pkg/controllers/k8s/internal/k8stemplates/coredns.go)
-renders, with four fields changed:
+renders, with five fields changed:
 
 | Field | Talos | The kit | Why |
 |---|---|---|---|
@@ -2181,6 +2181,7 @@ renders, with four fields changed:
 | `topologySpreadConstraints` | None | `maxSkew: 1` over `topology.kubernetes.io/zone`, `whenUnsatisfiable: DoNotSchedule`, counting every pod labelled `k8s-app: kube-dns` | The scheduler places no second replica in a location while another location has none |
 | `strategy.rollingUpdate.maxSurge` | Unset, which Kubernetes reads as 25 percent, one pod | 0 | A rollout stops one replica before it starts the next, and the spread puts the new one in a location that has none |
 | `image` | The tag | The tag with the digest `components/image.go` pins | Each node pulls the exact image the gateway's mirror holds |
+| `securityContext` of the pod | None | `runAsNonRoot: true` | The image runs as user 65532, and the kubelet refuses to start one that would run as root |
 
 `Plane.Release` adds the component for `controlplane.Locations`, the three
 locations the control-plane nodes run in. A Cloud pool may list only those

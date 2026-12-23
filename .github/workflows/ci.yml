@@ -2,8 +2,9 @@
 # builds the tools and runner images and gates each with scripts/image-check.sh. The kit's own jobs run the suites the
 # template's untagged run leaves out, the check of each vendored component against a fresh render of its pinned chart,
 # the Kyverno policy tests, shellcheck, builds and scans of the patched Kyverno background controller and cluster
-# autoscaler images, and a scan of each image from another project that a cluster the kit builds may pull. The
-# security job passes only once every one of them has, and with the pr key gate it is what a pull request needs.
+# autoscaler images, a scan of each image from another project that a cluster the kit builds may pull, and a scan of
+# the settings the kit's templates render, whose findings the template's report counts with its own. The security job
+# passes only once every one of them has, and with the pr key gate it is what a pull request needs.
 # On a push to main the template pushes the tools and runner images tagged with the commit and signs each digest
 # keyless. Once security passes, the release job releases the version .github/version names, unless that tag exists
 # already: it pushes each patched image whose tag is not published yet, verifies every signature, and tags a commit on
@@ -34,8 +35,68 @@ env:
 
 # Every job runs on GitHub's hosted ubuntu-latest, which is free for a public repository.
 jobs:
+  # The template's settings scan reads no Go template, so this job scans what the templates render with the same script.
+  # Its findings are an artifact the template's report gathers, so the report counts them with the tree's.
+  rendered-settings:
+    name: rendered settings
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      # The charts as the tree holds them, which the template's scan judges, are the commit the rendered ones are judged
+      # against, so a chart's own finding stops nothing here and one the kit's change to a chart adds does.
+      - name: Render what a cluster applies over a commit of the charts it is made from
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/rendered"
+          git archive HEAD components security/exceptions.yaml | tar -x -C "$RUNNER_TEMP/rendered"
+          git -C "$RUNNER_TEMP/rendered" init -q
+          git -C "$RUNNER_TEMP/rendered" add --all
+          git -C "$RUNNER_TEMP/rendered" -c user.name=ci -c user.email=ci@localhost commit -q -m "the charts the tree holds"
+          git -C "$RUNNER_TEMP/rendered" rm -r -q components
+          go run ./cmd/rendered-manifests "$RUNNER_TEMP/rendered"
+
+      - name: Scan the rendered settings
+        env:
+          SCAN_RANGE: HEAD..HEAD
+        run: |
+          set -euo pipefail
+          kit=$(cd ci && go mod download -json github.com/mitstack-eu/block-kit | jq -r .Dir)
+          THIRD_PARTY_FILES=$(yq '.jobs.go.with["third-party-files"]' .github/workflows/ci.yml)
+          export THIRD_PARTY_FILES
+          bash "$kit/scripts/scan-source.sh" trivy-config "$RUNNER_TEMP/rendered" "$RUNNER_TEMP/findings"
+
+      # Trivy passes over a file it cannot parse without a word, which would read as a file with no finding.
+      - name: Fail when the scan read none of a rendered file
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          cd "$RUNNER_TEMP/rendered"
+          find . -name '*.yaml' ! -path './security/*' | sed 's|^\./||' | sort > "$RUNNER_TEMP/rendered-files"
+          jq -r '.Results[]?.Target' "$RUNNER_TEMP/findings/trivy-config.json" | sort -u > "$RUNNER_TEMP/scanned-files"
+          unread=$(comm -23 "$RUNNER_TEMP/rendered-files" "$RUNNER_TEMP/scanned-files")
+          [ -z "$unread" ] || { echo "::error::the scan read nothing of: ${unread//$'\n'/, }"; exit 1; }
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: findings-rendered-settings
+          path: ${{ runner.temp }}/findings/trivy-config.findings.json
+          if-no-files-found: error
+          retention-days: 7
+
   go:
     name: go
+    # The template's report gathers this job's findings, and a refused setting still leaves every other gate running.
+    needs: [rendered-settings]
+    if: ${{ !cancelled() }}
     uses: mitstack-eu/block-kit/.github/workflows/ci-go.yml@v0.115.0
     permissions:
       contents: read
@@ -260,7 +321,7 @@ jobs:
   # Gathers every gate but the pr key gate, so a branch protection requires this job and the pr key gate.
   security:
     name: security
-    needs: [go, test, components, kyverno-background-controller-image, cluster-autoscaler-image, installed-images]
+    needs: [rendered-settings, go, test, components, kyverno-background-controller-image, cluster-autoscaler-image, installed-images]
     if: always()
     runs-on: ubuntu-latest
     steps:

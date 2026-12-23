@@ -4353,9 +4353,13 @@ line:
   holds each line about 20 seconds in case such a line follows, so the last line
   of a quiet file leaves that much later. A line that comes after that wait, or
   from a service that writes no time at all, carries only the time it was read.
-- **A line of JSON whose time the copy cannot read:** never joined to the line
-  before it. It carries the time it was read, and its own level where its JSON is
-  whole.
+- **A line that names more than one time:** a line of JSON can hold `ts`, `time`
+  and `timestamp`, each as text, in seconds or in milliseconds. The record takes
+  the first of them, in that order, that lies inside the last hour.
+- **A line of JSON with no time inside the last hour:** left out only when it
+  names a time and every time it names is older. Otherwise, as when it names no
+  time or one still to come, it carries the time it was read, and its own level
+  where its JSON is whole. It never joins the line before it.
 - **Tags:** `service.name`, the file's name such as `etcd` or `kernel`, and
   `k8s.node.name`.
 
@@ -4363,12 +4367,12 @@ Each record then passes the same masking and subscription tag as a container's
 line, and leaves through the same logs exporter.
 
 The node copy keeps no note of where it was, so each time it starts it reads the
-Talos files from their beginning and leaves out every line that names a time
-over an hour ago, with the untimed lines below it. After a restart it therefore
-sends up to an hour of lines again, and your logs store can show them twice. The
-lines of a service that names no time, such as udevd, all come in again under a
-new time, since the copy cannot tell how old they are. So does a line of JSON
-whose time it cannot read. A node whose copy is down for more than an hour loses
+Talos files from their beginning and leaves out every line whose time is over an
+hour ago, with the untimed lines below it. After a restart it therefore sends up
+to an hour of lines again, and your logs store can show them twice. The lines of
+a service that names no time, such as udevd, all come in again under a new time,
+since the copy cannot tell how old they are. So does a line of JSON that names
+no time the copy can read. A node whose copy is down for more than an hour loses
 the lines older than that hour from the store, while Talos's files keep them
 until they rotate out. A shorter stop can lose a line as well. It is one that is
 no JSON and names no time, written during the stop, when the line above it is

@@ -169,13 +169,13 @@ spec:
   such as 01 and 1., null as a key and text after a NUL. */}}
 {{- define "talosJSON" }}^[\\s\\[\\]{}:,]*(?:\"(?:[^\"\\\\\\x00-\\x1f]|\\\\.)*\"[\\s\\[\\]{}:,]*|(?:-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null)\\s*[\\]},][\\s\\[\\]{}:,]*)*${{ end }}
 {{- define "opensJSON" }}^[{][ \\t]*\"{{ end }}
+{{- /* Talos's sender reads a number as seconds up to the year 3000, and as milliseconds past it. */}}
 {{- define "jsonTime" }}
-          - type: time_parser
-            if: 'type(attributes.fields?.{{ . }}) == "string"'
+          - type: add
+            if: 'type(attributes.fields?.{{ . }}) in ["string", "float"]'
             on_error: send_quiet
-            parse_from: attributes.fields.{{ . }}
-            layout_type: gotime
-            layout: 2006-01-02T15:04:05.999999999Z07:00
+            field: attributes.read.{{ . }}
+            value: 'EXPR(type(attributes.fields.{{ . }}) == "string" ? date(attributes.fields.{{ . }}, "2006-01-02T15:04:05Z07:00") : date("1970-01-01T00:00:00Z").Add(duration(string(int(attributes.fields.{{ . }} > 32503680000 ? attributes.fields.{{ . }} : round(attributes.fields.{{ . }} * 1000))) + "ms")))'
 {{- end }}
 {{- define "shared" }}
       memory_limiter:
@@ -289,13 +289,14 @@ spec:
           - type: remove
             if: 'attributes.klog_level != nil'
             field: attributes.klog_level
-      # Talos keeps each service's lines and the kernel's in a file of their own, in the format the service writes. A line
-      # that names no time and comes within 20 seconds is joined to the one before it, whose time it takes. One that opens
-      # as JSON is not, since it would be left out with an old line above it. A copy reads the files from their beginning
-      # each time it starts, so it leaves out the lines that name a time over an hour ago, which an earlier copy shipped.
-      # Talos writes a file out when its buffer fills, wherever in a line that falls, and every 15 seconds. The copy
-      # therefore waits for a line's end, since the masks miss a secret cut in two, and over 15 seconds for the line that
-      # names no time.
+      # Talos keeps each service's lines and the kernel's in a file of their own, in the format the service writes. A
+      # line that names no time and comes within 20 seconds is joined to the one before it, whose time it takes. One
+      # that opens as JSON is not, since it would be left out with an old line above it. A copy reads the files from
+      # their beginning each time it starts, so it leaves out a line when every time it names is over an hour ago, which
+      # an earlier copy shipped. Any other line takes the first time it names inside that hour, or none, and a store
+      # then takes the time it was read. Talos writes a file out when its buffer fills, wherever in a line that falls,
+      # and every 15 seconds. The copy therefore waits for a line's end, since the masks miss a secret cut in two, and
+      # over 15 seconds for the line that names no time.
       file_log/talos:
         include: [/var/log/*.log, /var/log/*.log.1]
         start_at: beginning
@@ -320,20 +321,23 @@ spec:
             severity:
               parse_from: attributes.level
               mapping: {info: notice, error: [crit, alert, emerg], fatal: [dpanic, panic]}
+          - type: regex_parser
+            on_error: send_quiet
+            regex: '^(?P<level>[IWEF])(?P<at>[0-9]{4} [0-9:.]+) '
+            timestamp: {parse_from: attributes.at, layout_type: gotime, layout: 0102 15:04:05.000000, location: UTC}
+            severity:
+              parse_from: attributes.level
+              mapping: {info: I, warn: W, error: E, fatal: F}
           - type: json_parser
             if: 'body matches "{{ template "opensJSON" }}"'
             on_error: send_quiet
             parse_to: attributes.fields
-{{- /* The last one that reads wins, and Talos's sender prefers time over ts. */}}
-{{- template "jsonTime" "timestamp" }}
 {{- template "jsonTime" "ts" }}
-          - type: time_parser
-            if: 'type(attributes.fields?.ts) == "float" && attributes.fields.ts > 1e11'
-            on_error: send_quiet
-            parse_from: attributes.fields.ts
-            layout_type: epoch
-            layout: ms
 {{- template "jsonTime" "time" }}
+{{- template "jsonTime" "timestamp" }}
+          - type: add
+            field: attributes.named
+            value: 'EXPR(filter([timestamp, attributes.read?.ts, attributes.read?.time, attributes.read?.timestamp], # != nil && #.Year() > 1970))'
           - type: severity_parser
             if: 'type(attributes.fields?.level) == "string"'
             on_error: send_quiet
@@ -341,11 +345,17 @@ spec:
             mapping: {info: notice, error: [crit, alert, emerg], fatal: [dpanic, panic]}
           - type: recombine
             combine_field: body
-            is_first_entry: '!timestamp.IsZero() || body matches "{{ template "opensJSON" }}"'
+            is_first_entry: 'len(attributes.named) > 0 || body matches "{{ template "opensJSON" }}"'
             max_unmatched_batch_size: 1
             force_flush_period: 20s
+          - type: add
+            field: attributes.at
+            value: 'EXPR(find(attributes.named, # > now() - duration("1h") && # < now() + duration("1m")) ?? date("0001-01-01T00:00:00Z"))'
+          - type: time_parser
+            parse_from: attributes.at
+            layout_type: native
           - type: filter
-            expr: '!timestamp.IsZero() && timestamp < now() - duration("1h")'
+            expr: 'timestamp.IsZero() && len(attributes.named) > 0 && all(attributes.named, # < now())'
           - type: add
             field: resource["service.name"]
             value: 'EXPR(split(attributes["log.file.name"], ".log")[0])'

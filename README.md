@@ -1707,17 +1707,26 @@ because a client sends an image layer to the registry as one request. A layer
 of 800 MB needs 13.3 MB/s to arrive within 60 seconds, and 0.9 MB/s within
 fifteen minutes. A layer that needs longer than that fails.
 
-An upload still arriving when the limit passes ends in an error status that
-Traefik writes: 502, 504 or 499. What stands behind Traefik sees only a client
-that went away. Traefik logs the reason at debug level, and the kit runs it at
-`INFO`, so its log shows no line for it.
+When the limit passes, Traefik ends an upload that is still arriving and
+answers with an error status of its own. A client still sending over HTTP/2
+reads 502. Any other client reads 504 or 499, and Traefik uses 499, its code for
+a client that closed the request, although the client is still there. The
+registry or app behind Traefik sees only a client that went away. Traefik logs
+the reason at debug level, and the kit runs Traefik at `INFO`, so Traefik's log
+shows no line for it.
 
-The limit also ends an upload whose sender stops midway, so the value is never
-0, which would switch it off. Until it passes, each such upload holds a
-connection to the registry or app behind Traefik. One HTTP/2 connection carries
-up to 250 uploads at once, so a single client can hold that many for fifteen
-minutes. An app that serves few requests at a time needs its own limit per
-client.
+The limit also ends an upload whose sender stops midway. A `readTimeout` of 0
+would switch the limit off, so the kit never sets 0. Until the limit passes,
+each stalled upload holds a connection to the registry or app behind Traefik.
+One HTTP/2 connection carries up to 250 uploads at once, so a single client can
+hold 250 of those connections for fifteen minutes. An app that serves few
+requests at a time needs its own limit on how many requests one client may have
+open.
+
+The same limit covers a connection that has sent nothing and an HTTP/1.1 request
+whose header never ends. Traefik has not yet chosen an app for either, so each
+holds only the client's connection to Traefik, on port 443 for up to fifteen
+minutes.
 
 Traefik writes the ingress load balancer's public address into the status of
 every Ingress it serves. Argo CD v3.5.5 reads an Ingress whose status holds no

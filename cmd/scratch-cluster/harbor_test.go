@@ -221,6 +221,7 @@ func TestCheckHarbor_AnUpgradeFailsUnlessASyncSinceItBeganRanBothEngineJobsToThe
 
 func TestCheckHarbor_FailsUnlessEachOpenBaoMemberRunsThePinnedEngineWithNoReload(t *testing.T) {
 	const reloading = "openbao-engine: reloading the Harbor engine on every member, since it is stopped on https://openbao-1.openbao-internal.openbao.svc:8200\n"
+	const refused = "openbao-engine: OpenBao refused this Job's login\n"
 	everywhere := settledOn("openbao-0", "openbao-1", "openbao-2")
 	noLogin := errors.New("the Job failed: BackoffLimitExceeded")
 	for _, tc := range []struct {
@@ -230,12 +231,15 @@ func TestCheckHarbor_FailsUnlessEachOpenBaoMemberRunsThePinnedEngineWithNoReload
 		says string
 	}{
 		{name: "each member runs it", logs: []string{everywhere}, errs: []error{nil}},
-		{name: "the second Job reaches every member", logs: []string{"", everywhere}, errs: []error{noLogin, nil}},
-		{name: "no Job reaches them", logs: []string{"", ""}, errs: []error{noLogin, noLogin}, says: "BackoffLimitExceeded"},
+		{name: "the second Job reaches every member", logs: []string{refused, everywhere}, errs: []error{noLogin, nil}},
+		{name: "no Job reaches them", logs: []string{refused, refused}, errs: []error{noLogin, noLogin}, says: "BackoffLimitExceeded"},
+		{name: "a Job failed with no log to say whether it reloaded", logs: []string{"", everywhere}, errs: []error{noLogin, nil}, says: "BackoffLimitExceeded"},
 		{name: "one member has no line", logs: []string{settledOn("openbao-0", "openbao-2")}, errs: []error{nil}, says: "openbao-1"},
 		{name: "one member runs another engine", logs: []string{strings.Replace(everywhere, components.HarborEngineSHA256(), strings.Repeat("0", 64), 1)},
 			errs: []error{nil}, says: "openbao-0"},
 		{name: "the engine was stopped on one", logs: []string{reloading + everywhere}, errs: []error{nil}, says: "had to reload the engine"},
+		{name: "the mount was at another version", logs: []string{"openbao-engine: moved the Harbor engine from v1.4.0 to v1.4.1\n" + everywhere},
+			errs: []error{nil}, says: "had to reload the engine"},
 		{name: "a Job that failed had reloaded it", logs: []string{reloading, everywhere}, errs: []error{noLogin, nil}, says: "had to reload the engine"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -409,12 +413,14 @@ func TestRunSettleJob_RunsTheSettleJobOfTheClusterRepositoryAsAJobOfItsOwn(t *te
 	assert.Equal(t, "POST /apis/batch/v1/namespaces/mitstack-node/jobs", (*asked)[0], "where the Job runs")
 	assert.Regexp(t, `^mitstack-openbao-engine-settle-`, testutil.Field(t, started, "metadata", "name"), "a name apart from the hook's")
 	assert.NotContains(t, started["metadata"], "annotations", "an annotation by which Argo CD would take the Job for a hook")
+	assert.EqualValues(t, 0, testutil.Field(t, started, "spec", "backoffLimit"), "the pods after the first, whose logs alone the run would read")
 	container := testutil.Item(t, started, "engine", "spec", "template", "spec", "containers")
 	assert.Equal(t, "settle", testutil.Item(t, container, "MITSTACK_ENGINE_STEP", "env")["value"])
 	assert.Equal(t, testToolsImage, container["image"])
 	script := container["command"].([]any)[2]
 	assert.Contains(t, script, `say "$member runs the Harbor engine of SHA-256 $hash"`, "the line the run reads each member by")
 	assert.Contains(t, script, `say "reloading the Harbor engine on every member`, "the line the run reads a reload by")
+	assert.Contains(t, script, `say "moved the Harbor engine from `, "the line the run reads a moved mount by")
 	assert.ErrorContains(t, missing, "mitstack-openbao-engine-settle", "a repository without the Job")
 }
 

@@ -1,5 +1,6 @@
-# Argo CD's chart admits each call to the repo server and Redis on its own port, and in the mesh that call arrives on
-# ztunnel's port 15008, so these admit 15008 from the same pods.
+# Argo CD's chart admits each call to the repo server, Redis and the application controller's metrics on its own port, and
+# in the mesh that call arrives on ztunnel's port 15008, so these admit 15008 from the same pods, and to the application
+# controller from the telemetry Collector's cluster copy alone.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -62,19 +63,25 @@ spec:
     - port: 15008
       protocol: TCP
 ---
-# The telemetry Collector in kube-system holds no workload identity, so the application controller's metrics port alone
-# takes a call without one.
-apiVersion: security.istio.io/v1
-kind: PeerAuthentication
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
 metadata:
-  name: mitstack-argocd-controller-metrics
+  name: mitstack-argocd-application-controller-mesh
   namespace: argocd
 spec:
-  selector:
+  podSelector:
     matchLabels:
+      app.kubernetes.io/instance: argocd
       app.kubernetes.io/name: argocd-application-controller
-  mtls:
-    mode: STRICT
-  portLevelMtls:
-    8082:
-      mode: PERMISSIVE
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: mitstack-telemetry
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: mitstack-telemetry-cluster
+    ports:
+    - port: 15008
+      protocol: TCP

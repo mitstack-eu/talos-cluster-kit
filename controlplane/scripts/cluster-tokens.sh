@@ -6,7 +6,8 @@
 # tokens for the cluster repository and each app slice's repository; lease
 # trades it, in one call, for the telemetry Collector's push token whenever
 # the one its Secret holds has 11 hours or fewer left or was leased for other
-# signals than LEASE_SIGNALS, then gives its own CronJob's finished Jobs without a TTL the one-day TTL; runner-lease trades it
+# signals than LEASE_SIGNALS, writes the token that Secret then holds into the Secret of the Collector's cluster copy on
+# every run, then gives its own CronJob's finished Jobs without a TTL the one-day TTL; runner-lease trades it
 # for the runner scale set's GitHub token on every run, since each lives an
 # hour, restarts the scale set's listener so it registers with the new one,
 # and writes the same token for the node report's runner sweep. Each token
@@ -44,6 +45,7 @@ readonly argocd_namespace=argocd repository_secret=cluster-repository notificati
 readonly kube_api=${KUBE_API:-https://kubernetes.default.svc}
 readonly kube_account=${KUBE_ACCOUNT_DIR:-/var/run/secrets/kubernetes.io/serviceaccount}
 readonly push_namespace=kube-system push_secret=mitstack-telemetry-token lease_expiry=mitstack.dev/lease-expires-at
+readonly push_copy_namespace=mitstack-telemetry
 readonly lease_signals_key=mitstack.dev/lease-signals lease_signals=${LEASE_SIGNALS:-metrics,logs}
 readonly renew_within=$((11 * 3600)) longest_lease=$((24 * 3600))
 readonly runners_namespace=mitstack-runners runner_secret=mitstack-runner-token longest_runner_lease=$((65 * 60))
@@ -310,18 +312,30 @@ write_leased_token() {
   [ "$status" = 200 ] || fail "could not write the leased token into the Secret $2 in $1: HTTP $status"
 }
 
+# copy_push_token merge-patches the token of the Secret the API server just answered, read or written, into the Secret of
+# the same name the Collector's cluster copy mounts, where this job's account may patch and not read.
+copy_push_token() {
+  local status
+  jq -e '{data: {token: (.data.token | select(type == "string" and length > 0))}}' "$work/kube-answer" > "$work/patch" ||
+    fail "the API server answered the Secret $push_secret in $push_namespace without a token to write into $push_copy_namespace"
+  status=$(kube_call PATCH "$(secret_path "$push_copy_namespace" "$push_secret")" "$work/patch")
+  [ "$status" = 200 ] || fail "could not write the push token into the Secret $push_secret in $push_copy_namespace: HTTP $status"
+}
+
 lease() {
   local status now
   status=$(kube_call GET "$(secret_path "$push_namespace" "$push_secret")")
   [ "$status" = 200 ] || fail "could not read the Secret $push_secret in $push_namespace: HTTP $status"
   now=$(date -u +%s)
   if token_lasts "$now"; then
+    copy_push_token
     echo "cluster-tokens: the push token for $LEASE_RESOURCE has more than 11 hours left"
     return 0
   fi
   ask_lease "$(jq -cn --arg signals "$lease_signals" '{signals: $signals}')"
   require_lease "$now" "$longest_lease" "24 hours"
   write_leased_token "$push_namespace" "$push_secret" token "$lease_signals"
+  copy_push_token
   echo "cluster-tokens: leased a push token for $LEASE_RESOURCE until $(jq -r .expiresAt "$work/answer")"
 }
 

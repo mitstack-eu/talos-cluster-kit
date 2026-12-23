@@ -1,16 +1,19 @@
 # The cluster's telemetry Collector. The node copy reads each node's container
 # logs and its kubelet's metrics, and the one cluster copy reads the API
 # server's events and the cluster's metrics, and scrapes Argo CD's application
-# controller and, on a cluster that runs OpenBao or the egress guard, each of
-# their members or replicas on its own, so a sample names the pod it came
-# from. The node copy also receives the OTLP each pod on its node pushes, and
-# tags it by the pod its connection comes from, so no sender can write as
-# another app. The host copy runs on each node's own network, because Talos
-# sends it each service's and the kernel's lines on the node's loopback. Each
-# copy tags a record with the subscription, the node and cluster copies with
-# its namespace's app and the host copy with its node and service, masks
-# secrets and personal data, and pushes to the backend the block requires,
-# under the token the lease job writes.
+# controller, each CloudNativePG instance and, on a cluster that runs OpenBao
+# or the egress guard, each of their members or replicas on its own, so a
+# sample names the pod it came from. The node copy also receives the OTLP each
+# pod on its node pushes, and tags it by the pod its connection comes from, so
+# no sender can write as another app. The host copy runs on each node's own
+# network, because Talos sends it each service's and the kernel's lines on the
+# node's loopback. Each copy tags a record with the subscription, the node and
+# cluster copies with its namespace's app and the host copy with its node and
+# service, masks secrets and personal data, and pushes to the backend the block
+# requires, under the token the lease job writes. The node and host copies run in
+# kube-system, outside the mesh, for the node's paths and network they read. The
+# cluster copy needs neither, so it runs in a namespace the mesh enrols, and each
+# database admits its workload identity alone to its metrics.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -23,11 +26,39 @@ metadata:
   name: mitstack-telemetry
 rules:
   - apiGroups: [""]
-    resources: [events, namespaces, nodes, persistentvolumeclaims, persistentvolumes, pods, replicationcontrollers, resourcequotas, services]
+    resources: [namespaces, pods]
     verbs: [get, list, watch]
   - apiGroups: [""]
     resources: [nodes/stats, nodes/pods]
     verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: mitstack-telemetry
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: mitstack-telemetry
+subjects:
+  - kind: ServiceAccount
+    name: mitstack-telemetry
+    namespace: kube-system
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mitstack-telemetry-cluster
+  namespace: mitstack-telemetry
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: mitstack-telemetry-cluster
+rules:
+  - apiGroups: [""]
+    resources: [events, namespaces, nodes, persistentvolumeclaims, persistentvolumes, pods, replicationcontrollers, resourcequotas, services]
+    verbs: [get, list, watch]
   - apiGroups: [events.k8s.io]
     resources: [events]
     verbs: [list, watch]
@@ -44,15 +75,75 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: mitstack-telemetry
+  name: mitstack-telemetry-cluster
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: mitstack-telemetry
+  name: mitstack-telemetry-cluster
 subjects:
   - kind: ServiceAccount
-    name: mitstack-telemetry
-    namespace: kube-system
+    name: mitstack-telemetry-cluster
+    namespace: mitstack-telemetry
+---
+# Cilium sees a mesh call only on ztunnel's port 15008, so each scrape target takes both ports here and the
+# AuthorizationPolicy below keeps the copy to the metrics ports.
+apiVersion: cilium.io/v2
+kind: CiliumClusterwideNetworkPolicy
+metadata:
+  name: mitstack-telemetry-flows
+specs:
+- description: "The telemetry Collector's cluster copy reads the API server and each scrape target's metrics port, looks names up through Cilium's DNS proxy, and pushes to the backend's two hosts alone. No pod calls it."
+  endpointSelector:
+    matchLabels:
+      k8s:io.kubernetes.pod.namespace: mitstack-telemetry
+      k8s:app.kubernetes.io/name: mitstack-telemetry-cluster
+  egress:
+  - toEntities: [kube-apiserver]
+  - toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: kube-system
+        k8s:k8s-app: kube-dns
+    toPorts:
+    - ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]
+      rules:
+        dns:
+        - matchPattern: "*"
+  - toFQDNs:
+    - matchName: "0f1e2d3c.metrics.cockpit.fr-par.scw.cloud"
+    toPorts:
+    - ports: [{port: "443", protocol: TCP}]
+  - toFQDNs:
+    - matchName: "0f1e2d3c.logs.cockpit.fr-par.scw.cloud"
+    toPorts:
+    - ports: [{port: "443", protocol: TCP}]
+  - toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: argocd
+        k8s:app.kubernetes.io/name: argocd-application-controller
+    toPorts:
+    - ports: [{port: "8082", protocol: TCP}, {port: "15008", protocol: TCP}]
+  - toEndpoints:
+    - matchLabels:
+        k8s:io.cilium.k8s.namespace.labels.mitstack.dev/database-slice: "true"
+        k8s:cnpg.io/podRole: instance
+    toPorts:
+    - ports: [{port: "9187", protocol: TCP}, {port: "15008", protocol: TCP}]
+---
+# Istio's root namespace binds this to every pod of the mesh, so the copy's identity opens no port but a metrics one.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: mitstack-telemetry-scrapes
+  namespace: istio-system
+spec:
+  action: DENY
+  rules:
+  - from:
+    - source:
+        principals: ["cluster.local/ns/mitstack-telemetry/sa/mitstack-telemetry-cluster"]
+    to:
+    - operation:
+        notPorts: ["8082", "9187"]
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -64,7 +155,7 @@ data:
     receivers:
       file_log:
         include: [/var/log/pods/*/*/*.log]
-        exclude: [/var/log/pods/kube-system_mitstack-telemetry-*/*/*.log]
+        exclude: [/var/log/pods/kube-system_mitstack-telemetry-*/*/*.log, /var/log/pods/mitstack-telemetry_mitstack-telemetry-cluster-*/*/*.log]
         include_file_path: true
         operators:
           - type: container
@@ -93,7 +184,7 @@ data:
       # The backend bills each sample, so the cluster's own metrics leave only under a name the kit keeps.
       filter/kept:
         metric_conditions:
-          - not IsMatch(metric.name, "^(?:argocd[._]app[._]info|egress[._]guard[._]refused[._]tunnels[._]total|k8s[._]container[._]restarts|k8s[._]deployment[._]available|k8s[._]deployment[._]desired|k8s[._]node[._]condition[._]ready|k8s[._]node[._]cpu[._]usage|k8s[._]node[._]filesystem[._]available|k8s[._]node[._]filesystem[._]capacity|k8s[._]node[._]filesystem[._]usage|k8s[._]node[._]memory[._]working[._]set|k8s[._]pod[._]cpu[._]usage|k8s[._]pod[._]memory[._]working[._]set|k8s[._]pod[._]phase|k8s[._]statefulset[._]desired[._]pods|k8s[._]statefulset[._]ready[._]pods|k8s[._]volume[._]available|k8s[._]volume[._]capacity|up|vault[._]core[._]unsealed|container[._]memory[._]working[._]set|k8s[._]container[._]memory[._]limit|k8s[._]container[._]ready|k8s[._]daemonset[._]desired[._]scheduled[._]nodes|k8s[._]daemonset[._]ready[._]nodes|k8s[._]job[._]failed[._]pods|k8s[._]node[._]memory[._]available)$")
+          - not IsMatch(metric.name, "^(?:argocd[._]app[._]info|egress[._]guard[._]refused[._]tunnels[._]total|k8s[._]container[._]restarts|k8s[._]deployment[._]available|k8s[._]deployment[._]desired|k8s[._]node[._]condition[._]ready|k8s[._]node[._]cpu[._]usage|k8s[._]node[._]filesystem[._]available|k8s[._]node[._]filesystem[._]capacity|k8s[._]node[._]filesystem[._]usage|k8s[._]node[._]memory[._]working[._]set|k8s[._]pod[._]cpu[._]usage|k8s[._]pod[._]memory[._]working[._]set|k8s[._]pod[._]phase|k8s[._]statefulset[._]desired[._]pods|k8s[._]statefulset[._]ready[._]pods|k8s[._]volume[._]available|k8s[._]volume[._]capacity|up|vault[._]core[._]unsealed|container[._]memory[._]working[._]set|k8s[._]container[._]memory[._]limit|k8s[._]container[._]ready|k8s[._]daemonset[._]desired[._]scheduled[._]nodes|k8s[._]daemonset[._]ready[._]nodes|k8s[._]job[._]failed[._]pods|k8s[._]node[._]memory[._]available|cnpg[._]pg[._]stat[._]archiver[._]last[._]archived[._]time|cnpg[._]pg[._]stat[._]archiver[._]last[._]failed[._]time|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]available[._]backup[._]timestamp|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]failed[._]backup[._]timestamp)$")
       k8s_attributes:
         auth_type: serviceAccount
         wait_for_metadata: true
@@ -208,7 +299,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: mitstack-telemetry-cluster
-  namespace: kube-system
+  namespace: mitstack-telemetry
 data:
   config.yaml: |
     receivers:
@@ -227,11 +318,22 @@ data:
                 - targets: [argocd-application-controller-metrics.argocd.svc:8082]
               metric_relabel_configs:
                 - {source_labels: [__name__], regex: argocd_app_info, action: keep}
+            - job_name: cloudnative-pg
+              kubernetes_sd_configs:
+                - role: pod
+                  selectors:
+                    - {role: pod, label: cnpg.io/podRole=instance}
+              relabel_configs:
+                - {source_labels: [__meta_kubernetes_pod_container_port_name], regex: metrics, action: keep}
+                # A failover can move the archive's times to another pod, so a rule follows a database by this name.
+                - {source_labels: [__meta_kubernetes_pod_label_cnpg_io_cluster], target_label: cnpg_cluster}
+              metric_relabel_configs:
+                - {source_labels: [__name__], regex: cnpg_pg_stat_archiver_last_archived_time|cnpg_pg_stat_archiver_last_failed_time|barman_cloud_cloudnative_pg_io_last_available_backup_timestamp|barman_cloud_cloudnative_pg_io_last_failed_backup_timestamp, action: keep}
     processors:
       # The backend bills each sample, so the cluster's own metrics leave only under a name the kit keeps.
       filter/kept:
         metric_conditions:
-          - not IsMatch(metric.name, "^(?:argocd[._]app[._]info|egress[._]guard[._]refused[._]tunnels[._]total|k8s[._]container[._]restarts|k8s[._]deployment[._]available|k8s[._]deployment[._]desired|k8s[._]node[._]condition[._]ready|k8s[._]node[._]cpu[._]usage|k8s[._]node[._]filesystem[._]available|k8s[._]node[._]filesystem[._]capacity|k8s[._]node[._]filesystem[._]usage|k8s[._]node[._]memory[._]working[._]set|k8s[._]pod[._]cpu[._]usage|k8s[._]pod[._]memory[._]working[._]set|k8s[._]pod[._]phase|k8s[._]statefulset[._]desired[._]pods|k8s[._]statefulset[._]ready[._]pods|k8s[._]volume[._]available|k8s[._]volume[._]capacity|up|vault[._]core[._]unsealed|container[._]memory[._]working[._]set|k8s[._]container[._]memory[._]limit|k8s[._]container[._]ready|k8s[._]daemonset[._]desired[._]scheduled[._]nodes|k8s[._]daemonset[._]ready[._]nodes|k8s[._]job[._]failed[._]pods|k8s[._]node[._]memory[._]available)$")
+          - not IsMatch(metric.name, "^(?:argocd[._]app[._]info|egress[._]guard[._]refused[._]tunnels[._]total|k8s[._]container[._]restarts|k8s[._]deployment[._]available|k8s[._]deployment[._]desired|k8s[._]node[._]condition[._]ready|k8s[._]node[._]cpu[._]usage|k8s[._]node[._]filesystem[._]available|k8s[._]node[._]filesystem[._]capacity|k8s[._]node[._]filesystem[._]usage|k8s[._]node[._]memory[._]working[._]set|k8s[._]pod[._]cpu[._]usage|k8s[._]pod[._]memory[._]working[._]set|k8s[._]pod[._]phase|k8s[._]statefulset[._]desired[._]pods|k8s[._]statefulset[._]ready[._]pods|k8s[._]volume[._]available|k8s[._]volume[._]capacity|up|vault[._]core[._]unsealed|container[._]memory[._]working[._]set|k8s[._]container[._]memory[._]limit|k8s[._]container[._]ready|k8s[._]daemonset[._]desired[._]scheduled[._]nodes|k8s[._]daemonset[._]ready[._]nodes|k8s[._]job[._]failed[._]pods|k8s[._]node[._]memory[._]available|cnpg[._]pg[._]stat[._]archiver[._]last[._]archived[._]time|cnpg[._]pg[._]stat[._]archiver[._]last[._]failed[._]time|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]available[._]backup[._]timestamp|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]failed[._]backup[._]timestamp)$")
       k8s_attributes:
         auth_type: serviceAccount
         wait_for_metadata: true
@@ -414,7 +516,7 @@ spec:
         app.kubernetes.io/name: mitstack-telemetry-node
       annotations:
         # The Collector reads its configuration only when it starts, so this hash of it restarts the copy on a new one.
-        mitstack.dev/config-sha256: "71a53c55ae8deb42c18b2d18e2ea695d502447beb30621fd530cf9658692bae4"
+        mitstack.dev/config-sha256: "07831fdb533a80e60f9ecd9fbe80617f247d20d07c56535acb538fb4c035f4aa"
     spec:
       priorityClassName: system-node-critical
       tolerations:
@@ -447,9 +549,6 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
-          resources:
-            requests: {cpu: 50m, memory: 128Mi}
-            limits: {memory: 512Mi}
           volumeMounts:
             - name: config
               mountPath: /etc/mitstack-telemetry
@@ -460,6 +559,9 @@ spec:
             - name: pods
               mountPath: /var/log/pods
               readOnly: true
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 512Mi}
       volumes:
         - name: config
           configMap:
@@ -526,9 +628,6 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
-          resources:
-            requests: {cpu: 50m, memory: 128Mi}
-            limits: {memory: 512Mi}
           volumeMounts:
             - name: config
               mountPath: /etc/mitstack-telemetry
@@ -536,6 +635,9 @@ spec:
             - name: token
               mountPath: /var/run/mitstack-telemetry
               readOnly: true
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 512Mi}
       volumes:
         - name: config
           configMap:
@@ -567,9 +669,11 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: mitstack-telemetry-cluster
-  namespace: kube-system
+  namespace: mitstack-telemetry
 spec:
   replicas: 1
+  # The pod starts once the lease job's next run writes its token, up to 15 minutes on, past the default of 600 seconds.
+  progressDeadlineSeconds: 1200
   strategy:
     type: Recreate
   selector:
@@ -579,8 +683,9 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: mitstack-telemetry-cluster
+        mitstack.dev/app: mitstack-telemetry-cluster
       annotations:
-        mitstack.dev/config-sha256: "2e7d1544a6b464980003f9b7db9ababb77732dae53c40bec46aa6547aa9d774b"
+        mitstack.dev/config-sha256: "61b6e591cf78b5dabbba16659be88f4868f864a647c8a2f8709757f7fcbe9509"
     spec:
       priorityClassName: system-cluster-critical
       nodeSelector:
@@ -589,7 +694,10 @@ spec:
         - key: node-role.kubernetes.io/control-plane
           operator: Exists
           effect: NoSchedule
-      serviceAccountName: mitstack-telemetry
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: mitstack-telemetry-cluster
       containers:
         - name: collector
           image: docker.io/otel/opentelemetry-collector-contrib:0.163.1@sha256:1175b03003053962012f5a231f5567f66a3e8fdb960c7835c0e48f7aa1555806
@@ -615,9 +723,6 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
-          resources:
-            requests: {cpu: 50m, memory: 128Mi}
-            limits: {memory: 512Mi}
           volumeMounts:
             - name: config
               mountPath: /etc/mitstack-telemetry
@@ -625,6 +730,10 @@ spec:
             - name: token
               mountPath: /var/run/mitstack-telemetry
               readOnly: true
+          # The admission policies ask a CPU limit of every pod outside the system namespaces.
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: "1", memory: 512Mi}
       volumes:
         - name: config
           configMap:

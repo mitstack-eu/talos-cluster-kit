@@ -45,6 +45,7 @@ func TestMesh_AdmitsADatabasesOwnInstancesTheOperatorAndTheNodeReportAloneOnAnIn
 	shop, ungenerated := instance("app-shop", "postgres"), instance("app-new", "postgres")
 	operator, slice := "cluster.local/ns/cnpg-system/sa/cloudnative-pg", "cluster.local/ns/app-a1/sa/default"
 	report, beside := "cluster.local/ns/mitstack-node/sa/mitstack-node-report", "cluster.local/ns/mitstack-node/sa/default"
+	collector, besideCollector := clusterCopyIdentity, "cluster.local/ns/mitstack-telemetry/sa/default"
 	sibling, otherDatabase, sameNamespace := "cluster.local/ns/app-shop/sa/postgres", "cluster.local/ns/app-blog/sa/orders", "cluster.local/ns/app-shop/sa/default"
 
 	for _, p := range policies[:2] {
@@ -70,6 +71,13 @@ func TestMesh_AdmitsADatabasesOwnInstancesTheOperatorAndTheNodeReportAloneOnAnIn
 		{shop, report, 8000, true, "the node report's call to the instance manager's status"},
 		{shop, report, 5432, false, "the node report's call to Postgres"},
 		{shop, report, 9187, false, "the node report's call to the metrics port"},
+		{shop, collector, 9187, true, "the Collector's cluster copy reading the metrics port"},
+		{shop, collector, 8000, false, "the Collector's cluster copy calling the instance manager"},
+		{shop, collector, 9188, false, "the Collector's cluster copy calling a port no policy names"},
+		{shop, besideCollector, 9187, false, "another account in the Collector's namespace calling the metrics port"},
+		{shop, slice, 9187, false, "a slice's call to the metrics port"},
+		{shop, "", 9187, false, "a call to the metrics port without a workload identity"},
+		{ungenerated, collector, 9187, true, "the Collector's cluster copy reading a database with no generated policy yet"},
 		{shop, beside, 8000, false, "another identity in the node report's namespace calling the instance manager"},
 		{ungenerated, "cluster.local/ns/app-new/sa/postgres", 8000, false, "a sibling of a database whose policy is not generated yet, refused as before"},
 		{ungenerated, operator, 8000, true, "the operator's call to an instance whose database has no generated policy yet"},

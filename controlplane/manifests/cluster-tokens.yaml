@@ -239,6 +239,22 @@ metadata:
   name: mitstack-telemetry-token
   namespace: kube-system
 ---
+# A pod mounts a Secret of its own namespace alone, so the lease job writes the one token here too, for the Collector's
+# cluster copy.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .TelemetryNamespace }}
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: mitstack-telemetry-token
+  namespace: {{ .TelemetryNamespace }}
+---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -261,6 +277,31 @@ kind: RoleBinding
 metadata:
   name: mitstack-telemetry-lease
   namespace: kube-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mitstack-telemetry-lease
+subjects:
+  - kind: ServiceAccount
+    name: mitstack-telemetry-lease
+    namespace: {{ .Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mitstack-telemetry-lease
+  namespace: {{ .TelemetryNamespace }}
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [mitstack-telemetry-token]
+    verbs: [patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mitstack-telemetry-lease
+  namespace: {{ .TelemetryNamespace }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role

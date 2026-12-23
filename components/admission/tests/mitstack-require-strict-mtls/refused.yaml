@@ -46,3 +46,34 @@ spec:
   portLevelMtls:
     8000:
       mode: PERMISSIVE
+---
+# The telemetry Collector calls each metrics port with its own identity, so the hosting set opens none to a call without one.
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: mitstack-openbao-metrics
+  namespace: openbao
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: openbao
+  mtls:
+    mode: STRICT
+  portLevelMtls:
+    9101:
+      mode: PERMISSIVE
+---
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: mitstack-egress-guard-metrics
+  namespace: mitstack-egress
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mitstack-egress-guard
+  mtls:
+    mode: STRICT
+  portLevelMtls:
+    4751:
+      mode: PERMISSIVE

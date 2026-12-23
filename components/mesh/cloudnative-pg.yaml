@@ -15,7 +15,8 @@ spec:
       mode: PERMISSIVE
 ---
 # Cilium sees a mesh call only on ztunnel's port 15008, so the ports it names for an instance are kept here: Postgres on
-# 5432, and the instance manager on 8000, beside which the node report reaches no other port.
+# 5432, the instance manager on 8000, beside which the node report reaches no other port, and the metrics listener on 9187
+# for the telemetry Collector's cluster copy alone.
 apiVersion: security.istio.io/v1
 kind: AuthorizationPolicy
 metadata:
@@ -29,13 +30,19 @@ spec:
   rules:
   - to:
     - operation:
-        notPorts: ["5432", "8000"]
+        notPorts: ["5432", "8000", "9187"]
   - from:
     - source:
         principals: ["cluster.local/ns/mitstack-node/sa/mitstack-node-report"]
     to:
     - operation:
         notPorts: ["8000"]
+  - from:
+    - source:
+        notPrincipals: ["cluster.local/ns/mitstack-telemetry/sa/mitstack-telemetry-cluster"]
+    to:
+    - operation:
+        ports: ["9187"]
 ---
 # Istio admits a call that any ALLOW policy of the instance matches, so the instance manager takes the operator and the
 # node report here, and its own database's instances through the policy mitstack-generate-database-peers writes for them.
@@ -62,3 +69,9 @@ spec:
     to:
     - operation:
         ports: ["8000"]
+  - from:
+    - source:
+        principals: ["cluster.local/ns/mitstack-telemetry/sa/mitstack-telemetry-cluster"]
+    to:
+    - operation:
+        ports: ["9187"]

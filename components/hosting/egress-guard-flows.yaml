@@ -25,7 +25,7 @@ specs:
         k8s:app.kubernetes.io/name: {{ .Guard }}
     toPorts:
     - ports: [{port: "{{ .Port }}", protocol: TCP}, {port: "15008", protocol: TCP}]
-- description: "The egress guard takes tunnels from the pods of guard-only namespaces alone, and the telemetry Collector's cluster copy reads its metrics port from outside the mesh. What it reaches is the policy the node report's policy writer keeps for it."
+- description: "The egress guard takes tunnels from the pods of guard-only namespaces alone, and the telemetry Collector's cluster copy alone reads its metrics port. What it reaches is the policy the node report's policy writer keeps for it."
   endpointSelector:
     matchLabels:
       k8s:io.kubernetes.pod.namespace: {{ .Namespace }}
@@ -38,7 +38,7 @@ specs:
     - ports: [{port: "{{ .Port }}", protocol: TCP}, {port: "15008", protocol: TCP}]
   - fromEndpoints:
     - matchLabels:
-        k8s:io.kubernetes.pod.namespace: kube-system
+        k8s:io.kubernetes.pod.namespace: {{ .CollectorNamespace }}
         k8s:app.kubernetes.io/name: {{ .Collector }}
     toPorts:
-    - ports: [{port: "{{ .MetricsPort }}", protocol: TCP}]
+    - ports: [{port: "{{ .MetricsPort }}", protocol: TCP}, {port: "15008", protocol: TCP}]

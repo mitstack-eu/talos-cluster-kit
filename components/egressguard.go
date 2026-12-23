@@ -82,7 +82,7 @@ func EgressGuardFlows(label, value string) (Manifest, error) {
 	host, _, _ := strings.Cut(EgressGuardAddress, ":")
 	out, err := tmpl.Execute(egressGuardFlows, map[string]any{"Name": EgressGuardFlowsName, "Label": label, "Value": value,
 		"Host": host, "Namespace": EgressGuardNamespace, "Guard": EgressGuardName, "Port": EgressGuardPort,
-		"MetricsPort": EgressGuardMetricsPort, "Collector": telemetryClusterCopy})
+		"MetricsPort": EgressGuardMetricsPort, "CollectorNamespace": TelemetryNamespace, "Collector": telemetryClusterCopy})
 	if err != nil {
 		return Manifest{}, err
 	}

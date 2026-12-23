@@ -985,22 +985,34 @@ func TestClusterTokens_EnrolOnAClusterThatReadsItsRepositoryWithADeployKeyWrites
 var leaseNow = time.Date(2026, 11, 14, 15, 0, 0, 0, time.UTC)
 
 const (
-	pushTokenSecretPath = "/api/v1/namespaces/kube-system/secrets/mitstack-telemetry-token"
-	nodeJobsPath        = "/apis/batch/v1/namespaces/mitstack-node/jobs"
-	accessReviewPath    = "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews"
-	accessReviewCall    = "POST " + accessReviewPath + " Bearer " + accountBearer
-	reportBearer        = "report-token-5e2b9c"
-	accountBearer       = "account-token-81d4f7"
+	pushTokenSecretPath   = "/api/v1/namespaces/kube-system/secrets/mitstack-telemetry-token"
+	copiedTokenSecretPath = "/api/v1/namespaces/mitstack-telemetry/secrets/mitstack-telemetry-token"
+	nodeJobsPath          = "/apis/batch/v1/namespaces/mitstack-node/jobs"
+	accessReviewPath      = "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews"
+	accessReviewCall      = "POST " + accessReviewPath + " Bearer " + accountBearer
+	reportBearer          = "report-token-5e2b9c"
+	accountBearer         = "account-token-81d4f7"
 )
+
+// leasedCalls are the calls of a run that leases a token, up to the one that lists its finished Jobs.
+var leasedCalls = []string{
+	"GET " + pushTokenSecretPath + " Bearer " + accountBearer,
+	"POST /v1/cluster-leases Bearer " + reportBearer,
+	"PATCH " + pushTokenSecretPath + " Bearer " + accountBearer,
+	"PATCH " + copiedTokenSecretPath + " Bearer " + accountBearer,
+	accessReviewCall, accessReviewCall,
+}
 
 // leaseStandIn is the platform's lease route and the Kubernetes API's push token Secret, recording each ask and patch.
 type leaseStandIn struct {
-	srv         *httptest.Server
-	seen        *[]string
-	asks        []map[string]any
-	patches     []map[string]any
-	patchTypes  []string
-	patchStatus int
+	srv     *httptest.Server
+	seen    *[]string
+	asks    []map[string]any
+	patches []map[string]any
+	// copies are the patches of the token Secret the Collector's cluster copy mounts.
+	copies []map[string]any
+	// refused is the one route, by method and path, the stand-in answers 403.
+	refused string
 	// unanswered is how many calls of each route, by method and path, the stand-in closes before it answers one.
 	unanswered map[string]int
 	routes     map[string]http.HandlerFunc
@@ -1019,30 +1031,25 @@ type leaseStandIn struct {
 // leasePlatform answers a lease with answer under status and holds secret, or no Secret when it is nil.
 func leasePlatform(t *testing.T, status int, answer, secret map[string]any) *leaseStandIn {
 	t.Helper()
-	s := &leaseStandIn{patchStatus: http.StatusOK, unanswered: map[string]int{}, jobs: []map[string]any{}, jobsStatus: http.StatusOK,
+	s := &leaseStandIn{unanswered: map[string]int{}, jobs: []map[string]any{}, jobsStatus: http.StatusOK,
 		jobPatchStatus: http.StatusOK, reviewStatus: http.StatusCreated, denied: map[string]bool{}}
 	decode := func(r *http.Request) map[string]any {
 		var body map[string]any
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 		return body
 	}
-	closes := func(w http.ResponseWriter, r *http.Request) bool {
-		route := r.Method + " " + r.URL.Path
-		if s.unanswered[route] == 0 {
-			return false
+	patched := func(patches *[]map[string]any) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "application/merge-patch+json", r.Header.Get("Content-Type"))
+			patch := decode(r)
+			*patches = append(*patches, patch)
+			written, _ := patch["stringData"].(map[string]any)
+			token, _ := written["token"].(string)
+			_ = json.NewEncoder(w).Encode(pushTokenSecret(token, ""))
 		}
-		s.unanswered[route]--
-		conn, _, err := w.(http.Hijacker).Hijack()
-		if assert.NoError(t, err) {
-			_ = conn.Close()
-		}
-		return true
 	}
 	s.routes = map[string]http.HandlerFunc{
 		"POST " + accessReviewPath: func(w http.ResponseWriter, r *http.Request) {
-			if closes(w, r) {
-				return
-			}
 			review := decode(r)
 			s.reviews = append(s.reviews, review)
 			verb, _ := testutil.Field(t, review, "spec", "resourceAttributes", "verb").(string)
@@ -1054,17 +1061,11 @@ func leasePlatform(t *testing.T, status int, answer, secret map[string]any) *lea
 			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "JobList", "items": s.jobs})
 		},
 		"POST /v1/cluster-leases": func(w http.ResponseWriter, r *http.Request) {
-			if closes(w, r) {
-				return
-			}
 			s.asks = append(s.asks, decode(r))
 			w.WriteHeader(status)
 			_ = json.NewEncoder(w).Encode(answer)
 		},
-		"GET " + pushTokenSecretPath: func(w http.ResponseWriter, r *http.Request) {
-			if closes(w, r) {
-				return
-			}
+		"GET " + pushTokenSecretPath: func(w http.ResponseWriter, _ *http.Request) {
 			if secret == nil {
 				w.WriteHeader(http.StatusNotFound)
 				_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "reason": "NotFound"})
@@ -1072,15 +1073,24 @@ func leasePlatform(t *testing.T, status int, answer, secret map[string]any) *lea
 			}
 			_ = json.NewEncoder(w).Encode(secret)
 		},
-		"PATCH " + pushTokenSecretPath: func(w http.ResponseWriter, r *http.Request) {
-			if closes(w, r) {
-				return
+		"PATCH " + pushTokenSecretPath:   patched(&s.patches),
+		"PATCH " + copiedTokenSecretPath: patched(&s.copies),
+	}
+	for route, answers := range s.routes {
+		s.routes[route] = func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case route == s.refused:
+				w.WriteHeader(http.StatusForbidden)
+			case s.unanswered[route] > 0:
+				s.unanswered[route]--
+				conn, _, err := w.(http.Hijacker).Hijack()
+				if assert.NoError(t, err) {
+					_ = conn.Close()
+				}
+			default:
+				answers(w, r)
 			}
-			s.patchTypes = append(s.patchTypes, r.Header.Get("Content-Type"))
-			s.patches = append(s.patches, decode(r))
-			w.WriteHeader(s.patchStatus)
-			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Secret"})
-		},
+		}
 	}
 	s.srv, s.seen = platformServing(t, http.StatusOK, enrolmentAnswer, s.routes)
 	return s
@@ -1160,20 +1170,15 @@ func TestClusterTokens_LeaseWritesThePushTokenAndItsExpiryIntoTheCollectorsSecre
 	run := runLease(t, s)
 
 	require.NoError(t, run.err, run.out)
-	assert.Equal(t, []string{
-		"GET " + pushTokenSecretPath + " Bearer " + accountBearer,
-		"POST /v1/cluster-leases Bearer " + reportBearer,
-		"PATCH " + pushTokenSecretPath + " Bearer " + accountBearer,
-		accessReviewCall, accessReviewCall,
-		"GET " + nodeJobsPath + " Bearer " + accountBearer,
-	}, *s.seen, "the report token goes to the platform alone and the job's own account to the Kubernetes API")
+	assert.Equal(t, append(slices.Clone(leasedCalls), "GET "+nodeJobsPath+" Bearer "+accountBearer), *s.seen,
+		"the report token goes to the platform alone and the job's own account to the Kubernetes API")
 	assert.Equal(t, []map[string]any{{"resource": "scaleway.cockpit", "want": map[string]any{"signals": "metrics,logs"}}}, s.asks)
 	assert.Equal(t, []map[string]any{{
 		"metadata": map[string]any{"annotations": map[string]any{"mitstack.dev/lease-expires-at": leaseClock(23 * time.Hour),
 			"mitstack.dev/lease-signals": "metrics,logs"}},
 		"stringData": map[string]any{"token": "push-token"},
 	}}, s.patches, "one merge patch carrying the token, its expiry and the signals it may write")
-	assert.Equal(t, []string{"application/merge-patch+json"}, s.patchTypes)
+	assert.Equal(t, []map[string]any{{"data": pushTokenSecret("push-token", "")["data"]}}, s.copies, "the cluster copy's Secret takes the token this run leased, and no second lease")
 }
 
 func TestClusterTokens_LeaseAsksForTracesWhenItsJobNamesThemAndForNothingButTheSignals(t *testing.T) {
@@ -1226,16 +1231,17 @@ func TestClusterTokens_LeaseRefusesSignalsOutsideTheTwoSetsItKnowsAndAsksForNoLe
 	}
 }
 
-func TestClusterTokens_LeaseLeavesATokenWithMoreThanElevenHoursLeftAlone(t *testing.T) {
+func TestClusterTokens_LeaseKeepsATokenWithMoreThanElevenHoursLeftAndGivesItToTheClusterCopy(t *testing.T) {
 	s := leasePlatform(t, http.StatusOK, leaseAnswer("fresh-push-token", leaseClock(23*time.Hour)),
 		pushTokenSecret("push-token", leaseClock(11*time.Hour+time.Minute)))
 
 	run := runLease(t, s)
 
 	require.NoError(t, run.err, run.out)
-	assert.Equal(t, []string{"GET " + pushTokenSecretPath + " Bearer " + accountBearer, accessReviewCall, accessReviewCall,
-		"GET " + nodeJobsPath + " Bearer " + accountBearer}, *s.seen,
-		"a run with nothing to do asks for no lease and, with no finished Job of its own lacking a TTL, writes nothing")
+	assert.Equal(t, []string{"GET " + pushTokenSecretPath + " Bearer " + accountBearer, "PATCH " + copiedTokenSecretPath + " Bearer " + accountBearer,
+		accessReviewCall, accessReviewCall, "GET " + nodeJobsPath + " Bearer " + accountBearer}, *s.seen,
+		"a run whose token lasts asks for no lease and, with no finished Job of its own lacking a TTL, writes the cluster copy's Secret alone")
+	assert.Equal(t, []map[string]any{{"data": pushTokenSecret("push-token", "")["data"]}}, s.copies, "a cluster copy new to the cluster gets the token its Secret lacks without waiting for a new lease")
 }
 
 func TestClusterTokens_LeaseRenewsATokenWithFewerThanElevenHoursLeft(t *testing.T) {
@@ -1289,7 +1295,7 @@ func callsOf(seen []string, route string) int {
 }
 
 func TestClusterTokens_LeaseAsksEachCallAgainThatMetNoAnswerAndWritesThePushToken(t *testing.T) {
-	for _, route := range []string{"GET " + pushTokenSecretPath, "POST /v1/cluster-leases", "PATCH " + pushTokenSecretPath} {
+	for _, route := range []string{"GET " + pushTokenSecretPath, "POST /v1/cluster-leases", "PATCH " + pushTokenSecretPath, "PATCH " + copiedTokenSecretPath} {
 		t.Run(route, func(t *testing.T) {
 			t.Parallel()
 			s := leasePlatform(t, http.StatusOK, leaseAnswer("push-token", leaseClock(23*time.Hour)), pushTokenSecret("", ""))
@@ -1400,15 +1406,16 @@ func TestClusterTokens_LeaseFailsNamingTheSecretItCannotReadAndAsksForNoLease(t 
 	assert.Empty(t, s.asks, "a lease asked for a token nothing can hold")
 }
 
-func TestClusterTokens_LeaseFailsNamingTheStatusWhenTheSecretRefusesThePatch(t *testing.T) {
-	s := leasePlatform(t, http.StatusOK, leaseAnswer("push-token", leaseClock(23*time.Hour)), pushTokenSecret("", ""))
-	s.patchStatus = http.StatusForbidden
+func TestClusterTokens_LeaseFailsNamingTheSecretItsNamespaceAndTheStatusWhenEitherSecretRefusesThePatch(t *testing.T) {
+	for namespace, path := range map[string]string{"kube-system": pushTokenSecretPath, "mitstack-telemetry": copiedTokenSecretPath} {
+		s := leasePlatform(t, http.StatusOK, leaseAnswer("push-token", leaseClock(23*time.Hour)), pushTokenSecret("", ""))
+		s.refused = "PATCH " + path
 
-	run := runLease(t, s)
+		run := runLease(t, s)
 
-	require.Error(t, run.err, "a lease whose patch was refused passed: %s", run.out)
-	assert.Contains(t, run.out, "mitstack-telemetry-token")
-	assert.Contains(t, run.out, "403")
+		require.Error(t, run.err, "a lease whose patch in %s was refused passed: %s", namespace, run.out)
+		assert.Contains(t, run.out, "mitstack-telemetry-token in "+namespace+": HTTP 403")
+	}
 }
 
 const (
@@ -1430,15 +1437,10 @@ func TestClusterTokens_LeaseSetsTheDayLongTTLOnItsOwnCronJobsFinishedJobsThatLac
 	run := runLease(t, s)
 
 	require.NoError(t, run.err, run.out)
-	assert.Equal(t, []string{
-		"GET " + pushTokenSecretPath + " Bearer " + accountBearer,
-		"POST /v1/cluster-leases Bearer " + reportBearer,
-		"PATCH " + pushTokenSecretPath + " Bearer " + accountBearer,
-		accessReviewCall, accessReviewCall,
-		"GET " + nodeJobsPath + " Bearer " + accountBearer,
-		"PATCH " + nodeJobsPath + "/mitstack-telemetry-lease-old-failed Bearer " + accountBearer,
-		"PATCH " + nodeJobsPath + "/mitstack-telemetry-lease-old-complete Bearer " + accountBearer,
-	}, *s.seen, "the lease's own work first, then a TTL on its own finished Jobs that lack one, under its own account")
+	assert.Equal(t, append(slices.Clone(leasedCalls), "GET "+nodeJobsPath+" Bearer "+accountBearer,
+		"PATCH "+nodeJobsPath+"/mitstack-telemetry-lease-old-failed Bearer "+accountBearer,
+		"PATCH "+nodeJobsPath+"/mitstack-telemetry-lease-old-complete Bearer "+accountBearer,
+	), *s.seen, "the lease's own work first, then a TTL on its own finished Jobs that lack one, under its own account")
 	var asked []any
 	for _, review := range s.reviews {
 		assert.Equal(t, "SelfSubjectAccessReview", review["kind"])
@@ -1493,12 +1495,7 @@ func TestClusterTokens_LeaseWritesItsTokenAndLeavesItsFinishedJobsToALaterRunWhi
 			run := runLease(t, s)
 
 			require.NoError(t, run.err, "a run whose right has not arrived ends as its own work ended: %s", run.out)
-			assert.Equal(t, []string{
-				"GET " + pushTokenSecretPath + " Bearer " + accountBearer,
-				"POST /v1/cluster-leases Bearer " + reportBearer,
-				"PATCH " + pushTokenSecretPath + " Bearer " + accountBearer,
-				accessReviewCall, accessReviewCall,
-			}, *s.seen, "the run asks both questions, then neither lists nor patches a Job")
+			assert.Equal(t, leasedCalls, *s.seen, "the run asks both questions, then neither lists nor patches a Job")
 			assert.Len(t, s.patches, 1, "the push token, written before the TTL step")
 			assert.Contains(t, run.out, "cluster-tokens: this job may not yet list and patch the Jobs in mitstack-node, "+
 				"so its finished Jobs gain the one-day TTL on a later run\n")

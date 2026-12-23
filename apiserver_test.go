@@ -164,10 +164,24 @@ func TestAPIServer_OnlyTheLeaseJobMayReadOrPatchThePushTokenSecretUnderTheRender
 
 		require.NoError(t, err, "%v as the lease job printed:\n%s", request, out)
 	}
+	inCopy := func(verb, name string) []string {
+		return []string{"kubectl", "auth", "can-i", verb, "secret/" + name, "-n", "mitstack-telemetry"}
+	}
+	out, err := server.asIn(t, "mitstack-node", "mitstack-telemetry-lease", nil, inCopy("patch", pushToken)...)
+	require.NoError(t, err, "the lease job fills the Secret the Collector's cluster copy mounts: %s", out)
+	for _, request := range [][]string{inCopy("get", pushToken), inCopy("patch", other), inCopy("create", pushToken)} {
+		out, err := server.asIn(t, "mitstack-node", "mitstack-telemetry-lease", nil, request...)
+
+		require.Error(t, err, "%v as the lease job printed:\n%s", request, out)
+		assert.Equal(t, "no", strings.TrimSpace(out), "%v as the lease job", request)
+	}
 	for _, tc := range []struct {
 		name, namespace, account string
 		request                  []string
 	}{
+		{"the Collector's cluster copy reads its push token through the API", "mitstack-telemetry", "mitstack-telemetry-cluster",
+			[]string{"kubectl", "get", "secret", pushToken, "-n", "mitstack-telemetry"}},
+		{"the Collector's cluster copy reads the node copy's push token", "mitstack-telemetry", "mitstack-telemetry-cluster", get(pushToken)},
 		{"the lease job reads another Secret", "mitstack-node", "mitstack-telemetry-lease", get(other)},
 		{"the lease job patches another Secret", "mitstack-node", "mitstack-telemetry-lease", patch(other)},
 		{"the lease job lists kube-system's Secrets", "mitstack-node", "mitstack-telemetry-lease", []string{"kubectl", "get", "secrets", "-n", "kube-system"}},

@@ -225,23 +225,20 @@ func TestHosting_LetsOpenBaosRolloutJobReachTheAPIServerAloneAndNoPodReachIt(t *
 		"no flow between the Job and a member, whose port 8200 the Job never calls")
 }
 
-func TestHosting_LetsTheCollectorsClusterCopyAloneReachOpenBaosMetricsListenerAndOnlyFromOutsideTheMesh(t *testing.T) {
+func TestHosting_LetsTheCollectorsClusterCopyAloneReachOpenBaosMetricsListenerAndOnlyUnderItsOwnIdentity(t *testing.T) {
 	set := hostingSet(t, testutil.HostingInputs(t))
 	port := openBaoMetricsPort(t, set)
 	collector := collectorDocs(t, set, testutil.TelemetryExport())
-	pods := map[string]testutil.CiliumEndpoint{"OpenBao": testutil.Endpoint("openbao", nil, map[string]string{"app.kubernetes.io/name": "openbao"})}
-	for _, which := range collectorCopies {
-		pods["the Collector's "+which+" copy"] = testutil.Endpoint("kube-system", nil, testutil.Labels(t, podTemplate(t, collector, which), "metadata", "labels"))
-	}
+	pods := collectorPods(t, collector, map[string]testutil.CiliumEndpoint{"OpenBao": testutil.Endpoint("openbao", nil, map[string]string{"app.kubernetes.io/name": "openbao"})})
 	flows := namedDocument(t, testutil.Manifest(t, "mitstack-hosting-flows", set.Served), "CiliumClusterwideNetworkPolicy", "mitstack-hosting-flows")
 	ports := namedDocument(t, testutil.Manifest(t, "mitstack-hosting-mesh", set.Served), "AuthorizationPolicy", "mitstack-openbao-ports")
 
 	onMetrics := slices.DeleteFunc(testutil.Grants(t, flows, pods, "OpenBao"), func(g string) bool { return !strings.Contains(g, strconv.Itoa(port)) })
 
-	assert.Equal(t, []string{fmt.Sprintf("ingress with the Collector's cluster copy on %d/TCP", port)}, onMetrics, "who reaches OpenBao's metrics listener")
-	assert.False(t, testutil.Denies(t, ports, "", port), "the cluster copy's call, which carries no workload identity")
-	for _, principal := range []string{"cluster.local/ns/external-secrets/sa/external-secrets", "cluster.local/ns/openbao/sa/openbao"} {
-		assert.True(t, testutil.Denies(t, ports, principal, port), "a call from %s, which Cilium admits on 15008 inside the mesh", principal)
+	assert.Equal(t, []string{fmt.Sprintf("ingress with the Collector's cluster copy on %d/TCP 15008/TCP", port)}, onMetrics, "who reaches OpenBao's metrics listener")
+	assert.False(t, testutil.Denies(t, ports, clusterCopyIdentity, port), "the cluster copy's call")
+	for _, principal := range []string{"", "cluster.local/ns/external-secrets/sa/external-secrets", "cluster.local/ns/openbao/sa/openbao", "cluster.local/ns/mitstack-telemetry/sa/default"} {
+		assert.True(t, testutil.Denies(t, ports, principal, port), "a call from %q, which Cilium may admit on 15008 inside the mesh", principal)
 	}
 }
 
@@ -249,11 +246,8 @@ func TestHosting_LetsEveryPodInAnAppsNamespacePushToTheCollectorsNodeCopyOnItsOT
 	set := hostingSet(t, testutil.HostingInputs(t))
 	collector := collectorDocs(t, set, testutil.TelemetryExport())
 	port := testutil.Field(t, testutil.Named(t, collector, "Service", "mitstack-telemetry-otlp"), "spec", "ports", "0", "targetPort")
-	pods := map[string]testutil.CiliumEndpoint{"an app pod": sliceEndpoints["app"], "a database slice's pod": sliceEndpoints["instance"],
-		"kube-dns": testutil.Endpoint("kube-system", nil, map[string]string{"k8s-app": "kube-dns"}), "a cert-manager pod": testutil.Endpoint("cert-manager", nil, nil)}
-	for _, which := range collectorCopies {
-		pods["the Collector's "+which+" copy"] = testutil.Endpoint("kube-system", nil, testutil.Labels(t, podTemplate(t, collector, which), "metadata", "labels"))
-	}
+	pods := collectorPods(t, collector, map[string]testutil.CiliumEndpoint{"an app pod": sliceEndpoints["app"], "a database slice's pod": sliceEndpoints["instance"],
+		"kube-dns": testutil.Endpoint("kube-system", nil, map[string]string{"k8s-app": "kube-dns"}), "a cert-manager pod": testutil.Endpoint("cert-manager", nil, nil)})
 	flows := namedDocument(t, testutil.Manifest(t, "mitstack-hosting-flows", set.Served), "CiliumClusterwideNetworkPolicy", "mitstack-hosting-flows")
 	push := fmt.Sprintf("egress with the Collector's node copy on %v/TCP", port)
 
@@ -745,28 +739,24 @@ func hostingEgress(t *testing.T, pod testutil.CiliumEndpoint) []string {
 	return slices.DeleteFunc(slices.Compact(grants), func(g string) bool { return !strings.HasPrefix(g, "egress") })
 }
 
-func TestHosting_LetsCertManagerReachOnlyTheAPIServerClusterDNSLetsEncryptsTwoACMEAPIsAWSSTSAndRoute53On443AndAppHostnamesOn80(t *testing.T) {
-	assert.Equal(t, []string{
-		"egress to *.apps.mitstack.dev on 80/TCP",
-		"egress to acme-staging-v02.api.letsencrypt.org on 443/TCP",
-		"egress to acme-v02.api.letsencrypt.org on 443/TCP",
-		"egress to entity kube-apiserver",
-		"egress to route53.amazonaws.com on 443/TCP",
-		"egress to sts.*.amazonaws.com on 443/TCP",
-		"egress to sts.amazonaws.com on 443/TCP",
-		"egress with cluster DNS on 53/UDP 53/TCP through the DNS proxy",
-	}, hostingEgress(t, testutil.Endpoint("cert-manager", nil, map[string]string{"app.kubernetes.io/name": "cert-manager", "app.kubernetes.io/component": "controller", "mitstack.dev/app": "cert-manager"})), "cert-manager's flows")
-}
-
-func TestHosting_LetsNoCertManagerPodButTheControllerReachLetsEncryptsStagingAPIAWSSTSOrRoute53(t *testing.T) {
-	before := []string{"egress to *.apps.mitstack.dev on 80/TCP", "egress to acme-v02.api.letsencrypt.org on 443/TCP", "egress to entity kube-apiserver", "egress with cluster DNS on 53/UDP 53/TCP through the DNS proxy"}
-	for name, labels := range map[string]map[string]string{
-		"the CA injector": {"app.kubernetes.io/name": "cainjector", "app.kubernetes.io/component": "cainjector", "mitstack.dev/app": "cert-manager-cainjector"},
-		"the webhook":     {"app.kubernetes.io/name": "webhook", "app.kubernetes.io/component": "webhook", "mitstack.dev/app": "cert-manager-webhook"},
-		"trust-manager":   {"app.kubernetes.io/name": "trust-manager", "mitstack.dev/app": "trust-manager"},
-	} {
-		assert.Equal(t, before, hostingEgress(t, testutil.Endpoint("cert-manager", nil, labels)), "%s's flows, since only the controller solves a DNS-01 challenge", name)
+func TestHosting_LetsCertManagersPodsAloneReachAnyNameAndOn80AloneAndItsControllerAloneTheStagingAPIAWSSTSAndRoute53(t *testing.T) {
+	every := []string{"egress to * on 80/TCP", "egress to acme-v02.api.letsencrypt.org on 443/TCP", "egress to entity kube-apiserver", "egress with cluster DNS on 53/UDP 53/TCP through the DNS proxy"}
+	dns01 := []string{"egress to acme-staging-v02.api.letsencrypt.org on 443/TCP", "egress to route53.amazonaws.com on 443/TCP", "egress to sts.*.amazonaws.com on 443/TCP", "egress to sts.amazonaws.com on 443/TCP"}
+	set, certManagers := hostingSet(t, testutil.HostingInputs(t)), map[string][]string{}
+	for _, m := range slices.Concat(set.Served, set.Inline) {
+		for _, w := range testutil.Workloads(t, testutil.Documents(t, m.Bytes)) {
+			flows := hostingEgress(t, testutil.Endpoint(w.Namespace, nil, testutil.Labels(t, w.Template, "metadata", "labels")))
+			if w.Namespace == components.CertManagerNamespace {
+				certManagers[w.Name] = flows
+			} else {
+				assert.NotContains(t, strings.Join(flows, "\n"), "egress to * on", "%s's flows", w)
+			}
+		}
 	}
+
+	assert.Equal(t, map[string][]string{"cert-manager": slices.Sorted(slices.Values(slices.Concat(every, dns01))),
+		"cert-manager-cainjector": every, "cert-manager-webhook": every, "trust-manager": every}, certManagers, "only the controller solves a DNS-01 challenge")
+	assert.NotContains(t, strings.Join(slices.Concat(hostingEgress(t, sliceEndpoints["app"]), hostingEgress(t, sliceEndpoints["instance"])), "\n"), "egress to * on", "an app's and a database's flows")
 }
 
 func TestHosting_CertManagersControllerRunsAsTheAccountTheKitNamesAndChecksADNS01RecordThroughClusterDNSAlone(t *testing.T) {

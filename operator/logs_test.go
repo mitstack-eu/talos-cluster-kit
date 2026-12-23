@@ -648,6 +648,7 @@ func TestLogsReader_ARequestNamingNoFilterAnswersThePlaceableLinesOfItsOwnSubscr
 			assert.Equal(t, clusterSub, q.labels["mitstack_subscription_id"])
 			assert.ElementsMatch(t, slices.Concat(operator.SystemNamespaces, []string{""}, tc.own), q.namespaces, "the system's, the node lines' and the org's own namespaces alone")
 			assert.Contains(t, q.namespaces, "mitstack-service-probe")
+			assert.Contains(t, q.namespaces, "mitstack-telemetry", "the Collector's cluster copy runs there")
 		})
 	}
 }

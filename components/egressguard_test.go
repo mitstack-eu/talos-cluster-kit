@@ -248,13 +248,11 @@ func TestHostingServed_ServesTheGuardsRefusalCounterOnAMetricsPortOfItsOwnThatIt
 }
 
 // A copy's call inside the mesh reaches Cilium on 15008 whatever port it is for, so the mesh keeps the metrics port
-// for a caller outside it, and Cilium narrows that caller to the Collector.
-func TestHostingFlows_LetTheCollectorsClusterCopyAloneReachTheGuardsMetricsPortAndOnlyFromOutsideTheMesh(t *testing.T) {
+// for the Collector's own identity.
+func TestHostingFlows_LetTheCollectorsClusterCopyAloneReachTheGuardsMetricsPortAndOnlyUnderItsOwnIdentity(t *testing.T) {
 	pods, flows := guardFlows(t)
 	collector := collectorDocs(t, components.HostingServed(), testutil.TelemetryExport())
-	for _, which := range collectorCopies {
-		pods["the Collector's "+which+" copy"] = testutil.Endpoint("kube-system", nil, testutil.Labels(t, podTemplate(t, collector, which), "metadata", "labels"))
-	}
+	pods = collectorPods(t, collector, pods)
 	ports := testutil.Named(t, guardDocs(t), "AuthorizationPolicy", "mitstack-egress-guard-ports")
 	metrics := components.EgressGuardMetricsPort
 	copyOf := "cluster.local/ns/copies-example-block/sa/mitstack-copy-example-block"
@@ -262,9 +260,10 @@ func TestHostingFlows_LetTheCollectorsClusterCopyAloneReachTheGuardsMetricsPortA
 	grants := grantsOf(t, pods, flows, "the guard")
 	onMetrics := slices.DeleteFunc(slices.Clone(grants), func(g string) bool { return !strings.Contains(g, strconv.Itoa(metrics)+"/TCP") })
 
-	assert.Equal(t, []string{"ingress with the Collector's cluster copy on " + strconv.Itoa(metrics) + "/TCP"}, onMetrics, "who reaches the guard's metrics port")
+	assert.Equal(t, []string{"ingress with the Collector's cluster copy on " + strconv.Itoa(metrics) + "/TCP 15008/TCP"}, onMetrics, "who reaches the guard's metrics port")
 	assert.Contains(t, grants, "ingress with a copy on 4750/TCP 15008/TCP", "a copy still reaches the tunnel port")
-	assert.False(t, testutil.Denies(t, ports, "", metrics), "the cluster copy's call, which carries no workload identity")
+	assert.False(t, testutil.Denies(t, ports, clusterCopyIdentity, metrics), "the cluster copy's call")
+	assert.True(t, testutil.Denies(t, ports, "", metrics), "a call that carries no workload identity")
 	assert.True(t, testutil.Denies(t, ports, copyOf, metrics), "a copy's call, which Cilium admits on 15008 inside the mesh")
 	assert.False(t, testutil.Denies(t, ports, copyOf, components.EgressGuardPort), "a copy's tunnel")
 	assert.True(t, testutil.Denies(t, ports, copyOf, metrics+1), "a port the guard serves nothing on")

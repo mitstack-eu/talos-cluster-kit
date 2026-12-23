@@ -240,7 +240,10 @@ func (s *store) runEngineJob(t *testing.T, name string) (string, []string, error
 	maps.Copy(env, set)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
+	// The test touches the store only between Jobs, so taking the lock before and after one hands it over to the members.
+	s.mu.Lock()
 	s.changes = nil
+	s.mu.Unlock()
 	var out []byte
 	var err error
 	for range testutil.Field(t, job, "spec", "backoffLimit").(int) + 1 {
@@ -254,6 +257,8 @@ func (s *store) runEngineJob(t *testing.T, name string) (string, []string, error
 		}
 	}
 	require.NoError(t, ctx.Err(), "the script ran past a minute:\n%s", out)
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return string(out), s.changes, err
 }
 

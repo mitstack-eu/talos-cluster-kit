@@ -36,6 +36,8 @@ write_files:
         chain forward {
           type filter hook forward priority filter; policy drop;
           ct state established,related accept
+{{- /* A router must not forward a packet to a link-local address, RFC 3927 section 7, whatever ports the block opens. */}}
+          ip daddr 169.254.0.0/16 drop
           ip saddr {{ .Network }} ip daddr { {{ .Resolvers }} } meta l4proto { tcp, udp } th dport 53 accept
           ip saddr {{ .Network }} udp dport 123 accept
           ip saddr {{ .Network }} tcp dport { {{ .EgressPorts }} } accept

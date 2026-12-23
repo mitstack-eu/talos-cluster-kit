@@ -14,12 +14,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/rollout"
+	"go.yaml.in/yaml/v4"
 )
 
 const (
@@ -101,17 +103,28 @@ type harborRun struct {
 	askForBucket func(ctx context.Context) (created bool, refusal string, err error)
 	runCheck     func(ctx context.Context) (string, error)
 	// setupSucceeded waits until OpenBao's setup Job has succeeded, openBaoSync says how OpenBao's last sync ended, and
-	// runEngineAccount runs the engine's account Job and returns its log.
+	// settleEngine and runEngineAccount run the engine's settle and account Jobs and return their logs.
 	setupSucceeded   func(ctx context.Context) (time.Time, error)
-	openBaoSync      func(ctx context.Context) (string, error)
+	openBaoSync      func(ctx context.Context) (lastSync, error)
+	settleEngine     func(ctx context.Context) (string, error)
 	runEngineAccount func(ctx context.Context) (string, error)
+	upgrade          engineUpgrade
+}
+
+// engineUpgrade is an upgrade of a cluster whose OpenBao already ran the Harbor engine, and zero for any other run.
+type engineUpgrade struct {
+	began time.Time
+	// unread says why the run could not tell whether the engine ran before the upgrade.
+	unread error
 }
 
 // checkHarbor checks the run's Harbor on the live cluster repository, cluster and Scaleway.
-func checkHarbor(ctx context.Context, in inputs, a *access) error {
+func checkHarbor(ctx context.Context, in inputs, a *access, upgrade engineUpgrade) error {
+	repo := string(in.label) + "-cluster"
 	return checkHarborWith(ctx, in, harborRun{
+		upgrade: upgrade,
 		inRepository: func(ctx context.Context, jobs []string) (map[string]bool, error) {
-			return setupJobsInRepository(ctx, newGitHub(in), string(in.label)+"-cluster", jobs)
+			return setupJobsInRepository(ctx, newGitHub(in), repo, jobs)
 		},
 		started:      func(ctx context.Context) (map[string]time.Time, error) { return setupJobsStarted(ctx, a) },
 		askForBucket: func(ctx context.Context) (bool, string, error) { return askForBucket(ctx, in) },
@@ -119,7 +132,15 @@ func checkHarbor(ctx context.Context, in inputs, a *access) error {
 			return runFromCronJob(ctx, a, in, components.HarborCheckJob)
 		},
 		setupSucceeded: func(ctx context.Context) (time.Time, error) { return setupSucceeded(ctx, a) },
-		openBaoSync:    func(ctx context.Context) (string, error) { return openBaoSync(ctx, a) },
+		openBaoSync:    func(ctx context.Context) (lastSync, error) { return openBaoSync(ctx, a) },
+		settleEngine: func(ctx context.Context) (string, error) {
+			var manifest string
+			if err := newGitHub(in).raw(ctx, "/repos/"+url.PathEscape(in.githubOwner)+"/"+url.PathEscape(repo)+"/contents/"+
+				rollout.ComponentFile(components.OpenBaoName), &manifest); err != nil {
+				return "", err
+			}
+			return runSettleJob(ctx, a, in, manifest)
+		},
 		runEngineAccount: func(ctx context.Context) (string, error) {
 			return runFromCronJob(ctx, a, in, components.HarborEngineJob)
 		},
@@ -127,7 +148,8 @@ func checkHarbor(ctx context.Context, in inputs, a *access) error {
 }
 
 // checkHarborWith judges the setup Jobs before it asks Scaleway for a bucket Harbor stores in, so a missing Job fails the
-// run before any storage exists, and asks for no bucket while Harbor keeps its layers on the cluster's disks.
+// run before any storage exists, and asks for no bucket while Harbor keeps its layers on the cluster's disks. An upgrade
+// can outlast the setup Jobs' Events, so it checks the engine even then.
 func checkHarborWith(ctx context.Context, in inputs, run harborRun) error {
 	jobs := harborSetupJobs(in)
 	inRepository, err := run.inRepository(ctx, jobs)
@@ -143,7 +165,11 @@ func checkHarborWith(ctx context.Context, in inputs, run harborRun) error {
 		say("%s", line)
 	}
 	if judged != nil {
-		return fmt.Errorf("Harbor's setup Jobs: %w", judged)
+		judged = fmt.Errorf("Harbor's setup Jobs: %w", judged)
+		if run.upgrade == (engineUpgrade{}) {
+			return judged
+		}
+		return errors.Join(judged, checkEngine(ctx, run))
 	}
 	if !in.harborOnDisk {
 		created, refusal, err := run.askForBucket(ctx)
@@ -156,7 +182,7 @@ func checkHarborWith(ctx context.Context, in inputs, run harborRun) error {
 			say("Scaleway refused the bucket %s: %s; the run goes on without storage", in.label.harborBucket(), refusal)
 		}
 	}
-	engine := checkEngineAccount(ctx, run)
+	engine := checkEngine(ctx, run)
 	log, err := run.runCheck(ctx)
 	if log != "" {
 		say("the Harbor check's log:\n%s", log)
@@ -237,19 +263,101 @@ func setupJobsStarted(ctx context.Context, a *access) (map[string]time.Time, err
 	return started, nil
 }
 
-// checkEngineAccount fails unless one of two runs of the engine's account Job, since the first may only make the account,
-// ends with Harbor taking the account OpenBao's engine holds.
-func checkEngineAccount(ctx context.Context, run harborRun) error {
+// beforeEngineUpgrade waits, before an upgrade's first call, until the setup Job of a cluster that lists a pushing
+// repository mounted the engine, since the upgrade of a cluster that never ran it says nothing of a rebuilt one.
+func beforeEngineUpgrade(ctx context.Context, open func(ctx context.Context) (*access, error)) engineUpgrade {
+	a, err := open(ctx)
+	if err != nil {
+		return engineUpgrade{unread: err}
+	}
+	defer a.close()
+	say("waiting until OpenBao's setup Job has succeeded, up to %s, since the upgrade must find the Harbor engine mounted", firstSetupWait)
+	at, err := setupSucceeded(ctx, a)
+	if err != nil && strings.Contains(err.Error(), "answered 404") {
+		say("the cluster lists no repository that pushes to Harbor yet, so the run judges no sync of OpenBao for this upgrade")
+		return engineUpgrade{}
+	}
+	if err != nil {
+		return engineUpgrade{unread: err}
+	}
+	say("OpenBao's setup Job last succeeded at %s, before this run's upgrade", at.UTC().Format(time.RFC3339))
+	return engineUpgrade{began: time.Now()}
+}
+
+// checkEngine reads OpenBao's last sync and each member's engine, then the account the engine holds at Harbor.
+func checkEngine(ctx context.Context, run harborRun) error {
 	at, err := run.setupSucceeded(ctx)
 	if err != nil {
 		return err
 	}
 	say("OpenBao's setup Job, which this run never starts, last succeeded at %s", at.UTC().Format(time.RFC3339))
-	synced, err := run.openBaoSync(ctx)
+	return errors.Join(checkEngineMembers(ctx, run), checkEngineAccount(ctx, run))
+}
+
+// checkEngineMembers fails unless the settle Job names the pinned engine on each member and reloaded none, retrying a Job
+// that failed once. It starts none after a sync it judged wrong, since a reload would hide what that sync left.
+func checkEngineMembers(ctx context.Context, run harborRun) error {
+	last, err := run.openBaoSync(ctx)
 	if err != nil {
 		return fmt.Errorf("reading OpenBao's last sync: %w", err)
 	}
-	say("%s", synced)
+	say("%s", last)
+	if err := run.upgrade.judge(last); err != nil {
+		return err
+	}
+	for range 2 {
+		var log string
+		log, err = run.settleEngine(ctx)
+		if log != "" {
+			say("the engine's settle Job's log:\n%s", log)
+		}
+		if strings.Contains(log, "reloading the Harbor engine") {
+			return errors.New("the run's settle Job had to reload the engine, so it was stopped on a member after the last sync")
+		}
+		if err == nil {
+			return judgeEngineMembers(log)
+		}
+	}
+	return fmt.Errorf("the engine's settle Job: %w", err)
+}
+
+// judgeEngineMembers fails unless the settle Job's log names the pinned engine on every OpenBao member.
+func judgeEngineMembers(log string) error {
+	var unproven []string
+	for i := range components.OpenBaoMembers {
+		pod, host := components.OpenBaoMember(i)
+		if !strings.Contains(log, host+":8200 runs the Harbor engine of SHA-256 "+components.HarborEngineSHA256()) {
+			unproven = append(unproven, pod)
+		}
+	}
+	if len(unproven) > 0 {
+		return fmt.Errorf("the engine's settle Job names no Harbor engine of SHA-256 %s on %s", components.HarborEngineSHA256(), strings.Join(unproven, ", "))
+	}
+	return nil
+}
+
+// judge fails unless last finished since the upgrade began, with both engine Jobs succeeded.
+func (u engineUpgrade) judge(last lastSync) error {
+	switch {
+	case u.unread != nil:
+		return fmt.Errorf("the run cannot tell whether OpenBao ran the Harbor engine before this upgrade: %w", u.unread)
+	case u.began.IsZero():
+		return nil
+	case last.finished.Before(u.began):
+		return fmt.Errorf("Argo CD's last sync of %s finished at %s, before this run's upgrade began at %s", openBaoApplication,
+			last.finished.UTC().Format(time.RFC3339), u.began.UTC().Format(time.RFC3339))
+	}
+	for _, job := range []string{components.HarborEngineRegisterJob, components.HarborEngineSettleJob} {
+		if !slices.Contains(last.hooks, hookEnd{job, "Succeeded"}) {
+			return fmt.Errorf("%s did not succeed in the upgrade: %s", job, last)
+		}
+	}
+	return nil
+}
+
+// checkEngineAccount fails unless one of two runs of the engine's account Job, since the first may only make the account,
+// ends with Harbor taking the account OpenBao's engine holds.
+func checkEngineAccount(ctx context.Context, run harborRun) error {
 	for range 2 {
 		log, err := run.runEngineAccount(ctx)
 		if log != "" {
@@ -265,10 +373,31 @@ func checkEngineAccount(ctx context.Context, run harborRun) error {
 	return errors.New("two runs of the engine's account Job never read Harbor taking the account OpenBao's engine holds")
 }
 
-// openBaoSync says when Argo CD's last sync of OpenBao finished and how each hook it ran ended, of which the engine's
-// settle Job succeeds only once every member runs the pinned engine.
-func openBaoSync(ctx context.Context, a *access) (string, error) {
-	name := rollout.ApplicationPrefix + components.OpenBaoName
+// openBaoApplication is Argo CD's Application of OpenBao.
+const openBaoApplication = rollout.ApplicationPrefix + components.OpenBaoName
+
+// lastSync is when Argo CD's last sync of OpenBao finished and how each hook it ran ended, of which the engine's settle
+// Job succeeds only once every member runs the pinned engine.
+type lastSync struct {
+	finished time.Time
+	hooks    []hookEnd
+}
+
+type hookEnd struct{ name, phase string }
+
+func (s lastSync) String() string {
+	line := fmt.Sprintf("Argo CD's last sync of %s finished at %s", openBaoApplication, s.finished.UTC().Format(time.RFC3339))
+	if len(s.hooks) == 0 {
+		return line + " and ran no hook, so it says nothing of the engine"
+	}
+	var ended []string
+	for _, h := range s.hooks {
+		ended = append(ended, h.name+" "+h.phase)
+	}
+	return line + ": " + strings.Join(ended, ", ")
+}
+
+func openBaoSync(ctx context.Context, a *access) (lastSync, error) {
 	var app struct {
 		Status struct {
 			OperationState struct {
@@ -283,21 +412,39 @@ func openBaoSync(ctx context.Context, a *access) (string, error) {
 			} `json:"operationState"`
 		} `json:"status"`
 	}
-	if err := a.get(ctx, "/apis/argoproj.io/v1alpha1/namespaces/argocd/applications/"+name, &app); err != nil {
-		return "", err
+	if err := a.get(ctx, "/apis/argoproj.io/v1alpha1/namespaces/argocd/applications/"+openBaoApplication, &app); err != nil {
+		return lastSync{}, err
 	}
-	last := app.Status.OperationState
-	line := fmt.Sprintf("Argo CD's last sync of %s finished at %s", name, last.FinishedAt.UTC().Format(time.RFC3339))
-	var hooks []string
-	for _, r := range last.SyncResult.Resources {
+	last := lastSync{finished: app.Status.OperationState.FinishedAt}
+	for _, r := range app.Status.OperationState.SyncResult.Resources {
 		if r.HookType != "" {
-			hooks = append(hooks, r.Name+" "+r.HookPhase)
+			last.hooks = append(last.hooks, hookEnd{r.Name, r.HookPhase})
 		}
 	}
-	if len(hooks) == 0 {
-		return line + " and ran no hook, so it says nothing of the engine", nil
+	return last, nil
+}
+
+// runSettleJob runs the settle Job the cluster repository's OpenBao manifest holds once as a Job of the run's own, since
+// Argo CD deletes its own once it succeeded, and returns its log.
+func runSettleJob(ctx context.Context, a *access, in inputs, manifest string) (string, error) {
+	docs := yaml.NewDecoder(strings.NewReader(manifest))
+	for {
+		var doc struct {
+			Kind     string
+			Metadata struct{ Name, Namespace string }
+			Spec     map[string]any
+		}
+		err := docs.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			return "", fmt.Errorf("the cluster repository's OpenBao manifest holds no Job %s", components.HarborEngineSettleJob)
+		}
+		if err != nil {
+			return "", fmt.Errorf("reading the cluster repository's OpenBao manifest: %w", err)
+		}
+		if doc.Kind == "Job" && doc.Metadata.Name == components.HarborEngineSettleJob {
+			return runOwnJob(ctx, a, in, doc.Metadata.Namespace, doc.Metadata.Name, doc.Spec)
+		}
 	}
-	return line + ": " + strings.Join(hooks, ", "), nil
 }
 
 // setupSucceeded waits until OpenBao's hourly setup Job, which mounts the engine and writes the login role its account
@@ -353,12 +500,15 @@ func runFromCronJob(ctx context.Context, a *access, in inputs, cronJob string) (
 	if err := a.get(ctx, ns+"/cronjobs/"+cronJob, &cron); err != nil {
 		return "", fmt.Errorf("reading the CronJob %s: %w", cronJob, err)
 	}
-	// The label stays out of the name, which Kubernetes caps at 63 characters.
-	name := cronJob + "-" + strconv.FormatInt(time.Now().Unix(), 36)
-	job := map[string]any{"apiVersion": "batch/v1", "kind": "Job",
-		"metadata": map[string]any{"name": name, "labels": map[string]string{loopLabel: string(in.label)}},
-		"spec":     cron.Spec.JobTemplate.Spec}
-	return a.runJob(ctx, components.HarborNamespace, name, job)
+	return runOwnJob(ctx, a, in, components.HarborNamespace, cronJob, cron.Spec.JobTemplate.Spec)
+}
+
+// runOwnJob runs spec as a Job named after of and the time, which leaves the run's label out of the name, since
+// Kubernetes caps it at 63 characters.
+func runOwnJob(ctx context.Context, a *access, in inputs, namespace, of string, spec map[string]any) (string, error) {
+	name := of + "-" + strconv.FormatInt(time.Now().Unix(), 36)
+	return a.runJob(ctx, namespace, name, map[string]any{"apiVersion": "batch/v1", "kind": "Job",
+		"metadata": map[string]any{"name": name, "labels": map[string]string{loopLabel: string(in.label)}}, "spec": spec})
 }
 
 // bucketObjects reads one page of a ListObjectsV2 answer, with the token of the next page when there is one.

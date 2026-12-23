@@ -59,7 +59,7 @@ the order a block uses them.
 | `noderollout` | Renders the Job that gives each running node of one zone the machine configuration a release renders for it, without a reboot, and the Talos release the kit pins, one node at a time. It also holds the gate a zone must pass before the next zone starts, as [How the rollout Job gives each node the release](#how-the-rollout-job-gives-each-node-the-release) explains | `Job`, `Rollout`, `Release`, `Path`, `IsPath`, `JobName`, `Baseline`, `ReadBaseline`, `RecordedBaseline` |
 | `report` | Renders the node report, a CronJob that reads the cluster and posts what it read to the platform, signed for its exact body. [What the node report carries](#what-the-node-report-carries) lists its members, the nine checks it names and what happens when a read fails. It also renders the outside probe, a CronJob in `kube-system` that calls the mesh probe's target with no workload identity and reads each gateway's mirror from outside the mesh, the admission probe namespace and the daily security scan. The report holds no right on Secrets. On a cluster that hosts the platform it also renders the egress guard's policy writer, which [the section on the guard](#how-a-copy-reaches-the-outside-through-the-egress-guard) describes. The writer's logic takes block-kit's names and rules as `EgressRules` from `egress-report`, a module of its own | `Manifests`, `Interval`, `EgressRules`, `EgressFollow`, `NewReachClient`, `GuardPolicy`, `GuardDenyList`, `CopySubjects`, `ReadCopySubjects` |
 | `topology` | Renders the topology labeller, a CronJob that labels each Cloud node with its zone and region, labels each burst member of a Cloud pool, a member above the pool's minimum, `mitstack.dev/burst=true`, and holds the zone and region label names | `Manifests`, `Labels`, `ZoneLabel`, `RegionLabel`, `FieldManager` |
-| `openbaoinit` | Renders OpenBao's init Job, which the hosting set carries. On a hosting cluster, a cluster that runs mitstack's own control plane, it initialises OpenBao once, commits the root token and recovery key to the cluster repository as PGP messages, encrypted to the owner's OpenPGP key, then writes every policy and role `openbaoinit/declared.json` declares, such as the policy that External Secrets reads with in each slice, the namespace a block gives one app. It also holds the script of OpenBao's setup Job, which [How OpenBao's policies and roles are kept](#how-openbaos-policies-and-roles-are-kept) describes, and `cmd/openbao-seal-root` seals a root token for that Job | `Manifests`, `Inputs`, `InitFile`, `Declared`, `SetupScript`, `SetupRole`, `RootTokenFile`, `KnownValue`, `KnownValuePath`, `KnownValueRole` |
+| `openbaoinit` | Renders OpenBao's init Job, which the hosting set carries. On a hosting cluster, a cluster that runs mitstack's own control plane, it initialises OpenBao once, commits the root token and recovery key to the cluster repository as PGP messages, encrypted to the owner's OpenPGP key, then writes every policy and role `openbaoinit/declared.json` declares, such as the policy that External Secrets reads with in each slice, the namespace a block gives one app. It also holds the script of OpenBao's setup Job, which [How OpenBao's policies and roles are kept](#how-openbaos-policies-and-roles-are-kept) describes, and that of the two Jobs which [How a rebuilt engine reaches OpenBao's members](#how-a-rebuilt-engine-reaches-openbaos-members) describes. `cmd/openbao-seal-root` seals a root token for the setup Job | `Manifests`, `Inputs`, `InitFile`, `Declared`, `SetupScript`, `EngineRolloutScript`, `SetupRole`, `RootTokenFile`, `KnownValue`, `KnownValuePath`, `KnownValueRole` |
 | `talossecrets` | Renders the two CronJobs that commit a hosting cluster's Talos secrets bundle to the cluster repository as a PGP message to the recipient key, which only a release carries, as [How the Talos secrets bundle reaches the owner](#how-the-talos-secrets-bundle-reaches-the-owner) explains | `Manifests`, `Inputs`, `File` |
 | `rollout` | Gives a running cluster a release's component set, the manifests one kit release carries; [How a running cluster takes a release's components](#how-a-running-cluster-takes-a-releases-components) defines each term. A block commits the set's files to the cluster repository, where Argo CD applies each component through an Application of its own, which is Argo CD's record of one repository directory it keeps applied to the cluster. Files that an earlier release committed and this release no longer states are retired, which means deleted. Each component's sync runs a handover Job, which has Talos give up the fields it set when it created the component's objects, so they hold only what the release states. After OpenBao's sync, OpenBao's rollout Job moves each member onto the StatefulSet's new revision, as [How OpenBao's members take a new revision](#how-openbaos-members-take-a-new-revision) explains, which also says what a member, a StatefulSet and a revision are. Every Application reads the cluster repository at `Release.RepoURL`, the one address the cluster holds a credential for. The read-back then checks from the node report that the cluster runs each component as the release states it. A component's Job or Argo CD hook reaches the repository only as a hook the kit renders to run at every sync, or stays with the build when it is on [the list of documents Talos creates once](#how-a-running-cluster-takes-a-releases-components), at the cluster's first build. A release refuses a component that renders any other Job or hook | `Release.Files`, `Release.Retired`, `Release.ReadBack`, `Release.ToolsImage`, `Release.RepoURL`, `LegacyFiles` |
 | `controlplane` | Builds and deletes a Talos control plane on Hetzner Cloud: a network, a firewall, a builder that makes the cluster's own snapshot, one or three nodes with a gateway beside each, and an API and an ingress load balancer. Three nodes run in `fsn1`, `nbg1` and `hel1`, and one node runs in `fsn1`. Each call reads the resources by their labels and takes the one change still missing, and [How a request reads the Cloud once](#how-a-request-reads-the-cloud-once) says how one request lists each kind once, and [How a health check reads the Cloud once](#how-a-health-check-reads-the-cloud-once) says how one health check does. A refusal is a `*Refusal` with a `Class` and a `Message`, which the block answers as its own framework's refusal | `Plane`, `Plane.NodeLocations`, `DefaultSize`, `KeySize`, `Plane.Read`, `Plane.ReadNetworks`, `ReadOncePerRequest`, `RequestReads`, `NewRequestReads`, `CheckReads`, `WithoutRequestReads`, `Plane.EnsureNetwork`, `Plane.SizeRefusal`, `Plane.NextStep`, `Plane.Problems`, `Plane.Unhealthy`, `Plane.Outputs`, `Plane.CopyIdentityStep`, `State.IngressAddresses`, `Plane.Release`, `ErrNoIngressAddress`, `Plane.GatewaysAwaitRelease`, `Plane.GatewaysServeRelease`, `Plane.Delete`, `Plane.Busy`, `Plane.Unsettled`, `NewAPI`, `Calls`, `Refusal`, `TopologyLabels`, `GatewayUpgradeBound`, `GatewayCertRenewBefore`, `KeyGatewayCertExpires`, `EgressGuardOutput` |
@@ -5644,9 +5644,9 @@ The pieces in the cluster, and what keeps each:
 | Piece | What keeps it |
 |---|---|
 | The engine binary | The tools image, the kit's image that carries the programs its Jobs run, builds it from the source commit `tools/harbor-engine.env` pins, and the build fails unless its sha256 is the one pinned beside it. Each OpenBao member copies it from the tools image into its plugin directory `/openbao/plugins` before it starts, through the init container `harbor-engine`. |
-| The engine's registration and mount | The OpenBao setup Job, which writes OpenBao's policies and roles every hour, registers the engine in OpenBao's catalog by the pinned hash and version and mounts it at `harbor/`. A mount running another version, or one made with no version, is moved to the pinned one. The earlier version's catalog entry is deleted, but a mount made with no version keeps its unversioned catalog entry, since the Job did not register it. |
+| The engine's registration and mount | The OpenBao setup Job, which writes OpenBao's policies and roles every hour, registers the engine in OpenBao's catalog by the pinned hash and version and mounts it at `harbor/`. A mount running another version, or one made with no version, is moved to the pinned one. The earlier version's catalog entry is deleted, but a mount made with no version keeps its unversioned catalog entry, since the Job did not register it. Two more Jobs register the engine around each rollout of OpenBao's members, as [How a rebuilt engine reaches OpenBao's members](#how-a-rebuilt-engine-reaches-openbaos-members) describes. |
 | GitHub's login | The setup Job enables OpenBao's `jwt` login, trusting GitHub's issuer, and writes for each listed repository the login role `github-<id>`, the policy `harbor-push-<id>` that reads only `harbor/creds/github-<id>`, and the engine role `github-<id>`. It deletes the three for a repository no longer listed. |
-| The engine's own Harbor account, which the engine makes each run's robot account with | The engine account CronJob, `mitstack-harbor-engine-account` in namespace `harbor`, which runs at half past each hour. Its run creates each listed project Harbor lacks, as a private project. The listed projects are the Harbor projects the field `Pushers` names, as [How a listed repository pushes to Harbor](#how-a-listed-repository-pushes-to-harbor) sets out. The run has Harbor scan each image pushed to a listed project, through Harbor's project setting `auto_scan`, and turns that setting on for a listed project an earlier run created without it. It then makes the robot account `mitstack-engine-<hash>`, named by a hash of the listed projects, and writes it to OpenBao's `harbor/config`, unless OpenBao already holds that account and Harbor still takes it. The run asks the engine to check the account it holds against Harbor, and replaces an account Harbor refuses. The engine gives the same refusal when it cannot reach Harbor, so a run then replaces the account each hour and ends red until Harbor is reachable again. The account may list Harbor's robots, and create and delete robots only in the listed projects. Each run deletes the engine's other accounts. With an empty list, the run deletes all of the engine's accounts and never calls OpenBao. |
+| The engine's own Harbor account, which the engine makes each run's robot account with | The engine account CronJob, `mitstack-harbor-engine-account` in namespace `harbor`, which runs at half past each hour. Its run creates each listed project Harbor lacks, as a private project. The listed projects are the Harbor projects the field `Pushers` names, as [How a listed repository pushes to Harbor](#how-a-listed-repository-pushes-to-harbor) sets out. The run has Harbor scan each image pushed to a listed project, through Harbor's project setting `auto_scan`, and turns that setting on for a listed project an earlier run created without it. It then makes the robot account `mitstack-engine-<hash>`, named by a hash of the listed projects, and writes it to OpenBao's `harbor/config`, unless OpenBao already holds that account and Harbor still takes it. The run asks the engine to check the account it holds against Harbor, and replaces an account Harbor refuses. The engine gives the same refusal when it cannot reach Harbor, so a run then replaces the account each hour and ends red until Harbor is reachable again. An engine OpenBao could not start holds its account still, so that run fails with OpenBao's reason and changes nothing. The account may list Harbor's robots, and create and delete robots only in the listed projects. Each run deletes the engine's other accounts. With an empty list, the run deletes all of the engine's accounts and never calls OpenBao. |
 
 The engine account CronJob logs in to OpenBao through the Kubernetes role
 `harbor-engine-account`, whose policy reads and writes `harbor/config` alone.
@@ -5672,6 +5672,84 @@ A present registry reports how a run logs in and where, as
 lists. The scripts are `components/harbor/scripts/engine-account.sh` and
 `openbaoinit/scripts/openbao-setup.sh`, and `components/harborengine.go`
 patches OpenBao's members.
+
+#### How a rebuilt engine reaches OpenBao's members
+
+A rebuild of the tools image can change the engine's binary while its version
+stays the same. OpenBao starts the engine only when the binary's SHA-256 is
+the one its catalog holds. It compares the two on each member that starts, and
+on the old and the new active member when another member takes over. A running
+engine keeps running when the catalog alone changes. So the new hash must be in
+the catalog before the first member restarts with the new binary.
+
+While the list holds a repository, `Release.Files` adds two Argo CD PostSync
+hooks to OpenBao's file, on either side of the rollout Job that
+[How OpenBao's members take a new revision](#how-openbaos-members-take-a-new-revision)
+describes:
+
+1. `mitstack-openbao-engine-register` writes the pinned hash into the catalog.
+2. `mitstack-openbao-rollout` moves the members one at a time, and each starts
+   the new binary against the new hash.
+3. `mitstack-openbao-engine-settle` registers the hash once more, moves a mount
+   of another version to the pinned one, and asks each member for the engine's
+   help page. OpenBao serves that page only while the engine runs on the member
+   asked.
+
+When every member answers, nothing is reloaded. When the engine is stopped on
+a member, the settle Job reloads it on all three and asks again. A try fails
+when a member's engine still does not answer, or is not the pinned one, and
+names that member. Kubernetes starts up to four more tries, 10, 20, 40 and 80
+seconds after the one before. So a settle Job that succeeded shows that every
+member ran the pinned engine, unless OpenBao mounted no engine yet.
+
+Argo CD deletes both Jobs once they succeed. It lists a hook it finds on the
+cluster among the objects of OpenBao's Application, and the read-back refuses an
+object the release does not state. A Job that failed stays, so read why with
+`kubectl -n mitstack-node logs job/mitstack-openbao-engine-settle`. The
+Application's `status.operationState.syncResult` keeps how each hook of the last
+sync ended.
+
+A register Job that fails ends the sync, so the rollout Job moves no member, and
+Argo CD tries the sync again without a limit. A sync that stops after the
+register Job stops no engine by itself, and the next sync runs all three Jobs
+from the start. The register and settle Jobs log in through the setup role, so
+while a repository is listed, a store that lacks the role moves no member until
+its owner takes the step
+[How an earlier store gets the setup role](#how-an-earlier-store-gets-the-setup-role)
+describes.
+
+In these cases the engine is stopped for a while, or not there yet:
+
+- When OpenBao's active member changes after the register Job, and the member
+  that takes over still holds the old binary, OpenBao stops the engine on both.
+  A call that the other members pass on to the active one then fails on every
+  member, until a member with the new binary is the active one.
+- A member whose pod is replaced after the register Job, and before the rollout
+  Job reaches it, starts with the new binary and runs its engine. A member whose
+  container alone restarts keeps the old binary, so its engine stays stopped
+  until the rollout Job moves it.
+- A pod replaced before the register Job succeeded starts with the new binary
+  against the old hash. Its engine is stopped until the settle Job reloads it.
+- When a release also changes the engine's version, the mount names the earlier
+  version until the settle Job moves it. The new binary does not have that
+  version's hash, so the engine is stopped on each member that restarted until
+  then. An hourly setup run inside the rollout moves the mount earlier, which can
+  stop the engine on a member that still holds the old binary.
+- OpenBao 2.7.3 crashes on a standby, a member that is not the active one, when
+  its engine is stopped and the active member writes one of the engine's roles
+  or its account. The hourly setup Job and the engine account CronJob make such
+  writes. Kubernetes starts the crashed container again, and its engine stays
+  stopped as before.
+- On a new cluster the first hourly setup run mounts the engine. Until then the
+  register and settle Jobs log that OpenBao mounts no Harbor engine, and
+  succeed. One that runs before OpenBao's init Job wrote the setup role fails at
+  its login, and Argo CD's next try of the sync runs it again.
+
+Both Jobs run in `mitstack-node` as the setup Job does, with its account, its
+login and its network flows. Their script is
+`openbaoinit/scripts/openbao-engine-rollout.sh`, and
+`openbaoinit/scripts/openbao-engine.sh` holds the steps they share with the
+setup Job.
 
 ### What switching Harbor off leaves
 
@@ -7484,7 +7562,8 @@ describes.
 and `components.Set.OpenBaoSetup` renders it in `mitstack-node`.
 
 Every hour the Job runs `openbaoinit/scripts/openbao-setup.sh` in the tools
-image, after the steps it shares with the init Job in `openbao-lib.sh`:
+image, after the steps it shares with the init Job in `openbao-lib.sh` and the
+engine steps in `openbao-engine.sh`:
 
 1. It logs in to OpenBao through the Kubernetes auth role `cluster-setup`,
    with its service account's own token, and gets a token that lasts five
@@ -8663,7 +8742,8 @@ describes, and the burst label and its keep-off affinity work as below.
    in place. The cluster's credentials in
    `controlplane/manifests/cluster-tokens.yaml` do, and so do the two Jobs the
    component rollout adds, in `rollout/handover.yaml` and
-   `rollout/openbao-rollout.yaml`.
+   `rollout/openbao-rollout.yaml`, and the Harbor engine's two Jobs, in
+   `components/openbao-setup/openbao-engine.yaml`.
 4. A burst member can take such a pod in the minutes between joining and the
    labeller's next run. That run evicts the pod, and it lands again on a
    steady member.
@@ -10888,13 +10968,31 @@ hour. A Job whose sync is older reads as leaving nothing, so tear the cluster
 down and build it again to judge it.
 
 With `-harbor`, the run lists one repository that pushes to Harbor, by an id
-no GitHub repository has. OpenBao's engine then holds an account at Harbor,
-which the CronJob `mitstack-harbor-engine-account` checks at half past each
-hour. The run does not judge that CronJob. Read its log yourself, where each
-run names the account it kept or made. The name stays the same when a run
-replaces the account, so compare the account's `id` in Harbor's API too.
+no GitHub repository has. OpenBao's engine then holds an account at Harbor.
+The run checks that engine before it runs Harbor's check:
 
-The run then asks Scaleway to create the bucket `<label>-harbor` and prints
+1. It waits until OpenBao's hourly setup Job has succeeded since the CronJob
+   `mitstack-harbor-engine-account` came to the cluster, and prints when it last
+   did. It never starts that Job. On a cluster that is new, or that had no
+   Harbor yet, the wait can take over an hour, since that run of the Job mounts
+   the engine. After an upgrade of a cluster that lists the repository already,
+   the wait ends at once.
+2. It prints when Argo CD's last sync of OpenBao finished and how each hook of
+   that sync ended. `mitstack-openbao-engine-settle Succeeded` shows that every
+   member ran the pinned engine when that sync ended, except on a new cluster,
+   whose first sync finds no engine mounted. Argo CD runs no hook in a sync that
+   only sets one object back, and the line then says so.
+3. It starts a Job from the CronJob `mitstack-harbor-engine-account` and prints
+   its log. It starts a second one when the first made the account instead of
+   reading it.
+
+The run fails unless one of those logs says that OpenBao's engine holds the
+account and that Harbor takes it. After an upgrade, compare the time from step 1
+with the moment you started the upgrade: an earlier time shows that no setup run
+took part in it. The account's name stays the same when a run replaces the
+account, so compare the account's `id` in Harbor's API too.
+
+Before those checks, the run asks Scaleway to create the bucket `<label>-harbor` and prints
 Scaleway's answer word for word. A refusal does not fail the run, which goes
 on without storage. The run tags a bucket Scaleway makes with
 `mitstack.dev/loop=<label>`, the proof the teardown asks for. When Scaleway
@@ -10907,10 +11005,10 @@ unproven by a scratch run.
 `-harbor-on-disk` switches Harbor on as `-harbor` does, and binds no bucket,
 so Harbor keeps its layers on the cluster's disks. The run then judges only
 `mitstack-harbor-library` and `mitstack-harbor-pull-account-sync`, asks
-Scaleway for no bucket, and runs Harbor's check. That check pushes an image
-through Harbor, which stores its layers in the claim, and pulls the image back
-by its digest, so this run proves a push and a
-pull with no key lease. To run it, put `-harbor-on-disk` in place of `-harbor`
+Scaleway for no bucket, and runs the engine's check and Harbor's. Harbor's check
+pushes an image through Harbor, which stores its layers in the claim, and pulls
+the image back by its digest, so this run proves a push and a pull with no key
+lease. To run it, put `-harbor-on-disk` in place of `-harbor`
 in the `go run` line above. The cluster comes from the commit that `-commit`
 names, and the `cmd/scratch-cluster` that builds it comes from your clone. So
 your clone must have the flag, and that commit may be older than it.

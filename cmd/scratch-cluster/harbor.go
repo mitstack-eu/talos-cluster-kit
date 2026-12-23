@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/rollout"
 )
 
 const (
@@ -24,6 +27,8 @@ const (
 	harborLibraryJob     = components.HarborLibraryJob
 	harborPullAccountJob = components.HarborPullAccountSyncJob
 	checkJobWait         = 10 * time.Minute
+	// firstSetupWait is past the hour until OpenBao's setup Job first starts and the 15 minutes one run may take.
+	firstSetupWait = 80 * time.Minute
 )
 
 // setupJobs are Harbor's setup Jobs in their sync order: the key Job is a Sync hook at wave -1, the other two PostSync.
@@ -95,6 +100,11 @@ type harborRun struct {
 	started      func(ctx context.Context) (map[string]time.Time, error)
 	askForBucket func(ctx context.Context) (created bool, refusal string, err error)
 	runCheck     func(ctx context.Context) (string, error)
+	// setupSucceeded waits until OpenBao's setup Job has succeeded, openBaoSync says how OpenBao's last sync ended, and
+	// runEngineAccount runs the engine's account Job and returns its log.
+	setupSucceeded   func(ctx context.Context) (time.Time, error)
+	openBaoSync      func(ctx context.Context) (string, error)
+	runEngineAccount func(ctx context.Context) (string, error)
 }
 
 // checkHarbor checks the run's Harbor on the live cluster repository, cluster and Scaleway.
@@ -105,7 +115,14 @@ func checkHarbor(ctx context.Context, in inputs, a *access) error {
 		},
 		started:      func(ctx context.Context) (map[string]time.Time, error) { return setupJobsStarted(ctx, a) },
 		askForBucket: func(ctx context.Context) (bool, string, error) { return askForBucket(ctx, in) },
-		runCheck:     func(ctx context.Context) (string, error) { return runCheck(ctx, a, in) },
+		runCheck: func(ctx context.Context) (string, error) {
+			return runFromCronJob(ctx, a, in, components.HarborCheckJob)
+		},
+		setupSucceeded: func(ctx context.Context) (time.Time, error) { return setupSucceeded(ctx, a) },
+		openBaoSync:    func(ctx context.Context) (string, error) { return openBaoSync(ctx, a) },
+		runEngineAccount: func(ctx context.Context) (string, error) {
+			return runFromCronJob(ctx, a, in, components.HarborEngineJob)
+		},
 	})
 }
 
@@ -139,11 +156,12 @@ func checkHarborWith(ctx context.Context, in inputs, run harborRun) error {
 			say("Scaleway refused the bucket %s: %s; the run goes on without storage", in.label.harborBucket(), refusal)
 		}
 	}
+	engine := checkEngineAccount(ctx, run)
 	log, err := run.runCheck(ctx)
 	if log != "" {
 		say("the Harbor check's log:\n%s", log)
 	}
-	return err
+	return errors.Join(engine, err)
 }
 
 func setupJobsInRepository(ctx context.Context, g gitHub, repo string, jobs []string) (map[string]bool, error) {
@@ -219,8 +237,111 @@ func setupJobsStarted(ctx context.Context, a *access) (map[string]time.Time, err
 	return started, nil
 }
 
-// runCheck returns the newest pod's log whether or not the Job failed, since a failed check's log says why.
-func runCheck(ctx context.Context, a *access, in inputs) (string, error) {
+// checkEngineAccount fails unless one of two runs of the engine's account Job, since the first may only make the account,
+// ends with Harbor taking the account OpenBao's engine holds.
+func checkEngineAccount(ctx context.Context, run harborRun) error {
+	at, err := run.setupSucceeded(ctx)
+	if err != nil {
+		return err
+	}
+	say("OpenBao's setup Job, which this run never starts, last succeeded at %s", at.UTC().Format(time.RFC3339))
+	synced, err := run.openBaoSync(ctx)
+	if err != nil {
+		return fmt.Errorf("reading OpenBao's last sync: %w", err)
+	}
+	say("%s", synced)
+	for range 2 {
+		log, err := run.runEngineAccount(ctx)
+		if log != "" {
+			say("the engine's account Job's log:\n%s", log)
+		}
+		if err != nil {
+			return fmt.Errorf("the engine's account Job: %w", err)
+		}
+		if strings.Contains(log, "OpenBao's engine holds the account") && strings.Contains(log, "and Harbor takes it") {
+			return nil
+		}
+	}
+	return errors.New("two runs of the engine's account Job never read Harbor taking the account OpenBao's engine holds")
+}
+
+// openBaoSync says when Argo CD's last sync of OpenBao finished and how each hook it ran ended, of which the engine's
+// settle Job succeeds only once every member runs the pinned engine.
+func openBaoSync(ctx context.Context, a *access) (string, error) {
+	name := rollout.ApplicationPrefix + components.OpenBaoName
+	var app struct {
+		Status struct {
+			OperationState struct {
+				FinishedAt time.Time `json:"finishedAt"`
+				SyncResult struct {
+					Resources []struct {
+						Name      string `json:"name"`
+						HookType  string `json:"hookType"`
+						HookPhase string `json:"hookPhase"`
+					} `json:"resources"`
+				} `json:"syncResult"`
+			} `json:"operationState"`
+		} `json:"status"`
+	}
+	if err := a.get(ctx, "/apis/argoproj.io/v1alpha1/namespaces/argocd/applications/"+name, &app); err != nil {
+		return "", err
+	}
+	last := app.Status.OperationState
+	line := fmt.Sprintf("Argo CD's last sync of %s finished at %s", name, last.FinishedAt.UTC().Format(time.RFC3339))
+	var hooks []string
+	for _, r := range last.SyncResult.Resources {
+		if r.HookType != "" {
+			hooks = append(hooks, r.Name+" "+r.HookPhase)
+		}
+	}
+	if len(hooks) == 0 {
+		return line + " and ran no hook, so it says nothing of the engine", nil
+	}
+	return line + ": " + strings.Join(hooks, ", "), nil
+}
+
+// setupSucceeded waits until OpenBao's hourly setup Job, which mounts the engine and writes the login role its account
+// Job uses, has succeeded since that Job's CronJob came to the cluster, and returns the time of its last success.
+func setupSucceeded(ctx context.Context, a *access) (time.Time, error) {
+	ctx, cancel := context.WithTimeout(ctx, firstSetupWait)
+	defer cancel()
+	var account struct {
+		Metadata struct {
+			CreationTimestamp time.Time `json:"creationTimestamp"`
+		} `json:"metadata"`
+	}
+	if err := a.get(ctx, "/apis/batch/v1/namespaces/"+components.HarborNamespace+"/cronjobs/"+components.HarborEngineJob, &account); err != nil {
+		return time.Time{}, fmt.Errorf("reading the CronJob %s: %w", components.HarborEngineJob, err)
+	}
+	var at time.Time
+	for {
+		err := a.watch(ctx, "/apis/batch/v1/namespaces/"+components.DeployKeyNamespace+"/cronjobs", "CronJob "+components.OpenBaoSetupName,
+			components.OpenBaoSetupName, checkJobWait, func(object json.RawMessage) (bool, error) {
+				var cron struct {
+					Status struct {
+						LastSuccessfulTime time.Time `json:"lastSuccessfulTime"`
+					} `json:"status"`
+				}
+				if err := json.Unmarshal(object, &cron); err != nil {
+					return false, err
+				}
+				at = cron.Status.LastSuccessfulTime
+				return at.After(account.Metadata.CreationTimestamp), nil
+			})
+		// The API server ends a watch at its time limit, and a lost connection ends one inside an event.
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			continue
+		}
+		if err != nil {
+			return time.Time{}, fmt.Errorf("no run of OpenBao's setup Job succeeded: %w", err)
+		}
+		return at, nil
+	}
+}
+
+// runFromCronJob runs Harbor's CronJob name once as a Job of the run's own, and returns the newest pod's log whether or
+// not the Job failed, since a failed Job's log says why.
+func runFromCronJob(ctx context.Context, a *access, in inputs, cronJob string) (string, error) {
 	ns := "/apis/batch/v1/namespaces/" + components.HarborNamespace
 	var cron struct {
 		Spec struct {
@@ -229,10 +350,11 @@ func runCheck(ctx context.Context, a *access, in inputs) (string, error) {
 			} `json:"jobTemplate"`
 		} `json:"spec"`
 	}
-	if err := a.get(ctx, ns+"/cronjobs/"+components.HarborCheckJob, &cron); err != nil {
-		return "", fmt.Errorf("reading Harbor's check: %w", err)
+	if err := a.get(ctx, ns+"/cronjobs/"+cronJob, &cron); err != nil {
+		return "", fmt.Errorf("reading the CronJob %s: %w", cronJob, err)
 	}
-	name := components.HarborCheckJob + "-" + string(in.label) + "-" + strconv.FormatInt(time.Now().Unix(), 36)
+	// The label stays out of the name, which Kubernetes caps at 63 characters.
+	name := cronJob + "-" + strconv.FormatInt(time.Now().Unix(), 36)
 	job := map[string]any{"apiVersion": "batch/v1", "kind": "Job",
 		"metadata": map[string]any{"name": name, "labels": map[string]string{loopLabel: string(in.label)}},
 		"spec":     cron.Spec.JobTemplate.Spec}

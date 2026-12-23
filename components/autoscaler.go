@@ -531,9 +531,9 @@ func (in AutoscalerInputs) documents(toolsImage, ciliumTaint string) ([]byte, er
 	return out.Bytes(), nil
 }
 
-// autoscalerClusterRules are the upstream Hetzner example's, which grant no Secret, with the patch the labeller sets a
-// node's provider ID and labels with, and the delete the retirer removes the Node object of a deleted server with. They
-// leave out the example's writes to endpoints, a leader lock the autoscaler's Kubernetes client no longer has.
+// autoscalerClusterRules are the upstream Hetzner example's, which grant no Secret, less its writes to endpoints, a
+// leader lock the autoscaler's Kubernetes client no longer has, with the patch the labeller sets a node's provider ID
+// and labels with, and the delete the retirer removes the Node object of a deleted server with.
 var autoscalerClusterRules = []map[string]any{
 	{"apiGroups": []string{""}, "resources": []string{"events"}, "verbs": []string{"create", "patch"}},
 	{"apiGroups": []string{""}, "resources": []string{"pods/eviction"}, "verbs": []string{"create"}},

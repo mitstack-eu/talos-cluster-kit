@@ -167,6 +167,22 @@ func TestRender_ForwardsTheEgressPortsToEveryOutsideAddressBesideHTTPSAndNamesTh
 	}
 }
 
+func TestRender_DropsEveryPacketToALinkLocalAddressBeforeAnyRuleForwardsANewFlow(t *testing.T) {
+	for _, ports := range [][]int{{443}, {443, 80}} {
+		in := inputs(t)
+		in.EgressPorts = ports
+
+		_, chain, _ := strings.Cut(writtenFileOf(t, in, "/etc/nftables.conf"), "chain forward {\n")
+		firstRules := strings.Split(chain, "\n")[:3]
+
+		assert.Equal(t, []string{
+			"    type filter hook forward priority filter; policy drop;",
+			"    ct state established,related accept",
+			"    ip daddr 169.254.0.0/16 drop",
+		}, firstRules, "the forward chain's first rules in order with egress ports %v", ports)
+	}
+}
+
 func TestRender_ForwardsPort80ToTheIngressLoadBalancerAloneAndNowhereWithoutOne(t *testing.T) {
 	const toIngress = "          ip saddr 10.0.0.0/16 ip daddr 198.51.100.7 tcp dport 80 accept\n"
 	in := inputs(t)
@@ -209,7 +225,8 @@ func standbyInputs(t *testing.T) (in gateway.Inputs) {
 func TestRender_AGatewayAtAStandbyAddressHoldsTheRoutedAddressOnItsLoopbackBeforeCaddyStarts(t *testing.T) {
 	held := writtenFileOf(t, standbyInputs(t), "/etc/systemd/system/mitstack-gateway-address.service")
 
-	assert.Equal(t, "ip addr replace 10.0.0.2/32 dev lo", strings.TrimSpace(execStart(t, held)), "the address Hetzner routes here as an alias")
+	assert.Contains(t, held, "\nExecStart=ip addr replace 10.0.0.2/32 dev lo\n", "the address Hetzner routes here as an alias")
+	assert.Equal(t, 1, strings.Count(held, "\nExecStart="), "the unit's commands, of which one that fails first would leave the address unset")
 	assert.Contains(t, held, "Before=mitstack-caddy.service", "the unit runs before the TLS server binds the address")
 	assert.Contains(t, enabledUnits(t, standbyInputs(t)), "mitstack-gateway-address", "the units enabled, so it runs on every boot")
 }
@@ -238,12 +255,12 @@ func TestRender_LeavesTheFirewallToNftablesAndRunsEveryContainerOnTheHostNetwork
 		"Docker writes iptables rules, which the gateway's flush ruleset deletes")
 	assert.True(t, strings.HasPrefix(writtenFile(t, "/etc/nftables.conf"), "#!/usr/sbin/nft -f\nflush ruleset\n"))
 
-	for _, unit := range []string{"mitstack-registry", "mitstack-caddy"} {
-		start := execStart(t, writtenFile(t, "/etc/systemd/system/"+unit+".service"))
-		assert.Contains(t, start, " --network host ", "%s runs off the host network", unit)
-		assert.NotRegexp(t, `\s(-p|--publish)\s`, start, "%s publishes a port, which needs Docker's rules", unit)
+	for _, name := range []string{"mitstack-registry", "mitstack-caddy"} {
+		start := unit(t, name+".service")["ExecStart"]
+		assert.Contains(t, start, " --network host ", "%s runs off the host network", name)
+		assert.NotRegexp(t, `\s(-p|--publish)\s`, start, "%s publishes a port, which needs Docker's rules", name)
 	}
-	assert.Contains(t, execStart(t, writtenFile(t, "/etc/systemd/system/mitstack-registry.service")),
+	assert.Contains(t, unit(t, "mitstack-registry.service")["ExecStart"],
 		" -e REGISTRY_HTTP_ADDR=127.0.0.1:5000 ", "on the host network the registry must be told to bind 127.0.0.1:5000 alone")
 }
 
@@ -284,17 +301,6 @@ func writtenFileOf(t *testing.T, in gateway.Inputs, path string) string {
 		}
 	}
 	require.Fail(t, "the cloud-config writes no "+path)
-	return ""
-}
-
-func execStart(t *testing.T, unit string) string {
-	t.Helper()
-	for line := range strings.Lines(unit) {
-		if rest, ok := strings.CutPrefix(line, "ExecStart="); ok {
-			return rest
-		}
-	}
-	require.Fail(t, "the unit has no ExecStart", unit)
 	return ""
 }
 
@@ -447,15 +453,10 @@ func prepareManifests(t *testing.T, settings []string, fakes map[string]string, 
 
 func skopeoImage(t *testing.T) string {
 	t.Helper()
-	for line := range strings.Lines(writtenFile(t, "/etc/mitstack-gateway/tools.env")) {
-		if ref, ok := strings.CutPrefix(strings.TrimSpace(line), "SKOPEO_IMAGE="); ok {
-			_, err := components.ParseImage(ref)
-			require.NoError(t, err, "the gateway's skopeo image is not pinned by its digest")
-			return ref
-		}
-	}
-	require.Fail(t, "the gateway's tools.env pins no SKOPEO_IMAGE")
-	return ""
+	ref := keyValues(t, "/etc/mitstack-gateway/tools.env")["SKOPEO_IMAGE"]
+	_, err := components.ParseImage(ref)
+	require.NoError(t, err, "the gateway's tools.env pins no SKOPEO_IMAGE by its digest")
+	return ref
 }
 
 func (r prepareRun) completionFile() string {
@@ -485,7 +486,7 @@ func TestRender_ServesNoMirrorRequestBeforePrepareHasFinished(t *testing.T) {
 		"Caddy can start, at the first boot or any later one, before prepare has filled the mirror")
 	prepare := slices.Index(runcmd, "systemctl start mitstack-gateway-prepare")
 	require.GreaterOrEqual(t, prepare, 0, "the cloud-config runs no prepare: %v", runcmd)
-	execStart := strings.Fields(execStart(t, writtenFile(t, "/etc/systemd/system/mitstack-gateway-prepare.service")))
+	execStart := strings.Fields(unit(t, "mitstack-gateway-prepare.service")["ExecStart"])
 	assert.Equal(t, "/usr/local/bin/mitstack-gateway-prepare", execStart[0])
 	assert.Equal(t, mirrorComplete, execStart[len(execStart)-1], "the file prepare writes once it has finished")
 	start := slices.Index(runcmd, "systemctl start mitstack-caddy")
@@ -499,6 +500,7 @@ func keyValues(t *testing.T, path string) map[string]string {
 	keys := map[string]string{}
 	for line := range strings.Lines(writtenFile(t, path)) {
 		if key, value, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
+			require.NotContains(t, keys, key, "%s sets %s twice", path, key)
 			keys[key] = value
 		}
 	}

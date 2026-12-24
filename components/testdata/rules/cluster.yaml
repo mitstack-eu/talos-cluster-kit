@@ -1,0 +1,115 @@
+# What promtool feeds the group mitstack-cluster, one sample a minute, and the alerts it expects at each time.
+rule_files: [/rules/metrics/cluster.yaml]
+evaluation_interval: 1m
+tests:
+  - name: three OpenBao members restart one after another, five minutes each, and no reading falls between two of them
+    interval: 1m
+    input_series:
+      - {series: 'k8s_statefulset_desired_pods{mitstack_subscription_id="sub_a", k8s_namespace_name="openbao"}', values: '3x60'}
+      - {series: 'k8s_statefulset_ready_pods{mitstack_subscription_id="sub_a", k8s_namespace_name="openbao"}', values: '3x10 2x15 3x33'}
+      - {series: 'up{mitstack_subscription_id="sub_a", job="openbao", k8s_pod_name="openbao-0"}', values: '1x10 0x4 1x44'}
+      - {series: 'up{mitstack_subscription_id="sub_a", job="openbao", k8s_pod_name="openbao-1"}', values: '1x15 0x4 1x39'}
+      - {series: 'up{mitstack_subscription_id="sub_a", job="openbao", k8s_pod_name="openbao-2"}', values: '1x20 0x4 1x34'}
+    alert_rule_test:
+      - {eval_time: 16m, alertname: OpenBaoUnreachable, exp_alerts: []}
+      - {eval_time: 26m, alertname: OpenBaoUnreachable, exp_alerts: []}
+      - {eval_time: 30m, alertname: OpenBaoUnreachable, exp_alerts: []}
+      - {eval_time: 45m, alertname: OpenBaoUnreachable, exp_alerts: []}
+
+  - name: the node of an OpenBao member is lost, so nothing scrapes that member
+    interval: 1m
+    input_series:
+      - {series: 'k8s_statefulset_desired_pods{mitstack_subscription_id="sub_a", k8s_namespace_name="openbao"}', values: '3x60'}
+      - {series: 'k8s_statefulset_ready_pods{mitstack_subscription_id="sub_a", k8s_namespace_name="openbao"}', values: '3x10 2x29 3x19'}
+      - {series: 'up{mitstack_subscription_id="sub_a", job="openbao", k8s_pod_name="openbao-0"}', values: '1x60'}
+      - {series: 'up{mitstack_subscription_id="sub_a", job="openbao", k8s_pod_name="openbao-1"}', values: '1x60'}
+      - {series: 'up{mitstack_subscription_id="sub_a", job="openbao", k8s_pod_name="openbao-2"}', values: '1x10'}
+    alert_rule_test:
+      - {eval_time: 28m, alertname: OpenBaoUnreachable, exp_alerts: []}
+      - eval_time: 32m
+        alertname: OpenBaoUnreachable
+        exp_alerts: &memberMissing
+          - exp_labels: {severity: critical, mitstack_subscription_id: sub_a, k8s_namespace_name: openbao}
+            exp_annotations:
+              summary: OpenBao on cluster sub_a has had a member that is not ready for twenty minutes
+      - {eval_time: 45m, alertname: OpenBaoUnreachable, exp_alerts: []}
+
+  - name: the node lost with the OpenBao member also held the reader of the cluster's state, which another takes over
+    interval: 1m
+    input_series:
+      - {series: 'k8s_statefulset_desired_pods{mitstack_subscription_id="sub_a", k8s_namespace_name="openbao"}', values: '3x10 _x7 3x41'}
+      - {series: 'k8s_statefulset_ready_pods{mitstack_subscription_id="sub_a", k8s_namespace_name="openbao"}', values: '3x10 _x7 2x41'}
+    alert_rule_test:
+      - eval_time: 32m
+        alertname: OpenBaoUnreachable
+        exp_alerts: *memberMissing
+
+  - name: the count of ready OpenBao members alone goes missing
+    interval: 1m
+    input_series:
+      - {series: 'k8s_statefulset_desired_pods{mitstack_subscription_id="sub_a", k8s_namespace_name="openbao"}', values: '3x60'}
+      - {series: 'k8s_statefulset_ready_pods{mitstack_subscription_id="sub_a", k8s_namespace_name="openbao"}', values: '3x10'}
+    alert_rule_test:
+      - eval_time: 32m
+        alertname: OpenBaoUnreachable
+        exp_alerts: *memberMissing
+
+  - name: an OpenBao member on a serving node answers no scrape
+    interval: 1m
+    input_series:
+      - {series: 'k8s_statefulset_desired_pods{mitstack_subscription_id="sub_a", k8s_namespace_name="openbao"}', values: '3x60'}
+      - {series: 'k8s_statefulset_ready_pods{mitstack_subscription_id="sub_a", k8s_namespace_name="openbao"}', values: '3x60'}
+      - {series: 'up{mitstack_subscription_id="sub_a", job="openbao", k8s_pod_name="openbao-1"}', values: '1x10 0x49'}
+    alert_rule_test:
+      - {eval_time: 20m, alertname: OpenBaoUnreachable, exp_alerts: []}
+      - eval_time: 22m
+        alertname: OpenBaoUnreachable
+        exp_alerts:
+          - exp_labels: {severity: critical, mitstack_subscription_id: sub_a, k8s_pod_name: openbao-1}
+            exp_annotations:
+              summary: OpenBao member openbao-1 on cluster sub_a has answered no scrape for ten minutes
+
+  - name: another app's StatefulSet lacks a pod
+    interval: 1m
+    input_series:
+      - {series: 'k8s_statefulset_desired_pods{mitstack_subscription_id="sub_a", k8s_namespace_name="app-shop"}', values: '3x60'}
+      - {series: 'k8s_statefulset_ready_pods{mitstack_subscription_id="sub_a", k8s_namespace_name="app-shop"}', values: '2x60'}
+    alert_rule_test:
+      - {eval_time: 45m, alertname: OpenBaoUnreachable, exp_alerts: []}
+
+  - name: each instance of the cluster copy restarts in turn within a quarter of an hour
+    interval: 1m
+    input_series:
+      - {series: 'k8s_daemonset_desired_scheduled_nodes{mitstack_subscription_id="sub_a", k8s_namespace_name="mitstack-telemetry"}', values: '6x60'}
+      - {series: 'k8s_daemonset_ready_nodes{mitstack_subscription_id="sub_a", k8s_namespace_name="mitstack-telemetry"}', values: '6x10 5x15 6x33'}
+    alert_rule_test:
+      - {eval_time: 26m, alertname: ClusterWatchIncomplete, exp_alerts: []}
+      - {eval_time: 45m, alertname: ClusterWatchIncomplete, exp_alerts: []}
+
+  - name: one instance of the cluster copy does not run, across a takeover of the reader of the cluster's state
+    interval: 1m
+    input_series:
+      - {series: 'k8s_daemonset_desired_scheduled_nodes{mitstack_subscription_id="sub_a", k8s_namespace_name="mitstack-telemetry"}', values: '6x10 _x7 6x41'}
+      - {series: 'k8s_daemonset_ready_nodes{mitstack_subscription_id="sub_a", k8s_namespace_name="mitstack-telemetry"}', values: '6x10 _x7 5x41'}
+    alert_rule_test:
+      - {eval_time: 28m, alertname: ClusterWatchIncomplete, exp_alerts: []}
+      - eval_time: 32m
+        alertname: ClusterWatchIncomplete
+        exp_alerts:
+          - exp_labels: {severity: warning, mitstack_subscription_id: sub_a}
+            exp_annotations:
+              summary: The Collector's cluster copy has been missing on a node of cluster sub_a for twenty minutes, so ArgoCDApplicationDrift, OpenBaoSealed, OpenBaoUnreachable and EgressGuardRefusingTunnels may miss what runs on that node
+
+  - name: no instance of the cluster copy reads the cluster's state any more
+    interval: 1m
+    input_series:
+      - {series: 'k8s_node_filesystem_capacity{mitstack_subscription_id="sub_a", k8s_node_name="w-fsn1"}', values: '100x60'}
+      - {series: 'k8s_node_condition_ready{mitstack_subscription_id="sub_a", k8s_node_name="w-fsn1"}', values: '1x10'}
+    alert_rule_test:
+      - {eval_time: 14m, alertname: ClusterWatchSilent, exp_alerts: []}
+      - eval_time: 30m
+        alertname: ClusterWatchSilent
+        exp_alerts:
+          - exp_labels: {severity: critical, mitstack_subscription_id: sub_a}
+            exp_annotations:
+              summary: The Collector that watches cluster sub_a as a whole has sent no metric for ten minutes, though its nodes still send, so NodeSilent and ClusterWatchIncomplete cannot fire, and OpenBaoUnreachable cannot tell of a member that runs on no serving node

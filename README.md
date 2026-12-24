@@ -2449,7 +2449,8 @@ one Service `barman-cloud`.
 
 Two instances of some programs must not act at once, and those programs hold
 no election of their own. They are Sealed Secrets, the local path provisioner,
-the cluster autoscaler's three helpers and Argo CD's application controller.
+the cluster autoscaler's three helpers, the egress guard's policy writer and
+Argo CD's application controller.
 The kit starts each of them through `run-with-lease`, a small program of its
 own in `cmd/run-with-lease`. It waits until its pod
 holds a Lease, starts the part's program, and passes stop signals and the exit
@@ -2466,13 +2467,15 @@ a cluster yet.
 | Sealed Secrets, which opens the encrypted secrets a repository holds | One instance in each zone, up to three. A waiting one passes each call to its Service on to the active one | Another takes over within about 40 seconds, and a new sealed file waits until then |
 | The local path provisioner, which makes a volume on a node's own disk | One instance in each zone, up to three | Another takes over within about 40 seconds, and a new volume waits until then |
 | The cluster autoscaler, with its labeller, retirer and ranker | One instance in each zone of the control plane, up to three. The autoscaler elects its own leader, and each helper has a Lease of its own | Another takes each over within about 40 seconds. Until then no server is ordered or removed |
+| The [egress guard's](#how-a-copy-reaches-the-outside-through-the-egress-guard) policy writer, `mitstack-egress-policy`, on a cluster that hosts the platform | One instance in each zone of the control plane, up to three | Another takes over within about 40 seconds. Until then the guard keeps its last policy, deny list and token, and [the token lasts longer than that](#how-long-the-guards-token-lasts-when-the-policy-writer-is-lost) |
 | Argo CD's application controller | One instance in total, also on one zone | It starts on another node after about a minute and a half. What runs goes on running, and no new commit is applied until then |
 | Argo CD's notifications controller | One instance in total, without a Lease | It starts on another node after about a minute and a half |
 | The telemetry Collector's cluster copy, `mitstack-telemetry-cluster` | One instance on every node, which [scrapes that node alone](#what-the-cluster-copy-scrapes). The Collector's own election picks the one that also reads the cluster's events and state | Another takes over within about 20 seconds. The events of that time reach no backend |
 
-The 40 seconds are the 30 seconds a Lease lasts and one more try to take it. An
-instance that stops in good order gives its Lease back, so another then takes
-over within about seven seconds.
+The 40 seconds are the 30 seconds a Lease lasts and one more try to take it.
+When the API server answers slowly it can take up to a minute, and a test holds
+`run-with-lease` to that. An instance that stops in good order gives its Lease
+back, so another then takes over within about seven seconds.
 
 The minute and a half has three parts. Kubernetes counts a node as lost once it
 has been silent for 50 seconds. The pod of either Argo CD controller leaves such
@@ -2488,7 +2491,7 @@ zero replicas. In the first release that does so, the new controller waits
 until the pod `argocd-application-controller-0` is gone, since that pod takes
 no Lease. If that pod's node is lost just then, the wait lasts until the node
 answers or its Node object is deleted. The
-other three parts under `run-with-lease` have no such wait. During that first
+other parts under `run-with-lease` have no such wait. During that first
 release an old instance without a Lease and a new one may run side by side for
 a moment.
 
@@ -2548,7 +2551,7 @@ control-plane nodes, so the zones of those nodes count for them:
 
 | Controller | Zones that count |
 |---|---|
-| The approver and the cluster autoscaler | Those of the control-plane nodes alone, where they run |
+| The approver, the cluster autoscaler and the egress guard's policy writer | Those of the control-plane nodes alone, where they run |
 | The CloudNativePG operator and istiod, on a cluster whose runners isolate their jobs | Those of the control-plane nodes alone, since [each may read every namespace's Secrets](docs/runner-services.md#where-the-readers-of-every-secret-run) |
 | Cilium's operator | Those of every control-plane node, together with those of the workers the next table counts, since it runs on any node |
 
@@ -7252,7 +7255,10 @@ A cluster that hosts no platform outputs no such address and runs no guard.
 
 The policy writer is the Deployment `mitstack-egress-policy` in
 `mitstack-node`. It runs `egress-report follow` on a control-plane node, as
-the node report's account. Each of its steps does three things in order:
+the node report's account. Over two locations of the control plane or more it
+runs one instance in each, up to three, of which
+[one at a time writes](#the-parts-of-which-one-instance-acts-at-a-time).
+Each of its steps does three things in order:
 
 1. It mints the guard's token for the reach route once half of the token's
    ten-minute lifetime has passed. The token names the guard's account and
@@ -7318,6 +7324,28 @@ allow.
 The writer may not read, list, watch or delete any of the guard's objects. The
 node report's own read of `copySubjects` uses the rights its ClusterRole
 already holds to list namespaces and service accounts.
+
+#### How long the guard's token lasts when the policy writer is lost
+
+The guard shows its token to the platform on every fetch of the reach set. The
+platform refuses a token from the second it expires, and a guard with no valid
+token refuses every call. A new token must therefore reach the guard before the
+last one ends, also when the location of the active writer is lost.
+
+An instance that takes over mints a new token in its first step. The table
+follows a token of 600 seconds through the worst moment to lose the active
+writer:
+
+| What happens | Seconds left |
+|---|---|
+| The writer starts a step one second before the token is due for renewal | 301 |
+| Its fetch of the reach set lasts as long as it may, 70 seconds, and then its node is lost | 231 |
+| Another instance takes the Lease over within a minute and mints a token | 171 |
+| The kubelet brings the new token into the guard's pods, within about 90 seconds | 81 |
+
+Tests hold the kit to the first three rows. The 90 seconds are the kubelet's
+sync period of one minute and up to half as much again. Nobody has measured
+them on a cluster, and calls to the Kubernetes API that hang would add to them.
 
 A cluster that hosts the platform always checks image signatures, and
 `HostingSigners` adds the guard's signer to its list once. That signer,

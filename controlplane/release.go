@@ -75,13 +75,15 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 	if err != nil {
 		return rollout.Release{}, err
 	}
-	if set, autoscaler, err = set.OneActiveAcrossZones(nodes, p.NodeLocations(), autoscaler, toolsImage()); err != nil {
-		return rollout.Release{}, err
-	}
 	own, _, err := p.ownComponents("", labelled)
 	if err != nil {
 		return rollout.Release{}, err
 	}
+	set, beside, err := set.OneActiveAcrossZones(nodes, p.NodeLocations(), slices.Concat(own, autoscaler), toolsImage())
+	if err != nil {
+		return rollout.Release{}, err
+	}
+	own, autoscaler = beside[:len(own)], beside[len(own):]
 	telemetry, err := set.TelemetryCollector(p.Telemetry, p.Subscription)
 	if err != nil {
 		return rollout.Release{}, err

@@ -47,6 +47,8 @@ type leasedProgram struct {
 type oneActiveManifest struct {
 	name, deployment string
 	programs         []leasedProgram
+	// onSomeClusters is whether the manifest renders its Deployment, the only one it holds, on some clusters alone.
+	onSomeClusters bool
 }
 
 var oneActiveManifests = []oneActiveManifest{
@@ -58,6 +60,8 @@ var oneActiveManifests = []oneActiveManifest{
 		{container: "labeller", lease: AutoscalerName + "-labeller", carriesCommand: true},
 		{container: "retirer", lease: AutoscalerName + "-retirer", carriesCommand: true},
 		{container: "ranker", lease: AutoscalerName + "-ranker", carriesCommand: true}}},
+	{name: "mitstack-node-report", deployment: EgressPolicyWriter, onSomeClusters: true, programs: []leasedProgram{
+		{container: "egress-policy", lease: EgressPolicyWriter, carriesCommand: true}}},
 }
 
 // argoCDProgram names the pod of the chart's StatefulSet, which an earlier release of the kit runs without the Lease.
@@ -96,10 +100,15 @@ func (s Set) OneActiveAcrossZones(podZones, controlPlaneZones []string, beside [
 	return s, beside, nil
 }
 
-// spread is manifest with an instance of p in each zone of the nodes its pod runs on, and as it is over fewer than two.
+// spread is manifest with an instance of p in each zone of the nodes its pod runs on, and as it is over fewer than two and
+// where the cluster runs no p.
 func (p oneActiveManifest) spread(manifest Manifest, podZones, controlPlaneZones []string, toolsImage string) (Manifest, error) {
 	docs := splitDocuments(string(manifest.Bytes))
-	i, root, err := documentIn(docs, placesOf(docs, declaresDeployment), "Deployment", p.deployment)
+	places := placesOf(docs, declaresDeployment)
+	if p.onSomeClusters && len(places) == 0 {
+		return manifest, nil
+	}
+	i, root, err := documentIn(docs, places, "Deployment", p.deployment)
 	if err != nil {
 		return Manifest{}, err
 	}

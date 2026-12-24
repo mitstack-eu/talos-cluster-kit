@@ -200,6 +200,7 @@ func TestEnv_TheClusterReadsOnlyTheNewestReportsThePlatformKeepsOldestFirst(t *t
 // Go keeps a parallel test until its parent ends, with every cleanup it registered, so a fake a cleanup reaches would
 // stay in memory for the rest of the package's run.
 func TestEnv_AParallelTestThatEndedLeavesItsArgoCDAndGitHubFakesToTheCollector(t *testing.T) {
+	keepStoppedTimers(t)
 	var argo weak.Pointer[testutil.Cluster]
 	var gitHub weak.Pointer[robotclustertest.GitHub]
 	t.Cleanup(func() {
@@ -213,6 +214,22 @@ func TestEnv_AParallelTestThatEndedLeavesItsArgoCDAndGitHubFakesToTheCollector(t
 		t.Parallel()
 		e := settled(t)
 		argo, gitHub = weak.Make(e.Argo), weak.Make(e.GitHub)
+	})
+}
+
+// keepStoppedTimers has the runtime keep every timer stopped before t ends, as it does by chance in a busy run, since
+// it drops one only from the front or the end of a processor's timers, or once a quarter of them are stopped.
+func keepStoppedTimers(t *testing.T) {
+	processors := runtime.GOMAXPROCS(1)
+	live := make([]*time.Timer, 2000)
+	for i := range live {
+		live[i] = time.AfterFunc(time.Duration(i)*100*time.Millisecond, func() {})
+	}
+	t.Cleanup(func() {
+		for _, timer := range live {
+			timer.Stop()
+		}
+		runtime.GOMAXPROCS(processors)
 	})
 }
 

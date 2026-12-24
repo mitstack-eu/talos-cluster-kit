@@ -2,6 +2,8 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -142,6 +144,42 @@ func TestToolsCleanup_NeverTakesAnUntaggedVersion(t *testing.T) {
 	assert.False(t, wholePackage, "an untagged version is no run's, so its package stays")
 	assert.Empty(t, owned)
 	assert.Empty(t, shared)
+}
+
+func TestSweepGitHub_DeletesTheRepositoryInItsOrganisationAndTheRunsImageInTheKits(t *testing.T) {
+	answers := map[string]string{
+		"/orgs/scratch-owner/repos":                   `[{"name": "mit7286-cluster"}, {"name": "docs"}]`,
+		"/repos/scratch-owner/mit7286-cluster/topics": `{"names": ["mitstack-scratch-cluster", "mitstack-sub-mit7286"]}`,
+		"/repos/scratch-owner/docs/topics":            `{"names": []}`,
+		"/orgs/mitstack-eu/packages/container/talos-cluster-kit-tools/versions": `[
+			{"id": 1, "metadata": {"container": {"tags": ["v0.208.0"]}}},
+			{"id": 2, "metadata": {"container": {"tags": ["mit7286.bb5dd48190a0"]}}}]`,
+	}
+	var deleted []string
+	in := inputs{label: label, githubOwner: "scratch-owner"}
+	gh := newGitHub(in)
+	gh.http.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
+		answer := httptest.NewRecorder()
+		body, known := answers[req.URL.Path]
+		switch {
+		case req.Method == http.MethodDelete:
+			deleted = append(deleted, req.URL.Path)
+			answer.WriteHeader(http.StatusNoContent)
+		case known:
+			answer.WriteString(body)
+		default:
+			answer.WriteHeader(http.StatusNotFound)
+		}
+		return answer.Result(), nil
+	})
+
+	err := sweepGitHub(t.Context(), in, gh)
+
+	require.NoError(t, err, "sweeping GitHub")
+	assert.Equal(t, []string{
+		"/repos/scratch-owner/mit7286-cluster",
+		"/orgs/mitstack-eu/packages/container/talos-cluster-kit-tools/versions/2",
+	}, deleted, "what the teardown deletes")
 }
 
 func TestRunLabel_NamesHarborsBucketAfterTheRun(t *testing.T) {

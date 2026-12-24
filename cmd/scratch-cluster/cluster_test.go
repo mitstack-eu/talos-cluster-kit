@@ -24,7 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const testToolsImage = "ghcr.io/scratch-owner/talos-cluster-kit-tools:mit7286.bb5dd48190a0@sha256:a2337af9d3fc2a76595681ab6f3dfef2cbaa8fab681dc751ab52f27f60199897"
+const testToolsImage = "ghcr.io/mitstack-eu/talos-cluster-kit-tools:mit7286.bb5dd48190a0@sha256:a2337af9d3fc2a76595681ab6f3dfef2cbaa8fab681dc751ab52f27f60199897"
 
 // testIngress is the cluster's ingress load balancer, by the id and the public address Hetzner gave it.
 var testIngress = ingressBalancer{id: 4711, address: netip.MustParseAddr("203.0.113.10")}

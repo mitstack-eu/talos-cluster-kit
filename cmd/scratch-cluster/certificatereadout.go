@@ -59,7 +59,7 @@ func (r *certificateReadout) read(ctx context.Context) []string {
 	return lines
 }
 
-// connect bounds the opening with a cancel rather than a deadline, since the tunnel lives as long as its context.
+// connect bounds the opening alone, since a tunnel that stands ends only at close.
 func (r *certificateReadout) connect(ctx context.Context) error {
 	if r.api != nil {
 		return nil

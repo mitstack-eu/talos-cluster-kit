@@ -60,6 +60,7 @@ type Cluster struct {
 	AppsOnWorkers bool
 	// RunsCIJobs puts the kubelet on image collection and soft eviction, which a node running CI jobs' images and
 	// caches needs before its disk fills, and a worker's on the static CPU manager policy, so a job's cores are its alone.
+	// It has the scheduler fill a server with jobs before the next one, so an idle Cloud server can go.
 	RunsCIJobs bool
 	// IsolatesJobs gives each worker the user namespaces and the containerd option a CI job's pod needs to run in its
 	// own user namespace.

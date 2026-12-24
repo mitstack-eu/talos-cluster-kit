@@ -489,6 +489,41 @@ A size no server holds at all renders no scale set, so it still reads
 healthy. Its jobs wait at GitHub, with no pod in the cluster, so no health line
 names them.
 
+## Which server a job goes to
+
+Jobs fill one server before the next one is used. The servers a burst added
+then stand idle sooner, and the autoscaler can remove them. Kubernetes on its
+own does the opposite, since its scheduler prefers the server with the most
+room left. On a cluster that runs CI jobs, the scheduler picks in this order:
+
+1. Only servers with room for everything the job requests count. The taints
+   and the rule that keeps jobs off the control plane hold as before.
+2. The dedicated server goes first, then the steady servers, then the burst
+   members.
+3. Among servers of the same kind, the one that runs the most jobs goes first.
+   A server with one job therefore goes before an empty one, even when the
+   empty one is smaller.
+4. Between servers that run as many jobs, the job goes where it leaves the
+   least over.
+
+Two parts make this work together. Each scale set in
+`components/runners/scale-set.yaml` names the preferences on its job pods.
+`fillingScheduler` in `nodeconfig/documents.go` gives them their weight, in the
+scheduler's configuration on each control-plane node.
+
+That configuration covers every pod of the cluster. Copies of a service that
+must stand apart still do, and a preference to stand apart still counts for
+more than filling a server. Two unrelated services may share a node more often.
+
+An Update brings both parts to a running cluster. The node rollout applies the
+scheduler's configuration to one control-plane node at a time without a
+reboot, and Talos restarts the scheduler there. A job already running stays
+where it is. A cluster installed without runner inputs keeps the scheduler as
+Kubernetes ships it, for the reason the next section gives for the kubelet.
+
+`apiserver_scheduler_test.go` runs the pinned scheduler on the rendered
+configuration against a real API server and checks this order.
+
 ## How each node comes to run the kubelet settings
 
 The install alone decides whether a cluster's nodes run CI jobs. Every node
@@ -2169,7 +2204,7 @@ controller starts each later job on the new image.
 | `components/gha-runner-scale-set-controller/gha-runner-scale-set-controller.yaml` | ARC's controller and its CRDs, which `scripts/render-components.sh` renders |
 | `controlplane/runners.go` and `controlplane/manifests/runner-token.yaml` | The runner token's Secret, the sweep's Secret and the lease CronJob |
 | `controlplane/scripts/cluster-tokens.sh` | The `runner-lease` verb the CronJob runs |
-| `nodeconfig/documents.go` | The kubelet's disk eviction settings, a worker's static CPU manager policy, and the two documents of a worker whose jobs run in their own user namespace |
+| `nodeconfig/documents.go` | The kubelet's disk eviction settings, a worker's static CPU manager policy, the scheduler's configuration that fills a server with jobs before the next one, and the two documents of a worker whose jobs run in their own user namespace |
 | `nodeconfig/rerender.go` | `Rerender`, which reads whether a running node carries the disk eviction settings and the `mitstack-job-isolation` document |
 | `report/members.go` | The reading of a node under disk pressure |
 | `report/report.yaml` and `report/scripts/report.sh` | The runner sweep's settings, its list of EphemeralRunners and its `sweep_runners` function |

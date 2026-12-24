@@ -33,6 +33,9 @@ const (
 	// RunnerScaleSetName names the manifest of the org's runner scale sets, one for each RunnerSize, and their accounts.
 	RunnerScaleSetName = "mitstack-runner-scale-set"
 
+	// runnerJobLabel marks a job's pod of any size and no other pod of RunnersNamespace, so jobs can gather on a server.
+	runnerJobLabel = "mitstack.dev/runner-job"
+
 	runnersName          = "mitstack-runners"
 	runnerControllerName = "gha-runner-scale-set-controller"
 	runnerControllerPath = "gha-runner-scale-set-controller/gha-runner-scale-set-controller.yaml"
@@ -217,6 +220,8 @@ func (s Set) WithRunners(in RunnerInputs, cacheImage string) (Set, error) {
 		"ControllerVersion": controller.Tag,
 		"ControllerAccount": account,
 		"BurstLabel":        BurstLabel,
+		"SteadyLabel":       SteadyLabel,
+		"JobLabel":          runnerJobLabel,
 		"ControlPlaneLabel": ControlPlaneLabel,
 		"InitSize":          jobInitSize,
 		"IsolateJobs":       in.IsolateJobs,

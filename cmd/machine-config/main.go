@@ -6,11 +6,11 @@
 // It reads the node's current machine configuration on stdin and writes the configuration the release renders for
 // that node on stdout, through nodeconfig.Rerender, which --forward-logs has send the node's Talos service and kernel
 // lines to the telemetry Collector, --verify-kubelets has a control-plane node's API server verify each kubelet's
-// serving certificate against the cluster's authority, and --api-nodes has a worker reach the API at each of those
-// control-plane nodes beside the load balancer. It exits 3, printing nothing, when the release changes a setting
-// the node takes only at reboot or the node's kubelet runs another Kubernetes minor release than the kit pins, so the
-// caller leaves that node as it runs; 2 on a wrong argument; 1 on any other failure. It exists because the cluster's
-// keys live only on its nodes, so the rendering runs inside the cluster.
+// serving certificate against the cluster's authority, and --api-nodes names the control-plane nodes, at which a worker
+// reaches the API beside the load balancer and which each one's certificate names. It exits 3, printing nothing, when
+// the release changes a setting the node takes only at reboot or the node's kubelet runs another Kubernetes minor
+// release than the kit pins, so the caller leaves that node as it runs; 2 on a wrong argument; 1 on any other failure.
+// It exists because the cluster's keys live only on its nodes, so the rendering runs inside the cluster.
 package main
 
 import (

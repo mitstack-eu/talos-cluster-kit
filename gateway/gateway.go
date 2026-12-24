@@ -263,8 +263,8 @@ func encodeDigest(sum []byte) string {
 // Digest names the list's images and manifests by their digests.
 func (l List) Digest() string { return l.digest }
 
-// Mark labels a gateway built from the list that forwards egressPorts, by a digest of the list, each port beyond 443 and
-// the port it passes on to Hetzner's Cloud API, which a gateway marked with the list's digest alone lacks.
+// Mark labels a gateway built from the list that forwards egressPorts, so a change to the list or to any port it passes on
+// marks the gateway stale.
 func (l List) Mark(egressPorts []int) string {
 	sum := sha256.Sum256(fmt.Appendf(nil, "%s %s %d", l.digest, joinPorts(beyondHTTPS(egressPorts)), components.CloudAPIPort))
 	return encodeDigest(sum[:])

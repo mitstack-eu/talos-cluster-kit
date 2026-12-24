@@ -19,7 +19,6 @@ const (
 	CloudAPIPort = 8443
 )
 
-// apiServerPort is the port each control-plane node's Kubernetes API listens on.
 const apiServerPort = 6443
 
 // RouteKeeperInputs name the one network whose default route the keeper moves, and the gateways it moves it between.
@@ -29,8 +28,8 @@ type RouteKeeperInputs struct {
 	Gateways []netip.Addr
 }
 
-// RouteKeeper renders one keeper on each control-plane node, of which the one holding the Lease moves the route. It
-// reads the autoscaler's token through the Kubernetes API, so only a cluster that runs the autoscaler can run it.
+// RouteKeeper renders a keeper for each control-plane node, which reads the autoscaler's token and so runs only beside the
+// autoscaler.
 func RouteKeeper(in RouteKeeperInputs, toolsImage string) (Manifest, error) {
 	if err := in.validate(toolsImage); err != nil {
 		return Manifest{}, err

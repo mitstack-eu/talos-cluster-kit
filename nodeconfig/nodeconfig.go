@@ -169,7 +169,8 @@ func (c Cluster) generate(role machine.Type) (machineryconfig.Provider, error) {
 	return cfg, nil
 }
 
-// endpoint is an address on a control-plane node, whose local API proxy tries its own API server first.
+// endpoint is the first API address for a control-plane node, whose local API proxy also tries its own API server, and
+// APIHost for a worker.
 func (c Cluster) endpoint(role machine.Type) string {
 	host := APIHost
 	if role.IsControlPlane() {

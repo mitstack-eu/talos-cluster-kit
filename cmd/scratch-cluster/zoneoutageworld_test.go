@@ -1,0 +1,533 @@
+// A fake cluster in three locations that loses what a test switches off at Hetzner and wins it back when it is switched on.
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/hetznercloud/hcloud-go/v2/hcloud"
+	"github.com/stretchr/testify/require"
+
+	"github.com/mitstack-eu/block-kit/contract"
+	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
+)
+
+type worldServer struct {
+	name, location, gateway string
+	labels                  map[string]string
+	on                      bool
+}
+
+type worldEntrance struct {
+	location, address, name string
+	labels                  map[string]string
+	on                      bool
+}
+
+// outageWorld is the Hetzner project, the Kubernetes API, the cluster repository and the web entrances of one run.
+type outageWorld struct {
+	mu        sync.Mutex
+	servers   map[int64]*worldServer
+	entrances map[int64]*worldEntrance
+	route     string
+	// calls are the changes asked of Hetzner, in order.
+	calls   []string
+	objects map[string]object
+	version map[string]int
+	latest  int
+	changed chan struct{}
+
+	sealingKey, sealingCertificate []byte
+	files                          map[string]string
+	registry                       http.Handler
+
+	// solo is the location of the one instance of web/solo.
+	solo string
+	// broken names what this world does wrong.
+	broken map[string]bool
+	// renamed is the reverse name an entrance comes back with, when set.
+	renamed string
+	lines   []string
+}
+
+func clusterLabels(role controlplane.Role) map[string]string {
+	return map[string]string{controlplane.KeyBlock: scratchBlock, controlplane.KeySubscription: label.subscription(), controlplane.KeyRole: string(role)}
+}
+
+// newOutageWorld holds one node, one page reader and one instance of the Deployment web/front in each location, and in
+// fsn1 the one instance of web/solo, which also holds the Lease web/leader, and the gateway of the outbound route.
+func newOutageWorld(t *testing.T, broken ...string) *outageWorld {
+	t.Helper()
+	w := &outageWorld{servers: map[int64]*worldServer{}, entrances: map[int64]*worldEntrance{}, route: "10.0.0.2", objects: map[string]object{},
+		version: map[string]int{}, changed: make(chan struct{}), files: map[string]string{}, broken: map[string]bool{}}
+	for _, b := range broken {
+		w.broken[b] = true
+	}
+	var err error
+	w.sealingKey, w.sealingCertificate, err = components.NewSealedSecretsKeyPair(time.Now())
+	require.NoError(t, err)
+	w.servers[90] = &worldServer{name: "jump host", location: "fsn1", labels: map[string]string{loopLabel: string(label)}, on: true}
+	foreign := clusterLabels(controlplane.RoleNode)
+	foreign[controlplane.KeySubscription] = "sub_another"
+	w.servers[91] = &worldServer{name: "another run's node", location: "fsn1", labels: foreign, on: true}
+	w.servers[20] = &worldServer{name: "gateway-fsn1", location: "fsn1", gateway: "10.0.0.2", labels: clusterLabels(controlplane.RoleGateway), on: true}
+	for i, location := range controlplane.Locations {
+		id := int64(i + 1)
+		w.servers[id] = &worldServer{name: "node-" + location, location: location, labels: clusterLabels(controlplane.RoleNode), on: true}
+		w.entrances[id+10] = &worldEntrance{location: location, address: fmt.Sprintf("203.0.113.%d", id+10), name: location + ".example.org",
+			labels: clusterLabels(controlplane.RoleIngress), on: true}
+		w.store("/api/v1/nodes/node-"+location, object{"metadata": object{"name": "node-" + location, "labels": object{components.ZoneLabel: location}},
+			"status": object{"nodeInfo": object{"bootID": "boot-1"}, "conditions": readyIs(true)}})
+		where := location
+		if w.broken["front piled up"] && location == "hel1" {
+			where = "nbg1"
+		}
+		w.storePod("web", "front-7d9-"+location, "node-"+where, "ReplicaSet", "front-7d9", object{"pod-template-hash": "7d9"})
+		w.storePod(outageNamespace, "reader-"+location, "node-"+location, "DaemonSet", outageReader, object{appLabel: outageReader})
+	}
+	w.store("/apis/apps/v1/namespaces/web/deployments/front", object{"metadata": object{"name": "front", "namespace": "web"},
+		"spec": object{"replicas": 3}, "status": object{"readyReplicas": 3}})
+	w.store("/apis/apps/v1/namespaces/"+components.MeshProbeNamespace+"/deployments/"+components.MeshProbeNamespace, object{
+		"metadata": object{"name": components.MeshProbeNamespace, "namespace": components.MeshProbeNamespace}, "spec": object{"replicas": 1,
+			"template": object{"spec": object{"containers": []any{object{"image": "registry.example.org/web@sha256:abc"}}}}}})
+	w.placeSolo("fsn1")
+	return w
+}
+
+func readyIs(ready bool) []any {
+	status := "False"
+	if ready {
+		status = "True"
+	}
+	return []any{object{"type": "Ready", "status": status, "lastTransitionTime": time.Now().UTC().Format(time.RFC3339)}}
+}
+
+func (w *outageWorld) storePod(namespace, name, node, kind, owner string, labels object) {
+	w.store("/api/v1/namespaces/"+namespace+"/pods/"+name, object{
+		"metadata": object{"name": name, "namespace": namespace, "labels": labels, "ownerReferences": []any{object{"kind": kind, "name": owner, "controller": true}}},
+		"spec":     object{"nodeName": node}, "status": object{"phase": "Running", "conditions": readyIs(true)}})
+}
+
+func (w *outageWorld) placeSolo(location string) {
+	name := "solo-5c4-" + location
+	w.solo = location
+	w.storePod("web", name, "node-"+location, "ReplicaSet", "solo-5c4", object{"pod-template-hash": "5c4"})
+	now := time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")
+	w.store("/apis/coordination.k8s.io/v1/namespaces/web/leases/leader", object{"metadata": object{"name": "leader", "namespace": "web"},
+		"spec": object{"holderIdentity": name + "_1", "leaseDurationSeconds": 15, "acquireTime": now, "renewTime": now}})
+}
+
+// store takes w.mu as held, or w as not served yet.
+func (w *outageWorld) store(path string, o object) {
+	w.latest++
+	w.objects[path], w.version[path] = o, w.latest
+	close(w.changed)
+	w.changed = make(chan struct{})
+}
+
+// location tells whether the node there is on.
+func (w *outageWorld) location(at string) bool {
+	for _, s := range w.servers {
+		if s.name == "node-"+at {
+			return s.on
+		}
+	}
+	return false
+}
+
+// follow brings the cluster in line with what is on at Hetzner.
+func (w *outageWorld) follow() {
+	for _, location := range controlplane.Locations {
+		on := w.location(location)
+		for path, o := range maps.Clone(w.objects) {
+			spec, _ := o["spec"].(object)
+			if path != "/api/v1/nodes/node-"+location && spec["nodeName"] != "node-"+location {
+				continue
+			}
+			next := maps.Clone(o)
+			status := maps.Clone(o["status"].(object))
+			status["conditions"] = readyIs(on)
+			next["status"] = status
+			w.store(path, next)
+		}
+	}
+	if !w.location(w.solo) && !w.broken["the one instance stays"] {
+		left := w.solo
+		w.placeSolo(controlplane.Locations[slices.IndexFunc(controlplane.Locations, w.location)])
+		delete(w.objects, "/api/v1/namespaces/web/pods/solo-5c4-"+left)
+	}
+	if !w.location("fsn1") && !w.broken["the route stays"] {
+		w.route = "10.0.0.3"
+	}
+}
+
+func (w *outageWorld) log(format string, args ...any) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.lines = append(w.lines, fmt.Sprintf(format, args...))
+}
+
+func (w *outageWorld) said() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return strings.Join(w.lines, "\n")
+}
+
+func (w *outageWorld) changes() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.calls)
+}
+
+func selected(labels map[string]string, selector string) bool {
+	for _, want := range strings.Split(selector, ",") {
+		key, value, _ := strings.Cut(want, "=")
+		if labels[key] != value {
+			return false
+		}
+	}
+	return true
+}
+
+var hetznerCall = regexp.MustCompile(`^/v1/(servers|load_balancers)/(\d+)(?:/actions/(\w+))?$`)
+
+func (w *outageWorld) serveHetzner(rw http.ResponseWriter, r *http.Request) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	rw.Header().Set("Content-Type", "application/json")
+	selector := r.URL.Query().Get("label_selector")
+	list := func(kind string, items []any) {
+		_ = json.NewEncoder(rw).Encode(object{kind: items, "meta": object{"pagination": object{"page": 1, "last_page": 1, "total_entries": len(items)}}})
+	}
+	switch r.URL.Path {
+	case "/v1/servers":
+		var items []any
+		for id, s := range w.servers {
+			if selected(s.labels, selector) {
+				items = append(items, object{"id": id, "name": s.name, "labels": s.labels, "location": object{"name": s.location},
+					"private_net": []any{object{"network": 4, "ip": s.gateway}}})
+			}
+		}
+		list("servers", items)
+		return
+	case "/v1/load_balancers":
+		var items []any
+		for id, e := range w.entrances {
+			if selected(e.labels, selector) {
+				items = append(items, object{"id": id, "name": e.location, "labels": e.labels, "location": object{"name": e.location},
+					"public_net": object{"enabled": e.on, "ipv4": object{"ip": e.address, "dns_ptr": e.name}, "ipv6": object{"ip": "2001:db8::" + strconv.FormatInt(id, 10)}}})
+			}
+		}
+		list("load_balancers", items)
+		return
+	case "/v1/networks":
+		list("networks", []any{object{"id": 4, "ip_range": "10.0.0.0/8", "routes": []any{object{"destination": "0.0.0.0/0", "gateway": w.route}}}})
+		return
+	case "/v1/actions":
+		var done []any
+		for _, id := range r.URL.Query()["id"] {
+			number, _ := strconv.Atoi(id)
+			done = append(done, object{"id": number, "status": "success", "progress": 100})
+		}
+		list("actions", done)
+		return
+	}
+	call := hetznerCall.FindStringSubmatch(r.URL.Path)
+	if call == nil {
+		http.NotFound(rw, r)
+		return
+	}
+	id, _ := strconv.ParseInt(call[2], 10, 64)
+	server, entrance := w.servers[id], w.entrances[id]
+	switch {
+	case call[1] == "servers" && server != nil:
+		w.calls = append(w.calls, call[3]+" "+server.name)
+		server.on = call[3] == "poweron" && !(w.broken["nbg1 stays off"] && server.location == "nbg1")
+		w.follow()
+	case call[1] == "load_balancers" && entrance != nil && r.Method == http.MethodDelete:
+		w.calls = append(w.calls, "delete entrance "+entrance.location)
+		delete(w.entrances, id)
+		rw.WriteHeader(http.StatusNoContent)
+		return
+	case call[1] == "load_balancers" && entrance != nil:
+		w.calls = append(w.calls, call[3]+" "+entrance.location)
+		entrance.on = call[3] == "enable_public_interface"
+		if entrance.on && w.renamed != "" {
+			entrance.name = w.renamed
+		}
+	default:
+		rw.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(rw, `{"error":{"code":"not_found","message":"gone"}}`)
+		return
+	}
+	rw.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(rw).Encode(object{"action": object{"id": 7, "status": "success", "progress": 100}})
+}
+
+var kubePath = regexp.MustCompile(`^(/api/v1|/apis/[^/]+/[^/]+)(?:/namespaces/([^/]+))?/([a-z]+)(?:/([^/]+))?(/log)?$`)
+
+// within tells whether the object at path lies in the collection a read of asked lists.
+func within(path, asked string) bool {
+	p, c := kubePath.FindStringSubmatch(path), kubePath.FindStringSubmatch(asked)
+	return p != nil && c != nil && p[1] == c[1] && p[3] == c[3] && (c[2] == "" || c[2] == p[2])
+}
+
+func (w *outageWorld) matching(r *http.Request, after int) []string {
+	var paths []string
+	name, byName := strings.CutPrefix(r.URL.Query().Get("fieldSelector"), "metadata.name=")
+	key, value, byLabel := strings.Cut(r.URL.Query().Get("labelSelector"), "=")
+	for path, o := range w.objects {
+		metadata := o["metadata"].(object)
+		labels, _ := metadata["labels"].(object)
+		if within(path, r.URL.Path) && w.version[path] > after && (!byName || metadata["name"] == name) && (!byLabel || labels[key] == value) {
+			paths = append(paths, path)
+		}
+	}
+	slices.SortFunc(paths, func(a, b string) int { return w.version[a] - w.version[b] })
+	return paths
+}
+
+func (w *outageWorld) serveKube(rw http.ResponseWriter, r *http.Request) {
+	path := kubePath.FindStringSubmatch(r.URL.Path)
+	switch {
+	case r.URL.Path == "/readyz":
+		_, _ = io.WriteString(rw, "ok")
+	case path == nil:
+		http.NotFound(rw, r)
+	case path[5] != "":
+		w.serveReaderLog(rw)
+	case r.Method == http.MethodPatch:
+		var o object
+		if err := json.NewDecoder(r.Body).Decode(&o); err != nil {
+			http.Error(rw, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.mu.Lock()
+		w.store(r.URL.Path, o)
+		w.react(path, o)
+		w.mu.Unlock()
+	case r.URL.Query().Get("watch") == "true":
+		w.serveWatch(rw, r)
+	default:
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if path[4] != "" {
+			o, held := w.objects[r.URL.Path]
+			if !held {
+				http.NotFound(rw, r)
+				return
+			}
+			_ = json.NewEncoder(rw).Encode(o)
+			return
+		}
+		items := []any{}
+		for _, p := range w.matching(r, 0) {
+			items = append(items, w.objects[p])
+		}
+		_ = json.NewEncoder(rw).Encode(object{"items": items})
+	}
+}
+
+func (w *outageWorld) serveWatch(rw http.ResponseWriter, r *http.Request) {
+	sent := 0
+	for {
+		w.mu.Lock()
+		grew, encoded := w.changed, [][]byte{}
+		for _, p := range w.matching(r, sent) {
+			event, _ := json.Marshal(object{"type": "MODIFIED", "object": w.objects[p]})
+			encoded = append(encoded, event)
+		}
+		sent = w.latest
+		w.mu.Unlock()
+		for _, event := range encoded {
+			_, _ = rw.Write(append(event, '\n'))
+		}
+		rw.(http.Flusher).Flush()
+		select {
+		case <-grew:
+		case <-r.Context().Done():
+			return
+		}
+	}
+}
+
+// react does what the cluster's own controllers do with an object the check applies.
+func (w *outageWorld) react(path []string, o object) {
+	next := maps.Clone(o)
+	name, namespace := path[4], path[2]
+	switch path[3] {
+	case "pods":
+		spec := o["spec"].(object)
+		next["status"] = object{"phase": "Running", "conditions": readyIs(true)}
+		if spec["restartPolicy"] == "Never" {
+			next["status"] = object{"phase": "Succeeded"}
+			if w.broken["the volume's pod fails"] {
+				next["status"] = object{"phase": "Failed"}
+			}
+		}
+		w.store("/api/v1/namespaces/"+namespace+"/pods/"+name, next)
+	case "certificates":
+		if !w.broken["no certificate is issued"] {
+			next["status"] = object{"conditions": readyIs(true)}
+			w.store("/apis/cert-manager.io/v1/namespaces/"+namespace+"/certificates/"+name, next)
+		}
+	case "sealedsecrets":
+		sealed := o["spec"].(object)["encryptedData"].(object)["value"].(string)
+		value, err := components.Open(w.sealingKey, namespace, name, sealed)
+		if err == nil && !w.broken["no secret is opened"] {
+			w.store("/api/v1/namespaces/"+namespace+"/secrets/"+name, object{"metadata": object{"name": name, "namespace": namespace},
+				"data": object{"value": base64.StdEncoding.EncodeToString(value)}})
+		}
+	}
+}
+
+func (w *outageWorld) serveReaderLog(rw http.ResponseWriter) {
+	if w.broken["the readers log nothing"] {
+		return
+	}
+	now := time.Now()
+	for _, at := range []time.Time{now.Add(-30 * time.Second), now.Add(-4 * time.Millisecond), now.Add(-3 * time.Millisecond), now} {
+		status := "0 200"
+		if w.broken["the pods lose the API"] && now.Sub(at) < time.Second {
+			status = "28 timed out 000"
+		}
+		fmt.Fprintf(rw, "READ %d page 3 0 200\nREAD %d api 4 %s\nREAD %d outbound 5 0 404\n", at.UnixMilli(), at.UnixMilli(), status, at.UnixMilli())
+	}
+}
+
+// github is the cluster repository, which Argo CD brings to the cluster when a file changes.
+func (w *outageWorld) github(req *http.Request) (*http.Response, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	answer := httptest.NewRecorder()
+	switch {
+	case strings.HasSuffix(req.URL.Path, "/contents/sealed-secrets.crt"):
+		_, _ = answer.Write(w.sealingCertificate)
+	case req.Method == http.MethodGet:
+		if _, held := w.files[req.URL.Path]; !held {
+			answer.WriteHeader(http.StatusNotFound)
+			break
+		}
+		fmt.Fprintf(answer, `{"sha":"sha-%d"}`, len(w.files[req.URL.Path]))
+	default:
+		var sent struct {
+			SHA     string `json:"sha"`
+			Content []byte `json:"content"`
+		}
+		_ = json.NewDecoder(req.Body).Decode(&sent)
+		held, exists := w.files[req.URL.Path]
+		if exists != (sent.SHA != "") || exists && sent.SHA != fmt.Sprintf("sha-%d", len(held)) {
+			answer.WriteHeader(http.StatusConflict)
+			break
+		}
+		w.files[req.URL.Path] = string(sent.Content)
+		var o object
+		if json.Unmarshal(sent.Content, &o) == nil && !w.broken["Argo CD syncs nothing"] {
+			metadata := o["metadata"].(object)
+			w.store(fmt.Sprintf("/api/v1/namespaces/%s/configmaps/%s", metadata["namespace"], metadata["name"]), o)
+		}
+	}
+	return answer.Result(), nil
+}
+
+// certificateFor is the certificate the ingress serves for name, from the Secret the cluster holds.
+func (w *outageWorld) certificateFor(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	w.mu.Lock()
+	secret := w.objects["/api/v1/namespaces/"+outageNamespace+"/secrets/"+pageTLS]
+	if strings.HasPrefix(hello.ServerName, "harbor-") {
+		secret = w.objects["harbor's certificate"]
+	}
+	w.mu.Unlock()
+	raw, _ := json.Marshal(secret)
+	var held struct {
+		Data map[string][]byte `json:"data"`
+	}
+	_ = json.Unmarshal(raw, &held)
+	pair, err := tls.X509KeyPair(held.Data["tls.crt"], held.Data["tls.key"])
+	return &pair, err
+}
+
+func (w *outageWorld) servePage(rw http.ResponseWriter, r *http.Request) {
+	w.mu.Lock()
+	_, routed := w.objects["/apis/networking.k8s.io/v1/namespaces/"+outageNamespace+"/ingresses/"+outagePage]
+	gone := w.broken["the page goes with hel1"] && !w.location("hel1")
+	w.mu.Unlock()
+	switch {
+	case strings.HasPrefix(r.Host, "harbor-"):
+		w.registry.ServeHTTP(rw, r)
+	case !routed || gone || r.Host != pageHost(scratchInputs(false)):
+		http.Error(rw, "no available server", http.StatusServiceUnavailable)
+	default:
+		_, _ = io.WriteString(rw, pageText)
+	}
+}
+
+// check is the run's outage check on w, whose limits are far beyond what the fake takes.
+func (w *outageWorld) check(t *testing.T) *zoneOutage {
+	t.Helper()
+	plain := httptest.NewServer(http.HandlerFunc(w.servePage))
+	secure := httptest.NewUnstartedServer(http.HandlerFunc(w.servePage))
+	secure.TLS = &tls.Config{GetCertificate: w.certificateFor}
+	secure.StartTLS()
+	hetzner, kube := httptest.NewServer(http.HandlerFunc(w.serveHetzner)), httptest.NewServer(http.HandlerFunc(w.serveKube))
+	for _, srv := range []*httptest.Server{plain, secure, hetzner, kube} {
+		t.Cleanup(srv.Close)
+	}
+	in := scratchInputs(false)
+	in.zoneOutage, in.everyLocation, in.commit, in.platform = true, true, strings.Repeat("b", 40), "https://198.51.100.20"
+	in.toolsImage = testToolsImage
+	hc := hcloud.NewClient(hcloud.WithToken("hetzner-token"), hcloud.WithEndpoint(hetzner.URL+"/v1"),
+		hcloud.WithPollOpts(hcloud.PollOpts{BackoffFunc: hcloud.ConstantBackoff(time.Millisecond)}))
+	z := newZoneOutage(in, hc, t.TempDir())
+	z.gh.http = &http.Client{Transport: roundTrip(w.github)}
+	z.results.say = w.log
+	z.open = func(context.Context) (*access, error) { return &access{kube: kube.Client(), base: kube.URL}, nil }
+	z.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		target, err := netip.ParseAddrPort(address)
+		if err != nil {
+			return nil, err
+		}
+		w.mu.Lock()
+		reachable := slices.ContainsFunc(slices.Collect(maps.Values(w.entrances)), func(e *worldEntrance) bool {
+			return e.on && e.address == target.Addr().String()
+		})
+		w.mu.Unlock()
+		if !reachable {
+			return nil, fmt.Errorf("%s: connection refused", address)
+		}
+		server := map[uint16]*httptest.Server{80: plain, 443: secure}[target.Port()]
+		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+	}
+	z.times = outageTimes{every: 5 * time.Millisecond, readLimit: 5 * time.Second, slow: 5 * time.Second, retry: 2 * time.Millisecond,
+		routeEvery: 2 * time.Millisecond, firstAnswer: 10 * time.Second, entranceOff: 60 * time.Millisecond, outageAtLeast: 60 * time.Millisecond,
+		outageMost: 10 * time.Second, recoverMost: 10 * time.Second, settleMost: 10 * time.Second}
+	return z
+}
+
+// runCheck takes every reading on a cluster that stands, and returns the run's result.
+func (w *outageWorld) runCheck(t *testing.T, z *zoneOutage) error {
+	t.Helper()
+	a, err := z.open(t.Context())
+	require.NoError(t, err)
+	z.check(t.Context(), a, true, func(context.Context) (contract.Observation, error) {
+		return contract.Observation{State: contract.Present}, nil
+	})
+	return z.end(t.Context(), nil)
+}

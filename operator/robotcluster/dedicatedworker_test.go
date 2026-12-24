@@ -97,13 +97,16 @@ func TestDedicatedWorker_TheClusterHoldsTheSealedTokenWhileTheWorkerAwaitsItsIns
 	assert.Empty(t, e.ByRole(robotcluster.RoleImageServer), "the image server once the worker is written")
 }
 
+// withAutoscaledPool adds a Cloud pool the cluster autoscaler scales beside the dedicated worker.
+func withAutoscaledPool(e *robotclustertest.Env) {
+	e.Config.Autoscaler = true
+	e.Params["cloudPoolServerTypes"], e.Params["cloudPoolLocations"] = "cpx32", "fsn1"
+	e.Params["cloudPoolMin"], e.Params["cloudPoolMax"], e.Params["cloudPoolIdleMinutes"] = "1", "4", "15"
+}
+
 func TestDedicatedWorker_AClusterWhoseAutoscalerIsOnKeepsItsTokenOnceTheWorkerIsWritten(t *testing.T) {
 	t.Parallel()
-	e := newDedicated(t, func(e *robotclustertest.Env) {
-		e.Config.Autoscaler = true
-		e.Params["cloudPoolServerTypes"], e.Params["cloudPoolLocations"] = "cpx32", "fsn1"
-		e.Params["cloudPoolMin"], e.Params["cloudPoolMax"], e.Params["cloudPoolIdleMinutes"] = "1", "4", "15"
-	})
+	e := newDedicated(t, withAutoscaledPool)
 
 	settleWithRelease(e)
 

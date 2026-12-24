@@ -271,12 +271,12 @@ func TestKubectlCluster_ReadsWhatEachApplicationReadsAndAsksForANormalRefreshAlo
 	}, ran)
 }
 
-func TestManifests_ThePushListenerReachesTheAPIServerDNSAndThePlatformOnPort443AndNothingReachesIt(t *testing.T) {
+func TestPushListenerManifests_ThePushListenerReachesTheAPIServerDNSAndThePlatformOnPort443AndNothingReachesIt(t *testing.T) {
 	for url, platform := range map[string]string{
 		"https://api.example.com/v1/cluster-reports": "egress to api.example.com on 443/TCP",
 		"https://203.0.113.80/v1/cluster-reports":    "egress to CIDR 203.0.113.80/32 on 443/TCP",
 	} {
-		rendered, err := report.Manifests(inputs(url))
+		rendered, err := report.PushListenerManifests(inputs(url))
 		require.NoError(t, err)
 		docs := testutil.Documents(t, rendered)
 		labels := map[string]string{}

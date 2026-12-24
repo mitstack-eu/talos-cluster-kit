@@ -58,7 +58,7 @@ func landedReports(e *robotclustertest.Env) (landed []commitReport) {
 
 func TestHooks_ReportEachCommitTheyLandOnTheClusterRepositoryToThePlatformOnce(t *testing.T) {
 	t.Parallel()
-	e := onHel1Server(t, trackMembers)
+	e := onHel1Server(t, trackMembers, withAutoscaledPool)
 	reports := reportingTo(t, e, http.StatusAccepted)
 	presentThroughHooks(t, e)
 	for path, content := range e.GitHub.RepoFiles(e.Repo()) {
@@ -67,7 +67,7 @@ func TestHooks_ReportEachCommitTheyLandOnTheClusterRepositoryToThePlatformOnce(t
 		}
 	}
 	behindNodes(e)
-	withScalingPool(0, 1)(e)
+	builtBy(e, renderedElsewhere)
 	e.Replace = []string{robotcluster.Located(robotcluster.ResourceNode, "fsn1")}
 
 	_, settled := e.Driven("upgrade")

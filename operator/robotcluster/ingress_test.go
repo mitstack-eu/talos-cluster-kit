@@ -181,11 +181,11 @@ func TestSubscribe_PutsBackALostRobotResourceWhileTraefiksTrustCannotBeReadAndTh
 	e.Progress()
 	e.Robot.EditServer(hel1Server, func(_ *robottest.Server, st *robottest.State) { st.Name = "" })
 
-	repaired, last := e.Post("subscribe"), e.Post("subscribe")
+	repaired, last := e.Ensure(), e.Ensure()
 
-	assert.NoError(t, repaired.Err(), "the subscribe with a step of its own left")
+	assert.NoError(t, repaired, "the subscribe with a step of its own left")
 	assert.Equal(t, robotcluster.RobotName(hel1Sub), e.Robot.State(hel1Server).Name, "the server's name in Robot")
-	assert.ErrorContains(t, last.Err(), "reading whether every Traefik trusts the ingress load balancers", "the subscribe with no step left")
+	assert.ErrorContains(t, last, "reading whether every Traefik trusts the ingress load balancers", "the subscribe with no step left")
 	assert.Equal(t, []string{"fsn1"}, openLocations(e), "the locations whose ingress load balancer serves")
 }
 

@@ -1132,12 +1132,19 @@ func leftWithBuild(t *testing.T, release rollout.Release, files map[string][]byt
 	return left
 }
 
+var everyComponent = []func(*harness){telemetry, runners, withHarbor, func(h *harness) {
+	h.plane.Autoscaler, h.plane.Snapshots = autoscaledPool(), components.SnapshotTarget{Bucket: "cluster-snapshots", Region: "nl-ams",
+		Endpoint: "https://s3.storage.example.com", LeaseResource: "storage.snapshot-bucket"}
+}}
+
+func TestRelease_ARolloutOfAnyPartThatRunsThreeInstancesLeavesNoTwoInOneZone(t *testing.T) {
+	release, _ := carriedRelease(t, everyComponent...)
+
+	testutil.AssertRollsOutApart(t, release.Components)
+}
+
 func TestPlane_AReleaseOfEveryComponentLeavesWithTheBuildOnlyArgoCDsHelmHooksAndTheEnrolmentSecretAndJob(t *testing.T) {
-	release, files := carriedRelease(t, telemetry, runners, withHarbor, func(h *harness) {
-		h.plane.Autoscaler = autoscaledPool()
-		h.plane.Snapshots = components.SnapshotTarget{Bucket: "cluster-snapshots", Region: "nl-ams", Endpoint: "https://s3.storage.example.com",
-			LeaseResource: "storage.snapshot-bucket"}
-	})
+	release, files := carriedRelease(t, everyComponent...)
 
 	left := leftWithBuild(t, release, files)
 

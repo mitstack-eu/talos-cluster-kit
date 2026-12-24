@@ -2,9 +2,13 @@ package testutil
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/siderolabs/talos/pkg/machinery/constants"
+	"github.com/stretchr/testify/assert"
+
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 )
 
 // Workload is the pod template of a Deployment, StatefulSet, DaemonSet, Job or CronJob, with the workload that holds it.
@@ -15,6 +19,8 @@ type Workload struct {
 	// Copies is how many pods the workload asks for, one when it names no replicas.
 	Copies   int
 	Template map[string]any
+	// declared is the workload's own spec, which holds Template.
+	declared map[string]any
 }
 
 func (w Workload) Spec() map[string]any {
@@ -46,6 +52,7 @@ func Workloads(t *testing.T, docs []map[string]any) []Workload {
 		namespace, _ := Field(t, doc, "metadata", "namespace").(string)
 		name, _ := Field(t, doc, "metadata", "name").(string)
 		w := Workload{Kind: doc["kind"].(string), Namespace: namespace, Name: name, Copies: 1, Template: template}
+		w.declared, _ = doc["spec"].(map[string]any)
 		account, _ := w.Spec()["serviceAccountName"].(string)
 		if account == "" {
 			account = "default"
@@ -57,6 +64,59 @@ func Workloads(t *testing.T, docs []map[string]any) []Workload {
 		found = append(found, w)
 	}
 	return found
+}
+
+// AssertRollsOutApart fails for each part of manifests that asks for three pods or more and may hold two of them in one
+// zone once it has rolled out.
+func AssertRollsOutApart(t *testing.T, manifests []components.Manifest) {
+	t.Helper()
+	judged := 0
+	for _, m := range manifests {
+		for _, w := range Workloads(t, Documents(t, m.Bytes)) {
+			if w.Copies < 3 {
+				continue
+			}
+			judged++
+			t.Run(w.String(), func(t *testing.T) { assert.Empty(t, w.sharesAZone()) })
+		}
+	}
+	assert.NotZero(t, judged, "the parts that ask for three pods")
+}
+
+// sharesAZone is why a rollout of the Deployment or StatefulSet w may end with two of its pods in one zone, and is empty
+// for one that keeps them apart.
+func (w Workload) sharesAZone() string {
+	affinity, _ := w.Spec()["affinity"].(map[string]any)
+	antiAffinity, _ := affinity["podAntiAffinity"].(map[string]any)
+	if zoneRule(antiAffinity["requiredDuringSchedulingIgnoredDuringExecution"]) != nil {
+		return ""
+	}
+	// A pod with a claim of its own returns to the node that holds its data, whatever the scheduler would choose.
+	if claims, _ := w.declared["volumeClaimTemplates"].([]any); len(claims) > 0 {
+		return ""
+	}
+	spread := zoneRule(w.Spec()["topologySpreadConstraints"])
+	if spread["whenUnsatisfiable"] != "DoNotSchedule" || spread["maxSkew"] != 1 {
+		return "no rule keeps its pods apart by zone"
+	}
+	strategy, _ := w.declared["strategy"].(map[string]any)
+	rolling, _ := strategy["rollingUpdate"].(map[string]any)
+	stopsFirst := w.Kind == "StatefulSet" || strategy["type"] == "Recreate" || rolling["maxSurge"] == 0
+	if keys, _ := spread["matchLabelKeys"].([]any); stopsFirst || slices.Contains(keys, any("pod-template-hash")) {
+		return ""
+	}
+	return "its rollout starts a pod while the old ones it replaces still count toward their zones"
+}
+
+// zoneRule is the one of rules, spread constraints or anti-affinity terms, that keeps pods apart by zone, or nil.
+func zoneRule(rules any) map[string]any {
+	listed, _ := rules.([]any)
+	for _, raw := range listed {
+		if rule, _ := raw.(map[string]any); rule["topologyKey"] == "topology.kubernetes.io/zone" {
+			return rule
+		}
+	}
+	return nil
 }
 
 // RunsOnControlPlane needs both the selector and the toleration, since the selector alone leaves the pod refused by

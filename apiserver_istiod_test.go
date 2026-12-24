@@ -67,7 +67,7 @@ func startMeshNodes(t *testing.T, workerZones ...string) *meshNodes {
 	// The grace a node's heartbeat gets outlasts the check, since no node renews its lease and a lost node is marked so.
 	m.run(t, "kube-controller-manager", talosImage(t, "registry.k8s.io/kube-controller-manager"), "--entrypoint", "/usr/local/bin/kube-controller-manager", "--",
 		"--kubeconfig=/keys/admin.kubeconfig", "--leader-elect=false", "--node-monitor-grace-period=1h",
-		"--controllers=deployment-controller,replicaset-controller,disruption-controller,node-lifecycle-controller,taint-eviction-controller")
+		"--controllers=deployment-controller,replicaset-controller,disruption-controller,node-lifecycle-controller,taint-eviction-controller,serviceaccount-controller")
 	m.run(t, "kubelet", m.toolsImage, "-e", "KUBECONFIG=/keys/admin.kubeconfig", "-v", m.stopped+":/stopped:ro", "--entrypoint", "bash", "--",
 		"-c", fakeKubelet)
 
@@ -356,6 +356,33 @@ func TestAPIServer_EachControllerTheReleaseSpreadsRunsOneInstanceInEachOfThreeZo
 	} {
 		if !t.Run(step.name, step.run) {
 			t.FailNow()
+		}
+	}
+}
+
+func TestAPIServer_ARolloutOfHarborEndsWithOneInstanceOfEachPartInEachOfThreeZones(t *testing.T) {
+	m := startMeshNodes(t, nodeZones...)
+	harbor, err := components.HostingServed().Harbor(&components.HarborInputs{Host: "registry.example.com", Bucket: "registry-layers", Region: "nl-ams",
+		Endpoint: "https://s3.storage.example.com", LeaseResource: "arn:cloud:registry"}, "sub-0123", testutil.ToolsImage, "https://platform.example.com")
+	require.NoError(t, err)
+	parts := map[string]int{"harbor-core": 3, "harbor-jobservice": 3, "harbor-portal": 3, "harbor-registry": 3}
+	workers := spreadNodes{workers: []string{"worker-1", "worker-2", "worker-3"}}
+	m.applyPods(t, slices.DeleteFunc(testutil.Documents(t, harbor[0].Bytes), func(doc map[string]any) bool {
+		return parts[testutil.Field(t, doc, "metadata", "name").(string)] == 0
+	}))
+	m.await(t, func() bool { return m.serveApart(t, parts, workers, nil) }, "one instance of each part in each zone")
+
+	for range 3 {
+		for part := range parts {
+			m.admin(t, nil, "rollout", "restart", "deployment", part, "-n", components.HarborNamespace)
+		}
+		for part := range parts {
+			m.admin(t, nil, "rollout", "status", "deployment", part, "-n", components.HarborNamespace, "--timeout=2m")
+		}
+
+		on := byDeployment(servingOn(m.pods(t, "-n", components.HarborNamespace)), nil)
+		for part := range parts {
+			assert.ElementsMatch(t, workers.workers, on[part], "the nodes %s runs on once its rollout has ended, one in each zone", part)
 		}
 	}
 }

@@ -218,9 +218,12 @@ func TestCluster_IsolatesJobsOnlyWhileTheNewestReportReadsEveryWorkerWithCrunOnT
 	fresh := orderAsTheAutoscaler(e, e.Plane().Name("steady-fsn1"), workerImage(e)).Name
 	image, err := planeWithACockpit(e).WorkerConfigName()
 	require.NoError(t, err)
+	noCrun := "the worker " + worker + " carries no crun extension"
 	for name, tc := range map[string]struct {
-		runs  func()
-		lacks string
+		runs    func()
+		joining string
+		lacks   string
+		unknown string
 	}{
 		"every worker on the release with crun": {runs: func() {}},
 		"a Cloud worker fresh from the release's worker image, whose name counts the bound Cockpit": {runs: func() {
@@ -229,24 +232,43 @@ func TestCluster_IsolatesJobsOnlyWhileTheNewestReportReadsEveryWorkerWithCrunOnT
 		"a control-plane node on an earlier release": {runs: func() {
 			e.Earlier = map[string]string{e.ByRole(controlplane.RoleNode)[0].Name: earlierRelease}
 		}},
-		"a worker without crun":           {func() { e.WithoutCrun = map[string]bool{worker: true} }, "carries no crun extension"},
-		"a worker on an earlier release":  {func() { e.Earlier = map[string]string{worker: earlierRelease} }, "runs another release's machine configuration"},
-		"a worker held back from CI jobs": {func() { e.HeldBack = map[string]bool{worker: true} }, "is held back from CI jobs"},
+		"a worker without crun": {runs: func() { e.WithoutCrun = map[string]bool{worker: true} }, lacks: noCrun},
+		"a worker without crun on an earlier release": {runs: func() {
+			e.WithoutCrun, e.Earlier = map[string]bool{worker: true}, map[string]string{worker: earlierRelease}
+		}, lacks: noCrun},
+		"a worker without crun beside one on an earlier release": {runs: func() {
+			e.WithoutCrun, e.Earlier = map[string]bool{worker: true}, map[string]string{fresh: earlierRelease}
+		}, lacks: noCrun},
+		"a worker on an earlier release": {runs: func() { e.Earlier = map[string]string{worker: earlierRelease} },
+			unknown: "the worker " + worker + " runs another release's machine configuration"},
+		"a worker held back from CI jobs": {runs: func() { e.HeldBack = map[string]bool{worker: true} },
+			unknown: "the worker " + worker + " is held back from CI jobs"},
+		"a worker that has just joined, before Talos labels it": {runs: func() {}, joining: fresh,
+			unknown: "the worker " + fresh + " names no machine configuration yet"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e.Earlier, e.WithoutCrun, e.HeldBack = nil, nil, nil
 			tc.runs()
-			reportAMinuteOn(e)
+			e.Now = e.Now.Add(time.Minute)
+			report := e.Report()
+			for _, node := range report["nodes"].([]map[string]any) {
+				if node["name"] == tc.joining {
+					node["machineConfig"], node["extensions"] = nil, []string{}
+				}
+			}
+			e.SendReport(report)
 
 			isolates, why, err := e.Cluster.IsolatesJobs(context.Background(), e.Desired())
 
-			require.NoError(t, err)
-			assert.Equal(t, tc.lacks == "", isolates, why)
-			if tc.lacks == "" {
-				assert.Empty(t, why)
+			if tc.unknown != "" {
+				assert.False(t, isolates)
+				assert.True(t, robotclustertest.Waiting(err), "a worker not yet proven is unknown, and is never recorded as one that isolates no job: %v", err)
+				assert.ErrorContains(t, err, tc.unknown)
 				return
 			}
-			assert.Contains(t, why, "the worker "+worker+" "+tc.lacks, "the reason names the worker and what it lacks")
+			require.NoError(t, err)
+			assert.Equal(t, tc.lacks == "", isolates, why)
+			assert.Equal(t, tc.lacks, why, "the reason names only the worker known to lack crun")
 		})
 	}
 }

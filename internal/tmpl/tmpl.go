@@ -22,8 +22,8 @@ func Execute(t *template.Template, data any) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// WithoutCommentLines drops every comment-only line of a shell script after the first, since a script travels in a
-// server's user data, which Hetzner caps. It would drop such a line inside a heredoc too.
+// WithoutCommentLines drops every comment-only line of a shell script after the first, inside a heredoc too, since a
+// script travels in a server's user data, which Hetzner caps.
 func WithoutCommentLines(script string) string {
 	lines := strings.SplitAfter(script, "\n")
 	kept := []string{lines[0]}

@@ -64,10 +64,8 @@ var oneActiveManifests = []oneActiveManifest{
 var argoCDProgram = leasedProgram{container: "application-controller", lease: argoCDController, entrypoint: []string{"/usr/bin/tini", "--"},
 	asks: "http://127.0.0.1:8082", replaces: argoCDController + "-0"}
 
-// OneActiveAcrossZones runs each part of which one instance alone may act so that another zone takes over by itself: an
-// instance in each zone of the nodes it runs on, up to three, of which the holder of a Lease acts, and one zone leaves it
-// as built. Argo CD's application controller is one instance on any cluster, which starts elsewhere once its node is lost.
-// beside are the manifests the release carries beside the set, and toolsImage carries the lease command.
+// OneActiveAcrossZones is the set and the manifests beside it with each part of which one instance alone may act run so
+// that another zone takes over by itself, under the lease command toolsImage carries.
 func (s Set) OneActiveAcrossZones(podZones, controlPlaneZones []string, beside []Manifest, toolsImage string) (Set, []Manifest, error) {
 	s.Served, s.Inline, beside = slices.Clone(s.Served), slices.Clone(s.Inline), slices.Clone(beside)
 	movedArgoCD := false
@@ -286,9 +284,8 @@ func argoCDMovingOnce(manifest []byte, toolsImage string) ([]byte, error) {
 	})
 }
 
-// argoCDMovesZones is Argo CD's manifest with its application controller as a Deployment beside the chart's StatefulSet,
-// which keeps no pod, since Kubernetes never replaces a StatefulSet's pod while its node does not answer. The controller
-// and the notifications controller leave a lost node after lostNodeSeconds.
+// argoCDMovesZones is Argo CD's manifest with its application controller as a Deployment and the chart's StatefulSet
+// empty, since Kubernetes never replaces a StatefulSet's pod while its node does not answer.
 func argoCDMovesZones(manifest []byte, toolsImage string) ([]byte, error) {
 	docs := splitDocuments(string(manifest))
 	at, stopped, err := documentIn(docs, placesOf(docs, declaresStatefulSet), "StatefulSet", argoCDController)

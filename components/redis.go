@@ -16,8 +16,8 @@ var (
 	harborRedisServers []byte
 )
 
-// argoCDRedis runs Argo CD's Redis as three servers behind three proxies where the workers stand in three zones. The
-// manifest does not vote, since Argo CD's high-availability guide calls its Redis a disposable cache that can be rebuilt.
+// argoCDRedis declares no vote though its servers elect one, since Argo CD's high-availability guide calls its Redis a
+// disposable cache that can be rebuilt.
 var argoCDRedis = spreadManifest{name: "argocd", fewestZones: mostCopies, prepare: withArgoCDRedisServers,
 	deployments: []spreadDeployment{{name: "argocd-redis-ha-haproxy"}, {name: "argocd-redis-ha-server", statefulSet: true}}}
 

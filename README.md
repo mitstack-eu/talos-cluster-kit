@@ -2535,6 +2535,32 @@ Secrets, the plugin and the egress guard come only with a cluster that hosts
 the platform, so a set that serves neither cert-manager nor trust-manager
 passes without them.
 
+### How a stopping pod takes its last requests
+
+Kubernetes takes a stopping pod out of its Service and tells it to stop at the
+same moment. The gateway and the mesh learn of it a little later, so they may
+still send it a request. A pod that has stopped listening by then fails that
+request.
+
+`components.ServingWhileStopping` therefore has each pod wait 10 seconds before
+it is told to stop, and the pod serves on meanwhile. The wait is the `sleep`
+action of a container's `preStop` hook, which Kubernetes runs itself, so an
+image needs no shell for it. The wait counts toward
+`terminationGracePeriodSeconds`, the time a pod gets to stop. The release
+raises that by the same 10 seconds, so the pod keeps all the time its maker
+gave it.
+
+The rule covers each Deployment and StatefulSet of a release whose pods a
+Service in the same manifest selects. These parts need none of it:
+
+- OpenBao has a `preStop` hook of its own, which waits 5 seconds. The release
+  leaves a pod with such a hook as it is.
+- CoreDNS waits by itself, as
+  [its own chapter](#how-coredns-keeps-a-replica-in-each-location) says.
+- A part no Service selects, such as Cilium's operator, takes no request this
+  way.
+- Traefik runs as a DaemonSet, which the rule leaves out.
+
 ### What happens while a zone is down
 
 A replica whose zone is lost waits as Pending, since every zone that is left

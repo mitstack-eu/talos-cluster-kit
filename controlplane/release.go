@@ -113,9 +113,13 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 	if err != nil {
 		return rollout.Release{}, err
 	}
+	carried, err := components.ServingWhileStopping(slices.Concat(set.Served, set.Inline, own, signatures, guardFlows, telemetry, coreDNS,
+		escrow, snapshots, openBaoSetup, serviceProbe, harbor, autoscaler))
+	if err != nil {
+		return rollout.Release{}, err
+	}
 	return rollout.Release{
-		Components: slices.Concat(set.Served, set.Inline, own, signatures, guardFlows, telemetry, coreDNS, escrow, snapshots, openBaoSetup,
-			serviceProbe, harbor, autoscaler),
+		Components: carried,
 		ToolsImage: toolsImage(),
 		RepoURL:    address,
 	}, nil

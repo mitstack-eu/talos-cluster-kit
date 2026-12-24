@@ -150,18 +150,19 @@ func servesManifest(served []Manifest, name string) bool {
 	return slices.ContainsFunc(served, func(m Manifest) bool { return m.Name == name })
 }
 
-// deploymentKind is the top-level line that makes a document a Deployment, which only blanks may follow.
-const deploymentKind = "kind: Deployment"
+func declaresDeployment(doc string) bool { return declaresKind(doc, "Deployment") }
 
-// declaresDeployment reports whether doc holds the kind line of a Deployment, found without decoding the document, since
-// the custom resource definitions beside a Deployment are large and a cluster renders its release on every reconcile.
-func declaresDeployment(doc string) bool {
+// declaresKind reports whether doc holds the top-level line of kind, which only blanks may follow, found without decoding
+// the document, since the custom resource definitions beside a Deployment are large and a cluster renders its release on
+// every reconcile.
+func declaresKind(doc, kind string) bool {
+	line := "kind: " + kind
 	for from := 0; ; {
-		at := strings.Index(doc[from:], deploymentKind)
+		at := strings.Index(doc[from:], line)
 		if at < 0 {
 			return false
 		}
-		start, end := from+at, from+at+len(deploymentKind)
+		start, end := from+at, from+at+len(line)
 		rest, _, _ := strings.Cut(doc[end:], "\n")
 		if (start == 0 || doc[start-1] == '\n') && onlyBlanks(rest) {
 			return true

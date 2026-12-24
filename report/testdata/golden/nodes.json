@@ -61,7 +61,7 @@
     "apiServer": null,
     "bootID": "a3e5c7b9-1d2f-4a6b-8c0e-2f4a6b8c0d1e",
     "controlPlane": false,
-    "extensions": [],
+    "extensions": ["crun", "schematic"],
     "internalIP":"10.0.0.6",
     "kubeletServing": null,
     "kubeletVersion": "v1.37.1",

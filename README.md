@@ -1043,7 +1043,7 @@ API. `controlplane.NodeAddresses` fixes that address: `10.0.0.99` in `fsn1`,
 - A worker's API endpoint is the name `kubernetes-api.mitstack.internal`. Its
   configuration gives that name four addresses, the load balancer's and each
   control-plane node's. The kubelet and Cilium reach the API through KubePrism,
-  the API proxy Talos runs on each node. By its source, KubePrism tries the
+  the API proxy Talos runs on each node. Its source code shows that it tries the
   name's addresses in turn for each new connection. So a new connection waits
   about four seconds on a load balancer that does not answer before it tries a
   node. No failover has measured that yet.
@@ -1884,13 +1884,13 @@ A cluster with a gateway in each location loses its way out when the gateway
 its default route names is lost, until the route names another. Two parts move
 it. The detail `Outputs` gives opens with the one that covers the cluster, either
 "its release carries a route keeper" or "health checks guard its way out". It
-names the keeper only once every gateway is built from this release's list,
+names the keeper only once every gateway is built as this release builds one,
 since an earlier one may lack the port the keeper calls through. It reads the
 release, never whether a keeper's pod runs:
 
 | Part | Where it runs | When it acts |
 |---|---|---|
-| The health check | In the block, outside the cluster | About 15 minutes after the cluster's last node report. The block's health check finds the route's gateway gone and asks the platform for a call, which moves the route |
+| The health check | In the block, outside the cluster | About 15 minutes after the cluster's last node report. The block's health check finds the route's gateway gone and reports a problem. The next call that repairs the cluster moves the route |
 | The route keeper | On each control-plane node, in every cluster with a gateway in each location that runs the autoscaler | About a minute after a gateway is lost, by its timeouts, and later in the four cases below. No failover has measured it yet |
 
 The route keeper exists because a block's program may itself run on the cluster
@@ -1917,7 +1917,7 @@ answers, in location order:
   stays, whoever set it.
 - **A missing route counts as a failing one.** Hetzner refuses a second default
   route, so a move deletes the old one first. When the add then fails, the next
-  check adds the route at once.
+  check adds the route. The cluster has no way out between the two.
 
 Four cases add to the keeper's minute:
 
@@ -1931,6 +1931,8 @@ Four cases add to the keeper's minute:
 - Hetzner refuses a call because the project's hourly limit is spent. The
   keeper then sends nothing for 10 seconds, twice as long after each further
   refusal up to 10 minutes, or until the time Hetzner gives when that is sooner.
+  A refusal between a move's delete and its add leaves the cluster without a
+  default route for that pause.
 
 A keeper judges the gateway from its own node. When the private network breaks
 between two locations only, the keepers in them can disagree, and each can move

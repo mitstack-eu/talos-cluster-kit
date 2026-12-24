@@ -5348,10 +5348,11 @@ the DaemonSet as `Progressing` while they wait. The cluster's events and metrics
 and the scraped series have a gap for that time, so an alert that fires on a
 missing series can fire once during that upgrade.
 
-Later releases ran the cluster copy in `mitstack-telemetry` as a Deployment of
-one replica. The upgrade from one of those has no such wait, since the token is
-already there. It creates the DaemonSet and deletes that Deployment, and both
-may send the same event or sample while the old pod still runs.
+A cluster on a later release whose cluster copy is still a Deployment of one
+replica in `mitstack-telemetry` has no such wait when it is upgraded, since the
+token is already there. The upgrade creates the DaemonSet and deletes that
+Deployment, and both may send the same event or sample while the old pod still
+runs.
 
 A cluster with runner services leases its runner GitHub token the same
 way, through `cluster-tokens.sh runner-lease` every 30 minutes, as

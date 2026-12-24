@@ -889,12 +889,11 @@ crun.
 An unread worker proves nothing either way, so the call answers with a wait,
 and never with false, in these cases:
 
+- the platform does not hand over the reports, and the wait then names why
 - no report that read everything has arrived, or the newest is more than 15
   minutes old
 - the report lists no node
 - the report comes from a kit release that read no extensions
-
-A failed read of the reports is an error.
 
 The report does not read the two documents of
 [What each worker holds with the switch on](#what-each-worker-holds-with-the-switch-on).

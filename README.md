@@ -2804,8 +2804,10 @@ reads this refusal, unless the namespace already carries that value:
 only Argo CD's application controller and the cluster's admin add, change or remove a namespace's pod-security.kubernetes.io labels
 ```
 
-An app's own Argo CD project must admit no object outside its namespace. Only
-the cluster repository then states a namespace and its labels.
+The rule admits each label Argo CD writes, whichever repository states it. So
+when you write the Argo CD project of an app, let it admit no object outside the
+app's namespace. Only the cluster repository then states a namespace and its
+labels.
 
 `TestAPIServer_OnlyArgoCDsApplicationControllerAndTheClustersAdminWriteANamespacesPodSecurityLabels`
 in `apiserver_podsecurity_test.go` sends each kind of write to a real API
@@ -2905,11 +2907,13 @@ rule.
 `mitstack-runners` exists only on a cluster with
 [runner services](docs/runner-services.md). Such a cluster runs a variant of
 the host path, resource limits, registry and privileged pod policies that skips
-it too, each under the policy's usual name. No
-namespace of an app, including the control plane's own app, is in this list.
-Neither is `mitstack-admission-probe`, where the node report tries its refused
-fixtures, as [the section on the report's admission rules](#how-the-report-tries-each-admission-rule)
-explains. The policies judge each of them.
+it too, each under the policy's usual name.
+
+The policies judge every namespace of an app, the control plane's own app
+included. They also judge `mitstack-admission-probe`, where the node report
+tries its refused fixtures, as
+[the section on the report's admission rules](#how-the-report-tries-each-admission-rule)
+explains.
 
 The privileged pod rule skips the eight system namespaces, as every other
 Kyverno policy does, because Kyverno's webhooks never send it a pod there.
@@ -6558,10 +6562,12 @@ held one takes from those.
 Each size below is the server's user data in bytes. With that proof script,
 that signer list and the seeds' keys, the builder takes 30,089 bytes, 30,101
 when its apps run on workers, 30,717 on a cluster that hosts the platform and
-30,729 when it does both. The lease job, its empty Secret and the address of
-its served right over finished Jobs add about 350 bytes, or about 450 on a
-cluster that hosts the platform, so the largest builder, on a cluster that does
-both, takes 31,177, which leaves 567 bytes before the 1,024-byte reserve.
+30,729 when it does both. The telemetry Collector's lease job adds about 350
+bytes, or about 450 on a cluster that hosts the platform. Those bytes are the
+job itself, its empty Secret, and the address of the manifest that lets the job
+clean up its own finished Jobs. The largest builder, on a cluster that does
+both, therefore takes 31,177, which leaves 567 bytes before the 1,024-byte
+reserve.
 The signer list costs the builder only the address and key of the serving
 server. The serving server carries the policy, and takes about 10,550 bytes,
 or about 31,160 on a cluster that hosts the platform. Test processes have read
@@ -7278,12 +7284,12 @@ breaking the rule. A ReplicaSet is the exception, because Kyverno refuses only
 the pods it makes. An app whose pods break the rule can therefore neither deploy
 nor start a pod again, also after the loss of its server.
 
-Do not restart such an app before its setting is gone. Kyverno admits
-`kubectl rollout restart`, because that changes no pod spec, but it refuses the
-new pods. Kubernetes may already have stopped running pods to replace them, and
-those do not come back. A running pod that breaks the rule also takes no debug
-container, not even one without extra rights. The label rule leaves each label
-as it finds it.
+Do not restart such an app before its pod spec has lost the setting that breaks
+the rule. Kyverno admits `kubectl rollout restart`, because that changes no pod
+spec, but it refuses the new pods. Kubernetes may already have stopped running
+pods to replace them, and those do not come back. A running pod that breaks the
+rule also takes no debug container, not even one without extra rights. The label
+rule leaves each label as it finds it.
 
 Before the Update, the check names each pod and controller that breaks the pod
 rule, and each Pod Security label that differs from what the repository states.
@@ -11292,8 +11298,9 @@ Then build the cluster without the rules, and update it to the change:
 
 The second run must print a line with the words `kept running through the update
 from`. Look for that line and not only for the exit status.
-The run records the app again once it has judged the update, so a rerun after a
-later failure says that it judged no update and can still pass.
+Once both refusals hold, the run records the app anew and deletes one of its
+pods. A rerun after a failure from that point on says that it judged no update,
+and can still pass. A rerun after an earlier failure judges the update again.
 
 Harbor and the Collector are on so that the rules meet their pods too. No
 scratch run can show the cluster autoscaler's pod, for the reason given at

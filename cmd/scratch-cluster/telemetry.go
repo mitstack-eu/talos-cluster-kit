@@ -73,9 +73,10 @@ type telemetryNode struct {
 	hostCopy            bool
 	// hostNetworkPods are the Collector's pods on the node's own network, as namespace/name.
 	hostNetworkPods []string
-	// hostStart and copyStart are when the host copy and the node copy of the run's kit started, zero while none is ready.
-	hostStart, copyStart time.Time
-	copyVersion          string
+	// hostStart, copyStart and clusterStart are when the host copy, the node copy and the cluster copy of the run's kit
+	// started, zero while none is ready.
+	hostStart, copyStart, clusterStart time.Time
+	copyVersion                        string
 	// arrivals are the counts since the node's own copies started.
 	arrivals []arrival
 	// forwards is yes while the node's configuration sets machine.logging, no once it does not, and empty when unread.
@@ -91,9 +92,7 @@ type telemetryReading struct {
 	arrivals   []arrival
 	savedBoots map[string]string
 	started    time.Time
-	// clusterStart is when the cluster copy of the run's kit started, zero while none is ready.
-	clusterStart time.Time
-	// clusterArrivals are the counts since both the cluster copy and the run started.
+	// clusterArrivals are the counts since each node's cluster copy and the run started.
 	clusterArrivals []arrival
 }
 
@@ -240,7 +239,11 @@ func (c telemetryCheck) run(ctx context.Context) error {
 		if r.arrivals, err = c.readArrivals(ctx, time.Time{}); err != nil {
 			return err
 		}
-		if r.clusterArrivals, err = c.readArrivals(ctx, latest(r.clusterStart, c.in.started)); err != nil {
+		started := c.in.started
+		for _, n := range r.nodes {
+			started = latest(started, n.clusterStart)
+		}
+		if r.clusterArrivals, err = c.readArrivals(ctx, started); err != nil {
 			return err
 		}
 		r.savedBoots, r.started = saved, c.in.started
@@ -418,7 +421,7 @@ func (c telemetryCheck) readNodes(ctx context.Context, r *telemetryReading) erro
 		}
 		at[nodes[i].name] = &nodes[i]
 	}
-	podNodes, clusterStart := map[string]string{}, time.Time{}
+	podNodes := map[string]string{}
 	for _, p := range pods.Items {
 		name, n := p.Metadata.Namespace+"/"+p.Metadata.Name, at[p.Spec.NodeName]
 		if n == nil {
@@ -439,10 +442,10 @@ func (c telemetryCheck) readNodes(ctx context.Context, r *telemetryReading) erro
 				n.copyStart, n.copyVersion = start, imageTag(p.Spec.Containers[0].Image)
 			}
 		case clusterCopyName:
-			clusterStart = latest(clusterStart, p.started(c.rendered[clusterCopyName]))
+			n.clusterStart = latest(n.clusterStart, p.started(c.rendered[clusterCopyName]))
 		}
 	}
-	r.nodes, r.podNodes, r.clusterStart = nodes, podNodes, clusterStart
+	r.nodes, r.podNodes = nodes, podNodes
 	return nil
 }
 
@@ -726,14 +729,18 @@ func judgeSignals(node string, services, containers int, kubelet arrival, starte
 		fmt.Sprintf("node %s, kubelet metrics: %d points", node, kubelet.Records)}, failed
 }
 
+// judgeClusterCopy fails each node without a ready cluster copy, since no other node's scrapes the pods it runs.
 func judgeClusterCopy(r telemetryReading) error {
-	if r.clusterStart.IsZero() {
-		return errors.New("the cluster runs no ready cluster copy of this kit")
+	var failed []error
+	for _, n := range r.nodes {
+		if n.clusterStart.IsZero() {
+			failed = append(failed, fmt.Errorf("node %s runs no ready cluster copy of this kit", n.name))
+		}
 	}
-	return nil
+	return errors.Join(failed...)
 }
 
-// judgeClusterSignals passes on either of the two kinds the cluster copy alone sends, since a quiet cluster has no event.
+// judgeClusterSignals passes on either of the two kinds one cluster copy alone sends, since a quiet cluster has no event.
 func judgeClusterSignals(arrivals []arrival) (string, error) {
 	records := map[string]int{}
 	for _, a := range arrivals {

@@ -268,12 +268,13 @@ func onePublishable(addresses []netip.Addr) (netip.Addr, error) {
 		}
 	}
 	if len(addresses) > 1 {
-		return netip.Addr{}, fmt.Errorf("Traefik writes one address into an Ingress's status, %s, and cannot publish %s", addresses[0], joinAddrs(addresses[1:]))
+		return netip.Addr{}, fmt.Errorf("Traefik writes one address into an Ingress's status, %s, and cannot publish %s", addresses[0], JoinAddresses(addresses[1:]))
 	}
 	return addresses[0], nil
 }
 
-func joinAddrs(addresses []netip.Addr) string {
+// JoinAddresses lists addresses with a comma and a space between them.
+func JoinAddresses(addresses []netip.Addr) string {
 	named := make([]string, len(addresses))
 	for i, address := range addresses {
 		named[i] = address.String()

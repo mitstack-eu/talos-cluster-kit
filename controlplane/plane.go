@@ -103,6 +103,9 @@ type Plane struct {
 	// IngressTrust reads why Traefik is not yet proven to trust every ingress load balancer, empty once it is, so one
 	// beside the first of a running hosting cluster takes visitors only then; nil keeps such a one empty.
 	IngressTrust func(ctx context.Context) (gap string, err error)
+	// WorkerStep is the next step of the workers the block runs beside the plane, which NextStep takes before it adds an
+	// ingress load balancer to a running cluster; nil has none.
+	WorkerStep func(ctx context.Context) (Step, bool, error)
 	// GatewayEgressPorts are the TCP ports each gateway forwards to every outside address beside 443, as
 	// gateway.Inputs.EgressPorts; a change of the ports beyond 443 replaces each gateway at the next upgrade.
 	GatewayEgressPorts []int

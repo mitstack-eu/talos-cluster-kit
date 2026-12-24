@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
@@ -73,17 +72,9 @@ func (c convergence) revisionTrust(ctx context.Context, read report.Read, app re
 		return synced + "whose trust cannot be read: " + err.Error(), nil
 	}
 	if slices.ContainsFunc(components.IngressLoadBalancerAddresses, func(a netip.Addr) bool { return !slices.Contains(trusted, a) }) {
-		return synced + "whose Traefik trusts " + joined(trusted) + " alone", nil
+		return synced + "whose Traefik trusts " + components.JoinAddresses(trusted) + " alone", nil
 	}
 	return "", nil
-}
-
-func joined(addresses []netip.Addr) string {
-	out := make([]string, len(addresses))
-	for i, a := range addresses {
-		out[i] = a.String()
-	}
-	return strings.Join(out, ", ")
 }
 
 // ingressOutputs gives a port scan the address of loc's ingress load balancer, which should answer from its first port

@@ -118,26 +118,14 @@ func sweepGitHub(ctx context.Context, in inputs, gh gitHub) error {
 	if err != nil {
 		return err
 	}
-	wholePackage, owned, shared := toolsCleanup(in.label, versions)
+	owned, shared := ownedVersions(in.label, versions)
 	sayShared(shared)
-	if wholePackage {
-		say("deleting the package %s, whose every version is the run's", toolsPackage)
-		_, err := gh.call(ctx, http.MethodDelete, gh.toolsPackagePath(), nil)
-		return err
-	}
 	for _, v := range owned {
 		if _, err := gh.call(ctx, http.MethodDelete, fmt.Sprintf("%s/versions/%d", gh.toolsPackagePath(), v.ID), nil); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-// toolsCleanup names the whole package for deletion when every version is the run's, since GitHub refuses to delete a
-// package's last version.
-func toolsCleanup(label runLabel, versions []packageVersion) (wholePackage bool, owned, shared []packageVersion) {
-	owned, shared = ownedVersions(label, versions)
-	return len(owned) > 0 && len(owned) == len(versions), owned, shared
 }
 
 // ownedVersions gives the run a version only when every tag on it is the run's, so a version that also carries a

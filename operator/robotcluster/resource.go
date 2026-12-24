@@ -381,13 +381,15 @@ func (c convergence) refusal(ctx context.Context) error {
 	return c.poolRefusal(ctx)
 }
 
-// nextStep is the control plane's next step, then the dedicated server's, then a Cloud worker's next replacement stage,
-// then the one that creates the Cloud pool's missing workers, which under the autoscaler the cluster orders itself.
 func (c convergence) nextStep(ctx context.Context, network controlplane.Network) (controlplane.Step, bool, error) {
+	c.plane.WorkerStep = func(ctx context.Context) (controlplane.Step, bool, error) { return c.workersStep(ctx, network) }
 	s, ok, err := c.plane.NextStep(ctx, c.state, network)
-	if err != nil || ok {
-		return s, ok, refusal(err)
-	}
+	return s, ok, refusal(err)
+}
+
+// workersStep is the dedicated server's next step, then a Cloud worker's next replacement stage, then the one that
+// creates the Cloud pool's missing workers, which under the autoscaler the cluster orders itself.
+func (c convergence) workersStep(ctx context.Context, network controlplane.Network) (controlplane.Step, bool, error) {
 	if leftHelper(network.Labels) {
 		return c.leftHelperStep(network)
 	}
@@ -399,7 +401,7 @@ func (c convergence) nextStep(ctx context.Context, network controlplane.Network)
 	}
 	if pools.ChangeUnderWay(c.state) {
 		if replace, replaces, err := pools.ReplaceStep(ctx, c.plane, c.req.params.cloud); err != nil || replaces {
-			return replace, replaces, refusal(err)
+			return replace, replaces, err
 		}
 	}
 	if c.plane.Autoscaler != nil {

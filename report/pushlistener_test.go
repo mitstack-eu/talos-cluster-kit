@@ -179,6 +179,66 @@ func TestPushFollow_ARefreshThatFailedIsAskedForAgainOnTheNextStream(t *testing.
 	assert.Len(t, argo.refreshed, 4, "signals 8 and 9 once each")
 }
 
+func TestPushFollow_PassesOverARefreshThatFailedOnThreeStreamsAndAppliesTheNextSignal(t *testing.T) {
+	argo := argoReading(map[string]string{"cluster": "https://github.com/acme/cluster", "shop": "https://github.com/acme/shop"})
+	first, later := streaming(signal(7, "acme/cluster")), streaming(signal(8, "acme/shop"), signal(9, "acme/cluster"))
+	f, route, log := pushFollower(t, argo, first, first, first, later)
+
+	for _, passed := range []string{"every Application", "signal 8"} {
+		argo.refusals = 3
+		assert.ErrorContains(t, f.Step(t.Context()), "the API server refused the refresh", "%s on the first stream", passed)
+		assert.ErrorContains(t, f.Step(t.Context()), "the API server refused the refresh", "%s on the second", passed)
+		assert.NotContains(t, log.String(), passed)
+		require.NoError(t, f.Step(t.Context()), "%s on the third", passed)
+		assert.Contains(t, log.String(), passed)
+	}
+
+	assert.Equal(t, [][]string{{"cluster"}, {"cluster"}}, argo.refreshed, "signals 7 and 9")
+	assert.Equal(t, []string{"", "", "", "7", "7", "7"}, route.lastIDs())
+}
+
+func TestPushFollow_RefreshesEveryApplicationAtMostOnceInThreeMinutesWhileNoSignalGaveAnID(t *testing.T) {
+	argo := argoReading(map[string]string{"cluster": "https://github.com/acme/cluster"})
+	f, _, _ := pushFollower(t, argo, streaming())
+	now := time.Now()
+	f.Now = func() time.Time { return now }
+
+	for _, stream := range []struct {
+		after     time.Duration
+		refreshes int
+	}{{0, 1}, {10 * time.Second, 1}, {2*time.Minute + 49*time.Second, 1}, {time.Second, 2}} {
+		now = now.Add(stream.after)
+		require.NoError(t, f.Step(t.Context()))
+		assert.Len(t, argo.refreshed, stream.refreshes, "a stream %s after the one before", stream.after)
+	}
+}
+
+func TestPushFollow_ARefusedApplicationKeepsNoOtherBackAndEachRefreshHasATimeLimitOfItsOwn(t *testing.T) {
+	f, _, _ := pushFollower(t, nil, streaming())
+	var asked []string
+	var limits []time.Time
+	f.Cluster = report.KubectlCluster{Run: func(ctx context.Context, _ []byte, _ string, args ...string) ([]byte, error) {
+		switch args[0] {
+		case "get":
+			return []byte(`{"items":[{"metadata":{"name":"a"},"spec":{"source":{"repoURL":"https://github.com/acme/a"}}},
+				{"metadata":{"name":"b"},"spec":{"source":{"repoURL":"https://github.com/acme/b"}}}]}`), nil
+		case "annotate":
+			asked = append(asked, args[2])
+			limit, _ := ctx.Deadline()
+			limits = append(limits, limit)
+			if args[2] == "a" {
+				return nil, errors.New("another policy refused it")
+			}
+		}
+		return []byte("a-token"), nil
+	}}
+
+	assert.ErrorContains(t, f.Step(t.Context()), "another policy refused it")
+
+	require.Equal(t, []string{"a", "b"}, asked)
+	assert.True(t, limits[1].After(limits[0]) && !limits[0].IsZero(), "the limits of the two refreshes: %v", limits)
+}
+
 func TestPushFollow_LogsASignalItCannotReadAndAppliesTheNext(t *testing.T) {
 	argo := argoReading(map[string]string{"cluster": "https://github.com/acme/cluster"})
 	f, route, log := pushFollower(t, argo, streaming("id: 7\nevent: commit\ndata: {\"repository\":\n\n", "id: 8\nevent: later\ndata: {}\n\n",
@@ -267,14 +327,16 @@ func TestKubectlCluster_ReadsWhatEachApplicationReadsAndAsksForANormalRefreshAlo
 		repositories, "an Application already asked for a refresh is left out")
 	assert.Equal(t, []string{
 		"kubectl get applications.argoproj.io --namespace argocd --output json",
-		"kubectl annotate applications.argoproj.io many one argocd.argoproj.io/refresh=normal --namespace argocd --field-manager mitstack-push-listener",
+		"kubectl annotate applications.argoproj.io many argocd.argoproj.io/refresh=normal --namespace argocd --field-manager mitstack-push-listener",
+		"kubectl annotate applications.argoproj.io one argocd.argoproj.io/refresh=normal --namespace argocd --field-manager mitstack-push-listener",
 	}, ran)
 }
 
-func TestPushListenerManifests_ThePushListenerReachesTheAPIServerDNSAndThePlatformOnPort443AndNothingReachesIt(t *testing.T) {
+func TestPushListenerManifests_ThePushListenerReachesTheAPIServerDNSAndThePlatformOnItsURLsPortAndNothingReachesIt(t *testing.T) {
 	for url, platform := range map[string]string{
-		"https://api.example.com/v1/cluster-reports": "egress to api.example.com on 443/TCP",
-		"https://203.0.113.80/v1/cluster-reports":    "egress to CIDR 203.0.113.80/32 on 443/TCP",
+		"https://api.example.com/v1/cluster-reports":   "egress to api.example.com on 443/TCP",
+		"https://203.0.113.80/v1/cluster-reports":      "egress to CIDR 203.0.113.80/32 on 443/TCP",
+		"https://203.0.113.80:8443/v1/cluster-reports": "egress to CIDR 203.0.113.80/32 on 8443/TCP",
 	} {
 		rendered, err := report.PushListenerManifests(inputs(url))
 		require.NoError(t, err)

@@ -70,7 +70,6 @@ func via(gateway string) controlplane.Route {
 	return controlplane.Route{Destination: "0.0.0.0/0", Gateway: gateway}
 }
 
-// passes runs n passes ten seconds apart and returns the last one's error.
 func (c *cluster) passes(n int) (err error) {
 	c.t.Helper()
 	for range n {
@@ -166,7 +165,7 @@ func TestPass_KeepsTheRouteAnOperatorSetsAsTheKeeperIsAboutToChangeIt(t *testing
 				require.NoError(t, c.cloud.AddRoute(t.Context(), c.network.ID, via(hel1)))
 			}
 
-			_ = c.passes(3)
+			require.ErrorContains(t, c.passes(3), "set to "+hel1+" meanwhile", "the pass that found a route whose gateway it never asked")
 			require.NoError(t, c.passes(10))
 
 			assert.Equal(t, []controlplane.Route{via(hel1)}, c.routes(), "the operator's route")

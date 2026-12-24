@@ -1040,6 +1040,12 @@ func TestPlane_RunsARouteKeeperAndSaysSoOnlyWhereTheAutoscalersTokenAndASecondGa
 
 			assert.Equal(t, tc.want, slices.Contains(manifestNames(release.Components), components.RouteKeeperName), "the release holds the keeper")
 			assert.Contains(t, detail[:min(len(detail), 200)], tc.says, "the start of the detail, which the platform cuts short")
+			h.relabelGateways("an-earlier-list")
+			_, stale := h.plane.Outputs(h.read())
+			assert.NotContains(t, stale, "its route keeper", "the detail while the gateways lack the port a keeper calls through")
+			h.relabelGateways("")
+			_, single := h.plane.Outputs(h.read())
+			assert.Contains(t, single, "its default route goes via 10.0.0.2", "the detail of a cluster built with one gateway, which no other stands in for")
 		})
 	}
 }

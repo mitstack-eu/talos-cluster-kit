@@ -10,7 +10,6 @@ import (
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot"
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
-	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/operator"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/clusterrepo"
@@ -403,7 +402,7 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 			}
 		}
 	}
-	left, refuses, wait, err := k.stepLeft(ctx, d, st, repo, p.Runners)
+	left, refuses, wait, err := k.stepLeft(ctx, d, st, repo, p)
 	if errors.Is(err, robot.ErrRateLimited) {
 		problems = append(problems, robotLimitDetail)
 	} else if err != nil {
@@ -556,15 +555,16 @@ func readRelease(ctx context.Context, d contract.Desired, p controlplane.Plane, 
 // stepLeft names the step a subscribe sent now would take, or the refusal it would answer and whether it is one, read
 // from what Hetzner, Robot and GitHub hold, is empty when none is left so the engine re-drives subscribe only once the
 // step in flight has finished, and returns as wait why the carriage waits on a node report, which no subscribe brings.
-func (k *Cluster) stepLeft(ctx context.Context, d contract.Desired, st controlplane.State, repo repoObservation, runners *components.RunnerInputs) (left string, refuses bool, wait string, err error) {
+func (k *Cluster) stepLeft(ctx context.Context, d contract.Desired, st controlplane.State, repo repoObservation, observed controlplane.Plane) (left string, refuses bool, wait string, err error) {
 	req, err := k.readEnsureRequest(d)
 	if err != nil || repo.State == clusterrepo.Unknown {
 		// A request the subscribe refuses before reading the cluster asks for none, since its subscribe was refused already.
 		return "", false, "", nil
 	}
-	// The observe's own access holds the listing of main the read-back took, and its runners the room it read.
-	req.gh, req.runners = repo.gh, runners
+	// The observe's own access holds the listing of main the read-back took, and its plane the room and processors it read.
+	req.gh, req.runners = repo.gh, observed.Runners
 	c := convergence{plane: awaitingWorker(req.plane(ctx, k.cfg.CloudAPI(req.token)), st), state: st, req: req, repo: clusterrepo.Read{Exists: repo.State != clusterrepo.Gone, Marked: repo.State == clusterrepo.Present}}
+	c.plane.Autoscaler = observed.Autoscaler
 	network, ok := st.Network()
 	var refused *handler.Refused
 	if err := c.refusal(ctx); errors.Is(err, robot.ErrRateLimited) {

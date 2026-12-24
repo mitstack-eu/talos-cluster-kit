@@ -85,11 +85,12 @@ func TestRead_UnhealthyResourcesNamesEachObjectOfTheApplicationThatHasAHealthOth
 		Applied: report.Applied{Health: "Progressing", Message: "Waiting for rollout to finish: 0 of 1 updated replicas are available..."}}}, unhealthy)
 }
 
-func TestRead_DeploymentPodsReadsEachPodOfTheDeploymentAloneAndCannotJudgeOneTheReportGivesNoReadiness(t *testing.T) {
+func TestRead_DeploymentPodsReadsEachUnfinishedPodOfTheDeploymentAloneAndCannotJudgeOneTheReportGivesNoReadiness(t *testing.T) {
 	const pods = `{"nodes": [{"name": "a", "zone": "fsn1"}], "pods": [
 		{"namespace": "cert-manager", "name": "cert-manager-7d9f8c6b5-x2x7q", "ownerKind": "ReplicaSet", "node": "a", "phase": "Running", "ready": true, "containers": [{"name": "main"}]},
 		{"namespace": "cert-manager", "name": "cert-manager-7d9f8c6b5-k4m2p", "ownerKind": "ReplicaSet", "node": null, "phase": "Pending", "ready": false, "unschedulable": true, "containers": []},
 		{"namespace": "cert-manager", "name": "cert-manager-7d9f8c6b5-r8w3z", "ownerKind": "ReplicaSet", "node": "a", "phase": "Pending", "ready": false, "containers": [{"name": "main"}]},
+		{"namespace": "cert-manager", "name": "cert-manager-7d9f8c6b5-t6v9c", "ownerKind": "ReplicaSet", "node": "a", "phase": "Failed", "ready": false, "containers": []},
 		{"namespace": "cert-manager", "name": "cert-manager-webhook-5c8f9d7b6-q5d7h", "ownerKind": "ReplicaSet", "node": "a", "phase": "Running"},
 		{"namespace": "other", "name": "cert-manager-7d9f8c6b5-h3j6k", "ownerKind": "ReplicaSet", "node": "a", "phase": "Running"}]}`
 	read := report.Read{Body: []byte(pods)}

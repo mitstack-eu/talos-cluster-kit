@@ -969,7 +969,7 @@ func TestJob_RendersARolloutOfOneZoneThatRecordsWhatServesAsItStartsAndRunsAwayF
 	require.NoError(t, err)
 	assert.Equal(t, "mitstack-machine-config-0123456789ab-nbg1", testutil.Field(t, job, "metadata", "name"))
 	assert.Equal(t, "nbg1", testutil.ContainerEnv(t, container)["ZONE"])
-	assert.Equal(t, noderollout.Baseline{Healthy: []string{"component-argocd", "component-cilium"}, Unsealed: []string{"openbao-0", "openbao-1"},
+	assert.Equal(t, noderollout.Baseline{Zone: "nbg1", Healthy: []string{"component-argocd", "component-cilium"}, Unsealed: []string{"openbao-0", "openbao-1"},
 		Etcd: []string{"poc-cp1", "poc-cp2", "poc-cp3"}}, recorded, "what the gate after the zone reads again")
 	assert.Equal(t, []any{map[string]any{"weight": 100, "preference": map[string]any{"matchExpressions": []any{map[string]any{
 		"key": "topology.kubernetes.io/zone", "operator": "NotIn", "values": []any{"nbg1"}}}}}},

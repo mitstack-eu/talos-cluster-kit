@@ -6657,8 +6657,8 @@ A lost connection costs no signal within a day:
 |---|---|
 | The stream ends, as it does when the token expires after ten minutes | It opens the next one, at most one every 10 seconds, and names the last signal it applied, so the platform sends the later ones again |
 | The stream carries nothing for 45 seconds, three of the platform's keepalives | It drops the stream and opens the next one |
-| It opens a stream with no last signal to name, or last heard from the platform over a day ago | It refreshes every Application once, since it cannot know what it missed. After a restart it holds no last signal until the first commit is named, so until then it does this on each new stream |
-| A refresh fails | It keeps the signal as not applied, so the next stream sends it again |
+| It opens a stream with no last signal to name, or last heard from the platform over a day ago | It refreshes every Application, since it cannot know what it missed. After a restart it holds no last signal until the first commit is named, so until then it does this on each new stream, at most once in three minutes |
+| A refresh fails for one of the Applications | It still refreshes the others, and keeps the signal as not applied, so the next stream sends it again. After three failed tries it logs the signal and goes on to the next, so an Application that something always refuses holds up no other |
 
 The timed read stays as the backstop for a signal that never arrives.
 `components/render/argocd-values.yaml` states it as 120 seconds, plus up to 60
@@ -6672,7 +6672,7 @@ objects, all named `mitstack-push-listener`, keep the account to its one task:
 |---|---|
 | The Role in `argocd` | Read the Applications and patch one, and nothing else in that namespace |
 | The ValidatingAdmissionPolicy, a rule the API server checks on every change | Set the refresh annotation to `normal`. It refuses a patch by this account that changes anything else on an Application, such as its source |
-| The CiliumNetworkPolicy | Look up names, reach the API server, and reach the platform on port 443. Nothing may connect to the listener |
+| The CiliumNetworkPolicy | Look up names, reach the API server, and reach the platform on the port of its URL. Nothing may connect to the listener |
 
 Argo CD applies the policy a sync wave before the Role, so the account never
 holds the right to patch without the rule that limits it.

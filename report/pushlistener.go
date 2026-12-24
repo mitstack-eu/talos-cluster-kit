@@ -33,7 +33,7 @@ const (
 	// A refresh the cluster always refuses must not hold back every later signal.
 	refreshTries = 3
 	// Argo CD's own timed read finds a commit in this time, so refreshing every Application more often finds none sooner.
-	everyRefreshGap   = 3 * time.Minute
+	fullRefreshGap    = 3 * time.Minute
 	signalLineLimit   = 1 << 20
 	refreshAnnotation = "argocd.argoproj.io/refresh"
 )
@@ -59,12 +59,10 @@ type PushFollow struct {
 	Log     io.Writer
 	Now     func() time.Time
 
-	// lastID is the last signal applied, which the platform replays from, and heardAt when a stream last carried a line.
-	lastID  string
-	heardAt time.Time
-	// everyAt is when every Application was last refreshed, and failed how many tries of the current refresh failed.
-	everyAt time.Time
-	failed  int
+	// lastID is the last signal applied or passed over, which the platform replays from.
+	lastID              string
+	lastHeard, lastFull time.Time
+	failedTries         int
 }
 
 type commitSignal struct {
@@ -74,7 +72,7 @@ type commitSignal struct {
 // Step applies the signals of one stream, after a refresh of every Application when no id says what to replay. An id
 // moves on only once its signal is applied or passed over, so the next stream repeats a refresh that failed.
 func (f *PushFollow) Step(ctx context.Context) error {
-	if f.Now().Sub(f.heardAt) > signalsKept {
+	if f.Now().Sub(f.lastHeard) > signalsKept {
 		f.lastID = ""
 	}
 	streamCtx, end := context.WithCancelCause(ctx)
@@ -115,18 +113,18 @@ func (f *PushFollow) follow(ctx, streamCtx context.Context, silence *time.Timer)
 		defer silence.Reset(f.Silence)
 		return f.apply(ctx, what, repository)
 	}
-	if f.lastID == "" && f.Now().Sub(f.everyAt) >= everyRefreshGap {
+	if f.lastID == "" && f.Now().Sub(f.lastFull) >= fullRefreshGap {
 		if err := apply("the refresh of every Application", ""); err != nil {
 			return err
 		}
-		f.everyAt = f.Now()
+		f.lastFull = f.Now()
 	}
 	lines := bufio.NewScanner(stream)
 	lines.Buffer(nil, signalLineLimit)
 	var next commitSignal
 	for lines.Scan() {
 		silence.Reset(f.Silence)
-		f.heardAt = f.Now()
+		f.lastHeard = f.Now()
 		if line := lines.Text(); line != "" {
 			next.read(line)
 			continue
@@ -171,7 +169,7 @@ func (f *PushFollow) open(ctx context.Context) (io.ReadCloser, error) {
 	}
 	_ = resp.Body.Close()
 	if resp.StatusCode == http.StatusBadRequest {
-		f.lastID, f.everyAt = "", time.Time{}
+		f.lastID, f.lastFull = "", time.Time{}
 	}
 	return nil, fmt.Errorf("the signal stream answered %d", resp.StatusCode)
 }
@@ -179,13 +177,13 @@ func (f *PushFollow) open(ctx context.Context) (io.ReadCloser, error) {
 func (f *PushFollow) apply(ctx context.Context, what, repository string) error {
 	err := f.refresh(ctx, repository)
 	if err == nil {
-		f.failed = 0
+		f.failedTries = 0
 		return nil
 	}
-	if f.failed++; f.failed < refreshTries {
+	if f.failedTries++; f.failedTries < refreshTries {
 		return fmt.Errorf("%s: %w", what, err)
 	}
-	f.failed = 0
+	f.failedTries = 0
 	f.logf("passed over %s after %d tries: %v", what, refreshTries, err)
 	return nil
 }

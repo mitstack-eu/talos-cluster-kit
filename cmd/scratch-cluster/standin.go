@@ -1,6 +1,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -340,7 +341,16 @@ func (s *standIn) listReports(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	listed := append([]storedReport{}, s.reports...)
 	s.mu.Unlock()
-	answer(w, http.StatusOK, map[string][]storedReport{"reports": listed})
+	body := map[string][]storedReport{"reports": listed}
+	if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		answer(w, http.StatusOK, body)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Encoding", "gzip")
+	compressed := gzip.NewWriter(w)
+	_ = json.NewEncoder(compressed).Encode(body)
+	_ = compressed.Close()
 }
 
 // certificateLasts is whether data's first certificate still lasts past certificateMargin from now.

@@ -26,10 +26,12 @@ func TestToolsDockerfile_BuildsMachineConfigWithTheGoReleaseTheModuleNamesPinned
 
 	require.NotNil(t, builder, "tools/Dockerfile builds machine-config in a golang stage pinned by its digest")
 	assert.Equal(t, string(goDirective[1]), string(builder[1]), "the golang stage runs the Go release go.mod names")
-	program, err := os.ReadFile("cmd/egress-report/go.mod")
-	require.NoError(t, err)
-	assert.Equal(t, string(goDirective[1]), string(regexp.MustCompile(`(?m)^go (\S+)$`).FindSubmatch(program)[1]),
-		"egress-report's module names the Go release the stage runs, which builds it with no toolchain download")
+	for _, command := range []string{"egress-report", "run-with-lease"} {
+		program, err := os.ReadFile("cmd/" + command + "/go.mod")
+		require.NoError(t, err)
+		assert.Equal(t, string(goDirective[1]), string(regexp.MustCompile(`(?m)^go (\S+)$`).FindSubmatch(program)[1]),
+			"%s's module names the Go release the stage runs, which builds it with no toolchain download", command)
+	}
 }
 
 // Each cache's pod runs package-cache, the worker image Job worker-image, and the node report and the egress guard's
@@ -64,6 +66,25 @@ func TestToolsDockerfile_BuildsEgressReportFromItsOwnModuleAgainstTheKitsSourceB
 	assert.NotContains(t, string(root), "github.com/mitstack-eu/block-kit", "the kit's root module takes nothing of block-kit")
 }
 
+// run-with-lease is a module of its own, since it takes client-go and the kit's root module takes none. Other images run
+// the binary too, so it must need no library of the image it was built in.
+func TestToolsDockerfile_BuildsRunWithLeaseStaticallyFromItsOwnModuleAndInstallsItOnThePath(t *testing.T) {
+	dockerfile, err := os.ReadFile("tools/Dockerfile")
+	require.NoError(t, err)
+	root, err := os.ReadFile("go.mod")
+	require.NoError(t, err)
+
+	for _, line := range []string{
+		`COPY cmd/run-with-lease/go\.mod cmd/run-with-lease/go\.sum cmd/run-with-lease/`,
+		`RUN .*go mod download -C cmd/run-with-lease\b.*`,
+		`RUN CGO_ENABLED=0 .*go build -C cmd/run-with-lease .*-o /run-with-lease \.`,
+		`COPY --from=machine-config /run-with-lease /usr/local/bin/run-with-lease`,
+	} {
+		assert.Regexp(t, `(?m)^`+line+`$`, string(dockerfile))
+	}
+	assert.NotContains(t, string(root), "k8s.io/client-go", "the kit's root module takes no client-go")
+}
+
 func TestToolsDockerfile_LetsInAndCopiesEverySourceAndEmbeddedFileOfTheKitsPackagesEachBinaryOfTheGoStageImports(t *testing.T) {
 	dockerfile, err := os.ReadFile("tools/Dockerfile")
 	require.NoError(t, err)
@@ -95,7 +116,7 @@ func TestToolsDockerfile_LetsInAndCopiesEverySourceAndEmbeddedFileOfTheKitsPacka
 			assert.True(t, covered(copied, file), "the machine-config stage copies %s before it builds %s", file, dir)
 		}
 	}
-	assert.Equal(t, 5, builds, "the stage builds machine-config, package-cache, process-list, worker-image and egress-report")
+	assert.Equal(t, 6, builds, "the stage builds machine-config, package-cache, process-list, worker-image, egress-report and run-with-lease")
 }
 
 // kitFiles lists each Go source and embedded file of the kit's own packages that the package in dir imports, itself

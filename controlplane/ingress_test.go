@@ -516,7 +516,7 @@ func TestPlane_AnIngressLoadBalancerDeletedFromARunningClusterIsAProblemUntilItI
 	}
 }
 
-func TestPlane_AnIngressLoadBalancerStaysEmptyWhileTraefiksTrustCannotBeReadAndTheCallNamesWhy(t *testing.T) {
+func TestPlane_AnIngressLoadBalancerStaysEmptyWhileTraefiksTrustCannotBeReadAndTheWaitNamesWhy(t *testing.T) {
 	h := builtWithOneIngress(t, hosting)
 	h.upgrade(func() {})
 	unread := errors.New("the cluster repository answered 503")
@@ -525,8 +525,9 @@ func TestPlane_AnIngressLoadBalancerStaysEmptyWhileTraefiksTrustCannotBeReadAndT
 	err := h.ensure()
 	_, waitErr := h.plane.IngressWait(context.Background(), h.read())
 
-	assert.ErrorIs(t, err, unread, "the call that could open the load balancers")
-	assert.ErrorIs(t, waitErr, unread, "the wait a block's observe reads")
+	assert.NoError(t, err, "the call, whose block still has steps of its own to take")
+	assert.ErrorIs(t, waitErr, unread, "the wait a block reads once no step is left")
+	assert.Contains(t, h.problems(), unread.Error(), "the plane's problems")
 	h.requireClosed("nbg1", "hel1")
 }
 
@@ -537,14 +538,12 @@ func TestPlane_ALostGatewayIsBuiltAgainWhileTraefiksTrustCannotBeRead(t *testing
 	h.plane.IngressTrust = func(context.Context) (string, error) { return "", unread }
 	require.NoError(t, h.cloud.DeleteServer(context.Background(), h.gatewayIn("nbg1").ID))
 
-	var err error
 	for range 3 {
-		err = h.converge()
+		require.NoError(t, h.converge())
 		h.now = h.now.Add(reportEvery)
 		h.cloud.Advance(h.buildTakes, h.imageTakes)
 	}
 
 	assert.Len(t, h.gatewaysIn("nbg1"), 1, "the gateways in nbg1")
-	assert.ErrorIs(t, err, unread, "the call once no other step is left")
 	h.requireClosed("nbg1", "hel1")
 }

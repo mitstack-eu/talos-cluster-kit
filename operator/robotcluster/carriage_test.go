@@ -313,14 +313,10 @@ func TestSubscribe_RebuildsALostIngressLoadBalancerBeforeItCommitsTraefikWithThe
 	assert.True(t, publishesIngressAddress(e), "Traefik's manifest on main names the replacement's address")
 }
 
-func TestSubscribe_CommitsATraefikThatTrustsAProxyHeaderOnlyFromTheAddressesTheIngressLoadBalancersJoinedTheNetworkAt(t *testing.T) {
-	t.Parallel()
-	assertTraefikTrustsOnlyTheIngressLoadBalancers(hostingOnHel1(t), "after the subscribe")
-}
-
-func TestSubscribe_KeepsTraefikTrustingTheIngressLoadBalancersOnceALostOneIsRebuilt(t *testing.T) {
+func TestSubscribe_CommitsATraefikThatTrustsAProxyHeaderOnlyFromTheIngressLoadBalancersAlsoOnceALostOneIsRebuilt(t *testing.T) {
 	t.Parallel()
 	e := hostingOnHel1(t)
+	assertTraefikTrustsOnlyTheIngressLoadBalancers(e, "after the subscribe")
 	require.NoError(t, e.Cloud.DeleteLoadBalancer(t.Context(), ingressLoadBalancer(e).ID))
 
 	presentThroughHooks(t, e)

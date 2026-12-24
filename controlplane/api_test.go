@@ -61,17 +61,18 @@ func recordHetzner(t *testing.T, answers map[string]string) (controlplane.API, m
 // nodes is the selector a load balancer finds a plane's nodes by.
 var nodes = controlplane.Plane{Block: "a-block", Subscription: "sub_0123456789ab"}.RoleSelector(controlplane.RoleNode)
 
-func TestHetznerAdapter_CreatesTheNodeWithNoUserDataAndNoPublicAddress(t *testing.T) {
+func TestHetznerAdapter_CreatesTheNodeWithNoUserDataAndNoPublicAddressAndReadsItsProcessors(t *testing.T) {
 	api, bodies := recordHetzner(t, map[string]string{
-		"POST /servers": `{"server": {"id": 7, "name": "node", "status": "initializing", "public_net": {}, "private_net": []},
+		"POST /servers": `{"server": {"id": 7, "name": "node", "status": "initializing", "public_net": {}, "private_net": [], "server_type": {"id": 1, "name": "cx33", "cores": 4}},
 			"action": ` + finishedAction + `, "next_actions": []}`,
 	})
 
-	_, err := api.CreateServers(context.Background(), controlplane.ServerSpec{
+	created, err := api.CreateServers(context.Background(), controlplane.ServerSpec{
 		Name: "node", ServerType: "cx33", Location: "nbg1", ImageID: 42, NetworkIDs: []int64{3}, FirewallIDs: []int64{4},
 	})
 
 	require.NoError(t, err)
+	assert.Equal(t, 4, created[0].Processors, "the processors of the server's own type")
 	body := bodies["POST /servers"]
 	assert.NotContains(t, body, "user_data", "the node's create request carries user data")
 	assert.Equal(t, map[string]any{"enable_ipv4": false, "enable_ipv6": false}, body["public_net"], "the node's public net")

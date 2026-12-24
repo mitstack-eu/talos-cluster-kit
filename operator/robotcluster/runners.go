@@ -47,22 +47,13 @@ func (k *Cluster) RunnersProblem(ctx context.Context, d contract.Desired) string
 	case runners == nil:
 		return ""
 	}
-	reports, err := k.cfg.NodeReports(ctx, d, d.SubscriptionID)
-	if err != nil {
-		return fmt.Sprintf("the node reports cannot be read, so whether the runner sweep removed every dead runner is unknown: %v", err)
-	}
-	full := fullReports(reports)
-	newest := operator.NewestReport(full, time.Time{})
-	if newest == nil {
-		return "no node report that read everything has reached the platform, so the runner sweep has not reported"
+	newest, full, unread := k.freshFullReport(ctx, d)
+	if unread != "" {
+		return unread + ", so whether the runner sweep removed every dead runner is unknown"
 	}
 	sweeps, err := sweepsOf(*newest)
 	if err != nil {
 		return "the newest node report's runners member is not the runner sweep's JSON"
-	}
-	if k.cfg.Now().Sub(newest.ReceivedAt) > staleReportBound {
-		return fmt.Sprintf("the newest node report that read everything was received at %s, more than %d minutes ago, so the runner sweep has not reported since",
-			newest.ReceivedAt.UTC().Format(time.RFC3339), int(staleReportBound/time.Minute))
 	}
 	if len(sweeps) == 0 {
 		return "the newest node report carries no runner sweep, though the cluster runs the scale sets " + strings.Join(runners.ScaleSetNames(), ", ")
@@ -111,6 +102,25 @@ func sweepProblems(sweep runnerSweep, runners components.RunnerInputs, full []ob
 			sweep.ScaleSet, int(stuckRunnerBound/time.Minute), strings.Join(stuck, ", ")))
 	}
 	return problems
+}
+
+// freshFullReport is the newest node report that read everything, beside every one that did, or why none is fresh
+// enough to read.
+func (k *Cluster) freshFullReport(ctx context.Context, d contract.Desired) (newest *observe.NodeReport, full []observe.NodeReport, unread string) {
+	reports, err := k.cfg.NodeReports(ctx, d, d.SubscriptionID)
+	if err != nil {
+		return nil, nil, fmt.Sprintf("the node reports cannot be read: %v", err)
+	}
+	full = fullReports(reports)
+	newest = operator.NewestReport(full, time.Time{})
+	if newest == nil {
+		return nil, nil, "no node report that read everything has reached the platform"
+	}
+	if k.cfg.Now().Sub(newest.ReceivedAt) > staleReportBound {
+		return nil, nil, fmt.Sprintf("the newest node report that read everything was received at %s, more than %d minutes ago",
+			newest.ReceivedAt.UTC().Format(time.RFC3339), int(staleReportBound/time.Minute))
+	}
+	return newest, full, ""
 }
 
 // fullReports drops each report that names a failed read, since such a report carries no runner sweep and would hide

@@ -435,6 +435,57 @@ func TestAutoscaler_APoolTypeTheAutoscalerCannotUseIsRefusedBeforeAnyChangeNamin
 		assert.Empty(t, e.Cloud.ServerSpecs, "no server is created")
 		assert.Empty(t, e.Cloud.NetworkSpecs, "no network is created")
 	})
+	t.Run("a type whose servers do not fit the pool's minimum under its processor ceiling", func(t *testing.T) {
+		t.Parallel()
+		e := robotclustertest.New(t, cloudOnlySub, autoscaled, withRunners(sharedPool), cloudPoolOf("cx43,cx53", 6), withParam("cloudPoolMaxProcessors", "24"))
+
+		err := e.Ensure()
+
+		refused := refusedAs(t, err, "processor-ceiling-too-low")
+		assert.Contains(t, refused.Detail, "2 cx53 have 32 processors", "the refusal names the type and what the pool's minimum of it has")
+		assert.Contains(t, refused.Detail, "cloudPoolMaxProcessors is 24", "and the ceiling")
+		assert.NotContains(t, refused.Detail, "cx43", "a type whose minimum fits is not named")
+		assert.Empty(t, e.Cloud.ServerSpecs, "no server is created")
+	})
+}
+
+func TestPool_ACeilingOnProcessorsIsRefusedOnAClusterWhoseAutoscalerIsOffSinceNothingWouldKeepIt(t *testing.T) {
+	t.Parallel()
+	e := robotclustertest.New(t, cloudOnlySub, cloudOnly, withParam("cloudPoolMaxProcessors", "80"))
+
+	err := e.Ensure()
+
+	refused := refusedAs(t, err, "invalid-param")
+	assert.Contains(t, refused.Detail, "cloudPoolMaxProcessors")
+	assert.Empty(t, e.Cloud.ServerSpecs, "no server is created")
+}
+
+// coresTotal is the limit the autoscaler the cluster repository holds keeps the whole cluster's processors within.
+func coresTotal(e *robotclustertest.Env) string {
+	e.T.Helper()
+	deployment := testutil.Named(e.T, heldObjects(e), "Deployment", components.AutoscalerName)
+	for _, c := range testutil.Field(e.T, deployment, "spec", "template", "spec", "containers").([]any) {
+		args, _ := c.(map[string]any)["args"].([]any)
+		for _, arg := range args {
+			if limit, ok := strings.CutPrefix(fmt.Sprint(arg), "--cores-total="); ok {
+				return limit
+			}
+		}
+	}
+	return ""
+}
+
+func TestConfig_RunnersUnderAProcessorCeilingRunAsManyJobsAsItHoldsAndTheAutoscalerKeepsItBesideTheControlPlane(t *testing.T) {
+	t.Parallel()
+	e := settledRunners(t, cloudPoolOf("cx43,cx53", 20), withParam("cloudPoolMaxProcessors", "80"))
+
+	e.ReportNodes()
+	obs := e.Observe()
+
+	assert.Equal(t, "0:84", coresTotal(e), "the pool's 80 processors and the 4 of the one cx33 control-plane node")
+	assert.Equal(t, map[string]int{"mitstack-ci": 20, "mitstack-ci-medium": 20, "mitstack-ci-large": 10}, scaleSetMaxima(t, e), "what ten cx43s hold")
+	require.Equal(t, contract.Present, obs.State, "the observe: %s", obs.StatusDetail)
+	assert.True(t, strings.HasPrefix(obs.StatusDetail, "runners at once: small 20, medium 20 and large 10 within 80 Cloud processors, on 10 cx43 "), obs.StatusDetail)
 }
 
 func TestAutoscaler_OrdersNoServerWhilePodsWaitAndAsksForNoRedrive(t *testing.T) {
@@ -483,6 +534,33 @@ func TestAutoscaler_APoolAtItsMaximumWhilePodsWaitReadsUnhealthy(t *testing.T) {
 
 	require.NotNil(t, obs.Unhealthy, "a full pool while pods wait: %s", obs.StatusDetail)
 	assert.Equal(t, scaling.CauseAtMaximum, obs.Unhealthy.Cause)
+}
+
+// orderOf orders a burst worker of serverType the way the autoscaler does.
+func orderOf(e *robotclustertest.Env, serverType string) {
+	e.T.Helper()
+	s := orderAsTheAutoscaler(e, e.Plane().Name(controlplane.Role("burst-"+serverType+"-fsn1")), workerImage(e))
+	e.Cloud.Servers[s.ID].ServerType = serverType
+}
+
+func TestAutoscaler_APoolAtItsProcessorCeilingWhilePodsWaitReadsUnhealthyAndOneWithRoomForAServerDoesNot(t *testing.T) {
+	t.Parallel()
+	e := settledAutoscaled(t, withParam("cloudPoolMaxProcessors", "14"), cloudPoolOf("cpx42,cpx32", 6))
+	orderOf(e, "cpx42")
+	e.WaitingPods = []map[string]any{runnerAsking("runner-small", "1", "1Gi")}
+	reportAMinuteOn(e)
+	roomy := e.Observe()
+
+	orderOf(e, "cpx32")
+	reportAMinuteOn(e)
+	full := e.Observe()
+
+	assert.Nil(t, roomy.Unhealthy, "6 of 14 processors are free, so a 4-processor cpx32 is on its way")
+	assert.Contains(t, roomy.StatusDetail, "the autoscaler runs 1 Cloud workers, between 2 and 6 and within 14 processors")
+	require.NotNil(t, full.Unhealthy, "a pool with 2 processors free while pods wait: %s", full.StatusDetail)
+	assert.Equal(t, scaling.CauseAtProcessorCeiling, full.Unhealthy.Cause)
+	assert.Contains(t, full.Unhealthy.Detail, "12 of the 14 processors", "the detail says how full the pool is")
+	assert.Contains(t, full.Unhealthy.Detail, "runner-small", "and names the waiting pod")
 }
 
 // settleBudget is the time mitstack gives the block's subscription to finish before it marks the subscription failed.

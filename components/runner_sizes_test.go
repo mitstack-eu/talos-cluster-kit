@@ -28,6 +28,13 @@ func withRoom(room components.RunnerRoom) func(*components.RunnerInputs) {
 	return func(in *components.RunnerInputs) { in.Room = room }
 }
 
+// cappedRoom is testutil.RunnerRoom's pool under a ceiling of processors in all.
+func cappedRoom(cloudPoolMax, processors int, rooms ...components.ServerRoom) components.RunnerRoom {
+	room := testutil.RunnerRoom(cloudPoolMax, rooms...)
+	room.CloudPoolMaxProcessors = processors
+	return room
+}
+
 // scaleSets is each AutoscalingRunnerSet the set renders, by its name.
 func scaleSets(t *testing.T, set components.Set) map[string]map[string]any {
 	t.Helper()
@@ -58,6 +65,14 @@ func TestRunnerRoom_MaxRunnersIsTheCloudPoolsMaximumTimesItsTypesRoomPlusEachRep
 		{"a Cloud pool whose first type holds no job, so the autoscaler orders the next, a cpx32 holding one", testutil.RunnerRoom(20, testutil.CX23Room, testutil.CPX32Room, testutil.CX43Room), 20},
 		{"a Cloud pool listing only a type too small for one job", testutil.RunnerRoom(20, testutil.CX23Room), 0},
 		{"a Cloud pool of at most no servers", testutil.RunnerRoom(0, testutil.CX43Room), 0},
+		{"a ceiling of 80 processors, which ten 8-processor cx43s fill before the pool's 20 servers", cappedRoom(20, 80, testutil.CX43Room), 20},
+		{"the same ceiling on 4-processor cpx32s, which 20 servers fill, so the maximum is the same whichever type Hetzner sells", cappedRoom(20, 80, testutil.CPX32Room), 20},
+		{"the same ceiling on 16-processor cx53s, which five servers fill", cappedRoom(20, 80, testutil.CX53Room), 20},
+		{"a ceiling that ten cx43s leave 4 processors of, too few for another", cappedRoom(20, 84, testutil.CX43Room), 20},
+		{"a ceiling the pool's 4 servers never reach", cappedRoom(4, 80, testutil.CX43Room), 8},
+		{"a ceiling below one server's processors", cappedRoom(20, 4, testutil.CX43Room), 0},
+		{"a ceiling of 80 beside a dedicated node, whose ten jobs it leaves alone", components.RunnerRoom{CloudPoolMax: 20, CloudPoolMaxProcessors: 80,
+			CloudPoolTypes: []components.ServerRoom{testutil.CX43Room}, DedicatedNodes: []components.ServerRoom{tenSmallJobs}}, 30},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, tc.room.MaxRunners(components.SmallRunner), "the most small jobs at once in %+v", tc.room)
@@ -97,6 +112,12 @@ func TestRunnerRoom_CapacityNamesEachRenderedSizesMaximumWithItsFiguresAndEachDe
 			[]string{"runners at once: small 20, medium 20 and large 20, on 20 servers each holding 1 as a cpx32, 1 as a cpx32 and 1 as a cx43"}},
 		{"a dedicated server no node report has read and nothing else, which renders no scale set", components.RunnerRoom{UnreportedDedicated: []string{"robot-2999999"}},
 			[]string{"robot-2999999 adds no room until a node report reads it"}},
+		{"a pool whose ceiling of 80 processors ten of its 20 cx43s fill", cappedRoom(20, 80, testutil.CX43Room),
+			[]string{"runners at once: small 20, medium 20 and large 10 within 80 Cloud processors, on 10 cx43 holding 2, 2 and 1 each"}},
+		{"a pool whose ceiling is above what its maximum of 6 servers has", cappedRoom(6, 80, testutil.CX43Room),
+			[]string{"runners at once: small 12, medium 12 and large 6 within 80 Cloud processors, on 6 cx43 holding 2, 2 and 1 each"}},
+		{"a pool under a ceiling whose first type holding a job differs by size, so each type names how many servers fill it", cappedRoom(20, 80, testutil.CPX32Room, testutil.CX43Room),
+			[]string{"runners at once: small 20, medium 20 and large 10 within 80 Cloud processors, on 20 cpx32 or 10 cx43 each holding 1 as a cpx32, 1 as a cpx32 and 1 as a cx43"}},
 		{"a Cloud pool of at most no servers, which renders no scale set", testutil.RunnerRoom(0, testutil.CX43Room), nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

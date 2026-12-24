@@ -45,6 +45,16 @@ func TestParse_APoolWhoseMinimumIsBelowItsMaximumScalesWithItsIdleWindow(t *test
 	assert.True(t, got.Cloud.Scales(), "whether a pool of 0 to 3 scales")
 }
 
+func TestParse_ReadsACeilingOnThePoolsProcessorsAndNoneWhereTheInputIsEmpty(t *testing.T) {
+	capped, err := pools.Parse(params(map[string]string{"cloudPoolMaxProcessors": "80"}))
+	empty, emptyErr := pools.Parse(params(map[string]string{"cloudPoolMaxProcessors": ""}))
+
+	require.NoError(t, err)
+	require.NoError(t, emptyErr)
+	assert.Equal(t, 80, capped.Cloud.MaxProcessors, "the pool's ceiling")
+	assert.Zero(t, empty.Cloud.MaxProcessors, "the ceiling of a pool that names none")
+}
+
 func TestParse_APoolOfASetSizeDoesNotScale(t *testing.T) {
 	got, err := pools.Parse(params(nil))
 
@@ -83,6 +93,11 @@ func TestParse_RefusesEachInvalidPoolNamingTheInput(t *testing.T) {
 		{"a size that is no number", map[string]string{"cloudPoolMax": "two"}, `cloudPoolMax: "two"`},
 		{"no maximum", map[string]string{"cloudPoolMax": ""}, "cloudPoolMax: a Cloud pool needs a maximum"},
 		{"a maximum below the minimum", map[string]string{"cloudPoolMin": "3", "cloudPoolMax": "2"}, "cloudPoolMax 2 is below cloudPoolMin 3"},
+		{"a ceiling of no processors", map[string]string{"cloudPoolMaxProcessors": "0"}, `cloudPoolMaxProcessors: "0" is no whole number of processors, 1 or more`},
+		{"a negative ceiling", map[string]string{"cloudPoolMaxProcessors": "-8"}, `cloudPoolMaxProcessors: "-8"`},
+		{"a ceiling that is no whole number", map[string]string{"cloudPoolMaxProcessors": "7.5"}, `cloudPoolMaxProcessors: "7.5"`},
+		{"a ceiling on a pool no other input describes", map[string]string{"cloudPoolServerTypes": "", "cloudPoolLocations": "", "cloudPoolMin": "", "cloudPoolMax": "",
+			"cloudPoolMaxProcessors": "80"}, "cloudPoolMax: a Cloud pool needs a maximum"},
 		{"a pool that scales with no idle window", map[string]string{"cloudPoolMin": "0", "cloudPoolMax": "3"}, "cloudPoolIdleMinutes: a Cloud pool whose minimum is below its maximum needs an idle window"},
 		{"an idle window of no minutes", map[string]string{"cloudPoolMin": "0", "cloudPoolMax": "3", "cloudPoolIdleMinutes": "0"}, `cloudPoolIdleMinutes: "0"`},
 		{"an idle window past the reports the platform keeps", map[string]string{"cloudPoolMin": "0", "cloudPoolMax": "3", "cloudPoolIdleMinutes": "121"}, `cloudPoolIdleMinutes: "121"`},

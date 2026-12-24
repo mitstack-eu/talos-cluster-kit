@@ -265,6 +265,29 @@ func TestAutoscaler_EveryTypeInEveryLocationIsASteadyGroupItFallsBackThroughInTh
 		"then the next when Hetzner cannot sell it, the autoscaler skipping a group it backs off")
 }
 
+func TestAutoscaler_ACeilingOnThePoolsProcessorsLimitsTheWholeClustersWithTheOtherNodesAddedAndNoCeilingSetsNoLimit(t *testing.T) {
+	coresTotal := func(in components.AutoscalerInputs) (limits []string, args []string) {
+		_, manifests := autoscalerManifests(t, components.Default(), in)
+		args = autoscalerArgs(t, manifestDocs(t, manifests))
+		for _, arg := range args {
+			if strings.HasPrefix(arg, "--cores-total") {
+				limits = append(limits, arg)
+			}
+		}
+		return limits, args
+	}
+	capped := autoscalerInputs()
+	capped.Pool.MaxProcessors, capped.Pool.OtherProcessors = 80, 28
+
+	limits, args := coresTotal(capped)
+	unlimited, uncappedArgs := coresTotal(autoscalerInputs())
+
+	assert.Equal(t, []string{"--cores-total=0:108"}, limits, "the pool's 80 processors and the 28 of the nodes beside it, which the autoscaler counts too")
+	assert.Empty(t, unlimited, "a pool with no ceiling")
+	assert.Equal(t, uncappedArgs, slices.DeleteFunc(slices.Clone(args), func(arg string) bool { return slices.Contains(limits, arg) }),
+		"every other flag, the limit on the count of nodes among them, is the same with a ceiling and without")
+}
+
 func TestAutoscaler_ASetServingACiliumThatNamesAnotherTaintMakesThatTaintTheStartupTaint(t *testing.T) {
 	set := components.Default()
 	for i, m := range set.Served {
@@ -541,7 +564,7 @@ func anchorGrants(t *testing.T, docs []map[string]any) []any {
 	return rules
 }
 
-func TestAutoscaler_RunnerPoolFullFiresOnAnOrderHetznerRefusedAndOnAGroupAtItsMaximumNamingTheGroup(t *testing.T) {
+func TestAutoscaler_RunnerPoolFullFiresOnAnOrderHetznerRefusedAndOnAGroupOrAPoolAtItsMaximumNamingIt(t *testing.T) {
 	group := readRuleGroup(t, "logs/autoscaler.yaml")
 
 	require.Len(t, group.Rules, 1)
@@ -552,6 +575,11 @@ func TestAutoscaler_RunnerPoolFullFiresOnAnOrderHetznerRefusedAndOnAGroupAtItsMa
 	assert.Contains(t, full.Expr, `reason="FailedToScaleUpGroup"`, "the event the autoscaler records when Hetzner refuses its order")
 	assert.Contains(t, full.Expr, `reason="NotTriggerScaleUp"`, "the event it records when no group may grow")
 	assert.Contains(t, full.Expr, "max node group size reached", "for a group at its maximum alone")
+	notes := regexp.MustCompile("note=~\"([^\"]+)\"").FindStringSubmatch(full.Expr)
+	require.Len(t, notes, 2, "the pattern the rule matches the NotTriggerScaleUp notes by, in %s", full.Expr)
+	matched := regexp.MustCompile("^(?:" + notes[1] + ")$")
+	assert.Regexp(t, matched, `pod didn't trigger scale-up: 6 exceeded quota: "cluster-wide", resources: cpu`, "the note of a pool at its processor ceiling")
+	assert.NotRegexp(t, matched, "pod didn't trigger scale-up: 6 Insufficient cpu", "the note of a pod no group's server holds")
 	assert.Contains(t, full.Annotations["summary"], "{{ $labels.note }}", "the summary carries the autoscaler's note, with Hetzner's code and the group")
 }
 
@@ -599,6 +627,10 @@ func TestAutoscaler_RefusesAPoolItCannotRender(t *testing.T) {
 		want   string
 	}{
 		{"a minimum above the maximum", func(in *components.AutoscalerInputs) { in.Pool.Min, in.Pool.Max = 5, 4 }, "minimum"},
+		{"a ceiling below no processors", func(in *components.AutoscalerInputs) { in.Pool.MaxProcessors = -8 }, "processors"},
+		{"a ceiling with the processors of the other nodes unread, which would come off the pool's own", func(in *components.AutoscalerInputs) {
+			in.Pool.MaxProcessors = 80
+		}, "beside the pool"},
 		{"no server type", func(in *components.AutoscalerInputs) { in.Pool.ServerTypes = nil }, "server type"},
 		{"no location", func(in *components.AutoscalerInputs) { in.Pool.Locations = nil }, "location"},
 		{"no snapshot selector", func(in *components.AutoscalerInputs) { in.SnapshotLabels = "" }, "snapshot"},

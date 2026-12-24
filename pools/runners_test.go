@@ -59,6 +59,20 @@ func TestRunnerRoom_TakesAMeasuredTypesRoomAndEachReportedDedicatedNodeAndNoneOf
 	assert.Greater(t, room.CloudPoolTypes[0].Memory, int64(7243-1024)<<20, "the cx33's measured memory beside its DaemonSets")
 }
 
+func TestRunnerRoom_CarriesThePoolsProcessorCeilingAndEachTypesPublishedProcessorsNotItsWholeCores(t *testing.T) {
+	s := newSite(t)
+	pool := pools.Pools{Cloud: pools.CloudPool{ServerTypes: []string{"cx43", "cpx32"}, Locations: []string{"fsn1"}, Max: 20, MaxProcessors: 80}}
+
+	room, err := pools.RunnerRoom(context.Background(), s.plane, pool, nil, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, 80, room.CloudPoolMaxProcessors)
+	require.Len(t, room.CloudPoolTypes, 2)
+	assert.Equal(t, 8, room.CloudPoolTypes[0].Processors, "a cx43's processors, of which seven whole cores are a job's")
+	assert.Equal(t, 4, room.CloudPoolTypes[1].Processors, "a cpx32's processors")
+	assert.Equal(t, 20, room.MaxRunners(components.SmallRunner), "ten cx43s of two small jobs each")
+}
+
 func TestRunnerRoom_NamesEachDedicatedServerNoReportHasReadSoItAddsNoRoomYet(t *testing.T) {
 	s := newSite(t)
 	pool := pools.Pools{

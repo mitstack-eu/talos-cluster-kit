@@ -280,17 +280,40 @@ func TestDedicatedWorker_OfRunnersThatIsolateJobsIsWrittenFromAnImageBuiltWithTh
 
 // settledDedicatedRunners is a runner cluster whose written worker runs beside a Cloud pool of at most six cx43s,
 // once its subscribe carries the release and before any node report reads the worker's room.
-func settledDedicatedRunners(t *testing.T) *robotclustertest.Env {
+func settledDedicatedRunners(t *testing.T, opts ...robotclustertest.Option) *robotclustertest.Env {
 	t.Helper()
-	e := newDedicated(t, withRunners(sharedPool), cloudPoolOf("cx43", 6), func(e *robotclustertest.Env) {
+	e := newDedicated(t, append(opts, withRunners(sharedPool), cloudPoolOf("cx43", 6), func(e *robotclustertest.Env) {
 		e.Params["cloudPoolLocations"], e.Params["cloudPoolMin"], e.Params["cloudPoolIdleMinutes"] = "fsn1", "1", "15"
-	})
+	})...)
 	return settleWithRelease(e)
 }
 
 func reportWorkerRoom(e *robotclustertest.Env) {
 	e.T.Helper()
 	reportMeasuring(e, e.Plane().Name("worker"), map[string]any{"cpu": "23950m", "memory": "60Gi", "pods": "110"})
+}
+
+func TestDedicatedWorker_ItsProcessorsJoinTheAutoscalersLimitOnceAReportReadsThemAndStayThereWhileItIsCordoned(t *testing.T) {
+	t.Parallel()
+	e := settledDedicatedRunners(t, withParam("cloudPoolMaxProcessors", "24"))
+	unread := coresTotal(e)
+
+	reportWorkerRoom(e)
+	e.EnsureOrWait("the subscribe that reads the worker's processors")
+	read := coresTotal(e)
+	e.EditReport = func(report map[string]any) {
+		for _, node := range report["nodes"].([]map[string]any) {
+			if node["name"] == e.Plane().Name("worker") {
+				node["unschedulable"] = true
+			}
+		}
+	}
+	reportWorkerRoom(e)
+	e.EnsureOrWait("the subscribe while the worker is cordoned")
+
+	assert.Equal(t, "0:30", unread, "the pool's 24 processors and the 2 of each of the three cx23 control-plane nodes, so the pool never gets more than its own")
+	assert.Equal(t, "0:54", read, "and the dedicated worker's 24, of which the kubelet offers 23950m")
+	assert.Equal(t, "0:54", coresTotal(e), "a cordoned node still counts toward the autoscaler's limit")
 }
 
 func TestDedicatedWorker_TheObserveSaysTheWrittenWorkerAddsNoRunnerRoomUntilANodeReportReadsIt(t *testing.T) {

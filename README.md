@@ -458,7 +458,8 @@ back.
 
 On a cluster without the autoscaler, the kit counts only the Cloud workers that
 run. A release it renders while a location's only worker is powered off runs two
-instances of each spread part instead of three. Kyverno's admission controller
+instances of each part it spreads over the locations, instead of three.
+Kyverno's admission controller
 and Cilium's operator keep three. The next release it renders after the worker
 runs again brings back the third.
 
@@ -5348,8 +5349,8 @@ the DaemonSet as `Progressing` while they wait. The cluster's events and metrics
 and the scraped series have a gap for that time, so an alert that fires on a
 missing series can fire once during that upgrade.
 
-A cluster on a later release whose cluster copy is still a Deployment of one
-replica in `mitstack-telemetry` has no such wait when it is upgraded, since the
+A cluster on a release after v0.260.0 whose cluster copy is still a Deployment
+of one replica in `mitstack-telemetry` has no such wait when it is upgraded, since the
 token is already there. The upgrade creates the DaemonSet and deletes that
 Deployment, and both may send the same event or sample while the old pod still
 runs.
@@ -5436,8 +5437,8 @@ Lease over, neither silences nor restarts either rule. When the counts stop
 altogether, a third rule fires: `ClusterWatchSilent`, which tells that no
 instance has sent a metric about the whole cluster for ten minutes.
 
-Neither rule sees an instance of the cluster copy that runs but hangs, since it
-has no health check. On a cluster whose burst nodes come and go so often that no
+Neither `OpenBaoUnreachable` nor `ClusterWatchIncomplete` sees an instance of
+the cluster copy that runs but hangs, since it has no health check. On a cluster whose burst nodes come and go so often that no
 reading in 20 minutes finds every instance ready, `ClusterWatchIncomplete` may
 fire without a fault. Prometheus's own checker, promtool, ran both rules on
 made-up series. No live ruler has run either yet.

@@ -460,6 +460,58 @@ func TestControllersAcrossZones_SpreadsEveryManifestByteForByteAsBefore(t *testi
 	}
 }
 
+func TestControllersAcrossZones_RecordsTheZonesOfEachDeploymentThatRunsOneInstanceInEachZoneOfTheWorkers(t *testing.T) {
+	recorded := func(set components.Set, err error) map[string][]string {
+		require.NoError(t, err)
+		got := map[string][]string{}
+		for _, m := range set.Served {
+			for _, s := range m.Spread {
+				got[m.Name+" "+s.Namespace+"/"+s.Deployment] = s.Zones
+			}
+		}
+		return got
+	}
+	over := func(zones []string, controllers ...zoneSpread) map[string][]string {
+		want := map[string][]string{}
+		for _, c := range controllers {
+			if len(zones) == 3 || !c.neverBelowThree {
+				want[c.manifest+" "+c.namespace+"/"+c.deployment] = zones
+			}
+		}
+		return want
+	}
+	three := []string{"fsn1", "hel1", "nbg1"}
+
+	spread, err := components.HostingServed().ControllersAcrossZones([]string{"nbg1", "fsn1", "hel1", "nbg1"}, three)
+	require.NoError(t, err)
+	assert.Equal(t, over(three, append(slices.Clone(hostingControllers), istiodSpread)...), recorded(spread.IstiodAcrossNodes(three)),
+		"three zones, without the parts that run on control-plane nodes too")
+	assert.Equal(t, over(three[:2], hostingControllers...), recorded(components.HostingServed().ControllersAcrossZones(three[:2], three)),
+		"two zones, without Kyverno's admission controller, which runs three instances there")
+	assert.Empty(t, recorded(components.HostingServed().ControllersAcrossZones(three[:1], three)), "one zone")
+	placed, err := components.Default().SecretReadersOnControlPlane()
+	require.NoError(t, err)
+	placed, err = placed.ControllersAcrossZones(three, three)
+	require.NoError(t, err)
+	onControlPlane := recorded(placed.IstiodAcrossNodes(three))
+	assert.NotContains(t, onControlPlane, "istiod istio-system/istiod", "istiod moved to the control plane, whose nodes are no workers")
+	assert.NotEmpty(t, onControlPlane, "the parts left on the workers")
+}
+
+func TestManifests_DeclareAsVotingEachComponentWhoseInstancesNeedAMajority(t *testing.T) {
+	harbor := harborInputs()
+	registry, err := components.HostingServed().Harbor(&harbor, harborSubscription, testutil.ToolsImage, snapshotPlatform)
+	require.NoError(t, err)
+	var votes []string
+	for _, m := range append(components.HostingServed().Served, registry...) {
+		if m.Votes {
+			votes = append(votes, m.Name)
+		}
+	}
+
+	assert.ElementsMatch(t, []string{components.OpenBaoName, components.HarborName}, votes, "OpenBao's Raft members and the PostgreSQL instances Harbor keeps its data in")
+}
+
 func TestSplitDocuments_SplitsAtEachWholeLineOfThreeDashesAndBlanks(t *testing.T) {
 	for _, tc := range []struct {
 		name, manifest string

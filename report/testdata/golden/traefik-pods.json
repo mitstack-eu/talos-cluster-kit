@@ -32,7 +32,7 @@
   },
   {
     "namespace": "traefik", "name": "traefik-dashboard-6d9b4-x7v2c", "node": "poc-talos4-cp2", "phase": "Running", "ownerKind": "ReplicaSet",
-    "unschedulable": false, "startedAt": "2026-11-28T08:00:00Z", "meshRedirection": null,
+    "ready": false, "unschedulable": false, "startedAt": "2026-11-28T08:00:00Z", "meshRedirection": null,
     "containers": [{"name": "dashboard", "state": "running"}]
   }
 ]

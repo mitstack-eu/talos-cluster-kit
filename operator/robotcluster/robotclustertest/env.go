@@ -107,6 +107,11 @@ type Env struct {
 	Reports    []observe.NodeReport
 	// WaitingPods is what each later node report says of the cluster's pods, as the report serves them.
 	WaitingPods []map[string]any
+	// Instances names each component whose Deployments with one instance in each location later node reports read: the
+	// instance of a location with no Ready worker waits for a node, and Argo CD reads the component Progressing, or
+	// Degraded under PastDeadline.
+	Instances    []string
+	PastDeadline bool
 	// Images is the image list of each later node report, which lists none while it is nil.
 	Images []map[string]any
 	// Earlier names the nodes that run an earlier release's machine configuration until their zone's rollout Job runs.
@@ -206,6 +211,8 @@ type Env struct {
 	booted   map[int64]bool
 	jobsHeld map[string]bool
 	zonesRun []string
+	// waiting holds each Deployment, as namespace/name, one of whose instances the last report read waiting for a node.
+	waiting map[string]bool
 	// workerImageJobs holds each worker image Job Argo CD holds, true once it has run.
 	workerImageJobs map[string]bool
 	// nodesRemoved holds each Cloud worker server whose Node object a removal Job deleted, which no report lists again,
@@ -939,6 +946,7 @@ func (e *Env) Report() map[string]any {
 	if pods != nil {
 		report["pods"] = pods
 	}
+	e.playInstances(report)
 	if e.EditReport != nil {
 		e.EditReport(report)
 	}
@@ -1041,6 +1049,7 @@ func (e *Env) argoCD() (json.RawMessage, error) {
 		for _, r := range resources {
 			object, _ := r.(map[string]any)
 			object["health"] = nil
+			e.readWaiting(app, object)
 			if object["kind"] == "Job" {
 				object["health"] = report.JobCompleted
 			}

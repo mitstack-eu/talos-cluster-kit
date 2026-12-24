@@ -1693,6 +1693,11 @@ addresses from the rendered file. `IngressLoadBalancerAddresses` in
 that trusts a range. Each ingress load balancer joins the cluster's private
 network at the address of its location.
 
+Every cluster gets the same rendered file. A cluster with one node, or with the
+single gateway an old release built, therefore trusts all three addresses while
+only `10.0.0.4` holds a load balancer. The kit names the other two for
+nothing else.
+
 Traefik reads a PROXY header from any other sender, drops it and keeps the
 sender's own address as the client's. A gateway, a builder, a node or any other
 machine on the private network cannot pass itself off as a visitor this way.
@@ -1743,7 +1748,9 @@ module reports the cluster as `Unknown` with that text until the proof arrives.
 When reading the proof fails, the module still takes every other step first,
 such as building a lost gateway or putting back a dedicated server's setting, and
 then returns that failure. A plane that hosts no platform runs no Traefik, so its
-Update opens each new load balancer at once.
+Update opens each new load balancer at once. `Plane.Problems` names such a load
+balancer as serving no port 80 until the next step adds the port, and goes on
+naming it while Hetzner refuses that step.
 
 Hetzner can refuse a new load balancer, for example when the project has reached
 its limit. The plane therefore asks for one only when no other step is left, so
@@ -1751,14 +1758,17 @@ a lost node, gateway or worker is built again first, and the Update then ends
 with Hetzner's reason. The Update replaces no gateway until every load balancer
 stands, since a new gateway has to know all three addresses. A lost gateway
 built again before then knows only the addresses that stand, so the Update
-replaces it once more afterwards. If it fails first, the plane replaces it like
-any failed gateway. A block that runs workers of its own sets
+replaces it once more afterwards. If that gateway stops serving before then, the
+plane replaces it like any failed gateway. While Hetzner refuses, the Update
+stays unfinished, so the plane also renews no gateway's certificate and replaces
+no control-plane node that still stands. A block that runs workers of its own sets
 `Plane.WorkerStep`, a function that returns their next step, and the plane takes
 that step before it asks for a load balancer. A load balancer that stands and
 lacks a port or every target waits for the same steps. One that is open takes a
 new worker as a target at once.
 
-A block on `operator/robotcluster` declares one resource for each load balancer:
+A cluster of `operator/robotcluster` always has three control-plane nodes, so a
+block on that module declares one resource for each load balancer:
 `ingress-load-balancer-fsn1`, `ingress-load-balancer-nbg1` and
 `ingress-load-balancer-hel1`. An Update fails while the block leaves one out.
 
@@ -11398,8 +11408,8 @@ that a Robot worker's helper carries in place of a subscription label. In GitHub
 run's subscription id `sub_<label>`, and each tools image version whose every
 tag is the run's. A version that also carries another tag, such as a release,
 stays, and the teardown names it. The teardown never deletes the package itself.
-GitHub refuses to delete a package's last version, so a teardown that meets only
-the run's own fails with GitHub's answer. At Scaleway it empties the bucket
+GitHub refuses to delete a package's last version, so a teardown fails with
+GitHub's answer when the package holds no version but the run's. At Scaleway it empties the bucket
 `<label>-harbor`, then deletes it, but only when the bucket carries the tag
 `mitstack.dev/loop=<label>`. A bucket of that name without the tag stays, and
 the teardown fails naming it. It leaves every other run's resources alone.
@@ -12144,8 +12154,8 @@ export loop=traefik-trust
    ```
 
 3. Create the network, a firewall that takes nothing on the servers' public
-   addresses, the load balancer at the trusted address, the Traefik host as its
-   private target, and the forger.
+   addresses, the load balancer at the first trusted address, the Traefik host as
+   its private target, and the forger.
 
    ```bash
    net=$(hcloud POST /networks "$(jq -nc --argjson l "$label" --arg n "$loop-net" --arg r "$network" --arg s "$subnet" \
@@ -12157,7 +12167,7 @@ export loop=traefik-trust
        {protocol:"tcp",listen_port:443,destination_port:8443,proxyprotocol:true}]}')")
    lb=$(jq -er .load_balancer.id <<< "$lb_json") && lb_public=$(jq -er .load_balancer.public_net.ipv4.ip <<< "$lb_json")
    act <<< "$lb_json"
-   hcloud POST "/load_balancers/$lb/actions/attach_to_network" "$(jq -nc --argjson n "$net" --arg ip "${trust%/32}" '{network:$n,ip:$ip}')" | act
+   hcloud POST "/load_balancers/$lb/actions/attach_to_network" "$(jq -nc --argjson n "$net" --arg ip "${trust%%/32*}" '{network:$n,ip:$ip}')" | act
    server() {
      local json id
      json=$(hcloud POST /servers "$(jq -nc --argjson l "$label" --arg n "$loop-$1" --arg i "$2" --rawfile u "$4" --argjson fw "$fw" \

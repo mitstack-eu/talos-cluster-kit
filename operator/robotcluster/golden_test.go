@@ -124,7 +124,7 @@ func TestDedicatedServerClusterWithACloudPool_TargetsTheRobotWorkerAndThePoolsWo
 
 			require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
 			require.Len(t, e.ByRole(controlplane.RoleCloudWorker), tc.wantMembers, "the Cloud pool's members")
-			ingress := e.Cloud.OnlyLoadBalancer(t, e.Plane().RoleSelector(controlplane.RoleIngress))
+			ingress := ingressLoadBalancer(e)
 			assert.Equal(t, []string{e.Plane().RoleSelector(controlplane.RoleCloudWorker)}, ingress.TargetSelectors,
 				"the ingress load balancer's label targets")
 			assert.Equal(t, []string{"10.0.1.2"}, ingress.TargetIPs, "the ingress load balancer's address targets")

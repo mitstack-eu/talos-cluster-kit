@@ -64,7 +64,7 @@ func TestCloudOnlyCluster_BuildsTheWorkerImageAndOnePoolWorkerTheIngressTargetsW
 
 	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
 	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
-	assert.Contains(t, obs.StatusDetail, "its ingress load balancer the Cloud pool's workers", "the ingress load balancer's targets")
+	assert.Contains(t, obs.StatusDetail, "its ingress load balancer in fsn1 the Cloud pool's workers", "the ingress load balancer's targets")
 	assert.NotContains(t, obs.StatusDetail, "10.0.1.2", "the ingress load balancer targets no Robot worker")
 	assert.Len(t, e.ByRole(controlplane.RoleNode), 1, "the control plane")
 	assert.Len(t, e.ByRole(controlplane.RoleCloudWorker), 1, "the pool's workers at its minimum")

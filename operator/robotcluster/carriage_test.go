@@ -127,13 +127,17 @@ func publishesIngressAddress(e *robotclustertest.Env) bool {
 	return slices.Equal(endpoint, []string{testutil.PublishedAddressArg + ingressLoadBalancer(e).PublicIPv4})
 }
 
-func assertTraefikTrustsOnlyTheIngressLoadBalancer(e *robotclustertest.Env, when string) {
+func assertTraefikTrustsOnlyTheIngressLoadBalancers(e *robotclustertest.Env, when string) {
 	e.T.Helper()
-	joined := slices.Collect(maps.Values(ingressLoadBalancer(e).PrivateIPs))
-	require.Len(e.T, joined, 1, "the networks the ingress load balancer joined %s", when)
+	var senders []string
+	for _, loc := range controlplane.Locations {
+		joined := slices.Collect(maps.Values(ingressIn(e, loc).PrivateIPs))
+		require.Len(e.T, joined, 1, "the networks the ingress load balancer in %s joined %s", loc, when)
+		senders = append(senders, joined[0]+"/32")
+	}
 	assert.ElementsMatch(e.T, []string{
-		"--entryPoints.web.proxyProtocol.trustedIPs=" + joined[0] + "/32",
-		"--entryPoints.websecure.proxyProtocol.trustedIPs=" + joined[0] + "/32",
+		"--entryPoints.web.proxyProtocol.trustedIPs=" + strings.Join(senders, ","),
+		"--entryPoints.websecure.proxyProtocol.trustedIPs=" + strings.Join(senders, ","),
 	}, regexp.MustCompile(`--entryPoints\.\w+\.proxyProtocol\.trustedIPs=\S*`).FindAllString(e.GitHub.RepoFiles(e.Repo())[traefikFile], -1),
 		"the PROXY trust of Traefik's manifest on main %s", when)
 }
@@ -309,19 +313,19 @@ func TestSubscribe_RebuildsALostIngressLoadBalancerBeforeItCommitsTraefikWithThe
 	assert.True(t, publishesIngressAddress(e), "Traefik's manifest on main names the replacement's address")
 }
 
-func TestSubscribe_CommitsATraefikThatTrustsAProxyHeaderOnlyFromTheAddressTheIngressLoadBalancerJoinedTheNetworkAt(t *testing.T) {
+func TestSubscribe_CommitsATraefikThatTrustsAProxyHeaderOnlyFromTheAddressesTheIngressLoadBalancersJoinedTheNetworkAt(t *testing.T) {
 	t.Parallel()
-	assertTraefikTrustsOnlyTheIngressLoadBalancer(hostingOnHel1(t), "after the subscribe")
+	assertTraefikTrustsOnlyTheIngressLoadBalancers(hostingOnHel1(t), "after the subscribe")
 }
 
-func TestSubscribe_KeepsTraefikTrustingTheIngressLoadBalancerOnceALostOneIsRebuilt(t *testing.T) {
+func TestSubscribe_KeepsTraefikTrustingTheIngressLoadBalancersOnceALostOneIsRebuilt(t *testing.T) {
 	t.Parallel()
 	e := hostingOnHel1(t)
 	require.NoError(t, e.Cloud.DeleteLoadBalancer(t.Context(), ingressLoadBalancer(e).ID))
 
 	presentThroughHooks(t, e)
 
-	assertTraefikTrustsOnlyTheIngressLoadBalancer(e, "after the rebuild")
+	assertTraefikTrustsOnlyTheIngressLoadBalancers(e, "after the rebuild")
 }
 
 func TestSubscribe_FailsNamingAnIngressLoadBalancerThatStandsWithoutAPublicAddress(t *testing.T) {

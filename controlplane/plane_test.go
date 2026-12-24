@@ -1,7 +1,7 @@
 package controlplane_test
 
-// A plane builds a three-node Talos cluster one change a call: the API and ingress load balancers in fsn1, gateway and
-// builder, then the snapshot, then one node in each of fsn1, nbg1 and hel1 booted from it.
+// A plane builds a three-node Talos cluster one change a call: the API load balancer in fsn1 and an ingress load balancer
+// in each location, gateway and builder, then the snapshot, then one node in each of fsn1, nbg1 and hel1 booted from it.
 
 import (
 	"context"
@@ -79,6 +79,8 @@ type harness struct {
 	waits      []int
 	steps      []string
 	sequential bool
+	// untrusted is why Traefik is not yet proven to trust the ingress load balancers beside the first, empty once it is.
+	untrusted string
 }
 
 func newHarness(t *testing.T, opts ...func(*harness)) *harness {
@@ -98,6 +100,7 @@ func newHarness(t *testing.T, opts ...func(*harness)) *harness {
 		},
 		Notify:             func(_ context.Context, detail string) { h.events = append(h.events, detail) },
 		WorkerImageApplied: true,
+		IngressTrust:       func(context.Context) (string, error) { return h.untrusted, nil },
 	}
 	for _, opt := range opts {
 		opt(h)
@@ -279,7 +282,11 @@ func (h *harness) sent(id int64, command string) int {
 }
 
 func (h *harness) loadBalancer(r controlplane.Role) controlplane.LoadBalancer {
-	return h.cloud.OnlyLoadBalancer(h.t, h.plane.RoleSelector(r))
+	return h.cloud.LoadBalancerIn(h.t, h.plane.RoleSelector(r), controlplane.GatewayLocation)
+}
+
+func (h *harness) ingressIn(loc string) controlplane.LoadBalancer {
+	return h.cloud.LoadBalancerIn(h.t, h.plane.RoleSelector(controlplane.RoleIngress), loc)
 }
 
 func refusalClass(t *testing.T, err error) string {
@@ -324,6 +331,10 @@ func TestPlane_ASizeOfOneBuildsOneNodeBesideOneGatewayInFsn1AndJudgesNoOtherLoca
 	require.Len(t, h.installed, 1, "installs")
 	assert.Equal(t, []netip.Addr{netip.MustParseAddr(controlplane.GatewayAddress)}, h.installed[0].Gateways, "the gateways every node pulls through")
 	assert.Equal(t, "1", h.network().Labels[controlplane.KeySize], "the size the network records")
+	outputs, detail := h.plane.Outputs(h.read())
+	assert.Equal(t, map[string]string{"fsn1": h.ingressIn("fsn1").PublicIPv4}, publicByLocation(t, outputs), "publicIpByLocation")
+	assert.Contains(t, detail, "an API load balancer in fsn1 and an ingress load balancer in fsn1 reach them")
+	assert.Len(t, h.cloud.LBSpecs, 2, "load balancer creates")
 }
 
 func TestPlane_NodeLocationsGivesACopyAChangeToWhichReachesNeitherLocationsNorTheNextCall(t *testing.T) {
@@ -1226,39 +1237,42 @@ func TestPlane_TheProblemsOfARunningBuildCarryTheBuildersCPUAndDisk(t *testing.T
 	}
 }
 
-func TestPlane_ServesTheNodesThroughOneAPIAndOneIngressLoadBalancerInFsn1(t *testing.T) {
+func TestPlane_ServesTheNodesThroughOneAPILoadBalancerInFsn1AndAnIngressLoadBalancerInEachLocation(t *testing.T) {
 	h := newHarness(t)
 	h.built()
 
 	outputs, detail := h.plane.Outputs(h.read())
 
 	network := h.network()
-	want := map[controlplane.Role]struct {
-		address  string
-		services []controlplane.Service
-	}{
-		controlplane.RoleAPI: {address: "10.0.0.3", services: []controlplane.Service{{ListenPort: 6443, DestinationPort: 6443}}},
-		controlplane.RoleIngress: {address: "10.0.0.4", services: []controlplane.Service{
+	nodes := []string{h.plane.RoleSelector(controlplane.RoleNode)}
+	assert.Len(t, h.cloud.LBSpecs, 4, "load balancer creates")
+	api := h.loadBalancer(controlplane.RoleAPI)
+	assert.Equal(t, map[int64]string{network.ID: "10.0.0.3"}, api.PrivateIPs, "the API load balancer's address")
+	assert.Equal(t, []controlplane.Service{{ListenPort: 6443, DestinationPort: 6443}}, api.Services, "the API load balancer's services")
+	assert.Equal(t, nodes, api.TargetSelectors, "the API load balancer's targets")
+	public := map[string]string{}
+	for loc, address := range map[string]string{"fsn1": "10.0.0.4", "nbg1": "10.0.0.242", "hel1": "10.0.0.243"} {
+		lb := h.ingressIn(loc)
+		public[loc] = lb.PublicIPv4
+		assert.NotEmpty(t, lb.PublicIPv4, "the public address of the ingress load balancer in %s", loc)
+		assert.Equal(t, map[int64]string{network.ID: address}, lb.PrivateIPs, "the private address of the ingress load balancer in %s", loc)
+		assert.Equal(t, []controlplane.Service{
 			{ListenPort: 80, DestinationPort: 30080, ProxyProtocol: true},
 			{ListenPort: 443, DestinationPort: 30081, ProxyProtocol: true},
-		}},
+		}, lb.Services, "the services of the ingress load balancer in %s", loc)
+		assert.Equal(t, nodes, lb.TargetSelectors, "the targets of the ingress load balancer in %s", loc)
 	}
-	assert.Len(t, h.cloud.LBSpecs, 2, "load balancer creates")
-	for r, w := range want {
-		lb := h.loadBalancer(r)
-		assert.Equal(t, "fsn1", lb.Location, "the %s load balancer's location", r)
-		assert.Equal(t, map[int64]string{network.ID: w.address}, lb.PrivateIPs, "the %s load balancer's address", r)
-		assert.Equal(t, w.services, lb.Services, "the %s load balancer's services", r)
-		assert.Equal(t, []string{h.plane.RoleSelector(controlplane.RoleNode)}, lb.TargetSelectors, "the %s load balancer's targets", r)
-	}
-	ingress := h.loadBalancer(controlplane.RoleIngress)
-	require.NotEmpty(t, ingress.PublicIPv4, "the ingress load balancer's public address")
-	var byLocation map[string]string
-	require.NoError(t, json.Unmarshal([]byte(outputs["publicIpByLocation"]), &byLocation))
-	assert.Equal(t, map[string]string{"fsn1": ingress.PublicIPv4}, byLocation, "publicIpByLocation")
+	assert.Equal(t, public, publicByLocation(t, outputs), "publicIpByLocation")
 	assert.Equal(t, "https://10.0.0.3:6443", outputs["privateEndpoint"], "the private endpoint is the API load balancer")
 	assert.Equal(t, testSub, outputs["subscriptionId"])
-	assert.Contains(t, detail, "an API and an ingress load balancer in fsn1 reach them")
+	assert.Contains(t, detail, "an API load balancer in fsn1 and an ingress load balancer in fsn1, nbg1, hel1 reach them")
+}
+
+func publicByLocation(t *testing.T, outputs map[string]string) map[string]string {
+	t.Helper()
+	var byLocation map[string]string
+	require.NoError(t, json.Unmarshal([]byte(outputs["publicIpByLocation"]), &byLocation))
+	return byLocation
 }
 
 func TestPlane_ALoadBalancerStepThatFailedIsTakenUpByTheNextCallWithoutADuplicate(t *testing.T) {
@@ -1333,14 +1347,14 @@ func TestPlane_AServerAttachThatLandedButFailedItsCallIsDoneOnTheNextCall(t *tes
 	}
 }
 
-func TestPlane_CreatesNoGatewayWhileTheIngressLoadBalancerHasNoPublicAddress(t *testing.T) {
+func TestPlane_CreatesNoGatewayWhileAnIngressLoadBalancerHasNoPublicAddress(t *testing.T) {
 	h := newHarness(t)
 	h.withLoadBalancers()
-	h.cloud.LoadBalancers[h.loadBalancer(controlplane.RoleIngress).ID].PublicIPv4 = ""
+	h.cloud.LoadBalancers[h.ingressIn("hel1").ID].PublicIPv4 = ""
 
 	err := h.converge()
 
-	assert.ErrorContains(t, err, "the ingress load balancer has no public address")
+	assert.ErrorContains(t, err, "the ingress load balancer in hel1 has no public address")
 	assert.Empty(t, h.byRole(controlplane.RoleGateway), "gateways created")
 }
 
@@ -1370,6 +1384,15 @@ func TestPlane_RefusesAnAmbiguousClusterBeforeAnyChange(t *testing.T) {
 				h.cloud.LoadBalancers[lb.ID] = &lb
 			},
 			want: "2 api load balancers carry this subscription's labels",
+		},
+		{
+			name: "a second ingress load balancer in one location",
+			extra: func(h *harness) {
+				lb := h.ingressIn("nbg1")
+				lb.ID = h.cloud.NextID()
+				h.cloud.LoadBalancers[lb.ID] = &lb
+			},
+			want: "2 nbg1 ingress load balancers carry this subscription's labels",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

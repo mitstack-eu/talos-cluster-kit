@@ -145,10 +145,10 @@ func TestSubscribe_HostsThePlatformWithAWriteAndAReadOnlyDeployKeyTheInstallCrea
 	}, keys, "each deploy key's public half on GitHub, beside the private half the cluster opens")
 	require.Equal(t, 1, e.Installed(), "installs")
 	assert.True(t, e.RenderedWorker().AppsOnWorkers, "Traefik and the apps run on the worker, and only OpenBao's members on the control plane")
-	ingress := e.Cloud.OnlyLoadBalancer(t, plane.RoleSelector(controlplane.RoleIngress))
+	ingress := ingressLoadBalancer(e)
 	assert.Equal(t, []string{"10.0.1.2"}, ingress.TargetIPs, "the ingress load balancer's address targets")
 	assert.Empty(t, ingress.TargetSelectors, "the ingress load balancer's label targets")
-	assert.Equal(t, []string{plane.RoleSelector(controlplane.RoleNode)}, e.Cloud.OnlyLoadBalancer(t, plane.RoleSelector(controlplane.RoleAPI)).TargetSelectors,
+	assert.Equal(t, []string{plane.RoleSelector(controlplane.RoleNode)}, e.Cloud.LoadBalancerIn(t, plane.RoleSelector(controlplane.RoleAPI), controlplane.GatewayLocation).TargetSelectors,
 		"the API load balancer's label targets")
 	files := e.GitHub.RepoFiles(e.Repo())
 	for _, name := range []string{robotcluster.SealKeyFile, robotcluster.SealedSecretsKeyFile, robotcluster.SealedSecretsCertFile} {

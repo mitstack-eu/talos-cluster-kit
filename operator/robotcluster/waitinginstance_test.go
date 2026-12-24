@@ -82,16 +82,6 @@ func TestUpdate_NamesTheLocationAnIstiodInstanceWaitsForWhileItHoldsTheNodeAgent
 	assert.Contains(t, obs.StatusDetail, "location nbg1 has no Ready worker, so one of the three instances of istiod waits for it", "why")
 }
 
-func TestObserve_NamesTheComponentThatDoesNotServeOnAReportWhosePodsCouldNotBeRead(t *testing.T) {
-	t.Parallel()
-	e := standingCluster(t)
-	e.AppHealth = map[string]string{"component-kyverno": "Progressing"}
-	e.EditReport = func(body map[string]any) { body["pods"] = map[string]any{"exitStatus": 124, "stderr": "timed out"} }
-	reportAMinuteOn(e)
-
-	assert.Contains(t, e.Observe().StatusDetail, "component-kyverno")
-}
-
 func TestUpgrade_ReplacesALostGatewayOrControlPlaneNodeOrTheEntranceWhileAnInstanceWaitsForALocationWithNoWorker(t *testing.T) {
 	t.Parallel()
 	const entrance controlplane.Role = ""

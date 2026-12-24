@@ -19,17 +19,28 @@ import (
 
 const fsn1, nbg1, hel1 = "10.0.0.2", "10.0.0.248", "10.0.0.249"
 
-// cluster is a network in the fake cloud with its keeper, which gateways do not answer, and whether another keeper holds
-// the lock; onLock runs as the keeper asks for the lock.
+// cluster is a network in the fake cloud with its keeper, which gateways do not answer, the error each read of the
+// network fails with, and whether another keeper holds the lock; onLock runs as the keeper asks for the lock.
 type cluster struct {
 	t       *testing.T
 	cloud   *cloudtest.Fake
 	network controlplane.Network
 	dead    map[string]bool
+	unread  error
 	locked  bool
 	onLock  func()
 	now     time.Time
 	keeper  *routekeeper.Keeper
+}
+
+// unanswered is the fake cloud with every read of a network failing.
+type unanswered struct {
+	*cloudtest.Fake
+	err error
+}
+
+func (u unanswered) ListNetworks(context.Context, string) ([]controlplane.Network, error) {
+	return nil, u.err
 }
 
 func newCluster(t *testing.T, routes ...controlplane.Route) *cluster {
@@ -51,6 +62,9 @@ func newCluster(t *testing.T, routes ...controlplane.Route) *cluster {
 		Gateways: []netip.Addr{netip.MustParseAddr(fsn1), netip.MustParseAddr(nbg1), netip.MustParseAddr(hel1)},
 		Answers:  answers,
 		Through: func(ctx context.Context, gateway netip.Addr) (routekeeper.Cloud, error) {
+			if c.unread != nil {
+				return unanswered{c.cloud, c.unread}, answers(ctx, gateway)
+			}
 			return c.cloud, answers(ctx, gateway)
 		},
 		Hold: func(context.Context) (time.Time, error) {
@@ -209,6 +223,30 @@ func TestPass_ChangesNothingWithoutAGatewayThatAnswersOrTheOneNetworkOfTheCluste
 			assert.Equal(t, before, c.cloud.Writes(), "the calls that changed the project")
 		})
 	}
+}
+
+func TestPass_NeitherMovesTheRouteNorCountsTowardsAMoveOnAFailedReadOfHetzner(t *testing.T) {
+	c := newCluster(t, via(fsn1))
+	require.NoError(t, c.passes(1))
+	before := c.cloud.Writes()
+	c.now = c.now.Add(3 * time.Minute)
+	c.dead[fsn1], c.unread = true, errors.New("service unavailable")
+
+	unread := c.passes(6)
+	c.unread = nil
+	judged := c.passes(2)
+	c.onLock = func() { c.unread = errors.New("bad gateway") }
+	underLock := c.passes(1)
+	changed := c.cloud.Writes()
+	c.onLock, c.unread = func() {}, nil
+	moved := c.passes(1)
+
+	assert.ErrorContains(t, unread, "service unavailable", "the pass says which read failed")
+	assert.ErrorContains(t, judged, fsn1+" passes no call on", "the second pass that judged the gateway, after six failed reads")
+	assert.ErrorContains(t, underLock, "bad gateway", "the pass whose read failed as it was about to move the route")
+	assert.Equal(t, before, changed, "the calls that changed the project, up to and with that pass")
+	assert.NoError(t, moved, "the next pass, which reads the network and judged the gateway failing for the fourth time")
+	assert.Equal(t, []controlplane.Route{via(nbg1)}, c.routes(), "the routes after it")
 }
 
 func TestPass_ReadsTheNetworkOnceEveryTwoMinutesWhileItsGatewayAnswers(t *testing.T) {

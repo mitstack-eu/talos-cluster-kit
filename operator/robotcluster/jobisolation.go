@@ -2,7 +2,6 @@ package robotcluster
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -62,7 +61,7 @@ func isolationLack(w report.NodeVersion, release string) string {
 func (k *Cluster) reportedWorkers(ctx context.Context, d contract.Desired) ([]report.NodeVersion, string, error) {
 	reports, err := k.cfg.NodeReports(ctx, d, d.SubscriptionID)
 	if err != nil {
-		return nil, "", fmt.Errorf("the node reports cannot be read, so whether each worker isolates its CI jobs is unknown: %w", err)
+		return nil, "", handler.Wait("the node reports cannot be read, so whether each worker isolates its CI jobs is unknown: %v", err)
 	}
 	newest := operator.NewestReport(fullReports(reports), time.Time{})
 	if newest == nil {

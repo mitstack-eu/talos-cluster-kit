@@ -60,8 +60,9 @@ type cacheServer struct {
 }
 
 // Address is where a job's pod and the containers it starts reach the cache, in full since a container has no search
-// domain. The kit sets no DNS domain of its own, so Talos gives each cluster its default one.
+// domain.
 func (c packageCache) Address() string {
+	// The kit's node configuration sets no DNS domain, so Talos gives each cluster its default one.
 	return fmt.Sprintf("http://%s.%s.svc.%s:%d", c.Name, RunnersNamespace, constants.DefaultDNSDomain, c.Port)
 }
 

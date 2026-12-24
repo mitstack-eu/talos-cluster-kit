@@ -1426,9 +1426,10 @@ Docker's name server answers each name it does not know there with a failure.
 The first question of a container that looks for `srv` is then
 `srv.mitstack-runners.svc.cluster.local`, which fails.
 
-What happens next depends on the image. An image built on glibc, such as
-Debian, goes on to plain `srv` and finds its neighbour. An image built on musl,
-such as Alpine, stops at the failure and reports `bad address 'srv'`.
+What happens next depends on the image's C library, the code its programs look
+names up with. An image built on the library glibc, such as Debian, goes on to
+plain `srv` and finds its neighbour. An image built on the library musl, such
+as Alpine, stops at the failure and reports `bad address 'srv'`.
 
 The daemon therefore starts with `--dns-search=.`, which gives its containers
 an empty search list. A container then asks for `srv` itself at once. The
@@ -1439,10 +1440,13 @@ setting has two effects on a workflow:
 | Another container on the same custom network, such as `srv` | That container, on musl and glibc alike |
 | A cluster Service by its short name, such as `go-cache.mitstack-runners.svc` | Nothing, so write the full name, `go-cache.mitstack-runners.svc.cluster.local` |
 
-The setting reaches a plain container and each `RUN` step of a `docker build`.
-It leaves the job's own steps and the daemon alone, since both read the pod's
-own search list. A workflow that wants a search domain in one container passes
-`docker run --dns-search`, which Docker uses in place of the daemon's setting.
+The setting reaches every container the daemon starts that names no search
+domain of its own, and each `RUN` step of a `docker build`. A job whose
+workflow names a `container:` runs its steps in such a container, so those
+steps have no search domain either. Steps that run in the runner container
+itself, and the daemon, still read the pod's own search list. A workflow that
+wants a search domain in one container passes `docker run --dns-search`, which
+Docker uses in place of the daemon's setting.
 
 `TestDind_AContainerOnAnInternalNetworkFindsAnotherByNameThoughTheJobsPodHasSearchDomains`
 in `dind_test.go` starts the rendered daemon with a job pod's search domains

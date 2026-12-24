@@ -327,6 +327,11 @@ listed type that holds the job: `cloudPoolMax` times the jobs one of its
 servers holds, plus each dedicated node's jobs. A roomier type further down
 the list does not raise the maximum.
 
+The list may end with Hetzner's types with dedicated vCPUs, `ccx13` to `ccx63`,
+so jobs go on starting while Hetzner refuses the shared types before them.
+[How a Cloud pool overflows onto dedicated vCPUs](../README.md#how-a-cloud-pool-overflows-onto-dedicated-vcpus)
+gives the limits of that order.
+
 A third input, `cloudPoolMin`, is the number of Cloud servers the pool keeps
 running with no job waiting, its steady servers. Those servers are of the first
 type on sale. When that type holds no job of a size, those servers run

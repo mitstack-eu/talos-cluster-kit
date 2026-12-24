@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -47,7 +48,8 @@ const (
 	sslipZone = "sslip.io"
 	// noRepositoryID is no repository's, and is listed as pushing since the engine account Job keeps an account only then.
 	noRepositoryID = "999999999999999999"
-	// Every Cloud pool worker takes this type, in poolLocation unless the run asks for one in every location.
+	// Every Cloud pool worker takes this type unless the run names others, in poolLocation unless the run asks for one in
+	// every location.
 	poolServerType = "cpx32"
 	poolLocation   = "fsn1"
 	// Harbor needs a cluster that hosts the platform, and the kit refuses one control-plane node for such a cluster.
@@ -171,7 +173,7 @@ func scratchRequest(in inputs, recipient []byte, own map[string]string, ingress 
 		Identity: contract.Identity{SubscriptionID: in.label.subscription(), BlockID: scratchBlock},
 		Params: map[string]string{
 			"appName": string(in.label), "controlPlaneSize": strconv.Itoa(controlPlaneSize), "serverType": controlPlaneServerTypes,
-			"cloudPoolServerTypes": poolServerType, "cloudPoolLocations": strings.Join(locations, ","),
+			"cloudPoolServerTypes": cmp.Or(in.poolServerTypes, poolServerType), "cloudPoolLocations": strings.Join(locations, ","),
 			"cloudPoolMin": strconv.Itoa(workers), "cloudPoolMax": strconv.Itoa(mostWorkers), "cloudPoolIdleMinutes": "15",
 			robotcluster.ParamHostsPlatform: "true", robotcluster.ParamRecipient: string(recipient),
 		},

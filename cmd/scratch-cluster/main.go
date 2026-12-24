@@ -2,7 +2,7 @@
 // repository in a GitHub organisation and its own stand-in for the platform, runs a component's own checks, and tears
 // down what carries its label.
 //
-// Usage, from cmd/scratch-cluster, its own module: go run . -label <run> -tools-image <ref> [-commit <sha>] [(-harbor | -harbor-on-disk) [-harbor-slow-push <duration>]] [-autoscaler] [-every-location] [-telemetry] [-gateway-egress-ports <ports>] [-reach-hosts <file> [-reach-hosts-next <file>] [-attack]]
+// Usage, from cmd/scratch-cluster, its own module: go run . -label <run> -tools-image <ref> [-commit <sha>] [(-harbor | -harbor-on-disk) [-harbor-slow-push <duration>]] [-autoscaler] [-pool-server-types <types>] [-every-location] [-telemetry] [-gateway-egress-ports <ports>] [-reach-hosts <file> [-reach-hosts-next <file>] [-attack]]
 // or go run . -label <run> -teardown
 //
 // It exists so a change to a component is proven on a real cluster before a release carries it.
@@ -20,6 +20,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/mitstack-eu/talos-cluster-kit/pools"
 )
 
 const (
@@ -52,6 +54,8 @@ type inputs struct {
 	// harborSlowPush is the least time the run's push of one layer to Harbor lasts; zero sends none.
 	harborSlowPush time.Duration
 	autoscaler     bool
+	// poolServerTypes are the worker pool's types by preference, with commas between them; empty takes poolServerType alone.
+	poolServerTypes string
 	// everyLocation keeps one worker in each location, so the cluster spreads its controllers as a large one does.
 	everyLocation bool
 	// telemetry ships the cluster's telemetry to the run's stand-in.
@@ -111,6 +115,7 @@ func cli(args []string, getenv func(string) string, stderr io.Writer, start func
 			return err
 		})
 	flags.BoolVar(&in.autoscaler, "autoscaler", false, "switch the cluster autoscaler on, on a pool that may grow by one worker")
+	flags.StringVar(&in.poolServerTypes, "pool-server-types", "", "the worker pool's server types by preference, with commas between them; empty takes "+poolServerType)
 	flags.BoolVar(&in.everyLocation, "every-location", false, "keep one worker in each location instead of one worker in all")
 	flags.BoolVar(&in.telemetry, "telemetry", false, "ship the cluster's telemetry to the stand-in and check what arrives from each node")
 	flags.Func("gateway-egress-ports", "TCP ports the gateways forward beside 443, with commas between them, each checked by fetching a page from outside",
@@ -143,6 +148,9 @@ func cli(args []string, getenv func(string) string, stderr io.Writer, start func
 	}
 	if in.attack && in.reachHosts == "" {
 		refusals = append(refusals, "-attack runs against the hosts -reach-hosts names, so it takes -reach-hosts beside it")
+	}
+	if _, err := pools.Parse(scratchRequest(in, nil, nil, ingressBalancer{}).Params); err != nil {
+		refusals = append(refusals, "-pool-server-types: "+err.Error())
 	}
 	if !in.label.valid() {
 		refusals = append(refusals, fmt.Sprintf("-label %q is no run name: it takes %s", label, labelPattern))

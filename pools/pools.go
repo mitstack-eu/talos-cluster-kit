@@ -52,6 +52,10 @@ const (
 	maxIdleMinutes = 120
 )
 
+// ServerTypes are the types the Cloud pool takes: the control plane's, whose vCPUs are shared, then Hetzner's x86 types
+// with dedicated ones.
+var ServerTypes = append(slices.Clone(controlplane.ServerTypes), "ccx13", "ccx23", "ccx33", "ccx43", "ccx53", "ccx63")
+
 // Parse reads and checks the pool inputs, answering every one that breaks its rule in one error.
 func Parse(params map[string]string) (Pools, error) {
 	var p Pools
@@ -123,7 +127,11 @@ func parseCloud(params map[string]string) (CloudPool, error) {
 		}
 	}
 	var err error
-	pool.ServerTypes, err = oneOf(inputTypes, "server type", params[inputTypes], controlplane.ServerTypes)
+	pool.ServerTypes, err = oneOf(inputTypes, "server type", params[inputTypes], ServerTypes)
+	if err == nil && len(controlplane.SharedTypes(pool.ServerTypes)) == 0 {
+		err = fmt.Errorf("%s: %q lists no type with shared vCPUs, and the pool needs one, such as %s, since the worker image is built on it",
+			inputTypes, params[inputTypes], controlplane.DefaultServerType)
+	}
 	add(err)
 	pool.Locations, err = oneOf(inputLocations, "location", params[inputLocations], controlplane.Locations)
 	add(err)

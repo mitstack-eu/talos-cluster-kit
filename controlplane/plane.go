@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"slices"
 	"time"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
@@ -218,3 +219,8 @@ const (
 // ServerTypes are x86, since the image is amd64, hold a control plane with Cilium and Argo CD, and are each one the
 // platform's hetzner.server type allows.
 var ServerTypes = []string{"cx23", "cpx22", "cx33", "cx43", "cx53", "cpx32", "cpx42", "cpx52", "cpx62"}
+
+// SharedTypes are those of types whose vCPUs are shared, in their order, each one of ServerTypes.
+func SharedTypes(types []string) []string {
+	return slices.DeleteFunc(slices.Clone(types), func(t string) bool { return !slices.Contains(ServerTypes, t) })
+}

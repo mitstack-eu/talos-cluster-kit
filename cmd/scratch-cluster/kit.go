@@ -95,6 +95,9 @@ func commitRunArgs(in inputs) []string {
 	if in.autoscaler {
 		args = append(args, "-autoscaler")
 	}
+	if in.poolServerTypes != "" {
+		args = append(args, "-pool-server-types", in.poolServerTypes)
+	}
 	if in.everyLocation {
 		args = append(args, "-every-location")
 	}

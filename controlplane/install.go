@@ -136,7 +136,8 @@ func (p Plane) builderSpec(ctx context.Context, orderable *OrderableTypes, r Rol
 }
 
 // builderTypes are the types by preference of r's builder: the control plane's, except that under the autoscaler the
-// worker builder takes the pool's, smallest disk first, as Hetzner boots a snapshot only on a type whose disk holds it.
+// worker builder takes the pool's shared ones, smallest disk first, as Hetzner boots a snapshot only on a type whose
+// disk holds it.
 func (p Plane) builderTypes(ctx context.Context, orderable *OrderableTypes, r Role) ([]string, error) {
 	if r != RoleWorkerBuilder || p.Autoscaler == nil {
 		return p.ServerTypes, nil
@@ -145,7 +146,7 @@ func (p Plane) builderTypes(ctx context.Context, orderable *OrderableTypes, r Ro
 	if err != nil {
 		return nil, err
 	}
-	return smallestDiskFirst(offered, p.Autoscaler.ServerTypes), nil
+	return smallestDiskFirst(offered, SharedTypes(p.Autoscaler.ServerTypes)), nil
 }
 
 // smallestDiskFirst is types ordered by the disk listed gives each, with a type listed lacks last.

@@ -8232,10 +8232,12 @@ on the platform. The `cloudPool` settings are two comma-separated lists, two
 numbers of servers, and `cloudPoolIdleMinutes`, the idle window in whole
 minutes from 1 to 120. `Parse` answers every setting that breaks its rule in
 one error. It refuses a location other than `fsn1`, `nbg1` and `hel1`, a server
-type outside `controlplane.ServerTypes`, a negative or missing size, a maximum
-below the minimum, a pool that scales with no idle window, and a dedicated
-entry with no server number, no Robot account, or a server number listed
-twice. The idle window stops at 120 minutes because the platform keeps about
+type outside `pools.ServerTypes`, a list with no shared type, a negative or
+missing size, a maximum below the minimum, a pool that scales with no idle
+window, and a dedicated entry with no server number, no Robot account, or a
+server number listed twice.
+[How a Cloud pool overflows onto dedicated vCPUs](#how-a-cloud-pool-overflows-onto-dedicated-vcpus)
+says what a shared type is. The idle window stops at 120 minutes because the platform keeps about
 four hours of node reports, and the window must fit inside them.
 
 ```go
@@ -8324,6 +8326,38 @@ and that only a control-plane node holds. The block makes the Robot calls that
 adopt, install, firewall and release a server, since
 [ADR 0103](https://github.com/mitstack-eu/mitstack/blob/main/docs/adr/0103-mitstack-offers-five-hetzner-capacity-blocks-and-keeps-the-k3s-block.md)
 keeps Robot API code out of this module.
+
+### How a Cloud pool overflows onto dedicated vCPUs
+
+Hetzner sells two kinds of x86 Cloud server. A shared type, `cx` or `cpx`,
+shares its processor cores, or vCPUs, with other customers' servers. A
+dedicated-vCPU type, `ccx`, keeps its cores to itself and costs more. Hetzner
+can run out of one kind, or refuse a project more of it, while it still sells
+the other. A pool that lists both kinds goes on growing then.
+
+`pools.ServerTypes` holds every type `cloudPoolServerTypes` takes: the shared
+types of `controlplane.ServerTypes`, then `ccx13`, `ccx23`, `ccx33`, `ccx43`,
+`ccx53` and `ccx63`. List the dedicated-vCPU types last, as in `cx43,ccx23`,
+because the autoscaler tries the pool's types in the order you list them.
+
+The pool must list at least one shared type, since the worker image is built on
+one. The control-plane nodes, the gateways, the helpers and the builders never
+run on a dedicated-vCPU type. Each type you list still needs a disk that holds
+the worker image and room for a small job, as every type of the pool does. A
+`ccx13` has a disk of 80 GB, so a pool whose image was built on a `cx43`, which
+holds 160 GB, refuses it.
+
+The order you list has three limits:
+
+- A steady member can land on a dedicated-vCPU type when Hetzner refuses or has
+  sold out every shared one. The pool then keeps that server, since the
+  autoscaler removes only burst members that stand idle.
+- The autoscaler pauses a type in a location after Hetzner refuses an order for
+  it, 5 minutes at first and up to 30. Until the pause ends it can order a
+  dedicated-vCPU server although Hetzner would sell a shared one again.
+- On a cluster that runs no autoscaler, the kit orders each server for a waiting
+  pod on the type with the fewest vCPUs that holds the pod. The order you list
+  then decides only between types of equal size, so it makes no overflow there.
 
 ## How a Cloud worker is replaced
 
@@ -8859,7 +8893,8 @@ adds the `cluster-autoscaler` component:
    describes.
    Hetzner boots a snapshot only on a server type whose disk is at least the
    disk the snapshot was taken from. The install therefore builds the worker
-   snapshot on the pool's type with the smallest disk that Hetzner can order.
+   snapshot on the pool's shared type with the smallest disk that Hetzner can
+   order.
 5. A labeller runs as a second container in the autoscaler's pod and watches
    the nodes. For each node of a group that still has the taint, it first sets
    the node's provider ID, `hcloud://` and the ID of the server named after
@@ -9257,9 +9292,9 @@ otherwise acts on the pool only in these cases:
 
    The second container picks the builder's server type and location when it
    orders the builder, not when the operator commits the Job, since a type on
-   sale at the commit may be sold out minutes later. It takes the pool's type
-   with the smallest disk that Hetzner sells in one of the pool's locations at
-   that moment, because Hetzner boots a snapshot only on a type whose disk
+   sale at the commit may be sold out minutes later. It takes the pool's
+   shared type with the smallest disk that Hetzner sells in one of the pool's
+   locations at that moment, because Hetzner boots a snapshot only on a type whose disk
    holds it.
 
    Once the new snapshot is available, the operator makes one commit to the
@@ -10471,7 +10506,10 @@ layers on the cluster's disks, and the run refuses both together. With
 `-harbor-slow-push 90s` beside `-harbor-on-disk`, the run also sends Harbor one
 layer slowly, over at least 90 seconds. With
 `-autoscaler` the worker pool keeps one worker and may grow to two, which
-leaves the autoscaler room to order one server.
+leaves the autoscaler room to order one server. The pool's workers are `cpx32`
+servers. `-pool-server-types cpx32,ccx23` lists the types you name instead, in
+that order, and refuses a list `pools.Parse` refuses before the run makes
+anything.
 
 Give a run with either Harbor flag `-every-location` too, from its first start.
 Harbor's database spreads its three instances over the locations, and the one

@@ -427,6 +427,22 @@ other locations serve". The node-by-node upgrade ends, but the Update reads as
 finished only once the instance runs. It starts by itself when the location has
 a worker again.
 
+**An Update waits while a powered-off worker is still listed.** Before it asks
+the gate, the block reads every node the report lists, and one that reads not
+Ready holds the rollout of every zone. The status names it, as in "the newest
+node report reads node X not Ready". Power the worker on, or delete its server
+in Hetzner. On a cluster that runs the autoscaler, the retirer then
+[deletes its Node object](#how-the-cluster-autoscaler-scales-a-cloud-pool), and
+the Update goes on. The retirer deletes no server by itself while it is the
+location's only worker, so this Update waits until someone acts.
+
+A location that is down as a whole holds an Update too. Its etcd member, and on
+a cluster that hosts the platform its OpenBao member, do not serve, and the
+gate wants every listed member to.
+
+Tests on simulated providers show the gate passing and holding as this section
+says. Nobody has read it on a live cluster yet.
+
 The gate holds in every case it cannot judge:
 
 - The report carries no `ready` for one of the Deployment's pods, as a report

@@ -26,9 +26,10 @@ import (
 )
 
 const (
-	podSecurityLabel       = "pod-security.kubernetes.io/"
-	podSecurityLabelPolicy = "mitstack-pod-security-labels"
-	compliantContext       = "{allowPrivilegeEscalation: false, runAsNonRoot: true, runAsUser: 65534, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}"
+	podSecurityLabel        = "pod-security.kubernetes.io/"
+	podSecurityLabelRefusal = "ValidatingAdmissionPolicy 'mitstack-pod-security-labels' with binding 'mitstack-pod-security-labels' denied request: " +
+		"only Argo CD's application controller and the cluster's admin add, change or remove a namespace's pod-security.kubernetes.io labels"
+	compliantContext = "{allowPrivilegeEscalation: false, runAsNonRoot: true, runAsUser: 65534, capabilities: {drop: [ALL]}, seccompProfile: {type: RuntimeDefault}}"
 	// podSecurityAccounts are the accounts the rules judge: an app's, Argo CD's application controller with the
 	// rights the kit's Argo CD gives it, and one more with the same rights.
 	podSecurityAccounts = `
@@ -116,13 +117,17 @@ func TestAPIServer_OnlyArgoCDsApplicationControllerAndTheClustersAdminWriteAName
 	server.admin(t, []byte(podSecurityAccounts), "apply", "-f", "-")
 	server.admin(t, documentsOf(t, components.Default(), "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"), "apply", "-f", "-")
 	assert.Eventually(t, func() bool {
-		_, err := server.asIn(t, "argocd", "other", nil, setLabels("app-tools", podSecurityLabel+"enforce=baseline", "--dry-run=server")...)
-		return err != nil
+		out, err := server.asIn(t, "argocd", "other", nil, setLabels("app-tools", podSecurityLabel+"enforce=baseline", "--dry-run=server")...)
+		return err != nil && strings.Contains(out, podSecurityLabelRefusal)
 	}, 30*time.Second, time.Second, "the API server judges a namespace's pod-security labels")
 
-	labelled := func(name, value string) string {
-		return `{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"` + name + `","labels":{"` + podSecurityLabel + `enforce":"` + value + `"}}}`
+	holding := func(name, labels string) string {
+		return `{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"` + name + `","labels":{` + labels + `}}}`
 	}
+	labelled := func(name, value string) string {
+		return holding(name, `"`+podSecurityLabel+`enforce":"`+value+`"`)
+	}
+	added := holding("app-shop", `"`+podSecurityLabel+`enforce":"restricted","`+podSecurityLabel+`enforce-version":"v1.30"`)
 	for _, tc := range []struct {
 		name, namespace, account string
 		command                  []string
@@ -135,6 +140,14 @@ func TestAPIServer_OnlyArgoCDsApplicationControllerAndTheClustersAdminWriteAName
 			"--subresource=status", "--type=merge", "-p", labelled("app-shop", "baseline")}},
 		{"an app changes the level through the namespace's finalizers", "app-shop", "shop",
 			sent(labelled("app-shop", "baseline"), "replace --raw /api/v1/namespaces/app-shop/finalize -f -")},
+		{"an app adds the version through the namespace's status", "app-shop", "shop", []string{"kubectl", "patch", "namespace", "app-shop",
+			"--subresource=status", "--type=merge", "-p", added}},
+		{"an app adds the version through the namespace's finalizers", "app-shop", "shop",
+			sent(added, "replace --raw /api/v1/namespaces/app-shop/finalize -f -")},
+		{"an app removes the level through the namespace's status", "app-shop", "shop", []string{"kubectl", "patch", "namespace", "app-shop",
+			"--subresource=status", "--type=merge", "-p", holding("app-shop", `"`+podSecurityLabel+`enforce":null`)}},
+		{"an app removes the level through the namespace's finalizers", "app-shop", "shop",
+			sent(holding("app-shop", ""), "replace --raw /api/v1/namespaces/app-shop/finalize -f -")},
 		{"another account changes a level", "argocd", "other", setLabels("app-tools", podSecurityLabel+"enforce=baseline")},
 		{"another account removes a level", "argocd", "other", setLabels("app-tools", podSecurityLabel+"enforce-")},
 		{"another account creates a namespace with a level", "argocd", "other", sent(labelled("app-new", "baseline"), "create -f -")},
@@ -143,7 +156,7 @@ func TestAPIServer_OnlyArgoCDsApplicationControllerAndTheClustersAdminWriteAName
 			out, err := server.asIn(t, tc.namespace, tc.account, nil, tc.command...)
 
 			assert.Error(t, err, "%s printed:\n%s", tc.name, out)
-			assert.Contains(t, out, "ValidatingAdmissionPolicy '"+podSecurityLabelPolicy+"'", "the refusal names the rule")
+			assert.Contains(t, out, podSecurityLabelRefusal, "the rule's own refusal")
 			for _, namespace := range []string{"app-shop", "app-tools"} {
 				assert.Equal(t, map[string]string{"enforce": "restricted"}, server.podSecurityLabels(t, namespace), "the labels %s holds after it", namespace)
 			}
@@ -314,11 +327,45 @@ func (s *apiServer) takesTheKitsPolicies(t *testing.T) {
 	}, 3*time.Minute, 2*time.Second, "the cluster takes the kit's policies")
 }
 
-// refuses reports whether the API server refuses the account the pod and names the policy.
+// denies reports whether the answer is Kyverno's refusal with the policy's own message, because a failed call to its
+// webhook and an error in its evaluation name the policy too.
+func denies(answer, policy string) bool {
+	_, refusal, denied := strings.Cut(answer, "denied the request: ")
+	return denied && strings.Contains(refusal, policy+": ")
+}
+
+func TestAPIServer_ARefusalIsKyvernosOwnAnswerUnderThePolicyAndNoFailedCallToItsWebhook(t *testing.T) {
+	const webhook = `Error from server: error when creating "STDIN": admission webhook "vpol.validate.kyverno.svc-fail-7940348b" `
+	for _, tc := range []struct {
+		name, answer string
+		refusal      bool
+	}{
+		{"the policy's refusal", webhook + "denied the request: Policy mitstack-disallow-privileged-pods failed: mitstack-disallow-privileged-pods: " +
+			"a container, init container or ephemeral container may add no kernel capability but NET_BIND_SERVICE", true},
+		{"another policy's refusal", webhook + "denied the request: Policy mitstack-restrict-image-registries failed: mitstack-restrict-image-registries: " +
+			"every container image must come from the kit's registries", false},
+		{"a webhook that serves no certificate yet", `Error from server (InternalError): error when creating "STDIN": Internal error occurred: failed calling webhook ` +
+			`"vpol.validate.kyverno.svc-fail-d08ab34e": failed to call webhook: Post "https://127.0.0.1:9443/vpol/mitstack-disallow-privileged-pods/` +
+			`mitstack-disallow-privileged-pods-ephemeral-containers/mitstack-require-app-label/mitstack-require-image-digest/` +
+			`mitstack-require-image-digest-ephemeral-containers/mitstack-require-mesh?timeout=10s": remote error: tls: internal error`, false},
+		{"the policy's evaluation error", webhook + "denied the request: Policy mitstack-disallow-privileged-pods error: no such key: spec", false},
+		{"an admitted pod", "pod/refused created (server dry run)", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.refusal, denies(tc.answer, privilegedPodPolicy), tc.answer)
+		})
+	}
+}
+
+// refuses reports whether Kyverno refuses the account the pod under the policy.
 func (s *apiServer) refuses(t *testing.T, policy, namespace, account, pod string) func() bool {
 	return func() bool {
 		out, err := s.creates(t, namespace, account, pod)
-		return err != nil && strings.Contains(out, policy)
+		refused := err != nil && denies(out, policy)
+		if !refused {
+			t.Logf("%s refuses no pod yet: %s", policy, out)
+		}
+		return refused
 	}
 }
 
@@ -425,7 +472,7 @@ func TestAPIServer_EachComponentNamespaceTakesTheKitsOwnWorkloadsAndRefusesAPodW
 				out, err := server.creates(t, "argocd", rollout.ArgoCDController, podDocument("refused", namespace, tc.fields, tc.context, image))
 
 				assert.Error(t, err, out)
-				assert.Contains(t, out, privilegedPodPolicy, "the refusal names the rule")
+				assert.True(t, denies(out, privilegedPodPolicy), "the rule's own refusal: %s", out)
 			})
 		}
 	}
@@ -461,7 +508,7 @@ func TestAPIServer_AnAppsNamespaceAtAnyLevelRefusesAPodWithRightsOverItsServerAn
 			out, err := server.creates(t, "app-shop", "shop", podDocument("refused", "app-shop", tc.fields, tc.context, image))
 
 			assert.Error(t, err, out)
-			assert.Contains(t, out, privilegedPodPolicy, "the refusal names the rule")
+			assert.True(t, denies(out, privilegedPodPolicy), "the rule's own refusal: %s", out)
 		})
 	}
 	for _, tc := range []struct {
@@ -488,9 +535,15 @@ func TestAPIServer_AnAppsNamespaceAtAnyLevelRefusesAPodWithRightsOverItsServerAn
 			out, err := server.asIn(t, "argocd", "other", nil, "kubectl", "patch", tc.target, "-n", "app-shop", "-p", tc.change)
 
 			assert.Equal(t, tc.refused, err != nil, out)
-			assert.Equal(t, tc.refused, strings.Contains(out, privilegedPodPolicy), "the refusal names the rule: %s", out)
+			assert.Equal(t, tc.refused, denies(out, privilegedPodPolicy), "the rule's own refusal: %s", out)
 		})
 	}
+	t.Run("a workload the cluster held before the rule: a pod that breaks it takes no debug container, not even one without extra rights", func(t *testing.T) {
+		out, err := server.asIn(t, "app-shop", "shop", nil, "kubectl", "debug", "pod/before", "--image="+image, "--profile=restricted", "--", "true")
+
+		assert.Error(t, err, out)
+		assert.True(t, denies(out, privilegedPodPolicy), "the rule's own refusal: %s", out)
+	})
 	t.Run("a namespace keeps its own name label, by which the rule skips a system namespace", func(t *testing.T) {
 		out, err := server.asIn(t, "app-shop", "shop", nil, setLabels("app-shop", "kubernetes.io/metadata.name=kube-system")...)
 		require.NoError(t, err, out)
@@ -498,7 +551,7 @@ func TestAPIServer_AnAppsNamespaceAtAnyLevelRefusesAPodWithRightsOverItsServerAn
 		out, err = server.creates(t, "app-shop", "shop", hostPID)
 
 		assert.Error(t, err, out)
-		assert.Contains(t, out, privilegedPodPolicy, "the refusal names the rule")
+		assert.True(t, denies(out, privilegedPodPolicy), "the rule's own refusal: %s", out)
 	})
 	t.Run("a namespace at restricted takes a compliant pod that adds NET_BIND_SERVICE", func(t *testing.T) {
 		context := strings.Replace(compliantContext, "drop: [ALL]", "drop: [ALL], add: [NET_BIND_SERVICE]", 1)
@@ -520,7 +573,7 @@ func TestAPIServer_AnAppsNamespaceAtAnyLevelRefusesAPodWithRightsOverItsServerAn
 
 		refused, err := debug("sysadmin")
 		assert.Error(t, err, refused)
-		assert.Contains(t, refused, privilegedPodPolicy, "the refusal names the rule")
+		assert.True(t, denies(refused, privilegedPodPolicy), "the rule's own refusal: %s", refused)
 		admitted, err := debug("restricted")
 		assert.NoError(t, err, admitted)
 	})
@@ -553,7 +606,7 @@ func TestAPIServer_AnAppsNamespaceAtAnyLevelRefusesAPodWithRightsOverItsServerAn
 			out, err := server.creates(t, components.RunnersNamespace, account, onImage(t, pod, image))
 
 			assert.Error(t, err, out)
-			assert.Contains(t, out, privilegedPodPolicy, "the refusal names the rule")
+			assert.True(t, denies(out, privilegedPodPolicy), "the rule's own refusal: %s", out)
 		})
 	}
 	server.admin(t, documentsOf(t, components.Default().WithRunnerServices(), "ValidatingPolicy"), "apply", "--server-side", "--force-conflicts", "-f", "-")
@@ -576,7 +629,7 @@ func TestAPIServer_AnAppsNamespaceAtAnyLevelRefusesAPodWithRightsOverItsServerAn
 		out, err := server.creates(t, "app-shop", "shop", hostPID)
 
 		assert.Error(t, err, out)
-		assert.Contains(t, out, privilegedPodPolicy, "the refusal names the rule")
+		assert.True(t, denies(out, privilegedPodPolicy), "the rule's own refusal: %s", out)
 	})
 	t.Run("with Kyverno stopped the API server still refuses an app a change of its namespace's level", func(t *testing.T) {
 		testutil.Docker(t, "stop", kyverno)
@@ -584,7 +637,7 @@ func TestAPIServer_AnAppsNamespaceAtAnyLevelRefusesAPodWithRightsOverItsServerAn
 		out, err := server.asIn(t, "app-shop", "shop", nil, setLabels("app-shop", podSecurityLabel+"enforce=baseline")...)
 
 		assert.Error(t, err, out)
-		assert.Contains(t, out, "ValidatingAdmissionPolicy '"+podSecurityLabelPolicy+"'", "the refusal names the rule")
+		assert.Contains(t, out, podSecurityLabelRefusal, "the rule's own refusal")
 	})
 }
 

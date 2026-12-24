@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/siderolabs/talos/pkg/machinery/constants"
+
 	"github.com/mitstack-eu/talos-cluster-kit/internal/tmpl"
 )
 
@@ -57,9 +59,10 @@ type cacheServer struct {
 	Flags []string
 }
 
-// Address is where a job's pod reaches the cache.
+// Address is where a job's pod and the containers it starts reach the cache, in full since a container has no search
+// domain. The kit sets no DNS domain of its own, so Talos gives each cluster its default one.
 func (c packageCache) Address() string {
-	return fmt.Sprintf("http://%s.%s.svc:%d", c.Name, RunnersNamespace, c.Port)
+	return fmt.Sprintf("http://%s.%s.svc.%s:%d", c.Name, RunnersNamespace, constants.DefaultDNSDomain, c.Port)
 }
 
 var (

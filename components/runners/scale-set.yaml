@@ -275,6 +275,9 @@ spec:
             - --host=unix:///var/run/docker.sock
             - --group=$(DOCKER_GROUP_GID)
             - {{ printf "--registry-mirror=%s" $.Caches.RegistryMirror | printf "%q" }}
+            # Docker's own name server fails on the pod's search domains in an --internal network, and Alpine then gives
+            # up on a neighbour's name, so a container gets no search domain.
+            - --dns-search=.
           env:
             - name: DOCKER_GROUP_GID
               value: "123"

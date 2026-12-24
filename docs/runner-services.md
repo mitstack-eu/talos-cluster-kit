@@ -1398,22 +1398,55 @@ declares `annotations` in the template's metadata, so the API server keeps the
 field. The listener starts no Docker, so its template carries no annotation.
 The two entries live in `dockerBridges` in `components/runners.go`.
 
+On a runner cluster, a pod ARC made carries the annotation's rules. Its packet
+filter listed the rules for `-i docker0` and for `-i br-+`, and the counter of
+the `br-+` redirect counted a request a container sent from a custom network.
+
 Two points are open.
 
-1. Two sets of rules have not been seen on a pod ARC made: the ones the
-   annotation asks Istio to add, and the ones `docker-bridge-bypass` adds, as
+1. The rules `docker-bridge-bypass` adds, as
    [How a job's own calls reach its containers](#how-a-jobs-own-calls-reach-its-containers)
-   describes. `docker-bridge-bypass` was measured on a test cluster in a
-   separate Hetzner account, on copies of the kit's job pod made by hand that
-   carried the annotation, and no one read the annotation's rules there.
-   Both sets rest on ARC's and Istio's code until a pod ARC made shows them.
-2. The `Connection reset by peer` of case f, whose cause is not known.
+   describes, have not been read on a pod ARC made. They were measured on a
+   test cluster, on copies of the kit's job pod made by hand that carried the
+   annotation.
+2. The `Connection reset by peer` of case f has no known cause.
 
-If a live pod does not take `br-+`, the alternative is Istio's annotation
-`ambient.istio.io/bypass-inbound-capture`. Istio 1.32.1's comment on it in
-`cni/pkg/nodeagent/net.go` says it runs the pod in "ingress mode" and "just
-disables inbound redirection". Calls into the pod would then skip the mesh's
-inbound redirect. The kit does not use it.
+### How a job's containers find each other by name
+
+A job can put its containers on a Docker network of its own and call one from
+another by its name, as in `http://srv:8080`. Docker answers those names
+itself, from a small name server at `127.0.0.11` in each such container. It
+passes any name it does not know on to the name server of the job's pod.
+
+Kubernetes gives each pod a list of search domains, such as
+`svc.cluster.local`, and a program tries a short name with each of them added.
+Docker copies that list into every container it starts. A container on a
+network made with `docker network create --internal` has no way out, and
+Docker's name server answers each name it does not know there with a failure.
+The first question of a container that looks for `srv` is then
+`srv.mitstack-runners.svc.cluster.local`, which fails.
+
+What happens next depends on the image. An image built on glibc, such as
+Debian, goes on to plain `srv` and finds its neighbour. An image built on musl,
+such as Alpine, stops at the failure and reports `bad address 'srv'`.
+
+The daemon therefore starts with `--dns-search=.`, which gives its containers
+an empty search list. A container then asks for `srv` itself at once. The
+setting has two effects on a workflow:
+
+| Name a container looks up | What it finds |
+|---|---|
+| Another container on the same custom network, such as `srv` | That container, on musl and glibc alike |
+| A cluster Service by its short name, such as `go-cache.mitstack-runners.svc` | Nothing, so write the full name, `go-cache.mitstack-runners.svc.cluster.local` |
+
+The setting reaches a plain container and each `RUN` step of a `docker build`.
+It leaves the job's own steps and the daemon alone, since both read the pod's
+own search list. A workflow that wants a search domain in one container passes
+`docker run --dns-search`, which Docker uses in place of the daemon's setting.
+
+`TestDind_AContainerOnAnInternalNetworkFindsAnotherByNameThoughTheJobsPodHasSearchDomains`
+in `dind_test.go` starts the rendered daemon with a job pod's search domains
+on a Docker host, and looks up a neighbour from a musl container.
 
 ### How a job's own calls reach its containers
 
@@ -1467,9 +1500,9 @@ The rules sit only in `OUTPUT`, so they change nothing for calls the
 containers send out. Each Docker container has a network of its own behind a
 bridge, so its calls reach the pod's network from that bridge, the way packets from outside
 arrive, and pass the nat table's `PREROUTING` chain, which sees arriving
-packets. Istio hooks its chain `ISTIO_PRERT` there. Whether it reroutes those
-calls as the annotation asks is the first open point of
-[How a job's containers reach the network](#how-a-jobs-containers-reach-the-network).
+packets. Istio hooks its chain `ISTIO_PRERT` there, and reroutes those calls as
+[How a job's containers reach the network](#how-a-jobs-containers-reach-the-network)
+describes.
 
 `docker-bridge-bypass` uses the dind image the pod already pulls. Every
 container of a pod shares the pod's network, so its `iptables` writes to the
@@ -1561,9 +1594,15 @@ gives its pod, so no workflow names a cache.
 
 | Cache | How a job reaches it | What it checks before it keeps an entry | Disk | Sweep limit |
 |---|---|---|---|---|
-| `go-cache` | `GOPROXY` on the runner container names `http://go-cache.mitstack-runners.svc:8080` first | A module's `go.mod` or zip matches the hash in the signed tree of `sum.golang.org` | 6 GiB | 5 GiB |
-| `npm-cache` | The global npmrc, which `npm_config_globalconfig` on the runner container names, holds `registry=http://npm-cache.mitstack-runners.svc:8080/` | A tarball matches the strongest `integrity` digest its package's metadata names, or its `shasum` | 4 GiB | 3 GiB |
-| `image-cache` | The Docker daemon's `--registry-mirror` names `http://image-cache.mitstack-runners.svc:5000` | The registry checks each blob it pulls against its digest | 12 GiB | 10 GiB |
+| `go-cache` | `GOPROXY` on the runner container names `http://go-cache.mitstack-runners.svc.cluster.local:8080` first | A module's `go.mod` or zip matches the hash in the signed tree of `sum.golang.org` | 6 GiB | 5 GiB |
+| `npm-cache` | The global npmrc, which `npm_config_globalconfig` on the runner container names, holds `registry=http://npm-cache.mitstack-runners.svc.cluster.local:8080/` | A tarball matches the strongest `integrity` digest its package's metadata names, or its `shasum` | 4 GiB | 3 GiB |
+| `image-cache` | The Docker daemon's `--registry-mirror` names `http://image-cache.mitstack-runners.svc.cluster.local:5000` | The registry checks each blob it pulls against its digest | 12 GiB | 10 GiB |
+
+Each address is the cache's full name. A workflow that hands `$GOPROXY` on to
+a container or to a `docker build` therefore gives it an address that needs no
+search domain, which a job's containers do not have.
+`packageCache.Address` in `components/runner_caches.go` writes all three, with
+the cluster domain Talos gives a cluster by default.
 
 The Go and npm caches run `package-cache`, a server the kit builds into its
 tools image from `cmd/package-cache`. Each passes through what no digest

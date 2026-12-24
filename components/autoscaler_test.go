@@ -266,26 +266,18 @@ func TestAutoscaler_EveryTypeInEveryLocationIsASteadyGroupItFallsBackThroughInTh
 }
 
 func TestAutoscaler_ACeilingOnThePoolsProcessorsLimitsTheWholeClustersWithTheOtherNodesAddedAndNoCeilingSetsNoLimit(t *testing.T) {
-	coresTotal := func(in components.AutoscalerInputs) (limits []string, args []string) {
+	args := func(in components.AutoscalerInputs) []string {
 		_, manifests := autoscalerManifests(t, components.Default(), in)
-		args = autoscalerArgs(t, manifestDocs(t, manifests))
-		for _, arg := range args {
-			if strings.HasPrefix(arg, "--cores-total") {
-				limits = append(limits, arg)
-			}
-		}
-		return limits, args
+		return autoscalerArgs(t, manifestDocs(t, manifests))
 	}
 	capped := autoscalerInputs()
 	capped.Pool.MaxProcessors, capped.Pool.OtherProcessors = 80, 28
 
-	limits, args := coresTotal(capped)
-	unlimited, uncappedArgs := coresTotal(autoscalerInputs())
+	uncapped := args(autoscalerInputs())
 
-	assert.Equal(t, []string{"--cores-total=0:108"}, limits, "the pool's 80 processors and the 28 of the nodes beside it, which the autoscaler counts too")
-	assert.Empty(t, unlimited, "a pool with no ceiling")
-	assert.Equal(t, uncappedArgs, slices.DeleteFunc(slices.Clone(args), func(arg string) bool { return slices.Contains(limits, arg) }),
-		"every other flag, the limit on the count of nodes among them, is the same with a ceiling and without")
+	assert.NotContains(t, strings.Join(uncapped, " "), "--cores-total", "the flags of a pool with no ceiling")
+	assert.ElementsMatch(t, append(uncapped, "--cores-total=0:108"), args(capped),
+		"the pool's 80 processors and the 28 of the nodes beside it, which the autoscaler counts too, beside every flag of a pool with no ceiling")
 }
 
 func TestAutoscaler_ASetServingACiliumThatNamesAnotherTaintMakesThatTaintTheStartupTaint(t *testing.T) {

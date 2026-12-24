@@ -237,7 +237,7 @@ func TestRelease_CarriesWhatTheBuildAppliedButTheHostingKeysTheEnrolmentTokenAnd
 			require.NoError(t, err)
 			spreadAtBuild, err = spreadAtBuild.KeepOffControlPlane()
 			require.NoError(t, err)
-			spreadAtBuild, err = spreadAtBuild.IstiodAcrossNodes(len(controlplane.Locations))
+			spreadAtBuild, err = spreadAtBuild.IstiodAcrossNodes(controlplane.Locations)
 			require.NoError(t, err)
 			carriedAtBuild = spreadAtBuild.Served
 
@@ -605,6 +605,11 @@ func spreadOver(t *testing.T, set components.Set, name string, zones ...string) 
 	return testutil.Manifest(t, name, spread.Served)
 }
 
+// workerIn places the plane's worker outside Hetzner Cloud in location.
+func workerIn(location string) func(*harness) {
+	return func(h *harness) { h.plane.WorkerLocations = map[string]string{workerAddress: location} }
+}
+
 func TestRelease_SpreadsEachControllerOverTheZonesOfTheNodesItsPodsRunOn(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -621,9 +626,15 @@ func TestRelease_SpreadsEachControllerOverTheZonesOfTheNodesItsPodsRunOn(t *test
 			components.Default(), nil},
 		{"a plane whose apps run on workers counts no zone that holds only a burst member of its Cloud pool",
 			[]func(*harness){appsOnWorkers}, steadyAndBurst, components.Default(), nil},
-		{"a plane whose apps run on two workers outside Hetzner Cloud and one Cloud pool worker in fsn1 keeps one replica, since a worker outside Hetzner Cloud names no zone",
+		{"a plane whose apps run on two workers outside Hetzner Cloud that name no location and one Cloud pool worker in fsn1 keeps one replica",
 			[]func(*harness){appsOnWorkers, func(h *harness) { h.plane.WorkerAddresses = []string{workerAddress, "10.0.1.3"} }},
 			func(h *harness) []controlplane.Server { return h.poolWorkers(1, "fsn1") }, components.Default(), nil},
+		{"a hosting plane whose Cloud pool sits in fsn1 and nbg1 and whose worker outside Hetzner Cloud runs in hel1 runs three instances, one per zone",
+			[]func(*harness){hosting, appsOnWorkers, workerIn("hel1")}, func(h *harness) []controlplane.Server { return h.poolWorkers(2, "fsn1", "nbg1") },
+			components.HostingServed(), controlplane.Locations},
+		{"a plane whose worker outside Hetzner Cloud runs in the location of its one Cloud pool worker keeps one replica",
+			[]func(*harness){appsOnWorkers, workerIn("fsn1")}, func(h *harness) []controlplane.Server { return h.poolWorkers(1, "fsn1") },
+			components.Default(), nil},
 		{"a plane whose apps run on its control-plane nodes spreads over their three locations",
 			nil, func(*harness) []controlplane.Server { return nil }, components.Default(), controlplane.Locations},
 	} {
@@ -645,7 +656,7 @@ func TestRelease_SpreadsEachControllerOverTheZonesOfTheNodesItsPodsRunOn(t *test
 			release := h.releaseOf(plane)
 
 			for _, m := range set.Served {
-				if slices.Contains([]string{"cilium", "argocd", "kyverno", "cloudnative-pg", "kubelet-serving-cert-approver", "cert-manager", "trust-manager", "external-secrets", "plugin-barman-cloud"}, m.Name) {
+				if slices.Contains([]string{"cilium", "argocd", "kyverno", "cloudnative-pg", "kubelet-serving-cert-approver", "cert-manager", "trust-manager", "external-secrets", "plugin-barman-cloud", "mitstack-egress-guard", "mitstack-mesh-probe"}, m.Name) {
 					assert.Equal(t, spreadOver(t, set, m.Name, tc.zones...), testutil.Manifest(t, m.Name, release.Components),
 						"the %s manifest of a cluster whose pods may run in %v", m.Name, tc.zones)
 				}
@@ -698,8 +709,8 @@ func TestRelease_SpreadsTheControllersOnceTheCloudPoolGainsAWorkerInASecondZone(
 		"the operator of the cluster once a worker in nbg1 joins")
 }
 
-// istiodOver is the istiod manifest of set, kept off the control plane, once its copies follow nodes that may take them.
-func istiodOver(t *testing.T, set components.Set, nodes int) components.Manifest {
+// istiodOver is the istiod manifest of set, kept off the control plane, once its copies follow nodes that may take them, each named by its location.
+func istiodOver(t *testing.T, set components.Set, nodes ...string) components.Manifest {
 	t.Helper()
 	set, err := set.KeepOffControlPlane()
 	require.NoError(t, err)
@@ -708,7 +719,7 @@ func istiodOver(t *testing.T, set components.Set, nodes int) components.Manifest
 	return testutil.Manifest(t, "istiod", spread.Served)
 }
 
-func TestRelease_RunsIstiodAsTwoCopiesUnderABudgetWhereTwoNodesMayTakeItAndAsOneCopyWithNoBudgetWhereOneMay(t *testing.T) {
+func TestRelease_RunsIstiodOverTheLocationsOfTheNodesThatMayTakeIt(t *testing.T) {
 	poolOf := func(size int, locations ...string) func(h *harness) []controlplane.Server {
 		return func(h *harness) []controlplane.Server { return h.poolWorkers(size, locations...) }
 	}
@@ -717,15 +728,16 @@ func TestRelease_RunsIstiodAsTwoCopiesUnderABudgetWhereTwoNodesMayTakeItAndAsOne
 		name  string
 		opts  []func(*harness)
 		pool  func(h *harness) []controlplane.Server
-		nodes int
+		nodes []string
 	}{
-		{"apps on one Robot worker alone, the shape of a Robot cluster with no Cloud pool", []func(*harness){appsOnWorkers}, noPool, 1},
-		{"apps on a Robot worker and one steady Cloud pool worker", []func(*harness){appsOnWorkers}, poolOf(1, "fsn1"), 2},
-		{"apps on a Robot worker and two steady Cloud pool workers, the shape of mitstack's own cluster", []func(*harness){hosting, appsOnWorkers}, poolOf(2, "fsn1", "nbg1"), 3},
-		{"apps on a Robot worker, whose Cloud pool holds a steady member and a burst member that istiod may not take", []func(*harness){appsOnWorkers}, steadyAndBurst, 2},
-		{"apps on the Cloud pool alone, which holds one worker", []func(*harness){appsOnCloudPool}, poolOf(1, "fsn1"), 1},
-		{"apps on the Cloud pool alone, which holds two workers", []func(*harness){appsOnCloudPool}, poolOf(2, "fsn1", "nbg1"), 2},
-		{"apps on the three control-plane nodes", nil, noPool, 3},
+		{"apps on one Robot worker alone, the shape of a Robot cluster with no Cloud pool", []func(*harness){appsOnWorkers}, noPool, []string{""}},
+		{"apps on a Robot worker and one steady Cloud pool worker", []func(*harness){appsOnWorkers}, poolOf(1, "fsn1"), []string{"", "fsn1"}},
+		{"apps on a Robot worker and two steady Cloud pool workers, the worker of unknown location", []func(*harness){hosting, appsOnWorkers}, poolOf(2, "fsn1", "nbg1"), []string{"", "fsn1", "nbg1"}},
+		{"apps on a Robot worker in hel1 and two steady Cloud pool workers", []func(*harness){hosting, appsOnWorkers, workerIn("hel1")}, poolOf(2, "fsn1", "nbg1"), controlplane.Locations},
+		{"apps on a Robot worker, whose Cloud pool holds a steady member and a burst member that istiod may not take", []func(*harness){appsOnWorkers}, steadyAndBurst, []string{"", "fsn1"}},
+		{"apps on the Cloud pool alone, which holds one worker", []func(*harness){appsOnCloudPool}, poolOf(1, "fsn1"), []string{"fsn1"}},
+		{"apps on the Cloud pool alone, which holds two workers", []func(*harness){appsOnCloudPool}, poolOf(2, "fsn1", "nbg1"), []string{"fsn1", "nbg1"}},
+		{"apps on the three control-plane nodes", nil, noPool, controlplane.Locations},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, tc.opts...)
@@ -744,8 +756,8 @@ func TestRelease_RunsIstiodAsTwoCopiesUnderABudgetWhereTwoNodesMayTakeItAndAsOne
 
 			release := h.releaseOf(plane)
 
-			assert.Equal(t, istiodOver(t, set, tc.nodes), testutil.Manifest(t, "istiod", release.Components),
-				"the istiod manifest of a cluster where %d nodes may take it", tc.nodes)
+			assert.Equal(t, istiodOver(t, set, tc.nodes...), testutil.Manifest(t, "istiod", release.Components),
+				"the istiod manifest of a cluster where nodes in %q may take it", tc.nodes)
 		})
 	}
 }
@@ -760,9 +772,9 @@ func TestRelease_RunsASecondIstiodCopyOnceTheCloudPoolGainsASecondNodeIstiodMayT
 	h.poolWorkers(2, "fsn1", "nbg1")
 	withTwo := h.releaseOf(plane)
 
-	assert.Equal(t, istiodOver(t, components.Default(), 1), testutil.Manifest(t, "istiod", withOne.Components),
+	assert.Equal(t, istiodOver(t, components.Default(), "fsn1"), testutil.Manifest(t, "istiod", withOne.Components),
 		"istiod on a cluster whose one Cloud pool worker alone may take it")
-	assert.Equal(t, istiodOver(t, components.Default(), 2), testutil.Manifest(t, "istiod", withTwo.Components),
+	assert.Equal(t, istiodOver(t, components.Default(), "fsn1", "nbg1"), testutil.Manifest(t, "istiod", withTwo.Components),
 		"istiod once a second Cloud pool worker joins")
 }
 
@@ -776,7 +788,7 @@ func TestRelease_CountsNoNodeIstiodMayTakeForACloudWorkerThatIsOff(t *testing.T)
 
 	release := h.releaseOf(plane)
 
-	assert.Equal(t, istiodOver(t, components.Default(), 1), testutil.Manifest(t, "istiod", release.Components),
+	assert.Equal(t, istiodOver(t, components.Default(), ""), testutil.Manifest(t, "istiod", release.Components),
 		"istiod on a cluster whose only Cloud pool worker is off, which leaves its Robot worker alone")
 }
 

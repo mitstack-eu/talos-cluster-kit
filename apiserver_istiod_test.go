@@ -1,7 +1,7 @@
 //go:build apiserver
 
-// istiod's copies and those of the cluster's controllers, as the kit renders them, serve through a drained node, a lost
-// node or a lost zone under the scheduler and controllers of the Kubernetes release the kit pins.
+// istiod and the cluster's controllers, as the kit renders them, serve through a drained node, a lost node or a lost zone,
+// and roll out while one is lost, under the scheduler and controllers of the Kubernetes release the kit pins.
 package talosclusterkit
 
 import (
@@ -47,14 +47,16 @@ kubectl get pods --all-namespaces --watch --output-watch-events -o json |
   done`
 
 // meshNodes is an API server with a scheduler, the controllers a Deployment, its budget and a lost node need, and a
-// stand-in kubelet, over control-plane nodes cp-1 to cp-3 tainted against apps, a burst member and workers worker-1
-// onward. Each node but the burst member sits in the zone of nodeZones its number names.
+// stand-in kubelet, over control-plane nodes cp-1 to cp-3 tainted against apps, each in the zone of nodeZones its number
+// names, a burst member in none, and workers worker-1 onward in the zones the test names.
 type meshNodes struct {
 	*apiServer
 	stopped string
+	// namespaces is the namespace of each Deployment applySpread applied.
+	namespaces map[string]string
 }
 
-func startMeshNodes(t *testing.T, workers int) *meshNodes {
+func startMeshNodes(t *testing.T, workerZones ...string) *meshNodes {
 	t.Helper()
 	// A lost node's pods are evicted a second after it goes unreachable rather than the five minutes a pod tolerates by default.
 	m := &meshNodes{apiServer: startAPIServer(t, "--default-unreachable-toleration-seconds=1", "--default-not-ready-toleration-seconds=1"),
@@ -74,7 +76,7 @@ func startMeshNodes(t *testing.T, workers int) *meshNodes {
 		nodes = append(nodes, meshNode(fmt.Sprintf("cp-%d", i+1), map[string]string{components.ControlPlaneLabel: "", components.ZoneLabel: zone},
 			[]map[string]any{{"key": components.ControlPlaneLabel, "effect": "NoSchedule"}}))
 	}
-	for i, zone := range nodeZones[:workers] {
+	for i, zone := range workerZones {
 		nodes = append(nodes, meshNode(fmt.Sprintf("worker-%d", i+1), map[string]string{components.ZoneLabel: zone}, nil))
 	}
 	m.admin(t, jsonOf(t, map[string]any{"apiVersion": "v1", "kind": "List", "items": nodes}), "create", "-f", "-")
@@ -116,13 +118,23 @@ func (m *meshNodes) lose(t *testing.T, nodes ...string) {
 	}
 }
 
+// comeBack starts the kubelet of each lost node again, which removes the pods evicted while the node was away.
+func (m *meshNodes) comeBack(t *testing.T, nodes ...string) {
+	t.Helper()
+	writeFiles(t, m.stopped, map[string][]byte{"nodes": nil})
+	for _, node := range nodes {
+		m.setReady(t, node, "True")
+		m.admin(t, nil, "delete", "pods", "--all-namespaces", "--field-selector", "spec.nodeName="+node, "--grace-period=0", "--force")
+	}
+}
+
 // applyIstiod applies istiod's Deployment, its service account and its disruption budget where the set renders one, as
-// the release renders them for a cluster with workers where nodes may take istiod.
-func (m *meshNodes) applyIstiod(t *testing.T, nodes int) {
+// the release renders them for a cluster whose workers sit in workerZones.
+func (m *meshNodes) applyIstiod(t *testing.T, workerZones ...string) {
 	t.Helper()
 	set, err := components.Default().KeepOffControlPlane()
 	require.NoError(t, err)
-	set, err = set.IstiodAcrossNodes(nodes)
+	set, err = set.IstiodAcrossNodes(workerZones)
 	require.NoError(t, err)
 	m.applyPods(t, testutil.Documents(t, testutil.Manifest(t, "istiod", set.Served).Bytes))
 }
@@ -243,9 +255,9 @@ func jsonOf(t *testing.T, v any) []byte {
 	return data
 }
 
-func TestAPIServer_IstiodRunsOneCopyOnEachOfTwoNodesThatMayTakeItAndADrainOfOneCompletesWhileTheOtherServes(t *testing.T) {
-	m := startMeshNodes(t, 2)
-	m.applyIstiod(t, 2)
+func TestAPIServer_IstiodRunsOneCopyOnEachOfTwoNodesInOneZoneThatMayTakeItAndADrainOfOneCompletesWhileTheOtherServes(t *testing.T) {
+	m := startMeshNodes(t, "fsn1", "fsn1")
+	m.applyIstiod(t, "fsn1", "fsn1")
 	before := m.waitServing(t, []string{"worker-1", "worker-2"}, "one copy on each worker, and none on a control-plane node or the burst member")
 
 	out, err := m.drain(t, "worker-2")
@@ -259,9 +271,9 @@ func TestAPIServer_IstiodRunsOneCopyOnEachOfTwoNodesThatMayTakeItAndADrainOfOneC
 	}
 }
 
-func TestAPIServer_IstiodServesFromTheOtherNodeWhenOneOfTwoIsLostAndTheLostCopyStartsAgainBesideIt(t *testing.T) {
-	m := startMeshNodes(t, 2)
-	m.applyIstiod(t, 2)
+func TestAPIServer_IstiodServesFromTheOtherNodeWhenOneOfTwoInOneZoneIsLostAndTheLostCopyStartsAgainBesideIt(t *testing.T) {
+	m := startMeshNodes(t, "fsn1", "fsn1")
+	m.applyIstiod(t, "fsn1", "fsn1")
 	before := m.waitServing(t, []string{"worker-1", "worker-2"}, "one copy on each worker")
 
 	m.lose(t, "worker-2")
@@ -276,8 +288,8 @@ func TestAPIServer_IstiodServesFromTheOtherNodeWhenOneOfTwoIsLostAndTheLostCopyS
 }
 
 func TestAPIServer_IstiodRunsOneCopyWhereOneNodeMayTakeItAndADrainOfThatNodeCompletesLeavingItsReplacementWaiting(t *testing.T) {
-	m := startMeshNodes(t, 1)
-	m.applyIstiod(t, 1)
+	m := startMeshNodes(t, "fsn1")
+	m.applyIstiod(t, "fsn1")
 	m.waitServing(t, []string{"worker-1"}, "one copy on the one worker")
 
 	out, err := m.drain(t, "worker-1")
@@ -291,40 +303,104 @@ func TestAPIServer_IstiodRunsOneCopyWhereOneNodeMayTakeItAndADrainOfThatNodeComp
 		"the one copy's replacement waits, since no other node may take it: %+v", m.copies(t))
 }
 
-func TestAPIServer_EachControllerTheReleaseSpreadsServesThroughALostZoneAndItsLostCopyStartsAgainWhereAnotherZoneIsFree(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		workers int
-	}{
-		{"workers in three zones, which leave each controller two zones for its two copies", 3},
-		{"workers in two zones, which leave each controller one zone for one copy, and for every copy of Kyverno's admission controller", 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			m := startMeshNodes(t, tc.workers)
-			workers, controlPlane := []string{"worker-1", "worker-2", "worker-3"}[:tc.workers], []string{"cp-1", "cp-2", "cp-3"}
-			lost := tc.workers - 1
-			copies := m.applySpread(t, nodeZones[:tc.workers])
-			m.await(t, func() bool { return m.serveApart(t, copies, workers, controlPlane) }, "each copy Ready, two of one controller never in one zone")
+func TestAPIServer_EachControllerTheReleaseSpreadsRunsOneInstanceInEachOfThreeZonesAndRollsOutDrainsAndReturnsHomeAroundALostZone(t *testing.T) {
+	m := startMeshNodes(t, nodeZones...)
+	all := spreadNodes{workers: []string{"worker-1", "worker-2", "worker-3"}, controlPlane: []string{"cp-1", "cp-2", "cp-3"}}
+	left := spreadNodes{workers: all.workers[:2], controlPlane: all.controlPlane[:2]}
+	asked := m.applySpread(t, nodeZones...)
+	for deployment, instances := range asked {
+		require.Equal(t, 3, instances, "the instances %s asks for over three zones", deployment)
+	}
+	m.await(t, func() bool { return m.serveApart(t, asked, all, nil) }, "three instances of each controller, one per zone")
 
-			m.lose(t, workers[lost], controlPlane[lost])
+	for _, step := range []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{"ALostZonesInstancesWaitForItAndNeverShareAnother", func(t *testing.T) {
+			m.lose(t, "worker-3", "cp-3")
+
+			m.await(t, func() bool { return m.waiting(t) >= len(asked) && m.serveApart(t, asked, left, nil) },
+				"one instance of each controller in each zone left, and the third waiting")
+		}},
+		{"ARolloutReplacesTheInstancesInTheZonesLeftWhileOneOfEachServes", func(t *testing.T) {
+			before := servingOn(m.pods(t, "--all-namespaces"))
+			rolled := maps.Clone(asked)
+			// Recreate waits for the lost node's pod to end, which no node is there to do.
+			delete(rolled, "plugin-barman-cloud")
+			for deployment := range rolled {
+				m.admin(t, nil, "rollout", "restart", "deployment", deployment, "-n", m.namespaces[deployment])
+			}
 
 			m.await(t, func() bool {
-				return m.serveApart(t, copies, workers[:lost], slices.Delete(slices.Clone(controlPlane), lost, lost+1))
-			},
-				"each copy lost with "+nodeZones[lost]+" Ready again where another zone is free")
-		})
+				serving := byDeployment(servingOn(m.pods(t, "--all-namespaces")), nil)
+				for deployment := range rolled {
+					require.NotEmpty(t, serving[deployment], "the instances of %s that serve through the rollout", deployment)
+				}
+				return m.serveApart(t, rolled, left, before)
+			}, "a new instance of each controller in each zone left")
+		}},
+		{"ADrainInASecondZoneCompletesWhileTheThirdZonesInstancesServe", func(t *testing.T) {
+			out, err := m.drain(t, "worker-2")
+
+			require.NoError(t, err, "the drain of worker-2 while worker-3 is lost:\n%s\n%s", out, m.logs())
+			serving := byDeployment(servingOn(m.pods(t, "--all-namespaces")), nil)
+			for deployment := range asked {
+				assert.NotEmpty(t, serving[deployment], "the instances of %s that serve through the drain", deployment)
+			}
+			m.admin(t, nil, "uncordon", "worker-2")
+		}},
+		{"TheLostZonesInstancesReturnThereByThemselves", func(t *testing.T) {
+			m.comeBack(t, "worker-3", "cp-3")
+
+			m.await(t, func() bool { return m.serveApart(t, asked, all, nil) }, "three instances of each controller again, one per zone")
+		}},
+	} {
+		if !t.Run(step.name, step.run) {
+			t.FailNow()
+		}
 	}
 }
 
+func TestAPIServer_EachControllerOfAClusterWithWorkersInTwoZonesServesFromTheOtherWhileOneIsLost(t *testing.T) {
+	m := startMeshNodes(t, "fsn1", "nbg1")
+	asked := m.applySpread(t, "fsn1", "nbg1")
+	m.await(t, func() bool {
+		return m.serveApart(t, asked, spreadNodes{workers: []string{"worker-1", "worker-2"}, controlPlane: []string{"cp-1", "cp-2", "cp-3"}}, nil)
+	}, "one instance of each controller in each zone its nodes sit in")
+
+	m.lose(t, "worker-2", "cp-2")
+
+	m.await(t, func() bool {
+		return m.serveApart(t, asked, spreadNodes{workers: []string{"worker-1"}, controlPlane: []string{"cp-1", "cp-3"}}, nil)
+	}, "one instance of each controller in each zone left, and all three of Kyverno's admission controller")
+}
+
+// spreadNodes are the nodes that take pods, by whether the control plane's taint keeps the apps' pods off them.
+type spreadNodes struct{ workers, controlPlane []string }
+
+func (n spreadNodes) of(deployment string) []string {
+	switch deployment {
+	case "kubelet-serving-cert-approver":
+		return n.controlPlane
+	case "cilium-operator":
+		return slices.Concat(n.workers, n.controlPlane)
+	}
+	return n.workers
+}
+
 // applySpread applies each manifest the release of a cluster with workers in workerZones spreads, and returns how many
-// copies each Deployment under a disruption budget asks for.
-func (m *meshNodes) applySpread(t *testing.T, workerZones []string) map[string]int {
+// instances each Deployment under a disruption budget asks for.
+func (m *meshNodes) applySpread(t *testing.T, workerZones ...string) map[string]int {
 	t.Helper()
 	built, err := components.HostingServed().KeepOffControlPlane()
 	require.NoError(t, err)
 	spread, err := built.ControllersAcrossZones(workerZones, nodeZones)
 	require.NoError(t, err)
-	copies := map[string]int{}
+	spread, err = spread.IstiodAcrossNodes(workerZones)
+	require.NoError(t, err)
+	asked := map[string]int{}
+	m.namespaces = map[string]string{}
 	var docs []map[string]any
 	for i, manifest := range spread.Served {
 		if bytes.Equal(manifest.Bytes, built.Served[i].Bytes) {
@@ -334,37 +410,48 @@ func (m *meshNodes) applySpread(t *testing.T, workerZones []string) map[string]i
 		docs = append(docs, rendered...)
 		for _, budget := range testutil.Kind(rendered, "PodDisruptionBudget") {
 			name := testutil.Field(t, budget, "metadata", "name").(string)
-			copies[name] = testutil.Field(t, testutil.Named(t, rendered, "Deployment", name), "spec", "replicas").(int)
+			m.namespaces[name] = testutil.Field(t, budget, "metadata", "namespace").(string)
+			asked[name] = testutil.Field(t, testutil.Named(t, rendered, "Deployment", name), "spec", "replicas").(int)
 		}
 	}
 	m.applyPods(t, docs)
-	return copies
+	return asked
 }
 
-// serveApart is whether each Deployment of copies serves with each copy in a zone of its own, a third copy beside
-// another where no zone is free and a second one nowhere.
-func (m *meshNodes) serveApart(t *testing.T, copies map[string]int, workers, controlPlane []string) bool {
-	t.Helper()
+// byDeployment is the nodes of the serving pods that before does not hold, by their Deployment.
+func byDeployment(serving, before map[string]string) map[string][]string {
 	on := map[string][]string{}
-	for pod, node := range servingOn(m.pods(t, "--all-namespaces")) {
+	for pod, node := range serving {
+		if _, old := before[pod]; old {
+			continue
+		}
 		name := strings.Split(pod, "-")
 		deployment := strings.Join(name[:len(name)-2], "-")
 		on[deployment] = append(on[deployment], node)
 	}
-	for deployment, want := range copies {
-		nodes := workers
-		switch deployment {
-		case "kubelet-serving-cert-approver":
-			nodes = controlPlane
-		case "cilium-operator":
-			nodes = slices.Concat(workers, controlPlane)
+	return on
+}
+
+// waiting is how many pods no node may take.
+func (m *meshNodes) waiting(t *testing.T) int {
+	t.Helper()
+	return len(slices.DeleteFunc(m.pods(t, "--all-namespaces"), func(c podCopy) bool { return c.node != "" || !c.unschedulable }))
+}
+
+// serveApart is whether each Deployment of asked serves, by the pods before does not hold, one instance in each zone of
+// the nodes left to it and no more, but for Kyverno's admission controller, whose three share the zones of a cluster
+// that has two.
+func (m *meshNodes) serveApart(t *testing.T, asked map[string]int, nodes spreadNodes, before map[string]string) bool {
+	t.Helper()
+	on := byDeployment(servingOn(m.pods(t, "--all-namespaces")), before)
+	for deployment, instances := range asked {
+		free := len(zonesOf(nodes.of(deployment)))
+		want := free
+		if deployment == "kyverno-admission-controller" && asked["kyverno-background-controller"] < instances {
+			want = instances
 		}
-		free := len(zonesOf(nodes))
-		if want <= 2 {
-			want = min(want, free)
-		}
-		if len(on[deployment]) != want || len(zonesOf(on[deployment])) != min(want, free) ||
-			slices.ContainsFunc(on[deployment], func(node string) bool { return !slices.Contains(nodes, node) }) {
+		if len(on[deployment]) != want || len(zonesOf(on[deployment])) != free ||
+			slices.ContainsFunc(on[deployment], func(node string) bool { return !slices.Contains(nodes.of(deployment), node) }) {
 			return false
 		}
 	}

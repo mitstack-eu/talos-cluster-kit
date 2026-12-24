@@ -97,6 +97,26 @@ func TestDedicatedWorker_TheClusterHoldsTheSealedTokenWhileTheWorkerAwaitsItsIns
 	assert.Empty(t, e.ByRole(robotcluster.RoleImageServer), "the image server once the worker is written")
 }
 
+func TestDedicatedWorker_CountsTowardNoZoneOfTheSpreadUntilItIsWritten(t *testing.T) {
+	t.Parallel()
+	e := newDedicated(t, func(e *robotclustertest.Env) {
+		e.Config.Autoscaler = true
+		withCloudPool("cpx32", "nbg1", 1)(e)
+		e.Params["cloudPoolMax"], e.Params["cloudPoolIdleMinutes"] = "4", "15"
+	})
+
+	untilImageServerJob(t, e)
+
+	require.NotEqual(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall])
+	require.Equal(t, "fsn1", workerLabels(e)[robotcluster.KeyWorkerLocation], "the location the hardware read recorded")
+	assert.Equal(t, 1, instances(e, "argocd", "argocd-server"), "the instances of Argo CD's server while the pool's steady worker in nbg1 alone can take one")
+
+	settleWithRelease(e)
+
+	assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall])
+	assert.Equal(t, 2, instances(e, "argocd", "argocd-server"), "the instances of Argo CD's server once the worker runs in fsn1")
+}
+
 func TestDedicatedWorker_AClusterWhoseAutoscalerIsOnKeepsItsTokenOnceTheWorkerIsWritten(t *testing.T) {
 	t.Parallel()
 	e := newDedicated(t, func(e *robotclustertest.Env) {

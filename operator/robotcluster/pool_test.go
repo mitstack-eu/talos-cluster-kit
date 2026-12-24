@@ -38,8 +38,7 @@ func scalingCluster(t *testing.T, lowest, highest int) *robotclustertest.Env {
 	t.Helper()
 	e := subscribedOnHel1(t)
 	withScalingPool(lowest, highest)(e)
-	_, settled := e.Driven("upgrade")
-	require.False(t, settled.Pending, "the upgrade onto a pool of %d to %d did not settle: %s", lowest, highest, settled.Detail)
+	e.SettledUpgrade()
 	return e
 }
 
@@ -77,8 +76,7 @@ func grow(e *robotclustertest.Env, waiting int) []controlplane.Server {
 		}
 	}
 	require.NotEmpty(e.T, grown, "the subscribe created no worker for %d waiting pods", waiting)
-	_, settled := e.Driven("subscribe")
-	require.False(e.T, settled.Pending, "the cluster did not settle once the pool grew: %s", settled.Detail)
+	e.Settled("subscribe")
 	return grown
 }
 
@@ -327,11 +325,8 @@ func TestUpgrade_RaisingTheCloudPoolFromZeroToTwoOverFsn1AndNbg1CreatesOneWorker
 	image, ingress := workerImage(e), ingressLoadBalancer(e)
 	withCloudPool("cpx32,cx43", "fsn1,nbg1", 2)(e)
 
-	upgrade, settled := e.Driven("upgrade")
+	e.SettledUpgrade()
 
-	require.Equal(t, http.StatusOK, upgrade.Status, "the upgrade: %s", upgrade.Detail)
-	require.Equal(t, http.StatusOK, settled.Status, "the settle check: %s", settled.Detail)
-	assert.False(t, settled.Pending, "the settle check once a node report named each worker: %s", settled.Detail)
 	retargeted := ingressLoadBalancer(e)
 	assert.Equal(t, append(slices.Clone(ingress.TargetSelectors), e.Plane().RoleSelector(pools.RoleCloudWorker)), retargeted.TargetSelectors,
 		"the ingress load balancer's label targets, which gain the Cloud pool's workers")

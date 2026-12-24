@@ -6,7 +6,6 @@ package robotcluster_test
 import (
 	"fmt"
 	"maps"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -38,8 +37,7 @@ func withCloudWorkers(t *testing.T, types, locations string, size int) *robotclu
 	t.Helper()
 	e := subscribedOnHel1(t, trackMembers)
 	withCloudPool(types, locations, size)(e)
-	_, grown := e.Driven("upgrade")
-	require.False(t, grown.Pending, "the upgrade that grows the Cloud pool did not settle: %s", grown.Detail)
+	e.SettledUpgrade()
 	require.Len(t, cloudWorkers(e), size, "the Cloud pool's workers")
 	return e
 }
@@ -98,13 +96,10 @@ func TestUpgrade_ReplacesTheCloudWorkerItsRequestNamesThroughItsDrainItsNodeObje
 	creates, robotWrites, installs := len(e.Cloud.ServerSpecs), len(e.Robot.Writes()), e.Installed()
 
 	planned := e.PostWith("validate", map[string]any{"replace": []string{robotcluster.MemberName("fsn1-1"), robotcluster.MemberName("hel1-9")}})
-	upgrade, settled := e.Driven("upgrade")
+	e.SettledUpgrade()
 
 	require.NoError(t, planned.Err(), "the validate the platform sends ahead of the upgrade")
 	assert.Equal(t, []string{robotcluster.MemberName("fsn1-1")}, planned.Replaces, "the resources an upgrade naming the Cloud workers fsn1-1 and hel1-9 would replace")
-	require.NoError(t, upgrade.Err(), "the upgrade")
-	require.Equal(t, http.StatusOK, settled.Status, "the last answer: %s", settled.Detail)
-	require.False(t, settled.Pending, "the upgrade did not settle: %s", settled.Detail)
 	successor := cloudWorker(e, "fsn1-1")
 	assert.NotEqual(t, old.ID, successor.ID, "the Cloud worker fsn1-1 after its replacement")
 	assert.Equal(t, old.Name, successor.Name, "the successor's name")
@@ -161,12 +156,11 @@ func TestSubscribe_AfterARestartOnceItsWorkerIsDrainedAndOffResumesTheReplacemen
 
 	e.Restart()
 	midway := e.Observe()
-	_, settled := e.Driven("subscribe")
+	e.Settled("subscribe")
 
 	assert.Equal(t, contract.Unknown, midway.State, "the cluster while its Cloud worker fsn1-1 is off")
 	assert.Contains(t, midway.StatusDetail, "the Cloud worker fsn1-1 is under the replacement the upgrade asked for at ", "the replacement the observe names after the restart")
 	assert.Contains(t, midway.StatusDetail, "whose next step is to write "+removePath+" to the cluster repository", "the stage the observe names after the restart")
-	require.False(t, settled.Pending, "the replacement did not finish after the restart: %s", settled.Detail)
 	assert.NotEqual(t, old.ID, cloudWorker(e, "fsn1-1").ID, "the Cloud worker fsn1-1 after the replacement")
 	assert.Len(t, e.EventsWith("began replacing Cloud worker"), 1, "the events of a beginning: %v", e.EventsSoFar())
 	assert.Len(t, e.EventsWith("powered off Cloud worker"), 1, "the events of a power-off: %v", e.EventsSoFar())
@@ -268,12 +262,10 @@ func TestUpgrade_ThatNamesNoReplacementDrainsAndReplacesNoCloudWorkerThoughThePo
 	e.Params["cloudPoolServerTypes"] = "cx43,cpx32"
 
 	dryRun := e.Post("validate")
-	upgrade, settled := e.Driven("upgrade")
+	e.SettledUpgrade()
 
 	require.NoError(t, dryRun.Err(), "the dry run's validate")
 	assert.Empty(t, dryRun.Replaces, "the resources an upgrade naming none would replace")
-	require.NoError(t, upgrade.Err(), "the upgrade")
-	require.False(t, settled.Pending, "the upgrade did not settle: %s", settled.Detail)
 	assert.Equal(t, workers, controlplane.IDs(cloudWorkers(e), controlplane.ServerID), "the Cloud workers after an upgrade naming none")
 	assert.Empty(t, workerJobCommits(e), "drains or removals committed to the cluster repository")
 	assert.Empty(t, e.EventsWith("powered off Cloud worker"), "the events of a power-off")

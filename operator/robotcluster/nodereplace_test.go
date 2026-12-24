@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"log"
 	"maps"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -82,11 +81,8 @@ func TestUpgrade_ReplacesTheNodeItsRequestNamesFromTheKeptSnapshotAndKeepsTheNet
 	old, network, nbg1, hel1 := nodeIn(e, "fsn1"), e.Network(), nodeIn(e, "nbg1"), nodeIn(e, "hel1")
 	creates, robotWrites, installs := len(e.Cloud.ServerSpecs), len(e.Robot.Writes()), e.Installed()
 
-	upgrade, settled := e.Driven("upgrade")
+	e.SettledUpgrade()
 
-	require.NoError(t, upgrade.Err(), "the upgrade")
-	require.Equal(t, http.StatusOK, settled.Status, "the last answer: %s", settled.Detail)
-	require.False(t, settled.Pending, "the upgrade did not settle: %s", settled.Detail)
 	successor := nodeIn(e, "fsn1")
 	assert.NotEqual(t, old.ID, successor.ID, "the node in fsn1 after its replacement")
 	assert.Equal(t, old.Name, successor.Name, "the successor's name")
@@ -167,15 +163,13 @@ func TestUpgrade_AConfirmedReplacementOfAHostingClustersNodeTakesNoHetznerSnapsh
 			require.Contains(t, files, robotcluster.SealedSecretsKeyFile, "the cluster repository before the replacement")
 			e.Replace = []string{robotcluster.Located(robotcluster.ResourceNode, "fsn1")}
 
-			reinstall, settled := e.Driven("upgrade")
+			e.SettledUpgrade()
 			if restart {
 				e.Restart()
 			}
 			e.ReportNodes()
 			observed := e.Post("validate")
 
-			require.NoError(t, reinstall.Err(), "the reinstall's upgrade")
-			require.False(t, settled.Pending, "the reinstall did not settle: %s", settled.Detail)
 			require.NoError(t, observed.Err(), "the observe stage's validate")
 			assert.False(t, observed.Pending || observed.Redrive, "the observe stage's validate: %s", observed.Detail)
 			fsn1 := robotcluster.Located(robotcluster.ResourceNode, "fsn1")
@@ -232,11 +226,10 @@ func TestSubscribe_AfterARestartOnceItsEtcdMemberIsRemovedResumesTheReplacementA
 
 	e.Restart()
 	midway := e.Observe()
-	_, settled := e.Driven("subscribe")
+	e.Settled("subscribe")
 
 	assert.Equal(t, contract.Unknown, midway.State, "the cluster while fsn1 has no node")
 	assert.Contains(t, midway.StatusDetail, "the node in fsn1 is deleted for the replacement the upgrade asked for", "the stage the observe names after the restart")
-	require.False(t, settled.Pending, "the replacement did not finish after the restart: %s", settled.Detail)
 	assert.NotEqual(t, old.ID, nodeIn(e, "fsn1").ID, "the node in fsn1 after the replacement")
 	assert.Len(t, e.EventsWith("began replacing node"), 1, "the events of a beginning: %v", e.EventsSoFar())
 	assert.Len(t, e.EventsWith("powered off node"), 1, "the events of a power-off: %v", e.EventsSoFar())
@@ -284,12 +277,11 @@ func TestValidate_NamesTheNodesItsRequestNamesThatTheClusterRunsAndASubscribeRep
 
 	named := e.PostWith("validate", map[string]any{"replace": []string{fsn1, robotcluster.Located(robotcluster.ResourceNode, "ash")}})
 	unnamed := e.Post("validate")
-	_, settled := e.Driven("subscribe")
+	e.Settled("subscribe")
 
 	require.NoError(t, named.Err(), "the validate")
 	assert.Equal(t, []string{fsn1}, named.Replaces, "the resources an upgrade naming the nodes in fsn1 and ash would replace")
 	assert.Empty(t, unnamed.Replaces, "the resources an upgrade naming none would replace, though the list cx23,cpx32 no longer names the fsn1 node's type")
-	assert.False(t, settled.Pending, "the subscribe did not settle: %s", settled.Detail)
 	assert.True(t, maps.Equal(resources, e.Cloud.Resources()), "the Cloud resources the subscribe left")
 	assert.Equal(t, labels, e.Network().Labels, "the network's labels, which record a replacement")
 }

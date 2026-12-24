@@ -85,8 +85,8 @@ func (e *Env) PostWith(operation string, extra map[string]any) Answer {
 	if len(e.Own) > 0 {
 		body["ownSecrets"] = maps.Clone(e.Own)
 	}
-	if e.EventsCallback != nil {
-		body["eventsCallback"] = e.EventsCallback
+	if e.eventsCallback != nil {
+		body["eventsCallback"] = e.eventsCallback
 	}
 	maps.Copy(body, extra)
 	obo, err := webhook.MintOBO(p.signer.Private, p.signer.Kid, webhook.OBOClaims{Audience: p.manifest.ID(), OrgID: validateOrg, AppID: validateApp,
@@ -234,13 +234,19 @@ func (e *Env) DrivenUntil(op string, stop func() bool) (first, last Answer) {
 	return first, last
 }
 
-// SettledUpgrade drives an upgrade and requires it and its settle check to succeed and settle.
+// SettledUpgrade is Settled for an upgrade.
 func (e *Env) SettledUpgrade() Answer {
 	e.T.Helper()
-	upgrade, settled := e.Driven("upgrade")
-	require.NoError(e.T, upgrade.Err(), "the upgrade")
-	require.NoError(e.T, settled.Err(), "the settle check after the upgrade")
-	require.False(e.T, settled.Pending, "the upgrade did not settle: %s", settled.Detail)
+	return e.Settled("upgrade")
+}
+
+// Settled drives op and requires it and its settle check to succeed and settle.
+func (e *Env) Settled(op string) Answer {
+	e.T.Helper()
+	first, settled := e.Driven(op)
+	require.NoError(e.T, first.Err(), "the %s", op)
+	require.NoError(e.T, settled.Err(), "the settle check after the %s", op)
+	require.False(e.T, settled.Pending, "the %s did not settle: %s", op, settled.Detail)
 	return settled
 }
 

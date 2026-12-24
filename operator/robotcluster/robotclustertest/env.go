@@ -185,13 +185,13 @@ type Env struct {
 	Hooks handler.Config
 	// Replace is what an upgrade Post sends names to replace, as the platform's replacement sends it.
 	Replace []string
-	// EventsCallback, when set, is the url and token each Post hands the operator to reach the platform with.
-	EventsCallback map[string]string
 	// ArgoBehind holds Argo CD on what it last synced, as one that has not yet read main.
 	ArgoBehind bool
 
 	hooks *hooks
-	mu    sync.Mutex
+	// eventsCallback is the url and token each Post hands the operator to reach the platform with, none while nil.
+	eventsCallback map[string]string
+	mu             sync.Mutex
 	// played holds each helper whose step PlayHelpers has run.
 	played   map[int64]bool
 	installs []InstallCall

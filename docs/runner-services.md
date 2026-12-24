@@ -870,11 +870,11 @@ isolated.
 ### How a block reads whether every worker isolates its jobs
 
 A block built on the robot cluster module calls `Cluster.IsolatesJobs`, for
-instance to tell others whether a job that holds a credential may run on the
-cluster. It answers true only while the switch is on and the newest node report
-shows three things of every worker:
+instance to publish to the blocks that use its runners whether a job that holds
+a credential may run on them. It answers true only while the switch is on and
+the newest node report shows three things of every worker:
 
-- `extensions` names `crun`, the Talos extension of
+- The node's `extensions` in the report names `crun`, the Talos extension of
   [How a worker comes to carry crun](#how-a-worker-comes-to-carry-crun).
 - The worker runs the machine configuration of the kit release the block
   carries. A worker still waiting for its rollout reads as not isolating.
@@ -886,20 +886,24 @@ is false and no report is read. A cluster with no worker at the moment answers
 true, since each later one joins from the image or the installer that carries
 crun.
 
-An unread worker proves nothing either way, so the call answers with a wait,
-and never with false, in these cases:
+An unread worker proves nothing either way. In these cases the call therefore
+returns block-kit's `handler.Wait`, an error that says the answer is not known
+yet, and never false:
 
 - the platform does not hand over the reports, and the wait then names why
-- no report that read everything has arrived, or the newest is more than 15
+- no report without a failed read has arrived, or the newest one is more than 15
   minutes old
 - the report lists no node
-- the report comes from a kit release that read no extensions
+- the report lists a worker without its extensions, as an earlier kit release
+  does
 
 The report does not read the two documents of
 [What each worker holds with the switch on](#what-each-worker-holds-with-the-switch-on).
 The answer rests on the switch the cluster was installed with, since a rerender
 never adds the documents to a running node. A block that calls this must
-therefore refuse to change the switch on a running cluster.
+therefore refuse to change the switch on a running cluster. Without that
+refusal, a worker that was upgraded after the switch was turned on carries crun
+but not the documents, and the call answers true for it.
 
 ### What a job's pod does on Talos
 

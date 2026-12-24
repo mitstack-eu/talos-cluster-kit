@@ -135,7 +135,8 @@ type WorkerBuilderOrder struct {
 }
 
 // WorkerBuilderOrder is the order of the plane's worker builder of the configuration fingerprint names, in the firewall
-// an install gives it, among the pool's shared server types and its locations.
+// an install gives it, on the control plane's types in GatewayLocation, or under the autoscaler on the pool's shared
+// types in its locations.
 func (p Plane) WorkerBuilderOrder(_ context.Context, st State, fingerprint string) (WorkerBuilderOrder, error) {
 	firewall, ok := st.Firewall()
 	if !ok {

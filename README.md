@@ -8232,13 +8232,13 @@ on the platform. The `cloudPool` settings are two comma-separated lists, two
 numbers of servers, and `cloudPoolIdleMinutes`, the idle window in whole
 minutes from 1 to 120. `Parse` answers every setting that breaks its rule in
 one error. It refuses a location other than `fsn1`, `nbg1` and `hel1`, a server
-type outside `pools.ServerTypes`, a list with no shared type, a negative or
+type outside `pools.ServerTypes`, a list with no
+[shared type](#how-a-cloud-pool-overflows-onto-dedicated-vcpus), a negative or
 missing size, a maximum below the minimum, a pool that scales with no idle
 window, and a dedicated entry with no server number, no Robot account, or a
-server number listed twice.
-[How a Cloud pool overflows onto dedicated vCPUs](#how-a-cloud-pool-overflows-onto-dedicated-vcpus)
-says what a shared type is. The idle window stops at 120 minutes because the platform keeps about
-four hours of node reports, and the window must fit inside them.
+server number listed twice. The idle window stops at 120 minutes because the
+platform keeps about four hours of node reports, and the window must fit inside
+them.
 
 ```go
 p, err := pools.Parse(map[string]string{
@@ -8337,15 +8337,17 @@ the other. A pool that lists both kinds goes on growing then.
 
 `pools.ServerTypes` holds every type `cloudPoolServerTypes` takes: the shared
 types of `controlplane.ServerTypes`, then `ccx13`, `ccx23`, `ccx33`, `ccx43`,
-`ccx53` and `ccx63`. List the dedicated-vCPU types last, as in `cx43,ccx23`,
+`ccx53` and `ccx63`. List the dedicated-vCPU types last, as in `cx43,ccx33`,
 because the autoscaler tries the pool's types in the order you list them.
 
 The pool must list at least one shared type, since the worker image is built on
-one. The control-plane nodes, the gateways, the helpers and the builders never
-run on a dedicated-vCPU type. Each type you list still needs a disk that holds
-the worker image and room for a small job, as every type of the pool does. A
-`ccx13` has a disk of 80 GB, so a pool whose image was built on a `cx43`, which
-holds 160 GB, refuses it.
+one. The control-plane nodes, the gateways, the helper servers that prepare
+Robot machines and the servers that build images never run on a dedicated-vCPU
+type. Each type you list still needs a disk that holds the worker image. On a
+cluster that runs runner scale sets it also needs room for a small runner job.
+
+A `ccx13` has a disk of 80 GB, so a pool under the autoscaler whose smallest
+shared type is a `cx43`, which holds 160 GB, refuses it.
 
 The order you list has three limits:
 
@@ -8357,7 +8359,10 @@ The order you list has three limits:
   dedicated-vCPU server although Hetzner would sell a shared one again.
 - On a cluster that runs no autoscaler, the kit orders each server for a waiting
   pod on the type with the fewest vCPUs that holds the pod. The order you list
-  then decides only between types of equal size, so it makes no overflow there.
+  then decides only between types of equal size. With `cx43,ccx23`, a small pod
+  gets a `ccx23`, which has 4 vCPUs to the 8 of a `cx43`, even while Hetzner
+  sells both. List no dedicated-vCPU type there with fewer vCPUs than the shared
+  types.
 
 ## How a Cloud worker is replaced
 
@@ -9234,11 +9239,15 @@ and subscription labels. The refusal names each such server on its own line, wit
 and never the token. Nothing is created and no token is committed until the
 project holds the cluster alone.
 
-A cluster built before the switch keeps the worker snapshot its install took
-on a control-plane type. Once that snapshot stands, every subscribe also
-refuses with `server-type-too-small` while a pool type's disk is smaller than
-the snapshot's, naming each such type and its disk, since Hetzner would refuse
-every server of that type the autoscaler ordered.
+Every subscribe also refuses with `server-type-too-small` while a pool type's
+disk cannot hold the worker snapshot, naming each such type and its disk, since
+Hetzner would refuse every server of that type the autoscaler ordered. A
+cluster built before its autoscaler was switched on keeps the snapshot its
+install took on a control-plane type, so there the disk must hold that
+snapshot. The next snapshot is built on one of the pool's shared types, so the
+disk must also be at least the smallest among those. A new cluster is held to
+that too, before any server is made. The check reads the disks Hetzner
+publishes, so a type that is sold out is judged like any other.
 
 A cluster that runs runner scale sets is also refused, with
 `runner-room-misfit`, while a runner size whose scale set renders fits no
@@ -9294,8 +9303,8 @@ otherwise acts on the pool only in these cases:
    orders the builder, not when the operator commits the Job, since a type on
    sale at the commit may be sold out minutes later. It takes the pool's
    shared type with the smallest disk that Hetzner sells in one of the pool's
-   locations at that moment, because Hetzner boots a snapshot only on a type whose disk
-   holds it.
+   locations at that moment, because Hetzner boots a snapshot only on a type
+   whose disk holds it.
 
    Once the new snapshot is available, the operator makes one commit to the
    cluster repository that points both the autoscaler and the retirer at the

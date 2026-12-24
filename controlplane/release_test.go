@@ -212,11 +212,11 @@ func TestRelease_CarriesWhatTheBuildAppliedButTheHostingKeysTheEnrolmentTokenAnd
 		// releaseOnly is what the build cannot apply, so the release alone carries it.
 		releaseOnly []string
 	}{
-		{"a cluster that hosts no platform", nil, []string{"coredns"}},
+		{"a cluster that hosts no platform", nil, []string{"coredns", "mitstack-push-listener"}},
 		{"a cluster that hosts the platform", []func(*harness){hosting},
-			[]string{"coredns", "mitstack-talos-secrets", "mitstack-openbao-setup", "mitstack-service-probe"}},
+			[]string{"coredns", "mitstack-talos-secrets", "mitstack-openbao-setup", "mitstack-service-probe", "mitstack-push-listener"}},
 		{"a cluster that hosts the platform and ships its telemetry", []func(*harness){hosting, telemetry},
-			[]string{"mitstack-telemetry", "coredns", "mitstack-talos-secrets", "mitstack-openbao-setup", "mitstack-service-probe"}},
+			[]string{"mitstack-telemetry", "coredns", "mitstack-talos-secrets", "mitstack-openbao-setup", "mitstack-service-probe", "mitstack-push-listener"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, tc.opts...)

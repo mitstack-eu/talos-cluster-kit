@@ -48,7 +48,7 @@ func (s *apiServer) patchApplication(t *testing.T, name, body string) (string, e
 }
 
 func TestAPIServer_ThePushListenerAsksForANormalRefreshAloneAndIsRefusedEveryOtherChangeToAnApplication(t *testing.T) {
-	server := argoServer(t, renderedOf(t, jobsRelease(t), "mitstack-cluster-tokens", "mitstack-push-listener-access"), "asked", "refused")
+	server := argoServer(t, renderedOf(t, jobsRelease(t), "mitstack-cluster-tokens", "mitstack-push-listener"), "asked", "refused")
 
 	out, err := server.asIn(t, "mitstack-node", listenerAccount, nil, "kubectl", "annotate", "applications.argoproj.io", "asked",
 		"argocd.argoproj.io/refresh=normal", "--namespace", "argocd", "--field-manager", listenerAccount)
@@ -106,7 +106,10 @@ func TestAPIServer_ThePushListenersManifestAppliedObjectByObjectInFileOrderLetsN
 	server := argoServer(t, renderedOf(t, jobsRelease(t), "mitstack-cluster-tokens"), "cluster")
 	landed := false
 
-	for _, doc := range testutil.Documents(t, testutil.Manifest(t, "mitstack-push-listener-access", jobsRelease(t)).Bytes) {
+	for _, doc := range testutil.Documents(t, testutil.Manifest(t, "mitstack-push-listener", jobsRelease(t)).Bytes) {
+		if doc["kind"] == "CiliumNetworkPolicy" {
+			continue
+		}
 		server.admin(t, jsonOf(t, doc), "apply", "-f", "-")
 		if landed = landed || doc["kind"] == "Role" && testutil.Field(t, doc, "metadata", "namespace") == "argocd"; !landed {
 			continue

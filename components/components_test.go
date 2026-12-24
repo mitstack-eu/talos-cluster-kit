@@ -596,7 +596,6 @@ func TestDefault_ServesEachManifestWhoseAbsenceFailsClosedUnderItsTalosNameAndKe
 		"mitstack-generate-database-peers": "57-mitstack-generate-database-peers",
 		"mitstack-report-finished-jobs":    "58-mitstack-report-finished-jobs",
 		"mitstack-database-peers-access":   "60-mitstack-database-peers-access",
-		"mitstack-push-listener-access":    "67-mitstack-push-listener-access",
 	} {
 		assert.Equal(t, talosName, testutil.Manifest(t, name, set.Served).TalosName(), "the name and place a node applies %s under", name)
 	}

@@ -789,8 +789,14 @@ The scale set follows the plane's runner inputs instead. Each subscribe
 renders the cluster's manifests from them and commits any change for Argo CD
 to apply, once every gateway serves the images they name. An upgrade that sets
 the switch on for a cluster installed without it therefore changes the job
-pods at its next subscribe, while every worker keeps a kernel that allows no
-user namespace. No test has run such a pod, so what it does then is unproven.
+pods at its next subscribe, while every worker still lacks both documents.
+
+What such a pod does then follows from the source of Talos, containerd and
+Linux, and nobody has tried it on a cluster. Without the `SysctlConfig` the pod
+does not start, because the kernel allows no new user namespace. Without the
+`CRICustomizationConfig` alone, the pod starts in its own user namespace, but
+its Docker daemon cannot start. In neither case does the job run without
+isolation.
 
 An upgrade that sets the switch off returns the scale set to its privileged
 daemon. Each worker keeps both documents, since nothing removes them. A
@@ -929,19 +935,25 @@ the newest node report shows three things of every worker:
 - The node's `extensions` in the report names `crun`, the Talos extension of
   [How a worker comes to carry crun](#how-a-worker-comes-to-carry-crun).
 - The worker runs the machine configuration of the kit release the block
-  carries. A worker still waiting for its rollout reads as not isolating.
+  carries.
 - The worker does not carry the taint `mitstack.dev/job-isolation-unproven`.
 
-When one of them is missing, the answer is false and names each worker with
-what it lacks. With the switch off, or on a cluster with no runners, the answer
-is false and no report is read. A cluster with no worker at the moment answers
-true, since each later one joins from the image or the installer that carries
-crun.
+A worker known to lack crun makes the answer false, and the answer names each
+such worker. It is false whatever the other workers read. With the switch off,
+or on a cluster with no runners, the answer is false and no report is read. A
+cluster with no worker at the moment answers true, since each later one joins
+from the image or the installer that carries crun.
 
-An unread worker proves nothing either way. In these cases the call therefore
-returns block-kit's `handler.Wait`, an error that says the answer is not known
-yet, and never false:
+A worker that is not yet proven, or that nobody has read, proves nothing either
+way. In these cases the call therefore returns block-kit's `handler.Wait`, an
+error that says the answer is not known yet, and never false:
 
+- a worker still runs another release's machine configuration, as each one does
+  while it waits for its rollout
+- a worker still carries the taint, so it takes no CI job yet
+- a worker has just joined, so its node names no machine configuration yet.
+  Talos writes that annotation and the extension labels in one update after the
+  kubelet registers the node
 - the platform does not hand over the reports, and the wait then names why
 - no report without a failed read has arrived, or the newest one is more than 15
   minutes old
@@ -949,13 +961,15 @@ yet, and never false:
 - the report lists a worker without its extensions, as an earlier kit release
   does
 
-The report does not read the two documents of
-[What each worker holds with the switch on](#what-each-worker-holds-with-the-switch-on).
-The call reads the switch as it stands now and assumes the cluster was installed
-with that value, since a rerender never adds the documents to a running node. A
-block that calls this must therefore refuse to change the switch on a running
-cluster. Without that refusal, a worker that was upgraded after the switch was
-turned on carries crun but not the documents, and the call answers true for it.
+The report does not show the two documents of
+[What each worker holds with the switch on](#what-each-worker-holds-with-the-switch-on),
+`SysctlConfig` and `CRICustomizationConfig`. A worker that has crun and lacks
+only those documents is therefore not detected, and the call answers true for
+it. The call assumes the cluster was installed with the switch as it stands
+now, since a rerender never adds the documents to a running node. Set
+`IsolateJobs` when the cluster is created and do not change it on a running
+cluster. The kit does not refuse that change itself, so a block that calls this
+must refuse it.
 
 ### What a job's pod does on Talos
 

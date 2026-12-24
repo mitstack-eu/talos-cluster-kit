@@ -84,17 +84,6 @@ func startMeshNodes(t *testing.T, workers int) *meshNodes {
 	return m
 }
 
-// run starts image beside the API server as name, with argsAround's docker arguments before its "--" and the
-// container's after it.
-func (m *meshNodes) run(t *testing.T, name, image string, argsAround ...string) {
-	t.Helper()
-	split := slices.Index(argsAround, "--")
-	container := m.etcd + "-" + name
-	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", container).Run() })
-	testutil.Docker(t, append(append(append([]string{"run", "-d", "--rm", "--name", container, "--network", "container:" + m.etcd,
-		"-v", m.keys + ":/keys:ro"}, argsAround[:split]...), image), argsAround[split+1:]...)...)
-}
-
 // meshNode is a node named name as its kubelet would register it, before setReady writes its room and readiness.
 func meshNode(name string, labels map[string]string, taints []map[string]any) map[string]any {
 	all := map[string]string{"kubernetes.io/hostname": name, "kubernetes.io/os": "linux"}

@@ -220,8 +220,7 @@ func TestAPIServer_EachRightOverFinishedJobsAppliedObjectByObjectInFileOrderLets
 
 func TestAPIServer_TheTTLControllerRemovesAJobAndItsPodADayAfterItFailedAndKeepsOneThatFailedAnHourAgo(t *testing.T) {
 	server := jobsServer(t)
-	controllers := &meshNodes{apiServer: server}
-	controllers.run(t, "kube-controller-manager", talosImage(t, "registry.k8s.io/kube-controller-manager"), "--entrypoint", "/usr/local/bin/kube-controller-manager", "--",
+	server.run(t, "kube-controller-manager", talosImage(t, "registry.k8s.io/kube-controller-manager"), "--entrypoint", "/usr/local/bin/kube-controller-manager", "--",
 		"--kubeconfig=/keys/admin.kubeconfig", "--leader-elect=false", "--controllers=ttl-after-finished-controller,garbage-collector-controller")
 	server.admin(t, nil, "create", "serviceaccount", "default", "-n", "mitstack-node")
 	now := time.Now().UTC()

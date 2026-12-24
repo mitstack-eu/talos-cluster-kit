@@ -433,6 +433,18 @@ func startAPIServer(t *testing.T, flags ...string) *apiServer {
 	return s
 }
 
+// run starts image beside the API server, with argsAround's docker arguments before its "--" and the container's after
+// it, and returns the container's name, which ends in name.
+func (s *apiServer) run(t *testing.T, name, image string, argsAround ...string) string {
+	t.Helper()
+	split := slices.Index(argsAround, "--")
+	container := s.etcd + "-" + name
+	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", container).Run() })
+	testutil.Docker(t, slices.Concat([]string{"run", "-d", "--name", container, "--network", "container:" + s.etcd, "-v", s.keys + ":/keys:ro"},
+		argsAround[:split], []string{image}, argsAround[split+1:])...)
+	return container
+}
+
 // writeKeys writes a CA, the API server's certificate for 127.0.0.1, whose key also signs service account tokens, and
 // the kubeconfig of an admin the API server knows by a static token.
 func (s *apiServer) writeKeys(t *testing.T) {

@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -36,26 +35,29 @@ const (
 var brokenRules = []struct {
 	name, policy string
 	kinds        []string
+	newOnly      []string // whose existing objects Kubernetes itself keeps from this change
 	breakIt      func(judged map[string]any)
 }{
-	{"a host path", "mitstack-disallow-host-path", []string{"Deployment"}, func(pod map[string]any) {
+	{"a host path", "mitstack-disallow-host-path", []string{"Deployment"}, []string{"Pod"}, func(pod map[string]any) {
 		pod["spec"].(map[string]any)["volumes"] = []any{map[string]any{"name": "node", "hostPath": map[string]any{"path": "/var"}}}
 	}},
-	{"no app label", "mitstack-require-app-label", []string{"Pod", "Deployment"}, func(pod map[string]any) {
+	{"no app label", "mitstack-require-app-label", []string{"Pod", "Deployment"}, nil, func(pod map[string]any) {
 		pod["metadata"].(map[string]any)["labels"] = map[string]any{"app": "shop"}
 	}},
-	{"an image named by its tag", "mitstack-require-image-digest", []string{"Pod", "Deployment"}, setContainer("image", "ghcr.io/mitstack-eu/shop:v1")},
-	{"the host network", "mitstack-require-mesh", []string{"Deployment"}, func(pod map[string]any) { pod["spec"].(map[string]any)["hostNetwork"] = true }},
-	{"the annotation of a pod the mesh leaves out", "mitstack-require-mesh", []string{"Pod", "Deployment"}, func(pod map[string]any) {
+	{"an image named by its tag", "mitstack-require-image-digest", []string{"Pod", "Deployment"}, nil, setContainer("image", "ghcr.io/mitstack-eu/shop:v1")},
+	{"the host network", "mitstack-require-mesh", []string{"Deployment"}, []string{"Pod"}, func(pod map[string]any) {
+		pod["spec"].(map[string]any)["hostNetwork"] = true
+	}},
+	{"the annotation of a pod the mesh leaves out", "mitstack-require-mesh", []string{"Pod", "Deployment"}, nil, func(pod map[string]any) {
 		pod["metadata"].(map[string]any)["annotations"] = map[string]any{"sidecar.istio.io/status": "{}"}
 	}},
-	{"no limits", "mitstack-require-resource-limits", []string{"Deployment"}, setContainer("resources", map[string]any{})},
-	{"an image from another registry", "mitstack-restrict-image-registries", []string{"Pod", "Deployment"}, setContainer("image", "docker.io/library/nginx"+anyDigest)},
-	{"an unsigned image", components.SignaturePolicyName, []string{"Pod", "Deployment"}, setContainer("image", unsignedImage)},
-	{"a plain port", "mitstack-require-strict-mtls", []string{"PeerAuthentication"}, func(policy map[string]any) {
+	{"no limits", "mitstack-require-resource-limits", []string{"Deployment"}, []string{"Pod"}, setContainer("resources", map[string]any{})},
+	{"an image from another registry", "mitstack-restrict-image-registries", []string{"Pod", "Deployment"}, nil, setContainer("image", "docker.io/library/nginx"+anyDigest)},
+	{"an unsigned image", components.SignaturePolicyName, []string{"Pod", "Deployment"}, nil, setContainer("image", unsignedImage)},
+	{"a plain port", "mitstack-require-strict-mtls", []string{"PeerAuthentication"}, nil, func(policy map[string]any) {
 		policy["spec"].(map[string]any)["portLevelMtls"] = map[string]any{"8080": map[string]any{"mode": "PERMISSIVE"}}
 	}},
-	{"an authority of another namespace", "mitstack-restrict-trust-issuers", []string{"Certificate", "CertificateRequest"}, func(request map[string]any) {
+	{"an authority of another namespace", "mitstack-restrict-trust-issuers", []string{"Certificate", "CertificateRequest"}, nil, func(request map[string]any) {
 		request["spec"].(map[string]any)["issuerRef"] = map[string]any{"kind": "ClusterIssuer", "name": "openbao-ca"}
 	}},
 }
@@ -105,29 +107,27 @@ func TestAPIServer_AnObjectAPolicyRefusesFinishesItsDeletionAndNoOtherChangeThat
 
 	kinds := map[string]bool{}
 	for _, rule := range brokenRules {
+		refused := func(name, verb string, object map[string]any) {
+			t.Run(name+rule.name+" is refused", func(t *testing.T) {
+				rule.breakIt(judgedPart(object))
+
+				out, err := c.dryRun(t, verb, object)
+
+				require.Error(t, err, "the API server took %v", object)
+				assert.Contains(t, out, rule.policy+":")
+			})
+		}
+		for _, kind := range slices.Concat(rule.kinds, rule.newOnly) {
+			refused("a new "+kind+" with ", "create", conforming(kind, "new"))
+		}
 		for _, kind := range rule.kinds {
 			if !kinds[kind] {
 				kinds[kind] = true
 				c.admin(t, jsonOf(t, conforming(kind, "live")), "create", "-f", "-")
 				c.beingDeleted(t, conforming(kind, "deleting"))
 			}
-			for _, tc := range []struct {
-				name, verb string
-				object     map[string]any
-			}{
-				{"a new " + kind + " with " + rule.name, "create", conforming(kind, "new")},
-				{"a " + kind + " changed to " + rule.name, "replace", c.stored(t, kind, "live")},
-				{"a " + kind + " being deleted, changed to " + rule.name, "replace", c.stored(t, kind, "deleting")},
-			} {
-				t.Run(tc.name+" is refused", func(t *testing.T) {
-					rule.breakIt(judgedPart(tc.object))
-
-					out, err := c.dryRun(t, tc.verb, tc.object)
-
-					require.Error(t, err, "the API server took %v", tc.object)
-					assert.Contains(t, out, rule.policy+":")
-				})
-			}
+			refused("a "+kind+" changed to ", "replace", c.stored(t, kind, "live"))
+			refused("a "+kind+" being deleted, changed to ", "replace", c.stored(t, kind, "deleting"))
 		}
 	}
 }
@@ -180,10 +180,18 @@ func brokenByEveryRule(kind, name string) map[string]any {
 	if kind == "CronJob" {
 		judgedAs = "Deployment"
 	}
-	for _, rule := range brokenRules {
-		if slices.Contains(rule.kinds, judgedAs) {
-			rule.breakIt(judgedPart(object))
+	for i, rule := range brokenRules {
+		if !slices.Contains(slices.Concat(rule.kinds, rule.newOnly), judgedAs) {
+			continue
 		}
+		judged := judgedPart(object)
+		if containers, ok := judged["spec"].(map[string]any)["containers"].([]any); ok {
+			// A rule breaks the first container, so each gets its own and none undoes another's change.
+			added := maps.Clone(containers[len(containers)-1].(map[string]any))
+			added["name"] = fmt.Sprintf("shop-%d", i)
+			judged["spec"].(map[string]any)["containers"] = slices.Insert(containers, 0, any(added))
+		}
+		rule.breakIt(judged)
 	}
 	return object
 }
@@ -236,10 +244,10 @@ func startAdmission(t *testing.T) *admission {
 	c.admin(t, nil, "create", "namespace", judgedNamespace)
 	c.admin(t, nil, "create", "serviceaccount", "default", "-n", judgedNamespace)
 	// The second controller fills Kyverno's aggregated ClusterRoles.
-	c.collector = c.start(t, "garbage-collector", talosImage(t, "registry.k8s.io/kube-controller-manager"),
-		[]string{"-v", c.keys + ":/keys:ro", "--entrypoint", "/usr/local/bin/kube-controller-manager"},
+	c.collector = followLogs(t, c.run(t, "garbage-collector", talosImage(t, "registry.k8s.io/kube-controller-manager"),
+		"--entrypoint", "/usr/local/bin/kube-controller-manager", "--",
 		"--kubeconfig=/keys/admin.kubeconfig", "--leader-elect=false", "--controllers=garbage-collector-controller,clusterrole-aggregation-controller",
-		"--use-service-account-credentials", "--service-account-private-key-file=/keys/serving.key")
+		"--use-service-account-credentials", "--service-account-private-key-file=/keys/serving.key"))
 	c.kyverno = c.startKyverno(t, kyverno)
 	return c
 }
@@ -262,19 +270,11 @@ func (c *admission) startKyverno(t *testing.T, rendered []byte) *followedContain
 		}
 		args = append(args, "-e", envVariable(t, env, namespace))
 	}
-	flags := []string{"--serverIP=127.0.0.1:9443"}
+	args = append(args, "--", "--serverIP=127.0.0.1:9443")
 	for _, flag := range testutil.Field(t, container, "args").([]any) {
-		flags = append(flags, flag.(string))
+		args = append(args, flag.(string))
 	}
-	return c.start(t, "kyverno", testutil.Field(t, container, "image").(string), args, flags...)
-}
-
-func (c *admission) start(t *testing.T, name, image string, dockerArgs []string, args ...string) *followedContainer {
-	t.Helper()
-	container := c.etcd + "-" + name
-	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", container).Run() })
-	testutil.Docker(t, slices.Concat([]string{"run", "-d", "--name", container, "--network", "container:" + c.etcd}, dockerArgs, []string{image}, args)...)
-	return followLogs(t, container)
+	return followLogs(t, c.run(t, "kyverno", testutil.Field(t, container, "image").(string), args...))
 }
 
 // enforce applies policies and returns once each refuses a new object that breaks its rule alone.

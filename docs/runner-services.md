@@ -867,6 +867,41 @@ taint, the observe names the worker as carrying it. The node rollout of its
 zone then lifts the taint with no upgrade and no pod, since no job runs
 isolated.
 
+### How a block reads whether every worker isolates its jobs
+
+A block built on the robot cluster module calls `Cluster.IsolatesJobs`, for
+instance to tell others whether a job that holds a credential may run on the
+cluster. It answers true only while the switch is on and the newest node report
+shows three things of every worker:
+
+- `extensions` names `crun`, the Talos extension of
+  [How a worker comes to carry crun](#how-a-worker-comes-to-carry-crun).
+- The worker runs the machine configuration of the kit release the block
+  carries. A worker still waiting for its rollout reads as not isolating.
+- The worker does not carry the taint `mitstack.dev/job-isolation-unproven`.
+
+When one of them is missing, the answer is false and names each worker with
+what it lacks. With the switch off, or on a cluster with no runners, the answer
+is false and no report is read. A cluster with no worker at the moment answers
+true, since each later one joins from the image or the installer that carries
+crun.
+
+An unread worker proves nothing either way, so the call answers with a wait,
+and never with false, in these cases:
+
+- no report that read everything has arrived, or the newest is more than 15
+  minutes old
+- the report lists no node
+- the report comes from a kit release that read no extensions
+
+A failed read of the reports is an error.
+
+The report does not read the two documents of
+[What each worker holds with the switch on](#what-each-worker-holds-with-the-switch-on).
+The answer rests on the install, which alone renders them. It is therefore true
+of a cluster only when its switch never changes after its install, so a block
+that calls this must refuse to change the switch on a running cluster.
+
 ### What a job's pod does on Talos
 
 On Talos v1.14.7, a job's pod with the switch `IsolateJobs` on runs no job
@@ -2119,6 +2154,7 @@ controller starts each later job on the new image.
 | `report/members.go` | The reading of a node under disk pressure |
 | `report/report.yaml` and `report/scripts/report.sh` | The runner sweep's settings, its list of EphemeralRunners and its `sweep_runners` function |
 | `operator/robotcluster/runners.go` | `Cluster.RunnersProblem`, which reads the sweep's member for a block |
+| `operator/robotcluster/jobisolation.go` | `Cluster.IsolatesJobs`, which tells a block whether every worker isolates its jobs |
 
 [The development page](development.md) explains how to render the
 controller and the policies again.

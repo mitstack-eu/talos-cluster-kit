@@ -6657,8 +6657,13 @@ The listener makes up for the ways a signal can be missed:
 |---|---|
 | The stream ends, as it does when the ten-minute token it was opened with expires | It opens the next one, at most one every 10 seconds, and names the last signal it applied, so the platform sends the later ones again |
 | The stream carries nothing for 45 seconds, three of the platform's keepalives | It drops the stream and its connection, which may be dead, and opens the next one on a new connection |
-| It opens a stream with no last signal to name, or the platform sent nothing, not even a keepalive, for over a day | It refreshes every Application, since it cannot know what it missed. After a restart it holds no last signal until the first commit is named, so until then it does this on each new stream, at most once in three minutes. A commit that lands between two streams in that time can wait for the timed read |
+| It opens a stream with no last signal to name, or the platform sent nothing, not even a keepalive, for over a day | It refreshes every Application, since it cannot know what it missed |
 | A refresh fails for one of the Applications | It still refreshes the others, then ends the stream without counting the signal as applied, so the platform sends it again on the next one. With no last signal to name, it refreshes every Application on the next stream instead. After three failed tries it logs the signal and goes on to the next, so an Application that something always refuses holds up no other |
+
+After a restart the listener has no last signal to name until the platform names
+a first commit. Until then it refreshes every Application on each new stream, at
+most once in three minutes, and a commit that lands between two of those streams
+can wait for the timed read.
 
 The timed read stays as the backstop for a signal that never arrives.
 `components/render/argocd-values.yaml` states it as 120 seconds, plus up to 60
@@ -6671,7 +6676,7 @@ objects, all named `mitstack-push-listener`, keep the account to its one task:
 | Object | What it leaves the listener |
 |---|---|
 | The Role in `argocd` | Read the Applications and patch one, and nothing else in that namespace |
-| The ValidatingAdmissionPolicy, a rule the API server checks on every change | Set the refresh annotation to `normal`. It refuses a patch by this account that changes anything else on an Application, such as its source |
+| The ValidatingAdmissionPolicy, a rule the API server checks on every change | Set the refresh annotation to `normal`. It refuses a patch by this account that changes anything else on an Application, such as its source, or that forges `managedFields`, the record of who set each field |
 | The CiliumNetworkPolicy | Look up names, reach the API server, and reach the platform on the port of its URL. Nothing may connect to the listener |
 
 Argo CD applies the policy a sync wave before the Role, so the account never

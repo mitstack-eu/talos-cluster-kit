@@ -2652,6 +2652,37 @@ explains.
 Kyverno's webhooks skip the same system namespaces, so a Kyverno outage
 cannot stop a system pod, such as the node report in `mitstack-node`.
 
+### How a refused object can still be deleted
+
+A new release can add a rule that an object already in the cluster breaks. When
+Argo CD then deletes that object, Kubernetes first marks it with a deletion
+time and a finalizer, a note that some cleanup is still to be done. Its garbage
+collector ends the deletion by updating the object to take the finalizer off. A
+rule that refuses every update would refuse that one too, and the object would
+stay.
+
+Each policy that judges an update of a whole object therefore lets one kind of
+update through, in the match condition
+`not-the-update-that-finishes-a-deletion`. The object must carry its deletion
+time before and after the update, and its `spec` must stay exactly as it was.
+The label rule also needs the same labels, and the mesh rule the same
+annotations, since those rules read them. An update that changes what a rule
+judges is still refused, even while the object is being deleted.
+
+For example, a PeerAuthentication whose port is `PERMISSIVE` goes when you
+delete it, and changing a second port of it to `PERMISSIVE` meanwhile is
+refused with a message that opens `mitstack-require-strict-mtls:`.
+
+The condition of a pod policy spells its paths `object[?"metadata"]` and
+`object.?spec`. Kyverno copies a pod policy onto the controllers that make
+pods, and it points the plain spelling `object.metadata` at the pod template,
+which carries no deletion time.
+
+`TestAPIServer_AnObjectAPolicyRefusesFinishesItsDeletionAndNoOtherChangeThatBreaksARulePasses`
+in `apiserver_admission_test.go` runs a real API server, garbage collector and
+Kyverno. It fails when a policy holds up a deletion, admits a change that breaks
+its rule, or denies an update and has no case in the test.
+
 Every policy the kit ships is a `ValidatingPolicy`, an
 `ImageValidatingPolicy` or a `GeneratingPolicy`, all kinds of the
 `policies.kyverno.io` API. Kyverno v1.20.0

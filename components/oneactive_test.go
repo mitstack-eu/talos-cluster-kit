@@ -4,6 +4,7 @@ package components_test
 // controller moves to another zone by itself.
 
 import (
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
@@ -39,7 +41,22 @@ var (
 		{"retirer", "cluster-autoscaler-retirer", installedLeaseCommand + " --lease kube-system/cluster-autoscaler-retirer -- bash "},
 		{"ranker", "cluster-autoscaler-ranker", installedLeaseCommand + " --lease kube-system/cluster-autoscaler-ranker -- bash "},
 	}}
+	policyWriterStandby = standby{nodeReportName, "mitstack-node", components.EgressPolicyWriter, []leased{{"egress-policy", "mitstack-egress-policy",
+		installedLeaseCommand + " --lease mitstack-node/mitstack-egress-policy -- egress-report follow"}}}
 )
+
+const nodeReportName = "mitstack-node-report"
+
+// nodeReport is the manifest of the node report, beside the egress guard's policy writer where guard is given.
+func nodeReport(t *testing.T, guard *report.EgressGuardInputs) components.Manifest {
+	t.Helper()
+	rendered, err := report.Manifests(report.Inputs{URL: "https://platform.example.com/reports", ListsURL: "https://platform.example.com/lists",
+		SubscriptionID: "sub_0123456789ab", ToolsImage: testutil.ToolsImage, ProofScript: "exit 1", EgressGuard: guard})
+	require.NoError(t, err)
+	return components.Manifest{Name: nodeReportName, Path: "report/report.yaml", Bytes: rendered}
+}
+
+var guardInputs = report.EgressGuardInputs{Origin: "https://platform.example.com", Fixed: []netip.Prefix{netip.MustParsePrefix("10.244.0.0/16")}}
 
 func oneActive(t *testing.T, set components.Set, pods, controlPlane []string, beside ...components.Manifest) []components.Manifest {
 	t.Helper()
@@ -51,6 +68,7 @@ func oneActive(t *testing.T, set components.Set, pods, controlPlane []string, be
 func TestOneActiveAcrossZones_RunsAnInstanceInEachOfThreeZonesOfWhichTheLeaseHolderAloneRunsItsProgram(t *testing.T) {
 	hosted := components.HostingServed()
 	scaled, scaler := autoscalerManifests(t, components.Default(), autoscalerInputs())
+	scaler = append(scaler, nodeReport(t, &guardInputs))
 	for _, tc := range []struct {
 		name           string
 		built, got     []components.Manifest
@@ -60,7 +78,7 @@ func TestOneActiveAcrossZones_RunsAnInstanceInEachOfThreeZonesOfWhichTheLeaseHol
 		{"the parts on the workers of a cluster whose control plane sits in one zone", hosted.Served, oneActive(t, hosted, threeZones, threeZones[:1]),
 			[]standby{provisionerStandby, sealedSecretsStandby}, false},
 		{"the parts on the control plane of a cluster whose workers sit in one zone", scaler, oneActive(t, scaled, threeZones[:1], threeZones, scaler...),
-			[]standby{autoscalerStandby, sealedSecretsStandby}, true},
+			[]standby{autoscalerStandby, sealedSecretsStandby, policyWriterStandby}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, s := range tc.standbys {
@@ -174,13 +192,22 @@ func joined(t *testing.T, list any) string {
 
 func TestOneActiveAcrossZones_LeavesAPartOfOneZoneAsBuilt(t *testing.T) {
 	scaled, scaler := autoscalerManifests(t, components.HostingServed(), autoscalerInputs())
+	scaler = append(scaler, nodeReport(t, &guardInputs))
 	one := []string{"fsn1"}
 
 	got := oneActive(t, scaled, one, one, scaler...)
 
-	for _, name := range []string{"local-path-provisioner", "sealed-secrets", components.AutoscalerName} {
+	for _, name := range []string{"local-path-provisioner", "sealed-secrets", components.AutoscalerName, nodeReportName} {
 		assert.Equal(t, testutil.Manifest(t, name, scaled.Served, scaler), testutil.Manifest(t, name, got), "the %s manifest", name)
 	}
+}
+
+func TestOneActiveAcrossZones_LeavesTheNodeReportOfAClusterWithoutAnEgressGuardAsBuilt(t *testing.T) {
+	built := nodeReport(t, nil)
+
+	got := oneActive(t, components.Default(), threeZones, threeZones, built)
+
+	assert.Equal(t, built, testutil.Manifest(t, nodeReportName, got))
 }
 
 func TestOneActiveAcrossZones_ArgoCDsControllerMovesToAnotherZoneAndNeverRunsBesideAnother(t *testing.T) {

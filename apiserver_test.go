@@ -204,12 +204,16 @@ func TestAPIServer_OnlyTheLeaseJobMayReadOrPatchThePushTokenSecretUnderTheRender
 func TestAPIServer_OneInstanceOfEachPartUnderALeaseRunsItsProgramAndTheNextTakesOverOnceItDiesUnderTheRenderedRBAC(t *testing.T) {
 	server := startAPIServer(t)
 	three := []string{"fsn1", "hel1", "nbg1"}
-	set, autoscaler := renderAutoscaler(t)
-	set, autoscaler, err := set.OneActiveAcrossZones(three, three, autoscaler, testutil.ToolsImage)
+	set, beside := renderAutoscaler(t)
+	nodeReport, err := report.Manifests(report.Inputs{URL: "https://api.mitstack.dev/v1/cluster-reports", ListsURL: "https://api.mitstack.dev/v1/cluster-report-lists", SubscriptionID: "sub_0123456789ab",
+		ToolsImage: testutil.ToolsImage, ProofScript: "echo report-proof\n", EgressGuard: &report.EgressGuardInputs{Origin: "https://api.mitstack.dev"}})
 	require.NoError(t, err)
-	manifests := slices.Concat(set.Served, set.Inline, autoscaler)
+	beside = append(beside, components.Manifest{Name: "mitstack-node-report", Bytes: nodeReport})
+	set, beside, err = set.OneActiveAcrossZones(three, three, beside, testutil.ToolsImage)
+	require.NoError(t, err)
+	manifests := slices.Concat(set.Served, set.Inline, beside)
 	var leases []string
-	for _, name := range []string{"local-path-provisioner", "sealed-secrets", "argocd", components.AutoscalerName} {
+	for _, name := range []string{"local-path-provisioner", "sealed-secrets", "argocd", components.AutoscalerName, "mitstack-node-report"} {
 		rendered := testutil.Manifest(t, name, manifests).Bytes
 		server.admin(t, builtInObjects(t, rendered), "apply", "--server-side", "-f", "-")
 		for _, deployment := range testutil.Kind(testutil.Documents(t, rendered), "Deployment") {
@@ -233,7 +237,7 @@ func TestAPIServer_OneInstanceOfEachPartUnderALeaseRunsItsProgramAndTheNextTakes
 			}
 		}
 	}
-	assert.Len(t, leases, 6, "the Leases the parts hold: %v", leases)
+	assert.Len(t, leases, 7, "the Leases the parts hold: %v", leases)
 }
 
 // takeTurns runs two instances under lease as account, the first beside a pod named replaced where it names one, and

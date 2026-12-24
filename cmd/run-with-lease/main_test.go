@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/leaderelection"
 )
 
 const (
@@ -325,6 +326,13 @@ func TestTiming_TheProgramIsGoneBeforeTheLeaseCanExpireForTheOthers(t *testing.T
 	gone := standard.request + standard.retry + standard.renew + standard.stop
 
 	assert.LessOrEqual(t, gone+spare, standard.lease)
+}
+
+func TestTiming_AnotherInstanceHoldsTheLeaseWithinAMinuteOfTheActiveOnesLoss(t *testing.T) {
+	// A waiting instance counts the Lease's life from the look at which it first saw the last renewal.
+	look := time.Duration((1+leaderelection.JitterFactor)*float64(standard.retry)) + standard.request
+
+	assert.LessOrEqual(t, look+standard.lease+look+standard.request, time.Minute)
 }
 
 func TestRun_EndsWithItsProgramsExitCodeAndFreesTheLease(t *testing.T) {

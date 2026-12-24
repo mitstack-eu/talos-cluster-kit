@@ -1190,30 +1190,6 @@ func oneNodeRunnersPlane(h *harness) {
 		Locations: controlplane.Locations, IdleMinutes: 15}
 }
 
-func TestRelease_RunsTheAutoscalerAndTheUnsealerOfItsTokenOnEachControlPlaneNode(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		size int
-	}{
-		{"one node", 1},
-		{"three nodes in three locations", 3},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, oneNodeRunnersPlane, func(h *harness) { h.plane.Size = tc.size })
-			h.built()
-			plane, err := h.plane.WithGatewayCA()
-			require.NoError(t, err)
-
-			release := h.releaseOf(plane)
-
-			for name, deployment := range map[string]string{components.AutoscalerName: components.AutoscalerName, "sealed-secrets": "sealed-secrets-controller"} {
-				docs := testutil.Documents(t, testutil.Manifest(t, name, release.Components).Bytes)
-				assert.Equal(t, tc.size, testutil.Field(t, testutil.Named(t, docs, "Deployment", deployment), "spec", "replicas"), "the instances of %s", deployment)
-			}
-		})
-	}
-}
-
 // isolatingJobs needs the runners set first.
 func isolatingJobs(h *harness) { h.plane.Runners.IsolateJobs = true }
 
@@ -1239,6 +1215,11 @@ func TestRelease_RunsEveryPodThatMayReadEachNamespacesSecretsOnTheControlPlaneOf
 			require.Subset(t, readers, []string{"argocd/argocd-application-controller", "cnpg-system/cloudnative-pg", "istio-system/istiod"},
 				"readers the cluster needs, which show the search finds them")
 			workloads := testutil.Workloads(t, docs)
+			copies := map[string]int{}
+			for _, w := range workloads {
+				copies[w.Name] = w.Copies
+			}
+			assert.Equal(t, []int{tc.size, tc.size}, []int{copies[components.AutoscalerName], copies["sealed-secrets-controller"]}, "the instances of the autoscaler and of its token's unsealer")
 			for _, reader := range readers {
 				running := slices.DeleteFunc(slices.Clone(workloads), func(w testutil.Workload) bool { return w.Account != reader })
 				require.NotEmpty(t, running, "the workloads that run as %s, which may read every namespace's Secrets", reader)

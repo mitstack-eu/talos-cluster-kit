@@ -333,7 +333,7 @@ func TestAPIServer_EachControllerTheReleaseSpreadsRunsOneInstanceInEachOfThreeZo
 			m.await(t, func() bool {
 				serving := byDeployment(servingOn(m.pods(t, "--all-namespaces")), nil)
 				for deployment := range rolled {
-					require.NotEmpty(t, serving[deployment], "the instances of %s that serve through the rollout", deployment)
+					assert.NotEmpty(t, serving[deployment], "the instances of %s that serve through the rollout", deployment)
 				}
 				return m.serveApart(t, rolled, left, before)
 			}, "a new instance of each controller in each zone left")

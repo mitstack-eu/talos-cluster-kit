@@ -29,6 +29,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane/cloudtest"
 	"github.com/mitstack-eu/talos-cluster-kit/image"
+	"github.com/mitstack-eu/talos-cluster-kit/internal/tmpl"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/mitstack-eu/talos-cluster-kit/serve"
@@ -600,20 +601,10 @@ func TestBuilder_UserDataIsOneCloudConfigDocumentWithinHetznersLimit(t *testing.
 	assert.Len(t, docs, 1, "YAML documents in the builder's user data")
 }
 
-func TestWithoutCommentLines_LeavesOutEachLineButTheFirstThatHoldsOnlyAComment(t *testing.T) {
-	script := "#!/usr/bin/env bash\n# Builds the image.\nset -euo pipefail\n\n  # an indented comment\n\t# a tabbed comment\n" +
-		"echo '# a quoted hash'\nrun # a trailing comment\n"
-
-	got := controlplane.WithoutCommentLines(script)
-
-	assert.Equal(t, "#!/usr/bin/env bash\nset -euo pipefail\n\necho '# a quoted hash'\nrun # a trailing comment\n", got,
-		"WithoutCommentLines(%q)", script)
-}
-
 func TestBuilder_CarriesTheBuildScriptWithItsCommentLinesLeftOut(t *testing.T) {
 	shipped := shippedBuildImageScript(t)
 
-	assert.Equal(t, controlplane.WithoutCommentLines(controlplane.BuildImageScript), shipped, "the build script the builder's user data carries")
+	assert.Equal(t, tmpl.WithoutCommentLines(controlplane.BuildImageScript), shipped, "the build script the builder's user data carries")
 }
 
 func TestBuilder_UserDataOverHetznersLimitFailsTheRender(t *testing.T) {

@@ -10,8 +10,18 @@
     "attach the ingress load balancer in fsn1 to the network",
     "add port 80 to the ingress load balancer in fsn1",
     "add port 443 to the ingress load balancer in fsn1",
+    "create the ingress load balancer in nbg1",
+    "attach the ingress load balancer in nbg1 to the network",
+    "add port 80 to the ingress load balancer in nbg1",
+    "add port 443 to the ingress load balancer in nbg1",
+    "create the ingress load balancer in hel1",
+    "attach the ingress load balancer in hel1 to the network",
+    "add port 80 to the ingress load balancer in hel1",
+    "add port 443 to the ingress load balancer in hel1",
     "create the gateway and the builders",
     "target the worker at 10.0.1.2 from the ingress load balancer in fsn1",
+    "target the worker at 10.0.1.2 from the ingress load balancer in nbg1",
+    "target the worker at 10.0.1.2 from the ingress load balancer in hel1",
     "attach the gateway in fsn1 to the network at its fixed address before its first boot",
     "attach the gateway in nbg1 to the network at its fixed address before its first boot",
     "attach the gateway in hel1 to the network at its fixed address before its first boot",
@@ -90,5 +100,5 @@
     ]
   },
   "Problems": null,
-  "Detail": "nodes 1012 in fsn1 at 10.0.0.5, 1013 in nbg1 at 10.0.0.6, 1014 in hel1 at 10.0.0.7 are on network 1001 behind gateways 1005 in fsn1, 1006 in nbg1, 1007 in hel1, its default route via 10.0.0.2, and an API load balancer in fsn1 reaches them, and its ingress load balancer the workers at 10.0.1.2"
+  "Detail": "nodes 1014 in fsn1 at 10.0.0.5, 1015 in nbg1 at 10.0.0.6, 1016 in hel1 at 10.0.0.7 are on network 1001 behind gateways 1007 in fsn1, 1008 in nbg1, 1009 in hel1, its default route via 10.0.0.2, and an API load balancer in fsn1 reaches them, and its ingress load balancer in fsn1, nbg1, hel1 the workers at 10.0.1.2"
 }

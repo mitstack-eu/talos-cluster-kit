@@ -9,6 +9,14 @@ create the ingress load balancer in fsn1 (took)
 attach the ingress load balancer in fsn1 to the network (took)
 add port 80 to the ingress load balancer in fsn1 (took)
 add port 443 to the ingress load balancer in fsn1 (took)
+create the ingress load balancer in nbg1 (took)
+attach the ingress load balancer in nbg1 to the network (took)
+add port 80 to the ingress load balancer in nbg1 (took)
+add port 443 to the ingress load balancer in nbg1 (took)
+create the ingress load balancer in hel1 (took)
+attach the ingress load balancer in hel1 to the network (took)
+add port 80 to the ingress load balancer in hel1 (took)
+add port 443 to the ingress load balancer in hel1 (took)
 create the gateway and the builders (took)
 attach the gateway in fsn1 to the network at its fixed address before its first boot (took)
 attach the gateway in nbg1 to the network at its fixed address before its first boot (took)
@@ -26,6 +34,8 @@ read the hardware of dedicated server 1000042 from a helper in its rescue system
 take the answer of the helper running dedicated server 1000042's hardware read (took)
 couple vSwitch mitstack-sub-a1b2c3d4e5f6's subnet 10.0.1.0/24 to the cluster network (took)
 target the worker at 10.0.1.2 from the ingress load balancer in fsn1 (took)
+target the worker at 10.0.1.2 from the ingress load balancer in nbg1 (took)
+target the worker at 10.0.1.2 from the ingress load balancer in hel1 (took)
 start the snapshot of the builder's disk (took)
 start the snapshot of the worker builder's disk (took)
 delete the builder, whose disk holds every key of the cluster, beside its snapshot (took)
@@ -33,34 +43,68 @@ create the node in fsn1 from the snapshot (took)
 create the node in nbg1 from the snapshot (took)
 create the node in hel1 from the snapshot (took)
 delete the worker builder beside its snapshot (took)
-commit Job mitstack-robot-image-5ebca01e332b, which orders the worker's image server, to acme/shop-cluster (took)
-write the worker onto dedicated server 1000042 from a helper in its rescue system, streaming from image server 1017 (took)
+commit Job mitstack-robot-image-ddf303649587, which orders the worker's image server, to acme/shop-cluster (took)
+write the worker onto dedicated server 1000042 from a helper in its rescue system, streaming from image server 1019 (took)
 take the answer of the helper running dedicated server 1000042's write (took)
 take out the image server Job of the written worker from acme/shop-cluster (took)
-delete image server 1017, which no dedicated server waits for (took)
+delete image server 1019, which no dedicated server waits for (took)
 
 ## created
 api-load-balancer-fsn1 hetzner.load-balancer loadBalancerId=1003
 dedicated-server hetzner.dedicated-server serverNumber=1000042
-gateway-fsn1 hetzner.server serverId=1005
-gateway-hel1 hetzner.server serverId=1007
-gateway-nbg1 hetzner.server serverId=1006
+gateway-fsn1 hetzner.server serverId=1007
+gateway-hel1 hetzner.server serverId=1009
+gateway-nbg1 hetzner.server serverId=1008
 github.gitops-commit github.gitops-commit repo=acme/shop-cluster
 github.repository github.gitops-repository repo=acme/shop-cluster
 hetzner.firewall hetzner.firewall firewallId=1002
 hetzner.kubernetes-cluster hetzner.kubernetes-cluster subscriptionId=sub_a1b2c3d4e5f6
 hetzner.network hetzner.network networkId=1001
 ingress-load-balancer-fsn1 hetzner.load-balancer loadBalancerId=1004
-node-fsn1 hetzner.server serverId=1014
-node-hel1 hetzner.server serverId=1016
-node-nbg1 hetzner.server serverId=1015
+ingress-load-balancer-hel1 hetzner.load-balancer loadBalancerId=1006
+ingress-load-balancer-nbg1 hetzner.load-balancer loadBalancerId=1005
+node-fsn1 hetzner.server serverId=1016
+node-hel1 hetzner.server serverId=1018
+node-nbg1 hetzner.server serverId=1017
 robot-firewall hetzner.robot-firewall serverNumber=1000042
 vswitch hetzner.vswitch vswitchId=12345
 
 ## observed
-present: nodes 1014 in fsn1 at 10.0.0.5, 1015 in nbg1 at 10.0.0.6, 1016 in hel1 at 10.0.0.7 are on network 1001 behind gateways 1005 in fsn1, 1006 in nbg1, 1007 in hel1, its default route via 10.0.0.2, and an API load balancer in fsn1 reaches them, and its ingress load balancer the workers at 10.0.1.2, the Robot worker is written, and the newest node report reads every node Ready, and every node runs the release's machine configuration, and Argo CD's component Applications hold each of the release's 338 objects
+present: nodes 1016 in fsn1 at 10.0.0.5, 1017 in nbg1 at 10.0.0.6, 1018 in hel1 at 10.0.0.7 are on network 1001 behind gateways 1007 in fsn1, 1008 in nbg1, 1009 in hel1, its default route via 10.0.0.2, and an API load balancer in fsn1 reaches them, and its ingress load balancer in fsn1, nbg1, hel1 the workers at 10.0.1.2, the Robot worker is written, and the newest node report reads every node Ready, and every node runs the release's machine configuration, and Argo CD's component Applications hold each of the release's 338 objects
 
 ## robot requests
+GET /server/1000042
+GET /server/1000042
+GET /vswitch
+GET /server/1000042
+GET /server/1000042
+GET /server/1000042
+GET /vswitch
+GET /server/1000042
+GET /server/1000042
+GET /server/1000042
+GET /vswitch
+GET /server/1000042
+GET /server/1000042
+GET /server/1000042
+GET /vswitch
+GET /server/1000042
+GET /server/1000042
+GET /server/1000042
+GET /vswitch
+GET /server/1000042
+GET /server/1000042
+GET /server/1000042
+GET /vswitch
+GET /server/1000042
+GET /server/1000042
+GET /server/1000042
+GET /vswitch
+GET /server/1000042
+GET /server/1000042
+GET /server/1000042
+GET /vswitch
+GET /server/1000042
 GET /server/1000042
 GET /server/1000042
 GET /vswitch
@@ -171,7 +215,7 @@ DELETE /boot/1000042/rescue
 POST /boot/1000042/rescue authorized_key%5B%5D=KEY&os=linux
 GET /server/1000042
 POST /reset/1000042 type=hw
-POST /firewall/1000042 filter_ipv6=true&rules%5Binput%5D%5B0%5D%5Baction%5D=accept&rules%5Binput%5D%5B0%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B0%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B0%5D%5Bname%5D=tcp+replies+v4&rules%5Binput%5D%5B0%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B0%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B1%5D%5Baction%5D=accept&rules%5Binput%5D%5B1%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B1%5D%5Bip_version%5D=ipv6&rules%5Binput%5D%5B1%5D%5Bname%5D=tcp+replies+v6&rules%5Binput%5D%5B1%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B1%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B2%5D%5Baction%5D=accept&rules%5Binput%5D%5B2%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B2%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B2%5D%5Bname%5D=dns+replies+v4&rules%5Binput%5D%5B2%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B2%5D%5Bsrc_port%5D=53&rules%5Binput%5D%5B3%5D%5Baction%5D=accept&rules%5Binput%5D%5B3%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B3%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B3%5D%5Bname%5D=ntp+replies+v4&rules%5Binput%5D%5B3%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B3%5D%5Bsrc_port%5D=123&rules%5Binput%5D%5B4%5D%5Baction%5D=accept&rules%5Binput%5D%5B4%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B4%5D%5Bname%5D=icmp+from+network&rules%5Binput%5D%5B4%5D%5Bprotocol%5D=icmp&rules%5Binput%5D%5B4%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Binput%5D%5B5%5D%5Baction%5D=accept&rules%5Binput%5D%5B5%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B5%5D%5Bname%5D=cluster+network&rules%5Binput%5D%5B5%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Binput%5D%5B6%5D%5Baction%5D=accept&rules%5Binput%5D%5B6%5D%5Bdst_ip%5D=203.0.113.50%2F32&rules%5Binput%5D%5B6%5D%5Bdst_port%5D=22&rules%5Binput%5D%5B6%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B6%5D%5Bname%5D=rescue+ssh&rules%5Binput%5D%5B6%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B6%5D%5Bsrc_ip%5D=203.0.113.11%2F32&rules%5Boutput%5D%5B0%5D%5Baction%5D=accept&rules%5Boutput%5D%5B0%5D%5Bname%5D=Allow+all&status=active&whitelist_hos=true
+POST /firewall/1000042 filter_ipv6=true&rules%5Binput%5D%5B0%5D%5Baction%5D=accept&rules%5Binput%5D%5B0%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B0%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B0%5D%5Bname%5D=tcp+replies+v4&rules%5Binput%5D%5B0%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B0%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B1%5D%5Baction%5D=accept&rules%5Binput%5D%5B1%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B1%5D%5Bip_version%5D=ipv6&rules%5Binput%5D%5B1%5D%5Bname%5D=tcp+replies+v6&rules%5Binput%5D%5B1%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B1%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B2%5D%5Baction%5D=accept&rules%5Binput%5D%5B2%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B2%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B2%5D%5Bname%5D=dns+replies+v4&rules%5Binput%5D%5B2%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B2%5D%5Bsrc_port%5D=53&rules%5Binput%5D%5B3%5D%5Baction%5D=accept&rules%5Binput%5D%5B3%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B3%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B3%5D%5Bname%5D=ntp+replies+v4&rules%5Binput%5D%5B3%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B3%5D%5Bsrc_port%5D=123&rules%5Binput%5D%5B4%5D%5Baction%5D=accept&rules%5Binput%5D%5B4%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B4%5D%5Bname%5D=icmp+from+network&rules%5Binput%5D%5B4%5D%5Bprotocol%5D=icmp&rules%5Binput%5D%5B4%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Binput%5D%5B5%5D%5Baction%5D=accept&rules%5Binput%5D%5B5%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B5%5D%5Bname%5D=cluster+network&rules%5Binput%5D%5B5%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Binput%5D%5B6%5D%5Baction%5D=accept&rules%5Binput%5D%5B6%5D%5Bdst_ip%5D=203.0.113.50%2F32&rules%5Binput%5D%5B6%5D%5Bdst_port%5D=22&rules%5Binput%5D%5B6%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B6%5D%5Bname%5D=rescue+ssh&rules%5Binput%5D%5B6%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B6%5D%5Bsrc_ip%5D=203.0.113.13%2F32&rules%5Boutput%5D%5B0%5D%5Baction%5D=accept&rules%5Boutput%5D%5B0%5D%5Bname%5D=Allow+all&status=active&whitelist_hos=true
 GET /server/1000042
 GET /vswitch
 GET /key
@@ -184,6 +228,8 @@ GET /server/1000042
 GET /vswitch
 GET /server/1000042
 GET /vswitch
+GET /vswitch
+GET /server/1000042
 GET /vswitch
 GET /server/1000042
 GET /vswitch
@@ -219,7 +265,7 @@ DELETE /boot/1000042/rescue
 POST /boot/1000042/rescue authorized_key%5B%5D=KEY&os=linux
 GET /server/1000042
 POST /reset/1000042 type=hw
-POST /firewall/1000042 filter_ipv6=true&rules%5Binput%5D%5B0%5D%5Baction%5D=accept&rules%5Binput%5D%5B0%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B0%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B0%5D%5Bname%5D=tcp+replies+v4&rules%5Binput%5D%5B0%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B0%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B1%5D%5Baction%5D=accept&rules%5Binput%5D%5B1%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B1%5D%5Bip_version%5D=ipv6&rules%5Binput%5D%5B1%5D%5Bname%5D=tcp+replies+v6&rules%5Binput%5D%5B1%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B1%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B2%5D%5Baction%5D=accept&rules%5Binput%5D%5B2%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B2%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B2%5D%5Bname%5D=dns+replies+v4&rules%5Binput%5D%5B2%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B2%5D%5Bsrc_port%5D=53&rules%5Binput%5D%5B3%5D%5Baction%5D=accept&rules%5Binput%5D%5B3%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B3%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B3%5D%5Bname%5D=ntp+replies+v4&rules%5Binput%5D%5B3%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B3%5D%5Bsrc_port%5D=123&rules%5Binput%5D%5B4%5D%5Baction%5D=accept&rules%5Binput%5D%5B4%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B4%5D%5Bname%5D=icmp+from+network&rules%5Binput%5D%5B4%5D%5Bprotocol%5D=icmp&rules%5Binput%5D%5B4%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Binput%5D%5B5%5D%5Baction%5D=accept&rules%5Binput%5D%5B5%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B5%5D%5Bname%5D=cluster+network&rules%5Binput%5D%5B5%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Binput%5D%5B6%5D%5Baction%5D=accept&rules%5Binput%5D%5B6%5D%5Bdst_ip%5D=203.0.113.50%2F32&rules%5Binput%5D%5B6%5D%5Bdst_port%5D=22&rules%5Binput%5D%5B6%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B6%5D%5Bname%5D=rescue+ssh&rules%5Binput%5D%5B6%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B6%5D%5Bsrc_ip%5D=203.0.113.19%2F32&rules%5Boutput%5D%5B0%5D%5Baction%5D=accept&rules%5Boutput%5D%5B0%5D%5Bname%5D=Allow+all&status=active&whitelist_hos=true
+POST /firewall/1000042 filter_ipv6=true&rules%5Binput%5D%5B0%5D%5Baction%5D=accept&rules%5Binput%5D%5B0%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B0%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B0%5D%5Bname%5D=tcp+replies+v4&rules%5Binput%5D%5B0%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B0%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B1%5D%5Baction%5D=accept&rules%5Binput%5D%5B1%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B1%5D%5Bip_version%5D=ipv6&rules%5Binput%5D%5B1%5D%5Bname%5D=tcp+replies+v6&rules%5Binput%5D%5B1%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B1%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B2%5D%5Baction%5D=accept&rules%5Binput%5D%5B2%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B2%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B2%5D%5Bname%5D=dns+replies+v4&rules%5Binput%5D%5B2%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B2%5D%5Bsrc_port%5D=53&rules%5Binput%5D%5B3%5D%5Baction%5D=accept&rules%5Binput%5D%5B3%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B3%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B3%5D%5Bname%5D=ntp+replies+v4&rules%5Binput%5D%5B3%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B3%5D%5Bsrc_port%5D=123&rules%5Binput%5D%5B4%5D%5Baction%5D=accept&rules%5Binput%5D%5B4%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B4%5D%5Bname%5D=icmp+from+network&rules%5Binput%5D%5B4%5D%5Bprotocol%5D=icmp&rules%5Binput%5D%5B4%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Binput%5D%5B5%5D%5Baction%5D=accept&rules%5Binput%5D%5B5%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B5%5D%5Bname%5D=cluster+network&rules%5Binput%5D%5B5%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Binput%5D%5B6%5D%5Baction%5D=accept&rules%5Binput%5D%5B6%5D%5Bdst_ip%5D=203.0.113.50%2F32&rules%5Binput%5D%5B6%5D%5Bdst_port%5D=22&rules%5Binput%5D%5B6%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B6%5D%5Bname%5D=rescue+ssh&rules%5Binput%5D%5B6%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B6%5D%5Bsrc_ip%5D=203.0.113.21%2F32&rules%5Boutput%5D%5B0%5D%5Baction%5D=accept&rules%5Boutput%5D%5B0%5D%5Bname%5D=Allow+all&status=active&whitelist_hos=true
 GET /server/1000042
 GET /vswitch
 GET /key
@@ -240,16 +286,16 @@ GET /vswitch/12345
 GET /firewall/1000042
 
 ## progress
-issued the certificate of the gateway in fsn1 at 10.0.0.2: serial <random>, valid from 2026-11-18T09:10:00Z until 2027-11-18T09:10:00Z, renewed by replacing the gateway from 2027-10-19T09:10:00Z
-issued the certificate of the gateway in nbg1 at 10.0.0.248: serial <random>, valid from 2026-11-18T09:10:00Z until 2027-11-18T09:10:00Z, renewed by replacing the gateway from 2027-10-19T09:10:00Z
-issued the certificate of the gateway in hel1 at 10.0.0.249: serial <random>, valid from 2026-11-18T09:10:00Z until 2027-11-18T09:10:00Z, renewed by replacing the gateway from 2027-10-19T09:10:00Z
+issued the certificate of the gateway in fsn1 at 10.0.0.2: serial <random>, valid from 2026-11-18T09:18:00Z until 2027-11-18T09:18:00Z, renewed by replacing the gateway from 2027-10-19T09:18:00Z
+issued the certificate of the gateway in nbg1 at 10.0.0.248: serial <random>, valid from 2026-11-18T09:18:00Z until 2027-11-18T09:18:00Z, renewed by replacing the gateway from 2027-10-19T09:18:00Z
+issued the certificate of the gateway in hel1 at 10.0.0.249: serial <random>, valid from 2026-11-18T09:18:00Z until 2027-11-18T09:18:00Z, renewed by replacing the gateway from 2027-10-19T09:18:00Z
 
 ## worker installs
 1
 
 ## image server job
-# cluster/mitstack-robot-image-5ebca01e332b.yaml
-# Makes the image server of a dedicated server's worker, read 5ebca01e332b235891c4bfa9e0f95af33531d14b240dc3d25b48830f90acc3cb,
+# cluster/mitstack-robot-image-ddf303649587.yaml
+# Makes the image server of a dedicated server's worker, read ddf3036495875cdb7bfbe745fac7d93113e171646c8351fb280ad5592466d3e4,
 # inside the cluster, the render container holding the Talos identity, with os:admin as
 # the only role Talos answers a node's configuration to, and the create
 # container holding the token and the join keys but never that identity or
@@ -257,7 +303,7 @@ issued the certificate of the gateway in hel1 at 10.0.0.249: serial <random>, va
 apiVersion: talos.dev/v1alpha1
 kind: ServiceAccount
 metadata:
-  name: mitstack-robot-image-5ebca01e332b
+  name: mitstack-robot-image-ddf303649587
   namespace: mitstack-node
 spec:
   roles:
@@ -266,14 +312,14 @@ spec:
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: mitstack-robot-image-5ebca01e332b
+  name: mitstack-robot-image-ddf303649587
   namespace: mitstack-node
 automountServiceAccountToken: false
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: mitstack-robot-image-5ebca01e332b
+  name: mitstack-robot-image-ddf303649587
   namespace: kube-system
 rules:
   - apiGroups: [""]
@@ -284,21 +330,21 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: mitstack-robot-image-5ebca01e332b
+  name: mitstack-robot-image-ddf303649587
   namespace: kube-system
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: mitstack-robot-image-5ebca01e332b
+  name: mitstack-robot-image-ddf303649587
 subjects:
   - kind: ServiceAccount
-    name: mitstack-robot-image-5ebca01e332b
+    name: mitstack-robot-image-ddf303649587
     namespace: mitstack-node
 ---
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: mitstack-robot-image-5ebca01e332b
+  name: mitstack-robot-image-ddf303649587
   namespace: mitstack-node
   labels:
     mitstack.dev/rendered-by: talos-cluster-kit
@@ -326,7 +372,7 @@ spec:
           - type: DisruptionTarget
   template:
     spec:
-      serviceAccountName: mitstack-robot-image-5ebca01e332b
+      serviceAccountName: mitstack-robot-image-ddf303649587
       automountServiceAccountToken: false
       restartPolicy: Never
       nodeSelector:
@@ -426,7 +472,7 @@ spec:
             medium: Memory
         - name: talos-secrets
           secret:
-            secretName: mitstack-robot-image-5ebca01e332b
+            secretName: mitstack-robot-image-ddf303649587
         - name: kube-api-access
           projected:
             sources:

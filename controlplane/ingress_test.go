@@ -385,6 +385,7 @@ func TestPlane_AnUpdateThatStopsAtAnIngressLoadBalancersStepAndRunsAgainFinishes
 			}
 			require.ErrorIs(t, stopped(), failure, "the Update that stops")
 			intact()
+			assert.Equal(t, map[string]string{"fsn1": first.PublicIPv4}, h.publicIPs(), "publicIpByLocation where the Update stopped")
 
 			h.upgrade(intact)
 			h.untrusted = ""
@@ -440,10 +441,11 @@ func TestPlane_AnIngressLoadBalancerMissingAWebPortIsAProblemUntilItIsAdded(t *t
 	lb := h.ingressIn("hel1")
 	h.cloud.LoadBalancers[lb.ID].Services = lb.Services[:1]
 
-	problems := h.problems()
+	problems, published := h.problems(), h.publicIPs()
 	require.NoError(t, h.converge())
 
 	assert.Equal(t, fmt.Sprintf("load balancer %d serves no port 443", lb.ID), problems)
+	assert.NotContains(t, published, "hel1", "publicIpByLocation while the port is missing")
 	assert.Empty(t, h.problems(), "the plane's problems once the port is added")
 }
 

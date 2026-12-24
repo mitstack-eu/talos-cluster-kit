@@ -151,7 +151,7 @@ func (p Plane) gatewayMark(list gateway.List) string {
 // markKnowing is the KeyGatewayList label of a gateway built from list that knows as many load balancers as ingress.
 func (p Plane) markKnowing(list gateway.List, ingress int) string {
 	mark := list.Mark(p.GatewayEgressPorts)
-	if ingress > 1 {
+	if ingress > 1 && ingress == len(p.NodeLocations()) {
 		mark += everyIngressMark
 	}
 	return mark
@@ -249,7 +249,7 @@ func (p Plane) builtGatewayStep(ctx context.Context, st State, s site) (Step, bo
 		p.routeStep,
 		p.powerBackStep,
 		p.failedStep,
-		p.onceEveryLocationHasItsGateway(p.replaceStep),
+		p.onceEveryLocationHasItsGateway(p.onceEveryIngressStands(p.replaceStep)),
 		p.onceEveryLocationHasItsGateway(p.renewStep),
 	} {
 		if step, ok, err := next(ctx, st, s); err != nil || ok {

@@ -52,8 +52,9 @@ func (p Plane) EnsureNetwork(ctx context.Context, st State) (Network, error) {
 }
 
 // NextStep is the first step the plane lacks: on an upgrade's own call what the upgrade records, then the copy of a
-// cluster's identity labels onto its network, then each step in the order it depends on the one before, and none while
-// only Hetzner or the nodes can finish the work in flight.
+// cluster's identity labels onto its network, then each step in the order it depends on the one before, with a running
+// cluster's added ingress load balancers after WorkerStep, since Hetzner can refuse a load balancer, and none while only
+// Hetzner or the nodes can finish the work in flight.
 func (p Plane) NextStep(ctx context.Context, st State, network Network) (Step, bool, error) {
 	// A cluster built again replaces every server an upgrade would, and the upgrade refuses a cluster that never reported.
 	if step, ok, err := p.reinstallStep(ctx, st, network); err != nil || ok {
@@ -77,11 +78,23 @@ func (p Plane) NextStep(ctx context.Context, st State, network Network) (Step, b
 	if err != nil {
 		return Step{}, false, err
 	}
-	s := site{network: network, firewall: firewall}
-	if step, ok, err := p.ingressStep(ctx, st, s, ingress); err != nil || ok {
+	var added []LoadBalancerSpec
+	if len(st.Servers[RoleNode]) > 0 {
+		ingress, added = ingress[:1], ingress[1:]
+	}
+	if step, ok := p.ingressStep(st, network, ingress); ok {
+		return step, true, nil
+	}
+	if step, ok, err := p.nodeStep(ctx, st, site{network: network, firewall: firewall}); err != nil || ok {
 		return step, ok, err
 	}
-	return p.nodeStep(ctx, st, s)
+	if p.WorkerStep != nil {
+		if step, ok, err := p.WorkerStep(ctx); err != nil || ok {
+			return step, ok, err
+		}
+	}
+	step, ok := p.ingressStep(st, network, added)
+	return step, ok, nil
 }
 
 // upgradeRecord is the network's labels with what an upgrade's own call records, and what each record replaces.

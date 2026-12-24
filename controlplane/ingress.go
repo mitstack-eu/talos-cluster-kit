@@ -76,21 +76,27 @@ func (p Plane) ingressLoadBalancers(ctx context.Context, st State, network Netwo
 }
 
 // ingressStep is the first change the ingress load balancers need.
-func (p Plane) ingressStep(ctx context.Context, st State, s site, wants []LoadBalancerSpec) (Step, bool, error) {
+func (p Plane) ingressStep(st State, network Network, wants []LoadBalancerSpec) (Step, bool) {
 	for _, want := range wants {
-		step, ok := p.loadBalancerStep(st, s.network, want, ingressAddresses[want.Location])
-		if !ok {
-			continue
+		if step, ok := p.loadBalancerStep(st, network, want, ingressAddresses[want.Location]); ok {
+			return step, true
 		}
-		// The route leaves a lost gateway first, so a load balancer Hetzner refuses never holds the nodes off the internet.
-		if want.Location != GatewayLocation && len(st.Servers[RoleNode]) > 0 {
-			if route, due, err := p.routeStep(ctx, st, s); err != nil || due {
-				return route, due, err
-			}
-		}
-		return step, true, nil
 	}
-	return Step{}, false, nil
+	return Step{}, false
+}
+
+// onceEveryIngressStands holds the replacement of gateways while an ingress load balancer they must know is missing.
+func (p Plane) onceEveryIngressStands(next gatewayStep) gatewayStep {
+	return func(ctx context.Context, st State, s site) (Step, bool, error) {
+		locations, err := p.ingressLocations(st, s.network)
+		if err != nil || slices.ContainsFunc(locations, func(loc string) bool {
+			lb, _ := st.LoadBalancerIn(RoleIngress, loc)
+			return lb.PrivateIPs[s.network.ID] == ""
+		}) {
+			return Step{}, false, err
+		}
+		return next(ctx, st, s)
+	}
 }
 
 // ingressClosed is whether loc's ingress load balancer may send no visitor before Traefik is proven to trust it, since
@@ -161,8 +167,8 @@ func (p Plane) ingressLoadBalancer(networkID int64, loc string) LoadBalancerSpec
 	return spec
 }
 
-// ingressPublicAddresses are the hosts a gateway forwards port 80 to: every ingress load balancer the plane keeps, an
-// empty one too, so opening it replaces no gateway.
+// ingressPublicAddresses are the hosts a gateway forwards port 80 to: every ingress load balancer that stands, an empty
+// one too, so opening it replaces no gateway, and one Hetzner refused keeps no lost gateway from being built again.
 func (p Plane) ingressPublicAddresses(st State, network Network) ([]netip.Addr, error) {
 	locations, err := p.ingressLocations(st, network)
 	if err != nil {
@@ -170,7 +176,10 @@ func (p Plane) ingressPublicAddresses(st State, network Network) ([]netip.Addr, 
 	}
 	var out []netip.Addr
 	for _, loc := range locations {
-		lb, _ := st.LoadBalancerIn(RoleIngress, loc)
+		lb, ok := st.LoadBalancerIn(RoleIngress, loc)
+		if !ok {
+			continue
+		}
 		address, err := netip.ParseAddr(lb.PublicIPv4)
 		if err != nil {
 			return nil, fmt.Errorf("the ingress load balancer in %s has no public address: %w", loc, err)

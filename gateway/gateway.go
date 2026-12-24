@@ -161,10 +161,10 @@ func (in Inputs) templateData() map[string]string {
 		"Served":          served,
 		"Binds":           binds,
 		"Network":         in.Network.String(),
-		"Resolvers":       joinAddrs(nodeconfig.HetznerResolvers),
+		"Resolvers":       components.JoinAddresses(nodeconfig.HetznerResolvers),
 		"EgressPorts":     in.egressPorts(),
 		"ExtraPorts":      joinPorts(beyondHTTPS(in.EgressPorts)),
-		"Ingress":         joinAddrs(in.Ingress),
+		"Ingress":         components.JoinAddresses(in.Ingress),
 		"CA":              string(in.TLS.CA),
 		"Cert":            string(in.TLS.Cert),
 		"Key":             string(in.TLS.Key),
@@ -290,14 +290,6 @@ func (in Inputs) manifestList() string {
 		lines = append(lines, fmt.Sprintf("%s.yaml %s %s", m.TalosName(), m.SHA256(), tools.ManifestPath(m.Path)))
 	}
 	return strings.Join(lines, "\n")
-}
-
-func joinAddrs(addrs []netip.Addr) string {
-	s := make([]string, 0, len(addrs))
-	for _, a := range addrs {
-		s = append(s, a.String())
-	}
-	return strings.Join(s, ", ")
 }
 
 type TLS struct {

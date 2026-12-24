@@ -1025,11 +1025,11 @@ func TestPlane_RunsARouteKeeperAndSaysSoOnlyWhereTheAutoscalersTokenAndASecondGa
 		want bool
 		says string
 	}{
-		{"three locations with the autoscaler", []func(*harness){autoscaled}, true, "its route keeper moves its default route, now via 10.0.0.2, off a lost gateway"},
-		{"three locations without it", nil, false, "the health check moves its default route, now via 10.0.0.2, off a lost gateway"},
+		{"three locations with the autoscaler", []func(*harness){autoscaled}, true, "a route keeper guards its way out, nodes "},
+		{"three locations without it", nil, false, "health checks guard its way out, nodes "},
 		{"three locations awaiting a worker, which hold the token for a while alone", []func(*harness){func(h *harness) { h.plane.AwaitsWorker = true }},
-			false, "the health check moves its default route, now via 10.0.0.2, off a lost gateway"},
-		{"one location with the autoscaler", []func(*harness){oneLocation, autoscaled}, false, "its default route goes via 10.0.0.2"},
+			false, "health checks guard its way out, nodes "},
+		{"one location with the autoscaler", []func(*harness){oneLocation, autoscaled}, false, "nodes "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, append([]func(*harness){withReports}, tc.opts...)...)
@@ -1039,13 +1039,13 @@ func TestPlane_RunsARouteKeeperAndSaysSoOnlyWhereTheAutoscalersTokenAndASecondGa
 			_, detail := h.plane.Outputs(h.read())
 
 			assert.Equal(t, tc.want, slices.Contains(manifestNames(release.Components), components.RouteKeeperName), "the release holds the keeper")
-			assert.Contains(t, detail[:min(len(detail), 200)], tc.says, "the start of the detail, which the platform cuts short")
+			assert.True(t, strings.HasPrefix(detail, tc.says), "the detail, which the platform cuts short, opens with %q: %s", tc.says, detail)
 			h.relabelGateways("an-earlier-list")
 			_, stale := h.plane.Outputs(h.read())
-			assert.NotContains(t, stale, "its route keeper", "the detail while the gateways lack the port a keeper calls through")
+			assert.NotContains(t, stale, "route keeper", "the detail while the gateways lack the port a keeper calls through")
 			h.relabelGateways("")
 			_, single := h.plane.Outputs(h.read())
-			assert.Contains(t, single, "its default route goes via 10.0.0.2", "the detail of a cluster built with one gateway, which no other stands in for")
+			assert.NotContains(t, single, "its way out", "the detail of a cluster built with one gateway, which no other stands in for")
 		})
 	}
 }

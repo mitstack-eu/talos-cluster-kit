@@ -141,7 +141,8 @@ func TestZoneOutage_TakesEachLocationInTurnAndPutsItBack(t *testing.T) {
 		"disable_public_interface hel1", "poweroff node-hel1", "poweron node-hel1", "enable_public_interface hel1",
 	}, sortedWithin(w.changes()), "one entrance out and back, then each location, and neither the jump host nor another run's node")
 	for _, reading := range []string{
-		"the entrance in hel1 kept 203.0.113.13",
+		"the entrance in hel1 kept 203.0.113.13, 2001:db8::13 and the reverse names hel1.example.org while it was off",
+		"the entrance in hel1 kept 203.0.113.13, 2001:db8::13 and the reverse names hel1.example.org once it was on again",
 		"the outbound route moved from 10.0.0.2 to 10.0.0.3",
 		"the Lease web/leader was active outside fsn1",
 		"the one instance of web/solo-5c4 was active outside fsn1",
@@ -258,18 +259,31 @@ func TestZoneOutage_TakesNoFurtherLocationWhileOneIsNotBack(t *testing.T) {
 	assert.NotContains(t, w.changes(), "poweroff node-hel1", "the servers switched off")
 }
 
-func TestZoneOutage_FailsAnEntranceThatComesBackUnderAnotherName(t *testing.T) {
-	w := newOutageWorld(t)
-	w.renamed = "other.example.org"
-	z := w.check(t)
-	a, err := z.open(t.Context())
-	require.NoError(t, err)
-	z.a = z.fresh(a)
-	require.NoError(t, z.putPage(t.Context()))
+func TestZoneOutage_FailsAnEntranceThatDoesNotKeepItsAddressOrName(t *testing.T) {
+	const had = "the entrance in hel1 had 203.0.113.13, 2001:db8::13 and the reverse names hel1.example.org and "
+	for name, c := range map[string]struct {
+		quirk, renamed, fails string
+	}{
+		"it comes back under another name": {"", "other.example.org",
+			had + "once it was on again reads 203.0.113.13, 2001:db8::13 and the reverse names other.example.org"},
+		"it holds no address while it is off": {"an address goes with the public side", "",
+			had + "while it was off reads no address, 2001:db8::13 and the reverse names hel1.example.org"},
+		"it is gone while it is off": {"an entrance goes with the public side", "", "the entrance in hel1 was gone while it was off"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newOutageWorld(t, c.quirk)
+			w.renamed = c.renamed
+			z := w.check(t)
+			a, err := z.open(t.Context())
+			require.NoError(t, err)
+			z.a = z.fresh(a)
+			require.NoError(t, z.putPage(t.Context()))
 
-	z.measureEntrance(t.Context())
+			z.measureEntrance(t.Context())
 
-	assert.ErrorContains(t, z.results.err(), "the reverse names hel1.example.org and came back with 203.0.113.13, 2001:db8::13 and the reverse names other.example.org")
+			assert.ErrorContains(t, z.results.err(), c.fails, "the readings; they said:\n%s", w.said())
+		})
+	}
 }
 
 func TestZoneOutage_TakesNoReadingOnAClusterThatDidNotStand(t *testing.T) {

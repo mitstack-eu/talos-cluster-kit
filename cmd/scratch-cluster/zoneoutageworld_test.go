@@ -230,9 +230,13 @@ func (w *outageWorld) serveHetzner(rw http.ResponseWriter, r *http.Request) {
 	case "/v1/load_balancers":
 		var items []any
 		for id, e := range w.entrances {
-			if selected(e.labels, selector) {
+			address := e.address
+			if !e.on && w.broken["an address goes with the public side"] {
+				address = ""
+			}
+			if selected(e.labels, selector) && (e.on || !w.broken["an entrance goes with the public side"]) {
 				items = append(items, object{"id": id, "name": e.location, "labels": e.labels, "location": object{"name": e.location},
-					"public_net": object{"enabled": e.on, "ipv4": object{"ip": e.address, "dns_ptr": e.name}, "ipv6": object{"ip": "2001:db8::" + strconv.FormatInt(id, 10)}}})
+					"public_net": object{"enabled": e.on, "ipv4": object{"ip": address, "dns_ptr": e.name}, "ipv6": object{"ip": "2001:db8::" + strconv.FormatInt(id, 10)}}})
 			}
 		}
 		list("load_balancers", items)

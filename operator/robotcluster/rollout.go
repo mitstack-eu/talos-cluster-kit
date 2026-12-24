@@ -17,6 +17,7 @@ import (
 	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
+	"github.com/mitstack-eu/talos-cluster-kit/noderollout"
 	"github.com/mitstack-eu/talos-cluster-kit/operator"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/clusterrepo"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
@@ -501,7 +502,14 @@ func (g *githubAccess) readBack(ctx context.Context, d contract.Desired, held *h
 		return "", "", err
 	}
 	if reading.Problem != "" {
-		return "", reading.Problem, nil
+		waiting, err := noderollout.NamesWaiting(held.release.Components, readOf(*newest))
+		if err != nil {
+			return "", "", err
+		}
+		if waiting != "" {
+			waiting += "; "
+		}
+		return "", waiting + reading.Problem, nil
 	}
 	return fmt.Sprintf("Argo CD's component Applications hold each of the release's %d objects", len(reading.Applied)), "", nil
 }

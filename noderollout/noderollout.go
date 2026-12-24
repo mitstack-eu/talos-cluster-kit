@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/etcd"
 	"github.com/mitstack-eu/talos-cluster-kit/internal/check"
 	"github.com/mitstack-eu/talos-cluster-kit/internal/tmpl"
@@ -135,6 +136,8 @@ type Rollout struct {
 	// WithoutOpenBao is whether the cluster runs no OpenBao, so the Job records no OpenBao member and its gate judges
 	// none; the zero value judges OpenBao.
 	WithoutOpenBao bool
+	// Components is the release the cluster runs, by which the gate judges a component one of whose instances waits.
+	Components []components.Manifest
 	// ForwardsLogs has each node's configuration send its Talos service and kernel lines to the telemetry Collector.
 	ForwardsLogs bool
 	// IsolatesJobs is whether the cluster's runners isolate each CI job, so every worker upgrades through its platform's
@@ -186,6 +189,7 @@ func Job(r Rollout) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	start.Components = r.Components
 	if r.WithoutOpenBao {
 		start.Unsealed, start.WithoutOpenBao = []string{}, true
 	}

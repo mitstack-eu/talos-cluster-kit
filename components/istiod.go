@@ -20,12 +20,16 @@ func (s Set) IstiodAcrossNodes(locations []string) (Set, error) {
 	if i < 0 {
 		return Set{}, fmt.Errorf("the set serves no istiod manifest to run over %d nodes", len(locations))
 	}
-	if zones := len(distinctZones(locations)); zones >= fewestSpreadZones {
-		spread, err := spreadManifest{name: "istiod", deployments: onePerZone("istiod")}.spread(served[i].Bytes, zones)
+	if zones := distinctZones(locations); len(zones) >= fewestSpreadZones {
+		m := spreadManifest{name: "istiod", deployments: onePerZone("istiod")}
+		spread, perZone, err := m.spread(served[i].Bytes, zones)
 		if err != nil {
-			return Set{}, fmt.Errorf("spreading istiod over %d zones: %w", zones, err)
+			return Set{}, fmt.Errorf("spreading istiod over the zones %v: %w", zones, err)
 		}
 		served[i].Bytes, s.Served = spread, served
+		if s.nodesFor(m) == appNodes {
+			served[i].Spread = perZone
+		}
 		return s, nil
 	}
 	if len(locations) < istiodNodeCopies {

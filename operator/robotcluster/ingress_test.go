@@ -182,7 +182,19 @@ func TestUpgrade_TakesNoProofOfTraefiksTrustFromAReportMadeBeforeTheChangeOrOnAn
 	assert.Equal(t, controlplane.Locations, openLocations(e), "the locations that serve on a revision before main's head that trusts each")
 }
 
-func TestValidate_ReadsTheIngressLoadBalancerOfEachLocationAndGivesItsAddressAsPublicOnlyOnceItServes(t *testing.T) {
+func TestObserve_NamesTheEmptyIngressLoadBalancerWhileTheNextSubscribeWouldBeRefused(t *testing.T) {
+	t.Parallel()
+	e := carriedToMain(t)
+	e.NoRobotLogin = true
+
+	obs := e.Observe()
+
+	assert.Equal(t, contract.Unknown, obs.State, "the cluster with an empty load balancer: %s", obs.StatusDetail)
+	assert.Contains(t, obs.StatusDetail, ingressEmpty+"the next subscribe refuses with missing-robot-access: ", "why the load balancer stays empty")
+	assert.False(t, obs.Redrive, "a subscribe asked for that would be refused")
+}
+
+func TestValidate_ReadsTheIngressLoadBalancerOfEachLocationAndGivesItsAddressAsPublicOnlyOnceItListens(t *testing.T) {
 	t.Parallel()
 	e := carriedToMain(t)
 	reading := func(loc string) contract.Observation {
@@ -203,4 +215,7 @@ func TestValidate_ReadsTheIngressLoadBalancerOfEachLocationAndGivesItsAddressAsP
 		assert.Equal(t, contract.Present, got.State, "the ingress load balancer in %s: %s", loc, got.StatusDetail)
 		assert.Equal(t, map[string]string{"publicIp": ingressIn(e, loc).PublicIPv4, "exposure": "public"}, got.Outputs, "the outputs of the ingress load balancer in %s", loc)
 	}
+	open := e.Cloud.LoadBalancers[ingressIn(e, "hel1").ID]
+	open.TargetSelectors, open.TargetIPs = nil, nil
+	assert.Equal(t, "public", reading("hel1").Outputs["exposure"], "whether an address that listens with no target behind it should answer")
 }

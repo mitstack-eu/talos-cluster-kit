@@ -1,5 +1,5 @@
 ## gateway list label
-z677banyko4hyxix5t4hemnahdjvl2glyktvagqyfd5npj6g2vjq
+z677banyko4hyxix5t4hemnahdjvl2glyktvagqyfd5npj6g2vjq.each-lb
 
 ## gateway /etc/nftables.conf
 #!/usr/sbin/nft -f

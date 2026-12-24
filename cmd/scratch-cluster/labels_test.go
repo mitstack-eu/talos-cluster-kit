@@ -182,6 +182,24 @@ func TestSweepGitHub_DeletesTheRepositoryInItsOrganisationAndTheRunsImageInTheKi
 	}, deleted, "what the teardown deletes")
 }
 
+func TestSweepGitHub_FailsNamingTheKitsPackageWhenTheTokenCannotSeeIt(t *testing.T) {
+	in := inputs{label: label, githubOwner: "scratch-owner"}
+	gh := newGitHub(in)
+	gh.http.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
+		answer := httptest.NewRecorder()
+		if req.URL.Path == "/orgs/scratch-owner/repos" {
+			answer.WriteString(`[]`)
+		} else {
+			answer.WriteHeader(http.StatusNotFound)
+		}
+		return answer.Result(), nil
+	})
+
+	err := sweepGitHub(t.Context(), in, gh)
+
+	assert.ErrorContains(t, err, "/orgs/mitstack-eu/packages/container/talos-cluster-kit-tools/versions", "the image left behind")
+}
+
 func TestRunLabel_NamesHarborsBucketAfterTheRun(t *testing.T) {
 	assert.Equal(t, "mit7286-harbor", label.harborBucket(), "the bucket the run asks Scaleway for")
 	assert.True(t, label.ownsBucket("mit7286-harbor"), "the run owns its bucket")

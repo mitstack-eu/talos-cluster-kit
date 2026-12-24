@@ -8875,7 +8875,10 @@ adds the `cluster-autoscaler` component:
    `<prefix>-steady-<type>-<location>`, of 0 to `cloudPoolMax` servers. When
    `cloudPoolMax` is above `cloudPoolMin`, each server type and location also
    gets a burst group, `<prefix>-burst-<type>-<location>`, of up to
-   `cloudPoolMax` less `cloudPoolMin`. The prefix is the app name and the
+   `cloudPoolMax` less `cloudPoolMin`. Under a processor ceiling a burst
+   group holds fewer, so that `cloudPoolMin` steady servers of the largest
+   listed type still fit, and a type left with no server gets no burst
+   group. The prefix is the app name and the
    start of the subscription id. The app name is cut so that the longest
    group name, a steady one, leaves room within the 63 characters Hetzner
    allows a server name for the 17 characters the autoscaler adds to it, a
@@ -9283,8 +9286,11 @@ server for a pod none of its groups would hold.
 A pool with a processor ceiling is refused, with `processor-ceiling-too-low`,
 while `cloudPoolMin` servers of a type it lists have more processors than the
 ceiling, or while one server does. The refusal names each such type, since the
-autoscaler could not keep the minimum on it. A type Hetzner does not publish is
-not judged, because nothing can order it.
+autoscaler could not keep the minimum on it. A pool that lists a type too small
+for a job size is also refused while `cloudPoolMin` servers of that type and
+one server that holds the job have more processors together than the ceiling,
+since such a job would wait for ever. A type Hetzner does not publish is not
+judged, because nothing can order it.
 
 ### What the operator still does
 

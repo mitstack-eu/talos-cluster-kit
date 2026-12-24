@@ -97,10 +97,12 @@ type MetricPoint struct {
 	Value float64
 }
 
-// Server is a server as the plane reads it, with PrivateIPs and AliasIPs keyed by network id.
+// Server is a server as the plane reads it, with Processors its type's vCPUs and PrivateIPs and AliasIPs keyed by
+// network id.
 type Server struct {
 	ID                                 int64
 	Name, Location, ServerType, Status string
+	Processors                         int
 	Labels                             map[string]string
 	PublicIPv4                         string
 	PrivateIPs                         map[int64]string
@@ -905,7 +907,7 @@ func serverFromHcloud(s *hcloud.Server) Server {
 		out.Location = s.Location.Name
 	}
 	if s.ServerType != nil {
-		out.ServerType = s.ServerType.Name
+		out.ServerType, out.Processors = s.ServerType.Name, s.ServerType.Cores
 	}
 	if s.Image != nil {
 		out.ImageID = s.Image.ID

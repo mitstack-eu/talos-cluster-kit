@@ -177,16 +177,31 @@ func (in AutoscalerInputs) groups() []autoscalerGroup {
 				MaxSize: pool.Max})
 		}
 	}
-	if pool.Max == pool.Min {
-		return groups
-	}
 	for _, t := range pool.ServerTypes {
+		most := pool.burstServers(t)
+		if most <= 0 {
+			continue
+		}
 		for _, loc := range pool.Locations {
 			groups = append(groups, autoscalerGroup{Name: in.NamePrefix + burstGroupInfix + t + "-" + loc, Type: t, Location: loc,
-				MaxSize: pool.Max - pool.Min, Burst: true})
+				MaxSize: most, Burst: true})
 		}
 	}
 	return groups
+}
+
+// burstServers is the most members a burst group of server type t grows to, which leaves room for Min steady members
+// of the largest type under the pool's maximum and its processor ceiling.
+func (p AutoscalerPool) burstServers(t string) int {
+	most, processors := p.Max-p.Min, p.TypeProcessors[t]
+	if p.MaxProcessors == 0 || processors == 0 {
+		return most
+	}
+	largest := 0
+	for _, name := range p.ServerTypes {
+		largest = max(largest, p.TypeProcessors[name])
+	}
+	return min(most, (p.MaxProcessors-p.Min*largest)/processors)
 }
 
 // priorities rank every burst group above every steady one, so a job takes a burst member first, and each kind in the

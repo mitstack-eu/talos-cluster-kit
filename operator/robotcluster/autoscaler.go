@@ -78,8 +78,9 @@ func (c convergence) autoscalerTypeRefusal(ctx context.Context) error {
 		strings.Join(small, " and "), image.DiskGB, image.DiskGB)
 }
 
-// processorCeilingRefusal refuses before any change a pool type whose servers at the pool's minimum have more processors
-// than its ceiling, since the autoscaler would order none of it, or fewer than the minimum, whatever waits.
+// processorCeilingRefusal refuses before any change a processor ceiling below a listed type's servers at the pool's
+// minimum, or below that minimum of a type too small for a job size beside the server the size needs, since the
+// autoscaler would never order what is over it, whatever waits.
 func (c convergence) processorCeilingRefusal() error {
 	pool := c.plane.Autoscaler
 	if pool.MaxProcessors == 0 {
@@ -92,12 +93,39 @@ func (c convergence) processorCeilingRefusal() error {
 			over = append(over, fmt.Sprintf("%d %s have %d processors", fewest, name, processors))
 		}
 	}
+	if c.plane.Runners != nil {
+		over = append(over, sizesOver(*pool, c.plane.Runners.Room)...)
+	}
 	if len(over) == 0 {
 		return nil
 	}
 	return handler.Refuse("processor-ceiling-too-low",
-		"%s, and %s is %d, so the pool could not keep its minimum on each type it lists and nothing was changed; raise the ceiling or list smaller types",
+		"%s, and %s is %d, so the pool could not keep its minimum on each type it lists and still run every job size, and nothing was changed; raise the ceiling, or list smaller types or only types that hold every size",
 		strings.Join(over, " and "), pools.InputMaxProcessors, pool.MaxProcessors)
+}
+
+// sizesOver names each job size whose smallest server passes pool's processor ceiling beside the pool's minimum of the
+// largest type that holds no job of it.
+func sizesOver(pool components.AutoscalerPool, room components.RunnerRoom) (over []string) {
+	for _, size := range room.Rendered() {
+		var small, needed components.ServerRoom
+		for _, t := range room.CloudPoolTypes {
+			holds := size.JobPods(t) > 0
+			if holds && (needed.Processors == 0 || t.Processors < needed.Processors) {
+				needed = t
+			}
+			if !holds && t.Processors > small.Processors {
+				small = t
+			}
+		}
+		if pool.Min == 0 || small.Processors == 0 || needed.Processors == 0 {
+			continue
+		}
+		if processors := pool.Min*small.Processors + needed.Processors; processors > pool.MaxProcessors {
+			over = append(over, fmt.Sprintf("%d %s and the %s a %s job needs have %d processors", pool.Min, small.Name, needed.Name, size.Name, processors))
+		}
+	}
+	return over
 }
 
 // runnerFitRefusal refuses before any change a pool whose node groups' types hold no job of a size whose scale set
@@ -341,7 +369,7 @@ func fullPool(pool components.AutoscalerPool, workers []controlplane.Server) (ca
 	}
 	used, smallest := 0, pool.MaxProcessors
 	for _, s := range workers {
-		used += pool.TypeProcessors[s.ServerType]
+		used += serverProcessors(pool.TypeProcessors, s)
 	}
 	for _, name := range pool.ServerTypes {
 		if processors, published := pool.TypeProcessors[name]; published {

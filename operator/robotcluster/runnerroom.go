@@ -36,11 +36,11 @@ func fillProcessors(ctx context.Context, p controlplane.Plane, st controlplane.S
 	}
 	other := 0
 	for _, loc := range p.NodeLocations() {
-		nodeType := p.ServerTypes[0]
+		node := controlplane.Server{ServerType: p.ServerTypes[0]}
 		if standing := controlplane.ServersIn(st.Servers[controlplane.RoleNode], loc); len(standing) > 0 {
-			nodeType = standing[0].ServerType
+			node = standing[0]
 		}
-		other += processors[nodeType]
+		other += serverProcessors(processors, node)
 	}
 	if len(p.WorkerAddresses) > 0 {
 		newest, err := reports.newest(ctx, true, time.Time{})
@@ -57,6 +57,14 @@ func fillProcessors(ctx context.Context, p controlplane.Plane, st controlplane.S
 	}
 	p.Autoscaler.TypeProcessors, p.Autoscaler.OtherProcessors = processors, other
 	return nil
+}
+
+// serverProcessors is what published gives s's type, or what s itself has once Hetzner publishes that type no more.
+func serverProcessors(published map[string]int, s controlplane.Server) int {
+	if processors, ok := published[s.ServerType]; ok {
+		return processors
+	}
+	return s.Processors
 }
 
 // fillRunnerRoom sets on the runner inputs every plane of p's request shares the room of the Cloud pool d names, each

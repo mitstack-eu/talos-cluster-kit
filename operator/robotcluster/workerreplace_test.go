@@ -6,7 +6,6 @@ package robotcluster_test
 import (
 	"fmt"
 	"maps"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -98,13 +97,10 @@ func TestUpgrade_ReplacesTheCloudWorkerItsRequestNamesThroughItsDrainItsNodeObje
 	creates, robotWrites, installs := len(e.Cloud.ServerSpecs), len(e.Robot.Writes()), e.Installed()
 
 	planned := e.PostWith("validate", map[string]any{"replace": []string{robotcluster.MemberName("fsn1-1"), robotcluster.MemberName("hel1-9")}})
-	upgrade, settled := e.Driven("upgrade")
+	e.SettledUpgrade()
 
 	require.NoError(t, planned.Err(), "the validate the platform sends ahead of the upgrade")
 	assert.Equal(t, []string{robotcluster.MemberName("fsn1-1")}, planned.Replaces, "the resources an upgrade naming the Cloud workers fsn1-1 and hel1-9 would replace")
-	require.NoError(t, upgrade.Err(), "the upgrade")
-	require.Equal(t, http.StatusOK, settled.Status, "the last answer: %s", settled.Detail)
-	require.False(t, settled.Pending, "the upgrade did not settle: %s", settled.Detail)
 	successor := cloudWorker(e, "fsn1-1")
 	assert.NotEqual(t, old.ID, successor.ID, "the Cloud worker fsn1-1 after its replacement")
 	assert.Equal(t, old.Name, successor.Name, "the successor's name")
@@ -268,12 +264,10 @@ func TestUpgrade_ThatNamesNoReplacementDrainsAndReplacesNoCloudWorkerThoughThePo
 	e.Params["cloudPoolServerTypes"] = "cx43,cpx32"
 
 	dryRun := e.Post("validate")
-	upgrade, settled := e.Driven("upgrade")
+	e.SettledUpgrade()
 
 	require.NoError(t, dryRun.Err(), "the dry run's validate")
 	assert.Empty(t, dryRun.Replaces, "the resources an upgrade naming none would replace")
-	require.NoError(t, upgrade.Err(), "the upgrade")
-	require.False(t, settled.Pending, "the upgrade did not settle: %s", settled.Detail)
 	assert.Equal(t, workers, controlplane.IDs(cloudWorkers(e), controlplane.ServerID), "the Cloud workers after an upgrade naming none")
 	assert.Empty(t, workerJobCommits(e), "drains or removals committed to the cluster repository")
 	assert.Empty(t, e.EventsWith("powered off Cloud worker"), "the events of a power-off")

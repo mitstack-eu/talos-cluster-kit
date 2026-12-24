@@ -59,8 +59,7 @@ var first = controlplane.Locations[0]
 func standingCluster(t *testing.T, opts ...robotclustertest.Option) *robotclustertest.Env {
 	t.Helper()
 	e := newCluster(t, opts...)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	e.SettlePresent()
 	return e
 }
 
@@ -172,9 +171,7 @@ func TestUpdate_GivesEachZoneInTurnTheReleasesConfigurationAndThePinnedTalosThro
 	e.EnsureOrWait("the subscribe that takes the last zone's rollout out")
 	assert.Empty(t, rollouts(e), "main holds no rollout once every zone runs the release")
 
-	obs, err := e.Settle()
-	require.NoError(t, err)
-	assert.Contains(t, obs.StatusDetail, "every node runs the release's machine configuration")
+	assert.Contains(t, e.SettlePresent().StatusDetail, "every node runs the release's machine configuration")
 }
 
 func TestUpdate_HasTheRolloutForwardEachNodesLogsOnlyOnAClusterBoundToACockpitAndGiveWorkersCrunOnlyOnOneWhoseRunnersIsolateJobs(t *testing.T) {
@@ -444,9 +441,7 @@ func TestUpdate_MovesEachZoneInTurnToThePinnedKubernetesPatchReleaseItsKubeletsR
 
 	assert.Empty(t, e.Kubelets, "every kubelet runs the pinned Kubernetes release")
 	assert.Empty(t, rollouts(e), "main holds no rollout once every zone runs the pinned Kubernetes")
-	obs, err := e.Settle()
-	require.NoError(t, err)
-	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
+	e.SettlePresent()
 }
 
 func TestUpdate_HoldsTheNextZoneAndNamesTheZoneAndTheDeadlineWhileTheZonesJobFailedPastIt(t *testing.T) {
@@ -529,9 +524,8 @@ func TestUpdate_RunsTheRolloutAgainForAPoolWorkerThatJoinsAfterItRanAndReadsPres
 
 	e.Boots = earlierRelease
 	require.NoError(t, e.Cloud.DeleteServer(context.Background(), gone[0].ID), "the delete outside mitstack")
-	obs, err := e.Settle()
+	obs := e.SettlePresent()
 
-	require.NoError(t, err, "the subscribe after the delete: %s", obs.StatusDetail)
 	back := e.ByRole(controlplane.RoleCloudWorker)
 	require.Len(t, back, 1, "the pool's workers back at its minimum")
 	assert.NotEqual(t, gone[0].ID, back[0].ID, "the worker is a new server")
@@ -581,9 +575,7 @@ func TestUpdate_TakesOutARolloutWhoseJobCompletedWithANodeBehindAndCommitsItAgai
 	e.EnsureOrWait("the subscribe while Argo CD still holds the Job")
 	assert.False(t, holds(e, path), "the rollout stays out while Argo CD still holds the Job")
 
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribes once Argo CD prunes the Job: %s", obs.StatusDetail)
-	assert.Contains(t, obs.StatusDetail, "every node runs the release's machine configuration")
+	assert.Contains(t, e.SettlePresent().StatusDetail, "every node runs the release's machine configuration")
 	assert.NotContains(t, e.Earlier, missed, "a new Job gives the node behind the release's configuration")
 }
 
@@ -789,14 +781,12 @@ func TestUpdate_GivesADedicatedWorkerHeldBackFromCIJobsItsZonesRolloutWhetherOrN
 			held := e.Observe()
 			e.EnsureOrWait("the subscribe that commits the held worker's rollout")
 			committed := rollouts(e)
-			obs, err := e.Settle()
+			e.SettlePresent()
 
 			assert.Equal(t, contract.Unknown, held.State, "the observe while the worker carries the hold")
 			assert.Contains(t, held.StatusDetail, worker+tc.held, "the observe names the held worker and how its hold lifts")
 			assert.True(t, held.Redrive, "a subscribe is asked for, which commits the rollout")
 			assert.Equal(t, []string{noderollout.Path(e.Release(), first)}, committed, "the rollout of the worker's zone alone")
-			require.NoError(t, err, "the subscribes after the rollout: %s", obs.StatusDetail)
-			assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 			assert.False(t, e.HeldBack[worker], "the worker's hold once its zone's rollout ran")
 		})
 	}
@@ -1305,10 +1295,8 @@ func TestUpdate_GivesAClusterWhoseKubeletsAreSelfSignedTheReleaseThenEachAPIServ
 	e := standingCluster(t)
 	verifying := behindReadingKubelets(t, e, nil)
 
-	obs, err := e.Settle()
+	obs := e.SettlePresent()
 
-	require.NoError(t, err)
-	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 	assert.Equal(t, slices.Concat(controlplane.Locations, controlplane.Locations), e.ZonesRun(),
 		"each zone takes the release, then each zone's control-plane node the kubelet authority once every kubelet reads verified")
 	assert.Len(t, verifying, len(e.ByRole(controlplane.RoleNode)), "the control-plane nodes whose API server verifies kubelets: %v", verifying)
@@ -1323,10 +1311,8 @@ func TestUpdate_GivesNoAPIServerTheKubeletAuthorityWhileANodeStaysUnverifiedNami
 	stuck := map[string]bool{worker: true}
 	verifying := behindReadingKubelets(t, e, stuck)
 
-	obs, err := e.Settle()
+	obs := e.SettlePresent()
 
-	require.NoError(t, err)
-	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 	assert.Equal(t, controlplane.Locations, e.ZonesRun(), "each zone takes the release once")
 	assert.Empty(t, verifying, "an API server verifying kubelets while one reads unverified")
 	require.NotNil(t, obs.Unhealthy, "the cluster's health")

@@ -322,3 +322,78 @@ func TestObserve_JudgesAReplacementUnderWayWithTheListTheRequestCarriesAndNamesA
 	assert.Equal(t, contract.Unknown, unread.State, "the cluster judged with a list it cannot read")
 	assert.Contains(t, unread.StatusDetail, `params["serverType"] is "cx23,cx11"`, "the observe names the list it cannot read")
 }
+
+const waitsInNbg1 = "location nbg1 has no Ready worker, so one of the three instances of kyverno waits for it; the instances in the other locations serve"
+
+// lacksWorkerInNbg1 is a cluster whose pool scales itself over three locations and whose autoscaler got no server in
+// nbg1, where kyverno waits to run an instance.
+func lacksWorkerInNbg1(t *testing.T) *robotclustertest.Env {
+	t.Helper()
+	e := settleWithRelease(robotclustertest.New(t, cloudOnlySub, autoscaled, trackMembers, func(e *robotclustertest.Env) {
+		e.Config.DeclaredSize = len(controlplane.Locations)
+		e.Params["serverType"], e.Params["controlPlaneSize"], e.Params["cloudPoolMin"] = "cx23", "3", "3"
+		e.Params["cloudPoolLocations"] = "fsn1,hel1,nbg1"
+	}))
+	for _, group := range []controlplane.Role{"steady-fsn1", "steady-hel1"} {
+		orderAsTheAutoscaler(e, e.Plane().Name(group), workerImage(e))
+	}
+	e.Instances = []string{"kyverno"}
+	return e
+}
+
+func TestUpgrade_ReplacesEachNodeItNamesWhileAnInstanceWaitsForALocationWithNoWorkerAndSettlesOnceItHasOne(t *testing.T) {
+	t.Parallel()
+	for name, pastDeadline := range map[string]bool{"while the wait is short": false, "once the wait passed the rollout's deadline": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := lacksWorkerInNbg1(t)
+			old := map[string]int64{}
+			for _, loc := range controlplane.Locations {
+				old[loc] = nodeIn(e, loc).ID
+				e.Replace = append(e.Replace, robotcluster.Located(robotcluster.ResourceNode, loc))
+			}
+			e.Params["serverType"], e.Boots, e.PastDeadline = "cpx32", earlierRelease, pastDeadline
+
+			_, waits := e.Driven("upgrade")
+
+			require.NoError(t, waits.Err(), "the upgrade")
+			for _, loc := range controlplane.Locations {
+				assert.NotEqual(t, old[loc], nodeIn(e, loc).ID, "the node in %s after the upgrade: %s", loc, waits.Detail)
+			}
+			assert.Empty(t, e.Earlier, "the nodes on an earlier machine configuration")
+			waiting := waits.Observed(robotcluster.ResourceCluster)
+			require.NotNil(t, waiting, "the last answer's observe of the cluster")
+			assert.Equal(t, contract.Unknown, waiting.State, "the cluster while an instance waits: %s", waiting.StatusDetail)
+			assert.Contains(t, waiting.StatusDetail, waitsInNbg1, "what the cluster says it waits for")
+
+			e.Boots, e.Replace = "", nil
+			orderAsTheAutoscaler(e, e.Plane().Name("steady-nbg1"), workerImage(e))
+			e.SettlePresent()
+		})
+	}
+}
+
+func TestUpgrade_ReplacesALostGatewayOrControlPlaneNodeOrTheEntranceWhileAnInstanceWaitsForALocationWithNoWorker(t *testing.T) {
+	t.Parallel()
+	const entrance controlplane.Role = ""
+	for name, role := range map[string]controlplane.Role{"a gateway": controlplane.RoleGateway, "a control-plane node": controlplane.RoleNode, "the entrance": entrance} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := lacksWorkerInNbg1(t)
+			if role == entrance {
+				require.NoError(t, e.Cloud.DeleteLoadBalancer(t.Context(), ingressLoadBalancer(e).ID))
+			} else {
+				require.NoError(t, e.Cloud.DeleteServer(t.Context(), controlplane.ServersIn(e.ByRole(role), "nbg1")[0].ID))
+			}
+
+			_, last := e.Driven("upgrade")
+
+			if role == entrance {
+				assert.NotEmpty(t, ingressLoadBalancer(e).PublicIPv4, "the entrance's address after the upgrade: %s", last.Detail)
+			} else {
+				assert.True(t, slices.ContainsFunc(controlplane.ServersIn(e.ByRole(role), "nbg1"), func(s controlplane.Server) bool { return s.Status == controlplane.ServerRunning }),
+					"%s runs again after the upgrade: %s", name, last.Detail)
+			}
+		})
+	}
+}

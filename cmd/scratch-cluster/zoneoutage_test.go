@@ -26,16 +26,20 @@ import (
 
 func TestCLI_TakesTheOutageFlagsOnlyOneAtATimeAndWithAWorkerInEachLocation(t *testing.T) {
 	for name, c := range map[string]struct {
-		flags               []string
-		says                string
-		zoneOutage, wayBack bool
+		flags                               []string
+		says                                string
+		updateReadings, zoneOutage, wayBack bool
 	}{
-		"the outage check with a worker in each location": {flags: []string{"-every-location", "-zone-outage-check"}, zoneOutage: true},
-		"the way back with a worker in each location":     {flags: []string{"-every-location", "-way-back-check"}, wayBack: true},
-		"neither":                              {},
-		"the outage check with one worker":     {flags: []string{"-zone-outage-check"}, says: "take -every-location beside them"},
-		"the way back with one worker":         {flags: []string{"-way-back-check"}, says: "take -every-location beside them"},
-		"the outage check beside the way back": {flags: []string{"-every-location", "-zone-outage-check", "-way-back-check"}, says: "a run takes one of them"},
+		"the update readings with a worker in each location": {flags: []string{"-every-location", "-update-readings"}, updateReadings: true},
+		"the outage check with a worker in each location":    {flags: []string{"-every-location", "-zone-outage-check"}, zoneOutage: true},
+		"the way back with a worker in each location":        {flags: []string{"-every-location", "-way-back-check"}, wayBack: true},
+		"none of them":                                {},
+		"the update readings with one worker":         {flags: []string{"-update-readings"}, says: "take -every-location beside them"},
+		"the outage check with one worker":            {flags: []string{"-zone-outage-check"}, says: "take -every-location beside them"},
+		"the way back with one worker":                {flags: []string{"-way-back-check"}, says: "take -every-location beside them"},
+		"the outage check beside the way back":        {flags: []string{"-every-location", "-zone-outage-check", "-way-back-check"}, says: "a run takes one of them"},
+		"the update readings beside the outage check": {flags: []string{"-every-location", "-update-readings", "-zone-outage-check"}, says: "a run takes one of them"},
+		"the update readings beside the way back":     {flags: []string{"-every-location", "-update-readings", "-way-back-check"}, says: "a run takes one of them"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var stderr bytes.Buffer
@@ -53,6 +57,7 @@ func TestCLI_TakesTheOutageFlagsOnlyOneAtATimeAndWithAWorkerInEachLocation(t *te
 				return
 			}
 			assert.Equal(t, exitOK, code, "the exit code of %v; stderr: %s", c.flags, stderr.String())
+			assert.Equal(t, c.updateReadings, got.updateReadings, "the update readings of %v", c.flags)
 			assert.Equal(t, c.zoneOutage, got.zoneOutage, "the outage check of %v", c.flags)
 			assert.Equal(t, c.wayBack, got.wayBack, "the way back of %v", c.flags)
 		})
@@ -60,8 +65,10 @@ func TestCLI_TakesTheOutageFlagsOnlyOneAtATimeAndWithAWorkerInEachLocation(t *te
 }
 
 func TestCommitRunArgs_PassesTheOutageFlags(t *testing.T) {
+	update := commitRunArgs(inputs{updateReadings: true})
 	forward, back := commitRunArgs(inputs{zoneOutage: true}), commitRunArgs(inputs{wayBack: true})
 
+	assert.Equal(t, "-update-readings", update[len(update)-1], "the last argument of a run with the update readings")
 	assert.Equal(t, "-zone-outage-check", forward[len(forward)-1], "the last argument of a run with the outage check")
 	assert.Equal(t, "-way-back-check", back[len(back)-1], "the last argument of a run with the way back")
 }
@@ -448,6 +455,41 @@ func TestZoneOutageStart_FailsTheRunOnOnePageReadThatFailedDuringTheUpdate(t *te
 			}
 			assert.Contains(t, w.said(), "during the Update, the API from outside: ", "the API's reads")
 			assert.Contains(t, w.said(), "the Update replaced or restarted 0 nodes () and left 3 as they ran", "the nodes")
+		})
+	}
+}
+
+func TestUpdateReadings_JudgeTheReadsOfTheUpdateAndSwitchNothingOff(t *testing.T) {
+	const page = "the page over https through nbg1"
+	for name, c := range map[string]struct {
+		closed bool
+		says   string
+	}{
+		"the page answers every read":   {false, ""},
+		"an entrance leaves one silent": {true, "reads of " + page + " went unanswered during the Update"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newOutageWorld(t)
+			z := w.check(t)
+			z.in.zoneOutage, z.in.updateReadings = false, true
+			require.NotNil(t, newZoneOutage(z.in, z.hc, t.TempDir()), "the readings of a run with this flag alone")
+			require.NoError(t, z.start(t.Context(), builtCommits{Stands: "older"}))
+			w.mu.Lock()
+			w.entrances[12].on = !c.closed
+			w.mu.Unlock()
+			seen := z.watched.awaitCount(t, page, 10)
+			z.updated(t.Context())
+
+			err := w.runCheck(t, z)
+
+			assert.GreaterOrEqual(t, seen, 10, "the reads of the Update")
+			assert.Empty(t, w.changes(), "what the run switched")
+			if c.says == "" {
+				assert.NoError(t, err, "the run's end; it said:\n%s", w.said())
+			} else {
+				assert.ErrorContains(t, err, c.says, "the run's end")
+			}
+			assert.NotContains(t, w.said(), "NOT TAKEN", "a reading the run was not asked for")
 		})
 	}
 }
